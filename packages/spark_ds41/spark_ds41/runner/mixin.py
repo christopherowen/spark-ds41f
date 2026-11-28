@@ -760,7 +760,7 @@ class SparkModelRunnerMixin:
         }:
             return
 
-        from vllm.v1.core.kv_cache_utils import get_kv_cache_groups
+        from vllm.v1.core.kv_cache_planning import get_kv_cache_groups
 
         # One block per KV cache group besides the null block: the groups
         # overlay the same memory, so a block shared by every group would let
@@ -1888,7 +1888,14 @@ class SparkModelRunnerMixin:
                 ("watermarking", self.vllm_config.watermark_config is not None),
                 ("sampling masks", self.model_config.return_sampling_mask),
                 ("trace replay", self.model_config.enable_trace_replay),
-                ("routed experts", self.model_config.enable_return_routed_experts),
+                (
+                    "routed experts",
+                    getattr(
+                        getattr(self.vllm_config, "aux_output_config", None),
+                        "enable_return_routed_experts",
+                        False,
+                    ),
+                ),
                 ("KV transfer", self.vllm_config.kv_transfer_config is not None),
                 (
                     "request boundary checkpoints",

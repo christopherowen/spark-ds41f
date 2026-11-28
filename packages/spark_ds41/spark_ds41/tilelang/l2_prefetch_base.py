@@ -608,17 +608,20 @@ def _prefetch_allowed() -> bool:
     """
     try:
         from vllm.compilation.breakable_cudagraph import BreakableCUDAGraphCapture
+
+        if BreakableCUDAGraphCapture.current() is not None:
+            return False
+    except Exception:  # noqa: BLE001
+        pass
+    try:
         from vllm.compilation.monitor import is_cudagraph_capturing_enabled
 
-        cap = BreakableCUDAGraphCapture.current()
-        if cap is not None:
-            return False
         return (
             not is_cudagraph_capturing_enabled()
             or torch.cuda.is_current_stream_capturing()
         )
     except Exception:  # noqa: BLE001
-        return not torch.cuda.is_current_stream_capturing()
+        return True
 
 
 class L2Prefetcher:

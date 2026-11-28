@@ -155,7 +155,7 @@ def resolve_min_rows(vllm_config, *, static_sequence_parallel: bool = False) -> 
         reason = "tensor parallel size is 1"
     elif static_sequence_parallel:
         reason = "static sequence parallelism is enabled"
-    elif vllm_config.use_request_boundary_checkpoints:
+    elif getattr(vllm_config, "use_request_boundary_checkpoints", False):
         reason = "request boundary checkpoints are enabled"
     if reason is not None:
         logger.info("DeepSeek V4.1 prefill sequence parallelism off: %s", reason)
