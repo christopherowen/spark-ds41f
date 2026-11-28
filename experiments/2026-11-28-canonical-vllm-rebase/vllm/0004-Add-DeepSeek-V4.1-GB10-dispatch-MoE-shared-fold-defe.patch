@@ -10,15 +10,17 @@ Subject: [PATCH] Add DeepSeek-V4.1 GB10 dispatch, MoE shared-fold, deferred
  .../layers/fused_moe/oracle/mxfp4.py          |  15 +-
  .../layers/fused_moe/runner/moe_runner.py     | 196 +++++++++++++++---
  .../layers/fused_moe/runner/shared_experts.py |  15 ++
+ vllm/model_executor/layers/linear.py          |  52 ++++-
  .../model_executor/layers/logits_processor.py |  60 +++++-
  .../layers/quantization/mxfp4.py              | 142 +++++++++----
- .../layers/vocab_parallel_embedding.py        |   8 +
- vllm/model_executor/models/config.py          |   6 +
+ .../layers/vocab_parallel_embedding.py        |  13 +-
+ vllm/model_executor/models/config.py          |  23 +-
+ vllm/model_executor/parameter.py              |  79 +++++--
  vllm/model_executor/utils.py                  |   5 +
  vllm/models/deepseek_v41/__init__.py          |  16 ++
  vllm/models/deepseek_v4_1/__init__.py         |   1 +
  vllm/models/deepseek_v4_1/glp.py              |   5 +
- 13 files changed, 407 insertions(+), 72 deletions(-)
+ 15 files changed, 529 insertions(+), 103 deletions(-)
  create mode 100644 vllm/models/deepseek_v4_1/__init__.py
  create mode 100644 vllm/models/deepseek_v4_1/glp.py
 
@@ -423,6 +425,105 @@ index e9d80b7..8c61ac5 100644
  
      @property
      def _output_idx(self) -> int:
+diff --git a/vllm/model_executor/layers/linear.py b/vllm/model_executor/layers/linear.py
+index cef74de..30496c9 100644
+--- a/vllm/model_executor/layers/linear.py
++++ b/vllm/model_executor/layers/linear.py
+@@ -44,6 +44,7 @@ from vllm.model_executor.parameter import (
+     PackedvLLMParameter,
+     PerTensorScaleParameter,
+     RowvLLMParameter,
++    copy_tensor_parallel_shard,
+ )
+ from vllm.model_executor.utils import copy_weight_, set_weight_attrs
+ from vllm.platforms import current_platform
+@@ -606,7 +607,15 @@ class ColumnParallelLinear(LinearBase):
+         if output_dim is not None and not is_sharded_weight:
+             shard_size = param_data.shape[output_dim]
+             start_idx = self.tp_rank * shard_size
+-            loaded_weight = loaded_weight.narrow(output_dim, start_idx, shard_size)
++            copy_tensor_parallel_shard(
++                param_data,
++                loaded_weight,
++                output_dim,
++                start_idx,
++                shard_size,
++                allow_padding=getattr(param, "allow_tp_padding", False),
++            )
++            return
+ 
+         # Special case for loading scales off disk, which often do not
+         # have a shape (such as in the case of AutoFP8).
+@@ -941,7 +950,15 @@ class MergedColumnParallelLinear(StackedColumnParallelLinear):
+             param_data = param_data.narrow(output_dim, shard_offset, shard_size)
+             start_idx = self.tp_rank * shard_size
+             if not is_sharded_weight:
+-                loaded_weight = loaded_weight.narrow(output_dim, start_idx, shard_size)
++                copy_tensor_parallel_shard(
++                    param_data,
++                    loaded_weight,
++                    output_dim,
++                    start_idx,
++                    shard_size,
++                    allow_padding=getattr(param, "allow_tp_padding", False),
++                )
++                return
+         # Special case for per-tensor scales in fused case.
+         elif needs_scalar_to_array:
+             param_data, loaded_weight = adjust_scalar_to_fused_array(
+@@ -1393,7 +1410,15 @@ class QKVParallelLinear(StackedColumnParallelLinear):
+             start_idx = shard_rank * shard_size
+ 
+             if not is_sharded_weight:
+-                loaded_weight = loaded_weight.narrow(output_dim, start_idx, shard_size)
++                copy_tensor_parallel_shard(
++                    param_data,
++                    loaded_weight,
++                    output_dim,
++                    start_idx,
++                    shard_size,
++                    allow_padding=getattr(param, "allow_tp_padding", False),
++                )
++                return
+ 
+         # Special case for per-tensor scales in fused case.
+         elif needs_scalar_to_array:
+@@ -1621,11 +1646,14 @@ class MinimaxM3QKVParallelLinearWithIndexer(QKVParallelLinear):
+             shard_rank = 0  # replicated to every rank
+         else:
+             shard_rank = self.tp_rank // self.num_kv_head_replicas
+-        loaded_weight = loaded_weight.narrow(
+-            output_dim, shard_rank * shard_size, shard_size
++        copy_tensor_parallel_shard(
++            param_data,
++            loaded_weight,
++            output_dim,
++            shard_rank * shard_size,
++            shard_size,
++            allow_padding=getattr(param, "allow_tp_padding", False),
+         )
+-        assert param_data.shape == loaded_weight.shape
+-        copy_weight_(param_data, loaded_weight)
+ 
+ 
+ class KimiK3MergedQKVGateLinear(MergedColumnParallelLinear):
+@@ -1846,7 +1874,15 @@ class RowParallelLinear(LinearBase):
+         if input_dim is not None and not is_sharded_weight:
+             shard_size = param_data.shape[input_dim]
+             start_idx = self.tp_rank * shard_size
+-            loaded_weight = loaded_weight.narrow(input_dim, start_idx, shard_size)
++            copy_tensor_parallel_shard(
++                param_data,
++                loaded_weight,
++                input_dim,
++                start_idx,
++                shard_size,
++                allow_padding=getattr(param, "allow_tp_padding", False),
++            )
++            return
+ 
+         # Special case for loading scales off disk, which often do not
+         # have a shape (such as in the case of AutoFP8).
 diff --git a/vllm/model_executor/layers/logits_processor.py b/vllm/model_executor/layers/logits_processor.py
 index 4be952a..faac926 100644
 --- a/vllm/model_executor/layers/logits_processor.py
@@ -715,7 +816,7 @@ index da6a0df..03660c3 100644
              return
  
 diff --git a/vllm/model_executor/layers/vocab_parallel_embedding.py b/vllm/model_executor/layers/vocab_parallel_embedding.py
-index 3cdd289..2da63a5 100644
+index 3cdd289..acb6804 100644
 --- a/vllm/model_executor/layers/vocab_parallel_embedding.py
 +++ b/vllm/model_executor/layers/vocab_parallel_embedding.py
 @@ -1,6 +1,7 @@
@@ -734,7 +835,7 @@ index 3cdd289..2da63a5 100644
      ):
          super().__init__()
  
-@@ -286,7 +288,9 @@ class VocabParallelEmbedding(PluggableLayer):
+@@ -285,7 +287,9 @@ class VocabParallelEmbedding(PluggableLayer):
              self.tp_size = get_tensor_model_parallel_world_size()
          self.tp_rank = tp_rank
          self.num_embeddings = num_embeddings
@@ -774,7 +875,7 @@ index 3cdd289..2da63a5 100644
          self.quant_config = quant_config
          if bias:
 diff --git a/vllm/model_executor/models/config.py b/vllm/model_executor/models/config.py
-index f33779d..ac314c8 100644
+index f33779d..f578c45 100644
 --- a/vllm/model_executor/models/config.py
 +++ b/vllm/model_executor/models/config.py
 @@ -14,7 +14,7 @@ from vllm.utils.math_utils import round_up
@@ -786,19 +887,19 @@ index f33779d..ac314c8 100644
      from vllm.config.cache import MambaDType
  
  
-@@ -29,6 +29,12 @@ class VerifyAndUpdateConfig:
-     @staticmethod
+@@ -30,6 +30,12 @@ class VerifyAndUpdateConfig:
      def verify_and_update_model_config(model_config: "ModelConfig") -> None:
          return
-+
+ 
 +    @staticmethod
 +    def update_model_config_for_parallelism(
 +        model_config: "ModelConfig", parallel_config: "ParallelConfig"
 +    ) -> None:
 +        return
- 
++
  
  class AliceAIForCausalLMConfig(VerifyAndUpdateConfig):
+     @staticmethod
 @@ -971,6 +977,9 @@ class DeepseekV4ForCausalLMConfig(VerifyAndUpdateConfig):
                  vllm_config
              )
@@ -827,7 +928,7 @@ index f33779d..ac314c8 100644
  
  
  class KimiK3ForConditionalGenerationConfig(VerifyAndUpdateConfig):
-@@ -1890,6 +1910,7 @@ MODELS_CONFIG_MAP: dict[str, type[VerifyAndUpdateConfig]] = {
+@@ -1891,6 +1911,7 @@ MODELS_CONFIG_MAP: dict[str, type[VerifyAndUpdateConfig]] = {
      "DeepseekV4ForCausalLM": DeepseekV4ForCausalLMConfig,
      "DeepseekV4ForConditionalGeneration": DeepseekV4ForCausalLMConfig,
      "DeepseekV41ForCausalLM": DeepseekV4ForCausalLMConfig,
@@ -835,6 +936,137 @@ index f33779d..ac314c8 100644
      "DeepseekV32ForCausalLM": DeepseekV32ForCausalLM,
      "DiffusionGemmaForBlockDiffusion": DiffusionGemmaModelForBlockDiffusionConfig,  # noqa: E501
      "EmbeddingGemma2Model": EmbeddingGemma2ModelConfig,
+diff --git a/vllm/model_executor/parameter.py b/vllm/model_executor/parameter.py
+index d147bce..fb827f5 100644
+--- a/vllm/model_executor/parameter.py
++++ b/vllm/model_executor/parameter.py
+@@ -16,6 +16,35 @@ from vllm.distributed import (
+ from vllm.logger import init_logger
+ from vllm.model_executor.utils import copy_weight_
+ 
++
++def copy_tensor_parallel_shard(
++    destination: torch.Tensor,
++    loaded_weight: torch.Tensor,
++    dim: int,
++    start: int,
++    size: int,
++    *,
++    allow_padding: bool = False,
++) -> None:
++    """Load a TP shard directly, zero-filling padding in the destination."""
++    if not allow_padding or start + size <= loaded_weight.shape[dim]:
++        source = loaded_weight.narrow(dim, start, size)
++        assert destination.shape == source.shape
++        copy_weight_(destination, source)
++        return
++
++    shape = list(loaded_weight.shape)
++    shape[dim] = size
++    assert list(destination.shape) == shape
++    available = max(0, loaded_weight.shape[dim] - start)
++    destination.narrow(dim, available, size - available).zero_()
++    if available:
++        copy_weight_(
++            destination.narrow(dim, 0, available),
++            loaded_weight.narrow(dim, start, available),
++        )
++
++
+ __all__ = [
+     "BasevLLMParameter",
+     "PackedvLLMParameter",
+@@ -25,6 +54,7 @@ __all__ = [
+     "GroupQuantScaleParameter",
+     "PackedColumnParameter",
+     "RowvLLMParameter",
++    "copy_tensor_parallel_shard",
+ ]
+ 
+ logger = init_logger(__name__)
+@@ -139,11 +169,14 @@ class _ColumnvLLMParameter(BasevLLMParameter):
+ 
+     def load_column_parallel_weight(self, loaded_weight: torch.Tensor):
+         shard_size = self.data.shape[self.output_dim]
+-        loaded_weight = loaded_weight.narrow(
+-            self.output_dim, self.tp_rank * shard_size, shard_size
++        copy_tensor_parallel_shard(
++            self.data,
++            loaded_weight,
++            self.output_dim,
++            self.tp_rank * shard_size,
++            shard_size,
++            allow_padding=getattr(self, "allow_tp_padding", False),
+         )
+-        assert self.data.shape == loaded_weight.shape
+-        copy_weight_(self.data, loaded_weight)
+ 
+     def load_merged_column_weight(self, loaded_weight: torch.Tensor, **kwargs):
+         shard_offset: int = kwargs["shard_offset"]
+@@ -161,11 +194,14 @@ class _ColumnvLLMParameter(BasevLLMParameter):
+         param_data = self.data
+ 
+         param_data = param_data.narrow(self.output_dim, shard_offset, shard_size)
+-        loaded_weight = loaded_weight.narrow(
+-            self.output_dim, self.tp_rank * shard_size, shard_size
++        copy_tensor_parallel_shard(
++            param_data,
++            loaded_weight,
++            self.output_dim,
++            self.tp_rank * shard_size,
++            shard_size,
++            allow_padding=getattr(self, "allow_tp_padding", False),
+         )
+-        assert param_data.shape == loaded_weight.shape
+-        copy_weight_(param_data, loaded_weight)
+ 
+     def load_qkv_weight(self, loaded_weight: torch.Tensor, **kwargs):
+         shard_offset: int = kwargs["shard_offset"]
+@@ -185,13 +221,15 @@ class _ColumnvLLMParameter(BasevLLMParameter):
+         param_data = self.data
+         shard_id_int = self.tp_rank if shard_id == "q" else self.tp_rank // num_heads
+         param_data = param_data.narrow(self.output_dim, shard_offset, shard_size)
+-        loaded_weight = loaded_weight.narrow(
+-            self.output_dim, shard_id_int * shard_size, shard_size
++        copy_tensor_parallel_shard(
++            param_data,
++            loaded_weight,
++            self.output_dim,
++            shard_id_int * shard_size,
++            shard_size,
++            allow_padding=getattr(self, "allow_tp_padding", False),
+         )
+ 
+-        assert param_data.shape == loaded_weight.shape
+-        copy_weight_(param_data, loaded_weight)
+-
+ 
+ class RowvLLMParameter(BasevLLMParameter):
+     """Parameter class defining weight_loading functionality
+@@ -210,16 +248,15 @@ class RowvLLMParameter(BasevLLMParameter):
+ 
+     def load_row_parallel_weight(self, loaded_weight: torch.Tensor):
+         shard_size = self.data.shape[self.input_dim]
+-        loaded_weight = loaded_weight.narrow(
+-            self.input_dim, self.tp_rank * shard_size, shard_size
++        copy_tensor_parallel_shard(
++            self.data,
++            loaded_weight,
++            self.input_dim,
++            self.tp_rank * shard_size,
++            shard_size,
++            allow_padding=getattr(self, "allow_tp_padding", False),
+         )
+ 
+-        if len(loaded_weight.shape) == 0:
+-            loaded_weight = loaded_weight.reshape(1)
+-
+-        assert self.data.shape == loaded_weight.shape
+-        copy_weight_(self.data, loaded_weight)
+-
+ 
+ class ModelWeightParameter(_ColumnvLLMParameter, RowvLLMParameter):
+     """Parameter class for linear layer weights. Uses both column and
 diff --git a/vllm/model_executor/utils.py b/vllm/model_executor/utils.py
 index 0a4a060..0dda33e 100644
 --- a/vllm/model_executor/utils.py
@@ -903,3 +1135,6 @@ index 0000000..2374027
 +
 +if __name__ == "__main__":
 +    raise SystemExit(main())
+-- 
+2.43.0
+
