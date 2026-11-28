@@ -718,7 +718,15 @@ diff --git a/vllm/model_executor/layers/vocab_parallel_embedding.py b/vllm/model
 index 3cdd289..2da63a5 100644
 --- a/vllm/model_executor/layers/vocab_parallel_embedding.py
 +++ b/vllm/model_executor/layers/vocab_parallel_embedding.py
-@@ -268,6 +268,7 @@ class VocabParallelEmbedding(PluggableLayer):
+@@ -1,6 +1,7 @@
+ # SPDX-License-Identifier: Apache-2.0
+ # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
+ 
++import math
+ from collections.abc import Sequence
+ from dataclasses import dataclass
+ 
+@@ -268,6 +269,7 @@ class VocabParallelEmbedding(PluggableLayer):
          reduce_results: bool = True,
          quant_method: QuantizeMethodBase | None = None,
          parallel_group: GroupCoordinator | None = None,
@@ -726,7 +734,18 @@ index 3cdd289..2da63a5 100644
      ):
          super().__init__()
  
-@@ -329,6 +330,11 @@ class VocabParallelEmbedding(PluggableLayer):
+@@ -286,7 +288,9 @@ class VocabParallelEmbedding(PluggableLayer):
+             self.tp_size = get_tensor_model_parallel_world_size()
+         self.tp_rank = tp_rank
+         self.num_embeddings = num_embeddings
+-        self.padding_size = padding_size
++        # The global padded vocabulary must satisfy both the requested storage
++        # alignment and the TP partitioning constraint for every world size.
++        self.padding_size = math.lcm(padding_size, self.tp_size)
+         self.org_vocab_size = org_num_embeddings or num_embeddings
+         self.num_added_embeddings = num_embeddings - self.org_vocab_size
+         self.org_vocab_size_padded = pad_vocab_size(
+@@ -329,6 +333,11 @@ class VocabParallelEmbedding(PluggableLayer):
          # method must implement the embedding operation. If we are another
          # layer type like ParallelLMHead, this is not important.
          is_embedding_layer = not isinstance(self, ParallelLMHead)
@@ -738,7 +757,7 @@ index 3cdd289..2da63a5 100644
          quant_method_implements_embedding = method_has_implemented_embedding(
              type(quant_method)
          )
-@@ -613,6 +619,7 @@ class ParallelLMHead(VocabParallelEmbedding):
+@@ -613,6 +622,7 @@ class ParallelLMHead(VocabParallelEmbedding):
          *,
          disable_tp: bool = False,
          quant_method: QuantizeMethodBase | None = None,
@@ -746,7 +765,7 @@ index 3cdd289..2da63a5 100644
      ):
          self.has_bias = bias
          super().__init__(
-@@ -625,6 +632,7 @@ class ParallelLMHead(VocabParallelEmbedding):
+@@ -625,6 +635,7 @@ class ParallelLMHead(VocabParallelEmbedding):
              prefix,
              disable_tp=disable_tp,
              quant_method=quant_method,
