@@ -758,7 +758,29 @@ diff --git a/vllm/model_executor/models/config.py b/vllm/model_executor/models/c
 index f33779d..ac314c8 100644
 --- a/vllm/model_executor/models/config.py
 +++ b/vllm/model_executor/models/config.py
-@@ -971,6 +971,9 @@ class DeepseekV4ForCausalLMConfig(VerifyAndUpdateConfig):
+@@ -14,7 +14,7 @@ from vllm.utils.math_utils import round_up
+ if TYPE_CHECKING:
+     from transformers import PreTrainedConfig
+ 
+-    from vllm.config import CacheConfig, ModelConfig, VllmConfig
++    from vllm.config import CacheConfig, ModelConfig, ParallelConfig, VllmConfig
+     from vllm.config.cache import MambaDType
+ 
+ 
+@@ -29,6 +29,12 @@ class VerifyAndUpdateConfig:
+     @staticmethod
+     def verify_and_update_model_config(model_config: "ModelConfig") -> None:
+         return
++
++    @staticmethod
++    def update_model_config_for_parallelism(
++        model_config: "ModelConfig", parallel_config: "ParallelConfig"
++    ) -> None:
++        return
+ 
+ 
+ class AliceAIForCausalLMConfig(VerifyAndUpdateConfig):
+@@ -971,6 +977,9 @@ class DeepseekV4ForCausalLMConfig(VerifyAndUpdateConfig):
                  vllm_config
              )
          _set_deepseek_indexer_logits_dtype(vllm_config)
@@ -768,16 +790,32 @@ index f33779d..ac314c8 100644
  
      @staticmethod
      def verify_and_update_model_config(model_config: "ModelConfig") -> None:
-@@ -994,6 +997,9 @@ class DeepseekV4ForCausalLMConfig(VerifyAndUpdateConfig):
+@@ -994,6 +1003,17 @@ class DeepseekV4ForCausalLMConfig(VerifyAndUpdateConfig):
                  model_config.hf_text_config.quantization_config["quant_method"] = (
                      "deepseek_v4_fp8"
                  )
 +        from spark_ds41.model.config import update_deepseek_v41_model_config
 +
 +        update_deepseek_v41_model_config(model_config)
++
++    @staticmethod
++    def update_model_config_for_parallelism(
++        model_config: "ModelConfig", parallel_config: "ParallelConfig"
++    ) -> None:
++        from spark_ds41.model.config import update_deepseek_v41_parallel_config
++
++        update_deepseek_v41_parallel_config(model_config, parallel_config)
  
  
  class KimiK3ForConditionalGenerationConfig(VerifyAndUpdateConfig):
+@@ -1890,6 +1910,7 @@ MODELS_CONFIG_MAP: dict[str, type[VerifyAndUpdateConfig]] = {
+     "DeepseekV4ForCausalLM": DeepseekV4ForCausalLMConfig,
+     "DeepseekV4ForConditionalGeneration": DeepseekV4ForCausalLMConfig,
+     "DeepseekV41ForCausalLM": DeepseekV4ForCausalLMConfig,
++    "DSparkV41DraftModel": DeepseekV4ForCausalLMConfig,
+     "DeepseekV32ForCausalLM": DeepseekV32ForCausalLM,
+     "DiffusionGemmaForBlockDiffusion": DiffusionGemmaModelForBlockDiffusionConfig,  # noqa: E501
+     "EmbeddingGemma2Model": EmbeddingGemma2ModelConfig,
 diff --git a/vllm/model_executor/utils.py b/vllm/model_executor/utils.py
 index 0a4a060..0dda33e 100644
 --- a/vllm/model_executor/utils.py

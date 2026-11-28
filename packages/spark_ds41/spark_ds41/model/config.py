@@ -1,17 +1,50 @@
-"""DeepSeek-V4.1 model configuration hooks (FP32 head_dtype + TP=3 padding)."""
+"""DeepSeek-V4.1 model configuration hooks (FP32 head_dtype, TP padding, TileLang enforcement)."""
 
 from __future__ import annotations
 
+import os
 from typing import TYPE_CHECKING, Any
 
 import vllm.envs as envs
+from vllm.logger import init_logger
 from vllm.utils.math_utils import round_up
 
 if TYPE_CHECKING:
-    from vllm.config import ModelConfig, VllmConfig
+    from vllm.config import ModelConfig, ParallelConfig, VllmConfig
+
+logger = init_logger(__name__)
+
+_DS41_ARCHITECTURES = frozenset({"DeepseekV41ForCausalLM", "DSparkV41DraftModel"})
+_RETIRED_OPTIONS = (
+    "VLLM_DS41_ENGRAM_OVERLAP",
+    "VLLM_DS41_MARKOV_NVFP4",
+    "VLLM_DS41_DRAFT_NVFP4_HEAD",
+)
+
+
+def _is_deepseek_v41_sm120(model_config: ModelConfig) -> bool:
+    from vllm.platforms import current_platform
+
+    if not (
+        current_platform.is_cuda()
+        and current_platform.is_device_capability_family(120)
+    ):
+        return False
+    arch = getattr(model_config, "architecture", None)
+    if arch in _DS41_ARCHITECTURES:
+        return True
+    if getattr(model_config.hf_config, "model_type", None) == "deepseek_v41":
+        return True
+    hf_text = getattr(model_config, "hf_text_config", None)
+    return getattr(hf_text, "model_type", None) == "deepseek_v41"
 
 
 def update_deepseek_v41_model_config(model_config: ModelConfig) -> None:
+    if not _is_deepseek_v41_sm120(model_config):
+        return
+    # DeepSeek's reference head computes FP32 logits; a BF16 head rounds
+    # them to steps of up to 1/8. An explicit head_dtype override wins;
+    # VLLM_DS41_HEAD_DTYPE sets the default for the target and its drafter.
     if getattr(model_config.hf_config, "head_dtype", None) is None:
         model_config.hf_config.head_dtype = envs.VLLM_DS41_HEAD_DTYPE
 
@@ -19,7 +52,11 @@ def update_deepseek_v41_model_config(model_config: ModelConfig) -> None:
 def _pad_for_tp(model_config: ModelConfig, tp_size: int) -> None:
     if tp_size <= 1:
         return
-    text_config = getattr(model_config.hf_config, "text_config", model_config.hf_config)
+    text_config = getattr(
+        model_config,
+        "hf_text_config",
+        getattr(model_config.hf_config, "text_config", model_config.hf_config),
+    )
     original_heads = getattr(
         text_config,
         "original_num_attention_heads",
@@ -30,14 +67,17 @@ def _pad_for_tp(model_config: ModelConfig, tp_size: int) -> None:
         "original_o_groups",
         getattr(text_config, "o_groups", None),
     )
-    padded_groups = (
-        round_up(original_groups, tp_size) if original_groups is not None else None
-    )
-    padded_heads = (
-        padded_groups * (original_heads // original_groups)
-        if padded_groups is not None and original_heads is not None and original_groups
-        else original_heads
-    )
+    if original_heads is not None and original_groups:
+        if original_heads % original_groups:
+            raise ValueError(
+                "DeepSeek V4.1 attention heads must be divisible by output groups."
+            )
+        padded_groups: int | None = round_up(original_groups, tp_size)
+        padded_heads: int | None = padded_groups * (original_heads // original_groups)
+    else:
+        padded_groups = original_groups
+        padded_heads = original_heads
+
     original_moe_intermediate = getattr(
         text_config,
         "original_moe_intermediate_size",
@@ -59,6 +99,7 @@ def _pad_for_tp(model_config: ModelConfig, tp_size: int) -> None:
         model_config.hf_config,
         getattr(model_config, "hf_text_config", None),
         text_config,
+        getattr(model_config, "model_arch_config", None),
     ):
         if cfg is None or id(cfg) in seen:
             continue
@@ -81,12 +122,82 @@ def _pad_for_tp(model_config: ModelConfig, tp_size: int) -> None:
 
     if hasattr(model_config, "get_model_arch_config"):
         model_config.model_arch_config = model_config.get_model_arch_config()
+    if padded_groups is not None and padded_groups != original_groups:
+        logger.warning(
+            "Padded DeepSeek V4.1 attention for TP%d: heads %d -> %d, "
+            "output groups %d -> %d.",
+            tp_size,
+            original_heads,
+            padded_heads,
+            original_groups,
+            padded_groups,
+        )
+    if (
+        padded_moe_intermediate is not None
+        and padded_moe_intermediate != original_moe_intermediate
+    ):
+        logger.warning(
+            "Padded DeepSeek V4.1 MoE intermediate size for TP%d: "
+            "%d -> %d (%d per rank).",
+            tp_size,
+            original_moe_intermediate,
+            padded_moe_intermediate,
+            padded_moe_intermediate // tp_size,
+        )
+
+
+def update_deepseek_v41_parallel_config(
+    model_config: ModelConfig, parallel_config: ParallelConfig
+) -> None:
+    if not _is_deepseek_v41_sm120(model_config):
+        return
+    _pad_for_tp(model_config, parallel_config.tensor_parallel_size)
 
 
 def update_deepseek_v41_vllm_config(vllm_config: VllmConfig) -> None:
+    if not _is_deepseek_v41_sm120(vllm_config.model_config):
+        return
+    supplied = [name for name in _RETIRED_OPTIONS if name in os.environ]
+    if supplied:
+        raise ValueError(
+            "DeepSeek V4.1 no longer accepts these retired settings: "
+            + ", ".join(supplied)
+        )
+
+    from vllm.v1.attention.backends.registry import AttentionBackendEnum
+
+    # TileLang's kernels run the whole model, drafter included; explicit
+    # per-component backends must name them.
+    backend = AttentionBackendEnum.TILELANG
+    requested = {"attention backend": vllm_config.attention_config.backend}
+    kernel = vllm_config.kernel_config
+    components = {
+        "linear backend": kernel.linear_backend,
+        "MoE backend": kernel.moe_backend,
+    }
+    spec = vllm_config.speculative_config
+    if spec is not None:
+        requested["speculative attention backend"] = spec.attention_backend
+        components["speculative MoE backend"] = spec.moe_backend
+    for name, value in requested.items():
+        if value not in (None, backend):
+            raise ValueError(
+                f"DeepSeek V4.1 requires the {backend.name} {name}, "
+                f"got {value.name}."
+            )
+    for name, value in components.items():
+        if value not in (None, "auto", "tilelang"):
+            raise ValueError(
+                f"DeepSeek V4.1 requires the tilelang {name}, got {value}."
+            )
+    vllm_config.attention_config.backend = backend
+    kernel.linear_backend = kernel.moe_backend = "tilelang"
+    # Prefill chunks end at absolute multiples of long_prefill_token_threshold
+    # (temperature-0 determinism), whatever else the step holds.
+    vllm_config.scheduler_config.align_prefill_chunks = True
+
     tp_size = vllm_config.parallel_config.tensor_parallel_size
     _pad_for_tp(vllm_config.model_config, tp_size)
-    spec = vllm_config.speculative_config
     if spec is not None and spec.draft_model_config is not None:
         draft_tp = spec.draft_tensor_parallel_size or tp_size
         update_deepseek_v41_model_config(spec.draft_model_config)

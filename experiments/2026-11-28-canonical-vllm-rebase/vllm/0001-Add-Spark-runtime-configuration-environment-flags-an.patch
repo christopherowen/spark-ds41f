@@ -93,6 +93,32 @@ index 0ad8103..2e90ceb 100644
      "inkling",
      "kimi_k3",
      "cohere",
+@@ -1668,10 +1669,24 @@ class ModelConfig:
+         cls = MODELS_CONFIG_MAP.get(architecture, None)
+         if cls is not None:
+             cls.verify_and_update_model_config(self)
+ 
++    def _update_model_config_for_parallelism(
++        self, parallel_config: ParallelConfig
++    ) -> None:
++        architecture = self.architecture
++        if architecture is None:
++            return
++
++        from vllm.model_executor.models.config import MODELS_CONFIG_MAP
++
++        config = MODELS_CONFIG_MAP.get(architecture)
++        if config is not None:
++            config.update_model_config_for_parallelism(self, parallel_config)
++
+     def verify_with_parallel_config(
+         self,
+         parallel_config: ParallelConfig,
+     ) -> None:
++        self._update_model_config_for_parallelism(parallel_config)
+         if parallel_config.enable_hc_sp and parallel_config.tensor_parallel_size > 1:
+             if not current_platform.is_cuda_alike():
+                 raise ValueError("--enable-hc-sp currently requires CUDA or ROCm")
 diff --git a/vllm/config/observability.py b/vllm/config/observability.py
 index 248fef0..eb21d19 100644
 --- a/vllm/config/observability.py
