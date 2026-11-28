@@ -55,10 +55,11 @@ diff --git a/src/graph/connect.cc b/src/graph/connect.cc
 index f56051e..1244756 100644
 --- a/src/graph/connect.cc
 +++ b/src/graph/connect.cc
-@@ -385,6 +385,11 @@ NCCL_PARAM(SwitchlessBidirectional, "SWITCHLESS_BIDIRECTIONAL", 0);
+@@ -385,7 +385,12 @@ NCCL_PARAM(SwitchlessBidirectional, "SWITCHLESS_BIDIRECTIONAL", 0);
  
  static ncclResult_t balanceSwitchlessRings(struct ncclComm* comm, int* ringPrev, int* ringNext) {
    int nranks = comm->nRanks, channels = comm->nChannels;
+   if (nranks <= 1) return ncclSuccess;
 +  int mode = ncclParamSwitchlessBidirectional();
 +  if (mode < 1 || mode > 2 || (mode == 2 && channels != 2 && channels % 4 != 0)) {
 +    WARN("SWITCHLESS_BIDIRECTIONAL mode 2 needs two or a multiple of four channels");

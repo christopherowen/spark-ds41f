@@ -28,7 +28,7 @@ diff --git a/src/graph/connect.cc b/src/graph/connect.cc
 index 9746f56..f56051e 100644
 --- a/src/graph/connect.cc
 +++ b/src/graph/connect.cc
-@@ -377,6 +377,43 @@ void exchangeValues(int* v0, int* v1) {
+@@ -377,6 +377,44 @@ void exchangeValues(int* v0, int* v1) {
  
  NCCL_PARAM(UnpackDoubleNChannels, "UNPACK_DOUBLE_NCHANNELS", 1);
  
@@ -40,6 +40,7 @@ index 9746f56..f56051e 100644
 +
 +static ncclResult_t balanceSwitchlessRings(struct ncclComm* comm, int* ringPrev, int* ringNext) {
 +  int nranks = comm->nRanks, channels = comm->nChannels;
++  if (nranks <= 1) return ncclSuccess;
 +  if ((nranks != 3 && nranks != 4) || comm->nNodes != nranks ||
 +      channels < 2 || (channels & 1) || comm->sharedRes->owner != comm) {
 +    WARN("SWITCHLESS_BIDIRECTIONAL needs 3 or 4 nodes, one rank per node, an even channel count >=2 and unshared resources");
