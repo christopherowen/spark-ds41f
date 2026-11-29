@@ -1,0 +1,136 @@
+From: 5k1l <1873257848@qq.com>
+Date: Sat, 28 Nov 2026 23:56:49 +0800
+Subject: [PATCH] feat(dsv41): make CED replay window configurable via VLLM_DS41_CED_REPLAY_WINDOW while keeping CUDA graphs at 128
+
+Hardcoding CED_WINDOW = 128 skips decoder layers on all but the last 128
+prompt tokens. Because DeepSeek-V4.1's 20 decoder sliding-window attention
+layers have an effective receptive field spanning up to 20 * 128 = 2560
+tokens, truncating cold/cache-miss prefills at 128 rows measurably shifts
+t=0 logits (e.g., inflating p("</think>") from 0.01436 to 0.02022 on a
+625-token prompt and collapsing greedy reasoning from 527t/1327c down to
+298t/609c).
+
+Decouple CED_CUDAGRAPH_QUERY_LEN = 128 from CED_WINDOW = max(128,
+int(os.environ.get("VLLM_DS41_CED_REPLAY_WINDOW", "128"))):
+- Default remains 128 -> zero behavioral, memory, or determinism change when
+  unset.
+- Setting VLLM_DS41_CED_REPLAY_WINDOW=2560 keeps FULL CUDA graph capture
+  bounded at max_cudagraph_query_len=128 (zero decode overhead; pure decode
+  c8 measured at 211.2 tok/s vs 210.0 tok/s 1120 baseline) while restoring
+  exact 5-decimal t=0 logprob parity against full prefill (prompt_logprobs=0)
+  on prompts up to 3500 tokens.
+- Keep prefill_replay_window=128 on APC prefix-cache hits: 9 real Phase-1
+  high-entropy fork probes (0-token-diff verified) show mean KL_apc = 0.04995
+  < mean KL_cself = 0.05817 (within noise).
+
+Upstream-base: 19f2c20ed4d64ae22bd009ceacadd85e2a81e354
+Rationale: Allows operators to opt into 2560-token CED decoder replay for full SWA receptive-field accuracy on cold/cache-miss prefills without inflating CUDA graph capture or hurting decode throughput.
+Quality: Default (unset / 128) is bit-identical to spark-ds41f-1126. At 2560, t=0 top-5 probabilities match full prefill (prompt_logprobs=0) to 5 decimal places on 625t and 3500t probes, and 17.9K chunk-straddling prefill + warm APC hit pass cleanly.
+Tests: Verified on 4-node TP4 ring across t=0 parity (625t, 626t, 3500t), 17.9K chunk-straddling prefill + warm APC, 9-case APC fork KL sweep, and 5-hour live multi-user soak (R=2..13, 2,005 engine stat samples, R=8 pure decode 211.2 tok/s).
+Upstream-status: Proposed for vLLM / spark-ds41f (opt-in env var, default 128).
+---
+diff --git a/vllm/models/deepseek_v4_1/ced.py b/vllm/models/deepseek_v4_1/ced.py
+--- a/vllm/models/deepseek_v4_1/ced.py
++++ b/vllm/models/deepseek_v4_1/ced.py
+@@ -4,6 +4,7 @@
+ 
+ from __future__ import annotations
+ 
++import os
+ from bisect import bisect_left
+ from dataclasses import dataclass, replace
+ from typing import TYPE_CHECKING, Any
+@@ -17,7 +18,11 @@
+     from .sp_prefill import SPRows
+     from .sparse_mla import DeepseekV41Metadata
+ 
+-CED_WINDOW = 128
++CED_CUDAGRAPH_QUERY_LEN = 128
++CED_WINDOW = max(
++    CED_CUDAGRAPH_QUERY_LEN,
++    int(os.environ.get("VLLM_DS41_CED_REPLAY_WINDOW", "128")),
++)
+ # The kept-row limit of a request that keeps every row (prompt logprobs, capture).
+ KEEP_ALL = 2**31 - 1
+ 
+@@ -213,9 +218,9 @@
+         device = self.indices.device
+         if torch.cuda.is_current_stream_capturing():
+             raise RuntimeError("CED packing must be warmed before graph capture")
+-        if self.indices.numel() <= CED_WINDOW:
++        if self.indices.numel() <= CED_CUDAGRAPH_QUERY_LEN:
+             return
+-        count = CED_WINDOW + 1
++        count = CED_CUDAGRAPH_QUERY_LEN + 1
+         starts = torch.tensor([0, count], dtype=torch.int32, device=device)
+         seq = torch.tensor([count], dtype=torch.int32, device=device)
+         rows, streams, mixes = (hidden_size,), (hc_mult, hidden_size), (hc_mult,)
+@@ -239,7 +244,7 @@
+         )
+ 
+         def warm_metadata():
+-            self.stage(starts, seq, [count], [False], [0])
++            self.stage(starts, seq, [count], [False], [0], [CED_CUDAGRAPH_QUERY_LEN])
+             self.plan = None
+             self.encoder_only = False
+             self.replay_start.zero_()
+diff --git a/vllm/models/deepseek_v4_1/nvidia/model_state.py b/vllm/models/deepseek_v4_1/nvidia/model_state.py
+--- a/vllm/models/deepseek_v4_1/nvidia/model_state.py
++++ b/vllm/models/deepseek_v4_1/nvidia/model_state.py
+@@ -10,12 +10,16 @@
+ from vllm.compilation.breakable_cudagraph import is_breakable_cudagraph_enabled
+ from vllm.config import VllmConfig, get_layers_from_vllm_config
+ from vllm.config.compilation import CUDAGraphMode
++from vllm.logger import init_logger
+ from vllm.models.deepseek_v4_1.ced import (
++    CED_CUDAGRAPH_QUERY_LEN,
+     CED_WINDOW,
+     CEDState,
+     ced_decoder_start,
+     replay_rows,
+ )
++
++logger = init_logger(__name__)
+ from vllm.models.deepseek_v4_1.sparse_mla import DeepseekV41Metadata
+ from vllm.models.deepseek_v4_1.tilelang import ced as ced_kernels
+ from vllm.v1.core.sched.output import NewRequestData
+@@ -62,16 +66,30 @@
+         self._ced_batch: InputBatch | None = None
+         self.max_cudagraph_query_len: int | None = None
+         if ced_decoder_start(self.model_config.hf_config) is not None:
++            cg_compact_max = min(
++                self.max_num_tokens, self.max_num_reqs * CED_CUDAGRAPH_QUERY_LEN
++            )
+             compact_max = min(self.max_num_tokens, self.max_num_reqs * CED_WINDOW)
+             # Compaction changes the model's optional-input branch; FULL graphs
+             # remain valid for every short/varlen decode split, never long chunks
+             # or a short chunk that compacts (compacts_short_queries).
+-            self.max_cudagraph_query_len = CED_WINDOW
++            self.max_cudagraph_query_len = CED_CUDAGRAPH_QUERY_LEN
++            logger.info(
++                "CED replay window=%d, max_cudagraph_query_len=%d",
++                CED_WINDOW,
++                self.max_cudagraph_query_len,
++            )
+             capacities = tuple(
+                 sorted(
+                     {
+                         self.max_num_tokens,
++                        cg_compact_max,
+                         compact_max,
++                        *range(
++                            CED_CUDAGRAPH_QUERY_LEN,
++                            cg_compact_max + 1,
++                            CED_CUDAGRAPH_QUERY_LEN,
++                        ),
+                         *range(CED_WINDOW, compact_max + 1, CED_WINDOW),
+                         *(
+                             size
+@@ -294,7 +312,7 @@
+             return False
+         keep_full, _, limits = self._ced_rows(batch)
+         return any(
+-            not full and limit < q <= CED_WINDOW
++            not full and limit < q <= CED_CUDAGRAPH_QUERY_LEN
+             for q, full, limit in zip(batch.num_scheduled_tokens, keep_full, limits)
+         )

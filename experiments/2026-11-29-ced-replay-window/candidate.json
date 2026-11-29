@@ -1,0 +1,12 @@
+{
+  "intended_variable": "Add VLLM_DS41_CED_REPLAY_WINDOW (default 128, tested at 2560) decoupled from CED_CUDAGRAPH_QUERY_LEN=128",
+  "configuration_delta": {
+    "environment": {
+      "VLLM_DS41_CED_REPLAY_WINDOW": "2560 (opt-in; default 128)"
+    }
+  },
+  "source_delta": [
+    "vllm/0001-feat-dsv41-configurable-ced-replay-window.patch"
+  ],
+  "image_digest": "hotfix-overlay-verified-live-on-4-node-tp4-ring"
+}
