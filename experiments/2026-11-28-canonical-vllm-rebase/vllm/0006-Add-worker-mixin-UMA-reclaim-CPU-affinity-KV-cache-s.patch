@@ -1,4 +1,4 @@
-From f5df688368d415485b56a669c580bafd35d6ad81 Mon Sep 17 00:00:00 2001
+From e7d5a395a8cb331edc551f3725c50051b2b78481 Mon Sep 17 00:00:00 2001
 From: Christopher Owen <christopher@owen.dev>
 Date: Sat, 28 Nov 2026 15:00:00 +0000
 Subject: [PATCH] Add worker mixin, UMA reclaim, CPU affinity, KV-cache
@@ -6,6 +6,7 @@ Subject: [PATCH] Add worker mixin, UMA reclaim, CPU affinity, KV-cache
 
 ---
  vllm/entrypoints/cli/serve.py                |  10 ++
+ vllm/utils/gc_utils.py                       |   7 +
  vllm/utils/mem_utils.py                      |  31 +++-
  vllm/v1/attention/backend.py                 |   6 +-
  vllm/v1/attention/backends/registry.py       |   1 +
@@ -14,10 +15,10 @@ Subject: [PATCH] Add worker mixin, UMA reclaim, CPU affinity, KV-cache
  vllm/v1/core/single_type_kv_cache_manager.py |   5 +-
  vllm/v1/executor/multiproc_executor.py       |  73 ++++++++--
  vllm/v1/kv_cache_interface.py                | 140 +++++++++++++++++++
- vllm/v1/worker/gpu_worker.py                 |  86 ++++++++++--
+ vllm/v1/worker/gpu_worker.py                 | 101 +++++++++++--
  vllm/v1/worker/utils.py                      |  10 ++
  vllm/v1/worker/workspace.py                  |  46 +++++-
- 12 files changed, 401 insertions(+), 25 deletions(-)
+ 13 files changed, 423 insertions(+), 25 deletions(-)
 
 diff --git a/vllm/entrypoints/cli/serve.py b/vllm/entrypoints/cli/serve.py
 index abf010517..8978bcd5f 100644
@@ -48,6 +49,42 @@ index abf010517..8978bcd5f 100644
      with launch_core_engines(
          vllm_config, executor_class, collect_stats, addresses
      ) as engine_launch:
+diff --git a/vllm/utils/gc_utils.py b/vllm/utils/gc_utils.py
+index bc3261a25..8483e6ed0 100644
+--- a/vllm/utils/gc_utils.py
++++ b/vllm/utils/gc_utils.py
+@@ -99,8 +99,11 @@ def freeze_gc_for_cudagraph_capture():
+     a finalized Triton kernel unloads its module. Opt out with
+     VLLM_ENABLE_CUDAGRAPH_GC=1.
+     """
++    from spark_ds41.worker.mem_utils import trim_host_heap
++
+     gc_was_enabled = gc.isenabled()
+     gc.collect()
++    trim_host_heap()
+     should_freeze = not envs.VLLM_ENABLE_CUDAGRAPH_GC
+     if should_freeze:
+         gc.freeze()
+@@ -112,6 +115,7 @@ def freeze_gc_for_cudagraph_capture():
+             try:
+                 gc.unfreeze()
+                 gc.collect()
++                trim_host_heap()
+             finally:
+                 if gc_was_enabled:
+                     gc.enable()
+@@ -127,8 +131,11 @@ def freeze_gc_heap() -> None:
+     """
+     # Garbage collect all generations, then run a fast collection on gen 0
+     # only in case the initial collection created more cyclic garbage.
++    from spark_ds41.worker.mem_utils import trim_host_heap
++
+     gc.collect()
+     gc.collect(0)
++    trim_host_heap()
+     # Freeze all GC tracked objects
+     gc.freeze()
+ 
 diff --git a/vllm/utils/mem_utils.py b/vllm/utils/mem_utils.py
 index 1cc9284f4..1208f7fd5 100644
 --- a/vllm/utils/mem_utils.py
@@ -512,7 +549,7 @@ index 743274fa1..7df733e1a 100644
 +            for spec in kv_cache_specs.values()
 +        )
 diff --git a/vllm/v1/worker/gpu_worker.py b/vllm/v1/worker/gpu_worker.py
-index fb7d00e58..e890e3187 100644
+index fb7d00e58..034f848e8 100644
 --- a/vllm/v1/worker/gpu_worker.py
 +++ b/vllm/v1/worker/gpu_worker.py
 @@ -240,7 +240,10 @@ class AsyncIntermediateTensors(IntermediateTensors):
@@ -634,7 +671,23 @@ index fb7d00e58..e890e3187 100644
  
              msg = (
                  f"Initial free memory {format_gib(self.init_snapshot.free_memory)} "
-@@ -1072,7 +1127,18 @@ class Worker(WorkerBase):
+@@ -953,6 +1008,15 @@ class Worker(WorkerBase):
+     @instrument(span_name="Allocate KV cache")
+     def initialize_from_config(self, kv_cache_config: KVCacheConfig) -> None:
+         """Allocate GPU KV cache with the specified kv_cache_config."""
++        # Reclaim temporary profiling/tuning allocations on every rank before
++        # allocating the serving pool, including when its size is explicit.
++        from spark_ds41.worker.mem_utils import trim_host_heap
++
++        gc.collect()
++        torch.accelerator.synchronize()
++        torch.accelerator.empty_cache()
++        trim_host_heap()
++
+         # Update local config with adjusted num blocks after profiling,
+         # so that it's available to the warmup stage.
+         self.cache_config.num_gpu_blocks = kv_cache_config.num_blocks
+@@ -1072,7 +1136,18 @@ class Worker(WorkerBase):
      def compile_or_warm_up_model(self) -> CompilationTimes:
          # Warmup forwards record expert load like real ones.
          with self.model_runner.eplb.suppress():
@@ -654,7 +707,20 @@ index fb7d00e58..e890e3187 100644
  
      def _compile_or_warm_up_model(self) -> CompilationTimes:
          if self.cache_config.enable_extensible_kv_cache:
-@@ -1895,6 +1961,10 @@ class Worker(WorkerBase):
+@@ -1132,6 +1207,12 @@ class Worker(WorkerBase):
+         ):
+             # A workspace resize after capture frees what the graphs point at.
+             warmup_kernels(self.model_runner, self.execute_model, self.sample_tokens)
++            from spark_ds41.worker.mem_utils import trim_host_heap
++
++            gc.collect()
++            torch.accelerator.synchronize()
++            torch.accelerator.empty_cache()
++            trim_host_heap()
+         if self.cache_config.enable_extensible_kv_cache:
+             kv_cache = self.model_runner.extensible_kv_cache
+             assert kv_cache is not None
+@@ -1895,6 +1976,10 @@ class Worker(WorkerBase):
              self.model_runner.on_target_weights_replaced()
  
      def shutdown(self) -> None:
