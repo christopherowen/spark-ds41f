@@ -22,14 +22,14 @@ Upstream status: Deferred idx expansion candidate for upstream; runner mixin loc
  vllm/v1/worker/gpu/buffer_utils.py           |  93 ++-
  vllm/v1/worker/gpu/cudagraph_utils.py        | 398 ++++++++--
  vllm/v1/worker/gpu/input_batch.py            | 251 ++++++-
- vllm/v1/worker/gpu/model_runner.py           | 723 +++++++++++++++----
+ vllm/v1/worker/gpu/model_runner.py           | 726 +++++++++++++++----
  vllm/v1/worker/gpu/model_states/interface.py |  14 +
  vllm/v1/worker/gpu/sample/output.py          |   4 +-
  vllm/v1/worker/gpu/sample/sampler.py         |   7 +
  vllm/v1/worker/gpu/spec_decode/__init__.py   |  11 +
  vllm/v1/worker/gpu/states.py                 |  32 +-
  vllm/v1/worker/workspace.py                  |   6 +
- 11 files changed, 1397 insertions(+), 213 deletions(-)
+ 11 files changed, 1399 insertions(+), 214 deletions(-)
 
 diff --git a/vllm/v1/worker/gpu/async_utils.py b/vllm/v1/worker/gpu/async_utils.py
 index 21c5a8c22..1d012fa4b 100644
@@ -1276,7 +1276,7 @@ index f5ca37a71..6963f625e 100644
          idx_mapping,
          expanded_idx_mapping,
 diff --git a/vllm/v1/worker/gpu/model_runner.py b/vllm/v1/worker/gpu/model_runner.py
-index 46c364388..34fef93e0 100644
+index 46c364388..015a0b4f5 100644
 --- a/vllm/v1/worker/gpu/model_runner.py
 +++ b/vllm/v1/worker/gpu/model_runner.py
 @@ -49,6 +49,7 @@ from vllm.distributed.aux_output_connector.worker import (
@@ -1551,12 +1551,24 @@ index 46c364388..34fef93e0 100644
  
          if self.is_pooling_model and self.is_last_pp_rank:
              self.pooling_runner = PoolingRunner(self.model, self.vllm_config)
-@@ -760,20 +841,72 @@ class GPUModelRunner(LoRAModelRunnerMixin):
+@@ -760,20 +841,73 @@ class GPUModelRunner(LoRAModelRunnerMixin):
          attn_cg_support = attn_cg_support.narrow(*additional_attn_cg_support)
          # The speculator clears the flag at load time when the checkpoint has
          # no confidence head, so it holds the effective value.
 -        self.adaptive_verification = maybe_create_adaptive_verification_manager(
 -            enable_adaptive_verification=getattr(
+-                self.speculator, "enable_adaptive_verification", False
+-            ),
+-            attn_groups=self.attn_groups,
+-            req_states=self.req_states,
+-            query_start_loc=self.input_buffers.query_start_loc,
+-            num_bonus_tokens=self.model_state.num_new_sampled_tokens_per_step,
+-            max_total_logits=get_max_chunk_logits(self.vocab_size),
+-            vllm_config=self.vllm_config,
+-            target_layer_names=target_attn_layer_names,
+-            additional_attn_cg_support=additional_attn_cg_support,
+-            copy_admitted_drafts_to_host=self.batch_sharder is not None,
+-        )
 +        if self._use_spark_tilelang and getattr(
 +            self.speculator, "enable_adaptive_verification", False
 +        ):
@@ -1577,6 +1589,7 @@ index 46c364388..34fef93e0 100644
 +                "additional_attn_cg_support": additional_attn_cg_support,
 +                "planned_confidences": self.copy_drafter is not None,
 +                "tp_invariant_confidence": True,
++                "copy_admitted_drafts_to_host": self.batch_sharder is not None,
 +                "calibrated_confidence": lambda: bool(
 +                    (
 +                        getattr(
@@ -1607,20 +1620,9 @@ index 46c364388..34fef93e0 100644
 +                        _av_kw[_k] = _v
 +            self.adaptive_verification = _spark_av_factory(**_av_kw)
 +        else:
-+                self.adaptive_verification = maybe_create_adaptive_verification_manager(
++            self.adaptive_verification = maybe_create_adaptive_verification_manager(
 +                enable_adaptive_verification=getattr(
-                 self.speculator, "enable_adaptive_verification", False
--            ),
--            attn_groups=self.attn_groups,
--            req_states=self.req_states,
--            query_start_loc=self.input_buffers.query_start_loc,
--            num_bonus_tokens=self.model_state.num_new_sampled_tokens_per_step,
--            max_total_logits=get_max_chunk_logits(self.vocab_size),
--            vllm_config=self.vllm_config,
--            target_layer_names=target_attn_layer_names,
--            additional_attn_cg_support=additional_attn_cg_support,
--            copy_admitted_drafts_to_host=self.batch_sharder is not None,
--        )
++                    self.speculator, "enable_adaptive_verification", False
 +                ),
 +                attn_groups=self.attn_groups,
 +                req_states=self.req_states,
@@ -1637,7 +1639,7 @@ index 46c364388..34fef93e0 100644
  
          self.block_tables = BlockTables(
              block_sizes=[g.block_size for g in kv_cache_groups],
-@@ -782,6 +915,11 @@ class GPUModelRunner(LoRAModelRunnerMixin):
+@@ -782,6 +916,11 @@ class GPUModelRunner(LoRAModelRunnerMixin):
              max_num_blocks_per_group=max_num_blocks_per_group,
              device=self.device,
              slot_mapping_enabled=[g.uses_slot_mapping for g in kv_cache_groups],
@@ -1649,7 +1651,7 @@ index 46c364388..34fef93e0 100644
              dcp_sharded=[g.dcp_sharded for g in kv_cache_groups],
              sliding_window_reach=[g.sliding_window_reach for g in kv_cache_groups],
              cp_size=self.dcp_size,
-@@ -833,6 +971,10 @@ class GPUModelRunner(LoRAModelRunnerMixin):
+@@ -833,6 +972,10 @@ class GPUModelRunner(LoRAModelRunnerMixin):
              lora_capture_cases=self.lora_capture_cases,
              varlen_decode=self.adaptive_verification is not None,
              ubatch_runner=self.ubatch_runner,
@@ -1660,7 +1662,7 @@ index 46c364388..34fef93e0 100644
          )
          if self.cache_config.kv_sharing_fast_prefill and self.pcp_manager is None:
              self.fast_prefill = FastPrefillHelper(
-@@ -914,6 +1056,7 @@ class GPUModelRunner(LoRAModelRunnerMixin):
+@@ -914,6 +1057,7 @@ class GPUModelRunner(LoRAModelRunnerMixin):
      def _dummy_run(
          self,
          num_tokens: int,
@@ -1668,7 +1670,7 @@ index 46c364388..34fef93e0 100644
          *args,
          skip_attn: bool = False,
          uniform_decode: bool = False,
-@@ -923,23 +1066,40 @@ class GPUModelRunner(LoRAModelRunnerMixin):
+@@ -923,23 +1067,40 @@ class GPUModelRunner(LoRAModelRunnerMixin):
          valid_dummy_state_slots: bool = False,
          randomize_inputs: bool = False,
          num_active_loras: int | None = None,
@@ -1717,7 +1719,7 @@ index 46c364388..34fef93e0 100644
              assert self.speculative_config is not None
              draft_slots = self.speculative_config.max_num_new_slots_for_drafting
              # Every request needs its query tokens plus its draft slots.
-@@ -1002,6 +1162,8 @@ class GPUModelRunner(LoRAModelRunnerMixin):
+@@ -1002,6 +1163,8 @@ class GPUModelRunner(LoRAModelRunnerMixin):
                  context_len=context_len,
                  valid_dummy_state_slots=valid_dummy_state_slots,
                  randomize_inputs=randomize_inputs,
@@ -1726,7 +1728,7 @@ index 46c364388..34fef93e0 100644
              )
          self.kv_connector.set_disabled(False)
  
-@@ -1090,6 +1252,7 @@ class GPUModelRunner(LoRAModelRunnerMixin):
+@@ -1090,6 +1253,7 @@ class GPUModelRunner(LoRAModelRunnerMixin):
              self.sampler.add_request(req_idx, warmup_params)
          self.sampler.apply_staged_writes()
          self.sampler(logits, dummy_input_batch)
@@ -1734,7 +1736,7 @@ index 46c364388..34fef93e0 100644
  
      @torch.inference_mode()
      def _dummy_pooler_run(self, hidden_states: torch.Tensor) -> None:
-@@ -1119,6 +1282,7 @@ class GPUModelRunner(LoRAModelRunnerMixin):
+@@ -1119,6 +1283,7 @@ class GPUModelRunner(LoRAModelRunnerMixin):
              is_profile=True,
              randomize_inputs=randomize_inputs,
          )
@@ -1742,7 +1744,7 @@ index 46c364388..34fef93e0 100644
  
          # Only run sampler/pooler on last PP rank (non-last ranks return None).
          if self.is_last_pp_rank:
-@@ -1187,8 +1351,11 @@ class GPUModelRunner(LoRAModelRunnerMixin):
+@@ -1187,8 +1352,11 @@ class GPUModelRunner(LoRAModelRunnerMixin):
          compilation_counter.num_gpu_runner_capture_triggers += 1
  
          start_time = time.perf_counter()
@@ -1754,7 +1756,7 @@ index 46c364388..34fef93e0 100644
              start_free_gpu_memory = torch.accelerator.get_memory_info()[0]
  
              with self.maybe_setup_dummy_loras(self.lora_config):
-@@ -1221,24 +1388,39 @@ class GPUModelRunner(LoRAModelRunnerMixin):
+@@ -1221,24 +1389,39 @@ class GPUModelRunner(LoRAModelRunnerMixin):
                          self.cudagraph_manager.capture_stream,
                      )
                      if self.speculator is not None:
@@ -1799,7 +1801,7 @@ index 46c364388..34fef93e0 100644
  
          end_time = time.perf_counter()
          elapsed_time = end_time - start_time
-@@ -1253,6 +1435,10 @@ class GPUModelRunner(LoRAModelRunnerMixin):
+@@ -1253,6 +1436,10 @@ class GPUModelRunner(LoRAModelRunnerMixin):
  
      @torch.inference_mode()
      def profile_adaptive_verification(self) -> None:
@@ -1810,7 +1812,7 @@ index 46c364388..34fef93e0 100644
          """Seed adaptive verification's cost curves from timed dummy runs, which
          read KV context from the committed blocks."""
          assert self.adaptive_verification is not None
-@@ -1319,6 +1505,12 @@ class GPUModelRunner(LoRAModelRunnerMixin):
+@@ -1319,6 +1506,12 @@ class GPUModelRunner(LoRAModelRunnerMixin):
              # Streaming input update: request already exists from a prior
              # chunk. Remove old state so it can be cleanly re-added below
              # with the updated prompt_token_ids and mm_features.
@@ -1823,7 +1825,7 @@ index 46c364388..34fef93e0 100644
              self._remove_request(req_id)
  
              prompt_len = new_req_data.prompt_len
-@@ -1333,6 +1525,8 @@ class GPUModelRunner(LoRAModelRunnerMixin):
+@@ -1333,6 +1526,8 @@ class GPUModelRunner(LoRAModelRunnerMixin):
              req_index = self.req_states.req_id_to_index[req_id]
              if self.adaptive_verification is not None:
                  self.adaptive_verification.add_request(req_index)
@@ -1832,7 +1834,7 @@ index 46c364388..34fef93e0 100644
              if self.speculator is not None:
                  self.speculator.add_request(req_index, new_req_data)
  
-@@ -1370,6 +1564,12 @@ class GPUModelRunner(LoRAModelRunnerMixin):
+@@ -1370,6 +1565,12 @@ class GPUModelRunner(LoRAModelRunnerMixin):
          if scheduler_output.scheduled_new_reqs:
              self.req_states.apply_staged_writes()
              self.model_state.apply_staged_writes()
@@ -1845,7 +1847,7 @@ index 46c364388..34fef93e0 100644
              if self.sampler is not None:
                  self.sampler.apply_staged_writes()
  
-@@ -1426,10 +1626,12 @@ class GPUModelRunner(LoRAModelRunnerMixin):
+@@ -1426,10 +1627,12 @@ class GPUModelRunner(LoRAModelRunnerMixin):
                  num_reqs, num_toks, max_query_len, decode_graph_eligible=True
              )
  
@@ -1860,7 +1862,7 @@ index 46c364388..34fef93e0 100644
          )
  
          numtoks_iter = map(num_tokens_per_req.__getitem__, req_ids)
-@@ -1502,7 +1704,7 @@ class GPUModelRunner(LoRAModelRunnerMixin):
+@@ -1502,7 +1705,7 @@ class GPUModelRunner(LoRAModelRunnerMixin):
          num_tokens_after_padding = max(num_tokens, batch_desc.num_tokens)
          assert num_tokens > 0
          is_padding = self.input_buffers.is_padding[:num_tokens_after_padding]
@@ -1869,7 +1871,7 @@ index 46c364388..34fef93e0 100644
              is_padding[:num_tokens].fill_(False)
              is_padding[num_tokens:].fill_(True)
  
-@@ -1514,8 +1716,11 @@ class GPUModelRunner(LoRAModelRunnerMixin):
+@@ -1514,8 +1717,11 @@ class GPUModelRunner(LoRAModelRunnerMixin):
          )
          num_reqs = len(req_ids)
  
@@ -1882,7 +1884,7 @@ index 46c364388..34fef93e0 100644
          num_draft_tokens_per_req = None
          if not draft_tokens and self.model_state.num_new_sampled_tokens_per_step == 1:
              # No draft token scheduled (common case).
-@@ -1574,18 +1779,55 @@ class GPUModelRunner(LoRAModelRunnerMixin):
+@@ -1574,18 +1780,55 @@ class GPUModelRunner(LoRAModelRunnerMixin):
          query_start_loc_np[num_reqs + 1 :] = num_tokens
          query_start_loc = self.input_buffers.query_start_loc
          async_tensor_h2d(query_start_loc_np, out=query_start_loc)
@@ -1903,8 +1905,8 @@ index 46c364388..34fef93e0 100644
 +                    expanded_idx_mapping,
 +                    expanded_local_pos,
 +                ) = _realloc
-+                num_admitted_draft_tokens = (
-+                    adaptive_verification._batch_draft_capacity[:num_reqs]
++                num_admitted_draft_tokens = getattr(
++                    adaptive_verification, "step_admitted_draft_tokens", None
 +                )
 +                _fused_expand = True
 +            else:
@@ -1948,7 +1950,7 @@ index 46c364388..34fef93e0 100644
          query_start_loc_np = query_start_loc_np[: num_reqs_padded + 1]
          query_start_loc = query_start_loc[: num_reqs_padded + 1]
  
-@@ -1611,6 +1853,30 @@ class GPUModelRunner(LoRAModelRunnerMixin):
+@@ -1611,6 +1854,30 @@ class GPUModelRunner(LoRAModelRunnerMixin):
          )
          seq_lens = self.input_buffers.seq_lens[:num_reqs_padded]
  
@@ -1979,7 +1981,7 @@ index 46c364388..34fef93e0 100644
          # Some input token ids are directly read from the last sampled tokens
          # and draft tokens. Also, get the logits indices to sample tokens from.
          logits_indices = combine_sampled_and_draft_tokens(
-@@ -1620,10 +1886,12 @@ class GPUModelRunner(LoRAModelRunnerMixin):
+@@ -1620,10 +1887,12 @@ class GPUModelRunner(LoRAModelRunnerMixin):
              query_start_loc,
              seq_lens,
              self.req_states.prefill_len.gpu,
@@ -1993,7 +1995,7 @@ index 46c364388..34fef93e0 100644
          )
  
          fast_prefill = None
-@@ -1696,6 +1964,14 @@ class GPUModelRunner(LoRAModelRunnerMixin):
+@@ -1696,6 +1965,14 @@ class GPUModelRunner(LoRAModelRunnerMixin):
          )
          if self.pcp_manager is not None:
              input_batch = self.pcp_manager.partition_batch(input_batch, batch_desc)
@@ -2008,7 +2010,7 @@ index 46c364388..34fef93e0 100644
          return input_batch
  
      def prepare_attn(
-@@ -1742,6 +2018,36 @@ class GPUModelRunner(LoRAModelRunnerMixin):
+@@ -1742,6 +2019,36 @@ class GPUModelRunner(LoRAModelRunnerMixin):
          input_batch: InputBatch,
          grammar_output: GrammarOutput | None,
      ) -> tuple[SamplerOutput, torch.Tensor, torch.Tensor]:
@@ -2045,7 +2047,7 @@ index 46c364388..34fef93e0 100644
          shard_metadata = None
          global_input_batch = input_batch
          if self.batch_sharder is not None:
-@@ -1762,10 +2068,17 @@ class GPUModelRunner(LoRAModelRunnerMixin):
+@@ -1762,10 +2069,17 @@ class GPUModelRunner(LoRAModelRunnerMixin):
              )
              logits = logits[:, : self.vocab_size]
          else:
@@ -2066,7 +2068,7 @@ index 46c364388..34fef93e0 100644
              logits.index_fill_(-1, self.masked_token_ids, float("-inf"))
  
          # A diffusion prefill has no logit rows even when a bitmask row
-@@ -1792,12 +2105,24 @@ class GPUModelRunner(LoRAModelRunnerMixin):
+@@ -1792,12 +2106,24 @@ class GPUModelRunner(LoRAModelRunnerMixin):
              # Rejection sampling for spec decoding.
              assert self.rejection_sampler is not None
              assert self.speculator is not None
@@ -2091,7 +2093,7 @@ index 46c364388..34fef93e0 100644
  
          if shard_metadata is not None:
              # Gather the sharded sampler outputs from the TP ranks into a single
-@@ -1872,6 +2197,8 @@ class GPUModelRunner(LoRAModelRunnerMixin):
+@@ -1872,6 +2198,8 @@ class GPUModelRunner(LoRAModelRunnerMixin):
          context_len: int = 0,
          valid_dummy_state_slots: bool = False,
          randomize_inputs: bool = False,
@@ -2100,7 +2102,7 @@ index 46c364388..34fef93e0 100644
      ) -> ModelRunnerOutput | IntermediateTensors | None:
          if not dummy_run:
              self.draft_tokens_handler.begin_step(scheduler_output)
-@@ -1930,6 +2257,21 @@ class GPUModelRunner(LoRAModelRunnerMixin):
+@@ -1930,6 +2258,21 @@ class GPUModelRunner(LoRAModelRunnerMixin):
              # cross-attention cache with dynamic encoder outputs.
              skip_compiled = True
  
@@ -2122,7 +2124,7 @@ index 46c364388..34fef93e0 100644
          batch_desc, dp_sync_state = dispatch_cg_and_sync_dp(
              self.cudagraph_manager,
              num_reqs,
-@@ -1938,13 +2280,14 @@ class GPUModelRunner(LoRAModelRunnerMixin):
+@@ -1938,13 +2281,14 @@ class GPUModelRunner(LoRAModelRunnerMixin):
              self.dp_size,
              self.dp_rank,
              max_query_len=max_query_len,
@@ -2139,7 +2141,7 @@ index 46c364388..34fef93e0 100644
              allow_skip_drafts=scheduler_output.skip_drafts,
          )
  
-@@ -2032,6 +2375,21 @@ class GPUModelRunner(LoRAModelRunnerMixin):
+@@ -2032,6 +2376,21 @@ class GPUModelRunner(LoRAModelRunnerMixin):
                          self.max_model_len,
                          input_block_tables=block_tables,
                      )
@@ -2161,7 +2163,7 @@ index 46c364388..34fef93e0 100644
  
          if self.dcp_size > 1 and not (dummy_run and skip_attn_for_dummy_run):
              input_buffers = self.input_buffers
-@@ -2062,33 +2420,63 @@ class GPUModelRunner(LoRAModelRunnerMixin):
+@@ -2062,33 +2421,63 @@ class GPUModelRunner(LoRAModelRunnerMixin):
                  for_capture=dummy_run and batch_desc.cg_mode == CUDAGraphMode.FULL,
              )
          elif not (dummy_run and skip_attn_for_dummy_run):
@@ -2252,7 +2254,7 @@ index 46c364388..34fef93e0 100644
  
          input_ids = input_batch.input_ids
          inputs_embeds = None
-@@ -2182,6 +2570,12 @@ class GPUModelRunner(LoRAModelRunnerMixin):
+@@ -2182,6 +2571,12 @@ class GPUModelRunner(LoRAModelRunnerMixin):
              # For piecewise and eager mode, just call model().
              batch_descriptor = BatchDescriptor(
                  num_tokens=input_batch.num_tokens_after_padding,
@@ -2265,7 +2267,7 @@ index 46c364388..34fef93e0 100644
                  num_active_loras=batch_desc.num_active_loras,
              )
  
-@@ -2194,6 +2588,7 @@ class GPUModelRunner(LoRAModelRunnerMixin):
+@@ -2194,6 +2589,7 @@ class GPUModelRunner(LoRAModelRunnerMixin):
                  and dp_sync_state.num_tokens_across_dp,
                  batch_descriptor=batch_descriptor,
                  ubatch_slices=ubatch_slices,
@@ -2273,7 +2275,7 @@ index 46c364388..34fef93e0 100644
                  slot_mapping=slot_mappings_by_layer,
                  skip_compiled=skip_compiled,
                  is_padding=input_batch.is_padding,
-@@ -2272,6 +2667,18 @@ class GPUModelRunner(LoRAModelRunnerMixin):
+@@ -2272,6 +2668,18 @@ class GPUModelRunner(LoRAModelRunnerMixin):
              return self.pp_handler.send_positions(
                  output_intermediate_tensors, model_inputs["positions"]
              )[: input_batch.num_tokens]
@@ -2292,7 +2294,7 @@ index 46c364388..34fef93e0 100644
          return None
  
      @torch.inference_mode()
-@@ -2426,8 +2833,47 @@ class GPUModelRunner(LoRAModelRunnerMixin):
+@@ -2426,8 +2834,47 @@ class GPUModelRunner(LoRAModelRunnerMixin):
          if self.speculator is not None:
              assert self.sampler is not None
              if isinstance(self.speculator, DraftModelSpeculator):
@@ -2342,7 +2344,7 @@ index 46c364388..34fef93e0 100644
                  )
              spec_hidden_states = get_drafter_hidden_states(
                  self.model, draft_hidden_states
-@@ -2445,7 +2891,7 @@ class GPUModelRunner(LoRAModelRunnerMixin):
+@@ -2445,7 +2892,7 @@ class GPUModelRunner(LoRAModelRunnerMixin):
                      self.req_states.next_prefill_tokens,
                      self.sampler.sampling_states.temperature.gpu,
                      self.sampler.sampling_states.seeds.gpu,
@@ -2351,7 +2353,7 @@ index 46c364388..34fef93e0 100644
                      dp_sync_state=dp_sync_state,
                      mm_inputs=mm_inputs,
                  )
-@@ -2453,13 +2899,30 @@ class GPUModelRunner(LoRAModelRunnerMixin):
+@@ -2453,13 +2900,30 @@ class GPUModelRunner(LoRAModelRunnerMixin):
                  self.pcp_manager.sync_drafts(
                      draft_tokens, input_batch.idx_mapping, self.speculator.draft_logits
                  )
@@ -2388,7 +2390,7 @@ index 46c364388..34fef93e0 100644
  
          if self.num_speculative_steps > 0:
              # Spec-decode and diffusion LLMs both use draft tokens but the latter does
-@@ -2472,6 +2935,9 @@ class GPUModelRunner(LoRAModelRunnerMixin):
+@@ -2472,6 +2936,9 @@ class GPUModelRunner(LoRAModelRunnerMixin):
              if self.pp_handler is not None and num_spec_tokens > 0:
                  self.pp_handler.broadcast_drafts(draft_tokens)
  
@@ -2398,7 +2400,7 @@ index 46c364388..34fef93e0 100644
          if defer_kv_finalize:
              self.kv_connector.finalize_step()
          model_runner_output.ec_connector_output = ec_connector_output
-@@ -2490,6 +2956,13 @@ class GPUModelRunner(LoRAModelRunnerMixin):
+@@ -2490,6 +2957,13 @@ class GPUModelRunner(LoRAModelRunnerMixin):
          draft_tokens = self.req_states.draft_tokens[input_batch.idx_mapping]
          # -1 marks a draft slot without a draft token.
          num_drafted = (draft_tokens != -1).sum(dim=-1)

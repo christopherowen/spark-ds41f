@@ -1501,3 +1501,79 @@ def test_post_update_num_computed_tokens(num_reqs, idx_dtype):
         tli._DTYPES[idx_dtype]
     )
     assert declared == tli.post_update_num_computed_tokens_key(tli._DTYPES[idx_dtype])
+
+
+def test_adaptive_verification_copy_admitted_drafts_to_host():
+    """Canonical batch_sharder contract: disabled factory accepts canonical kwargs
+    without attn_cg_support, and copy_admitted_drafts_to_host publishes
+    AdmittedDraftCounts(.wait()) iff 0 < draft_budget < sum(scheduled_drafts)."""
+    from spark_ds41.spec_decode.adaptive_verification import (
+        AdmittedDraftCounts,
+        AdaptiveVerificationManager,
+        maybe_create_adaptive_verification_manager,
+    )
+
+    query_start_loc = torch.zeros(MAX_REQS + 1, dtype=torch.int32, device=DEVICE)
+    req_states = SimpleNamespace(
+        num_speculative_steps=DRAFTS,
+        max_num_reqs=MAX_REQS,
+        max_num_batched_tokens=MAX_TOKENS,
+        device=DEVICE,
+        req_id_to_index={"r0": 0, "r1": 1},
+        num_computed_tokens_np=np.array([16] * MAX_REQS, dtype=np.int32),
+        prefill_len=SimpleNamespace(np=np.array([8] * MAX_REQS, dtype=np.int32)),
+    )
+    assert (
+        maybe_create_adaptive_verification_manager(
+            enable_adaptive_verification=False,
+            attn_groups=[],
+            req_states=req_states,
+            query_start_loc=query_start_loc,
+            num_bonus_tokens=1,
+            max_total_logits=128,
+            vllm_config=SimpleNamespace(),
+            target_layer_names=None,
+            additional_attn_cg_support=None,
+            copy_admitted_drafts_to_host=True,
+        )
+        is None
+    )
+
+    mgr = AdaptiveVerificationManager(
+        req_states,
+        query_start_loc,
+        num_bonus_tokens=1,
+        max_total_logits=6,  # 2 bonus + at most 4 drafts out of 10 scheduled
+        row_cost=0.0,
+        copy_admitted_drafts_to_host=True,
+    )
+    mgr.add_request(0)
+    mgr.add_request(1)
+    mgr.apply_staged_writes()
+    mgr._confidence_probs[0] = torch.tensor(
+        [0.95, 0.90, 0.85, 0.10, 0.05], device=DEVICE
+    )
+    mgr._confidence_probs[1] = torch.tensor(
+        [0.80, 0.20, 0.10, 0.05, 0.01], device=DEVICE
+    )
+    total = mgr.get_num_tokens(
+        {"r0": 1 + DRAFTS, "r1": 1 + DRAFTS},
+        {"r0": [1] * DRAFTS, "r1": [2] * DRAFTS},
+    )
+    assert total == 6
+    idx = torch.tensor([0, 1], dtype=torch.int64, device=DEVICE)
+    _, _, budget, _, _ = mgr.reallocate_drafts(["r0", "r1"], idx)
+    assert budget == 4
+    assert isinstance(mgr.step_admitted_draft_tokens, AdmittedDraftCounts)
+    admitted_np = mgr.step_admitted_draft_tokens.wait()
+    assert admitted_np.tolist() == [3, 1]
+
+    # Non-binding step (all scheduled drafts admitted) leaves step_admitted_draft_tokens None.
+    mgr._max_total_logits = 128
+    mgr.get_num_tokens(
+        {"r0": 1 + DRAFTS, "r1": 1 + DRAFTS},
+        {"r0": [1] * DRAFTS, "r1": [2] * DRAFTS},
+    )
+    _, _, budget2, _, _ = mgr.reallocate_drafts(["r0", "r1"], idx)
+    assert budget2 == 2 * DRAFTS
+    assert mgr.step_admitted_draft_tokens is None

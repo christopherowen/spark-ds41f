@@ -22,6 +22,7 @@ from vllm.v1.worker.gpu.attn_utils import (
     get_attn_cg_support,
     get_query_lens_mismatch_unsupported_backend,
 )
+from vllm.v1.worker.gpu.spec_decode.adaptive_verification import AdmittedDraftCounts
 from spark_ds41.sampling.tilelang_inputs import DeadRows
 
 logger = init_logger(__name__)
@@ -132,6 +133,7 @@ class AdaptiveVerificationManager:
         wide_row_cost_knee: int = WIDE_ROW_COST_KNEE,
         calibrated_wide_row_cost_scale: float = CALIBRATED_WIDE_ROW_COST_SCALE,
         max_cudagraph_tokens: int = 0,
+        copy_admitted_drafts_to_host: bool = False,
     ):
         self.req_states = req_states
         self.num_speculative_steps = req_states.num_speculative_steps
@@ -191,6 +193,15 @@ class AdaptiveVerificationManager:
         )
         self._num_non_draft_tokens = torch.empty_like(query_start_loc[:-1])
         self._cu_num_logits = torch.empty_like(query_start_loc)
+        self._copy_admitted_drafts_to_host = bool(copy_admitted_drafts_to_host)
+        self.step_admitted_draft_tokens: AdmittedDraftCounts | None = None
+        if self._copy_admitted_drafts_to_host:
+            self._admitted_drafts_cpu = torch.empty(
+                max_num_reqs,
+                dtype=torch.int32,
+                pin_memory=device.type == "cuda",
+            )
+            self._admitted_drafts_event = torch.cuda.Event(blocking=True)
 
         # Two D2H slots preserve stale inputs for budget selection.
         self._stale_confidences = [
@@ -909,6 +920,23 @@ class AdaptiveVerificationManager:
             num_tokens,
             drafted=draft_budget > 0,
         )
+        admitted_drafts: AdmittedDraftCounts | None = None
+        if self._copy_admitted_drafts_to_host and (
+            0 < draft_budget < int(scheduled_drafts.sum())
+        ):
+            admitted_cpu = self._admitted_drafts_cpu[:num_reqs]
+            if capacities.is_cuda:
+                current_stream = torch.cuda.current_stream(self.req_states.device)
+                self._copy_stream.wait_stream(current_stream)
+                with stream(self._copy_stream, current_stream):
+                    admitted_cpu.copy_(capacities, non_blocking=True)
+                    self._admitted_drafts_event.record()
+            else:
+                admitted_cpu.copy_(capacities)
+            admitted_drafts = AdmittedDraftCounts(
+                admitted_cpu, self._admitted_drafts_event
+            )
+        self.step_admitted_draft_tokens = admitted_drafts
         return (
             self._cu_num_logits[: num_reqs + 1],
             self.query_start_loc,
@@ -922,7 +950,7 @@ def maybe_create_adaptive_verification_manager(
     *,
     enable_adaptive_verification: bool,
     attn_groups: list[list["AttentionGroup"]],
-    attn_cg_support: "AttentionCGSupportInfo",
+    attn_cg_support: "AttentionCGSupportInfo | None" = None,
     req_states: "RequestState",
     query_start_loc: torch.Tensor,
     num_bonus_tokens: int,
@@ -938,6 +966,7 @@ def maybe_create_adaptive_verification_manager(
     planned_confidences: bool = False,
     tp_invariant_confidence: bool = False,
     calibrated_confidence: bool | Callable[[], bool] = False,
+    copy_admitted_drafts_to_host: bool = False,
 ) -> AdaptiveVerificationManager | None:
     if not enable_adaptive_verification:
         return None
@@ -957,7 +986,7 @@ def maybe_create_adaptive_verification_manager(
         )
 
     target_attn_cg_support = attn_cg_support
-    if target_layer_names is not None:
+    if target_attn_cg_support is None or target_layer_names is not None:
         target_attn_cg_support = get_attn_cg_support(
             attn_groups,
             vllm_config,
@@ -1032,6 +1061,7 @@ def maybe_create_adaptive_verification_manager(
             )
             or 0
         ),
+        copy_admitted_drafts_to_host=copy_admitted_drafts_to_host,
     )
 
 _TRITON_REFS = frozenset(('_assign_draft_token_budget',))
