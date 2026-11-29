@@ -804,7 +804,7 @@ def test_logprob_token_ids_of_every_token(async_scheduling):
     )
     run = drive(scheduler, worker, async_scheduling=async_scheduling)
 
-    processor = OutputProcessor(None, log_stats=False)
+    processor = OutputProcessor(None, collect_stats=False)
     processor.add_request(
         EngineCoreRequest(
             request_id="a",
@@ -927,7 +927,7 @@ def test_prompt_logprobs_reach_the_response(async_scheduling, output_kind):
     worker = ScriptedWorker(scheduler, {"a": SAY_HI}, 2, draft_errors={("a", 1): 999})
     run = drive(scheduler, worker, async_scheduling=async_scheduling)
 
-    processor = OutputProcessor(None, log_stats=False)
+    processor = OutputProcessor(None, collect_stats=False)
     processor.add_request(
         EngineCoreRequest(
             request_id="a",
@@ -1063,7 +1063,7 @@ def test_streamed_tokens_with_stream_interval(async_scheduling, stream_interval)
     worker = ScriptedWorker(scheduler, {"a": SAY_HI}, 2, draft_errors={("a", 1): 999})
     run = drive(scheduler, worker, async_scheduling=async_scheduling)
 
-    processor = OutputProcessor(None, log_stats=False, stream_interval=stream_interval)
+    processor = OutputProcessor(None, collect_stats=False, stream_interval=stream_interval)
     processor.add_request(
         EngineCoreRequest(
             request_id="a",
