@@ -211,7 +211,7 @@ class DeepseekV41Backend(AttentionBackend):
 
     @classmethod
     def get_preferred_block_size(cls, default_block_size):
-        return CacheConfig.DEFAULT_DS41_BLOCK_SIZE
+        return 256
 
     @classmethod
     def get_supported_head_sizes(cls):

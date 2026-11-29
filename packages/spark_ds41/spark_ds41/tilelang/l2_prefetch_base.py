@@ -595,6 +595,21 @@ def configure_persisting_l2(device: torch.device, request: str | None = None) ->
 # ---------------------------------------------------------------------------
 
 
+try:
+    from vllm.compilation.breakable_cudagraph import (
+        BreakableCUDAGraphCapture as _BreakableCUDAGraphCapture,
+    )
+except Exception:  # noqa: BLE001
+    _BreakableCUDAGraphCapture = None  # type: ignore[assignment,misc]
+
+try:
+    from vllm.compilation.monitor import (
+        is_cudagraph_capturing_enabled as _is_cudagraph_capturing_enabled,
+    )
+except Exception:  # noqa: BLE001
+    _is_cudagraph_capturing_enabled = None  # type: ignore[assignment]
+
+
 def _prefetch_allowed() -> bool:
     """Use the prefetch stream only in runtime or regular FULL capture.
 
@@ -606,22 +621,17 @@ def _prefetch_allowed() -> bool:
     reuse by the following capture.  Regular FULL capture and serving execution
     remain eligible.
     """
-    try:
-        from vllm.compilation.breakable_cudagraph import BreakableCUDAGraphCapture
-
-        if BreakableCUDAGraphCapture.current() is not None:
-            return False
-    except Exception:  # noqa: BLE001
-        pass
-    try:
-        from vllm.compilation.monitor import is_cudagraph_capturing_enabled
-
+    if (
+        _BreakableCUDAGraphCapture is not None
+        and _BreakableCUDAGraphCapture.current() is not None
+    ):
+        return False
+    if _is_cudagraph_capturing_enabled is not None:
         return (
-            not is_cudagraph_capturing_enabled()
+            not _is_cudagraph_capturing_enabled()
             or torch.cuda.is_current_stream_capturing()
         )
-    except Exception:  # noqa: BLE001
-        return True
+    return True
 
 
 class L2Prefetcher:

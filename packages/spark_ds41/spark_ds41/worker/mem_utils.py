@@ -121,13 +121,14 @@ def _get_c10_mi_collect() -> Callable[[bool], None] | None:
     return None
 
 
-def reclaim_uma_memory(
+def release_memory_to_os(
     device: torch.types.Device | None = None,
     *,
-    synchronize: bool = False,
+    synchronize: bool = True,
+    empty_cache: bool = True,
 ) -> None:
-    """Collect unreachable Python objects, release cached device allocator
-    blocks, and return unused host heap pages to the OS.
+    """Collect unreachable Python objects, optionally empty the device allocator
+    cache, and return unused host heap pages (mimalloc + ptmalloc) to the OS.
     """
     gc.collect()
     if torch.cuda.is_available():
@@ -136,8 +137,20 @@ def reclaim_uma_memory(
                 torch.accelerator.synchronize()
             else:
                 torch.accelerator.synchronize(device)
-        torch.accelerator.empty_cache()
+        if empty_cache:
+            torch.accelerator.empty_cache()
     trim_host_heap()
+
+
+def reclaim_uma_memory(
+    device: torch.types.Device | None = None,
+    *,
+    synchronize: bool = False,
+) -> None:
+    """Collect unreachable Python objects, release cached device allocator
+    blocks, and return unused host heap pages to the OS.
+    """
+    release_memory_to_os(device=device, synchronize=synchronize, empty_cache=True)
 
 
 _mlock_state_lock = threading.Lock()

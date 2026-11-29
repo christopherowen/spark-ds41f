@@ -1,7 +1,7 @@
-From 5a3edf5003f5c564d4781239d939b63ad36e378a Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Christopher Owen <3221756+christopherowen@users.noreply.github.com>
-Date: Sun, 29 Nov 2026 16:52:19 +0100
-Subject: [PATCH 6/9] Add worker mixin, RoCE fail-stop guard, KV-cache zeroing
+Date: Sun, 29 Nov 2026 23:56:33 +0100
+Subject: [PATCH] Add worker mixin, RoCE fail-stop guard, KV-cache zeroing
  skip, and workspace
 
 Wire SparkWorkerMixin into GPU Worker with RoCE fail-stop error attribution on
@@ -18,8 +18,9 @@ Quality impact: Exact KV isolation and NaN-poison verification; fail-stop safety
 Tests: packages/spark_ds41/tests/; tests/v1/kv_cache/
 Upstream status: uses_only_written_slots candidate for upstream; worker hooks local.
 ---
+ vllm/compilation/monitor.py                  |  13 ++
  vllm/entrypoints/cli/serve.py                |  10 ++
- vllm/utils/gc_utils.py                       |   7 +
+ vllm/utils/gc_utils.py                       |  14 ++
  vllm/utils/mem_utils.py                      |  31 +++-
  vllm/v1/attention/backend.py                 |   6 +-
  vllm/v1/attention/backends/registry.py       |   1 +
@@ -30,8 +31,29 @@ Upstream status: uses_only_written_slots candidate for upstream; worker hooks lo
  vllm/v1/worker/gpu_worker.py                 | 162 +++++++++++++++++--
  vllm/v1/worker/utils.py                      |  93 ++++++++++-
  vllm/v1/worker/workspace.py                  |  46 +++++-
- 12 files changed, 441 insertions(+), 38 deletions(-)
+ 13 files changed, 461 insertions(+), 38 deletions(-)
 
+diff --git a/vllm/compilation/monitor.py b/vllm/compilation/monitor.py
+index 7023c29fd..dc709dd57 100644
+--- a/vllm/compilation/monitor.py
++++ b/vllm/compilation/monitor.py
+@@ -93,3 +93,16 @@ def monitor_profiling_run(tag: str = "") -> Generator[None, None, None]:
+         log_prefix,
+         elapsed,
+     )
++
++
++cudagraph_capturing_enabled: bool = False
++
++
++def set_cudagraph_capturing_enabled(enabled: bool) -> None:
++    global cudagraph_capturing_enabled
++    cudagraph_capturing_enabled = enabled
++
++
++def is_cudagraph_capturing_enabled() -> bool:
++    """Return whether the model runner is preparing or capturing CUDA graphs."""
++    return cudagraph_capturing_enabled
 diff --git a/vllm/entrypoints/cli/serve.py b/vllm/entrypoints/cli/serve.py
 index abf010517..8978bcd5f 100644
 --- a/vllm/entrypoints/cli/serve.py
@@ -62,22 +84,33 @@ index abf010517..8978bcd5f 100644
          vllm_config, executor_class, collect_stats, addresses
      ) as engine_launch:
 diff --git a/vllm/utils/gc_utils.py b/vllm/utils/gc_utils.py
-index bc3261a25..8483e6ed0 100644
+index bc3261a25..71a4cb39a 100644
 --- a/vllm/utils/gc_utils.py
 +++ b/vllm/utils/gc_utils.py
-@@ -99,8 +99,11 @@ def freeze_gc_for_cudagraph_capture():
+@@ -99,8 +99,17 @@ def freeze_gc_for_cudagraph_capture():
      a finalized Triton kernel unloads its module. Opt out with
      VLLM_ENABLE_CUDAGRAPH_GC=1.
      """
 +    from spark_ds41.worker.mem_utils import trim_host_heap
++    from vllm.compilation.monitor import (
++        is_cudagraph_capturing_enabled,
++        set_cudagraph_capturing_enabled,
++    )
 +
++    was_capturing_enabled = is_cudagraph_capturing_enabled()
++    set_cudagraph_capturing_enabled(True)
      gc_was_enabled = gc.isenabled()
      gc.collect()
 +    trim_host_heap()
      should_freeze = not envs.VLLM_ENABLE_CUDAGRAPH_GC
      if should_freeze:
          gc.freeze()
-@@ -112,6 +115,7 @@ def freeze_gc_for_cudagraph_capture():
+@@ -108,10 +117,12 @@ def freeze_gc_for_cudagraph_capture():
+     try:
+         yield
+     finally:
++        set_cudagraph_capturing_enabled(was_capturing_enabled)
+         if should_freeze:
              try:
                  gc.unfreeze()
                  gc.collect()
@@ -85,7 +118,7 @@ index bc3261a25..8483e6ed0 100644
              finally:
                  if gc_was_enabled:
                      gc.enable()
-@@ -127,8 +131,11 @@ def freeze_gc_heap() -> None:
+@@ -127,8 +138,11 @@ def freeze_gc_heap() -> None:
      """
      # Garbage collect all generations, then run a fast collection on gen 0
      # only in case the initial collection created more cyclic garbage.
@@ -951,3 +984,6 @@ index 5abbcf56f..ec51876d1 100644
          self._locked: bool = False
  
      @staticmethod
+-- 
+2.43.0
+
