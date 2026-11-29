@@ -16,9 +16,16 @@ from pathlib import Path
 import pytest
 import torch
 
-_SCALE_CODES = (
+import spark_ds41
+
+_CANDIDATE_CODES = (
     Path(__file__).resolve().parents[3]
     / "spark_ds41/tilelang/scale_codes.py"
+)
+_SCALE_CODES = (
+    _CANDIDATE_CODES
+    if _CANDIDATE_CODES.is_file()
+    else Path(spark_ds41.__file__).resolve().parent / "tilelang/scale_codes.py"
 )
 
 

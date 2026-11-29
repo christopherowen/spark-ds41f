@@ -20,7 +20,7 @@ if not (
 
 pytest.importorskip("tilelang")
 
-from tests_spark.kernels.deepseek_v41_contracts import (  # noqa: E402
+from tests.kernels.deepseek_v41_contracts import (  # noqa: E402
     INF,
     NAN,
     assert_finite_equal,

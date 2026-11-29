@@ -18,7 +18,7 @@ Upstream status: Local deployment integration seam.
 ---
  requirements/cuda.txt        |   2 +-
  vllm/_custom_ops.py          |  14 +--
- vllm/config/engram.py        |  23 ++++-
+ vllm/config/engram.py        |  54 +++++++++-
  vllm/config/kernel.py        |   2 +
  vllm/config/model.py         |  15 +++
  vllm/config/observability.py |   2 +-
@@ -29,7 +29,7 @@ Upstream status: Local deployment integration seam.
  vllm/envs.py                 | 193 +++++++++++++++++++++++++++++++++++
  vllm/forward_context.py      |  12 +++
  vllm/sampling_params.py      |   4 +
- 13 files changed, 504 insertions(+), 17 deletions(-)
+ 13 files changed, 533 insertions(+), 19 deletions(-)
 
 diff --git a/requirements/cuda.txt b/requirements/cuda.txt
 index 4a8d286e4..86a3943bc 100644
@@ -77,9 +77,18 @@ index 30690dd10..c873e2d7c 100644
          out,
          input_ids,
 diff --git a/vllm/config/engram.py b/vllm/config/engram.py
-index 93507db76..1d8ed4037 100644
+index 93507db76..6815e3b3d 100644
 --- a/vllm/config/engram.py
 +++ b/vllm/config/engram.py
+@@ -3,7 +3,7 @@
+ 
+ from typing import TYPE_CHECKING, Literal, Self
+ 
+-from pydantic import Field, model_validator
++from pydantic import Field, PrivateAttr, model_validator
+ 
+ from vllm.config.utils import CompileFactors, config, get_compile_factors
+ 
 @@ -48,6 +48,13 @@ class EngramConfig:
      Grace host memory when enabled and HBM when disabled."""
  
@@ -94,7 +103,16 @@ index 93507db76..1d8ed4037 100644
      """Keep Qwen4Exp PLE tables in the checkpoint files and read each step's
      rows on the host instead of allocating the table. Takes precedence over
      cpu_offload."""
-@@ -113,6 +120,10 @@ class EngramConfig:
+@@ -106,6 +113,8 @@ class EngramConfig:
+     NIC's address-translation cache on nearly every row, which can make large
+     fetches several times slower."""
+ 
++    _preflighted_ram_bytes: int | None = PrivateAttr(default=None)
++
+     peer_group_store: str | None = None
+     """File through which a peer group's engines meet once at startup. Required
+     with `peer_group_size`: the same path for every engine, reachable by all of
+@@ -113,6 +122,10 @@ class EngramConfig:
  
      @model_validator(mode="after")
      def _validate_shared_memory(self) -> Self:
@@ -105,7 +123,48 @@ index 93507db76..1d8ed4037 100644
          if self.dp_shared_memory and not self.cpu_offload:
              raise ValueError("dp_shared_memory requires cpu_offload=True")
          if self.use_thp and (not self.cpu_offload or self.dp_shared_memory):
-@@ -252,5 +263,15 @@ class EngramConfig:
+@@ -142,7 +155,9 @@ class EngramConfig:
+             )
+         return self
+ 
+-    def verify_model_config(self, model_config: "ModelConfig | None") -> None:
++    def verify_model_config(
++        self, model_config: "ModelConfig | None", tp_size: int = 1
++    ) -> None:
+         """Reject Engram configuration for models without n-gram embeddings."""
+         field = (
+             _NGRAM_LAYER_FIELDS.get(model_config.architecture)
+@@ -181,6 +196,29 @@ class EngramConfig:
+                     "Qwen4Exp Engram pool is incompatible with disk_offload "
+                     "and embedding_across_dp"
+                 )
++        if self.table_memory == "ram" and field == "engram_layer_ids":
++            from vllm.platforms import current_platform
++
++            if current_platform.is_cuda():
++                from vllm.model_executor.model_loader import weight_utils
++
++                num_embeddings = (
++                    getattr(model_config.hf_text_config, "engram_num_embeddings", ())
++                    or ()
++                )
++                table_bytes = sum(
++                    (((int(n) + tp_size - 1) // tp_size + 3) // 4) * 4 * 264
++                    for n in num_embeddings
++                )
++                if self._preflighted_ram_bytes != table_bytes:
++                    avail = weight_utils._get_available_ram_bytes()
++                    required = (4 << 30) + table_bytes
++                    if avail < required:
++                        raise ValueError(
++                            f"Insufficient RAM for table_memory='ram': "
++                            f"need {required} bytes, available {avail} bytes"
++                        )
++                    self._preflighted_ram_bytes = table_bytes
+ 
+     def resolve_dp_shared_memory(
+         self,
+@@ -252,5 +290,15 @@ class EngramConfig:
          # The store only matters at startup; a per-launch path must not
          # invalidate the compile cache.
          return get_compile_factors(

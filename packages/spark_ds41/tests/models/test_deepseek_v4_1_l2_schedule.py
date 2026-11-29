@@ -230,9 +230,10 @@ def test_decode_shared_experts_launch_after_router_gate():
         _shared_experts=_Shared(),
         gate=None,
         _sequence_parallel_context=nullcontext,
-        _maybe_dispatch=lambda h, r: (h, r),
+        _maybe_dispatch=lambda h, r: (h, r, None),
         _maybe_combine=lambda s, h: h,
         _maybe_apply_shared_experts=lambda *a, **k: None,
+        moe_config=SimpleNamespace(dp_size=1),
         _quant_method=SimpleNamespace(
             modular_experts=experts,
             topk_indices_dtype=torch.int64,
@@ -243,6 +244,9 @@ def test_decode_shared_experts_launch_after_router_gate():
             forward_modular=lambda **kwargs: (events.append("routed"), "routed_out")[1],
         ),
         router=_Router(),
+    )
+    runner._spark_fused_experts = MoERunner._spark_fused_experts.__get__(
+        runner, MoERunner
     )
     runner._apply_quant_method = MoERunner._apply_quant_method.__get__(
         runner, MoERunner

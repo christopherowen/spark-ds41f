@@ -18,12 +18,12 @@ Upstream status: Local GB10 unified-memory loader seam.
 ---
  vllm/model_executor/model_loader/__init__.py  |  5 ++
  .../model_loader/base_loader.py               | 16 ++++++
- .../model_loader/default_loader.py            | 28 +++++++++++
- .../model_loader/dummy_loader.py              | 23 +++++++++
- .../model_loader/reload/layerwise.py          | 41 ++++++++++++++--
- vllm/model_executor/model_loader/utils.py     | 28 ++++++++++-
- .../model_loader/weight_utils.py              | 49 ++++++++++++++++---
- 7 files changed, 177 insertions(+), 13 deletions(-)
+ .../model_loader/default_loader.py            | 34 ++++++++++++
+ .../model_loader/dummy_loader.py              | 23 ++++++++
+ .../model_loader/reload/layerwise.py          | 41 +++++++++++++-
+ vllm/model_executor/model_loader/utils.py     | 28 +++++++++-
+ .../model_loader/weight_utils.py              | 55 ++++++++++++++++---
+ 7 files changed, 188 insertions(+), 14 deletions(-)
 
 diff --git a/vllm/model_executor/model_loader/__init__.py b/vllm/model_executor/model_loader/__init__.py
 index ef9714737..8d5f451db 100644
@@ -82,7 +82,7 @@ index 17ed747c9..716732126 100644
          return model
  
 diff --git a/vllm/model_executor/model_loader/default_loader.py b/vllm/model_executor/model_loader/default_loader.py
-index 762b588ef..95a3ba2a5 100644
+index 762b588ef..a919ba9ff 100644
 --- a/vllm/model_executor/model_loader/default_loader.py
 +++ b/vllm/model_executor/model_loader/default_loader.py
 @@ -87,6 +87,13 @@ class DefaultModelLoader(BaseModelLoader):
@@ -157,16 +157,22 @@ index 762b588ef..95a3ba2a5 100644
                      )
          else:
              if extra_config.get("enable_multithread_load"):
-@@ -420,6 +443,8 @@ class DefaultModelLoader(BaseModelLoader):
+@@ -420,6 +443,14 @@ class DefaultModelLoader(BaseModelLoader):
              fall_back_to_pt=getattr(model, "fall_back_to_pt_during_load", True),
              allow_patterns_overrides=getattr(model, "allow_patterns_overrides", None),
              is_unused_weight=getattr(model, "is_unused_checkpoint_weight", None),
-+            weight_name_prefixes=getattr(model, "weight_name_prefixes", None),
-+            file_weight_filter=getattr(model, "should_load_weight", None),
++            weight_name_prefixes=(
++                getattr(model, "checkpoint_weight_name_prefixes", None)
++                or getattr(model, "weight_name_prefixes", None)
++            ),
++            file_weight_filter=(
++                getattr(model, "checkpoint_file_weight_filter", None)
++                or getattr(model, "should_load_weight", None)
++            ),
          )
          yield from self._get_weights_iterator(primary_weights)
  
-@@ -566,6 +591,9 @@ class DefaultModelLoader(BaseModelLoader):
+@@ -566,6 +597,9 @@ class DefaultModelLoader(BaseModelLoader):
  
          loaded_weights = model.load_weights(self.get_all_weights(model_config, model))
  
@@ -334,10 +340,21 @@ index 07999c4ba..be99d4e1f 100644
  
  
 diff --git a/vllm/model_executor/model_loader/weight_utils.py b/vllm/model_executor/model_loader/weight_utils.py
-index f79dca78d..02a302700 100644
+index f79dca78d..2c9f0967b 100644
 --- a/vllm/model_executor/model_loader/weight_utils.py
 +++ b/vllm/model_executor/model_loader/weight_utils.py
-@@ -1066,6 +1066,7 @@ def safetensors_weights_iterator(
+@@ -56,6 +56,10 @@ from vllm.platforms import current_platform
+ from vllm.tracing import instrument
+ from vllm.transformers_utils.repo_utils import hf_api, hf_fs
+ from vllm.utils.cpu_resource_utils import get_available_memory
++
++
++def _get_available_ram_bytes() -> int:
++    return get_available_memory()
+ from vllm.utils.file_utils import atomic_writer as atomic_writer
+ from vllm.utils.import_utils import PlaceholderModule
+ 
+@@ -1066,6 +1070,7 @@ def safetensors_weights_iterator(
      safetensors_prefetch_num_threads: int = DEFAULT_SAFETENSORS_PREFETCH_NUM_THREADS,
      safetensors_prefetch_block_size: int = DEFAULT_SAFETENSORS_PREFETCH_BLOCK_SIZE,
      shuffle_safetensors_files: bool = False,
@@ -345,7 +362,16 @@ index f79dca78d..02a302700 100644
  ) -> Generator[tuple[str, torch.Tensor], None, None]:
      """Iterate over the weights in the model safetensor files.
  
-@@ -1154,9 +1155,13 @@ def safetensors_weights_iterator(
+@@ -1082,7 +1087,7 @@ def safetensors_weights_iterator(
+     fs_type = _get_fs_type(sorted_files)
+     is_net_fs = fs_type in ("nfs", "nfs4", "lustre")
+     total_bytes = _get_checkpoints_size_bytes(sorted_files)
+-    avail_bytes = get_available_memory()
++    avail_bytes = _get_available_ram_bytes()
+     ram_threshold_pct = 90
+     fits_in_ram = total_bytes <= (ram_threshold_pct / 100.0) * avail_bytes
+     fs_name = fs_type.upper() if fs_type else "unknown"
+@@ -1154,9 +1159,13 @@ def safetensors_weights_iterator(
          bar_format=_BAR_FORMAT,
      ):
          if safetensors_load_strategy == "eager":
@@ -359,7 +385,7 @@ index f79dca78d..02a302700 100644
                  if not should_skip_weight(name, local_expert_ids):
                      yield name, param
          elif safetensors_load_strategy == "torchao":
-@@ -1171,9 +1176,13 @@ def safetensors_weights_iterator(
+@@ -1171,9 +1180,13 @@ def safetensors_weights_iterator(
                  unflatten_tensor_state_dict,
              )
  
@@ -373,7 +399,7 @@ index f79dca78d..02a302700 100644
                      if should_skip_weight(name, local_expert_ids):
                          continue
                      state_dict[name] = f.get_tensor(name)
-@@ -1190,12 +1199,27 @@ def safetensors_weights_iterator(
+@@ -1190,12 +1203,27 @@ def safetensors_weights_iterator(
                  )
              yield from unflattened_state_dict.items()
          else:
@@ -407,7 +433,7 @@ index f79dca78d..02a302700 100644
  
  
  def multi_thread_safetensors_weights_iterator(
-@@ -1203,6 +1227,8 @@ def multi_thread_safetensors_weights_iterator(
+@@ -1203,6 +1231,8 @@ def multi_thread_safetensors_weights_iterator(
      use_tqdm_on_load: bool,
      max_workers: int = 4,
      shuffle_safetensors_files: bool = False,
@@ -416,7 +442,7 @@ index f79dca78d..02a302700 100644
  ) -> Generator[tuple[str, torch.Tensor], None, None]:
      """Multi-Thread iterate over the weights in the model safetensor files."""
  
-@@ -1225,11 +1251,15 @@ def multi_thread_safetensors_weights_iterator(
+@@ -1225,11 +1255,15 @@ def multi_thread_safetensors_weights_iterator(
              bar_format=_BAR_FORMAT,
          )
  
@@ -433,7 +459,7 @@ index f79dca78d..02a302700 100644
  
  
  def runai_safetensors_weights_iterator(
-@@ -1616,7 +1646,10 @@ def composed_weight_loader(
+@@ -1616,7 +1650,10 @@ def composed_weight_loader(
      """Create a weight loader that post-processes the weights after loading"""
  
      def composed_loader(param: torch.Tensor, loaded_weight: torch.Tensor) -> None:
@@ -444,7 +470,7 @@ index f79dca78d..02a302700 100644
          param.data.copy_(fn(param))
          return
  
-@@ -1699,7 +1732,7 @@ def initialize_single_dummy_weight(
+@@ -1699,7 +1736,7 @@ def initialize_single_dummy_weight(
          return
  
      if not torch.is_floating_point(param):

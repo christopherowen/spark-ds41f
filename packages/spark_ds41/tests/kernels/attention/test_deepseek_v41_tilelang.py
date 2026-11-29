@@ -29,7 +29,7 @@ pytest.importorskip("tile_kernels")
 
 import tilelang.language as T  # noqa: E402
 
-from tests_spark.kernels.deepseek_v41_contracts import (  # noqa: E402
+from tests.kernels.deepseek_v41_contracts import (  # noqa: E402
     assert_other_rows_equal,
     assert_rows_nan,
     assert_same_nonfinite,

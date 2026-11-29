@@ -155,7 +155,11 @@ def file_source_tensor(source: FileTensorSource) -> torch.Tensor:
     return tensor
 
 
-def matches_weight_name_prefixes(name: str, prefixes: tuple[str, ...] | list[str]) -> bool:
+def matches_weight_name_prefixes(
+    name: str, prefixes: tuple[str, ...] | list[str] | None
+) -> bool:
+    if not prefixes:
+        return True
     return any(name.startswith(prefix) for prefix in prefixes)
 
 

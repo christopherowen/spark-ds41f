@@ -121,6 +121,7 @@ def test_load_model_digests_after_loading_and_before_processing(monkeypatch, ena
     config = SimpleNamespace(
         device_config=SimpleNamespace(device="cpu"),
         load_config=SimpleNamespace(device=None),
+        quant_config=None,
     )
     Loader(SimpleNamespace()).load_model(config, SimpleNamespace(dtype=torch.float32))
     assert events == (["load", "digest", "process"] if enabled else ["load", "process"])

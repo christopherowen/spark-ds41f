@@ -50,7 +50,7 @@ from vllm.v1.outputs import (
 from vllm.v1.request import Request, RequestStatus
 from spark_ds41.sampling.sink import SinkConfig, SinkEvent, SinkOutcome, SinkRow
 
-from .utils import EOS_TOKEN_ID, create_scheduler
+from tests.v1.core.utils import EOS_TOKEN_ID, create_scheduler
 
 pytestmark = pytest.mark.cpu_test
 
@@ -503,13 +503,11 @@ def _scheduler(async_scheduling: bool, num_drafts: int | None, **kwargs):
     scheduler = create_scheduler(
         model=_model_dir(),
         skip_tokenizer_init=True,
-        device="cpu",
         async_scheduling=async_scheduling,
         num_speculative_tokens=num_drafts,
         # The scheduler does not look at the drafter; async scheduling only
         # takes some kinds of it.
         speculative_method="ngram_gpu" if num_drafts is not None else None,
-        use_v2_model_runner=True,
         block_size=BLOCK_SIZE,
         enable_prefix_caching=True,
         **kwargs,

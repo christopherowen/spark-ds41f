@@ -50,28 +50,14 @@ def dense_kv_cache_views(
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
-@pytest.mark.parametrize(
-    "spec",
-    [
-        AttentionSpec(
-            block_size=2,
-            num_kv_heads=1,
-            head_size=1,
-            dtype=torch.uint8,
-            sliding_window=4,
-        ),
-        AttentionSpec(
-            block_size=2,
-            num_kv_heads=1,
-            head_size=1,
-            dtype=torch.uint8,
-            attention_chunk_size=4,
-        ),
-    ],
-    ids=["sliding-window", "chunked-local"],
-)
-def test_attention_blocks_are_zeroed(spec):
+def test_attention_blocks_are_zeroed():
     device = torch.device("cuda")
+    spec = AttentionSpec(
+        block_size=2,
+        num_kv_heads=1,
+        head_size=1,
+        dtype=torch.uint8,
+    )
     storage = torch.ones((4, 1, 2, 2), dtype=torch.uint8, device=device)
     layer_name = "draft.self_attn"
     zeroer = KVBlockZeroer(
@@ -102,7 +88,6 @@ def test_layers_in_one_group_may_use_different_kernel_pages_per_block():
         num_kv_heads=1,
         head_size=1,
         dtype=torch.int32,
-        sliding_window=2,
     )
     # Two kernel pages per logical block.
     wide = torch.ones((num_blocks * 2, 3), dtype=torch.int32, device=device)
@@ -268,7 +253,6 @@ def test_large_dsv4_launch_geometry(monkeypatch):
         num_kv_heads=1,
         head_size=1,
         dtype=torch.int32,
-        sliding_window=1,
     )
     storages = {
         name: torch.ones((1, page_size), dtype=torch.int32)
@@ -434,7 +418,7 @@ def _cpu_zeroer(monkeypatch, poison: bool, num_blocks: int = 4) -> KVBlockZeroer
     else:
         monkeypatch.delenv("VLLM_KV_CACHE_POISON", raising=False)
     spec = AttentionSpec(
-        block_size=1, num_kv_heads=1, head_size=1, dtype=torch.int32, sliding_window=1
+        block_size=1, num_kv_heads=1, head_size=1, dtype=torch.int32
     )
     storages = {
         name: torch.ones((num_blocks, 8), dtype=torch.int32) for name in ("a", "b")

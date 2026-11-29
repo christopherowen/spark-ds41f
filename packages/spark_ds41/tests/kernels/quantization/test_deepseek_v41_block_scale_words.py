@@ -14,9 +14,16 @@ from pathlib import Path
 
 import torch
 
-_SCALE_PACK = (
+import spark_ds41
+
+_CANDIDATE_PACK = (
     Path(__file__).resolve().parents[3]
     / "spark_ds41/tilelang/scale_pack.py"
+)
+_SCALE_PACK = (
+    _CANDIDATE_PACK
+    if _CANDIDATE_PACK.is_file()
+    else Path(spark_ds41.__file__).resolve().parent / "tilelang/scale_pack.py"
 )
 
 

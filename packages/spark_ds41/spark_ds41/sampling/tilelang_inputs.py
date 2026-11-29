@@ -690,6 +690,8 @@ def logits_rows(
     logits_indices: torch.Tensor | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     if positions is None and logits_indices is None:
+        if hasattr(input_ids, "logits_rows"):
+            return input_ids.logits_rows()
         return logits_rows(
             input_ids.input_ids,
             input_ids.positions,
@@ -3176,7 +3178,7 @@ def dflash_calls(
     cp_interleave)`` (both single- and multi-group variants when groups share a
     layout)."""
     unique = list(dict.fromkeys(cp_layouts)) or [(1, 1)]
-    modes = (False, True) if len(unique) == 1 else (False,)
+    modes = (False, True) if len(cp_layouts) > 1 and len(unique) == 1 else (False,)
     return [
         _call(
             prepare_dflash_inputs_kernel,

@@ -147,7 +147,7 @@ index dd369b9f5..61d77cb42 100644
              w1_bias=w1_bias,
              w2_bias=w2_bias,
 diff --git a/vllm/model_executor/layers/fused_moe/runner/moe_runner.py b/vllm/model_executor/layers/fused_moe/runner/moe_runner.py
-index 24f0e8ac5..e215e0b16 100644
+index 24f0e8ac5..68848351a 100644
 --- a/vllm/model_executor/layers/fused_moe/runner/moe_runner.py
 +++ b/vllm/model_executor/layers/fused_moe/runner/moe_runner.py
 @@ -9,6 +9,7 @@ import torch.nn.functional as F
@@ -394,10 +394,10 @@ index 24f0e8ac5..e215e0b16 100644
  
 +    def _spark_fused_experts(self):
 +        moe_kernel = getattr(self._quant_method, "moe_kernel", None)
-+        if moe_kernel is None:
-+            return None
-+        impl = getattr(moe_kernel, "impl", moe_kernel)
-+        return getattr(impl, "fused_experts", None)
++        if moe_kernel is not None:
++            impl = getattr(moe_kernel, "impl", moe_kernel)
++            return getattr(impl, "fused_experts", None)
++        return getattr(self._quant_method, "modular_experts", None)
 +
 +    def _shared_output_fold(
 +        self, shared_experts_input: torch.Tensor | None

@@ -16,7 +16,7 @@ if not (
 
 pytest.importorskip("tilelang")
 
-from tests_spark.kernels.deepseek_v41_contracts import NAN  # noqa: E402
+from tests.kernels.deepseek_v41_contracts import NAN  # noqa: E402
 from vllm.model_executor.warmup.jit_warmup import JitWarmupRegistry  # noqa: E402
 from spark_ds41.tilelang import glp, glp_rows, prepare  # noqa: E402
 from spark_ds41.tilelang.collectives import (  # noqa: E402

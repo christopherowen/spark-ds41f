@@ -1181,6 +1181,7 @@ class DirectModelLoader(DefaultModelLoader):
             source.revision,
             False,
             source.allow_patterns_overrides,
+            weight_name_prefixes=getattr(source, "weight_name_prefixes", None),
         )
         if self.counter_before_loading_weights == 0.0:
             self.counter_before_loading_weights = time.perf_counter()

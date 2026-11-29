@@ -15,7 +15,7 @@ if not (
 pytest.importorskip("tilelang")
 tile_kernels = pytest.importorskip("tile_kernels")
 
-from tests_spark.kernels.deepseek_v41_contracts import (  # noqa: E402
+from tests.kernels.deepseek_v41_contracts import (  # noqa: E402
     NAN,
     assert_other_rows_equal,
     assert_same_nonfinite,

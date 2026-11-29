@@ -41,8 +41,8 @@ pytest.importorskip("tile_kernels")
 
 import tilelang.language as T  # noqa: E402
 
-from tests_spark.kernels.deepseek_v41_pdl_chains import ROWS, LayerChain  # noqa: E402
-from tests_spark.kernels.deepseek_v41_pdl_sources import CHAIN  # noqa: E402
+from tests.kernels.deepseek_v41_pdl_chains import ROWS, LayerChain  # noqa: E402
+from tests.kernels.deepseek_v41_pdl_sources import CHAIN  # noqa: E402
 from spark_ds41.tilelang import pdl  # noqa: E402
 
 DEVICE = "cuda"
@@ -393,7 +393,7 @@ def test_bf16_partials_edges_are_programmatic():
     """The BF16 split-K partials kernel (the router's gate and the indexer's head
     weights) chains programmatically from the mHC entry before it and into both
     route_partials and splitk_reduce after it."""
-    from tests_spark.kernels.deepseek_v41_pdl_chains import _Entry
+    from tests.kernels.deepseek_v41_pdl_chains import _Entry
     from spark_ds41.tilelang.gemm import (
         bf16_gemm_partials,
         splitk_reduce,

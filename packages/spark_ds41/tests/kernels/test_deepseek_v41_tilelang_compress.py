@@ -365,7 +365,7 @@ def test_compress_fuses_indexed_kv_cache_write(ratio, lengths):
     kv_page_size=...)`` writes the exact same pre-RoPE ``out`` (consumed by
     ``indexer.wk``) AND the exact same 288-byte rotated ``indexed`` KV-cache records
     as running ``compress`` followed by ``write_cache("indexed")``."""
-    from tests_spark.kernels.deepseek_v41_contracts import rope_table
+    from tests.kernels.deepseek_v41_contracts import rope_table
     from spark_ds41.tilelang.cache_writer import write_cache
 
     step, rows, starts = _step(lengths, ratio, seed=500 + len(lengths) * 10 + ratio)

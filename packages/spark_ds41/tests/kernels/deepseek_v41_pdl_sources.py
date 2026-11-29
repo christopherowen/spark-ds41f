@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
-"""pytest plugin (``-p tests_spark.kernels.deepseek_v41_pdl_sources``): every DeepSeek-V4.1
+"""pytest plugin (``-p tests.kernels.deepseek_v41_pdl_sources``): every DeepSeek-V4.1
 kernel a test session launches is checked for PDL in its CUDA source.
 
 Run with the DS4.1 TileLang kernel tests, it records each TileLang kernel at its

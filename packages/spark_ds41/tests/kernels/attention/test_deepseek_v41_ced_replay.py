@@ -28,11 +28,11 @@ if not (
 pytest.importorskip("tilelang")
 pytest.importorskip("tile_kernels")
 
-from tests_spark.kernels.attention.test_deepseek_v41_tilelang import (  # noqa: E402
+from tests.kernels.attention.test_deepseek_v41_tilelang import (  # noqa: E402
     _pack_swa,
     _paged,
 )
-from tests_spark.kernels.deepseek_v41_contracts import rope_table  # noqa: E402
+from tests.kernels.deepseek_v41_contracts import rope_table  # noqa: E402
 from spark_ds41.model.ced import CED_WINDOW, CEDState  # noqa: E402
 from spark_ds41.tilelang import ced as ced_kernels  # noqa: E402
 from spark_ds41.tilelang import metadata as tl_metadata  # noqa: E402

@@ -28,9 +28,9 @@ Upstream status: uses_only_written_slots candidate for upstream; worker hooks lo
  vllm/v1/executor/multiproc_executor.py       |  73 +++++++--
  vllm/v1/kv_cache_interface.py                |  33 +++-
  vllm/v1/worker/gpu_worker.py                 | 162 +++++++++++++++++--
- vllm/v1/worker/utils.py                      |  84 +++++++++-
+ vllm/v1/worker/utils.py                      |  85 +++++++++-
  vllm/v1/worker/workspace.py                  |  46 +++++-
- 12 files changed, 432 insertions(+), 38 deletions(-)
+ 12 files changed, 433 insertions(+), 38 deletions(-)
 
 diff --git a/vllm/entrypoints/cli/serve.py b/vllm/entrypoints/cli/serve.py
 index abf010517..8978bcd5f 100644
@@ -738,10 +738,18 @@ index fb7d00e58..97eddea6c 100644
          if model_runner is not None and model_runner.eplb_state is not None:
              model_runner.eplb_state.stop_async_loop()
 diff --git a/vllm/v1/worker/utils.py b/vllm/v1/worker/utils.py
-index 0f4718dc2..0872f5f10 100644
+index 0f4718dc2..e27beaa71 100644
 --- a/vllm/v1/worker/utils.py
 +++ b/vllm/v1/worker/utils.py
-@@ -102,6 +102,47 @@ def _zero_kv_blocks_kernel(
+@@ -10,6 +10,7 @@ from typing import Any
+ import numpy as np
+ import torch
+ 
++import vllm.envs as envs
+ from vllm.config import CacheConfig
+ from vllm.logger import init_logger
+ from vllm.model_executor.layers.attention import Attention
+@@ -102,6 +103,47 @@ def _zero_kv_blocks_kernel(
      )
  
  
@@ -789,7 +797,7 @@ index 0f4718dc2..0872f5f10 100644
  class KVBlockZeroer:
      """Manages efficient zeroing of KV cache blocks via a Triton kernel.
  
-@@ -138,6 +179,7 @@ class KVBlockZeroer:
+@@ -138,6 +180,7 @@ class KVBlockZeroer:
          Only AttentionSpec layers are processed; Mamba layers are skipped.
          """
          self.device = device
@@ -797,7 +805,7 @@ index 0f4718dc2..0872f5f10 100644
          self._meta: (
              tuple[torch.Tensor, torch.Tensor, torch.Tensor, int, int, int] | None
          ) = None
-@@ -229,10 +271,33 @@ class KVBlockZeroer:
+@@ -229,10 +272,33 @@ class KVBlockZeroer:
              len(seg_addrs),
          )
  
@@ -832,7 +840,7 @@ index 0f4718dc2..0872f5f10 100644
          (
              seg_addrs,
              seg_block_strides,
-@@ -241,8 +306,17 @@ class KVBlockZeroer:
+@@ -241,8 +307,17 @@ class KVBlockZeroer:
              blk_size,
              n_segs,
          ) = self._meta
@@ -851,7 +859,7 @@ index 0f4718dc2..0872f5f10 100644
          grid = (n_blocks, n_segs, max_chunks)
          _zero_kv_blocks_kernel[grid](
              seg_addrs,
-@@ -254,7 +328,11 @@ class KVBlockZeroer:
+@@ -254,7 +329,11 @@ class KVBlockZeroer:
  
      def warmup(self, num_kv_blocks: int) -> None:
          """JIT-compile the zeroing kernel before the first real request."""

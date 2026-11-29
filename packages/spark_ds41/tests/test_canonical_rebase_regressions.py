@@ -252,7 +252,7 @@ def test_engram_compute_hash_and_image_media_downscale_and_warmup_decorator(
     buf = BytesIO()
     Image.new("RGB", (256, 128), color=(12, 34, 56)).save(buf, format="PNG")
     raw = buf.getvalue()
-    budget = MediaDecodedBudget(limit_bytes=1024 * 1024)
+    budget = MediaDecodedBudget()
     media_io = ImageMediaIO("RGB", decoded_budget=budget)
     first = media_io.load_bytes(raw)
     assert first.media.size[0] * first.media.size[1] <= 64 * 64

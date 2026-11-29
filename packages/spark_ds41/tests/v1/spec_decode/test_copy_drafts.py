@@ -1061,6 +1061,7 @@ def test_async_alloc_ring_wrap_with_two_inflight_outputs_and_busy_copy_stream():
                 None,
                 None,
                 one,
+                zero,
             ),
             one,
             main,

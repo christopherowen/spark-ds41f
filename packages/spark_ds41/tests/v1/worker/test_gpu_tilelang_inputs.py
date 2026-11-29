@@ -31,12 +31,15 @@ from vllm.triton_utils import triton  # noqa: E402
 from vllm.v1.attention.backends.utils import PAD_SLOT_ID  # noqa: E402
 from vllm.v1.worker.gpu import input_batch as ib  # noqa: E402
 from spark_ds41.sampling import tilelang_inputs as tli  # noqa: E402
-from vllm.v1.worker.gpu.block_table import BlockTables  # noqa: E402
-from vllm.v1.worker.gpu.buffer_utils import StagedWriteTensor  # noqa: E402
-from spark_ds41.sampling._triton_refs import (  # noqa: E402
-    _apply_write_kernel,
+from vllm.v1.worker.gpu.block_table import (  # noqa: E402
+    BlockTables,
     _compute_slot_mappings_kernel,
     _gather_block_tables_kernel,
+)
+from vllm.v1.worker.gpu.buffer_utils import StagedWriteTensor  # noqa: E402
+from spark_ds41.sampling import _triton_refs as triton_refs  # noqa: E402
+from spark_ds41.sampling._triton_refs import (  # noqa: E402
+    _apply_write_kernel,
 )
 from spark_ds41.spec_decode import dflash  # noqa: E402
 from vllm.v1.worker.utils import (  # noqa: E402
@@ -563,7 +566,7 @@ def _combine_ref(args, num_logits, drafts, num_new, dead_rows):
     (ids, idx, last, starts, seq_lens, prefill_len, draft_tokens, cu) = args
     logits = torch.full((num_logits,), -7, dtype=torch.int64, device=DEVICE)
     if idx.shape[0]:
-        ib._combine_sampled_and_draft_tokens_kernel[(idx.shape[0],)](
+        triton_refs._combine_sampled_and_draft_tokens_kernel[(idx.shape[0],)](
             ids,
             idx,
             last,
@@ -991,7 +994,7 @@ def _post_update_ref(args, boundary_state=None, capture=None):
     (idx, computed, last, bins, sampled, ns, nr, starts, history, total) = args
     if not idx.shape[0]:
         return
-    ib._post_update_kernel[(idx.shape[0],)](
+    triton_refs._post_update_kernel[(idx.shape[0],)](
         idx,
         computed,
         last,

@@ -485,6 +485,7 @@ def test_moe_reduce_scatter_sums_shared_and_routed_before_the_scatter(monkeypatc
             is_sequence_parallel=False,
             skip_final_all_reduce=False,
             in_dtype=torch.float32,
+            tp_size=3,
         ),
         router=object(),
         _l2_prefetch_pre_reduce_hook=lambda rows: events.append(("hook", rows)),
@@ -520,6 +521,7 @@ def _hook_runner(events):
             is_sequence_parallel=False,
             skip_final_all_reduce=False,
             in_dtype=torch.bfloat16,
+            tp_size=3,
         ),
         router=object(),
         _l2_prefetch_pre_reduce_hook=lambda rows: events.append(("hook", rows)),
@@ -573,7 +575,7 @@ def test_moe_runner_defers_a_folded_combine_to_the_hook(monkeypatch):
     def combine(start, stop, out):
         raise AssertionError("only the hook calls the combine")
 
-    def entry(hidden, logits, shared_in, ids, name, unpadded, dtype):
+    def entry(hidden, logits, shared_in, ids, name, unpadded, dtype=None):
         seen.append((experts.fold_shared, experts.defer_combine))
         if experts.defer_combine:
             experts.deferred_combine = combine

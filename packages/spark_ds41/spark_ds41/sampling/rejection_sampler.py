@@ -20,7 +20,6 @@ from vllm.config.model import PROCESSED_LOGPROBS_MODES
 from vllm.utils.math_utils import cdiv
 from vllm.utils.torch_utils import async_tensor_h2d
 from vllm.v1.outputs import LogprobsTensors
-from vllm.v1.spec_decode.utils import unconditional_to_conditional_rates
 from vllm.v1.watermarking.gpu_sampler import GPUWatermarkSampler
 from vllm.v1.worker.gpu.input_batch import (
     InputBatch,
@@ -29,6 +28,9 @@ from vllm.v1.worker.gpu.input_batch import (
 from vllm.v1.worker.gpu.metrics.logits import get_num_nans
 from vllm.v1.worker.gpu.sample.output import SamplerOutput
 from vllm.v1.worker.gpu.spec_decode.draft_logits import DraftLogitsCache
+from vllm.v1.worker.gpu.spec_decode.rejection_sampler import (
+    unconditional_to_conditional_rates,
+)
 from vllm.v1.worker.gpu.spec_decode.rejection_sampler_utils import (
     _RESAMPLE_BLOCK_SIZE,
     register_rejection_sample_warmups,
