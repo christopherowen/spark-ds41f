@@ -1,4 +1,4 @@
-From 4540e632cc39246cbdcd20afc453a4380ac9f7dd Mon Sep 17 00:00:00 2001
+From 915b430a7205e99d6d5196386bb19e0a22a8247d Mon Sep 17 00:00:00 2001
 From: Christopher Owen <christopher@owen.dev>
 Date: Sat, 28 Nov 2026 15:00:00 +0000
 Subject: [PATCH] Add GPU model runner mixin, TileLang glue hooks, and
@@ -9,7 +9,7 @@ Subject: [PATCH] Add GPU model runner mixin, TileLang glue hooks, and
  vllm/v1/worker/gpu/buffer_utils.py           |  85 ++++--
  vllm/v1/worker/gpu/cudagraph_utils.py        | 138 +++++++--
  vllm/v1/worker/gpu/input_batch.py            |  96 ++++++-
- vllm/v1/worker/gpu/model_runner.py           | 277 ++++++++++++++++---
+ vllm/v1/worker/gpu/model_runner.py           | 279 ++++++++++++++++---
  vllm/v1/worker/gpu/model_states/interface.py |   3 +
  vllm/v1/worker/gpu/sample/output.py          |   4 +-
  vllm/v1/worker/gpu/sample/sampler.py         |   7 +
@@ -17,7 +17,7 @@ Subject: [PATCH] Add GPU model runner mixin, TileLang glue hooks, and
  vllm/v1/worker/gpu/spec_decode/speculator.py |  32 ++-
  vllm/v1/worker/gpu/states.py                 |  27 +-
  vllm/v1/worker/workspace.py                  |   6 +
- 12 files changed, 628 insertions(+), 89 deletions(-)
+ 12 files changed, 629 insertions(+), 90 deletions(-)
 
 diff --git a/vllm/v1/worker/gpu/async_utils.py b/vllm/v1/worker/gpu/async_utils.py
 index 21c5a8c22..fe9019aa9 100644
@@ -562,7 +562,7 @@ index f5ca37a71..c1efa9ecb 100644
          idx_mapping,
          expanded_idx_mapping,
 diff --git a/vllm/v1/worker/gpu/model_runner.py b/vllm/v1/worker/gpu/model_runner.py
-index 46c364388..e0a2bbe4a 100644
+index 46c364388..2392841fa 100644
 --- a/vllm/v1/worker/gpu/model_runner.py
 +++ b/vllm/v1/worker/gpu/model_runner.py
 @@ -169,11 +169,18 @@ from vllm.v1.worker.gpu.sample.prompt_logprob import PromptLogprobsWorker
@@ -991,6 +991,11 @@ index 46c364388..e0a2bbe4a 100644
                      draft_tokens, input_batch.idx_mapping, self.speculator.draft_logits
                  )
 -            if num_spec_tokens < self.num_speculative_steps:
+-                draft_tokens[:, num_spec_tokens:] = -1
+-            self.req_states.draft_tokens[input_batch.idx_mapping] = draft_tokens
+-            if self.adaptive_verification is not None:
+-                self.adaptive_verification.record_confidences(
+-                    self.speculator.draft_token_confidence_probs, input_batch
 +            confidences = self.speculator.draft_token_confidence_probs
 +            planned_confidences = None
 +            if self.copy_drafter is not None and num_spec_tokens > 0:
@@ -998,19 +1003,15 @@ index 46c364388..e0a2bbe4a 100644
 +                    self.copy_drafter.propose(
 +                        input_batch.idx_mapping, draft_tokens, confidences
 +                    )
-+                )
+                 )
 +            num_draft_cols = draft_tokens.shape[1]
 +            if num_spec_tokens < num_draft_cols:
-                 draft_tokens[:, num_spec_tokens:] = -1
--            self.req_states.draft_tokens[input_batch.idx_mapping] = draft_tokens
++                draft_tokens[:, num_spec_tokens:] = -1
 +            if num_draft_cols > 0:
 +                self.req_states.draft_tokens[
 +                    input_batch.idx_mapping, :num_draft_cols
 +                ] = draft_tokens
-             if self.adaptive_verification is not None:
--                self.adaptive_verification.record_confidences(
--                    self.speculator.draft_token_confidence_probs, input_batch
--                )
++            if self.adaptive_verification is not None and num_spec_tokens > 0:
 +                if planned_confidences is not None:
 +                    self.adaptive_verification.record_confidences(
 +                        confidences, input_batch, planned=planned_confidences
