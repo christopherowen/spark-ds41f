@@ -192,6 +192,8 @@ def tree_digest(root: Path) -> str:
         if (
             ".git" in relative.parts
             or "__pycache__" in relative.parts
+            or ".pytest_cache" in relative.parts
+            or ".DS_Store" in relative.parts
             or "build" in relative.parts
             or any(part.endswith(".egg-info") for part in relative.parts)
         ):
@@ -201,8 +203,9 @@ def tree_digest(root: Path) -> str:
             digest.update(b"L")
             digest.update(path.readlink().as_posix().encode())
         elif path.is_file():
+            mode = 0o755 if (path.stat().st_mode & 0o111) else 0o644
             digest.update(b"F")
-            digest.update(oct(path.stat().st_mode & 0o777).encode())
+            digest.update(oct(mode).encode())
             with path.open("rb") as handle:
                 for chunk in iter(lambda: handle.read(1024 * 1024), b""):
                     digest.update(chunk)
