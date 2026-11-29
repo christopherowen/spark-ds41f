@@ -1,4 +1,4 @@
-From 906c7cd410d1236ea32499fe371cd8d1724fe4d9 Mon Sep 17 00:00:00 2001
+From 7d6a211fd324267fbb17f79ee374a6c0a57dbd6a Mon Sep 17 00:00:00 2001
 From: Christopher Owen <christopher@owen.dev>
 Date: Sat, 28 Nov 2026 15:00:00 +0000
 Subject: [PATCH] Add DeepSeek-V4.1 GB10 dispatch, MoE shared-fold, deferred
@@ -13,14 +13,14 @@ Subject: [PATCH] Add DeepSeek-V4.1 GB10 dispatch, MoE shared-fold, deferred
  vllm/model_executor/layers/linear.py          |  52 ++++-
  .../model_executor/layers/logits_processor.py |  60 ++++-
  .../layers/quantization/mxfp4.py              | 142 +++++++----
- .../layers/vocab_parallel_embedding.py        |  13 +-
+ .../layers/vocab_parallel_embedding.py        |  89 ++++++-
  vllm/model_executor/models/config.py          |  23 +-
  vllm/model_executor/parameter.py              |  79 +++++--
  vllm/model_executor/utils.py                  |   5 +
  vllm/models/deepseek_v41/__init__.py          |  16 ++
  vllm/models/deepseek_v4_1/__init__.py         |   1 +
  vllm/models/deepseek_v4_1/glp.py              |   5 +
- 15 files changed, 553 insertions(+), 103 deletions(-)
+ 15 files changed, 620 insertions(+), 112 deletions(-)
  create mode 100644 vllm/models/deepseek_v4_1/__init__.py
  create mode 100644 vllm/models/deepseek_v4_1/glp.py
 
@@ -847,7 +847,7 @@ index da6a0dffc..03660c322 100644
              return
  
 diff --git a/vllm/model_executor/layers/vocab_parallel_embedding.py b/vllm/model_executor/layers/vocab_parallel_embedding.py
-index 3cdd28999..acb680491 100644
+index 3cdd28999..0151bf723 100644
 --- a/vllm/model_executor/layers/vocab_parallel_embedding.py
 +++ b/vllm/model_executor/layers/vocab_parallel_embedding.py
 @@ -1,6 +1,7 @@
@@ -889,7 +889,102 @@ index 3cdd28999..acb680491 100644
          quant_method_implements_embedding = method_has_implemented_embedding(
              type(quant_method)
          )
-@@ -613,6 +622,7 @@ class ParallelLMHead(VocabParallelEmbedding):
+@@ -524,20 +533,34 @@ class VocabParallelEmbedding(PluggableLayer):
+         copy_weight_(param[: loaded_weight.shape[0]].data, loaded_weight)
+         param[loaded_weight.shape[0] :].data.fill_(0)
+ 
++    def _fused_embedding(
++        self, input_ids: torch.Tensor, out: torch.Tensor | None = None
++    ) -> torch.Tensor:
++        parallel_emb = getattr(self.quant_method, "parallel_embedding", None)
++        if parallel_emb is not None:
++            return parallel_emb(self, input_ids, out=out)
++        result = ops.vocab_parallel_embedding(
++            input_ids,
++            self.weight,
++            self.shard_indices.org_vocab_start_index,
++            self.shard_indices.org_vocab_end_index,
++            self.shard_indices.num_org_vocab_padding,
++            self.shard_indices.added_vocab_start_index,
++            self.shard_indices.added_vocab_end_index,
++        )
++        if out is not None:
++            out.copy_(result)
++            return out
++        return result
++
+     def forward(self, input_):
+         """Look up IDs, optionally reducing contributions from vocabulary shards."""
+         if self.tp_size == 1:
+-            return self.quant_method.embedding(self, input_.long())
++            return self.quant_method.embedding(self, input_.clamp_min(0).long())
+ 
+         if self.use_fused_embedding:
+-            output_parallel = ops.vocab_parallel_embedding(
+-                input_ if input_.ndim == 1 else input_.reshape(-1),
+-                self.weight,
+-                self.shard_indices.org_vocab_start_index,
+-                self.shard_indices.org_vocab_end_index,
+-                self.shard_indices.num_org_vocab_padding,
+-                self.shard_indices.added_vocab_start_index,
+-                self.shard_indices.added_vocab_end_index,
++            output_parallel = self._fused_embedding(
++                input_ if input_.ndim == 1 else input_.reshape(-1)
+             )
+             if input_.ndim != 1:
+                 output_parallel = output_parallel.view(
+@@ -568,6 +591,50 @@ class VocabParallelEmbedding(PluggableLayer):
+             )
+         return output_parallel.view(output_dtype)
+ 
++    def forward_reduce_scatter(
++        self, input_: torch.Tensor, padded_rows: int
++    ) -> torch.Tensor:
++        rows = input_.shape[0]
++        if (
++            self.tp_size == 1
++            or self.parallel_group is not None
++            or input_.ndim != 1
++            or padded_rows < rows
++            or padded_rows % self.tp_size
++        ):
++            raise ValueError(
++                "Embedding reduce-scatter needs 1-D ids, the default TP group "
++                f"and padded rows divisible by it (rows={rows}, "
++                f"padded_rows={padded_rows}, tp_size={self.tp_size})"
++            )
++        if self.use_fused_embedding:
++            output_parallel = torch.empty(
++                (padded_rows, self.embedding_dim),
++                dtype=self.params_dtype,
++                device=self.weight.device,
++            )
++            self._fused_embedding(input_, out=output_parallel[:rows])
++        else:
++            masked_input, input_mask = get_masked_input_and_mask(
++                input_,
++                self.shard_indices.org_vocab_start_index,
++                self.shard_indices.org_vocab_end_index,
++                self.shard_indices.num_org_vocab_padding,
++                self.shard_indices.added_vocab_start_index,
++                self.shard_indices.added_vocab_end_index,
++            )
++            local = self.quant_method.embedding(self, masked_input.long())
++            if is_fp8(local.dtype):
++                raise NotImplementedError("FP8 embedding reduce-scatter")
++            output_parallel = local.new_empty((padded_rows, *local.shape[1:]))
++            output_parallel[:rows].copy_(local.masked_fill_(input_mask[:, None], 0))
++        output_parallel[rows:].zero_()
++        from vllm.distributed.communication_op import (
++            tensor_model_parallel_reduce_scatter,
++        )
++
++        return tensor_model_parallel_reduce_scatter(output_parallel, dim=0)
++
+     def extra_repr(self) -> str:
+         s = f"num_embeddings={self.num_embeddings}"
+         s += f", num_embeddings_per_partition={self.num_embeddings_per_partition}"
+@@ -613,6 +680,7 @@ class ParallelLMHead(VocabParallelEmbedding):
          *,
          disable_tp: bool = False,
          quant_method: QuantizeMethodBase | None = None,
@@ -897,7 +992,7 @@ index 3cdd28999..acb680491 100644
      ):
          self.has_bias = bias
          super().__init__(
-@@ -625,6 +635,7 @@ class ParallelLMHead(VocabParallelEmbedding):
+@@ -625,6 +693,7 @@ class ParallelLMHead(VocabParallelEmbedding):
              prefix,
              disable_tp=disable_tp,
              quant_method=quant_method,
