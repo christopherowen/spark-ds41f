@@ -26,8 +26,6 @@ from vllm.model_executor.layers.quantization.base_config import QuantizeMethodBa
 from spark_ds41.direct_io.weight_transfer import rebind_parameter as replace_parameter
 from vllm.model_executor.utils import set_weight_attrs
 from vllm.platforms import current_platform
-def get_b12x_packed_bf16_vocab_projection():
-    return None
 
 logger = init_logger(__name__)
 
@@ -46,8 +44,7 @@ def packed_bf16_supported(input_size: int, params_dtype: torch.dtype) -> bool:
     kernel_config = get_current_vllm_config().kernel_config
     if kernel_config.linear_backend == "tilelang":
         return _tilelang_packed_bf16_supported()
-    projection = get_b12x_packed_bf16_vocab_projection()
-    return projection is not None and projection.is_supported()
+    return False
 
 
 class PackedBf16LmHeadMethod(QuantizeMethodBase):
@@ -101,18 +98,9 @@ class PackedBf16LmHeadMethod(QuantizeMethodBase):
         # head's own storage, so loading frees nothing the BF16 head would not.
         # On GB10 freed memory stays charged to the process, so an extra
         # allocation and free here would cost host memory for good.
-        if self.tilelang:
-            from spark_ds41.tilelang.vocab import pack_bf16_weight
+        from spark_ds41.tilelang.vocab import pack_bf16_weight
 
-            packed = pack_bf16_weight(weight, in_place=True)
-        else:
-            projection = get_b12x_packed_bf16_vocab_projection()
-            if projection is not None:
-                packed = projection.pack(weight, in_place=True)
-            else:
-                from spark_ds41.tilelang.vocab import pack_bf16_weight
-
-                packed = pack_bf16_weight(weight, in_place=True)
+        packed = pack_bf16_weight(weight, in_place=True)
         from spark_ds41.worker import display_carveout
 
         del weight
@@ -171,18 +159,6 @@ class PackedBf16LmHeadMethod(QuantizeMethodBase):
     @staticmethod
     def packed_weight(layer: torch.nn.Module):
         """The layer's current packed tensors (after any relocation)."""
-        tilelang_method = getattr(getattr(layer, "quant_method", None), "tilelang", False)
-        if not tilelang_method:
-            projection = get_b12x_packed_bf16_vocab_projection()
-            if projection is not None:
-                return projection.PackedBf16Weight(
-                    layer.weight,
-                    layer.packed_bf16_exponent_base,
-                    layer.weight_exception_rows,
-                    layer.weight_exception_entries,
-                    layer.weight_row_offsets,
-                    layer.packed_bf16_exceptions,
-                )
         from spark_ds41.tilelang.vocab import PackedBf16Weight
 
         return PackedBf16Weight(

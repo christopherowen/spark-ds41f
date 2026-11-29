@@ -93,7 +93,6 @@ logger = init_logger(__name__)
 class SparkModelRunnerMixin:
     _REAL_CONTEXT_ALIGN = 256
     _REAL_CONTEXT_CHUNK = 4096
-    _b12x_a4_prefill_enabled: bool = False
     _filling_real_context: bool = False
     _greedy_verification: bool | None = None
     _sampled_verification: bool | None = None
@@ -819,19 +818,24 @@ class SparkModelRunnerMixin:
     def post_kv_cache_wake_up(self) -> None:
         self.block_tables.init_block_table_layout_tensors()
 
+    def profile_adaptive_verification(self) -> None:
+        if self.adaptive_verification is None:
+            return
+        if hasattr(self.adaptive_verification, "warm_tail_shapes"):
+            assert self.cudagraph_manager is not None
+            self.adaptive_verification.warm_tail_shapes(
+                self._dummy_run,
+                self.cudagraph_manager.captured_token_counts(),
+            )
+            self.adaptive_verification.load_draft_budget_kernels()
+            return
+        super().profile_adaptive_verification()
+
     def _build_moe_prefill_metadata(
         self, input_batch: InputBatch
     ) -> MoEPrefillMetadata | None:
-        if not self._b12x_a4_prefill_enabled:
-            return None
-        from vllm.utils.b12x import build_moe_prefill_metadata
-
-        return build_moe_prefill_metadata(
-            input_batch.num_tokens_after_padding,
-            input_batch.query_start_loc_np[: input_batch.num_reqs + 1],
-            input_batch.num_computed_tokens_np,
-            self.req_states.prompt_len.np[input_batch.idx_mapping_np],
-        )
+        del input_batch
+        return None
 
     def _language_model(self) -> nn.Module:
         """The model that owns the LM head (a multimodal wrapper delegates to it)."""

@@ -5,8 +5,8 @@
  * b12x's, it leaves the slots of other ranks' rows untouched: a rank owns the rows in
  * [tp_start, tp_end) of the hash columns in its mask (lookup i is column i % 24). */
 
-#ifndef B12X_ROW_PLAN_H
-#define B12X_ROW_PLAN_H
+#ifndef SPARK_DS41_ROW_PLAN_H
+#define SPARK_DS41_ROW_PLAN_H
 #include <fcntl.h>
 #include <time.h>
 #define PLE_BLOCK 4096u

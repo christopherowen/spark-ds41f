@@ -129,9 +129,7 @@ def _prefill_sp_capacity_bytes() -> int:
     capacity = getattr(dev_comm, "all_reduce_capacity_bytes", None)
     if capacity is not None:
         return int(capacity)
-    comm = getattr(dev_comm, "roce_ar_comm", None) or getattr(
-        dev_comm, "b12x_ar_comm", None
-    )
+    comm = getattr(dev_comm, "roce_ar_comm", None)
     return int(getattr(comm, "all_reduce_capacity_bytes", 0)) if comm is not None else 0
 
 
@@ -865,9 +863,7 @@ def _tp_roce_comm():
         dev_comm = get_tp_group().device_communicator
     except Exception:
         return None
-    roce_comm = getattr(dev_comm, "roce_ar_comm", None) or getattr(
-        dev_comm, "b12x_ar_comm", None
-    )
+    roce_comm = getattr(dev_comm, "roce_ar_comm", None)
     if roce_comm is None or getattr(roce_comm, "disabled", False):
         return None
     return roce_comm

@@ -158,9 +158,7 @@ def declare_modules(*models: Any) -> None:
             modules.append(module)
             head = getattr(module, "lm_head", None)
             processor = getattr(module, "logits_processor", None)
-            bind_head = getattr(
-                processor, "prepare_vocab_projection", None
-            ) or getattr(processor, "prepare_b12x_vocab_projection", None)
+            bind_head = getattr(processor, "prepare_vocab_projection", None)
             if head is not None and callable(bind_head):
                 bind_head(head)
             method = getattr(module, "quant_method", None)

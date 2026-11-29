@@ -64,8 +64,8 @@ def _collective_cause(failure: Callable[[], str | None]):
         raise
 
 
-class _B12xRoceCheckedAsyncOutput(AsyncModelRunnerOutput):
-    """An asynchronous output whose completion is followed by the RoCEnante check."""
+class _RoceCheckedAsyncOutput(AsyncModelRunnerOutput):
+    """An asynchronous output whose completion is followed by the RoCE health check."""
 
     def __init__(
         self,
@@ -178,8 +178,6 @@ def log_startup_memory_breakdown(
 
 
 class SparkWorkerMixin:
-    _b12x_roce_health_check: Any = None
-    _b12x_session: Any = None
     _contiguous_pool_anchor: Any = None
     _contiguous_pool_bytes: int = 0
     _contiguous_pool_front_clean: bool = False
@@ -820,15 +818,7 @@ class SparkWorkerMixin:
 
         cuda_graph_memory_bytes = 0
         if not self.model_config.enforce_eager:
-            # Under capture the b12x session refuses kernel resolution and an
-            # unprepared plan is an error; captured shapes are always planned.
-            session = self._b12x_session
-            guard = (
-                session.capture()
-                if session is not None and session.state != "CLOSED"
-                else contextlib.nullcontext()
-            )
-            with guard, self._get_cudagraph_capture_context():
+            with self._get_cudagraph_capture_context():
                 cuda_graph_memory_bytes = self.model_runner.capture_model()
             display_carveout.start_checks()
 
@@ -1133,9 +1123,7 @@ class SparkWorkerMixin:
         """
         checks: list[Callable[[], None]] = []
         communicator = get_tp_group().device_communicator
-        comm = getattr(communicator, "roce_ar_comm", None) or getattr(
-            communicator, "b12x_ar_comm", None
-        )
+        comm = getattr(communicator, "roce_ar_comm", None)
         tp_check = getattr(comm, "check_health", None)
         if tp_check is not None:
             checks.append(tp_check)
@@ -1176,11 +1164,11 @@ class SparkWorkerMixin:
         Raises:
             RuntimeError: When a RoCEnante wait timed out or its proxy died.
         """
-        check = self._b12x_roce_health_check()
+        check = self._roce_health_check()
         if check is None:
             return output
         if isinstance(output, AsyncModelRunnerOutput):
-            return _B12xRoceCheckedAsyncOutput(output, check, self._roce_failure)
+            return _RoceCheckedAsyncOutput(output, check, self._roce_failure)
         check()
         return output
 
