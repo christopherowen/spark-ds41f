@@ -21,10 +21,10 @@ index 5ad99e4..ef9e633 100644
 +
 +
 +def tensor_model_parallel_all_to_all_rows(
-+    input_: torch.Tensor, send_counts: list[int], recv_counts: list[int]
++    input_: torch.Tensor, rows: int
 +) -> torch.Tensor:
-+    """All-to-all variable row counts across the tensor model parallel group."""
-+    return get_tp_group().all_to_all_rows(input_, send_counts, recv_counts)
++    """All-to-all row blocks of ``rows`` across the tensor model parallel group."""
++    return get_tp_group().all_to_all_rows(input_, rows)
 diff --git a/vllm/distributed/device_communicators/cuda_communicator.py b/vllm/distributed/device_communicators/cuda_communicator.py
 index 11c8de6..9a0a3aa 100644
 --- a/vllm/distributed/device_communicators/cuda_communicator.py
@@ -200,12 +200,12 @@ index 11c8de6..9a0a3aa 100644
 +        """Row blocks of ``rows``: block r goes to rank r; the output's [s] holds
 +        rank s's block (rows past this rank's real rows unwritten)."""
 +        self._require_roce_policy()
-+        b12x_ar_comm = self.b12x_ar_comm
-+        should_a2a = getattr(b12x_ar_comm, "should_all_to_all_rows", None)
-+        a2a = getattr(b12x_ar_comm, "all_to_all_rows", None)
++        roce_ar_comm = self.roce_ar_comm
++        should_a2a = getattr(roce_ar_comm, "should_all_to_all_rows", None)
++        a2a = getattr(roce_ar_comm, "all_to_all_rows", None)
 +        if (
-+            b12x_ar_comm is not None
-+            and not b12x_ar_comm.disabled
++            roce_ar_comm is not None
++            and not roce_ar_comm.disabled
 +            and should_a2a is not None
 +            and should_a2a(input_, rows)
 +        ):
