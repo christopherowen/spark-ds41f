@@ -827,6 +827,7 @@ class SparkWorkerMixin:
             )
             with guard, self._get_cudagraph_capture_context():
                 cuda_graph_memory_bytes = self.model_runner.capture_model()
+            display_carveout.start_checks()
 
         # Compare actual vs estimated CUDA graph memory (if we did profiling)
         if (

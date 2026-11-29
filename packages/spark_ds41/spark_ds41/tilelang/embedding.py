@@ -532,6 +532,41 @@ class TileLangEmbeddingMethod(UnquantizedEmbeddingMethod):
     on the fly during lookup.
     """
 
+    def create_weights(
+        self,
+        layer: torch.nn.Module,
+        input_size_per_partition: int,
+        output_partition_sizes: list[int],
+        input_size: int,
+        output_size: int,
+        params_dtype: torch.dtype,
+        **extra_weight_attrs,
+    ):
+        """Create weights for embedding layer, placing vocab-sized tables in the
+        GB10 display carve-out when required so loading streams into it."""
+        from torch.nn.parameter import Parameter
+
+        from vllm.model_executor.layers.vocab_parallel_embedding import (
+            VocabParallelEmbedding,
+        )
+        from vllm.model_executor.utils import set_weight_attrs
+
+        shape = (sum(output_partition_sizes), input_size_per_partition)
+        data = None
+        if isinstance(layer, VocabParallelEmbedding):
+            from spark_ds41.worker import display_carveout
+
+            data = display_carveout.allocate(
+                shape, params_dtype, torch.get_default_device()
+            )
+        weight = Parameter(
+            data if data is not None else torch.empty(*shape, dtype=params_dtype),
+            requires_grad=False,
+        )
+        set_weight_attrs(weight, {"input_dim": 1, "output_dim": 0})
+        layer.register_parameter("weight", weight)
+        set_weight_attrs(weight, extra_weight_attrs)
+
     def process_weights_after_loading(self, layer: nn.Module) -> None:
         super().process_weights_after_loading(layer)
         if getattr(layer, "_already_called_process_weights_after_loading", False):
