@@ -21,9 +21,9 @@ def register() -> None:
     if is_sm120_family():
         ModelRegistry.register_model(
             "DeepseekV41ForCausalLM",
-            "spark_ds41.model:DeepseekV41ForCausalLM",
+            "spark_ds41.model.vl_model:DeepseekV41ForCausalLM",
         )
         ModelRegistry.register_model(
             "DSparkDeepseekV4ForCausalLM",
-            "spark_ds41.model:DSparkDeepseekV4ForCausalLM",
+            "spark_ds41.model.dspark:DSparkDeepseekV4ForCausalLM",
         )

@@ -352,45 +352,56 @@ def _prepare_misses_in_processes(
         return results
 
     pool_workers = max(1, min(len(jobs), workers))
-    pool = concurrent.futures.ProcessPoolExecutor(
-        pool_workers, mp_context=multiprocessing.get_context("spawn")
-    )
+    # MultiprocExecutor spawns node_rank=0 WorkerProc with daemon=True, which
+    # Python's BaseProcess.start() blocks from spawning children unless cleared
+    # for the lifetime of this bounded compile pool.
+    cur_proc = multiprocessing.current_process()
+    was_daemon = cur_proc.daemon
+    if was_daemon:
+        cur_proc.daemon = False
     try:
-        future_to_job = {
-            pool.submit(_prepare_compile_in_process, (cfg, task)): (
-                cache,
-                bc,
-                resolved_verbose,
-                task,
-                waiters,
-            )
-            for cache, bc, resolved_verbose, cfg, task, waiters in jobs.values()
-        }
-        for future in concurrent.futures.as_completed(future_to_job):
-            cache, bc, resolved_verbose, task, waiters = future_to_job[future]
-            cache_path = future.result()
-            kernel = cache.load_published_entry(
-                task.key,
-                cache_path,
-                func=task.func,
-                out_idx=task.out_idx,
-                backend_context=bc,
-                pass_configs=task.pass_configs,
-                compile_flags=task.compile_flags,
-                verbose=resolved_verbose,
-            )
-            for idx in waiters:
-                impl, key = call_meta[idx]
-                impl._record_prepared_kernel(key, kernel)
-                results[idx] = kernel
-                done += 1
-            if progress is not None:
-                progress(done, total)
-    except BaseException:
-        pool.shutdown(wait=True, cancel_futures=True)
-        raise
-    else:
-        pool.shutdown(wait=True)
+        pool = concurrent.futures.ProcessPoolExecutor(
+            pool_workers, mp_context=multiprocessing.get_context("spawn")
+        )
+        try:
+            future_to_job = {
+                pool.submit(_prepare_compile_in_process, (cfg, task)): (
+                    cache,
+                    bc,
+                    resolved_verbose,
+                    task,
+                    waiters,
+                )
+                for cache, bc, resolved_verbose, cfg, task, waiters in jobs.values()
+            }
+            for future in concurrent.futures.as_completed(future_to_job):
+                cache, bc, resolved_verbose, task, waiters = future_to_job[future]
+                cache_path = future.result()
+                kernel = cache.load_published_entry(
+                    task.key,
+                    cache_path,
+                    func=task.func,
+                    out_idx=task.out_idx,
+                    backend_context=bc,
+                    pass_configs=task.pass_configs,
+                    compile_flags=task.compile_flags,
+                    verbose=resolved_verbose,
+                )
+                for idx in waiters:
+                    impl, key = call_meta[idx]
+                    impl._record_prepared_kernel(key, kernel)
+                    results[idx] = kernel
+                    done += 1
+                if progress is not None:
+                    progress(done, total)
+        except BaseException:
+            pool.shutdown(wait=True, cancel_futures=True)
+            raise
+        else:
+            pool.shutdown(wait=True)
+    finally:
+        if was_daemon:
+            cur_proc.daemon = True
 
     return results
 

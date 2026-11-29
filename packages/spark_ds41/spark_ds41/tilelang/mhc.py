@@ -1389,6 +1389,14 @@ def _sinkhorn_events(
 @contextlib.contextmanager
 def async_sinkhorn(enabled: bool = True):
     """Run Sinkhorn on a dedicated side stream across enclosed mHC entry calls."""
+    if enabled:
+        try:
+            from vllm.compilation.breakable_cudagraph import BreakableCUDAGraphCapture
+
+            if BreakableCUDAGraphCapture.current() is not None:
+                enabled = False
+        except Exception:  # noqa: BLE001
+            pass
     if not enabled:
         yield
         return

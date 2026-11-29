@@ -779,13 +779,13 @@ class SparkModelRunnerMixin:
         }:
             return
 
-        from vllm.v1.core.kv_cache_planning import get_kv_cache_groups
+        from vllm.v1.core.kv_cache_planning import get_global_kv_cache_groups
 
         # One block per KV cache group besides the null block: the groups
         # overlay the same memory, so a block shared by every group would let
         # one group read another's writes in its own format.
-        groups = get_kv_cache_groups(
-            self.vllm_config, self.get_kv_cache_layer_configs()
+        groups = get_global_kv_cache_groups(
+            self.vllm_config, [self.get_kv_cache_layer_configs()]
         )
         try:
             _init_minimal_kv_cache_for_profiling(self, num_blocks=1 + len(groups))
@@ -891,10 +891,10 @@ class SparkModelRunnerMixin:
         The worker calls this while preparing kernels, after the engine core set
         the KV cache layout the groups depend on.
         """
-        from vllm.v1.core.kv_cache_planning import get_kv_cache_groups
+        from vllm.v1.core.kv_cache_planning import get_global_kv_cache_groups
 
-        kv_cache_groups = get_kv_cache_groups(
-            self.vllm_config, self.get_kv_cache_layer_configs()
+        kv_cache_groups = get_global_kv_cache_groups(
+            self.vllm_config, [self.get_kv_cache_layer_configs()]
         )
         add_kv_sharing_layers_to_kv_cache_groups(
             get_shared_kv_cache_layers(self.vllm_config), kv_cache_groups
@@ -1850,9 +1850,15 @@ class SparkModelRunnerMixin:
             num_rejected=merged_num_rejected,
         )
 
-    def _init_sink(self, config: SinkConfig, custom_sampler: bool) -> None:
+    def _init_sink(
+        self, config: SinkConfig | None = None, custom_sampler: bool = False
+    ) -> None:
         """Builds the sink detector's sampling state, after the samplers, and
         refuses the configurations it does not handle."""
+        if config is None:
+            config = getattr(self, "sink_config", None)
+        if config is None:
+            return
         parallel = self.parallel_config
         unsupported = [
             ("batch-sharded sampling", self.batch_sharder is not None),

@@ -1,7 +1,7 @@
-From a7295f7fd69e557e13f05591a949aa91d0588a43 Mon Sep 17 00:00:00 2001
+From b6e864c1213708670a7167dca54e28dc6ece5011 Mon Sep 17 00:00:00 2001
 From: Christopher Owen <3221756+christopherowen@users.noreply.github.com>
 Date: Sun, 29 Nov 2026 16:52:20 +0100
-Subject: [PATCH] Add GLP steered alias serving, SSE keep-alive/abort
+Subject: [PATCH 9/9] Add GLP steered alias serving, SSE keep-alive/abort
  shielding, and DS4.1 structural DSML
 
 Wire GLP steered model alias request marking, sampling defaults, and response
@@ -34,7 +34,7 @@ Upstream status: Structural DSML and SSE keep-alive candidates for upstream.
  vllm/entrypoints/serve/engine/protocol.py     |   15 +
  vllm/entrypoints/serve/engine/serving.py      |   37 +
  vllm/entrypoints/serve/tokenize/serving.py    |    1 +
- vllm/entrypoints/serve/utils/api_utils.py     |   31 +-
+ vllm/entrypoints/serve/utils/api_utils.py     |   32 +-
  .../entrypoints/serve/utils/sse_keep_alive.py |  197 ++-
  vllm/multimodal/hasher.py                     |    2 +-
  vllm/multimodal/media/image.py                |  230 +++-
@@ -48,7 +48,7 @@ Upstream status: Structural DSML and SSE keep-alive candidates for upstream.
  vllm/tokenizers/deepseek_v41_encoding.py      |   27 +-
  vllm/tokenizers/registry.py                   |   10 +-
  vllm/v1/engine/async_llm.py                   |   15 +-
- 29 files changed, 2327 insertions(+), 201 deletions(-)
+ 29 files changed, 2328 insertions(+), 201 deletions(-)
 
 diff --git a/vllm/entrypoints/anthropic/api_router.py b/vllm/entrypoints/anthropic/api_router.py
 index 5d00ab38c..87aa1d889 100644
@@ -610,10 +610,10 @@ index 7eb9d07c4..3e6dd7980 100644
          self,
          models: OpenAIServingModels | OpenAIModelRegistry,
 diff --git a/vllm/entrypoints/serve/utils/api_utils.py b/vllm/entrypoints/serve/utils/api_utils.py
-index 5afc9ab40..ccd77b237 100644
+index 5afc9ab40..f2ca8df77 100644
 --- a/vllm/entrypoints/serve/utils/api_utils.py
 +++ b/vllm/entrypoints/serve/utils/api_utils.py
-@@ -183,6 +183,31 @@ def decrement_server_load(request: Request):
+@@ -183,6 +183,32 @@ def decrement_server_load(request: Request):
      request.app.state.server_load_metrics -= 1
  
  
@@ -622,6 +622,7 @@ index 5afc9ab40..ccd77b237 100644
 +) -> None:
 +    import asyncio
 +    import anyio
++    from fastapi.responses import StreamingResponse
 +    try:
 +        if isinstance(response, StreamingResponse):
 +            aclose = getattr(response.body_iterator, "aclose", None)
@@ -645,7 +646,7 @@ index 5afc9ab40..ccd77b237 100644
  def load_aware_call(func):
      @functools.wraps(func)
      async def wrapper(*args, **kwargs):
-@@ -209,9 +234,9 @@ def load_aware_call(func):
+@@ -209,9 +235,9 @@ def load_aware_call(func):
  
          if isinstance(response, Response):
              if response.background is None:
@@ -657,7 +658,7 @@ index 5afc9ab40..ccd77b237 100644
              elif isinstance(response.background, BackgroundTask):
                  # Convert the single BackgroundTask to BackgroundTasks
                  # and chain the decrement_server_load task to it
-@@ -221,7 +246,7 @@ def load_aware_call(func):
+@@ -221,7 +247,7 @@ def load_aware_call(func):
                      *response.background.args,
                      **response.background.kwargs,
                  )
@@ -3723,6 +3724,3 @@ index 34617d715..7f5343046 100644
  
          if self.log_requests:
              logger.info("Aborted request(s) %s.", ",".join(request_ids))
--- 
-2.43.0
-

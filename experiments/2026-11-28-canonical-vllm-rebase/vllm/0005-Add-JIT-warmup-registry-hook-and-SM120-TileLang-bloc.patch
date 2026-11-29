@@ -1,7 +1,7 @@
-From 1796c4e62cdd24d7aae6c4db509b9a3a55d4677a Mon Sep 17 00:00:00 2001
+From f6cec95c0bed161638e325d76f2a87ddcd6f04f3 Mon Sep 17 00:00:00 2001
 From: Christopher Owen <3221756+christopherowen@users.noreply.github.com>
 Date: Sun, 29 Nov 2026 16:50:08 +0100
-Subject: [PATCH] Add JIT warmup registry hook and SM120 TileLang block,
+Subject: [PATCH 5/9] Add JIT warmup registry hook and SM120 TileLang block,
  rejection, and sampling paths
 
 Expose JitWarmupRegistry.active() for ahead-of-time TileLang kernel collection,
@@ -800,6 +800,3 @@ index 94f85b0e0..d8eb8695c 100644
  
          all_indices = list(range(num_reqs))
          use_spec_decode = num_spec_steps > 0
--- 
-2.43.0
-

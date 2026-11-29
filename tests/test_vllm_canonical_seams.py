@@ -49,13 +49,20 @@ class CanonicalVllmSeamsTests(unittest.TestCase):
             "KV_POISON_WORD = -1",
             "is_device_capability_family(120)",
             "slot_mapping_circular",
-            "self._init_sink()",
+            "self._init_sink(",
             "self._spark_dummy_sampler_run(",
             "sink_draft_zero_req_ids",
             "class SinkStats:",
             "build_sink_usage",
-            "class _LazyPILImage(",
+            "_LazyPILImage(",
             "weight_digest.log_weight_digest",
+            "or compilation_config.uses_legacy_cudagraph_sizes",
+            '"VLLM_DS41_L2_PREFETCH_WO_BANDS":',
+            '"VLLM_NATIVE_CACHE_DIR":',
+            "from vllm.utils.hashing import safe_hash",
+            "from fastapi.responses import StreamingResponse",
+            "self.sink.log_counts(get_tensor_model_parallel_rank())",
+            "get_tensor_model_parallel_rank,",
         ):
             self.assertIn(hook, combined)
 
@@ -70,6 +77,25 @@ class CanonicalVllmSeamsTests(unittest.TestCase):
                 "Upstream status:",
             ):
                 self.assertIn(trailer, patch_text, f"{name} missing {trailer}")
+
+    def test_spark_ds41_plugin_registers_importable_model_paths(self) -> None:
+        plugin_src = (
+            ROOT / "packages" / "spark_ds41" / "spark_ds41" / "plugin.py"
+        ).read_text()
+        self.assertIn(
+            '"spark_ds41.model.vl_model:DeepseekV41ForCausalLM"',
+            plugin_src,
+        )
+        self.assertIn(
+            '"spark_ds41.model.dspark:DSparkDeepseekV4ForCausalLM"',
+            plugin_src,
+        )
+        model_init = (
+            ROOT / "packages" / "spark_ds41" / "spark_ds41" / "model" / "__init__.py"
+        ).read_text()
+        self.assertIn("def __getattr__(name: str):", model_init)
+        self.assertIn("DeepseekV41ForCausalLM", model_init)
+        self.assertIn("DSparkDeepseekV4ForCausalLM", model_init)
 
 
 if __name__ == "__main__":

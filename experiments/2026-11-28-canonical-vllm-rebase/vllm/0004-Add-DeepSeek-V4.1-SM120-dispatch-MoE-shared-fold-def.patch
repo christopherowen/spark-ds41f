@@ -1,8 +1,8 @@
-From 33cb93984d90ecf89a581ead0cdb2469ca52dda8 Mon Sep 17 00:00:00 2001
+From c7ea141b2c3554a3ba87d62c6661c06d1558f653 Mon Sep 17 00:00:00 2001
 From: Christopher Owen <3221756+christopherowen@users.noreply.github.com>
 Date: Sun, 29 Nov 2026 16:50:07 +0100
-Subject: [PATCH] Add DeepSeek-V4.1 SM120 dispatch, MoE shared-fold, deferred
- arena, and packed-BF16 LM head
+Subject: [PATCH 4/9] Add DeepSeek-V4.1 SM120 dispatch, MoE shared-fold,
+ deferred arena, and packed-BF16 LM head
 
 Dispatch DeepseekV41ForCausalLM and DSparkDeepseekV4ForCausalLM to spark_ds41
 across the SM120 capability family via NVML (without initializing libcudart at
@@ -1515,6 +1515,3 @@ index 000000000..2374027dc
 +
 +if __name__ == "__main__":
 +    raise SystemExit(main())
--- 
-2.43.0
-

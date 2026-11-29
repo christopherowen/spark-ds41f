@@ -1,8 +1,8 @@
-From 20090a4dd84920e1bb129edbd5787a22b8c34b61 Mon Sep 17 00:00:00 2001
+From 7180a78a0f79901edf23dd0f5c0277bb5fc6d770 Mon Sep 17 00:00:00 2001
 From: Christopher Owen <3221756+christopherowen@users.noreply.github.com>
 Date: Sun, 29 Nov 2026 16:52:20 +0100
-Subject: [PATCH] Add scheduler prefill-yield, late admission, and EngineCore
- fork startup
+Subject: [PATCH 8/9] Add scheduler prefill-yield, late admission, and
+ EngineCore fork startup
 
 Delegate prefill-yield fairness and late request admission hooks from Scheduler
 to SparkSchedulerMixin, and allow EngineCoreProc to fork before CUDA is
@@ -26,11 +26,11 @@ Upstream status: Local scheduler and startup seam.
  vllm/v1/engine/output_processor.py    |   4 +
  vllm/v1/metrics/loggers.py            |  74 ++++++
  vllm/v1/metrics/stats.py              |  63 +++++
- vllm/v1/outputs.py                    |   7 +
+ vllm/v1/outputs.py                    |   9 +-
  vllm/v1/request.py                    |   9 +
  vllm/v1/structured_output/__init__.py |  40 ++-
  vllm/v1/utils.py                      |  86 +++++++
- 15 files changed, 685 insertions(+), 58 deletions(-)
+ 15 files changed, 686 insertions(+), 59 deletions(-)
 
 diff --git a/vllm/outputs.py b/vllm/outputs.py
 index f216bf974..44ca9d472 100644
@@ -1188,9 +1188,18 @@ index 829b6450c..9312176e7 100644
      ec_connector_stats: dict[str, Any] | None = None
  
 diff --git a/vllm/v1/outputs.py b/vllm/v1/outputs.py
-index 4b8ccd589..b6b5576f0 100644
+index 4b8ccd589..3244a613d 100644
 --- a/vllm/v1/outputs.py
 +++ b/vllm/v1/outputs.py
+@@ -5,7 +5,7 @@ from abc import ABC, abstractmethod
+ from collections.abc import Sequence
+ from copy import copy
+ from dataclasses import dataclass, field
+-from typing import TYPE_CHECKING, NamedTuple, TypeAlias
++from typing import TYPE_CHECKING, Any, NamedTuple, TypeAlias
+ 
+ import numpy as np
+ import torch
 @@ -318,6 +318,13 @@ class ModelRunnerOutput:
      # req_ids order.
      num_verified_tokens_per_req: list[int] | None = None
@@ -1416,6 +1425,3 @@ index b28681ad1..8966ca21a 100644
          self.np: np.ndarray
          # To keep type hints simple (avoiding generics and subclasses), we
          # only conditionally create the numpy array attribute. This can cause
--- 
-2.43.0
-

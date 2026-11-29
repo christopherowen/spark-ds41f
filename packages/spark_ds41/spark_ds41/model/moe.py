@@ -33,6 +33,10 @@ from vllm.model_executor.layers.fused_moe import (
     FusedMoEFactory,
     fused_moe_make_expert_params_mapping,
 )
+from vllm.model_executor.layers.fused_moe.prepare_megamoe import (
+    prepare_megamoe_inputs,
+)
+from vllm.model_executor.utils import copy_weight_
 from vllm.model_executor.layers.fused_moe.router.base_router import (
     eplb_map_to_physical_and_record,
 )
@@ -323,7 +327,7 @@ class DeepseekV4MegaMoEExperts(nn.Module):
                     f"{weight_name}: parameter shard {tuple(expert_data.shape)} "
                     f"vs checkpoint {tuple(loaded_weight.shape)}"
                 )
-            copy_weight(expert_data, loaded_weight)
+            copy_weight_(expert_data, loaded_weight)
             loaded_any = True
 
         if return_success:
