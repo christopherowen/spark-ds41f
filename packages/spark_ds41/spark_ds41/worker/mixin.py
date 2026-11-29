@@ -91,6 +91,9 @@ class _B12xRoceCheckedAsyncOutput(AsyncModelRunnerOutput):
         self._check()
         return output
 
+    def get_kv_connector_output(self):
+        return self._inner.get_kv_connector_output()
+
 
 def log_startup_memory_breakdown(
     worker: Any,

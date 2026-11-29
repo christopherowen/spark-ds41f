@@ -36,6 +36,9 @@ class StepReachedLayer(AsyncModelRunnerOutput):
         self._event.synchronize()
         return None
 
+    def get_kv_connector_output(self):
+        return None
+
 
 def decoder_layers(model: nn.Module) -> nn.ModuleList:
     """The target model's decoder layers (``model.layers`` of the language model)."""
