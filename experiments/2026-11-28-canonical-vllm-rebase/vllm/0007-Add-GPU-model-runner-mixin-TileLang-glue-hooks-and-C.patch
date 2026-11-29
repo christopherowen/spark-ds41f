@@ -1,4 +1,4 @@
-From 1815a88ece414337c4b0d03d5c93c6e6291f314e Mon Sep 17 00:00:00 2001
+From e6b1c172ab33995dd8974625fe9a9ad651dd6637 Mon Sep 17 00:00:00 2001
 From: Christopher Owen <christopher@owen.dev>
 Date: Sat, 28 Nov 2026 15:00:00 +0000
 Subject: [PATCH] Add GPU model runner mixin, TileLang glue hooks, and
@@ -7,15 +7,15 @@ Subject: [PATCH] Add GPU model runner mixin, TileLang glue hooks, and
 ---
  vllm/v1/worker/gpu/async_utils.py            |  36 +++
  vllm/v1/worker/gpu/buffer_utils.py           |  85 ++++--
- vllm/v1/worker/gpu/cudagraph_utils.py        | 138 ++++++++--
+ vllm/v1/worker/gpu/cudagraph_utils.py        | 138 +++++++--
  vllm/v1/worker/gpu/input_batch.py            |  93 ++++++-
- vllm/v1/worker/gpu/model_runner.py           | 260 ++++++++++++++++---
+ vllm/v1/worker/gpu/model_runner.py           | 277 ++++++++++++++++---
  vllm/v1/worker/gpu/model_states/interface.py |   3 +
  vllm/v1/worker/gpu/sample/output.py          |   4 +-
  vllm/v1/worker/gpu/spec_decode/__init__.py   |   6 +
  vllm/v1/worker/gpu/spec_decode/speculator.py |  32 ++-
  vllm/v1/worker/gpu/states.py                 |  27 +-
- 10 files changed, 600 insertions(+), 84 deletions(-)
+ 10 files changed, 612 insertions(+), 89 deletions(-)
 
 diff --git a/vllm/v1/worker/gpu/async_utils.py b/vllm/v1/worker/gpu/async_utils.py
 index 21c5a8c22..fe9019aa9 100644
@@ -550,7 +550,7 @@ index f5ca37a71..385642c63 100644
          idx_mapping,
          expanded_idx_mapping,
 diff --git a/vllm/v1/worker/gpu/model_runner.py b/vllm/v1/worker/gpu/model_runner.py
-index 46c364388..73086981a 100644
+index 46c364388..e0a2bbe4a 100644
 --- a/vllm/v1/worker/gpu/model_runner.py
 +++ b/vllm/v1/worker/gpu/model_runner.py
 @@ -169,11 +169,18 @@ from vllm.v1.worker.gpu.sample.prompt_logprob import PromptLogprobsWorker
@@ -788,7 +788,7 @@ index 46c364388..73086981a 100644
              start_free_gpu_memory = torch.accelerator.get_memory_info()[0]
  
              with self.maybe_setup_dummy_loras(self.lora_config):
-@@ -1221,8 +1317,12 @@ class GPUModelRunner(LoRAModelRunnerMixin):
+@@ -1221,19 +1317,31 @@ class GPUModelRunner(LoRAModelRunnerMixin):
                          self.cudagraph_manager.capture_stream,
                      )
                      if self.speculator is not None:
@@ -796,20 +796,36 @@ index 46c364388..73086981a 100644
 +                        trim_host_heap()
                          with self.draft_context():
                              self.speculator.capture()
-+                        torch.accelerator.empty_cache()
+-                    if self.adaptive_verification is not None and not profile_only:
+-                        self.profile_adaptive_verification()
+-                        # Release the profiling runs' activations, or the
+-                        # allocator cache is counted as graph memory below.
+                         torch.accelerator.empty_cache()
 +                        trim_host_heap()
-                     if self.adaptive_verification is not None and not profile_only:
-                         self.profile_adaptive_verification()
-                         # Release the profiling runs' activations, or the
-@@ -1233,6 +1333,7 @@ class GPUModelRunner(LoRAModelRunnerMixin):
+                     self.kv_connector.reset_capture_state()
+ 
              # Warmup activations stay cached on the capture streams, which
              # nothing allocates from after capture; release them.
              torch.accelerator.empty_cache()
+-            end_free_gpu_memory = torch.accelerator.get_memory_info()[0]
 +            trim_host_heap()
-             end_free_gpu_memory = torch.accelerator.get_memory_info()[0]
++
++        if (
++            capture_decoder
++            and self.adaptive_verification is not None
++            and not profile_only
++        ):
++            with self.maybe_setup_dummy_loras(self.lora_config):
++                self.profile_adaptive_verification()
++            gc.collect()
++            torch.accelerator.empty_cache()
++            trim_host_heap()
++
++        end_free_gpu_memory = torch.accelerator.get_memory_info()[0]
  
          if not profile_only:
-@@ -1253,6 +1354,10 @@ class GPUModelRunner(LoRAModelRunnerMixin):
+             # Lock workspace to prevent resizing during execution. A resize after
+@@ -1253,6 +1361,10 @@ class GPUModelRunner(LoRAModelRunnerMixin):
  
      @torch.inference_mode()
      def profile_adaptive_verification(self) -> None:
@@ -820,7 +836,7 @@ index 46c364388..73086981a 100644
          """Seed adaptive verification's cost curves from timed dummy runs, which
          read KV context from the committed blocks."""
          assert self.adaptive_verification is not None
-@@ -1333,6 +1438,8 @@ class GPUModelRunner(LoRAModelRunnerMixin):
+@@ -1333,6 +1445,8 @@ class GPUModelRunner(LoRAModelRunnerMixin):
              req_index = self.req_states.req_id_to_index[req_id]
              if self.adaptive_verification is not None:
                  self.adaptive_verification.add_request(req_index)
@@ -829,7 +845,7 @@ index 46c364388..73086981a 100644
              if self.speculator is not None:
                  self.speculator.add_request(req_index, new_req_data)
  
-@@ -1370,6 +1477,12 @@ class GPUModelRunner(LoRAModelRunnerMixin):
+@@ -1370,6 +1484,12 @@ class GPUModelRunner(LoRAModelRunnerMixin):
          if scheduler_output.scheduled_new_reqs:
              self.req_states.apply_staged_writes()
              self.model_state.apply_staged_writes()
@@ -842,7 +858,7 @@ index 46c364388..73086981a 100644
              if self.sampler is not None:
                  self.sampler.apply_staged_writes()
  
-@@ -1574,15 +1687,30 @@ class GPUModelRunner(LoRAModelRunnerMixin):
+@@ -1574,15 +1694,30 @@ class GPUModelRunner(LoRAModelRunnerMixin):
          query_start_loc_np[num_reqs + 1 :] = num_tokens
          query_start_loc = self.input_buffers.query_start_loc
          async_tensor_h2d(query_start_loc_np, out=query_start_loc)
@@ -880,7 +896,7 @@ index 46c364388..73086981a 100644
              expanded_idx_mapping, expanded_local_pos = expand_idx_mapping(
                  idx_mapping, total_num_logits, cu_num_logits, self.decode_query_len
              )
-@@ -1742,6 +1870,9 @@ class GPUModelRunner(LoRAModelRunnerMixin):
+@@ -1742,6 +1877,9 @@ class GPUModelRunner(LoRAModelRunnerMixin):
          input_batch: InputBatch,
          grammar_output: GrammarOutput | None,
      ) -> tuple[SamplerOutput, torch.Tensor, torch.Tensor]:
@@ -890,7 +906,7 @@ index 46c364388..73086981a 100644
          shard_metadata = None
          global_input_batch = input_batch
          if self.batch_sharder is not None:
-@@ -2194,6 +2325,7 @@ class GPUModelRunner(LoRAModelRunnerMixin):
+@@ -2194,6 +2332,7 @@ class GPUModelRunner(LoRAModelRunnerMixin):
                  and dp_sync_state.num_tokens_across_dp,
                  batch_descriptor=batch_descriptor,
                  ubatch_slices=ubatch_slices,
@@ -898,7 +914,7 @@ index 46c364388..73086981a 100644
                  slot_mapping=slot_mappings_by_layer,
                  skip_compiled=skip_compiled,
                  is_padding=input_batch.is_padding,
-@@ -2272,6 +2404,18 @@ class GPUModelRunner(LoRAModelRunnerMixin):
+@@ -2272,6 +2411,18 @@ class GPUModelRunner(LoRAModelRunnerMixin):
              return self.pp_handler.send_positions(
                  output_intermediate_tensors, model_inputs["positions"]
              )[: input_batch.num_tokens]
@@ -917,7 +933,7 @@ index 46c364388..73086981a 100644
          return None
  
      @torch.inference_mode()
-@@ -2427,7 +2571,30 @@ class GPUModelRunner(LoRAModelRunnerMixin):
+@@ -2427,7 +2578,30 @@ class GPUModelRunner(LoRAModelRunnerMixin):
              assert self.sampler is not None
              if isinstance(self.speculator, DraftModelSpeculator):
                  self.speculator.prepare_propose(
@@ -949,7 +965,7 @@ index 46c364388..73086981a 100644
                  )
              spec_hidden_states = get_drafter_hidden_states(
                  self.model, draft_hidden_states
-@@ -2445,7 +2612,7 @@ class GPUModelRunner(LoRAModelRunnerMixin):
+@@ -2445,7 +2619,7 @@ class GPUModelRunner(LoRAModelRunnerMixin):
                      self.req_states.next_prefill_tokens,
                      self.sampler.sampling_states.temperature.gpu,
                      self.sampler.sampling_states.seeds.gpu,
@@ -958,7 +974,7 @@ index 46c364388..73086981a 100644
                      dp_sync_state=dp_sync_state,
                      mm_inputs=mm_inputs,
                  )
-@@ -2453,13 +2620,30 @@ class GPUModelRunner(LoRAModelRunnerMixin):
+@@ -2453,13 +2627,30 @@ class GPUModelRunner(LoRAModelRunnerMixin):
                  self.pcp_manager.sync_drafts(
                      draft_tokens, input_batch.idx_mapping, self.speculator.draft_logits
                  )

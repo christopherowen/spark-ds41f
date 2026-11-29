@@ -1,4 +1,4 @@
-From 9d7f713248e75477866dc716540e753152fda0f7 Mon Sep 17 00:00:00 2001
+From a05a39bb37a424513a8942a6842fb297c1c7d60a Mon Sep 17 00:00:00 2001
 From: Christopher Owen <christopher@owen.dev>
 Date: Sat, 28 Nov 2026 15:00:00 +0000
 Subject: [PATCH] Add scheduler prefill-yield, late admission, and weightless
@@ -7,11 +7,11 @@ Subject: [PATCH] Add scheduler prefill-yield, late admission, and weightless
 ---
  vllm/v1/core/sched/interface.py |   4 +
  vllm/v1/core/sched/scheduler.py | 125 +++++++++++++++++++++++++++++++-
- vllm/v1/engine/core.py          |  51 +++++++++++++
+ vllm/v1/engine/core.py          |  52 +++++++++++++
  vllm/v1/outputs.py              |   4 +
  vllm/v1/request.py              |   2 +
  vllm/v1/utils.py                |  23 ++++++
- 6 files changed, 205 insertions(+), 4 deletions(-)
+ 6 files changed, 206 insertions(+), 4 deletions(-)
 
 diff --git a/vllm/v1/core/sched/interface.py b/vllm/v1/core/sched/interface.py
 index 80d25d34b..bc5319b59 100644
@@ -253,7 +253,7 @@ index 32f93ff03..916d12e4e 100644
          self._set_kv_fetch_stage(request, None)
          connector_delay_free_blocks, kv_xfer_params = self._connector_finished(request)
 diff --git a/vllm/v1/engine/core.py b/vllm/v1/engine/core.py
-index 5ccab0c0f..857edaaf9 100644
+index 5ccab0c0f..78f5b6c5b 100644
 --- a/vllm/v1/engine/core.py
 +++ b/vllm/v1/engine/core.py
 @@ -129,7 +129,20 @@ HANDSHAKE_TIMEOUT_MINS = 5
@@ -316,7 +316,7 @@ index 5ccab0c0f..857edaaf9 100644
          try:
              parallel_config: ParallelConfig = vllm_config.parallel_config
              data_parallel = parallel_config.data_parallel_size > 1 or dp_rank > 0
-@@ -1760,6 +1791,26 @@ class EngineCoreProc(EngineCore):
+@@ -1760,6 +1791,27 @@ class EngineCoreProc(EngineCore):
              signal.signal(signal.SIGINT, signal_handler)
  
              parallel_config.data_parallel_index = dp_rank
@@ -340,6 +340,7 @@ index 5ccab0c0f..857edaaf9 100644
 +                    and not in_wsl()
 +                ):
 +                    os.environ["VLLM_WORKER_MULTIPROC_METHOD"] = "fork"
++                    logger.info("EngineCore switched worker start method to fork")
              if data_parallel and vllm_config.model_config.is_moe:
                  # Set data parallel rank for this engine process.
                  parallel_config.data_parallel_rank = dp_rank

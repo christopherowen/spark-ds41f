@@ -6,9 +6,9 @@
   },
   "set": {
     "container": {
-      "image": "spark-ds41f:canonical-vllm-de7cf7f8-r21",
+      "image": "spark-ds41f:canonical-vllm-de7cf7f8-r22",
       "expected_labels": {
-        "local.spark-ds41f.vllm.tree": "629c3432eeb5a753e451614e0cde3ff520763f32",
+        "local.spark-ds41f.vllm.tree": "77314a70c6638dbdc630a64ceee3dcb7c04a5094",
         "local.spark-ds41f.nccl.tree": "bae6b6ad4d6c885814fc36115821dbd5232c4217",
         "local.spark-ds41f.tilelang.tree": "16c9ce75cead3b893572b9432f2c39b662391de8",
         "local.spark-ds41f.tile_kernels.tree": "cb2fa41c8af290204c81c547ed678ebf957cca53",
@@ -19,6 +19,15 @@
     "deployment": {
       "branch": "canonical-vllm-rebase"
     },
-    "upstreams_config": "experiments/2026-11-28-canonical-vllm-rebase/upstreams.lock.json"
+    "upstreams_config": "experiments/2026-11-28-canonical-vllm-rebase/upstreams.lock.json",
+    "environment": {
+      "VLLM_SHARE_PYNCCL_COMMS": "1",
+      "NCCL_COLLNET_ENABLE": "0",
+      "NCCL_GIN_ENABLE": "0",
+      "NCCL_MNNVL_ENABLE": "0",
+      "NCCL_PAT_ENABLE": "0",
+      "NCCL_RMA_DISABLE": "1",
+      "NCCL_RUNTIME_CONNECT": "1"
+    }
   }
 }
