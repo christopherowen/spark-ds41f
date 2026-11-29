@@ -1,17 +1,17 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From 89704beb7e3fb72b81f0c978772341ac6857d559 Mon Sep 17 00:00:00 2001
 From: Christopher Owen <christopher@owen.dev>
 Date: Sat, 28 Nov 2026 15:00:00 +0000
 Subject: [PATCH] Add sparknet one-shot RoCE collectives and ring relay hooks
 
 ---
  vllm/distributed/communication_op.py          |   7 +
- .../device_communicators/cuda_communicator.py | 147 ++++++++++++++++++
- .../device_communicators/pynccl.py            | 107 +++++++++++++
- vllm/distributed/parallel_state.py            |  44 ++++++
- 4 files changed, 305 insertions(+)
+ .../device_communicators/cuda_communicator.py | 168 +++++++++++++++++-
+ .../device_communicators/pynccl.py            | 107 +++++++++++
+ vllm/distributed/parallel_state.py            |  44 +++++
+ 4 files changed, 325 insertions(+), 1 deletion(-)
 
 diff --git a/vllm/distributed/communication_op.py b/vllm/distributed/communication_op.py
-index 5ad99e4..ef9e633 100644
+index 5ad99e4e1..de3694561 100644
 --- a/vllm/distributed/communication_op.py
 +++ b/vllm/distributed/communication_op.py
 @@ -41,3 +41,10 @@ def broadcast_tensor_dict(
@@ -26,7 +26,7 @@ index 5ad99e4..ef9e633 100644
 +    """All-to-all row blocks of ``rows`` across the tensor model parallel group."""
 +    return get_tp_group().all_to_all_rows(input_, rows)
 diff --git a/vllm/distributed/device_communicators/cuda_communicator.py b/vllm/distributed/device_communicators/cuda_communicator.py
-index 11c8de6..9a0a3aa 100644
+index 11c8de67d..72ed51500 100644
 --- a/vllm/distributed/device_communicators/cuda_communicator.py
 +++ b/vllm/distributed/device_communicators/cuda_communicator.py
 @@ -120,6 +120,37 @@ class CudaCommunicator(DeviceCommunicatorBase):
@@ -163,7 +163,49 @@ index 11c8de6..9a0a3aa 100644
          output_tensor = output_tensor.reshape((self.world_size,) + input_size)
          output_tensor = output_tensor.movedim(0, dim)
          return output_tensor.reshape(
-@@ -851,8 +956,11 @@ class CudaCommunicator(DeviceCommunicatorBase):
+@@ -550,6 +655,7 @@ class CudaCommunicator(DeviceCommunicatorBase):
+         )
+ 
+     def reduce_scatter(self, input_: torch.Tensor, dim: int = -1):
++        self._require_roce_policy()
+         world_size = self.world_size
+         pynccl_comm = self.pynccl_comm
+         if pynccl_comm is None or pynccl_comm.disabled:
+@@ -559,6 +665,18 @@ class CudaCommunicator(DeviceCommunicatorBase):
+             # Convert negative dim to positive.
+             dim += input_.dim()
+ 
++        roce_ar_comm = self.roce_ar_comm
++        should_rs = getattr(roce_ar_comm, "should_reduce_scatter", None)
++        rs = getattr(roce_ar_comm, "reduce_scatter", None)
++        if (
++            roce_ar_comm is not None
++            and not roce_ar_comm.disabled
++            and should_rs is not None
++            and should_rs(input_, dim)
++        ):
++            assert rs is not None
++            return rs(input_, dim)
++
+         # Note: This will produce an incorrect answer if we don't make
+         # the input_tensor contiguous. Possible bug in reduce_scatter_tensor?
+         input_tensor = input_.movedim(0, dim).contiguous()
+@@ -567,7 +685,13 @@ class CudaCommunicator(DeviceCommunicatorBase):
+         chunk_size = input_tensor.shape[0] // world_size
+         output_shape = (chunk_size,) + input_tensor.shape[1:]
+ 
+-        if (
++        if self._roce_policy:
++            from spark_ds41.tilelang.collectives import reduce_scatter_rank_order
++
++            output = reduce_scatter_rank_order(
++                pynccl_comm, input_tensor, self.rank_in_group, world_size
++            )
++        elif (
+             envs.VLLM_BATCH_INVARIANT
+             and current_platform.is_rocm()
+             and input_.is_floating_point()
+@@ -851,8 +975,11 @@ class CudaCommunicator(DeviceCommunicatorBase):
  
      def broadcast(self, tensor: torch.Tensor, src: int = 0) -> torch.Tensor:
          """Broadcast a tensor from source rank to all ranks."""
@@ -175,7 +217,7 @@ index 11c8de6..9a0a3aa 100644
  
          pynccl_comm = self.pynccl_comm
          if pynccl_comm is not None and not pynccl_comm.disabled:
-@@ -1144,3 +1252,42 @@ class CudaCommunicator(DeviceCommunicatorBase):
+@@ -1144,3 +1271,42 @@ class CudaCommunicator(DeviceCommunicatorBase):
              pynccl_comm.batch_isend_irecv(p2p_ops)
          else:
              raise ValueError("No PyNCCL communicator found")
@@ -219,7 +261,7 @@ index 11c8de6..9a0a3aa 100644
 +        pynccl_comm.all_to_all_rows(output, input_, rows)
 +        return output
 diff --git a/vllm/distributed/device_communicators/pynccl.py b/vllm/distributed/device_communicators/pynccl.py
-index 8361b9c..1b2af1b 100644
+index 8361b9c9c..1b2af1bdc 100644
 --- a/vllm/distributed/device_communicators/pynccl.py
 +++ b/vllm/distributed/device_communicators/pynccl.py
 @@ -4,6 +4,8 @@
@@ -351,7 +393,7 @@ index 8361b9c..1b2af1b 100644
          self.nccl.ncclGroupStart()
  
 diff --git a/vllm/distributed/parallel_state.py b/vllm/distributed/parallel_state.py
-index a5edf71..ea42647 100644
+index a5edf716a..ea426471d 100644
 --- a/vllm/distributed/parallel_state.py
 +++ b/vllm/distributed/parallel_state.py
 @@ -244,6 +244,22 @@ def all_gather_fake(
@@ -426,3 +468,6 @@ index a5edf71..ea42647 100644
          # Broadcast.
          torch.distributed.broadcast(
              input_, src=self.ranks[src], group=self.device_group
+-- 
+2.43.0
+
