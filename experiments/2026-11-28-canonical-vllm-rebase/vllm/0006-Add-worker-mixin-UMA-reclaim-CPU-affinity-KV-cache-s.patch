@@ -1,4 +1,4 @@
-From 568cacc06389f119d5876a4c36b2d791c798cebf Mon Sep 17 00:00:00 2001
+From f5df688368d415485b56a669c580bafd35d6ad81 Mon Sep 17 00:00:00 2001
 From: Christopher Owen <christopher@owen.dev>
 Date: Sat, 28 Nov 2026 15:00:00 +0000
 Subject: [PATCH] Add worker mixin, UMA reclaim, CPU affinity, KV-cache
@@ -14,10 +14,10 @@ Subject: [PATCH] Add worker mixin, UMA reclaim, CPU affinity, KV-cache
  vllm/v1/core/single_type_kv_cache_manager.py |   5 +-
  vllm/v1/executor/multiproc_executor.py       |  73 ++++++++--
  vllm/v1/kv_cache_interface.py                | 140 +++++++++++++++++++
- vllm/v1/worker/gpu_worker.py                 |  77 ++++++++--
+ vllm/v1/worker/gpu_worker.py                 |  86 ++++++++++--
  vllm/v1/worker/utils.py                      |  10 ++
  vllm/v1/worker/workspace.py                  |  46 +++++-
- 12 files changed, 392 insertions(+), 25 deletions(-)
+ 12 files changed, 401 insertions(+), 25 deletions(-)
 
 diff --git a/vllm/entrypoints/cli/serve.py b/vllm/entrypoints/cli/serve.py
 index abf010517..8978bcd5f 100644
@@ -512,7 +512,7 @@ index 743274fa1..7df733e1a 100644
 +            for spec in kv_cache_specs.values()
 +        )
 diff --git a/vllm/v1/worker/gpu_worker.py b/vllm/v1/worker/gpu_worker.py
-index fb7d00e58..8fbf170d3 100644
+index fb7d00e58..e890e3187 100644
 --- a/vllm/v1/worker/gpu_worker.py
 +++ b/vllm/v1/worker/gpu_worker.py
 @@ -240,7 +240,10 @@ class AsyncIntermediateTensors(IntermediateTensors):
@@ -592,7 +592,7 @@ index fb7d00e58..8fbf170d3 100644
  
          if self._external_weight_charges.fallback_bytes:
              self.requested_memory = self._resolve_requested_memory()
-@@ -752,13 +784,27 @@ class Worker(WorkerBase):
+@@ -752,13 +784,36 @@ class Worker(WorkerBase):
          """
          maybe_apply_startup_plan(self)
  
@@ -614,18 +614,27 @@ index fb7d00e58..8fbf170d3 100644
 +                if model is not None
 +                for m in model.modules()
 +            )
-+            if not (
++            skip_profile = (
 +                self.vllm_config.compilation_config.mode == CompilationMode.NONE
-+                and not has_compiled
-+            ):
++                or not has_compiled
++            ) and hasattr(self.model_runner, "_reserve_profile_scratch")
++            if skip_profile:
++                self.model_runner._reserve_profile_scratch()
++                from spark_ds41.worker.mem_utils import reclaim_uma_memory
++
++                reclaim_uma_memory(synchronize=False)
++            else:
 +                with set_current_vllm_config(self.vllm_config):
 +                    self.model_runner.profile_run(
 +                        randomize_inputs=self.randomize_dummy_inputs
 +                    )
++                from spark_ds41.worker.mem_utils import reclaim_uma_memory
++
++                reclaim_uma_memory(synchronize=False)
  
              msg = (
                  f"Initial free memory {format_gib(self.init_snapshot.free_memory)} "
-@@ -1072,7 +1118,18 @@ class Worker(WorkerBase):
+@@ -1072,7 +1127,18 @@ class Worker(WorkerBase):
      def compile_or_warm_up_model(self) -> CompilationTimes:
          # Warmup forwards record expert load like real ones.
          with self.model_runner.eplb.suppress():
@@ -645,7 +654,7 @@ index fb7d00e58..8fbf170d3 100644
  
      def _compile_or_warm_up_model(self) -> CompilationTimes:
          if self.cache_config.enable_extensible_kv_cache:
-@@ -1895,6 +1952,10 @@ class Worker(WorkerBase):
+@@ -1895,6 +1961,10 @@ class Worker(WorkerBase):
              self.model_runner.on_target_weights_replaced()
  
      def shutdown(self) -> None:

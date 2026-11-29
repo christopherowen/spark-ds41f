@@ -1,4 +1,4 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From 9c2f11473b72503da50477b6defdf53b118c5309 Mon Sep 17 00:00:00 2001
 From: Christopher Owen <christopher@owen.dev>
 Date: Sat, 28 Nov 2026 15:00:00 +0000
 Subject: [PATCH] Add GPU model runner mixin, TileLang glue hooks, and
@@ -7,7 +7,7 @@ Subject: [PATCH] Add GPU model runner mixin, TileLang glue hooks, and
 ---
  vllm/v1/worker/gpu/async_utils.py            |  36 +++
  vllm/v1/worker/gpu/buffer_utils.py           |  85 +++++--
- vllm/v1/worker/gpu/cudagraph_utils.py        | 102 +++++++-
+ vllm/v1/worker/gpu/cudagraph_utils.py        | 138 ++++++++--
  vllm/v1/worker/gpu/input_batch.py            |  93 ++++++-
  vllm/v1/worker/gpu/model_runner.py           | 252 ++++++++++++++++---
  vllm/v1/worker/gpu/model_states/interface.py |   3 +
@@ -15,10 +15,10 @@ Subject: [PATCH] Add GPU model runner mixin, TileLang glue hooks, and
  vllm/v1/worker/gpu/spec_decode/__init__.py   |   6 +
  vllm/v1/worker/gpu/spec_decode/speculator.py |  32 ++-
  vllm/v1/worker/gpu/states.py                 |  27 +-
- 10 files changed, 561 insertions(+), 79 deletions(-)
+ 10 files changed, 592 insertions(+), 84 deletions(-)
 
 diff --git a/vllm/v1/worker/gpu/async_utils.py b/vllm/v1/worker/gpu/async_utils.py
-index 21c5a8c..fe9019a 100644
+index 21c5a8c22..fe9019aa9 100644
 --- a/vllm/v1/worker/gpu/async_utils.py
 +++ b/vllm/v1/worker/gpu/async_utils.py
 @@ -139,6 +139,9 @@ class AsyncOutput(AsyncModelRunnerOutput):
@@ -79,7 +79,7 @@ index 21c5a8c..fe9019a 100644
          if self.sampling_mask_tensors is not None:
              self.model_runner_output.sampling_masks = (
 diff --git a/vllm/v1/worker/gpu/buffer_utils.py b/vllm/v1/worker/gpu/buffer_utils.py
-index 8ebbc8b..4982f17 100644
+index 8ebbc8ba6..4982f17ac 100644
 --- a/vllm/v1/worker/gpu/buffer_utils.py
 +++ b/vllm/v1/worker/gpu/buffer_utils.py
 @@ -268,20 +268,40 @@ class StagedWriteTensor:
@@ -192,10 +192,18 @@ index 8ebbc8b..4982f17 100644
              t.clear_staged_writes()
  
 diff --git a/vllm/v1/worker/gpu/cudagraph_utils.py b/vllm/v1/worker/gpu/cudagraph_utils.py
-index fe2fbfd..dc37390 100644
+index fe2fbfdbf..e7d1d32bb 100644
 --- a/vllm/v1/worker/gpu/cudagraph_utils.py
 +++ b/vllm/v1/worker/gpu/cudagraph_utils.py
-@@ -318,23 +318,40 @@ class CudaGraphManager:
+@@ -201,6 +201,7 @@ class CudaGraphManager:
+         self._lora_dispatch_map, self._max_lora_case = self._build_lora_dispatch_map()
+ 
+         self.graphs: dict[BatchExecutionDescriptor, torch.cuda.CUDAGraph] = {}
++        self.graph_capture_resources: dict[BatchExecutionDescriptor, list[Any]] = {}
+         self.pool = current_platform.get_global_graph_pool() if cudagraph_mode else None
+         # The stream of the last capture; graphs replayed inside these ones (in
+         # their eager breaks) can capture on it to share the pool's free blocks.
+@@ -318,23 +319,40 @@ class CudaGraphManager:
          # With one routine for every batch, decode batches take token-keyed graphs.
          capture_decode = separate_decode_routine and decode_mode != CUDAGraphMode.NONE
          if capture_decode and self.varlen_decode:
@@ -246,13 +254,71 @@ index fe2fbfd..dc37390 100644
          elif capture_decode:
              # Attention backends size CUDA graph buffers and pick graph-compatible
              # paths by the recorded max (e.g. FA3 max_num_splits, FlashInfer's
-@@ -547,10 +564,13 @@ class CudaGraphManager:
+@@ -497,12 +515,27 @@ class CudaGraphManager:
+                     descs = descs[: self._max_full_descs_to_capture]
+                 if is_global_first_rank():
+                     descs = tqdm(descs, desc=f"{progress_bar_desc} ({mode.name})")
++                warmed_families: set[tuple[Any, ...]] = set()
+                 for desc in descs:
+-                    # Prepare inputs and get forward function
+-                    forward_fn = create_forward_fn(desc, warmup=True)
++                    family_key = (
++                        desc.cg_mode,
++                        desc.uniform_token_count,
++                        desc.max_query_len,
++                        desc.num_active_loras,
++                        desc.num_ubatches,
++                    )
++                    need_warmup = (
++                        desc.cg_mode == CUDAGraphMode.PIECEWISE
++                        and not self.use_breakable_cg
++                    ) or family_key not in warmed_families
++                    if need_warmup:
++                        # Prepare inputs and get forward function
++                        forward_fn = create_forward_fn(desc, warmup=True)
+ 
+-                    # Warmup
+-                    forward_fn(CUDAGraphMode.NONE)
++                        # Warmup
++                        forward_fn(CUDAGraphMode.NONE)
++                        torch.accelerator.synchronize()
++                        warmed_families.add(family_key)
+ 
+                     # Capture
+                     logger.debug(
+@@ -524,14 +557,22 @@ class CudaGraphManager:
+                         assert desc not in self.graphs, (
+                             f"Graph already captured for {desc}"
+                         )
+-                        graph = torch.cuda.CUDAGraph()
++                        try:
++                            graph = torch.cuda.CUDAGraph(keep_graph=True)
++                        except TypeError:
++                            graph = torch.cuda.CUDAGraph()
+                         # Sync offloader's copy stream before capture.
+                         # Ensure any pre-capture prefetches from offloader are complete.
+                         get_offloader().sync_prev_onload()
+                         if self._capture_mem_samples is not None:
+                             torch.accelerator.synchronize()
+                             free_before = torch.accelerator.get_memory_info()[0]
++                        from vllm.v1.worker.workspace import (
++                            collect_cuda_graph_capture_resources,
++                        )
++
+                         with (
++                            collect_cuda_graph_capture_resources() as resources,
+                             capture_pool(self.pool, self.vllm_config) as pool,
+                             torch.cuda.graph(
+                                 graph, pool, stream=self._capture_stream(desc)
+@@ -547,10 +588,15 @@ class CudaGraphManager:
                              torch.accelerator.synchronize()
                              free_after = torch.accelerator.get_memory_info()[0]
                              self._capture_mem_samples.append(free_before - free_after)
 -                        self.graphs[desc] = graph
 +                        from spark_ds41.runner.cudagraph import instantiate_priority_graph
++
 +                        self.graphs[desc] = instantiate_priority_graph(graph)
++                        self.graph_capture_resources[desc] = resources
                          compilation_counter.num_cudagraph_captured += 1
  
          self._graphs_captured = True
@@ -261,7 +327,7 @@ index fe2fbfd..dc37390 100644
  
      def captured_token_counts(self) -> list[int]:
          """Sorted token counts with a captured graph, ignoring LoRA variants."""
-@@ -1181,3 +1201,63 @@ def _teardown_profiling_state(runner: "GPUModelRunner") -> None:
+@@ -1181,3 +1227,63 @@ def _teardown_profiling_state(runner: "GPUModelRunner") -> None:
      runner.maybe_remove_all_loras(runner.lora_config)
      gc.collect()
      torch.accelerator.empty_cache()
@@ -326,7 +392,7 @@ index fe2fbfd..dc37390 100644
 +        )
 +    return tuple(dict.fromkeys((*dense, *uniform, *native_rows)))
 diff --git a/vllm/v1/worker/gpu/input_batch.py b/vllm/v1/worker/gpu/input_batch.py
-index f5ca37a..385642c 100644
+index f5ca37a71..385642c63 100644
 --- a/vllm/v1/worker/gpu/input_batch.py
 +++ b/vllm/v1/worker/gpu/input_batch.py
 @@ -326,6 +326,9 @@ def _prepare_prefill_inputs_kernel(
@@ -484,7 +550,7 @@ index f5ca37a..385642c 100644
          idx_mapping,
          expanded_idx_mapping,
 diff --git a/vllm/v1/worker/gpu/model_runner.py b/vllm/v1/worker/gpu/model_runner.py
-index 46c3643..dbf61f7 100644
+index 46c364388..dbf61f776 100644
 --- a/vllm/v1/worker/gpu/model_runner.py
 +++ b/vllm/v1/worker/gpu/model_runner.py
 @@ -169,11 +169,18 @@ from vllm.v1.worker.gpu.sample.prompt_logprob import PromptLogprobsWorker
@@ -896,7 +962,7 @@ index 46c3643..dbf61f7 100644
          if self.num_speculative_steps > 0:
              # Spec-decode and diffusion LLMs both use draft tokens but the latter does
 diff --git a/vllm/v1/worker/gpu/model_states/interface.py b/vllm/v1/worker/gpu/model_states/interface.py
-index daaadc1..b3bda87 100644
+index daaadc1db..b3bda8721 100644
 --- a/vllm/v1/worker/gpu/model_states/interface.py
 +++ b/vllm/v1/worker/gpu/model_states/interface.py
 @@ -43,6 +43,9 @@ class ModelState(ABC):
@@ -910,7 +976,7 @@ index daaadc1..b3bda87 100644
      """Whether the positions this state prepares depend on encoder outputs.
      Only the first PP stage runs the encoder, so later stages take the
 diff --git a/vllm/v1/worker/gpu/sample/output.py b/vllm/v1/worker/gpu/sample/output.py
-index 028eed6..20a46de 100644
+index 028eed6f8..20a46de79 100644
 --- a/vllm/v1/worker/gpu/sample/output.py
 +++ b/vllm/v1/worker/gpu/sample/output.py
 @@ -4,7 +4,7 @@ from __future__ import annotations
@@ -932,7 +998,7 @@ index 028eed6..20a46de 100644
  
  @triton.jit
 diff --git a/vllm/v1/worker/gpu/spec_decode/__init__.py b/vllm/v1/worker/gpu/spec_decode/__init__.py
-index 6ec9afd..6a8a6f9 100644
+index 6ec9afdd4..6a8a6f94b 100644
 --- a/vllm/v1/worker/gpu/spec_decode/__init__.py
 +++ b/vllm/v1/worker/gpu/spec_decode/__init__.py
 @@ -31,6 +31,12 @@ def init_speculator(
@@ -949,7 +1015,7 @@ index 6ec9afd..6a8a6f9 100644
          raise NotImplementedError(f"{speculative_config.method} is not supported yet.")
      speculator_cls = resolve_obj_by_qualname(qualname)
 diff --git a/vllm/v1/worker/gpu/spec_decode/speculator.py b/vllm/v1/worker/gpu/spec_decode/speculator.py
-index 8ce2229..7631592 100644
+index 8ce2229fc..76315924d 100644
 --- a/vllm/v1/worker/gpu/spec_decode/speculator.py
 +++ b/vllm/v1/worker/gpu/spec_decode/speculator.py
 @@ -41,9 +41,14 @@ from vllm.v1.worker.gpu.model_states.interface import ModelState
@@ -1016,7 +1082,7 @@ index 8ce2229..7631592 100644
              self.prepare_watermarking(sampler, input_batch.idx_mapping)
          if self.draft_logits is not None:
 diff --git a/vllm/v1/worker/gpu/states.py b/vllm/v1/worker/gpu/states.py
-index c29c26a..7674a07 100644
+index c29c26a0f..7674a0777 100644
 --- a/vllm/v1/worker/gpu/states.py
 +++ b/vllm/v1/worker/gpu/states.py
 @@ -3,6 +3,7 @@
@@ -1073,3 +1139,6 @@ index c29c26a..7674a07 100644
          self.prompt_len.copy_to_uva()
          self.prefill_len.copy_to_uva()
          self.total_len.apply_write()
+-- 
+2.43.0
+

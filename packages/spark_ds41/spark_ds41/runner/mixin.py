@@ -737,7 +737,9 @@ class SparkModelRunnerMixin:
                         reserve(self.max_num_tokens)
                     else:
                         reserve()
-        current_workspace_manager().reserve_by_lane()
+        mgr = current_workspace_manager()
+        if hasattr(mgr, "reserve_by_lane"):
+            mgr.reserve_by_lane()
 
     @torch.inference_mode()
     def _profile_deepseek_v4_attention(
