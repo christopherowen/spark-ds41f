@@ -471,8 +471,8 @@ def test_external_dmabuf_carveout_loads_and_rejects_out_of_bounds(
                         (
                             session.files[0],
                             0,
-                            carve_bytes + 4096,
-                            target.data_ptr(),
+                            8192,
+                            target.data_ptr() + carve_bytes - 4096,
                             0,
                             1,
                             0,
