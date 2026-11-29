@@ -447,7 +447,7 @@ class TileLangWOProjection:
         local rows, and project the peer WO-B shards on local rows into rank-order
         ``parts`` (``[world, L, hidden]`` BF16, or their rank-order sum when
         ``sp_rows.unreduced`` is False)."""
-        from .. import sp_prefill
+        from spark_ds41.model import sp_prefill
         from . import collectives, columns
 
         rows = o.shape[0]
