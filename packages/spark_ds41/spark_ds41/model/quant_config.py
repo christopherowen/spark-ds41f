@@ -211,8 +211,8 @@ class SparkMxfp4MoEMethod:
             def process_weights_after_loading(self, layer):
                 if getattr(layer, "_already_called_process_weights_after_loading", False):
                     return
-                layer._already_called_process_weights_after_loading = True
                 super().process_weights_after_loading(layer)
+                layer._already_called_process_weights_after_loading = True
                 if getattr(layer, "slot_cache_config", None) is not None:
                     torch.cuda.empty_cache()
 
