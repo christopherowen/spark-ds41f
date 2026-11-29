@@ -416,6 +416,13 @@ class DSparkDeepseekV4Model(nn.Module):
                 config.dspark_markov_rank,
                 prefix=maybe_prefix(prefix, "confidence_head"),
             )
+            spec_tokens = getattr(
+                getattr(vllm_config, "speculative_config", None),
+                "num_speculative_tokens",
+                None,
+            )
+            if spec_tokens:
+                self.confidence_head.num_speculative_tokens = int(spec_tokens)
 
     def declare_kernels(self) -> None:
         """Declare the context KV projections' TileLang kernels (built after loading).

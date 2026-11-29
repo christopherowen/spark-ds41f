@@ -406,7 +406,11 @@ class TileLangConfidenceHead(DSparkConfidenceHead):
         self.markov_rank = markov_rank
 
     def declare_kernels(self) -> None:
-        declare(self.hidden_size, self.markov_rank)
+        declare(
+            self.hidden_size,
+            self.markov_rank,
+            steps=getattr(self, "num_speculative_tokens", 5),
+        )
 
     def forward(self, hidden: torch.Tensor, markov_embed: torch.Tensor) -> torch.Tensor:
         raise NotImplementedError(
