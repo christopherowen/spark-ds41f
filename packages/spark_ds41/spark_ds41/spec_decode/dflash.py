@@ -515,7 +515,9 @@ class DFlashSpeculator(DraftModelSpeculator):
         ):
             if hasattr(self, name):
                 delattr(self, name)
-        super().reset_attn()
+        reset_super = getattr(super(), "reset_attn", None)
+        if callable(reset_super):
+            reset_super()
 
     @torch.inference_mode()
     def _run_model(
