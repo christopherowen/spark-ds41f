@@ -1,20 +1,30 @@
-From fc973b1a301d256375b43afb577acff602a1df76 Mon Sep 17 00:00:00 2001
-From: Christopher Owen <christopher@owen.dev>
-Date: Sat, 28 Nov 2026 15:00:00 +0000
-Subject: [PATCH] Add JIT warmup registry hook and TileLang block, rejection,
- and warmup paths
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Christopher Owen <3221756+christopherowen@users.noreply.github.com>
+Date: Sun, 29 Nov 2026 16:50:08 +0100
+Subject: [PATCH] Add JIT warmup registry hook and SM120 TileLang block,
+ rejection, and sampling paths
 
+Expose JitWarmupRegistry.active() for ahead-of-time TileLang kernel collection,
+and dispatch BlockTables slot-mapping/gather, StructuredOutputsWorker bitmasks,
+NaN logit counting, and one-hot block rejection verification to TileLang on
+SM120-family GPUs while preserving canonical Triton paths elsewhere.
+
+Upstream base: de7cf7f8cb5dc47d2e65207e0fabbe2c8f0d73b3
+Rationale: Replace Triton runner/rejection glue with AOT-warmed TileLang
+kernels on SM120/SM121 without touching canonical BlockTables layout.
+Quality impact: Exact slot mapping, bitmasking, and block rejection semantics.
+Tests: packages/spark_ds41/tests/test_tilelang_rejection.py; tests/v1/worker/
+Upstream status: Local SM120 TileLang kernel dispatch seam.
 ---
- vllm/model_executor/warmup/jit_warmup.py      | 54 +++++++++-
- vllm/utils/jit_monitor.py                     |  2 +
- vllm/v1/worker/gpu/attn_utils.py              | 33 +++++++
- vllm/v1/worker/gpu/block_table.py             | 78 +++++++++++++++
- vllm/v1/worker/gpu/metrics/logits.py          | 37 +------
- .../gpu/spec_decode/rejection_sampler.py      | 39 ++++++--
- .../spec_decode/rejection_sampler_utils.py    | 98 +++++++++++++++++--
- vllm/v1/worker/gpu/structured_outputs.py      | 67 ++++++++++---
- vllm/v1/worker/gpu/warmup.py                  | 51 +++++++---
- 9 files changed, 370 insertions(+), 89 deletions(-)
+ vllm/model_executor/warmup/jit_warmup.py      |  54 +++++++++-
+ vllm/utils/jit_monitor.py                     |   2 +
+ vllm/v1/worker/gpu/block_table.py             |  85 ++++++++++++++-
+ vllm/v1/worker/gpu/metrics/logits.py          |   6 ++
+ .../gpu/spec_decode/rejection_sampler.py      |  63 ++++++++---
+ .../spec_decode/rejection_sampler_utils.py    | 101 ++++++++++++++++--
+ vllm/v1/worker/gpu/structured_outputs.py      |  69 +++++++++---
+ vllm/v1/worker/gpu/warmup.py                  |  51 ++++++---
+ 8 files changed, 369 insertions(+), 62 deletions(-)
 
 diff --git a/vllm/model_executor/warmup/jit_warmup.py b/vllm/model_executor/warmup/jit_warmup.py
 index a048fbc55..ded96ba6d 100644
@@ -120,83 +130,19 @@ index be753f17f..c52778749 100644
      if mode not in ("warn", "error"):
          raise ValueError(f"Unsupported JIT monitor mode: {mode!r}")
      _active = True
-diff --git a/vllm/v1/worker/gpu/attn_utils.py b/vllm/v1/worker/gpu/attn_utils.py
-index fbf56707b..f3eca4310 100644
---- a/vllm/v1/worker/gpu/attn_utils.py
-+++ b/vllm/v1/worker/gpu/attn_utils.py
-@@ -28,6 +28,7 @@ from vllm.v1.hisparse.binding import (
- )
- from vllm.v1.kv_cache_interface import (
-     KVCacheConfig,
-+    KVCacheGroup,
-     KVCacheLayerConfig,
-     KVCacheSpec,
-     MambaSpec,
-@@ -311,6 +312,38 @@ def init_attn_backend(
-     return attn_groups, attn_cg_support_info, kernel_block_sizes
- 
- 
-+def select_kernel_block_sizes(
-+    kv_cache_groups: list[KVCacheGroup], vllm_config: VllmConfig
-+) -> list[int]:
-+    from typing import cast
-+    layer_type = cast(type[Any], AttentionLayerBase)
-+    attn_groups: list[list[AttentionGroup]] = []
-+    for kv_cache_group_id, kv_cache_group in enumerate(kv_cache_groups):
-+        if not kv_cache_group.kv_cache_spec.has_layer_views:
-+            attn_groups.append([])
-+            continue
-+        attn_layers = get_layers_from_vllm_config(
-+            vllm_config, layer_type, kv_cache_group.layer_names
-+        )
-+        attn_groups.append(
-+            [
-+                AttentionGroup(
-+                    layer.get_attn_backend(),
-+                    [layer_name],
-+                    kv_cache_group.kv_cache_spec,
-+                    kv_cache_group_id,
-+                )
-+                for layer_name, layer in attn_layers.items()
-+            ]
-+        )
-+    return prepare_kernel_block_sizes(
-+        KVCacheConfig(
-+            num_blocks=0, kv_cache_tensors=[], kv_cache_groups=kv_cache_groups
-+        ),
-+        attn_groups,
-+    )
-+
-+
- def get_attn_cg_support(
-     attn_groups: list[list[AttentionGroup]],
-     vllm_config: VllmConfig,
 diff --git a/vllm/v1/worker/gpu/block_table.py b/vllm/v1/worker/gpu/block_table.py
-index 9d93f1087..6fee04815 100644
+index 9d93f1087..a6db2467b 100644
 --- a/vllm/v1/worker/gpu/block_table.py
 +++ b/vllm/v1/worker/gpu/block_table.py
-@@ -7,6 +7,11 @@ import torch
- from vllm.triton_utils import tl, triton
- from vllm.utils.math_utils import round_up
- from vllm.v1.attention.backends.utils import PAD_SLOT_ID
-+from vllm.v1.kv_cache_interface import CircularBufferSpec, KVCacheSpec
-+
-+
-+def slot_mapping_mode(layer_spec: KVCacheSpec) -> tuple[bool, bool]:
-+    return layer_spec.uses_slot_mapping, isinstance(layer_spec, CircularBufferSpec)
- from vllm.v1.worker.gpu.buffer_utils import (
-     FusedStagedWriter,
-     StagedWriteTensor,
-@@ -48,6 +53,8 @@ class BlockTables:
+@@ -46,6 +46,7 @@ class BlockTables:
+         cp_rank: int = 0,
+         cp_interleave: int = 1,
          slot_mapping_enabled: list[bool] | None = None,
++        slot_mapping_circular: list[bool] | None = None,
          dcp_sharded: list[bool] | None = None,
          sliding_window_reach: list[int] | None = None,
-+        slot_mapping_circular: list[bool] | None = None,
-+        kernel_block_sizes: list[int] | None = None,
      ):
-         self.block_sizes = block_sizes
-         self.max_num_reqs = max_num_reqs
-@@ -64,6 +71,12 @@ class BlockTables:
+@@ -64,6 +65,10 @@ class BlockTables:
              slot_mapping_enabled = [True] * self.num_kv_cache_groups
          assert len(slot_mapping_enabled) == self.num_kv_cache_groups
          self._slot_mapping_enabled = slot_mapping_enabled
@@ -204,81 +150,72 @@ index 9d93f1087..6fee04815 100644
 +            slot_mapping_circular = [False] * self.num_kv_cache_groups
 +        assert len(slot_mapping_circular) == self.num_kv_cache_groups
 +        self._slot_mapping_circular = slot_mapping_circular
-+        self.kernel_block_sizes = list(kernel_block_sizes) if kernel_block_sizes is not None else list(block_sizes)
-+        self.group_cp_sizes_list = [cp_size if sharded else 1 for sharded in (dcp_sharded or [True] * self.num_kv_cache_groups)]
          if dcp_sharded is None:
              dcp_sharded = [True] * self.num_kv_cache_groups
          assert len(dcp_sharded) == self.num_kv_cache_groups
-@@ -134,6 +147,30 @@ class BlockTables:
-             self._sliding_window_reach, dtype=torch.int32, device=self.device
+@@ -130,10 +135,14 @@ class BlockTables:
+         self.slot_mapping_enabled = torch.tensor(
+             self._slot_mapping_enabled, dtype=torch.bool, device=self.device
          )
-         self.input_block_table_ptrs = self._make_ptr_tensor(self.input_block_tables)
-+        self._block_table_ptrs_i64 = self.block_table_ptrs.view(torch.int64)
-+        self._input_block_table_ptrs_i64 = self.input_block_table_ptrs.view(torch.int64)
-+        self.kernel_block_sizes_tensor = torch.tensor(
-+            self.kernel_block_sizes, dtype=torch.int32, device=self.device
-+        )
 +        self.slot_mapping_circular = torch.tensor(
 +            self._slot_mapping_circular, dtype=torch.bool, device=self.device
 +        )
-+        self.group_cp_sizes = torch.tensor(
-+            self.group_cp_sizes_list, dtype=torch.int32, device=self.device
-+        )
-+        try:
-+            from spark_ds41.sampling import tilelang_inputs
-+            self._gather_chunks = tilelang_inputs.gather_chunks(
-+                [b.gpu.stride(0) for b in self.block_tables], self.device
-+            )
-+        except Exception:
-+            self._gather_chunks = None
-+
-+    def get_group_cp_parameters(self, group_id: int) -> tuple[int, int, int]:
-+        group_cp_size = self.group_cp_sizes_list[group_id]
-+        if group_cp_size == 1:
-+            return 0, 1, 1
-+        return self.cp_rank, group_cp_size, self.cp_interleave
+         self.sliding_window_reach = torch.tensor(
+             self._sliding_window_reach, dtype=torch.int32, device=self.device
+         )
+         self.input_block_table_ptrs = self._make_ptr_tensor(self.input_block_tables)
++        self._gather_chunks: tuple[torch.Tensor, torch.Tensor] | None = None
  
      def append_block_ids(
          self,
-@@ -206,6 +243,19 @@ class BlockTables:
+@@ -206,6 +215,26 @@ class BlockTables:
          else:
              assert out_ptrs is not None
              assert len(out) == self.num_kv_cache_groups
-+        if not mask_sliding_window and self._gather_chunks is not None:
-+            from spark_ds41.sampling import tilelang_inputs
-+            dst_ptrs = self._input_block_table_ptrs_i64 if out_ptrs is self.input_block_table_ptrs else out_ptrs.view(torch.int64)
-+            tilelang_inputs.gather_block_tables(
-+                idx_mapping,
-+                self._block_table_ptrs_i64,
-+                dst_ptrs,
-+                self.block_table_strides,
-+                self.num_blocks.gpu,
-+                self._gather_chunks,
-+                num_rows,
-+            )
-+            return tuple(t[:num_reqs_padded] for t in out)
++        if not mask_sliding_window:
++            from spark_ds41 import use_tilelang_runner_kernels
++
++            if use_tilelang_runner_kernels():
++                from spark_ds41.sampling import tilelang_inputs
++
++                if self._gather_chunks is None:
++                    self._gather_chunks = tilelang_inputs.gather_chunks(
++                        [b.gpu.shape[1] for b in self.block_tables], self.device
++                    )
++                tilelang_inputs.gather_block_tables(
++                    idx_mapping,
++                    self.block_table_ptrs,
++                    out_ptrs,
++                    self.block_table_strides,
++                    self.num_blocks.gpu,
++                    self._gather_chunks,
++                    num_rows,
++                )
++                return tuple(bt[:num_reqs_padded] for bt in out)
          # Also clear rows left by a larger batch in the shared buffer.
          _gather_block_tables_kernel[(self.num_kv_cache_groups, num_rows)](
              idx_mapping,
-@@ -257,6 +307,26 @@ class BlockTables:
+@@ -257,6 +286,28 @@ class BlockTables:
          num_reqs = idx_mapping.shape[0]
          num_groups = self.num_kv_cache_groups
          slot_mappings = self.slot_mappings if out is None else out
-+        if self._gather_chunks is not None:
++        from spark_ds41 import use_tilelang_runner_kernels
++
++        if use_tilelang_runner_kernels():
 +            from spark_ds41.sampling import tilelang_inputs
++
 +            tilelang_inputs.compute_slot_mappings(
 +                idx_mapping,
 +                query_start_loc,
 +                positions,
-+                self._block_table_ptrs_i64,
++                self.block_table_ptrs,
 +                self.block_table_strides,
 +                self.num_blocks.gpu,
 +                self.block_sizes_tensor,
-+                self.kernel_block_sizes_tensor,
 +                self.slot_mapping_enabled,
 +                self.slot_mapping_circular,
-+                self.group_cp_sizes,
-+                slot_mappings[:, :num_tokens_padded],
++                self.dcp_sharded,
++                slot_mappings,
 +                self.cp_rank,
 +                self.cp_size,
 +                self.cp_interleave,
@@ -287,9 +224,76 @@ index 9d93f1087..6fee04815 100644
          _compute_slot_mappings_kernel[(num_groups, num_reqs + 1)](
              slot_mappings.shape[1],
              idx_mapping,
-@@ -430,3 +500,11 @@ def _compute_slot_mappings_kernel(
+@@ -264,8 +315,11 @@ class BlockTables:
+             positions,
+             self.block_table_ptrs,
+             self.block_table_strides,
++            self.num_blocks.gpu,
++            self.num_blocks.gpu.stride(0),
+             self.block_sizes_tensor,
+             self.slot_mapping_enabled,
++            self.slot_mapping_circular,
+             self.dcp_sharded,
+             slot_mappings,
+             slot_mappings.stride(0),
+@@ -356,8 +410,11 @@ def _compute_slot_mappings_kernel(
+     pos,  # [num_tokens]
+     block_table_ptrs,  # [num_kv_cache_groups]
+     block_table_strides,  # [num_kv_cache_groups]
++    num_blocks_ptr,  # [num_kv_cache_groups, max_num_reqs]
++    num_blocks_stride,
+     block_sizes,  # [num_kv_cache_groups]
+     slot_mapping_enabled,  # [num_kv_cache_groups]
++    slot_mapping_circular,  # [num_kv_cache_groups]
+     dcp_sharded,  # [num_kv_cache_groups]
+     slot_mappings_ptr,  # [num_kv_cache_groups, max_num_tokens]
+     slot_mappings_stride,
+@@ -387,13 +444,19 @@ def _compute_slot_mappings_kernel(
+     block_table_stride = tl.load(block_table_strides + group_id)
+     kv_block_size = tl.load(block_sizes + group_id)
+     mapping_enabled = tl.load(slot_mapping_enabled + group_id)
++    mapping_circular = tl.load(slot_mapping_circular + group_id)
+     if CP_SIZE != 1:
+-        sharded = tl.load(dcp_sharded + group_id)
++        sharded = tl.load(dcp_sharded + group_id) & (~mapping_circular)
  
-         slot_ids = tl.where(mapping_enabled & is_real_req, slot_ids, PAD_ID)
+     req_state_idx = tl.load(idx_mapping + batch_idx)
+     # idx_mapping == -1 marks a dummy (or CUDA-graph padding) request that owns
+     # no blocks: never read its block-table row and emit PAD for its tokens.
+     is_real_req = req_state_idx >= 0
++    req_num_blocks = tl.load(
++        num_blocks_ptr + group_id * num_blocks_stride + req_state_idx,
++        mask=is_real_req,
++        other=0,
++    )
+     start_idx = tl.load(query_start_loc + batch_idx)
+     end_idx = tl.load(query_start_loc + batch_idx + 1)
+     for i in range(start_idx, end_idx, TRITON_BLOCK_SIZE):
+@@ -417,16 +480,30 @@ def _compute_slot_mappings_kernel(
+             local_positions = tl.where(sharded, local_positions, positions)
+             is_local = ~sharded | is_local
+ 
+-        block_indices = tl.where(mapping_enabled, local_positions // kv_block_size, 0)
++        block_indices = tl.where(
++            mapping_enabled & (~mapping_circular), local_positions // kv_block_size, 0
++        )
++        in_bounds = block_indices < req_num_blocks
+         block_offsets = local_positions % kv_block_size
+         block_numbers = tl.load(
+             block_table_ptr + req_state_idx * block_table_stride + block_indices,
+-            mask=is_local & is_real_req,
++            mask=is_local & is_real_req & in_bounds,
+             other=0,
+         )
++        valid_slot = in_bounds & ((~mapping_circular) | (block_numbers != 0))
+         slot_ids = block_numbers * kv_block_size + block_offsets
+         if CP_SIZE != 1:
+             slot_ids = tl.where(is_local, slot_ids, PAD_ID)
+ 
+-        slot_ids = tl.where(mapping_enabled & is_real_req, slot_ids, PAD_ID)
++        slot_ids = tl.where(
++            mapping_enabled & is_real_req & valid_slot, slot_ids, PAD_ID
++        )
          tl.store(slot_mapping_ptr + offset, slot_ids, mask=offset < end_idx)
 +
 +
@@ -300,55 +304,24 @@ index 9d93f1087..6fee04815 100644
 +        lambda: tilelang_inputs.block_table_calls(cp_size, cp_interleave)
 +    )
 diff --git a/vllm/v1/worker/gpu/metrics/logits.py b/vllm/v1/worker/gpu/metrics/logits.py
-index 2e5e6cf39..2c12ad0ee 100644
+index 2e5e6cf39..f4554107b 100644
 --- a/vllm/v1/worker/gpu/metrics/logits.py
 +++ b/vllm/v1/worker/gpu/metrics/logits.py
-@@ -2,41 +2,8 @@
- # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
- import torch
- 
--from vllm.triton_utils import tl, triton
--from vllm.triton_utils import tldevice as libdevice
--
--
--@triton.jit
--def _num_nans_kernel(
--    logits_ptr,
--    logits_stride,
--    num_nans_ptr,
--    vocab_size,
--    BLOCK_SIZE: tl.constexpr,
--):
--    req_idx = tl.program_id(0)
--    num_nans = 0
--    for i in range(0, vocab_size, BLOCK_SIZE):
--        block = i + tl.arange(0, BLOCK_SIZE)
--        mask = block < vocab_size
--        logits = tl.load(
--            logits_ptr + req_idx * logits_stride + block, mask=mask, other=0
--        )
--        logits = logits.to(tl.float32)
--        is_nan = libdevice.isnan(logits).to(tl.int1)
--        num_nans += tl.sum(is_nan).to(tl.int32)
--    tl.store(num_nans_ptr + req_idx, num_nans)
-+from spark_ds41.sampling import tilelang_auxiliary
+@@ -29,6 +29,12 @@ def _num_nans_kernel(
  
  
  def get_num_nans(logits: torch.Tensor) -> torch.Tensor:
--    num_reqs, vocab_size = logits.shape
--    BLOCK_SIZE = 8192
--    num_nans = torch.empty(num_reqs, dtype=torch.int32, device=logits.device)
--    _num_nans_kernel[(num_reqs,)](
--        logits,
--        logits.stride(0),
--        num_nans,
--        vocab_size,
--        BLOCK_SIZE=BLOCK_SIZE,
--    )
--    return num_nans
-+    return tilelang_auxiliary.count_nans(logits)
++    from spark_ds41 import use_tilelang_runner_kernels
++
++    if logits.is_cuda and use_tilelang_runner_kernels():
++        from spark_ds41.sampling import tilelang_auxiliary
++
++        return tilelang_auxiliary.count_nans(logits)
+     num_reqs, vocab_size = logits.shape
+     BLOCK_SIZE = 8192
+     num_nans = torch.empty(num_reqs, dtype=torch.int32, device=logits.device)
 diff --git a/vllm/v1/worker/gpu/spec_decode/rejection_sampler.py b/vllm/v1/worker/gpu/spec_decode/rejection_sampler.py
-index c1844c201..bf39b75ce 100644
+index c1844c201..c186b8014 100644
 --- a/vllm/v1/worker/gpu/spec_decode/rejection_sampler.py
 +++ b/vllm/v1/worker/gpu/spec_decode/rejection_sampler.py
 @@ -21,6 +21,7 @@ from vllm.v1.worker.gpu.sample.output import SamplerOutput, SamplingMaskTensors
@@ -370,7 +343,7 @@ index c1844c201..bf39b75ce 100644
          self.enable_adaptive_verification = spec_config.enable_adaptive_verification
          rejection_sample_method = spec_config.rejection_sample_method
          self.use_block_verification: bool = False
-@@ -204,16 +207,12 @@ class RejectionSampler:
+@@ -204,17 +207,29 @@ class RejectionSampler:
  
          num_reqs = cu_num_logits.shape[0] - 1
          num_logits = logits.shape[0]
@@ -379,18 +352,39 @@ index c1844c201..bf39b75ce 100644
 -        )
 -        _flatten_sampled_kernel[(num_reqs,)](
 -            flat_sampled,
-+        from spark_ds41.sampling import tilelang_inputs
-+        flat_sampled = tilelang_inputs.flatten_sampled(
-             sampled,
+-            sampled,
 -            sampled.stride(0),
-             num_sampled,
-             cu_num_logits,
+-            num_sampled,
+-            cu_num_logits,
 -            num_warps=1,
-+            num_logits,
-         )
+-        )
++        from spark_ds41 import use_tilelang_runner_kernels
++
++        if sampled.is_cuda and use_tilelang_runner_kernels():
++            from spark_ds41.sampling import tilelang_inputs
++
++            flat_sampled = tilelang_inputs.flatten_sampled(
++                sampled,
++                num_sampled,
++                cu_num_logits,
++                num_logits,
++            )
++        else:
++            flat_sampled = torch.zeros(
++                num_logits, dtype=sampled.dtype, device=sampled.device
++            )
++            _flatten_sampled_kernel[(num_reqs,)](
++                flat_sampled,
++                sampled,
++                sampled.stride(0),
++                num_sampled,
++                cu_num_logits,
++                num_warps=1,
++            )
          expanded_logits = num_logits != num_reqs
          cu_num_generated_tokens: list[int] | torch.Tensor | None = None
-@@ -260,6 +259,30 @@ class RejectionSampler:
+         if expanded_logits:
+@@ -260,6 +275,30 @@ class RejectionSampler:
              "watermark_key": self.watermark_key,
          }
  
@@ -422,7 +416,7 @@ index c1844c201..bf39b75ce 100644
          self,
          logits: torch.Tensor,
 diff --git a/vllm/v1/worker/gpu/spec_decode/rejection_sampler_utils.py b/vllm/v1/worker/gpu/spec_decode/rejection_sampler_utils.py
-index 4350c2cd2..32ef43037 100644
+index 4350c2cd2..8ffa194c6 100644
 --- a/vllm/v1/worker/gpu/spec_decode/rejection_sampler_utils.py
 +++ b/vllm/v1/worker/gpu/spec_decode/rejection_sampler_utils.py
 @@ -1,7 +1,18 @@
@@ -463,12 +457,15 @@ index 4350c2cd2..32ef43037 100644
          draft_logits = draft_logits_cache.values
          draft_logits_row_mapping = draft_logits_cache.row_mapping
      assert draft_logits is None or (
-@@ -1175,6 +1192,45 @@ def rejection_sample(
+@@ -1175,6 +1192,48 @@ def rejection_sample(
      assert watermark == (watermarking is not None) == (watermark_key is not None), (
          "contexts, watermarking and watermark_key must be set together."
      )
++    from spark_ds41 import use_tilelang_runner_kernels
++
 +    if (
-+        draft_logits is None
++        use_tilelang_runner_kernels()
++        and draft_logits is None
 +        and use_block_verification
 +        and synthetic_conditional_rates is None
 +        and not watermark
@@ -509,7 +506,7 @@ index 4350c2cd2..32ef43037 100644
      assert watermarking_skip_mask is None or watermark, (
          "watermarking_skip_mask requires watermarking."
      )
-@@ -1448,21 +1504,43 @@ def rejection_sample(
+@@ -1448,21 +1507,43 @@ def rejection_sample(
      )
  
      # Insert the resampled tokens into the output sampled.
@@ -563,7 +560,7 @@ index 4350c2cd2..32ef43037 100644
 +        limits=(False, True) if dead_rows else (False,),
 +    )
 diff --git a/vllm/v1/worker/gpu/structured_outputs.py b/vllm/v1/worker/gpu/structured_outputs.py
-index dc5d23d85..1d3d39f71 100644
+index dc5d23d85..2338c5661 100644
 --- a/vllm/v1/worker/gpu/structured_outputs.py
 +++ b/vllm/v1/worker/gpu/structured_outputs.py
 @@ -30,6 +30,29 @@ class StructuredOutputsWorker:
@@ -596,7 +593,7 @@ index dc5d23d85..1d3d39f71 100644
      def apply_grammar_bitmask(
          self,
          logits: torch.Tensor,
-@@ -69,22 +92,34 @@ class StructuredOutputsWorker:
+@@ -69,22 +92,36 @@ class StructuredOutputsWorker:
          current_stream = torch.cuda.current_stream()
          current_stream.wait_stream(self.copy_stream)
  
@@ -617,7 +614,9 @@ index dc5d23d85..1d3d39f71 100644
 -            BLOCK_SIZE=BLOCK_SIZE,
 -        )
 +        assert bitmask.shape[0] == len(mapping)
-+        if logits.is_cuda:
++        from spark_ds41 import use_tilelang_runner_kernels
++
++        if logits.is_cuda and use_tilelang_runner_kernels():
 +            from spark_ds41.sampling import tilelang_structured
 +            tilelang_structured.apply_grammar_bitmask(
 +                logits,

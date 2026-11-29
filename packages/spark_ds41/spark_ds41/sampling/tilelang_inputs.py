@@ -163,9 +163,11 @@ def gather_block_tables_kernel(idx_dtype: str):
             dst = T.make_tensor(dst_ptrs[g], (_SPAN,), T.int32)
             width = widths[g]
             live = row < num_reqs
-            req = T.if_then_else(live, T.cast(idx_mapping[row], T.int64), T.int64(0))
+            raw_req = T.if_then_else(live, T.cast(idx_mapping[row], T.int64), T.int64(-1))
+            real = raw_req >= T.int64(0)
+            req = T.if_then_else(real, raw_req, T.int64(0))
             count = T.if_then_else(
-                live, T.cast(num_blocks[g, req], T.int64), T.int64(0)
+                real, T.cast(num_blocks[g, req], T.int64), T.int64(0)
             )
             src_row = req * width
             dst_row = T.cast(row, T.int64) * width
@@ -226,10 +228,9 @@ def compute_slot_mappings_kernel(cp_size: int, cp_interleave: int, idx_dtype: st
         table_strides: T.Tensor((groups,), T.int64),
         num_blocks: T.StridedTensor((groups, counts_reqs), (counts_stride, 1), T.int32),
         block_sizes: T.Tensor((groups,), T.int32),
-        kernel_block_sizes: T.Tensor((groups,), T.int32),
         mapping_enabled: T.Tensor((groups,), T.bool),
         mapping_circular: T.Tensor((groups,), T.bool),
-        group_cp_sizes: T.Tensor((groups,), T.int32),
+        dcp_sharded: T.Tensor((groups,), T.bool),
         slot_mappings: T.StridedTensor((out_rows, cols), (out_stride, 1), T.int64),
         cp_rank: T.int32,
     ):
@@ -243,9 +244,9 @@ def compute_slot_mappings_kernel(cp_size: int, cp_interleave: int, idx_dtype: st
             end_token = query_start_loc[num_reqs]
             table = T.make_tensor(table_ptrs[g], (_SPAN,), T.int32)
             stride = table_strides[g]
-            kernel_block = kernel_block_sizes[g]
+            kv_block = block_sizes[g]
             enabled = mapping_enabled[g]
-            paged = enabled and not mapping_circular[g]
+            circular = mapping_circular[g]
             for k in T.unroll(_PER_THREAD):
                 t = cx * _CHUNK + k * _THREADS + tx
                 if t < cols:
@@ -262,22 +263,26 @@ def compute_slot_mappings_kernel(cp_size: int, cp_interleave: int, idx_dtype: st
                                 lo = mid + 1
                             else:
                                 hi = mid
-                        req = T.cast(idx_mapping[lo], T.int64)
-                        count = num_blocks[g, req]
+                        raw_req = T.cast(idx_mapping[lo], T.int64)
+                        real = raw_req >= T.int64(0)
+                        req = T.if_then_else(real, raw_req, T.int64(0))
+                        count = T.if_then_else(real, num_blocks[g, req], T.int32(0))
                         row = req * stride
                         position = positions[t]
                         if cp_size == 1:
                             index = T.if_then_else(
-                                paged, T.truncdiv(position, kernel_block), T.int64(0)
+                                enabled and not circular,
+                                T.truncdiv(position, kv_block),
+                                T.int64(0),
                             )
-                            valid = index < count
-                            number = T.if_then_else(valid, table[row + index], 0)
-                            slot = T.cast(number * kernel_block, T.int64) + (
-                                T.truncmod(position, kernel_block)
+                            in_bounds = index < count
+                            number = T.if_then_else(in_bounds, table[row + index], 0)
+                            valid = in_bounds and ((not circular) or (number != 0))
+                            slot = T.cast(number * kv_block, T.int64) + (
+                                T.truncmod(position, kv_block)
                             )
                         else:
-                            kv_block = block_sizes[g]
-                            single = group_cp_sizes[g] == 1
+                            single = circular or (not dcp_sharded[g])
                             virtual = kv_block * cp_size
                             offset = T.truncmod(position, virtual)
                             mine = (
@@ -294,16 +299,19 @@ def compute_slot_mappings_kernel(cp_size: int, cp_interleave: int, idx_dtype: st
                             )
                             is_local = single or mine
                             index = T.if_then_else(
-                                paged, T.truncdiv(local, kernel_block), T.int64(0)
+                                enabled and not circular,
+                                T.truncdiv(local, kv_block),
+                                T.int64(0),
                             )
-                            valid = index < count
+                            in_bounds = index < count
                             number = T.if_then_else(
-                                is_local and valid, table[row + index], 0
+                                is_local and in_bounds, table[row + index], 0
                             )
+                            valid = in_bounds and ((not circular) or (number != 0))
                             slot = T.if_then_else(
                                 is_local,
-                                T.cast(number * kernel_block, T.int64)
-                                + T.truncmod(local, kernel_block),
+                                T.cast(number * kv_block, T.int64)
+                                + T.truncmod(local, kv_block),
                                 T.int64(_PAD),
                             )
                         slot_mappings[g, t] = T.if_then_else(
@@ -353,8 +361,8 @@ def gather_block_tables(
         return
     key = gather_block_tables_key(_DTYPES[idx_mapping.dtype])
     _kernel(gather_block_tables_kernel, *key)(
-        idx_mapping, src_ptrs, dst_ptrs, widths, num_blocks, chunk_groups,
-        chunk_firsts, rows,
+        idx_mapping, src_ptrs.view(torch.int64), dst_ptrs.view(torch.int64),
+        widths, num_blocks, chunk_groups, chunk_firsts, rows,
     )  # fmt: skip
 
 
@@ -366,10 +374,9 @@ def compute_slot_mappings(
     table_strides: torch.Tensor,
     num_blocks: torch.Tensor,
     block_sizes: torch.Tensor,
-    kernel_block_sizes: torch.Tensor,
     mapping_enabled: torch.Tensor,
     mapping_circular: torch.Tensor,
-    group_cp_sizes: torch.Tensor,
+    dcp_sharded: torch.Tensor,
     slot_mappings: torch.Tensor,
     cp_rank: int,
     cp_size: int,
@@ -383,14 +390,13 @@ def compute_slot_mappings(
         idx_mapping,
         _as(query_start_loc, torch.int32),
         _as(positions, torch.int64),
-        table_ptrs,
+        table_ptrs.view(torch.int64),
         table_strides,
         num_blocks,
         block_sizes,
-        kernel_block_sizes,
         mapping_enabled,
         mapping_circular,
-        group_cp_sizes,
+        dcp_sharded,
         slot_mappings,
         cp_rank,
     )

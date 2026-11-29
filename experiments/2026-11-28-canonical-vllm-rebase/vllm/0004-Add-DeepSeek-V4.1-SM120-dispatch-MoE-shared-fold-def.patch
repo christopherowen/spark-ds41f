@@ -1,9 +1,21 @@
-From f73ace0eb67ba659ca0e010d8573af41c7ee38c7 Mon Sep 17 00:00:00 2001
-From: Christopher Owen <christopher@owen.dev>
-Date: Sat, 28 Nov 2026 15:00:00 +0000
-Subject: [PATCH] Add DeepSeek-V4.1 GB10 dispatch, MoE shared-fold, deferred
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Christopher Owen <3221756+christopherowen@users.noreply.github.com>
+Date: Sun, 29 Nov 2026 16:50:07 +0100
+Subject: [PATCH] Add DeepSeek-V4.1 SM120 dispatch, MoE shared-fold, deferred
  arena, and packed-BF16 LM head
 
+Dispatch DeepseekV41ForCausalLM and DSparkDeepseekV4ForCausalLM to spark_ds41
+across the SM120 capability family via NVML (without initializing libcudart at
+import time), allocate mandatory vocabulary tables in the GB10 display
+carve-out when configured, and wire shared-expert folding, deferred arena
+materialization, and packed-BF16 LM-head hooks.
+
+Upstream base: de7cf7f8cb5dc47d2e65207e0fabbe2c8f0d73b3
+Rationale: Route SM120/SM121 GPUs to TileLang DS4.1 kernels while keeping
+EngineCoreProc eligible for fork startup before CUDA initialization.
+Quality impact: Exact BF16/FP8/MXFP4 numerics; saves ~2 GiB UMA via carve-out.
+Tests: packages/spark_ds41/tests/; tests/test_vllm_canonical_seams.py
+Upstream status: Local SM120/GB10 model-executor seam.
 ---
  vllm/model_executor/layers/fused_moe/layer.py |   4 +
  .../layers/fused_moe/modular_kernel.py        |   6 +-
@@ -13,14 +25,14 @@ Subject: [PATCH] Add DeepSeek-V4.1 GB10 dispatch, MoE shared-fold, deferred
  vllm/model_executor/layers/linear.py          |  52 ++-
  .../model_executor/layers/logits_processor.py |  60 ++-
  .../layers/quantization/mxfp4.py              | 142 +++++--
- .../layers/vocab_parallel_embedding.py        |  89 ++++-
+ .../layers/vocab_parallel_embedding.py        | 103 +++++-
  vllm/model_executor/models/config.py          |  23 +-
  vllm/model_executor/parameter.py              |  79 ++--
  vllm/model_executor/utils.py                  |   5 +
- vllm/models/deepseek_v41/__init__.py          |  16 +
+ vllm/models/deepseek_v41/__init__.py          |  15 +
  vllm/models/deepseek_v4_1/__init__.py         |   1 +
  vllm/models/deepseek_v4_1/glp.py              |   5 +
- 15 files changed, 750 insertions(+), 112 deletions(-)
+ 15 files changed, 758 insertions(+), 117 deletions(-)
  create mode 100644 vllm/models/deepseek_v4_1/__init__.py
  create mode 100644 vllm/models/deepseek_v4_1/glp.py
 
@@ -991,7 +1003,7 @@ index da6a0dffc..03660c322 100644
              return
  
 diff --git a/vllm/model_executor/layers/vocab_parallel_embedding.py b/vllm/model_executor/layers/vocab_parallel_embedding.py
-index 3cdd28999..0151bf723 100644
+index 3cdd28999..864bb384b 100644
 --- a/vllm/model_executor/layers/vocab_parallel_embedding.py
 +++ b/vllm/model_executor/layers/vocab_parallel_embedding.py
 @@ -1,6 +1,7 @@
@@ -1002,7 +1014,29 @@ index 3cdd28999..0151bf723 100644
  from collections.abc import Sequence
  from dataclasses import dataclass
  
-@@ -268,6 +269,7 @@ class VocabParallelEmbedding(PluggableLayer):
+@@ -55,12 +56,16 @@ class UnquantizedEmbeddingMethod(QuantizeMethodBase):
+         **extra_weight_attrs,
+     ):
+         """Create weights for embedding layer."""
++        shape = (sum(output_partition_sizes), input_size_per_partition)
++        data = None
++        if isinstance(layer, VocabParallelEmbedding):
++            from spark_ds41.worker import display_carveout
++
++            data = display_carveout.allocate(
++                shape, params_dtype, torch.get_default_device()
++            )
+         weight = Parameter(
+-            torch.empty(
+-                sum(output_partition_sizes),
+-                input_size_per_partition,
+-                dtype=params_dtype,
+-            ),
++            data if data is not None else torch.empty(*shape, dtype=params_dtype),
+             requires_grad=False,
+         )
+         set_weight_attrs(weight, {"input_dim": 1, "output_dim": 0})
+@@ -268,6 +273,7 @@ class VocabParallelEmbedding(PluggableLayer):
          reduce_results: bool = True,
          quant_method: QuantizeMethodBase | None = None,
          parallel_group: GroupCoordinator | None = None,
@@ -1010,7 +1044,7 @@ index 3cdd28999..0151bf723 100644
      ):
          super().__init__()
  
-@@ -285,7 +287,9 @@ class VocabParallelEmbedding(PluggableLayer):
+@@ -285,7 +291,9 @@ class VocabParallelEmbedding(PluggableLayer):
              self.tp_size = get_tensor_model_parallel_world_size()
          self.tp_rank = tp_rank
          self.num_embeddings = num_embeddings
@@ -1021,7 +1055,7 @@ index 3cdd28999..0151bf723 100644
          self.org_vocab_size = org_num_embeddings or num_embeddings
          self.num_added_embeddings = num_embeddings - self.org_vocab_size
          self.org_vocab_size_padded = pad_vocab_size(
-@@ -329,6 +333,11 @@ class VocabParallelEmbedding(PluggableLayer):
+@@ -329,6 +337,11 @@ class VocabParallelEmbedding(PluggableLayer):
          # method must implement the embedding operation. If we are another
          # layer type like ParallelLMHead, this is not important.
          is_embedding_layer = not isinstance(self, ParallelLMHead)
@@ -1033,7 +1067,7 @@ index 3cdd28999..0151bf723 100644
          quant_method_implements_embedding = method_has_implemented_embedding(
              type(quant_method)
          )
-@@ -524,20 +533,34 @@ class VocabParallelEmbedding(PluggableLayer):
+@@ -524,20 +537,34 @@ class VocabParallelEmbedding(PluggableLayer):
          copy_weight_(param[: loaded_weight.shape[0]].data, loaded_weight)
          param[loaded_weight.shape[0] :].data.fill_(0)
  
@@ -1077,7 +1111,7 @@ index 3cdd28999..0151bf723 100644
              )
              if input_.ndim != 1:
                  output_parallel = output_parallel.view(
-@@ -568,6 +591,50 @@ class VocabParallelEmbedding(PluggableLayer):
+@@ -568,6 +595,50 @@ class VocabParallelEmbedding(PluggableLayer):
              )
          return output_parallel.view(output_dtype)
  
@@ -1128,7 +1162,7 @@ index 3cdd28999..0151bf723 100644
      def extra_repr(self) -> str:
          s = f"num_embeddings={self.num_embeddings}"
          s += f", num_embeddings_per_partition={self.num_embeddings_per_partition}"
-@@ -613,6 +680,7 @@ class ParallelLMHead(VocabParallelEmbedding):
+@@ -613,6 +684,7 @@ class ParallelLMHead(VocabParallelEmbedding):
          *,
          disable_tp: bool = False,
          quant_method: QuantizeMethodBase | None = None,
@@ -1136,7 +1170,7 @@ index 3cdd28999..0151bf723 100644
      ):
          self.has_bias = bias
          super().__init__(
-@@ -625,6 +693,7 @@ class ParallelLMHead(VocabParallelEmbedding):
+@@ -625,6 +697,7 @@ class ParallelLMHead(VocabParallelEmbedding):
              prefix,
              disable_tp=disable_tp,
              quant_method=quant_method,
@@ -1354,16 +1388,14 @@ index 0a4a06046..0dda33e8a 100644
          src.dtype != dst.dtype
          and src.dtype in _BYTE_CONTAINERS
 diff --git a/vllm/models/deepseek_v41/__init__.py b/vllm/models/deepseek_v41/__init__.py
-index b69e1c6dc..1ebfbd3bb 100644
+index b69e1c6dc..97faefb80 100644
 --- a/vllm/models/deepseek_v41/__init__.py
 +++ b/vllm/models/deepseek_v41/__init__.py
-@@ -2,13 +2,29 @@
+@@ -2,13 +2,28 @@
  # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
  """DeepSeek V4.1 hardware-isolated model entry point."""
  
 +import importlib.util
-+
-+import torch
 +
  from vllm.platforms import current_platform
  
@@ -1371,11 +1403,12 @@ index b69e1c6dc..1ebfbd3bb 100644
  
 +
 +def _use_spark_tilelang() -> bool:
-+    if not current_platform.is_cuda():
++    if not (
++        current_platform.is_cuda()
++        and current_platform.is_device_capability_family(120)
++    ):
 +        return False
-+    if importlib.util.find_spec("spark_ds41") is None:
-+        return False
-+    return torch.cuda.is_available() and torch.cuda.get_device_capability() == (12, 1)
++    return importlib.util.find_spec("spark_ds41") is not None
 +
 +
  if current_platform.is_rocm():

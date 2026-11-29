@@ -64,7 +64,6 @@ from vllm.v1.attention.backends.utils import PAD_SLOT_ID
 from vllm.v1.core.sched.output import GrammarOutput, SchedulerOutput
 from vllm.v1.kv_cache_interface import (
     AttentionSpec,
-    CircularBufferSpec,
     KVCacheConfig,
     KVCacheGroup,
     KVCacheSpec,
@@ -141,7 +140,19 @@ class SparkModelRunnerMixin:
         )
 
     def _group_cp_size(self, layer_spec: KVCacheSpec) -> int:
-        return 1 if getattr(layer_spec, "dcp_replicated", False) else self.dcp_size
+        return self.dcp_size if getattr(layer_spec, "dcp_sharded", True) else 1
+
+    def _ring_kv_groups(self) -> list[bool]:
+        from vllm.v1.core.single_type_kv_cache_manager import CircularBufferManager
+
+        cfg = getattr(self, "kv_cache_config", None)
+        if cfg is None:
+            return []
+        return [
+            isinstance(g.manager_cls, type)
+            and issubclass(g.manager_cls, CircularBufferManager)
+            for g in cfg.kv_cache_groups
+        ]
 
     @torch.inference_mode()
     def engine_grid(self, spec: dict) -> dict:
@@ -212,7 +223,7 @@ class SparkModelRunnerMixin:
             ring_blocks: set[int] = {0}
             if num_groups > 0 and usable >= 1:
                 share = max(usable // num_groups, 1)
-                for group, is_ring in enumerate(bt._slot_mapping_circular):
+                for group, is_ring in enumerate(self._ring_kv_groups()):
                     if is_ring:
                         for off in range(share):
                             bid = (group * share + off) % usable + 1
@@ -363,7 +374,7 @@ class SparkModelRunnerMixin:
             offsets[depth] = snap_off
         group_map: dict[int, int] = {}
         copies: list[tuple[int, int]] = []
-        for group, is_ring in enumerate(bt._slot_mapping_circular):
+        for group, is_ring in enumerate(self._ring_kv_groups()):
             if not is_ring:
                 continue
             src = self._real_context_pool_block(group, 0, usable, share)
@@ -392,7 +403,7 @@ class SparkModelRunnerMixin:
         usable, share = self._real_context_pool_layout()
         num_snapshots = len(snapshots)
         copies: list[tuple[int, int]] = []
-        for group, is_ring in enumerate(bt._slot_mapping_circular):
+        for group, is_ring in enumerate(self._ring_kv_groups()):
             if not is_ring:
                 continue
             for req, depth in enumerate(depths):
@@ -529,6 +540,11 @@ class SparkModelRunnerMixin:
             )
 
         usable, share = self._real_context_pool_layout()
+        ring_groups = self._ring_kv_groups()
+        if not ring_groups:
+            ring_groups = [False] * len(block_tables)
+        table_block_sizes = bt.block_sizes
+        blocks_per_kv = [1] * len(block_tables)
         if filling:
             assert num_reqs == 1
             d0 = req_depths[0]
@@ -536,9 +552,9 @@ class SparkModelRunnerMixin:
             for group, (table, block_size, bpk, ring) in enumerate(
                 zip(
                     block_tables,
-                    bt.kernel_block_sizes,
-                    bt.blocks_per_kv_block,
-                    bt._slot_mapping_circular,
+                    table_block_sizes,
+                    blocks_per_kv,
+                    ring_groups,
                 )
             ):
                 device = table.device
@@ -580,9 +596,9 @@ class SparkModelRunnerMixin:
             for group, (table, block_size, bpk, ring) in enumerate(
                 zip(
                     block_tables,
-                    bt.kernel_block_sizes,
-                    bt.blocks_per_kv_block,
-                    bt._slot_mapping_circular,
+                    table_block_sizes,
+                    blocks_per_kv,
+                    ring_groups,
                 )
             ):
                 device = table.device
@@ -691,14 +707,13 @@ class SparkModelRunnerMixin:
             input_batch.idx_mapping,
             input_batch.query_start_loc,
             input_batch.positions,
-            bt._input_block_table_ptrs_i64,
+            bt.input_block_table_ptrs,
             bt.block_table_strides,
             self._real_dummy_block_counts,
             bt.block_sizes_tensor,
-            bt.kernel_block_sizes_tensor,
             bt.slot_mapping_enabled,
             bt.slot_mapping_circular,
-            bt.group_cp_sizes,
+            bt.dcp_sharded,
             bt.slot_mappings,
             bt.cp_rank,
             bt.cp_size,
@@ -766,48 +781,15 @@ class SparkModelRunnerMixin:
         # One block per KV cache group besides the null block: the groups
         # overlay the same memory, so a block shared by every group would let
         # one group read another's writes in its own format.
-        groups = get_kv_cache_groups(self.vllm_config, self.get_kv_cache_spec())
+        groups = get_kv_cache_groups(
+            self.vllm_config, self.get_kv_cache_layer_configs()
+        )
         try:
             _init_minimal_kv_cache_for_profiling(self, num_blocks=1 + len(groups))
             if prepare_profile_state is not None:
                 prepare_profile_state()
             self._dummy_run(
                 self.max_num_tokens,
-                skip_eplb=True,
-                is_profile=True,
-                single_request_prefill=True,
-                profile_all_kv_cache_groups=True,
-            )
-            torch.accelerator.synchronize()
-        finally:
-            _teardown_profiling_state(self)
-
-    @torch.inference_mode()
-    def profile_glm_dcp_attention(
-        self, prepare_profile_state: Callable[[], None] | None = None
-    ) -> None:
-        """Measure the GLM DCP query-gather peak before KV cache sizing.
-
-        The general activation profile deliberately skips attention and splits
-        its token budget across many requests. A GLM sparse-MLA prefill can put
-        the complete scheduler budget in one request, causing the DCP query
-        all-gather to require substantially more temporary memory. Bind a
-        one-block split cache for that single request, prepare its bound kernel
-        plans, then release the temporary cache before production allocation.
-        """
-        if (
-            self.model_config.architecture != "Glm5NextForConditionalGeneration"
-            or self.dcp_size <= 1
-        ):
-            return
-
-        try:
-            _init_minimal_kv_cache_for_profiling(self, num_blocks=1)
-            if prepare_profile_state is not None:
-                prepare_profile_state()
-            self._dummy_run(
-                self.max_num_tokens,
-                context_len=self.dcp_size * self.cp_interleave,
                 skip_eplb=True,
                 is_profile=True,
                 single_request_prefill=True,
@@ -1226,15 +1208,12 @@ class SparkModelRunnerMixin:
             if self.speculator.draft_attn_layer_names.isdisjoint(group.layer_names):
                 continue
             layer_spec = next(iter(group.kv_cache_specs.values()))
-            spec = layer_spec
             cp_size = self._group_cp_size(layer_spec)
-            kernel_block_size = kernel_block_sizes[group_id]
             layouts.append(
                 DraftBlockTableLayout(
                     group_id=group_id,
-                    width=group.block_table_width(self.vllm_config, max_len)
-                    * (spec.block_size // kernel_block_size),
-                    kernel_block_size=kernel_block_size,
+                    width=group.block_table_width(self.vllm_config, max_len),
+                    kernel_block_size=group.block_size,
                     cp_rank=self.dcp_rank if cp_size > 1 else 0,
                     cp_size=cp_size,
                     cp_interleave=(

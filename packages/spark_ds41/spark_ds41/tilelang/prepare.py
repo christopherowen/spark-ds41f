@@ -427,19 +427,12 @@ def _prepare_index_provenance(cache_namespace: str) -> str:
                 continue
             h.update(f"{key}={os.environ[key]}\0".encode("utf-8"))
 
-    # Hash every .py file under deepseek_v4_1/ and all tilelang_*.py under v1/worker/gpu/
-    roots: list[Path] = [Path(__file__).resolve().parents[1]]
-    gpu_worker_dir = Path(__file__).resolve().parents[3] / "v1" / "worker" / "gpu"
-    py_files: list[Path] = []
-    for root in roots:
-        if root.is_file():
-            py_files.append(root)
-        elif root.is_dir():
-            py_files.extend(sorted(root.rglob("*.py")))
-    if gpu_worker_dir.is_dir():
-        py_files.extend(sorted(gpu_worker_dir.rglob("tilelang*.py")))
-    for path in sorted(set(py_files)):
-        h.update(str(path).encode("utf-8"))
+    # Hash every .py file under spark_ds41/ using package-relative paths so
+    # wheel installs and editable checkouts share warm indexes.
+    pkg_root = Path(__file__).resolve().parents[1]
+    py_files = sorted(pkg_root.rglob("*.py")) if pkg_root.is_dir() else []
+    for path in py_files:
+        h.update(str(path.relative_to(pkg_root)).encode("utf-8"))
         h.update(b"\0")
         try:
             h.update(path.read_bytes())

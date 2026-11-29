@@ -1,5 +1,3 @@
-def get_kv_cache_spec_sliding_window(spec):
-    return getattr(spec, "sliding_window", None)
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
 import copy
@@ -17,14 +15,10 @@ from vllm.forward_context import BatchDescriptor, set_forward_context
 from vllm.logger import init_logger
 from vllm.utils.math_utils import next_power_of_2
 from vllm.v1.attention.backend import AttentionCGSupport
-from vllm.v1.kv_cache_interface import (
-    KVCacheConfig,
-
-)
+from vllm.v1.core.single_type_kv_cache_manager import SlidingWindowManager
+from vllm.v1.kv_cache_interface import KVCacheConfig
 from vllm.v1.worker.gpu.attn_utils import build_slot_mappings_by_layer
-from vllm.v1.worker.gpu.block_table import BlockTables
-def maybe_prepare_dcp_local_seq_lens(*args, **kwargs):
-    return None
+from vllm.v1.worker.gpu.block_table import BlockTables, make_slot_mappings
 from vllm.v1.worker.gpu.cudagraph_utils import BatchExecutionDescriptor
 from vllm.v1.worker.gpu.dp_utils import DPSyncState, dispatch_cg_and_sync_dp
 from vllm.v1.worker.gpu.input_batch import InputBatch, InputBuffers
@@ -33,7 +27,7 @@ from spark_ds41.spec_decode.dflash_cudagraph import DFlashCudaGraphManager
 from vllm.v1.worker.gpu.spec_decode.dflash.utils import load_dflash_model
 from vllm.v1.worker.gpu.spec_decode.speculator import DraftModelSpeculator
 from vllm.v1.worker.gpu.spec_decode.utils import get_parallel_drafting_token_id
-from vllm.v1.worker.utils import AttentionGroup
+from vllm.v1.worker.utils import AttentionGroup, groups_with_metadata_builders
 
 logger = init_logger(__name__)
 
@@ -361,11 +355,12 @@ class DFlashSpeculator(DraftModelSpeculator):
         # and `_get_sliding_window_configs` leaves it on or off depending on
         # whether the target also runs FlashAttention. Decide it here instead.
         for groups in self.attn_groups:
-            for group in groups:
+            for group in groups_with_metadata_builders(groups):
                 builder = group.get_metadata_builder()
-                if getattr(
-                    builder, "aot_schedule", False
-                ) and get_kv_cache_spec_sliding_window(builder.kv_cache_spec):
+                kv_group = kv_cache_config.kv_cache_groups[group.kv_cache_group_id]
+                if getattr(builder, "aot_schedule", False) and issubclass(
+                    kv_group.manager_cls, SlidingWindowManager
+                ):
                     # `aot_schedule` belongs to FlashAttention's builder, not
                     # to the base class this loop is typed against.
                     builder.aot_schedule = False  # type: ignore[attr-defined]
@@ -376,7 +371,16 @@ class DFlashSpeculator(DraftModelSpeculator):
         assert self.draft_kv_cache_group_ids, "No draft attention groups found."
         self.draft_kv_cache_group_id = self.draft_kv_cache_group_ids[0]
         draft_cp_parameters = {
-            block_tables.get_group_cp_parameters(gid)
+            (
+                (
+                    block_tables.cp_rank,
+                    block_tables.cp_size,
+                    block_tables.cp_interleave,
+                )
+                if block_tables.cp_size > 1
+                and bool(block_tables.dcp_sharded[gid].item())
+                else (0, 1, 1)
+            )
             for gid in self.draft_kv_cache_group_ids
         }
         if len(draft_cp_parameters) != 1:
@@ -388,11 +392,8 @@ class DFlashSpeculator(DraftModelSpeculator):
         )
 
         # Per-group context slot buffers for the precompute (one row per group).
-        self._context_slot_mappings = torch.zeros(
-            len(self.draft_kv_cache_group_ids),
-            self.max_num_tokens,
-            dtype=torch.int64,
-            device=self.device,
+        self._context_slot_mappings = make_slot_mappings(
+            len(self.draft_kv_cache_group_ids), self.max_num_tokens, self.device
         )
         self._draft_query_slot_ptrs = torch.tensor(
             [
@@ -420,7 +421,7 @@ class DFlashSpeculator(DraftModelSpeculator):
         )
         self._draft_block_sizes = torch.tensor(
             [
-                block_tables.kernel_block_sizes[gid]
+                block_tables.block_sizes[gid]
                 for gid in self.draft_kv_cache_group_ids
             ],
             dtype=torch.int32,
@@ -748,10 +749,14 @@ class DFlashSpeculator(DraftModelSpeculator):
             cp_rank = self.draft_cp_rank
             cp_size = self.draft_cp_size
             cp_interleave = self.draft_cp_interleave
+        elif self.block_tables.cp_size > 1 and bool(
+            self.block_tables.dcp_sharded[self.draft_kv_cache_group_id].item()
+        ):
+            cp_rank = self.block_tables.cp_rank
+            cp_size = self.block_tables.cp_size
+            cp_interleave = self.block_tables.cp_interleave
         else:
-            cp_rank, cp_size, cp_interleave = self.block_tables.get_group_cp_parameters(
-                self.draft_kv_cache_group_id
-            )
+            cp_rank, cp_size, cp_interleave = (0, 1, 1)
         if len(self.draft_kv_cache_group_ids) == 1:
             gid = self.draft_kv_cache_group_ids[0]
             prepare_dflash_inputs(
@@ -772,7 +777,7 @@ class DFlashSpeculator(DraftModelSpeculator):
                 temperature,
                 seeds,
                 self.block_tables.input_block_tables[gid],
-                self.block_tables.kernel_block_sizes[gid],
+                self.block_tables.block_sizes[gid],
                 cp_rank,
                 cp_size,
                 cp_interleave,

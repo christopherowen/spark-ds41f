@@ -52,7 +52,7 @@ from spark_ds41.tilelang.indexer import CANDIDATE_BLOCKS
 from vllm.models.deepseek_v41.common.rope import build_deepseek_v4_rope
 from vllm.utils.math_utils import cdiv
 from vllm.utils.torch_utils import aux_stream
-from vllm.v1.kv_cache_interface import MLAAttentionSpec, SlidingWindowMLASpec
+from vllm.v1.kv_cache_interface import MLAAttentionSpec
 from vllm.v1.worker.workspace import (
     current_workspace_manager,
     retain_cuda_graph_capture_resource,
@@ -110,6 +110,7 @@ class _Cache(nn.Module, AttentionLayerBase):
         common = dict(
             block_size=self.block_size,
             num_kv_heads=1,
+            max_tp_shards=1,
             head_size=512 if self.kind == "swa" else 68,
             state_content_bytes=(
                 528
@@ -132,6 +133,7 @@ class _Cache(nn.Module, AttentionLayerBase):
         common = dict(
             block_size=self.block_size,
             num_kv_heads=1,
+            max_tp_shards=1,
             head_size=512 if self.kind == "swa" else 68,
             state_content_bytes=(
                 528
@@ -676,6 +678,7 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
         return MLAAttentionSpec(
             block_size=config.cache_config.block_size,
             num_kv_heads=1,
+            max_tp_shards=1,
             head_size=512,
             state_content_bytes=288,
             dtype=torch.uint8,

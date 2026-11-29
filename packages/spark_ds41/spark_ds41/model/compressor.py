@@ -13,7 +13,7 @@ from vllm.model_executor.layers.attention_layer_base import AttentionLayerBase
 from vllm.model_executor.layers.linear import MergedColumnParallelLinear
 from spark_ds41.model.sparse_mla import SLOT_DTYPE, DeepseekV41Backend
 from vllm.v1.attention.backend import MultipleOf
-from vllm.v1.kv_cache_interface import CircularBufferSpec
+from vllm.v1.kv_cache_interface import AttentionSpec
 
 
 def _compressor_part_cols(tp_size: int) -> int:
@@ -154,6 +154,20 @@ class CompressorBackend(DeepseekV41Backend):
         return [MultipleOf(1)]
 
 
+def _make_compressor_ring_manager():
+    from vllm.v1.core.single_type_kv_cache_manager import CircularBufferManager
+
+    class _CompressorRingManager(CircularBufferManager):
+        uses_slot_mapping = True
+
+    _CompressorRingManager.__qualname__ = "CompressorRingManager"
+    _CompressorRingManager.__name__ = "CompressorRingManager"
+    return _CompressorRingManager
+
+
+CompressorRingManager = _make_compressor_ring_manager()
+
+
 class CompressorStateCache(nn.Module, AttentionLayerBase):
     def __init__(self, config, prefix):
         super().__init__()
@@ -176,18 +190,19 @@ class CompressorStateCache(nn.Module, AttentionLayerBase):
     def get_kv_cache_spec(self, config):
         # The gather reads a request's slot only after the request wrote it (an
         # odd first position; every ring starts at an even one).
-        return CircularBufferSpec(
+        return AttentionSpec(
             block_size=self.block_size,
             num_kv_heads=1,
+            max_tp_shards=1,
             head_size=1024,
             head_size_v=0,
             dtype=torch.float32,
+            dcp_sharded=False,
             uses_only_written_slots=True,
         )
 
     def get_kv_cache_config(self, config):
-        from vllm.v1.core.single_type_kv_cache_manager import CircularBufferManager
-        return CircularBufferManager.layer_config(self.get_kv_cache_spec(config))
+        return CompressorRingManager.layer_config(self.get_kv_cache_spec(config))
 
     def get_attn_backend(self):
         return CompressorBackend

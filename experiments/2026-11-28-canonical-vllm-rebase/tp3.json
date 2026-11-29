@@ -6,7 +6,7 @@
   },
   "set": {
     "container": {
-      "image": "spark-ds41f:canonical-vllm-de7cf7f8-r28",
+      "image": "spark-ds41f:canonical-vllm-de7cf7f8-r29",
       "expected_labels": {
         "local.spark-ds41f.vllm.tree": "32a6ff10cf35feb5ce5505f756c85a7e92ee3bc8",
         "local.spark-ds41f.nccl.tree": "bae6b6ad4d6c885814fc36115821dbd5232c4217",
@@ -21,7 +21,6 @@
     },
     "upstreams_config": "experiments/2026-11-28-canonical-vllm-rebase/upstreams.lock.json",
     "environment": {
-      "VLLM_SHARE_PYNCCL_COMMS": "1",
       "NCCL_COLLNET_ENABLE": "0",
       "NCCL_GIN_ENABLE": "0",
       "NCCL_MNNVL_ENABLE": "0",

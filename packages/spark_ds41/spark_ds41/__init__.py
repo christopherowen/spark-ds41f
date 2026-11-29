@@ -3,7 +3,33 @@
 
 from __future__ import annotations
 
+from functools import cache
 import logging
+import os
+
+
+@cache
+def is_sm120_family() -> bool:
+    """Return True on SM120-family GPUs (GB10 SM121, RTX 5090/PRO 6000 SM120)
+    via NVML without initializing libcudart."""
+    try:
+        from vllm.platforms import current_platform
+
+        return bool(
+            current_platform.is_cuda()
+            and current_platform.is_device_capability_family(120)
+        )
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def use_tilelang_runner_kernels() -> bool:
+    """Return True when SM120-family TileLang runner/sampling kernels are enabled."""
+    return (
+        os.environ.get("VLLM_TILELANG_RUNNER_KERNELS", "1")
+        not in ("0", "false", "False")
+        and is_sm120_family()
+    )
 
 
 def _configure_logging() -> None:

@@ -1,9 +1,20 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: Christopher Owen <christopher@owen.dev>
-Date: Sat, 28 Nov 2026 15:00:00 +0000
+From: Christopher Owen <3221756+christopherowen@users.noreply.github.com>
+Date: Sun, 29 Nov 2026 16:50:07 +0100
 Subject: [PATCH] Add DirectModelLoader, buddy sponge, layerwise direct load,
  and dummy arena
 
+Support --load-format direct (including when VLLM_PLUGINS is empty), release or
+defer the GB10 order-13 weight-arena sponge around model loading, flush queued
+direct-IO transfers before online layerwise quantization, and bind dummy-weight
+models into the contiguous arena.
+
+Upstream base: de7cf7f8cb5dc47d2e65207e0fabbe2c8f0d73b3
+Rationale: Stream safetensors via O_DIRECT without polluting GB10 unified-memory
+page cache or hanging on untouched 64 KiB mmap pages.
+Quality impact: Exact checkpoint bytes; eliminates page-cache UMA eviction.
+Tests: packages/spark_ds41/tests/test_direct_loader.py
+Upstream status: Local GB10 unified-memory loader seam.
 ---
  vllm/model_executor/model_loader/__init__.py  |  4 ++
  .../model_loader/base_loader.py               | 12 ++++++
@@ -14,7 +25,7 @@ Subject: [PATCH] Add DirectModelLoader, buddy sponge, layerwise direct load,
  6 files changed, 104 insertions(+), 6 deletions(-)
 
 diff --git a/vllm/model_executor/model_loader/__init__.py b/vllm/model_executor/model_loader/__init__.py
-index ef97147..c7d54d4 100644
+index ef9714737..c7d54d404 100644
 --- a/vllm/model_executor/model_loader/__init__.py
 +++ b/vllm/model_executor/model_loader/__init__.py
 @@ -131,6 +131,10 @@ def register_model_loader(load_format: str):
@@ -29,7 +40,7 @@ index ef97147..c7d54d4 100644
          raise ValueError(f"Load format `{load_format}` is not supported")
      return _LOAD_FORMAT_TO_MODEL_LOADER[load_format]
 diff --git a/vllm/model_executor/model_loader/base_loader.py b/vllm/model_executor/model_loader/base_loader.py
-index 17ed747..2f9e5a6 100644
+index 17ed747c9..2f9e5a616 100644
 --- a/vllm/model_executor/model_loader/base_loader.py
 +++ b/vllm/model_executor/model_loader/base_loader.py
 @@ -182,7 +182,19 @@ class BaseModelLoader(ABC):
@@ -53,7 +64,7 @@ index 17ed747..2f9e5a6 100644
              gc.collect()
              torch.accelerator.empty_cache()
 diff --git a/vllm/model_executor/model_loader/dummy_loader.py b/vllm/model_executor/model_loader/dummy_loader.py
-index ff732f6..eb2f8bc 100644
+index ff732f6b2..eb2f8bca7 100644
 --- a/vllm/model_executor/model_loader/dummy_loader.py
 +++ b/vllm/model_executor/model_loader/dummy_loader.py
 @@ -32,6 +32,29 @@ class DummyModelLoader(BaseModelLoader):
@@ -87,7 +98,7 @@ index ff732f6..eb2f8bc 100644
          for layer in model.modules():
              info = get_layerwise_info(layer)
 diff --git a/vllm/model_executor/model_loader/reload/layerwise.py b/vllm/model_executor/model_loader/reload/layerwise.py
-index 2f55589..46501de 100644
+index 2f55589d9..46501deeb 100644
 --- a/vllm/model_executor/model_loader/reload/layerwise.py
 +++ b/vllm/model_executor/model_loader/reload/layerwise.py
 @@ -12,6 +12,17 @@ from vllm.config import ModelConfig
@@ -164,7 +175,7 @@ index 2f55589..46501de 100644
      _process_loaded_layer(layer, info)
      logger.debug("%s: Processed", layer.__class__.__name__)
 diff --git a/vllm/model_executor/model_loader/utils.py b/vllm/model_executor/model_loader/utils.py
-index 07999c4..be99d4e 100644
+index 07999c4ba..be99d4e1f 100644
 --- a/vllm/model_executor/model_loader/utils.py
 +++ b/vllm/model_executor/model_loader/utils.py
 @@ -198,6 +198,14 @@ def process_weights_after_loading(
@@ -210,7 +221,7 @@ index 07999c4..be99d4e 100644
  
  
 diff --git a/vllm/model_executor/model_loader/weight_utils.py b/vllm/model_executor/model_loader/weight_utils.py
-index f79dca7..c7fef83 100644
+index f79dca78d..c7fef8314 100644
 --- a/vllm/model_executor/model_loader/weight_utils.py
 +++ b/vllm/model_executor/model_loader/weight_utils.py
 @@ -1699,7 +1699,7 @@ def initialize_single_dummy_weight(
@@ -222,3 +233,6 @@ index f79dca7..c7fef83 100644
              # On ROCm, integer params (e.g. GPTQ qweight/qzeros) are left
              # as torch.empty() by default, giving non-deterministic values
              # across processes. Zero them for reproducibility.
+-- 
+2.43.0
+

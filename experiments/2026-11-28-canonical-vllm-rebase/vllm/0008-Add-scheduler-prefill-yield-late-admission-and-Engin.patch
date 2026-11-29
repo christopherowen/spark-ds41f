@@ -1,9 +1,19 @@
-From a05a39bb37a424513a8942a6842fb297c1c7d60a Mon Sep 17 00:00:00 2001
-From: Christopher Owen <christopher@owen.dev>
-Date: Sat, 28 Nov 2026 15:00:00 +0000
-Subject: [PATCH] Add scheduler prefill-yield, late admission, and weightless
- steering hooks
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Christopher Owen <3221756+christopherowen@users.noreply.github.com>
+Date: Sun, 29 Nov 2026 16:52:20 +0100
+Subject: [PATCH] Add scheduler prefill-yield, late admission, and EngineCore
+ fork startup
 
+Delegate prefill-yield fairness and late request admission hooks from Scheduler
+to SparkSchedulerMixin, and allow EngineCoreProc to fork before CUDA is
+initialized when VLLM_WORKER_MULTIPROC_METHOD is spawn.
+
+Upstream base: de7cf7f8cb5dc47d2e65207e0fabbe2c8f0d73b3
+Rationale: Bound TTFT/ITL interference during concurrent prefills and cut
+multi-rank worker startup overhead before CUDA initialization.
+Quality impact: Neutral to token numerics; improves scheduling fairness.
+Tests: packages/spark_ds41/tests/; tests/v1/core/
+Upstream status: Local scheduler and startup seam.
 ---
  vllm/v1/core/sched/interface.py |   4 +
  vllm/v1/core/sched/scheduler.py | 125 +++++++++++++++++++++++++++++++-

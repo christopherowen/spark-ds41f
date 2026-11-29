@@ -363,8 +363,10 @@ class DSparkSpeculator(DFlashSpeculator):
         )
         # Keep the online acceptance estimator active when a trained confidence
         # head is present so it calibrates the head's per-position survival and
-        # slope from observed target verification outcomes.
-        self.use_acceptance_estimator = self.enable_adaptive_verification
+        # slope from observed target verification outcomes. Instantiate Spark's
+        # calibrated estimator in load_model() instead of base DraftModelSpeculator.
+        self._dspark_use_acceptance_estimator = self.enable_adaptive_verification
+        self.use_acceptance_estimator = False
         head = getattr(model.model, "confidence_head", None)
         proj = getattr(head, "proj", None)
         weight = getattr(proj, "weight", None)
@@ -380,7 +382,27 @@ class DSparkSpeculator(DFlashSpeculator):
         return model
 
     def load_model(self, target_model: torch.nn.Module) -> None:
+        from spark_ds41.spec_decode.acceptance_estimator import (
+            OnlineAcceptanceEstimator as SparkOnlineAcceptanceEstimator,
+        )
+
         super().load_model(target_model)
+        self.use_acceptance_estimator = bool(
+            getattr(self, "_dspark_use_acceptance_estimator", False)
+        )
+        if self.use_acceptance_estimator:
+            if not self.use_confidence_head and self.use_local_argmax_reduction:
+                raise ValueError(
+                    "Adaptive verification without a confidence head estimates "
+                    "per-position acceptance from the draft logits, which "
+                    "use_local_argmax_reduction never materializes. Disable one "
+                    "of them."
+                )
+            self.acceptance_estimator = SparkOnlineAcceptanceEstimator(
+                self.max_num_reqs,
+                self.num_speculative_steps,
+                self.device,
+            )
         if self.use_confidence_head and self.acceptance_estimator is not None:
             # The vocabulary-parallel greedy steps measure each draft's top-2 margin;
             # a head that takes it calibrates on it, from that feature's start.
@@ -395,6 +417,47 @@ class DSparkSpeculator(DFlashSpeculator):
             self.acceptance_estimator.reset_for_confidence_head(
                 warm_start=True, with_margin=self._confidence_margin
             )
+
+    def observe_verification(
+        self,
+        idx_mapping: torch.Tensor,
+        num_sampled: torch.Tensor,
+        num_rejected: torch.Tensor,
+        dead_row_cut: torch.Tensor | None = None,
+        copy_int_state: torch.Tensor | None = None,
+    ) -> None:
+        if self.acceptance_estimator is not None:
+            self.acceptance_estimator.step(
+                idx_mapping,
+                num_sampled,
+                num_rejected,
+                dead_row_cut=dead_row_cut,
+                copy_int_state=copy_int_state,
+            )
+
+    def prepare_propose(
+        self,
+        input_batch: Any,
+        num_sampled: torch.Tensor,
+        num_rejected: torch.Tensor,
+        sampler: Any,
+        *,
+        dead_row_cut: torch.Tensor | None = None,
+        copy_int_state: torch.Tensor | None = None,
+    ) -> None:
+        from vllm.v1.watermarking.gpu_sampler import GPUWatermarkSampler
+
+        self.observe_verification(
+            input_batch.idx_mapping,
+            num_sampled,
+            num_rejected,
+            dead_row_cut=dead_row_cut,
+            copy_int_state=copy_int_state,
+        )
+        if isinstance(sampler, GPUWatermarkSampler):
+            self.prepare_watermarking(sampler, input_batch.idx_mapping)
+        if self.draft_logits is not None:
+            self.draft_logits.prepare_propose()
 
     @property
     def tp_invariant_confidence(self) -> bool:

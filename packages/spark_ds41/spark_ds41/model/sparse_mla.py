@@ -16,7 +16,7 @@ from vllm.v1.attention.backend import (
     MultipleOf,
 )
 from vllm.v1.attention.backends.utils import split_decodes_and_prefills
-from vllm.v1.kv_cache_interface import CircularBufferSpec, KVCacheLayout
+from vllm.v1.kv_cache_interface import AttentionSpec, KVCacheLayout
 
 
 @dataclass
@@ -50,7 +50,7 @@ def _group_geometry(kv_cache_spec) -> tuple[int, int, bool]:
     return (
         int(kv_cache_spec.tokens_per_state),
         int(kv_cache_spec.num_states),
-        isinstance(kv_cache_spec, CircularBufferSpec),
+        type(kv_cache_spec) is AttentionSpec,
     )
 
 

@@ -1,24 +1,36 @@
-From e7d5a395a8cb331edc551f3725c50051b2b78481 Mon Sep 17 00:00:00 2001
-From: Christopher Owen <christopher@owen.dev>
-Date: Sat, 28 Nov 2026 15:00:00 +0000
-Subject: [PATCH] Add worker mixin, UMA reclaim, CPU affinity, KV-cache
- spec/preemption, and workspace
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Christopher Owen <3221756+christopherowen@users.noreply.github.com>
+Date: Sun, 29 Nov 2026 16:52:19 +0100
+Subject: [PATCH] Add worker mixin, RoCE fail-stop guard, KV-cache zeroing
+ skip, and workspace
 
+Wire SparkWorkerMixin into GPU Worker with RoCE fail-stop error attribution on
+determine_available_memory, execute_model, and sample_tokens, post-capture
+warmup and UMA heap trimming, thread CPU affinity, TILELANG attention backend
+registration, GLP weightless prefix-cache block hash isolation, and written-slot
+KV-cache zeroing skip (with VLLM_KV_CACHE_POISON test support).
+
+Upstream base: de7cf7f8cb5dc47d2e65207e0fabbe2c8f0d73b3
+Rationale: Attribute stalled RoCE collectives to the failing peer, skip
+redundant mixed-precision KV block zeroing when kernels only read written slots,
+and isolate GLP-steered prefix cache blocks.
+Quality impact: Exact KV isolation and NaN-poison verification; fail-stop safety.
+Tests: packages/spark_ds41/tests/; tests/v1/kv_cache/
+Upstream status: uses_only_written_slots candidate for upstream; worker hooks local.
 ---
  vllm/entrypoints/cli/serve.py                |  10 ++
  vllm/utils/gc_utils.py                       |   7 +
  vllm/utils/mem_utils.py                      |  31 +++-
  vllm/v1/attention/backend.py                 |   6 +-
  vllm/v1/attention/backends/registry.py       |   1 +
- vllm/v1/core/kv_cache_manager.py             |   6 +
  vllm/v1/core/kv_cache_utils.py               |  12 +-
  vllm/v1/core/single_type_kv_cache_manager.py |   5 +-
- vllm/v1/executor/multiproc_executor.py       |  73 ++++++++--
- vllm/v1/kv_cache_interface.py                | 140 +++++++++++++++++++
- vllm/v1/worker/gpu_worker.py                 | 101 +++++++++++--
- vllm/v1/worker/utils.py                      |  10 ++
+ vllm/v1/executor/multiproc_executor.py       |  73 +++++++--
+ vllm/v1/kv_cache_interface.py                |  33 +++-
+ vllm/v1/worker/gpu_worker.py                 | 162 +++++++++++++++++--
+ vllm/v1/worker/utils.py                      |  46 +++++-
  vllm/v1/worker/workspace.py                  |  46 +++++-
- 13 files changed, 423 insertions(+), 25 deletions(-)
+ 12 files changed, 395 insertions(+), 37 deletions(-)
 
 diff --git a/vllm/entrypoints/cli/serve.py b/vllm/entrypoints/cli/serve.py
 index abf010517..8978bcd5f 100644
@@ -194,23 +206,6 @@ index 6d44621c3..70749e27e 100644
      FLASH_ATTN_MLA = "vllm.v1.attention.backends.mla.flashattn_mla.FlashAttnMLABackend"
      FLASH_ATTN_MLA_SPARSE = (
          "vllm.v1.attention.backends.mla.flashattn_mla_sparse.FlashAttnMLASparseBackend"
-diff --git a/vllm/v1/core/kv_cache_manager.py b/vllm/v1/core/kv_cache_manager.py
-index f353aea0c..b27e1e985 100644
---- a/vllm/v1/core/kv_cache_manager.py
-+++ b/vllm/v1/core/kv_cache_manager.py
-@@ -349,6 +349,12 @@ class KVCacheManager:
-         # num_computed_tokens to be block-size aligned. Removing this limitation
-         # could slightly improve performance in the future.
-         max_cache_hit_length = request.get_max_cache_hit_length(max_cache_hit_length)
-+        replay_tokens = getattr(self.coordinator, "prefill_replay_tokens", 0)
-+        if replay_tokens and getattr(request, "streaming_queue", None) is None:
-+            max_cache_hit_length = min(
-+                max_cache_hit_length,
-+                max(0, request.num_prompt_tokens - max(1, replay_tokens)),
-+            )
-         computed_blocks, num_new_computed_tokens, num_uncached = (
-             self.coordinator.find_longest_cache_hit(
-                 request.block_hashes, max_cache_hit_length, request.num_tokens
 diff --git a/vllm/v1/core/kv_cache_utils.py b/vllm/v1/core/kv_cache_utils.py
 index 9dc986554..b952c0e29 100644
 --- a/vllm/v1/core/kv_cache_utils.py
@@ -394,177 +389,80 @@ index d9582fbc9..76223ea1e 100644
          except SystemExit as e:
              # SystemExit is raised on SIGTERM or SIGKILL, which usually indicates that
 diff --git a/vllm/v1/kv_cache_interface.py b/vllm/v1/kv_cache_interface.py
-index 743274fa1..7df733e1a 100644
+index 743274fa1..425b79b5d 100644
 --- a/vllm/v1/kv_cache_interface.py
 +++ b/vllm/v1/kv_cache_interface.py
-@@ -193,6 +193,7 @@ class KVCacheSpec:
-     # number of tokens in a block
-     block_size: int
-     dcp_sharded: bool = field(default=False, kw_only=True)
-+    uses_only_written_slots: bool = field(default=False, kw_only=True)
-     """Whether DCP shards this cache's token positions across ranks."""
+@@ -475,6 +475,7 @@ class AttentionSpec(KVCacheSpec):
+     """Whether `num_head_slots` slots are grouped by KV head (`H2ND`: head
+     `h`'s K and V slots are adjacent), so every KV head is one contiguous run
+     of the page and the page re-shards across TP by byte offset."""
++    uses_only_written_slots: bool = False
+     tokens_per_state: int | Fraction = 1
+     """Tokens covered by one stored state. Ints > 1 compress multiple tokens
+     into one state (DSv4 sparse MLA); fractions < 1 store multiple states per
+@@ -872,15 +873,35 @@ class KVCacheConfig:
+     """The KV cache of every pipeline stage, by PP rank, resolved by the engine
+     core so that both halves of a KV connector see every stage."""
  
-     block_stride_alignment: int | MultipleOf | None = field(default=None, kw_only=True)
-@@ -972,3 +973,142 @@ class KVCacheConfig:
-                 if isinstance(spec, AttentionSpec)
-             )
-         return len(kv_cache_precisions) > 1
-+
-+
-+@dataclass(frozen=True, kw_only=True)
-+class CircularBufferSpec(AttentionSpec):
-+    """One block per request holding the raw keys of the token group that
-+    is still being compressed.
-+
-+    ``block_size`` is the ring capacity. It must exceed the compression ratio
-+    by the speculative lookahead: a speculative step stores all of its rows,
-+    drafts included, before acceptance is known, while the next step still
-+    reads the open group's committed keys from the ring.
-+
-+    The worker maps every real row into that block at its position modulo
-+    ``block_size`` and padding rows to the pad slot; owners write only rows
-+    with a valid slot.
-+    """
-+
+-    needs_kv_cache_zeroing: bool = field(init=False)
+-    """Whether newly allocated attention blocks must be zeroed before use.
++    _needs_kv_cache_zeroing: bool = field(default=False, init=False, repr=False)
+ 
+-    Resolved across workers before scheduler projection and worker initialization.
+-    """
 +    @property
-+    def block_table_token_alignment(self) -> int | None:
-+        return None
-+
-+    def max_memory_usage_bytes(self, vllm_config: VllmConfig) -> int:
-+        # The ring occupies one block per request for its whole lifetime.
-+        del vllm_config
-+        return self.page_size_bytes
-+
-+    def max_num_blocks_per_req(self, vllm_config: VllmConfig, max_len: int) -> int:
-+        del vllm_config, max_len
-+        return 1
-+
-+    def is_uniform_with_collection(
-+        self, kv_cache_specs: dict[str, KVCacheSpec]
-+    ) -> bool:
-+        return all(
-+            isinstance(spec, CircularBufferSpec) for spec in kv_cache_specs.values()
++    def attention_uses_only_written_slots(self) -> bool:
++        attn_specs = [
++            spec
++            for group in self.kv_cache_groups
++            for spec in group.kv_cache_specs.values()
++            if isinstance(spec, AttentionSpec)
++        ]
++        return bool(attn_specs) and all(
++            spec.uses_only_written_slots for spec in attn_specs
 +        )
 +
 +    @property
-+    def prefix_cacheable(self) -> bool:
-+        return False
++    def needs_kv_cache_zeroing(self) -> bool:
++        """Whether newly allocated attention blocks must be zeroed before use."""
++        import vllm.envs as envs
 +
++        return bool(self._needs_kv_cache_zeroing or envs.VLLM_KV_CACHE_POISON)
 +
-+@dataclass(frozen=True, kw_only=True)
-+class SlidingWindowMLASpec(MLAAttentionSpec):
-+    """Sliding window attention with MLA cache format."""
-+
-+    cache_dtype_str: str | None = None
-+    non_causal_multi_token_decode: bool = False
-+    # DeepseekV4-only: see MLAAttentionSpec.model_version.
-+    alignment: int | None = None  # Default to None for no padding.
-+    model_version: str | None = None
-+    # CED decoder/draft rows may be skipped; their SWA is request-private.
-+    prefix_cache_enabled: bool = True
-+    prefill_replay_window: int = 0
-+
-+    @property
-+    def prefix_cacheable(self) -> bool:
-+        return self.prefix_cache_enabled
-+
-+    @property
-+    def prefill_replay_tokens(self) -> int:
-+        return self.prefill_replay_window
-+
-+    # MLA stores a single latent vector per state; there is no separate V.
-+    head_size_v: int = 0
-+
-+    def __post_init__(self):
-+        assert self.prefill_replay_window >= 0
-+        assert self.model_version in (None, "deepseek_v4", "deepseek_v41"), (
-+            f"Unsupported model version: {self.model_version}"
-+        )
-+        super().__post_init__()
-+        _apply_alignment_padding(self)
-+
-+    @classmethod
-+    def merge(cls, specs: list[Self]) -> Self:
-+        assert all(isinstance(spec, SlidingWindowMLASpec) for spec in specs), (
-+            "All attention layers in the same KV cache group must be "
-+            "SlidingWindowMLASpec."
-+        )
-+        cache_dtype_str_set = set(spec.cache_dtype_str for spec in specs)
-+        tokens_per_state_set = set(spec.tokens_per_state for spec in specs)
-+        model_version_set = set(spec.model_version for spec in specs)
-+        sliding_window_set = set(spec.sliding_window for spec in specs)
-+        extra_retained_set = set(spec.extra_retained_tokens for spec in specs)
-+        dcp_replicated_set = {spec.dcp_replicated for spec in specs}
-+        non_causal_set = {spec.non_causal_multi_token_decode for spec in specs}
-+        prefix_policy_set = {
-+            (spec.prefix_cache_enabled, spec.prefill_replay_window) for spec in specs
-+        }
-+        bounded_reads_set = {spec.uses_only_written_slots for spec in specs}
-+        assert (
-+            len(cache_dtype_str_set) == 1
-+            and len(tokens_per_state_set) == 1
-+            and len(model_version_set) == 1
-+            and len(sliding_window_set) == 1
-+            and len(extra_retained_set) == 1
-+            and len(dcp_replicated_set) == 1
-+            and len(non_causal_set) == 1
-+            and len(prefix_policy_set) == 1
-+            and len(bounded_reads_set) == 1
-+        ), (
-+            "All attention layers in the same KV cache group must use the same "
-+            "quantization method, tokens per state, model version, sliding "
-+            "window size, retained token count, DCP replication mode, "
-+            "non-causal mode, prefix policy and written-slot use."
-+        )
-+        return cls(
-+            block_size=specs[0].block_size,
-+            num_kv_heads=specs[0].num_kv_heads,
-+            head_size=specs[0].head_size,
-+            dtype=specs[0].dtype,
-+            page_size_padded=specs[0].page_size_padded,
-+            num_head_slots=specs[0].num_head_slots,
-+            state_content_bytes=specs[0].state_content_bytes,
-+            sliding_window=sliding_window_set.pop(),
-+            extra_retained_tokens=extra_retained_set.pop(),
-+            cache_dtype_str=cache_dtype_str_set.pop(),
-+            tokens_per_state=tokens_per_state_set.pop(),
-+            model_version=model_version_set.pop(),
-+            dcp_replicated=dcp_replicated_set.pop(),
-+            non_causal_multi_token_decode=non_causal_set.pop(),
-+            prefix_cache_enabled=specs[0].prefix_cache_enabled,
-+            prefill_replay_window=specs[0].prefill_replay_window,
-+            uses_only_written_slots=bounded_reads_set.pop(),
-+        )
-+
-+    def is_uniform_with_collection(
-+        self, kv_cache_specs: dict[str, KVCacheSpec]
-+    ) -> bool:
-+        return all(
-+            isinstance(spec, SlidingWindowMLASpec)
-+            and spec.sliding_window == self.sliding_window
-+            and spec.dcp_replicated == self.dcp_replicated
-+            and spec.non_causal_multi_token_decode == self.non_causal_multi_token_decode
-+            and spec.prefix_cacheable == self.prefix_cacheable
-+            and spec.prefill_replay_tokens == self.prefill_replay_tokens
-+            for spec in kv_cache_specs.values()
-+        )
++    @needs_kv_cache_zeroing.setter
++    def needs_kv_cache_zeroing(self, value: bool) -> None:
++        self._needs_kv_cache_zeroing = bool(value)
+ 
+     def __post_init__(self) -> None:
+-        self.needs_kv_cache_zeroing = (
+-            self.has_mamba_layers or self.has_mixed_precision_kv_cache
++        self._needs_kv_cache_zeroing = self.has_mamba_layers or (
++            self.has_mixed_precision_kv_cache
++            and not self.attention_uses_only_written_slots
+         )
+ 
+     @cached_property
 diff --git a/vllm/v1/worker/gpu_worker.py b/vllm/v1/worker/gpu_worker.py
-index fb7d00e58..034f848e8 100644
+index fb7d00e58..97eddea6c 100644
 --- a/vllm/v1/worker/gpu_worker.py
 +++ b/vllm/v1/worker/gpu_worker.py
-@@ -240,7 +240,10 @@ class AsyncIntermediateTensors(IntermediateTensors):
+@@ -240,7 +240,14 @@ class AsyncIntermediateTensors(IntermediateTensors):
  _MAX_SPLIT_SIZE_MB = 21
  
  
 -class Worker(WorkerBase):
-+from spark_ds41.worker.mixin import SparkWorkerMixin, log_startup_memory_breakdown
++from spark_ds41.worker.mixin import (
++    SparkWorkerMixin,
++    _collective_cause,
++    log_startup_memory_breakdown,
++)
 +
 +
 +class Worker(SparkWorkerMixin, WorkerBase):
      def __init__(
          self,
          vllm_config: VllmConfig,
-@@ -260,6 +263,11 @@ class Worker(WorkerBase):
+@@ -260,6 +267,11 @@ class Worker(WorkerBase):
              is_driver_worker=is_driver_worker,
          )
          self._external_weight_charges = ExternalWeightCharges()
@@ -576,7 +474,7 @@ index fb7d00e58..034f848e8 100644
  
          # configure float32 matmul precision according to vLLM env.
          precision = envs.VLLM_FLOAT32_MATMUL_PRECISION
-@@ -550,6 +558,8 @@ class Worker(WorkerBase):
+@@ -550,6 +562,8 @@ class Worker(WorkerBase):
              # memory snapshot
              # This ensures NCCL buffers are allocated before we measure
              # available memory
@@ -585,7 +483,7 @@ index fb7d00e58..034f848e8 100644
              init_worker_distributed_environment(
                  self.vllm_config,
                  self.rank,
-@@ -557,6 +567,8 @@ class Worker(WorkerBase):
+@@ -557,6 +571,8 @@ class Worker(WorkerBase):
                  self.local_rank,
                  current_platform.dist_backend,
              )
@@ -594,7 +492,27 @@ index fb7d00e58..034f848e8 100644
  
              warn_if_flashinfer_kernels_missing()
  
-@@ -651,13 +663,33 @@ class Worker(WorkerBase):
+@@ -630,6 +646,19 @@ class Worker(WorkerBase):
+         )
+         with self._maybe_get_memory_pool_context(tag="runtime"):
+             self.model_runner: GPUModelRunner = self._make_model_runner()
++        if (
++            self.parallel_config.pipeline_parallel_size > 1
++            and os.environ.get("VLLM_PP_SPARKNET_P2P", "0") == "1"
++        ):
++            from sparknet.integration.vllm import SparknetOneShotP2P
++
++            pp_p2p = SparknetOneShotP2P(
++                group=get_pp_group().cpu_group,
++                device=self.device,
++            )
++            if not pp_p2p.disabled:
++                self._pp_p2p = pp_p2p
++                self.model_runner._pp_p2p = pp_p2p
+         if self.rank == 0:
+             # If usage stat is enabled, collect relevant info.
+             report_usage_stats(self.vllm_config)
+@@ -651,13 +680,33 @@ class Worker(WorkerBase):
      # FIXME(youkaichao & ywang96): Use TorchDispatchMode instead of memory pool
      # to hijack tensor allocation.
      def load_model(self, *, load_dummy_weights: bool = False) -> None:
@@ -629,7 +547,18 @@ index fb7d00e58..034f848e8 100644
  
          if self._external_weight_charges.fallback_bytes:
              self.requested_memory = self._resolve_requested_memory()
-@@ -752,13 +784,36 @@ class Worker(WorkerBase):
+@@ -738,6 +787,10 @@ class Worker(WorkerBase):
+ 
+     @torch.inference_mode()
+     def determine_available_memory(self) -> int:
++        with _collective_cause(self._roce_failure):
++            return self._determine_available_memory()
++
++    def _determine_available_memory(self) -> int:
+         """Profiles the peak memory usage of the model to determine how much
+         memory can be used for KV cache without OOMs.
+ 
+@@ -752,13 +805,36 @@ class Worker(WorkerBase):
          """
          maybe_apply_startup_plan(self)
  
@@ -671,7 +600,7 @@ index fb7d00e58..034f848e8 100644
  
              msg = (
                  f"Initial free memory {format_gib(self.init_snapshot.free_memory)} "
-@@ -953,6 +1008,15 @@ class Worker(WorkerBase):
+@@ -953,6 +1029,15 @@ class Worker(WorkerBase):
      @instrument(span_name="Allocate KV cache")
      def initialize_from_config(self, kv_cache_config: KVCacheConfig) -> None:
          """Allocate GPU KV cache with the specified kv_cache_config."""
@@ -687,7 +616,7 @@ index fb7d00e58..034f848e8 100644
          # Update local config with adjusted num blocks after profiling,
          # so that it's available to the warmup stage.
          self.cache_config.num_gpu_blocks = kv_cache_config.num_blocks
-@@ -1072,7 +1136,18 @@ class Worker(WorkerBase):
+@@ -1072,7 +1157,23 @@ class Worker(WorkerBase):
      def compile_or_warm_up_model(self) -> CompilationTimes:
          # Warmup forwards record expert load like real ones.
          with self.model_runner.eplb.suppress():
@@ -702,12 +631,17 @@ index fb7d00e58..034f848e8 100644
 +                _sys.modules["sparknet.oneshot"].freeze_kernel_resolution(
 +                    "sparknet one-shot kernel resolution frozen after warm-up"
 +                )
-+            log_startup_memory_breakdown(self)
++            from spark_ds41.worker.cpu_affinity import apply_worker_thread_affinity
++
++            apply_worker_thread_affinity(getattr(self, "_cpu_affinity_plan", None))
++            log_startup_memory_breakdown(
++                self, getattr(self, "_last_cuda_graph_memory_bytes", 0)
++            )
 +            return times
  
      def _compile_or_warm_up_model(self) -> CompilationTimes:
          if self.cache_config.enable_extensible_kv_cache:
-@@ -1132,6 +1207,12 @@ class Worker(WorkerBase):
+@@ -1132,6 +1233,12 @@ class Worker(WorkerBase):
          ):
              # A workspace resize after capture frees what the graphs point at.
              warmup_kernels(self.model_runner, self.execute_model, self.sample_tokens)
@@ -720,7 +654,79 @@ index fb7d00e58..034f848e8 100644
          if self.cache_config.enable_extensible_kv_cache:
              kv_cache = self.model_runner.extensible_kv_cache
              assert kv_cache is not None
-@@ -1895,6 +1976,10 @@ class Worker(WorkerBase):
+@@ -1159,6 +1266,23 @@ class Worker(WorkerBase):
+         if not self.model_config.enforce_eager:
+             with self._get_cudagraph_capture_context():
+                 cuda_graph_memory_bytes = self.model_runner.capture_model()
++        self._last_cuda_graph_memory_bytes = cuda_graph_memory_bytes
++        if (
++            not self.model_config.enforce_eager
++            and self.compilation_config.cudagraph_mode != CUDAGraphMode.NONE
++        ):
++            warmup_kernels(
++                self.model_runner,
++                self.execute_model,
++                self.sample_tokens,
++                post_capture=True,
++            )
++            from spark_ds41.worker.mem_utils import trim_host_heap
++
++            gc.collect()
++            torch.accelerator.synchronize()
++            torch.accelerator.empty_cache()
++            trim_host_heap()
+ 
+         # Compare actual vs estimated CUDA graph memory (if we did profiling)
+         if (
+@@ -1509,7 +1633,9 @@ class Worker(WorkerBase):
+     def sample_tokens(
+         self, grammar_output: "GrammarOutput | None"
+     ) -> ModelRunnerOutput | AsyncModelRunnerOutput:
+-        return self.model_runner.sample_tokens(grammar_output)
++        with _collective_cause(self._roce_failure):
++            output = self.model_runner.sample_tokens(grammar_output)
++        return self._roce_guarded(output)
+ 
+     @torch.inference_mode()
+     @with_gpu_sync_check
+@@ -1526,9 +1652,14 @@ class Worker(WorkerBase):
+ 
+         intermediate_tensors = None
+         forward_pass = scheduler_output.total_num_scheduled_tokens > 0
++        _sparknet_pp_p2p = getattr(self, "_pp_p2p", None)
+         if forward_pass and self._pp_transport and not get_pp_group().is_first_rank:
+             intermediate_tensors = self._pp_transport.recv(get_pp_group())
+-        elif forward_pass and not get_pp_group().is_first_rank:
++        elif (
++            forward_pass
++            and not get_pp_group().is_first_rank
++            and _sparknet_pp_p2p is None
++        ):
+             tensor_dict, comm_handles, comm_postprocess = (
+                 get_pp_group().irecv_tensor_dict(
+                     all_gather_group=get_tp_group(),
+@@ -1545,7 +1676,10 @@ class Worker(WorkerBase):
+                 comm_postprocess=comm_postprocess,
+             )
+ 
+-        with self.annotate_profile(scheduler_output):
++        with (
++            self.annotate_profile(scheduler_output),
++            _collective_cause(self._roce_failure),
++        ):
+             output = self.model_runner.execute_model(
+                 scheduler_output, intermediate_tensors
+             )
+@@ -1554,7 +1688,7 @@ class Worker(WorkerBase):
+             if isinstance(
+                 output, ModelRunnerOutput | AsyncModelRunnerOutput | NoneType
+             ):
+-                return output
++                return self._roce_guarded(output)
+ 
+         assert isinstance(output, IntermediateTensors)
+         parallel_config = self.vllm_config.parallel_config
+@@ -1895,6 +2029,10 @@ class Worker(WorkerBase):
              self.model_runner.on_target_weights_replaced()
  
      def shutdown(self) -> None:
@@ -732,26 +738,71 @@ index fb7d00e58..034f848e8 100644
          if model_runner is not None and model_runner.eplb_state is not None:
              model_runner.eplb_state.stop_async_loop()
 diff --git a/vllm/v1/worker/utils.py b/vllm/v1/worker/utils.py
-index 0f4718dc2..675ff685e 100644
+index 0f4718dc2..9969308e3 100644
 --- a/vllm/v1/worker/utils.py
 +++ b/vllm/v1/worker/utils.py
-@@ -243,6 +243,16 @@ class KVBlockZeroer:
-         ) = self._meta
-         n_blocks = len(block_ids)
-         idx = async_tensor_h2d(block_ids, device=self.device, dtype=torch.int64)
-+        if self.device.type == "cuda":
-+            from spark_ds41.sampling import tilelang_inputs
-+            tilelang_inputs.zero_kv_blocks(
-+                seg_addrs.view(torch.int64),
+@@ -229,10 +229,43 @@ class KVBlockZeroer:
+             len(seg_addrs),
+         )
+ 
+-    def zero_block_ids(self, block_ids: list[int]) -> None:
+-        """Zero the KV cache memory for the given block IDs."""
++    def _fill_block_ids(self, block_ids: list[int], fill_value: int = 0) -> None:
+         if not block_ids or self._meta is None:
+             return
++        from spark_ds41 import use_tilelang_runner_kernels
++
++        if self.device.type == "cuda" and use_tilelang_runner_kernels():
++            (
++                seg_addrs,
 +                seg_block_strides,
 +                seg_page_sizes,
-+                idx,
-+                int(max_chunks * blk_size),
-+            )
++                max_chunks,
++                blk_size,
++                _n_segs,
++            ) = self._meta
++            idx = async_tensor_h2d(block_ids, device=self.device, dtype=torch.int64)
++            from spark_ds41.sampling import tilelang_inputs
++
++            if fill_value == 0:
++                tilelang_inputs.zero_kv_blocks(
++                    seg_addrs.view(torch.int64),
++                    seg_block_strides,
++                    seg_page_sizes,
++                    idx,
++                    int(max_chunks * blk_size),
++                )
++            else:
++                tilelang_inputs.fill_kv_blocks(
++                    seg_addrs.view(torch.int64),
++                    seg_block_strides,
++                    seg_page_sizes,
++                    idx,
++                    int(fill_value),
++                    int(max_chunks * blk_size),
++                )
 +            return
-         grid = (n_blocks, n_segs, max_chunks)
-         _zero_kv_blocks_kernel[grid](
++        if fill_value != 0:
++            raise ValueError(f"Unsupported fill_value={fill_value} without TileLang")
+         (
              seg_addrs,
+             seg_block_strides,
+@@ -252,6 +285,15 @@ class KVBlockZeroer:
+             BLOCK_SIZE=blk_size,
+         )
+ 
++    def zero_block_ids(self, block_ids: list[int]) -> None:
++        """Zero (or poison when VLLM_KV_CACHE_POISON is set) KV cache blocks."""
++        if envs.VLLM_KV_CACHE_POISON:
++            self._fill_block_ids(block_ids, 0x7FC00000)
++        else:
++            self._fill_block_ids(block_ids, 0)
++        return
++
++
+     def warmup(self, num_kv_blocks: int) -> None:
+         """JIT-compile the zeroing kernel before the first real request."""
+         if num_kv_blocks > 0:
 diff --git a/vllm/v1/worker/workspace.py b/vllm/v1/worker/workspace.py
 index 5abbcf56f..ec51876d1 100644
 --- a/vllm/v1/worker/workspace.py
