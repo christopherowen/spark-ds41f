@@ -850,6 +850,16 @@ def sync_lock_and_arms(
                 source[key] = record[key]
                 lock_changed = True
 
+    spark_ds41_tree = None
+    spark_ds41_source = upstreams.get("sources", {}).get("spark_ds41")
+    if isinstance(spark_ds41_source, dict) and spark_ds41_source.get("path"):
+        spark_ds41_path = ROOT / spark_ds41_source["path"]
+        if spark_ds41_path.is_dir():
+            spark_ds41_tree = tree_digest(spark_ds41_path)
+            if "expected_tree" in spark_ds41_source and spark_ds41_source["expected_tree"] != spark_ds41_tree:
+                spark_ds41_source["expected_tree"] = spark_ds41_tree
+                lock_changed = True
+
     if manifest_changed:
         manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
         updated.append(manifest_relative)
@@ -897,6 +907,9 @@ def sync_lock_and_arms(
                 if tree and source_labels.get(labels, f"{name}.tree") not in (None, tree):
                     labels[source_labels.key(labels, f"{name}.tree")] = tree
                     arm_changed = True
+            if spark_ds41_tree and source_labels.get(labels, "spark_ds41.tree") not in (None, spark_ds41_tree):
+                labels[source_labels.key(labels, "spark_ds41.tree")] = spark_ds41_tree
+                arm_changed = True
         if isinstance(arm.get("notes"), str):
             new_notes = sync_arm_notes(arm["notes"], upstreams, manifest)
             if new_notes != arm["notes"]:
