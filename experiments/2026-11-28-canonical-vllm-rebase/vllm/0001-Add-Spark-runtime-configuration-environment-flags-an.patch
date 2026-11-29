@@ -18,7 +18,7 @@ Upstream status: Local deployment integration seam.
 ---
  requirements/cuda.txt        |   2 +-
  vllm/_custom_ops.py          |  14 +--
- vllm/config/engram.py        |  54 +++++++++-
+ vllm/config/engram.py        |  53 +++++++++-
  vllm/config/kernel.py        |   2 +
  vllm/config/model.py         |  15 +++
  vllm/config/observability.py |   2 +-
@@ -29,7 +29,7 @@ Upstream status: Local deployment integration seam.
  vllm/envs.py                 | 193 +++++++++++++++++++++++++++++++++++
  vllm/forward_context.py      |  12 +++
  vllm/sampling_params.py      |   4 +
- 13 files changed, 533 insertions(+), 19 deletions(-)
+ 13 files changed, 533 insertions(+), 18 deletions(-)
 
 diff --git a/requirements/cuda.txt b/requirements/cuda.txt
 index 4a8d286e4..86a3943bc 100644
@@ -77,18 +77,9 @@ index 30690dd10..c873e2d7c 100644
          out,
          input_ids,
 diff --git a/vllm/config/engram.py b/vllm/config/engram.py
-index 93507db76..6815e3b3d 100644
+index 93507db76..87706d998 100644
 --- a/vllm/config/engram.py
 +++ b/vllm/config/engram.py
-@@ -3,7 +3,7 @@
- 
- from typing import TYPE_CHECKING, Literal, Self
- 
--from pydantic import Field, model_validator
-+from pydantic import Field, PrivateAttr, model_validator
- 
- from vllm.config.utils import CompileFactors, config, get_compile_factors
- 
 @@ -48,6 +48,13 @@ class EngramConfig:
      Grace host memory when enabled and HBM when disabled."""
  
@@ -107,7 +98,7 @@ index 93507db76..6815e3b3d 100644
      NIC's address-translation cache on nearly every row, which can make large
      fetches several times slower."""
  
-+    _preflighted_ram_bytes: int | None = PrivateAttr(default=None)
++    _preflighted_ram_bytes: int | None = Field(default=None, init=False, repr=False)
 +
      peer_group_store: str | None = None
      """File through which a peer group's engines meet once at startup. Required
@@ -164,7 +155,7 @@ index 93507db76..6815e3b3d 100644
  
      def resolve_dp_shared_memory(
          self,
-@@ -252,5 +290,15 @@ class EngramConfig:
+@@ -252,5 +290,16 @@ class EngramConfig:
          # The store only matters at startup; a per-launch path must not
          # invalidate the compile cache.
          return get_compile_factors(
@@ -174,6 +165,7 @@ index 93507db76..6815e3b3d 100644
 +                "peer_group_store",
 +                "peer_group_rdma_inflight",
 +                "disk_resident_scales",
++                "_preflighted_ram_bytes",
 +            },
          )
 +
