@@ -1,4 +1,4 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From fc973b1a301d256375b43afb577acff602a1df76 Mon Sep 17 00:00:00 2001
 From: Christopher Owen <christopher@owen.dev>
 Date: Sat, 28 Nov 2026 15:00:00 +0000
 Subject: [PATCH] Add JIT warmup registry hook and TileLang block, rejection,
@@ -10,14 +10,14 @@ Subject: [PATCH] Add JIT warmup registry hook and TileLang block, rejection,
  vllm/v1/worker/gpu/attn_utils.py              | 33 +++++++
  vllm/v1/worker/gpu/block_table.py             | 78 +++++++++++++++
  vllm/v1/worker/gpu/metrics/logits.py          | 37 +------
- .../gpu/spec_decode/rejection_sampler.py      | 35 +++++--
+ .../gpu/spec_decode/rejection_sampler.py      | 39 ++++++--
  .../spec_decode/rejection_sampler_utils.py    | 98 +++++++++++++++++--
  vllm/v1/worker/gpu/structured_outputs.py      | 67 ++++++++++---
  vllm/v1/worker/gpu/warmup.py                  | 51 +++++++---
- 9 files changed, 367 insertions(+), 88 deletions(-)
+ 9 files changed, 370 insertions(+), 89 deletions(-)
 
 diff --git a/vllm/model_executor/warmup/jit_warmup.py b/vllm/model_executor/warmup/jit_warmup.py
-index a048fbc..ded96ba 100644
+index a048fbc55..ded96ba6d 100644
 --- a/vllm/model_executor/warmup/jit_warmup.py
 +++ b/vllm/model_executor/warmup/jit_warmup.py
 @@ -1009,6 +1009,24 @@ def _same_registration(
@@ -108,7 +108,7 @@ index a048fbc..ded96ba 100644
          """Expand registrations and compile each wrapper/key pair once."""
          from tqdm import tqdm
 diff --git a/vllm/utils/jit_monitor.py b/vllm/utils/jit_monitor.py
-index be753f1..c527787 100644
+index be753f17f..c52778749 100644
 --- a/vllm/utils/jit_monitor.py
 +++ b/vllm/utils/jit_monitor.py
 @@ -67,6 +67,8 @@ def activate(*, mode: JitMonitorMode = "warn", verbose: bool = False) -> None:
@@ -121,7 +121,7 @@ index be753f1..c527787 100644
          raise ValueError(f"Unsupported JIT monitor mode: {mode!r}")
      _active = True
 diff --git a/vllm/v1/worker/gpu/attn_utils.py b/vllm/v1/worker/gpu/attn_utils.py
-index fbf5670..f3eca43 100644
+index fbf56707b..f3eca4310 100644
 --- a/vllm/v1/worker/gpu/attn_utils.py
 +++ b/vllm/v1/worker/gpu/attn_utils.py
 @@ -28,6 +28,7 @@ from vllm.v1.hisparse.binding import (
@@ -172,7 +172,7 @@ index fbf5670..f3eca43 100644
      attn_groups: list[list[AttentionGroup]],
      vllm_config: VllmConfig,
 diff --git a/vllm/v1/worker/gpu/block_table.py b/vllm/v1/worker/gpu/block_table.py
-index 9d93f10..6fee048 100644
+index 9d93f1087..6fee04815 100644
 --- a/vllm/v1/worker/gpu/block_table.py
 +++ b/vllm/v1/worker/gpu/block_table.py
 @@ -7,6 +7,11 @@ import torch
@@ -300,7 +300,7 @@ index 9d93f10..6fee048 100644
 +        lambda: tilelang_inputs.block_table_calls(cp_size, cp_interleave)
 +    )
 diff --git a/vllm/v1/worker/gpu/metrics/logits.py b/vllm/v1/worker/gpu/metrics/logits.py
-index 2e5e6cf..2c12ad0 100644
+index 2e5e6cf39..2c12ad0ee 100644
 --- a/vllm/v1/worker/gpu/metrics/logits.py
 +++ b/vllm/v1/worker/gpu/metrics/logits.py
 @@ -2,41 +2,8 @@
@@ -348,7 +348,7 @@ index 2e5e6cf..2c12ad0 100644
 -    return num_nans
 +    return tilelang_auxiliary.count_nans(logits)
 diff --git a/vllm/v1/worker/gpu/spec_decode/rejection_sampler.py b/vllm/v1/worker/gpu/spec_decode/rejection_sampler.py
-index c1844c2..df86a84 100644
+index c1844c201..bf39b75ce 100644
 --- a/vllm/v1/worker/gpu/spec_decode/rejection_sampler.py
 +++ b/vllm/v1/worker/gpu/spec_decode/rejection_sampler.py
 @@ -21,6 +21,7 @@ from vllm.v1.worker.gpu.sample.output import SamplerOutput, SamplingMaskTensors
@@ -359,7 +359,18 @@ index c1844c2..df86a84 100644
      rejection_sample,
  )
  
-@@ -204,16 +205,12 @@ class RejectionSampler:
+@@ -162,7 +163,9 @@ class RejectionSampler:
+         self.watermark_key = watermark_key
+         if watermark_key is not None:
+             assert isinstance(sampler, GPUWatermarkSampler)
+-        self.num_speculative_steps = spec_config.num_speculative_tokens
++        self.sink = None
++        self.num_speculative_steps = spec_config.num_verification_tokens
++        self.num_draft_steps = spec_config.num_speculative_tokens
+         self.enable_adaptive_verification = spec_config.enable_adaptive_verification
+         rejection_sample_method = spec_config.rejection_sample_method
+         self.use_block_verification: bool = False
+@@ -204,16 +207,12 @@ class RejectionSampler:
  
          num_reqs = cu_num_logits.shape[0] - 1
          num_logits = logits.shape[0]
@@ -379,7 +390,7 @@ index c1844c2..df86a84 100644
          )
          expanded_logits = num_logits != num_reqs
          cu_num_generated_tokens: list[int] | torch.Tensor | None = None
-@@ -260,6 +257,30 @@ class RejectionSampler:
+@@ -260,6 +259,30 @@ class RejectionSampler:
              "watermark_key": self.watermark_key,
          }
  
@@ -411,7 +422,7 @@ index c1844c2..df86a84 100644
          self,
          logits: torch.Tensor,
 diff --git a/vllm/v1/worker/gpu/spec_decode/rejection_sampler_utils.py b/vllm/v1/worker/gpu/spec_decode/rejection_sampler_utils.py
-index 4350c2c..32ef430 100644
+index 4350c2cd2..32ef43037 100644
 --- a/vllm/v1/worker/gpu/spec_decode/rejection_sampler_utils.py
 +++ b/vllm/v1/worker/gpu/spec_decode/rejection_sampler_utils.py
 @@ -1,7 +1,18 @@
@@ -552,7 +563,7 @@ index 4350c2c..32ef430 100644
 +        limits=(False, True) if dead_rows else (False,),
 +    )
 diff --git a/vllm/v1/worker/gpu/structured_outputs.py b/vllm/v1/worker/gpu/structured_outputs.py
-index dc5d23d..1d3d39f 100644
+index dc5d23d85..1d3d39f71 100644
 --- a/vllm/v1/worker/gpu/structured_outputs.py
 +++ b/vllm/v1/worker/gpu/structured_outputs.py
 @@ -30,6 +30,29 @@ class StructuredOutputsWorker:
@@ -637,7 +648,7 @@ index dc5d23d..1d3d39f 100644
          # Ensure the copy stream waits for the device tensors to finish being used
          # before it re-uses or deallocates them
 diff --git a/vllm/v1/worker/gpu/warmup.py b/vllm/v1/worker/gpu/warmup.py
-index 94f85b0..22f9ee0 100644
+index 94f85b0e0..22f9ee0dd 100644
 --- a/vllm/v1/worker/gpu/warmup.py
 +++ b/vllm/v1/worker/gpu/warmup.py
 @@ -541,33 +541,53 @@ def run_kv_cache_sizing_warmup(
@@ -717,3 +728,6 @@ index 94f85b0..22f9ee0 100644
  ) -> None:
      if model_runner.vllm_config.is_mm_encoder_only:
          return
+-- 
+2.43.0
+

@@ -1,4 +1,4 @@
-From d00be7c6581b922d99d6cb259258c862a96bfa6a Mon Sep 17 00:00:00 2001
+From 4540e632cc39246cbdcd20afc453a4380ac9f7dd Mon Sep 17 00:00:00 2001
 From: Christopher Owen <christopher@owen.dev>
 Date: Sat, 28 Nov 2026 15:00:00 +0000
 Subject: [PATCH] Add GPU model runner mixin, TileLang glue hooks, and
@@ -8,15 +8,16 @@ Subject: [PATCH] Add GPU model runner mixin, TileLang glue hooks, and
  vllm/v1/worker/gpu/async_utils.py            |  36 +++
  vllm/v1/worker/gpu/buffer_utils.py           |  85 ++++--
  vllm/v1/worker/gpu/cudagraph_utils.py        | 138 +++++++--
- vllm/v1/worker/gpu/input_batch.py            |  93 ++++++-
+ vllm/v1/worker/gpu/input_batch.py            |  96 ++++++-
  vllm/v1/worker/gpu/model_runner.py           | 277 ++++++++++++++++---
  vllm/v1/worker/gpu/model_states/interface.py |   3 +
  vllm/v1/worker/gpu/sample/output.py          |   4 +-
+ vllm/v1/worker/gpu/sample/sampler.py         |   7 +
  vllm/v1/worker/gpu/spec_decode/__init__.py   |   6 +
  vllm/v1/worker/gpu/spec_decode/speculator.py |  32 ++-
  vllm/v1/worker/gpu/states.py                 |  27 +-
  vllm/v1/worker/workspace.py                  |   6 +
- 11 files changed, 618 insertions(+), 89 deletions(-)
+ 12 files changed, 628 insertions(+), 89 deletions(-)
 
 diff --git a/vllm/v1/worker/gpu/async_utils.py b/vllm/v1/worker/gpu/async_utils.py
 index 21c5a8c22..fe9019aa9 100644
@@ -393,10 +394,20 @@ index fe2fbfdbf..e7d1d32bb 100644
 +        )
 +    return tuple(dict.fromkeys((*dense, *uniform, *native_rows)))
 diff --git a/vllm/v1/worker/gpu/input_batch.py b/vllm/v1/worker/gpu/input_batch.py
-index f5ca37a71..385642c63 100644
+index f5ca37a71..c1efa9ecb 100644
 --- a/vllm/v1/worker/gpu/input_batch.py
 +++ b/vllm/v1/worker/gpu/input_batch.py
-@@ -326,6 +326,9 @@ def _prepare_prefill_inputs_kernel(
+@@ -131,6 +131,9 @@ class InputBatch:
+     # adaptive verification with batch-sharded sampling, when the budget binds.
+     num_admitted_draft_tokens: "AdmittedDraftCounts | None" = None
+ 
++    def ensure_expanded_idx_mapping(self, input_buffers=None) -> None:
++        return None
++
+     @classmethod
+     def make_dummy(
+         cls,
+@@ -326,6 +329,9 @@ def _prepare_prefill_inputs_kernel(
      )
  
  
@@ -406,7 +417,7 @@ index f5ca37a71..385642c63 100644
  def prepare_prefill_inputs(
      input_ids: torch.Tensor,
      next_prefill_tokens: torch.Tensor,
-@@ -335,6 +338,18 @@ def prepare_prefill_inputs(
+@@ -335,6 +341,18 @@ def prepare_prefill_inputs(
      prefill_len: torch.Tensor,
      num_computed_tokens: torch.Tensor,
  ) -> None:
@@ -425,7 +436,7 @@ index f5ca37a71..385642c63 100644
      num_reqs = idx_mapping.shape[0]
      num_lookahead = next_prefill_tokens.shape[0]
      _prepare_prefill_inputs_kernel[(num_reqs,)](
-@@ -397,6 +412,16 @@ def prepare_pos_seq_lens(
+@@ -397,6 +415,16 @@ def prepare_pos_seq_lens(
      pos: torch.Tensor,
      seq_lens: torch.Tensor,
  ) -> None:
@@ -442,7 +453,7 @@ index f5ca37a71..385642c63 100644
      num_reqs = idx_mapping.shape[0]
      # NOTE(woosuk): We do +1 because the last thread block is used
      # to pad unused seq_lens as 0 for full CUDA graphs.
-@@ -492,6 +517,21 @@ def combine_sampled_and_draft_tokens(
+@@ -492,6 +520,21 @@ def combine_sampled_and_draft_tokens(
      num_speculative_steps = draft_tokens.shape[-1]
  
      logits_indices = torch.empty(num_logits, dtype=torch.int64, device=input_ids.device)
@@ -464,7 +475,7 @@ index f5ca37a71..385642c63 100644
      _combine_sampled_and_draft_tokens_kernel[(num_reqs,)](
          input_ids,
          idx_mapping,
-@@ -543,12 +583,30 @@ def _get_num_sampled_and_rejected_kernel(
+@@ -543,12 +586,30 @@ def _get_num_sampled_and_rejected_kernel(
  
  
  def get_num_sampled_and_rejected(
@@ -496,7 +507,7 @@ index f5ca37a71..385642c63 100644
      num_reqs = idx_mapping.shape[0]
      num_rejected = torch.empty_like(num_sampled)
      _get_num_sampled_and_rejected_kernel[(num_reqs,)](
-@@ -665,6 +723,21 @@ def post_update(
+@@ -665,6 +726,21 @@ def post_update(
          assert draft_tokens_out is not None
          assert draft_tokens.shape[1] == draft_tokens_out.shape[1]
          assert draft_tokens.is_contiguous() and draft_tokens_out.is_contiguous()
@@ -518,7 +529,7 @@ index f5ca37a71..385642c63 100644
      _post_update_kernel[(num_reqs,)](
          idx_mapping,
          num_computed_tokens,
-@@ -710,6 +783,14 @@ def post_update_num_computed_tokens(
+@@ -710,6 +786,14 @@ def post_update_num_computed_tokens(
      # [num_reqs + 1]
      query_start_loc: torch.Tensor,
  ) -> None:
@@ -533,7 +544,7 @@ index f5ca37a71..385642c63 100644
      num_reqs = idx_mapping.shape[0]
      _post_update_num_computed_tokens_kernel[(num_reqs,)](
          idx_mapping,
-@@ -749,6 +830,16 @@ def expand_idx_mapping(
+@@ -749,6 +833,16 @@ def expand_idx_mapping(
      expanded_local_pos = torch.empty(
          total_num_logits, dtype=torch.int32, device=idx_mapping.device
      )
@@ -1047,6 +1058,31 @@ index 028eed6f8..20a46de79 100644
  
  
  @triton.jit
+diff --git a/vllm/v1/worker/gpu/sample/sampler.py b/vllm/v1/worker/gpu/sample/sampler.py
+index 7fe9806dd..8f77ddedc 100644
+--- a/vllm/v1/worker/gpu/sample/sampler.py
++++ b/vllm/v1/worker/gpu/sample/sampler.py
+@@ -86,6 +86,8 @@ class Sampler:
+         # Whether processing may leave -inf in a request's logits (filters,
+         # forcing, logits processors) rather than only scale them.
+         self.may_mask_logits = np.zeros(max_num_reqs, dtype=bool)
++        self.needs_non_temperature_logits_processing = self.may_mask_logits
++        self.sink = None
+         self.num_speculative_tokens = num_speculative_tokens
+         self.return_sampling_mask = return_sampling_mask
+         self.use_flashinfer = (
+@@ -118,6 +120,11 @@ class Sampler:
+         if self.trace_replay_state is not None:
+             self.trace_replay_state.apply_staged_writes()
+ 
++    def any_non_temperature_logits_processing(
++        self, idx_mapping_np: np.ndarray
++    ) -> bool:
++        return bool(np.any(self.may_mask_logits[idx_mapping_np]))
++
+     def get_logprobs_dims(self, idx_mapping_np: np.ndarray) -> tuple[int, int] | None:
+         """(num_logprobs, max_per_req_token_ids) for the given requests, or
+         None when none of them want logprobs."""
 diff --git a/vllm/v1/worker/gpu/spec_decode/__init__.py b/vllm/v1/worker/gpu/spec_decode/__init__.py
 index 6ec9afdd4..6a8a6f94b 100644
 --- a/vllm/v1/worker/gpu/spec_decode/__init__.py
