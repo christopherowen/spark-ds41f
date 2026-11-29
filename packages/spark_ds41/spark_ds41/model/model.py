@@ -14,7 +14,6 @@ import torch
 import torch.nn as nn
 
 import vllm.envs as envs
-from vllm.model_executor.layers.vocab_parallel_embedding import ParallelLMHead
 from vllm.model_executor.models.utils import maybe_prefix
 from vllm.config import VllmConfig
 from vllm.distributed import (
@@ -28,6 +27,7 @@ from vllm.model_executor.layers.fused_moe import (
     fused_moe_make_expert_params_mapping,
 )
 from vllm.model_executor.layers.linear import ReplicatedLinear
+from vllm.model_executor.layers.logits_processor import LogitsProcessor
 from vllm.model_executor.layers.vocab_parallel_embedding import (
     ParallelLMHead,
     VocabParallelEmbedding,
@@ -1794,19 +1794,37 @@ class DeepseekV41LLMForCausalLM(UpstreamDeepseekV41LLMForCausalLM):
     lora_skip_prefixes = ["mtp."]
 
     def __init__(self, *, vllm_config: VllmConfig, prefix: str = ""):
-        super().__init__(vllm_config=vllm_config, prefix=prefix)
-        if envs.VLLM_DS41_PACKED_BF16_LM_HEAD and isinstance(
-            self.lm_head, ParallelLMHead
-        ):
-            self.lm_head = ParallelLMHead(
-                self.config.vocab_size,
-                self.config.hidden_size,
-                prefix=maybe_prefix(prefix, "lm_head"),
-                lm_head_quantization="packed_bf16",
-            )
+        nn.Module.__init__(self)
+
+        config = vllm_config.model_config.hf_config
+        self.config = config
+        self.specialized_decode_config = None
+        self.specialized_decode = None
+        self.records_decode_metadata = False
+        expert_dtype = getattr(config, "expert_dtype", "fp4")
         self.hf_to_vllm_mapper = _make_deepseek_v4_weights_mapper(
-            getattr(self.config, "expert_dtype", "fp4"), "weight_scale_inv"
+            expert_dtype, _linear_scale_param_name(vllm_config, expert_dtype)
         )
+
+        self.model = self.model_cls(
+            vllm_config=vllm_config, prefix=maybe_prefix(prefix, "model")
+        )
+        if get_pp_group().is_last_rank:
+            self.lm_head = ParallelLMHead(
+                config.vocab_size,
+                config.hidden_size,
+                prefix=maybe_prefix(prefix, "lm_head"),
+                lm_head_quantization=(
+                    "packed_bf16" if envs.VLLM_DS41_PACKED_BF16_LM_HEAD else None
+                ),
+            )
+        else:
+            self.lm_head = PPMissingLayer()
+        self.logits_processor = LogitsProcessor(config.vocab_size)
+        self.make_empty_intermediate_tensors = (  # type: ignore[method-assign]
+            self.model.make_empty_intermediate_tensors
+        )
+        self.set_moe_parameters()
 
     def set_moe_parameters(self) -> None:
         self.num_expert_groups = getattr(self.config, "n_group", 1)
