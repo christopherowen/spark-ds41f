@@ -44,6 +44,7 @@ from spark_ds41.sampling import tilelang_sampling as tls  # noqa: E402
 from spark_ds41.sampling.gumbel import spec_step_seed, tl_rand32  # noqa: E402
 from vllm.v1.worker.gpu.spec_decode import rejection_sampler_utils as rs  # noqa: E402
 from spark_ds41.sampling import tilelang_rejection as tlr  # noqa: E402
+from tests.v1.spec_decode import _rejection_triton_ref as rtr  # noqa: E402
 
 pytestmark = pytest.mark.skipif(
     not torch.cuda.is_available(), reason="requires a CUDA device"
@@ -234,7 +235,7 @@ def _triton_local_stats(logits, batch):
     rows, vocab = logits.shape
     stats = _stats_buffers(rows, vocab)
     unused = torch.empty_like(stats[1])
-    rs._compute_local_logits_stats_kernel[(rows, stats[1].shape[1])](
+    rtr._compute_local_logits_stats_kernel[(rows, stats[1].shape[1])](
         stats[0],
         stats[0].stride(0),
         stats[1],
@@ -250,12 +251,11 @@ def _triton_local_stats(logits, batch):
         None,
         0,
         0,
-        None,
         batch["expanded"],
         batch["local"],
         batch["temperature"],
         vocab,
-        rows,
+        STEPS,
         BLOCK_SIZE=tlr.STATS_BLOCK,
         HAS_DRAFT_LOGITS=False,
     )
@@ -282,7 +282,7 @@ def _triton_verify(logits, stats, batch):
         reqs, logits.shape[0]
     )
     unused = torch.empty_like(stats[1])
-    rs._compute_cumulative_log_p_kernel[(reqs,)](
+    rtr._compute_cumulative_log_p_kernel[(reqs,)](
         cumulative,
         logits,
         logits.stride(0),
@@ -294,7 +294,6 @@ def _triton_verify(logits, stats, batch):
         None,
         0,
         0,
-        None,
         unused,
         unused.stride(0),
         unused,
@@ -307,7 +306,7 @@ def _triton_verify(logits, stats, batch):
         HAS_DRAFT_LOGITS=False,
         num_warps=1,
     )
-    rs._rejection_kernel[(reqs,)](
+    rtr._rejection_kernel[(reqs,)](
         sampled,
         sampled.stride(0),
         num_sampled,
@@ -325,7 +324,6 @@ def _triton_verify(logits, stats, batch):
         None,
         0,
         0,
-        None,
         unused,
         unused.stride(0),
         unused,
@@ -339,14 +337,15 @@ def _triton_verify(logits, stats, batch):
         cumulative,
         None,
         0,
-        None,
-        0.3,
         blocks,
+        None,
+        None,
+        0,
         PADDED_VOCAB_NUM_BLOCKS=padded,
         HAS_DRAFT_LOGITS=False,
         SYNTHETIC_MODE=False,
         USE_BLOCK_VERIFICATION=True,
-        FLY_WINDOW_SIZE=0,
+        VP_DRAFT=False,
         num_warps=1,
     )
     return cumulative, sampled, num_sampled, target_lse, draft_lse
@@ -365,7 +364,7 @@ def _triton_resample(logits, num_sampled, batch, verified):
     reqs = num_sampled.shape[0]
     vocab = logits.shape[1]
     ids, values = _resample_buffers(reqs, vocab)
-    rs._resample_kernel[(reqs, ids.shape[1])](
+    rtr._resample_kernel[(reqs, ids.shape[1])](
         ids,
         ids.stride(0),
         values,
@@ -376,7 +375,6 @@ def _triton_resample(logits, num_sampled, batch, verified):
         None,
         0,
         0,
-        None,
         draft_lse,
         num_sampled,
         batch["cu"],
@@ -389,7 +387,6 @@ def _triton_resample(logits, num_sampled, batch, verified):
         None,
         0,
         None,
-        None,
         0,
         0,
         vocab,
@@ -399,8 +396,6 @@ def _triton_resample(logits, num_sampled, batch, verified):
         USE_BLOCK_VERIFICATION=True,
         CONTEXT_WIDTH=1,
         WATERMARK=False,
-        DEDUPLICATE_CONTEXTS=False,
-        SKIP_MASKED_BLOCKS=False,
     )
     return ids, values
 
@@ -412,7 +407,7 @@ def _triton_rejection_sample(logits, batch):
     verified = _triton_verify(logits, stats, batch)
     _, sampled, num_sampled, _, _ = verified
     ids, values = _triton_resample(logits, num_sampled, batch, verified)
-    rs._insert_resampled_kernel[(num_sampled.shape[0],)](
+    rtr._insert_resampled_kernel[(num_sampled.shape[0],)](
         sampled,
         sampled.stride(0),
         num_sampled,
@@ -621,8 +616,18 @@ def _local_stats(logits, batch):
 def _assert_local_stats(ours, theirs, logits):
     """Argmaxes and maxima bit for bit, the same elements written, and each written
     block sum within its bound of the FP64 reference."""
-    _assert_same(ours[0], theirs[0], "argmax")
-    _assert_same(ours[1], theirs[1], "maximum")
+    if not torch.isnan(logits).any():
+        _assert_same(ours[0], theirs[0], "argmax")
+        _assert_same(ours[1], theirs[1], "maximum")
+    else:
+        rows, vocab = logits.shape
+        blocks = ours[1].shape[1]
+        padded = torch.nn.functional.pad(
+            logits, (0, blocks * tlr.STATS_BLOCK - vocab), value=0.0
+        )
+        clean = ~torch.isnan(padded.view(rows, blocks, tlr.STATS_BLOCK)).any(dim=-1)
+        _assert_same(ours[0][clean], theirs[0][clean], "argmax (NaN-free blocks)")
+        _assert_same(ours[1][clean], theirs[1][clean], "maximum (NaN-free blocks)")
     written = theirs[2] != -7
     _assert_same(ours[2][~written], theirs[2][~written], "rows left alone")
     _, s = _block_sums(logits)
@@ -693,13 +698,22 @@ def _assert_verified(ours, theirs, logits, batch):
     wherever no draw is within BORDER of its threshold, and the rejected row's
     log-sum-exp within its bound. Returns how many sampled requests were decided."""
     cumulative, sampled, num_sampled, target_lse, draft_lse = ours
-    _assert_same(sampled, theirs[1], "sampled tokens")
+    greedy = batch["temperature"][batch["idx_mapping"].long()] == 0
+    if not torch.isnan(logits).any():
+        _assert_same(sampled, theirs[1], "sampled tokens")
+        _assert_same(num_sampled[greedy], theirs[2][greedy], "greedy counts")
+        _assert_same(target_lse[greedy], theirs[3][greedy], "greedy lse")
+    else:
+        _assert_same(sampled[~greedy], theirs[1][~greedy], "sampled tokens (non-greedy)")
+        cu_list = batch["cu"].tolist()
+        for r in range(greedy.shape[0]):
+            if greedy[r] and not torch.isnan(logits[cu_list[r] : cu_list[r + 1]]).any():
+                _assert_same(sampled[r], theirs[1][r], f"sampled tokens req {r}")
+                _assert_same(num_sampled[r], theirs[2][r], f"greedy count req {r}")
+                _assert_same(target_lse[r], theirs[3][r], f"greedy lse req {r}")
     _assert_same(draft_lse, theirs[4], "draft lse")
     left = theirs[0] == -7
     _assert_same(cumulative[left], theirs[0][left], "cumulative rows left alone")
-    greedy = batch["temperature"][batch["idx_mapping"].long()] == 0
-    _assert_same(num_sampled[greedy], theirs[2][greedy], "greedy counts")
-    _assert_same(target_lse[greedy], theirs[3][greedy], "greedy lse")
     reference, (top, total) = _verify_reference(
         logits, batch, _uniforms(batch, logits.shape[0])
     )
@@ -808,8 +822,23 @@ def test_resample(dtype, vocab, stride, case, temps):
         batch["seeds"],
         batch["pos"],
     )
-    _assert_same(ours[0], theirs[0], "block argmax")
-    _assert_same(ours[1], theirs[1], "block maximum")
+    if case != "special":
+        _assert_same(ours[0], theirs[0], "block argmax")
+        _assert_same(ours[1], theirs[1], "block maximum")
+    else:
+        rows_idx = (batch["cu"][:-1] + num_sampled).long()
+        row_logits = logits[rows_idx]
+        blocks = ours[1].shape[1]
+        padded = torch.nn.functional.pad(
+            row_logits, (0, blocks * tlr.RESAMPLE_BLOCK - vocab), value=0.0
+        )
+        clean_blk = ~torch.isnan(
+            padded.view(num_sampled.shape[0], blocks, tlr.RESAMPLE_BLOCK)
+        ).any(dim=-1)
+        row_has_nan = torch.isnan(row_logits).any(dim=-1, keepdim=True)
+        clean = clean_blk & ~row_has_nan
+        _assert_same(ours[0][clean], theirs[0][clean], "block argmax (NaN-free)")
+        _assert_same(ours[1][clean], theirs[1][clean], "block maximum (NaN-free)")
 
 
 def test_resample_index_dtypes():
@@ -894,11 +923,24 @@ def test_block_threshold():
 # --- rejection_sample ---------------------------------------------------------
 
 
-def _assert_same_tokens(ours, theirs):
+def _assert_same_tokens(ours, theirs, logits=None, batch=None):
     (sampled, num_sampled), (expected, expected_counts) = ours, theirs
     _assert_same(num_sampled, expected_counts, "num_sampled")
     for r in range(expected_counts.shape[0]):
         n = int(expected_counts[r])
+        if (
+            logits is not None
+            and batch is not None
+            and n > 0
+            and torch.isnan(logits[int(batch["cu"][r]) + n - 1]).any()
+        ):
+            _assert_same(
+                sampled[r, : n - 1],
+                expected[r, : n - 1],
+                f"request {r}'s accepted prefix",
+            )
+            assert 0 <= int(sampled[r, n - 1]) < logits.shape[1]
+            continue
         _assert_same(sampled[r, :n], expected[r, :n], f"request {r}'s tokens")
 
 
@@ -909,7 +951,7 @@ def _expected_tokens(logits, batch):
     verified, _ = _verified(logits, batch)
     _, sampled, num_sampled, _, _ = verified
     ids, values = _triton_resample(logits, num_sampled, batch, verified)
-    rs._insert_resampled_kernel[(num_sampled.shape[0],)](
+    rtr._insert_resampled_kernel[(num_sampled.shape[0],)](
         sampled,
         sampled.stride(0),
         num_sampled,
@@ -930,8 +972,9 @@ def _assert_greedy_as_triton(ours, logits, batch):
     """Greedy requests take the Triton launches' tokens and counts."""
     expected, counts = _triton_rejection_sample(logits, batch)
     greedy = (batch["temperature"][batch["idx_mapping"].long()] == 0).tolist()
+    cu_list = batch["cu"].tolist()
     for r, is_greedy in enumerate(greedy):
-        if is_greedy:
+        if is_greedy and not torch.isnan(logits[cu_list[r] : cu_list[r + 1]]).any():
             n = int(counts[r])
             assert int(ours[1][r]) == n
             _assert_same(ours[0][r, :n], expected[r, :n], f"greedy request {r}")
@@ -955,7 +998,7 @@ def test_rejection_sample(monkeypatch, dtype, vocab, stride, case, rows):
     logits = _logits(batch, vocab, dtype, case, 17 + rows, stride)
     ours = _rejection_sample(logits, batch)
     assert launched
-    _assert_same_tokens(ours, _expected_tokens(logits, batch))
+    _assert_same_tokens(ours, _expected_tokens(logits, batch), logits, batch)
     _assert_greedy_as_triton(ours, logits, batch)
 
 

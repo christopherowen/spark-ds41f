@@ -266,7 +266,7 @@ class DeepseekV41ModelState(DefaultModelState):
         if (
             prefill_ids is not None
             and len(prefill_ids) > new_req_data.prompt_len
-            and not new_req_data.is_streaming_input
+            and not getattr(new_req_data, "is_streaming_input", False)
         ):
             self._ced_recovery_prompt_end[new_req_data.req_id] = new_req_data.prompt_len
         else:

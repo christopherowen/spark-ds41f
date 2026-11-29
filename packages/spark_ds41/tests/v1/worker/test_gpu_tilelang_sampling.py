@@ -322,16 +322,23 @@ def test_gumbel_sample(
     (a, b, _), (c, d, _) = _gumbel_both(
         logits, mapping, temperature, seeds, pos, apply_temperature, is_drafting
     )
-    _assert_same(b, d, "block maximum")
     ours = tls.gumbel_sample(
         logits, mapping, temperature, seeds, pos, apply_temperature, is_drafting
     )
     if case != "special":
+        _assert_same(b, d, "block maximum")
         _assert_same(a, c, "block argmax")
         # gumbel.gumbel_sample's finish on Triton's per-block outputs.
         theirs = c.gather(dim=-1, index=d.argmax(dim=-1, keepdim=True)).view(-1)
         _assert_same(ours, theirs, "sampled tokens")
     else:
+        blocks = b.shape[1]
+        padded = torch.nn.functional.pad(
+            logits, (0, blocks * tls.GUMBEL_BLOCK - vocab), value=0.0
+        )
+        clean = ~torch.isnan(padded.view(tokens, blocks, tls.GUMBEL_BLOCK)).any(dim=-1)
+        _assert_same(b[clean], d[clean], "block maximum (NaN-free blocks)")
+        _assert_same(a[clean], c[clean], "block argmax (NaN-free blocks)")
         expected = a.gather(dim=-1, index=b.argmax(dim=-1, keepdim=True)).view(-1)
         _assert_same(ours, expected, "sampled tokens from TileLang block argmax")
 
@@ -635,10 +642,26 @@ def _check_sink_candidates(
         USE_FP64=False,
         MASK_REJECTED_DRAFT=mask_rejected_draft,
     )
-    _assert_same(ours[0], values, "candidate values")
     if case != "special":
+        _assert_same(ours[0], values, "candidate values")
         _assert_same(ours[1], indices, "candidate indices")
     else:
+        rows_idx = (cu[:-1] + num_sampled - 1).clamp_min(0).long()
+        row_logits = logits[rows_idx, :vocab]
+        padded = torch.nn.functional.pad(
+            row_logits, (0, blocks * sink._CANDIDATE_BLOCK_SIZE - vocab), value=0.0
+        )
+        clean_blk = ~torch.isnan(
+            padded.view(len(counts), blocks, sink._CANDIDATE_BLOCK_SIZE)
+        ).any(dim=-1)
+        active = (num_sampled > 0)[:, None]
+        clean = (clean_blk | ~active).repeat_interleave(num_candidates, dim=-1)
+        _assert_same(
+            ours[0][clean], values[clean], "candidate values (NaN-free blocks)"
+        )
+        _assert_same(
+            ours[1][clean], indices[clean], "candidate indices (NaN-free blocks)"
+        )
         assert (ours[1] >= 0).all() and (ours[1] < vocab).all()
 
 

@@ -1,4 +1,4 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From a045d81737fd1acbbc160c0a67e056e5603f7286 Mon Sep 17 00:00:00 2001
 From: Christopher Owen <3221756+christopherowen@users.noreply.github.com>
 Date: Sun, 29 Nov 2026 16:52:19 +0100
 Subject: [PATCH] Add worker mixin, RoCE fail-stop guard, KV-cache zeroing
@@ -28,9 +28,9 @@ Upstream status: uses_only_written_slots candidate for upstream; worker hooks lo
  vllm/v1/executor/multiproc_executor.py       |  73 +++++++--
  vllm/v1/kv_cache_interface.py                |  33 +++-
  vllm/v1/worker/gpu_worker.py                 | 162 +++++++++++++++++--
- vllm/v1/worker/utils.py                      |  85 +++++++++-
+ vllm/v1/worker/utils.py                      |  93 ++++++++++-
  vllm/v1/worker/workspace.py                  |  46 +++++-
- 12 files changed, 433 insertions(+), 38 deletions(-)
+ 12 files changed, 441 insertions(+), 38 deletions(-)
 
 diff --git a/vllm/entrypoints/cli/serve.py b/vllm/entrypoints/cli/serve.py
 index abf010517..8978bcd5f 100644
@@ -738,7 +738,7 @@ index fb7d00e58..97eddea6c 100644
          if model_runner is not None and model_runner.eplb_state is not None:
              model_runner.eplb_state.stop_async_loop()
 diff --git a/vllm/v1/worker/utils.py b/vllm/v1/worker/utils.py
-index 0f4718dc2..e27beaa71 100644
+index 0f4718dc2..1e2f6ebbf 100644
 --- a/vllm/v1/worker/utils.py
 +++ b/vllm/v1/worker/utils.py
 @@ -10,6 +10,7 @@ from typing import Any
@@ -749,7 +749,7 @@ index 0f4718dc2..e27beaa71 100644
  from vllm.config import CacheConfig
  from vllm.logger import init_logger
  from vllm.model_executor.layers.attention import Attention
-@@ -102,6 +103,47 @@ def _zero_kv_blocks_kernel(
+@@ -102,6 +103,55 @@ def _zero_kv_blocks_kernel(
      )
  
  
@@ -757,7 +757,11 @@ index 0f4718dc2..e27beaa71 100644
 +
 +
 +def declare_zero_kv_blocks_kernel() -> None:
-+    import spark_ds41.sampling.tilelang_inputs as tilelang_inputs
++    import sys
++
++    tilelang_inputs = sys.modules.get("spark_ds41.sampling.tilelang_inputs")
++    if tilelang_inputs is None:
++        import spark_ds41.sampling.tilelang_inputs as tilelang_inputs
 +
 +    if envs.VLLM_KV_CACHE_POISON:
 +        tilelang_inputs.declare(tilelang_inputs.fill_kv_blocks_calls)
@@ -772,7 +776,11 @@ index 0f4718dc2..e27beaa71 100644
 +    block_ids: torch.Tensor,
 +    max_page_size_el: int,
 +) -> None:
-+    import spark_ds41.sampling.tilelang_inputs as tilelang_inputs
++    import sys
++
++    tilelang_inputs = sys.modules.get("spark_ds41.sampling.tilelang_inputs")
++    if tilelang_inputs is None:
++        import spark_ds41.sampling.tilelang_inputs as tilelang_inputs
 +
 +    tilelang_inputs.zero_kv_blocks(
 +        seg_addrs, seg_block_strides, seg_page_sizes, block_ids, max_page_size_el
@@ -797,7 +805,7 @@ index 0f4718dc2..e27beaa71 100644
  class KVBlockZeroer:
      """Manages efficient zeroing of KV cache blocks via a Triton kernel.
  
-@@ -138,6 +180,7 @@ class KVBlockZeroer:
+@@ -138,6 +188,7 @@ class KVBlockZeroer:
          Only AttentionSpec layers are processed; Mamba layers are skipped.
          """
          self.device = device
@@ -805,7 +813,7 @@ index 0f4718dc2..e27beaa71 100644
          self._meta: (
              tuple[torch.Tensor, torch.Tensor, torch.Tensor, int, int, int] | None
          ) = None
-@@ -229,10 +272,33 @@ class KVBlockZeroer:
+@@ -229,10 +280,33 @@ class KVBlockZeroer:
              len(seg_addrs),
          )
  
@@ -840,7 +848,7 @@ index 0f4718dc2..e27beaa71 100644
          (
              seg_addrs,
              seg_block_strides,
-@@ -241,8 +307,17 @@ class KVBlockZeroer:
+@@ -241,8 +315,17 @@ class KVBlockZeroer:
              blk_size,
              n_segs,
          ) = self._meta
@@ -859,7 +867,7 @@ index 0f4718dc2..e27beaa71 100644
          grid = (n_blocks, n_segs, max_chunks)
          _zero_kv_blocks_kernel[grid](
              seg_addrs,
-@@ -254,7 +329,11 @@ class KVBlockZeroer:
+@@ -254,7 +337,11 @@ class KVBlockZeroer:
  
      def warmup(self, num_kv_blocks: int) -> None:
          """JIT-compile the zeroing kernel before the first real request."""

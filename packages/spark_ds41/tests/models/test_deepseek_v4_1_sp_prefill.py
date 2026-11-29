@@ -595,6 +595,7 @@ def test_moe_runner_defers_a_folded_combine_to_the_hook(monkeypatch):
         _maybe_apply_routed_scale_to_output = (
             runner_cls._maybe_apply_routed_scale_to_output
         )
+        _maybe_add_zero_expert_output = runner_cls._maybe_add_zero_expert_output
         apply_routed_output_transform = runner_cls.apply_routed_output_transform
         _reduce_scatter_final_output = runner_cls._reduce_scatter_final_output
 

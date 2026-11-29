@@ -1055,7 +1055,7 @@ def test_async_alloc_ring_wrap_with_two_inflight_outputs_and_busy_copy_stream():
             _set_history(states, req, repeated if (step + i) % 2 == 0 else unique)
         drafter.prepare_alloc(idx, one, zero, None)
         async_output = AsyncOutput(
-            ModelRunnerOutput(["a", "b"], {"a": 0, "b": 1}),
+            ModelRunnerOutput(["a", "b"]),
             SamplerOutput(
                 torch.ones((2, 1), dtype=torch.int64, device=DEVICE),
                 None,
@@ -1066,6 +1066,8 @@ def test_async_alloc_ring_wrap_with_two_inflight_outputs_and_busy_copy_stream():
             one,
             main,
             copy,
+            False,
+            None,
         )
         with torch.cuda.stream(copy):
             torch.cuda._sleep(20_000_000)

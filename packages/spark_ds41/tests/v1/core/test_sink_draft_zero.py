@@ -255,7 +255,6 @@ class ScriptedWorker:
             )
         return ModelRunnerOutput(
             req_ids=req_ids,
-            req_id_to_index={req_id: i for i, req_id in enumerate(req_ids)},
             sampled_token_ids=sampled,
             logprobs=logprobs,
             prompt_logprobs_dict=prompt_logprobs,
@@ -359,7 +358,9 @@ class ScriptedGrammar:
         row[list(self.allowed[self.state])] = True
         words = row.view(-1, 32).to(torch.int64)
         packed = (words << torch.arange(32)).sum(dim=1)
-        bitmask[batch_index] = packed.to(torch.int64).view(-1).to(torch.int32)
+        bitmask[batch_index, : packed.numel()] = (
+            packed.to(torch.int64).view(-1).to(torch.int32)
+        )
 
     def is_terminated(self) -> bool:
         return self.state >= len(self.allowed)

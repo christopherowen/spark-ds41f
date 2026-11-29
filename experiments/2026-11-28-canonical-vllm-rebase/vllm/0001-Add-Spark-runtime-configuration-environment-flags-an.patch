@@ -1,4 +1,4 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From 99c53cdca0dffd847fa68ef63370074955ce835c Mon Sep 17 00:00:00 2001
 From: Christopher Owen <3221756+christopherowen@users.noreply.github.com>
 Date: Sun, 29 Nov 2026 16:50:07 +0100
 Subject: [PATCH] Add Spark runtime configuration, environment flags, and
@@ -18,18 +18,19 @@ Upstream status: Local deployment integration seam.
 ---
  requirements/cuda.txt        |   2 +-
  vllm/_custom_ops.py          |  14 +--
+ vllm/config/compilation.py   |   3 +
  vllm/config/engram.py        |  53 +++++++++-
  vllm/config/kernel.py        |   2 +
  vllm/config/model.py         |  15 +++
  vllm/config/observability.py |   2 +-
  vllm/config/scheduler.py     |   7 ++
  vllm/config/speculative.py   | 108 ++++++++++++++++++++
- vllm/config/vllm.py          | 110 ++++++++++++++++++--
+ vllm/config/vllm.py          | 121 ++++++++++++++++++++--
  vllm/engine/arg_utils.py     |  29 ++++++
  vllm/envs.py                 | 193 +++++++++++++++++++++++++++++++++++
  vllm/forward_context.py      |  12 +++
  vllm/sampling_params.py      |   4 +
- 13 files changed, 533 insertions(+), 18 deletions(-)
+ 14 files changed, 547 insertions(+), 18 deletions(-)
 
 diff --git a/requirements/cuda.txt b/requirements/cuda.txt
 index 4a8d286e4..86a3943bc 100644
@@ -76,8 +77,36 @@ index 30690dd10..c873e2d7c 100644
      torch.ops._C.vocab_parallel_embedding(
          out,
          input_ids,
+diff --git a/vllm/config/compilation.py b/vllm/config/compilation.py
+index 1ceca059e..198701294 100644
+--- a/vllm/config/compilation.py
++++ b/vllm/config/compilation.py
+@@ -963,6 +963,7 @@ class CompilationConfig:
+     model code, e.g., Attention, FusedMOE when dp_size>1."""
+ 
+     static_all_moe_layers: list[str] = field(default_factory=list, init=False)
++    uses_legacy_cudagraph_sizes: bool = field(default=False, init=False, repr=False)
+     """The names of all the MOE layers in the model
+     """
+ 
+@@ -1016,6 +1017,7 @@ class CompilationConfig:
+             "disabled_custom_ops",
+             "static_forward_context",
+             "cudagraph_copy_inputs",
++            "uses_legacy_cudagraph_sizes",
+         }
+ 
+         return get_compile_factors(self, ignored_factors)
+@@ -1028,6 +1030,7 @@ class CompilationConfig:
+             "compilation_time": True,
+             "encoder_compilation_time": True,
+             "traced_files": True,
++            "uses_legacy_cudagraph_sizes": True,
+             "inductor_compile_config": {
+                 "post_grad_custom_post_pass": True,
+             },
 diff --git a/vllm/config/engram.py b/vllm/config/engram.py
-index 93507db76..87706d998 100644
+index 93507db76..7d8a91494 100644
 --- a/vllm/config/engram.py
 +++ b/vllm/config/engram.py
 @@ -48,6 +48,13 @@ class EngramConfig:
@@ -140,7 +169,7 @@ index 93507db76..87706d998 100644
 +                    or ()
 +                )
 +                table_bytes = sum(
-+                    (((int(n) + tp_size - 1) // tp_size + 3) // 4) * 4 * 264
++                    ((int(n) + tp_size - 1) // tp_size) * tp_size * 264
 +                    for n in num_embeddings
 +                )
 +                if self._preflighted_ram_bytes != table_bytes:
@@ -427,7 +456,7 @@ index aa40e1037..ab08e428e 100644
      def max_num_new_slots_for_drafting(self) -> int:
          """Return the maximum additional drafting slots per request.
 diff --git a/vllm/config/vllm.py b/vllm/config/vllm.py
-index edd16ce91..32d21e26c 100644
+index edd16ce91..4dcdc3a5e 100644
 --- a/vllm/config/vllm.py
 +++ b/vllm/config/vllm.py
 @@ -708,6 +708,27 @@ class VllmConfig:
@@ -458,16 +487,25 @@ index edd16ce91..32d21e26c 100644
      @property
      def num_lookahead_tokens(self) -> int:
          """KV slots to reserve past the tokens the target model is scheduled for.
-@@ -848,6 +869,8 @@ class VllmConfig:
+@@ -848,7 +869,17 @@ class VllmConfig:
              self.scheduler_config.max_num_batched_tokens,
              self.compilation_config.max_decode_cudagraph_capture_tokens
              or max_requests * decode_query_len,
 +            self.compilation_config.max_cudagraph_capture_size
 +            or max_requests * decode_query_len,
          )
++        if getattr(self.compilation_config, "uses_legacy_cudagraph_sizes", False):
++            return [
++                s
++                for s in (
++                    self.compilation_config.prefill_cudagraph_capture_token_sizes or ()
++                )
++                if 1 <= s <= max_tokens
++            ]
          return validate_cudagraph_capture_grid(
              current_platform.get_varlen_decode_cudagraph_capture_grid(
-@@ -2117,6 +2140,22 @@ class VllmConfig:
+                 max_tokens, self.performance_mode == "interactivity"
+@@ -2117,6 +2148,22 @@ class VllmConfig:
              else:
                  self.compilation_config.cudagraph_num_of_warmups = 1
  
@@ -490,7 +528,7 @@ index edd16ce91..32d21e26c 100644
              self._set_cudagraph_sizes()
  
          else:
-@@ -2519,6 +2558,59 @@ class VllmConfig:
+@@ -2519,6 +2566,59 @@ class VllmConfig:
                      )
                      self.scheduler_config.max_num_active_seqs = max_draft_seqs
  
@@ -550,7 +588,17 @@ index edd16ce91..32d21e26c 100644
      def _set_cudagraph_sizes(self):
          """VLLM defines the default candidate list of batch sizes for CUDA graph
          capture as:
-@@ -3501,7 +3593,10 @@ class VllmConfig:
+@@ -2781,6 +2881,9 @@ class VllmConfig:
+                 max_decode_requests,
+             )
+         )
++        compilation_config.uses_legacy_cudagraph_sizes = bool(
++            legacy_sizes and not uses_split_sizes
++        )
+         if legacy_sizes and not uses_split_sizes:
+             logger.warning_once(
+                 "cudagraph_capture_sizes and max_cudagraph_capture_size are "
+@@ -3501,7 +3604,10 @@ class VllmConfig:
                  "Adaptive verification is not currently compatible with LoRA"
              )
  
@@ -562,7 +610,7 @@ index edd16ce91..32d21e26c 100644
              raise ValueError(
                  "Adaptive verification requires full CUDA graphs. Use cudagraph "
                  "mode FULL, FULL_DECODE_ONLY, or FULL_AND_PIECEWISE, or disable "
-@@ -3524,14 +3619,13 @@ class VllmConfig:
+@@ -3524,14 +3630,13 @@ class VllmConfig:
                  "kv_producer instance, which never verifies drafts)."
              )
  

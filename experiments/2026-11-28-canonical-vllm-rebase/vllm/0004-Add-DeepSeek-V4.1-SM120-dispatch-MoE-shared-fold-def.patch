@@ -1,4 +1,4 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From 6397063fdc860984122069e8bacf8b3a6381d4e2 Mon Sep 17 00:00:00 2001
 From: Christopher Owen <3221756+christopherowen@users.noreply.github.com>
 Date: Sun, 29 Nov 2026 16:50:07 +0100
 Subject: [PATCH] Add DeepSeek-V4.1 SM120 dispatch, MoE shared-fold, deferred
@@ -27,13 +27,13 @@ Upstream status: Local SM120/GB10 model-executor seam.
  .../layers/quantization/mxfp4.py              | 142 ++++---
  .../layers/vocab_parallel_embedding.py        | 119 +++++-
  vllm/model_executor/models/config.py          |  23 +-
- vllm/model_executor/models/qwen3_dspark.py    |   4 +-
+ vllm/model_executor/models/qwen3_dspark.py    |   6 +-
  vllm/model_executor/parameter.py              |  79 ++--
  vllm/model_executor/utils.py                  |   5 +
  vllm/models/deepseek_v41/__init__.py          |  33 +-
  vllm/models/deepseek_v4_1/__init__.py         |   1 +
  vllm/models/deepseek_v4_1/glp.py              |   5 +
- 16 files changed, 787 insertions(+), 124 deletions(-)
+ 16 files changed, 789 insertions(+), 124 deletions(-)
  create mode 100644 vllm/models/deepseek_v4_1/__init__.py
  create mode 100644 vllm/models/deepseek_v4_1/glp.py
 
@@ -1277,10 +1277,15 @@ index f33779d02..f578c458b 100644
      "DiffusionGemmaForBlockDiffusion": DiffusionGemmaModelForBlockDiffusionConfig,  # noqa: E501
      "EmbeddingGemma2Model": EmbeddingGemma2ModelConfig,
 diff --git a/vllm/model_executor/models/qwen3_dspark.py b/vllm/model_executor/models/qwen3_dspark.py
-index e74fbc6f6..b61a191a7 100644
+index e74fbc6f6..9240ba317 100644
 --- a/vllm/model_executor/models/qwen3_dspark.py
 +++ b/vllm/model_executor/models/qwen3_dspark.py
-@@ -171,12 +171,14 @@ class DSparkConfidenceHead(nn.Module):
+@@ -168,15 +168,19 @@ class DSparkMarkovHead(nn.Module):
+ class DSparkConfidenceHead(nn.Module):
+     """DSpark acceptance-confidence head."""
+ 
++    tp_invariant: bool = False
++
      def __init__(
          self,
          input_dim: int,

@@ -1,4 +1,4 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From 884eab77d2c0cad9e0883bb329161b3b5d5d1cfc Mon Sep 17 00:00:00 2001
 From: Christopher Owen <3221756+christopherowen@users.noreply.github.com>
 Date: Sun, 29 Nov 2026 17:00:56 +0100
 Subject: [PATCH] Add GPU model runner mixin, deferred idx expansion, and
@@ -20,8 +20,8 @@ Upstream status: Deferred idx expansion candidate for upstream; runner mixin loc
 ---
  vllm/v1/worker/gpu/async_utils.py            |  69 ++-
  vllm/v1/worker/gpu/buffer_utils.py           |  93 +++-
- vllm/v1/worker/gpu/cudagraph_utils.py        | 138 +++++-
- vllm/v1/worker/gpu/input_batch.py            | 186 +++++++-
+ vllm/v1/worker/gpu/cudagraph_utils.py        | 216 +++++++--
+ vllm/v1/worker/gpu/input_batch.py            | 190 +++++++-
  vllm/v1/worker/gpu/model_runner.py           | 463 ++++++++++++++++---
  vllm/v1/worker/gpu/model_states/interface.py |   3 +
  vllm/v1/worker/gpu/sample/output.py          |   4 +-
@@ -29,7 +29,7 @@ Upstream status: Deferred idx expansion candidate for upstream; runner mixin loc
  vllm/v1/worker/gpu/spec_decode/__init__.py   |  11 +
  vllm/v1/worker/gpu/states.py                 |  32 +-
  vllm/v1/worker/workspace.py                  |   6 +
- 11 files changed, 907 insertions(+), 105 deletions(-)
+ 11 files changed, 979 insertions(+), 115 deletions(-)
 
 diff --git a/vllm/v1/worker/gpu/async_utils.py b/vllm/v1/worker/gpu/async_utils.py
 index 21c5a8c22..3c69d7026 100644
@@ -261,7 +261,7 @@ index 8ebbc8ba6..f2734df49 100644
              t.clear_staged_writes()
  
 diff --git a/vllm/v1/worker/gpu/cudagraph_utils.py b/vllm/v1/worker/gpu/cudagraph_utils.py
-index fe2fbfdbf..e7d1d32bb 100644
+index fe2fbfdbf..8b1e11720 100644
 --- a/vllm/v1/worker/gpu/cudagraph_utils.py
 +++ b/vllm/v1/worker/gpu/cudagraph_utils.py
 @@ -201,6 +201,7 @@ class CudaGraphManager:
@@ -272,12 +272,44 @@ index fe2fbfdbf..e7d1d32bb 100644
          self.pool = current_platform.get_global_graph_pool() if cudagraph_mode else None
          # The stream of the last capture; graphs replayed inside these ones (in
          # their eager breaks) can capture on it to share the pool's free blocks.
-@@ -318,23 +319,40 @@ class CudaGraphManager:
+@@ -292,12 +293,23 @@ class CudaGraphManager:
+             return
+ 
+         compilation_config = self.compilation_config
+-        prefill_sizes = sorted(
+-            compilation_config.prefill_cudagraph_capture_token_sizes or []
+-        )
++        raw_prefill_sizes = compilation_config.prefill_cudagraph_capture_token_sizes
++        if raw_prefill_sizes is None:
++            raw_prefill_sizes = compilation_config.cudagraph_capture_sizes
++        prefill_sizes = sorted(raw_prefill_sizes or [])
+         # A batch never holds more than max_num_reqs * max_model_len tokens.
+-        max_num_tokens = self.max_num_reqs * self.vllm_config.model_config.max_model_len
+-        if prefill_sizes and prefill_sizes[-1] > max_num_tokens:
++        model_config = getattr(self.vllm_config, "model_config", None)
++        max_model_len = getattr(model_config, "max_model_len", None)
++        max_num_tokens = (
++            self.max_num_reqs * max_model_len
++            if isinstance(max_model_len, int)
++            else None
++        )
++        if (
++            prefill_sizes
++            and max_num_tokens is not None
++            and prefill_sizes[-1] > max_num_tokens
++        ):
+             logger.warning(
+                 "Dropping %s from CUDA graph capture sizes: above "
+                 "max_num_seqs * max_model_len = %d.",
+@@ -318,23 +330,50 @@ class CudaGraphManager:
          # With one routine for every batch, decode batches take token-keyed graphs.
          capture_decode = separate_decode_routine and decode_mode != CUDAGraphMode.NONE
          if capture_decode and self.varlen_decode:
 -            # Varlen decode graphs take any mix of 1..decode_query_len tokens per
 -            # request, worst case 1 token per request (or max_num_reqs).
+-            varlen_sizes = self.vllm_config.get_varlen_decode_cudagraph_token_sizes(
+-                self.decode_query_len
+-            )
 +            max_cg_capture_size = compilation_config.max_cudagraph_capture_size or 0
 +            for num_active_loras, (dense_num_reqs, num_tokens) in product(
 +                self.lora_capture_cases,
@@ -297,9 +329,19 @@ index fe2fbfdbf..e7d1d32bb 100644
 +                )
 +                if desc not in token_keyed_descs:
 +                    token_keyed_descs.append(desc)
-             varlen_sizes = self.vllm_config.get_varlen_decode_cudagraph_token_sizes(
-                 self.decode_query_len
-             )
++            if compilation_config.max_decode_cudagraph_capture_requests is None:
++                max_decode_tokens = min(
++                    max_cg_capture_size, self.max_num_reqs * self.decode_query_len
++                )
++                varlen_sizes = [
++                    s
++                    for s in (compilation_config.cudagraph_capture_sizes or ())
++                    if s <= max_decode_tokens
++                ]
++            else:
++                varlen_sizes = self.vllm_config.get_varlen_decode_cudagraph_token_sizes(
++                    self.decode_query_len
++                )
              for num_tokens, num_active_loras in product(
                  varlen_sizes, self.lora_capture_cases
              ):
@@ -323,7 +365,21 @@ index fe2fbfdbf..e7d1d32bb 100644
          elif capture_decode:
              # Attention backends size CUDA graph buffers and pick graph-compatible
              # paths by the recorded max (e.g. FA3 max_num_splits, FlashInfer's
-@@ -497,12 +515,27 @@ class CudaGraphManager:
+@@ -433,6 +472,13 @@ class CudaGraphManager:
+         # Not cached: elastic EP rewrites parallel_config in place on scale.
+         return self.vllm_config.parallel_config.data_parallel_size
+ 
++    def reset_graphs(self) -> None:
++        """Destroy FULL graph executables while retaining captured resources."""
++        for graph in self.graphs.values():
++            reset_fn = getattr(graph, "reset", None)
++            if callable(reset_fn):
++                reset_fn()
++
+     def release_graphs(self) -> None:
+         """Drop the captured graphs so a later capture() can refill them.
+ 
+@@ -497,12 +543,27 @@ class CudaGraphManager:
                      descs = descs[: self._max_full_descs_to_capture]
                  if is_global_first_rank():
                      descs = tqdm(descs, desc=f"{progress_bar_desc} ({mode.name})")
@@ -355,7 +411,7 @@ index fe2fbfdbf..e7d1d32bb 100644
  
                      # Capture
                      logger.debug(
-@@ -524,14 +557,22 @@ class CudaGraphManager:
+@@ -524,14 +585,22 @@ class CudaGraphManager:
                          assert desc not in self.graphs, (
                              f"Graph already captured for {desc}"
                          )
@@ -379,7 +435,7 @@ index fe2fbfdbf..e7d1d32bb 100644
                              capture_pool(self.pool, self.vllm_config) as pool,
                              torch.cuda.graph(
                                  graph, pool, stream=self._capture_stream(desc)
-@@ -547,10 +588,15 @@ class CudaGraphManager:
+@@ -547,10 +616,15 @@ class CudaGraphManager:
                              torch.accelerator.synchronize()
                              free_after = torch.accelerator.get_memory_info()[0]
                              self._capture_mem_samples.append(free_before - free_after)
@@ -396,7 +452,78 @@ index fe2fbfdbf..e7d1d32bb 100644
  
      def captured_token_counts(self) -> list[int]:
          """Sorted token counts with a captured graph, ignoring LoRA variants."""
-@@ -1181,3 +1227,63 @@ def _teardown_profiling_state(runner: "GPUModelRunner") -> None:
+@@ -1059,14 +1133,20 @@ def profile_cudagraph_memory(runner: "GPUModelRunner") -> int:
+         # Don't count profiling captures; the real capture_model() runs later.
+         saved_num_cudagraph_captured = compilation_counter.num_cudagraph_captured
+         saved_capture_triggers = compilation_counter.num_gpu_runner_capture_triggers
++        from spark_ds41.runner.cudagraph import _profiling_cudagraph_managers
++
+         all_wrappers: list[Any] = []
+         original_pools: dict[int, Any] = {}
+-        speculator = runner.speculator
++        original_manager_pools: dict[int, Any] = {}
++        speculator = getattr(runner, "speculator", None)
+         spec_manager_names: list[str] = []
+         try:
+             if not runner.needs_cudagraph_capture():
+                 return 0
+-            manager.pool = throwaway_pool
++            for graph_manager in _profiling_cudagraph_managers(runner):
++                original_manager_pools[id(graph_manager)] = graph_manager.pool
++                graph_manager.pool = throwaway_pool
++            del graph_manager
+             if manager.use_breakable_cg:
+                 # Create the breakable runner before the wrapper pool swap so
+                 # its pool is covered as well.
+@@ -1101,11 +1181,26 @@ def profile_cudagraph_memory(runner: "GPUModelRunner") -> int:
+         finally:
+             compilation_counter.num_cudagraph_captured = saved_num_cudagraph_captured
+             compilation_counter.num_gpu_runner_capture_triggers = saved_capture_triggers
++            graph_managers = _profiling_cudagraph_managers(runner)
++            torch.accelerator.synchronize()
++            for graph_manager in graph_managers:
++                graph_manager.reset_graphs()
++            torch.accelerator.synchronize()
+             CUDAGraphWrapper.clear_all_graphs()
+             BreakableCUDAGraphWrapper.clear_all_graphs()
++            for graph_manager in graph_managers:
++                graph_manager.graphs.clear()
++                graph_manager.graph_capture_resources.clear()
++                graph_manager._graphs_captured = False
++                graph_manager.pool = original_manager_pools.get(
++                    id(graph_manager), saved_global_pool
++                )
+             for wrapper in all_wrappers:
+                 if id(wrapper) in original_pools:
+                     wrapper.graph_pool = original_pools[id(wrapper)]
++            if graph_managers:
++                del graph_manager
++            del graph_managers
+             # Drop the speculator's cudagraph managers; the real
+             # initialize_kv_cache re-creates them. Their profiling graphs
+             # release the throwaway pool here rather than after the real init.
+@@ -1164,6 +1259,9 @@ def _teardown_profiling_state(runner: "GPUModelRunner") -> None:
+         runner.attn_groups.clear()
+     if hasattr(runner, "kv_cache_config"):
+         del runner.kv_cache_config
++    if hasattr(runner, "block_tables"):
++        del runner.block_tables
++    runner.adaptive_verification = None
+     # Dropping the manager releases the profiling graphs and throwaway pool.
+     runner.cudagraph_manager = None
+     # Release encoder graphs captured during profiling; the real
+@@ -1176,8 +1274,74 @@ def _teardown_profiling_state(runner: "GPUModelRunner") -> None:
+     if (model := getattr(runner, "model", None)) is not None:
+         layers = itertools.chain(layers, model.modules())
+     clear_layer_kv_caches(layers)
++    reset_model_state = getattr(runner.model_state, "reset_kv_cache_state", None)
++    if callable(reset_model_state):
++        reset_model_state()
++    speculator = getattr(runner, "speculator", None)
++    if speculator is not None and hasattr(speculator, "reset_attn"):
++        speculator.reset_attn()
+     unbind_hisparse_caches(runner.compilation_config.static_forward_context)
+     runner.cache_config.num_gpu_blocks = None
      runner.maybe_remove_all_loras(runner.lora_config)
      gc.collect()
      torch.accelerator.empty_cache()
@@ -461,7 +588,7 @@ index fe2fbfdbf..e7d1d32bb 100644
 +        )
 +    return tuple(dict.fromkeys((*dense, *uniform, *native_rows)))
 diff --git a/vllm/v1/worker/gpu/input_batch.py b/vllm/v1/worker/gpu/input_batch.py
-index f5ca37a71..ec154124c 100644
+index f5ca37a71..7fb10b18d 100644
 --- a/vllm/v1/worker/gpu/input_batch.py
 +++ b/vllm/v1/worker/gpu/input_batch.py
 @@ -1,7 +1,7 @@
@@ -668,7 +795,16 @@ index f5ca37a71..ec154124c 100644
      num_reqs = idx_mapping.shape[0]
      num_rejected = torch.empty_like(num_sampled)
      _get_num_sampled_and_rejected_kernel[(num_reqs,)](
-@@ -665,6 +795,21 @@ def post_update(
+@@ -658,6 +788,8 @@ def post_update(
+     draft_tokens: torch.Tensor | None = None,
+     # [max_num_reqs, num_speculative_steps], contiguous; required with draft_tokens
+     draft_tokens_out: torch.Tensor | None = None,
++    boundary_state: Any = None,
++    capture: torch.Tensor | None = None,
+ ) -> None:
+     num_reqs = idx_mapping.shape[0]
+     if draft_tokens is not None:
+@@ -665,6 +797,23 @@ def post_update(
          assert draft_tokens_out is not None
          assert draft_tokens.shape[1] == draft_tokens_out.shape[1]
          assert draft_tokens.is_contiguous() and draft_tokens_out.is_contiguous()
@@ -685,12 +821,14 @@ index f5ca37a71..ec154124c 100644
 +            query_start_loc,
 +            all_token_ids,
 +            total_len,
++            boundary_state=boundary_state,
++            capture=capture,
 +        )
 +        return
      _post_update_kernel[(num_reqs,)](
          idx_mapping,
          num_computed_tokens,
-@@ -710,6 +855,16 @@ def post_update_num_computed_tokens(
+@@ -710,6 +859,16 @@ def post_update_num_computed_tokens(
      # [num_reqs + 1]
      query_start_loc: torch.Tensor,
  ) -> None:
@@ -707,7 +845,7 @@ index f5ca37a71..ec154124c 100644
      num_reqs = idx_mapping.shape[0]
      _post_update_num_computed_tokens_kernel[(num_reqs,)](
          idx_mapping,
-@@ -743,12 +898,29 @@ def expand_idx_mapping(
+@@ -743,12 +902,29 @@ def expand_idx_mapping(
      total_num_logits: int,
      cu_num_logits: torch.Tensor,
      max_expand_len: int,

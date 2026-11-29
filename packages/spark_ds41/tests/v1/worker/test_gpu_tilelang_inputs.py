@@ -34,12 +34,12 @@ from spark_ds41.sampling import tilelang_inputs as tli  # noqa: E402
 from vllm.v1.worker.gpu.block_table import (  # noqa: E402
     BlockTables,
     _compute_slot_mappings_kernel,
-    _gather_block_tables_kernel,
 )
 from vllm.v1.worker.gpu.buffer_utils import StagedWriteTensor  # noqa: E402
 from spark_ds41.sampling import _triton_refs as triton_refs  # noqa: E402
 from spark_ds41.sampling._triton_refs import (  # noqa: E402
     _apply_write_kernel,
+    _gather_block_tables_kernel,
 )
 from spark_ds41.spec_decode import dflash  # noqa: E402
 from vllm.v1.worker.utils import (  # noqa: E402
@@ -158,10 +158,6 @@ def test_gather_block_tables(num_reqs, padded, idx_dtype):
             tables.num_blocks.gpu,
             tables.num_blocks.gpu.stride(0),
             num_reqs,
-            tables.sliding_window_reach,
-            tables.sliding_window_reach,
-            tables.block_sizes_tensor,
-            MASK_SLIDING_WINDOW=False,
             BLOCK_SIZE=1024,
         )
     tables.gather_block_tables(idx, rows, out=tuple(ours), out_ptrs=_ptrs(ours))
@@ -185,10 +181,6 @@ def test_gather_block_tables_into_the_input_tables():
         tables.num_blocks.gpu,
         tables.num_blocks.gpu.stride(0),
         5,
-        tables.sliding_window_reach,
-        tables.sliding_window_reach,
-        tables.block_sizes_tensor,
-        MASK_SLIDING_WINDOW=False,
         BLOCK_SIZE=1024,
     )
     tables.gather_block_tables(idx, num_reqs_padded=8)

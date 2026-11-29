@@ -173,6 +173,8 @@ class DSparkContextCudaGraphs:
         config.compilation_config = copy.copy(vllm_config.compilation_config)
         config.compilation_config.cudagraph_capture_sizes = capacities
         config.compilation_config.max_cudagraph_capture_size = limit
+        config.compilation_config.prefill_cudagraph_capture_token_sizes = capacities
+        config.compilation_config.decode_cudagraph_capture_request_sizes = []
         self.manager = CudaGraphManager(
             config,
             hidden_states.device,

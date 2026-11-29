@@ -1,4 +1,4 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From e799a6214942f577187e409141d58bcd5808bd7e Mon Sep 17 00:00:00 2001
 From: Christopher Owen <3221756+christopherowen@users.noreply.github.com>
 Date: Sun, 29 Nov 2026 16:52:20 +0100
 Subject: [PATCH] Add scheduler prefill-yield, late admission, and EngineCore
@@ -18,9 +18,9 @@ Upstream status: Local scheduler and startup seam.
  vllm/outputs.py                       |   1 +
  vllm/v1/core/sched/async_scheduler.py |  27 +-
  vllm/v1/core/sched/interface.py       |   4 +
- vllm/v1/core/sched/output.py          |   1 +
+ vllm/v1/core/sched/output.py          |   3 +
  vllm/v1/core/sched/scheduler.py       | 359 ++++++++++++++++++++++----
- vllm/v1/core/sched/utils.py           |  20 ++
+ vllm/v1/core/sched/utils.py           |  14 +
  vllm/v1/engine/__init__.py            |   4 +
  vllm/v1/engine/core.py                |  52 ++++
  vllm/v1/engine/output_processor.py    |   4 +
@@ -30,7 +30,7 @@ Upstream status: Local scheduler and startup seam.
  vllm/v1/request.py                    |   9 +
  vllm/v1/structured_output/__init__.py |  40 ++-
  vllm/v1/utils.py                      |  86 ++++++
- 15 files changed, 690 insertions(+), 61 deletions(-)
+ 15 files changed, 686 insertions(+), 61 deletions(-)
 
 diff --git a/vllm/outputs.py b/vllm/outputs.py
 index f216bf974..44ca9d472 100644
@@ -113,10 +113,26 @@ index 80d25d34b..bc5319b59 100644
          return None
  
 diff --git a/vllm/v1/core/sched/output.py b/vllm/v1/core/sched/output.py
-index a6d6c323d..fce6c3901 100644
+index a6d6c323d..321e60511 100644
 --- a/vllm/v1/core/sched/output.py
 +++ b/vllm/v1/core/sched/output.py
-@@ -288,6 +288,7 @@ class SchedulerOutput:
+@@ -53,6 +53,7 @@ class NewRequestData:
+     prefill_token_ids: list[int]
+     prompt_embeds: "torch.Tensor | None" = None
+     prompt_is_token_ids: list[bool] | None = None
++    is_streaming_input: bool = False
+     # DeepSeek-V4.1 only: SWA bounded replay; see Request.replay_start.
+     replay_start: int = 0
+ 
+@@ -80,6 +81,7 @@ class NewRequestData:
+             prompt_embeds=request.prompt_embeds,
+             prompt_is_token_ids=request.prompt_is_token_ids,
+             prefill_token_ids=prefill_token_ids,
++            is_streaming_input=getattr(request, "streaming_queue", None) is not None,
+             replay_start=request.replay_start,
+         )
+ 
+@@ -288,6 +290,7 @@ class SchedulerOutput:
      # Request IDs that are preempted in this step.
      # Only used for v2 model runner.
      preempted_req_ids: set[str] | None = None
@@ -799,10 +815,10 @@ index 32f93ff03..08276e215 100644
              num_draft_tokens=num_draft_tokens,
              num_accepted_tokens=num_accepted_tokens,
 diff --git a/vllm/v1/core/sched/utils.py b/vllm/v1/core/sched/utils.py
-index 7db0ee84c..7a04dbb63 100644
+index 7db0ee84c..c1913799a 100644
 --- a/vllm/v1/core/sched/utils.py
 +++ b/vllm/v1/core/sched/utils.py
-@@ -138,3 +138,23 @@ def check_stop(request: Request, max_model_len: int) -> bool:
+@@ -138,3 +138,17 @@ def check_stop(request: Request, max_model_len: int) -> bool:
          return True
  
      return False
@@ -812,20 +828,14 @@ index 7db0ee84c..7a04dbb63 100644
 +    request: Request, token_id: int, max_model_len: int
 +) -> bool:
 +    """Whether appending ``token_id`` as the next output token stops ``request``."""
-+    next_output_tokens = request.num_output_tokens + 1
-+    if (
-+        request.num_prompt_tokens + next_output_tokens >= max_model_len
-+        or next_output_tokens >= request.max_tokens
-+    ):
-+        return True
 +    sampling_params = request.sampling_params
-+    if sampling_params is None:
-+        return False
-+    if next_output_tokens < sampling_params.min_tokens:
-+        return False
-+    if token_id == request.eos_token_id and not sampling_params.ignore_eos:
-+        return True
-+    return token_id in sampling_params.stop_token_ids
++    assert sampling_params is not None
++    return (
++        token_id == sampling_params.eos_token_id
++        or token_id in sampling_params.stop_token_ids_set
++        or request.num_tokens + 1 >= max_model_len
++        or request.num_output_tokens + 1 >= request.max_tokens
++    )
 diff --git a/vllm/v1/engine/__init__.py b/vllm/v1/engine/__init__.py
 index 9be7c9e0b..86ecbf839 100644
 --- a/vllm/v1/engine/__init__.py

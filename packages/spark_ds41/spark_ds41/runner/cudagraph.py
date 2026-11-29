@@ -34,10 +34,22 @@ class _PriorityCUDAGraphExec:
         self._lib = lib
 
     def replay(self) -> None:
+        assert self._exec_ptr and self._exec_ptr.value, (
+            "CUDA graph executable has been reset"
+        )
         stream = torch.cuda.current_stream().cuda_stream
         rc = self._lib.cudaGraphLaunch(self._exec_ptr, ctypes.c_void_p(stream))
         if rc != 0:
             raise RuntimeError(f"cudaGraphLaunch failed with error {rc}")
+
+    def reset(self) -> None:
+        exec_ptr = getattr(self, "_exec_ptr", None)
+        if exec_ptr and exec_ptr.value:
+            self._lib.cudaGraphExecDestroy(exec_ptr)
+            self._exec_ptr = ctypes.c_void_p()
+        if self._graph is not None:
+            self._graph.reset()
+            self._graph = None
 
     def __del__(self) -> None:
         exec_ptr = getattr(self, "_exec_ptr", None)
@@ -50,6 +62,27 @@ class _PriorityCUDAGraphExec:
 
     def __getattr__(self, name: str):
         return getattr(self._graph, name)
+
+
+def _profiling_cudagraph_managers(runner) -> list:
+    from vllm.v1.worker.gpu.cudagraph_utils import CudaGraphManager
+
+    managers = []
+    if isinstance(getattr(runner, "cudagraph_manager", None), CudaGraphManager):
+        managers.append(runner.cudagraph_manager)
+    speculator = getattr(runner, "speculator", None)
+    if speculator is not None:
+        for candidate in vars(speculator).values():
+            manager = (
+                candidate
+                if isinstance(candidate, CudaGraphManager)
+                else getattr(candidate, "manager", None)
+            )
+            if isinstance(manager, CudaGraphManager) and all(
+                manager is not existing for existing in managers
+            ):
+                managers.append(manager)
+    return managers
 
 
 def instantiate_priority_graph(graph: torch.cuda.CUDAGraph):

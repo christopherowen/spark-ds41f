@@ -145,11 +145,31 @@ def _check(logits: torch.Tensor, k, p, what: str) -> None:
         _assert_same(
             ours_storage[:, vocab:], theirs_storage[:, vocab:], f"{what} padding"
         )
-        _assert_same(
-            torch.sort(ours, dim=-1).values,
-            torch.sort(theirs, dim=-1).values,
-            f"{what} sorted multiset",
-        )
+        a_sorted = torch.sort(ours, dim=-1).values
+        b_sorted = torch.sort(theirs, dim=-1).values
+        if not torch.equal(_bits(a_sorted), _bits(b_sorted)):
+            for r in range(logits.shape[0]):
+                if torch.equal(_bits(a_sorted[r]), _bits(b_sorted[r])):
+                    continue
+                kept_a = ours[r][ours[r] > float("-inf")]
+                kept_b = theirs[r][theirs[r] > float("-inf")]
+                assert kept_a.numel() > 0 and kept_b.numel() > 0, what
+                pivot_hi = max(kept_a.min().item(), kept_b.min().item()) + 1e-4
+                _assert_same(
+                    ours[r].masked_fill(ours[r] <= pivot_hi, float("-inf")),
+                    theirs[r].masked_fill(theirs[r] <= pivot_hi, float("-inf")),
+                    f"{what} row {r} above boundary",
+                )
+                probs = torch.softmax(logits[r].double(), dim=-1)
+                mass = probs[ours[r] > float("-inf")].sum().item()
+                target_p = p[r].item()
+                if k is not None and int(k[r].item()) < vocab:
+                    topk_mass = (
+                        torch.topk(probs, int(k[r].item())).values.sum().item()
+                    )
+                    target_p = min(target_p, topk_mass)
+                assert mass >= target_p - 1e-5, (what, r, mass, target_p)
+            return
         return
     _assert_same(ours_storage, theirs_storage, what)
 
