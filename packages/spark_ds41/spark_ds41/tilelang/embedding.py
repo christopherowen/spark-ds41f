@@ -39,7 +39,7 @@ from torch import nn
 from vllm.model_executor.layers.vocab_parallel_embedding import (
     UnquantizedEmbeddingMethod,
 )
-from vllm.model_executor.utils import replace_parameter
+from spark_ds41.direct_io.weight_transfer import rebind_parameter as replace_parameter
 from spark_ds41.tilelang import prepare
 
 # 32-bit words in one sixteen-byte piece of a row.

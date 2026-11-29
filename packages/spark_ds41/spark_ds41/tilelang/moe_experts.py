@@ -38,7 +38,7 @@ from vllm.model_executor.layers.quantization.utils.quant_utils import (
     kMxfp4Static,
     kMxfp8Dynamic,
 )
-from vllm.model_executor.utils import replace_parameter
+from spark_ds41.direct_io.weight_transfer import rebind_parameter as replace_parameter
 from vllm.platforms import current_platform
 from vllm.utils.import_utils import has_tilelang
 

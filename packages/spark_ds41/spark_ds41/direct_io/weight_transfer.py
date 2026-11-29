@@ -153,3 +153,43 @@ def file_source_tensor(source: FileTensorSource) -> torch.Tensor:
     tensor = torch.empty(source.shape, dtype=source.dtype, device="meta")
     tensor._vllm_file_tensor_source = source
     return tensor
+
+
+def rebind_parameter(
+    layer: torch.nn.Module,
+    param_name: str,
+    new_tensor: torch.Tensor | None,
+) -> None:
+    """Rebind a layer parameter directly to ``new_tensor`` without copying into
+    ``old_param``'s storage.
+
+    Canonical vLLM's ``replace_parameter`` copies smaller or same-shape tensors
+    back into ``old_param``'s existing storage to support in-place weight
+    reloading. That breaks callers that intentionally free/compact or relocate
+    the backing storage (display carve-out compaction, tiled MoE replacement,
+    and decode weight relocation into the display carve-out).
+    """
+    if new_tensor is None:
+        setattr(layer, param_name, None)
+        return
+
+    from vllm.model_executor.utils import set_weight_attrs
+
+    old_param: torch.nn.Parameter | None = getattr(layer, param_name, None)
+    new_tensor_attrs = dict(new_tensor.__dict__)
+    new_tensor_attrs.pop("weight_loader", None)
+    new_tensor_attrs.pop("_weight_loader", None)
+    new_tensor_attrs.pop("_ckpt", None)
+    new_tensor_attrs.pop("fill_on_reload", None)
+
+    if isinstance(new_tensor, torch.nn.Parameter):
+        new_tensor = new_tensor.data
+
+    new_param = torch.nn.Parameter(new_tensor, requires_grad=False)
+    for attr_name, attr in new_tensor_attrs.items():
+        setattr(new_param, attr_name, attr)
+
+    if old_param is not None and hasattr(old_param, "weight_loader"):
+        set_weight_attrs(new_param, {"weight_loader": old_param.weight_loader})
+
+    setattr(layer, param_name, new_param)

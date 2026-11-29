@@ -1140,11 +1140,34 @@ class DirectModelLoader(DefaultModelLoader):
             yield from heapq.merge(file_backed, ordinary, key=lambda item: item[0])
 
     def load_weights(self, model, model_config):
-        self._active_file_weight_filter = getattr(model, "checkpoint_file_weight_filter", None)
+        from spark_ds41.direct_io.weight_transfer import finish_weight_transfers
+
+        self._active_file_weight_filter = getattr(
+            model, "checkpoint_file_weight_filter", None
+        )
         try:
-            super().load_weights(model, model_config)
-            from spark_ds41.direct_io.weight_transfer import finish_weight_transfers
+            self._init_ep_weight_filter(model, model_config)
+            self._init_mm_encoder_only_weight_filter(model, model_config)
+            loaded_weights = model.load_weights(
+                self.get_all_weights(model_config, model)
+            )
             finish_weight_transfers()
+            self.counter_after_loading_weights = time.perf_counter()
+            logger.info_once(
+                "Loading weights took %.2f seconds",
+                self.counter_after_loading_weights
+                - self.counter_before_loading_weights,
+            )
+            default_enable_weights_track = (
+                model_config.quantization is None and loaded_weights is not None
+            )
+            enable_weights_track = (
+                self.enable_weights_track
+                if self.enable_weights_track is not None
+                else default_enable_weights_track
+            )
+            if enable_weights_track:
+                self.track_weights_loading(model, loaded_weights)
         finally:
             self._active_file_weight_filter = None
 

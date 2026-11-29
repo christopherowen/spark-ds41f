@@ -23,7 +23,8 @@ from torch.nn import Parameter
 from vllm.config import get_current_vllm_config
 from vllm.logger import init_logger
 from vllm.model_executor.layers.quantization.base_config import QuantizeMethodBase
-from vllm.model_executor.utils import replace_parameter, set_weight_attrs
+from spark_ds41.direct_io.weight_transfer import rebind_parameter as replace_parameter
+from vllm.model_executor.utils import set_weight_attrs
 from vllm.platforms import current_platform
 def get_b12x_packed_bf16_vocab_projection():
     return None
