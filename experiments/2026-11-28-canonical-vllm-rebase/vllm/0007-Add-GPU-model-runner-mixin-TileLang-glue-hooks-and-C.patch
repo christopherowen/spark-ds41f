@@ -1,4 +1,4 @@
-From e6b1c172ab33995dd8974625fe9a9ad651dd6637 Mon Sep 17 00:00:00 2001
+From d00be7c6581b922d99d6cb259258c862a96bfa6a Mon Sep 17 00:00:00 2001
 From: Christopher Owen <christopher@owen.dev>
 Date: Sat, 28 Nov 2026 15:00:00 +0000
 Subject: [PATCH] Add GPU model runner mixin, TileLang glue hooks, and
@@ -15,7 +15,8 @@ Subject: [PATCH] Add GPU model runner mixin, TileLang glue hooks, and
  vllm/v1/worker/gpu/spec_decode/__init__.py   |   6 +
  vllm/v1/worker/gpu/spec_decode/speculator.py |  32 ++-
  vllm/v1/worker/gpu/states.py                 |  27 +-
- 10 files changed, 612 insertions(+), 89 deletions(-)
+ vllm/v1/worker/workspace.py                  |   6 +
+ 11 files changed, 618 insertions(+), 89 deletions(-)
 
 diff --git a/vllm/v1/worker/gpu/async_utils.py b/vllm/v1/worker/gpu/async_utils.py
 index 21c5a8c22..fe9019aa9 100644
@@ -1188,6 +1189,23 @@ index c29c26a0f..7674a0777 100644
          self.prompt_len.copy_to_uva()
          self.prefill_len.copy_to_uva()
          self.total_len.apply_write()
+diff --git a/vllm/v1/worker/workspace.py b/vllm/v1/worker/workspace.py
+index ec51876d1..b4f589d34 100644
+--- a/vllm/v1/worker/workspace.py
++++ b/vllm/v1/worker/workspace.py
+@@ -173,6 +173,12 @@ class WorkspaceManager:
+         """Check if workspace is locked."""
+         return self._locked
+ 
++    def available_bytes(self) -> int:
++        """Capacity of the active execution slot, without allocating storage."""
++        return self._workspace_size_bytes(
++            self._current_workspaces[self._get_workspace_id()]
++        )
++
+     def _get_workspace_id(self) -> int:
+         lane = _workspace_lane.get()
+         if lane >= self._num_lanes:
 -- 
 2.43.0
 
