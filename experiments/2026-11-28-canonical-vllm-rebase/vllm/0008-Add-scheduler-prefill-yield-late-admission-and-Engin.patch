@@ -1,4 +1,4 @@
-From 0954ab18e4da1b95edfe4cf829a69f7a9481ffe5 Mon Sep 17 00:00:00 2001
+From 20090a4dd84920e1bb129edbd5787a22b8c34b61 Mon Sep 17 00:00:00 2001
 From: Christopher Owen <3221756+christopherowen@users.noreply.github.com>
 Date: Sun, 29 Nov 2026 16:52:20 +0100
 Subject: [PATCH] Add scheduler prefill-yield, late admission, and EngineCore
@@ -19,7 +19,7 @@ Upstream status: Local scheduler and startup seam.
  vllm/v1/core/sched/async_scheduler.py |  27 +-
  vllm/v1/core/sched/interface.py       |   4 +
  vllm/v1/core/sched/output.py          |   3 +
- vllm/v1/core/sched/scheduler.py       | 356 ++++++++++++++++++++++----
+ vllm/v1/core/sched/scheduler.py       | 355 ++++++++++++++++++++++----
  vllm/v1/core/sched/utils.py           |  14 +
  vllm/v1/engine/__init__.py            |   4 +
  vllm/v1/engine/core.py                |  52 ++++
@@ -30,7 +30,7 @@ Upstream status: Local scheduler and startup seam.
  vllm/v1/request.py                    |   9 +
  vllm/v1/structured_output/__init__.py |  40 ++-
  vllm/v1/utils.py                      |  86 +++++++
- 15 files changed, 685 insertions(+), 59 deletions(-)
+ 15 files changed, 685 insertions(+), 58 deletions(-)
 
 diff --git a/vllm/outputs.py b/vllm/outputs.py
 index f216bf974..44ca9d472 100644
@@ -141,7 +141,7 @@ index a6d6c323d..321e60511 100644
      # Whether any of the scheduled requests use structured output.
      # Set only in async scheduling case.
 diff --git a/vllm/v1/core/sched/scheduler.py b/vllm/v1/core/sched/scheduler.py
-index 32f93ff03..bbfea0bcc 100644
+index 32f93ff03..bdff275e1 100644
 --- a/vllm/v1/core/sched/scheduler.py
 +++ b/vllm/v1/core/sched/scheduler.py
 @@ -61,7 +61,7 @@ from vllm.v1.core.sched.request_queue import (
@@ -536,28 +536,25 @@ index 32f93ff03..bbfea0bcc 100644
  
              # Frees inputs held back by pending output placeholders.
              if request.has_encoder_inputs:
-@@ -2547,21 +2702,63 @@ class Scheduler(SchedulerInterface):
+@@ -2547,21 +2702,64 @@ class Scheduler(SchedulerInterface):
              kv_transfer_params = None
              ec_transfer_params = None
              prefill_stats = None
 -            watermarking = None
 -            status_before_stop = request.status
--
++            watermarking: bool | None = None
++            has_output_placeholders = request.num_output_placeholders > 0
+ 
 -            # Check for stop and update request status.
 -            if new_token_ids:
 -                has_output_placeholders = request.num_output_placeholders > 0
 -                new_token_ids, stopped = self._update_request_with_output(
 -                    request, new_token_ids, is_stale=output_is_stale
 -                )
-+            watermarking: bool | None = None
-+            has_output_placeholders = request.num_output_placeholders > 0
-+
 +            held_token: int | None = None
 +            sink_logprobs = None
 +            if self.sink_rejection and generated_token_ids:
-                 if (
--                    not output_is_stale
--                    and status_before_stop == RequestStatus.RUNNING
++                if (
 +                    request.sampling_params is not None
 +                    and request.sampling_params.num_logprobs is not None
 +                    and logprobs
@@ -581,6 +578,7 @@ index 32f93ff03..bbfea0bcc 100644
 +                new_token_ids = generated_token_ids[:-1]
 +                held_token = generated_token_ids[-1]
 +
++            status_before_stop = request.status
 +            # Append generated tokens and check for stop.
 +            if new_token_ids or held_token is not None:
 +                if new_token_ids:
@@ -601,7 +599,9 @@ index 32f93ff03..bbfea0bcc 100644
 +                            if sink_logprobs is not None
 +                            else None,
 +                        )
-+                if (
+                 if (
+-                    not output_is_stale
+-                    and status_before_stop == RequestStatus.RUNNING
 +                    request.status == RequestStatus.RUNNING
 +                    and not output_is_stale
                      and (
@@ -611,7 +611,7 @@ index 32f93ff03..bbfea0bcc 100644
                          or (
                              self.has_mamba_layers
                              and not self.scheduler_config.async_scheduling
-@@ -2572,7 +2769,10 @@ class Scheduler(SchedulerInterface):
+@@ -2572,7 +2770,10 @@ class Scheduler(SchedulerInterface):
                      # Publish finalized states before retirement or completion.
                      self.kv_cache_manager.cache_blocks(
                          request,
@@ -623,7 +623,7 @@ index 32f93ff03..bbfea0bcc 100644
                      )
              elif request.pooling_params and pooler_output is not None:
                  # Pooling stops as soon as there is output.
-@@ -2634,7 +2834,10 @@ class Scheduler(SchedulerInterface):
+@@ -2634,7 +2835,10 @@ class Scheduler(SchedulerInterface):
                  and request.sampling_params.num_logprobs is not None
                  and logprobs
              ):
@@ -635,7 +635,7 @@ index 32f93ff03..bbfea0bcc 100644
  
              finish_reason = None
              if stopped:
-@@ -2677,6 +2880,14 @@ class Scheduler(SchedulerInterface):
+@@ -2677,6 +2881,14 @@ class Scheduler(SchedulerInterface):
              prompt_logprobs_tensors = prompt_logprobs_dict.get(req_id)
              prompt_token_id_logprobs = prompt_token_id_logprobs_dict.get(req_id)
              if should_emit_output:
@@ -650,7 +650,7 @@ index 32f93ff03..bbfea0bcc 100644
                  # Add EngineCoreOutput for this Request.
                  outputs[request.client_index].append(
                      EngineCoreOutput(
-@@ -2702,8 +2913,23 @@ class Scheduler(SchedulerInterface):
+@@ -2702,8 +2914,23 @@ class Scheduler(SchedulerInterface):
                          routed_experts=routed_experts,
                          num_nans_in_logits=request.num_nans_in_logits,
                          watermarking=watermarking,
@@ -674,7 +674,7 @@ index 32f93ff03..bbfea0bcc 100644
              else:
                  # Invariant: EngineCore returns no partial prefill outputs.
                  assert not prompt_logprobs_tensors
-@@ -2847,6 +3073,7 @@ class Scheduler(SchedulerInterface):
+@@ -2847,6 +3074,7 @@ class Scheduler(SchedulerInterface):
                  cudagraph_stats,
                  perf_stats,
                  ec_connector_stats=ec_connector_stats,
@@ -682,7 +682,7 @@ index 32f93ff03..bbfea0bcc 100644
              )
          ) is not None:
              # Return stats to only one of the front-ends.
-@@ -3012,7 +3239,11 @@ class Scheduler(SchedulerInterface):
+@@ -3012,7 +3240,11 @@ class Scheduler(SchedulerInterface):
          return False
  
      def _update_request_with_output(
@@ -695,7 +695,7 @@ index 32f93ff03..bbfea0bcc 100644
      ) -> tuple[list[int], bool]:
          num_new_tokens = len(new_token_ids)
          # Append generated tokens and check for stop. Note that if
-@@ -3028,12 +3259,12 @@ class Scheduler(SchedulerInterface):
+@@ -3028,12 +3260,12 @@ class Scheduler(SchedulerInterface):
              if stopped:
                  # num_computed_tokens covers all new tokens but the last one.
                  # Keep that true after trimming: resumable requests resume from it.
@@ -710,7 +710,7 @@ index 32f93ff03..bbfea0bcc 100644
              # Resolve all returned tokens, including those trimmed at a stop.
              request.num_output_placeholders -= num_new_tokens
              assert request.num_output_placeholders >= 0
-@@ -3143,10 +3374,15 @@ class Scheduler(SchedulerInterface):
+@@ -3143,10 +3375,15 @@ class Scheduler(SchedulerInterface):
                      request.spec_token_ids = []
                  continue
  
@@ -726,7 +726,7 @@ index 32f93ff03..bbfea0bcc 100644
  
      def update_draft_token_ids_in_output(
          self, draft_token_ids: DraftTokenIds, scheduler_output: SchedulerOutput
-@@ -3166,10 +3402,17 @@ class Scheduler(SchedulerInterface):
+@@ -3166,10 +3403,17 @@ class Scheduler(SchedulerInterface):
                  continue
  
              orig_num_spec_tokens = len(placeholder_spec_tokens)
@@ -745,7 +745,7 @@ index 32f93ff03..bbfea0bcc 100644
              # Pad to original number of spec tokens.
              spec_token_ids.extend([-1] * (orig_num_spec_tokens - len(spec_token_ids)))
  
-@@ -3215,7 +3458,7 @@ class Scheduler(SchedulerInterface):
+@@ -3215,7 +3459,7 @@ class Scheduler(SchedulerInterface):
              self.requests[request.request_id] = request
              if self.spec_decode_metrics_level != "none":
                  request.spec_decode_metrics = RequestSpecDecodeMetrics.new(
@@ -754,7 +754,7 @@ index 32f93ff03..bbfea0bcc 100644
                  )
              if self.connector is not None:
                  kv_transfer_params = request.kv_transfer_params
-@@ -3307,6 +3550,7 @@ class Scheduler(SchedulerInterface):
+@@ -3307,6 +3551,7 @@ class Scheduler(SchedulerInterface):
          if self.aux_output_connector is not None:
              self.aux_output_connector.request_finished(request)
          self._inflight_prefills.discard(request)
@@ -762,7 +762,7 @@ index 32f93ff03..bbfea0bcc 100644
          self._unreserve_parked(request)
          self._set_kv_fetch_stage(request, None)
          connector_delay_free_blocks, kv_xfer_params = self._connector_finished(request)
-@@ -3437,13 +3681,25 @@ class Scheduler(SchedulerInterface):
+@@ -3437,13 +3682,25 @@ class Scheduler(SchedulerInterface):
          return len(self.requests) > (num_running + num_waiting)
  
      def _needs_no_more_steps(self, request: Request) -> bool:
@@ -789,7 +789,7 @@ index 32f93ff03..bbfea0bcc 100644
              - request.num_output_placeholders
              >= request.num_prompt_tokens + request.max_tokens
          )
-@@ -3559,6 +3815,7 @@ class Scheduler(SchedulerInterface):
+@@ -3559,6 +3816,7 @@ class Scheduler(SchedulerInterface):
          cudagraph_stats: CUDAGraphStat | None = None,
          perf_stats: PerfStats | None = None,
          ec_connector_stats: ECConnectorStats | None = None,
@@ -797,7 +797,7 @@ index 32f93ff03..bbfea0bcc 100644
      ) -> SchedulerStats | None:
          if not self.collect_stats:
              return None
-@@ -3597,6 +3854,7 @@ class Scheduler(SchedulerInterface):
+@@ -3597,6 +3855,7 @@ class Scheduler(SchedulerInterface):
              connector_prefix_cache_stats=connector_prefix_cache_stats,
              kv_cache_eviction_events=eviction_events,
              spec_decoding_stats=spec_stats,
@@ -805,7 +805,7 @@ index 32f93ff03..bbfea0bcc 100644
              kv_connector_stats=connector_stats_payload,
              cudagraph_stats=cudagraph_stats,
              perf_stats=perf_stats,
-@@ -3614,7 +3872,7 @@ class Scheduler(SchedulerInterface):
+@@ -3614,7 +3873,7 @@ class Scheduler(SchedulerInterface):
          if not self.collect_stats:
              return None
          if spec_decoding_stats is None:
