@@ -1,0 +1,78 @@
+From: 5k1l <1873257848@qq.com>
+Date: Sun, 29 Nov 2026 10:35:39 +0800
+Subject: [PATCH] fix(anthropic): populate prompt_tokens_details on chunk 0 to prevent 2x streaming usage double-count
+
+When --enable-prompt-tokens-details is active on streaming /v1/messages
+(which delegates to OpenAIServingChat with continuous_usage_stats=True),
+chunk #0 (first_iteration) constructed UsageInfo without
+prompt_tokens_details. As a result, _build_anthropic_usage() on
+message_start emitted input_tokens = prompt_tokens (the full prompt count)
+with cache_read_input_tokens = None and cache_creation_input_tokens = None.
+
+On the terminal chunk, prompt_tokens_details was populated, so message_delta
+emitted the true split (input_tokens = uncached_tail, cache_read_input_tokens,
+cache_creation_input_tokens). Whenever input_tokens == 0 on message_delta
+(i.e. cache_read + cache_creation == prompt_tokens, which happens routinely
+whenever the uncached tail aligns with the KV block size), clients that merge
+message_start and message_delta via `delta.input_tokens || start.input_tokens`
+(including Claude Code) kept the stale full prompt_tokens from message_start
+AND added cache_read + cache_creation from message_delta, reporting exactly
+2x the real context size (e.g., 466K -> 932K, immediately triggering forced
+auto-compaction mid-session).
+
+Fix both sides:
+1. Attach prompt_tokens_details via _make_prompt_tokens_details(...) on
+   chunk #0 in OpenAIServingChat.chat_completion_stream_generator().
+2. Guard message_start in AnthropicServingMessages so that if
+   enable_prompt_tokens_details is enabled but prompt_tokens_details is still
+   None, message_start omits stale unsplit usage rather than leaking raw
+   prompt_tokens as input_tokens.
+
+Upstream-base: 19f2c20ed4d64ae22bd009ceacadd85e2a81e354
+Rationale: Eliminates 2x context-size reporting on streaming /v1/messages that caused premature forced auto-compaction in long agentic sessions (~450K -> 900K).
+Quality: Pure serving metadata fix; model arithmetic, sampling, and greedy determinism are bit-identical.
+Tests: Verified live on 4-node TP4 cluster across cold, warm (in>0), exact former 2x boundary (prompt=1021, cr=768, cc=253 -> merged=1021 1x), non-streaming /v1/messages, and OpenAI /v1/chat/completions; verified live across a 172-turn / 600K Claude Code session with 0 compacts and 0 double-count events (crossing T103 450K in=0 boundary cleanly).
+Upstream-status: Proposed for vLLM / spark-ds41f.
+---
+diff --git a/vllm/entrypoints/anthropic/serving.py b/vllm/entrypoints/anthropic/serving.py
+--- a/vllm/entrypoints/anthropic/serving.py
++++ b/vllm/entrypoints/anthropic/serving.py
+@@ -882,6 +882,13 @@
+                         )
+ 
+                         if first_item:
++                            start_usage = origin_chunk.usage
++                            if (
++                                self.enable_prompt_tokens_details
++                                and start_usage is not None
++                                and start_usage.prompt_tokens_details is None
++                            ):
++                                start_usage = None
+                             chunk = AnthropicStreamEvent(
+                                 type="message_start",
+                                 message=AnthropicMessagesResponse(
+@@ -897,7 +904,7 @@
+                                     model=origin_chunk.model,
+                                     stop_reason=None,
+                                     stop_sequence=None,
+-                                    usage=_build_anthropic_usage(origin_chunk.usage),
++                                    usage=_build_anthropic_usage(start_usage),
+                                 ),
+                             )
+                             first_item = False
+diff --git a/vllm/entrypoints/openai/chat_completion/serving.py b/vllm/entrypoints/openai/chat_completion/serving.py
+--- a/vllm/entrypoints/openai/chat_completion/serving.py
++++ b/vllm/entrypoints/openai/chat_completion/serving.py
+@@ -571,6 +571,12 @@
+                                 prompt_tokens=num_prompt_tokens,
+                                 completion_tokens=0,
+                                 total_tokens=num_prompt_tokens,
++                                prompt_tokens_details=_make_prompt_tokens_details(
++                                    self.enable_prompt_tokens_details,
++                                    num_cached_tokens,
++                                    num_cache_creation_tokens,
++                                    mm_token_counts,
++                                ),
+                                 completion_tokens_details=(
+                                     _make_completion_tokens_details(0)
+                                     if self._include_reasoning_tokens_details
