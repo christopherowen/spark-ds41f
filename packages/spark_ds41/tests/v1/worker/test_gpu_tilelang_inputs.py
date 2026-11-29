@@ -40,7 +40,7 @@ from vllm.v1.worker.gpu.buffer_utils import (  # noqa: E402
     StagedWriteTensor,
     _apply_write_kernel,
 )
-from vllm.v1.worker.gpu.spec_decode.dflash import speculator as dflash  # noqa: E402
+from spark_ds41.spec_decode import dflash  # noqa: E402
 from vllm.v1.worker.utils import (  # noqa: E402
     KV_POISON_WORD,
     KVBlockZeroer,

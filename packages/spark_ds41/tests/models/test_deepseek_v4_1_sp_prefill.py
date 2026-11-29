@@ -630,7 +630,7 @@ def test_tilelang_experts_defer_only_a_folded_combine(monkeypatch):
     """With ``defer_combine`` the TileLang experts run their plan without an output
     (everything but the combine), leave ``output`` unwritten and keep the plan's
     deferred combine; an unfolded call is never deferred."""
-    from vllm.model_executor.layers.fused_moe import tilelang as tilelang_experts
+    from spark_ds41.tilelang import moe_experts as tilelang_experts
     from spark_ds41.tilelang.moe_experts import TileLangExperts
 
     # The tokens' cast comes from the mHC entry; the stand-in plan reads none.
@@ -687,7 +687,7 @@ def test_tilelang_experts_defer_only_a_folded_combine(monkeypatch):
 def test_engram_gates_only_the_real_local_rows(monkeypatch):
     # The gate is TileLang's.
     pytest.importorskip("tilelang")
-    from spark_ds41.model.common import engram as engram_ops
+    from spark_ds41.model import engram as engram_ops
     from spark_ds41.tilelang import columns
     from spark_ds41.tilelang import engram as tl_engram
     from spark_ds41.tilelang.engram_hash import IMAGE_SENTINEL
@@ -1256,7 +1256,7 @@ def test_engram_sp_forward_bit_identical_blocked_and_replicated(
     mode (``_PaddedColumnParallelLinear`` via ``project_exchange_rows``) and
     replicated mode, with and without ``previous_output=RankOrderParts``, including
     padded and wholly empty tail ranks and ``IMAGE_SENTINEL`` tokens."""
-    from spark_ds41.model.common import engram as engram_ops
+    from spark_ds41.model import engram as engram_ops
     from spark_ds41.tilelang import columns
     from spark_ds41.tilelang import engram as tl_engram
     from spark_ds41.tilelang import mhc as tl_mhc
@@ -1563,7 +1563,7 @@ def test_interleaved_sp_rows_matches_interleaved_rows_slice(
     each rank's local rows matches slicing the full ``interleaved_rows`` result
     bit for bit across TP3, TP4, and TP5 (including ``24 % tp != 0`` and empty
     trailing ranks)."""
-    from spark_ds41.model.common import engram as engram_ops
+    from spark_ds41.model import engram as engram_ops
 
     max_cols = (24 + world - 1) // world
     gen = torch.Generator().manual_seed(700 + 31 * world + tokens)
@@ -1620,7 +1620,7 @@ def test_engram_forward_sp_disk_columns_local_sp_product_bit_exact(
     exchanges only the gathered hash columns (one collective per layer, zero after
     ``wkv``), projects only ``sp_rows.real_rows`` rows locally, and matches full-row
     ``Engram.forward`` bit for bit across TP3 and TP4."""
-    from spark_ds41.model.common import engram as engram_ops
+    from spark_ds41.model import engram as engram_ops
     from spark_ds41.tilelang import columns as tl_columns
     from spark_ds41.tilelang import engram as tl_engram
     from spark_ds41.tilelang import mhc as tl_mhc

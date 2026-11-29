@@ -7,12 +7,13 @@ from types import SimpleNamespace
 import pytest
 import torch
 
-from tests.v1.attention.utils import dense_kv_cache_views
 from vllm.v1.kv_cache_interface import (
-    ChunkedLocalAttentionSpec,
-    FullAttentionSpec,
+    AttentionSpec,
     KVCacheLayout,
-    SlidingWindowSpec,
+    KVCacheSpec,
+    KVCacheTensor,
+    compute_layout_strides,
+    create_kv_cache_views,
 )
 from vllm.v1.worker import utils as worker_utils
 from vllm.v1.worker.utils import (
@@ -21,18 +22,45 @@ from vllm.v1.worker.utils import (
 )
 
 
+def dense_kv_cache_views(
+    raw: torch.Tensor,
+    spec: KVCacheSpec,
+    num_blocks: int,
+    num_layers: int,
+    layout: KVCacheLayout,
+    kernel_block_size: int | None = None,
+) -> list[torch.Tensor]:
+    layer_stride, block_stride, _, _, _ = compute_layout_strides(
+        spec, num_blocks, num_layers, layout
+    )
+    tensor = KVCacheTensor(
+        size=raw.numel(),
+        layers=[str(i) for i in range(num_layers)],
+        layer_stride=layer_stride,
+        block_stride=block_stride,
+    )
+    return create_kv_cache_views(
+        raw,
+        spec,
+        num_blocks,
+        layout,
+        tensor,
+        kernel_block_size=kernel_block_size,
+    )
+
+
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
 @pytest.mark.parametrize(
     "spec",
     [
-        SlidingWindowSpec(
+        AttentionSpec(
             block_size=2,
             num_kv_heads=1,
             head_size=1,
             dtype=torch.uint8,
             sliding_window=4,
         ),
-        ChunkedLocalAttentionSpec(
+        AttentionSpec(
             block_size=2,
             num_kv_heads=1,
             head_size=1,
@@ -69,7 +97,7 @@ def test_layers_in_one_group_may_use_different_kernel_pages_per_block():
     """Derive kernel pages per block from each layer's allocation."""
     device = torch.device("cuda")
     num_blocks = 4
-    spec = SlidingWindowSpec(
+    spec = AttentionSpec(
         block_size=2,
         num_kv_heads=1,
         head_size=1,
@@ -235,7 +263,7 @@ def test_large_dsv4_launch_geometry(monkeypatch):
     n_blocks, n_segs = 6870, 181
     layer_names = [f"layer.{i}" for i in range(n_segs)]
     page_sizes = [9344 if i % 2 == 0 else 292 for i in range(n_segs)]
-    spec = SlidingWindowSpec(
+    spec = AttentionSpec(
         block_size=1,
         num_kv_heads=1,
         head_size=1,
@@ -360,7 +388,7 @@ def test_zeroes_exactly_one_block_per_layer(layout: KVCacheLayout):
     tile under block-major layouts (no out-of-bounds writes, no clobbering)."""
     device = torch.device("cuda")
     num_blocks, num_layers = 4, 2
-    spec = FullAttentionSpec(
+    spec = AttentionSpec(
         block_size=4, num_kv_heads=2, head_size=8, dtype=torch.float32
     )
     raw = torch.empty(
@@ -405,7 +433,7 @@ def _cpu_zeroer(monkeypatch, poison: bool, num_blocks: int = 4) -> KVBlockZeroer
         monkeypatch.setenv("VLLM_KV_CACHE_POISON", "1")
     else:
         monkeypatch.delenv("VLLM_KV_CACHE_POISON", raising=False)
-    spec = SlidingWindowSpec(
+    spec = AttentionSpec(
         block_size=1, num_kv_heads=1, head_size=1, dtype=torch.int32, sliding_window=1
     )
     storages = {

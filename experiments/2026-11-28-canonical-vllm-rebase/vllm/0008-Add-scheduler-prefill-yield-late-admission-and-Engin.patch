@@ -1,8 +1,8 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Christopher Owen <3221756+christopherowen@users.noreply.github.com>
 Date: Sun, 29 Nov 2026 16:52:20 +0100
-Subject: [PATCH] Add scheduler prefill-yield, late admission, and EngineCore
- fork startup
+Subject: [PATCH 8/9] Add scheduler prefill-yield, late admission, and
+ EngineCore fork startup
 
 Delegate prefill-yield fairness and late request admission hooks from Scheduler
 to SparkSchedulerMixin, and allow EngineCoreProc to fork before CUDA is
@@ -423,6 +423,3 @@ index b28681ad1..4cda29134 100644
              self.gpu = torch.zeros_like(self.cpu, device=device)
          self.np: np.ndarray
          # To keep type hints simple (avoiding generics and subclasses), we
--- 
-2.43.0
-

@@ -107,7 +107,7 @@ def test_the_speculator_hands_the_steps_margins_to_the_head(fused):
     pytest.importorskip("tilelang")
     from spark_ds41.model.dspark import DSparkDeepseekV4ForCausalLM as Model
     from spark_ds41.tilelang import confidence
-    from vllm.v1.worker.gpu.spec_decode.dspark import speculator as sp
+    from spark_ds41.spec_decode import dspark as sp
 
     num_reqs, n_spec, hidden_size, rank = 2, 5, 5120, 256
     generator = torch.Generator(device="cuda").manual_seed(3)

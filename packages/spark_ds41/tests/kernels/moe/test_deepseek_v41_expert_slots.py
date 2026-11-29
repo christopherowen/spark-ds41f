@@ -8,7 +8,7 @@ from types import SimpleNamespace
 import pytest
 import torch
 
-from spark_ds41.model.expert_slots import (
+from spark_ds41.expert_slots import (
     DEFAULT_PIN_ALIGN,
     MIN_FREE_DISK_BYTES,
     PACK_HEADER_BYTES,
@@ -276,7 +276,7 @@ def test_pack_and_role_major_io_uring_read_fixed_bit_exact(
 
 
 def test_tilelang_experts_layer_integration_with_slot_cache(tmp_path: Path):
-    from vllm.model_executor.layers.fused_moe import tilelang as tl_moe
+    from spark_ds41.tilelang import moe_experts as tl_moe
     from vllm.model_executor.layers.fused_moe.activation import MoEActivation
 
     num_experts = 12

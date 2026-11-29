@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Christopher Owen <3221756+christopherowen@users.noreply.github.com>
 Date: Sun, 29 Nov 2026 16:50:08 +0100
-Subject: [PATCH] Add JIT warmup registry hook and SM120 TileLang block,
+Subject: [PATCH 5/9] Add JIT warmup registry hook and SM120 TileLang block,
  rejection, and sampling paths
 
 Expose JitWarmupRegistry.active() for ahead-of-time TileLang kernel collection,
@@ -727,6 +727,3 @@ index 94f85b0e0..22f9ee0dd 100644
  ) -> None:
      if model_runner.vllm_config.is_mm_encoder_only:
          return
--- 
-2.43.0
-

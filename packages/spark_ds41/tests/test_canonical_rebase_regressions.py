@@ -11,15 +11,28 @@ import pytest
 import torch
 
 
-def test_import_spark_ds41_does_not_initialize_cuda() -> None:
+def test_import_spark_ds41_and_deepseek_v41_does_not_initialize_cuda() -> None:
     """EngineCoreProc switches spawn -> fork only when libcudart is uninitialized."""
     code = (
         "import torch\n"
         "import spark_ds41\n"
         "import spark_ds41.plugin\n"
+        "spark_ds41.plugin.register()\n"
         "import vllm.models.deepseek_v41\n"
         "assert not torch.cuda.is_initialized(), 'CUDA initialized on import'\n"
         "assert spark_ds41.is_sm120_family() is True\n"
+    )
+    subprocess.run([sys.executable, "-c", code], check=True)
+
+
+def test_vl_model_first_import_has_no_circular_import_and_parser_imports() -> None:
+    """ModelRegistry imports spark_ds41.model.vl_model before vllm.models.deepseek_v41."""
+    code = (
+        "from spark_ds41.model.vl_model import DeepseekV41ForCausalLM as Cls1\n"
+        "from vllm.models.deepseek_v41 import DeepseekV41ForCausalLM as Cls2\n"
+        "assert Cls1 is Cls2\n"
+        "import vllm.parser.deepseek_v41 as parser_mod\n"
+        "assert hasattr(parser_mod, 'DeepSeekV41ServingParser')\n"
     )
     subprocess.run([sys.executable, "-c", code], check=True)
 
@@ -36,6 +49,7 @@ def test_tilelang_runner_gate_respects_env_override(monkeypatch: pytest.MonkeyPa
 def test_kv_cache_config_zeroing_skip_and_poison_override(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    from spark_ds41.model.compressor import CompressorRingManager
     from vllm.v1.core.single_type_kv_cache_manager import FullAttentionManager
     from vllm.v1.kv_cache_interface import (
         AttentionSpec,
@@ -63,21 +77,20 @@ def test_kv_cache_config_zeroing_skip_and_poison_override(
         dcp_sharded=False,
         uses_only_written_slots=True,
     )
-    from spark_ds41.model.compressor import CompressorRingManager
 
     cfg = KVCacheConfig(
         num_blocks=16,
         kv_cache_tensors=[],
         kv_cache_groups=[
             KVCacheGroup(
-                layer_names=["mla.0"],
                 kv_cache_specs={"mla.0": mla},
-                manager_cls=FullAttentionManager,
+                manager_config=FullAttentionManager.layer_config(mla),
+                block_size=64,
             ),
             KVCacheGroup(
-                layer_names=["ring.0"],
                 kv_cache_specs={"ring.0": ring},
-                manager_cls=CompressorRingManager,
+                manager_config=CompressorRingManager.layer_config(ring),
+                block_size=8,
             ),
         ],
     )
@@ -146,7 +159,7 @@ def test_dspark_prepare_propose_observes_verification_once() -> None:
     calls: list[tuple] = []
 
     class DummyEstimator:
-        def observe_verification(self, *args, **kwargs):
+        def step(self, *args, **kwargs):
             calls.append((args, kwargs))
 
     spec = object.__new__(DSparkSpeculator)

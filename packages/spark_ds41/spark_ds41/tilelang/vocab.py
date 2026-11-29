@@ -4719,14 +4719,6 @@ def project_head(
             layer.weight_row_offsets,
             out,
         )
-    elif hasattr(layer, "nvfp4_in_features"):
-        kernel(
-            x,
-            layer.weight,
-            layer.weight_scale.view(torch.float8_e4m3fn),
-            layer.weight_global_scale.reshape(1),
-            out,
-        )
     else:
         kernel(x, layer.weight, out)
     return out
@@ -4982,31 +4974,6 @@ def project_head_greedy_pairs(
     n = int(layer.weight.shape[0])
     if vocab is None:
         vocab = n
-    if hasattr(layer, "nvfp4_in_features"):
-        if cut_cols is not None or top_k > 1:
-            raise ValueError("NVFP4 head greedy pairs do not support cut_cols or top_k > 1")
-        partials_kernel, finish_kernel, num_tiles = layer.tilelang_vocab_greedy[
-            row_tile(rows)
-        ]
-        partial_vals, partial_idxs, pairs = _vocab_greedy_buffers(
-            layer,
-            rows,
-            num_tiles,
-            pair_width,
-            x.device,
-            scratch_pairs=scratch_pairs,
-        )
-        partials_kernel(
-            x,
-            layer.weight,
-            layer.weight_scale.view(torch.float8_e4m3fn),
-            layer.weight_global_scale.reshape(1),
-            partial_vals,
-            partial_idxs,
-            vocab,
-        )
-        finish_kernel(partial_vals, partial_idxs, pairs, vocab_start)
-        return pairs
     if top_k < 1 or top_k > 16:
         raise ValueError(f"top_k must be in [1, 16], got {top_k}")
     rt = row_tile(rows)

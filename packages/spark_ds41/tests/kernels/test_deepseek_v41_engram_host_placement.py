@@ -4,7 +4,7 @@
 
 import numpy as np
 
-from spark_ds41.model.engram_rows.host_hash import UNKNOWN, placed_by_host
+from spark_ds41.engram_rows.host_hash import UNKNOWN, placed_by_host
 
 
 def _request(first, rows, prefill_positions):
@@ -57,7 +57,7 @@ def test_a_verifying_request_after_one_without_drafts_leaves_the_step_to_the_gpu
 
 
 def test_dropped_rows_stay_unknown_in_the_step_ids():
-    from spark_ds41.model.engram_rows import host_hash
+    from spark_ds41.engram_rows import host_hash
 
     host = host_hash.HostEngramHash.__new__(host_hash.HostEngramHash)
     host.layers = 1
@@ -74,7 +74,7 @@ def test_dropped_rows_stay_unknown_in_the_step_ids():
 
 
 def test_compact_int32_token_map_matches_int64_reference():
-    from spark_ds41.model.engram_rows import host_hash
+    from spark_ds41.engram_rows import host_hash
 
     rng = np.random.default_rng(7)
     vocab = 129_280
@@ -107,7 +107,7 @@ def test_compact_int32_token_map_matches_int64_reference():
 
 
 def test_max_l2_cpus_selects_big_l2_cores(tmp_path, monkeypatch):
-    from spark_ds41.model.engram_rows import host_hash
+    from spark_ds41.engram_rows import host_hash
 
     for cpu in range(20):
         size_dir = tmp_path / f"cpu{cpu}" / "cache" / "index2"
@@ -122,7 +122,7 @@ def test_max_l2_cpus_selects_big_l2_cores(tmp_path, monkeypatch):
     monkeypatch.setenv("SPARK_DS41F_ENGRAM_CPU_AFFINITY", "0")
     assert host_hash.pin_to_max_l2_cpus(sysfs_root=tmp_path) == []
 def test_step_ids_layer_slices_are_contiguous_and_column_mask_matches_full_hash():
-    from spark_ds41.model.engram_rows.host_hash import HostEngramHash
+    from spark_ds41.engram_rows.host_hash import HostEngramHash
 
     rng = np.random.default_rng(7)
     token_map = rng.integers(0, 1000, size=256, dtype=np.int64)

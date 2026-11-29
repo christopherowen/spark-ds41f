@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import pytest
 import torch
 
-from vllm.model_executor.model_loader import direct_loader
+from spark_ds41.direct_io import direct_loader
 from vllm.v1.worker.gpu_worker import Worker
 
 

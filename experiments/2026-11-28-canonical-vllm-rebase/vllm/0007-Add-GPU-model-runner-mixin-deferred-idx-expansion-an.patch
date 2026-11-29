@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Christopher Owen <3221756+christopherowen@users.noreply.github.com>
 Date: Sun, 29 Nov 2026 17:00:56 +0100
-Subject: [PATCH] Add GPU model runner mixin, deferred idx expansion, and
+Subject: [PATCH 7/9] Add GPU model runner mixin, deferred idx expansion, and
  DSpark hooks
 
 Wire SparkModelRunnerMixin into GPUModelRunner with DeepSeek-V4.1 attention
@@ -1428,6 +1428,3 @@ index ec51876d1..b4f589d34 100644
      def _get_workspace_id(self) -> int:
          lane = _workspace_lane.get()
          if lane >= self._num_lanes:
--- 
-2.43.0
-

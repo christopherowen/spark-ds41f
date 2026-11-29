@@ -32,7 +32,8 @@ from safetensors.torch import save_file
 
 from vllm.config.load import LoadConfig
 from vllm.model_executor import model_loader
-from vllm.model_executor.model_loader import direct_loader, weight_utils
+from spark_ds41.direct_io import direct_loader
+from vllm.model_executor.model_loader import weight_utils
 from vllm.model_executor.model_loader.default_loader import DefaultModelLoader
 from spark_ds41.direct_io import (
     DirectWeightSession,
@@ -692,7 +693,7 @@ def test_the_helper_refuses_to_build_without_liburing(tmp_path, monkeypatch):
 def test_prebuilt_native_helpers_resolve_without_compiler(tmp_path, monkeypatch):
     import sysconfig
     from spark_ds41.direct_io import _native as direct_native
-    from spark_ds41.model.engram_rows import _native as engram_native
+    from spark_ds41.engram_rows import _native as engram_native
 
     prebuilt_root = tmp_path / "native"
     monkeypatch.setenv("VLLM_NATIVE_CACHE_DIR", str(prebuilt_root))

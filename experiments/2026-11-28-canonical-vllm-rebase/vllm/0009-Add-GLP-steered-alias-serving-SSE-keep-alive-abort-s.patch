@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Christopher Owen <3221756+christopherowen@users.noreply.github.com>
 Date: Sun, 29 Nov 2026 16:52:20 +0100
-Subject: [PATCH] Add GLP steered alias serving, SSE keep-alive/abort
+Subject: [PATCH 9/9] Add GLP steered alias serving, SSE keep-alive/abort
  shielding, and DS4.1 structural DSML
 
 Wire GLP steered model alias request marking, sampling defaults, and response
@@ -34,8 +34,8 @@ Upstream status: Structural DSML and SSE keep-alive candidates for upstream.
  vllm/entrypoints/serve/utils/api_utils.py     |   31 +-
  .../entrypoints/serve/utils/sse_keep_alive.py |   39 +-
  vllm/multimodal/hasher.py                     |    2 +-
- vllm/parser/deepseek_v41.py                   | 1188 ++++++++++++++++-
- vllm/parser/engine/incremental_lexer.py       |  149 ++-
+ vllm/parser/deepseek_v41.py                   | 1204 ++++++++++++++++-
+ vllm/parser/engine/incremental_lexer.py       |  149 +-
  vllm/parser/engine/parser_engine.py           |  113 +-
  vllm/parser/engine/parser_engine_config.py    |    8 +
  vllm/parser/engine/streaming_parser_engine.py |  104 +-
@@ -44,7 +44,7 @@ Upstream status: Structural DSML and SSE keep-alive candidates for upstream.
  vllm/tokenizers/deepseek_v41_encoding.py      |   27 +-
  vllm/tokenizers/registry.py                   |   10 +-
  vllm/v1/engine/async_llm.py                   |   15 +-
- 25 files changed, 1925 insertions(+), 137 deletions(-)
+ 25 files changed, 1941 insertions(+), 137 deletions(-)
 
 diff --git a/vllm/entrypoints/anthropic/api_router.py b/vllm/entrypoints/anthropic/api_router.py
 index 5d00ab38c..87aa1d889 100644
@@ -561,10 +561,10 @@ index 088526512..ad5c65093 100644
          return hashlib.sha256
      elif algorithm == "sha512":
 diff --git a/vllm/parser/deepseek_v41.py b/vllm/parser/deepseek_v41.py
-index d2d8d5fd2..ad65123f9 100644
+index d2d8d5fd2..f6ead253a 100644
 --- a/vllm/parser/deepseek_v41.py
 +++ b/vllm/parser/deepseek_v41.py
-@@ -1,38 +1,913 @@
+@@ -1,38 +1,929 @@
  # SPDX-License-Identifier: Apache-2.0
  # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
 -"""DeepSeek V4.1 reasoning and spaced DSML tool calls."""
@@ -615,7 +615,6 @@ index d2d8d5fd2..ad65123f9 100644
      DeepSeekV4Parser,
      _dsml_arg_converter,
      _dsml_arg_value_extender,
-+    _dsml_open_value_extender,
      _param_patterns,
 +    _unwrap_wrapper_args,
      deepseek_v4_config,
@@ -944,6 +943,23 @@ index d2d8d5fd2..ad65123f9 100644
 +        for entry in _token_origin_boundaries(raw_args, spans, allow_variants=True)
 +        if entry[2] is not None or _closer_is_structural(raw_args, entry[1], partial)
 +    ]
++
++
++def _dsml_open_value_extender(
++    raw_args: str, param_start: str, param_close: str
++) -> ArgValueExtender:
++    keep = max(len(param_start), len(param_close)) - 1
++    tail = raw_args[-keep:]
++
++    def extend(delta: str) -> str | None:
++        nonlocal tail
++        text = tail + delta
++        if param_start in text or param_close in text:
++            return None
++        tail = text[-keep:]
++        return json.dumps(delta, ensure_ascii=False)[1:-1]
++
++    return extend
 +
 +
 +def _open_extender_for_boundaries(
@@ -1486,7 +1502,7 @@ index d2d8d5fd2..ad65123f9 100644
          "TOOL_START": DSML_TOOL_START,
          "TOOL_END": DSML_TOOL_END,
          "INVOKE_PREFIX": DSML_INVOKE_PREFIX,
-@@ -40,27 +915,63 @@ def deepseek_v41_config(thinking: bool = False) -> ParserEngineConfig:
+@@ -40,27 +931,63 @@ def deepseek_v41_config(thinking: bool = False) -> ParserEngineConfig:
          "PARAM_START": DSML_PARAM_START,
          "PARAM_CLOSE": DSML_PARAM_CLOSE,
      }
@@ -1566,7 +1582,7 @@ index d2d8d5fd2..ad65123f9 100644
          arg_value_extender=functools.partial(
              _dsml_arg_value_extender,
              param_re=_PARAM_RE,
-@@ -73,3 +984,232 @@ def deepseek_v41_config(thinking: bool = False) -> ParserEngineConfig:
+@@ -73,3 +1000,232 @@ def deepseek_v41_config(thinking: bool = False) -> ParserEngineConfig:
  
  class DeepSeekV41Parser(DeepSeekV4Parser):
      parser_config = staticmethod(deepseek_v41_config)
@@ -3028,6 +3044,3 @@ index 34617d715..7f5343046 100644
  
          if self.log_requests:
              logger.info("Aborted request(s) %s.", ",".join(request_ids))
--- 
-2.43.0
-

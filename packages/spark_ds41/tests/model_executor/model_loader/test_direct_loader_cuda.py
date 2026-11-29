@@ -27,7 +27,7 @@ import torch
 from safetensors.torch import save_file
 
 from vllm.config.load import LoadConfig
-from vllm.model_executor.model_loader import direct_loader, weight_digest
+from spark_ds41.direct_io import direct_loader, weight_digest
 from vllm.model_executor.model_loader.default_loader import DefaultModelLoader
 from spark_ds41.direct_io import (
     DirectWeightSession,

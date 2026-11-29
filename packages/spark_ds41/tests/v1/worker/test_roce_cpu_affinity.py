@@ -9,8 +9,8 @@ from pathlib import Path
 
 import pytest
 
-from spark_ds41.model.engram_rows import host_hash
-from vllm.utils import cpu_affinity
+from spark_ds41.engram_rows import host_hash
+from spark_ds41.worker import cpu_affinity
 
 
 def _populate_gb10_sysfs(

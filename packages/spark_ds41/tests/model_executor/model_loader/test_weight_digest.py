@@ -11,7 +11,8 @@ import pytest
 import regex as re
 import torch
 
-from vllm.model_executor.model_loader import base_loader, weight_digest
+from spark_ds41.direct_io import weight_digest
+from vllm.model_executor.model_loader import base_loader
 
 # experiments/2026-10-25-final-names/loader/loader_report.py in spark-ds41f.
 REPORT = re.compile(r"weight digest (?:rank (\d+) )?([0-9a-f]{64})")

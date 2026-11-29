@@ -44,6 +44,9 @@ class CanonicalVllmSeamsTests(unittest.TestCase):
             "_mark_steering",
             "_served_model_name",
             "DeepSeekV41ServingParser",
+            "def _dsml_open_value_extender(",
+            "def __getattr__(name: str):",
+            "KV_POISON_WORD = -1",
             "is_device_capability_family(120)",
             "slot_mapping_circular",
         ):

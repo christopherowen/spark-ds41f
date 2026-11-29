@@ -40,7 +40,8 @@ if not (
 pytest.importorskip("tilelang")
 pytest.importorskip("triton")
 
-from vllm.v1.worker.gpu.sample import logprob, tilelang_logprob  # noqa: E402
+from spark_ds41.sampling import tilelang_logprob  # noqa: E402
+from vllm.v1.worker.gpu.sample import logprob  # noqa: E402
 from spark_ds41.sampling import tilelang_sampling as tls  # noqa: E402
 
 DEVICE = torch.device("cuda")

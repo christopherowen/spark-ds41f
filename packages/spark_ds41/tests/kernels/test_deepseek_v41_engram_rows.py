@@ -17,7 +17,7 @@ import numpy as np
 import pytest
 import torch
 
-from spark_ds41.model.engram_rows import (
+from spark_ds41.engram_rows import (
     PACKED_PAGE_BYTES,
     PACKED_ROW_BYTES,
     PACKED_ROWS_PER_PAGE,
@@ -27,7 +27,7 @@ from spark_ds41.model.engram_rows import (
     pack_engram_columns,
     packed_table_bytes,
 )
-from spark_ds41.model.engram_rows.rows import ROW_BYTES, SCALE_BYTES
+from spark_ds41.engram_rows.rows import ROW_BYTES, SCALE_BYTES
 
 pytestmark = pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
 
@@ -279,7 +279,7 @@ if __name__ == "__main__" and sys.argv[1:2] == ["--child-reader-fails"]:
 def _host_hash_inputs(seed=11):
     """A random Engram geometry over the real vocabulary size (so the image sentinel
     and out-of-vocabulary ids are in play)."""
-    from spark_ds41.model.engram_rows.host_hash import HostEngramHash
+    from spark_ds41.engram_rows.host_hash import HostEngramHash
 
     gen = torch.Generator().manual_seed(seed)
     vocab, layers = 129280, 2
@@ -303,7 +303,7 @@ def test_host_hash_equals_the_gpu_hash():
     """The host's hash of a step's known rows equals the GPU kernel's, bit for bit:
     requests at their first chunk and later ones (with history), image tokens,
     out-of-vocabulary ids, a missing history start, and padding."""
-    from spark_ds41.model.engram_rows.host_hash import IMAGE_SENTINEL
+    from spark_ds41.engram_rows.host_hash import IMAGE_SENTINEL
     from spark_ds41.tilelang.engram_hash import engram_hash
 
     gen, host, token_map, multipliers, primes, offsets = _host_hash_inputs()
@@ -365,7 +365,7 @@ def _early_step(rows, ids, live, early):
 def test_early_rows_give_the_gpu_ids_rows(known):
     """A step whose rows the host hashed (all, or some with the rest UNKNOWN) gathers
     the bits a step read from the GPU's IDs does."""
-    from spark_ds41.model.engram_rows.host_hash import UNKNOWN
+    from spark_ds41.engram_rows.host_hash import UNKNOWN
 
     codes, scales, paths = _write_table(_table_dir(), seed=21)
     rows = _rows(paths, 700, 3900, check_early=True)
@@ -689,7 +689,7 @@ def _cached_pages(path: str) -> int:
 
 def test_fadvise_dontneed_evicts_page_cache_on_registration_and_load(monkeypatch):
     from types import SimpleNamespace
-    from spark_ds41.model.common.engram import _read_table_rows
+    from spark_ds41.model.engram import _read_table_rows
 
     codes, _, paths = _write_table(_table_dir(), seed=33)
     weight_path = paths[0]
@@ -747,7 +747,7 @@ def test_column_masked_early_ids_skip_d2h_ids_copy_and_match_reference():
     """When all early lookups are known (including column-masked host hashes where
     unowned columns are -1) and check_early is False, stage() skips the D2H copy into
     rows.ids while still gathering bit-identical BF16 rows."""
-    from spark_ds41.model.engram_rows.host_hash import UNKNOWN
+    from spark_ds41.engram_rows.host_hash import UNKNOWN
 
     codes, scales, paths = _write_table(_table_dir(), seed=35)
     rows = _rows(paths, tokens=8, columns=TP3_RANK1, check_early=False)

@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Christopher Owen <3221756+christopherowen@users.noreply.github.com>
 Date: Sun, 29 Nov 2026 16:50:07 +0100
-Subject: [PATCH] Add Spark runtime configuration, environment flags, and
+Subject: [PATCH 1/9] Add Spark runtime configuration, environment flags, and
  sampling params
 
 Pin tilelang==0.1.16 in requirements/cuda.txt and expose Spark DS4.1 runtime
@@ -810,6 +810,3 @@ index 2d025fef3..c75049346 100644
  
          if self.stop is None:
              self.stop = []
--- 
-2.43.0
-

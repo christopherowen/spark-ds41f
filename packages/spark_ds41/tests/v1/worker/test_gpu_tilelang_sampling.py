@@ -18,11 +18,13 @@ import triton.language as tl  # noqa: E402
 from triton.language.extra import libdevice as tldevice  # noqa: E402
 
 from vllm.platforms import current_platform  # noqa: E402
-from vllm.tilelang_utils import T, tilelang  # noqa: E402
-from vllm.v1.worker.gpu.sample import gumbel, sink  # noqa: E402
+import tilelang  # noqa: E402
+import tilelang.language as T  # noqa: E402
+from spark_ds41.sampling import gpu_sink as sink  # noqa: E402
+from vllm.v1.worker.gpu.sample import gumbel  # noqa: E402
 from spark_ds41.sampling import tilelang_sampling as tls  # noqa: E402
-from vllm.v1.worker.gpu.spec_decode import greedy_verification  # noqa: E402
-from vllm.v1.worker.gpu.spec_decode.dspark import greedy  # noqa: E402
+from spark_ds41.sampling import greedy_verification  # noqa: E402
+from spark_ds41.spec_decode import dspark_greedy as greedy  # noqa: E402
 
 pytestmark = pytest.mark.skipif(
     not torch.cuda.is_available(), reason="requires a CUDA device"

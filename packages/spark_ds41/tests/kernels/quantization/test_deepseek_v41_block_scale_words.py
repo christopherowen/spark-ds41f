@@ -16,7 +16,7 @@ import torch
 
 _SCALE_PACK = (
     Path(__file__).resolve().parents[3]
-    / "vllm/models/deepseek_v4_1/tilelang/scale_pack.py"
+    / "spark_ds41/tilelang/scale_pack.py"
 )
 
 

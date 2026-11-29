@@ -18,7 +18,7 @@ import torch
 
 _SCALE_CODES = (
     Path(__file__).resolve().parents[3]
-    / "vllm/models/deepseek_v4_1/tilelang/scale_codes.py"
+    / "spark_ds41/tilelang/scale_codes.py"
 )
 
 
@@ -602,7 +602,7 @@ def test_process_weights_replaces_w13_before_preparing_w2(monkeypatch):
     projections are never held live simultaneously."""
     import weakref
     from types import SimpleNamespace
-    from vllm.model_executor.layers.fused_moe import tilelang as tl_moe
+    from spark_ds41.tilelang import moe_experts as tl_moe
 
     refs = {}
     w13 = torch.ones((2, 8, 4), dtype=torch.int8)

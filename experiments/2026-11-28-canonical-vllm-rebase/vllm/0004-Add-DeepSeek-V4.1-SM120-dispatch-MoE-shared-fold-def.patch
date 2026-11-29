@@ -1,8 +1,8 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Christopher Owen <3221756+christopherowen@users.noreply.github.com>
 Date: Sun, 29 Nov 2026 16:50:07 +0100
-Subject: [PATCH] Add DeepSeek-V4.1 SM120 dispatch, MoE shared-fold, deferred
- arena, and packed-BF16 LM head
+Subject: [PATCH 4/9] Add DeepSeek-V4.1 SM120 dispatch, MoE shared-fold,
+ deferred arena, and packed-BF16 LM head
 
 Dispatch DeepseekV41ForCausalLM and DSparkDeepseekV4ForCausalLM to spark_ds41
 across the SM120 capability family via NVML (without initializing libcudart at
@@ -29,10 +29,10 @@ Upstream status: Local SM120/GB10 model-executor seam.
  vllm/model_executor/models/config.py          |  23 +-
  vllm/model_executor/parameter.py              |  79 ++--
  vllm/model_executor/utils.py                  |   5 +
- vllm/models/deepseek_v41/__init__.py          |  15 +
+ vllm/models/deepseek_v41/__init__.py          |  33 +-
  vllm/models/deepseek_v4_1/__init__.py         |   1 +
  vllm/models/deepseek_v4_1/glp.py              |   5 +
- 15 files changed, 758 insertions(+), 117 deletions(-)
+ 15 files changed, 770 insertions(+), 123 deletions(-)
  create mode 100644 vllm/models/deepseek_v4_1/__init__.py
  create mode 100644 vllm/models/deepseek_v4_1/glp.py
 
@@ -1388,19 +1388,26 @@ index 0a4a06046..0dda33e8a 100644
          src.dtype != dst.dtype
          and src.dtype in _BYTE_CONTAINERS
 diff --git a/vllm/models/deepseek_v41/__init__.py b/vllm/models/deepseek_v41/__init__.py
-index b69e1c6dc..97faefb80 100644
+index b69e1c6dc..de55d704f 100644
 --- a/vllm/models/deepseek_v41/__init__.py
 +++ b/vllm/models/deepseek_v41/__init__.py
-@@ -2,13 +2,28 @@
+@@ -2,16 +2,37 @@
  # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
  """DeepSeek V4.1 hardware-isolated model entry point."""
  
++import importlib
 +import importlib.util
 +
  from vllm.platforms import current_platform
  
  from .quant_config import DeepseekV4FP8Config
  
+-if current_platform.is_rocm():
+-    from .amd.dspark import DSparkDeepseekV4ForCausalLM
+-    from .amd.vl_model import DeepseekV41ForCausalLM
+-else:
+-    from .nvidia.dspark import DSparkDeepseekV4ForCausalLM
+-    from .nvidia.vl_model import DeepseekV41ForCausalLM
 +
 +def _use_spark_tilelang() -> bool:
 +    if not (
@@ -1411,15 +1418,23 @@ index b69e1c6dc..97faefb80 100644
 +    return importlib.util.find_spec("spark_ds41") is not None
 +
 +
- if current_platform.is_rocm():
-     from .amd.dspark import DSparkDeepseekV4ForCausalLM
-     from .amd.vl_model import DeepseekV41ForCausalLM
-+elif _use_spark_tilelang():
-+    from spark_ds41.model.dspark import DSparkDeepseekV4ForCausalLM
-+    from spark_ds41.model.vl_model import DeepseekV41ForCausalLM
- else:
-     from .nvidia.dspark import DSparkDeepseekV4ForCausalLM
-     from .nvidia.vl_model import DeepseekV41ForCausalLM
++def __getattr__(name: str):
++    if name in ("DSparkDeepseekV4ForCausalLM", "DeepseekV41ForCausalLM"):
++        sub = "dspark" if name.startswith("DSpark") else "vl_model"
++        if current_platform.is_rocm():
++            mod = importlib.import_module(f".amd.{sub}", __name__)
++        elif _use_spark_tilelang():
++            mod = importlib.import_module(f"spark_ds41.model.{sub}")
++        else:
++            mod = importlib.import_module(f".nvidia.{sub}", __name__)
++        val = getattr(mod, name)
++        globals()[name] = val
++        return val
++    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
++
+ 
+ __all__ = [
+     "DSparkDeepseekV4ForCausalLM",
 diff --git a/vllm/models/deepseek_v4_1/__init__.py b/vllm/models/deepseek_v4_1/__init__.py
 new file mode 100644
 index 000000000..206a7d80f
@@ -1438,6 +1453,3 @@ index 000000000..2374027dc
 +
 +if __name__ == "__main__":
 +    raise SystemExit(main())
--- 
-2.43.0
-

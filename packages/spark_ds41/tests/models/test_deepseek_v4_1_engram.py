@@ -20,8 +20,8 @@ from vllm.config.engram import EngramConfig
 from vllm.config.load import LoadConfig
 from vllm.model_executor.model_loader import default_loader, weight_utils
 from vllm.model_executor.models.utils import WeightsMapper
-from spark_ds41.model.common import engram as engram_module
-from spark_ds41.model.common.engram import (
+from spark_ds41.model import engram as engram_module
+from spark_ds41.model.engram import (
     Engram,
     NgramHashState,
     ParallelEngramEmbedding,
@@ -991,7 +991,7 @@ def test_disk_engram_model_allocates_hash_buffer_from_declared_caps(monkeypatch)
 
 
 def test_disk_engram_shares_staged_rows_and_skips_throwaway_hash_buffers(monkeypatch):
-    import spark_ds41.model.common.engram as engram_module
+    import spark_ds41.model.engram as engram_module
 
     monkeypatch.setattr(
         engram_module,
@@ -1118,7 +1118,7 @@ def test_disk_shards_interleave_hash_columns(tp_size):
     ranks' columns tile all 24 once, and each rank holds heads of every n-gram order
     (heads 0-7 2-grams, 8-15 3-grams, 16-23 4-grams) as evenly as the split allows,
     so no rank reads only the longest n-grams' distinct rows."""
-    from spark_ds41.model.common.engram import column_shard
+    from spark_ds41.model.engram import column_shard
 
     geometry = native.build_geometry(base_table_size=19, compressed_vocab_size=32)
     for index in range(len(geometry.layer_ids)):
@@ -1138,7 +1138,7 @@ def test_interleaved_rows_restore_column_order(tp_size, tokens, monkeypatch):
     restore the 24-column order (with no copy when tp_size divides 24, and slicing
     off the trailing padded columns with packed row stride when 24 % tp_size != 0)."""
     from types import SimpleNamespace
-    import spark_ds41.model.common.engram as engram_module
+    import spark_ds41.model.engram as engram_module
 
     max_cols = (24 + tp_size - 1) // tp_size
     padded = torch.zeros(tokens, max_cols * tp_size * 256, dtype=torch.bfloat16)
@@ -1287,8 +1287,8 @@ def test_engram_forward_fuses_mhc_post_and_gate(dist_init):
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="Disk Engram needs CUDA")
 def test_disk_rows_pack_and_read_rank_compacted_files(monkeypatch):
     import os
-    from spark_ds41.model.common import engram as engram_mod
-    from spark_ds41.model.engram_rows import packed_table_bytes
+    from spark_ds41.model import engram as engram_mod
+    from spark_ds41.engram_rows import packed_table_bytes
 
     geometry = native.build_geometry(
         layer_ids=(1, 14), base_table_size=19, compressed_vocab_size=32
@@ -1373,7 +1373,7 @@ def test_engram_projection_tp_gathers_dim0_into_blocked_gate(
     """On non-SP steps with projection_tp=True, Engram all-gathers wkv's local
     product along dim=0 into engram_gate_blocked / engram_post_gate_blocked
     without launching concat_rank_shards along dim=-1."""
-    import spark_ds41.model.common.engram as engram_module
+    import spark_ds41.model.engram as engram_module
     from spark_ds41.tilelang.engram_hash import IMAGE_SENTINEL
 
     device = torch.device("cuda", torch.cuda.current_device())

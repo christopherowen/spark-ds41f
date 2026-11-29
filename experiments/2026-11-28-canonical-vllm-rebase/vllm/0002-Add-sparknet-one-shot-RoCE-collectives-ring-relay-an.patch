@@ -1,8 +1,8 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Christopher Owen <3221756+christopherowen@users.noreply.github.com>
 Date: Sun, 29 Nov 2026 16:50:07 +0100
-Subject: [PATCH] Add sparknet one-shot RoCE collectives, ring relay, and SHM
- spin wakeups
+Subject: [PATCH 2/9] Add sparknet one-shot RoCE collectives, ring relay, and
+ SHM spin wakeups
 
 Wire optional dgx-spark-networking one-shot RoCE TP collectives and 4-node
 switchless ring relay hooks into CudaCommunicator and PyNcclCommunicator, and
@@ -684,6 +684,3 @@ index a5edf716a..ea426471d 100644
          # Broadcast.
          torch.distributed.broadcast(
              input_, src=self.ranks[src], group=self.device_group
--- 
-2.43.0
-

@@ -10,7 +10,7 @@ import torch
 
 from spark_ds41.model import l2_prefetch
 from spark_ds41.model.attention import DeepseekV4Attention
-from spark_ds41.model.common import engram as engram_module
+from spark_ds41.model import engram as engram_module
 from spark_ds41.model.model import DeepseekV4DecoderLayer
 
 

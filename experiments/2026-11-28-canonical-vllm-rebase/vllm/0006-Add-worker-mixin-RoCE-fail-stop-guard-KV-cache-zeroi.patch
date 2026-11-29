@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Christopher Owen <3221756+christopherowen@users.noreply.github.com>
 Date: Sun, 29 Nov 2026 16:52:19 +0100
-Subject: [PATCH] Add worker mixin, RoCE fail-stop guard, KV-cache zeroing
+Subject: [PATCH 6/9] Add worker mixin, RoCE fail-stop guard, KV-cache zeroing
  skip, and workspace
 
 Wire SparkWorkerMixin into GPU Worker with RoCE fail-stop error attribution on
@@ -28,9 +28,9 @@ Upstream status: uses_only_written_slots candidate for upstream; worker hooks lo
  vllm/v1/executor/multiproc_executor.py       |  73 +++++++--
  vllm/v1/kv_cache_interface.py                |  33 +++-
  vllm/v1/worker/gpu_worker.py                 | 162 +++++++++++++++++--
- vllm/v1/worker/utils.py                      |  46 +++++-
+ vllm/v1/worker/utils.py                      |  84 +++++++++-
  vllm/v1/worker/workspace.py                  |  46 +++++-
- 12 files changed, 395 insertions(+), 37 deletions(-)
+ 12 files changed, 432 insertions(+), 38 deletions(-)
 
 diff --git a/vllm/entrypoints/cli/serve.py b/vllm/entrypoints/cli/serve.py
 index abf010517..8978bcd5f 100644
@@ -738,71 +738,132 @@ index fb7d00e58..97eddea6c 100644
          if model_runner is not None and model_runner.eplb_state is not None:
              model_runner.eplb_state.stop_async_loop()
 diff --git a/vllm/v1/worker/utils.py b/vllm/v1/worker/utils.py
-index 0f4718dc2..9969308e3 100644
+index 0f4718dc2..0872f5f10 100644
 --- a/vllm/v1/worker/utils.py
 +++ b/vllm/v1/worker/utils.py
-@@ -229,10 +229,43 @@ class KVBlockZeroer:
+@@ -102,6 +102,47 @@ def _zero_kv_blocks_kernel(
+     )
+ 
+ 
++KV_POISON_WORD = -1
++
++
++def declare_zero_kv_blocks_kernel() -> None:
++    import spark_ds41.sampling.tilelang_inputs as tilelang_inputs
++
++    if envs.VLLM_KV_CACHE_POISON:
++        tilelang_inputs.declare(tilelang_inputs.fill_kv_blocks_calls)
++    else:
++        tilelang_inputs.declare(tilelang_inputs.zero_kv_blocks_calls)
++
++
++def _zero_kv_blocks(
++    seg_addrs: torch.Tensor,
++    seg_block_strides: torch.Tensor,
++    seg_page_sizes: torch.Tensor,
++    block_ids: torch.Tensor,
++    max_page_size_el: int,
++) -> None:
++    import spark_ds41.sampling.tilelang_inputs as tilelang_inputs
++
++    tilelang_inputs.zero_kv_blocks(
++        seg_addrs, seg_block_strides, seg_page_sizes, block_ids, max_page_size_el
++    )
++
++
++def _fill_kv_blocks(
++    seg_addrs: torch.Tensor,
++    seg_block_strides: torch.Tensor,
++    seg_page_sizes: torch.Tensor,
++    block_ids: torch.Tensor,
++    max_page_size_el: int,
++    word: int,
++) -> None:
++    import spark_ds41.sampling.tilelang_inputs as tilelang_inputs
++
++    tilelang_inputs.fill_kv_blocks(
++        seg_addrs, seg_block_strides, seg_page_sizes, block_ids, max_page_size_el, word
++    )
++
++
+ class KVBlockZeroer:
+     """Manages efficient zeroing of KV cache blocks via a Triton kernel.
+ 
+@@ -138,6 +179,7 @@ class KVBlockZeroer:
+         Only AttentionSpec layers are processed; Mamba layers are skipped.
+         """
+         self.device = device
++        self._fill_word = KV_POISON_WORD if envs.VLLM_KV_CACHE_POISON else None
+         self._meta: (
+             tuple[torch.Tensor, torch.Tensor, torch.Tensor, int, int, int] | None
+         ) = None
+@@ -229,10 +271,33 @@ class KVBlockZeroer:
              len(seg_addrs),
          )
  
--    def zero_block_ids(self, block_ids: list[int]) -> None:
++    _fill_word: int | None = None
++
++    def _fill_block_ids(self, block_ids: list[int], word: int) -> None:
++        if not block_ids or self._meta is None:
++            return
++        seg_addrs, seg_block_strides, seg_page_sizes, max_chunks, blk_size, _ = (
++            self._meta
++        )
++        idx = async_tensor_h2d(block_ids, device=self.device, dtype=torch.int64)
++        _fill_kv_blocks(
++            seg_addrs.view(torch.int64),
++            seg_block_strides,
++            seg_page_sizes,
++            idx,
++            int(max_chunks * blk_size),
++            int(word),
++        )
++
+     def zero_block_ids(self, block_ids: list[int]) -> None:
 -        """Zero the KV cache memory for the given block IDs."""
-+    def _fill_block_ids(self, block_ids: list[int], fill_value: int = 0) -> None:
++        """Zero (or poison under VLLM_KV_CACHE_POISON) KV cache blocks."""
++        if self._fill_word is not None:
++            self._fill_block_ids(block_ids, self._fill_word)
++            return
          if not block_ids or self._meta is None:
              return
 +        from spark_ds41 import use_tilelang_runner_kernels
 +
-+        if self.device.type == "cuda" and use_tilelang_runner_kernels():
-+            (
-+                seg_addrs,
-+                seg_block_strides,
-+                seg_page_sizes,
-+                max_chunks,
-+                blk_size,
-+                _n_segs,
-+            ) = self._meta
-+            idx = async_tensor_h2d(block_ids, device=self.device, dtype=torch.int64)
-+            from spark_ds41.sampling import tilelang_inputs
-+
-+            if fill_value == 0:
-+                tilelang_inputs.zero_kv_blocks(
-+                    seg_addrs.view(torch.int64),
-+                    seg_block_strides,
-+                    seg_page_sizes,
-+                    idx,
-+                    int(max_chunks * blk_size),
-+                )
-+            else:
-+                tilelang_inputs.fill_kv_blocks(
-+                    seg_addrs.view(torch.int64),
-+                    seg_block_strides,
-+                    seg_page_sizes,
-+                    idx,
-+                    int(fill_value),
-+                    int(max_chunks * blk_size),
-+                )
-+            return
-+        if fill_value != 0:
-+            raise ValueError(f"Unsupported fill_value={fill_value} without TileLang")
          (
              seg_addrs,
              seg_block_strides,
-@@ -252,6 +285,15 @@ class KVBlockZeroer:
-             BLOCK_SIZE=blk_size,
-         )
+@@ -241,8 +306,17 @@ class KVBlockZeroer:
+             blk_size,
+             n_segs,
+         ) = self._meta
+-        n_blocks = len(block_ids)
+         idx = async_tensor_h2d(block_ids, device=self.device, dtype=torch.int64)
++        if use_tilelang_runner_kernels():
++            _zero_kv_blocks(
++                seg_addrs.view(torch.int64),
++                seg_block_strides,
++                seg_page_sizes,
++                idx,
++                int(max_chunks * blk_size),
++            )
++            return
++        n_blocks = len(block_ids)
+         grid = (n_blocks, n_segs, max_chunks)
+         _zero_kv_blocks_kernel[grid](
+             seg_addrs,
+@@ -254,7 +328,11 @@ class KVBlockZeroer:
  
-+    def zero_block_ids(self, block_ids: list[int]) -> None:
-+        """Zero (or poison when VLLM_KV_CACHE_POISON is set) KV cache blocks."""
-+        if envs.VLLM_KV_CACHE_POISON:
-+            self._fill_block_ids(block_ids, 0x7FC00000)
-+        else:
-+            self._fill_block_ids(block_ids, 0)
-+        return
-+
-+
      def warmup(self, num_kv_blocks: int) -> None:
          """JIT-compile the zeroing kernel before the first real request."""
-         if num_kv_blocks > 0:
+-        if num_kv_blocks > 0:
++        if num_kv_blocks <= 0:
++            return
++        if self._fill_word is not None:
++            self._fill_block_ids([0], 0)
++        else:
+             self.zero_block_ids([0])
+ 
+ 
 diff --git a/vllm/v1/worker/workspace.py b/vllm/v1/worker/workspace.py
 index 5abbcf56f..ec51876d1 100644
 --- a/vllm/v1/worker/workspace.py
@@ -874,6 +935,3 @@ index 5abbcf56f..ec51876d1 100644
          self._locked: bool = False
  
      @staticmethod
--- 
-2.43.0
-

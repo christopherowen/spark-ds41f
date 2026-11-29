@@ -543,7 +543,7 @@ def test_context_graphs_warm_largest_first_and_profiling_tracks_nested_manager(
 ):
     from types import SimpleNamespace
 
-    from vllm.v1.worker.gpu.cudagraph_utils import _profiling_cudagraph_managers
+    from spark_ds41.runner.cudagraph import _profiling_cudagraph_managers
     from spark_ds41.spec_decode.dflash import DFlashSpeculator
 
     _no_graph_pool(monkeypatch)
