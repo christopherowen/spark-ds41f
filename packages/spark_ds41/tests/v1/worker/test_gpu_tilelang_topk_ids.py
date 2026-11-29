@@ -33,7 +33,7 @@ if not (
 pytest.importorskip("tilelang")
 
 from vllm.sampling_params import SamplingParams  # noqa: E402
-from vllm.v1.worker.gpu.sample import logprob  # noqa: E402
+from spark_ds41.sampling import logprob  # noqa: E402
 from spark_ds41.sampling import tilelang_sampling as tls  # noqa: E402
 from spark_ds41.sampling import tilelang_topk_ids as tki  # noqa: E402
 

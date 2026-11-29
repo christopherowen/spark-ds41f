@@ -67,7 +67,7 @@ def _ids(tokens: int, vocab: int, dtype: torch.dtype, seed: int):
 
 
 def _cuda(ids, weight, shard, out=None):
-    return ops.vocab_parallel_embedding(
+    res = ops.vocab_parallel_embedding(
         ids,
         weight,
         shard.org_vocab_start_index,
@@ -75,8 +75,11 @@ def _cuda(ids, weight, shard, out=None):
         shard.num_org_vocab_padding,
         shard.added_vocab_start_index,
         shard.added_vocab_end_index,
-        out=out,
     )
+    if out is not None:
+        out.copy_(res)
+        return out
+    return res
 
 
 def _tilelang(ids, weight, shard, out=None):

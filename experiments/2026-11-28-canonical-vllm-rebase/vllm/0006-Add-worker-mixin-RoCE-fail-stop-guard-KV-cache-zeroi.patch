@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Christopher Owen <3221756+christopherowen@users.noreply.github.com>
 Date: Sun, 29 Nov 2026 16:52:19 +0100
-Subject: [PATCH 6/9] Add worker mixin, RoCE fail-stop guard, KV-cache zeroing
+Subject: [PATCH] Add worker mixin, RoCE fail-stop guard, KV-cache zeroing
  skip, and workspace
 
 Wire SparkWorkerMixin into GPU Worker with RoCE fail-stop error attribution on
@@ -935,3 +935,6 @@ index 5abbcf56f..ec51876d1 100644
          self._locked: bool = False
  
      @staticmethod
+-- 
+2.43.0
+

@@ -1177,7 +1177,7 @@ def test_project_exchange_rows_bit_identical_and_overlapped(
         "get_tp_group",
         lambda: SimpleNamespace(
             device_communicator=SimpleNamespace(
-                pynccl_comm=local_comm.comm, b12x_ar_comm=None
+                pynccl_comm=local_comm.comm, roce_ar_comm=None
             )
         ),
     )
@@ -1441,7 +1441,7 @@ def test_engram_sp_forward_bit_identical_blocked_and_replicated(
         "get_tp_group",
         lambda: SimpleNamespace(
             device_communicator=SimpleNamespace(
-                pynccl_comm=local_comm.comm, b12x_ar_comm=None
+                pynccl_comm=local_comm.comm, roce_ar_comm=None
             )
         ),
     )
@@ -1983,7 +1983,7 @@ def test_tilelang_linear_apply_shards_single_cast_and_bit_exact(
 
 
 def test_gather_many_keeps_grouped_pynccl_beside_roce(monkeypatch):
-    """With ``b12x_ar_comm`` active and accepting every tensor, ``gather_many``
+    """With ``roce_ar_comm`` active and accepting every tensor, ``gather_many``
     still gathers them in one grouped ``pynccl_comm`` collective: the one-shot
     all-gather is not faster for these gathers."""
     layout = sp_prefill.SPRows(10, 3, 2)  # padded=12, local=4, real=2
@@ -2022,7 +2022,7 @@ def test_gather_many_keeps_grouped_pynccl_beside_roce(monkeypatch):
         "get_tp_group",
         lambda: SimpleNamespace(
             device_communicator=SimpleNamespace(
-                b12x_ar_comm=_Roce(), pynccl_comm=_PyNccl()
+                roce_ar_comm=_Roce(), pynccl_comm=_PyNccl()
             )
         ),
     )
@@ -2045,11 +2045,11 @@ def test_gather_many_keeps_grouped_pynccl_beside_roce(monkeypatch):
 
 
 def test_project_exchange_rows_roce_and_pynccl_coexistence(monkeypatch):
-    """When ``b12x_ar_comm`` is present alongside ``pynccl_comm``:
+    """When ``roce_ar_comm`` is present alongside ``pynccl_comm``:
     - ``_tp_pynccl_comm()`` remains available for multi-slice exchanges;
     - at ``slices == 1``, ``project_exchange_rows`` projects all rows in one call,
       runs ``then()`` and then the TP group's row exchange (``exchange_rows``, here
-      ``b12x_ar_comm.all_to_all_rows``, whose ``should_all_to_all_rows`` is True);
+      ``roce_ar_comm.all_to_all_rows``, whose ``should_all_to_all_rows`` is True);
     - at ``slices == 2`` (``T >= ENGRAM_SLICE_TOKENS``), ``project_exchange_rows`` uses
       the sliced ``copy_self=False`` exchange via ``pynccl_comm``."""
     world, total, block_cols = 3, 10, 4
@@ -2094,7 +2094,7 @@ def test_project_exchange_rows_roce_and_pynccl_coexistence(monkeypatch):
             "get_tp_group",
             lambda rc=roce: SimpleNamespace(
                 device_communicator=SimpleNamespace(
-                    b12x_ar_comm=rc, pynccl_comm=SimpleNamespace(disabled=False)
+                    roce_ar_comm=rc, pynccl_comm=SimpleNamespace(disabled=False)
                 )
             ),
         )
@@ -2123,7 +2123,7 @@ def test_project_exchange_rows_roce_and_pynccl_coexistence(monkeypatch):
                 inputs[s][rank * local : rank * local + real].view(torch.int16),
             )
 
-    # Case 2: slices == 2 with active b12x_ar_comm still routes sliced copy_self=False via pynccl_comm.
+    # Case 2: slices == 2 with active roce_ar_comm still routes sliced copy_self=False via pynccl_comm.
     fabric = _RowExchangeFabric(world)
     local_comm = threading.local()
 
@@ -2141,7 +2141,7 @@ def test_project_exchange_rows_roce_and_pynccl_coexistence(monkeypatch):
         "get_tp_group",
         lambda: SimpleNamespace(
             device_communicator=SimpleNamespace(
-                pynccl_comm=local_comm.comm, b12x_ar_comm=_RoceNoA2A()
+                pynccl_comm=local_comm.comm, roce_ar_comm=_RoceNoA2A()
             )
         ),
     )
@@ -2200,7 +2200,7 @@ def test_exchange_into_passes_send_and_recv_to_should_exchange(monkeypatch):
         "get_tp_group",
         lambda: SimpleNamespace(
             device_communicator=SimpleNamespace(
-                pynccl_comm=None, b12x_ar_comm=_RoceEx()
+                pynccl_comm=None, roce_ar_comm=_RoceEx()
             )
         ),
     )

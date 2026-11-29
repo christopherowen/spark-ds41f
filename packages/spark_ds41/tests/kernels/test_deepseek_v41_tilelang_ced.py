@@ -103,7 +103,7 @@ def test_ced_requests_final_chunks_keep_the_released_metadata(max_requests, nr):
     """Final prompt chunks and decode rows, whose per-chunk anchor (the frozen r6x
     kernel's) was the prompt end already: the floors ``replay_rows`` gives them
     reproduce that kernel's metadata, including padding."""
-    from benchmarks.kernels.ced_reference import _decoder_requests
+    from tests.kernels._ced_reference import _decoder_requests
     from spark_ds41.tilelang import ced
 
     nr = min(nr, max_requests)
@@ -171,7 +171,7 @@ def test_ced_requests_final_chunks_keep_the_released_metadata(max_requests, nr):
 
 def _triton_copy(source, indices, rows, scatter):
     """Triton's row copy, which the TileLang copy replaced (the benchmark's copy)."""
-    from benchmarks.kernels.ced_reference import _copy_rows
+    from tests.kernels._ced_reference import _copy_rows
 
     tail = tuple(source.shape[1:])
     width = math.prod(tail)
@@ -356,7 +356,7 @@ def test_ced_row_copy_preconditions():
 @pytest.mark.parametrize("padding", [0, 1, 127])
 def test_ced_indices_preserves_last_rows_and_padding(lengths, padding):
     """Compacted rows map to each request's suffix; padded rows map to -1."""
-    from benchmarks.kernels.ced_reference import _decoder_indices
+    from tests.kernels._ced_reference import _decoder_indices
     from spark_ds41.tilelang import ced
 
     nr = len(lengths)

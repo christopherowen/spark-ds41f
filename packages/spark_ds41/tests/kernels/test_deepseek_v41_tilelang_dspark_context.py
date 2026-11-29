@@ -433,7 +433,7 @@ def _target_manager(vllm_config, decode_query_len):
         vllm_config,
         torch.device("cpu"),
         CUDAGraphMode.FULL_AND_PIECEWISE,
-        decode_query_len=decode_query_len,
+        decode_query_lens={decode_query_len: vllm_config.scheduler_config.max_num_seqs},
         varlen_decode=True,
     )
     manager._graphs_captured = True

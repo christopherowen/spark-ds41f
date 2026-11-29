@@ -155,6 +155,93 @@ def file_source_tensor(source: FileTensorSource) -> torch.Tensor:
     return tensor
 
 
+def matches_weight_name_prefixes(name: str, prefixes: tuple[str, ...] | list[str]) -> bool:
+    return any(name.startswith(prefix) for prefix in prefixes)
+
+
+def filter_safetensors_files_by_weight_name_prefixes(
+    hf_weights_files: list[str],
+    hf_folder: str,
+    index_file: str,
+    weight_name_prefixes: tuple[str, ...] | list[str] | None,
+) -> list[str]:
+    import json
+    import os
+    from vllm.logger import init_logger
+
+    if not weight_name_prefixes:
+        return hf_weights_files
+
+    index_file_name = os.path.join(hf_folder, index_file)
+    if not os.path.isfile(index_file_name):
+        return hf_weights_files
+
+    with open(index_file_name, encoding="utf-8") as f:
+        weight_map = json.load(f)["weight_map"]
+
+    weight_files_for_prefixes = {
+        os.path.join(hf_folder, filename)
+        for weight_name, filename in weight_map.items()
+        if matches_weight_name_prefixes(weight_name, weight_name_prefixes)
+    }
+    if not weight_files_for_prefixes:
+        raise RuntimeError(
+            "The safetensors index does not contain any checkpoint tensors "
+            f"matching prefixes: {tuple(weight_name_prefixes)}"
+        )
+
+    filtered_files = [f for f in hf_weights_files if f in weight_files_for_prefixes]
+    init_logger("vllm.model_executor.model_loader.weight_utils").info_once(
+        "Safetensors index filter selected %d/%d checkpoint shards.",
+        len(filtered_files),
+        len(hf_weights_files),
+    )
+    return filtered_files
+
+
+def file_backed_safetensors_weights_iterator(
+    hf_weights_files: list[str],
+    ordinary_iterator: Callable[[list[str]], Iterator[tuple[str, torch.Tensor]]],
+    file_weight_filter: Callable[[str], bool],
+    *,
+    weight_name_prefixes: tuple[str, ...] | list[str] | None = None,
+    local_expert_ids: set[int] | None = None,
+    tensor_order: str = "name",
+) -> Iterator[tuple[str, torch.Tensor]]:
+    from safetensors import safe_open
+    from vllm.model_executor.model_loader.ep_weight_filter import should_skip_weight
+
+    ordinary_files: list[str] = []
+    for path in hf_weights_files:
+        sources = safetensors_file_sources(path)
+        file_names = {name for name in sources if file_weight_filter(name)}
+        if not file_names:
+            ordinary_files.append(path)
+            continue
+        if ordinary_files:
+            yield from ordinary_iterator(ordinary_files)
+            ordinary_files = []
+        names = list(sources)
+        if tensor_order == "name":
+            names.sort()
+        elif tensor_order == "offset":
+            names.sort(key=lambda n: sources[n].offset)
+        with safe_open(path, framework="pt") as f:
+            for name in names:
+                if weight_name_prefixes and not matches_weight_name_prefixes(
+                    name, weight_name_prefixes
+                ):
+                    continue
+                if should_skip_weight(name, local_expert_ids):
+                    continue
+                if name in file_names:
+                    yield name, file_source_tensor(sources[name])
+                else:
+                    yield name, f.get_tensor(name)
+    if ordinary_files:
+        yield from ordinary_iterator(ordinary_files)
+
+
 def rebind_parameter(
     layer: torch.nn.Module,
     param_name: str,

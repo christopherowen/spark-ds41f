@@ -1166,7 +1166,7 @@ def test_ranks_budget_the_schedulers_drafts_alike(monkeypatch):
     ranks budget the same step, drafts per request and device layout."""
     from types import SimpleNamespace
 
-    from vllm.v1.worker.gpu.spec_decode import adaptive_verification
+    from spark_ds41.spec_decode import adaptive_verification
 
     monkeypatch.setattr(
         adaptive_verification, "get_tp_group", lambda: SimpleNamespace(world_size=1)
@@ -1266,7 +1266,7 @@ def test_verification_through_copy_growth_shrinkage_and_slot_reuse(monkeypatch):
     and a request that takes the slot next starts afresh and decodes its own."""
     from types import SimpleNamespace
 
-    from vllm.v1.worker.gpu.spec_decode import adaptive_verification
+    from spark_ds41.spec_decode import adaptive_verification
 
     monkeypatch.setattr(
         adaptive_verification, "get_tp_group", lambda: SimpleNamespace(world_size=1)

@@ -10,7 +10,7 @@ from types import SimpleNamespace
 import pytest
 import torch
 
-from vllm.v1.worker.gpu.spec_decode import acceptance_estimator as ae
+from spark_ds41.spec_decode import acceptance_estimator as ae
 
 
 def test_add_margin_is_the_log_odds_sum():

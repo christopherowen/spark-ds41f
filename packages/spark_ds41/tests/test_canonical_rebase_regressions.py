@@ -225,3 +225,38 @@ def test_base_serving_glp_steering_marks_and_reports_alias(
     serving._mark_steering(base_req, sp_spoofed)
     assert weightless.is_marked(sp_spoofed) is False
     assert sp_spoofed.extra_args == {"keep": 1}
+
+
+def test_engram_compute_hash_and_image_media_downscale_and_warmup_decorator(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from io import BytesIO
+
+    from PIL import Image
+
+    import vllm.envs as envs
+    from vllm.config.engram import EngramConfig
+    from vllm.multimodal.media.base import MediaDecodedBudget
+    from vllm.multimodal.media.image import ImageMediaIO, _LazyPILImage
+    from vllm.v1.worker.gpu import warmup as warmup_mod
+
+    h1 = EngramConfig(table_memory="disk", projection_tp=True).compute_hash()
+    h2 = EngramConfig(table_memory="device", projection_tp=True).compute_hash()
+    assert isinstance(h1, str) and len(h1) > 0 and h1 != h2
+
+    # warmup_kernels must remain decorated with @torch.inference_mode()
+    assert hasattr(warmup_mod.warmup_kernels, "__wrapped__")
+
+    # ImageMediaIO transparently downscales oversized images and caches repeat loads
+    monkeypatch.setattr(envs, "VLLM_MAX_IMAGE_PIXELS", 64 * 64)
+    buf = BytesIO()
+    Image.new("RGB", (256, 128), color=(12, 34, 56)).save(buf, format="PNG")
+    raw = buf.getvalue()
+    budget = MediaDecodedBudget(limit_bytes=1024 * 1024)
+    media_io = ImageMediaIO("RGB", decoded_budget=budget)
+    first = media_io.load_bytes(raw)
+    assert first.media.size[0] * first.media.size[1] <= 64 * 64
+    assert first.io_config == {"max_pixels": 64 * 64}
+    second = media_io.load_bytes(raw)
+    assert isinstance(second.media, _LazyPILImage)
+    assert not second.media.is_materialized

@@ -1,15 +1,44 @@
 """Spark scheduler helpers: prefill_yield=short (deep-context chunk stepping,
-elapsed-stall K=2 decode interleave, short-probe admission), max_parallel_prefills,
-and continues_prefill for late admission."""
+elapsed-stall K=2 decode interleave, short-probe admission, first-decode-due),
+max_parallel_prefills, continues_prefill for late admission, copy-draft
+placeholder widening, and attention-sink provisional draft-zero helpers."""
 
 from __future__ import annotations
 
 import time
 from typing import TYPE_CHECKING, Any
 
+import numpy as np
+
 if TYPE_CHECKING:
     from vllm.v1.core.sched.output import SchedulerOutput
+    from vllm.v1.metrics.stats import SinkStats
+    from vllm.v1.outputs import LogprobsLists
     from vllm.v1.request import Request
+
+
+def concat_logprobs(first: "LogprobsLists", second: "LogprobsLists") -> "LogprobsLists":
+    """Rows of two steps, whose widths follow each step's largest logprobs
+    request; the narrower rows are padded past every request's own columns."""
+    from vllm.v1.outputs import LogprobsLists
+
+    width = max(first.logprobs.shape[1], second.logprobs.shape[1])
+
+    def pad(array: np.ndarray, value: float) -> np.ndarray:
+        return np.pad(
+            array, ((0, 0), (0, width - array.shape[1])), constant_values=value
+        )
+
+    return LogprobsLists(
+        np.concatenate(
+            [pad(first.logprob_token_ids, 0), pad(second.logprob_token_ids, 0)]
+        ),
+        np.concatenate(
+            [pad(first.logprobs, float("-inf")), pad(second.logprobs, float("-inf"))]
+        ),
+        np.concatenate([first.sampled_token_ranks, second.sampled_token_ranks]),
+        None,
+    )
 
 
 class SparkSchedulerMixin:
@@ -26,6 +55,22 @@ class SparkSchedulerMixin:
     _PREFILL_WALL_CLOCK_MIN_S: float = 0.05
 
     def _spark_init_scheduler(self) -> None:
+        from spark_ds41.sampling.sink import SinkConfig
+
+        self.sink_config = SinkConfig.for_model(self.vllm_config)
+        self.sink_rejection: bool = bool(
+            self.sink_config is not None and self.sink_config.rejection
+        )
+        if self.sink_rejection and self.num_sampled_tokens_per_step != 1:
+            raise ValueError(
+                "Sink rejection holds back the token each step samples; "
+                "diffusion models sample none."
+            )
+        spec_cfg = getattr(self.vllm_config, "speculative_config", None)
+        self.enable_adaptive_verification: bool = bool(
+            spec_cfg is not None
+            and getattr(spec_cfg, "enable_adaptive_verification", False)
+        )
         self.prefill_yield: bool = (
             getattr(self.scheduler_config, "prefill_yield", "none") == "short"
         )
@@ -36,6 +81,7 @@ class SparkSchedulerMixin:
             getattr(self.scheduler_config, "max_parallel_prefills", 0) or 0
         )
         self._prefill_yield_since: dict[str, float] = {}
+        self._first_decode_due: set[str] = set()
         self._last_prefill_step_at: float | None = None
         self._last_prefill_step_est_s: float = 0.0
         self._last_prefill_output_id: int | None = None
@@ -51,6 +97,41 @@ class SparkSchedulerMixin:
                 return True
         return False
 
+    def _context_aware_chunk_threshold(
+        self,
+        num_computed_tokens: int,
+        num_runnable_decodes: int = 0,
+    ) -> int:
+        base_threshold = int(
+            getattr(self.scheduler_config, "long_prefill_token_threshold", 0) or 0
+        )
+        if (
+            base_threshold <= 0
+            or num_runnable_decodes <= 0
+            or not getattr(self, "prefill_yield", False)
+        ):
+            return base_threshold
+        if num_computed_tokens >= self._ULTRA_DEEP_CONTEXT_THRESHOLD_TOKENS:
+            return min(base_threshold, self._ULTRA_DEEP_CONTEXT_CHUNK_TIER)
+        if num_computed_tokens >= self._DEEP_CONTEXT_THRESHOLD_TOKENS:
+            return min(base_threshold, self._DEEP_CONTEXT_CHUNK_TIER)
+        return base_threshold
+
+    def _aligned_prefill_chunk(
+        self,
+        num_computed_tokens: int,
+        num_new_tokens: int,
+        num_runnable_decodes: int = 0,
+    ) -> int:
+        """The prefill chunk that ends at the next multiple of the active
+        long-prefill threshold, or at the prompt end."""
+        threshold = SparkSchedulerMixin._context_aware_chunk_threshold(
+            self, num_computed_tokens, num_runnable_decodes
+        )
+        if threshold <= 0:
+            return num_new_tokens
+        return min(num_new_tokens, threshold - num_computed_tokens % threshold)
+
     def _spark_context_aware_chunk_threshold(
         self,
         request: Request,
@@ -63,10 +144,10 @@ class SparkSchedulerMixin:
             or not getattr(self, "prefill_yield", False)
         ):
             return base_threshold
-        prompt_len = request.num_prompt_tokens
-        if prompt_len >= self._ULTRA_DEEP_CONTEXT_THRESHOLD_TOKENS:
+        depth = max(request.num_prompt_tokens, request.num_computed_tokens)
+        if depth >= self._ULTRA_DEEP_CONTEXT_THRESHOLD_TOKENS:
             return min(base_threshold, self._ULTRA_DEEP_CONTEXT_CHUNK_TIER)
-        if prompt_len >= self._DEEP_CONTEXT_THRESHOLD_TOKENS:
+        if depth >= self._DEEP_CONTEXT_THRESHOLD_TOKENS:
             return min(base_threshold, self._DEEP_CONTEXT_CHUNK_TIER)
         return base_threshold
 
@@ -99,6 +180,12 @@ class SparkSchedulerMixin:
         cap = token_budget
         if long_prefill_threshold > 0:
             cap = min(cap, long_prefill_threshold)
+            if getattr(self.scheduler_config, "align_prefill_chunks", False):
+                cap = min(
+                    cap,
+                    long_prefill_threshold
+                    - num_computed_tokens % long_prefill_threshold,
+                )
         return remaining <= cap
 
     def _spark_short_prefill_waiting(
@@ -113,7 +200,17 @@ class SparkSchedulerMixin:
             cap = min(cap, long_prefill_threshold)
         for req in self.waiting:
             remaining = req.num_tokens - req.num_computed_tokens
-            if 0 < remaining <= cap:
+            req_cap = cap
+            if (
+                long_prefill_threshold > 0
+                and getattr(self.scheduler_config, "align_prefill_chunks", False)
+            ):
+                req_cap = min(
+                    req_cap,
+                    long_prefill_threshold
+                    - req.num_computed_tokens % long_prefill_threshold,
+                )
+            if 0 < remaining <= req_cap:
                 return True
         return False
 
@@ -166,6 +263,10 @@ class SparkSchedulerMixin:
             and has_inflight_multi_chunk_prefill
             and self._prefill_decode_interleave_remaining > 0
         )
+        first_decode_due = (
+            getattr(self, "sink_rejection", False)
+            and any(r.request_id in self._first_decode_due for r in self.running)
+        )
         admission_open = (
             len(self.running) + self.num_waiting_for_streaming_input
             < self.max_num_running_reqs
@@ -175,7 +276,7 @@ class SparkSchedulerMixin:
             and bool(self.waiting)
             and self._spark_short_prefill_waiting(long_prefill_threshold, token_budget)
         )
-        yield_long = interleave_decode_due or short_waiting
+        yield_long = interleave_decode_due or short_waiting or first_decode_due
         return (
             yield_now,
             interleave_decode_due,
@@ -219,7 +320,8 @@ class SparkSchedulerMixin:
     def _spark_forget_request(self, request_id: str) -> None:
         if hasattr(self, "_prefill_yield_since"):
             self._prefill_yield_since.pop(request_id, None)
-
+        if hasattr(self, "_first_decode_due"):
+            self._first_decode_due.discard(request_id)
 
     def _spark_compute_copy_rows_left(self) -> int:
         if not getattr(self, "copy_drafts", False):
@@ -228,30 +330,149 @@ class SparkSchedulerMixin:
             return 0
         slots = min(
             self.max_num_running_reqs,
-            len(self.running) + len(self.waiting) + len(getattr(self, "skipped_waiting", ())),
+            len(self.running)
+            + len(self.waiting)
+            + len(getattr(self, "skipped_waiting", ())),
         )
         uniform_rows = slots * (1 + self.num_spec_tokens)
         return max(0, getattr(self, "max_decode_rows", uniform_rows) - uniform_rows)
 
+    def _max_decode_new_tokens(self, request: Any) -> int | None:
+        if (
+            not getattr(self, "enable_adaptive_verification", False)
+            or request.is_prefill_chunk
+            or getattr(request, "max_tokens", None) is None
+            or getattr(request, "num_prompt_tokens", None) is None
+        ):
+            return None
+        min_in_flight = (
+            self._min_in_flight_output_tokens(request)
+            if request.num_output_placeholders > 0
+            and hasattr(self, "_min_in_flight_output_tokens")
+            else (1 if request.num_output_placeholders > 0 else 0)
+        )
+        min_computed_tokens = request.num_computed_tokens - max(
+            0, request.num_output_placeholders - min_in_flight
+        )
+        max_model_tokens = (
+            self.max_model_len
+            - request.num_computed_tokens
+            - self.num_sampled_tokens_per_step
+        )
+        max_output_tokens = (
+            request.num_prompt_tokens
+            + request.max_tokens
+            - min_computed_tokens
+            - (
+                0
+                if getattr(self, "sink_rejection", False)
+                else self.num_sampled_tokens_per_step
+            )
+        )
+        return max(1, min(max_model_tokens, max_output_tokens))
+
     def _spark_widen_copy_placeholders(self, request: Any, rows_left: int) -> int:
         placeholders = request.spec_token_ids
+        base = self.num_spec_tokens + int(getattr(self, "sink_rejection", False))
         if (
-            not placeholders
-            or len(placeholders) != self.num_spec_tokens
+            request.is_prefill_chunk
+            or getattr(request, "force_thinking_end", False)
+            or len(placeholders) < base
             or placeholders[-1] != -1
         ):
             return 0
         alloc = getattr(request, "copy_draft_alloc", 0)
-        if alloc <= self.num_spec_tokens:
-            return 0
-        max_new_tokens = (
-            self._max_decode_new_tokens(request)
-            if hasattr(self, "_max_decode_new_tokens")
-            else None
-        )
+        target = min(max(alloc, self.num_spec_tokens), self.num_verification_tokens)
+        max_new_tokens = self._max_decode_new_tokens(request)
         if max_new_tokens is not None:
-            alloc = min(alloc, max_new_tokens - 1)
-        rows = max(0, min(alloc - self.num_spec_tokens, rows_left))
-        if rows > 0:
-            request.spec_token_ids = [-1] * (self.num_spec_tokens + rows)
-        return rows
+            target = min(target, max(0, max_new_tokens - 1))
+        extra = max(0, min(target - self.num_spec_tokens, rows_left))
+        want = base + extra
+        if len(placeholders) != want:
+            request.spec_token_ids = [-1] * want
+        return extra
+
+    def _observe_sink_event(
+        self, request: Request, event: Any, sink_stats: "SinkStats"
+    ) -> None:
+        """Counts one request's sink event of this step and logs it."""
+        from spark_ds41.sampling.sink import SinkRow
+        from vllm.logger import init_logger
+        from vllm.v1.metrics.stats import RequestSinkMetrics
+
+        sink_stats.observe(event)
+        if request.sink_metrics is None:
+            request.sink_metrics = RequestSinkMetrics()
+        request.sink_metrics.observe(event)
+        first = request.num_output_tokens
+        if not (getattr(self, "sink_rejection", False) and event.row0 == SinkRow.DRAFT_ZERO):
+            first -= 1
+        cut_note = (
+            f", cut at row {event.cut_row}" if getattr(event, "cut_row", -1) >= 0 else ""
+        )
+        from vllm.v1.core.sched import scheduler as _sched_mod
+
+        _sched_mod.logger.info(
+            "Sink: request %s, next output position %d: %s row %s, %d drafter "
+            "row(s) flagged%s, value %g at output position %d (row %d)",
+            request.request_id,
+            request.num_output_tokens,
+            event.row0.label,
+            event.outcome.name.lower(),
+            event.num_drafter_flags,
+            cut_note,
+            event.value,
+            first + event.value_row,
+            event.value_row,
+        )
+
+    def _sink_logprobs(
+        self,
+        request: Request,
+        logprobs: "LogprobsLists",
+        req_index: int,
+        generated_token_ids: list[int],
+        draft_zero: bool,
+        sink_event: Any,
+    ) -> "LogprobsLists":
+        """One logprobs row per generated token. Draft zero's is the row kept
+        from the step that sampled it; a rejected draft zero's replacement
+        takes that row with its own token, logprob and rank in the same
+        distribution."""
+        from spark_ds41.sampling.sink import SinkOutcome
+        from vllm.v1.outputs import LogprobsLists
+
+        kept = request.sink_provisional_logprobs
+        if sink_event is not None and sink_event.outcome == SinkOutcome.REJECTED:
+            assert kept is not None and sink_event.recovered_logprob is not None, (
+                request.request_id
+            )
+            token_ids = kept.logprob_token_ids.copy()
+            values = kept.logprobs.copy()
+            token_ids[0, 0] = generated_token_ids[0]
+            values[0, 0] = sink_event.recovered_logprob
+            ranks = np.array([sink_event.recovered_rank])
+            return LogprobsLists(token_ids, values, ranks, None)
+        draft_zero = draft_zero and len(generated_token_ids) > 1
+        step = logprobs.slice_request(req_index, len(generated_token_ids) - draft_zero)
+        if not draft_zero:
+            return step
+        assert kept is not None, request.request_id
+        return concat_logprobs(kept, step)
+
+    def _hold_sink_provisional(
+        self, request: Request, token_id: int, logprobs: "LogprobsLists | None"
+    ) -> None:
+        """Holds the step's last sampled token back as the request's
+        provisional token: its next step verifies it as draft zero."""
+        request.sink_provisional = token_id
+        request.sink_provisional_logprobs = logprobs
+        # Synchronous scheduling: the drafter's tokens follow it
+        # (update_draft_token_ids).
+        request.spec_token_ids = [token_id]
+
+    @staticmethod
+    def _drop_sink_provisional(request: Request) -> None:
+        request.sink_provisional = None
+        request.sink_provisional_logprobs = None
+        request.sink_draft_zero = False

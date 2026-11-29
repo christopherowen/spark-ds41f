@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Christopher Owen <3221756+christopherowen@users.noreply.github.com>
 Date: Sun, 29 Nov 2026 16:50:07 +0100
-Subject: [PATCH 1/9] Add Spark runtime configuration, environment flags, and
+Subject: [PATCH] Add Spark runtime configuration, environment flags, and
  sampling params
 
 Pin tilelang==0.1.16 in requirements/cuda.txt and expose Spark DS4.1 runtime
@@ -17,7 +17,8 @@ Tests: tests/test_vllm_canonical_seams.py; packages/spark_ds41/tests/
 Upstream status: Local deployment integration seam.
 ---
  requirements/cuda.txt        |   2 +-
- vllm/config/engram.py        |  11 ++
+ vllm/_custom_ops.py          |  14 +--
+ vllm/config/engram.py        |  23 ++++-
  vllm/config/kernel.py        |   2 +
  vllm/config/model.py         |  15 +++
  vllm/config/observability.py |   2 +-
@@ -25,10 +26,10 @@ Upstream status: Local deployment integration seam.
  vllm/config/speculative.py   | 108 ++++++++++++++++++++
  vllm/config/vllm.py          | 110 ++++++++++++++++++--
  vllm/engine/arg_utils.py     |  29 ++++++
- vllm/envs.py                 | 190 +++++++++++++++++++++++++++++++++++
+ vllm/envs.py                 | 193 +++++++++++++++++++++++++++++++++++
  vllm/forward_context.py      |  12 +++
  vllm/sampling_params.py      |   4 +
- 12 files changed, 482 insertions(+), 10 deletions(-)
+ 13 files changed, 504 insertions(+), 17 deletions(-)
 
 diff --git a/requirements/cuda.txt b/requirements/cuda.txt
 index 4a8d286e4..86a3943bc 100644
@@ -43,8 +44,40 @@ index 4a8d286e4..86a3943bc 100644
  # >=1.31.0 keeps execution plans alive for the CUDA graphs recorded from them
  # (NVIDIA/cudnn-frontend#1195); older versions can replay an unloaded kernel.
  # <1.33 because FlashInfer 0.7.4's cuDNN linear attention unpacks three results
+diff --git a/vllm/_custom_ops.py b/vllm/_custom_ops.py
+index 30690dd10..c873e2d7c 100644
+--- a/vllm/_custom_ops.py
++++ b/vllm/_custom_ops.py
+@@ -232,6 +232,7 @@ def vocab_parallel_embedding(
+     num_org_vocab_padding: int,
+     added_vocab_start_index: int,
+     added_vocab_end_index: int,
++    out: torch.Tensor | None = None,
+ ) -> torch.Tensor:
+     """Gather the embedding rows owned by this rank, zeros for the others.
+ 
+@@ -255,12 +256,13 @@ def vocab_parallel_embedding(
+         `[num_tokens, embedding_dim]` partial embeddings.
+ 
+     """
+-    out = torch.empty(
+-        input_ids.shape[0],
+-        weight.shape[1],
+-        dtype=weight.dtype,
+-        device=weight.device,
+-    )
++    if out is None:
++        out = torch.empty(
++            input_ids.shape[0],
++            weight.shape[1],
++            dtype=weight.dtype,
++            device=weight.device,
++        )
+     torch.ops._C.vocab_parallel_embedding(
+         out,
+         input_ids,
 diff --git a/vllm/config/engram.py b/vllm/config/engram.py
-index 93507db76..441c38766 100644
+index 93507db76..1d8ed4037 100644
 --- a/vllm/config/engram.py
 +++ b/vllm/config/engram.py
 @@ -48,6 +48,13 @@ class EngramConfig:
@@ -72,6 +105,23 @@ index 93507db76..441c38766 100644
          if self.dp_shared_memory and not self.cpu_offload:
              raise ValueError("dp_shared_memory requires cpu_offload=True")
          if self.use_thp and (not self.cpu_offload or self.dp_shared_memory):
+@@ -252,5 +263,15 @@ class EngramConfig:
+         # The store only matters at startup; a per-launch path must not
+         # invalidate the compile cache.
+         return get_compile_factors(
+-            self, {"peer_group_store", "peer_group_rdma_inflight"}
++            self,
++            {
++                "peer_group_store",
++                "peer_group_rdma_inflight",
++                "disk_resident_scales",
++            },
+         )
++
++    def compute_hash(self) -> str:
++        from vllm.config.utils import hash_factors
++
++        return hash_factors(self.compile_factors())
 diff --git a/vllm/config/kernel.py b/vllm/config/kernel.py
 index 60cc7a03b..b656d7a34 100644
 --- a/vllm/config/kernel.py
@@ -537,7 +587,7 @@ index e39bed0fb..cc136d689 100644
                  self.long_prefill_token_threshold_adaptive
              ),
 diff --git a/vllm/envs.py b/vllm/envs.py
-index b5a83e53b..a7ebe7c6b 100644
+index b5a83e53b..f89210a5f 100644
 --- a/vllm/envs.py
 +++ b/vllm/envs.py
 @@ -364,6 +364,60 @@ if TYPE_CHECKING:
@@ -744,6 +794,16 @@ index b5a83e53b..a7ebe7c6b 100644
  }
  
  
+@@ -2542,6 +2732,9 @@ def compile_factors() -> dict[str, object]:
+         "VLLM_CACHE_ROOT",
+         # Runtime memory-plan persistence; does not affect compiled graphs.
+         "VLLM_ENABLE_STARTUP_PLAN",
++        "VLLM_SINK_DETECTOR_THRESHOLD",
++        "VLLM_SINK_REJECTION_MAX_RETRIES",
++        "VLLM_SINK_DETECTOR_CHECK_RANKS",
+         # Location-only derived paths: where a cache/config directory lives
+         # cannot affect compiled artifacts, and hashing them means relocating
+         # HOME or the XDG roots silently invalidates every compile cache
 diff --git a/vllm/forward_context.py b/vllm/forward_context.py
 index eb25b32a6..255e41eb0 100644
 --- a/vllm/forward_context.py
@@ -810,3 +870,6 @@ index 2d025fef3..c75049346 100644
  
          if self.stop is None:
              self.stop = []
+-- 
+2.43.0
+

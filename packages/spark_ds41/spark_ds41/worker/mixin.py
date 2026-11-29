@@ -493,7 +493,7 @@ class SparkWorkerMixin:
             try:
                 reserved = int(torch.cuda.memory_reserved(self.device))
                 allocated = int(torch.cuda.memory_allocated(self.device))
-                if reserved > 0 or (isinstance(anchor, torch.Tensor) and anchor.is_cuda):
+                if isinstance(anchor, torch.Tensor) and anchor.is_cuda:
                     return max(0, reserved - allocated)
             except Exception:
                 pass

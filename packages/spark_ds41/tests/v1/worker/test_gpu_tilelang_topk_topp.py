@@ -16,7 +16,7 @@ pytest.importorskip("triton")
 pytest.importorskip("tilelang")
 
 from vllm.utils.platform_utils import num_compute_units  # noqa: E402
-from vllm.v1.sample.ops.topk_topp_triton import (  # noqa: E402
+from tests.v1.worker._topk_topp_triton_ref import (  # noqa: E402
     _topp_split_count,
     apply_top_k_top_p_triton,
 )

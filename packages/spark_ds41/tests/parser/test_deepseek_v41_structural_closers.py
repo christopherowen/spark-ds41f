@@ -374,7 +374,9 @@ def test_kill_switch_restores_previous_parser_and_fails_fixed(
     tokenizer, tokenizer_path: str
 ) -> None:
     probe = f"""
-import json
+import json, sys
+sys.path.insert(0, {str(Path(__file__).resolve().parents[2])!r})
+import tests.conftest  # noqa: F401
 from vllm.tokenizers import get_tokenizer
 from tests.parser.test_deepseek_v41_structural_closers import (
     CASES, UNCHANGED, FIXED, _run_nonstream, _run_stream, _calls_of,

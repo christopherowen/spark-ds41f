@@ -740,10 +740,15 @@ def test_buddy_sponge_retention_buddy_cap_refresh_views_and_dummy_zeroing(tmp_pa
         initialize_single_dummy_weight,
     )
 
-    packed = torch.full((256, 64), 173, dtype=torch.uint8, device="cuda")
-    initialize_single_dummy_weight(packed)
-    assert int(packed.max().item()) == 0
-    del packed
+    packed_a = torch.full((256, 64), 173, dtype=torch.uint8, device="cuda")
+    packed_b = torch.full((256, 64), 42, dtype=torch.uint8, device="cuda")
+    initialize_single_dummy_weight(packed_a)
+    initialize_single_dummy_weight(packed_b)
+    assert torch.equal(packed_a, packed_b)
+    int_param = torch.full((256, 64), 173, dtype=torch.int32, device="cuda")
+    initialize_single_dummy_weight(int_param)
+    assert int(int_param.abs().max().item()) == 0
+    del packed_a, packed_b, int_param
 
     # 1. Verify buddy_cap keeps >= required_bytes + reserve_high in >= 64 KiB pools
     # when high_target_bytes < required_bytes so allocations never fall into order-4 reclaim.

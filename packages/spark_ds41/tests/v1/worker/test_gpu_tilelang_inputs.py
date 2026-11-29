@@ -31,14 +31,12 @@ from vllm.triton_utils import triton  # noqa: E402
 from vllm.v1.attention.backends.utils import PAD_SLOT_ID  # noqa: E402
 from vllm.v1.worker.gpu import input_batch as ib  # noqa: E402
 from spark_ds41.sampling import tilelang_inputs as tli  # noqa: E402
-from vllm.v1.worker.gpu.block_table import (  # noqa: E402
-    BlockTables,
+from vllm.v1.worker.gpu.block_table import BlockTables  # noqa: E402
+from vllm.v1.worker.gpu.buffer_utils import StagedWriteTensor  # noqa: E402
+from spark_ds41.sampling._triton_refs import (  # noqa: E402
+    _apply_write_kernel,
     _compute_slot_mappings_kernel,
     _gather_block_tables_kernel,
-)
-from vllm.v1.worker.gpu.buffer_utils import (  # noqa: E402
-    StagedWriteTensor,
-    _apply_write_kernel,
 )
 from spark_ds41.spec_decode import dflash  # noqa: E402
 from vllm.v1.worker.utils import (  # noqa: E402

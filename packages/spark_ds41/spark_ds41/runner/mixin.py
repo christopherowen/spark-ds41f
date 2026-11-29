@@ -80,6 +80,9 @@ from vllm.v1.worker.gpu.attn_utils import get_shared_kv_cache_layers
 from vllm.v1.worker.utils import add_kv_sharing_layers_to_kv_cache_groups
 from vllm.v1.worker.gpu.sample.output import SamplerOutput
 from vllm.v1.worker.gpu.sample.sampler import Sampler
+from spark_ds41.sampling.rejection_sampler import (
+    RejectionSampler as SparkRejectionSampler,
+)
 from spark_ds41.spec_decode.dflash import DFlashSpeculator, DraftBlockTableLayout
 from vllm.v1.worker.gpu.spec_decode.rejection_sampler import RejectionSampler
 from vllm.v1.worker.gpu.spec_decode.speculator import DraftModelSpeculator
@@ -837,7 +840,8 @@ class SparkModelRunnerMixin:
             head = getattr(language_model, "lm_head", None)
             self._greedy_verification = bool(
                 os.environ.get("VLLM_GREEDY_VERIFICATION", "1") == "1"
-                and type(self.rejection_sampler) is RejectionSampler
+                and type(self.rejection_sampler)
+                in (RejectionSampler, SparkRejectionSampler)
                 and self.rejection_sampler.watermark_key is None
                 and self.rejection_sampler.synthetic_conditional_rates is None
                 and self.sampler is not None
@@ -2019,6 +2023,130 @@ class SparkModelRunnerMixin:
             == "DeepseekV41ForCausalLM"
         )
 
+    def _spark_dummy_sampler_run(
+        self, hidden_states: torch.Tensor, dummy_input_batch: InputBatch
+    ) -> None:
+        num_reqs = hidden_states.shape[0]
+        if self._greedy_verification_available():
+            assert self.rejection_sampler is not None
+            head = self._language_model().lm_head
+            shard = head.shard_indices
+            tp_size = get_tensor_model_parallel_world_size()
+            pairs = vocab_parallel_pairs(
+                self.model.compute_logits_local(hidden_states),
+                shard.num_org_elements,
+                shard.org_vocab_start_index,
+                tp_size,
+            )
+            if hasattr(head, "tilelang_vocab_greedy"):
+                pairs = vocab_parallel_pairs_from_head(
+                    head,
+                    hidden_states,
+                    shard.num_org_elements,
+                    shard.org_vocab_start_index,
+                    tp_size,
+                )
+                if (
+                    self.sink is not None
+                    and self.sink.rejection
+                    and hasattr(head, "packed_bf16_exponent_base")
+                    and self.sink.num_candidates <= 16
+                ):
+                    dummy_drafts = self.input_buffers.input_ids[:num_reqs]
+                    dummy_flags = torch.zeros(
+                        num_reqs, dtype=torch.int8, device=self.device
+                    )
+                    cut_cols = self.sink.cut_cols(
+                        dummy_flags,
+                        dummy_drafts,
+                        dummy_input_batch.cu_num_logits,
+                        num_reqs,
+                        shard.org_vocab_start_index,
+                        shard.num_org_elements,
+                    )
+                    pairs, dummy_topk = vocab_parallel_pairs_from_head(
+                        head,
+                        hidden_states,
+                        shard.num_org_elements,
+                        shard.org_vocab_start_index,
+                        tp_size,
+                        cut_cols=cut_cols,
+                        top_k=self.sink.num_candidates,
+                    )
+                    dummy_sampled, dummy_num_sampled = greedy_rejection_sample(
+                        pairs,
+                        dummy_drafts,
+                        dummy_input_batch.cu_num_logits,
+                        self.rejection_sampler.num_speculative_steps,
+                    )
+                    self.sink.alternates_of_greedy_top_candidates(
+                        dummy_topk,
+                        dummy_input_batch.cu_num_logits,
+                        dummy_num_sampled,
+                        dummy_sampled,
+                        tp_size,
+                    )
+            num_draft_steps = getattr(
+                self, "num_draft_steps", self.rejection_sampler.num_speculative_steps
+            )
+            for steps in dict.fromkeys(
+                (num_draft_steps, self.rejection_sampler.num_speculative_steps)
+                if num_draft_steps > 0
+                else (self.rejection_sampler.num_speculative_steps,)
+            ):
+                greedy_rejection_sample(
+                    pairs,
+                    self.input_buffers.input_ids[:num_reqs],
+                    dummy_input_batch.cu_num_logits,
+                    steps,
+                )
+        if self._sampled_verification_available():
+            assert self.rejection_sampler is not None and self.sampler is not None
+            head = self._language_model().lm_head
+            shard = head.shard_indices
+            tp_size = get_tensor_model_parallel_world_size()
+            local_logits = self.model.compute_logits_local(hidden_states)
+            dummy_input_batch.ensure_expanded_idx_mapping(self.input_buffers)
+            draft_sampled, pos = logits_rows(dummy_input_batch)
+            num_draft_steps = getattr(
+                self, "num_draft_steps", self.rejection_sampler.num_speculative_steps
+            )
+            for steps in dict.fromkeys(
+                (num_draft_steps, self.rejection_sampler.num_speculative_steps)
+                if num_draft_steps > 0
+                else (self.rejection_sampler.num_speculative_steps,)
+            ):
+                sampled_rejection_sample_from_shards(
+                    local_logits,
+                    draft_sampled,
+                    dummy_input_batch.cu_num_logits,
+                    pos,
+                    dummy_input_batch.idx_mapping,
+                    dummy_input_batch.expanded_idx_mapping,
+                    dummy_input_batch.expanded_local_pos,
+                    self.sampler.sampling_states.temperature.gpu,
+                    self.sampler.sampling_states.seeds.gpu,
+                    self.rejection_sampler.num_speculative_steps,
+                    shard.num_org_elements,
+                    shard.org_vocab_start_index,
+                    self.vocab_size,
+                    tp_size,
+                    kernel_steps=steps,
+                    apply_temperature=True,
+                )
+            sample_tokens_from_shards(
+                local_logits,
+                dummy_input_batch.cu_num_logits,
+                pos,
+                dummy_input_batch.expanded_idx_mapping,
+                self.sampler.sampling_states.temperature.gpu,
+                self.sampler.sampling_states.seeds.gpu,
+                shard.num_org_elements,
+                shard.org_vocab_start_index,
+                tp_size,
+                apply_temperature=True,
+            )
+
     def _spark_try_sample(
         self,
         hidden_states: torch.Tensor,
@@ -2064,4 +2192,31 @@ class SparkModelRunnerMixin:
                 self._apply_sink(output, input_batch, sink_flags)
             assert output.num_sampled is not None and output.num_rejected is not None
             return output, output.num_sampled, output.num_rejected
-        return None
+        logits = self.model_state.compute_sample_logits(sample_hidden_states)
+        if self.masked_token_ids is not None:
+            logits.index_fill_(-1, self.masked_token_ids, float("-inf"))
+        if grammar_output is not None and logits.shape[0] > 0:
+            assert self.structured_outputs_worker is not None
+            self.structured_outputs_worker.apply_grammar_bitmask(
+                logits,
+                input_batch,
+                grammar_output.structured_output_request_ids,
+                grammar_output.grammar_bitmask,
+            )
+        if input_batch.num_draft_tokens == 0 or self.rejection_sampler is None:
+            assert self.sampler is not None
+            output = self.sampler(logits, input_batch)
+        else:
+            assert self.rejection_sampler is not None
+            assert self.speculator is not None
+            output = self.rejection_sampler(
+                logits,
+                input_batch,
+                self.speculator.draft_logits,
+                dead_row_cut=getattr(self, "_dead_row_cut", None),
+                sink_flags=sink_flags,
+            )
+        if sink_flags is not None:
+            self._apply_sink(output, input_batch, sink_flags)
+        assert output.num_sampled is not None and output.num_rejected is not None
+        return output, output.num_sampled, output.num_rejected

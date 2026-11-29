@@ -1,8 +1,8 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Christopher Owen <3221756+christopherowen@users.noreply.github.com>
 Date: Sun, 29 Nov 2026 16:50:07 +0100
-Subject: [PATCH 4/9] Add DeepSeek-V4.1 SM120 dispatch, MoE shared-fold,
- deferred arena, and packed-BF16 LM head
+Subject: [PATCH] Add DeepSeek-V4.1 SM120 dispatch, MoE shared-fold, deferred
+ arena, and packed-BF16 LM head
 
 Dispatch DeepseekV41ForCausalLM and DSparkDeepseekV4ForCausalLM to spark_ds41
 across the SM120 capability family via NVML (without initializing libcudart at
@@ -20,19 +20,20 @@ Upstream status: Local SM120/GB10 model-executor seam.
  vllm/model_executor/layers/fused_moe/layer.py |   4 +
  .../layers/fused_moe/modular_kernel.py        |   6 +-
  .../layers/fused_moe/oracle/mxfp4.py          |  15 +-
- .../layers/fused_moe/runner/moe_runner.py     | 350 ++++++++++++++++--
+ .../layers/fused_moe/runner/moe_runner.py     | 348 ++++++++++++++++--
  .../layers/fused_moe/runner/shared_experts.py |  15 +
  vllm/model_executor/layers/linear.py          |  52 ++-
  .../model_executor/layers/logits_processor.py |  60 ++-
- .../layers/quantization/mxfp4.py              | 142 +++++--
- .../layers/vocab_parallel_embedding.py        | 103 +++++-
+ .../layers/quantization/mxfp4.py              | 142 ++++---
+ .../layers/vocab_parallel_embedding.py        | 119 +++++-
  vllm/model_executor/models/config.py          |  23 +-
+ vllm/model_executor/models/qwen3_dspark.py    |   4 +-
  vllm/model_executor/parameter.py              |  79 ++--
  vllm/model_executor/utils.py                  |   5 +
  vllm/models/deepseek_v41/__init__.py          |  33 +-
  vllm/models/deepseek_v4_1/__init__.py         |   1 +
  vllm/models/deepseek_v4_1/glp.py              |   5 +
- 15 files changed, 770 insertions(+), 123 deletions(-)
+ 16 files changed, 787 insertions(+), 124 deletions(-)
  create mode 100644 vllm/models/deepseek_v4_1/__init__.py
  create mode 100644 vllm/models/deepseek_v4_1/glp.py
 
@@ -146,10 +147,18 @@ index dd369b9f5..61d77cb42 100644
              w1_bias=w1_bias,
              w2_bias=w2_bias,
 diff --git a/vllm/model_executor/layers/fused_moe/runner/moe_runner.py b/vllm/model_executor/layers/fused_moe/runner/moe_runner.py
-index 24f0e8ac5..c56f37bf0 100644
+index 24f0e8ac5..e215e0b16 100644
 --- a/vllm/model_executor/layers/fused_moe/runner/moe_runner.py
 +++ b/vllm/model_executor/layers/fused_moe/runner/moe_runner.py
-@@ -285,6 +285,12 @@ class MoERunner(MoERunnerInterface):
+@@ -9,6 +9,7 @@ import torch.nn.functional as F
+ 
+ from vllm.config import VllmConfig, get_current_vllm_config
+ from vllm.config.parallel import ExpertPlacementStrategy
++from vllm.distributed.communication_op import tensor_model_parallel_reduce_scatter
+ from vllm.distributed import (
+     get_ep_group,
+     get_pcp_group,
+@@ -285,6 +286,12 @@ class MoERunner(MoERunnerInterface):
          self.shared_expert_gate = shared_expert_gate
          self.routed_experts = routed_experts
          self.enable_dbo = enable_dbo
@@ -162,7 +171,7 @@ index 24f0e8ac5..c56f37bf0 100644
  
          # When both gates are present and FSE is enabled, fuse their
          # weight matrices into [num_experts + num_shared, hidden] so one
-@@ -533,6 +539,9 @@ class MoERunner(MoERunnerInterface):
+@@ -533,6 +540,9 @@ class MoERunner(MoERunnerInterface):
          if output_is_reduced is None:
              output_is_reduced = self._fused_output_is_reduced
  
@@ -172,7 +181,7 @@ index 24f0e8ac5..c56f37bf0 100644
          if (
              not self.moe_config.is_sequence_parallel
              and not self.moe_config.skip_final_all_reduce
-@@ -622,6 +631,125 @@ class MoERunner(MoERunnerInterface):
+@@ -622,6 +632,125 @@ class MoERunner(MoERunnerInterface):
              assert shared_experts_input is not None
              self._shared_experts(shared_experts_input, order)
  
@@ -298,7 +307,7 @@ index 24f0e8ac5..c56f37bf0 100644
      def _apply_quant_method(
          self,
          hidden_states: torch.Tensor,
-@@ -647,6 +775,36 @@ class MoERunner(MoERunnerInterface):
+@@ -647,6 +776,36 @@ class MoERunner(MoERunnerInterface):
          self._maybe_apply_shared_experts(
              shared_experts_input, SharedExpertsOrder.NO_OVERLAP
          )
@@ -335,7 +344,7 @@ index 24f0e8ac5..c56f37bf0 100644
  
          if (
              self.routed_experts.quant_method.is_monolithic
-@@ -681,20 +839,32 @@ class MoERunner(MoERunnerInterface):
+@@ -681,20 +840,32 @@ class MoERunner(MoERunnerInterface):
          else:
              assert hidden_states_scale is None
              # Modular kernels: select experts first, then call routed_experts
@@ -379,7 +388,7 @@ index 24f0e8ac5..c56f37bf0 100644
  
          if shared_experts_overlapping:
              assert self._shared_experts is not None
-@@ -740,12 +910,106 @@ class MoERunner(MoERunnerInterface):
+@@ -740,12 +911,103 @@ class MoERunner(MoERunnerInterface):
              result = result + zero_expert_output
          return result
  
@@ -469,9 +478,6 @@ index 24f0e8ac5..c56f37bf0 100644
 +            _hook(rows)
 +        if self.moe_config.tp_size == 1:
 +            return states[..., :trunc_size] if trunc_size is not None else states
-+        from vllm.distributed.communication_op import (
-+            tensor_model_parallel_reduce_scatter,
-+        )
 +
 +        states = tensor_model_parallel_reduce_scatter(states, dim=0)
 +        return states[..., :trunc_size] if trunc_size is not None else states
@@ -486,7 +492,7 @@ index 24f0e8ac5..c56f37bf0 100644
      ) -> torch.Tensor:
          """Invoke the fused moe layer.
  
-@@ -789,16 +1053,39 @@ class MoERunner(MoERunnerInterface):
+@@ -789,16 +1051,39 @@ class MoERunner(MoERunnerInterface):
              )
          )
  
@@ -535,7 +541,7 @@ index 24f0e8ac5..c56f37bf0 100644
  
          #
          # Note: there are two all-reduce points below. They are mutually
-@@ -812,6 +1099,8 @@ class MoERunner(MoERunnerInterface):
+@@ -812,6 +1097,8 @@ class MoERunner(MoERunnerInterface):
          # Extract outputs from result
          shared_output, fused_output = _unpack(result)
          fused_output = cast(torch.Tensor, fused_output)
@@ -544,7 +550,7 @@ index 24f0e8ac5..c56f37bf0 100644
  
          if og_hidden_dim_pre_xform is not None:
              fused_output = fused_output[..., :og_hidden_dim_pre_xform]
-@@ -852,9 +1141,19 @@ class MoERunner(MoERunnerInterface):
+@@ -852,9 +1139,19 @@ class MoERunner(MoERunnerInterface):
                  fused_output if shared_output is None else shared_output + fused_output
              )
  
@@ -567,7 +573,7 @@ index 24f0e8ac5..c56f37bf0 100644
  
          return self._maybe_add_zero_expert_output(result)
  
-@@ -990,7 +1289,10 @@ class MoERunner(MoERunnerInterface):
+@@ -990,7 +1287,10 @@ class MoERunner(MoERunnerInterface):
          # If using multi-stream overlap for shared experts, we must launch it
          # before routed expert dispatch.
          shared_experts_overlapping = False
@@ -1003,7 +1009,7 @@ index da6a0dffc..03660c322 100644
              return
  
 diff --git a/vllm/model_executor/layers/vocab_parallel_embedding.py b/vllm/model_executor/layers/vocab_parallel_embedding.py
-index 3cdd28999..864bb384b 100644
+index 3cdd28999..4767cc744 100644
 --- a/vllm/model_executor/layers/vocab_parallel_embedding.py
 +++ b/vllm/model_executor/layers/vocab_parallel_embedding.py
 @@ -1,6 +1,7 @@
@@ -1014,7 +1020,15 @@ index 3cdd28999..864bb384b 100644
  from collections.abc import Sequence
  from dataclasses import dataclass
  
-@@ -55,12 +56,16 @@ class UnquantizedEmbeddingMethod(QuantizeMethodBase):
+@@ -16,6 +17,7 @@ from vllm.distributed import (
+     get_tensor_model_parallel_rank,
+     get_tensor_model_parallel_world_size,
+     tensor_model_parallel_all_reduce,
++    tensor_model_parallel_reduce_scatter,
+ )
+ from vllm.model_executor.custom_op import PluggableLayer
+ from vllm.model_executor.determinism.batch_invariant import (
+@@ -55,12 +57,16 @@ class UnquantizedEmbeddingMethod(QuantizeMethodBase):
          **extra_weight_attrs,
      ):
          """Create weights for embedding layer."""
@@ -1036,7 +1050,33 @@ index 3cdd28999..864bb384b 100644
              requires_grad=False,
          )
          set_weight_attrs(weight, {"input_dim": 1, "output_dim": 0})
-@@ -268,6 +273,7 @@ class VocabParallelEmbedding(PluggableLayer):
+@@ -90,6 +96,25 @@ class UnquantizedEmbeddingMethod(QuantizeMethodBase):
+     def embedding(self, layer: torch.nn.Module, input_: torch.Tensor) -> torch.Tensor:
+         return F.embedding(input_, layer.weight)
+ 
++    def parallel_embedding(
++        self,
++        layer: torch.nn.Module,
++        input_ids: torch.Tensor,
++        out: torch.Tensor | None = None,
++    ) -> torch.Tensor:
++        """This rank's partial embeddings of the 1-D ``input_ids``."""
++        shard = layer.shard_indices
++        return ops.vocab_parallel_embedding(
++            input_ids,
++            layer.weight,
++            shard.org_vocab_start_index,
++            shard.org_vocab_end_index,
++            shard.num_org_vocab_padding,
++            shard.added_vocab_start_index,
++            shard.added_vocab_end_index,
++            out=out,
++        )
++
+     def tie_weights(
+         self, layer: torch.nn.Module, embed_tokens: "VocabParallelEmbedding"
+     ):
+@@ -268,6 +293,7 @@ class VocabParallelEmbedding(PluggableLayer):
          reduce_results: bool = True,
          quant_method: QuantizeMethodBase | None = None,
          parallel_group: GroupCoordinator | None = None,
@@ -1044,7 +1084,7 @@ index 3cdd28999..864bb384b 100644
      ):
          super().__init__()
  
-@@ -285,7 +291,9 @@ class VocabParallelEmbedding(PluggableLayer):
+@@ -285,7 +311,9 @@ class VocabParallelEmbedding(PluggableLayer):
              self.tp_size = get_tensor_model_parallel_world_size()
          self.tp_rank = tp_rank
          self.num_embeddings = num_embeddings
@@ -1055,7 +1095,7 @@ index 3cdd28999..864bb384b 100644
          self.org_vocab_size = org_num_embeddings or num_embeddings
          self.num_added_embeddings = num_embeddings - self.org_vocab_size
          self.org_vocab_size_padded = pad_vocab_size(
-@@ -329,6 +337,11 @@ class VocabParallelEmbedding(PluggableLayer):
+@@ -329,6 +357,11 @@ class VocabParallelEmbedding(PluggableLayer):
          # method must implement the embedding operation. If we are another
          # layer type like ParallelLMHead, this is not important.
          is_embedding_layer = not isinstance(self, ParallelLMHead)
@@ -1067,7 +1107,7 @@ index 3cdd28999..864bb384b 100644
          quant_method_implements_embedding = method_has_implemented_embedding(
              type(quant_method)
          )
-@@ -524,20 +537,34 @@ class VocabParallelEmbedding(PluggableLayer):
+@@ -524,20 +557,34 @@ class VocabParallelEmbedding(PluggableLayer):
          copy_weight_(param[: loaded_weight.shape[0]].data, loaded_weight)
          param[loaded_weight.shape[0] :].data.fill_(0)
  
@@ -1111,7 +1151,7 @@ index 3cdd28999..864bb384b 100644
              )
              if input_.ndim != 1:
                  output_parallel = output_parallel.view(
-@@ -568,6 +595,50 @@ class VocabParallelEmbedding(PluggableLayer):
+@@ -568,6 +615,46 @@ class VocabParallelEmbedding(PluggableLayer):
              )
          return output_parallel.view(output_dtype)
  
@@ -1153,16 +1193,12 @@ index 3cdd28999..864bb384b 100644
 +            output_parallel = local.new_empty((padded_rows, *local.shape[1:]))
 +            output_parallel[:rows].copy_(local.masked_fill_(input_mask[:, None], 0))
 +        output_parallel[rows:].zero_()
-+        from vllm.distributed.communication_op import (
-+            tensor_model_parallel_reduce_scatter,
-+        )
-+
 +        return tensor_model_parallel_reduce_scatter(output_parallel, dim=0)
 +
      def extra_repr(self) -> str:
          s = f"num_embeddings={self.num_embeddings}"
          s += f", num_embeddings_per_partition={self.num_embeddings_per_partition}"
-@@ -613,6 +684,7 @@ class ParallelLMHead(VocabParallelEmbedding):
+@@ -613,6 +700,7 @@ class ParallelLMHead(VocabParallelEmbedding):
          *,
          disable_tp: bool = False,
          quant_method: QuantizeMethodBase | None = None,
@@ -1170,7 +1206,7 @@ index 3cdd28999..864bb384b 100644
      ):
          self.has_bias = bias
          super().__init__(
-@@ -625,6 +697,7 @@ class ParallelLMHead(VocabParallelEmbedding):
+@@ -625,6 +713,7 @@ class ParallelLMHead(VocabParallelEmbedding):
              prefix,
              disable_tp=disable_tp,
              quant_method=quant_method,
@@ -1240,6 +1276,26 @@ index f33779d02..f578c458b 100644
      "DeepseekV32ForCausalLM": DeepseekV32ForCausalLM,
      "DiffusionGemmaForBlockDiffusion": DiffusionGemmaModelForBlockDiffusionConfig,  # noqa: E501
      "EmbeddingGemma2Model": EmbeddingGemma2ModelConfig,
+diff --git a/vllm/model_executor/models/qwen3_dspark.py b/vllm/model_executor/models/qwen3_dspark.py
+index e74fbc6f6..b61a191a7 100644
+--- a/vllm/model_executor/models/qwen3_dspark.py
++++ b/vllm/model_executor/models/qwen3_dspark.py
+@@ -171,12 +171,14 @@ class DSparkConfidenceHead(nn.Module):
+     def __init__(
+         self,
+         input_dim: int,
+-        prefix: str,
++        prefix: str = "",
+         bias: bool = False,
+         with_markov: bool = True,
++        tp_invariant: bool = False,
+     ) -> None:
+         super().__init__()
+         self.with_markov = with_markov
++        self.tp_invariant = tp_invariant
+         self.proj = ReplicatedLinear(
+             input_dim,
+             1,
 diff --git a/vllm/model_executor/parameter.py b/vllm/model_executor/parameter.py
 index d147bce21..fb827f5d5 100644
 --- a/vllm/model_executor/parameter.py
@@ -1453,3 +1509,6 @@ index 000000000..2374027dc
 +
 +if __name__ == "__main__":
 +    raise SystemExit(main())
+-- 
+2.43.0
+

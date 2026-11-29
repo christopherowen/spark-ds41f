@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Christopher Owen <3221756+christopherowen@users.noreply.github.com>
 Date: Sun, 29 Nov 2026 16:52:20 +0100
-Subject: [PATCH 9/9] Add GLP steered alias serving, SSE keep-alive/abort
+Subject: [PATCH] Add GLP steered alias serving, SSE keep-alive/abort
  shielding, and DS4.1 structural DSML
 
 Wire GLP steered model alias request marking, sampling defaults, and response
@@ -20,20 +20,24 @@ Tests: tests/parser/; packages/spark_ds41/tests/; tool_gate
 Upstream status: Structural DSML and SSE keep-alive candidates for upstream.
 ---
  vllm/entrypoints/anthropic/api_router.py      |   10 +-
+ vllm/entrypoints/generate/base/serving.py     |   23 +-
  .../entrypoints/launchers/api_server/entry.py |    6 +
  .../openai/chat_completion/api_router.py      |   10 +-
  .../openai/chat_completion/batch_serving.py   |    9 +-
- .../openai/chat_completion/protocol.py        |   11 +-
- .../openai/chat_completion/serving.py         |    6 +-
+ .../openai/chat_completion/protocol.py        |   20 +-
+ .../openai/chat_completion/serving.py         |    9 +-
  .../openai/completion/api_router.py           |   10 +-
- vllm/entrypoints/openai/completion/serving.py |    6 +-
+ .../entrypoints/openai/completion/protocol.py |    9 +-
+ vllm/entrypoints/openai/completion/serving.py |    9 +-
  .../openai/responses/api_router.py            |   16 +-
  vllm/entrypoints/openai/responses/serving.py  |    6 +-
+ vllm/entrypoints/serve/engine/protocol.py     |   15 +
  vllm/entrypoints/serve/engine/serving.py      |   37 +
  vllm/entrypoints/serve/tokenize/serving.py    |    1 +
  vllm/entrypoints/serve/utils/api_utils.py     |   31 +-
- .../entrypoints/serve/utils/sse_keep_alive.py |   39 +-
+ .../entrypoints/serve/utils/sse_keep_alive.py |  197 ++-
  vllm/multimodal/hasher.py                     |    2 +-
+ vllm/multimodal/media/image.py                |  230 +++-
  vllm/parser/deepseek_v41.py                   | 1204 ++++++++++++++++-
  vllm/parser/engine/incremental_lexer.py       |  149 +-
  vllm/parser/engine/parser_engine.py           |  113 +-
@@ -44,7 +48,7 @@ Upstream status: Structural DSML and SSE keep-alive candidates for upstream.
  vllm/tokenizers/deepseek_v41_encoding.py      |   27 +-
  vllm/tokenizers/registry.py                   |   10 +-
  vllm/v1/engine/async_llm.py                   |   15 +-
- 25 files changed, 1941 insertions(+), 137 deletions(-)
+ 29 files changed, 2327 insertions(+), 201 deletions(-)
 
 diff --git a/vllm/entrypoints/anthropic/api_router.py b/vllm/entrypoints/anthropic/api_router.py
 index 5d00ab38c..87aa1d889 100644
@@ -74,6 +78,47 @@ index 5d00ab38c..87aa1d889 100644
  
  
  @router.post(
+diff --git a/vllm/entrypoints/generate/base/serving.py b/vllm/entrypoints/generate/base/serving.py
+index bee107f80..abca9a7e9 100644
+--- a/vllm/entrypoints/generate/base/serving.py
++++ b/vllm/entrypoints/generate/base/serving.py
+@@ -21,7 +21,7 @@ from vllm.entrypoints.openai.completion.protocol import CompletionRequest
+ from vllm.entrypoints.openai.models.serving import OpenAIServingModels
+ from vllm.entrypoints.openai.responses.protocol import ResponsesRequest
+ from vllm.entrypoints.scale_out.token_in_token_out.protocol import GenerateRequest
+-from vllm.entrypoints.serve.engine.protocol import ErrorResponse
++from vllm.entrypoints.serve.engine.protocol import ErrorResponse, SinkUsageInfo
+ from vllm.entrypoints.serve.engine.serving import BaseServing
+ from vllm.entrypoints.serve.utils.request_logger import RequestLogger
+ from vllm.exceptions import GenerationError, VLLMValidationError
+@@ -103,6 +103,27 @@ def build_per_request_timing_metrics(
+     )
+ 
+ 
++def build_sink_usage(final_res: "RequestOutput | None") -> SinkUsageInfo | None:
++    """The request's attention-sink events for ``usage.sink_rejection``, summed
++    over its sequences, or ``None`` when the engine's detector is off."""
++    if final_res is None or not final_res.outputs:
++        return None
++    totals: dict[str, int] | None = None
++    for output in final_res.outputs:
++        metrics = getattr(output, "sink_metrics", None)
++        if metrics is None:
++            continue
++        counts = metrics.to_dict()
++        if totals is None:
++            totals = dict(counts)
++        else:
++            for key, value in counts.items():
++                totals[key] += value
++    if totals is None:
++        return None
++    return SinkUsageInfo(**totals)
++
++
+ def build_spec_decoding_metrics(
+     final_res: "RequestOutput | None",
+ ) -> SpeculativeDecodingMetrics | None:
 diff --git a/vllm/entrypoints/launchers/api_server/entry.py b/vllm/entrypoints/launchers/api_server/entry.py
 index d84937f7e..522758cfc 100644
 --- a/vllm/entrypoints/launchers/api_server/entry.py
@@ -149,7 +194,7 @@ index cdf9e0720..d97a190a8 100644
                  sub_request_id,
                  engine_prompt,
 diff --git a/vllm/entrypoints/openai/chat_completion/protocol.py b/vllm/entrypoints/openai/chat_completion/protocol.py
-index 3c485954e..78eed0e6e 100644
+index 3c485954e..1aa36fe91 100644
 --- a/vllm/entrypoints/openai/chat_completion/protocol.py
 +++ b/vllm/entrypoints/openai/chat_completion/protocol.py
 @@ -239,6 +239,12 @@ class ChatCompletionNamedToolChoiceParam(OpenAIBaseModel):
@@ -184,11 +229,45 @@ index 3c485954e..78eed0e6e 100644
              extra_kwargs["enable_thinking"] = reasoning_effort != "none"
  
          return ChatParams(
+@@ -791,6 +800,11 @@ class ChatCompletionRequest(OpenAIBaseModel):
+         if prompt_logprobs is None and self.echo:
+             prompt_logprobs = self.top_logprobs
+ 
++        if (repetition_detection := self.repetition_detection) is None:
++            repetition_detection = default_sampling_params.get("repetition_detection")
++        if (thinking_token_budget := self.thinking_token_budget) is None:
++            thinking_token_budget = default_sampling_params.get("thinking_token_budget")
++
+         extra_args: dict[str, Any] = self.vllm_xargs if self.vllm_xargs else {}
+         if self.kv_transfer_params:
+             # Pass in kv_transfer_params via extra_args
+@@ -825,11 +839,11 @@ class ChatCompletionRequest(OpenAIBaseModel):
+             structured_outputs=self.extract_structured_outputs(),
+             logit_bias=self.logit_bias,
+             bad_words=self.bad_words,
+-            thinking_token_budget=self.thinking_token_budget,
++            thinking_token_budget=thinking_token_budget,
+             allowed_token_ids=self.allowed_token_ids,
+             extra_args=extra_args or None,
+             skip_clone=True,  # Created fresh per request, safe to skip clone
+-            repetition_detection=self.repetition_detection,
++            repetition_detection=repetition_detection,
+             routed_experts_prompt_start=self.routed_experts_prompt_start,
+         )
+ 
 diff --git a/vllm/entrypoints/openai/chat_completion/serving.py b/vllm/entrypoints/openai/chat_completion/serving.py
-index ddf60d4c8..4a79027b7 100644
+index ddf60d4c8..639ae8275 100644
 --- a/vllm/entrypoints/openai/chat_completion/serving.py
 +++ b/vllm/entrypoints/openai/chat_completion/serving.py
-@@ -125,6 +125,7 @@ def _make_completion_tokens_details(
+@@ -21,6 +21,7 @@ from vllm.entrypoints.generate.base.protocol import (
+ from vllm.entrypoints.generate.base.serving import (
+     GenerateBaseServing,
+     build_per_request_timing_metrics,
++    build_sink_usage,
+     build_spec_decoding_metrics,
+     chat_top_logprobs_limit,
+     clamp_prompt_logprobs,
+@@ -125,6 +126,7 @@ def _make_completion_tokens_details(
  
  
  class OpenAIServingChat(GenerateBaseServing):
@@ -196,7 +275,7 @@ index ddf60d4c8..4a79027b7 100644
      def __init__(
          self,
          engine_client: EngineClient,
-@@ -341,7 +342,7 @@ class OpenAIServingChat(GenerateBaseServing):
+@@ -341,7 +343,7 @@ class OpenAIServingChat(GenerateBaseServing):
  
          lora_request = self._maybe_get_adapters(request, supports_default_mm_loras=True)
  
@@ -205,7 +284,7 @@ index ddf60d4c8..4a79027b7 100644
  
          # Extract data_parallel_rank from header (router can inject it)
          data_parallel_rank = self._get_data_parallel_rank(raw_request)
-@@ -379,8 +380,9 @@ class OpenAIServingChat(GenerateBaseServing):
+@@ -379,8 +381,9 @@ class OpenAIServingChat(GenerateBaseServing):
              else:
                  sampling_params = request.to_sampling_params(
                      max_tokens,
@@ -216,6 +295,22 @@ index ddf60d4c8..4a79027b7 100644
  
              self._log_inputs(
                  sub_request_id,
+@@ -907,6 +910,7 @@ class OpenAIServingChat(GenerateBaseServing):
+                     num_cache_creation_tokens,
+                     mm_token_counts,
+                 )
++                final_usage.sink_rejection = build_sink_usage(last_res)
+ 
+                 # In streaming, metrics ride on this final usage chunk, which is
+                 # only emitted when usage reporting is enabled (i.e.
+@@ -1136,6 +1140,7 @@ class OpenAIServingChat(GenerateBaseServing):
+             final_res.num_cache_creation_tokens,
+             mm_token_counts,
+         )
++        usage.sink_rejection = build_sink_usage(final_res)
+ 
+         request_metadata.final_usage_info = usage
+ 
 diff --git a/vllm/entrypoints/openai/completion/api_router.py b/vllm/entrypoints/openai/completion/api_router.py
 index 6b100f1c7..6ad674eaa 100644
 --- a/vllm/entrypoints/openai/completion/api_router.py
@@ -245,11 +340,46 @@ index 6b100f1c7..6ad674eaa 100644
          media_type="text/event-stream",
      )
  
+diff --git a/vllm/entrypoints/openai/completion/protocol.py b/vllm/entrypoints/openai/completion/protocol.py
+index fab7854df..29a669b95 100644
+--- a/vllm/entrypoints/openai/completion/protocol.py
++++ b/vllm/entrypoints/openai/completion/protocol.py
+@@ -404,6 +404,11 @@ class CompletionRequest(OpenAIBaseModel):
+                 "skip_special_tokens", True
+             )
+ 
++        if (repetition_detection := self.repetition_detection) is None:
++            repetition_detection = default_sampling_params.get("repetition_detection")
++        if (thinking_token_budget := self.thinking_token_budget) is None:
++            thinking_token_budget = default_sampling_params.get("thinking_token_budget")
++
+         extra_args: dict[str, Any] = self.vllm_xargs if self.vllm_xargs else {}
+         if self.kv_transfer_params:
+             # Pass in kv_transfer_params via extra_args
+@@ -437,8 +442,8 @@ class CompletionRequest(OpenAIBaseModel):
+             bad_words=self.bad_words,
+             extra_args=extra_args or None,
+             skip_clone=True,  # Created fresh per request, safe to skip clone
+-            repetition_detection=self.repetition_detection,
+-            thinking_token_budget=self.thinking_token_budget,
++            repetition_detection=repetition_detection,
++            thinking_token_budget=thinking_token_budget,
+             routed_experts_prompt_start=self.routed_experts_prompt_start,
+         )
+ 
 diff --git a/vllm/entrypoints/openai/completion/serving.py b/vllm/entrypoints/openai/completion/serving.py
-index cd177565b..93c76725b 100644
+index cd177565b..5bd001005 100644
 --- a/vllm/entrypoints/openai/completion/serving.py
 +++ b/vllm/entrypoints/openai/completion/serving.py
-@@ -133,6 +133,7 @@ def _delta_frame_template(
+@@ -19,6 +19,7 @@ from vllm.entrypoints.generate.base.protocol import (
+ from vllm.entrypoints.generate.base.serving import (
+     GenerateBaseServing,
+     build_per_request_timing_metrics,
++    build_sink_usage,
+     build_spec_decoding_metrics,
+     clamp_prompt_logprobs,
+     completion_top_logprobs_limit,
+@@ -133,6 +134,7 @@ def _delta_frame_template(
  
  
  class OpenAIServingCompletion(GenerateBaseServing):
@@ -257,7 +387,7 @@ index cd177565b..93c76725b 100644
      def __init__(
          self,
          engine_client: EngineClient,
-@@ -255,8 +256,9 @@ class OpenAIServingCompletion(GenerateBaseServing):
+@@ -255,8 +257,9 @@ class OpenAIServingCompletion(GenerateBaseServing):
              else:
                  sampling_params = request.to_sampling_params(
                      max_tokens,
@@ -268,7 +398,7 @@ index cd177565b..93c76725b 100644
  
              request_id_item = f"{request_id}-{i}"
  
-@@ -301,7 +303,7 @@ class OpenAIServingCompletion(GenerateBaseServing):
+@@ -301,7 +304,7 @@ class OpenAIServingCompletion(GenerateBaseServing):
  
          result_generator = merge_async_iterators(*generators)
  
@@ -277,6 +407,22 @@ index cd177565b..93c76725b 100644
          num_prompts = len(engine_inputs)
  
          # Streaming response
+@@ -646,6 +649,7 @@ class OpenAIServingCompletion(GenerateBaseServing):
+                 final_usage_info.prompt_tokens_details = PromptTokenUsageInfo(
+                     cached_tokens=num_cached_tokens
+                 )
++            final_usage_info.sink_rejection = build_sink_usage(last_res)
+ 
+             if include_usage:
+                 # In streaming, metrics ride on this final usage chunk, which is
+@@ -825,6 +829,7 @@ class OpenAIServingCompletion(GenerateBaseServing):
+             usage.prompt_tokens_details = PromptTokenUsageInfo(
+                 cached_tokens=last_final_res.num_cached_tokens
+             )
++        usage.sink_rejection = build_sink_usage(last_final_res)
+ 
+         request_metadata.final_usage_info = usage
+ 
 diff --git a/vllm/entrypoints/openai/responses/api_router.py b/vllm/entrypoints/openai/responses/api_router.py
 index ee352dd19..0a389e302 100644
 --- a/vllm/entrypoints/openai/responses/api_router.py
@@ -352,6 +498,36 @@ index 678498c59..2cabb3ae4 100644
  
              trace_headers = (
                  None
+diff --git a/vllm/entrypoints/serve/engine/protocol.py b/vllm/entrypoints/serve/engine/protocol.py
+index ef1592199..344d79973 100644
+--- a/vllm/entrypoints/serve/engine/protocol.py
++++ b/vllm/entrypoints/serve/engine/protocol.py
+@@ -132,6 +132,18 @@ class CompletionTokenUsageInfo(OpenAIBaseModel):
+     reasoning_tokens: int = 0
+ 
+ 
++class SinkUsageInfo(OpenAIBaseModel):
++    """Attention-sink events of the request's generation."""
++
++    flagged_rows: int = 0
++    flagged_draft_zero: int = 0
++    flagged_drafter: int = 0
++    flagged_prompt: int = 0
++    draft_zero_rejections: int = 0
++    draft_cuts: int = 0
++    fallthroughs: int = 0
++
++
+ class UsageInfo(OpenAIBaseModel):
+     prompt_tokens: int = 0
+     total_tokens: int = 0
+@@ -140,3 +152,6 @@ class UsageInfo(OpenAIBaseModel):
+         default=None, exclude_if=lambda value: value is None
+     )
+     completion_tokens_details: CompletionTokenUsageInfo | None = None
++    sink_rejection: SinkUsageInfo | None = Field(
++        default=None, exclude_if=lambda value: value is None
++    )
 diff --git a/vllm/entrypoints/serve/engine/serving.py b/vllm/entrypoints/serve/engine/serving.py
 index a74bf675b..54d8d1d35 100644
 --- a/vllm/entrypoints/serve/engine/serving.py
@@ -491,17 +667,34 @@ index 5afc9ab40..ccd77b237 100644
          else:
              raw_request.app.state.server_load_metrics -= 1
 diff --git a/vllm/entrypoints/serve/utils/sse_keep_alive.py b/vllm/entrypoints/serve/utils/sse_keep_alive.py
-index 9904b762a..85e6297bc 100644
+index 9904b762a..c6d2317aa 100644
 --- a/vllm/entrypoints/serve/utils/sse_keep_alive.py
 +++ b/vllm/entrypoints/serve/utils/sse_keep_alive.py
-@@ -13,14 +13,51 @@ count as bytes for proxy read-timeout logic.
+@@ -2,64 +2,205 @@
+ # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
+ """SSE keep-alive comments for idle streaming responses.
+ 
+-Reverse proxies and tunnels (Cloudflare Tunnel, NGINX `proxy_read_timeout`,
++Reverse proxies and tunnels (Cloudflare Tunnel, NGINX ``proxy_read_timeout``,
+ AWS ALB, ...) can close a streaming connection when no bytes are sent for a
+ while. That happens while a request is queued, during prefill, or in gaps
+-between tokens. `with_sse_keep_alive` wraps the final SSE generator and emits
+-a comment line (`": keep-alive\\n\\n"`) whenever it has been idle for
+-`interval` seconds. Comments are ignored by SSE-compliant clients but still
++between tokens. ``with_sse_keep_alive`` wraps the final SSE generator and emits
++a comment line (``": keep-alive\n\n"``) whenever it has been idle for
++``interval`` seconds. Comments are ignored by SSE-compliant clients but still
+ count as bytes for proxy read-timeout logic.
+ """
  
  import asyncio
- import contextlib
+-import contextlib
 +import math
 +import os
  from collections.abc import AsyncGenerator
 +from typing import Any
++
++import anyio
  
  SSE_KEEP_ALIVE_COMMENT = ": keep-alive\n\n"
 +DEFAULT_SSE_KEEP_ALIVE_INTERVAL_S = 15.0
@@ -511,7 +704,17 @@ index 9904b762a..85e6297bc 100644
 +    raw_request: Any = None,
 +    default: float = DEFAULT_SSE_KEEP_ALIVE_INTERVAL_S,
 +) -> float:
-+    for env_name in ("VLLM_SSE_KEEPALIVE_INTERVAL_S", "VLLM_SSE_KEEPALIVE_INTERVAL"):
++    """Resolve the SSE keep-alive heartbeat interval in seconds.
++
++    Precedence:
++    1. ``VLLM_SSE_KEEPALIVE_INTERVAL_S`` (or ``VLLM_SSE_KEEP_ALIVE_INTERVAL``)
++       environment variable when set (``<= 0`` disables heartbeats).
++    2. ``raw_request.app.state.args.sse_keep_alive_interval`` when explicitly
++       configured to a positive value (or negative / ``sse_keep_alive_disabled``
++       to disable).
++    3. ``default`` (``15.0`` seconds).
++    """
++    for env_name in ("VLLM_SSE_KEEPALIVE_INTERVAL_S", "VLLM_SSE_KEEP_ALIVE_INTERVAL"):
 +        env_val = os.environ.get(env_name)
 +        if env_val is not None and env_val.strip() != "":
 +            try:
@@ -545,8 +748,162 @@ index 9904b762a..85e6297bc 100644
 -    interval: float,
 +    interval: float = DEFAULT_SSE_KEEP_ALIVE_INTERVAL_S,
  ) -> AsyncGenerator[str, None]:
-     """Emit an SSE keep-alive comment when `generator` is idle.
+-    """Emit an SSE keep-alive comment when `generator` is idle.
++    """Emit an SSE keep-alive comment when ``generator`` is idle.
  
+-    A non-positive or non-finite `interval` returns `generator` unchanged,
+-    so the default path has no overhead. Otherwise a keep-alive comment is
+-    yielded whenever no chunk arrives within `interval` seconds.
++    A non-positive or non-finite ``interval`` returns ``generator`` unchanged,
++    so the disabled path has zero wrapper overhead. Otherwise a keep-alive
++    comment is yielded whenever no chunk arrives within ``interval`` seconds.
+     """
+     if not 0 < interval < float("inf"):
+         return generator
+     return _keep_alive_stream(generator, interval)
+ 
+ 
++async def _shield_wait(task: asyncio.Task[Any]) -> asyncio.CancelledError | None:
++    interrupted: asyncio.CancelledError | None = None
++    while not task.done():
++        try:
++            # asyncio.wait() does not forward caller cancellation to children.
++            await asyncio.wait((task,))
++        except asyncio.CancelledError as exc:
++            interrupted = exc
++    if not task.cancelled():
++        task.exception()
++    return interrupted
++
++
+ async def _keep_alive_stream(
+     generator: AsyncGenerator[str, None],
+     interval: float,
+ ) -> AsyncGenerator[str, None]:
+-    # A single retained ``anext()`` task advances the generator; asyncio forbids
+-    # concurrent ``__anext__`` calls, and ``wait_for`` would cancel the task
+-    # mid-advance on timeout. ``asyncio.wait`` observes both outcomes without
+-    # cancelling the pending advance.
+-    next_task: asyncio.Task[str] = asyncio.create_task(anext(generator))
++    loop = asyncio.get_running_loop()
++    last_activity = loop.time()
++    timer_handle: asyncio.TimerHandle | None = None
++    current_waiter: asyncio.Future[bool] | None = None
++    next_task: asyncio.Task[str] | None = asyncio.Task(
++        anext(generator), loop=loop, eager_start=True
++    )
++    cleanup_task: asyncio.Task[None] | None = None
++
++    def _on_timer() -> None:
++        nonlocal timer_handle
++        now = loop.time()
++        remaining = (last_activity + interval) - now
++        if remaining > 1e-6:
++            timer_handle = loop.call_at(now + remaining, _on_timer)
++            return
++        timer_handle = None
++        if current_waiter is not None and not current_waiter.done():
++            current_waiter.set_result(False)
++
++    async def _run_cleanup() -> None:
++        if next_task is not None:
++            await _shield_wait(next_task)
++        close_task = loop.create_task(generator.aclose())
++        await _shield_wait(close_task)
++
++    def _ensure_cleanup() -> asyncio.Task[None]:
++        nonlocal cleanup_task
++        if cleanup_task is None:
++            if timer_handle is not None:
++                timer_handle.cancel()
++            if next_task is not None and not next_task.done():
++                next_task.cancel()
++            cleanup_task = loop.create_task(_run_cleanup())
++        return cleanup_task
++
++    consumer_task = asyncio.current_task()
++
++    def _on_consumer_done(_: asyncio.Task[Any]) -> None:
++        _ensure_cleanup()
++
++    if consumer_task is not None:
++        consumer_task.add_done_callback(_on_consumer_done)
++
+     try:
+         while True:
+-            done, _ = await asyncio.wait({next_task}, timeout=interval)
+-            if not done:
+-                yield SSE_KEEP_ALIVE_COMMENT
+-                continue
++            while not next_task.done():
++                watched_task = next_task
++                waiter = loop.create_future()
++
++                def _on_task_done(
++                    done_task: asyncio.Task[str],
++                    w: asyncio.Future[bool] = waiter,
++                    expected: asyncio.Task[str] = watched_task,
++                ) -> None:
++                    # Bind callback state per wait so an already-queued callback
++                    # from a prior task can never resolve a newer wait future.
++                    if done_task is expected and not w.done():
++                        w.set_result(True)
++
++                watched_task.add_done_callback(_on_task_done)
++                current_waiter = waiter
++                if watched_task.done():
++                    if not waiter.done():
++                        waiter.set_result(True)
++                elif timer_handle is None:
++                    timer_handle = loop.call_at(last_activity + interval, _on_timer)
++                try:
++                    ready = await waiter
++                finally:
++                    current_waiter = None
++                    watched_task.remove_done_callback(_on_task_done)
++                if not ready:
++                    last_activity = loop.time()
++                    yield SSE_KEEP_ALIVE_COMMENT
++                    if consumer_task is not None and consumer_task.cancelling():
++                        await asyncio.sleep(0)
++                    last_activity = loop.time()
++                    continue
++                last_activity = loop.time()
++
+             try:
+                 chunk = next_task.result()
+             except StopAsyncIteration:
++                next_task = None
+                 return
++            except BaseException:
++                next_task = None
++                raise
++
++            next_task = None
+             yield chunk
+-            next_task = asyncio.create_task(anext(generator))
++            if consumer_task is not None and consumer_task.cancelling():
++                await asyncio.sleep(0)
++            last_activity = loop.time()
++            next_task = asyncio.Task(anext(generator), loop=loop, eager_start=True)
+     finally:
+-        next_task.cancel()
+-        # The task outcome was already handled in the loop; suppress so cleanup
+-        # never corrupts it (matching ``merge_async_iterators``).
+-        with contextlib.suppress(BaseException):
+-            await next_task
+-        # Close the upstream generator so its cleanup runs deterministically.
+-        with contextlib.suppress(BaseException):
+-            await generator.aclose()
++        if consumer_task is not None:
++            consumer_task.remove_done_callback(_on_consumer_done)
++        # Starlette StreamingResponse cancels an AnyIO scope on client
++        # disconnect. Shield cleanup so the in-flight anext() task and
++        # upstream generator.aclose() complete their engine abort.
++        with anyio.CancelScope(shield=True):
++            interrupted = await _shield_wait(_ensure_cleanup())
++            if interrupted is not None:
++                raise interrupted
 diff --git a/vllm/multimodal/hasher.py b/vllm/multimodal/hasher.py
 index 088526512..ad5c65093 100644
 --- a/vllm/multimodal/hasher.py
@@ -560,6 +917,328 @@ index 088526512..ad5c65093 100644
      elif algorithm == "sha256":
          return hashlib.sha256
      elif algorithm == "sha512":
+diff --git a/vllm/multimodal/media/image.py b/vllm/multimodal/media/image.py
+index b8a39d99e..bc9bb7856 100644
+--- a/vllm/multimodal/media/image.py
++++ b/vllm/multimodal/media/image.py
+@@ -1,6 +1,10 @@
+ # SPDX-License-Identifier: Apache-2.0
+ # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
+ 
++import math
++import threading
++from collections import OrderedDict
++from collections.abc import Callable
+ from io import BytesIO
+ from pathlib import Path
+ from typing import Any
+@@ -8,6 +12,7 @@ from typing import Any
+ import numpy as np
+ import pybase64
+ import torch
++from blake3 import blake3
+ from PIL import Image
+ 
+ import vllm.envs as envs
+@@ -26,6 +31,7 @@ from ..image import (
+     decode_image_torchcodec,
+     normalize_image,
+     open_image,
++    rgba_to_rgb,
+ )
+ from .base import MediaDecodedBudget, MediaIO, MediaWithBytes
+ 
+@@ -37,6 +43,111 @@ MAGIC_NUMPY_PREFIX = b"\x93NUMPY"  # https://numpy.org/devdocs/reference/generat
+ # `--media-io-kwargs '{"image": {"image_backend": ...}}'`.
+ IMAGE_BACKENDS = ("pil", "torchcodec")
+ 
++_VALIDATED_IMAGE_META_MAX_ENTRIES = 512
++_VALIDATED_IMAGE_META_CACHE: OrderedDict[
++    tuple[bytes, str | None, tuple[int, int, int], int],
++    tuple[tuple[int, int], str, dict[str, Any] | None],
++] = OrderedDict()
++_VALIDATED_IMAGE_META_LOCK = threading.Lock()
++
++
++class _LazyPILImage(Image.Image):
++    """A PIL.Image subclass for previously validated image bytes that exposes
++    `.size`, `.width`, `.height`, and `.mode` without decoding pixel data,
++    materializing the underlying PIL Image on demand if pixel operations are
++    invoked.
++    """
++
++    def __init__(
++        self,
++        raw_bytes: bytes,
++        loader: Callable[[bytes], Image.Image],
++        size: tuple[int, int],
++        mode: str,
++    ) -> None:
++        super().__init__()
++        self._raw_bytes = raw_bytes
++        self._loader = loader
++        self._size = size
++        self._mode = mode
++        self._materialized: Image.Image | None = None
++
++    @property
++    def is_materialized(self) -> bool:
++        return self._materialized is not None
++
++    def _materialize(self) -> Image.Image:
++        img = self._materialized
++        if img is None:
++            img = self._loader(self._raw_bytes)
++            self.im = img.im
++            self._mode = img.mode
++            self._size = img.size
++            self.info = img.info
++            self.palette = img.palette
++            self.readonly = img.readonly
++            self._exif = getattr(img, "_exif", None)
++            self._materialized = img
++        return img
++
++    def getexif(self) -> Image.Exif:
++        if self._materialized is not None:
++            return self._materialized.getexif()
++        return Image.Exif()
++
++    def load(self):
++        return self._materialize().load()
++
++    def copy(self) -> Image.Image:
++        return self._materialize().copy()
++
++    def convert(self, *args, **kwargs) -> Image.Image:
++        return self._materialize().convert(*args, **kwargs)
++
++    def resize(self, *args, **kwargs) -> Image.Image:
++        return self._materialize().resize(*args, **kwargs)
++
++    def crop(self, *args, **kwargs) -> Image.Image:
++        return self._materialize().crop(*args, **kwargs)
++
++    def draft(self, *args, **kwargs):
++        return self._materialize().draft(*args, **kwargs)
++
++    def thumbnail(self, *args, **kwargs) -> None:
++        self._materialize().thumbnail(*args, **kwargs)
++        self._size = self._materialized.size
++
++    def save(self, *args, **kwargs) -> None:
++        self._materialize().save(*args, **kwargs)
++
++    def tobytes(self, *args, **kwargs) -> bytes:
++        return self._materialize().tobytes(*args, **kwargs)
++
++    def getdata(self, *args, **kwargs):
++        return self._materialize().getdata(*args, **kwargs)
++
++    def getpixel(self, *args, **kwargs):
++        return self._materialize().getpixel(*args, **kwargs)
++
++    def putpixel(self, *args, **kwargs) -> None:
++        self._materialize().putpixel(*args, **kwargs)
++
++    def split(self):
++        return self._materialize().split()
++
++    def getbands(self) -> tuple[str, ...]:
++        return Image.getmodebands(self.mode)
++
++    def getbbox(self, *args, **kwargs):
++        return self._materialize().getbbox(*args, **kwargs)
++
++    def getextrema(self):
++        return self._materialize().getextrema()
++
++    @property
++    def __array_interface__(self):
++        return self._materialize().__array_interface__
++
+ 
+ class ImageMediaIO(MediaIO[Image.Image | torch.Tensor]):
+     """Configuration values can be user-provided either by --media-io-kwargs or
+@@ -53,13 +164,9 @@ class ImageMediaIO(MediaIO[Image.Image | torch.Tensor]):
+     ) -> None:
+         super().__init__()
+ 
+-        # Target mode for loaded images; `None` keeps the original mode
+-        # (i.e. no conversion, alpha channel is preserved as-is).
+         self.image_mode = image_mode
+         self.decoded_budget = decoded_budget
+ 
+-        # The torchcodec backend returns CHW uint8 tensors instead of PIL
+-        # images, for the images it supports.
+         backend = kwargs.pop("image_backend", "pil")
+         if backend not in IMAGE_BACKENDS:
+             raise ValueError(
+@@ -73,23 +180,12 @@ class ImageMediaIO(MediaIO[Image.Image | torch.Tensor]):
+             )
+             backend = "pil"
+         self.image_backend = backend
+-
+-        # `kwargs` contains custom arguments from
+-        # --media-io-kwargs for this modality, merged with
+-        # per-request runtime media_io_kwargs via merge_kwargs().
+-        # They can be passed to the underlying
+-        # media loaders (e.g. custom implementations)
+-        # for flexible control.
+         self.kwargs = kwargs
+ 
+-        # Extract RGBA background color from kwargs if provided
+-        # Default to white background for backward compatibility
+         rgba_bg = kwargs.get("rgba_background_color", (255, 255, 255))
+-        # Convert list to tuple for consistency
+         if isinstance(rgba_bg, list):
+             rgba_bg = tuple(rgba_bg)
+ 
+-        # Validate rgba_background_color format
+         if not (
+             isinstance(rgba_bg, tuple)
+             and len(rgba_bg) == 3
+@@ -107,8 +203,10 @@ class ImageMediaIO(MediaIO[Image.Image | torch.Tensor]):
+         """Convert image mode with custom background color."""
+         if isinstance(image, MediaWithBytes):
+             image = image.media
+-        if self.image_mode is None:
++        if self.image_mode is None or image.mode == self.image_mode:
+             return image
++        if image.mode == "RGBA" and self.image_mode == "RGB":
++            return rgba_to_rgb(image, self.rgba_background_color)
+         return convert_image_mode(image, self.image_mode, self.rgba_background_color)
+ 
+     def _io_config(self, mode_converted: bool) -> dict[str, Any] | None:
+@@ -119,36 +217,48 @@ class ImageMediaIO(MediaIO[Image.Image | torch.Tensor]):
+             "rgba_background_color": self.rgba_background_color,
+         }
+ 
+-    def load_bytes(self, data: bytes) -> MediaWithBytes[Image.Image | torch.Tensor]:
++    @staticmethod
++    def _max_pixel_bounds(w: int, h: int, max_pixels: int) -> tuple[int, int]:
++        scale = math.sqrt(max_pixels / (w * h))
++        return max(1, int(math.floor(w * scale))), max(1, int(math.floor(h * scale)))
++
++    def _decode_and_convert_bytes(
++        self, data: bytes, *, charge_budget: bool = True
++    ) -> tuple[Image.Image | torch.Tensor, dict[str, Any] | None]:
+         try:
+-            # Opening only parses the header, so the limits below are checked
+-            # before any pixel data is decoded.
+             image = open_image(BytesIO(data))
+             w, h = image.size
+             max_pixels = envs.VLLM_MAX_IMAGE_PIXELS
++            downscaled = False
+             if max_pixels > 0 and w * h > max_pixels:
+-                raise ValueError(
+-                    f"Image dimensions {w}x{h} ({w * h} pixels) exceed "
+-                    f"the maximum of {max_pixels} pixels. Set "
+-                    f"VLLM_MAX_IMAGE_PIXELS to increase this limit."
+-                )
+-            if self.decoded_budget is not None:
++                bounds = self._max_pixel_bounds(w, h, max_pixels)
++                if charge_budget and self.decoded_budget is not None:
++                    self.decoded_budget.charge(bounds[0] * bounds[1] * 4)
++                image.draft(None, bounds)
++                downscaled = True
++            elif charge_budget and self.decoded_budget is not None:
+                 self.decoded_budget.charge(w * h * 4)
++
+             if (
+-                self.image_backend == "torchcodec"
++                not downscaled
++                and self.image_backend == "torchcodec"
+                 and self.image_mode == "RGB"
+                 and can_decode_with_torchcodec(image, data)
+                 and (tensor := decode_image_torchcodec(data)) is not None
+             ):
+                 io_config = self._io_config(image.mode != self.image_mode)
+-                return MediaWithBytes(tensor, data, io_config)
++                return tensor, io_config
++
+             image = normalize_image(image)
++            w, h = image.size
++            if max_pixels > 0 and w * h > max_pixels:
++                image.thumbnail(
++                    self._max_pixel_bounds(w, h, max_pixels),
++                    Image.Resampling.BILINEAR,
++                )
++                downscaled = True
+             image.load()
+             converted = self._convert_image_mode(image)
+-        # Pillow raises SyntaxError (not OSError) for broken PNG chunks and
+-        # RuntimeError for undecodable data, e.g. from the AVIF decoder.
+-        # RuntimeError also covers NotImplementedError (e.g. BLPFormatError)
+-        # and RecursionError, which here are caused by the input image too.
+         except (
+             OSError,
+             Image.UnidentifiedImageError,
+@@ -158,7 +268,63 @@ class ImageMediaIO(MediaIO[Image.Image | torch.Tensor]):
+         ) as e:
+             raise ValueError(f"Failed to load image: {e}") from e
+ 
+-        return MediaWithBytes(converted, data, self._io_config(converted is not image))
++        io_config = self._io_config(converted is not image)
++        if downscaled:
++            io_config = {**(io_config or {}), "max_pixels": max_pixels}
++        return converted, io_config
++
++    def load_bytes(self, data: bytes) -> MediaWithBytes[Image.Image | torch.Tensor]:
++        if self.image_backend != "pil":
++            converted, io_config = self._decode_and_convert_bytes(data)
++            return MediaWithBytes(converted, data, io_config)
++
++        max_pixels = envs.VLLM_MAX_IMAGE_PIXELS
++        digest = (
++            blake3(data, max_threads=blake3.AUTO).digest()
++            if len(data) >= 524288
++            else blake3(data).digest()
++        )
++        cache_key = (
++            digest,
++            self.image_mode,
++            self.rgba_background_color,
++            max_pixels,
++        )
++        with _VALIDATED_IMAGE_META_LOCK:
++            cached = _VALIDATED_IMAGE_META_CACHE.get(cache_key)
++            if cached is not None:
++                _VALIDATED_IMAGE_META_CACHE.move_to_end(cache_key)
++
++        if cached is not None:
++            size, mode, cached_io_config = cached
++            if self.decoded_budget is not None:
++                self.decoded_budget.charge(size[0] * size[1] * 4)
++            io_config = dict(cached_io_config) if cached_io_config is not None else None
++            lazy_img = _LazyPILImage(
++                data,
++                lambda raw: self._decode_and_convert_bytes(raw, charge_budget=False)[0],  # type: ignore[return-value]
++                size,
++                mode,
++            )
++            return MediaWithBytes(lazy_img, data, io_config)
++
++        converted, io_config = self._decode_and_convert_bytes(data)
++        if isinstance(converted, Image.Image) and (
++            Image.ExifTags.Base.ImageID not in converted.getexif()
++        ):
++            with _VALIDATED_IMAGE_META_LOCK:
++                _VALIDATED_IMAGE_META_CACHE[cache_key] = (
++                    converted.size,
++                    converted.mode,
++                    dict(io_config) if io_config is not None else None,
++                )
++                _VALIDATED_IMAGE_META_CACHE.move_to_end(cache_key)
++                while (
++                    len(_VALIDATED_IMAGE_META_CACHE) > _VALIDATED_IMAGE_META_MAX_ENTRIES
++                ):
++                    _VALIDATED_IMAGE_META_CACHE.popitem(last=False)
++
++        return MediaWithBytes(converted, data, io_config)
+ 
+     def load_base64(
+         self, media_type: str, data: str
 diff --git a/vllm/parser/deepseek_v41.py b/vllm/parser/deepseek_v41.py
 index d2d8d5fd2..f6ead253a 100644
 --- a/vllm/parser/deepseek_v41.py
@@ -3044,3 +3723,6 @@ index 34617d715..7f5343046 100644
  
          if self.log_requests:
              logger.info("Aborted request(s) %s.", ",".join(request_ids))
+-- 
+2.43.0
+

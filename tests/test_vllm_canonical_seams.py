@@ -49,6 +49,13 @@ class CanonicalVllmSeamsTests(unittest.TestCase):
             "KV_POISON_WORD = -1",
             "is_device_capability_family(120)",
             "slot_mapping_circular",
+            "self._init_sink()",
+            "self._spark_dummy_sampler_run(",
+            "sink_draft_zero_req_ids",
+            "class SinkStats:",
+            "build_sink_usage",
+            "class _LazyPILImage(",
+            "weight_digest.log_weight_digest",
         ):
             self.assertIn(hook, combined)
 

@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Christopher Owen <3221756+christopherowen@users.noreply.github.com>
 Date: Sun, 29 Nov 2026 16:50:08 +0100
-Subject: [PATCH 5/9] Add JIT warmup registry hook and SM120 TileLang block,
+Subject: [PATCH] Add JIT warmup registry hook and SM120 TileLang block,
  rejection, and sampling paths
 
 Expose JitWarmupRegistry.active() for ahead-of-time TileLang kernel collection,
@@ -21,10 +21,10 @@ Upstream status: Local SM120 TileLang kernel dispatch seam.
  vllm/v1/worker/gpu/block_table.py             |  85 ++++++++++++++-
  vllm/v1/worker/gpu/metrics/logits.py          |   6 ++
  .../gpu/spec_decode/rejection_sampler.py      |  63 ++++++++---
- .../spec_decode/rejection_sampler_utils.py    | 101 ++++++++++++++++--
+ .../spec_decode/rejection_sampler_utils.py    | 102 ++++++++++++++++--
  vllm/v1/worker/gpu/structured_outputs.py      |  69 +++++++++---
- vllm/v1/worker/gpu/warmup.py                  |  51 ++++++---
- 8 files changed, 369 insertions(+), 62 deletions(-)
+ vllm/v1/worker/gpu/warmup.py                  |  81 ++++++++++----
+ 8 files changed, 393 insertions(+), 69 deletions(-)
 
 diff --git a/vllm/model_executor/warmup/jit_warmup.py b/vllm/model_executor/warmup/jit_warmup.py
 index a048fbc55..ded96ba6d 100644
@@ -416,7 +416,7 @@ index c1844c201..c186b8014 100644
          self,
          logits: torch.Tensor,
 diff --git a/vllm/v1/worker/gpu/spec_decode/rejection_sampler_utils.py b/vllm/v1/worker/gpu/spec_decode/rejection_sampler_utils.py
-index 4350c2cd2..8ffa194c6 100644
+index 4350c2cd2..f48dcab41 100644
 --- a/vllm/v1/worker/gpu/spec_decode/rejection_sampler_utils.py
 +++ b/vllm/v1/worker/gpu/spec_decode/rejection_sampler_utils.py
 @@ -1,7 +1,18 @@
@@ -457,7 +457,7 @@ index 4350c2cd2..8ffa194c6 100644
          draft_logits = draft_logits_cache.values
          draft_logits_row_mapping = draft_logits_cache.row_mapping
      assert draft_logits is None or (
-@@ -1175,6 +1192,48 @@ def rejection_sample(
+@@ -1175,6 +1192,49 @@ def rejection_sample(
      assert watermark == (watermarking is not None) == (watermark_key is not None), (
          "contexts, watermarking and watermark_key must be set together."
      )
@@ -497,6 +497,7 @@ index 4350c2cd2..8ffa194c6 100644
 +            cu_num_logits,
 +            expanded_idx_mapping,
 +            temperature,
++            dead_row_cut,
 +        )
 +        return sampled, num_sampled
 +    assert dead_row_cut is None or not use_block_verification, (
@@ -506,7 +507,7 @@ index 4350c2cd2..8ffa194c6 100644
      assert watermarking_skip_mask is None or watermark, (
          "watermarking_skip_mask requires watermarking."
      )
-@@ -1448,21 +1507,43 @@ def rejection_sample(
+@@ -1448,21 +1508,43 @@ def rejection_sample(
      )
  
      # Insert the resampled tokens into the output sampled.
@@ -647,19 +648,36 @@ index dc5d23d85..2338c5661 100644
          # Ensure the copy stream waits for the device tensors to finish being used
          # before it re-uses or deallocates them
 diff --git a/vllm/v1/worker/gpu/warmup.py b/vllm/v1/worker/gpu/warmup.py
-index 94f85b0e0..22f9ee0dd 100644
+index 94f85b0e0..d8eb8695c 100644
 --- a/vllm/v1/worker/gpu/warmup.py
 +++ b/vllm/v1/worker/gpu/warmup.py
-@@ -541,33 +541,53 @@ def run_kv_cache_sizing_warmup(
+@@ -162,6 +162,11 @@ def _fixed_draft_counts(model_runner: GPUModelRunner) -> Iterator[None]:
+             rejection_sampler.enable_adaptive_verification = True
  
  
- @torch.inference_mode()
 +def _sink_draft_zero(model_runner: GPUModelRunner) -> bool:
 +    sink = getattr(model_runner, "sink", None)
 +    return sink is not None and sink.rejection
 +
 +
- def warmup_kernels(
+ def run_mixed_prefill_decode_warmup(
+     model_runner: GPUModelRunner,
+     worker_execute_model: Callable[[SchedulerOutput], Any],
+@@ -327,7 +332,12 @@ def run_mixed_prefill_decode_warmup(
+     mixed_output.num_scheduled_tokens = dict.fromkeys(
+         decode_req_ids, decode_scheduled_tokens
+     )
+-    if num_spec_steps:
++    if with_decode and _sink_draft_zero(model_runner):
++        mixed_output.scheduled_spec_decode_tokens = {
++            req_id: [0] * decode_scheduled_tokens for req_id in decode_req_ids
++        }
++        mixed_output.sink_draft_zero_req_ids = set(decode_req_ids)
++    elif num_spec_steps:
+         mixed_output.scheduled_spec_decode_tokens = {
+             req_id: [0] * num_spec_steps for req_id in decode_req_ids
+         }
+@@ -545,29 +555,44 @@ def warmup_kernels(
      model_runner: GPUModelRunner,
      worker_execute_model: Callable[[SchedulerOutput], Any],
      worker_sample_tokens: Callable[[GrammarOutput | None], Any],
@@ -719,7 +737,7 @@ index 94f85b0e0..22f9ee0dd 100644
  
  
  def _warmup_kernels(
-@@ -575,6 +595,7 @@ def _warmup_kernels(
+@@ -575,6 +600,7 @@ def _warmup_kernels(
      worker_execute_model: Callable[[SchedulerOutput], Any],
      worker_sample_tokens: Callable[[GrammarOutput | None], Any],
      greedy: bool = False,
@@ -727,3 +745,61 @@ index 94f85b0e0..22f9ee0dd 100644
  ) -> None:
      if model_runner.vllm_config.is_mm_encoder_only:
          return
+@@ -715,6 +741,10 @@ def _warmup_kernels(
+         # Per-request state carried across the decode steps.
+         req_computed = [prompt_len] * num_reqs
+         req_blocks = [list(prefill_block_counts) for _ in range(num_reqs)]
++        draft_zero = _sink_draft_zero(model_runner)
++        uniform_query_len = getattr(
++            model_runner, "uniform_decode_query_len", decode_query_len
++        )
+ 
+         def _run_decode_step(indices: list[int], spec_flags: list[bool]) -> None:
+             """Decode `indices`, spec-decoding the ones flagged in `spec_flags`."""
+@@ -726,8 +756,9 @@ def _warmup_kernels(
+ 
+             step_num_scheduled_tokens: dict[str, int] = {}
+             step_spec_tokens: dict[str, list[int]] = {}
+-            for i, use_spec in zip(indices, spec_flags):
+-                num_tokens = decode_query_len if use_spec else 1
++            for position, (i, use_spec) in enumerate(zip(indices, spec_flags)):
++                query_len = decode_query_len if position == 0 else uniform_query_len
++                num_tokens = query_len if use_spec else 1
+                 after = req_computed[i] + num_tokens
+                 deltas = [
+                     block_count(after, spec) - held
+@@ -740,12 +771,18 @@ def _warmup_kernels(
+                     held + delta for held, delta in zip(req_blocks[i], deltas)
+                 ]
+                 step_num_scheduled_tokens[req_ids[i]] = num_tokens
+-                if use_spec:
+-                    step_spec_tokens[req_ids[i]] = [0] * num_spec_steps
++                if draft_zero:
++                    step_spec_tokens[req_ids[i]] = [0] * num_tokens
++                elif use_spec:
++                    step_spec_tokens[req_ids[i]] = [0] * (
++                        query_len - decode_query_len + num_spec_steps
++                    )
+ 
+             decode_output = SchedulerOutput.make_empty()
+             decode_output.num_spec_tokens_to_schedule = num_spec_steps
+             decode_output.scheduled_cached_reqs = cached_req_data
++            if draft_zero:
++                decode_output.sink_draft_zero_req_ids = {req_ids[i] for i in indices}
+             decode_output.num_scheduled_tokens = step_num_scheduled_tokens
+             decode_output.scheduled_spec_decode_tokens = step_spec_tokens
+             decode_output.total_num_scheduled_tokens = sum(
+@@ -755,8 +792,8 @@ def _warmup_kernels(
+             worker_execute_model(decode_output)
+             worker_sample_tokens(None)
+ 
+-            for i, use_spec in zip(indices, spec_flags):
+-                req_computed[i] += decode_query_len if use_spec else 1
++            for i in indices:
++                req_computed[i] += step_num_scheduled_tokens[req_ids[i]]
+ 
+         all_indices = list(range(num_reqs))
+         use_spec_decode = num_spec_steps > 0
+-- 
+2.43.0
+

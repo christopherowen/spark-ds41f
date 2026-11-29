@@ -89,7 +89,7 @@ def _serving_tiles():
     """(K, block_K) pairs the decode and split-K tables actually launch."""
     gemm = (
         Path(__file__).resolve().parents[3]
-        / "vllm/models/deepseek_v4_1/tilelang/gemm.py"
+        / "spark_ds41/tilelang/gemm.py"
     )
     tree = ast.parse(gemm.read_text())
     tiles = set()
@@ -209,7 +209,7 @@ def test_every_sfb_load_clamps_the_row_then_divides_by_32():
     """
     gemm = (
         Path(__file__).resolve().parents[3]
-        / "vllm/models/deepseek_v4_1/tilelang/gemm.py"
+        / "spark_ds41/tilelang/gemm.py"
     )
     loads = _sfb_indexes(gemm)
     assert [name for name, _ in loads] == [
@@ -243,7 +243,7 @@ def test_every_sfb_load_clamps_the_row_then_divides_by_32():
 
     linear = (
         Path(__file__).resolve().parents[3]
-        / "vllm/models/deepseek_v4_1/tilelang/linear.py"
+        / "spark_ds41/tilelang/linear.py"
     )
     tree = ast.parse(linear.read_text())
     store = None

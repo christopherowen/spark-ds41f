@@ -46,6 +46,7 @@ class DeepseekV41ModelState(DefaultModelState):
 
     _ced_streaming_prefix_start: tuple[str, int] | None = None
     supports_captured_full_attn_metadata: bool = True
+    mm_prefix_ranges: dict[str, Any] | None = None
 
     def __init__(
         self,

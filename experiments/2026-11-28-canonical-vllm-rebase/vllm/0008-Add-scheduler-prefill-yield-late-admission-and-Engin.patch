@@ -1,8 +1,8 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Christopher Owen <3221756+christopherowen@users.noreply.github.com>
 Date: Sun, 29 Nov 2026 16:52:20 +0100
-Subject: [PATCH 8/9] Add scheduler prefill-yield, late admission, and
- EngineCore fork startup
+Subject: [PATCH] Add scheduler prefill-yield, late admission, and EngineCore
+ fork startup
 
 Delegate prefill-yield fairness and late request admission hooks from Scheduler
 to SparkSchedulerMixin, and allow EngineCoreProc to fork before CUDA is
@@ -15,14 +15,88 @@ Quality impact: Neutral to token numerics; improves scheduling fairness.
 Tests: packages/spark_ds41/tests/; tests/v1/core/
 Upstream status: Local scheduler and startup seam.
 ---
- vllm/v1/core/sched/interface.py |   4 +
- vllm/v1/core/sched/scheduler.py | 125 +++++++++++++++++++++++++++++++-
- vllm/v1/engine/core.py          |  52 +++++++++++++
- vllm/v1/outputs.py              |   4 +
- vllm/v1/request.py              |   2 +
- vllm/v1/utils.py                |  23 ++++++
- 6 files changed, 206 insertions(+), 4 deletions(-)
+ vllm/outputs.py                       |   1 +
+ vllm/v1/core/sched/async_scheduler.py |  27 +-
+ vllm/v1/core/sched/interface.py       |   4 +
+ vllm/v1/core/sched/output.py          |   1 +
+ vllm/v1/core/sched/scheduler.py       | 359 ++++++++++++++++++++++----
+ vllm/v1/core/sched/utils.py           |  20 ++
+ vllm/v1/engine/__init__.py            |   4 +
+ vllm/v1/engine/core.py                |  52 ++++
+ vllm/v1/engine/output_processor.py    |   4 +
+ vllm/v1/metrics/loggers.py            |  74 ++++++
+ vllm/v1/metrics/stats.py              |  63 +++++
+ vllm/v1/outputs.py                    |   7 +
+ vllm/v1/request.py                    |   9 +
+ vllm/v1/structured_output/__init__.py |  40 ++-
+ vllm/v1/utils.py                      |  86 ++++++
+ 15 files changed, 690 insertions(+), 61 deletions(-)
 
+diff --git a/vllm/outputs.py b/vllm/outputs.py
+index f216bf974..44ca9d472 100644
+--- a/vllm/outputs.py
++++ b/vllm/outputs.py
+@@ -95,6 +95,7 @@ class CompletionOutput:
+     lora_request: LoRARequest | None = None
+     sampling_mask: SamplingMask | None = None
+     spec_decode_metrics: RequestSpecDecodeMetrics | None = None
++    sink_metrics: Any = None
+     weight_versions: list[WeightVersionSpan] | None = None
+ 
+     def finished(self) -> bool:
+diff --git a/vllm/v1/core/sched/async_scheduler.py b/vllm/v1/core/sched/async_scheduler.py
+index 142c82e84..a28a4d05f 100644
+--- a/vllm/v1/core/sched/async_scheduler.py
++++ b/vllm/v1/core/sched/async_scheduler.py
+@@ -19,7 +19,9 @@ class AsyncScheduler(Scheduler):
+         super()._update_after_schedule(scheduler_output)
+         spec_decode_tokens = scheduler_output.scheduled_spec_decode_tokens
+         # Use the latest num of scheduled draft tokens in next step as placeholder.
+-        spec_token_placeholders = [-1] * scheduler_output.num_spec_tokens_to_schedule
++        spec_token_placeholders = [-1] * (
++            scheduler_output.num_spec_tokens_to_schedule + self.sink_rejection
++        )
+         pending_structured_output_tokens = (
+             scheduler_output.pending_structured_output_tokens
+         )
+@@ -40,15 +42,22 @@ class AsyncScheduler(Scheduler):
+                 scheduler_output.has_structured_output_requests
+                 and request.use_structured_output
+             ):
+-                pending_structured_output_tokens |= request.num_output_placeholders > 0
++                pending_structured_output_tokens |= (
++                    request.num_output_placeholders > 0
++                    or (self.sink_rejection and cur_num_spec_tokens > 0)
++                )
+                 structured_output_spec_decode |= cur_num_spec_tokens > 0
+-            request.num_output_placeholders += (
+-                self.num_sampled_tokens_per_step + cur_num_spec_tokens
++            added_placeholders = (
++                cur_num_spec_tokens
++                if self.sink_rejection
++                else self.num_sampled_tokens_per_step + cur_num_spec_tokens
+             )
+-            request.num_output_placeholder_steps += 1
++            request.num_output_placeholders += added_placeholders
++            if added_placeholders > 0:
++                request.num_output_placeholder_steps += 1
+             # Add placeholders for the new draft/spec tokens.
+             # We will update the actual spec token ids in the worker process.
+-            request.spec_token_ids = spec_token_placeholders
++            request.spec_token_ids = list(spec_token_placeholders)
+ 
+             # Set the next step index in which this request is eligible to be
+             # scheduled for decode (for PP microbatching).
+@@ -60,3 +69,9 @@ class AsyncScheduler(Scheduler):
+         scheduler_output.has_structured_output_spec_decode = (
+             structured_output_spec_decode
+         )
++
++    def _hold_sink_provisional(
++        self, request, token_id: int, logprobs=None
++    ) -> None:
++        request.sink_provisional = token_id
++        request.sink_provisional_logprobs = logprobs
 diff --git a/vllm/v1/core/sched/interface.py b/vllm/v1/core/sched/interface.py
 index 80d25d34b..bc5319b59 100644
 --- a/vllm/v1/core/sched/interface.py
@@ -38,11 +112,43 @@ index 80d25d34b..bc5319b59 100644
      def get_kv_connector(self) -> "KVConnectorBase_V1 | None":
          return None
  
+diff --git a/vllm/v1/core/sched/output.py b/vllm/v1/core/sched/output.py
+index a6d6c323d..fce6c3901 100644
+--- a/vllm/v1/core/sched/output.py
++++ b/vllm/v1/core/sched/output.py
+@@ -288,6 +288,7 @@ class SchedulerOutput:
+     # Request IDs that are preempted in this step.
+     # Only used for v2 model runner.
+     preempted_req_ids: set[str] | None = None
++    sink_draft_zero_req_ids: set[str] | None = None
+ 
+     # Whether any of the scheduled requests use structured output.
+     # Set only in async scheduling case.
 diff --git a/vllm/v1/core/sched/scheduler.py b/vllm/v1/core/sched/scheduler.py
-index 32f93ff03..916d12e4e 100644
+index 32f93ff03..08276e215 100644
 --- a/vllm/v1/core/sched/scheduler.py
 +++ b/vllm/v1/core/sched/scheduler.py
-@@ -99,7 +99,10 @@ from vllm.v1.utils import record_function_or_nullcontext
+@@ -61,7 +61,7 @@ from vllm.v1.core.sched.request_queue import (
+     SchedulingPolicy,
+     create_request_queue,
+ )
+-from vllm.v1.core.sched.utils import check_stop, remove_all
++from vllm.v1.core.sched.utils import check_stop, remove_all, stops_on_next_token
+ from vllm.v1.core.single_type_kv_cache_manager import MambaManager
+ from vllm.v1.engine import (
+     EngineCoreEventType,
+@@ -85,8 +85,10 @@ from vllm.v1.metrics.stats import (
+     KV_FETCH_STAGES,
+     KV_FETCH_WAITING_TO_START,
+     PrefixCacheStats,
++    RequestSinkMetrics,
+     RequestSpecDecodeMetrics,
+     SchedulerStats,
++    SinkStats,
+ )
+ from vllm.v1.outputs import DraftTokenIds, KVConnectorOutput, ModelRunnerOutput
+ from vllm.v1.request import Request, RequestStatus, StreamingUpdate
+@@ -99,7 +101,10 @@ from vllm.v1.utils import record_function_or_nullcontext
  logger = init_logger(__name__)
  
  
@@ -54,7 +160,7 @@ index 32f93ff03..916d12e4e 100644
      _encoder_cache_epoch: int = 0
  
      def __init__(
-@@ -342,6 +345,18 @@ class Scheduler(SchedulerInterface):
+@@ -342,6 +347,18 @@ class Scheduler(SchedulerInterface):
              )
          speculative_config = vllm_config.speculative_config
          self.num_spec_tokens = vllm_config.num_scheduled_spec_tokens
@@ -73,7 +179,7 @@ index 32f93ff03..916d12e4e 100644
          self.num_lookahead_tokens = vllm_config.num_lookahead_tokens
          # DSV41 SWA bounded replay: groups that declare a replay window are rebuilt
          # after a prefix hit by recomputing its trailing tokens. One window
-@@ -511,6 +526,7 @@ class Scheduler(SchedulerInterface):
+@@ -511,6 +528,7 @@ class Scheduler(SchedulerInterface):
          # Parked async KV loads can number thousands, so theirs are cached until
          # they are scheduled; prefill chunks are few and summed on demand.
          self._inflight_prefills: set[Request] = set()
@@ -81,7 +187,18 @@ index 32f93ff03..916d12e4e 100644
          self._parked_reservations: dict[Request, int] = {}
          self._parked_reserved_blocks = 0
  
-@@ -801,7 +817,15 @@ class Scheduler(SchedulerInterface):
+@@ -561,6 +579,10 @@ class Scheduler(SchedulerInterface):
+         # all be rejected, so count only the output tokens the request is sure
+         # to have once this step finishes: the verified ones, plus one from each
+         # step that samples. This step samples one.
++        if self.sink_rejection and (
++            request.sink_draft_zero or request.num_in_flight_tokens > 0
++        ):
++            return False
+         min_num_output_tokens = request.num_output_tokens + 1
+         if request.num_output_placeholders > 0:
+             # Async scheduling: steps that sample are still in flight.
+@@ -801,7 +823,15 @@ class Scheduler(SchedulerInterface):
              long_prefill_token_threshold = max(
                  long_prefill_token_threshold, input_budget // num_eligible_reqs
              )
@@ -98,7 +215,7 @@ index 32f93ff03..916d12e4e 100644
          # First, schedule the RUNNING requests.
          req_index = 0
          while req_index < len(self.running) and token_budget > 0:
-@@ -828,19 +852,54 @@ class Scheduler(SchedulerInterface):
+@@ -828,30 +858,67 @@ class Scheduler(SchedulerInterface):
                  req_index += 1
                  continue
  
@@ -155,7 +272,24 @@ index 32f93ff03..916d12e4e 100644
              num_new_tokens = min(
                  num_new_tokens, token_budget, input_budget - draft_slots
              )
-@@ -1134,6 +1193,40 @@ class Scheduler(SchedulerInterface):
+ 
+-            # Make sure the input position does not exceed the max model len.
+-            # This is necessary when using spec decoding.
++            # Make sure the input position does not exceed the max model len
++            # (or max_tokens under decode / sink draft-zero).
+             num_new_tokens = min(
+                 num_new_tokens,
+-                self.max_model_len
++                self._max_decode_new_tokens(request)
++                if not request.is_prefill_chunk
++                else self.max_model_len
+                 - request.num_computed_tokens
+-                - self.num_sampled_tokens_per_step,
++                - (0 if self.sink_rejection else self.num_sampled_tokens_per_step),
+             )
+ 
+             # Apply Mamba alignment before encoder caps.
+@@ -1134,6 +1201,40 @@ class Scheduler(SchedulerInterface):
                      skip_request(request_queue)
                      continue
  
@@ -196,7 +330,7 @@ index 32f93ff03..916d12e4e 100644
                  # Check that adding the request still respects the max_loras constraint.
                  if (
                      self.lora_config
-@@ -1397,6 +1490,17 @@ class Scheduler(SchedulerInterface):
+@@ -1397,6 +1498,17 @@ class Scheduler(SchedulerInterface):
  
                      if 0 < long_prefill_token_threshold < num_new_tokens:
                          num_new_tokens = long_prefill_token_threshold
@@ -214,15 +348,50 @@ index 32f93ff03..916d12e4e 100644
  
                      # chunked prefill has to be enabled explicitly to allow
                      # pooling requests to be chunked
-@@ -1890,6 +1994,7 @@ class Scheduler(SchedulerInterface):
+@@ -1783,6 +1895,16 @@ class Scheduler(SchedulerInterface):
+                 len(num_scheduled_tokens)
+             ]
+ 
++        sink_draft_zero_req_ids: set[str] | None = None
++        if self.sink_rejection:
++            sink_draft_zero_req_ids = set()
++            for request in scheduled_running_reqs:
++                if request.sink_draft_zero:
++                    assert scheduled_spec_decode_tokens.get(request.request_id), (
++                        request.request_id
++                    )
++                    sink_draft_zero_req_ids.add(request.request_id)
++
+         scheduler_output = SchedulerOutput(
+             scheduled_new_reqs=new_reqs_data,
+             scheduled_cached_reqs=cached_reqs_data,
+@@ -1809,6 +1931,7 @@ class Scheduler(SchedulerInterface):
+             kv_connector_block_state=kv_connector_block_state,
+             num_spec_tokens_to_schedule=num_spec_tokens_to_schedule,
+             skip_drafts=not drafts_needed,
++            sink_draft_zero_req_ids=sink_draft_zero_req_ids,
+         )
+ 
+         # NOTE(Kuntai): this function is designed for multiple purposes:
+@@ -1890,6 +2013,8 @@ class Scheduler(SchedulerInterface):
          request.num_computed_tokens = 0
          if request.spec_token_ids:
              request.spec_token_ids = []
++        request.sink_draft_zero = False
 +        request.copy_draft_alloc = 0
          # Async scheduling: mark all in-flight output as stale. Its tokens are
          # still delivered on return (dropping them would perturb spec-decode
          # acceptance) but must not mutate the reset counters; each step drains
-@@ -1948,6 +2053,7 @@ class Scheduler(SchedulerInterface):
+@@ -1933,6 +2058,8 @@ class Scheduler(SchedulerInterface):
+             request.is_prefill_chunk = request.num_computed_tokens < (
+                 request.num_tokens + request.num_output_placeholders
+             )
++            if self.sink_rejection and not request.is_prefill_chunk:
++                request.sink_draft_zero = True
+             scheduler_output.has_structured_output_requests |= (
+                 request.use_structured_output and not request.is_prefill_chunk
+             )
+@@ -1948,6 +2075,7 @@ class Scheduler(SchedulerInterface):
          # Clear the finished and preempted request IDs.
          # NOTE: We shouldn't just clear() here because it will also affect
          # the scheduler output.
@@ -230,7 +399,15 @@ index 32f93ff03..916d12e4e 100644
          self.finished_req_ids = set()
          self.reset_preempted_req_ids = set()
  
-@@ -2389,6 +2495,7 @@ class Scheduler(SchedulerInterface):
+@@ -2381,6 +2509,7 @@ class Scheduler(SchedulerInterface):
+             self.requests,
+             structured_output_request_ids,
+             scheduler_output.scheduled_spec_decode_tokens,
++            scheduler_output.sink_draft_zero_req_ids if self.sink_rejection else None,
+         )
+         return GrammarOutput(structured_output_request_ids, bitmask)
+ 
+@@ -2389,6 +2518,7 @@ class Scheduler(SchedulerInterface):
          scheduler_output: SchedulerOutput,
          model_runner_output: ModelRunnerOutput,
      ) -> dict[int, EngineCoreOutputs]:
@@ -238,7 +415,16 @@ index 32f93ff03..916d12e4e 100644
          # A step with tokens can make schedule() produce work again.
          if (
              scheduler_output.total_num_scheduled_tokens
-@@ -2489,6 +2596,15 @@ class Scheduler(SchedulerInterface):
+@@ -2425,6 +2555,8 @@ class Scheduler(SchedulerInterface):
+         # Updates dropped on arrival precede outputs of any later update.
+         self._emit_dropped_streaming_updates(outputs)
+         spec_decoding_stats: SpecDecodingStats | None = None
++        sink_events = model_runner_output.sink_events
++        sink_stats: SinkStats | None = None
+ 
+         failed_kv_load_req_ids: set[str] = set()
+         if kv_connector_output and kv_connector_output.failed_recving:
+@@ -2489,51 +2621,73 @@ class Scheduler(SchedulerInterface):
              generated_token_ids = (
                  sampled_token_ids[req_index] if sampled_token_ids else []
              )
@@ -252,9 +438,307 @@ index 32f93ff03..916d12e4e 100644
 +                    else model_runner_output.copy_draft_alloc[req_index]
 +                )
  
++            draft_zero = self.sink_rejection and req_id in (
++                scheduler_output.sink_draft_zero_req_ids or ()
++            )
              scheduled_spec_token_ids = (
                  scheduler_output.scheduled_spec_decode_tokens.get(req_id)
-@@ -3307,6 +3423,7 @@ class Scheduler(SchedulerInterface):
+             )
+-            if (not output_is_stale and request.num_output_placeholder_steps > 0) and (
+-                generated_token_ids or scheduled_spec_token_ids
++            _step_added_placeholders = (
++                bool(scheduled_spec_token_ids)
++                if self.sink_rejection
++                else bool(generated_token_ids or scheduled_spec_token_ids)
++            )
++            if (
++                not output_is_stale
++                and request.num_output_placeholder_steps > 0
++                and _step_added_placeholders
+             ):
+-                # Not a prefill chunk, so this step added placeholders.
+                 request.num_output_placeholder_steps -= 1
+             if scheduled_spec_token_ids and (
+                 generated_token_ids or self.num_sampled_tokens_per_step == 0
+             ):
++                num_scheduled_draft_tokens = len(scheduled_spec_token_ids)
++                num_drafter_tokens = num_scheduled_draft_tokens - draft_zero
+                 if num_drafted_tokens_per_req is not None:
+                     assert num_verified_tokens_per_req is not None
+                     num_draft_tokens = num_drafted_tokens_per_req[req_index]
+                     num_verified = num_verified_tokens_per_req[req_index]
+                 else:
+-                    # The (out-of-tree) model runner does not report the counts.
+-                    num_draft_tokens = num_verified = len(scheduled_spec_token_ids)
++                    num_draft_tokens = num_verified = num_drafter_tokens
+                 num_sampled = self.num_sampled_tokens_per_step
+-                num_accepted = max(len(generated_token_ids) - num_sampled, 0)
+-                num_rejected = len(scheduled_spec_token_ids) - num_accepted
+-                # Rejections roll back num_computed_tokens (and, under async
+-                # scheduling, num_output_placeholders, which covers the spec
+-                # tokens). A stale rejection count predates the preemption
+-                # rollback and must not apply.
++                num_committed_spec = max(len(generated_token_ids) - num_sampled, 0)
++                num_accepted = max(num_committed_spec - draft_zero, 0)
++                num_rejected = num_scheduled_draft_tokens - num_committed_spec
+                 if not output_is_stale:
+                     if request.num_computed_tokens > 0:
+                         request.num_computed_tokens -= num_rejected
+                     if request.num_output_placeholders > 0:
+                         request.num_output_placeholders -= num_rejected
+-
+-                spec_decoding_stats = self.make_spec_decoding_stats(
+-                    spec_decoding_stats,
+-                    num_draft_tokens=num_draft_tokens,
+-                    num_accepted_tokens=num_accepted,
+-                    num_verified_tokens=num_verified,
+-                )
+-                if request.spec_decode_metrics is not None:
+-                    request.spec_decode_metrics.observe(
++                if num_drafter_tokens > 0:
++                    spec_decoding_stats = self.make_spec_decoding_stats(
++                        spec_decoding_stats,
+                         num_draft_tokens=num_draft_tokens,
+-                        num_accepted=num_accepted,
+-                        detailed=self.spec_decode_metrics_level == "detailed",
++                        num_accepted_tokens=num_accepted,
+                         num_verified_tokens=num_verified,
+                     )
++                    if request.spec_decode_metrics is not None and num_draft_tokens > 0:
++                        request.spec_decode_metrics.observe(
++                            num_draft_tokens=num_draft_tokens,
++                            num_accepted=num_accepted,
++                            detailed=self.spec_decode_metrics_level == "detailed",
++                            num_verified_tokens=num_verified,
++                        )
++
++            sink_event = sink_events.get(req_id) if sink_events else None
++            if sink_event is not None and not output_is_stale:
++                if sink_stats is None:
++                    sink_stats = SinkStats()
++                self._observe_sink_event(request, sink_event, sink_stats)
+ 
+             # Frees inputs held back by pending output placeholders.
+             if request.has_encoder_inputs:
+@@ -2547,21 +2701,63 @@ class Scheduler(SchedulerInterface):
+             kv_transfer_params = None
+             ec_transfer_params = None
+             prefill_stats = None
+-            watermarking = None
+-            status_before_stop = request.status
+-
+-            # Check for stop and update request status.
+-            if new_token_ids:
+-                has_output_placeholders = request.num_output_placeholders > 0
+-                new_token_ids, stopped = self._update_request_with_output(
+-                    request, new_token_ids, is_stale=output_is_stale
+-                )
++            watermarking: bool | None = None
++            has_output_placeholders = request.num_output_placeholders > 0
++
++            held_token: int | None = None
++            sink_logprobs = None
++            if self.sink_rejection and generated_token_ids:
+                 if (
+-                    not output_is_stale
+-                    and status_before_stop == RequestStatus.RUNNING
++                    request.sampling_params is not None
++                    and request.sampling_params.num_logprobs is not None
++                    and logprobs
++                ):
++                    sink_logprobs = self._sink_logprobs(
++                        request,
++                        logprobs,
++                        req_index,
++                        generated_token_ids,
++                        draft_zero,
++                        sink_event,
++                    )
++                if draft_zero and len(generated_token_ids) > 1 and not output_is_stale:
++                    assert generated_token_ids[0] == request.sink_provisional, (
++                        req_id,
++                        generated_token_ids,
++                        request.sink_provisional,
++                    )
++                request.sink_provisional = None
++                request.sink_provisional_logprobs = None
++                new_token_ids = generated_token_ids[:-1]
++                held_token = generated_token_ids[-1]
++
++            # Append generated tokens and check for stop.
++            if new_token_ids or held_token is not None:
++                if new_token_ids:
++                    new_token_ids, stopped = self._update_request_with_output(
++                        request, new_token_ids, is_stale=output_is_stale
++                    )
++                if held_token is not None and not stopped and not output_is_stale:
++                    if stops_on_next_token(request, held_token, self.max_model_len):
++                        unverified, stopped = self._update_request_with_output(
++                            request, [held_token], count_placeholders=False
++                        )
++                        new_token_ids = new_token_ids + unverified
++                    else:
++                        self._hold_sink_provisional(
++                            request,
++                            held_token,
++                            sink_logprobs.slice_request(len(generated_token_ids) - 1, 1)
++                            if sink_logprobs is not None
++                            else None,
++                        )
++                if (
++                    request.status == RequestStatus.RUNNING
++                    and not output_is_stale
+                     and (
+                         has_output_placeholders
+                         or self.num_spec_tokens > 0
++                        or self.sink_rejection
+                         or (
+                             self.has_mamba_layers
+                             and not self.scheduler_config.async_scheduling
+@@ -2572,7 +2768,10 @@ class Scheduler(SchedulerInterface):
+                     # Publish finalized states before retirement or completion.
+                     self.kv_cache_manager.cache_blocks(
+                         request,
+-                        request.num_computed_tokens - request.num_in_flight_tokens,
++                        min(
++                            request.num_computed_tokens - request.num_in_flight_tokens,
++                            request.num_tokens,
++                        ),
+                     )
+             elif request.pooling_params and pooler_output is not None:
+                 # Pooling stops as soon as there is output.
+@@ -2634,7 +2833,10 @@ class Scheduler(SchedulerInterface):
+                 and request.sampling_params.num_logprobs is not None
+                 and logprobs
+             ):
+-                new_logprobs = logprobs.slice_request(req_index, len(new_token_ids))
++                if sink_logprobs is None:
++                    new_logprobs = logprobs.slice_request(req_index, len(new_token_ids))
++                elif new_token_ids:
++                    new_logprobs = sink_logprobs.slice_request(0, len(new_token_ids))
+ 
+             finish_reason = None
+             if stopped:
+@@ -2677,6 +2879,14 @@ class Scheduler(SchedulerInterface):
+             prompt_logprobs_tensors = prompt_logprobs_dict.get(req_id)
+             prompt_token_id_logprobs = prompt_token_id_logprobs_dict.get(req_id)
+             if should_emit_output:
++                if request.sink_prompt_logprobs is not None:
++                    if prompt_logprobs_tensors is None:
++                        prompt_logprobs_tensors = request.sink_prompt_logprobs
++                    request.sink_prompt_logprobs = None
++                if request.sink_prompt_token_id_logprobs is not None:
++                    if prompt_token_id_logprobs is None:
++                        prompt_token_id_logprobs = request.sink_prompt_token_id_logprobs
++                    request.sink_prompt_token_id_logprobs = None
+                 # Add EngineCoreOutput for this Request.
+                 outputs[request.client_index].append(
+                     EngineCoreOutput(
+@@ -2702,8 +2912,23 @@ class Scheduler(SchedulerInterface):
+                         routed_experts=routed_experts,
+                         num_nans_in_logits=request.num_nans_in_logits,
+                         watermarking=watermarking,
++                        sink_metrics=(
++                            request.sink_metrics or RequestSinkMetrics()
++                            if finish_reason is not None
++                            and self.sink_config is not None
++                            else None
++                        ),
+                     )
+                 )
++            elif (
++                (prompt_logprobs_tensors or prompt_token_id_logprobs is not None)
++                and self.sink_rejection
++                and generated_token_ids
++            ):
++                if prompt_logprobs_tensors:
++                    request.sink_prompt_logprobs = prompt_logprobs_tensors
++                if prompt_token_id_logprobs is not None:
++                    request.sink_prompt_token_id_logprobs = prompt_token_id_logprobs
+             else:
+                 # Invariant: EngineCore returns no partial prefill outputs.
+                 assert not prompt_logprobs_tensors
+@@ -2847,6 +3072,7 @@ class Scheduler(SchedulerInterface):
+                 cudagraph_stats,
+                 perf_stats,
+                 ec_connector_stats=ec_connector_stats,
++                sink_stats=sink_stats,
+             )
+         ) is not None:
+             # Return stats to only one of the front-ends.
+@@ -3012,7 +3238,11 @@ class Scheduler(SchedulerInterface):
+         return False
+ 
+     def _update_request_with_output(
+-        self, request: Request, new_token_ids: list[int], is_stale: bool = False
++        self,
++        request: Request,
++        new_token_ids: list[int],
++        is_stale: bool = False,
++        count_placeholders: bool = True,
+     ) -> tuple[list[int], bool]:
+         num_new_tokens = len(new_token_ids)
+         # Append generated tokens and check for stop. Note that if
+@@ -3028,12 +3258,12 @@ class Scheduler(SchedulerInterface):
+             if stopped:
+                 # num_computed_tokens covers all new tokens but the last one.
+                 # Keep that true after trimming: resumable requests resume from it.
+-                if not is_stale:
++                if not is_stale and count_placeholders:
+                     request.num_computed_tokens -= len(new_token_ids) - num_new
+                 del new_token_ids[num_new:]  # Trim new tokens if needed.
+                 break
+ 
+-        if not is_stale and request.num_output_placeholders > 0:
++        if not is_stale and count_placeholders and request.num_output_placeholders > 0:
+             # Resolve all returned tokens, including those trimmed at a stop.
+             request.num_output_placeholders -= num_new_tokens
+             assert request.num_output_placeholders >= 0
+@@ -3143,10 +3373,15 @@ class Scheduler(SchedulerInterface):
+                     request.spec_token_ids = []
+                 continue
+ 
++            if request.sink_draft_zero:
++                assert request.sink_provisional is not None, req_id
++                spec_token_ids = [request.sink_provisional, *spec_token_ids]
+             # Add newly generated spec token ids to the request.
+             request.spec_token_ids = self.structured_output_manager.trim_spec_tokens(
+                 request, spec_token_ids
+             )
++            if request.sink_draft_zero:
++                assert request.spec_token_ids, req_id
+ 
+     def update_draft_token_ids_in_output(
+         self, draft_token_ids: DraftTokenIds, scheduler_output: SchedulerOutput
+@@ -3166,10 +3401,17 @@ class Scheduler(SchedulerInterface):
+                 continue
+ 
+             orig_num_spec_tokens = len(placeholder_spec_tokens)
++            if self.sink_rejection and req_id in (
++                scheduler_output.sink_draft_zero_req_ids or ()
++            ):
++                assert request.sink_provisional is not None, req_id
++                spec_token_ids = [request.sink_provisional, *spec_token_ids]
+             # Trim drafts to scheduled number of spec tokens
+             # (needed for chunked prefill case for example).
+             del spec_token_ids[orig_num_spec_tokens:]
+-            # Preserve draft slots; rejection sampling handles grammar violations.
++            spec_token_ids = self.structured_output_manager.trim_spec_tokens(
++                request, spec_token_ids
++            )
+             # Pad to original number of spec tokens.
+             spec_token_ids.extend([-1] * (orig_num_spec_tokens - len(spec_token_ids)))
+ 
+@@ -3215,7 +3457,7 @@ class Scheduler(SchedulerInterface):
+             self.requests[request.request_id] = request
+             if self.spec_decode_metrics_level != "none":
+                 request.spec_decode_metrics = RequestSpecDecodeMetrics.new(
+-                    self.num_spec_tokens
++                    self.num_verification_tokens
+                 )
+             if self.connector is not None:
+                 kv_transfer_params = request.kv_transfer_params
+@@ -3307,6 +3549,7 @@ class Scheduler(SchedulerInterface):
          if self.aux_output_connector is not None:
              self.aux_output_connector.request_finished(request)
          self._inflight_prefills.discard(request)
@@ -262,6 +746,108 @@ index 32f93ff03..916d12e4e 100644
          self._unreserve_parked(request)
          self._set_kv_fetch_stage(request, None)
          connector_delay_free_blocks, kv_xfer_params = self._connector_finished(request)
+@@ -3437,13 +3680,25 @@ class Scheduler(SchedulerInterface):
+         return len(self.requests) > (num_running + num_waiting)
+ 
+     def _needs_no_more_steps(self, request: Request) -> bool:
++        if (
++            self.sink_rejection
++            and request.sink_draft_zero
++            and request.num_output_placeholders == 0
++            and request.num_in_flight_tokens > 0
++            and request.num_computed_tokens + 1
++            >= request.num_prompt_tokens + request.max_tokens
++        ):
++            return True
+         return (
+             request.num_output_placeholders > 0
+             # Placeholders are included in num_computed_tokens; subtract them
+             # and add the tokens in-flight steps are sure to produce, so no
+             # further steps are needed even if all drafts are rejected.
+             and request.num_computed_tokens
+-            + (1 + self._min_in_flight_output_tokens(request))
++            + (
++                (0 if self.sink_rejection else 1)
++                + self._min_in_flight_output_tokens(request)
++            )
+             - request.num_output_placeholders
+             >= request.num_prompt_tokens + request.max_tokens
+         )
+@@ -3559,6 +3814,7 @@ class Scheduler(SchedulerInterface):
+         cudagraph_stats: CUDAGraphStat | None = None,
+         perf_stats: PerfStats | None = None,
+         ec_connector_stats: ECConnectorStats | None = None,
++        sink_stats: SinkStats | None = None,
+     ) -> SchedulerStats | None:
+         if not self.collect_stats:
+             return None
+@@ -3597,6 +3853,7 @@ class Scheduler(SchedulerInterface):
+             connector_prefix_cache_stats=connector_prefix_cache_stats,
+             kv_cache_eviction_events=eviction_events,
+             spec_decoding_stats=spec_stats,
++            sink_stats=sink_stats,
+             kv_connector_stats=connector_stats_payload,
+             cudagraph_stats=cudagraph_stats,
+             perf_stats=perf_stats,
+@@ -3614,7 +3871,7 @@ class Scheduler(SchedulerInterface):
+         if not self.collect_stats:
+             return None
+         if spec_decoding_stats is None:
+-            spec_decoding_stats = SpecDecodingStats.new(self.num_spec_tokens)
++            spec_decoding_stats = SpecDecodingStats.new(self.num_verification_tokens)
+         spec_decoding_stats.observe_draft_stats_per_req(
+             num_draft_tokens=num_draft_tokens,
+             num_accepted_tokens=num_accepted_tokens,
+diff --git a/vllm/v1/core/sched/utils.py b/vllm/v1/core/sched/utils.py
+index 7db0ee84c..7a04dbb63 100644
+--- a/vllm/v1/core/sched/utils.py
++++ b/vllm/v1/core/sched/utils.py
+@@ -138,3 +138,23 @@ def check_stop(request: Request, max_model_len: int) -> bool:
+         return True
+ 
+     return False
++
++
++def stops_on_next_token(
++    request: Request, token_id: int, max_model_len: int
++) -> bool:
++    """Whether appending ``token_id`` as the next output token stops ``request``."""
++    next_output_tokens = request.num_output_tokens + 1
++    if (
++        request.num_prompt_tokens + next_output_tokens >= max_model_len
++        or next_output_tokens >= request.max_tokens
++    ):
++        return True
++    sampling_params = request.sampling_params
++    if sampling_params is None:
++        return False
++    if next_output_tokens < sampling_params.min_tokens:
++        return False
++    if token_id == request.eos_token_id and not sampling_params.ignore_eos:
++        return True
++    return token_id in sampling_params.stop_token_ids
+diff --git a/vllm/v1/engine/__init__.py b/vllm/v1/engine/__init__.py
+index 9be7c9e0b..86ecbf839 100644
+--- a/vllm/v1/engine/__init__.py
++++ b/vllm/v1/engine/__init__.py
+@@ -20,6 +20,7 @@ from vllm.sampling_params import SamplingParams
+ from vllm.v1.kv_hints import KvHintsEnvelope
+ from vllm.v1.metrics.stats import (
+     PrefillStats,
++    RequestSinkMetrics,
+     RequestSpecDecodeMetrics,
+     SchedulerStats,
+ )
+@@ -331,6 +332,9 @@ class EngineCoreOutput(
+     # for array_like compatibility.
+     watermarking: bool | None = None
+ 
++    # Attention-sink events attached on final output when detector is on.
++    sink_metrics: RequestSinkMetrics | None = None
++
+     @property
+     def finished(self) -> bool:
+         return self.finish_reason is not None
 diff --git a/vllm/v1/engine/core.py b/vllm/v1/engine/core.py
 index 5ccab0c0f..78f5b6c5b 100644
 --- a/vllm/v1/engine/core.py
@@ -354,11 +940,248 @@ index 5ccab0c0f..78f5b6c5b 100644
              if data_parallel and vllm_config.model_config.is_moe:
                  # Set data parallel rank for this engine process.
                  parallel_config.data_parallel_rank = dp_rank
+diff --git a/vllm/v1/engine/output_processor.py b/vllm/v1/engine/output_processor.py
+index e7c0590fd..3ec2a14de 100644
+--- a/vllm/v1/engine/output_processor.py
++++ b/vllm/v1/engine/output_processor.py
+@@ -236,6 +236,7 @@ class RequestState:
+         # Per-sequence spec-decode accumulator; arrives once (on finish) via
+         # EngineCoreOutput, then attached to this sequence's CompletionOutput.
+         self.spec_decode_metrics: RequestSpecDecodeMetrics | None = None
++        self.sink_metrics: Any = None
+ 
+         self.stats = (
+             RequestStateStats(arrival_time=arrival_time) if collect_stats else None
+@@ -561,6 +562,7 @@ class RequestState:
+             finish_reason=str(finish_reason) if finished else None,
+             stop_reason=stop_reason if finished else None,
+             spec_decode_metrics=self.spec_decode_metrics if finished else None,
++            sink_metrics=self.sink_metrics if finished else None,
+             weight_versions=self._weight_version_spans() if finished else None,
+         )
+ 
+@@ -829,6 +831,8 @@ class OutputProcessor:
+ 
+             if engine_core_output.spec_decode_metrics is not None:
+                 req_state.spec_decode_metrics = engine_core_output.spec_decode_metrics
++            if engine_core_output.sink_metrics is not None:
++                req_state.sink_metrics = engine_core_output.sink_metrics
+ 
+             request_error = None
+             if (
+diff --git a/vllm/v1/metrics/loggers.py b/vllm/v1/metrics/loggers.py
+index 891b15964..08c93da7f 100644
+--- a/vllm/v1/metrics/loggers.py
++++ b/vllm/v1/metrics/loggers.py
+@@ -27,6 +27,7 @@ from vllm.v1.metrics.cache_hit_source import CacheHitSource
+ from vllm.v1.metrics.perf import PerfMetricsLogging, PerfMetricsProm
+ from vllm.v1.metrics.prometheus import unregister_vllm_metrics
+ from vllm.v1.metrics.stats import (
++    SinkStats,
+     KV_FETCH_STAGES,
+     CachingMetrics,
+     IterationStats,
+@@ -155,6 +156,7 @@ class LoggingStatLogger(StatLoggerBase):
+         self.num_generation_tokens: int = 0
+         self.num_corrupted_reqs: int = 0
+         self.num_preemptions: int = 0
++        self.sink_stats = SinkStats()
+         self.num_finished_reqs: int = 0
+ 
+     def _enable_perf_stats(self) -> bool:
+@@ -246,6 +248,8 @@ class LoggingStatLogger(StatLoggerBase):
+ 
+             if scheduler_stats.spec_decoding_stats is not None:
+                 self.spec_decoding_logging.observe(scheduler_stats.spec_decoding_stats)
++            if scheduler_stats.sink_stats is not None:
++                self.sink_stats.add(scheduler_stats.sink_stats)
+             if kv_connector_stats := scheduler_stats.kv_connector_stats:
+                 self.kv_connector_logging.observe(kv_connector_stats)
+             if ec_connector_stats := scheduler_stats.ec_connector_stats:
+@@ -337,6 +341,22 @@ class LoggingStatLogger(StatLoggerBase):
+         if envs.VLLM_COMPUTE_NANS_IN_LOGITS:
+             log_parts.append("Corrupted: %d reqs")
+             log_args.append(self.num_corrupted_reqs)
++        if not self.sink_stats.empty:
++            log_parts.append(
++                "Sink rows: %d (draft zero %d, drafter %d, prompt %d; "
++                "draft zero rejections %d, draft cuts %d, fallthroughs %d)"
++            )
++            log_args.extend(
++                [
++                    self.sink_stats.num_flagged_rows,
++                    self.sink_stats.num_flagged_draft_zero,
++                    self.sink_stats.num_flagged_drafter,
++                    self.sink_stats.num_flagged_prompt,
++                    self.sink_stats.num_draft_zero_rejections,
++                    self.sink_stats.num_draft_cuts,
++                    self.sink_stats.num_fallthroughs,
++                ]
++            )
+         if not self.connector_prefix_caching_metrics.empty:
+             log_parts.append("External prefix cache hit rate: %.1f%%")
+             log_args.append(self.connector_prefix_caching_metrics.hit_rate * 100)
+@@ -749,6 +769,50 @@ class PrometheusStatLogger(AggregateStatLoggerBase):
+         #
+         # Counters
+         #
++        self.counter_sink_flagged_rows: dict[str, dict[int, Counter]] = {}
++        counter_sink_flagged_rows_base = self._counter_cls(
++            name="vllm:sink_flagged_rows",
++            documentation=(
++                "Sampled rows the attention-sink detector flagged, by row: "
++                "draft_zero (the input is the token the request's previous step "
++                "sampled), drafter (a drafter token) or prompt (a prompt token)."
++            ),
++            labelnames=labelnames + ["row"],
++        )
++        for row in ("draft_zero", "drafter", "prompt"):
++            self.counter_sink_flagged_rows[row] = {
++                idx: counter_sink_flagged_rows_base.labels(*labelvalues, row)
++                for idx, labelvalues in per_engine_labelvalues.items()
++            }
++        self.sink_counters: dict[str, dict[int, Counter]] = {}
++        for field_name, metric_name, documentation in (
++            (
++                "num_draft_zero_rejections",
++                "vllm:sink_draft_zero_rejections",
++                "Sunk draft zeros replaced by the next alternate of the draw "
++                "that produced them (sink rejection).",
++            ),
++            (
++                "num_draft_cuts",
++                "vllm:sink_draft_cuts",
++                "Verifications cut at a sunk drafter token (sink rejection).",
++            ),
++            (
++                "num_fallthroughs",
++                "vllm:sink_fallthroughs",
++                "Sunk draft zeros past their alternates, committed as they were "
++                "(sink rejection).",
++            ),
++        ):
++            self.sink_counters[field_name] = create_metric_per_engine(
++                self._counter_cls(
++                    name=metric_name,
++                    documentation=documentation,
++                    labelnames=labelnames,
++                ),
++                per_engine_labelvalues,
++            )
++
+         counter_num_preempted_reqs = self._counter_cls(
+             name="vllm:num_preemptions",
+             documentation="Cumulative number of preemption from the engine.",
+@@ -1211,6 +1275,16 @@ class PrometheusStatLogger(AggregateStatLoggerBase):
+                     scheduler_stats.spec_decoding_stats, engine_idx
+                 )
+ 
++            if (sink_stats := scheduler_stats.sink_stats) is not None:
++                for row, count in (
++                    ("draft_zero", sink_stats.num_flagged_draft_zero),
++                    ("drafter", sink_stats.num_flagged_drafter),
++                    ("prompt", sink_stats.num_flagged_prompt),
++                ):
++                    self.counter_sink_flagged_rows[row][engine_idx].inc(count)
++                for field_name, counters in self.sink_counters.items():
++                    counters[engine_idx].inc(getattr(sink_stats, field_name))
++
+             if scheduler_stats.kv_connector_stats is not None:
+                 self.kv_connector_prom.observe(
+                     scheduler_stats.kv_connector_stats, engine_idx
+diff --git a/vllm/v1/metrics/stats.py b/vllm/v1/metrics/stats.py
+index 829b6450c..9312176e7 100644
+--- a/vllm/v1/metrics/stats.py
++++ b/vllm/v1/metrics/stats.py
+@@ -17,6 +17,7 @@ from vllm.v1.spec_decode.metrics import SpecDecodingStats
+ logger = init_logger(__name__)
+ 
+ if TYPE_CHECKING:
++    from spark_ds41.sampling.sink import SinkEvent
+     from vllm.v1.engine import EngineCoreEvent, EngineCoreOutput, FinishReason
+ 
+ 
+@@ -195,6 +196,67 @@ class KVCacheEvictionEvent:
+     reuse_gaps_seconds: tuple[float, ...]
+ 
+ 
++@dataclass
++class SinkStats:
++    """Attention-sink detector and rejection events (spark_ds41.sampling.sink)."""
++
++    num_flagged_draft_zero: int = 0
++    num_flagged_drafter: int = 0
++    num_flagged_prompt: int = 0
++    num_draft_zero_rejections: int = 0
++    num_draft_cuts: int = 0
++    num_fallthroughs: int = 0
++
++    def observe(self, event: "SinkEvent") -> None:
++        from spark_ds41.sampling.sink import SinkOutcome, SinkRow
++
++        if event.flagged_row0:
++            if event.row0 == SinkRow.DRAFT_ZERO:
++                self.num_flagged_draft_zero += 1
++            else:
++                self.num_flagged_prompt += 1
++        self.num_flagged_drafter += event.num_drafter_flags
++        if event.outcome == SinkOutcome.REJECTED:
++            self.num_draft_zero_rejections += 1
++        elif event.outcome == SinkOutcome.FALLTHROUGH:
++            self.num_fallthroughs += 1
++        if event.cut_row >= 0:
++            self.num_draft_cuts += 1
++
++    def add(self, other: "SinkStats") -> None:
++        for name in self.__dataclass_fields__:
++            setattr(self, name, getattr(self, name) + getattr(other, name))
++
++    @property
++    def num_flagged_rows(self) -> int:
++        return (
++            self.num_flagged_draft_zero
++            + self.num_flagged_drafter
++            + self.num_flagged_prompt
++        )
++
++    @property
++    def empty(self) -> bool:
++        return self.num_flagged_rows == 0
++
++
++@dataclass
++class RequestSinkMetrics(SinkStats):
++    """One request's sink events over its generation, surfaced on its final
++    ``EngineCoreOutput`` and the response usage (``usage.sink_rejection``)."""
++
++    def to_dict(self) -> dict[str, int]:
++        return {
++            "flagged_rows": self.num_flagged_rows,
++            "flagged_draft_zero": self.num_flagged_draft_zero,
++            "flagged_drafter": self.num_flagged_drafter,
++            "flagged_prompt": self.num_flagged_prompt,
++            "draft_zero_rejections": self.num_draft_zero_rejections,
++            "draft_cuts": self.num_draft_cuts,
++            "fallthroughs": self.num_fallthroughs,
++        }
++
++
+ @dataclass(slots=True)
+ class SchedulerIterationDetails:
+     """Scheduler-side details for one engine iteration."""
+@@ -256,6 +318,7 @@ class SchedulerStats:
+     kv_cache_eviction_events: list[KVCacheEvictionEvent] = field(default_factory=list)
+ 
+     spec_decoding_stats: SpecDecodingStats | None = None
++    sink_stats: SinkStats | None = None
+     kv_connector_stats: dict[str, Any] | None = None
+     ec_connector_stats: dict[str, Any] | None = None
+ 
 diff --git a/vllm/v1/outputs.py b/vllm/v1/outputs.py
-index 4b8ccd589..f2e6b2dbe 100644
+index 4b8ccd589..b6b5576f0 100644
 --- a/vllm/v1/outputs.py
 +++ b/vllm/v1/outputs.py
-@@ -318,6 +318,10 @@ class ModelRunnerOutput:
+@@ -318,6 +318,13 @@ class ModelRunnerOutput:
      # req_ids order.
      num_verified_tokens_per_req: list[int] | None = None
  
@@ -366,60 +1189,223 @@ index 4b8ccd589..f2e6b2dbe 100644
 +    # to lay out for the step after the next one. None without copy drafts.
 +    copy_draft_alloc: list[int] | None = None
 +
++    # req_id -> attention-sink event of this step (spark_ds41.sampling.sink).
++    sink_events: dict[str, Any] | None = None
++
      aux_output_connector_output: dict[str, AuxRequestOutput] | None = None
  
      # ``None`` when ``return_sampling_mask`` is off.
 diff --git a/vllm/v1/request.py b/vllm/v1/request.py
-index bbda79ad6..54b3c23c0 100644
+index bbda79ad6..54de5f8ab 100644
 --- a/vllm/v1/request.py
 +++ b/vllm/v1/request.py
-@@ -236,6 +236,8 @@ class Request:
+@@ -236,6 +236,15 @@ class Request:
          # the scheduler when --per-request-spec-decode-metrics is set (eagerly on
          # add_request, then observed each verify step); stays None otherwise.
          self.spec_decode_metrics: RequestSpecDecodeMetrics | None = None
++        # Attention-sink detector & draft-zero rejection state.
++        self.sink_metrics: Any = None
++        self.sink_provisional: int | None = None
++        self.sink_provisional_logprobs: Any = None
++        self.sink_prompt_logprobs: Any = None
++        self.sink_prompt_token_id_logprobs: Any = None
++        self.sink_draft_zero: bool = False
 +        # Copy drafts: drafts requested by the worker copy state for next steps.
 +        self.copy_draft_alloc = 0
  
          # Prompt block hashes precomputed by the frontend; the hasher continues
          # from the first block they don't cover. Hidden from the cyclic GC: it
+diff --git a/vllm/v1/structured_output/__init__.py b/vllm/v1/structured_output/__init__.py
+index 8f6537687..b539d1c50 100644
+--- a/vllm/v1/structured_output/__init__.py
++++ b/vllm/v1/structured_output/__init__.py
+@@ -355,6 +355,7 @@ class StructuredOutputManager:
+         requests: dict[str, "Request"],
+         structured_output_request_ids: list[str],
+         scheduled_spec_decode_tokens: dict[str, list[int]],
++        draft_zero_req_ids: set[str] | None = None,
+     ) -> "npt.NDArray[np.int32] | None":
+         # Prepare the structured output bitmask for this batch.
+         if not structured_output_request_ids:
+@@ -362,6 +363,13 @@ class StructuredOutputManager:
+ 
+         # Covers both speculative decoding and diffusion LLMs (canvas_length).
+         max_num_spec_tokens = self.vllm_config.num_speculative_tokens
++        spec_config = self.vllm_config.speculative_config
++        if spec_config is not None and getattr(
++            spec_config, "num_verification_tokens", None
++        ):
++            max_num_spec_tokens = max(
++                max_num_spec_tokens, spec_config.num_verification_tokens
++            )
+         is_diffusion = self.vllm_config.model_config.is_diffusion
+         mask_stride = max_num_spec_tokens + (0 if is_diffusion else 1)
+ 
+@@ -387,6 +395,7 @@ class StructuredOutputManager:
+         if (
+             len(structured_output_request_ids) > self.fill_bitmask_parallel_threshold
+             and max_num_spec_tokens == 0
++            and not draft_zero_req_ids
+         ):
+             promises = []
+             batch = []
+@@ -447,18 +456,36 @@ class StructuredOutputManager:
+                     else req_tokens
+                 )
+ 
++                draft_zero = draft_zero_req_ids is not None and (
++                    req_id in draft_zero_req_ids
++                )
+                 state_advancements = 0
+                 padding_or_grammar_invalid = False
++                row_offset = 0
+                 for i, token in enumerate(tokens_to_mask):
++                    emit_row = (i > 0 or not draft_zero) and row_offset < mask_stride
+                     if padding_or_grammar_invalid:
+-                        self._fill_bitmasks(((grammar, base_index + i, False, ()),))
++                        if emit_row:
++                            self._fill_bitmasks(
++                                ((grammar, base_index + row_offset, False, ()),)
++                            )
++                            row_offset += 1
+                         continue
+ 
+                     apply_bitmask = i >= constraint_start
+                     row_masked = masked_ids if i < constraint_start else ()
+-                    self._fill_bitmasks(
+-                        ((grammar, base_index + i, apply_bitmask, row_masked),)
+-                    )
++                    if emit_row:
++                        self._fill_bitmasks(
++                            (
++                                (
++                                    grammar,
++                                    base_index + row_offset,
++                                    apply_bitmask,
++                                    row_masked,
++                                ),
++                            )
++                        )
++                        row_offset += 1
+                     if token == -1:
+                         padding_or_grammar_invalid = True
+                     elif i >= grammar_start:
+@@ -468,6 +495,11 @@ class StructuredOutputManager:
+                             state_advancements += 1
+                         else:
+                             padding_or_grammar_invalid = True
++                while row_offset < mask_stride:
++                    self._fill_bitmasks(
++                        ((grammar, base_index + row_offset, False, ()),)
++                    )
++                    row_offset += 1
+ 
+                 if state_advancements > 0:
+                     grammar.rollback(state_advancements)
 diff --git a/vllm/v1/utils.py b/vllm/v1/utils.py
-index b28681ad1..4cda29134 100644
+index b28681ad1..8966ca21a 100644
 --- a/vllm/v1/utils.py
 +++ b/vllm/v1/utils.py
-@@ -108,6 +108,27 @@ class ConstantList(Generic[T], Sequence):
+@@ -108,6 +108,86 @@ class ConstantList(Generic[T], Sequence):
          return self._x.copy()
  
  
 +
-+_LIBC_MLOCK = None
++_mlock_state_lock = threading.Lock()
++_mlock_fn: Any = None
++_munlock_fn: Any = None
++_mlock_warned: bool = False
++_MIN_MEMLOCK_LIMIT = 64 << 20
++
++
++def _ensure_mlock_fns() -> tuple[Any, Any]:
++    global _mlock_fn, _munlock_fn
++    if _mlock_fn is not None:
++        return _mlock_fn, _munlock_fn
++    with _mlock_state_lock:
++        if _mlock_fn is None:
++            import ctypes
++            import os
++            import resource
++
++            with contextlib.suppress(ValueError, OSError):
++                resource.setrlimit(
++                    resource.RLIMIT_MEMLOCK,
++                    (resource.RLIM_INFINITY, resource.RLIM_INFINITY),
++                )
++            with contextlib.suppress(ValueError, OSError):
++                soft, hard = resource.getrlimit(resource.RLIMIT_MEMLOCK)
++                if soft != resource.RLIM_INFINITY and (
++                    hard == resource.RLIM_INFINITY or soft < hard
++                ):
++                    resource.setrlimit(resource.RLIMIT_MEMLOCK, (hard, hard))
++            libc = ctypes.CDLL(None, use_errno=True)
++            mlock = libc.mlock
++            mlock.argtypes = [ctypes.c_void_p, ctypes.c_size_t]
++            mlock.restype = ctypes.c_int
++            munlock = libc.munlock
++            munlock.argtypes = [ctypes.c_void_p, ctypes.c_size_t]
++            munlock.restype = ctypes.c_int
++            _munlock_fn = munlock
++            _mlock_fn = mlock
++    return _mlock_fn, _munlock_fn
 +
 +
 +def mlock_memory(addr: int, nbytes: int) -> bool:
-+    global _LIBC_MLOCK
-+    if _LIBC_MLOCK is False:
++    """Lock a host virtual address range into RAM via ``mlock(2)``."""
++    global _mlock_warned
++    if addr <= 0 or nbytes <= 0:
 +        return False
-+    if _LIBC_MLOCK is None:
-+        try:
-+            import ctypes
-+            libc = ctypes.CDLL(None, use_errno=True)
-+            libc.mlock.argtypes = [ctypes.c_void_p, ctypes.c_size_t]
-+            libc.mlock.restype = ctypes.c_int
-+            _LIBC_MLOCK = libc.mlock
-+        except Exception:
-+            _LIBC_MLOCK = False
++    import ctypes
++    import os
++    import resource
++
++    mlock, _ = _ensure_mlock_fns()
++    with contextlib.suppress(ValueError, OSError):
++        soft, _ = resource.getrlimit(resource.RLIMIT_MEMLOCK)
++        if soft != resource.RLIM_INFINITY and soft < _MIN_MEMLOCK_LIMIT:
 +            return False
-+    return _LIBC_MLOCK(addr, nbytes) == 0
++    if mlock(ctypes.c_void_p(addr), ctypes.c_size_t(nbytes)) == 0:
++        return True
++    if not _mlock_warned:
++        err = ctypes.get_errno()
++        _mlock_warned = True
++        logger.debug(
++            "mlock(%#x, %d) failed: %s (errno=%d)",
++            addr,
++            nbytes,
++            os.strerror(err),
++            err,
++        )
++    return False
++
++
++def munlock_memory(addr: int, nbytes: int) -> None:
++    """Unlock a host virtual address range previously locked with ``mlock_memory``."""
++    if addr <= 0 or nbytes <= 0:
++        return
++    import ctypes
++
++    _, munlock = _ensure_mlock_fns()
++    munlock(ctypes.c_void_p(addr), ctypes.c_size_t(nbytes))
 +
 +
  class CpuGpuBuffer:
      """Buffer to easily copy tensors between CPU and GPU."""
  
-@@ -124,6 +145,8 @@ class CpuGpuBuffer:
-             self.cpu = torch.zeros(
+@@ -125,6 +205,12 @@ class CpuGpuBuffer:
                  *size, dtype=dtype, device="cpu", pin_memory=pin_memory
              )
-+            if pin_memory and self.cpu.nbytes > 0:
-+                mlock_memory(self.cpu.data_ptr(), self.cpu.nbytes)
              self.gpu = torch.zeros_like(self.cpu, device=device)
++        self.pin_memory = pin_memory
++        self._mlocked = (
++            mlock_memory(self.cpu.data_ptr(), self.cpu.nbytes)
++            if pin_memory and self.cpu.numel() > 0
++            else False
++        )
          self.np: np.ndarray
          # To keep type hints simple (avoiding generics and subclasses), we
+         # only conditionally create the numpy array attribute. This can cause
+-- 
+2.43.0
+

@@ -570,15 +570,17 @@ def test_file_backed_tables_are_descriptors_and_never_reach_the_reader(
         return manifest(path)
 
     session.manifest = recorded
+    from spark_ds41.direct_io import weight_transfer as wt_mod
+
     file_sources_opened = []
-    real_file_sources = weight_utils.safetensors_file_sources
+    real_file_sources = wt_mod.safetensors_file_sources
 
     def recorded_file_sources(path):
         file_sources_opened.append(os.path.basename(path))
         return real_file_sources(path)
 
     monkeypatch.setattr(
-        weight_utils, "safetensors_file_sources", recorded_file_sources
+        wt_mod, "safetensors_file_sources", recorded_file_sources
     )
     source = DefaultModelLoader.Source(
         str(tmp_path),

@@ -1,8 +1,8 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Christopher Owen <3221756+christopherowen@users.noreply.github.com>
 Date: Sun, 29 Nov 2026 16:50:07 +0100
-Subject: [PATCH 3/9] Add DirectModelLoader, buddy sponge, layerwise direct
- load, and dummy arena
+Subject: [PATCH] Add DirectModelLoader, buddy sponge, layerwise direct load,
+ and dummy arena
 
 Support --load-format direct (including when VLLM_PLUGINS is empty), release or
 defer the GB10 order-13 weight-arena sponge around model loading, flush queued
@@ -16,19 +16,28 @@ Quality impact: Exact checkpoint bytes; eliminates page-cache UMA eviction.
 Tests: packages/spark_ds41/tests/test_direct_loader.py
 Upstream status: Local GB10 unified-memory loader seam.
 ---
- vllm/model_executor/model_loader/__init__.py  |  4 ++
- .../model_loader/base_loader.py               | 12 ++++++
- .../model_loader/dummy_loader.py              | 23 +++++++++++
- .../model_loader/reload/layerwise.py          | 41 +++++++++++++++++--
- vllm/model_executor/model_loader/utils.py     | 28 ++++++++++++-
- .../model_loader/weight_utils.py              |  2 +-
- 6 files changed, 104 insertions(+), 6 deletions(-)
+ vllm/model_executor/model_loader/__init__.py  |  5 ++
+ .../model_loader/base_loader.py               | 16 ++++++
+ .../model_loader/default_loader.py            | 28 +++++++++++
+ .../model_loader/dummy_loader.py              | 23 +++++++++
+ .../model_loader/reload/layerwise.py          | 41 ++++++++++++++--
+ vllm/model_executor/model_loader/utils.py     | 28 ++++++++++-
+ .../model_loader/weight_utils.py              | 49 ++++++++++++++++---
+ 7 files changed, 177 insertions(+), 13 deletions(-)
 
 diff --git a/vllm/model_executor/model_loader/__init__.py b/vllm/model_executor/model_loader/__init__.py
-index ef9714737..c7d54d404 100644
+index ef9714737..8d5f451db 100644
 --- a/vllm/model_executor/model_loader/__init__.py
 +++ b/vllm/model_executor/model_loader/__init__.py
-@@ -131,6 +131,10 @@ def register_model_loader(load_format: str):
+@@ -39,6 +39,7 @@ logger = init_logger(__name__)
+ LoadFormats = Literal[
+     "auto",
+     "hf",
++    "direct",
+     "dummy",
+     "fastsafetensors",
+     "instanttensor",
+@@ -131,6 +132,10 @@ def register_model_loader(load_format: str):
  def get_model_loader_cls(load_config: LoadConfig) -> type[BaseModelLoader]:
      """Get the model loader class for the load format."""
      load_format = load_config.load_format
@@ -40,10 +49,10 @@ index ef9714737..c7d54d404 100644
          raise ValueError(f"Load format `{load_format}` is not supported")
      return _LOAD_FORMAT_TO_MODEL_LOADER[load_format]
 diff --git a/vllm/model_executor/model_loader/base_loader.py b/vllm/model_executor/model_loader/base_loader.py
-index 17ed747c9..2f9e5a616 100644
+index 17ed747c9..716732126 100644
 --- a/vllm/model_executor/model_loader/base_loader.py
 +++ b/vllm/model_executor/model_loader/base_loader.py
-@@ -182,7 +182,19 @@ class BaseModelLoader(ABC):
+@@ -182,12 +182,28 @@ class BaseModelLoader(ABC):
                  # The model runner logs the backends of a loaded model. A
                  # failed load never reaches it, but its selections were made.
                  log_layer_backends(model, model_config, load_failed=True)
@@ -63,6 +72,110 @@ index 17ed747c9..2f9e5a616 100644
  
              gc.collect()
              torch.accelerator.empty_cache()
+ 
+         model = model.eval()
++        from spark_ds41.direct_io import weight_digest
++
++        if weight_digest.ENABLED:
++            weight_digest.log_weight_digest(model)
+         bind_model_loader(model, self)
+         return model
+ 
+diff --git a/vllm/model_executor/model_loader/default_loader.py b/vllm/model_executor/model_loader/default_loader.py
+index 762b588ef..95a3ba2a5 100644
+--- a/vllm/model_executor/model_loader/default_loader.py
++++ b/vllm/model_executor/model_loader/default_loader.py
+@@ -87,6 +87,13 @@ class DefaultModelLoader(BaseModelLoader):
+         """If defined, safetensors shards holding only weights whose checkpoint
+         name (before *prefix*) it accepts are not read."""
+ 
++        weight_name_prefixes: tuple[str, ...] | None = None
++        """If defined, only checkpoint tensors matching these prefixes are read."""
++
++        file_weight_filter: Callable[[str], bool] | None = None
++        """If defined, only safetensors shards containing at least one accepted
++        weight name are read."""
++
+     counter_before_loading_weights: float = 0.0
+     counter_after_loading_weights: float = 0.0
+ 
+@@ -154,6 +161,7 @@ class DefaultModelLoader(BaseModelLoader):
+         revision: str | None,
+         fall_back_to_pt: bool,
+         allow_patterns_overrides: list[str] | None,
++        weight_name_prefixes: tuple[str, ...] | None = None,
+     ) -> tuple[str, list[str], bool, str]:
+         """Prepare weights for the model.
+ 
+@@ -285,6 +293,14 @@ class DefaultModelLoader(BaseModelLoader):
+                 hf_weights_files = filter_duplicate_safetensors_files(
+                     hf_weights_files, hf_folder, index_file
+                 )
++            if weight_name_prefixes is not None:
++                from spark_ds41.direct_io.weight_transfer import (
++                    filter_safetensors_files_by_weight_name_prefixes,
++                )
++
++                hf_weights_files = filter_safetensors_files_by_weight_name_prefixes(
++                    hf_weights_files, hf_folder, index_file, weight_name_prefixes
++                )
+         else:
+             hf_weights_files = filter_files_not_needed_for_inference(hf_weights_files)
+ 
+@@ -307,6 +323,7 @@ class DefaultModelLoader(BaseModelLoader):
+                 source.revision,
+                 source.fall_back_to_pt,
+                 source.allow_patterns_overrides,
++                weight_name_prefixes=source.weight_name_prefixes,
+             )
+         )
+         if (
+@@ -331,6 +348,10 @@ class DefaultModelLoader(BaseModelLoader):
+             hf_weights_files = filter_safetensors_files_by_weight_name(
+                 hf_weights_files, source.is_unused_weight
+             )
++        if source.file_weight_filter is not None and use_safetensors:
++            hf_weights_files = filter_safetensors_files_by_weight_name(
++                hf_weights_files, lambda name: not source.file_weight_filter(name)
++            )
+         if self.load_config.load_format == "npcache":
+             # Currently np_cache only support *.bin checkpoints
+             assert use_safetensors is False
+@@ -369,6 +390,7 @@ class DefaultModelLoader(BaseModelLoader):
+                         shuffle_safetensors_files=(
+                             self.load_config.shuffle_safetensors_files
+                         ),
++                        weight_name_prefixes=source.weight_name_prefixes,
+                     )
+                 else:
+                     weights_iterator = safetensors_weights_iterator(
+@@ -385,6 +407,7 @@ class DefaultModelLoader(BaseModelLoader):
+                         shuffle_safetensors_files=(
+                             self.load_config.shuffle_safetensors_files
+                         ),
++                        weight_name_prefixes=source.weight_name_prefixes,
+                     )
+         else:
+             if extra_config.get("enable_multithread_load"):
+@@ -420,6 +443,8 @@ class DefaultModelLoader(BaseModelLoader):
+             fall_back_to_pt=getattr(model, "fall_back_to_pt_during_load", True),
+             allow_patterns_overrides=getattr(model, "allow_patterns_overrides", None),
+             is_unused_weight=getattr(model, "is_unused_checkpoint_weight", None),
++            weight_name_prefixes=getattr(model, "weight_name_prefixes", None),
++            file_weight_filter=getattr(model, "should_load_weight", None),
+         )
+         yield from self._get_weights_iterator(primary_weights)
+ 
+@@ -566,6 +591,9 @@ class DefaultModelLoader(BaseModelLoader):
+ 
+         loaded_weights = model.load_weights(self.get_all_weights(model_config, model))
+ 
++        from spark_ds41.direct_io.weight_transfer import finish_weight_transfers
++
++        finish_weight_transfers()
+         self.counter_after_loading_weights = time.perf_counter()
+         logger.info_once(
+             "Loading weights took %.2f seconds",
 diff --git a/vllm/model_executor/model_loader/dummy_loader.py b/vllm/model_executor/model_loader/dummy_loader.py
 index ff732f6b2..eb2f8bca7 100644
 --- a/vllm/model_executor/model_loader/dummy_loader.py
@@ -221,10 +334,117 @@ index 07999c4ba..be99d4e1f 100644
  
  
 diff --git a/vllm/model_executor/model_loader/weight_utils.py b/vllm/model_executor/model_loader/weight_utils.py
-index f79dca78d..c7fef8314 100644
+index f79dca78d..02a302700 100644
 --- a/vllm/model_executor/model_loader/weight_utils.py
 +++ b/vllm/model_executor/model_loader/weight_utils.py
-@@ -1699,7 +1699,7 @@ def initialize_single_dummy_weight(
+@@ -1066,6 +1066,7 @@ def safetensors_weights_iterator(
+     safetensors_prefetch_num_threads: int = DEFAULT_SAFETENSORS_PREFETCH_NUM_THREADS,
+     safetensors_prefetch_block_size: int = DEFAULT_SAFETENSORS_PREFETCH_BLOCK_SIZE,
+     shuffle_safetensors_files: bool = False,
++    weight_name_prefixes: tuple[str, ...] | None = None,
+ ) -> Generator[tuple[str, torch.Tensor], None, None]:
+     """Iterate over the weights in the model safetensor files.
+ 
+@@ -1154,9 +1155,13 @@ def safetensors_weights_iterator(
+         bar_format=_BAR_FORMAT,
+     ):
+         if safetensors_load_strategy == "eager":
++            from spark_ds41.direct_io.weight_transfer import matches_weight_name_prefixes
++
+             with open(st_file, "rb") as f:
+                 state_dict = load(f.read())
+             for name, param in state_dict.items():
++                if not matches_weight_name_prefixes(name, weight_name_prefixes):
++                    continue
+                 if not should_skip_weight(name, local_expert_ids):
+                     yield name, param
+         elif safetensors_load_strategy == "torchao":
+@@ -1171,9 +1176,13 @@ def safetensors_weights_iterator(
+                 unflatten_tensor_state_dict,
+             )
+ 
++            from spark_ds41.direct_io.weight_transfer import matches_weight_name_prefixes
++
+             with safe_open(st_file, framework="pt") as f:
+                 state_dict = {}
+                 for name in f.keys():  # noqa: SIM118
++                    if not matches_weight_name_prefixes(name, weight_name_prefixes):
++                        continue
+                     if should_skip_weight(name, local_expert_ids):
+                         continue
+                     state_dict[name] = f.get_tensor(name)
+@@ -1190,12 +1199,27 @@ def safetensors_weights_iterator(
+                 )
+             yield from unflattened_state_dict.items()
+         else:
+-            with safe_open(st_file, framework="pt") as f:
+-                for name in f.keys():  # noqa: SIM118
+-                    if should_skip_weight(name, local_expert_ids):
+-                        continue
+-                    param = f.get_tensor(name)
+-                    yield name, param
++            from spark_ds41.direct_io.weight_transfer import (
++                file_backed_safetensors_weights_iterator,
++                matches_weight_name_prefixes,
++            )
++
++            if safetensors_load_strategy == "file":
++                yield from file_backed_safetensors_weights_iterator(
++                    [st_file],
++                    False,
++                    local_expert_ids=local_expert_ids,
++                    weight_name_prefixes=weight_name_prefixes,
++                )
++            else:
++                with safe_open(st_file, framework="pt") as f:
++                    for name in f.keys():  # noqa: SIM118
++                        if not matches_weight_name_prefixes(name, weight_name_prefixes):
++                            continue
++                        if should_skip_weight(name, local_expert_ids):
++                            continue
++                        param = f.get_tensor(name)
++                        yield name, param
+ 
+ 
+ def multi_thread_safetensors_weights_iterator(
+@@ -1203,6 +1227,8 @@ def multi_thread_safetensors_weights_iterator(
+     use_tqdm_on_load: bool,
+     max_workers: int = 4,
+     shuffle_safetensors_files: bool = False,
++    *,
++    weight_name_prefixes: tuple[str, ...] | None = None,
+ ) -> Generator[tuple[str, torch.Tensor], None, None]:
+     """Multi-Thread iterate over the weights in the model safetensor files."""
+ 
+@@ -1225,11 +1251,15 @@ def multi_thread_safetensors_weights_iterator(
+             bar_format=_BAR_FORMAT,
+         )
+ 
++        from spark_ds41.direct_io.weight_transfer import matches_weight_name_prefixes
++
+         for future in futures_iter:
+             state_dict = future.result()
+             del future
+             for key in list(state_dict):
+-                yield key, state_dict.pop(key)
++                tensor = state_dict.pop(key)
++                if matches_weight_name_prefixes(key, weight_name_prefixes):
++                    yield key, tensor
+ 
+ 
+ def runai_safetensors_weights_iterator(
+@@ -1616,7 +1646,10 @@ def composed_weight_loader(
+     """Create a weight loader that post-processes the weights after loading"""
+ 
+     def composed_loader(param: torch.Tensor, loaded_weight: torch.Tensor) -> None:
++        from spark_ds41.direct_io.weight_transfer import flush_weight_transfers
++
+         loader(param, loaded_weight)
++        flush_weight_transfers()
+         param.data.copy_(fn(param))
+         return
+ 
+@@ -1699,7 +1732,7 @@ def initialize_single_dummy_weight(
          return
  
      if not torch.is_floating_point(param):
@@ -233,3 +453,6 @@ index f79dca78d..c7fef8314 100644
              # On ROCm, integer params (e.g. GPTQ qweight/qzeros) are left
              # as torch.empty() by default, giving non-deterministic values
              # across processes. Zero them for reproducibility.
+-- 
+2.43.0
+

@@ -41,7 +41,7 @@ pytest.importorskip("tilelang")
 pytest.importorskip("triton")
 
 from spark_ds41.sampling import tilelang_logprob  # noqa: E402
-from vllm.v1.worker.gpu.sample import logprob  # noqa: E402
+from spark_ds41.sampling import logprob  # noqa: E402
 from spark_ds41.sampling import tilelang_sampling as tls  # noqa: E402
 
 DEVICE = torch.device("cuda")
@@ -724,7 +724,7 @@ def test_selected_logits_are_prepared_before_cache_freeze(monkeypatch):
 @pytest.mark.parametrize("id_dtype", [torch.int32, torch.int64])
 @pytest.mark.parametrize("rows", [1, 1024, 1027, 2049])
 def test_prompt_logits_cross_chunk_boundary(mode, num_logprobs, id_dtype, rows):
-    from vllm.v1.worker.gpu.sample.prompt_logprob import (
+    from spark_ds41.sampling.prompt_logprob import (
         compute_prompt_logprobs_with_chunking,
     )
 
@@ -890,7 +890,7 @@ def test_native_score_inputs_work_after_startup_freeze(monkeypatch):
 def test_fused_prompt_scores_match_independent_kernels_bit_for_bit(
     dtype, id_dtype, mode
 ):
-    from vllm.v1.worker.gpu.sample.prompt_logprob import (
+    from spark_ds41.sampling.prompt_logprob import (
         compute_prompt_logprobs_with_chunking,
     )
 

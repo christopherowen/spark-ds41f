@@ -197,7 +197,7 @@ def test_both_code_layouts_share_the_gemm_row():
 
     moe = (
         Path(__file__).resolve().parents[3]
-        / "vllm/models/deepseek_v4_1/tilelang/moe.py"
+        / "spark_ds41/tilelang/moe.py"
     )
     src = moe.read_text()
     tree = ast.parse(src)
@@ -263,7 +263,7 @@ def test_apply_passes_narrow_codes_in_the_kernel_argument_order():
 
     src = (
         Path(__file__).resolve().parents[3]
-        / "vllm/model_executor/layers/fused_moe/tilelang.py"
+        / "spark_ds41/tilelang/moe_experts.py"
     ).read_text()
     tree = ast.parse(src)
     tuples = []
@@ -361,7 +361,7 @@ def test_each_thread_expands_its_own_rows_to_the_packer_words(block_n):
 def _moe_functions(*names: str):
     moe = (
         Path(__file__).resolve().parents[3]
-        / "vllm/models/deepseek_v4_1/tilelang/moe.py"
+        / "spark_ds41/tilelang/moe.py"
     )
     src = moe.read_text()
     tree = ast.parse(src)
@@ -488,7 +488,7 @@ def test_the_narrow_kernel_reads_2bit_codes_as_double_width_rows():
     """The GEMM's 2-bit spec is the compact ``[code_rows, block_N]`` byte view."""
     src = (
         Path(__file__).resolve().parents[3]
-        / "vllm/models/deepseek_v4_1/tilelang/moe.py"
+        / "spark_ds41/tilelang/moe.py"
     ).read_text()
     spec = "T.Tensor((code_rows, block_N), T.uint8)"
     assert f"sfb8_spec = {spec}" in src
@@ -508,7 +508,7 @@ def test_the_tail_pad_byte_is_the_row_base_and_the_real_exponents_match():
     """
     scale_pack = (
         Path(__file__).resolve().parents[3]
-        / "vllm/models/deepseek_v4_1/tilelang/scale_pack.py"
+        / "spark_ds41/tilelang/scale_pack.py"
     ).read_text()
     assert "value=127" in scale_pack
     gen = torch.Generator().manual_seed(3)
@@ -561,7 +561,7 @@ def test_the_narrow_scale_store_is_inside_the_device_branch():
 
     src = (
         Path(__file__).resolve().parents[3]
-        / "vllm/models/deepseek_v4_1/tilelang/moe.py"
+        / "spark_ds41/tilelang/moe.py"
     ).read_text()
     tree = ast.parse(src)
 
