@@ -467,6 +467,40 @@ def test_zero_budget_keeps_one_grammar_row_per_scheduled_draft():
     assert mapping == [0, 1, 2, 3, 4, 5, 6]
 
 
+def test_fixed_stride_grammar_bitmask_handles_prefill_and_invalid_drafts():
+    from vllm.v1.worker.gpu.structured_outputs import _build_grammar_mapping
+
+    # Canonical StructuredOutputManager.grammar_bitmask and warmup_kernels
+    # emit fixed-width blocks of `mask_stride` rows per grammar request.
+    prefill_mapping = _build_grammar_mapping(
+        ["r0", "r1"],
+        ["r0", "r1"],
+        np.array([0, 1, 2], dtype=np.int32),
+        None,
+        1,
+        6,
+        fixed_stride=True,
+    )
+    assert len(prefill_mapping) == 12
+    assert prefill_mapping == list(range(12))
+
+    # With invalid draft suffixes (2 invalid drafts out of 4 drafted + 1 bonus),
+    # positions 3 and 4 are negated while padded row 5 stays positive.
+    invalid_mapping = _build_grammar_mapping(
+        ["r0", "r1"],
+        ["r0", "r1"],
+        np.array([0, 5, 6], dtype=np.int32),
+        np.array([4, 0], dtype=np.int32),
+        1,
+        6,
+        {"r0": 2},
+        fixed_stride=True,
+    )
+    assert len(invalid_mapping) == 12
+    assert invalid_mapping[:6] == [0, 1, 2, -4, -5, 5]
+    assert invalid_mapping[6:] == [6, 7, 8, 9, 10, 11]
+
+
 def _run_tp_confidence_consistency(rank, port):
     import torch
     import torch.distributed as dist
