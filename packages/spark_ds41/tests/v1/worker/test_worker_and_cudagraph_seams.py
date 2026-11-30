@@ -2219,3 +2219,72 @@ def test_v41_tilelang_attention_reserves_scratch_in_its_model_lane(monkeypatch):
 
     sizes = [manager._workspace_size_bytes(s) for s in manager._current_workspaces]
     assert sizes == [256 * 4096 * 2, 128 * 4 * 4 + 256]
+
+
+def test_make_dummy_preserves_profile_num_reqs_with_padded_buffers():
+    """InputBatch.make_dummy keeps actual num_reqs while padding graph buffers."""
+    buffers = InputBuffers(
+        max_num_reqs=16,
+        max_num_tokens=96,
+        device=torch.device("cpu"),
+    )
+    batch = InputBatch.make_dummy(
+        num_reqs=4,
+        num_tokens=24,
+        input_buffers=buffers,
+        max_query_len=6,
+        num_reqs_after_padding=16,
+    )
+    assert batch.num_reqs == 4
+    assert batch.num_reqs_after_padding == 16
+    assert batch.num_tokens == 24
+    assert batch.logits_indices.shape == (4,)
+    assert batch.logits_indices.dtype == torch.int64
+    assert batch.logits_indices.tolist() == [5, 11, 17, 23]
+    assert batch.seq_lens.shape == (16,)
+    assert batch.seq_lens[:4].tolist() == [6, 6, 6, 6]
+    assert batch.seq_lens[4:].tolist() == [0] * 12
+    assert batch.query_start_loc.shape == (17,)
+    assert batch.query_start_loc[:5].tolist() == [0, 6, 12, 18, 24]
+    assert batch.query_start_loc[5:].tolist() == [24] * 12
+    assert batch.seq_lens_cpu_upper_bound.shape == (16,)
+    assert batch.seq_lens_cpu_upper_bound[:4].tolist() == [6, 6, 6, 6]
+    assert batch.seq_lens_cpu_upper_bound[4:].tolist() == [0] * 12
+
+
+def test_dspark_can_replay_truncated_graph_policy():
+    """Greedy DSpark without logit-reading estimator retains FULL graph replay when K < max."""
+    from spark_ds41.spec_decode.dflash import DFlashSpeculator
+    from spark_ds41.spec_decode.dspark import DSparkSpeculator
+
+    dflash = DFlashSpeculator.__new__(DFlashSpeculator)
+    assert dflash._can_replay_truncated_graph() is False
+
+    dspark = DSparkSpeculator.__new__(DSparkSpeculator)
+    dspark.draft_logits = None
+    dspark.acceptance_estimator = object()
+    dspark.use_confidence_head = True
+    assert dspark._can_replay_truncated_graph() is True
+
+    dspark.draft_logits = torch.empty((1, 5, 16))
+    assert dspark._can_replay_truncated_graph() is False
+
+    dspark.draft_logits = None
+    dspark.use_confidence_head = False
+    assert dspark._can_replay_truncated_graph() is False
+
+
+def test_post_prefill_cache_flush_only_in_sample_tokens_not_last_pp_execute_model():
+    """Last-PP execute_model must not call reclaim_uma_memory ahead of layer_progress.reply()."""
+    import inspect
+
+    exec_src = inspect.getsource(GPUModelRunner.execute_model)
+    samp_src = inspect.getsource(GPUModelRunner.sample_tokens)
+
+    # Flush trigger must guard on eager NONE mode + large prefill or encoder inputs.
+    assert "batch_desc.cg_mode == CUDAGraphMode.NONE" in exec_src
+    assert "input_batch.num_tokens_after_padding > max_cg_tokens" in exec_src
+    # Last-PP flush lives at the end of sample_tokens(), not between PP return and layer_progress.reply().
+    assert "reclaim_uma_memory" in samp_src
+    after_pp = exec_src.split("return relayed", 1)[1]
+    assert "reclaim_uma_memory" not in after_pp

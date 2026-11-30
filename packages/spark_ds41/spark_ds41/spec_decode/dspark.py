@@ -207,6 +207,9 @@ def _compute_confidence_probs(
 class DSparkSpeculator(DFlashSpeculator):
     _speculator_name = "DSpark"
 
+    def _can_replay_truncated_graph(self) -> bool:
+        return self.draft_logits is None and not _needs_logits_for_acceptance(self)
+
     def __init__(self, vllm_config: VllmConfig, device: torch.device):
         super().__init__(vllm_config, device)
 
