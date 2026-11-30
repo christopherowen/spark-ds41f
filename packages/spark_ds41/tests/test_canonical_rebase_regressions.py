@@ -267,19 +267,20 @@ def test_async_scheduler_check_aligned_prefill_chunks() -> None:
     from vllm.v1.core.sched.async_scheduler import AsyncScheduler
 
     # Verify _fit_copy_decode_rows widens max_num_scheduled_tokens alongside max_num_batched_tokens
-    vcfg = object.__new__(VllmConfig)
-    vcfg.uniform_decode_query_len = 6
-    vcfg.max_decode_rows = 107
-    vcfg.scheduler_config = SimpleNamespace(
-        max_num_seqs=16,
-        long_prefill_token_threshold=6048,
-        max_num_batched_tokens=6144,
-        max_num_scheduled_tokens=6144,
-        max_num_encoder_input_tokens=6144,
-        encoder_cache_size=6144,
-        align_prefill_chunks=True,
+    vcfg = SimpleNamespace(
+        uniform_decode_query_len=6,
+        max_decode_rows=107,
+        scheduler_config=SimpleNamespace(
+            max_num_seqs=16,
+            long_prefill_token_threshold=6048,
+            max_num_batched_tokens=6144,
+            max_num_scheduled_tokens=6144,
+            max_num_encoder_input_tokens=6144,
+            encoder_cache_size=6144,
+            align_prefill_chunks=True,
+        ),
     )
-    vcfg._fit_copy_decode_rows()
+    VllmConfig._fit_copy_decode_rows(vcfg)
     assert vcfg.scheduler_config.max_num_batched_tokens == 6155
     assert vcfg.scheduler_config.max_num_scheduled_tokens == 6155
 
