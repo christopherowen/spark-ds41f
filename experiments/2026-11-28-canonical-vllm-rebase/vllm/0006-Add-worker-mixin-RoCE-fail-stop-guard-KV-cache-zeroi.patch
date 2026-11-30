@@ -1,4 +1,4 @@
-From 0345ede269d3cd1a8d14ddba0ccd7daabc9009fd Mon Sep 17 00:00:00 2001
+From ac803484801e9287718f24365dbd51e466769b2b Mon Sep 17 00:00:00 2001
 From: Christopher Owen <3221756+christopherowen@users.noreply.github.com>
 Date: Mon, 30 Nov 2026 03:42:15 +0100
 Subject: [PATCH 6/9] Add worker mixin, RoCE fail-stop guard, KV-cache zeroing
@@ -19,19 +19,20 @@ Tests: packages/spark_ds41/tests/; tests/v1/kv_cache/
 Upstream status: uses_only_written_slots candidate for upstream; worker hooks local.
 ---
  vllm/compilation/monitor.py                  |  13 ++
- vllm/entrypoints/cli/serve.py                |  10 ++
+ vllm/entrypoints/cli/serve.py                |  10 +
  vllm/utils/gc_utils.py                       |  14 ++
- vllm/utils/mem_utils.py                      |  31 +++-
+ vllm/utils/mem_utils.py                      |  31 ++-
  vllm/v1/attention/backend.py                 |   6 +-
  vllm/v1/attention/backends/registry.py       |   1 +
+ vllm/v1/core/kv_cache_coordinator.py         | 212 ++++++++++++++++++-
  vllm/v1/core/kv_cache_utils.py               |  12 +-
- vllm/v1/core/single_type_kv_cache_manager.py |   5 +-
- vllm/v1/executor/multiproc_executor.py       |  73 +++++++--
- vllm/v1/kv_cache_interface.py                |  33 +++-
- vllm/v1/worker/gpu_worker.py                 | 162 +++++++++++++++++--
- vllm/v1/worker/utils.py                      |  93 ++++++++++-
- vllm/v1/worker/workspace.py                  |  46 +++++-
- 13 files changed, 461 insertions(+), 38 deletions(-)
+ vllm/v1/core/single_type_kv_cache_manager.py | 177 +++++++++++++++-
+ vllm/v1/executor/multiproc_executor.py       |  73 +++++--
+ vllm/v1/kv_cache_interface.py                |  33 ++-
+ vllm/v1/worker/gpu_worker.py                 | 165 +++++++++++++--
+ vllm/v1/worker/utils.py                      |  93 +++++++-
+ vllm/v1/worker/workspace.py                  |  46 +++-
+ 14 files changed, 839 insertions(+), 47 deletions(-)
 
 diff --git a/vllm/compilation/monitor.py b/vllm/compilation/monitor.py
 index 7023c29fd..dc709dd57 100644
@@ -239,6 +240,240 @@ index 6d44621c3..70749e27e 100644
      FLASH_ATTN_MLA = "vllm.v1.attention.backends.mla.flashattn_mla.FlashAttnMLABackend"
      FLASH_ATTN_MLA_SPARSE = (
          "vllm.v1.attention.backends.mla.flashattn_mla_sparse.FlashAttnMLASparseBackend"
+diff --git a/vllm/v1/core/kv_cache_coordinator.py b/vllm/v1/core/kv_cache_coordinator.py
+index 2ef8d98f2..cf9b1abfa 100644
+--- a/vllm/v1/core/kv_cache_coordinator.py
++++ b/vllm/v1/core/kv_cache_coordinator.py
+@@ -323,10 +323,23 @@ class KVCacheCoordinator(ABC):
+                 (including tokens that are already cached).
+ 
+         """
+-        boundaries = replay_boundaries(
+-            request.num_prompt_tokens,
+-            num_hash_lookahead_tokens=self.block_pool.num_hash_lookahead_tokens,
++        max_replay = max(
++            (m.prefix_replay_tokens(m.manager_config) for m in self.single_type_managers),
++            default=0,
+         )
++        if max_replay > 1:
++            resend_pos = max(request.num_prompt_tokens - max_replay, 0)
++            boundaries: tuple[int, ...] = (
++                (resend_pos, request.num_prompt_tokens)
++                if resend_pos // self.scheduler_block_size
++                != request.num_prompt_tokens // self.scheduler_block_size
++                else (resend_pos,)
++            )
++        else:
++            boundaries = replay_boundaries(
++                request.num_prompt_tokens,
++                num_hash_lookahead_tokens=self.block_pool.num_hash_lookahead_tokens,
++            )
+         num_cacheable_tokens = self.get_num_cacheable_tokens(num_computed_tokens)
+         for manager in self.single_type_managers:
+             if not manager.enable_caching:
+@@ -363,15 +376,196 @@ class KVCacheCoordinator(ABC):
+         return True
+ 
+     def free(self, request: Request) -> None:
+-        """Free the blocks for the request.
+-
+-        Args:
+-            request: The request.
++        """Free the blocks for the request."""
++        request_id = request.request_id
++        if len(self.single_type_managers) <= 1:
++            for manager in self.single_type_managers:
++                manager.cache_blocks_on_free(request)
++                manager.free(request_id)
++            return
+ 
+-        """
+         for manager in self.single_type_managers:
+             manager.cache_blocks_on_free(request)
+-            manager.free(request.request_id)
++
++        max_full_end = 0
++        full_items: list[tuple[int, int, int, int, KVCacheBlock, object]] = []
++        swa_retained_by_group: dict[
++            int, tuple[SlidingWindowManager, dict[int, tuple[KVCacheBlock, object]]]
++        ] = {}
++        for group_id, manager in enumerate(self.single_type_managers):
++            if not manager.enable_caching or not manager.prefix_cacheable(
++                manager.manager_config
++            ):
++                continue
++            is_sparse = (
++                1 if isinstance(manager, (SlidingWindowManager, MambaManager)) else 0
++            )
++            block_size = manager.block_size
++            if isinstance(manager, SlidingWindowManager):
++                retained = manager._req_retained_blocks.get(request_id)
++                if retained:
++                    swa_retained_by_group[group_id] = (manager, dict(retained))
++            else:
++                for blk_idx, blk in enumerate(
++                    manager.req_to_blocks.get(request_id, ())
++                ):
++                    if not blk.is_null and blk.block_hash is not None:
++                        end_token = (blk_idx + 1) * block_size
++                        if end_token > max_full_end:
++                            max_full_end = end_token
++                        full_items.append(
++                            (
++                                end_token,
++                                is_sparse,
++                                group_id,
++                                blk_idx,
++                                blk,
++                                blk.block_hash,
++                            )
++                        )
++
++        tagged_blocks: list[tuple[int, int, int, int, KVCacheBlock]] = []
++        for group_id, manager in enumerate(self.single_type_managers):
++            is_sparse = (
++                1 if isinstance(manager, (SlidingWindowManager, MambaManager)) else 0
++            )
++            block_size = manager.block_size
++            for blk_idx, blk in enumerate(manager.pop_blocks_for_free(request_id)):
++                end_token = (blk_idx + 1) * block_size
++                tagged_blocks.append((end_token, -is_sparse, -group_id, blk_idx, blk))
++        tagged_blocks.sort(key=lambda item: item[:4])
++        self.block_pool.free_blocks(reversed([item[4] for item in tagged_blocks]))
++
++        if not swa_retained_by_group or max_full_end <= 0:
++            return
++
++        anchored_items: list[tuple[int, int, int, int, KVCacheBlock, object]] = []
++        aged_items: list[tuple[int, int, int, int, KVCacheBlock, object]] = []
++        for group_id, (manager, retained) in swa_retained_by_group.items():
++            block_size = manager.block_size
++            align = manager.cache_hit_alignment_tokens or block_size
++            valid: list[tuple[int, int, KVCacheBlock, object]] = []
++            for blk_idx, (blk, expected_hash) in sorted(retained.items()):
++                end_token = (blk_idx + 1) * block_size
++                if (
++                    end_token <= max_full_end
++                    and not blk.is_null
++                    and blk.ref_cnt == 0
++                    and blk.block_hash == expected_hash
++                    and blk.prev_free_block is not None
++                    and blk.next_free_block is not None
++                ):
++                    valid.append((end_token, blk_idx, blk, expected_hash))
++            if not valid:
++                continue
++            anchored_ends: set[int] = {max_full_end}
++            below = [
++                item
++                for item in valid
++                if item[0] <= max_full_end - 1024 and item[0] % align == 0
++            ]
++            if not below:
++                below = [
++                    item
++                    for item in valid
++                    if item[0] < max_full_end and item[0] % align == 0
++                ]
++            if below:
++                anchored_ends.add(below[0][0])
++                anchored_ends.add(below[-1][0])
++                if len(below) > 32:
++                    for end_token, _, _, _ in below:
++                        if end_token % 4096 == 0:
++                            anchored_ends.add(end_token)
++            for end_token, blk_idx, blk, expected_hash in valid:
++                entry = (end_token, 1, group_id, blk_idx, blk, expected_hash)
++                if end_token in anchored_ends:
++                    anchored_items.append(entry)
++                else:
++                    aged_items.append(entry)
++
++        queue = self.block_pool.free_block_queue
++        if aged_items:
++            aged_items.sort(key=lambda item: (-item[0], item[1], item[2], -item[3]))
++            seen_aged: set[int] = set()
++            ordered_aged: list[KVCacheBlock] = []
++            for _, _, _, _, blk, _ in aged_items:
++                if blk.block_id not in seen_aged:
++                    seen_aged.add(blk.block_id)
++                    ordered_aged.append(blk)
++            curr = queue.fake_free_list_head.next_free_block
++            steps = 0
++            while (
++                curr is not None
++                and curr is not queue.fake_free_list_tail
++                and curr.block_hash is None
++                and steps < 8
++            ):
++                curr = curr.next_free_block
++                steps += 1
++            if (
++                curr is not None
++                and curr is not queue.fake_free_list_tail
++                and curr.block_hash is None
++            ):
++                scan = ordered_aged[-1]
++                while scan.prev_free_block is not None and (
++                    scan.prev_free_block is not queue.fake_free_list_head
++                ):
++                    prev = scan.prev_free_block
++                    if prev.block_hash is not None:
++                        scan = prev
++                    elif (
++                        prev.prev_free_block is not None
++                        and prev.prev_free_block is not queue.fake_free_list_head
++                        and prev.prev_free_block.block_hash is not None
++                    ):
++                        scan = prev.prev_free_block
++                    else:
++                        break
++                anchor_prev = (
++                    scan.prev_free_block
++                    if scan.prev_free_block is not None
++                    else queue.fake_free_list_head
++                )
++            else:
++                anchor_prev = (
++                    curr.prev_free_block
++                    if curr is not None and curr.prev_free_block is not None
++                    else queue.fake_free_list_head
++                )
++            for blk in ordered_aged:
++                queue.remove(blk)
++            next_node = anchor_prev.next_free_block
++            assert next_node is not None
++            prev_node = anchor_prev
++            for blk in ordered_aged:
++                blk.prev_free_block = prev_node
++                prev_node.next_free_block = blk
++                prev_node = blk
++            prev_node.next_free_block = next_node
++            next_node.prev_free_block = prev_node
++            queue.num_free_blocks += len(ordered_aged)
++
++        run_items = full_items + anchored_items
++        run_items.sort(key=lambda item: (-item[0], item[1], item[2], -item[3]))
++        seen_run: set[int] = set()
++        ordered_run: list[KVCacheBlock] = []
++        for _, _, _, _, blk, expected_hash in run_items:
++            if (
++                blk.block_id not in seen_run
++                and blk.ref_cnt == 0
++                and not blk.is_null
++                and blk.block_hash == expected_hash
++                and blk.prev_free_block is not None
++                and blk.next_free_block is not None
++            ):
++                seen_run.add(blk.block_id)
++                ordered_run.append(blk)
++        if ordered_run:
++            for blk in ordered_run:
++                queue.remove(blk)
++            queue.append_n(ordered_run)
+ 
+     def pop_blocks_for_free(self, request: Request) -> list[KVCacheBlock]:
+         """Pop the request's bookkeeping from all single-type managers and
 diff --git a/vllm/v1/core/kv_cache_utils.py b/vllm/v1/core/kv_cache_utils.py
 index 9dc986554..b952c0e29 100644
 --- a/vllm/v1/core/kv_cache_utils.py
@@ -271,7 +506,7 @@ index 9dc986554..b952c0e29 100644
  
      if not extra_keys:
 diff --git a/vllm/v1/core/single_type_kv_cache_manager.py b/vllm/v1/core/single_type_kv_cache_manager.py
-index ae88ebf3d..e74577b10 100644
+index ae88ebf3d..dae11f1bc 100644
 --- a/vllm/v1/core/single_type_kv_cache_manager.py
 +++ b/vllm/v1/core/single_type_kv_cache_manager.py
 @@ -226,7 +226,10 @@ class SingleTypeKVCacheManager(ABC):
@@ -286,6 +521,185 @@ index ae88ebf3d..e74577b10 100644
          self.new_block_ids: list[int] = []
  
          # Mapping from request ID to blocks to track the blocks allocated
+@@ -1154,6 +1157,178 @@ class SlidingWindowManager(SingleTypeKVCacheManager):
+         params = self.manager_config.params
+         assert isinstance(params, SlidingWindowManager.Params)
+         self.num_retained_tokens = self.sliding_window_reach(self.manager_config)
++        self._req_retained_blocks: dict[
++            str, dict[int, tuple[KVCacheBlock, Any]]
++        ] = {}
++        self._req_decode_frontier_blocks: dict[
++            str, dict[int, tuple[KVCacheBlock, Any]]
++        ] = {}
++        self._block_prefix_chain: dict[
++            int, tuple[int, KVCacheBlock, Any, Any]
++        ] = {}
++        self._req_last_chain_node: dict[
++            str, tuple[int, KVCacheBlock, Any, Any] | None
++        ] = {}
++
++    def reset_prefix_cache(self) -> None:
++        self._req_retained_blocks.clear()
++        self._req_decode_frontier_blocks.clear()
++        self._block_prefix_chain.clear()
++        self._req_last_chain_node.clear()
++
++    def pop_blocks_for_free(self, request_id: str) -> list[KVCacheBlock]:
++        self._req_retained_blocks.pop(request_id, None)
++        self._req_decode_frontier_blocks.pop(request_id, None)
++        self._req_last_chain_node.pop(request_id, None)
++        return super().pop_blocks_for_free(request_id)
++
++    def add_local_computed_blocks(
++        self,
++        request_id: str,
++        new_computed_blocks: Sequence[KVCacheBlock],
++        num_local_computed_tokens: int,
++        num_external_computed_tokens: int,
++    ) -> None:
++        super().add_local_computed_blocks(
++            request_id,
++            new_computed_blocks,
++            num_local_computed_tokens,
++            num_external_computed_tokens,
++        )
++        if not self.enable_caching or not self.prefix_cacheable(self.manager_config):
++            return
++        req_blocks = self.req_to_blocks[request_id]
++        retained = self._req_retained_blocks.setdefault(request_id, {})
++        tail_block: KVCacheBlock | None = None
++        for idx, blk in enumerate(req_blocks):
++            if not blk.is_null and blk.block_hash is not None:
++                retained[idx] = (blk, blk.block_hash)
++                tail_block = blk
++        if tail_block is not None and tail_block.block_hash is not None:
++            node = self._block_prefix_chain.get(tail_block.block_id)
++            if node is not None and node[2] == tail_block.block_hash:
++                self._req_last_chain_node[request_id] = node
++                curr = node[3]
++                while curr is not None:
++                    b_idx, b, expected_hash, curr = curr
++                    if not b.is_null and b.block_hash == expected_hash:
++                        retained.setdefault(b_idx, (b, expected_hash))
++
++    def _resolve_decode_frontier_boundaries(
++        self, num_tokens: int, alignment_tokens: int
++    ) -> tuple[int, ...]:
++        aligned_ext = num_tokens // alignment_tokens * alignment_tokens
++        replay_back = max(1, self.prefix_replay_tokens(self.manager_config))
++        resend_lo = max(aligned_ext - replay_back, 0)
++        resend_hi = max(aligned_ext + alignment_tokens - 1 - replay_back, 0)
++        return tuple(
++            dict.fromkeys(b for b in (resend_lo, resend_hi, aligned_ext) if b > 0)
++        )
++
++    def cache_blocks(
++        self,
++        request: Request,
++        num_tokens: int,
++        retention_interval: int | None = None,
++        *,
++        replay_boundaries: Sequence[int],
++    ) -> None:
++        if not self.enable_caching or not self.prefix_cacheable(self.manager_config):
++            return
++        num_cached_before = self.num_cached_block.get(request.request_id, 0)
++        num_hashed_tokens = len(request.block_hashes) * self.block_pool.hash_block_size
++        num_full_blocks = min(num_tokens, num_hashed_tokens) // self.block_size
++        mask_align = self.cache_hit_alignment_tokens
++        effective_replay_boundaries: Sequence[int] = replay_boundaries
++        permanent_mask: list[bool] | None = None
++        if (
++            num_full_blocks > num_cached_before
++            and retention_interval is not None
++            and num_tokens > request.num_prompt_tokens
++            and mask_align is not None
++        ):
++            prompt_reachable = list(replay_boundaries)
++            if request.shared_prefix_boundary:
++                prompt_reachable.append(request.shared_prefix_boundary)
++            permanent_mask = self.reachable_block_mask(
++                start_block=num_cached_before,
++                end_block=num_full_blocks,
++                alignment_tokens=mask_align,
++                block_size=self.group_block_size,
++                manager_config=self.manager_config,
++                retention_interval=retention_interval,
++                reachable_boundaries=prompt_reachable,
++                dcp_world_size=self.dcp_world_size,
++            )
++            decode_boundaries = self._resolve_decode_frontier_boundaries(
++                num_tokens, mask_align
++            )
++            effective_replay_boundaries = (*prompt_reachable, *decode_boundaries)
++            frontier = self._req_decode_frontier_blocks.get(request.request_id)
++            if frontier:
++                retained = self._req_retained_blocks.get(request.request_id)
++                recycled_free: list[KVCacheBlock] = []
++                for old_idx, (old_blk, old_hash) in list(frontier.items()):
++                    still_keep = self.reachable_block_mask(
++                        start_block=old_idx,
++                        end_block=old_idx + 1,
++                        alignment_tokens=mask_align,
++                        block_size=self.group_block_size,
++                        manager_config=self.manager_config,
++                        retention_interval=0,
++                        reachable_boundaries=decode_boundaries,
++                        dcp_world_size=self.dcp_world_size,
++                    )
++                    if still_keep is None or still_keep[0]:
++                        continue
++                    frontier.pop(old_idx, None)
++                    if retained is not None:
++                        retained.pop(old_idx, None)
++                    if not old_blk.is_null and old_blk.block_hash == old_hash:
++                        self.block_pool._maybe_evict_cached_block(old_blk)
++                        if (
++                            old_blk.ref_cnt == 0
++                            and old_blk.prev_free_block is not None
++                            and old_blk.next_free_block is not None
++                        ):
++                            recycled_free.append(old_blk)
++                if recycled_free:
++                    queue = self.block_pool.free_block_queue
++                    for blk in recycled_free:
++                        queue.remove(blk)
++                    queue.prepend_n(recycled_free)
++
++        super().cache_blocks(
++            request,
++            num_tokens,
++            retention_interval=retention_interval,
++            replay_boundaries=effective_replay_boundaries,
++        )
++        num_cached_after = self.num_cached_block.get(request.request_id, 0)
++        if num_cached_after > num_cached_before:
++            blocks = self.req_to_blocks[request.request_id]
++            retained = self._req_retained_blocks.setdefault(request.request_id, {})
++            frontier = (
++                self._req_decode_frontier_blocks.setdefault(request.request_id, {})
++                if permanent_mask is not None
++                else None
++            )
++            last_node = self._req_last_chain_node.get(request.request_id)
++            for idx in range(num_cached_before, num_cached_after):
++                blk = blocks[idx]
++                if blk.is_null or blk.block_hash is None:
++                    continue
++                retained[idx] = (blk, blk.block_hash)
++                node = (idx, blk, blk.block_hash, last_node)
++                self._block_prefix_chain[blk.block_id] = node
++                last_node = node
++                if (
++                    frontier is not None
++                    and permanent_mask is not None
++                    and not permanent_mask[idx - num_cached_before]
++                ):
++                    frontier[idx] = (blk, blk.block_hash)
++            self._req_last_chain_node[request.request_id] = last_node
+ 
+     @classmethod
+     def find_longest_cache_hit(
 diff --git a/vllm/v1/executor/multiproc_executor.py b/vllm/v1/executor/multiproc_executor.py
 index d9582fbc9..76223ea1e 100644
 --- a/vllm/v1/executor/multiproc_executor.py
@@ -476,7 +890,7 @@ index 743274fa1..425b79b5d 100644
  
      @cached_property
 diff --git a/vllm/v1/worker/gpu_worker.py b/vllm/v1/worker/gpu_worker.py
-index fb7d00e58..97eddea6c 100644
+index fb7d00e58..c05d6b03e 100644
 --- a/vllm/v1/worker/gpu_worker.py
 +++ b/vllm/v1/worker/gpu_worker.py
 @@ -240,7 +240,14 @@ class AsyncIntermediateTensors(IntermediateTensors):
@@ -759,7 +1173,7 @@ index fb7d00e58..97eddea6c 100644
  
          assert isinstance(output, IntermediateTensors)
          parallel_config = self.vllm_config.parallel_config
-@@ -1895,6 +2029,10 @@ class Worker(WorkerBase):
+@@ -1895,7 +2029,14 @@ class Worker(WorkerBase):
              self.model_runner.on_target_weights_replaced()
  
      def shutdown(self) -> None:
@@ -768,8 +1182,12 @@ index fb7d00e58..97eddea6c 100644
 +            self._pp_p2p = None
 +        self._release_contiguous_cuda_pool()
          model_runner = getattr(self, "model_runner", None)
++        pp_handler = getattr(model_runner, "pp_handler", None)
++        if pp_handler is not None and hasattr(pp_handler, "close"):
++            pp_handler.close()
          if model_runner is not None and model_runner.eplb_state is not None:
              model_runner.eplb_state.stop_async_loop()
+ 
 diff --git a/vllm/v1/worker/utils.py b/vllm/v1/worker/utils.py
 index 0f4718dc2..1e2f6ebbf 100644
 --- a/vllm/v1/worker/utils.py

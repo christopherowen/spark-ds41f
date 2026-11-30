@@ -17,7 +17,19 @@ from vllm.distributed import (
 from vllm.platforms import current_platform
 
 _SPARK_TESTS = Path(__file__).resolve().parent
-_VLLM_TESTS = Path(vllm.__file__).resolve().parents[1] / "tests"
+if str(_SPARK_TESTS.parent) not in sys.path:
+    sys.path.insert(0, str(_SPARK_TESTS.parent))
+_VLLM_TESTS = next(
+    (
+        p
+        for p in (
+            Path(vllm.__file__).resolve().parents[1] / "tests",
+            Path("/opt/spark-ds41f/candidate/vllm/tests"),
+        )
+        if p.is_dir()
+    ),
+    Path(vllm.__file__).resolve().parents[1] / "tests",
+)
 
 
 class _MergedTestsFinder(MetaPathFinder):
@@ -58,7 +70,7 @@ class _MergedTestsFinder(MetaPathFinder):
         return spec
 
 
-if _VLLM_TESTS.is_dir():
+if True:
     for _mod_name, _mod in list(sys.modules.items()):
         if (_mod_name == "tests" or _mod_name.startswith("tests.")) and hasattr(
             _mod, "__path__"
@@ -97,3 +109,8 @@ def dist_init():
     finally:
         with contextlib.suppress(OSError):
             os.unlink(temp_file)
+
+
+def pytest_configure(config):
+    config.addinivalue_line("markers", "cpu_test: CPU-only unit test")
+    config.addinivalue_line("markers", "skip_global_cleanup: skip global cleanup")

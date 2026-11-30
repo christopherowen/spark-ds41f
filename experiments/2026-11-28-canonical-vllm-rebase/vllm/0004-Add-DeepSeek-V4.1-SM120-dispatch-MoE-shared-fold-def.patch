@@ -1,4 +1,4 @@
-From d19d96f48cddc8c66c75ecaf2bf8ea8205149a9f Mon Sep 17 00:00:00 2001
+From b356897917b2acc638f2fba30f23e285b56b1658 Mon Sep 17 00:00:00 2001
 From: Christopher Owen <3221756+christopherowen@users.noreply.github.com>
 Date: Mon, 30 Nov 2026 03:42:15 +0100
 Subject: [PATCH 4/9] Add DeepSeek-V4.1 SM120 dispatch, MoE shared-fold,
@@ -23,17 +23,17 @@ Upstream status: Local SM120/GB10 model-executor seam.
  .../layers/fused_moe/runner/moe_runner.py     | 349 ++++++++++++++++--
  .../layers/fused_moe/runner/shared_experts.py |  15 +
  vllm/model_executor/layers/linear.py          |  52 ++-
- .../model_executor/layers/logits_processor.py |  60 ++-
+ .../model_executor/layers/logits_processor.py |  61 ++-
  .../layers/quantization/mxfp4.py              | 142 +++++--
  .../layers/vocab_parallel_embedding.py        | 119 +++++-
- vllm/model_executor/models/config.py          |  23 +-
+ vllm/model_executor/models/config.py          |  61 ++-
  vllm/model_executor/models/qwen3_dspark.py    |   6 +-
  vllm/model_executor/parameter.py              |  79 ++--
  vllm/model_executor/utils.py                  |   5 +
  vllm/models/deepseek_v41/__init__.py          |  33 +-
  vllm/models/deepseek_v4_1/__init__.py         |   1 +
  vllm/models/deepseek_v4_1/glp.py              |   5 +
- 16 files changed, 790 insertions(+), 124 deletions(-)
+ 16 files changed, 828 insertions(+), 125 deletions(-)
  create mode 100644 vllm/models/deepseek_v4_1/__init__.py
  create mode 100644 vllm/models/deepseek_v4_1/glp.py
 
@@ -719,7 +719,7 @@ index cef74de96..30496c9d9 100644
          # Special case for loading scales off disk, which often do not
          # have a shape (such as in the case of AutoFP8).
 diff --git a/vllm/model_executor/layers/logits_processor.py b/vllm/model_executor/layers/logits_processor.py
-index 4be952a4d..faac926b2 100644
+index 4be952a4d..27f4fad5b 100644
 --- a/vllm/model_executor/layers/logits_processor.py
 +++ b/vllm/model_executor/layers/logits_processor.py
 @@ -73,6 +73,8 @@ class LogitsProcessor(PluggableLayer):
@@ -731,7 +731,7 @@ index 4be952a4d..faac926b2 100644
      ) -> None:
          """Args:
          scale: A scaling factor to apply to the logits.
-@@ -92,8 +94,34 @@ class LogitsProcessor(PluggableLayer):
+@@ -92,8 +94,35 @@ class LogitsProcessor(PluggableLayer):
          # Dtype of the lm_head projection. Defaults to the model dtype; an
          # fp32 head (via `--hf-overrides '{"head_dtype": "float32"}'`) is
          # required for RL training-inference consistency.
@@ -758,16 +758,17 @@ index 4be952a4d..faac926b2 100644
 +                self._tilelang_vocab_heads.append(lm_head)
 +
 +    def declare_kernels(self) -> None:
-+        if not self._tilelang_vocab_heads:
++        heads = getattr(self, "_tilelang_vocab_heads", None)
++        if not heads:
 +            return
 +        from spark_ds41.tilelang.vocab import prepare_bf16_head
 +
-+        for head in self._tilelang_vocab_heads:
++        for head in heads:
 +            prepare_bf16_head(head, head.tilelang_vocab_dtype)
  
      def forward(
          self,
-@@ -144,6 +172,16 @@ class LogitsProcessor(PluggableLayer):
+@@ -144,6 +173,16 @@ class LogitsProcessor(PluggableLayer):
          embedding_bias: torch.Tensor | None,
      ) -> torch.Tensor:
          """Project hidden states through the lm_head, honoring head_dtype."""
@@ -784,7 +785,7 @@ index 4be952a4d..faac926b2 100644
          if self.head_dtype is None or self.head_dtype == hidden_states.dtype:
              return lm_head.quant_method.apply(
                  lm_head, hidden_states, bias=embedding_bias
-@@ -336,3 +374,23 @@ class LogitsProcessor(PluggableLayer):
+@@ -336,3 +375,23 @@ class LogitsProcessor(PluggableLayer):
          s += f", org_vocab_size={self.org_vocab_size}"
          s += f", scale={self.scale}, logits_as_input={self.logits_as_input}"
          return s
@@ -1216,7 +1217,7 @@ index 3cdd28999..4767cc744 100644
          self.quant_config = quant_config
          if bias:
 diff --git a/vllm/model_executor/models/config.py b/vllm/model_executor/models/config.py
-index f33779d02..f578c458b 100644
+index f33779d02..5255c456b 100644
 --- a/vllm/model_executor/models/config.py
 +++ b/vllm/model_executor/models/config.py
 @@ -14,7 +14,7 @@ from vllm.utils.math_utils import round_up
@@ -1269,11 +1270,56 @@ index f33779d02..f578c458b 100644
  
  
  class KimiK3ForConditionalGenerationConfig(VerifyAndUpdateConfig):
-@@ -1891,6 +1911,7 @@ MODELS_CONFIG_MAP: dict[str, type[VerifyAndUpdateConfig]] = {
+@@ -1883,6 +1903,42 @@ class LongcatFlashNgramForCausalLMConfig(VerifyAndUpdateConfig):
+             compilation_config.cudagraph_mode = CUDAGraphMode.FULL
+ 
+ 
++
++class DeepseekV41ForCausalLMConfig(DeepseekV4ForCausalLMConfig):
++    @staticmethod
++    def verify_and_update_config(vllm_config: "VllmConfig") -> None:
++        from spark_ds41.model.config import update_deepseek_v41_vllm_config
++
++        update_deepseek_v41_vllm_config(vllm_config, known_v41=True)
++        attention_config = getattr(vllm_config, "attention_config", None)
++        if (
++            attention_config is not None
++            and hasattr(attention_config, "indexer_sparse_logits")
++            and hasattr(vllm_config, "model_config")
++        ):
++            if attention_config.indexer_sparse_logits is None:
++                attention_config.indexer_sparse_logits = (
++                    _indexer_sparse_logits_supported(vllm_config)
++                )
++            _set_deepseek_indexer_logits_dtype(vllm_config)
++
++    @staticmethod
++    def verify_and_update_model_config(model_config: "ModelConfig") -> None:
++        DeepseekV4ForCausalLMConfig.verify_and_update_model_config(model_config)
++        from spark_ds41.model.config import update_deepseek_v41_model_config
++
++        update_deepseek_v41_model_config(model_config, known_v41=True)
++
++    @staticmethod
++    def update_model_config_for_parallelism(
++        model_config: "ModelConfig", parallel_config: "ParallelConfig"
++    ) -> None:
++        from spark_ds41.model.config import update_deepseek_v41_parallel_config
++
++        update_deepseek_v41_parallel_config(
++            model_config, parallel_config, known_v41=True
++        )
++
+ MODELS_CONFIG_MAP: dict[str, type[VerifyAndUpdateConfig]] = {
+     "AliceAIForCausalLM": AliceAIForCausalLMConfig,
+     "ColBERTJinaRobertaModel": JinaRobertaModelConfig,
+@@ -1890,7 +1946,8 @@ MODELS_CONFIG_MAP: dict[str, type[VerifyAndUpdateConfig]] = {
+     "D3ForSequenceClassification": D3ForSequenceClassificationConfig,
      "DeepseekV4ForCausalLM": DeepseekV4ForCausalLMConfig,
      "DeepseekV4ForConditionalGeneration": DeepseekV4ForCausalLMConfig,
-     "DeepseekV41ForCausalLM": DeepseekV4ForCausalLMConfig,
-+    "DSparkV41DraftModel": DeepseekV4ForCausalLMConfig,
+-    "DeepseekV41ForCausalLM": DeepseekV4ForCausalLMConfig,
++    "DeepseekV41ForCausalLM": DeepseekV41ForCausalLMConfig,
++    "DSparkV41DraftModel": DeepseekV41ForCausalLMConfig,
      "DeepseekV32ForCausalLM": DeepseekV32ForCausalLM,
      "DiffusionGemmaForBlockDiffusion": DiffusionGemmaModelForBlockDiffusionConfig,  # noqa: E501
      "EmbeddingGemma2Model": EmbeddingGemma2ModelConfig,

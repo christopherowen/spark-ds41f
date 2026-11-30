@@ -69,18 +69,23 @@ class SparkSchedulerMixin:
         spec_cfg = getattr(self.vllm_config, "speculative_config", None)
         self.enable_adaptive_verification: bool = bool(
             spec_cfg is not None
-            and getattr(spec_cfg, "enable_adaptive_verification", False)
+            and (
+                getattr(spec_cfg, "enable_adaptive_verification", False)
+                or getattr(self, "copy_drafts", False)
+            )
         )
         self.prefill_yield: bool = (
-            getattr(self.scheduler_config, "prefill_yield", "none") == "short"
+            getattr(self.scheduler_config, "prefill_yield", "off") == "short"
         )
         self.prefill_yield_limit_s: float = float(
             getattr(self.scheduler_config, "prefill_yield_limit_s", 10.0)
         )
-        self.max_parallel_prefills: int = int(
-            getattr(self.scheduler_config, "max_parallel_prefills", 0) or 0
+        raw_max_par = getattr(self.scheduler_config, "max_parallel_prefills", None)
+        self.max_parallel_prefills: int = (
+            int(raw_max_par) if isinstance(raw_max_par, int) else 0
         )
         self._prefill_yield_since: dict[str, float] = {}
+        self._yielding_since = self._prefill_yield_since
         self._first_decode_due: set[str] = set()
         self._last_prefill_step_at: float | None = None
         self._last_prefill_step_est_s: float = 0.0
@@ -106,16 +111,18 @@ class SparkSchedulerMixin:
             getattr(self.scheduler_config, "long_prefill_token_threshold", 0) or 0
         )
         if (
-            base_threshold <= 0
+            base_threshold <= SparkSchedulerMixin._DEEP_CONTEXT_CHUNK_GRID
             or num_runnable_decodes <= 0
             or not getattr(self, "prefill_yield", False)
+            or num_computed_tokens < SparkSchedulerMixin._DEEP_CONTEXT_THRESHOLD_TOKENS
         ):
             return base_threshold
-        if num_computed_tokens >= self._ULTRA_DEEP_CONTEXT_THRESHOLD_TOKENS:
-            return min(base_threshold, self._ULTRA_DEEP_CONTEXT_CHUNK_TIER)
-        if num_computed_tokens >= self._DEEP_CONTEXT_THRESHOLD_TOKENS:
-            return min(base_threshold, self._DEEP_CONTEXT_CHUNK_TIER)
-        return base_threshold
+        if (
+            num_computed_tokens
+            >= SparkSchedulerMixin._ULTRA_DEEP_CONTEXT_THRESHOLD_TOKENS
+        ):
+            return min(base_threshold, SparkSchedulerMixin._ULTRA_DEEP_CONTEXT_CHUNK_TIER)
+        return min(base_threshold, SparkSchedulerMixin._DEEP_CONTEXT_CHUNK_TIER)
 
     def _check_aligned_prefill_chunks(self) -> None:
         """A whole aligned chunk must fit beside every decoding request's rows, or
@@ -151,33 +158,68 @@ class SparkSchedulerMixin:
         num_runnable_decodes: int,
     ) -> int:
         if (
-            base_threshold <= 0
+            base_threshold <= SparkSchedulerMixin._DEEP_CONTEXT_CHUNK_GRID
             or num_runnable_decodes <= 0
             or not getattr(self, "prefill_yield", False)
+            or request.num_computed_tokens
+            < SparkSchedulerMixin._DEEP_CONTEXT_THRESHOLD_TOKENS
         ):
             return base_threshold
-        depth = max(request.num_prompt_tokens, request.num_computed_tokens)
-        if depth >= self._ULTRA_DEEP_CONTEXT_THRESHOLD_TOKENS:
-            return min(base_threshold, self._ULTRA_DEEP_CONTEXT_CHUNK_TIER)
-        if depth >= self._DEEP_CONTEXT_THRESHOLD_TOKENS:
-            return min(base_threshold, self._DEEP_CONTEXT_CHUNK_TIER)
-        return base_threshold
+        if (
+            request.num_computed_tokens
+            >= SparkSchedulerMixin._ULTRA_DEEP_CONTEXT_THRESHOLD_TOKENS
+        ):
+            return min(base_threshold, SparkSchedulerMixin._ULTRA_DEEP_CONTEXT_CHUNK_TIER)
+        return min(base_threshold, SparkSchedulerMixin._DEEP_CONTEXT_CHUNK_TIER)
 
     def _spark_estimate_prefill_step_s(
         self, chunk_tokens: int, computed_tokens: int
     ) -> float:
         if chunk_tokens <= 0:
             return 0.0
-        avg_ctx = computed_tokens + 0.5 * chunk_tokens
+        threshold = self.scheduler_config.long_prefill_token_threshold
+        if 0 < threshold < SparkSchedulerMixin._DEEP_CONTEXT_CHUNK_GRID:
+            effective_q = chunk_tokens * (6096.0 / threshold)
+        else:
+            effective_q = float(chunk_tokens)
+        avg_ctx = max(0.0, float(computed_tokens)) + 0.5 * effective_q
         return (
             self._PREFILL_STEP_FIXED_S
-            + self._PREFILL_STEP_MARGINAL_S_PER_TOK * chunk_tokens
-            + self._PREFILL_STEP_ATTN_S_PER_TOK2 * chunk_tokens * avg_ctx
+            + self._PREFILL_STEP_MARGINAL_S_PER_TOK * effective_q
+            + self._PREFILL_STEP_ATTN_S_PER_TOK2 * effective_q * avg_ctx
         )
 
-    def _spark_prefill_yield_expired(self, request_id: str, now: float) -> bool:
+    _estimate_prefill_step_s = _spark_estimate_prefill_step_s
+
+    def _prefill_yield_expired(self, request_id: str, now: float) -> bool:
         since = self._prefill_yield_since.get(request_id)
         return since is not None and (now - since) >= self.prefill_yield_limit_s
+
+    _spark_prefill_yield_expired = _prefill_yield_expired
+
+    def _prefill_finishes_in_chunk(
+        self,
+        num_computed_tokens: int,
+        num_tokens: int,
+        num_runnable_decodes: int = 0,
+    ) -> bool:
+        """Whether a prompt's next chunk ends its prefill."""
+        remaining = num_tokens - num_computed_tokens
+        if remaining <= 0:
+            return True
+        threshold = SparkSchedulerMixin._context_aware_chunk_threshold(
+            self, num_computed_tokens, num_runnable_decodes
+        )
+        if threshold <= 0:
+            return True
+        if getattr(self.scheduler_config, "align_prefill_chunks", False):
+            return (
+                SparkSchedulerMixin._aligned_prefill_chunk(
+                    self, num_computed_tokens, remaining, num_runnable_decodes
+                )
+                >= remaining
+            )
+        return remaining <= threshold
 
     def _spark_prefill_finishes_in_chunk(
         self,
@@ -185,46 +227,64 @@ class SparkSchedulerMixin:
         num_computed_tokens: int,
         long_prefill_threshold: int,
         token_budget: int,
+        num_runnable_decodes: int = 0,
     ) -> bool:
+        del long_prefill_threshold
         remaining = request.num_tokens - num_computed_tokens
         if remaining <= 0:
             return True
-        cap = token_budget
-        if long_prefill_threshold > 0:
-            cap = min(cap, long_prefill_threshold)
-            if getattr(self.scheduler_config, "align_prefill_chunks", False):
-                cap = min(
-                    cap,
-                    long_prefill_threshold
-                    - num_computed_tokens % long_prefill_threshold,
-                )
-        return remaining <= cap
+        if remaining > token_budget:
+            return False
+        return self._prefill_finishes_in_chunk(
+            num_computed_tokens, request.num_tokens, num_runnable_decodes
+        )
+
+    def _short_prefill_waiting(
+        self,
+        now: float,
+        scan: int = 16,
+        num_runnable_decodes: int = 0,
+    ) -> bool:
+        """Whether one of the first ``scan`` waiting requests can be admitted and
+        prefills within one chunk (after its prefix-cache hit)."""
+        from vllm.v1.request import RequestStatus
+
+        lookup = getattr(self, "connector", None) is None and (
+            getattr(getattr(self, "kv_cache_manager", None), "boundary_checkpoints", None)
+            is None
+        )
+        checked = 0
+        queues = (
+            getattr(self, "skipped_waiting", ()),
+            self.waiting,
+        )
+        for queue in queues:
+            for req in queue:
+                if checked >= scan:
+                    return False
+                checked += 1
+                if req.status not in (RequestStatus.WAITING, RequestStatus.PREEMPTED):
+                    continue
+                computed = req.num_computed_tokens
+                if computed == 0 and lookup and hasattr(self, "kv_cache_manager"):
+                    computed = self.kv_cache_manager.get_computed_blocks(req)[1]
+                if self._prefill_finishes_in_chunk(
+                    computed, req.num_tokens, num_runnable_decodes
+                ):
+                    return True
+        return False
 
     def _spark_short_prefill_waiting(
         self,
         long_prefill_threshold: int,
         token_budget: int,
+        yield_now: float = 0.0,
+        num_runnable_decodes: int = 0,
     ) -> bool:
-        if not self.waiting:
-            return False
-        cap = token_budget
-        if long_prefill_threshold > 0:
-            cap = min(cap, long_prefill_threshold)
-        for req in self.waiting:
-            remaining = req.num_tokens - req.num_computed_tokens
-            req_cap = cap
-            if (
-                long_prefill_threshold > 0
-                and getattr(self.scheduler_config, "align_prefill_chunks", False)
-            ):
-                req_cap = min(
-                    req_cap,
-                    long_prefill_threshold
-                    - req.num_computed_tokens % long_prefill_threshold,
-                )
-            if 0 < remaining <= req_cap:
-                return True
-        return False
+        del long_prefill_threshold, token_budget
+        return self._short_prefill_waiting(
+            yield_now, num_runnable_decodes=num_runnable_decodes
+        )
 
     def _spark_begin_step_yield(
         self,
@@ -232,7 +292,12 @@ class SparkSchedulerMixin:
         token_budget: int,
     ) -> tuple[float, bool, bool, bool, int]:
         """Return (yield_now, interleave_decode_due, short_waiting, yield_long, num_runnable_decodes)."""
-        num_runnable_decodes = sum(1 for r in self.running if not r.is_prefill_chunk)
+        del long_prefill_threshold, token_budget
+        num_runnable_decodes = sum(
+            1
+            for r in self.running
+            if not r.is_prefill_chunk and not self._needs_no_more_steps(r)
+        )
         if not getattr(self, "prefill_yield", False):
             return 0.0, False, False, False, num_runnable_decodes
 
@@ -279,15 +344,20 @@ class SparkSchedulerMixin:
             getattr(self, "sink_rejection", False)
             and any(r.request_id in self._first_decode_due for r in self.running)
         )
+        unpaused = getattr(self._pause_state, "name", "UNPAUSED") == "UNPAUSED"
         admission_open = (
-            len(self.running) + self.num_waiting_for_streaming_input
+            unpaused
+            and len(self.running) + self.num_waiting_for_streaming_input
             < self.max_num_running_reqs
         )
         short_waiting = (
             admission_open
-            and bool(self.waiting)
-            and self._spark_short_prefill_waiting(long_prefill_threshold, token_budget)
+            and bool(self.waiting or getattr(self, "skipped_waiting", None))
+            and self._short_prefill_waiting(
+                yield_now, num_runnable_decodes=num_runnable_decodes
+            )
         )
+        self._spark_first_decode_due_step = first_decode_due
         yield_long = interleave_decode_due or short_waiting or first_decode_due
         return (
             yield_now,
@@ -300,27 +370,40 @@ class SparkSchedulerMixin:
     def _spark_after_schedule(self, scheduler_output: SchedulerOutput) -> None:
         if not getattr(self, "prefill_yield", False):
             return
-        max_prefill_est = 0.0
-        scheduled_any_prefill = False
+        scheduled_prefill_tokens = 0
+        max_prefill_computed_before = 0
+        has_continuing_prefill_chunk = False
+        has_scheduled_decode = False
         for req_id, num_toks in scheduler_output.num_scheduled_tokens.items():
             req = self.requests.get(req_id)
             if req is None:
                 continue
-            if req.is_prefill_chunk or (
-                num_toks > 1 and req.num_computed_tokens <= req.num_prompt_tokens
-            ):
-                scheduled_any_prefill = True
-                self._prefill_yield_since.pop(req_id, None)
-                prev_computed = max(0, req.num_computed_tokens - num_toks)
-                est = self._spark_estimate_prefill_step_s(num_toks, prev_computed)
-                if est > max_prefill_est:
-                    max_prefill_est = est
-        if scheduled_any_prefill:
+            prev_computed = req.num_computed_tokens - num_toks
+            was_prefill = prev_computed < req.num_prompt_tokens
+            self._prefill_yield_since.pop(req_id, None)
+            if prev_computed >= req.num_prompt_tokens:
+                has_scheduled_decode = True
+                self._first_decode_due.discard(req_id)
+            else:
+                scheduled_prefill_tokens += num_toks
+                if prev_computed > max_prefill_computed_before:
+                    max_prefill_computed_before = prev_computed
+                if req.is_prefill_chunk:
+                    has_continuing_prefill_chunk = True
+                elif req.num_output_tokens == 0:
+                    # The prompt's last chunk: its next step releases the held
+                    # first token.
+                    self._first_decode_due.add(req_id)
+            del was_prefill
+        if has_continuing_prefill_chunk and has_scheduled_decode:
             self._last_prefill_step_at = time.monotonic()
-            self._last_prefill_step_est_s = max_prefill_est
+            self._last_prefill_step_est_s = self._estimate_prefill_step_s(
+                scheduled_prefill_tokens, max_prefill_computed_before
+            )
             self._last_prefill_output_id = id(scheduler_output)
-        elif self._prefill_decode_interleave_remaining > 0:
-            self._prefill_decode_interleave_remaining -= 1
+        elif has_scheduled_decode and not has_continuing_prefill_chunk:
+            if self._prefill_decode_interleave_remaining > 0:
+                self._prefill_decode_interleave_remaining -= 1
 
     def _spark_on_output(self, scheduler_output: SchedulerOutput) -> None:
         if (
@@ -403,6 +486,8 @@ class SparkSchedulerMixin:
         if len(placeholders) != want:
             request.spec_token_ids = [-1] * want
         return extra
+
+    _widen_copy_placeholders = _spark_widen_copy_placeholders
 
     def _observe_sink_event(
         self, request: Request, event: Any, sink_stats: "SinkStats"

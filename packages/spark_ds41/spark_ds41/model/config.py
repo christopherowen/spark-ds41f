@@ -22,25 +22,32 @@ _RETIRED_OPTIONS = (
 )
 
 
-def _is_deepseek_v41_sm120(model_config: ModelConfig) -> bool:
+def _is_sm120() -> bool:
     from vllm.platforms import current_platform
 
-    if not (
+    return bool(
         current_platform.is_cuda()
         and current_platform.is_device_capability_family(120)
-    ):
+    )
+
+
+def _is_deepseek_v41_sm120(model_config: ModelConfig | None) -> bool:
+    if model_config is None or not _is_sm120():
         return False
     arch = getattr(model_config, "architecture", None)
     if arch in _DS41_ARCHITECTURES:
         return True
-    if getattr(model_config.hf_config, "model_type", None) == "deepseek_v41":
+    hf_cfg = getattr(model_config, "hf_config", None)
+    if getattr(hf_cfg, "model_type", None) == "deepseek_v41":
         return True
     hf_text = getattr(model_config, "hf_text_config", None)
     return getattr(hf_text, "model_type", None) == "deepseek_v41"
 
 
-def update_deepseek_v41_model_config(model_config: ModelConfig) -> None:
-    if not _is_deepseek_v41_sm120(model_config):
+def update_deepseek_v41_model_config(
+    model_config: ModelConfig, *, known_v41: bool = False
+) -> None:
+    if not (_is_sm120() if known_v41 else _is_deepseek_v41_sm120(model_config)):
         return
     # DeepSeek's reference head computes FP32 logits; a BF16 head rounds
     # them to steps of up to 1/8. An explicit head_dtype override wins;
@@ -147,15 +154,21 @@ def _pad_for_tp(model_config: ModelConfig, tp_size: int) -> None:
 
 
 def update_deepseek_v41_parallel_config(
-    model_config: ModelConfig, parallel_config: ParallelConfig
+    model_config: ModelConfig,
+    parallel_config: ParallelConfig,
+    *,
+    known_v41: bool = False,
 ) -> None:
-    if not _is_deepseek_v41_sm120(model_config):
+    if not (_is_sm120() if known_v41 else _is_deepseek_v41_sm120(model_config)):
         return
     _pad_for_tp(model_config, parallel_config.tensor_parallel_size)
 
 
-def update_deepseek_v41_vllm_config(vllm_config: VllmConfig) -> None:
-    if not _is_deepseek_v41_sm120(vllm_config.model_config):
+def update_deepseek_v41_vllm_config(
+    vllm_config: VllmConfig, *, known_v41: bool = False
+) -> None:
+    model_config = getattr(vllm_config, "model_config", None)
+    if not (_is_sm120() if known_v41 else _is_deepseek_v41_sm120(model_config)):
         return
     supplied = [name for name in _RETIRED_OPTIONS if name in os.environ]
     if supplied:
@@ -175,7 +188,7 @@ def update_deepseek_v41_vllm_config(vllm_config: VllmConfig) -> None:
         "linear backend": kernel.linear_backend,
         "MoE backend": kernel.moe_backend,
     }
-    spec = vllm_config.speculative_config
+    spec = getattr(vllm_config, "speculative_config", None)
     if spec is not None:
         requested["speculative attention backend"] = spec.attention_backend
         components["speculative MoE backend"] = spec.moe_backend
@@ -196,9 +209,11 @@ def update_deepseek_v41_vllm_config(vllm_config: VllmConfig) -> None:
     # (temperature-0 determinism), whatever else the step holds.
     vllm_config.scheduler_config.align_prefill_chunks = True
 
-    tp_size = vllm_config.parallel_config.tensor_parallel_size
-    _pad_for_tp(vllm_config.model_config, tp_size)
-    if spec is not None and spec.draft_model_config is not None:
-        draft_tp = spec.draft_tensor_parallel_size or tp_size
-        update_deepseek_v41_model_config(spec.draft_model_config)
-        _pad_for_tp(spec.draft_model_config, draft_tp)
+    parallel_config = getattr(vllm_config, "parallel_config", None)
+    if model_config is not None and parallel_config is not None:
+        tp_size = parallel_config.tensor_parallel_size
+        _pad_for_tp(model_config, tp_size)
+        if spec is not None and spec.draft_model_config is not None:
+            draft_tp = spec.draft_tensor_parallel_size or tp_size
+            update_deepseek_v41_model_config(spec.draft_model_config, known_v41=True)
+            _pad_for_tp(spec.draft_model_config, draft_tp)

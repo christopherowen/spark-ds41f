@@ -1,4 +1,4 @@
-From 019efcea95fd224a1bcdce3654beb910a1b7e953 Mon Sep 17 00:00:00 2001
+From ca5b280e85eb7274916e27afb8eccf85717f278b Mon Sep 17 00:00:00 2001
 From: Christopher Owen <3221756+christopherowen@users.noreply.github.com>
 Date: Mon, 30 Nov 2026 03:42:15 +0100
 Subject: [PATCH 2/9] Add sparknet one-shot RoCE collectives, ring relay, and
@@ -17,11 +17,11 @@ Tests: tests/distributed/test_shm_broadcast.py; packages/spark_ds41/tests/
 Upstream status: SHM spin wakeup candidate for upstream; sparknet hooks local.
 ---
  vllm/distributed/communication_op.py          |   7 +
- .../device_communicators/cuda_communicator.py | 217 +++++++++++++++++-
- .../device_communicators/pynccl.py            | 107 +++++++++
- .../device_communicators/shm_broadcast.py     |  55 ++++-
+ .../device_communicators/cuda_communicator.py | 239 +++++++++++++++++-
+ .../device_communicators/pynccl.py            | 107 ++++++++
+ .../device_communicators/shm_broadcast.py     |  55 +++-
  vllm/distributed/parallel_state.py            |  44 ++++
- 5 files changed, 414 insertions(+), 16 deletions(-)
+ 5 files changed, 436 insertions(+), 16 deletions(-)
 
 diff --git a/vllm/distributed/communication_op.py b/vllm/distributed/communication_op.py
 index 5ad99e4e1..de3694561 100644
@@ -39,7 +39,7 @@ index 5ad99e4e1..de3694561 100644
 +    """All-to-all row blocks of ``rows`` across the tensor model parallel group."""
 +    return get_tp_group().all_to_all_rows(input_, rows)
 diff --git a/vllm/distributed/device_communicators/cuda_communicator.py b/vllm/distributed/device_communicators/cuda_communicator.py
-index 11c8de67d..9e1ff11f1 100644
+index 11c8de67d..f770333d2 100644
 --- a/vllm/distributed/device_communicators/cuda_communicator.py
 +++ b/vllm/distributed/device_communicators/cuda_communicator.py
 @@ -32,6 +32,44 @@ logger = init_logger(__name__)
@@ -302,10 +302,37 @@ index 11c8de67d..9e1ff11f1 100644
              self.pynccl_comm = None
          if self.ca_comm is not None:
              self.ca_comm = None
-@@ -1144,3 +1310,42 @@ class CudaCommunicator(DeviceCommunicatorBase):
+@@ -1139,8 +1305,69 @@ class CudaCommunicator(DeviceCommunicatorBase):
+         )
+ 
+     def batch_isend_irecv(self, p2p_ops: list):
++        self._require_roce_policy()
+         pynccl_comm = self.pynccl_comm
+         if pynccl_comm is not None and not pynccl_comm.disabled:
              pynccl_comm.batch_isend_irecv(p2p_ops)
          else:
              raise ValueError("No PyNCCL communicator found")
++
++    def gather(
++        self, input_: torch.Tensor, dst: int = 0, dim: int = -1
++    ) -> torch.Tensor | None:
++        if self._roce_policy:
++            raise RuntimeError("RoCEnante policy has no gather")
++        return super().gather(input_, dst=dst, dim=dim)
++
++    def all_to_all_single(
++        self,
++        input_: torch.Tensor,
++        output_split_sizes: list[int] | None = None,
++        input_split_sizes: list[int] | None = None,
++    ) -> torch.Tensor:
++        if self._roce_policy:
++            raise RuntimeError("RoCEnante policy has no all_to_all_single")
++        return super().all_to_all_single(
++            input_,
++            output_split_sizes=output_split_sizes,
++            input_split_sizes=input_split_sizes,
++        )
 +
 +    def all_reduce_in_place(self, input_: torch.Tensor) -> torch.Tensor:
 +        """Use NCCL's aliasing contract for a caller-donated intermediate."""

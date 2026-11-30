@@ -1,4 +1,4 @@
-From 8473a2c47496f6cbeff619145fc50371f466fd2b Mon Sep 17 00:00:00 2001
+From 6537dc3ac2107117b8c19075b8b1f18ceee534fa Mon Sep 17 00:00:00 2001
 From: Christopher Owen <3221756+christopherowen@users.noreply.github.com>
 Date: Mon, 30 Nov 2026 03:42:15 +0100
 Subject: [PATCH 9/9] Add GLP steered alias serving, SSE keep-alive/abort
@@ -34,7 +34,7 @@ Upstream status: Structural DSML and SSE keep-alive candidates for upstream.
  vllm/entrypoints/serve/engine/protocol.py     |   15 +
  vllm/entrypoints/serve/engine/serving.py      |   37 +
  vllm/entrypoints/serve/tokenize/serving.py    |    1 +
- vllm/entrypoints/serve/utils/api_utils.py     |   32 +-
+ vllm/entrypoints/serve/utils/api_utils.py     |  122 +-
  .../entrypoints/serve/utils/sse_keep_alive.py |  197 ++-
  vllm/multimodal/hasher.py                     |    2 +-
  vllm/multimodal/media/image.py                |  230 +++-
@@ -49,7 +49,7 @@ Upstream status: Structural DSML and SSE keep-alive candidates for upstream.
  vllm/tokenizers/deepseek_v41_encoding.py      |   27 +-
  vllm/tokenizers/registry.py                   |   10 +-
  vllm/v1/engine/async_llm.py                   |   15 +-
- 30 files changed, 2335 insertions(+), 202 deletions(-)
+ 30 files changed, 2379 insertions(+), 248 deletions(-)
 
 diff --git a/vllm/entrypoints/anthropic/api_router.py b/vllm/entrypoints/anthropic/api_router.py
 index 5d00ab38c..87aa1d889 100644
@@ -611,13 +611,121 @@ index 7eb9d07c4..3e6dd7980 100644
          self,
          models: OpenAIServingModels | OpenAIModelRegistry,
 diff --git a/vllm/entrypoints/serve/utils/api_utils.py b/vllm/entrypoints/serve/utils/api_utils.py
-index 5afc9ab40..f2ca8df77 100644
+index 5afc9ab40..a8e7b3706 100644
 --- a/vllm/entrypoints/serve/utils/api_utils.py
 +++ b/vllm/entrypoints/serve/utils/api_utils.py
-@@ -183,6 +183,32 @@ def decrement_server_load(request: Request):
-     request.app.state.server_load_metrics -= 1
+@@ -55,65 +55,55 @@ async def listen_for_disconnect(request: Request) -> None:
+     while True:
+         message = await request.receive()
+         if message["type"] == "http.disconnect":
+-            # If load tracking is enabled *and* the counter exists, decrement
+-            # it. Combines the previous nested checks into a single condition
+-            # to satisfy the linter rule.
+-            if getattr(
+-                request.app.state, "enable_server_load_tracking", False
+-            ) and hasattr(request.app.state, "server_load_metrics"):
+-                request.app.state.server_load_metrics -= 1
+             break
  
  
+ def with_cancellation(handler_func):
+     """Decorator that allows a route handler to be cancelled by client
+-    disconnections.
+-
+-    This does _not_ use request.is_disconnected, which does not work with
+-    middleware. Instead this follows the pattern from
+-    starlette.StreamingResponse, which simultaneously awaits on two tasks- one
+-    to wait for an http disconnect message, and the other to do the work that we
+-    want done. When the first task finishes, the other is cancelled.
+-
+-    A core assumption of this method is that the body of the request has already
+-    been read. This is a safe assumption to make for fastapi handlers that have
+-    already parsed the body of the request into a pydantic model for us.
+-    This decorator is unsafe to use elsewhere, as it will consume and throw away
+-    all incoming messages for the request while it looks for a disconnect
+-    message.
+-
+-    In the case where a `StreamingResponse` is returned by the handler, this
+-    wrapper will stop listening for disconnects and instead the response object
+-    will start listening for disconnects.
+-    """
++    disconnections, joining both child tasks before returning."""
++    import anyio
+ 
+-    # Functools.wraps is required for this wrapper to appear to fastapi as a
+-    # normal route handler, with the correct request type hinting.
+     @functools.wraps(handler_func)
+     async def wrapper(*args, **kwargs):
+-        # The request is either the second positional arg or `raw_request`
+         request = args[1] if len(args) > 1 else kwargs["raw_request"]
+-
+         handler_task = asyncio.create_task(handler_func(*args, **kwargs))
+         cancellation_task = asyncio.create_task(listen_for_disconnect(request))
+-
+-        done, pending = await asyncio.wait(
+-            [handler_task, cancellation_task], return_when=asyncio.FIRST_COMPLETED
+-        )
+-        for task in pending:
+-            task.cancel()
+-
+-        if handler_task in done:
+-            return handler_task.result()
+-        # The client is gone; an empty response skips response_model validation.
+-        return Response()
++        tasks = (handler_task, cancellation_task)
++        try:
++            try:
++                done, _ = await asyncio.wait(
++                    tasks, return_when=asyncio.FIRST_COMPLETED
++                )
++                if handler_task in done:
++                    return handler_task.result()
++                cancellation_task.result()
++                return None
++            finally:
++                for task in tasks:
++                    if not task.done():
++                        task.cancel()
++                with anyio.CancelScope(shield=True):
++                    interrupted = None
++                    while True:
++                        try:
++                            await asyncio.wait(tasks)
++                            break
++                        except asyncio.CancelledError as exc:
++                            interrupted = exc
++                    for task in tasks:
++                        if not task.cancelled():
++                            task.exception()
++                    if interrupted is not None:
++                        raise interrupted
++        except BaseException:
++            decrement_server_load(request)
++            raise
+ 
+     return wrapper
+ 
+ 
+ _ERROR_REF = {"$ref": "#/components/schemas/ErrorResponse"}
+ 
+-
+ def _sse_event_schema(chunk_ref: dict[str, str]) -> dict[str, Any]:
+     # One SSE event: `data` is a JSON chunk, a JSON error, or "[DONE]". This is
+     # the envelope FastAPI emits for EventSourceResponse routes, but published
+@@ -180,7 +170,39 @@ def json_or_sse_responses(
+ 
+ 
+ def decrement_server_load(request: Request):
+-    request.app.state.server_load_metrics -= 1
++    state = getattr(request, "state", None)
++    if state is not None:
++        if getattr(state, "_server_load_counted", False):
++            state._server_load_counted = False
++            request.app.state.server_load_metrics -= 1
++    elif hasattr(request.app.state, "server_load_metrics"):
++        request.app.state.server_load_metrics -= 1
++
++
 +async def finalize_response_load(
 +    request: Request, response: Response
 +) -> None:
@@ -642,12 +750,22 @@ index 5afc9ab40..f2ca8df77 100644
 +                        raise interrupted
 +    finally:
 +        decrement_server_load(request)
-+
-+
+ 
+ 
  def load_aware_call(func):
-     @functools.wraps(func)
-     async def wrapper(*args, **kwargs):
-@@ -209,9 +235,9 @@ def load_aware_call(func):
+@@ -201,17 +223,19 @@ def load_aware_call(func):
+             raw_request.app.state.server_load_metrics = 0
+ 
+         raw_request.app.state.server_load_metrics += 1
++        if hasattr(raw_request, "state"):
++            raw_request.state._server_load_counted = True
+         try:
+             response = await func(*args, **kwargs)
+-        except Exception:
+-            raw_request.app.state.server_load_metrics -= 1
++        except BaseException:
++            decrement_server_load(raw_request)
+             raise
  
          if isinstance(response, Response):
              if response.background is None:
@@ -659,7 +777,7 @@ index 5afc9ab40..f2ca8df77 100644
              elif isinstance(response.background, BackgroundTask):
                  # Convert the single BackgroundTask to BackgroundTasks
                  # and chain the decrement_server_load task to it
-@@ -221,7 +247,7 @@ def load_aware_call(func):
+@@ -221,10 +245,10 @@ def load_aware_call(func):
                      *response.background.args,
                      **response.background.kwargs,
                  )
@@ -667,7 +785,11 @@ index 5afc9ab40..f2ca8df77 100644
 +                tasks.add_task(finalize_response_load, raw_request, response)
                  response.background = tasks
          else:
-             raw_request.app.state.server_load_metrics -= 1
+-            raw_request.app.state.server_load_metrics -= 1
++            decrement_server_load(raw_request)
+ 
+         return response
+ 
 diff --git a/vllm/entrypoints/serve/utils/sse_keep_alive.py b/vllm/entrypoints/serve/utils/sse_keep_alive.py
 index 9904b762a..c6d2317aa 100644
 --- a/vllm/entrypoints/serve/utils/sse_keep_alive.py

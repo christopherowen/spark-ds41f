@@ -48,6 +48,12 @@ class DFlashSpeculator(DraftModelSpeculator):
     _speculator_name = "DFlash"  # For logging, so we can share methods with subclasses
     uses_target_attn_metadata = False
 
+    @property
+    def max_model_len(self) -> int:
+        if "max_model_len" in self.__dict__:
+            return self.__dict__["max_model_len"]
+        return self.vllm_config.model_config.max_model_len
+
     def __init__(self, vllm_config: VllmConfig, device: torch.device):
         parallel_config = vllm_config.parallel_config
         if parallel_config.prefill_context_parallel_size > 1:

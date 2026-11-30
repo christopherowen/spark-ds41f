@@ -87,6 +87,22 @@ class DeepseekV41ForCausalLM(UpstreamDeepseekV41ForCausalLM):
     # The MoE router applies bias_vl to raw image-span token IDs.
     requires_raw_input_tokens = True
 
+    # configure_quant_config reads the class's mapper before any layer is built,
+    # to rename the modules a quantization config lists (its ignored layers) into
+    # this wrapper's namespace.
+    hf_to_vllm_mapper = WeightsMapper(
+        orig_to_new_prefix={
+            "layers.": "language_model.model.layers.",
+            "embed.": "language_model.model.embed.",
+            "norm.": "language_model.model.norm.",
+            "hc_head": "language_model.model.hc_head",
+            "mtp.": "language_model.model.mtp.",
+        },
+        orig_to_new_substr={
+            ".shared_experts.w2": ".shared_experts.down_proj",
+        },
+    )
+
     def __init__(self, *, vllm_config, prefix: str = "") -> None:
         nn.Module.__init__(self)
         model_config = vllm_config.model_config

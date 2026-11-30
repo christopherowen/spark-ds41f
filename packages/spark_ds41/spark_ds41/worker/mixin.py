@@ -758,10 +758,18 @@ class SparkWorkerMixin:
             runtimes.append(pp_bcast)
         return runtimes
 
+    @staticmethod
+    def _tp_communicator() -> Any:
+        import sys as _sys
+
+        gpu_worker = _sys.modules.get("vllm.v1.worker.gpu_worker")
+        tp_group_fn = getattr(gpu_worker, "get_tp_group", get_tp_group)
+        return tp_group_fn().device_communicator
+
     def _roce_failure(self) -> str | None:
         """One-shot TP collective and PP P2P failure report, or None."""
         parts: list[str] = []
-        communicator = get_tp_group().device_communicator
+        communicator = self._tp_communicator()
         failure = getattr(communicator, "roce_failure", None)
         if failure is not None:
             report = failure()
@@ -882,7 +890,7 @@ class SparkWorkerMixin:
             The check callable, or None when neither is in use.
         """
         checks: list[Callable[[], None]] = []
-        communicator = get_tp_group().device_communicator
+        communicator = self._tp_communicator()
         comm = getattr(communicator, "roce_ar_comm", None)
         tp_check = getattr(comm, "check_health", None)
         if tp_check is not None:

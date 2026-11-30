@@ -1,4 +1,4 @@
-From a58b998944568e83bdac4b4ed64e6db2530c8798 Mon Sep 17 00:00:00 2001
+From c161909fa2d5393825ee9cfb386b8d94679c2624 Mon Sep 17 00:00:00 2001
 From: Christopher Owen <3221756+christopherowen@users.noreply.github.com>
 Date: Mon, 30 Nov 2026 03:42:15 +0100
 Subject: [PATCH 8/9] Add scheduler prefill-yield, late admission, and
@@ -19,19 +19,19 @@ Upstream status: Local scheduler and startup seam.
  vllm/v1/core/sched/async_scheduler.py |  27 +-
  vllm/v1/core/sched/interface.py       |   4 +
  vllm/v1/core/sched/output.py          |   3 +
- vllm/v1/core/sched/scheduler.py       | 353 ++++++++++++++++++++++----
+ vllm/v1/core/sched/scheduler.py       | 896 ++++++++++++++++++--------
  vllm/v1/core/sched/utils.py           |  14 +
  vllm/v1/engine/__init__.py            |   4 +
- vllm/v1/engine/core.py                |  52 ++++
+ vllm/v1/engine/core.py                | 100 ++-
  vllm/v1/engine/output_processor.py    |   4 +
- vllm/v1/metrics/loggers.py            |  74 ++++++
- vllm/v1/metrics/stats.py              |  63 +++++
+ vllm/v1/metrics/loggers.py            |  74 +++
+ vllm/v1/metrics/stats.py              |  63 ++
  vllm/v1/outputs.py                    |   9 +-
  vllm/v1/request.py                    |   9 +
- vllm/v1/spec_decode/metrics.py        |  17 ++
- vllm/v1/structured_output/__init__.py |  40 ++-
- vllm/v1/utils.py                      |  86 +++++++
- 16 files changed, 701 insertions(+), 59 deletions(-)
+ vllm/v1/spec_decode/metrics.py        |  17 +
+ vllm/v1/structured_output/__init__.py |  40 +-
+ vllm/v1/utils.py                      |  86 +++
+ 16 files changed, 1057 insertions(+), 294 deletions(-)
 
 diff --git a/vllm/outputs.py b/vllm/outputs.py
 index f216bf974..44ca9d472 100644
@@ -142,7 +142,7 @@ index a6d6c323d..321e60511 100644
      # Whether any of the scheduled requests use structured output.
      # Set only in async scheduling case.
 diff --git a/vllm/v1/core/sched/scheduler.py b/vllm/v1/core/sched/scheduler.py
-index 32f93ff03..20b546619 100644
+index 32f93ff03..27d501b76 100644
 --- a/vllm/v1/core/sched/scheduler.py
 +++ b/vllm/v1/core/sched/scheduler.py
 @@ -61,7 +61,7 @@ from vllm.v1.core.sched.request_queue import (
@@ -218,11 +218,26 @@ index 32f93ff03..20b546619 100644
          min_num_output_tokens = request.num_output_tokens + 1
          if request.num_output_placeholders > 0:
              # Async scheduling: steps that sample are still in flight.
-@@ -801,7 +825,15 @@ class Scheduler(SchedulerInterface):
+@@ -792,264 +816,357 @@ class Scheduler(SchedulerInterface):
+         num_eligible_reqs = num_running + num_waiting
+         long_prefill_token_threshold = (
+             self.scheduler_config.long_prefill_token_threshold
+-            if self.scheduler_config.enable_chunked_prefill and num_eligible_reqs > 1
++            if self.scheduler_config.enable_chunked_prefill
++            and (num_eligible_reqs > 1 or self.scheduler_config.align_prefill_chunks)
+             else 0
+         )
+-        if long_prefill_token_threshold > 0 and self.adaptive_long_prefill_threshold:
++        if (
++            long_prefill_token_threshold > 0
++            and self.adaptive_long_prefill_threshold
++            and not self.scheduler_config.align_prefill_chunks
++        ):
+             # Floor the cap at a fair share of the input budget so it never
+             # cuts a request below max_num_batched_tokens / num requests.
              long_prefill_token_threshold = max(
                  long_prefill_token_threshold, input_budget // num_eligible_reqs
              )
--
 +        (
 +            _spark_yield_now,
 +            _spark_interleave_decode_due,
@@ -230,141 +245,686 @@ index 32f93ff03..20b546619 100644
 +            _spark_yield_long,
 +            _spark_runnable_decodes,
 +        ) = self._spark_begin_step_yield(long_prefill_token_threshold, token_budget)
++        _spark_deferred_long: list[Request] = []
++        _spark_admitted_short = False
++        _spark_prefill_tokens_scheduled = 0
++        _spark_step_prefill_token_cap: int | None = None
 +
 +        copy_rows_left = self._spark_compute_copy_rows_left()
-         # First, schedule the RUNNING requests.
-         req_index = 0
-         while req_index < len(self.running) and token_budget > 0:
-@@ -828,31 +860,67 @@ class Scheduler(SchedulerInterface):
-                 req_index += 1
-                 continue
- 
-+            if (
-+                _spark_yield_long
-+                and request.is_prefill_chunk
-+                and (
-+                    _spark_interleave_decode_due
-+                    or not self._spark_prefill_yield_expired(
-+                        request.request_id, _spark_yield_now
-+                    )
-+                )
-+            ):
-+                if not _spark_interleave_decode_due:
-+                    self._prefill_yield_since.setdefault(
-+                        request.request_id, _spark_yield_now
-+                    )
-+                req_index += 1
-+                continue
 +
-             if self._ec_transfer_pending(
-                 request, request.num_computed_tokens - request.num_output_placeholders
-             ):
-                 req_index += 1
-                 continue
++        def _schedule_running_requests(allow_preemption: bool = True) -> None:
++            nonlocal token_budget, input_budget, encoder_compute_budget
++            nonlocal num_scheduled_encoder_inputs, drafts_needed, prefill_scheduled
++            nonlocal has_sync_kv_loads, copy_rows_left
++            nonlocal _spark_prefill_tokens_scheduled, _spark_step_prefill_token_cap
++            req_index = 0
++            while req_index < len(self.running) and token_budget > 0:
++                request = self.running[req_index]
++                if request.request_id in num_scheduled_tokens:
++                    req_index += 1
++                    continue
++                if input_budget <= draft_slots:
++                    break
  
-+            if self.copy_drafts and copy_rows_left > 0:
-+                copy_rows_left -= self._spark_widen_copy_placeholders(
-+                    request, copy_rows_left
-+                )
-             num_new_tokens = (
-                 request.num_tokens_with_spec
-                 + request.num_output_placeholders
-                 - request.num_computed_tokens
-             )
+-        # First, schedule the RUNNING requests.
+-        req_index = 0
+-        while req_index < len(self.running) and token_budget > 0:
+-            request = self.running[req_index]
+-            if input_budget <= draft_slots:
+-                break
+-
+-            if self._needs_no_more_steps(request):
+-                # Async scheduling: Avoid scheduling an extra step when we are sure that
+-                # the in-flight steps reach request.max_tokens. We don't schedule
+-                # partial draft tokens since this prevents uniform decode optimizations.
+-                req_index += 1
+-                continue
+-
+-            if self.current_step < request.next_decode_eligible_step:
+-                # PP+async: enforce `pp_size` steps between same-req decodes
+-                # to match worker-side sampled-tokens broadcast slot ring cadence.
+-                req_index += 1
+-                continue
++                if self._needs_no_more_steps(request):
++                    # Async scheduling: Avoid scheduling an extra step when we are sure that
++                    # the in-flight steps reach request.max_tokens. We don't schedule
++                    # partial draft tokens since this prevents uniform decode optimizations.
++                    req_index += 1
++                    continue
+ 
+-            if defer_prefills and request.is_prefill_chunk:
+-                # DP prefill balancing: defer this in-progress prefill chunk to a
+-                # cadence-aligned step; decodes still run to fill this step.
+-                req_index += 1
+-                continue
++                if self.current_step < request.next_decode_eligible_step:
++                    # PP+async: enforce `pp_size` steps between same-req decodes
++                    # to match worker-side sampled-tokens broadcast slot ring cadence.
++                    req_index += 1
++                    continue
+ 
+-            if self._ec_transfer_pending(
+-                request, request.num_computed_tokens - request.num_output_placeholders
+-            ):
+-                req_index += 1
+-                continue
++                if defer_prefills and request.is_prefill_chunk:
++                    # DP prefill balancing: defer this in-progress prefill chunk to a
++                    # cadence-aligned step; decodes still run to fill this step.
++                    req_index += 1
++                    continue
+ 
+-            num_new_tokens = (
+-                request.num_tokens_with_spec
+-                + request.num_output_placeholders
+-                - request.num_computed_tokens
+-            )
 -            if 0 < long_prefill_token_threshold < num_new_tokens:
 -                num_new_tokens = long_prefill_token_threshold
-+            _eff_thr = self._spark_context_aware_chunk_threshold(
-+                request, long_prefill_token_threshold, _spark_runnable_decodes
-+            )
-+            if 0 < _eff_thr < num_new_tokens:
-+                num_new_tokens = _eff_thr
-+            if (
-+                self.scheduler_config.align_prefill_chunks
-+                and request.num_computed_tokens + num_new_tokens < request.num_prompt_tokens
-+            ):
-+                num_new_tokens = self._aligned_prefill_chunk(
-+                    request.num_computed_tokens,
-+                    num_new_tokens,
-+                    _spark_runnable_decodes,
-+                )
-             num_new_tokens = min(
-                 num_new_tokens, token_budget, input_budget - draft_slots
-             )
+-            num_new_tokens = min(
+-                num_new_tokens, token_budget, input_budget - draft_slots
+-            )
++                if (
++                    _spark_yield_long
++                    and request.is_prefill_chunk
++                    and request not in _spark_deferred_long
++                    and (
++                        _spark_interleave_decode_due
++                        or (
++                            not self._prefill_finishes_in_chunk(
++                                request.num_computed_tokens,
++                                request.num_tokens,
++                                _spark_runnable_decodes,
++                            )
++                            and not self._spark_prefill_yield_expired(
++                                request.request_id, _spark_yield_now
++                            )
++                        )
++                    )
++                ):
++                    _spark_deferred_long.append(request)
++                    if not _spark_interleave_decode_due:
++                        self._prefill_yield_since.setdefault(
++                            request.request_id, _spark_yield_now
++                        )
++                    req_index += 1
++                    continue
  
 -            # Make sure the input position does not exceed the max model len.
 -            # This is necessary when using spec decoding.
-+            # Make sure the input position does not exceed the max model len
-+            # (or max_tokens under decode / sink draft-zero).
-             num_new_tokens = min(
-                 num_new_tokens,
-                 self.max_model_len
-                 - request.num_computed_tokens
-                 - self.num_sampled_tokens_per_step,
-             )
-+            max_decode_new_tokens = self._max_decode_new_tokens(request)
-+            if max_decode_new_tokens is not None:
-+                num_new_tokens = min(num_new_tokens, max_decode_new_tokens)
- 
-             # Apply Mamba alignment before encoder caps.
-             if self.need_mamba_block_aligned_split:
-@@ -1134,6 +1202,40 @@ class Scheduler(SchedulerInterface):
-                     skip_request(request_queue)
-                     continue
- 
-+                if not loads_only and (
-+                    _spark_interleave_decode_due
-+                    or self.max_parallel_prefills > 0
-+                    or _spark_yield_long
+-            num_new_tokens = min(
+-                num_new_tokens,
+-                self.max_model_len
+-                - request.num_computed_tokens
+-                - self.num_sampled_tokens_per_step,
+-            )
++                if self._ec_transfer_pending(
++                    request, request.num_computed_tokens - request.num_output_placeholders
 +                ):
-+                    _is_short_wait = self._spark_prefill_finishes_in_chunk(
-+                        request,
-+                        request.num_computed_tokens,
-+                        long_prefill_token_threshold,
-+                        min(token_budget, input_budget - draft_slots),
-+                    )
-+                    if _spark_interleave_decode_due and not _is_short_wait:
-+                        skip_request(request_queue)
-+                        continue
-+                    if (
-+                        self.max_parallel_prefills > 0
-+                        and not _is_short_wait
-+                        and len(self._inflight_prefills) >= self.max_parallel_prefills
-+                    ):
-+                        skip_request(request_queue)
-+                        continue
-+                    if (
-+                        _spark_yield_long
-+                        and not _is_short_wait
-+                        and not self._spark_prefill_yield_expired(
-+                            request_id, _spark_yield_now
-+                        )
-+                    ):
-+                        self._prefill_yield_since.setdefault(
-+                            request_id, _spark_yield_now
-+                        )
-+                        skip_request(request_queue)
-+                        continue
-+
-                 # Check that adding the request still respects the max_loras constraint.
-                 if (
-                     self.lora_config
-@@ -1397,6 +1499,15 @@ class Scheduler(SchedulerInterface):
++                    req_index += 1
++                    continue
  
-                     if 0 < long_prefill_token_threshold < num_new_tokens:
-                         num_new_tokens = long_prefill_token_threshold
+-            # Apply Mamba alignment before encoder caps.
+-            if self.need_mamba_block_aligned_split:
+-                num_new_tokens = self._mamba_block_aligned_split(
+-                    request, num_new_tokens
++                if self.copy_drafts and copy_rows_left > 0:
++                    copy_rows_left -= self._spark_widen_copy_placeholders(
++                        request, copy_rows_left
++                    )
++                num_new_tokens = (
++                    request.num_tokens_with_spec
++                    + request.num_output_placeholders
++                    - request.num_computed_tokens
++                )
++                _eff_thr = self._spark_context_aware_chunk_threshold(
++                    request, long_prefill_token_threshold, _spark_runnable_decodes
++                )
++                if 0 < _eff_thr < num_new_tokens:
++                    num_new_tokens = _eff_thr
++                _aligned_chunk = None
++                if (
++                    self.scheduler_config.align_prefill_chunks
++                    and request.is_prefill_chunk
++                ):
++                    _aligned_chunk = num_new_tokens = self._aligned_prefill_chunk(
++                        request.num_computed_tokens,
++                        num_new_tokens,
++                        _spark_runnable_decodes,
++                    )
++                if (
++                    request.is_prefill_chunk
++                    and 0 < _eff_thr < self.scheduler_config.long_prefill_token_threshold
++                ):
++                    _spark_step_prefill_token_cap = (
++                        _eff_thr
++                        if _spark_step_prefill_token_cap is None
++                        else min(_spark_step_prefill_token_cap, _eff_thr)
++                    )
++                if request.is_prefill_chunk and _spark_step_prefill_token_cap is not None:
++                    num_new_tokens = min(
++                        num_new_tokens,
++                        max(0, _spark_step_prefill_token_cap - _spark_prefill_tokens_scheduled),
++                    )
++                num_new_tokens = min(
++                    num_new_tokens, token_budget, input_budget - draft_slots
+                 )
++                if _aligned_chunk is not None and num_new_tokens < _aligned_chunk:
++                    req_index += 1
++                    continue
+ 
+-            # Schedule encoder inputs.
+-            encoder_inputs_to_schedule = None
+-            external_load_encoder_input: list[int] = []
+-            duplicate_encoder_inputs: list[int] = []
+-            new_encoder_compute_budget = encoder_compute_budget
+-            if request.has_encoder_inputs:
+-                (
+-                    encoder_inputs_to_schedule,
++                # Make sure the input position does not exceed the max model len
++                # (or max_tokens under decode / sink draft-zero).
++                num_new_tokens = min(
+                     num_new_tokens,
+-                    new_encoder_compute_budget,
+-                    external_load_encoder_input,
+-                    duplicate_encoder_inputs,
+-                ) = self._try_schedule_encoder_inputs(
+-                    request,
+-                    request.num_computed_tokens,
+-                    num_new_tokens,
+-                    encoder_compute_budget,
+-                    shift_computed_tokens=self.num_prefill_lookahead,
++                    self.max_model_len
++                    - request.num_computed_tokens
++                    - self.num_sampled_tokens_per_step,
+                 )
++                max_decode_new_tokens = self._max_decode_new_tokens(request)
++                if max_decode_new_tokens is not None:
++                    num_new_tokens = min(num_new_tokens, max_decode_new_tokens)
++
++                # Apply Mamba alignment before encoder caps.
++                if self.need_mamba_block_aligned_split:
++                    num_new_tokens = self._mamba_block_aligned_split(
++                        request, num_new_tokens
++                    )
+ 
+-            # Multi-module MTP: avoid ending a prefill chunk within
+-            # num_prefill_lookahead of the prefill end.
+-            num_new_tokens = self._reserve_prefill_lookahead(
+-                request, request.num_computed_tokens, num_new_tokens
+-            )
+-
+-            if num_new_tokens == 0:
+-                # The request cannot be scheduled because one of the following
+-                # reasons:
+-                # 1. No new tokens to schedule. This may happen when
+-                #    (1) PP>1 and we have already scheduled all prompt tokens
+-                #    but they are not finished yet.
+-                #    (2) Async scheduling and the request has reached to either
+-                #    its max_total_tokens or max_model_len.
+-                # 2. The encoder budget is exhausted.
+-                # 3. The encoder cache is exhausted.
+-                # 4. Insufficient budget for a block-aligned chunk in hybrid
+-                #    models with Mamba prefix caching.
+-                # 5. Insufficient budget to keep a multi-module MTP prefill
+-                #    chunk out of the prefill-lookahead window.
+-                # NOTE(woosuk): Here, by doing `continue` instead of `break`,
+-                # we do not strictly follow the FCFS scheduling policy and
+-                # allow the lower-priority requests to be scheduled.
+-                req_index += 1
+-                continue
+-
+-            # Schedule newly needed KV blocks for the request.
+-            with record_function_or_nullcontext("schedule: allocate_slots"):
+-                while True:
+-                    new_blocks = self.kv_cache_manager.allocate_slots(
++                # Schedule encoder inputs.
++                encoder_inputs_to_schedule = None
++                external_load_encoder_input: list[int] = []
++                duplicate_encoder_inputs: list[int] = []
++                new_encoder_compute_budget = encoder_compute_budget
++                if request.has_encoder_inputs:
++                    (
++                        encoder_inputs_to_schedule,
++                        num_new_tokens,
++                        new_encoder_compute_budget,
++                        external_load_encoder_input,
++                        duplicate_encoder_inputs,
++                    ) = self._try_schedule_encoder_inputs(
+                         request,
++                        request.num_computed_tokens,
+                         num_new_tokens,
+-                        num_lookahead_tokens=self.num_lookahead_tokens,
++                        encoder_compute_budget,
++                        shift_computed_tokens=self.num_prefill_lookahead,
+                     )
+ 
+-                    if new_blocks is not None:
+-                        # The request can be scheduled.
+-                        break
++                # Multi-module MTP: avoid ending a prefill chunk within
++                # num_prefill_lookahead of the prefill end.
++                num_new_tokens = self._reserve_prefill_lookahead(
++                    request, request.num_computed_tokens, num_new_tokens
++                )
+ 
+-                    if (
+-                        self.connector is not None
+-                        and self.connector.has_pending_block_frees()
+-                    ):
+-                        break
++                if num_new_tokens == 0:
++                    # The request cannot be scheduled because one of the following
++                    # reasons:
++                    # 1. No new tokens to schedule. This may happen when
++                    #    (1) PP>1 and we have already scheduled all prompt tokens
++                    #    but they are not finished yet.
++                    #    (2) Async scheduling and the request has reached to either
++                    #    its max_total_tokens or max_model_len.
++                    # 2. The encoder budget is exhausted.
++                    # 3. The encoder cache is exhausted.
++                    # 4. Insufficient budget for a block-aligned chunk in hybrid
++                    #    models with Mamba prefix caching.
++                    # 5. Insufficient budget to keep a multi-module MTP prefill
++                    #    chunk out of the prefill-lookahead window.
++                    # NOTE(woosuk): Here, by doing `continue` instead of `break`,
++                    # we do not strictly follow the FCFS scheduling policy and
++                    # allow the lower-priority requests to be scheduled.
++                    req_index += 1
++                    continue
+ 
+-                    # The request cannot be scheduled.
+-                    # Preempt the lowest-priority request.
+-                    if self.policy == SchedulingPolicy.PRIORITY:
+-                        preempted_req = max(
+-                            self.running,
+-                            key=lambda r: (r.priority, r.arrival_time),
++                # Schedule newly needed KV blocks for the request.
++                with record_function_or_nullcontext("schedule: allocate_slots"):
++                    while True:
++                        new_blocks = self.kv_cache_manager.allocate_slots(
++                            request,
++                            num_new_tokens,
++                            num_lookahead_tokens=self.num_lookahead_tokens,
+                         )
+-                    else:
+-                        preempted_req = self.running[-1]
+ 
+-                    # A deferred free will not help with immediate allocation.
+-                    if not self._request_blocks_can_be_freed(preempted_req):
+-                        break
++                        if new_blocks is not None:
++                            # The request can be scheduled.
++                            break
++                        if not allow_preemption:
++                            break
+ 
+-                    if self.policy == SchedulingPolicy.PRIORITY:
+-                        preempted_encoder_inputs = scheduled_encoder_inputs.get(
+-                            preempted_req.request_id
+-                        )
+                         if (
+-                            preempted_encoder_inputs
+-                            and not self.is_encoder_decoder
+-                            and not self.encoder_cache_manager.try_rollback_allocations(
+-                                preempted_req, preempted_encoder_inputs
+-                            )
++                            self.connector is not None
++                            and self.connector.has_pending_block_frees()
+                         ):
+-                            # Let the scheduled encode run if another request
+-                            # in this step is relying on its output.
+                             break
+-                        victim_index = self.running.index(preempted_req)
+-                        del self.running[victim_index]
+-                        if victim_index < req_index:
+-                            req_index -= 1
+-
+-                        if preempted_req in scheduled_running_reqs:
+-                            preempted_req_id = preempted_req.request_id
+-                            scheduled_running_reqs.remove(preempted_req)
+-                            restored = num_scheduled_tokens.pop(preempted_req_id)
+-                            token_budget += restored
+-                            input_budget += restored + draft_slots
+-                            req_to_new_blocks.pop(preempted_req_id)
+-                            scheduled_spec_decode_tokens.pop(preempted_req_id, None)
+-                            if preempted_encoder_inputs:
+-                                del scheduled_encoder_inputs[preempted_req_id]
+-                                # Restore encoder compute budget if the preempted
+-                                # request had encoder inputs scheduled in this step.
+-                                num_embeds_to_restore = sum(
+-                                    preempted_req.get_num_encoder_embeds(i)
+-                                    for i in preempted_encoder_inputs
++
++                        # The request cannot be scheduled.
++                        # Preempt the lowest-priority request.
++                        if self.policy == SchedulingPolicy.PRIORITY:
++                            preempted_req = max(
++                                self.running,
++                                key=lambda r: (r.priority, r.arrival_time),
++                            )
++                        else:
++                            preempted_req = self.running[-1]
++
++                        # A deferred free will not help with immediate allocation.
++                        if not self._request_blocks_can_be_freed(preempted_req):
++                            break
++
++                        if self.policy == SchedulingPolicy.PRIORITY:
++                            preempted_encoder_inputs = scheduled_encoder_inputs.get(
++                                preempted_req.request_id
++                            )
++                            if (
++                                preempted_encoder_inputs
++                                and not self.is_encoder_decoder
++                                and not self.encoder_cache_manager.try_rollback_allocations(
++                                    preempted_req, preempted_encoder_inputs
+                                 )
+-                                encoder_compute_budget += num_embeds_to_restore
+-                                if iteration_details is not None:
+-                                    num_scheduled_encoder_inputs -= len(
+-                                        preempted_encoder_inputs
++                            ):
++                                # Let the scheduled encode run if another request
++                                # in this step is relying on its output.
++                                break
++                            victim_index = self.running.index(preempted_req)
++                            del self.running[victim_index]
++                            if victim_index < req_index:
++                                req_index -= 1
++
++                            if preempted_req in scheduled_running_reqs:
++                                preempted_req_id = preempted_req.request_id
++                                scheduled_running_reqs.remove(preempted_req)
++                                restored = num_scheduled_tokens.pop(preempted_req_id)
++                                token_budget += restored
++                                input_budget += restored + draft_slots
++                                req_to_new_blocks.pop(preempted_req_id)
++                                scheduled_spec_decode_tokens.pop(preempted_req_id, None)
++                                if preempted_encoder_inputs:
++                                    del scheduled_encoder_inputs[preempted_req_id]
++                                    # Restore encoder compute budget if the preempted
++                                    # request had encoder inputs scheduled in this step.
++                                    num_embeds_to_restore = sum(
++                                        preempted_req.get_num_encoder_embeds(i)
++                                        for i in preempted_encoder_inputs
+                                     )
+-                    else:
+-                        preempted_req = self.running.pop()
+-
+-                    self._preempt_request(
+-                        preempted_req,
+-                        scheduled_timestamp,
+-                        drop_stale_output=self.requires_kv_delivery,
+-                    )
+-                    preempted_reqs.append(preempted_req)
+-                    if preempted_req == request:
+-                        # No more request to preempt. Cannot schedule this request.
+-                        break
++                                    encoder_compute_budget += num_embeds_to_restore
++                                    if iteration_details is not None:
++                                        num_scheduled_encoder_inputs -= len(
++                                            preempted_encoder_inputs
++                                        )
++                        else:
++                            preempted_req = self.running.pop()
+ 
+-            if new_blocks is None:
+-                if (
+-                    self.policy == SchedulingPolicy.PRIORITY
+-                    and request.status == RequestStatus.PREEMPTED
+-                ):
+-                    # The request was the lowest-priority running request and
+-                    # preempted itself. The requests after it have higher
+-                    # priority and may still fit (it just freed its blocks);
+-                    # it was removed from `self.running`, so `req_index`
+-                    # already points at the next one.
+-                    continue
+-                # Cannot schedule this request.
+-                break
++                        self._preempt_request(
++                            preempted_req,
++                            scheduled_timestamp,
++                            drop_stale_output=self.requires_kv_delivery,
++                        )
++                        preempted_reqs.append(preempted_req)
++                        if preempted_req == request:
++                            # No more request to preempt. Cannot schedule this request.
++                            break
+ 
+-            # Schedule the request.
+-            scheduled_running_reqs.append(request)
+-            prefill_scheduled |= request.is_prefill_chunk
+-            request_id = request.request_id
+-            req_to_new_blocks[request_id] = new_blocks
+-            num_scheduled_tokens[request_id] = num_new_tokens
+-            token_budget -= num_new_tokens
+-            input_budget -= num_new_tokens + draft_slots
+-            req_index += 1
+-            drafts_needed = drafts_needed or not self._drafts_unused(
+-                request, request.num_computed_tokens, num_new_tokens
+-            )
++                if new_blocks is None:
++                    if (
++                        self.policy == SchedulingPolicy.PRIORITY
++                        and request.status == RequestStatus.PREEMPTED
++                    ):
++                        # The request was the lowest-priority running request and
++                        # preempted itself. The requests after it have higher
++                        # priority and may still fit (it just freed its blocks);
++                        # it was removed from `self.running`, so `req_index`
++                        # already points at the next one.
++                        continue
++                    # Cannot schedule this request.
++                    break
+ 
+-            # Speculative decode related.
+-            if request.spec_token_ids:
+-                num_scheduled_spec_tokens = (
+-                    num_new_tokens
+-                    + request.num_computed_tokens
+-                    - request.num_tokens
+-                    - request.num_output_placeholders
+-                )
+-                if num_scheduled_spec_tokens > 0:
+-                    spec_token_ids = request.spec_token_ids
+-                    if len(spec_token_ids) > num_scheduled_spec_tokens:
+-                        spec_token_ids = spec_token_ids[:num_scheduled_spec_tokens]
+-                    scheduled_spec_decode_tokens[request.request_id] = spec_token_ids
+-
+-                # New spec tokens will be set in `update_draft_token_ids` before the
+-                # next step when applicable.
+-                request.spec_token_ids = []
+-
+-            # Encoder-related.
+-            if encoder_inputs_to_schedule:
+-                scheduled_encoder_inputs[request_id] = encoder_inputs_to_schedule
+-                if iteration_details is not None:
+-                    num_scheduled_encoder_inputs += len(encoder_inputs_to_schedule)
+-                encoder_compute_budget = new_encoder_compute_budget
+-            if encoder_inputs_to_schedule or external_load_encoder_input:
+-                self._allocate_encoder_inputs(
+-                    request,
+-                    (encoder_inputs_to_schedule or []) + external_load_encoder_input,
+-                    duplicate_encoder_inputs,
++                # Schedule the request.
++                scheduled_running_reqs.append(request)
++                prefill_scheduled |= request.is_prefill_chunk
++                if request.is_prefill_chunk:
++                    _spark_prefill_tokens_scheduled += num_new_tokens
++                request_id = request.request_id
++                req_to_new_blocks[request_id] = new_blocks
++                num_scheduled_tokens[request_id] = num_new_tokens
++                token_budget -= num_new_tokens
++                input_budget -= num_new_tokens + draft_slots
++                req_index += 1
++                drafts_needed = drafts_needed or not self._drafts_unused(
++                    request, request.num_computed_tokens, num_new_tokens
+                 )
+ 
++                # Speculative decode related.
++                if request.spec_token_ids:
++                    num_scheduled_spec_tokens = (
++                        num_new_tokens
++                        + request.num_computed_tokens
++                        - request.num_tokens
++                        - request.num_output_placeholders
++                    )
++                    if num_scheduled_spec_tokens > 0:
++                        spec_token_ids = request.spec_token_ids
++                        if len(spec_token_ids) > num_scheduled_spec_tokens:
++                            spec_token_ids = spec_token_ids[:num_scheduled_spec_tokens]
++                        scheduled_spec_decode_tokens[request.request_id] = spec_token_ids
++
++                    # New spec tokens will be set in `update_draft_token_ids` before the
++                    # next step when applicable.
++                    request.spec_token_ids = []
++
++                # Encoder-related.
++                if encoder_inputs_to_schedule:
++                    scheduled_encoder_inputs[request_id] = encoder_inputs_to_schedule
++                    if iteration_details is not None:
++                        num_scheduled_encoder_inputs += len(encoder_inputs_to_schedule)
++                    encoder_compute_budget = new_encoder_compute_budget
++                if encoder_inputs_to_schedule or external_load_encoder_input:
++                    self._allocate_encoder_inputs(
++                        request,
++                        (encoder_inputs_to_schedule or []) + external_load_encoder_input,
++                        duplicate_encoder_inputs,
++                    )
++
++        _schedule_running_requests(allow_preemption=True)
+         # Record the LoRAs of all running requests, including those not
+         # scheduled in this step, which can join a later batch.
+         scheduled_loras: set[int] = set()
+@@ -1365,6 +1482,45 @@ class Scheduler(SchedulerInterface):
+                             request, num_computed_tokens, window_loaded
+                         )
+                         num_computed_tokens -= num_replay_tokens
++                    if (
++                        _spark_interleave_decode_due
++                        or self.max_parallel_prefills > 0
++                        or _spark_yield_long
++                    ):
++                        _is_short_wait = self._prefill_finishes_in_chunk(
++                            num_computed_tokens,
++                            request.num_tokens,
++                            _spark_runnable_decodes,
++                        )
++                        if (
++                            _spark_interleave_decode_due
++                            and not (_is_short_wait and _spark_short_waiting)
++                        ):
++                            skip_request(request_queue)
++                            continue
++                        if (
++                            self.max_parallel_prefills > 0
++                            and not _is_short_wait
++                            and len(self._inflight_prefills) >= self.max_parallel_prefills
++                        ):
++                            skip_request(request_queue)
++                            continue
++                        if (
++                            _spark_yield_long
++                            and not _is_short_wait
++                            and (
++                                _spark_interleave_decode_due
++                                or not self._spark_prefill_yield_expired(
++                                    request_id, _spark_yield_now
++                                )
++                            )
++                        ):
++                            if not _spark_interleave_decode_due:
++                                self._prefill_yield_since.setdefault(
++                                    request_id, _spark_yield_now
++                                )
++                            skip_request(request_queue)
++                            continue
+                     # Number of tokens to be scheduled.
+                     # We use `request.num_tokens` instead of
+                     # `request.num_prompt_tokens` to consider the resumed
+@@ -1395,8 +1551,42 @@ class Scheduler(SchedulerInterface):
+                             num_new_tokens = padded_num_tokens
+                             pad_spec_decode = True
+ 
+-                    if 0 < long_prefill_token_threshold < num_new_tokens:
+-                        num_new_tokens = long_prefill_token_threshold
++                    _wait_thr = (
++                        self._context_aware_chunk_threshold(
++                            num_computed_tokens, _spark_runnable_decodes
++                        )
++                        if long_prefill_token_threshold > 0
++                        else 0
++                    )
++                    if 0 < _wait_thr < num_new_tokens:
++                        num_new_tokens = _wait_thr
++                    _aligned_chunk = None
 +                    if (
 +                        self.scheduler_config.align_prefill_chunks
-+                        and request.num_computed_tokens + num_new_tokens < request.num_prompt_tokens
++                        and not pad_spec_decode
++                        and num_new_tokens > 1
 +                    ):
-+                        num_new_tokens = self._aligned_prefill_chunk(
-+                            request.num_computed_tokens,
++                        _aligned_chunk = num_new_tokens = self._aligned_prefill_chunk(
++                            num_computed_tokens,
 +                            num_new_tokens,
 +                            _spark_runnable_decodes,
 +                        )
++                    if (
++                        num_new_tokens > 0
++                        and 0 < _wait_thr < self.scheduler_config.long_prefill_token_threshold
++                    ):
++                        _spark_step_prefill_token_cap = (
++                            _wait_thr
++                            if _spark_step_prefill_token_cap is None
++                            else min(_spark_step_prefill_token_cap, _wait_thr)
++                        )
++                    if _spark_step_prefill_token_cap is not None:
++                        request_token_budget = min(
++                            request_token_budget,
++                            max(0, _spark_step_prefill_token_cap - _spark_prefill_tokens_scheduled),
++                        )
++                        if request_token_budget <= 0:
++                            break
  
                      # chunked prefill has to be enabled explicitly to allow
                      # pooling requests to be chunked
-@@ -1783,6 +1894,16 @@ class Scheduler(SchedulerInterface):
+@@ -1411,6 +1601,8 @@ class Scheduler(SchedulerInterface):
+ 
+                     num_new_tokens = min(num_new_tokens, request_token_budget)
+                     assert num_new_tokens > 0
++                    if _aligned_chunk is not None and num_new_tokens < _aligned_chunk:
++                        break
+ 
+                     # Apply Mamba alignment before encoder caps.
+                     if self.need_mamba_block_aligned_split:
+@@ -1620,6 +1812,9 @@ class Scheduler(SchedulerInterface):
+                 request = request_queue.pop_request()
+                 self.deferred_waiting.discard(request)
+                 self.running.append(request)
++                _spark_admitted_short = _spark_admitted_short or _spark_yield_long
++                if not load_kv_async:
++                    _spark_prefill_tokens_scheduled += num_new_tokens
+                 if num_external_computed_tokens > 0:
+                     # load_kv_async is False here
+                     has_sync_kv_loads = True
+@@ -1693,6 +1888,16 @@ class Scheduler(SchedulerInterface):
+                 _, num_waiting = self.get_request_counts()
+                 self.prefill_capacity_bound = num_waiting > len(self.deferred_waiting)
+ 
++        if (
++            _spark_deferred_long
++            and not getattr(self, "_spark_first_decode_due_step", False)
++            and not _spark_interleave_decode_due
++            and not _spark_admitted_short
++            and token_budget > 0
++        ):
++            _spark_yield_long = False
++            _schedule_running_requests(allow_preemption=False)
++
+         # Check if the scheduling constraints are satisfied.
+         total_num_scheduled_tokens = sum(num_scheduled_tokens.values())
+         assert total_num_scheduled_tokens <= self.max_num_scheduled_tokens
+@@ -1783,6 +1988,16 @@ class Scheduler(SchedulerInterface):
                  len(num_scheduled_tokens)
              ]
  
@@ -381,7 +941,7 @@ index 32f93ff03..20b546619 100644
          scheduler_output = SchedulerOutput(
              scheduled_new_reqs=new_reqs_data,
              scheduled_cached_reqs=cached_reqs_data,
-@@ -1809,6 +1930,7 @@ class Scheduler(SchedulerInterface):
+@@ -1809,6 +2024,7 @@ class Scheduler(SchedulerInterface):
              kv_connector_block_state=kv_connector_block_state,
              num_spec_tokens_to_schedule=num_spec_tokens_to_schedule,
              skip_drafts=not drafts_needed,
@@ -389,16 +949,17 @@ index 32f93ff03..20b546619 100644
          )
  
          # NOTE(Kuntai): this function is designed for multiple purposes:
-@@ -1890,6 +2012,8 @@ class Scheduler(SchedulerInterface):
+@@ -1890,6 +2106,9 @@ class Scheduler(SchedulerInterface):
          request.num_computed_tokens = 0
          if request.spec_token_ids:
              request.spec_token_ids = []
++        self._spark_forget_request(request.request_id)
 +        request.sink_draft_zero = False
 +        request.copy_draft_alloc = 0
          # Async scheduling: mark all in-flight output as stale. Its tokens are
          # still delivered on return (dropping them would perturb spec-decode
          # acceptance) but must not mutate the reset counters; each step drains
-@@ -1933,6 +2057,8 @@ class Scheduler(SchedulerInterface):
+@@ -1933,6 +2152,8 @@ class Scheduler(SchedulerInterface):
              request.is_prefill_chunk = request.num_computed_tokens < (
                  request.num_tokens + request.num_output_placeholders
              )
@@ -407,7 +968,7 @@ index 32f93ff03..20b546619 100644
              scheduler_output.has_structured_output_requests |= (
                  request.use_structured_output and not request.is_prefill_chunk
              )
-@@ -1948,6 +2074,7 @@ class Scheduler(SchedulerInterface):
+@@ -1948,6 +2169,7 @@ class Scheduler(SchedulerInterface):
          # Clear the finished and preempted request IDs.
          # NOTE: We shouldn't just clear() here because it will also affect
          # the scheduler output.
@@ -415,7 +976,7 @@ index 32f93ff03..20b546619 100644
          self.finished_req_ids = set()
          self.reset_preempted_req_ids = set()
  
-@@ -2381,6 +2508,7 @@ class Scheduler(SchedulerInterface):
+@@ -2381,6 +2603,7 @@ class Scheduler(SchedulerInterface):
              self.requests,
              structured_output_request_ids,
              scheduler_output.scheduled_spec_decode_tokens,
@@ -423,7 +984,7 @@ index 32f93ff03..20b546619 100644
          )
          return GrammarOutput(structured_output_request_ids, bitmask)
  
-@@ -2389,6 +2517,7 @@ class Scheduler(SchedulerInterface):
+@@ -2389,6 +2612,7 @@ class Scheduler(SchedulerInterface):
          scheduler_output: SchedulerOutput,
          model_runner_output: ModelRunnerOutput,
      ) -> dict[int, EngineCoreOutputs]:
@@ -431,7 +992,7 @@ index 32f93ff03..20b546619 100644
          # A step with tokens can make schedule() produce work again.
          if (
              scheduler_output.total_num_scheduled_tokens
-@@ -2425,6 +2554,8 @@ class Scheduler(SchedulerInterface):
+@@ -2425,6 +2649,8 @@ class Scheduler(SchedulerInterface):
          # Updates dropped on arrival precede outputs of any later update.
          self._emit_dropped_streaming_updates(outputs)
          spec_decoding_stats: SpecDecodingStats | None = None
@@ -440,7 +1001,7 @@ index 32f93ff03..20b546619 100644
  
          failed_kv_load_req_ids: set[str] = set()
          if kv_connector_output and kv_connector_output.failed_recving:
-@@ -2489,51 +2620,73 @@ class Scheduler(SchedulerInterface):
+@@ -2489,51 +2715,73 @@ class Scheduler(SchedulerInterface):
              generated_token_ids = (
                  sampled_token_ids[req_index] if sampled_token_ids else []
              )
@@ -536,7 +1097,7 @@ index 32f93ff03..20b546619 100644
  
              # Frees inputs held back by pending output placeholders.
              if request.has_encoder_inputs:
-@@ -2547,21 +2700,64 @@ class Scheduler(SchedulerInterface):
+@@ -2547,21 +2795,64 @@ class Scheduler(SchedulerInterface):
              kv_transfer_params = None
              ec_transfer_params = None
              prefill_stats = None
@@ -554,9 +1115,7 @@ index 32f93ff03..20b546619 100644
 +            held_token: int | None = None
 +            sink_logprobs = None
 +            if self.sink_rejection and generated_token_ids:
-                 if (
--                    not output_is_stale
--                    and status_before_stop == RequestStatus.RUNNING
++                if (
 +                    request.sampling_params is not None
 +                    and request.sampling_params.num_logprobs is not None
 +                    and logprobs
@@ -601,7 +1160,9 @@ index 32f93ff03..20b546619 100644
 +                            if sink_logprobs is not None
 +                            else None,
 +                        )
-+                if (
+                 if (
+-                    not output_is_stale
+-                    and status_before_stop == RequestStatus.RUNNING
 +                    request.status == RequestStatus.RUNNING
 +                    and not output_is_stale
                      and (
@@ -611,7 +1172,7 @@ index 32f93ff03..20b546619 100644
                          or (
                              self.has_mamba_layers
                              and not self.scheduler_config.async_scheduling
-@@ -2572,7 +2768,10 @@ class Scheduler(SchedulerInterface):
+@@ -2572,7 +2863,10 @@ class Scheduler(SchedulerInterface):
                      # Publish finalized states before retirement or completion.
                      self.kv_cache_manager.cache_blocks(
                          request,
@@ -623,7 +1184,7 @@ index 32f93ff03..20b546619 100644
                      )
              elif request.pooling_params and pooler_output is not None:
                  # Pooling stops as soon as there is output.
-@@ -2634,7 +2833,10 @@ class Scheduler(SchedulerInterface):
+@@ -2634,7 +2928,10 @@ class Scheduler(SchedulerInterface):
                  and request.sampling_params.num_logprobs is not None
                  and logprobs
              ):
@@ -635,7 +1196,7 @@ index 32f93ff03..20b546619 100644
  
              finish_reason = None
              if stopped:
-@@ -2677,6 +2879,14 @@ class Scheduler(SchedulerInterface):
+@@ -2677,6 +2974,14 @@ class Scheduler(SchedulerInterface):
              prompt_logprobs_tensors = prompt_logprobs_dict.get(req_id)
              prompt_token_id_logprobs = prompt_token_id_logprobs_dict.get(req_id)
              if should_emit_output:
@@ -650,7 +1211,7 @@ index 32f93ff03..20b546619 100644
                  # Add EngineCoreOutput for this Request.
                  outputs[request.client_index].append(
                      EngineCoreOutput(
-@@ -2702,8 +2912,23 @@ class Scheduler(SchedulerInterface):
+@@ -2702,8 +3007,23 @@ class Scheduler(SchedulerInterface):
                          routed_experts=routed_experts,
                          num_nans_in_logits=request.num_nans_in_logits,
                          watermarking=watermarking,
@@ -674,7 +1235,7 @@ index 32f93ff03..20b546619 100644
              else:
                  # Invariant: EngineCore returns no partial prefill outputs.
                  assert not prompt_logprobs_tensors
-@@ -2847,6 +3072,7 @@ class Scheduler(SchedulerInterface):
+@@ -2847,6 +3167,7 @@ class Scheduler(SchedulerInterface):
                  cudagraph_stats,
                  perf_stats,
                  ec_connector_stats=ec_connector_stats,
@@ -682,7 +1243,7 @@ index 32f93ff03..20b546619 100644
              )
          ) is not None:
              # Return stats to only one of the front-ends.
-@@ -3012,7 +3238,11 @@ class Scheduler(SchedulerInterface):
+@@ -3012,8 +3333,14 @@ class Scheduler(SchedulerInterface):
          return False
  
      def _update_request_with_output(
@@ -693,9 +1254,12 @@ index 32f93ff03..20b546619 100644
 +        is_stale: bool = False,
 +        count_placeholders: bool = True,
      ) -> tuple[list[int], bool]:
++        status_before_update = request.status
++        num_tokens_before = request.num_tokens
          num_new_tokens = len(new_token_ids)
          # Append generated tokens and check for stop. Note that if
-@@ -3028,12 +3258,12 @@ class Scheduler(SchedulerInterface):
+         # a request is still being prefilled, we expect the model runner
+@@ -3028,15 +3355,25 @@ class Scheduler(SchedulerInterface):
              if stopped:
                  # num_computed_tokens covers all new tokens but the last one.
                  # Keep that true after trimming: resumable requests resume from it.
@@ -710,7 +1274,20 @@ index 32f93ff03..20b546619 100644
              # Resolve all returned tokens, including those trimmed at a stop.
              request.num_output_placeholders -= num_new_tokens
              assert request.num_output_placeholders >= 0
-@@ -3143,10 +3373,15 @@ class Scheduler(SchedulerInterface):
++        if (
++            status_before_update == RequestStatus.RUNNING
++            and not is_stale
++            and request.num_output_placeholders == 0
++            and request.num_computed_tokens > num_tokens_before
++        ):
++            self.kv_cache_manager.cache_blocks(
++                request,
++                min(request.num_computed_tokens, request.num_tokens),
++            )
+         return new_token_ids, stopped
+ 
+     def _get_encoder_input_updates(
+@@ -3143,10 +3480,15 @@ class Scheduler(SchedulerInterface):
                      request.spec_token_ids = []
                  continue
  
@@ -726,7 +1303,7 @@ index 32f93ff03..20b546619 100644
  
      def update_draft_token_ids_in_output(
          self, draft_token_ids: DraftTokenIds, scheduler_output: SchedulerOutput
-@@ -3166,10 +3401,17 @@ class Scheduler(SchedulerInterface):
+@@ -3166,10 +3508,17 @@ class Scheduler(SchedulerInterface):
                  continue
  
              orig_num_spec_tokens = len(placeholder_spec_tokens)
@@ -745,7 +1322,7 @@ index 32f93ff03..20b546619 100644
              # Pad to original number of spec tokens.
              spec_token_ids.extend([-1] * (orig_num_spec_tokens - len(spec_token_ids)))
  
-@@ -3215,7 +3457,7 @@ class Scheduler(SchedulerInterface):
+@@ -3215,7 +3564,7 @@ class Scheduler(SchedulerInterface):
              self.requests[request.request_id] = request
              if self.spec_decode_metrics_level != "none":
                  request.spec_decode_metrics = RequestSpecDecodeMetrics.new(
@@ -754,7 +1331,7 @@ index 32f93ff03..20b546619 100644
                  )
              if self.connector is not None:
                  kv_transfer_params = request.kv_transfer_params
-@@ -3307,6 +3549,7 @@ class Scheduler(SchedulerInterface):
+@@ -3307,6 +3656,7 @@ class Scheduler(SchedulerInterface):
          if self.aux_output_connector is not None:
              self.aux_output_connector.request_finished(request)
          self._inflight_prefills.discard(request)
@@ -762,7 +1339,7 @@ index 32f93ff03..20b546619 100644
          self._unreserve_parked(request)
          self._set_kv_fetch_stage(request, None)
          connector_delay_free_blocks, kv_xfer_params = self._connector_finished(request)
-@@ -3437,13 +3680,25 @@ class Scheduler(SchedulerInterface):
+@@ -3437,13 +3787,25 @@ class Scheduler(SchedulerInterface):
          return len(self.requests) > (num_running + num_waiting)
  
      def _needs_no_more_steps(self, request: Request) -> bool:
@@ -789,7 +1366,7 @@ index 32f93ff03..20b546619 100644
              - request.num_output_placeholders
              >= request.num_prompt_tokens + request.max_tokens
          )
-@@ -3559,6 +3814,7 @@ class Scheduler(SchedulerInterface):
+@@ -3559,6 +3921,7 @@ class Scheduler(SchedulerInterface):
          cudagraph_stats: CUDAGraphStat | None = None,
          perf_stats: PerfStats | None = None,
          ec_connector_stats: ECConnectorStats | None = None,
@@ -797,7 +1374,7 @@ index 32f93ff03..20b546619 100644
      ) -> SchedulerStats | None:
          if not self.collect_stats:
              return None
-@@ -3597,6 +3853,7 @@ class Scheduler(SchedulerInterface):
+@@ -3597,6 +3960,7 @@ class Scheduler(SchedulerInterface):
              connector_prefix_cache_stats=connector_prefix_cache_stats,
              kv_cache_eviction_events=eviction_events,
              spec_decoding_stats=spec_stats,
@@ -805,7 +1382,7 @@ index 32f93ff03..20b546619 100644
              kv_connector_stats=connector_stats_payload,
              cudagraph_stats=cudagraph_stats,
              perf_stats=perf_stats,
-@@ -3614,7 +3871,7 @@ class Scheduler(SchedulerInterface):
+@@ -3614,7 +3978,7 @@ class Scheduler(SchedulerInterface):
          if not self.collect_stats:
              return None
          if spec_decoding_stats is None:
@@ -859,10 +1436,10 @@ index 9be7c9e0b..86ecbf839 100644
      def finished(self) -> bool:
          return self.finish_reason is not None
 diff --git a/vllm/v1/engine/core.py b/vllm/v1/engine/core.py
-index 5ccab0c0f..78f5b6c5b 100644
+index 5ccab0c0f..f3d59fe1d 100644
 --- a/vllm/v1/engine/core.py
 +++ b/vllm/v1/engine/core.py
-@@ -129,7 +129,20 @@ HANDSHAKE_TIMEOUT_MINS = 5
+@@ -129,7 +129,21 @@ HANDSHAKE_TIMEOUT_MINS = 5
  _R = TypeVar("_R")  # Return type for collective_rpc
  
  
@@ -879,11 +1456,12 @@ index 5ccab0c0f..78f5b6c5b 100644
 +
  class EngineCore:
 +    late_admission: bool = False
++    _pp_admission: bool = False
 +
      """Inner loop of vLLM's Engine."""
  
      def __init__(
-@@ -237,6 +250,9 @@ class EngineCore:
+@@ -237,6 +251,9 @@ class EngineCore:
          if self.batch_queue_size > 1:
              logger.debug("Batch queue is enabled with size %d", self.batch_queue_size)
              self.batch_queue = deque(maxlen=self.batch_queue_size)
@@ -893,7 +1471,17 @@ index 5ccab0c0f..78f5b6c5b 100644
          # Step awaiting prior outputs before sampling (see step_with_batch_queue).
          self.deferred_step: tuple[SchedulerOutput, Future[Any]] | None = None
          # Not with DP, whose busy loop runs a dummy batch on idle steps.
-@@ -796,6 +812,15 @@ class EngineCore:
+@@ -760,6 +777,9 @@ class EngineCore:
+         and a request was added first."""
+         return False
+ 
++    def _admit_arrivals(self) -> None:
++        """Late admission: take requests that arrived while the step in flight ran."""
++
+     def post_step(self, model_executed: bool) -> None:
+         # When using async scheduling we can't get draft token ids in advance,
+         # so we update draft token ids in the worker process and don't
+@@ -796,6 +816,16 @@ class EngineCore:
          model_executed = False
          # Workers need a deferred step's sample_tokens() before the next step.
          if self.deferred_step is None and self.scheduler.should_schedule():
@@ -906,10 +1494,60 @@ index 5ccab0c0f..78f5b6c5b 100644
 +                )
 +            ):
 +                batch_queue[0][2].result()
++                self._admit_arrivals()
              scheduler_output = self.scheduler.schedule(self._should_throttle_prefills())
              with self.log_error_detail(scheduler_output):
                  exec_future = self.model_executor.execute_model(
-@@ -1688,6 +1713,12 @@ class EngineCoreProc(EngineCore):
+@@ -880,26 +910,31 @@ class EngineCore:
+         ):
+             deferred_scheduler_output, exec_future = self.deferred_step
+             self.deferred_step = None
+-            # Update the deferred scheduler output before computing its grammar
+-            # bitmask.
+-            if deferred_scheduler_output.has_structured_output_spec_decode:
+-                draft_token_ids = self.model_executor.take_draft_token_ids()
+-                if draft_token_ids is not None:
+-                    # Update the draft token ids in the scheduler output while
+-                    # preserving the worker-provided draft slots.
+-                    self.scheduler.update_draft_token_ids_in_output(
+-                        draft_token_ids, deferred_scheduler_output
+-                    )
+-            # We now have the tokens needed to compute the bitmask for the
+-            # deferred request. Get the bitmask and call sample tokens.
+-            grammar_output = self.scheduler.get_grammar_bitmask(
+-                deferred_scheduler_output
+-            )
+-            future = self.model_executor.sample_tokens(grammar_output, non_block=True)
+-            batch_queue.appendleft((future, deferred_scheduler_output, exec_future))
++            self._sample_deferred_batch(deferred_scheduler_output, exec_future)
+ 
+         return engine_core_outputs, model_executed
+ 
++    def _sample_deferred_batch(
++        self,
++        deferred_scheduler_output: SchedulerOutput,
++        exec_future: Future[Any],
++    ) -> None:
++        assert self.batch_queue is not None
++        if (
++            deferred_scheduler_output.has_structured_output_spec_decode
++            or self.check_for_draft_tokens
++        ):
++            draft_token_ids = self.model_executor.take_draft_token_ids()
++            if draft_token_ids is not None:
++                self.scheduler.update_draft_token_ids_in_output(
++                    draft_token_ids, deferred_scheduler_output
++                )
++        grammar_output = self.scheduler.get_grammar_bitmask(
++            deferred_scheduler_output
++        )
++        future = self.model_executor.sample_tokens(grammar_output, non_block=True)
++        self.batch_queue.appendleft((future, deferred_scheduler_output, exec_future))
++
+     def _process_aborts_queue(self):
+         if not self.aborts_queue.empty():
+             request_ids = []
+@@ -1688,6 +1723,12 @@ class EngineCoreProc(EngineCore):
          engine_core: EngineCoreProc | None = None
          signal_callback: SignalCallback | None = None
          clean_shutdown = False
@@ -922,7 +1560,7 @@ index 5ccab0c0f..78f5b6c5b 100644
          try:
              parallel_config: ParallelConfig = vllm_config.parallel_config
              data_parallel = parallel_config.data_parallel_size > 1 or dp_rank > 0
-@@ -1760,6 +1791,27 @@ class EngineCoreProc(EngineCore):
+@@ -1760,6 +1801,27 @@ class EngineCoreProc(EngineCore):
              signal.signal(signal.SIGINT, signal_handler)
  
              parallel_config.data_parallel_index = dp_rank
@@ -950,6 +1588,17 @@ index 5ccab0c0f..78f5b6c5b 100644
              if data_parallel and vllm_config.model_config.is_moe:
                  # Set data parallel rank for this engine process.
                  parallel_config.data_parallel_rank = dp_rank
+@@ -1907,6 +1969,10 @@ class EngineCoreProc(EngineCore):
+             logger.debug("EngineCore loop active.")
+ 
+         # Handle any more client requests.
++        self._admit_arrivals()
++
++    def _admit_arrivals(self) -> None:
++        """Handle every client request that has arrived, without blocking."""
+         while not self.input_queue.empty():
+             req = self.input_queue.get_nowait()
+             self._handle_client_request(*req)
 diff --git a/vllm/v1/engine/output_processor.py b/vllm/v1/engine/output_processor.py
 index e7c0590fd..3ec2a14de 100644
 --- a/vllm/v1/engine/output_processor.py
