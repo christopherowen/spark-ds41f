@@ -1,0 +1,88 @@
+verdicts: single-stream (recorded) -> canonical-vllm-rebase, against the run's own repeat (canonical-vllm-rebase -> canonical-vllm-rebase-again) and the reference's (single-stream (recorded)); each change is the mean over both boots of each (canonical-vllm-rebase, canonical-vllm-rebase-again; single-stream (recorded), single-stream (recorded))
+metric                                 change    ±95%   repeat   floor  margin  verdict
+c1: decode tok/s, paired               -1.17%   0.35%   -0.26%   0.25%   0.43%  worse (both boots of each, reference repeat -0.20%; window tok/s -1.83% ±4.81%)
+c1: output tok/s                       -1.89%   4.81%   -0.31%       -   4.99%  same (both boots of each, reference repeat -0.18%)
+floors (tp3-triangle, single-stream): c1 default 0.35%; the recorded defaults
+paired rows: margin = ±95% (over requests) and floor in quadrature, where floor is the boot term of the boots averaged, each boot bounded by the recorded A/A bound or its repeat when larger (the grid's geometric mean likewise when it has a recorded floor); other rows: ±95% + |repeat|, over the boots averaged
+
+rows a step (window means; survival = accepted at k a draft, coverage = verified at k a draft)
+step     arm                          tokens requests   rows  yield  wasted  by position (survival/coverage)
+c1       canonical-vllm-rebase         2.438     1.00   6.01  0.406    3.57  0:0.661/0.980 1:0.389/0.768 2:0.212/0.487 3:0.111/0.271 4:0.063/0.154 [cond/yield 0:0.661/0.674 1:0.588/0.506 2:0.546/0.435 3:0.521/0.408 4:0.569/0.407]
+c1       single-stream (recorded)      2.447     0.99   3.68  0.664    1.24  0:0.677/1.000 1:0.397/0.783 2:0.218/0.497 3:0.114/0.279 4:0.065/0.159 5:0.000/0.000 6:0.000/0.000 7:0.000/0.000 8:0.000/0.000 9:0.000/0.000 10:0.000/0.000 11:0.000/0.000 12:0.000/0.000 13:0.000/0.000 14:0.000/0.000 15:0.000/0.000 [cond/yield 0:0.677/0.677 1:0.586/0.507 2:0.549/0.438 3:0.525/0.410 4:0.571/0.409 5:0.000/0.000]
+c1       canonical-vllm-rebase-again   2.434     1.00   6.01  0.405    3.57  0:0.661/0.981 1:0.387/0.766 2:0.211/0.486 3:0.110/0.270 4:0.062/0.153 [cond/yield 0:0.661/0.674 1:0.585/0.505 2:0.546/0.434 3:0.520/0.407 4:0.567/0.406]
+
+######## single-stream (recorded) -> canonical-vllm-rebase
+suite single-stream (7c59b27e8503): candidate-77-b1 -> canonical-vllm-rebase
+
+== c1
+metric                 candidate-77 canonical-vl   change    ±95%  verdict
+output tok/s                 71.403       70.100   -1.83%   4.81%  same
+decode tok/s, paired         70.749       69.897   -1.10%   0.10%  worse
+engine steps/s               29.247       28.797   -1.54%   2.18%  same
+output tokens/step            2.445        2.438   -0.28%   7.04%  same
+accepted/draft                1.470        1.435   -2.33%  11.60%  same
+TTFT p50 s                    0.136        0.149  +10.09%          worse (no interval)
+TTFT p99 s                    0.162        0.189  +16.78%          worse (no interval)
+TTFT, paired                  0.136        0.150   +9.34%   5.36%  worse
+TPOT p50 ms                  13.813       14.099   +2.07%          same (no interval)
+TPOT p99 ms                  16.427       16.780   +2.15%          same (no interval)
+per-user tok/s p50           70.528       70.653   +0.18%          same (no interval)
+paired: 82 requests in both windows, each the same prompt on both builds; 65 streamed in as many chunks on both
+speculative log-tps: total -1.81% (1+tau -1.39%, steps/s -1.54%, reqs/step +1.12%; rows/step +63.25%, row yield -38.91%)
+
+######## single-stream (recorded) -> canonical-vllm-rebase-again
+suite single-stream (7c59b27e8503): candidate-77-b1 -> canonical-vllm-rebase-again
+
+== c1
+metric                 candidate-77 canonical-vl   change    ±95%  verdict
+output tok/s                 71.403       69.883   -2.13%   4.78%  same
+decode tok/s, paired         69.913       69.090   -1.45%   0.19%  worse
+engine steps/s               29.247       28.753   -1.69%   2.13%  same
+output tokens/step            2.445        2.434   -0.45%   6.97%  same
+accepted/draft                1.470        1.431   -2.61%  11.50%  same
+TTFT p50 s                    0.136        0.150  +10.61%          worse (no interval)
+TTFT p99 s                    0.162        0.170   +4.94%          worse (no interval)
+TTFT, paired                  0.136        0.150   +9.35%   4.60%  worse
+TPOT p50 ms                  13.813       14.328   +3.73%          worse (no interval)
+TPOT p99 ms                  16.427       16.706   +1.70%          same (no interval)
+per-user tok/s p50           70.528       69.794   -1.04%          same (no interval)
+paired: 81 requests in both windows, each the same prompt on both builds; 65 streamed in as many chunks on both
+speculative log-tps: total -2.13% (1+tau -1.55%, steps/s -1.69%, reqs/step +1.12%; rows/step +63.25%, row yield -39.02%)
+
+######## canonical-vllm-rebase -> canonical-vllm-rebase-again
+suite single-stream (7c59b27e8503): canonical-vllm-rebase -> canonical-vllm-rebase-again
+
+== c1
+metric                 canonical-vl canonical-vl   change    ±95%  verdict
+output tok/s                 70.100       69.883   -0.31%   4.86%  same
+decode tok/s, paired         69.546       69.090   -0.26%   0.46%  same
+engine steps/s               28.797       28.753   -0.15%   2.22%  same
+output tokens/step            2.438        2.434   -0.17%   7.05%  same
+accepted/draft                1.435        1.431   -0.28%  11.92%  same
+TTFT p50 s                    0.149        0.150   +0.47%          same (no interval)
+TTFT p99 s                    0.189        0.170  -10.14%          better (no interval)
+TTFT, paired                  0.150        0.150   +0.21%   0.39%  worse
+TPOT p50 ms                  14.099       14.328   +1.62%          same (no interval)
+TPOT p99 ms                  16.780       16.706   -0.44%          same (no interval)
+per-user tok/s p50           70.653       69.794   -1.22%          same (no interval)
+paired: 81 requests in both windows, each the same prompt on both builds; 71 streamed in as many chunks on both
+speculative log-tps: total -0.32% (1+tau -0.17%, steps/s -0.15%, reqs/step +0.00%; rows/step +0.00%, row yield -0.17%)
+
+######## single-stream (recorded) -> single-stream (recorded)
+suite single-stream (7c59b27e8503): candidate-77-b1 -> candidate-77-b2
+
+== c1
+metric                 candidate-77 candidate-77   change    ±95%  verdict
+output tok/s                 71.403       71.277   -0.18%   4.82%  same
+decode tok/s, paired         69.913       69.634   -0.20%   0.08%  worse
+engine steps/s               29.247       29.173   -0.25%   2.10%  same
+output tokens/step            2.445        2.447   +0.08%   6.96%  same
+accepted/draft                1.470        1.471   +0.07%  11.42%  same
+TTFT p50 s                    0.136        0.137   +1.12%          same (no interval)
+TTFT p99 s                    0.162        0.163   +0.57%          same (no interval)
+TTFT, paired                  0.136        0.137   +0.08%   0.15%  same
+TPOT p50 ms                  13.813       14.187   +2.71%          same (no interval)
+TPOT p99 ms                  16.427       16.498   +0.43%          same (no interval)
+per-user tok/s p50           70.528       70.489   -0.06%          same (no interval)
+paired: 83 requests in both windows, each the same prompt on both builds; 68 streamed in as many chunks on both
+speculative log-tps: total -0.17% (1+tau +0.04%, steps/s -0.25%, reqs/step +0.04%; rows/step +0.11%, row yield -0.03%)

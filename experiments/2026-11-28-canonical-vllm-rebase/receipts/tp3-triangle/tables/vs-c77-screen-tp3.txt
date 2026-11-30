@@ -1,0 +1,213 @@
+verdicts: screen-tp3 (recorded) -> canonical-vllm-rebase, against the run's own repeat (canonical-vllm-rebase -> canonical-vllm-rebase-again) and the reference's (screen-tp3 (recorded)); each change is the mean over both boots of each (canonical-vllm-rebase, canonical-vllm-rebase-again; screen-tp3 (recorded), screen-tp3 (recorded))
+metric                                 change    ±95%   repeat   floor  margin  verdict
+grid: decode geometric mean (15)       +1.34%   0.11%   +0.33%   0.30%   0.32%  worse (both boots of each, reference repeat -0.12%; recorded A/A floor)
+c8: decode tok/s, paired               -1.93%   0.57%   -0.18%   0.28%   0.63%  worse (both boots of each, reference repeat -0.25%; window tok/s -2.74% ±1.40%)
+c8: output tok/s                       -2.81%   1.40%   -0.25%       -   1.54%  worse (both boots of each, reference repeat -0.12%)
+prefill: prefill 32,768 tok/s          -1.39%   5.24%   -0.14%       -   5.71%  same (both boots of each, reference repeat +0.93%)
+prefill: prefill 262,144 tok/s         -1.66%   0.99%   +0.31%       -   1.27%  worse (both boots of each, reference repeat +0.46%)
+floors (tp3-triangle, screen-tp3): grid default 0.43%; c8 default 0.39%; the recorded defaults
+paired rows: margin = ±95% (over requests) and floor in quadrature, where floor is the boot term of the boots averaged, each boot bounded by the recorded A/A bound or its repeat when larger (the grid's geometric mean likewise when it has a recorded floor); other rows: ±95% + |repeat|, over the boots averaged
+
+rows a step (window means; survival = accepted at k a draft, coverage = verified at k a draft)
+step     arm                          tokens requests   rows  yield  wasted  by position (survival/coverage)
+c8       canonical-vllm-rebase        17.244     7.80  46.79  0.369   29.55  0:0.615/0.848 1:0.318/0.529 2:0.156/0.277 3:0.079/0.138 4:0.043/0.072 [cond/yield 0:0.615/0.725 1:0.517/0.601 2:0.491/0.564 3:0.507/0.574 4:0.543/0.596]
+c8       screen-tp3 (recorded)        17.394     7.18  22.89  0.760    5.49  0:0.722/1.000 1:0.373/0.620 2:0.183/0.323 3:0.094/0.162 4:0.049/0.080 5:0.000/0.000 6:0.000/0.000 7:0.000/0.000 8:0.000/0.000 9:0.000/0.000 10:0.000/0.000 11:0.000/0.000 12:0.000/0.000 13:0.000/0.000 14:0.000/0.000 15:0.000/0.000 [cond/yield 0:0.722/0.722 1:0.516/0.601 2:0.492/0.568 3:0.512/0.579 4:0.516/0.608 5:0.000/0.000]
+c8       canonical-vllm-rebase-again  17.237     7.80  46.80  0.368   29.56  0:0.615/0.851 1:0.318/0.529 2:0.156/0.273 3:0.079/0.137 4:0.043/0.071 [cond/yield 0:0.615/0.723 1:0.516/0.600 2:0.491/0.571 3:0.506/0.573 4:0.541/0.601]
+
+######## screen-tp3 (recorded) -> canonical-vllm-rebase
+suite screen-tp3 (5eb22494129f): candidate-77-b1 -> canonical-vllm-rebase
+
+== model
+skipped: not kept: /home/swank/projects/spark-ds41f/experiments/2026-10-26-spark-ds41f-candidate/candidate-77/receipts/tp3-triangle/boot1/screen-tp3/model.json.gz
+
+== grid
+metric                     candidate-77 canonical-vl   change    ±95%  verdict
+decode 1x2 rows @4K              16.171       15.888   -1.75%   0.37%  better
+decode 4x8 rows @4K              17.866       18.083   +1.21%   0.31%  worse
+decode 8x16 rows @4K             19.962       20.577   +3.08%   0.67%  worse
+decode 1x3 rows @4K              16.363       16.050   -1.91%   0.33%  better
+decode 4x12 rows @4K             18.529       19.140   +3.29%   0.47%  worse
+decode 8x24 rows @4K             22.479       22.938   +2.04%   0.56%  worse
+decode 1x6 rows @4K              16.953       17.016   +0.37%   0.81%  same
+decode 2x12 rows @4K             18.223       18.327   +0.57%   0.70%  same
+decode 4x24 rows @4K             21.999       23.073   +4.88%   0.73%  worse
+decode 8x48 rows @4K             27.917       28.842   +3.31%   0.73%  worse
+decode 1x3 rows @64K             16.636       16.464   -1.04%   1.02%  better
+decode 8x24 rows @64K            22.421       22.908   +2.17%   0.51%  worse
+decode 1x3 rows @256K            16.547       16.420   -0.77%   0.84%  same
+decode 8x24 rows @256K           22.442       22.895   +2.02%   0.56%  worse
+decode 1x3 rows @1016K           16.381       16.312   -0.42%   0.69%  same
+decode geometric mean (15)                             +1.12%   0.11%  worse
+intervals hold for all 15 shapes at once (95%, Bonferroni); slow outliers (median + 5 MAD) dropped first: 272
+
+== c8
+metric                 candidate-77 canonical-vl   change    ±95%  verdict
+output tok/s                172.520      167.793   -2.74%   1.40%  worse
+decode tok/s, paired         21.327       21.139   -1.78%   0.49%  worse
+engine steps/s                9.913        9.740   -1.75%   2.57%  same
+output tokens/step           17.415       17.244   -0.98%   3.41%  same
+accepted/draft                1.419        1.211  -14.65%   5.30%  worse
+TTFT p50 s                    0.339        0.444  +31.07%          worse (no interval)
+TTFT p99 s                    0.408        0.607  +48.73%          worse (no interval)
+TTFT, paired                  0.339        0.444  +30.42%   1.97%  worse
+TPOT p50 ms                  46.354       47.220   +1.87%          same (no interval)
+TPOT p99 ms                  60.077       62.507   +4.05%          worse (no interval)
+per-user tok/s p50           21.573       21.177   -1.83%          same (no interval)
+paired: 196 requests in both windows, each the same prompt on both builds; 25 streamed in as many chunks on both
+speculative log-tps: total -2.71% (1+tau -8.59%, steps/s -1.75%, reqs/step +8.33%; rows/step +104.52%, row yield -51.58%)
+
+== prefill
+metric                 candidate-77 canonical-vl   change    ±95%  verdict
+prefill 32,768 tok/s       7250.972     7188.624   -0.86%   3.70%  same
+prefill 262,144 tok/s      7527.193     7407.370   -1.59%   0.71%  worse
+
+######## screen-tp3 (recorded) -> canonical-vllm-rebase-again
+suite screen-tp3 (5eb22494129f): candidate-77-b1 -> canonical-vllm-rebase-again
+
+== model
+skipped: not kept: /home/swank/projects/spark-ds41f/experiments/2026-10-26-spark-ds41f-candidate/candidate-77/receipts/tp3-triangle/boot1/screen-tp3/model.json.gz
+
+== grid
+metric                     candidate-77 canonical-vl   change    ±95%  verdict
+decode 1x2 rows @4K              16.171       15.933   -1.47%   0.33%  better
+decode 4x8 rows @4K              17.866       18.092   +1.26%   0.21%  worse
+decode 8x16 rows @4K             19.962       20.718   +3.79%   0.61%  worse
+decode 1x3 rows @4K              16.363       16.264   -0.60%   0.57%  better
+decode 4x12 rows @4K             18.529       19.368   +4.52%   0.52%  worse
+decode 8x24 rows @4K             22.479       22.955   +2.12%   0.51%  worse
+decode 1x6 rows @4K              16.953       16.967   +0.09%   0.85%  same
+decode 2x12 rows @4K             18.223       18.353   +0.71%   0.63%  worse
+decode 4x24 rows @4K             21.999       23.099   +5.00%   0.65%  worse
+decode 8x48 rows @4K             27.917       28.818   +3.23%   0.56%  worse
+decode 1x3 rows @64K             16.636       16.553   -0.50%   0.93%  same
+decode 8x24 rows @64K            22.421       22.865   +1.98%   0.45%  worse
+decode 1x3 rows @256K            16.547       16.487   -0.36%   0.76%  same
+decode 8x24 rows @256K           22.442       22.899   +2.03%   0.52%  worse
+decode 1x3 rows @1016K           16.381       16.424   +0.26%   0.67%  same
+decode geometric mean (15)                             +1.45%   0.10%  worse
+intervals hold for all 15 shapes at once (95%, Bonferroni); slow outliers (median + 5 MAD) dropped first: 257
+
+== c8
+metric                 candidate-77 canonical-vl   change    ±95%  verdict
+output tok/s                172.520      167.370   -2.99%   1.34%  worse
+decode tok/s, paired         21.320       21.153   -2.13%   0.73%  worse
+engine steps/s                9.913        9.720   -1.95%   2.69%  same
+output tokens/step           17.415       17.237   -1.02%   3.39%  same
+accepted/draft                1.419        1.210  -14.75%   5.25%  worse
+TTFT p50 s                    0.339        0.445  +31.42%          worse (no interval)
+TTFT p99 s                    0.408        0.607  +48.58%          worse (no interval)
+TTFT, paired                  0.339        0.445  +31.84%   1.89%  worse
+TPOT p50 ms                  46.354       47.089   +1.59%          same (no interval)
+TPOT p99 ms                  60.077       61.701   +2.70%          same (no interval)
+per-user tok/s p50           21.573       21.236   -1.56%          same (no interval)
+paired: 195 requests in both windows, each the same prompt on both builds; 26 streamed in as many chunks on both
+speculative log-tps: total -2.95% (1+tau -8.65%, steps/s -1.95%, reqs/step +8.35%; rows/step +104.57%, row yield -51.61%)
+
+== prefill
+metric                 candidate-77 canonical-vl   change    ±95%  verdict
+prefill 32,768 tok/s       7250.972     7178.273   -1.00%   4.69%  same
+prefill 262,144 tok/s      7527.193     7430.610   -1.28%   0.88%  worse
+
+######## canonical-vllm-rebase -> canonical-vllm-rebase-again
+suite screen-tp3 (5eb22494129f): canonical-vllm-rebase -> canonical-vllm-rebase-again
+
+== model
+model behaviour: canonical-vllm-rebase -> canonical-vllm-rebase-again
+  greedy responses identical: 128/128
+  acceptance_length           2.130 ->    2.130  +0.00%
+  verified_per_draft          5.000 ->    5.000  +0.00%
+  accepted_per_verified       0.226 ->    0.226  +0.00%
+  acceptance by draft position: 0: 0.711->0.711, 1: 0.572->0.572, 2: 0.547->0.547, 3: 0.584->0.584, 4: 0.594->0.594
+  teacher-forced over 32768 positions in 128 sequences
+    identical distributions 100.00%, top-1 agreement 100.000%
+    KL mean 0.000e+00 (±0.0e+00 over sequences), p99 0.000e+00, max 0.000e+00 nats
+    given-token log-probability change mean +0.00e+00, mean |change| 0.00e+00, max 0.00e+00
+    perplexity 1.31608 -> 1.31608 (+0.000%)
+
+== grid
+metric                     canonical-vl canonical-vl   change    ±95%  verdict
+decode 1x2 rows @4K              15.888       15.933   +0.28%   0.48%  same
+decode 4x8 rows @4K              18.083       18.092   +0.05%   0.35%  same
+decode 8x16 rows @4K             20.577       20.718   +0.68%   0.82%  same
+decode 1x3 rows @4K              16.050       16.264   +1.33%   0.66%  worse
+decode 4x12 rows @4K             19.140       19.368   +1.19%   0.63%  worse
+decode 8x24 rows @4K             22.938       22.955   +0.08%   0.71%  same
+decode 1x6 rows @4K              17.016       16.967   -0.29%   1.09%  same
+decode 2x12 rows @4K             18.327       18.353   +0.14%   0.92%  same
+decode 4x24 rows @4K             23.073       23.099   +0.11%   0.90%  same
+decode 8x48 rows @4K             28.842       28.818   -0.08%   0.75%  same
+decode 1x3 rows @64K             16.464       16.553   +0.54%   1.11%  same
+decode 8x24 rows @64K            22.908       22.865   -0.19%   0.65%  same
+decode 1x3 rows @256K            16.420       16.487   +0.41%   0.98%  same
+decode 8x24 rows @256K           22.895       22.899   +0.02%   0.73%  same
+decode 1x3 rows @1016K           16.312       16.424   +0.69%   0.95%  same
+decode geometric mean (15)                             +0.33%   0.14%  worse
+intervals hold for all 15 shapes at once (95%, Bonferroni); slow outliers (median + 5 MAD) dropped first: 139
+
+== c8
+metric                 canonical-vl canonical-vl   change    ±95%  verdict
+output tok/s                167.793      167.370   -0.25%   1.34%  same
+decode tok/s, paired         21.139       21.199   -0.18%   0.61%  same
+engine steps/s                9.740        9.720   -0.21%   2.97%  same
+output tokens/step           17.244       17.237   -0.04%   3.60%  same
+accepted/draft                1.211        1.210   -0.11%   6.73%  same
+TTFT p50 s                    0.444        0.445   +0.27%          same (no interval)
+TTFT p99 s                    0.607        0.607   -0.10%          same (no interval)
+TTFT, paired                  0.444        0.445   +0.49%   1.72%  same
+TPOT p50 ms                  47.220       47.089   -0.28%          same (no interval)
+TPOT p99 ms                  62.507       61.701   -1.29%          same (no interval)
+per-user tok/s p50           21.177       21.236   +0.28%          same (no interval)
+paired: 196 requests in both windows, each the same prompt on both builds; 34 streamed in as many chunks on both
+speculative log-tps: total -0.25% (1+tau -0.06%, steps/s -0.21%, reqs/step +0.02%; rows/step +0.02%, row yield -0.06%)
+
+== prefill
+metric                 canonical-vl canonical-vl   change    ±95%  verdict
+prefill 32,768 tok/s       7188.624     7178.273   -0.14%   4.87%  same
+prefill 262,144 tok/s      7407.370     7430.610   +0.31%   0.86%  same
+
+######## screen-tp3 (recorded) -> screen-tp3 (recorded)
+suite screen-tp3 (5eb22494129f): candidate-77-b1 -> candidate-77-b2
+
+== model
+skipped: not kept: /home/swank/projects/spark-ds41f/experiments/2026-10-26-spark-ds41f-candidate/candidate-77/receipts/tp3-triangle/boot1/screen-tp3/model.json.gz, /home/swank/projects/spark-ds41f/experiments/2026-10-26-spark-ds41f-candidate/candidate-77/receipts/tp3-triangle/boot2/screen-tp3/model.json.gz
+
+== grid
+metric                     candidate-77 candidate-77   change    ±95%  verdict
+decode 1x2 rows @4K              16.171       16.201   +0.19%   0.21%  same
+decode 4x8 rows @4K              17.866       17.906   +0.22%   0.12%  worse
+decode 8x16 rows @4K             19.962       19.910   -0.26%   0.24%  better
+decode 1x3 rows @4K              16.363       16.369   +0.04%   0.11%  same
+decode 4x12 rows @4K             18.529       18.545   +0.09%   0.21%  same
+decode 8x24 rows @4K             22.479       22.472   -0.03%   0.22%  same
+decode 1x6 rows @4K              16.953       16.929   -0.14%   0.33%  same
+decode 2x12 rows @4K             18.223       18.237   +0.08%   0.10%  same
+decode 4x24 rows @4K             21.999       22.002   +0.02%   0.19%  same
+decode 8x48 rows @4K             27.917       27.836   -0.29%   0.50%  same
+decode 1x3 rows @64K             16.636       16.422   -1.29%   0.62%  better
+decode 8x24 rows @64K            22.421       22.417   -0.02%   0.07%  same
+decode 1x3 rows @256K            16.547       16.472   -0.45%   0.47%  same
+decode 8x24 rows @256K           22.442       22.461   +0.08%   0.15%  same
+decode 1x3 rows @1016K           16.381       16.392   +0.07%   0.12%  same
+decode geometric mean (15)                             -0.12%   0.05%  better
+intervals hold for all 15 shapes at once (95%, Bonferroni); slow outliers (median + 5 MAD) dropped first: 428
+
+== c8
+metric                 candidate-77 candidate-77   change    ±95%  verdict
+output tok/s                172.520      172.320   -0.12%   1.40%  same
+decode tok/s, paired         21.462       21.399   -0.25%   0.48%  same
+engine steps/s                9.913        9.913   +0.00%   2.27%  same
+output tokens/step           17.415       17.394   -0.12%   3.15%  same
+accepted/draft                1.419        1.421   +0.17%   4.79%  same
+TTFT p50 s                    0.339        0.335   -0.99%          same (no interval)
+TTFT p99 s                    0.408        0.399   -2.32%          same (no interval)
+TTFT, paired                  0.339        0.335   -0.03%   1.27%  same
+TPOT p50 ms                  46.354       46.498   +0.31%          same (no interval)
+TPOT p99 ms                  60.077       60.802   +1.21%          same (no interval)
+per-user tok/s p50           21.573       21.506   -0.31%          same (no interval)
+paired: 202 requests in both windows, each the same prompt on both builds; 30 streamed in as many chunks on both
+speculative log-tps: total -0.12% (1+tau +0.10%, steps/s +0.00%, reqs/step -0.22%; rows/step +0.03%, row yield -0.15%)
+
+== prefill
+metric                 candidate-77 candidate-77   change    ±95%  verdict
+prefill 32,768 tok/s       7250.972     7318.416   +0.93%   4.13%  same
+prefill 262,144 tok/s      7527.193     7562.028   +0.46%   0.82%  same

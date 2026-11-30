@@ -1,0 +1,103 @@
+{
+ "schema": "sonar-prefill/1",
+ "tool": {
+  "name": "sonar",
+  "version": "1.1.0"
+ },
+ "started_utc": "2026-11-30T07:43:57+00:00",
+ "label": "canonical-vllm-rebase-again-prefill",
+ "server": {
+  "url": "http://10.0.1.71:8000",
+  "model": "deepseek-v4.1-flash",
+  "max_model_len": 1048576
+ },
+ "workload": {
+  "sizes": [32768, 262144],
+  "repeats": 3,
+  "skipped": [],
+  "extra_body": {},
+  "question": "Summarize the document above in one sentence."
+ },
+ "prefill": [
+  {
+   "size": 32768,
+   "prompt_tokens": 32761,
+   "tps": {
+    "n": 3,
+    "mean": 7178.2730993160285,
+    "sd": 162.29145874446155,
+    "min": 6994.239387221883,
+    "max": 7300.903876886522,
+    "ci95": 403.1868718433352,
+    "ci95_pct": 5.616766961426312
+   },
+   "samples": [6994.24, 7239.68, 7300.9],
+   "failed": 0
+  },
+  {
+   "size": 262144,
+   "prompt_tokens": 266442,
+   "tps": {
+    "n": 3,
+    "mean": 7430.610452195429,
+    "sd": 31.19297684372794,
+    "min": 7412.221560473667,
+    "max": 7466.626313013529,
+    "ci95": 77.49390420420666,
+    "ci95_pct": 1.0429009124184474
+   },
+   "samples": [7412.98, 7412.22, 7466.63],
+   "failed": 0
+  }
+ ],
+ "samples": [
+  {
+   "size": 32768,
+   "repeat": 0,
+   "prompt_tokens": 32761,
+   "ttft_s": 4.6839975280017825,
+   "tps": 6994.239387221883,
+   "error": null
+  },
+  {
+   "size": 262144,
+   "repeat": 0,
+   "prompt_tokens": 266442,
+   "ttft_s": 35.94261347100837,
+   "tps": 7412.983483099092,
+   "error": null
+  },
+  {
+   "size": 32768,
+   "repeat": 1,
+   "prompt_tokens": 33374,
+   "ttft_s": 4.609874785004649,
+   "tps": 7239.676033839679,
+   "error": null
+  },
+  {
+   "size": 262144,
+   "repeat": 1,
+   "prompt_tokens": 263505,
+   "ttft_s": 35.55007062999357,
+   "tps": 7412.221560473667,
+   "error": null
+  },
+  {
+   "size": 32768,
+   "repeat": 2,
+   "prompt_tokens": 33705,
+   "ttft_s": 4.616551672006608,
+   "tps": 7300.903876886522,
+   "error": null
+  },
+  {
+   "size": 262144,
+   "repeat": 2,
+   "prompt_tokens": 260992,
+   "ttft_s": 34.95447462599259,
+   "tps": 7466.626313013529,
+   "error": null
+  }
+ ]
+}
