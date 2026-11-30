@@ -113,4 +113,5 @@ def dist_init():
 
 def pytest_configure(config):
     config.addinivalue_line("markers", "cpu_test: CPU-only unit test")
+    config.addinivalue_line("markers", "distributed: multi-GPU distributed test")
     config.addinivalue_line("markers", "skip_global_cleanup: skip global cleanup")

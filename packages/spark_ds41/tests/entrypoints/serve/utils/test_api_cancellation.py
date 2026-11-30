@@ -108,7 +108,7 @@ async def test_disconnect_waits_for_abort_before_returning():
     await abort_started.wait()
     assert not task.done()
     finish_abort.set()
-    assert await task is None
+    assert (await task).body == b""
     assert closed.is_set()
     assert request.app.state.server_load_metrics == 0
 
@@ -201,7 +201,7 @@ async def test_cancelled_handler_cleanup_error_is_retrieved():
         task = asyncio.create_task(handle(None, request))
         await started.wait()
         await request.messages.put({"type": "http.disconnect"})
-        assert await task is None
+        assert (await task).body == b""
         assert not errors
         assert request.app.state.server_load_metrics == 0
     finally:
@@ -299,7 +299,7 @@ async def test_four_long_requests_short_traffic_and_immediate_retry():
         await requests[i].messages.put({"type": "http.disconnect"})
     results = await asyncio.gather(*tasks, return_exceptions=True)
     assert all(isinstance(x, asyncio.CancelledError) for x in results[:2])
-    assert results[2:] == [None, None]
+    assert [r.body for r in results[2:]] == [b"", b""]
     assert not active and not retained
     assert state.server_load_metrics == 0
     for i in range(4):

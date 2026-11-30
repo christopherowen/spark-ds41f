@@ -82,14 +82,13 @@ class DeepseekV41FP8Config(Fp8Config):
 
     def get_quant_method(self, layer, prefix):
         from vllm.model_executor.layers.fused_moe import RoutedExperts
-        from vllm.model_executor.layers.quantization.mxfp4 import Mxfp4MoEMethod
         from vllm.model_executor.layers.vocab_parallel_embedding import (
             VocabParallelEmbedding,
         )
 
-        from . import kernels
-
         if isinstance(layer, LinearBase):
+            from . import kernels
+
             if is_layer_skipped(
                 prefix=prefix,
                 ignored_layers=self.ignored_layers,
@@ -99,6 +98,8 @@ class DeepseekV41FP8Config(Fp8Config):
                 return kernels.linear_method()
             return kernels.block_fp8_linear_method(self)
         if isinstance(layer, VocabParallelEmbedding):
+            from . import kernels
+
             return kernels.embedding_method()
         if isinstance(layer, RoutedExperts):
             return SparkMxfp4MoEMethod.create(layer.moe_config)

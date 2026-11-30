@@ -1,0 +1,103 @@
+{
+ "schema": "sonar-prefill/1",
+ "tool": {
+  "name": "sonar",
+  "version": "1.1.0"
+ },
+ "started_utc": "2026-11-30T14:21:19+00:00",
+ "label": "canonical-vllm-rebase-r50-again-prefill",
+ "server": {
+  "url": "http://10.0.1.71:8000",
+  "model": "deepseek-v4.1-flash",
+  "max_model_len": 1048576
+ },
+ "workload": {
+  "sizes": [32768, 262144],
+  "repeats": 3,
+  "skipped": [],
+  "extra_body": {},
+  "question": "Summarize the document above in one sentence."
+ },
+ "prefill": [
+  {
+   "size": 32768,
+   "prompt_tokens": 32761,
+   "tps": {
+    "n": 3,
+    "mean": 7286.7020752061935,
+    "sd": 36.2095691662556,
+    "min": 7257.48939884755,
+    "max": 7327.213964029725,
+    "ci95": 89.95681618664173,
+    "ci95_pct": 1.2345340218139247
+   },
+   "samples": [7327.21, 7257.49, 7275.4],
+   "failed": 0
+  },
+  {
+   "size": 262144,
+   "prompt_tokens": 266442,
+   "tps": {
+    "n": 3,
+    "mean": 7506.857323946511,
+    "sd": 4.558827006344427,
+    "min": 7503.655026006289,
+    "max": 7512.076741784508,
+    "ci95": 11.325668116996038,
+    "ci95_pct": 0.15087096541541697
+   },
+   "samples": [7512.08, 7503.66, 7504.84],
+   "failed": 0
+  }
+ ],
+ "samples": [
+  {
+   "size": 32768,
+   "repeat": 0,
+   "prompt_tokens": 32761,
+   "ttft_s": 4.471140075999983,
+   "tps": 7327.213964029725,
+   "error": null
+  },
+  {
+   "size": 262144,
+   "repeat": 0,
+   "prompt_tokens": 266442,
+   "ttft_s": 35.468487497999945,
+   "tps": 7512.076741784508,
+   "error": null
+  },
+  {
+   "size": 32768,
+   "repeat": 1,
+   "prompt_tokens": 33374,
+   "ttft_s": 4.598559937999994,
+   "tps": 7257.48939884755,
+   "error": null
+  },
+  {
+   "size": 262144,
+   "repeat": 1,
+   "prompt_tokens": 263505,
+   "ttft_s": 35.116886249000004,
+   "tps": 7503.655026006289,
+   "error": null
+  },
+  {
+   "size": 32768,
+   "repeat": 2,
+   "prompt_tokens": 33705,
+   "ttft_s": 4.6327331469999535,
+   "tps": 7275.402862741305,
+   "error": null
+  },
+  {
+   "size": 262144,
+   "repeat": 2,
+   "prompt_tokens": 260992,
+   "ttft_s": 34.776489958999946,
+   "tps": 7504.840204048737,
+   "error": null
+  }
+ ]
+}

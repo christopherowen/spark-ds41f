@@ -268,7 +268,7 @@ def test_exact_block_boundary_and_decode_frontier_retention(
     # target_total - WINDOW, so it must hit floor((target_total - WINDOW) / PAGE) * PAGE.
     req_retry = make_ced_request("retry", all_tokens[:target_total])
     _, hit_retry, _ = manager.get_computed_blocks(req_retry)
-    expected_retry_hit = ((target_total - 1) // PAGE) * PAGE
+    expected_retry_hit = (max(0, target_total - WINDOW) // PAGE) * PAGE
     assert hit_retry == expected_retry_hit, (
         f"retention={retention}, prompt={prompt_len}, total={target_total}, "
         f"step={tokens_per_step}: expected retry hit {expected_retry_hit}, got {hit_retry}"

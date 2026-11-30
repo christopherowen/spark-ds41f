@@ -173,7 +173,7 @@ class DFly2RecipeAndDoctorTest(unittest.TestCase):
         cfg = release_tests.load_config(ROOT / "config/release-tests.json")
         self.assertEqual(
             release_tests.classify("tests/models/deepseek_v4_1/test_dfly2.py", cfg),
-            ["gate"],
+            ["excluded"],
         )
 
 

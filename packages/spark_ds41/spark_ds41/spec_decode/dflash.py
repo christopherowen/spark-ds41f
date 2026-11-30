@@ -54,13 +54,32 @@ class DFlashSpeculator(DraftModelSpeculator):
             return self.__dict__["max_model_len"]
         return self.vllm_config.model_config.max_model_len
 
+    @max_model_len.setter
+    def max_model_len(self, value: int) -> None:
+        self.__dict__["max_model_len"] = value
+
+    @property
+    def tp_invariant_confidence(self) -> bool:
+        return bool(getattr(self.acceptance_estimator, "tp_invariant", False))
+
     def __init__(self, vllm_config: VllmConfig, device: torch.device):
         parallel_config = vllm_config.parallel_config
-        if parallel_config.prefill_context_parallel_size > 1:
+        speculative_config = vllm_config.speculative_config
+        assert speculative_config is not None
+        draft_dcp_size = getattr(
+            speculative_config,
+            "draft_decode_context_parallel_size",
+            parallel_config.decode_context_parallel_size,
+        )
+        if (
+            parallel_config.prefill_context_parallel_size > 1
+            or parallel_config.decode_context_parallel_size != draft_dcp_size
+        ):
             vllm_config = copy.copy(vllm_config)
             vllm_config.parallel_config = replace(
                 parallel_config,
                 prefill_context_parallel_size=1,
+                decode_context_parallel_size=draft_dcp_size,
             )
         super().__init__(vllm_config, device)
 
@@ -470,8 +489,7 @@ class DFlashSpeculator(DraftModelSpeculator):
             return True
         base_prepare_draft = getattr(ModelState, "prepare_draft_attn_metadata", None)
         if (
-            base_prepare_draft is not None
-            and getattr(
+            getattr(
                 type(self.model_state),
                 "prepare_draft_attn_metadata",
                 base_prepare_draft,
@@ -620,6 +638,7 @@ class DFlashSpeculator(DraftModelSpeculator):
             step=step,
             causal=causal,
             dcp_local_seq_lens=dcp_local_seq_lens,
+            max_query_len=max_query_len,
         )
 
     @torch.inference_mode()

@@ -1,0 +1,50 @@
+{
+  "boot": 1,
+  "ready_s": 99.03,
+  "describe": "boot tp3-dev.json: first boot of the image on dgx1, dgx2, dgx3; kernel cache dgx1 +11, dgx2 +11, dgx3 +11 files (kernels compiled during the boot: leave its time to ready out of comparisons)",
+  "probe": {
+    "dgx1": {
+      "image_id": "sha256:cb0e8d14710c3946dd9aba35c55fd33f39c94fdaefb81ba1bd17f108c45fc645",
+      "jit_new_files": {
+        "tilelang": 1,
+        "triton": 8,
+        "vllm": 2,
+        "nv-compute": 0
+      },
+      "first_boot": true
+    },
+    "dgx2": {
+      "image_id": "sha256:cb0e8d14710c3946dd9aba35c55fd33f39c94fdaefb81ba1bd17f108c45fc645",
+      "jit_new_files": {
+        "tilelang": 1,
+        "triton": 8,
+        "vllm": 2,
+        "nv-compute": 0
+      },
+      "first_boot": true
+    },
+    "dgx3": {
+      "image_id": "sha256:cb0e8d14710c3946dd9aba35c55fd33f39c94fdaefb81ba1bd17f108c45fc645",
+      "jit_new_files": {
+        "tilelang": 1,
+        "triton": 8,
+        "vllm": 2,
+        "nv-compute": 0
+      },
+      "first_boot": true
+    }
+  }
+}
+--- dgx1 ---
+(Worker_TP0 pid=125) INFO 11-30 13:19:47 [model_runner.py:521] Model loading took 93.79 GiB memory and 23.672596 seconds
+(Worker_TP0 pid=125) INFO 11-30 13:20:06 [model_runner.py:1430] Graph capturing finished in 4 secs, took 2.02 GiB
+(Worker_TP0 pid=125) INFO 11-30 13:20:08 [mixin.py:142] [memory_breakdown] rank=0 weights=93.79 GiB kv_cache=4.91 GiB workspace=0.88 GiB other_torch_allocated=1.06 GiB torch_allocated=100.64 GiB torch_reserved=101.88 GiB torch_allocator_slack=1.24 GiB peak_activation=0.0 GiB cudagraph=2.02 GiB non_torch_cuda=15.88 GiB free_memory=6.03 GiB
+INFO:     Application startup complete.
+--- dgx2 ---
+(Worker_TP1 pid=1) INFO 11-30 13:19:47 [model_runner.py:521] Model loading took 93.8 GiB memory and 23.835825 seconds
+(Worker_TP1 pid=1) INFO 11-30 13:20:06 [model_runner.py:1430] Graph capturing finished in 4 secs, took 2.02 GiB
+(Worker_TP1 pid=1) INFO 11-30 13:20:08 [mixin.py:142] [memory_breakdown] rank=1 weights=93.8 GiB kv_cache=4.91 GiB workspace=0.88 GiB other_torch_allocated=1.06 GiB torch_allocated=100.64 GiB torch_reserved=101.88 GiB torch_allocator_slack=1.24 GiB peak_activation=0.0 GiB cudagraph=2.02 GiB non_torch_cuda=14.08 GiB free_memory=7.83 GiB
+--- dgx3 ---
+(Worker_TP2 pid=1) INFO 11-30 13:19:47 [model_runner.py:521] Model loading took 94.01 GiB memory and 23.592304 seconds
+(Worker_TP2 pid=1) INFO 11-30 13:20:06 [model_runner.py:1430] Graph capturing finished in 4 secs, took 2.01 GiB
+(Worker_TP2 pid=1) INFO 11-30 13:20:08 [mixin.py:142] [memory_breakdown] rank=2 weights=94.01 GiB kv_cache=4.91 GiB workspace=0.88 GiB other_torch_allocated=1.15 GiB torch_allocated=100.95 GiB torch_reserved=101.88 GiB torch_allocator_slack=0.93 GiB peak_activation=0.0 GiB cudagraph=2.01 GiB non_torch_cuda=14.42 GiB free_memory=7.48 GiB

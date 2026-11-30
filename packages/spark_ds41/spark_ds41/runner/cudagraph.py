@@ -68,7 +68,7 @@ def _profiling_cudagraph_managers(runner) -> list:
     from vllm.v1.worker.gpu.cudagraph_utils import CudaGraphManager
 
     managers = []
-    if isinstance(getattr(runner, "cudagraph_manager", None), CudaGraphManager):
+    if getattr(runner, "cudagraph_manager", None) is not None:
         managers.append(runner.cudagraph_manager)
     speculator = getattr(runner, "speculator", None)
     if speculator is not None:

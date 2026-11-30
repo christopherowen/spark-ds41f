@@ -486,6 +486,7 @@ LABEL org.opencontainers.image.source="https://github.com/christopherowen/spark-
 USER root
 
 COPY --from=vllm-source . /opt/spark-ds41f/candidate/vllm/
+COPY --from=spark_ds41-source . /opt/spark-ds41f/candidate/spark_ds41/
 COPY --from=nccl-builder /opt/nccl/ /opt/spark-ds41f/nccl/
 RUN set -eux; \
     target=$(python3 -c 'from pathlib import Path; import nvidia.nccl; print(Path(nvidia.nccl.__path__[0]) / "lib/libnccl.so.2")'); \

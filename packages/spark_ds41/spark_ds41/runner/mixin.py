@@ -728,7 +728,7 @@ class SparkModelRunnerMixin:
         lane_modules: list[tuple[torch.nn.Module, int]] = []
         for model, lane in (
             (self.get_model(), 0),
-            (self.get_draft_model(), self._draft_workspace_lane),
+            (self.get_draft_model(), getattr(self, "_draft_workspace_lane", 0)),
         ):
             if model is not None:
                 for module in model.modules():
@@ -738,7 +738,11 @@ class SparkModelRunnerMixin:
         seen: set[tuple[int, int]] = set()
         candidates: list[tuple[object, int]] = [
             (module, lane)
-            for module in self.compilation_config.static_forward_context.values()
+            for module in getattr(
+                getattr(self, "compilation_config", None),
+                "static_forward_context",
+                {},
+            ).values()
             for lane in sorted(model_lanes.get(id(module), {0}))
         ]
         candidates.extend(lane_modules)
@@ -754,8 +758,11 @@ class SparkModelRunnerMixin:
                         reserve(self.max_num_tokens)
                     else:
                         reserve()
-        mgr = current_workspace_manager()
-        if hasattr(mgr, "reserve_by_lane"):
+        try:
+            mgr = current_workspace_manager()
+        except AssertionError:
+            mgr = None
+        if mgr is not None and hasattr(mgr, "reserve_by_lane"):
             mgr.reserve_by_lane()
 
     @torch.inference_mode()
@@ -771,7 +778,7 @@ class SparkModelRunnerMixin:
         outputs from ``profile_run`` remain resident. A minimal temporary cache
         makes attention executable without reserving the production KV pool.
         """
-        if self.model_config.architecture not in {
+        if getattr(getattr(self, "model_config", None), "architecture", None) not in {
             "DeepseekV4ForCausalLM",
             "DeepseekV4ForConditionalGeneration",
             "DeepseekV41ForCausalLM",
@@ -2024,7 +2031,7 @@ class SparkModelRunnerMixin:
     @property
     def _use_spark_tilelang(self) -> bool:
         return (
-            getattr(self.model_config, "architecture", None)
+            getattr(getattr(self, "model_config", None), "architecture", None)
             == "DeepseekV41ForCausalLM"
         )
 
@@ -2207,6 +2214,7 @@ class SparkModelRunnerMixin:
                 input_batch,
                 grammar_output.structured_output_request_ids,
                 grammar_output.grammar_bitmask,
+                getattr(grammar_output, "num_invalid_spec_tokens", None),
             )
         if input_batch.num_draft_tokens == 0 or self.rejection_sampler is None:
             assert self.sampler is not None

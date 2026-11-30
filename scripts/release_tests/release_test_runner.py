@@ -21,24 +21,47 @@ from pathlib import Path
 
 CHUNK, CHUNK_TIMEOUT, FILE_TIMEOUT = 10, 1800, 600
 BASETEMP = "/c/pytest-tmp-release"
+PKG_PREFIX = "packages/spark_ds41/"
+CANDIDATE_PKG_ROOT = Path("/opt/spark-ds41f/candidate/spark_ds41")
 
 
 DESELECT: list[str] = []
 
 
-def pytest(paths, out: Path, tag: str, timeout: int) -> tuple[object, Path, float, str]:
+def root_for_group(is_pkg: bool) -> Path:
+    if not is_pkg:
+        return Path.cwd()
+    if CANDIDATE_PKG_ROOT.is_dir():
+        return CANDIDATE_PKG_ROOT
+    local = Path.cwd().parent / "spark_ds41"
+    if local.is_dir():
+        return local
+    return Path.cwd() / "packages/spark_ds41"
+
+
+def to_local(path: str, is_pkg: bool) -> str:
+    return path[len(PKG_PREFIX):] if is_pkg and path.startswith(PKG_PREFIX) else path
+
+
+def pytest(paths, out: Path, tag: str, timeout: int, cwd: Path | None = None, prefix: str = ""
+           ) -> tuple[object, Path, float, str]:
     report = out / f"{tag}.xml"
     report.unlink(missing_ok=True)
-    deselect = [arg for node in DESELECT if node.split("::")[0] in paths
-                for arg in ("--deselect", node)]
+    local_paths = [p[len(prefix):] if prefix and p.startswith(prefix) else p for p in paths]
+    deselect = []
+    for node in DESELECT:
+        file_part, sep, rest = node.partition("::")
+        if sep and file_part in paths:
+            local_file = file_part[len(prefix):] if prefix and file_part.startswith(prefix) else file_part
+            deselect.extend(("--deselect", f"{local_file}::{rest}"))
     command = [sys.executable, "-m", "pytest", "-q", "-rfEs", "-p", "no:cacheprovider", *deselect,
                "-p", "tblib_stub", "-p", "offline_skip", "-p", "deepseek_models",
                "--continue-on-collection-errors",
                "-o", "junit_family=xunit1", "-o", "faulthandler_timeout=300",
-               "--junitxml", str(report), "--basetemp", f"{BASETEMP}/{tag}", *paths]
+               "--junitxml", str(report), "--basetemp", f"{BASETEMP}/{tag}", *local_paths]
     started = time.time()
     try:
-        process = subprocess.run(command, timeout=timeout, stdout=subprocess.PIPE,
+        process = subprocess.run(command, timeout=timeout, cwd=cwd, stdout=subprocess.PIPE,
                                  stderr=subprocess.STDOUT, text=True)
         code, tail = process.returncode, process.stdout[-3000:]
     except subprocess.TimeoutExpired as expired:
@@ -48,11 +71,12 @@ def pytest(paths, out: Path, tag: str, timeout: int) -> tuple[object, Path, floa
     return code, report, time.time() - started, tail
 
 
-def outcomes(report: Path) -> dict[str, list[dict]]:
+def outcomes(report: Path, prefix: str = "") -> dict[str, list[dict]]:
     """Per test file, each test case: id, outcome, seconds, message."""
     by_file: dict[str, list[dict]] = {}
     for case in ET.parse(report).getroot().iter("testcase"):
-        path = case.get("file") or case.get("classname", "").replace(".", "/") + ".py"
+        raw = case.get("file") or case.get("classname", "").replace(".", "/") + ".py"
+        path = f"{prefix}{raw}" if prefix and not raw.startswith(prefix) else raw
         outcome, message = "passed", ""
         for kind in ("failure", "error", "skipped"):
             node = case.find(kind)
@@ -70,8 +94,12 @@ def summarize(path: str, cases: list[dict], seconds: float, status: str = "") ->
     counts = {k: sum(c["outcome"] == k for c in cases) for k in ("passed", "failed", "error", "skipped")}
     return {"file": path, "status": status or ("ok" if not counts["failed"] + counts["error"] else "fail"),
             "seconds": round(seconds, 1), **counts,
-            "failures": [{"id": c["id"], "outcome": c["outcome"], "message": c["message"]}
+            "failures": [{"id": c["id"], "outcome": c["outcome"], "message": message_of(c)}
                          for c in cases if c["outcome"] in ("failed", "error")]}
+
+
+def message_of(case: dict) -> str:
+    return case["message"]
 
 
 def main(manifest_path: str, out_dir: str) -> int:
@@ -83,33 +111,46 @@ def main(manifest_path: str, out_dir: str) -> int:
     # pytest creates --basetemp itself but not its parent.
     Path(BASETEMP).mkdir(parents=True, exist_ok=True)
     results: list[dict] = []
-    for start in range(0, len(files), CHUNK):
-        chunk = [f for f in files[start:start + CHUNK] if Path(f).exists()]
-        results += [summarize(f, [], 0, "missing") for f in files[start:start + CHUNK] if not Path(f).exists()]
-        if not chunk:
+    groups = [
+        (False, "", [f for f in files if not f.startswith(PKG_PREFIX)]),
+        (True, PKG_PREFIX, [f for f in files if f.startswith(PKG_PREFIX)]),
+    ]
+    chunk_id = 0
+    for is_pkg, prefix, group_files in groups:
+        if not group_files:
             continue
-        code, report, seconds, tail = pytest(chunk, out, f"chunk{start // CHUNK:03d}", CHUNK_TIMEOUT)
-        if code in (0, 1, 5) and report.exists():
-            found = outcomes(report)
-            for f in chunk:
-                cases = found.get(f, [])
-                results.append(summarize(f, cases, sum(c["seconds"] for c in cases),
-                                         "" if cases else "no tests"))
-            print(f"chunk {start // CHUNK:03d}: exit {code}, {seconds:.0f} s", flush=True)
-            continue
-        print(f"chunk {start // CHUNK:03d}: exit {code} after {seconds:.0f} s; rerunning file by file",
-              flush=True)
-        for index, f in enumerate(chunk):
-            code, report, seconds, tail = pytest([f], out, f"chunk{start // CHUNK:03d}-{index:02d}",
-                                                 FILE_TIMEOUT)
+        group_cwd = root_for_group(is_pkg)
+        for start in range(0, len(group_files), CHUNK):
+            batch = group_files[start:start + CHUNK]
+            chunk = [f for f in batch if (group_cwd / to_local(f, is_pkg)).exists()]
+            results += [summarize(f, [], 0, "missing") for f in batch
+                        if not (group_cwd / to_local(f, is_pkg)).exists()]
+            if not chunk:
+                continue
+            tag = f"chunk{chunk_id:03d}"
+            chunk_id += 1
+            code, report, seconds, tail = pytest(chunk, out, tag, CHUNK_TIMEOUT, cwd=group_cwd, prefix=prefix)
             if code in (0, 1, 5) and report.exists():
-                cases = outcomes(report).get(f, [])
-                results.append(summarize(f, cases, seconds, "" if cases else "no tests"))
-            else:
-                status = "timeout" if code == "timeout" else f"crash (exit {code})"
-                results.append({**summarize(f, [], seconds, status),
-                                "tail": tail.splitlines()[-15:]})
-            print(f"  {f}: {results[-1]['status']} ({seconds:.0f} s)", flush=True)
+                found = outcomes(report, prefix=prefix)
+                for f in chunk:
+                    cases = found.get(f, [])
+                    results.append(summarize(f, cases, sum(c["seconds"] for c in cases),
+                                             "" if cases else "no tests"))
+                print(f"chunk {tag[5:]}: exit {code}, {seconds:.0f} s", flush=True)
+                continue
+            print(f"chunk {tag[5:]}: exit {code} after {seconds:.0f} s; rerunning file by file",
+                  flush=True)
+            for index, f in enumerate(chunk):
+                code, report, seconds, tail = pytest([f], out, f"{tag}-{index:02d}",
+                                                     FILE_TIMEOUT, cwd=group_cwd, prefix=prefix)
+                if code in (0, 1, 5) and report.exists():
+                    cases = outcomes(report, prefix=prefix).get(f, [])
+                    results.append(summarize(f, cases, seconds, "" if cases else "no tests"))
+                else:
+                    status = "timeout" if code == "timeout" else f"crash (exit {code})"
+                    results.append({**summarize(f, [], seconds, status),
+                                    "tail": tail.splitlines()[-15:]})
+                print(f"  {f}: {results[-1]['status']} ({seconds:.0f} s)", flush=True)
     with (out / "results.jsonl").open("w") as handle:
         for record in results:
             handle.write(json.dumps(record) + "\n")

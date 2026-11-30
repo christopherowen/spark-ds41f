@@ -46,6 +46,23 @@ class SelectionTest(unittest.TestCase):
                      "tests/v1/core/test_scheduler.py"):
             self.assertFalse(release_tests.STACK.search(path), path)
 
+    def test_seam_mirror_candidates_map_vllm_paths(self):
+        mirrors = release_tests.seam_mirror_candidates
+        self.assertIn("tests/v1/core/test_scheduler.py", mirrors("vllm/v1/core/sched/scheduler.py"))
+        self.assertIn("tests/tokenizers_/test_registry.py", mirrors("vllm/tokenizers/registry.py"))
+        self.assertIn("tests/utils_/test_torch_utils.py", mirrors("vllm/utils/torch_utils.py"))
+        self.assertIn("tests/v1/worker/test_gpu_model_runner.py", mirrors("vllm/v1/worker/gpu/model_runner.py"))
+        self.assertIn("tests/v1/spec_decode/test_rejection_sampler.py",
+                      mirrors("vllm/v1/worker/gpu/spec_decode/rejection_sampler.py"))
+        self.assertIn("tests/entrypoints/serve/utils/test_api_utils.py",
+                      mirrors("vllm/entrypoints/serve/utils/api_utils.py"))
+        self.assertEqual(mirrors("README.md"), set())
+
+    def test_package_test_files_discovered_under_spark_ds41(self):
+        pkg_files = release_tests.package_test_files()
+        self.assertTrue(any(p.startswith("packages/spark_ds41/tests/") for p in pkg_files))
+        self.assertIn("packages/spark_ds41/tests/test_weightless.py", pkg_files)
+
 
 class ClassificationTest(unittest.TestCase):
     CONFIG = {

@@ -36,7 +36,9 @@ import sys
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-CONFIG = HERE.parent / "config/release-tests.json"
+ROOT = HERE.parent
+CONFIG = ROOT / "config/release-tests.json"
+PACKAGE_TESTS = ROOT / "packages/spark_ds41/tests"
 STACK = re.compile(
     r"v4_1|v41|ds41|deepseek_v4|b12x|tilelang|engram|dspark|dflash|dfly|test_ced|_ced_|"
     r"startup_rendezvous|prepare_kernels|jit_monitor|sparknet|roce_|_roce",
@@ -54,15 +56,61 @@ def test_files(repo: str, head: str) -> list[str]:
             if Path(line).name.startswith("test_") and line.endswith(".py")]
 
 
-def candidates(repo: str, base: str, head: str) -> dict[str, list[str]]:
-    """Each selected test file at HEAD with the reasons it was selected."""
+def package_test_files(pkg_tests: Path | None = PACKAGE_TESTS) -> list[str]:
+    if pkg_tests is None or not pkg_tests.is_dir():
+        return []
+    return sorted(
+        p.relative_to(ROOT).as_posix()
+        for p in pkg_tests.rglob("test_*.py")
+        if p.is_file()
+    )
+
+
+def seam_mirror_candidates(vllm_path: str) -> set[str]:
+    """Mirror upstream test paths for a modified ``vllm/.../*.py`` source module."""
+    if not vllm_path.startswith("vllm/") or not vllm_path.endswith(".py"):
+        return set()
+    rel = Path(vllm_path[len("vllm/"):])
+    stem = rel.parent.name if rel.stem == "__init__" else rel.stem
+    if not stem or stem == "vllm":
+        return set()
+    parent = rel.parent.parent if rel.stem == "__init__" else rel.parent
+    parts = list(parent.parts)
+    mirrors = {
+        (Path("tests") / parent / f"test_{stem}.py").as_posix(),
+        f"tests/test_{stem}.py",
+    }
+    # vLLM test directories with trailing underscores or shortened V1 paths.
+    if parts[:1] == ["tokenizers"]:
+        mirrors.add((Path("tests/tokenizers_") / Path(*parts[1:]) / f"test_{stem}.py").as_posix())
+    if parts[:1] == ["utils"]:
+        mirrors.add((Path("tests/utils_") / Path(*parts[1:]) / f"test_{stem}.py").as_posix())
+    if parts[:3] == ["v1", "core", "sched"]:
+        mirrors.add((Path("tests/v1/core") / Path(*parts[3:]) / f"test_{stem}.py").as_posix())
+    if parts[:3] == ["v1", "worker", "gpu"]:
+        mirrors.add((Path("tests/v1/worker") / f"test_gpu_{stem}.py").as_posix())
+        mirrors.add((Path("tests/v1/worker") / f"test_{stem}.py").as_posix())
+    if parts[:4] == ["v1", "worker", "gpu", "spec_decode"]:
+        mirrors.add((Path("tests/v1/spec_decode") / f"test_{stem}.py").as_posix())
+    return mirrors
+
+
+def candidates(repo: str, base: str, head: str, pkg_tests: Path | None = PACKAGE_TESTS
+               ) -> dict[str, list[str]]:
+    """Each selected test file at HEAD (and in packages/spark_ds41/tests) with selection reasons."""
     changed = set(git(repo, "diff", "--name-only", "--diff-filter=AMR", base, head).split())
+    seam_mirrors: set[str] = set()
+    for mod in changed:
+        seam_mirrors.update(seam_mirror_candidates(mod))
     files: dict[str, list[str]] = {}
     for path in test_files(repo, head):
         reasons = (["stack"] if STACK.search(path) else []) + (
-            ["changed by the series"] if path in changed else [])
+            ["changed by the series"] if path in changed else []) + (
+            ["covers modified vllm module"] if path in seam_mirrors else [])
         if reasons:
             files[path] = reasons
+    for path in package_test_files(pkg_tests):
+        files[path] = ["spark_ds41 package"]
     return files
 
 
@@ -71,10 +119,10 @@ def select(repo: str, base: str, head: str, out: str) -> None:
     manifest = {"repo": repo, "base": base, "head": git(repo, "rev-parse", head).strip(),
                 "files": files}
     Path(out).write_text(json.dumps(manifest, indent=1, sort_keys=True) + "\n")
-    counts = {"stack": 0, "changed by the series": 0}
+    counts: dict[str, int] = {}
     for reasons in files.values():
         for reason in reasons:
-            counts[reason] += 1
+            counts[reason] = counts.get(reason, 0) + 1
     print(f"{len(files)} test files: {counts}")
 
 
@@ -106,10 +154,15 @@ def classify(path: str, config: dict[str, dict[str, str]]) -> list[str]:
     return found
 
 
-def check(repo: str, base: str, head: str, config_path: str = str(CONFIG)) -> int:
+def available_test_files(repo: str, head: str, pkg_tests: Path | None = PACKAGE_TESTS) -> set[str]:
+    return set(test_files(repo, head)) | set(package_test_files(pkg_tests))
+
+
+def check(repo: str, base: str, head: str, config_path: str = str(CONFIG),
+          pkg_tests: Path | None = PACKAGE_TESTS) -> int:
     config = load_config(config_path)
-    selected = candidates(repo, base, head)
-    at_head = set(test_files(repo, head))
+    selected = candidates(repo, base, head, pkg_tests=pkg_tests)
+    at_head = available_test_files(repo, head, pkg_tests=pkg_tests)
     problems = []
     for path, reasons in sorted(selected.items()):
         classes = classify(path, config)
@@ -127,9 +180,10 @@ def check(repo: str, base: str, head: str, config_path: str = str(CONFIG)) -> in
     return 1 if problems else 0
 
 
-def gate(repo: str, head: str, out: str, config_path: str = str(CONFIG)) -> int:
+def gate(repo: str, head: str, out: str, config_path: str = str(CONFIG),
+         pkg_tests: Path | None = PACKAGE_TESTS) -> int:
     config = load_config(config_path)
-    at_head = set(test_files(repo, head))
+    at_head = available_test_files(repo, head, pkg_tests=pkg_tests)
     missing = sorted(set(config["gate"]) - at_head)
     if missing:
         raise SystemExit("gate files missing at " + head + ": " + ", ".join(missing))
@@ -164,12 +218,12 @@ def bundle(manifest: str, image: str, bundle_dir: str, label: str) -> None:
     # checkpoint's config and tokenizer, mounted read-only as serving mounts it.
     model_mounts, model_path = served_model()
     candidate = {
-        "description": f"Release tests ({label}): the manifest's vLLM test files in the image, "
+        "description": f"Release tests ({label}): the manifest's vLLM and spark_ds41 test files in the image, "
                        "chunked with timeouts; per-test outcomes under /c/release-tests.",
         "image": image,
         # Tests set what they need: the deployment's environment (the kernel family,
         # DSpark cost curves, carve-out) changes what modules do at import.
-        "env": {"HF_HUB_OFFLINE": "1", "PYTHONPATH": "/b",
+        "env": {"HF_HUB_OFFLINE": "1", "PYTHONPATH": "/b:/opt/spark-ds41f/candidate/vllm",
                 "TILELANG_CACHE_DIR": "/c/tilelang-release-tests",
                 # Disk Engram rows and the direct loader's checkpoints need O_DIRECT on
                 # a real filesystem (the image's overlay refuses it).

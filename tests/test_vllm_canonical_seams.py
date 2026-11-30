@@ -33,7 +33,9 @@ class CanonicalVllmSeamsTests(unittest.TestCase):
         self.assertNotIn("class SlidingWindowMLASpec", combined)
         self.assertNotIn("def select_kernel_block_sizes", combined)
         self.assertNotIn("prefill_replay_tokens", combined)
-        self.assertNotIn("vllm/v1/worker/gpu/spec_decode/speculator.py", combined)
+        self.assertNotIn("observe_verification", combined)
+        self.assertNotIn("_setup_dynamo_compile_hook", combined)
+        self.assertNotIn("sagemaker/api_router.py", combined)
 
         # Required parity and safety hooks must be present
         for hook in (
