@@ -117,6 +117,18 @@ class SparkSchedulerMixin:
             return min(base_threshold, self._DEEP_CONTEXT_CHUNK_TIER)
         return base_threshold
 
+    def _check_aligned_prefill_chunks(self) -> None:
+        """A whole aligned chunk must fit beside every decoding request's rows, or
+        a long prompt would wait for the decodes to end."""
+        threshold = self.scheduler_config.long_prefill_token_threshold
+        decode_rows = self.max_decode_rows
+        if threshold <= 0 or threshold + decode_rows > self.max_num_scheduled_tokens:
+            raise ValueError(
+                "aligned prefill chunks need long_prefill_token_threshold "
+                f"({threshold}) plus {decode_rows} decode rows within the "
+                f"{self.max_num_scheduled_tokens}-token step budget"
+            )
+
     def _aligned_prefill_chunk(
         self,
         num_computed_tokens: int,

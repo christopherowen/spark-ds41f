@@ -260,3 +260,17 @@ def test_engram_compute_hash_and_image_media_downscale_and_warmup_decorator(
     second = media_io.load_bytes(raw)
     assert isinstance(second.media, _LazyPILImage)
     assert not second.media.is_materialized
+
+
+def test_async_scheduler_check_aligned_prefill_chunks() -> None:
+    from vllm.v1.core.sched.async_scheduler import AsyncScheduler
+
+    sched = object.__new__(AsyncScheduler)
+    sched.scheduler_config = SimpleNamespace(long_prefill_token_threshold=512)
+    sched.max_decode_rows = 20
+    sched.max_num_scheduled_tokens = 532
+    sched._check_aligned_prefill_chunks()
+
+    sched.max_num_scheduled_tokens = 531
+    with pytest.raises(ValueError, match="aligned prefill chunks"):
+        sched._check_aligned_prefill_chunks()
