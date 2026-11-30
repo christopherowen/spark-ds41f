@@ -1,7 +1,7 @@
-From df23145e76fc5e2283e9aa7711bc2a5edc855747 Mon Sep 17 00:00:00 2001
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Christopher Owen <3221756+christopherowen@users.noreply.github.com>
 Date: Sun, 29 Nov 2026 16:50:07 +0100
-Subject: [PATCH 1/9] Add Spark runtime configuration, environment flags, and
+Subject: [PATCH] Add Spark runtime configuration, environment flags, and
  sampling params
 
 Pin tilelang==0.1.16 in requirements/cuda.txt and expose Spark DS4.1 runtime
@@ -25,12 +25,12 @@ Upstream status: Local deployment integration seam.
  vllm/config/observability.py |   2 +-
  vllm/config/scheduler.py     |   7 +
  vllm/config/speculative.py   | 110 ++++++++++++++
- vllm/config/vllm.py          | 131 ++++++++++++++++-
+ vllm/config/vllm.py          | 133 ++++++++++++++++-
  vllm/engine/arg_utils.py     |  29 ++++
  vllm/envs.py                 | 274 +++++++++++++++++++++++++++++++++++
  vllm/forward_context.py      |  12 ++
  vllm/sampling_params.py      |   4 +
- 14 files changed, 640 insertions(+), 18 deletions(-)
+ 14 files changed, 642 insertions(+), 18 deletions(-)
 
 diff --git a/requirements/cuda.txt b/requirements/cuda.txt
 index 4a8d286e4..86a3943bc 100644
@@ -458,7 +458,7 @@ index aa40e1037..ce4a970b7 100644
      def max_num_new_slots_for_drafting(self) -> int:
          """Return the maximum additional drafting slots per request.
 diff --git a/vllm/config/vllm.py b/vllm/config/vllm.py
-index edd16ce91..85d18e21f 100644
+index edd16ce91..b86ea3b10 100644
 --- a/vllm/config/vllm.py
 +++ b/vllm/config/vllm.py
 @@ -708,6 +708,27 @@ class VllmConfig:
@@ -543,7 +543,7 @@ index edd16ce91..85d18e21f 100644
              self._set_cudagraph_sizes()
  
          else:
-@@ -2519,6 +2572,59 @@ class VllmConfig:
+@@ -2519,6 +2572,61 @@ class VllmConfig:
                      )
                      self.scheduler_config.max_num_active_seqs = max_draft_seqs
  
@@ -560,6 +560,8 @@ index edd16ce91..85d18e21f 100644
 +            return
 +        widened = threshold + self.max_decode_rows
 +        scheduler.max_num_batched_tokens = widened
++        if scheduler.max_num_scheduled_tokens == budget:
++            scheduler.max_num_scheduled_tokens = widened
 +        if scheduler.max_num_encoder_input_tokens == budget:
 +            scheduler.max_num_encoder_input_tokens = widened
 +        if scheduler.encoder_cache_size == budget:
@@ -603,7 +605,7 @@ index edd16ce91..85d18e21f 100644
      def _set_cudagraph_sizes(self):
          """VLLM defines the default candidate list of batch sizes for CUDA graph
          capture as:
-@@ -2781,6 +2887,13 @@ class VllmConfig:
+@@ -2781,6 +2889,13 @@ class VllmConfig:
                  max_decode_requests,
              )
          )
@@ -617,7 +619,7 @@ index edd16ce91..85d18e21f 100644
          if legacy_sizes and not uses_split_sizes:
              logger.warning_once(
                  "cudagraph_capture_sizes and max_cudagraph_capture_size are "
-@@ -3501,7 +3614,10 @@ class VllmConfig:
+@@ -3501,7 +3616,10 @@ class VllmConfig:
                  "Adaptive verification is not currently compatible with LoRA"
              )
  
@@ -629,7 +631,7 @@ index edd16ce91..85d18e21f 100644
              raise ValueError(
                  "Adaptive verification requires full CUDA graphs. Use cudagraph "
                  "mode FULL, FULL_DECODE_ONLY, or FULL_AND_PIECEWISE, or disable "
-@@ -3524,14 +3640,13 @@ class VllmConfig:
+@@ -3524,14 +3642,13 @@ class VllmConfig:
                  "kv_producer instance, which never verifies drafts)."
              )
  
@@ -1069,3 +1071,6 @@ index 2d025fef3..c75049346 100644
  
          if self.stop is None:
              self.stop = []
+-- 
+2.43.0
+
