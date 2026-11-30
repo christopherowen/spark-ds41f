@@ -1541,6 +1541,13 @@ class QualifiedRecipeProblemsTest(unittest.TestCase):
                 cluster = spark.read_cluster("config/cluster.json", shape)
                 self.assertEqual(spark.qualified_recipe_problems(cluster, self._nodes(shape), prod_lock), [])
 
+        # A site without the GLP file serves the stock name alone: one GLP warning says
+        # so (without_missing_glp), and the steered name's absence is not drift.
+        for shape in ("tp4-ring", "tp3-triangle"):
+            with self.subTest(config="production without the GLP file", shape=shape):
+                cluster = spark.cluster_recipe.without_glp(spark.read_cluster("config/cluster.json", shape))
+                self.assertEqual(spark.qualified_recipe_problems(cluster, self._nodes(shape), prod_lock), [])
+
         c55_lock = spark.read_json("experiments/2026-10-26-spark-ds41f-candidate/candidate-55/upstreams.lock.json")
         stem_to_shape = {"tp4": "tp4-ring", "tp3": "tp3-triangle"}
         for base in (

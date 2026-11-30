@@ -630,6 +630,43 @@ class RecipeTest(unittest.TestCase):
             self.assertEqual(recipe.chosen_shape(self.recipe, root), "tp3-triangle")
             self.assertEqual(recipe.chosen_shape(self.recipe, root, "tp3-triangle-4k"), "tp3-triangle-4k")
 
+    def test_a_site_names_its_own_values_without_a_commit(self):
+        """config/site.json's `set` replaces the few recipe values that name a site."""
+        settings = {
+            "distributed": {"master_addr": "192.0.2.10"},
+            "deployment": {"repository": "https://example.invalid/fork.git", "branch": "site"},
+            "environment": {"NCCL_SOCKET_IFNAME": "eno1"},
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self.assertEqual(recipe.site_settings(root), {})
+            (root / "config").mkdir()
+            (root / recipe.SITE_FILE).write_text(json.dumps({"shape": "tp3-triangle", "set": settings}))
+            self.assertEqual(recipe.site_shape(root), "tp3-triangle")
+            self.assertEqual(recipe.site_settings(root), settings)
+        base = recipe.resolve(self.recipe, "tp3-triangle")
+        sited = recipe.with_site_settings(base, settings)
+        self.assertEqual(sited["distributed"]["master_addr"], "192.0.2.10")
+        self.assertEqual(sited["deployment"]["branch"], "site")
+        self.assertEqual(sited["deployment"]["path"], base["deployment"]["path"])
+        self.assertEqual(sited["environment"]["NCCL_SOCKET_IFNAME"], "eno1")
+        self.assertEqual(sited["serve_args"], base["serve_args"])
+        self.assertIs(recipe.with_site_settings(base, {}), base)
+
+    def test_a_site_file_cannot_change_what_is_served(self):
+        for site in (
+            {"shape": "tp4-ring", "set": {"environment": {"VLLM_L2_PREFETCH_GRID": "2"}}},
+            {"shape": "tp4-ring", "set": {"serve_args": ["--max-num-seqs", "64"]}},
+            {"shape": "tp4-ring", "set": {"distributed": {"master_addr": ""}}},
+            {"shape": "tp4-ring", "model": "other"},
+        ):
+            with tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                (root / "config").mkdir()
+                (root / recipe.SITE_FILE).write_text(json.dumps(site))
+                with self.assertRaises(SystemExit):
+                    recipe.site_settings(root)
+
     def test_the_helper_resolves_the_default_shape_when_the_site_names_none(self):
         spark = load_spark()
         with mock.patch.object(spark.cluster_recipe, "site_shape", return_value=None):

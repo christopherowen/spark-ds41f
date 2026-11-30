@@ -119,7 +119,10 @@ These compare each node with the kernel policy in
 The 64 KiB kernel and memory saver are recommended for the 1M-context profiles,
 so `doctor --live` and `cluster start` warn when a node runs a 4 KiB kernel or
 lacks the memory saver, while still requiring all nodes in the cluster to agree
-with one another.
+with one another: `cluster start` refuses nodes whose kernel release or page size
+differ. A node on a kernel release other than the profile's, at the profile's
+page size, runs a kernel that is not qualified here; that is a warning and no
+fault while every node runs it.
 
 ### Fabric
 
@@ -165,6 +168,8 @@ name only and a request for the steered name is refused as an unknown model. The
 warning names the nodes and prints the `hf download` command for the pinned revision
 ([setup](setup.md#glp-steering-file)); `doctor --live` compares a running cluster
 with the same profile, so one started without the file passes with the same warning.
+It is the only finding: the steered name and its `WEIGHTLESS_STEER_*` variables
+are then not reported as drift from the qualified profile.
 A file that is present and whose sha256 is not `glp.sha256` is an error: the
 engine would steer with something other than the pinned vector.
 
@@ -248,17 +253,23 @@ a start cannot survive, on every node, and refuses to launch on any failure:
 - local `doctor` is clean and the local checkout has no uncommitted files;
 - each node's checkout is at the same commit, clean, and its `origin` is the
   deployment repository;
-- the profile's kernel requirements (above);
+- the profile's kernel requirements (above), as warnings, and every node on the
+  same kernel release and page size, as a problem;
 - the RDMA devices, their GIDs, any pinned GID slot and the cable subnets (above). On more than one node,
   every RoCE interface the profile uses needs its `roce_subnets` entry: without
   it the start could not tell a triangle from a ring;
 - `bin/spark doctor` passes on the node itself;
-- every mount source exists (writable for read-write mounts);
+- every mount source exists (writable for read-write mounts). `cluster sync`
+  creates the ones the checkout holds, such as the JIT cache;
+- the model's snapshot is on the node with its `config.json` and every weight
+  shard its index lists (names and sizes only; nothing is hashed);
 - the `glp` file, if the profile has one: where a node lacks it the start warns and
   serves the stock model only; where it is present it has `glp.sha256` and the
   image's own GLP reader accepts it on the head (above);
 - the image is present with the expected tree labels;
-- no container with the serving name exists unless you pass `--replace`;
+- no container with the serving name exists unless you pass `--replace`. The
+  refusal says whether it is running (serving, or an earlier start still
+  compiling kernels) or stopped (left by an earlier start or stop);
 - passwordless `sudo` works (the memory guards need it).
 
 The plan, without `--apply`, opens with the live engine (state, shape, image and

@@ -285,8 +285,13 @@ def qualified_recipe_problems(cluster: dict, nodes: dict, upstreams: dict) -> li
 
     if shape_str and stem:
         ref = _qualified_reference(cluster, shape_str, stem)
+        if ref is not None and ref.get("glp") and not cluster.get("glp"):
+            # A site without the GLP file serves the stock name alone (without_missing_glp
+            # says so once); the steered name and its variables are then not drift.
+            ref = cluster_recipe.without_glp(ref)
         if ref is not None:
-            ignored = _RENDERED_ENV_KEYS | checked_keys
+            # The socket interface names are the site's own (config/site.json), not drift.
+            ignored = _RENDERED_ENV_KEYS | checked_keys | set(cluster_recipe.SITE_ENVIRONMENT_KEYS)
             actual_env = {
                 str(k): str(v)
                 for k, v in env.items()
@@ -1577,6 +1582,7 @@ def live_doctor(cluster: dict, nodes: dict) -> list[str]:
         _, hcas = roce_gid_setting(cluster, node)
         gids = remote_shell(nodes, node, roce_gid_query(hcas))
         problems.extend(roce_gid_findings(cluster, node, gids.stdout, hcas=hcas))
+        problems.extend(node_model_problems(cluster, nodes, node))
         problems.extend(node_glp_problems(cluster, nodes, node))
         problems.extend(node_drafter_problems(cluster, nodes, node))
         result = run_ssh(nodes, node, "docker", "inspect", name)
@@ -1902,7 +1908,8 @@ def command_site_shape(args: argparse.Namespace) -> int:
         print(f"would name this site {args.name} ({entry['nodes']} nodes, {entry['fabric']['transport']}, node map "
               f"{entry.get('nodes_config', NODES_FILE)}); pass --apply, then `cluster sync` and `doctor --live`")
         return 0
-    (ROOT / cluster_recipe.SITE_FILE).write_text(json.dumps({"shape": args.name}, indent=2) + "\n", encoding="utf-8")
+    site = {**cluster_recipe.site_file(ROOT), "shape": args.name}
+    (ROOT / cluster_recipe.SITE_FILE).write_text(json.dumps(site, indent=2) + "\n", encoding="utf-8")
     print(f"this site is cabled as {args.name}; run `cluster sync` to copy it and `doctor --live` to check the links")
     return 0
 
