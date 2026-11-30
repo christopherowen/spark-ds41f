@@ -263,6 +263,40 @@ def remote_runtime_problems(
         return [problem for node_problems in findings for problem in node_problems]
 
 
+def existing_container_message(name: str, inspection: str) -> str:
+    """Why a start refuses a container that is already there, and what to do about it.
+
+    A running one is an engine that serves or is still starting (a first start compiles
+    every kernel and is quiet for a long time); a stopped one is what an earlier start or
+    stop left for inspection."""
+    try:
+        state = json.loads(inspection)[0]["State"]
+    except (ValueError, LookupError, TypeError):
+        state = {}
+    if state.get("Running"):
+        return (
+            f"container {name} is already running (since {state.get('StartedAt', 'an unknown time')}): "
+            "it is serving, or an earlier start is still compiling kernels. Check it with "
+            "`doctor --live`; to stop it and start again, pass --replace"
+        )
+    return (
+        f"a stopped container {name} is left from an earlier start or stop; "
+        "pass --replace to remove it and start again"
+    )
+
+
+def checkout_mount_sources(cluster: dict, checkout: str) -> list[str]:
+    """The read-write mount sources the profile keeps inside the deployment checkout (the
+    JIT cache). They are git-ignored, so a fresh clone lacks them; `cluster sync` creates
+    them with the checkout. A source anywhere else is the site's to provide."""
+    inside = []
+    for source, _, mode in cluster["container"]["mounts"]:
+        directory = PurePosixPath(host_path(cluster, source))
+        if mode == "rw" and ".." not in directory.parts and PurePosixPath(checkout) in directory.parents:
+            inside.append(str(directory))
+    return inside
+
+
 def mount_test_script(cluster: dict) -> str:
     """One remote script testing every mount source (writable for rw, readable for ro)."""
     lines = []
@@ -338,7 +372,12 @@ def node_runtime_problems(
     mounts = run_ssh(nodes, node, "sh", "-c", mount_test_script(cluster))
     for line in mounts.stdout.splitlines():
         mode, _, source = line.partition(" ")
-        problems.append(f"{node['name']}: {mode} mount source is unavailable: {source}")
+        hint = (
+            f" (`cluster sync --apply` creates it, or run `mkdir -p {source}` on the node)"
+            if source in checkout_mount_sources(cluster, repository_path(cluster)) else ""
+        )
+        problems.append(f"{node['name']}: {mode} mount source is unavailable: {source}{hint}")
+    problems.extend(node_model_problems(cluster, nodes, node))
     problems.extend(node_glp_problems(cluster, nodes, node))
     image = run_ssh(
         nodes,
@@ -373,9 +412,7 @@ def node_runtime_problems(
                 problems.append(finding if node["head"] else Drift(finding))
     existing = run_ssh(nodes, node, "docker", "inspect", name)
     if existing.returncode == 0 and not allow_existing:
-        problems.append(
-            f"{node['name']}: container {name} already exists; use --replace explicitly"
-        )
+        problems.append(f"{node['name']}: {existing_container_message(name, existing.stdout)}")
     # --replace replaces only a container of this profile's name: an engine serving under
     # another (an arm from before the rename to spark-ds41f, or after it) would keep the GPU.
     others = run_ssh(nodes, node, "docker", "ps", *serving_filters(cluster),
@@ -393,6 +430,30 @@ def node_runtime_problems(
     return problems
 
 
+def kernel_agreement_problems(nodes: dict) -> list[str]:
+    """Every rank on one kernel and one page size.
+
+    The recipe is qualified on one kernel; a node on another is a warning, because a newer
+    kernel is unqualified rather than known bad. Ranks that differ from each other are a
+    problem whatever they run: mixed rank state is what makes a cluster slow or wrong
+    without saying why. A node that cannot be read is another check's to report."""
+    if len(nodes["nodes"]) < 2:
+        return []
+    with concurrent.futures.ThreadPoolExecutor(max_workers=len(nodes["nodes"])) as pool:
+        results = list(pool.map(
+            lambda node: run_ssh(nodes, node, "sh", "-c", "uname -r; getconf PAGESIZE"), nodes["nodes"]))
+    running = {}
+    for node, result in zip(nodes["nodes"], results):
+        lines = result.stdout.split()
+        if result.returncode == 0 and len(lines) == 2:
+            running[node["name"]] = f"{lines[0]} with {lines[1]}-byte pages"
+    if len(set(running.values())) < 2:
+        return []
+    return ["the nodes run different kernels: "
+            + ", ".join(f"{name} {kernel}" for name, kernel in running.items())
+            + "; boot every node into the same kernel before starting"]
+
+
 def start_findings(
     cluster: dict, nodes: dict, upstreams: dict, *, allow_existing: bool, cluster_config: str
 ) -> list[str]:
@@ -400,6 +461,7 @@ def start_findings(
     against this checkout's commit. They only read, so the plan makes them too."""
     return [
         *local_deployment_problems(cluster, nodes, upstreams),
+        *kernel_agreement_problems(nodes),
         *remote_runtime_problems(cluster, nodes, repository_revision(),
                                  allow_existing=allow_existing, cluster_config=cluster_config),
     ]
@@ -562,6 +624,11 @@ def command_cluster_sync(args: argparse.Namespace) -> int:
                 if copied.returncode:
                     detail = copied.stderr.strip() or copied.stdout.strip()
                     raise RuntimeError(f"{node['name']}: cannot copy {relative}: {detail}")
+            for directory in checkout_mount_sources(cluster, path):
+                made = run_ssh(nodes, node, "mkdir", "-p", directory)
+                if made.returncode:
+                    detail = made.stderr.strip() or made.stdout.strip()
+                    raise RuntimeError(f"{node['name']}: cannot create {directory}: {detail}")
             doctor = run_ssh(
                 nodes,
                 node,
@@ -719,6 +786,18 @@ def defragment_buddy_memory(nodes: dict, target_nodes: list[dict]) -> None:
         print(f"WARN: {warning}", file=sys.stderr, flush=True)
 
 
+STARTUP_REPORT_SECONDS = 60
+
+
+def startup_progress(nodes: dict, head: dict, name: str, elapsed: int) -> str:
+    """One line for a start that is still running: the time so far and the head rank's
+    latest log line, so a long kernel compilation does not read as a hang."""
+    logs = run_ssh(nodes, head, "docker", "logs", "--tail", "1", name)
+    lines = (logs.stdout or logs.stderr).strip().splitlines()
+    latest = lines[-1].strip()[:160] if lines else "no log line yet"
+    return f"still starting after {elapsed // 60}m{elapsed % 60:02d}s; {head['name']}: {latest}"
+
+
 def wait_for_api(cluster: dict, nodes: dict) -> None:
     head = next(node for node in nodes["nodes"] if node["head"])
     name = cluster["container"]["name"]
@@ -726,8 +805,18 @@ def wait_for_api(cluster: dict, nodes: dict) -> None:
     timeout = int(cluster["deployment"]["ready_timeout_seconds"])
     deadline = time.monotonic() + timeout
     unreachable_since: dict[str, float] = {}
-    print(f"waiting up to {timeout}s for {head['name']} API readiness", flush=True)
+    print(
+        f"waiting up to {timeout}s for {head['name']} API readiness. A first start compiles "
+        "every kernel into the JIT cache and can take 45 minutes; later starts take about "
+        "two minutes. Leave it running: a second `cluster start` does not speed it up",
+        flush=True,
+    )
+    started = time.monotonic()
+    next_report = started + STARTUP_REPORT_SECONDS
     while time.monotonic() < deadline:
+        if time.monotonic() >= next_report:
+            next_report += STARTUP_REPORT_SECONDS
+            print(startup_progress(nodes, head, name, int(time.monotonic() - started)), flush=True)
         unavailable = False
         for node in nodes["nodes"]:
             state = run_ssh(

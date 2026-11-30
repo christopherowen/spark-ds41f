@@ -298,6 +298,23 @@ reboot:
 
 Skip this stage for the `tp3-triangle-4k` shape.
 
+Two things about the kernel, for every shape:
+
+- **Every node runs the same kernel.** This is the rule that matters most.
+  `cluster start` and `doctor --live` refuse nodes that differ in kernel release
+  or page size, whatever they run.
+- **`7.0.0-1019` is the kernel this recipe is qualified on, not the only one that
+  works.** A newer kernel is unqualified here, not known bad: the check for it is
+  a warning. Units that ship on a later kernel (`7.0.0-1025`, for example) can
+  install the pinned packages beside it; they are in `apt`, and installing them
+  removes nothing. The 64 KiB shapes also need the 64 KiB flavour and a memory
+  saver built for the kernel they boot.
+
+Under Secure Boot, the signed modules of this stage and of
+[fan control](#fan-floor-control) need a signing key enrolled once per node, at
+a firmware screen during a reboot: plan for a keyboard and display, or a KVM, at
+each node that one time.
+
 The 64 KiB profiles run Ubuntu's `7.0.0-1019-nvidia-64k` kernel with NVIDIA
 580.178.04 and the memory saver, a patched, signed `nvidia-uvm` DKMS module
 that stops GPU page tables wasting whole 64 KiB pages. The exact package
@@ -411,7 +428,10 @@ so every node needs `lldpd` running (`sudo apt install lldpd`); without it
 discovery reports every port as unresolved and writes no node map. Nothing that
 serves uses LLDP: a site that addresses its cables another way (by hand, or with
 NVIDIA Sync) writes the node map itself in [stage 4](#4-site-configuration), and
-`bin/spark doctor --live` then only warns that lldpd is missing. Discovery changes
+`bin/spark doctor --live` then only warns that lldpd is missing. NVIDIA Sync's
+Cluster Assistant is a supported way to do this stage: set MTU 9000 in the
+netplan it generates, and keep the `cluster_details.yaml` it saves, which
+[stage 4](#4-site-configuration) turns into the node map. Discovery changes
 nothing on a host:
 
 ```sh
@@ -470,7 +490,17 @@ Two files describe your site and stay out of git:
   aliases, because `name` is now the SSH target),
   its rank (the head is rank 0), management IP, `ssh_user`, and `roce_peer_hcas`:
   for each peer rank, the local RoCE devices cabled to it (`rdma link` shows them).
-  `sparknet topology discover` writes it. An optional `transfer_host` field per
+  `sparknet topology discover` writes it. A site set up with NVIDIA Sync
+  converts the Cluster Assistant's file instead; Sync does not record the
+  management addresses, so name one per device:
+
+  ```sh
+  scripts/sync_node_map.py cluster_details.yaml --out config/nodes.json \
+      --management-ip Spark-1=<ip> --management-ip Spark-2=<ip> --management-ip Spark-3=<ip>
+  ```
+
+  The first device is the head unless `--head` names another, and a four-node
+  ring is ranked round its cables. An optional `transfer_host` field per
   node overrides the host used only for bulk copies (image distribution and the
   lab's kernel bundles, inputs and profiler traces). Setting `transfer_host` to
   the node's name on a CX7 link cabled to the head (the `dgxN-internal` names in
@@ -482,16 +512,40 @@ Two files describe your site and stay out of git:
   `config/site.json`, which `cluster sync` copies to every node. Every command
   then resolves the recipe at that shape; `--shape NAME` overrides it. A site
   that names none gets the recipe's `default_shape`, `tp4-ring`.
-- **The recipe.** In `config/cluster.json`, set `distributed.master_addr` to the head's management IP,
-  `host.home` only if the nodes' home directory is not the node user's own (it is `$HOME`: on a node,
-  the shell's home directory; from a controller elsewhere, `/home/<ssh_user>` of the node map),
-  `deployment.path` if every node keeps this checkout somewhere other than
-  `{home}/projects/spark-ds41f`, `deployment.repository` if you use a fork (the launch checks every node's
-  `origin` against it), and the interface names in `GLOO_SOCKET_IFNAME`, `NCCL_SOCKET_IFNAME`,
-  `TP_SOCKET_IFNAME` (sparknet renders `NCCL_IB_HCA` from the node map). Keep `distributed.master_port` below
-  the head's ephemeral port range (`sysctl net.ipv4.ip_local_port_range`);
-  inside it, an outgoing connection can take the port and the head fails to
-  start.
+- **The recipe.** `config/cluster.json` needs no edit for a site cabled and
+  addressed as this guide describes. The head's address
+  (`distributed.master_addr`) comes from the node map's head node, and the home
+  directory (`host.home`) is `$HOME`: on a node, the shell's home directory; from a
+  controller elsewhere, `/home/<ssh_user>` of the node map.
+- **What differs at your site.** The values that name a site, not the engine, go
+  under `set` in the same git-ignored `config/site.json`, beside the shape:
+
+  ```json
+  {
+    "shape": "tp4-ring",
+    "set": {
+      "environment": {
+        "GLOO_SOCKET_IFNAME": "enP7s7",
+        "NCCL_SOCKET_IFNAME": "enP7s7",
+        "TP_SOCKET_IFNAME": "enP7s7"
+      }
+    }
+  }
+  ```
+
+  `set` may name `distributed.master_addr` (a head address other than the node
+  map's), `host.home` (a home directory that is not the node user's own),
+  `deployment.path` (a checkout somewhere other than
+  `{home}/projects/spark-ds41f`), `deployment.repository` and `deployment.branch`
+  (a fork; the launch checks every node's `origin` against it), and the three
+  socket interface names above (the wired management interface, when yours is
+  not `enP7s7`). Nothing else: any other change to the recipe changes what is
+  served, and is a commit ([below](#carrying-a-site-change-of-your-own)).
+  `bin/spark site shape NAME --apply` keeps `set`, and `cluster sync` copies the
+  file to every node, so no commit and no fork is needed for these. Keep
+  `distributed.master_port` below the head's ephemeral port range
+  (`sysctl net.ipv4.ip_local_port_range`); inside it, an outgoing connection can
+  take the port and the head fails to start.
 
 Node paths in a profile take two placeholders: `{home}` is `host.home`, and
 `{checkout}` is `deployment.path`, which itself names only `{home}`. The JIT
@@ -537,15 +591,16 @@ profile, so the change is visible in its report before the next start.
 
 `build image --apply`, `cluster sync --apply` and `cluster start --apply` refuse a
 checkout with uncommitted files on any node, and `cluster sync` deploys only a
-commit published on `origin`: every node runs a commit anyone can name. A change
-you keep for your site therefore lives on a branch of your own fork, not in the
-working tree:
+commit published on `origin`: every node runs a commit anyone can name. The
+[site settings](#4-site-configuration) of `config/site.json` are not such a
+change: they are git-ignored and need no commit. Any other change you keep for
+your site lives on a branch of your own fork, not in the working tree:
 
 1. Fork the repository, commit the change on a branch (for example `site`), and
    push it to the fork.
-2. In `config/cluster.json`, set `deployment.repository` to the fork's URL and
-   `deployment.branch` to that branch. Point every node's `origin` at the fork
-   (`git remote set-url origin <fork>`); the launch checks each against
+2. In `config/site.json`, set `deployment.repository` to the fork's URL and
+   `deployment.branch` to that branch under `set`. Point every node's `origin` at
+   the fork (`git remote set-url origin <fork>`); the launch checks each against
    `deployment.repository`.
 3. Deploy the branch's commit: `bin/spark --cluster-config <profile> cluster sync --apply`
    from the head's checkout on that branch.
@@ -568,6 +623,12 @@ mounts:
 hf download deepseek-ai/DeepSeek-V4.1-Flash-1017 \
   --revision 1bae0e1088993b9b82de08f59de5be5a34e42170
 ```
+
+`bin/spark doctor --live` and `cluster start` check the snapshot on every node:
+that the pinned revision is there, with its `config.json` and every weight shard
+its index lists, and no link to a file the cache lacks. The check reads names and
+sizes and hashes nothing, so a download cut short or an earlier revision shows
+here, with the `hf download` command, rather than at the first start.
 
 The profile (`models.v41-flash-1017` in [config/cluster.json](../config/cluster.json))
 mounts the whole hub cache, because recent `hf` versions link a repository's blobs
@@ -646,8 +707,13 @@ Revert: `docker image rm "$image"` on each node.
 
 ## 7. First start
 
-The first start JIT-compiles kernels into `cache/spark-ds41f/jit/`, so it takes
-longer than later ones.
+The first start JIT-compiles every kernel into `cache/spark-ds41f/jit/`. Expect it
+to take up to 45 minutes on four nodes; a first install of the ring reported
+2,700 s. Later starts read the cache and are ready in about two minutes.
+`cluster start` prints a line every minute with the time so far and the head
+rank's latest log line, and gives up after `deployment.ready_timeout_seconds`
+(3,600). Leave it running: a second `cluster start` beside it is refused, because
+the first one's container is already there.
 
 From the head node, with a clean checkout of a published commit:
 
@@ -671,6 +737,11 @@ The API is OpenAI-compatible on the head node's port 8000, model
 `deepseek-v4.1-flash`. Reasoning is on by default; pass
 `"chat_template_kwargs": {"thinking": false}` to turn it off per request.
 
+A start that finds the profile's container on a node refuses and says which case
+it is: a running container (the engine is serving, or an earlier start is still
+compiling) or a stopped one left by an earlier start or stop. Pass `--replace` to
+`cluster start` to remove it and start again.
+
 Stop: `bin/spark --cluster-config <profile> cluster stop --apply`, with the
 profile the engine was started from (the plan names it). It stops the exact
 containers and their memory guards and keeps the containers for inspection. It
@@ -692,7 +763,19 @@ node of the profile can be reached and none runs a serving container. Without
 
 ## 8. Verify
 
-From the head node, against the running, otherwise idle service:
+First, one request from the head node:
+
+```sh
+curl -s http://127.0.0.1:8000/v1/chat/completions -H 'Content-Type: application/json' -d '{
+  "model": "deepseek-v4.1-flash",
+  "messages": [{"role": "user", "content": "Say hello in five words."}],
+  "max_tokens": 64,
+  "chat_template_kwargs": {"thinking": false}
+}'
+```
+
+A JSON reply with a `choices` entry means the cluster serves. Then measure it,
+from the head node, against the running, otherwise idle service:
 
 ```sh
 bin/spark bench

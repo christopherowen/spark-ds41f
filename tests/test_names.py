@@ -121,6 +121,9 @@ def start_problems(cluster: dict, ps: str, image_labels: dict | None = None) -> 
             return subprocess.CompletedProcess(command, 0, labels, "")
         if command[:2] == ("docker", "inspect"):
             return subprocess.CompletedProcess(command, 1, "", "no such container")
+        if command[:3] == ("python3", "-c", spark._NODE_MODEL_CHECK):
+            complete = {"config": True, "shards": 1, "dangling": [], "absent": []}
+            return subprocess.CompletedProcess(command, 0, json.dumps(complete), "")
         return subprocess.CompletedProcess(command, 0, "", "")
 
     cluster = copy.deepcopy(cluster)
