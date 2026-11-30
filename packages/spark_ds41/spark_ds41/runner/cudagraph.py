@@ -65,8 +65,6 @@ class _PriorityCUDAGraphExec:
 
 
 def _profiling_cudagraph_managers(runner) -> list:
-    from vllm.v1.worker.gpu.cudagraph_utils import CudaGraphManager
-
     managers = []
     if getattr(runner, "cudagraph_manager", None) is not None:
         managers.append(runner.cudagraph_manager)
@@ -75,11 +73,13 @@ def _profiling_cudagraph_managers(runner) -> list:
         for candidate in vars(speculator).values():
             manager = (
                 candidate
-                if isinstance(candidate, CudaGraphManager)
+                if hasattr(candidate, "pool")
                 else getattr(candidate, "manager", None)
             )
-            if isinstance(manager, CudaGraphManager) and all(
-                manager is not existing for existing in managers
+            if (
+                manager is not None
+                and hasattr(manager, "pool")
+                and all(manager is not existing for existing in managers)
             ):
                 managers.append(manager)
     return managers

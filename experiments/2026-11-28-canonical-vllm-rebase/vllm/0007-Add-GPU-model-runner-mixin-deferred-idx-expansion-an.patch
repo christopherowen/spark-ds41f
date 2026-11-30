@@ -1,4 +1,4 @@
-From 4d5f5b123825e7aadfaf74af9312b7f893461b3f Mon Sep 17 00:00:00 2001
+From 5fc8182f498633eb2ffe792f3cc60b6baa567ffb Mon Sep 17 00:00:00 2001
 From: Christopher Owen <3221756+christopherowen@users.noreply.github.com>
 Date: Mon, 30 Nov 2026 03:42:15 +0100
 Subject: [PATCH 7/9] Add GPU model runner mixin, deferred idx expansion, and
@@ -22,7 +22,7 @@ Upstream status: Deferred idx expansion candidate for upstream; runner mixin loc
  vllm/compilation/cuda_graph.py               |  20 +-
  vllm/v1/worker/gpu/async_utils.py            | 107 +-
  vllm/v1/worker/gpu/buffer_utils.py           |  99 +-
- vllm/v1/worker/gpu/cudagraph_utils.py        | 518 ++++++++--
+ vllm/v1/worker/gpu/cudagraph_utils.py        | 527 ++++++++--
  vllm/v1/worker/gpu/input_batch.py            | 251 ++++-
  vllm/v1/worker/gpu/kv_connector.py           |   2 +-
  vllm/v1/worker/gpu/model_runner.py           | 978 +++++++++++++++----
@@ -32,7 +32,7 @@ Upstream status: Deferred idx expansion candidate for upstream; runner mixin loc
  vllm/v1/worker/gpu/sample/sampler.py         |   7 +
  vllm/v1/worker/gpu/spec_decode/__init__.py   |  11 +
  vllm/v1/worker/gpu/states.py                 |  32 +-
- 14 files changed, 2145 insertions(+), 343 deletions(-)
+ 14 files changed, 2154 insertions(+), 343 deletions(-)
 
 diff --git a/vllm/compilation/breakable_cudagraph.py b/vllm/compilation/breakable_cudagraph.py
 index d3901a07c..06d85b77f 100644
@@ -533,7 +533,7 @@ index 8ebbc8ba6..3af738d40 100644
              t.clear_staged_writes()
  
 diff --git a/vllm/v1/worker/gpu/cudagraph_utils.py b/vllm/v1/worker/gpu/cudagraph_utils.py
-index fe2fbfdbf..1a8b43fb5 100644
+index fe2fbfdbf..3b49d8f7f 100644
 --- a/vllm/v1/worker/gpu/cudagraph_utils.py
 +++ b/vllm/v1/worker/gpu/cudagraph_utils.py
 @@ -6,6 +6,7 @@ from collections import defaultdict
@@ -1177,7 +1177,7 @@ index fe2fbfdbf..1a8b43fb5 100644
  
          manager = runner.cudagraph_manager
          assert manager is not None
-@@ -1059,14 +1348,21 @@ def profile_cudagraph_memory(runner: "GPUModelRunner") -> int:
+@@ -1059,14 +1348,26 @@ def profile_cudagraph_memory(runner: "GPUModelRunner") -> int:
          # Don't count profiling captures; the real capture_model() runs later.
          saved_num_cudagraph_captured = compilation_counter.num_cudagraph_captured
          saved_capture_triggers = compilation_counter.num_gpu_runner_capture_triggers
@@ -1186,6 +1186,7 @@ index fe2fbfdbf..1a8b43fb5 100644
          all_wrappers: list[Any] = []
          original_pools: dict[int, Any] = {}
 -        speculator = runner.speculator
++        original_manager_pools: dict[int, Any] = {}
 +        speculator = getattr(runner, "speculator", None)
          spec_manager_names: list[str] = []
          try:
@@ -1194,13 +1195,17 @@ index fe2fbfdbf..1a8b43fb5 100644
              manager.pool = throwaway_pool
 +            graph_managers = _profiling_cudagraph_managers(runner)
 +            for graph_manager in graph_managers:
++                if graph_manager is not manager:
++                    original_manager_pools[id(graph_manager)] = getattr(
++                        graph_manager, "pool", saved_global_pool
++                    )
 +                graph_manager.pool = throwaway_pool
 +            if graph_managers:
 +                del graph_manager
              if manager.use_breakable_cg:
                  # Create the breakable runner before the wrapper pool swap so
                  # its pool is covered as well.
-@@ -1101,11 +1397,31 @@ def profile_cudagraph_memory(runner: "GPUModelRunner") -> int:
+@@ -1101,11 +1402,35 @@ def profile_cudagraph_memory(runner: "GPUModelRunner") -> int:
          finally:
              compilation_counter.num_cudagraph_captured = saved_num_cudagraph_captured
              compilation_counter.num_gpu_runner_capture_triggers = saved_capture_triggers
@@ -1225,6 +1230,10 @@ index fe2fbfdbf..1a8b43fb5 100644
 +                if hasattr(graph_manager, "graph_capture_resources"):
 +                    graph_manager.graph_capture_resources.clear()
 +                graph_manager._graphs_captured = False
++                if graph_manager is not manager:
++                    graph_manager.pool = original_manager_pools.get(
++                        id(graph_manager), saved_global_pool
++                    )
 +            for wrapper in list(CUDAGraphWrapper._all_instances) + list(
 +                BreakableCUDAGraphWrapper._all_instances
 +            ):
@@ -1235,7 +1244,7 @@ index fe2fbfdbf..1a8b43fb5 100644
              # Drop the speculator's cudagraph managers; the real
              # initialize_kv_cache re-creates them. Their profiling graphs
              # release the throwaway pool here rather than after the real init.
-@@ -1130,7 +1446,9 @@ def _extrapolate_full_graph_memory(mem_samples: list[int], total_graphs: int) ->
+@@ -1130,7 +1455,9 @@ def _extrapolate_full_graph_memory(mem_samples: list[int], total_graphs: int) ->
      return first_capture + (total_graphs - 1) * per_graph
  
  
@@ -1246,7 +1255,7 @@ index fe2fbfdbf..1a8b43fb5 100644
      """Allocate the smallest KV cache that still lets every graph be captured."""
      from vllm.v1.core.kv_cache_config_builder import get_kv_cache_config_builder
      from vllm.v1.core.kv_cache_planning import get_kv_cache_groups_from_builder
-@@ -1141,8 +1459,15 @@ def _init_minimal_kv_cache_for_profiling(runner: "GPUModelRunner") -> None:
+@@ -1141,8 +1468,15 @@ def _init_minimal_kv_cache_for_profiling(runner: "GPUModelRunner") -> None:
      )
      # At least one block per sequence is required to capture the graphs.
      min_blocks = (
@@ -1264,7 +1273,7 @@ index fe2fbfdbf..1a8b43fb5 100644
      )
      minimal_config = builder.get_kv_cache_config_from_groups(
          runner.vllm_config, kv_cache_groups, num_blocks=min_blocks
-@@ -1155,15 +1480,28 @@ def _init_minimal_kv_cache_for_profiling(runner: "GPUModelRunner") -> None:
+@@ -1155,15 +1489,28 @@ def _init_minimal_kv_cache_for_profiling(runner: "GPUModelRunner") -> None:
  def _teardown_profiling_state(runner: "GPUModelRunner") -> None:
      """Release the profiling KV cache and captured graphs while keeping model
      weights, so the real `initialize_kv_cache` starts from a clean slate."""
@@ -1293,7 +1302,7 @@ index fe2fbfdbf..1a8b43fb5 100644
      # Dropping the manager releases the profiling graphs and throwaway pool.
      runner.cudagraph_manager = None
      # Release encoder graphs captured during profiling; the real
-@@ -1176,8 +1514,74 @@ def _teardown_profiling_state(runner: "GPUModelRunner") -> None:
+@@ -1176,8 +1523,74 @@ def _teardown_profiling_state(runner: "GPUModelRunner") -> None:
      if (model := getattr(runner, "model", None)) is not None:
          layers = itertools.chain(layers, model.modules())
      clear_layer_kv_caches(layers)
