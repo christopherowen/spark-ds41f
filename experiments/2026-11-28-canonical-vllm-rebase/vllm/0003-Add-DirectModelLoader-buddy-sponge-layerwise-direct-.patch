@@ -1,6 +1,6 @@
-From b962dc5d890c9f5c5b374ba5713c264b15868b64 Mon Sep 17 00:00:00 2001
+From d154eed9dc56378523080353393b270a763adc9c Mon Sep 17 00:00:00 2001
 From: Christopher Owen <3221756+christopherowen@users.noreply.github.com>
-Date: Sun, 29 Nov 2026 16:50:07 +0100
+Date: Mon, 30 Nov 2026 03:42:15 +0100
 Subject: [PATCH 3/9] Add DirectModelLoader, buddy sponge, layerwise direct
  load, and dummy arena
 
@@ -555,3 +555,6 @@ index f79dca78d..7610ff142 100644
              # On ROCm, integer params (e.g. GPTQ qweight/qzeros) are left
              # as torch.empty() by default, giving non-deterministic values
              # across processes. Zero them for reproducibility.
+-- 
+2.43.0
+

@@ -1,6 +1,6 @@
-From 4f4e056dc5d419dfa11ff8dd35449979cd788c2d Mon Sep 17 00:00:00 2001
+From 019efcea95fd224a1bcdce3654beb910a1b7e953 Mon Sep 17 00:00:00 2001
 From: Christopher Owen <3221756+christopherowen@users.noreply.github.com>
-Date: Sun, 29 Nov 2026 16:50:07 +0100
+Date: Mon, 30 Nov 2026 03:42:15 +0100
 Subject: [PATCH 2/9] Add sparknet one-shot RoCE collectives, ring relay, and
  SHM spin wakeups
 
@@ -684,3 +684,6 @@ index a5edf716a..ea426471d 100644
          # Broadcast.
          torch.distributed.broadcast(
              input_, src=self.ranks[src], group=self.device_group
+-- 
+2.43.0
+

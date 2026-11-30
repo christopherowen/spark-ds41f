@@ -1,7 +1,7 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From de395d4b177726d6a68a5b7581a63dedcad4c537 Mon Sep 17 00:00:00 2001
 From: Christopher Owen <3221756+christopherowen@users.noreply.github.com>
-Date: Sun, 29 Nov 2026 16:50:07 +0100
-Subject: [PATCH] Add Spark runtime configuration, environment flags, and
+Date: Mon, 30 Nov 2026 03:42:14 +0100
+Subject: [PATCH 1/9] Add Spark runtime configuration, environment flags, and
  sampling params
 
 Pin tilelang==0.1.16 in requirements/cuda.txt and expose Spark DS4.1 runtime
@@ -78,14 +78,14 @@ index 30690dd10..c873e2d7c 100644
          out,
          input_ids,
 diff --git a/vllm/config/compilation.py b/vllm/config/compilation.py
-index 1ceca059e..198701294 100644
+index 1ceca059e..97fd9801c 100644
 --- a/vllm/config/compilation.py
 +++ b/vllm/config/compilation.py
 @@ -963,6 +963,7 @@ class CompilationConfig:
      model code, e.g., Attention, FusedMOE when dp_size>1."""
  
      static_all_moe_layers: list[str] = field(default_factory=list, init=False)
-+    uses_legacy_cudagraph_sizes: bool = field(default=False, init=False, repr=False)
++    uses_legacy_cudagraph_sizes: bool = field(default=False, repr=False)
      """The names of all the MOE layers in the model
      """
  

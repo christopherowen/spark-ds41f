@@ -293,3 +293,107 @@ def test_async_scheduler_check_aligned_prefill_chunks() -> None:
     sched.max_num_scheduled_tokens = 6144
     with pytest.raises(ValueError, match="aligned prefill chunks"):
         sched._check_aligned_prefill_chunks()
+
+
+def test_legacy_cudagraph_flag_survives_replace_and_sonar_prom_compat(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from dataclasses import replace
+
+    import prometheus_client
+
+    from vllm.config.compilation import CUDAGraphMode, CompilationConfig
+    from vllm.v1.spec_decode.metrics import SpecDecodingProm, SpecDecodingStats
+
+    cc = CompilationConfig(
+        cudagraph_mode=CUDAGraphMode.FULL_AND_PIECEWISE,
+        cudagraph_capture_sizes=[1, 2, 4, 8, 16],
+    )
+    cc.uses_legacy_cudagraph_sizes = True
+    assert replace(cc).uses_legacy_cudagraph_sizes is True
+
+    reg = prometheus_client.CollectorRegistry()
+    spec_cfg = SimpleNamespace(num_speculative_tokens=3)
+    prom = SpecDecodingProm(
+        spec_cfg, ["engine"], {0: ["0"]}, registry=reg
+    )
+    stats = SpecDecodingStats.new(3)
+    stats.observe_draft_stats_per_req(
+        num_draft_tokens=3, num_accepted_tokens=1, num_verified_tokens=2
+    )
+    prom.observe(stats, 0)
+    samples = {
+        (s.name, s.labels.get("position")): s.value
+        for m in reg.collect()
+        for s in m.samples
+    }
+    assert samples[("vllm:spec_decode_num_verified_tokens_per_pos_total", "0")] == 1.0
+    assert samples[("vllm:spec_decode_num_verified_tokens_per_pos_total", "1")] == 1.0
+    assert samples[("vllm:spec_decode_num_verified_tokens_per_pos_total", "2")] == 0.0
+    assert samples[("vllm:spec_decode_num_draft_tokens_per_pos_total", "0")] == 1.0
+    assert samples[("vllm:spec_decode_num_draft_tokens_per_pos_total", "1")] == 1.0
+    assert samples[("vllm:spec_decode_num_draft_tokens_per_pos_total", "2")] == 0.0
+
+
+def test_prompt_logprob_chunking_releases_logits_and_renderer_lazy_pool(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import inspect
+
+    import psutil
+    import torch
+
+    from spark_ds41.sampling import prompt_logprob as plp_mod
+    from vllm.renderers.base import BaseRenderer
+
+    # BaseRenderer must use lazy copies=0 when pool_workers > 1
+    src = inspect.getsource(BaseRenderer.__init__)
+    assert "0 if pool_workers > 1 else 1" in src
+
+    # compute_prompt_logprobs_with_chunking must not hold two chunks' logits alive simultaneously
+    live_logits = 0
+    peak_live_logits = 0
+
+    class TrackedLogits:
+        def __init__(self, t: torch.Tensor):
+            nonlocal live_logits, peak_live_logits
+            self.t = t
+            live_logits += 1
+            peak_live_logits = max(peak_live_logits, live_logits)
+
+        def __del__(self):
+            nonlocal live_logits
+            live_logits -= 1
+
+    monkeypatch.setattr(
+        plp_mod.tilelang_topk_ids,
+        "logprob_token_ids",
+        lambda logits, k, sampled, out: out.zero_(),
+    )
+    monkeypatch.setattr(
+        plp_mod.tilelang_logprob,
+        "prompt_scores_and_ranks",
+        lambda logits, selected, scores, ranks, logits_mode=False: (
+            scores.zero_(),
+            ranks.zero_(),
+        ),
+    )
+    emptied: list[bool] = []
+    monkeypatch.setattr(torch.cuda, "empty_cache", lambda: emptied.append(True))
+    monkeypatch.setattr(
+        psutil,
+        "virtual_memory",
+        lambda: SimpleNamespace(available=5 * (1024**3)),
+    )
+
+    rows = 2500
+    prompt_ids = torch.zeros(rows, dtype=torch.int64)
+    hidden = torch.zeros((rows, 8), dtype=torch.bfloat16)
+    plp_mod.compute_prompt_logprobs_with_chunking(
+        prompt_ids,
+        hidden,
+        lambda h: TrackedLogits(torch.zeros((h.shape[0], 16), dtype=torch.float32)),
+        num_prompt_logprobs=5,
+    )
+    assert peak_live_logits == 1
+    assert live_logits == 0

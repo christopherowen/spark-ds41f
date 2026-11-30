@@ -218,6 +218,13 @@ def compute_prompt_logprobs_with_chunking(
             ranks[start:end],
             logits_mode=logits_mode,
         )
+        del logits
+
+    if rows >= CHUNK_SIZE and prompt_token_ids.is_cuda:
+        import psutil
+
+        if psutil.virtual_memory().available < 8 * (1024**3):
+            torch.cuda.empty_cache()
 
     return token_ids, scores, ranks
 

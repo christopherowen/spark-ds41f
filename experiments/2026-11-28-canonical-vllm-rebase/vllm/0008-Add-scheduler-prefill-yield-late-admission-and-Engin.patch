@@ -1,8 +1,8 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From a58b998944568e83bdac4b4ed64e6db2530c8798 Mon Sep 17 00:00:00 2001
 From: Christopher Owen <3221756+christopherowen@users.noreply.github.com>
-Date: Mon, 30 Nov 2026 00:30:54 +0100
-Subject: [PATCH] Add scheduler prefill-yield, late admission, and EngineCore
- fork startup
+Date: Mon, 30 Nov 2026 03:42:15 +0100
+Subject: [PATCH 8/9] Add scheduler prefill-yield, late admission, and
+ EngineCore fork startup
 
 Delegate prefill-yield fairness and late request admission hooks from Scheduler
 to SparkSchedulerMixin, and allow EngineCoreProc to fork before CUDA is
@@ -28,9 +28,10 @@ Upstream status: Local scheduler and startup seam.
  vllm/v1/metrics/stats.py              |  63 +++++
  vllm/v1/outputs.py                    |   9 +-
  vllm/v1/request.py                    |   9 +
+ vllm/v1/spec_decode/metrics.py        |  17 ++
  vllm/v1/structured_output/__init__.py |  40 ++-
  vllm/v1/utils.py                      |  86 +++++++
- 15 files changed, 684 insertions(+), 59 deletions(-)
+ 16 files changed, 701 insertions(+), 59 deletions(-)
 
 diff --git a/vllm/outputs.py b/vllm/outputs.py
 index f216bf974..44ca9d472 100644
@@ -1233,6 +1234,48 @@ index bbda79ad6..54de5f8ab 100644
  
          # Prompt block hashes precomputed by the frontend; the hasher continues
          # from the first block they don't cover. Hidden from the cyclic GC: it
+diff --git a/vllm/v1/spec_decode/metrics.py b/vllm/v1/spec_decode/metrics.py
+index 2ee5117a6..ba77674e7 100644
+--- a/vllm/v1/spec_decode/metrics.py
++++ b/vllm/v1/spec_decode/metrics.py
+@@ -279,6 +279,9 @@ class SpecDecodingProm:
+         self.counter_spec_decode_num_verified_tokens_per_pos: dict[
+             int, list[prometheus_client.Counter]
+         ] = {}
++        self.counter_spec_decode_num_draft_tokens_per_pos: dict[
++            int, list[prometheus_client.Counter]
++        ] = {}
+         if not is_diffusion:
+             assert speculative_config is not None
+             num_spec_tokens = speculative_config.num_speculative_tokens
+@@ -303,6 +306,16 @@ class SpecDecodingProm:
+                     verified_counter, per_engine_labelvalues, num_spec_tokens
+                 )
+             )
++            draft_pos_counter = self._counter_cls(
++                name="vllm:spec_decode_num_draft_tokens_per_pos",
++                documentation="Verified draft tokens per draft position.",
++                labelnames=pos_labelnames,
++            )
++            self.counter_spec_decode_num_draft_tokens_per_pos = (
++                create_metric_per_engine_and_pos(
++                    draft_pos_counter, per_engine_labelvalues, num_spec_tokens
++                )
++            )
+ 
+     def observe(self, spec_decoding_stats: SpecDecodingStats, engine_idx: int = 0):
+         if not self.spec_decoding_enabled:
+@@ -324,6 +337,10 @@ class SpecDecodingProm:
+             self.counter_spec_decode_num_verified_tokens_per_pos.get(engine_idx, [])
+         ):
+             counter.inc(spec_decoding_stats.num_verified_tokens_per_pos[pos])
++        for pos, counter in enumerate(
++            self.counter_spec_decode_num_draft_tokens_per_pos.get(engine_idx, [])
++        ):
++            counter.inc(spec_decoding_stats.num_verified_tokens_per_pos[pos])
+         for pos, counter in enumerate(
+             self.counter_spec_decode_num_accepted_tokens_per_pos.get(engine_idx, [])
+         ):
 diff --git a/vllm/v1/structured_output/__init__.py b/vllm/v1/structured_output/__init__.py
 index 8f6537687..b539d1c50 100644
 --- a/vllm/v1/structured_output/__init__.py
