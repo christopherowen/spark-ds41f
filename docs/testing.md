@@ -23,38 +23,53 @@ warm cluster has.
 
 ### Selection and classification
 
-The release tests are the DeepSeek V4.1 Flash deployment's, not upstream vLLM's.
+The release tests are the DeepSeek V4.1 Flash deployment's, spanning both `packages/spark_ds41/tests/`
+and canonical `vllm/tests/` for every stack and patched-seam module.
 `scripts/release_tests.py check VLLM_REPO BASE HEAD` selects:
 
-- the stack's test files, by path (DeepSeek V4.1, TileLang, B12X, Engram, DSpark and the DFlash
-  base it uses, CED, kernel preparation and startup, the JIT monitor, RoCE collectives);
-- the test files the patch series (BASE..HEAD) adds or changes.
+- every test file in `packages/spark_ds41/tests/` (GB10 TileLang kernels, DSpark/DFlash, CED,
+  direct `io_uring` loading, Engram, `sparknet` RoCE collectives, and Spark scheduler, KV-cache,
+  worker, runner, tokenizer, parser, and entrypoint seams);
+- the stack's upstream test files in `vllm/tests/`, by path (DeepSeek V4.1, TileLang, B12X, Engram,
+  DSpark and the DFlash base it uses, CED, kernel preparation and startup, the JIT monitor, RoCE
+  collectives);
+- the upstream test files the patch series (`BASE..HEAD`) adds or changes;
+- the upstream seam-mirror test files (`seam_mirror_candidates`) corresponding to every
+  `vllm/**/*.py` module modified by `BASE..HEAD` (including `tests/tokenizers_/`, `tests/utils_/`,
+  `tests/v1/core/` for `vllm/v1/core/sched/`, `tests/v1/worker/test_gpu_*.py`, and
+  `tests/v1/spec_decode/`).
 
 `config/release-tests.json` classifies each one, with its reason:
 
-- **gate**: exact paths. The release runs them and every test must pass or skip.
+- **gate**: exact paths (`packages/spark_ds41/tests/...` and `tests/...`). The release runs them
+  and every test must pass or skip.
 - **periodic**: worth running, not gating (none yet).
 - **excluded**: paths or globs, with the reason: a model or path this deployment does not serve
   (other models' DSpark/DFlash, DeepSeek V4, GLM, Kimi, Qwen), a B12X path production does not
-  take under TileLang (its TileLang equivalent is gated), the upstream `deepseek_v41` package
-  (it resolves to `deepseek_v4_1` on SM12x), an environment we do not have, or dead code.
-- **deselect**: single tests of gate files left out, with the reason (B12X-only tests in a file
-  whose other tests guard serving).
+  take under TileLang (its TileLang equivalent is gated), an optional test-only dependency or
+  multi-GPU environment the serving image does not carry, or unpromoted candidate tests.
+- **deselect**: single tests of gate files left out, with the reason (intentional DS4.1 serving
+  contract differences in an upstream file whose remaining tests guard patched seam modules).
 
 `check` fails on an unclassified selected file, a gate file that also matches a periodic or
-excluded pattern, and a gate file missing at HEAD. A new test, or a change that makes an
-existing test relevant, is therefore triaged in the release that introduces it, never
-silently skipped. Hand-picked per-release bundles let three DS4.1 tests break unnoticed for
-weeks (the CED metadata tests, broken by the DSpark padding mask on 10-05 and the Engram
-host hash on 10-16, were first run by r6u).
+excluded pattern, and a gate file missing across `VLLM_REPO@HEAD` and `packages/spark_ds41/tests/`.
+A new package test, an upstream test, or a seam patch to a `vllm/` module whose upstream test was
+not previously selected is therefore triaged in the change that introduces it, never silently
+skipped. Hand-picked per-release bundles let three DS4.1 tests break unnoticed for weeks (the CED
+metadata tests, broken by the DSpark padding mask on 10-05 and the Engram host hash on 10-16, were
+first run by r6u).
 
 ### Running
 
-`scripts/release_tests.py gate VLLM_REPO HEAD manifest.json` writes the gate manifest;
-`bundle` turns it into a kernel-lab bundle. In the image, `release_test_runner.py` runs
-chunks of files per pytest process with timeouts, reruns a chunk that hangs or crashes file
-by file, keeps every test's outcome under `/c/release-tests/<label>` (JSON lines and JUnit),
-and ends with a pytest-style summary for the lab's exit verdict.
+`scripts/release_tests.py gate VLLM_REPO HEAD manifest.json` writes the unified gate manifest;
+`bundle` turns it into a kernel-lab bundle. The runtime image copies canonical `vllm` into
+`/opt/spark-ds41f/candidate/vllm` and `packages/spark_ds41` into
+`/opt/spark-ds41f/candidate/spark_ds41` alongside the installed `spark_ds41` wheel. Inside the
+image, `release_test_runner.py` runs `vllm/tests/` chunks from `/opt/spark-ds41f/candidate/vllm`
+and `packages/spark_ds41/tests/` chunks from `/opt/spark-ds41f/candidate/spark_ds41` with per-chunk
+and per-file timeouts, strips and restores the `packages/spark_ds41/` prefix on `--deselect` and
+JUnit outcomes, writes `/c/release-tests/<label>/results.jsonl` and JUnit XML, and ends with a
+pytest-style summary for the lab's exit verdict.
 
 ### Environment contract
 
@@ -96,22 +111,23 @@ and ends with a pytest-style summary for the lab's exit verdict.
   - A new test in the series should name the served checkpoint, or a config it writes
     itself, instead of a hub model the nodes do not hold.
 - **The serving image lacks test extras.** `tests/conftest.py` imports tblib to pickle worker
-  tracebacks; a plugin (`scripts/release_tests/tblib_stub.py`) stands in, so worker failures
-  still raise, with their message. ray and multiprocess are absent: tests that need them are
-  excluded.
+  tracebacks; a plugin (`scripts/release_tests/tblib_stub.py`) stands in so worker failures still
+  raise with their message, and provides an `asyncio.run` fallback hook for `async def test_*`
+  functions when `pytest-asyncio` is absent. ray, multiprocess, and `openai_harmony` are absent:
+  upstream tests that need them throughout are excluded.
 
 ### Ownership
 
-Most of the tree's tests come from Local Inference Lab's integration branch (LIL), which the
-patch series sits on. Excluding a LIL test from the gate costs nothing; deleting it makes every
-rebase conflict. So:
+Tests are split cleanly across two trees without modifying `vllm/tests/` in the seam patch series:
 
-- LIL tests for models or paths we do not serve are **excluded**, with their reason, and
-  offered upstream for removal or repair.
-- LIL tests that guard DS4.1 serving and are broken against current code are **fixed** in the
-  series (small, upstreamable diffs).
-- Tests the series added (the TileLang kernels, preparation, startup, collectives) are ours:
-  merged, rewritten or deleted as the code changes.
+- **`packages/spark_ds41/tests/`**: owned in this repository (`135` files). Covers all GB10
+  TileLang kernels, `spark_ds41` runtime modules, and every DS4.1/Spark contract carried by the
+  nine `vllm` integration seam patches. Merged, rewritten, or retired in lockstep with the code.
+- **Canonical `vllm/tests/`**: owned by `vllm-project/vllm` and never patched locally. Stack and
+  seam-mirror files that run in the serving image are **gated** (`75` files); individual assertions
+  where DS4.1 intentionally diverges from upstream's generic contract are listed in `deselect` with
+  their reason; upstream files for unserved models or absent test-only dependencies are **excluded**
+  with their reason.
 
 ## Audit, 2026-10-17
 
@@ -166,5 +182,4 @@ into `tests/models/test_deepseek_v4_1_config.py`.
 - Worker startup: preparation, rendezvous, RoCE health and B12X preparation coordination as
   one group.
 - `test_deepseek_v41_sp_project_reduce_scatter.py` into `test_deepseek_v4_1_sp_prefill.py`;
-  `utils_/test_jit_monitor_dynamo.py` into `tests/jit_monitor/`; the reasoning-effort tests into
-  `test_deepseek_v41.py`.
+  the reasoning-effort tests into `test_deepseek_v41.py`.

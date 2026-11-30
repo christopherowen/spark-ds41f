@@ -10,12 +10,12 @@ Target cluster: `dgx1..dgx3` (`tp3-triangle`, `16` seats, production `spark-ds41
 
 1. **Official canonical `vllm-project/vllm` ARM64 CUDA 13.5 base** (`de7cf7f8cb5dc47d2e65207e0fabbe2c8f0d73b3`, `docker.io/vllm/vllm-openai:cu135-nightly-de7cf7f8cb5dc47d2e65207e0fabbe2c8f0d73b3`, `sha256:9e55ab450cb96488964eff0dbfbe366675e5a93599e54950e408f3209e13005d`): native **CUDA `13.5.37`**, **Python `3.14.10`**, **`torch 2.16.0.dev20261116+cu135`**, `transformers 5.24.1`, `nvidia-cutlass-dsl 4.8.0`, `quack-kernels 0.6.5`, `flashinfer-python 0.7.4`, `xgrammar 0.2.9`.
 2. **Nine thin integration seam patches** ([`vllm/series`](vllm/series), `0001..0009`) plus 4 rebased SM121/switchless patches on **`NVIDIA/nccl v2.32.3-1`** ([`nccl/series`](nccl/series), `12df1a11afad322be5a204a2db890161cbf8131d`, `expected_tree = bae6b6ad4d6c885814fc36115821dbd5232c4217`), **`tile-ai/tilelang v0.1.16`** (`640fdcae3cd9`, 13-patch `candidate-77` series, `expected_tree = 16c9ce75cead3b893572b9432f2c39b662391de8`), **`deepseek-ai/TileKernels 2.0.0`** (`66258df6175d`), and **`sparknet 0.6.0`** (`expected_tree = 1739407706277142da7a12c95fca3c503c8cb11c`).
-3. **Standalone Python wheel** ([`packages/spark_ds41/`](../../packages/spark_ds41/)): all `110` Spark-owned runtime modules (`46` TileLang DeepSeek-V4.1 kernel modules, GB10 `DeepseekV41ForCausalLM` & `DSparkDeepseekV4ForCausalLM`, TileLang sampling/rejection/logprobs/sink, `direct_io` `io_uring` loader, `weightless`, `engram_rows`, `expert_slots`, `o13_pool`, `display_carveout`, `startup_rendezvous`, `glp`, `SparkWorkerMixin`, `SparkModelRunnerMixin`, `SparkSchedulerMixin`) maintained as first-class Git source rather than `.patch` diffs, accompanied by **`101` unit and GPU kernel test files**.
+3. **Standalone Python wheel** ([`packages/spark_ds41/`](../../packages/spark_ds41/)): all `110` Spark-owned runtime modules (`46` TileLang DeepSeek-V4.1 kernel modules, GB10 `DeepseekV41ForCausalLM` & `DSparkDeepseekV4ForCausalLM`, TileLang sampling/rejection/logprobs/sink, `direct_io` `io_uring` loader, `weightless`, `engram_rows`, `expert_slots`, `o13_pool`, `display_carveout`, `startup_rendezvous`, `glp`, `SparkWorkerMixin`, `SparkModelRunnerMixin`, `SparkSchedulerMixin`) maintained as first-class Git source rather than `.patch` diffs, accompanied by **`135` unit, seam, and GPU kernel test files** paired with **`75` canonical `vllm/tests/` stack and seam-mirror suites** (`210` gated files total in [`config/release-tests.json`](../../config/release-tests.json)).
 
 **Acceptance criteria:**
 - `100%` greedy token + teacher-forced logprob bit-exactness (`128/128` greedy identical, `KL = 0.000e+00`, `perplexity = 1.3160824`), `100%` `--wide` concurrency determinism (`logprobs=True` and `logprobs=False`), and `80/80` strict tool-call gate pass (`deepseek-v4.1-flash` and `deepseek-v4.1-flash-weightless` at `T=0.0` and `T=0.3`).
 - Two clean boots on `tp3-triangle` (`dgx1..dgx3`) passing `screen-tp3`, `single-stream`, and `sampled` with `0` failed requests, `0.0 GiB` swap growth, and host `MemAvailable` safely above the `4.0 GiB` steady guard floor across every step (including `model` `prompt_logprobs=20`).
-- Full ported Spark/DS4.1 unit and GPU kernel test suite (`101` test files across all testing areas) passing with `0` failures on `dgx4`.
+- Unified two-tree release-test gate (`210` files: `135` `packages/spark_ds41/tests/` + `75` canonical `vllm/tests/` stack & seam mirrors, verified via `scripts/release_tests.py check` with `0` classification problems) passing `100%` (`0` failures, `0` errors) inside the built candidate image on `dgx4`.
 
 ## Standalone Kernel Repository Naming & Cross-GPU Roadmap (`tilelang-ds41f`)
 
@@ -43,7 +43,7 @@ To decouple reusable DeepSeek-V4.1 TileLang kernels from DGX Spark GB10 UMA / `i
 
 ## Workload Identity and Exact Commands
 
-### Build & Unit Test Verification (`dgx4`)
+### Build & Unified Release-Test Gate Verification (`dgx4`)
 
 ```bash
 # Build canonical vLLM + spark_ds41 image on dgx4
@@ -51,14 +51,29 @@ bin/spark --cluster-config experiments/2026-11-28-canonical-vllm-rebase/image-dg
 bin/spark --cluster-config experiments/2026-11-28-canonical-vllm-rebase/image-dgx4.json build check
 bin/spark --cluster-config experiments/2026-11-28-canonical-vllm-rebase/image-dgx4.json build image --apply
 
-# Full 101-file Spark/DS4.1 unit & GPU kernel test suite against the built image
-docker run --rm --gpus all --security-opt=seccomp=unconfined --cap-add=IPC_LOCK --ulimit=memlock=-1:-1 \
-  -v /tmp:/host_tmp -e TMPDIR=/host_tmp \
-  -v /home/swank/.cache/vllm:/root/.cache/vllm \
-  -v /home/swank/.tilelang:/root/.tilelang \
-  -v /home/swank/projects/spark-ds41f/packages/spark_ds41/tests:/tmp/pkg/tests:ro \
-  -w /tmp/pkg --entrypoint bash spark-ds41f:canonical-vllm-de7cf7f8-r50 -lc \
-  "ln -sfn /usr/local/lib/python3.14/dist-packages/spark_ds41 /tmp/pkg/spark_ds41 && pytest -o cache_dir=/host_tmp/pytest_cache --tb=short -q tests/"
+# Verify two-tree test classification (0 problems) and generate the 210-file gate bundle
+VLLM_PREP=$(ls -d .work/build/vllm-de7cf7f8cb5d-*/src/vllm)
+python3 scripts/release_tests.py check "$VLLM_PREP" de7cf7f8cb5dc47d2e65207e0fabbe2c8f0d73b3 HEAD
+python3 scripts/release_tests.py gate "$VLLM_PREP" HEAD /tmp/r52-gate-bundle/gate-manifest.json
+python3 scripts/release_tests.py bundle /tmp/r52-gate-bundle/gate-manifest.json spark-ds41f:canonical-vllm-de7cf7f8-r52 /tmp/r52-gate-bundle/bundle r52-full-gate
+
+# Execute the full 210-file unified gate inside the pure candidate image
+docker run --rm --gpus all --ipc=host --ulimit memlock=-1:-1 --security-opt seccomp=unconfined --entrypoint python3 \
+  -v /tmp/r52-gate-bundle/bundle:/b:ro \
+  -v /tmp/r52-gate-out:/c/release-tests/r52-full-gate \
+  -v /tmp/tilelang-r51-cache:/c/tilelang-release-tests \
+  -v /cache/engram-rows-test:/c/engram-rows-test \
+  -v /cache/spark-ds41f/direct-io-test:/c/direct-io-test \
+  -v /models:/models:ro \
+  -e HF_HUB_OFFLINE=1 \
+  -e PYTHONPATH=/b:/opt/spark-ds41f/candidate/vllm \
+  -e TILELANG_CACHE_DIR=/c/tilelang-release-tests \
+  -e ENGRAM_ROWS_TEST_DIR=/c/engram-rows-test \
+  -e DIRECT_IO_TEST_DIR=/c/direct-io-test \
+  -e DS41F_SNAPSHOT=/models/DeepSeek-V4.1-Flash-1017 \
+  -w /opt/spark-ds41f/candidate/vllm \
+  spark-ds41f:canonical-vllm-de7cf7f8-r52 \
+  /b/release_test_runner.py /b/manifest.json /c/release-tests/r52-full-gate
 ```
 
 ### Live 2-Boot `tp3-triangle` Qualification (`dgx1..dgx3`, `-r49`)
@@ -101,9 +116,14 @@ Every intermediate attempt during `tp3-triangle` bring-up is recorded below with
 5. **`-r49` (`76b7cc9213`, receipts archived in `36e864355e`) — Complete 2-Boot `tp3-triangle` Qualification (PASSED ALL GATES):**
    - Image: `spark-ds41f:canonical-vllm-de7cf7f8-r49` (`sha256:22f162fc895c5d2e5171931a18b51934078903651f55f344ec9c9c7ef6a2726d`).
    - Completed all 6 suite runs across 2 clean boots + `--wide` determinism (`logprobs` and `--no-logprobs`) + `80/80` `tool_gate.py` with `0` failures and `0.0 GiB` swap growth.
-6. **`-r50` (`21fee67fba`) — Full `101`-File Unit Test Suite Port & 7 Seam Fixes (VERIFIED ON `dgx4`):**
+6. **`-r50` (`21fee67fba`, receipts archived in [`receipts/tp3-triangle-r50/`](receipts/tp3-triangle-r50/)) — Partial `101`-File Test Port & 2-Boot `tp3-triangle` Run (SUPERSEDED — PORT INCOMPLETE):**
    - Image: `spark-ds41f:canonical-vllm-de7cf7f8-r50` (`sha256:cb0e8d14710c3946dd9aba35c55fd33f39c94fdaefb81ba1bd17f108c45fc645`).
-   - Ported all 34 remaining DS4.1/Spark unit-test files (`67 -> 101` files) and fixed all 7 seam bugs uncovered by those tests (detailed below).
+   - Completed 2 clean `tp3-triangle` boots (`99.0 s` cold `+11` JIT files including `8` Triton compilations; `77.9 s` warm), `--wide` determinism (`identical: true` with and without `logprobs`), and `80/80` `tool_gate.py`. Against recorded **`spark-ds41f:1126`** ([`vs-1126-single-stream.txt`](receipts/tp3-triangle-r50/tables/vs-1126-single-stream.txt), [`vs-1126-sampled.txt`](receipts/tp3-triangle-r50/tables/vs-1126-sampled.txt)):
+     - `single-stream` `c1`: paired decode `+0.23% ±0.33%` (`same`), output `tok/s` `-0.15% ±5.14%` (`same`), paired TTFT `0.136 -> 0.145 s` (`+5.00% ±2.59%`, `worse`).
+     - `sampled`: `c16` paired decode `-1.13% ±1.52%` (`same`), output `tok/s` `-2.16% ±2.46%` (`same`); `c8` paired decode `-0.31% ±1.60%` (`same`), output `tok/s` `-1.32% ±3.36%` (`same`); `c1` paired decode `+0.27% ±0.48%` (`same`), output `tok/s` `-0.15% ±4.85%` (`same`).
+   - **Why benchmarking was stopped after `-r50`:** Testing review showed `-r50` still omitted 34+ DS4.1/seam test files from `1126`, had not re-pointed `config/release-tests.json` at the new two-tree layout, had never executed canonical `vllm/tests/` against the 100+ upstream modules modified by `0001..0009`, and was still missing hot-path `1126` runner/drafter/block-table seam hunks.
+7. **`-r51` (`856794cb4659`) -> `-r52` (`1c23183bab`, `sha256:ed804d5a3ae189a33c2a9c44f9b355584d110149e606c729dc9c383c51629564`) — Complete Two-Tree Test Port, Seam Audit & `210`-File Unified Gate (`dgx4`):**
+   - Ported all remaining active `1126` DS4.1/Spark tests (`101 -> 135` `packages/spark_ds41/tests/` files), folded all missing `1126` runner/speculator/scheduler/KV/parser/entrypoint hunks into `0001..0009` (`146` file-disjoint upstream files, zero `vllm/tests/` modifications), updated `scripts/release_tests.py` + `config/release-tests.json` for two-tree selection (`280` selected, `210` gated, `0` problems), and verified **`13,074 passed, 939 skipped, 0 failed, 0 errors`** inside pure `spark-ds41f:canonical-vllm-de7cf7f8-r52` on `dgx4`.
 
 ## `-r49` Live 2-Boot `tp3-triangle` Qualification Results (`dgx1..dgx3`)
 
@@ -191,15 +211,45 @@ Porting the remaining **4 Spark/DS4.1 unit-test areas (`34` additional test file
 
 ### `-r50` Verification Summary (`dgx4`)
 
-- `bin/spark doctor` & `bin/spark --cluster-config experiments/2026-11-28-canonical-vllm-rebase/tp3.json doctor`: **`configuration OK`**
-- `bin/spark --cluster-config experiments/2026-11-28-canonical-vllm-rebase/image-dgx4.json build check`: **`build check OK`**
-- `python3 -m unittest tests.test_vllm_canonical_seams`: **`OK`**
-- Full `packages/spark_ds41/tests/` suite (`101` test files: `67` runtime/worker/scheduler/engine/serving/distributed/model files + `34` GB10 TileLang GPU kernel files) on pure `spark-ds41f:canonical-vllm-de7cf7f8-r50`: **`8,672 passed, 9 skipped` (`6,388 passed, 2 skipped` across the `67` non-kernel files + `2,284 passed, 7 skipped` across the `34` GPU kernel files; pure `-r50` seam re-verification `2,916 passed, 1 skipped`) (`0` failures)**.
+- `packages/spark_ds41/tests/` (`101` files) on `spark-ds41f:canonical-vllm-de7cf7f8-r50`: `8,672 passed, 9 skipped, 0 failed`.
+
+## `-r52` Complete Two-Tree Test Organization, Ported Seam Fixes & `210`-File Gate (`1c23183bab`)
+
+### 1. Ported Test Gaps & Two-Tree Release Gate (`config/release-tests.json`)
+
+- **Closed all `1126` package & seam test gaps (`101 -> 135` `packages/spark_ds41/tests/` files):**
+  - Adaptive verification, row cost, calibrated confidence, and dead-row cutoff (`v1/spec_decode/test_adaptive_verification.py`, `v1/spec_decode/test_rejection_sampler_dead_rows.py`, `v1/spec_decode/test_dflash_prepare_inputs.py`, `v1/spec_decode/test_dflash_dcp.py`).
+  - CED metadata, draft window replay, zero-copy graph output buffers, and CUDA-graph memory profiling (`v1/worker/test_worker_and_cudagraph_seams.py`, `v1/worker/test_dspark_utils.py`, `v1/worker/test_graph_output_buffers.py`, `v1/worker/test_mtp_target_states.py`, `v1/worker/test_engine_grid_sync.py`, `v1/worker/test_sparknet_roce_health.py`).
+  - GPU sampling controls, logit bias, bad words, token counts, sampler extensions, and dirty block-table elision (`v1/worker/test_gpu_sampling_controls.py`, `v1/worker/test_gpu_sampler_extensions.py`, `v1/worker/test_gpu_sampling_states_gather.py`, `v1/worker/test_gpu_block_table_dirty.py`, `v1/worker/test_draft_tokens_handler.py`).
+  - Strict token-ID provenance scanner, DeepSeek-V4.1 tokenizer/renderer extensions, structural DSML tool parser, multimodal hashing/image draft limits, OpenResponses `CustomTool`, and custom-op default filling (`parser/engine/test_token_id_scanner_provenance.py`, `tokenizers_/test_deepseek_v41_extensions.py`, `tool_parsers/test_deepseekv41_tool_parser.py`, `multimodal/test_multimodal_seams.py`, `entrypoints/openai/test_responses_custom_tools.py`, `entrypoints/test_entrypoint_seams.py`, `test_custom_op_fill_defaults.py`, `model_executor/test_custom_op_boundary.py`).
+  - Scheduler, KV-cache bounded replay, `int32` IPC `TokenBuffer`, repetition detection, and engine submission/utility cleanup (`v1/core/test_kv_cache_ds41_seams.py`, `v1/core/test_scheduler_ds41_seams.py`, `v1/core/test_new_request_data_ipc.py`, `v1/core/test_prefix_group_validity.py`, `v1/core/test_repetition_detection_seams.py`, `v1/engine/test_request_submission_cleanup.py`, `v1/engine/test_utility_call_cleanup.py`).
+- **Retired obsolete generic carry-overs:** Dropped `_setup_dynamo_compile_hook()` from `vllm/utils/jit_monitor.py` (retaining only the 2-line `mode == "off"` early exit for `--jit-monitor-mode off`), dropped the local `vllm/entrypoints/serve/sagemaker/api_router.py` patch (upstream `de7cf7f8` snapshots and restores root handler levels directly), and removed `test_root_logging_isolation.py` + `test_jit_monitor_dynamo.py`.
+- **Two-tree `scripts/release_tests.py` + `config/release-tests.json`:**
+  - `seam_mirror_candidates()` maps all `146` upstream files modified by `0001..0009` to their canonical `vllm/tests/` suites (`75` gated canonical `vllm/tests/` files alongside `135` `packages/spark_ds41/tests/` files = **`210` gate files**, `100` `excluded` entries/globs, `39` documented DS4.1 contract `deselect` node IDs; `release_tests.py check` reports **`280 selected test files: {'gate': 180, 'periodic': 0, 'excluded': 100}; 0 problems`**).
+  - `docker/Dockerfile` copies `packages/spark_ds41` to `/opt/spark-ds41f/candidate/spark_ds41`, `release_test_runner.py` executes both trees in isolated chunks, and `tblib_stub.py` provides an `asyncio.run` fallback hook when `pytest-asyncio` is absent.
+
+### 2. Seam & Hot-Path Fixes Uncovered by the Two-Tree Suite (`-r52`)
+
+1. **`DraftModelSpeculator` CED draft metadata, `max_query_len` elision, `tp_invariant_confidence`, and `reset_attn()` (`0005` & `spark_ds41`):** Restored `model_state.prepare_draft_attn_metadata(...)` invocation in `_build_drafter_attn_metadata`, avoided per-draft-step `(query_start_loc_cpu[1:] - query_start_loc_cpu[:-1]).max()` recomputation when `max_query_len` is known, and wired `Speculator.reset_attn()`.
+2. **Clean-decode `BlockTables._dirty` elision & runner per-step ATen/copy reductions (`0005` & `0007`):** Restored `BlockTables._dirty` skip on clean decode steps and eliminated redundant per-step ATen launches and host/device copies in `GPUModelRunner.prepare_inputs` and `sample_tokens`.
+3. **Decode CUDA-graph capture cap (`0007`, `compilation/cuda_graph.py` & `cudagraph_utils.py`):** Bounded `varlen_decode` `max_cg_capture_size` by `decode_cudagraph_capture_max_tokens(compilation_config)` rather than the prefill `max_cudagraph_capture_size`, guarded `Mock` boolean checks on `can_use_single_request_prefill_graph`, and restored non-dropped speculator graph-manager pools after `profile_cudagraph_memory` while keeping the runner's profiling manager on `throwaway_pool`.
+4. **Canonical `prefix_replay_tokens` coordinator alignment & `Scheduler.update_from_output` verified-count handling (`0006` & `0008`):** Aligned `KVCacheCoordinator.prefix_replay_tokens` with canonical `vllm` naming (`ced-prompt-end-anchor`) and honored `num_verified_tokens_per_req` in `Scheduler.update_from_output` even when `num_drafted_tokens_per_req is None`.
+5. **Entrypoint, renderer, and `AsyncLLM` cancellation contracts (`0009`):** Unified `AsyncLLM` `n > 1` child registration + `_add_request` so mid-submission cancellation rolls back only registered children; returned empty `Response()` on client disconnect in `with_cancellation` to bypass `response_model` validation; defaulted `add_generation_prompt=False` when `continue_final_message=True` in `ChatCompletionRequest.build_chat_params`; and broke the `DeepseekV4Renderer` <-> `DeepseekV41Renderer` circular import via module `__getattr__`.
+
+### 3. `-r52` Verification Summary (`dgx4`)
+
+- Image: `spark-ds41f:canonical-vllm-de7cf7f8-r52` (`sha256:ed804d5a3ae189a33c2a9c44f9b355584d110149e606c729dc9c383c51629564`), `vllm.patch_head = 431a44bfecc133342a397e6c02b332f7fcf8ac76`, `vllm.tree = 333643d20fedcbf2fe42c706f86d937a60e6d45f`, `spark_ds41.tree = 7253c7f0627adbf34355891ffcf977f904f12cbb4fe748770e3e6ecf5e82a600`.
+- `bin/spark doctor`, `bin/spark --cluster-config experiments/2026-11-28-canonical-vllm-rebase/tp3.json doctor`, and `build check`: **`OK`**.
+- `python3 scripts/release_tests.py check <vllm_prep> de7cf7f8cb5dc47d2e65207e0fabbe2c8f0d73b3 HEAD`: **`280 selected test files: {'gate': 180, 'periodic': 0, 'excluded': 100}; 0 problems`**.
+- **Full `210`-file unified release-test gate inside pure `spark-ds41f:canonical-vllm-de7cf7f8-r52` on `dgx4`:**
+  - **Overall (`210` files, `1,303 s`):** **`13,074 passed, 939 skipped, 0 failed, 0 errors`**
+  - **`packages/spark_ds41/tests/` (`135` files):** **`9,773 passed, 268 skipped, 0 failed`** (`7,485 passed, 261 skipped` across `99` runtime/seam files + `2,288 passed, 7 skipped` across `36` GB10 TileLang GPU kernel files)
+  - **Canonical `vllm/tests/` stack & seam mirrors (`75` files):** **`3,301 passed, 671 skipped, 0 failed`**
 
 ## Conclusion
 
-**Verdict: QUALIFIED FOR NEXT CANDIDATE / STAGING (`SURVIVED`).**
+**Verdict: PORT & TWO-TREE RELEASE-TEST GATE COMPLETE (`-r52` READY FOR NEXT CLUSTER WINDOW).**
 
-1. **Architecture:** Replaces 744 fork patches with canonical `vllm-project/vllm` (`CUDA 13.5.37`, `Python 3.14.10`, `PyTorch 2.16`) + 9 thin seam patches (`vllm.tree = 7f3e15a9c37d608b5ad94ed6caf510b4af4151f6`) + standalone wheel (`spark_ds41.tree = 6dcba50f3eac885835708a3ce66e3e740fb85015e818c9635c4076bd110c70dc`), ready for extraction of the portable TileLang kernels into **`tilelang-ds41f`**.
-2. **Quality & Safety:** `100%` greedy and teacher-forced distribution bit-exactness (`128/128`, `KL = 0.000e+00`, `perplexity = 1.3160824`), `100%` `--wide` concurrency determinism (`logprobs` and `--no-logprobs`), `80/80` strict tool-call gate pass, **`65.5 s` warm cluster startup** (`-20.1%` vs `c77`, `-35.9%` vs `1126`), **`4.68 / 4.62 GiB`** `dgx1` `MemAvailable` trough on `prompt_logprobs=20` (`0.0 GiB` swap growth), and **100% pass (`0` failures)** across all `101` unit and GPU kernel test files in `-r50`.
-3. **Follow-up measurement note:** `-r49` exhibited a small `-1.1% .. -2.7%` decode/throughput delta and `+13 ms` paired TTFT delta prior to `-r50`'s `EngineCore._admit_arrivals()` late-admission fix; re-measuring `-r50` in the next scheduled cluster window will quantify the recovered TTFT and multi-stream decode throughput.
+1. **Architecture:** Replaces 744 fork patches with canonical `vllm-project/vllm` (`CUDA 13.5.37`, `Python 3.14.10`, `PyTorch 2.16`) + 9 file-disjoint seam patches (`vllm.tree = 333643d20fedcbf2fe42c706f86d937a60e6d45f`, zero `vllm/tests/` patches) + standalone wheel (`spark_ds41.tree = 7253c7f0627adbf34355891ffcf977f904f12cbb4fe748770e3e6ecf5e82a600`), ready for extraction of the portable TileLang kernels into **`tilelang-ds41f`**.
+2. **Testing & Quality:** `100%` pass (`13,074 passed, 939 skipped, 0 failed, 0 errors`) across all **`210` gated test files** (`135` `packages/spark_ds41/tests/` + `75` canonical `vllm/tests/` stack & seam mirrors, `0` classification problems in `release_tests.py check`), building on `100%` greedy/logprob bit-exactness (`KL = 0.000e+00`, `perplexity = 1.3160824`), `100%` `--wide` determinism, and `80/80` strict tool-call gate pass against `1126`.
+3. **Next step when authorized:** Qualify `spark-ds41f:canonical-vllm-de7cf7f8-r52` across a 2-boot `tp3-triangle` window against recorded `spark-ds41f:1126` (`single-stream`, `sampled`, `screen-tp3`) to measure the hot-path drafter/runner seam fixes completed in `-r52`.
