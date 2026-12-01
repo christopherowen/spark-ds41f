@@ -61,9 +61,9 @@ def ref_source(
 ) -> int:
     """The best continuation at an end ``e < p`` whose ``L`` preceding tokens
     equal the context's last ``L`` (``S[e - L:e] == S[p - L:p]``), at the
-    longest level ``L`` that has one, else -1. Rank by continuation capped at
-    lookahead, then latest end. The context is ``S[:p]``."""
-    levels = CopyDraftsConfig(min_match=min_match).levels()
+    longest exact match length ``L`` (up to ``MAX_LEVEL``) that has one, else
+    -1. Within equal ``L``, rank by continuation capped at lookahead, then
+    latest end. The context is ``S[:p]``."""
     if p <= min_match:
         return -1
     ends = np.arange(min_match, p)
@@ -76,12 +76,15 @@ def ref_source(
         valid = alive & (index >= 0)
         alive = valid & (S[np.maximum(index, 0)] == key[j])
         run += alive
-    source = -1
-    for level in levels:
-        hits = ends[run >= level]
-        if hits.size:
-            source = int(max(hits, key=lambda e: (min(lookahead, p - int(e)), int(e))))
-    return source
+    hits = ends[run >= min_match]
+    if not hits.size:
+        return -1
+    hit_runs = run[run >= min_match]
+    best_idx = max(
+        range(hits.size),
+        key=lambda i: (int(hit_runs[i]), min(lookahead, p - int(hits[i])), int(hits[i])),
+    )
+    return int(hits[best_idx])
 
 
 class RefState:
@@ -116,9 +119,13 @@ def ref_select(
         state.doublings = 0
     alloc = max(after, BLOCK)
     estimate = float((state.hits + tlc.PRIOR_HITS) / (state.trials + tlc.PRIOR_TRIALS))
-    if offered > 0 and np.float32(offered) * np.float32(estimate) < np.float32(
-        dspark_yield
-    ):
+    est32 = np.float32(estimate)
+    copy_yield = np.float32(0.0)
+    surv = np.float32(1.0)
+    for _ in range(offered):
+        surv = np.float32(surv * est32)
+        copy_yield = np.float32(copy_yield + surv)
+    if offered > 0 and copy_yield < np.float32(dspark_yield):
         offered = after = 0
         state.doublings = 0
     state.pending = offered
@@ -154,9 +161,9 @@ def _run_match(
     history, total_len, idx_mapping, min_match=MIN_MATCH, lookahead=LOOKAHEAD
 ):
     sources = torch.full(
-        (idx_mapping.shape[0], tlc.CHUNKS, tlc.num_levels(min_match)),
+        (idx_mapping.shape[0], tlc.CHUNKS),
         -7,
-        dtype=torch.int32,
+        dtype=torch.int64,
         device=DEVICE,
     )
     tlc.copy_match(idx_mapping, history, total_len, sources, min_match, lookahead)
@@ -164,17 +171,12 @@ def _run_match(
 
 
 def _best(sources_row: torch.Tensor, length: int, lookahead: int = LOOKAHEAD) -> int:
-    """copy_alloc's choice from one request's chunk sources."""
-    source = -1
-    for level in range(sources_row.shape[1]):
-        latest = int(sources_row[:, level].max())
-        if latest >= 0:
-            source = latest
-    return (
-        source
-        if source < 0
-        else (source - lookahead if source >= lookahead else length - source)
-    )
+    """copy_alloc's choice from one request's packed int64 chunk scores."""
+    score = int(sources_row.max())
+    if score < 0:
+        return -1
+    priority = score & 0xFFFFFFFF
+    return priority - lookahead if priority >= lookahead else length - priority
 
 
 @pytest.mark.parametrize("vocab", [3, 64, VOCAB])
@@ -431,8 +433,9 @@ def test_kernels_replay_in_a_cuda_graph():
     total_len = torch.zeros(MAX_REQS, dtype=torch.int32, device=DEVICE)
     idx_mapping = torch.tensor([3, 9, 0], dtype=torch.int64, device=DEVICE)
     n = idx_mapping.shape[0]
-    levels = tlc.num_levels(MIN_MATCH)
-    sources = torch.empty((n, tlc.CHUNKS, levels), dtype=torch.int32, device=DEVICE)
+    sources = torch.empty((n, tlc.CHUNKS), dtype=torch.int64, device=DEVICE)
+    indexed_upto = torch.zeros((MAX_REQS, 1), dtype=torch.int32, device=DEVICE)
+    hash_table = torch.zeros((MAX_REQS, tlc.HASH_TABLE_WIDTH), dtype=torch.int32, device=DEVICE)
     int_state, float_state = _state()
     chosen = torch.empty((n, tlc.CHOSEN_COLUMNS), dtype=torch.int32, device=DEVICE)
     estimates = torch.empty((n,), device=DEVICE)
@@ -450,7 +453,11 @@ def test_kernels_replay_in_a_cuda_graph():
     step = [torch.ones(n, dtype=torch.int32, device=DEVICE) for _ in range(3)]
 
     def launch():
-        tlc.copy_match(idx_mapping, history, total_len, sources, MIN_MATCH, LOOKAHEAD)
+        tlc.copy_index(idx_mapping, history, total_len, indexed_upto, hash_table)
+        tlc.copy_match(
+            idx_mapping, history, total_len, sources, MIN_MATCH, LOOKAHEAD,
+            indexed_upto=indexed_upto, hash_table=hash_table,
+        )
         tlc.copy_alloc(
             idx_mapping, total_len, sources, *step, int_state, float_state,
             chosen, estimates, alloc, MIN_MATCH, LOOKAHEAD, BLOCK, INITIAL,
@@ -1442,8 +1449,9 @@ def test_copy_apply_gates_replacement_by_expected_yield_against_dspark():
     assert float(floats[slot].abs().sum()) == 0.0
 
     # 2. Low-estimate full continuation (offered=8, estimate=19/80=0.2375 ->
-    # yield=1.90) yields to DSpark when cumulative survival dspark_yield=1.9312,
-    # and wins at exact cumulative survival tie=1.90.
+    # geometric survival yield = sum_{j=1}^8 0.2375^j ~= 0.31147) yields to
+    # DSpark when cumulative survival dspark_yield=1.9312, and wins when
+    # dspark_yield is below copy's geometric survival (0.30).
     total_len[slot] = 300
     history[slot, :300] = 7
     sources = _run_match(history, total_len, idx)
@@ -1470,10 +1478,31 @@ def test_copy_apply_gates_replacement_by_expected_yield_against_dspark():
     assert int(ints[slot, 1]) == 0
     assert drafts[0, :BLOCK].tolist() == [201, 202, 203, 204, 205]
 
-    # At exact cumulative survival tie (0.95 + 0.95*1.0 = 1.90 == 8 * 0.2375), copy wins.
-    dspark_tie = (
+    # Even when linear offered*estimate (8*0.2375=1.90) would exceed DSpark
+    # (0.5 + 0.25 = 0.75), true geometric survival (0.3115 < 0.75) yields to DSpark.
+    dspark_mid = (
         dspark_above[0],
-        torch.tensor([[0.95, 1.0, 0.0, 0.0, 0.0]], dtype=torch.float32, device=DEVICE),
+        torch.tensor([[0.5, 0.5, 0.0, 0.0, 0.0]], dtype=torch.float32, device=DEVICE),
+    )
+    drafts, _, _, _, _ = _propose(
+        history,
+        total_len,
+        idx,
+        sources,
+        ints,
+        floats,
+        zero,
+        zero,
+        zero,
+        dspark=dspark_mid,
+    )
+    assert int(ints[slot, 1]) == 0
+    assert drafts[0, :BLOCK].tolist() == [201, 202, 203, 204, 205]
+
+    # Below copy's geometric survival (0.30 < 0.3115), copy wins.
+    dspark_below = (
+        dspark_above[0],
+        torch.tensor([[0.30, 0.0, 0.0, 0.0, 0.0]], dtype=torch.float32, device=DEVICE),
     )
     drafts, conf, planned, _, _ = _propose(
         history,
@@ -1485,15 +1514,15 @@ def test_copy_apply_gates_replacement_by_expected_yield_against_dspark():
         zero,
         zero,
         zero,
-        dspark=dspark_tie,
+        dspark=dspark_below,
     )
     assert int(ints[slot, 1]) == INITIAL
     assert drafts[0, :INITIAL].tolist() == [7] * INITIAL
     assert drafts[0, INITIAL:].tolist() == [-1] * (LOOKAHEAD - INITIAL)
 
     # 3. Short 2-token copy continuation (available=2, offered=2, estimate=0.95
-    # -> copy_yield=1.90) beats DSpark [0.6, 0.5, 0.4, 0.3, 0.2] whose raw sum is
-    # 2.00 > 1.90 but whose true cumulative survival is 1.0632 < 1.90.
+    # -> geometric survival=0.95+0.95^2=1.8525) beats DSpark [0.6,0.5,0.4,0.3,0.2]
+    # whose raw sum is 2.00 but whose cumulative survival is 1.0632 < 1.8525.
     total_len[slot] = 258
     sources = _run_match(history, total_len, idx)
     ints, floats = _state()
@@ -1591,3 +1620,100 @@ def test_copy_match_long_context_two_tier_scan():
     sources = _run_match(history, total_len, idx)
     for row, S in enumerate(streams):
         assert _best(sources[row], length) == ref_source(S, length)
+
+
+def test_copy_match_exact_length_beats_power_of_two_bucket():
+    """Exact match-length ranking prefers a 48-token earlier match over a more
+    recent 32-token match (same power-of-two bucket under coarse levels)."""
+    rng = np.random.default_rng(20261201)
+    length = 4096
+    S = rng.integers(10, VOCAB, length, dtype=np.int32)
+    tail = rng.integers(10, VOCAB, 64, dtype=np.int32)
+    S[500 : 500 + 48] = tail[64 - 48 :]
+    S[3000 : 3000 + 32] = tail[64 - 32 :]
+    S[length - 64 :] = tail
+    history = _history(2, length + 64)
+    history[0, :length] = torch.from_numpy(S).to(DEVICE)
+    total_len = torch.tensor([length, 0], dtype=torch.int32, device=DEVICE)
+    idx = torch.tensor([0], dtype=torch.int64, device=DEVICE)
+    sources = _run_match(history, total_len, idx)
+    assert _best(sources[0], length) == 500 + 48 == ref_source(S, length)
+
+
+def test_copy_match_long_context_mid_document_hash_index_and_isolation():
+    """Above 32K tokens, the per-slot 8-stride 8-gram hash index finds
+    mid-document matches anywhere in 128K-262K contexts, updates incrementally
+    across decode steps, and never leaks across slots or slot reuse."""
+    rng = np.random.default_rng(20261202)
+    length = 131072
+    states = _request_state(length + 256)
+    drafter = _drafter(states)
+    tail = rng.integers(10, VOCAB, 64, dtype=np.int32)
+
+    # Slot 0: 32-token match planted dead-center at 65,536 (outside both 16K
+    # prefix and 16K recent windows), with a unique continuation after it.
+    S0 = rng.integers(10, VOCAB, length, dtype=np.int32)
+    mid_end = 65541  # intentionally non-8-aligned end to exercise delta != 0
+    cont = rng.integers(10, VOCAB, 40, dtype=np.int32)
+    S0[mid_end - 32 : mid_end] = tail[64 - 32 :]
+    S0[mid_end : mid_end + 40] = cont
+    S0[length - 64 :] = tail
+
+    # Slot 1: no match of its own, even though slot 0 has the exact tail!
+    S1 = rng.integers(10, VOCAB, length, dtype=np.int32)
+    S1[length - 64 :] = tail
+
+    s0 = _set_history(states, "long_mid", S0)
+    s1 = _set_history(states, "long_nomatch", S1)
+    drafter.add_request(s0)
+    drafter.add_request(s1)
+    drafter.apply_staged_writes()
+
+    idx = torch.tensor([s0, s1], dtype=torch.int64, device=DEVICE)
+    one = torch.ones(2, dtype=torch.int32, device=DEVICE)
+    zero = torch.zeros(2, dtype=torch.int32, device=DEVICE)
+    dspark = (
+        torch.full((2, BLOCK), 99, dtype=torch.int64, device=DEVICE),
+        torch.full((2, BLOCK), 0.5, device=DEVICE),
+    )
+
+    drafter.prepare_alloc(idx, one, zero, None)
+    drafts, _, _ = drafter.propose(idx, *dspark)
+    assert int(drafter.chosen[0, 0]) == mid_end
+    assert int(drafter.int_state[s0, 1]) == INITIAL
+    np.testing.assert_array_equal(drafts[0, :INITIAL].cpu().numpy(), cont[:INITIAL])
+    # Slot 1 must NOT see slot 0's hash entries.
+    assert int(drafter.chosen[1, 0]) == -1
+    assert int(drafter.int_state[s1, 1]) == 0
+
+    # Incremental decode step: append 8 accepted tokens + 1 bonus token, verify
+    # indexed_upto advances and a newly formed match is indexed cleanly.
+    S0_next = np.concatenate([S0, cont[: INITIAL + 1]])
+    _set_history(states, "long_mid", S0_next)
+    drafter.prepare_alloc(
+        idx[:1],
+        torch.tensor([INITIAL + 1], dtype=torch.int32, device=DEVICE),
+        torch.tensor([INITIAL], dtype=torch.int32, device=DEVICE),
+        None,
+    )
+    drafts2, _, _ = drafter.propose(idx[:1], dspark[0][:1], dspark[1][:1])
+    assert int(drafter.chosen[0, 0]) == mid_end + INITIAL + 1
+    assert (
+        int(drafter.indexed_upto[s0, 0])
+        == ((len(S0_next) - tlc._RECENT_WINDOW) // 8) * 8
+    )
+    np.testing.assert_array_equal(
+        drafts2[0, :LOOKAHEAD].cpu().numpy(),
+        cont[INITIAL + 1 : INITIAL + 1 + LOOKAHEAD],
+    )
+
+    # Slot reuse: remove s0 and assign a fresh request without the mid match;
+    # hash_table[s0] must be cleared so stale entries never propose.
+    states.remove_request("long_mid")
+    s0_new = _set_history(states, "long_reused", S1)
+    assert s0_new == s0
+    drafter.add_request(s0_new)
+    drafter.apply_staged_writes()
+    assert int(drafter.indexed_upto[s0_new, 0]) == 0
+    drafter.prepare_alloc(idx[:1], one[:1], zero[:1], None)
+    assert int(drafter.chosen[0, 0]) == -1

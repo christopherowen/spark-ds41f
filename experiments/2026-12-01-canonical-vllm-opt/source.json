@@ -192,10 +192,9 @@
   "deployment_artifacts": {},
   "tilelang": {
     "base_revision": "640fdcae3cd93620e5fcf98d36ee0ef7e17ae1f1",
-    "patch_series": "experiments/2026-10-26-spark-ds41f-candidate/candidate-77/tilelang/series",
-    "patchset_sha256": "b67c7c40e0252f349e425c96f93bf092ff1eaf2656deab6eb82176decc52a15a",
-    "patch_head": "2ed9f9cf5f90be8513aa9350310d103a51f74a8a",
-    "expected_tree": "16c9ce75cead3b893572b9432f2c39b662391de8",
+    "patch_series": "experiments/2026-12-01-canonical-vllm-opt/tilelang/series",
+    "patchset_sha256": "0a75cc2da7f27e2f36c205e96ff91b3e86c0a76f26c4e9b8214bc3c4d1431ab5",
+    "expected_tree": "272ad5cae8234df9ceaacb93f93c8fb575510c34",
     "submodules": {
       "3rdparty/cutlass": "b2dd65dc864e09688245b316ac46c4a6cd07e15c",
       "3rdparty/tvm": "de131ae4dc0186e9046ff3619289212ee1556937",
@@ -210,7 +209,7 @@
       "3rdparty/tvm/3rdparty/tvm-ffi/3rdparty/libbacktrace": "793921876c981ce49759114d7bb89bb89b2d3a2d"
     },
     "verification": "bin/spark build prepare applies the 12-patch series (#875, #879-#883, and C45 explicit-preparation + snapshot-version fixes) to pinned 2123e412ce22 and checks this patch head and tree; image label local.spark-ds41f.tilelang.tree matches",
-    "patch_count": 13
+    "patch_count": 14
   },
   "tile_kernels": {
     "base_revision": "66258df6175d2f630ffecb04c5ab66bff8a2ae6a",

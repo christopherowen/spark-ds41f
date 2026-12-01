@@ -3,50 +3,62 @@
 """TileLang kernels of copy drafting (``copy_drafts.CopyDrafter``).
 
 A request matches its own token history up to its current length. The longest
-matching level wins. Within that level, prefer a source with the full lookahead
-remaining, breaking ties by latest position; if none has that much continuation,
-use the source with the most remaining tokens. Short copies remain available.
+exact suffix match (up to ``MAX_LEVEL`` tokens) wins. Within the same exact
+match length, prefer a source with the full lookahead remaining, breaking ties
+by latest position; if none has that much continuation, use the source with the
+most remaining tokens. Short copies remain available.
 
-``copy_match`` writes priorities rather than raw positions into ``sources``.
-A full source at end ``e`` has priority ``e + lookahead``; a shorter one has
-priority ``length - e`` (1 .. lookahead - 1); no match is -1. Thus a plain max
-reduction implements the rule without atomics, int64 packing or extra buffers.
-Valid priorities never exceed the request length. ``copy_alloc`` decodes this
-priority using the same lookahead and the same step's length.
+``copy_match`` writes packed ``int64`` scores ``(run << 32) | priority`` into
+``sources`` (``-1`` for no match). A full source at end ``e`` has priority
+``e + lookahead``; a shorter one has priority ``length - e``
+(``1 .. lookahead - 1``). Valid priorities never exceed ``length + lookahead``
+and fit in the low 32 bits, so a single plain ``int64`` max reduction orders
+exact match length, full-vs-short continuation, and recency without atomics or
+extra buffers. ``copy_alloc`` decodes the low 32 bits back to the source
+position using the same lookahead and the same step's length.
 
-The scan visits full continuations in 32-element aligned tiles latest first,
-then short ones in block 0. Because tiles visit decreasing priorities within each
-warp, a warp reduces its matched levels across all 32 lanes whenever any lane
-matches a new level and raises its required match length ``need_len`` to the
-next unmatched level, probing a four-point anchor filter (``key[0]``, ``key[1]``,
+Short contexts (``<= _DENSE_SCAN_LIMIT``) are scanned densely in full in
+32-element aligned warp tiles latest first, followed by short continuations in
+block 0. Because tiles visit strictly decreasing priorities within each warp,
+a warp reduces its best packed score across all 32 lanes whenever any lane
+improves it and raises its required match length ``need_len`` to
+``best_len + 1``, probing a four-point anchor filter (``key[0]``, ``key[1]``,
 ``key[need_len // 2]``, and ``key[need_len - 1]``) before walking a candidate
-suffix in 8-token parallel steps. Short contexts (``<= 32K``) are scanned in full;
-longer contexts use a bounded two-tier scan over the most recent ``16K`` tokens,
-a sparse ``256``-stride phase-aligned anchor scan across the first quarter for
-256-token matches, and a dense scan of the initial ``16K`` prefix.
+suffix in 8-token parallel steps.
+
+Longer contexts (``> _DENSE_SCAN_LIMIT``) combine a dense scan over the most
+recent ``_RECENT_WINDOW`` tokens with an O(1) per-request 8-stride GPU 8-gram
+hash index (``copy_index``). Every ``>= 16``-token match ending at ``e``
+contains an 8-aligned 8-gram ending at ``a = (e // 8) * 8`` with
+``delta = e - a`` in ``0..7``, and longer matches contain additional 8-aligned
+8-grams across ``delta in 0..248``. Probing all ``delta in 0..248`` across 4
+ways in parallel recovers matches anywhere in the request's history up to 1M
+tokens while keeping the hash table strictly per-slot (zero cross-request
+sharing). ``copy_index`` inserts only new 8-aligned positions beyond each
+slot's ``indexed_upto`` cursor using deterministic ``atomic_max``, and
+``copy_match`` advances ``indexed_upto`` once the index pass completes.
 
 - ``copy_alloc``: a warp a request, before the drafter's proposal is needed.
   First the copy state of the request's last proposal is updated from this
   step's verification of it: a copy whose live verified drafts (its admitted
   drafts, at most the dead-row cut) were all accepted doubles its cap (from
-  ``initial`` up to the lookahead), a rejection or a proposal without a copy
-  returns it to ``initial``, and the accepted and judged drafts update the
-  request's acceptance estimate (decayed counts over a prior). Then the longest
-  level with a source over the chunks, its highest-priority source decoded to
-  its position, and the choice (``chosen``: the source, the
-  ``min(cap, total_len - source)`` drafts it offers, and the
+  ``initial`` up to the lookahead), a partial acceptance of at least ``initial``
+  steps the cap down one doubling, and a shorter acceptance or a proposal
+  without a copy returns it to ``initial``. The accepted and judged drafts
+  update the request's acceptance estimate (decayed counts over a prior). Then
+  a single ``int64`` warp max reduction over the chunks selects the winning
+  score, decodes its source position, and writes the choice (``chosen``: the
+  source, the ``min(cap, total_len - source)`` drafts it offers, and the
   ``min(2 cap, lookahead, total_len - source)`` the next proposal offers if
-  this one is accepted in full; ``estimates``: the estimate). It also writes
-  the allocation the scheduler lays out the step after next from (those next
-  drafts, at least DSpark's block).
+  this one is accepted in full; ``estimates``: the estimate) and ``alloc``.
 - ``copy_apply``: a warp a request, once DSpark has drafted: the proposal of
-  ``copy_alloc``'s choice when its expected yield (``offered * estimate``) is at
-  least DSpark's cumulative survival yield
-  (``sum_j prod_{m<=j} dspark_confidences[r, m]``), each
-  copied token at the estimate as its confidence and as its planned confidence up
-  to the next proposal's drafts; otherwise DSpark's drafts and confidences, with
-  the slot's pending copy state cleared so the next step does not judge DSpark's
-  tokens as a copy proposal.
+  ``copy_alloc``'s choice when its cumulative geometric survival yield
+  (``sum_{j=1..offered} estimate^j``) is at least DSpark's cumulative survival
+  yield (``sum_j prod_{m<=j} dspark_confidences[r, m]``), each copied token at
+  the estimate as its confidence and as its planned confidence up to the next
+  proposal's drafts; otherwise DSpark's drafts and confidences, with the slot's
+  pending copy state cleared so the next step does not judge DSpark's tokens as
+  a copy proposal.
 
 Every launch has a fixed grid for its request count, no host synchronization and
 no dynamic allocation, so it can be captured in a CUDA graph.
@@ -67,7 +79,7 @@ from spark_ds41.sampling.tilelang_inputs import (
 )
 
 MAX_LEVEL = CopyDraftsConfig.MAX_LEVEL
-# Blocks a request's history spreads over (copy_match), whatever its length.
+# Blocks a request's history spreads over (copy_index / copy_match).
 CHUNKS = 32
 _MATCH_THREADS = 256
 _MATCH_WARPS = _MATCH_THREADS // 32
@@ -85,28 +97,124 @@ STATE_COLUMNS = 2
 # copy_alloc's choice of a request: (source, offered drafts, next drafts).
 CHOSEN_COLUMNS = 3
 
+# Per-slot 8-stride 8-gram hash table geometry for >32K contexts:
+# 32,768 buckets * 4 ways * 4 bytes = 512 KiB per slot (8 MiB at 16 reqs,
+# 16 MiB at 32 reqs). Strictly per-slot: zero cross-request sharing.
+HASH_BUCKETS = 32768
+HASH_WAYS = 4
+HASH_TABLE_WIDTH = HASH_BUCKETS * HASH_WAYS
+INDEX_STRIDE = 8
+INDEX_GRAM = 8
+_HASH_PROBE_BLOCKS = 4  # 4 * 256 = 1024 lanes = 256 deltas * 4 ways
+
 assert MAX_LEVEL == _MATCH_THREADS, "a thread loads one key token"
 assert CHUNKS == _SELECT_THREADS, "a lane reads one chunk's source"
+assert _HASH_PROBE_BLOCKS * _MATCH_THREADS == MAX_LEVEL * HASH_WAYS
+
+# Contexts up to _DENSE_SCAN_LIMIT are scanned densely in full; longer contexts
+# scan the newest _RECENT_WINDOW tokens densely and probe the per-slot 8-gram
+# hash index across the entire earlier history.
+_DENSE_SCAN_LIMIT = 32768
+_RECENT_WINDOW = 16384
 
 
 def num_levels(min_match: int) -> int:
     return len(CopyDraftsConfig(min_match=min_match).levels())
 
 
-# Contexts up to _DENSE_SCAN_LIMIT are scanned in full; longer contexts scan
-# the newest _RECENT_WINDOW tokens densely, probe the first quarter at 256-token
-# stride for 256-token matches, and scan the initial _PREFIX_WINDOW tokens densely.
-_DENSE_SCAN_LIMIT = 32768
-_RECENT_WINDOW = 16384
-_PREFIX_WINDOW = 16384
+@T.macro
+def _hash8(t0, t1, t2, t3, t4, t5, t6, t7, bucket_out):
+    h = T.alloc_var(T.uint32, init=T.uint32(2166136261))
+    h = (h ^ T.cast(t0, T.uint32)) * T.uint32(16777619)
+    h = (h ^ T.cast(t1, T.uint32)) * T.uint32(16777619)
+    h = (h ^ T.cast(t2, T.uint32)) * T.uint32(16777619)
+    h = (h ^ T.cast(t3, T.uint32)) * T.uint32(16777619)
+    h = (h ^ T.cast(t4, T.uint32)) * T.uint32(16777619)
+    h = (h ^ T.cast(t5, T.uint32)) * T.uint32(16777619)
+    h = (h ^ T.cast(t6, T.uint32)) * T.uint32(16777619)
+    h = (h ^ T.cast(t7, T.uint32)) * T.uint32(16777619)
+    h = h ^ (h >> T.uint32(16))
+    h = h * T.uint32(0x85EBCA6B)
+    h = h ^ (h >> T.uint32(13))
+    bucket_out[0] = T.cast(h & T.uint32(HASH_BUCKETS - 1), T.int32)
+
+
+@tilelang.jit(pass_configs=_PASS)
+def copy_index_kernel(idx_dtype: str):
+    """Incrementally index 8-aligned 8-grams into each slot's hash table when
+    the request length exceeds ``_DENSE_SCAN_LIMIT``."""
+    num_reqs = T.dynamic("num_reqs")
+    history_rows, history_cols, history_stride = T.dynamic(
+        "history_rows, history_cols, history_stride"
+    )
+    total_rows = T.dynamic("total_rows")
+    grid_threads = CHUNKS * _MATCH_THREADS
+
+    @T.prim_func
+    def copy_index(
+        idx_mapping: T.Tensor((num_reqs,), idx_dtype),
+        history: T.StridedTensor(
+            (history_rows, history_cols), (history_stride, 1), T.int32
+        ),
+        total_len: T.Tensor((total_rows,), T.int32),
+        indexed_upto: T.Tensor((total_rows, 1), T.int32),
+        hash_table: T.Tensor((total_rows, HASH_TABLE_WIDTH), T.int32),
+    ):
+        with T.Kernel(num_reqs, CHUNKS, threads=_MATCH_THREADS) as (r, c):
+            tx = T.get_thread_binding()
+            slot = T.alloc_var(T.int64, init=T.cast(idx_mapping[r], T.int64))
+            bucket = T.alloc_local((1,), T.int32)
+            placed = T.alloc_local((1,), T.int32)
+            if slot >= 0:
+                length = total_len[slot]
+                if length > _DENSE_SCAN_LIMIT:
+                    prev = indexed_upto[slot, 0]
+                    end_aligned = (
+                        (length - _RECENT_WINDOW) // INDEX_STRIDE
+                    ) * INDEX_STRIDE
+                    first_a = T.max(prev + INDEX_STRIDE, INDEX_GRAM)
+                    tid = c * _MATCH_THREADS + tx
+                    a = T.alloc_var(
+                        T.int32, init=first_a + tid * INDEX_STRIDE
+                    )
+                    while a <= end_aligned:
+                        _hash8(
+                            history[slot, a - 8],
+                            history[slot, a - 7],
+                            history[slot, a - 6],
+                            history[slot, a - 5],
+                            history[slot, a - 4],
+                            history[slot, a - 3],
+                            history[slot, a - 2],
+                            history[slot, a - 1],
+                            bucket,
+                        )
+                        base = bucket[0] * HASH_WAYS
+                        way0 = ((a >> 3) ^ (a >> 7)) & (HASH_WAYS - 1)
+                        placed[0] = 0
+                        for k in T.unroll(HASH_WAYS):
+                            if placed[0] == 0:
+                                w = (way0 + k) & (HASH_WAYS - 1)
+                                old = T.call_extern(
+                                    "int32",
+                                    "atomicCAS",
+                                    T.address_of(hash_table[slot, base + w]),
+                                    T.int32(0),
+                                    a,
+                                )
+                                if old == 0 or old == a:
+                                    placed[0] = 1
+                        if placed[0] == 0:
+                            T.atomic_max(hash_table[slot, base + way0], a)
+                        a += grid_threads * INDEX_STRIDE
+
+    return copy_index
 
 
 @tilelang.jit(pass_configs=_PASS)
 def copy_match_kernel(min_match: int, lookahead: int, idx_dtype: str):
-    """See the module docstring: each block's best continuation priority per level."""
+    """See the module docstring: each block's best packed ``(run << 32) | priority`` score."""
     assert 1 <= lookahead <= _MATCH_THREADS
-    levels = CopyDraftsConfig(min_match=min_match).levels()
-    count = len(levels)
     second_offset = 2 if min_match >= 2 else 1
     num_reqs = T.dynamic("num_reqs")
     history_rows, history_cols, history_stride = T.dynamic(
@@ -114,7 +222,6 @@ def copy_match_kernel(min_match: int, lookahead: int, idx_dtype: str):
     )
     total_rows = T.dynamic("total_rows")
     span = CHUNKS * _MATCH_THREADS  # window ends a pass of the grid covers
-    sparse_span = span * 8  # window ends a sparse 256-match pass covers
 
     @T.macro
     def count_run(slot, history, key, e, run, stepping, ok):
@@ -188,24 +295,23 @@ def copy_match_kernel(min_match: int, lookahead: int, idx_dtype: str):
         if matched[0] != 0:
             count_run(slot, history, key, e, run, stepping, ok)
             if run[0] >= need_len[0]:
-                hit[0] = 1
-                for i in tuple(range(count)):
-                    if run[0] >= levels[i]:
-                        best[i] = T.max(best[i], priority)
+                score = (T.cast(run[0], T.int64) << 32) | T.cast(priority, T.int64)
+                if score > best[0]:
+                    best[0] = score
+                    hit[0] = 1
 
     @T.macro
     def sync_warp_state(key, best, need_len, half_idx, k_half, k_need, searching):
-        for i in tuple(range(count)):
-            for distance in (16, 8, 4, 2, 1):
-                best[i] = T.max(best[i], T.shfl_xor(best[i], distance))
-        for i in tuple(range(count - 1)):
-            if best[i] >= 0:
-                need_len[0] = levels[i + 1]
-        half_idx[0] = T.min(T.max(need_len[0] // 2, 1), MAX_LEVEL - 1)
-        k_half[0] = key[half_idx[0]]
-        k_need[0] = key[need_len[0] - 1]
-        if best[count - 1] >= 0:
+        for distance in (16, 8, 4, 2, 1):
+            best[0] = T.max(best[0], T.shfl_xor(best[0], distance))
+        best_len = T.cast(best[0] >> 32, T.int32)
+        if best_len >= MAX_LEVEL:
             searching[0] = 0
+        elif best_len >= need_len[0]:
+            need_len[0] = best_len + 1
+            half_idx[0] = T.min(T.max(need_len[0] // 2, 1), MAX_LEVEL - 1)
+            k_half[0] = key[half_idx[0]]
+            k_need[0] = key[need_len[0] - 1]
 
     @T.prim_func
     def copy_match(
@@ -214,13 +320,15 @@ def copy_match_kernel(min_match: int, lookahead: int, idx_dtype: str):
             (history_rows, history_cols), (history_stride, 1), T.int32
         ),
         total_len: T.Tensor((total_rows,), T.int32),
-        sources: T.Tensor((num_reqs, CHUNKS, count), T.int32),
+        indexed_upto: T.Tensor((total_rows, 1), T.int32),
+        hash_table: T.Tensor((total_rows, HASH_TABLE_WIDTH), T.int32),
+        sources: T.Tensor((num_reqs, CHUNKS), T.int64),
     ):
         with T.Kernel(num_reqs, CHUNKS, threads=_MATCH_THREADS) as (r, c):
             tx = T.get_thread_binding()
             key = T.alloc_shared((MAX_LEVEL,), T.int32)
-            partial = T.alloc_shared((_MATCH_WARPS, count), T.int32)
-            best = T.alloc_local((count,), T.int32)
+            partial = T.alloc_shared((_MATCH_WARPS,), T.int64)
+            best = T.alloc_local((1,), T.int64)
             hit = T.alloc_local((1,), T.int32)
             matched = T.alloc_local((1,), T.int32)
             need_len = T.alloc_local((1,), T.int32)
@@ -231,7 +339,7 @@ def copy_match_kernel(min_match: int, lookahead: int, idx_dtype: str):
             stepping = T.alloc_local((1,), T.int32)
             ok = T.alloc_local((1,), T.int32)
             searching = T.alloc_local((1,), T.int32)
-            e_cand = T.alloc_local((1,), T.int32)
+            bucket = T.alloc_local((1,), T.int32)
             slot = T.alloc_var(T.int64, init=T.cast(idx_mapping[r], T.int64))
             length = T.alloc_var(T.int32, init=0)
             if slot >= 0:
@@ -248,19 +356,17 @@ def copy_match_kernel(min_match: int, lookahead: int, idx_dtype: str):
             ):
                 # The block's share is empty: no end to compare
                 # (the branch is the whole block's, so no barrier diverges).
-                if tx < count:
-                    sources[r, c, tx] = -1
+                if tx == 0:
+                    sources[r, c] = T.int64(-1)
             else:
                 # The key: the context's last tokens, latest first.
                 key[tx] = -1
                 if tx < length:
                     key[tx] = history[slot, length - 1 - tx]
-                for i in tuple(range(count)):
-                    best[i] = -1
+                best[0] = T.int64(-1)
                 T.sync_threads()
                 k0 = T.alloc_var(T.int32, init=key[0])
                 k1 = T.alloc_var(T.int32, init=key[second_offset - 1])
-                k_last = T.alloc_var(T.int32, init=key[MAX_LEVEL - 1])
                 need_len[0] = min_match
                 half_idx[0] = T.min(T.max(min_match // 2, 1), MAX_LEVEL - 1)
                 k_half[0] = key[half_idx[0]]
@@ -272,7 +378,7 @@ def copy_match_kernel(min_match: int, lookahead: int, idx_dtype: str):
                     init=top_aligned - (c + 1) * _MATCH_THREADS + (tx // 32) * 32,
                 )
                 searching[0] = 1
-                if top_aligned <= _DENSE_SCAN_LIMIT:
+                if length <= _DENSE_SCAN_LIMIT:
                     while warp_tile + 32 >= min_match and searching[0] != 0:
                         hit[0] = 0
                         e = warp_tile + tx % 32 + 1
@@ -316,9 +422,15 @@ def copy_match_kernel(min_match: int, lookahead: int, idx_dtype: str):
                             )
                         warp_tile -= span
                 else:
+                    # Commit the indexed_upto cursor after copy_index completed.
+                    if c == 0 and tx == 0:
+                        indexed_upto[slot, 0] = (
+                            (length - _RECENT_WINDOW) // INDEX_STRIDE
+                        ) * INDEX_STRIDE
                     recent_floor = T.alloc_var(
-                        T.int32, init=top_aligned - _RECENT_WINDOW
+                        T.int32, init=T.max(top_aligned - _RECENT_WINDOW, 0)
                     )
+                    # Phase A: dense scan over the newest _RECENT_WINDOW tokens.
                     while warp_tile >= recent_floor and searching[0] != 0:
                         hit[0] = 0
                         e = warp_tile + tx % 32 + 1
@@ -362,116 +474,52 @@ def copy_match_kernel(min_match: int, lookahead: int, idx_dtype: str):
                             )
                         warp_tile -= span
 
-                    quarter_top = T.alloc_var(
-                        T.int32,
-                        init=T.min(
-                            recent_floor,
-                            ((length // 4 + 1024 + 255) // 256) * 256,
-                        ),
-                    )
-                    sparse_base = T.alloc_var(
-                        T.int32,
-                        init=(quarter_top // 256) * 256
-                        - (c + 1) * _MATCH_WARPS * 256
-                        + (tx // 32) * 256,
-                    )
-                    tok = T.alloc_var(T.int32, init=-1)
-                    while (
-                        sparse_base + 256 >= _PREFIX_WINDOW and searching[0] != 0
-                    ):
-                        hit[0] = 0
-                        e_cand[0] = 0
-                        if sparse_base >= 0 and sparse_base + (tx % 32) < full_last:
-                            tok = history[slot, sparse_base + (tx % 32)]
-                            for m in tuple(range(8)):
-                                if tok == key[32 * m]:
-                                    e_try = sparse_base + 32 * m + (tx % 32) + 1
-                                    if (
-                                        MAX_LEVEL <= e_try
-                                        and e_try <= recent_floor
-                                        and history[slot, e_try - 1] == k0
-                                        and history[slot, e_try - second_offset] == k1
-                                        and history[slot, e_try - MAX_LEVEL]
-                                        == k_last
-                                    ):
-                                        e_cand[0] = e_try
-                        if e_cand[0] > 0:
-                            count_run(
-                                slot, history, key, e_cand[0], run, stepping, ok
+                    # Phase B: O(1) parallel probe of the per-slot 8-gram hash
+                    # table across all 249 deltas (0..MAX_LEVEL-8) x 4 ways in
+                    # blocks 0..3 for matches in [min_match, recent_floor].
+                    if c < _HASH_PROBE_BLOCKS and searching[0] != 0:
+                        delta = c * (_MATCH_THREADS // HASH_WAYS) + (tx // HASH_WAYS)
+                        way = tx % HASH_WAYS
+                        if delta <= MAX_LEVEL - INDEX_GRAM:
+                            _hash8(
+                                key[delta + 7],
+                                key[delta + 6],
+                                key[delta + 5],
+                                key[delta + 4],
+                                key[delta + 3],
+                                key[delta + 2],
+                                key[delta + 1],
+                                key[delta],
+                                bucket,
                             )
-                            if run[0] >= MAX_LEVEL:
-                                hit[0] = 1
-                                for i in tuple(range(count)):
-                                    best[i] = T.max(
-                                        best[i], e_cand[0] + lookahead
+                            a_cand = hash_table[
+                                slot, bucket[0] * HASH_WAYS + way
+                            ]
+                            if a_cand > 0:
+                                e_cand = a_cand + delta
+                                if (
+                                    min_match <= e_cand
+                                    and e_cand <= recent_floor
+                                ):
+                                    evaluate_end(
+                                        slot,
+                                        history,
+                                        key,
+                                        k0,
+                                        k1,
+                                        e_cand,
+                                        e_cand + lookahead,
+                                        need_len,
+                                        half_idx,
+                                        k_half,
+                                        k_need,
+                                        matched,
+                                        run,
+                                        stepping,
+                                        ok,
+                                        best,
+                                        hit,
                                     )
-                        if (
-                            T.call_extern(
-                                "int32",
-                                "__any_sync",
-                                T.uint32(0xFFFFFFFF),
-                                hit[0] != 0,
-                            )
-                            != 0
-                        ):
-                            sync_warp_state(
-                                key,
-                                best,
-                                need_len,
-                                half_idx,
-                                k_half,
-                                k_need,
-                                searching,
-                            )
-                        sparse_base -= sparse_span
-
-                    warp_tile = (
-                        _PREFIX_WINDOW
-                        - (c + 1) * _MATCH_THREADS
-                        + (tx // 32) * 32
-                    )
-                    while warp_tile + 32 >= min_match and searching[0] != 0:
-                        hit[0] = 0
-                        e = warp_tile + tx % 32 + 1
-                        if min_match <= e and e <= full_last:
-                            evaluate_end(
-                                slot,
-                                history,
-                                key,
-                                k0,
-                                k1,
-                                e,
-                                e + lookahead,
-                                need_len,
-                                half_idx,
-                                k_half,
-                                k_need,
-                                matched,
-                                run,
-                                stepping,
-                                ok,
-                                best,
-                                hit,
-                            )
-                        if (
-                            T.call_extern(
-                                "int32",
-                                "__any_sync",
-                                T.uint32(0xFFFFFFFF),
-                                hit[0] != 0,
-                            )
-                            != 0
-                        ):
-                            sync_warp_state(
-                                key,
-                                best,
-                                need_len,
-                                half_idx,
-                                k_half,
-                                k_need,
-                                searching,
-                            )
-                        warp_tile -= span
 
                 # Stage 2: short continuations (at most lookahead - 1 ends) in block 0.
                 if c == 0 and searching[0] != 0:
@@ -496,31 +544,28 @@ def copy_match_kernel(min_match: int, lookahead: int, idx_dtype: str):
                             best,
                             hit,
                         )
-                for i in tuple(range(count)):
-                    for distance in (16, 8, 4, 2, 1):
-                        best[i] = T.max(best[i], T.shfl_xor(best[i], distance))
-                    if tx % 32 == 0:
-                        partial[tx // 32, i] = best[i]
+                for distance in (16, 8, 4, 2, 1):
+                    best[0] = T.max(best[0], T.shfl_xor(best[0], distance))
+                if tx % 32 == 0:
+                    partial[tx // 32] = best[0]
                 T.sync_threads()
-                if tx < count:
-                    latest = T.alloc_var(T.int32, init=-1)
+                if tx == 0:
+                    latest = T.alloc_var(T.int64, init=T.int64(-1))
                     for w in T.unroll(_MATCH_WARPS):
-                        latest = T.max(latest, partial[w, tx])
-                    sources[r, c, tx] = latest
+                        latest = T.max(latest, partial[w])
+                    sources[r, c] = latest
 
     return copy_match
 
 
 @tilelang.jit(pass_configs=_PASS)
 def copy_alloc_kernel(
-    min_match: int,
     lookahead: int,
     block: int,
     initial: int,
     idx_dtype: str,
 ):
     """See the module docstring: the copy state's update and the choice."""
-    count = num_levels(min_match)
     num_reqs = T.dynamic("num_reqs")
     total_rows = T.dynamic("total_rows")
     state_rows = T.dynamic("state_rows")
@@ -529,7 +574,7 @@ def copy_alloc_kernel(
     def copy_alloc(
         idx_mapping: T.Tensor((num_reqs,), idx_dtype),
         total_len: T.Tensor((total_rows,), T.int32),
-        sources: T.Tensor((num_reqs, CHUNKS, count), T.int32),
+        sources: T.Tensor((num_reqs, CHUNKS), T.int64),
         num_sampled: T.Tensor((num_reqs,), T.int32),
         verified: T.Tensor((num_reqs,), T.int32),
         cut: T.Tensor((num_reqs,), T.int32),
@@ -542,14 +587,19 @@ def copy_alloc_kernel(
         with T.Kernel(num_reqs, threads=_SELECT_THREADS) as r:
             tx = T.get_thread_binding()
             slot = T.alloc_var(T.int64, init=T.cast(idx_mapping[r], T.int64))
-            # The longest level wins; priorities order its continuations.
-            source = T.alloc_var(T.int32, init=-1)
-            for i in tuple(range(count)):
-                latest = T.alloc_var(T.int32, init=sources[r, tx, i])
-                for step in (16, 8, 4, 2, 1):
-                    latest = T.max(latest, T.shfl_xor(latest, step))
-                if latest >= 0:
-                    source = latest
+            # Single int64 max reduction over chunks: longest exact match wins,
+            # breaking ties by priority (full continuation, then recency).
+            best_score = T.alloc_var(T.int64, init=sources[r, tx])
+            for step in (16, 8, 4, 2, 1):
+                best_score = T.max(best_score, T.shfl_xor(best_score, step))
+            source = T.alloc_var(
+                T.int32,
+                init=T.if_then_else(
+                    best_score >= 0,
+                    T.cast(best_score & T.int64(0xFFFFFFFF), T.int32),
+                    T.int32(-1),
+                ),
+            )
             if tx == 0:
                 if slot < 0:
                     chosen[r, 0] = -1
@@ -645,11 +695,18 @@ def copy_apply_kernel(lookahead: int, block: int, idx_dtype: str):
             for j in T.unroll(block):
                 dspark_survival *= dspark_confidences[r, j]
                 dspark_yield += dspark_survival
+            copy_yield = T.alloc_var(T.float32, init=T.float32(0))
+            copy_survival = T.alloc_var(T.float32, init=T.float32(1))
+            if slot >= 0 and start >= 0:
+                for _j in T.serial(offered):
+                    copy_survival *= estimate
+                    copy_yield += copy_survival
             use_copy = T.alloc_var(T.int32, init=0)
             if (
                 slot >= 0
                 and start >= 0
-                and T.cast(offered, T.float32) * estimate >= dspark_yield
+                and offered > 0
+                and copy_yield >= dspark_yield
             ):
                 use_copy = 1
             if slot >= 0 and start >= 0 and use_copy == 0 and tx == 0:
@@ -690,6 +747,10 @@ def copy_apply_kernel(lookahead: int, block: int, idx_dtype: str):
     return copy_apply
 
 
+def copy_index_key(idx_dtype: torch.dtype) -> tuple:
+    return (_DTYPES[idx_dtype],)
+
+
 def copy_match_key(
     min_match: int, lookahead: int, idx_dtype: torch.dtype
 ) -> tuple:
@@ -697,13 +758,27 @@ def copy_match_key(
 
 
 def copy_alloc_key(
-    min_match: int, lookahead: int, block: int, initial: int, idx_dtype: torch.dtype
+    lookahead: int, block: int, initial: int, idx_dtype: torch.dtype
 ) -> tuple:
-    return (min_match, lookahead, block, initial, _DTYPES[idx_dtype])
+    return (lookahead, block, initial, _DTYPES[idx_dtype])
 
 
 def copy_apply_key(lookahead: int, block: int, idx_dtype: torch.dtype) -> tuple:
     return (lookahead, block, _DTYPES[idx_dtype])
+
+
+def copy_index(
+    idx_mapping: torch.Tensor,
+    history: torch.Tensor,
+    total_len: torch.Tensor,
+    indexed_upto: torch.Tensor,
+    hash_table: torch.Tensor,
+) -> None:
+    """Incrementally populate each slot's 8-stride 8-gram hash table."""
+    if idx_mapping.shape[0]:
+        _kernel(copy_index_kernel, *copy_index_key(idx_mapping.dtype))(
+            idx_mapping, history, total_len, indexed_upto, hash_table
+        )
 
 
 def copy_match(
@@ -713,12 +788,25 @@ def copy_match(
     sources: torch.Tensor,
     min_match: int,
     lookahead: int = CopyDraftsConfig.max_drafts,
+    indexed_upto: torch.Tensor | None = None,
+    hash_table: torch.Tensor | None = None,
 ) -> None:
-    """Write per-chunk, per-level continuation priorities (see module docstring)."""
+    """Write per-chunk packed ``(run << 32) | priority`` scores (see module docstring)."""
     if idx_mapping.shape[0]:
+        if indexed_upto is None:
+            indexed_upto = torch.zeros(
+                (total_len.shape[0], 1), dtype=torch.int32, device=total_len.device
+            )
+        if hash_table is None:
+            hash_table = torch.zeros(
+                (total_len.shape[0], HASH_TABLE_WIDTH),
+                dtype=torch.int32,
+                device=total_len.device,
+            )
+            copy_index(idx_mapping, history, total_len, indexed_upto, hash_table)
         _kernel(
             copy_match_kernel, *copy_match_key(min_match, lookahead, idx_mapping.dtype)
-        )(idx_mapping, history, total_len, sources)
+        )(idx_mapping, history, total_len, indexed_upto, hash_table, sources)
 
 
 def copy_alloc(
@@ -740,10 +828,11 @@ def copy_alloc(
 ) -> None:
     """The batch's requests' copy state updated in place from ``sources``, their
     choice into ``chosen`` and ``estimates``, and ``alloc[:num_reqs]``."""
+    del min_match  # exact-length packed scores do not depend on level count
     num_reqs = idx_mapping.shape[0]
     if not num_reqs:
         return
-    key = copy_alloc_key(min_match, lookahead, block, initial, idx_mapping.dtype)
+    key = copy_alloc_key(lookahead, block, initial, idx_mapping.dtype)
     if num_sampled.dtype != torch.int32:
         num_sampled = num_sampled.to(torch.int32)
     if verified.dtype != torch.int32:
@@ -804,10 +893,11 @@ def copy_calls(min_match: int, lookahead: int, block: int, initial: int) -> list
     idx = torch.int64
     assert _DTYPES[idx] == RUNNER_IDX_DTYPE
     return [
+        _call(copy_index_kernel, *copy_index_key(idx)),
         _call(copy_match_kernel, *copy_match_key(min_match, lookahead, idx)),
         _call(
             copy_alloc_kernel,
-            *copy_alloc_key(min_match, lookahead, block, initial, idx),
+            *copy_alloc_key(lookahead, block, initial, idx),
         ),
         _call(copy_apply_kernel, *copy_apply_key(lookahead, block, idx)),
     ]

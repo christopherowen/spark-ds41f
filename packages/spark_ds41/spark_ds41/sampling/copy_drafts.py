@@ -59,7 +59,6 @@ class CopyDrafter:
         assert self.lookahead == max(config.max_drafts, num_draft_steps)
         self.num_draft_steps = num_draft_steps
         max_reqs = req_states.max_num_reqs
-        levels = len(config.levels())
         columns = tilelang_copy.STATE_COLUMNS
         # Per slot: (cap doublings, drafts of the pending copy proposal) and
         # (accepted, judged) drafts, decayed. All zero is a request's start.
@@ -69,11 +68,21 @@ class CopyDrafter:
         self.float_state = torch.zeros(
             (max_reqs, columns), dtype=torch.float32, device=device
         )
-        # The step's proposal, in batch order.
-        self.sources = torch.full(
-            (max_reqs, tilelang_copy.CHUNKS, levels),
-            -1,
+        # Strictly per-slot 8-stride 8-gram hash index for >32K contexts, and
+        # each slot's indexed cursor (multiple of 8). Reset on slot reuse.
+        self.indexed_upto = torch.zeros(
+            (max_reqs, 1), dtype=torch.int32, device=device
+        )
+        self.hash_table = torch.zeros(
+            (max_reqs, tilelang_copy.HASH_TABLE_WIDTH),
             dtype=torch.int32,
+            device=device,
+        )
+        # The step's packed int64 chunk scores, in batch order.
+        self.sources = torch.full(
+            (max_reqs, tilelang_copy.CHUNKS),
+            -1,
+            dtype=torch.int64,
             device=device,
         )
         self.drafts = torch.zeros(
@@ -121,14 +130,16 @@ class CopyDrafter:
         self._new_rows.append(req_idx)
 
     def apply_staged_writes(self) -> None:
-        """Reset the new requests' copy state: nothing of a slot's previous
-        request carries over."""
+        """Reset the new requests' copy state and per-slot hash index: nothing
+        of a slot's previous request carries over."""
         if self._new_rows:
             rows = async_tensor_h2d(
                 self._new_rows, dtype=torch.int64, device=self.int_state.device
             )
             tilelang_inputs.fill_rows(rows, self.int_state, 0)
             tilelang_inputs.fill_rows(rows, self.float_state, 0.0)
+            tilelang_inputs.fill_rows(rows, self.indexed_upto, 0)
+            tilelang_inputs.fill_rows(rows, self.hash_table, 0)
             self._new_rows.clear()
 
     def prepare_alloc(
@@ -168,13 +179,23 @@ class CopyDrafter:
         num_reqs = idx_mapping.shape[0]
         total_len = self.req_states.total_len.gpu
         sources = self.sources[:num_reqs]
+        match_idx = idx_mapping if match_idx_mapping is None else match_idx_mapping
+        tilelang_copy.copy_index(
+            match_idx,
+            self.req_states.all_token_ids.gpu,
+            total_len,
+            self.indexed_upto,
+            self.hash_table,
+        )
         tilelang_copy.copy_match(
-            idx_mapping if match_idx_mapping is None else match_idx_mapping,
+            match_idx,
             self.req_states.all_token_ids.gpu,
             total_len,
             sources,
             self.min_match,
             self.lookahead,
+            indexed_upto=self.indexed_upto,
+            hash_table=self.hash_table,
         )
         tilelang_copy.copy_alloc(
             idx_mapping,

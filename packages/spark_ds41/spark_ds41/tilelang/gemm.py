@@ -426,9 +426,7 @@ def _mxfp8_gemm_decode(
     )
 
 
-mxfp8_gemm = tilelang.jit(
-    pass_configs={tilelang.PassConfigKey.TL_DISABLE_WARP_SPECIALIZED: True}
-)(_mxfp8_gemm)
+mxfp8_gemm = tilelang.jit(_mxfp8_gemm)
 mxfp8_gemm_decode = tilelang.jit(
     pass_configs={tilelang.PassConfigKey.TL_DISABLE_WARP_SPECIALIZED: True}
 )(_mxfp8_gemm_decode)
@@ -2785,9 +2783,9 @@ DECODE_FP8_CONFIGS: dict[tuple[int, ...], dict[int, dict]] = {
     },
     # Shared expert down (TP3, TP4, TP5, TP6/TP7, TP8).
     (5120, 768): {
-        16: dict(block_N=32, block_K=128, num_stages=3, threads=128),
-        32: dict(block_N=32, block_K=128, num_stages=3, threads=128),
-        48: dict(block_N=32, block_K=128, num_stages=3, threads=128),
+        16: dict(block_N=128, block_K=64, num_stages=2, threads=64),
+        32: dict(block_N=128, block_K=64, num_stages=2),
+        48: dict(block_N=128, block_K=64, num_stages=2),
         64: dict(block_N=64, block_K=64, num_stages=2),
     },
     (5120, 576): {

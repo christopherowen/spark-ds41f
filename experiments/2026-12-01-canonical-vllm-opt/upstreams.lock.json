@@ -30,7 +30,7 @@
       "kind": "local",
       "path": "packages/spark_ds41",
       "version": "0.1.0",
-      "expected_tree": "a2ab712ce9a52436e5ada50a54869e985b667e4a3c3d102ffe26c0e9231990b4",
+      "expected_tree": "cd36bc70c4da21e5dc4e00b6cdad307555ae0b9849180ae867943b3caef2b7a9",
       "role": "standalone Spark DS4.1 runtime wheel (TileLang kernels, DSpark, direct io_uring loader, O13 pool, display carve-out, GLP, scheduler, sampling)",
       "upstream": "https://github.com/christopherowen/spark-ds41f.git"
     },
@@ -66,14 +66,13 @@
       "tracking_ref": "refs/tags/v0.1.16",
       "revision": "640fdcae3cd93620e5fcf98d36ee0ef7e17ae1f1",
       "revision_url": "https://github.com/tile-ai/tilelang/commit/640fdcae3cd93620e5fcf98d36ee0ef7e17ae1f1",
-      "version": "0.1.16+snapshot.571c406f6a0473b658533a84e815c78310e6acf7",
+      "version": "0.1.16+snapshot.b3c346747ec63de0886d906edb2b761e77de68b9",
       "submodules": true,
-      "role": "TileLang v0.1.16 (640fdcae3cd9) with 12 local SM120/SM121/prepare/IKET/sync patches (0001..0012; old 0014 accepted upstream as #4511) and 0013 snapshot VERSION namespace",
-      "patch_series": "experiments/2026-10-26-spark-ds41f-candidate/candidate-77/tilelang/series",
-      "patch_count": 13,
-      "expected_tree": "16c9ce75cead3b893572b9432f2c39b662391de8",
-      "patch_head": "2ed9f9cf5f90be8513aa9350310d103a51f74a8a",
-      "patchset_sha256": "b67c7c40e0252f349e425c96f93bf092ff1eaf2656deab6eb82176decc52a15a"
+      "role": "TileLang v0.1.16 (640fdcae3cd9) with 13 local SM120/SM121/prepare/IKET/sync patches (0001..0012 plus 0013 warp-specialized cp.async mbarrier double-arrive fix) and 0014 snapshot VERSION namespace",
+      "patch_series": "experiments/2026-12-01-canonical-vllm-opt/tilelang/series",
+      "patch_count": 14,
+      "expected_tree": "272ad5cae8234df9ceaacb93f93c8fb575510c34",
+      "patchset_sha256": "0a75cc2da7f27e2f36c205e96ff91b3e86c0a76f26c4e9b8214bc3c4d1431ab5"
     },
     "tile_kernels": {
       "kind": "git",

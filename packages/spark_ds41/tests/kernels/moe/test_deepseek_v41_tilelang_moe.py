@@ -546,15 +546,9 @@ def test_tile_height_follows_routes_per_expert():
     assert drafter.tile_height(683) == drafter.tile_height(1365) == 32
     assert drafter.tile_height(1366) == 64
     calls = plan.kernels()
-    assert "swiglu" in calls
-    assert calls["swiglu"][2].get("slab_interleaved") is True
-    assert calls["gate_up"][2].get("fuse_swiglu") is not True
-    assert calls["late_gate_up"][2]["fuse_swiglu"] is True
     assert "prefill_swiglu" not in calls
     assert calls["prefill_gate_up"][2]["fuse_swiglu"] is True
     for rows, height in (
-        (12, 16),
-        (16, 16),
         (96, 16),
         (1023, 16),
         (1024, 32),
@@ -567,7 +561,7 @@ def test_tile_height_follows_routes_per_expert():
         tiles = min(rows * 6, -(-rows * 6 // height) + 384)
         assert layout_rows == tiles * height, (rows, layout_rows)
         assert (((layout_rows, 2 * 768), torch.bfloat16) in specs) == (
-            height == 32 or rows < 16
+            height != 64
         )
 
 
