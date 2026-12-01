@@ -1,0 +1,125 @@
+{
+ "status": "measured",
+ "base": {
+  "repository_commit": "d3d40d941f2752fea95aa770eb10d41b5ad5aa1a",
+  "release": "spark-ds41f-1120",
+  "mount": "candidate-64 vllm 0830..0843 without 0840, plus this change",
+  "shape": "tp4-ring",
+  "page_size_bytes": 4096
+ },
+ "patch": {
+  "file": "screened-markov-batched.patch",
+  "rebased_onto": "candidate-74 (0001..0869), released as spark-ds41f-1126",
+  "tests_rerun_on_rebase": false,
+  "condition": "num_reqs <= 16 and active_steps <= 16 and num_reqs * active_steps <= 64; tested code lacked active_steps <= 16 (no effect at 5 draft tokens)"
+ },
+ "microbenchmark": {
+  "device": "one GB10",
+  "vocab_shard_rows": 32320,
+  "hidden": 5120,
+  "markov_rank": 256,
+  "draft_steps": 5,
+  "top2": true,
+  "sweep_us": {
+   "1": {
+    "full_projection": 1196.24,
+    "screened": 1306.22,
+    "ratio": 0.92
+   },
+   "2": {
+    "full_projection": 1207.49,
+    "screened": 1005.95,
+    "ratio": 1.2
+   },
+   "3": {
+    "full_projection": 1218.72,
+    "screened": 1020.35,
+    "ratio": 1.19
+   },
+   "4": {
+    "full_projection": 1219.54,
+    "screened": 1028.48,
+    "ratio": 1.19
+   },
+   "6": {
+    "full_projection": 1228.56,
+    "screened": 1073.38,
+    "ratio": 1.14
+   },
+   "8": {
+    "full_projection": 1338.27,
+    "screened": 1131.33,
+    "ratio": 1.18
+   }
+  },
+  "num_reqs_8_split_us": {
+   "project_head": 1161.34,
+   "screen_head_base": 810.1,
+   "baseline_total": 1306.06,
+   "screened_total": 1113.02,
+   "exact_top1": true,
+   "exact_top2": true
+  },
+  "receipts": [
+   "runs/sweep-num-reqs.txt",
+   "runs/bench-num-reqs-8.txt"
+  ]
+ },
+ "unit_tests": {
+  "file": "tests/v1/worker/test_dspark_greedy_markov.py",
+  "passed": 65,
+  "failed": 0,
+  "pdl": {
+   "kernels": 86,
+   "with_pdl": 40,
+   "violations": 0
+  }
+ },
+ "end_to_end": {
+  "isolated": false,
+  "combined_with": [
+   "contiguous-pool change",
+   "0830..0843"
+  ],
+  "stock_arms": "spark-ds41f:1120 as released",
+  "client": "own suites, not Sonar; c=N is 32 GSM8K at concurrency N, greedy",
+  "patched_vs_stock_mean_pct": {
+   "c2": {
+    "agg": 0.82,
+    "per_request_median": -0.36
+   },
+   "c3": {
+    "agg": 1.0,
+    "per_request_median": 1.88
+   },
+   "c4": {
+    "agg": -0.34,
+    "per_request_median": -0.54
+   },
+   "c8": {
+    "agg": 0.22,
+    "per_request_median": -1.83,
+    "ttft": -9.7
+   }
+  },
+  "stock_a2_vs_a1_pct": {
+   "c2": {
+    "agg": -0.59,
+    "per_request_median": -1.06
+   },
+   "c3": {
+    "agg": -1.12,
+    "per_request_median": 0.28
+   },
+   "c4": {
+    "agg": -0.84,
+    "per_request_median": 1.4
+   },
+   "c8": {
+    "agg": -0.21,
+    "per_request_median": -0.91
+   }
+  },
+  "greedy_identity": "78/78 vs both stock loads at c=1 only (does not take the new path)"
+ }
+}
