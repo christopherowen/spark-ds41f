@@ -73,7 +73,7 @@ import tilelang.language as T
 import torch
 
 from . import pdl, prepare
-from .gemm import _reference_roundtrip
+from .gemm import _AMAX_FLOOR, _FP8_MAX_INV, _reference_roundtrip
 
 HEAD_DIM = 512
 ROPE_DIM = 64  # each head's trailing RoPE coordinates
@@ -187,6 +187,11 @@ def sparse_mla_fwd_v41(
     assert BI % 16 == 0, "block_I must be a multiple of 16"
     head_blocks = tilelang.cdiv(heads, block_H)
     pad_heads = heads % block_H != 0
+    h_chunk = min(block_H, max(1, threads // 64))
+    while block_H % h_chunk != 0:
+        h_chunk -= 1
+    blocks_per_head = D // 32
+    half_rope = ROPE_DIM // 2
     swa_blocks = tilelang.cdiv(swa_width, BI)
     idx_blocks = tilelang.cdiv(idx_width, BI)
     chunks = swa_blocks + idx_blocks
@@ -586,10 +591,10 @@ def sparse_mla_fwd_v41(
             L = T.alloc_fragment([block_H], accum_dtype)
             a = T.alloc_fragment([block_H], accum_dtype)
             b = T.alloc_fragment([block_H], accum_dtype)
-            X = T.alloc_fragment([block_H * D // 32, 32], accum_dtype)
-            amax = T.alloc_fragment([block_H * D // 32], accum_dtype)
-            inv = T.alloc_fragment([block_H * D // 32], accum_dtype)
-            scale = T.alloc_fragment([block_H * D // 32], accum_dtype)
+            X = T.alloc_fragment([h_chunk * blocks_per_head, 32], accum_dtype)
+            amax = T.alloc_fragment([h_chunk * blocks_per_head], accum_dtype)
+            inv = T.alloc_fragment([h_chunk * blocks_per_head], accum_dtype)
+            scale = T.alloc_fragment([h_chunk * blocks_per_head], accum_dtype)
 
             h0 = hb * block_H
             for h in T.Parallel(block_H):
@@ -699,10 +704,64 @@ def sparse_mla_fwd_v41(
                 T.sync_threads()
                 for h, d in T.Parallel(block_H, D):
                     Q_shared[h, d] = T.fmul(acc_o[h, d], L[h])
-                wo_input(Q_shared, block_H, None, cs_shared, X, amax, inv, scale)
-                for h, d in T.Parallel(block_H, D):
+                T.sync_threads()
+                for h, i in T.Parallel(block_H, half_rope):
                     if h0 + h < heads:
-                        Output[row, h0 + h, d] = Q_shared[h, d]
+                        first = T.Cast(T.float32, Q_shared[h, NOPE_DIM + 2 * i])
+                        second = T.Cast(T.float32, Q_shared[h, NOPE_DIM + 2 * i + 1])
+                        cosine = cs_shared[i]
+                        sine = cs_shared[half_rope + i]
+                        r0 = T.Cast(
+                            T.bfloat16, T.ieee_fmaf(first, cosine, second * sine)
+                        )
+                        r1 = T.Cast(
+                            T.bfloat16, T.ieee_fmaf(first, -sine, second * cosine)
+                        )
+                        Q_shared[h, NOPE_DIM + 2 * i] = r0
+                        Q_shared[h, NOPE_DIM + 2 * i + 1] = r1
+                T.sync_threads()
+                for h_step in T.serial(block_H // h_chunk):
+                    h_base = h_step * h_chunk
+                    if h0 + h_base < heads:
+                        for r, e in T.Parallel(h_chunk * blocks_per_head, 32):
+                            X[r, e] = T.Cast(
+                                T.float32,
+                                Q_shared[
+                                    h_base + r // blocks_per_head,
+                                    (r % blocks_per_head) * 32 + e,
+                                ],
+                            )
+                        T.reduce_absmax(X, amax, dim=1)
+                        for r in T.Parallel(h_chunk * blocks_per_head):
+                            floored = T.max(amax[r], T.float32(_AMAX_FLOOR))
+                            bits = T.reinterpret(
+                                floored * T.float32(_FP8_MAX_INV), T.uint32
+                            )
+                            exponent = (
+                                T.Cast(
+                                    T.int32, ((bits - T.uint32(1)) >> 23) + T.uint32(1)
+                                )
+                                - 127
+                            )
+                            inv[r] = T.reinterpret(
+                                T.Cast(T.uint32, 127 - exponent) << 23, T.float32
+                            )
+                            scale[r] = T.reinterpret(
+                                T.Cast(T.uint32, 127 + exponent) << 23, T.float32
+                            )
+                        for r, e in T.Parallel(h_chunk * blocks_per_head, 32):
+                            hh = h0 + h_base + r // blocks_per_head
+                            if hh < heads:
+                                Output[row, hh, (r % blocks_per_head) * 32 + e] = (
+                                    T.Cast(
+                                        T.bfloat16,
+                                        T.Cast(
+                                            T.float32,
+                                            T.Cast(T.float8_e4m3fn, X[r, e] * inv[r]),
+                                        )
+                                        * scale[r],
+                                    )
+                                )
             else:
                 for h, d in T.Parallel(block_H, D):
                     if h0 + h < heads:

@@ -1,0 +1,975 @@
+From 4fd1fa88588abee5e0e98ebd09e7c37bf89e1b7d Mon Sep 17 00:00:00 2001
+From: Christopher Owen <3221756+christopherowen@users.noreply.github.com>
+Date: Tue, 1 Dec 2026 03:54:18 +0100
+Subject: [PATCH] oneshot: inline data writes, selective CQ signaling, and
+ progressive idle backoff
+
+Upstream base: sparknet b01f350d061a6434c2186df73fa568ab4a9e4aa0 (0.6.0)
+Upstream status: local candidate patch for sparknet 0.6.0
+
+Three proxy-only changes in _roce_proxy.c (wire ABI 10 and P2P ABI 1
+unchanged; no device header or TileLang kernel changes):
+
+1. Inline RDMA WRITE payloads up to 512 B:
+   Request max_inline_data = 512 at RC QP creation with graceful fallback
+   (512 -> 256 -> 128 -> 64 -> 16) for narrower HCAs, record the minimum
+   granted cap (clamped to 512 B) per HCA (also readable via
+   roce_hca_stat / roce_p2p_hca_stat index 3), and set IBV_SEND_INLINE on
+   data_wr whenever stripe_bytes <= hca->max_inline_data. Eliminates the
+   extra PCIe DMA read roundtrip on small collectives and small stripes.
+
+2. Selective CQ signaling (1/16 fragments per QP):
+   Signal the first fragment on each QP (preserving single-op completion
+   visibility for striping checks), every 16th fragment thereafter, and
+   any fragment that would reach ROCE_SEND_WATERMARK (64). Encode
+   (peer, batch) into wr_id so drain_cq decrements outstanding[peer] and
+   increments writes_completed by the exact batch size while preserving
+   exact failing-peer attribution on error CQEs from unsignaled WRs.
+   Guard drain_cq calls on signaled_in_flight > 0 so hot-path ops and
+   idle loops skip ibv_poll_cq when no CQE is pending.
+
+3. Wall-clock progressive idle backoff:
+   Replace iteration-counted ROCE_IDLE_SPINS (20M) and flat 20 us
+   nanosleep in both collective and P2P proxy loops with CLOCK_MONOTONIC_RAW
+   tiers: 0..2 ms spin -> 2..50 ms 20 us -> 50..250 ms 200 us -> >250 ms
+   deep sleep (default 3000 us, configurable via SPARKNET_ROCE_IDLE_SLEEP_US
+   in 0..100000 us). Also apply PR_SET_TIMERSLACK=1 to the P2P proxy thread.
+   Exceeds GB10 LPI-3 residency (2542 us) to restore deep CPU power gating
+   during idle without adding latency to active decode bursts.
+
+Quality implications: none (transport-only; bit-identical collective
+payloads and fixed rank-order reduction are unchanged).
+
+Tests:
+- Compiled _roce_proxy.c with -O2 -std=gnu11 -Wall -Wextra -Werror against
+  libibverbs and loaded via sparknet.oneshot._proxy.
+- Verified create_rc_qp across all 4 ConnectX-7 HCAs on GB10 (granted 572 B,
+  clamped to 512 B, max_send_wr 341).
+- Passed tests/oneshot_sim/simulate.c under ASan+UBSan (31,000 collectives
+  across direct3/ring4/mesh4, exchange, P2P, wrap, inline/DMA boundary,
+  selective CQ watermark, and idle tier checks) and all 102 unit tests.
+---
+ sparknet/oneshot/_roce_proxy.c | 338 ++++++++++++++++++++++++++-------
+ tests/oneshot_sim/simulate.c   | 168 ++++++++++++++--
+ 2 files changed, 425 insertions(+), 81 deletions(-)
+
+diff --git a/sparknet/oneshot/_roce_proxy.c b/sparknet/oneshot/_roce_proxy.c
+index 5a468de..dad9385 100644
+--- a/sparknet/oneshot/_roce_proxy.c
++++ b/sparknet/oneshot/_roce_proxy.c
+@@ -66,6 +66,14 @@
+ #define ROCE_CTRL_TIMEOUT_WORD 7
+ #define ROCE_PORT 1
+ #define ROCE_SEND_DEPTH 256
++// Two work requests per stripe; keep the queue at most a quarter full so a
++// provider that needs extra entries can never fail a post.
++#define ROCE_SEND_WATERMARK (ROCE_SEND_DEPTH / 4)
++// Signal one completion per ROCE_SIGNAL_INTERVAL fragments on each QP (plus
++// the first fragment and whenever approaching ROCE_SEND_WATERMARK).
++#define ROCE_SIGNAL_INTERVAL 16u
++// Target inline RDMA WRITE payload ceiling (clamped to each QP's granted cap).
++#define ROCE_MAX_INLINE_DATA 512u
+ #define ROCE_ABI_VERSION 10
+ // High bit of the doorbell byte count: each peer p receives its own chunk
+ // staged at send[slot] + p * chunk_bytes (reduce-scatter and all-to-all
+@@ -74,10 +82,18 @@
+ // flag[m][slot][fragment]) on hop 1 and forwarded into opp's recv[rank][slot]
+ // on hop 2, so the GPU flag wait is unchanged.
+ #define ROCE_MODE_EXCHANGE 0x80000000u
+-// Model graphs leave sub-millisecond gaps between collectives.  Keep the
+-// proxy hot across those gaps; sleeping there adds one scheduler wakeup to
+-// every collective on the graph's critical path.
+-#define ROCE_IDLE_SPINS 20000000
++// Wall-clock idle backoff for the proxy polling loops. Model graphs leave
++// sub-millisecond gaps between collectives; spin for 2 ms across active gaps,
++// then step through 20 us and 200 us naps to a deep-idle sleep (default 3 ms,
++// above deep CPU power-gating residency) configurable via
++// SPARKNET_ROCE_IDLE_SLEEP_US.
++#define ROCE_IDLE_SPIN_NS 2000000ull
++#define ROCE_IDLE_SHORT_END_NS 50000000ull
++#define ROCE_IDLE_MED_END_NS 250000000ull
++#define ROCE_IDLE_SHORT_US 20ull
++#define ROCE_IDLE_MED_US 200ull
++#define ROCE_IDLE_DEEP_DEFAULT_US 3000ull
++#define ROCE_IDLE_SLEEP_MAX_US 100000ull
+ 
+ typedef struct {
+     uint32_t abi, world, rank, ring4, mesh_rotate;
+@@ -100,6 +116,10 @@ typedef struct {
+     struct ibv_cq *cq;
+     struct ibv_qp *qp[ROCE_MAX_PEERS];
+     uint32_t outstanding[ROCE_MAX_PEERS];
++    uint32_t unsignaled[ROCE_MAX_PEERS];
++    uint8_t primed[ROCE_MAX_PEERS];
++    uint32_t signaled_in_flight;
++    uint32_t max_inline_data;
+     uint64_t writes_completed;
+     uint64_t bytes_posted;
+     union ibv_gid gid;
+@@ -140,6 +160,8 @@ typedef struct {
+     uint64_t proxy_cpu_mask[ROCE_CPU_WORDS];
+     int proxy_cpu_count;
+     int proxy_cpu_observed_plus1;
++    // Deep-idle sleep cap (SPARKNET_ROCE_IDLE_SLEEP_US) plus 1; 0 = default, 1 = spin only.
++    uint64_t idle_sleep_us_plus1;
+     // Optional per-op trace (SPARKNET_ROCE_TRACE): CLOCK_MONOTONIC_RAW times of
+     // the doorbell seen, the direct posts done, the ring relay done and the
+     // completions drained, written by sequence into the runtime's shared trace
+@@ -161,6 +183,102 @@ static void set_err(roce_ctx_t *c, const char *what, int e) {
+ 
+ int roce_abi_version(void) { return ROCE_ABI_VERSION; }
+ 
++static inline uint64_t encode_wr_id(int peer, uint32_t batch) {
++    return ((uint64_t)batch << 8) | (uint64_t)(unsigned)peer;
++}
++
++static inline int wr_id_peer(uint64_t wr_id) {
++    return (int)(wr_id & 0xffu);
++}
++
++static inline uint32_t wr_id_batch(uint64_t wr_id) {
++    uint32_t batch = (uint32_t)(wr_id >> 8);
++    return batch ? batch : 1u;
++}
++
++static inline uint64_t monotonic_raw_ns(void) {
++    struct timespec now;
++    clock_gettime(CLOCK_MONOTONIC_RAW, &now);
++    return (uint64_t)now.tv_sec * 1000000000ull + (uint64_t)now.tv_nsec;
++}
++
++static inline void cpu_spin_hint(void) {
++#if defined(__aarch64__)
++    __asm__ volatile("yield" ::: "memory");
++#elif defined(__x86_64__)
++    __builtin_ia32_pause();
++#endif
++}
++
++static int resolve_idle_sleep_us(const char *value, uint64_t *out_plus1,
++                                 char *err, size_t err_len) {
++    if (value == NULL || value[0] == '\0') {
++        *out_plus1 = 0;
++        return 0;
++    }
++    char *end = NULL;
++    errno = 0;
++    long long parsed = strtoll(value, &end, 10);
++    if (errno != 0 || end == value || *end != '\0' ||
++        parsed < 0 || (uint64_t)parsed > ROCE_IDLE_SLEEP_MAX_US) {
++        snprintf(err, err_len,
++                 "SPARKNET_ROCE_IDLE_SLEEP_US must be an integer from 0 to %llu",
++                 (unsigned long long)ROCE_IDLE_SLEEP_MAX_US);
++        return -1;
++    }
++    *out_plus1 = (uint64_t)parsed + 1ull;
++    return 0;
++}
++
++static inline uint64_t configured_idle_sleep_us(uint64_t plus1) {
++    return plus1 == 0 ? ROCE_IDLE_DEEP_DEFAULT_US : plus1 - 1ull;
++}
++
++static inline uint64_t idle_nap_us(uint64_t idle_ns, uint64_t max_sleep_us) {
++    if (max_sleep_us == 0 || idle_ns < ROCE_IDLE_SPIN_NS) {
++        return 0;
++    }
++    uint64_t us;
++    if (idle_ns < ROCE_IDLE_SHORT_END_NS) {
++        us = ROCE_IDLE_SHORT_US;
++    } else if (idle_ns < ROCE_IDLE_MED_END_NS) {
++        us = ROCE_IDLE_MED_US;
++    } else {
++        us = max_sleep_us;
++    }
++    return us < max_sleep_us ? us : max_sleep_us;
++}
++
++static struct ibv_qp *create_rc_qp(struct ibv_pd *pd, struct ibv_cq *cq,
++                                   uint32_t *granted_inline) {
++    static const uint32_t candidates[] = {ROCE_MAX_INLINE_DATA, 256u, 128u, 64u, 16u};
++    for (size_t i = 0; i < sizeof(candidates) / sizeof(candidates[0]); i++) {
++        struct ibv_qp_init_attr attr;
++        memset(&attr, 0, sizeof(attr));
++        attr.send_cq = cq;
++        attr.recv_cq = cq;
++        attr.qp_type = IBV_QPT_RC;
++        attr.cap.max_send_wr = ROCE_SEND_DEPTH;
++        attr.cap.max_recv_wr = 1;
++        attr.cap.max_send_sge = 1;
++        attr.cap.max_recv_sge = 1;
++        attr.cap.max_inline_data = candidates[i];
++        struct ibv_qp *qp = ibv_create_qp(pd, &attr);
++        if (qp != NULL) {
++            uint32_t cap = attr.cap.max_inline_data;
++            if (cap > ROCE_MAX_INLINE_DATA) {
++                cap = ROCE_MAX_INLINE_DATA;
++            }
++            *granted_inline = cap;
++            return qp;
++        }
++        if (errno != EINVAL && errno != ENOMEM && errno != EOPNOTSUPP) {
++            return NULL;
++        }
++    }
++    return NULL;
++}
++
+ // Trace marks, by the index of the proxy word they fill in a record. The word after
+ // them holds the sequence the proxy marked: all-gathers share the doorbell but run an
+ // untraced kernel, so a record's proxy words can belong to a later op than its kernel words.
+@@ -554,25 +672,22 @@ static int open_hca(roce_ctx_t *c, int h, const char *name, uint32_t gid_network
+         set_err(c, "ibv_create_cq", errno);
+         return -1;
+     }
++    uint32_t min_inline = UINT32_MAX;
++    int any_qp = 0;
+     for (int p = 0; p < c->world; p++) {
+         if (!adjacent(c->world, c->rank, p, c->ring4)) {
+             continue;
+         }
+-        struct ibv_qp_init_attr attr;
+-        memset(&attr, 0, sizeof(attr));
+-        attr.send_cq = hca->cq;
+-        attr.recv_cq = hca->cq;
+-        attr.qp_type = IBV_QPT_RC;
+-        attr.cap.max_send_wr = ROCE_SEND_DEPTH;
+-        attr.cap.max_recv_wr = 1;
+-        attr.cap.max_send_sge = 1;
+-        attr.cap.max_recv_sge = 1;
+-        attr.cap.max_inline_data = 16;
+-        hca->qp[p] = ibv_create_qp(hca->pd, &attr);
++        uint32_t qp_inline = 0;
++        hca->qp[p] = create_rc_qp(hca->pd, hca->cq, &qp_inline);
+         if (hca->qp[p] == NULL) {
+             set_err(c, "ibv_create_qp", errno);
+             return -1;
+         }
++        if (qp_inline < min_inline) {
++            min_inline = qp_inline;
++        }
++        any_qp = 1;
+         struct ibv_qp_attr init;
+         memset(&init, 0, sizeof(init));
+         init.qp_state = IBV_QPS_INIT;
+@@ -586,6 +701,7 @@ static int open_hca(roce_ctx_t *c, int h, const char *name, uint32_t gid_network
+             return -1;
+         }
+     }
++    hca->max_inline_data = any_qp ? min_inline : 0;
+     return 0;
+ }
+ 
+@@ -684,6 +800,9 @@ roce_ctx_t *roce_create(int world, int rank, const char *const *hca_names, int n
+     if (c->proxy_cpu_count < 0) {
+         free(c); return NULL;
+     }
++    if (resolve_idle_sleep_us(getenv("SPARKNET_ROCE_IDLE_SLEEP_US"), &c->idle_sleep_us_plus1, err, err_len) != 0) {
++        free(c); return NULL;
++    }
+ #ifndef __linux__
+     if (c->proxy_cpu_count > 0) {
+         snprintf(err, err_len, "SPARKNET_ROCE_PROXY_CPU: thread pinning is only supported on Linux");
+@@ -857,16 +976,19 @@ static int drain_cq(roce_ctx_t *c, int h) {
+         return -1;
+     }
+     for (int i = 0; i < n; i++) {
++        int peer = wr_id_peer(wc[i].wr_id);
+         if (wc[i].status != IBV_WC_SUCCESS) {
+             snprintf(c->err, sizeof(c->err),
+                      "RDMA write to rank %u failed: %s (vendor_err 0x%x, seq %u)",
+-                     (unsigned)wc[i].wr_id, ibv_wc_status_str(wc[i].status),
++                     (unsigned)peer, ibv_wc_status_str(wc[i].status),
+                      wc[i].vendor_err, c->last_seq);
+             return -1;
+         }
+-        c->hca[h].outstanding[wc[i].wr_id] -= 1;
+-        c->hca[h].writes_completed += 1;
+-        c->writes_completed += 1;
++        uint32_t batch = wr_id_batch(wc[i].wr_id);
++        c->hca[h].outstanding[peer] -= batch;
++        c->hca[h].signaled_in_flight -= 1;
++        c->hca[h].writes_completed += batch;
++        c->writes_completed += batch;
+     }
+     return 0;
+ }
+@@ -887,7 +1009,9 @@ static int post_fragment(roce_ctx_t *c, uint32_t seq,
+         roce_hca_t *hca = &c->hca[h];
+         // Two work requests per stripe; keep the queue at most a quarter
+         // full so a provider that needs extra entries can never fail a post.
+-        while (hca->outstanding[p] >= ROCE_SEND_DEPTH / 4) {
++        // Because any post that would reach ROCE_SEND_WATERMARK is signaled,
++        // entering this loop guarantees at least one signaled WR is in flight.
++        while (hca->outstanding[p] >= ROCE_SEND_WATERMARK) {
+             if (drain_cq(c, h) != 0) {
+                 return -1;
+             }
+@@ -901,6 +1025,10 @@ static int post_fragment(roce_ctx_t *c, uint32_t seq,
+                 return -1;
+             }
+         }
++        uint32_t batch = hca->unsignaled[p] + 1u;
++        int signaled = (!hca->primed[p]) ||
++                       (batch >= ROCE_SIGNAL_INTERVAL) ||
++                       (hca->outstanding[p] + 1u >= ROCE_SEND_WATERMARK);
+         uint64_t remote = c->peer_addr[p];
+         struct ibv_sge flag_sge = {
+             .addr = (uint64_t)(uintptr_t)&seq_copy,
+@@ -909,11 +1037,11 @@ static int post_fragment(roce_ctx_t *c, uint32_t seq,
+         };
+         struct ibv_send_wr flag_wr;
+         memset(&flag_wr, 0, sizeof(flag_wr));
+-        flag_wr.wr_id = (uint64_t)p;
++        flag_wr.wr_id = encode_wr_id(p, signaled ? batch : 0u);
+         flag_wr.sg_list = &flag_sge;
+         flag_wr.num_sge = 1;
+         flag_wr.opcode = IBV_WR_RDMA_WRITE;
+-        flag_wr.send_flags = IBV_SEND_SIGNALED | IBV_SEND_INLINE;
++        flag_wr.send_flags = IBV_SEND_INLINE | (signaled ? IBV_SEND_SIGNALED : 0);
+         flag_wr.wr.rdma.remote_addr =
+             remote + c->flag_off +
+             (((uint64_t)origin * ROCE_SLOTS + slot) * (uint64_t)flag_lanes(c) +
+@@ -930,11 +1058,14 @@ static int post_fragment(roce_ctx_t *c, uint32_t seq,
+                 .lkey = hca->mr->lkey,
+             };
+             memset(&data_wr, 0, sizeof(data_wr));
+-            data_wr.wr_id = (uint64_t)p;
++            data_wr.wr_id = encode_wr_id(p, 0u);
+             data_wr.next = &flag_wr;
+             data_wr.sg_list = &data_sge;
+             data_wr.num_sge = 1;
+             data_wr.opcode = IBV_WR_RDMA_WRITE;
++            if (stripe_bytes <= hca->max_inline_data) {
++                data_wr.send_flags = IBV_SEND_INLINE;
++            }
+             data_wr.wr.rdma.remote_addr =
+                 remote + c->recv_off +
+                 ((uint64_t)origin * ROCE_SLOTS + slot) * c->slot_bytes +
+@@ -949,6 +1080,13 @@ static int post_fragment(roce_ctx_t *c, uint32_t seq,
+             return -1;
+         }
+         hca->outstanding[p] += 1;
++        if (signaled) {
++            hca->unsignaled[p] = 0;
++            hca->primed[p] = 1;
++            hca->signaled_in_flight += 1;
++        } else {
++            hca->unsignaled[p] = batch;
++        }
+         hca->bytes_posted += stripe_bytes;
+     }
+     return 0;
+@@ -1049,8 +1187,9 @@ static int relay_both_directions_mode(roce_ctx_t *c, uint32_t seq, uint32_t nbyt
+         }
+         if (!pending) return 0;
+         if ((spins & 63u) == 0) {
++            int check_err = (spins & 4095u) == 0;
+             for (int h = 0; h < c->n_hca; h++)
+-                if (drain_cq(c, h) != 0) return -1;
++                if ((c->hca[h].signaled_in_flight > 0 || check_err) && drain_cq(c, h) != 0) return -1;
+         }
+         if ((spins & 4095u) == 0) {
+             clock_gettime(CLOCK_MONOTONIC, &now);
+@@ -1131,7 +1270,7 @@ static int post_op(roce_ctx_t *c, uint32_t seq, uint32_t raw_nbytes) {
+     }
+     c->ops_posted += 1;
+     for (int h = 0; h < c->n_hca; h++) {
+-        if (drain_cq(c, h) != 0) {
++        if (c->hca[h].signaled_in_flight > 0 && drain_cq(c, h) != 0) {
+             return -1;
+         }
+     }
+@@ -1146,31 +1285,46 @@ static void *proxy_main(void *arg) {
+         atomic_store(&c->failed, 1);
+         return NULL;
+     }
+-    // Spin while ops are flowing.  After ROCE_IDLE_SPINS polls without a
+-    // doorbell, request a short nanosleep between polls (the OS decides the
+-    // actual delay) so an idle runtime does not hold a core next to the
+-    // serving process.  The missed-doorbell catch-up below keeps the protocol
+-    // correct however long the thread is away.
+-    uint64_t idle = 0;
+-    const struct timespec nap = {0, 20000};
++    // Spin while ops are flowing. Once idle, step through wall-clock tiers
++    // (2 ms spin -> 20 us -> 200 us -> deep sleep) so active gaps pay zero
++    // wakeup cost while prolonged idle lets the core enter deep power-gating.
++    // The missed-doorbell catch-up below keeps the protocol correct however
++    // long the thread is away.
++    const uint64_t max_sleep_us = configured_idle_sleep_us(c->idle_sleep_us_plus1);
++    uint64_t idle_polls = 0;
++    uint64_t idle_start_ns = 0;
++    uint64_t cur_nap_us = 0;
+     while (atomic_load_explicit(&c->running, memory_order_relaxed)) {
+         uint32_t seq = __atomic_load_n(&ctrl[0], __ATOMIC_ACQUIRE);
+         if (seq == c->last_seq) {
+-            idle++;
+-            if (idle % 64 == 0) {
++            if (idle_polls == 0) {
++                idle_start_ns = monotonic_raw_ns();
++                cur_nap_us = 0;
++            }
++            idle_polls++;
++            int check_tier = cur_nap_us > 0 || (idle_polls & 63u) == 0;
++            if (check_tier) {
+                 for (int h = 0; h < c->n_hca; h++) {
+-                    if (drain_cq(c, h) != 0) {
++                    if (c->hca[h].signaled_in_flight > 0 && drain_cq(c, h) != 0) {
+                         atomic_store(&c->failed, 1);
+                         return NULL;
+                     }
+                 }
++                cur_nap_us = idle_nap_us(monotonic_raw_ns() - idle_start_ns, max_sleep_us);
+             }
+-            if (idle >= ROCE_IDLE_SPINS) {
++            if (cur_nap_us > 0) {
++                struct timespec nap = {
++                    .tv_sec = (time_t)(cur_nap_us / 1000000ull),
++                    .tv_nsec = (long)((cur_nap_us % 1000000ull) * 1000ull),
++                };
+                 nanosleep(&nap, NULL);
++            } else {
++                cpu_spin_hint();
+             }
+             continue;
+         }
+-        idle = 0;
++        idle_polls = 0;
++        cur_nap_us = 0;
+         // The doorbell holds only the newest sequence.  Our kernel for op N
+         // completes on the peers' payloads alone, so op N+1 can ring before
+         // this thread has seen op N (it slept, or the scheduler moved it).
+@@ -1305,6 +1459,8 @@ uint64_t roce_hca_stat(roce_ctx_t *c, int hca, int which) {
+         return c->hca[hca].bytes_posted;
+     case 2:
+         return (uint64_t)c->hca[hca].gid_index;
++    case 3:
++        return (uint64_t)c->hca[hca].max_inline_data;
+     default:
+         return 0;
+     }
+@@ -1416,6 +1572,8 @@ typedef struct {
+     uint64_t proxy_cpu_mask[ROCE_CPU_WORDS];
+     int proxy_cpu_count;
+     int proxy_cpu_observed_plus1;
++    // Deep-idle sleep cap (SPARKNET_ROCE_IDLE_SLEEP_US) plus 1; 0 = default, 1 = spin only.
++    uint64_t idle_sleep_us_plus1;
+     char err[512];
+ } roce_p2p_ctx_t;
+ 
+@@ -1528,6 +1686,8 @@ static int p2p_open_hca(roce_p2p_ctx_t *c, int h, const char *name,
+         p2p_set_err(c, "ibv_create_cq", errno);
+         return -1;
+     }
++    uint32_t min_inline = UINT32_MAX;
++    int any_qp = 0;
+     for (int p = 0; p < c->world; p++) {
+         if (p == c->rank) {
+             continue;
+@@ -1542,21 +1702,16 @@ static int p2p_open_hca(roce_p2p_ctx_t *c, int h, const char *name,
+         if (!used) {
+             continue;
+         }
+-        struct ibv_qp_init_attr attr;
+-        memset(&attr, 0, sizeof(attr));
+-        attr.send_cq = hca->cq;
+-        attr.recv_cq = hca->cq;
+-        attr.qp_type = IBV_QPT_RC;
+-        attr.cap.max_send_wr = ROCE_SEND_DEPTH;
+-        attr.cap.max_recv_wr = 1;
+-        attr.cap.max_send_sge = 1;
+-        attr.cap.max_recv_sge = 1;
+-        attr.cap.max_inline_data = 16;
+-        hca->qp[p] = ibv_create_qp(hca->pd, &attr);
++        uint32_t qp_inline = 0;
++        hca->qp[p] = create_rc_qp(hca->pd, hca->cq, &qp_inline);
+         if (hca->qp[p] == NULL) {
+             p2p_set_err(c, "ibv_create_qp", errno);
+             return -1;
+         }
++        if (qp_inline < min_inline) {
++            min_inline = qp_inline;
++        }
++        any_qp = 1;
+         struct ibv_qp_attr init;
+         memset(&init, 0, sizeof(init));
+         init.qp_state = IBV_QPS_INIT;
+@@ -1570,6 +1725,7 @@ static int p2p_open_hca(roce_p2p_ctx_t *c, int h, const char *name,
+             return -1;
+         }
+     }
++    hca->max_inline_data = any_qp ? min_inline : 0;
+     return 0;
+ }
+ 
+@@ -1629,6 +1785,10 @@ roce_p2p_ctx_t *roce_p2p_create(int world, int rank, const char *const *hca_name
+         free(c);
+         return NULL;
+     }
++    if (resolve_idle_sleep_us(getenv("SPARKNET_ROCE_IDLE_SLEEP_US"), &c->idle_sleep_us_plus1, err, err_len) != 0) {
++        free(c);
++        return NULL;
++    }
+ #ifndef __linux__
+     if (c->proxy_cpu_count > 0) {
+         snprintf(err, err_len, "SPARKNET_ROCE_PP_PROXY_CPU: thread pinning is only supported on Linux");
+@@ -1796,22 +1956,25 @@ static int p2p_drain_cq(roce_p2p_ctx_t *c, int h) {
+         return -1;
+     }
+     for (int i = 0; i < n; i++) {
++        int peer = wr_id_peer(wc[i].wr_id);
+         if (wc[i].status != IBV_WC_SUCCESS) {
+             snprintf(c->err, sizeof(c->err),
+                      "P2P RDMA write to rank %u failed: %s (vendor_err 0x%x)",
+-                     (unsigned)wc[i].wr_id, ibv_wc_status_str(wc[i].status), wc[i].vendor_err);
++                     (unsigned)peer, ibv_wc_status_str(wc[i].status), wc[i].vendor_err);
+             return -1;
+         }
+-        c->hca[h].outstanding[wc[i].wr_id] -= 1;
+-        c->hca[h].writes_completed += 1;
+-        c->writes_completed += 1;
++        uint32_t batch = wr_id_batch(wc[i].wr_id);
++        c->hca[h].outstanding[peer] -= batch;
++        c->hca[h].signaled_in_flight -= 1;
++        c->hca[h].writes_completed += batch;
++        c->writes_completed += batch;
+     }
+     return 0;
+ }
+ 
+ static int p2p_wait_send_room(roce_p2p_ctx_t *c, int h, int p) {
+     roce_hca_t *hca = &c->hca[h];
+-    while (hca->outstanding[p] >= ROCE_SEND_DEPTH / 4) {
++    while (hca->outstanding[p] >= ROCE_SEND_WATERMARK) {
+         if (p2p_drain_cq(c, h) != 0) {
+             return -1;
+         }
+@@ -1835,6 +1998,10 @@ static int p2p_post_stripe(roce_p2p_ctx_t *c, uint32_t seq, int p, uint8_t *send
+     if (p2p_wait_send_room(c, h, p) != 0) {
+         return -1;
+     }
++    uint32_t batch = hca->unsignaled[p] + 1u;
++    int signaled = (!hca->primed[p]) ||
++                   (batch >= ROCE_SIGNAL_INTERVAL) ||
++                   (hca->outstanding[p] + 1u >= ROCE_SEND_WATERMARK);
+     uint64_t remote = c->peer_addr[p];
+     struct ibv_sge flag_sge = {
+         .addr = (uint64_t)(uintptr_t)&seq_copy,
+@@ -1843,11 +2010,11 @@ static int p2p_post_stripe(roce_p2p_ctx_t *c, uint32_t seq, int p, uint8_t *send
+     };
+     struct ibv_send_wr flag_wr;
+     memset(&flag_wr, 0, sizeof(flag_wr));
+-    flag_wr.wr_id = (uint64_t)p;
++    flag_wr.wr_id = encode_wr_id(p, signaled ? batch : 0u);
+     flag_wr.sg_list = &flag_sge;
+     flag_wr.num_sge = 1;
+     flag_wr.opcode = IBV_WR_RDMA_WRITE;
+-    flag_wr.send_flags = IBV_SEND_SIGNALED | IBV_SEND_INLINE;
++    flag_wr.send_flags = IBV_SEND_INLINE | (signaled ? IBV_SEND_SIGNALED : 0);
+     flag_wr.wr.rdma.remote_addr =
+         remote + c->flag_off +
+         (((uint64_t)remote_pi * ROCE_P2P_SLOTS + slot) * (uint64_t)c->n_stripes +
+@@ -1864,11 +2031,14 @@ static int p2p_post_stripe(roce_p2p_ctx_t *c, uint32_t seq, int p, uint8_t *send
+             .lkey = hca->mr->lkey,
+         };
+         memset(&data_wr, 0, sizeof(data_wr));
+-        data_wr.wr_id = (uint64_t)p;
++        data_wr.wr_id = encode_wr_id(p, 0u);
+         data_wr.next = &flag_wr;
+         data_wr.sg_list = &data_sge;
+         data_wr.num_sge = 1;
+         data_wr.opcode = IBV_WR_RDMA_WRITE;
++        if (stripe_bytes <= hca->max_inline_data) {
++            data_wr.send_flags = IBV_SEND_INLINE;
++        }
+         data_wr.wr.rdma.remote_addr =
+             remote + c->recv_off +
+             ((uint64_t)remote_pi * ROCE_P2P_SLOTS + slot) * c->slot_bytes +
+@@ -1883,6 +2053,13 @@ static int p2p_post_stripe(roce_p2p_ctx_t *c, uint32_t seq, int p, uint8_t *send
+         return -1;
+     }
+     hca->outstanding[p] += 1;
++    if (signaled) {
++        hca->unsignaled[p] = 0;
++        hca->primed[p] = 1;
++        hca->signaled_in_flight += 1;
++    } else {
++        hca->unsignaled[p] = batch;
++    }
+     hca->bytes_posted += stripe_bytes;
+     return 0;
+ }
+@@ -1918,6 +2095,10 @@ static int p2p_post_ack(roce_p2p_ctx_t *c, int p, uint32_t ack_seq) {
+     if (p2p_wait_send_room(c, h, p) != 0) {
+         return -1;
+     }
++    uint32_t batch = hca->unsignaled[p] + 1u;
++    int signaled = (!hca->primed[p]) ||
++                   (batch >= ROCE_SIGNAL_INTERVAL) ||
++                   (hca->outstanding[p] + 1u >= ROCE_SEND_WATERMARK);
+     struct ibv_sge ack_sge = {
+         .addr = (uint64_t)(uintptr_t)&ack_copy,
+         .length = 4,
+@@ -1925,11 +2106,11 @@ static int p2p_post_ack(roce_p2p_ctx_t *c, int p, uint32_t ack_seq) {
+     };
+     struct ibv_send_wr ack_wr;
+     memset(&ack_wr, 0, sizeof(ack_wr));
+-    ack_wr.wr_id = (uint64_t)p;
++    ack_wr.wr_id = encode_wr_id(p, signaled ? batch : 0u);
+     ack_wr.sg_list = &ack_sge;
+     ack_wr.num_sge = 1;
+     ack_wr.opcode = IBV_WR_RDMA_WRITE;
+-    ack_wr.send_flags = IBV_SEND_SIGNALED | IBV_SEND_INLINE;
++    ack_wr.send_flags = IBV_SEND_INLINE | (signaled ? IBV_SEND_SIGNALED : 0);
+     ack_wr.wr.rdma.remote_addr =
+         c->peer_addr[p] + c->tx_ack_off + (uint64_t)remote_pi * ROCE_FLAG_STRIDE;
+     ack_wr.wr.rdma.rkey = c->peer_rkey[0][p];
+@@ -1940,12 +2121,20 @@ static int p2p_post_ack(roce_p2p_ctx_t *c, int p, uint32_t ack_seq) {
+         return -1;
+     }
+     hca->outstanding[p] += 1;
++    if (signaled) {
++        hca->unsignaled[p] = 0;
++        hca->primed[p] = 1;
++        hca->signaled_in_flight += 1;
++    } else {
++        hca->unsignaled[p] = batch;
++    }
+     return 0;
+ }
+ 
+ static int p2p_place_proxy_thread(roce_p2p_ctx_t *c) {
+ #ifdef __linux__
+     pthread_setname_np(pthread_self(), "sparknet-p2p");
++    prctl(PR_SET_TIMERSLACK, 1UL, 0, 0, 0);
+     if (c->proxy_cpu_count > 0) {
+         cpu_set_t set;
+         CPU_ZERO(&set);
+@@ -1974,8 +2163,10 @@ static void *p2p_proxy_main(void *arg) {
+         atomic_store(&c->failed, 1);
+         return NULL;
+     }
+-    uint64_t idle = 0;
+-    const struct timespec nap = {0, 20000};
++    const uint64_t max_sleep_us = configured_idle_sleep_us(c->idle_sleep_us_plus1);
++    uint64_t idle_polls = 0;
++    uint64_t idle_start_ns = 0;
++    uint64_t cur_nap_us = 0;
+     while (atomic_load_explicit(&c->running, memory_order_relaxed)) {
+         int did_work = 0;
+         for (int p = 0; p < c->world; p++) {
+@@ -2020,25 +2211,38 @@ static void *p2p_proxy_main(void *arg) {
+             }
+         }
+         if (did_work) {
+-            idle = 0;
++            idle_polls = 0;
++            cur_nap_us = 0;
+             for (int h = 0; h < c->n_hca; h++) {
+-                if (p2p_drain_cq(c, h) != 0) {
++                if (c->hca[h].signaled_in_flight > 0 && p2p_drain_cq(c, h) != 0) {
+                     atomic_store(&c->failed, 1);
+                     return NULL;
+                 }
+             }
+         } else {
+-            idle++;
+-            if (idle % 64 == 0) {
++            if (idle_polls == 0) {
++                idle_start_ns = monotonic_raw_ns();
++                cur_nap_us = 0;
++            }
++            idle_polls++;
++            int check_tier = cur_nap_us > 0 || (idle_polls & 63u) == 0;
++            if (check_tier) {
+                 for (int h = 0; h < c->n_hca; h++) {
+-                    if (p2p_drain_cq(c, h) != 0) {
++                    if (c->hca[h].signaled_in_flight > 0 && p2p_drain_cq(c, h) != 0) {
+                         atomic_store(&c->failed, 1);
+                         return NULL;
+                     }
+                 }
++                cur_nap_us = idle_nap_us(monotonic_raw_ns() - idle_start_ns, max_sleep_us);
+             }
+-            if (idle >= ROCE_IDLE_SPINS) {
++            if (cur_nap_us > 0) {
++                struct timespec nap = {
++                    .tv_sec = (time_t)(cur_nap_us / 1000000ull),
++                    .tv_nsec = (long)((cur_nap_us % 1000000ull) * 1000ull),
++                };
+                 nanosleep(&nap, NULL);
++            } else {
++                cpu_spin_hint();
+             }
+         }
+     }
+@@ -2125,6 +2329,8 @@ uint64_t roce_p2p_hca_stat(roce_p2p_ctx_t *c, int hca, int which) {
+         return c->hca[hca].bytes_posted;
+     case 2:
+         return (uint64_t)c->hca[hca].gid_index;
++    case 3:
++        return (uint64_t)c->hca[hca].max_inline_data;
+     default:
+         return 0;
+     }
+diff --git a/tests/oneshot_sim/simulate.c b/tests/oneshot_sim/simulate.c
+index 2e4481e..eee3a72 100644
+--- a/tests/oneshot_sim/simulate.c
++++ b/tests/oneshot_sim/simulate.c
+@@ -10,8 +10,8 @@ struct transfer {
+     struct transfer *next;
+     uint8_t *source, *dest;
+     size_t bytes;
+-    uint32_t inline_value;
+-    int inline_data, signaled;
++    uint8_t inline_buf[ROCE_MAX_INLINE_DATA];
++    int inline_data, is_flag, signaled;
+     uint64_t id;
+ };
+ static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+@@ -20,7 +20,7 @@ static roce_p2p_ctx_t *p2p_ranks[4];
+ static uint32_t rng = 1;
+ static unsigned random_u32(void) { rng ^= rng << 13; rng ^= rng >> 17; return rng ^= rng << 5; }
+ static int world, ring4, stripes, rotate, exchange_mode, p2p_mode;
+-static uint64_t messages;
++static uint64_t messages, inline_data_writes, non_inline_data_writes, flag_writes, signaled_writes;
+ static unsigned posted_in_round[4];
+ static uint32_t posted_seq[4];
+ static uint64_t direct_bytes[4][4], relay_bytes[4][4], stage_bytes[4][4];
+@@ -42,12 +42,22 @@ int ibv_post_send(struct ibv_qp *qp, struct ibv_send_wr *wr, struct ibv_send_wr
+             assert(t->dest >= d->region && t->dest + t->bytes <= d->region + d->region_bytes);
+             t->inline_data = !!(wr->send_flags & IBV_SEND_INLINE);
+             t->signaled = !!(wr->send_flags & IBV_SEND_SIGNALED);
+-            if (t->inline_data) {
+-                assert(t->bytes == 4);
+-                memcpy(&t->inline_value, t->source, 4);
++            t->is_flag = (t->bytes == 4);
++            if (t->is_flag) {
++                assert(t->inline_data);
++                flag_writes++;
++                if (t->signaled) signaled_writes++;
+             } else {
++                assert(t->bytes > 0 && t->bytes % 16 == 0);
+                 assert(t->source >= c->region && t->source + t->bytes <= c->region + c->region_bytes);
+                 assert(wr->sg_list->lkey == c->hca[qp->hca].mr->lkey);
++                assert(t->inline_data == (t->bytes <= c->hca[qp->hca].max_inline_data));
++                if (t->inline_data) inline_data_writes++; else non_inline_data_writes++;
++            }
++            if (t->inline_data) {
++                assert(t->bytes > 0 && t->bytes <= c->hca[qp->hca].max_inline_data);
++                assert(t->bytes <= ROCE_MAX_INLINE_DATA);
++                memcpy(t->inline_buf, t->source, t->bytes);
+             }
+             int path = -1;
+             for (int i = 0; i < c->n_stripes; i++)
+@@ -103,12 +113,22 @@ int ibv_post_send(struct ibv_qp *qp, struct ibv_send_wr *wr, struct ibv_send_wr
+         assert(t->dest >= d->region && t->dest + t->bytes <= d->region + d->region_bytes);
+         t->inline_data = !!(wr->send_flags & IBV_SEND_INLINE);
+         t->signaled = !!(wr->send_flags & IBV_SEND_SIGNALED);
++        t->is_flag = (t->bytes == 4);
+         if (t->inline_data) {
+-            assert(t->bytes == 4);
+-            memcpy(&t->inline_value, t->source, 4);
++            assert(t->bytes > 0 && t->bytes <= c->hca[qp->hca].max_inline_data);
++            assert(t->bytes <= ROCE_MAX_INLINE_DATA);
++            memcpy(t->inline_buf, t->source, t->bytes);
++        }
++        if (t->is_flag) {
++            assert(t->inline_data);
++            flag_writes++;
++            if (t->signaled) signaled_writes++;
+         } else {
++            assert(t->bytes > 0 && t->bytes % 16 == 0);
+             assert(t->source >= c->region && t->source + t->bytes <= c->region + c->region_bytes);
+             assert(wr->sg_list->lkey == c->hca[qp->hca].mr->lkey);
++            assert(t->inline_data == (t->bytes <= c->hca[qp->hca].max_inline_data));
++            if (t->inline_data) inline_data_writes++; else non_inline_data_writes++;
+             if (ring4 == 1) {
+                 size_t offset = (size_t)(t->dest - d->region - d->recv_off);
+                 int origin = (int)(offset / (2 * d->slot_bytes));
+@@ -160,8 +180,15 @@ int ibv_poll_cq(struct ibv_cq *cq, int max, struct ibv_wc *wc) {
+ static void deliver(struct ibv_qp *q) {
+     if (!q || !q->head) return;
+     struct transfer *t = q->head;
+-    if (t->inline_data) __atomic_store_n((uint32_t *)t->dest, t->inline_value, __ATOMIC_RELEASE);
+-    else memcpy(t->dest, t->source, t->bytes);
++    if (t->is_flag) {
++        uint32_t val;
++        memcpy(&val, t->inline_buf, 4);
++        __atomic_store_n((uint32_t *)t->dest, val, __ATOMIC_RELEASE);
++    } else if (t->inline_data) {
++        memcpy(t->dest, t->inline_buf, t->bytes);
++    } else {
++        memcpy(t->dest, t->source, t->bytes);
++    }
+     if (t->signaled) {
+         assert(q->cq->write - q->cq->read < 1024);
+         q->cq->entries[q->cq->write++ % 1024] = (struct ibv_wc){.wr_id=t->id, .status=IBV_WC_SUCCESS};
+@@ -189,9 +216,9 @@ static int receive_lanes(int rank, int peer) {
+ static uint8_t pattern(int source, uint32_t seq, size_t i) { return (uint8_t)(source * 53 + seq * 7 + i * 11); }
+ static uint8_t pattern_ex(int source, int dest, uint32_t seq, size_t i) { return (uint8_t)(source * 53 + dest * 19 + seq * 7 + i * 11); }
+ static unsigned size_at(uint32_t seq) {
+-    const unsigned sizes[] = {16, 32, 48, 4096, 128, 64, 4000};
+-    const unsigned ex_sizes[] = {16, 32, 48, 1024, 128, 64, 960};
+-    return (exchange_mode ? ex_sizes : sizes)[seq % 7];
++    const unsigned sizes[] = {16, 48, 32, 512, 4096, 128, 64, 1056, 4000};
++    const unsigned ex_sizes[] = {16, 48, 32, 512, 1024, 128, 64, 544, 960};
++    return (exchange_mode ? ex_sizes : sizes)[seq % 9];
+ }
+ static void setup(uint32_t seed) {
+     memset(posted_in_round, 0, sizeof(posted_in_round));
+@@ -212,6 +239,7 @@ static void setup(uint32_t seed) {
+             c->hca[h].mr=calloc(1, sizeof(struct ibv_mr));
+             c->hca[h].mr->lkey = c->hca[h].mr->rkey = 100 + r*4+h;
+             c->hca[h].gid_index = 3 + (r + h) % 3;  // per-HCA slots, as after a link flap
++            c->hca[h].max_inline_data = ROCE_MAX_INLINE_DATA;
+         }
+         int edge=0;
+         for (int p=0; p<world; p++) {
+@@ -584,6 +612,7 @@ static void p2p_setup(uint32_t seed) {
+             c->hca[h].mr = calloc(1, sizeof(struct ibv_mr));
+             c->hca[h].mr->lkey = c->hca[h].mr->rkey = 200 + r * 4 + h;
+             c->hca[h].gid_index = (r + h) % 6 + 2;
++            c->hca[h].max_inline_data = ROCE_MAX_INLINE_DATA;
+         }
+         for (int p = 0; p < world; p++) {
+             if (p == r) continue;
+@@ -728,6 +757,108 @@ static void p2p_failures(void) {
+     p2p_cleanup();
+ }
+ 
++static void selective_cq_and_idle(void) {
++    // SPARKNET_ROCE_IDLE_SLEEP_US parsing and progressive wall-clock tiers.
++    char err[160];
++    uint64_t plus1 = 99;
++    assert(resolve_idle_sleep_us(NULL, &plus1, err, sizeof err) == 0 && plus1 == 0);
++    assert(configured_idle_sleep_us(plus1) == ROCE_IDLE_DEEP_DEFAULT_US);
++    assert(resolve_idle_sleep_us("", &plus1, err, sizeof err) == 0 && plus1 == 0);
++    assert(resolve_idle_sleep_us("0", &plus1, err, sizeof err) == 0 && configured_idle_sleep_us(plus1) == 0);
++    assert(resolve_idle_sleep_us("20", &plus1, err, sizeof err) == 0 && configured_idle_sleep_us(plus1) == 20);
++    assert(resolve_idle_sleep_us("5000", &plus1, err, sizeof err) == 0 && configured_idle_sleep_us(plus1) == 5000);
++    assert(resolve_idle_sleep_us("100000", &plus1, err, sizeof err) == 0 && configured_idle_sleep_us(plus1) == 100000);
++    assert(resolve_idle_sleep_us("-1", &plus1, err, sizeof err) == -1 && strstr(err, "SPARKNET_ROCE_IDLE_SLEEP_US"));
++    assert(resolve_idle_sleep_us("100001", &plus1, err, sizeof err) == -1);
++    assert(resolve_idle_sleep_us("abc", &plus1, err, sizeof err) == -1);
++
++    assert(idle_nap_us(0, 3000) == 0);
++    assert(idle_nap_us(ROCE_IDLE_SPIN_NS - 1, 3000) == 0);
++    assert(idle_nap_us(ROCE_IDLE_SPIN_NS, 3000) == ROCE_IDLE_SHORT_US);
++    assert(idle_nap_us(ROCE_IDLE_SHORT_END_NS - 1, 3000) == ROCE_IDLE_SHORT_US);
++    assert(idle_nap_us(ROCE_IDLE_SHORT_END_NS, 3000) == ROCE_IDLE_MED_US);
++    assert(idle_nap_us(ROCE_IDLE_MED_END_NS - 1, 3000) == ROCE_IDLE_MED_US);
++    assert(idle_nap_us(ROCE_IDLE_MED_END_NS, 3000) == 3000);
++    assert(idle_nap_us(ROCE_IDLE_MED_END_NS, 20) == 20);
++    assert(idle_nap_us(ROCE_IDLE_MED_END_NS, 0) == 0);
++
++    // Selective CQ signaling SQ-depth safety + exact batch accounting + unsignaled error attribution.
++    world = 3; ring4 = 0; stripes = 1; rotate = 0; exchange_mode = 0;
++    setup(0);
++    roce_ctx_t *c = ranks[0];
++    int h = c->route_hca[1][0];
++    assert(roce_hca_stat(c, h, 3) == ROCE_MAX_INLINE_DATA);
++    atomic_store(&c->running, 1);
++    uint8_t *send = c->region + c->send_off;
++    // Post ROCE_SEND_WATERMARK fragments without draining: must never exceed watermark,
++    // and fragment ROCE_SEND_WATERMARK must be signaled so draining frees the whole SQ.
++    for (uint32_t seq = 1; seq <= ROCE_SEND_WATERMARK; seq++) {
++        assert(post_fragment(c, seq, 0, 1, send, 0, 0, 64, 0) == 0);
++        assert(post_fragment(c, seq, 0, 2, send, 0, 0, 64, 0) == 0);
++    }
++    assert(c->hca[h].outstanding[1] == ROCE_SEND_WATERMARK);
++    assert(c->hca[h].unsignaled[1] == 0);
++    assert(c->hca[h].signaled_in_flight >= 1);
++    // Deliver all queued WRs and drain CQ: outstanding and signaled_in_flight must return to 0.
++    pthread_mutex_lock(&lock);
++    while (c->hca[h].qp[1]->head) deliver(c->hca[h].qp[1]);
++    pthread_mutex_unlock(&lock);
++    while (c->hca[h].signaled_in_flight > 0) assert(drain_cq(c, h) == 0);
++    assert(c->hca[h].outstanding[1] == 0);
++    assert(c->hca[h].writes_completed == ROCE_SEND_WATERMARK);
++    assert(c->writes_completed == ROCE_SEND_WATERMARK);
++
++    // First post on a fresh QP is signaled (so single-op striping tests observe writes_completed).
++    assert(c->hca[h].primed[1] == 1);
++
++    // An error CQE on an unsignaled WR (batch==0) still attributes the exact failing peer rank.
++    pthread_mutex_lock(&lock);
++    struct ibv_cq *cq = c->hca[h].cq;
++    cq->entries[cq->write++ % 1024] = (struct ibv_wc){
++        .wr_id = encode_wr_id(1, 0),
++        .status = 12,
++        .vendor_err = 0x81,
++    };
++    pthread_mutex_unlock(&lock);
++    assert(drain_cq(c, h) == -1);
++    assert(strstr(c->err, "RDMA write to rank 1 failed"));
++    atomic_store(&c->running, 0);
++    cleanup();
++}
++
++static uint32_t mock_max_inline_cap;
++static struct ibv_qp *mock_create_qp_cap(struct ibv_pd *p, struct ibv_qp_init_attr *a) {
++    (void)p;
++    if (mock_max_inline_cap == 0) return NULL;
++    if ((uint32_t)a->cap.max_inline_data > mock_max_inline_cap) {
++        errno = EINVAL;
++        return NULL;
++    }
++    a->cap.max_inline_data = (int)mock_max_inline_cap;
++    return calloc(1, sizeof(struct ibv_qp));
++}
++
++static void inline_cap_fallback(void) {
++    uint32_t granted = 0;
++    mock_max_inline_cap = 572;
++    struct ibv_qp *q = create_rc_qp(NULL, NULL, &granted);
++    assert(q != NULL && granted == ROCE_MAX_INLINE_DATA);
++    free(q);
++
++    mock_max_inline_cap = 128;
++    q = create_rc_qp(NULL, NULL, &granted);
++    assert(q != NULL && granted == 128);
++    free(q);
++
++    mock_max_inline_cap = 16;
++    q = create_rc_qp(NULL, NULL, &granted);
++    assert(q != NULL && granted == 16);
++    free(q);
++
++    mock_max_inline_cap = 0;
++}
++
++
+ int main(void) {
+     for(stripes=1;stripes<=2;stripes++) {
+         world=3;ring4=0;run(1000,0);
+@@ -747,9 +878,16 @@ int main(void) {
+         world=4;p2p_run(200,0);p2p_run(100,UINT32_MAX-100);
+     }
+     p2p_failures();
++    selective_cq_and_idle();
++    inline_cap_fallback();
+     placement();
+     gid_selection();
+-    printf("PASS: direct3/ring4/mesh4, 1/2/4 paths, 31000 collectives, broadcast+exchange, p2p credit ring (w2/w4/wrap), bidirectional byte balance, independent directions, no duplicate packs, wrap, delayed DMA, stop/errors, thread placement, GID selection by address (%llu writes)\n", (unsigned long long)messages);
++    assert(inline_data_writes > 0 && non_inline_data_writes > 0);
++    assert(signaled_writes > 0 && signaled_writes * 8 < flag_writes);
++    printf("PASS: direct3/ring4/mesh4, 1/2/4 paths, 31000 collectives, broadcast+exchange, p2p credit ring (w2/w4/wrap), bidirectional byte balance, independent directions, no duplicate packs, wrap, delayed DMA, stop/errors, thread placement, GID selection by address, inline data (%llu inline / %llu dma), selective CQ (%llu/%llu signaled) (%llu writes)\n",
++           (unsigned long long)inline_data_writes, (unsigned long long)non_inline_data_writes,
++           (unsigned long long)signaled_writes, (unsigned long long)flag_writes,
++           (unsigned long long)messages);
+ }
+ 
+ /* Setup/teardown stubs. Contexts are supplied by setup; no fake successful NIC discovery. */
+@@ -768,7 +906,7 @@ int ibv_query_gid_ex(struct ibv_context *c,uint32_t p,uint32_t i,struct ibv_gid_
+ struct ibv_pd *ibv_alloc_pd(struct ibv_context *c) {(void)c;return NULL;}
+ struct ibv_mr *ibv_reg_mr(struct ibv_pd *p,void *a,size_t n,int f) {(void)p;(void)a;(void)n;(void)f;return NULL;}
+ struct ibv_cq *ibv_create_cq(struct ibv_context *c,int n,void *a,void *b,int v) {(void)c;(void)n;(void)a;(void)b;(void)v;return NULL;}
+-struct ibv_qp *ibv_create_qp(struct ibv_pd *p,struct ibv_qp_init_attr *a) {(void)p;(void)a;return NULL;}
++struct ibv_qp *ibv_create_qp(struct ibv_pd *p,struct ibv_qp_init_attr *a) {return mock_create_qp_cap(p, a);}
+ int ibv_modify_qp(struct ibv_qp *q,struct ibv_qp_attr *a,int f) {(void)f;assert(q); if(a->qp_state==IBV_QPS_RTR) {assert(a->dest_qp_num); if (p2p_mode) { assert(a->ah_attr.grh.flow_label == 0); assert(a->ah_attr.grh.sgid_index == p2p_ranks[q->source]->hca[q->hca].gid_index); } else { assert(a->ah_attr.grh.flow_label == ((ring4 == 2 && q->dest == (q->source+2)%4) ? 16383 : 0)); assert(a->ah_attr.grh.sgid_index == ranks[q->source]->hca[q->hca].gid_index); }} return 0;}
+ int ibv_destroy_qp(struct ibv_qp *p) {free(p);return 0;}
+ int ibv_destroy_cq(struct ibv_cq *p) {free(p);return 0;}
+-- 
+2.43.0
+

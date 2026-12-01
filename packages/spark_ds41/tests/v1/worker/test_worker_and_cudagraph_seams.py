@@ -997,7 +997,16 @@ def test_varlen_decode_captures_dense_low_concurrency_product(monkeypatch):
     )
 
     full_descs = manager._capture_descs[CUDAGraphMode.FULL]
-    assert len(full_descs) == 30
+    expected_tokens = {
+        *range(1, 2 * decode_query_len + 1),
+        *(num_reqs * decode_query_len for num_reqs in (3, 4)),
+    }
+    assert len(full_descs) == len(expected_tokens)
+    assert {desc.num_tokens for desc in full_descs} == expected_tokens
+    assert all(
+        desc.num_reqs == min(desc.num_tokens, 8) for desc in full_descs
+    )
+
     dense_shapes = {
         *(
             (num_reqs, num_tokens)
@@ -1006,8 +1015,6 @@ def test_varlen_decode_captures_dense_low_concurrency_product(monkeypatch):
         ),
         *((num_reqs, num_reqs * decode_query_len) for num_reqs in (3, 4)),
     }
-    captured_shapes = {(desc.num_reqs, desc.num_tokens) for desc in full_descs}
-    assert dense_shapes <= captured_shapes
 
     for num_reqs, num_tokens in dense_shapes:
         desc = manager.dispatch(
@@ -1018,7 +1025,9 @@ def test_varlen_decode_captures_dense_low_concurrency_product(monkeypatch):
             max_query_len=decode_query_len,
         )
         assert desc.cg_mode == CUDAGraphMode.FULL
-        assert (desc.num_reqs, desc.num_tokens) == (num_reqs, num_tokens)
+        assert desc.num_tokens == num_tokens
+        assert desc.num_reqs == min(num_tokens, 8)
+        assert desc.num_reqs >= num_reqs
 
     assert any(desc.num_reqs == 8 and desc.num_tokens == 8 for desc in full_descs)
 
@@ -1045,7 +1054,8 @@ def test_varlen_decode_covers_odd_c2_and_non_divisor_uniform_batches(monkeypatch
                 max_query_len=decode_query_len,
             )
             assert desc.cg_mode == CUDAGraphMode.FULL
-            assert (desc.num_reqs, desc.num_tokens) == (num_reqs, num_tokens)
+            assert desc.num_tokens == num_tokens
+            assert desc.num_reqs >= num_reqs
 
     for num_reqs in range(1, 9):
         num_tokens = num_reqs * decode_query_len
@@ -1057,7 +1067,8 @@ def test_varlen_decode_covers_odd_c2_and_non_divisor_uniform_batches(monkeypatch
             max_query_len=decode_query_len,
         )
         assert desc.cg_mode == CUDAGraphMode.FULL
-        assert (desc.num_reqs, desc.num_tokens) == (num_reqs, num_tokens)
+        assert desc.num_tokens == num_tokens
+        assert desc.num_reqs >= num_reqs
 
 
 @pytest.mark.parametrize("max_num_seqs", [8, 16])
@@ -1080,14 +1091,12 @@ def test_copy_verification_keeps_native_full_depth_captures(monkeypatch, max_num
                 continue
             desc = manager.dispatch(reqs, rows, None, 0, max_query_len=width)
             assert desc.cg_mode == CUDAGraphMode.FULL
-            if width == 6:
-                assert desc.num_tokens == rows and desc.num_reqs >= reqs
-            else:
-                assert (desc.num_reqs, desc.num_tokens) == (reqs, rows)
+            assert desc.num_tokens == rows and desc.num_reqs >= reqs
     for reqs in (1, 2):
         for rows in range(reqs, reqs * 17 + 1):
             desc = manager.dispatch(reqs, rows, None, 0, max_query_len=17)
-            assert (desc.num_reqs, desc.num_tokens) == (reqs, rows)
+            assert desc.cg_mode == CUDAGraphMode.FULL
+            assert desc.num_tokens == rows and desc.num_reqs >= reqs
     mixed_depth = manager.dispatch(7, 36, None, 0, max_query_len=17)
     assert mixed_depth.cg_mode == CUDAGraphMode.FULL
     assert mixed_depth.num_tokens == 36
@@ -1101,8 +1110,8 @@ def test_copy_verification_keeps_native_full_depth_captures(monkeypatch, max_num
 @pytest.mark.parametrize(
     ("num_reqs", "num_tokens", "expected_shape"),
     [
-        (3, 3, (4, 4)),
-        (3, 6, (8, 8)),
+        (3, 3, (3, 3)),
+        (3, 6, (6, 6)),
         (5, 24, (8, 24)),
     ],
 )

@@ -78,7 +78,7 @@ def _make(kernel_call):
 
 
 _DECODE_SCORE_MAX_ROWS = 96
-_BLOCKMAX_MIN_ROWS = _DECODE_SCORE_MAX_ROWS + 1  # keep <=96 decode on R=3
+_BLOCKMAX_MIN_ROWS = 16  # BlockMax-32 wins from M>=16 at >64K context
 _DECODE_SCORE_ROW_GROUP = 3
 _PREFILL_SCORE_ROW_GROUP = 4
 
@@ -569,7 +569,7 @@ __device__ __forceinline__ void __tl_score_rows_dense_fast(
                         (reinterpret_cast<__nv_bfloat162*>(&__2))[0] = __hmul2(__m, w2_reg[r][(i_4 & 3) >> 1]);
                         int p_row = (((tx & 63) >> 5) * 32) + ((i_4 >> 2) * 16) + ((i_4 & 1) * 8) + ((tx & 31) >> 2);
                         int h_col = ((tx >> 6) * 16) + (((i_4 & 3) >> 1) * 8) + ((tx & 3) * 2);
-                        int swz_col = h_col ^ ((p_row & 15) << 1);
+                        int swz_col = h_col ^ (((p_row & 6) << 2) | (((p_row >> 3) & 3) << 1));
                         bfloat16_t* contrib_bf16 = reinterpret_cast<bfloat16_t*>(contrib);
                         *(uint1*)(contrib_bf16 + ((sub * 64 + p_row) * 32 + swz_col)) = __2;
                     }
@@ -579,7 +579,7 @@ __device__ __forceinline__ void __tl_score_rows_dense_fast(
                 int p = tx & 63;
                 int r = rp + sub;
                 int row = row0 + r;
-                int ext = exts[r];
+                int ext = (sub == 0) ? exts[rp] : exts[rp + 1];
                 int j = p0 + p;
                 if (j < ext && j < width) {
                     asm volatile("" ::: "memory");
@@ -588,7 +588,7 @@ __device__ __forceinline__ void __tl_score_rows_dense_fast(
                     // Heads 2k and 2k + 1 stay adjacent under the even swizzle: one 32-bit load
                     // each, added in head order.
                     const uint32_t* c_pair = reinterpret_cast<const uint32_t*>(c_row);
-                    int pmask = (p & 15);
+                    int pmask = ((p & 6) << 1) | ((p >> 3) & 3);
                     #pragma unroll
                     for (int h2 = 0; h2 < 16; ++h2) {
                         uint32_t two = c_pair[h2 ^ pmask];
@@ -638,7 +638,7 @@ __device__ __forceinline__ void __tl_score_rows_dense_fast(
                     (reinterpret_cast<__nv_bfloat162*>(&__2))[0] = __hmul2(__m, w2_reg[r][(i_4 & 3) >> 1]);
                     int p_row = (((tx & 63) >> 5) * 32) + ((i_4 >> 2) * 16) + ((i_4 & 1) * 8) + ((tx & 31) >> 2);
                     int h_col = ((tx >> 6) * 16) + (((i_4 & 3) >> 1) * 8) + ((tx & 3) * 2);
-                    int swz_col = h_col ^ ((p_row & 15) << 1);
+                    int swz_col = h_col ^ (((p_row & 6) << 2) | (((p_row >> 3) & 3) << 1));
                     bfloat16_t* contrib_bf16 = reinterpret_cast<bfloat16_t*>(contrib);
                     *(uint1*)(contrib_bf16 + (p_row * 32 + swz_col)) = __2;
                 }
@@ -650,7 +650,7 @@ __device__ __forceinline__ void __tl_score_rows_dense_fast(
                         float s = 0.0f;
                         const bfloat16_t* c_row = reinterpret_cast<const bfloat16_t*>(contrib) + tx * 32;
                         const uint32_t* c_pair = reinterpret_cast<const uint32_t*>(c_row);
-                        int pmask = (tx & 15);
+                        int pmask = ((tx & 6) << 1) | ((tx >> 3) & 3);
                         #pragma unroll
                         for (int h2 = 0; h2 < 16; ++h2) {
                             uint32_t two = c_pair[h2 ^ pmask];
@@ -734,7 +734,7 @@ __device__ __forceinline__ void __tl_score_rows_dense_fast(
                     (reinterpret_cast<__nv_bfloat162*>(&__2))[0] = __hmul2(__m, w2_reg[r][(i_4 & 3) >> 1]);
                     int p_row = (((tx & 63) >> 5) * 32) + ((i_4 >> 2) * 16) + ((i_4 & 1) * 8) + ((tx & 31) >> 2);
                     int h_col = ((tx >> 6) * 16) + (((i_4 & 3) >> 1) * 8) + ((tx & 3) * 2);
-                    int swz_col = h_col ^ ((p_row & 15) << 1);
+                    int swz_col = h_col ^ (((p_row & 6) << 2) | (((p_row >> 3) & 3) << 1));
                     bfloat16_t* contrib_bf16 = reinterpret_cast<bfloat16_t*>(contrib);
                     *(uint1*)(contrib_bf16 + (p_row * 32 + swz_col)) = __2;
                 }
@@ -746,7 +746,7 @@ __device__ __forceinline__ void __tl_score_rows_dense_fast(
                         float s = 0.0f;
                         const bfloat16_t* c_row = reinterpret_cast<const bfloat16_t*>(contrib) + tx * 32;
                         const uint32_t* c_pair = reinterpret_cast<const uint32_t*>(c_row);
-                        int pmask = (tx & 15);
+                        int pmask = ((tx & 6) << 1) | ((tx >> 3) & 3);
                         #pragma unroll
                         for (int h2 = 0; h2 < 16; ++h2) {
                             uint32_t two = c_pair[h2 ^ pmask];
@@ -879,7 +879,7 @@ __device__ __forceinline__ void __tl_score_row_candidates_fast(
             (reinterpret_cast<__nv_bfloat162*>(&__2))[0] = __hmul2(__m, w2_reg[(i_4 & 3) >> 1]);
             int p_row = (((tx & 63) >> 5) * 32) + ((i_4 >> 2) * 16) + ((i_4 & 1) * 8) + ((tx & 31) >> 2);
             int h_col = ((tx >> 6) * 16) + (((i_4 & 3) >> 1) * 8) + ((tx & 3) * 2);
-            int swz_col = h_col ^ ((p_row & 15) << 1);
+            int swz_col = h_col ^ (((p_row & 6) << 2) | (((p_row >> 3) & 3) << 1));
             bfloat16_t* contrib_bf16 = reinterpret_cast<bfloat16_t*>(contrib);
             *(uint1*)(contrib_bf16 + (p_row * 32 + swz_col)) = __2;
         }
@@ -892,7 +892,7 @@ __device__ __forceinline__ void __tl_score_row_candidates_fast(
                     asm volatile("" ::: "memory");
                     float s = 0.0f;
                     const bfloat16_t* c_row = reinterpret_cast<const bfloat16_t*>(contrib) + tx * 32;
-                    int mask = (tx & 15) << 1;
+                    int mask = ((tx & 6) << 2) | (((tx >> 3) & 3) << 1);
                     #pragma unroll
                     for (int h = 0; h < 32; ++h) {
                         s += (float)c_row[h ^ mask];
@@ -1180,6 +1180,8 @@ def indexer_score_v41(
             Scores: T.Tensor([rows, width], T.bfloat16),
         ):
             with T.Kernel(ctas, row_blocks, threads=threads) as (bx, by):
+                if row_group >= 4:
+                    T.annotate_min_blocks_per_sm(3)
                 T.import_source(_SCORE_LOAD_HEADER)
                 pdl.chain()
                 linear_block = by * ctas + bx
@@ -1238,6 +1240,7 @@ def indexer_score_v41(
             Scores: T.Tensor([rows, width], T.bfloat16),
         ):
             with T.Kernel(ctas, row_blocks, threads=threads) as (bx, by):
+                T.annotate_min_blocks_per_sm(3)
                 T.import_source(_SCORE_LOAD_HEADER)
                 pdl.chain()
                 linear_block = by * ctas + bx
@@ -1553,7 +1556,7 @@ def _build_score_blockmax_header() -> str:
         "                        float s = 0.0f;\n"
         "                        const bfloat16_t* c_row = reinterpret_cast<const bfloat16_t*>(contrib) + tx * 32;\n"
         "                        const uint32_t* c_pair = reinterpret_cast<const uint32_t*>(c_row);\n"
-        "                        int pmask = (tx & 15);\n"
+        "                        int pmask = ((tx & 6) << 1) | ((tx >> 3) & 3);\n"
         "                        #pragma unroll\n"
         "                        for (int h2 = 0; h2 < 16; ++h2) {\n"
         "                            uint32_t two = c_pair[h2 ^ pmask];\n"
@@ -1574,7 +1577,7 @@ def _build_score_blockmax_header() -> str:
         "                        float s = 0.0f;\n"
         "                        const bfloat16_t* c_row = reinterpret_cast<const bfloat16_t*>(contrib) + tx * 32;\n"
         "                        const uint32_t* c_pair = reinterpret_cast<const uint32_t*>(c_row);\n"
-        "                        int pmask = (tx & 15);\n"
+        "                        int pmask = ((tx & 6) << 1) | ((tx >> 3) & 3);\n"
         "                        #pragma unroll\n"
         "                        for (int h2 = 0; h2 < 16; ++h2) {\n"
         "                            uint32_t two = c_pair[h2 ^ pmask];\n"
@@ -1606,7 +1609,11 @@ def _build_score_blockmax_header() -> str:
         "            int fb = idx - fr * CHUNK_B;\n"
         "            int frow = row0 + fr;\n"
         "            int blk_id = t_chunk0 * 2 + fb;\n"
-        "            int ext_r = exts[fr];\n"
+        "            int ext_r = exts[0];\n"
+        "            #pragma unroll\n"
+        "            for (int rr = 1; rr < R; ++rr) {\n"
+        "                if (fr == rr) ext_r = exts[rr];\n"
+        "            }\n"
         "            if (frow < rows && blk_id < ((ext_r + 31) >> 5)) {\n"
         "                uint16_t mx = bmax_smem[idx];\n"
         "                if constexpr (FORCE_LAST) {\n"
@@ -2525,7 +2532,7 @@ __device__ __forceinline__ void __tl_load_gather_keys16(
         int j0 = b << 3;
         if (blk >= 0) {
             int pos0 = blk << 3;
-            if (aligned && (pos0 + 8) <= width) {
+            if (aligned && (pos0 + 8) <= width && (j0 + 8) <= n_active) {
                 uint4 v = *reinterpret_cast<const uint4*>(src + pos0);
                 uint32_t w[4] = {v.x, v.y, v.z, v.w};
                 #pragma unroll

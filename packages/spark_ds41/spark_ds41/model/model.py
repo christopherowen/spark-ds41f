@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
 import copy
+import inspect
 import json
 import os
 import typing
@@ -71,6 +72,21 @@ if typing.TYPE_CHECKING:
     pass
 
 logger = init_logger(__name__)
+
+
+def _mhc_accepts_write_bf16(mhc: object) -> bool:
+    cached = getattr(mhc, "_accepts_write_bf16", None)
+    if cached is None:
+        pre = getattr(mhc, "pre", None)
+        try:
+            cached = callable(pre) and "write_bf16" in inspect.signature(pre).parameters
+        except (TypeError, ValueError):
+            cached = False
+        try:
+            object.__setattr__(mhc, "_accepts_write_bf16", cached)
+        except Exception:
+            pass
+    return cached
 
 
 def _select_dsv4_attn_cls(vllm_config):
@@ -396,9 +412,22 @@ class DeepseekV4DecoderLayer(nn.Module):
                 **engram_kwargs,
             )
         fn = self.hc_attn_fn_broadcast if residual.ndim == 2 else self.hc_attn_fn
-        pre_kwargs = {}
+        pre_kwargs: dict[str, typing.Any] = {}
         if aux_out is not None:
             pre_kwargs["aux_out"] = aux_out
+        if (
+            ced_indices is None
+            and sp_rows is None
+            and isinstance(self.attn, DeepseekV4Attention)
+            and self.attn.compressor is None
+            and self.attn.indexer is None
+            and getattr(self.attn.fused_wqa_wkv, "tilelang_mxfp8_input", False)
+            and kernels.is_native_linear_method(
+                getattr(self.attn.fused_wqa_wkv, "quant_method", None)
+            )
+            and _mhc_accepts_write_bf16(self.mhc)
+        ):
+            pre_kwargs["write_bf16"] = False
         # x_q: x's MXFP8 cast for the sublayer's projections.
         residual, post_mix, res_mix, x, attn_pre, x_q = self.mhc.pre(
             residual,
@@ -1050,6 +1079,7 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
                     engram.prepare_embeddings(engram_hashes[:, engram.layer_hash_index])
 
         full_num_tokens = positions.shape[0]
+        l2_prefetch.maybe_reset_persisting_l2(full_num_tokens)
         # GLP steering's row marks for the rows the layers hold: this rank's under
         # sequence parallelism, the decoder's once CED compacts the step.
         steer_rows: torch.Tensor | None = None
@@ -1224,11 +1254,13 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
                     input_ids = ced_input_ids
                     decoder_compacted = True
                 if self.glp is not None:
-                    if residual is not None and residual.is_cuda:
-                        kernels.wait_sinkhorn(residual.device)
-                    self.glp.steer(
-                        idx, hidden_states, residual, post_mix, res_mix, steer_rows
-                    )
+                    glp_layers = getattr(self.glp, "layers", None)
+                    if glp_layers is None or idx in glp_layers:
+                        if residual is not None and residual.is_cuda:
+                            kernels.wait_sinkhorn(residual.device)
+                        self.glp.steer(
+                            idx, hidden_states, residual, post_mix, res_mix, steer_rows
+                        )
                 if idx + 1 in self.aux_hidden_state_layers:
                     # Reconstruct the aux hidden state for draft models
                     aux_out = (

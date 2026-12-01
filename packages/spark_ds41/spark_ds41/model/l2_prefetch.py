@@ -54,6 +54,8 @@ Environment:
   VLLM_DS41_L2_PREFETCH_{WO,FFN,NEXT}_MB   per-window fill budgets
   VLLM_DS41_L2_PREFETCH_WO_BANDS      WO and COMP budgets by row count, as
                                       first-last=megabytes[,...]: "17-32=10"
+  VLLM_L2_PREFETCH_PERSIST_MB         persisting-L2 set-aside in MiB, "max",
+                                      or 0 (default: 12 MiB on SM121)
 """
 
 from __future__ import annotations
@@ -69,6 +71,12 @@ logger = init_logger(__name__)
 
 Segment = _l2pf.Segment
 
+DEFAULT_PERSIST_L2 = 12 * 1024 * 1024  # 12 MiB on SM121 (GB10)
+
+
+def _is_sm121() -> bool:
+    return torch.cuda.is_available() and torch.cuda.get_device_capability() >= (12, 1)
+
 
 def _enabled() -> bool:
     if not torch.cuda.is_available():
@@ -79,10 +87,179 @@ def _enabled() -> bool:
     return torch.cuda.get_device_capability() == (12, 1)
 
 
+def _persisting_l2_env() -> str | None:
+    for name in (
+        "VLLM_L2_PREFETCH_PERSIST_MB",
+        "VLLM_DS41_L2_PREFETCH_PERSIST_MB",
+        "VLLM_GLM53_L2_PREFETCH_PERSIST_MB",
+    ):
+        raw = os.getenv(name)
+        if raw is not None:
+            return raw
+    return None
+
+
+def persisting_l2_bytes(raw: str | None, max_bytes: int) -> int:
+    """Resolve persisting-L2 set-aside bytes clamped to ``[0, max_bytes]``.
+
+    ``raw=None`` defaults to ``DEFAULT_PERSIST_L2`` (12 MiB) on SM121+ (GB10)
+    and 0 elsewhere. Numeric values are MiB; ``"max"``/``"all"`` maps to
+    ``max_bytes``; ``"0"``/``"off"``/``"none"``/``"false"`` disables it.
+    """
+    if max_bytes <= 0:
+        return 0
+    if raw is None:
+        want = DEFAULT_PERSIST_L2 if _is_sm121() else 0
+        return min(want, int(max_bytes))
+    value = raw.strip().lower()
+    if value in ("", "0", "off", "none", "false"):
+        return 0
+    if value in ("max", "all"):
+        return int(max_bytes)
+    try:
+        want = int(float(value) * (1024 * 1024))
+    except ValueError:
+        logger.warning(
+            "[l2_prefetch] ignoring VLLM_L2_PREFETCH_PERSIST_MB=%r "
+            "(expected MiB, max or 0)",
+            raw,
+        )
+        return 0
+    return max(0, min(want, int(max_bytes)))
+
+
+def _resolve_default_persist_l2() -> int:
+    raw = _persisting_l2_env()
+    if raw is None:
+        return DEFAULT_PERSIST_L2 if _is_sm121() else 0
+    value = raw.strip().lower()
+    if value in ("", "0", "off", "none", "false"):
+        return 0
+    if value in ("max", "all"):
+        return -1
+    try:
+        return max(0, int(float(value) * (1024 * 1024)))
+    except ValueError:
+        return 0
+
+
 ENABLED = _enabled()
+PERSIST_L2 = _resolve_default_persist_l2()
 BUDGET_WO = _l2pf._mb("VLLM_DS41_L2_PREFETCH_WO_MB", "15")
 BUDGET_FFN = _l2pf._mb("VLLM_DS41_L2_PREFETCH_FFN_MB", "12")
 BUDGET_NEXT = _l2pf._mb("VLLM_DS41_L2_PREFETCH_NEXT_MB", "12")
+
+_persisting_l2_applied: dict[int, int] = {}
+_persist_dirty: bool = False
+
+
+def configure_persisting_l2(
+    device: torch.device | None = None,
+    request: str | None = None,
+) -> int:
+    """Size the persisting-L2 set-aside of ``device``'s primary context.
+
+    Defaults to 12 MiB (clamped to the device maximum) on SM121+ (GB10),
+    overridable via ``VLLM_L2_PREFETCH_PERSIST_MB``. Applied once per device
+    when ``request=None``; explicit requests are always applied.
+    """
+    if not torch.cuda.is_available():
+        return 0
+    idx = (
+        device.index
+        if device is not None and device.index is not None
+        else torch.cuda.current_device()
+    )
+    if request is None and idx in _persisting_l2_applied:
+        return _persisting_l2_applied[idx]
+    env_raw = _persisting_l2_env() if request is None else request
+    applied = 0
+    try:
+        from cuda.bindings import driver as cu
+
+        def check(result, what: str):
+            if result[0] != cu.CUresult.CUDA_SUCCESS:
+                raise RuntimeError(f"{what} failed: {result[0]}")
+            return result[1] if len(result) > 1 else None
+
+        dev = check(cu.cuDeviceGet(idx), "cuDeviceGet")
+        attr = cu.CUdevice_attribute
+        l2_bytes = check(
+            cu.cuDeviceGetAttribute(attr.CU_DEVICE_ATTRIBUTE_L2_CACHE_SIZE, dev),
+            "cuDeviceGetAttribute(L2_CACHE_SIZE)",
+        )
+        max_bytes = check(
+            cu.cuDeviceGetAttribute(
+                attr.CU_DEVICE_ATTRIBUTE_MAX_PERSISTING_L2_CACHE_SIZE, dev
+            ),
+            "cuDeviceGetAttribute(MAX_PERSISTING_L2_CACHE_SIZE)",
+        )
+        want = persisting_l2_bytes(env_raw, max_bytes)
+        if want > 0 or env_raw is not None:
+            limit = cu.CUlimit.CU_LIMIT_PERSISTING_L2_CACHE_SIZE
+            ctx = check(cu.cuDevicePrimaryCtxRetain(dev), "cuDevicePrimaryCtxRetain")
+            check(cu.cuCtxPushCurrent(ctx), "cuCtxPushCurrent")
+            try:
+                check(cu.cuCtxSetLimit(limit, want), "cuCtxSetLimit")
+                applied = int(check(cu.cuCtxGetLimit(limit), "cuCtxGetLimit"))
+            finally:
+                cu.cuCtxPopCurrent()
+                cu.cuDevicePrimaryCtxRelease(dev)
+        logger.info(
+            "[l2_prefetch] persisting L2 set-aside on cuda:%d: L2 %.1f MiB, "
+            "max %.1f MiB, requested %.1f MiB, now %.1f MiB",
+            idx,
+            l2_bytes / (1024 * 1024),
+            max_bytes / (1024 * 1024),
+            want / (1024 * 1024),
+            applied / (1024 * 1024),
+        )
+    except Exception as exc:  # noqa: BLE001
+        logger.warning(
+            "[l2_prefetch] persisting L2 set-aside not applied on cuda:%d: %s",
+            idx,
+            exc,
+        )
+        applied = 0
+    if request is None:
+        _persisting_l2_applied[idx] = applied
+        _l2pf._persisting_l2_applied[idx] = applied
+    return applied
+
+
+def mark_persisting_l2_dirty() -> None:
+    """Record that decode L2 prefetch ran (including via CUDA graph replay)."""
+    global _persist_dirty
+    if ENABLED:
+        _persist_dirty = True
+
+
+def reset_persisting_l2() -> bool:
+    """Clear persisting-L2 evict_last lines before prefill GEMMs run."""
+    global _persist_dirty
+    if not torch.cuda.is_available() or torch.cuda.is_current_stream_capturing():
+        return False
+    try:
+        from cuda.bindings import driver as cu
+
+        (rc,) = cu.cuCtxResetPersistingL2Cache()
+        if rc != cu.CUresult.CUDA_SUCCESS:
+            logger.warning(
+                "[l2_prefetch] cuCtxResetPersistingL2Cache failed: %s", rc
+            )
+            return False
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("[l2_prefetch] cuCtxResetPersistingL2Cache failed: %s", exc)
+        return False
+    _persist_dirty = False
+    return True
+
+
+def maybe_reset_persisting_l2(num_tokens: int) -> bool:
+    """Reset persisting-L2 lines once on transition from decode to prefill."""
+    if not ENABLED or not _persist_dirty or num_tokens <= _l2pf._MAX_TOKENS:
+        return False
+    return reset_persisting_l2()
 
 
 def parse_row_bands(raw: str | None) -> tuple[tuple[int, int, int], ...]:
@@ -203,7 +380,11 @@ def make_wo_plan(segments: list[Segment], device: torch.device):
 
 
 def warmup() -> bool:
-    return ENABLED and _l2pf._get_launcher() is not None
+    if not ENABLED:
+        return False
+    if torch.cuda.is_available():
+        configure_persisting_l2(torch.device("cuda", torch.cuda.current_device()))
+    return _l2pf._get_launcher() is not None
 
 
 def kernel_calls() -> list:
@@ -220,11 +401,20 @@ def kernel_calls() -> list:
 
 
 def issue(plan: _l2pf.L2PrefetchPlan | RowBandPlans | None, num_tokens: int) -> None:
+    if not ENABLED:
+        return
+    if num_tokens > _l2pf._MAX_TOKENS:
+        maybe_reset_persisting_l2(num_tokens)
+        return
     if isinstance(plan, RowBandPlans):
         # Chosen as the window is issued: under capture, once for the graph's rows.
         plan = plan.select(num_tokens)
-    if ENABLED and plan is not None and plan.segs is not None:
-        _l2pf.L2Prefetcher.get(plan.segs.device).issue(plan, num_tokens)
+    if plan is not None and plan.segs is not None:
+        dev = plan.segs.device
+        if isinstance(dev, torch.device) and dev.type == "cuda":
+            configure_persisting_l2(dev)
+        _l2pf.L2Prefetcher.get(dev).issue(plan, num_tokens)
+        mark_persisting_l2_dirty()
 
 
 def join() -> None:

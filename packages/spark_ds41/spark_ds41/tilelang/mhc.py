@@ -549,12 +549,14 @@ def finalize_norm(
     block_H: int = BLOCK_H,
     k_ctas: int = 5,
     threads: int = 128,
+    write_bf16: bool = True,
 ):
     """Critical-path RMSNorm + MXFP8 cast of ``C`` using ``Q`` partials only.
 
     Keeping ``pdl.chain()`` strictly first avoids any early parameter load while
     splitting ``C`` across ``k_ctas`` parallel CTAs per token (1 step/thread at
-    hidden_size=5120)."""
+    hidden_size=5120). With ``write_bf16=False``, omits the BF16 ``y`` store
+    when downstream consumers read only MXFP8 ``(yq, ysf)``."""
     assert hidden_size % VEC == 0
     splits = hidden_size // block_H
     chunks = hidden_size // VEC
@@ -566,12 +568,72 @@ def finalize_norm(
     q_loads = (splits + threads - 1) // threads
     M, Mq = T.dynamic("M, Mq")
 
+    if write_bf16:
+
+        @T.prim_func
+        def mhc_finalize_norm(
+            C: T.Tensor((M, hidden_size), T.bfloat16),
+            Q: T.Tensor((splits, M), T.float32),
+            weight: T.Tensor((hidden_size,), T.bfloat16),
+            y: T.Tensor((M, hidden_size), T.bfloat16),
+            yq: T.Tensor((Mq, hidden_size), T.float8_e4m3fn),
+            ysf: T.Tensor((Mq, sf_width), T.uint8),
+        ):
+            with T.Kernel(M, k_ctas, threads=threads) as (pid, k_bx):
+                pdl.chain()
+                tx = T.get_thread_binding()
+                chunk_base = k_bx * chunks_per_cta
+                xv = T.alloc_local((VEC,), T.bfloat16)
+                wv = T.alloc_local((steps * VEC,), T.bfloat16)
+                xq = T.alloc_local((VEC,), T.float8_e4m3fn)
+                total = T.alloc_local((1,), T.float32)
+                q_sh = T.alloc_shared((splits,), T.float32)
+                rms_sh = T.alloc_shared((1,), T.float32)
+
+                for step in T.unroll(steps):
+                    c_rel = step * threads + tx
+                    if c_rel < chunks_per_cta:
+                        chunk = chunk_base + c_rel
+                        for v in T.vectorized(VEC):
+                            wv[step * VEC + v] = weight[chunk * VEC + v]
+                for g in T.unroll(q_loads):
+                    sp = g * threads + tx
+                    if sp < splits:
+                        q_sh[sp] = Q[sp, pid]
+                T.sync_threads()
+                if tx == 0:
+                    t_sum = T.alloc_var(T.float32, init=0.0)
+                    for i_split in T.unroll(splits):
+                        t_sum += q_sh[i_split]
+                    rms_sh[0] = T.rsqrt(t_sum / hidden_size + norm_eps)
+                T.sync_threads()
+                total[0] = rms_sh[0]
+                for step in T.unroll(steps):
+                    c_rel = step * threads + tx
+                    if c_rel < chunks_per_cta:
+                        chunk = chunk_base + c_rel
+                        for v in T.vectorized(VEC):
+                            xv[v] = C[pid, chunk * VEC + v]
+                        for v in T.unroll(VEC):
+                            xv[v] = T.Cast(
+                                T.bfloat16,
+                                T.Cast(T.float32, xv[v])
+                                * total[0]
+                                * T.Cast(T.float32, wv[step * VEC + v]),
+                            )
+                        for v in T.vectorized(VEC):
+                            y[pid, chunk * VEC + v] = xv[v]
+                        cast_block_mxfp8(
+                            xv, xq, VEC, yq, ysf, pid, chunk * VEC
+                        )
+
+        return mhc_finalize_norm
+
     @T.prim_func
     def mhc_finalize_norm(
         C: T.Tensor((M, hidden_size), T.bfloat16),
         Q: T.Tensor((splits, M), T.float32),
         weight: T.Tensor((hidden_size,), T.bfloat16),
-        y: T.Tensor((M, hidden_size), T.bfloat16),
         yq: T.Tensor((Mq, hidden_size), T.float8_e4m3fn),
         ysf: T.Tensor((Mq, sf_width), T.uint8),
     ):
@@ -617,8 +679,6 @@ def finalize_norm(
                             * total[0]
                             * T.Cast(T.float32, wv[step * VEC + v]),
                         )
-                    for v in T.vectorized(VEC):
-                        y[pid, chunk * VEC + v] = xv[v]
                     cast_block_mxfp8(
                         xv, xq, VEC, yq, ysf, pid, chunk * VEC
                     )
@@ -1279,9 +1339,15 @@ def _project(hidden: int, mode: str, world: int, with_aux: bool = False):
     return _make(_project_call(hidden, mode, world, with_aux))
 
 
-def _finalize_norm_call(hidden: int, rms_eps: float) -> prepare.TileLangCall:
+def _finalize_norm_call(
+    hidden: int, rms_eps: float, write_bf16: bool = True
+) -> prepare.TileLangCall:
     """The critical-path ``finalize_norm`` call."""
-    return prepare.call(finalize_norm, hidden, rms_eps, k_ctas=_norm_ctas(hidden))
+    if write_bf16:
+        return prepare.call(finalize_norm, hidden, rms_eps, k_ctas=_norm_ctas(hidden))
+    return prepare.call(
+        finalize_norm, hidden, rms_eps, k_ctas=_norm_ctas(hidden), write_bf16=False
+    )
 
 
 def _finalize_sinkhorn_call(
@@ -1297,8 +1363,8 @@ def _finalize(hidden: int, k: int, rms_eps: float, hc_eps: float, iterations: in
 
 
 @cache
-def _finalize_norm(hidden: int, rms_eps: float):
-    return _make(_finalize_norm_call(hidden, rms_eps))
+def _finalize_norm(hidden: int, rms_eps: float, write_bf16: bool = True):
+    return _make(_finalize_norm_call(hidden, rms_eps, write_bf16))
 
 
 @cache
@@ -1466,6 +1532,7 @@ def _mhc_pre(
     previous_post: torch.Tensor | None = None,
     previous_comb: torch.Tensor | None = None,
     aux_out: torch.Tensor | None = None,
+    write_bf16: bool = True,
 ) -> None:
     tokens, hidden = int(residual.shape[0]), int(residual.shape[-1])
     if tokens == 0:
@@ -1548,7 +1615,10 @@ def _mhc_pre(
             )
             done_ev.record(sh_stream)
         _SINKHORN_PENDING[_normalize_device(residual.device)] = True
-        _finalize_norm(hidden, rms_eps)(C, Q, norm, y, y_q, y_sf)
+        if write_bf16:
+            _finalize_norm(hidden, rms_eps)(C, Q, norm, y, y_q, y_sf)
+        else:
+            _finalize_norm(hidden, rms_eps, False)(C, Q, norm, y_q, y_sf)
     else:
         _finalize(hidden, k, rms_eps, hc_eps, iterations)(
             P, S, C, Q, scale, base, norm, post, comb, pre_out, y, y_q, y_sf
@@ -1754,6 +1824,7 @@ class TileKernelsMHC(nn.Module):
                 ),
                 *(_finalize_call(hidden, k, *mix) for k in widths),
                 _finalize_norm_call(hidden, self.rms_eps),
+                _finalize_norm_call(hidden, self.rms_eps, write_bf16=False),
                 *(_finalize_sinkhorn_call(hidden, k, *mix) for k in widths),
                 *(_post_call(hidden, w) for w in post_worlds),
                 _collapse_call(hidden),
@@ -1774,6 +1845,7 @@ class TileKernelsMHC(nn.Module):
                 _finalize(hidden, k, *mix)
                 _finalize_sinkhorn(hidden, k, *mix)
             _finalize_norm(hidden, self.rms_eps)
+            _finalize_norm(hidden, self.rms_eps, False)
             for w in post_worlds:
                 _post(hidden, w)
                 _post_collapse(hidden, w)
@@ -1804,10 +1876,13 @@ class TileKernelsMHC(nn.Module):
         previous_post=None,
         previous_comb=None,
         aux_out: torch.Tensor | None = None,
+        write_bf16: bool = True,
     ):
         """A sublayer entry: ``(streams, post-mix, combination, y, new pre-mix,
         y_mxfp8)``. ``y`` is the sublayer's normalized input and ``y_mxfp8`` its MXFP8
-        cast (``linear.MXFP8Rows``), which the sublayer's block-32 projections read."""
+        cast (``linear.MXFP8Rows``), which the sublayer's block-32 projections read.
+        With ``write_bf16=False``, the async-Sinkhorn norm skips writing BF16 ``y``
+        while preserving ``y``'s address on ``y_mxfp8`` for ``provided_mxfp8``."""
         tokens, device = int(residual.shape[0]), residual.device
         if isinstance(previous_output, RankOrderParts):
             # Added inside the projection kernel, in rank order.
@@ -1848,6 +1923,7 @@ class TileKernelsMHC(nn.Module):
             previous_post,
             previous_comb,
             aux_out,
+            write_bf16=write_bf16,
         )
         return residual if unchanged else residual_out, post, comb, y, pre_out, y_mxfp8
 
@@ -1864,6 +1940,7 @@ class TileKernelsMHC(nn.Module):
         pre,
         *,
         aux_out: torch.Tensor | None = None,
+        write_bf16: bool = True,
     ):
         return self.pre(
             residual,
@@ -1876,6 +1953,7 @@ class TileKernelsMHC(nn.Module):
             previous_post=post,
             previous_comb=comb,
             aux_out=aux_out,
+            write_bf16=write_bf16,
         )
 
     def post(self, x, residual, post, comb):

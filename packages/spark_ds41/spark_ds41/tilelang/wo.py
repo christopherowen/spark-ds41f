@@ -93,8 +93,10 @@ def _wo_a_tile(bucket: int | None, groups: int, k: int) -> dict:
     split vs. in-kernel shard accumulation:
     - ``groups == 1`` (TP8 / narrow ranks): 16 N-tiles need split-K occupancy;
       only bucket 32 widens ``block_K`` to 128 (bucket 16 keeps 256).
-    - ``groups == 2`` (TP4): 32 N-tiles keep split-K across decode buckets,
-      widening ``block_K`` to 256 at bucket 32 and 128 at buckets 64/96/128.
+    - ``groups == 2`` (TP4): bucket 16 keeps split-K ``block_K=256``; buckets
+      32 (``block_K=256, num_stages=2``), 64 (``block_K=128, num_stages=3``),
+      and 96 (``block_K=128, num_stages=2``) run in-kernel shard accumulation;
+      bucket 128 keeps split-K ``block_K=128``.
     - ``groups >= 3`` (TP3/TP2/TP1): ``>= 48`` N-tiles saturate all SMs at
       buckets 96/128 without split-K partials, so buckets 96/128 run in-kernel
       shard accumulation with ``block_K=128``; bucket 32 uses split-K
@@ -105,12 +107,18 @@ def _wo_a_tile(bucket: int | None, groups: int, k: int) -> dict:
     if bucket == 32:
         if groups >= 2 and k % (256 * _WO_A_SHARDS) == 0:
             tile["block_K"] = 256
+            if groups == 2:
+                tile["split"] = False
         elif k % (128 * _WO_A_SHARDS) == 0:
             tile["block_K"] = 128
     elif bucket in (64, 96, 128) and groups >= 2:
         if k % (128 * _WO_A_SHARDS) == 0:
             tile["block_K"] = 128
-        if bucket in (96, 128) and groups >= 3:
+        if groups == 2 and bucket in (64, 96):
+            tile["split"] = False
+            if bucket == 64 and tile.get("block_K") == 128:
+                tile["num_stages"] = 3
+        elif bucket in (96, 128) and groups >= 3:
             tile["split"] = False
     return tile
 

@@ -2128,14 +2128,20 @@ class MoeExpertsV41Plan:
             or self.tile_height(self.max_rows) == self.prefill_block_M
         )
 
-    def _has_prefill_swiglu_fusion(self) -> bool:
+    def _has_swiglu_fusion(self) -> bool:
         return (
             self.narrow_codes
             and not self.slot_map
-            and self._has_prefill_tiles()
             and self.block_N == 128
             and self.intermediate % 64 == 0
         )
+
+    def _is_fused_height(self, height: int) -> bool:
+        if not self._has_swiglu_fusion():
+            return False
+        if height == self.decode_block_M:
+            return True
+        return self._has_prefill_tiles() and height == self.prefill_block_M
 
     def _dispatches(self) -> tuple[MoeDispatchV41Plan, ...]:
         out = list(self.decode_dispatch.values())
@@ -2174,7 +2180,7 @@ class MoeExpertsV41Plan:
                 ("prefill_", self.prefill_block_M, True, self.prefill_swizzle_panel)
             )
         kernels = {}
-        fuse_prefill = self._has_prefill_swiglu_fusion()
+        fuse_swiglu = self._has_swiglu_fusion()
         for prefix, block_M, late, swizzle in tiers:
             down_stages = (
                 self.down_num_stages
@@ -2184,7 +2190,7 @@ class MoeExpertsV41Plan:
             gemm_config = (
                 {**config, "swizzle_panel": swizzle} if swizzle else config
             )
-            fused = fuse_prefill and prefix == "prefill_"
+            fused = fuse_swiglu and prefix in ("", "late_", "prefill_")
             gate_up_config = (
                 {**gemm_config, "fuse_swiglu": True, "swiglu_limit": self.swiglu_limit}
                 if fused
@@ -2200,7 +2206,7 @@ class MoeExpertsV41Plan:
                 block_M,
                 num_stages=self.num_stages,
                 **gate_up_config,
-                trigger_after_loop=late,
+                trigger_after_loop=late or fused,
             )
             kernels[f"{prefix}down"] = prepare.call(
                 grouped_fp8_fp4_gemm,
@@ -2215,7 +2221,7 @@ class MoeExpertsV41Plan:
                 trigger_after_loop=late,
             )
             if prefix != "late_" and not fused:  # the SwiGLU is the same at either trigger
-                swiglu_kwargs = {"slab_interleaved": True} if fuse_prefill else {}
+                swiglu_kwargs = {"slab_interleaved": True} if fuse_swiglu else {}
                 kernels[f"{prefix}swiglu"] = prepare.call(
                     moe_swiglu_cast, inter, block_M, self.swiglu_limit, **swiglu_kwargs
                 )
@@ -2252,11 +2258,12 @@ class MoeExpertsV41Plan:
         if height != self.decode_block_M:
             if height == self.block_M:
                 return self.mid_gate_up, self.mid_swiglu, self.mid_down
-            swiglu = None if self._has_prefill_swiglu_fusion() else self.prefill_swiglu
+            swiglu = None if self._has_swiglu_fusion() else self.prefill_swiglu
             return self.prefill_gate_up, swiglu, self.prefill_down
+        swiglu = None if self._has_swiglu_fusion() else self.swiglu
         if rows >= LATE_TRIGGER_ROWS:
-            return self.late_gate_up, self.swiglu, self.late_down
-        return self.gate_up, self.swiglu, self.down
+            return self.late_gate_up, swiglu, self.late_down
+        return self.gate_up, swiglu, self.down
 
     def declare_kernels(self) -> None:
         """Declare the grouped GEMMs, the fused SwiGLU and each reachable dispatch
@@ -2291,7 +2298,7 @@ class MoeExpertsV41Plan:
                 w.shape[1] == 2 * self.intermediate
                 and w.shape[2] * 2 == self.hidden
             )
-        fuse_interleave = bool(gate_up and self._has_prefill_swiglu_fusion())
+        fuse_interleave = bool(gate_up and self._has_swiglu_fusion())
         if fuse_interleave:
             scale = _interleave_gate_up_slabs(scale)
         if self.narrow_codes:
@@ -2334,10 +2341,7 @@ class MoeExpertsV41Plan:
         dispatch = self._dispatch_for(rows, idx_dtype)
         layout_rows = dispatch.tiles(rows) * dispatch.block_M
         hidden, inter = self.hidden, self.intermediate
-        fused = (
-            self._has_prefill_swiglu_fusion()
-            and self.tile_height(rows) == self.prefill_block_M
-        )
+        fused = self._is_fused_height(self.tile_height(rows))
         specs = [*dispatch.workspace_specs(rows)]
         if not fused:
             specs.append(((layout_rows, 2 * inter), torch.bfloat16))  # gate/up output

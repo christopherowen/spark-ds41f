@@ -609,7 +609,7 @@ def test_tilelang_trace_replay_and_compact_sampling_mask_match_triton(idx_dtype)
 
     cu_num_logits = torch.arange(5, dtype=torch.int32, device=DEVICE)
     ref_ids = torch.zeros((4, max_num_kept), dtype=torch.int32, device=DEVICE)
-    ref_mask = torch.empty((4, (vocab_size + 7) // 8), dtype=torch.uint8, device=DEVICE)
+    ref_mask = torch.zeros((4, (vocab_size + 7) // 8), dtype=torch.uint8, device=DEVICE)
     ref_counts = torch.empty(4, dtype=torch.int32, device=DEVICE)
     _compact_sampling_mask_kernel[(4,)](
         logits,
@@ -629,7 +629,7 @@ def test_tilelang_trace_replay_and_compact_sampling_mask_match_triton(idx_dtype)
     )
 
     tl_ids = torch.zeros((4, max_num_kept), dtype=torch.int32, device=DEVICE)
-    tl_mask = torch.empty((4, (vocab_size + 7) // 8), dtype=torch.uint8, device=DEVICE)
+    tl_mask = torch.zeros((4, (vocab_size + 7) // 8), dtype=torch.uint8, device=DEVICE)
     tl_counts = torch.empty(4, dtype=torch.int32, device=DEVICE)
     tls.compact_sampling_mask(
         logits, num_sampled, tl_ids, tl_mask, tl_counts, vocab_size, max_num_kept

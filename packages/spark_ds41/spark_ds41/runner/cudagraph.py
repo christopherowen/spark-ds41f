@@ -3,10 +3,17 @@
 from __future__ import annotations
 
 import ctypes
+import sys
 import torch
 
 _CUDA_GRAPH_INSTANTIATE_FLAG_USE_NODE_PRIORITY = 0x08
 _CUDART = None
+
+
+def _mark_l2_prefetch_dirty() -> None:
+    l2pf = sys.modules.get("spark_ds41.model.l2_prefetch")
+    if l2pf is not None and getattr(l2pf, "ENABLED", False):
+        l2pf._persist_dirty = True
 
 
 def _get_cudart():
@@ -27,6 +34,76 @@ def _get_cudart():
     return _CUDART
 
 
+class PriorityCUDAGraph(torch.cuda.CUDAGraph):
+    """Single cudaGraphExec_t (UseNodePriority 0x08) without retaining cudaGraph_t."""
+
+    def __new__(cls, keep_graph: bool = False, num_rng_states: int = 8):
+        instance = super().__new__(
+            cls, keep_graph=keep_graph, num_rng_states=num_rng_states
+        )
+        instance._priority_exec = ctypes.c_void_p()
+        instance._priority_lib = None
+        return instance
+
+    def instantiate(self) -> None:
+        raw_fn = getattr(self, "raw_cuda_graph", None)
+        raw = raw_fn() if raw_fn is not None else 0
+        if not raw:
+            super().instantiate()
+            return
+        try:
+            lib = _get_cudart()
+            exec_ptr = ctypes.c_void_p()
+            rc = lib.cudaGraphInstantiateWithFlags(
+                ctypes.byref(exec_ptr),
+                ctypes.c_void_p(raw),
+                ctypes.c_uint64(_CUDA_GRAPH_INSTANTIATE_FLAG_USE_NODE_PRIORITY),
+            )
+        except Exception:
+            super().instantiate()
+            return
+        if rc != 0 or not exec_ptr.value:
+            super().instantiate()
+            return
+        self._destroy_priority_exec()
+        self._priority_exec = exec_ptr
+        self._priority_lib = lib
+
+    def replay(self) -> None:
+        _mark_l2_prefetch_dirty()
+        exec_ptr = getattr(self, "_priority_exec", None)
+        if exec_ptr and exec_ptr.value:
+            stream = torch.cuda.current_stream().cuda_stream
+            rc = self._priority_lib.cudaGraphLaunch(exec_ptr, ctypes.c_void_p(stream))
+            if rc != 0:
+                raise RuntimeError(f"cudaGraphLaunch failed with error {rc}")
+            return
+        super().replay()
+
+    def _destroy_priority_exec(self) -> None:
+        exec_ptr = getattr(self, "_priority_exec", None)
+        lib = getattr(self, "_priority_lib", None)
+        if exec_ptr and exec_ptr.value and lib is not None:
+            lib.cudaGraphExecDestroy(exec_ptr)
+            self._priority_exec = ctypes.c_void_p()
+
+    def reset(self) -> None:
+        self._destroy_priority_exec()
+        super().reset()
+
+    def __del__(self) -> None:
+        try:
+            self._destroy_priority_exec()
+        except Exception:
+            pass
+        super_del = getattr(super(), "__del__", None)
+        if super_del is not None:
+            try:
+                super_del()
+            except Exception:
+                pass
+
+
 class _PriorityCUDAGraphExec:
     def __init__(self, graph: torch.cuda.CUDAGraph, exec_ptr: ctypes.c_void_p, lib):
         self._graph = graph
@@ -37,6 +114,7 @@ class _PriorityCUDAGraphExec:
         assert self._exec_ptr and self._exec_ptr.value, (
             "CUDA graph executable has been reset"
         )
+        _mark_l2_prefetch_dirty()
         stream = torch.cuda.current_stream().cuda_stream
         rc = self._lib.cudaGraphLaunch(self._exec_ptr, ctypes.c_void_p(stream))
         if rc != 0:

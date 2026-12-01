@@ -197,6 +197,8 @@ class CEDState:
             torch.empty(max_requests, dtype=torch.int64, device="cpu", pin_memory=pin)
             for _ in range(self._STAGE_RING_SIZE)
         )
+        self._limits_host_np = tuple(t.numpy() for t in self._limits_host_ring)
+        self._floors_host_np = tuple(t.numpy() for t in self._floors_host_ring)
         self._stage_ring_idx = 0
         self._staged_floors: list[int | None] = [None] * max_requests
 
@@ -296,21 +298,16 @@ class CEDState:
             self._stage_ring_idx += 1
             limits_host = self._limits_host_ring[ring_slot][:nr]
             floors_host = self._floors_host_ring[ring_slot][:nr]
-            limits_host.copy_(
-                torch.tensor(
-                    [
-                        KEEP_ALL
-                        if full
-                        else CED_WINDOW
-                        if limits is None
-                        else limits[i]
-                        for i, full in enumerate(keep_full)
-                    ],
-                    dtype=torch.int32,
-                )
-            )
+            self._limits_host_np[ring_slot][:nr] = [
+                KEEP_ALL
+                if full
+                else CED_WINDOW
+                if limits is None
+                else limits[i]
+                for i, full in enumerate(keep_full)
+            ]
             floors_list = [int(f) for f in floors[:nr]]
-            floors_host.copy_(torch.tensor(floors_list, dtype=torch.int64))
+            self._floors_host_np[ring_slot][:nr] = floors_list
             self.limits[:nr].copy_(limits_host, non_blocking=True)
             self.floors[:nr].copy_(floors_host, non_blocking=True)
             self._staged_floors[:nr] = floors_list
@@ -347,7 +344,7 @@ class CEDState:
         ring_slot = self._stage_ring_idx % self._STAGE_RING_SIZE
         self._stage_ring_idx += 1
         floors_host = self._floors_host_ring[ring_slot][:nr]
-        floors_host.copy_(torch.tensor(floors_list, dtype=torch.int64))
+        self._floors_host_np[ring_slot][:nr] = floors_list
         self.floors[:nr].copy_(floors_host, non_blocking=True)
         self._staged_floors[:nr] = floors_list
 

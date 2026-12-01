@@ -1570,7 +1570,9 @@ class SparkModelRunnerMixin:
             apply_temperature=apply_temperature,
         )
         num_sampled, num_rejected = get_num_sampled_and_rejected(
-            torch.ones(
+            None
+            if input_batch.seq_lens.is_cuda
+            else torch.ones(
                 input_batch.num_reqs, dtype=torch.int32, device=sampled.device
             ),
             input_batch.seq_lens,
@@ -1754,7 +1756,11 @@ class SparkModelRunnerMixin:
                 apply_temperature=fast_apply_temp,
             )
             fast_num_sampled, fast_num_rejected = get_num_sampled_and_rejected(
-                torch.ones(fast_req_np.shape[0], dtype=torch.int32, device=device),
+                None
+                if fast_seq_lens.is_cuda
+                else torch.ones(
+                    fast_req_np.shape[0], dtype=torch.int32, device=device
+                ),
                 fast_seq_lens,
                 fast_cu,
                 fast_idx_mapping,

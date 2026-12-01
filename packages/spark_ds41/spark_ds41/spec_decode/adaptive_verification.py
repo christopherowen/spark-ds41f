@@ -357,13 +357,19 @@ class AdaptiveVerificationManager:
         ):
             tp_group.broadcast(self._confidence_buffer, src=0)
         write_slot = self._stale_confidences[write_idx]
-        write_slot.gpu.copy_(self._planned_probs)
-
+        write_cpu = getattr(write_slot, "cpu", None)
         current_stream = torch.cuda.current_stream(self.req_states.device)
-        self._copy_stream.wait_stream(current_stream)
-        with stream(self._copy_stream, current_stream):
-            write_slot.copy_to_cpu()
-            self._copy_events[write_idx].record()
+        if write_cpu is not None:
+            self._copy_stream.wait_stream(current_stream)
+            with stream(self._copy_stream, current_stream):
+                write_cpu.copy_(self._planned_probs, non_blocking=True)
+                self._copy_events[write_idx].record()
+        else:
+            write_slot.gpu.copy_(self._planned_probs)
+            self._copy_stream.wait_stream(current_stream)
+            with stream(self._copy_stream, current_stream):
+                write_slot.copy_to_cpu()
+                self._copy_events[write_idx].record()
 
     def prepare_pp_confidences(
         self,
