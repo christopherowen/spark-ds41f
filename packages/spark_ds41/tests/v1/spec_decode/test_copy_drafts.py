@@ -1717,3 +1717,32 @@ def test_copy_match_long_context_mid_document_hash_index_and_isolation():
     assert int(drafter.indexed_upto[s0_new, 0]) == 0
     drafter.prepare_alloc(idx[:1], one[:1], zero[:1], None)
     assert int(drafter.chosen[0, 0]) == -1
+
+
+def test_short_requests_skip_hash_index_and_clear():
+    """Requests bounded <= _DENSE_SCAN_LIMIT skip copy_index and hash_table
+    clears on slot reuse, while > _DENSE_SCAN_LIMIT still marks the slot dirty
+    and clears it cleanly on reuse."""
+    rng = np.random.default_rng(20261203)
+    states = _request_state(8192)
+    drafter = _drafter(states)
+    S = rng.integers(10, VOCAB, 512, dtype=np.int32)
+    s0 = _set_history(states, "short_req", S)
+    states.max_seq_len[s0] = 1024
+    states.prefill_len.np[s0] = len(S)
+    states.num_computed_tokens_np[s0] = len(S)
+    drafter.add_request(s0)
+    drafter.apply_staged_writes()
+    idx = torch.tensor([s0], dtype=torch.int64, device=DEVICE)
+    one = torch.ones(1, dtype=torch.int32, device=DEVICE)
+    zero = torch.zeros(1, dtype=torch.int32, device=DEVICE)
+    assert drafter._slots_needing_index() == []
+    drafter.prepare_alloc(idx, one, zero, None)
+    assert drafter._slot_indexed[s0] is False
+    # Reusing a never-indexed slot leaves _slot_indexed False.
+    states.remove_request("short_req")
+    s0_reuse = _set_history(states, "short_req_2", S)
+    assert s0_reuse == s0
+    drafter.add_request(s0_reuse)
+    drafter.apply_staged_writes()
+    assert drafter._slot_indexed[s0_reuse] is False

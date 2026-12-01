@@ -113,6 +113,9 @@ class CopyDrafter:
         # A step that verified no drafts: nothing to judge.
         self._no_drafts = torch.zeros(max_reqs, dtype=torch.int32, device=device)
         self._new_rows: list[int] = []
+        # Host-side per-slot dirty tracking: only slots that have ever run
+        # copy_index need their 512 KiB hash_table row zeroed on slot reuse.
+        self._slot_indexed: list[bool] = [False] * max_reqs
 
     def register_warmups(self) -> None:
         """Declare the copy kernels and the copy state's reset."""
@@ -139,8 +142,56 @@ class CopyDrafter:
             tilelang_inputs.fill_rows(rows, self.int_state, 0)
             tilelang_inputs.fill_rows(rows, self.float_state, 0.0)
             tilelang_inputs.fill_rows(rows, self.indexed_upto, 0)
-            tilelang_inputs.fill_rows(rows, self.hash_table, 0)
+            dirty_hash_rows = [r for r in self._new_rows if self._slot_indexed[r]]
+            if dirty_hash_rows:
+                dirty_t = (
+                    rows
+                    if len(dirty_hash_rows) == len(self._new_rows)
+                    else async_tensor_h2d(
+                        dirty_hash_rows,
+                        dtype=torch.int64,
+                        device=self.int_state.device,
+                    )
+                )
+                tilelang_inputs.fill_rows(dirty_t, self.hash_table, 0)
+                for r in dirty_hash_rows:
+                    self._slot_indexed[r] = False
             self._new_rows.clear()
+
+    def _slots_needing_index(self) -> list[int] | None:
+        """Return active slots whose length may exceed ``_DENSE_SCAN_LIMIT``
+        using host-side upper bounds (zero GPU sync), or ``None`` if host
+        bounds are unavailable (caller must index conservatively)."""
+        max_seq_len = getattr(self.req_states, "max_seq_len", None)
+        active = getattr(self.req_states, "req_id_to_index", None)
+        if max_seq_len is None or not active:
+            return None
+        prefill_len = getattr(self.req_states, "prefill_len", None)
+        prefill_np = getattr(prefill_len, "np", None)
+        computed_np = getattr(self.req_states, "num_computed_tokens_np", None)
+        limit = tilelang_copy._DENSE_SCAN_LIMIT
+        margin = 4 * self.lookahead + 64
+        need: list[int] = []
+        any_populated = False
+        for slot in active.values():
+            cap = int(max_seq_len[slot])
+            if cap <= 0:
+                continue
+            any_populated = True
+            if prefill_np is not None and computed_np is not None:
+                p_len = int(prefill_np[slot])
+                c_len = int(computed_np[slot])
+                if p_len > 0 or c_len > 0:
+                    est = min(cap, max(p_len, c_len) + margin)
+                else:
+                    est = cap
+            else:
+                est = cap
+            if est > limit:
+                need.append(slot)
+        if not any_populated:
+            return None
+        return need
 
     def prepare_alloc(
         self,
@@ -180,13 +231,27 @@ class CopyDrafter:
         total_len = self.req_states.total_len.gpu
         sources = self.sources[:num_reqs]
         match_idx = idx_mapping if match_idx_mapping is None else match_idx_mapping
-        tilelang_copy.copy_index(
-            match_idx,
-            self.req_states.all_token_ids.gpu,
-            total_len,
-            self.indexed_upto,
-            self.hash_table,
-        )
+        need_index = self._slots_needing_index()
+        if need_index is None:
+            for i in range(len(self._slot_indexed)):
+                self._slot_indexed[i] = True
+            tilelang_copy.copy_index(
+                match_idx,
+                self.req_states.all_token_ids.gpu,
+                total_len,
+                self.indexed_upto,
+                self.hash_table,
+            )
+        elif need_index:
+            for slot in need_index:
+                self._slot_indexed[slot] = True
+            tilelang_copy.copy_index(
+                match_idx,
+                self.req_states.all_token_ids.gpu,
+                total_len,
+                self.indexed_upto,
+                self.hash_table,
+            )
         tilelang_copy.copy_match(
             match_idx,
             self.req_states.all_token_ids.gpu,
