@@ -344,18 +344,18 @@ class RecipeTest(unittest.TestCase):
     def test_generation_defaults_render_as_override_generation_config(self):
         """The recipe's sampling defaults (DeepSeek's for 1017) render once, beside
         --generation-config; an arm merges its own values into them."""
-        self.assertEqual(self.recipe["generation_defaults"], {"temperature": 1.0, "top_p": 1.0})
+        self.assertEqual(self.recipe["generation_defaults"], {"temperature": 1.0, "top_p": 0.95})
         arm = recipe.resolve(self.recipe, "tp3-triangle")
         args = arm["serve_args"]
         at = args.index("--generation-config")
         self.assertEqual(args[at + 2 : at + 4],
-                         ["--override-generation-config", '{"temperature":1.0,"top_p":1.0}'])
+                         ["--override-generation-config", '{"temperature":1.0,"top_p":0.95}'])
         self.assertEqual(args.count("--override-generation-config"), 1)
         # An arm over that one merges its values (as every overlay merges a dictionary)
         # and replaces the flag rather than repeating it.
         again = recipe.overlay({"extends": {}, "set": {"generation_defaults": {"temperature": 0.6}}}, arm)
         self.assertEqual(again["serve_args"].count("--override-generation-config"), 1)
-        self.assertIn('{"temperature":0.6,"top_p":1.0}', again["serve_args"])
+        self.assertIn('{"temperature":0.6,"top_p":0.95}', again["serve_args"])
 
     def test_tp3_keeps_its_cabling_and_sizing(self):
         """TP3 keeps what the triangle and its memory need, and nothing else of r6h (through
