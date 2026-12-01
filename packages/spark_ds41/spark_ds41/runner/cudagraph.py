@@ -8,6 +8,29 @@ import torch
 
 _CUDA_GRAPH_INSTANTIATE_FLAG_USE_NODE_PRIORITY = 0x08
 _CUDART = None
+_SPARKNET_WAKE = None
+
+
+def _wake_sparknet_proxies() -> None:
+    global _SPARKNET_WAKE
+    wake = _SPARKNET_WAKE
+    if wake is not None:
+        wake()
+        return
+    proxy_mod = sys.modules.get("sparknet.oneshot._proxy")
+    if proxy_mod is None:
+        return
+    lib = getattr(proxy_mod, "_LIB", None)
+    if lib is None:
+        return
+    wake_fn = getattr(lib, "roce_wake_all", None)
+    if wake_fn is None:
+        return
+    set_host_wake = getattr(lib, "roce_set_host_wake", None)
+    if set_host_wake is not None:
+        set_host_wake(1)
+    _SPARKNET_WAKE = wake_fn
+    wake_fn()
 
 
 def _mark_l2_prefetch_dirty() -> None:
@@ -71,6 +94,7 @@ class PriorityCUDAGraph(torch.cuda.CUDAGraph):
 
     def replay(self) -> None:
         _mark_l2_prefetch_dirty()
+        _wake_sparknet_proxies()
         exec_ptr = getattr(self, "_priority_exec", None)
         if exec_ptr and exec_ptr.value:
             stream = torch.cuda.current_stream().cuda_stream
@@ -115,6 +139,7 @@ class _PriorityCUDAGraphExec:
             "CUDA graph executable has been reset"
         )
         _mark_l2_prefetch_dirty()
+        _wake_sparknet_proxies()
         stream = torch.cuda.current_stream().cuda_stream
         rc = self._lib.cudaGraphLaunch(self._exec_ptr, ctypes.c_void_p(stream))
         if rc != 0:
