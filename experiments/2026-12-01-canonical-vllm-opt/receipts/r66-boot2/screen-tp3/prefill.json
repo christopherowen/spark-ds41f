@@ -1,0 +1,103 @@
+{
+ "schema": "sonar-prefill/1",
+ "tool": {
+  "name": "sonar",
+  "version": "1.1.0"
+ },
+ "started_utc": "2026-12-01T19:58:00+00:00",
+ "label": "r66-boot2-prefill",
+ "server": {
+  "url": "http://10.0.1.71:8000",
+  "model": "deepseek-v4.1-flash",
+  "max_model_len": 1048576
+ },
+ "workload": {
+  "sizes": [32768, 262144],
+  "repeats": 3,
+  "skipped": [],
+  "extra_body": {},
+  "question": "Summarize the document above in one sentence."
+ },
+ "prefill": [
+  {
+   "size": 32768,
+   "prompt_tokens": 32761,
+   "tps": {
+    "n": 3,
+    "mean": 7364.74267279575,
+    "sd": 31.890675504522907,
+    "min": 7331.045436639404,
+    "max": 7394.451593774803,
+    "ci95": 79.22722364511536,
+    "ci95_pct": 1.0757636371704986
+   },
+   "samples": [7394.45, 7331.05, 7368.73],
+   "failed": 0
+  },
+  {
+   "size": 262144,
+   "prompt_tokens": 266442,
+   "tps": {
+    "n": 3,
+    "mean": 7608.780880325005,
+    "sd": 3.7736015627709567,
+    "min": 7605.631681251546,
+    "max": 7612.963539993583,
+    "ci95": 9.374902545379122,
+    "ci95_pct": 0.12321162473768962
+   },
+   "samples": [7605.63, 7612.96, 7607.75],
+   "failed": 0
+  }
+ ],
+ "samples": [
+  {
+   "size": 32768,
+   "repeat": 0,
+   "prompt_tokens": 32761,
+   "ttft_s": 4.4304840710000235,
+   "tps": 7394.451593774803,
+   "error": null
+  },
+  {
+   "size": 262144,
+   "repeat": 0,
+   "prompt_tokens": 266442,
+   "ttft_s": 35.03219866100005,
+   "tps": 7605.631681251546,
+   "error": null
+  },
+  {
+   "size": 32768,
+   "repeat": 1,
+   "prompt_tokens": 33374,
+   "ttft_s": 4.552420290999976,
+   "tps": 7331.045436639404,
+   "error": null
+  },
+  {
+   "size": 262144,
+   "repeat": 1,
+   "prompt_tokens": 263505,
+   "ttft_s": 34.61267069199994,
+   "tps": 7612.963539993583,
+   "error": null
+  },
+  {
+   "size": 32768,
+   "repeat": 2,
+   "prompt_tokens": 33705,
+   "ttft_s": 4.574057603000028,
+   "tps": 7368.730987973041,
+   "error": null
+  },
+  {
+   "size": 262144,
+   "repeat": 2,
+   "prompt_tokens": 260992,
+   "ttft_s": 34.306081103999986,
+   "tps": 7607.747419729883,
+   "error": null
+  }
+ ]
+}
