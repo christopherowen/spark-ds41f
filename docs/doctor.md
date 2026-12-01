@@ -21,9 +21,14 @@ bin/spark --shape tp3-triangle doctor  # the recipe at another shape
 | `bin/spark doctor --live --stream-rate` | the head node | as `--live`, the profile's image on every node, and GPUs you may use | every live check, then the [memory read rate](#memory) of every node whose GPU is idle |
 | `bin/spark doctor --fragmentation-commands` | the head node | SSH | prints `e4defrag` commands for fragmented checkpoint shards; never runs them |
 
-Output is one line per finding, then a summary:
+Output is one line per finding, then a summary. With `--live`, two lines come
+first and say what the nodes hold even when nothing is wrong with it: the kernel
+every node runs (or which nodes run which), and the state of the profile's
+[GLP steering file](#glp-steering-file):
 
 ```text
+kernel: 7.0.0-1019-nvidia-64k, 65536-byte pages on all 4 nodes (the qualified kernel)
+GLP: glp.deepseek-v41-flash-1017-GLP-27-L11-37-a3.5.gguf with the pinned sha256 on all 4 nodes
 WARN: dgx4: 46/48 weight shards are not at ext4's best extent count (...)
 configuration OK; live cluster matches with 1 warning
 ```
@@ -46,6 +51,7 @@ repository. Every one is an error unless marked **warn**.
 | Area | Fails when |
 | --- | --- |
 | Node map | not 3 or 4 nodes; ranks or names repeat; not exactly one API head, at rank 0; `distributed.master_addr` is not the head's `management_ip` |
+| Site file | `config/site.json` names a socket interface (`set.environment`) that a node would not be started with: its node map entry's `management_interface` sets the three for that node, and the site value differs |
 | Fabric | `fabric.transport` is missing (configurations recorded before r6 ran B12X's retired `rocenante-direct`) or unknown; the node map or the environment fails sparknet's checks at the lock's revision (`sparknet.topology`: the transport does not fit the node count, routes do not name the right peers in cable order or are not reciprocal, two peers share a local HCA, a subnet is not its cable's /24 or does not join exactly the two cable ends, the ring's NCCL policy is changed, and from the release after 0.5.0, a fabric setting the renderer owns is written into the environment) |
 | Serving arguments | `--tensor-parallel-size`, `--nnodes` or the drafter's TP differ from the node count; the transport's required settings are missing; `nccl-ring` carries sparknet's `SPARKNET_ROCE_*` settings; the CUDA-graph capture sizes do not end at `--max-cudagraph-capture-size`, which vLLM refuses at startup (the finding names `sizing.max_num_seqs`, from which the recipe derives both); **warn** when the largest capture size is below `--max-num-seqs` x (1 + drafts), so full decode steps run without a CUDA graph |
 | Kernel backend | `--attention-backend`, `--linear-backend`, `--moe-backend`, the drafter's attention backend or `VLLM_DS41_KERNEL_BACKEND` disagree with `kernel_backend` (absent means B12X); a TileLang configuration omits `VLLM_DS41_KERNEL_BACKEND` while its vLLM series has the switch, or sets it once the series records `tilelang-only` (the switch is gone) |
@@ -170,6 +176,10 @@ warning names the nodes and prints the `hf download` command for the pinned revi
 with the same profile, so one started without the file passes with the same warning.
 It is the only finding: the steered name and its `WEIGHTLESS_STEER_*` variables
 are then not reported as drift from the qualified profile.
+A file that goes missing under an engine that was started with it is one warning
+as well. Every rank still carries the steering variables, the vector is loaded and
+both names are served, so `doctor --live` compares that engine with the full
+profile and says what the next start would serve and how to restore the file.
 A file that is present and whose sha256 is not `glp.sha256` is an error: the
 engine would steer with something other than the pinned vector.
 
