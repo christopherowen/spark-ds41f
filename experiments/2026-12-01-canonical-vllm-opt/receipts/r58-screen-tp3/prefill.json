@@ -1,0 +1,103 @@
+{
+ "schema": "sonar-prefill/1",
+ "tool": {
+  "name": "sonar",
+  "version": "1.1.0"
+ },
+ "started_utc": "2026-12-01T06:12:10+00:00",
+ "label": "canonical-vllm-de7cf7f8-r58-prefill",
+ "server": {
+  "url": "http://10.0.1.71:8000",
+  "model": "deepseek-v4.1-flash",
+  "max_model_len": 1048576
+ },
+ "workload": {
+  "sizes": [32768, 262144],
+  "repeats": 3,
+  "skipped": [],
+  "extra_body": {},
+  "question": "Summarize the document above in one sentence."
+ },
+ "prefill": [
+  {
+   "size": 32768,
+   "prompt_tokens": 32761,
+   "tps": {
+    "n": 3,
+    "mean": 7248.05252839833,
+    "sd": 40.95205863910999,
+    "min": 7211.184459677289,
+    "max": 7292.1308650181545,
+    "ci95": 101.73876398662333,
+    "ci95_pct": 1.403670345765354
+   },
+   "samples": [7292.13, 7240.84, 7211.18],
+   "failed": 0
+  },
+  {
+   "size": 262144,
+   "prompt_tokens": 266442,
+   "tps": {
+    "n": 3,
+    "mean": 7422.80239863888,
+    "sd": 16.408796724988445,
+    "min": 7408.71702107025,
+    "max": 7440.820068699892,
+    "ci95": 40.765000656493456,
+    "ci95_pct": 0.5491861222652046
+   },
+   "samples": [7408.72, 7440.82, 7418.87],
+   "failed": 0
+  }
+ ],
+ "samples": [
+  {
+   "size": 32768,
+   "repeat": 0,
+   "prompt_tokens": 32761,
+   "ttft_s": 4.492651133999971,
+   "tps": 7292.1308650181545,
+   "error": null
+  },
+  {
+   "size": 262144,
+   "repeat": 0,
+   "prompt_tokens": 266442,
+   "ttft_s": 35.96331176399963,
+   "tps": 7408.71702107025,
+   "error": null
+  },
+  {
+   "size": 32768,
+   "repeat": 1,
+   "prompt_tokens": 33374,
+   "ttft_s": 4.609132307999971,
+   "tps": 7240.842260499546,
+   "error": null
+  },
+  {
+   "size": 262144,
+   "repeat": 1,
+   "prompt_tokens": 263505,
+   "ttft_s": 35.41343528900052,
+   "tps": 7440.820068699892,
+   "error": null
+  },
+  {
+   "size": 32768,
+   "repeat": 2,
+   "prompt_tokens": 33705,
+   "ttft_s": 4.673989437999808,
+   "tps": 7211.184459677289,
+   "error": null
+  },
+  {
+   "size": 262144,
+   "repeat": 2,
+   "prompt_tokens": 260992,
+   "ttft_s": 35.17948100800004,
+   "tps": 7418.870106146499,
+   "error": null
+  }
+ ]
+}
