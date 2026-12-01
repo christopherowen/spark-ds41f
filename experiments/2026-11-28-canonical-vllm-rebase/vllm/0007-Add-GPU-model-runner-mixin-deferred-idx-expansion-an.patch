@@ -1,7 +1,7 @@
-From d18ffa120859e7f91a481b83ec83257eefa557d3 Mon Sep 17 00:00:00 2001
+From ab5daeae3557652e399ece4479a7370dad948db5 Mon Sep 17 00:00:00 2001
 From: Christopher Owen <3221756+christopherowen@users.noreply.github.com>
 Date: Mon, 30 Nov 2026 03:42:15 +0100
-Subject: [PATCH] Add GPU model runner mixin, deferred idx expansion, and
+Subject: [PATCH 7/9] Add GPU model runner mixin, deferred idx expansion, and
  DSpark hooks
 
 Wire SparkModelRunnerMixin into GPUModelRunner with DeepSeek-V4.1 attention
@@ -23,7 +23,7 @@ Upstream status: Deferred idx expansion candidate for upstream; runner mixin loc
  vllm/v1/worker/gpu/async_utils.py            |  107 +-
  vllm/v1/worker/gpu/buffer_utils.py           |   99 +-
  vllm/v1/worker/gpu/cudagraph_utils.py        |  527 ++++++++-
- vllm/v1/worker/gpu/input_batch.py            |  279 ++++-
+ vllm/v1/worker/gpu/input_batch.py            |  289 ++++-
  vllm/v1/worker/gpu/kv_connector.py           |    2 +-
  vllm/v1/worker/gpu/model_runner.py           | 1033 +++++++++++++++---
  vllm/v1/worker/gpu/model_states/interface.py |   17 +
@@ -32,7 +32,7 @@ Upstream status: Deferred idx expansion candidate for upstream; runner mixin loc
  vllm/v1/worker/gpu/sample/sampler.py         |    7 +
  vllm/v1/worker/gpu/spec_decode/__init__.py   |   11 +
  vllm/v1/worker/gpu/states.py                 |   32 +-
- 14 files changed, 2224 insertions(+), 356 deletions(-)
+ 14 files changed, 2229 insertions(+), 361 deletions(-)
 
 diff --git a/vllm/compilation/breakable_cudagraph.py b/vllm/compilation/breakable_cudagraph.py
 index d3901a07c..06d85b77f 100644
@@ -1378,7 +1378,7 @@ index fe2fbfdbf..3b49d8f7f 100644
 +        )
 +    return tuple(dict.fromkeys((*dense, *uniform, *native_rows)))
 diff --git a/vllm/v1/worker/gpu/input_batch.py b/vllm/v1/worker/gpu/input_batch.py
-index f5ca37a71..376b3521c 100644
+index f5ca37a71..206551db0 100644
 --- a/vllm/v1/worker/gpu/input_batch.py
 +++ b/vllm/v1/worker/gpu/input_batch.py
 @@ -1,8 +1,8 @@
@@ -1530,7 +1530,21 @@ index f5ca37a71..376b3521c 100644
              idx_mapping=idx_mapping,
              idx_mapping_np=idx_mapping_np,
              expanded_idx_mapping=expanded_idx_mapping,
-@@ -260,20 +331,50 @@ def set_dummy_context(
+@@ -251,29 +322,59 @@ def set_dummy_context(
+ 
+     # Decode-like shape: each request continues after context_len
+     # already-computed tokens.
+-    input_batch.seq_lens += context_len
+-    input_batch.seq_lens_cpu_upper_bound += context_len
+-    input_batch.num_computed_tokens_np.fill(context_len)
+-    input_batch.num_computed_prefill_tokens_np.fill(context_len)
++    input_batch.seq_lens[:num_reqs] += context_len
++    input_batch.seq_lens_cpu_upper_bound[:num_reqs] += context_len
++    input_batch.num_computed_tokens_np[:num_reqs].fill(context_len)
++    input_batch.num_computed_prefill_tokens_np[:num_reqs].fill(context_len)
+     local_pos = np.arange(input_batch.num_tokens, dtype=np.int64) - np.repeat(
+-        input_batch.query_start_loc_np[:-1], input_batch.num_scheduled_tokens
++        input_batch.query_start_loc_np[:num_reqs], input_batch.num_scheduled_tokens
      )
      input_batch.positions.copy_(torch.from_numpy(local_pos + context_len))
  

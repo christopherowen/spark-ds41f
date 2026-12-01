@@ -2288,3 +2288,58 @@ def test_post_prefill_cache_flush_only_in_sample_tokens_not_last_pp_execute_mode
     assert "reclaim_uma_memory" in samp_src
     after_pp = exec_src.split("return relayed", 1)[1]
     assert "reclaim_uma_memory" not in after_pp
+
+
+def test_set_dummy_context_with_padded_num_reqs():
+    """set_dummy_context updates only real requests when num_reqs_after_padding > num_reqs."""
+    from vllm.v1.worker.gpu.input_batch import set_dummy_context
+
+    buffers = InputBuffers(
+        max_num_reqs=16,
+        max_num_tokens=96,
+        device=torch.device("cpu"),
+    )
+    batch = InputBatch.make_dummy(
+        num_reqs=4,
+        num_tokens=24,
+        input_buffers=buffers,
+        max_query_len=6,
+        num_reqs_after_padding=16,
+    )
+    block_tables = SimpleNamespace(block_sizes=[256])
+    bt = torch.zeros((16, 64), dtype=torch.int32)
+    set_dummy_context(
+        batch,
+        context_len=4096,
+        max_model_len=1048576,
+        block_tables=block_tables,
+        num_kv_blocks=1024,
+        input_block_tables=[bt],
+    )
+    assert batch.seq_lens[:4].tolist() == [4102, 4102, 4102, 4102]
+    assert batch.seq_lens[4:].tolist() == [0] * 12
+    assert batch.seq_lens_cpu_upper_bound[:4].tolist() == [4102, 4102, 4102, 4102]
+    assert batch.seq_lens_cpu_upper_bound[4:].tolist() == [0] * 12
+    assert batch.positions[:6].tolist() == [4096, 4097, 4098, 4099, 4100, 4101]
+    assert batch.positions[18:24].tolist() == [4096, 4097, 4098, 4099, 4100, 4101]
+
+
+def test_aux_stream_uses_high_priority(monkeypatch):
+    """aux_stream() creates a high-priority CUDA stream matching 1126."""
+    from vllm.utils import torch_utils
+
+    created: list[dict] = []
+
+    class FakeStream:
+        @staticmethod
+        def priority_range():
+            return (0, -1)
+
+        def __init__(self, **kwargs):
+            created.append(kwargs)
+
+    monkeypatch.setattr(torch_utils, "_aux_stream", None)
+    monkeypatch.setattr(torch.cuda, "Stream", FakeStream)
+    stream = torch_utils.aux_stream()
+    assert isinstance(stream, FakeStream)
+    assert created == [{"priority": -1}]
