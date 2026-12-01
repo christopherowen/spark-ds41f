@@ -60,23 +60,103 @@ def without_missing_glp(cluster: dict, nodes: dict) -> tuple[dict, list[str]]:
     differ), so only the stock name is served. A file that is present but differs from the
     pinned one stays an error (node_glp_problems).
     """
-    source = cluster_recipe.glp_file(cluster)
-    if source is None or not nodes.get("nodes"):
-        return cluster, []
-    path = host_path(cluster, source)
-    with concurrent.futures.ThreadPoolExecutor(max_workers=len(nodes["nodes"])) as pool:
-        results = list(pool.map(lambda node: run_ssh(nodes, node, "test", "-e", path), nodes["nodes"]))
-    missing = [node["name"] for node, result in zip(nodes["nodes"], results) if result.returncode == 1]
+    path, missing = glp_missing(cluster, nodes)
     if not missing:
         return cluster, []
+    return cluster_recipe.without_glp(cluster), [glp_not_installed(cluster, path, missing)]
+
+
+def glp_not_installed(cluster: dict, path: str, missing: list[str]) -> str:
+    """The one finding for a site that serves without the steering file."""
     steered = cluster["glp"]["served_model_name"]
     stock = ", ".join(name for name in served_model_names(cluster) if name != steered)
-    return cluster_recipe.without_glp(cluster), [Warn(
+    return Warn(
         f"GLP steering file is not installed on {', '.join(missing)} ({path}): the cluster serves "
         f"{stock} only, and a request for {steered} is refused as an unknown model. To serve it "
         f"too, on each of those nodes run {cluster_recipe.glp_download(cluster)} "
         "(docs/setup.md, section 5), then start again"
-    )]
+    )
+
+
+def glp_missing(cluster: dict, nodes: dict) -> tuple[str, list[str]]:
+    """The ``glp`` file's path on a node and the nodes that lack it; none without the block.
+    A node that cannot be reached is left to the checks that report it."""
+    source = cluster_recipe.glp_file(cluster)
+    if source is None or not nodes.get("nodes"):
+        return "", []
+    path = host_path(cluster, source)
+    with concurrent.futures.ThreadPoolExecutor(max_workers=len(nodes["nodes"])) as pool:
+        results = list(pool.map(lambda node: run_ssh(nodes, node, "test", "-e", path), nodes["nodes"]))
+    return path, [node["name"] for node, result in zip(nodes["nodes"], results) if result.returncode == 1]
+
+
+def engine_steered(cluster: dict, nodes: dict) -> bool:
+    """Whether the running engine was started with the profile's ``glp`` block: every
+    running serving container carries the steering variable. Ranks that differ are not
+    such an engine, and the comparison with the profile reports them."""
+    def steered(node: dict) -> bool | None:
+        result = run_ssh(nodes, node, "docker", "inspect", "--format",
+                         "{{.State.Running}} {{json .Config.Env}}", cluster["container"]["name"])
+        running, _, environment = result.stdout.strip().partition(" ")
+        if result.returncode or running != "true":
+            return None
+        try:
+            variables = json.loads(environment) or []
+        except ValueError:
+            return None
+        return any(str(variable).startswith(cluster_recipe.STEER_PATH + "=") for variable in variables)
+
+    found = [answer for answer in map(steered, nodes["nodes"]) if answer is not None]
+    return bool(found) and all(found)
+
+
+def steered_without_file(cluster: dict, path: str, missing: list[str]) -> str:
+    """The one finding for a steering file that went missing under an engine that loaded it."""
+    steered = cluster["glp"]["served_model_name"]
+    stock = ", ".join(name for name in served_model_names(cluster) if name != steered)
+    return Warn(
+        f"GLP steering file is no longer on {', '.join(missing)} ({path}), and the running engine "
+        f"was started with it: the vector is loaded and {steered} is still served beside {stock}, "
+        f"so nothing is wrong with the engine. The next start would serve {stock} only. To keep "
+        f"{steered}, on each of those nodes run {cluster_recipe.glp_download(cluster)} "
+        "(docs/setup.md, section 5) before that start"
+    )
+
+
+def uniform_kernel_line(kernels: dict[str, tuple[str, int | None]], profile: dict | None) -> str:
+    """One line for ``doctor --live``: the kernel every node runs, or which nodes run which."""
+    groups: dict[tuple[str, int | None], list[str]] = {}
+    for name, running in kernels.items():
+        groups.setdefault(running, []).append(name)
+
+    def text(running: tuple[str, int | None]) -> str:
+        release, page = running
+        return release + (f", {page}-byte pages" if page else "")
+
+    if len(groups) != 1:
+        return "kernel: " + "; ".join(f"{text(running)} on {', '.join(names)}" for running, names in groups.items())
+    (running, names), = groups.items()
+    release, page = running
+    wanted = (profile or {}).get("release")
+    note = ""
+    if wanted:
+        qualified = release == wanted and page in (None, profile.get("page_size"))
+        note = " (the qualified kernel)" if qualified else f" (not qualified here; the profile's is {wanted})"
+    return f"kernel: {text(running)} on all {len(names)} nodes{note}"
+
+
+def glp_line(profile: dict, missing: list[str], verified: list[str], steered: bool, total: int) -> str | None:
+    """One line for ``doctor --live`` on the profile's steering file; None without a ``glp`` block."""
+    if not profile.get("glp"):
+        return None
+    name = profile["glp"]["file"]
+    if missing:
+        return (f"GLP: {name} is missing on {', '.join(missing)}; "
+                + ("the running engine loaded it at its start" if steered else "the stock model is served alone"))
+    if not verified:
+        return None
+    where = f"all {total} nodes" if len(verified) == total else ", ".join(verified)
+    return f"GLP: {name} with the pinned sha256 on {where}"
 
 
 def fan_control_enabled(cluster: dict) -> bool:
@@ -319,8 +399,42 @@ def qualified_recipe_problems(cluster: dict, nodes: dict, upstreams: dict) -> li
 CONTAINER_KEYS = frozenset(("name", "image", "expected_labels", "docker_run_args", "mounts"))
 
 
+def site_environment_problems(cluster: dict, nodes: dict, settings: dict) -> list[str]:
+    """Socket interfaces the site names (``set.environment`` of ``config/site.json``) that a
+    node would not be started with.
+
+    A node map entry's ``management_interface`` is per node, and where an entry names one
+    the topology renders it in place of the profile's three ``*_SOCKET_IFNAME`` values. A
+    site value that differs would be accepted, copied to every node and then do nothing.
+    """
+    named = {key: value for key, value in settings.get("environment", {}).items()
+             if key in cluster_recipe.SITE_ENVIRONMENT_KEYS}
+    overridden: dict[tuple, list[str]] = {}
+    for node in nodes.get("nodes", []) if named else []:
+        rendered = topology.node_environment(cluster, node)
+        # NCCL takes an exact interface name as ``=name``.
+        lost = tuple((key, value, rendered.get(key, "").lstrip("=")) for key, value in sorted(named.items())
+                     if rendered.get(key, "").lstrip("=") != value)
+        if lost:
+            overridden.setdefault((lost, node.get("management_interface")), []).append(node["name"])
+    problems = []
+    for (lost, interface), names in overridden.items():
+        wanted = ", ".join(f"{key}={value}" for key, value, _ in lost)
+        cause = (f"the node map names management_interface {interface} there, which is per node and "
+                 f"takes the place of the site value. Change management_interface in the node map, or "
+                 f"remove the value from {cluster_recipe.SITE_FILE}" if interface else
+                 "the shape's topology renders its own value. Remove the value from "
+                 f"{cluster_recipe.SITE_FILE}")
+        problems.append(
+            f"{cluster_recipe.SITE_FILE} sets {wanted}, but {', '.join(names)} would start with "
+            f"{', '.join(dict.fromkeys(got or 'none' for _, _, got in lost))}: {cause}")
+    return problems
+
+
 def local_doctor(cluster: dict, nodes: dict, upstreams: dict) -> list[str]:
     problems: list[str] = topology.problems(cluster, nodes)
+    if not problems:
+        problems.extend(site_environment_problems(cluster, nodes, cluster_recipe.site_settings(ROOT)))
     problems.extend(kernel_backend.problems(cluster))
     capture_errors, capture_warnings = cluster_recipe.capture_problems(cluster)
     problems.extend(capture_errors)
@@ -1527,12 +1641,28 @@ def running_image_problems(cluster: dict, images: dict[str, dict]) -> list[str]:
     return problems
 
 
-def live_doctor(cluster: dict, nodes: dict) -> list[str]:
-    """Findings about the live cluster: errors, and Warn for the minor ones."""
+def live_doctor(cluster: dict, nodes: dict, notes: list[str] | None = None) -> list[str]:
+    """Findings about the live cluster: errors, and Warn for the minor ones.
+
+    ``notes`` collects what the checks read and found in order (the kernel the nodes run,
+    the steering file): a fleet that conforms says so instead of saying nothing.
+    """
     site_problems = site_node_problems(cluster, nodes)
     if site_problems:
         return site_problems
-    cluster, problems = without_missing_glp(cluster, nodes)
+    profile = cluster
+    path, missing = glp_missing(profile, nodes)
+    # A node without the steering file serves the stock model alone, and so does every
+    # rank. An engine that was started with the file and then lost it is still the
+    # steered one: it is compared with the profile it was started from, under one warning.
+    steered = bool(missing) and engine_steered(profile, nodes)
+    problems: list[str] = []
+    if missing:
+        cluster = cluster_recipe.without_glp(profile)
+        problems.append((steered_without_file if steered else glp_not_installed)(profile, path, missing))
+    serving = profile if steered else cluster
+    kernels: dict[str, tuple[str, int | None]] = {}
+    glp_verified: list[str] = []
     running_images = {}
     trial_path = kernel_policy_path(cluster)
     trial = json.loads(trial_path.read_text()) if trial_path.exists() else None
@@ -1565,6 +1695,9 @@ def live_doctor(cluster: dict, nodes: dict) -> list[str]:
         boot = run_ssh(nodes, node, "efibootmgr")
         problems.extend(boot_order_problems(node["name"], boot.stdout))
         facts = host_facts(remote_shell(nodes, node, HOST_FACTS_QUERY).stdout)
+        if facts.get("kernel"):
+            page_kb = facts.get("page_kb", "")
+            kernels[node["name"]] = (facts["kernel"], int(page_kb) * 1024 if page_kb.isdigit() else None)
         problems.extend(modeset_problems(node["name"], facts, carveout_weights=drm_carveout))
         problems.extend(fbdev_problems(node["name"], facts))
         problems.extend(drm_card_problems(node["name"], facts, carveout_weights=drm_carveout))
@@ -1583,7 +1716,10 @@ def live_doctor(cluster: dict, nodes: dict) -> list[str]:
         gids = remote_shell(nodes, node, roce_gid_query(hcas))
         problems.extend(roce_gid_findings(cluster, node, gids.stdout, hcas=hcas))
         problems.extend(node_model_problems(cluster, nodes, node))
-        problems.extend(node_glp_problems(cluster, nodes, node))
+        glp_problems_here = node_glp_problems(cluster, nodes, node)
+        problems.extend(glp_problems_here)
+        if not glp_problems_here and not missing:
+            glp_verified.append(node["name"])
         problems.extend(node_drafter_problems(cluster, nodes, node))
         result = run_ssh(nodes, node, "docker", "inspect", name)
         if result.returncode:
@@ -1621,7 +1757,7 @@ def live_doctor(cluster: dict, nodes: dict) -> list[str]:
                 f"{node['name']}: image tag {inspection['Config']['Image']!r} differs"
             )
         actual_command = inspection["Config"]["Cmd"]
-        wanted_command = expected_command(cluster, node)
+        wanted_command = expected_command(serving, node)
         if actual_command != wanted_command:
             problems.append(f"{node['name']}: vLLM command differs from promoted config")
         try:
@@ -1633,13 +1769,13 @@ def live_doctor(cluster: dict, nodes: dict) -> list[str]:
         problems.extend(
             environment_problems(
                 node["name"],
-                expected_environment(cluster, node),
+                expected_environment(serving, node),
                 inspection["Config"]["Env"],
                 image["Config"].get("Env"),
             )
         )
         problems.extend(
-            mount_problems(node["name"], expected_binds(cluster), inspection["HostConfig"]["Binds"])
+            mount_problems(node["name"], expected_binds(serving), inspection["HostConfig"]["Binds"])
         )
         if configured_cpuset(cluster) is not None:
             capacities = cpu_capacities(run_ssh(
@@ -1651,6 +1787,12 @@ def live_doctor(cluster: dict, nodes: dict) -> list[str]:
         problems.extend(kernel_readiness.alignment(kernel_inventories))
         if corrections:
             problems.append(Warn("Kernel corrections (not executed):\n  " + "\n  ".join(dict.fromkeys(corrections))))
+    if notes is not None:
+        if kernels:
+            notes.append(uniform_kernel_line(kernels, kernel_profile))
+        line = glp_line(profile, missing, glp_verified, steered, len(nodes["nodes"]))
+        if line:
+            notes.append(line)
     return problems
 
 
@@ -1877,7 +2019,10 @@ def command_doctor(args: argparse.Namespace) -> int:
         raise SystemExit("--stream-rate measures the nodes: use it with --live")
     findings = local_doctor(cluster, nodes, upstreams)
     if args.live and not split_findings(findings)[0]:
-        findings.extend(live_doctor(cluster, nodes))
+        notes: list[str] = []
+        findings.extend(live_doctor(cluster, nodes, notes))
+        for note in notes:
+            print(note)
         if not split_findings(findings)[0]:
             findings.extend(weight_fragmentation_findings(cluster, nodes))
         if getattr(args, "stream_rate", False):

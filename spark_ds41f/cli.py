@@ -386,4 +386,9 @@ def parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     arguments = parser().parse_args(argv)
+    # A plan goes to stdout and its refusal to stderr. Redirected to one file, a
+    # block-buffered stdout would put the refusal before the plan it refers to.
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(line_buffering=True)
     return int(arguments.func(arguments) or 0)

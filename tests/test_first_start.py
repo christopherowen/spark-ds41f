@@ -2,6 +2,7 @@
 
 import json
 import subprocess
+import sys
 import unittest
 from unittest import mock
 
@@ -136,6 +137,196 @@ class KernelAgreementTests(unittest.TestCase):
     def test_an_unreadable_node_is_another_checks_to_report(self):
         same = "7.0.0-1019-nvidia\n4096\n"
         self.assertEqual(self.problems({"dgx1": same, "dgx2": same}), [])
+
+
+
+class SiteSocketInterfaceTests(unittest.TestCase):
+    """A socket interface the site names must be the one a node is started with."""
+
+    names = ("GLOO_SOCKET_IFNAME", "NCCL_SOCKET_IFNAME", "TP_SOCKET_IFNAME")
+
+    def problems(self, site: str, mapped: str | None) -> list[str]:
+        settings = {"environment": {name: site for name in self.names}}
+        cluster = spark.cluster_recipe.with_site_settings(
+            spark.read_cluster("config/cluster.json", "tp4-ring"), settings)
+        nodes = spark.read_json("config/examples/nodes-ring4.json")
+        for node in nodes["nodes"]:
+            node.pop("management_interface", None)
+            if mapped:
+                node["management_interface"] = mapped
+        return spark.site_environment_problems(cluster, nodes, settings)
+
+    def test_a_site_value_is_rendered_where_the_node_map_names_none(self):
+        self.assertEqual(self.problems("eno1", None), [])
+
+    def test_a_site_value_that_agrees_with_the_node_map_is_quiet(self):
+        self.assertEqual(self.problems("eno1", "eno1"), [])
+
+    def test_a_site_value_the_node_map_replaces_is_refused_once(self):
+        (problem,) = self.problems("lo", "enP7s7")
+        self.assertIn("config/site.json sets GLOO_SOCKET_IFNAME=lo, NCCL_SOCKET_IFNAME=lo, TP_SOCKET_IFNAME=lo",
+                      problem)
+        self.assertIn("dgx1, dgx2, dgx3, dgx4 would start with enP7s7", problem)
+        self.assertIn("management_interface enP7s7", problem)
+        self.assertIn("Change management_interface in the node map", problem)
+
+    def test_a_site_that_names_no_interface_asks_nothing(self):
+        cluster = spark.read_cluster("config/cluster.json", "tp4-ring")
+        with mock.patch.object(spark.topology, "node_environment", side_effect=AssertionError("rendered")):
+            self.assertEqual(spark.site_environment_problems(cluster, {"nodes": [{"name": "dgx1"}]}, {}), [])
+
+
+class SteeredEngineTests(unittest.TestCase):
+    """A steering file that goes missing under an engine that loaded it is one warning."""
+
+    nodes = {"ssh_user": "u", "nodes": [{"name": f"dgx{rank + 1}", "rank": rank, "head": rank == 0}
+                                        for rank in range(3)]}
+    cluster = {"container": {"name": "spark-ds41f"}}
+
+    def steered(self, answers: dict[str, str | None]) -> bool:
+        def ssh(_nodes, node, *command):
+            self.assertEqual(command[:3], ("docker", "inspect", "--format"))
+            answer = answers.get(node["name"])
+            return completed(answer, 0) if answer is not None else completed("", 1)
+        with mock.patch.object(spark, "run_ssh", side_effect=ssh):
+            return spark.engine_steered(self.cluster, self.nodes)
+
+    def test_every_running_rank_started_with_the_vector(self):
+        steered = 'true ["PATH=/usr/bin","WEIGHTLESS_STEER_PATH=/glp/vector.gguf"]\n'
+        self.assertTrue(self.steered({"dgx1": steered, "dgx2": steered, "dgx3": steered}))
+
+    def test_ranks_that_differ_are_left_to_the_drift_checks(self):
+        steered = 'true ["WEIGHTLESS_STEER_PATH=/glp/vector.gguf"]\n'
+        self.assertFalse(self.steered({"dgx1": steered, "dgx2": 'true ["PATH=/usr/bin"]\n', "dgx3": steered}))
+
+    def test_no_running_engine_is_not_a_steered_one(self):
+        stopped = 'false ["WEIGHTLESS_STEER_PATH=/glp/vector.gguf"]\n'
+        self.assertFalse(self.steered({}))
+        self.assertFalse(self.steered({"dgx1": stopped, "dgx2": "true not-json\n"}))
+
+    def test_the_warning_says_the_engine_is_sound_and_what_the_next_start_serves(self):
+        cluster = spark.read_cluster("config/cluster.json", "tp4-ring")
+        warning = spark.steered_without_file(cluster, "/home/u/hub/vector.gguf", ["dgx3"])
+        self.assertIsInstance(warning, spark.Warn)
+        self.assertIn("no longer on dgx3 (/home/u/hub/vector.gguf)", warning)
+        self.assertIn("deepseek-v4.1-flash-weightless is still served beside deepseek-v4.1-flash", warning)
+        self.assertIn("The next start would serve deepseek-v4.1-flash only", warning)
+        self.assertIn("hf download msuiche/", warning)
+
+
+class LiveNoteTests(unittest.TestCase):
+    """`doctor --live` says what it read on a fleet that conforms."""
+
+    profile = {"release": "7.0.0-1019-nvidia-64k", "page_size": 65536}
+
+    def test_the_qualified_kernel_on_every_node(self):
+        kernels = {f"dgx{n}": ("7.0.0-1019-nvidia-64k", 65536) for n in (1, 2, 3, 4)}
+        self.assertEqual(spark.uniform_kernel_line(kernels, self.profile),
+                         "kernel: 7.0.0-1019-nvidia-64k, 65536-byte pages on all 4 nodes (the qualified kernel)")
+
+    def test_another_kernel_on_every_node_is_named_as_unqualified(self):
+        kernels = {f"dgx{n}": ("7.0.0-1025-nvidia-64k", 65536) for n in (1, 2, 3)}
+        line = spark.uniform_kernel_line(kernels, self.profile)
+        self.assertIn("on all 3 nodes (not qualified here; the profile's is 7.0.0-1019-nvidia-64k)", line)
+
+    def test_nodes_that_differ_are_listed(self):
+        kernels = {"dgx1": ("7.0.0-1019-nvidia-64k", 65536), "dgx2": ("7.0.0-1025-nvidia", 4096)}
+        self.assertEqual(spark.uniform_kernel_line(kernels, self.profile),
+                         "kernel: 7.0.0-1019-nvidia-64k, 65536-byte pages on dgx1; "
+                         "7.0.0-1025-nvidia, 4096-byte pages on dgx2")
+
+    def test_the_steering_file_line(self):
+        profile = {"glp": {"file": "vector.gguf"}}
+        self.assertIsNone(spark.glp_line({}, [], [], False, 3))
+        self.assertEqual(spark.glp_line(profile, [], ["dgx1", "dgx2", "dgx3"], False, 3),
+                         "GLP: vector.gguf with the pinned sha256 on all 3 nodes")
+        self.assertEqual(spark.glp_line(profile, [], ["dgx1"], False, 3),
+                         "GLP: vector.gguf with the pinned sha256 on dgx1")
+        self.assertIn("missing on dgx2; the stock model is served alone",
+                      spark.glp_line(profile, ["dgx2"], [], False, 3))
+        self.assertIn("missing on dgx2; the running engine loaded it at its start",
+                      spark.glp_line(profile, ["dgx2"], [], True, 3))
+
+
+class MissingVectorLiveTests(unittest.TestCase):
+    """`doctor --live` with the steering file gone from one node, against a whole profile."""
+
+    quiet = ("site_node_problems", "desktop_problems", "boot_order_problems", "modeset_problems",
+             "fbdev_problems", "drm_card_problems", "drm_master_problems", "console_mode_problems",
+             "splash_problems", "idle_service_warnings", "nvme_coalescing_warnings", "nvme_apst_warnings",
+             "wireless_warnings", "lldpd_warnings", "fan_control_problems", "roce_gid_findings",
+             "node_model_problems", "node_drafter_problems", "clock_latch_problems",
+             "memory_block_warnings", "running_image_problems", "cpuset_problems")
+
+    def setUp(self):
+        self.profile = spark.read_cluster("config/cluster.json", "tp4-ring")
+        self.profile["host"]["home"] = "/home/u"
+        self.nodes = spark.read_json("config/examples/nodes-ring4.json")
+        self.stock = spark.cluster_recipe.without_glp(self.profile)
+
+    def live(self, started_from: dict, missing: set[str]) -> tuple[list[str], list[str]]:
+        def ssh(_nodes, node, *command):
+            if command[:2] == ("test", "-e"):
+                return completed("", 1 if node["name"] in missing else 0)
+            if command[:3] == ("docker", "inspect", "--format"):
+                env = [f"{key}={value}" for key, value in spark.expected_environment(started_from, node).items()]
+                return completed("true " + json.dumps(env))
+            if command[:2] == ("docker", "inspect"):
+                return completed(json.dumps([{
+                    "Image": "sha256:" + "1" * 64, "State": {"Running": True},
+                    "Config": {"Image": started_from["container"]["image"],
+                               "Cmd": spark.expected_command(started_from, node),
+                               "Env": [f"{key}={value}"
+                                       for key, value in spark.expected_environment(started_from, node).items()]},
+                    "HostConfig": {"Binds": spark.expected_binds(started_from), "CpusetCpus": ""},
+                }]))
+            return completed("")
+
+        facts = "kernel=7.0.0-1019-nvidia-64k\npage_kb=64\n"
+        notes: list[str] = []
+        with mock.patch.multiple(spark, **{name: mock.Mock(return_value=[]) for name in self.quiet}), \
+                mock.patch.object(spark, "kernel_policy_path", return_value=spark.ROOT / "absent.json"), \
+                mock.patch.object(spark, "roce_gid_setting", return_value=(None, [])), \
+                mock.patch.object(spark, "remote_shell", return_value=completed(facts)), \
+                mock.patch.object(spark, "read_running_image", return_value={"Config": {"Env": []}}), \
+                mock.patch.object(spark, "run_ssh", side_effect=ssh):
+            return spark.live_doctor(self.profile, self.nodes, notes), notes
+
+    def test_an_engine_that_loaded_the_vector_is_one_warning_not_a_drift_storm(self):
+        (finding,), notes = self.live(self.profile, {"dgx3"})
+        self.assertIsInstance(finding, spark.Warn)
+        self.assertIn("GLP steering file is no longer on dgx3", finding)
+        self.assertIn("nothing is wrong with the engine", finding)
+        self.assertEqual(notes[0], "kernel: 7.0.0-1019-nvidia-64k, 65536-byte pages on all 4 nodes "
+                                   "(the qualified kernel)")
+        self.assertIn("missing on dgx3; the running engine loaded it at its start", notes[1])
+
+    def test_an_engine_started_without_the_vector_is_one_warning_too(self):
+        (finding,), notes = self.live(self.stock, {"dgx3"})
+        self.assertIsInstance(finding, spark.Warn)
+        self.assertIn("GLP steering file is not installed on dgx3", finding)
+        self.assertIn("missing on dgx3; the stock model is served alone", notes[1])
+
+    def test_a_steered_engine_whose_file_is_gone_would_drift_against_the_stock_profile(self):
+        # What the same state reported before: the comparison this fix replaces.
+        with mock.patch.object(spark, "engine_steered", return_value=False):
+            findings, _ = self.live(self.profile, {"dgx3"})
+        errors, warnings = spark.split_findings(findings)
+        self.assertEqual(len(warnings), 1)
+        self.assertEqual(len(errors), 24)
+
+
+class OutputOrderTests(unittest.TestCase):
+    def test_a_redirected_plan_is_written_before_its_refusal(self):
+        # stdout to a pipe or file is block-buffered unless the command line-buffers it,
+        # which would put a refusal on stderr ahead of the plan it refers to.
+        code = ("import sys, spark_ds41f as s\n"
+                "before = sys.stdout.line_buffering\n"
+                "s.main(['site', 'shape'])\n"
+                "print(before, sys.stdout.line_buffering)\n")
+        out = subprocess.run([sys.executable, "-c", code], cwd=spark.ROOT, text=True,
+                             stdout=subprocess.PIPE, check=True).stdout
+        self.assertEqual(out.splitlines()[-1], "False True")
 
 
 if __name__ == "__main__":

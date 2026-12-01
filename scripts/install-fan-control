@@ -97,12 +97,34 @@ if ! installed_for ""; then
   sudo install -m 0644 kernel/Makefile kernel/dgx_ec_fan_control.c "$destination/kernel/"
   sudo dkms add -m "$module" -v "$version"
 fi
+# The running kernel is the one that must build. The node's other kernels are built
+# where they can be: an older one this version does not compile against (one before
+# 6.12 lacks linux/unaligned.h) is reported and does not stop the install.
+running=$(uname -r)
+if ! installed_for "$running" installed; then
+  if ! sudo dkms install -m "$module" -v "$version" -k "$running"; then
+    cat >&2 <<EOF
+The module did not build for the running kernel ($running); DKMS names its build log
+above. If the kernel's headers are missing: sudo apt-get install linux-headers-$running
+EOF
+    exit 1
+  fi
+fi
+unbuilt=()
 for mod_dir in /lib/modules/*; do
   kernel=$(basename "$mod_dir")
-  if [ -d "$mod_dir/build" ] && ! installed_for "$kernel" installed; then
-    sudo dkms install -m "$module" -v "$version" -k "$kernel"
+  if [ "$kernel" != "$running" ] && [ -d "$mod_dir/build" ] && ! installed_for "$kernel" installed; then
+    echo "Building for $kernel, which is installed but not running (a failure here does not stop the install)"
+    sudo dkms install -m "$module" -v "$version" -k "$kernel" || unbuilt+=("$kernel")
   fi
 done
+if [ "${#unbuilt[@]}" -gt 0 ]; then
+  cat >&2 <<EOF
+Not built for ${unbuilt[*]} (DKMS names each build log above); version $version needs
+Linux 6.12 or later. The install continues for $running: fan control is absent only
+while the node is booted into one of those.
+EOF
+fi
 
 sudo install -D -m 0755 userspace/dgx_fan_control.py /usr/local/sbin/dgx-fan-control
 if ! sudo modprobe dgx_ec_fan_control; then
