@@ -1,0 +1,65 @@
+{
+  "boot": 1,
+  "ready_s": 87.55,
+  "describe": "boot tp3-dev.json: first boot of the image on dgx1, dgx2, dgx3; kernel cache dgx1 +2, dgx2 +2, dgx3 +2 files (kernels compiled during the boot: leave its time to ready out of comparisons)",
+  "probe": {
+    "dgx1": {
+      "image_id": "sha256:28d05f63de7ac9efee8d2d3bc933f417ba5b08f80e83ec52dd72d71e30d160ee",
+      "jit_new_files": {
+        "tilelang": 0,
+        "triton": 0,
+        "vllm": 2,
+        "nv-compute": 0
+      },
+      "first_boot": true
+    },
+    "dgx2": {
+      "image_id": "sha256:28d05f63de7ac9efee8d2d3bc933f417ba5b08f80e83ec52dd72d71e30d160ee",
+      "jit_new_files": {
+        "tilelang": 0,
+        "triton": 0,
+        "vllm": 2,
+        "nv-compute": 0
+      },
+      "first_boot": true
+    },
+    "dgx3": {
+      "image_id": "sha256:28d05f63de7ac9efee8d2d3bc933f417ba5b08f80e83ec52dd72d71e30d160ee",
+      "jit_new_files": {
+        "tilelang": 0,
+        "triton": 0,
+        "vllm": 2,
+        "nv-compute": 0
+      },
+      "first_boot": true
+    }
+  }
+}
+--- dgx1 ---
+(Worker_TP0 pid=125) INFO 11-30 21:31:11 [mixin.py:735] Pre-allocated 96.5 GiB single contiguous CUDA pool in 2.50 s (soaked 0.00/0.13 GiB Unmovable sub-O13, order-13 free was 108.5 GiB, MemAvailable was 111.5 GiB, front_clean=True)
+(Worker_TP0 pid=125) INFO 11-30 21:31:14 [mixin.py:509] Keeping 96.5 GiB contiguous CUDA pool (exact fit for 92.9 GiB weights, desired 96.5 GiB, front_clean=True)
+(Worker_TP0 pid=125) INFO 11-30 21:31:14 [direct_loader.py:851] Pre-allocated CUDA pool has 98297.9 MiB cached free for 95092.9 MiB of weights; skipping buddy sponge (front_clean=True)
+(Worker_TP0 pid=125) INFO 11-30 21:31:34 [direct_loader.py:851] Pre-allocated CUDA pool has 5381.6 MiB cached free for 2542.7 MiB of weights; skipping buddy sponge (front_clean=True)
+(Worker_TP0 pid=125) INFO 11-30 21:31:35 [model_runner.py:526] Model loading took 93.79 GiB memory and 23.642636 seconds
+(Worker_TP0 pid=125) INFO 11-30 21:31:37 [gpu_worker.py:864] Initial free memory 111.92 GiB, reserved 4.91 GiB memory for KV Cache as specified by kv_cache_memory_bytes config and skipped memory profiling. This does not respect the gpu_memory_utilization config. Only use kv_cache_memory_bytes config when you want manual control of KV cache memory size. If OOM'ed, check the difference of initial free memory between the current run and the previous run where kv_cache_memory_bytes is suggested and update it correspondingly.
+(Worker_TP0 pid=125) INFO 11-30 21:31:44 [model_runner.py:1470] Graph capturing finished in 5 secs, took 2.05 GiB
+(Worker_TP0 pid=125) INFO 11-30 21:31:45 [mixin.py:142] [memory_breakdown] rank=0 weights=93.79 GiB kv_cache=4.91 GiB workspace=0.88 GiB other_torch_allocated=1.06 GiB torch_allocated=100.64 GiB torch_reserved=101.88 GiB torch_allocator_slack=1.24 GiB peak_activation=0.0 GiB cudagraph=2.05 GiB non_torch_cuda=15.73 GiB free_memory=6.18 GiB
+INFO:     Application startup complete.
+--- dgx2 ---
+(Worker_TP1 pid=1) INFO 11-30 21:31:11 [mixin.py:735] Pre-allocated 96.5 GiB single contiguous CUDA pool in 2.55 s (soaked 0.00/0.16 GiB Unmovable sub-O13, order-13 free was 110.5 GiB, MemAvailable was 113.2 GiB, front_clean=True)
+(Worker_TP1 pid=1) INFO 11-30 21:31:14 [mixin.py:509] Keeping 96.5 GiB contiguous CUDA pool (exact fit for 92.9 GiB weights, desired 96.5 GiB, front_clean=True)
+(Worker_TP1 pid=1) INFO 11-30 21:31:14 [direct_loader.py:851] Pre-allocated CUDA pool has 98297.9 MiB cached free for 95092.9 MiB of weights; skipping buddy sponge (front_clean=True)
+(Worker_TP1 pid=1) INFO 11-30 21:31:34 [direct_loader.py:851] Pre-allocated CUDA pool has 5380.5 MiB cached free for 2542.7 MiB of weights; skipping buddy sponge (front_clean=True)
+(Worker_TP1 pid=1) INFO 11-30 21:31:34 [model_runner.py:526] Model loading took 93.8 GiB memory and 23.344861 seconds
+(Worker_TP1 pid=1) INFO 11-30 21:31:37 [gpu_worker.py:864] Initial free memory 113.54 GiB, reserved 4.91 GiB memory for KV Cache as specified by kv_cache_memory_bytes config and skipped memory profiling. This does not respect the gpu_memory_utilization config. Only use kv_cache_memory_bytes config when you want manual control of KV cache memory size. If OOM'ed, check the difference of initial free memory between the current run and the previous run where kv_cache_memory_bytes is suggested and update it correspondingly.
+(Worker_TP1 pid=1) INFO 11-30 21:31:44 [model_runner.py:1470] Graph capturing finished in 5 secs, took 2.05 GiB
+(Worker_TP1 pid=1) INFO 11-30 21:31:45 [mixin.py:142] [memory_breakdown] rank=1 weights=93.8 GiB kv_cache=4.91 GiB workspace=0.88 GiB other_torch_allocated=1.06 GiB torch_allocated=100.64 GiB torch_reserved=101.88 GiB torch_allocator_slack=1.24 GiB peak_activation=0.0 GiB cudagraph=2.05 GiB non_torch_cuda=14.0 GiB free_memory=7.91 GiB
+--- dgx3 ---
+(Worker_TP2 pid=1) INFO 11-30 21:31:11 [mixin.py:735] Pre-allocated 96.5 GiB single contiguous CUDA pool in 2.55 s (soaked 0.00/0.17 GiB Unmovable sub-O13, order-13 free was 110.0 GiB, MemAvailable was 112.9 GiB, front_clean=True)
+(Worker_TP2 pid=1) INFO 11-30 21:31:14 [mixin.py:509] Keeping 96.5 GiB contiguous CUDA pool (exact fit for 92.9 GiB weights, desired 96.5 GiB, front_clean=True)
+(Worker_TP2 pid=1) INFO 11-30 21:31:14 [direct_loader.py:851] Pre-allocated CUDA pool has 98297.9 MiB cached free for 95092.9 MiB of weights; skipping buddy sponge (front_clean=True)
+(Worker_TP2 pid=1) INFO 11-30 21:31:34 [direct_loader.py:851] Pre-allocated CUDA pool has 5178.7 MiB cached free for 2542.7 MiB of weights; skipping buddy sponge (front_clean=True)
+(Worker_TP2 pid=1) INFO 11-30 21:31:34 [model_runner.py:526] Model loading took 94.01 GiB memory and 23.329645 seconds
+(Worker_TP2 pid=1) INFO 11-30 21:31:37 [gpu_worker.py:864] Initial free memory 113.27 GiB, reserved 4.91 GiB memory for KV Cache as specified by kv_cache_memory_bytes config and skipped memory profiling. This does not respect the gpu_memory_utilization config. Only use kv_cache_memory_bytes config when you want manual control of KV cache memory size. If OOM'ed, check the difference of initial free memory between the current run and the previous run where kv_cache_memory_bytes is suggested and update it correspondingly.
+(Worker_TP2 pid=1) INFO 11-30 21:31:44 [model_runner.py:1470] Graph capturing finished in 5 secs, took 2.34 GiB
+(Worker_TP2 pid=1) INFO 11-30 21:31:45 [mixin.py:142] [memory_breakdown] rank=2 weights=94.01 GiB kv_cache=4.91 GiB workspace=0.88 GiB other_torch_allocated=1.15 GiB torch_allocated=100.95 GiB torch_reserved=101.88 GiB torch_allocator_slack=0.93 GiB peak_activation=0.0 GiB cudagraph=2.34 GiB non_torch_cuda=14.61 GiB free_memory=7.3 GiB

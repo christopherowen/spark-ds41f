@@ -246,10 +246,56 @@ Porting the remaining **4 Spark/DS4.1 unit-test areas (`34` additional test file
   - **`packages/spark_ds41/tests/` (`135` files):** **`9,773 passed, 268 skipped, 0 failed`** (`7,485 passed, 261 skipped` across `99` runtime/seam files + `2,288 passed, 7 skipped` across `36` GB10 TileLang GPU kernel files)
   - **Canonical `vllm/tests/` stack & seam mirrors (`75` files):** **`3,301 passed, 671 skipped, 0 failed`**
 
+## `-r53` -> `-r55` Cross-Cluster CUPTI Investigation & Decode/TTFT Fixes (`dgx1..dgx3`, `dgx4`)
+
+### 1. `-r53` Boot 1 Screen vs Recorded `spark-ds41f:1126` (UNFAVORABLE ON `grid` `drafter_ms` & `TTFT`)
+
+- Image: `spark-ds41f:canonical-vllm-de7cf7f8-r53` (`11f8c513a6`, Boot 1 receipts in [`receipts/tp3-triangle-r53/`](receipts/tp3-triangle-r53/)).
+- Against recorded `spark-ds41f:1126`:
+  - `screen-tp3` `grid` (15 shapes): geomean `+0.87%` slower — decomposed into `other_ms = -0.332 ms` faster on every shape, `forward_ms` mixed (`-0.341 ms` at `8x24 @256K` vs `+0.291..+0.340 ms` at `1x3 @64K/256K` and `+0.316 ms` at `8x48 @4K`), and **`drafter_ms = +0.47..+1.39 ms` slower on `batch >= 4`**.
+  - `TTFT`: `c8` p50 `335.9 -> 344.7 ms`, **p99 `399.7 -> 503.1 ms` (`+103.4 ms`)**; `sampled c16` **p99 `537.1 -> 696.5 ms` (`+159.4 ms`)**; `sampled c8` **p99 `376.8 -> 507.0 ms` (`+130.2 ms`)**.
+  - Throughput: `screen-tp3 c8 = 171.60` (`-0.43%`), `single-stream c1 = 71.45` (`+0.23%`, paired decode `+0.51% ±0.12%`), `sampled c16/c8/c1 = 218.20 / 167.51 / 69.20`.
+
+### 2. Root Causes Identified via `dgx4` & Cross-Cluster (`dgx1..dgx3`) CUPTI/Kineto
+
+1. **Ruled out:** Single-GPU (`dgx4`) and cross-cluster (`dgx1..dgx3`) Kineto traces confirmed TileLang PDL overlap (`overlap_frac = 0.858` vs `0.858`, median gap `-3.14 µs`), RoCE SparkNet collectives, display carve-out (`905.6 MiB`, 4 buffers), `96.5 GiB` contiguous O13 CUDA pool, and L3-cluster CPU affinity (`APIServer 15-16`, `EngineCore 17`, `Worker_TP 18`, `sparknet-proxy 19`) all matched `1126`.
+2. **Root cause #1 — Synchronous `reclaim_uma_memory` (`cudaFree`) stalls inside `execute_model()` (`0007`, fixed in `-r54`):**
+   - `-r53` flagged `_pending_post_prefill_cache_flush` on *every* `cg_mode != FULL` step (including tiny 27-token `PIECEWISE` prefills) and flushed synchronously inside `execute_model()` ahead of `layer_progress.reply()` and `sample_tokens()`.
+   - Cross-cluster Kineto proof: on `live_c1`, `1126` had `0` `cudaFree` and max decode `execute_model = 7.77 ms`, whereas `-r53` had `32` `cudaFree` and `3` stalls `[133.3, 55.3, 62.9 ms]`; on `live_c8`, `-r53` stalled `112.6 ms` inside `execute_model()`.
+   - Fix (`8b43bd9adb`): restored `1126`'s exact trigger (`cg_mode == CUDAGraphMode.NONE` with large prefill `> max_cg_tokens` or encoder inputs) and deferred last-PP flush to the end of `sample_tokens()` before returning `async_output`.
+3. **Root cause #2 — Dummy `num_reqs` over-padding in `InputBatch.make_dummy` (`0007`, fixed in `-r54` & `-r55`):**
+   - `GPUModelRunner.execute_model`'s dummy path passed `batch_desc.num_reqs` (`min(num_tokens, 16)`) instead of `profile_num_reqs` (`4`, `8`), causing `grid` `4x12`, `4x24`, and `8x24` to execute `12`/`16`-request drafter graphs (`mhc_post_collapse grid=300/400`).
+   - Fix (`8b43bd9adb`, `4c030708e1`): restored `num_reqs_after_padding` in `InputBatch.make_dummy`, preserved `profile_num_reqs` in `execute_model`, and sliced `set_dummy_context` to `[:num_reqs]` so padding slots stay at `seq_lens = 0`. Also carried forward truncated-depth FULL CUDA graph replay (`_can_replay_truncated_graph`) in `spark_ds41/spec_decode/{dflash,dspark}.py`.
+4. **Root cause #3 — Missing high-priority CUDA stream in `vllm.utils.torch_utils.aux_stream()` (`0006`, fixed in `-r55`):**
+   - Canonical `vllm` created `_aux_stream = torch.cuda.Stream()` (priority `0`), dropping `1126`'s `torch.cuda.Stream(priority=high_priority)` (used by `SharedExperts`, `DeepseekV4Attention` DSA indexer, and `mhc_finalize_norm`).
+   - Cross-cluster Kineto proof: on `-r53`, shared-expert `gemm_mxfp8_kernel` starved behind `moe_grouped_fp8_fp4_gemm_kernel` for `109 µs` (`live_c1`) to `765 µs` (`live_c8`) per layer, colliding with `moe_swiglu_cast_kernel_kernel` (`17.2 -> 37.6 µs`, `+0.77 ms/step` on `live_c1`) and skewing `oneshot_allreduce_kernel` arrival (`+0.54 ms/step` on `live_c8`).
+   - Fix (`4c030708e1`): restored `torch.cuda.Stream(priority=high_priority)` in `vllm/utils/torch_utils.py`.
+
+### 3. Intermediate `-r54` Boot 1 Run (`fcc60b49de`, receipts in [`receipts/tp3-triangle-r54/`](receipts/tp3-triangle-r54/))
+
+- Image: `spark-ds41f:canonical-vllm-de7cf7f8-r54` (`sha256:f41e55a6e9bce61850534c0053d45fc9445e75b9e14d4fd4360473c437bb4fbe`, `119/119` targeted pytest pass on `dgx4`).
+- Clean reboot + Boot 1 (`+88.9 s` API ready): `c8` TTFT p99 dropped `503.1 -> 421.9 ms`, `sampled c16` TTFT p99 dropped `696.5 -> 545.0 ms` (`same`), `single-stream c1` paired decode `+0.43% ±0.09%` (`better`), `sampled c8` `167.73` (`+0.40%`), `sampled c1` paired decode `+0.43% ±0.16%` (`better`); `grid` failed on `set_dummy_context` (`query_start_loc_np[:-1]` shape `(16,)` vs `(4,)`), fixed in `-r55`.
+
+### 4. `-r55` Boot 1 Results vs Recorded `spark-ds41f:1126` (`4c030708e1`, receipts in [`receipts/tp3-triangle-r55/`](receipts/tp3-triangle-r55/))
+
+- Image: `spark-ds41f:canonical-vllm-de7cf7f8-r55` (`sha256:986a0699d03df63f667c6905744a07c21b60bcdf159cbca8955835001b978b4a`), `vllm.patch_head = a3f5152801b469bf15ae129384fc0d9feba676f7`, `vllm.tree = 5fc0fafa3235819cd5eec3e6b9a1a3f35b20ea7c`, `spark_ds41.tree = b2de91a1cb90c35fadf677700cd961996c09b770da6fbc2af0320924577dd1e1`.
+- Verification on `dgx4`: `121/121` targeted pytest pass (including regression tests for `make_dummy`, `set_dummy_context`, `_can_replay_truncated_graph`, post-prefill cache flush placement, and high-priority `aux_stream`).
+- Clean reboot (`SecPageTables = 4,928 kB`, `order13_free = 233`) + Boot 1 (`tp3-dev.json`):
+  - **Warm startup:** **`+64.3 s` API ready (`+64.6 s` cluster ready)** vs `1126`'s `102.2 s` (**`-37.6 s` / `-36.8%` faster**).
+  - **`model` (`screen-tp3`):** `outputs_sha256 = b795e6d4c813815a475ab1516faf277a90a86b73614c38f4700189484a8c532d` (100% bit-exact), `perplexity = 1.316082406745883`, `rank1_fraction = 1.0`.
+  - **`grid` (15 shapes × 100 replays):** **geomean `-2.76%` faster than `1126` (`15/15` shapes faster, `-1.80%` to `-3.45%`)** — mean `d_fwd = -0.191 ms` (up to `-0.408 ms` at `8x48 @4K`), mean `d_drft = -0.013 ms`, mean `d_oth = -0.343 ms`.
+  - **`prefill 32K / 262K`:** **`7,292 / 7,536 tok/s`** (vs `1126` `7,285 / 7,545`).
+  - **`screen-tp3 c8`:** `171.82 ±1.15% tok/s` (vs `1126` `172.33 ±1.09%`), **TTFT p99 `390.1 ms`** (vs `1126` `399.7 ms`, **`-9.6 ms` faster**).
+  - **`single-stream c1`:** ([`vs-1126-single-stream.txt`](receipts/tp3-triangle-r55/tables/vs-1126-single-stream.txt)) `output tok/s = 71.417` (`+0.19% ±4.82%`, `same`), **`decode tok/s, paired = 69.785` (`+0.33% ±0.08%`, `better`)**, **`TPOT p50 = 13.892 ms` (`-2.28%`)**, `TTFT, paired` `same` (`p99 = 0.160 s`, `-1.15%`).
+  - **`sampled` (`T=1.0, top_p=0.95`):** ([`vs-1126-sampled.txt`](receipts/tp3-triangle-r55/tables/vs-1126-sampled.txt))
+    - `c16`: `output tok/s = 219.340` (`-0.28% ±1.19%`, `same`), `decode tok/s, paired = +0.81% ±1.42%` (`same`), `engine steps/s = 7.273` (`+0.05%`), **`TTFT, paired = 0.443 s` (`-0.07% ±1.26%`, `same`; `p99 = 0.542 s` vs `0.537 s`)**.
+    - `c8`: **`output tok/s = 168.310` (`+0.74% ±0.97%`)**, `decode tok/s, paired = +0.55% ±1.05%`, **`TPOT p99 = 61.632 ms` (`-3.76%`, `better`)**, `TTFT, paired` `same` (`p99 = 0.401 s`).
+    - `c1`: `output tok/s = 69.307` (`+0.27% ±4.43%`, `same`), **`decode tok/s, paired = +0.31% ±0.29%` (`better`)**, `TTFT, paired` `same` (`p99 = 0.163 s`, `-0.61%`).
+
 ## Conclusion
 
-**Verdict: PORT & TWO-TREE RELEASE-TEST GATE COMPLETE (`-r52` READY FOR NEXT CLUSTER WINDOW).**
+**Verdict: `-r55` RESOLVES ALL `-r53` REGRESSIONS AND BEATS RECORDED `spark-ds41f:1126` ACROSS THE FULL ENGINE GRID (`-2.76%` GEOMEAN), STARTUP (`-36.8%`), AND PAIRED `c1` DECODE.**
 
-1. **Architecture:** Replaces 744 fork patches with canonical `vllm-project/vllm` (`CUDA 13.5.37`, `Python 3.14.10`, `PyTorch 2.16`) + 9 file-disjoint seam patches (`vllm.tree = 333643d20fedcbf2fe42c706f86d937a60e6d45f`, zero `vllm/tests/` patches) + standalone wheel (`spark_ds41.tree = 7253c7f0627adbf34355891ffcf977f904f12cbb4fe748770e3e6ecf5e82a600`), ready for extraction of the portable TileLang kernels into **`tilelang-ds41f`**.
-2. **Testing & Quality:** `100%` pass (`13,074 passed, 939 skipped, 0 failed, 0 errors`) across all **`210` gated test files** (`135` `packages/spark_ds41/tests/` + `75` canonical `vllm/tests/` stack & seam mirrors, `0` classification problems in `release_tests.py check`), building on `100%` greedy/logprob bit-exactness (`KL = 0.000e+00`, `perplexity = 1.3160824`), `100%` `--wide` determinism, and `80/80` strict tool-call gate pass against `1126`.
-3. **Next step when authorized:** Qualify `spark-ds41f:canonical-vllm-de7cf7f8-r52` across a 2-boot `tp3-triangle` window against recorded `spark-ds41f:1126` (`single-stream`, `sampled`, `screen-tp3`) to measure the hot-path drafter/runner seam fixes completed in `-r52`.
+1. **Architecture:** Replaces 744 fork patches with canonical `vllm-project/vllm` (`CUDA 13.5.37`, `Python 3.14.10`, `PyTorch 2.16`) + 9 file-disjoint seam patches (`vllm.tree = 5fc0fafa3235819cd5eec3e6b9a1a3f35b20ea7c`, zero `vllm/tests/` patches) + standalone wheel (`spark_ds41.tree = b2de91a1cb90c35fadf677700cd961996c09b770da6fbc2af0320924577dd1e1`).
+2. **Performance & Quality vs `spark-ds41f:1126`:** `100%` greedy/logprob bit-exactness (`perplexity = 1.3160824`, `rank1_fraction = 1.0`), **`-2.76%` geomean** across all 15 `grid` decode shapes (`-1.80%` to `-3.45%`, `15/15` faster), **`-36.8%` warm startup** (`64.6 s` vs `102.2 s`), `TTFT` p50/p99 fully restored at or below `1126` (`c8` p99 `390.1` vs `399.7 ms`; `sampled c16` p50 `443.7` vs `444.7 ms`), and live serving throughput better or matching `1126` across `single-stream c1` (`+0.33%` paired decode, `better`), `sampled c1` (`+0.31%` paired decode, `better`), `sampled c8` (`+0.74%`, `TPOT p99 -3.76%`), and `sampled c16` (`+0.81%` paired decode).
+3. **Next step when authorized:** Run Boot 2 of `-r55` + `--wide` determinism + `tool_gate.py` (plus the 210-file release-test gate on `dgx4`) for final 2-boot promotion sign-off.

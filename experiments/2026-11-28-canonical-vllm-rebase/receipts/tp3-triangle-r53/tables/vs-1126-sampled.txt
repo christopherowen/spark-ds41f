@@ -1,0 +1,60 @@
+
+rows a step (window means; survival = accepted at k a draft, coverage = verified at k a draft)
+step     arm                                                 tokens requests   rows  yield  wasted  by position (survival/coverage)
+c16      canonical-vllm-rebase-r53                           30.115    15.77  34.43  0.875    4.31  0:0.509/0.631 1:0.223/0.306 2:0.100/0.140 3:0.051/0.071 4:0.026/0.036 [cond/yield 0:0.509/0.808 1:0.438/0.731 2:0.448/0.713 3:0.509/0.719 4:0.521/0.728]
+c16      2026-11-26-spark-ds41f-1126-tp3-sampled (recorded)  30.271    12.34  35.69  0.848    5.42  0:0.806/1.000 1:0.362/0.494 2:0.162/0.227 3:0.081/0.113 4:0.042/0.058 5:0.000/0.000 6:0.000/0.000 7:0.000/0.000 8:0.000/0.000 9:0.000/0.000 10:0.000/0.000 11:0.000/0.000 12:0.000/0.000 13:0.000/0.000 14:0.000/0.000 15:0.000/0.000 [cond/yield 0:0.806/0.806 1:0.450/0.734 2:0.447/0.713 3:0.498/0.717 4:0.516/0.720]
+c8       canonical-vllm-rebase-r53                           16.791     7.87  22.05  0.761    5.26  0:0.594/0.846 1:0.297/0.514 2:0.137/0.255 3:0.070/0.126 4:0.036/0.061 [cond/yield 0:0.594/0.702 1:0.501/0.578 2:0.460/0.537 3:0.508/0.553 4:0.517/0.593]
+c8       2026-11-26-spark-ds41f-1126-tp3-sampled (recorded)  16.641     7.13  22.23  0.748    5.59  0:0.701/1.000 1:0.345/0.599 2:0.164/0.299 3:0.080/0.143 4:0.043/0.076 5:0.000/0.000 6:0.000/0.000 7:0.000/0.000 8:0.000/0.000 9:0.000/0.000 10:0.000/0.000 11:0.000/0.000 12:0.000/0.000 13:0.000/0.000 14:0.000/0.000 15:0.000/0.000 [cond/yield 0:0.701/0.701 1:0.493/0.577 2:0.473/0.546 3:0.487/0.558 4:0.545/0.573]
+c1       canonical-vllm-rebase-r53                            2.345     1.00   3.56  0.659    1.21  0:0.641/0.980 1:0.358/0.741 2:0.187/0.443 3:0.103/0.252 4:0.055/0.139 [cond/yield 0:0.641/0.654 1:0.558/0.482 2:0.522/0.422 3:0.551/0.408 4:0.540/0.398]
+c1       2026-11-26-spark-ds41f-1126-tp3-sampled (recorded)   2.348     0.99   3.57  0.657    1.23  0:0.654/1.000 1:0.366/0.759 2:0.191/0.451 3:0.107/0.259 4:0.057/0.143 5:0.000/0.000 6:0.000/0.000 7:0.000/0.000 8:0.000/0.000 9:0.000/0.000 10:0.000/0.000 11:0.000/0.000 12:0.000/0.000 13:0.000/0.000 14:0.000/0.000 15:0.000/0.000 [cond/yield 0:0.654/0.654 1:0.560/0.482 2:0.521/0.422 3:0.559/0.412 4:0.535/0.399]
+
+######## 2026-11-26-spark-ds41f-1126-tp3-sampled (recorded) -> canonical-vllm-rebase-r53
+suite sampled (ab647d385024): tp3-triangle-b1-sampled -> canonical-vllm-rebase-r53
+
+== c16
+metric                 tp3-triangle canonical-vl   change    ±95%  verdict
+output tok/s                219.947      218.203   -0.79%   1.10%  same
+decode tok/s, paired         13.753       13.654   +0.06%   1.38%  same
+engine steps/s                7.270        7.250   -0.27%   2.76%  same
+output tokens/step           30.271       30.115   -0.52%   2.31%  same
+accepted/draft                1.452        0.910  -37.34%   3.90%  worse
+TTFT p50 s                    0.445        0.453   +1.81%          same (no interval)
+TTFT p99 s                    0.537        0.697  +29.67%          worse (no interval)
+TTFT, paired                  0.444        0.453   +2.16%   1.21%  worse
+TPOT p50 ms                  72.095       73.214   +1.55%          same (no interval)
+TPOT p99 ms                  93.087       92.884   -0.22%          same (no interval)
+per-user tok/s p50           13.871       13.659   -1.53%          same (no interval)
+paired: 254 requests in both windows, each the same prompt on both builds; 12 streamed in as many chunks on both
+speculative log-tps: total -0.79% (1+tau -22.12%, steps/s -0.27%, reqs/step +27.73%; rows/step -3.53%, row yield +3.13%)
+
+== c8
+metric                 tp3-triangle canonical-vl   change    ±95%  verdict
+output tok/s                167.073      167.513   +0.26%   1.34%  same
+decode tok/s, paired         20.960       20.867   +0.43%   1.13%  same
+engine steps/s               10.050        9.987   -0.63%   3.16%  same
+output tokens/step           16.641       16.791   +0.90%   3.48%  same
+accepted/draft                1.333        1.133  -14.98%   5.82%  worse
+TTFT p50 s                    0.331        0.340   +2.85%          same (no interval)
+TTFT p99 s                    0.377        0.507  +34.55%          worse (no interval)
+TTFT, paired                  0.331        0.340   +3.01%   1.62%  worse
+TPOT p50 ms                  47.417       47.598   +0.38%          same (no interval)
+TPOT p99 ms                  64.041       62.099   -3.03%          better (no interval)
+per-user tok/s p50           21.057       21.009   -0.23%          same (no interval)
+paired: 195 requests in both windows, each the same prompt on both builds; 10 streamed in as many chunks on both
+speculative log-tps: total +0.26% (1+tau -8.56%, steps/s -0.63%, reqs/step +10.34%; rows/step -0.82%, row yield +1.73%)
+
+== c1
+metric                 tp3-triangle canonical-vl   change    ±95%  verdict
+output tok/s                 69.123       69.197   +0.11%   4.42%  same
+decode tok/s, paired         69.326       70.068   +0.45%   0.11%  better
+engine steps/s               29.467       29.543   +0.26%   1.76%  same
+output tokens/step            2.348        2.345   -0.14%   6.21%  same
+accepted/draft                1.374        1.344   -2.20%  10.72%  same
+TTFT p50 s                    0.138        0.145   +5.44%          worse (no interval)
+TTFT p99 s                    0.164        0.172   +4.97%          worse (no interval)
+TTFT, paired                  0.138        0.145   +5.07%   3.46%  worse
+TPOT p50 ms                  14.400       14.259   -0.98%          same (no interval)
+TPOT p99 ms                  16.795       16.608   -1.11%          same (no interval)
+per-user tok/s p50           69.446       70.130   +0.99%          same (no interval)
+paired: 81 requests in both windows, each the same prompt on both builds; 48 streamed in as many chunks on both
+speculative log-tps: total +0.12% (1+tau -1.27%, steps/s +0.26%, reqs/step +1.14%; rows/step -0.47%, row yield +0.33%)

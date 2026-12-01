@@ -1,0 +1,103 @@
+{
+ "schema": "sonar-prefill/1",
+ "tool": {
+  "name": "sonar",
+  "version": "1.1.0"
+ },
+ "started_utc": "2026-11-30T23:49:58+00:00",
+ "label": "r54-boot1-screen-tp3-prefill",
+ "server": {
+  "url": "http://10.0.1.71:8000",
+  "model": "deepseek-v4.1-flash",
+  "max_model_len": 1048576
+ },
+ "workload": {
+  "sizes": [32768, 262144],
+  "repeats": 3,
+  "skipped": [],
+  "extra_body": {},
+  "question": "Summarize the document above in one sentence."
+ },
+ "prefill": [
+  {
+   "size": 32768,
+   "prompt_tokens": 32761,
+   "tps": {
+    "n": 3,
+    "mean": 7244.637665738091,
+    "sd": 36.61875629146929,
+    "min": 7216.825916963743,
+    "max": 7286.126384157715,
+    "ci95": 90.97337539616395,
+    "ci95_pct": 1.255733959289674
+   },
+   "samples": [7286.13, 7216.83, 7230.96],
+   "failed": 0
+  },
+  {
+   "size": 262144,
+   "prompt_tokens": 266442,
+   "tps": {
+    "n": 3,
+    "mean": 7476.900453309526,
+    "sd": 12.420245681507595,
+    "min": 7463.0183699264635,
+    "max": 7486.960521050688,
+    "ci95": 30.856090903327562,
+    "ci95_pct": 0.41268559205799815
+   },
+   "samples": [7463.02, 7486.96, 7480.72],
+   "failed": 0
+  }
+ ],
+ "samples": [
+  {
+   "size": 32768,
+   "repeat": 0,
+   "prompt_tokens": 32761,
+   "ttft_s": 4.496353517999978,
+   "tps": 7286.126384157715,
+   "error": null
+  },
+  {
+   "size": 262144,
+   "repeat": 0,
+   "prompt_tokens": 266442,
+   "ttft_s": 35.701640648999955,
+   "tps": 7463.0183699264635,
+   "error": null
+  },
+  {
+   "size": 32768,
+   "repeat": 1,
+   "prompt_tokens": 33374,
+   "ttft_s": 4.624470700000074,
+   "tps": 7216.825916963743,
+   "error": null
+  },
+  {
+   "size": 262144,
+   "repeat": 1,
+   "prompt_tokens": 263505,
+   "ttft_s": 35.1951902589999,
+   "tps": 7486.960521050688,
+   "error": null
+  },
+  {
+   "size": 32768,
+   "repeat": 2,
+   "prompt_tokens": 33705,
+   "ttft_s": 4.66120636200003,
+   "tps": 7230.960696092816,
+   "error": null
+  },
+  {
+   "size": 262144,
+   "repeat": 2,
+   "prompt_tokens": 260992,
+   "ttft_s": 34.888608832000045,
+   "tps": 7480.722468951429,
+   "error": null
+  }
+ ]
+}
