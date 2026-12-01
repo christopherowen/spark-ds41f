@@ -20,9 +20,9 @@ and dedicated futex park/wake/shutdown test.
  sparknet/oneshot/__init__.py   |   3 +
  sparknet/oneshot/_proxy.py     |  18 ++
  sparknet/oneshot/_roce_proxy.c | 332 +++++++++++++++++++++++++++++++--
- sparknet/oneshot/p2p.py        |   1 +
- sparknet/oneshot/runtime.py    |   1 +
- 5 files changed, 339 insertions(+), 16 deletions(-)
+ sparknet/oneshot/p2p.py        |   3 +-
+ sparknet/oneshot/runtime.py    |   3 +-
+ 5 files changed, 341 insertions(+), 18 deletions(-)
 
 diff --git a/sparknet/oneshot/__init__.py b/sparknet/oneshot/__init__.py
 index 656881e..dd5396c 100644
@@ -546,26 +546,44 @@ index 5a468de..66e462e 100644
  }
  
 diff --git a/sparknet/oneshot/p2p.py b/sparknet/oneshot/p2p.py
-index 6eaf0be..f5754d3 100644
+index 6eaf0be..e18ab94 100644
 --- a/sparknet/oneshot/p2p.py
 +++ b/sparknet/oneshot/p2p.py
+@@ -36,7 +36,7 @@ import torch.distributed as dist
+ from torch.distributed import ProcessGroup
+ 
+ from ._kernels import PACK_BYTES, P2PLaunch, kernel_setting_problems, p2p_recv_launcher, p2p_send_launcher
+-from ._proxy import P2PLayout, P2PProxy, load as _load_proxy_library
++from ._proxy import P2PLayout, P2PProxy, load as _load_proxy_library, wake_all as _wake_proxies
+ from .runtime import (
+     API_VERSION,
+     CTRL_TIMEOUT_WORD,
 @@ -484,6 +484,7 @@ class RoceOneshotP2P:
              elif current != self._capture_stream:
                  raise RuntimeError("RoCE P2P operations must all be captured on one stream")
              return
-+        _proxy.wake_all()
++        _wake_proxies()
          if self._last_stream is not None and current != self._last_stream:
              current.wait_event(self._stream_event)
  
 diff --git a/sparknet/oneshot/runtime.py b/sparknet/oneshot/runtime.py
-index 716e330..04931b3 100644
+index 716e330..b13d92f 100644
 --- a/sparknet/oneshot/runtime.py
 +++ b/sparknet/oneshot/runtime.py
+@@ -53,7 +53,7 @@ from ._kernels import (
+     reduce_launcher,
+     reducescatter_launcher,
+ )
+-from ._proxy import Layout, Proxy, load as _load_proxy_library
++from ._proxy import Layout, Proxy, load as _load_proxy_library, wake_all as _wake_proxies
+ 
+ logger = logging.getLogger(__name__)
+ 
 @@ -1121,6 +1121,7 @@ class RoceOneshotAllReduce:
                      "RoCE collectives must all be captured on one stream"
                  )
              return
-+        _proxy.wake_all()
++        _wake_proxies()
          if self._last_stream is not None and current != self._last_stream:
              current.wait_event(self._stream_event)
  
