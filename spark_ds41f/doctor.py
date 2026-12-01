@@ -145,16 +145,13 @@ def uniform_kernel_line(kernels: dict[str, tuple[str, int | None]], profile: dic
     return f"kernel: {text(running)} on all {len(names)} nodes{note}"
 
 
-def glp_line(profile: dict, missing: list[str], verified: list[str], steered: bool, total: int) -> str | None:
-    """One line for ``doctor --live`` on the profile's steering file; None without a ``glp`` block."""
-    if not profile.get("glp"):
+def glp_line(profile: dict, missing: list[str], verified: list[str], total: int) -> str | None:
+    """One line for ``doctor --live`` on the profile's steering file where it is in place.
+    None without a ``glp`` block, and where a node lacks the file: the warning for that
+    names the nodes and the fix, and a line beside it would say the same again."""
+    if not profile.get("glp") or missing or not verified:
         return None
     name = profile["glp"]["file"]
-    if missing:
-        return (f"GLP: {name} is missing on {', '.join(missing)}; "
-                + ("the running engine loaded it at its start" if steered else "the stock model is served alone"))
-    if not verified:
-        return None
     where = f"all {total} nodes" if len(verified) == total else ", ".join(verified)
     return f"GLP: {name} with the pinned sha256 on {where}"
 
@@ -1790,7 +1787,7 @@ def live_doctor(cluster: dict, nodes: dict, notes: list[str] | None = None) -> l
     if notes is not None:
         if kernels:
             notes.append(uniform_kernel_line(kernels, kernel_profile))
-        line = glp_line(profile, missing, glp_verified, steered, len(nodes["nodes"]))
+        line = glp_line(profile, missing, glp_verified, len(nodes["nodes"]))
         if line:
             notes.append(line)
     return problems

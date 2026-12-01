@@ -237,15 +237,13 @@ class LiveNoteTests(unittest.TestCase):
 
     def test_the_steering_file_line(self):
         profile = {"glp": {"file": "vector.gguf"}}
-        self.assertIsNone(spark.glp_line({}, [], [], False, 3))
-        self.assertEqual(spark.glp_line(profile, [], ["dgx1", "dgx2", "dgx3"], False, 3),
+        self.assertIsNone(spark.glp_line({}, [], [], 3))
+        self.assertEqual(spark.glp_line(profile, [], ["dgx1", "dgx2", "dgx3"], 3),
                          "GLP: vector.gguf with the pinned sha256 on all 3 nodes")
-        self.assertEqual(spark.glp_line(profile, [], ["dgx1"], False, 3),
+        self.assertEqual(spark.glp_line(profile, [], ["dgx1"], 3),
                          "GLP: vector.gguf with the pinned sha256 on dgx1")
-        self.assertIn("missing on dgx2; the stock model is served alone",
-                      spark.glp_line(profile, ["dgx2"], [], False, 3))
-        self.assertIn("missing on dgx2; the running engine loaded it at its start",
-                      spark.glp_line(profile, ["dgx2"], [], True, 3))
+        # A missing file is the warning's to report, once.
+        self.assertIsNone(spark.glp_line(profile, ["dgx2"], ["dgx1"], 3))
 
 
 class MissingVectorLiveTests(unittest.TestCase):
@@ -299,13 +297,13 @@ class MissingVectorLiveTests(unittest.TestCase):
         self.assertIn("nothing is wrong with the engine", finding)
         self.assertEqual(notes[0], "kernel: 7.0.0-1019-nvidia-64k, 65536-byte pages on all 4 nodes "
                                    "(the qualified kernel)")
-        self.assertIn("missing on dgx3; the running engine loaded it at its start", notes[1])
+        self.assertEqual(len(notes), 1)
 
     def test_an_engine_started_without_the_vector_is_one_warning_too(self):
         (finding,), notes = self.live(self.stock, {"dgx3"})
         self.assertIsInstance(finding, spark.Warn)
         self.assertIn("GLP steering file is not installed on dgx3", finding)
-        self.assertIn("missing on dgx3; the stock model is served alone", notes[1])
+        self.assertEqual([note.split(":")[0] for note in notes], ["kernel"])
 
     def test_a_steered_engine_whose_file_is_gone_would_drift_against_the_stock_profile(self):
         # What the same state reported before: the comparison this fix replaces.

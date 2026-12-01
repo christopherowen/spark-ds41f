@@ -23,8 +23,9 @@ bin/spark --shape tp3-triangle doctor  # the recipe at another shape
 
 Output is one line per finding, then a summary. With `--live`, two lines come
 first and say what the nodes hold even when nothing is wrong with it: the kernel
-every node runs (or which nodes run which), and the state of the profile's
-[GLP steering file](#glp-steering-file):
+every node runs (or which nodes run which), and the profile's
+[GLP steering file](#glp-steering-file) where it is in place (a node without it
+is the warning's to report):
 
 ```text
 kernel: 7.0.0-1019-nvidia-64k, 65536-byte pages on all 4 nodes (the qualified kernel)
