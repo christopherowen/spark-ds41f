@@ -21,9 +21,15 @@ bin/spark --shape tp3-triangle doctor  # the recipe at another shape
 | `bin/spark doctor --live --stream-rate` | the head node | as `--live`, the profile's image on every node, and GPUs you may use | every live check, then the [memory read rate](#memory) of every node whose GPU is idle |
 | `bin/spark doctor --fragmentation-commands` | the head node | SSH | prints `e4defrag` commands for fragmented checkpoint shards; never runs them |
 
-Output is one line per finding, then a summary:
+Output is one line per finding, then a summary. With `--live`, two lines come
+first and say what the nodes hold even when nothing is wrong with it: the kernel
+every node runs (or which nodes run which), and the profile's
+[GLP steering file](#glp-steering-file) where it is in place (a node without it
+is the warning's to report):
 
 ```text
+kernel: 7.0.0-1019-nvidia-64k, 65536-byte pages on all 4 nodes (the qualified kernel)
+GLP: glp.deepseek-v41-flash-1017-GLP-27-L11-37-a3.5.gguf with the pinned sha256 on all 4 nodes
 WARN: dgx4: 46/48 weight shards are not at ext4's best extent count (...)
 configuration OK; live cluster matches with 1 warning
 ```
@@ -46,6 +52,7 @@ repository. Every one is an error unless marked **warn**.
 | Area | Fails when |
 | --- | --- |
 | Node map | not 3 or 4 nodes; ranks or names repeat; not exactly one API head, at rank 0; `distributed.master_addr` is not the head's `management_ip` |
+| Site file | `config/site.json` names a socket interface (`set.environment`) that a node would not be started with: its node map entry's `management_interface` sets the three for that node, and the site value differs |
 | Fabric | `fabric.transport` is missing (configurations recorded before r6 ran B12X's retired `rocenante-direct`) or unknown; the node map or the environment fails sparknet's checks at the lock's revision (`sparknet.topology`: the transport does not fit the node count, routes do not name the right peers in cable order or are not reciprocal, two peers share a local HCA, a subnet is not its cable's /24 or does not join exactly the two cable ends, the ring's NCCL policy is changed, and from the release after 0.5.0, a fabric setting the renderer owns is written into the environment) |
 | Serving arguments | `--tensor-parallel-size`, `--nnodes` or the drafter's TP differ from the node count; the transport's required settings are missing; `nccl-ring` carries sparknet's `SPARKNET_ROCE_*` settings; the CUDA-graph capture sizes do not end at `--max-cudagraph-capture-size`, which vLLM refuses at startup (the finding names `sizing.max_num_seqs`, from which the recipe derives both); **warn** when the largest capture size is below `--max-num-seqs` x (1 + drafts), so full decode steps run without a CUDA graph |
 | Kernel backend | `--attention-backend`, `--linear-backend`, `--moe-backend`, the drafter's attention backend or `VLLM_DS41_KERNEL_BACKEND` disagree with `kernel_backend` (absent means B12X); a TileLang configuration omits `VLLM_DS41_KERNEL_BACKEND` while its vLLM series has the switch, or sets it once the series records `tilelang-only` (the switch is gone) |
@@ -92,7 +99,7 @@ revert it.
 | NVMe interrupt coalescing off | warn | Engram's small direct disk reads wait for the coalescing timer | `sudo systemctl mask --now nvidia-nvme-interrupt-coalescing.service && sudo /usr/bin/nvidia-nvme-interrupt-coalescing.sh disable` |
 | NVMe APST: no sleep state of 5 ms or more to wake before 1 s idle, nor of 20 ms or more before 30 s | warn | the first Engram read after a pause waits for the drive to wake (11 ms from PS3, 46 ms from PS4) | `nvme_core apst_primary_timeout_ms=2000 apst_secondary_timeout_ms=60000` ([setup](setup.md#nvme-power-states-apst)) |
 | Onboard Wi-Fi radio off and control plane (`management_ip` / `control_ip`, `*_SOCKET_IFNAME`) not on a wireless interface | warn | the control plane sends packets every decode step; Wi-Fi tail latency stalls the step ([#712](https://github.com/christopherowen/spark-ds41f/issues/712)) | `sudo nmcli radio wifi off`, or move `control_ip` / `*_SOCKET_IFNAME` onto wired or ConnectX-7 links |
-| Fan-floor control: DKMS module (version 0.1.4), loaded module, cooling device | warn, first missing layer | `bin/spark bench` and kernel-lab jobs pre-cool through it; serving does not need it | the printed `dkms autoinstall` or `modprobe` command ([dgx-spark-fan-control](https://github.com/christopherowen/dgx-spark-fan-control)) |
+| Fan-floor control: DKMS module (version 0.1.5), loaded module, cooling device | warn, first missing layer | `bin/spark bench` and kernel-lab jobs pre-cool through it; serving does not need it | the printed `dkms autoinstall` or `modprobe` command ([dgx-spark-fan-control](https://github.com/christopherowen/dgx-spark-fan-control)) |
 | `dgx-fan-control.service` installed | warn | `bin/spark bench` runs its performance curve while measuring. Without it the bench warns and measures on NVIDIA's curve, so its numbers are not comparable with a reference that ran the performance curve. Whether it also runs while serving is the site's choice and is not checked | the printed `install` and `daemon-reload` commands |
 | `lldpd` running, on nodes cabled to each other | warn | `sparknet topology discover` asks each node's lldpd which port every cable ends on. Without it discovery reports every port as unresolved and cannot write the node map or the netplan addresses, which you then write by hand ([setup](setup.md#3-fabric-cabling-and-addressing)), and a later recabling is not detected. Serving, the launch preflight and bench do not use it | `sudo apt install lldpd` |
 
@@ -119,7 +126,10 @@ These compare each node with the kernel policy in
 The 64 KiB kernel and memory saver are recommended for the 1M-context profiles,
 so `doctor --live` and `cluster start` warn when a node runs a 4 KiB kernel or
 lacks the memory saver, while still requiring all nodes in the cluster to agree
-with one another.
+with one another: `cluster start` refuses nodes whose kernel release or page size
+differ. A node on a kernel release other than the profile's, at the profile's
+page size, runs a kernel that is not qualified here; that is a warning and no
+fault while every node runs it.
 
 ### Fabric
 
@@ -165,6 +175,12 @@ name only and a request for the steered name is refused as an unknown model. The
 warning names the nodes and prints the `hf download` command for the pinned revision
 ([setup](setup.md#glp-steering-file)); `doctor --live` compares a running cluster
 with the same profile, so one started without the file passes with the same warning.
+It is the only finding: the steered name and its `WEIGHTLESS_STEER_*` variables
+are then not reported as drift from the qualified profile.
+A file that goes missing under an engine that was started with it is one warning
+as well. Every rank still carries the steering variables, the vector is loaded and
+both names are served, so `doctor --live` compares that engine with the full
+profile and says what the next start would serve and how to restore the file.
 A file that is present and whose sha256 is not `glp.sha256` is an error: the
 engine would steer with something other than the pinned vector.
 
@@ -248,17 +264,23 @@ a start cannot survive, on every node, and refuses to launch on any failure:
 - local `doctor` is clean and the local checkout has no uncommitted files;
 - each node's checkout is at the same commit, clean, and its `origin` is the
   deployment repository;
-- the profile's kernel requirements (above);
+- the profile's kernel requirements (above), as warnings, and every node on the
+  same kernel release and page size, as a problem;
 - the RDMA devices, their GIDs, any pinned GID slot and the cable subnets (above). On more than one node,
   every RoCE interface the profile uses needs its `roce_subnets` entry: without
   it the start could not tell a triangle from a ring;
 - `bin/spark doctor` passes on the node itself;
-- every mount source exists (writable for read-write mounts);
+- every mount source exists (writable for read-write mounts). `cluster sync`
+  creates the ones the checkout holds, such as the JIT cache;
+- the model's snapshot is on the node with its `config.json` and every weight
+  shard its index lists (names and sizes only; nothing is hashed);
 - the `glp` file, if the profile has one: where a node lacks it the start warns and
   serves the stock model only; where it is present it has `glp.sha256` and the
   image's own GLP reader accepts it on the head (above);
 - the image is present with the expected tree labels;
-- no container with the serving name exists unless you pass `--replace`;
+- no container with the serving name exists unless you pass `--replace`. The
+  refusal says whether it is running (serving, or an earlier start still
+  compiling kernels) or stopped (left by an earlier start or stop);
 - passwordless `sudo` works (the memory guards need it).
 
 The plan, without `--apply`, opens with the live engine (state, shape, image and

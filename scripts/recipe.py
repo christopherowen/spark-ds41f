@@ -38,11 +38,20 @@ from __future__ import annotations
 import copy
 import json
 import math
+import re
 import shlex
 import string
 from pathlib import Path
 
 SITE_FILE = "config/site.json"
+# The recipe values a site may name for itself in SITE_FILE, without a commit.
+SITE_ENVIRONMENT_KEYS = ("GLOO_SOCKET_IFNAME", "NCCL_SOCKET_IFNAME", "TP_SOCKET_IFNAME")
+SITE_SETTINGS = {
+    "distributed": ("master_addr",),
+    "host": ("home",),
+    "deployment": ("path", "repository", "branch"),
+    "environment": SITE_ENVIRONMENT_KEYS,
+}
 # Where the selected model is mounted: a snapshot at /models with its blob store at
 # /blobs, or a whole Hugging Face hub cache at /hub (a snapshot whose blobs link on into
 # a shared store resolves only inside the hub it was laid out in).
@@ -228,6 +237,15 @@ def model_snapshot(cluster: dict) -> str:
     """The selected model's snapshot directory on the host (``{home}`` unexpanded)."""
     profile = _model_profile(cluster)
     return f"{profile['hub']}/{profile['snapshot']}" if "hub" in profile else profile["snapshot"]
+
+
+def model_download(cluster: dict) -> str | None:
+    """The ``hf download`` command for the selected model, when its snapshot is a Hugging
+    Face cache path (``models--<owner>--<name>/snapshots/<revision>``)."""
+    found = re.search(r"models--([^/]+?)--([^/]+)/snapshots/([0-9a-f]{40})/?$", model_snapshot(cluster))
+    if found is None:
+        return None
+    return shlex.join(["hf", "download", f"{found[1]}/{found[2]}", "--revision", found[3]])
 
 
 def _with_model_mounts(cluster: dict) -> None:
@@ -748,12 +766,52 @@ def overlay(arm: dict, base: dict) -> dict:
     return cluster
 
 
-def site_shape(root: Path) -> str | None:
-    """The shape this site is cabled as (``config/site.json``), or None."""
+def site_file(root: Path) -> dict:
+    """``config/site.json``, the git-ignored file of what is true of this site only: the
+    ``shape`` it is cabled as and, under ``set``, the few recipe values that name the
+    site (``SITE_SETTINGS``). An absent file is an empty one."""
     path = root / SITE_FILE
     if not path.is_file():
-        return None
-    return json.loads(path.read_text(encoding="utf-8"))["shape"]
+        return {}
+    try:
+        site = json.loads(path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as error:
+        raise SystemExit(f"invalid JSON in {SITE_FILE}: {error}") from error
+    allowed = ", ".join(
+        f"{section}.{key}" for section, keys in SITE_SETTINGS.items() for key in keys)
+    if not isinstance(site, dict) or set(site) - {"shape", "set"}:
+        raise SystemExit(f"{SITE_FILE} holds shape and set; set may name {allowed}")
+    settings = site.get("set", {})
+    if not isinstance(settings, dict):
+        raise SystemExit(f"{SITE_FILE}: set is an object; it may name {allowed}")
+    for section, values in settings.items():
+        if section not in SITE_SETTINGS or not isinstance(values, dict):
+            raise SystemExit(f"{SITE_FILE}: set.{section} is not a site setting; set may name {allowed}")
+        for key, value in values.items():
+            if key not in SITE_SETTINGS[section]:
+                raise SystemExit(
+                    f"{SITE_FILE}: set.{section}.{key} is not a site setting; set may name {allowed}. "
+                    "Any other change to the recipe is a commit (docs/setup.md, Carrying a site change of your own)")
+            if not isinstance(value, str) or not value:
+                raise SystemExit(f"{SITE_FILE}: set.{section}.{key} must be a non-empty string")
+    return site
+
+
+def site_shape(root: Path) -> str | None:
+    """The shape this site is cabled as (``config/site.json``), or None."""
+    return site_file(root).get("shape")
+
+
+def site_settings(root: Path) -> dict:
+    """The recipe values this site names for itself (``set`` of ``config/site.json``)."""
+    return site_file(root).get("set", {})
+
+
+def with_site_settings(cluster: dict, settings: dict) -> dict:
+    """``cluster`` with the site's own values in place of the recipe's. They name the
+    site, not the engine: where the head listens, where the checkout lives and is
+    fetched from, and which interface carries the control traffic."""
+    return _merge(cluster, settings) if settings else cluster
 
 
 def chosen_shape(recipe: dict, root: Path, override: str | None = None) -> str | None:

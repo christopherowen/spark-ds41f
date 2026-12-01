@@ -1,0 +1,84 @@
+id: 00000000-0000-4000-8000-000000000003
+name: Cluster-1
+topology: ring_3
+deviceIds:
+  - 00000000-0000-4000-8000-0000000000a1
+  - 00000000-0000-4000-8000-0000000000a2
+  - 00000000-0000-4000-8000-0000000000a3
+status: healthy
+createdAt: 2026-01-01T00:00:00.000Z
+lastHealthCheck: 2026-01-01T00:00:00.000Z
+devices:
+  - deviceId: 00000000-0000-4000-8000-0000000000a1
+    sshAlias: Spark-1
+    interfaces:
+      - name: enp1s0f0np0
+        ip: 10.200.72.1/24
+        mac: ""
+      - name: enP2p1s0f0np0
+        ip: 10.200.73.1/24
+        mac: ""
+      - name: enp1s0f1np1
+        ip: 10.200.74.1/24
+        mac: ""
+      - name: enP2p1s0f1np1
+        ip: 10.200.75.1/24
+        mac: ""
+    networkApplied: true
+    previousIps: []
+  - deviceId: 00000000-0000-4000-8000-0000000000a2
+    sshAlias: Spark-2
+    interfaces:
+      - name: enp1s0f0np0
+        ip: 10.200.76.1/24
+        mac: ""
+      - name: enP2p1s0f0np0
+        ip: 10.200.77.1/24
+        mac: ""
+      - name: enp1s0f1np1
+        ip: 10.200.72.2/24
+        mac: ""
+      - name: enP2p1s0f1np1
+        ip: 10.200.73.2/24
+        mac: ""
+    networkApplied: true
+    previousIps: []
+  - deviceId: 00000000-0000-4000-8000-0000000000a3
+    sshAlias: Spark-3
+    interfaces:
+      - name: enp1s0f0np0
+        ip: 10.200.74.2/24
+        mac: ""
+      - name: enP2p1s0f0np0
+        ip: 10.200.75.2/24
+        mac: ""
+      - name: enp1s0f1np1
+        ip: 10.200.76.2/24
+        mac: ""
+      - name: enP2p1s0f1np1
+        ip: 10.200.77.2/24
+        mac: ""
+    networkApplied: true
+    previousIps: []
+linkTestResults:
+  - pair:
+      - Spark-1
+      - Spark-2
+    bandwidthGbits: 185.2
+    latencyUs: 1.45
+    roceDevice: roceP2p1s0f0
+    status: pass
+  - pair:
+      - Spark-2
+      - Spark-3
+    bandwidthGbits: 185.2
+    latencyUs: 1.45
+    roceDevice: roceP2p1s0f0
+    status: pass
+  - pair:
+      - Spark-1
+      - Spark-3
+    bandwidthGbits: 185.2
+    latencyUs: 1.45
+    roceDevice: roceP2p1s0f1
+    status: pass

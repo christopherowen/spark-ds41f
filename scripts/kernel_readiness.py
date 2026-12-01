@@ -284,8 +284,12 @@ def profile_problems(name, data, profile, policy):
     issues = []
     release = profile.get("release")
     if (release and data.get("kernel") != release) or data.get("page_size") != profile["page_size"]:
+        # The same page size on another release is a kernel nobody has qualified, not a
+        # known fault: what the cluster needs is every node on the same one.
+        unqualified = ("; that kernel is not qualified here, which is no fault while every node runs it"
+                       if data.get("page_size") == profile["page_size"] else "")
         issues.append(f"{name}: serving profile recommends {release} / {profile['page_size']}-byte pages; "
-                      f"running {data.get('kernel')!r} / {data.get('page_size')!r}")
+                      f"running {data.get('kernel')!r} / {data.get('page_size')!r}{unqualified}")
     if policy.get("rm_build_note") and data.get("rm_build_note") != policy["rm_build_note"]:
         issues.append(f"{name}: serving profile recommends the qualified NVIDIA RM build")
     if policy.get("rm_system_memory_pools") is not None and data.get("rm_system_memory_pools") != str(policy["rm_system_memory_pools"]):
