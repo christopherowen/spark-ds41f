@@ -1,19 +1,19 @@
 {
-  "notes": "Canonical vLLM de7cf7f8cb5d + 9 seam patches (PR #795 shm_broadcast, PriorityCUDAGraph zero-template 0x08 + event-driven RoCE proxy wake, deduplicated FULL graphs, AsyncOutput single-event sync) + CUPTI-verified spark_ds41 optimizations (MoE late/prefill fuse_swiglu keeping M<16 early PDL, shared_down bN32, mhc write_bf16=False, indexer LMEM/initcheck fixes, mxfp8_gemm synccheck fix, sparse_mla extend, wo TP4, prefill persisting-L2 reset) + sparknet 0.6.0 event-driven futex RoCE proxy wakeup (-r61)",
+  "notes": "Canonical vLLM de7cf7f8cb5d + 9 seam patches (PR #795 shm_broadcast, PriorityCUDAGraph zero-template 0x08 + event-driven RoCE proxy wake, deduplicated FULL graphs, AsyncOutput single-event sync) + CUPTI-verified spark_ds41 optimizations (MoE late/prefill fuse_swiglu keeping M<16 early PDL, shared_down bN32, mhc write_bf16=False, indexer LMEM/initcheck fixes, mxfp8_gemm synccheck fix, sparse_mla extend, wo TP4, prefill persisting-L2 reset, off-stream GPU-completion RoCE busy guard) + sparknet 0.6.0 event-driven futex RoCE proxy wakeup (-r62)",
   "extends": {
     "config": "releases/spark-ds41f-1126/cluster.json",
     "shape": "tp3-triangle"
   },
   "set": {
     "container": {
-      "image": "spark-ds41f:canonical-vllm-de7cf7f8-r61",
+      "image": "spark-ds41f:canonical-vllm-de7cf7f8-r62",
       "expected_labels": {
         "local.spark-ds41f.vllm.tree": "6f8cb7a1ba888ad2eaa8df61f29dfe020488bfb5",
         "local.spark-ds41f.nccl.tree": "bae6b6ad4d6c885814fc36115821dbd5232c4217",
         "local.spark-ds41f.tilelang.tree": "16c9ce75cead3b893572b9432f2c39b662391de8",
         "local.spark-ds41f.tile_kernels.tree": "cb2fa41c8af290204c81c547ed678ebf957cca53",
-        "local.spark-ds41f.sparknet.tree": "6933c83d4134c590803e5c2a0c4c405b5555f416",
-        "local.spark-ds41f.spark_ds41.tree": "b6cd4020083998e7122d6b955732dc76fe315b82a356d13ba72b7ac02265a7be"
+        "local.spark-ds41f.sparknet.tree": "6c987d1070bf65b9a7c823ceef8d370c46a22612",
+        "local.spark-ds41f.spark_ds41.tree": "a2ab712ce9a52436e5ada50a54869e985b667e4a3c3d102ffe26c0e9231990b4"
       }
     },
     "deployment": {

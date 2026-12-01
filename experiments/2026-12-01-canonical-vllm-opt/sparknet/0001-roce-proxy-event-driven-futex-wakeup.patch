@@ -18,11 +18,11 @@ Tests: -Wall -Wextra -Werror, tests/oneshot_sim/simulate.c (31000 collectives),
 and dedicated futex park/wake/shutdown test.
 ---
  sparknet/oneshot/__init__.py   |   3 +
- sparknet/oneshot/_proxy.py     |  18 ++
- sparknet/oneshot/_roce_proxy.c | 332 +++++++++++++++++++++++++++++++--
+ sparknet/oneshot/_proxy.py     |  24 +++
+ sparknet/oneshot/_roce_proxy.c | 364 +++++++++++++++++++++++++++++++--
  sparknet/oneshot/p2p.py        |   3 +-
  sparknet/oneshot/runtime.py    |   3 +-
- 5 files changed, 341 insertions(+), 18 deletions(-)
+ 5 files changed, 379 insertions(+), 18 deletions(-)
 
 diff --git a/sparknet/oneshot/__init__.py b/sparknet/oneshot/__init__.py
 index 656881e..dd5396c 100644
@@ -46,10 +46,10 @@ index 656881e..dd5396c 100644
      "kernel_resolution_frozen",
      "thaw_kernel_resolution",
 diff --git a/sparknet/oneshot/_proxy.py b/sparknet/oneshot/_proxy.py
-index 88fe8bc..f103235 100644
+index 88fe8bc..b9ab298 100644
 --- a/sparknet/oneshot/_proxy.py
 +++ b/sparknet/oneshot/_proxy.py
-@@ -198,6 +198,12 @@ def load() -> ctypes.CDLL:
+@@ -198,6 +198,18 @@ def load() -> ctypes.CDLL:
          lib.roce_p2p_proxy_cpus.argtypes = [p, ctypes.POINTER(ctypes.c_int), ctypes.c_int]
          lib.roce_p2p_destroy.restype = None
          lib.roce_p2p_destroy.argtypes = [p]
@@ -59,10 +59,16 @@ index 88fe8bc..f103235 100644
 +        lib.roce_set_host_wake.argtypes = [ctypes.c_int]
 +        lib.roce_get_host_wake.restype = ctypes.c_int
 +        lib.roce_get_host_wake.argtypes = []
++        lib.roce_host_busy_enter.restype = None
++        lib.roce_host_busy_enter.argtypes = []
++        lib.roce_host_busy_exit.restype = None
++        lib.roce_host_busy_exit.argtypes = []
++        lib.roce_get_host_busy.restype = ctypes.c_int
++        lib.roce_get_host_busy.argtypes = []
          if lib.roce_abi_version() != 10:
              raise RuntimeError("unexpected one-shot proxy ABI version")
          if lib.roce_p2p_abi_version() != 1:
-@@ -206,6 +212,18 @@ def load() -> ctypes.CDLL:
+@@ -206,6 +218,18 @@ def load() -> ctypes.CDLL:
          return lib
  
  
@@ -82,7 +88,7 @@ index 88fe8bc..f103235 100644
      """Byte offsets of the pinned region shared by the kernel and the proxy."""
  
 diff --git a/sparknet/oneshot/_roce_proxy.c b/sparknet/oneshot/_roce_proxy.c
-index 5a468de..66e462e 100644
+index 5a468de..2a5688a 100644
 --- a/sparknet/oneshot/_roce_proxy.c
 +++ b/sparknet/oneshot/_roce_proxy.c
 @@ -49,6 +49,8 @@
@@ -126,7 +132,7 @@ index 5a468de..66e462e 100644
      uint32_t last_seq;
      uint64_t ops_posted;
      uint64_t writes_completed;
-@@ -1139,6 +1151,161 @@ static int post_op(roce_ctx_t *c, uint32_t seq, uint32_t raw_nbytes) {
+@@ -1139,6 +1151,189 @@ static int post_op(roce_ctx_t *c, uint32_t seq, uint32_t raw_nbytes) {
      return 0;
  }
  
@@ -138,6 +144,7 @@ index 5a468de..66e462e 100644
 +static _Alignas(64) atomic_uint g_parked_words[ROCE_MAX_PROXY_SLOTS];
 +static _Alignas(64) atomic_uint_least64_t g_wake_epoch;
 +static _Alignas(64) atomic_int g_parked_count;
++static _Alignas(64) atomic_int g_host_busy;
 +static atomic_int g_parked_in_use[ROCE_MAX_PROXY_SLOTS];
 +static atomic_int g_parked_hi;
 +static atomic_int g_host_wake;
@@ -227,6 +234,33 @@ index 5a468de..66e462e 100644
 +    return atomic_load_explicit(&g_host_wake, memory_order_acquire);
 +}
 +
++void roce_host_busy_enter(void) {
++    atomic_fetch_add_explicit(&g_host_busy, 1, memory_order_seq_cst);
++    roce_wake_all();
++}
++
++void roce_host_busy_exit(void) {
++    int cur = atomic_load_explicit(&g_host_busy, memory_order_acquire);
++    while (cur > 0 &&
++           !atomic_compare_exchange_weak_explicit(
++               &g_host_busy, &cur, cur - 1,
++               memory_order_seq_cst, memory_order_relaxed)) {
++    }
++    if (cur <= 1) {
++        // Start a fresh spin countdown once all GPU steps have drained.
++        atomic_fetch_add_explicit(&g_wake_epoch, 1u, memory_order_seq_cst);
++    }
++}
++
++void roce_host_busy_exit_cb(void *user_data) {
++    (void)user_data;
++    roce_host_busy_exit();
++}
++
++int roce_get_host_busy(void) {
++    return atomic_load_explicit(&g_host_busy, memory_order_acquire);
++}
++
 +static uint64_t configured_idle_spin_ns(void) {
 +    const char *raw = getenv("SPARKNET_ROCE_IDLE_SPIN_MS");
 +    if (raw == NULL || raw[0] == '\0') {
@@ -288,7 +322,7 @@ index 5a468de..66e462e 100644
  static void *proxy_main(void *arg) {
      roce_ctx_t *c = (roce_ctx_t *)arg;
      volatile uint32_t *ctrl = (volatile uint32_t *)(c->region + c->ctrl_off);
-@@ -1152,25 +1319,75 @@ static void *proxy_main(void *arg) {
+@@ -1152,25 +1347,77 @@ static void *proxy_main(void *arg) {
      // serving process.  The missed-doorbell catch-up below keeps the protocol
      // correct however long the thread is away.
      uint64_t idle = 0;
@@ -319,7 +353,8 @@ index 5a468de..66e462e 100644
 +                if (max_sleep_us > 0 || host_wake) {
 +                    uint64_t now = idle_now_ns();
 +                    uint64_t cur_epoch = atomic_load_explicit(&g_wake_epoch, memory_order_acquire);
-+                    if (cur_epoch != seen_wake_epoch) {
++                    if (cur_epoch != seen_wake_epoch ||
++                        atomic_load_explicit(&g_host_busy, memory_order_acquire) > 0) {
 +                        seen_wake_epoch = cur_epoch;
 +                        idle_since_ns = now;
 +                    } else if (idle_since_ns == 0) {
@@ -331,6 +366,7 @@ index 5a468de..66e462e 100644
 +                            atomic_fetch_add_explicit(&g_parked_count, 1, memory_order_seq_cst);
 +                            uint64_t recheck = atomic_load_explicit(&g_wake_epoch, memory_order_seq_cst);
 +                            if (recheck != seen_wake_epoch ||
++                                atomic_load_explicit(&g_host_busy, memory_order_seq_cst) > 0 ||
 +                                __atomic_load_n(&ctrl[0], __ATOMIC_ACQUIRE) != c->last_seq ||
 +                                !atomic_load_explicit(&c->running, memory_order_acquire)) {
 +                                atomic_fetch_sub_explicit(&g_parked_count, 1, memory_order_release);
@@ -370,7 +406,7 @@ index 5a468de..66e462e 100644
          // The doorbell holds only the newest sequence.  Our kernel for op N
          // completes on the peers' payloads alone, so op N+1 can ring before
          // this thread has seen op N (it slept, or the scheduler moved it).
-@@ -1241,11 +1458,14 @@ int roce_start(roce_ctx_t *c) {
+@@ -1241,11 +1488,14 @@ int roce_start(roce_ctx_t *c) {
          c->last_seq = ctrl[0];
          c->started = 1;
      }
@@ -385,7 +421,7 @@ index 5a468de..66e462e 100644
          set_err(c, "pthread_create", rc);
          return -1;
      }
-@@ -1254,7 +1474,10 @@ int roce_start(roce_ctx_t *c) {
+@@ -1254,7 +1504,10 @@ int roce_start(roce_ctx_t *c) {
  
  void roce_stop(roce_ctx_t *c) {
      if (atomic_exchange(&c->running, 0)) {
@@ -396,7 +432,7 @@ index 5a468de..66e462e 100644
      }
  }
  
-@@ -1408,6 +1631,7 @@ typedef struct {
+@@ -1408,6 +1661,7 @@ typedef struct {
      pthread_t thread;
      atomic_int running;
      atomic_int failed;
@@ -404,7 +440,7 @@ index 5a468de..66e462e 100644
      uint32_t last_tx_seq[ROCE_MAX_PEERS];
      uint32_t last_ack_seq[ROCE_MAX_PEERS];
      uint64_t sends_posted;
-@@ -1968,6 +2192,26 @@ static int p2p_place_proxy_thread(roce_p2p_ctx_t *c) {
+@@ -1968,6 +2222,26 @@ static int p2p_place_proxy_thread(roce_p2p_ctx_t *c) {
      return 0;
  }
  
@@ -431,7 +467,7 @@ index 5a468de..66e462e 100644
  static void *p2p_proxy_main(void *arg) {
      roce_p2p_ctx_t *c = (roce_p2p_ctx_t *)arg;
      if (p2p_place_proxy_thread(c) != 0) {
-@@ -1975,7 +2219,12 @@ static void *p2p_proxy_main(void *arg) {
+@@ -1975,7 +2249,12 @@ static void *p2p_proxy_main(void *arg) {
          return NULL;
      }
      uint64_t idle = 0;
@@ -445,7 +481,7 @@ index 5a468de..66e462e 100644
      while (atomic_load_explicit(&c->running, memory_order_relaxed)) {
          int did_work = 0;
          for (int p = 0; p < c->world; p++) {
-@@ -2021,6 +2270,7 @@ static void *p2p_proxy_main(void *arg) {
+@@ -2021,6 +2300,7 @@ static void *p2p_proxy_main(void *arg) {
          }
          if (did_work) {
              idle = 0;
@@ -453,7 +489,7 @@ index 5a468de..66e462e 100644
              for (int h = 0; h < c->n_hca; h++) {
                  if (p2p_drain_cq(c, h) != 0) {
                      atomic_store(&c->failed, 1);
-@@ -2029,16 +2279,60 @@ static void *p2p_proxy_main(void *arg) {
+@@ -2029,16 +2309,62 @@ static void *p2p_proxy_main(void *arg) {
              }
          } else {
              idle++;
@@ -473,7 +509,8 @@ index 5a468de..66e462e 100644
 +                if (max_sleep_us > 0 || host_wake) {
 +                    uint64_t now = idle_now_ns();
 +                    uint64_t cur_epoch = atomic_load_explicit(&g_wake_epoch, memory_order_acquire);
-+                    if (cur_epoch != seen_wake_epoch) {
++                    if (cur_epoch != seen_wake_epoch ||
++                        atomic_load_explicit(&g_host_busy, memory_order_acquire) > 0) {
 +                        seen_wake_epoch = cur_epoch;
 +                        idle_since_ns = now;
 +                    } else if (idle_since_ns == 0) {
@@ -485,6 +522,7 @@ index 5a468de..66e462e 100644
 +                            atomic_fetch_add_explicit(&g_parked_count, 1, memory_order_seq_cst);
 +                            uint64_t recheck = atomic_load_explicit(&g_wake_epoch, memory_order_seq_cst);
 +                            if (recheck != seen_wake_epoch ||
++                                atomic_load_explicit(&g_host_busy, memory_order_seq_cst) > 0 ||
 +                                p2p_has_pending_doorbell(c) ||
 +                                !atomic_load_explicit(&c->running, memory_order_acquire)) {
 +                                atomic_fetch_sub_explicit(&g_parked_count, 1, memory_order_release);
@@ -519,7 +557,7 @@ index 5a468de..66e462e 100644
              }
          }
      }
-@@ -2064,11 +2358,14 @@ int roce_p2p_start(roce_p2p_ctx_t *c) {
+@@ -2064,11 +2390,14 @@ int roce_p2p_start(roce_p2p_ctx_t *c) {
          }
          c->started = 1;
      }
@@ -534,7 +572,7 @@ index 5a468de..66e462e 100644
          p2p_set_err(c, "pthread_create", rc);
          return -1;
      }
-@@ -2077,7 +2374,10 @@ int roce_p2p_start(roce_p2p_ctx_t *c) {
+@@ -2077,7 +2406,10 @@ int roce_p2p_start(roce_p2p_ctx_t *c) {
  
  void roce_p2p_stop(roce_p2p_ctx_t *c) {
      if (atomic_exchange(&c->running, 0)) {

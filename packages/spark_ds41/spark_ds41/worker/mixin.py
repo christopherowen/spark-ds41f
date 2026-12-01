@@ -32,13 +32,88 @@ from vllm.v1.outputs import AsyncModelRunnerOutput, ModelRunnerOutput
 
 logger = init_logger(__name__)
 
+_ROCE_BUSY_CACHE: tuple | None = None
+_ROCE_DONE_STREAM: torch.cuda.Stream | None = None
+_ROCE_DONE_EVENTS: list[torch.cuda.Event] = []
+_ROCE_DONE_EVENT_IDX: int = 0
+
+
+def _get_roce_busy_api():
+    global _ROCE_BUSY_CACHE
+    if _ROCE_BUSY_CACHE is not None:
+        return _ROCE_BUSY_CACHE
+    proxy_mod = sys.modules.get("sparknet.oneshot._proxy")
+    if proxy_mod is None:
+        return None
+    lib = getattr(proxy_mod, "_LIB", None)
+    if lib is None:
+        return None
+    enter_fn = getattr(lib, "roce_host_busy_enter", None)
+    exit_fn = getattr(lib, "roce_host_busy_exit", None)
+    exit_cb = getattr(lib, "roce_host_busy_exit_cb", None)
+    if enter_fn is None or exit_fn is None or exit_cb is None:
+        return None
+    import ctypes
+
+    cudart = ctypes.CDLL("libcudart.so")
+    cudart.cudaLaunchHostFunc.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+    ]
+    cudart.cudaLaunchHostFunc.restype = ctypes.c_int
+    cb_ptr = ctypes.cast(exit_cb, ctypes.c_void_p)
+    _ROCE_BUSY_CACHE = (enter_fn, exit_fn, cudart.cudaLaunchHostFunc, cb_ptr)
+    return _ROCE_BUSY_CACHE
+
+
+def _roce_busy_enter():
+    api = _get_roce_busy_api()
+    if api is None:
+        return None
+    api[0]()
+    return api
+
+
+def _roce_busy_exit_on_stream(api) -> None:
+    global _ROCE_DONE_STREAM, _ROCE_DONE_EVENT_IDX
+    _, exit_fn, launch_host_fn, cb_ptr = api
+    try:
+        if not torch.cuda.is_initialized() or torch.cuda.is_current_stream_capturing():
+            exit_fn()
+            return
+        cur = torch.cuda.current_stream()
+        if _ROCE_DONE_STREAM is None:
+            _ROCE_DONE_STREAM = torch.cuda.Stream(device=cur.device)
+            _ROCE_DONE_EVENTS.extend(
+                torch.cuda.Event(enable_timing=False) for _ in range(16)
+            )
+        ev = _ROCE_DONE_EVENTS[_ROCE_DONE_EVENT_IDX]
+        _ROCE_DONE_EVENT_IDX = (_ROCE_DONE_EVENT_IDX + 1) & 15
+        ev.record(cur)
+        _ROCE_DONE_STREAM.wait_event(ev)
+        import ctypes
+
+        rc = launch_host_fn(
+            ctypes.c_void_p(_ROCE_DONE_STREAM.cuda_stream), cb_ptr, None
+        )
+        if rc != 0:
+            exit_fn()
+    except Exception:
+        exit_fn()
+
+
 @contextmanager
 def _collective_cause(failure: Callable[[], str | None]):
     """Re-raise an error as the one-shot collectives' failure report, if any.
 
     A collective that waited past its timeout stopped the GPU, so CUDA raises
     a launch failure at the next sync, which does not say which peer stalled.
+    Also holds the RoCE proxy's host-busy refcount until the step's GPU stream
+    completes via an off-stream cudaLaunchHostFunc callback, so the proxy never
+    parks mid-step during long non-SparkNet GPU phases (e.g., prompt logprobs).
     """
+    busy_api = _roce_busy_enter()
     try:
         yield
     except Exception as error:
@@ -46,6 +121,9 @@ def _collective_cause(failure: Callable[[], str | None]):
         if report is not None:
             raise RuntimeError(report) from error
         raise
+    finally:
+        if busy_api is not None:
+            _roce_busy_exit_on_stream(busy_api)
 
 
 class _RoceCheckedAsyncOutput(AsyncModelRunnerOutput):
@@ -948,6 +1026,7 @@ class SparkWorkerMixin:
         grid = getattr(self.model_runner, "engine_grid", None)
         if grid is None:
             raise NotImplementedError("engine_grid needs the V2 GPU model runner")
-        result = grid(json.loads(spec))
+        with _collective_cause(self._roce_failure):
+            result = grid(json.loads(spec))
         result["rank"] = self.rank
         return result
