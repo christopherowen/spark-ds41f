@@ -1073,247 +1073,6 @@ def route_partials(
     return router_partials
 
 
-_ROUTE_PARTIALS_COOP_HEADER = r"""
-#include <stdint.h>
-#include <math.h>
-
-template <int NUM_EXPERTS, int TOP_K, int SHARDS, int WARPS,
-          bool IMAGE_MASK, bool ROUTING_MASK, bool PADDING, typename IMG_T>
-__device__ __forceinline__ void route_partials_coop_impl(
-    const float* __restrict__ P,
-    const float* __restrict__ bias,
-    const float* __restrict__ image_bias,
-    const IMG_T* __restrict__ image_token_mask,
-    const bool* __restrict__ route_mask,
-    int64_t* __restrict__ topk_idx,
-    float* __restrict__ topk_weights,
-    float routed_scaling_factor,
-    int64_t image_lo,
-    int64_t image_count,
-    int M, int row, int tx) {
-  constexpr int THREADS = WARPS * 32;
-  static_assert(NUM_EXPERTS % THREADS == 0);
-  constexpr int PER_THREAD = NUM_EXPERTS / THREADS;
-
-  if constexpr (ROUTING_MASK) {
-    if (route_mask[row] == PADDING) {
-      if (tx < TOP_K) {
-        topk_idx[(size_t)row * TOP_K + tx] = -1;
-        topk_weights[(size_t)row * TOP_K + tx] = 0.0f;
-      }
-      return;
-    }
-  }
-
-  bool is_image = false;
-  if constexpr (IMAGE_MASK) {
-    if constexpr (sizeof(IMG_T) == 1) {
-      is_image = (bool)image_token_mask[row];
-    } else {
-      int64_t id_val = (int64_t)image_token_mask[row];
-      is_image = (id_val >= image_lo) && (id_val < image_lo + image_count);
-    }
-  }
-  const float* b_ptr = (IMAGE_MASK && is_image) ? image_bias : bias;
-
-  __shared__ alignas(16) float unbiased_s[NUM_EXPERTS];
-  __shared__ int warp_key[WARPS];
-  __shared__ int warp_idx[WARPS];
-
-  const int warp_id = tx >> 5;
-  const int lane = tx & 31;
-
-  float sc[PER_THREAD];
-  int id[PER_THREAD];
-  bool finite = true;
-
-  if constexpr (PER_THREAD == 4) {
-    int base_e = tx * 4;
-    float4 acc = *reinterpret_cast<const float4*>(P + (size_t)row * NUM_EXPERTS + base_e);
-    #pragma unroll
-    for (int s = 1; s < SHARDS; ++s) {
-      float4 ps = *reinterpret_cast<const float4*>(P + ((size_t)s * M + row) * NUM_EXPERTS + base_e);
-      acc.x += ps.x; acc.y += ps.y; acc.z += ps.z; acc.w += ps.w;
-    }
-    float4 bv = *reinterpret_cast<const float4*>(b_ptr + base_e);
-    float vals[4] = {acc.x, acc.y, acc.z, acc.w};
-    float bvals[4] = {bv.x, bv.y, bv.z, bv.w};
-    float u[4];
-    #pragma unroll
-    for (int j = 0; j < 4; ++j) {
-      if (!isfinite(vals[j])) finite = false;
-      float sp = (vals[j] > 20.0f) ? vals[j] : log1pf(expf(vals[j]));
-      u[j] = sqrtf(sp);
-      sc[j] = u[j] + bvals[j];
-      id[j] = base_e + j;
-    }
-    *reinterpret_cast<float4*>(unbiased_s + base_e) = make_float4(u[0], u[1], u[2], u[3]);
-  } else if constexpr (PER_THREAD == 2) {
-    int base_e = tx * 2;
-    float2 acc = *reinterpret_cast<const float2*>(P + (size_t)row * NUM_EXPERTS + base_e);
-    #pragma unroll
-    for (int s = 1; s < SHARDS; ++s) {
-      float2 ps = *reinterpret_cast<const float2*>(P + ((size_t)s * M + row) * NUM_EXPERTS + base_e);
-      acc.x += ps.x; acc.y += ps.y;
-    }
-    float2 bv = *reinterpret_cast<const float2*>(b_ptr + base_e);
-    float vals[2] = {acc.x, acc.y};
-    float bvals[2] = {bv.x, bv.y};
-    float u[2];
-    #pragma unroll
-    for (int j = 0; j < 2; ++j) {
-      if (!isfinite(vals[j])) finite = false;
-      float sp = (vals[j] > 20.0f) ? vals[j] : log1pf(expf(vals[j]));
-      u[j] = sqrtf(sp);
-      sc[j] = u[j] + bvals[j];
-      id[j] = base_e + j;
-    }
-    *reinterpret_cast<float2*>(unbiased_s + base_e) = make_float2(u[0], u[1]);
-  } else {
-    #pragma unroll
-    for (int i = 0; i < PER_THREAD; ++i) {
-      int e = i * THREADS + tx;
-      float acc = P[(size_t)row * NUM_EXPERTS + e];
-      #pragma unroll
-      for (int s = 1; s < SHARDS; ++s) {
-        acc += P[((size_t)s * M + row) * NUM_EXPERTS + e];
-      }
-      if (!isfinite(acc)) finite = false;
-      float sp = (acc > 20.0f) ? acc : log1pf(expf(acc));
-      float u = sqrtf(sp);
-      unbiased_s[e] = u;
-      sc[i] = u + b_ptr[e];
-      id[i] = e;
-    }
-  }
-  assert(finite && "route_partials_coop: gate logits contain nan or inf");
-  if constexpr (WARPS == 1) __syncwarp(); else __syncthreads();
-
-  int prev = -1;
-  int64_t chosen = -1;
-  #pragma unroll
-  for (int k = 0; k < TOP_K; ++k) {
-    float best_s = -INFINITY;
-    int best_i = -1;
-    #pragma unroll
-    for (int i = 0; i < PER_THREAD; ++i) {
-      if (k != 0 && prev == id[i]) {
-        sc[i] = -INFINITY;
-      } else if (sc[i] > best_s) {
-        best_s = sc[i];
-        best_i = id[i];
-      }
-    }
-    int bits = __float_as_int(best_s);
-    int key = bits ^ ((bits >> 31) & 0x7FFFFFFF);
-    int w_top = __reduce_max_sync(0xffffffff, key);
-    int w_idx = __reduce_min_sync(0xffffffff, (key == w_top) ? best_i : 0x7FFFFFFF);
-    int g_idx = w_idx;
-    if constexpr (WARPS > 1) {
-      if (lane == 0) {
-        warp_key[warp_id] = w_top;
-        warp_idx[warp_id] = w_idx;
-      }
-      __syncthreads();
-      int g_top = warp_key[0];
-      g_idx = warp_idx[0];
-      #pragma unroll
-      for (int w = 1; w < WARPS; ++w) {
-        int wk = warp_key[w];
-        int wi = warp_idx[w];
-        if (wk > g_top || (wk == g_top && wi < g_idx)) {
-          g_top = wk;
-          g_idx = wi;
-        }
-      }
-      __syncthreads();
-    }
-    prev = g_idx;
-    if (tx == k) chosen = (int64_t)g_idx;
-  }
-
-  if (warp_id == 0) {
-    float cs = (lane < TOP_K) ? unbiased_s[(int)chosen] : 0.0f;
-    float tot = cs;
-    #pragma unroll
-    for (int i = 0; i < 5; ++i) {
-      tot += __shfl_xor_sync(0xffffffff, tot, 1 << (4 - i));
-    }
-    tot += 1e-20f;
-    if (lane < TOP_K) {
-      topk_idx[(size_t)row * TOP_K + lane] = chosen;
-      topk_weights[(size_t)row * TOP_K + lane] = cs / tot * routed_scaling_factor;
-    }
-  }
-}
-"""
-
-_IMG_CPP = {None: "bool", "int32": "int32_t", "int64": "int64_t"}
-_IMG_TL = {None: T.bool, "int32": T.int32, "int64": T.int64}
-
-
-@tilelang.jit(pass_configs={tilelang.PassConfigKey.TL_DISABLE_WARP_SPECIALIZED: True})
-def route_partials_coop(
-    num_topk: int,
-    num_experts: int,
-    shards: int,
-    image_mask: bool,
-    routing_mask: bool,
-    warps: int = 3,
-    image_ids: str | None = None,
-    image_lo: int = 0,
-    image_count: int = 0,
-    padding: bool = False,
-):
-    """Multi-warp cooperative split-K partials reduction and top-k routing (1 CTA/row)."""
-    assert num_topk <= _WARP and num_experts % (warps * _WARP) == 0
-    rows, image_len, mask_len = T.dynamic("rows, image_len, mask_len")
-    im_s = "true" if image_mask else "false"
-    rm_s = "true" if routing_mask else "false"
-    pd_s = "true" if padding else "false"
-    cpp_t = _IMG_CPP[image_ids]
-    tl_t = _IMG_TL[image_ids]
-    fn = (
-        f"route_partials_coop_impl"
-        f"<{num_experts},{num_topk},{shards},{warps},{im_s},{rm_s},{pd_s},{cpp_t}>"
-    )
-
-    @T.prim_func
-    def router_partials_coop(
-        P: T.Tensor((shards, rows, num_experts), T.float32),
-        bias: T.Tensor((num_experts,), T.float32),
-        image_bias: T.Tensor((num_experts,), T.float32),
-        image_token_mask: T.Tensor((image_len,), tl_t),
-        route_mask: T.Tensor((mask_len,), T.bool),
-        topk_idx: T.Tensor((rows, num_topk), T.int64),
-        topk_weights: T.Tensor((rows, num_topk), T.float32),
-        routed_scaling_factor: T.float32,
-    ):
-        with T.Kernel(rows, threads=warps * _WARP) as row:
-            T.import_source(_ROUTE_PARTIALS_COOP_HEADER)
-            pdl.chain()
-            tx = T.get_thread_binding()
-            T.call_extern(
-                "handle",
-                fn,
-                T.address_of(P[0, 0, 0]),
-                T.address_of(bias[0]),
-                T.address_of(image_bias[0]),
-                T.address_of(image_token_mask[0]),
-                T.address_of(route_mask[0]),
-                T.address_of(topk_idx[0, 0]),
-                T.address_of(topk_weights[0, 0]),
-                routed_scaling_factor,
-                T.int64(image_lo),
-                T.int64(image_count),
-                rows,
-                row,
-                tx,
-            )
-
-    return router_partials_coop
-
-
 class RoutedRows(NamedTuple):
     """Top-k routing weights and expert ids computed on local SP rows and
     gathered beside ``rows``' MXFP8 cast."""
@@ -1409,36 +1168,18 @@ class TileLangGateRouter(TileKernelsRouter):
             masks.append("padding")
             if getattr(self, "_ds41_is_ced_decoder", False):
                 masks.append("route")
-        num_experts = gate.weight.shape[0]
-        coop_warps = 6 if num_experts == 384 else (2 if num_experts == 128 else None)
         return {
-            (ids_dtype, mask): (
-                prepare.call(
-                    route_partials_coop,
-                    self.top_k,
-                    num_experts,
-                    gate.tilelang_shards,
-                    image,
-                    mask is not None,
-                    warps=coop_warps,
-                    image_ids=ids_dtype,
-                    image_lo=self.image_sentinel_lo if image else 0,
-                    image_count=self.image_sentinel_count if image else 0,
-                    padding=mask == "padding",
-                )
-                if coop_warps is not None
-                else prepare.call(
-                    route_partials,
-                    self.top_k,
-                    num_experts,
-                    gate.tilelang_shards,
-                    image,
-                    mask is not None,
-                    image_ids=ids_dtype,
-                    image_lo=self.image_sentinel_lo if image else 0,
-                    image_count=self.image_sentinel_count if image else 0,
-                    padding=mask == "padding",
-                )
+            (ids_dtype, mask): prepare.call(
+                route_partials,
+                self.top_k,
+                gate.weight.shape[0],
+                gate.tilelang_shards,
+                image,
+                mask is not None,
+                image_ids=ids_dtype,
+                image_lo=self.image_sentinel_lo if image else 0,
+                image_count=self.image_sentinel_count if image else 0,
+                padding=mask == "padding",
             )
             for ids_dtype in ids
             for mask in masks
@@ -1530,10 +1271,10 @@ class TileLangGateRouter(TileKernelsRouter):
         input_ids: torch.Tensor | None = None,
         sp_rows=None,
     ) -> tuple[torch.Tensor, torch.Tensor]:
-        from .linear import _bf16_shape, _partial_specs, _scratch, run_partials
+        from .linear import _partial_specs, _scratch, partials_kernel
 
         gate = self.gate
-        x = router_logits.reshape(-1, _bf16_shape(gate)[1])
+        x = router_logits.reshape(-1, gate.weight.shape[1])
         post_gate = getattr(self, "_post_gate_hook", None)
         if post_gate is not None:
             self._post_gate_hook = None
@@ -1563,7 +1304,7 @@ class TileLangGateRouter(TileKernelsRouter):
                 f"TileLang routing writes int64 expert ids, not {indices_type}"
             )
         (partials,) = _scratch(specs, None)
-        run_partials(gate, x, partials)
+        partials_kernel(gate, x.shape[0])(x, gate.weight, partials)
         if post_gate is not None:
             post_gate()
         image = self.bias_vl is not None and self.image_sentinel_lo > 0

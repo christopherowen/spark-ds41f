@@ -1,19 +1,19 @@
 {
-  "notes": "Canonical vLLM de7cf7f8cb5d + 9 seam patches (PR #795 shm_broadcast, PriorityCUDAGraph zero-template 0x08, deduplicated FULL graphs, AsyncOutput single-event sync) + optimized spark_ds41 (indexer LMEM/swizzle/BlockMax, MoE decode fuse_swiglu, packed12 evict router, vocab cp.async evict_first + r_grid_x=192, shared_down, mhc write_bf16=False, sparse_mla extend, 12MB persisting L2 + prefill reset, mxfp8_gemm synccheck fix) + sparknet 0.6.0 proxy patch (512B inline, 1/16 CQ, LPI-3 idle backoff) on tp3-triangle",
+  "notes": "Canonical vLLM de7cf7f8cb5d + 9 seam patches (PR #795 shm_broadcast, PriorityCUDAGraph zero-template 0x08, deduplicated FULL graphs, AsyncOutput single-event sync) + CUPTI-verified spark_ds41 optimizations (MoE late/prefill fuse_swiglu keeping M<16 early PDL, shared_down bN32, mhc write_bf16=False, indexer LMEM/initcheck fixes, mxfp8_gemm synccheck fix, sparse_mla extend, wo TP4, prefill persisting-L2 reset) + sparknet 0.6.0 LPI-3 idle backoff (-r59)",
   "extends": {
     "config": "releases/spark-ds41f-1126/cluster.json",
     "shape": "tp3-triangle"
   },
   "set": {
     "container": {
-      "image": "spark-ds41f:canonical-vllm-de7cf7f8-r58",
+      "image": "spark-ds41f:canonical-vllm-de7cf7f8-r59",
       "expected_labels": {
         "local.spark-ds41f.vllm.tree": "6f8cb7a1ba888ad2eaa8df61f29dfe020488bfb5",
         "local.spark-ds41f.nccl.tree": "bae6b6ad4d6c885814fc36115821dbd5232c4217",
         "local.spark-ds41f.tilelang.tree": "16c9ce75cead3b893572b9432f2c39b662391de8",
         "local.spark-ds41f.tile_kernels.tree": "cb2fa41c8af290204c81c547ed678ebf957cca53",
-        "local.spark-ds41f.sparknet.tree": "73255007a28f7d26244ccaeecc33bdf8bac7b272",
-        "local.spark-ds41f.spark_ds41.tree": "ca27ccbdfdf33851d414905f514a9897953ace031ae54e1c8a378c9054a54261"
+        "local.spark-ds41f.sparknet.tree": "d131fb2b724018dabc4f5e5764e2b61d8478c376",
+        "local.spark-ds41f.spark_ds41.tree": "bb28b3a63cb0b7410ef7ded81b9d77fb19e9de08a29778a22279dc543c74f4d2"
       }
     },
     "deployment": {
