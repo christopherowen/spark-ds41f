@@ -124,7 +124,7 @@ def test_preallocate_skips_when_disabled_by_env(monkeypatch):
     assert worker._preallocate_contiguous_cuda_pool() == 0
 
 
-def test_preallocate_skips_on_4k_kernel(monkeypatch):
+def test_preallocate_skips_on_unsupported_page_size(monkeypatch):
     worker = _make_worker()
     monkeypatch.delenv("VLLM_CUDA_PREALLOC_POOL_MIB", raising=False)
     monkeypatch.setattr("vllm.v1.worker.gpu_worker.current_platform.is_cuda", lambda: True)
@@ -133,8 +133,55 @@ def test_preallocate_skips_on_4k_kernel(monkeypatch):
         "_accelerator_getAllocatorSettings",
         lambda: "garbage_collection_threshold:0.6",
     )
-    monkeypatch.setattr("os.sysconf", lambda _name: 4096)
+    monkeypatch.setattr("os.sysconf", lambda _name: 16384)
     assert worker._preallocate_contiguous_cuda_pool() == 0
+
+
+def test_preallocate_activates_on_4k_uma_kernel(monkeypatch):
+    worker = _make_worker(requested_gib=101.5, kv_gib=2.5, tp_size=4)
+    monkeypatch.delenv("VLLM_CUDA_PREALLOC_POOL_MIB", raising=False)
+    monkeypatch.setattr("vllm.v1.worker.gpu_worker.current_platform.is_cuda", lambda: True)
+    monkeypatch.setattr(
+        torch._C,
+        "_accelerator_getAllocatorSettings",
+        lambda: "garbage_collection_threshold:0.6",
+    )
+    monkeypatch.setattr("os.sysconf", lambda _name: 4096)
+    monkeypatch.setattr(
+        torch.cuda,
+        "get_device_properties",
+        lambda _dev=None: SimpleNamespace(is_integrated=True),
+    )
+    buddy_4k = "Node 0, zone Normal 0 0 0 0 0 0 0 0 0 500 500 500 500 3000\n"
+    pti_4k = (
+        "Page block order: 9\n"
+        "Node 0, zone Normal, type Unmovable 0 0 0 0 0 0 0 1024 512 0 0 0 0 0\n"
+    )
+    orig_read_text = Path.read_text
+
+    def fake_read_text(self: Path, *args, **kwargs):
+        if str(self) == "/proc/buddyinfo":
+            return buddy_4k
+        if str(self) == "/proc/meminfo":
+            return _meminfo_avail_gib(117.0)
+        if str(self) == "/proc/pagetypeinfo":
+            return pti_4k
+        return orig_read_text(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", fake_read_text)
+    alloc_sizes: list[int] = []
+    monkeypatch.setattr(
+        torch, "empty", lambda shape, **kw: (alloc_sizes.append(int(shape[0])) or _FakeBuf())
+    )
+    monkeypatch.setattr("vllm.v1.worker.gpu_worker.torch.accelerator.empty_cache", lambda: None)
+    try:
+        got = worker._preallocate_contiguous_cuda_pool()
+        assert got == int(99.0 * (1024**3))
+        assert alloc_sizes == [int(1.0 * (1024**3)), int(99.0 * (1024**3)), 2 * 1024 * 1024]
+        assert direct_loader._PREALLOCATED_CUDA_POOL_BYTES == int(99.0 * (1024**3))
+        assert direct_loader._PREALLOCATED_CUDA_POOL_FRONT_CLEAN is True
+    finally:
+        direct_loader.set_preallocated_cuda_pool_bytes(0)
 
 
 def test_preallocate_skips_on_discrete_gpu_64k_host(monkeypatch):

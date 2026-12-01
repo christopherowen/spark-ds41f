@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import os
 from bisect import bisect_left
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any
@@ -17,7 +18,11 @@ if TYPE_CHECKING:
     from .sp_prefill import SPRows
     from .sparse_mla import DeepseekV41Metadata
 
-CED_WINDOW = 128
+CED_CUDAGRAPH_QUERY_LEN = 128
+CED_WINDOW = max(
+    CED_CUDAGRAPH_QUERY_LEN,
+    int(os.environ.get("VLLM_DS41_CED_REPLAY_WINDOW", "128")),
+)
 # The kept-row limit of a request that keeps every row (prompt logprobs, capture).
 KEEP_ALL = 2**31 - 1
 
@@ -215,9 +220,9 @@ class CEDState:
         device = self.indices.device
         if torch.cuda.is_current_stream_capturing():
             raise RuntimeError("CED packing must be warmed before graph capture")
-        if self.indices.numel() <= CED_WINDOW:
+        if self.indices.numel() <= CED_CUDAGRAPH_QUERY_LEN:
             return
-        count = CED_WINDOW + 1
+        count = CED_CUDAGRAPH_QUERY_LEN + 1
         starts = torch.tensor([0, count], dtype=torch.int32, device=device)
         seq = torch.tensor([count], dtype=torch.int32, device=device)
         rows, streams, mixes = (hidden_size,), (hc_mult, hidden_size), (hc_mult,)
@@ -241,7 +246,7 @@ class CEDState:
         )
 
         def warm_metadata():
-            self.stage(starts, seq, [count], [False], [0])
+            self.stage(starts, seq, [count], [False], [0], [CED_CUDAGRAPH_QUERY_LEN])
             self.plan = None
             self.encoder_only = False
             self.replay_start.zero_()

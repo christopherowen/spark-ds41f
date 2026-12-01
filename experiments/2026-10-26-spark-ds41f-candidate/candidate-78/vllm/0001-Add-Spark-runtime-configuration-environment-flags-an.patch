@@ -897,12 +897,13 @@ diff --git a/vllm/envs.py b/vllm/envs.py
 index b5a83e53b..a5cd145f3 100644
 --- a/vllm/envs.py
 +++ b/vllm/envs.py
-@@ -364,6 +364,79 @@ if TYPE_CHECKING:
+@@ -364,6 +364,80 @@ if TYPE_CHECKING:
      VLLM_USE_SIMPLE_KV_OFFLOAD: bool = False
      VLLM_USE_SPINLOOP_EXT: bool = False
      VLLM_SKIP_VERSION_SUFFIX: bool = False
 +    # Spark DS4.1 / RoCE / direct-loader / GLP environment knobs
 +    VLLM_DFLASH_VOCAB_PARALLEL_DRAFT: bool = False
++    VLLM_DS41_CED_REPLAY_WINDOW: int = 128
 +    VLLM_DS41_EXPERT_CACHE_DIR: str | None = None
 +    VLLM_DS41_EXPERT_DYNAMIC_SLOTS: int = 48
 +    VLLM_DS41_EXPERT_FAST_LOOKAHEAD: bool = False
@@ -977,13 +978,16 @@ index b5a83e53b..a5cd145f3 100644
  
  
  def get_default_cache_root():
-@@ -2459,6 +2532,189 @@ environment_variables: dict[str, Callable[[], Any]] = {
+@@ -2459,6 +2533,192 @@ environment_variables: dict[str, Callable[[], Any]] = {
      "VLLM_REQUEST_BODY_LOG_LEVEL": lambda: os.getenv(
          "VLLM_REQUEST_BODY_LOG_LEVEL", "DEBUG"
      ).upper(),
 +    # Spark DS4.1 / RoCE / direct-loader / GLP environment knobs
 +    "VLLM_DFLASH_VOCAB_PARALLEL_DRAFT": lambda: (
 +        os.getenv("VLLM_DFLASH_VOCAB_PARALLEL_DRAFT", "0") == "1"
++    ),
++    "VLLM_DS41_CED_REPLAY_WINDOW": lambda: int(
++        os.getenv("VLLM_DS41_CED_REPLAY_WINDOW", "128")
 +    ),
 +    "VLLM_DS41_EXPERT_CACHE_DIR": lambda: os.getenv("VLLM_DS41_EXPERT_CACHE_DIR")
 +    or None,
@@ -1167,7 +1171,7 @@ index b5a83e53b..a5cd145f3 100644
  }
  
  
-@@ -2542,6 +2802,16 @@ def compile_factors() -> dict[str, object]:
+@@ -2542,6 +2806,16 @@ def compile_factors() -> dict[str, object]:
          "VLLM_CACHE_ROOT",
          # Runtime memory-plan persistence; does not affect compiled graphs.
          "VLLM_ENABLE_STARTUP_PLAN",

@@ -139,30 +139,44 @@ __device__ __forceinline__ void engram_release_rows(void *control) {
 }
 
 // Device-L2 synchronization state across CTAs of engram_rows_step_kernel (128B cache-line
-// isolated words so only CTA 0 touches mapped-host control on wait and only the last
-// finishing CTA touches mapped-host control on release).
-__device__ __align__(128) unsigned engram_gpu_sync[128] = {0u};
+// isolated words so only the dynamically elected lead CTA touches mapped-host control on
+// wait and only the last finishing CTA touches mapped-host control on release).
+__device__ __align__(128) unsigned engram_gpu_sync[160] = {0u};
 #define ENGRAM_SYNC_COMPLETED 0
 #define ENGRAM_SYNC_READY     32
 #define ENGRAM_SYNC_RETIRED   64
 #define ENGRAM_SYNC_STAGED    96
+#define ENGRAM_SYNC_CLAIMED   128
 
-__device__ __forceinline__ void engram_wait_rows_step(void *control, int is_lead_cta, int total_ctas) {
+__device__ __forceinline__ void engram_wait_rows_step(void *control, int total_ctas) {
     if (total_ctas <= 1) {
         unsigned target = engram_wait_rows_cta(control, 1);
         asm volatile("st.relaxed.gpu.global.u32 [%0], %1;" :: "l"(&engram_gpu_sync[ENGRAM_SYNC_STAGED]), "r"(target) : "memory");
         return;
     }
     unsigned my_step;
-    asm volatile("ld.relaxed.gpu.global.u32 %0, [%1];" : "=r"(my_step) : "l"(&engram_gpu_sync[ENGRAM_SYNC_COMPLETED]) : "memory");
+    asm volatile("ld.acquire.gpu.global.u32 %0, [%1];" : "=r"(my_step) : "l"(&engram_gpu_sync[ENGRAM_SYNC_COMPLETED]) : "memory");
     my_step += 1u;
-    if (is_lead_cta) {
+    unsigned ready;
+    asm volatile("ld.acquire.gpu.global.u32 %0, [%1];" : "=r"(ready) : "l"(&engram_gpu_sync[ENGRAM_SYNC_READY]) : "memory");
+    if (ready == my_step) {
+        return;
+    }
+    // Elect the first resident CTA via atomicCAS rather than hardcoding CTA (0, 0).
+    // On SM-oversubscribed grids (long prefills or concurrent vision/aux streams),
+    // waiting on a fixed CTA index can deadlock when non-lead CTAs occupy all SMs.
+    unsigned expected = my_step - 1u;
+    unsigned prev_claimed;
+    asm volatile("atom.cas.relaxed.gpu.global.b32 %0, [%1], %2, %3;"
+                 : "=r"(prev_claimed)
+                 : "l"(&engram_gpu_sync[ENGRAM_SYNC_CLAIMED]), "r"(expected), "r"(my_step)
+                 : "memory");
+    if (prev_claimed == expected) {
         unsigned target = engram_wait_rows_cta(control, 1);
         asm volatile("st.relaxed.gpu.global.u32 [%0], %1;" :: "l"(&engram_gpu_sync[ENGRAM_SYNC_STAGED]), "r"(target) : "memory");
         asm volatile("st.release.gpu.global.u32 [%0], %1;" :: "l"(&engram_gpu_sync[ENGRAM_SYNC_READY]), "r"(my_step) : "memory");
     } else {
         for (;;) {
-            unsigned ready;
             asm volatile("ld.acquire.gpu.global.u32 %0, [%1];" : "=r"(ready) : "l"(&engram_gpu_sync[ENGRAM_SYNC_READY]) : "memory");
             if (ready == my_step) break;
             asm volatile("nanosleep.u32 16;");
@@ -385,7 +399,6 @@ def engram_rows_step_kernel(
                 T.call_extern(
                     "engram_wait_rows_step",
                     T.address_of(control[0]),
-                    T.if_then_else((col_block == 0) & (t == 0), T.int32(1), T.int32(0)),
                     total_ctas,
                     dtype="handle",
                 )

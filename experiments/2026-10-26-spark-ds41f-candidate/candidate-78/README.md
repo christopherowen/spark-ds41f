@@ -20,6 +20,14 @@
 3. **Upgraded strictly per-request `CopyDrafter`**: geometric survival yield, exact-length `int64` packed score, 8-stride 4-way set-associative GPU 8-gram hash index for `> 32K` prompts with 14-bit generation tagging (`entry = (gen << 17) | (a >> 3)`, eliminating 512 KiB slot-reuse zeroing), and zero-sync host skip below `32K`.
 4. **Event-driven `sparknet` RoCE proxy (`0.00/s` idle wakeups)**: futex parking (`SPARKNET_ROCE_HOST_WAKE=1`) paired with an off-stream GPU-completion `g_host_busy` guard so active CUDA-graph RoCE latency is unchanged while idle CPU wakeups drop to `0.00/s`.
 5. **Cleanup & naming pass**: removes dead `VLLM_PCIE_ALLREDUCE_BACKEND` seam flag, updates active docs (`AGENTS.md`, `CONTRIBUTING.md`, `docs/upstreams.md`, `docker/README.md`, `docker/Dockerfile`, `README.md`, `scripts/render_docs.py`) and comparative TileLang docstrings while preserving required Apache-2.0 notices on ported `direct_io/` and `engram_rows/` files.
+6. **Post-`1126` PRs & issue fixes**:
+   - **PR `#1332`**: MikroTik CRS812 lossless RoCE (RouterOS 7.23.5 PFC/ECN) documentation and site receipt (`docs/switched-fabric.md`, `experiments/2026-11-11-site-crs812-pfc-ecn/`).
+   - **PR `#1336`**: `tp8-switched` 1 MiB RoCE one-shot allreduce cutoff (`SPARKNET_ROCE_ALLREDUCE_DISPATCH_MAX_BYTES=1048576`) + fast-core proxy affinity (`SPARKNET_ROCE_PROXY_CPU=fast`).
+   - **PR `#1337`**: Configurable opt-in CED replay window (`VLLM_DS41_CED_REPLAY_WINDOW`, default `128`) decoupled from `CED_CUDAGRAPH_QUERY_LEN = 128`.
+   - **PR `#1348`**: 4 KiB-page integrated UMA contiguous CUDA pool (`2 MiB` / order-9 floor on 4 KiB kernels, 64 KiB behavior unchanged).
+   - **Issue `#1342`**: Map `reasoning_effort` (`"none"` / enabled) to both `enable_thinking` and DeepSeek's `thinking` template variable so `/v1/messages` `thinking: {"type": "disabled"}` works on both served names (streaming `/v1/messages` usage double-count from PR `#1338` is already fixed in canonical vLLM `de7cf7f8`).
+   - **Issue `#1036`**: Fix Engram `engram_rows_step_kernel` SM-oversubscription deadlock via `atomicCAS` leader election (`ENGRAM_SYNC_CLAIMED`) + `READY` fast-path; wire `EngramDiskRows` `ids_timeout_s` (`SPARK_DS41F_ENGRAM_IDS_TIMEOUT_MS`, default `max(20s, 2 * rows_timeout)`) and raise default `SPARK_DS41F_ENGRAM_ROWS_TIMEOUT_MS` to `30000`; include `EngramDiskRows.failure()` diagnostics in `_roce_failure()` / `_collective_cause()`.
+   - **Issue `#1271`**: Unpin `NCCL_IB_GID_INDEX` on all multi-node profiles in favor of address-based GID selection (`SPARKNET_ROCE_SUBNETS` + `NCCL_IB_ADDR_FAMILY=AF_INET` + `NCCL_IB_ROCE_VERSION_NUM=2`) and remove legacy `roce_gid_index` from `config/examples/nodes-switched*.json`.
 
 ## Qualification & Release `1202` Plan
 

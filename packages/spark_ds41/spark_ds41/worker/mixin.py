@@ -119,6 +119,7 @@ def _collective_cause(failure: Callable[[], str | None]):
     except Exception as error:
         report = failure()
         if report is not None:
+            logger.error("GPU fail-stop root cause: %s", report)
             raise RuntimeError(report) from error
         raise
     finally:
@@ -249,8 +250,14 @@ class SparkWorkerMixin:
     _contiguous_pool_range: tuple[int, int] = (0, 0)
 
     @staticmethod
-    def _parse_unmovable_sub_order13_bytes(pagetypeinfo_text: str) -> int:
-        """Sum free bytes in Zone Normal MIGRATE_UNMOVABLE orders < 13 (64 KiB pages)."""
+    def _parse_unmovable_sub_order13_bytes(
+        pagetypeinfo_text: str, page_bytes: int = 65536
+    ) -> int:
+        """Sum free bytes in Zone Normal MIGRATE_UNMOVABLE orders below the target
+        hugepage floor (512 MiB order-13 on 64 KiB pages; 2 MiB order-9 on 4 KiB pages)."""
+        if page_bytes <= 0:
+            return 0
+        sub_ceil_bytes = 512 * 1024 * 1024 if page_bytes >= 65536 else 2 * 1024 * 1024
         total = 0
         for line in pagetypeinfo_text.splitlines():
             if "Normal" in line and "Unmovable" in line and "type" in line:
@@ -260,27 +267,40 @@ class SparkWorkerMixin:
                     counts = [int(x) for x in parts[idx + 1 :]]
                 except (ValueError, IndexError):
                     continue
-                if len(counts) >= 14:
-                    total += sum(c * (65536 << order) for order, c in enumerate(counts[:-1]))
+                if counts:
+                    total += sum(
+                        c * (page_bytes << order)
+                        for order, c in enumerate(counts)
+                        if (page_bytes << order) < sub_ceil_bytes
+                    )
         return total
 
     @staticmethod
-    def _read_proc_uma_memory_state() -> tuple[int, int, int]:
-        """Return ``(order13_bytes, avail_bytes, unmov_sub_bytes)`` on 64 KiB Linux."""
-        o13_bytes = 0
+    def _read_proc_uma_memory_state(
+        page_bytes: int | None = None,
+    ) -> tuple[int, int, int]:
+        """Return ``(high_order_bytes, avail_bytes, unmov_sub_bytes)`` on 4 KiB/64 KiB UMA."""
+        if page_bytes is None:
+            try:
+                page_bytes = os.sysconf("SC_PAGE_SIZE")
+            except (AttributeError, OSError, ValueError):
+                page_bytes = 65536
+        high_bytes = 0
         avail_bytes = 0
         unmov_sub_bytes = 0
+        high_floor = 512 * 1024 * 1024 if page_bytes >= 65536 else 2 * 1024 * 1024
         try:
             from spark_ds41.direct_io.direct_loader import (
-                parse_buddyinfo_order13,
+                parse_buddyinfo_blocks,
             )
 
-            _, o13_bytes = parse_buddyinfo_order13(
+            blocks = parse_buddyinfo_blocks(
                 Path("/proc/buddyinfo").read_text(encoding="utf-8"),
-                page_bytes=65536,
+                page_bytes=page_bytes,
             )
+            high_bytes = sum(tot for bsz, tot in blocks.items() if bsz >= high_floor)
         except OSError:
-            o13_bytes = 0
+            high_bytes = 0
         try:
             for line in Path("/proc/meminfo").read_text(encoding="utf-8").splitlines():
                 if line.startswith("MemAvailable:"):
@@ -290,26 +310,32 @@ class SparkWorkerMixin:
             avail_bytes = 0
         try:
             unmov_sub_bytes = SparkWorkerMixin._parse_unmovable_sub_order13_bytes(
-                Path("/proc/pagetypeinfo").read_text(encoding="utf-8")
+                Path("/proc/pagetypeinfo").read_text(encoding="utf-8"),
+                page_bytes=page_bytes,
             )
         except OSError:
             unmov_sub_bytes = 0
-        return o13_bytes, avail_bytes, unmov_sub_bytes
+        return high_bytes, avail_bytes, unmov_sub_bytes
 
     def _allocate_soaked_contiguous_pool(
-        self, pool_bytes: int
+        self, pool_bytes: int, page_bytes: int | None = None
     ) -> tuple[int, int, int, bool]:
-        """Soak MIGRATE_UNMOVABLE sub-order-13 blocks and allocate one anchored
+        """Soak MIGRATE_UNMOVABLE low-order blocks and allocate one anchored
         contiguous CUDA pool of ``pool_bytes``.
 
         Returns ``(soak_bytes, unmov_sub_bytes, avail_bytes, front_clean)``.
         """
-        block_bytes = 512 * 1024 * 1024
-        _, avail_bytes, unmov_sub_bytes = self._read_proc_uma_memory_state()
+        if page_bytes is None:
+            try:
+                page_bytes = os.sysconf("SC_PAGE_SIZE")
+            except (AttributeError, OSError, ValueError):
+                page_bytes = 65536
+        block_bytes = 512 * 1024 * 1024 if page_bytes >= 65536 else 2 * 1024 * 1024
+        _, avail_bytes, unmov_sub_bytes = self._read_proc_uma_memory_state(page_bytes)
 
-        # One-shot soak of MIGRATE_UNMOVABLE sub-order-13 blocks so nvidia.ko
-        # draws the entire weight pool from pure 512 MiB order-13 blocks starting
-        # at offset 0. Keep >= 8 GiB MemAvailable above startup memguard.
+        # One-shot soak of MIGRATE_UNMOVABLE sub-target blocks so nvidia.ko
+        # draws the weight pool from clean hugepages (>= 2 MiB on 4K, 512 MiB on 64K)
+        # starting at offset 0. Keep >= 8 GiB MemAvailable above startup memguard.
         soak_headroom_bytes = 8 * 1024**3
         soak_align = 2 * 1024 * 1024
         max_soak = (
@@ -328,13 +354,14 @@ class SparkWorkerMixin:
         # newly allocated segment rather than being swallowed by earlier holes.
         torch.accelerator.empty_cache()
         soak: torch.Tensor | None = None
+        touch_step = page_bytes if page_bytes > 0 else 65536
         try:
             if soak_bytes > 0:
                 try:
                     soak = torch.empty(
                         (soak_bytes,), dtype=torch.uint8, device=self.device
                     )
-                    soak[::65536].zero_()
+                    soak[::touch_step].zero_()
                 except torch.OutOfMemoryError:
                     soak = None
                     soak_bytes = 0
@@ -738,12 +765,12 @@ class SparkWorkerMixin:
             if override_mib <= 0:
                 return 0
 
+        try:
+            page_bytes = os.sysconf("SC_PAGE_SIZE")
+        except (AttributeError, OSError, ValueError):
+            page_bytes = 0
         if override_mib is None:
-            try:
-                page_bytes = os.sysconf("SC_PAGE_SIZE")
-            except (AttributeError, OSError, ValueError):
-                page_bytes = 0
-            if page_bytes < 65536:
+            if page_bytes not in (4096, 65536):
                 return 0
             try:
                 props = torch.cuda.get_device_properties(self.device)
@@ -752,9 +779,11 @@ class SparkWorkerMixin:
                 is_integrated = False
             if not is_integrated:
                 return 0
+        elif page_bytes <= 0:
+            page_bytes = 65536
 
         block_bytes = 512 * 1024 * 1024
-        o13_bytes, avail_bytes, _ = self._read_proc_uma_memory_state()
+        o13_bytes, avail_bytes, _ = self._read_proc_uma_memory_state(page_bytes)
 
         if override_mib is not None:
             pool_bytes = (override_mib * 1024 * 1024 // block_bytes) * block_bytes
@@ -789,7 +818,9 @@ class SparkWorkerMixin:
         t0 = time.perf_counter()
         try:
             soak_bytes, unmov_sub_bytes, avail_bytes, front_clean = (
-                self._allocate_soaked_contiguous_pool(pool_bytes)
+                self._allocate_soaked_contiguous_pool(
+                    pool_bytes, page_bytes=page_bytes
+                )
             )
         except (torch.OutOfMemoryError, RuntimeError) as exc:
             logger.warning(
@@ -844,8 +875,26 @@ class SparkWorkerMixin:
         tp_group_fn = getattr(gpu_worker, "get_tp_group", get_tp_group)
         return tp_group_fn().device_communicator
 
+    def _engram_disk_rows_runtimes(self) -> list[tuple[str, Any]]:
+        runner = getattr(self, "model_runner", None)
+        model = getattr(runner, "model", None)
+        named_modules = getattr(model, "named_modules", None)
+        if not callable(named_modules):
+            return []
+        runtimes: list[tuple[str, Any]] = []
+        try:
+            for name, mod in named_modules():
+                disk_rows = getattr(mod, "disk_rows", None)
+                if disk_rows is not None and callable(
+                    getattr(disk_rows, "failure", None)
+                ):
+                    runtimes.append((name or "engram", disk_rows))
+        except Exception:
+            return []
+        return runtimes
+
     def _roce_failure(self) -> str | None:
-        """One-shot TP collective and PP P2P failure report, or None."""
+        """One-shot TP collective, PP P2P, and Engram disk-row failure report, or None."""
         parts: list[str] = []
         communicator = self._tp_communicator()
         failure = getattr(communicator, "roce_failure", None)
@@ -857,6 +906,13 @@ class SparkWorkerMixin:
             report = rt.failure()
             if report:
                 parts.append(report)
+        for name, disk_rows in self._engram_disk_rows_runtimes():
+            try:
+                report = disk_rows.failure()
+            except Exception:
+                report = None
+            if report:
+                parts.append(f"Engram ({name}): {report}")
         return "; ".join(parts) if parts else None
 
     def _start_startup_heartbeat(self) -> None:

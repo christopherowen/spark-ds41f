@@ -162,7 +162,16 @@ DEAD_ID = -1
 # GPU with a record of the step (a liveness bound; the rows normally arrive
 # within a millisecond).
 ENGRAM_ROWS_TIMEOUT_S = (
-    float(os.environ.get("SPARK_DS41F_ENGRAM_ROWS_TIMEOUT_MS", "10000")) / 1000
+    float(os.environ.get("SPARK_DS41F_ENGRAM_ROWS_TIMEOUT_MS", "30000")) / 1000
+)
+# How long the host disk reader waits for the GPU to deliver a step's row IDs
+# or retire the previous step's gather before failing the step. Scales with
+# ENGRAM_ROWS_TIMEOUT_S unless explicitly overridden via
+# SPARK_DS41F_ENGRAM_IDS_TIMEOUT_MS.
+ENGRAM_IDS_TIMEOUT_S = (
+    float(os.environ["SPARK_DS41F_ENGRAM_IDS_TIMEOUT_MS"]) / 1000
+    if "SPARK_DS41F_ENGRAM_IDS_TIMEOUT_MS" in os.environ
+    else max(20.0, ENGRAM_ROWS_TIMEOUT_S * 2.0)
 )
 # Tests only: delay every disk read, to show the forward waits for its rows.
 ENGRAM_READ_DELAY_S = (
@@ -734,6 +743,7 @@ class ParallelEngramEmbedding(nn.Module):
             device=self.caps.device,
             table_rows=self.table_rows,
             **self._disk_shard(),
+            ids_timeout_s=ENGRAM_IDS_TIMEOUT_S,
             rows_timeout_s=ENGRAM_ROWS_TIMEOUT_S,
             delay_s=ENGRAM_READ_DELAY_S,
             check_early=ENGRAM_CHECK_EARLY_IDS,

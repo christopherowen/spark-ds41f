@@ -24,11 +24,16 @@
       "NCCL_PAT_ENABLE": "0",
       "NCCL_RMA_DISABLE": "1",
       "NCCL_RUNTIME_CONNECT": "1",
+      "SPARKNET_ROCE_ALLREDUCE_DISPATCH_MAX_BYTES": "1048576",
       "SPARKNET_ROCE_HOST_WAKE": "1",
+      "SPARKNET_ROCE_PROXY_CPU": "fast",
       "VLLM_SHARE_PYNCCL_COMMS": "1"
     },
     "deployment": {
       "branch": "candidate-78"
     }
-  }
+  },
+  "unset": [
+    "environment.NCCL_IB_GID_INDEX"
+  ]
 }

@@ -167,3 +167,28 @@ def test_profiling_and_warm_up_name_a_stopped_collective(monkeypatch):
     monkeypatch.setattr(Worker, "_compile_or_warm_up_model", stopped)
     with pytest.raises(RuntimeError, match="saw nothing from rank 2"):
         worker.compile_or_warm_up_model()
+
+
+def test_stopped_engram_disk_rows_is_named_as_the_cause(monkeypatch):
+    """When an Engram disk-row reader fails or its GPU wait traps, CUDA's
+    unspecified launch failure is re-raised with the Engram trap report."""
+    worker = _worker_with_failure(monkeypatch, None)
+    engram_report = (
+        "the GPU waited 30000123 us for the rows of Engram step 42 and stopped; "
+        "the reader is failed on step 42, last published 41; timed out waiting for IDs"
+    )
+    fake_engram = SimpleNamespace(
+        disk_rows=SimpleNamespace(failure=lambda: engram_report)
+    )
+    fake_model = SimpleNamespace(
+        named_modules=lambda: [("model.layers.1.engram.embed_tokens", fake_engram)]
+    )
+    worker.model_runner = SimpleNamespace(model=fake_model)
+
+    with (
+        pytest.raises(RuntimeError, match="Engram step 42") as raised,
+        gpu_worker_module._collective_cause(worker._roce_failure),
+    ):
+        raise RuntimeError("CUDA error: unspecified launch failure")
+    assert "model.layers.1.engram.embed_tokens" in str(raised.value)
+    assert "unspecified launch failure" in str(raised.value.__cause__)

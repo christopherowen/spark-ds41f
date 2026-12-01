@@ -10,12 +10,16 @@ from spark_ds41.direct_io import weightless
 from vllm.compilation.breakable_cudagraph import is_breakable_cudagraph_enabled
 from vllm.config import VllmConfig, get_layers_from_vllm_config
 from vllm.config.compilation import CUDAGraphMode
+from vllm.logger import init_logger
 from spark_ds41.model.ced import (
+    CED_CUDAGRAPH_QUERY_LEN,
     CED_WINDOW,
     CEDState,
     ced_decoder_start,
     replay_rows,
 )
+
+logger = init_logger(__name__)
 from spark_ds41.model.sparse_mla import DeepseekV41Metadata
 from spark_ds41.tilelang import ced as ced_kernels
 from vllm.v1.core.sched.output import NewRequestData
@@ -63,16 +67,30 @@ class DeepseekV41ModelState(DefaultModelState):
         self._ced_batch: InputBatch | None = None
         self.max_cudagraph_query_len: int | None = None
         if ced_decoder_start(self.model_config.hf_config) is not None:
+            cg_compact_max = min(
+                self.max_num_tokens, self.max_num_reqs * CED_CUDAGRAPH_QUERY_LEN
+            )
             compact_max = min(self.max_num_tokens, self.max_num_reqs * CED_WINDOW)
             # Compaction changes the model's optional-input branch; FULL graphs
             # remain valid for every short/varlen decode split, never long chunks
             # or a short chunk that compacts (compacts_short_queries).
-            self.max_cudagraph_query_len = CED_WINDOW
+            self.max_cudagraph_query_len = CED_CUDAGRAPH_QUERY_LEN
+            logger.info(
+                "CED replay window=%d, max_cudagraph_query_len=%d",
+                CED_WINDOW,
+                self.max_cudagraph_query_len,
+            )
             capacities = tuple(
                 sorted(
                     {
                         self.max_num_tokens,
+                        cg_compact_max,
                         compact_max,
+                        *range(
+                            CED_CUDAGRAPH_QUERY_LEN,
+                            cg_compact_max + 1,
+                            CED_CUDAGRAPH_QUERY_LEN,
+                        ),
                         *range(CED_WINDOW, compact_max + 1, CED_WINDOW),
                         *(
                             size
@@ -295,7 +313,7 @@ class DeepseekV41ModelState(DefaultModelState):
             return False
         keep_full, _, limits = self._ced_rows(batch)
         return any(
-            not full and limit < q <= CED_WINDOW
+            not full and limit < q <= CED_CUDAGRAPH_QUERY_LEN
             for q, full, limit in zip(batch.num_scheduled_tokens, keep_full, limits)
         )
 

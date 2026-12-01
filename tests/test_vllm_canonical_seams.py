@@ -99,6 +99,40 @@ class CanonicalVllmSeamsTests(unittest.TestCase):
         self.assertIn("DeepseekV41ForCausalLM", model_init)
         self.assertIn("DSparkDeepseekV4ForCausalLM", model_init)
 
+    def test_candidate_78_hardening_and_profile_invariants(self) -> None:
+        cand = ROOT / "experiments" / "2026-10-26-spark-ds41f-candidate" / "candidate-78"
+        p0009 = (
+            cand / "vllm" / "0009-Add-GLP-steered-alias-serving-SSE-keep-alive-abort-s.patch"
+        ).read_text()
+        self.assertIn('extra_kwargs["thinking"] = enabled', p0009)
+
+        engram_rows = (
+            ROOT / "packages" / "spark_ds41" / "spark_ds41" / "tilelang" / "engram_rows.py"
+        ).read_text()
+        self.assertIn("ENGRAM_SYNC_CLAIMED", engram_rows)
+        self.assertIn("atom.cas.relaxed.gpu.global.b32", engram_rows)
+        self.assertNotIn("(col_block == 0) & (t == 0)", engram_rows)
+
+        engram_py = (
+            ROOT / "packages" / "spark_ds41" / "spark_ds41" / "model" / "engram.py"
+        ).read_text()
+        self.assertIn("SPARK_DS41F_ENGRAM_IDS_TIMEOUT_MS", engram_py)
+        self.assertIn("ids_timeout_s=ENGRAM_IDS_TIMEOUT_S", engram_py)
+
+        ced_py = (
+            ROOT / "packages" / "spark_ds41" / "spark_ds41" / "model" / "ced.py"
+        ).read_text()
+        self.assertIn("CED_CUDAGRAPH_QUERY_LEN = 128", ced_py)
+        self.assertIn("VLLM_DS41_CED_REPLAY_WINDOW", ced_py)
+
+        tp8 = json.loads((cand / "tp8-switched.json").read_text())
+        self.assertEqual(
+            tp8["set"]["environment"]["SPARKNET_ROCE_ALLREDUCE_DISPATCH_MAX_BYTES"],
+            "1048576",
+        )
+        self.assertEqual(tp8["set"]["environment"]["SPARKNET_ROCE_PROXY_CPU"], "fast")
+        self.assertIn("environment.NCCL_IB_GID_INDEX", tp8.get("unset", []))
+
 
 if __name__ == "__main__":
     unittest.main()

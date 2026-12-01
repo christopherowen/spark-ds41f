@@ -525,11 +525,12 @@ index 3c485954e..0598885cb 100644
              continue_final_message=self.continue_final_message,
              documents=self.documents,
              reasoning_effort=reasoning_effort,
-@@ -672,7 +705,14 @@ class ChatCompletionRequest(OpenAIBaseModel):
+@@ -672,7 +705,18 @@ class ChatCompletionRequest(OpenAIBaseModel):
          # enable_thinking to false). For templates that don't declare the
          # variable, resolve_chat_template_kwargs filters it out harmlessly.
          user_kwargs = self.chat_template_kwargs or {}
 -        if reasoning_effort is not None and "enable_thinking" not in user_kwargs:
+-            extra_kwargs["enable_thinking"] = reasoning_effort != "none"
 +        if self.thinking is not None:
 +            # The DeepSeek API's top-level switch sets both template spellings,
 +            # so a reasoning_effort beside it cannot turn thinking back on.
@@ -537,11 +538,15 @@ index 3c485954e..0598885cb 100644
 +                enabled = self.thinking.type == "enabled"
 +                extra_kwargs["thinking"] = enabled
 +                extra_kwargs["enable_thinking"] = enabled
-+        elif reasoning_effort is not None and "enable_thinking" not in user_kwargs:
-             extra_kwargs["enable_thinking"] = reasoning_effort != "none"
++        elif reasoning_effort is not None:
++            enabled = reasoning_effort != "none"
++            if "enable_thinking" not in user_kwargs:
++                extra_kwargs["enable_thinking"] = enabled
++            if "thinking" not in user_kwargs:
++                extra_kwargs["thinking"] = enabled
  
          return ChatParams(
-@@ -791,6 +831,11 @@ class ChatCompletionRequest(OpenAIBaseModel):
+@@ -791,6 +835,11 @@ class ChatCompletionRequest(OpenAIBaseModel):
          if prompt_logprobs is None and self.echo:
              prompt_logprobs = self.top_logprobs
  
@@ -553,7 +558,7 @@ index 3c485954e..0598885cb 100644
          extra_args: dict[str, Any] = self.vllm_xargs if self.vllm_xargs else {}
          if self.kv_transfer_params:
              # Pass in kv_transfer_params via extra_args
-@@ -825,11 +870,11 @@ class ChatCompletionRequest(OpenAIBaseModel):
+@@ -825,11 +874,11 @@ class ChatCompletionRequest(OpenAIBaseModel):
              structured_outputs=self.extract_structured_outputs(),
              logit_bias=self.logit_bias,
              bad_words=self.bad_words,
@@ -567,7 +572,7 @@ index 3c485954e..0598885cb 100644
              routed_experts_prompt_start=self.routed_experts_prompt_start,
          )
  
-@@ -988,13 +1033,22 @@ class ChatCompletionRequest(OpenAIBaseModel):
+@@ -988,13 +1037,22 @@ class ChatCompletionRequest(OpenAIBaseModel):
          if not isinstance(data, dict):
              return data
  
