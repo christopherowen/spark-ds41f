@@ -71,7 +71,7 @@ logger = init_logger(__name__)
 
 Segment = _l2pf.Segment
 
-DEFAULT_PERSIST_L2 = 12 * 1024 * 1024  # 12 MiB on SM121 (GB10)
+DEFAULT_PERSIST_L2 = 0  # preserve driver default (4.5 MiB on GB10) unless overridden
 
 
 def _is_sm121() -> bool:

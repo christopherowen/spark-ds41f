@@ -31,7 +31,7 @@ unchanged; no device header or TileLang kernel changes):
 3. Wall-clock progressive idle backoff:
    Replace iteration-counted ROCE_IDLE_SPINS (20M) and flat 20 us
    nanosleep in both collective and P2P proxy loops with CLOCK_MONOTONIC_RAW
-   tiers: 0..2 ms spin -> 2..50 ms 20 us -> 50..250 ms 200 us -> >250 ms
+   tiers: 0..50 ms spin -> 50..150 ms 20 us -> 150..350 ms 200 us -> >350 ms
    deep sleep (default 3000 us, configurable via SPARKNET_ROCE_IDLE_SLEEP_US
    in 0..100000 us). Also apply PR_SET_TIMERSLACK=1 to the P2P proxy thread.
    Exceeds GB10 LPI-3 residency (2542 us) to restore deep CPU power gating
@@ -80,14 +80,14 @@ index 5a468de..dad9385 100644
 -// proxy hot across those gaps; sleeping there adds one scheduler wakeup to
 -// every collective on the graph's critical path.
 -#define ROCE_IDLE_SPINS 20000000
-+// Wall-clock idle backoff for the proxy polling loops. Model graphs leave
-+// sub-millisecond gaps between collectives; spin for 2 ms across active gaps,
-+// then step through 20 us and 200 us naps to a deep-idle sleep (default 3 ms,
-+// above deep CPU power-gating residency) configurable via
-+// SPARKNET_ROCE_IDLE_SLEEP_US.
-+#define ROCE_IDLE_SPIN_NS 2000000ull
-+#define ROCE_IDLE_SHORT_END_NS 50000000ull
-+#define ROCE_IDLE_MED_END_NS 250000000ull
++// Wall-clock idle backoff for the proxy polling loops. Active decode and
++// prefill steps leave multi-millisecond gaps (vocab, drafter, prefill chunks);
++// spin for 50 ms across active gaps, then step through 20 us and 200 us naps
++// to a deep-idle sleep (default 3 ms, above deep CPU power-gating residency)
++// configurable via SPARKNET_ROCE_IDLE_SLEEP_US.
++#define ROCE_IDLE_SPIN_NS 50000000ull
++#define ROCE_IDLE_SHORT_END_NS 150000000ull
++#define ROCE_IDLE_MED_END_NS 350000000ull
 +#define ROCE_IDLE_SHORT_US 20ull
 +#define ROCE_IDLE_MED_US 200ull
 +#define ROCE_IDLE_DEEP_DEFAULT_US 3000ull

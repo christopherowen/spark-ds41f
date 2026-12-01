@@ -78,7 +78,7 @@ def _make(kernel_call):
 
 
 _DECODE_SCORE_MAX_ROWS = 96
-_BLOCKMAX_MIN_ROWS = 16  # BlockMax-32 wins from M>=16 at >64K context
+_BLOCKMAX_MIN_ROWS = 97
 _DECODE_SCORE_ROW_GROUP = 3
 _PREFILL_SCORE_ROW_GROUP = 4
 

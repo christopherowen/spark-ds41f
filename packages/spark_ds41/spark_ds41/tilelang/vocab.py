@@ -2949,6 +2949,8 @@ def _cp_evict_layout(
     is_screen: bool,
 ) -> tuple[bool, bool]:
     """Return ``(enabled, a_async)`` for the streaming L2 evict-first vocab kernels."""
+    if is_screen and block_M <= 16:
+        return False, True
     step = GROUP * step_groups
     if (
         step_groups not in (1, 2)
