@@ -1,17 +1,20 @@
 #!/usr/bin/env bash
-# Install dgx-spark-fan-control v0.1.4 as a DKMS module, following its installation guide
-# (docs/installation.md at that tag). Run it on each node; it is safe to run again.
+# Install dgx-spark-fan-control v0.1.5 as a DKMS module, following its installation guide
+# (docs/installation.md at that tag), or upgrade an earlier version to it
+# (docs/maintenance.md). Run it on each node; it is safe to run again.
 #
-# Two steps are the operator's, and the script stops at each with the commands to run:
+# Three steps are the operator's, and the script stops at each with the commands to run:
 # enrolling the signing key under Secure Boot (a firmware screen at the node's console,
-# once), and naming that key in DKMS's system-wide signing settings.
+# once), naming that key in DKMS's system-wide signing settings, and unloading an
+# earlier version that is loaded.
 set -euo pipefail
 
-version=0.1.4
+version=0.1.5
 tag="v$version"
 module=dgx-spark-fan-control
 repo="https://github.com/christopherowen/dgx-spark-fan-control.git"
 guide="https://github.com/christopherowen/dgx-spark-fan-control/blob/$tag/docs/installation.md"
+upgrade_guide="https://github.com/christopherowen/dgx-spark-fan-control/blob/$tag/docs/maintenance.md"
 source_dir="$HOME/projects/dgx-spark-fan-control"
 user_keys="${DGX_MOK_DIR:-$HOME/.local/share/dgx-spark-fan-control/keys}"
 root_keys=/root/.local/share/dgx-spark-fan-control/keys
@@ -90,6 +93,34 @@ EOF
   fi
 fi
 
+# An earlier version is upgraded as its maintenance guide says: restore NVIDIA's curve
+# and unload the module between jobs (the operator's step), then drop the old version
+# from DKMS before the new one is added.
+loaded=$(cat /sys/module/dgx_ec_fan_control/version 2>/dev/null || true)
+if [ -n "$loaded" ] && [ "$loaded" != "$version" ]; then
+  cat >&2 <<EOF
+Version $loaded of the module is loaded. Between jobs, restore NVIDIA's fan curve and
+unload it, then run this script again:
+
+  sudo systemctl stop dgx-fan-control.service
+  sudo dgx-fan-control automatic
+  dgx-fan-control status                    # require state=0/12
+  sudo modprobe -r dgx_ec_fan_control
+
+Do not go on if the restore or the readback fails. Afterwards, start
+dgx-fan-control.service again if this node runs the performance curve.
+Guide: $upgrade_guide#update-this-projects-source
+EOF
+  exit 2
+fi
+registered=$(dkms status -m "$module" 2>/dev/null || true)
+for earlier in $(sed -n "s|^$module/\([^,: ]*\).*|\1|p" <<<"$registered" | sort -u); do
+  if [ "$earlier" != "$version" ]; then
+    echo "Removing version $earlier from DKMS; $version takes its place"
+    sudo dkms remove -m "$module" -v "$earlier" --all
+  fi
+done
+
 if ! installed_for ""; then
   destination="/usr/src/$module-$version"
   sudo install -d "$destination/kernel"
@@ -98,8 +129,8 @@ if ! installed_for ""; then
   sudo dkms add -m "$module" -v "$version"
 fi
 # The running kernel is the one that must build. The node's other kernels are built
-# where they can be: an older one this version does not compile against (one before
-# 6.12 lacks linux/unaligned.h) is reported and does not stop the install.
+# where they can be: one this version does not compile against is reported and does
+# not stop the install.
 running=$(uname -r)
 if ! installed_for "$running" installed; then
   if ! sudo dkms install -m "$module" -v "$version" -k "$running"; then
@@ -120,25 +151,40 @@ for mod_dir in /lib/modules/*; do
 done
 if [ "${#unbuilt[@]}" -gt 0 ]; then
   cat >&2 <<EOF
-Not built for ${unbuilt[*]} (DKMS names each build log above); version $version needs
-Linux 6.12 or later. The install continues for $running: fan control is absent only
-while the node is booted into one of those.
+Not built for ${unbuilt[*]} (DKMS names each build log above). The install continues
+for $running: fan control is absent only while the node is booted into one of those.
 EOF
 fi
 
 sudo install -D -m 0755 userspace/dgx_fan_control.py /usr/local/sbin/dgx-fan-control
-if ! sudo modprobe dgx_ec_fan_control; then
+unit() {
+  local vendor product board
   vendor=$(cat /sys/class/dmi/id/sys_vendor 2>/dev/null || echo unknown)
   product=$(cat /sys/class/dmi/id/product_name 2>/dev/null || echo unknown)
+  board=$(cat /sys/class/dmi/id/board_name 2>/dev/null || echo unknown)
+  echo "$vendor $product, board $board"
+}
+optional="Fan control is optional: the cluster serves and \`bin/spark bench\` measures without it, and
+\`bin/spark doctor --live\` reports its absence as a warning."
+if ! sudo modprobe dgx_ec_fan_control; then
   cat >&2 <<EOF
-The module is built and installed, but it did not load on this unit ($vendor $product).
-Version $version loads only where the firmware identifies an NVIDIA DGX Spark. Fan control
-is optional: the cluster serves and \`bin/spark bench\` measures without it, and
-\`bin/spark doctor --live\` reports its absence as a warning.
+The module is built and installed, but it did not load on this unit ($(unit)).
+Version $version loads on board P4242, under any vendor's name; the kernel log has the
+reason: sudo dmesg | grep -i dgx_ec
+$optional
 EOF
   exit 1
 fi
-dgx-fan-control status
+if ! dgx-fan-control status; then
+  cat >&2 <<EOF
+The module loaded, but it found no fan device it accepts on this unit ($(unit)).
+Before it binds it checks the firmware interface, the capabilities and both fan
+ranges, and it leaves the fans alone when one differs from a DGX Spark's; the kernel
+log names which: sudo dmesg | grep -i dgx_ec
+$optional
+EOF
+  exit 1
+fi
 
 sudo install -D -m 0644 systemd/dgx_ec_fan_control.conf /etc/modules-load.d/dgx_ec_fan_control.conf
 sudo install -D -m 0644 systemd/dgx-fan-control.service /etc/systemd/system/dgx-fan-control.service
