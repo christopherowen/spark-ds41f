@@ -1506,13 +1506,14 @@ index fb7d00e58..ca0d2e50c 100644
          if self.rank == 0:
              # If usage stat is enabled, collect relevant info.
              report_usage_stats(self.vllm_config)
-@@ -651,13 +680,34 @@ class Worker(WorkerBase):
+@@ -651,13 +680,35 @@ class Worker(WorkerBase):
      # FIXME(youkaichao & ywang96): Use TorchDispatchMode instead of memory pool
      # to hijack tensor allocation.
      def load_model(self, *, load_dummy_weights: bool = False) -> None:
 +        if preallocate := getattr(self, "_preallocate_contiguous_cuda_pool", None):
 +            preallocate()
          with (
++            _collective_cause(getattr(self, "_roce_failure", lambda: None)),
              self._maybe_get_memory_pool_context(tag="weights"),
              set_current_vllm_config(self.vllm_config),
 -            self._scoped_allocator_max_split(max_split_size_mb=_MAX_SPLIT_SIZE_MB),
@@ -1542,7 +1543,7 @@ index fb7d00e58..ca0d2e50c 100644
  
          if self._external_weight_charges.fallback_bytes:
              self.requested_memory = self._resolve_requested_memory()
-@@ -738,6 +788,13 @@ class Worker(WorkerBase):
+@@ -738,6 +789,13 @@ class Worker(WorkerBase):
  
      @torch.inference_mode()
      def determine_available_memory(self) -> int:
@@ -1556,7 +1557,7 @@ index fb7d00e58..ca0d2e50c 100644
          """Profiles the peak memory usage of the model to determine how much
          memory can be used for KV cache without OOMs.
  
-@@ -752,13 +809,45 @@ class Worker(WorkerBase):
+@@ -752,13 +810,45 @@ class Worker(WorkerBase):
          """
          maybe_apply_startup_plan(self)
  
@@ -1607,7 +1608,7 @@ index fb7d00e58..ca0d2e50c 100644
  
              msg = (
                  f"Initial free memory {format_gib(self.init_snapshot.free_memory)} "
-@@ -953,6 +1042,15 @@ class Worker(WorkerBase):
+@@ -953,6 +1043,15 @@ class Worker(WorkerBase):
      @instrument(span_name="Allocate KV cache")
      def initialize_from_config(self, kv_cache_config: KVCacheConfig) -> None:
          """Allocate GPU KV cache with the specified kv_cache_config."""
@@ -1623,7 +1624,7 @@ index fb7d00e58..ca0d2e50c 100644
          # Update local config with adjusted num blocks after profiling,
          # so that it's available to the warmup stage.
          self.cache_config.num_gpu_blocks = kv_cache_config.num_blocks
-@@ -962,10 +1060,12 @@ class Worker(WorkerBase):
+@@ -962,10 +1061,12 @@ class Worker(WorkerBase):
          # through the config.
          if kv_cache_config.kv_cache_layout is not None:
              record_kv_cache_layout(self.cache_config, kv_cache_config.kv_cache_layout)
@@ -1640,7 +1641,7 @@ index fb7d00e58..ca0d2e50c 100644
  
          # Init kv cache connector here, because it requires
          # `kv_cache_config`.
-@@ -973,7 +1073,10 @@ class Worker(WorkerBase):
+@@ -973,7 +1074,10 @@ class Worker(WorkerBase):
          # because `initialize_kv_cache` will inject kv cache groups not
          # related to kv cache connector (e.g. kv cache sharing layers).
          allocation_context = self._maybe_get_memory_pool_context(tag="kv_cache")
@@ -1652,7 +1653,7 @@ index fb7d00e58..ca0d2e50c 100644
              kv_cache_config = pad_kv_cache_segments(
                  kv_cache_config,
                  self.cache_config.get_resolved_kv_cache_layout(),
-@@ -1000,7 +1103,7 @@ class Worker(WorkerBase):
+@@ -1000,7 +1104,7 @@ class Worker(WorkerBase):
              else self._maybe_get_memory_pool_context(tag="runtime")
          )
          with runtime_pool:
@@ -1661,7 +1662,7 @@ index fb7d00e58..ca0d2e50c 100644
                  self.model_runner.initialize_kv_cache(
                      kv_cache_config,
                      kv_cache_allocation_context=allocation_context,
-@@ -1072,7 +1175,29 @@ class Worker(WorkerBase):
+@@ -1072,7 +1176,29 @@ class Worker(WorkerBase):
      def compile_or_warm_up_model(self) -> CompilationTimes:
          # Warmup forwards record expert load like real ones.
          with self.model_runner.eplb.suppress():
@@ -1692,7 +1693,7 @@ index fb7d00e58..ca0d2e50c 100644
  
      def _compile_or_warm_up_model(self) -> CompilationTimes:
          if self.cache_config.enable_extensible_kv_cache:
-@@ -1126,12 +1251,21 @@ class Worker(WorkerBase):
+@@ -1126,12 +1252,21 @@ class Worker(WorkerBase):
  
          # An extensible KV cache is sized from the peak of these full-batch
          # steps, so they also run when JIT warmup is off (enforce_eager).
@@ -1718,7 +1719,7 @@ index fb7d00e58..ca0d2e50c 100644
          if self.cache_config.enable_extensible_kv_cache:
              kv_cache = self.model_runner.extensible_kv_cache
              assert kv_cache is not None
-@@ -1159,6 +1293,23 @@ class Worker(WorkerBase):
+@@ -1159,6 +1294,23 @@ class Worker(WorkerBase):
          if not self.model_config.enforce_eager:
              with self._get_cudagraph_capture_context():
                  cuda_graph_memory_bytes = self.model_runner.capture_model()
@@ -1742,7 +1743,7 @@ index fb7d00e58..ca0d2e50c 100644
  
          # Compare actual vs estimated CUDA graph memory (if we did profiling)
          if (
-@@ -1234,7 +1385,11 @@ class Worker(WorkerBase):
+@@ -1234,7 +1386,11 @@ class Worker(WorkerBase):
  
              maybe_save_startup_plan(self, kv_cache_memory_bytes_to_requested_limit)
  
@@ -1755,7 +1756,7 @@ index fb7d00e58..ca0d2e50c 100644
              # Every PP rank runs an attention-bearing forward here, so lazily
              # built attention state is ready before the sync check below.
              max_num_reqs = min(
-@@ -1257,14 +1412,19 @@ class Worker(WorkerBase):
+@@ -1257,14 +1413,19 @@ class Worker(WorkerBase):
  
          # Reset the seed to ensure that the random state is not affected by
          # the model initialization and profiling.
@@ -1777,7 +1778,7 @@ index fb7d00e58..ca0d2e50c 100644
              from vllm.compilation.compiler_interface import (
                  trigger_inductor_lazy_init,
              )
-@@ -1273,7 +1433,11 @@ class Worker(WorkerBase):
+@@ -1273,7 +1434,11 @@ class Worker(WorkerBase):
  
          # All warmup is done — start monitoring for unexpected JIT
          # compilations that would cause latency spikes during inference.
@@ -1790,7 +1791,7 @@ index fb7d00e58..ca0d2e50c 100644
  
          # Unfreeze and run GC (also frees cyclic garbage objects since init_device),
          # then refreeze so that GC won't scan static objects (model weights, KV caches,
-@@ -1311,7 +1475,13 @@ class Worker(WorkerBase):
+@@ -1311,7 +1476,13 @@ class Worker(WorkerBase):
          # When JIT warmup is disabled (e.g. enforce_eager), runtime JIT
          # compilation is expected, so monitoring would only produce noise
          # (or spurious errors in "error" mode).
@@ -1805,7 +1806,7 @@ index fb7d00e58..ca0d2e50c 100644
              return
  
          from vllm.utils.jit_monitor import activate as activate_jit_monitor
-@@ -1509,7 +1679,10 @@ class Worker(WorkerBase):
+@@ -1509,7 +1680,10 @@ class Worker(WorkerBase):
      def sample_tokens(
          self, grammar_output: "GrammarOutput | None"
      ) -> ModelRunnerOutput | AsyncModelRunnerOutput:
@@ -1817,7 +1818,7 @@ index fb7d00e58..ca0d2e50c 100644
  
      @torch.inference_mode()
      @with_gpu_sync_check
-@@ -1526,9 +1699,14 @@ class Worker(WorkerBase):
+@@ -1526,9 +1700,14 @@ class Worker(WorkerBase):
  
          intermediate_tensors = None
          forward_pass = scheduler_output.total_num_scheduled_tokens > 0
@@ -1833,7 +1834,7 @@ index fb7d00e58..ca0d2e50c 100644
              tensor_dict, comm_handles, comm_postprocess = (
                  get_pp_group().irecv_tensor_dict(
                      all_gather_group=get_tp_group(),
-@@ -1545,7 +1723,10 @@ class Worker(WorkerBase):
+@@ -1545,7 +1724,10 @@ class Worker(WorkerBase):
                  comm_postprocess=comm_postprocess,
              )
  
@@ -1845,7 +1846,7 @@ index fb7d00e58..ca0d2e50c 100644
              output = self.model_runner.execute_model(
                  scheduler_output, intermediate_tensors
              )
-@@ -1554,7 +1735,8 @@ class Worker(WorkerBase):
+@@ -1554,7 +1736,8 @@ class Worker(WorkerBase):
              if isinstance(
                  output, ModelRunnerOutput | AsyncModelRunnerOutput | NoneType
              ):
@@ -1855,7 +1856,7 @@ index fb7d00e58..ca0d2e50c 100644
  
          assert isinstance(output, IntermediateTensors)
          parallel_config = self.vllm_config.parallel_config
-@@ -1895,7 +2077,15 @@ class Worker(WorkerBase):
+@@ -1895,7 +2078,15 @@ class Worker(WorkerBase):
              self.model_runner.on_target_weights_replaced()
  
      def shutdown(self) -> None:
