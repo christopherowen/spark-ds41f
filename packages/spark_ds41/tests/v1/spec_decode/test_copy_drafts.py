@@ -434,7 +434,10 @@ def test_kernels_replay_in_a_cuda_graph():
     idx_mapping = torch.tensor([3, 9, 0], dtype=torch.int64, device=DEVICE)
     n = idx_mapping.shape[0]
     sources = torch.empty((n, tlc.CHUNKS), dtype=torch.int64, device=DEVICE)
-    indexed_upto = torch.zeros((MAX_REQS, 1), dtype=torch.int32, device=DEVICE)
+    indexed_upto = torch.zeros(
+        (MAX_REQS, tlc.INDEX_STATE_COLUMNS), dtype=torch.int32, device=DEVICE
+    )
+    indexed_upto[:, 1] = 1
     hash_table = torch.zeros((MAX_REQS, tlc.HASH_TABLE_WIDTH), dtype=torch.int32, device=DEVICE)
     int_state, float_state = _state()
     chosen = torch.empty((n, tlc.CHOSEN_COLUMNS), dtype=torch.int32, device=DEVICE)

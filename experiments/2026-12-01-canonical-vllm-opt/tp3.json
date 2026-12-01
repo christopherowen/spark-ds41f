@@ -1,19 +1,19 @@
 {
-  "notes": "Canonical vLLM de7cf7f8cb5d + 9 seam patches + CUPTI-verified spark_ds41 optimizations (compact TP3 shared_down, M>=16 + prefill MoE SwiGLU fusion, warp-specialized MXFP8 prefill GEMMs with TileLang 0013 mbarrier double-arrive fix, mhc write_bf16=False, indexer LMEM/initcheck fixes, upgraded per-request CopyDrafter with exact-length ranking, geometric survival yield, and O(1) >32K 8-gram hash index, off-stream GPU-completion RoCE busy guard) + sparknet 0.6.0 event-driven futex RoCE proxy (-r65)",
+  "notes": "Canonical vLLM de7cf7f8cb5d + 9 seam patches + CUPTI-verified spark_ds41 optimizations (compact TP3 shared_down, M>=16 + prefill MoE SwiGLU fusion, warp-specialized MXFP8 prefill GEMMs with TileLang 0013 mbarrier double-arrive fix, mhc write_bf16=False, indexer LMEM/initcheck fixes, upgraded per-request CopyDrafter with exact-length ranking, geometric survival yield, and O(1) >32K 8-gram hash index, off-stream GPU-completion RoCE busy guard) + sparknet 0.6.0 event-driven futex RoCE proxy (-r66)",
   "extends": {
     "config": "releases/spark-ds41f-1126/cluster.json",
     "shape": "tp3-triangle"
   },
   "set": {
     "container": {
-      "image": "spark-ds41f:canonical-vllm-de7cf7f8-r65",
+      "image": "spark-ds41f:canonical-vllm-de7cf7f8-r66",
       "expected_labels": {
         "local.spark-ds41f.vllm.tree": "6f8cb7a1ba888ad2eaa8df61f29dfe020488bfb5",
         "local.spark-ds41f.nccl.tree": "bae6b6ad4d6c885814fc36115821dbd5232c4217",
         "local.spark-ds41f.tilelang.tree": "272ad5cae8234df9ceaacb93f93c8fb575510c34",
         "local.spark-ds41f.tile_kernels.tree": "cb2fa41c8af290204c81c547ed678ebf957cca53",
         "local.spark-ds41f.sparknet.tree": "6c987d1070bf65b9a7c823ceef8d370c46a22612",
-        "local.spark-ds41f.spark_ds41.tree": "a179bb2aeb0ef8c5ed000c2b04771670c7a6c854ee34eea0695d07babaf2ca6c"
+        "local.spark-ds41f.spark_ds41.tree": "fbc1ad314e9c8d22bdbffddcb777a13b970be012d2e5b7254e59d15f82aa5d86"
       }
     },
     "deployment": {
