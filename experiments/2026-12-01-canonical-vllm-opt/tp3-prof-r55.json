@@ -1,5 +1,5 @@
 {
-  "notes": "Cross-cluster CUPTI profile arm for r55 on tp3-triangle",
+  "notes": "Temp CUPTI gap profiler for tp3-prof-r55.json",
   "extends": {
     "config": "experiments/2026-11-28-canonical-vllm-rebase/tp3-dev.json"
   },
@@ -86,7 +86,7 @@
       "--renderer-num-workers",
       "8",
       "--profiler-config",
-      "{\"profiler\": \"torch\", \"torch_profiler_dir\": \"/cache/spark-ds41f/profiles/cupti-ab-r55\", \"torch_profiler_with_stack\": false, \"torch_profiler_record_shapes\": false, \"ignore_frontend\": true, \"torch_profiler_use_gzip\": true, \"torch_profiler_dump_cuda_time_total\": false}"
+      "{\"profiler\": \"torch\", \"torch_profiler_dir\": \"/cache/spark-ds41f/profiles/cupti-gap-r55\", \"torch_profiler_with_stack\": false, \"torch_profiler_record_shapes\": false, \"ignore_frontend\": true, \"torch_profiler_use_gzip\": true, \"torch_profiler_dump_cuda_time_total\": false}"
     ]
   }
 }
