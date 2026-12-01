@@ -652,6 +652,7 @@ def collect_manifest_data() -> dict[str, Any]:
                 "name": key,
                 "kind": item.get("kind"),
                 "upstream": item.get("upstream"),
+                "tracking_ref": item.get("tracking_ref"),
                 "version": item.get("version") or item.get("release_tag") or item.get("tag"),
                 "revision": item.get("revision") or item.get("source_revision"),
                 "patch_series": series,
@@ -885,7 +886,14 @@ def render_current_state_active_settings(data: dict[str, Any]) -> str:
         ),
         (
             "Sources",
-            f"Local Inference Lab `integration/karmic-kraken-beta` vLLM `{vllm_u['revision'][:8]}` + `{vllm_u['patch_series']}` ({vllm_u['patch_count']} patches, patch head `{vllm_u['patch_head'][:8]}`, tree `{vllm_u['tree'][:8]}`), TileLang {tl_u['version']} ({tl_u['patch_count']} patches), TileKernels {tk_u['version']} ({tk_u['patch_count']} patch), sparknet {sn_u['version']} ({sn_u['patch_count']} {'patch' if sn_u['patch_count'] == 1 else 'patches'}), NCCL 2.30.7 ({nccl_u['patch_count']} {'patch' if nccl_u['patch_count'] == 1 else 'patches'}, tree `{nccl_u['tree'][:8]}`){cuda_note}; direct checkpoint loader (`--load-format direct`, vLLM 0499, `VLLM_PLUGINS` empty)",
+            (
+                (
+                    f"Canonical `vllm-project/vllm` `{vllm_u['revision'][:8]}` + `{vllm_u['patch_series']}` ({vllm_u['patch_count']} patches, patch head `{vllm_u['patch_head'][:8]}`, tree `{vllm_u['tree'][:8]}`) + `packages/spark_ds41`"
+                    if "vllm-project/vllm" in (vllm_u.get("upstream") or "")
+                    else f"Local Inference Lab `integration/karmic-kraken-beta` vLLM `{vllm_u['revision'][:8]}` + `{vllm_u['patch_series']}` ({vllm_u['patch_count']} patches, patch head `{vllm_u['patch_head'][:8]}`, tree `{vllm_u['tree'][:8]}`)"
+                )
+                + f", TileLang {tl_u['version']} ({tl_u['patch_count'] or 0} {'patch' if (tl_u['patch_count'] or 0) == 1 else 'patches'}), TileKernels {tk_u['version']} ({tk_u['patch_count'] or 0} {'patch' if (tk_u['patch_count'] or 0) == 1 else 'patches'}), sparknet {sn_u['version']} ({sn_u['patch_count'] or 0} {'patch' if (sn_u['patch_count'] or 0) == 1 else 'patches'}), NCCL {(nccl_u.get('version') or nccl_u.get('tracking_ref') or '2.30.7').lstrip('v')} ({nccl_u['patch_count'] or 0} {'patch' if (nccl_u['patch_count'] or 0) == 1 else 'patches'}, tree `{nccl_u['tree'][:8]}`){cuda_note}; direct checkpoint loader (`--load-format direct`, `VLLM_PLUGINS` empty)"
+            ),
         ),
         (
             "Image",

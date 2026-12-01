@@ -1,21 +1,24 @@
 # Image build
 
-`docker/Dockerfile` builds the promoted image: Local Inference Lab's
-karmic-kraken-beta vLLM and B12X (while the lock lists it; see
-[Locks without B12X](#locks-without-b12x)) with the local patch series, plus TileLang,
-DeepSeek's TileKernels and sparknet for the promoted TileLang kernel family
-(the `runtime-tilelang-sparknet` stage), on the canonical
-vLLM ARM64 nightly `af1c0149`. Only vLLM's `_C_stable_libtorch` and
-`_moe_C_stable_libtorch` are rebuilt, for SM121, and NCCL 2.30.7 (the base
-image's version) is rebuilt from its release tag with `patches/nccl`, replacing
-the wheel's `libnccl.so.2`; the image build checks the installed library's
-version and checksum. The CUDA toolkit is the base image's CUDA 13.0.2 unless the lock
-selects another ([CUDA toolkit](#cuda-toolkit)). FlashInfer 0.6.18.post1 comes from the
-base image. The r1 and r2 images came from the same recipe in
-`experiments/2026-09-23-karmic-kraken-reference/`; r3 was the first built by
-`bin/spark build`. Images are tagged `spark-ds41f:<vLLM base>-<release>` (for example
-`spark-ds41f:19f2c20ed4d6-MMDD`); images before the release after spark-ds41f-1022 were
-tagged `vllm-ds41f-kkref:*`, and their tags stay as built.
+`docker/Dockerfile` builds the serving image from the pinned sources in the
+selected `upstreams.lock.json` and patch series:
+
+- **Canonical builds (`candidate-78` onward, `runtime-core-canonical`):** starts
+  from `docker.io/vllm/vllm-openai:cu135-nightly` (native CUDA 13.5, PyTorch 2.16,
+  Python 3.14, FlashInfer), overlays canonical `vllm-project/vllm` with thin seam
+  patches, installs the in-repo `packages/spark_ds41` wheel, rebuilds NCCL
+  `v2.32.3-1` with switchless-ring patches, and layers TileLang `v0.1.16`,
+  DeepSeek's TileKernels, and `sparknet` (`runtime-tilelang-sparknet`).
+- **Historical release builds (`spark-ds41f-1126` and earlier):** start from the
+  `af1c0149` nightly base image (`runtime-core` / `runtime-core-cuda-13-5`),
+  rebuild vLLM's `_C_stable_libtorch` and `_moe_C_stable_libtorch` extensions for
+  SM121 against CUTLASS headers, rebuild NCCL `2.30.7`, and layer TileLang,
+  TileKernels, and `sparknet` (historical locks `<= 1025` also supported the
+  retired `runtime` B12X stage).
+
+Release images are tagged `spark-ds41f:<release>` (for example `spark-ds41f:1126`,
+`spark-ds41f:1202`), and release candidates are tagged `spark-ds41f:candidate-<N>`
+(for example `spark-ds41f:candidate-78`). Historical pre-`1025` tags stay as built.
 
 ```sh
 bin/spark build prepare        # create or repair the build directory

@@ -17,13 +17,10 @@ step (``gather_partial_state``, which must finish before ``compress`` overwrites
 slots). ``compress`` also saves each request's latest ``page`` positions of the step
 (value and gate) to their ring slots, so a slot holds its latest position.
 
-This replaced B12X's ``mla_compress`` (one 128-thread block per token of the whole
-batch capacity every call, then a pending-ring commit vLLM never reads) and vLLM's two
-Triton ring kernels (the load, and the save over the whole capacity): two launches
-sized by the step. One warp owns a token, 16
-values a lane, and reduces its sum of squares with warp shuffles. ``exp`` and
-``rsqrt`` are the FP32 library functions, as the reference computes them (B12X used
-fast approximations).
+Two launches sized by the step handle partial-state gather and compression.
+One warp owns a token, 16 values a lane, and reduces its sum of squares with
+warp shuffles. ``exp`` and ``rsqrt`` are the FP32 library functions, matching
+DeepSeek's reference arithmetic.
 """
 
 # No `from __future__ import annotations`: TileLang reads the prim_func

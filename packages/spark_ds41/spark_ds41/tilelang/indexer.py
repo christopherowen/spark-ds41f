@@ -1767,8 +1767,8 @@ def mxfp4_quantize_v41(
     """MXFP4-quantize ``[rows, 128]`` BF16 vectors, one thread per 32-value group.
 
     Each group's UE8M0 scale is ``pow2_ceil(max(amax, 6 * 2^-126) * fp32(1/6))``
-    and its values round to nearest even E2M1, as B12X's quantizer does, so
-    both backends see identical index queries and keys. With ``rope_heads > 0``,
+    and its values round to nearest even E2M1 so index queries and keys match
+    the DeepSeek-V4.1 MXFP4 quantizer specification. With ``rope_heads > 0``,
     the trailing ``rope_dim`` columns of each head are rotated in registers at
     ``Positions`` (``rope_kernel``'s GPT-J interleaved ``ieee_fmaf`` arithmetic)
     before quantization. The output is either contiguous (``Q`` ``[rows, 64]``

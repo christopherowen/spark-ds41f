@@ -14,10 +14,10 @@ are skipped):
   (IEEE division) rounded to E4M3, saturating; the values are divided by its
   decoded value (a rounded reciprocal would move exact E2M1 midpoints off their
   ties-to-even) and converted by ``cvt.rn.satfinite.e2m1x2.f32`` (nearest even,
-  saturating), B12X's instruction.
+  saturating).
 
-The arithmetic is B12X's ``write_cache`` for ``cache_format="deepseek_v41"``,
-step for step, so the records are the same bytes.
+The arithmetic implements the ``deepseek_v41`` paged KV-cache record layout
+bit-for-bit.
 """
 
 # No `from __future__ import annotations`: TileLang reads the prim_func
@@ -38,8 +38,8 @@ _E4M3_MAX = 448.0
 _WORD = {"swa": (4, T.uint32, torch.uint32), "indexed": (2, T.uint16, torch.uint16)}
 _PER_THREAD = 4
 
-# Four FP32 values to four E4M3 bytes or E2M1 codes, first value lowest: B12X's
-# paired conversions in its operand order (the second source fills the low half).
+# Four FP32 values to four E4M3 bytes or E2M1 codes, first value lowest:
+# paired PTX conversions (the second source operand fills the low half).
 _CVT_HEADER = r"""
 __device__ __forceinline__ unsigned int dsv41_e4m3x4(float v0, float v1,
                                                     float v2, float v3) {

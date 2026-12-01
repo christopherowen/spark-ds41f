@@ -724,17 +724,19 @@ fork when one exists; this deployment repository is neither.
 Active serving and build upstreams (see [docs/upstreams.md](docs/upstreams.md) for
 the full diagram, lock keys, and contribution flow):
 
-- **vLLM**: `local-inference-lab/vllm` (`integration/karmic-kraken-beta`; canonical
-  `vllm-project/vllm` main is parked) + the release's ordered vLLM patch series.
-- **Kernels & compiler**: `tile-ai/tilelang` (`0.1.15`, SM120/SM121 patches) and
-  `deepseek-ai/TileKernels` (`2.0.0`); B12X (`local-inference-lab/b12x`) was retired
-  completely in `spark-ds41f-1120` (`vLLM 0802`).
+- **vLLM & runtime package**: promoted `spark-ds41f-1126` uses
+  `local-inference-lab/vllm` (`integration/karmic-kraken-beta`); `candidate-78`
+  onward rebases onto canonical `vllm-project/vllm` (`main`) with thin seam
+  patches plus the standalone `packages/spark_ds41` wheel.
+- **Kernels & compiler**: `tile-ai/tilelang` (`v0.1.16` on `candidate-78`, `0.1.15`
+  on `1126`, with SM120/SM121 patches) and `deepseek-ai/TileKernels` (`2.0.0`).
 - **Networking**: [dgx-spark-networking](https://github.com/christopherowen/dgx-spark-networking)
-  (`sparknet`, one-shot RoCE collectives and PP P2P) and `NVIDIA/nccl` (`v2.30.7-1`,
-  SM121 rebuild with `patches/nccl`).
-- **CUDA / CUTLASS foundation**: `docker.io/vllm/vllm-openai` runtime base, hash-locked
-  `CUDA 13.5.37` `.deb` toolkit layer, `NVIDIA/cutlass` `v4.7.1`, and locked ARM64
-  CuTe DSL wheels.
+  (`sparknet`, one-shot RoCE collectives and PP P2P) and `NVIDIA/nccl`
+  (`v2.32.3-1` on `candidate-78`, `v2.30.7-1` on `1126`, SM121 rebuild with
+  switchless-ring patches).
+- **CUDA / CUTLASS foundation**: `docker.io/vllm/vllm-openai` runtime base
+  (`cu135-nightly` native CUDA 13.5 / PyTorch 2.16 on `candidate-78`; hash-locked
+  CUDA `13.5.37` `.deb` layer + `NVIDIA/cutlass` `v4.7.1` on `1126`).
 - **Weights & host tools**: unchanged `deepseek-ai/DeepSeek-V4.1-Flash` (`1017`),
   optional pinned `msuiche` GLP-27 steering vector (`config/cluster.json`),
   [dgx-spark-memory-saver](https://github.com/christopherowen/dgx-spark-memory-saver)
@@ -746,22 +748,21 @@ Repositories that are useful for ideas but are not build inputs are kept separat
 
 ## Build and runtime identity
 
-`bin/spark build` builds the promoted image from the pinned sources in
-`upstreams.lock.json` and the patch series ([docker/README.md](docker/README.md)),
+`bin/spark build` builds the image from the pinned sources in the selected
+`upstreams.lock.json` and patch series ([docker/README.md](docker/README.md)),
 and one content-addressed OCI digest runs across every node of the configured shape
-(one to eight Sparks).
-
-Canonical vLLM main is parked; the serving sources are Local Inference Lab's
-`integration/karmic-kraken-beta` vLLM, TileLang, DeepSeek's TileKernels, sparknet,
-and NCCL 2.30.7, with the ordered local patch series
-([docs/upstreams.md](docs/upstreams.md)).
+(one to eight Sparks). See [docs/upstreams.md](docs/upstreams.md) for the active
+canonical `vllm-project/vllm` + `packages/spark_ds41` stack and historical release
+provenance.
 
 ## License
 
 spark-ds41f is licensed under the [Apache License 2.0](LICENSE).
 
-Files copied from upstream projects keep their own copyright and license
-headers. These are the vLLM and B12X sources in experiment overlays and bundles,
-and in `docs/serving-audit-2026-10-01/sources`. Each patch series changes its
-upstream's code under that project's license. The upstreams are listed in
+Files copied or ported from upstream projects keep their own copyright and license
+headers — including the Apache-2.0 `direct_io` and `engram_rows` loader modules
+in `packages/spark_ds41/spark_ds41/` (ported from `local-inference-lab/b12x` at
+`236ddff04a5f`), historical experiment overlays and bundles, and
+`docs/serving-audit-2026-10-01/sources`. Each patch series changes its upstream's
+code under that project's license. The upstreams are listed in
 [docs/upstreams.md](docs/upstreams.md).

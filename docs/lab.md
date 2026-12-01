@@ -340,7 +340,8 @@ trees goes to `results/private/lab/overlays-<run>.txt`.
 
 ## Kernel-lab bundles
 
-A bundle is a directory holding `candidate.json` and `overlay/{vllm,b12x}/<package path>`.
+A bundle is a directory holding `candidate.json` and `overlay/{vllm,spark_ds41}/<package path>`
+(historical pre-1120 bundles also used `overlay/b12x/`).
 Overlay files are mounted over `<root>/<package>/<package>/...`, where `<root>` is the
 image's source root: the parent of the vLLM tree on its `PYTHONPATH`
 (`/opt/spark-ds41f/candidate` from the release after spark-ds41f-1022,
@@ -352,7 +353,7 @@ image's source root: the parent of the vLLM tree on its `PYTHONPATH`
   from `~/spark-lab/inputs`, then from the node's checkout;
 - `sync`: inputs that are not in Git, copied to `~/spark-lab/inputs` on the other nodes;
 - `variant_configs`: configurations allowed more than one row group, such as production;
-- `workdir`: the container working directory, relative to the source root (default `b12x`);
+- `workdir`: the container working directory, relative to the source root (default `vllm`; historical bundles defaulted to `b12x`);
   a bundle recorded with an absolute directory keeps it;
 - `verdict`: `"exit"` for a test-suite bundle, such as pytest over the image's own
   `<root>/vllm/tests`. It passes on exit status 0 with tests passed and none

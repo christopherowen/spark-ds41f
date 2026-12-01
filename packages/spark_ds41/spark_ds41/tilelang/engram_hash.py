@@ -15,10 +15,9 @@ token 2). Heads 0-7 hash 2-grams, 8-15 3-grams and 16-23 4-grams::
     mixed = XOR over lags < order of source[lag] * multiplier[l, lag]
     hash  = mixed mod prime[l, h] + offset[l, h]
 
-Tokens past the step's live count hash to -1. The arithmetic is B12X's Engram hash
-(compress, request ids and hash in three Triton launches per layer, after vLLM's
-metadata copy); here each block hashes one token for every layer and head, and the
-first block also publishes the request and live token counts.
+Tokens past the step's live count hash to -1. Each block hashes one token for
+every layer and head in a single launch, and the first block also publishes
+the request and live token counts.
 """
 
 # No `from __future__ import annotations`: TileLang reads the prim_func

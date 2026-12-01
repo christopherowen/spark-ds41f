@@ -2,7 +2,7 @@
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
 """TileLang vocabulary heads: the exact 12-bit packed BF16 head and BF16 heads.
 
-The packed row layout is B12X's: ``K`` sign-and-mantissa bytes, then ``K / 2``
+The packed row layout stores ``K`` sign-and-mantissa bytes, then ``K / 2``
 code bytes. Byte ``j`` of a 128-column group's 64 code bytes holds the 4-bit
 exponent code of column ``j`` in its low nibble and of column ``j + 64`` in its
 high nibble; code 0 is exponent 0 and code ``c`` is ``base + c - 1``. The rare

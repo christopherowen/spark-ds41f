@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
-"""Vocabulary heads stored in B12X's exact 12-bit packed BF16 form.
+"""Vocabulary heads stored in an exact 12-bit packed BF16 form.
 
 The checkpoint's BF16 head loads unchanged; after loading it is packed, in
 its own storage, into one sign-and-mantissa byte plus a 4-bit exponent code
@@ -9,9 +9,8 @@ exception list. Packing
 verifies that every bit round-trips and refuses otherwise, so the served head
 is the checkpoint tensor in 75% of the bytes, not an approximation.
 
-The packed head runs only through the logits processor's vocabulary
-projection, which reads the packed bytes directly: B12X's prepared projection,
-or TileLang's with the TileLang linear backend.
+The packed head runs only through the logits processor's TileLang vocabulary
+projection, which reads the packed bytes directly.
 """
 
 import importlib.util
@@ -178,7 +177,7 @@ class PackedBf16LmHeadMethod(QuantizeMethodBase):
     ) -> torch.Tensor:
         raise RuntimeError(
             "A packed BF16 LM head runs only through the logits processor's "
-            "vocabulary projection (linear backend b12x or tilelang, no bias)."
+            "vocabulary projection (linear backend tilelang, no bias)."
         )
 
     def embedding(self, layer: torch.nn.Module, input_: torch.Tensor) -> torch.Tensor:

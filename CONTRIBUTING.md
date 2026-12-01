@@ -1,13 +1,14 @@
 # Contributing
 
-This repository owns deployment composition, configuration, experiments, and
-evidence. It does not replace the vLLM, B12X, FlashInfer, or CUTLASS projects.
+This repository owns deployment composition, configuration, the `spark_ds41`
+runtime package (`packages/spark_ds41/`), experiments, and evidence. It does not
+replace the vLLM, TileLang, SparkNet, NCCL, FlashInfer, or CUTLASS projects.
 
-For a deployment change, open a branch here and follow `docs/methodology.md`. For
-source work, first identify the owner in `upstreams.lock.json`, prepare that tree
-with `bin/spark upstream prepare NAME`, and create one narrowly scoped branch in
-the appropriate source fork. Do not combine unrelated vLLM and B12X changes into
-one upstream contribution.
+For a deployment or `spark_ds41` change, open a branch here and follow
+`docs/methodology.md`. For upstream source work, first identify the owner in
+`upstreams.lock.json`, prepare that tree with `bin/spark upstream prepare NAME`,
+and create one narrowly scoped branch in the appropriate source fork. Do not
+combine unrelated changes across upstream projects into one contribution.
 
 Remote names have fixed meanings:
 

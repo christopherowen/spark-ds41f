@@ -12,8 +12,8 @@ stream:
   so no kernel after it reads stale rows. One wait per table and step: polling host
   memory from every gather block cost about 0.5 us a block.
 - the gather: one block per (column, token) of this rank's hash columns dequantizes
-  the row as b12x's Engram lookup does (the value times its E8M0 scale, 2^-127 for
-  byte 0 and NaN for 255, rounded to BF16) into the token's slice of the column, the
+  each E4M3 row (the value times its E8M0 scale, 2^-127 for byte 0 and NaN for
+  255, rounded to BF16) into the token's slice of the column, the
   rank's columns side by side. A token past the step, or a row outside this rank's
   shard, loads nothing and writes zeros (the reader leaves those slots untouched).
 - the release: one thread writes the step it gathered into the control block, so the

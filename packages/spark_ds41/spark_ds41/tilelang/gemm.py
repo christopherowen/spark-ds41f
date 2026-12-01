@@ -2651,12 +2651,10 @@ def bf16_shards(N: int, K: int, block_N: int = 64, block_K: int = 64) -> int:
 DECODE_TILE_ROWS = (16, 32, 48, DECODE_ROWS)
 
 # Decode tiles of the block-32 FP8 projections by (N, K) and tile height, from
-# the kernel-lab sweep on GB10 at the TP4 serving shapes: whole calls with the
-# activation cast against B12X's block_fp8_linear, with the weight warm in L2,
-# cold, and racing its own L2 prefetch; each tile is the one whose worst ratio
-# to B12X over the three is lowest. Every field only changes speed: each tile
-# accumulates K in the same order, so a row's bits do not depend on the tile
-# or on prefill.
+# the kernel-lab sweep on GB10 at serving shapes: whole calls including the
+# activation cast, across L2-warm, cold, and L2-prefetched regimes. Every field
+# only changes speed: each tile accumulates K in the same order, so a row's bits
+# do not depend on the tile or on prefill.
 # Decode Q-B (8192 x 1280), indexer Q-B (4096 x 1280), WO-B
 # (5120 x 3072/2048/1024), shared_up (1536..640 x 5120), and DSpark
 # main_proj TP4..TP8 shards (1280..640 x 15360) pack their [N, K] weights into
@@ -2908,7 +2906,7 @@ DECODE_FP8_CONFIGS: dict[tuple[int, ...], dict[int, dict]] = {
 # on 48 SMs). They split K for decode rows up to SPLIT_DECODE_ROWS, write FP32
 # partials and add them in shard order; their prefill GEMM accumulates the same
 # shards in the same order, so a row's bits do not depend on the batch. Shard
-# counts and tiles come from the kernel lab against B12X at the TP4 shapes.
+# counts and tiles come from the GB10 kernel-lab sweeps.
 SPLIT_DECODE_ROWS = 128
 SPLIT_FP8: dict[tuple[int, int], dict] = {
     # TP4 DSpark context KV: the fused Q-A/KV weight's KV rows. Decode tiles by row
@@ -2933,7 +2931,7 @@ SPLIT_BF16: dict[tuple[int, int], dict] = {
     # (PARTIAL_ROW_TILES) to the one-launch split-K's block_N, num_stages and
     # threads, which only change speed; block_K stays 64, since blocked
     # accumulation adds one block at a time.
-    # Decode tiles: window 5's sweep, the lowest worst warm/cold ratio to B12X.
+    # Decode tiles from the GB10 warm/cold sweep.
     (1024, 5120): dict(
         shards=5,
         blocked=True,

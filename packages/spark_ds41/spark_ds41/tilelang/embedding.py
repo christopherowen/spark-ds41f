@@ -528,7 +528,7 @@ class TileLangEmbeddingMethod(UnquantizedEmbeddingMethod):
     lookup in TileLang (``VocabParallelEmbedding``'s fused path).
 
     After loading, BF16 tables whose width is divisible by 128 are packed in-place
-    into B12X/TileLang's exact 12-bit representation (75% of BF16 bytes) and decoded
+    into TileLang's exact 12-bit representation (75% of BF16 bytes) and decoded
     on the fly during lookup.
     """
 

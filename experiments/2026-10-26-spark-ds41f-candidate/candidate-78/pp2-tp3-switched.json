@@ -1,0 +1,31 @@
+{
+  "notes": "candidate-78 at pp2-tp3-switched: canonical vLLM de7cf7f8cb5d + 9 seam patches + packages/spark_ds41 + TileLang v0.1.16 (0013 ws mbarrier fix) + sparknet v0.6.0 (event-driven futex RoCE proxy) + NCCL v2.32.3-1",
+  "extends": {
+    "config": "releases/spark-ds41f-1126/cluster.json",
+    "shape": "pp2-tp3-switched"
+  },
+  "set": {
+    "container": {
+      "image": "spark-ds41f:candidate-78",
+      "expected_labels": {
+        "local.spark-ds41f.vllm.tree": "6f8cb7a1ba888ad2eaa8df61f29dfe020488bfb5",
+        "local.spark-ds41f.nccl.tree": "bae6b6ad4d6c885814fc36115821dbd5232c4217",
+        "local.spark-ds41f.tilelang.tree": "272ad5cae8234df9ceaacb93f93c8fb575510c34",
+        "local.spark-ds41f.tile_kernels.tree": "cb2fa41c8af290204c81c547ed678ebf957cca53",
+        "local.spark-ds41f.sparknet.tree": "6c987d1070bf65b9a7c823ceef8d370c46a22612",
+        "local.spark-ds41f.spark_ds41.tree": "62facc1ece60597a555a158cb56b8e6e9b770c318322925cc5afd560cc40b395"
+      }
+    },
+    "upstreams_config": "experiments/2026-10-26-spark-ds41f-candidate/candidate-78/upstreams.lock.json",
+    "environment": {
+      "NCCL_COLLNET_ENABLE": "0",
+      "NCCL_GIN_ENABLE": "0",
+      "NCCL_MNNVL_ENABLE": "0",
+      "NCCL_PAT_ENABLE": "0",
+      "NCCL_RMA_DISABLE": "1",
+      "NCCL_RUNTIME_CONNECT": "1",
+      "SPARKNET_ROCE_HOST_WAKE": "1",
+      "VLLM_SHARE_PYNCCL_COMMS": "1"
+    }
+  }
+}

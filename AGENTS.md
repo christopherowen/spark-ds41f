@@ -43,7 +43,8 @@ like it back, and offer to prepare it:
 1. Preferred: a pull request to `christopherowen/spark-ds41f`, one change per
    request, with an `experiments/YYYY-MM-DD-short-name/` record (base commit, the
    one variable, exact commands, every run including unfavourable ones). See
-   `CONTRIBUTING.md` for where source changes to vLLM or B12X go.
+   `CONTRIBUTING.md` for where source changes to vLLM, TileLang, SparkNet, or
+   `packages/spark_ds41` go.
 2. Otherwise an issue: what changed, the diff or a link to the branch, the base
    commit and the numbers.
 
@@ -170,7 +171,8 @@ owners, and restore every node in a serving group together before releasing it.
 
 ## Upstream work
 
-Never make durable changes in exported vLLM or B12X trees. Start from the commit in
+Never make durable changes in exported upstream trees (vLLM, TileLang, SparkNet,
+or NCCL). Start from the commit in
 `upstreams.lock.json`, apply the ordered patch series, and work on a named branch.
 Prepared trees under `.work/upstreams/` and `.work/build/` are disposable, not sources
 of truth.

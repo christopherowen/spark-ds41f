@@ -4,11 +4,9 @@
 
 One image is evaluated per call; every kernel takes the image's live rows as a
 dynamic dimension, so a capacity-sized workspace serves any grid and one compiled
-kernel serves every image size. The arithmetic of each elementwise and row-wise
-operation is that of the B12X kernels this port replaced (``b12x.norm.vision`` and
-``b12x.norm.hyperconnection``, which are no longer installed), with each rounding
-written out (``T.fma``, ``T.fmul``, ``T.ieee_*``) so the compiler cannot contract or
-reorder it:
+kernel serves every image size. Each rounding in the elementwise and row-wise
+operations is written out explicitly (``T.fma``, ``T.fmul``, ``T.ieee_*``) so
+the compiler cannot contract or reorder it:
 
 - ``pad_columns``: rows of ``width`` BF16 values copied into ``padded``-wide rows
   whose tail is zero (the patch embedding's 588 columns become 640, whole K tiles,
@@ -20,18 +18,16 @@ reorder it:
   chain of every step rounded 0.7% of the outputs of a K = 9216 row away from the
   correctly rounded value, and twice as many as cuBLAS's at K = 2816.) A row's bits
   do not depend on the tile shape. With
-  ``bias`` the BF16 bias is added in FP32 before the one rounding to BF16, as
-  B12X's projections do; with ``gelu`` the rounded biased value goes through GELU
-  (below) in the same epilogue.
+  ``bias`` the BF16 bias is added in FP32 before the one rounding to BF16;
+  with ``gelu`` the rounded biased value goes through GELU (below) in the same
+  epilogue.
 - ``swiglu_linear``: the MLP's gate and up projections of one column block in one
   CTA (two blocked accumulations sharing the activation tile), each rounded to
-  BF16 as B12X's GEMM stores them, then B12X's vision SwiGLU (limit infinite, so no
-  clamp): ``silu = g * (1 / (1 + __expf(-g)))`` (CuTe's ``exp(..., fastmath=True)``,
-  an IEEE reciprocal), rounded to BF16, times ``u``, rounded to BF16. The
-  ``[rows, 2I]`` gate/up tensor is never stored.
-- ``gemv``: images of at most ``GEMV_ROWS`` rows (and merged rows), B12X's SIMT
-  projection (``SmallNGemvKernel``, the plan B12X runs below nine rows) to the
-  rounding: one 128-thread CTA an output column and eight rows; thread ``t`` adds
+  BF16, then vision SwiGLU (limit infinite, so no clamp):
+  ``silu = g * (1 / (1 + __expf(-g)))`` (an IEEE reciprocal), rounded to BF16,
+  times ``u``, rounded to BF16. The ``[rows, 2I]`` gate/up tensor is never stored.
+- ``gemv``: images of at most ``GEMV_ROWS`` rows (and merged rows), SIMT
+  projection: one 128-thread CTA an output column and eight rows; thread ``t`` adds
   ``w * x`` by FMA from zero over the 8-wide K vectors ``t, t + 128, ...``, elements
   in order (single elements ``t, t + 128, ...`` when K is not whole vectors, the
   588-wide patches); a butterfly over each warp, the four warp sums in one warp's
@@ -44,34 +40,30 @@ reorder it:
   ``erff`` belongs to the toolkit that compiles the caller, and GELU's
   ``1 + erff`` cancels, so one FP32 step moves a BF16 rounding (a kernel compiled
   with CUDA 13.5 beside a torch built with CUDA 13.0 differed at seven BF16
-  inputs between -3.14 and -5.35). B12X evaluates the formula with CuTe's ``erf``,
-  whose last bits are not CUDA's ``erff`` either: 21 of 327680 aligner outputs
-  differ from B12X's (DeepSeek's reference semantics over production's bits).
-- ``rope_qkv``: B12X's 2-D split-half rotation of q and k, in place in the fused
+  inputs between -3.14 and -5.35).
+- ``rope_qkv``: 2-D split-half rotation of q and k, in place in the fused
   projection's output (v stays where it is; attention reads all three there). Pair
   ``j`` of a head (columns ``j`` and ``j + head_dim / 2``) rotates by
   ``position * inv_freq[j % (head_dim / 4)]``, the position being the patch's row
   for ``j < head_dim / 4`` and its column otherwise, with the accurate ``cosf`` and
   ``sinf`` of that FP32 product (a row's 32 angles are computed once, in shared
-  memory). Each output is one FMA over the other term's rounded product, as nvcc
-  and libNVVM contract B12X's ``q0 * cos + sign * q1 * sin`` (the left product is
-  fused): ``first' = fma(first, cos, -(second * sin))``,
+  memory). Each output is one FMA over the other term's rounded product:
+  ``first' = fma(first, cos, -(second * sin))``,
   ``second' = fma(second, cos, first * sin)``, each rounded to BF16.
 - ``attention``: bidirectional softmax attention over the image's rows, one CTA a
   query tile and head: FP32 scores, an online softmax in base 2 (scale folded),
   BF16 probabilities into the value MMA, FP32 accumulation, one division at the
   end. Key columns past the live rows are masked after the score MMA, and loads
   past the live rows read zeros, so stale capacity rows (NaN included) never
-  contribute. Not B12X's bits (its accumulation order is its own): gated against
-  DeepSeek's FP64 softmax attention.
-- ``add_norm``: B12X's residual add (``bf16(float(x) + float(branch))``) and its
+  contribute; gated against DeepSeek's FP64 softmax attention.
+- ``add_norm``: residual add (``bf16(float(x) + float(branch))``) and
   grouped RMSNorm (eps 1e-6, no zero-centering) of the rounded sum, in one launch.
-  The reduction is B12X's to the rounding: 256 threads a row; thread ``t`` adds
+  The reduction uses 256 threads a row; thread ``t`` adds
   the squares of columns ``t, t + 256, ...`` in order with FMAs from zero; a
   butterfly over the warp's lanes (xor 1, 2, 4, 8, 16); the eight warp sums
   through shared memory into one warp's lanes 0-7 (zeros elsewhere) and the same
-  butterfly; ``rsqrt(sum / width + eps)`` (``rsqrtf``, the MUFU approximation, as
-  CuTe's ``rsqrt``); each output ``bf16((x * inverse) * (0 + weight))``.
+  butterfly; ``rsqrt(sum / width + eps)`` (``rsqrtf``); each output
+  ``bf16((x * inverse) * (0 + weight))``.
   TileKernels' RMSNorm (``tilelang/norm.py``) sums in another order (128 threads,
   even/odd accumulators over 16-byte vectors), so it is not used here. Without
   ``add`` the kernel normalizes its input (the first block's first norm).
@@ -81,7 +73,7 @@ reorder it:
   and the writes are 16-byte vectors. Exact.
 
 ``*_call`` give each kernel as the ``prepare.call`` its owner declares and binds;
-the tower (``nvidia/tilelang_vision.py``) launches nothing else.
+the tower (``model/tilelang_vision.py``) launches nothing else.
 """
 
 # No `from __future__ import annotations`: TileLang reads the prim_func
@@ -93,15 +85,15 @@ import torch.nn.functional as F
 
 from spark_ds41.tilelang import prepare
 
-EPS = 1e-6  # B12X's (and DeepSeek's) vision RMSNorm epsilon
+EPS = 1e-6  # DeepSeek vision RMSNorm epsilon
 _LOG2E = 1.4426950408889634
 _VEC = 8  # BF16 values in one 16-byte vector
 _PIECE = 4  # BF16 values in one 8-byte piece (a patch row is 8-byte aligned)
-_NORM_THREADS = 256  # B12X's grouped RMSNorm block
+_NORM_THREADS = 256  # grouped RMSNorm block size
 _K_ALIGN = 64  # the GEMMs' K tile: also each blocked FP32 partial sum's width
-_GEMV_THREADS = 128  # B12X's SIMT projection block
+_GEMV_THREADS = 128  # SIMT projection block size
 # Images of at most this many rows (merged rows, for the aligner) project through
-# the GEMV, B12X's SIMT projection: B12X plans it for at most eight rows.
+# the SIMT GEMV kernel.
 GEMV_ROWS = 8
 _EPILOGUES = ("none", "bias", "gelu", "swiglu")
 
@@ -113,8 +105,8 @@ _ELEMENTWISE = {
 
 # Tiles by kernel. A GEMM's tile changes its speed only (each output adds the same
 # 64-wide K blocks in the same order, whatever the tile; K tiles stay 64); the
-# attention's tiles change the grouping of its online softmax, so its bits (within
-# the reference tolerance). A tile sweep of the port against B12X chose them.
+# attention's tiles change the grouping of its online softmax, so its bits stay
+# within the reference tolerance. Chosen from GB10 tile sweeps.
 LINEAR_TILE = dict(block_M=128, block_N=128, num_stages=2, threads=256)
 SWIGLU_TILE = dict(block_M=128, block_N=64, num_stages=2, threads=256)
 ATTENTION_TILE = dict(block_M=128, block_N=64, num_stages=2, threads=128)
@@ -176,7 +168,7 @@ def _gelu(value, table):
 
 
 def _swiglu(gate, up):
-    """B12X's vision SwiGLU of FP32 gate and up sums: each rounded to BF16, then
+    """Vision SwiGLU of FP32 gate and up sums: each rounded to BF16, then
     ``bf16(bf16(g * (1 / (1 + __expf(-g)))) * u)``."""
     g = T.cast(T.cast(gate, T.bfloat16), T.float32)
     u = T.cast(T.cast(up, T.bfloat16), T.float32)
@@ -292,7 +284,7 @@ def swiglu_linear_kernel(
     threads: int = 256,
 ):
     """``Y[M, I] = swiglu(bf16(A @ W[:I]^T), bf16(A @ W[I:]^T))`` for BF16 ``A[M, K]``
-    and the gate-then-up weight ``W[2I, K]``, with B12X's vision SwiGLU; both
+    and the gate-then-up weight ``W[2I, K]``, with vision SwiGLU; both
     projections accumulate as ``linear_kernel``'s (64-wide blocks, added in FP32)."""
     block_K = _K_ALIGN
     if inter % block_N or K % block_K:
@@ -342,7 +334,7 @@ def swiglu_linear_kernel(
 @tilelang.jit(pass_configs=_ELEMENTWISE)
 def gemv_kernel(N: int, K: int, epilogue: str, rows_per_tile: int = GEMV_ROWS):
     """``C[M, :] = epilogue(A @ W^T)`` for BF16 ``A[M, K]`` and ``W[N, K]``, a few
-    rows, with B12X's SIMT projection arithmetic (module docstring). ``epilogue``:
+    rows, with SIMT projection arithmetic (module docstring). ``epilogue``:
     ``none``; ``bias`` (``Bias[N]``); ``gelu`` (the bias, then GELU read from
     ``Gelu``, ``gelu_table``, an operand before ``C``); ``swiglu``
     (``W`` stacks the gate's and the up's ``N / 2`` rows; ``C`` is ``N / 2`` wide)."""
@@ -354,7 +346,7 @@ def gemv_kernel(N: int, K: int, epilogue: str, rows_per_tile: int = GEMV_ROWS):
     parts = 2 if swiglu else 1
     columns = N // parts
     threads, warps = _GEMV_THREADS, _GEMV_THREADS // 32
-    # B12X reads 8-wide vectors when K is whole vectors, else single elements.
+    # Read 8-wide vectors when K is whole vectors, else single elements.
     vector = K % _VEC == 0
     units = K // _VEC if vector else K
     sums = parts * rows_per_tile
@@ -407,7 +399,7 @@ def gemv_kernel(N: int, K: int, epilogue: str, rows_per_tile: int = GEMV_ROWS):
                                         T.cast(weights[p], T.float32),
                                         acc[p * rows_per_tile + r],
                                     )
-            # B12X's block reduction: each warp's butterfly, then the warp sums in
+            # Block reduction: each warp's butterfly, then the warp sums in
             # one warp's lanes (zeros past them) and the same butterfly.
             for i in T.unroll(sums):
                 total = acc[i]
@@ -624,8 +616,8 @@ def attention_kernel(
 @tilelang.jit(pass_configs=_ELEMENTWISE)
 def add_norm_kernel(width: int, add: bool, eps: float = EPS):
     """With ``add``: ``Sum = bf16(X + Branch)`` and ``Out = rmsnorm(Sum) * Weight``;
-    without: ``Out = rmsnorm(X) * Weight``. B12X's reduction order (module
-    docstring); one 256-thread block a row."""
+    without: ``Out = rmsnorm(X) * Weight``. Deterministic butterfly reduction
+    order (module docstring); one 256-thread block a row."""
     threads = _NORM_THREADS
     warps = threads // 32
     items = -(-width // threads)

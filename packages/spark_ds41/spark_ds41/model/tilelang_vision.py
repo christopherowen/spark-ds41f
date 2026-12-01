@@ -325,7 +325,7 @@ class _VisionWorkspace:
         )
         self.local_branch = empty(capacity, hidden) if sharded else self.branch
         self.local_activated = empty(capacity, inter_shard)
-        # B12X's static head geometry, computed the same way (on the CPU, in FP32).
+        # Static 2-D vision RoPE inverse frequencies (computed on CPU in FP32).
         inv = 1.0 / (
             config.vision_rope_theta
             ** (

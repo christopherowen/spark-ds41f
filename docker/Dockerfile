@@ -3,28 +3,27 @@
 # Built by `bin/spark build image` from the contexts that `bin/spark build
 # prepare` exports from upstreams.lock.json and patches/*/series.
 #
-# Canonical ARM64 nightly af1c0149, the same runtime base as the 2026-09-20
-# weekend image. Local Inference Lab's karmic-kraken-beta vLLM sits seven
-# commits after it with no native-source changes in between, so only the two
-# stable CUDA extensions are rebuilt from the overlaid source.
+# Supports both canonical vllm-project/vllm + packages/spark_ds41 builds
+# (`runtime-core-canonical` on `vllm/vllm-openai:cu135-nightly`, CUDA 13.5,
+# PyTorch 2.16, Python 3.14) and historical release locks (e.g. spark-ds41f-1126
+# and earlier on the af1c0149 nightly base).
 ARG BASE_IMAGE=docker.io/vllm/vllm-openai@sha256:3cf14c52765a0f0c2f09035e05fa79e1e4b2f9788b64afa90fa41c1ff12d29cf
-# The stage every builder stage and runtime-core start from: `base`, the base image
-# and its CUDA 13.0.2, unless the lock lists sources.cuda_toolkit; `bin/spark build
-# image` then selects that toolkit's stage (`cuda-13-5`), passes its hash-verified
-# packages as the cuda-toolkit-debs context, and sets RUNTIME_CORE_STAGE to the stage
-# that re-wires and checks the toolkit on runtime-core (`runtime-core-cuda-13-5`).
-# Without a toolkit neither argument is passed and BuildKit builds neither stage.
+# The stage every builder stage and runtime-core start from: `base`, unless the
+# lock lists sources.cuda_toolkit; `bin/spark build image` then selects that
+# toolkit's stage (`cuda-13-5`), passes its hash-verified packages as the
+# cuda-toolkit-debs context, and sets RUNTIME_CORE_STAGE to the stage that
+# re-wires and checks the toolkit on runtime-core (`runtime-core-cuda-13-5`).
+# Canonical locks use the native CUDA 13.5 base image with `runtime-core-canonical`.
 ARG CUDA_STAGE=base
 ARG RUNTIME_CORE_STAGE=runtime-core
-# The image is the `runtime` stage unless the lock lists the TileLang sources;
-# `bin/spark build image` then selects `runtime-tilelang`, or
-# `runtime-tilelang-sparknet` when the lock also lists sparknet. BuildKit
-# builds only the stages the selected one needs, so a B12X-only build neither
-# builds TileLang nor needs its contexts, and its layers are unchanged.
+# The target image stage (`runtime-tilelang-sparknet` for current locks;
+# `runtime-tilelang` or legacy `runtime` for historical pre-1030 locks).
+# BuildKit builds only the stages the selected target needs.
 ARG RUNTIME_STAGE=runtime
-# The stage the TileLang runtime builds on: `runtime` (with B12X) while the lock
-# lists B12X, `runtime-core` (`runtime-core-cuda-13-5` in a CUDA 13.5 build) once it
-# does not; a build without B12X then needs no b12x-source context.
+# The stage the TileLang runtime builds on: `runtime-core-canonical` for
+# canonical vLLM + spark_ds41 builds, `runtime-core` / `runtime-core-cuda-13-5`
+# for TileLang locks without B12X, or legacy `runtime` for historical pre-1030
+# locks that list B12X.
 ARG TILELANG_BASE_STAGE=runtime
 
 # The base image as it is: CUDA 13.0.2 (nvcc/ptxas 13.0.88, libcublasLt 13.1.1.3).
@@ -203,9 +202,8 @@ RUN set -eux; \
         /workspace/tile_kernels; \
     ls /opt/tilelang/tilelang-*.whl /opt/tilelang/tile_kernels-*.whl
 
-# sparknet (christopherowen/dgx-spark-networking): the one-shot RoCE
-# collectives vendored from B12X with spark's patches 0001-0011, used by the
-# TileLang family instead of b12x.comm.roce. Pure Python plus a C proxy.
+# sparknet (christopherowen/dgx-spark-networking): one-shot RoCE collectives,
+# PP P2P transport, and event-driven C proxy for DGX Spark.
 FROM ${CUDA_STAGE} AS sparknet-builder
 
 COPY --from=sparknet-source . /workspace/sparknet/
@@ -728,7 +726,7 @@ for name in built:
     for raw in metadata.requires(name) or ():
         check(name, raw)
 
-# TileLang and B12X's CuTe DSL stack share apache-tvm-ffi, and TileKernels
+# TileLang and CuTe DSL share apache-tvm-ffi, and TileKernels
 # needs TileLang: every consumer must accept the installed versions. The
 # serving vLLM is the candidate source, so its requirements/cuda.txt pins
 # apply rather than the base image's vLLM metadata.

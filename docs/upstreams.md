@@ -4,34 +4,33 @@
 cluster profile may select a separate repository-relative lock through
 `upstreams_config`; build preparation, doctor and image builds use that lock.
 This lets candidates add patches without changing the promoted image identity.
-The production chain (revisions and series in `upstreams.lock.json`; the image in
-`config/cluster.json`) is:
+The canonical serving architecture (active from `candidate-78` onward; historical
+promoted releases through `spark-ds41f-1126` used `local-inference-lab/vllm`
+`integration/karmic-kraken-beta` on the `af1c0149` base image, frozen in
+`releases/`) is:
 
 ```text
-local-inference-lab/vllm integration/karmic-kraken-beta
-        (canonical base vllm-project/vllm, parked)
-        + the release's vLLM series (TileLang kernels end to end, direct
-          O_DIRECT checkpoint loader, contiguous CUDA pool, zero-copy
-          io_uring expert slot cache on TP1/TP2, PP=2 pipeline parallelism
-          and intra-stage SP, Engram projection TP padding and native
-          async rows, multimodal block hashes and TileLang vision tower,
-          DSpark + CopyDrafter adaptive verification, sequence-parallel
-          prefill, packed BF16 output head, sparknet collectives and P2P,
-          GLP steering, the SPARK_DS41F_* variables)
+vllm-project/vllm main (canonical upstream)
+        + thin seam patch series (config, distributed, worker, scheduler,
+          sampler, parser/entrypoint hooks)
+        + packages/spark_ds41 wheel (DeepSeek-V4.1 model, TileLang kernels
+          end to end, DSpark + CopyDrafter speculative decoding, direct
+          O_DIRECT checkpoint loader, contiguous CUDA pool, io_uring expert
+          slot cache on TP1/TP2, PP=2 pipeline parallelism and intra-stage SP,
+          Engram projection TP padding and native async rows, TileLang vision
+          tower, packed BF16 output head, GLP steering)
                     \
-docker.io/vllm/vllm-openai (nightly base)
-        + hash-locked CUDA 13.5.37 toolkit & math libraries (over 13.0.2)
-        + CUTLASS v4.7.1 headers (SM121 stable CUDA extension rebuild)
+docker.io/vllm/vllm-openai:cu135-nightly (canonical ARM64 CUDA 13.5 / PyTorch 2.16 base)
                     |
-tile-ai/tilelang main (0.1.15)
+tile-ai/tilelang v0.1.16
         + patches (SM120/SM121 block-scaled MMA: MXFP8, FP8 x FP4, MXFP4,
-          device-compiler cache key)
+          warp-specialized mbarrier fix, frozen kernel cache / prepare)
 deepseek-ai/TileKernels main (2.0.0) + patches/tile_kernels
-christopherowen/dgx-spark-networking (sparknet v0.6.0, zero local patches:
+christopherowen/dgx-spark-networking (sparknet v0.6.0 + event-driven futex proxy:
         one-shot RoCE collectives, one-shot PP P2P, proxy ABI 10)
                      ---- spark-ds41f:<release>
                     /
-NVIDIA/nccl v2.30.7-1
+NVIDIA/nccl v2.32.3-1
         + its series (IB send-path fence, bidirectional switchless
           rings, balanced channels), replacing the base
           image's nvidia-nccl-cu13 libnccl.so.2
@@ -42,29 +41,31 @@ msuiche/DeepSeek-V4.1-Flash-1017-abliterated-cyber-GLP-27-L11-37-a3.5
         (optional pinned GLP steering vector for deepseek-v4.1-flash-weightless)
 ```
 
-The official vLLM nightly at `af1c0149` supplies the runtime Python/Torch base,
-upgraded with the hash-locked CUDA `13.5.37` toolkit layer; only vLLM's two
-stable CUDA extensions are rebuilt for SM121 against CUTLASS `v4.7.1`. Canonical
-vLLM main is parked while the Local Inference Lab integration branch is the
-serving source. B12X (`local-inference-lab/b12x`) was completely retired in
-`spark-ds41f-1120` (`vLLM 0802`) and is no longer listed in promoted locks.
+Canonical `vllm-project/vllm` (`cu135-nightly`) supplies the native CUDA 13.5 /
+PyTorch 2.16 runtime foundation directly; all DeepSeek-V4.1 Spark kernels,
+direct `O_DIRECT` / `io_uring` loaders, model code, and speculators live in
+`packages/spark_ds41/` inside this repository, leaving only thin integration
+seam patches against upstream vLLM. Historical locks (`spark-ds41f-1126` and
+earlier) remain reproducible from their frozen `releases/` manifests; B12X
+(`local-inference-lab/b12x`) was retired completely in `spark-ds41f-1120`
+(`vLLM 0802`) and is not installed or built on current locks.
 
 ## Source map
 
 | Lock key | Canonical upstream | Contribution fork | Purpose |
 |---|---|---|---|
-| `vllm` | `local-inference-lab/vllm` (`integration/karmic-kraken-beta`) | `christopherowen/vllm` | serving source; canonical `vllm-project/vllm` main is parked |
-| `vllm_base_image` | `docker.io/vllm/vllm-openai` | not applicable | official PyTorch/runtime foundation |
-| `cuda_toolkit` | NVIDIA's Ubuntu 24.04 SBSA CUDA apt repository | not applicable | SHA-256-locked CUDA `13.5.37` toolchain and math-library `.deb` layer over the base image's CUDA `13.0.2` (active in promoted locks since `spark-ds41f-1120`; [docker/README.md](../docker/README.md#cuda-toolkit)) |
-| `tilelang` | `tile-ai/tilelang` (`main`) | `christopherowen/tilelang` | the promoted kernel compiler (`0.1.15`), with `patches/tilelang` for SM120/SM121 |
+| `vllm` | `vllm-project/vllm` (`main`; historical `<= 1126` locks used `local-inference-lab/vllm`) | `christopherowen/vllm` | canonical serving engine + thin seam patches |
+| `spark_ds41` | `packages/spark_ds41/` (in this repository) | this repository | standalone wheel: DeepSeek-V4.1 model, TileLang kernels, direct `O_DIRECT` / `io_uring` loaders, DSpark + CopyDrafter, GLP steering |
+| `vllm_base_image` | `docker.io/vllm/vllm-openai` | not applicable | official PyTorch/CUDA runtime foundation |
+| `cuda_toolkit` | NVIDIA's Ubuntu 24.04 SBSA CUDA apt repository *(historical `1120`–`1126` locks)* | not applicable | SHA-256-locked CUDA `13.5.37` `.deb` layer over `13.0.2` for historical locks; native in `cu135-nightly` |
+| `tilelang` | `tile-ai/tilelang` (`v0.1.16` / `main`) | `christopherowen/tilelang` | the kernel compiler, with SM120/SM121 patches |
 | `tile_kernels` | `deepseek-ai/TileKernels` (`main`) | not created yet | DeepSeek's TileLang kernels (`2.0.0`): MoE gate, casts, mHC |
-| `sparknet` | `christopherowen/dgx-spark-networking` (`v0.6.0` / `main`) | not applicable | one-shot RoCE collectives, one-shot PP P2P, and proxy ABI 10 for the TileLang family (`0` local patches from `v0.6.0`) |
-| `nccl` | `NVIDIA/nccl` (tag `v2.30.7-1`) | not created yet | the base image's NCCL version, rebuilt for SM121 with `patches/nccl` |
-| `cutlass` | `NVIDIA/cutlass` (`v4.7.1`) | not created yet | SM121 stable-extension headers at `v4.7.1` |
-| `cutlass_dsl` | NVIDIA packages on PyPI | not applicable | SHA-256-locked ARM64 CuTe DSL wheel set |
-| `torch` | PyTorch's wheel index (`download.pytorch.org/whl/nightly/cu135`) | not applicable | optional, listed only by a lock that also lists the CUDA toolkit it was compiled for: SHA-256-locked wheels (`requirements/torch-2-16-cu135-aarch64.txt`) |
-| `flashinfer` | `flashinfer-ai/flashinfer` | not created yet | not a promoted build input (the runtime base supplies `0.6.18.post1`); tracked for upstream review only |
-| `b12x` *(retired)* | `local-inference-lab/b12x` (`integration/karmic-kraken-beta`, archived) | none (archived) | retired in `spark-ds41f-1120` (`vLLM 0802`); present only in historical locks (`spark-ds41f-1025` and earlier) |
+| `sparknet` | `christopherowen/dgx-spark-networking` (`v0.6.0` / `main`) | not applicable | one-shot RoCE collectives, one-shot PP P2P, and event-driven proxy (ABI 10) |
+| `nccl` | `NVIDIA/nccl` (`v2.32.3-1`; `v2.30.7-1` on `<= 1126`) | not created yet | rebuilt for SM121 with switchless-ring patches |
+| `cutlass` | `NVIDIA/cutlass` (`v4.7.1`, historical locks only) | not created yet | SM121 stable-extension headers for historical `runtime-core` builds |
+| `cutlass_dsl` | NVIDIA packages on PyPI | not applicable | SHA-256-locked ARM64 CuTe DSL wheel set (historical locks; native in `cu135-nightly`) |
+| `torch` | PyTorch's wheel index (`download.pytorch.org/whl/nightly/cu135`) | not applicable | optional wheel lock for non-`cu135-nightly` bases |
+| `flashinfer` | `flashinfer-ai/flashinfer` | not created yet | supplied by the runtime base image; tracked for upstream review only |
 | `model` | `deepseek-ai/DeepSeek-V4.1-Flash` (`1017` revision) | not applicable | unchanged native FP8/FP4/BF16 model weights and tokenizer |
 
 Three additional pinned dependencies live outside the image build lock because they are
@@ -106,7 +107,7 @@ small patch series, build a new immutable image tag, and record it as an experim
 Do not advance `upstreams.lock.json` merely because a newer commit exists.
 
 Shared runtime packages move forward, never back. CuTe DSL is used by vLLM,
-quack-kernels, FlashInfer, the cuDNN frontend and B12X (while a lock lists it); the
+quack-kernels, FlashInfer, and the cuDNN frontend (and historical B12X locks); the
 locked wheel set in
 `requirements/cutlass-dsl-aarch64.txt` must satisfy every one of them and must
 not be older than the version the vLLM base image installs. When a component
@@ -142,21 +143,21 @@ To ship a release plus one or more local patches so `build prepare`, `build imag
 4. Build and distribute normally with `bin/spark --cluster-config <profile> build image --apply`
    and `build distribute --apply`.
 
-## Locks without B12X
+## Third-party notices and historical locks
 
-Promoted locks since `spark-ds41f-1030` / `spark-ds41f-1120` omit `b12x` completely: the
-vLLM series carries the direct `O_DIRECT` checkpoint loader (`--load-format direct`,
-`VLLM_PLUGINS` empty), packed BF16 LM-head packer, Engram token map/geometry/caps, and
-TileLang gathers for resident Engram tables
-([experiments/2026-10-26-retire-b12x](../experiments/2026-10-26-retire-b12x/README.md);
-B12X retired fully in `vLLM 0802`). `bin/spark build` supports both current and historical
-locks:
+Two C/Python loader subsystems inside `packages/spark_ds41/` were ported from
+Apache-2.0 code in `local-inference-lab/b12x` (`236ddff04a5f`) and retain their
+required Apache-2.0 copyright and provenance headers:
 
-- Current locks (without `b12x`) prepare no B12X project or context, build the TileLang
-  runtime directly on `runtime-core` (`TILELANG_BASE_STAGE`), record no `b12x` labels, and
-  verify during GPU image smoke that B12X is not installed.
-- Historical locks (`spark-ds41f-1025` and earlier, which still list `b12x`) continue to
-  build the `b12x-source` context and `local.spark-ds41f.b12x.*` labels for reproducibility.
+- `packages/spark_ds41/spark_ds41/direct_io/` (direct `O_DIRECT` checkpoint loader
+  and `io_uring` batching helpers)
+- `packages/spark_ds41/spark_ds41/engram_rows/` (`_row_plan.h` and `_reader.c`
+  `io_uring` Engram row staging)
+
+No `b12x` package, kernel, or runtime dependency is installed in current images.
+Historical locks (`spark-ds41f-1025` and earlier, which still list `b12x`, and
+`spark-ds41f-1126` and earlier, which used `local-inference-lab/vllm`) remain
+reproducible from their frozen `releases/` manifests.
 
 ## Contributing back
 
@@ -168,10 +169,9 @@ Preserve tests and benchmark evidence alongside it. After acceptance:
 3. rebuild once and distribute the same digest;
 4. reproduce the accepted baseline before promotion.
 
-B12X is archived (the lock pins its last commit), so it gets no contribution fork
-and its `contribution_remote` stays `null`. FlashInfer and CUTLASS have no fork yet:
-add one only when creating the first contribution, and do not invent a fork URL or use
-this deployment repository as their `origin`.
+FlashInfer and CUTLASS have no fork yet: add one only when creating the first
+contribution, and do not invent a fork URL or use this deployment repository as
+their `origin`.
 
 The GLM switchless repository is recorded as a research reference, not an
 upstream. Ideas may be reimplemented and measured, but its topology- and
