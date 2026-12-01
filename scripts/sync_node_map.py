@@ -7,13 +7,20 @@ interface. Two interfaces in one subnet are the two ends of a cable path, so the
 holds everything a node map (``config/nodes.json``) needs except the management
 addresses, which Sync does not record: name one per device.
 
+A node's ``name`` is the name it is reached by over SSH, from every node and from
+itself. Sync's aliases (``Spark-1``) are entries Sync writes in ``~/.ssh/config``:
+they point at the cable addresses, and a node has none for itself. ``--hostname``
+names a device by the name it already has on the management network instead.
+
 The first device is the head (rank 0) unless ``--head`` names another. On a
 four-node ring the ranks follow the cables round the ring from the head.
 
 Usage:
   scripts/sync_node_map.py cluster_details.yaml \\
       --management-ip Spark-1=192.0.2.71 --management-ip Spark-2=192.0.2.72 \\
-      --management-ip Spark-3=192.0.2.73 [--ssh-user USER] [--head ALIAS] [--out config/nodes.json]
+      --management-ip Spark-3=192.0.2.73 \\
+      [--hostname Spark-1=spark-a1b2 --hostname Spark-2=spark-c3d4 --hostname Spark-3=spark-e5f6] \\
+      [--ssh-user USER] [--head ALIAS] [--out config/nodes.json]
 
 Without ``--out`` the map is printed. An existing file is the site's own and is kept.
 Check the result with ``bin/spark doctor``, then ``bin/spark doctor --live``.
@@ -102,14 +109,28 @@ def roce_device(interface: str) -> str:
     return "roce" + found[1]
 
 
-def node_map(details: dict, management: dict[str, str], ssh_user: str, head: str | None = None) -> dict:
+def node_map(details: dict, management: dict[str, str], ssh_user: str, head: str | None = None,
+             hostnames: dict[str, str] | None = None) -> dict:
+    """The node map of Sync's ``details``. ``management`` and ``hostnames`` are keyed by
+    Sync's alias; a device ``hostnames`` leaves out keeps its alias as its name."""
     devices = details.get("devices") if isinstance(details, dict) else None
     if not isinstance(devices, list) or not devices:
         raise SystemExit("the file lists no devices: is it Sync's cluster_details.yaml?")
     aliases = [device.get("sshAlias") for device in devices]
     if None in aliases or len(set(aliases)) != len(aliases):
         raise SystemExit("every device needs its own sshAlias")
-    head = head or aliases[0]
+    hostnames = hostnames or {}
+    for option, named in (("--management-ip", management), ("--hostname", hostnames)):
+        unknown = [alias for alias in named if alias not in aliases]
+        if unknown:
+            raise SystemExit(f"{option} names {', '.join(unknown)}, which the file does not list; "
+                             f"its devices are {', '.join(aliases)}")
+    names = {alias: hostnames.get(alias, alias) for alias in aliases}
+    if len(set(names.values())) != len(names):
+        raise SystemExit("every node needs its own name; --hostname gives "
+                         + ", ".join(f"{alias}={name}" for alias, name in names.items()))
+    # The head may be named either way: by Sync's alias or by the name it is given here.
+    head = next((alias for alias, name in names.items() if name == head), head) or aliases[0]
     if head not in aliases:
         raise SystemExit(f"--head {head} is not a device; the file has {', '.join(aliases)}")
     unaddressed = [alias for alias in aliases if alias not in management]
@@ -148,7 +169,7 @@ def node_map(details: dict, management: dict[str, str], ssh_user: str, head: str
         "ssh_user": ssh_user,
         "nodes": [
             {
-                "name": alias,
+                "name": names[alias],
                 "rank": rank[alias],
                 "management_ip": management[alias],
                 "head": alias == head,
@@ -169,18 +190,34 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("details", help="NVIDIA Sync's cluster_details.yaml")
     parser.add_argument("--management-ip", action="append", default=[], metavar="ALIAS=IP",
                         help="a device's management address; once per device")
+    parser.add_argument("--hostname", action="append", default=[], metavar="ALIAS=NAME",
+                        help="the name a device is reached by over SSH, in place of Sync's alias; "
+                             "once per device")
     parser.add_argument("--ssh-user", default=getpass.getuser(), help="the nodes' user (default: yours)")
-    parser.add_argument("--head", help="the head node's sshAlias (default: the first device)")
+    parser.add_argument("--head", help="the head node, by sshAlias or --hostname name (default: the first device)")
     parser.add_argument("--out", help="write the map here instead of printing it")
     args = parser.parse_args(argv)
-    management = {}
+    management, hostnames = {}, {}
     for entry in args.management_ip:
         alias, separator, address = entry.partition("=")
         if not separator:
             parser.error(f"--management-ip takes ALIAS=IP, not {entry!r}")
         management[alias] = str(ipaddress.ip_address(address))
-    text = json.dumps(node_map(parse_details(Path(args.details).read_text(encoding="utf-8")),
-                               management, args.ssh_user, args.head), indent=2) + "\n"
+    for entry in args.hostname:
+        alias, separator, name = entry.partition("=")
+        if not separator or not name:
+            parser.error(f"--hostname takes ALIAS=NAME, not {entry!r}")
+        hostnames[alias] = name
+    nodes = node_map(parse_details(Path(args.details).read_text(encoding="utf-8")),
+                     management, args.ssh_user, args.head, hostnames)
+    kept = [node["name"] for node in nodes["nodes"] if node["name"] not in hostnames.values()]
+    if kept:
+        # To stderr: without --out the map itself is the output.
+        print(f"note: {', '.join(kept)} {'keeps' if len(kept) == 1 else 'keep'} Sync's alias as a name. A node's name is its SSH "
+              "target from every node and from itself, and Sync writes no alias for a node on "
+              "that node; if `bin/spark doctor --live` cannot resolve one, name the device with "
+              "--hostname ALIAS=NAME", file=sys.stderr)
+    text = json.dumps(nodes, indent=2) + "\n"
     if not args.out:
         sys.stdout.write(text)
         return 0

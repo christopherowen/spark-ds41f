@@ -52,6 +52,59 @@ class SyncNodeMapTests(unittest.TestCase):
                          [("Spark-2", True), ("Spark-1", False), ("Spark-3", False)])
         self.assertEqual(problems("tp3-triangle", nodes), [])
 
+    def test_a_device_is_named_by_its_hostname(self):
+        hostnames = {"Spark-1": "spark-a1b2", "Spark-2": "spark-c3d4", "Spark-3": "spark-e5f6"}
+        nodes = converted("sync-cluster-details-ring3.yaml", 3, hostnames=hostnames)
+        self.assertEqual([node["name"] for node in nodes["nodes"]], ["spark-a1b2", "spark-c3d4", "spark-e5f6"])
+        # Only the names change: the cabling is what the aliases gave.
+        aliased = converted("sync-cluster-details-ring3.yaml", 3)
+        for named, alias in zip(nodes["nodes"], aliased["nodes"]):
+            self.assertEqual({**named, "name": alias["name"]}, alias)
+        self.assertEqual(problems("tp3-triangle", nodes), [])
+
+    def test_a_ring_keeps_its_ranks_under_hostnames(self):
+        hostnames = {f"Spark-{index}": f"spark-000{index}" for index in (1, 2, 3, 4)}
+        nodes = converted("sync-cluster-details-ring4.yaml", 4, hostnames=hostnames)
+        self.assertEqual([node["name"] for node in nodes["nodes"]],
+                         ["spark-0001", "spark-0003", "spark-0002", "spark-0004"])
+        self.assertEqual(problems("tp4-ring", nodes), [])
+
+    def test_the_head_is_named_by_alias_or_hostname(self):
+        hostnames = {"Spark-2": "spark-c3d4"}
+        for head in ("Spark-2", "spark-c3d4"):
+            nodes = converted("sync-cluster-details-ring3.yaml", 3, head=head, hostnames=hostnames)
+            self.assertEqual([(node["name"], node["head"]) for node in nodes["nodes"]],
+                             [("spark-c3d4", True), ("Spark-1", False), ("Spark-3", False)])
+
+    def test_a_hostname_for_no_device_and_a_repeated_name_are_refused(self):
+        with self.assertRaises(SystemExit) as refused:
+            converted("sync-cluster-details-ring3.yaml", 3, hostnames={"Spark-9": "spark-a1b2"})
+        self.assertIn("--hostname names Spark-9, which the file does not list", str(refused.exception))
+        with self.assertRaises(SystemExit) as refused:
+            converted("sync-cluster-details-ring3.yaml", 3, hostnames={"Spark-1": "Spark-2"})
+        self.assertIn("every node needs its own name", str(refused.exception))
+
+    def test_the_command_writes_hostnames_and_says_which_aliases_it_kept(self):
+        import contextlib
+        import io
+        import json
+        arguments = [str(FIXTURES / "sync-cluster-details-ring3.yaml"),
+                     *(option for index in (1, 2, 3)
+                       for option in ("--management-ip", f"Spark-{index}=192.0.2.{70 + index}")),
+                     "--ssh-user", "ubuntu"]
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            self.assertEqual(sync_node_map.main([*arguments, "--hostname", "Spark-1=spark-a1b2"]), 0)
+        self.assertEqual([node["name"] for node in json.loads(out.getvalue())["nodes"]],
+                         ["spark-a1b2", "Spark-2", "Spark-3"])
+        self.assertIn("note: Spark-2, Spark-3 keep Sync's alias as a name", err.getvalue())
+        self.assertIn("--hostname ALIAS=NAME", err.getvalue())
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            sync_node_map.main([*arguments, *(option for index, name in enumerate(("a", "b", "c"), 1)
+                                              for option in ("--hostname", f"Spark-{index}=spark-{name}"))])
+        self.assertEqual(err.getvalue(), "")
+
     def test_what_sync_does_not_record_is_asked_for(self):
         details = sync_node_map.parse_details(
             (FIXTURES / "sync-cluster-details-ring3.yaml").read_text(encoding="utf-8"))
