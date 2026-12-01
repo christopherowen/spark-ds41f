@@ -496,10 +496,16 @@ Two files describe your site and stay out of git:
 
   ```sh
   scripts/sync_node_map.py cluster_details.yaml --out config/nodes.json \
-      --management-ip Spark-1=<ip> --management-ip Spark-2=<ip> --management-ip Spark-3=<ip>
+      --management-ip Spark-1=<ip> --management-ip Spark-2=<ip> --management-ip Spark-3=<ip> \
+      --hostname Spark-1=<name> --hostname Spark-2=<name> --hostname Spark-3=<name>
   ```
 
-  The first device is the head unless `--head` names another, and a four-node
+  `--hostname` gives each node the name it already has on the management
+  network (`hostname` on the node, `spark-a1b2` on a stock unit) in place of
+  Sync's alias. Sync's aliases are `~/.ssh/config` entries that point at the
+  cable addresses, and a node has none for itself, so `doctor --live` cannot
+  reach a node by one. Without the option a node keeps its alias, and the
+  command says so. The first device is the head unless `--head` names another, and a four-node
   ring is ranked round its cables. An optional `transfer_host` field per
   node overrides the host used only for bulk copies (image distribution and the
   lab's kernel bundles, inputs and profiler traces). Setting `transfer_host` to
