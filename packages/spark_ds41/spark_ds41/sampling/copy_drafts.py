@@ -69,10 +69,15 @@ class CopyDrafter:
             (max_reqs, columns), dtype=torch.float32, device=device
         )
         # Strictly per-slot 8-stride 8-gram hash index for >32K contexts, and
-        # each slot's indexed cursor (multiple of 8). Reset on slot reuse.
+        # each slot's (indexed_upto, generation) state. Slot reuse bumps the
+        # 14-bit generation tag instead of zeroing 512 KiB; only wraparound
+        # (once every 16,383 indexed requests on a slot) clears hash_table.
         self.indexed_upto = torch.zeros(
-            (max_reqs, 1), dtype=torch.int32, device=device
+            (max_reqs, tilelang_copy.INDEX_STATE_COLUMNS),
+            dtype=torch.int32,
+            device=device,
         )
+        self.indexed_upto[:, 1] = 1
         self.hash_table = torch.zeros(
             (max_reqs, tilelang_copy.HASH_TABLE_WIDTH),
             dtype=torch.int32,
@@ -113,9 +118,10 @@ class CopyDrafter:
         # A step that verified no drafts: nothing to judge.
         self._no_drafts = torch.zeros(max_reqs, dtype=torch.int32, device=device)
         self._new_rows: list[int] = []
-        # Host-side per-slot dirty tracking: only slots that have ever run
-        # copy_index need their 512 KiB hash_table row zeroed on slot reuse.
+        # Host-side per-slot generation tracking: bump generation on reuse of
+        # an indexed slot instead of zeroing its 512 KiB hash_table row.
         self._slot_indexed: list[bool] = [False] * max_reqs
+        self._slot_gen: list[int] = [1] * max_reqs
 
     def register_warmups(self) -> None:
         """Declare the copy kernels and the copy state's reset."""
@@ -126,6 +132,7 @@ class CopyDrafter:
                 )
                 + tilelang_inputs.fill_rows_calls(torch.int64, torch.int32)
                 + tilelang_inputs.fill_rows_calls(torch.int64, torch.float32)
+                + tilelang_inputs.scatter_rows_calls(torch.int64, torch.int32, False)
             )
         )
 
@@ -133,29 +140,36 @@ class CopyDrafter:
         self._new_rows.append(req_idx)
 
     def apply_staged_writes(self) -> None:
-        """Reset the new requests' copy state and per-slot hash index: nothing
-        of a slot's previous request carries over."""
+        """Reset the new requests' copy state and advance per-slot hash
+        generation: nothing of a slot's previous request carries over, without
+        zeroing 512 KiB of hash_table except on 14-bit generation wraparound."""
         if self._new_rows:
-            rows = async_tensor_h2d(
-                self._new_rows, dtype=torch.int64, device=self.int_state.device
-            )
+            device = self.int_state.device
+            rows = async_tensor_h2d(self._new_rows, dtype=torch.int64, device=device)
             tilelang_inputs.fill_rows(rows, self.int_state, 0)
             tilelang_inputs.fill_rows(rows, self.float_state, 0.0)
-            tilelang_inputs.fill_rows(rows, self.indexed_upto, 0)
-            dirty_hash_rows = [r for r in self._new_rows if self._slot_indexed[r]]
-            if dirty_hash_rows:
-                dirty_t = (
-                    rows
-                    if len(dirty_hash_rows) == len(self._new_rows)
-                    else async_tensor_h2d(
-                        dirty_hash_rows,
-                        dtype=torch.int64,
-                        device=self.int_state.device,
-                    )
-                )
-                tilelang_inputs.fill_rows(dirty_t, self.hash_table, 0)
-                for r in dirty_hash_rows:
+            wrap_rows: list[int] = []
+            idx_state_rows: list[list[int]] = []
+            for r in self._new_rows:
+                if self._slot_indexed[r]:
+                    nxt = self._slot_gen[r] + 1
+                    if nxt > tilelang_copy._HASH_MAX_GEN:
+                        nxt = 1
+                        wrap_rows.append(r)
+                    self._slot_gen[r] = nxt
                     self._slot_indexed[r] = False
+                idx_state_rows.append([0, self._slot_gen[r]])
+            idx_state = async_tensor_h2d(
+                idx_state_rows, dtype=torch.int32, device=device
+            )
+            tilelang_inputs.scatter_rows(rows, idx_state, self.indexed_upto, gather=False)
+            if wrap_rows:
+                wrap_t = (
+                    rows
+                    if len(wrap_rows) == len(self._new_rows)
+                    else async_tensor_h2d(wrap_rows, dtype=torch.int64, device=device)
+                )
+                tilelang_inputs.fill_rows(wrap_t, self.hash_table, 0)
             self._new_rows.clear()
 
     def _slots_needing_index(self) -> list[int] | None:

@@ -100,11 +100,19 @@ CHOSEN_COLUMNS = 3
 # Per-slot 8-stride 8-gram hash table geometry for >32K contexts:
 # 32,768 buckets * 4 ways * 4 bytes = 512 KiB per slot (8 MiB at 16 reqs,
 # 16 MiB at 32 reqs). Strictly per-slot: zero cross-request sharing.
+# Each int32 entry packs (gen << 17) | (a >> 3): 17 bits hold 8-aligned
+# positions up to 1,048,568 (full 1M context) and 14 positive bits hold a
+# per-slot generation tag (1..16,383). Slot reuse bumps the slot's generation
+# instead of zeroing 512 KiB; only 14-bit wraparound clears the row.
 HASH_BUCKETS = 32768
 HASH_WAYS = 4
 HASH_TABLE_WIDTH = HASH_BUCKETS * HASH_WAYS
 INDEX_STRIDE = 8
 INDEX_GRAM = 8
+INDEX_STATE_COLUMNS = 2  # (indexed_upto, generation)
+_HASH_POS_BITS = 17
+_HASH_POS_MASK = (1 << _HASH_POS_BITS) - 1
+_HASH_MAX_GEN = (1 << (31 - _HASH_POS_BITS)) - 1
 _HASH_PROBE_BLOCKS = 4  # 4 * 256 = 1024 lanes = 256 deltas * 4 ways
 
 assert MAX_LEVEL == _MATCH_THREADS, "a thread loads one key token"
@@ -157,7 +165,7 @@ def copy_index_kernel(idx_dtype: str):
             (history_rows, history_cols), (history_stride, 1), T.int32
         ),
         total_len: T.Tensor((total_rows,), T.int32),
-        indexed_upto: T.Tensor((total_rows, 1), T.int32),
+        indexed_upto: T.Tensor((total_rows, INDEX_STATE_COLUMNS), T.int32),
         hash_table: T.Tensor((total_rows, HASH_TABLE_WIDTH), T.int32),
     ):
         with T.Kernel(num_reqs, CHUNKS, threads=_MATCH_THREADS) as (r, c):
@@ -169,6 +177,7 @@ def copy_index_kernel(idx_dtype: str):
                 length = total_len[slot]
                 if length > _DENSE_SCAN_LIMIT:
                     prev = indexed_upto[slot, 0]
+                    gen = T.max(indexed_upto[slot, 1], T.int32(1))
                     end_aligned = (
                         (length - _RECENT_WINDOW) // INDEX_STRIDE
                     ) * INDEX_STRIDE
@@ -177,7 +186,7 @@ def copy_index_kernel(idx_dtype: str):
                     a = T.alloc_var(
                         T.int32, init=first_a + tid * INDEX_STRIDE
                     )
-                    while a <= end_aligned:
+                    while a <= end_aligned and (a >> 3) <= _HASH_POS_MASK:
                         _hash8(
                             history[slot, a - 8],
                             history[slot, a - 7],
@@ -189,23 +198,28 @@ def copy_index_kernel(idx_dtype: str):
                             history[slot, a - 1],
                             bucket,
                         )
+                        entry = (gen << _HASH_POS_BITS) | (a >> 3)
                         base = bucket[0] * HASH_WAYS
                         way0 = ((a >> 3) ^ (a >> 7)) & (HASH_WAYS - 1)
                         placed[0] = 0
                         for k in T.unroll(HASH_WAYS):
                             if placed[0] == 0:
                                 w = (way0 + k) & (HASH_WAYS - 1)
-                                old = T.call_extern(
-                                    "int32",
-                                    "atomicCAS",
-                                    T.address_of(hash_table[slot, base + w]),
-                                    T.int32(0),
-                                    a,
-                                )
-                                if old == 0 or old == a:
+                                cur = hash_table[slot, base + w]
+                                if cur == entry:
                                     placed[0] = 1
+                                elif (cur >> _HASH_POS_BITS) != gen:
+                                    old = T.call_extern(
+                                        "int32",
+                                        "atomicCAS",
+                                        T.address_of(hash_table[slot, base + w]),
+                                        cur,
+                                        entry,
+                                    )
+                                    if old == cur or old == entry:
+                                        placed[0] = 1
                         if placed[0] == 0:
-                            T.atomic_max(hash_table[slot, base + way0], a)
+                            T.atomic_max(hash_table[slot, base + way0], entry)
                         a += grid_threads * INDEX_STRIDE
 
     return copy_index
@@ -320,7 +334,7 @@ def copy_match_kernel(min_match: int, lookahead: int, idx_dtype: str):
             (history_rows, history_cols), (history_stride, 1), T.int32
         ),
         total_len: T.Tensor((total_rows,), T.int32),
-        indexed_upto: T.Tensor((total_rows, 1), T.int32),
+        indexed_upto: T.Tensor((total_rows, INDEX_STATE_COLUMNS), T.int32),
         hash_table: T.Tensor((total_rows, HASH_TABLE_WIDTH), T.int32),
         sources: T.Tensor((num_reqs, CHUNKS), T.int64),
     ):
@@ -478,6 +492,7 @@ def copy_match_kernel(min_match: int, lookahead: int, idx_dtype: str):
                     # table across all 249 deltas (0..MAX_LEVEL-8) x 4 ways in
                     # blocks 0..3 for matches in [min_match, recent_floor].
                     if c < _HASH_PROBE_BLOCKS and searching[0] != 0:
+                        gen = T.max(indexed_upto[slot, 1], T.int32(1))
                         delta = c * (_MATCH_THREADS // HASH_WAYS) + (tx // HASH_WAYS)
                         way = tx % HASH_WAYS
                         if delta <= MAX_LEVEL - INDEX_GRAM:
@@ -492,34 +507,36 @@ def copy_match_kernel(min_match: int, lookahead: int, idx_dtype: str):
                                 key[delta],
                                 bucket,
                             )
-                            a_cand = hash_table[
+                            raw_cand = hash_table[
                                 slot, bucket[0] * HASH_WAYS + way
                             ]
-                            if a_cand > 0:
-                                e_cand = a_cand + delta
-                                if (
-                                    min_match <= e_cand
-                                    and e_cand <= recent_floor
-                                ):
-                                    evaluate_end(
-                                        slot,
-                                        history,
-                                        key,
-                                        k0,
-                                        k1,
-                                        e_cand,
-                                        e_cand + lookahead,
-                                        need_len,
-                                        half_idx,
-                                        k_half,
-                                        k_need,
-                                        matched,
-                                        run,
-                                        stepping,
-                                        ok,
-                                        best,
-                                        hit,
-                                    )
+                            if (raw_cand >> _HASH_POS_BITS) == gen:
+                                a_cand = (raw_cand & _HASH_POS_MASK) << 3
+                                if a_cand > 0:
+                                    e_cand = a_cand + delta
+                                    if (
+                                        min_match <= e_cand
+                                        and e_cand <= recent_floor
+                                    ):
+                                        evaluate_end(
+                                            slot,
+                                            history,
+                                            key,
+                                            k0,
+                                            k1,
+                                            e_cand,
+                                            e_cand + lookahead,
+                                            need_len,
+                                            half_idx,
+                                            k_half,
+                                            k_need,
+                                            matched,
+                                            run,
+                                            stepping,
+                                            ok,
+                                            best,
+                                            hit,
+                                        )
 
                 # Stage 2: short continuations (at most lookahead - 1 ends) in block 0.
                 if c == 0 and searching[0] != 0:
@@ -795,8 +812,11 @@ def copy_match(
     if idx_mapping.shape[0]:
         if indexed_upto is None:
             indexed_upto = torch.zeros(
-                (total_len.shape[0], 1), dtype=torch.int32, device=total_len.device
+                (total_len.shape[0], INDEX_STATE_COLUMNS),
+                dtype=torch.int32,
+                device=total_len.device,
             )
+            indexed_upto[:, 1] = 1
         if hash_table is None:
             hash_table = torch.zeros(
                 (total_len.shape[0], HASH_TABLE_WIDTH),

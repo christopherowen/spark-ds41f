@@ -1708,15 +1708,42 @@ def test_copy_match_long_context_mid_document_hash_index_and_isolation():
     )
 
     # Slot reuse: remove s0 and assign a fresh request without the mid match;
-    # hash_table[s0] must be cleared so stale entries never propose.
+    # generation bumps (no 512 KiB zeroing!) so stale entries are ignored.
+    prev_gen = int(drafter.indexed_upto[s0, 1])
     states.remove_request("long_mid")
     s0_new = _set_history(states, "long_reused", S1)
     assert s0_new == s0
     drafter.add_request(s0_new)
     drafter.apply_staged_writes()
     assert int(drafter.indexed_upto[s0_new, 0]) == 0
+    assert int(drafter.indexed_upto[s0_new, 1]) == prev_gen + 1
+    # Stale non-zero entries from gen 1 remain in hash_table (no zeroing!) yet
+    # are ignored by copy_match and overwritten lazily by copy_index.
+    assert bool((drafter.hash_table[s0_new] != 0).any())
     drafter.prepare_alloc(idx[:1], one[:1], zero[:1], None)
     assert int(drafter.chosen[0, 0]) == -1
+
+    # Re-plant a mid-document match in the reused slot under the bumped
+    # generation and confirm lazy CAS overwrites stale-gen entries cleanly.
+    states.remove_request("long_reused")
+    s0_again = _set_history(states, "long_reused_match", S0)
+    assert s0_again == s0
+    drafter.add_request(s0_again)
+    drafter.apply_staged_writes()
+    assert int(drafter.indexed_upto[s0_again, 1]) == prev_gen + 2
+    drafter.prepare_alloc(idx[:1], one[:1], zero[:1], None)
+    assert int(drafter.chosen[0, 0]) == mid_end
+
+    # 14-bit generation wraparound: clears hash_table and resets generation to 1.
+    drafter._slot_gen[s0_again] = tlc._HASH_MAX_GEN
+    drafter._slot_indexed[s0_again] = True
+    states.remove_request("long_reused_match")
+    s0_wrap = _set_history(states, "long_wrap", S1)
+    assert s0_wrap == s0
+    drafter.add_request(s0_wrap)
+    drafter.apply_staged_writes()
+    assert int(drafter.indexed_upto[s0_wrap, 1]) == 1
+    assert bool((drafter.hash_table[s0_wrap] == 0).all())
 
 
 def test_short_requests_skip_hash_index_and_clear():
