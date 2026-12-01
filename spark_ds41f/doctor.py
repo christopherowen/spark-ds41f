@@ -1150,7 +1150,7 @@ def lldpd_warnings(node_name: str, facts: dict[str, str], cabled: bool = True) -
     ]
 
 
-FAN_CONTROL_VERSION = "0.1.4"
+FAN_CONTROL_VERSION = "0.1.5"
 FAN_CONTROL_UPGRADE = ("https://github.com/christopherowen/dgx-spark-fan-control/blob/"
                        f"v{FAN_CONTROL_VERSION}/docs/maintenance.md")
 
@@ -1184,7 +1184,7 @@ def fan_control_problems(node_name: str, facts: dict[str, str],
         return [
             Warn(
                 f"{node_name}: DKMS dgx-spark-fan-control is {installed} for {kernel}, and this recipe "
-                f"uses {FAN_CONTROL_VERSION}; upgrade from a checkout at v{FAN_CONTROL_VERSION} "
+                f"uses {FAN_CONTROL_VERSION}; upgrade with scripts/install-fan-control between jobs "
                 f"({FAN_CONTROL_UPGRADE})"
             )
         ]
