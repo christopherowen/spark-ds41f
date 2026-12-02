@@ -156,9 +156,41 @@ class DeepseekV4MLP(nn.Module):
         if lora is not None and (
             lora.w1 is not None or lora.w3 is not None or lora.w2 is not None
         ):
-            from spark_ds41.model.loop import lora_delta
+            from spark_ds41.model.loop import lora_delta, lora_delta_mxfp8
 
             gate_up, _ = self.gate_up_proj(x)
+            forward_mxfp8 = getattr(self.act_fn, "forward_mxfp8", None)
+            if (
+                lora.w1 is None
+                and lora.w3 is None
+                and forward_mxfp8 is not None
+                and getattr(self.down_proj, "tilelang_mxfp8_input", False)
+            ):
+                # Fast fused path (5-target adapters): keep fused SwiGLU+Clamp+MXFP8
+                # intact and compute w2 LoRA directly from `act_q`.
+                from spark_ds41.tilelang.linear import provide_mxfp8
+
+                act_q = forward_mxfp8(gate_up)
+                with provide_mxfp8(act_q):
+                    out, _ = self.down_proj(act_q.rows)
+                out = out.view(*gate_up.shape[:-1], out.shape[-1])
+                if lora.w2 is not None:
+                    d = lora_delta_mxfp8(
+                        act_q.values,
+                        act_q.scales,
+                        act_q.rows.shape[0],
+                        lora.w2[0],
+                        lora.w2[1],
+                        lora.scale,
+                        out.dtype,
+                    ).view_as(out)
+                    if getattr(self.down_proj, "reduce_results", False):
+                        from vllm.distributed import tensor_model_parallel_all_reduce
+
+                        d = tensor_model_parallel_all_reduce(d)
+                    out = out + d
+                return out
+
             inter_local = gate_up.shape[-1] // 2
             if lora.w1 is not None or lora.w3 is not None:
                 gate_up = gate_up.clone()

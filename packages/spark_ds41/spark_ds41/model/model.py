@@ -270,7 +270,7 @@ class DeepseekV4DecoderLayer(nn.Module):
             declare()
         hidden_size = self.hidden_size
         prepare.declare(warm=lambda: _warm_casts(hidden_size))
-        if getattr(self, "_loop_adapted", False):
+        if getattr(self, "_loop_needs_shexp_cast", False):
             shared = getattr(self.ffn, "shared_experts", None)
             if shared is not None:
                 shared_width = shared.gate_up_proj.output_size_per_partition // 2
@@ -423,7 +423,10 @@ class DeepseekV4DecoderLayer(nn.Module):
         if (
             ced_indices is None
             and sp_rows is None
-            and not getattr(self, "_loop_adapted", False)
+            and not (
+                getattr(self.attn, "_dsv41_lora_active", False)
+                and getattr(self, "_loop_needs_bf16_attn_in", False)
+            )
             and isinstance(self.attn, DeepseekV4Attention)
             and self.attn.compressor is None
             and self.attn.indexer is None
@@ -805,13 +808,31 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
             for lid in range(lbundle.core_start, lbundle.core_end):
                 layer = self.layers[lid]
                 layer.attn.register_loop_swa_caches(vllm_config, lcfg.depth)
+                raw_lora = lbundle.core_lora.get(lid)
                 layer._loop_adapted = True
+                layer._loop_needs_shexp_cast = raw_lora is not None and (
+                    raw_lora.w1 is not None or raw_lora.w3 is not None
+                )
+                layer._loop_needs_bf16_attn_in = raw_lora is not None and (
+                    raw_lora.wq_a is not None or raw_lora.wkv is not None
+                )
                 layer.attn._loop_adapted = True
+                layer.attn._loop_needs_bf16_wo_a = (
+                    raw_lora is not None and raw_lora.wo_a is not None
+                )
             for lid in range(max(lbundle.core_end, self.start_layer), self.end_layer):
                 if lid in lbundle.coda_lora:
                     layer = self.layers[lid]
+                    raw_lora = lbundle.coda_lora[lid]
                     layer._loop_adapted = True
+                    layer._loop_needs_shexp_cast = (
+                        raw_lora.w1 is not None or raw_lora.w3 is not None
+                    )
+                    layer._loop_needs_bf16_attn_in = (
+                        raw_lora.wq_a is not None or raw_lora.wkv is not None
+                    )
                     layer.attn._loop_adapted = True
+                    layer.attn._loop_needs_bf16_wo_a = raw_lora.wo_a is not None
         # A captured forward's outputs, written in place: the hidden states and one
         # row block per auxiliary layer (set with them), for the CUDA graph sizes.
         # The graph manager adopts them rather than copying every replay's outputs.

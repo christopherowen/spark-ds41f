@@ -631,6 +631,7 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
         self._base_swa_cache_layer = self.swa_cache_layer
         self.pass_swa_caches = nn.ModuleList()
         self._loop_adapted = False
+        self._loop_needs_bf16_wo_a = False
         self._dsv41_lora_active = False
         self._dsv41_lora = None
         self.compressor = (
@@ -1665,25 +1666,43 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
             del gathered
             lora = self._dsv41_lora if self._dsv41_lora_active else None
             if lora is not None and (lora.wq_a is not None or lora.wkv is not None):
-                from spark_ds41.model.loop import lora_delta
+                from spark_ds41.model.loop import (
+                    LORA_CHUNK_TOKENS,
+                    lora_delta,
+                    lora_delta_f32,
+                )
 
                 qr_kv = qr_kv.clone()
-                if lora.wq_a is not None:
-                    qr_kv[..., : self.q_lora_rank] += lora_delta(
-                        hidden_states,
-                        lora.wq_a[0],
-                        lora.wq_a[1],
-                        lora.scale,
-                        qr_kv.dtype,
+                if (
+                    lora.wq_a is not None
+                    and lora.wkv is not None
+                    and hidden_states.ndim == 2
+                    and hidden_states.shape[0] <= LORA_CHUNK_TOKENS
+                ):
+                    x_f32 = hidden_states.to(torch.float32)
+                    qr_kv[..., : self.q_lora_rank] += lora_delta_f32(
+                        x_f32, lora.wq_a[0], lora.wq_a[1], lora.scale, qr_kv.dtype
                     )
-                if lora.wkv is not None:
-                    qr_kv[..., self.q_lora_rank :] += lora_delta(
-                        hidden_states,
-                        lora.wkv[0],
-                        lora.wkv[1],
-                        lora.scale,
-                        qr_kv.dtype,
+                    qr_kv[..., self.q_lora_rank :] += lora_delta_f32(
+                        x_f32, lora.wkv[0], lora.wkv[1], lora.scale, qr_kv.dtype
                     )
+                else:
+                    if lora.wq_a is not None:
+                        qr_kv[..., : self.q_lora_rank] += lora_delta(
+                            hidden_states,
+                            lora.wq_a[0],
+                            lora.wq_a[1],
+                            lora.scale,
+                            qr_kv.dtype,
+                        )
+                    if lora.wkv is not None:
+                        qr_kv[..., self.q_lora_rank :] += lora_delta(
+                            hidden_states,
+                            lora.wkv[0],
+                            lora.wkv[1],
+                            lora.scale,
+                            qr_kv.dtype,
+                        )
             front = self._front(qr_kv, positions)
             if front is None:
                 qr, kv = qr_kv.split((self.q_lora_rank, 512), dim=-1)
@@ -2757,7 +2776,7 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
             self.wo_a,
             self.wo_b,
             groups=groups,
-            enable_bf16_wo_a=self._loop_adapted,
+            enable_bf16_wo_a=self._loop_needs_bf16_wo_a,
         )
         enable_sp = getattr(self._wo_projection_weights, "enable_sp", None)
         if enable_sp is not None:

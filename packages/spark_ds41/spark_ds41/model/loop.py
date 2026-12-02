@@ -199,6 +199,20 @@ def loop_cd(
     return out
 
 
+def lora_delta_f32(
+    x_f32: torch.Tensor,
+    a: torch.Tensor,
+    b: torch.Tensor,
+    scale: float,
+    out_dtype: torch.dtype,
+) -> torch.Tensor:
+    """Compute `(scale * ((x_f32 @ a) @ b)).to(out_dtype)` from fp32 `x_f32`."""
+    z = torch.matmul(torch.matmul(x_f32, a), b)
+    if scale != 1.0:
+        z = z * float(scale)
+    return z.to(out_dtype)
+
+
 def lora_delta(
     x: torch.Tensor,
     a: torch.Tensor,
@@ -212,11 +226,54 @@ def lora_delta(
         out = torch.empty((t, b.shape[1]), dtype=out_dtype, device=x.device)
         for start in range(0, t, LORA_CHUNK_TOKENS):
             end = min(start + LORA_CHUNK_TOKENS, t)
-            z = torch.matmul(torch.matmul(x[start:end].to(torch.float32), a), b)
-            out[start:end] = (z * float(scale)).to(out_dtype)
+            out[start:end] = lora_delta_f32(
+                x[start:end].to(torch.float32), a, b, scale, out_dtype
+            )
         return out
-    z = torch.matmul(torch.matmul(x.to(torch.float32), a), b)
-    return (z * float(scale)).to(out_dtype)
+    return lora_delta_f32(x.to(torch.float32), a, b, scale, out_dtype)
+
+
+def dequant_mxfp8_f32(
+    values: torch.Tensor,
+    scales: torch.Tensor,
+    rows: int,
+) -> torch.Tensor:
+    """Dequantize block-32 MXFP8 `(values[:rows], scales[:rows])` to fp32 `[rows, K]`.
+
+    Matches TileKernels' `per_token_cast(..., "e4m3", 32, use_packed_ue8m0=True)`:
+    each row of `scales` starts with `K // 32` UE8M0 bytes encoding `2^(e - 127)`.
+    """
+    k = values.shape[1]
+    if k % 32 != 0:
+        raise ValueError(f"MXFP8 dequant requires K divisible by 32, got {k}")
+    n_blocks = k // 32
+    v = values[:rows].to(torch.float32).view(rows, n_blocks, 32)
+    s_i32 = scales[:rows, :n_blocks].to(torch.int32)
+    # UE8M0 byte e -> 2^(e - 127) in IEEE 754 fp32 (e == 0 -> subnormal 2^-127 = 0x00400000).
+    s_bits = torch.where(s_i32 == 0, 0x00400000, s_i32 << 23)
+    s_f32 = s_bits.view(torch.float32)
+    return (v * s_f32.unsqueeze(-1)).view(rows, k)
+
+
+def lora_delta_mxfp8(
+    values: torch.Tensor,
+    scales: torch.Tensor,
+    rows: int,
+    a: torch.Tensor,
+    b: torch.Tensor,
+    scale: float,
+    out_dtype: torch.dtype,
+) -> torch.Tensor:
+    """Compute LoRA delta directly from MXFP8 `(values, scales)` without unfusing producer kernels."""
+    if rows <= LORA_CHUNK_TOKENS:
+        x_f32 = dequant_mxfp8_f32(values, scales, rows)
+        return lora_delta_f32(x_f32, a, b, scale, out_dtype)
+    out = torch.empty((rows, b.shape[1]), dtype=out_dtype, device=values.device)
+    for start in range(0, rows, LORA_CHUNK_TOKENS):
+        end = min(start + LORA_CHUNK_TOKENS, rows)
+        x_f32 = dequant_mxfp8_f32(values[start:end], scales[start:end], end - start)
+        out[start:end] = lora_delta_f32(x_f32, a, b, scale, out_dtype)
+    return out
 
 
 def grouped_wo_a_lora_delta(
@@ -246,14 +303,18 @@ def grouped_wo_a_lora_delta(
             end = min(start + LORA_CHUNK_TOKENS, t)
             xt = x_groups[start:end].to(torch.float32).transpose(0, 1)
             mid = torch.bmm(xt, a_groups)
-            res = torch.bmm(mid, b_groups)
-            out[start:end] = (res.transpose(0, 1) * float(scale)).to(out_dtype)
+            res = torch.bmm(mid, b_groups).transpose(0, 1)
+            if scale != 1.0:
+                res = res * float(scale)
+            out[start:end] = res.to(out_dtype)
         return out
     xf = x_groups.to(torch.float32)
     xt = xf.transpose(0, 1)  # [G_local, T, group_in]
     mid = torch.bmm(xt, a_groups)  # [G_local, T, r]
-    out = torch.bmm(mid, b_groups)  # [G_local, T, group_out]
-    return (out.transpose(0, 1) * float(scale)).to(out_dtype)
+    res = torch.bmm(mid, b_groups).transpose(0, 1)  # [T, G_local, group_out]
+    if scale != 1.0:
+        res = res * float(scale)
+    return res.to(out_dtype)
 
 
 def slice_column_range(b: torch.Tensor, start: int, end: int) -> torch.Tensor:
@@ -716,13 +777,23 @@ class ShardedLayerLoRA:
         shexp_local_inter: int | None,
         device: torch.device,
     ) -> None:
-        self.scale = float(scale)
+        # Pre-fold `scale` into B at load time to eliminate a per-site elementwise
+        # multiply kernel inside captured CUDA graphs (exact 0-ULP for power-of-2 scales).
+        scale_f = float(scale)
+        self.scale = 1.0
+        self.raw_scale = scale_f
 
         def mv(t: torch.Tensor) -> torch.Tensor:
             return t.to(device=device, dtype=torch.float32).contiguous()
 
-        self.wq_a = None if raw.wq_a is None else (mv(raw.wq_a[0]), mv(raw.wq_a[1]))
-        self.wkv = None if raw.wkv is None else (mv(raw.wkv[0]), mv(raw.wkv[1]))
+        def mv_b(t: torch.Tensor) -> torch.Tensor:
+            out = t.to(device=device, dtype=torch.float32)
+            if scale_f != 1.0:
+                out = out * scale_f
+            return out.contiguous()
+
+        self.wq_a = None if raw.wq_a is None else (mv(raw.wq_a[0]), mv_b(raw.wq_a[1]))
+        self.wkv = None if raw.wkv is None else (mv(raw.wkv[0]), mv_b(raw.wkv[1]))
 
         g0 = group_start
         g1 = group_start + group_count
@@ -732,7 +803,7 @@ class ShardedLayerLoRA:
             q1 = g1 * heads_per_group * head_dim
             self.wq_b: tuple[torch.Tensor, torch.Tensor] | None = (
                 mv(raw.wq_b[0]),
-                mv(slice_column_range(raw.wq_b[1], q0, q1)),
+                mv_b(slice_column_range(raw.wq_b[1], q0, q1)),
             )
         else:
             self.wq_b = None
@@ -749,7 +820,7 @@ class ShardedLayerLoRA:
                 )
             self.wo_a: tuple[torch.Tensor, torch.Tensor] | None = (
                 mv(a_g[g0:g1]),
-                mv(b_g[g0:g1]),
+                mv_b(b_g[g0:g1]),
             )
         else:
             self.wo_a = None
@@ -759,7 +830,7 @@ class ShardedLayerLoRA:
             o1 = g1 * o_lora_rank
             self.wo_b: tuple[torch.Tensor, torch.Tensor] | None = (
                 mv(slice_row_range(raw.wo_b[0], o0, o1)),
-                mv(raw.wo_b[1]),
+                mv_b(raw.wo_b[1]),
             )
         else:
             self.wo_b = None
@@ -775,17 +846,17 @@ class ShardedLayerLoRA:
             if raw.w1 is not None:
                 self.w1 = (
                     mv(raw.w1[0]),
-                    mv(pad_and_slice_column(raw.w1[1], tp_rank, tp_size, shexp_local_inter)),
+                    mv_b(pad_and_slice_column(raw.w1[1], tp_rank, tp_size, shexp_local_inter)),
                 )
             if raw.w3 is not None:
                 self.w3 = (
                     mv(raw.w3[0]),
-                    mv(pad_and_slice_column(raw.w3[1], tp_rank, tp_size, shexp_local_inter)),
+                    mv_b(pad_and_slice_column(raw.w3[1], tp_rank, tp_size, shexp_local_inter)),
                 )
             if raw.w2 is not None:
                 self.w2 = (
                     mv(pad_and_slice_row(raw.w2[0], tp_rank, tp_size, shexp_local_inter)),
-                    mv(raw.w2[1]),
+                    mv_b(raw.w2[1]),
                 )
 
 

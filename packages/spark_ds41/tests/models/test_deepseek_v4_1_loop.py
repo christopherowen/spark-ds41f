@@ -295,3 +295,125 @@ def test_tp3_trimmed_group_sharding_and_zero_anchor_modes(tmp_path: Path):
     assert torch.count_nonzero(anc_entry.gs) == 0
     assert torch.count_nonzero(anc_entry.a[:32]) == 0
     assert torch.count_nonzero(anc_entry.a[32:]) > 0
+
+
+def test_dequant_mxfp8_and_lora_delta_mxfp8_parity():
+    torch.manual_seed(11)
+    rows = loop_mod.LORA_CHUNK_TOKENS + 23
+    padded = rows + 13
+    k = 192  # 6 blocks of 32; 4 * ceil(6/4) = 8 scale bytes/row (2 padding bytes)
+    n_blocks = k // 32
+
+    vals_f32 = (torch.randint(-7, 8, (padded, k), dtype=torch.int32).to(torch.float32)) * 0.25
+    values = vals_f32.to(torch.float8_e4m3fn)
+    # Mix normal UE8M0 exponents (124..130) plus e=0 (subnormal 2^-127) and non-zero padding bytes
+    scales = torch.full((padded, 8), 200, dtype=torch.uint8)
+    exps = torch.randint(124, 131, (padded, n_blocks), dtype=torch.uint8)
+    exps[0, 0] = 0
+    scales[:, :n_blocks] = exps
+
+    deq = loop_mod.dequant_mxfp8_f32(values, scales, rows)
+    assert deq.shape == (rows, k)
+    expected_scales = torch.pow(2.0, exps[:rows].to(torch.float32) - 127.0)
+    expected = (
+        values[:rows].to(torch.float32).view(rows, n_blocks, 32)
+        * expected_scales.unsqueeze(-1)
+    ).view(rows, k)
+    assert torch.equal(deq, expected)
+
+    a = torch.randn(k, 16, dtype=torch.float32) * 0.05
+    b = torch.randn(16, 48, dtype=torch.float32) * 0.05
+    out_mxfp8 = loop_mod.lora_delta_mxfp8(
+        values, scales, rows, a, b, 2.0, torch.bfloat16
+    )
+    out_ref = loop_mod.lora_delta_f32(expected, a, b, 2.0, torch.bfloat16)
+    assert torch.equal(out_mxfp8, out_ref)
+
+    # Also verify small decode path (rows <= LORA_CHUNK_TOKENS) and scale=1.0 folded path
+    out_dec = loop_mod.lora_delta_mxfp8(
+        values, scales, 17, a, b * 2.0, 1.0, torch.bfloat16
+    )
+    assert torch.equal(out_dec, out_ref[:17])
+
+
+def test_five_target_fused_adapter_load_and_scale_folding(tmp_path: Path):
+    torch.manual_seed(13)
+    d, hc, r_e, r_l = 32, 4, 8, 8
+    q_rank, kv_dim = 16, 12
+    o_groups, heads_per_group, head_dim, group_out = 8, 2, 8, 12
+    n_heads = o_groups * heads_per_group
+    shared_inter = 18
+
+    save_safetensors(
+        {
+            "entry.p1.gs": torch.randn(hc, d, dtype=torch.float32) * 0.05,
+            "entry.p1.gm": torch.randn(hc, d, dtype=torch.float32) * 0.05,
+            "entry.p1.a": torch.randn(2 * d, r_e, dtype=torch.float32) * 0.1,
+            "entry.p1.b": torch.randn(r_e, d, dtype=torch.float32) * 0.1,
+        },
+        str(tmp_path / "entry.safetensors"),
+    )
+    five_targets = ["wq_a", "wkv", "wq_b", "wo_b", "shexp_w2"]
+    sub_dir = tmp_path / "core"
+    sub_dir.mkdir(parents=True, exist_ok=True)
+    p = "layers.24"
+    save_safetensors(
+        {
+            f"{p}.attn.wq_a.lora_a": torch.randn(d, r_l) * 0.1,
+            f"{p}.attn.wq_a.lora_b": torch.randn(r_l, q_rank) * 0.1,
+            f"{p}.attn.wkv.lora_a": torch.randn(d, r_l) * 0.1,
+            f"{p}.attn.wkv.lora_b": torch.randn(r_l, kv_dim) * 0.1,
+            f"{p}.attn.wq_b.lora_a": torch.randn(q_rank, r_l) * 0.1,
+            f"{p}.attn.wq_b.lora_b": torch.randn(r_l, n_heads * head_dim) * 0.1,
+            f"{p}.attn.wo_b.lora_a": torch.randn(o_groups * group_out, r_l) * 0.1,
+            f"{p}.attn.wo_b.lora_b": torch.randn(r_l, d) * 0.1,
+            f"{p}.ffn.shared_experts.w2.lora_a": torch.randn(shared_inter, r_l) * 0.1,
+            f"{p}.ffn.shared_experts.w2.lora_b": torch.randn(r_l, d) * 0.1,
+        },
+        str(sub_dir / "adapter.safetensors"),
+    )
+    (sub_dir / "adapter_config.json").write_text(
+        json.dumps({"adapter_layers": [24], "targets": five_targets})
+    )
+    (tmp_path / "loop.json").write_text(
+        json.dumps(
+            {
+                "format": "sushi-dsv41-loop-v1",
+                "core": [24, 36],
+                "passes": 2,
+                "hidden": d,
+                "hc_mult": hc,
+                "entry_rank": r_e,
+                "lora_rank": r_l,
+                "lora_scale": 2.0,
+                "control": False,
+            }
+        )
+    )
+
+    bundle = loop_mod.load_loop_bundle(tmp_path)
+    raw = bundle.core_lora[24]
+    assert raw.wo_a is None and raw.w1 is None and raw.w3 is None
+    assert raw.wq_a is not None and raw.wkv is not None and raw.wq_b is not None
+    assert raw.wo_b is not None and raw.w2 is not None
+
+    sharded = loop_mod.ShardedLayerLoRA(
+        raw,
+        scale=2.0,
+        tp_rank=0,
+        tp_size=1,
+        group_start=0,
+        group_count=o_groups,
+        heads_per_group=heads_per_group,
+        head_dim=head_dim,
+        o_lora_rank=group_out,
+        shexp_local_inter=shared_inter,
+        device=torch.device("cpu"),
+    )
+    assert sharded.scale == 1.0 and sharded.raw_scale == 2.0
+    assert sharded.wo_a is None and sharded.w1 is None and sharded.w3 is None
+    x = torch.randn(5, d, dtype=torch.bfloat16)
+    assert torch.equal(
+        loop_mod.lora_delta(x, sharded.wq_a[0], sharded.wq_a[1], sharded.scale, torch.bfloat16),
+        loop_mod.lora_delta(x, raw.wq_a[0], raw.wq_a[1], 2.0, torch.bfloat16),
+    )

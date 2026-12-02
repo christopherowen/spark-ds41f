@@ -634,8 +634,17 @@ class TileLangWOProjection:
         return out
 
     def project_with_lora(self, o: torch.Tensor, out: torch.Tensor, lora) -> torch.Tensor:
-        """Project ``o`` ([T, heads, head_dim] BF16) with stem `wo_a`/`wo_b` LoRA."""
-        from spark_ds41.model.loop import grouped_wo_a_lora_delta, lora_delta
+        """Project ``o`` ([T, heads, head_dim] BF16) with stem `wo_a`/`wo_b` LoRA.
+
+        When `lora.wo_a is None` (5-target fused-friendly adapters), keeps the fused
+        TileLang `wo_a + MXFP8 act_quant` kernel intact and computes `wo_b` LoRA
+        directly from the emitted MXFP8 `(xq, sf)` buffers.
+        """
+        from spark_ds41.model.loop import (
+            grouped_wo_a_lora_delta,
+            lora_delta,
+            lora_delta_mxfp8,
+        )
 
         rows = o.shape[0]
         if not rows:
@@ -647,16 +656,34 @@ class TileLangWOProjection:
             return out
         scratch = current_preallocated_workspace()
         partial_specs = self.a.partial_specs(rows)
+        if lora.wo_a is None:
+            views = _scratch(
+                (
+                    *partial_specs,
+                    *_activation_specs(rows, self.a.columns, self.b.tilelang_decode_rows),
+                ),
+                scratch,
+            )
+            partials = views[0] if partial_specs else None
+            xq, sf = views[-2], views[-1]
+            self.a(o.view(rows, -1), xq[:rows], sf[:rows], partials)
+            _block32_gemm(self.b, xq, sf, out, rows)
+            if lora.wo_b is not None:
+                out.add_(
+                    lora_delta_mxfp8(
+                        xq, sf, rows, lora.wo_b[0], lora.wo_b[1], lora.scale, out.dtype
+                    )
+                )
+            return out
         partials = (
             _scratch(partial_specs, scratch)[0] if partial_specs else None
         )
         z = torch.empty((rows, self.a.columns), dtype=torch.bfloat16, device=o.device)
         self.a.forward_bf16(o.view(rows, -1), z, partials)
-        if lora.wo_a is not None:
-            x_groups = o.view(rows, self.a.groups, -1)
-            z = z + grouped_wo_a_lora_delta(
-                x_groups, lora.wo_a[0], lora.wo_a[1], lora.scale, z.dtype
-            ).flatten(1)
+        x_groups = o.view(rows, self.a.groups, -1)
+        z = z + grouped_wo_a_lora_delta(
+            x_groups, lora.wo_a[0], lora.wo_a[1], lora.scale, z.dtype
+        ).flatten(1)
         z_cast = cast_mxfp8(z)
         _block32_gemm(self.b, z_cast.values, z_cast.scales, out, rows)
         if lora.wo_b is not None:
