@@ -1,4 +1,4 @@
-From da26c0b63f75bae0d55697b5ae516b501bf9e658 Mon Sep 17 00:00:00 2001
+From a2b042d778960a68fac138a225f9cac295acfc6a Mon Sep 17 00:00:00 2001
 From: Hyungtae Kim <656610+hyungtae@users.noreply.github.com>
 Date: Tue, 1 Dec 2026 12:23:31 -0800
 Subject: [PATCH] perf(dspark): screened Markov drafting for batched requests
@@ -13,8 +13,9 @@ num_reqs == 1. With two or more requests it projects the full vocabulary
 shard for every draft row. In a c=8 decode profile on four GB10s (TP4),
 vocab_packed_projection took 16.64 ms over 14 steps.
 
-1. Use the screened path when num_reqs <= 16, active_steps <= 16 and
-   num_reqs * active_steps <= 64. At 5 draft tokens that is up to 12
+1. Use the screened path when num_reqs <= 16 and
+   num_reqs * active_steps <= 64, in place of num_reqs == 1. The existing
+   active_steps <= 16 bound stays. At 5 draft tokens that is up to 12
    requests; up to 8 was measured.
 2. For num_reqs > 1, screen the draft rows in step-major order
    (active_steps, num_reqs, H), so each Markov step reads one contiguous
@@ -28,12 +29,12 @@ Quality:
 Exact in the unit test: draft tokens, runner-up tokens, top-2 margins
 and Markov step embeddings match the dense path bit for bit. Target
 verification is unchanged. End to end on four GB10s, served outputs matched
-the unpatched tree on 32/32 prompts at concurrency 1, 2, 4 and 8, in two
-boots each.
+the unpatched tree on 32/32 prompts at concurrency 1, 2, 4 and 8, with two
+loads per tree in one boot.
 
 Tests:
-The candidate-64 runs predate the active_steps <= 16 term; the
-candidate-74 runs include it.
+The candidate-64 version of this patch dropped the active_steps <= 16
+bound; this version keeps it.
 One new test (test_batched_screened_markov_matches_dense_and_cudagraph_replay,
 top2 on and off). On candidate-74 in the spark-ds41f:1120 image:
 test_dspark_greedy_markov.py and test_deepseek_v41_tilelang_vocab.py,
