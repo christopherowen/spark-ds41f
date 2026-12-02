@@ -391,7 +391,10 @@ def test_free_encoder_inputs_defers_for_eagle_lookahead():
     position so the drafter's +1 look-ahead mm-embedding gather (which reads one
     position past the target's computed range) still finds it cached."""
     scheduler = create_scheduler()
-    if scheduler.encoder_cache_manager is None:
+    if (
+        scheduler.encoder_cache_manager is None
+        or scheduler.encoder_cache_manager.num_free_slots < 8192
+    ):
         scheduler.encoder_cache_manager = EncoderCacheManager(cache_size=8192)
     scheduler.use_eagle = True
     scheduler.num_prefill_lookahead = 1
