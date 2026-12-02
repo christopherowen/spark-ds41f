@@ -62,7 +62,8 @@ Five loads in one boot, all with `PYTORCH_CUDA_ALLOC_CONF=garbage_collection_thr
 4. the same tree again
 5. this patch
 
-The stock 4 KiB setting, `expandable_segments:True`, was not run in this boot. The full driver log is
+The stock 4 KiB setting, `expandable_segments:True`, was not run in this boot. The end-to-end loads ran the patch from
+before the helper refactor, which changes no behaviour. The full driver log is
 [`runs/c74/e2e/driver.txt`](runs/c74/e2e/driver.txt).
 
 Pool: it ran on all four nodes. Each pre-allocated 87.5 GiB, soaked 1.1 to 11.4 GiB of blocks below 2 MiB, and resized
