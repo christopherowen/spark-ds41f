@@ -283,7 +283,7 @@ class MemoryWatch:
 # while every dgx and spaceport node clears < 49.0 C at fan floor 12 well within
 # COOL_TIMEOUT_S.
 COOL_BELOW_C = 49.0
-COOL_TIMEOUT_S = 600.0
+COOL_TIMEOUT_S = 900.0
 COOL_POLL_S = 5.0
 FAN_SERVICE = "dgx-fan-control.service"
 HOTTEST_ZONE_QUERY = "cat /sys/class/thermal/thermal_zone*/temp 2>/dev/null | sort -n | tail -1"
