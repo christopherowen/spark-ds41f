@@ -94,33 +94,95 @@ Outputs in the A/B/A boot:
 
 In the second boot both loads passed `math` 30/30, `prose` 9/9 and E2 32/32.
 
+## Candidate-74 re-run
+
+Done on 2026-12-02 on the same four nodes. The candidate-74 vLLM tree (0001..0869, the 1126 series) was mounted over
+`spark-ds41f:1120`, with and without this patch. Every change from 1120 to 1126 in that tree is Python. The 1126 image
+also has a newer sparknet, which these runs did not use. Receipts are in [`runs/c74/`](runs/c74/).
+
+Unit tests, in the image with the release's container flags (`--security-opt seccomp=unconfined`, `--cap-add IPC_LOCK`,
+`--ulimit memlock=-1`):
+
+| Tree | `test_contiguous_cuda_pool.py`, `test_direct_loader.py`, `test_direct_loader_cuda.py` |
+|---|---|
+| candidate-74 | 115 passed |
+| candidate-74 + this patch | 116 passed |
+
+Without `seccomp=unconfined`, 37 tests in `test_direct_loader_cuda.py` fail on both trees with
+`io_uring bounce initialization failed: Operation not permitted`.
+
+End to end: three loads in one boot. All three ran `PYTORCH_CUDA_ALLOC_CONF=garbage_collection_threshold:0.6`, prefix
+caching off, and DSpark with 5 draft tokens and adaptive verification. The loads ran in this order: unpatched,
+unpatched, two loads of the batched Markov PR's tree, then this patch. Stock 4 KiB loads use
+`expandable_segments:True`; this boot did not run that setting.
+
+- **Pool:** it ran on all four nodes. Each pre-allocated 87.5 GiB, soaked 1.1 to 11.4 GiB of unmovable blocks, and
+  resized to 74.5 GiB for 70.3 GiB of weights with `front_clean=True`
+  ([`pool-lines.txt`](runs/c74/e2e/P1/pool-lines.txt)).
+- **Outputs:** 32 fixed prompts, greedy, 256 tokens, at concurrency 1, 2, 4 and 8
+  ([`probes/compare_outputs.py`](probes/compare_outputs.py)). The patched load matched both unpatched loads 32/32 at
+  every level, and the two unpatched loads matched each other 32/32.
+- **Throughput** (same client, tok/s):
+
+| Concurrency | Unpatched 1 | Unpatched 2 | Patched | Patched vs unpatched mean |
+|---:|---:|---:|---:|---:|
+| 1 | 156.20 | 156.02 | 155.80 | -0.20% |
+| 2 | 208.51 | 208.24 | 207.83 | -0.26% |
+| 4 | 269.01 | 268.38 | 268.16 | -0.20% |
+| 8 | 349.93 | 349.58 | 346.31 | -0.98% |
+
+  At concurrency 8 the patched load's aggregate is 0.98% lower and its median request latency is 2.3% lower
+  (3.317 s against 3.394 and 3.398 s). The two unpatched loads differ by at most 0.23%. This is one patched load.
+
+- **Memory:** `MemAvailable` after load was about 0.7 GiB higher per node with the pool (21.19..22.43 against
+  20.51..21.83 GiB).
+- **Order-13 blocks:** the nodes had served production for three days before this boot, so three of them started with
+  500 to 800 free blocks instead of about 3,500. Change per node across each load:
+
+| Load | Node 1 | Node 2 | Node 3 | Node 4 |
+|---|---:|---:|---:|---:|
+| unpatched 1 | -225 | -36 | -38 | -59 |
+| unpatched 2 | -148 | -20 | -17 | -9 |
+| Markov tree 1 | -119 | -5 | -9 | -26 |
+| Markov tree 2 | -89 | -6 | -3 | +1 |
+| this patch | +40 | -4 | -1 | -7 |
+
+  The Markov tree loads do not have this patch. Node 1 had free blocks to lose and shows the difference. Nodes 2 to 4
+  had little left to lose.
+
 ## Reproduce
 
-Unit tests, inside the image with the patched tree:
+Unit tests, inside the image with the patched tree and the flags above:
 
 ```
-pytest tests/v1/worker/test_contiguous_cuda_pool.py tests/model_executor/model_loader/test_direct_loader.py
+pytest --noconftest tests/v1/worker/test_contiguous_cuda_pool.py tests/model_executor/model_loader/test_direct_loader.py tests/model_executor/model_loader/test_direct_loader_cuda.py
 ```
 
-71 passed on GB10. The new test is `test_preallocate_activates_on_4k_uma_kernel`. The old
-`test_preallocate_skips_on_4k_kernel` now uses a 16 KiB page size and is renamed
-`test_preallocate_skips_on_unsupported_page_size`.
+`--noconftest` is needed because the image lacks `tblib`, which `tests/conftest.py` imports. The new test is
+`test_preallocate_activates_on_4k_uma_kernel`. The old `test_preallocate_skips_on_4k_kernel` now uses a 16 KiB page
+size and is renamed `test_preallocate_skips_on_unsupported_page_size`.
 
 For the live check, start a 4 KiB shape with this patch and `PYTORCH_CUDA_ALLOC_CONF=garbage_collection_threshold:0.6`.
-Read the order-13 column of `/proc/buddyinfo` on every node before and after each load. The patched load logs
-`Pre-allocated ... contiguous CUDA pool` and `Resized contiguous CUDA pool`.
+Read the last column of the `Normal` line in `/proc/buddyinfo` on every node before and after each load. The patched
+load logs `Pre-allocated ... contiguous CUDA pool` and `Resized contiguous CUDA pool`. For outputs and throughput:
+
+```
+python3 probes/compare_outputs.py run --out unpatched.json
+python3 probes/compare_outputs.py run --out patched.json
+python3 probes/compare_outputs.py compare unpatched.json patched.json
+```
 
 ## Conclusion
 
-On a 4 KiB `tp4-ring`, the pool stops the per-load loss of order-13 blocks: -264 to -1,309 per node on each stock
-load, -9 to +81 on patched loads. Speed did not change, and outputs matched. Retain for more evidence: it needs a run
-on the candidate-74 code and a Sonar run on a 4 KiB shape with the allocator setting changed.
+On a 4 KiB `tp4-ring`, the pool stops the per-load loss of order-13 blocks, on candidate-64 and on candidate-74.
+Outputs matched in every run. Throughput at concurrency 1 to 4 is within 0.3%. At concurrency 8, one candidate-74
+load was 0.98% lower in aggregate. Retain for more evidence: concurrency 8 needs a second patched load, and the release
+suite needs to run on a 4 KiB shape with the allocator setting changed.
 
 ## Not done
 
-- The tests were not re-run on the candidate-74 patch. The rebase over 0849, 0861 and 0869 was clean. 0869 does not
-  change `test_preallocate_excludes_kv_and_soaks_unmovable_sub_o13`, the 64 KiB test the new test is modelled on.
-- No Sonar run and no `bin/spark bench` reference run.
-- Only `tp4-ring`, only DSV4.1-Flash-1017, one site. TP3 shapes and 64 KiB hosts were not run with this patch.
-- Raw client logs and per-load `buddyinfo` captures carry site names and are not included. The per-load counts are in
-  [`results.json`](results.json).
+- Only one patched load on candidate-74, and no stock `expandable_segments:True` load in that boot.
+- No Sonar or `bin/spark bench` run. The release benchmark runs on the owner's testbed.
+- TP3 shapes need triangle cabling, and 64 KiB hosts need another kernel. Neither is available here.
+- Raw client logs from the candidate-64 runs carry site names and are not included. Their per-load counts are in
+  [`results.json`](results.json). The candidate-74 receipts are in [`runs/c74/`](runs/c74/).

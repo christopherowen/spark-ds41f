@@ -1,4 +1,4 @@
-From 05ce92764bc7c1dfa05b96c7d2c4c44a64fae829 Mon Sep 17 00:00:00 2001
+From 1e5375926a4a8d71f137310c86eab4697249b17d Mon Sep 17 00:00:00 2001
 From: Hyungtae Kim <656610+hyungtae@users.noreply.github.com>
 Date: Tue, 1 Dec 2026 12:23:09 -0800
 Subject: [PATCH] perf(worker): preallocate the contiguous CUDA pool on 4 KiB
@@ -29,10 +29,12 @@ Quality:
 No numerical change; memory placement during startup only.
 
 Tests:
-test_contiguous_cuda_pool.py and test_direct_loader.py, 71 passed on GB10,
-with one new test (test_preallocate_activates_on_4k_uma_kernel). Run on the
-spark-ds41f:1120 image with candidate-64 patches 0830..0843 mounted (0840
-held out). Not re-run on candidate-74.
+One new test (test_preallocate_activates_on_4k_uma_kernel).
+On candidate-74 in the spark-ds41f:1120 image, with seccomp=unconfined:
+test_contiguous_cuda_pool.py, test_direct_loader.py and
+test_direct_loader_cuda.py, 116 passed on GB10 (115 without this patch).
+On candidate-64: test_contiguous_cuda_pool.py and test_direct_loader.py,
+71 passed.
 
 Upstream-status: Local deployment patch pending upstream submission.
 ---

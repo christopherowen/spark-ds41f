@@ -1,0 +1,14 @@
+........................................................................ [ 62%]
+...........................................                              [100%]
+=============================== warnings summary ===============================
+../../../../usr/local/lib/python3.12/dist-packages/torch/jit/_script.py:365: 14 warnings
+  /usr/local/lib/python3.12/dist-packages/torch/jit/_script.py:365: DeprecationWarning: `torch.jit.script_method` is deprecated. Please switch to `torch.compile` or `torch.export`.
+    warnings.warn(
+
+tests/v1/worker/test_contiguous_cuda_pool.py::test_evacuate_and_restore_preserves_cuda_tensors_and_aliases
+tests/v1/worker/test_contiguous_cuda_pool.py::test_allocate_soaked_pool_anchors_inside_pool_with_prior_cached_free
+  /opt/spark-ds41f/candidate/vllm/vllm/v1/worker/gpu_worker.py:636: FutureWarning: `torch.distributed.reduce_op` is deprecated, please use `torch.distributed.ReduceOp` instead
+    if not isinstance(obj, torch.Tensor):
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+115 passed, 16 warnings in 26.78s

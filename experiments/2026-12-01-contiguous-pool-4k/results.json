@@ -14,7 +14,7 @@
  "patch": {
   "file": "contiguous-pool-4k.patch",
   "rebased_onto": "candidate-74 (0001..0869)",
-  "tests_rerun_on_rebase": false
+  "tests_rerun_on_rebase": true
  },
  "unit_tests": {
   "files": [
@@ -210,5 +210,121 @@
    }
   },
   "checks_both_loads": "math 30/30, prose 9/9, E2 32/32"
+ },
+ "candidate74_rerun": {
+  "date": "2026-12-02",
+  "tree": "candidate-74 vllm (0001..0869) mounted on spark-ds41f:1120",
+  "unit_tests": {
+   "flags": "seccomp=unconfined, cap IPC_LOCK, memlock -1",
+   "base": "115 passed",
+   "patched": "116 passed",
+   "without_seccomp_unconfined": "37 io_uring failures in test_direct_loader_cuda.py on both trees",
+   "receipts": [
+    "runs/c74/unit-base.txt",
+    "runs/c74/unit-patched.txt"
+   ]
+  },
+  "e2e": {
+   "order": [
+    "unpatched",
+    "unpatched",
+    "markov tree",
+    "markov tree",
+    "patched"
+   ],
+   "allocator": "garbage_collection_threshold:0.6",
+   "prefix_caching": false,
+   "client": "probes/compare_outputs.py (32 prompts, greedy, 256 tokens)",
+   "outputs_identical": {
+    "patched_vs_each_unpatched": "32/32 at c=1,2,4,8",
+    "unpatched_vs_unpatched": "32/32 at c=1,2,4,8"
+   },
+   "agg_tok_s": {
+    "1": [
+     156.2,
+     156.02,
+     155.8
+    ],
+    "2": [
+     208.51,
+     208.24,
+     207.83
+    ],
+    "4": [
+     269.01,
+     268.38,
+     268.16
+    ],
+    "8": [
+     349.93,
+     349.58,
+     346.31
+    ]
+   },
+   "agg_tok_s_columns": [
+    "unpatched 1",
+    "unpatched 2",
+    "patched"
+   ],
+   "c8_median_request_s": [
+    3.394,
+    3.398,
+    3.317
+   ],
+   "memavail_after_load_gib": {
+    "unpatched_1": [
+     20.53,
+     21.72,
+     21.74,
+     21.73
+    ],
+    "unpatched_2": [
+     20.51,
+     21.7,
+     21.83,
+     21.74
+    ],
+    "patched": [
+     21.19,
+     22.43,
+     22.39,
+     22.41
+    ]
+   },
+   "order13_change_per_load": {
+    "unpatched_1": [
+     -225,
+     -36,
+     -38,
+     -59
+    ],
+    "unpatched_2": [
+     -148,
+     -20,
+     -17,
+     -9
+    ],
+    "markov_1": [
+     -119,
+     -5,
+     -9,
+     -26
+    ],
+    "markov_2": [
+     -89,
+     -6,
+     -3,
+     1
+    ],
+    "patched": [
+     40,
+     -4,
+     -1,
+     -7
+    ]
+   },
+   "pool_log": "runs/c74/e2e/P1/pool-lines.txt",
+   "receipts": "runs/c74/e2e/"
+  }
  }
 }
