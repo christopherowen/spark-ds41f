@@ -169,7 +169,7 @@
   "variable": "allocator setting on the same mounted tree",
   "patched": {
    "load_s": 166,
-   "free_order13_blocks_after": "1996..2145",
+   "free_order13_blocks_after": "not used: the recorded ranges are inconsistent",
    "min_memavail_gib": [
     13.9,
     15.47,
@@ -190,7 +190,7 @@
   },
   "stock": {
    "load_s": 141,
-   "free_order13_blocks_after": "1841..2008",
+   "free_order13_blocks_after": "not used: the recorded ranges are inconsistent",
    "min_memavail_gib": [
     30.02,
     31.64,
@@ -207,7 +207,8 @@
     "c1_agg": 124.97,
     "c4_agg": 227.34,
     "c8_agg": 287.31
-   }
+   },
+   "order13_change_per_node": "-155..-206"
   },
   "checks_both_loads": "math 30/30, prose 9/9, E2 32/32"
  },
@@ -221,7 +222,9 @@
    "without_seccomp_unconfined": "37 io_uring failures in test_direct_loader_cuda.py on both trees",
    "receipts": [
     "runs/c74/unit-base.txt",
-    "runs/c74/unit-patched.txt"
+    "runs/c74/unit-patched.txt",
+    "runs/c74/unit-base-default-seccomp.txt",
+    "runs/c74/unit-patched-default-seccomp.txt"
    ]
   },
   "e2e": {
@@ -324,7 +327,20 @@
     ]
    },
    "pool_log": "runs/c74/e2e/P1/pool-lines.txt",
-   "receipts": "runs/c74/e2e/"
-  }
+   "receipts": "runs/c74/e2e/",
+   "load_s": {
+    "unpatched_1": 143,
+    "unpatched_2": 112,
+    "markov_1": 138,
+    "markov_2": 112,
+    "patched": 120
+   },
+   "max_tokens": 256,
+   "soak_min_memavail": "not sampled",
+   "order13_note": "node 1 started at 3075, nodes 2-4 at 564-792; only node 1 separates the arms; one pool load, last in order",
+   "stock_expandable_load": "not run in this boot"
+  },
+  "repository_commit": "18fd762cde509aa703cd74a736da637be250c4b6",
+  "serving_overlay": "serve-overlay.json"
  }
 }

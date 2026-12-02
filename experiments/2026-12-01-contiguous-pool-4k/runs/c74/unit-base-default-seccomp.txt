@@ -1,0 +1,1643 @@
+........................................................................ [ 62%]
+.FFFFFFFFFFFFFFFFFFFF.FFFFFFF.FFFFFFF.F.FF.                              [100%]
+=================================== FAILURES ===================================
+____ test_tp_column_slices_preserve_padding_and_expand_bf16[dtype0-False-0] ____
+
+tmp_path = PosixPath('/cache/direct-io-test/tmp4s7ggbfw'), rank = 0
+padded = False, dtype = torch.bfloat16
+
+    @pytest.mark.parametrize("rank", [0, 1])
+    @pytest.mark.parametrize("padded", [False, True])
+    @pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float32])
+    def test_tp_column_slices_preserve_padding_and_expand_bf16(
+        tmp_path, rank, padded, dtype
+    ):
+        """TP rows must read the selected columns without overwriting row padding."""
+        expected = torch.arange(2 * 128 * 256, dtype=torch.float32).to(torch.bfloat16)
+        expected = expected.reshape(2, 128, 256)
+        path = tmp_path / "tp.safetensors"
+        save_file({"weight": expected}, path)
+        with DirectWeightSession() as session:
+            source = dict(session.weights([path]))["weight"][
+                :, :, rank * 128 : (rank + 1) * 128
+            ]
+            backing = torch.full(
+                (2, 128, 130 if padded else 128), -17.0, dtype=dtype, device="cuda"
+            )
+            target = backing[:, :, 1:-1] if padded else backing
+            assert session(target, source)
+>           stats = session.stats()
+                    ^^^^^^^^^^^^^^^
+
+tests/model_executor/model_loader/test_direct_loader_cuda.py:79: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+vllm/model_executor/model_loader/direct_io/_checkpoint.py:539: in stats
+    self.flush()
+vllm/model_executor/model_loader/direct_io/_checkpoint.py:222: in flush
+    self._execute(self.records)
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = <vllm.model_executor.model_loader.direct_io._checkpoint.DirectWeightSession object at 0xf815f2a79a90>
+records = array('Q', [68, 88, 256, 13740539904, 0, ...])
+
+    def _execute(self, records):
+        import torch
+    
+        with torch.accelerator.device_index(self.device):
+            if self.executor is None:
+>               self.executor = self.native.batch_executor(self.device, self.io_threads)
+                                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E               RuntimeError: io_uring bounce initialization failed: Operation not permitted; check liburing, kernel/container policy and locked-memory limits
+
+vllm/model_executor/model_loader/direct_io/_checkpoint.py:232: RuntimeError
+____ test_tp_column_slices_preserve_padding_and_expand_bf16[dtype0-False-1] ____
+
+tmp_path = PosixPath('/cache/direct-io-test/tmpactmnu8d'), rank = 1
+padded = False, dtype = torch.bfloat16
+
+    @pytest.mark.parametrize("rank", [0, 1])
+    @pytest.mark.parametrize("padded", [False, True])
+    @pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float32])
+    def test_tp_column_slices_preserve_padding_and_expand_bf16(
+        tmp_path, rank, padded, dtype
+    ):
+        """TP rows must read the selected columns without overwriting row padding."""
+        expected = torch.arange(2 * 128 * 256, dtype=torch.float32).to(torch.bfloat16)
+        expected = expected.reshape(2, 128, 256)
+        path = tmp_path / "tp.safetensors"
+        save_file({"weight": expected}, path)
+        with DirectWeightSession() as session:
+            source = dict(session.weights([path]))["weight"][
+                :, :, rank * 128 : (rank + 1) * 128
+            ]
+            backing = torch.full(
+                (2, 128, 130 if padded else 128), -17.0, dtype=dtype, device="cuda"
+            )
+            target = backing[:, :, 1:-1] if padded else backing
+            assert session(target, source)
+>           stats = session.stats()
+                    ^^^^^^^^^^^^^^^
+
+tests/model_executor/model_loader/test_direct_loader_cuda.py:79: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+vllm/model_executor/model_loader/direct_io/_checkpoint.py:539: in stats
+    self.flush()
+vllm/model_executor/model_loader/direct_io/_checkpoint.py:222: in flush
+    self._execute(self.records)
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = <vllm.model_executor.model_loader.direct_io._checkpoint.DirectWeightSession object at 0xf815f2a7b6e0>
+records = array('Q', [68, 344, 256, 13740605440, 0, ...])
+
+    def _execute(self, records):
+        import torch
+    
+        with torch.accelerator.device_index(self.device):
+            if self.executor is None:
+>               self.executor = self.native.batch_executor(self.device, self.io_threads)
+                                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E               RuntimeError: io_uring bounce initialization failed: Operation not permitted; check liburing, kernel/container policy and locked-memory limits
+
+vllm/model_executor/model_loader/direct_io/_checkpoint.py:232: RuntimeError
+____ test_tp_column_slices_preserve_padding_and_expand_bf16[dtype0-True-0] _____
+
+tmp_path = PosixPath('/cache/direct-io-test/tmp706sjnuj'), rank = 0
+padded = True, dtype = torch.bfloat16
+
+    @pytest.mark.parametrize("rank", [0, 1])
+    @pytest.mark.parametrize("padded", [False, True])
+    @pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float32])
+    def test_tp_column_slices_preserve_padding_and_expand_bf16(
+        tmp_path, rank, padded, dtype
+    ):
+        """TP rows must read the selected columns without overwriting row padding."""
+        expected = torch.arange(2 * 128 * 256, dtype=torch.float32).to(torch.bfloat16)
+        expected = expected.reshape(2, 128, 256)
+        path = tmp_path / "tp.safetensors"
+        save_file({"weight": expected}, path)
+        with DirectWeightSession() as session:
+            source = dict(session.weights([path]))["weight"][
+                :, :, rank * 128 : (rank + 1) * 128
+            ]
+            backing = torch.full(
+                (2, 128, 130 if padded else 128), -17.0, dtype=dtype, device="cuda"
+            )
+            target = backing[:, :, 1:-1] if padded else backing
+            assert session(target, source)
+>           stats = session.stats()
+                    ^^^^^^^^^^^^^^^
+
+tests/model_executor/model_loader/test_direct_loader_cuda.py:79: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+vllm/model_executor/model_loader/direct_io/_checkpoint.py:539: in stats
+    self.flush()
+vllm/model_executor/model_loader/direct_io/_checkpoint.py:222: in flush
+    self._execute(self.records)
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = <vllm.model_executor.model_loader.direct_io._checkpoint.DirectWeightSession object at 0xf815f2adae40>
+records = array('Q', [68, 88, 256, 13740670978, 0, ...])
+
+    def _execute(self, records):
+        import torch
+    
+        with torch.accelerator.device_index(self.device):
+            if self.executor is None:
+>               self.executor = self.native.batch_executor(self.device, self.io_threads)
+                                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E               RuntimeError: io_uring bounce initialization failed: Operation not permitted; check liburing, kernel/container policy and locked-memory limits
+
+vllm/model_executor/model_loader/direct_io/_checkpoint.py:232: RuntimeError
+____ test_tp_column_slices_preserve_padding_and_expand_bf16[dtype0-True-1] _____
+
+tmp_path = PosixPath('/cache/direct-io-test/tmpthd49u_m'), rank = 1
+padded = True, dtype = torch.bfloat16
+
+    @pytest.mark.parametrize("rank", [0, 1])
+    @pytest.mark.parametrize("padded", [False, True])
+    @pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float32])
+    def test_tp_column_slices_preserve_padding_and_expand_bf16(
+        tmp_path, rank, padded, dtype
+    ):
+        """TP rows must read the selected columns without overwriting row padding."""
+        expected = torch.arange(2 * 128 * 256, dtype=torch.float32).to(torch.bfloat16)
+        expected = expected.reshape(2, 128, 256)
+        path = tmp_path / "tp.safetensors"
+        save_file({"weight": expected}, path)
+        with DirectWeightSession() as session:
+            source = dict(session.weights([path]))["weight"][
+                :, :, rank * 128 : (rank + 1) * 128
+            ]
+            backing = torch.full(
+                (2, 128, 130 if padded else 128), -17.0, dtype=dtype, device="cuda"
+            )
+            target = backing[:, :, 1:-1] if padded else backing
+            assert session(target, source)
+>           stats = session.stats()
+                    ^^^^^^^^^^^^^^^
+
+tests/model_executor/model_loader/test_direct_loader_cuda.py:79: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+vllm/model_executor/model_loader/direct_io/_checkpoint.py:539: in stats
+    self.flush()
+vllm/model_executor/model_loader/direct_io/_checkpoint.py:222: in flush
+    self._execute(self.records)
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = <vllm.model_executor.model_loader.direct_io._checkpoint.DirectWeightSession object at 0xf815f2ada1e0>
+records = array('Q', [68, 344, 256, 13740737538, 0, ...])
+
+    def _execute(self, records):
+        import torch
+    
+        with torch.accelerator.device_index(self.device):
+            if self.executor is None:
+>               self.executor = self.native.batch_executor(self.device, self.io_threads)
+                                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E               RuntimeError: io_uring bounce initialization failed: Operation not permitted; check liburing, kernel/container policy and locked-memory limits
+
+vllm/model_executor/model_loader/direct_io/_checkpoint.py:232: RuntimeError
+____ test_tp_column_slices_preserve_padding_and_expand_bf16[dtype1-False-0] ____
+
+tmp_path = PosixPath('/cache/direct-io-test/tmpd1wt68w5'), rank = 0
+padded = False, dtype = torch.float32
+
+    @pytest.mark.parametrize("rank", [0, 1])
+    @pytest.mark.parametrize("padded", [False, True])
+    @pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float32])
+    def test_tp_column_slices_preserve_padding_and_expand_bf16(
+        tmp_path, rank, padded, dtype
+    ):
+        """TP rows must read the selected columns without overwriting row padding."""
+        expected = torch.arange(2 * 128 * 256, dtype=torch.float32).to(torch.bfloat16)
+        expected = expected.reshape(2, 128, 256)
+        path = tmp_path / "tp.safetensors"
+        save_file({"weight": expected}, path)
+        with DirectWeightSession() as session:
+            source = dict(session.weights([path]))["weight"][
+                :, :, rank * 128 : (rank + 1) * 128
+            ]
+            backing = torch.full(
+                (2, 128, 130 if padded else 128), -17.0, dtype=dtype, device="cuda"
+            )
+            target = backing[:, :, 1:-1] if padded else backing
+            assert session(target, source)
+>           stats = session.stats()
+                    ^^^^^^^^^^^^^^^
+
+tests/model_executor/model_loader/test_direct_loader_cuda.py:79: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+vllm/model_executor/model_loader/direct_io/_checkpoint.py:539: in stats
+    self.flush()
+vllm/model_executor/model_loader/direct_io/_checkpoint.py:222: in flush
+    self._execute(self.records)
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = <vllm.model_executor.model_loader.direct_io._checkpoint.DirectWeightSession object at 0xf815f2ad9340>
+records = array('Q', [68, 88, 256, 13740804096, 1, ...])
+
+    def _execute(self, records):
+        import torch
+    
+        with torch.accelerator.device_index(self.device):
+            if self.executor is None:
+>               self.executor = self.native.batch_executor(self.device, self.io_threads)
+                                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E               RuntimeError: io_uring bounce initialization failed: Operation not permitted; check liburing, kernel/container policy and locked-memory limits
+
+vllm/model_executor/model_loader/direct_io/_checkpoint.py:232: RuntimeError
+____ test_tp_column_slices_preserve_padding_and_expand_bf16[dtype1-False-1] ____
+
+tmp_path = PosixPath('/cache/direct-io-test/tmp17ntkt8c'), rank = 1
+padded = False, dtype = torch.float32
+
+    @pytest.mark.parametrize("rank", [0, 1])
+    @pytest.mark.parametrize("padded", [False, True])
+    @pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float32])
+    def test_tp_column_slices_preserve_padding_and_expand_bf16(
+        tmp_path, rank, padded, dtype
+    ):
+        """TP rows must read the selected columns without overwriting row padding."""
+        expected = torch.arange(2 * 128 * 256, dtype=torch.float32).to(torch.bfloat16)
+        expected = expected.reshape(2, 128, 256)
+        path = tmp_path / "tp.safetensors"
+        save_file({"weight": expected}, path)
+        with DirectWeightSession() as session:
+            source = dict(session.weights([path]))["weight"][
+                :, :, rank * 128 : (rank + 1) * 128
+            ]
+            backing = torch.full(
+                (2, 128, 130 if padded else 128), -17.0, dtype=dtype, device="cuda"
+            )
+            target = backing[:, :, 1:-1] if padded else backing
+            assert session(target, source)
+>           stats = session.stats()
+                    ^^^^^^^^^^^^^^^
+
+tests/model_executor/model_loader/test_direct_loader_cuda.py:79: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+vllm/model_executor/model_loader/direct_io/_checkpoint.py:539: in stats
+    self.flush()
+vllm/model_executor/model_loader/direct_io/_checkpoint.py:222: in flush
+    self._execute(self.records)
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = <vllm.model_executor.model_loader.direct_io._checkpoint.DirectWeightSession object at 0xf815f2ad8590>
+records = array('Q', [68, 344, 256, 13740935168, 1, ...])
+
+    def _execute(self, records):
+        import torch
+    
+        with torch.accelerator.device_index(self.device):
+            if self.executor is None:
+>               self.executor = self.native.batch_executor(self.device, self.io_threads)
+                                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E               RuntimeError: io_uring bounce initialization failed: Operation not permitted; check liburing, kernel/container policy and locked-memory limits
+
+vllm/model_executor/model_loader/direct_io/_checkpoint.py:232: RuntimeError
+____ test_tp_column_slices_preserve_padding_and_expand_bf16[dtype1-True-0] _____
+
+tmp_path = PosixPath('/cache/direct-io-test/tmp_41hh0wi'), rank = 0
+padded = True, dtype = torch.float32
+
+    @pytest.mark.parametrize("rank", [0, 1])
+    @pytest.mark.parametrize("padded", [False, True])
+    @pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float32])
+    def test_tp_column_slices_preserve_padding_and_expand_bf16(
+        tmp_path, rank, padded, dtype
+    ):
+        """TP rows must read the selected columns without overwriting row padding."""
+        expected = torch.arange(2 * 128 * 256, dtype=torch.float32).to(torch.bfloat16)
+        expected = expected.reshape(2, 128, 256)
+        path = tmp_path / "tp.safetensors"
+        save_file({"weight": expected}, path)
+        with DirectWeightSession() as session:
+            source = dict(session.weights([path]))["weight"][
+                :, :, rank * 128 : (rank + 1) * 128
+            ]
+            backing = torch.full(
+                (2, 128, 130 if padded else 128), -17.0, dtype=dtype, device="cuda"
+            )
+            target = backing[:, :, 1:-1] if padded else backing
+            assert session(target, source)
+>           stats = session.stats()
+                    ^^^^^^^^^^^^^^^
+
+tests/model_executor/model_loader/test_direct_loader_cuda.py:79: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+vllm/model_executor/model_loader/direct_io/_checkpoint.py:539: in stats
+    self.flush()
+vllm/model_executor/model_loader/direct_io/_checkpoint.py:222: in flush
+    self._execute(self.records)
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = <vllm.model_executor.model_loader.direct_io._checkpoint.DirectWeightSession object at 0xf815f2ab5850>
+records = array('Q', [68, 88, 256, 13741066244, 1, ...])
+
+    def _execute(self, records):
+        import torch
+    
+        with torch.accelerator.device_index(self.device):
+            if self.executor is None:
+>               self.executor = self.native.batch_executor(self.device, self.io_threads)
+                                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E               RuntimeError: io_uring bounce initialization failed: Operation not permitted; check liburing, kernel/container policy and locked-memory limits
+
+vllm/model_executor/model_loader/direct_io/_checkpoint.py:232: RuntimeError
+____ test_tp_column_slices_preserve_padding_and_expand_bf16[dtype1-True-1] _____
+
+tmp_path = PosixPath('/cache/direct-io-test/tmp0m29q4ax'), rank = 1
+padded = True, dtype = torch.float32
+
+    @pytest.mark.parametrize("rank", [0, 1])
+    @pytest.mark.parametrize("padded", [False, True])
+    @pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float32])
+    def test_tp_column_slices_preserve_padding_and_expand_bf16(
+        tmp_path, rank, padded, dtype
+    ):
+        """TP rows must read the selected columns without overwriting row padding."""
+        expected = torch.arange(2 * 128 * 256, dtype=torch.float32).to(torch.bfloat16)
+        expected = expected.reshape(2, 128, 256)
+        path = tmp_path / "tp.safetensors"
+        save_file({"weight": expected}, path)
+        with DirectWeightSession() as session:
+            source = dict(session.weights([path]))["weight"][
+                :, :, rank * 128 : (rank + 1) * 128
+            ]
+            backing = torch.full(
+                (2, 128, 130 if padded else 128), -17.0, dtype=dtype, device="cuda"
+            )
+            target = backing[:, :, 1:-1] if padded else backing
+            assert session(target, source)
+>           stats = session.stats()
+                    ^^^^^^^^^^^^^^^
+
+tests/model_executor/model_loader/test_direct_loader_cuda.py:79: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+vllm/model_executor/model_loader/direct_io/_checkpoint.py:539: in stats
+    self.flush()
+vllm/model_executor/model_loader/direct_io/_checkpoint.py:222: in flush
+    self._execute(self.records)
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = <vllm.model_executor.model_loader.direct_io._checkpoint.DirectWeightSession object at 0xf815f2ad9430>
+records = array('Q', [68, 344, 256, 13740605444, 1, ...])
+
+    def _execute(self, records):
+        import torch
+    
+        with torch.accelerator.device_index(self.device):
+            if self.executor is None:
+>               self.executor = self.native.batch_executor(self.device, self.io_threads)
+                                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E               RuntimeError: io_uring bounce initialization failed: Operation not permitted; check liburing, kernel/container policy and locked-memory limits
+
+vllm/model_executor/model_loader/direct_io/_checkpoint.py:232: RuntimeError
+________ test_transform_materialization_owns_values_after_session_close ________
+
+tmp_path = PosixPath('/cache/direct-io-test/tmppf3gxjwi')
+
+    def test_transform_materialization_owns_values_after_session_close(tmp_path):
+        expected = torch.arange(4096, dtype=torch.float32).reshape(32, 128)
+        path = tmp_path / "transform.safetensors"
+        save_file({"weight": expected}, path)
+        with DirectWeightSession() as session:
+            source = dict(session.weights([path]))["weight"][:, 64:]
+>           actual = session.materialize(source)
+                     ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+tests/model_executor/model_loader/test_direct_loader_cuda.py:100: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+vllm/model_executor/model_loader/direct_io/_checkpoint.py:249: in materialize
+    self.flush()
+vllm/model_executor/model_loader/direct_io/_checkpoint.py:222: in flush
+    self._execute(self.records)
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = <vllm.model_executor.model_loader.direct_io._checkpoint.DirectWeightSession object at 0xf815f2ad82c0>
+records = array('Q', [68, 336, 256, 13740738560, 0, ...])
+
+    def _execute(self, records):
+        import torch
+    
+        with torch.accelerator.device_index(self.device):
+            if self.executor is None:
+>               self.executor = self.native.batch_executor(self.device, self.io_threads)
+                                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E               RuntimeError: io_uring bounce initialization failed: Operation not permitted; check liburing, kernel/container policy and locked-memory limits
+
+vllm/model_executor/model_loader/direct_io/_checkpoint.py:232: RuntimeError
+____________ test_ring_reads_exact_bytes_with_large_file_offsets[0] ____________
+
+tmp_path = PosixPath('/cache/direct-io-test/tmpy18l4n9y'), offset = 0
+
+    @pytest.mark.parametrize("offset", [0, 4103, 2**32 + 4103])
+    def test_ring_reads_exact_bytes_with_large_file_offsets(tmp_path, offset):
+        path = tmp_path / "payload"
+        expected = bytes(range(256)) * 65537
+        with path.open("wb") as output:
+            output.seek(offset)
+            output.write(expected)
+        with DirectWeightSession() as session:
+            backing = torch.full(
+                (len(expected) + 514,), 199, device="cuda", dtype=torch.uint8
+            )
+            target = backing[257:-257]
+            record = (offset, len(expected), target.data_ptr(), 0, 1, 0, 0)
+>           with (
+                path.open("rb") as buffered,
+                pytest.raises(RuntimeError, match="requires O_DIRECT"),
+            ):
+E           AssertionError: Regex pattern did not match.
+E             Expected regex: 'requires O_DIRECT'
+E             Actual message: 'io_uring bounce initialization failed: Operation not permitted; check liburing, kernel/container policy and locked-memory limits'
+
+tests/model_executor/model_loader/test_direct_loader_cuda.py:118: AssertionError
+__________ test_ring_reads_exact_bytes_with_large_file_offsets[4103] ___________
+
+tmp_path = PosixPath('/cache/direct-io-test/tmpqtrhe2mv'), offset = 4103
+
+    @pytest.mark.parametrize("offset", [0, 4103, 2**32 + 4103])
+    def test_ring_reads_exact_bytes_with_large_file_offsets(tmp_path, offset):
+        path = tmp_path / "payload"
+        expected = bytes(range(256)) * 65537
+        with path.open("wb") as output:
+            output.seek(offset)
+            output.write(expected)
+        with DirectWeightSession() as session:
+            backing = torch.full(
+                (len(expected) + 514,), 199, device="cuda", dtype=torch.uint8
+            )
+            target = backing[257:-257]
+            record = (offset, len(expected), target.data_ptr(), 0, 1, 0, 0)
+>           with (
+                path.open("rb") as buffered,
+                pytest.raises(RuntimeError, match="requires O_DIRECT"),
+            ):
+E           AssertionError: Regex pattern did not match.
+E             Expected regex: 'requires O_DIRECT'
+E             Actual message: 'io_uring bounce initialization failed: Operation not permitted; check liburing, kernel/container policy and locked-memory limits'
+
+tests/model_executor/model_loader/test_direct_loader_cuda.py:118: AssertionError
+_______ test_ring_reads_exact_bytes_with_large_file_offsets[4294971399] ________
+
+tmp_path = PosixPath('/cache/direct-io-test/tmp3o9i83tv'), offset = 4294971399
+
+    @pytest.mark.parametrize("offset", [0, 4103, 2**32 + 4103])
+    def test_ring_reads_exact_bytes_with_large_file_offsets(tmp_path, offset):
+        path = tmp_path / "payload"
+        expected = bytes(range(256)) * 65537
+        with path.open("wb") as output:
+            output.seek(offset)
+            output.write(expected)
+        with DirectWeightSession() as session:
+            backing = torch.full(
+                (len(expected) + 514,), 199, device="cuda", dtype=torch.uint8
+            )
+            target = backing[257:-257]
+            record = (offset, len(expected), target.data_ptr(), 0, 1, 0, 0)
+>           with (
+                path.open("rb") as buffered,
+                pytest.raises(RuntimeError, match="requires O_DIRECT"),
+            ):
+E           AssertionError: Regex pattern did not match.
+E             Expected regex: 'requires O_DIRECT'
+E             Actual message: 'io_uring bounce initialization failed: Operation not permitted; check liburing, kernel/container policy and locked-memory limits'
+
+tests/model_executor/model_loader/test_direct_loader_cuda.py:118: AssertionError
+_____ test_descriptor_views_read_the_selected_source_into_fused_parameters _____
+
+tmp_path = PosixPath('/cache/direct-io-test/tmp3hffejca')
+
+    def test_descriptor_views_read_the_selected_source_into_fused_parameters(tmp_path):
+        path = tmp_path / "model.safetensors"
+        expected = torch.arange(128 * 64, dtype=torch.float32).reshape(128, 64)
+        save_file({"layer.weight": expected, "layer.scale": torch.tensor(2.0)}, path)
+>       with DirectWeightSession() as session:
+
+tests/model_executor/model_loader/test_direct_loader_cuda.py:141: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+vllm/model_executor/model_loader/direct_io/_checkpoint.py:202: in __exit__
+    self.flush()
+vllm/model_executor/model_loader/direct_io/_checkpoint.py:222: in flush
+    self._execute(self.records)
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = <vllm.model_executor.model_loader.direct_io._checkpoint.DirectWeightSession object at 0xf815f2a8f7a0>
+records = array('Q', [68, 8340, 16384, 13740763136, 0, ...])
+
+    def _execute(self, records):
+        import torch
+    
+        with torch.accelerator.device_index(self.device):
+            if self.executor is None:
+>               self.executor = self.native.batch_executor(self.device, self.io_threads)
+                                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E               RuntimeError: io_uring bounce initialization failed: Operation not permitted; check liburing, kernel/container policy and locked-memory limits
+
+vllm/model_executor/model_loader/direct_io/_checkpoint.py:232: RuntimeError
+______ test_mxfp4_tp_shards_preserve_packed_bytes_and_exponents[dtype0-2] ______
+
+tmp_path = PosixPath('/cache/direct-io-test/tmp4v6oyt7i'), tp_size = 2
+dtype = torch.int8
+
+    @pytest.mark.parametrize("tp_size", [2, 4])
+    @pytest.mark.parametrize("dtype", [torch.int8, torch.float8_e8m0fnu])
+    def test_mxfp4_tp_shards_preserve_packed_bytes_and_exponents(tmp_path, tp_size, dtype):
+        """Signed FP4 payloads and E8M0 views must not undergo numeric FP8 casts."""
+        bits = torch.arange(256, dtype=torch.uint8).repeat(64).reshape(256, 64)
+        path = tmp_path / "packed.safetensors"
+        save_file({"weight": bits.view(dtype)}, path)
+        with DirectWeightSession() as session:
+            source = dict(session.weights([path]))["weight"]
+            if dtype == torch.float8_e8m0fnu:
+                source = source.view(torch.uint8)
+            width = bits.shape[1] // tp_size
+            targets = []
+            for rank in range(tp_size):
+                shard = source[:, rank * width : (rank + 1) * width]
+                target = torch.empty(shard.shape, dtype=torch.uint8, device="cuda")
+                session(target, shard)
+                targets.append(target)
+            with pytest.raises(
+                NotImplementedError, match="unsupported data transformation"
+            ):
+                session(targets[0], source[:, :width].to(torch.float32))
+>           session.flush()
+
+tests/model_executor/model_loader/test_direct_loader_cuda.py:182: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+vllm/model_executor/model_loader/direct_io/_checkpoint.py:222: in flush
+    self._execute(self.records)
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = <vllm.model_executor.model_loader.direct_io._checkpoint.DirectWeightSession object at 0xf815f2a8cad0>
+records = array('Q', [68, 80, 32, 13740779520, 0, ...])
+
+    def _execute(self, records):
+        import torch
+    
+        with torch.accelerator.device_index(self.device):
+            if self.executor is None:
+>               self.executor = self.native.batch_executor(self.device, self.io_threads)
+                                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E               RuntimeError: io_uring bounce initialization failed: Operation not permitted; check liburing, kernel/container policy and locked-memory limits
+
+vllm/model_executor/model_loader/direct_io/_checkpoint.py:232: RuntimeError
+______ test_mxfp4_tp_shards_preserve_packed_bytes_and_exponents[dtype0-4] ______
+
+tmp_path = PosixPath('/cache/direct-io-test/tmpb3q1r7o1'), tp_size = 4
+dtype = torch.int8
+
+    @pytest.mark.parametrize("tp_size", [2, 4])
+    @pytest.mark.parametrize("dtype", [torch.int8, torch.float8_e8m0fnu])
+    def test_mxfp4_tp_shards_preserve_packed_bytes_and_exponents(tmp_path, tp_size, dtype):
+        """Signed FP4 payloads and E8M0 views must not undergo numeric FP8 casts."""
+        bits = torch.arange(256, dtype=torch.uint8).repeat(64).reshape(256, 64)
+        path = tmp_path / "packed.safetensors"
+        save_file({"weight": bits.view(dtype)}, path)
+        with DirectWeightSession() as session:
+            source = dict(session.weights([path]))["weight"]
+            if dtype == torch.float8_e8m0fnu:
+                source = source.view(torch.uint8)
+            width = bits.shape[1] // tp_size
+            targets = []
+            for rank in range(tp_size):
+                shard = source[:, rank * width : (rank + 1) * width]
+                target = torch.empty(shard.shape, dtype=torch.uint8, device="cuda")
+                session(target, shard)
+                targets.append(target)
+            with pytest.raises(
+                NotImplementedError, match="unsupported data transformation"
+            ):
+                session(targets[0], source[:, :width].to(torch.float32))
+>           session.flush()
+
+tests/model_executor/model_loader/test_direct_loader_cuda.py:182: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+vllm/model_executor/model_loader/direct_io/_checkpoint.py:222: in flush
+    self._execute(self.records)
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = <vllm.model_executor.model_loader.direct_io._checkpoint.DirectWeightSession object at 0xf815f2a8e6c0>
+records = array('Q', [68, 80, 16, 13740795904, 0, ...])
+
+    def _execute(self, records):
+        import torch
+    
+        with torch.accelerator.device_index(self.device):
+            if self.executor is None:
+>               self.executor = self.native.batch_executor(self.device, self.io_threads)
+                                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E               RuntimeError: io_uring bounce initialization failed: Operation not permitted; check liburing, kernel/container policy and locked-memory limits
+
+vllm/model_executor/model_loader/direct_io/_checkpoint.py:232: RuntimeError
+______ test_mxfp4_tp_shards_preserve_packed_bytes_and_exponents[dtype1-2] ______
+
+tmp_path = PosixPath('/cache/direct-io-test/tmp0tho5l1z'), tp_size = 2
+dtype = torch.float8_e8m0fnu
+
+    @pytest.mark.parametrize("tp_size", [2, 4])
+    @pytest.mark.parametrize("dtype", [torch.int8, torch.float8_e8m0fnu])
+    def test_mxfp4_tp_shards_preserve_packed_bytes_and_exponents(tmp_path, tp_size, dtype):
+        """Signed FP4 payloads and E8M0 views must not undergo numeric FP8 casts."""
+        bits = torch.arange(256, dtype=torch.uint8).repeat(64).reshape(256, 64)
+        path = tmp_path / "packed.safetensors"
+        save_file({"weight": bits.view(dtype)}, path)
+        with DirectWeightSession() as session:
+            source = dict(session.weights([path]))["weight"]
+            if dtype == torch.float8_e8m0fnu:
+                source = source.view(torch.uint8)
+            width = bits.shape[1] // tp_size
+            targets = []
+            for rank in range(tp_size):
+                shard = source[:, rank * width : (rank + 1) * width]
+                target = torch.empty(shard.shape, dtype=torch.uint8, device="cuda")
+                session(target, shard)
+                targets.append(target)
+            with pytest.raises(
+                NotImplementedError, match="unsupported data transformation"
+            ):
+                session(targets[0], source[:, :width].to(torch.float32))
+>           session.flush()
+
+tests/model_executor/model_loader/test_direct_loader_cuda.py:182: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+vllm/model_executor/model_loader/direct_io/_checkpoint.py:222: in flush
+    self._execute(self.records)
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = <vllm.model_executor.model_loader.direct_io._checkpoint.DirectWeightSession object at 0xf815f2ab7c20>
+records = array('Q', [68, 80, 32, 13740605440, 0, ...])
+
+    def _execute(self, records):
+        import torch
+    
+        with torch.accelerator.device_index(self.device):
+            if self.executor is None:
+>               self.executor = self.native.batch_executor(self.device, self.io_threads)
+                                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E               RuntimeError: io_uring bounce initialization failed: Operation not permitted; check liburing, kernel/container policy and locked-memory limits
+
+vllm/model_executor/model_loader/direct_io/_checkpoint.py:232: RuntimeError
+______ test_mxfp4_tp_shards_preserve_packed_bytes_and_exponents[dtype1-4] ______
+
+tmp_path = PosixPath('/cache/direct-io-test/tmphwb4ces5'), tp_size = 4
+dtype = torch.float8_e8m0fnu
+
+    @pytest.mark.parametrize("tp_size", [2, 4])
+    @pytest.mark.parametrize("dtype", [torch.int8, torch.float8_e8m0fnu])
+    def test_mxfp4_tp_shards_preserve_packed_bytes_and_exponents(tmp_path, tp_size, dtype):
+        """Signed FP4 payloads and E8M0 views must not undergo numeric FP8 casts."""
+        bits = torch.arange(256, dtype=torch.uint8).repeat(64).reshape(256, 64)
+        path = tmp_path / "packed.safetensors"
+        save_file({"weight": bits.view(dtype)}, path)
+        with DirectWeightSession() as session:
+            source = dict(session.weights([path]))["weight"]
+            if dtype == torch.float8_e8m0fnu:
+                source = source.view(torch.uint8)
+            width = bits.shape[1] // tp_size
+            targets = []
+            for rank in range(tp_size):
+                shard = source[:, rank * width : (rank + 1) * width]
+                target = torch.empty(shard.shape, dtype=torch.uint8, device="cuda")
+                session(target, shard)
+                targets.append(target)
+            with pytest.raises(
+                NotImplementedError, match="unsupported data transformation"
+            ):
+                session(targets[0], source[:, :width].to(torch.float32))
+>           session.flush()
+
+tests/model_executor/model_loader/test_direct_loader_cuda.py:182: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+vllm/model_executor/model_loader/direct_io/_checkpoint.py:222: in flush
+    self._execute(self.records)
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = <vllm.model_executor.model_loader.direct_io._checkpoint.DirectWeightSession object at 0xf815f2ab76b0>
+records = array('Q', [68, 80, 16, 13740621824, 0, ...])
+
+    def _execute(self, records):
+        import torch
+    
+        with torch.accelerator.device_index(self.device):
+            if self.executor is None:
+>               self.executor = self.native.batch_executor(self.device, self.io_threads)
+                                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E               RuntimeError: io_uring bounce initialization failed: Operation not permitted; check liburing, kernel/container policy and locked-memory limits
+
+vllm/model_executor/model_loader/direct_io/_checkpoint.py:232: RuntimeError
+___________ test_truncated_direct_input_fails_without_buffered_retry ___________
+
+tmp_path = PosixPath('/cache/direct-io-test/tmpsutwwj56')
+
+    def test_truncated_direct_input_fails_without_buffered_retry(tmp_path):
+        path = tmp_path / "short"
+        path.write_bytes(bytes(4096))
+        with DirectWeightSession() as session:
+            target = torch.empty(8192, device="cuda", dtype=torch.uint8)
+            fd = os.open(path, os.O_RDONLY | os.O_DIRECT)
+            try:
+>               with pytest.raises(RuntimeError, match="file range"):
+E               AssertionError: Regex pattern did not match.
+E                 Expected regex: 'file range'
+E                 Actual message: 'io_uring bounce initialization failed: Operation not permitted; check liburing, kernel/container policy and locked-memory limits'
+
+tests/model_executor/model_loader/test_direct_loader_cuda.py:194: AssertionError
+___________ test_dtype_conversion_reuses_bounded_gpu_scratch[dtype0] ___________
+
+tmp_path = PosixPath('/cache/direct-io-test/tmp3i9g0bxh')
+dtype = torch.bfloat16
+
+    @pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float64])
+    def test_dtype_conversion_reuses_bounded_gpu_scratch(tmp_path, dtype):
+        path = tmp_path / "model.safetensors"
+        expected = torch.arange((8 << 20) + 128, dtype=torch.float32) / 1024
+        save_file({"weight": expected}, path)
+        with DirectWeightSession() as session:
+            source = dict(session.weights([path]))["weight"]
+            target = torch.empty(source.shape, dtype=dtype, device="cuda")
+            pointer = target.data_ptr()
+>           assert session(target, source)
+                   ^^^^^^^^^^^^^^^^^^^^^^^
+
+tests/model_executor/model_loader/test_direct_loader_cuda.py:211: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+vllm/model_executor/model_loader/direct_io/_checkpoint.py:515: in __call__
+    self._execute(
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = <vllm.model_executor.model_loader.direct_io._checkpoint.DirectWeightSession object at 0xf815f2ad9a30>
+records = array('Q', [68, 80, 8388608, 13551796224, 0, ...])
+
+    def _execute(self, records):
+        import torch
+    
+        with torch.accelerator.device_index(self.device):
+            if self.executor is None:
+>               self.executor = self.native.batch_executor(self.device, self.io_threads)
+                                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E               RuntimeError: io_uring bounce initialization failed: Operation not permitted; check liburing, kernel/container policy and locked-memory limits
+
+vllm/model_executor/model_loader/direct_io/_checkpoint.py:232: RuntimeError
+___________ test_dtype_conversion_reuses_bounded_gpu_scratch[dtype1] ___________
+
+tmp_path = PosixPath('/cache/direct-io-test/tmpvrbsoijp'), dtype = torch.float64
+
+    @pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float64])
+    def test_dtype_conversion_reuses_bounded_gpu_scratch(tmp_path, dtype):
+        path = tmp_path / "model.safetensors"
+        expected = torch.arange((8 << 20) + 128, dtype=torch.float32) / 1024
+        save_file({"weight": expected}, path)
+        with DirectWeightSession() as session:
+            source = dict(session.weights([path]))["weight"]
+            target = torch.empty(source.shape, dtype=dtype, device="cuda")
+            pointer = target.data_ptr()
+>           assert session(target, source)
+                   ^^^^^^^^^^^^^^^^^^^^^^^
+
+tests/model_executor/model_loader/test_direct_loader_cuda.py:211: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+vllm/model_executor/model_loader/direct_io/_checkpoint.py:515: in __call__
+    self._execute(
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = <vllm.model_executor.model_loader.direct_io._checkpoint.DirectWeightSession object at 0xf815f2a8c5c0>
+records = array('Q', [68, 80, 8388608, 13560184832, 0, ...])
+
+    def _execute(self, records):
+        import torch
+    
+        with torch.accelerator.device_index(self.device):
+            if self.executor is None:
+>               self.executor = self.native.batch_executor(self.device, self.io_threads)
+                                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E               RuntimeError: io_uring bounce initialization failed: Operation not permitted; check liburing, kernel/container policy and locked-memory limits
+
+vllm/model_executor/model_loader/direct_io/_checkpoint.py:232: RuntimeError
+_________ test_bf16_expands_in_ring_without_extra_transform_scratch[1] _________
+
+tmp_path = PosixPath('/cache/direct-io-test/tmpuu5zlyeu'), count = 1
+
+    @pytest.mark.parametrize("count", [0, 1, 48, 65536, (8 << 20) + 2])
+    def test_bf16_expands_in_ring_without_extra_transform_scratch(tmp_path, count):
+        path = tmp_path / "model.safetensors"
+        # Include every BF16 bit pattern, including signed zeros, subnormals and NaNs.
+        bits = torch.arange(count, dtype=torch.int32).to(torch.int16)
+        expected = bits.view(torch.bfloat16)
+        save_file({"A_log": expected}, path)
+        with DirectWeightSession() as session:
+            source = dict(session.weights([path]))["A_log"]
+            backing = torch.full((count + 130,), -17.0, device="cuda")
+            target = backing[65 : 65 + count]
+            pointer = target.data_ptr()
+            assert session(target, source)
+            assert target.data_ptr() == pointer
+>           stats = session.stats()
+                    ^^^^^^^^^^^^^^^
+
+tests/model_executor/model_loader/test_direct_loader_cuda.py:233: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+vllm/model_executor/model_loader/direct_io/_checkpoint.py:539: in stats
+    self.flush()
+vllm/model_executor/model_loader/direct_io/_checkpoint.py:222: in flush
+    self._execute(self.records)
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = <vllm.model_executor.model_loader.direct_io._checkpoint.DirectWeightSession object at 0xf815f2a8ea80>
+records = array('Q', [68, 72, 2, 13740646660, 1, ...])
+
+    def _execute(self, records):
+        import torch
+    
+        with torch.accelerator.device_index(self.device):
+            if self.executor is None:
+>               self.executor = self.native.batch_executor(self.device, self.io_threads)
+                                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E               RuntimeError: io_uring bounce initialization failed: Operation not permitted; check liburing, kernel/container policy and locked-memory limits
+
+vllm/model_executor/model_loader/direct_io/_checkpoint.py:232: RuntimeError
+________ test_bf16_expands_in_ring_without_extra_transform_scratch[48] _________
+
+tmp_path = PosixPath('/cache/direct-io-test/tmp9530jxen'), count = 48
+
+    @pytest.mark.parametrize("count", [0, 1, 48, 65536, (8 << 20) + 2])
+    def test_bf16_expands_in_ring_without_extra_transform_scratch(tmp_path, count):
+        path = tmp_path / "model.safetensors"
+        # Include every BF16 bit pattern, including signed zeros, subnormals and NaNs.
+        bits = torch.arange(count, dtype=torch.int32).to(torch.int16)
+        expected = bits.view(torch.bfloat16)
+        save_file({"A_log": expected}, path)
+        with DirectWeightSession() as session:
+            source = dict(session.weights([path]))["A_log"]
+            backing = torch.full((count + 130,), -17.0, device="cuda")
+            target = backing[65 : 65 + count]
+            pointer = target.data_ptr()
+            assert session(target, source)
+            assert target.data_ptr() == pointer
+>           stats = session.stats()
+                    ^^^^^^^^^^^^^^^
+
+tests/model_executor/model_loader/test_direct_loader_cuda.py:233: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+vllm/model_executor/model_loader/direct_io/_checkpoint.py:539: in stats
+    self.flush()
+vllm/model_executor/model_loader/direct_io/_checkpoint.py:222: in flush
+    self._execute(self.records)
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = <vllm.model_executor.model_loader.direct_io._checkpoint.DirectWeightSession object at 0xf815f2c50080>
+records = array('Q', [68, 72, 96, 13740605700, 1, ...])
+
+    def _execute(self, records):
+        import torch
+    
+        with torch.accelerator.device_index(self.device):
+            if self.executor is None:
+>               self.executor = self.native.batch_executor(self.device, self.io_threads)
+                                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E               RuntimeError: io_uring bounce initialization failed: Operation not permitted; check liburing, kernel/container policy and locked-memory limits
+
+vllm/model_executor/model_loader/direct_io/_checkpoint.py:232: RuntimeError
+_______ test_bf16_expands_in_ring_without_extra_transform_scratch[65536] _______
+
+tmp_path = PosixPath('/cache/direct-io-test/tmp7lbzaill'), count = 65536
+
+    @pytest.mark.parametrize("count", [0, 1, 48, 65536, (8 << 20) + 2])
+    def test_bf16_expands_in_ring_without_extra_transform_scratch(tmp_path, count):
+        path = tmp_path / "model.safetensors"
+        # Include every BF16 bit pattern, including signed zeros, subnormals and NaNs.
+        bits = torch.arange(count, dtype=torch.int32).to(torch.int16)
+        expected = bits.view(torch.bfloat16)
+        save_file({"A_log": expected}, path)
+        with DirectWeightSession() as session:
+            source = dict(session.weights([path]))["A_log"]
+            backing = torch.full((count + 130,), -17.0, device="cuda")
+            target = backing[65 : 65 + count]
+            pointer = target.data_ptr()
+            assert session(target, source)
+            assert target.data_ptr() == pointer
+>           stats = session.stats()
+                    ^^^^^^^^^^^^^^^
+
+tests/model_executor/model_loader/test_direct_loader_cuda.py:233: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+vllm/model_executor/model_loader/direct_io/_checkpoint.py:539: in stats
+    self.flush()
+vllm/model_executor/model_loader/direct_io/_checkpoint.py:222: in flush
+    self._execute(self.records)
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = <vllm.model_executor.model_loader.direct_io._checkpoint.DirectWeightSession object at 0xf815f2ab5fa0>
+records = array('Q', [68, 80, 131072, 13741199620, 1, ...])
+
+    def _execute(self, records):
+        import torch
+    
+        with torch.accelerator.device_index(self.device):
+            if self.executor is None:
+>               self.executor = self.native.batch_executor(self.device, self.io_threads)
+                                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E               RuntimeError: io_uring bounce initialization failed: Operation not permitted; check liburing, kernel/container policy and locked-memory limits
+
+vllm/model_executor/model_loader/direct_io/_checkpoint.py:232: RuntimeError
+______ test_bf16_expands_in_ring_without_extra_transform_scratch[8388610] ______
+
+tmp_path = PosixPath('/cache/direct-io-test/tmpnik3orz4'), count = 8388610
+
+    @pytest.mark.parametrize("count", [0, 1, 48, 65536, (8 << 20) + 2])
+    def test_bf16_expands_in_ring_without_extra_transform_scratch(tmp_path, count):
+        path = tmp_path / "model.safetensors"
+        # Include every BF16 bit pattern, including signed zeros, subnormals and NaNs.
+        bits = torch.arange(count, dtype=torch.int32).to(torch.int16)
+        expected = bits.view(torch.bfloat16)
+        save_file({"A_log": expected}, path)
+        with DirectWeightSession() as session:
+            source = dict(session.weights([path]))["A_log"]
+            backing = torch.full((count + 130,), -17.0, device="cuda")
+            target = backing[65 : 65 + count]
+            pointer = target.data_ptr()
+            assert session(target, source)
+            assert target.data_ptr() == pointer
+>           stats = session.stats()
+                    ^^^^^^^^^^^^^^^
+
+tests/model_executor/model_loader/test_direct_loader_cuda.py:233: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+vllm/model_executor/model_loader/direct_io/_checkpoint.py:539: in stats
+    self.flush()
+vllm/model_executor/model_loader/direct_io/_checkpoint.py:222: in flush
+    self._execute(self.records)
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = <vllm.model_executor.model_loader.direct_io._checkpoint.DirectWeightSession object at 0xf815f2a8fd40>
+records = array('Q', [68, 80, 16777220, 13570670852, 1, ...])
+
+    def _execute(self, records):
+        import torch
+    
+        with torch.accelerator.device_index(self.device):
+            if self.executor is None:
+>               self.executor = self.native.batch_executor(self.device, self.io_threads)
+                                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E               RuntimeError: io_uring bounce initialization failed: Operation not permitted; check liburing, kernel/container policy and locked-memory limits
+
+vllm/model_executor/model_loader/direct_io/_checkpoint.py:232: RuntimeError
+_ test_batch_reorders_disjoint_destinations_and_retains_views_until_completion _
+
+tmp_path = PosixPath('/cache/direct-io-test/tmpm7osroek')
+
+    def test_batch_reorders_disjoint_destinations_and_retains_views_until_completion(
+        tmp_path,
+    ):
+        path = tmp_path / "weights.safetensors"
+        expected = torch.arange(1024 * 1024, dtype=torch.float32).reshape(256, -1)
+        save_file({"weight": expected}, path)
+        with DirectWeightSession(io_threads=4) as session:
+            source = dict(session.weights([path]))["weight"]
+            target = torch.full_like(expected, -1, device="cuda")
+            before = session.native.direct_stats(session.reader)["reads"]
+            for row in reversed(range(256)):
+                session(target[row], source[row])
+            assert session.native.direct_stats(session.reader)["reads"] == before
+>           session.flush()
+
+tests/model_executor/model_loader/test_direct_loader_cuda.py:258: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+vllm/model_executor/model_loader/direct_io/_checkpoint.py:222: in flush
+    self._execute(self.records)
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = <vllm.model_executor.model_loader.direct_io._checkpoint.DirectWeightSession object at 0xf815f2a8e960>
+records = array('Q', [68, 4178000, 16384, 13927170048, 0, ...])
+
+    def _execute(self, records):
+        import torch
+    
+        with torch.accelerator.device_index(self.device):
+            if self.executor is None:
+>               self.executor = self.native.batch_executor(self.device, self.io_threads)
+                                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E               RuntimeError: io_uring bounce initialization failed: Operation not permitted; check liburing, kernel/container policy and locked-memory limits
+
+vllm/model_executor/model_loader/direct_io/_checkpoint.py:232: RuntimeError
+__________ test_batch_rejects_overlaps_before_writing_any_destination __________
+
+tmp_path = PosixPath('/cache/direct-io-test/tmplk_a4z2u')
+
+    def test_batch_rejects_overlaps_before_writing_any_destination(tmp_path):
+        path = tmp_path / "weights.safetensors"
+        save_file({"weight": torch.ones(128)}, path)
+        with DirectWeightSession() as session:
+            source = dict(session.weights([path]))["weight"]
+            target = torch.zeros(128, device="cuda")
+            session(target, source)
+            session(target[64:], source[:64])
+>           with pytest.raises(RuntimeError, match="overlapping batch destinations"):
+E           AssertionError: Regex pattern did not match.
+E             Expected regex: 'overlapping batch destinations'
+E             Actual message: 'io_uring bounce initialization failed: Operation not permitted; check liburing, kernel/container policy and locked-memory limits'
+
+tests/model_executor/model_loader/test_direct_loader_cuda.py:275: AssertionError
+____ test_failed_batch_drains_workers_and_allows_an_independent_next_batch _____
+
+tmp_path = PosixPath('/cache/direct-io-test/tmpdanhmh7z')
+
+    def test_failed_batch_drains_workers_and_allows_an_independent_next_batch(tmp_path):
+        path = tmp_path / "weights.safetensors"
+        save_file({"weight": torch.arange(4096, dtype=torch.float32)}, path)
+        with DirectWeightSession(io_threads=4) as session:
+            source = dict(session.weights([path]))["weight"]
+            target = torch.zeros(4096, device="cuda")
+            session(target, source)
+            with path.open("r+b") as file:
+                file.truncate(512)
+>           with pytest.raises(RuntimeError, match="file range"):
+E           AssertionError: Regex pattern did not match.
+E             Expected regex: 'file range'
+E             Actual message: 'io_uring bounce initialization failed: Operation not permitted; check liburing, kernel/container policy and locked-memory limits'
+
+tests/model_executor/model_loader/test_direct_loader_cuda.py:289: AssertionError
+_____ test_cpu_scale_descriptors_keep_sources_alive_and_write_in_one_batch _____
+
+    def test_cpu_scale_descriptors_keep_sources_alive_and_write_in_one_batch():
+        with DirectWeightSession(io_threads=4) as session:
+            destination = torch.zeros(2048, device="cuda")
+            for index in range(2048):
+                assert session(destination[index], torch.tensor(float(index)))
+>           session.flush()
+
+tests/model_executor/model_loader/test_direct_loader_cuda.py:316: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+vllm/model_executor/model_loader/direct_io/_checkpoint.py:222: in flush
+    self._execute(self.records)
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = <vllm.model_executor.model_loader.direct_io._checkpoint.DirectWeightSession object at 0xf815f28d84a0>
+records = array('Q', [0, 6413292273536, 4, 13740605440, 2, ...])
+
+    def _execute(self, records):
+        import torch
+    
+        with torch.accelerator.device_index(self.device):
+            if self.executor is None:
+>               self.executor = self.native.batch_executor(self.device, self.io_threads)
+                                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E               RuntimeError: io_uring bounce initialization failed: Operation not permitted; check liburing, kernel/container policy and locked-memory limits
+
+vllm/model_executor/model_loader/direct_io/_checkpoint.py:232: RuntimeError
+______ test_bounce_ring_recycles_slots_without_changing_final_weights[1] _______
+
+tmp_path = PosixPath('/cache/direct-io-test/tmp_40sen2x'), io_threads = 1
+
+    @pytest.mark.parametrize("io_threads", [1, 8, 16])
+    def test_bounce_ring_recycles_slots_without_changing_final_weights(
+        tmp_path, io_threads
+    ):
+        """A payload larger than both the ring and batch chunk must survive reuse."""
+        path = tmp_path / "large.safetensors"
+        expected = torch.arange((18 << 20) + 129, dtype=torch.int32)
+        save_file({"weight": expected}, path)
+        with DirectWeightSession(io_threads=io_threads) as session:
+            source = dict(session.weights([path]))["weight"]
+            backing = torch.full(
+                (expected.numel() + 2,), -1, device="cuda", dtype=expected.dtype
+            )
+            target = backing[1:-1]
+            session(target, source)
+>           session.flush()
+
+tests/model_executor/model_loader/test_direct_loader_cuda.py:341: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+vllm/model_executor/model_loader/direct_io/_checkpoint.py:222: in flush
+    self._execute(self.records)
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = <vllm.model_executor.model_loader.direct_io._checkpoint.DirectWeightSession object at 0xf815f2ad9be0>
+records = array('Q', [68, 88, 75497988, 13639876612, 0, ...])
+
+    def _execute(self, records):
+        import torch
+    
+        with torch.accelerator.device_index(self.device):
+            if self.executor is None:
+>               self.executor = self.native.batch_executor(self.device, self.io_threads)
+                                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E               RuntimeError: io_uring bounce initialization failed: Operation not permitted; check liburing, kernel/container policy and locked-memory limits
+
+vllm/model_executor/model_loader/direct_io/_checkpoint.py:232: RuntimeError
+______ test_bounce_ring_recycles_slots_without_changing_final_weights[8] _______
+
+tmp_path = PosixPath('/cache/direct-io-test/tmp3jbmyg35'), io_threads = 8
+
+    @pytest.mark.parametrize("io_threads", [1, 8, 16])
+    def test_bounce_ring_recycles_slots_without_changing_final_weights(
+        tmp_path, io_threads
+    ):
+        """A payload larger than both the ring and batch chunk must survive reuse."""
+        path = tmp_path / "large.safetensors"
+        expected = torch.arange((18 << 20) + 129, dtype=torch.int32)
+        save_file({"weight": expected}, path)
+        with DirectWeightSession(io_threads=io_threads) as session:
+            source = dict(session.weights([path]))["weight"]
+            backing = torch.full(
+                (expected.numel() + 2,), -1, device="cuda", dtype=expected.dtype
+            )
+            target = backing[1:-1]
+            session(target, source)
+>           session.flush()
+
+tests/model_executor/model_loader/test_direct_loader_cuda.py:341: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+vllm/model_executor/model_loader/direct_io/_checkpoint.py:222: in flush
+    self._execute(self.records)
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = <vllm.model_executor.model_loader.direct_io._checkpoint.DirectWeightSession object at 0xf815f28db3e0>
+records = array('Q', [68, 88, 75497988, 272769078001668, 0, ...])
+
+    def _execute(self, records):
+        import torch
+    
+        with torch.accelerator.device_index(self.device):
+            if self.executor is None:
+>               self.executor = self.native.batch_executor(self.device, self.io_threads)
+                                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E               RuntimeError: io_uring bounce initialization failed: Operation not permitted; check liburing, kernel/container policy and locked-memory limits
+
+vllm/model_executor/model_loader/direct_io/_checkpoint.py:232: RuntimeError
+______ test_bounce_ring_recycles_slots_without_changing_final_weights[16] ______
+
+tmp_path = PosixPath('/cache/direct-io-test/tmpuor9680_'), io_threads = 16
+
+    @pytest.mark.parametrize("io_threads", [1, 8, 16])
+    def test_bounce_ring_recycles_slots_without_changing_final_weights(
+        tmp_path, io_threads
+    ):
+        """A payload larger than both the ring and batch chunk must survive reuse."""
+        path = tmp_path / "large.safetensors"
+        expected = torch.arange((18 << 20) + 129, dtype=torch.int32)
+        save_file({"weight": expected}, path)
+        with DirectWeightSession(io_threads=io_threads) as session:
+            source = dict(session.weights([path]))["weight"]
+            backing = torch.full(
+                (expected.numel() + 2,), -1, device="cuda", dtype=expected.dtype
+            )
+            target = backing[1:-1]
+            session(target, source)
+>           session.flush()
+
+tests/model_executor/model_loader/test_direct_loader_cuda.py:341: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+vllm/model_executor/model_loader/direct_io/_checkpoint.py:222: in flush
+    self._execute(self.records)
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = <vllm.model_executor.model_loader.direct_io._checkpoint.DirectWeightSession object at 0xf815f28d8650>
+records = array('Q', [68, 88, 75497988, 272769155596292, 0, ...])
+
+    def _execute(self, records):
+        import torch
+    
+        with torch.accelerator.device_index(self.device):
+            if self.executor is None:
+>               self.executor = self.native.batch_executor(self.device, self.io_threads)
+                                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E               RuntimeError: io_uring bounce initialization failed: Operation not permitted; check liburing, kernel/container policy and locked-memory limits
+
+vllm/model_executor/model_loader/direct_io/_checkpoint.py:232: RuntimeError
+___ test_preexisting_cuda_storage_survives_session_and_orders_loading_stream ___
+
+tmp_path = PosixPath('/cache/direct-io-test/tmp9wms2qr6')
+
+    def test_preexisting_cuda_storage_survives_session_and_orders_loading_stream(
+        tmp_path,
+    ):
+        """The loader must accept ordinary preexisting tensors and keep their lifetime."""
+        expected = torch.arange(1 << 20, dtype=torch.int32)
+        path = tmp_path / "ordinary.safetensors"
+        save_file({"weight": expected}, path)
+        target = torch.empty(expected.shape, dtype=expected.dtype, device="cuda")
+        pointer = target.data_ptr()
+        stream = torch.cuda.Stream()
+        with torch.cuda.stream(stream), DirectWeightSession() as session:
+            target.fill_(-1)
+            source = dict(session.weights([path]))["weight"]
+            session(target, source)
+>           session.flush()
+
+tests/model_executor/model_loader/test_direct_loader_cuda.py:367: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+vllm/model_executor/model_loader/direct_io/_checkpoint.py:222: in flush
+    self._execute(self.records)
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = <vllm.model_executor.model_loader.direct_io._checkpoint.DirectWeightSession object at 0xf815f28d9d60>
+records = array('Q', [68, 80, 4194304, 13922992128, 0, ...])
+
+    def _execute(self, records):
+        import torch
+    
+        with torch.accelerator.device_index(self.device):
+            if self.executor is None:
+>               self.executor = self.native.batch_executor(self.device, self.io_threads)
+                                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E               RuntimeError: io_uring bounce initialization failed: Operation not permitted; check liburing, kernel/container policy and locked-memory limits
+
+vllm/model_executor/model_loader/direct_io/_checkpoint.py:232: RuntimeError
+_____ test_expandable_weights_span_cuda_mappings_and_reject_unmapped_tail ______
+
+tmp_path = PosixPath('/cache/direct-io-test/tmp68yth_uk')
+
+    def test_expandable_weights_span_cuda_mappings_and_reject_unmapped_tail(tmp_path):
+        """Large ordinary weights cross mapping boundaries; reserved VA is not storage."""
+>       subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                textwrap.dedent("""
+                import ctypes as c
+                import sys
+                from array import array
+                import torch
+                from safetensors.torch import save_file
+                from vllm.model_executor.model_loader.direct_io import DirectWeightSession
+    
+                expected = torch.arange(40 << 20, dtype=torch.uint8)
+                path = sys.argv[1]
+                save_file({"weight": expected}, path)
+                target = torch.empty_like(expected, device="cuda")
+                driver = c.CDLL("libcuda.so.1")
+                base, size = c.c_uint64(), c.c_size_t()
+                assert driver.cuMemGetAddressRange_v2(
+                    c.byref(base), c.byref(size), c.c_uint64(target.data_ptr())
+                ) == 0
+                assert target.nbytes > size.value - (target.data_ptr() - base.value)
+                with DirectWeightSession() as session:
+                    source = dict(session.weights([path]))["weight"]
+                    session(target, source)
+                    session.flush()
+                    torch.testing.assert_close(target.cpu(), expected, rtol=0, atol=0)
+                    assert driver.cuMemGetAddressRange_v2(
+                        c.byref(base), c.byref(size),
+                        c.c_uint64(target.data_ptr() + target.nbytes - 1)
+                    ) == 0
+                    extent = base.value + size.value - target.data_ptr() + 1
+                    try:
+                        session._execute(array("Q", (
+                            session.files[0], 0, extent, target.data_ptr(), 0, 1, 0, 0
+                        )))
+                    except RuntimeError as error:
+                        assert "CUDA device allocation" in str(error), error
+                    else:
+                        raise AssertionError("accepted an unmapped destination tail")
+            """),
+                str(tmp_path / "expandable.safetensors"),
+            ],
+            env={
+                **os.environ,
+                "PYTORCH_CUDA_ALLOC_CONF": "expandable_segments:True",
+                "PYTORCH_ALLOC_CONF": "expandable_segments:True",
+            },
+            check=True,
+            timeout=120,
+        )
+
+tests/model_executor/model_loader/test_direct_loader_cuda.py:382: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+input = None, capture_output = False, timeout = 120, check = True
+popenargs = (['/usr/bin/python3', '-c', '\nimport ctypes as c\nimport sys\nfrom array import array\nimport torch\nfrom safetensors...sertionError("accepted an unmapped destination tail")\n', '/cache/direct-io-test/tmp68yth_uk/expandable.safetensors'],)
+kwargs = {'env': {'NV_LIBCUBLAS_VERSION': '13.10.0.20-1', 'NVIDIA_VISIBLE_DEVICES': 'void', 'UV_CACHE_DIR': '/opt/uv/cache', 'VLLM_BUILD_URL': 'https://buildkite.com/vllm/release-v2/builds/6692', ...}}
+
+    def run(*popenargs,
+            input=None, capture_output=False, timeout=None, check=False, **kwargs):
+        """Run command with arguments and return a CompletedProcess instance.
+    
+        The returned instance will have attributes args, returncode, stdout and
+        stderr. By default, stdout and stderr are not captured, and those attributes
+        will be None. Pass stdout=PIPE and/or stderr=PIPE in order to capture them,
+        or pass capture_output=True to capture both.
+    
+        If check is True and the exit code was non-zero, it raises a
+        CalledProcessError. The CalledProcessError object will have the return code
+        in the returncode attribute, and output & stderr attributes if those streams
+        were captured.
+    
+        If timeout is given, and the process takes too long, a TimeoutExpired
+        exception will be raised.
+    
+        There is an optional argument "input", allowing you to
+        pass bytes or a string to the subprocess's stdin.  If you use this argument
+        you may not also use the Popen constructor's "stdin" argument, as
+        it will be used internally.
+    
+        By default, all communication is in bytes, and therefore any "input" should
+        be bytes, and the stdout and stderr will be bytes. If in text mode, any
+        "input" should be a string, and stdout and stderr will be strings decoded
+        according to locale encoding, or by "encoding" if set. Text mode is
+        triggered by setting any of text, encoding, errors or universal_newlines.
+    
+        The other arguments are the same as for the Popen constructor.
+        """
+        if input is not None:
+            if kwargs.get('stdin') is not None:
+                raise ValueError('stdin and input arguments may not both be used.')
+            kwargs['stdin'] = PIPE
+    
+        if capture_output:
+            if kwargs.get('stdout') is not None or kwargs.get('stderr') is not None:
+                raise ValueError('stdout and stderr arguments may not be used '
+                                 'with capture_output.')
+            kwargs['stdout'] = PIPE
+            kwargs['stderr'] = PIPE
+    
+        with Popen(*popenargs, **kwargs) as process:
+            try:
+                stdout, stderr = process.communicate(input, timeout=timeout)
+            except TimeoutExpired as exc:
+                process.kill()
+                if _mswindows:
+                    # Windows accumulates the output in a single blocking
+                    # read() call run on child threads, with the timeout
+                    # being done in a join() on those threads.  communicate()
+                    # _after_ kill() is required to collect that and add it
+                    # to the exception.
+                    exc.stdout, exc.stderr = process.communicate()
+                else:
+                    # POSIX _communicate already populated the output so
+                    # far into the TimeoutExpired exception.
+                    process.wait()
+                raise
+            except:  # Including KeyboardInterrupt, communicate handled that.
+                process.kill()
+                # We don't call process.wait() as .__exit__ does that for us.
+                raise
+            retcode = process.poll()
+            if check and retcode:
+>               raise CalledProcessError(retcode, process.args,
+                                         output=stdout, stderr=stderr)
+E               subprocess.CalledProcessError: Command '['/usr/bin/python3', '-c', '\nimport ctypes as c\nimport sys\nfrom array import array\nimport torch\nfrom safetensors.torch import save_file\nfrom vllm.model_executor.model_loader.direct_io import DirectWeightSession\n\nexpected = torch.arange(40 << 20, dtype=torch.uint8)\npath = sys.argv[1]\nsave_file({"weight": expected}, path)\ntarget = torch.empty_like(expected, device="cuda")\ndriver = c.CDLL("libcuda.so.1")\nbase, size = c.c_uint64(), c.c_size_t()\nassert driver.cuMemGetAddressRange_v2(\n    c.byref(base), c.byref(size), c.c_uint64(target.data_ptr())\n) == 0\nassert target.nbytes > size.value - (target.data_ptr() - base.value)\nwith DirectWeightSession() as session:\n    source = dict(session.weights([path]))["weight"]\n    session(target, source)\n    session.flush()\n    torch.testing.assert_close(target.cpu(), expected, rtol=0, atol=0)\n    assert driver.cuMemGetAddressRange_v2(\n        c.byref(base), c.byref(size),\n        c.c_uint64(target.data_ptr() + target.nbytes - 1)\n    ) == 0\n    extent = base.value + size.value - target.data_ptr() + 1\n    try:\n        session._execute(array("Q", (\n            session.files[0], 0, extent, target.data_ptr(), 0, 1, 0, 0\n        )))\n    except RuntimeError as error:\n        assert "CUDA device allocation" in str(error), error\n    else:\n        raise AssertionError("accepted an unmapped destination tail")\n', '/cache/direct-io-test/tmp68yth_uk/expandable.safetensors']' returned non-zero exit status 1.
+
+/usr/lib/python3.12/subprocess.py:571: CalledProcessError
+----------------------------- Captured stderr call -----------------------------
+Traceback (most recent call last):
+  File "<string>", line 22, in <module>
+  File "/opt/spark-ds41f/candidate/vllm/vllm/model_executor/model_loader/direct_io/_checkpoint.py", line 222, in flush
+    self._execute(self.records)
+  File "/opt/spark-ds41f/candidate/vllm/vllm/model_executor/model_loader/direct_io/_checkpoint.py", line 232, in _execute
+    self.executor = self.native.batch_executor(self.device, self.io_threads)
+                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+RuntimeError: io_uring bounce initialization failed: Operation not permitted; check liburing, kernel/container policy and locked-memory limits
+________ test_external_dmabuf_carveout_loads_and_rejects_out_of_bounds _________
+
+tmp_path = PosixPath('/cache/direct-io-test/tmpbt1lzbh0')
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0xf815f28db290>
+
+    def test_external_dmabuf_carveout_loads_and_rejects_out_of_bounds(
+        tmp_path, monkeypatch
+    ):
+        """Imported DRM dma-buf weights (display_carveout) must pass device_range
+        including under CUDA 13.5 forward compatibility, while still rejecting
+        out-of-bounds extents and pinned host buffers."""
+        from vllm.v1.worker import display_carveout
+    
+        if not Path(display_carveout._RM_NODE).exists():
+            pytest.skip("requires /dev/nvidiactl")
+        torch.cuda.set_device(0)
+        monkeypatch.setattr(display_carveout, "_REQUIRED", True)
+        monkeypatch.setattr(display_carveout, "_carveouts", [])
+        expected = torch.arange((64 << 20) // 2, dtype=torch.int32).to(
+            torch.bfloat16
+        ).reshape(8192, 4096)
+        path = tmp_path / "carveout.safetensors"
+        save_file({"weight": expected}, path)
+        try:
+            target = display_carveout.allocate(
+                expected.shape, expected.dtype, "cuda:0"
+            )
+        except RuntimeError as exc:
+            pytest.skip(f"display carve-out unavailable: {exc}")
+        assert target is not None
+        carve_bytes = display_carveout._carveouts[0].nbytes
+        try:
+            with DirectWeightSession() as session:
+                source = dict(session.weights([path]))["weight"]
+                assert session(target, source)
+>               session.flush()
+
+tests/model_executor/model_loader/test_direct_loader_cuda.py:465: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+vllm/model_executor/model_loader/direct_io/_checkpoint.py:222: in flush
+    self._execute(self.records)
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = <vllm.model_executor.model_loader.direct_io._checkpoint.DirectWeightSession object at 0xf815f2a7bad0>
+records = array('Q', [68, 88, 67108864, 272769300299776, 0, ...])
+
+    def _execute(self, records):
+        import torch
+    
+        with torch.accelerator.device_index(self.device):
+            if self.executor is None:
+>               self.executor = self.native.batch_executor(self.device, self.io_threads)
+                                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E               RuntimeError: io_uring bounce initialization failed: Operation not permitted; check liburing, kernel/container policy and locked-memory limits
+
+vllm/model_executor/model_loader/direct_io/_checkpoint.py:232: RuntimeError
+_______________ test_loaded_weights_digest_equal_to_a_torch_copy _______________
+
+tmp_path = PosixPath('/cache/direct-io-test/tmpz59oojwe')
+
+    def test_loaded_weights_digest_equal_to_a_torch_copy(tmp_path):
+        checkpoint = {
+            "wq": (torch.arange(128 * 48, dtype=torch.float32) / 64).to(torch.bfloat16),
+            "norm": torch.arange(48, dtype=torch.bfloat16),  # expanded to FP32
+            "codes": torch.arange(32 * 32, dtype=torch.uint8).view(torch.float8_e8m0fnu),
+            "scale": torch.tensor(0.125),
+        }
+        checkpoint["wq"] = checkpoint["wq"].reshape(128, 48)
+        checkpoint["codes"] = checkpoint["codes"].reshape(32, 32)
+        save_file(checkpoint, tmp_path / "model.safetensors")
+        (tmp_path / "model.safetensors.index.json").write_text(
+            json.dumps({"weight_map": dict.fromkeys(checkpoint, "model.safetensors")})
+        )
+        loader = direct_loader.DirectModelLoader(LoadConfig(load_format="direct"))
+        source = DefaultModelLoader.Source(str(tmp_path), revision=None, prefix="model.")
+        with torch.device("cuda"):
+            direct, reference = _Tiny(), _Tiny()
+        arena = direct_loader.bind_weight_arena(
+            direct, torch.device("cuda"), order13_sponge=False
+        )
+        assert arena is not None and arena is direct._direct_weight_arena
+        for param in direct.parameters():
+            assert (
+                param.data.untyped_storage().data_ptr()
+                == arena.untyped_storage().data_ptr()
+            )
+            assert (param.data.data_ptr() - arena.data_ptr()) % 256 == 0
+        with (
+            DirectWeightSession() as session,
+            weight_transfer(session),
+        ):
+            loader._session = session
+            assert direct.load_weights(loader._get_weights_iterator(source)) == set(
+                checkpoint
+            )
+>           session.flush()
+
+tests/model_executor/model_loader/test_direct_loader_cuda.py:576: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+vllm/model_executor/model_loader/direct_io/_checkpoint.py:222: in flush
+    self._execute(self.records)
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = <vllm.model_executor.model_loader.direct_io._checkpoint.DirectWeightSession object at 0xf818099584d0>
+records = array('Q', [68, 12668, 16, 13740611840, 0, ...])
+
+    def _execute(self, records):
+        import torch
+    
+        with torch.accelerator.device_index(self.device):
+            if self.executor is None:
+>               self.executor = self.native.batch_executor(self.device, self.io_threads)
+                                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E               RuntimeError: io_uring bounce initialization failed: Operation not permitted; check liburing, kernel/container policy and locked-memory limits
+
+vllm/model_executor/model_loader/direct_io/_checkpoint.py:232: RuntimeError
+________ test_file_backed_tables_stay_descriptors_beside_routed_weights ________
+
+tmp_path = PosixPath('/cache/direct-io-test/tmp5kldkui9')
+
+    def test_file_backed_tables_stay_descriptors_beside_routed_weights(tmp_path):
+        table = torch.arange(64, dtype=torch.uint8).reshape(8, 8)
+        weight = torch.arange(32, dtype=torch.float32).reshape(4, 8)
+        path = tmp_path / "model.safetensors"
+        save_file({"layers.1.engram.embed.weight": table, "layers.1.w": weight}, path)
+        loader = direct_loader.DirectModelLoader(LoadConfig(load_format="direct"))
+        source = DefaultModelLoader.Source(
+            str(tmp_path),
+            revision=None,
+            file_weight_filter=lambda name: name.endswith("engram.embed.weight"),
+        )
+        with (
+            DirectWeightSession() as session,
+            weight_transfer(session),
+        ):
+            loader._session = session
+            loaded = dict(loader._get_weights_iterator(source))
+            destination = torch.empty((4, 8), device="cuda")
+            copy_weight(destination, loaded["layers.1.w"])
+>           session.flush()
+
+tests/model_executor/model_loader/test_direct_loader_cuda.py:694: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+vllm/model_executor/model_loader/direct_io/_checkpoint.py:222: in flush
+    self._execute(self.records)
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = <vllm.model_executor.model_loader.direct_io._checkpoint.DirectWeightSession object at 0xf815f28da690>
+records = array('Q', [68, 160, 128, 13740539904, 0, ...])
+
+    def _execute(self, records):
+        import torch
+    
+        with torch.accelerator.device_index(self.device):
+            if self.executor is None:
+>               self.executor = self.native.batch_executor(self.device, self.io_threads)
+                                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E               RuntimeError: io_uring bounce initialization failed: Operation not permitted; check liburing, kernel/container policy and locked-memory limits
+
+vllm/model_executor/model_loader/direct_io/_checkpoint.py:232: RuntimeError
+______ test_padded_2d_destinations_batch_strided_rows_and_detect_overlaps ______
+
+tmp_path = PosixPath('/cache/direct-io-test/tmpbc3597pc')
+
+    def test_padded_2d_destinations_batch_strided_rows_and_detect_overlaps(tmp_path):
+        """Column-padded 2D destinations (such as TP5/TP7/TP8 MoE w2 shards) must
+        coalesce multi-row strided reads while still rejecting overlapping 2D slices."""
+        expected = torch.arange(2560 * 1152, dtype=torch.int32).to(torch.uint8).reshape(
+            2560, 1152
+        )
+        path = tmp_path / "w2.safetensors"
+        save_file({"w2": expected}, path)
+        with DirectWeightSession() as session:
+            source = dict(session.weights([path]))["w2"]
+            backing = torch.full((2560, 160), 255, dtype=torch.uint8, device="cuda")
+            assert session(backing[:, :72], source[:, :72])
+            assert session(backing[:, 80:152], source[:, 72:144])
+>           stats = session.stats()
+                    ^^^^^^^^^^^^^^^
+
+tests/model_executor/model_loader/test_direct_loader_cuda.py:717: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+vllm/model_executor/model_loader/direct_io/_checkpoint.py:539: in stats
+    self.flush()
+vllm/model_executor/model_loader/direct_io/_checkpoint.py:222: in flush
+    self._execute(self.records)
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ 
+
+self = <vllm.model_executor.model_loader.direct_io._checkpoint.DirectWeightSession object at 0xf815f28db560>
+records = array('Q', [68, 80, 72, 13740540416, 0, ...])
+
+    def _execute(self, records):
+        import torch
+    
+        with torch.accelerator.device_index(self.device):
+            if self.executor is None:
+>               self.executor = self.native.batch_executor(self.device, self.io_threads)
+                                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E               RuntimeError: io_uring bounce initialization failed: Operation not permitted; check liburing, kernel/container policy and locked-memory limits
+
+vllm/model_executor/model_loader/direct_io/_checkpoint.py:232: RuntimeError
+=============================== warnings summary ===============================
+../../../../usr/local/lib/python3.12/dist-packages/torch/jit/_script.py:365: 14 warnings
+  /usr/local/lib/python3.12/dist-packages/torch/jit/_script.py:365: DeprecationWarning: `torch.jit.script_method` is deprecated. Please switch to `torch.compile` or `torch.export`.
+    warnings.warn(
+
+tests/v1/worker/test_contiguous_cuda_pool.py::test_evacuate_and_restore_preserves_cuda_tensors_and_aliases
+tests/v1/worker/test_contiguous_cuda_pool.py::test_allocate_soaked_pool_anchors_inside_pool_with_prior_cached_free
+  /opt/spark-ds41f/candidate/vllm/vllm/v1/worker/gpu_worker.py:636: FutureWarning: `torch.distributed.reduce_op` is deprecated, please use `torch.distributed.ReduceOp` instead
+    if not isinstance(obj, torch.Tensor):
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+=========================== short test summary info ============================
+FAILED tests/model_executor/model_loader/test_direct_loader_cuda.py::test_tp_column_slices_preserve_padding_and_expand_bf16[dtype0-False-0]
+FAILED tests/model_executor/model_loader/test_direct_loader_cuda.py::test_tp_column_slices_preserve_padding_and_expand_bf16[dtype0-False-1]
+FAILED tests/model_executor/model_loader/test_direct_loader_cuda.py::test_tp_column_slices_preserve_padding_and_expand_bf16[dtype0-True-0]
+FAILED tests/model_executor/model_loader/test_direct_loader_cuda.py::test_tp_column_slices_preserve_padding_and_expand_bf16[dtype0-True-1]
+FAILED tests/model_executor/model_loader/test_direct_loader_cuda.py::test_tp_column_slices_preserve_padding_and_expand_bf16[dtype1-False-0]
+FAILED tests/model_executor/model_loader/test_direct_loader_cuda.py::test_tp_column_slices_preserve_padding_and_expand_bf16[dtype1-False-1]
+FAILED tests/model_executor/model_loader/test_direct_loader_cuda.py::test_tp_column_slices_preserve_padding_and_expand_bf16[dtype1-True-0]
+FAILED tests/model_executor/model_loader/test_direct_loader_cuda.py::test_tp_column_slices_preserve_padding_and_expand_bf16[dtype1-True-1]
+FAILED tests/model_executor/model_loader/test_direct_loader_cuda.py::test_transform_materialization_owns_values_after_session_close
+FAILED tests/model_executor/model_loader/test_direct_loader_cuda.py::test_ring_reads_exact_bytes_with_large_file_offsets[0]
+FAILED tests/model_executor/model_loader/test_direct_loader_cuda.py::test_ring_reads_exact_bytes_with_large_file_offsets[4103]
+FAILED tests/model_executor/model_loader/test_direct_loader_cuda.py::test_ring_reads_exact_bytes_with_large_file_offsets[4294971399]
+FAILED tests/model_executor/model_loader/test_direct_loader_cuda.py::test_descriptor_views_read_the_selected_source_into_fused_parameters
+FAILED tests/model_executor/model_loader/test_direct_loader_cuda.py::test_mxfp4_tp_shards_preserve_packed_bytes_and_exponents[dtype0-2]
+FAILED tests/model_executor/model_loader/test_direct_loader_cuda.py::test_mxfp4_tp_shards_preserve_packed_bytes_and_exponents[dtype0-4]
+FAILED tests/model_executor/model_loader/test_direct_loader_cuda.py::test_mxfp4_tp_shards_preserve_packed_bytes_and_exponents[dtype1-2]
+FAILED tests/model_executor/model_loader/test_direct_loader_cuda.py::test_mxfp4_tp_shards_preserve_packed_bytes_and_exponents[dtype1-4]
+FAILED tests/model_executor/model_loader/test_direct_loader_cuda.py::test_truncated_direct_input_fails_without_buffered_retry
+FAILED tests/model_executor/model_loader/test_direct_loader_cuda.py::test_dtype_conversion_reuses_bounded_gpu_scratch[dtype0]
+FAILED tests/model_executor/model_loader/test_direct_loader_cuda.py::test_dtype_conversion_reuses_bounded_gpu_scratch[dtype1]
+FAILED tests/model_executor/model_loader/test_direct_loader_cuda.py::test_bf16_expands_in_ring_without_extra_transform_scratch[1]
+FAILED tests/model_executor/model_loader/test_direct_loader_cuda.py::test_bf16_expands_in_ring_without_extra_transform_scratch[48]
+FAILED tests/model_executor/model_loader/test_direct_loader_cuda.py::test_bf16_expands_in_ring_without_extra_transform_scratch[65536]
+FAILED tests/model_executor/model_loader/test_direct_loader_cuda.py::test_bf16_expands_in_ring_without_extra_transform_scratch[8388610]
+FAILED tests/model_executor/model_loader/test_direct_loader_cuda.py::test_batch_reorders_disjoint_destinations_and_retains_views_until_completion
+FAILED tests/model_executor/model_loader/test_direct_loader_cuda.py::test_batch_rejects_overlaps_before_writing_any_destination
+FAILED tests/model_executor/model_loader/test_direct_loader_cuda.py::test_failed_batch_drains_workers_and_allows_an_independent_next_batch
+FAILED tests/model_executor/model_loader/test_direct_loader_cuda.py::test_cpu_scale_descriptors_keep_sources_alive_and_write_in_one_batch
+FAILED tests/model_executor/model_loader/test_direct_loader_cuda.py::test_bounce_ring_recycles_slots_without_changing_final_weights[1]
+FAILED tests/model_executor/model_loader/test_direct_loader_cuda.py::test_bounce_ring_recycles_slots_without_changing_final_weights[8]
+FAILED tests/model_executor/model_loader/test_direct_loader_cuda.py::test_bounce_ring_recycles_slots_without_changing_final_weights[16]
+FAILED tests/model_executor/model_loader/test_direct_loader_cuda.py::test_preexisting_cuda_storage_survives_session_and_orders_loading_stream
+FAILED tests/model_executor/model_loader/test_direct_loader_cuda.py::test_expandable_weights_span_cuda_mappings_and_reject_unmapped_tail
+FAILED tests/model_executor/model_loader/test_direct_loader_cuda.py::test_external_dmabuf_carveout_loads_and_rejects_out_of_bounds
+FAILED tests/model_executor/model_loader/test_direct_loader_cuda.py::test_loaded_weights_digest_equal_to_a_torch_copy
+FAILED tests/model_executor/model_loader/test_direct_loader_cuda.py::test_file_backed_tables_stay_descriptors_beside_routed_weights
+FAILED tests/model_executor/model_loader/test_direct_loader_cuda.py::test_padded_2d_destinations_batch_strided_rows_and_detect_overlaps
+37 failed, 78 passed, 16 warnings in 21.75s

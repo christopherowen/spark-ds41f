@@ -1,4 +1,4 @@
-From 1e5375926a4a8d71f137310c86eab4697249b17d Mon Sep 17 00:00:00 2001
+From 9e8c043db1146d2fc668a629476345fa03c80154 Mon Sep 17 00:00:00 2001
 From: Hyungtae Kim <656610+hyungtae@users.noreply.github.com>
 Date: Tue, 1 Dec 2026 12:23:09 -0800
 Subject: [PATCH] perf(worker): preallocate the contiguous CUDA pool on 4 KiB
@@ -21,8 +21,11 @@ This patch lets the same path run on 4 KiB integrated UMA hosts:
 2. _allocate_soaked_contiguous_pool() soaks MIGRATE_UNMOVABLE blocks below
    the floor and touches the soak at the page size.
 3. _preallocate_contiguous_cuda_pool() accepts page sizes 4096 and 65536.
-   Other page sizes and discrete GPUs still skip.
-64 KiB hosts take the same branches as before. The pool still needs a
+   Other page sizes and discrete GPUs still skip, unless
+   VLLM_CUDA_PREALLOC_POOL_MIB is set, as before.
+On 64 KiB hosts the result is unchanged for the kernel's 14-order buddyinfo
+layout. The log strings still say order-13 and sub-O13; on 4 KiB pages they
+mean blocks of at least 2 MiB and below 2 MiB. The pool still needs a
 4 KiB shape to run without expandable_segments:True.
 
 Quality:
