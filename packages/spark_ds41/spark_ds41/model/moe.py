@@ -148,8 +148,55 @@ class DeepseekV4MLP(nn.Module):
             self.act_fn = SiluAndMulWithClamp(swiglu_limit)
         else:
             self.act_fn = SiluAndMul()
+        self._dsv41_lora_active: bool = False
+        self._dsv41_lora: typing.Any = None
 
     def forward(self, x):
+        lora = self._dsv41_lora if self._dsv41_lora_active else None
+        if lora is not None and (
+            lora.w1 is not None or lora.w3 is not None or lora.w2 is not None
+        ):
+            from spark_ds41.model.loop import lora_delta
+
+            gate_up, _ = self.gate_up_proj(x)
+            inter_local = gate_up.shape[-1] // 2
+            if lora.w1 is not None or lora.w3 is not None:
+                gate_up = gate_up.clone()
+                if lora.w1 is not None:
+                    gate_up[..., :inter_local] += lora_delta(
+                        x, lora.w1[0], lora.w1[1], lora.scale, gate_up.dtype
+                    )
+                if lora.w3 is not None:
+                    gate_up[..., inter_local:] += lora_delta(
+                        x, lora.w3[0], lora.w3[1], lora.scale, gate_up.dtype
+                    )
+            limit = getattr(self.act_fn, "limit", None)
+            if limit is None:
+                limit = getattr(self.act_fn, "swiglu_limit", None)
+            g = gate_up[..., :inter_local].to(torch.float32)
+            u = gate_up[..., inter_local:].to(torch.float32)
+            if limit is not None:
+                g = g.clamp(max=float(limit))
+                u = u.clamp(min=-float(limit), max=float(limit))
+            act = (torch.nn.functional.silu(g) * u).to(gate_up.dtype)
+            if getattr(self.down_proj, "tilelang_mxfp8_input", False):
+                from spark_ds41.tilelang.linear import cast_mxfp8, provide_mxfp8
+
+                act_2d = act.reshape(-1, inter_local).contiguous()
+                act_q = cast_mxfp8(act_2d)
+                with provide_mxfp8(act_q):
+                    out, _ = self.down_proj(act_2d)
+                out = out.view(*gate_up.shape[:-1], out.shape[-1])
+            else:
+                out, _ = self.down_proj(act)
+            if lora.w2 is not None:
+                d = lora_delta(act, lora.w2[0], lora.w2[1], lora.scale, out.dtype)
+                if getattr(self.down_proj, "reduce_results", False):
+                    from vllm.distributed import tensor_model_parallel_all_reduce
+
+                    d = tensor_model_parallel_all_reduce(d)
+                out = out + d
+            return out
         gate_up, _ = self.gate_up_proj(x)
         forward_mxfp8 = getattr(self.act_fn, "forward_mxfp8", None)
         if forward_mxfp8 is not None and getattr(
