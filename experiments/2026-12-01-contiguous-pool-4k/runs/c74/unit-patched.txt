@@ -7,8 +7,8 @@
 
 tests/v1/worker/test_contiguous_cuda_pool.py::test_evacuate_and_restore_preserves_cuda_tensors_and_aliases
 tests/v1/worker/test_contiguous_cuda_pool.py::test_allocate_soaked_pool_anchors_inside_pool_with_prior_cached_free
-  /opt/spark-ds41f/candidate/vllm/vllm/v1/worker/gpu_worker.py:664: FutureWarning: `torch.distributed.reduce_op` is deprecated, please use `torch.distributed.ReduceOp` instead
+  /opt/spark-ds41f/candidate/vllm/vllm/v1/worker/gpu_worker.py:658: FutureWarning: `torch.distributed.reduce_op` is deprecated, please use `torch.distributed.ReduceOp` instead
     if not isinstance(obj, torch.Tensor):
 
 -- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
-116 passed, 16 warnings in 25.67s
+116 passed, 16 warnings in 24.60s

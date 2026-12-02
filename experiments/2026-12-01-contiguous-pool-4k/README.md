@@ -47,6 +47,8 @@ In the image with the release's container flags (`--security-opt seccomp=unconfi
 | candidate-74 | 115 passed |
 | candidate-74 + this patch | 116 passed |
 
+The patched run is on the final code in this PR, after the helper refactor.
+
 With Docker's default seccomp profile, 37 tests in `test_direct_loader_cuda.py` fail on both trees on `io_uring`
 setup ([`unit-default-seccomp-summary.txt`](runs/c74/unit-default-seccomp-summary.txt)).
 
