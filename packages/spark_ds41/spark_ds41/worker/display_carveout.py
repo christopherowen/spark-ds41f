@@ -568,13 +568,49 @@ class _Carveout:
 
 # One buffer per weight, alive for the whole process.
 _carveouts: list[_Carveout] = []
-# Set when a host firmware DISPLAY_FRM reserve (e.g. 512 MiB on BIOS 0ACUM028)
-# fills after placing at least one weight; remaining weights spill to CUDA.
-_exhausted: bool = False
+# Minimum RM scanout reserve required to treat firmware as over-reserving
+# display memory (2,032 MiB on BIOS 0ACUM018 vs. ~496 MiB on BIOS 0ACUM028).
+# When below this floor, the carve-out is skipped completely and all weights
+# remain in ordinary CUDA memory.
+_MIN_OVER_RESERVED_BYTES = 768 << 20
+_reserve_over_reserved: bool | None = None
+
+
+def _has_over_reserved_carveout(device_index: int) -> bool:
+    """Return True if the host RM scanout reserve exceeds _MIN_OVER_RESERVED_BYTES.
+
+    Cached per process. A non-ENOMEM error (missing /dev/nvidiactl, permissions,
+    ioctl failure) is re-raised so genuine RM faults still fail loudly when
+    carve-out placement is required.
+    """
+    global _reserve_over_reserved
+    if _reserve_over_reserved is not None:
+        return _reserve_over_reserved
+    try:
+        probe = _Carveout(
+            _MIN_OVER_RESERVED_BYTES,
+            device_index=device_index,
+            cacheable=True,
+        )
+    except OSError as error:
+        if error.errno == errno.ENOMEM:
+            _reserve_over_reserved = False
+            logger.info(
+                "Display carve-out reserve is below %d MiB (firmware does not "
+                "over-reserve display memory); leaving %s untouched and keeping "
+                "vocabulary weights in ordinary CUDA memory",
+                _MIN_OVER_RESERVED_BYTES >> 20,
+                _RM_NODE,
+            )
+            return False
+        raise
+    probe.close()
+    _reserve_over_reserved = True
+    return True
 
 
 def required() -> bool:
-    return _REQUIRED
+    return _REQUIRED and _reserve_over_reserved is not False
 
 
 def allocate(
@@ -610,22 +646,11 @@ def allocate(
         device.index if device.index is not None else torch.cuda.current_device()
     )
     try:
+        if not _has_over_reserved_carveout(device_index):
+            return None
         carveout = _Carveout(rounded, device_index=device_index, cacheable=cacheable)
     except OSError as error:
         if optional:
-            return None
-        if error.errno == errno.ENOMEM and total_bytes() > 0:
-            global _exhausted
-            _exhausted = True
-            logger.warning(
-                "Display carve-out scanout reserve exhausted at %.1f MiB "
-                "(cannot hold %d MiB weight; %s: %s); placing remaining "
-                "vocabulary weights in ordinary CUDA memory",
-                total_bytes() / (1 << 20),
-                nbytes >> 20,
-                _RM_NODE,
-                error,
-            )
             return None
         raise RuntimeError(
             f"SPARK_DS41F_DISPLAY_CARVEOUT_WEIGHTS=1 but the display carve-out cannot "
@@ -719,7 +744,7 @@ def move(tensor: torch.Tensor, *, cacheable: bool = False) -> torch.Tensor:
     """
     nbytes = _nbytes(tensor)
     if (
-        not _REQUIRED
+        not required()
         or not tensor.is_cuda
         or not tensor.is_contiguous()
         or nbytes < _MIN_WEIGHT_BYTES
@@ -736,6 +761,8 @@ def move(tensor: torch.Tensor, *, cacheable: bool = False) -> torch.Tensor:
         else torch.cuda.current_device()
     )
     try:
+        if not _has_over_reserved_carveout(device_index):
+            return tensor
         carveout = _Carveout(rounded, device_index=device_index, cacheable=cacheable)
     except OSError:
         return tensor
@@ -941,17 +968,14 @@ def confirm_streamed_weights(
             "SPARK_DS41F_DISPLAY_CARVEOUT_WEIGHTS=1 but the model has no "
             "vocabulary-sized embedding or output-head weights"
         )
-    inside = [
-        (name, weight)
-        for name, weight in weights
-        if any(_holds(carveout, weight.data) for carveout in _carveouts)
-    ]
+    if _reserve_over_reserved is False and not _carveouts:
+        return
     outside = [
         name
         for name, weight in weights
         if not any(_holds(carveout, weight.data) for carveout in _carveouts)
     ]
-    if outside and not (_exhausted and inside):
+    if outside:
         raise RuntimeError(
             "SPARK_DS41F_DISPLAY_CARVEOUT_WEIGHTS=1 but these vocabulary-sized weights "
             f"were not created in the display carve-out: {', '.join(outside)}"
@@ -959,7 +983,7 @@ def confirm_streamed_weights(
     orphaned = [
         carveout
         for carveout in _carveouts
-        if not any(_holds(carveout, weight.data) for _, weight in inside)
+        if not any(_holds(carveout, weight.data) for _, weight in weights)
     ]
     if orphaned:
         # A vocabulary-sized layer built and then dropped would hold carve-out
@@ -973,28 +997,15 @@ def confirm_streamed_weights(
     checking = _CHECK_SECONDS > 0
     if checking:
         global _integrity
-        held = [(name, weight.data) for name, weight in inside]
+        held = [(name, weight.data) for name, weight in weights]
         torch.cuda.synchronize(device)
         expected = [int(_checksum(weight)) for _, weight in held]
         _integrity = _IntegrityCheck(held, expected, device, _CHECK_SECONDS)
-    if outside:
-        logger.info(
-            "Display carve-out holds %.1f MiB of streamed weights in %d buffers, "
-            "loaded in place (%s); %d weight(s) spilled to ordinary CUDA memory "
-            "(%s); debug integrity check %s",
-            sum(_nbytes(weight) for _, weight in inside) / (1 << 20),
-            len(_carveouts),
-            ", ".join(name for name, _ in inside),
-            len(outside),
-            ", ".join(outside),
-            f"every {_CHECK_SECONDS:g} s" if checking else "off",
-        )
-    else:
-        logger.info(
-            "Display carve-out holds %.1f MiB of streamed weights in %d buffers, "
-            "loaded in place (%s); debug integrity check %s",
-            sum(_nbytes(weight) for _, weight in inside) / (1 << 20),
-            len(_carveouts),
-            ", ".join(name for name, _ in inside),
-            f"every {_CHECK_SECONDS:g} s" if checking else "off",
-        )
+    logger.info(
+        "Display carve-out holds %.1f MiB of streamed weights in %d buffers, "
+        "loaded in place (%s); debug integrity check %s",
+        sum(_nbytes(weight) for _, weight in weights) / (1 << 20),
+        len(_carveouts),
+        ", ".join(name for name, _ in weights),
+        f"every {_CHECK_SECONDS:g} s" if checking else "off",
+    )

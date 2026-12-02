@@ -63,7 +63,7 @@ def tables(monkeypatch):
     monkeypatch.setattr(display_carveout, "VocabParallelEmbedding", _Table)
     monkeypatch.setattr(display_carveout, "_REQUIRED", False)
     monkeypatch.setattr(display_carveout, "_carveouts", carveouts)
-    monkeypatch.setattr(display_carveout, "_exhausted", False)
+    monkeypatch.setattr(display_carveout, "_reserve_over_reserved", None)
     monkeypatch.setattr(display_carveout, "_integrity", None)
     yield
     for carveout in list(carveouts):
@@ -438,25 +438,28 @@ time.sleep(60)
 
 @needs_cuda
 @needs_rm
-def test_partial_carveout_exhaustion_spills_to_cuda(required, monkeypatch):
-    """When host firmware DISPLAY_FRM fills after placing earlier weights (e.g.
-    512 MiB on BIOS 0ACUM028), remaining weights spill cleanly to CUDA."""
-    real_cls = display_carveout._Carveout
-    calls = 0
-
-    def _limited_carveout(nbytes, *, device_index, cacheable=True):
-        nonlocal calls
-        calls += 1
-        if calls >= 2:
+def test_non_over_reserved_carveout_skips_completely(required, monkeypatch):
+    """When host firmware DISPLAY_FRM is below _MIN_OVER_RESERVED_BYTES (e.g.
+    512 MiB on BIOS 0ACUM028), the carve-out is left untouched and all weights
+    stay in ordinary CUDA memory."""
+    def _small_reserve(nbytes, *, device_index, cacheable=True):
+        if nbytes >= (512 << 20):
             raise OSError(errno.ENOMEM, "NV_ESC_RM_ALLOC failed: status=0x51")
-        return real_cls(nbytes, device_index=device_index, cacheable=cacheable)
+        raise AssertionError(f"unexpected small carve-out alloc of {nbytes} bytes")
 
-    monkeypatch.setattr(display_carveout, "_Carveout", _limited_carveout)
+    monkeypatch.setattr(display_carveout, "_Carveout", _small_reserve)
     model = _model("cuda")
-    assert display_carveout._exhausted is True
-    assert len(display_carveout._carveouts) == 1
-    assert display_carveout._holds(display_carveout._carveouts[0], model.embed_tokens.weight.data)
-    assert not display_carveout._holds(display_carveout._carveouts[0], model.lm_head.weight.data)
-    # Confirmation succeeds with partial carve-out + spilled weight and no orphans.
+    assert display_carveout._reserve_over_reserved is False
+    assert display_carveout.required() is False
+    assert display_carveout._carveouts == []
+    # Optional allocations (e.g. W_q screen table) also skip the carve-out.
+    assert (
+        display_carveout.allocate(
+            (105 << 20,), torch.uint8, "cuda", optional=True, cacheable=False
+        )
+        is None
+    )
+    assert display_carveout._carveouts == []
+    # Confirmation succeeds cleanly as a no-op.
     display_carveout.confirm_streamed_weights(model, torch.device("cuda"))
     display_carveout._carveouts.pop().close()
