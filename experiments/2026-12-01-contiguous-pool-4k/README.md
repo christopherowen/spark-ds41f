@@ -7,8 +7,8 @@
 - **Runs**:
   - The current results are on candidate-74 (2026-12-02): the candidate-74 vLLM tree mounted over `spark-ds41f:1120`,
     with and without this patch, through [`serve-overlay.json`](serve-overlay.json). Every change from 1120 to 1126 in
-    that tree is Python. The 1126 image also has a newer sparknet, which these runs did not use. Receipts are in
-    [`runs/c74/`](runs/c74/).
+    that tree is Python. The 1126 image also has a newer sparknet, which these runs did not use. The overlay turns off
+    the pre-start defragment and fan control. Receipts are in [`runs/c74/`](runs/c74/).
   - The first results were on `d3d40d94` (`spark-ds41f-1120`) with candidate-64's 0830..0843 mounted (0840 held out).
     Their raw logs carry site names and are not included; the per-load numbers are in [`results.json`](results.json).
 - **Site**: four DGX Sparks in a `tp4-ring`, kernel `7.0.0-1025-nvidia` with 4 KiB pages, driver 580.178.04,
@@ -26,7 +26,9 @@ The patch lets the 0832 path run with page-size-aware thresholds:
 - On 4 KiB pages the high-order floor is 2 MiB (order 9), and the soak takes `MIGRATE_UNMOVABLE` blocks below 2 MiB.
 - Page sizes other than 4096 and 65536, and discrete GPUs, still skip, unless `VLLM_CUDA_PREALLOC_POOL_MIB` is set, as
   before.
-- On 64 KiB hosts the result is unchanged for the kernel's 14-order `buddyinfo` layout.
+- On 64 KiB hosts the result is unchanged for the kernel's 14-order `buddyinfo` and `pagetypeinfo` layouts.
+- Two helpers, `_host_page_bytes()` and `_high_order_floor_bytes()`, hold the page-size lookup and the floor used at all
+  three sites.
 - The log strings still say "order-13" and "sub-O13". On 4 KiB pages they mean blocks of at least 2 MiB and below
   2 MiB.
 
@@ -46,7 +48,7 @@ In the image with the release's container flags (`--security-opt seccomp=unconfi
 | candidate-74 + this patch | 116 passed |
 
 With Docker's default seccomp profile, 37 tests in `test_direct_loader_cuda.py` fail on both trees on `io_uring`
-setup ([`unit-base-default-seccomp.txt`](runs/c74/unit-base-default-seccomp.txt)).
+setup ([`unit-default-seccomp-summary.txt`](runs/c74/unit-default-seccomp-summary.txt)).
 
 ### End to end
 
@@ -121,8 +123,7 @@ arms are `spark-ds41f:1120` as released, with `expandable_segments:True`. They l
   of stock.
 
 In a second candidate-64 boot, two loads of the same tree differed only in the allocator setting. The stock load took
-155 to 206 order-13 blocks per node; the patched load before it did not lower the count. Speed rows in that pair were
-within 0.6% of each other.
+155 to 206 order-13 blocks per node. Speed rows in that pair were within 0.6% of each other.
 
 Candidate-64 unit tests (`test_contiguous_cuda_pool.py`, `test_direct_loader.py`): 71 passed.
 

@@ -223,8 +223,7 @@
    "receipts": [
     "runs/c74/unit-base.txt",
     "runs/c74/unit-patched.txt",
-    "runs/c74/unit-base-default-seccomp.txt",
-    "runs/c74/unit-patched-default-seccomp.txt"
+    "runs/c74/unit-default-seccomp-summary.txt"
    ]
   },
   "e2e": {
@@ -237,7 +236,7 @@
    ],
    "allocator": "garbage_collection_threshold:0.6",
    "prefix_caching": false,
-   "client": "probes/compare_outputs.py (32 prompts, greedy, 256 tokens)",
+   "client": "probes/compare_outputs.py (32 prompts, greedy, up to 256 tokens)",
    "outputs_identical": {
     "patched_vs_each_unpatched": "32/32 at c=1,2,4,8",
     "unpatched_vs_unpatched": "32/32 at c=1,2,4,8"
@@ -338,7 +337,8 @@
    "max_tokens": 256,
    "soak_min_memavail": "not sampled",
    "order13_note": "node 1 started at 3075, nodes 2-4 at 564-792; only node 1 separates the arms; one pool load, last in order",
-   "stock_expandable_load": "not run in this boot"
+   "stock_expandable_load": "not run in this boot",
+   "overlay_host_settings": "defragment_before_start false, fan_control false"
   },
   "repository_commit": "18fd762cde509aa703cd74a736da637be250c4b6",
   "serving_overlay": "serve-overlay.json"
