@@ -7,8 +7,8 @@
 - **Runs**:
   - The current results are on candidate-74 (2026-12-02): the candidate-74 vLLM tree mounted over `spark-ds41f:1120`,
     with and without this patch, through [`serve-overlay.json`](serve-overlay.json). Every change from 1120 to 1126 in
-    that tree is Python. The 1126 image also has a newer
-    sparknet, which these runs did not use. Receipts are in [`runs/c74/`](runs/c74/).
+    that tree is Python. The 1126 image also has a newer sparknet, which these runs did not use. The overlay turns off
+    the pre-start defragment and fan control. Receipts are in [`runs/c74/`](runs/c74/).
   - The first results were on `d3d40d94` (`spark-ds41f-1120`) with candidate-64's 0830..0843 mounted (0840 held out),
     in [`runs/c64/`](runs/c64/).
 - **Site**: four DGX Sparks in a `tp4-ring`, kernel `7.0.0-1025-nvidia` with 4 KiB pages, `DeepSeek-V4.1-Flash-1017`,
@@ -110,8 +110,8 @@ There is no measurable end-to-end gain. That fits the microbenchmark: about 0.2 
 concurrency 8 each stream gets a token about every 22.9 ms (8 / 349.8 tok/s).
 
 Earlier, on candidate-64, a four-node A/B/A carried this change together with the contiguous-pool change. That run
-moved the `c=3` per-request median decode rate (tok/s) by +1.88% and the `c=8` one by -1.83%. The candidate-74 runs above
-isolate this change and do not reproduce either movement.
+moved the `c=3` per-request median decode rate (tok/s) by +1.88% and the `c=8` one by -1.83%. The candidate-74 runs
+above isolate this change and do not reproduce either movement.
 
 ## Reproduce
 

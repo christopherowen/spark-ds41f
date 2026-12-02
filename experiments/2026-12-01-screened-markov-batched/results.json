@@ -79,7 +79,7 @@
     "patched",
     "patched"
    ],
-   "client": "probes/compare_outputs.py (32 prompts, greedy, 256 tokens)",
+   "client": "probes/compare_outputs.py (32 prompts, greedy, up to 256 tokens)",
    "outputs_identical": "32/32 at c=1,2,4,8 for every pair, including unpatched vs unpatched",
    "agg_tok_s_columns": [
     "unpatched 1",
@@ -121,7 +121,8 @@
    ],
    "receipts": "runs/c74/e2e/",
    "max_tokens": 256,
-   "draft_acceptance": "not recorded"
+   "draft_acceptance": "not recorded",
+   "overlay_host_settings": "defragment_before_start false, fan_control false"
   },
   "repository_commit": "18fd762cde509aa703cd74a736da637be250c4b6",
   "serving_overlay": "serve-overlay.json"

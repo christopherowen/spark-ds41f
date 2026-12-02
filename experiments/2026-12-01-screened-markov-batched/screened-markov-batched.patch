@@ -1,4 +1,4 @@
-From a2b042d778960a68fac138a225f9cac295acfc6a Mon Sep 17 00:00:00 2001
+From 49fac222260457c4414e09ebc008dd4b4c93b2c9 Mon Sep 17 00:00:00 2001
 From: Hyungtae Kim <656610+hyungtae@users.noreply.github.com>
 Date: Tue, 1 Dec 2026 12:23:31 -0800
 Subject: [PATCH] perf(dspark): screened Markov drafting for batched requests
@@ -43,16 +43,16 @@ test_dspark_greedy_markov.py and test_deepseek_v41_tilelang_vocab.py,
 
 Upstream-status: Local deployment patch pending upstream submission.
 ---
- tests/v1/worker/test_dspark_greedy_markov.py  | 139 ++++++++++++++++++
+ tests/v1/worker/test_dspark_greedy_markov.py  | 138 ++++++++++++++++++
  vllm/models/deepseek_v4_1/tilelang/vocab.py   |   2 +-
  .../gpu/spec_decode/dspark/speculator.py      |  30 +++-
- 3 files changed, 163 insertions(+), 8 deletions(-)
+ 3 files changed, 162 insertions(+), 8 deletions(-)
 
 diff --git a/tests/v1/worker/test_dspark_greedy_markov.py b/tests/v1/worker/test_dspark_greedy_markov.py
-index 44a3c3240..95a1d4c85 100644
+index 44a3c3240..fa57781c1 100644
 --- a/tests/v1/worker/test_dspark_greedy_markov.py
 +++ b/tests/v1/worker/test_dspark_greedy_markov.py
-@@ -751,3 +751,142 @@ def test_dflash_propose_uses_eager_for_partial_adaptive_spec_cap(monkeypatch):
+@@ -751,3 +751,141 @@ def test_dflash_propose_uses_eager_for_partial_adaptive_spec_cap(monkeypatch):
          num_speculative_tokens=5,
      )
      assert recorded == [("dispatch", False), ("gen", 5)]
@@ -156,9 +156,8 @@ index 44a3c3240..95a1d4c85 100644
 +                spec.draft_top2_margins[:reqs].view(torch.int32).clone(),
 +                spec._markov_step_embed[:reqs].view(torch.int16).clone(),
 +            )
-+        assert not hasattr(head_layer, "_tilelang_screen_base_scratch") or not screened or (
-+            head_layer._tilelang_screen_base_scratch[0].shape[0] >= 64
-+        )
++        if screened:
++            assert head_layer._tilelang_screen_base_scratch[0].shape[0] >= 64
 +
 +    for reqs in (8, 1, 5):
 +        for a, b in zip(results[(True, reqs)], results[(False, reqs)], strict=True):
