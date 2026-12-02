@@ -1,0 +1,11 @@
+{
+  "notes": "CUPTI-driven experiment: set SPARKNET_ROCE_MAX_COLLECTIVE_BYTES=4194304 on tp4-switched so 33-55 MiB SP prefill exchanges route to dual-rail NCCL instead of 14 GB/s SparkNet oneshot_exchange.",
+  "extends": {
+    "config": "experiments/2026-10-26-spark-ds41f-candidate/candidate-78/tp4-switched-dev.json"
+  },
+  "set": {
+    "environment": {
+      "SPARKNET_ROCE_MAX_COLLECTIVE_BYTES": "4194304"
+    }
+  }
+}
