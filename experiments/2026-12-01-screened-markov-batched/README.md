@@ -43,7 +43,8 @@ The patch:
 | candidate-74 | 160 passed, 6 skipped | 342 kernels, 167 with PDL, 0 violations |
 | candidate-74 + this patch | 162 passed, 6 skipped | 356 kernels, 178 with PDL, 0 violations |
 
-The two extra passes are the new test, with top-2 on and off.
+The two extra passes are the new test, with top-2 on and off. The patched run is on the final code in this PR, with the
+direct assertion that the screen scratch holds at least 64 rows.
 
 The new test `test_batched_screened_markov_matches_dense_and_cudagraph_replay` builds a synthetic packed head, Markov
 head and embedding table.
