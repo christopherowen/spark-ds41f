@@ -10,8 +10,8 @@
  "patch": {
   "file": "screened-markov-batched.patch",
   "rebased_onto": "candidate-74 (0001..0869), released as spark-ds41f-1126",
-  "tests_rerun_on_rebase": false,
-  "condition": "num_reqs <= 16 and active_steps <= 16 and num_reqs * active_steps <= 64; tested code lacked active_steps <= 16 (no effect at 5 draft tokens)"
+  "tests_rerun_on_rebase": true,
+  "condition": "num_reqs <= 16 and active_steps <= 16 and num_reqs * active_steps <= 64"
  },
  "microbenchmark": {
   "device": "one GB10",
@@ -61,8 +61,8 @@
    "exact_top2": true
   },
   "receipts": [
-   "runs/sweep-num-reqs.txt",
-   "runs/bench-num-reqs-8.txt"
+   "runs/c64/sweep-num-reqs.txt",
+   "runs/c64/bench-num-reqs-8.txt"
   ]
  },
  "unit_tests": {
@@ -75,7 +75,122 @@
    "violations": 0
   }
  },
- "end_to_end": {
+ "microbenchmark_c64_note": "candidate-64 microbenchmark script not kept; superseded by candidate74.microbenchmark",
+ "candidate74": {
+  "date": "2026-12-02",
+  "tree": "candidate-74 vllm mounted on spark-ds41f:1120",
+  "unit_tests": {
+   "files": [
+    "tests/v1/worker/test_dspark_greedy_markov.py",
+    "tests/kernels/quantization/test_deepseek_v41_tilelang_vocab.py"
+   ],
+   "base": "160 passed, 6 skipped; PDL 342 kernels, 167 with PDL, 0 violations",
+   "patched": "162 passed, 6 skipped; PDL 356 kernels, 178 with PDL, 0 violations",
+   "receipts": [
+    "runs/c74/unit-base.txt",
+    "runs/c74/unit-patched.txt"
+   ]
+  },
+  "microbenchmark": {
+   "script": "probes/bench_screened_markov.py",
+   "order": "base, patched, patched, base; dense, screened, screened, dense per num_reqs",
+   "graph_replay_median_us": {
+    "1": {
+     "dense": 1191.1,
+     "screened": 983.3,
+     "ratio_patched": 1.21,
+     "ratio_base_tree": 1.22
+    },
+    "2": {
+     "dense": 1201.0,
+     "screened": 995.9,
+     "ratio_patched": 1.21,
+     "ratio_base_tree": 1.0
+    },
+    "3": {
+     "dense": 1209.2,
+     "screened": 1007.4,
+     "ratio_patched": 1.2,
+     "ratio_base_tree": 1.0
+    },
+    "4": {
+     "dense": 1189.6,
+     "screened": 1018.7,
+     "ratio_patched": 1.17,
+     "ratio_base_tree": 1.0
+    },
+    "6": {
+     "dense": 1198.4,
+     "screened": 1039.4,
+     "ratio_patched": 1.15,
+     "ratio_base_tree": 1.0
+    },
+    "8": {
+     "dense": 1295.5,
+     "screened": 1102.0,
+     "ratio_patched": 1.18,
+     "ratio_base_tree": 1.0
+    }
+   },
+   "tokens_identical": true,
+   "receipts": [
+    "runs/c74/bench-base-1.txt",
+    "runs/c74/bench-patched-1.txt",
+    "runs/c74/bench-patched-2.txt",
+    "runs/c74/bench-base-2.txt"
+   ]
+  },
+  "e2e": {
+   "order": [
+    "unpatched",
+    "unpatched",
+    "patched",
+    "patched"
+   ],
+   "client": "probes/compare_outputs.py (32 prompts, greedy, 256 tokens)",
+   "outputs_identical": "32/32 at c=1,2,4,8 for every pair, including unpatched vs unpatched",
+   "agg_tok_s_columns": [
+    "unpatched 1",
+    "unpatched 2",
+    "patched 1",
+    "patched 2"
+   ],
+   "agg_tok_s": {
+    "1": [
+     156.2,
+     156.02,
+     155.76,
+     155.35
+    ],
+    "2": [
+     208.51,
+     208.24,
+     208.73,
+     208.8
+    ],
+    "4": [
+     269.01,
+     268.38,
+     268.81,
+     268.97
+    ],
+    "8": [
+     349.93,
+     349.58,
+     350.12,
+     349.84
+    ]
+   },
+   "c8_median_request_s": [
+    3.394,
+    3.398,
+    3.39,
+    3.396
+   ],
+   "receipts": "runs/c74/e2e/"
+  }
+ },
+ "end_to_end_c64": {
   "isolated": false,
   "combined_with": [
    "contiguous-pool change",

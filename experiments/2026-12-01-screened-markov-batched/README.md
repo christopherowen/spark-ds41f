@@ -1,20 +1,23 @@
 # Screened Markov drafting for batched requests
 
-- **Base commit**: `d3d40d94` (`spark-ds41f-1120`), image `spark-ds41f:1120` with the candidate-64 Python and TileLang
-  patches 0830..0843 mounted read-only (0840 held out).
 - **One intended variable**: `DSparkSpeculator._sample_sequential` takes the screened Markov path for more than one
   request ([`screened-markov-batched.patch`](screened-markov-batched.patch)).
+- **Patch base**: the candidate-74 series (0001..0869, released as `spark-ds41f-1126`). It is not wired into a
+  `series` file.
+- **Runs**:
+  - The current results are on candidate-74 (2026-12-02): the candidate-74 vLLM tree mounted over `spark-ds41f:1120`,
+    with and without this patch. Every change from 1120 to 1126 in that tree is Python. The 1126 image also has a newer
+    sparknet, which these runs did not use. Receipts are in [`runs/c74/`](runs/c74/).
+  - The first results were on `d3d40d94` (`spark-ds41f-1120`) with candidate-64's 0830..0843 mounted (0840 held out),
+    in [`runs/c64/`](runs/c64/).
 - **Site**: four DGX Sparks in a `tp4-ring`, kernel `7.0.0-1025-nvidia` with 4 KiB pages, `DeepSeek-V4.1-Flash-1017`,
-  DSpark with 5 draft tokens.
-- **Patch base**: the patch in this folder is rebased onto the candidate-74 series (0001..0869, released as
-  `spark-ds41f-1126`). It is not wired into a `series` file. The tests and benchmarks below ran on the candidate-64
-  code.
+  DSpark with 5 draft tokens and adaptive verification.
 
 ## Finding
 
 With one request in the step, the drafter scores each draft row against the 8-bit base screen
 (`screen_draft_logits_local`) and refines only the candidate tiles (`screened_markov_greedy_pairs_local`). With two or
-more requests it projects the whole vocabulary shard for every draft row. In a `c=8` decode profile,
+more requests it projects the whole vocabulary shard for every draft row. In a `c=8` decode profile on candidate-64,
 `vocab_packed_projection` took 16.64 ms over 14 steps.
 
 The patch:
@@ -28,82 +31,116 @@ The patch:
      graph capture.
    - Graphs captured at different batch sizes then share it.
 
-`num_reqs == 1` takes the same path as before. The tested code lacked the `active_steps <= 16` term in the new
-condition; at 5 draft tokens the term has no effect.
+`num_reqs == 1` takes the same path as before.
 
-## Measured
+## Unit tests (candidate-74)
 
-Microbenchmark on one GB10, one rank's vocabulary shard (32,320 rows), hidden size 5,120, Markov rank 256, 5 draft
-steps, top-2 on. Raw output is in [`runs/`](runs/).
+`test_dspark_greedy_markov.py` and `test_deepseek_v41_tilelang_vocab.py`, with the PDL source check, on one GB10:
 
-| `num_reqs` | Full projection (us) | Screened (us) | Ratio |
-|---:|---:|---:|---:|
-| 1 | 1,196.24 | 1,306.22 | 0.92x |
-| 2 | 1,207.49 | 1,005.95 | 1.20x |
-| 3 | 1,218.72 | 1,020.35 | 1.19x |
-| 4 | 1,219.54 | 1,028.48 | 1.19x |
-| 6 | 1,228.56 | 1,073.38 | 1.14x |
-| 8 | 1,338.27 | 1,131.33 | 1.18x |
+| Tree | Result | PDL check |
+|---|---|---|
+| candidate-74 | 160 passed, 6 skipped | 342 kernels, 167 with PDL, 0 violations |
+| candidate-74 + this patch | 162 passed, 6 skipped | 356 kernels, 178 with PDL, 0 violations |
 
-At `num_reqs=1` the screened path is slower in this microbenchmark. The patch does not change that case: `main` already
-takes the screened path there.
-
-A second run at `num_reqs=8` split the time:
-
-- The base screen took 810.10 us, against 1,161.34 us for the full head projection.
-- The totals were 1,113.02 us against 1,306.06 us, so each draft round took 193 us less.
-- Top-1 and top-2 matched the full projection exactly.
-
-End to end there is no isolated measurement. The four-node A/B/A that carried this change also carried the
-contiguous-pool change (separate PR) and 0830..0843. Its stock arms were `spark-ds41f:1120` as released. The client is
-our own, not Sonar. The `c=N` rows run 32 GSM8K questions at concurrency N, greedy.
-
-| Row | Patched vs mean of the two stock loads | Stock `a2` vs `a1` |
-|---|---:|---:|
-| `c=2` agg / per-request median | +0.82% / -0.36% | -0.59% / -1.06% |
-| `c=3` agg / per-request median | +1.00% / +1.88% | -1.12% / +0.28% |
-| `c=4` agg / per-request median | -0.34% / -0.54% | -0.84% / +1.40% |
-| `c=8` agg / per-request median | +0.22% / -1.83% | -0.21% / -0.91% |
-| `c=8` TTFT | -9.70% | |
-
-The changes are about the size of the difference between the two stock loads, in both directions. The `c=3`
-per-request median is 1.88% higher, and the `c=8` per-request median is 1.83% lower and below both stock loads. The
-saving is about 0.2 ms per draft round, against a `c=8` time per output token of about 23.5 ms, so the expected gain is
-under 1%. One A/B/A cannot separate that from noise or from the other changes in the run.
-
-## Exactness
+The two extra passes are the new test, with top-2 on and off.
 
 The new test `test_batched_screened_markov_matches_dense_and_cudagraph_replay` builds a synthetic packed head, Markov
 head and embedding table.
 
-- With top-2 on and off, it runs the drafter at `num_reqs` 8, 1 and 5 on both the dense and the screened path.
-- It compares draft tokens, runner-up tokens, top-2 margins and Markov step embeddings bit for bit.
+- At `num_reqs` 8, 1 and 5, with top-2 on and off, it compares the dense and screened paths bit for bit: draft tokens,
+  runner-up tokens, top-2 margins and Markov step embeddings.
 - It captures CUDA graphs at `num_reqs=1` and then at 8, and checks that the screen scratch is not reallocated, that
   replay allocates no memory, and that replay gives the same tokens.
 
-The end-to-end greedy identity checks in the A/B/A (78/78 rows against both stock loads) ran at `c=1`, which does not
-take the new path. Served outputs at `c>=2` were not compared token by token. The target model still verifies every
-draft token.
+## Microbenchmark (candidate-74)
+
+[`probes/bench_screened_markov.py`](probes/bench_screened_markov.py) runs one rank's drafter steps on one GB10:
+
+- vocabulary shard of 32,320 rows, hidden size 5,120, Markov rank 256, 5 draft steps, top-2 on;
+- 200 timed calls per arm, in dense, screened, screened, dense order for each `num_reqs`;
+- both eager calls and CUDA-graph replay are timed;
+- the same script ran twice on each tree, in the order base, patched, patched, base.
+
+CUDA-graph replay, median of the two runs per tree:
+
+| `num_reqs` | Dense (us) | Screened, patched (us) | Patched ratio | Base tree ratio |
+|---:|---:|---:|---:|---:|
+| 1 | 1,191.1 | 983.3 | 1.21x | 1.22x |
+| 2 | 1,201.0 | 995.9 | 1.21x | 1.00x |
+| 3 | 1,209.2 | 1,007.4 | 1.20x | 1.00x |
+| 4 | 1,189.6 | 1,018.7 | 1.17x | 1.00x |
+| 6 | 1,198.4 | 1,039.4 | 1.15x | 1.00x |
+| 8 | 1,295.5 | 1,102.0 | 1.18x | 1.00x |
+
+- **Base tree:** the screened arm falls back to the dense path for two or more requests, so its ratio is 1.00x.
+- **Ratios:** the two runs per tree agree within 0.015 on every ratio.
+- **Exactness:** draft tokens and runner-up tokens are identical between the paths in every row.
+- **Correction to the candidate-64 receipt:** it showed the one-request screened path as slower (0.92x). That figure
+  came from a different script, which was not kept. This script shows it 1.21x faster on both trees.
+
+## End to end (candidate-74)
+
+Four loads in one boot, in the order unpatched, unpatched, patched, patched. All four ran the same serving config:
+`garbage_collection_threshold:0.6`, prefix caching off, DSpark with 5 draft tokens and adaptive verification.
+
+[`probes/compare_outputs.py`](probes/compare_outputs.py) sends 32 fixed prompts at concurrency 1, 2, 4 and 8. They
+are greedy, 256 tokens each, against `/v1/completions`.
+
+**Outputs:**
+- The two unpatched loads matched each other 32/32 at every level.
+- Both patched loads matched both unpatched loads 32/32 at every level, 8 included.
+
+**Throughput** (tok/s):
+
+| Concurrency | Unpatched 1 | Unpatched 2 | Patched 1 | Patched 2 | Patched vs unpatched mean |
+|---:|---:|---:|---:|---:|---:|
+| 1 | 156.20 | 156.02 | 155.76 | 155.35 | -0.22% / -0.49% |
+| 2 | 208.51 | 208.24 | 208.73 | 208.80 | +0.17% / +0.20% |
+| 4 | 269.01 | 268.38 | 268.81 | 268.97 | +0.04% / +0.10% |
+| 8 | 349.93 | 349.58 | 350.12 | 349.84 | +0.10% / +0.02% |
+
+- The two unpatched loads differ by 0.10% to 0.23%.
+- At concurrency 2 to 8 the patched loads are within +0.2% of the unpatched mean.
+- At concurrency 1, where the patch changes nothing, they are 0.22% and 0.49% lower.
+- The median request latency at concurrency 8 is 3.390 s and 3.396 s patched, against 3.394 s and 3.398 s unpatched.
+
+There is no measurable end-to-end gain. That fits the microbenchmark: about 0.2 ms saved per draft round, against
+roughly 23.5 ms per output token at concurrency 8.
+
+Earlier, on candidate-64, a four-node A/B/A carried this change together with the contiguous-pool change. That run
+moved the `c=3` per-request median by +1.88% and the `c=8` per-request median by -1.83%. The candidate-74 runs above
+isolate this change and do not reproduce either movement.
 
 ## Reproduce
 
-Inside the image with the patched tree:
+Inside the `spark-ds41f` image, with the patched tree mounted at `/opt/spark-ds41f/candidate/vllm`. `--noconftest` is
+needed because the image lacks `tblib`, which `tests/conftest.py` imports.
 
 ```
-pytest -p tests.kernels.deepseek_v41_pdl_sources tests/v1/worker/test_dspark_greedy_markov.py
+pytest --noconftest -p tests.kernels.deepseek_v41_pdl_sources tests/v1/worker/test_dspark_greedy_markov.py tests/kernels/quantization/test_deepseek_v41_tilelang_vocab.py
 ```
 
-65 passed on GB10. PDL sources: 86 kernels launched, 40 with PDL, 0 violations.
+```
+python3 probes/bench_screened_markov.py
+```
+
+Against a running server on each tree:
+
+```
+python3 probes/compare_outputs.py run --out unpatched.json
+python3 probes/compare_outputs.py run --out patched.json
+python3 probes/compare_outputs.py compare unpatched.json patched.json
+```
 
 ## Conclusion
 
-The screened path is exact, and the drafter's vocabulary step is 1.14x to 1.20x faster at 2 to 8 requests. No
-end-to-end gain was shown, and the `c=8` per-request median was 1.83% lower in the one combined run. Retain for more
-evidence: it needs an isolated A/B on candidate-74 with Sonar, at `c=8` in particular.
+On candidate-74 the screened path is exact: in unit tests, in the microbenchmark, and end to end at 1 to 8 concurrent
+requests over two loads. It makes the drafter's vocabulary step 1.15x to 1.21x faster at 2 to 8 requests, and end-to-end
+throughput does not change measurably. Retain for more evidence: a release-suite run would show whether the drafter
+saving appears anywhere in serving.
 
 ## Not done
 
-- The tests were not re-run on the candidate-74 patch. Of the patches after candidate-64, only 0850 touches these files
-  (`vocab.py`), and the rebase was clean.
-- The microbenchmark script was not kept; only its output is here.
-- No Sonar run, no isolated end-to-end A/B, only `tp4-ring`, nothing above 8 requests.
+- No Sonar or `bin/spark bench` run. The release benchmark runs on the owner's testbed.
+- Nothing above 8 concurrent requests. Only `tp4-ring`, because TP3 shapes need triangle cabling not available here.
+- The end-to-end runs used one boot, with two loads per arm.

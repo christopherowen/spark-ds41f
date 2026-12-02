@@ -1,4 +1,4 @@
-From 68ee0d6422577cf35de111b7cc1056f2eccffc79 Mon Sep 17 00:00:00 2001
+From da26c0b63f75bae0d55697b5ae516b501bf9e658 Mon Sep 17 00:00:00 2001
 From: Hyungtae Kim <656610+hyungtae@users.noreply.github.com>
 Date: Tue, 1 Dec 2026 12:23:31 -0800
 Subject: [PATCH] perf(dspark): screened Markov drafting for batched requests
@@ -27,17 +27,18 @@ The num_reqs == 1 path is unchanged.
 Quality:
 Exact in the unit test: draft tokens, runner-up tokens, top-2 margins
 and Markov step embeddings match the dense path bit for bit. Target
-verification is unchanged. Served outputs at c>=2 were not compared token
-by token.
+verification is unchanged. End to end on four GB10s, served outputs matched
+the unpatched tree on 32/32 prompts at concurrency 1, 2, 4 and 8, in two
+boots each.
 
 Tests:
-The tested code did not have the active_steps <= 16 bound in the new
-condition; at 5 draft tokens it makes no difference.
-test_dspark_greedy_markov.py, 65 passed on GB10 (PDL sources: 86 kernels,
-40 with PDL, 0 violations), with one new test
-(test_batched_screened_markov_matches_dense_and_cudagraph_replay, top2 on
-and off). Run on the spark-ds41f:1120 image with candidate-64 patches
-0830..0843 mounted (0840 held out). Not re-run on candidate-74.
+The candidate-64 runs predate the active_steps <= 16 term; the
+candidate-74 runs include it.
+One new test (test_batched_screened_markov_matches_dense_and_cudagraph_replay,
+top2 on and off). On candidate-74 in the spark-ds41f:1120 image:
+test_dspark_greedy_markov.py and test_deepseek_v41_tilelang_vocab.py,
+162 passed, 6 skipped on GB10 (160 without this patch); PDL sources
+0 violations. On candidate-64: test_dspark_greedy_markov.py, 65 passed.
 
 Upstream-status: Local deployment patch pending upstream submission.
 ---
