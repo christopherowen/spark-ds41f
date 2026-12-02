@@ -159,9 +159,10 @@ def glp_line(profile: dict, missing: list[str], verified: list[str], total: int)
 def fan_control_enabled(cluster: dict) -> bool:
     """Whether the site runs the fan-floor control (host.fan_control, default true).
 
-    The driver binds NVIDIA's P4242 board only. Sites on other GB10 boards set
-    host.fan_control false: doctor then records the absence instead of erroring,
-    and benchmarks skip the curve instead of refusing to measure.
+    The driver matches board P4242 and binds only where the EC answers as the
+    firmware it was validated on does. A site whose units it refuses, or one on
+    another GB10 board, sets host.fan_control false (config/site.json): doctor then
+    says nothing about its absence, and benchmarks cool without it.
     """
     return cluster.get("host", {}).get("fan_control", True) is not False
 
@@ -1148,6 +1149,8 @@ def lldpd_warnings(node_name: str, facts: dict[str, str], cabled: bool = True) -
 
 
 FAN_CONTROL_VERSION = "0.1.5"
+# The driver logs under its own name, with hyphens; the module's name has underscores.
+FAN_CONTROL_REFUSAL_LOG = "sudo dmesg | grep -i dgx-ec"
 FAN_CONTROL_UPGRADE = ("https://github.com/christopherowen/dgx-spark-fan-control/blob/"
                        f"v{FAN_CONTROL_VERSION}/docs/maintenance.md")
 
@@ -1196,8 +1199,12 @@ def fan_control_problems(node_name: str, facts: dict[str, str],
     if facts.get("fan_cooling_device") != "1":
         return [
             Warn(
-                f"{node_name}: dgx_ec_fan_control is loaded but its dgx_ec_fan_floor cooling device "
-                "is missing (the driver refused it at probe; see dmesg)"
+                f"{node_name}: dgx_ec_fan_control is loaded, but the driver refused this unit at probe "
+                "and registered no dgx_ec_fan_floor cooling device. It binds only where the EC answers "
+                "as the firmware it was validated on does; the kernel log names the check that failed "
+                f"({FAN_CONTROL_REFUSAL_LOG}). Installing it again does not change that. Serving does "
+                "not need fan control and bench cools without it: to run this site without it, set "
+                "host.fan_control to false under set in config/site.json"
             )
         ]
     if facts.get("fan_service") == "absent":
@@ -1881,12 +1888,19 @@ LIVE_RECOMMENDATION_RULES: tuple[tuple[str, str, tuple[str, ...]], ...] = (
         ),
     ),
     (
+        # A loaded module without its cooling device: the installer has done all it can.
+        "read why the fan driver refused the unit, or set host.fan_control false in config/site.json",
+        FAN_CONTROL_REFUSAL_LOG,
+        (
+            "the driver refused this unit at probe",
+        ),
+    ),
+    (
         "install fan-control",
         "scripts/install-fan-control",
         (
             "dgx-spark-fan-control",
             "dgx_ec_fan_control is not loaded",
-            "dgx_ec_fan_floor cooling device",
             "dgx-fan-control.service",
         ),
     ),

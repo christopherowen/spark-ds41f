@@ -7,6 +7,10 @@
 # enrolling the signing key under Secure Boot (a firmware screen at the node's console,
 # once), naming that key in DKMS's system-wide signing settings, and unloading an
 # earlier version that is loaded.
+#
+# The driver binds only where the unit's firmware answers as the one it was validated on.
+# Where it refuses, the script prints the driver's kernel-log lines, unloads the module
+# and names what an earlier install left behind; it removes none of that itself.
 set -euo pipefail
 
 version=0.1.5
@@ -165,22 +169,56 @@ unit() {
   echo "$vendor $product, board $board"
 }
 optional="Fan control is optional: the cluster serves and \`bin/spark bench\` measures without it, and
-\`bin/spark doctor --live\` reports its absence as a warning."
+\`bin/spark doctor --live\` reports its absence as a warning. A site that runs without it says so
+with \"host\": {\"fan_control\": false} under \"set\" in config/site.json, and the warning stops."
 if ! sudo modprobe dgx_ec_fan_control; then
   cat >&2 <<EOF
 The module is built and installed, but it did not load on this unit ($(unit)).
-Version $version loads on board P4242, under any vendor's name; the kernel log has the
-reason: sudo dmesg | grep -i dgx_ec
+The kernel log has the reason: sudo dmesg | grep -i 'dgx[-_]ec'
 $optional
 EOF
   exit 1
 fi
+# A loaded module is not a bound one: the driver refuses a unit whose firmware answers
+# differently, and then there is no cooling device. It logs under its own name, with
+# hyphens (the module's name, with underscores, finds only the boot taint line).
+if ! grep -qsx dgx_ec_fan_floor /sys/class/thermal/cooling_device*/type; then
+  refusal=$(sudo dmesg | grep -i 'dgx-ec-fan-control' | tail -4 || true)
+  # Nothing is bound, so unloading touches no fan; the node is left as a reboot leaves it.
+  sudo modprobe -r dgx_ec_fan_control || true
+  leftovers=""
+  if [ -e /etc/modules-load.d/dgx_ec_fan_control.conf ]; then
+    leftovers+="  sudo rm /etc/modules-load.d/dgx_ec_fan_control.conf     # loads the module at every boot"$'\n'
+  fi
+  if systemctl is-enabled --quiet dgx-fan-control.service 2>/dev/null; then
+    leftovers+="  sudo systemctl disable --now dgx-fan-control.service   # fails at every boot with no fan device"$'\n'
+  fi
+  cat >&2 <<EOF
+The module loaded, but the driver refused this unit ($(unit)) at probe, so there is
+no fan device, and the script has unloaded the module again. Before it binds, the
+driver checks the firmware interface, the capabilities and both fan ranges, and it
+leaves the fans alone when one differs from the firmware it was validated on.
+Running this script again does not change that. The driver's lines in the kernel
+log (sudo dmesg | grep -i dgx-ec):
+
+${refusal:-  (none found)}
+
+$optional
+EOF
+  if [ -n "$leftovers" ]; then
+    cat >&2 <<EOF
+
+An earlier install left these on this node. If the unit stays refused, remove them:
+$leftovers
+EOF
+  fi
+  exit 1
+fi
 if ! dgx-fan-control status; then
   cat >&2 <<EOF
-The module loaded, but it found no fan device it accepts on this unit ($(unit)).
-Before it binds it checks the firmware interface, the capabilities and both fan
-ranges, and it leaves the fans alone when one differs from a DGX Spark's; the kernel
-log names which: sudo dmesg | grep -i dgx_ec
+The driver bound its fan device on this unit ($(unit)), but \`dgx-fan-control status\`
+failed; its message is above, and the driver's lines are in the kernel log:
+sudo dmesg | grep -i dgx-ec
 $optional
 EOF
   exit 1

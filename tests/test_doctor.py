@@ -396,7 +396,26 @@ class FanControlTest(unittest.TestCase):
         # its capability read and it refuses to register the cooling device.
         problems = spark.fan_control_problems("dgx3", facts(fan_cooling_device="0"))
         self.assertEqual(len(problems), 1)
-        self.assertIn("cooling device is missing", problems[0])
+        self.assertIsInstance(problems[0], spark.Warn)
+        self.assertIn("the driver refused this unit at probe", problems[0])
+        # The driver logs with hyphens: the module's name finds only the boot taint line.
+        self.assertIn("sudo dmesg | grep -i dgx-ec", problems[0])
+        self.assertIn("set host.fan_control to false under set in config/site.json", problems[0])
+
+    def test_refused_unit_is_not_sent_back_to_the_installer(self) -> None:
+        # Four units of another vendor's P4242: one line, and not the install recommendation.
+        raw = [problem for node in ("dgx1", "dgx2", "dgx3", "dgx4")
+               for problem in spark.fan_control_problems(node, facts(fan_cooling_device="0"))]
+        summary = spark.summarize_live_warnings(raw)
+        self.assertEqual(len(summary), 1)
+        self.assertIn("read why the fan driver refused the unit, or set host.fan_control false in "
+                      "config/site.json (dgx1, dgx2, dgx3, dgx4) -> run: sudo dmesg | grep -i dgx-ec",
+                      summary[0])
+        self.assertNotIn("scripts/install-fan-control", summary[0])
+
+    def test_site_without_fan_control_reports_nothing(self) -> None:
+        self.assertEqual(
+            spark.fan_control_problems("dgx3", facts(fan_cooling_device="0"), fan_control=False), [])
 
     def test_missing_service_warns(self) -> None:
         # bench needs it; serving does not, so doctor must not fail a live cluster.
