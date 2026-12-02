@@ -434,6 +434,7 @@ time.sleep(60)
     torch.cuda.synchronize()
     assert int(t_full[0].item()) == 7 and int(t_full[-1].item()) == 9
     del t_full
+    display_carveout._carveouts.pop().close()
 
 
 @needs_cuda
@@ -462,4 +463,3 @@ def test_non_over_reserved_carveout_skips_completely(required, monkeypatch):
     assert display_carveout._carveouts == []
     # Confirmation succeeds cleanly as a no-op.
     display_carveout.confirm_streamed_weights(model, torch.device("cuda"))
-    display_carveout._carveouts.pop().close()

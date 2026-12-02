@@ -36,6 +36,9 @@ class _RecordingGrammar:
     def __init__(self) -> None:
         self.seen: list[list[int]] = []
 
+    def is_terminated(self) -> bool:
+        return False
+
     def validate_tokens(self, tokens: list[int]) -> list[int]:
         if any(t < 0 for t in tokens):
             raise OverflowError("llguidance rejects negative token ids")
