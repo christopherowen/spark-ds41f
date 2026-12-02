@@ -28,6 +28,9 @@
    - **Issue `#1342`**: Map `reasoning_effort` (`"none"` / enabled) to both `enable_thinking` and DeepSeek's `thinking` template variable so `/v1/messages` `thinking: {"type": "disabled"}` works on both served names (streaming `/v1/messages` usage double-count from PR `#1338` is already fixed in canonical vLLM `de7cf7f8`).
    - **Issue `#1036`**: Fix Engram `engram_rows_step_kernel` SM-oversubscription deadlock via `atomicCAS` leader election (`ENGRAM_SYNC_CLAIMED`) + `READY` fast-path; wire `EngramDiskRows` `ids_timeout_s` (`SPARK_DS41F_ENGRAM_IDS_TIMEOUT_MS`, default `max(20s, 2 * rows_timeout)`) and raise default `SPARK_DS41F_ENGRAM_ROWS_TIMEOUT_MS` to `30000`; include `EngramDiskRows.failure()` diagnostics in `_roce_failure()` / `_collective_cause()`.
    - **Issue `#1271`**: Unpin `NCCL_IB_GID_INDEX` on all multi-node profiles in favor of address-based GID selection (`SPARKNET_ROCE_SUBNETS` + `NCCL_IB_ADDR_FAMILY=AF_INET` + `NCCL_IB_ROCE_VERSION_NUM=2`) and remove legacy `roce_gid_index` from `config/examples/nodes-switched*.json`.
+7. **Switched qualification & CUPTI fixes**:
+   - **Cold-boot RoCE proxy parking fix** (`vllm/0006-*.patch`): wrap `Worker.load_model()` in `_collective_cause(...)` so `engram.py:gather_sp_shards()` keeps the event-driven RoCE proxy active across long PyNCCL `all_gather` weight waits.
+   - **Switched SP prefill exchange cutoff** ([`experiments/2026-12-02-switched-exchange-cutoff/`](../../2026-12-02-switched-exchange-cutoff/README.md)): set `SPARKNET_ROCE_MAX_COLLECTIVE_BYTES=4194304` on `tp4..tp8-switched` and `pp2-tp2..4-switched` (matching `tp2-switched` and `tp3-switched`), routing 33–55 MiB SP prefill exchanges from 14 GB/s `oneshot_exchange_kernel` to dual-rail NCCL (`+1.32%` at 131K, `+1.13%` at 262K; `+2.57%` / `+2.91%` vs `1120`; bit-exact determinism preserved).
 
 ## Qualification & Release `1202` Plan
 
