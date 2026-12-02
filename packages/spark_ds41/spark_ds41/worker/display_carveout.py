@@ -568,6 +568,9 @@ class _Carveout:
 
 # One buffer per weight, alive for the whole process.
 _carveouts: list[_Carveout] = []
+# Set when a host firmware DISPLAY_FRM reserve (e.g. 512 MiB on BIOS 0ACUM028)
+# fills after placing at least one weight; remaining weights spill to CUDA.
+_exhausted: bool = False
 
 
 def required() -> bool:
@@ -610,6 +613,19 @@ def allocate(
         carveout = _Carveout(rounded, device_index=device_index, cacheable=cacheable)
     except OSError as error:
         if optional:
+            return None
+        if error.errno == errno.ENOMEM and total_bytes() > 0:
+            global _exhausted
+            _exhausted = True
+            logger.warning(
+                "Display carve-out scanout reserve exhausted at %.1f MiB "
+                "(cannot hold %d MiB weight; %s: %s); placing remaining "
+                "vocabulary weights in ordinary CUDA memory",
+                total_bytes() / (1 << 20),
+                nbytes >> 20,
+                _RM_NODE,
+                error,
+            )
             return None
         raise RuntimeError(
             f"SPARK_DS41F_DISPLAY_CARVEOUT_WEIGHTS=1 but the display carve-out cannot "
@@ -925,12 +941,17 @@ def confirm_streamed_weights(
             "SPARK_DS41F_DISPLAY_CARVEOUT_WEIGHTS=1 but the model has no "
             "vocabulary-sized embedding or output-head weights"
         )
+    inside = [
+        (name, weight)
+        for name, weight in weights
+        if any(_holds(carveout, weight.data) for carveout in _carveouts)
+    ]
     outside = [
         name
         for name, weight in weights
         if not any(_holds(carveout, weight.data) for carveout in _carveouts)
     ]
-    if outside:
+    if outside and not (_exhausted and inside):
         raise RuntimeError(
             "SPARK_DS41F_DISPLAY_CARVEOUT_WEIGHTS=1 but these vocabulary-sized weights "
             f"were not created in the display carve-out: {', '.join(outside)}"
@@ -938,7 +959,7 @@ def confirm_streamed_weights(
     orphaned = [
         carveout
         for carveout in _carveouts
-        if not any(_holds(carveout, weight.data) for _, weight in weights)
+        if not any(_holds(carveout, weight.data) for _, weight in inside)
     ]
     if orphaned:
         # A vocabulary-sized layer built and then dropped would hold carve-out
@@ -952,15 +973,28 @@ def confirm_streamed_weights(
     checking = _CHECK_SECONDS > 0
     if checking:
         global _integrity
-        held = [(name, weight.data) for name, weight in weights]
+        held = [(name, weight.data) for name, weight in inside]
         torch.cuda.synchronize(device)
         expected = [int(_checksum(weight)) for _, weight in held]
         _integrity = _IntegrityCheck(held, expected, device, _CHECK_SECONDS)
-    logger.info(
-        "Display carve-out holds %.1f MiB of streamed weights in %d buffers, "
-        "loaded in place (%s); debug integrity check %s",
-        sum(_nbytes(weight) for _, weight in weights) / (1 << 20),
-        len(_carveouts),
-        ", ".join(name for name, _ in weights),
-        f"every {_CHECK_SECONDS:g} s" if checking else "off",
-    )
+    if outside:
+        logger.info(
+            "Display carve-out holds %.1f MiB of streamed weights in %d buffers, "
+            "loaded in place (%s); %d weight(s) spilled to ordinary CUDA memory "
+            "(%s); debug integrity check %s",
+            sum(_nbytes(weight) for _, weight in inside) / (1 << 20),
+            len(_carveouts),
+            ", ".join(name for name, _ in inside),
+            len(outside),
+            ", ".join(outside),
+            f"every {_CHECK_SECONDS:g} s" if checking else "off",
+        )
+    else:
+        logger.info(
+            "Display carve-out holds %.1f MiB of streamed weights in %d buffers, "
+            "loaded in place (%s); debug integrity check %s",
+            sum(_nbytes(weight) for _, weight in inside) / (1 << 20),
+            len(_carveouts),
+            ", ".join(name for name, _ in inside),
+            f"every {_CHECK_SECONDS:g} s" if checking else "off",
+        )

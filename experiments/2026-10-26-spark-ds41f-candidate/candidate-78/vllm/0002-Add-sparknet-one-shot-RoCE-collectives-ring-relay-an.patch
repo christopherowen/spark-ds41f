@@ -1,8 +1,8 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Christopher Owen <3221756+christopherowen@users.noreply.github.com>
 Date: Mon, 30 Nov 2026 03:42:15 +0100
-Subject: [PATCH] Add sparknet one-shot RoCE collectives, ring relay, and SHM
- spin wakeups
+Subject: [PATCH] Add sparknet one-shot RoCE collectives, ring relay, and
+ SHM spin wakeups
 
 Wire optional dgx-spark-networking one-shot RoCE TP collectives and 4-node
 switchless ring relay hooks into CudaCommunicator and PyNcclCommunicator, and
@@ -15,6 +15,7 @@ DGX Spark links and avoid 1-second CPU core pinning between idle RPC steps.
 Quality impact: Bit-identical collective numerics; lower host CPU contention.
 Tests: tests/distributed/test_shm_broadcast.py; packages/spark_ds41/tests/
 Upstream status: SHM spin wakeup candidate for upstream; sparknet hooks local.
+---
 
 diff --git a/vllm/distributed/communication_op.py b/vllm/distributed/communication_op.py
 index 5ad99e4e1..de3694561 100644
@@ -716,7 +717,7 @@ index 17b404864..bbc7f6530 100644
          if self.n_remote_reader > 0:
              self.remote_socket.send_multipart(all_buffers, copy=False)
 diff --git a/vllm/distributed/parallel_state.py b/vllm/distributed/parallel_state.py
-index a5edf716a..ea426471d 100644
+index a5edf716a..926381a29 100644
 --- a/vllm/distributed/parallel_state.py
 +++ b/vllm/distributed/parallel_state.py
 @@ -244,6 +244,22 @@ def all_gather_fake(
@@ -755,7 +756,35 @@ index a5edf716a..ea426471d 100644
  # TODO: Remove this once the pytorch fix
  # (https://github.com/pytorch/pytorch/pull/165086) gets released,
  # in either 2.9.1 or 2.10
-@@ -791,6 +813,25 @@ class GroupCoordinator:
+@@ -500,17 +522,22 @@ class GroupCoordinator:
+             device_timeout = get_distributed_timeout_or_none()
+ 
+             for ranks in group_ranks:
+-                device_group = torch.distributed.new_group(
+-                    ranks,
+-                    backend=torch_distributed_backend,
+-                    timeout=device_timeout,
+-                )
+                 # a group with `gloo` backend, to allow direct coordination between
+                 # processes through the CPU.
+                 with suppress_stdout():
+                     cpu_group = torch.distributed.new_group(
+                         ranks, backend="gloo", timeout=self.cpu_timeout
+                     )
++                if len(ranks) == 1 and torch_distributed_backend == "nccl":
++                    # Avoid PyTorch 2.16 / NCCL 2.32+ allocating ~390 MiB per
++                    # singleton subgroup whose collectives all short-circuit.
++                    device_group = cpu_group
++                else:
++                    device_group = torch.distributed.new_group(
++                        ranks,
++                        backend=torch_distributed_backend,
++                        timeout=device_timeout,
++                    )
+                 if self.rank in ranks:
+                     self.ranks = ranks
+                     self.world_size = len(ranks)
+@@ -791,6 +818,25 @@ class GroupCoordinator:
              raise ValueError("No device communicator found")
          return self.device_communicator.all_gather(input_, dim)
  
@@ -781,7 +810,7 @@ index a5edf716a..ea426471d 100644
      def all_gatherv(
          self,
          input_: torch.Tensor | list[torch.Tensor],
-@@ -866,6 +907,9 @@ class GroupCoordinator:
+@@ -866,6 +912,9 @@ class GroupCoordinator:
          # Bypass the function if we are using only 1 GPU.
          if self.world_size == 1:
              return input_
@@ -791,6 +820,16 @@ index a5edf716a..ea426471d 100644
          # Broadcast.
          torch.distributed.broadcast(
              input_, src=self.ranks[src], group=self.device_group
--- 
-2.43.0
-
+@@ -1978,6 +2027,12 @@ def init_distributed_environment(
+                 distributed_init_method,
+             )
+     if not torch.distributed.is_initialized():
++        if (
++            world_size == 1
++            and backend == "nccl"
++            and torch.distributed.is_gloo_available()
++        ):
++            backend = "gloo"
+         logger.info(
+             "world_size=%d rank=%d local_rank=%d distributed_init_method=%s backend=%s",
+             world_size,

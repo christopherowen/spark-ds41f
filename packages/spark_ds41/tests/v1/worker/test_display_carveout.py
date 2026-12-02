@@ -3,6 +3,7 @@
 """Tests for the RM scanout display carve-out placement (display_carveout.py)."""
 
 import ctypes
+import errno
 import os
 import pathlib
 import subprocess
@@ -62,6 +63,7 @@ def tables(monkeypatch):
     monkeypatch.setattr(display_carveout, "VocabParallelEmbedding", _Table)
     monkeypatch.setattr(display_carveout, "_REQUIRED", False)
     monkeypatch.setattr(display_carveout, "_carveouts", carveouts)
+    monkeypatch.setattr(display_carveout, "_exhausted", False)
     monkeypatch.setattr(display_carveout, "_integrity", None)
     yield
     for carveout in list(carveouts):
@@ -432,4 +434,29 @@ time.sleep(60)
     torch.cuda.synchronize()
     assert int(t_full[0].item()) == 7 and int(t_full[-1].item()) == 9
     del t_full
+
+
+@needs_cuda
+@needs_rm
+def test_partial_carveout_exhaustion_spills_to_cuda(required, monkeypatch):
+    """When host firmware DISPLAY_FRM fills after placing earlier weights (e.g.
+    512 MiB on BIOS 0ACUM028), remaining weights spill cleanly to CUDA."""
+    real_cls = display_carveout._Carveout
+    calls = 0
+
+    def _limited_carveout(nbytes, *, device_index, cacheable=True):
+        nonlocal calls
+        calls += 1
+        if calls >= 2:
+            raise OSError(errno.ENOMEM, "NV_ESC_RM_ALLOC failed: status=0x51")
+        return real_cls(nbytes, device_index=device_index, cacheable=cacheable)
+
+    monkeypatch.setattr(display_carveout, "_Carveout", _limited_carveout)
+    model = _model("cuda")
+    assert display_carveout._exhausted is True
+    assert len(display_carveout._carveouts) == 1
+    assert display_carveout._holds(display_carveout._carveouts[0], model.embed_tokens.weight.data)
+    assert not display_carveout._holds(display_carveout._carveouts[0], model.lm_head.weight.data)
+    # Confirmation succeeds with partial carve-out + spilled weight and no orphans.
+    display_carveout.confirm_streamed_weights(model, torch.device("cuda"))
     display_carveout._carveouts.pop().close()

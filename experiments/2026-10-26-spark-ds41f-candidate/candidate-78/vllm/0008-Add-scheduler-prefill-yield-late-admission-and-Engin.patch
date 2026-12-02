@@ -1,8 +1,8 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Christopher Owen <3221756+christopherowen@users.noreply.github.com>
 Date: Mon, 30 Nov 2026 03:42:15 +0100
-Subject: [PATCH] Add scheduler prefill-yield, late admission, and EngineCore
- fork startup
+Subject: [PATCH] Add scheduler prefill-yield, late admission, and
+ EngineCore fork startup
 
 Delegate prefill-yield fairness and late request admission hooks from Scheduler
 to SparkSchedulerMixin, and allow EngineCoreProc to fork before CUDA is
@@ -14,6 +14,7 @@ multi-rank worker startup overhead before CUDA initialization.
 Quality impact: Neutral to token numerics; improves scheduling fairness.
 Tests: packages/spark_ds41/tests/; tests/v1/core/
 Upstream status: Local scheduler and startup seam.
+---
 
 diff --git a/vllm/outputs.py b/vllm/outputs.py
 index f216bf974..44ca9d472 100644
@@ -403,7 +404,7 @@ index a6d6c323d..0a5d56ab2 100644
      # when the step schedules no tokens but frees encoder cache entries.
      encoder_cache_events: "list[ECCacheEvent] | None" = None
 diff --git a/vllm/v1/core/sched/scheduler.py b/vllm/v1/core/sched/scheduler.py
-index 32f93ff03..853f1b64f 100644
+index 32f93ff03..d37ee8648 100644
 --- a/vllm/v1/core/sched/scheduler.py
 +++ b/vllm/v1/core/sched/scheduler.py
 @@ -61,7 +61,7 @@ from vllm.v1.core.sched.request_queue import (
@@ -1501,9 +1502,7 @@ index 32f93ff03..853f1b64f 100644
 +            held_token: int | None = None
 +            sink_logprobs = None
 +            if self.sink_rejection and generated_token_ids:
-                 if (
--                    not output_is_stale
--                    and status_before_stop == RequestStatus.RUNNING
++                if (
 +                    request.sampling_params is not None
 +                    and request.sampling_params.num_logprobs is not None
 +                    and logprobs
@@ -1548,7 +1547,9 @@ index 32f93ff03..853f1b64f 100644
 +                            if sink_logprobs is not None
 +                            else None,
 +                        )
-+                if (
+                 if (
+-                    not output_is_stale
+-                    and status_before_stop == RequestStatus.RUNNING
 +                    request.status == RequestStatus.RUNNING
 +                    and not output_is_stale
                      and (
@@ -1792,9 +1793,14 @@ index 32f93ff03..853f1b64f 100644
              kv_connector_stats=connector_stats_payload,
              cudagraph_stats=cudagraph_stats,
              perf_stats=perf_stats,
-@@ -3614,7 +4042,7 @@ class Scheduler(SchedulerInterface):
-         if not self.collect_stats:
-             return None
+@@ -3611,10 +4039,10 @@ class Scheduler(SchedulerInterface):
+         num_accepted_tokens: int,
+         num_verified_tokens: int,
+     ) -> SpecDecodingStats | None:
+-        if not self.collect_stats:
+-            return None
++        if not self.collect_stats or not num_draft_tokens:
++            return spec_decoding_stats
          if spec_decoding_stats is None:
 -            spec_decoding_stats = SpecDecodingStats.new(self.num_spec_tokens)
 +            spec_decoding_stats = SpecDecodingStats.new(self.num_verification_tokens)
@@ -2565,10 +2571,10 @@ index bbda79ad6..54de5f8ab 100644
          # Prompt block hashes precomputed by the frontend; the hasher continues
          # from the first block they don't cover. Hidden from the cyclic GC: it
 diff --git a/vllm/v1/spec_decode/metrics.py b/vllm/v1/spec_decode/metrics.py
-index 2ee5117a6..ba77674e7 100644
+index 2ee5117a6..5a1c351eb 100644
 --- a/vllm/v1/spec_decode/metrics.py
 +++ b/vllm/v1/spec_decode/metrics.py
-@@ -279,6 +279,9 @@ class SpecDecodingProm:
+@@ -279,9 +279,16 @@ class SpecDecodingProm:
          self.counter_spec_decode_num_verified_tokens_per_pos: dict[
              int, list[prometheus_client.Counter]
          ] = {}
@@ -2577,8 +2583,16 @@ index 2ee5117a6..ba77674e7 100644
 +        ] = {}
          if not is_diffusion:
              assert speculative_config is not None
-             num_spec_tokens = speculative_config.num_speculative_tokens
-@@ -303,6 +306,16 @@ class SpecDecodingProm:
+-            num_spec_tokens = speculative_config.num_speculative_tokens
++            num_spec_tokens = getattr(
++                speculative_config,
++                "num_verification_tokens",
++                speculative_config.num_speculative_tokens,
++            )
+             pos_labelnames = labelnames + ["position"]
+             accepted_counter = self._counter_cls(
+                 name="vllm:spec_decode_num_accepted_tokens_per_pos",
+@@ -303,6 +310,16 @@ class SpecDecodingProm:
                      verified_counter, per_engine_labelvalues, num_spec_tokens
                  )
              )
@@ -2595,7 +2609,7 @@ index 2ee5117a6..ba77674e7 100644
  
      def observe(self, spec_decoding_stats: SpecDecodingStats, engine_idx: int = 0):
          if not self.spec_decoding_enabled:
-@@ -324,6 +337,10 @@ class SpecDecodingProm:
+@@ -324,6 +341,10 @@ class SpecDecodingProm:
              self.counter_spec_decode_num_verified_tokens_per_pos.get(engine_idx, [])
          ):
              counter.inc(spec_decoding_stats.num_verified_tokens_per_pos[pos])
@@ -2797,6 +2811,3 @@ index b28681ad1..8966ca21a 100644
          self.np: np.ndarray
          # To keep type hints simple (avoiding generics and subclasses), we
          # only conditionally create the numpy array attribute. This can cause
--- 
-2.43.0
-
