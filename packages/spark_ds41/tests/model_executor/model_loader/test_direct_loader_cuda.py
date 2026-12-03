@@ -920,7 +920,7 @@ def test_deferred_arena_and_moe_allocations_are_zero_initialized():
             self.dense = a
 
     m = _Model()
-    arena = direct_loader.pack_model_weights_into_arena(
+    arena = direct_loader.bind_weight_arena(
         m,
         torch.device("cuda"),
         order13_sponge=False,
