@@ -884,8 +884,7 @@ def bind_weight_arena(
                 if arena_bytes <= 0:
                     return None
                 buf = torch.empty((arena_bytes,), dtype=torch.uint8, device=device)
-                if arena_bytes >= _TOUCH_STRIDE_BYTES:
-                    buf[::_TOUCH_STRIDE_BYTES].zero_()
+                buf.zero_()
                 arena_storage = buf.untyped_storage()
                 offset = 0
                 for ptr, (nbytes, views) in arena_groups.items():
@@ -909,10 +908,10 @@ def bind_weight_arena(
                     moe_groups.items(), key=lambda item: item[1][0], reverse=True
                 ):
                     moe_buf = torch.empty((nbytes,), dtype=torch.uint8, device=device)
-                    if nbytes >= _TOUCH_STRIDE_BYTES:
-                        moe_buf[::_TOUCH_STRIDE_BYTES].zero_()
                     if ptr in cpu_snapshots:
                         moe_buf.copy_(cpu_snapshots.pop(ptr))
+                    else:
+                        moe_buf.zero_()
                     moe_storage = moe_buf.untyped_storage()
                     for param, _, orig_offset, shape, stride in views:
                         param.set_(moe_storage, orig_offset, shape, stride)
@@ -934,7 +933,7 @@ def bind_weight_arena(
 
             _refresh_module_weight_views(model)
 
-        if sponge or total_bytes >= _TOUCH_STRIDE_BYTES:
+        if sponge or total_bytes > 0:
             torch.accelerator.synchronize(device)
         if retain_sponge and sponge and live_buddy:
             sponge = _trim_sponge_for_post_load(
