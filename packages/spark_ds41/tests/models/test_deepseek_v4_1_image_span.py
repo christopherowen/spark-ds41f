@@ -122,3 +122,58 @@ def test_merge_matches_index_put(tokens):
             spans[:1],
             is_multimodal=mask,
         )
+
+
+def test_process_image_input_normalizes_uint8_patches():
+    """Raw uint8 patches (produced when mm_device_do_normalize is enabled) are
+    rescaled from [0, 255] to [-1, 1] in BF16 before entering the TileLang
+    vision tower; already-normalized float patches are only cast."""
+    captured: list[torch.Tensor] = []
+
+    def _encode(_vision, _aligner, patches, _vit_grid):
+        captured.append(patches)
+        return [torch.zeros((1, HIDDEN), dtype=torch.bfloat16, device=DEVICE)]
+
+    model = SimpleNamespace(
+        vision=None,
+        aligner=SimpleNamespace(
+            w1=SimpleNamespace(
+                weight=torch.empty(1, dtype=torch.bfloat16, device=DEVICE)
+            )
+        ),
+        use_data_parallel=False,
+        _encode_images=_encode,
+        _build_image_span=lambda embeds, _types: embeds,
+    )
+    vit_grid = torch.tensor([[1, 1]], dtype=torch.int64)
+    llm_grid = torch.tensor([[1, 1]], dtype=torch.int64)
+    types = torch.zeros(4, dtype=torch.int32)
+
+    raw_uint8 = torch.tensor([[0, 128, 255]], dtype=torch.uint8, device=DEVICE)
+    DeepseekV41ForCausalLM._process_image_input(
+        model,
+        SimpleNamespace(
+            patches=raw_uint8,
+            vit_grid=vit_grid,
+            llm_grid=llm_grid,
+            types=types,
+        ),
+    )
+    expected_norm = ((raw_uint8.to(torch.float32) / 255.0 - 0.5) / 0.5).to(
+        torch.bfloat16
+    )
+    assert captured[-1].dtype == torch.bfloat16
+    assert torch.equal(_bits(captured[-1]), _bits(expected_norm))
+
+    pre_norm = torch.tensor([[-1.0, 0.0, 1.0]], dtype=torch.float32, device=DEVICE)
+    DeepseekV41ForCausalLM._process_image_input(
+        model,
+        SimpleNamespace(
+            patches=pre_norm,
+            vit_grid=vit_grid,
+            llm_grid=llm_grid,
+            types=types,
+        ),
+    )
+    assert captured[-1].dtype == torch.bfloat16
+    assert torch.equal(_bits(captured[-1]), _bits(pre_norm.to(torch.bfloat16)))
