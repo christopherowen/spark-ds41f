@@ -1,0 +1,346 @@
+{
+ "status": "measured",
+ "base": {
+  "repository_commit": "d3d40d941f2752fea95aa770eb10d41b5ad5aa1a",
+  "release": "spark-ds41f-1120",
+  "patched_arms_mount": "candidate-64 vllm 0830..0843 without 0840, plus this change",
+  "shape": "tp4-ring",
+  "page_size_bytes": 4096,
+  "kernel": "7.0.0-1025-nvidia",
+  "driver": "580.178.04",
+  "client": "own fixed suites (pf_2k/8k/30k/128k, math 30, prose 8-9, w1 16, copyedit 24, c=1..8 on 32 GSM8K, E2 32), greedy; not Sonar",
+  "patch_series_release": "spark-ds41f-1126"
+ },
+ "patch": {
+  "file": "contiguous-pool-4k.patch",
+  "rebased_onto": "candidate-74 (0001..0869)",
+  "tests_rerun_on_rebase": true
+ },
+ "unit_tests": {
+  "files": [
+   "tests/v1/worker/test_contiguous_cuda_pool.py",
+   "tests/model_executor/model_loader/test_direct_loader.py"
+  ],
+  "passed": 71,
+  "failed": 0,
+  "tree": "candidate-64 mounted on 1120"
+ },
+ "aba_boot": {
+  "order": [
+   "gates",
+   "a1",
+   "b1",
+   "a2",
+   "n1",
+   "n2"
+  ],
+  "arms": {
+   "a1": {
+    "build": "stock 1120",
+    "allocator": "expandable_segments",
+    "speculation": "dspark",
+    "load_s": 202,
+    "min_memavail_gib": [
+     30.22,
+     31.72,
+     31.71,
+     31.8
+    ],
+    "steady_min_memavail_gib": [
+     30.22,
+     31.72,
+     31.71,
+     31.8
+    ]
+   },
+   "b1": {
+    "build": "patched",
+    "allocator": "contiguous pool",
+    "speculation": "dspark",
+    "also_carries": "batched screened Markov change",
+    "load_s": 143,
+    "min_memavail_gib": [
+     13.93,
+     15.42,
+     15.38,
+     15.33
+    ],
+    "steady_min_memavail_gib": [
+     29.87,
+     31.77,
+     31.83,
+     31.8
+    ]
+   },
+   "a2": {
+    "build": "stock 1120",
+    "allocator": "expandable_segments",
+    "speculation": "dspark",
+    "load_s": 154,
+    "min_memavail_gib": [
+     30.26,
+     31.77,
+     31.77,
+     31.82
+    ],
+    "steady_min_memavail_gib": [
+     30.26,
+     31.77,
+     31.77,
+     31.82
+    ]
+   },
+   "n1": {
+    "build": "patched",
+    "allocator": "contiguous pool",
+    "speculation": "off",
+    "load_s": 129,
+    "min_memavail_gib": [
+     13.93,
+     15.36,
+     14.61,
+     14.46
+    ],
+    "steady_min_memavail_gib": [
+     32.9,
+     34.97,
+     34.93,
+     34.98
+    ]
+   },
+   "n2": {
+    "build": "patched",
+    "allocator": "contiguous pool",
+    "speculation": "off",
+    "load_s": 129
+   }
+  },
+  "free_order13_blocks_after": {
+   "gates": [
+    3539,
+    3548,
+    3544,
+    3549
+   ],
+   "a1": [
+    2853,
+    2856,
+    2235,
+    2261
+   ],
+   "b1": [
+    2844,
+    2871,
+    2260,
+    2267
+   ],
+   "a2": [
+    2502,
+    2565,
+    1975,
+    2003
+   ],
+   "n1": [
+    2560,
+    2646,
+    2021,
+    2076
+   ],
+   "n2": [
+    2596,
+    2679,
+    2042,
+    2122
+   ]
+  },
+  "greedy_identity_rows": {
+   "b1_vs_a1": "78/78",
+   "b1_vs_a2": "78/78",
+   "a2_vs_a1": "78/78",
+   "n1_vs_stock_no_speculation": "78/78",
+   "n2_rerun": "78/78",
+   "n2_batch_shape": "78/78",
+   "n2_divergences": 0
+  },
+  "free_order13_blocks_note": "per node, nodes 1..4 in the same order in every row",
+  "stock_arms_tree": "spark-ds41f:1120 as released (no 0830..0843, no 0832)"
+ },
+ "second_boot": {
+  "variable": "allocator setting on the same mounted tree",
+  "patched": {
+   "load_s": 166,
+   "free_order13_blocks_after": "not used: the recorded ranges are inconsistent",
+   "min_memavail_gib": [
+    13.9,
+    15.47,
+    31.48,
+    31.37
+   ],
+   "tok_s": {
+    "pf_2k": 3974.49,
+    "pf_8k": 7682.82,
+    "pf_30k": 9468.79,
+    "pf_128k": 10032.0,
+    "math_agg": 144.3,
+    "prose_agg": 87.37,
+    "c1_agg": 125.15,
+    "c4_agg": 227.09,
+    "c8_agg": 285.7
+   }
+  },
+  "stock": {
+   "load_s": 141,
+   "free_order13_blocks_after": "not used: the recorded ranges are inconsistent",
+   "min_memavail_gib": [
+    30.02,
+    31.64,
+    31.63,
+    31.44
+   ],
+   "tok_s": {
+    "pf_2k": 3966.41,
+    "pf_8k": 7693.05,
+    "pf_30k": 9470.25,
+    "pf_128k": 10030.18,
+    "math_agg": 144.13,
+    "prose_agg": 87.22,
+    "c1_agg": 124.97,
+    "c4_agg": 227.34,
+    "c8_agg": 287.31
+   },
+   "order13_change_per_node": "-155..-206"
+  },
+  "checks_both_loads": "math 30/30, prose 9/9, E2 32/32"
+ },
+ "candidate74_rerun": {
+  "date": "2026-12-02",
+  "tree": "candidate-74 vllm (0001..0869) mounted on spark-ds41f:1120",
+  "unit_tests": {
+   "flags": "seccomp=unconfined, cap IPC_LOCK, memlock -1",
+   "base": "115 passed",
+   "patched": "116 passed",
+   "without_seccomp_unconfined": "37 io_uring failures in test_direct_loader_cuda.py on both trees",
+   "receipts": [
+    "runs/c74/unit-base.txt",
+    "runs/c74/unit-patched.txt",
+    "runs/c74/unit-default-seccomp-summary.txt"
+   ]
+  },
+  "e2e": {
+   "order": [
+    "unpatched",
+    "unpatched",
+    "markov tree",
+    "markov tree",
+    "patched"
+   ],
+   "allocator": "garbage_collection_threshold:0.6",
+   "prefix_caching": false,
+   "client": "probes/compare_outputs.py (32 prompts, greedy, up to 256 tokens)",
+   "outputs_identical": {
+    "patched_vs_each_unpatched": "32/32 at c=1,2,4,8",
+    "unpatched_vs_unpatched": "32/32 at c=1,2,4,8"
+   },
+   "agg_tok_s": {
+    "1": [
+     156.2,
+     156.02,
+     155.8
+    ],
+    "2": [
+     208.51,
+     208.24,
+     207.83
+    ],
+    "4": [
+     269.01,
+     268.38,
+     268.16
+    ],
+    "8": [
+     349.93,
+     349.58,
+     346.31
+    ]
+   },
+   "agg_tok_s_columns": [
+    "unpatched 1",
+    "unpatched 2",
+    "patched"
+   ],
+   "c8_median_request_s": [
+    3.394,
+    3.398,
+    3.317
+   ],
+   "memavail_after_load_gib": {
+    "unpatched_1": [
+     20.53,
+     21.72,
+     21.74,
+     21.73
+    ],
+    "unpatched_2": [
+     20.51,
+     21.7,
+     21.83,
+     21.74
+    ],
+    "patched": [
+     21.19,
+     22.43,
+     22.39,
+     22.41
+    ]
+   },
+   "order13_change_per_load": {
+    "unpatched_1": [
+     -225,
+     -36,
+     -38,
+     -59
+    ],
+    "unpatched_2": [
+     -148,
+     -20,
+     -17,
+     -9
+    ],
+    "markov_1": [
+     -119,
+     -5,
+     -9,
+     -26
+    ],
+    "markov_2": [
+     -89,
+     -6,
+     -3,
+     1
+    ],
+    "patched": [
+     40,
+     -4,
+     -1,
+     -7
+    ]
+   },
+   "pool_log": "runs/c74/e2e/P1/pool-lines.txt",
+   "receipts": "runs/c74/e2e/",
+   "load_s": {
+    "unpatched_1": 143,
+    "unpatched_2": 112,
+    "markov_1": 138,
+    "markov_2": 112,
+    "patched": 120
+   },
+   "max_tokens": 256,
+   "soak_min_memavail": "not sampled",
+   "order13_note": "node 1 started at 3075, nodes 2-4 at 564-792; only node 1 separates the arms; one pool load, last in order",
+   "stock_expandable_load": "not run in this boot",
+   "overlay_host_settings": "defragment_before_start false, fan_control false"
+  },
+  "repository_commit": "18fd762cde509aa703cd74a736da637be250c4b6",
+  "serving_overlay": "serve-overlay.json"
+ }
+}

@@ -1,0 +1,14 @@
+Default Docker seccomp profile, same image and test files as unit-base.txt and unit-patched.txt. The patched tree here is
+the patch from before the helper refactor.
+
+== base
+RuntimeError: io_uring bounce initialization failed: Operation not permitted; check liburing, kernel/container policy and locked-memory limits
+FAILED lines: 37
+  37 FAILED tests/model_executor/model_loader/test_direct_loader_cuda.py
+37 failed, 78 passed, 16 warnings in 21.75s
+
+== patched
+RuntimeError: io_uring bounce initialization failed: Operation not permitted; check liburing, kernel/container policy and locked-memory limits
+FAILED lines: 37
+  37 FAILED tests/model_executor/model_loader/test_direct_loader_cuda.py
+37 failed, 79 passed, 16 warnings in 20.22s
