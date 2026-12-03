@@ -960,28 +960,30 @@ class SparkModelRunnerMixin:
             ),
             commits=commits,
         )
-        if self.speculator is not None and self.num_speculative_steps:
-            # The commit of a step's drafts (sample_tokens), and of a boundary
-            # checkpoint's replayed drafts.
+        if self.num_speculative_steps:
             draft_dtype = self.req_states.draft_tokens.dtype
-            tilelang_inputs.declare(
-                lambda: tilelang_inputs.scatter_rows_calls(
-                    torch.int64,
-                    draft_dtype,
-                    gather=not getattr(getattr(self, "draft_tokens_handler", None), "track_consumed_drafts", False),
-                )
-                + (
-                    tilelang_inputs.scatter_rows_calls(
-                        torch.int64, draft_dtype, gather=False
+            if self.speculator is not None:
+                # The commit of a step's drafts (sample_tokens), and of a boundary
+                # checkpoint's replayed drafts.
+                tilelang_inputs.declare(
+                    lambda: tilelang_inputs.scatter_rows_calls(
+                        torch.int64,
+                        draft_dtype,
+                        gather=not getattr(getattr(self, "draft_tokens_handler", None), "track_consumed_drafts", False),
                     )
-                    if getattr(self.vllm_config, "use_request_boundary_checkpoints", False)
-                    and not getattr(getattr(self, "draft_tokens_handler", None), "track_consumed_drafts", False)
-                    else []
+                    + (
+                        tilelang_inputs.scatter_rows_calls(
+                            torch.int64, draft_dtype, gather=False
+                        )
+                        if getattr(self.vllm_config, "use_request_boundary_checkpoints", False)
+                        and not getattr(getattr(self, "draft_tokens_handler", None), "track_consumed_drafts", False)
+                        else []
+                    )
                 )
-            )
             if getattr(getattr(self, "draft_tokens_handler", None), "track_consumed_drafts", False):
                 # The drafts a step's inputs consumed, handed back to the
                 # scheduler for grammar validation (set_consumed_draft_tokens).
+                # Runs on every PP rank, including non-last ranks where self.speculator is None.
                 tilelang_inputs.declare(
                     lambda: tilelang_inputs.gather_rows_calls(torch.int64, draft_dtype)
                 )
