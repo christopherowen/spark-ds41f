@@ -246,12 +246,23 @@ reworked PR that met its mark. It is measured once, completely, on every shape t
 serves, `tp3-triangle` included.
 
 **What runs:**
-- every layer of [testing.md](testing.md): the release tests, the determinism gate and cold boots;
-- the full release set on two candidate boots, against the previous release's recorded runs:
-  `release` (`release-tp3` at TP3), `single-stream` and `sampled`. The promoted runs become
-  each shape's `benchmark_reference`;
-- the quality evals the previous release recorded: LongBench v2, RULER, EvalPlus HumanEval,
-  Vision Eval, tool-eval-bench and the 960K needle;
+- every layer of [testing.md](testing.md): the release tests, the determinism gate, `tool_gate`,
+  and cold boots;
+- the full release set on two cleanly rebooted candidate boots (`b1`, `b2`), against the previous
+  release's recorded runs, with universal inter-step cooldown (`--cool-below 49 --cool-timeout 900`,
+  49 °C or 900 s whichever comes first):
+  - `release` (`release-tp3` at TP3), `single-stream`, and `sampled`;
+  - **`c32`** ([config/suites/c32.json](../config/suites/c32.json): 32/24-stream greedy closed loops,
+    32-stream sampled decode, Poisson at 1.0 req/s, and 23/31-stream stalls) on every release-suite
+    shape whose recipe sets `--max-num-seqs >= 32`;
+  - legacy/matrix `bin/spark bench` sweeps through **32 concurrent sessions** (`1,2,4,8,16,32`,
+    automatic when `--max-num-seqs >= 32`) on every 32-seat shape;
+  The promoted runs become each shape's `benchmark_reference`;
+- **Vision Eval** (`experiments/2026-10-25-vision-eval/vision_eval.py` + `score.py`, 2,283 items
+  across ChartQA, DocVQA, OCRBench, RealWorldQA, and TextVQA; mandatory before every release so
+  multimodal regressions cannot slip through text-only gates);
+- the remaining quality evals the previous release recorded: LongBench v2, RULER, EvalPlus
+  HumanEval, tool-eval-bench, and the 960K needle;
 - a 1-hour AgentX run (the lab's `agentx` job) on every shape the previous release reported;
 - the live functional checks of the fixes it carries;
 - startup memory floors and boot time.
@@ -449,10 +460,12 @@ the paired decode verdict.
 | `release-tp3` (TP3) | the same at three nodes: 8 streams, 512K context, grid up to 8 requests, closed loops at 8 and 4, Poisson at 0.42 requests/s, stalls at 3, 6 and 7 streams | about 61 min |
 | `single-stream` | one conversation at a time on distinct prompts, 300 s measured | about 6 min |
 | `sampled` | closed loops at 16, 8 and 1 stream at the recipe's temperature 1 and top-p 1, fixed per-request seed | about 18 min |
+| `c32` (32-seat shapes) | 32- and 24-stream greedy closed loops, 32-stream sampled decode (`temp=1, top_p=1`), Poisson at 1.0 req/s (2 s TTFT / 100 ms TPOT SLO), and 131K prefill stalls at 23 and 31 streams — required on every shape with `--max-num-seqs >= 32` | about 35 min |
 
-Every release runs its shape's release suite with `single-stream` as a companion on the
-same boot; r6x also ran `sampled` (added 2026-10-18), which the example below includes. The release and single-stream suites decode greedily; only
-`sampled` measures draft acceptance under sampling. Suite definitions are data in
+Every release runs its shape's release suite with `single-stream`, `sampled`, and (for shapes with
+`--max-num-seqs >= 32`) `c32` as companions on the same boot, and runs matrix `bin/spark bench`
+decode sweeps through `32` concurrent sessions (`1,2,4,8,16,32`) on every 32-seat shape. The release and single-stream suites decode greedily; only
+`sampled` (and `c32`'s `c32-sampled` step) measure draft acceptance under sampling. Suite definitions are data in
 [config/suites/](../config/suites/); a changed suite is a new suite. Sonar runs them
 ([config/sonar.json](../config/sonar.json) pins it; `bin/spark sonar suites` lists its own
 built-in suites, which this deployment does not use for releases). They are the definitions
@@ -465,12 +478,14 @@ to Sonar's.
 ```json
 {"experiment": "<experiment>", "run": "<candidate>-release",
  "jobs": [{"kind": "sync"},
-          {"kind": "measure", "suite": ["release", "single-stream", "sampled"], "reference": "release",
+          {"kind": "measure", "suite": ["release", "single-stream", "sampled", "c32"], "reference": "release",
            "arms": [{"config": "<candidate>-dev.json", "label": "<candidate>"},
                     {"config": "<candidate>-dev.json", "label": "<candidate>-again"}]}]}
 ```
 
-`"reference": "release"` follows the first arm's `extends` chain to the recipe shape it is
+Include `"c32"` for every shape that configures `--max-num-seqs 32` (omit it for
+16-seat shapes such as `tp3-triangle` and `tp3-switched`). `"reference": "release"`
+follows the first arm's `extends` chain to the recipe shape it is
 built on and reads that shape's `benchmark_reference`; `"reference"` may also name a recorded
 suite run directly. The plan refuses a record of another suite definition, a missing record,
 and a candidate measured only once. Without `"reference"`, list the previous release's arm
@@ -482,8 +497,8 @@ python3 scripts/lab.py queue add <experiment>/release-tp4-1017.json
 
 Each arm boots, then runs every suite into `results/private/suites/<run>/<label>` (companions
 into `results/private/suites/<run>-<suite>/<label>`). At the end the lab writes one table a
-suite: `results/private/lab/<run>-table.txt`, `<run>-single-stream-table.txt` and
-`<run>-sampled-table.txt`. To print a table again:
+suite: `results/private/lab/<run>-table.txt`, `<run>-single-stream-table.txt`,
+`<run>-sampled-table.txt`, and (on 32-seat shapes) `<run>-c32-table.txt`. To print a table again:
 
 ```bash
 python3 scripts/sonar_table.py <run> <candidate> manifests/suites/<release>-<shape> <candidate>-again
@@ -501,7 +516,7 @@ start it:
 bin/spark --cluster-config <arm>-dev.json cluster start --replace --change-shape --apply
 ```
 
-then run the three suites against it:
+then run the suites against it (add `--suite c32` on 32-seat shapes):
 
 ```bash
 bin/spark --cluster-config <arm>-dev.json bench --suite release --compare none --label <label> --output results/private/suites/<run>/<label>
@@ -515,10 +530,14 @@ bin/spark --cluster-config <arm>-dev.json bench --suite single-stream --compare 
 bin/spark --cluster-config <arm>-dev.json bench --suite sampled --compare none --label <label> --output results/private/suites/<run>-sampled/<label>
 ```
 
+```bash
+bin/spark --cluster-config <arm>-dev.json bench --suite c32 --compare none --label <label> --output results/private/suites/<run>-c32/<label>
+```
+
 For the second and third arms, add `--corpus results/private/suites/<run>/<candidate>/model.json.gz`
 to the release suite, so their model behaviour is scored on the first arm's text. Then
 print each table with `scripts/sonar_table.py` as above (`<run>`,
-`<run>-single-stream`, `<run>-sampled`). `bin/spark bench` cools every node first, runs the
+`<run>-single-stream`, `<run>-sampled`, and `<run>-c32` on 32-seat shapes). `bin/spark bench` cools every node first, runs the
 fan performance curve, watches memory and temperature (a breach stops the run) and records
 the deployment's identity in the run; it refuses a cluster that differs from its arm.
 

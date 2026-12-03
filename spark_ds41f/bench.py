@@ -904,6 +904,8 @@ def command_bench(args: argparse.Namespace) -> int:
     args.max_model_len = int(serve_arg(cluster, "--max-model-len"))
     args.reasoning_off = sonar.REASONING_OFF
     max_seqs = int(serve_arg(cluster, "--max-num-seqs") or 1)
+    if args.concurrency is None:
+        args.concurrency = [c for c in (1, 2, 4, 8, 16, 32) if c <= max_seqs]
     suites = matrix.prepare(args, max_seqs)
     floor_gib = float(cluster["host"]["memguard_gib"]) + 1
 
