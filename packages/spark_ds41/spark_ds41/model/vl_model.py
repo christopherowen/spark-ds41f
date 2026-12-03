@@ -287,6 +287,8 @@ class DeepseekV41ForCausalLM(UpstreamDeepseekV41ForCausalLM):
     def declare_kernels(self) -> None:
         """Declare the image path's row copies: the span's delimiter gather and image
         scatter, and the spans' scatter into the embeddings."""
+        if self.image_start.is_meta:
+            return
         from spark_ds41.tilelang import ced as ced_kernels
         from spark_ds41.tilelang import prepare
 

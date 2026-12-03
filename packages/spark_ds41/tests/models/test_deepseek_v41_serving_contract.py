@@ -136,6 +136,32 @@ def test_dspark_owns_embed_tokens_inside_single_pp_stage(
         assert draft._remap_dspark_name("embed.weight") is None
 
 
+def test_declare_modules_skips_stage_missing_layer():
+    from torch import nn
+    from vllm.model_executor.models.utils import StageMissingLayer
+
+    from spark_ds41.tilelang import prepare
+
+    called: list[str] = []
+
+    class DummyTower(nn.Module):
+        def declare_kernels(self) -> None:
+            called.append("tower")
+
+    class DummyActive(nn.Module):
+        def declare_kernels(self) -> None:
+            called.append("active")
+
+    class DummyRoot(nn.Module):
+        def __init__(self) -> None:
+            super().__init__()
+            self.vision = StageMissingLayer("image_tower", DummyTower())
+            self.active = DummyActive()
+
+    prepare.declare_modules(DummyRoot())
+    assert called == ["active"]
+
+
 def test_reserve_profile_scratch_sizes_moe_workspace_before_lock():
     import pytest
     import torch
