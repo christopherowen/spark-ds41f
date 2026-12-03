@@ -543,10 +543,12 @@ Two files describe your site and stay out of git:
   map's), `host.home` (a home directory that is not the node user's own),
   `deployment.path` (a checkout somewhere other than
   `{home}/projects/spark-ds41f`), `deployment.repository` and `deployment.branch`
-  (a fork; the launch checks every node's `origin` against it), and the three
+  (a fork; the launch checks every node's `origin` against it), the three
   socket interface names above (the wired management interface, when yours is
-  not `enP7s7`). Nothing else: any other change to the recipe changes what is
-  served, and is a commit ([below](#carrying-a-site-change-of-your-own)).
+  not `enP7s7`), and `environment.VLLM_DS41_CED_REPLAY_WINDOW` (bounded CED
+  prefill replay window, decimal integer string `>= 128`, default `"128"`).
+  Nothing else: any other change to the recipe changes what is served, and is a
+  commit ([below](#carrying-a-site-change-of-your-own)).
   A node map entry that names `management_interface` sets the three socket
   interfaces for that node itself, in place of the site value; `bin/spark doctor`
   refuses a site value that differs from it, so change the interface in one place.

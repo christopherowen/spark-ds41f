@@ -175,6 +175,23 @@ class SiteSocketInterfaceTests(unittest.TestCase):
         with mock.patch.object(spark.topology, "node_environment", side_effect=AssertionError("rendered")):
             self.assertEqual(spark.site_environment_problems(cluster, {"nodes": [{"name": "dgx1"}]}, {}), [])
 
+    def test_ced_replay_window_in_site_settings_is_not_treated_as_socket_interface(self):
+        settings = {"environment": {"VLLM_DS41_CED_REPLAY_WINDOW": "256"}}
+        cluster = spark.cluster_recipe.with_site_settings(
+            spark.read_cluster("config/cluster.json", "tp4-ring"), settings
+        )
+        nodes = spark.read_json("config/examples/nodes-ring4.json")
+        cluster["distributed"]["master_addr"] = nodes["nodes"][0]["management_ip"]
+        upstreams = spark.read_json("upstreams.lock.json")
+        self.assertEqual(spark.site_environment_problems(cluster, nodes, settings), [])
+        with mock.patch.object(spark.cluster_recipe, "site_settings", return_value=settings):
+            problems = spark.local_doctor(cluster, nodes, upstreams)
+        self.assertEqual(problems, [])
+        bad = dict(cluster, environment=dict(cluster["environment"], VLLM_DS41_CED_REPLAY_WINDOW="64"))
+        with mock.patch.object(spark.cluster_recipe, "site_settings", return_value={}):
+            bad_problems = spark.local_doctor(bad, nodes, upstreams)
+        self.assertTrue(any("VLLM_DS41_CED_REPLAY_WINDOW" in str(p) for p in bad_problems))
+
 
 class SteeredEngineTests(unittest.TestCase):
     """A steering file that goes missing under an engine that loaded it is one warning."""

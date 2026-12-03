@@ -405,7 +405,7 @@ def site_environment_problems(cluster: dict, nodes: dict, settings: dict) -> lis
     site value that differs would be accepted, copied to every node and then do nothing.
     """
     named = {key: value for key, value in settings.get("environment", {}).items()
-             if key in cluster_recipe.SITE_ENVIRONMENT_KEYS}
+             if key in cluster_recipe.SITE_SOCKET_ENVIRONMENT_KEYS}
     overridden: dict[tuple, list[str]] = {}
     for node in nodes.get("nodes", []) if named else []:
         rendered = topology.node_environment(cluster, node)
@@ -438,6 +438,12 @@ def local_doctor(cluster: dict, nodes: dict, upstreams: dict) -> list[str]:
     problems.extend(Warn(warning) for warning in capture_warnings)
     problems.extend(qualified_recipe_problems(cluster, nodes, upstreams))
     problems.extend(benchmark_reference_problems(cluster, nodes))
+    if "VLLM_DS41_CED_REPLAY_WINDOW" in cluster.get("environment", {}):
+        problem = cluster_recipe.ced_replay_window_problem(
+            cluster["environment"]["VLLM_DS41_CED_REPLAY_WINDOW"]
+        )
+        if problem:
+            problems.append(problem)
     if cluster.get("promoted_baseline") != upstreams.get("generated_from_baseline"):
         problems.append("cluster and upstream locks name different baselines")
     # A key no command reads is a setting that silently does nothing: an arm that names
