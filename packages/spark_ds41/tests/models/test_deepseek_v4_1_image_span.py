@@ -122,3 +122,47 @@ def test_merge_matches_index_put(tokens):
             spans[:1],
             is_multimodal=mask,
         )
+
+
+def test_process_image_input_normalizes_uint8_patches():
+    """Raw uint8 patches emitted under mm_device_do_normalize=True must be
+    rescaled to [-1, 1] before entering the TileLang ViT, matching CPU BF16
+    normalization within 1 BF16 ULP, while already-normalized BF16 patches pass
+    through unchanged."""
+    captured: list[torch.Tensor] = []
+
+    def fake_encode(_vision, _aligner, patches, vit_grid):
+        captured.append(patches.detach().clone())
+        n = int(vit_grid[0][0]) * int(vit_grid[0][1])
+        return [torch.zeros((n, HIDDEN), dtype=patches.dtype, device=patches.device)]
+
+    model = SimpleNamespace(
+        use_data_parallel=False,
+        vision=None,
+        aligner=SimpleNamespace(w1=SimpleNamespace(weight=torch.empty(1, dtype=torch.bfloat16))),
+        _encode_images=fake_encode,
+        _build_image_span=lambda embeds, _types: embeds,
+    )
+    raw_u8 = torch.arange(256, dtype=torch.uint8, device=DEVICE).reshape(1, 1, 16, 16)
+    img_u8 = SimpleNamespace(
+        patches=raw_u8,
+        vit_grid=torch.tensor([[1, 1]], dtype=torch.int64),
+        llm_grid=torch.tensor([[1, 1]], dtype=torch.int64),
+        types=image_token_types(1, 1),
+    )
+    DeepseekV41ForCausalLM._process_image_input(model, img_u8)
+    got_u8 = captured[-1]
+    assert got_u8.dtype == torch.bfloat16
+    expected = ((raw_u8.to(torch.float32) / 255.0 - 0.5) / 0.5).to(torch.bfloat16)
+    assert float(got_u8.min()) == -1.0 and float(got_u8.max()) == 1.0
+    assert (got_u8.float() - expected.float()).abs().max().item() <= 1e-4
+
+    img_bf16 = SimpleNamespace(
+        patches=expected.clone(),
+        vit_grid=img_u8.vit_grid,
+        llm_grid=img_u8.llm_grid,
+        types=img_u8.types,
+    )
+    DeepseekV41ForCausalLM._process_image_input(model, img_bf16)
+    assert torch.equal(_bits(captured[-1]), _bits(expected))
+
