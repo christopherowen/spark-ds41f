@@ -52,7 +52,10 @@ def test_dspark_uses_the_targets_vocabulary_head(monkeypatch):
     assert draft.checkpoint_weight_name_prefixes == ("mtp.",)
 
 
-def test_dspark_owns_embed_tokens_inside_single_pp_stage(monkeypatch):
+@pytest.mark.parametrize("single_pp,expect_own_embed", [(True, True), (False, False)])
+def test_dspark_owns_embed_tokens_inside_single_pp_stage(
+    monkeypatch, single_pp, expect_own_embed
+):
     from torch import nn
 
     from spark_ds41.model import dspark
@@ -64,7 +67,22 @@ def test_dspark_owns_embed_tokens_inside_single_pp_stage(monkeypatch):
             super().__init__()
             created_embeds.append((vocab_size, hidden_size))
 
-    monkeypatch.setattr(dspark, "in_single_pp_stage", lambda: True)
+    class FakeLayer(nn.Module):
+        def __init__(self, *args, **kwargs):
+            super().__init__()
+            self.attn = SimpleNamespace(compress_ratio=0)
+            self.ffn = SimpleNamespace(experts=SimpleNamespace(router=None))
+
+    class FakeMarkovHead(nn.Module):
+        def __init__(self, *args, **kwargs):
+            super().__init__()
+            self.markov_w2 = SimpleNamespace()
+
+    current_cfg = SimpleNamespace(
+        quant_config=None,
+        kernel_config=SimpleNamespace(linear_backend="native"),
+    )
+    monkeypatch.setattr(dspark, "in_single_pp_stage", lambda: single_pp)
     monkeypatch.setattr(
         dspark,
         "get_pp_group",
@@ -72,11 +90,11 @@ def test_dspark_owns_embed_tokens_inside_single_pp_stage(monkeypatch):
     )
     monkeypatch.setattr(dspark, "VocabParallelEmbedding", FakeEmbed)
     monkeypatch.setattr(dspark, "get_tensor_model_parallel_world_size", lambda: 1)
-    monkeypatch.setattr(dspark, "get_current_vllm_config", lambda: SimpleNamespace(quant_config=None))
+    monkeypatch.setattr(dspark, "get_current_vllm_config", lambda: current_cfg)
     monkeypatch.setattr(dspark, "ReplicatedLinear", lambda *a, **kw: nn.Identity())
     monkeypatch.setattr(dspark.kernels, "rms_norm", lambda *a, **kw: nn.Identity())
-    monkeypatch.setattr(dspark, "DSparkDecoderLayer", lambda *a, **kw: nn.Identity())
-    monkeypatch.setattr(dspark, "DSparkMarkovHead", lambda *a, **kw: nn.Identity())
+    monkeypatch.setattr(dspark, "DeepseekV4DecoderLayer", FakeLayer)
+    monkeypatch.setattr(dspark, "DSparkMarkovHead", FakeMarkovHead)
     monkeypatch.setattr(dspark, "_linear_scale_param_name", lambda *args: "scale")
     monkeypatch.setattr(dspark, "LogitsProcessor", lambda size: SimpleNamespace(size=size))
 
@@ -86,22 +104,31 @@ def test_dspark_owns_embed_tokens_inside_single_pp_stage(monkeypatch):
         rms_norm_eps=1e-6,
         n_mtp_layers=1,
         num_hidden_layers=4,
-        dspark_markov_rank=0,
+        dspark_markov_rank=16,
+        enable_confidence_head=False,
         expert_dtype="fp4",
     )
     config = SimpleNamespace(
         quant_config=None,
         model_config=SimpleNamespace(hf_config=hf_config),
+        scheduler_config=SimpleNamespace(max_num_seqs=16),
         speculative_config=SimpleNamespace(
             draft_model_config=SimpleNamespace(hf_config=hf_config),
             eagle_aux_hidden_state_layer_ids=[1, 2, 3],
+            num_speculative_tokens=3,
         ),
     )
     draft = dspark.DSparkDeepseekV4ForCausalLM(vllm_config=config)
-    assert created_embeds == [(128, 64)]
-    assert draft.has_own_embed_tokens is True
-    assert draft.checkpoint_weight_name_prefixes == ("mtp.", "embed.")
-    assert draft._remap_dspark_name("embed.weight") == "model.embed_tokens.weight"
+    if expect_own_embed:
+        assert created_embeds == [(128, 64)]
+        assert draft.has_own_embed_tokens is True
+        assert draft.checkpoint_weight_name_prefixes == ("mtp.", "embed.")
+        assert draft._remap_dspark_name("embed.weight") == "model.embed_tokens.weight"
+    else:
+        assert created_embeds == []
+        assert draft.has_own_embed_tokens is False
+        assert draft.checkpoint_weight_name_prefixes == ("mtp.",)
+        assert draft._remap_dspark_name("embed.weight") is None
 
 
 def test_reserve_profile_scratch_sizes_moe_workspace_before_lock():
