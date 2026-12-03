@@ -162,6 +162,27 @@ def test_declare_modules_skips_stage_missing_layer():
     assert called == ["active"]
 
 
+def test_align_prefill_chunks_disables_pp_microbatch_cap():
+    from vllm.v1.attention.backends.registry import AttentionBackendEnum
+
+    from spark_ds41.model.config import verify_and_update_deepseek_v41_config
+
+    vllm_config = SimpleNamespace(
+        model_config=None,
+        attention_config=SimpleNamespace(backend=AttentionBackendEnum.TILELANG),
+        kernel_config=SimpleNamespace(linear_backend="tilelang", moe_backend="tilelang"),
+        scheduler_config=SimpleNamespace(
+            align_prefill_chunks=False,
+            pp_microbatch_min_tokens=4096,
+        ),
+        speculative_config=None,
+        parallel_config=None,
+    )
+    verify_and_update_deepseek_v41_config(vllm_config)
+    assert vllm_config.scheduler_config.align_prefill_chunks is True
+    assert vllm_config.scheduler_config.pp_microbatch_min_tokens == 0
+
+
 def test_reserve_profile_scratch_sizes_moe_workspace_before_lock():
     import pytest
     import torch
