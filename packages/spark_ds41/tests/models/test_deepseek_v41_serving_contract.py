@@ -165,7 +165,7 @@ def test_declare_modules_skips_stage_missing_layer():
 def test_align_prefill_chunks_disables_pp_microbatch_cap():
     from vllm.v1.attention.backends.registry import AttentionBackendEnum
 
-    from spark_ds41.model.config import verify_and_update_deepseek_v41_config
+    from spark_ds41.model.config import update_deepseek_v41_vllm_config
 
     vllm_config = SimpleNamespace(
         model_config=None,
@@ -178,7 +178,7 @@ def test_align_prefill_chunks_disables_pp_microbatch_cap():
         speculative_config=None,
         parallel_config=None,
     )
-    verify_and_update_deepseek_v41_config(vllm_config)
+    update_deepseek_v41_vllm_config(vllm_config, known_v41=True)
     assert vllm_config.scheduler_config.align_prefill_chunks is True
     assert vllm_config.scheduler_config.pp_microbatch_min_tokens == 0
 
