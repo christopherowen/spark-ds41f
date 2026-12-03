@@ -891,7 +891,11 @@ def test_deferred_arena_and_moe_allocations_are_zero_initialized():
     del poison
 
     class _DummyMoEMethod(FusedMoEMethodBase):
-        pass
+        def create_weights(self, *args, **kwargs):
+            pass
+
+        def get_fused_moe_quant_config(self, *args, **kwargs):
+            return None
 
     class _DummyMoE(torch.nn.Module):
         def __init__(self):
