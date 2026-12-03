@@ -1,14 +1,14 @@
 {
-  "notes": "candidate-78 at tp2-direct: canonical vLLM de7cf7f8cb5d + 9 seam patches + packages/spark_ds41 + TileLang v0.1.16 (0013 ws mbarrier fix) + sparknet v0.6.0 (event-driven futex RoCE proxy) + NCCL v2.32.3-1",
+  "notes": "candidate-78 at tp2-direct: canonical vLLM de7cf7f8cb5d + 10 seam patches + packages/spark_ds41 + TileLang v0.1.16 (0013 ws mbarrier fix) + sparknet v0.6.0 (event-driven futex RoCE proxy) + NCCL v2.32.3-1",
   "extends": {
     "config": "releases/spark-ds41f-1126/cluster.json",
     "shape": "tp2-direct"
   },
   "set": {
     "container": {
-      "image": "spark-ds41f:candidate-78-r4",
+      "image": "spark-ds41f:candidate-78-r5",
       "expected_labels": {
-        "local.spark-ds41f.vllm.tree": "c3b37969923dee1b3f8e7a88f8ba0d2711523495",
+        "local.spark-ds41f.vllm.tree": "6906a1e49d0e0d44679de98ef14815f7c3442678",
         "local.spark-ds41f.nccl.tree": "bae6b6ad4d6c885814fc36115821dbd5232c4217",
         "local.spark-ds41f.tilelang.tree": "272ad5cae8234df9ceaacb93f93c8fb575510c34",
         "local.spark-ds41f.tile_kernels.tree": "cb2fa41c8af290204c81c547ed678ebf957cca53",
