@@ -33,6 +33,7 @@ def test_retired_setting_is_not_an_environment_option(name):
 
 def test_dspark_uses_the_targets_vocabulary_head(monkeypatch):
     from torch import nn
+    import torch
 
     from spark_ds41.model import dspark
 
@@ -57,6 +58,7 @@ def test_dspark_owns_embed_tokens_inside_single_pp_stage(
     monkeypatch, single_pp, expect_own_embed
 ):
     from torch import nn
+    import torch
 
     from spark_ds41.model import dspark
 
@@ -100,17 +102,20 @@ def test_dspark_owns_embed_tokens_inside_single_pp_stage(
 
     hf_config = SimpleNamespace(
         vocab_size=128,
-        hidden_size=64,
+        hidden_size=128,
+        hc_mult=4,
+        hc_eps=1e-6,
         rms_norm_eps=1e-6,
         n_mtp_layers=1,
         num_hidden_layers=4,
+        dspark_target_layer_ids=(1, 2, 3),
         dspark_markov_rank=16,
         enable_confidence_head=False,
         expert_dtype="fp4",
     )
     config = SimpleNamespace(
         quant_config=None,
-        model_config=SimpleNamespace(hf_config=hf_config),
+        model_config=SimpleNamespace(hf_config=hf_config, dtype=torch.bfloat16),
         scheduler_config=SimpleNamespace(max_num_seqs=16),
         speculative_config=SimpleNamespace(
             draft_model_config=SimpleNamespace(hf_config=hf_config),
@@ -120,7 +125,7 @@ def test_dspark_owns_embed_tokens_inside_single_pp_stage(
     )
     draft = dspark.DSparkDeepseekV4ForCausalLM(vllm_config=config)
     if expect_own_embed:
-        assert created_embeds == [(128, 64)]
+        assert created_embeds == [(128, 128)]
         assert draft.has_own_embed_tokens is True
         assert draft.checkpoint_weight_name_prefixes == ("mtp.", "embed.")
         assert draft._remap_dspark_name("embed.weight") == "model.embed_tokens.weight"
