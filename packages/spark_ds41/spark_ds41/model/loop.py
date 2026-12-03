@@ -382,11 +382,14 @@ class WorkspaceEntryWeights:
     is_zero: bool
 
     def to(self, device: torch.device) -> WorkspaceEntryWeights:
+        def _mv_cpu_clone(t: torch.Tensor) -> torch.Tensor:
+            return t.to(dtype=torch.float32).clone().contiguous().to(device=device)
+
         return WorkspaceEntryWeights(
-            gs=self.gs.to(device=device, dtype=torch.float32).contiguous(),
-            gm=self.gm.to(device=device, dtype=torch.float32).contiguous(),
-            a=self.a.to(device=device, dtype=torch.float32).contiguous(),
-            b=self.b.to(device=device, dtype=torch.float32).contiguous(),
+            gs=_mv_cpu_clone(self.gs),
+            gm=_mv_cpu_clone(self.gm),
+            a=_mv_cpu_clone(self.a),
+            b=_mv_cpu_clone(self.b),
             is_zero=self.is_zero,
         )
 
@@ -784,7 +787,9 @@ class ShardedLayerLoRA:
         self.raw_scale = scale_f
 
         def mv(t: torch.Tensor) -> torch.Tensor:
-            return t.to(device=device, dtype=torch.float32).contiguous()
+            # Copy out of file-backed safetensors mmap into anonymous RAM before H2D
+            # (prevents GB10 64K-page unified-memory DMA stall on mmap slices).
+            return t.to(dtype=torch.float32).clone().contiguous().to(device=device)
 
         def mv_b(t: torch.Tensor) -> torch.Tensor:
             out = t.to(device=device, dtype=torch.float32)
