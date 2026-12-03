@@ -1,0 +1,153 @@
+{
+  "date": "2026-11-28",
+  "method": "Read-only /v1/completions probe on 4-node TP4 spark-ds41f vs api.deepseek.com (3x mean); prompt_logprobs=0 sets keep_full=True in models/deepseek_v4_1/nvidia/model_state.py, bypassing hardcoded CED_WINDOW=128 in ced.py.",
+  "t0_logprobs": {
+    "P1_lux_t0_625": {
+      "ced_128": {
+        "The": 0.89647,
+        "We": 0.08205,
+        "</think>": 0.02022,
+        "Let": 0.00052
+      },
+      "full": {
+        "The": 0.91101,
+        "We": 0.07356,
+        "</think>": 0.01436,
+        "Let": 0.00043
+      },
+      "official_3x_mean": {
+        "The": 0.9387,
+        "We": 0.0461,
+        "</think>": 0.01364,
+        "range_end_think": [
+          0.01206,
+          0.01627
+        ]
+      },
+      "kl_full_vs_ced_shared": 0.00165
+    },
+    "P2_jn_t0_626": {
+      "ced_128": {
+        "The": 0.87907,
+        "We": 0.07515,
+        "</think>": 0.04314,
+        "Let": 0.0018
+      },
+      "full": {
+        "The": 0.89743,
+        "We": 0.06057,
+        "</think>": 0.0392,
+        "Let": 0.00182
+      },
+      "official_3x_mean": {
+        "</think>": 0.04095,
+        "range_end_think": [
+          0.03824,
+          0.04369
+        ]
+      },
+      "kl_full_vs_ced_shared": 0.00184
+    },
+    "P3_lux_notools_125": {
+      "ced_128": {
+        "</think>": 0.0004
+      },
+      "full": {
+        "</think>": 0.0004
+      },
+      "kl_full_vs_ced_shared": 0.0
+    }
+  },
+  "greedy_temp0": {
+    "P1_lux_625": {
+      "ced_128": {
+        "tokens": 298,
+        "think_chars": 609
+      },
+      "full": {
+        "tokens": 527,
+        "think_chars": 1327
+      }
+    },
+    "P2_jn_626": {
+      "ced_128": {
+        "tokens": 131,
+        "think_chars": 188
+      },
+      "full": {
+        "tokens": 311,
+        "think_chars": 485
+      }
+    }
+  },
+  "sampling_t1_p1_max12288": {
+    "JN_FULL": [
+      {
+        "run": 1,
+        "think_chars": 40641,
+        "total_chars": 41556,
+        "has_end_think": true,
+        "finish_reason": "stop",
+        "dt_s": 310.7
+      },
+      {
+        "run": 2,
+        "think_chars": 41154,
+        "total_chars": 42123,
+        "has_end_think": true,
+        "finish_reason": "stop",
+        "dt_s": 398.7
+      },
+      {
+        "run": 3,
+        "think_chars": 1304,
+        "total_chars": 1757,
+        "has_end_think": true,
+        "finish_reason": "stop",
+        "dt_s": 14.9
+      },
+      {
+        "run": 4,
+        "think_chars": 294,
+        "total_chars": 606,
+        "has_end_think": true,
+        "finish_reason": "stop",
+        "dt_s": 3.2
+      }
+    ],
+    "LUX_FULL": [
+      {
+        "run": 1,
+        "think_chars": 15194,
+        "total_chars": 15686,
+        "has_end_think": true,
+        "finish_reason": "stop",
+        "dt_s": 149.4
+      },
+      {
+        "run": 2,
+        "think_chars": 15910,
+        "total_chars": 16287,
+        "has_end_think": true,
+        "finish_reason": "stop",
+        "dt_s": 144.6
+      },
+      {
+        "run": 3,
+        "think_chars": 44158,
+        "total_chars": 44158,
+        "has_end_think": false,
+        "finish_reason": "length",
+        "dt_s": 406.5
+      },
+      {
+        "run": 4,
+        "think_chars": 7357,
+        "total_chars": 7774,
+        "has_end_think": true,
+        "finish_reason": "stop",
+        "dt_s": 66.7
+      }
+    ]
+  }
+}

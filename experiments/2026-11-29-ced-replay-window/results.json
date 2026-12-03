@@ -1,0 +1,17 @@
+{
+  "status": "passed",
+  "runs": [
+    "runs/ced-128-vs-full-and-official-2026-11-28.json",
+    "runs/ced-2560-parity-2026-11-29.txt",
+    "runs/ced-3500t-compaction-2026-11-29.txt",
+    "runs/apc-9fork-kl-2026-11-29.txt"
+  ],
+  "summary": {
+    "ttft_seconds": 0.35,
+    "decode_tps_per_stream": 26.4,
+    "decode_tps_aggregate": 211.2,
+    "minimum_host_mem_available_gib": 14.0,
+    "request_failures": 0,
+    "quality_gate": "pass (5-decimal t=0 match vs full prefill at 625t & 3500t; 9-fork APC KL 0.04995 < cold noise 0.05817)"
+  }
+}
