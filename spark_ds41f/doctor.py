@@ -1675,6 +1675,8 @@ def live_doctor(cluster: dict, nodes: dict, notes: list[str] | None = None) -> l
     name = cluster["container"]["name"]
     kernel_profile = cluster.get("host", {}).get("kernel")
     drm_carveout = drm_carveout_enabled(cluster)
+    # Read once: every fan check below, the kernel inventory's included, takes this.
+    fan_control = fan_control_enabled(cluster)
     for node in nodes["nodes"]:
         desktop = remote_shell(nodes, node, DESKTOP_QUERY)
         if desktop.returncode == 255:
@@ -1685,7 +1687,7 @@ def live_doctor(cluster: dict, nodes: dict, notes: list[str] | None = None) -> l
             inventory = node_kernel_inventory(nodes, node, trial)
             kernel_inventories[node["name"]] = inventory
             warnings, fixes = kernel_readiness.findings(
-                node["name"], inventory, trial
+                node["name"], inventory, trial, fan_control=fan_control
             )
             profile_warnings = kernel_readiness.profile_problems(
                 node["name"], inventory, kernel_profile, trial
@@ -1713,8 +1715,7 @@ def live_doctor(cluster: dict, nodes: dict, notes: list[str] | None = None) -> l
         problems.extend(nvme_apst_warnings(node["name"], facts))
         problems.extend(wireless_warnings(node["name"], facts, node=node, env=cluster.get("environment")))
         problems.extend(lldpd_warnings(node["name"], facts, cabled=lldp_cabled(cluster, nodes)))
-        problems.extend(fan_control_problems(
-            node["name"], facts, fan_control=fan_control_enabled(cluster)))
+        problems.extend(fan_control_problems(node["name"], facts, fan_control=fan_control))
         problems.extend(memory_block_warnings(node["name"], facts))
         _, hcas = roce_gid_setting(cluster, node)
         gids = remote_shell(nodes, node, roce_gid_query(hcas))
