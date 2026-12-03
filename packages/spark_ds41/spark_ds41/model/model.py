@@ -872,15 +872,27 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
             )
 
     def bind_loop_weights(self) -> None:
-        if self.loop_runtime is None:
+        if self.loop_runtime is None or self.loop_runtime.weights_bound:
             return
+        tp_world = get_tensor_model_parallel_world_size()
+        sync_tp = tp_world > 1 and torch.distributed.is_initialized()
+        if sync_tp:
+            from vllm.distributed import get_tp_group
+
+            torch.cuda.synchronize()
+            torch.distributed.barrier(group=get_tp_group().cpu_group)
         msg = self.loop_runtime.bind_to_model(
             self,
             get_tensor_model_parallel_rank(),
-            get_tensor_model_parallel_world_size(),
+            tp_world,
         )
         if msg:
             logger.info("%s", msg)
+        if sync_tp:
+            from vllm.distributed import get_tp_group
+
+            torch.cuda.synchronize()
+            torch.distributed.barrier(group=get_tp_group().cpu_group)
 
     def _graph_out(self, index: int | None, rows: int) -> torch.Tensor | None:
         """Rows of a captured forward's output buffer (``index`` None: the hidden
@@ -2389,7 +2401,8 @@ class DeepseekV41LLMForCausalLM(UpstreamDeepseekV41LLMForCausalLM):
         for module in self.modules():
             if isinstance(module, DeepseekV4Attention):
                 module.setup_wo_projection()
+        self.model.bind_loop_weights()
+        for module in self.modules():
             if isinstance(module, Engram):
                 module.process_weights_after_loading()
-        self.model.bind_loop_weights()
         self.model.finalize_expert_slot_cache()
