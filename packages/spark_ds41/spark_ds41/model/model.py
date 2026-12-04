@@ -762,6 +762,7 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
             )
         self._ced_encoder_only: bool = False
         self._ced_boundary_event: torch.cuda.Event | None = None
+        self._ced_pending_encoder_event: bool = False
         self._pending_engram_stage = None
         self._pending_engram_prefetch = None
         self._encoder_only_zeros: torch.Tensor | None = None
@@ -1134,6 +1135,20 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
                 getattr(first_layer, "mhc", None), "supports_async_sinkhorn", False
             )
         )
+        if (
+            getattr(self, "_ced_pending_encoder_event", False)
+            and not torch.cuda.is_current_stream_capturing()
+        ):
+            # A preceding large encoder-only prefill chunk recorded its L18
+            # boundary event and left L19 queued on the GPU. Drain L18 before
+            # launching the next chunk (including small <2048-token final chunks
+            # or back-to-back 16K encoder-only chunks) so the CUDA launch queue
+            # never overflows across chunk boundaries.
+            self._ced_pending_encoder_event = False
+            pending_ev = getattr(self, "_ced_boundary_event", None)
+            if pending_ev is not None:
+                with gpu_sync_allowed():
+                    pending_ev.synchronize()
         ced_boundary_event = None
         raw_boundary_sync = os.environ.get("VLLM_DS41_CED_BOUNDARY_SYNC", "1").strip()
         if raw_boundary_sync and raw_boundary_sync != "0":
@@ -1144,7 +1159,6 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
             )
             if (
                 full_num_tokens >= min_boundary_tokens
-                and not encoder_only
                 and positions.is_cuda
                 and self.ced_decoder_start is not None
                 and self.start_layer <= self.ced_decoder_start - 2
@@ -1347,13 +1361,19 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
                     if idx == self.ced_decoder_start - 2:
                         ced_boundary_event.record()
                     elif idx == self.ced_decoder_start - 1:
-                        # Drain through encoder layer N-2 before launching the
-                        # decoder layers, L2 prefetch, and sampling tail so the
-                        # CUDA launch queue does not overflow during a long
-                        # prefill/mixed chunk. Layer N-1 stays queued on the GPU
-                        # to hide the remaining host launch latency.
-                        with gpu_sync_allowed():
-                            ced_boundary_event.synchronize()
+                        if encoder_only:
+                            # Defer the drain to the start of the next forward
+                            # so L19 stays queued on the GPU across the chunk
+                            # boundary without adding a bubble to this step.
+                            self._ced_pending_encoder_event = True
+                        else:
+                            # Drain through encoder layer N-2 before launching
+                            # the decoder layers and sampling tail so the CUDA
+                            # launch queue does not overflow during a long
+                            # prefill/mixed chunk. Layer N-1 stays queued on the
+                            # GPU to hide the remaining host launch latency.
+                            with gpu_sync_allowed():
+                                ced_boundary_event.synchronize()
         self._pending_engram_stage = None
         self._pending_engram_prefetch = None
         l2_prefetch.join()

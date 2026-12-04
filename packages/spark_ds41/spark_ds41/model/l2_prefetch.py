@@ -413,8 +413,8 @@ def issue(plan: _l2pf.L2PrefetchPlan | RowBandPlans | None, num_tokens: int) -> 
         dev = plan.segs.device
         if isinstance(dev, torch.device) and dev.type == "cuda":
             configure_persisting_l2(dev)
-        _l2pf.L2Prefetcher.get(dev).issue(plan, num_tokens)
-        mark_persisting_l2_dirty()
+        if _l2pf.L2Prefetcher.get(dev).issue(plan, num_tokens) is not False:
+            mark_persisting_l2_dirty()
 
 
 def join() -> None:

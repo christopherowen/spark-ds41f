@@ -337,3 +337,19 @@ def test_issue_launches_the_selected_band(monkeypatch):
     launched.clear()
     l2_prefetch.issue(l2_prefetch.RowBandPlans(wide, [(17, 32, None)]), 24)
     assert launched == []
+
+
+def test_prefetch_allowed_only_during_full_cudagraph_capture(monkeypatch):
+    import torch
+    from spark_ds41.tilelang import l2_prefetch_base as l2pf
+
+    monkeypatch.setattr(l2pf, "_BreakableCUDAGraphCapture", None)
+    monkeypatch.setattr(torch.cuda, "is_current_stream_capturing", lambda: False)
+    assert l2pf._prefetch_allowed() is False
+
+    monkeypatch.setattr(torch.cuda, "is_current_stream_capturing", lambda: True)
+    assert l2pf._prefetch_allowed() is True
+
+    fake_breakable = SimpleNamespace(current=lambda: object())
+    monkeypatch.setattr(l2pf, "_BreakableCUDAGraphCapture", fake_breakable)
+    assert l2pf._prefetch_allowed() is False

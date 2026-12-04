@@ -611,27 +611,24 @@ except Exception:  # noqa: BLE001
 
 
 def _prefetch_allowed() -> bool:
-    """Use the prefetch stream only in runtime or regular FULL capture.
+    """Use the prefetch stream only during regular FULL CUDA graph capture.
 
     A breakable graph temporarily ends capture while it executes each eager
     operation, then immediately begins another segment.  A prefetch issued in
     that eager interval would remain in flight across the next ``capture_begin``
-    because the model-level join occurs only after all layers.  Uncaptured graph
-    warmups also avoid auxiliary-stream overlap so their allocations cannot race
-    reuse by the following capture.  Regular FULL capture and serving execution
-    remain eligible.
+    because the model-level join occurs only after all layers.  Eager prefill
+    and mixed-prefill forwards also stay off the side stream: issuing 59-125
+    ``wait_stream`` events and prefetch kernels from Python hurts short-prompt
+    TTFT and crowds the CUDA launch queue behind large prefill chunks, whereas
+    regular FULL decode graphs replay the captured prefetch nodes with zero
+    host launch overhead.
     """
     if (
         _BreakableCUDAGraphCapture is not None
         and _BreakableCUDAGraphCapture.current() is not None
     ):
         return False
-    if _is_cudagraph_capturing_enabled is not None:
-        return (
-            not _is_cudagraph_capturing_enabled()
-            or torch.cuda.is_current_stream_capturing()
-        )
-    return True
+    return bool(torch.cuda.is_current_stream_capturing())
 
 
 class L2Prefetcher:
@@ -663,16 +660,17 @@ class L2Prefetcher:
             cls._instances[idx] = inst
         return inst
 
-    def issue(self, plan: L2PrefetchPlan | None, num_tokens: int) -> None:
+    def issue(self, plan: L2PrefetchPlan | None, num_tokens: int) -> bool:
         if plan is None or plan.segs is None or num_tokens > _MAX_TOKENS:
-            return
+            return False
         launch = _get_launcher()
         if launch is None or not _prefetch_allowed():
-            return
+            return False
         main = torch.cuda.current_stream(self.device)
         self.side.wait_stream(main)
         launch(plan.segs, self.side.cuda_stream)
         self.pending = True
+        return True
 
     def join(self) -> None:
         if not self.pending:
