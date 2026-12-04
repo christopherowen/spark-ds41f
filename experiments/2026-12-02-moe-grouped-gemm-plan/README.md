@@ -11,6 +11,10 @@ bandwidth ("External validation"): section 1's floors are restated at the measur
 (273 GB/s is the specification's figure), direction B's full-grid form is closed by that
 measurement and its reopen conditions narrowed to three, and direction C is re-read at low `G`.
 
+Corrected later on 2026-12-04 ("Errata" under "External validation"): an expert's down weights
+are 1.53 MB a layer with their scale codes and row bases, not the 1.47 MB of the E2M1 payload;
+direction C's numbers that multiply them are restated with their before and after.
+
 > **Stacked on the token-diversity report** (`experiments/2026-12-02-token-diversity-cost/README.md`,
 > in this branch's base). The numbers below are owned ms per step from the six archived summaries
 > that request carries under `experiments/2026-12-01-profile/receipts/analysis/`. The step
@@ -59,7 +63,12 @@ or two rows, in as many tiles.
   `(G1, 18.43)` and `(G16, 101.10)`, fit `t = a + b G`: `b (G16 - G1) = 82.7 ms` is the
   diversity-dependent cost whatever the two counts are, `a` the fixed one. The weights bound each
   count from above without a measurement. One expert is 4.42 MB a layer a rank at TP4 (gate/up
-  1,152 x 5,120 and down 5,120 x 576 in E2M1, `moe_intermediate_size` 2,304 / 4, hidden 5,120);
+  1,152 x 5,120 and down 5,120 x 576 in E2M1, `moe_intermediate_size` 2,304 / 4, hidden 5,120).
+  That is the E2M1 payload's lower bound: the down's scale codes and row bases add about 0.05 MB
+  an expert a layer (51,200 bytes, about 1% of 4.42), so every floor in this section, which keeps
+  the payload's figure, is at least about 1% low (the down weights alone: the probe record on
+  fork `aotsukiqx/spark-ds41f`, its pull request #10, `experiments/2026-12-04-lowg-down-probe/`,
+  the constant `FC2_BYTES`).
   80 of the 86 launches a step are the target's, two a layer for its 40 layers
   (`num_hidden_layers` 40, `docs/fundamentals.md`), and six more are not attributed by a count
   alone, so a step's routed weights are `G x 177 MB` at the least. At the pure-read rate
@@ -279,18 +288,19 @@ first pair.
 
 The `down` weights of a layer's live groups are known the moment `moe_dispatch_v41` has laid the
 tiles out, and `gate/up` of the same groups runs before `down`: the nine gate/up CTAs of a tile
-could issue L2 prefetches for their expert's forty 36.9 KB down blocks (1.47 MB an expert) from
-their epilogue, so `down` finds them in the 24 MiB L2 instead of DRAM. The machinery exists for
-dense linears (`vllm/models/deepseek_v4_1/l2_prefetch.py`: `linear_segments`, `param_segments`,
-`make_plan`, `issue`), but its plans are static per layer; the live experts are known only on
-the device, after routing.
+could issue L2 prefetches for their expert's forty 36.9 KB down blocks (1.53 MB an expert with
+the scale codes and the row bases) from their epilogue, so `down` finds them in the 24 MiB L2
+instead of DRAM. The machinery exists for dense linears
+(`vllm/models/deepseek_v4_1/l2_prefetch.py`: `linear_segments`, `param_segments`, `make_plan`,
+`issue`), but its plans are static per layer; the live experts are known only on the device,
+after routing.
 
 1. **Trace evidence.** The L2 prefetch family is 3.6-4.2 ms owned and 10.7-11.6 ms summed a
    step at 133 launches (`c16-k16-steady.json`: 4.174 / 11.474 / 133.0); its windows prefetch
    the dense projections and the shared expert, never the routed weights. The lockstep row:
    18.4 ms against a floor of 4.4 to 18.4 ms (3.9 to 18.1 as first published) is time a
-   prefetch could hide when the live set is small; at `k16` the live set (`G16 x 1.47 MB` a
-   layer: 147 to 201 MB at `G16` = 100 to 137) is six to eight times the L2. The comment's
+   prefetch could hide when the live set is small; at `k16` the live set (`G16 x 1.53 MB` a
+   layer: 153 to 209 MB at `G16` = 100 to 137) is six to eight times the L2. The comment's
    sweep ("External validation") splits the two cases by `G`: `down` at 75-163 GB/s, 31-68 %
    of the measured 240.6, at `G` = 6-36, and the kernel at 219-232 GB/s, 91-96 %, at
    `G >= 96`.
@@ -298,16 +308,17 @@ the device, after routing.
    - *High `G` (`G >= 96`: sixteen prompts and up).* Stock reads 219-232 GB/s there, 91-96 %
      of the measured 240.6, so all a prefetch can recover is 4-9 % of the family's time: 4.0
      to 9.1 ms of the 101.10 at `c16 k=16`, on both GEMMs, and only if that share is DRAM
-     latency [INFERENCE]. The live down set, 147 to 201 MB a layer, is six to eight times the
-     L2, so what a prefetch can keep is a running window of about sixteen experts (16 x 1.47 MB
-     = 23.5 MB against 24 MiB), not the set. As first published this bound was "the difference
-     between the kernel's reached bandwidth and peak", unquantified.
+     latency [INFERENCE]. The live down set, 153 to 209 MB a layer, is six to eight times the
+     L2, so what a prefetch can keep is a running window of about sixteen experts (16 x 1.53 MB
+     = 24.41 MB, 24,412,160 bytes, against the 24 MiB L2's 25,165,824: 0.75 MB left), not the
+     set. As first published this bound was "the difference between the kernel's reached
+     bandwidth and peak", unquantified.
    - *Low `G` (6-36: lockstep and one stream).* `down` reads 75-163 GB/s there. Its DRAM time
-     at the measured rate for `G` live experts is `G x 1.47 MB x 40 / 240.6 GB/s` = `0.245 x G`
-     ms a step: 1.5 ms at six, 2.9 at 12, 5.9 at 24, 8.8 at 36 (1.3 and 6.0 at six and 28 as
-     first published). At 75-163 GB/s it takes `0.36 x G` to `0.79 x G` ms, so the room a
-     prefetch has is the difference, `0.12 x G` to `0.54 x G` ms a step: 0.7 to 3.2 ms at
-     `G` = 6, 1.4 to 6.5 at 12, 2.8 to 13.0 at 24, 4.2 to 19.5 at 36, all inside the lockstep
+     at the measured rate for `G` live experts is `G x 1.53 MB x 40 / 240.6 GB/s` = `0.254 x G`
+     ms a step: 1.5 ms at six, 3.0 at 12, 6.1 at 24, 9.1 at 36 (1.3 and 6.0 at six and 28 as
+     first published). At 75-163 GB/s it takes `0.37 x G` to `0.81 x G` ms, so the room a
+     prefetch has is the difference, `0.12 x G` to `0.56 x G` ms a step: 0.7 to 3.4 ms at
+     `G` = 6, 1.4 to 6.7 at 12, 2.9 to 13.4 at 24, 4.3 to 20.2 at 36, all inside the lockstep
      row's own 0.0 to 14.0 ms, which caps it at `G1 <= 25`. Which part of that room is DRAM
      latency, the part a prefetch into L2 hides, and which is the down CTA's fill and drain
      (direction A's), the comment does not say: that is item 6's measurement. "Say 0 to 6 ms a
@@ -418,11 +429,30 @@ The directions' estimates:
 | A, where the gain can be | every `G` | low `G`: the comment reads `down` at 75-163 GB/s for `G` = 6-36; at `G >= 96` at most 4.0 to 9.1 ms of the 101.10, on both GEMMs | the comment's sweep |
 | B, upper bound | 0.3 to 14.5 ms at lockstep, 0 to 36 ms at `c16 k=16` | 0.0 to 14.0 ms, 0 to 27.5 ms | the floor at 240.6 GB/s |
 | B, measured | - | `-1.7 %` at `c16`, `-3.8 %` at `c32`, `-1.2 %` at `c8`, `+6.2 %` at `c1_thinking`, `sessions6` aggregate `+4.8 %` and `+3.4 %` | the comment's A/B |
-| C, at lockstep: `down`'s DRAM time at the rate | 1.3 ms at six experts, 6.0 ms at 28; "say 0 to 6 ms" | 1.5 ms at six, 6.1 ms at 25; say 0 to 6 ms, unchanged | `G x 1.47 MB x 40 / 240.6 GB/s` |
+| C, at lockstep: `down`'s DRAM time at the rate | 1.3 ms at six experts, 6.0 ms at 28; "say 0 to 6 ms" | 1.5 ms at six, 6.3 ms at 25; say 0 to 6 ms, unchanged | `G x 1.53 MB x 40 / 240.6 GB/s` |
 | C, at `c16 k=16` | "the difference between the kernel's reached bandwidth and peak", unquantified | 4.0 to 9.1 ms, on both GEMMs | stock at 91-96 % of the measured rate at `G >= 96` |
-| C, at low `G` | - | `0.12 x G` to `0.54 x G` ms a step: 0.7 to 3.2 ms at `G` = 6, 2.8 to 13.0 at 24, 4.2 to 19.5 at 36 | `down` at 75-163 GB/s against 240.6 |
-| C, the live down set at `k16` | 147 to 229 MB a layer, six to nine times the L2 | 147 to 201 MB, six to eight times | `G16` = 100 to 137 |
+| C, at low `G` | - | `0.12 x G` to `0.56 x G` ms a step: 0.7 to 3.4 ms at `G` = 6, 2.9 to 13.4 at 24, 4.3 to 20.2 at 36 | `down` at 75-163 GB/s against 240.6 |
+| C, the live down set at `k16` | 147 to 229 MB a layer, six to nine times the L2 | 153 to 209 MB, six to eight times | `G16` = 100 to 137 |
 | The stop rule ("Order", item 2) | within 15 % of 273 GB/s | within 15 % of 240.6 GB/s; met at `G >= 96`, where stock is within 4-9 % | the comment's sweep |
+
+### Errata: the down weights' size
+
+The plan sized an expert's down weights at 1.47 MB a layer a rank, the E2M1 payload alone
+(5,120 x 576 x 0.5 byte = 1,474,560). With their scale codes (46,080 bytes) and row bases (5,120)
+they are 1,525,760 bytes, 1.53 MB: `FC2_BYTES` of this site's probe record (fork
+`aotsukiqx/spark-ds41f`, its pull request #10, `experiments/2026-12-04-lowg-down-probe/`), the
+size its receipts' `fc2_mb` were computed at. Every number above that multiplies the live down
+set is restated here; section 1's floors keep the payload's 4.42 MB and are marked at least about
+1% low; the "As first published" columns above are left as published.
+
+| Number | At 1.47 MB (the payload) | At 1.53 MB (`FC2_BYTES`) | Arithmetic at 1,525,760 bytes |
+| --- | ---: | ---: | --- |
+| Sixteen live experts against the 24 MiB L2 | 23.5 MB | 24.41 MB, 753,664 bytes (0.75 MB) left | `16 x 1,525,760` = 24,412,160 against 25,165,824 |
+| `down`'s DRAM time a step at 240.6 GB/s | `0.245 x G` ms: 1.5, 2.9, 5.9, 8.8 ms at `G` = 6, 12, 24, 36; 6.1 ms at 25 | `0.254 x G` ms: 1.5, 3.0, 6.1, 9.1 ms; 6.3 ms at 25 | `1,525,760 x 40 / 240.6 GB/s` = 0.2537 ms |
+| `down`'s time at 163 and 75 GB/s | `0.36 x G` to `0.79 x G` ms | `0.37 x G` to `0.81 x G` ms | `1,525,760 x 40 / 163` and `/ 75 GB/s` = 0.3744 and 0.8137 ms |
+| The room a prefetch has at low `G` | `0.12 x G` to `0.54 x G` ms: 0.7-3.2 at `G` = 6, 1.4-6.5 at 12, 2.8-13.0 at 24, 4.2-19.5 at 36 | `0.12 x G` to `0.56 x G` ms: 0.7-3.4, 1.4-6.7, 2.9-13.4, 4.3-20.2 | the difference of the two rows above; at `G1` = 25 its top is 14.0 ms, so the cap `G1 <= 25` stands |
+| The live down set at `k16` (`G16` = 100 to 137) | 147 to 201 MB a layer, six to eight times the L2 (5.9 to 8.0) | 153 to 209 MB, six to eight times the L2 (6.1 to 8.3) | `G16 x 1,525,760` against 25,165,824 |
+| As first published (273 GB/s, `G16` = 100 to 156) | 1.3 and 6.0 ms at six and 28; 147 to 229 MB, six to nine times | 1.3 and 6.3 ms; 153 to 238 MB, six to nine times | the same products |
 
 ### `G` here and `G` in the comment
 
