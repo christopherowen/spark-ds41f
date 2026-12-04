@@ -1,10 +1,15 @@
 # The MoE grouped GEMM at few rows per expert group and many groups: three TileLang directions (spark-eb1a, 2026-12-02)
 
-Status: **plan; no kernel code written, nothing built, nothing measured beyond the records it
-reads.** A proposal for the lever the token-diversity report points at
+Status: **plan; no kernel code written by this site, nothing built, nothing measured beyond the
+records it reads.** A proposal for the lever the token-diversity report points at
 (`experiments/2026-12-02-token-diversity-cost/README.md`): at sixteen different prompts the
 decode step spends 101.1 of its 130.5 ms in `moe_grouped_fp8_fp4_gemm_kernel`, against 18.4 ms
 when the sixteen streams write the same token, at the same 86 launches a step.
+
+Revised on 2026-12-04 after an independent build and measurement of direction B and of a node's
+bandwidth ("External validation"): section 1's floors are restated at the measured 240.6 GB/s
+(273 GB/s is the specification's figure), direction B's full-grid form is closed by that
+measurement and its reopen conditions narrowed to three, and direction C is re-read at low `G`.
 
 > **Stacked on the token-diversity report** (`experiments/2026-12-02-token-diversity-cost/README.md`,
 > in this branch's base). The numbers below are owned ms per step from the six archived summaries
@@ -57,13 +62,18 @@ or two rows, in as many tiles.
   1,152 x 5,120 and down 5,120 x 576 in E2M1, `moe_intermediate_size` 2,304 / 4, hidden 5,120);
   80 of the 86 launches a step are the target's, two a layer for its 40 layers
   (`num_hidden_layers` 40, `docs/fundamentals.md`), and six more are not attributed by a count
-  alone, so a step's routed weights are `G x 177 MB` at the least. At 273 GB/s
-  (`docs/fundamentals.md`) 18.43 ms then admits at most 28 distinct experts a layer-pass in
-  lockstep and 101.10 ms at most 156 at sixteen prompts [INFERENCE: if the kernel were purely
-  bandwidth-bound]. The lockstep floor is therefore 3.9 ms (six experts) to 18.1 ms (28): between
-  0.3 and 14.5 ms of the lockstep family are not weights, and which it is decides how much
-  directions B and C can pay at `c16 k=1`. At sixteen prompts the floor is `0.648 x G16` ms, 65 ms
-  at `G16` = 100 and the whole 101 at 156.
+  alone, so a step's routed weights are `G x 177 MB` at the least. At the pure-read rate
+  measured on a GB10 node, 240.6 GB/s ("External validation"), 18.43 ms then admits at most 25
+  distinct experts a layer-pass in lockstep (`18.43 x 240.6 / 177` = 25.05) and 101.10 ms at
+  most 137 at sixteen prompts (`101.10 x 240.6 / 177` = 137.5, floored) [INFERENCE: if the
+  kernel were purely bandwidth-bound]. The lockstep floor is therefore 4.4 ms (six experts,
+  `6 x 177 / 240.6`) to 18.4 ms (25): between 0.0 and 14.0 ms of the lockstep family are not
+  weights, and which it is decides how much directions B and C can pay at `c16 k=1`. At sixteen
+  prompts the floor is `0.736 x G16` ms, 74 ms at `G16` = 100 and the whole 101 at 137. As
+  first published these were 28 and 156, 3.9 to 18.1 ms, 0.3 to 14.5 ms, `0.648 x G16` and
+  65 ms: the same arithmetic at 273 GB/s, the specification's figure (`docs/fundamentals.md`),
+  which is 13.5 % above the measured rate; each number's before and after is tabulated under
+  "External validation".
 - **The gate/up against the down share.** The two GEMMs differ by grid: 9 column blocks of tiles
   (gate/up, N = 1,152) against 40 (down, N = 5,120). `scripts/step_cost.py --grids` on rank 0's
   six traces splits them; no node time, only the copies. The traces are not in the repository:
@@ -84,9 +94,12 @@ or two rows, in as many tiles.
   The archived summaries cannot: the window's analyser kept names alone.
 - **A one-layer microbenchmark** of the current kernel at `G` in {6, 24, 48, 96, 145} with 1 and
   16 rows a group, as a kernel-lab bundle (`docs/lab.md`, "Kernel-lab bundles";
-  `scripts/lab.py kernel-local <bundle>` on the node), gives the per-CTA cost `f`, the resident
+  `scripts/lab.py kernel-local <bundle>` on the node; `bundles/expert-rate` of
+  `experiments/2026-11-17-c1-floor-now` is its base), gives the per-CTA cost `f`, the resident
   CTA count `R` and the bandwidth the kernel reaches at each `G`: the numbers every bound below
-  is written in.
+  is written in. The comment under "External validation" has since read the bandwidth on one
+  node, 219-232 GB/s at `G >= 96` and 75-163 GB/s for `down` at `G` = 6-36; `f`, `R` and the
+  band between are still the microbenchmark's.
 
 Budget: the trace reading is offline and needs no node time. The counter needs a boot of the
 dev arm with the counter in it. `kernel-local` refuses while the serving container runs on its
@@ -141,15 +154,21 @@ re-gather only; it is optional.
    36 in lockstep and `G16` at sixteen prompts, so down's CTAs are 57,600 and `1,600 x G16` a
    step; the family's per-launch cost rises from 0.21 to 1.18 ms with `G`.
 2. **Expected gain, from the trace.** Upper bound: down's share of what a regime spends over its
-   weight floor, `(t - 0.648 x G) x (down's share of the family's time)`, with `G` and the share
-   from section 1: 0 to 14.5 ms at lockstep, 0 to 36 ms at `c16 k=16` for `G16` between 100 and
-   156. After the microbenchmark prices the per-CTA fixed cost `f` (down, K = 576) and the
-   resident count `R`: `gain ≈ f x 30 x tiles x 40 / R`, with 30 down CTAs fewer a tile, `tiles`
-   36 in lockstep and `G16` at sixteen prompts. [INFERENCE: an illustration of the arithmetic,
-   not a measurement: at `f` = 4 µs, `G16` = 100 and `R` = 48 (one resident CTA a SM), 120,000
-   CTAs fewer a step and 10.0 ms, the step 130.5 to about 120 ms (+8 % tok/s) at sixteen prompts,
-   3.6 ms at lockstep.] Lower bound 0: the bytes do not change, and if `f` is a cost the longer
-   loop keeps (the gather, the store), nothing is saved.
+   weight floor, `(t - 0.736 x G) x (down's share of the family's time)`, with `G` and the share
+   from section 1: 0.0 to 14.0 ms at lockstep, 0 to 27.5 ms at `c16 k=16` for `G16` between 100
+   and 137 (at 240.6 GB/s; 0 to 14.5 and 0 to 36 as first published). The comment's sweep
+   ("External validation") is for the direction at low `G` and against it at high: `down` reads
+   75-163 GB/s at `G` = 6-36, the per-CTA cost this direction removes, and at `G >= 96` the
+   whole family is within 4-9 % of the node's measured rate, which leaves a per-CTA cost at
+   most 4.0 to 9.1 ms of the 101.10 on both GEMMs [INFERENCE: if the offline reading holds for
+   the step's kernel]. After the microbenchmark prices the per-CTA fixed cost `f` (down,
+   K = 576) and the resident count `R`: `gain ≈ f x 30 x tiles x 40 / R`, with 30 down CTAs
+   fewer a tile, `tiles` 36 in lockstep and `G16` at sixteen prompts. [INFERENCE: an
+   illustration of the arithmetic, not a measurement: at `f` = 4 µs, `G16` = 100 and `R` = 48
+   (one resident CTA a SM), 120,000 CTAs fewer a step and 10.0 ms, the step 130.5 to about
+   120 ms (+8 % tok/s) at sixteen prompts, 3.6 ms at lockstep; the 10.0 is more than the
+   high-`G` reading allows.] Lower bound 0: the bytes do not change, and if `f` is a cost the
+   longer loop keeps (the gather, the store), nothing is saved.
 3. **Where.** `grouped_fp8_fp4_gemm`: the grid (`T.Kernel(T.ceildiv(N, block_N), tiles)`), the
    K loop and `load_weight_tile` / `tma_weight_tile`, the epilogue; a `bx_per_cta` parameter
    declared only for `down` in `MoeExpertsV41Plan.kernels()` (`late_down`, `down`), so the
@@ -184,28 +203,51 @@ persistent grid of exactly the resident CTAs (`R = 48 x` the occupancy the kerne
 budget allows), each looping over the `(bx, t)` pairs with the stage ring kept full across
 pairs, pays those once per resident CTA instead of once per live CTA.
 
+**Built and measured independently, not promoted** ("External validation"). A full-grid variant
+(`persistent_ctas = 96`, two CTAs on each of the 48 SMs, for `late_gate_up` and `late_down`)
+was bit-exact offline and on four Sparks; live it gained at one stream (`c1_thinking` +6.2 %)
+and on the aggregate of six sessions, and lost at every `c` row from `c4` up (`c8` -1.2 %,
+`c16` -1.7 %, `c32` -3.8 %), through the two risks item 4 names. That closes the direction as
+a full-grid kernel. It reopens only under three conditions, in items 3 to 6: gated to low `G`
+and small tiles; a grid that leaves the L2 prefetch kernel its SMs; the trigger after the
+first pair.
+
 1. **Trace evidence.** The live CTA count follows the tile count: 70,560 a step at lockstep
    (36 tiles, sixteen live rows each) and `1,960 x G16` at sixteen prompts (196,000 at the 100
-   the bandwidth bound leaves room for, 305,760 at 156), each with one or two live rows there.
-   What a per-CTA cost can claim is what each regime spends over its weight floor: 0.3 to
-   14.5 ms at lockstep and 0 to 36 ms at `c16 k=16` (section 1). Between drift and `k16` the
-   family adds 55.7 ms for the extra groups at a per-launch cost that is already 2.5 times
-   lockstep's.
-2. **Expected gain, from the trace.** Upper bound: the whole of each regime's time over its
-   floor, 0.3 to 14.5 ms at lockstep and 0 to 36 ms at `c16 k=16`, since a per-CTA fixed cost is
-   one reading of what that time is. After the microbenchmark: `gain ≈ f x (49 x tiles - R) x 40 / R`
-   with `f` the per-CTA cost, 49 a tile, `tiles` 36 in lockstep and `G16` at sixteen prompts.
-   [INFERENCE: an illustration of the arithmetic, not a measurement: at `f` = 4 µs and `R` = 48,
-   5.7 ms at lockstep (inside its 0.3 to 14.5) and 16 ms at `G16` = 100 (inside its 36).]
-   Lower bound 0: if the microbenchmark shows the down CTA's fixed cost is the drain (direction
-   A's), B adds nothing to A at `k16`; if lockstep runs within a few tenths of its floor, B
-   adds nothing at `k1`.
-3. **Where.** `grouped_fp8_fp4_gemm`'s grid and the body around the K loop (a `for t in
-   range(pid, tiles * n_blocks, grid)` walk over `TileExpert`, skipping `-1` without a drain);
-   `MoeExpertsV41Plan.kernels()` declaring the persistent variants for `late_gate_up` and
-   `late_down`; `layout_tiles` stays the bound the loop reads at run time, so the CUDA graph's
-   grid is a constant and `tiles` stays dynamic as it is today; `pdl.py` for a trigger that
-   fires once the first pair's K loop ends.
+   the bandwidth bound leaves room for, 268,520 at 137), each with one or two live rows there.
+   What a per-CTA cost can claim is what each regime spends over its weight floor: 0.0 to
+   14.0 ms at lockstep and 0 to 27.5 ms at `c16 k=16` (section 1, at 240.6 GB/s; 0.3 to 14.5
+   and 0 to 36 as first published). Of the second, the comment's measurement ("External
+   validation") leaves only the low-`G` part open: at `G >= 96` stock reads within 4-9 % of the
+   node's measured rate, and the full-grid variant measured below stock at `c16` and `c32`.
+   Between drift and `k16` the family adds 55.7 ms for the extra groups at a per-launch cost
+   that is already 2.5 times lockstep's.
+2. **Expected gain, from the trace and the measurement.** Upper bound: the whole of each
+   regime's time over its floor, 0.0 to 14.0 ms at lockstep and 0 to 27.5 ms at `c16 k=16`,
+   since a per-CTA fixed cost is one reading of what that time is. After the microbenchmark:
+   `gain ≈ f x (49 x tiles - R) x 40 / R` with `f` the per-CTA cost, 49 a tile, `tiles` 36 in
+   lockstep and `G16` at sixteen prompts. [INFERENCE: an illustration of the arithmetic, not a
+   measurement: at `f` = 4 µs and `R` = 48, 5.7 ms at lockstep (inside its 0.0 to 14.0) and
+   16 ms at `G16` = 100 (inside its 27.5; `G16` = 100 lies in the band where the comment read
+   stock at 91-96 % of the measured rate, and its full-grid variant measured -1.7 % at
+   `c16`).] Measured, a full grid at every `G` ("External validation"): -1.7 % at `c16`,
+   -3.8 % at `c32`, -1.2 % at `c8`, +6.2 % at `c1_thinking`, `sessions6` +4.8 % and +3.4 % on
+   the aggregate. Lower bound 0: if the microbenchmark shows the down CTA's fixed cost is the
+   drain (direction A's), B adds nothing to A at `k16`; if lockstep runs within a few tenths of
+   its floor, B adds nothing at `k1`.
+3. **Where, and the gate.** `grouped_fp8_fp4_gemm`'s grid and the body around the K loop (a
+   `for t in range(pid, tiles * n_blocks, grid)` walk over `TileExpert`, skipping `-1` without
+   a drain); `MoeExpertsV41Plan.kernels()` declaring the persistent variants for `late_gate_up`
+   and `late_down`; `layout_tiles` stays the bound the loop reads at run time, so the CUDA
+   graph's grid is a constant and `tiles` stays dynamic as it is today; `pdl.py` for a trigger
+   that fires once the first pair's K loop ends. The reopen conditions, from the comment: the
+   persistent kernel serves low `G` and small tiles alone, a live tile count under a threshold
+   the microbenchmark sets, with stock's kernel above it (the choice reads `tiles` on the
+   device, as the walk already does, so the CUDA graph's shape does not change); its grid is
+   capped under the 48 SMs, leaving the next layer's L2 prefetch kernel its two issuing CTAs
+   (`VLLM_L2_PREFETCH_GRID=2`, the promoted value in `config/cluster.json`;
+   `experiments/2026-10-06-prefetch-fill-rate/README.md`), not 96 CTAs on all of them; and its
+   `pdl.trigger()` goes out after the first pair, not at the end of the walk.
 4. **Risks.** Determinism and numerics as in A (the per-row K order is untouched; a CTA writes
    whole tiles). Memory: unchanged stage ring; the price is a longer-lived CTA holding its
    ring while it walks, which is the point. Scheduling: a persistent kernel must size its grid
@@ -215,12 +257,23 @@ pairs, pays those once per resident CTA instead of once per live CTA.
    a persistent grid does not starve a peer; the L2 prefetch kernel of the next layer is the
    one that overlaps today and must still get its SMs (it runs on 133 launches a step).
    PDL: the dependent's launch waits for the trigger; a persistent kernel must trigger early
-   (after its first pair), not at its end.
+   (after its first pair), not at its end. Both were met by the full-grid variant ("External
+   validation"): 96 CTAs held all 48 SMs for the walk and starved the next layer's L2 prefetch
+   kernel while `c16`/`c32` ran at 91-96 % of the node's measured rate, and a trigger at the
+   end of the loop delayed the dependent's overlap. The verdict there: at `G >= 96` a
+   full-grid persistent kernel "risks losing more from SM/prefetch starvation than it can
+   recover from CTA launch overhead".
 5. **Verification.** As A, plus the lockstep row as the primary target (`c16 k=1` read with
-   `--buckets 55,70`: the `< 55 ms` bucket's grouped GEMM against 18.43) and a check that the
-   L2 prefetch family's owned time (3.6-4.2 ms) does not grow.
-6. **Window.** Kernel-lab bundle 1.5 h (the walk and the PDL trigger want their own bit-exactness
-   and timing sweep); bind-mount screen 1.5 h; profile 0.5 h. About 3.5 h, 8 h with the gates.
+   `--buckets 55,70`: the `< 55 ms` bucket's grouped GEMM against 18.43); a check that the
+   L2 prefetch family's owned time (3.6-4.2 ms) and summed time (10.7-11.6 ms) do not grow
+   with the persistent kernel active; and the gate's proof: above the threshold the step's
+   grouped GEMM reads as stock's, launch for launch (`--grids`), with `c16` and `c32` as
+   must-not-regress rows (the full-grid variant's -1.7 % and -3.8 %). The comment's offline check is
+   the bundle's first half: 9/9 shapes eager and CUDA graph, `max_diff = 0.0`.
+6. **Window.** Kernel-lab bundle 2 h (the walk, the capped grid and the early trigger want
+   their own bit-exactness and timing sweep, and the gate's threshold is a sweep over the live
+   tile count at `G` in {6, 12, 24, 36, 48, 96}, the persistent and the stock kernel timed side
+   by side at each); bind-mount screen 1.5 h; profile 0.5 h. About 4 h, 8.5 h with the gates.
 
 ## Direction C: prefetch the live groups' down weights while gate/up runs, and keep them in L2
 
@@ -235,16 +288,33 @@ the device, after routing.
 1. **Trace evidence.** The L2 prefetch family is 3.6-4.2 ms owned and 10.7-11.6 ms summed a
    step at 133 launches (`c16-k16-steady.json`: 4.174 / 11.474 / 133.0); its windows prefetch
    the dense projections and the shared expert, never the routed weights. The lockstep row:
-   18.4 ms against a floor of 3.9 to 18.1 ms is latency a prefetch could hide when the live set
-   is small; at `k16` the live set (`G16 x 1.47 MB` a layer: 147 to 229 MB) is six to nine times
-   the L2.
-2. **Expected gain, from the trace.** Upper bound at lockstep: down's DRAM time for the live
-   experts (`G1 x 1.47 MB x 40`, 1.3 ms at six and 6.0 ms at 28) plus the latency it exposes,
-   inside the 0.3 to 14.5 ms the regime spends over its floor; say 0 to 6 ms a step at
-   `c16 k=1`. At `c16 k=16` prefetching moves reads, it does not remove them, so the bound is
-   the difference between the kernel's reached bandwidth and peak on down's share: 0 if the
-   microbenchmark reads the kernel near peak [INFERENCE]. Lower bound 0; a negative is possible
-   if the prefetches evict the dense weights the L2 prefetch family streamed.
+   18.4 ms against a floor of 4.4 to 18.4 ms (3.9 to 18.1 as first published) is time a
+   prefetch could hide when the live set is small; at `k16` the live set (`G16 x 1.47 MB` a
+   layer: 147 to 201 MB at `G16` = 100 to 137) is six to eight times the L2. The comment's
+   sweep ("External validation") splits the two cases by `G`: `down` at 75-163 GB/s, 31-68 %
+   of the measured 240.6, at `G` = 6-36, and the kernel at 219-232 GB/s, 91-96 %, at
+   `G >= 96`.
+2. **Expected gain, from the trace and the comment's sweep, in two cases.**
+   - *High `G` (`G >= 96`: sixteen prompts and up).* Stock reads 219-232 GB/s there, 91-96 %
+     of the measured 240.6, so all a prefetch can recover is 4-9 % of the family's time: 4.0
+     to 9.1 ms of the 101.10 at `c16 k=16`, on both GEMMs, and only if that share is DRAM
+     latency [INFERENCE]. The live down set, 147 to 201 MB a layer, is six to eight times the
+     L2, so what a prefetch can keep is a running window of about sixteen experts (16 x 1.47 MB
+     = 23.5 MB against 24 MiB), not the set. As first published this bound was "the difference
+     between the kernel's reached bandwidth and peak", unquantified.
+   - *Low `G` (6-36: lockstep and one stream).* `down` reads 75-163 GB/s there. Its DRAM time
+     at the measured rate for `G` live experts is `G x 1.47 MB x 40 / 240.6 GB/s` = `0.245 x G`
+     ms a step: 1.5 ms at six, 2.9 at 12, 5.9 at 24, 8.8 at 36 (1.3 and 6.0 at six and 28 as
+     first published). At 75-163 GB/s it takes `0.36 x G` to `0.79 x G` ms, so the room a
+     prefetch has is the difference, `0.12 x G` to `0.54 x G` ms a step: 0.7 to 3.2 ms at
+     `G` = 6, 1.4 to 6.5 at 12, 2.8 to 13.0 at 24, 4.2 to 19.5 at 36, all inside the lockstep
+     row's own 0.0 to 14.0 ms, which caps it at `G1 <= 25`. Which part of that room is DRAM
+     latency, the part a prefetch into L2 hides, and which is the down CTA's fill and drain
+     (direction A's), the comment does not say: that is item 6's measurement. "Say 0 to 6 ms a
+     step at `c16 k=1`" stands.
+
+   Lower bound 0; a negative is possible if the prefetches evict the dense weights the L2
+   prefetch family streamed.
 3. **Where.** The gate/up epilogue in `grouped_fp8_fp4_gemm` (`prefetch.global.L2` on the
    expert's down slabs, gated on `trigger_after_loop` so decode tiles alone do it), or a
    device-side plan in `l2_prefetch.py` keyed on `tile_expert` and issued between the two GEMMs
@@ -252,28 +322,186 @@ the device, after routing.
    per K block) makes an expert's down blocks forty contiguous ranges.
 4. **Risks.** No arithmetic changes: outputs and determinism untouched. Memory: none (a
    prefetch allocates nothing). The real risk is L2 contention with the dense L2 prefetch plans
-   (10.7-11.6 ms of streamed bytes a step) and with the gathered activations; a prefetch is a
-   hint, so the down GEMM's TMA loads (which name no cache policy) and the prefetches compete
-   for the same lines. PDL: a prefetch issued in the epilogue races the dependent's launch only
-   for resources, not for data.
+   (10.7-11.6 ms of streamed bytes a step) and with the gathered activations, and, at low `G`,
+   with gate/up's own stream (`G x 2.95 MB` a layer, twice `down`'s bytes) through the same L2
+   while the prefetched lines wait; a prefetch is a hint, so the down GEMM's TMA loads (which
+   name no cache policy) and the prefetches compete for the same lines. PDL: a prefetch issued
+   in the epilogue races the dependent's launch only for resources, not for data.
 5. **Verification.** Bit-exactness is given (no arithmetic change); verify the determinism gate
-   once all the same. Read `c16 k=1` with `--grids` (down's per-launch time against lockstep's
-   share) and the L2 prefetch family's owned time before and after; then `c16 k=16` for the
+   once all the same. The kernel-lab bundle reads first (item 6): `down`'s time a launch and
+   its bytes from DRAM at each `G`, with the prefetch and without, each beside the L2 prefetch
+   kernel on (`VLLM_L2_PREFETCH_GRID=2`, the promoted value) and off. Then on the dev arm
+   `c16 k=1` with `--grids` (down's per-launch time against lockstep's share) and the L2
+   prefetch family's owned and summed time before and after; then `c16 k=16` for the
    must-not-regress row.
-6. **Window.** Kernel-lab bundle 1 h (an L2 hit-rate probe on the down GEMM at `G = 6` with and
-   without the prefetch); bind-mount screen 1.5 h; profile 0.5 h. About 3 h, 7.5 h with the gates.
+6. **Window.** Kernel-lab bundle 1.5 h: `bundles/expert-rate` of
+   `experiments/2026-11-17-c1-floor-now` (FC1 and FC2 timed apart on cold weights at exactly
+   `N` distinct of the 384 experts) with a prefetch arm, at `G` in {6, 12, 24, 36, 48, 96} with
+   16 rows a group and with 1 and 2; bind-mount screen 1.5 h; profile 0.5 h. About 3.5 h, 8 h
+   with the gates.
+
+## External validation (2026-12-04)
+
+An independent build and measurement of section 1's bandwidth and of direction B was posted on
+this request: https://github.com/christopherowen/spark-ds41f/pull/1354#issuecomment-7408941587
+(`mjjjjaazing`, 2026-12-04). It is an external implementation in an external environment: a
+persistent-CTA TileLang variant of `late_gate_up` and `late_down` (`1126-moe-persistent`),
+offline on one GB10 node (`spark-gold-1`, 48 SMs) and live on four DGX Sparks (`tp4-ring`, image
+`spark-ds41f:1126`, 1M ctx, 16.5 GiB KV). This site built, ran and checked none of it: every
+number under "What was measured" is the comment's, quoted as posted, and this site's own records
+are the 1129 arm (section 0). What transfers is the direction of a reading, not its size.
+
+### What was measured
+
+- **The node's bandwidth on 256 MiB buffers:** 224.7 GB/s copy and 240.6 GB/s pure-read sum,
+  "lower than the 273 GB/s theoretical spec sheet figure": the specification is 13.5 % above
+  the pure-read rate and 21.5 % above the copy. This repository's own earlier reading is higher
+  (`experiments/2026-11-17-c1-floor-now/README.md`: FC1's marginal rate 266.6 GB/s at six rows,
+  FC2 265 and a plain `torch.sum` 248 to 254, measured on other kernels). Section 1 is restated
+  at 240.6 GB/s, the lowest measured rate and the one the comment's percentages are against; at
+  266.6 GB/s the floors would be `0.664 x G` ms, 27 experts at lockstep and 152 at sixteen
+  prompts.
+- **Stock `1126`'s `moe_grouped_fp8_fp4_gemm`, effective weight bandwidth:** at `G >= 96` (the
+  "high-diversity `c16`/`c32` regime") 219-232 GB/s, 91-96 % of the measured pure-read rate; at
+  `G = 6-36` (the "low-G / `c1`–`c6` regime") `down` drops to 75-163 GB/s, 31-68 % of it,
+  "where per-CTA launch/pipeline/barrier overhead is real". The comment gives nothing between 36
+  and 96, nor its rows a group.
+- **The direction B variant:** bit-exact (`max_diff = 0.0`) on 9/9 eager and CUDA-graph shapes
+  offline; `quality.py` 22/40 with stock's digest `96ecea5a5fa4d17c`, 0 errors; `MemAvailable`
+  14.4-16.0 GiB. The live Gate 3 A/B, stock against persistent, as posted:
+
+  | Metric | Stock `1126` | `1126-moe-persistent` | Delta |
+  | --- | ---: | ---: | ---: |
+  | `quality.py` | `22/40` (`96ecea5a5fa4d17c`) | `22/40` (`96ecea5a5fa4d17c`) | bit-exact, `0` err |
+  | `sessions6` r1 (per-req / agg) | `40.30` / `197.9` | **`41.11` / `207.4`** | **`+2.0%` / `+4.8%`** |
+  | `sessions6` r2 (per-req / agg) | `41.62` / `211.8` | `41.33` / **`219.0`** | `-0.7%` / **`+3.4%`** |
+  | `c1_code` | `129.9` | `130.6` | `+0.6%` |
+  | `c1_prose` | `70.8` | `69.1` | `-2.4%` |
+  | `c1_thinking` | `102.1` | **`108.4`** | **`+6.2%`** |
+  | `c1_copy_edit` | `256.6` | `253.4` | `-1.3%` |
+  | `c4` agg | `211.2` | `210.9` | `-0.1%` |
+  | `c8` agg | `274.5` | `271.1` | `-1.2%` |
+  | `c16` agg | `374.1` | `367.7` | **`-1.7%`** |
+  | `c32` agg | `514.9` | `495.2` | **`-3.8%`** |
+  | `128K` cold prefill | `8,373` | **`8,563`** | **`+2.3%`** |
+  | `short_behind_128k` TTFT | `3.41 s` | **`2.89 s`** | **`-15.2%`** |
+
+- **Verdict: No-Promote**, for the two risks of direction B's item 4, both met:
+  `persistent_ctas = 96` "pins all 48 SMs for the full persistent walk", starving the next
+  layer's L2 prefetch kernel (`VLLM_L2_PREFETCH_GRID=2`) while `c16`/`c32` run at 91-96 % of
+  the measured rate; and a `pdl.trigger()` fired "at the end of the persistent loop instead of
+  after the first tile pair". The comment's recommendation: at `G >= 96` a full-grid persistent
+  kernel "risks losing more from SM/prefetch starvation than it can recover from CTA launch
+  overhead"; if revisited, gate it strictly to low `G` / small-tile regimes, or cap its grid
+  occupancy under 48 SMs (leaving headroom for `VLLM_L2_PREFETCH_GRID=2`), with an early
+  first-pair `pdl.trigger()`. Direction B's items 3 to 6 are rewritten to those three
+  conditions.
+
+### Section 1's numbers, as first published and as restated
+
+| Number | At 273 GB/s (as first published) | At 240.6 GB/s | Arithmetic at 240.6 |
+| --- | ---: | ---: | --- |
+| One live expert's weight floor a step | `0.648 x G` ms | `0.736 x G` ms | `177 MB / 240.6 GB/s` = 0.736 ms |
+| Lockstep: live experts 18.43 ms admits at most | 28 | 25 | `18.43 x 240.6 / 177` = 25.05, floored |
+| Lockstep floor | 3.9 to 18.1 ms | 4.4 to 18.4 ms | `6 x 0.736` = 4.41; `25 x 0.736` = 18.39 |
+| Lockstep: not weights | 0.3 to 14.5 ms | 0.0 to 14.0 ms | `18.43 - 18.39` = 0.04; `18.43 - 4.41` = 14.02 |
+| `c16 k=16`: live experts 101.10 ms admits at most | 156 (155.9, rounded up) | 137 | `101.10 x 240.6 / 177` = 137.5, floored |
+| `c16 k=16` floor at `G16` = 100 | 65 ms | 74 ms | `100 x 0.736` = 73.6 |
+| `c16 k=16`: not weights | 0 to 36 ms (`G16` = 100 to 156) | 0 to 27.5 ms (`G16` = 100 to 137) | `101.10 - 73.6` = 27.5 |
+
+The directions' estimates:
+
+| Estimate | As first published | Now | Why |
+| --- | --- | --- | --- |
+| A, upper bound: down's share of the time over the floor | 0 to 14.5 ms at lockstep, 0 to 36 ms at `c16 k=16` | 0.0 to 14.0 ms, 0 to 27.5 ms | the floor at 240.6 GB/s |
+| A, the illustration at `f` = 4 µs and `R` = 48 | 10.0 ms at `G16` = 100 (the step 130.5 to about 120 ms, +8 % tok/s), 3.6 ms at lockstep | unchanged | no bandwidth in it |
+| A, where the gain can be | every `G` | low `G`: the comment reads `down` at 75-163 GB/s for `G` = 6-36; at `G >= 96` at most 4.0 to 9.1 ms of the 101.10, on both GEMMs | the comment's sweep |
+| B, upper bound | 0.3 to 14.5 ms at lockstep, 0 to 36 ms at `c16 k=16` | 0.0 to 14.0 ms, 0 to 27.5 ms | the floor at 240.6 GB/s |
+| B, measured | - | `-1.7 %` at `c16`, `-3.8 %` at `c32`, `-1.2 %` at `c8`, `+6.2 %` at `c1_thinking`, `sessions6` aggregate `+4.8 %` and `+3.4 %` | the comment's A/B |
+| C, at lockstep: `down`'s DRAM time at the rate | 1.3 ms at six experts, 6.0 ms at 28; "say 0 to 6 ms" | 1.5 ms at six, 6.1 ms at 25; say 0 to 6 ms, unchanged | `G x 1.47 MB x 40 / 240.6 GB/s` |
+| C, at `c16 k=16` | "the difference between the kernel's reached bandwidth and peak", unquantified | 4.0 to 9.1 ms, on both GEMMs | stock at 91-96 % of the measured rate at `G >= 96` |
+| C, at low `G` | - | `0.12 x G` to `0.54 x G` ms a step: 0.7 to 3.2 ms at `G` = 6, 2.8 to 13.0 at 24, 4.2 to 19.5 at 36 | `down` at 75-163 GB/s against 240.6 |
+| C, the live down set at `k16` | 147 to 229 MB a layer, six to nine times the L2 | 147 to 201 MB, six to eight times | `G16` = 100 to 137 |
+| The stop rule ("Order", item 2) | within 15 % of 273 GB/s | within 15 % of 240.6 GB/s; met at `G >= 96`, where stock is within 4-9 % | the comment's sweep |
+
+### `G` here and `G` in the comment
+
+Here `G` is the number of live expert groups a GEMM serves (section 1). The comment does not
+define its `G`; it ties its two bands to concurrency (`G = 6-36` for `c1`-`c6`, `G >= 96` for
+`c16`/`c32`). Read as this plan's `G`, the live groups of the kernel's layout, no conversion is
+needed at the kernel, and the bands sit on this site's loads only where section 1's bound puts
+them: lockstep (six tokens, at any stream count) is `G` = 6-36 by routing and at most 25 by the
+measured 18.43 ms; one prompt in drift at most 61 (`45.38 x 240.6 / 177`); sixteen prompts at
+most 137; the archived 8-stream, 8-prompt step at most 89 (`65.935 x 240.6 / 177`). The tie to
+concurrency does not transfer as it stands, because here `G` follows the distinct tokens a step,
+not the streams: this repository's bench points are one prompt on N streams (`docs/lab.md`,
+"What the rules guard against"), lockstep for their first request at any N. The comment does
+not say which kind its `c` rows are, nor its rows a group or the sweep points inside either
+band. **The kernel-level quantity aligns if the comment's `G` counts live groups; the pairing
+of bands with loads does not align, and is not applied here.**
+
+### Where this site's production falls
+
+The archived records hold step lengths, not a count of `G`:
+
+- Production read 102-135 ms a step at 6-9 streams, with prompts of p50 98K tokens (the
+  token-diversity report, its opening question and section 3; the fit behind it, about
+  `25 + 10.5 x streams` ms, is that report's, and the production logs are not among the three
+  records it reads).
+- Against distinct prompts at 16 streams the step is 47.27 ms in lockstep, 69.7 ms over the
+  one-prompt window, 115.0 ms at two prompts, 127.5 at four, and flat at 128-133 ms from there
+  to 256 (report section 1.1; section 0 here). At 8 streams with 8 prompts the steady decode
+  step is 87.9 ms, 65.9 of them the grouped GEMM, and the scan's step is 88.9 ms at no context
+  and 100.8 ms at 131K a stream (report sections 1.1 and 2, the `c8-ctx0` row;
+  `experiments/2026-11-30-step-attribution/README.md` on the fork reads 88.5 and 101.0 ms).
+- The plan's derivation (section 1): a stream's six rows are six positions, so 6-9 streams are
+  36-54 rows, and `G` is 6-36 only where those rows repeat six tokens.
+
+Three statements, each with its basis.
+
+1. **Production is not the lockstep regime.** [INFERENCE: its step is 102-135 ms where a
+   one-prompt load reads 47 ms in lockstep and 70 ms over a window; the report's section 3 sets
+   it beside traffic in which every stream is a different conversation; and the low end of its
+   range is the archived 8-stream, 8-prompt step with 131K of context a stream (100.8-101.0
+   ms).] Its rows are 36-54 different tokens, so `G` there is not held under 36.
+2. **Its `G` is bounded from above only:** 89 a layer-pass, from the archived 8-stream, 8-prompt
+   profile at 240.6 GB/s (`65.935 x 240.6 / 177` = 89.6) [INFERENCE: if the kernel were purely
+   bandwidth-bound], 81 to 86 at the comment's 219-232 GB/s. Below the comment's `G >= 96` band
+   if its `G` is this plan's; above its 6-36 band only by statement 1. **The archive cannot
+   place production inside either band, and the comment reports nothing between them.** The
+   135 ms end of production's range is above every archived 8-stream point and inside the
+   16-stream flat band; no per-step trace of production is archived, so what makes it up is
+   not determinable from the records.
+3. **Direction B's No-Promote is consistent with this site's production.** The comment's
+   variant won where the load is one stream (`c1_thinking` +6.2 %) and on the aggregate of six
+   sessions (`sessions6` +4.8 % and +3.4 %; per request +2.0 % and -0.7 %), and lost at every
+   `c` row from `c4` up (`c8` -1.2 %). Production is 6-9 streams of the many-token regime
+   (statement 1), so its nearest rows in the comment are `c8`, a loss, and `sessions6`, a gain
+   on the aggregate alone, and the comment does not say what `sessions6` carries: the archive
+   cannot claim B a gain at production's shape, and the lockstep gain does not reach it.
+   [INFERENCE: nor is the loss's mechanism a property of high `G`: a grid that holds every SM
+   displaces the next layer's L2 prefetch kernel in every regime, and on this site that family
+   runs 133 launches and 3.6-4.2 ms owned a step in all three regimes of section 0.]
 
 ## Order, and what would stop each
 
 1. Section 1's reading of the traces on the head (no window): the gate/up and down shares. If
    down carries less than a third of the 82.7 ms, A's bound is under 28 ms and B and C move up.
 2. The counter and the microbenchmark (one hour of a window): `G1`, `G16`, `f` and `R`. They
-   turn every bound above into a number; if the kernel already runs within 15 % of 273 GB/s at
+   turn every bound above into a number; if the kernel already runs within 15 % of 240.6 GB/s at
    `G16`, no kernel-side direction recovers more than that 15 % at sixteen prompts, and the
    lever is then the number of rows a step asks the target to verify (the draft depth, which the
    2026-12-01 screen found negative) or the sharding of experts across ranks, which is a
    deployment change.
-3. A, then B on top of it (the same loop restructure serves both), C last.
+   The comment's sweep ("External validation") has read this at `G >= 96` on one node: within
+   4-9 %. There it leaves A and C 4.0 to 9.1 ms of the 101.10 at most, and B's full-grid variant
+   measured below stock; open are `G` = 37-95, where section 1's bound puts this site's
+   8-stream step, and the split of `down`'s missing bandwidth at low `G` between latency (C)
+   and the per-CTA fill and drain (A).
+3. A at low `G` first and C's low-`G` probe beside it, since they are two readings of the same
+   slack and the probe's result picks between them (latency a prefetch hides: C; fill and
+   drain: A). B last, and only under its three conditions (items 3 to 6): its full-grid form
+   measured below stock at every `c` row from `c4` up.
 
 Each direction is one patch, one variable, screened by bind mount on the dev arm before any
 image is built; every screen keeps its unfavourable runs. Nothing in this plan changes what a
@@ -287,9 +515,13 @@ gate are the two doors every variant passes before a timing is read.
 - `G` per GEMM per step in the three regimes: a counter in the engine, a boot of the dev arm.
 - The per-CTA cost `f`, the resident count `R` and the reached bandwidth of the current kernel
   at each `G`: a kernel-lab bundle on one node (`scripts/lab.py kernel-local`, which refuses
-  beside a running serving container).
+  beside a running serving container). The comment's sweep gives the reached bandwidth at
+  `G` = 6-36 and `G >= 96` on one node; `f`, `R` and the band between are open.
 - Every gain: a bind-mount screen on the dev arm, two boots, the loads of the 2026-12-01 profile
   (`k1` with the lockstep round, `k16`, `k8`), read with `scripts/step_cost.py`.
+- `down`'s missing bandwidth at low `G`, latency or pipeline, and direction B's gate threshold:
+  the `expert-rate` bundle with a prefetch arm at `G` in {6, 12, 24, 36, 48, 96} (direction C,
+  item 6).
 - The determinism gate and the release suites of any variant that is kept.
 
 ## Sources
@@ -297,6 +529,9 @@ gate are the two doors every variant passes before a timing is read.
 The kernel's description reads `vllm/models/deepseek_v4_1/tilelang/moe.py` as this repository's
 series leaves it (`patches/vllm/0029-deepseek-v41-tilelang-kernels.patch` creates the file;
 candidate-71's 0864 and 0865 are its last changes) and `l2_prefetch.py` beside it; the hardware
-numbers are `docs/fundamentals.md`; the step's six rows a stream are the step annotations of the
-archived summaries and the drafter-less arm of `experiments/2026-11-30-step-attribution/` (fork
-`aotsukiqx/upstream-pkg-tilelang` @ `b9f0aa349`).
+numbers are `docs/fundamentals.md` and, for the measured rates, "External validation"; the
+step's six rows a stream are the step annotations of the archived summaries and the drafter-less
+arm of `experiments/2026-11-30-step-attribution/` (fork `aotsukiqx/upstream-pkg-tilelang` @
+`b9f0aa349`). The external numbers are the review comment of 2026-12-04 on this request, quoted
+as posted; `VLLM_L2_PREFETCH_GRID` is what `experiments/2026-10-06-prefetch-fill-rate/README.md`
+says it is, the number of the L2 prefetch kernel's issuing CTAs.
