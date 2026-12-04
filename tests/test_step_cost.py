@@ -122,6 +122,7 @@ class TheReportReadmeTables(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.readme = REPORT.read_text(encoding="utf-8")
+        cls.prose = " ".join(cls.readme.split())
         cls.span = summary("c16-k1-lockstep-A-by-span.json")
         cls.k16 = summary("c16-k16-steady.json")
 
@@ -154,9 +155,28 @@ class TheReportReadmeTables(unittest.TestCase):
                 self.assertEqual(round(launches), launches_expected)
                 self.assertLessEqual(max(ms for name, ms in owned.items()
                                           if name != "MoE grouped GEMM" and name not in self.NAMED), rest)
+        # The answer, over the same three rows: the collectives move 3.05 ms (10.92 to 13.96 ms a
+        # step) and every other family at most 2.30 ms (the dense GEMM, 5.53 to 7.83).
+        tables = [row[1] for row in rows]
+        low, high = min(table["collectives"] for table in tables), max(table["collectives"] for table in tables)
+        self.assertEqual((round(low, 2), round(high, 2), round(high - low, 2)), (10.92, 13.96, 3.05))
+        moved = {name: max(table[name] for table in tables) - min(table[name] for table in tables)
+                 for name in tables[0] if name not in ("MoE grouped GEMM", "collectives")}
+        self.assertEqual((max(moved, key=moved.get), round(max(moved.values()), 2)), ("dense GEMM", 2.30))
+        dense = (min(table["dense GEMM"] for table in tables), max(table["dense GEMM"] for table in tables))
+        self.assertIn(f"({low:.2f} to {high:.2f} ms a step)", self.prose)
+        self.assertIn(f"at most 2.30 ms (the dense GEMM, {dense[0]:.2f} to {dense[1]:.2f})", self.prose)
+        # Section 2: drafter + verification is 0.50 / 0.64 / 0.78 over the three buckets.
+        pairs = [(bucket["owned_ms"]["speculative verification"], bucket["owned_ms"]["drafter (dspark)"])
+                 for bucket in self.span["buckets"]]
+        self.assertEqual([tuple(round(ms, 2) for ms in (verification + drafter, verification, drafter))
+                          for verification, drafter in pairs], [(0.50, 0.28, 0.22), (0.64, 0.38, 0.26), (0.78, 0.48, 0.30)])
+        self.assertIn("(" + " / ".join(f"{verification + drafter:.2f}" for verification, drafter in pairs) + " here: "
+                      + ", ".join(f"{verification:.2f} + {drafter:.2f}" for verification, drafter in pairs) + ")", self.prose)
 
     def test_the_step_growth_sentence(self):
-        diff = step_cost.diff_reports(summary("c16-k1-steady.json"), summary("c16-k16-steady.json"), 25, "c16-k1", "c16-k16")
+        a, b = summary("c16-k1-steady.json"), summary("c16-k16-steady.json")
+        diff = step_cost.diff_reports(a, b, 25, "c16-k1", "c16-k16")
         gemm = next(row for row in diff["kernels"] if row["name"] == "moe_grouped_fp8_fp4_gemm_kernel")
         # The step grows by 45.59 ms and the grouped GEMM by 46.41 ms.
         self.assertEqual((round(diff["check"]["window_ms"], 2), round(gemm["b_owned"] - gemm["a_owned"], 2)), (45.59, 46.41))
@@ -168,6 +188,16 @@ class TheReportReadmeTables(unittest.TestCase):
                                  if row["name"] != "moe_grouped_fp8_fp4_gemm_kernel"), 0.35)
         self.assertEqual(round(diff["check"]["idle_ms"], 2), 0.09)
         self.assertEqual(round(diff["check"]["kernels_ms"] + diff["check"]["idle_ms"], 2), round(diff["check"]["window_ms"], 2))
+        # The README names the two windows the 45.59 ms is read between: each load's sixteen-stream
+        # decode steps as a whole (165 and 79), not the by-span table's drift bucket, 296 steps of
+        # another trace of the one-prompt load (81.41 ms, which would read 49.11).
+        drift = summary("c16-k1-lockstep-A-by-span.json")["buckets"][2]
+        self.assertEqual((a["steps"]["count"], b["steps"]["count"]), (165, 79))
+        self.assertEqual((round(a["per_step"]["window_ms"], 2), round(b["per_step"]["window_ms"], 2)), (84.93, 130.52))
+        self.assertEqual((drift["steps"], round(drift["mean_span_ms"], 2), round(b["per_step"]["window_ms"] - drift["mean_span_ms"], 2)),
+                         (296, 81.41, 49.11))
+        self.assertIn(f"the first table's `c16-k1` ({a['steps']['count']} steps, {a['per_step']['window_ms']:.2f} ms)", self.prose)
+        self.assertIn(f"`c16-k16` ({b['steps']['count']} steps, {b['per_step']['window_ms']:.2f} ms)", self.prose)
 
     def test_the_context_pair(self):
         pair = summary("diff-c8-ctx0-vs-ctx32K-steady8.json")

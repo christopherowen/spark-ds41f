@@ -8,12 +8,13 @@ for the same shapes?
 stream writes the same token of the same text, 81 ms once the streams write that text at
 different positions, and 131 ms with sixteen different prompts. The whole difference is one
 kernel, the target's MoE grouped GEMM (`moe_grouped_fp8_fp4_gemm_kernel`, 86 launches a step):
-18.4, 45.4 and 101.1 ms a step, at a launch count that does not move (about 1,515 a step), with
-every other kernel family within 3 ms over the whole range and the GPU idle for none of the step.
-The cost follows how many different tokens the step carries, not how many tokens there are, how
-many streams, or how long the contexts are. A load whose streams all write one prompt never
-enters the expensive regime, and an instrument built on one prompt repeated on N streams, or on
-fixed shapes without text, cannot show it.
+18.4, 45.4 and 101.1 ms a step, at a launch count that does not move (about 1,515 a step); over
+those three steps the collectives move 3.05 ms (10.92 to 13.96 ms a step), every other family
+at most 2.30 ms (the dense GEMM, 5.53 to 7.83), and the GPU is idle for none of the step. The
+cost follows how many different tokens the step carries, not how many tokens there are, how many
+streams, or how long the contexts are. A load whose streams all write one prompt never enters
+the expensive regime, and an instrument built on one prompt repeated on N streams, or on fixed
+shapes without text, cannot show it.
 
 This is a report on three recorded runs, not a new measurement: the step scan and the attribution
 of 2026-11-30 and the torch profile of 2026-12-01, all on the spark-eb1a site's arm of
@@ -81,18 +82,27 @@ busy time.
 | `c16-k1`, drift phase (same text, different positions) | 296 | 81.41 | **45.38** | 13.96, 7.83, 3.64, 4.17, the rest under 2.8 | 1,512 |
 | `c16-k16` (sixteen prompts) | 79 | 130.52 | **101.10** | 12.24, 5.53, 2.67, 4.17, the rest under 2.7 | 1,517 |
 
-Steps of intermediate length (188 of 63.12 ms) read 30.99 ms. Between the drift phase of
-`c16-k1` and `c16-k16` the step grows by 45.59 ms and the grouped GEMM by 46.41 ms (0.64 to 1.18 ms
-a launch at 85.9 to 86.0 launches a step); no other kernel moves by more than 0.35 ms, the idle
-moves by 0.09 ms, and `Σ kernel Δ + idle Δ = window Δ` to the millisecond. The same kernel
-carries the target's 41 ms of section 1.2: at sixteen prompts against one, without a drafter, the
-grouped GEMM answers 16 rows instead of 16 identical ones [INFERENCE: the launch counts say the
-grouped GEMM is the target's; no drafter-less trace was taken].
+Steps of intermediate length (188 of 63.12 ms) read 30.99 ms. The 45.59 ms is read between each
+load's sixteen-stream decode steps as a whole (the A and B of the first table in section 2), not
+between two rows of the table above: those `c16-k1` rows come from the trace that holds the
+lockstep phase, while the first table's `c16-k1` (165 steps, 84.93 ms) is another window of the
+same load, one that fell in its drift phase. From it to `c16-k16` (79 steps, 130.52 ms) the step
+grows by 45.59 ms and the grouped GEMM by 46.41 ms (0.64 to 1.18 ms a launch at 85.9 to 86.0
+launches a step); no other kernel moves by more than 0.35 ms, the idle moves by 0.09 ms, and
+`Σ kernel Δ + idle Δ = window Δ` to the millisecond. The same kernel carries the target's 41 ms
+of section 1.2: at sixteen prompts against one, without a drafter, the grouped GEMM answers 16
+rows instead of 16 identical ones [INFERENCE: the launch counts say the grouped GEMM is the
+target's; no drafter-less trace was taken].
 
 The context pair says what the 13 ms of section 1.1 is not: the steady 8-stream decode step costs
 87.90 ms at no context and 88.48 ms at 32K per stream (attention +0.28, collectives +0.88,
 grouped GEMM -1.43), so the decode step does not carry it; the restart prefill over the cached
-document does (a mixed step of 94-241 ms of GPU work against 85-118 ms, one per restart).
+document does: a mixed step (a restart's prefill beside the decode, one per restart) spans 94-241
+ms at 32K against 85-118 ms at no context, the GPU busy on average for 172 of the 176 ms it takes
+at 32K and for 98.5 of 99.2 ms at no context (`kinds-c8-ctx32K.json` and `kinds-c8-ctx0.json`
+under `experiments/2026-12-01-profile/receipts/analysis/` on fork
+`aotsukiqx/upstream-pkg-tilelang` @ `b9f0aa349`; the 32K figures leave out one restart that
+stalled for 2,367 ms with 155 ms of kernels).
 
 ## 2. The tables, regenerated from the archived summaries
 
@@ -187,7 +197,7 @@ A = c8-ctx0 (142 steps, 87.895 ms a step), B = c8-ctx32K (75 steps, 88.484 ms a 
 
 (The lockstep trace's 685 steps average both phases; its first bucket, 201 steps at 47.27 ms, is
 the lockstep row of the table before.) The profile's README lists the same rows in another order
-and merges two families into `drafter + verification` (0.51 / 0.64 / 0.78 here: 0.28 + 0.23,
+and merges two families into `drafter + verification` (0.50 / 0.64 / 0.78 here: 0.28 + 0.22,
 0.38 + 0.26, 0.48 + 0.30); every number is one of these tables.
 The text tables the window printed are regenerated the same way without `--markdown`; the flags
 that printed each receipt (`--top 25` for the differences, `--count 8` for the single-trace
