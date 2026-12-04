@@ -1750,7 +1750,7 @@ index 32f93ff03..d37ee8648 100644
          self._unreserve_parked(request)
          self._set_kv_fetch_stage(request, None)
          connector_delay_free_blocks, kv_xfer_params = self._connector_finished(request)
-@@ -3437,13 +3851,25 @@ class Scheduler(SchedulerInterface):
+@@ -3437,6 +3851,15 @@ class Scheduler(SchedulerInterface):
          return len(self.requests) > (num_running + num_waiting)
  
      def _needs_no_more_steps(self, request: Request) -> bool:
@@ -1766,18 +1766,7 @@ index 32f93ff03..d37ee8648 100644
          return (
              request.num_output_placeholders > 0
              # Placeholders are included in num_computed_tokens; subtract them
-             # and add the tokens in-flight steps are sure to produce, so no
-             # further steps are needed even if all drafts are rejected.
-             and request.num_computed_tokens
--            + (1 + self._min_in_flight_output_tokens(request))
-+            + (
-+                (0 if self.sink_rejection else 1)
-+                + self._min_in_flight_output_tokens(request)
-+            )
-             - request.num_output_placeholders
-             >= request.num_prompt_tokens + request.max_tokens
-         )
-@@ -3559,6 +3985,7 @@ class Scheduler(SchedulerInterface):
+@@ -3559,6 +3982,7 @@ class Scheduler(SchedulerInterface):
          cudagraph_stats: CUDAGraphStat | None = None,
          perf_stats: PerfStats | None = None,
          ec_connector_stats: ECConnectorStats | None = None,
@@ -1785,7 +1774,7 @@ index 32f93ff03..d37ee8648 100644
      ) -> SchedulerStats | None:
          if not self.collect_stats:
              return None
-@@ -3597,6 +4024,7 @@ class Scheduler(SchedulerInterface):
+@@ -3597,6 +4021,7 @@ class Scheduler(SchedulerInterface):
              connector_prefix_cache_stats=connector_prefix_cache_stats,
              kv_cache_eviction_events=eviction_events,
              spec_decoding_stats=spec_stats,
@@ -1793,7 +1782,7 @@ index 32f93ff03..d37ee8648 100644
              kv_connector_stats=connector_stats_payload,
              cudagraph_stats=cudagraph_stats,
              perf_stats=perf_stats,
-@@ -3611,10 +4039,10 @@ class Scheduler(SchedulerInterface):
+@@ -3611,10 +4036,10 @@ class Scheduler(SchedulerInterface):
          num_accepted_tokens: int,
          num_verified_tokens: int,
      ) -> SpecDecodingStats | None:
@@ -1807,7 +1796,7 @@ index 32f93ff03..d37ee8648 100644
          spec_decoding_stats.observe_draft_stats_per_req(
              num_draft_tokens=num_draft_tokens,
              num_accepted_tokens=num_accepted_tokens,
-@@ -3770,7 +4198,12 @@ class Scheduler(SchedulerInterface):
+@@ -3770,7 +4195,12 @@ class Scheduler(SchedulerInterface):
          ).issubset(self.connector.get_loaded_kv_cache_group_ids(request))
  
      def _mark_prefix_replay(
@@ -1821,7 +1810,7 @@ index 32f93ff03..d37ee8648 100644
      ) -> int:
          """Record where a prefix hit's replay starts and return the number of
          hit tokens to recompute; the caller rewinds the computed count by it.
-@@ -3785,7 +4218,10 @@ class Scheduler(SchedulerInterface):
+@@ -3785,7 +4215,10 @@ class Scheduler(SchedulerInterface):
          if window_loaded:
              request.replay_start = 0
              return 0
@@ -1833,7 +1822,7 @@ index 32f93ff03..d37ee8648 100644
          request.replay_start = num_hit_tokens - num_replay_tokens
          return num_replay_tokens
  
-@@ -3895,19 +4331,48 @@ class Scheduler(SchedulerInterface):
+@@ -3895,19 +4328,48 @@ class Scheduler(SchedulerInterface):
          # KV Connector:: update recv and send status from last step.
          for req_id in kv_connector_output.finished_recving or ():
              logger.debug("Finished recving KV transfer for request %s", req_id)

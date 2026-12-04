@@ -1155,7 +1155,17 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
                 if ced_boundary_event is None:
                     ced_boundary_event = torch.cuda.Event(blocking=True)
                     self._ced_boundary_event = ced_boundary_event
-        with kernels.async_sinkhorn(use_async_sinkhorn):
+        suppress_l2pf = (
+            l2_prefetch.ENABLED
+            and full_num_tokens > l2_prefetch._l2pf._MAX_TOKENS
+            and not torch.cuda.is_current_stream_capturing()
+        )
+        if suppress_l2pf:
+            l2_prefetch.maybe_reset_persisting_l2(full_num_tokens)
+        with (
+            kernels.async_sinkhorn(use_async_sinkhorn),
+            l2_prefetch.suppress_for_step(suppress_l2pf),
+        ):
             for idx, layer in enumerate(
                 islice(self.layers, self.start_layer, self.end_layer),
                 start=self.start_layer,

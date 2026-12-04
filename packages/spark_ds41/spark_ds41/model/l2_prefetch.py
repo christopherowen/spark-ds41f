@@ -60,6 +60,7 @@ Environment:
 
 from __future__ import annotations
 
+import contextlib
 import os
 
 import torch
@@ -400,8 +401,33 @@ def kernel_calls() -> list:
     ]
 
 
+_suppressed: bool = False
+
+
+@contextlib.contextmanager
+def suppress_for_step(suppressed: bool):
+    """Suppress L2 prefetch issues for the duration of a large prefill forward.
+
+    During a CED prefill step whose input chunk exceeds ``_MAX_TOKENS``,
+    compaction at the encoder/decoder boundary reduces the active row count to
+    the small decoder tail (1..128 rows). Without step-level suppression, every
+    decoder layer would issue eager L2 prefetch kernels and dirty persisting L2
+    even though the step is a compute-bound prefill chunk.
+    """
+    global _suppressed
+    if not suppressed:
+        yield
+        return
+    prev = _suppressed
+    _suppressed = True
+    try:
+        yield
+    finally:
+        _suppressed = prev
+
+
 def issue(plan: _l2pf.L2PrefetchPlan | RowBandPlans | None, num_tokens: int) -> None:
-    if not ENABLED:
+    if not ENABLED or _suppressed:
         return
     if num_tokens > _l2pf._MAX_TOKENS:
         maybe_reset_persisting_l2(num_tokens)
