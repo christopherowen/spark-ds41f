@@ -1,0 +1,38 @@
+{
+  "baseline_image": "spark-ds41f:1126",
+  "stacked_on_pr": 1361,
+  "topology": "4x DGX Spark GB10 tp4-ring (1M ctx, 16.5 GiB KV)",
+  "quality_digest": "96ecea5a5fa4d17c",
+  "quality_pass": "22/40",
+  "env": {
+    "SPARK_DS41F_COPY_SHORT_MIN_MATCH": "8",
+    "SPARK_DS41F_COPY_SHORT_MAX_REQS": "2",
+    "SPARK_DS41F_COPY_SHORT_INITIAL_DRAFTS": "12"
+  },
+  "runs": {
+    "stock-1126": {
+      "s6_r1_agg": 197.9, "s6_r2_agg": 211.8,
+      "c1_code": 129.9, "c1_prose": 70.8, "c1_think": 102.1, "c1_edit": 256.6, "c1_refac": 168.3,
+      "c4": 211.2, "c8": 274.5, "c16": 374.1, "c16_prose": 245.8, "c16_code": 349.1, "c32": 514.9,
+      "pf128k": 8373.1, "short_128k": 3.41
+    },
+    "exp7a-short8-init8": {
+      "s6_r1_agg": 205.3, "s6_r2_agg": 221.5,
+      "c1_code": 136.4, "c1_prose": 71.5, "c1_think": 106.5, "c1_edit": 341.8, "c1_refac": 191.4,
+      "c4": 217.9, "c8": 273.5, "c16": 221.1, "c16_prose": 245.6, "c16_code": 345.3, "c32": 525.0,
+      "pf128k": 8611.2, "short_128k": 2.905
+    },
+    "exp7b-short8-init12-b1": {
+      "s6_r1_agg": 205.7, "s6_r2_agg": 222.3,
+      "c1_code": 142.3, "c1_prose": 70.5, "c1_think": 102.2, "c1_edit": 347.1, "c1_refac": 180.2,
+      "c4": 215.1, "c8": 279.3, "c16": 374.9, "c16_prose": 243.4, "c16_code": 349.5, "c32": 523.4,
+      "pf128k": 8708.6, "short_128k": 2.885
+    },
+    "exp7b-short8-init12-b2": {
+      "s6_r1_agg": 212.4, "s6_r2_agg": 223.8,
+      "c1_code": 129.6, "c1_prose": 68.4, "c1_think": 108.8, "c1_edit": 345.1, "c1_refac": 181.6,
+      "c4": 213.2, "c8": 283.2, "c16": 381.6, "c16_prose": 248.3, "c16_code": 351.6, "c32": 540.9,
+      "pf128k": 8732.0, "short_128k": 2.95
+    }
+  }
+}

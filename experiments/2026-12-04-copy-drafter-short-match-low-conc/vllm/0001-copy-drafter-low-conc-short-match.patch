@@ -1,0 +1,120 @@
+diff --git a/vllm/v1/worker/gpu/spec_decode/copy_drafts.py b/vllm/v1/worker/gpu/spec_decode/copy_drafts.py
+index 886ff17..0d3c8f4 100644
+--- a/vllm/v1/worker/gpu/spec_decode/copy_drafts.py
++++ b/vllm/v1/worker/gpu/spec_decode/copy_drafts.py
+@@ -30,6 +30,7 @@ delivered asynchronously on the output copy stream; ``propose`` writes the
+ proposals after DSpark on the model stream.
+ """
+ 
++import os
+ from typing import Any
+ 
+ import torch
+@@ -54,9 +55,22 @@ class CopyDrafter:
+         self.req_states = req_states
+         self.min_match = config.min_match
+         self.initial = config.initial_drafts
++        # Optional low-concurrency shorter match length (e.g. min_match=8 for
++        # num_reqs <= 2) to capture shorter code-refactor repeats at c1/c2
++        # without introducing false-positive matches in concurrent c4..c32 batches.
++        _short_mm = int(os.environ.get("SPARK_DS41F_COPY_SHORT_MIN_MATCH", "0"))
++        _short_mr = int(os.environ.get("SPARK_DS41F_COPY_SHORT_MAX_REQS", "2"))
++        _short_init = int(
++            os.environ.get("SPARK_DS41F_COPY_SHORT_INITIAL_DRAFTS", str(self.initial))
++        )
++        self.short_min_match: int | None = (
++            _short_mm if 0 < _short_mm < self.min_match and _short_mr > 0 else None
++        )
++        self.short_max_reqs = _short_mr
+         # The verification lookahead: the request state's draft width.
+         self.lookahead = req_states.num_speculative_steps
+         assert self.lookahead == max(config.max_drafts, num_draft_steps)
++        self.short_initial = min(_short_init, self.lookahead)
+         self.num_draft_steps = num_draft_steps
+         max_reqs = req_states.max_num_reqs
+         levels = len(config.levels())
+@@ -76,6 +90,16 @@ class CopyDrafter:
+             dtype=torch.int32,
+             device=device,
+         )
++        self.sources_short = (
++            torch.full(
++                (max_reqs, tilelang_copy.CHUNKS, tilelang_copy.num_levels(self.short_min_match)),
++                -1,
++                dtype=torch.int32,
++                device=device,
++            )
++            if self.short_min_match is not None
++            else None
++        )
+         self.drafts = torch.zeros(
+             (max_reqs, self.lookahead), dtype=torch.int64, device=device
+         )
+@@ -107,15 +131,26 @@ class CopyDrafter:
+ 
+     def register_warmups(self) -> None:
+         """Declare the copy kernels and the copy state's reset."""
+-        tilelang_inputs.declare(
+-            lambda: (
++        def _calls():
++            calls = list(
+                 tilelang_copy.copy_calls(
+                     self.min_match, self.lookahead, self.num_draft_steps, self.initial
+                 )
+-                + tilelang_inputs.fill_rows_calls(torch.int64, torch.int32)
+-                + tilelang_inputs.fill_rows_calls(torch.int64, torch.float32)
+             )
+-        )
++            if self.short_min_match is not None:
++                calls.extend(
++                    tilelang_copy.copy_calls(
++                        self.short_min_match,
++                        self.lookahead,
++                        self.num_draft_steps,
++                        self.short_initial,
++                    )
++                )
++            calls.extend(tilelang_inputs.fill_rows_calls(torch.int64, torch.int32))
++            calls.extend(tilelang_inputs.fill_rows_calls(torch.int64, torch.float32))
++            return calls
++
++        tilelang_inputs.declare(_calls)
+ 
+     def add_request(self, req_idx: int) -> None:
+         self._new_rows.append(req_idx)
+@@ -167,13 +202,20 @@ class CopyDrafter:
+     ) -> None:
+         num_reqs = idx_mapping.shape[0]
+         total_len = self.req_states.total_len.gpu
+-        sources = self.sources[:num_reqs]
++        use_short = (
++            self.short_min_match is not None
++            and self.sources_short is not None
++            and num_reqs <= self.short_max_reqs
++        )
++        eff_min_match = self.short_min_match if use_short else self.min_match
++        eff_initial = self.short_initial if use_short else self.initial
++        sources = (self.sources_short if use_short else self.sources)[:num_reqs]
+         tilelang_copy.copy_match(
+             idx_mapping if match_idx_mapping is None else match_idx_mapping,
+             self.req_states.all_token_ids.gpu,
+             total_len,
+             sources,
+-            self.min_match,
++            eff_min_match,
+             self.lookahead,
+         )
+         tilelang_copy.copy_alloc(
+@@ -188,10 +230,10 @@ class CopyDrafter:
+             self.chosen[:num_reqs],
+             self.estimates[:num_reqs],
+             self.alloc[:num_reqs],
+-            self.min_match,
++            eff_min_match,
+             self.lookahead,
+             self.num_draft_steps,
+-            self.initial,
++            eff_initial,
+         )
+ 
+     def attach_async_output(
