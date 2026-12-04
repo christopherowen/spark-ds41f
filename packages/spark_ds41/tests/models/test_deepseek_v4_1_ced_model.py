@@ -515,7 +515,6 @@ def test_ced_boundary_sync_records_and_synchronizes_before_decoder_layers(monkey
             _sink_columns=None,
             _ced_encoder_only=encoder_only,
             _ced_boundary_event=None,
-            _ced_pending_encoder_event=False,
             _max_num_batched_tokens=8,
             _graph_out=lambda index, rows: None,
             glp=None,
@@ -530,7 +529,6 @@ def test_ced_boundary_sync_records_and_synchronizes_before_decoder_layers(monkey
     native.DeepseekV4Model.forward(target, ids, positions, None)
     assert events_log == [("record", 0), ("sync", 1)]
     assert target._ced_boundary_event.blocking is True
-    assert target._ced_pending_encoder_event is False
 
     # Skipped when full_num_tokens < threshold.
     monkeypatch.setenv("VLLM_DS41_CED_BOUNDARY_SYNC", "16")
@@ -544,26 +542,14 @@ def test_ced_boundary_sync_records_and_synchronizes_before_decoder_layers(monkey
     native.DeepseekV4Model.forward(_make_target(encoder_only=False), ids, positions, None)
     assert events_log == []
 
-    # On large encoder-only chunks, record at L18 and defer the drain to the
-    # start of the next forward (even if the next chunk is below threshold).
+    # Skipped on encoder-only chunks.
     monkeypatch.setenv("VLLM_DS41_CED_BOUNDARY_SYNC", "8")
     events_log.clear()
-    enc_target = _make_target(encoder_only=True)
     native.DeepseekV4Model.forward(
-        enc_target,
+        _make_target(encoder_only=True),
         ids,
         positions,
         None,
         ced_indices=torch.tensor([0, 1]),
     )
-    assert events_log == [("record", 0)]
-    assert enc_target._ced_pending_encoder_event is True
-
-    # Next forward (e.g. small <2048-token final chunk) drains before layer 0.
-    enc_target._ced_encoder_only = False
-    monkeypatch.setenv("VLLM_DS41_CED_BOUNDARY_SYNC", "16")
-    events_log.clear()
-    last_layer[0] = -1
-    native.DeepseekV4Model.forward(enc_target, ids, positions, None)
-    assert events_log == [("sync", -1)]
-    assert enc_target._ced_pending_encoder_event is False
+    assert events_log == []
