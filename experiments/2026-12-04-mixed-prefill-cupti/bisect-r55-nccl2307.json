@@ -1,0 +1,11 @@
+{
+  "notes": "Bisect: r55 with 1126 libnccl.so.2 (v2.30.7-1) via VLLM_NCCL_SO_PATH on tp4-ring",
+  "extends": {
+    "config": "experiments/2026-12-04-mixed-prefill-cupti/bisect-r55.json"
+  },
+  "set": {
+    "environment": {
+      "VLLM_NCCL_SO_PATH": "/cache/spark-ds41f/libnccl_2307.so.2"
+    }
+  }
+}
