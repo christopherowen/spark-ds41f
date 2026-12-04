@@ -452,3 +452,104 @@ def test_decoder_layer_and_model_release_transient_activations_early(monkeypatch
     )
     assert output.shape == (4, 2) and len(aux) == 2
     assert refs["ffn_cast"]() is None
+
+
+def test_ced_boundary_sync_records_and_synchronizes_before_decoder_layers(monkeypatch):
+    monkeypatch.setattr(
+        native,
+        "get_pp_group",
+        lambda: SimpleNamespace(is_first_rank=True, is_last_rank=True),
+    )
+    monkeypatch.setattr(native.l2_prefetch, "ENABLED", False)
+    monkeypatch.setattr(native, "gather_rows", _gather)
+    monkeypatch.setattr(native, "scatter_rows", _scatter)
+    monkeypatch.setattr(torch.cuda, "is_current_stream_capturing", lambda: False)
+
+    events_log: list[tuple[str, int]] = []
+
+    class _FakeEvent:
+        def __init__(self, blocking: bool = False):
+            self.blocking = blocking
+
+        def record(self):
+            events_log.append(("record", current_layer[0]))
+
+        def synchronize(self):
+            events_log.append(("sync", current_layer[0]))
+
+    monkeypatch.setattr(torch.cuda, "Event", _FakeEvent)
+
+    current_layer = [-1]
+    shared: dict[str, torch.Tensor | int] = {}
+    row_work: list[tuple[str, int, int]] = []
+    layers = nn.ModuleList(_Layer(i, shared, row_work) for i in range(4))
+    for i, layer in enumerate(layers):
+        orig = layer.forward
+
+        def _wrap(*args, _i=i, _orig=orig, **kwargs):
+            current_layer[0] = _i
+            return _orig(*args, **kwargs)
+
+        layer.forward = _wrap
+
+    class _FakeCudaPositions(torch.Tensor):
+        @property
+        def is_cuda(self) -> bool:
+            return True
+
+    positions = torch.arange(8).as_subclass(_FakeCudaPositions)
+    ids = torch.arange(8)
+    inputs = torch.ones((8, 2), dtype=torch.float32)
+
+    def _make_target(encoder_only: bool = False):
+        return SimpleNamespace(
+            embed_input_ids=lambda _: inputs.clone(),
+            prefill_sp_min_rows=0,
+            disk_engram=False,
+            engram_hash=None,
+            start_layer=0,
+            end_layer=4,
+            ced_decoder_start=2,
+            layers=layers,
+            aux_hidden_state_layers=set(),
+            _sink_columns=None,
+            _ced_encoder_only=encoder_only,
+            _ced_boundary_event=None,
+            _max_num_batched_tokens=8,
+            _graph_out=lambda index, rows: None,
+            glp=None,
+            norm=lambda hidden: hidden,
+            config=SimpleNamespace(hidden_size=2),
+        )
+
+    # Active when full_num_tokens >= threshold and not encoder_only.
+    monkeypatch.setenv("VLLM_DS41_CED_BOUNDARY_SYNC", "8")
+    events_log.clear()
+    target = _make_target(encoder_only=False)
+    native.DeepseekV4Model.forward(target, ids, positions, None)
+    assert events_log == [("record", 0), ("sync", 1)]
+    assert target._ced_boundary_event.blocking is True
+
+    # Skipped when full_num_tokens < threshold.
+    monkeypatch.setenv("VLLM_DS41_CED_BOUNDARY_SYNC", "16")
+    events_log.clear()
+    native.DeepseekV4Model.forward(_make_target(encoder_only=False), ids, positions, None)
+    assert events_log == []
+
+    # Skipped when disabled via env.
+    monkeypatch.setenv("VLLM_DS41_CED_BOUNDARY_SYNC", "0")
+    events_log.clear()
+    native.DeepseekV4Model.forward(_make_target(encoder_only=False), ids, positions, None)
+    assert events_log == []
+
+    # Skipped on encoder-only chunks.
+    monkeypatch.setenv("VLLM_DS41_CED_BOUNDARY_SYNC", "8")
+    events_log.clear()
+    native.DeepseekV4Model.forward(
+        _make_target(encoder_only=True),
+        ids,
+        positions,
+        None,
+        ced_indices=torch.tensor([0, 1]),
+    )
+    assert events_log == []
