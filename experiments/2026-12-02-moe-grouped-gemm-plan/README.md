@@ -196,7 +196,7 @@ pairs, pays those once per resident CTA instead of once per live CTA.
    one reading of what that time is. After the microbenchmark: `gain ≈ f x (49 x tiles - R) x 40 / R`
    with `f` the per-CTA cost, 49 a tile, `tiles` 36 in lockstep and `G16` at sixteen prompts.
    [INFERENCE: an illustration of the arithmetic, not a measurement: at `f` = 4 µs and `R` = 48,
-   5.9 ms at lockstep (inside its 0.3 to 14.5) and 16 ms at `G16` = 100 (inside its 36).]
+   5.7 ms at lockstep (inside its 0.3 to 14.5) and 16 ms at `G16` = 100 (inside its 36).]
    Lower bound 0: if the microbenchmark shows the down CTA's fixed cost is the drain (direction
    A's), B adds nothing to A at `k16`; if lockstep runs within a few tenths of its floor, B
    adds nothing at `k1`.
