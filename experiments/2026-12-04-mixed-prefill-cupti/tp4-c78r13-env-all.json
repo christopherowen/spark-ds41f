@@ -1,0 +1,12 @@
+{
+  "notes": "CUPTI mixed-prefill ablation: c78r13 with 1126 env + NCCL_PROTO=LL + L2_PREFETCH=0",
+  "extends": "tp4-c78r13-prof.json",
+  "set": {
+    "environment.SPARKNET_ROCE_HOST_WAKE": "0",
+    "environment.SPARKNET_ROCE_IDLE_SPIN_MS": "5",
+    "environment.VLLM_SHARE_PYNCCL_COMMS": "0",
+    "environment.NCCL_IB_GID_INDEX": "3",
+    "environment.NCCL_PROTO": "LL",
+    "environment.VLLM_DS41_L2_PREFETCH": "0"
+  }
+}
