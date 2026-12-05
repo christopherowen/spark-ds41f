@@ -6,7 +6,7 @@
   },
   "set": {
     "container": {
-      "image": "spark-ds41f:candidate-78-r20",
+      "image": "spark-ds41f:candidate-78-r21",
       "expected_labels": {
         "local.spark-ds41f.vllm.tree": "b7bdf27cb9f3d0a97dbf2bbc9f014769c82c937f",
         "local.spark-ds41f.nccl.tree": "bae6b6ad4d6c885814fc36115821dbd5232c4217",
@@ -19,7 +19,9 @@
     "upstreams_config": "experiments/2026-10-26-spark-ds41f-candidate/candidate-78/upstreams.lock.json",
     "environment": {
       "SPARKNET_ROCE_HOST_WAKE": "1",
-      "VLLM_SHARE_PYNCCL_COMMS": "1"
+      "VLLM_SHARE_PYNCCL_COMMS": "1",
+      "VLLM_IDLE_BURST_COALESCE_MS": "5",
+      "SPARKNET_ROCE_PREFILL_POLL_BUSY": "1"
     },
     "deployment": {
       "branch": "candidate-78"
