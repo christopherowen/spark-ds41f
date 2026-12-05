@@ -1,0 +1,179 @@
+"""Unit tests for idle-engine concurrent chat request burst coalescing."""
+
+from __future__ import annotations
+
+import asyncio
+import queue
+import threading
+import time
+from types import SimpleNamespace
+
+import pytest
+
+
+def test_async_mp_client_single_request_bypasses_burst_buffer():
+    from vllm.v1.engine.core_client import AsyncMPClient
+
+    sent: list[str] = []
+
+    class FakeClient(AsyncMPClient):
+        def __init__(self):
+            self.client_index = 0
+            self._output_queue_task = True
+
+        def _send_input(self, req_type, req, engine=None):
+            sent.append(req.request_id)
+            fut = asyncio.get_running_loop().create_future()
+            fut.set_result(None)
+            return fut
+
+        def _ensure_output_queue_task(self):
+            pass
+
+    async def run():
+        cli = FakeClient()
+        cli.begin_idle_burst_render()
+        cli.end_idle_burst_render(will_submit=True)
+        req = SimpleNamespace(request_id="r0", client_index=0, prompt_token_ids=None)
+        t0 = time.monotonic()
+        await cli.add_request_async(req)
+        elapsed_ms = (time.monotonic() - t0) * 1000.0
+        assert sent == ["r0"]
+        assert elapsed_ms < 2.0
+        assert not getattr(cli, "_idle_burst_buf", None)
+
+    asyncio.run(run())
+
+
+def test_async_mp_client_coalesces_concurrent_burst_and_flushes_together():
+    from vllm.v1.engine.core_client import AsyncMPClient
+
+    send_times: list[tuple[str, float]] = []
+
+    class FakeClient(AsyncMPClient):
+        def __init__(self):
+            self.client_index = 0
+
+        def _send_input(self, req_type, req, engine=None):
+            send_times.append((req.request_id, time.monotonic()))
+            fut = asyncio.get_running_loop().create_future()
+            fut.set_result(None)
+            return fut
+
+        def _ensure_output_queue_task(self):
+            pass
+
+    async def run():
+        cli = FakeClient()
+        # Simulate 4 concurrent requests entering render before any submits.
+        for _ in range(4):
+            cli.begin_idle_burst_render()
+
+        async def submit(idx: int, delay_s: float):
+            await asyncio.sleep(delay_s)
+            cli.end_idle_burst_render(will_submit=True)
+            req = SimpleNamespace(
+                request_id=f"r{idx}", client_index=0, prompt_token_ids=None
+            )
+            await cli.add_request_async(req)
+
+        await asyncio.gather(
+            submit(0, 0.000),
+            submit(1, 0.001),
+            submit(2, 0.002),
+            submit(3, 0.003),
+        )
+        assert [rid for rid, _ in send_times] == ["r0", "r1", "r2", "r3"]
+        spread_ms = (send_times[-1][1] - send_times[0][1]) * 1000.0
+        assert spread_ms < 0.5, f"expected back-to-back burst flush, got {spread_ms:.3f} ms"
+
+    asyncio.run(run())
+
+
+def test_async_mp_client_error_in_sibling_render_flushes_waiting_request():
+    from vllm.v1.engine.core_client import AsyncMPClient
+
+    sent: list[str] = []
+
+    class FakeClient(AsyncMPClient):
+        def __init__(self):
+            self.client_index = 0
+
+        def _send_input(self, req_type, req, engine=None):
+            sent.append(req.request_id)
+            fut = asyncio.get_running_loop().create_future()
+            fut.set_result(None)
+            return fut
+
+        def _ensure_output_queue_task(self):
+            pass
+
+    async def run():
+        cli = FakeClient()
+        cli.begin_idle_burst_render()
+        cli.begin_idle_burst_render()
+
+        async def req0():
+            cli.end_idle_burst_render(will_submit=True)
+            req = SimpleNamespace(request_id="r0", client_index=0, prompt_token_ids=None)
+            await cli.add_request_async(req)
+
+        async def req1_fails():
+            await asyncio.sleep(0.001)
+            cli.end_idle_burst_render(will_submit=False)
+
+        await asyncio.gather(req0(), req1_fails())
+        assert sent == ["r0"]
+
+    asyncio.run(run())
+
+
+def test_engine_core_proc_idle_burst_drain_and_single_request_fast_path():
+    from vllm.v1.engine import EngineCoreRequestType
+    from vllm.v1.engine.core import EngineCoreProc
+
+    class FakeProc:
+        _process_input_queue = EngineCoreProc._process_input_queue
+        _admit_arrivals = EngineCoreProc._admit_arrivals
+
+        def __init__(self):
+            self._deferred_inputs = []
+            self.input_queue: queue.Queue = queue.Queue()
+            self.aborts_queue: queue.Queue = queue.Queue()
+            self.process_input_queue_block = True
+            self.handled: list[str] = []
+
+        def has_work(self):
+            return bool(self.handled)
+
+        def is_running(self):
+            return True
+
+        def _notify_idle_state_callbacks(self):
+            pass
+
+        def _handle_client_request(self, req_type, payload):
+            self.handled.append(payload)
+
+    # 1) Single request wakes idle engine with zero follow-up wait.
+    proc1 = FakeProc()
+    proc1.input_queue.put((EngineCoreRequestType.ADD, "solo"))
+    t0 = time.monotonic()
+    proc1._process_input_queue()
+    assert proc1.handled == ["solo"]
+    assert (time.monotonic() - t0) < 0.0015
+
+    # 2) Burst (>= 2 ADD) drains a straggler arriving 0.4 ms later.
+    proc2 = FakeProc()
+    proc2.input_queue.put((EngineCoreRequestType.ADD, "b0"))
+    proc2.input_queue.put((EngineCoreRequestType.ADD, "b1"))
+
+    def push_straggler():
+        time.sleep(0.0004)
+        proc2.input_queue.put((EngineCoreRequestType.ADD, "b2"))
+
+    th = threading.Thread(target=push_straggler)
+    th.start()
+    proc2._process_input_queue()
+    th.join()
+    assert proc2.handled == ["b0", "b1", "b2"]
