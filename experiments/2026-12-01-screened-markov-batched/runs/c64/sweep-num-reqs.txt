@@ -1,0 +1,8 @@
+=== Screened Markov vs exact TP=4 baseline sweep (V_shard=32320, K=5120, K_m=256, steps=5, top2=True) ===
+num_reqs |  tp4_base_us |  screened_us | cand_save_us |        ratio |     winner
+       1 |      1196.24 |      1306.22 |      -109.98 |        0.92x |   TP4_BASE
+       2 |      1207.49 |      1005.95 |      +201.54 |        1.20x |   SCREENED
+       3 |      1218.72 |      1020.35 |      +198.37 |        1.19x |   SCREENED
+       4 |      1219.54 |      1028.48 |      +191.06 |        1.19x |   SCREENED
+       6 |      1228.56 |      1073.38 |      +155.18 |        1.14x |   SCREENED
+       8 |      1338.27 |      1131.33 |      +206.94 |        1.18x |   SCREENED

@@ -1,0 +1,249 @@
+{
+ "status": "measured",
+ "patch": {
+  "file": "screened-markov-batched.patch",
+  "rebased_onto": "candidate-74 (0001..0869), released as spark-ds41f-1126",
+  "tests_rerun_on_rebase": true,
+  "condition": "num_reqs <= 16 and num_reqs * active_steps <= 64 (replaces num_reqs == 1); existing active_steps <= 16 kept"
+ },
+ "candidate74": {
+  "date": "2026-12-02",
+  "tree": "candidate-74 vllm mounted on spark-ds41f:1120",
+  "unit_tests": {
+   "files": [
+    "tests/v1/worker/test_dspark_greedy_markov.py",
+    "tests/kernels/quantization/test_deepseek_v41_tilelang_vocab.py"
+   ],
+   "base": "160 passed, 6 skipped; PDL 342 kernels, 167 with PDL, 0 violations",
+   "patched": "162 passed, 6 skipped; PDL 356 kernels, 178 with PDL, 0 violations",
+   "receipts": [
+    "runs/c74/unit-base.txt",
+    "runs/c74/unit-patched.txt"
+   ]
+  },
+  "microbenchmark": {
+   "script": "probes/bench_screened_markov.py",
+   "order": "base, patched, patched, base; dense, screened, screened, dense per num_reqs",
+   "graph_replay_median_us": {
+    "1": {
+     "dense": 1191.1,
+     "screened": 983.3,
+     "ratio_patched": 1.21,
+     "ratio_base_tree": 1.22
+    },
+    "2": {
+     "dense": 1201.0,
+     "screened": 995.9,
+     "ratio_patched": 1.21,
+     "ratio_base_tree": 1.0
+    },
+    "3": {
+     "dense": 1209.2,
+     "screened": 1007.4,
+     "ratio_patched": 1.2,
+     "ratio_base_tree": 1.0
+    },
+    "4": {
+     "dense": 1189.6,
+     "screened": 1018.7,
+     "ratio_patched": 1.17,
+     "ratio_base_tree": 1.0
+    },
+    "6": {
+     "dense": 1198.4,
+     "screened": 1039.4,
+     "ratio_patched": 1.15,
+     "ratio_base_tree": 1.0
+    },
+    "8": {
+     "dense": 1295.5,
+     "screened": 1102.0,
+     "ratio_patched": 1.18,
+     "ratio_base_tree": 1.0
+    }
+   },
+   "tokens_identical": true,
+   "receipts": [
+    "runs/c74/bench-base-1.txt",
+    "runs/c74/bench-patched-1.txt",
+    "runs/c74/bench-patched-2.txt",
+    "runs/c74/bench-base-2.txt"
+   ],
+   "weights": "synthetic random",
+   "timing": "two blocks of 200 calls per arm per run; table is the mean of two runs' medians"
+  },
+  "e2e": {
+   "order": [
+    "unpatched",
+    "unpatched",
+    "patched",
+    "patched"
+   ],
+   "client": "probes/compare_outputs.py (32 prompts, greedy, up to 256 tokens)",
+   "outputs_identical": "32/32 at c=1,2,4,8 for every pair, including unpatched vs unpatched",
+   "agg_tok_s_columns": [
+    "unpatched 1",
+    "unpatched 2",
+    "patched 1",
+    "patched 2"
+   ],
+   "agg_tok_s": {
+    "1": [
+     156.2,
+     156.02,
+     155.76,
+     155.35
+    ],
+    "2": [
+     208.51,
+     208.24,
+     208.73,
+     208.8
+    ],
+    "4": [
+     269.01,
+     268.38,
+     268.81,
+     268.97
+    ],
+    "8": [
+     349.93,
+     349.58,
+     350.12,
+     349.84
+    ]
+   },
+   "c8_median_request_s": [
+    3.394,
+    3.398,
+    3.39,
+    3.396
+   ],
+   "receipts": "runs/c74/e2e/",
+   "max_tokens": 256,
+   "draft_acceptance": "not recorded",
+   "overlay_host_settings": "defragment_before_start false, fan_control false"
+  },
+  "repository_commit": "18fd762cde509aa703cd74a736da637be250c4b6",
+  "serving_overlay": "serve-overlay.json"
+ },
+ "candidate64": {
+  "base": {
+   "repository_commit": "d3d40d941f2752fea95aa770eb10d41b5ad5aa1a",
+   "release": "spark-ds41f-1120",
+   "mount": "candidate-64 vllm 0830..0843 without 0840, plus this change",
+   "shape": "tp4-ring",
+   "page_size_bytes": 4096
+  },
+  "microbenchmark": {
+   "device": "one GB10",
+   "vocab_shard_rows": 32320,
+   "hidden": 5120,
+   "markov_rank": 256,
+   "draft_steps": 5,
+   "top2": true,
+   "sweep_us": {
+    "1": {
+     "full_projection": 1196.24,
+     "screened": 1306.22,
+     "ratio": 0.92
+    },
+    "2": {
+     "full_projection": 1207.49,
+     "screened": 1005.95,
+     "ratio": 1.2
+    },
+    "3": {
+     "full_projection": 1218.72,
+     "screened": 1020.35,
+     "ratio": 1.19
+    },
+    "4": {
+     "full_projection": 1219.54,
+     "screened": 1028.48,
+     "ratio": 1.19
+    },
+    "6": {
+     "full_projection": 1228.56,
+     "screened": 1073.38,
+     "ratio": 1.14
+    },
+    "8": {
+     "full_projection": 1338.27,
+     "screened": 1131.33,
+     "ratio": 1.18
+    }
+   },
+   "num_reqs_8_split_us": {
+    "project_head": 1161.34,
+    "screen_head_base": 810.1,
+    "baseline_total": 1306.06,
+    "screened_total": 1113.02,
+    "exact_top1": true,
+    "exact_top2": true
+   },
+   "receipts": [
+    "runs/c64/sweep-num-reqs.txt",
+    "runs/c64/bench-num-reqs-8.txt"
+   ]
+  },
+  "unit_tests": {
+   "file": "tests/v1/worker/test_dspark_greedy_markov.py",
+   "passed": 65,
+   "failed": 0,
+   "pdl": {
+    "kernels": 86,
+    "with_pdl": 40,
+    "violations": 0
+   }
+  },
+  "microbenchmark_c64_note": "candidate-64 microbenchmark script not kept; superseded by candidate74.microbenchmark",
+  "end_to_end_c64": {
+   "isolated": false,
+   "combined_with": [
+    "contiguous-pool change",
+    "0830..0843"
+   ],
+   "stock_arms": "spark-ds41f:1120 as released",
+   "client": "own suites, not Sonar; c=N is 32 GSM8K at concurrency N, greedy",
+   "patched_vs_stock_mean_pct": {
+    "c2": {
+     "agg": 0.82,
+     "per_request_median": -0.36
+    },
+    "c3": {
+     "agg": 1.0,
+     "per_request_median": 1.88
+    },
+    "c4": {
+     "agg": -0.34,
+     "per_request_median": -0.54
+    },
+    "c8": {
+     "agg": 0.22,
+     "per_request_median": -1.83,
+     "ttft": -9.7
+    }
+   },
+   "stock_a2_vs_a1_pct": {
+    "c2": {
+     "agg": -0.59,
+     "per_request_median": -1.06
+    },
+    "c3": {
+     "agg": -1.12,
+     "per_request_median": 0.28
+    },
+    "c4": {
+     "agg": -0.84,
+     "per_request_median": 1.4
+    },
+    "c8": {
+     "agg": -0.21,
+     "per_request_median": -0.91
+    }
+   },
+   "greedy_identity": "78/78 vs both stock loads at c=1 only (does not take the new path)"
+  }
+ }
+}
