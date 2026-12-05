@@ -79,7 +79,7 @@ index fe6154837..f6b68d2fc 100644
          # Handle any more client requests.
 -        self._admit_arrivals()
 +        idle_admitted += self._admit_arrivals()
-+        if woke_from_idle and idle_admitted >= 2:
++        if woke_from_idle and idle_admitted >= 1:
 +            from spark_ds41.scheduler.burst import drain_idle_burst_queue
 +
 +            drain_idle_burst_queue(

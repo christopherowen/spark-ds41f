@@ -201,13 +201,23 @@ def drain_idle_burst_queue(
     max_wait_s: float | None = None,
     quiet_gap_s: float | None = None,
 ) -> None:
-    """Drain burst stragglers when >= 2 ADD requests wake an idle EngineCore."""
-    if not (woke_from_idle and idle_admitted >= 2 and is_running()):
+    """Drain burst stragglers when ADD requests wake an idle EngineCore.
+
+    When ``VLLM_IDLE_BURST_QUIET_MS`` is 0, only drains when ``idle_admitted >= 2``
+    so single-request traffic pays 0.000 ms. When ``VLLM_IDLE_BURST_QUIET_MS`` > 0,
+    also holds ``quiet_gap_s`` on ``idle_admitted == 1`` so sibling ADD frames
+    flushed back-to-back over ZMQ by AsyncMPClient finish deserializing before
+    EngineCore launches a 1-request step 0.
+    """
+    if not (woke_from_idle and idle_admitted >= 1 and is_running()):
         return
     cap_s = idle_burst_coalesce_s() if max_wait_s is None else max(0.0, max_wait_s)
     if cap_s <= 0.0:
         return
-    gap_s = max(idle_burst_quiet_s(), 0.001) if quiet_gap_s is None else max(0.0, quiet_gap_s)
+    env_quiet_s = idle_burst_quiet_s() if quiet_gap_s is None else max(0.0, quiet_gap_s)
+    if idle_admitted < 2 and env_quiet_s <= 0.0:
+        return
+    gap_s = max(env_quiet_s, 0.001) if quiet_gap_s is None else max(0.0, quiet_gap_s)
     deadline = time.monotonic() + min(cap_s, 0.010)
     while is_running():
         rem = deadline - time.monotonic()

@@ -6,7 +6,7 @@
   },
   "set": {
     "container": {
-      "image": "spark-ds41f:candidate-78-r22",
+      "image": "spark-ds41f:candidate-78-r23",
       "expected_labels": {
         "local.spark-ds41f.vllm.tree": "32159e46351e2551f0c7bfef5a2c0cb995a3cc5b",
         "local.spark-ds41f.nccl.tree": "bae6b6ad4d6c885814fc36115821dbd5232c4217",
@@ -21,7 +21,7 @@
       "SPARKNET_ROCE_HOST_WAKE": "1",
       "VLLM_SHARE_PYNCCL_COMMS": "1",
       "VLLM_IDLE_BURST_COALESCE_MS": "20",
-      "VLLM_IDLE_BURST_QUIET_MS": "1.0"
+      "VLLM_IDLE_BURST_QUIET_MS": "1.5"
     },
     "deployment": {
       "branch": "candidate-78"

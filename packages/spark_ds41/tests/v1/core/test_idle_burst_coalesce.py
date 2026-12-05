@@ -203,6 +203,7 @@ def test_engine_core_proc_idle_burst_drain_and_single_request_fast_path(monkeypa
 
     # 3) Disabled config skips drain even for >= 2 ADD requests.
     monkeypatch.setenv("VLLM_IDLE_BURST_COALESCE_MS", "0")
+    monkeypatch.delenv("VLLM_IDLE_BURST_QUIET_MS", raising=False)
     q3: queue.Queue = queue.Queue()
     seen: list[str] = []
     t0 = time.monotonic()
@@ -216,6 +217,25 @@ def test_engine_core_proc_idle_burst_drain_and_single_request_fast_path(monkeypa
     )
     assert seen == []
     assert (time.monotonic() - t0) < 0.001
+
+    # 4) With VLLM_IDLE_BURST_QUIET_MS > 0, waking on 1 ADD still catches
+    #    a back-to-back ZMQ sibling arriving 0.3 ms later.
+    monkeypatch.setenv("VLLM_IDLE_BURST_COALESCE_MS", "20")
+    monkeypatch.setenv("VLLM_IDLE_BURST_QUIET_MS", "1.5")
+    proc4 = FakeProc()
+    proc4.input_queue.put((EngineCoreRequestType.ADD, "z0"))
+
+    def push_zmq_sibling():
+        time.sleep(0.0003)
+        proc4.input_queue.put((EngineCoreRequestType.ADD, "z1"))
+        time.sleep(0.0002)
+        proc4.input_queue.put((EngineCoreRequestType.ADD, "z2"))
+
+    th4 = threading.Thread(target=push_zmq_sibling)
+    th4.start()
+    proc4._process_input_queue()
+    th4.join()
+    assert proc4.handled == ["z0", "z1", "z2"]
 
 
 def test_idle_burst_quiet_hold_catches_staggered_http_arrivals(monkeypatch):
