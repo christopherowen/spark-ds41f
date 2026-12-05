@@ -1,13 +1,20 @@
 """Generic idle-engine concurrent request burst coalescing.
 
-Controlled by ``VLLM_IDLE_BURST_COALESCE_MS`` (default ``0`` = disabled).
-When enabled (> 0), concurrent requests that begin rendering while the engine
-has zero unfinished requests are flushed to EngineCore together in a single
-back-to-back ZMQ burst instead of waking EngineCore on the first request to
-finish rendering and stranding its siblings behind a 1-request prefill step.
+Controlled by two runtime configuration variables (both default ``0`` = disabled):
+- ``VLLM_IDLE_BURST_COALESCE_MS``: maximum coalesce window (ms) from the first
+  buffered request before flushing the burst to EngineCore.
+- ``VLLM_IDLE_BURST_QUIET_MS``: optional quiet-gap hold (ms) after in-flight
+  idle renders reach zero, so concurrent HTTP requests still passing through
+  request parsing/validation join the same wave before EngineCore wakes up.
 
-Single-request traffic (c=1) and busy-engine traffic bypass all buffering with
-0.000 ms added latency.
+When enabled, concurrent requests that enter rendering while the engine is idle
+(or while an idle burst is still open before its first ZMQ flush) are flushed
+together in one back-to-back ZMQ burst instead of waking EngineCore on the
+first request and stranding its siblings behind a 1-request prefill step.
+
+Busy-engine traffic always bypasses the coalescer with 0.000 ms added latency.
+When ``VLLM_IDLE_BURST_QUIET_MS`` is 0, single-request traffic (c=1) also
+bypasses buffering with 0.000 ms added latency.
 """
 
 from __future__ import annotations
@@ -20,9 +27,8 @@ from collections.abc import Callable
 from typing import Any
 
 
-def idle_burst_coalesce_s() -> float:
-    """Return configured idle burst coalesce cap in seconds (0.0 = disabled)."""
-    raw = os.environ.get("VLLM_IDLE_BURST_COALESCE_MS", "0").strip()
+def _env_ms_to_s(name: str) -> float:
+    raw = os.environ.get(name, "0").strip()
     if not raw:
         return 0.0
     try:
@@ -32,13 +38,29 @@ def idle_burst_coalesce_s() -> float:
     return max(0.0, ms) / 1000.0
 
 
+def idle_burst_coalesce_s() -> float:
+    """Return configured idle burst coalesce cap in seconds (0.0 = disabled)."""
+    return _env_ms_to_s("VLLM_IDLE_BURST_COALESCE_MS")
+
+
+def idle_burst_quiet_s() -> float:
+    """Return configured idle burst quiet-gap hold in seconds (0.0 = disabled)."""
+    return _env_ms_to_s("VLLM_IDLE_BURST_QUIET_MS")
+
+
 class IdleBurstCoalescer:
     """Coalesces concurrent idle-engine request submissions on AsyncMPClient."""
 
-    def __init__(self, max_wait_s: float | None = None) -> None:
+    def __init__(
+        self,
+        max_wait_s: float | None = None,
+        quiet_s: float | None = None,
+    ) -> None:
         self._max_wait_s_override = max_wait_s
+        self._quiet_s_override = quiet_s
         self._pending_submits: int = 0
         self._buf: list[tuple[Any, asyncio.Future[Any]]] = []
+        self._burst_deadline: float | None = None
         self._flush_handle: asyncio.TimerHandle | None = None
         self._send_cb: Callable[[Any], Any] | None = None
         self._post_flush_cb: Callable[[], None] | None = None
@@ -48,9 +70,27 @@ class IdleBurstCoalescer:
             return max(0.0, self._max_wait_s_override)
         return idle_burst_coalesce_s()
 
+    def quiet_s(self) -> float:
+        if self._quiet_s_override is not None:
+            return max(0.0, self._quiet_s_override)
+        return idle_burst_quiet_s()
+
+    @property
+    def is_open(self) -> bool:
+        """True while an idle burst is still collecting before its ZMQ flush."""
+        return bool(self._buf) or self._pending_submits > 0
+
     def begin_render(self) -> bool:
         if self.max_wait_s() <= 0.0:
             return False
+        if self._buf and self._burst_deadline is not None:
+            rem_deadline = self._burst_deadline - time.monotonic()
+            if rem_deadline <= 0.0:
+                self.flush()
+                return False
+            self._pending_submits += 1
+            self._schedule_flush(rem_deadline)
+            return True
         self._pending_submits += 1
         return True
 
@@ -60,18 +100,34 @@ class IdleBurstCoalescer:
         if self._pending_submits > 0:
             self._pending_submits -= 1
         if self._pending_submits == 0 and self._buf:
-            self.flush()
+            self._arm_quiet_or_flush()
 
     def _schedule_flush(self, delay_s: float) -> None:
         loop = asyncio.get_running_loop()
         if self._flush_handle is not None:
             self._flush_handle.cancel()
-        self._flush_handle = loop.call_later(delay_s, self.flush)
+        self._flush_handle = loop.call_later(max(0.0, delay_s), self.flush)
+
+    def _arm_quiet_or_flush(self) -> None:
+        quiet = self.quiet_s()
+        if quiet <= 0.0:
+            self.flush()
+            return
+        deadline = self._burst_deadline
+        if deadline is None:
+            self.flush()
+            return
+        rem_deadline = deadline - time.monotonic()
+        if rem_deadline <= 0.0:
+            self.flush()
+            return
+        self._schedule_flush(min(quiet, rem_deadline))
 
     def flush(self) -> None:
         if self._flush_handle is not None:
             self._flush_handle.cancel()
             self._flush_handle = None
+        self._burst_deadline = None
         self._pending_submits = 0
         if not self._buf:
             return
@@ -99,7 +155,7 @@ class IdleBurstCoalescer:
         send_cb: Callable[[Any], Any],
         post_flush_cb: Callable[[], None] | None = None,
     ) -> bool:
-        """Buffer and coalesce if part of a multi-request idle burst.
+        """Buffer and coalesce if part of an idle burst.
 
         Returns True if the request was handled (sent via burst flush), or
         False if the caller should send directly with zero overhead.
@@ -108,19 +164,26 @@ class IdleBurstCoalescer:
         if max_wait <= 0.0 and not self._buf:
             self._pending_submits = 0
             return False
+        was_tracked = self._pending_submits > 0
+        if not was_tracked and not self._buf:
+            return False
         rem = self._pending_submits
         if rem > 0:
             rem -= 1
             self._pending_submits = rem
-        if rem == 0 and not self._buf:
+        quiet = self.quiet_s()
+        if rem == 0 and not self._buf and quiet <= 0.0:
             return False
         self._send_cb = send_cb
         self._post_flush_cb = post_flush_cb
         done: asyncio.Future[Any] = asyncio.get_running_loop().create_future()
+        first_in_burst = not self._buf
         self._buf.append((request, done))
+        if first_in_burst:
+            self._burst_deadline = time.monotonic() + max_wait
         if rem == 0:
-            self.flush()
-        elif len(self._buf) == 1:
+            self._arm_quiet_or_flush()
+        elif first_in_burst:
             self._schedule_flush(max_wait)
         send_aw = await done
         await send_aw
@@ -136,7 +199,7 @@ def drain_idle_burst_queue(
     woke_from_idle: bool,
     idle_admitted: int,
     max_wait_s: float | None = None,
-    quiet_gap_s: float = 0.001,
+    quiet_gap_s: float | None = None,
 ) -> None:
     """Drain burst stragglers when >= 2 ADD requests wake an idle EngineCore."""
     if not (woke_from_idle and idle_admitted >= 2 and is_running()):
@@ -144,13 +207,14 @@ def drain_idle_burst_queue(
     cap_s = idle_burst_coalesce_s() if max_wait_s is None else max(0.0, max_wait_s)
     if cap_s <= 0.0:
         return
-    deadline = time.monotonic() + min(cap_s, 0.004)
+    gap_s = max(idle_burst_quiet_s(), 0.001) if quiet_gap_s is None else max(0.0, quiet_gap_s)
+    deadline = time.monotonic() + min(cap_s, 0.010)
     while is_running():
         rem = deadline - time.monotonic()
         if rem <= 0.0:
             break
         try:
-            req = input_queue.get(timeout=min(quiet_gap_s, rem))
+            req = input_queue.get(timeout=min(gap_s, rem))
         except queue.Empty:
             break
         handle_request(*req)

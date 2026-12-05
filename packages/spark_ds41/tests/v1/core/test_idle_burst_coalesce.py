@@ -12,13 +12,17 @@ from spark_ds41.scheduler.burst import (
     IdleBurstCoalescer,
     drain_idle_burst_queue,
     idle_burst_coalesce_s,
+    idle_burst_quiet_s,
 )
 
 
 def test_idle_burst_disabled_by_default(monkeypatch):
     monkeypatch.delenv("VLLM_IDLE_BURST_COALESCE_MS", raising=False)
+    monkeypatch.delenv("VLLM_IDLE_BURST_QUIET_MS", raising=False)
     assert idle_burst_coalesce_s() == 0.0
+    assert idle_burst_quiet_s() == 0.0
     coalescer = IdleBurstCoalescer()
+    assert coalescer.is_open is False
     assert coalescer.begin_render() is False
 
     async def run():
@@ -212,3 +216,104 @@ def test_engine_core_proc_idle_burst_drain_and_single_request_fast_path(monkeypa
     )
     assert seen == []
     assert (time.monotonic() - t0) < 0.001
+
+
+def test_idle_burst_quiet_hold_catches_staggered_http_arrivals(monkeypatch):
+    """Requests entering serving.py after req0 reached submit() still join via is_open."""
+    from vllm.v1.engine.core_client import AsyncMPClient
+
+    monkeypatch.setenv("VLLM_IDLE_BURST_COALESCE_MS", "20")
+    monkeypatch.setenv("VLLM_IDLE_BURST_QUIET_MS", "2.0")
+    send_times: list[tuple[str, float]] = []
+
+    class FakeClient(AsyncMPClient):
+        def __init__(self):
+            self.client_index = 0
+
+        def _send_input(self, req_type, req, engine=None):
+            send_times.append((req.request_id, time.monotonic()))
+            fut = asyncio.get_running_loop().create_future()
+            fut.set_result(None)
+            return fut
+
+        def _ensure_output_queue_task(self):
+            pass
+
+    async def run():
+        cli = FakeClient()
+        has_unfinished = False
+
+        async def handle_http_req(idx: int, arrive_s: float, render_s: float):
+            nonlocal has_unfinished
+            await asyncio.sleep(arrive_s)
+            tracked = (
+                (not has_unfinished or cli.is_idle_burst_open())
+                and cli.begin_idle_burst_render()
+            )
+            await asyncio.sleep(render_s)
+            if tracked:
+                cli.end_idle_burst_render(will_submit=True)
+            has_unfinished = True
+            req = SimpleNamespace(
+                request_id=f"r{idx}", client_index=0, prompt_token_ids=None
+            )
+            await cli.add_request_async(req)
+
+        # Simulate c=16 staggered arrivals 0.3 ms apart (req0 finishes rendering
+        # and marks has_unfinished=True before req1..req15 even enter serving.py).
+        await asyncio.gather(
+            *(handle_http_req(i, i * 0.0003, 0.0002) for i in range(16))
+        )
+        assert [rid for rid, _ in send_times] == [f"r{i}" for i in range(16)]
+        spread_ms = (send_times[-1][1] - send_times[0][1]) * 1000.0
+        assert spread_ms < 0.8, f"expected single atomic flush, got {spread_ms:.3f} ms"
+        assert cli.is_idle_burst_open() is False
+
+        # Subsequent busy-engine request must bypass coalescer with ~0 ms overhead.
+        send_times.clear()
+        t0 = time.monotonic()
+        await handle_http_req(99, 0.0, 0.0)
+        elapsed_ms = (time.monotonic() - t0) * 1000.0
+        assert [rid for rid, _ in send_times] == ["r99"]
+        assert elapsed_ms < 0.8, f"busy-engine request waited {elapsed_ms:.3f} ms"
+
+    asyncio.run(run())
+
+
+def test_idle_burst_deadline_cap_flushes_despite_continuous_arrivals(monkeypatch):
+    monkeypatch.setenv("VLLM_IDLE_BURST_COALESCE_MS", "4")
+    monkeypatch.setenv("VLLM_IDLE_BURST_QUIET_MS", "2")
+    sent: list[str] = []
+
+    async def run():
+        coalescer = IdleBurstCoalescer()
+
+        def send_cb(req):
+            sent.append(req)
+            fut = asyncio.get_running_loop().create_future()
+            fut.set_result(None)
+            return fut
+
+        assert coalescer.begin_render() is True
+        t0 = time.monotonic()
+
+        async def submit_one(name: str, delay_s: float):
+            await asyncio.sleep(delay_s)
+            if name != "r0":
+                coalescer.begin_render()
+            handled = await coalescer.submit(name, send_cb)
+            if not handled:
+                await send_cb(name)
+
+        await asyncio.gather(
+            submit_one("r0", 0.0),
+            submit_one("r1", 0.001),
+            submit_one("r2", 0.002),
+            submit_one("r3", 0.008),
+        )
+        assert set(sent) == {"r0", "r1", "r2", "r3"}
+        # r0..r2 must have flushed at the 4 ms cap before r3 arrived at 8 ms.
+        assert sent[:3] == ["r0", "r1", "r2"]
+        assert (time.monotonic() - t0) >= 0.008
+
+    asyncio.run(run())

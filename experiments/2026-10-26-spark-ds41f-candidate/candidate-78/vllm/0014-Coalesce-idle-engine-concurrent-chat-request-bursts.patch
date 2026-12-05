@@ -21,7 +21,7 @@ diff --git a/vllm/entrypoints/openai/chat_completion/serving.py b/vllm/entrypoin
 index 639ae8275..32a0bd847 100644
 --- a/vllm/entrypoints/openai/chat_completion/serving.py
 +++ b/vllm/entrypoints/openai/chat_completion/serving.py
-@@ -327,7 +327,22 @@ class OpenAIServingChat(GenerateBaseServing):
+@@ -327,7 +327,26 @@ class OpenAIServingChat(GenerateBaseServing):
          parser: Parser | None = None
          if self.parser_cls is not None:
              parser = self._make_parser(request, tokenizer, chat_template_kwargs)
@@ -32,7 +32,13 @@ index 639ae8275..32a0bd847 100644
 +            _ec is not None
 +            and hasattr(_ec, "begin_idle_burst_render")
 +            and _op is not None
-+            and not _op.has_unfinished_requests()
++            and (
++                not _op.has_unfinished_requests()
++                or (
++                    hasattr(_ec, "is_idle_burst_open")
++                    and _ec.is_idle_burst_open()
++                )
++            )
 +            and _ec.begin_idle_burst_render()
 +        )
 +        _will_submit = False
@@ -102,7 +108,7 @@ diff --git a/vllm/v1/engine/core_client.py b/vllm/v1/engine/core_client.py
 index 21f864ec2..8e56a2a9a 100644
 --- a/vllm/v1/engine/core_client.py
 +++ b/vllm/v1/engine/core_client.py
-@@ -1396,8 +1396,34 @@ class AsyncMPClient(MPClient):
+@@ -1396,8 +1396,38 @@ class AsyncMPClient(MPClient):
      async def get_supported_tasks_async(self) -> tuple[SupportedTask, ...]:
          return await self.call_utility_async("get_supported_tasks")
  
@@ -114,6 +120,10 @@ index 21f864ec2..8e56a2a9a 100644
 +            coalescer = IdleBurstCoalescer()
 +            self._idle_burst_coalescer = coalescer
 +        return coalescer
++
++    def is_idle_burst_open(self) -> bool:
++        coalescer = getattr(self, "_idle_burst_coalescer", None)
++        return bool(coalescer is not None and coalescer.is_open)
 +
 +    def begin_idle_burst_render(self) -> bool:
 +        return self._get_idle_burst_coalescer().begin_render()

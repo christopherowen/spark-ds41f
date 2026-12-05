@@ -6,7 +6,7 @@
   },
   "set": {
     "container": {
-      "image": "spark-ds41f:candidate-78-r21",
+      "image": "spark-ds41f:candidate-78-r22",
       "expected_labels": {
         "local.spark-ds41f.vllm.tree": "8a9ba77f00be5712d525590db38ee30349ad221a",
         "local.spark-ds41f.nccl.tree": "bae6b6ad4d6c885814fc36115821dbd5232c4217",
@@ -27,8 +27,9 @@
       "SPARKNET_ROCE_HOST_WAKE": "1",
       "SPARKNET_ROCE_MAX_COLLECTIVE_BYTES": "4194304",
       "VLLM_SHARE_PYNCCL_COMMS": "1",
-      "VLLM_IDLE_BURST_COALESCE_MS": "5",
-      "SPARKNET_ROCE_PREFILL_POLL_BUSY": "1"
+      "VLLM_IDLE_BURST_COALESCE_MS": "20",
+      "SPARKNET_ROCE_PREFILL_POLL_BUSY": "1",
+      "VLLM_IDLE_BURST_QUIET_MS": "1.0"
     },
     "deployment": {
       "branch": "candidate-78"
