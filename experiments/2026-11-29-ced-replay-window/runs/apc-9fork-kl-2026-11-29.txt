@@ -1,0 +1,35 @@
+tar: 忽略未知的扩展头关键字‘LIBARCHIVE.xattr.com.apple.provenance’
+tar: 忽略未知的扩展头关键字‘LIBARCHIVE.xattr.com.apple.provenance’
+Running 9 real Phase-1 APC(128) vs Cold(2560) fork probes (run_id=24093)...
+
+[DS7_T03_t0              ] pt=3719==3719==3719 cr_w=3584 unc_w=135 (cr_c=0/0) | p1=0.394 same1=True  | KL_wself=0.00000 KL_cself=0.00724 KL_apc=0.02512 (vs_cself=  3.5x)
+    WARM(128): [('Internet', 0.3747), ('We', 0.3281), ('Could', 0.172), ('Need', 0.0505)]
+    COLD(2560): [('Internet', 0.3943), ('We', 0.3407), ('Could', 0.1318), ('Need', 0.0739)]
+[DS7_T04_t0              ] pt=4066==4066==4066 cr_w=3840 unc_w=226 (cr_c=0/0) | p1=0.525 same1=True  | KL_wself=0.00000 KL_cself=0.00489 KL_apc=0.00672 (vs_cself=  1.4x)
+    WARM(128): [('We', 0.5023), ('Could', 0.3191), ('Can', 0.1223), ('Need', 0.026)]
+    COLD(2560): [('We', 0.5253), ('Could', 0.3086), ('Can', 0.1185), ('Need', 0.0211)]
+[DS7_T04_fork_three_ver  ] pt=4576==4576==4576 cr_w=4352 unc_w=224 (cr_c=0/0) | p1=0.290 same1=False | KL_wself=0.00000 KL_cself=0.02420 KL_apc=0.02701 (vs_cself=  1.1x)
+    WARM(128): [(' Use', 0.3052), (' r', 0.2675), (' Could', 0.2095), (' We', 0.11)]
+    COLD(2560): [(' r', 0.2901), (' Use', 0.2644), (' Could', 0.2236), (' We', 0.1061)]
+[DS7_T05_t0              ] pt=4804==4804==4804 cr_w=4608 unc_w=196 (cr_c=0/0) | p1=0.726 same1=True  | KL_wself=0.00000 KL_cself=0.00925 KL_apc=0.01467 (vs_cself=  1.6x)
+    WARM(128): [('r', 0.6645), ('Use', 0.1507), ('Great', 0.098), ('Could', 0.0352)]
+    COLD(2560): [('r', 0.7259), ('Use', 0.0998), ('Great', 0.0943), ('Could', 0.0318)]
+[DS7_T05_fork_camera     ] pt=4908==4908==4908 cr_w=4608 unc_w=300 (cr_c=0/0) | p1=0.445 same1=True  | KL_wself=0.00000 KL_cself=0.18724 KL_apc=0.03526 (vs_cself=  0.2x)
+    WARM(128): [(' at', 0.4801), (' aerial', 0.1452), (' elevated', 0.1209), (' high', 0.0872)]
+    COLD(2560): [(' at', 0.4447), (' aerial', 0.1864), (' elevated', 0.114), (' high', 0.0944)]
+[DS7_T05_fork_lighting   ] pt=6442==6442==6442 cr_w=6144 unc_w=298 (cr_c=0/0) | p1=0.326 same1=True  | KL_wself=0.00000 KL_cself=0.02162 KL_apc=0.02375 (vs_cself=  1.1x)
+    WARM(128): [(' directional', 0.3272), (' hemisphere', 0.2068), (' Hemisphere', 0.1641), (' warm', 0.1251)]
+    COLD(2560): [(' directional', 0.326), (' warm', 0.1791), (' hemisphere', 0.1745), (' Hemisphere', 0.138)]
+[API2_T03_t0             ] pt=4695==4695==4695 cr_w=4352 unc_w=343 (cr_c=0/0) | p1=0.781 same1=True  | KL_wself=0.00000 KL_cself=0.00354 KL_apc=0.00129 (vs_cself=  0.4x)
+    WARM(128): [('Network', 0.7754), ('We', 0.1408), ('Great', 0.0275), ('Can', 0.0118)]
+    COLD(2560): [('Network', 0.7812), ('We', 0.1424), ('Great', 0.0276), ('Can', 0.0093)]
+[API2_T03_fork_RoomEnv   ] pt=4784==4784==4784 cr_w=4608 unc_w=176 (cr_c=0/0) | p1=0.160 same1=False | KL_wself=0.00000 KL_cself=0.24972 KL_apc=0.30634 (vs_cself=  1.2x)
+    WARM(128): [(' Room', 0.2078), (' R', 0.1538), (' Sky', 0.1525), (' Effect', 0.0859)]
+    COLD(2560): [(' Sky', 0.1601), (' Room', 0.1565), (' Effect', 0.1529), (' R', 0.1102)]
+[API2_T04_t0             ] pt=5857==5857==5857 cr_w=5120 unc_w=737 (cr_c=0/0) | p1=0.564 same1=True  | KL_wself=0.00807 KL_cself=0.01579 KL_apc=0.00939 (vs_cself=  0.6x)
+    WARM(128): [('Now', 0.5795), ('Need', 0.346), ('We', 0.0341), ('Or', 0.0131)]
+    COLD(2560): [('Now', 0.5645), ('Need', 0.3388), ('We', 0.0378), ('Three', 0.0153)]
+
+=== SUMMARY (0-token diff verified!) ===
+All N=9: mean KL_wself=0.00090, mean KL_cself=0.05817, mean KL_apc=0.04995, max KL_apc=0.30634, top1_flip=2/9
+Narrow APC replay (unc<400) N=8: mean KL_cself=0.06346, mean KL_apc=0.05502, top1_flip=2/8

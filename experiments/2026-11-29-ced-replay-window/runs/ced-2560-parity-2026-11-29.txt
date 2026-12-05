@@ -1,0 +1,41 @@
+[transformers] You are using a model of type `deepseek_v41` to instantiate a model of type ``. This may be expected if you are loading a checkpoint that shares a subset of the architecture (e.g., loading a `sam2_video` checkpoint into `Sam2Model`), but is otherwise not supported and can yield errors. Please verify that the checkpoint is compatible with the model you are instantiating.
+Prompt lengths: P1_lux=625t, P2_jn=626t
+
+=== TEST A: CED t=0 PARITY (DEFAULT, NO prompt_logprobs) ===
+  P1_lux_625:
+    NEW DEFAULT (no plp, 0.50s): {'The': 0.91101, 'We': 0.07356, '</think>': 0.01436, 'Let': 0.00043}
+    prompt_logprobs=0    (0.39s): {'The': 0.91101, 'We': 0.07356, '</think>': 0.01436, 'Let': 0.00043}
+    PRE-FIX FULL ref              : {'The': 0.91101, 'We': 0.07356, '</think>': 0.01436}  (old CED_128 </think>=0.02022)
+  P2_jn_626:
+    NEW DEFAULT (no plp, 0.29s): {'The': 0.89765, 'We': 0.06688, '</think>': 0.03281, 'Let': 0.0015}
+    prompt_logprobs=0    (0.39s): {'The': 0.89743, 'We': 0.06057, '</think>': 0.0392, 'Let': 0.00182}
+    PRE-FIX FULL ref              : {'The': 0.89743, 'We': 0.06057, '</think>': 0.0392}  (old CED_128 </think>=0.04314)
+
+=== TEST B: GREEDY temp=0.0 TURN-1 LENGTH (DEFAULT, NO prompt_logprobs) ===
+  P1_lux_625: tokens=695, think_chars=1909, finish=stop (14.97s) | ref: FULL=527t/1327c vs old CED_128=298t/609c
+  P2_jn_626: tokens=1024, think_chars=4434, finish=length (23.11s) | ref: FULL=311t/485c  vs old CED_128=131t/188c
+
+=== TEST C: 18,000t CHUNK-STRADDLING PREFILL + WARM APC HIT ===
+  COLD 17,900t (2.64s): prompt_tokens=17900, details={'cached_tokens': 0, 'created_cache_tokens': None, 'multimodal_tokens': None}, top3={' the': 0.99993, '<｜end▁of▁sentence｜>': 5e-05, '</': 0.0}
+  WARM 17,900+7t (0.35s): prompt_tokens=17907, details={'cached_tokens': 17664, 'created_cache_tokens': None, 'multimodal_tokens': None}, out='20-layer SWA CED chunk boundaries'
+
+=== TEST D: MULTIMODAL VISION (--mm-encoder-tp-mode data) ===
+  D1 (1-image, 0.59s): 'The image features a blue square centered on a red background.'
+  D2 (2-image, 0.97s): 'Image 1 features a solid blue square centered on a bright red background. Image 2 consists of three horizontal stripes in green, yellow, and green.'
+  D3 (5-image, 0.93s): '1. Red, Blue\n2. Green, Yellow\n3. White, Black\n4. Purple\n5. Cyan'
+
+=== TEST E: ANTHROPIC /v1/messages SMOKE TEST ===
+  /v1/messages (0.53s): stop_reason=end_turn, block_types=['thinking', 'text'], content=[{'type': 'thinking', 'thinking': 'We need answer briefly. 17*23=391. Need final only.', 'signature': '6054f40395db48e49e9fbcd360caa22d'}, {'type': 'text', 'text': '391'}]
+
+=== PROMETHEUS METRICS CHECK ===
+  vllm:spec_decode_num_draft_tokens_total{engine="0",model_name="deepseek-v4.1-flash"} 24185.0
+  vllm:spec_decode_num_accepted_tokens_total{engine="0",model_name="deepseek-v4.1-flash"} 17319.0
+  vllm:prefix_cache_queries_total{engine="0",model_name="deepseek-v4.1-flash"} 6.34813e+06
+  vllm:prefix_cache_hits_total{engine="0",model_name="deepseek-v4.1-flash"} 5.692672e+06
+  vllm:external_prefix_cache_queries_total{engine="0",model_name="deepseek-v4.1-flash"} 0.0
+  vllm:external_prefix_cache_hits_total{engine="0",model_name="deepseek-v4.1-flash"} 0.0
+  vllm:request_success_total{engine="0",finished_reason="stop",model_name="deepseek-v4.1-flash"} 24.0
+  vllm:request_success_total{engine="0",finished_reason="length",model_name="deepseek-v4.1-flash"} 7.0
+  vllm:request_success_total{engine="0",finished_reason="abort",model_name="deepseek-v4.1-flash"} 0.0
+  vllm:request_success_total{engine="0",finished_reason="error",model_name="deepseek-v4.1-flash"} 0.0
+  vllm:request_success_total{engine="0",finished_reason="repetition",model_name="deepseek-v4.1-flash"} 0.0
