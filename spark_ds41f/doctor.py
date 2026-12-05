@@ -741,6 +741,15 @@ HOST_FACTS_QUERY += r"""printf 'buddy=%s\n' "$(awk '{
 printf 'page_kb=%s\n' "$(( $(getconf PAGESIZE) / 1024 ))"
 printf 'gpu_apps=%s\n' "$(nvidia-smi --query-compute-apps=pid --format=csv,noheader 2>/dev/null | grep -c .)"
 """
+# The kernel's NTP status word (adjtimex with no modes set only reads; STA_UNSYNC is bit 6
+# of the int at byte 40 of struct timex) and the names of the hardware clock devices.
+# The names are sysfs strings: nothing here reads a hardware clock.
+HOST_FACTS_QUERY += r"""printf 'kernel_clock=%s|%s\n' "$(python3 -c 'import ctypes
+b = ctypes.create_string_buffer(256)
+print("" if ctypes.CDLL(None).adjtimex(b) < 0 else (int.from_bytes(b.raw[40:44], "little") >> 6) & 1)' 2>/dev/null)" "$(for r in /sys/class/rtc/rtc*; do
+  [ -e "$r/name" ] && awk '{print $1}' "$r/name"
+done | paste -sd, -)"
+"""
 
 
 def host_facts(output: str) -> dict[str, str]:
@@ -1074,6 +1083,42 @@ def nvme_coalescing_warnings(node_name: str, facts: dict[str, str]) -> list[str]
             f"coalescing back on at the next boot; run {NVME_COALESCING_FIX}"
         ))
     return warnings
+
+
+HARDWARE_CLOCK_FIX = "sudo scripts/configure-time-sync"
+
+
+def hardware_clock_write_warnings(node_name: str, facts: dict[str, str]) -> list[str]:
+    """The kernel's periodic hardware clock write, which this site keeps off.
+
+    While an NTP daemon reports the clock synchronised (STA_UNSYNC clear), the kernel
+    copies the system time into the hardware clock (CONFIG_RTC_SYSTOHC): once just
+    after the first sync of a boot, then every 11 minutes. On a GB10 that write is an
+    embedded-controller command (UEFI SetTime, EC 05 02) on the same mailbox the fan
+    and thermal traffic uses, with no lock between the two. A collision can stop the
+    controller publishing the SoC's power limits, and the GPU then runs at about
+    600 MHz until AC power is removed: the GB10 clock latch (docs/recovery.md).
+    systemd-timesyncd, the DGX OS default, always arms the write; chrony without
+    rtcsync keeps the time and leaves STA_UNSYNC set. A node with no hardware clock
+    device has nothing to write. This is a warning: the write is a risk at every
+    sync, not a fault now.
+    """
+    value = facts.get("kernel_clock")
+    if value is None:
+        return []
+    unsync, _, devices = value.partition("|")
+    if not devices:
+        return []
+    if unsync not in ("0", "1"):
+        return [Warn(f"{node_name}: cannot read the kernel's NTP status (adjtimex through python3)")]
+    if unsync == "1":
+        return []
+    return [Warn(
+        f"{node_name}: the kernel writes the hardware clock ({devices}) at every NTP sync and "
+        "every 11 minutes after; on a GB10 that write can collide with fan and thermal "
+        "traffic in the embedded controller and latch the GPU clock until AC power is "
+        f"removed (docs/recovery.md); run {HARDWARE_CLOCK_FIX}"
+    )]
 
 
 def wireless_warnings(
@@ -1713,6 +1758,7 @@ def live_doctor(cluster: dict, nodes: dict, notes: list[str] | None = None) -> l
         problems.extend(idle_service_warnings(node["name"], facts))
         problems.extend(nvme_coalescing_warnings(node["name"], facts))
         problems.extend(nvme_apst_warnings(node["name"], facts))
+        problems.extend(hardware_clock_write_warnings(node["name"], facts))
         problems.extend(wireless_warnings(node["name"], facts, node=node, env=cluster.get("environment")))
         problems.extend(lldpd_warnings(node["name"], facts, cabled=lldp_cabled(cluster, nodes)))
         problems.extend(fan_control_problems(node["name"], facts, fan_control=fan_control))
@@ -1870,6 +1916,13 @@ LIVE_RECOMMENDATION_RULES: tuple[tuple[str, str, tuple[str, ...]], ...] = (
         (
             "NVMe interrupt coalescing",
             "nvidia-nvme-interrupt-coalescing.service",
+        ),
+    ),
+    (
+        "stop hardware clock writes",
+        HARDWARE_CLOCK_FIX,
+        (
+            "writes the hardware clock",
         ),
     ),
     (

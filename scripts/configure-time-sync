@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+# Keep time with chrony and stop the kernel writing the hardware clock
+# (docs/recovery.md, "GB10 GPU clock latch"). No reboot is needed.
+set -euo pipefail
+
+if [[ "$(id -u)" -ne 0 ]]; then
+  exec sudo "$0" "$@"
+fi
+
+# 1 while the kernel holds the clock unsynchronised (STA_UNSYNC), which is when it
+# does not write the hardware clock.
+unsync() {
+  python3 -c 'import ctypes
+b = ctypes.create_string_buffer(256)
+ctypes.CDLL(None).adjtimex(b)
+print((int.from_bytes(b.raw[40:44], "little") >> 6) & 1)'
+}
+
+if ! dpkg-query -W -f='${db:Status-Status}' chrony 2>/dev/null | grep -qx installed; then
+  apt-get update
+  DEBIAN_FRONTEND=noninteractive apt-get install -y chrony
+fi
+# rtcsync makes chronyd clear STA_UNSYNC, which arms the kernel's 11-minute write.
+files=$(grep -rlE '^[[:space:]]*rtcsync([[:space:]]|$)' /etc/chrony 2>/dev/null || true)
+for file in $files; do
+  sed -i -E 's/^[[:space:]]*(rtcsync([[:space:]].*)?)$/# \1  # off: no hardware clock writes (spark-ds41f docs\/recovery.md)/' "$file"
+done
+# apt removes systemd-timesyncd when it installs chrony; disable it where it is left.
+if systemctl cat systemd-timesyncd.service >/dev/null 2>&1; then
+  systemctl disable --now systemd-timesyncd.service
+fi
+systemctl enable chrony.service
+systemctl restart chrony.service
+for _ in $(seq 60); do
+  [ "$(unsync)" = 1 ] && break
+  sleep 1
+done
+if [ "$(unsync)" != 1 ]; then
+  echo "chrony runs without rtcsync, but the kernel still reports the clock synchronised;" \
+    "another time daemon may be setting it." >&2
+  exit 1
+fi
+echo "chrony keeps the time; the kernel no longer writes the hardware clock."
