@@ -53,7 +53,7 @@ from vllm.v1.worker.gpu.cudagraph_utils import (
     dense_varlen_decode_shapes,
 )
 
-from spark_ds41.model import kernels, l2_prefetch
+from spark_ds41.model import kernels, l2_prefetch, loop as loop_mod
 from spark_ds41.tilelang import columns, dspark_context, prepare
 from spark_ds41.model.model import (
     DeepseekV4DecoderLayer,
@@ -347,6 +347,7 @@ class DSparkDeepseekV4Model(nn.Module):
             prefix=maybe_prefix(prefix, "main_proj"),
             **({"gather_output": True} if main_proj_tp else {}),
         )
+        self._loop_mtp_delta: tuple[torch.Tensor, torch.Tensor] | None = None
         self.main_norm = kernels.rms_norm(config.hidden_size, eps=config.rms_norm_eps)
         if hasattr(self.main_norm, "with_cast"):
             self.main_norm.with_cast = True
@@ -453,6 +454,16 @@ class DSparkDeepseekV4Model(nn.Module):
         assert self.embed_tokens is not None
         return self.embed_tokens(input_ids)
 
+    def bind_loop_mtp_delta(self) -> None:
+        """Load optional zero-KL `mtp.0.main_proj` low-rank sidecar when loop depth > 1."""
+        device = self.main_norm.weight.device
+        self._loop_mtp_delta = loop_mod.load_optional_mtp_delta(
+            self.hidden_size * len(self.target_layer_ids),
+            self.hidden_size,
+            device=device,
+            logger=logger,
+        )
+
     def combine_hidden_states(
         self, aux_hidden_states: torch.Tensor, out: torch.Tensor | None = None
     ) -> torch.Tensor:
@@ -464,6 +475,15 @@ class DSparkDeepseekV4Model(nn.Module):
         also emits ``main_x``'s MXFP8 cast in the same launch.
         """
         projected = self.main_proj(aux_hidden_states)
+        mtp_delta = getattr(self, "_loop_mtp_delta", None)
+        if mtp_delta is not None and aux_hidden_states.shape[0] > 0:
+            projected = projected + loop_mod.lora_delta(
+                aux_hidden_states,
+                mtp_delta[0],
+                mtp_delta[1],
+                1.0,
+                projected.dtype,
+            )
         if _casts_context_main_x(self) and hasattr(
             self.main_norm, "forward_with_cast"
         ):
@@ -1256,6 +1276,7 @@ class DSparkDeepseekV4ForCausalLM(nn.Module):
             first_layer.hc_attn_fn_broadcast = broadcast
         else:
             first_layer.hc_attn_fn_broadcast.copy_(broadcast)
+        self.model.bind_loop_mtp_delta()
 
     def _remap_dspark_name(self, name: str) -> str | None:
         """Map a checkpoint ``mtp.{i}.*`` name to this model's parameter path.

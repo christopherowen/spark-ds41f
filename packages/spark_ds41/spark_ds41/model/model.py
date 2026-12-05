@@ -786,55 +786,74 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
             vllm_config.scheduler_config.max_num_batched_tokens,
         )
         # Recurrent-depth loop adapter (loop.py): None when unset or depth=1,
-        # leaving the forward bitwise identical to stock.
-        self.loop_runtime = loop_mod.create_loop_runtime(
+        # leaving the forward bitwise identical to stock. Under PP=2 ([0, 20) +
+        # [20, 40)), Stage 0 precedes core_start=24 and stays on the stock path.
+        raw_loop_runtime = loop_mod.create_loop_runtime(
             config.hidden_size, config.hc_mult, logger=logger
         )
-        if self.loop_runtime is not None:
-            lcfg = self.loop_runtime.cfg
-            lbundle = self.loop_runtime.bundle
-            if self.start_layer > lbundle.core_start or self.end_layer < lbundle.core_end:
-                raise NotImplementedError(
-                    f"spark_ds41 loop does not support PP splitting core "
-                    f"[{lbundle.core_start}, {lbundle.core_end}) across "
-                    f"[{self.start_layer}, {self.end_layer})"
-                )
-            cand_src = getattr(
-                self.layers[lbundle.core_start].attn, "candidate_source_layer", -1
+        self._loop_tp_verified: bool = False
+        self._loop_tp_signature: tuple[typing.Any, ...] = ("inert",)
+        self.loop_runtime = None
+        if raw_loop_runtime is not None:
+            lcfg = raw_loop_runtime.cfg
+            lbundle = raw_loop_runtime.bundle
+            stage_role = loop_mod.classify_pp_stage(
+                lbundle, self.start_layer, self.end_layer
             )
-            if cand_src >= lbundle.core_start:
-                raise NotImplementedError(
-                    f"spark_ds41 loop requires candidate_source_layer ({cand_src}) "
-                    f"< core_start ({lbundle.core_start})"
+            self._loop_tp_signature = loop_mod.loop_tp_signature(
+                raw_loop_runtime, stage_role=stage_role
+            )
+            if stage_role == "prelude_only":
+                logger.info(
+                    "spark_ds41 loop stage [%d, %d) precedes core_start=%d: "
+                    "keeping stock encoder stage.",
+                    self.start_layer,
+                    self.end_layer,
+                    lbundle.core_start,
                 )
-            for lid in range(lbundle.core_start, lbundle.core_end):
-                layer = self.layers[lid]
-                layer.attn.register_loop_swa_caches(vllm_config, lcfg.depth)
-                raw_lora = lbundle.core_lora.get(lid)
-                layer._loop_adapted = True
-                layer._loop_needs_shexp_cast = raw_lora is not None and (
-                    raw_lora.w1 is not None or raw_lora.w3 is not None
+            else:
+                self.loop_runtime = raw_loop_runtime
+                cand_src = getattr(
+                    self.layers[lbundle.core_start].attn, "candidate_source_layer", -1
                 )
-                layer._loop_needs_bf16_attn_in = raw_lora is not None and (
-                    raw_lora.wq_a is not None or raw_lora.wkv is not None
-                )
-                layer.attn._loop_adapted = True
-                layer.attn._loop_needs_bf16_wo_a = (
-                    raw_lora is not None and raw_lora.wo_a is not None
-                )
-            for lid in range(max(lbundle.core_end, self.start_layer), self.end_layer):
-                if lid in lbundle.coda_lora:
+                if cand_src >= lbundle.core_start:
+                    raise NotImplementedError(
+                        f"spark_ds41 loop requires candidate_source_layer ({cand_src}) "
+                        f"< core_start ({lbundle.core_start})"
+                    )
+                if cand_src >= 0 and self.start_layer > cand_src:
+                    raise ValueError(
+                        f"spark_ds41 loop stage [{self.start_layer}, {self.end_layer}) "
+                        f"starts after candidate_source_layer={cand_src}"
+                    )
+                for lid in range(lbundle.core_start, lbundle.core_end):
                     layer = self.layers[lid]
-                    raw_lora = lbundle.coda_lora[lid]
+                    layer.attn.register_loop_swa_caches(vllm_config, lcfg.depth)
+                    raw_lora = lbundle.core_lora.get(lid)
                     layer._loop_adapted = True
-                    layer._loop_needs_shexp_cast = (
+                    layer._loop_needs_shexp_cast = raw_lora is not None and (
                         raw_lora.w1 is not None or raw_lora.w3 is not None
                     )
-                    layer._loop_needs_bf16_attn_in = (
+                    layer._loop_needs_bf16_attn_in = raw_lora is not None and (
                         raw_lora.wq_a is not None or raw_lora.wkv is not None
                     )
                     layer.attn._loop_adapted = True
-                    layer.attn._loop_needs_bf16_wo_a = raw_lora.wo_a is not None
+                    layer.attn._loop_needs_bf16_wo_a = (
+                        raw_lora is not None and raw_lora.wo_a is not None
+                    )
+                for lid in range(max(lbundle.core_end, self.start_layer), self.end_layer):
+                    if lid in lbundle.coda_lora:
+                        layer = self.layers[lid]
+                        raw_lora = lbundle.coda_lora[lid]
+                        layer._loop_adapted = True
+                        layer._loop_needs_shexp_cast = (
+                            raw_lora.w1 is not None or raw_lora.w3 is not None
+                        )
+                        layer._loop_needs_bf16_attn_in = (
+                            raw_lora.wq_a is not None or raw_lora.wkv is not None
+                        )
+                        layer.attn._loop_adapted = True
+                        layer.attn._loop_needs_bf16_wo_a = raw_lora.wo_a is not None
         # A captured forward's outputs, written in place: the hidden states and one
         # row block per auxiliary layer (set with them), for the CUDA graph sizes.
         # The graph manager adopts them rather than copying every replay's outputs.
@@ -874,15 +893,29 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
             )
 
     def bind_loop_weights(self) -> None:
-        if self.loop_runtime is None or self.loop_runtime.weights_bound:
-            return
         tp_world = get_tensor_model_parallel_world_size()
         sync_tp = tp_world > 1 and torch.distributed.is_initialized()
+        if not self._loop_tp_verified:
+            if sync_tp:
+                from vllm.distributed import get_tp_group
+
+                cpu_group = getattr(get_tp_group(), "cpu_group", None)
+                if cpu_group is not None:
+                    gathered: list[typing.Any] = [None] * tp_world
+                    torch.distributed.all_gather_object(
+                        gathered, self._loop_tp_signature, group=cpu_group
+                    )
+                    loop_mod.validate_tp_signatures(gathered)
+            self._loop_tp_verified = True
+        if self.loop_runtime is None or self.loop_runtime.weights_bound:
+            return
         if sync_tp:
             from vllm.distributed import get_tp_group
 
             torch.cuda.synchronize()
-            torch.distributed.barrier(group=get_tp_group().cpu_group)
+            cpu_group = getattr(get_tp_group(), "cpu_group", None)
+            if cpu_group is not None:
+                torch.distributed.barrier(group=cpu_group)
         msg = self.loop_runtime.bind_to_model(
             self,
             get_tensor_model_parallel_rank(),
@@ -894,7 +927,9 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
             from vllm.distributed import get_tp_group
 
             torch.cuda.synchronize()
-            torch.distributed.barrier(group=get_tp_group().cpu_group)
+            cpu_group = getattr(get_tp_group(), "cpu_group", None)
+            if cpu_group is not None:
+                torch.distributed.barrier(group=cpu_group)
 
     def _graph_out(self, index: int | None, rows: int) -> torch.Tensor | None:
         """Rows of a captured forward's output buffer (``index`` None: the hidden
@@ -1724,9 +1759,12 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
                     if steer_rows is not None:
                         steer_rows = sp.gather(steer_rows)
                     sp = None
-                anchor_h = self.layers[core_start - 1].mhc.post(
-                    hidden_states, residual, post_mix, res_mix
-                )
+                if residual is None:
+                    anchor_h = hidden_states
+                else:
+                    anchor_h = self.layers[core_start - 1].mhc.post(
+                        hidden_states, residual, post_mix, res_mix
+                    )
                 del hidden_states, residual, post_mix, res_mix
                 anchor_pre = pre_mix
 

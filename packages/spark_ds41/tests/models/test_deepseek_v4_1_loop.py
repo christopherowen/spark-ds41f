@@ -417,3 +417,152 @@ def test_five_target_fused_adapter_load_and_scale_folding(tmp_path: Path):
         loop_mod.lora_delta(x, sharded.wq_a[0], sharded.wq_a[1], sharded.scale, torch.bfloat16),
         loop_mod.lora_delta(x, raw.wq_a[0], raw.wq_a[1], 2.0, torch.bfloat16),
     )
+
+
+def test_pp2_stage_classification_and_stage_missing_layers(tmp_path: Path, monkeypatch):
+    from types import SimpleNamespace
+
+    bundle_dir = _write_synthetic_sushi_bundle(tmp_path)
+    bundle = loop_mod.load_loop_bundle(bundle_dir)
+
+    assert loop_mod.classify_pp_stage(bundle, 0, 40) == "active"
+    assert loop_mod.classify_pp_stage(bundle, 0, 20) == "prelude_only"
+    assert loop_mod.classify_pp_stage(bundle, 20, 40) == "active"
+
+    # Splitting core [24, 36) or dropping adapted coda layer 36 must fail fast.
+    with pytest.raises(ValueError, match="single PP stage"):
+        loop_mod.classify_pp_stage(bundle, 20, 30)
+    with pytest.raises(ValueError, match="single PP stage"):
+        loop_mod.classify_pp_stage(bundle, 20, 36)
+
+    monkeypatch.setenv("VLLM_DS41_LOOP_DIR", str(bundle_dir))
+    monkeypatch.setenv("VLLM_DS41_LOOP_DEPTH", "3")
+
+    # PP=2 Stage 0 [0, 20): layers[20:] are missing-stage sentinels with no .attn
+    rt_s0 = loop_mod.create_loop_runtime(32, 4)
+    assert rt_s0 is not None
+    stage0_model = SimpleNamespace(
+        start_layer=0,
+        end_layer=20,
+        layers=[object() for _ in range(40)],
+    )
+    assert rt_s0.bind_to_model(stage0_model, tp_rank=0, tp_size=2) == ""
+    assert rt_s0.weights_bound is True
+    assert rt_s0.device_entries == {}
+
+    # PP=2 Stage 1 [20, 40): layers[:20] are missing-stage sentinels; [20, 40) bind cleanly
+    def _make_live_layer():
+        attn = SimpleNamespace(
+            n_local_groups=8,
+            _padded_local_groups=8,
+            _heads_per_group=2,
+            n_local_heads=16,
+            head_dim=8,
+            o_lora_rank=12,
+        )
+        shexp = SimpleNamespace(
+            gate_up_proj=SimpleNamespace(output_size_per_partition=36)
+        )
+        return SimpleNamespace(
+            attn_norm=SimpleNamespace(weight=torch.ones(32)),
+            attn=attn,
+            ffn=SimpleNamespace(shared_experts=shexp),
+        )
+
+    rt_s1 = loop_mod.create_loop_runtime(32, 4)
+    assert rt_s1 is not None
+    stage1_layers = [object() if i < 20 else _make_live_layer() for i in range(40)]
+    stage1_model = SimpleNamespace(start_layer=20, end_layer=40, layers=stage1_layers)
+    msg = rt_s1.bind_to_model(stage1_model, tp_rank=0, tp_size=1)
+    assert "spark_ds41 loop bound" in msg
+    assert hasattr(stage1_layers[24].attn, "_dsv41_lora")
+    assert hasattr(stage1_layers[36].attn, "_dsv41_lora")
+
+
+def test_tp_signature_consistency_and_mismatch_detection(tmp_path: Path, monkeypatch):
+    bundle_dir = _write_synthetic_sushi_bundle(tmp_path)
+    monkeypatch.setenv("VLLM_DS41_LOOP_DIR", str(bundle_dir))
+    monkeypatch.setenv("VLLM_DS41_LOOP_DEPTH", "3")
+    monkeypatch.setenv("VLLM_DS41_LOOP_CD_OMEGA", "0.3")
+    monkeypatch.delenv("VLLM_DS41_LOOP_MTP_DELTA", raising=False)
+
+    loop_mod.validate_tp_signatures([("inert",), ("inert",), ("inert",), ("inert",)])
+
+    rt0 = loop_mod.create_loop_runtime(32, 4)
+    sig0 = loop_mod.loop_tp_signature(rt0, stage_role="active")
+    loop_mod.validate_tp_signatures([sig0, sig0, sig0, sig0])
+
+    # Worker missing VLLM_DS41_LOOP_DEPTH -> ("inert",) mismatch caught before NCCL hang
+    with pytest.raises(RuntimeError, match="TP configuration mismatch"):
+        loop_mod.validate_tp_signatures([sig0, ("inert",), sig0, sig0])
+
+    # Worker missing VLLM_DS41_LOOP_CD_OMEGA=0.3 -> caught immediately
+    monkeypatch.setenv("VLLM_DS41_LOOP_CD_OMEGA", "0.0")
+    rt_bad_omega = loop_mod.create_loop_runtime(32, 4)
+    sig_bad_omega = loop_mod.loop_tp_signature(rt_bad_omega, stage_role="active")
+    with pytest.raises(RuntimeError, match="tp_rank=2"):
+        loop_mod.validate_tp_signatures([sig0, sig0, sig_bad_omega, sig0])
+
+    # Worker with stale entry.safetensors weights -> caught by entry digest
+    assert rt0 is not None
+    rt0.bundle.entries[1].gs.add_(0.25)
+    sig_stale = loop_mod.loop_tp_signature(rt0, stage_role="active")
+    with pytest.raises(RuntimeError, match="TP configuration mismatch"):
+        loop_mod.validate_tp_signatures([sig0, sig_stale])
+
+
+def test_optional_mtp_delta_loading_and_algebraic_parity(tmp_path: Path, monkeypatch):
+    bundle_dir = _write_synthetic_sushi_bundle(tmp_path)
+    in_dim, out_dim, rank = 96, 32, 6
+    torch.manual_seed(29)
+    a_svd_t2 = torch.randn(rank, in_dim, dtype=torch.float32) * 0.05
+    b_svd_t2 = torch.randn(out_dim, rank, dtype=torch.float32) * 0.05
+    a_svd_t3_cd = torch.randn(rank, in_dim, dtype=torch.float32) * 0.07
+    b_svd_t3_cd = torch.randn(out_dim, rank, dtype=torch.float32) * 0.07
+
+    # Inert when no sidecar file exists
+    monkeypatch.setenv("VLLM_DS41_LOOP_DIR", str(bundle_dir))
+    monkeypatch.setenv("VLLM_DS41_LOOP_DEPTH", "2")
+    monkeypatch.setenv("VLLM_DS41_LOOP_CD_OMEGA", "0.0")
+    monkeypatch.delenv("VLLM_DS41_LOOP_ZERO", raising=False)
+    monkeypatch.delenv("VLLM_DS41_LOOP_MTP_DELTA", raising=False)
+    assert loop_mod.load_optional_mtp_delta(in_dim, out_dim, torch.device("cpu")) is None
+
+    save_safetensors(
+        {"mtp_main_proj_a": a_svd_t2, "mtp_main_proj_b": b_svd_t2},
+        str(bundle_dir / "mtp_main_proj_delta_t2.safetensors"),
+    )
+    save_safetensors(
+        {"mtp_main_proj_a": a_svd_t3_cd, "mtp_main_proj_b": b_svd_t3_cd},
+        str(bundle_dir / "mtp_main_proj_delta_t3_cd.safetensors"),
+    )
+
+    # Inert at depth=1 (stock) and when VLLM_DS41_LOOP_ZERO=1 (Gate B) or MTP_DELTA=off
+    monkeypatch.setenv("VLLM_DS41_LOOP_DEPTH", "1")
+    assert loop_mod.load_optional_mtp_delta(in_dim, out_dim, torch.device("cpu")) is None
+
+    monkeypatch.setenv("VLLM_DS41_LOOP_DEPTH", "2")
+    monkeypatch.setenv("VLLM_DS41_LOOP_ZERO", "1")
+    assert loop_mod.load_optional_mtp_delta(in_dim, out_dim, torch.device("cpu")) is None
+    monkeypatch.delenv("VLLM_DS41_LOOP_ZERO", raising=False)
+
+    monkeypatch.setenv("VLLM_DS41_LOOP_MTP_DELTA", "off")
+    assert loop_mod.load_optional_mtp_delta(in_dim, out_dim, torch.device("cpu")) is None
+    monkeypatch.delenv("VLLM_DS41_LOOP_MTP_DELTA", raising=False)
+
+    # Depth=2 loads t2 sidecar and matches x @ (b_svd @ a_svd)^T
+    mtp_t2 = loop_mod.load_optional_mtp_delta(in_dim, out_dim, torch.device("cpu"))
+    assert mtp_t2 is not None
+    assert mtp_t2[0].shape == (in_dim, rank) and mtp_t2[1].shape == (rank, out_dim)
+    x = torch.randn(11, in_dim, dtype=torch.bfloat16)
+    delta = loop_mod.lora_delta(x, mtp_t2[0], mtp_t2[1], 1.0, torch.float32)
+    expected = x.to(torch.float32) @ (b_svd_t2 @ a_svd_t2).t()
+    assert torch.allclose(delta, expected, atol=1e-5, rtol=1e-5)
+
+    # Depth=3 + cd_omega=0.3 prefers mtp_main_proj_delta_t3_cd.safetensors
+    monkeypatch.setenv("VLLM_DS41_LOOP_DEPTH", "3")
+    monkeypatch.setenv("VLLM_DS41_LOOP_CD_OMEGA", "0.3")
+    mtp_t3 = loop_mod.load_optional_mtp_delta(in_dim, out_dim, torch.device("cpu"))
+    assert mtp_t3 is not None
+    assert torch.equal(mtp_t3[0], a_svd_t3_cd.t().contiguous())
+    assert torch.equal(mtp_t3[1], b_svd_t3_cd.t().contiguous())

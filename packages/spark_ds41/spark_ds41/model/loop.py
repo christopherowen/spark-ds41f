@@ -22,6 +22,11 @@ Environment variables (all optional; completely inert when disabled):
         Reference pass for LoopCD-Hidden: "prev" (s_{T-2}) or "first" (s_0).
     VLLM_DS41_LOOP_ANCHOR_ONLY (fallback: DSV41_LOOP_ANCHOR_ONLY, default: "0")
         "1" zeroes gs and state-reading a[:D] for the anchor-only ablation.
+    VLLM_DS41_LOOP_MTP_DELTA   (fallback: DSV41_LOOP_MTP_DELTA, default: "")
+        Optional path to a zero-KL DSpark `mtp.0.main_proj` low-rank sidecar delta
+        (`.safetensors` with `mtp_main_proj_a` and `mtp_main_proj_b`), or `"0"`/`"off"`
+        to disable auto-discovery of `mtp_main_proj_delta_t{depth}.safetensors` /
+        `mtp_main_proj_delta.safetensors` inside `VLLM_DS41_LOOP_DIR`.
 """
 
 from __future__ import annotations
@@ -865,6 +870,214 @@ class ShardedLayerLoRA:
                 )
 
 
+def classify_pp_stage(
+    bundle: LoopAdapterBundle, start_layer: int, end_layer: int
+) -> str:
+    """Classify a pipeline-parallel stage `[start_layer, end_layer)` for loop execution.
+
+    Returns:
+        - `"prelude_only"`: stage precedes `core_start` and all adapted layers
+          (e.g. `PP=2` Stage 0 `[0, 20)` for `core=[24, 36)`), so it can run on
+          the stock encoder path with zero loop overhead.
+        - `"active"`: stage owns the entire recurrent core `[core_start, core_end)`
+          and any adapted coda layers (e.g. `PP=1` `[0, 40)` or `PP=2` Stage 1 `[20, 40)`).
+
+    Raises:
+        ValueError: if the stage splits `[core_start, core_end)` or separates
+            adapted coda layers across pipeline stages.
+    """
+    first_loop_layer = min(
+        [bundle.core_start, *bundle.core_lora.keys(), *bundle.coda_lora.keys()]
+    )
+    active_end = max(
+        [bundle.core_end, *(lid + 1 for lid in bundle.coda_lora.keys())]
+    )
+    if end_layer <= first_loop_layer:
+        return "prelude_only"
+    if start_layer <= bundle.core_start and end_layer >= active_end:
+        return "active"
+    raise ValueError(
+        f"spark_ds41 loop requires recurrent core [{bundle.core_start}, {bundle.core_end}) "
+        f"and adapted coda layers (up to {active_end}) on a single PP stage; "
+        f"got stage [{start_layer}, {end_layer}). "
+        f"Supported layouts include PP=1 [0, 40) and PP=2 [0, 20) + [20, 40)."
+    )
+
+
+def loop_tp_signature(
+    runtime: LoopRuntime | None, *, stage_role: str = "inert"
+) -> tuple[Any, ...]:
+    """Build a compact per-rank signature to catch multi-node TP env/weight drift at startup."""
+    if runtime is None:
+        return ("inert",)
+    cfg = runtime.cfg
+    bundle = runtime.bundle
+    mtp_env = _env_get("VLLM_DS41_LOOP_MTP_DELTA", "DSV41_LOOP_MTP_DELTA", "")
+    entry_digests = tuple(
+        (
+            q,
+            round(float(ew.gs.abs().sum().item()), 4),
+            round(float(ew.gm.abs().sum().item()), 4),
+        )
+        for q, ew in sorted(bundle.entries.items())
+    )
+    return (
+        stage_role,
+        cfg.depth,
+        cfg.zero,
+        round(cfg.cd_omega, 6),
+        cfg.cd_ref,
+        cfg.anchor_only,
+        bundle.core_start,
+        bundle.core_end,
+        bundle.passes,
+        round(bundle.lora_scale, 6),
+        bundle.control,
+        tuple(sorted(bundle.core_lora.keys())),
+        tuple(sorted(bundle.coda_lora.keys())),
+        entry_digests,
+        mtp_env,
+    )
+
+
+def validate_tp_signatures(signatures: list[tuple[Any, ...]]) -> None:
+    """Verify every TP rank reported the exact same loop configuration & adapter weights."""
+    if len(signatures) <= 1:
+        return
+    ref = signatures[0]
+    for rank, sig in enumerate(signatures[1:], start=1):
+        if sig != ref:
+            raise RuntimeError(
+                f"spark_ds41 loop TP configuration mismatch between tp_rank=0 {ref} "
+                f"and tp_rank={rank} {sig}. Ensure all VLLM_DS41_LOOP_* environment "
+                f"variables and adapter files match across every worker node."
+            )
+
+
+def _read_loop_control_flag(loop_dir: Path) -> bool:
+    if (loop_dir / "loop.json").is_file():
+        meta = json.loads((loop_dir / "loop.json").read_text())
+        return bool(meta.get("control", False))
+    cfg_path = (
+        loop_dir / "loop_config.json"
+        if (loop_dir / "loop_config.json").is_file()
+        else loop_dir / "loop" / "loop_config.json"
+    )
+    if cfg_path.is_file():
+        cfg = json.loads(cfg_path.read_text())
+        tcfg = (cfg.get("training") or {}).get("cfg") or {}
+        return bool(tcfg.get("control", False))
+    return False
+
+
+def resolve_optional_mtp_delta_path(
+    cfg: LoopRuntimeConfig | None, *, control: bool = False
+) -> Path | None:
+    """Resolve optional DSpark `mtp.0.main_proj` sidecar delta path, or None when inert."""
+    if cfg is None or cfg.zero:
+        return None
+    if cfg.depth == 1 and not control:
+        return None
+    explicit = _env_get("VLLM_DS41_LOOP_MTP_DELTA", "DSV41_LOOP_MTP_DELTA", "")
+    base = Path(cfg.loop_dir)
+    if explicit:
+        if explicit.lower() in ("0", "false", "no", "off", "none"):
+            return None
+        cand = Path(explicit)
+        if not cand.is_file() and not cand.is_absolute():
+            cand = base / cand
+        if not cand.is_file():
+            raise FileNotFoundError(
+                f"VLLM_DS41_LOOP_MTP_DELTA file not found: {explicit!r}"
+            )
+        return cand
+    candidates: list[Path] = []
+    if cfg.cd_omega != 0.0:
+        candidates.append(base / f"mtp_main_proj_delta_t{cfg.depth}_cd.safetensors")
+    candidates.append(base / f"mtp_main_proj_delta_t{cfg.depth}.safetensors")
+    candidates.append(base / "mtp_main_proj_delta.safetensors")
+    for cand in candidates:
+        if cand.is_file():
+            return cand
+    return None
+
+
+def load_optional_mtp_delta(
+    in_features: int,
+    out_features: int,
+    device: torch.device,
+    logger: Any = None,
+) -> tuple[torch.Tensor, torch.Tensor] | None:
+    """Load optional zero-KL DSpark `mtp.0.main_proj` low-rank sidecar `(a_t, b_t)` in fp32.
+
+    Supports both `refit_mtp_main_proj.py` SVD layout (`a: [r, in]`, `b: [out, r]`)
+    and trainer LoRA layout (`a: [in, r]`, `b: [r, out]`), returning contiguous
+    device-resident `(a_t: [in_features, r], b_t: [r, out_features])` in `float32`.
+    """
+    cfg = LoopRuntimeConfig.from_env()
+    if cfg is None or cfg.zero:
+        return None
+    control = _read_loop_control_flag(Path(cfg.loop_dir)) if cfg.depth == 1 else False
+    delta_path = resolve_optional_mtp_delta_path(cfg, control=control)
+    if delta_path is None:
+        return None
+
+    tensors = load_safetensors(str(delta_path))
+    a = (
+        tensors["mtp_main_proj_a"]
+        if "mtp_main_proj_a" in tensors
+        else tensors.get("lora_a")
+    )
+    b = (
+        tensors["mtp_main_proj_b"]
+        if "mtp_main_proj_b" in tensors
+        else tensors.get("lora_b")
+    )
+    if a is None or b is None:
+        raise ValueError(
+            f"{delta_path}: expected ('mtp_main_proj_a', 'mtp_main_proj_b') "
+            f"or ('lora_a', 'lora_b'), got {sorted(tensors.keys())}"
+        )
+    if a.ndim != 2 or b.ndim != 2:
+        raise ValueError(
+            f"{delta_path}: expected 2D factors, got a={tuple(a.shape)}, b={tuple(b.shape)}"
+        )
+    if (
+        a.shape[1] == in_features
+        and b.shape[0] == out_features
+        and a.shape[0] == b.shape[1]
+    ):
+        a_t = a.to(dtype=torch.float32).t()
+        b_t = b.to(dtype=torch.float32).t()
+    elif (
+        a.shape[0] == in_features
+        and b.shape[1] == out_features
+        and a.shape[1] == b.shape[0]
+    ):
+        a_t = a.to(dtype=torch.float32)
+        b_t = b.to(dtype=torch.float32)
+    else:
+        raise ValueError(
+            f"{delta_path}: factor shapes a={tuple(a.shape)}, b={tuple(b.shape)} "
+            f"incompatible with main_proj (in={in_features}, out={out_features})"
+        )
+    rank = int(a_t.shape[1])
+    # Copy out of safetensors mmap into anonymous RAM before H2D transfer.
+    a_dev = a_t.clone().contiguous().to(device=device)
+    b_dev = b_t.clone().contiguous().to(device=device)
+    if logger is not None:
+        logger.info(
+            "spark_ds41 DSpark mtp.0.main_proj sidecar delta loaded: path=%s rank=%d "
+            "shape=%dx%d device=%s",
+            delta_path,
+            rank,
+            in_features,
+            out_features,
+            device,
+        )
+    return (a_dev, b_dev)
+
+
 class LoopRuntime:
     """Holds parsed config, loaded adapter bundle, and device-resident entry weights."""
 
@@ -884,6 +1097,10 @@ class LoopRuntime:
             return ""
         bundle = self.bundle
         cfg = self.cfg
+        stage_role = classify_pp_stage(bundle, model.start_layer, model.end_layer)
+        if stage_role == "prelude_only":
+            self.weights_bound = True
+            return ""
         sample_layer = model.layers[bundle.core_start]
         device = sample_layer.attn_norm.weight.device
 
@@ -894,7 +1111,9 @@ class LoopRuntime:
 
         def bind_layer(lid: int, raw: LayerLoRA) -> None:
             layer = model.layers[lid]
-            attn = layer.attn
+            attn = getattr(layer, "attn", None)
+            if attn is None:
+                return
             padded_groups = getattr(attn, "_padded_local_groups", attn.n_local_groups)
             group_start = tp_rank * padded_groups
             group_count = attn.n_local_groups
