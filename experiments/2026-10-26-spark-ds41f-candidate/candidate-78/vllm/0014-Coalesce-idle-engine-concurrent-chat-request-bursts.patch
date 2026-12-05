@@ -21,7 +21,7 @@ diff --git a/vllm/entrypoints/openai/chat_completion/serving.py b/vllm/entrypoin
 index 639ae8275..32a0bd847 100644
 --- a/vllm/entrypoints/openai/chat_completion/serving.py
 +++ b/vllm/entrypoints/openai/chat_completion/serving.py
-@@ -327,7 +327,26 @@ class OpenAIServingChat(GenerateBaseServing):
+@@ -327,7 +327,28 @@ class OpenAIServingChat(GenerateBaseServing):
          parser: Parser | None = None
          if self.parser_cls is not None:
              parser = self._make_parser(request, tokenizer, chat_template_kwargs)
