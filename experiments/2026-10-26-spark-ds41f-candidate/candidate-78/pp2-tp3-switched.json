@@ -34,5 +34,9 @@
   },
   "unset": [
     "environment.NCCL_IB_GID_INDEX"
-  ]
+  ],
+  "environment": {
+    "VLLM_IDLE_BURST_COALESCE_MS": "5",
+    "SPARKNET_ROCE_PREFILL_POLL_BUSY": "1"
+  }
 }

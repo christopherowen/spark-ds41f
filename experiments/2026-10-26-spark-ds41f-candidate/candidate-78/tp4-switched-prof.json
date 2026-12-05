@@ -88,5 +88,8 @@
       "--profiler-config",
       "{\"profiler\": \"torch\", \"torch_profiler_dir\": \"/cache/spark-ds41f/profiles/cupti-c78-tp4sw\", \"torch_profiler_with_stack\": false, \"torch_profiler_record_shapes\": false, \"ignore_frontend\": true, \"torch_profiler_use_gzip\": true, \"torch_profiler_dump_cuda_time_total\": false}"
     ]
+  },
+  "environment": {
+    "VLLM_IDLE_BURST_COALESCE_MS": "5"
   }
 }

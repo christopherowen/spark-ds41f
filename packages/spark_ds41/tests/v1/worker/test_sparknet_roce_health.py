@@ -224,3 +224,19 @@ def test_collective_cause_busy_modes(monkeypatch):
     )
     wrapped.get_output()
     assert events == []
+
+
+def test_roce_step_busy_mode_is_config_driven(monkeypatch):
+    worker = Worker.__new__(Worker)
+    worker.compilation_config = SimpleNamespace(max_cudagraph_capture_size=203)
+
+    monkeypatch.delenv("SPARKNET_ROCE_PREFILL_POLL_BUSY", raising=False)
+    assert worker._roce_step_busy_mode(SimpleNamespace(total_num_scheduled_tokens=0)) == "none"
+    assert worker._roce_step_busy_mode(SimpleNamespace(total_num_scheduled_tokens=32)) == "spin"
+    assert worker._roce_step_busy_mode(SimpleNamespace(total_num_scheduled_tokens=16192)) == "spin"
+
+    monkeypatch.setenv("SPARKNET_ROCE_PREFILL_POLL_BUSY", "1")
+    assert worker._roce_step_busy_mode(SimpleNamespace(total_num_scheduled_tokens=0)) == "none"
+    assert worker._roce_step_busy_mode(SimpleNamespace(total_num_scheduled_tokens=32)) == "spin"
+    assert worker._roce_step_busy_mode(SimpleNamespace(total_num_scheduled_tokens=256)) == "spin"
+    assert worker._roce_step_busy_mode(SimpleNamespace(total_num_scheduled_tokens=16192)) == "poll"

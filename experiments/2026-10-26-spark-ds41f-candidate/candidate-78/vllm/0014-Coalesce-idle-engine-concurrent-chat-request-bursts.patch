@@ -1,34 +1,27 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Christopher Owen <christopherowen@users.noreply.github.com>
-Date: Sat, 5 Dec 2026 15:50:00 +0100
-Subject: [PATCH] Coalesce idle-engine concurrent chat request bursts
+Date: Sat, 5 Dec 2026 15:57:00 +0100
+Subject: [PATCH] Add config-driven idle-engine concurrent burst coalescing seam
 
-When multiple concurrent chat completion requests arrive on an idle server,
-the thread-pooled chat renderer finishes one request ~0.2-1.0 ms ahead of its
-siblings. Previously EngineCoreProc woke up on that single request and
-immediately launched a 1-request prefill step (32-55 ms), stranding sibling
-requests 1 step behind and preventing cross-request batch coalescing.
-
-Track in-flight chat renders started while the engine has zero unfinished
-requests; buffer only those burst siblings inside AsyncMPClient until the
-burst reaches add_request_async (5 ms safety cap), then flush all frames
-back-to-back to ZMQ and let EngineCoreProc drain stragglers (1 ms quiet gap,
-4 ms cap) only when >= 2 ADD requests woke an idle engine.
-
-Single-request traffic (c=1) and busy-engine traffic bypass both gates with
-0.000 ms added latency.
+Delegate idle-engine concurrent request burst coalescing to
+spark_ds41.scheduler.burst (controlled by VLLM_IDLE_BURST_COALESCE_MS, default
+0 = disabled). When enabled in cluster configuration, concurrent requests that
+start rendering while the engine is idle are flushed together in one ZMQ burst
+so the wave enters step 0 together instead of stranding sibling requests behind
+a 1-request prefill step. Single-request (c=1) and busy-engine traffic bypass
+the coalescer with 0.000 ms added latency.
 
 Upstream-base: de7cf7f8cb5d7c985e5468c8d823b568eb5d3931
-Rationale: Eliminates 32-55 ms unnecessary TTFT stagger on concurrent bursts and removes the +8-13 ms bimodal decode variance across TP4/TP8/PP2 shapes while keeping c=1 TTFT unchanged.
+Rationale: Eliminates 32-55 ms burst TTFT stagger and bimodal decode variance generically across all shapes via a thin, config-driven seam.
 Quality: Request batching order only; zero numerical change.
 Tests: pytest packages/spark_ds41/tests/v1/core/test_idle_burst_coalesce.py and live tp4-ring / tp8-switched decode.
-Upstream-status: Local API-server / EngineCore idle burst coalescing patch.
+Upstream-status: Local API-server / EngineCore idle burst coalescing seam.
 ---
 diff --git a/vllm/entrypoints/openai/chat_completion/serving.py b/vllm/entrypoints/openai/chat_completion/serving.py
-index 639ae8275..531daf142 100644
+index 639ae8275..32a0bd847 100644
 --- a/vllm/entrypoints/openai/chat_completion/serving.py
 +++ b/vllm/entrypoints/openai/chat_completion/serving.py
-@@ -327,7 +327,23 @@ class OpenAIServingChat(GenerateBaseServing):
+@@ -327,7 +327,22 @@ class OpenAIServingChat(GenerateBaseServing):
          parser: Parser | None = None
          if self.parser_cls is not None:
              parser = self._make_parser(request, tokenizer, chat_template_kwargs)
@@ -40,9 +33,8 @@ index 639ae8275..531daf142 100644
 +            and hasattr(_ec, "begin_idle_burst_render")
 +            and _op is not None
 +            and not _op.has_unfinished_requests()
++            and _ec.begin_idle_burst_render()
 +        )
-+        if _burst_tracked:
-+            _ec.begin_idle_burst_render()
 +        _will_submit = False
 +        try:
 +            result = await self.render_chat_request(request)
@@ -54,7 +46,7 @@ index 639ae8275..531daf142 100644
              return result
  
 diff --git a/vllm/v1/engine/core.py b/vllm/v1/engine/core.py
-index fe6154837..58d0062dc 100644
+index fe6154837..f6b68d2fc 100644
 --- a/vllm/v1/engine/core.py
 +++ b/vllm/v1/engine/core.py
 @@ -2024,6 +2024,8 @@ class EngineCoreProc(EngineCore):
@@ -75,29 +67,23 @@ index fe6154837..58d0062dc 100644
                  self._handle_client_request(*req)
              except queue.Empty:
                  break
-@@ -2048,13 +2052,34 @@ class EngineCoreProc(EngineCore):
+@@ -2048,13 +2052,28 @@ class EngineCoreProc(EngineCore):
              logger.debug("EngineCore loop active.")
  
          # Handle any more client requests.
 -        self._admit_arrivals()
 +        idle_admitted += self._admit_arrivals()
++        if woke_from_idle and idle_admitted >= 2:
++            from spark_ds41.scheduler.burst import drain_idle_burst_queue
 +
-+        # If a concurrent burst (>= 2 ADD requests) woke an idle engine, drain
-+        # remaining burst stragglers arriving within a 1 ms quiet gap (4 ms cap)
-+        # so the wave enters step 0 together instead of stranding requests behind
-+        # a 1-request prefill. Single requests (idle_admitted < 2) never wait.
-+        if woke_from_idle and idle_admitted >= 2 and self.is_running():
-+            deadline = time.monotonic() + 0.004
-+            while True:
-+                rem = deadline - time.monotonic()
-+                if rem <= 0.0:
-+                    break
-+                try:
-+                    req = self.input_queue.get(timeout=min(0.001, rem))
-+                except queue.Empty:
-+                    break
-+                self._handle_client_request(*req)
-+                self._admit_arrivals()
++            drain_idle_burst_queue(
++                self.input_queue,
++                self._handle_client_request,
++                self._admit_arrivals,
++                self.is_running,
++                woke_from_idle=woke_from_idle,
++                idle_admitted=idle_admitted,
++            )
  
 -    def _admit_arrivals(self) -> None:
 +    def _admit_arrivals(self) -> int:
@@ -113,78 +99,40 @@ index fe6154837..58d0062dc 100644
      def execute_dummy_batch(self) -> None:
          records = self.model_executor.execute_dummy_batch()
 diff --git a/vllm/v1/engine/core_client.py b/vllm/v1/engine/core_client.py
-index 21f864ec2..5cb3a08f5 100644
+index 21f864ec2..8e56a2a9a 100644
 --- a/vllm/v1/engine/core_client.py
 +++ b/vllm/v1/engine/core_client.py
-@@ -1396,8 +1396,72 @@ class AsyncMPClient(MPClient):
+@@ -1396,8 +1396,34 @@ class AsyncMPClient(MPClient):
      async def get_supported_tasks_async(self) -> tuple[SupportedTask, ...]:
          return await self.call_utility_async("get_supported_tasks")
  
-+    def begin_idle_burst_render(self) -> None:
-+        self._idle_burst_submits = getattr(self, "_idle_burst_submits", 0) + 1
++    def _get_idle_burst_coalescer(self):
++        coalescer = getattr(self, "_idle_burst_coalescer", None)
++        if coalescer is None:
++            from spark_ds41.scheduler.burst import IdleBurstCoalescer
++
++            coalescer = IdleBurstCoalescer()
++            self._idle_burst_coalescer = coalescer
++        return coalescer
++
++    def begin_idle_burst_render(self) -> bool:
++        return self._get_idle_burst_coalescer().begin_render()
 +
 +    def end_idle_burst_render(self, *, will_submit: bool = True) -> None:
-+        if not will_submit:
-+            rem = max(0, getattr(self, "_idle_burst_submits", 0) - 1)
-+            self._idle_burst_submits = rem
-+            if rem == 0 and getattr(self, "_idle_burst_buf", None):
-+                self._flush_idle_burst()
-+
-+    def _schedule_idle_burst_flush(self, delay_s: float) -> None:
-+        loop = asyncio.get_running_loop()
-+        handle = getattr(self, "_idle_burst_handle", None)
-+        if handle is not None:
-+            handle.cancel()
-+        self._idle_burst_handle = loop.call_later(delay_s, self._flush_idle_burst)
-+
-+    def _flush_idle_burst(self) -> None:
-+        handle = getattr(self, "_idle_burst_handle", None)
-+        if handle is not None:
-+            handle.cancel()
-+            self._idle_burst_handle = None
-+        self._idle_burst_submits = 0
-+        buf = getattr(self, "_idle_burst_buf", None)
-+        if not buf:
-+            return
-+        self._idle_burst_buf = []
-+        send_futs = []
-+        for req, done in buf:
-+            try:
-+                send_futs.append(
-+                    (
-+                        self._send_input(
-+                            EngineCoreRequestType.ADD, _with_packed_prompt(req)
-+                        ),
-+                        done,
-+                    )
-+                )
-+            except BaseException as exc:
-+                if not done.done():
-+                    done.set_exception(exc)
-+        self._ensure_output_queue_task()
-+        for send_aw, done in send_futs:
-+            if not done.done():
-+                done.set_result(send_aw)
++        coalescer = getattr(self, "_idle_burst_coalescer", None)
++        if coalescer is not None:
++            coalescer.end_render(will_submit=will_submit)
 +
      async def add_request_async(self, request: EngineCoreRequest) -> None:
          request.client_index = self.client_index
-+        rem = getattr(self, "_idle_burst_submits", 0)
-+        if rem > 0:
-+            rem -= 1
-+            self._idle_burst_submits = rem
-+        buf = getattr(self, "_idle_burst_buf", None)
-+        if rem > 0 or buf:
-+            if buf is None:
-+                buf = []
-+                self._idle_burst_buf = buf
-+            done = asyncio.get_running_loop().create_future()
-+            buf.append((request, done))
-+            if rem == 0:
-+                self._flush_idle_burst()
-+            elif len(buf) == 1:
-+                self._schedule_idle_burst_flush(0.005)
-+            send_aw = await done
-+            await send_aw
++        coalescer = getattr(self, "_idle_burst_coalescer", None)
++        if coalescer is not None and await coalescer.submit(
++            request,
++            lambda req: self._send_input(
++                EngineCoreRequestType.ADD, _with_packed_prompt(req)
++            ),
++            self._ensure_output_queue_task,
++        ):
 +            return
          await self._send_input(EngineCoreRequestType.ADD, _with_packed_prompt(request))
          self._ensure_output_queue_task()

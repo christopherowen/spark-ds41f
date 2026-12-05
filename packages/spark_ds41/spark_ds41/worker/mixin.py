@@ -1110,6 +1110,23 @@ class SparkWorkerMixin:
         check()
         return output
 
+    def _roce_step_busy_mode(self, scheduler_output: Any) -> str:
+        """Select RoCE proxy busy mode for this step from runtime configuration.
+
+        Returns ``"none"`` for empty steps, ``"poll"`` for large eager prefill
+        chunks when ``SPARKNET_ROCE_PREFILL_POLL_BUSY=1`` is set in the shape's
+        configuration, and ``"spin"`` otherwise.
+        """
+        n_tok = int(getattr(scheduler_output, "total_num_scheduled_tokens", 0) or 0)
+        if n_tok <= 0:
+            return "none"
+        if os.environ.get("SPARKNET_ROCE_PREFILL_POLL_BUSY", "0") == "1":
+            comp_cfg = getattr(self, "compilation_config", None)
+            max_cg = int(getattr(comp_cfg, "max_cudagraph_capture_size", 0) or 0)
+            if n_tok > max(256, max_cg):
+                return "poll"
+        return "spin"
+
     def engine_grid(self, spec: str) -> dict:
         """The engine cost grid (``GPUModelRunner.engine_grid``) for the dev-mode
         collective RPC, whose arguments arrive as strings: ``spec`` is JSON."""
