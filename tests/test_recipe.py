@@ -667,6 +667,27 @@ class RecipeTest(unittest.TestCase):
                 with self.assertRaises(SystemExit):
                     recipe.site_settings(root)
 
+    def test_site_file_allows_and_validates_ced_replay_window(self):
+        """config/site.json may override VLLM_DS41_CED_REPLAY_WINDOW with an integer string >= 128."""
+        settings = {"environment": {"VLLM_DS41_CED_REPLAY_WINDOW": "256"}}
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "config").mkdir()
+            (root / recipe.SITE_FILE).write_text(json.dumps({"shape": "tp4-ring", "set": settings}))
+            self.assertEqual(recipe.site_settings(root), settings)
+        base = recipe.resolve(self.recipe, "tp4-ring")
+        sited = recipe.with_site_settings(base, settings)
+        self.assertEqual(sited["environment"]["VLLM_DS41_CED_REPLAY_WINDOW"], "256")
+        for bad in ("0", "64", "127", "-128", "abc", "", 256):
+            with tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                (root / "config").mkdir()
+                (root / recipe.SITE_FILE).write_text(
+                    json.dumps({"shape": "tp4-ring", "set": {"environment": {"VLLM_DS41_CED_REPLAY_WINDOW": bad}}})
+                )
+                with self.assertRaises(SystemExit):
+                    recipe.site_settings(root)
+
     def test_the_helper_resolves_the_default_shape_when_the_site_names_none(self):
         spark = load_spark()
         with mock.patch.object(spark.cluster_recipe, "site_shape", return_value=None):

@@ -130,7 +130,7 @@ PROFILES = {
 _DETERMINISM = "scripts/sonar_determinism.py"
 PROFILES["release"] = {
     "bench_args": ["--suites", "quality,decode,prefill", "--min-samples", "5", "--max-samples", "10",
-                   "--precision", "2", "--concurrency", "1,2,4,8,16", "--decode-cases", "prose,code",
+                   "--precision", "2", "--concurrency", "1,2,4,8,16,32", "--decode-cases", "prose,code",
                    "--prefill-text", "source", "--prefill-sizes", "1024,32768,131072,262144,524288,1000000",
                    "--prefill-repeats", "3", "--compare", "none"],
     "extras": [(_DETERMINISM, ["--tokens", "192", "--long-lines", "700", "--wide"], "determinism"),
@@ -138,7 +138,7 @@ PROFILES["release"] = {
                # One stream: twelve prompts one at a time (distinct_streams.py --streams 1 is one prompt).
                ("scripts/sonar_single.py", ["--tokens", "256", "--prompts", "12"], "c1-distinct"),
                *[("scripts/distinct_streams.py", ["--streams", str(n), "--samples", str(s), "--tokens", "256"],
-                  f"c{n}-distinct") for n, s in ((4, 3), (8, 4), (16, 4))],
+                  f"c{n}-distinct") for n, s in ((4, 3), (8, 4), (16, 4), (32, 4))],
                ("scripts/sonar_ttft.py", ["--reps", "3"], "ttft"),
                ("scripts/sonar_mixed.py", ["--rounds", "3"], "mixed")],
     "table": "scripts/release_table.py",
@@ -146,9 +146,10 @@ PROFILES["release"] = {
 # TP3's recipe limits: eight streams, 1M context (sizes below max-model-len - 64).
 PROFILES["release-tp3"] = {
     **PROFILES["release"],
-    "bench_args": [{"1,2,4,8,16": "1,2,4,8"}.get(a, a)
+    "bench_args": [{"1,2,4,8,16,32": "1,2,4,8"}.get(a, a)
                    for a in PROFILES["release"]["bench_args"]],
-    "extras": [extra for extra in PROFILES["release"]["extras"] if extra[2] != "c16-distinct"],
+    "extras": [extra for extra in PROFILES["release"]["extras"]
+               if extra[2] not in ("c16-distinct", "c32-distinct")],
 }
 BENCH_BASE = ["--compare", "none", "--suites", "decode,prefill",
               "--decode-cases", "prose,json-nothink", "--concurrency", "1", "--prefill-text", "source"]

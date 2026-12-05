@@ -64,7 +64,7 @@ class BenchAbortCleanupTest(unittest.TestCase):
                 self.assertEqual(status, 1)
                 report = json.loads((Path(tmp) / "bench.json").read_text())
                 self.assertEqual(report["aborted"], "cooling failed: no zone")
-                self.assertEqual(report["workload"]["concurrency"], [1, 2, 4, 8, 16])
+                self.assertEqual(report["workload"]["concurrency"], [1, 2, 4, 8, 16, 32])
                 # The deployment's reasoning switch reaches every reasoning-off case.
                 self.assertEqual(report["workload"]["reasoning_off"], {"chat_template_kwargs": {"thinking": False}})
                 self.assertEqual(report["workload"]["memory_floor_gib"], float(cluster["host"]["memguard_gib"]) + 1)

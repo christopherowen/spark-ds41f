@@ -1,0 +1,11 @@
+{
+  "notes": "Single-variable ablation arm (r14-hostwake0.json)",
+  "extends": {
+    "config": "experiments/2026-10-26-spark-ds41f-candidate/candidate-78/tp4-dev.json"
+  },
+  "set": {
+    "environment": {
+      "SPARKNET_ROCE_HOST_WAKE": "0"
+    }
+  }
+}

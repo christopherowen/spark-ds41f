@@ -157,7 +157,7 @@ class ReleaseTest(unittest.TestCase):
         suite_dirs = sorted(
             p.name
             for p in (ROOT / "manifests/suites").iterdir()
-            if p.is_dir() and not p.name.endswith(("-single-stream", "-sampled"))
+            if p.is_dir() and not p.name.endswith(("-single-stream", "-sampled", "-c32"))
         )
         self.assertEqual([s["id"] for s in data["suites"]], suite_dirs)
 

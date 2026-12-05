@@ -1,0 +1,19 @@
+{
+  "notes": "Bisect: canonical-vllm-de7cf7f8-r56 on tp4-ring",
+  "extends": {
+    "config": "experiments/2026-10-26-spark-ds41f-candidate/candidate-78/tp4.json"
+  },
+  "set": {
+    "container": {
+      "image": "spark-ds41f:canonical-vllm-de7cf7f8-r56",
+      "expected_labels": {
+        "local.spark-ds41f.vllm.tree": "6f8cb7a1ba888ad2eaa8df61f29dfe020488bfb5",
+        "local.spark-ds41f.nccl.tree": "bae6b6ad4d6c885814fc36115821dbd5232c4217",
+        "local.spark-ds41f.tilelang.tree": "16c9ce75cead3b893572b9432f2c39b662391de8",
+        "local.spark-ds41f.tile_kernels.tree": "cb2fa41c8af290204c81c547ed678ebf957cca53",
+        "local.spark-ds41f.sparknet.tree": "8d991a1a0d9baea9336799617669a20b94ad3ca2",
+        "local.spark-ds41f.spark_ds41.tree": "212e376bfe8af6cb61d830ca1fec42ff568ed33d23488ab97847a2b7f2f6d678"
+      }
+    }
+  }
+}

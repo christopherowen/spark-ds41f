@@ -877,3 +877,57 @@ def test_buddy_sponge_retention_buddy_cap_refresh_views_and_dummy_zeroing(tmp_pa
         min_high_bytes=4 << 20,
     )
     assert len(released) == 0
+
+
+def test_deferred_arena_and_moe_allocations_are_zero_initialized():
+    """Deferred arena and MoE storages must be zero-filled so padded TP shards
+    (e.g. TP=5/7/8 w2_weight_scale) never retain uninitialized CUDA memory."""
+    from vllm.model_executor.layers.fused_moe.fused_moe_method_base import (
+        FusedMoEMethodBase,
+    )
+
+    # Poison cached allocator blocks with non-zero bytes before packing.
+    poison = torch.full((4 << 20,), 0xA5, dtype=torch.uint8, device="cuda")
+    del poison
+
+    class _DummyMoEMethod(FusedMoEMethodBase):
+        def create_weights(self, *args, **kwargs):
+            pass
+
+        def get_fused_moe_quant_config(self, *args, **kwargs):
+            return None
+
+    class _DummyMoE(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.quant_method = _DummyMoEMethod.__new__(_DummyMoEMethod)
+            p = torch.nn.Parameter(
+                torch.empty((1,), dtype=torch.uint8, device="cuda").expand(16, 128, 10),
+                requires_grad=False,
+            )
+            p._direct_deferred_alloc = True
+            self.w2_weight_scale = p
+
+    class _Model(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.moe = _DummyMoE()
+            a = torch.nn.Parameter(
+                torch.empty((1,), dtype=torch.uint8, device="cuda").expand(128, 1024),
+                requires_grad=False,
+            )
+            a._direct_deferred_alloc = True
+            self.dense = a
+
+    m = _Model()
+    arena = direct_loader.bind_weight_arena(
+        m,
+        torch.device("cuda"),
+        order13_sponge=False,
+        retain_sponge=False,
+    )
+    assert arena is not None
+    assert not hasattr(m.moe.w2_weight_scale, "_direct_deferred_alloc")
+    assert not hasattr(m.dense, "_direct_deferred_alloc")
+    assert int(m.moe.w2_weight_scale.count_nonzero().item()) == 0
+    assert int(m.dense.count_nonzero().item()) == 0

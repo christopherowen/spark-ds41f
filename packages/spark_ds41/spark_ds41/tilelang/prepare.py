@@ -146,6 +146,15 @@ def declare_modules(*models: Any) -> None:
     on every module that defines it. Must run while the runner's JIT registry
     collects.
     """
+    try:
+        from vllm.model_executor.models.utils import (
+            PPMissingLayer,
+            StageMissingLayer,
+        )
+
+        missing_layer_types: tuple[type, ...] = (StageMissingLayer, PPMissingLayer)
+    except Exception:
+        missing_layer_types = ()
     seen: set[int] = set()
     modules: list[Any] = []
     for model in models:
@@ -153,6 +162,8 @@ def declare_modules(*models: Any) -> None:
             continue
         for module in model.modules():
             if id(module) in seen:
+                continue
+            if missing_layer_types and isinstance(module, missing_layer_types):
                 continue
             seen.add(id(module))
             modules.append(module)

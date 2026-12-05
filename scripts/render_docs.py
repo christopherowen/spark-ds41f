@@ -320,7 +320,7 @@ def load_suite_directory(suite_dir: Path) -> dict[str, Any]:
     topology = m.group(3) if m else ("tp4" if "tp4" in stem else "tp3")
 
     runs: dict[str, Any] = {}
-    for step_id in ("c16", "c8", "c4", "c1", "poisson"):
+    for step_id in ("c32", "c24", "c16", "c8", "c4", "c1", "poisson"):
         parsed = _parse_run_step(suite_dir / f"{step_id}.json")
         if parsed:
             runs[step_id] = parsed
@@ -332,20 +332,36 @@ def load_suite_directory(suite_dir: Path) -> dict[str, Any]:
     sampled: dict[str, Any] = {}
     sampled_dir = suite_dir.parent / f"{stem}-sampled"
     if sampled_dir.is_dir():
-        for step_id in ("c16", "c8", "c1"):
+        for step_id in ("c32", "c16", "c8", "c1"):
             parsed = _parse_run_step(sampled_dir / f"{step_id}.json")
             if parsed:
                 sampled[step_id] = parsed
 
     stalls: dict[str, Any] = {}
-    for stall_id in ("stall-3", "stall-6", "stall-7", "stall-11", "stall-15"):
+    for stall_id in ("stall-3", "stall-6", "stall-7", "stall-11", "stall-15", "stall-23", "stall-31"):
         parsed_stall = _parse_stall_step(suite_dir / f"{stall_id}.json")
         if parsed_stall:
             stalls[stall_id] = parsed_stall
 
+    c32_dir = suite_dir.parent / f"{stem}-c32"
+    if c32_dir.is_dir():
+        for step_id in ("c32", "c24", "poisson-c32"):
+            parsed = _parse_run_step(c32_dir / f"{step_id}.json")
+            if parsed:
+                runs[step_id] = parsed
+        parsed_c32_sampled = _parse_run_step(c32_dir / "c32-sampled.json")
+        if parsed_c32_sampled:
+            sampled["c32"] = parsed_c32_sampled
+        for stall_id in ("stall-23", "stall-31"):
+            parsed_stall = _parse_stall_step(c32_dir / f"{stall_id}.json")
+            if parsed_stall:
+                stalls[stall_id] = parsed_stall
+
     verdicts = _parse_verdicts_text(suite_dir / "release-table.txt")
     if (single_dir / "release-table.txt").is_file():
         verdicts.extend(_parse_verdicts_text(single_dir / "release-table.txt"))
+    if (c32_dir / "release-table.txt").is_file():
+        verdicts.extend(_parse_verdicts_text(c32_dir / "release-table.txt"))
 
     return {
         "id": stem,
@@ -415,7 +431,7 @@ def load_benchmark_file(path: Path) -> dict[str, Any]:
     decode: dict[str, dict[str, Any]] = {}
     for style in ("prose", "code"):
         by_conc: dict[str, Any] = {}
-        for c in (1, 2, 4, 8, 16):
+        for c in (1, 2, 4, 8, 16, 32):
             row = decode_pts.get(f"{style}-c{c}")
             if not isinstance(row, dict):
                 continue
@@ -466,7 +482,7 @@ def load_benchmark_file(path: Path) -> dict[str, Any]:
                 "code": {"tps": round(c1["tps"], 1), "requests": c1.get("n")},
             }
         runs["c1"] = run1
-    for c in (2, 4, 8, 16):
+    for c in (2, 4, 8, 16, 32):
         k = f"c{c}"
         if k not in prose_dec:
             continue
@@ -581,7 +597,7 @@ def collect_manifest_data() -> dict[str, Any]:
     suites: list[dict[str, Any]] = []
     suites_by_path: dict[str, dict[str, Any]] = {}
     for suite_dir in sorted((ROOT / "manifests/suites").iterdir()):
-        if not suite_dir.is_dir() or suite_dir.name.endswith(("-sampled", "-single-stream")):
+        if not suite_dir.is_dir() or suite_dir.name.endswith(("-sampled", "-single-stream", "-c32")):
             continue
         parsed = load_suite_directory(suite_dir)
         suites.append(parsed)

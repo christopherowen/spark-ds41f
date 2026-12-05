@@ -36,6 +36,9 @@ class _RecordingGrammar:
     def __init__(self) -> None:
         self.seen: list[list[int]] = []
 
+    def is_terminated(self) -> bool:
+        return False
+
     def validate_tokens(self, tokens: list[int]) -> list[int]:
         if any(t < 0 for t in tokens):
             raise OverflowError("llguidance rejects negative token ids")
@@ -388,7 +391,10 @@ def test_free_encoder_inputs_defers_for_eagle_lookahead():
     position so the drafter's +1 look-ahead mm-embedding gather (which reads one
     position past the target's computed range) still finds it cached."""
     scheduler = create_scheduler()
-    if scheduler.encoder_cache_manager is None:
+    if (
+        scheduler.encoder_cache_manager is None
+        or scheduler.encoder_cache_manager.num_free_slots < 8192
+    ):
         scheduler.encoder_cache_manager = EncoderCacheManager(cache_size=8192)
     scheduler.use_eagle = True
     scheduler.num_prefill_lookahead = 1
@@ -459,3 +465,32 @@ def test_update_draft_token_ids_in_output_strips_padding():
         -1,
     ]
     assert scheduler_output.num_invalid_spec_tokens == {request.request_id: 2}
+
+
+def test_pp_async_balances_decode_microbatches(monkeypatch):
+    """Under PP>1 + async scheduling, cap per-step running decodes at
+    ceil(decode_running / pp_size) so concurrent requests split evenly
+    across pipeline stages instead of piling into one microbatch."""
+    from vllm.platforms import current_platform
+
+    monkeypatch.setattr(current_platform, "device_count", lambda: 2)
+    scheduler = create_scheduler(
+        async_scheduling=True,
+        pipeline_parallel_size=2,
+        max_num_seqs=8,
+    )
+    reqs = create_requests(num_requests=2, num_tokens=4)
+    for req in reqs:
+        req.num_computed_tokens = 4
+        req.append_output_token_ids(1)
+        req.status = RequestStatus.RUNNING
+        scheduler.running.append(req)
+        scheduler.requests[req.request_id] = req
+        blocks = scheduler.kv_cache_manager.allocate_slots(req, 4)
+        assert blocks is not None
+
+    out0 = scheduler.schedule()
+    out1 = scheduler.schedule()
+    assert len(out0.scheduled_cached_reqs.req_ids) == 1
+    assert len(out1.scheduled_cached_reqs.req_ids) == 1
+    assert out0.scheduled_cached_reqs.req_ids[0] != out1.scheduled_cached_reqs.req_ids[0]

@@ -1,19 +1,19 @@
 {
-  "notes": "candidate-78 at pp2-tp3-switched: canonical vLLM de7cf7f8cb5d + 9 seam patches + packages/spark_ds41 + TileLang v0.1.16 (0013 ws mbarrier fix) + sparknet v0.6.0 (event-driven futex RoCE proxy) + NCCL v2.32.3-1",
+  "notes": "candidate-78 at pp2-tp3-switched: canonical vLLM de7cf7f8cb5d + 10 seam patches + packages/spark_ds41 + TileLang v0.1.16 (0013 ws mbarrier fix) + sparknet v0.6.0 (event-driven futex RoCE proxy) + NCCL v2.32.3-1",
   "extends": {
     "config": "releases/spark-ds41f-1126/cluster.json",
     "shape": "pp2-tp3-switched"
   },
   "set": {
     "container": {
-      "image": "spark-ds41f:candidate-78-r2",
+      "image": "spark-ds41f:candidate-78-r25",
       "expected_labels": {
-        "local.spark-ds41f.vllm.tree": "c3b37969923dee1b3f8e7a88f8ba0d2711523495",
+        "local.spark-ds41f.vllm.tree": "4632336f5e2b8c1d2e1cfcae72c0c25b7b4d23be",
         "local.spark-ds41f.nccl.tree": "bae6b6ad4d6c885814fc36115821dbd5232c4217",
         "local.spark-ds41f.tilelang.tree": "272ad5cae8234df9ceaacb93f93c8fb575510c34",
         "local.spark-ds41f.tile_kernels.tree": "cb2fa41c8af290204c81c547ed678ebf957cca53",
-        "local.spark-ds41f.sparknet.tree": "6c987d1070bf65b9a7c823ceef8d370c46a22612",
-        "local.spark-ds41f.spark_ds41.tree": "eb2098dd97b6f351d78efd93b00d6887b12f082bf938bf18d2ea052b820813eb"
+        "local.spark-ds41f.sparknet.tree": "c30a397d4977cb7fa29860cfe3d8e8baacf871e9",
+        "local.spark-ds41f.spark_ds41.tree": "94189576e110f91f92d3700bcab22657eec97f288e1b39fe2893b69f7860ca11"
       }
     },
     "upstreams_config": "experiments/2026-10-26-spark-ds41f-candidate/candidate-78/upstreams.lock.json",
@@ -26,7 +26,10 @@
       "NCCL_RUNTIME_CONNECT": "1",
       "SPARKNET_ROCE_HOST_WAKE": "1",
       "SPARKNET_ROCE_MAX_COLLECTIVE_BYTES": "4194304",
-      "VLLM_SHARE_PYNCCL_COMMS": "1"
+      "VLLM_SHARE_PYNCCL_COMMS": "1",
+      "VLLM_IDLE_BURST_COALESCE_MS": "20",
+      "SPARKNET_ROCE_PREFILL_POLL_BUSY": "1",
+      "VLLM_IDLE_BURST_QUIET_MS": "1.5"
     },
     "deployment": {
       "branch": "candidate-78"

@@ -45,13 +45,26 @@ from pathlib import Path
 
 SITE_FILE = "config/site.json"
 # The recipe values a site may name for itself in SITE_FILE, without a commit.
-SITE_ENVIRONMENT_KEYS = ("GLOO_SOCKET_IFNAME", "NCCL_SOCKET_IFNAME", "TP_SOCKET_IFNAME")
+SITE_SOCKET_ENVIRONMENT_KEYS = ("GLOO_SOCKET_IFNAME", "NCCL_SOCKET_IFNAME", "TP_SOCKET_IFNAME")
+SITE_RUNTIME_ENVIRONMENT_KEYS = ("VLLM_DS41_CED_REPLAY_WINDOW",)
+SITE_ENVIRONMENT_KEYS = (*SITE_SOCKET_ENVIRONMENT_KEYS, *SITE_RUNTIME_ENVIRONMENT_KEYS)
+CED_REPLAY_WINDOW_MIN = 128
 SITE_SETTINGS = {
     "distributed": ("master_addr",),
     "host": ("home",),
     "deployment": ("path", "repository", "branch"),
     "environment": SITE_ENVIRONMENT_KEYS,
 }
+
+
+def ced_replay_window_problem(value: object) -> str | None:
+    """Validate VLLM_DS41_CED_REPLAY_WINDOW (decimal integer string >= 128)."""
+    if not isinstance(value, str) or not re.fullmatch(r"[0-9]+", value) or int(value) < CED_REPLAY_WINDOW_MIN:
+        return (
+            f"environment.VLLM_DS41_CED_REPLAY_WINDOW must be an integer string >= {CED_REPLAY_WINDOW_MIN} "
+            f"(got {value!r})"
+        )
+    return None
 # Where the selected model is mounted: a snapshot at /models with its blob store at
 # /blobs, or a whole Hugging Face hub cache at /hub (a snapshot whose blobs link on into
 # a shared store resolves only inside the hub it was laid out in).
@@ -794,6 +807,10 @@ def site_file(root: Path) -> dict:
                     "Any other change to the recipe is a commit (docs/setup.md, Carrying a site change of your own)")
             if not isinstance(value, str) or not value:
                 raise SystemExit(f"{SITE_FILE}: set.{section}.{key} must be a non-empty string")
+            if section == "environment" and key == "VLLM_DS41_CED_REPLAY_WINDOW":
+                problem = ced_replay_window_problem(value)
+                if problem:
+                    raise SystemExit(f"{SITE_FILE}: set.{problem}")
     return site
 
 

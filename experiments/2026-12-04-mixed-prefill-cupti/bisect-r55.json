@@ -1,0 +1,24 @@
+{
+  "notes": "Bisect: canonical-vllm-de7cf7f8-r55 (pre-r56, stock sparknet, pre-0013) on tp4-ring",
+  "extends": {
+    "config": "experiments/2026-10-26-spark-ds41f-candidate/candidate-78/tp4.json"
+  },
+  "set": {
+    "upstreams_config": "experiments/2026-11-28-canonical-vllm-rebase/upstreams.lock.json",
+    "container": {
+      "image": "spark-ds41f:canonical-vllm-de7cf7f8-r55",
+      "expected_labels": {
+        "local.spark-ds41f.vllm.tree": "5fc0fafa3235819cd5eec3e6b9a1a3f35b20ea7c",
+        "local.spark-ds41f.nccl.tree": "bae6b6ad4d6c885814fc36115821dbd5232c4217",
+        "local.spark-ds41f.tilelang.tree": "16c9ce75cead3b893572b9432f2c39b662391de8",
+        "local.spark-ds41f.tile_kernels.tree": "cb2fa41c8af290204c81c547ed678ebf957cca53",
+        "local.spark-ds41f.sparknet.tree": "1739407706277142da7a12c95fca3c503c8cb11c",
+        "local.spark-ds41f.spark_ds41.tree": "b2de91a1cb90c35fadf677700cd961996c09b770da6fbc2af0320924577dd1e1"
+      }
+    },
+    "environment": {
+      "SPARKNET_ROCE_HOST_WAKE": "0",
+      "VLLM_SHARE_PYNCCL_COMMS": "0"
+    }
+  }
+}

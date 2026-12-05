@@ -304,7 +304,7 @@ def parser() -> argparse.ArgumentParser:
         "--concurrency",
         type=int_list,
         default=None,
-        help="comma-separated decode concurrencies (default: 1,2,4,8, plus 16 when --max-num-seqs >= 16)",
+        help="comma-separated decode concurrencies (default: powers of two in 1,2,4,8,16,32 up to --max-num-seqs)",
     )
     bench.add_argument(
         "--decode-cases",

@@ -1565,7 +1565,7 @@ class ReleaseProfileTest(unittest.TestCase):
         self.assertEqual(steps[-1]["argv"][:4], ["scripts/release_table.py", "rel", "base", "cand"])
         stems = {s["out"].rsplit("/", 1)[1] for s in steps if s["kind"] == "script"}
         for stem in ("determinism", "sweep", "c1-distinct", "c4-distinct", "c8-distinct", "c16-distinct",
-                     "ttft", "mixed"):
+                     "c32-distinct", "ttft", "mixed"):
             self.assertIn(f"{stem}-cand.jsonl", stems)
 
     def test_release_prefill_sizes_fit_a_1m_profile(self) -> None:
@@ -1621,6 +1621,7 @@ class ReleaseTP3ProfileTest(unittest.TestCase):
         self.assertIn(1000000, sizes)
         stems = [extra[2] for extra in lab.PROFILES["release-tp3"]["extras"]]
         self.assertNotIn("c16-distinct", stems)
+        self.assertNotIn("c32-distinct", stems)
         self.assertIn("c8-distinct", stems)
         self.assertEqual(lab.PROFILES["release-tp3"]["table"], "scripts/release_table.py")
 

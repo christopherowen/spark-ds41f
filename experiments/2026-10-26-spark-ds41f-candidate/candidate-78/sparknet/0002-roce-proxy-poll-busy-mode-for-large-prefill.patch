@@ -1,0 +1,214 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Christopher Owen <christopherowen@users.noreply.github.com>
+Date: Sat, 5 Dec 2026 08:45:00 +0100
+Subject: [PATCH] RoCE proxy: add poll-busy mode for long eager prefill chunks
+
+Upstream base: christopherowen/dgx-spark-networking b01f350d061a6434c2186df73fa568ab4a9e4aa0 (v0.6.0) + 0001.
+Rationale: Holding g_host_busy > 0 across 16K eager prefill chunks (~2.5 s each)
+forces every RoCE proxy thread (1 AllReduce + 2 PP P2P on PP2 shapes) to spin
+at 100% CPU for the entire prefill even though P2P is idle on encoder-only
+chunks and AllReduces are tens of milliseconds apart. On GB10's shared CPU+GPU
+package power budget, those 3 spinning cores raise board temperature by 4-6 C
+and steal 4-8 W from PP0 GPUs (-1.4% to -2.0% on 131K..1M prefill).
+
+Add a second host-busy refcount (g_host_poll_busy) with
+roce_host_poll_busy_enter/exit/exit_cb/get: while g_host_busy == 0 and
+g_host_poll_busy > 0, proxies spin 2 ms after active work and then poll in
+200 us timed FUTEX_WAIT_PRIVATE intervals (~1% CPU, zero deadlock risk, and
+spin/sleep ratio 10:1 so pipelined P2P sender/receiver proxies can never lock
+into anti-phase sleep oscillation). Decode steps keep g_host_busy (hot spin,
+0 us wakeup) and idle still parks infinitely (0.00/s wakeups).
+Quality implications: none (proxy wait scheduling only).
+Tests: -Wall -Wextra -Werror, live pp2-tp2-ring and tp4-ring verification.
+---
+ sparknet/oneshot/_proxy.py     |  8 +++
+ sparknet/oneshot/_roce_proxy.c | 98 ++++++++++++++++++++++++++++++----
+ 2 files changed, 96 insertions(+), 10 deletions(-)
+
+diff --git a/sparknet/oneshot/_proxy.py b/sparknet/oneshot/_proxy.py
+index b9ab298..7c1f9c2 100644
+--- a/sparknet/oneshot/_proxy.py
++++ b/sparknet/oneshot/_proxy.py
+@@ -210,6 +210,14 @@ def load() -> ctypes.CDLL:
+         lib.roce_host_busy_exit.argtypes = []
+         lib.roce_get_host_busy.restype = ctypes.c_int
+         lib.roce_get_host_busy.argtypes = []
++        lib.roce_host_poll_busy_enter.restype = None
++        lib.roce_host_poll_busy_enter.argtypes = []
++        lib.roce_host_poll_busy_exit.restype = None
++        lib.roce_host_poll_busy_exit.argtypes = []
++        lib.roce_host_poll_busy_exit_cb.restype = None
++        lib.roce_host_poll_busy_exit_cb.argtypes = [ctypes.c_void_p]
++        lib.roce_get_host_poll_busy.restype = ctypes.c_int
++        lib.roce_get_host_poll_busy.argtypes = []
+         if lib.roce_abi_version() != 10:
+             raise RuntimeError("unexpected one-shot proxy ABI version")
+         if lib.roce_p2p_abi_version() != 1:
+diff --git a/sparknet/oneshot/_roce_proxy.c b/sparknet/oneshot/_roce_proxy.c
+index 2a5688a..8e31c4f 100644
+--- a/sparknet/oneshot/_roce_proxy.c
++++ b/sparknet/oneshot/_roce_proxy.c
+@@ -88,6 +88,8 @@
+ #define ROCE_IDLE_SPIN_MAX_MS 60000ull
+ #define ROCE_IDLE_DEEP_DEFAULT_US 3000ull
+ #define ROCE_IDLE_SLEEP_MAX_US 100000ull
++#define ROCE_POLL_BUSY_SPIN_MS 2ull
++#define ROCE_POLL_BUSY_SLEEP_US 200ull
+ #define ROCE_MAX_PROXY_SLOTS 64
+ 
+ typedef struct {
+@@ -1160,6 +1162,7 @@ static _Alignas(64) atomic_uint g_parked_words[ROCE_MAX_PROXY_SLOTS];
+ static _Alignas(64) atomic_uint_least64_t g_wake_epoch;
+ static _Alignas(64) atomic_int g_parked_count;
+ static _Alignas(64) atomic_int g_host_busy;
++static _Alignas(64) atomic_int g_host_poll_busy;
+ static atomic_int g_parked_in_use[ROCE_MAX_PROXY_SLOTS];
+ static atomic_int g_parked_hi;
+ static atomic_int g_host_wake;
+@@ -1275,6 +1278,32 @@ int roce_get_host_busy(void) {
+     return atomic_load_explicit(&g_host_busy, memory_order_acquire);
+ }
+ 
++void roce_host_poll_busy_enter(void) {
++    atomic_fetch_add_explicit(&g_host_poll_busy, 1, memory_order_seq_cst);
++    roce_wake_all();
++}
++
++void roce_host_poll_busy_exit(void) {
++    int cur = atomic_load_explicit(&g_host_poll_busy, memory_order_acquire);
++    while (cur > 0 &&
++           !atomic_compare_exchange_weak_explicit(
++               &g_host_poll_busy, &cur, cur - 1,
++               memory_order_seq_cst, memory_order_relaxed)) {
++    }
++    if (cur <= 1) {
++        roce_wake_all();
++    }
++}
++
++void roce_host_poll_busy_exit_cb(void *user_data) {
++    (void)user_data;
++    roce_host_poll_busy_exit();
++}
++
++int roce_get_host_poll_busy(void) {
++    return atomic_load_explicit(&g_host_poll_busy, memory_order_acquire);
++}
++
+ static uint64_t configured_idle_spin_ns(void) {
+     const char *raw = getenv("SPARKNET_ROCE_IDLE_SPIN_MS");
+     if (raw == NULL || raw[0] == '\0') {
+@@ -1368,20 +1396,28 @@ static void *proxy_main(void *arg) {
+                 if (max_sleep_us > 0 || host_wake) {
+                     uint64_t now = idle_now_ns();
+                     uint64_t cur_epoch = atomic_load_explicit(&g_wake_epoch, memory_order_acquire);
+-                    if (cur_epoch != seen_wake_epoch ||
+-                        atomic_load_explicit(&g_host_busy, memory_order_acquire) > 0) {
++                    int spin_busy = atomic_load_explicit(&g_host_busy, memory_order_acquire) > 0;
++                    int poll_busy = !spin_busy &&
++                        atomic_load_explicit(&g_host_poll_busy, memory_order_acquire) > 0;
++                    uint64_t threshold_ns = poll_busy
++                        ? (ROCE_POLL_BUSY_SPIN_MS * 1000000ull)
++                        : idle_spin_ns;
++                    if (cur_epoch != seen_wake_epoch || spin_busy) {
+                         seen_wake_epoch = cur_epoch;
+                         idle_since_ns = now;
+                     } else if (idle_since_ns == 0) {
+                         idle_since_ns = now;
+-                    } else if ((now - idle_since_ns) >= idle_spin_ns &&
++                    } else if ((now - idle_since_ns) >= threshold_ns &&
+                                !any_hca_outstanding(c->hca, c->n_hca, c->world)) {
+                         if (parked != NULL) {
+                             atomic_store_explicit(parked, 1u, memory_order_seq_cst);
+                             atomic_fetch_add_explicit(&g_parked_count, 1, memory_order_seq_cst);
+                             uint64_t recheck = atomic_load_explicit(&g_wake_epoch, memory_order_seq_cst);
++                            int recheck_spin = atomic_load_explicit(&g_host_busy, memory_order_seq_cst) > 0;
++                            int recheck_poll = !recheck_spin &&
++                                atomic_load_explicit(&g_host_poll_busy, memory_order_seq_cst) > 0;
+                             if (recheck != seen_wake_epoch ||
+-                                atomic_load_explicit(&g_host_busy, memory_order_seq_cst) > 0 ||
++                                recheck_spin ||
+                                 __atomic_load_n(&ctrl[0], __ATOMIC_ACQUIRE) != c->last_seq ||
+                                 !atomic_load_explicit(&c->running, memory_order_acquire)) {
+                                 atomic_fetch_sub_explicit(&g_parked_count, 1, memory_order_release);
+@@ -1390,7 +1424,10 @@ static void *proxy_main(void *arg) {
+                                 idle_since_ns = idle_now_ns();
+                                 continue;
+                             }
+-                            if (host_wake) {
++                            if (recheck_poll) {
++                                struct timespec ts = {0, (long)(ROCE_POLL_BUSY_SLEEP_US * 1000ull)};
++                                futex_wait_private(parked, 1u, &ts);
++                            } else if (host_wake) {
+                                 futex_wait_private(parked, 1u, NULL);
+                             } else {
+                                 struct timespec ts = {
+@@ -1403,7 +1440,9 @@ static void *proxy_main(void *arg) {
+                             atomic_store_explicit(parked, 0u, memory_order_release);
+                             seen_wake_epoch = atomic_load_explicit(&g_wake_epoch, memory_order_acquire);
+                             idle = 0;
+-                            idle_since_ns = idle_now_ns();
++                            if (!recheck_poll || seen_wake_epoch != recheck) {
++                                idle_since_ns = idle_now_ns();
++                            }
+                         } else if (max_sleep_us > 0) {
+                             struct timespec nap = {
+                                 (time_t)(max_sleep_us / 1000000ull),
+@@ -2320,20 +2359,28 @@ static void *p2p_proxy_main(void *arg) {
+                 if (max_sleep_us > 0 || host_wake) {
+                     uint64_t now = idle_now_ns();
+                     uint64_t cur_epoch = atomic_load_explicit(&g_wake_epoch, memory_order_acquire);
+-                    if (cur_epoch != seen_wake_epoch ||
+-                        atomic_load_explicit(&g_host_busy, memory_order_acquire) > 0) {
++                    int spin_busy = atomic_load_explicit(&g_host_busy, memory_order_acquire) > 0;
++                    int poll_busy = !spin_busy &&
++                        atomic_load_explicit(&g_host_poll_busy, memory_order_acquire) > 0;
++                    uint64_t threshold_ns = poll_busy
++                        ? (ROCE_POLL_BUSY_SPIN_MS * 1000000ull)
++                        : idle_spin_ns;
++                    if (cur_epoch != seen_wake_epoch || spin_busy) {
+                         seen_wake_epoch = cur_epoch;
+                         idle_since_ns = now;
+                     } else if (idle_since_ns == 0) {
+                         idle_since_ns = now;
+-                    } else if ((now - idle_since_ns) >= idle_spin_ns &&
++                    } else if ((now - idle_since_ns) >= threshold_ns &&
+                                !any_hca_outstanding(c->hca, c->n_hca, c->world)) {
+                         if (parked != NULL) {
+                             atomic_store_explicit(parked, 1u, memory_order_seq_cst);
+                             atomic_fetch_add_explicit(&g_parked_count, 1, memory_order_seq_cst);
+                             uint64_t recheck = atomic_load_explicit(&g_wake_epoch, memory_order_seq_cst);
++                            int recheck_spin = atomic_load_explicit(&g_host_busy, memory_order_seq_cst) > 0;
++                            int recheck_poll = !recheck_spin &&
++                                atomic_load_explicit(&g_host_poll_busy, memory_order_seq_cst) > 0;
+                             if (recheck != seen_wake_epoch ||
+-                                atomic_load_explicit(&g_host_busy, memory_order_seq_cst) > 0 ||
++                                recheck_spin ||
+                                 p2p_has_pending_doorbell(c) ||
+                                 !atomic_load_explicit(&c->running, memory_order_acquire)) {
+                                 atomic_fetch_sub_explicit(&g_parked_count, 1, memory_order_release);
+@@ -2342,7 +2387,10 @@ static void *p2p_proxy_main(void *arg) {
+                                 idle_since_ns = idle_now_ns();
+                                 continue;
+                             }
+-                            if (host_wake) {
++                            if (recheck_poll) {
++                                struct timespec ts = {0, (long)(ROCE_POLL_BUSY_SLEEP_US * 1000ull)};
++                                futex_wait_private(parked, 1u, &ts);
++                            } else if (host_wake) {
+                                 futex_wait_private(parked, 1u, NULL);
+                             } else {
+                                 struct timespec ts = {
+@@ -2355,7 +2403,9 @@ static void *p2p_proxy_main(void *arg) {
+                             atomic_store_explicit(parked, 0u, memory_order_release);
+                             seen_wake_epoch = atomic_load_explicit(&g_wake_epoch, memory_order_acquire);
+                             idle = 0;
+-                            idle_since_ns = idle_now_ns();
++                            if (!recheck_poll || seen_wake_epoch != recheck) {
++                                idle_since_ns = idle_now_ns();
++                            }
+                         } else if (max_sleep_us > 0) {
+                             struct timespec nap = {
+                                 (time_t)(max_sleep_us / 1000000ull),
+-- 
+2.43.0

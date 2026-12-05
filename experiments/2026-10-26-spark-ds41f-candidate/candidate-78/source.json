@@ -4,7 +4,7 @@
   "vllm": {
     "base_revision": "de7cf7f8cb5dc47d2e65207e0fabbe2c8f0d73b3",
     "patch_series": "experiments/2026-10-26-spark-ds41f-candidate/candidate-78/vllm/series",
-    "verification": "bin/spark build prepare applies the 9 seam patches to canonical vllm-project/vllm de7cf7f8cb5d and checks patch head and tree; image label local.spark-ds41f.vllm.tree matches",
+    "verification": "bin/spark build prepare applies the 11 seam patches to canonical vllm-project/vllm de7cf7f8cb5d and checks patch head and tree; image label local.spark-ds41f.vllm.tree matches",
     "capabilities": [
       "packed-bf16-lm-head",
       "streamed-vocabulary-weights",
@@ -162,10 +162,10 @@
       "decode-rope-empty-index-slice",
       "dspark-truncated-depth-cudagraph"
     ],
-    "patch_head": "acab0905592d445164b17c19c5b5acda058fa8ba",
-    "expected_tree": "c3b37969923dee1b3f8e7a88f8ba0d2711523495",
-    "patchset_sha256": "6f8f3048a468323672eefefa500163a445b7785100487c4c47351c4eda087733",
-    "patch_count": 9
+    "patch_head": "00ae56923ffda02d390299452d2242e8bfbd833b",
+    "expected_tree": "4632336f5e2b8c1d2e1cfcae72c0c25b7b4d23be",
+    "patchset_sha256": "ced9bc81889138357fd66d36adc240364f768bf32dd77331d48a7fcd5f6dd16d",
+    "patch_count": 15
   },
   "nccl": {
     "base_revision": "12df1a11afad322be5a204a2db890161cbf8131d",
@@ -223,10 +223,10 @@
   "sparknet": {
     "base_revision": "b01f350d061a6434c2186df73fa568ab4a9e4aa0",
     "verification": "bin/spark build prepare applies the event-driven futex RoCE proxy patch to sparknet v0.6.0 (b01f350d061a) and checks patch head and tree; image label local.spark-ds41f.sparknet.tree matches",
-    "patch_count": 1,
-    "patchset_sha256": "61fb8e526ca235d6371883a35bd51cb8bab14d4c6eae242fad277ef0aa07b46d",
-    "patch_head": "846c6fa98d74aa2ba6e5f6bd7d48a14ad6e8e314",
-    "expected_tree": "6c987d1070bf65b9a7c823ceef8d370c46a22612",
+    "patch_count": 2,
+    "patchset_sha256": "65e0e1eb6d3efa01161f3809b88491b63862b7a676327fd1da654bc018caa702",
+    "patch_head": "b969994b21348c1326de2d0878e32d564593fbf3",
+    "expected_tree": "c30a397d4977cb7fa29860cfe3d8e8baacf871e9",
     "patch_series": "experiments/2026-10-26-spark-ds41f-candidate/candidate-78/sparknet/series"
   }
 }

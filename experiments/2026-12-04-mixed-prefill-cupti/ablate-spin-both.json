@@ -1,0 +1,16 @@
+{
+  "notes": "Ablation: c78r13 with EngineCore spin=0 AND RoCE proxy 0ms spin / 50us sleep (<3% proxy CPU)",
+  "extends": {
+    "config": "experiments/2026-12-04-mixed-prefill-cupti/tp4-c78r13-prof.json"
+  },
+  "set": {
+    "environment": {
+      "PYTHONPATH": "/opt/spark-ds41f/candidate/vllm:/cache/spark-ds41f/test_ec",
+      "SPARK_TEST_EC_SPIN_S": "0.0",
+      "SPARK_TEST_NO_ROCE_BUSY": "1",
+      "SPARKNET_ROCE_HOST_WAKE": "0",
+      "SPARKNET_ROCE_IDLE_SPIN_MS": "0",
+      "SPARKNET_ROCE_IDLE_SLEEP_US": "50"
+    }
+  }
+}

@@ -165,7 +165,18 @@ class DeepseekV41ForCausalLM(UpstreamDeepseekV41ForCausalLM):
         self,
         image_input: DeepseekV4VLImagePixelInputs,
     ) -> tuple[torch.Tensor, ...]:
-        patches = image_input.patches.to(self.aligner.w1.weight.dtype)
+        patches = image_input.patches
+        if patches.dtype == torch.uint8:
+            # Upstream DeepseekV41ForCausalLM advertises
+            # supports_mm_device_do_normalize=True, so mm_preprocess skips CPU
+            # normalization when mm_device_do_normalize is enabled and passes
+            # raw uint8 [0..255] pixels. Rescale to [-1, 1] before casting to
+            # the TileLang vision tower's BF16 dtype.
+            patches = ((patches.to(torch.float32) / 255.0 - 0.5) / 0.5).to(
+                self.aligner.w1.weight.dtype
+            )
+        else:
+            patches = patches.to(self.aligner.w1.weight.dtype)
         vit_grid = image_input.vit_grid.tolist()
 
         image_embeds_list: list[torch.Tensor]
@@ -287,6 +298,8 @@ class DeepseekV41ForCausalLM(UpstreamDeepseekV41ForCausalLM):
     def declare_kernels(self) -> None:
         """Declare the image path's row copies: the span's delimiter gather and image
         scatter, and the spans' scatter into the embeddings."""
+        if self.image_start.is_meta:
+            return
         from spark_ds41.tilelang import ced as ced_kernels
         from spark_ds41.tilelang import prepare
 

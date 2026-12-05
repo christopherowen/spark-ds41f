@@ -1,0 +1,12 @@
+{
+  "notes": "Ablation: c78r13 with EngineCore _INPUT_SPIN_DURATION_S=0 via test_ec PYTHONPATH hook",
+  "extends": {
+    "config": "experiments/2026-12-04-mixed-prefill-cupti/tp4-c78r13-prof.json"
+  },
+  "set": {
+    "environment": {
+      "PYTHONPATH": "/opt/spark-ds41f/candidate/vllm:/cache/spark-ds41f/test_ec",
+      "SPARK_TEST_EC_SPIN_S": "0.0"
+    }
+  }
+}

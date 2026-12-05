@@ -53,6 +53,9 @@ def _get_roce_busy_api():
     exit_cb = getattr(lib, "roce_host_busy_exit_cb", None)
     if enter_fn is None or exit_fn is None or exit_cb is None:
         return None
+    poll_enter_fn = getattr(lib, "roce_host_poll_busy_enter", None)
+    poll_exit_fn = getattr(lib, "roce_host_poll_busy_exit", None)
+    poll_exit_cb = getattr(lib, "roce_host_poll_busy_exit_cb", None)
     import ctypes
 
     cudart = ctypes.CDLL("libcudart.so")
@@ -63,21 +66,51 @@ def _get_roce_busy_api():
     ]
     cudart.cudaLaunchHostFunc.restype = ctypes.c_int
     cb_ptr = ctypes.cast(exit_cb, ctypes.c_void_p)
-    _ROCE_BUSY_CACHE = (enter_fn, exit_fn, cudart.cudaLaunchHostFunc, cb_ptr)
+    if (
+        poll_enter_fn is not None
+        and poll_exit_fn is not None
+        and poll_exit_cb is not None
+    ):
+        poll_cb_ptr = ctypes.cast(poll_exit_cb, ctypes.c_void_p)
+    else:
+        poll_enter_fn, poll_exit_fn, poll_cb_ptr = enter_fn, exit_fn, cb_ptr
+    _ROCE_BUSY_CACHE = (
+        enter_fn,
+        exit_fn,
+        cb_ptr,
+        poll_enter_fn,
+        poll_exit_fn,
+        poll_cb_ptr,
+        cudart.cudaLaunchHostFunc,
+    )
     return _ROCE_BUSY_CACHE
 
 
-def _roce_busy_enter():
+def _roce_busy_enter(busy_mode: str = "spin"):
+    if busy_mode == "none":
+        return None
     api = _get_roce_busy_api()
     if api is None:
         return None
-    api[0]()
-    return api
+    (
+        spin_enter,
+        spin_exit,
+        spin_cb_ptr,
+        poll_enter,
+        poll_exit,
+        poll_cb_ptr,
+        launch_host_fn,
+    ) = api
+    if busy_mode == "poll":
+        poll_enter()
+        return (poll_exit, launch_host_fn, poll_cb_ptr)
+    spin_enter()
+    return (spin_exit, launch_host_fn, spin_cb_ptr)
 
 
 def _roce_busy_exit_on_stream(api) -> None:
     global _ROCE_DONE_STREAM, _ROCE_DONE_EVENT_IDX
-    _, exit_fn, launch_host_fn, cb_ptr = api
+    exit_fn, launch_host_fn, cb_ptr = api
     try:
         if not torch.cuda.is_initialized() or torch.cuda.is_current_stream_capturing():
             exit_fn()
@@ -104,16 +137,19 @@ def _roce_busy_exit_on_stream(api) -> None:
 
 
 @contextmanager
-def _collective_cause(failure: Callable[[], str | None]):
+def _collective_cause(
+    failure: Callable[[], str | None], *, busy_mode: str = "spin"
+):
     """Re-raise an error as the one-shot collectives' failure report, if any.
 
     A collective that waited past its timeout stopped the GPU, so CUDA raises
     a launch failure at the next sync, which does not say which peer stalled.
     Also holds the RoCE proxy's host-busy refcount until the step's GPU stream
-    completes via an off-stream cudaLaunchHostFunc callback, so the proxy never
-    parks mid-step during long non-SparkNet GPU phases (e.g., prompt logprobs).
+    completes via an off-stream cudaLaunchHostFunc callback: ``"spin"`` keeps
+    proxies hot for decode steps, ``"poll"`` uses timed futex polling across
+    multi-second eager prefill chunks, and ``"none"`` skips proxy refcounting.
     """
-    busy_api = _roce_busy_enter()
+    busy_api = _roce_busy_enter(busy_mode)
     try:
         yield
     except Exception as error:
@@ -149,7 +185,7 @@ class _RoceCheckedAsyncOutput(AsyncModelRunnerOutput):
         Raises:
             RuntimeError: When a RoCEnante wait timed out or its proxy died.
         """
-        with _collective_cause(self._failure):
+        with _collective_cause(self._failure, busy_mode="none"):
             output = self._inner.get_output()
         self._check()
         return output
@@ -1073,6 +1109,23 @@ class SparkWorkerMixin:
             return _RoceCheckedAsyncOutput(output, check, self._roce_failure)
         check()
         return output
+
+    def _roce_step_busy_mode(self, scheduler_output: Any) -> str:
+        """Select RoCE proxy busy mode for this step from runtime configuration.
+
+        Returns ``"none"`` for empty steps, ``"poll"`` for large eager prefill
+        chunks when ``SPARKNET_ROCE_PREFILL_POLL_BUSY=1`` is set in the shape's
+        configuration, and ``"spin"`` otherwise.
+        """
+        n_tok = int(getattr(scheduler_output, "total_num_scheduled_tokens", 0) or 0)
+        if n_tok <= 0:
+            return "none"
+        if os.environ.get("SPARKNET_ROCE_PREFILL_POLL_BUSY", "0") == "1":
+            comp_cfg = getattr(self, "compilation_config", None)
+            max_cg = int(getattr(comp_cfg, "max_cudagraph_capture_size", 0) or 0)
+            if n_tok > max(256, max_cg):
+                return "poll"
+        return "spin"
 
     def engine_grid(self, spec: str) -> dict:
         """The engine cost grid (``GPUModelRunner.engine_grid``) for the dev-mode

@@ -283,7 +283,7 @@ class MemoryWatch:
 # while every dgx and spaceport node clears < 49.0 C at fan floor 12 well within
 # COOL_TIMEOUT_S.
 COOL_BELOW_C = 49.0
-COOL_TIMEOUT_S = 600.0
+COOL_TIMEOUT_S = 900.0
 COOL_POLL_S = 5.0
 FAN_SERVICE = "dgx-fan-control.service"
 HOTTEST_ZONE_QUERY = "cat /sys/class/thermal/thermal_zone*/temp 2>/dev/null | sort -n | tail -1"
@@ -904,6 +904,8 @@ def command_bench(args: argparse.Namespace) -> int:
     args.max_model_len = int(serve_arg(cluster, "--max-model-len"))
     args.reasoning_off = sonar.REASONING_OFF
     max_seqs = int(serve_arg(cluster, "--max-num-seqs") or 1)
+    if args.concurrency is None:
+        args.concurrency = [c for c in (1, 2, 4, 8, 16, 32) if c <= max_seqs]
     suites = matrix.prepare(args, max_seqs)
     floor_gib = float(cluster["host"]["memguard_gib"]) + 1
 

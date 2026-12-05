@@ -57,6 +57,7 @@ from vllm.models.deepseek_v41.nvidia.model import (
     _make_deepseek_v4_weights_mapper as _make_deepseek_v4_weights_mapper,
 )
 from vllm.sequence import IntermediateTensors
+from vllm.utils.gpu_sync_debug import gpu_sync_allowed
 from vllm.v1.attention.backends.registry import AttentionBackendEnum
 from spark_ds41.sampling.sink import SinkConfig
 from vllm.v1.worker.ubatching import dbo_current_ubatch_id
@@ -769,6 +770,7 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
                 dtype=torch.float32,
             )
         self._ced_encoder_only: bool = False
+        self._ced_boundary_event: torch.cuda.Event | None = None
         self._pending_engram_stage = None
         self._pending_engram_prefetch = None
         self._encoder_only_zeros: torch.Tensor | None = None
@@ -1222,7 +1224,38 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
                 getattr(first_layer, "mhc", None), "supports_async_sinkhorn", False
             )
         )
-        with kernels.async_sinkhorn(use_async_sinkhorn):
+        ced_boundary_event = None
+        raw_boundary_sync = os.environ.get("VLLM_DS41_CED_BOUNDARY_SYNC", "1").strip()
+        if raw_boundary_sync and raw_boundary_sync != "0":
+            min_boundary_tokens = (
+                2048
+                if raw_boundary_sync.lower() in ("1", "true", "yes", "on")
+                else max(1, int(raw_boundary_sync))
+            )
+            if (
+                full_num_tokens >= min_boundary_tokens
+                and not encoder_only
+                and positions.is_cuda
+                and self.ced_decoder_start is not None
+                and self.start_layer <= self.ced_decoder_start - 2
+                and self.ced_decoder_start < self.end_layer
+                and not torch.cuda.is_current_stream_capturing()
+            ):
+                ced_boundary_event = getattr(self, "_ced_boundary_event", None)
+                if ced_boundary_event is None:
+                    ced_boundary_event = torch.cuda.Event(blocking=True)
+                    self._ced_boundary_event = ced_boundary_event
+        suppress_l2pf = (
+            l2_prefetch.ENABLED
+            and full_num_tokens > l2_prefetch._l2pf._MAX_TOKENS
+            and not torch.cuda.is_current_stream_capturing()
+        )
+        if suppress_l2pf:
+            l2_prefetch.maybe_reset_persisting_l2(full_num_tokens)
+        with (
+            kernels.async_sinkhorn(use_async_sinkhorn),
+            l2_prefetch.suppress_for_step(suppress_l2pf),
+        ):
             if self.loop_runtime is None:
                 layer = None
                 for idx, layer in enumerate(
@@ -1412,6 +1445,17 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
                                     aux_hidden_state, ced_indices, full_num_tokens
                                 )
                             aux_hidden_states.append(aux_hidden_state)
+                    if ced_boundary_event is not None:
+                        if idx == self.ced_decoder_start - 2:
+                            ced_boundary_event.record()
+                        elif idx == self.ced_decoder_start - 1:
+                            # Drain through encoder layer N-2 before launching the
+                            # decoder layers, L2 prefetch, and sampling tail so the
+                            # CUDA launch queue does not overflow during a long
+                            # prefill/mixed chunk. Layer N-1 stays queued on the GPU
+                            # to hide the remaining host launch latency.
+                            with gpu_sync_allowed():
+                                ced_boundary_event.synchronize()
             else:
                 if not self.loop_runtime.weights_bound:
                     self.bind_loop_weights()
@@ -1612,6 +1656,12 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
                                         aux_hidden_state, ced_indices, full_num_tokens
                                     )
                                 aux_hidden_states.append(aux_hidden_state)
+                        if ced_boundary_event is not None:
+                            if idx == self.ced_decoder_start - 2:
+                                ced_boundary_event.record()
+                            elif idx == self.ced_decoder_start - 1:
+                                with gpu_sync_allowed():
+                                    ced_boundary_event.synchronize()
                     return (cur_h, cur_res, cur_pm, cur_rm, cur_pre, False)
 
                 # 1. Prelude: layers [start_layer, core_start), stock.

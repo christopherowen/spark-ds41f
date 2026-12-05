@@ -192,3 +192,51 @@ def test_stopped_engram_disk_rows_is_named_as_the_cause(monkeypatch):
         raise RuntimeError("CUDA error: unspecified launch failure")
     assert "model.layers.1.engram.embed_tokens" in str(raised.value)
     assert "unspecified launch failure" in str(raised.value.__cause__)
+
+
+def test_collective_cause_busy_modes(monkeypatch):
+    import spark_ds41.worker.mixin as worker_mixin
+
+    events: list[str] = []
+    fake_api = (
+        lambda: events.append("spin_enter"),
+        lambda: events.append("spin_exit"),
+        object(),
+        lambda: events.append("poll_enter"),
+        lambda: events.append("poll_exit"),
+        object(),
+        lambda *args: 1,
+    )
+    monkeypatch.setattr(worker_mixin, "_get_roce_busy_api", lambda: fake_api)
+    monkeypatch.setattr(worker_mixin.torch.cuda, "is_initialized", lambda: False)
+
+    with worker_mixin._collective_cause(lambda: None, busy_mode="spin"):
+        pass
+    with worker_mixin._collective_cause(lambda: None, busy_mode="poll"):
+        pass
+    with worker_mixin._collective_cause(lambda: None, busy_mode="none"):
+        pass
+    assert events == ["spin_enter", "spin_exit", "poll_enter", "poll_exit"]
+
+    events.clear()
+    wrapped = _RoceCheckedAsyncOutput(
+        _AsyncOutput(_sync_output(), []), lambda: None, lambda: None
+    )
+    wrapped.get_output()
+    assert events == []
+
+
+def test_roce_step_busy_mode_is_config_driven(monkeypatch):
+    worker = Worker.__new__(Worker)
+    worker.compilation_config = SimpleNamespace(max_cudagraph_capture_size=203)
+
+    monkeypatch.delenv("SPARKNET_ROCE_PREFILL_POLL_BUSY", raising=False)
+    assert worker._roce_step_busy_mode(SimpleNamespace(total_num_scheduled_tokens=0)) == "none"
+    assert worker._roce_step_busy_mode(SimpleNamespace(total_num_scheduled_tokens=32)) == "spin"
+    assert worker._roce_step_busy_mode(SimpleNamespace(total_num_scheduled_tokens=16192)) == "spin"
+
+    monkeypatch.setenv("SPARKNET_ROCE_PREFILL_POLL_BUSY", "1")
+    assert worker._roce_step_busy_mode(SimpleNamespace(total_num_scheduled_tokens=0)) == "none"
+    assert worker._roce_step_busy_mode(SimpleNamespace(total_num_scheduled_tokens=32)) == "spin"
+    assert worker._roce_step_busy_mode(SimpleNamespace(total_num_scheduled_tokens=256)) == "spin"
+    assert worker._roce_step_busy_mode(SimpleNamespace(total_num_scheduled_tokens=16192)) == "poll"

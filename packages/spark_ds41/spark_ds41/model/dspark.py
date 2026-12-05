@@ -23,6 +23,7 @@ from vllm.distributed import (
     get_pp_group,
     get_tensor_model_parallel_rank,
     get_tensor_model_parallel_world_size,
+    in_single_pp_stage,
 )
 from vllm.forward_context import get_forward_context, is_forward_context_available
 from vllm.logger import init_logger
@@ -316,7 +317,12 @@ class DSparkDeepseekV4Model(nn.Module):
 
         # Bound from the loaded target, as in K3DSparkModel. When the target's
         # embed_tokens lives on an earlier PP stage, own and load it here.
-        if get_pp_group().world_size > 1 and not get_pp_group().is_first_rank:
+        # Under PP > 1 the speculator loads inside `single_pp_stage()`, which
+        # temporarily swaps `get_pp_group()` to a 1-rank group; `in_single_pp_stage()`
+        # identifies that PP > 1 draft load on the last stage.
+        if in_single_pp_stage() or (
+            get_pp_group().world_size > 1 and not get_pp_group().is_first_rank
+        ):
             self.embed_tokens: nn.Module | None = VocabParallelEmbedding(
                 config.vocab_size,
                 config.hidden_size,

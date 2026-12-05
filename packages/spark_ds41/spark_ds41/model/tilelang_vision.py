@@ -438,6 +438,8 @@ class DeepseekV4ViT(nn.Module):
         return calls
 
     def declare_kernels(self) -> None:
+        if next(self.parameters()).is_meta:
+            return
         calls = self.kernel_calls()
         prepare.declare(lambda: list(calls.values()), bind=lambda: self._bind(calls))
 
@@ -653,6 +655,8 @@ class DeepseekV4Aligner(nn.Module):
         return calls
 
     def declare_kernels(self) -> None:
+        if next(self.parameters()).is_meta:
+            return
         calls = self.kernel_calls()
         prepare.declare(lambda: list(calls.values()), bind=lambda: self._bind(calls))
 

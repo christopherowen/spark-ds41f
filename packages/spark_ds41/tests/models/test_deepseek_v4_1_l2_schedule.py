@@ -337,3 +337,21 @@ def test_issue_launches_the_selected_band(monkeypatch):
     launched.clear()
     l2_prefetch.issue(l2_prefetch.RowBandPlans(wide, [(17, 32, None)]), 24)
     assert launched == []
+
+
+def test_suppress_for_step_blocks_ced_tail_prefetches(monkeypatch):
+    launched = []
+    prefetcher = SimpleNamespace(issue=lambda plan, rows: launched.append((plan, rows)))
+    monkeypatch.setattr(l2_prefetch, "ENABLED", True)
+    monkeypatch.setattr(
+        l2_prefetch._l2pf.L2Prefetcher,
+        "get",
+        classmethod(lambda cls, device: prefetcher),
+    )
+    plan = SimpleNamespace(segs=SimpleNamespace(device="cuda"), name="tail")
+    with l2_prefetch.suppress_for_step(True):
+        l2_prefetch.issue(plan, 1)
+    assert launched == []
+    # Suppression clears on exit and leaves short eager batches enabled.
+    l2_prefetch.issue(plan, 1)
+    assert [(p.name, r) for p, r in launched] == [("tail", 1)]

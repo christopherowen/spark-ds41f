@@ -100,7 +100,7 @@ thermal zone below 55 °C.
 - The bench report's `cooling` section records each node's start and final
   temperature, whether it was cooled, and for how long.
 - `--cool-below` changes the threshold (0 skips the check). `--cool-timeout`
-  (default 600 s) bounds the wait; a node that cannot cool aborts the bench.
+  (default 900 s) bounds the wait; a node that cannot cool aborts the bench.
 - `scripts/lab.py` kernel jobs apply the same check to their nodes before
   replaying.
 

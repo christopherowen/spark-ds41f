@@ -208,6 +208,11 @@ def update_deepseek_v41_vllm_config(
     # Prefill chunks end at absolute multiples of long_prefill_token_threshold
     # (temperature-0 determinism), whatever else the step holds.
     vllm_config.scheduler_config.align_prefill_chunks = True
+    # PPMicrobatchCap splits prefills below the aligned chunk boundary, which
+    # prevents aligned admission whenever uncached prompt tokens exceed
+    # pp_microbatch_min_tokens under PP > 1.
+    if hasattr(vllm_config.scheduler_config, "pp_microbatch_min_tokens"):
+        vllm_config.scheduler_config.pp_microbatch_min_tokens = 0
 
     parallel_config = getattr(vllm_config, "parallel_config", None)
     if model_config is not None and parallel_config is not None:
