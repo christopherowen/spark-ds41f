@@ -1,0 +1,11 @@
+{
+  "notes": "Diagnostic A/B on tp6-switched: test SPARKNET_ROCE_PROXY_CPU=fast (dedicated X925 core, matching tp8-switched).",
+  "extends": {
+    "config": "experiments/2026-10-26-spark-ds41f-candidate/candidate-78/tp6-switched.json"
+  },
+  "set": {
+    "environment": {
+      "SPARKNET_ROCE_PROXY_CPU": "fast"
+    }
+  }
+}
