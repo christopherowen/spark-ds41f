@@ -48,12 +48,13 @@ diff --git a/sparknet/oneshot/_roce_proxy.c b/sparknet/oneshot/_roce_proxy.c
 index 2a5688a..8e31c4f 100644
 --- a/sparknet/oneshot/_roce_proxy.c
 +++ b/sparknet/oneshot/_roce_proxy.c
-@@ -88,6 +88,8 @@
+@@ -88,6 +88,9 @@
  #define ROCE_IDLE_SPIN_MAX_MS 60000ull
  #define ROCE_IDLE_DEEP_DEFAULT_US 3000ull
  #define ROCE_IDLE_SLEEP_MAX_US 100000ull
-+#define ROCE_POLL_BUSY_SPIN_MS 2ull
-+#define ROCE_POLL_BUSY_SLEEP_US 100ull
++#define ROCE_POLL_BUSY_SPIN_MS 1ull
++#define ROCE_POLL_BUSY_SLEEP_US 200ull
++#define ROCE_P2P_POLL_BUSY_SLEEP_US 1000ull
  #define ROCE_MAX_PROXY_SLOTS 64
  
  typedef struct {
@@ -193,7 +194,7 @@ index 2a5688a..8e31c4f 100644
                              }
 -                            if (host_wake) {
 +                            if (recheck_poll) {
-+                                struct timespec ts = {0, (long)(ROCE_POLL_BUSY_SLEEP_US * 1000ull)};
++                                struct timespec ts = {0, (long)(ROCE_P2P_POLL_BUSY_SLEEP_US * 1000ull)};
 +                                futex_wait_private(parked, 1u, &ts);
 +                            } else if (host_wake) {
                                  futex_wait_private(parked, 1u, NULL);
