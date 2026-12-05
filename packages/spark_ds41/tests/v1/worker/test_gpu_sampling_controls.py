@@ -344,6 +344,24 @@ def test_prompt_ids_shift_each_chunk_to_its_next_token(index_dtype, length):
     assert_bits(output, expected)
 
 
+def test_prompt_ids_accepts_padded_query_starts_buffer():
+    from spark_ds41.sampling.prompt_logprob import _prompt_logprobs_token_ids_kernel
+
+    states = 9
+    mapping = torch.tensor([8, 2, 4], device="cuda", dtype=torch.int64)
+    starts = torch.zeros((25,), device="cuda", dtype=torch.int32)
+    starts[:4] = torch.tensor([0, 5, 8, 15], device="cuda", dtype=torch.int32)
+    computed = torch.arange(states, device="cuda", dtype=torch.int32) * 3
+    tokens = torch.randint(129280, (states, 128), device="cuda", dtype=torch.int32)
+    output = torch.full((15,), -7, device="cuda", dtype=torch.int64)
+    expected = output.clone()
+    _prompt_logprobs_token_ids_kernel[(3,)](
+        expected, starts, mapping, computed, tokens, tokens.stride(0), BLOCK_SIZE=1024
+    )
+    auxiliary.prompt_token_ids(output, starts, mapping, computed, tokens)
+    assert_bits(output, expected)
+
+
 @pytest.mark.parametrize("index_dtype", [torch.int32, torch.int64])
 @pytest.mark.parametrize("topk", [0, 1, 7, 1024])
 def test_custom_logprob_ids_override_topk_and_clear_the_rest(index_dtype, topk):
