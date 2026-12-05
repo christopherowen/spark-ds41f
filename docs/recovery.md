@@ -151,7 +151,8 @@ limit it supplies to the SoC, so the SoC ran on its fallback limits:
 The time the EC publishes had also stopped advancing. It looks as if the EC
 stops publishing after startup rather than sending a wrong value. That fits only
 AC removal clearing it, since the EC stays powered through a warm reboot. What
-stops the publication is unknown. No safe host command was found that
+stops the publication was found on 2026-12-05: a hardware clock write
+([cause and prevention](#cause-and-prevention)). No safe host command was found that
 republishes the limits or resets the EC without removing AC power; the
 investigation is in
 [dgx-spark-power-control](https://github.com/christopherowen/dgx-spark-power-control/blob/no-restart-recovery/docs/no-restart-recovery.md),
@@ -171,6 +172,74 @@ let `fwupdmgr upgrade` and its reboot finish. Capsules flash during that boot,
 so never remove power while it runs. Then power the node off, remove AC power
 for at least a minute, power it on, and check the clock before trusting the
 node (below).
+
+### Cause and prevention
+
+The EC keeps the hardware clock, runs the fans and publishes the SoC's power
+limits, all behind one host mailbox. Linux reaches that mailbox by two routes
+with no lock between them: UEFI runtime services (the `rtc-efi` clock; setting
+it is EC command `05 02`) and Arm FF-A / ACPI (fan, thermal and housekeeping
+traffic). When that traffic lands on a clock write still in flight, the EC's
+publishing can stop: the hardware clock freezes at that second, the fan
+tachometers read 0 RPM, and 12 seconds later the SoC falls back to the 20 W /
+30 W limits above.
+
+Nothing on the host asks for the write. The kernel is built with
+`CONFIG_RTC_SYSTOHC`, so once an NTP daemon reports the clock synchronised
+(`STA_UNSYNC` clear) it writes the system time to `rtc0`, 0.5 to 1 s after the
+first sync of a boot and every 11 minutes after. systemd-timesyncd, the DGX OS
+default, always arms it, 35 to 50 s after boot.
+
+Evidence, 2026-12-05:
+
+- A DGX Spark on BIOS 0ACUM028 / EC 3.13.7, cold power-on at 12:14:45 UTC, no
+  warm reboot and no container. systemd-timesyncd logged its initial
+  synchronisation at 12:15:32.261; `rtc0` and `rtc1` froze at 12:15:33, the
+  fans read 0 RPM, and the GPU ran at 611 MHz and 12.48 W under load.
+- dgx4 (BIOS 0ACUM027, EC 3.5.8), whose fan driver refuses to write over a
+  pending mailbox transaction and backs off for 30 s. 13 forced reboots under
+  fan, thermal and clock-read traffic, each before NTP synced: no latch and no
+  mailbox incident. 5 of 5 clock writes alone succeeded in 4.6 to 4.7 ms. Of
+  300 clock writes beside the same traffic, 20 failed with `EINVAL`, and the
+  driver logged the pending packet as `05:02:26:12:05`: the set-clock command
+  carrying that day's date.
+
+That time-sync configuration was the stock one on all twelve nodes checked
+(unmodified `timesyncd.conf`, no drop-ins, `ntp.ubuntu.com`).
+
+To prevent it, keep the time with chrony and without its `rtcsync` directive.
+chronyd then leaves `STA_UNSYNC` set, so the kernel never writes the hardware
+clock, and the system clock still follows NTP:
+
+```sh
+sudo scripts/configure-time-sync
+```
+
+It installs chrony (apt removes systemd-timesyncd), comments out `rtcsync`,
+restarts chrony and confirms `STA_UNSYNC` is set. No reboot is needed.
+`bin/spark doctor --live` warns on a node where the kernel still writes the
+hardware clock.
+
+Checked on dgx4 on 2026-12-05 with a function trace on the kernel's write path.
+Under systemd-timesyncd the scheduled write ran at 13:20:37 UTC
+(`sync_hw_clock`, `rtc_set_time`, `efi_set_time`) and the kernel armed the next
+one. The script ran at 13:21. When that timer fired at 13:31:35, `sync_hw_clock`
+returned without a write and armed no further timer; chrony held the system
+clock within 0.1 ms of NTP throughout.
+
+A stray `hwclock --systohc` can still make the write. To rule that out as well,
+remove the EC-backed clock devices on the kernel command line, in a file of
+your own under `/etc/default/grub.d/` (NVIDIA's package owns
+`nvidia-spark-initcall-bl.cfg`), then `sudo update-grub` and reboot:
+
+```
+GRUB_CMDLINE_LINUX_DEFAULT="$GRUB_CMDLINE_LINUX_DEFAULT initcall_blacklist=efi_rtc_driver_init modprobe.blacklist=acpi_tad"
+```
+
+Block both: with only `rtc-efi` gone, `acpi-tad` becomes `rtc0` and inherits the
+kernel's writes. The node then has no hardware clock: it starts from systemd's
+saved timestamp and chrony corrects it within seconds, so do not do this on a
+node with no NTP source. This step has not been applied to this site's nodes.
 
 `bin/spark doctor --live` reports a serving node whose GPU clock is below
 1,000 MHz. A healthy GB10 stays near 2,400 MHz while serving, even between

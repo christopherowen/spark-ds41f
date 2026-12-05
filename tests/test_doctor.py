@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import contextlib
 import io
+import os
 import struct
 import subprocess
 import sys
@@ -228,6 +229,54 @@ class NvmeCoalescingTest(unittest.TestCase):
             "dgx4", facts(nvme_coalescing="nvme0:", nvme_coalescing_service="masked"))
         self.assertEqual(len(warnings), 1)
         self.assertIn("cannot read", warnings[0])
+
+
+class HardwareClockWriteTest(unittest.TestCase):
+    def test_unsynchronised_kernel_passes(self) -> None:
+        # chrony without rtcsync: time is kept, STA_UNSYNC stays set, no write.
+        self.assertEqual(spark.hardware_clock_write_warnings(
+            "dgx1", facts(kernel_clock="1|rtc-efi")), [])
+
+    def test_missing_fact_passes(self) -> None:
+        self.assertEqual(spark.hardware_clock_write_warnings("dgx1", facts()), [])
+
+    def test_synchronised_kernel_is_reported_with_its_fix(self) -> None:
+        warnings = spark.hardware_clock_write_warnings(
+            "sp4", facts(kernel_clock="0|rtc-efi,acpi-tad"))
+        self.assertEqual(len(warnings), 1)
+        self.assertIsInstance(warnings[0], spark.Warn)
+        self.assertIn("rtc-efi,acpi-tad", warnings[0])
+        self.assertIn("docs/recovery.md", warnings[0])
+        self.assertIn("sudo scripts/configure-time-sync", warnings[0])
+
+    def test_no_hardware_clock_device_passes(self) -> None:
+        # efi_rtc_driver_init and acpi_tad blacklisted: nothing to write to.
+        self.assertEqual(spark.hardware_clock_write_warnings(
+            "dgx1", facts(kernel_clock="0|")), [])
+
+    def test_unreadable_status_is_reported(self) -> None:
+        warnings = spark.hardware_clock_write_warnings("dgx2", facts(kernel_clock="|rtc-efi"))
+        self.assertEqual(len(warnings), 1)
+        self.assertIn("cannot read", warnings[0])
+
+    def test_warning_becomes_a_recommendation(self) -> None:
+        summary = spark.summarize_live_warnings(
+            spark.hardware_clock_write_warnings("sp4", facts(kernel_clock="0|rtc-efi"))
+            + spark.hardware_clock_write_warnings("dgx4", facts(kernel_clock="0|rtc-efi")))
+        self.assertEqual(summary, [
+            "recommend: stop hardware clock writes (sp4, dgx4) -> run: sudo scripts/configure-time-sync"])
+
+    def test_script_is_executable(self) -> None:
+        script = spark.ROOT / "scripts/configure-time-sync"
+        self.assertTrue(os.access(script, os.X_OK))
+        self.assertIn(script.name, spark.HARDWARE_CLOCK_FIX)
+
+    def test_query_reads_no_hardware_clock(self) -> None:
+        # A hardware clock read is an embedded-controller transaction; the query stays off it.
+        query = spark.HOST_FACTS_QUERY
+        self.assertIn("kernel_clock=", query)
+        for word in ("hwclock", "timedatectl", "since_epoch", "/dev/rtc"):
+            self.assertNotIn(word, query)
 
 
 class NvmeApstTest(unittest.TestCase):
