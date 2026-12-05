@@ -1,0 +1,11 @@
+{
+  "notes": "The screening arm at the 8,192-token tier: screen-1129.json (the production image spark-ds41f:1129 with 0873's scheduler.py bind-mounted over the image's copy) with one variable, SPARK_DS41F_PREFILL_CHUNK_TIER=8192 in the top-level set.environment, where the renderer keeps it. 0873 reads the variable once when the Scheduler starts and logs one line, 'prefill chunks beside decode streams: 8192-token tier below 512K'; unset, the tier is 4,096, the schedule screened on 2026-11-30. Compare the two tiers with the same suite on two boots each, then restore production from config/cluster.json.",
+  "extends": {
+    "config": "experiments/2026-11-30-sched-yield/screen-1129.json"
+  },
+  "set": {
+    "environment": {
+      "SPARK_DS41F_PREFILL_CHUNK_TIER": "8192"
+    }
+  }
+}
