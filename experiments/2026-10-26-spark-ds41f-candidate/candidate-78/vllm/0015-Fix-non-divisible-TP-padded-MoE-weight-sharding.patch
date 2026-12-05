@@ -58,7 +58,7 @@ index 2d474f842..604aefbf3 100644
              tp_size = self.moe_config.moe_parallel_config.tp_size
 -            loaded_per_rank = loaded_weight.shape[shard_dim] // tp_size
 +            if (
-+                self.moe_config.intermediate_pad > 0
++                (self.moe_config.intermediate_pad or 0) > 0
 +                and loaded_weight.shape[shard_dim] % tp_size == 0
 +            ):
 +                loaded_per_rank = loaded_weight.shape[shard_dim] // tp_size
@@ -101,7 +101,7 @@ index 2d474f842..604aefbf3 100644
 -            loaded_per_rank = loaded_weight.shape[shard_dim] // tp_size
 +            shard_size = expert_data.shape[shard_dim]
 +            if (
-+                self.moe_config.intermediate_pad > 0
++                (self.moe_config.intermediate_pad or 0) > 0
 +                and loaded_weight.shape[shard_dim] % tp_size == 0
 +            ):
 +                loaded_per_rank = loaded_weight.shape[shard_dim] // tp_size

@@ -132,16 +132,18 @@ def test_padded_shards_preserve_lazy_checkpoint_source(monkeypatch, rank, loader
     torch.testing.assert_close(param, expected)
 
 
+@pytest.mark.parametrize("intermediate_pad", [None, 0])
 @pytest.mark.parametrize(
     ("tp_size", "padded_per_rank", "orig_inter"),
     [
+        (4, 576, 2304),  # TP4: exact division (production default)
         (7, 384, 2304),  # TP7: ranks 0..5 load 384, rank 6 is all-zero padding
         (5, 512, 2304),  # TP5: ranks 0..3 load 512, rank 4 loads 256 + 256 zeros
         (6, 384, 2304),  # TP6: exact division
     ],
 )
 def test_routed_experts_non_divisible_tp_padded_weights_and_scales(
-    tp_size: int, padded_per_rank: int, orig_inter: int
+    tp_size: int, padded_per_rank: int, orig_inter: int, intermediate_pad: int | None
 ) -> None:
     """RoutedExperts._load_w13/_load_w2 must align weights, packed FP4, and block-32 scales."""
     from vllm.model_executor.layers.fused_moe.routed_experts import RoutedExperts
@@ -149,7 +151,7 @@ def test_routed_experts_non_divisible_tp_padded_weights_and_scales(
     fake_self = SimpleNamespace(
         moe_config=SimpleNamespace(
             is_act_and_mul=True,
-            intermediate_pad=0,
+            intermediate_pad=intermediate_pad,
             moe_parallel_config=SimpleNamespace(tp_size=tp_size),
         ),
         _get_hidden_dim=RoutedExperts._get_hidden_dim,
