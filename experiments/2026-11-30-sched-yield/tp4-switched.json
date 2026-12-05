@@ -1,0 +1,18 @@
+{
+  "notes": "vLLM 0873, prefill chunks of 4,096 beside decode streams, at tp4-switched: candidate-77's stack (vLLM 0001..0873 on local-inference-lab/vllm 19f2c20e, TileLang v0.1.16) with the patch. Not built and not served on this recipe: the measurements are the two records beside it (experiments/2026-11-30-sched-yield-screen, experiments/2026-12-01-sched-yield-qual), taken on the spark-eb1a site's arm of the same patch (aotsukiqx/spark-ds41f, site/on-main: 16 sequences, 716,800 context, the site's one-shot collective cap as its 0872 under the patch). SPARK_DS41F_PREFILL_CHUNK_TIER unset is the 4,096 tier; 8192 in set.environment is the 8,192 tier.",
+  "extends": {
+    "config": "releases/spark-ds41f-1126/cluster.json",
+    "shape": "tp4-switched"
+  },
+  "set": {
+    "container": {
+      "image": "spark-ds41f:sched-yield",
+      "expected_labels": {
+        "local.spark-ds41f.vllm.tree": "364d5129e6fc0637266eaeaed352ec8c63620a44",
+        "local.spark-ds41f.sparknet.tree": "1739407706277142da7a12c95fca3c503c8cb11c",
+        "local.spark-ds41f.tilelang.tree": "16c9ce75cead3b893572b9432f2c39b662391de8"
+      }
+    },
+    "upstreams_config": "experiments/2026-11-30-sched-yield/upstreams.lock.json"
+  }
+}

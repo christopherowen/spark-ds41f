@@ -1,0 +1,7 @@
+# Applied after the pinned local-inference-lab/vllm revision.
+# Upstream main's candidate-77 series (0001..0871), then the prefill pacing patch.
+# 0872 is the spark-eb1a site's own one-shot collective cap (aotsukiqx/spark-ds41f,
+# site/on-main), which this series does not carry; the patch keeps the number it was
+# screened and qualified under on that site.
+include ../../2026-10-26-spark-ds41f-candidate/candidate-77/vllm/series
+0873-sched-prefill-chunks-of-4-096-beside-decode-streams.patch
