@@ -13,10 +13,10 @@
       "role": "serving source: canonical vllm-project/vllm with 11 thin integration seam patches; Spark runtime code lives in packages/spark_ds41",
       "patch_series": "experiments/2026-10-26-spark-ds41f-candidate/candidate-78/vllm/series",
       "prebuilt_native": true,
-      "patch_count": 11,
-      "patch_head": "430d6adc8b18cf0bc41324174c23c0e956ea95d8",
-      "expected_tree": "ab8efc3aaa4e250952567aafac419fedb613564b",
-      "patchset_sha256": "e6cb10062e9e7e1dbdf2431b44654859af853e0f409a95a08dd445ea9fa8f323"
+      "patch_count": 13,
+      "patch_head": "64df794e1ab15b192be3f77baf384e32f9eac74b",
+      "expected_tree": "06cf09a9358ea8bf01c02e1dad04a487895a60dd",
+      "patchset_sha256": "338ef86f93f3a35dde2bcf9be2b9de9e593bb134c62ce8abacc039cfbe2c0d7a"
     },
     "vllm_base_image": {
       "kind": "oci",
@@ -30,7 +30,7 @@
       "kind": "local",
       "path": "packages/spark_ds41",
       "version": "0.1.0",
-      "expected_tree": "9afcf3e57499f01c22cfb5dd78e32fa521334095a20aa18b66b9aae1cfec4c4d",
+      "expected_tree": "267044b61f05506ba919ab76893129a66ea7aecbb4d626c8294cc2b99283f918",
       "role": "standalone Spark DS4.1 runtime wheel (TileLang kernels, DSpark, direct io_uring loader, O13 pool, display carve-out, GLP, scheduler, sampling)",
       "upstream": "https://github.com/christopherowen/spark-ds41f.git"
     },
@@ -96,10 +96,10 @@
       "version": "0.6.0",
       "role": "sparknet 0.6.0 with event-driven futex RoCE proxy parking and host wake-on-work (0.0 idle wakeups/s; active RDMA path untouched)",
       "patch_series": "experiments/2026-10-26-spark-ds41f-candidate/candidate-78/sparknet/series",
-      "patch_count": 1,
-      "patch_head": "846c6fa98d74aa2ba6e5f6bd7d48a14ad6e8e314",
-      "expected_tree": "6c987d1070bf65b9a7c823ceef8d370c46a22612",
-      "patchset_sha256": "61fb8e526ca235d6371883a35bd51cb8bab14d4c6eae242fad277ef0aa07b46d"
+      "patch_count": 2,
+      "patch_head": "97b641cb68d8ae7d2d0b8f8e924037c6417b90eb",
+      "expected_tree": "a8cd613883feb85e0499b6c14fab9be586665fd1",
+      "patchset_sha256": "d80ee4cdcd97ddea9366a76bc44f1b27326eb273270fe7d9b1ade337153d6066"
     }
   },
   "references": {

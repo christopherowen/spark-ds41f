@@ -465,3 +465,34 @@ def test_update_draft_token_ids_in_output_strips_padding():
         -1,
     ]
     assert scheduler_output.num_invalid_spec_tokens == {request.request_id: 2}
+
+
+def test_pp_async_balances_decode_microbatches():
+    """Under PP>1 + async scheduling, cap per-step running decodes at
+    ceil(decode_running / pp_size) so concurrent requests split evenly
+    across pipeline stages instead of piling into one microbatch."""
+    scheduler = create_scheduler(
+        async_scheduling=True,
+        pipeline_parallel_size=2,
+        max_num_seqs=8,
+    )
+    reqs = create_requests(num_requests=2, num_tokens=4)
+    for req in reqs:
+        req.num_computed_tokens = 4
+        req.status = RequestStatus.RUNNING
+        req.next_decode_eligible_step = 0
+        scheduler.running.append(req)
+        scheduler.requests[req.request_id] = req
+        blocks = scheduler.kv_cache_manager.allocate_slots(req, 4)
+        assert blocks is not None
+
+    out0 = scheduler.schedule()
+    assert len(out0.scheduled_cached_reqs.req_ids) == 1
+    first_id = out0.scheduled_cached_reqs.req_ids[0]
+
+    # Mark first_id ineligible on step 1 (matching PP=2 ring cadence).
+    scheduler.requests[first_id].next_decode_eligible_step = scheduler.current_step + 1
+    out1 = scheduler.schedule()
+    assert len(out1.scheduled_cached_reqs.req_ids) == 1
+    second_id = out1.scheduled_cached_reqs.req_ids[0]
+    assert second_id != first_id
