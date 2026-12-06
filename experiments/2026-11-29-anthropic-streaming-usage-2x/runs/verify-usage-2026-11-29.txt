@@ -1,0 +1,12 @@
+Model: deepseek-v4.1-flash
+[COLD] mod256= 74 total=586 | start=(in=74, cr=0, cc=512, out=0) | delta=(in=74, cr=0, cc=512, out=12) | claude_code_merged=586
+[WARM_IN_GT_0] mod256=113 total=625 | start=(in=113, cr=256, cc=256, out=0) | delta=(in=113, cr=256, cc=256, out=12) | claude_code_merged=625
+[BOUNDARY_PROBE_0] mod256=249 total=1017 | start=(in=505, cr=512, cc=0, out=0) | delta=(in=505, cr=512, cc=0, out=12) | claude_code_merged=1017
+[BOUNDARY_PROBE_1] mod256=250 total=1018 | start=(in=250, cr=768, cc=0, out=0) | delta=(in=250, cr=768, cc=0, out=12) | claude_code_merged=1018
+[BOUNDARY_PROBE_2] mod256=251 total=1019 | start=(in=251, cr=768, cc=0, out=0) | delta=(in=251, cr=768, cc=0, out=12) | claude_code_merged=1019
+[BOUNDARY_PROBE_3] mod256=252 total=1020 | start=(in=252, cr=768, cc=0, out=0) | delta=(in=252, cr=768, cc=0, out=12) | claude_code_merged=1020
+[BOUNDARY_PROBE_4] mod256=253 total=1021 | start=(in=0, cr=768, cc=253, out=0) | delta=(in=0, cr=768, cc=253, out=12) | claude_code_merged=1021
+
+PASS: Hit exact former 2x bug boundary! prompt=1021, start.in=0, delta.in=0, cr=768, cc=253, claude_code_merged=1021 (exact 1x)
+[ANTHROPIC_NONSTREAM] usage={'input_tokens': 0, 'output_tokens': 12, 'cache_creation_input_tokens': 253, 'cache_read_input_tokens': 768}
+[OAI_CONTINUOUS] first={'prompt_tokens': 625, 'total_tokens': 625, 'completion_tokens': 0, 'prompt_tokens_details': {'cached_tokens': 256, 'created_cache_tokens': 256, 'multimodal_tokens': None}, 'completion_tokens_details': {'reasoning_tokens': 0}}
