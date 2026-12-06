@@ -1,0 +1,12 @@
+{
+  "notes": "candidate-78 r27 tp1 with recalculated adaptive_verification_row_cost=0.25 and DEAD_ROWS_TAU=0.45 for all-dynamic resident-first offload",
+  "extends": "experiments/2026-10-26-spark-ds41f-candidate/candidate-78/tp1-dev.json",
+  "set": {
+    "speculative": {
+      "adaptive_verification_row_cost": 0.25
+    },
+    "environment": {
+      "SPARK_DS41F_DSPARK_DEAD_ROWS_TAU": "0.45"
+    }
+  }
+}
