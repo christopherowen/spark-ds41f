@@ -6,14 +6,14 @@
   },
   "set": {
     "container": {
-      "image": "spark-ds41f:candidate-78-r27",
+      "image": "spark-ds41f:candidate-78-r28",
       "expected_labels": {
         "local.spark-ds41f.vllm.tree": "4632336f5e2b8c1d2e1cfcae72c0c25b7b4d23be",
         "local.spark-ds41f.nccl.tree": "bae6b6ad4d6c885814fc36115821dbd5232c4217",
         "local.spark-ds41f.tilelang.tree": "272ad5cae8234df9ceaacb93f93c8fb575510c34",
         "local.spark-ds41f.tile_kernels.tree": "cb2fa41c8af290204c81c547ed678ebf957cca53",
         "local.spark-ds41f.sparknet.tree": "c30a397d4977cb7fa29860cfe3d8e8baacf871e9",
-        "local.spark-ds41f.spark_ds41.tree": "ed905248f9589dc1f8df3fd58b40d9300b7124c2b83b95689bf4a7494729e1a3"
+        "local.spark-ds41f.spark_ds41.tree": "99c4580ac2087f2e98da123890232aabd57f494d2106779034cd112f5ac9b05b"
       }
     },
     "upstreams_config": "experiments/2026-10-26-spark-ds41f-candidate/candidate-78/upstreams.lock.json",
@@ -24,7 +24,11 @@
       "VLLM_IDLE_BURST_COALESCE_MS": "20",
       "VLLM_IDLE_BURST_QUIET_MS": "0.4",
       "VLLM_DS41_EXPERT_STATIC_SLOTS": "0",
-      "VLLM_DS41_EXPERT_HALF_LIFE": "32"
+      "VLLM_DS41_EXPERT_HALF_LIFE": "32",
+      "SPARK_DS41F_DSPARK_DEAD_ROWS_TAU": "0.45"
+    },
+    "speculative": {
+      "adaptive_verification_row_cost": 0.25
     }
   }
 }
