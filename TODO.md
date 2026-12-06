@@ -708,6 +708,11 @@ committed token, step time and serving tok/s alongside the kernel timings.
     hides misses. If evictions are material, raise the size until they reach
     about zero, and weigh the gain against 16-stream decode and dgx1 headroom at
     1M context. Confirm at the first boot that the switch reaches the reader.
+    In the same sweep, compare one row cache shared by both readers against the
+    two separate caches at equal total rows: a shared cache lets the busier
+    layer use rows the other leaves idle. Replay the recorded lookups against
+    an unbounded cache as well, which separates misses a larger cache removes
+    from first lookups that only warming removes.
 15. **Router share of a single-stream step.** No record sizes the per-layer
     router (the 384-expert gate projection, scoring and top-6 selection) on its
     own. Profile it on `1120` at one stream: its time per layer, its achieved
@@ -780,6 +785,140 @@ committed token, step time and serving tok/s alongside the kernel timings.
       when top-p needs more than they hold, the row falls back to today's
       path, so the result stays exact. The top-p sum's order changes, so fix
       its tie rule and compare token for token at fixed seeds.
+19. **Evict-first cache hints on weights a step reads once.** Unmeasured. A
+    decode layer streams more weight bytes than GB10's `24 MiB` L2 holds (one
+    row's six routed experts are `27 MiB` a rank, the fused Q-A/KV projection
+    `8.75 MiB`), and nothing marks those bytes as single-use, so they compete
+    with the small data a step reads again: activations, scale codes, send
+    slots, the per-layer SWA KV (`67 KiB` to `1.07 MiB`) and the Markov
+    projection, whose five reads a step mostly miss L2 (`40-68 us` a call
+    against `71` cold,
+    [record](experiments/2026-10-28-candidate-10-reworks/README.md)).
+    - **The lever:** give single-use weight and scale loads an evict-first L2
+      policy at the load itself (the TMA weight tiles of `grouped_fp8_fp4_gemm`
+      and `_mxfp8_gemm`, plain global loads in the GEMV-shaped kernels, the
+      decode KV gather), so reused lines stay.
+    - **Not a repeat of #928.** That screen asked the opposite question, whether
+      a persisting access-policy window keeps one reused weight (the Markov
+      projection) in L2, and found no gain over two boots. A hint on the
+      streamed loads needs no L2 reservation and no per-node window in the
+      captured graph, and covers every layer's weights.
+    - **Bounds:** only where the rows fit one M tile. A wider step reads each
+      weight tile once per M tile and wants it kept. Never on an operand a
+      producer in the PDL chain writes.
+    - **First:** confirm what the pinned TileLang can emit (a cache-policy
+      operand on `tl::tma_load`, an eviction priority on a global load) and what
+      CUDA `13.5.37`'s PTX accepts on SM121; a lowering patch if it cannot.
+    - **Screen:** Cold-L2 on `wo_b` (`48.90 us` at `M=3`), shared-up
+      (`34.94 us/L` at `M=6`), `fused_wqa_wkv`, routed MoE at `M=1..6` and the
+      Markov calls between them, bit-identical throughout; then the lean screen
+      on two boots. The step's bandwidth floor (`24.42` of `27.53 ms`) does not
+      move, so expect a small gain or none.
+20. **One selector bit per expert scale, with exceptions.** The 4-bit codes
+    (`0182-0183`) halved the scales to about `2.0 GiB` a rank at TP4 and
+    `2.7 GiB` at TP3. The sample behind them
+    ([record](experiments/2026-10-18-scale-codes/README.md)) found 90% of output
+    rows spanning two exponents or fewer and an entropy of `1.05` bits, and
+    named a 1-bit form with exceptions as what the 1M-context goal would want.
+    - **The form:** a base exponent per row, one bit per scale (base or
+      base + 1), exception records for the rest, and a raw copy of any tile
+      with too many. Exact by construction: the expanded words are the
+      checkpoint's.
+    - **Ceiling, memory:** about `0.5 GiB` a rank of codes at TP4 before
+      exceptions, so up to `1.5 GiB` freed (`2.0 GiB` at TP3), less where the
+      2-bit codes (`0563-0564`) already apply. At today's `1.13M` KV tokens a
+      GiB that is up to `1.7M` tokens on `tp4-ring` (`+9%`) and `2.2M` on
+      `tp3-triangle` (`+40%`). The codes must be made while loading, as now.
+    - **Ceiling, speed:** a further 2.2% of the routed experts' weight bytes, so
+      about three quarters of the 4-bit record's 1.3-1.9% bound on a decode
+      step. Prefill is where codes can lose.
+    - **First (no GPU window):** count the exceptions over the whole 1017
+      checkpoint, not the 18% sample: per tile, the scales outside
+      {base, base + 1}, and the tiles that would need a raw copy. The ceilings
+      above stand only if the count is small.
+    - **Then:** the reader in `grouped_fp8_fp4_gemm` (selector bits staged with
+      the stage's copies, exceptions patched in registers before the barrier
+      the MMA already waits on), `expand` byte for byte against the words, and
+      the lean screen plus cold prefill on two boots.
+21. **The ring's all-reduce without the host relay.** On `tp4-ring` a rank has
+    no cable to the opposite rank, and `oneshot-ring4` has the neighbours'
+    hosts relay that share in both directions. The last live figure is
+    `41.9 us` a call (`c61-r14` CUPTI), against item 11's last isolated timing
+    of `16-19 us` at 10 KiB and about `29 us` at 60 KiB. If each of the 40
+    layers pays two, that is about `3.4 ms` of a `27.5 ms` step, and every
+    `1 us` a call is `0.3%` of it. Run item 11's split first: it gives the
+    calls a step and how much of a call is the relay.
+    - **Bit-identical form:** two GPU-driven steps on the neighbour links.
+      Step 1 sends a rank's share to both neighbours; step 2 has each rank
+      forward the half of a neighbour's share the other neighbour needs
+      (lower half one way round, upper half the other), from the kernel that
+      received it, with its own doorbell. Every rank then holds all four raw
+      shares and adds them in rank order in FP32 with one rounding, as today.
+    - **Fewer bytes, other arithmetic:** exchanging partial sums in step 2
+      instead of raw shares halves that step's bytes, but the sum becomes
+      pairwise (`(x0 + x1) + (x2 + x3)`), which is not the rank-order sum the
+      references carry, and the partials must travel in FP32 to keep one
+      rounding. This form needs the owner's ruling before any build
+      ([rank-order record](experiments/2026-10-11-allreduce-rank-order/README.md)).
+    - **NIC forwarding of the opposite share: measured, small.** The
+      neighbour's ConnectX-7 can forward the opposite rank's packets in
+      hardware (offloaded rules and hairpin queues), with no kernel change
+      and the same arithmetic. The October probes had it ahead of the host
+      relay only at decode sizes: `15.3-16.5 us` against `18.0 us` at 10 KiB
+      and `24.3-26.0 us` against `29.3 us` at 60 KiB, with 8192-entry queues
+      and two or four paths. At 480 KiB and 2 MiB it lost (`98-130 us`
+      against `93 us`, `417-555 us` against `315 us`), and at the largest
+      payloads the forwarding arms still counted retransmits and sequence
+      errors where the relay counted none
+      ([forwarding](experiments/2026-10-02-rocenante-mesh4/README.md),
+      [queue depth](experiments/2026-10-02-mesh4-queue-depth/README.md),
+      [four paths](experiments/2026-10-02-mesh4-fourpaths/README.md)). The
+      [policy record](experiments/2026-10-03-collective-policy/README.md)
+      set it aside as a few-microsecond saving: `1.5-5 us` a call is `0.5-1.5%`
+      of a step at the rate above. Those probes predate `oneshot-ring4`.
+      Reopen it only if item 11's split puts the relay's share of the live
+      `41.9 us` call well above that, and then for payloads up to 60 KiB
+      with the relay kept above, 8192-entry queues, and the RoCE loss
+      counters at zero across a release suite.
+    - **Checks:** the fabric bit-for-bit comparison of that record against
+      today's one-shot at 1 to 204 rows, timeout and poison behaviour with a
+      rank stalled between the steps, rank arrival skew, then the lean screen
+      and `token_determinism.py --wide` on two boots at `tp4-ring`. The
+      switched and triangle shapes do not change.
+22. **Indexer share of a step at eight and sixteen streams.** The live record
+    is single-stream: a step is about 4.1 ms longer at 995K tokens than at 4K,
+    12% of that step, and the growth is the indexer
+    ([`experiments/2026-11-17-indexer-decode-share`](experiments/2026-11-17-indexer-decode-share/README.md)).
+    The scan grows with rows as well as depth: item 9's isolated savings rise
+    from 0.68 ms a step at `1x6 @ 1M` to 7.04 ms at `8x6` and 12.11 ms at
+    `16x6`. No live record sizes the indexer in a `c8` or `c16` step at depth.
+    Record its share of a step at 8 and 16 streams on 256K and 1M
+    conversations (CUPTI, two boots). If it is material, the exact tools are
+    item 9's multi-row `KPool` kernel and block-max pruning, which is measured
+    on prefill only
+    ([`experiments/2026-11-21-indexer-blockmax-pruning`](experiments/2026-11-21-indexer-blockmax-pruning/README.md):
+    +2.11% at 1M, decode neutral, bit-exact).
+23. **Last step's top-k selection as a prefetch hint.** Unmeasured. A verify
+    step scores several rows of one request, and consecutive steps of a
+    conversation query nearly the same state, so the compressed KV rows a
+    layer selects may repeat across rows and from one step to the next. First
+    record, on recorded agent traffic from 64K to 1M, the distinct selected
+    rows per layer and step against rows times `ktop`, and the fraction
+    selected again on the next step. Size the selected KV bytes per layer
+    against the 24 MiB L2 as item 10 did for SWA KV (at most 1.07 MiB a
+    layer). If the repeat is high and the bytes exceed what L2 already holds,
+    issue loads for the previous step's selected rows on layers that compute
+    their own `topk`, before the indexer finishes, as item 6 does for layers
+    that reuse an earlier layer's `topk`. It is a hint only: the gather still
+    reads the exact selection, so output is unchanged.
+24. **Time a step waits on disk reads.** No record gives the share of a decode
+    step spent waiting on NVMe: row misses in the disk Engram readers (layers
+    1 and 14) on every shape, and routed-expert reads through the `io_uring`
+    expert slot cache on `TP1`/`TP2`. Count the time a step is blocked on a
+    read beside `rows.stats()` and the slot cache's counters, and report it as
+    a share of step time on recorded agent traffic and on cold lookups, at one
+    and eight streams. It sizes item 14 and says whether reads need to be
+    issued earlier in the step.
 
 ## Speculative decoding
 
@@ -987,6 +1126,22 @@ Open levers:
     the exact reference. Measure cold 131K and 1M prefill on two boots against
     the published 1120 ring runs (about 10.1K and 9.39K tok/s respectively).
     [Cold-prefill reference](manifests/suites/2026-11-20-spark-ds41f-1120-tp4/prefill.json)
+- **Sparse-MLA prefill tile loop: overlap and fewer shared-memory reloads.** Unsized: no
+  record gives `sparse_mla_fwd_v41`'s share of a prefill chunk, only that the dense indexer
+  carries the long-context growth. Size it first on `tp4-ring` at 32K and 131K (time per
+  chunk by kernel, cold L2), and stop there if the share is small.
+  - **The levers, if it is material:** issue the next KV tile's `Q·K` while the current
+    tile's `P·V` still runs, instead of the two phases in turn behind a barrier; order the
+    `P·V` accumulation so each V fragment is loaded from shared memory once per tile, not
+    once per inner step; load the KV scales in vector copies; keep the index handling in
+    registers. Check that the three-stage KV staging this needs fits GB10's 99 KiB of
+    shared memory beside `block_H=16` (`0740`) with no register spills.
+  - **Exactness:** the same products added in the same order, so the outputs are
+    bit-identical; compare `uint16` outputs at every chunk shape, PDL included.
+  - **Measure:** the kernel on cold L2 at the SWA-only and indexed shapes, then cold 32K and
+    131K prefill on two boots against the published 1120 ring runs (9,615 and about
+    10.1K tok/s).
+    [Cold-prefill reference](manifests/suites/2026-11-20-spark-ds41f-1120-tp4/prefill.json)
 - **Rank-offset CTA remapping for sequence-parallel all-gather overlap.** `_sp_front` /
   `finish_front` (`defer_q`) already hides `q_all_gather` in attention; if new fused
   SP consumers are introduced later, remap consumer row-tile coordinates by rank offset
@@ -1030,6 +1185,24 @@ Open levers:
   short requests beside one; none times the second turn of a conversation whose
   prefix is cached (256-token blocks). Time a follow-up turn on a 4K and a 900K
   conversation on `1120` and record it beside the release references.
+- **Restore an evicted prefix's KV from NVMe instead of prefilling it again.**
+  Unmeasured. A conversation whose prefix has left the cache is prefilled from
+  the start: at the `1126` references that is about 140 s for 1M tokens on
+  `tp3-triangle` (7,120 tok/s), 103 s on `tp4-ring` (9,686 tok/s), and about
+  13 s for a 100K agent prompt on `tp3-triangle`. Its KV is bounded by the
+  pool (4.9 GiB a rank on `tp3-triangle`), which the direct I/O reader should
+  read back in a small fraction of that. The lever: on eviction, write a
+  prefix's sealed 256-token blocks and the indexer state a cache hit needs to
+  a per-rank file with direct I/O, not through the page cache (see Boot
+  pitfalls); on a later request that matches, read them into the pool before
+  prefill extends them. The bytes are the ones prefill wrote, so output is
+  unchanged. First record how often live agent traffic prefills a prefix it
+  had cached before (the live hit rate is 98-99%, so the gain is in evictions
+  and restarts) and the KV bytes per 100K tokens. Then size the write cost at
+  eviction, NVMe space and wear, and restore time against the prefill it
+  replaces. Checks: a KV digest after restore against a fresh prefill on every
+  rank, token parity, and the release suites' prefill and mixed points
+  unchanged with the store idle.
 
 ## Boot
 
