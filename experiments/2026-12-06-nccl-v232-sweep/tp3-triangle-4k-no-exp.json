@@ -1,0 +1,11 @@
+{
+  "notes": "Single-variable A/B on tp3-triangle-4k r28: drop expandable_segments:True so PR #1348 contiguous CUDA pool activates on 4 KiB pages.",
+  "extends": {
+    "config": "experiments/2026-10-26-spark-ds41f-candidate/candidate-78/tp3-triangle-4k-dev.json"
+  },
+  "set": {
+    "environment": {
+      "PYTORCH_CUDA_ALLOC_CONF": "garbage_collection_threshold:0.6"
+    }
+  }
+}

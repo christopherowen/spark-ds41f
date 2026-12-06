@@ -1,0 +1,11 @@
+{
+  "notes": "Single-variable A/B on top of tp2-direct-buff4m: drop stale v2.30 NCCL overrides (P2P_NET_CHUNKSIZE, THREAD_THRESHOLDS, MIN_TRAFFIC_PER_CHANNEL) while keeping BUFFSIZE=4M and CUMEM=0.",
+  "extends": {
+    "config": "experiments/2026-12-06-nccl-v232-sweep/tp2-direct-buff4m.json"
+  },
+  "unset": [
+    "environment.NCCL_P2P_NET_CHUNKSIZE",
+    "environment.NCCL_THREAD_THRESHOLDS",
+    "environment.NCCL_MIN_TRAFFIC_PER_CHANNEL"
+  ]
+}
