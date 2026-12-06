@@ -212,7 +212,11 @@ def prompt_ids_kernel(tokens_stride: int, index_dtype: str):
 def prompt_token_ids(output, query_starts, mapping, computed, tokens):
     if mapping.numel():
         prompt_ids_kernel(tokens.stride(0), _DTYPES[mapping.dtype])(
-            output, query_starts, mapping, computed, tokens
+            output,
+            query_starts[: mapping.shape[0] + 1],
+            mapping,
+            computed,
+            tokens,
         )
 
 
