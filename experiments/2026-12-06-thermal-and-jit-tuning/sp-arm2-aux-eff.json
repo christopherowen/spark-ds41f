@@ -1,0 +1,12 @@
+{
+  "notes": "Spaceports tp4-switched thermal A/B arm 2: VLLM_ROCE_AUX_EFFICIENCY_CORES=1 (worker_aux_cpus on A725 0..4).",
+  "extends": {
+    "config": "experiments/2026-10-26-spark-ds41f-candidate/candidate-78/tp4-switched.json"
+  },
+  "set": {
+    "environment": {
+      "VLLM_SERVER_DEV_MODE": "1",
+      "VLLM_ROCE_AUX_EFFICIENCY_CORES": "1"
+    }
+  }
+}
