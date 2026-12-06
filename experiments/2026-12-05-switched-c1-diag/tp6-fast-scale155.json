@@ -1,0 +1,11 @@
+{
+  "notes": "Diagnostic A/B on tp6-switched: test SPARKNET_ROCE_PROXY_CPU=fast + adaptive_verification_single_req_row_cost_scale=1.55.",
+  "extends": {
+    "config": "experiments/2026-12-05-switched-c1-diag/tp6-fast.json"
+  },
+  "set": {
+    "speculative": {
+      "adaptive_verification_single_req_row_cost_scale": 1.55
+    }
+  }
+}

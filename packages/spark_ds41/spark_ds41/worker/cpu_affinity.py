@@ -39,6 +39,7 @@ from vllm.logger import init_logger
 logger = init_logger(__name__)
 
 ENV_ROCE_CPU_AFFINITY = "VLLM_ROCE_CPU_AFFINITY"
+ENV_ROCE_AUX_EFFICIENCY = "VLLM_ROCE_AUX_EFFICIENCY_CORES"
 ENV_CONTAINER_CPUSET = "VLLM_CONTAINER_CPUSET"
 ENV_SPARKNET_PROXY_CPU = "SPARKNET_ROCE_PROXY_CPU"
 ENV_ENGRAM_CPU_AFFINITY = "SPARK_DS41F_ENGRAM_CPU_AFFINITY"
@@ -308,7 +309,16 @@ def partition_cpu_affinity(
         engine_core_cpus = (remaining_fast[-2],)
         api_fast_count = 2 if n_rem >= 6 else 1
         api_fast = remaining_fast[-(2 + api_fast_count):-2]
-        worker_aux_cpus = remaining_fast[:-(2 + api_fast_count)]
+        use_eff_aux = os.environ.get(ENV_ROCE_AUX_EFFICIENCY, "0").strip().lower() in (
+            "1",
+            "true",
+            "yes",
+        )
+        worker_aux_cpus = (
+            tuple(bg_eff_cpus)
+            if use_eff_aux and bg_eff_cpus
+            else remaining_fast[:-(2 + api_fast_count)]
+        )
         api_server_cpus = tuple(sorted(set(bg_eff_cpus) | set(api_fast)))
     elif n_rem == 4:
         worker_main_cpus = (remaining_fast[-1],)
@@ -478,6 +488,7 @@ __all__ = [
     "CpuAffinityPlan",
     "ENV_CONTAINER_CPUSET",
     "ENV_ENGRAM_CPU_AFFINITY",
+    "ENV_ROCE_AUX_EFFICIENCY",
     "ENV_ROCE_CPU_AFFINITY",
     "ENV_SPARKNET_PROXY_CPU",
     "apply_role_cpu_affinity",

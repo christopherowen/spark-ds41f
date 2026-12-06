@@ -1,0 +1,11 @@
+{
+  "notes": "DGX tp3-triangle baseline dev-mode profile for NCCL v2.32.3-1 + thermal A/B comparison.",
+  "extends": {
+    "config": "experiments/2026-10-26-spark-ds41f-candidate/candidate-78/tp3.json"
+  },
+  "set": {
+    "environment": {
+      "VLLM_SERVER_DEV_MODE": "1"
+    }
+  }
+}

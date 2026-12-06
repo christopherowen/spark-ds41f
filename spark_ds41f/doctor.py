@@ -1783,8 +1783,10 @@ def live_doctor(cluster: dict, nodes: dict, notes: list[str] | None = None) -> l
         if configured_cpuset(cluster) is not None:
             capacities = cpu_capacities(run_ssh(
                 nodes, node, "sh", "-c", "grep -H . /sys/devices/system/cpu/cpu[0-9]*/cpu_capacity").stdout)
+            nccl_proxy_cpuset = str(cluster.get("environment", {}).get("NCCL_PROXY_CPUSET") or "").strip() or None
             problems.extend(cpuset_problems(node["name"], configured_cpuset(cluster),
-                                            inspection["HostConfig"].get("CpusetCpus") or "", capacities))
+                                            inspection["HostConfig"].get("CpusetCpus") or "", capacities,
+                                            extra_cpus=nccl_proxy_cpuset))
     problems.extend(running_image_problems(cluster, running_images))
     if trial:
         problems.extend(kernel_readiness.alignment(kernel_inventories))

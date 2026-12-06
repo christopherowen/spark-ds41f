@@ -1,0 +1,41 @@
+{
+  "notes": "DGX tp3-triangle NCCL v2.32.3-1 + thermal candidate: unified switchless NCCL (BUFFSIZE=4M, CUMEM=1, CUMEM_HOST=0, keep ALGO=Ring, PROTO=^LL128, NCHANNELS=6, BIDIR=1; drop stale P2P_NET_CHUNKSIZE/THREAD_THRESHOLDS/MIN_TRAFFIC_PER_CHANNEL) + A725 aux/NCCL_PROXY_CPUSET=0-4 + PREFILL_POLL_BUSY=1 + IDLE_SPIN_MS=25.",
+  "extends": {
+    "config": "experiments/2026-10-26-spark-ds41f-candidate/candidate-78/tp3.json"
+  },
+  "set": {
+    "container": {
+      "docker_run_args": [
+        "--network=host",
+        "--ipc=host",
+        "--gpus=all",
+        "--device=/dev/infiniband:/dev/infiniband:rwm",
+        "--cap-add=IPC_LOCK",
+        "--ulimit=memlock=-1:-1",
+        "--ulimit=stack=67108864:67108864",
+        "--ulimit=core=0",
+        "--security-opt=seccomp=unconfined",
+        "--security-opt=label=disable",
+        "--shm-size=16g",
+        "--memory=112g",
+        "--memory-swap=112g",
+        "--cpuset-cpus=0-9,15-19"
+      ]
+    },
+    "environment": {
+      "VLLM_SERVER_DEV_MODE": "1",
+      "NCCL_BUFFSIZE": "4194304",
+      "NCCL_CUMEM_ENABLE": "1",
+      "NCCL_CUMEM_HOST_ENABLE": "0",
+      "NCCL_PROXY_CPUSET": "0-4",
+      "SPARKNET_ROCE_PREFILL_POLL_BUSY": "1",
+      "SPARKNET_ROCE_IDLE_SPIN_MS": "25",
+      "VLLM_ROCE_AUX_EFFICIENCY_CORES": "0"
+    }
+  },
+  "unset": [
+    "environment.NCCL_P2P_NET_CHUNKSIZE",
+    "environment.NCCL_THREAD_THRESHOLDS",
+    "environment.NCCL_MIN_TRAFFIC_PER_CHANNEL"
+  ]
+}

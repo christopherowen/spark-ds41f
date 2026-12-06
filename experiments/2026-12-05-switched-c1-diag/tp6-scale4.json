@@ -1,0 +1,11 @@
+{
+  "notes": "Diagnostic A/B on tp6-switched: test adaptive_verification_single_req_row_cost_scale=4.0 (higher c1 row cost -> shallower c1 drafting).",
+  "extends": {
+    "config": "experiments/2026-10-26-spark-ds41f-candidate/candidate-78/tp6-switched.json"
+  },
+  "set": {
+    "speculative": {
+      "adaptive_verification_single_req_row_cost_scale": 4.0
+    }
+  }
+}

@@ -860,8 +860,7 @@ __device__ __forceinline__ void __tl_fused_swiglu_epilogue(
         tilelang.PassConfigKey.TL_DISABLE_SAFE_MEMORY_ACCESS: True,
     },
 )
-def grouped_fp8_fp4_gemm(
-    num_experts: int,
+def _grouped_fp8_fp4_gemm(
     N: int,
     K: int,
     topk: int = 6,
@@ -932,7 +931,7 @@ def grouped_fp8_fp4_gemm(
     inter = N // 2
     hsf_width = 4 * scale_words(inter)
     k_blocks = k_full + (tail > 0)
-    tokens, tiles = T.dynamic("tokens, tiles")
+    tokens, tiles, num_experts = T.dynamic("tokens, tiles, num_experts")
     a_rows = tokens if gather else tiles * block_M
     accum_dtype = T.float32
     sf_words = scale_words(K)
@@ -1601,6 +1600,49 @@ def grouped_fp8_fp4_gemm(
     return moe_grouped_fp8_fp4_gemm
 
 
+def grouped_fp8_fp4_gemm(
+    num_experts: int,
+    N: int,
+    K: int,
+    topk: int = 6,
+    gather: bool = True,
+    block_M: int = 32,
+    block_N: int = 128,
+    num_stages: int = 3,
+    threads: int = 128,
+    out_dtype: T.dtype = T.bfloat16,
+    coded_scales: bool = False,
+    narrow_codes: bool = False,
+    trigger_after_loop: bool = False,
+    swizzle_panel: int = 0,
+    eviction_policy: str | None = None,
+    fuse_swiglu: bool = False,
+    swiglu_limit: float | None = None,
+):
+    """Compatibility wrapper over ``_grouped_fp8_fp4_gemm`` whose expert count is
+    dynamic at runtime, so layers with distinct offload slot budgets share one
+    compiled kernel (and ``gather=False`` normalizes unused ``topk`` to 1)."""
+    del num_experts
+    return _grouped_fp8_fp4_gemm(
+        N,
+        K,
+        topk if gather else 1,
+        gather,
+        block_M,
+        block_N=block_N,
+        num_stages=num_stages,
+        threads=threads,
+        out_dtype=out_dtype,
+        coded_scales=coded_scales,
+        narrow_codes=narrow_codes,
+        trigger_after_loop=trigger_after_loop,
+        swizzle_panel=swizzle_panel,
+        eviction_policy=eviction_policy,
+        fuse_swiglu=fuse_swiglu,
+        swiglu_limit=swiglu_limit,
+    )
+
+
 def _interleave_gate_up_slabs(tensor: torch.Tensor, slab: int = 64) -> torch.Tensor:
     """Interleave ``[E, 2 * I, ...]`` gate and up rows in ``slab``-row pairs.
 
@@ -2170,8 +2212,7 @@ class MoeExpertsV41Plan:
             coded_scales=True,
             narrow_codes=self.narrow_codes,
         )
-        num_experts, topk, hidden, inter = (
-            self.num_slots,
+        topk, hidden, inter = (
             self.topk,
             self.hidden,
             self.intermediate,
@@ -2203,8 +2244,7 @@ class MoeExpertsV41Plan:
                 else gemm_config
             )
             kernels[f"{prefix}gate_up"] = prepare.call(
-                grouped_fp8_fp4_gemm,
-                num_experts,
+                _grouped_fp8_fp4_gemm,
                 2 * inter,
                 hidden,
                 topk,
@@ -2215,11 +2255,10 @@ class MoeExpertsV41Plan:
                 trigger_after_loop=late,
             )
             kernels[f"{prefix}down"] = prepare.call(
-                grouped_fp8_fp4_gemm,
-                num_experts,
+                _grouped_fp8_fp4_gemm,
                 hidden,
                 inter,
-                topk,
+                1,
                 False,
                 block_M,
                 num_stages=down_stages,

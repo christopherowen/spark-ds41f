@@ -1,0 +1,14 @@
+{
+  "notes": "Thermal A/B arm 4: PREFILL_POLL_BUSY=1 + IDLE_SPIN_MS=5 + VLLM_ROCE_AUX_EFFICIENCY_CORES=1.",
+  "extends": {
+    "config": "experiments/2026-10-26-spark-ds41f-candidate/candidate-78/tp4.json"
+  },
+  "set": {
+    "environment": {
+      "VLLM_SERVER_DEV_MODE": "1",
+      "SPARKNET_ROCE_PREFILL_POLL_BUSY": "1",
+      "SPARKNET_ROCE_IDLE_SPIN_MS": "5",
+      "VLLM_ROCE_AUX_EFFICIENCY_CORES": "1"
+    }
+  }
+}

@@ -1,0 +1,12 @@
+{
+  "notes": "Thermal A/B arm 2: move worker_aux_cpus (NCCL proxy, gloo, watchdg, engram-reader) to A725 E-cores 0..4.",
+  "extends": {
+    "config": "experiments/2026-10-26-spark-ds41f-candidate/candidate-78/tp4.json"
+  },
+  "set": {
+    "environment": {
+      "VLLM_SERVER_DEV_MODE": "1",
+      "VLLM_ROCE_AUX_EFFICIENCY_CORES": "1"
+    }
+  }
+}

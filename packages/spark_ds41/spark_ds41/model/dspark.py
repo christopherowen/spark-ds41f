@@ -375,10 +375,14 @@ class DSparkDeepseekV4Model(nn.Module):
         query_rows = vllm_config.speculative_config.num_speculative_tokens + (
             0 if getattr(config, "sample_from_anchor", True) else 1
         )
+        draft_max_rows = vllm_config.scheduler_config.max_num_seqs * query_rows
         for layer in self.layers:
             router = getattr(layer.ffn.experts, "router", None)
             if hasattr(router, "max_rows"):
-                router.max_rows = vllm_config.scheduler_config.max_num_seqs * query_rows
+                router.max_rows = draft_max_rows
+            routed = getattr(layer.ffn.experts, "routed_experts", None)
+            if routed is not None:
+                routed._router_max_rows = draft_max_rows
 
         # Heads: final norm, and the Markov + confidence heads.
         # Loaded from the "final" MTP layer weights (mtp.*) in the target

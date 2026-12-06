@@ -1,0 +1,11 @@
+{
+  "notes": "Diagnostic A/B on tp6-switched: test SPARKNET_ROCE_HOST_WAKE=0.",
+  "extends": {
+    "config": "experiments/2026-10-26-spark-ds41f-candidate/candidate-78/tp6-switched.json"
+  },
+  "set": {
+    "environment": {
+      "SPARKNET_ROCE_HOST_WAKE": "0"
+    }
+  }
+}
