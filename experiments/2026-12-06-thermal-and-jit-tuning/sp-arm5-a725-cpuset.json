@@ -1,0 +1,32 @@
+{
+  "notes": "Spaceports tp4-switched thermal A/B arm 5: --cpuset-cpus=0-4,15-19 (A725 E-cores for NCCL/aux, Cluster 1 X925 for hot path, Cluster 0 X925 5..9 idle) + PREFILL_POLL_BUSY=1 + IDLE_SPIN_MS=25 + VLLM_ROCE_AUX_EFFICIENCY_CORES=1.",
+  "extends": {
+    "config": "experiments/2026-10-26-spark-ds41f-candidate/candidate-78/tp4-switched.json"
+  },
+  "set": {
+    "container": {
+      "docker_run_args": [
+        "--network=host",
+        "--ipc=host",
+        "--gpus=all",
+        "--device=/dev/infiniband:/dev/infiniband:rwm",
+        "--cap-add=IPC_LOCK",
+        "--ulimit=memlock=-1:-1",
+        "--ulimit=stack=67108864:67108864",
+        "--ulimit=core=0",
+        "--security-opt=seccomp=unconfined",
+        "--security-opt=label=disable",
+        "--shm-size=16g",
+        "--memory=112g",
+        "--memory-swap=112g",
+        "--cpuset-cpus=0-4,15-19"
+      ]
+    },
+    "environment": {
+      "VLLM_SERVER_DEV_MODE": "1",
+      "SPARKNET_ROCE_PREFILL_POLL_BUSY": "1",
+      "SPARKNET_ROCE_IDLE_SPIN_MS": "25",
+      "VLLM_ROCE_AUX_EFFICIENCY_CORES": "1"
+    }
+  }
+}
