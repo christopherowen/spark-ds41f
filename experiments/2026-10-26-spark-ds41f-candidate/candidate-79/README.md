@@ -21,6 +21,6 @@ Consolidated release-candidate build unifying all verified `candidate-78` (throu
 
 ## Image & Lock
 
-- Image: `spark-ds41f:candidate-79`
+- Image: `spark-ds41f:candidate-79-r2` (adds PR `#1362` `prompt_token_ids` slice fix for Issue `#1356` and PR `#1338` Anthropic streaming `message_start` usage guard as `vllm/0016`)
 - Lock: `experiments/2026-10-26-spark-ds41f-candidate/candidate-79/upstreams.lock.json`
 - Branch: `candidate-79`
