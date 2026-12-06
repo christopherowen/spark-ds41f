@@ -1133,6 +1133,8 @@ class CpusetTest(unittest.TestCase):
         self.assertEqual(spark.cpuset_problems("n", "5-9,15-19", "15-19,5-9", self.CAPACITIES), [])
         self.assertIn("runs on CPUs all", spark.cpuset_problems("n", "5-9,15-19", "", self.CAPACITIES)[0])
         self.assertIn("not this node's fast cores", spark.cpuset_problems("n", "0-9", "0-9", self.CAPACITIES)[0])
+        self.assertEqual(spark.cpuset_problems("n", "0-9,15-19", "0-9,15-19", self.CAPACITIES, extra_cpus="0-4"), [])
+        self.assertIn("fast + proxy cores", spark.cpuset_problems("n", "0-9", "0-9", self.CAPACITIES, extra_cpus="0-4")[0])
 
 
 class GLPTest(unittest.TestCase):

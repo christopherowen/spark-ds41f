@@ -331,17 +331,26 @@ def cpu_capacities(text: str) -> dict[int, int]:
     return out
 
 
-def cpuset_problems(node_name: str, configured: str | None, live: str, capacities: dict[int, int]) -> list[str]:
-    """A pinned profile must run pinned, on exactly the node's fast cores."""
+def cpuset_problems(
+    node_name: str,
+    configured: str | None,
+    live: str,
+    capacities: dict[int, int],
+    extra_cpus: str | None = None,
+) -> list[str]:
+    """A pinned profile must run pinned on the node's fast cores (plus any
+    explicitly configured NCCL proxy efficiency cores)."""
     if configured is None:
         return []
     problems = []
     if cpu_list(live) != cpu_list(configured):
         problems.append(f"{node_name}: container runs on CPUs {live or 'all'}, the profile pins {configured}")
     fast = fast_cpus(capacities)
-    if fast and cpu_list(configured) != fast:
-        problems.append(f"{node_name}: --cpuset-cpus={configured} is not this node's fast cores "
-                        f"({','.join(map(str, sorted(fast)))})")
+    expected = fast | cpu_list(extra_cpus) if (fast and extra_cpus) else fast
+    if expected and cpu_list(configured) != expected:
+        label = "fast + proxy cores" if extra_cpus else "fast cores"
+        problems.append(f"{node_name}: --cpuset-cpus={configured} is not this node's {label} "
+                        f"({','.join(map(str, sorted(expected)))})")
     return problems
 
 
