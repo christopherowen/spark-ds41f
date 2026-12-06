@@ -1269,17 +1269,30 @@ def test_resident_first_decode_and_all_dynamic_slots_bit_exact(tmp_path: Path):
     w13, s13, w2, s2 = _make_random_weights(
         num_experts, hidden, intermediate, seed=91
     )
-    ref_plan, slot_plan, ref_weights, slot_prepared_all, meta = _prepare_plans(
+    ref_plan = MoeExpertsV41Plan(
         num_experts,
-        num_slots,
+        topk,
         hidden,
         intermediate,
-        topk,
-        w13,
-        s13,
-        w2,
-        s2,
+        swiglu_limit=7.0,
+        out_dtype=torch.bfloat16,
     )
+    ref_plan.declare_kernels()
+    ref_weights = ref_plan.prepare_weights(w13, s13, w2, s2)
+
+    slot_plan = MoeExpertsV41Plan(
+        num_experts,
+        topk,
+        hidden,
+        intermediate,
+        swiglu_limit=7.0,
+        out_dtype=torch.bfloat16,
+        num_slots=num_slots,
+        narrow_codes=False,
+    )
+    slot_plan.declare_kernels()
+    slot_prepared_all = slot_plan.prepare_weights(w13, s13, w2, s2)
+    meta = ExpertPackMeta.from_plan(slot_plan)
     pack_path = pack_layer_experts(
         tmp_path / "layer_rf_all_dyn.pack",
         meta,
