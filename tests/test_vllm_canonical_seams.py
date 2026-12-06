@@ -130,8 +130,20 @@ class CanonicalVllmSeamsTests(unittest.TestCase):
             tp8["set"]["environment"]["SPARKNET_ROCE_ALLREDUCE_DISPATCH_MAX_BYTES"],
             "1048576",
         )
-        self.assertEqual(tp8["set"]["environment"]["SPARKNET_ROCE_PROXY_CPU"], "fast")
+        self.assertNotIn("SPARKNET_ROCE_PROXY_CPU", tp8["set"]["environment"])
         self.assertIn("environment.NCCL_IB_GID_INDEX", tp8.get("unset", []))
+
+        c79 = ROOT / "experiments" / "2026-10-26-spark-ds41f-candidate" / "candidate-79"
+        c79_tp3 = json.loads((c79 / "tp3.json").read_text())
+        self.assertEqual(c79_tp3["set"]["environment"]["NCCL_BUFFSIZE"], "4194304")
+        self.assertIn("environment.NCCL_LL128_BUFFSIZE", c79_tp3.get("unset", []))
+        c79_tp4s = json.loads((c79 / "tp4-switched.json").read_text())
+        self.assertEqual(c79_tp4s["set"]["environment"]["NCCL_BUFFSIZE"], "2097152")
+        c79_4k = json.loads((c79 / "tp3-triangle-4k.json").read_text())
+        self.assertEqual(
+            c79_4k["set"]["environment"]["PYTORCH_CUDA_ALLOC_CONF"],
+            "garbage_collection_threshold:0.6",
+        )
 
 
 if __name__ == "__main__":
