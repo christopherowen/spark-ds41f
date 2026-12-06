@@ -1,0 +1,11 @@
+{
+  "notes": "Single-variable A/B on candidate-78 r28 tp3-triangle: NCCL_BUFFSIZE=4194304 (6 ch x 4 MiB = 24 MiB <= GB10 L2) vs 8388608, keeping NCCL_CUMEM_ENABLE=0.",
+  "extends": {
+    "config": "experiments/2026-10-26-spark-ds41f-candidate/candidate-78/tp3-dev.json"
+  },
+  "set": {
+    "environment": {
+      "NCCL_BUFFSIZE": "4194304"
+    }
+  }
+}
