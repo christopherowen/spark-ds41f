@@ -100,4 +100,24 @@ All arms verified bit-exact token output (`exact == True`, temperature `0.0`).
 
 ## Follow-up: recalculated `adaptive_verification_row_cost` A/B (`tp1-rc25.json`, `tp2-rc12.json`)
 
-Pending live runs (`results/private/bench/r27-tp1-rc25`, `results/private/bench/r27-tp2-rc12`).
+Derived directly from the measured marginal step-time slope on `r27`:
+
+### `tp1` (`row_cost=0.25, DEAD_ROWS_TAU=0.45` vs `r27` `0.50/0.60`, `results/private/bench/r27-tp1-rc25/bench.json`)
+
+- `prose-c1`: `11.6 ± 7.7%` vs `11.8` (`-1.3%`, `same`; decode `15.1`, `+26.2%` vs `1126`)
+- `prose-c2`: `20.9 ± 1.2%` vs `19.7` (`+6.4%` faster; decode `26.6`, `+31.9%` vs `1126`)
+- `prose-c4`: `41.7 ± 8.9%` vs `39.2` (`+6.2%`, `same`; decode `52.5`, `+37.5%` vs `1126`)
+- `code-c1`: `12.1 ± 7.0%` vs `12.0` (`+0.3%`, `same`; decode `16.0`, `+45.1%` vs `1126`)
+- `code-c2`: `21.3 ± 1.4%` vs `20.4` (`+4.6%` faster; decode `27.4`, `+49.1%` vs `1126`)
+- `code-c4`: `42.8 ± 8.1%` vs `40.8` (`+5.0%`, `same`; decode `55.1`, `+50.7%` vs `1126`)
+
+### `tp2-direct` (`row_cost=0.12, DEAD_ROWS_TAU=0.30` vs `r27` `0.25/0.45`, `results/private/bench/r27-tp2-rc12/bench.json`)
+
+- `prose-c1`: `36.1 ± 11.8%` vs `35.3` (`+2.4%`, `same`; decode `39.4`, `+27.4%` vs `1126`)
+- `prose-c2`: `63.5 ± 1.6%` vs `59.1` (`+7.4%` faster; decode `69.1`, `+28.1%` vs `1126`)
+- `prose-c4`: `123.7 ± 14.4%` vs `118.4` (`+4.5%`, `same`; decode `134.8`, `+33.5%` vs `1126`)
+- `code-c1`: `43.5 ± 11.3%` vs `42.7` (`+1.8%`, `same`; decode `48.2`, `+36.9%` vs `1126`)
+- `code-c2`: `70.8 ± 6.3%` vs `65.0` (`+8.9%` faster; decode `77.6`, `+33.8%` vs `1126`)
+- `code-c4`: `140.9 ± 14.9%` vs `127.8` (`+10.2%`, `same`; decode `156.1`, `+50.7%` vs `1126`)
+
+Both recalculated `(row_cost, DEAD_ROWS_TAU)` settings adopted into `tp1.json`, `tp2-direct.json`, and `tp2-switched.json` alongside `spark-ds41f:candidate-78-r28`.

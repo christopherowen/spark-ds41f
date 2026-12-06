@@ -295,8 +295,14 @@ def partition_cpu_affinity(
     hot_l3_siblings: set[int] = set()
     for c in (*proxy_cpus, *(remaining_fast[-2:] if len(remaining_fast) >= 2 else remaining_fast)):
         hot_l3_siblings.update(l3_groups.get(c, ()))
-    isolated_eff = tuple(c for c in efficiency_cpus if c not in hot_l3_siblings)
-    bg_eff_cpus = isolated_eff if isolated_eff else efficiency_cpus
+    nccl_proxy_cpus: set[int] = set()
+    nccl_proxy_spec = os.environ.get("NCCL_PROXY_CPUSET", "").strip()
+    if nccl_proxy_spec:
+        with contextlib.suppress(ValueError):
+            nccl_proxy_cpus.update(parse_cpu_list(nccl_proxy_spec))
+    non_nccl_eff = tuple(c for c in efficiency_cpus if c not in nccl_proxy_cpus)
+    isolated_eff = tuple(c for c in non_nccl_eff if c not in hot_l3_siblings)
+    bg_eff_cpus = isolated_eff if isolated_eff else non_nccl_eff
 
     n_rem = len(remaining_fast)
     if n_rem >= 5:

@@ -122,6 +122,29 @@ def test_partition_gb10_cpuset_produces_strictly_disjoint_roles(tmp_path: Path):
     assert set(plan_20.proxy_cpus).isdisjoint(plan_20.api_server_cpus)
     assert set(plan_20.worker_main_cpus).isdisjoint(plan_20.api_server_cpus)
 
+    # 3. Container cpuset = 0-9,15-19 with NCCL_PROXY_CPUSET=0-4 reserves A725
+    # cores 0-4 exclusively for NCCL proxy threads, keeping API server on X925.
+    import os
+
+    prev_nccl_cpuset = os.environ.get("NCCL_PROXY_CPUSET")
+    os.environ["NCCL_PROXY_CPUSET"] = "0-4"
+    try:
+        plan_nccl = cpu_affinity.partition_cpu_affinity(
+            allowed={0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 15, 16, 17, 18, 19},
+            sysfs_root=tmp_path,
+            proxy_cpu_spec="big",
+        )
+    finally:
+        if prev_nccl_cpuset is None:
+            os.environ.pop("NCCL_PROXY_CPUSET", None)
+        else:
+            os.environ["NCCL_PROXY_CPUSET"] = prev_nccl_cpuset
+    assert plan_nccl.proxy_cpus == (19,)
+    assert plan_nccl.worker_main_cpus == (18,)
+    assert plan_nccl.engine_core_cpus == (17,)
+    assert plan_nccl.api_server_cpus == (15, 16)
+    assert plan_nccl.worker_aux_cpus == (5, 6, 7, 8, 9)
+
 
 def test_configure_and_apply_worker_and_role_thread_affinity(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
