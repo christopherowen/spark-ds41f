@@ -60,6 +60,9 @@ HISTORICAL_PROFILES = {
     "experiments/2026-11-18-ffn-prefetch-pace/tp4-pace0-dev.json",
     "experiments/2026-11-18-ffn-prefetch-pace/tp4-pace50-dev.json",
     "experiments/2026-11-18-ffn-prefetch-pace/tp4-pace100-dev.json",
+    # Historical pre-r26 bisect overlays pinning older canonical-vllm r56/r63 images.
+    "experiments/2026-12-04-mixed-prefill-cupti/bisect-r56.json",
+    "experiments/2026-12-04-mixed-prefill-cupti/bisect-r63.json",
 }
 
 # Experiments whose locks pointed at a mutable series before per-experiment or later edits.
