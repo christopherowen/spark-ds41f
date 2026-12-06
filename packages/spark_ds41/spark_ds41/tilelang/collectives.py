@@ -344,7 +344,23 @@ def rank_order_sum_calls() -> list[prepare.TileLangCall]:
     ):
         return []
     calls = [prepare.call(rank_order_sum_kernel, world)]
-    for dtype in ("bfloat16", "float16", "float32"):
+    dtypes: tuple[str, ...] = ("bfloat16", "float16", "float32")
+    try:
+        from vllm.config import get_current_vllm_config_or_none
+
+        vllm_cfg = get_current_vllm_config_or_none()
+        model_dtype = (
+            getattr(getattr(vllm_cfg, "model_config", None), "dtype", None)
+            if vllm_cfg is not None
+            else None
+        )
+        if model_dtype == torch.bfloat16:
+            dtypes = ("bfloat16", "float32")
+        elif model_dtype == torch.float16:
+            dtypes = ("float16", "float32")
+    except Exception:
+        pass
+    for dtype in dtypes:
         calls.append(
             prepare.call(rank_order_strided_kernel, (dtype,) * world, dtype, _RANK_DIMS)
         )

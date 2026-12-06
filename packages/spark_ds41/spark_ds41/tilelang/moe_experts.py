@@ -202,7 +202,7 @@ class TileLangExperts(mk.FusedMoEExpertsModular):
         moe = _kernels()
         w13, w2 = layer.w13_weight, layer.w2_weight  # [E, 2I, H/2], [E, H, I/2]
         limit = self.quant_config.gemm1_clamp_limit
-        router = getattr(layer, "router", None)
+        router = getattr(layer, "router", None) or getattr(layer, "_router_ref", None)
         idx_dtype = getattr(router, "indices_dtype", None)
         if idx_dtype is None:
             idx_dtype = getattr(layer, "_router_indices_dtype", None)

@@ -1,0 +1,13 @@
+{
+  "notes": "Thermal A/B arm 1: SPARKNET_ROCE_PREFILL_POLL_BUSY=1 and SPARKNET_ROCE_IDLE_SPIN_MS=25 on PP=1 tp4-ring.",
+  "extends": {
+    "config": "experiments/2026-10-26-spark-ds41f-candidate/candidate-78/tp4.json"
+  },
+  "set": {
+    "environment": {
+      "VLLM_SERVER_DEV_MODE": "1",
+      "SPARKNET_ROCE_PREFILL_POLL_BUSY": "1",
+      "SPARKNET_ROCE_IDLE_SPIN_MS": "25"
+    }
+  }
+}

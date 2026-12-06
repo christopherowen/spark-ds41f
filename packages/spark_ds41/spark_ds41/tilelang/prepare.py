@@ -227,23 +227,94 @@ def declared_calls(registry: JitWarmupRegistry) -> list[TileLangCall]:
     return list(calls.values())
 
 
-def compile_workers() -> int | None:
-    """Compile parallelism: the deployment's ``MAX_JOBS`` when set, otherwise a
-    bounded fraction of available CPUs (capped at 12 on unified-memory GPUs)."""
+_COMPILE_RESERVE_GIB = 8.0
+_COMPILE_MEM_PER_WORKER_GIB = 3.0
+_TIGHT_MEMORY_GIB = 24.0
+_FAST_LOAD_TIGHT_GIB = 12.0
+
+
+def available_memory_gib(meminfo_path: str | Any = "/proc/meminfo") -> float | None:
+    """Return host ``MemAvailable`` in GiB from ``/proc/meminfo``, or ``None`` if unavailable."""
+    from pathlib import Path
+
+    try:
+        for line in Path(meminfo_path).read_text(encoding="utf-8").splitlines():
+            if line.startswith("MemAvailable:"):
+                kib = int(line.split()[1])
+                return kib / (1024.0 * 1024.0)
+    except (OSError, ValueError, IndexError):
+        return None
+    return None
+
+
+def _env_float(name: str, default: float) -> float:
+    import os
+
+    raw = os.environ.get(name, "").strip()
+    if not raw:
+        return default
+    try:
+        val = float(raw)
+        return val if val > 0 else default
+    except ValueError:
+        return default
+
+
+def compile_workers(
+    *,
+    available_gib: float | None = None,
+    meminfo_path: str | Any = "/proc/meminfo",
+) -> int:
+    """Memory-aware compile parallelism for unified-memory GPUs.
+
+    Respects ``TILELANG_COMPILE_WORKERS`` or ``MAX_JOBS`` when set (otherwise
+    ``min(cpu_count, 12)``), then caps parallelism against live ``MemAvailable``
+    leaving ``TILELANG_COMPILE_RESERVE_GIB`` (default 8 GiB, above the 5 GiB
+    startup memguard kill line) and budgeting ``TILELANG_COMPILE_MEM_PER_WORKER_GIB``
+    (default 3 GiB) per compiler worker.
+    """
     import os
     from vllm import envs
 
-    if envs.MAX_JOBS:
-        return int(envs.MAX_JOBS)
-    return max(1, min(os.cpu_count() or 8, 12))
+    explicit = os.environ.get("TILELANG_COMPILE_WORKERS", "").strip()
+    if explicit:
+        try:
+            base_limit = max(1, int(explicit))
+        except ValueError:
+            base_limit = max(1, min(os.cpu_count() or 8, 12))
+    elif envs.MAX_JOBS:
+        base_limit = max(1, int(envs.MAX_JOBS))
+    else:
+        base_limit = max(1, min(os.cpu_count() or 8, 12))
+
+    avail = available_memory_gib(meminfo_path) if available_gib is None else available_gib
+    if avail is None:
+        return base_limit
+
+    reserve_gib = _env_float("TILELANG_COMPILE_RESERVE_GIB", _COMPILE_RESERVE_GIB)
+    per_worker_gib = max(
+        0.5, _env_float("TILELANG_COMPILE_MEM_PER_WORKER_GIB", _COMPILE_MEM_PER_WORKER_GIB)
+    )
+    if avail <= reserve_gib:
+        return 1
+    mem_limit = max(1, int((avail - reserve_gib) // per_worker_gib))
+    return max(1, min(base_limit, mem_limit))
 
 
-def _fast_load_workers(count: int) -> int:
-    """Worker threads for warm disk-cache loads (dlopen + JSON params, negligible RAM)."""
+def _fast_load_workers(
+    count: int,
+    *,
+    available_gib: float | None = None,
+    meminfo_path: str | Any = "/proc/meminfo",
+) -> int:
+    """Worker threads for warm disk-cache loads (dlopen + JSON params), throttled
+    when host ``MemAvailable`` is tight after weight loading."""
     import os
 
     cpus = os.cpu_count() or 4
-    return max(1, min(count, cpus, 8))
+    avail = available_memory_gib(meminfo_path) if available_gib is None else available_gib
+    cap = 2 if (avail is not None and avail < _FAST_LOAD_TIGHT_GIB) else 8
+    return max(1, min(count, cpus, cap))
 
 
 def _prepare_compile_in_process(item: tuple[Any, Any]) -> str:
@@ -277,6 +348,7 @@ def _prepare_misses_in_processes(
     caller can fall back to threaded ``tilelang.prepare()``.
     """
     import concurrent.futures
+    import inspect
     import multiprocessing
     import os
     from tilelang import env as tl_env
@@ -287,82 +359,21 @@ def _prepare_misses_in_processes(
         _merge_func_compile_args,
     )
     from tilelang.transform.pass_config import normalize_pass_configs
+    from vllm.logger import init_logger
 
     if not tl_env.is_cache_enabled():
         return None
+    logger = init_logger(__name__)
     cache_dir = os.pathsep.join(tl_env.get_cache_read_dirs())
 
-    results: list[Any] = [None] * len(miss_calls)
-    # Per unique (impl, key) -> list of call indices
-    call_meta: list[tuple[Any, Any]] = []
-    # Deduplicated cache-miss jobs keyed by (id(cache), cache_key)
-    jobs: dict[tuple[int, str], tuple[Any, Any, bool, _ProcessCompileConfig, _ProcessCompileTask, list[int]]] = {}
-    done = 0
-
-    for idx, (impl, args, kwargs) in enumerate(miss_calls):
-        kw = dict(kwargs)
-        kw.update(kw.pop("__tune_params", {}))
-        impl.initialize_jit_mode(*args, **kw)
-        if not impl.is_lazy_mode():
-            return None
-        key = impl.func.parse_args(*args, **kw)[0]
-        call_meta.append((impl, key))
-        existing = impl._get_prepared_kernel(key)
-        if existing is not None:
-            results[idx] = existing
-            done += 1
-            continue
-        impl._prepared_kernel_cache.pop(key, None)
-        pf = impl.get_tir(*args, **kw)
-        cache, bc, resolved_verbose = _resolve_cache_dispatch(
-            impl.target, impl.target_host, impl.execution_backend, impl.verbose
-        )
-        if not getattr(cache, "supports_disk_cache", False):
-            return None
-        out_idx, pc, cf = _merge_func_compile_args(
-            pf, impl.out_idx, impl.pass_configs, impl.compile_flags
-        )
-        npc = normalize_pass_configs(pc)
-        ckey, cached_kernel = cache.lookup(
-            func=pf,
-            out_idx=out_idx,
-            backend_context=bc,
-            pass_configs=npc,
-            compile_flags=cf,
-            verbose=resolved_verbose,
-        )
-        if cached_kernel is not None:
-            impl._record_prepared_kernel(key, cached_kernel)
-            results[idx] = cached_kernel
-            done += 1
-            continue
-        job_id = (id(cache), ckey)
-        if job_id in jobs:
-            jobs[job_id][5].append(idx)
-        else:
-            cfg = _ProcessCompileConfig(
-                cache_dir=cache_dir,
-                target=str(bc.target),
-                target_host=str(bc.target_host) if bc.target_host is not None else None,
-                execution_backend=bc.execution_backend.name,
-                verbose=resolved_verbose,
-            )
-            task = _ProcessCompileTask(
-                key=ckey,
-                func=pf,
-                out_idx=out_idx,
-                pass_configs=npc,
-                compile_flags=cf,
-            )
-            jobs[job_id] = (cache, bc, resolved_verbose, cfg, task, [idx])
-
     total = len(miss_calls)
-    if progress is not None:
-        progress(done, total)
-    if not jobs:
-        return results
+    results: list[Any] = [None] * total
+    done = 0
+    supports_max_tasks = (
+        "max_tasks_per_child"
+        in inspect.signature(concurrent.futures.ProcessPoolExecutor.__init__).parameters
+    )
 
-    pool_workers = max(1, min(len(jobs), workers))
     # MultiprocExecutor spawns node_rank=0 WorkerProc with daemon=True, which
     # Python's BaseProcess.start() blocks from spawning children unless cleared
     # for the lifetime of this bounded compile pool.
@@ -370,46 +381,176 @@ def _prepare_misses_in_processes(
     was_daemon = cur_proc.daemon
     if was_daemon:
         cur_proc.daemon = False
+
     try:
-        pool = concurrent.futures.ProcessPoolExecutor(
-            pool_workers, mp_context=multiprocessing.get_context("spawn")
-        )
-        try:
-            future_to_job = {
-                pool.submit(_prepare_compile_in_process, (cfg, task)): (
-                    cache,
-                    bc,
-                    resolved_verbose,
-                    task,
-                    waiters,
+        offset = 0
+        while offset < total:
+            avail_gib = available_memory_gib()
+            wave_workers = max(
+                1, min(workers, compile_workers(available_gib=avail_gib))
+            )
+            tight = avail_gib is not None and avail_gib < _TIGHT_MEMORY_GIB
+            if tight:
+                from spark_ds41.worker.mem_utils import reclaim_uma_memory
+
+                reclaim_uma_memory(synchronize=False)
+                avail_gib = available_memory_gib()
+                wave_workers = max(
+                    1, min(workers, compile_workers(available_gib=avail_gib))
                 )
-                for cache, bc, resolved_verbose, cfg, task, waiters in jobs.values()
-            }
-            for future in concurrent.futures.as_completed(future_to_job):
-                cache, bc, resolved_verbose, task, waiters = future_to_job[future]
-                cache_path = future.result()
-                kernel = cache.load_published_entry(
-                    task.key,
-                    cache_path,
-                    func=task.func,
-                    out_idx=task.out_idx,
+            wave_size = (
+                max(wave_workers * 4, 16)
+                if tight
+                else max(wave_workers * 16, 64)
+            )
+            wave_end = min(total, offset + wave_size)
+            wave_calls = miss_calls[offset:wave_end]
+
+            # Per local index in wave -> (impl, key)
+            call_meta: list[tuple[Any, Any]] = []
+            # Deduplicated cache-miss jobs keyed by (id(cache), cache_key)
+            jobs: dict[
+                tuple[int, str],
+                tuple[
+                    Any,
+                    Any,
+                    bool,
+                    _ProcessCompileConfig,
+                    _ProcessCompileTask,
+                    list[int],
+                ],
+            ] = {}
+
+            for local_idx, (impl, args, kwargs) in enumerate(wave_calls):
+                global_idx = offset + local_idx
+                kw = dict(kwargs)
+                kw.update(kw.pop("__tune_params", {}))
+                impl.initialize_jit_mode(*args, **kw)
+                if not impl.is_lazy_mode():
+                    return None
+                key = impl.func.parse_args(*args, **kw)[0]
+                call_meta.append((impl, key))
+                existing = impl._get_prepared_kernel(key)
+                if existing is not None:
+                    results[global_idx] = existing
+                    done += 1
+                    continue
+                impl._prepared_kernel_cache.pop(key, None)
+                pf = impl.get_tir(*args, **kw)
+                cache, bc, resolved_verbose = _resolve_cache_dispatch(
+                    impl.target, impl.target_host, impl.execution_backend, impl.verbose
+                )
+                if not getattr(cache, "supports_disk_cache", False):
+                    return None
+                out_idx, pc, cf = _merge_func_compile_args(
+                    pf, impl.out_idx, impl.pass_configs, impl.compile_flags
+                )
+                npc = normalize_pass_configs(pc)
+                ckey, cached_kernel = cache.lookup(
+                    func=pf,
+                    out_idx=out_idx,
                     backend_context=bc,
-                    pass_configs=task.pass_configs,
-                    compile_flags=task.compile_flags,
+                    pass_configs=npc,
+                    compile_flags=cf,
                     verbose=resolved_verbose,
                 )
-                for idx in waiters:
-                    impl, key = call_meta[idx]
-                    impl._record_prepared_kernel(key, kernel)
-                    results[idx] = kernel
+                if cached_kernel is not None:
+                    impl._record_prepared_kernel(key, cached_kernel)
+                    results[global_idx] = cached_kernel
                     done += 1
-                if progress is not None:
-                    progress(done, total)
-        except BaseException:
-            pool.shutdown(wait=True, cancel_futures=True)
-            raise
-        else:
-            pool.shutdown(wait=True)
+                    continue
+                job_id = (id(cache), ckey)
+                if job_id in jobs:
+                    jobs[job_id][5].append(local_idx)
+                else:
+                    cfg = _ProcessCompileConfig(
+                        cache_dir=cache_dir,
+                        target=str(bc.target),
+                        target_host=str(bc.target_host)
+                        if bc.target_host is not None
+                        else None,
+                        execution_backend=bc.execution_backend.name,
+                        verbose=resolved_verbose,
+                    )
+                    task = _ProcessCompileTask(
+                        key=ckey,
+                        func=pf,
+                        out_idx=out_idx,
+                        pass_configs=npc,
+                        compile_flags=cf,
+                    )
+                    jobs[job_id] = (cache, bc, resolved_verbose, cfg, task, [local_idx])
+
+            if progress is not None:
+                progress(done, total)
+
+            if jobs:
+                pool_workers = max(1, min(len(jobs), wave_workers))
+                if offset == 0 or tight:
+                    logger.info(
+                        "TileLang process compile wave [%d..%d/%d]: %d unique jobs, "
+                        "%d worker(s) (MemAvailable=%s)",
+                        offset,
+                        wave_end,
+                        total,
+                        len(jobs),
+                        pool_workers,
+                        f"{avail_gib:.1f} GiB" if avail_gib is not None else "n/a",
+                    )
+                pool_kw: dict[str, Any] = {
+                    "mp_context": multiprocessing.get_context("spawn"),
+                }
+                if supports_max_tasks:
+                    pool_kw["max_tasks_per_child"] = 16
+                pool = concurrent.futures.ProcessPoolExecutor(pool_workers, **pool_kw)
+                try:
+                    future_to_job = {
+                        pool.submit(_prepare_compile_in_process, (cfg, task)): (
+                            cache,
+                            bc,
+                            resolved_verbose,
+                            task,
+                            waiters,
+                        )
+                        for cache, bc, resolved_verbose, cfg, task, waiters in jobs.values()
+                    }
+                    for future in concurrent.futures.as_completed(future_to_job):
+                        cache, bc, resolved_verbose, task, waiters = future_to_job[
+                            future
+                        ]
+                        cache_path = future.result()
+                        kernel = cache.load_published_entry(
+                            task.key,
+                            cache_path,
+                            func=task.func,
+                            out_idx=task.out_idx,
+                            backend_context=bc,
+                            pass_configs=task.pass_configs,
+                            compile_flags=task.compile_flags,
+                            verbose=resolved_verbose,
+                        )
+                        for local_idx in waiters:
+                            impl, key = call_meta[local_idx]
+                            impl._record_prepared_kernel(key, kernel)
+                            results[offset + local_idx] = kernel
+                            done += 1
+                        if progress is not None:
+                            progress(done, total)
+                except BaseException:
+                    pool.shutdown(wait=True, cancel_futures=True)
+                    raise
+                else:
+                    pool.shutdown(wait=True)
+
+            # Release TIR PrimFuncs and host heap arenas between waves so UMA
+            # headroom recovers before the next wave spawns compiler children.
+            jobs.clear()
+            call_meta.clear()
+            if wave_end < total:
+                from spark_ds41.worker.mem_utils import reclaim_uma_memory
+
+                reclaim_uma_memory(synchronize=False)
+            offset = wave_end
     finally:
         if was_daemon:
             cur_proc.daemon = True
@@ -445,7 +586,13 @@ def _prepare_index_provenance(cache_namespace: str) -> str:
                 "SPARK_DS41F_",
             )
         ):
-            if key in ("TILELANG_CACHE_DIR", "TILELANG_PREPARE_EXECUTOR"):
+            if key in (
+                "TILELANG_CACHE_DIR",
+                "TILELANG_PREPARE_EXECUTOR",
+                "TILELANG_COMPILE_WORKERS",
+                "TILELANG_COMPILE_RESERVE_GIB",
+                "TILELANG_COMPILE_MEM_PER_WORKER_GIB",
+            ):
                 continue
             h.update(f"{key}={os.environ[key]}\0".encode("utf-8"))
 

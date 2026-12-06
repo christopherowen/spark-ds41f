@@ -995,8 +995,12 @@ class SparkWorkerMixin:
                     self.model_runner.model, getattr(speculator, "model", None)
                 )
             tilelang_calls = prepare.prepare_declared(registry)
+            if tilelang_calls:
+                prepare.release_host_memory()
             with torch.inference_mode():
                 prepare.warm_declared(registry)
+            if tilelang_calls:
+                prepare.release_host_memory()
             # A step's Triton kernels (input preparation, sampling, verification,
             # drafting), specialized on the runner's buffers, the loaded heads and
             # the block tables of the KV cache groups (the layout is set by now).

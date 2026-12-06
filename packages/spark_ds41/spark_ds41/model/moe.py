@@ -1054,6 +1054,10 @@ class DeepseekV4MoE(nn.Module):
             num_redundant_experts=eplb_config.num_redundant_experts,
             is_sequence_parallel=self.use_sequence_parallel,
         )
+        if router is not None and getattr(self.experts, "routed_experts", None) is not None:
+            # Expose the router to TileLangExperts.process_weights_after_loading
+            # without registering a duplicate nn.Module child.
+            object.__setattr__(self.experts.routed_experts, "_router_ref", router)
         self.n_local_physical_experts = self.experts.routed_experts.local_num_experts
         self.n_local_experts = self.n_local_physical_experts
 
