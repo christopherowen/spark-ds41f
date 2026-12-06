@@ -130,3 +130,37 @@ Round 1 key highlights: `01_sp4_baseline_1m` (`14.87 / 19.96 / 23.25`, `AR160 23
 
 - **Spaceports `tp4-switched` (`sp-arm6-a725-nccl2m.json`):** Validates `NCCL_BUFFSIZE=2097152` + `NCCL_PROXY_CPUSET=0-4` + `VLLM_ROCE_AUX_EFFICIENCY_CORES=1` (`--cpuset-cpus=0-9,15-19` so `worker_aux_cpus=0-4` and Cluster 0 X925 `5..9` stay idle) + `SPARKNET_ROCE_PREFILL_POLL_BUSY=1` + `SPARKNET_ROCE_IDLE_SPIN_MS=25` end-to-end on `sonar grid`, `c16`, `c1`, `prefill 32K/262K/1M`, and thermal telemetry vs `sp-arm0-baseline`.
 - **DGX `tp3-triangle` (`tp3-v232-cool.json` vs `tp3-base-dev.json`):** Validates unified switchless NCCL `v2.32.3-1` (`BUFFSIZE=4M`, `CUMEM=1`, `CUMEM_HOST=0`, `NCCL_PROXY_CPUSET=0-4`, dropping stale `v2.30` overrides) + thermal settings end-to-end on `tp3-triangle`.
+
+## Live Serving A/B Results (`r28`, Commit `73d8bf3bf6a`)
+
+### 1. DGX `tp3-triangle`: `NCCL_BUFFSIZE=8M` vs `4M` vs `4M-clean` (keeping `CUMEM=0`)
+
+Initial comparison against fresh-reboot Boot #1 (`O13=233`) showed a monotonic `O13` fragmentation drift across sequential boots (`233 → 202 → 169/176/202`), which was confirmed via a same-session `8M` ABBA re-run:
+
+| Arm (`tp3-triangle`, `r28`) | Boot / `O13` state | `grid 8x24@64K` (ms) | `c8` tok/s | `c8` steps/s | `prefill 32K` | `prefill 262K` |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| `8M` (`r28-b1`) | Boot #1 (`O13=233`) | `21.652` | `172.19` | `9.927` | `7,389.2` | `7,563.2` |
+| `4M` (`tp3-buff4m.json`) | Boot #2 (`O13~202`) | `21.821` | `170.08` | `9.813` | `7,421.9` | `7,591.1` |
+| `4M-clean` (`tp3-buff4m-clean.json`) | Boot #3 (`O13~190`) | `21.821` | `170.01` | `9.810` | **`7,432.5`** | **`7,608.7`** |
+| `8M` ABBA (`tp3-dev.json`) | Boot #4 (`O13=169/176/202`) | `22.006` | `169.45` | `9.813` | — | — |
+
+- **Conclusion:** At matched `O13`, `4M-clean` matches/edges `8M` on decode (`170.01` vs `169.45 tok/s`, `21.821` vs `22.006 ms`), beats `8M` by **`+0.59%`/`+0.60%`** on `32K`/`262K` prefill, saves `24 MiB` contiguous GPU RAM, and unifies all 15 multi-node shapes under `MAX_NCHANNELS × NCCL_BUFFSIZE ≤ 24 MiB`. Promoted to `candidate-79`.
+
+### 2. DGX `tp2-direct`: `8M` vs `4M-clean` Prefill
+
+- `tp2-8m`: `32K = 1,980.4 tok/s (±2.75%)`, `131K = 2,167.3 tok/s (±3.02%)`.
+- `tp2-4m-clean`: `32K = 1,969.6 tok/s (±2.26%)`, `131K = 2,165.9 tok/s (±3.83%)` (identical within CI; NVMe-bound). Promoted to `candidate-79` for uniform switchless direct/triangle configuration.
+
+### 3. Spaceports `pp2-tp2-switched` & `pp2-tp3-switched`: `VLLM_DS41_L2_PREFETCH_WO_BANDS=17-32=10` vs `12`
+
+- `pp2-tp2-switched` (20-shape `grid` geomean): `+0.08%` (`17-32=12` neutral; medium batches `4x24`/`8x48`/`16x48` `+0.76%` to `+0.81%` slower).
+- `pp2-tp3-switched` (20-shape `grid` geomean): `-0.17%` (neutral within noise).
+- **Conclusion:** Keep `17-32=10` on `pp2-*` in `candidate-79`.
+
+### 4. DGX `tp3-triangle-4k` (`7.0.0-1019-nvidia`): Dropping `expandable_segments:True`
+
+- `tp3-triangle-4k-no-exp.json` (`PYTORCH_CUDA_ALLOC_CONF=garbage_collection_threshold:0.6`): pre-allocated `97.5 GiB` contiguous CUDA pool in `3.41 s` (`front_clean=True`), `8.23 GiB` free memory, `grid` 14 shapes (`1x2@4K = 15.908 ms`, `8x24@4K = 21.630 ms`, `8x48@4K = 26.850 ms`), `prefill 32K = 6,586.0 tok/s`, zero failures. Promoted to `candidate-79`.
+
+### 5. DGX `tp1` Memory Probe (`108` Slots)
+
+- Post-boot `free_memory = 7.09 GiB` (`MemAvailable = 7.38 GiB`, `weights = 17.88 GiB`, `kv_cache = 6.0 GiB`, `non_torch_cuda = 86.6 GiB` ≈ `0.79 GiB/slot`). With `3 GiB` steady memguard, keeping `108` slots retains `4.09 GiB` safe headroom for `262K` prefill activations.
