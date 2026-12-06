@@ -1803,6 +1803,9 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
             stats = disk_cache.loading_done()
             logger.info("DS4.1 expert disk cache stats: %s", stats)
 
+        if os.getenv("VLLM_DS41_EXPERT_LOOKAHEAD", "0") != "1":
+            return
+
         moe_entries = list(self._iter_slot_cached_moe_layers())
         if len(moe_entries) < 2:
             return

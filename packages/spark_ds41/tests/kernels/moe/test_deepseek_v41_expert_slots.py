@@ -1253,3 +1253,134 @@ def test_mxfp4_meta_online_slot_cache_end_to_end(tmp_path: Path, monkeypatch):
                 _ws.reset_workspace_manager()
     finally:
         disk_cache.close()
+
+
+def test_resident_first_decode_and_all_dynamic_slots_bit_exact(tmp_path: Path):
+    """Verify zero-sync resident-first hit/miss overlap and static_slots=0
+    (all-dynamic LFU) produce bit-identical outputs across decode (with dead
+    padding rows, callable shared, and deferred combine) and multi-window prefill."""
+    num_experts = 16
+    num_slots = 8
+    static_slots = 0
+    topk = 4
+    hidden = 256
+    intermediate = 128
+
+    w13, s13, w2, s2 = _make_random_weights(
+        num_experts, hidden, intermediate, seed=91
+    )
+    ref_plan, slot_plan, ref_weights, slot_prepared_all, meta = _prepare_plans(
+        num_experts,
+        num_slots,
+        hidden,
+        intermediate,
+        topk,
+        w13,
+        s13,
+        w2,
+        s2,
+    )
+    pack_path = pack_layer_experts(
+        tmp_path / "layer_rf_all_dyn.pack",
+        meta,
+        slot_prepared_all[0],
+        slot_prepared_all[1],
+    )
+    cache = ExpertSlotCache(
+        meta,
+        pack_path,
+        num_slots=num_slots,
+        static_slots=static_slots,
+        prefill_protect_rows=8,
+    )
+    try:
+        # All-dynamic LFU initializes the top half of initial experts above
+        # hot_threshold so cold-boot prefill sweeps preserve the hot prior.
+        assert cache.static_slots == 0
+        assert cache.dynamic_slots == num_slots
+        assert float(cache.lfu.scores[0]) >= cache.lfu.hot_threshold
+        assert float(cache.lfu.scores[num_slots - 1]) == 1.0
+
+        # Decode with mixed hits (0..3), misses (10..13), dead padding row,
+        # and callable shared output (both eager out and deferred combine).
+        rows = 4
+        x_bf16 = torch.randn(rows, hidden, dtype=torch.bfloat16, device="cuda")
+        x_q = linear.cast_mxfp8(x_bf16)
+        topk_ids = torch.tensor(
+            [
+                [0, 1, 10, 11],
+                [2, 12, 3, 13],
+                [1, 10, 2, 12],
+                [-1, -1, -1, -1],
+            ],
+            dtype=torch.int64,
+            device="cuda",
+        )
+        topk_w = torch.softmax(
+            torch.randn(rows, topk, dtype=torch.float32, device="cuda"), dim=-1
+        )
+        shared = torch.randn(rows, hidden, dtype=torch.bfloat16, device="cuda")
+
+        out_ref = torch.empty(rows, hidden, dtype=torch.bfloat16, device="cuda")
+        out_slot = torch.empty(rows, hidden, dtype=torch.bfloat16, device="cuda")
+        ref_plan.run(x_q, topk_ids, topk_w, ref_weights, out_ref, shared=shared)
+        called = [0]
+
+        def _shared_fn():
+            called[0] += 1
+            return shared
+
+        cache.run(slot_plan, x_q, topk_ids, topk_w, out_slot, shared=_shared_fn)
+        torch.cuda.synchronize()
+        assert called[0] == 1
+        assert torch.equal(out_ref[:3], out_slot[:3])
+
+        # Deferred combine with fresh misses (14, 15) + hits (0, 1) and shared.
+        topk_ids2 = torch.tensor(
+            [
+                [0, 14, 1, 15],
+                [14, 2, 15, 3],
+                [-1, -1, -1, -1],
+                [-1, -1, -1, -1],
+            ],
+            dtype=torch.int64,
+            device="cuda",
+        )
+        out_ref2 = torch.empty(rows, hidden, dtype=torch.bfloat16, device="cuda")
+        out_slot2 = torch.empty(rows, hidden, dtype=torch.bfloat16, device="cuda")
+        ref_plan.run(x_q, topk_ids2, topk_w, ref_weights, out_ref2, shared=shared)
+        comb = cache.run(slot_plan, x_q, topk_ids2, topk_w, None, shared=lambda: shared)
+        comb(0, 2, out_slot2[:2])
+        torch.cuda.synchronize()
+        assert torch.equal(out_ref2[:2], out_slot2[:2])
+
+        # Non-draining ensure_active: prefetch [8, 9], then demand [0, 8, 12]
+        # (9 stays in-flight and protected until wait_w2 finishes).
+        cache.prefetch_async([8, 9])
+        w_cb = cache.ensure_active([0, 8, 12], is_prefill=False)
+        assert w_cb is not None
+        assert int(cache.lfu.expert_to_slot[9]) >= 0
+        w_cb()
+        assert cache.lookahead_evictable >= 1
+
+        # Multi-window prefill touching all 16 experts with static_slots=0.
+        p_rows = 32
+        xp_bf16 = torch.randn(p_rows, hidden, dtype=torch.bfloat16, device="cuda")
+        xp_q = linear.cast_mxfp8(xp_bf16)
+        p_ids = (
+            torch.arange(p_rows * topk, dtype=torch.int64, device="cuda").view(
+                p_rows, topk
+            )
+            % num_experts
+        )
+        p_w = torch.softmax(
+            torch.randn(p_rows, topk, dtype=torch.float32, device="cuda"), dim=-1
+        )
+        out_ref_p = torch.empty(p_rows, hidden, dtype=torch.bfloat16, device="cuda")
+        out_slot_p = torch.empty(p_rows, hidden, dtype=torch.bfloat16, device="cuda")
+        ref_plan.run(xp_q, p_ids, p_w, ref_weights, out_ref_p)
+        cache.run(slot_plan, xp_q, p_ids, p_w, out_slot_p)
+        torch.cuda.synchronize()
+        assert torch.equal(out_ref_p, out_slot_p)
+    finally:
+        cache.close()
