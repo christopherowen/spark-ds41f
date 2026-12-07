@@ -3,6 +3,7 @@
 """Adaptive verification for DSpark speculative decoding."""
 
 import os
+import time
 from collections.abc import Callable, Iterable
 from typing import TYPE_CHECKING
 
@@ -73,6 +74,99 @@ SMALL_BATCH_COALESCE_REQS = 8
 CALIBRATED_TILE_COST_SHARE = 0.30
 CALIBRATED_STEP_TAU_CAP = 0.25
 CALIBRATED_STALE_FIRST_DRAFT_SHRINK = 0.25
+_ONLINE_ROW_COST_ENV = os.environ.get("SPARK_DS41F_ONLINE_ROW_COST", "").strip()
+_ONLINE_COST_DECAY = 0.97
+_ONLINE_COST_MIN_RC = 0.02
+_ONLINE_COST_MAX_RC = 0.50
+
+
+class OnlineStepCostModel:
+    """Exponentially decayed weighted least-squares fit of ``step_s = a + s * rows``
+    for single-rank expert-offload shapes, where NVMe miss latency dominates marginal
+    verification row cost and varies across prompts (e.g. code vs prose).
+
+    A fixed prior of 4 pseudo-passes (two at 2 rows, two at 4 rows) anchored to
+    ``prior_row_cost`` keeps the fit well-conditioned before enough steps arrive.
+    """
+
+    def __init__(
+        self,
+        prior_row_cost: float,
+        *,
+        decay: float = _ONLINE_COST_DECAY,
+        prior_base_s: float = 0.10,
+        min_row_cost: float = _ONLINE_COST_MIN_RC,
+        max_row_cost: float = _ONLINE_COST_MAX_RC,
+    ) -> None:
+        self.prior_row_cost = max(min_row_cost, min(max_row_cost, float(prior_row_cost)))
+        self.decay = float(decay)
+        self.min_row_cost = float(min_row_cost)
+        self.max_row_cost = float(max_row_cost)
+        # Fixed prior: 2 pseudo-passes at x=2, 2 at x=4 with y = a0 * (1 + rc0 * x).
+        a0 = float(prior_base_s)
+        s0 = a0 * self.prior_row_cost
+        self._p_w = 4.0
+        self._p_x = 2.0 * 2.0 + 2.0 * 4.0  # 12.0
+        self._p_xx = 2.0 * 4.0 + 2.0 * 16.0  # 40.0
+        self._p_y = 2.0 * (a0 + 2.0 * s0) + 2.0 * (a0 + 4.0 * s0)
+        self._p_xy = 2.0 * 2.0 * (a0 + 2.0 * s0) + 2.0 * 4.0 * (a0 + 4.0 * s0)
+        # Per-concurrency running sufficient statistics: [w, wx, wxx, wy, wxy].
+        self._stats: dict[int, list[float]] = {}
+        self._last_t: float | None = None
+        self._last_reqs: int = 0
+        self._last_rows: int = 0
+        self._last_pure_decode: bool = False
+
+    def observe(
+        self,
+        *,
+        now_s: float,
+        num_reqs: int,
+        rows: int,
+        pure_decode: bool,
+    ) -> None:
+        if (
+            self._last_t is not None
+            and self._last_pure_decode
+            and self._last_reqs > 0
+            and self._last_rows > 0
+        ):
+            dt = float(now_s - self._last_t)
+            if 0.005 <= dt <= 1.5:
+                st = self._stats.get(self._last_reqs)
+                if st is None:
+                    st = [0.0, 0.0, 0.0, 0.0, 0.0]
+                    self._stats[self._last_reqs] = st
+                g = self.decay
+                x = float(self._last_rows)
+                st[0] = st[0] * g + 1.0
+                st[1] = st[1] * g + x
+                st[2] = st[2] * g + x * x
+                st[3] = st[3] * g + dt
+                st[4] = st[4] * g + x * dt
+        self._last_t = float(now_s)
+        self._last_reqs = int(num_reqs)
+        self._last_rows = int(rows)
+        self._last_pure_decode = bool(pure_decode)
+
+    def row_cost(self, num_reqs: int) -> float:
+        st = self._stats.get(int(num_reqs))
+        if st is None or st[0] < 1.0:
+            return self.prior_row_cost
+        w = st[0] + self._p_w
+        x = st[1] + self._p_x
+        xx = st[2] + self._p_xx
+        y = st[3] + self._p_y
+        xy = st[4] + self._p_xy
+        det = w * xx - x * x
+        if det <= 1e-9:
+            return self.prior_row_cost
+        a = (xx * y - x * xy) / det
+        s = (w * xy - x * y) / det
+        if a <= 0.005 or s <= 0.0:
+            return self.min_row_cost if s <= 0.0 else self.prior_row_cost
+        rc = s / a
+        return max(self.min_row_cost, min(self.max_row_cost, float(rc)))
 CALIBRATED_STALE_FIRST_DRAFT_PRIOR = 0.60
 _CALIBRATED_INIT_PROBS: tuple[float, ...] = (0.68, 0.55, 0.50, 0.48, 0.46)
 
@@ -133,6 +227,7 @@ class AdaptiveVerificationManager:
         wide_row_cost_knee: int = WIDE_ROW_COST_KNEE,
         calibrated_wide_row_cost_scale: float = CALIBRATED_WIDE_ROW_COST_SCALE,
         c1_concave: bool = False,
+        online_row_cost: bool = False,
         max_cudagraph_tokens: int = 0,
         copy_admitted_drafts_to_host: bool = False,
     ):
@@ -165,6 +260,9 @@ class AdaptiveVerificationManager:
         self.wide_row_cost_knee = int(wide_row_cost_knee)
         self.calibrated_wide_row_cost_scale = float(calibrated_wide_row_cost_scale)
         self.c1_concave = bool(c1_concave)
+        self._online_cost: OnlineStepCostModel | None = (
+            OnlineStepCostModel(row_cost) if online_row_cost and row_cost > 0.0 else None
+        )
         self.max_cudagraph_tokens = int(max_cudagraph_tokens)
         self.dead_rows_tau = _DEAD_ROWS_TAU
         self._has_admitted_drafts = False
@@ -468,6 +566,9 @@ class AdaptiveVerificationManager:
     def _calibrated_row_cost(self, *, num_reqs: int = 1) -> float:
         if not (self.row_cost > 0.0 and self._is_calibrated()):
             return self.row_cost
+        online = getattr(self, "_online_cost", None)
+        if online is not None:
+            return online.row_cost(max(1, int(num_reqs)))
         if num_reqs <= 1:
             c1_scale = float(
                 getattr(
@@ -828,7 +929,38 @@ class AdaptiveVerificationManager:
             num_non_draft_tokens_per_req,
             draft_budget,
         )
-        return sum(num_non_draft_tokens_per_req.values()) + draft_budget
+        total_out_tokens = sum(num_non_draft_tokens_per_req.values()) + draft_budget
+        online = getattr(self, "_online_cost", None)
+        if online is not None:
+            pure_decode = (
+                num_reqs > 0
+                and max_non_draft <= self.num_bonus_tokens
+                and int(num_sampling_requests) == num_reqs
+            )
+            obs_rows = total_out_tokens
+            if (
+                pure_decode
+                and num_reqs == 1
+                and draft_budget > 0
+                and int(eligible_drafts.max(initial=0)) <= num_draft_steps
+                and (self._step_dead_rows_tau or 0.0) > 0.0
+            ):
+                # Device DeadRows prunes c1 rows below tau; estimate live rows
+                # from the CPU confidence snapshot (zero GPU sync) so x varies
+                # with actual executed verification depth.
+                c_np = self._stale_confidences[self._stale_idx].np[
+                    slots[0], :draft_budget
+                ].astype(np.float64, copy=False)
+                surv = np.cumprod(c_np)
+                live_drafts = int(np.count_nonzero(surv >= float(self._step_dead_rows_tau)))
+                obs_rows = non_draft_total + max(1, live_drafts)
+            online.observe(
+                now_s=time.perf_counter(),
+                num_reqs=num_reqs,
+                rows=obs_rows,
+                pure_decode=pure_decode,
+            )
+        return total_out_tokens
 
     def compact_batch(
         self,
@@ -1084,6 +1216,17 @@ def maybe_create_adaptive_verification_manager(
     else:
         c1_concave = bool(adaptive_verification_c1_concave)
 
+    parallel_cfg = getattr(vllm_config, "parallel_config", None)
+    tp_size = int(getattr(parallel_cfg, "tensor_parallel_size", 1) or 1)
+    pp_size = int(getattr(parallel_cfg, "pipeline_parallel_size", 1) or 1)
+    expert_slots = int(os.environ.get("VLLM_DS41_EXPERT_SLOTS", "0") or 0)
+    if _ONLINE_ROW_COST_ENV == "1":
+        online_row_cost = tp_size == 1 and pp_size == 1
+    elif _ONLINE_ROW_COST_ENV == "0":
+        online_row_cost = False
+    else:
+        online_row_cost = expert_slots > 0 and tp_size == 1 and pp_size == 1
+
     return AdaptiveVerificationManager(
         req_states,
         query_start_loc,
@@ -1110,6 +1253,7 @@ def maybe_create_adaptive_verification_manager(
             adaptive_verification_wide_row_cost_scale
         ),
         c1_concave=c1_concave,
+        online_row_cost=online_row_cost,
         max_cudagraph_tokens=int(
             getattr(
                 getattr(vllm_config, "compilation_config", None),

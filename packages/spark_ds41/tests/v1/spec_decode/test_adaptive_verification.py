@@ -1560,12 +1560,10 @@ def test_pp_adaptive_verification_validation_and_apply_confidences():
 def test_c1_concave_preserves_short_rows_and_unblocks_wide_copy():
     # Rows 1..16 must be identical; rows 17..32 must drop the 2x convex cliff.
     confs = np.full((1, 31), 0.95, dtype=np.float32)
-    mgr_convex = make_manager(
-        confs, row_cost=0.035, num_draft_steps=5, calibrated_confidence=True
-    )
-    mgr_concave = make_manager(
-        confs, row_cost=0.035, num_draft_steps=5, calibrated_confidence=True
-    )
+    mgr_convex = make_manager(confs, row_cost=0.035, calibrated_confidence=True)
+    mgr_convex.num_draft_steps = 5
+    mgr_concave = make_manager(confs, row_cost=0.035, calibrated_confidence=True)
+    mgr_concave.num_draft_steps = 5
     mgr_concave.c1_concave = True
 
     short_rows = np.arange(1, 17, dtype=np.float64)
@@ -1578,7 +1576,7 @@ def test_c1_concave_preserves_short_rows_and_unblocks_wide_copy():
     c_concave = mgr_concave._step_cost(wide_rows, num_sampling_requests=1)
     c_convex = mgr_convex._step_cost(wide_rows, num_sampling_requests=1)
     assert np.all(c_concave < c_convex)
-    # Marginal slope above row 16 must be <= row_cost (concave, never 2x c1_rc).
+    # Marginal slope above row 16 must be <= row_cost * 0.65 (concave).
     diffs = np.diff(c_concave)
     assert np.all(diffs <= 0.035 * 0.65 + 1e-9)
 
@@ -1587,3 +1585,25 @@ def test_c1_concave_preserves_short_rows_and_unblocks_wide_copy():
     admitted_concave = mgr_concave.get_num_tokens({"r0": 32}, {"r0": [1] * 31}) - 1
     assert admitted_concave > admitted_convex
     assert admitted_concave > 16
+
+
+def test_online_step_cost_model_converges_and_ignores_outliers():
+    from spark_ds41.spec_decode.adaptive_verification import OnlineStepCostModel
+
+    model = OnlineStepCostModel(prior_row_cost=0.25)
+    assert model.row_cost(1) == pytest.approx(0.25)
+
+    # Simulate low marginal NVMe slope (code-like: a=0.10s, s=0.010s -> rc=0.10).
+    t = 100.0
+    for step in range(40):
+        rows = 2 if (step % 2 == 0) else 6
+        model.observe(now_s=t, num_reqs=1, rows=rows, pure_decode=True)
+        t += 0.10 + 0.010 * rows
+    # Inject a prefill outlier (pure_decode=False) and an idle gap (dt=5.0s).
+    model.observe(now_s=t, num_reqs=1, rows=1024, pure_decode=False)
+    t += 5.0
+    model.observe(now_s=t, num_reqs=1, rows=4, pure_decode=True)
+    fitted = model.row_cost(1)
+    assert 0.08 <= fitted <= 0.14
+    # Unseen concurrency falls back cleanly to prior.
+    assert model.row_cost(4) == pytest.approx(0.25)
