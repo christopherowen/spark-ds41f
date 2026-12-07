@@ -665,6 +665,8 @@ LABEL local.spark-ds41f.tilelang.upstream="${TILELANG_UPSTREAM}" \
       local.spark-ds41f.tile_kernels.patch-head="${TILE_KERNELS_PATCH_HEAD}" \
       local.spark-ds41f.tile_kernels.tree="${TILE_KERNELS_TREE}"
 
+ENV TORCH_DISABLE_NATIVE_JIT=1
+
 RUN --mount=type=bind,from=tilelang-builder,source=/opt/tilelang,target=/tmp/tilelang-wheels \
     python3 -m pip install --no-cache-dir --no-deps --force-reinstall \
       /tmp/tilelang-wheels/tilelang-*.whl /tmp/tilelang-wheels/tile_kernels-*.whl

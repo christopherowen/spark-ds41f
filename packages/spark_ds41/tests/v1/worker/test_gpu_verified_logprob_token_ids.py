@@ -419,12 +419,16 @@ def test_tilelang_worker_modules_hold_no_live_triton_reference_kernels():
         "spark_ds41.sampling.rejection_sampler",
         "spark_ds41.sampling.tilelang_logprob",
         "spark_ds41.sampling.tilelang_sampling",
+        "spark_ds41.sampling.tilelang_topk_topp",
         "spark_ds41.spec_decode.dflash",
         "spark_ds41.spec_decode.dspark_greedy",
         "spark_ds41.spec_decode.acceptance_estimator",
         "spark_ds41.expert_slots.cache",
+        "spark_ds41.tilelang.l2_prefetch_base",
     )
     for mod_name in triton_free_modules:
         mod = importlib.import_module(mod_name)
         assert "triton" not in mod.__dict__, mod_name
         assert "tl" not in mod.__dict__, mod_name
+        assert "cutlass" not in mod.__dict__, mod_name
+        assert "cute" not in mod.__dict__, mod_name

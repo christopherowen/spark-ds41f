@@ -145,23 +145,27 @@ ENABLED = _platform_enabled()
 
 
 # ---------------------------------------------------------------------------
-# CuTe DSL kernel: bulk L2 prefetch with an evict_last policy
+# Bulk L2 prefetch launcher (TileLang by default; CuTe DSL loaded lazily on opt-in)
 # ---------------------------------------------------------------------------
 
-try:  # CuTe DSL is optional; the feature silently disables without it.
+_compiled = None
+_compile_failed = False
+
+
+# Kernel family: "tilelang" (default, pure TileLang) or "cute" (optional CuTe DSL).
+_KERNELS = os.environ.get("VLLM_L2_PREFETCH_KERNELS", "tilelang").strip().lower()
+
+
+def _compile_cute_launcher():
+    """Lazily import CuTe DSL and compile the bulk L2 prefetch kernel when
+    ``VLLM_L2_PREFETCH_KERNELS=cute`` is explicitly requested."""
     import cutlass
     import cutlass.cute as cute
     from cuda.bindings.driver import CUstream
     from cutlass._mlir import ir as _ir
     from cutlass._mlir.dialects import llvm as _llvm
     from cutlass.cutlass_dsl import dsl_user_op
-
-    _CUTE_OK = True
-except Exception:  # noqa: BLE001
-    _CUTE_OK = False
-
-
-if _CUTE_OK:
+    from quack.compile_utils import make_fake_tensor
 
     @dsl_user_op
     def _createpolicy_evict_last(*, loc=None, ip=None):
@@ -274,14 +278,17 @@ if _CUTE_OK:
                         off = off + cutlass.Int64(chunk)
                     s = s + cutlass.Int32(1)
 
+    n = cute.sym_int(divisibility=2)
+    fake = make_fake_tensor(cutlass.Int64, (n,), divisibility=2)
+    stream = CUstream(torch.cuda.current_stream().cuda_stream)
+    compiled = cute.compile(
+        L2PrefetchKernel(), fake, stream, options="--enable-tvm-ffi"
+    )
 
-_compiled = None
-_compile_failed = False
+    def launch(segs: torch.Tensor, stream_handle: int) -> None:
+        compiled(segs, CUstream(stream_handle))
 
-
-# Kernel family: "cute" (CuTe DSL, the default) or "tilelang"
-# (tilelang/l2_prefetch.py: same work split and PTX).
-_KERNELS = os.environ.get("VLLM_L2_PREFETCH_KERNELS", "cute").strip().lower()
+    return launch
 
 
 def _get_launcher():
@@ -305,31 +312,12 @@ def _get_launcher():
             )
             return _compiled
         except Exception as exc:  # noqa: BLE001
-            # The TileLang family is only ever selected explicitly; serving on
-            # without the prefetch would cost several percent of decode with
-            # nothing but a log line to show for it.
             raise RuntimeError(
                 "VLLM_L2_PREFETCH_KERNELS=tilelang was requested but the TileLang "
                 f"L2 prefetch kernel could not be compiled: {exc}"
             ) from exc
-    if not _CUTE_OK:
-        _compile_failed = True
-        logger.warning("[l2_prefetch] disabled: CuTe DSL not available")
-        return None
     try:
-        from quack.compile_utils import make_fake_tensor
-
-        n = cute.sym_int(divisibility=2)
-        fake = make_fake_tensor(cutlass.Int64, (n,), divisibility=2)
-        stream = CUstream(torch.cuda.current_stream().cuda_stream)
-        compiled = cute.compile(
-            L2PrefetchKernel(), fake, stream, options="--enable-tvm-ffi"
-        )
-
-        def launch(segs: torch.Tensor, stream_handle: int) -> None:
-            compiled(segs, CUstream(stream_handle))
-
-        _compiled = launch
+        _compiled = _compile_cute_launcher()
         logger.info(
             "[l2_prefetch] CuTe kernel ready (grid=%d block=%d chunk=%d; "
             "budgets A/B/C/A_mla=%.0f/%.0f/%.0f/%.0f MB)",

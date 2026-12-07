@@ -55,7 +55,6 @@ from vllm.tilelang_utils import T, tilelang
 from vllm.utils.gpu_sync_debug import gpu_sync_allowed
 from vllm.utils.math_utils import next_power_of_2
 from vllm.utils.platform_utils import num_compute_units
-from vllm.v1.sample.ops import topk_topp_triton as reference
 from spark_ds41.sampling import tilelang_controls
 from spark_ds41.sampling.tilelang_sampling import _PASS, _call, _kernel, declare
 
@@ -66,10 +65,64 @@ _WARP_DISTANCES = (16, 8, 4, 2, 1)
 BLOCK = 8192
 TRUNC_BLOCK = 4096
 # The split pipeline's limits; its step kernel's BLOCK (its other kernels' is 8192).
-SPLIT_MAX_BATCH = reference._SPLIT_MAX_BATCH
-FANOUT = reference._SPLIT_FANOUT
-ROUNDS = reference._SPLIT_ROUNDS
+SPLIT_MAX_BATCH = 64
+FANOUT = 8
+ROUNDS = 5
+_SPLIT_MAX_SPLITS = 32
+_SPLIT_MIN_SLICE = 7168
 STEP_BLOCK = 2048
+
+_TABLE_CACHE: dict[torch.device, tuple[torch.Tensor, torch.Tensor]] = {}
+_BUFFER_CACHE: dict[tuple[torch.device, torch.dtype, int], torch.Tensor] = {}
+_SPLIT_CACHE: dict[torch.device, dict[str, torch.Tensor]] = {}
+
+# fmt: off
+_NORMAL_CDF_TO_SIGMA_TABLE = [
+    3.656,  3.650,  3.650,  3.650,  3.626,  3.626,  3.626,  3.514,  3.514,  3.503,
+    3.503,  3.434,  3.434,  3.428,  3.428,  3.387,  3.380,  3.380,  3.376,  3.373,
+    3.373,  3.356,  3.354,  3.354,  3.291,  3.249,  3.234,  3.214,  3.198,  3.198,
+    3.185,  3.177,  3.177,  3.165,  3.164,  3.161,  3.138,  3.120,  3.115,  3.113,
+    3.093,  3.066,  3.054,  3.043,  3.037,  3.023,  2.993,  2.991,  2.976,  2.970,
+    2.952,  2.946,  2.932,  2.908,  2.902,  2.895,  2.886,  2.874,  2.861,  2.844,
+    2.836,  2.810,  2.801,  2.790,  2.784,  2.779,  2.767,  2.757,  2.745,  2.733,
+    2.723,  2.716,  2.693,  2.678,  2.671,  2.656,  2.649,  2.629,  2.611,  2.595,
+    2.592,  2.585,  2.574,  2.550,  2.543,  2.534,  2.521,  2.518,  2.497,  2.485,
+    2.468,  2.450,  2.441,  2.430,  2.412,  2.402,  2.389,  2.383,  2.377,  2.364,
+    2.349,  2.338,  2.332,  2.319,  2.310,  2.301,  2.282,  2.274,  2.266,  2.250,
+    2.242,  2.236,  2.226,  2.215,  2.207,  2.196,  2.179,  2.171,  2.162,  2.147,
+    2.135,  2.121,  2.109,  2.095,  2.085,  2.073,  2.063,  2.045,  2.030,  2.016,
+    2.003,  1.992,  1.983,  1.972,  1.960,  1.949,  1.940,  1.928,  1.912,  1.897,
+    1.881,  1.869,  1.854,  1.838,  1.824,  1.807,  1.792,  1.779,  1.764,  1.751,
+    1.739,  1.726,  1.711,  1.697,  1.685,  1.668,  1.652,  1.636,  1.622,  1.603,
+    1.585,  1.568,  1.551,  1.534,  1.513,  1.499,  1.480,  1.464,  1.441,  1.422,
+    1.394,  1.373,  1.347,  1.320,  1.296,  1.270,  1.246,  1.219,  1.190,  1.163,
+    1.135,  1.104,  1.073,  1.041,  1.006,  0.969,  0.931,  0.894,  0.851,  0.806,
+    0.757,  0.702,  0.643,  0.574,  0.498,  0.405,  0.288,  0.134, -0.110, -3.813,
+]
+
+_PERCENTILE_TO_STD_TABLE = [
+    2.576,  2.319,  2.178,  2.064,  1.968,  1.892,  1.819,  1.757,  1.708,  1.659,
+    1.616,  1.568,  1.526,  1.492,  1.456,  1.420,  1.382,  1.342,  1.309,  1.280,
+    1.249,  1.221,  1.193,  1.169,  1.145,  1.121,  1.095,  1.073,  1.050,  1.030,
+    1.008,  0.987,  0.966,  0.945,  0.926,  0.910,  0.891,  0.871,  0.854,  0.837,
+    0.819,  0.803,  0.784,  0.767,  0.753,  0.734,  0.719,  0.702,  0.690,  0.675,
+    0.658,  0.640,  0.625,  0.609,  0.595,  0.578,  0.564,  0.550,  0.537,  0.521,
+    0.509,  0.495,  0.481,  0.466,  0.453,  0.439,  0.424,  0.410,  0.397,  0.383,
+    0.370,  0.356,  0.343,  0.330,  0.316,  0.302,  0.289,  0.274,  0.261,  0.247,
+    0.235,  0.223,  0.209,  0.196,  0.184,  0.172,  0.159,  0.149,  0.137,  0.124,
+    0.112,  0.100,  0.086,  0.074,  0.062,  0.050,  0.035,  0.023,  0.009, -0.003,
+   -0.015, -0.027, -0.039, -0.052, -0.063, -0.074, -0.085, -0.097, -0.109, -0.122,
+   -0.134, -0.147, -0.158, -0.171, -0.184, -0.196, -0.210, -0.223, -0.235, -0.248,
+   -0.261, -0.275, -0.289, -0.302, -0.317, -0.328, -0.341, -0.353, -0.368, -0.382,
+   -0.396, -0.410, -0.426, -0.439, -0.452, -0.465, -0.480, -0.493, -0.507, -0.521,
+   -0.537, -0.551, -0.568, -0.582, -0.597, -0.614, -0.628, -0.643, -0.658, -0.673,
+   -0.691, -0.706, -0.721, -0.738, -0.754, -0.769, -0.789, -0.808, -0.824, -0.838,
+   -0.857, -0.877, -0.893, -0.912, -0.929, -0.947, -0.965, -0.983, -1.003, -1.027,
+   -1.050, -1.070, -1.092, -1.117, -1.139, -1.162, -1.189, -1.216, -1.241, -1.272,
+   -1.300, -1.330, -1.367, -1.404, -1.441, -1.485, -1.523, -1.564, -1.607, -1.658,
+   -1.710, -1.778, -1.832, -1.901, -1.978, -2.068, -2.174, -2.325, -2.577, -3.813,
+]
+# fmt: on
 # A ladder slot is a lane's position in its group of eight lanes.
 assert FANOUT == 8
 # The pivot searches stop after this many steps.
@@ -1978,58 +2031,57 @@ def _aligned(logits: torch.Tensor) -> bool:
 
 
 def _program_buffer(logits: torch.Tensor, programs: int, num_sm: int) -> torch.Tensor:
-    """``apply_top_k_top_p_triton``'s buffer, a row a program, from its cache."""
+    """Per-program pivot scratch buffer, cached by ``(device, dtype, vocab_size)``."""
     key = (logits.device, logits.dtype, logits.shape[1])
-    buffer = reference._TRITON_BUFFER_CACHE.get(key)
+    buffer = _BUFFER_CACHE.get(key)
     if buffer is None or buffer.shape[0] < programs:
         size = min(next_power_of_2(programs), num_sm)
         buffer = logits.new_empty((size, logits.shape[1]))
-        reference._TRITON_BUFFER_CACHE[key] = buffer
+        _BUFFER_CACHE[key] = buffer
     return buffer[:programs]
 
 
 def _tables(logits: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
     """The normal CDF and percentile tables, ``(normal_cdf_to_sigma,
-    percentile_to_std)``, from ``apply_top_k_top_p_triton``'s cache."""
-    tables = reference._TRITON_TABLE_CACHE.get(logits.device)
+    percentile_to_std)``, cached per device."""
+    tables = _TABLE_CACHE.get(logits.device)
     if tables is None:
         with gpu_sync_allowed():
             tables = (
-                logits.new_tensor(reference._NORMAL_CDF_TO_SIGMA_TABLE),
-                logits.new_tensor(reference._PERCENTILE_TO_STD_TABLE),
+                logits.new_tensor(_NORMAL_CDF_TO_SIGMA_TABLE),
+                logits.new_tensor(_PERCENTILE_TO_STD_TABLE),
             )
-        reference._TRITON_TABLE_CACHE[logits.device] = tables
+        _TABLE_CACHE[logits.device] = tables
     return tables
 
 
 def _split_workspace(logits: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-    """The split pipeline's ``(stats, parts)``, flat, from its cache."""
-    workspace = reference._TRITON_SPLIT_CACHE.get(logits.device)
+    """The split pipeline's ``(stats, parts)``, flat, cached per device."""
+    workspace = _SPLIT_CACHE.get(logits.device)
     if workspace is None:
         workspace = {
-            "stats": logits.new_empty(
-                (SPLIT_MAX_BATCH * reference._SPLIT_MAX_SPLITS, 4)
-            ),
+            "stats": logits.new_empty((SPLIT_MAX_BATCH * _SPLIT_MAX_SPLITS, 4)),
             "parts": logits.new_empty(
                 (
                     SPLIT_MAX_BATCH,
                     ROUNDS,
-                    reference._SPLIT_MAX_SPLITS,
+                    _SPLIT_MAX_SPLITS,
                     FANOUT,
                     3,
                 )
             ),
         }
-        reference._TRITON_SPLIT_CACHE[logits.device] = workspace
+        _SPLIT_CACHE[logits.device] = workspace
     return workspace["stats"].view(-1), workspace["parts"].view(-1)
 
 
-
 def _spark_topp_split_count(batch_size: int, vocab_size: int, num_sm: int) -> int:
-    try:
-        return reference._topp_split_count(batch_size, vocab_size, num_sm)
-    except TypeError:
-        return _spark_topp_split_count(batch_size, vocab_size, num_sm)
+    splits = 1
+    while splits < _SPLIT_MAX_SPLITS and (
+        splits * 2 * batch_size <= num_sm or splits * 2 * _SPLIT_MIN_SLICE <= vocab_size
+    ):
+        splits *= 2
+    return splits
 
 def _launches(
     rows: int, vocab: int, has_k: bool, has_p: bool, aligned: bool, num_sm: int

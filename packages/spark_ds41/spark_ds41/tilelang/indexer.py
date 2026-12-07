@@ -1163,6 +1163,10 @@ def indexer_score_v41(
     fast_vec128 = (
         use_vec128 and block_P == 64 and D == 128 and threads == 128 and heads == 32
     )
+    if fast_vec128:
+        assert heads % 8 == 0 and heads <= 32, (
+            "even 4-way contrib_bf16 XOR swizzle requires heads in [8, 32] divisible by 8"
+        )
     scale_word0 = page_size * D // 2 // 4
     if not candidates and fast_vec128 and row_group > 0:
         row_blocks = T.ceildiv(rows, row_group)
@@ -2709,6 +2713,10 @@ def indexer_topk_segment_v41(
     segment = _segment_entries(topk)
     key_dtype = T.uint16 if topk <= _LONG_TOPK_MAX else T.int32
     swizzle = topk <= _LONG_TOPK_MAX
+    if swizzle:
+        assert segment % 32 == 0, (
+            "_swizzle_key_idx requires 32-element aligned shared-memory key capacity"
+        )
     segments = tilelang.cdiv(entries, segment)
     assert not final or segments == 1, "a final segment must cover the row"
     per = segment // threads
@@ -3227,6 +3235,9 @@ def indexer_topk_gather32_v41(
     per = entries // threads
     key_dtype = T.uint16
     swizzle = True
+    assert entries % 32 == 0, (
+        "_swizzle_key_idx requires 32-element aligned shared-memory key capacity"
+    )
     rows = T.dynamic("rows")
     threshold, compact = _select_macros(threads, topk, swizzle)
 

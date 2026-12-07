@@ -373,7 +373,9 @@ class SparkModelRunnerMixin:
             "shapes": results,
         }
 
-    def _real_context_pool_layout(self) -> tuple[int, int]:
+    def _real_context_pool_layout(
+        self,
+    ) -> tuple[int, int | tuple[tuple[int, int], ...]]:
         bt = self.block_tables
         num_groups = len(bt.input_block_tables)
         usable = self.kv_cache_config.num_blocks - 1
@@ -381,13 +383,54 @@ class SparkModelRunnerMixin:
             raise ValueError(
                 "real_rows requires at least one KV cache group and non-null block"
             )
-        share = max(usable // num_groups, 1)
-        return usable, share
+        equal_share = max(usable // num_groups, 1)
+        ring_fn = getattr(self, "_ring_kv_groups", None)
+        ring_groups = (
+            ring_fn()
+            if callable(ring_fn)
+            else list(getattr(bt, "_slot_mapping_circular", ()) or ())
+        )
+        if len(ring_groups) != num_groups:
+            return usable, equal_share
+        num_ring = sum(1 for r in ring_groups if r)
+        num_paged = num_groups - num_ring
+        ring_cap = max(64, 1 + 32 + int(getattr(bt, "max_num_reqs", 32) or 32))
+        if num_ring == 0 or num_paged == 0 or equal_share <= ring_cap:
+            return usable, equal_share
+        paged_pool = usable - num_ring * ring_cap
+        paged_share = max(paged_pool // num_paged, 1)
+        if paged_share <= equal_share:
+            return usable, equal_share
+        spans: list[tuple[int, int]] = []
+        base = 0
+        for is_ring in ring_groups:
+            g_share = ring_cap if is_ring else paged_share
+            spans.append((base, g_share))
+            base += g_share
+        return usable, tuple(spans)
+
+    @staticmethod
+    def _real_context_group_share(
+        group: int, share: int | tuple[tuple[int, int], ...]
+    ) -> int:
+        if isinstance(share, tuple):
+            return share[group][1]
+        return share
 
     @staticmethod
     def _real_context_pool_block(
-        group: int, off: int, usable: int, share: int
+        group: int,
+        off: int,
+        usable: int,
+        share: int | tuple[tuple[int, int], ...],
     ) -> int:
+        if isinstance(share, tuple):
+            base, g_share = share[group]
+            if off < 0 or off >= g_share:
+                raise ValueError(
+                    f"real_rows KV block offset {off} exceeds group {group} share {g_share}"
+                )
+            return (base + off) % usable + 1
         if off < 0 or off >= share:
             raise ValueError(
                 f"real_rows KV block offset {off} exceeds group {group} share {share}"
@@ -604,9 +647,10 @@ class SparkModelRunnerMixin:
                 else:
                     total_blocks = min(cdiv(d0 + q0, block_size), table.shape[1])
                     kv_blocks = cdiv(total_blocks, bpk)
-                    if kv_blocks > share:
+                    g_share = self._real_context_group_share(group, share)
+                    if kv_blocks > g_share:
                         raise ValueError(
-                            f"real_rows fill needs {kv_blocks} blocks > group {group} share {share}"
+                            f"real_rows fill needs {kv_blocks} blocks > group {group} share {g_share}"
                         )
                     kv_ids = torch.tensor(
                         [
@@ -639,10 +683,11 @@ class SparkModelRunnerMixin:
             ):
                 device = table.device
                 if ring:
-                    if 1 + num_snapshots + num_reqs > share:
+                    g_share = self._real_context_group_share(group, share)
+                    if 1 + num_snapshots + num_reqs > g_share:
                         raise ValueError(
                             f"real_rows needs {1 + num_snapshots + num_reqs} ring blocks "
-                            f"in group {group}, only {share} available"
+                            f"in group {group}, only {g_share} available"
                         )
                     cols = min(bpk, table.shape[1])
                     for req in range(num_reqs):
@@ -684,10 +729,11 @@ class SparkModelRunnerMixin:
                             table[req, :shared] = hist_k[:shared].to(table.dtype)
                         if tail_blocks > 0:
                             tail_kv = cdiv(tail_blocks, bpk)
-                            if next_off + tail_kv > share:
+                            g_share = self._real_context_group_share(group, share)
+                            if next_off + tail_kv > g_share:
                                 raise ValueError(
                                     f"real_rows needs {next_off + tail_kv} paged blocks "
-                                    f"in group {group}, only {share} available"
+                                    f"in group {group}, only {g_share} available"
                                 )
                             tail_ids = torch.tensor(
                                 [
