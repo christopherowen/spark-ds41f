@@ -1066,6 +1066,9 @@ static void coord_handle_cqe_locked(struct io_uring_cqe *cqe) {
         g_coord.wake_armed = false;
         return;
     }
+    if (tag == 0ull) {
+        return;
+    }
     coord_piece_t *p = (coord_piece_t *)(uintptr_t)tag;
     coord_job_t *j = p->job;
     expert_slot_reader_t *r = j->r;
@@ -1287,7 +1290,7 @@ static int coord_alloc_buf_slot_locked(void *base, size_t len) {
     for (unsigned i = 0; i < COORD_MAX_BUFS; i++) {
         if (!g_coord.buf_used[i]) {
             struct iovec iov = {.iov_base = base, .iov_len = len};
-            __u64 tag = 1ull;
+            __u64 tag = 0ull;
             if (io_uring_register_buffers_update_tag(&g_coord.ring, i, &iov, &tag, 1) == 1) {
                 g_coord.buf_used[i] = true;
                 g_coord.registered_buf_count++;
