@@ -506,6 +506,10 @@ class SparkWorkerMixin:
         empty_storage = torch.empty(
             (0,), dtype=torch.uint8, device=self.device
         ).untyped_storage()
+        with torch.inference_mode():
+            empty_inf_storage = torch.empty(
+                (0,), dtype=torch.uint8, device=self.device
+            ).untyped_storage()
         groups: dict[
             int,
             tuple[
@@ -545,15 +549,20 @@ class SparkWorkerMixin:
                     continue
             for ptr, (nbytes, views) in groups.items():
                 orig_storage = views[0][0].untyped_storage()
-                src = torch.empty((0,), dtype=torch.uint8, device=self.device).set_(
-                    orig_storage
-                )
-                cpu_copy = torch.empty((nbytes,), dtype=torch.uint8, device="cpu")
-                cpu_copy.copy_(src)
+                with torch.inference_mode():
+                    src = torch.empty(
+                        (0,), dtype=torch.uint8, device=self.device
+                    ).set_(orig_storage)
+                    cpu_copy = torch.empty((nbytes,), dtype=torch.uint8, device="cpu")
+                    cpu_copy.copy_(src)
                 snapshots[ptr] = cpu_copy
                 del src, orig_storage
                 for tensor, _, _, _ in views:
-                    tensor.set_(empty_storage, 0, (0,), (1,))
+                    if tensor.is_inference():
+                        with torch.inference_mode():
+                            tensor.set_(empty_inf_storage, 0, (0,), (1,))
+                    else:
+                        tensor.set_(empty_storage, 0, (0,), (1,))
         evac_bytes = sum(nbytes for nbytes, _ in groups.values())
         return evac_bytes, groups, snapshots
 
@@ -573,13 +582,24 @@ class SparkWorkerMixin:
                 cpu_copy = snapshots.pop(ptr, None)
                 if cpu_copy is None:
                     continue
-                restored = torch.empty(
-                    (nbytes,), dtype=torch.uint8, device=self.device
-                )
-                restored.copy_(cpu_copy)
-                restored_storage = restored.untyped_storage()
-                for tensor, orig_offset, shape, stride in views:
-                    tensor.set_(restored_storage, orig_offset, shape, stride)
+                any_inf = any(t.is_inference() for t, _, _, _ in views)
+                if any_inf:
+                    with torch.inference_mode():
+                        restored = torch.empty(
+                            (nbytes,), dtype=torch.uint8, device=self.device
+                        )
+                        restored.copy_(cpu_copy)
+                        restored_storage = restored.untyped_storage()
+                        for tensor, orig_offset, shape, stride in views:
+                            tensor.set_(restored_storage, orig_offset, shape, stride)
+                else:
+                    restored = torch.empty(
+                        (nbytes,), dtype=torch.uint8, device=self.device
+                    )
+                    restored.copy_(cpu_copy)
+                    restored_storage = restored.untyped_storage()
+                    for tensor, orig_offset, shape, stride in views:
+                        tensor.set_(restored_storage, orig_offset, shape, stride)
                 del restored, restored_storage, cpu_copy
             snapshots.clear()
 

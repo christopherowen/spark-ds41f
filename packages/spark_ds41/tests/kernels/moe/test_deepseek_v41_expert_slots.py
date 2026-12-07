@@ -1924,3 +1924,98 @@ def test_pool_bounded_meta_staging_backpressure_bit_exact(tmp_path):
         assert torch.equal(out_pool, out_ref)
     finally:
         pool.close()
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
+def test_pool_prefill_wave_overlap_and_fair_share_retention_bit_exact(tmp_path: Path):
+    from spark_ds41.expert_slots.cache import GlobalExpertSlotPool
+    from spark_ds41.tilelang import linear, moe
+
+    num_experts = 64
+    total_slots = 32
+    topk = 4
+    hidden = 256
+    inter = 128
+
+    w0_raw = _make_random_weights(num_experts, hidden, inter, seed=7101)
+    w1_raw = _make_random_weights(num_experts, hidden, inter, seed=7102)
+
+    ref_plan = moe.MoeExpertsV41Plan(
+        num_experts, topk, hidden, inter, narrow_codes=False, slot_map=False
+    )
+    pool_plan = moe.MoeExpertsV41Plan(
+        num_experts,
+        topk,
+        hidden,
+        inter,
+        num_slots=total_slots,
+        narrow_codes=False,
+        slot_map=True,
+    )
+    ref_plan.declare_kernels()
+    pool_plan.declare_kernels()
+
+    ref_w0 = ref_plan.prepare_weights(*w0_raw)
+    ref_w1 = ref_plan.prepare_weights(*w1_raw)
+    meta = ExpertPackMeta.from_plan(pool_plan)
+    pack0 = pack_layer_experts(
+        tmp_path / "prefill_l0.bin", meta, *pool_plan.prepare_weights(*w0_raw)
+    )
+    pack1 = pack_layer_experts(
+        tmp_path / "prefill_l1.bin", meta, *pool_plan.prepare_weights(*w1_raw)
+    )
+
+    pool = GlobalExpertSlotPool(
+        meta,
+        total_slots=total_slots,
+        half_life_steps=32.0,
+        prefill_protect_rows=8,
+    )
+    try:
+        v0 = pool.register_layer(meta=meta, pack_path=pack0, nowait_decode=False)
+        v1 = pool.register_layer(meta=meta, pack_path=pack1, nowait_decode=False)
+        v0.preload_experts_from_disk(list(range(16)))
+        v1.preload_experts_from_disk(list(range(16)))
+        # Promote v1's preloaded experts with one decode hit step so they represent
+        # active decode working-set slots.
+        for s in range(total_slots):
+            if pool.slot_owner_layer[s] == 1:
+                v1.expert_scores[int(pool.slot_owner_expert[s])] = 2.0
+                pool.slot_score[s] = 2.0
+
+        rows = 32
+        plan_nbytes = moe.workspace_bytes(
+            pool_plan.workspace_specs(rows, torch.int32)
+        )
+        ws_total = (plan_nbytes + 255) // 256 * 256 + rows * topk * hidden * 2
+        ws = torch.empty(ws_total, dtype=torch.uint8, device="cuda")
+
+        x_bf16 = torch.randn(rows, hidden, dtype=torch.bfloat16, device="cuda")
+        x_q = linear.cast_mxfp8(x_bf16)
+        ids = (
+            torch.arange(rows * topk, dtype=torch.int32, device="cuda") % num_experts
+        ).view(rows, topk)
+        tw = torch.softmax(
+            torch.randn(rows, topk, dtype=torch.float32, device="cuda"), dim=-1
+        )
+        shared = torch.randn(rows, hidden, dtype=torch.bfloat16, device="cuda")
+
+        out_p0 = torch.empty(rows, hidden, dtype=torch.bfloat16, device="cuda")
+        out_r0 = torch.empty(rows, hidden, dtype=torch.bfloat16, device="cuda")
+        v0.run(pool_plan, x_q, ids, tw, out_p0, workspace=ws, shared=shared)
+        ref_plan.run(x_q, ids, tw, ref_w0, out_r0, shared=shared)
+        torch.cuda.synchronize()
+        assert torch.equal(out_p0, out_r0)
+
+        # Layer 0 streaming all 64 experts must not wipe out Layer 1's active slots.
+        v1_retained = int((pool.slot_owner_layer == 1).sum())
+        assert v1_retained >= 8, f"expected >= 8 retained slots in v1, got {v1_retained}"
+
+        out_p1 = torch.empty(rows, hidden, dtype=torch.bfloat16, device="cuda")
+        out_r1 = torch.empty(rows, hidden, dtype=torch.bfloat16, device="cuda")
+        v1.run(pool_plan, x_q, ids, tw, out_p1, workspace=ws, shared=shared)
+        ref_plan.run(x_q, ids, tw, ref_w1, out_r1, shared=shared)
+        torch.cuda.synchronize()
+        assert torch.equal(out_p1, out_r1)
+    finally:
+        pool.close()

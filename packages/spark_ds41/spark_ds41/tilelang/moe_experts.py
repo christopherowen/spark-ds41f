@@ -489,8 +489,22 @@ class TileLangExperts(mk.FusedMoEExpertsModular):
         expert_tokens_meta: mk.ExpertTokensMetadata | None,
         activation: MoEActivation,
     ) -> tuple[tuple[int, ...], tuple[int, ...], tuple[int, ...]]:
-        del N, topk, global_num_experts, local_num_experts, expert_tokens_meta
+        del N, global_num_experts, local_num_experts, expert_tokens_meta
         nbytes = _kernels().workspace_bytes(self._plan.workspace_specs(M))
+        slot_cache = getattr(self, "_slot_cache", None)
+        if slot_cache is not None and not getattr(slot_cache, "nowait_decode", False):
+            protect_rows = int(
+                getattr(
+                    getattr(slot_cache, "pool", slot_cache),
+                    "prefill_protect_rows",
+                    24,
+                )
+            )
+            if M > protect_rows:
+                nbytes = (
+                    (nbytes + 255) // 256 * 256
+                    + M * topk * K * torch.bfloat16.itemsize
+                )
         itemsize = self.workspace_dtype(self.output_dtype).itemsize
         return (0,), ((nbytes + itemsize - 1) // itemsize,), (M, K)
 
