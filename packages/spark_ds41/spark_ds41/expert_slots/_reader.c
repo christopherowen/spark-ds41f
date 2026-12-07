@@ -51,6 +51,10 @@
 #define COORD_MAX_INFLIGHT 16u
 #define COORD_MAX_PRED_INFLIGHT 8u
 #define COORD_MAX_PIECES 32u
+#define COORD_MAX_FILES 256u
+#define COORD_MAX_BUFS 1024u
+#define COORD_MAX_REG_CHUNKS 8u
+#define COORD_MAX_CHUNK_BYTES (512ull * 1024ull * 1024ull)
 #define COORD_WAKE_TAG 0xFFFFFFFFFFFFFFFFull
 
 enum {
@@ -125,6 +129,15 @@ typedef struct {
 
     int coord_err;
     char coord_err_msg[256];
+    bool coord_registered;
+    int coord_file_idx;
+    unsigned coord_w13_slots_per_chunk;
+    unsigned coord_w13_num_chunks;
+    int coord_w13_buf_idx[COORD_MAX_REG_CHUNKS];
+    unsigned coord_w2_slots_per_chunk;
+    unsigned coord_w2_num_chunks;
+    int coord_w2_buf_idx[COORD_MAX_REG_CHUNKS];
+    int coord_meta_buf_idx;
 } expert_slot_reader_t;
 
 typedef struct coord_job coord_job_t;
@@ -144,7 +157,7 @@ typedef struct {
     unsigned kind;
     unsigned state;
     bool was_pred;
-    int stage_idx;
+    int buf_idx;
 } coord_piece_t;
 
 struct coord_job {
@@ -175,10 +188,11 @@ typedef struct {
     bool wake_armed;
     struct io_uring ring;
     pthread_t worker;
-    bool buffers_registered;
-    void *stage_bufs[COORD_MAX_INFLIGHT];
-    struct iovec stage_iovs[COORD_MAX_INFLIGHT];
-    uint32_t stage_free_mask;
+    bool files_sparse;
+    bool buffers_sparse;
+    bool file_used[COORD_MAX_FILES];
+    bool buf_used[COORD_MAX_BUFS];
+    unsigned registered_buf_count;
     unsigned total_inflight;
     unsigned pred_inflight;
     coord_job_t *jobs_head;
@@ -922,6 +936,11 @@ static coord_job_t *coord_alloc_job(
     unsigned idx = 0;
 
     /* Role 0: w13 tiles in 2 MiB pieces + w13 meta. */
+    int w13_bidx = -1;
+    if (r->coord_w13_num_chunks > 0 && r->coord_w13_slots_per_chunk > 0) {
+        unsigned ch = dyn_slot / r->coord_w13_slots_per_chunk;
+        if (ch < r->coord_w13_num_chunks) w13_bidx = r->coord_w13_buf_idx[ch];
+    }
     char *w13_buf = r->w13_tiles_base + (size_t)dyn_slot * r->w13_tiles_slot_bytes;
     for (size_t off = 0; off < r->w13_tiles_slot_bytes; off += piece_sz) {
         size_t len = r->w13_tiles_slot_bytes - off;
@@ -933,7 +952,7 @@ static coord_job_t *coord_alloc_job(
         p->offset = base_off + (off_t)off;
         p->kind = KIND_W13_TILES;
         p->state = PIECE_QUEUED;
-        p->stage_idx = -1;
+        p->buf_idx = w13_bidx;
     }
     if (r->w13_meta_aligned_bytes > 0) {
         coord_piece_t *p = &job->pieces[idx++];
@@ -943,13 +962,18 @@ static coord_job_t *coord_alloc_job(
         p->offset = base_off + (off_t)r->w13_tiles_slot_bytes;
         p->kind = KIND_W13_META;
         p->state = PIECE_QUEUED;
-        p->stage_idx = -1;
+        p->buf_idx = r->coord_meta_buf_idx;
     }
     job->w13_end = idx;
     job->next_w13 = 0;
     job->rem_w13 = idx;
 
     /* Role 1: w2 tiles in 2 MiB pieces + w2 meta. */
+    int w2_bidx = -1;
+    if (r->coord_w2_num_chunks > 0 && r->coord_w2_slots_per_chunk > 0) {
+        unsigned ch = dyn_slot / r->coord_w2_slots_per_chunk;
+        if (ch < r->coord_w2_num_chunks) w2_bidx = r->coord_w2_buf_idx[ch];
+    }
     off_t w2_off = base_off + (off_t)r->w13_role_bytes;
     char *w2_buf = r->w2_tiles_base + (size_t)dyn_slot * r->w2_tiles_slot_bytes;
     for (size_t off = 0; off < r->w2_tiles_slot_bytes; off += piece_sz) {
@@ -962,7 +986,7 @@ static coord_job_t *coord_alloc_job(
         p->offset = w2_off + (off_t)off;
         p->kind = KIND_W2_TILES;
         p->state = PIECE_QUEUED;
-        p->stage_idx = -1;
+        p->buf_idx = w2_bidx;
     }
     if (r->w2_meta_aligned_bytes > 0) {
         coord_piece_t *p = &job->pieces[idx++];
@@ -973,7 +997,7 @@ static coord_job_t *coord_alloc_job(
         p->offset = w2_off + (off_t)r->w2_tiles_slot_bytes;
         p->kind = KIND_W2_META;
         p->state = PIECE_QUEUED;
-        p->stage_idx = -1;
+        p->buf_idx = r->coord_meta_buf_idx;
     }
     job->num_pieces = idx;
     job->next_w2 = job->w13_end;
@@ -1050,13 +1074,8 @@ static void coord_handle_cqe_locked(struct io_uring_cqe *cqe) {
     if (p->was_pred && g_coord.pred_inflight > 0) g_coord.pred_inflight--;
     if (j->inflight > 0) j->inflight--;
     p->state = PIECE_DONE;
-    int stage_idx = p->stage_idx;
-    p->stage_idx = -1;
 
     if (res < 0 || (size_t)res != p->nbytes) {
-        if (stage_idx >= 0) {
-            g_coord.stage_free_mask |= (1u << (unsigned)stage_idx);
-        }
         if (!j->abandoned && r->coord_err == 0) {
             r->coord_err = -1;
             if (res < 0) {
@@ -1081,12 +1100,6 @@ static void coord_handle_cqe_locked(struct io_uring_cqe *cqe) {
             }
         }
     } else {
-        if (stage_idx >= 0) {
-            if (!j->abandoned) {
-                memcpy(p->buf, g_coord.stage_bufs[stage_idx], p->nbytes);
-            }
-            g_coord.stage_free_mask |= (1u << (unsigned)stage_idx);
-        }
         r->total_bytes_read += (uint64_t)res;
         if (p->kind == KIND_W13_TILES || p->kind == KIND_W13_META) {
             r->w13_bytes_read += (uint64_t)res;
@@ -1134,25 +1147,20 @@ static void *coord_worker_main(void *arg) {
             if (sqe == NULL) {
                 break;
             }
-            if (g_coord.buffers_registered &&
-                p->nbytes <= COORD_PIECE_BYTES &&
-                g_coord.stage_free_mask != 0u) {
-                unsigned b = (unsigned)__builtin_ctz(g_coord.stage_free_mask);
-                g_coord.stage_free_mask &= ~(1u << b);
-                p->stage_idx = (int)b;
+            int fd_arg = (p->job->r->coord_file_idx >= 0)
+                             ? p->job->r->coord_file_idx
+                             : p->job->r->fd;
+            if (p->buf_idx >= 0) {
                 io_uring_prep_read_fixed(
-                    sqe,
-                    p->job->r->fd,
-                    g_coord.stage_bufs[b],
-                    (unsigned)p->nbytes,
-                    p->offset,
-                    (int)b
+                    sqe, fd_arg, p->buf, (unsigned)p->nbytes, p->offset, p->buf_idx
                 );
             } else {
-                p->stage_idx = -1;
                 io_uring_prep_read(
-                    sqe, p->job->r->fd, p->buf, (unsigned)p->nbytes, p->offset
+                    sqe, fd_arg, p->buf, (unsigned)p->nbytes, p->offset
                 );
+            }
+            if (p->job->r->coord_file_idx >= 0) {
+                sqe->flags |= IOSQE_FIXED_FILE;
             }
             sqe->user_data = (uint64_t)(uintptr_t)p;
             p->state = PIECE_INFLIGHT;
@@ -1235,28 +1243,13 @@ static int coord_ensure_started(char *err_buf, size_t err_cap) {
     g_coord.shutdown = false;
     g_coord.total_inflight = 0;
     g_coord.pred_inflight = 0;
-    g_coord.buffers_registered = false;
-    g_coord.stage_free_mask = 0u;
-    bool stage_ok = true;
-    for (unsigned i = 0; i < COORD_MAX_INFLIGHT; i++) {
-        g_coord.stage_bufs[i] = NULL;
-        if (posix_memalign(&g_coord.stage_bufs[i], 4096u, COORD_PIECE_BYTES) != 0) {
-            stage_ok = false;
-            break;
-        }
-        g_coord.stage_iovs[i].iov_base = g_coord.stage_bufs[i];
-        g_coord.stage_iovs[i].iov_len = COORD_PIECE_BYTES;
-    }
-    if (stage_ok &&
-        io_uring_register_buffers(&g_coord.ring, g_coord.stage_iovs, COORD_MAX_INFLIGHT) == 0) {
-        g_coord.buffers_registered = true;
-        g_coord.stage_free_mask = (1u << COORD_MAX_INFLIGHT) - 1u;
-    } else {
-        for (unsigned i = 0; i < COORD_MAX_INFLIGHT; i++) {
-            free(g_coord.stage_bufs[i]);
-            g_coord.stage_bufs[i] = NULL;
-        }
-    }
+    g_coord.files_sparse =
+        (io_uring_register_files_sparse(&g_coord.ring, COORD_MAX_FILES) == 0);
+    g_coord.buffers_sparse =
+        (io_uring_register_buffers_sparse(&g_coord.ring, COORD_MAX_BUFS) == 0);
+    memset(g_coord.file_used, 0, sizeof(g_coord.file_used));
+    memset(g_coord.buf_used, 0, sizeof(g_coord.buf_used));
+    g_coord.registered_buf_count = 0;
     int pret = pthread_create(&g_coord.worker, NULL, coord_worker_main, NULL);
     if (pret != 0) {
         io_uring_queue_exit(&g_coord.ring);
@@ -1283,6 +1276,112 @@ static void coord_cancel_job_locked(coord_job_t *j) {
             } else {
                 if (j->rem_w2 > 0) j->rem_w2--;
             }
+        }
+    }
+}
+
+static int coord_alloc_buf_slot_locked(void *base, size_t len) {
+    if (!g_coord.buffers_sparse || base == NULL || len == 0) {
+        return -1;
+    }
+    for (unsigned i = 0; i < COORD_MAX_BUFS; i++) {
+        if (!g_coord.buf_used[i]) {
+            struct iovec iov = {.iov_base = base, .iov_len = len};
+            __u64 tag = 1ull;
+            if (io_uring_register_buffers_update_tag(&g_coord.ring, i, &iov, &tag, 1) == 1) {
+                g_coord.buf_used[i] = true;
+                g_coord.registered_buf_count++;
+                return (int)i;
+            }
+            return -1;
+        }
+    }
+    return -1;
+}
+
+static void coord_free_buf_slot_locked(int idx) {
+    if (!g_coord.buffers_sparse || idx < 0 || (unsigned)idx >= COORD_MAX_BUFS) {
+        return;
+    }
+    if (g_coord.buf_used[idx]) {
+        struct iovec iov = {.iov_base = NULL, .iov_len = 0};
+        __u64 tag = 0ull;
+        io_uring_register_buffers_update_tag(&g_coord.ring, (unsigned)idx, &iov, &tag, 1);
+        g_coord.buf_used[idx] = false;
+        if (g_coord.registered_buf_count > 0) {
+            g_coord.registered_buf_count--;
+        }
+    }
+}
+
+static void coord_register_reader_locked(expert_slot_reader_t *r) {
+    if (r->coord_registered) {
+        return;
+    }
+    r->coord_registered = true;
+    r->coord_file_idx = -1;
+    r->coord_meta_buf_idx = -1;
+    r->coord_w13_num_chunks = 0;
+    r->coord_w2_num_chunks = 0;
+    for (unsigned i = 0; i < COORD_MAX_REG_CHUNKS; i++) {
+        r->coord_w13_buf_idx[i] = -1;
+        r->coord_w2_buf_idx[i] = -1;
+    }
+    if (g_coord.files_sparse && r->fd >= 0) {
+        for (unsigned i = 0; i < COORD_MAX_FILES; i++) {
+            if (!g_coord.file_used[i]) {
+                int fd = r->fd;
+                if (io_uring_register_files_update(&g_coord.ring, i, &fd, 1) == 1) {
+                    g_coord.file_used[i] = true;
+                    r->coord_file_idx = (int)i;
+                }
+                break;
+            }
+        }
+    }
+    if (g_coord.buffers_sparse && r->dynamic_slots > 0) {
+        /* Register w13_tiles in slot-aligned <= 512 MiB chunks directly (zero-copy!). */
+        if (r->w13_tiles_slot_bytes > 0) {
+            unsigned spc = (unsigned)(COORD_MAX_CHUNK_BYTES / r->w13_tiles_slot_bytes);
+            if (spc == 0) spc = 1;
+            unsigned nch = (r->dynamic_slots + spc - 1u) / spc;
+            if (nch <= COORD_MAX_REG_CHUNKS) {
+                r->coord_w13_slots_per_chunk = spc;
+                r->coord_w13_num_chunks = nch;
+                for (unsigned c = 0; c < nch; c++) {
+                    unsigned s0 = c * spc;
+                    unsigned cnt = r->dynamic_slots - s0;
+                    if (cnt > spc) cnt = spc;
+                    r->coord_w13_buf_idx[c] = coord_alloc_buf_slot_locked(
+                        r->w13_tiles_base + (size_t)s0 * r->w13_tiles_slot_bytes,
+                        (size_t)cnt * r->w13_tiles_slot_bytes
+                    );
+                }
+            }
+        }
+        /* Register w2_tiles in slot-aligned <= 512 MiB chunks directly (zero-copy!). */
+        if (r->w2_tiles_slot_bytes > 0) {
+            unsigned spc = (unsigned)(COORD_MAX_CHUNK_BYTES / r->w2_tiles_slot_bytes);
+            if (spc == 0) spc = 1;
+            unsigned nch = (r->dynamic_slots + spc - 1u) / spc;
+            if (nch <= COORD_MAX_REG_CHUNKS) {
+                r->coord_w2_slots_per_chunk = spc;
+                r->coord_w2_num_chunks = nch;
+                for (unsigned c = 0; c < nch; c++) {
+                    unsigned s0 = c * spc;
+                    unsigned cnt = r->dynamic_slots - s0;
+                    if (cnt > spc) cnt = spc;
+                    r->coord_w2_buf_idx[c] = coord_alloc_buf_slot_locked(
+                        r->w2_tiles_base + (size_t)s0 * r->w2_tiles_slot_bytes,
+                        (size_t)cnt * r->w2_tiles_slot_bytes
+                    );
+                }
+            }
+        }
+        /* Register meta_staging directly. */
+        size_t meta_bytes = (size_t)r->dynamic_slots * r->meta_slot_stride;
+        if (meta_bytes > 0 && meta_bytes <= COORD_MAX_CHUNK_BYTES) {
+            r->coord_meta_buf_idx = coord_alloc_buf_slot_locked(r->meta_staging, meta_bytes);
         }
     }
 }
@@ -1316,6 +1415,29 @@ static void coord_detach_reader(expert_slot_reader_t *r) {
         }
         if (!any) break;
         pthread_cond_wait(&g_coord.cv, &g_coord.mu);
+    }
+    if (r->coord_registered) {
+        for (unsigned c = 0; c < r->coord_w13_num_chunks; c++) {
+            coord_free_buf_slot_locked(r->coord_w13_buf_idx[c]);
+            r->coord_w13_buf_idx[c] = -1;
+        }
+        for (unsigned c = 0; c < r->coord_w2_num_chunks; c++) {
+            coord_free_buf_slot_locked(r->coord_w2_buf_idx[c]);
+            r->coord_w2_buf_idx[c] = -1;
+        }
+        coord_free_buf_slot_locked(r->coord_meta_buf_idx);
+        r->coord_meta_buf_idx = -1;
+        if (g_coord.files_sparse && r->coord_file_idx >= 0 &&
+            (unsigned)r->coord_file_idx < COORD_MAX_FILES &&
+            g_coord.file_used[r->coord_file_idx]) {
+            int neg = -1;
+            io_uring_register_files_update(
+                &g_coord.ring, (unsigned)r->coord_file_idx, &neg, 1
+            );
+            g_coord.file_used[r->coord_file_idx] = false;
+            r->coord_file_idx = -1;
+        }
+        r->coord_registered = false;
     }
     pthread_mutex_unlock(&g_coord.mu);
 }
@@ -1380,6 +1502,7 @@ static PyObject *coord_submit_impl(PyObject *args, bool is_pred) {
     int oom = 0;
     Py_BEGIN_ALLOW_THREADS
     pthread_mutex_lock(&g_coord.mu);
+    coord_register_reader_locked(r);
     for (unsigned i = 0; i < count; i++) {
         coord_job_t *job = coord_alloc_job(r, reqs[i].expert, (unsigned)reqs[i].dyn_slot, is_pred);
         if (job == NULL) {
@@ -1632,9 +1755,10 @@ static PyObject *py_coord_stats(PyObject *self, PyObject *args) {
     (void)args;
     pthread_mutex_lock(&g_coord.mu);
     PyObject *out = Py_BuildValue(
-        "{s:O,s:O,s:I,s:I,s:K,s:K,s:K,s:K,s:K,s:K}",
+        "{s:O,s:O,s:I,s:I,s:I,s:K,s:K,s:K,s:K,s:K,s:K}",
         "initialized", g_coord.initialized ? Py_True : Py_False,
-        "buffers_registered", g_coord.buffers_registered ? Py_True : Py_False,
+        "buffers_registered", (g_coord.buffers_sparse && g_coord.registered_buf_count > 0) ? Py_True : Py_False,
+        "registered_buf_count", g_coord.registered_buf_count,
         "total_inflight", g_coord.total_inflight,
         "pred_inflight", g_coord.pred_inflight,
         "pieces_demand", (unsigned long long)g_coord.pieces_demand,
