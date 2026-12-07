@@ -784,6 +784,213 @@ def sink_flags(
 
 
 @tilelang.jit(pass_configs=_PASS)
+def quarantine_corrupt_requests_kernel(
+    hidden_dtype: str,
+    has_columns: bool,
+    init_events: bool,
+    num_event_fields: int = 6,
+):
+    """Per-request numerical fault quarantine: inspects active sampled rows
+    ``0 <= r < min(num_sampled[req], logits_n)`` of ``sample_hidden_states`` for
+    non-finite values and (when ``has_columns``) ``columns[logits_indices[row]]``
+    for non-finite values or runaway overflow ``>= runaway_threshold``. Any
+    faulting request's ``events[req, 0]`` is marked ``SinkOutcome.CORRUPTED`` (4)
+    so the scheduler terminates only that request instead of crashing the engine."""
+    num_logits, hidden_size, hidden_stride = T.dynamic(
+        "num_logits, hidden_size, hidden_stride"
+    )
+    cu_len, sampled_len, reqs = T.dynamic("cu_len, sampled_len, reqs")
+
+    if has_columns:
+        tokens, streams = T.dynamic("tokens, streams")
+
+        @T.prim_func
+        def quarantine_with_cols(
+            hidden: T.StridedTensor(
+                (num_logits, hidden_size), (hidden_stride, 1), hidden_dtype
+            ),
+            columns: T.Tensor((tokens, streams), T.float32),
+            logits_indices: T.Tensor((num_logits,), T.int64),
+            cu_num_logits: T.Tensor((cu_len,), T.int32),
+            num_sampled: T.Tensor((sampled_len,), T.int32),
+            events: T.Tensor((reqs, num_event_fields), T.int32),
+            runaway_threshold: T.float32,
+        ):
+            with T.Kernel(reqs, threads=_THREADS) as req:
+                tx = T.get_thread_binding()
+                if init_events and tx == 0:
+                    events[req, 0] = 0
+                    events[req, 1] = 0
+                    events[req, 2] = 0
+                    events[req, 3] = -1
+                    events[req, 4] = 0
+                    events[req, 5] = -1
+                s_bad = T.alloc_shared((_THREADS,), T.int32)
+                s_row = T.alloc_shared((_THREADS,), T.int32)
+                s_mag = T.alloc_shared((_THREADS,), T.float32)
+                start = T.alloc_var(T.int32, init=cu_num_logits[req])
+                logits_n = T.alloc_var(T.int32, init=cu_num_logits[req + 1] - start)
+                sampled_n = T.alloc_var(
+                    T.int32, init=T.max(0, T.min(num_sampled[req], logits_n))
+                )
+                bad = T.alloc_var(T.int32, init=0)
+                first_row = T.alloc_var(T.int32, init=0x7FFFFFFF)
+                max_mag = T.alloc_var(T.float32, init=T.float32(0))
+                for r in T.serial(sampled_n):
+                    row = start + r
+                    for col in T.serial(tx, hidden_size, _THREADS):
+                        h = T.cast(hidden[row, col], T.float32)
+                        if not T.isfinite(h):
+                            bad = 1
+                            first_row = T.min(first_row, r)
+                            max_mag = T.max_value(T.float32)
+                    if tx < streams:
+                        tok = logits_indices[row]
+                        c = columns[tok, tx]
+                        ac = T.abs(c)
+                        if (not T.isfinite(c)) | (ac >= runaway_threshold):
+                            bad = 1
+                            first_row = T.min(first_row, r)
+                            max_mag = T.max(
+                                max_mag,
+                                T.if_then_else(
+                                    T.isfinite(ac), ac, T.max_value(T.float32)
+                                ),
+                            )
+                s_bad[tx] = bad
+                s_row[tx] = first_row
+                s_mag[tx] = max_mag
+                T.sync_threads()
+                for stride in (64, 32, 16, 8, 4, 2, 1):
+                    if tx < stride:
+                        if s_bad[tx + stride] != 0:
+                            s_bad[tx] = 1
+                            s_row[tx] = T.min(s_row[tx], s_row[tx + stride])
+                            s_mag[tx] = T.max(s_mag[tx], s_mag[tx + stride])
+                    T.sync_threads()
+                if (tx == 0) & (s_bad[0] != 0):
+                    events[req, 0] = 4
+                    events[req, 4] = T.if_then_else(
+                        s_mag[0] >= T.float32(2147483647.0),
+                        2147483647,
+                        T.cast(s_mag[0], T.int32),
+                    )
+                    events[req, 5] = s_row[0]
+
+        return quarantine_with_cols
+
+    @T.prim_func
+    def quarantine_no_cols(
+        hidden: T.StridedTensor(
+            (num_logits, hidden_size), (hidden_stride, 1), hidden_dtype
+        ),
+        cu_num_logits: T.Tensor((cu_len,), T.int32),
+        num_sampled: T.Tensor((sampled_len,), T.int32),
+        events: T.Tensor((reqs, num_event_fields), T.int32),
+    ):
+        with T.Kernel(reqs, threads=_THREADS) as req:
+            tx = T.get_thread_binding()
+            if init_events and tx == 0:
+                events[req, 0] = 0
+                events[req, 1] = 0
+                events[req, 2] = 0
+                events[req, 3] = -1
+                events[req, 4] = 0
+                events[req, 5] = -1
+            s_bad = T.alloc_shared((_THREADS,), T.int32)
+            s_row = T.alloc_shared((_THREADS,), T.int32)
+            start = T.alloc_var(T.int32, init=cu_num_logits[req])
+            logits_n = T.alloc_var(T.int32, init=cu_num_logits[req + 1] - start)
+            sampled_n = T.alloc_var(
+                T.int32, init=T.max(0, T.min(num_sampled[req], logits_n))
+            )
+            bad = T.alloc_var(T.int32, init=0)
+            first_row = T.alloc_var(T.int32, init=0x7FFFFFFF)
+            for r in T.serial(sampled_n):
+                row = start + r
+                for col in T.serial(tx, hidden_size, _THREADS):
+                    h = T.cast(hidden[row, col], T.float32)
+                    if not T.isfinite(h):
+                        bad = 1
+                        first_row = T.min(first_row, r)
+            s_bad[tx] = bad
+            s_row[tx] = first_row
+            T.sync_threads()
+            for stride in (64, 32, 16, 8, 4, 2, 1):
+                if tx < stride:
+                    if s_bad[tx + stride] != 0:
+                        s_bad[tx] = 1
+                        s_row[tx] = T.min(s_row[tx], s_row[tx + stride])
+                T.sync_threads()
+            if (tx == 0) & (s_bad[0] != 0):
+                events[req, 0] = 4
+                events[req, 4] = 2147483647
+                events[req, 5] = s_row[0]
+
+    return quarantine_no_cols
+
+
+def quarantine_corrupt_requests(
+    sample_hidden_states: torch.Tensor,
+    columns: torch.Tensor | None,
+    logits_indices: torch.Tensor | None,
+    cu_num_logits: torch.Tensor,
+    num_sampled: torch.Tensor,
+    num_reqs: int,
+    events: torch.Tensor | None,
+    *,
+    runaway_threshold: float = 1.0e8,
+    num_event_fields: int = 6,
+) -> torch.Tensor:
+    """Inspect active sampled rows for NaN/Inf hidden states or runaway residual
+    overflow, writing ``SinkOutcome.CORRUPTED`` (4) into ``events[:, 0]``."""
+    init_events = events is None
+    if events is None:
+        events = torch.empty(
+            (num_reqs, num_event_fields),
+            dtype=torch.int32,
+            device=sample_hidden_states.device,
+        )
+    if num_reqs <= 0 or sample_hidden_states.shape[0] <= 0:
+        if init_events and num_reqs > 0:
+            events.zero_()
+            events[:, 3] = -1
+            events[:, 5] = -1
+        return events
+    if sample_hidden_states.stride(1) != 1:
+        sample_hidden_states = sample_hidden_states.contiguous()
+    has_cols = columns is not None and logits_indices is not None
+    kernel = _kernel(
+        quarantine_corrupt_requests_kernel,
+        _DTYPES[sample_hidden_states.dtype],
+        has_cols,
+        init_events,
+        num_event_fields,
+    )
+    if has_cols:
+        assert columns is not None and logits_indices is not None
+        if not columns.is_contiguous():
+            columns = columns.contiguous()
+        kernel(
+            sample_hidden_states,
+            columns,
+            logits_indices,
+            cu_num_logits,
+            num_sampled,
+            events,
+            float(runaway_threshold),
+        )
+    else:
+        kernel(
+            sample_hidden_states,
+            cu_num_logits,
+            num_sampled,
+            events,
+        )
+    return events
+
+
+@tilelang.jit(pass_configs=_PASS)
 def sink_cut_kernel(logits_dtype: str, drafts_dtype: str, restore: bool):
     """``SinkSampler.cut`` as one kernel, a thread a row ``r`` of the first
     ``num_logits - 1``: row ``r + 1`` holds a draft that row ``r`` verifies unless it
@@ -4222,7 +4429,20 @@ def sink_calls(
     if logits_strides is not None:
         for dtype, stride in logits_strides:
             strides_by_dtype.setdefault(dtype, []).append(stride)
-    calls = [_call(sink_flags_kernel, dead_rows) for dead_rows in (False, True)]
+    calls = [
+        _call(sink_flags_kernel, dead_rows) for dead_rows in (False, True)
+    ] + [
+        _call(
+            quarantine_corrupt_requests_kernel,
+            dtype_name,
+            has_cols,
+            init_ev,
+            num_event_fields,
+        )
+        for dtype_name in ("bfloat16", "float16", "float32")
+        for has_cols in (False, True)
+        for init_ev in (False, True)
+    ]
     if rejection:
         # The cut and its restore, on raw and processed logits and on a rank's
         # vocabulary shard (FP32), with the runner's int32 input ids as drafts; a
@@ -4374,6 +4594,19 @@ def greedy_calls(
         for width, ranks, pairs in rejection
         for dtype in (torch.int32, torch.int64)
     ]
+    if rejection:
+        calls += [
+            _call(
+                quarantine_corrupt_requests_kernel,
+                dtype_name,
+                has_cols,
+                init_ev,
+                6,
+            )
+            for dtype_name in ("bfloat16", "float16", "float32")
+            for has_cols in (False, True)
+            for init_ev in (False, True)
+        ]
     return _unique(calls)
 
 

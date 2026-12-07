@@ -450,34 +450,110 @@ class SparkWorkerMixin:
             torch.accelerator.empty_cache()
             raise
 
+    @staticmethod
+    def _is_sticky_cuda_error(exc: BaseException) -> bool:
+        accel_err = getattr(torch, "AcceleratorError", RuntimeError)
+        if not isinstance(exc, (RuntimeError, accel_err)):
+            return False
+        msg = str(exc)
+        return any(
+            token in msg
+            for token in (
+                "CUDA error",
+                "cudaError",
+                "Sticky error",
+                "device-side assert",
+                "illegal memory access",
+                "unspecified launch failure",
+            )
+        )
+
+    def _cuda_context_has_sticky_error(self) -> bool:
+        device = getattr(self, "device", None)
+        if device is None or getattr(device, "type", None) != "cuda":
+            return False
+        if not torch.cuda.is_available():
+            return False
+        try:
+            torch.cuda.current_stream(device).query()
+            return False
+        except BaseException as exc:
+            if self._is_sticky_cuda_error(exc):
+                return True
+            raise
+
+    def _reset_contiguous_pool_metadata(self) -> None:
+        self._contiguous_pool_anchor = None
+        self._contiguous_pool_bytes = 0
+        self._contiguous_pool_range = (0, 0)
+        self._contiguous_pool_front_clean = False
+        self._contiguous_pool_finalized = True
+        from spark_ds41.direct_io.direct_loader import (
+            set_preallocated_cuda_pool_bytes,
+        )
+
+        set_preallocated_cuda_pool_bytes(0)
+
     def _release_contiguous_cuda_pool(self) -> None:
         """Atomically release the pre-allocated contiguous CUDA pool (evacuating
         and restoring any live tensors inside its address range) so fallback paths
-        such as direct_loader's buddy sponge never double-allocate on top of it."""
+        such as direct_loader's buddy sponge never double-allocate on top of it.
+
+        When the CUDA context already carries a sticky device error during worker
+        teardown, skip GPU tensor evacuation/restoration so ``Worker.shutdown()``
+        exits cleanly without cascading secondary CUDA exceptions or leaked IPC.
+        """
         if (
             getattr(self, "_contiguous_pool_bytes", 0) <= 0
             and getattr(self, "_contiguous_pool_anchor", None) is None
         ):
             return
-        pool_ptr, pool_end = getattr(self, "_contiguous_pool_range", (0, 0))
-        _, evac_groups, evac_snapshots = self._evacuate_tensors_in_pool_range(
-            pool_ptr, pool_end
-        )
-        try:
-            self._contiguous_pool_anchor = None
-            self._contiguous_pool_bytes = 0
-            self._contiguous_pool_range = (0, 0)
-            self._contiguous_pool_front_clean = False
-            self._contiguous_pool_finalized = True
-            from spark_ds41.direct_io.direct_loader import (
-                set_preallocated_cuda_pool_bytes,
+        if self._cuda_context_has_sticky_error():
+            logger.warning(
+                "Skipping contiguous CUDA pool evacuation: CUDA context has a sticky error."
             )
-
-            set_preallocated_cuda_pool_bytes(0)
+            self._reset_contiguous_pool_metadata()
+            return
+        pool_ptr, pool_end = getattr(self, "_contiguous_pool_range", (0, 0))
+        try:
+            _, evac_groups, evac_snapshots = self._evacuate_tensors_in_pool_range(
+                pool_ptr, pool_end
+            )
+        except BaseException as exc:
+            if self._is_sticky_cuda_error(exc):
+                logger.warning(
+                    "Skipping contiguous CUDA pool evacuation after sticky CUDA error: %s",
+                    exc,
+                )
+                self._reset_contiguous_pool_metadata()
+                return
+            raise
+        try:
+            self._reset_contiguous_pool_metadata()
             gc.collect()
             torch.accelerator.empty_cache()
+        except BaseException as exc:
+            if self._is_sticky_cuda_error(exc):
+                logger.warning(
+                    "Ignoring sticky CUDA error while emptying contiguous pool cache: %s",
+                    exc,
+                )
+                evac_snapshots.clear()
+                return
+            raise
         finally:
-            self._restore_evacuated_tensors(evac_groups, evac_snapshots)
+            if evac_snapshots:
+                try:
+                    self._restore_evacuated_tensors(evac_groups, evac_snapshots)
+                except BaseException as exc:
+                    if self._is_sticky_cuda_error(exc):
+                        logger.warning(
+                            "Ignoring sticky CUDA error while restoring evacuated tensors: %s",
+                            exc,
+                        )
+                        evac_snapshots.clear()
+                    else:
+                        raise
 
     def _evacuate_tensors_in_pool_range(
         self, pool_ptr: int, pool_end: int

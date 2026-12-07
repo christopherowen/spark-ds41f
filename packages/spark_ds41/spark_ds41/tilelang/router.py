@@ -528,6 +528,7 @@ def get_moe_topk_gate_forward_kernel_cuda(
                     T.pdl_trigger()
                 T.thread_return()
 
+            row_finite = T.alloc_var(dtype=T.int32, init=1)
             for i in T.unroll(0, num_routed_experts_per_thread // num_vectorize):
                 start_expert_idx = (
                     i * num_vectorize * warp_size + lane_idx * num_vectorize
@@ -547,11 +548,22 @@ def get_moe_topk_gate_forward_kernel_cuda(
                         )
 
                     for j in T.unroll(num_vectorize):
-                        is_finite = T.isfinite(scores_local[i * num_vectorize + j])
-                        T.device_assert(
-                            is_finite,
-                            msg="moe_topk_gate_forward input contains nan or inf!",
-                        )
+                        if not T.isfinite(scores_local[i * num_vectorize + j]):
+                            row_finite = 0
+
+            row_finite = T.warp_reduce_min(row_finite)
+            if row_finite == 0:
+                if lane_idx < num_topk and unmapped_topk_idx_exists:
+                    unmapped_topk_idx[global_token_idx, lane_idx] = -1
+                if lane_idx < num_physical_topk:
+                    topk_idx[global_token_idx, lane_idx] = -1
+                    topk_weights[global_token_idx, lane_idx] = 0.0
+                if scores_exists:
+                    for i in T.serial(lane_idx, num_routed_experts, warp_size):
+                        scores[global_token_idx, i] = 0.0
+                if use_pdl:
+                    T.pdl_trigger()
+                T.thread_return()
 
             for i in T.unroll(
                 0, T.ceildiv(num_routed_experts, num_vectorize * warp_size)
@@ -620,10 +632,12 @@ def get_moe_topk_gate_forward_kernel_cuda(
             topk_sum_var += 1e-20
 
             if lane_idx < num_topk:
-                T.device_assert(topk_idx_var >= 0)
-                topk_score_var = (
-                    topk_score_var / topk_sum_var * routed_scaling_factor
-                )
+                if topk_idx_var < 0:
+                    topk_score_var = 0.0
+                else:
+                    topk_score_var = (
+                        topk_score_var / topk_sum_var * routed_scaling_factor
+                    )
                 if unmapped_topk_idx_exists:
                     unmapped_topk_idx[global_token_idx, lane_idx] = topk_idx_var
             elif lane_idx < num_physical_topk:
@@ -948,8 +962,9 @@ def route_partials(
     inputs are the partials ``P[shards, rows, experts]``, added from shard 0
     as ``splitk_reduce`` adds them. Each round's warp-wide winner takes two
     integer reductions instead of TileKernels' ten shuffles. Non-finite
-    logits are refused once per lane, not once per logit. Rows the routing
-    mask excludes get expert -1 and weight 0, as TileKernels gives them.
+    logits quarantine only that row (expert -1 and weight 0) instead of
+    asserting the device. Rows the routing mask excludes get expert -1 and
+    weight 0, as TileKernels gives them.
     """
     assert num_topk <= _WARP and num_experts % _VECTOR == 0
     per_lane = tilelang.cdiv(tilelang.cdiv(num_experts, _WARP), _VECTOR) * _VECTOR
@@ -1019,9 +1034,12 @@ def route_partials(
                     for j in T.unroll(_VECTOR):
                         if not T.isfinite(scores[i * _VECTOR + j]):
                             finite = False
-            T.device_assert(
-                finite, msg="route_partials: gate logits contain nan or inf"
-            )
+            row_finite = T.warp_reduce_min(T.if_then_else(finite, 1, 0))
+            if row_finite == 0:
+                if lane < num_topk:
+                    topk_idx[row, lane] = -1
+                    topk_weights[row, lane] = 0.0
+                T.thread_return()
 
             for i in T.unroll(0, T.ceildiv(num_experts, _VECTOR * _WARP)):
                 start = i * _VECTOR * _WARP + lane * _VECTOR
