@@ -56,6 +56,7 @@ class CpuAffinityPlan:
     worker_aux_cpus: tuple[int, ...]
     engine_core_cpus: tuple[int, ...]
     api_server_cpus: tuple[int, ...]
+    aux_efficiency_cpus: tuple[int, ...] = ()
 
 
 def parse_cpu_list(spec: str) -> list[int]:
@@ -303,6 +304,18 @@ def partition_cpu_affinity(
     non_nccl_eff = tuple(c for c in efficiency_cpus if c not in nccl_proxy_cpus)
     isolated_eff = tuple(c for c in non_nccl_eff if c not in hot_l3_siblings)
     bg_eff_cpus = isolated_eff if isolated_eff else non_nccl_eff
+    # When VLLM_ROCE_AUX_EFFICIENCY_CORES=1 is explicitly requested on shapes whose
+    # container cpuset exposes only the NCCL proxy efficiency cluster (e.g. 0-4 on
+    # --cpuset-cpus=0-9,15-19), allow worker_aux_cpus to share those non-hot-L3
+    # efficiency cores so Cortex-X925 Cluster 0 (5-9) stays completely thread-free.
+    aux_eff_cpus = (
+        tuple(bg_eff_cpus)
+        if bg_eff_cpus
+        else (
+            tuple(c for c in efficiency_cpus if c not in hot_l3_siblings)
+            or efficiency_cpus
+        )
+    )
 
     n_rem = len(remaining_fast)
     if n_rem >= 5:
@@ -310,7 +323,8 @@ def partition_cpu_affinity(
         # worker_main = (18,) (same L3 cluster 15..19 as proxy=19)
         # engine_core = (17,)
         # api_server_fast = (15, 16) (when n_rem >= 6) or (16,)
-        # worker_aux = (5, 6, 7, 8, 9) (Cluster 0 fast cores)
+        # worker_aux = (5, 6, 7, 8, 9) (Cluster 0 fast cores), or aux_eff_cpus when
+        # VLLM_ROCE_AUX_EFFICIENCY_CORES=1 parks Cluster 0 fast cores in C-state.
         worker_main_cpus = (remaining_fast[-1],)
         engine_core_cpus = (remaining_fast[-2],)
         api_fast_count = 2 if n_rem >= 6 else 1
@@ -321,8 +335,8 @@ def partition_cpu_affinity(
             "yes",
         )
         worker_aux_cpus = (
-            tuple(bg_eff_cpus)
-            if use_eff_aux and bg_eff_cpus
+            tuple(aux_eff_cpus)
+            if use_eff_aux and aux_eff_cpus
             else remaining_fast[:-(2 + api_fast_count)]
         )
         api_server_cpus = tuple(sorted(set(bg_eff_cpus) | set(api_fast)))
@@ -364,6 +378,7 @@ def partition_cpu_affinity(
         worker_aux_cpus=worker_aux_cpus,
         engine_core_cpus=engine_core_cpus,
         api_server_cpus=api_server_cpus,
+        aux_efficiency_cpus=tuple(aux_eff_cpus),
     )
 
 
@@ -388,15 +403,34 @@ def configure_worker_cpu_affinity(
     if raw_proxy in _SYMBOLIC_PROXY_VALUES and plan.proxy_cpus:
         os.environ[ENV_SPARKNET_PROXY_CPU] = format_cpu_list(plan.proxy_cpus)
 
-    if ENV_ENGRAM_CPU_AFFINITY not in os.environ and plan.worker_aux_cpus:
-        os.environ[ENV_ENGRAM_CPU_AFFINITY] = format_cpu_list(plan.worker_aux_cpus)
+    raw_eff = os.environ.get(ENV_ROCE_AUX_EFFICIENCY, "").strip().lower()
+    eff_disabled = raw_eff in ("0", "false", "no", "off")
+    has_expert_offload = False
+    with contextlib.suppress(ValueError):
+        has_expert_offload = (
+            int(os.environ.get("VLLM_DS41_EXPERT_SLOTS", "0") or 0) != 0
+        )
+    park_cluster0 = (
+        bool(plan.aux_efficiency_cpus)
+        and not eff_disabled
+        and not has_expert_offload
+    )
 
-    # Set the worker process mask to worker_aux_cpus while distributed groups and
-    # helper threads (gloo_tcp_loop, pt_nccl_watchdg, pt_tcpstore_uv) spawn so
-    # they inherit worker_aux_cpus instead of the main worker core or proxy core.
-    if plan.worker_aux_cpus:
+    if ENV_ENGRAM_CPU_AFFINITY not in os.environ and plan.worker_aux_cpus:
+        engram_cpus = (
+            plan.worker_aux_cpus[:1] if park_cluster0 else plan.worker_aux_cpus
+        )
+        os.environ[ENV_ENGRAM_CPU_AFFINITY] = format_cpu_list(engram_cpus)
+
+    # Set the worker process mask while distributed groups and helper threads
+    # (gloo_tcp_loop, pt_nccl_watchdg, pt_tcpstore_uv) spawn so they inherit the
+    # parked efficiency cluster when available instead of waking Cortex-X925 cores.
+    init_aux_cpus = (
+        plan.aux_efficiency_cpus if park_cluster0 else plan.worker_aux_cpus
+    )
+    if init_aux_cpus:
         with contextlib.suppress(OSError):
-            os.sched_setaffinity(0, set(plan.worker_aux_cpus))
+            os.sched_setaffinity(0, set(init_aux_cpus))
     return plan
 
 
@@ -422,6 +456,7 @@ def apply_worker_thread_affinity(
     applied: dict[str, tuple[int, ...]] = {}
     task_dir = Path(task_root)
     if task_dir.is_dir():
+        tasks: list[tuple[int, str]] = []
         for entry in sorted(task_dir.iterdir(), key=lambda p: p.name):
             if not entry.name.isdigit():
                 continue
@@ -429,14 +464,41 @@ def apply_worker_thread_affinity(
             comm = ""
             with contextlib.suppress(OSError):
                 comm = (entry / "comm").read_text(encoding="utf-8").strip()
+            tasks.append((tid, comm))
+
+        raw_eff = os.environ.get(ENV_ROCE_AUX_EFFICIENCY, "").strip().lower()
+        eff_disabled = raw_eff in ("0", "false", "no", "off")
+        has_expert_offload = False
+        with contextlib.suppress(ValueError):
+            has_expert_offload = (
+                int(os.environ.get("VLLM_DS41_EXPERT_SLOTS", "0") or 0) != 0
+            )
+        park_cluster0 = (
+            bool(plan.aux_efficiency_cpus)
+            and not eff_disabled
+            and not has_expert_offload
+        )
+        aux_target = (
+            plan.aux_efficiency_cpus if park_cluster0 else plan.worker_aux_cpus
+        )
+        engram_target = (
+            plan.worker_aux_cpus[:1]
+            if (park_cluster0 and plan.worker_aux_cpus)
+            else plan.worker_aux_cpus
+        )
+
+        for tid, comm in tasks:
             if comm == "sparknet-proxy":
                 target = plan.proxy_cpus
                 key = f"sparknet-proxy:{tid}"
             elif tid == main_tid:
                 target = plan.worker_main_cpus
                 key = f"worker-main:{tid}"
+            elif comm == "engram-reader":
+                target = engram_target
+                key = f"engram-reader:{tid}"
             else:
-                target = plan.worker_aux_cpus
+                target = aux_target
                 key = f"{comm or 'worker-aux'}:{tid}"
             if target:
                 with contextlib.suppress(OSError):

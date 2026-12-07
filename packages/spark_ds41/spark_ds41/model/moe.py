@@ -1060,6 +1060,68 @@ class DeepseekV4MoE(nn.Module):
             object.__setattr__(self.experts.routed_experts, "_router_ref", router)
         self.n_local_physical_experts = self.experts.routed_experts.local_num_experts
         self.n_local_experts = self.n_local_physical_experts
+        from spark_ds41.model.placement import resolve_moe_shard_rank
+
+        layer_match = re.search(r"layers\.(\d+)", prefix)
+        self.layer_id = int(layer_match.group(1)) if layer_match is not None else -1
+        moe_shard_rank = (
+            resolve_moe_shard_rank(
+                config, self.layer_id, self.tp_size, self.tp_rank
+            )
+            if (
+                self.tp_size > 1
+                and not self.use_sequence_parallel
+                and self.layer_id >= 0
+            )
+            else self.tp_rank
+        )
+        self._moe_shard_rank = moe_shard_rank
+        if moe_shard_rank != self.tp_rank:
+            routed = getattr(self.experts, "routed_experts", None)
+            if routed is not None:
+                routed.moe_config.moe_parallel_config.tp_rank = moe_shard_rank
+            if self.shared_experts is not None:
+                for proj in (
+                    self.shared_experts.gate_up_proj,
+                    self.shared_experts.down_proj,
+                ):
+                    proj.tp_rank = moe_shard_rank
+                    for param in proj.parameters():
+                        param.tp_rank = moe_shard_rank
+        orig_moe_inter = int(
+            getattr(
+                config,
+                "original_moe_intermediate_size",
+                config.moe_intermediate_size,
+            )
+        )
+        padded_per_rank = (
+            config.moe_intermediate_size // self.tp_size
+            if self.tp_size > 1 and not self.use_sequence_parallel
+            else config.moe_intermediate_size
+        )
+        real_per_rank = (
+            max(
+                0,
+                min(
+                    orig_moe_inter - moe_shard_rank * padded_per_rank,
+                    padded_per_rank,
+                ),
+            )
+            if self.tp_size > 1 and not self.use_sequence_parallel
+            else padded_per_rank
+        )
+        self.padded_intermediate_per_rank = padded_per_rank
+        self.real_intermediate_per_rank = real_per_rank
+        self._zero_ffn_shard = False
+        self._trimmed_padded_moe = False
+        if (
+            real_per_rank < padded_per_rank
+            and getattr(self.experts, "routed_experts", None) is not None
+        ):
+            object.__setattr__(
+                self.experts.routed_experts, "_real_intermediate_size", real_per_rank
+            )
 
     def forward(
         self,
@@ -1125,6 +1187,122 @@ class DeepseekV4MoE(nn.Module):
 
         return final_hidden_states.view(org_shape)
 
+    def trim_padded_moe(self) -> None:
+        """Drop trailing zero-padded MoE and shared-expert columns on uneven TP ranks,
+        and mark trailing 0-column shards (e.g. TP7 rank 6) for full FFN fast-skip."""
+        if (
+            self.use_mega_moe
+            or self.use_sequence_parallel
+            or getattr(self, "_trimmed_padded_moe", False)
+        ):
+            return
+        padded_per_rank = getattr(self, "padded_intermediate_per_rank", 0)
+        real_per_rank = getattr(self, "real_intermediate_per_rank", padded_per_rank)
+        if not (0 <= real_per_rank < padded_per_rank):
+            return
+        self._trimmed_padded_moe = True
+        from spark_ds41.tilelang.gemm import unpack_weight_tiles
+        from spark_ds41.tilelang.linear import _block32_scale_words
+
+        shared = self.shared_experts
+        if real_per_rank == 0:
+            self._zero_ffn_shard = True
+            if shared is not None:
+                gu, dn = shared.gate_up_proj, shared.down_proj
+                k_gu = int(gu.weight.shape[1])
+                n_dn = int(dn.weight.shape[0])
+                dev = gu.weight.device
+                gu.tilelang_weight_packed = False
+                dn.tilelang_weight_packed = False
+                gu.weight = nn.Parameter(
+                    torch.empty((0, k_gu), dtype=gu.weight.dtype, device=dev),
+                    requires_grad=False,
+                )
+                gu.weight_scale_inv = nn.Parameter(
+                    torch.empty(
+                        (0, k_gu // 32), dtype=gu.weight_scale_inv.dtype, device=dev
+                    ),
+                    requires_grad=False,
+                )
+                gu.output_size_per_partition = 0
+                gu.logical_widths = [0, 0]
+                if hasattr(gu, "tilelang_weight_sf"):
+                    _block32_scale_words(gu)
+                dn.weight = nn.Parameter(
+                    torch.empty((n_dn, 0), dtype=dn.weight.dtype, device=dev),
+                    requires_grad=False,
+                )
+                dn.weight_scale_inv = nn.Parameter(
+                    torch.empty(
+                        (n_dn // 32, 0), dtype=dn.weight_scale_inv.dtype, device=dev
+                    ),
+                    requires_grad=False,
+                )
+                dn.input_size_per_partition = 0
+                if hasattr(dn, "tilelang_weight_sf"):
+                    _block32_scale_words(dn)
+                if hasattr(shared.act_fn, "width"):
+                    shared.act_fn.width = None
+                if dev.type == "cuda" and torch.cuda.is_available():
+                    torch.cuda.empty_cache()
+            return
+
+        if shared is None or self.n_shared_experts <= 0:
+            return
+        real_shared = real_per_rank * self.n_shared_experts
+        padded_shared = padded_per_rank * self.n_shared_experts
+        if real_shared <= 0 or real_shared >= padded_shared or real_shared % 64 != 0:
+            return
+
+        gu, dn = shared.gate_up_proj, shared.down_proj
+        if getattr(gu, "tilelang_weight_packed", False):
+            w_gu = unpack_weight_tiles(gu.tilelang_weight, *gu.weight.shape)
+            gu.tilelang_weight_packed = False
+        else:
+            w_gu = gu.weight
+        sf_gu = gu.weight_scale_inv
+        w_gu_trim = torch.cat(
+            (w_gu[:real_shared], w_gu[padded_shared : padded_shared + real_shared]),
+            dim=0,
+        ).contiguous()
+        sf_gu_trim = torch.cat(
+            (
+                sf_gu[: real_shared // 32],
+                sf_gu[padded_shared // 32 : (padded_shared + real_shared) // 32],
+            ),
+            dim=0,
+        ).contiguous()
+        del w_gu, sf_gu
+        gu.weight = nn.Parameter(w_gu_trim, requires_grad=False)
+        gu.weight_scale_inv = nn.Parameter(sf_gu_trim, requires_grad=False)
+        gu.output_size_per_partition = 2 * real_shared
+        gu.logical_widths = [real_shared, real_shared]
+        # Keep single-loop K reduction (shards=1) so trimmed gate_up_proj matches
+        # the untrimmed 1-shard accumulation order bit for bit (e.g. 512x5120 on TP5).
+        gu._tilelang_split_override = {}
+        if hasattr(gu, "tilelang_weight_sf"):
+            _block32_scale_words(gu, split_override={})
+
+        if getattr(dn, "tilelang_weight_packed", False):
+            w_dn = unpack_weight_tiles(dn.tilelang_weight, *dn.weight.shape)
+            dn.tilelang_weight_packed = False
+        else:
+            w_dn = dn.weight
+        sf_dn = dn.weight_scale_inv
+        w_dn_trim = w_dn[:, :real_shared].contiguous()
+        sf_dn_trim = sf_dn[:, : real_shared // 32].contiguous()
+        del w_dn, sf_dn
+        dn.weight = nn.Parameter(w_dn_trim, requires_grad=False)
+        dn.weight_scale_inv = nn.Parameter(sf_dn_trim, requires_grad=False)
+        dn.input_size_per_partition = real_shared
+        if hasattr(dn, "tilelang_weight_sf"):
+            _block32_scale_words(dn)
+
+        if hasattr(shared.act_fn, "width"):
+            shared.act_fn.width = real_shared
+        if gu.weight.is_cuda and torch.cuda.is_available():
+            torch.cuda.empty_cache()
+
     def _forward_fused_moe(
         self,
         hidden_states: torch.Tensor,
@@ -1132,6 +1310,54 @@ class DeepseekV4MoE(nn.Module):
         reduce_scatter_rows: int | None = None,
     ) -> torch.Tensor:
         org_shape = hidden_states.shape
+        if getattr(self, "_zero_ffn_shard", False):
+            from vllm.distributed import (
+                tensor_model_parallel_all_reduce,
+                tensor_model_parallel_reduce_scatter,
+            )
+            from spark_ds41.tilelang import columns
+            from spark_ds41.tilelang.router import provided_routes
+
+            flat = hidden_states.reshape(-1, self.hidden_size)
+            provided_routes(flat)
+            rows = flat.shape[0]
+            _hook = getattr(self.experts, "_l2_prefetch_pre_reduce_hook", None)
+            if reduce_scatter_rows is not None:
+                _reduce = getattr(self.experts, "_sp_project_reduce_scatter_hook", None)
+                if _reduce is not None:
+                    return _reduce(
+                        lambda start, stop, rows_out: columns.zero_(rows_out),
+                        rows,
+                        reduce_scatter_rows,
+                        (self.hidden_size,),
+                        hidden_states.dtype,
+                        hidden_states.device,
+                        None if _hook is None else lambda: _hook(rows),
+                    )
+                states = torch.empty(
+                    (reduce_scatter_rows, self.hidden_size),
+                    dtype=hidden_states.dtype,
+                    device=hidden_states.device,
+                )
+                if reduce_scatter_rows:
+                    columns.zero_(states)
+                if _hook is not None:
+                    _hook(rows)
+                if self.tp_size <= 1:
+                    return states
+                return tensor_model_parallel_reduce_scatter(states, dim=0)
+            local = torch.empty(
+                (rows, self.hidden_size),
+                dtype=hidden_states.dtype,
+                device=hidden_states.device,
+            )
+            if rows:
+                columns.zero_(local)
+            if _hook is not None:
+                _hook(rows)
+            if self.tp_size > 1:
+                local = tensor_model_parallel_all_reduce(local)
+            return local.view(org_shape)
         if reduce_scatter_rows is not None:
             return self.experts(
                 hidden_states=hidden_states,

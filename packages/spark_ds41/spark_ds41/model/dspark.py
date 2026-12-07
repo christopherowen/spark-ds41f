@@ -574,6 +574,8 @@ class DSparkDeepseekV4Model(nn.Module):
             if hasattr(self.main_norm, "with_cast"):
                 self.main_norm.with_cast = True
             prepare.declare(warm=lambda: _warm_casts(self.hidden_size))
+        elif hasattr(self.main_norm, "with_cast"):
+            self.main_norm.with_cast = False
 
     def embed_input_ids(self, input_ids: torch.Tensor) -> torch.Tensor:
         assert self.embed_tokens is not None
@@ -642,6 +644,8 @@ class DSparkDeepseekV4Model(nn.Module):
         """
         cached_cast = getattr(self, "_context_main_cast", None)
         self._context_main_cast = None
+        if not self._context_kv_projections:
+            return
         if (
             cached_cast is not None
             and cached_cast.rows.data_ptr() == main_x.data_ptr()
@@ -712,10 +716,16 @@ class DSparkDeepseekV4Model(nn.Module):
                     a0.swa_cache_layer.block_size,
                 )
                 return
-        for layer, kv_raw, slot_mapping in zip(self.layers, kv_raws, slot_list):
+        active_indices = getattr(
+            self,
+            "_context_kv_layer_indices",
+            tuple(range(len(self.layers))),
+        )
+        for idx, kv_raw in zip(active_indices, kv_raws):
+            slot_mapping = slot_list[idx]
             if slot_mapping is None:
                 continue
-            attn = layer.attn
+            attn = self.layers[idx].attn
             if hasattr(attn, "insert_raw_context_kv"):
                 attn.insert_raw_context_kv(kv_raw, context_positions, slot_mapping)
             else:
@@ -1261,8 +1271,11 @@ class DSparkDeepseekV4ForCausalLM(nn.Module):
         tp_size = get_tensor_model_parallel_world_size()
         tp_rank = get_tensor_model_parallel_rank()
         n_local_head = self.config.num_attention_heads // tp_size
-        head_start = n_local_head * tp_rank
-        head_end = n_local_head * (tp_rank + 1)
+        attn_sink_shard_ranks = {
+            f"{mod_name}.attn_sink": getattr(mod, "_attn_shard_rank", tp_rank)
+            for mod_name, mod in self.named_modules()
+            if hasattr(mod, "_attn_shard_rank")
+        }
 
         for name, loaded_weight in weights:
             mapped = self._remap_dspark_name(name)
@@ -1332,7 +1345,10 @@ class DSparkDeepseekV4ForCausalLM(nn.Module):
                 break
             else:
                 if "attn_sink" in name:
-                    narrow = loaded_weight[head_start:head_end]
+                    sink_rank = attn_sink_shard_ranks.get(name, tp_rank)
+                    sink_start = n_local_head * sink_rank
+                    sink_end = n_local_head * (sink_rank + 1)
+                    narrow = loaded_weight[sink_start:sink_end]
                     copy_weight(params_dict[name][: narrow.shape[0]], narrow)
                     loaded_params.add(name)
                     continue
@@ -1366,8 +1382,18 @@ class DSparkDeepseekV4ForCausalLM(nn.Module):
             )
         for layer in self.model.layers:
             layer.attn.setup_wo_projection()
+            if hasattr(layer.ffn, "trim_padded_moe"):
+                layer.ffn.trim_padded_moe()
+        active_kv_layers = [
+            (idx, _context_kv_projection(layer.attn))
+            for idx, layer in enumerate(self.model.layers)
+            if getattr(layer.attn, "n_local_heads", 1) > 0
+        ]
+        self.model._context_kv_layer_indices = tuple(
+            idx for idx, _ in active_kv_layers
+        )
         self.model._context_kv_projections = [
-            _context_kv_projection(layer.attn) for layer in self.model.layers
+            proj for _, proj in active_kv_layers
         ]
         self.model._grouped_context_kv_projection = _grouped_context_kv_projection(
             self.model._context_kv_projections

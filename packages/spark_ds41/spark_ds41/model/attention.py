@@ -599,6 +599,17 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
             reduce_results=False,
         )
         self.wo_b.quant_method = _WOProjectionWeightMethod(self.wo_b.quant_method)
+        from spark_ds41.model.placement import resolve_attention_shard_rank
+
+        phys_tp_rank = get_tensor_model_parallel_rank() if tp > 1 else 0
+        self._attn_shard_rank = resolve_attention_shard_rank(
+            hf, self.layer_id, tp, phys_tp_rank
+        )
+        if self._attn_shard_rank != phys_tp_rank:
+            for linear in (self.wq_b, self.wo_a, self.wo_b):
+                linear.tp_rank = self._attn_shard_rank
+                for param in linear.parameters():
+                    param.tp_rank = self._attn_shard_rank
         if getattr(hf, "original_num_attention_heads", hf.num_attention_heads) != (
             hf.num_attention_heads
         ):
@@ -1493,23 +1504,25 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
 
                 def finish_front() -> None:
                     wait_front()
+                    if getattr(self, "n_local_heads", 1) > 0:
+                        write_swa_records(
+                            swa_records,
+                            swa_cache,
+                            swa.slot_mapping[: sp_rows.num_tokens],
+                            page_size=self.swa_cache_layer.block_size,
+                        )
+            else:
+                q_cast, swa_records, *comp_gathered_list = sp_rows.gather_mxfp8(
+                    local_q_cast, local_records, *comp_locals
+                )
+                comp_gathered = tuple(comp_gathered_list)
+                if getattr(self, "n_local_heads", 1) > 0:
                     write_swa_records(
                         swa_records,
                         swa_cache,
                         swa.slot_mapping[: sp_rows.num_tokens],
                         page_size=self.swa_cache_layer.block_size,
                     )
-            else:
-                q_cast, swa_records, *comp_gathered_list = sp_rows.gather_mxfp8(
-                    local_q_cast, local_records, *comp_locals
-                )
-                comp_gathered = tuple(comp_gathered_list)
-                write_swa_records(
-                    swa_records,
-                    swa_cache,
-                    swa.slot_mapping[: sp_rows.num_tokens],
-                    page_size=self.swa_cache_layer.block_size,
-                )
             if comp_gathered:
                 self.compressor._prefetched_sp_gathered = comp_gathered
             return (
@@ -1550,7 +1563,14 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
         from spark_ds41.tilelang.linear import empty_mxfp8
 
         rows = qr_kv.shape[0]
-        if rows == 0 or is_breakable_cudagraph_enabled():
+        if (
+            rows == 0
+            or is_breakable_cudagraph_enabled()
+            or (
+                getattr(self, "n_local_heads", 1) == 0
+                and rows > getattr(self, "DECODE_CHUNK", 128)
+            )
+        ):
             return None
         metadata = get_forward_context().attn_metadata
         if not isinstance(metadata, dict):
@@ -1578,10 +1598,49 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
         )
         return qr, kv, q_cast
 
+    def _skips_local_decode_wqa_wkv(self) -> bool:
+        """Whether a 0-head pure-SWA layer skips fused_wqa_wkv at decode rows."""
+        return (
+            getattr(self, "n_local_heads", 1) == 0
+            and self.indexer is None
+            and self.compressor is None
+            and (
+                getattr(self.fused_wqa_wkv, "tp_size", 1) <= 1
+                or not getattr(self.fused_wqa_wkv, "gather_output", False)
+            )
+        )
+
     def _forward(self, positions, hidden_states):
         if not self._ready:
             raise RuntimeError("V4.1 attention metadata is not prepared")
         sp_rows = sp_prefill.current()
+        if (
+            sp_rows is None
+            and getattr(self, "n_local_heads", 1) == 0
+            and self.indexer is None
+            and self.compressor is None
+        ):
+            from spark_ds41.tilelang.gemm import DECODE_ROWS
+
+            rows = hidden_states.shape[0]
+            in_dtype, in_device = hidden_states.dtype, hidden_states.device
+            wqa = self.fused_wqa_wkv
+            needs_wqa_collective = (
+                getattr(wqa, "tp_size", 1) > 1
+                and getattr(wqa, "gather_output", False)
+                and (
+                    type(wqa) is not _PaddedMergedColumnParallelLinear
+                    or rows <= DECODE_ROWS
+                )
+            )
+            if needs_wqa_collective:
+                _ = wqa(hidden_states)
+            del hidden_states
+            output = torch.empty((rows, 0, 512), dtype=in_dtype, device=in_device)
+            metadata = get_forward_context().attn_metadata
+            if isinstance(metadata, dict) and self.swa_cache_layer.prefix in metadata:
+                self.forward_mqa(output, None, positions, output)
+            return self._o_proj(output, sp_rows=None)
         index_weights = None
         pre_index_query = None
         finish_front = None
@@ -1647,9 +1706,14 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
                     qr_kv, _ = self.fused_wqa_wkv(hidden_states)
                 del gathered
                 hidden_states = None
-                qr, kv = qr_kv.split((self.q_lora_rank, 512), dim=-1)
-                del qr_kv
-                qr, kv = self.q_norm(qr), self.kv_norm(kv)
+                if getattr(self, "n_local_heads", 1) > 0:
+                    qr, kv = qr_kv.split((self.q_lora_rank, 512), dim=-1)
+                    del qr_kv
+                    qr, kv = self.q_norm(qr), self.kv_norm(kv)
+                else:
+                    qr = self.q_norm(qr_kv[:, : self.q_lora_rank])
+                    kv = None
+                    del qr_kv
         else:
             gathered = None
             if sp_rows is not None:
@@ -1663,9 +1727,14 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
             del gathered
             front = self._front(qr_kv, positions)
             if front is None:
-                qr, kv = qr_kv.split((self.q_lora_rank, 512), dim=-1)
-                del qr_kv
-                qr, kv = self.q_norm(qr), self.kv_norm(kv)
+                if getattr(self, "n_local_heads", 1) > 0:
+                    qr, kv = qr_kv.split((self.q_lora_rank, 512), dim=-1)
+                    del qr_kv
+                    qr, kv = self.q_norm(qr), self.kv_norm(kv)
+                else:
+                    qr = self.q_norm(qr_kv[:, : self.q_lora_rank])
+                    kv = None
+                    del qr_kv
             else:
                 del qr_kv
         if front is None:
@@ -1729,7 +1798,7 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
         else:
             if not overlap_decode and not defer_q and self.n_local_heads > 0:
                 q = self._rope(q, positions, "q")
-            if not front_wrote_kv:  # the front's kernel wrote the record
+            if not front_wrote_kv and getattr(self, "n_local_heads", 1) > 0:
                 self._cache_context_kv(kv, positions)
             if overlap_decode:
                 index_query = self._forward_decode_overlapped(
@@ -2030,6 +2099,14 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
         finish_front=None,
     ):
         pending_aux = self.__dict__.pop("_pending_decode_aux", None)
+        if (
+            getattr(self, "n_local_heads", 1) == 0
+            and self.indexer is None
+            and pending_aux is None
+        ):
+            if finish_front is not None:
+                finish_front()
+            return output
         metadata = get_forward_context().attn_metadata
         swa = self._query_metadata(metadata[self.swa_cache_layer.prefix])
         mode = "decode" if swa.is_decode else "extend"
@@ -2580,9 +2657,13 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
         if orig_groups >= self.n_groups:
             return
         tp_size = get_tensor_model_parallel_world_size()
-        tp_rank = get_tensor_model_parallel_rank()
+        shard_rank = getattr(
+            self, "_attn_shard_rank", get_tensor_model_parallel_rank()
+        )
         padded_groups = self.n_groups // tp_size
-        real_groups = max(0, min(orig_groups - tp_rank * padded_groups, padded_groups))
+        real_groups = max(
+            0, min(orig_groups - shard_rank * padded_groups, padded_groups)
+        )
         groups = self.n_local_groups
         if groups > 0:
             self._heads_per_group = self.n_local_heads // groups
@@ -2662,6 +2743,8 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
 
         self.n_local_groups = real_groups
         self.n_local_heads = real_heads
+        if self.wq_b.weight.is_cuda and torch.cuda.is_available():
+            torch.cuda.empty_cache()
 
     def _sp_wo_rank_groups(self) -> tuple[int, ...]:
         """Trimmed WO group counts per TP rank on SP-capable attention layers."""
@@ -2682,8 +2765,13 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
         padded_groups = n_groups // tp_size
         if orig_groups >= n_groups:
             return (self.n_local_groups,) * tp_size
+        from spark_ds41.model.placement import attention_layer_permutation
+
+        perm = attention_layer_permutation(
+            hf, getattr(self, "layer_id", -1), tp_size
+        )
         return tuple(
-            max(0, min(orig_groups - r * padded_groups, padded_groups))
+            max(0, min(orig_groups - perm[r] * padded_groups, padded_groups))
             for r in range(tp_size)
         )
 

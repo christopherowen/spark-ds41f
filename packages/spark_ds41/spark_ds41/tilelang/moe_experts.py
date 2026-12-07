@@ -108,6 +108,7 @@ class TileLangExperts(mk.FusedMoEExpertsModular):
     ):
         super().__init__(moe_config, quant_config)
         self._plan = None
+        self._is_zero_shard = False
         # The 64-wide K tails of each GEMM's tile-major weights (None without one).
         self._tails: tuple[torch.Tensor | None, ...] = (None, None)
         # 2-bit scale codes (contiguous uint8, tile order) and the per-expert
@@ -234,6 +235,87 @@ class TileLangExperts(mk.FusedMoEExpertsModular):
             raise ValueError("TileLang MoE applies route weights inside the experts")
         moe = _kernels()
         w13, w2 = layer.w13_weight, layer.w2_weight  # [E, 2I, H/2], [E, H, I/2]
+        slot_cfg = getattr(layer, "slot_cache_config", None)
+        real_inter = getattr(layer, "_real_intermediate_size", None)
+        padded_inter = int(w2.shape[2] * 2)
+        if real_inter is not None and 0 <= int(real_inter) < padded_inter:
+            real_inter = int(real_inter)
+            if real_inter == 0:
+                device = torch.device("cpu") if w13.is_meta else w13.device
+                w13_dt = w13.dtype
+                s13_dt = layer.w13_weight_scale.dtype
+                w2_dt = w2.dtype
+                s2_dt = layer.w2_weight_scale.dtype
+                num_e = int(w13.shape[0])
+                hidden = int(w2.shape[1])
+                del w13, w2
+                layer.slot_cache_config = None
+                self._is_zero_shard = True
+                self._plan = None
+                self._slot_cache = None
+                self._tails = (None, None)
+                self._bases = (None, None)
+                self._codes_2bit = (None, None)
+                self._narrow = (None, None)
+                self.moe_config.intermediate_size_per_partition = 0
+                replace_parameter(
+                    layer,
+                    "w13_weight",
+                    torch.empty((num_e, 0, hidden // 2), dtype=w13_dt, device=device),
+                )
+                replace_parameter(
+                    layer,
+                    "w13_weight_scale",
+                    torch.empty((num_e, 0, hidden // 32), dtype=s13_dt, device=device),
+                )
+                replace_parameter(
+                    layer,
+                    "w2_weight",
+                    torch.empty((num_e, hidden, 0), dtype=w2_dt, device=device),
+                )
+                replace_parameter(
+                    layer,
+                    "w2_weight_scale",
+                    torch.empty((num_e, hidden, 0), dtype=s2_dt, device=device),
+                )
+                self.quant_config._w1.scale = layer.w13_weight_scale
+                self.quant_config._w2.scale = layer.w2_weight_scale
+                if device.type == "cuda" and torch.cuda.is_available():
+                    torch.cuda.empty_cache()
+                return
+            # _grouped_fp8_fp4_gemm requires down-GEMM K >= 128 and divisible by 64.
+            trimmed_inter = max(
+                2 * _K_ALIGN, ((real_inter + _K_ALIGN - 1) // _K_ALIGN) * _K_ALIGN
+            )
+            if trimmed_inter < padded_inter and slot_cfg is None and not w13.is_meta:
+                s13 = layer.w13_weight_scale
+                s2 = layer.w2_weight_scale
+                w13_trim = torch.cat(
+                    (
+                        w13[:, :trimmed_inter],
+                        w13[:, padded_inter : padded_inter + trimmed_inter],
+                    ),
+                    dim=1,
+                ).contiguous()
+                s13_trim = torch.cat(
+                    (
+                        s13[:, :trimmed_inter],
+                        s13[:, padded_inter : padded_inter + trimmed_inter],
+                    ),
+                    dim=1,
+                ).contiguous()
+                w2_trim = w2[:, :, : trimmed_inter // 2].contiguous()
+                s2_trim = s2[:, :, : trimmed_inter // 32].contiguous()
+                del w13, w2, s13, s2
+                replace_parameter(layer, "w13_weight", w13_trim)
+                replace_parameter(layer, "w13_weight_scale", s13_trim)
+                replace_parameter(layer, "w2_weight", w2_trim)
+                replace_parameter(layer, "w2_weight_scale", s2_trim)
+                self.moe_config.intermediate_size_per_partition = trimmed_inter
+                w13, w2 = layer.w13_weight, layer.w2_weight
+                del w13_trim, s13_trim, w2_trim, s2_trim
+                if w13.is_cuda and torch.cuda.is_available():
+                    torch.cuda.empty_cache()
         limit = self.quant_config.gemm1_clamp_limit
         router = getattr(layer, "router", None) or getattr(layer, "_router_ref", None)
         idx_dtype = getattr(router, "indices_dtype", None)
@@ -242,7 +324,6 @@ class TileLangExperts(mk.FusedMoEExpertsModular):
         max_rows = getattr(router, "max_rows", None)
         if max_rows is None:
             max_rows = getattr(layer, "_router_max_rows", None)
-        slot_cfg = getattr(layer, "slot_cache_config", None)
         global_pool = slot_cfg.get("global_pool") if slot_cfg is not None else None
         plan_kw = (
             {
@@ -456,6 +537,11 @@ class TileLangExperts(mk.FusedMoEExpertsModular):
     def declare_kernels(self) -> None:
         """Declare the plan's kernels (the layer's MoE method calls this after
         loading, when the worker prepares kernels)."""
+        if self._is_zero_shard:
+            from spark_ds41.tilelang import columns, prepare
+
+            prepare.declare(lambda: [prepare.call(columns.zero_packs_kernel)])
+            return
         self._plan.declare_kernels()
 
     # -- execution ----------------------------------------------------------
@@ -468,8 +554,16 @@ class TileLangExperts(mk.FusedMoEExpertsModular):
         topk_ids: torch.Tensor,
     ) -> tuple[int, int, int, int, int]:
         # The weights are tile-major; report the logical geometry.
-        plan = self._plan
         tokens = int(a1.shape[0] if a1.ndim == 2 else a1.shape[1])
+        if self._is_zero_shard:
+            return (
+                int(self.moe_config.num_experts),
+                tokens,
+                0,
+                int(self.moe_config.hidden_dim),
+                int(topk_ids.shape[1]),
+            )
+        plan = self._plan
         return (
             plan.num_experts,
             tokens,
@@ -490,6 +584,8 @@ class TileLangExperts(mk.FusedMoEExpertsModular):
         activation: MoEActivation,
     ) -> tuple[tuple[int, ...], tuple[int, ...], tuple[int, ...]]:
         del N, topk, global_num_experts, local_num_experts, expert_tokens_meta
+        if self._is_zero_shard:
+            return (0,), (1,), (M, K)
         nbytes = _kernels().workspace_bytes(self._plan.workspace_specs(M))
         itemsize = self.workspace_dtype(self.output_dtype).itemsize
         return (0,), ((nbytes + itemsize - 1) // itemsize,), (M, K)
@@ -521,6 +617,24 @@ class TileLangExperts(mk.FusedMoEExpertsModular):
             raise TypeError("TileLang MoE topk_weights must be contiguous float32")
         if not topk_ids.is_contiguous():
             raise TypeError("TileLang MoE topk_ids must be contiguous")
+        if self._is_zero_shard:
+            from spark_ds41.tilelang import columns
+
+            shared = self.combine_addend if self.fold_shared else None
+            if callable(shared):
+                shared = shared()
+            if self.defer_combine:
+                assert shared is not None
+
+                def _zero_combine(start: int, stop: int, rows_out: torch.Tensor) -> None:
+                    rows_out.copy_(shared[start:stop].to(rows_out.dtype))
+
+                self.deferred_combine = _zero_combine
+            elif shared is not None:
+                output.copy_(shared.to(output.dtype))
+            else:
+                columns.zero_(output)
+            return
         tail13, tail2 = self._tails
         base13, base2 = self._bases
         byte13, byte2 = self._codes_2bit

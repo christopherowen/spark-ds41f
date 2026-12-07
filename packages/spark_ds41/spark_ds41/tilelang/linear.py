@@ -895,14 +895,24 @@ class TileLangFP8LinearMethod(Block32FP8LinearMethod):
     """Checkpoint block-32 FP8 weights with MXFP8 activations."""
 
     def declare_layer_kernels(self, layer):
-        _declare_block32(layer)
+        _declare_block32(
+            layer,
+            split_override=getattr(layer, "_tilelang_split_override", None),
+        )
 
     def process_weights_after_loading(self, layer):
-        _block32_scale_words(layer)
+        _block32_scale_words(
+            layer,
+            split_override=getattr(layer, "_tilelang_split_override", None),
+        )
 
     def get_workspace_size(self, layer, num_tokens: int) -> int:
-        if getattr(layer, "tilelang_mxfp8_input", False):
-            return 0  # its producer writes the activations
+        if (
+            getattr(layer, "tilelang_mxfp8_input", False)
+            or layer.weight.shape[0] == 0
+            or layer.weight.shape[1] == 0
+        ):
+            return 0  # its producer writes the activations, or zero-width shard
         return _spec_bytes(
             _activation_specs(
                 num_tokens, layer.weight.shape[1], layer.tilelang_decode_rows

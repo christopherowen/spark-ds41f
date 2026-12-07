@@ -282,10 +282,11 @@ class DeepseekV4DecoderLayer(nn.Module):
             "mhc", self, ("hc_ffn_fn", "hc_ffn_scale", "hc_ffn_base")
         )
         ffn += l2_prefetch.param_segments("ffn_norm", self.ffn_norm, ("weight",))
-        ffn += l2_prefetch.linear_segments("gate", self.ffn.gate)
-        shared = getattr(self.ffn, "shared_experts", None)
-        for name in ("gate_up_proj", "down_proj"):
-            ffn += l2_prefetch.linear_segments(name, getattr(shared, name, None))
+        if not getattr(self.ffn, "_zero_ffn_shard", False):
+            ffn += l2_prefetch.linear_segments("gate", self.ffn.gate)
+            shared = getattr(self.ffn, "shared_experts", None)
+            for name in ("gate_up_proj", "down_proj"):
+                ffn += l2_prefetch.linear_segments(name, getattr(shared, name, None))
         attn._l2pf_ffn = l2_prefetch.make_plan(ffn, l2_prefetch.BUDGET_FFN, device)
         if attn.compressor is not None:
             # COMP: the compressor's projection, the first weight an owner layer
@@ -304,8 +305,13 @@ class DeepseekV4DecoderLayer(nn.Module):
             segments += l2_prefetch.param_segments(
                 "attn_norm", nxt.attn_norm, ("weight",)
             )
-            segments += l2_prefetch.linear_segments("wqa_wkv", nxt.attn.fused_wqa_wkv)
-            segments += l2_prefetch.linear_segments("wq_b", nxt.attn.wq_b)
+            skip_wqa = getattr(nxt.attn, "_skips_local_decode_wqa_wkv", None)
+            if not (callable(skip_wqa) and skip_wqa()):
+                segments += l2_prefetch.linear_segments(
+                    "wqa_wkv", nxt.attn.fused_wqa_wkv
+                )
+            if getattr(nxt.attn, "n_local_heads", 1) > 0:
+                segments += l2_prefetch.linear_segments("wq_b", nxt.attn.wq_b)
             indexer = getattr(nxt.attn, "indexer", None)
             for name in ("wq_b", "weights_proj"):
                 segments += l2_prefetch.linear_segments(
@@ -1501,8 +1507,11 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
         tp_rank = get_tensor_model_parallel_rank()
         n_head = self.config.num_attention_heads
         n_local_head = n_head // tp_size
-        head_rank_start = n_local_head * tp_rank
-        head_rank_end = n_local_head * (tp_rank + 1)
+        attn_sink_shard_ranks = {
+            f"{mod_name}.attn_sink": getattr(mod, "_attn_shard_rank", tp_rank)
+            for mod_name, mod in self.named_modules()
+            if hasattr(mod, "_attn_shard_rank")
+        }
 
         # Pre-compute expert mapping ONCE and index by weight_name for O(1) lookup.
         expert_mapping = self.get_expert_mapping()
@@ -1593,7 +1602,10 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
                 if "attn_sink" in name:
                     if is_pp_missing_parameter(name, self):
                         continue
-                    narrow_weight = loaded_weight[head_rank_start:head_rank_end]
+                    sink_rank = attn_sink_shard_ranks.get(name, tp_rank)
+                    sink_start = n_local_head * sink_rank
+                    sink_end = n_local_head * (sink_rank + 1)
+                    narrow_weight = loaded_weight[sink_start:sink_end]
                     n = narrow_weight.shape[0]
                     copy_weight(params_dict[name][:n], narrow_weight)
                     loaded_params.add(name)
@@ -2090,6 +2102,8 @@ class DeepseekV41LLMForCausalLM(UpstreamDeepseekV41LLMForCausalLM):
         for module in self.modules():
             if isinstance(module, DeepseekV4Attention):
                 module.setup_wo_projection()
+            if isinstance(module, DeepseekV4MoE):
+                module.trim_padded_moe()
             if isinstance(module, Engram):
                 module.process_weights_after_loading()
         self.model.finalize_expert_slot_cache()

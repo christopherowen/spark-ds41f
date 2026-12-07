@@ -237,3 +237,666 @@ def test_routed_experts_preserves_per_rank_intermediate_pad_path() -> None:
         RoutedExperts._load_w2(fake_self, w2, 1, w2_full, rank)
         torch.testing.assert_close(w2[:, :96], w2_full[:, rank * 96 : (rank + 1) * 96])
         assert torch.count_nonzero(w2[:, 96:]) == 0
+
+
+def _sm120_ready() -> bool:
+    from vllm.platforms import current_platform
+    from vllm.utils.import_utils import has_tilelang
+
+    return bool(
+        torch.cuda.is_available()
+        and current_platform.is_cuda()
+        and current_platform.is_device_capability_family(120)
+        and has_tilelang()
+    )
+
+
+@pytest.mark.parametrize(
+    ("padded_inter", "real_inter", "expected_inter"),
+    [
+        (512, 256, 256),  # TP5 rank 4: 50% zero-tail trimmed to 256
+        (320, 64, 128),  # TP8 rank 7: 80% zero-tail trimmed to 128 (min grouped GEMM K)
+        (384, 0, 0),  # TP7 rank 6: 100% zero shard fast-skipped
+    ],
+)
+@pytest.mark.parametrize("rows", [1, 16, 192])
+def test_tilelang_routed_experts_partial_and_zero_shard_trimming_bit_exact(
+    padded_inter: int, real_inter: int, expected_inter: int, rows: int
+) -> None:
+    """Trimmed/zero-skipped TileLangExperts shards must match untrimmed padded execution bit for bit."""
+    if not _sm120_ready():
+        pytest.skip("Requires SM120/SM121 GPU with TileLang")
+    pytest.importorskip("tile_kernels")
+
+    from vllm.model_executor.layers.fused_moe.activation import MoEActivation
+    from spark_ds41.tilelang.linear import cast_mxfp8, provide_mxfp8
+    from spark_ds41.tilelang.moe_experts import TileLangExperts
+
+    device = torch.device("cuda")
+    gen = torch.Generator(device=device).manual_seed(1700 + padded_inter + rows)
+    num_experts = 16
+    topk = 4
+    hidden = 256
+
+    w13 = torch.zeros(
+        (num_experts, 2 * padded_inter, hidden // 2), dtype=torch.uint8, device=device
+    )
+    s13 = torch.zeros(
+        (num_experts, 2 * padded_inter, hidden // 32), dtype=torch.uint8, device=device
+    )
+    w2 = torch.zeros(
+        (num_experts, hidden, padded_inter // 2), dtype=torch.uint8, device=device
+    )
+    s2 = torch.zeros(
+        (num_experts, hidden, padded_inter // 32), dtype=torch.uint8, device=device
+    )
+    if real_inter > 0:
+        w1 = torch.randint(
+            0, 256, (num_experts, real_inter, hidden // 2), generator=gen, device=device
+        ).to(torch.uint8)
+        w3 = torch.randint(
+            0, 256, (num_experts, real_inter, hidden // 2), generator=gen, device=device
+        ).to(torch.uint8)
+        w13[:, :real_inter].copy_(w1)
+        w13[:, padded_inter : padded_inter + real_inter].copy_(w3)
+        sf1 = torch.randint(
+            118,
+            124,
+            (num_experts, real_inter, hidden // 32),
+            generator=gen,
+            device=device,
+        ).to(torch.uint8)
+        sf3 = torch.randint(
+            118,
+            124,
+            (num_experts, real_inter, hidden // 32),
+            generator=gen,
+            device=device,
+        ).to(torch.uint8)
+        s13[:, :real_inter].copy_(sf1)
+        s13[:, padded_inter : padded_inter + real_inter].copy_(sf3)
+        w2[:, :, : real_inter // 2].copy_(
+            torch.randint(
+                0,
+                256,
+                (num_experts, hidden, real_inter // 2),
+                generator=gen,
+                device=device,
+            ).to(torch.uint8)
+        )
+        s2[:, :, : real_inter // 32].copy_(
+            torch.randint(
+                118,
+                124,
+                (num_experts, hidden, real_inter // 32),
+                generator=gen,
+                device=device,
+            ).to(torch.uint8)
+        )
+
+    def _build_experts(trim: bool):
+        moe_cfg = SimpleNamespace(
+            num_experts=num_experts,
+            num_local_experts=num_experts,
+            experts_per_token=topk,
+            hidden_dim=hidden,
+            intermediate_size_per_partition=padded_inter,
+            in_dtype=torch.bfloat16,
+            swiglu_limit=7.0,
+            has_bias=False,
+            is_act_and_mul=True,
+            activation=MoEActivation.SILU,
+        )
+        q_cfg = SimpleNamespace(
+            gemm1_clamp_limit=7.0,
+            _w1=SimpleNamespace(scale=None),
+            _w2=SimpleNamespace(scale=None),
+        )
+        experts = TileLangExperts(moe_cfg, q_cfg)
+        layer = torch.nn.Module()
+        layer.apply_router_weight_on_input = False
+        layer._router_indices_dtype = torch.int64
+        layer.register_parameter(
+            "w13_weight", torch.nn.Parameter(w13.clone(), requires_grad=False)
+        )
+        layer.register_parameter(
+            "w13_weight_scale", torch.nn.Parameter(s13.clone(), requires_grad=False)
+        )
+        layer.register_parameter(
+            "w2_weight", torch.nn.Parameter(w2.clone(), requires_grad=False)
+        )
+        layer.register_parameter(
+            "w2_weight_scale", torch.nn.Parameter(s2.clone(), requires_grad=False)
+        )
+        if trim:
+            layer._real_intermediate_size = real_inter
+        experts.process_weights_after_loading(layer)
+        experts.declare_kernels()
+        return experts, layer
+
+    ref_experts, ref_layer = _build_experts(trim=False)
+    opt_experts, opt_layer = _build_experts(trim=True)
+
+    if expected_inter == 0:
+        assert opt_experts._is_zero_shard
+        assert opt_layer.w13_weight.numel() == 0
+        assert opt_layer.w2_weight.numel() == 0
+        assert opt_experts.workspace_shapes(
+            rows, 0, hidden, topk, num_experts, num_experts, None, MoEActivation.SILU
+        ) == ((0,), (1,), (rows, hidden))
+    else:
+        assert not opt_experts._is_zero_shard
+        assert opt_experts._plan.intermediate == expected_inter
+        assert (
+            opt_layer.w13_weight.numel()
+            < ref_layer.w13_weight.numel()
+        )
+
+    x = torch.randn((rows, hidden), generator=gen, device=device, dtype=torch.bfloat16)
+    shared = torch.randn(
+        (rows, hidden), generator=gen, device=device, dtype=torch.bfloat16
+    )
+    topk_ids = torch.stack(
+        [
+            torch.randperm(num_experts, generator=gen, device=device)[:topk]
+            for _ in range(rows)
+        ]
+    ).to(torch.int64)
+    topk_weights = (
+        torch.rand((rows, topk), generator=gen, device=device, dtype=torch.float32)
+        + 0.1
+    ).contiguous()
+    x_q = cast_mxfp8(x)
+
+    def _run(experts, layer, *, fold: bool, defer: bool = False):
+        experts.fold_shared = fold
+        experts.combine_addend = shared if fold else None
+        experts.defer_combine = defer
+        experts.deferred_combine = None
+        _, ws2_shape, out_shape = experts.workspace_shapes(
+            rows,
+            2 * expected_inter,
+            hidden,
+            topk,
+            num_experts,
+            num_experts,
+            None,
+            MoEActivation.SILU,
+        )
+        ws2 = torch.empty(
+            ws2_shape,
+            dtype=experts.workspace_dtype(experts.output_dtype),
+            device=device,
+        )
+        out = torch.empty(out_shape, dtype=experts.output_dtype, device=device)
+        with provide_mxfp8(x_q):
+            experts.apply(
+                out,
+                x,
+                layer.w13_weight,
+                layer.w2_weight,
+                topk_weights,
+                topk_ids,
+                MoEActivation.SILU,
+                num_experts,
+                None,
+                None,
+                None,
+                None,
+                ws2,
+                None,
+                False,
+            )
+        if defer:
+            comb = experts.deferred_combine
+            assert callable(comb)
+            sliced = torch.empty((rows, hidden), dtype=torch.bfloat16, device=device)
+            mid = rows // 2
+            if mid:
+                comb(0, mid, sliced[:mid])
+            comb(mid, rows, sliced[mid:])
+            experts.fold_shared = False
+            experts.combine_addend = None
+            experts.defer_combine = False
+            experts.deferred_combine = None
+            return sliced
+        experts.fold_shared = False
+        experts.combine_addend = None
+        return out
+
+    out_ref = _run(ref_experts, ref_layer, fold=False)
+    out_opt = _run(opt_experts, opt_layer, fold=False)
+    assert torch.equal(out_opt, out_ref)
+
+    out_ref_fold = _run(ref_experts, ref_layer, fold=True)
+    out_opt_fold = _run(opt_experts, opt_layer, fold=True)
+    assert torch.equal(out_opt_fold, out_ref_fold)
+
+    out_ref_defer = _run(ref_experts, ref_layer, fold=True, defer=True)
+    out_opt_defer = _run(opt_experts, opt_layer, fold=True, defer=True)
+    assert torch.equal(out_opt_defer, out_ref_defer)
+
+
+@pytest.mark.parametrize(
+    ("padded_inter", "real_inter"),
+    [
+        (512, 256),  # TP5 rank 4 (tests 1024->512 gate_up split_override={} 0-ULP match)
+        (320, 64),  # TP8 rank 7 (tests 640->128 gate_up and 320->64 down 0-ULP match)
+    ],
+)
+@pytest.mark.parametrize("rows", [1, 16, 64, 192])
+def test_shared_experts_trim_padded_moe_bit_exact(
+    padded_inter: int, real_inter: int, rows: int
+) -> None:
+    """Trimmed shared_experts block-32 FP8 projections must match untrimmed padded shards bit for bit."""
+    if not _sm120_ready():
+        pytest.skip("Requires SM120/SM121 GPU with TileLang")
+    pytest.importorskip("tile_kernels")
+
+    from spark_ds41.model import kernels
+    from spark_ds41.model.moe import DeepseekV4MLP, DeepseekV4MoE
+    from spark_ds41.model.quant_config import DeepseekV41FP8Config
+    from spark_ds41.tilelang.linear import cast_mxfp8, provide_mxfp8
+
+    device = torch.device("cuda")
+    gen = torch.Generator(device=device).manual_seed(2900 + padded_inter + rows)
+    hidden = 5120
+    qcfg = DeepseekV41FP8Config(
+        is_checkpoint_fp8_serialized=True,
+        activation_scheme="dynamic",
+        weight_block_size=[32, 32],
+    )
+
+    w1 = torch.randint(
+        0, 120, (real_inter, hidden), generator=gen, device=device, dtype=torch.uint8
+    ).view(torch.float8_e4m3fn)
+    w3 = torch.randint(
+        0, 120, (real_inter, hidden), generator=gen, device=device, dtype=torch.uint8
+    ).view(torch.float8_e4m3fn)
+    sf1 = torch.randint(
+        120,
+        126,
+        (real_inter // 32, hidden // 32),
+        generator=gen,
+        device=device,
+        dtype=torch.uint8,
+    ).view(torch.float8_e8m0fnu)
+    sf3 = torch.randint(
+        120,
+        126,
+        (real_inter // 32, hidden // 32),
+        generator=gen,
+        device=device,
+        dtype=torch.uint8,
+    ).view(torch.float8_e8m0fnu)
+    wd = torch.randint(
+        0, 120, (hidden, real_inter), generator=gen, device=device, dtype=torch.uint8
+    ).view(torch.float8_e4m3fn)
+    sfd = torch.randint(
+        120,
+        126,
+        (hidden // 32, real_inter // 32),
+        generator=gen,
+        device=device,
+        dtype=torch.uint8,
+    ).view(torch.float8_e8m0fnu)
+
+    def _make_shared(trim: bool) -> DeepseekV4MLP:
+        mlp = DeepseekV4MLP(
+            hidden_size=hidden,
+            intermediate_size=padded_inter,
+            hidden_act="silu",
+            swiglu_limit=7.0,
+            quant_config=qcfg,
+            reduce_results=False,
+            is_sequence_parallel=False,
+            prefix="test.shared_experts",
+        ).to(device)
+        mlp.act_fn = kernels.shared_expert_activation(
+            mlp.act_fn, padded_inter, mxfp8_output=True
+        )
+        mlp.gate_up_proj.tilelang_mxfp8_input = True
+        mlp.down_proj.tilelang_mxfp8_input = True
+
+        gu, dn = mlp.gate_up_proj, mlp.down_proj
+        gu.weight.data.zero_()
+        gu.weight_scale_inv.data.view(torch.uint8).zero_()
+        gu.weight.data[:real_inter].copy_(w1)
+        gu.weight.data[padded_inter : padded_inter + real_inter].copy_(w3)
+        gu.weight_scale_inv.data[: real_inter // 32].copy_(sf1)
+        gu.weight_scale_inv.data[
+            padded_inter // 32 : (padded_inter + real_inter) // 32
+        ].copy_(sf3)
+
+        dn.weight.data.zero_()
+        dn.weight_scale_inv.data.view(torch.uint8).zero_()
+        dn.weight.data[:, :real_inter].copy_(wd)
+        dn.weight_scale_inv.data[:, : real_inter // 32].copy_(sfd)
+
+        # Simulate vLLM loader order: leaf linear process_weights_after_loading
+        # packs tile-contiguous FP8 weights BEFORE model.process_weights_after_loading.
+        gu.quant_method.process_weights_after_loading(gu)
+        dn.quant_method.process_weights_after_loading(dn)
+
+        if trim:
+            holder = SimpleNamespace(
+                use_mega_moe=False,
+                use_sequence_parallel=False,
+                _trimmed_padded_moe=False,
+                padded_intermediate_per_rank=padded_inter,
+                real_intermediate_per_rank=real_inter,
+                shared_experts=mlp,
+                n_shared_experts=1,
+            )
+            DeepseekV4MoE.trim_padded_moe(holder)
+            assert gu.weight.shape == (2 * real_inter, hidden)
+            assert dn.weight.shape == (hidden, real_inter)
+            assert mlp.act_fn.width == real_inter
+
+        gu.quant_method.declare_layer_kernels(gu)
+        dn.quant_method.declare_layer_kernels(dn)
+        mlp.act_fn.declare_kernels()
+        return mlp
+
+    ref_mlp = _make_shared(trim=False)
+    opt_mlp = _make_shared(trim=True)
+
+    x = torch.randn((rows, hidden), generator=gen, device=device, dtype=torch.bfloat16)
+    x_q = cast_mxfp8(x)
+    with provide_mxfp8(x_q):
+        out_ref = ref_mlp(x)
+        out_opt = opt_mlp(x)
+    assert torch.equal(out_opt, out_ref)
+
+
+def test_tp7_rank6_zero_ffn_shard_fast_skip_preserves_collectives_and_hooks(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """TP7 rank 6 (_zero_ffn_shard) must free shared weights, skip experts, fire hooks, and match collectives."""
+    if not _sm120_ready():
+        pytest.skip("Requires SM120/SM121 GPU with TileLang")
+
+    import vllm.distributed as dist_mod
+    from spark_ds41.model.moe import DeepseekV4MLP, DeepseekV4MoE
+    from spark_ds41.model.quant_config import DeepseekV41FP8Config
+    from spark_ds41.tilelang import columns, prepare
+
+    prepare.declare(lambda: [prepare.call(columns.zero_packs_kernel)])
+    device = torch.device("cuda")
+    hidden = 256
+    qcfg = DeepseekV41FP8Config(
+        is_checkpoint_fp8_serialized=True,
+        activation_scheme="dynamic",
+        weight_block_size=[32, 32],
+    )
+    mlp = DeepseekV4MLP(
+        hidden_size=hidden,
+        intermediate_size=384,
+        hidden_act="silu",
+        swiglu_limit=7.0,
+        quant_config=qcfg,
+        reduce_results=False,
+        is_sequence_parallel=False,
+        prefix="test.tp7_r6.shared",
+    ).to(device)
+    mlp.gate_up_proj.quant_method.process_weights_after_loading(mlp.gate_up_proj)
+    mlp.down_proj.quant_method.process_weights_after_loading(mlp.down_proj)
+
+    events: list[tuple[str, int]] = []
+
+    def _boom(**_kw):
+        raise AssertionError("experts runner must not execute on _zero_ffn_shard")
+
+    fake_experts = SimpleNamespace(
+        __call__=_boom,
+        _l2_prefetch_pre_reduce_hook=lambda r: events.append(("l2_hook", r)),
+        _sp_project_reduce_scatter_hook=None,
+    )
+    fake_moe = SimpleNamespace(
+        use_mega_moe=False,
+        use_sequence_parallel=False,
+        _trimmed_padded_moe=False,
+        _zero_ffn_shard=False,
+        padded_intermediate_per_rank=384,
+        real_intermediate_per_rank=0,
+        shared_experts=mlp,
+        n_shared_experts=1,
+        hidden_size=hidden,
+        tp_size=7,
+        experts=fake_experts,
+    )
+    DeepseekV4MoE.trim_padded_moe(fake_moe)
+    assert fake_moe._zero_ffn_shard is True
+    assert mlp.gate_up_proj.weight.numel() == 0
+    assert mlp.down_proj.weight.numel() == 0
+
+    monkeypatch.setattr(
+        dist_mod,
+        "tensor_model_parallel_all_reduce",
+        lambda t: (events.append(("all_reduce", int(t.shape[0]))), t + 2.0)[1],
+    )
+    x = torch.randn((5, hidden), device=device, dtype=torch.bfloat16)
+    out = DeepseekV4MoE._forward_fused_moe(fake_moe, x)
+    assert events == [("l2_hook", 5), ("all_reduce", 5)]
+    assert torch.equal(out, torch.full_like(x, 2.0))
+
+    # SP reduce-scatter hook path:
+    events.clear()
+
+    def _sp_hook(combine, rows, padded_rows, row_shape, dtype, dev, then):
+        buf = torch.full((padded_rows, *row_shape), 9.0, dtype=dtype, device=dev)
+        combine(0, rows, buf[:rows])
+        combine(rows, padded_rows, buf[rows:])
+        if then is not None:
+            then()
+        events.append(("sp_reduce", padded_rows))
+        return buf[:2]
+
+    fake_experts._sp_project_reduce_scatter_hook = _sp_hook
+    sp_out = DeepseekV4MoE._forward_fused_moe(fake_moe, x, reduce_scatter_rows=7)
+    assert events == [("l2_hook", 5), ("sp_reduce", 7)]
+    assert sp_out.shape == (2, hidden)
+    assert torch.count_nonzero(sp_out) == 0
+
+
+def test_zero_head_attention_skips_dead_front_and_swa_writes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """0-head attention ranks (TP5 rank 4, TP6 ranks 4..5, TP7 ranks 4..6) must skip
+    dead _front / SWA cache writes and local-only fused_wqa_wkv calls while keeping collectives matched."""
+    import spark_ds41.model.attention as attn_mod
+    from spark_ds41.model.attention import (
+        DeepseekV4Attention,
+        _PaddedMergedColumnParallelLinear,
+    )
+
+    calls: list[str] = []
+
+    class FakeWQA(_PaddedMergedColumnParallelLinear):
+        def __init__(self, tp_size: int):
+            torch.nn.Module.__init__(self)
+            self.tp_size = tp_size
+            self.gather_output = tp_size > 1
+
+        def forward(self, h):
+            calls.append(f"wqa:{h.shape[0]}")
+            return torch.zeros((h.shape[0], 2048), dtype=h.dtype, device=h.device), None
+
+    fake_self = SimpleNamespace(
+        _ready=True,
+        n_local_heads=0,
+        indexer=None,
+        compressor=None,
+        hidden_size=128,
+        fused_wqa_wkv=FakeWQA(tp_size=7),
+        swa_cache_layer=SimpleNamespace(prefix="test.swa"),
+        _front=lambda *_a, **_kw: (_ for _ in ()).throw(
+            AssertionError("_front must not run on 0-head pure-SWA layer")
+        ),
+        _cache_context_kv=lambda *_a, **_kw: (_ for _ in ()).throw(
+            AssertionError("_cache_context_kv must not run on 0-head layer")
+        ),
+        forward_mqa=lambda q, kv, pos, out: (calls.append("mqa"), out)[1],
+        _o_proj=lambda o, sp_rows=None: (
+            calls.append(f"o_proj:{o.shape[0]}"),
+            torch.zeros((o.shape[0], 128), dtype=o.dtype, device=o.device),
+        )[1],
+    )
+    monkeypatch.setattr(
+        attn_mod,
+        "get_forward_context",
+        lambda: SimpleNamespace(attn_metadata={"test.swa": object()}),
+    )
+
+    # 1. Target decode (rows=8 <= DECODE_ROWS=64, tp_size=7): wqa runs for TP all_gather, _front skipped.
+    h8 = torch.ones((8, 128), dtype=torch.bfloat16)
+    pos8 = torch.arange(8)
+    out8 = DeepseekV4Attention._forward(fake_self, pos8, h8)
+    assert calls == ["wqa:8", "mqa", "o_proj:8"]
+    assert out8.shape == (8, 128) and torch.count_nonzero(out8) == 0
+
+    # 2. Target wide decode / non-SP prefill (rows=96 > DECODE_ROWS=64): wqa has no collective -> skipped!
+    calls.clear()
+    h96 = torch.ones((96, 128), dtype=torch.bfloat16)
+    pos96 = torch.arange(96)
+    out96 = DeepseekV4Attention._forward(fake_self, pos96, h96)
+    assert calls == ["mqa", "o_proj:96"]
+    assert out96.shape == (96, 128)
+
+    # 3. DSpark draft layer (tp_size=1, rows=8): wqa has no collective -> skipped at all row counts!
+    calls.clear()
+    fake_self.fused_wqa_wkv = FakeWQA(tp_size=1)
+    assert DeepseekV4Attention._skips_local_decode_wqa_wkv(fake_self) is True
+    _ = DeepseekV4Attention._forward(fake_self, pos8, h8)
+    assert calls == ["mqa", "o_proj:8"]
+
+
+def test_water_filling_shard_placement_balances_weights_and_preserves_monotonic_order(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Per-layer water-filling shard placement must be a bijection per layer, identity on
+    even TP, shared across draft attention layers, monotonic across equal-cost shards,
+    and flatten peak per-rank weight RAM across TP3, TP5, TP6, TP7, and TP8."""
+    from spark_ds41.model.placement import (
+        ENV_BALANCED_SHARD_PLACEMENT,
+        attention_layer_permutation,
+        compute_cluster_shard_plan,
+        moe_layer_permutation,
+    )
+
+    hf = SimpleNamespace(
+        num_hidden_layers=40,
+        num_nextn_predict_layers=3,
+        original_o_groups=8,
+        o_groups=14,
+        original_moe_intermediate_size=2304,
+        moe_intermediate_size=2688,
+    )
+
+    for tp_size in (1, 2, 4):
+        ap, mp = compute_cluster_shard_plan(tp_size, 40, 3, 8, 2304)
+        ident = tuple(range(tp_size))
+        assert all(p == ident for p in ap)
+        assert all(p == ident for p in mp)
+
+    expected_min_savings_gib = {
+        3: 0.15,
+        5: 0.65,
+        6: 0.35,
+        7: 0.95,
+        8: 0.25,
+    }
+    for tp_size, min_saved_gib in expected_min_savings_gib.items():
+        ap, mp = compute_cluster_shard_plan(tp_size, 40, 3, 8, 2304)
+        assert len(ap) == 43 and len(mp) == 43
+        # Draft attention layers 40..42 share one common permutation:
+        assert ap[40] == ap[41] == ap[42]
+
+        pad_g = ((8 + tp_size - 1) // tp_size) * tp_size
+        g_per = pad_g // tp_size
+        g_by_s = [max(0, min(8 - s * g_per, g_per)) for s in range(tp_size)]
+
+        pad_m = ((2304 + tp_size * 64 - 1) // (tp_size * 64)) * (tp_size * 64)
+        m_per = pad_m // tp_size
+        m_by_s = [max(0, min(2304 - s * m_per, m_per)) for s in range(tp_size)]
+
+        for perms, widths in ((ap, g_by_s), (mp, m_by_s)):
+            for perm in perms:
+                assert sorted(perm) == list(range(tp_size))
+                # Equal-width nonzero shards appear in strictly ascending logical order
+                # across ascending physical ranks (preserving rank-order FP32 sums):
+                by_w: dict[int, list[int]] = {}
+                for phys_r, log_s in enumerate(perm):
+                    w = widths[log_s]
+                    if w > 0:
+                        by_w.setdefault(w, []).append(log_s)
+                for seq in by_w.values():
+                    assert seq == sorted(seq)
+
+        mib_static = [
+            43 * g_by_s[r] * 15.0 + 40 * m_by_s[r] * 0.2305 + 3 * m_by_s[r] * 0.080
+            for r in range(tp_size)
+        ]
+        mib_balanced = [
+            sum(g_by_s[ap[l][r]] for l in range(43)) * 15.0
+            + sum(m_by_s[mp[l][r]] for l in range(40)) * 0.2305
+            + sum(m_by_s[mp[40 + l][r]] for l in range(3)) * 0.080
+            for r in range(tp_size)
+        ]
+        saved_gib = (max(mib_static) - max(mib_balanced)) / 1024.0
+        spread_mib = max(mib_balanced) - min(mib_balanced)
+        assert saved_gib >= min_saved_gib, (tp_size, saved_gib)
+        assert spread_mib <= 95.0, (tp_size, spread_mib)
+        # Sum of weights across all cluster ranks is invariant:
+        assert abs(sum(mib_static) - sum(mib_balanced)) < 1e-6
+
+    # Environment toggle cleanly restores identity placement:
+    monkeypatch.setenv(ENV_BALANCED_SHARD_PLACEMENT, "0")
+    assert attention_layer_permutation(hf, 5, 7) == tuple(range(7))
+    assert moe_layer_permutation(hf, 5, 7) == tuple(range(7))
+
+
+@pytest.mark.parametrize("tp_size", [5, 6, 7])
+def test_permuted_zero_shard_placement_rank_order_sum_is_bit_exact(tp_size: int) -> None:
+    """Monotonic 0-shard rotation on TP5, TP6, and TP7 must produce bit-identical
+    FP32 rank-order sums across every layer 0..42."""
+    from spark_ds41.model.placement import compute_cluster_shard_plan
+
+    gen = torch.Generator().manual_seed(4100 + tp_size)
+    ap, mp = compute_cluster_shard_plan(tp_size, 40, 3, 8, 2304)
+
+    # 4 nonzero attention group partials + (tp_size - 4) zero partials:
+    attn_partials = [
+        torch.randn((8, 64), generator=gen, dtype=torch.bfloat16)
+        if s < 4
+        else torch.zeros((8, 64), dtype=torch.bfloat16)
+        for s in range(tp_size)
+    ]
+    ref_sum = torch.zeros((8, 64), dtype=torch.float32)
+    for p in attn_partials:
+        ref_sum = ref_sum + p.float()
+    ref_bf16 = ref_sum.to(torch.bfloat16)
+
+    for perm in ap:
+        rot_sum = torch.zeros((8, 64), dtype=torch.float32)
+        for phys_r in range(tp_size):
+            rot_sum = rot_sum + attn_partials[perm[phys_r]].float()
+        assert torch.equal(rot_sum, ref_sum)
+        assert torch.equal(rot_sum.to(torch.bfloat16), ref_bf16)
+
+    if tp_size == 7:
+        # 6 nonzero MoE partials + 1 zero partial:
+        moe_partials = [
+            torch.randn((8, 64), generator=gen, dtype=torch.bfloat16)
+            if s < 6
+            else torch.zeros((8, 64), dtype=torch.bfloat16)
+            for s in range(tp_size)
+        ]
+        m_ref = torch.zeros((8, 64), dtype=torch.float32)
+        for p in moe_partials:
+            m_ref = m_ref + p.float()
+        for perm in mp:
+            m_rot = torch.zeros((8, 64), dtype=torch.float32)
+            for phys_r in range(tp_size):
+                m_rot = m_rot + moe_partials[perm[phys_r]].float()
+            assert torch.equal(m_rot, m_ref)

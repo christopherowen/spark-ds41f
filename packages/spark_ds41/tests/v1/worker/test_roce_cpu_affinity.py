@@ -168,11 +168,13 @@ def test_configure_and_apply_worker_and_role_thread_affinity(
         cpu_affinity.os,
         "sched_getaffinity",
         lambda pid: {5, 6, 7, 8, 9, 15, 16, 17, 18, 19},
+        raising=False,
     )
     monkeypatch.setattr(
         cpu_affinity.os,
         "sched_setaffinity",
         lambda pid, cpus: calls.__setitem__(int(pid), set(cpus)),
+        raising=False,
     )
     monkeypatch.delenv(cpu_affinity.ENV_CONTAINER_CPUSET, raising=False)
     monkeypatch.setenv(cpu_affinity.ENV_SPARKNET_PROXY_CPU, "big")
@@ -211,11 +213,14 @@ def test_configure_and_apply_worker_and_role_thread_affinity(
 
     # HostEngramHash instantiated after worker main thread is pinned to {18}
     # keeps {18} instead of widening back to all 10 fast cores.
-    monkeypatch.setattr(host_hash.os, "sched_getaffinity", lambda pid: {18})
+    monkeypatch.setattr(
+        host_hash.os, "sched_getaffinity", lambda pid: {18}, raising=False
+    )
     monkeypatch.setattr(
         host_hash.os,
         "sched_setaffinity",
         lambda pid, cpus: calls.__setitem__(int(pid), set(cpus)),
+        raising=False,
     )
     pinned = host_hash.pin_to_max_l2_cpus(0, sysfs_root=sysfs)
     assert pinned == [18]
@@ -258,3 +263,130 @@ def test_asymmetric_l3_clusters_select_largest_l3_and_isolate_sibling_efficiency
     assert plan_inv.engine_core_cpus == (7,)
     assert plan_inv.worker_aux_cpus == (15, 16, 17, 18, 19)
     assert plan_inv.api_server_cpus == (5, 6, 10, 11, 12, 13, 14)
+
+
+def test_aux_efficiency_cores_parks_x925_cluster0_with_nccl_proxy_cpuset(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    gb10 = tmp_path / "gb10"
+    _populate_gb10_sysfs(gb10)
+    for cpu in range(20):
+        idx3 = gb10 / f"cpu{cpu}" / "cache" / "index3"
+        idx3.mkdir(parents=True, exist_ok=True)
+        (idx3 / "size").write_text(
+            "8192K\n" if cpu < 10 else "16384K\n", encoding="utf-8"
+        )
+        (idx3 / "shared_cpu_list").write_text(
+            "0-9\n" if cpu < 10 else "10-19\n", encoding="utf-8"
+        )
+
+    monkeypatch.setenv("NCCL_PROXY_CPUSET", "0-4")
+    monkeypatch.setenv("VLLM_ROCE_AUX_EFFICIENCY_CORES", "1")
+    plan = cpu_affinity.partition_cpu_affinity(
+        allowed={0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 15, 16, 17, 18, 19},
+        sysfs_root=gb10,
+        proxy_cpu_spec="big",
+    )
+    assert plan.proxy_cpus == (19,)
+    assert plan.worker_main_cpus == (18,)
+    assert plan.engine_core_cpus == (17,)
+    assert plan.api_server_cpus == (15, 16)
+    assert plan.worker_aux_cpus == (0, 1, 2, 3, 4)
+    used = (
+        set(plan.proxy_cpus)
+        | set(plan.worker_main_cpus)
+        | set(plan.engine_core_cpus)
+        | set(plan.api_server_cpus)
+        | set(plan.worker_aux_cpus)
+    )
+    assert used.isdisjoint({5, 6, 7, 8, 9})
+
+
+def test_apply_worker_thread_affinity_auto_parks_diskless_ranks_only(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    sysfs = tmp_path / "sysfs"
+    _populate_gb10_sysfs(sysfs)
+    for cpu in range(20):
+        idx3 = sysfs / f"cpu{cpu}" / "cache" / "index3"
+        idx3.mkdir(parents=True, exist_ok=True)
+        (idx3 / "size").write_text(
+            "8192K\n" if cpu < 10 else "16384K\n", encoding="utf-8"
+        )
+        (idx3 / "shared_cpu_list").write_text(
+            "0-9\n" if cpu < 10 else "10-19\n", encoding="utf-8"
+        )
+
+    monkeypatch.setenv("NCCL_PROXY_CPUSET", "0-4")
+    monkeypatch.delenv("VLLM_ROCE_AUX_EFFICIENCY_CORES", raising=False)
+    monkeypatch.delenv("VLLM_DS41_EXPERT_SLOTS", raising=False)
+
+    plan = cpu_affinity.partition_cpu_affinity(
+        allowed={0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 15, 16, 17, 18, 19},
+        sysfs_root=sysfs,
+        proxy_cpu_spec="big",
+    )
+    assert plan.worker_aux_cpus == (5, 6, 7, 8, 9)
+    assert plan.aux_efficiency_cpus == (0, 1, 2, 3, 4)
+
+    calls: dict[int, set[int]] = {}
+    monkeypatch.setattr(
+        cpu_affinity.os,
+        "sched_setaffinity",
+        lambda pid, cpus: calls.__setitem__(int(pid), set(cpus)),
+        raising=False,
+    )
+
+    # 1. Diskless rank (tp6/7/8-switched, or PP Stage 1 without engram-reader):
+    # aux threads automatically park on A725 (0..4), leaving X925 5..9 thread-free.
+    diskless_dir = tmp_path / "task_diskless"
+    for tid, comm in [
+        (100, "VLLM::Worker_TP"),
+        (101, "gloo_tcp_loop"),
+        (102, "pt_nccl_watchdg"),
+        (103, "sparknet-proxy"),
+    ]:
+        td = diskless_dir / str(tid)
+        td.mkdir(parents=True)
+        (td / "comm").write_text(f"{comm}\n", encoding="utf-8")
+
+    cpu_affinity.apply_worker_thread_affinity(
+        plan, sysfs_root=sysfs, task_root=diskless_dir, main_tid=100
+    )
+    assert calls[100] == {18}
+    assert calls[103] == {19}
+    assert calls[101] == {0, 1, 2, 3, 4}
+    assert calls[102] == {0, 1, 2, 3, 4}
+
+    # 2. Explicit VLLM_ROCE_AUX_EFFICIENCY_CORES=0 keeps X925 5..9 even on diskless rank.
+    calls.clear()
+    monkeypatch.setenv("VLLM_ROCE_AUX_EFFICIENCY_CORES", "0")
+    cpu_affinity.apply_worker_thread_affinity(
+        plan, sysfs_root=sysfs, task_root=diskless_dir, main_tid=100
+    )
+    assert calls[101] == {5, 6, 7, 8, 9}
+    monkeypatch.delenv("VLLM_ROCE_AUX_EFFICIENCY_CORES", raising=False)
+
+    # 3. Disk Engram rank (tp3/4/5, PP Stage 0: 1 engram-reader thread, no expert offload):
+    # pins engram-reader to dedicated X925 core (5,), background pollers to A725 (0..4),
+    # leaving 4/5 Cluster-0 X925 cores (6..9) completely thread-free.
+    calls.clear()
+    td_eng = diskless_dir / "104"
+    td_eng.mkdir(parents=True)
+    (td_eng / "comm").write_text("engram-reader\n", encoding="utf-8")
+    cpu_affinity.apply_worker_thread_affinity(
+        plan, sysfs_root=sysfs, task_root=diskless_dir, main_tid=100
+    )
+    assert calls[101] == {0, 1, 2, 3, 4}
+    assert calls[102] == {0, 1, 2, 3, 4}
+    assert calls[104] == {5}
+
+    # 4. Multi-threaded NVMe expert-offload rank (tp2-direct / tp2-switched: EXPERT_SLOTS > 0):
+    # keeps all 5 Cluster-0 X925 cores (5..9) active for the pread worker pool.
+    calls.clear()
+    monkeypatch.setenv("VLLM_DS41_EXPERT_SLOTS", "240")
+    cpu_affinity.apply_worker_thread_affinity(
+        plan, sysfs_root=sysfs, task_root=diskless_dir, main_tid=100
+    )
+    assert calls[101] == {5, 6, 7, 8, 9}
+    assert calls[104] == {5, 6, 7, 8, 9}
