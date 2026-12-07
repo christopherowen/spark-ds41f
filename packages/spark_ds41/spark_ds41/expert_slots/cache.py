@@ -4524,9 +4524,12 @@ class PooledLayerSlotView:
             ),
         )
 
-        if resident_exps.size == 0 and cold_exps.size <= prefill_wave:
+        if (
+            int(cold_exps.size) <= prefill_wave
+            and int(uniq.size) <= p.total_slots
+        ):
             wait_w2 = self._ensure_demand_active(
-                cold_exps.tolist(), is_prefill=True, stream_synced=True, tick=tick
+                uniq.tolist(), is_prefill=True, stream_synced=True, tick=tick
             )
             return plan.run(
                 x,
@@ -4560,11 +4563,14 @@ class PooledLayerSlotView:
         last_dispatch = None
         last_layout = None
         total_cold = int(cold_exps.size)
+        retain_cap = min(
+            p.total_slots, max(fair_share, min(208, int(fair_share * 1.25)))
+        )
 
         def _demote_excess_wave_slots(
             wave_slots: list[int], prior_active: int
         ) -> None:
-            keep = max(0, fair_share - prior_active)
+            keep = max(0, retain_cap - prior_active)
             if len(wave_slots) > keep:
                 for s in wave_slots[keep:]:
                     p.slot_probationary[s] = True
