@@ -1629,7 +1629,7 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
                 getattr(wqa, "tp_size", 1) > 1
                 and getattr(wqa, "gather_output", False)
                 and (
-                    type(wqa) is not _PaddedMergedColumnParallelLinear
+                    not isinstance(wqa, _PaddedMergedColumnParallelLinear)
                     or rows <= DECODE_ROWS
                 )
             )
@@ -2765,11 +2765,14 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
         padded_groups = n_groups // tp_size
         if orig_groups >= n_groups:
             return (self.n_local_groups,) * tp_size
-        from spark_ds41.model.placement import attention_layer_permutation
+        if hasattr(self, "_attn_shard_rank"):
+            from spark_ds41.model.placement import attention_layer_permutation
 
-        perm = attention_layer_permutation(
-            hf, getattr(self, "layer_id", -1), tp_size
-        )
+            perm = attention_layer_permutation(
+                hf, getattr(self, "layer_id", -1), tp_size
+            )
+        else:
+            perm = tuple(range(tp_size))
         return tuple(
             max(0, min(orig_groups - perm[r] * padded_groups, padded_groups))
             for r in range(tp_size)

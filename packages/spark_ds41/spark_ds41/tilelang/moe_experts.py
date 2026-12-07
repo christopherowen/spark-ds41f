@@ -212,6 +212,7 @@ class TileLangExperts(mk.FusedMoEExpertsModular):
     # output's rows ``start:stop`` into ``out`` (the exchange's blocks).
     defer_combine: bool = False
     deferred_combine: Callable[[int, int, torch.Tensor], None] | None = None
+    _is_zero_shard: bool = False
     _slot_cache = None
     _next_lookahead = None
 
@@ -537,7 +538,7 @@ class TileLangExperts(mk.FusedMoEExpertsModular):
     def declare_kernels(self) -> None:
         """Declare the plan's kernels (the layer's MoE method calls this after
         loading, when the worker prepares kernels)."""
-        if self._is_zero_shard:
+        if getattr(self, "_is_zero_shard", False):
             from spark_ds41.tilelang import columns, prepare
 
             prepare.declare(lambda: [prepare.call(columns.zero_packs_kernel)])
@@ -555,7 +556,7 @@ class TileLangExperts(mk.FusedMoEExpertsModular):
     ) -> tuple[int, int, int, int, int]:
         # The weights are tile-major; report the logical geometry.
         tokens = int(a1.shape[0] if a1.ndim == 2 else a1.shape[1])
-        if self._is_zero_shard:
+        if getattr(self, "_is_zero_shard", False):
             return (
                 int(self.moe_config.num_experts),
                 tokens,
@@ -584,7 +585,7 @@ class TileLangExperts(mk.FusedMoEExpertsModular):
         activation: MoEActivation,
     ) -> tuple[tuple[int, ...], tuple[int, ...], tuple[int, ...]]:
         del N, topk, global_num_experts, local_num_experts, expert_tokens_meta
-        if self._is_zero_shard:
+        if getattr(self, "_is_zero_shard", False):
             return (0,), (1,), (M, K)
         nbytes = _kernels().workspace_bytes(self._plan.workspace_specs(M))
         itemsize = self.workspace_dtype(self.output_dtype).itemsize
@@ -617,7 +618,7 @@ class TileLangExperts(mk.FusedMoEExpertsModular):
             raise TypeError("TileLang MoE topk_weights must be contiguous float32")
         if not topk_ids.is_contiguous():
             raise TypeError("TileLang MoE topk_ids must be contiguous")
-        if self._is_zero_shard:
+        if getattr(self, "_is_zero_shard", False):
             from spark_ds41.tilelang import columns
 
             shared = self.combine_addend if self.fold_shared else None

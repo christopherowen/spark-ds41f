@@ -349,6 +349,7 @@ def test_tilelang_routed_experts_partial_and_zero_shard_trimming_bit_exact(
         )
         q_cfg = SimpleNamespace(
             gemm1_clamp_limit=7.0,
+            gemm1_alpha=None,
             _w1=SimpleNamespace(scale=None),
             _w2=SimpleNamespace(scale=None),
         )
@@ -371,6 +372,8 @@ def test_tilelang_routed_experts_partial_and_zero_shard_trimming_bit_exact(
         if trim:
             layer._real_intermediate_size = real_inter
         experts.process_weights_after_loading(layer)
+        experts.quant_config.w1_scale = experts.quant_config._w1.scale
+        experts.quant_config.w2_scale = experts.quant_config._w2.scale
         experts.declare_kernels()
         return experts, layer
 
@@ -486,7 +489,7 @@ def test_tilelang_routed_experts_partial_and_zero_shard_trimming_bit_exact(
 )
 @pytest.mark.parametrize("rows", [1, 16, 64, 192])
 def test_shared_experts_trim_padded_moe_bit_exact(
-    padded_inter: int, real_inter: int, rows: int
+    dist_init, padded_inter: int, real_inter: int, rows: int
 ) -> None:
     """Trimmed shared_experts block-32 FP8 projections must match untrimmed padded shards bit for bit."""
     if not _sm120_ready():
@@ -610,7 +613,7 @@ def test_shared_experts_trim_padded_moe_bit_exact(
 
 
 def test_tp7_rank6_zero_ffn_shard_fast_skip_preserves_collectives_and_hooks(
-    monkeypatch: pytest.MonkeyPatch,
+    dist_init, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """TP7 rank 6 (_zero_ffn_shard) must free shared weights, skip experts, fire hooks, and match collectives."""
     if not _sm120_ready():
