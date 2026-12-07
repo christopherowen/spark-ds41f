@@ -1,6 +1,6 @@
 # candidate-80
 
-Release-candidate profile (`spark-ds41f:candidate-80-r28`) building on `candidate-79` across all 16 shapes (`tp4-ring`, `pp2-tp2-ring`, `tp3-triangle`, `tp3-triangle-4k`, `tp2-direct`, `tp1`, `tp2..tp8-switched`, `pp2-tp2/3/4-switched`) with pure-TileLang runtime kernels, coalesced V2 per-step decode overhead, spill-free/conflict-free `indexer_score_v41`, pre-sized post-compaction contiguous CUDA pools, `GlobalExpertSlotPool` + graphed DSpark offload on `tp1`/`tp2-*`, uneven-TP (`tp5..tp8-switched`) zero-shard/zero-tail elimination and water-filling shard placement, opt-in Cluster-0 efficiency-core parking (`tp6..tp8-switched`), and numerical blast-radius containment.
+Release-candidate profile (`spark-ds41f:candidate-80-r29`) building on `candidate-79` across all 16 shapes (`tp4-ring`, `pp2-tp2-ring`, `tp3-triangle`, `tp3-triangle-4k`, `tp2-direct`, `tp1`, `tp2..tp8-switched`, `pp2-tp2/3/4-switched`) with pure-TileLang runtime kernels, coalesced V2 per-step decode overhead, bank-conflict-free `indexer_score_v41` (`REG:144 STACK:0`), pre-sized post-compaction contiguous CUDA pools, `GlobalExpertSlotPool` + graphed DSpark offload on `tp1`/`tp2-*`, uneven-TP (`tp5..tp8-switched`) zero-shard/zero-tail elimination and water-filling shard placement, opt-in Cluster-0 efficiency-core parking (`tp6..tp8-switched`), and numerical blast-radius containment.
 
 ## Changes Over `candidate-79`
 
@@ -21,7 +21,7 @@ Release-candidate profile (`spark-ds41f:candidate-80-r28`) building on `candidat
    - When `VLLM_ROCE_AUX_EFFICIENCY_CORES=1` is set (`tp6/7/8-switched.json`), parks non-IO auxiliary worker polling threads on `A725 (0..4)` (`5/5` Cluster-0 X925 cores `5..9` parked), while keeping `0..4` dedicated exclusively to `NCCL_PROXY_CPUSET` and `5..9` dedicated to worker auxiliary / `engram-reader` threads on `tp3/4/5` and `pp2-*`.
 5. **Pure-TileLang runtime, coalesced V2 per-step decode overhead, `indexer_score_v41` spill/conflict elimination, and pre-sized contiguous CUDA pools (`0-ULP`):**
    - Replaces all remaining active runtime `@triton.jit` kernels (`OnlineAcceptanceEstimator`, `expert_slots/cache.py`) with pre-declared `@tilelang.jit` kernels (`tilelang/acceptance.py`, `tilelang/expert_offload.py`), coalesces per-step RoCE `"spin"` leases into a single GPU-stream-ordered tail release across all TP ranks, pools `AsyncOutputRing` / `SinkSampler` / `AdaptiveVerificationManager` rings, and stamps `idle_burst_size` for zero-wait `EngineCore` burst drain completion.
-   - Eliminates CUDA 13.5 `R=3` / `R=4` LMEM register spills (`Q_shared` staging for `r >= 2`) and all `contrib_bf16` SMEM bank conflicts (`40`-`bf16` stride + `((p_row >> 3) & 3)` swizzle) in `indexer_score_v41` and `indexer_score_blockmax_v41`.
+   - Eliminates all `contrib_bf16` SMEM bank conflicts (`40`-`bf16` stride + `((p_row >> 3) & 3)` swizzle) and lowers SM121 register footprint (`REG:156 -> 144 STACK:0` on `R=3`, `REG:164 -> 160 STACK:0` on `R=4` blockmax) in `indexer_score_v41` and `indexer_score_blockmax_v41`.
    - Pre-sizes `_preallocate_contiguous_cuda_pool` upfront from `hf_text_config` / `parallel_config` / `engram_config` (plus 4 KiB `_try_thp_buddy_defrag`) so all 16 shapes retain their post-compaction contiguous pool without a second in-container evacuation/resize.
 6. **Numerical blast-radius containment and sticky-CUDA-error teardown hardening:**
    - Replaces device-wide `T.device_assert` in `route_partials` and `moe_topk_gate_forward` with warp-wide non-finite row quarantine (`topk_idx = -1, topk_weights = 0.0`) so a single corrupted request row never triggers sticky `CUDA_ERROR_ASSERT` across concurrent requests.
@@ -30,7 +30,7 @@ Release-candidate profile (`spark-ds41f:candidate-80-r28`) building on `candidat
 
 ## Image & Lock
 
-- Image: `spark-ds41f:candidate-80-r28`
+- Image: `spark-ds41f:candidate-80-r29`
 - Lock: `experiments/2026-10-26-spark-ds41f-candidate/candidate-80/upstreams.lock.json`
 - Experiment records:
   - `experiments/2026-12-07-c80-tp1-offload-ab/README.md`

@@ -430,8 +430,7 @@ __device__ __forceinline__ void __tl_score_rows_dense_fast(
     }
     if (cta * 64 >= max_ext) return;
 
-    constexpr int B_REG_ROWS = (R < 2) ? R : 2;
-    fp4_e2_2_t B_reg[B_REG_ROWS][2][16];
+    fp4_e2_2_t B_reg[R][2][16];
     uint32_t sfq_reg[R][2];
     __nv_bfloat162 w2_reg[R][2];
 
@@ -442,23 +441,14 @@ __device__ __forceinline__ void __tl_score_rows_dense_fast(
     #pragma unroll
     for (int r = 0; r < R; ++r) {
         int row = row0 + r;
-        if (r < 2) {
-            if (row < rows) {
-                *(fp4_e2_32_t*)(((fp4_e2_t*)Q_shared) + smem_q_off) = *(const fp4_e2_32_t*)(Q + (int64_t)row * 2048 + tx * 16);
-            }
-            __syncthreads();
-            #pragma unroll
-            for (int ki = 0; ki < 2; ++ki) {
-                int ld_q_off = ld_q_base + (((((tx & 7) >> 2) + ki) & 1) * 32);
-                tl::ptx_ldmatrix_x4(&(((fp4_e2_t*)Q_shared)[ld_q_off]), &(B_reg[r][ki][0]));
-            }
-        } else {
-            fp4_e2_t* q_stage = ((fp4_e2_t*)Q_shared) + (r - 2) * 2048 + smem_q_off;
-            if (row < rows) {
-                *(fp4_e2_32_t*)q_stage = *(const fp4_e2_32_t*)(Q + (int64_t)row * 2048 + tx * 16);
-            } else {
-                *reinterpret_cast<uint4*>(q_stage) = make_uint4(0u, 0u, 0u, 0u);
-            }
+        if (row < rows) {
+            *(fp4_e2_32_t*)(((fp4_e2_t*)Q_shared) + smem_q_off) = *(const fp4_e2_32_t*)(Q + (int64_t)row * 2048 + tx * 16);
+        }
+        __syncthreads();
+        #pragma unroll
+        for (int ki = 0; ki < 2; ++ki) {
+            int ld_q_off = ld_q_base + (((((tx & 7) >> 2) + ki) & 1) * 32);
+            tl::ptx_ldmatrix_x4(&(((fp4_e2_t*)Q_shared)[ld_q_off]), &(B_reg[r][ki][0]));
         }
         if (row < rows) {
             const uint* qsc = QScale + (int64_t)row * 32;
@@ -476,11 +466,6 @@ __device__ __forceinline__ void __tl_score_rows_dense_fast(
             w2_reg[r][0] = __float2bfloat162_rn(0.0f);
             w2_reg[r][1] = __float2bfloat162_rn(0.0f);
         }
-        if (r < 2) {
-            __syncthreads();
-        }
-    }
-    if constexpr (R > 2) {
         __syncthreads();
     }
 
@@ -551,21 +536,12 @@ __device__ __forceinline__ void __tl_score_rows_dense_fast(
 
                     #pragma unroll
                     for (int ki = 0; ki < 2; ++ki) {
-                        fp4_e2_2_t B_tmp[16];
-                        const fp4_e2_2_t* b_ki;
-                        if (r < 2) {
-                            b_ki = (r == 0) ? B_reg[0][ki] : B_reg[(B_REG_ROWS > 1) ? 1 : 0][ki];
-                        } else {
-                            int ld_q_off = (r - 2) * 2048 + ld_q_base + (((((tx & 7) >> 2) + ki) & 1) * 32);
-                            tl::ptx_ldmatrix_x4(&(((fp4_e2_t*)Q_shared)[ld_q_off]), &(B_tmp[0]));
-                            b_ki = B_tmp;
-                        }
                         #pragma unroll
                         for (int i_3 = 0; i_3 < 2; ++i_3) {
                             tl::sm120_mma_sync_blockscaled<tl::SM120MmaBlockScaledKind::kMxf4nvf4, 2, tl::SM120MmaScaleType::kUE8M0>(
                                 acc + (i_3 * 8),
                                 reinterpret_cast<const uint32_t*>(A_reg[ki] + (i_3 * 16)),
-                                reinterpret_cast<const uint32_t*>(b_ki + 0),
+                                reinterpret_cast<const uint32_t*>(B_reg[r][ki] + 0),
                                 acc + (i_3 * 8),
                                 sfk_reg[i_3],
                                 sfq_reg[r][0],
@@ -574,7 +550,7 @@ __device__ __forceinline__ void __tl_score_rows_dense_fast(
                             tl::sm120_mma_sync_blockscaled<tl::SM120MmaBlockScaledKind::kMxf4nvf4, 2, tl::SM120MmaScaleType::kUE8M0>(
                                 acc + (i_3 * 8 + 4),
                                 reinterpret_cast<const uint32_t*>(A_reg[ki] + (i_3 * 16)),
-                                reinterpret_cast<const uint32_t*>(b_ki + 8),
+                                reinterpret_cast<const uint32_t*>(B_reg[r][ki] + 8),
                                 acc + (i_3 * 8 + 4),
                                 sfk_reg[i_3],
                                 sfq_reg[r][1],
@@ -632,21 +608,12 @@ __device__ __forceinline__ void __tl_score_rows_dense_fast(
 
                 #pragma unroll
                 for (int ki = 0; ki < 2; ++ki) {
-                    fp4_e2_2_t B_tmp[16];
-                    const fp4_e2_2_t* b_ki;
-                    if constexpr (r < 2) {
-                        b_ki = B_reg[r][ki];
-                    } else {
-                        int ld_q_off = (r - 2) * 2048 + ld_q_base + (((((tx & 7) >> 2) + ki) & 1) * 32);
-                        tl::ptx_ldmatrix_x4(&(((fp4_e2_t*)Q_shared)[ld_q_off]), &(B_tmp[0]));
-                        b_ki = B_tmp;
-                    }
                     #pragma unroll
                     for (int i_3 = 0; i_3 < 2; ++i_3) {
                         tl::sm120_mma_sync_blockscaled<tl::SM120MmaBlockScaledKind::kMxf4nvf4, 2, tl::SM120MmaScaleType::kUE8M0>(
                             acc + (i_3 * 8),
                             reinterpret_cast<const uint32_t*>(A_reg[ki] + (i_3 * 16)),
-                            reinterpret_cast<const uint32_t*>(b_ki + 0),
+                            reinterpret_cast<const uint32_t*>(B_reg[r][ki] + 0),
                             acc + (i_3 * 8),
                             sfk_reg[i_3],
                             sfq_reg[r][0],
@@ -655,7 +622,7 @@ __device__ __forceinline__ void __tl_score_rows_dense_fast(
                         tl::sm120_mma_sync_blockscaled<tl::SM120MmaBlockScaledKind::kMxf4nvf4, 2, tl::SM120MmaScaleType::kUE8M0>(
                             acc + (i_3 * 8 + 4),
                             reinterpret_cast<const uint32_t*>(A_reg[ki] + (i_3 * 16)),
-                            reinterpret_cast<const uint32_t*>(b_ki + 8),
+                            reinterpret_cast<const uint32_t*>(B_reg[r][ki] + 8),
                             acc + (i_3 * 8 + 4),
                             sfk_reg[i_3],
                             sfq_reg[r][1],
@@ -700,24 +667,10 @@ __device__ __forceinline__ void __tl_score_rows_dense_fast(
 
         int loaded_page = -2;
         bool full_tile_ok = ((p0 % page_size) + 64 <= page_size);
-        #pragma unroll 1
+        #pragma unroll
         for (int r = 0; r < R; ++r) {
             int row = row0 + r;
-            int ext = exts[0];
-            uint32_t sfq0 = sfq_reg[0][0];
-            uint32_t sfq1 = sfq_reg[0][1];
-            __nv_bfloat162 w20 = w2_reg[0][0];
-            __nv_bfloat162 w21 = w2_reg[0][1];
-            #pragma unroll
-            for (int rr = 1; rr < R; ++rr) {
-                if (r == rr) {
-                    ext = exts[rr];
-                    sfq0 = sfq_reg[rr][0];
-                    sfq1 = sfq_reg[rr][1];
-                    w20 = w2_reg[rr][0];
-                    w21 = w2_reg[rr][1];
-                }
-            }
+            int ext = exts[r];
             if (p0 < ext) {
                 bool is_full = full_tile_ok && (p0 + 64 <= ext);
                 int cur_p = (table_width >= 1) ? PageTable[(int64_t)row * table_width + lpage] : 0;
@@ -747,33 +700,24 @@ __device__ __forceinline__ void __tl_score_rows_dense_fast(
 
                 #pragma unroll
                 for (int ki = 0; ki < 2; ++ki) {
-                    fp4_e2_2_t B_tmp[16];
-                    const fp4_e2_2_t* b_ki;
-                    if (r < 2) {
-                        b_ki = (r == 0) ? B_reg[0][ki] : B_reg[(B_REG_ROWS > 1) ? 1 : 0][ki];
-                    } else {
-                        int ld_q_off = (r - 2) * 2048 + ld_q_base + (((((tx & 7) >> 2) + ki) & 1) * 32);
-                        tl::ptx_ldmatrix_x4(&(((fp4_e2_t*)Q_shared)[ld_q_off]), &(B_tmp[0]));
-                        b_ki = B_tmp;
-                    }
                     #pragma unroll
                     for (int i_3 = 0; i_3 < 2; ++i_3) {
                         tl::sm120_mma_sync_blockscaled<tl::SM120MmaBlockScaledKind::kMxf4nvf4, 2, tl::SM120MmaScaleType::kUE8M0>(
                             acc + (i_3 * 8),
                             reinterpret_cast<const uint32_t*>(A_reg[ki] + (i_3 * 16)),
-                            reinterpret_cast<const uint32_t*>(b_ki + 0),
+                            reinterpret_cast<const uint32_t*>(B_reg[r][ki] + 0),
                             acc + (i_3 * 8),
                             sfk_reg[i_3],
-                            sfq0,
+                            sfq_reg[r][0],
                             static_cast<uint16_t>(ki * 2), 0, static_cast<uint16_t>(ki * 2), 0
                         );
                         tl::sm120_mma_sync_blockscaled<tl::SM120MmaBlockScaledKind::kMxf4nvf4, 2, tl::SM120MmaScaleType::kUE8M0>(
                             acc + (i_3 * 8 + 4),
                             reinterpret_cast<const uint32_t*>(A_reg[ki] + (i_3 * 16)),
-                            reinterpret_cast<const uint32_t*>(b_ki + 8),
+                            reinterpret_cast<const uint32_t*>(B_reg[r][ki] + 8),
                             acc + (i_3 * 8 + 4),
                             sfk_reg[i_3],
-                            sfq1,
+                            sfq_reg[r][1],
                             static_cast<uint16_t>(ki * 2), 0, static_cast<uint16_t>(ki * 2), 0
                         );
                     }
@@ -787,8 +731,7 @@ __device__ __forceinline__ void __tl_score_rows_dense_fast(
                     // bf16x2 multiply rounds it as the float path's rounding of the float product does.
                     __nv_bfloat162 __m = __hmax2_nan(__float22bfloat162_rn(v_), __float2bfloat162_rn(0.0f));
                     uint1 __2;
-                    __nv_bfloat162 w2_cur = (((i_4 & 3) >> 1) == 0) ? w20 : w21;
-                    (reinterpret_cast<__nv_bfloat162*>(&__2))[0] = __hmul2(__m, w2_cur);
+                    (reinterpret_cast<__nv_bfloat162*>(&__2))[0] = __hmul2(__m, w2_reg[r][(i_4 & 3) >> 1]);
                     int p_row = (((tx & 63) >> 5) * 32) + ((i_4 >> 2) * 16) + ((i_4 & 1) * 8) + ((tx & 31) >> 2);
                     int h_col = ((tx >> 6) * 16) + (((i_4 & 3) >> 1) * 8) + ((tx & 3) * 2);
                     int swz_col = h_col ^ (((p_row >> 3) & 3) << 1);
@@ -1246,7 +1189,7 @@ def indexer_score_v41(
                 rb = linear_block % row_blocks
                 K_shared = T.alloc_shared([block_P, D], fp4)
                 SFK_shared = T.alloc_shared([block_P, 1], T.uint32)
-                Q_shared = T.alloc_shared([max(1, row_group - 2) * heads, D], fp4)
+                Q_shared = T.alloc_shared([heads, D], fp4)
                 contrib = T.alloc_shared([block_P, 40], T.float32)
                 T.call_extern(
                     "handle",
@@ -1304,7 +1247,7 @@ def indexer_score_v41(
                 rb = linear_block % row_blocks
                 K_shared = T.alloc_shared([block_P, D], fp4)
                 SFK_shared = T.alloc_shared([block_P, 1], T.uint32)
-                Q_shared = T.alloc_shared([2 * heads, D], fp4)
+                Q_shared = T.alloc_shared([heads, D], fp4)
                 contrib = T.alloc_shared([block_P, 40], T.float32)
                 if rows >= 64:
                     T.call_extern(
@@ -1748,7 +1691,7 @@ def indexer_score_blockmax_v41(
             rb = linear_block % row_blocks
             K_shared = T.alloc_shared([block_P, D], fp4)
             SFK_shared = T.alloc_shared([block_P, 1], T.uint32)
-            Q_shared = T.alloc_shared([2 * heads, D], fp4)
+            Q_shared = T.alloc_shared([heads, D], fp4)
             contrib = T.alloc_shared([block_P, 40], T.float32)
             bmax_smem = T.alloc_shared([4, chunk_b], T.uint16)
             T.call_extern(
