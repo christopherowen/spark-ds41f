@@ -586,11 +586,12 @@ class SparkWorkerMixin:
         offload_dspark = os.environ.get(
             "VLLM_DS41_OFFLOAD_DSPARK", "0"
         ).strip().lower() in ("1", "true", "yes", "on")
-        expert_slots = int(os.environ.get("VLLM_DS41_EXPERT_SLOTS", "0") or 0)
+        expert_slots_raw = os.environ.get("VLLM_DS41_EXPERT_SLOTS", "0").strip().lower()
+        has_expert_offload = expert_slots_raw == "auto" or (
+            expert_slots_raw.lstrip("-").isdigit() and int(expert_slots_raw) > 0
+        )
         repack_floor = (
-            int(1.0 * 1024**3)
-            if (offload_dspark and expert_slots > 0)
-            else int(1.5 * 1024**3)
+            int(1.0 * 1024**3) if has_expert_offload else int(1.5 * 1024**3)
         )
         repack_and_ws = max(int(max_moe_bytes), repack_floor)
         par_cfg = getattr(self, "parallel_config", None)
@@ -613,6 +614,10 @@ class SparkWorkerMixin:
             if offload_dspark:
                 draft_and_other = max(
                     int(0.85 * 1024**3), int((1.0 * 1024**3) // draft_tp)
+                )
+            elif has_expert_offload:
+                draft_and_other = max(
+                    int(1.0 * 1024**3), int((7.5 * 1024**3) // draft_tp)
                 )
             else:
                 draft_and_other = max(

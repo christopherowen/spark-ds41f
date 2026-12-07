@@ -1743,13 +1743,16 @@ def test_global_pool_lru_window_and_captured_nowait_bg_warming(tmp_path: Path):
         tmp_path / "lru_dr.bin", meta8, *pool_plan8.prepare_weights(*w_dr)
     )
 
-    # 1) Verify RouterLookaheadPredictor.predict_ranked_experts interleaves by rank.
+    # 1) Verify RouterLookaheadPredictor.predict_ranked_experts interleaves by rank
+    #    (including non-zero e_score_correction_bias on the fused async Triton path).
     gate_w = torch.zeros((8, hidden), dtype=torch.bfloat16, device="cuda")
     gate_w[5, 0] = 10.0  # row 0 rank 0 -> 5 (even though 5 > 2!)
     gate_w[2, 0] = 4.0   # row 0 rank 1 -> 2
     gate_w[6, 1] = 9.0   # row 1 rank 0 -> 6
     gate_w[1, 1] = 3.0   # row 1 rank 1 -> 1
-    pred = RouterLookaheadPredictor(gate_w, top_k=2)
+    bias_corr = torch.zeros((8,), dtype=torch.float32, device="cuda")
+    bias_corr[7] = 0.01
+    pred = RouterLookaheadPredictor(gate_w, bias_corr, top_k=2)
     h_in = torch.zeros((2, hidden), dtype=torch.bfloat16, device="cuda")
     h_in[0, 0] = 1.0
     h_in[1, 1] = 1.0
@@ -1825,8 +1828,17 @@ def test_global_pool_lru_window_and_captured_nowait_bg_warming(tmp_path: Path):
             pool._mod.wait_slot_ready(pool._reader, bg_slot)
         pool.poll_completed_bg()
 
-        # Expert 6 on vd was warmed automatically in the background from the captured graph!
-        assert int(vd.expert_to_slot_np[6]) >= 0
+        # Expert 6 on vd was warmed automatically in the background from the captured graph,
+        # promoted out of probationary state upon completion, and survives subsequent target
+        # cold-miss eviction on v0!
+        warm_slot_6 = int(vd.expert_to_slot_np[6])
+        assert warm_slot_6 >= 0
+        assert not bool(pool.slot_probationary[warm_slot_6])
+        assert int(pool.slot_last_call[warm_slot_6]) > 0
+        ids_v0_miss = torch.tensor([[30, -1], [31, -1]], dtype=torch.int32, device="cuda")
+        v0.run(pool_plan32, x_q, ids_v0_miss, tw, out_buf)
+        assert int(vd.expert_to_slot_np[6]) == warm_slot_6
+
         out_cg.zero_()
         g.replay()
         out_ref_full = torch.empty(rows, hidden, dtype=torch.bfloat16, device="cuda")
