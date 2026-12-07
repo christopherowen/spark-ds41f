@@ -81,6 +81,8 @@ class LayerProgress:
         self._handle = layers[layer].register_forward_pre_hook(self._record)
 
     def _record(self, module: nn.Module, args) -> None:
+        if getattr(module, "_skip_late_admission_record", False):
+            return
         self.event.record()
 
     def reply(self) -> StepReachedLayer:

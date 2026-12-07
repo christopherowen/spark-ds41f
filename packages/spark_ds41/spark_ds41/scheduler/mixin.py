@@ -42,6 +42,26 @@ def concat_logprobs(first: "LogprobsLists", second: "LogprobsLists") -> "Logprob
 
 
 class SparkSchedulerMixin:
+    def __init_subclass__(cls, **kwargs: Any) -> None:
+        super().__init_subclass__(**kwargs)
+        orig_update = cls.__dict__.get("update_from_output")
+        if callable(orig_update) and not getattr(
+            orig_update, "_spark_corrupt_wrapped", False
+        ):
+
+            def _wrapped_update_from_output(
+                self,
+                scheduler_output: "SchedulerOutput",
+                model_runner_output: Any,
+            ) -> Any:
+                self._quarantine_corrupted_sink_outputs(
+                    scheduler_output, model_runner_output
+                )
+                return orig_update(self, scheduler_output, model_runner_output)
+
+            _wrapped_update_from_output._spark_corrupt_wrapped = True  # type: ignore[attr-defined]
+            cls.update_from_output = _wrapped_update_from_output  # type: ignore[assignment]
+
     _DEEP_CONTEXT_THRESHOLD_TOKENS: int = 262144
     _ULTRA_DEEP_CONTEXT_THRESHOLD_TOKENS: int = 524288
     _DEEP_CONTEXT_CHUNK_GRID: int = 2048
@@ -573,3 +593,78 @@ class SparkSchedulerMixin:
         request.sink_provisional = None
         request.sink_provisional_logprobs = None
         request.sink_draft_zero = False
+
+    def _quarantine_corrupted_sink_outputs(
+        self,
+        scheduler_output: "SchedulerOutput",
+        model_runner_output: Any,
+    ) -> None:
+        """Isolate any request whose active step rows reported
+        ``SinkOutcome.CORRUPTED`` (NaN/Inf hidden states or runaway residual
+        overflow) so its tokens and KV blocks are never committed and only the
+        corrupted request terminates with ``FINISHED_ERROR``."""
+        sink_events = getattr(model_runner_output, "sink_events", None)
+        if not sink_events:
+            return
+        from spark_ds41.sampling.sink import SinkOutcome
+
+        corrupted_ids = [
+            req_id
+            for req_id, ev in sink_events.items()
+            if getattr(ev, "outcome", None) == SinkOutcome.CORRUPTED
+        ]
+        if not corrupted_ids:
+            return
+
+        from vllm.v1.core.sched import scheduler as _sched_mod
+
+        req_indices = {
+            req_id: idx
+            for idx, req_id in enumerate(
+                getattr(model_runner_output, "req_ids", ()) or ()
+            )
+        }
+        sampled_copied = False
+        events_copied = False
+        for req_id in corrupted_ids:
+            ev = sink_events[req_id]
+            if not events_copied:
+                sink_events = dict(sink_events)
+                model_runner_output.sink_events = sink_events
+                events_copied = True
+            sink_events.pop(req_id, None)
+
+            request = self.requests.get(req_id)
+            if request is None or request.is_finished():
+                continue
+            # Ignore outputs belonging to a stale preempted flight.
+            if getattr(request, "num_stale_output_tokens", 0) > 0:
+                continue
+            if req_id not in scheduler_output.num_scheduled_tokens:
+                continue
+
+            req_idx = req_indices.get(req_id)
+            sampled = getattr(model_runner_output, "sampled_token_ids", None)
+            if sampled is not None and req_idx is not None and req_idx < len(sampled):
+                if not sampled_copied:
+                    sampled = list(sampled)
+                    model_runner_output.sampled_token_ids = sampled
+                    sampled_copied = True
+                sampled[req_idx] = []
+
+            self._drop_sink_provisional(request)
+            _sched_mod.logger.error(
+                "Sink: request %s, next output position %d: numerical corruption "
+                "(NaN/Inf or runaway residual %g at row %d); terminating request "
+                "to contain blast radius",
+                request.request_id,
+                request.num_output_tokens,
+                ev.value,
+                ev.value_row,
+            )
+            self.grammar_compile_error_reqs[req_id] = (
+                f"Numerical corruption (NaN/Inf or runaway residual {ev.value:g} "
+                f"at row {ev.value_row}) detected during generation."
+            )
+        if events_copied and not model_runner_output.sink_events:
+            model_runner_output.sink_events = None
