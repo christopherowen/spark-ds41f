@@ -1207,6 +1207,13 @@ Open levers:
   record gives `sparse_mla_fwd_v41`'s share of a prefill chunk, only that the dense indexer
   carries the long-context growth. Size it first on `tp4-ring` at 32K and 131K (time per
   chunk by kernel, cold L2), and stop there if the share is small.
+  - **Size the exponentials in the same pass:** no record gives the softmax exponentials'
+    share of the kernel. With the products in FP8 they may bound it. Time
+    `sparse_mla_fwd_v41` at the SWA-only and indexed shapes with the exponential replaced by
+    a pass-through, in a diagnostic build that is never served. The gap is the most that
+    running one tile's softmax under the next tile's `Q·K` or the previous tile's `P·V`
+    could hide; drop that part if the gap is small. A different exponential is not a lever:
+    it would change outputs against the DeepSeek reference.
   - **The levers, if it is material:** issue the next KV tile's `Q·K` while the current
     tile's `P·V` still runs, instead of the two phases in turn behind a barrier; order the
     `P·V` accumulation so each V fragment is loaded from shared memory once per tile, not
