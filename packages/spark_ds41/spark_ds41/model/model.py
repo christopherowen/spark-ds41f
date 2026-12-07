@@ -813,6 +813,14 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
                 )
             else:
                 self.loop_runtime = raw_loop_runtime
+                if (
+                    self.ced_decoder_start is not None
+                    and lbundle.core_start <= self.ced_decoder_start
+                ):
+                    raise NotImplementedError(
+                        f"spark_ds41 loop requires core_start ({lbundle.core_start}) "
+                        f"> ced_decoder_start ({self.ced_decoder_start})"
+                    )
                 cand_src = getattr(
                     self.layers[lbundle.core_start].attn, "candidate_source_layer", -1
                 )
@@ -1086,6 +1094,7 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
         collectives, prefill SP's pad-row zeros, the L2 prefetch and the last
         collapse's sink-column variant."""
         from spark_ds41.tilelang import collectives, columns, prepare
+        from spark_ds41.tilelang import loop as tilelang_loop
         from spark_ds41.tilelang.mhc import TileKernelsMHC
 
         # The last collapse with the sink detector's column (forward).
@@ -1094,6 +1103,11 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
                 self.config.hidden_size, self._sink_column, self.rms_norm_eps
             )
             if self._sink_columns is not None
+            else []
+        )
+        loop_calls = (
+            tilelang_loop.kernel_calls(self.loop_runtime.bundle.hidden_size)
+            if self.loop_runtime is not None
             else []
         )
         def _warm_model_runtime() -> None:
@@ -1112,6 +1126,7 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
                 prepare.call(columns.zero_packs_kernel),
                 *l2_prefetch.kernel_calls(),
                 *collapse,
+                *loop_calls,
             ],
             warm=_warm_model_runtime,
         )
@@ -1527,7 +1542,15 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
                         boundary_encoder_only = (
                             boundary_indices is not None and encoder_only
                         )
-                        cand_src = getattr(layer.attn, "candidate_source_layer", -1)
+                        if (
+                    self.ced_decoder_start is not None
+                    and lbundle.core_start <= self.ced_decoder_start
+                ):
+                    raise NotImplementedError(
+                        f"spark_ds41 loop requires core_start ({lbundle.core_start}) "
+                        f"> ced_decoder_start ({self.ced_decoder_start})"
+                    )
+                cand_src = getattr(layer.attn, "candidate_source_layer", -1)
                         if (
                             sp is not None
                             and not boundary_encoder_only
@@ -1803,9 +1826,13 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
                                     zero_short_circuit=False,
                                 )
                         lora_on = (p >= 1) or lbundle.control
+                        is_final_pass = p == (lcfg.depth - 1)
                         for lid in range(core_start, core_end):
                             loop_mod.set_layer_swa_pass(self.layers[lid], p)
                             loop_mod.set_layer_lora_active(self.layers[lid], lora_on)
+                            self.layers[lid]._skip_late_admission_record = (
+                                not is_final_pass
+                            )
 
                         p_x, p_res, p_post, p_rmix, p_pre, _ = _run_layer_block(
                             range(core_start, core_end),
@@ -1814,7 +1841,7 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
                             None,
                             None,
                             anchor_pre,
-                            allow_aux=(p == lcfg.depth - 1),
+                            allow_aux=is_final_pass,
                         )
                         s_next = self.layers[core_end - 1].mhc.post(
                             p_x, p_res, p_post, p_rmix
@@ -1829,6 +1856,7 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
                     for lid in range(core_start, core_end):
                         loop_mod.set_layer_swa_pass(self.layers[lid], 0)
                         loop_mod.set_layer_lora_active(self.layers[lid], False)
+                        self.layers[lid]._skip_late_admission_record = False
 
                 assert s_curr is not None and s_pre_curr is not None
 

@@ -41,6 +41,14 @@ import torch
 from safetensors.torch import load_file as load_safetensors
 
 ENTRY_EPS: float = 1e-6
+# Above 1e18, `x * x` in FP32 approaches FLT_MAX (3.40e38); max-scale only in
+# that extreme regime so normal values remain 0-ULP bitwise identical.
+_RMS_SCALE_THRESHOLD: float = 1.0e18
+# Bound contrastive LoopCD-Hidden RMS rescaling when `mf` and `rf` cancel on a
+# dominant attention-sink channel (e.g. column 2455 at deep context).
+LOOP_CD_MAX_GAIN: float = float(
+    os.environ.get("VLLM_DS41_LOOP_CD_MAX_GAIN", "4.0")
+)
 
 
 def _env_get(primary: str, fallback: str, default: str = "") -> str:
@@ -104,8 +112,19 @@ class LoopRuntimeConfig:
 
 
 def _rms(x: torch.Tensor) -> torch.Tensor:
-    """RMS along last dimension in fp32 with epsilon=1e-6."""
-    return torch.sqrt(torch.mean(x * x, dim=-1, keepdim=True) + ENTRY_EPS)
+    """Overflow-safe RMS along last dimension in fp32 with epsilon=1e-6.
+
+    Preserves exact 0-ULP arithmetic whenever ``max(|x|) <= 1e18``, and switches
+    to max-magnitude scaling above ``1e18`` so large finite BF16/FP32 values
+    (up to ``3.39e38``) never overflow ``x * x`` to ``+Inf``.
+    """
+    normal = torch.sqrt(torch.mean(x * x, dim=-1, keepdim=True) + ENTRY_EPS)
+    peak = x.abs().amax(dim=-1, keepdim=True)
+    need_scale = torch.isfinite(peak) & (peak > _RMS_SCALE_THRESHOLD)
+    safe_peak = torch.where(need_scale, peak, torch.ones_like(peak))
+    xs = x / safe_peak
+    scaled = safe_peak * torch.sqrt(torch.mean(xs * xs, dim=-1, keepdim=True))
+    return torch.where(need_scale, scaled, normal)
 
 
 ENTRY_CHUNK_TOKENS: int = 256
@@ -120,16 +139,27 @@ def _entry_apply_chunk(
     a: torch.Tensor,
     b: torch.Tensor,
 ) -> torch.Tensor:
+    if anchor.is_cuda and anchor.dtype in (
+        torch.bfloat16,
+        torch.float16,
+        torch.float32,
+    ):
+        from spark_ds41.tilelang.loop import entry_apply_chunk_cuda
+
+        return entry_apply_chunk_cuda(anchor, s, gs, gm, a, b, ENTRY_EPS)
     af = anchor.to(torch.float32)
     sf = s.to(torch.float32)
     rms_af = _rms(af)
     rms_sf = _rms(sf)
-    ns = sf / rms_sf
-    na = af / rms_af
+    ns = torch.nan_to_num(sf / rms_sf, nan=0.0, posinf=0.0, neginf=0.0)
+    na = torch.nan_to_num(af / rms_af, nan=0.0, posinf=0.0, neginf=0.0)
     s_hat = ns * (rms_af / _rms(ns))
+    s_hat = torch.where(torch.isfinite(s_hat), s_hat, af)
     pair = torch.cat((ns, na), dim=-1)
     delta = torch.matmul(torch.matmul(pair, a), b)
+    delta = torch.nan_to_num(delta, nan=0.0, posinf=0.0, neginf=0.0)
     out = af + torch.tanh(gs) * (s_hat - af) + gm * delta
+    out = torch.where(torch.isfinite(out), out, af)
     return out.to(anchor.dtype)
 
 
@@ -177,30 +207,51 @@ def entry_apply(
     return out
 
 
+def _loop_cd_chunk(
+    final_chunk: torch.Tensor,
+    ref_chunk: torch.Tensor,
+    omega: float,
+    max_gain: float,
+) -> torch.Tensor:
+    mf = final_chunk.to(torch.float32)
+    rf = ref_chunk.to(torch.float32)
+    pushed = mf + float(omega) * (mf - rf)
+    gain = (_rms(mf) / _rms(pushed)).clamp(max=max_gain)
+    out = pushed * gain
+    out = torch.where(torch.isfinite(out), out, mf)
+    return out.to(final_chunk.dtype)
+
+
 def loop_cd(
     final: torch.Tensor,
     ref: torch.Tensor,
     omega: float,
+    *,
+    max_gain: float | None = None,
 ) -> torch.Tensor:
     """LoopCD-Hidden (arXiv:2610.02185), fp32 inside, single round to final.dtype."""
     if omega == 0.0:
         return final
     if final.shape != ref.shape:
         raise ValueError(f"final shape {final.shape} != ref shape {ref.shape}")
+    gain_cap = LOOP_CD_MAX_GAIN if max_gain is None else float(max_gain)
+    if final.is_cuda and final.dtype in (
+        torch.bfloat16,
+        torch.float16,
+        torch.float32,
+    ):
+        from spark_ds41.tilelang.loop import loop_cd_cuda
+
+        return loop_cd_cuda(final, ref, omega, gain_cap, ENTRY_EPS)
     t = final.shape[0]
     if t <= ENTRY_CHUNK_TOKENS:
-        mf = final.to(torch.float32)
-        rf = ref.to(torch.float32)
-        pushed = mf + float(omega) * (mf - rf)
-        out = pushed * (_rms(mf) / _rms(pushed))
-        return out.to(final.dtype)
+        return _loop_cd_chunk(final, ref, omega, gain_cap)
     out = torch.empty_like(final)
     for start in range(0, t, ENTRY_CHUNK_TOKENS):
         end = min(start + ENTRY_CHUNK_TOKENS, t)
-        mf = final[start:end].to(torch.float32)
-        rf = ref[start:end].to(torch.float32)
-        pushed = mf + float(omega) * (mf - rf)
-        out[start:end] = (pushed * (_rms(mf) / _rms(pushed))).to(final.dtype)
+        out[start:end] = _loop_cd_chunk(
+            final[start:end], ref[start:end], omega, gain_cap
+        )
     return out
 
 
@@ -251,9 +302,17 @@ def dequant_mxfp8_f32(
     k = values.shape[1]
     if k % 32 != 0:
         raise ValueError(f"MXFP8 dequant requires K divisible by 32, got {k}")
+    if values.is_cuda:
+        from spark_ds41.tilelang.loop import dequant_mxfp8_f32_cuda
+
+        return dequant_mxfp8_f32_cuda(values, scales, rows)
     n_blocks = k // 32
-    v = values[:rows].to(torch.float32).view(rows, n_blocks, 32)
-    s_i32 = scales[:rows, :n_blocks].to(torch.int32)
+    v = torch.nan_to_num(
+        values[:rows].to(torch.float32), nan=0.0, posinf=448.0, neginf=-448.0
+    ).view(rows, n_blocks, 32)
+    # Clamp OCP UE8M0 NaN/overflow code 0xFF (255) to 254 (2^127 = 0x7F000000)
+    # so `0.0 * (+Inf)` on zero E4M3 lanes never produces NaN; e in 0..254 is exact.
+    s_i32 = scales[:rows, :n_blocks].to(torch.int32).clamp(max=254)
     # UE8M0 byte e -> 2^(e - 127) in IEEE 754 fp32 (e == 0 -> subnormal 2^-127 = 0x00400000).
     s_bits = torch.where(s_i32 == 0, 0x00400000, s_i32 << 23)
     s_f32 = s_bits.view(torch.float32)

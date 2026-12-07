@@ -566,3 +566,145 @@ def test_optional_mtp_delta_loading_and_algebraic_parity(tmp_path: Path, monkeyp
     assert mtp_t3 is not None
     assert torch.equal(mtp_t3[0], a_svd_t3_cd.t().contiguous())
     assert torch.equal(mtp_t3[1], b_svd_t3_cd.t().contiguous())
+
+
+def test_rms_entry_and_loop_cd_survive_extreme_bf16_and_sink_cancellation():
+    """Large finite BF16 residuals (> sqrt(FLT_MAX) = 1.844e19) and dominant
+    sink-channel cancellation in loop_cd must never overflow x*x to Inf/NaN."""
+    torch.manual_seed(37)
+    t_len, hc, d, r = 5, 4, 64, 8
+    anchor = torch.full((t_len, hc, d), 2.0e24, dtype=torch.bfloat16)
+    state = torch.full((t_len, hc, d), 1.5e24, dtype=torch.bfloat16)
+    gs = torch.randn(hc, d, dtype=torch.float32) * 0.1
+    gm = torch.randn(hc, d, dtype=torch.float32) * 0.1
+    a = torch.randn(2 * d, r, dtype=torch.float32) * 0.1
+    b = torch.randn(r, d, dtype=torch.float32) * 0.1
+
+    rms_val = loop_mod._rms(anchor.to(torch.float32))
+    assert torch.isfinite(rms_val).all()
+    assert torch.allclose(
+        rms_val,
+        torch.full_like(rms_val, float(anchor[0, 0, 0].to(torch.float32))),
+        rtol=1e-3,
+    )
+
+    out_entry = loop_mod.entry_apply(anchor, state, gs, gm, a, b)
+    assert torch.isfinite(out_entry).all()
+
+    out_cd_huge = loop_mod.loop_cd(anchor, state, 0.3)
+    assert torch.isfinite(out_cd_huge).all()
+
+    # Pathological cancellation on sink channel 0: pushed[..., 0] -> 0 while
+    # other channels hold O(1), which previously exploded _rms(mf)/_rms(pushed).
+    omega = 0.3
+    mf_cancel = torch.ones((t_len, hc, d), dtype=torch.bfloat16)
+    rf_cancel = torch.ones((t_len, hc, d), dtype=torch.bfloat16)
+    mf_cancel[:, :, 0] = 100000.0
+    rf_cancel[:, :, 0] = float(100000.0 * (1.0 + 1.0 / omega))
+    out_cancel = loop_mod.loop_cd(mf_cancel, rf_cancel, omega)
+    assert torch.isfinite(out_cancel).all()
+    assert out_cancel[:, :, 1:].abs().max().item() <= loop_mod.LOOP_CD_MAX_GAIN * 2.0
+
+
+def test_dequant_mxfp8_guards_ue8m0_nan_code_0xff_and_e4m3_nan():
+    """UE8M0 byte 0xFF (255) paired with zero E4M3 elements and E4M3 NaN codes
+    (0x7F/0xFF) must never emit NaN or Inf during MXFP8 LoRA dequantization."""
+    rows, k = 4, 64
+    n_blocks = k // 32
+    raw_bytes = torch.zeros((rows, k), dtype=torch.uint8)
+    raw_bytes[0, 1] = 0x38  # normal finite E4M3 (1.0)
+    raw_bytes[1, 3] = 0x7F  # E4M3 positive NaN
+    raw_bytes[2, 5] = 0xFF  # E4M3 negative NaN
+    values = raw_bytes.view(torch.float8_e4m3fn)
+
+    scales = torch.full((rows, n_blocks), 255, dtype=torch.uint8)
+    deq = loop_mod.dequant_mxfp8_f32(values, scales, rows)
+    assert torch.isfinite(deq).all()
+    assert deq[0, 0].item() == 0.0
+
+    a = torch.randn(k, 8, dtype=torch.float32) * 0.01
+    b = torch.randn(8, 16, dtype=torch.float32) * 0.01
+    delta = loop_mod.lora_delta_mxfp8(
+        values, scales, rows, a, b, 1.0, torch.bfloat16
+    )
+    assert torch.isfinite(delta).all()
+
+
+def test_tilelang_cuda_loop_kernels_parity_and_cudagraph():
+    """Pure TileLang CUDA loop kernels must match the CPU reference (0-ULP on
+    all 256x256 FP8xUE8M0 codes for dequant_mxfp8_f32, Gate B bitwise identity,
+    extreme BF16 + sink cancellation safety) and replay cleanly in CUDAGraph."""
+    if not torch.cuda.is_available():
+        pytest.skip("CUDA required")
+    from spark_ds41.tilelang import loop as tl_loop
+
+    assert len(tl_loop.kernel_calls(256)) == 10
+    device = torch.device("cuda:0")
+    torch.manual_seed(43)
+
+    # 1. Exhaustive 256 x 256 FP8 E4M3 x UE8M0 bit-exact parity vs CPU reference
+    vals_cpu = torch.arange(256, dtype=torch.uint8).repeat(256, 1).view(
+        torch.float8_e4m3fn
+    )
+    scales_cpu = (
+        torch.arange(256, dtype=torch.uint8).unsqueeze(1).expand(256, 8).contiguous()
+    )
+    deq_cpu = loop_mod.dequant_mxfp8_f32(vals_cpu, scales_cpu, 256)
+    deq_gpu = loop_mod.dequant_mxfp8_f32(
+        vals_cpu.to(device), scales_cpu.to(device), 256
+    )
+    assert torch.equal(deq_cpu, deq_gpu.cpu())
+
+    # 2. Normal parity, Gate B zero-identity, extreme BF16, and CUDA graph capture
+    t_len, hc, d, r = 9, 4, 256, 16
+    anc_cpu = torch.randn(t_len, hc, d, dtype=torch.bfloat16)
+    st_cpu = torch.randn(t_len, hc, d, dtype=torch.bfloat16)
+    gs_cpu = torch.randn(hc, d, dtype=torch.float32) * 0.1
+    gm_cpu = torch.randn(hc, d, dtype=torch.float32) * 0.1
+    a_cpu = torch.randn(2 * d, r, dtype=torch.float32) * 0.05
+    b_cpu = torch.randn(r, d, dtype=torch.float32) * 0.05
+
+    ref_entry = loop_mod.entry_apply(anc_cpu, st_cpu, gs_cpu, gm_cpu, a_cpu, b_cpu)
+    ref_cd = loop_mod.loop_cd(anc_cpu, st_cpu, 0.3)
+
+    anc = anc_cpu.to(device)
+    st = st_cpu.to(device)
+    gs = gs_cpu.to(device)
+    gm = gm_cpu.to(device)
+    a = a_cpu.to(device)
+    b = b_cpu.to(device)
+
+    gpu_entry = loop_mod.entry_apply(anc, st, gs, gm, a, b)
+    gpu_cd = loop_mod.loop_cd(anc, st, 0.3)
+    assert torch.allclose(
+        gpu_entry.cpu().float(), ref_entry.float(), atol=2e-2, rtol=1e-2
+    )
+    assert torch.allclose(gpu_cd.cpu().float(), ref_cd.float(), atol=2e-2, rtol=1e-2)
+
+    zero_gpu = loop_mod.entry_apply(
+        anc, st, torch.zeros_like(gs), torch.zeros_like(gm), a, b
+    )
+    assert torch.equal(zero_gpu, anc)
+
+    # Extreme BF16 (> sqrt(FLT_MAX)) + NaN in state + sink cancellation on GPU
+    anc_huge = torch.full((4, hc, d), 2.5e38, dtype=torch.bfloat16, device=device)
+    st_nan = anc_huge.clone()
+    st_nan[1, 2, 7] = float("nan")
+    assert torch.isfinite(loop_mod.entry_apply(anc_huge, st_nan, gs, gm, a, b)).all()
+
+    mf_c = torch.ones((4, hc, d), dtype=torch.bfloat16, device=device)
+    rf_c = torch.ones((4, hc, d), dtype=torch.bfloat16, device=device)
+    mf_c[:, :, 0] = 60000.0
+    rf_c[:, :, 0] = float(60000.0 * (1.0 + 1.0 / 0.3))
+    out_c = loop_mod.loop_cd(mf_c, rf_c, 0.3)
+    assert torch.isfinite(out_c).all()
+
+    # CUDA graph capture + replay
+    g = torch.cuda.CUDAGraph()
+    with torch.cuda.graph(g):
+        g_entry = loop_mod.entry_apply(anc, st, gs, gm, a, b)
+        g_cd = loop_mod.loop_cd(g_entry, st, 0.3)
+    g.replay()
+    torch.cuda.synchronize(device)
+    assert torch.equal(g_entry, gpu_entry)
+    assert torch.isfinite(g_cd).all()
