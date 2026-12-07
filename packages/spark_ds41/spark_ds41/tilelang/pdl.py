@@ -32,10 +32,13 @@ SM slots their last CTAs free. Triggered at the start, the gate/up GEMM lets
 the routed SwiGLU's CTAs launch into those slots and wait there. The routed down
 GEMM, launched early in turn, then holds every SM, and the shared down GEMM
 runs only after it. That keeps the shared weights' DRAM traffic out of the
-gate/up GEMM's last wave: at 6 rows the routed chain gains more than the
-shared down GEMM costs at the end. From 16 rows the shared down GEMM after the
-routed one costs more than that (GB10 layer-chain traces at 3, 6, 16 and 48
-rows). So from ``moe.LATE_TRIGGER_ROWS`` rows the grouped GEMMs begin with
+gate/up GEMM's last wave: at 2 to 6 rows the routed chain gains more than the
+shared down GEMM costs at the end. Once the gate/up grouped GEMM reaches
+``moe.LATE_TRIGGER_WAVES`` worst-case SM waves (``moe.late_trigger_rows``: 8
+rows on TP3 target, 11 on TP4, 16 on TP6 or TP3 drafter on 20-SM GB10), the
+shared down GEMM after the routed one costs more than early trigger saves, and
+fused gate/up SwiGLU with late trigger wins under multi-layer cold-L2. From
+``plan.late_trigger_rows`` rows the grouped GEMMs therefore begin with
 ``wait()`` and call ``trigger()`` after their K loop: the kernel after them
 launches near their end, and the shared expert runs beside the gate/up GEMM's
 tail, as without PDL.

@@ -65,9 +65,34 @@ from .scale_codes import (
 
 # Routes handled by one CTA of the dispatch kernels.
 _CHUNK = 512
-# From this many rows a call's grouped GEMMs trigger their dependent's launch after
-# their K loop, not at their start (see pdl).
+# Once a call's gate/up grouped GEMM spans at least this many worst-case SM waves
+# (``rows * topk * ceil(2 * intermediate / block_N) >= LATE_TRIGGER_WAVES * num_sms``),
+# early PDL trigger starves the concurrent shared-expert down GEMM on the aux stream
+# more than it saves on the routed chain, and fused SwiGLU + late PDL trigger wins
+# under multi-layer cold-L2 (8 rows on TP3 target, 11 on TP4, 16 on TP6 / TP3 drafter).
+LATE_TRIGGER_WAVES = 28
 LATE_TRIGGER_ROWS = 16
+
+
+def late_trigger_rows(
+    topk: int,
+    intermediate: int,
+    block_N: int = 128,
+    *,
+    num_sms: int | None = None,
+) -> int:
+    """Minimum decode row count at which grouped GEMMs switch to late PDL trigger
+    (and fused gate/up SwiGLU when enabled) for ``(topk, intermediate, block_N)``."""
+    if num_sms is None:
+        if torch.cuda.is_available():
+            num_sms = torch.cuda.get_device_properties(
+                torch.cuda.current_device()
+            ).multi_processor_count
+        else:
+            num_sms = 20
+    n_blocks = max(1, (2 * intermediate + block_N - 1) // block_N)
+    ctas_per_row = max(1, topk * n_blocks)
+    return max(2, math.ceil(LATE_TRIGGER_WAVES * num_sms / ctas_per_row))
 
 
 def _dispatch_macros(num_experts, threads):
@@ -2062,6 +2087,7 @@ class MoeExpertsV41Plan:
         num_slots: int | None = None,
         narrow_codes: bool | None = None,
         slot_map: bool | None = None,
+        late_rows: int | None = None,
     ):
         self.num_experts, self.topk, self.hidden, self.intermediate = (
             num_experts,
@@ -2103,6 +2129,11 @@ class MoeExpertsV41Plan:
         self.out_dtype = out_dtype
         self.idx_dtypes = tuple(idx_dtypes)
         self.max_rows = max_rows
+        self.late_trigger_rows = (
+            late_trigger_rows(topk, intermediate, block_N)
+            if late_rows is None
+            else int(late_rows)
+        )
         mid_min_routes = decode_block_M * num_experts
         prefill_min_routes = block_M * num_experts
         decode_max_routes = (
@@ -2190,7 +2221,7 @@ class MoeExpertsV41Plan:
             and self.intermediate % 64 == 0
             and (
                 self.max_rows is None
-                or self.max_rows >= LATE_TRIGGER_ROWS
+                or self.max_rows >= self.late_trigger_rows
                 or self._has_prefill_tiles()
             )
         )
@@ -2200,7 +2231,7 @@ class MoeExpertsV41Plan:
             return False
         height = self.tile_height(rows)
         if height == self.decode_block_M:
-            return rows >= LATE_TRIGGER_ROWS
+            return rows >= self.late_trigger_rows
         return self._has_prefill_tiles() and height == self.prefill_block_M
 
     def _dispatches(self) -> tuple[MoeDispatchV41Plan, ...]:
@@ -2215,7 +2246,7 @@ class MoeExpertsV41Plan:
         """The grouped GEMMs and the fused SwiGLU at each reachable tile height, as
         the calls ``bind`` makes: ``gate_up``, ``down`` and ``swiglu`` at
         ``decode_block_M``; at the same height ``late_gate_up`` and ``late_down``,
-        which trigger after their K loop (calls of ``LATE_TRIGGER_ROWS`` rows or
+        which trigger after their K loop (calls of ``self.late_trigger_rows`` rows or
         more); with a ``mid_`` prefix at ``block_M`` and a ``prefill_`` prefix at
         ``prefill_block_M``, whose GEMMs trigger late and optionally swizzle across
         ``prefill_swizzle_panel`` consecutive M-tiles (default 2; decode/mid keep 0)."""
@@ -2230,7 +2261,7 @@ class MoeExpertsV41Plan:
             self.intermediate,
         )
         tiers = [("", self.decode_block_M, False, 0)]
-        if self.max_rows is None or self.max_rows >= LATE_TRIGGER_ROWS:
+        if self.max_rows is None or self.max_rows >= self.late_trigger_rows:
             tiers.append(("late_", self.decode_block_M, True, 0))
         if self._has_mid_tiles():
             tiers.append(("mid_", self.block_M, True, 0))
@@ -2310,14 +2341,14 @@ class MoeExpertsV41Plan:
 
     def _kernels_for(self, rows: int):
         """The (gate/up, SwiGLU, down) kernels of a call at its tile height, its
-        grouped GEMMs triggering late from ``LATE_TRIGGER_ROWS`` rows."""
+        grouped GEMMs triggering late from ``self.late_trigger_rows`` rows."""
         height = self.tile_height(rows)
         if height != self.decode_block_M:
             if height == self.block_M:
                 return self.mid_gate_up, self.mid_swiglu, self.mid_down
             swiglu = None if self._has_swiglu_fusion() else self.prefill_swiglu
             return self.prefill_gate_up, swiglu, self.prefill_down
-        if rows >= LATE_TRIGGER_ROWS:
+        if rows >= self.late_trigger_rows:
             swiglu = None if self._has_swiglu_fusion() else self.swiglu
             return self.late_gate_up, swiglu, self.late_down
         return self.gate_up, self.swiglu, self.down

@@ -1005,3 +1005,47 @@ def test_grouped_fp8_fp4_gemm_unswizzled_tma_evict_first():
     assert "EVICT_FIRST" not in swizzled_src
     assert "tl::tma_load(B_desc," in normal_src
     assert "EVICT_FIRST" not in normal_src
+
+
+def test_late_trigger_rows_scales_with_geometry_and_sms():
+    """Late PDL trigger and fused decode SwiGLU threshold derives from worst-case
+    gate/up CTA waves over device SMs across TP shapes, top-k, and SM counts, and
+    preserves exact 0-ULP output bits across the unfused-early / fused-late boundary."""
+    from spark_ds41.tilelang.moe import LATE_TRIGGER_WAVES, late_trigger_rows
+
+    assert LATE_TRIGGER_WAVES == 28
+    # 20-SM GB10 SM121 target MoE (topk=6, block_N=128)
+    assert late_trigger_rows(6, 768, 128, num_sms=20) == 8   # TP3 (72 CTAs/row)
+    assert late_trigger_rows(6, 576, 128, num_sms=20) == 11  # TP4 (54 CTAs/row)
+    assert late_trigger_rows(6, 512, 128, num_sms=20) == 12  # TP5 (48 CTAs/row)
+    assert late_trigger_rows(6, 384, 128, num_sms=20) == 16  # TP6/TP7 (36 CTAs/row)
+    assert late_trigger_rows(6, 320, 128, num_sms=20) == 19  # TP8 (30 CTAs/row)
+    # 20-SM GB10 DSpark drafter MoE (topk=3, block_N=128)
+    assert late_trigger_rows(3, 768, 128, num_sms=20) == 16  # TP3 drafter (36 CTAs/row)
+    assert late_trigger_rows(3, 576, 128, num_sms=20) == 21  # TP4 drafter (27 CTAs/row)
+    # Larger SM count scales proportionally
+    assert late_trigger_rows(6, 768, 128, num_sms=48) == 19
+
+    # Bit-exact parity across the crossover on a compact plan
+    num_experts, topk, hidden, intermediate = 32, 6, 384, 576
+    w13_packed, w13_sf, _ = _experts(num_experts, 2 * intermediate, hidden, 91)
+    w2_packed, w2_sf, _ = _experts(num_experts, hidden, intermediate, 92)
+    rows = 12
+    x = (torch.randn((rows, hidden), generator=_gen(93), device=DEVICE) * 0.5).bfloat16()
+    ids, route_weights = _routes(rows, num_experts, topk, 94, torch.int32)
+    tokens = cast_mxfp8(x)
+
+    plan_early = _plan(num_experts, topk, hidden, intermediate, swiglu_limit=LIMIT, late_rows=32)
+    plan_late = _plan(num_experts, topk, hidden, intermediate, swiglu_limit=LIMIT, late_rows=8)
+    assert not plan_early._is_fused_rows(rows)
+    assert plan_late._is_fused_rows(rows)
+
+    out_early = torch.empty_like(x)
+    out_late = torch.empty_like(x)
+    plan_early.run(
+        tokens, ids, route_weights, plan_early.prepare_weights(w13_packed, w13_sf, w2_packed, w2_sf), out_early
+    )
+    plan_late.run(
+        tokens, ids, route_weights, plan_late.prepare_weights(w13_packed, w13_sf, w2_packed, w2_sf), out_late
+    )
+    assert torch.equal(out_early.view(torch.int16), out_late.view(torch.int16))
