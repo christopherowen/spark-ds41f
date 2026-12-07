@@ -1799,9 +1799,18 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
         else:
             GlobalExpertSlotPool.set_active_pool(None)
 
-        for (layer_idx, _, routed, _), bias, (num_slots, static_slots) in zip(
+        from vllm.compilation.breakable_cudagraph import (
+            is_breakable_cudagraph_enabled,
+        )
+
+        breakable_cg = is_breakable_cudagraph_enabled(vllm_config.compilation_config)
+        for (layer_idx, layer, routed, _), bias, (num_slots, static_slots) in zip(
             moe_entries, layer_biases, budgets
         ):
+            if breakable_cg:
+                se = getattr(getattr(layer.ffn, "experts", None), "_shared_experts", None)
+                if se is not None:
+                    se._disable_shared_experts_overlap = True
             if static_override >= 0:
                 static_slots = min(num_slots, static_override)
             hl_counts = hotlist_by_layer.get(layer_idx)

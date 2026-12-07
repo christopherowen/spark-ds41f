@@ -176,7 +176,8 @@ class DFlashSpeculator(DraftModelSpeculator):
         if model is None:
             return False
         for mod in model.modules():
-            if getattr(mod, "_slot_cache", None) is not None:
+            sc = getattr(mod, "_slot_cache", None)
+            if sc is not None and not getattr(sc, "nowait_decode", False):
                 return True
         return False
 

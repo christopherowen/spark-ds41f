@@ -39,6 +39,10 @@ from vllm.model_executor.layers.quantization.utils.quant_utils import (
     kMxfp8Dynamic,
 )
 from spark_ds41.direct_io.weight_transfer import rebind_parameter as replace_parameter
+from vllm.compilation.breakable_cudagraph import (
+    BreakableCUDAGraphCapture,
+    eager_break_during_capture,
+)
 from vllm.platforms import current_platform
 from vllm.utils.import_utils import has_tilelang
 
@@ -57,6 +61,35 @@ def _provided_mxfp8(hidden_states: torch.Tensor):
     from spark_ds41.tilelang.linear import provided_mxfp8
 
     return provided_mxfp8(hidden_states)
+
+
+@eager_break_during_capture
+def _run_breakable_slot_cache(
+    slot_cache,
+    plan,
+    x_tuple: tuple[torch.Tensor, torch.Tensor, torch.Tensor],
+    topk_ids: torch.Tensor,
+    topk_weights: torch.Tensor,
+    output: torch.Tensor,
+    workspace: torch.Tensor,
+    shared: torch.Tensor | None,
+    next_lookahead,
+    lookahead_hidden: torch.Tensor,
+) -> None:
+    from spark_ds41.tilelang.linear import MXFP8Rows
+
+    x_mxfp8 = MXFP8Rows(x_tuple[0], x_tuple[1], x_tuple[2])
+    slot_cache.run(
+        plan,
+        x_mxfp8,
+        topk_ids,
+        topk_weights,
+        output,
+        workspace,
+        shared,
+        next_lookahead=next_lookahead,
+        lookahead_hidden=lookahead_hidden,
+    )
 
 
 def _output_dtype() -> torch.dtype:
@@ -505,17 +538,39 @@ class TileLangExperts(mk.FusedMoEExpertsModular):
             assert self.fold_shared, "only a folded combine is deferred"
         slot_cache = getattr(self, "_slot_cache", None)
         if slot_cache is not None:
-            combine = slot_cache.run(
-                self._plan,
-                _provided_mxfp8(hidden_states),
-                topk_ids,
-                topk_weights,
-                None if self.defer_combine else output,
-                workspace,
-                shared,
-                next_lookahead=getattr(self, "_next_lookahead", None),
-                lookahead_hidden=hidden_states,
-            )
+            if (
+                not self.defer_combine
+                and not getattr(slot_cache, "nowait_decode", False)
+                and BreakableCUDAGraphCapture.is_active()
+            ):
+                if callable(shared):
+                    shared = shared()
+                xm = _provided_mxfp8(hidden_states)
+                _run_breakable_slot_cache(
+                    slot_cache,
+                    self._plan,
+                    (xm.rows, xm.values, xm.scales),
+                    topk_ids,
+                    topk_weights,
+                    output,
+                    workspace,
+                    shared,
+                    getattr(self, "_next_lookahead", None),
+                    hidden_states,
+                )
+                combine = None
+            else:
+                combine = slot_cache.run(
+                    self._plan,
+                    _provided_mxfp8(hidden_states),
+                    topk_ids,
+                    topk_weights,
+                    None if self.defer_combine else output,
+                    workspace,
+                    shared,
+                    next_lookahead=getattr(self, "_next_lookahead", None),
+                    lookahead_hidden=hidden_states,
+                )
         else:
             combine = self._plan.run(
                 _provided_mxfp8(hidden_states),
