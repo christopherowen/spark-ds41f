@@ -109,7 +109,7 @@ HASH_WAYS = 4
 HASH_TABLE_WIDTH = HASH_BUCKETS * HASH_WAYS
 INDEX_STRIDE = 8
 INDEX_GRAM = 8
-INDEX_STATE_COLUMNS = 2  # (indexed_upto, generation)
+INDEX_STATE_COLUMNS = 4  # (indexed_upto, generation, cursor_src_p1, cursor_len)
 _HASH_POS_BITS = 17
 _HASH_POS_MASK = (1 << _HASH_POS_BITS) - 1
 _HASH_MAX_GEN = (1 << (31 - _HASH_POS_BITS)) - 1
@@ -385,13 +385,113 @@ def copy_match_kernel(min_match: int, lookahead: int, idx_dtype: str):
                 half_idx[0] = T.min(T.max(min_match // 2, 1), MAX_LEVEL - 1)
                 k_half[0] = key[half_idx[0]]
                 k_need[0] = key[min_match - 1]
+                # Commit the indexed_upto cursor after copy_index completed.
+                if length > _DENSE_SCAN_LIMIT and c == 0 and tx == 0:
+                    indexed_upto[slot, 0] = (
+                        (length - _RECENT_WINDOW) // INDEX_STRIDE
+                    ) * INDEX_STRIDE
+                # Forward-locality cursor fast path: if the previous copy's
+                # continuation matches at cursor_e = last_src + delta_len,
+                # short-circuit immediately on a MAX_LEVEL hit or tighten
+                # need_len before scanning history.
+                c_src_p1 = T.alloc_var(T.int32, init=indexed_upto[slot, 2])
+                c_len = T.alloc_var(T.int32, init=indexed_upto[slot, 3])
+                cursor_e = T.alloc_var(
+                    T.int32,
+                    init=T.if_then_else(
+                        c_src_p1 > 0 and c_len > 0 and length > c_len,
+                        (c_src_p1 - 1) + (length - c_len),
+                        T.int32(-1),
+                    ),
+                )
+                if tx == 0:
+                    partial[0] = T.int64(-1)
+                    if min_match <= cursor_e and cursor_e <= full_last:
+                        evaluate_end(
+                            slot,
+                            history,
+                            key,
+                            k0,
+                            k1,
+                            cursor_e,
+                            cursor_e + lookahead,
+                            need_len,
+                            half_idx,
+                            k_half,
+                            k_need,
+                            matched,
+                            run,
+                            stepping,
+                            ok,
+                            best,
+                            hit,
+                        )
+                        partial[0] = best[0]
+                        best[0] = T.int64(-1)
+                T.sync_threads()
+                cursor_score = T.alloc_var(T.int64, init=partial[0])
+                T.sync_threads()
+                searching[0] = 1
+                if cursor_score >= 0:
+                    cursor_run = T.cast(cursor_score >> 32, T.int32)
+                    if c == 0 and tx == 0:
+                        best[0] = cursor_score
+                    if cursor_run >= MAX_LEVEL:
+                        searching[0] = 0
+                    elif cursor_run >= need_len[0]:
+                        need_len[0] = cursor_run + 1
+                        half_idx[0] = T.min(T.max(need_len[0] // 2, 1), MAX_LEVEL - 1)
+                        k_half[0] = key[half_idx[0]]
+                        k_need[0] = key[need_len[0] - 1]
+                # Post-edit forward re-entry probe: one parallel 256-token wave
+                # immediately after cursor_e in block 0 before full scan.
+                if c == 0 and searching[0] != 0 and cursor_e >= 0:
+                    hit[0] = 0
+                    e_fwd = cursor_e + 1 + tx
+                    if min_match <= e_fwd and e_fwd <= full_last:
+                        evaluate_end(
+                            slot,
+                            history,
+                            key,
+                            k0,
+                            k1,
+                            e_fwd,
+                            e_fwd + lookahead,
+                            need_len,
+                            half_idx,
+                            k_half,
+                            k_need,
+                            matched,
+                            run,
+                            stepping,
+                            ok,
+                            best,
+                            hit,
+                        )
+                    if (
+                        T.call_extern(
+                            "int32",
+                            "__any_sync",
+                            T.uint32(0xFFFFFFFF),
+                            hit[0] != 0,
+                        )
+                        != 0
+                    ):
+                        sync_warp_state(
+                            key,
+                            best,
+                            need_len,
+                            half_idx,
+                            k_half,
+                            k_need,
+                            searching,
+                        )
                 # Stage 1: full continuations (e in [min_match, full_last]) in
                 # 32-element aligned warp tiles from highest priority down.
                 warp_tile = T.alloc_var(
                     T.int32,
                     init=top_aligned - (c + 1) * _MATCH_THREADS + (tx // 32) * 32,
                 )
-                searching[0] = 1
                 if length <= _DENSE_SCAN_LIMIT:
                     while warp_tile + 32 >= min_match and searching[0] != 0:
                         hit[0] = 0
@@ -436,11 +536,6 @@ def copy_match_kernel(min_match: int, lookahead: int, idx_dtype: str):
                             )
                         warp_tile -= span
                 else:
-                    # Commit the indexed_upto cursor after copy_index completed.
-                    if c == 0 and tx == 0:
-                        indexed_upto[slot, 0] = (
-                            (length - _RECENT_WINDOW) // INDEX_STRIDE
-                        ) * INDEX_STRIDE
                     recent_floor = T.alloc_var(
                         T.int32, init=T.max(top_aligned - _RECENT_WINDOW, 0)
                     )
@@ -597,6 +692,7 @@ def copy_alloc_kernel(
         cut: T.Tensor((num_reqs,), T.int32),
         int_state: T.Tensor((state_rows, STATE_COLUMNS), T.int32),
         float_state: T.Tensor((state_rows, STATE_COLUMNS), T.float32),
+        indexed_upto: T.Tensor((total_rows, INDEX_STATE_COLUMNS), T.int32),
         chosen: T.Tensor((num_reqs, CHOSEN_COLUMNS), T.int32),
         estimates: T.Tensor((num_reqs,), T.float32),
         alloc: T.Tensor((num_reqs,), T.int32),
@@ -660,6 +756,9 @@ def copy_alloc_kernel(
                     # A step without a copy (DSpark's) starts the next copy afresh.
                     int_state[slot, 0] = T.if_then_else(source >= 0, doublings, 0)
                     int_state[slot, 1] = offered
+                    if source >= 0:
+                        indexed_upto[slot, 2] = source + 1
+                        indexed_upto[slot, 3] = length
                     float_state[slot, 0] = hits
                     float_state[slot, 1] = trials
                     chosen[r, 0] = source
@@ -845,6 +944,7 @@ def copy_alloc(
     lookahead: int,
     block: int,
     initial: int,
+    indexed_upto: torch.Tensor | None = None,
 ) -> None:
     """The batch's requests' copy state updated in place from ``sources``, their
     choice into ``chosen`` and ``estimates``, and ``alloc[:num_reqs]``."""
@@ -859,6 +959,12 @@ def copy_alloc(
         verified = verified.to(torch.int32)
     if cut.dtype != torch.int32:
         cut = cut.to(torch.int32)
+    if indexed_upto is None:
+        indexed_upto = torch.zeros(
+            (total_len.shape[0], INDEX_STATE_COLUMNS),
+            dtype=torch.int32,
+            device=total_len.device,
+        )
     _kernel(copy_alloc_kernel, *key)(
         idx_mapping,
         total_len,
@@ -868,6 +974,7 @@ def copy_alloc(
         cut,
         int_state,
         float_state,
+        indexed_upto,
         chosen,
         estimates,
         alloc,

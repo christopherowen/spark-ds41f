@@ -158,7 +158,7 @@ class CopyDrafter:
                         wrap_rows.append(r)
                     self._slot_gen[r] = nxt
                     self._slot_indexed[r] = False
-                idx_state_rows.append([0, self._slot_gen[r]])
+                idx_state_rows.append([0, self._slot_gen[r], 0, 0])
             idx_state = async_tensor_h2d(
                 idx_state_rows, dtype=torch.int32, device=device
             )
@@ -292,6 +292,7 @@ class CopyDrafter:
             self.lookahead,
             self.num_draft_steps,
             self.initial,
+            indexed_upto=self.indexed_upto,
         )
 
     def attach_async_output(
