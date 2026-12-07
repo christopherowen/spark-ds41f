@@ -1366,13 +1366,17 @@ class RouterLookaheadPredictor:
         self._ready_event.record()
         return rows
 
-    def collect_ranked_experts_cpu(self, rows: int) -> list[int]:
+    def collect_ranked_experts_cpu(
+        self, rows: int, *, max_rank_cols: int | None = None
+    ) -> list[int]:
         """Wait only for the lookahead event and interleave predictions by rank."""
         if rows <= 0 or self._ready_event is None or self._pinned_topk_np is None:
             return []
         self._ready_event.synchronize()
         arr = self._pinned_topk_np[:rows]
         cols = int(arr.shape[1])
+        if max_rank_cols is not None:
+            cols = min(cols, max(0, int(max_rank_cols)))
         ranked: list[int] = []
         seen: set[int] = set()
         for col in range(cols):
@@ -1406,16 +1410,20 @@ class RouterLookaheadPredictor:
         return topk_ids.to(torch.int32)
 
     @torch.no_grad()
-    def predict_ranked_experts(self, hidden_states: torch.Tensor) -> list[int]:
+    def predict_ranked_experts(
+        self, hidden_states: torch.Tensor, *, max_rank_cols: int | None = None
+    ) -> list[int]:
         """Predict unique routed expert IDs interleaved by router rank across rows."""
         if self.gate_weight.is_cuda and torch.cuda.is_available():
             rows = self.enqueue_ranked_experts_gpu(hidden_states)
-            return self.collect_ranked_experts_cpu(rows)
+            return self.collect_ranked_experts_cpu(rows, max_rank_cols=max_rank_cols)
         tk = self.predict_topk_gpu(hidden_states, sorted_topk=True)
         if tk is None:
             return []
         arr = tk.cpu().numpy()
         rows, cols = arr.shape
+        if max_rank_cols is not None:
+            cols = min(cols, max(0, int(max_rank_cols)))
         ranked: list[int] = []
         seen: set[int] = set()
         for col in range(cols):
@@ -4220,7 +4228,7 @@ class PooledLayerSlotView:
         if not live_mask.any():
             return None
         live_idx = np.flatnonzero(live_mask)
-        n_pred_rows = min(4, int(live_idx[-1]) + 1)
+        n_pred_rows = min(8, int(live_idx[-1]) + 1)
         h_sub = lookahead_hidden[:n_pred_rows]
         enqueue_fn = getattr(predictor, "enqueue_ranked_experts_gpu", None)
         if callable(enqueue_fn) and getattr(predictor, "gate_weight", None) is not None and predictor.gate_weight.is_cuda:
@@ -4236,15 +4244,19 @@ class PooledLayerSlotView:
         *,
         cap: int,
         allow_behind_demand: bool,
+        max_rank_cols: int | None = None,
+        max_bg_inflight: int = 6,
     ) -> None:
         if ticket is None or cap <= 0:
             return
         mode, predictor, next_view, payload = ticket
         if mode == "async":
-            preds = predictor.collect_ranked_experts_cpu(int(payload))
+            preds = predictor.collect_ranked_experts_cpu(
+                int(payload), max_rank_cols=max_rank_cols
+            )
         else:
             preds = (
-                predictor.predict_ranked_experts(payload)
+                predictor.predict_ranked_experts(payload, max_rank_cols=max_rank_cols)
                 if hasattr(predictor, "predict_ranked_experts")
                 else predictor.predict_experts(payload)
             )
@@ -4254,7 +4266,7 @@ class PooledLayerSlotView:
                 max_prefetch=cap,
                 exclude_view_id=self.view_id,
                 allow_behind_demand=allow_behind_demand,
-                max_bg_inflight=6,
+                max_bg_inflight=max_bg_inflight,
                 stream_synced=True,
             )
 
@@ -4601,16 +4613,13 @@ class PooledLayerSlotView:
             wait_w2 = self._ensure_demand_active(
                 uniq.tolist(), is_prefill=False, stream_synced=True, tick=tick
             )
-            la_cap = (
-                min(2, p.lookahead_cap)
-                if miss_exps.size <= 1
-                else min(1, p.lookahead_cap)
-            )
             if la_ticket is not None:
                 self._finish_coordinated_lookahead_cpu(
                     la_ticket,
-                    cap=la_cap,
+                    cap=min(1, p.lookahead_cap),
                     allow_behind_demand=True,
+                    max_rank_cols=1,
+                    max_bg_inflight=2,
                 )
             return plan.run(
                 x,
@@ -4764,16 +4773,20 @@ class PooledLayerSlotView:
             shared = shared()
 
         if la_ticket is not None:
-            la_cap = (
-                min(2, p.lookahead_cap)
-                if len(raw_misses) <= 1
-                else min(1, p.lookahead_cap)
-            )
-            self._finish_coordinated_lookahead_cpu(
-                la_ticket,
-                cap=la_cap,
-                allow_behind_demand=True,
-            )
+            if not raw_misses:
+                self._finish_coordinated_lookahead_cpu(
+                    la_ticket,
+                    cap=p.lookahead_cap,
+                    allow_behind_demand=False,
+                )
+            else:
+                self._finish_coordinated_lookahead_cpu(
+                    la_ticket,
+                    cap=min(1, p.lookahead_cap),
+                    allow_behind_demand=True,
+                    max_rank_cols=1,
+                    max_bg_inflight=2,
+                )
 
         for ei, bg_slot in bg_wait_slots:
             p._mod.wait_slot_ready(p._reader, bg_slot)

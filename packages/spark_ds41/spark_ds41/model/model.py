@@ -1927,7 +1927,10 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
                 gate_w = (
                     gate_w.detach().to(torch.float32) * ratio.unsqueeze(0)
                 ).to(gate_w.dtype)
-            top_k = int(getattr(next_layer.ffn, "n_activated_experts", 6))
+            default_la_topk = int(
+                os.getenv("VLLM_DS41_EXPERT_LOOKAHEAD_TOPK", "3") or 3
+            )
+            top_k = max(1, min(8, default_la_topk))
             bias = getattr(next_gate, "e_score_correction_bias", None)
             predictor = RouterLookaheadPredictor(
                 gate_w,
