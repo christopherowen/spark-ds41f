@@ -1416,31 +1416,33 @@ def test_coordinator_piece_scheduling_settlement_and_bit_exact(tmp_path: Path, m
     )
     ref_plan = MoeExpertsV41Plan(
         num_experts,
+        topk,
         hidden,
         intermediate,
-        topk,
-        renormalize=True,
-        w13_packed=True,
-        w2_packed=True,
-        w13_has_tails=False,
-        w2_has_tails=False,
-        device="cuda",
+        swiglu_limit=7.0,
+        out_dtype=torch.bfloat16,
     )
+    ref_plan.declare_kernels()
+    ref_weights = ref_plan.prepare_weights(w13, s13, w2, s2)
     slot_plan = MoeExpertsV41Plan(
-        num_slots,
+        num_experts,
+        topk,
         hidden,
         intermediate,
-        topk,
-        renormalize=True,
-        w13_packed=True,
-        w2_packed=True,
-        w13_has_tails=False,
-        w2_has_tails=False,
-        device="cuda",
+        swiglu_limit=7.0,
+        out_dtype=torch.bfloat16,
+        num_slots=num_slots,
+        narrow_codes=False,
     )
-    ref_weights = ref_plan.prepare(w13, s13, w2, s2)
-    pack_path = tmp_path / "layer_coord.bin"
-    meta = pack_layer_experts(pack_path, ref_weights, ref_plan)
+    slot_plan.declare_kernels()
+    slot_prepared_all = slot_plan.prepare_weights(w13, s13, w2, s2)
+    meta = ExpertPackMeta.from_plan(slot_plan)
+    pack_path = pack_layer_experts(
+        tmp_path / "layer_coord.bin",
+        meta,
+        slot_prepared_all[0],
+        slot_prepared_all[1],
+    )
     cache = ExpertSlotCache(
         meta,
         pack_path,
