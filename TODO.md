@@ -1219,6 +1219,25 @@ Open levers:
     131K prefill on two boots against the published 1120 ring runs (9,615 and about
     10.1K tok/s).
     [Cold-prefill reference](manifests/suites/2026-11-20-spark-ds41f-1120-tp4/prefill.json)
+- **Padded rows in prefill routed MoE.** Unsized: no record gives the share of the prefill
+  grouped GEMMs' rows that are padding. DS4.1 routes 6 of 384 experts, so a chunk of `R` rows
+  puts about `R / 64` rows on each expert, and each active expert's rows are padded to whole
+  tiles. If the prefill tile is 64 rows (`0736`; confirm in `moe.py`), an expert averaging one
+  tile's worth of rows pads about a third of the rows it computes, and the 128-row CED tail
+  (Layers `20..60`) averages 2 rows per expert.
+  - **Count first:** histogram rows per expert, per layer and per chunk on recorded prompts
+    (4K, 32K and 131K) and report padded rows as a share of rows computed at the current tile
+    sizes, Layers `0..19` and the 128-row tail apart. Read in `moe.py` whether a tile past an
+    expert's last row already exits before its weight loads, and which tile set the tail
+    uses. Stop there if the share is small.
+  - **The lever, if it is material:** a smaller tile (the 16-row decode tile) for each
+    expert's remainder rows, or an early exit for padded row tiles. Routing is not touched.
+  - **Exactness:** every live row gets the same products in the same order, so the outputs
+    are bit-identical; compare them at every chunk shape.
+  - **Measure:** the routed-MoE kernels on cold L2 at the counted row distributions, then
+    cold 32K and 131K prefill on two boots against the published 1120 ring runs (9,615 and
+    about 10.1K tok/s).
+    [Cold-prefill reference](manifests/suites/2026-11-20-spark-ds41f-1120-tp4/prefill.json)
 - **Rank-offset CTA remapping for sequence-parallel all-gather overlap.** `_sp_front` /
   `finish_front` (`defer_q`) already hides `q_all_gather` in attention; if new fused
   SP consumers are introduced later, remap consumer row-tile coordinates by rank offset
