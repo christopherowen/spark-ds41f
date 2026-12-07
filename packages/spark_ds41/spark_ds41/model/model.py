@@ -1809,8 +1809,8 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
         ):
             if breakable_cg:
                 se = getattr(getattr(layer.ffn, "experts", None), "_shared_experts", None)
-                if se is not None:
-                    se._disable_shared_experts_overlap = True
+                if se is not None and getattr(se, "_stream", None) is not None:
+                    se._stream = None
             if static_override >= 0:
                 static_slots = min(num_slots, static_override)
             hl_counts = hotlist_by_layer.get(layer_idx)

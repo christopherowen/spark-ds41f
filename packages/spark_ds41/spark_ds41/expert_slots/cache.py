@@ -3050,6 +3050,7 @@ class GlobalExpertSlotPool:
         self.slot_owner_expert = np.full(S, -1, dtype=np.int32)
         self.slot_score = np.zeros(S, dtype=np.float32)
         self.slot_last_call = np.zeros(S, dtype=np.int64)
+        self.slot_alloc_tick = np.zeros(S, dtype=np.int64)
         self.slot_probationary = np.zeros(S, dtype=np.bool_)
         self.layer_slot_count = np.zeros(128, dtype=np.int32)
         self.layer_min_floor = np.zeros(128, dtype=np.int32)
@@ -3133,6 +3134,16 @@ class GlobalExpertSlotPool:
         self._y_all_decode_buf = torch.empty(
             (64 * 16, m.hidden), dtype=torch.bfloat16, device=self.device
         )
+        if _HAS_TRITON and self.device.type == "cuda":
+            block_d = min(1024, triton.next_power_of_2(m.hidden))
+            _copy_valid_routes_kernel[(1,)](
+                self._y_all_decode_buf,
+                self._arange_routes_gpu,
+                self._y_all_decode_buf,
+                HIDDEN=m.hidden,
+                BLOCK_D=block_d,
+                num_warps=4,
+            )
 
         self._mod = _native.load()
         self._reader = self._mod.open_pool_reader(
@@ -3264,14 +3275,21 @@ class GlobalExpertSlotPool:
             if self._decay_counter >= n_target:
                 self._decay_counter = 0
                 if self._decay < 1.0:
-                    owners = self.slot_owner_layer
-                    decay_slots = (owners < 0) | (
-                        ~self._nowait_view_mask[np.maximum(owners, 0)]
-                    )
-                    self.slot_score[decay_slots] *= self._decay
                     for v in self.views:
                         if not v.nowait_decode:
-                            v.expert_scores *= self._decay
+                            np.maximum(
+                                v.expert_scores * self._decay,
+                                v.hotlist_prior,
+                                out=v.expert_scores,
+                            )
+                            res_exps = np.flatnonzero(v.expert_to_slot_np >= 0)
+                            if res_exps.size > 0:
+                                res_slots = v.expert_to_slot_np[res_exps]
+                                mask_unprob = ~self.slot_probationary[res_slots]
+                                if np.any(mask_unprob):
+                                    s_upd = res_slots[mask_unprob]
+                                    e_upd = res_exps[mask_unprob]
+                                    self.slot_score[s_upd] = v.expert_scores[e_upd]
         return self.call_counter
 
     def poll_completed_bg(self) -> int:
@@ -3390,15 +3408,20 @@ class GlobalExpertSlotPool:
 
             take = min(rem, int(cand_idx.size))
             if take > 0:
+                n_target = max(1, sum(1 for v in self.views if not v.nowait_decode))
                 owners = self.slot_owner_layer[cand_idx]
                 safe_owners = np.maximum(owners, 0)
                 below_floor = (owners >= 0) & (
                     self.layer_slot_count[safe_owners]
                     <= self.layer_min_floor[safe_owners]
                 )
+                alloc_grace = (self.slot_alloc_tick[cand_idx] > 0) & (
+                    (tick - self.slot_alloc_tick[cand_idx]) < n_target
+                )
                 base_prio = (
                     self.slot_score[cand_idx] + self.slot_last_call[cand_idx] * 1e-12
                 )
+                base_prio = np.where(alloc_grace, base_prio + 2.5, base_prio)
                 if is_prefill:
                     base_prio = np.where(
                         self.slot_score[cand_idx] >= 1.1,
@@ -3428,19 +3451,23 @@ class GlobalExpertSlotPool:
             self.slot_probationary[s] = probationary
             if probationary:
                 self.slot_score[s] = 0.0
+                self.slot_alloc_tick[s] = 0
                 self._clear_owner(s)
             else:
                 self._set_owner(s, view_id, exp)
                 if init_preload:
+                    self.slot_alloc_tick[s] = 0
                     self.slot_score[s] = float(v.expert_scores[exp])
                 elif is_prefill:
+                    self.slot_alloc_tick[s] = 0
                     if float(v.expert_scores[exp]) < 0.20:
                         v.expert_scores[exp] = 0.20
                     else:
                         v.expert_scores[exp] += 0.05
                     self.slot_score[s] = float(v.expert_scores[exp])
                 else:
-                    bump = 1.0 if float(v.expert_scores[exp]) >= 0.10 else 0.85
+                    self.slot_alloc_tick[s] = tick
+                    bump = 1.0 if float(v.expert_scores[exp]) >= 0.55 else 0.85
                     v.expert_scores[exp] += bump
                     self.slot_score[s] = float(v.expert_scores[exp])
         return exps_final, chosen
@@ -3487,6 +3514,7 @@ class PooledLayerSlotView:
         self.expert_to_slot_np = self.expert_to_slot_host.numpy()
         self.expert_to_slot_np.fill(-1)
         self.expert_scores = np.zeros((self.num_experts,), dtype=np.float32)
+        self.hotlist_prior = np.zeros((self.num_experts,), dtype=np.float32)
         self._explicit_min_floor: int | None = None
 
         self._batch_mask_host, self._batch_mask_gpu = alloc_pinned_aligned(
@@ -3592,9 +3620,10 @@ class PooledLayerSlotView:
         base_lo = 4.0 if self.nowait_decode else 0.75
         denom = max(1, len(uniq))
         for exp, idx in rank_map.items():
-            self.expert_scores[exp] = base_lo + (base_hi - base_lo) * (
-                1.0 - idx / denom
-            )
+            frac = 1.0 - idx / denom
+            self.expert_scores[exp] = base_lo + (base_hi - base_lo) * frac
+            if not self.nowait_decode:
+                self.hotlist_prior[exp] = 0.15 + 0.35 * frac
         if self.nowait_decode:
             self._explicit_min_floor = min(
                 len(uniq), max(1, self.pool.total_slots // 6)

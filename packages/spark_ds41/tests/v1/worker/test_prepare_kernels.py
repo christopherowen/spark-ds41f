@@ -118,7 +118,7 @@ def test_tilelang_kernels_compile_and_freeze_before_binding(monkeypatch):
     )
     _worker(monkeypatch, runner)._prepare_kernels()
     assert trace == [
-        "collect", "declare", "collected", "prepare", "warm",
+        "collect", "declare", "collected", "prepare", "release", "warm", "release",
         "collect", "step kernels", "collected", "compile",
         "release", "freeze", "bind", "monitor",
     ]  # fmt: skip
