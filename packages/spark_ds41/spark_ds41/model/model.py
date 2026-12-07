@@ -571,8 +571,12 @@ def _load_checkpoint_router_biases(
             for key in (
                 f"layers.{idx}.ffn.gate.bias",
                 f"model.layers.{idx}.ffn.gate.bias",
+                f"language_model.layers.{idx}.ffn.gate.bias",
+                f"language_model.model.layers.{idx}.ffn.gate.bias",
                 f"layers.{idx}.ffn.gate.e_score_correction_bias",
                 f"model.layers.{idx}.ffn.gate.e_score_correction_bias",
+                f"language_model.layers.{idx}.ffn.gate.e_score_correction_bias",
+                f"language_model.model.layers.{idx}.ffn.gate.e_score_correction_bias",
             ):
                 candidates.append((idx, key))
 

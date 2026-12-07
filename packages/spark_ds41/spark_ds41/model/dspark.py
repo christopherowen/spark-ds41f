@@ -11,8 +11,10 @@ include the future query tokens in the top-k indices for each query token.
 """
 
 import copy
+import json
 import os
 from collections.abc import Iterable
+from pathlib import Path
 
 import regex as re
 import torch
@@ -72,6 +74,77 @@ def _vocab_parallel_greedy() -> bool:
     needs fused Markov selection/embedding and the final confidence layout.
     """
     return True
+
+
+def _load_dspark_router_biases(
+    model_path: str | Path | None,
+    num_layers: int,
+    num_experts: int,
+) -> list[torch.Tensor]:
+    """Pre-read ``mtp.{i}.ffn.gate.bias`` from safetensors before online MoE packing."""
+    biases: dict[int, torch.Tensor] = {}
+    model_dir = Path(model_path) if model_path else None
+    if model_dir is not None and model_dir.is_dir():
+        index_path = model_dir / "model.safetensors.index.json"
+        candidates: list[tuple[int, str]] = []
+        for idx in range(num_layers):
+            for key in (
+                f"mtp.{idx}.ffn.gate.bias",
+                f"language_model.mtp.{idx}.ffn.gate.bias",
+                f"mtp.{idx}.ffn.gate.e_score_correction_bias",
+                f"language_model.mtp.{idx}.ffn.gate.e_score_correction_bias",
+            ):
+                candidates.append((idx, key))
+
+        shard_to_reqs: dict[Path, list[tuple[int, str]]] = {}
+        if index_path.is_file():
+            try:
+                weight_map: dict[str, str] = json.loads(index_path.read_text()).get(
+                    "weight_map", {}
+                )
+                for idx, key in candidates:
+                    if idx in biases:
+                        continue
+                    rel = weight_map.get(key)
+                    if rel:
+                        shard_to_reqs.setdefault(model_dir / rel, []).append(
+                            (idx, key)
+                        )
+            except Exception as exc:
+                logger.warning(
+                    "Failed reading %s for DSpark router biases: %s", index_path, exc
+                )
+        else:
+            single = model_dir / "model.safetensors"
+            if single.is_file():
+                shard_to_reqs[single] = candidates
+
+        if shard_to_reqs:
+            from safetensors import safe_open
+
+            for shard_path, reqs in shard_to_reqs.items():
+                if not shard_path.is_file():
+                    continue
+                try:
+                    with safe_open(str(shard_path), framework="pt", device="cpu") as f:
+                        available = set(f.keys())
+                        for idx, key in reqs:
+                            if idx not in biases and key in available:
+                                t = f.get_tensor(key)
+                                if t.numel() == num_experts:
+                                    biases[idx] = (
+                                        t.detach().to(torch.float32).cpu().clone()
+                                    )
+                except Exception as exc:
+                    logger.warning(
+                        "Failed reading DSpark router biases from %s: %s",
+                        shard_path,
+                        exc,
+                    )
+    return [
+        biases.get(idx, torch.zeros(num_experts, dtype=torch.float32))
+        for idx in range(num_layers)
+    ]
 
 
 # MoE expert scale suffix differs by expert dtype (mirrors deepseek_v4 loaders):
@@ -397,24 +470,18 @@ class DSparkDeepseekV4Model(nn.Module):
                 dspark_slots = max(
                     8, int(os.environ.get("VLLM_DS41_DSPARK_SLOTS", "48") or 48)
                 )
+                model_path_str = str(
+                    getattr(vllm_config.model_config, "model", "") or ""
+                )
+                dspark_biases = _load_dspark_router_biases(
+                    model_path_str,
+                    len(self.layers),
+                    int(getattr(config, "dspark_n_routed_experts", 128)),
+                )
                 for i, layer in enumerate(self.layers):
                     routed = getattr(layer.ffn.experts, "routed_experts", None)
                     if routed is None:
                         continue
-                    for pname in (
-                        "w13_weight",
-                        "w13_weight_scale",
-                        "w2_weight",
-                        "w2_weight_scale",
-                    ):
-                        param = getattr(routed, pname, None)
-                        if isinstance(param, nn.Parameter) and param.device.type != "cpu":
-                            old_dict = dict(param.__dict__)
-                            cpu_param = nn.Parameter(
-                                param.data.to("cpu"), requires_grad=False
-                            )
-                            cpu_param.__dict__.update(old_dict)
-                            setattr(routed, pname, cpu_param)
                     routed.slot_cache_config = {
                         "global_pool": pool,
                         "pack_path": str(pool.cache_dir / f"dspark_layer_{i:03d}.bin"),
@@ -423,6 +490,7 @@ class DSparkDeepseekV4Model(nn.Module):
                             f"{pool.model_tag}:{pool.revision}:"
                             f"tp{pool.tp_size}:r{pool.tp_rank}:dspark{i}"
                         ),
+                        "router_bias": dspark_biases[i],
                         "gate_module": getattr(layer.ffn, "gate", None),
                         "initial_slot_count": min(
                             dspark_slots, int(getattr(routed, "num_experts", 128))

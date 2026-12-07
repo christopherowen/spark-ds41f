@@ -2,6 +2,7 @@
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
 """DeepSeek V4.1 checkpoint quantization configuration."""
 
+import os
 import torch
 
 from vllm.model_executor.layers.linear import LinearBase, LinearMethodBase
@@ -132,10 +133,17 @@ class SparkMxfp4MoEMethod:
                         is_draft_layer = extract_layer_index(prefix) >= 40
                     except ValueError:
                         pass
+                offload_dspark = os.environ.get(
+                    "VLLM_DS41_OFFLOAD_DSPARK", "0"
+                ).strip().lower() in ("1", "true", "yes", "on")
                 use_slot_meta = (
                     slot_target != 0
-                    and not is_draft_layer
-                    and (slot_target < 0 or slot_target < num_experts)
+                    and (not is_draft_layer or offload_dspark)
+                    and (
+                        slot_target < 0
+                        or slot_target < num_experts
+                        or (is_draft_layer and offload_dspark)
+                    )
                 )
                 from spark_ds41.direct_io.direct_loader import (
                     is_deferring_arena_weight_alloc,

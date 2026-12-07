@@ -3061,6 +3061,9 @@ class GlobalExpertSlotPool:
         self._decay_counter: int = 0
         self._w2_pending: bool = False
         self._y_all_decode_buf: torch.Tensor | None = None
+        self.lookahead_cap: int = max(
+            1, int(os.getenv("VLLM_DS41_EXPERT_LOOKAHEAD_CAP", "2") or 2)
+        )
         if allocate_on_init:
             self._ensure_allocated()
 
@@ -3334,7 +3337,7 @@ class GlobalExpertSlotPool:
         v = self.views[view_id]
         self.slot_last_call[slots] = tick
         if not is_prefill:
-            v.expert_scores[exps] += 1.0
+            np.minimum(v.expert_scores[exps] + 1.0, 3.0, out=v.expert_scores[exps])
             self.slot_score[slots] = v.expert_scores[exps]
         else:
             v.expert_scores[exps] += 0.05
@@ -3467,8 +3470,8 @@ class GlobalExpertSlotPool:
                     self.slot_score[s] = float(v.expert_scores[exp])
                 else:
                     self.slot_alloc_tick[s] = tick
-                    bump = 1.0 if float(v.expert_scores[exp]) >= 0.55 else 0.85
-                    v.expert_scores[exp] += bump
+                    bump = 1.0 if float(v.expert_scores[exp]) >= 0.45 else 0.90
+                    v.expert_scores[exp] = min(3.0, float(v.expert_scores[exp]) + bump)
                     self.slot_score[s] = float(v.expert_scores[exp])
         return exps_final, chosen
 
@@ -3616,14 +3619,14 @@ class PooledLayerSlotView:
         if not uniq:
             return
         rank_map = {exp: idx for idx, exp in enumerate(uniq)}
-        base_hi = 8.0 if self.nowait_decode else 2.0
-        base_lo = 4.0 if self.nowait_decode else 0.75
+        base_hi = 8.0 if self.nowait_decode else 1.40
+        base_lo = 4.0 if self.nowait_decode else 0.50
         denom = max(1, len(uniq))
         for exp, idx in rank_map.items():
             frac = 1.0 - idx / denom
             self.expert_scores[exp] = base_lo + (base_hi - base_lo) * frac
             if not self.nowait_decode:
-                self.hotlist_prior[exp] = 0.15 + 0.35 * frac
+                self.hotlist_prior[exp] = 0.05 + 0.20 * frac
         if self.nowait_decode:
             self._explicit_min_floor = min(
                 len(uniq), max(1, self.pool.total_slots // 6)
@@ -4025,18 +4028,24 @@ class PooledLayerSlotView:
             return self._run_prefill(
                 plan, x, topk_ids, topk_weights, uniq, out, workspace, shared, tick
             )
-        if next_lookahead is not None and lookahead_hidden is not None:
+        if (
+            next_lookahead is not None
+            and lookahead_hidden is not None
+            and not np.any(self.expert_to_slot_np[uniq] < 0)
+        ):
             predictor, next_view = next_lookahead
             live_mask = (topk_np >= 0).any(axis=-1)
             if live_mask.any():
                 live_idx = np.flatnonzero(live_mask)
-                h_sub = lookahead_hidden[: int(live_idx[-1]) + 1]
+                # Only predict from the leading high-survival row(s) so low-survival
+                # tail drafts never pollute NVMe bandwidth.
+                n_pred_rows = min(2, int(live_idx[-1]) + 1)
+                h_sub = lookahead_hidden[:n_pred_rows]
                 preds = predictor.predict_experts(h_sub)
                 if preds:
-                    cap = 5 if int(live_idx.size) <= 1 else 12
                     next_view.prefetch_async(
                         preds,
-                        max_prefetch=cap,
+                        max_prefetch=p.lookahead_cap,
                         exclude_view_id=self.view_id,
                         stream_synced=True,
                     )
@@ -4387,7 +4396,8 @@ class PooledLayerSlotView:
             p._mod.wait_slot_ready(p._reader, bg_slot)
             p._set_owner(bg_slot, self.view_id, ei)
             p.slot_probationary[bg_slot] = False
-            self.expert_scores[ei] += 1.0
+            p.slot_alloc_tick[bg_slot] = tick
+            self.expert_scores[ei] = min(3.0, float(self.expert_scores[ei]) + 1.0)
             p.slot_score[bg_slot] = float(self.expert_scores[ei])
             p.slot_last_call[bg_slot] = tick
 
