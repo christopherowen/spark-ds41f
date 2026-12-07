@@ -1859,6 +1859,7 @@ def test_pool_bounded_meta_staging_backpressure_bit_exact(tmp_path):
     if not torch.cuda.is_available():
         pytest.skip("CUDA required")
 
+    from spark_ds41.expert_slots import GlobalExpertSlotPool
     from spark_ds41.tilelang import linear, moe
 
     torch.manual_seed(911)
