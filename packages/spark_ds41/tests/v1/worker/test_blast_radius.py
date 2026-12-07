@@ -78,14 +78,26 @@ def test_moe_topk_gate_forward_quarantines_non_finite_row():
     bias = torch.randn(experts, dtype=torch.float32, device=device) * 0.1
 
     ref_ids, ref_w = pdl.moe_topk_gate_forward(
-        logits, bias, num_topk=topk, routed_scaling_factor=2.5
+        logits,
+        topk,
+        use_shared_as_routed=False,
+        num_shared_experts=0,
+        routed_scaling_factor=2.5,
+        ep_rank=0,
+        bias=bias,
     )
 
     corrupt = logits.clone()
     corrupt[4, 300] = float("-inf")
     corrupt[7, 15] = float("nan")
     out_ids, out_w = pdl.moe_topk_gate_forward(
-        corrupt, bias, num_topk=topk, routed_scaling_factor=2.5
+        corrupt,
+        topk,
+        use_shared_as_routed=False,
+        num_shared_experts=0,
+        routed_scaling_factor=2.5,
+        ep_rank=0,
+        bias=bias,
     )
     torch.cuda.synchronize(device)
 
