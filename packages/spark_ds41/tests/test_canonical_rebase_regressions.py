@@ -188,7 +188,11 @@ def test_dspark_prepare_propose_observes_verification_once() -> None:
         DraftModelSpeculator.prepare_propose = orig_prepare
 
     assert len(calls) == 1
-    assert calls[0][1] == {"dead_row_cut": "cut", "copy_int_state": "copy_state"}
+    assert calls[0][1] == {
+        "dead_row_cut": "cut",
+        "copy_int_state": "copy_state",
+        "sink_events": None,
+    }
 
 
 def test_base_serving_glp_steering_marks_and_reports_alias(

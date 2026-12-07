@@ -89,13 +89,14 @@ index fe6154837..f6b68d2fc 100644
                  self._handle_client_request(*req)
              except queue.Empty:
                  break
-@@ -2048,13 +2056,39 @@ class EngineCoreProc(EngineCore):
+@@ -2048,13 +2056,38 @@ class EngineCoreProc(EngineCore):
              logger.debug("EngineCore loop active.")
  
          # Handle any more client requests.
 -        self._admit_arrivals()
-+        arr_cnt, arr_bs = self._admit_arrivals_with_burst()
-+        idle_admitted += arr_cnt
++        self._last_admitted_burst_size = 0
++        idle_admitted += self._admit_arrivals()
++        arr_bs = int(getattr(self, "_last_admitted_burst_size", 0) or 0)
 +        if arr_bs > idle_expected_burst:
 +            idle_expected_burst = arr_bs
 +        if woke_from_idle and idle_admitted >= 1:
@@ -112,7 +113,7 @@ index fe6154837..f6b68d2fc 100644
 +            )
  
 -    def _admit_arrivals(self) -> None:
-+    def _admit_arrivals_with_burst(self) -> tuple[int, int]:
++    def _admit_arrivals(self) -> int:
          """Handle every client request that has arrived, without blocking."""
 +        admitted = 0
 +        max_burst = 0
@@ -124,10 +125,8 @@ index fe6154837..f6b68d2fc 100644
 +                if bs > max_burst:
 +                    max_burst = bs
              self._handle_client_request(*req)
-+        return admitted, max_burst
-+
-+    def _admit_arrivals(self) -> int:
-+        return self._admit_arrivals_with_burst()[0]
++        self._last_admitted_burst_size = max_burst
++        return admitted
  
      def execute_dummy_batch(self) -> None:
          records = self.model_executor.execute_dummy_batch()

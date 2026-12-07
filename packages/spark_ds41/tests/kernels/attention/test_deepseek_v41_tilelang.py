@@ -1405,7 +1405,7 @@ def test_indexer_score_vectorizes_kpool_loads_and_coschedules_dense_rows():
     assert "((rows + 1) >> 1)" in dense_body
     assert "__tl_score_rows_dense_fast<2>(" in dense_body
     assert "contrib_bf16" in dense_hdr
-    assert "((sub * 64 + p_row) * 32" in dense_hdr
+    assert "((sub * 64 + p_row) * 40" in dense_hdr
     assert "__tl_score_row_candidates_fast(" not in dense_body
     assert "__tl_reduce_store_scores_candidates(" not in dense_body
 
