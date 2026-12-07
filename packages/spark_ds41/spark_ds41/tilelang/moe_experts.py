@@ -491,7 +491,7 @@ class TileLangExperts(mk.FusedMoEExpertsModular):
     ) -> tuple[tuple[int, ...], tuple[int, ...], tuple[int, ...]]:
         del N, topk, global_num_experts, local_num_experts, expert_tokens_meta
         nbytes = _kernels().workspace_bytes(self._plan.workspace_specs(M))
-        itemsize = self.moe_config.in_dtype.itemsize
+        itemsize = self.workspace_dtype(self.output_dtype).itemsize
         return (0,), ((nbytes + itemsize - 1) // itemsize,), (M, K)
 
     def apply(

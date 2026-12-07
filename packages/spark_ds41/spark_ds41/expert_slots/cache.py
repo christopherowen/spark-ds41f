@@ -3183,6 +3183,7 @@ class GlobalExpertSlotPool:
         tp_size: int = 1,
         tp_rank: int = 0,
         allocate_on_init: bool = True,
+        meta_staging_slots: int = 256,
     ) -> None:
         if total_slots <= 0:
             raise ValueError(f"total_slots ({total_slots}) must be >= 1")
@@ -3202,6 +3203,7 @@ class GlobalExpertSlotPool:
         self.revision = revision
         self.tp_size = int(tp_size)
         self.tp_rank = int(tp_rank)
+        self._requested_meta_staging_slots = max(1, int(meta_staging_slots))
 
         S = self.total_slots
         self._allocated = False
@@ -3294,10 +3296,12 @@ class GlobalExpertSlotPool:
         )
 
         meta_stride = m.w13_meta_aligned_bytes + m.w2_meta_aligned_bytes
-        self._meta_staging_host, _ = alloc_pinned_aligned(
-            (max(1, S * meta_stride),),
-            torch.uint8,
-            device=self.device,
+        meta_slots = max(1, min(S, self._requested_meta_staging_slots))
+        meta_bytes = _align_up(max(PAGE_BYTES, meta_slots * meta_stride), PAGE_BYTES)
+        self._meta_staging_slots = meta_slots
+        self._meta_staging_mmap = mmap.mmap(-1, meta_bytes)
+        self._meta_staging_host = torch.frombuffer(
+            self._meta_staging_mmap, dtype=torch.uint8
         )
         self._slot_ready_t = torch.ones((S,), dtype=torch.uint8)
         self.slot_ready_np = self._slot_ready_t.numpy()
@@ -3342,6 +3346,7 @@ class GlobalExpertSlotPool:
             m.w2_meta_aligned_bytes,
             self._meta_staging_host.data_ptr(),
             self._slot_ready_t.data_ptr(),
+            self._meta_staging_slots,
         )
         self._allocated = True
 
@@ -3734,6 +3739,11 @@ class GlobalExpertSlotPool:
         if getattr(self, "_reader", None) is not None:
             self._mod.close_reader(self._reader)
             self._reader = None
+        self._meta_staging_host = None
+        mm = getattr(self, "_meta_staging_mmap", None)
+        if mm is not None:
+            self._meta_staging_mmap = None
+            mm.close()
         if GlobalExpertSlotPool._active_pool is self:
             GlobalExpertSlotPool._active_pool = None
 

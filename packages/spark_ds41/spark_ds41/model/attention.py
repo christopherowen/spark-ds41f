@@ -621,6 +621,27 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
             max_position_embeddings=hf.max_position_embeddings,
             compress_ratio=self.compress_ratio,
         )
+        max_model_len = int(
+            getattr(getattr(vllm_config, "model_config", None), "max_model_len", 0) or 0
+        )
+        cache_buf = getattr(self.rotary_emb, "cos_sin_cache", None)
+        if (
+            max_model_len > 0
+            and isinstance(cache_buf, torch.Tensor)
+            and cache_buf.ndim >= 1
+        ):
+            needed_pos = max(4096, max_model_len + 1024)
+            if cache_buf.shape[0] > needed_pos:
+                trimmed = cache_buf[:needed_pos].contiguous()
+                if (
+                    isinstance(self.rotary_emb, nn.Module)
+                    and "cos_sin_cache" in self.rotary_emb._buffers
+                ):
+                    self.rotary_emb.register_buffer(
+                        "cos_sin_cache", trimmed, persistent=False
+                    )
+                else:
+                    self.rotary_emb.cos_sin_cache = trimmed
         self.swa_cache_layer = _Cache(
             vllm_config,
             f"{prefix}.swa_cache",

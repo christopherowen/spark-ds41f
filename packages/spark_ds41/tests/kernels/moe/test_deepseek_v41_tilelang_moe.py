@@ -566,9 +566,8 @@ def test_tile_height_follows_routes_per_expert():
         layout_rows = specs[-3][0][0]  # the MXFP8 down-input buffer (hq)
         tiles = min(rows * 6, -(-rows * 6 // height) + 384)
         assert layout_rows == tiles * height, (rows, layout_rows)
-        assert (((layout_rows, 2 * 768), torch.bfloat16) in specs) == (
-            height == 32 or rows < 16
-        )
+        assert specs[-1] == ((layout_rows, 5120), torch.bfloat16)
+        assert (((layout_rows, 2 * 768), torch.bfloat16) not in specs)
 
 
 @pytest.mark.parametrize("hidden, intermediate", [(512, 256), (384, 576), (384, 768)])

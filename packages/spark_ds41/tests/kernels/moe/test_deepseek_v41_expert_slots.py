@@ -1847,3 +1847,75 @@ def test_global_pool_lru_window_and_captured_nowait_bg_warming(tmp_path: Path):
         assert torch.equal(out_cg, out_ref_full)
     finally:
         pool.close()
+
+
+def test_pool_bounded_meta_staging_backpressure_bit_exact(tmp_path):
+    """Verify GlobalExpertSlotPool with meta_staging_slots << batch size reaps CQEs
+    and recycles staging slots without collision across concurrent bg + demand reads."""
+    if not torch.cuda.is_available():
+        pytest.skip("CUDA required")
+
+    from spark_ds41.tilelang import linear, moe
+
+    torch.manual_seed(911)
+    hidden, inter, topk = 256, 128, 2
+    num_experts = 24
+    total_slots = 20
+    w_raw = _synthetic_mxfp4_weights(num_experts, hidden, inter)
+
+    ref_plan = moe.MoeExpertsV41Plan(
+        num_experts,
+        topk,
+        hidden,
+        inter,
+        narrow_codes=False,
+        slot_map=False,
+    )
+    pool_plan = moe.MoeExpertsV41Plan(
+        num_experts,
+        topk,
+        hidden,
+        inter,
+        num_slots=total_slots,
+        narrow_codes=False,
+        slot_map=True,
+    )
+    ref_plan.declare_kernels()
+    pool_plan.declare_kernels()
+
+    ref_w = ref_plan.prepare_weights(*w_raw)
+    meta = ExpertPackMeta.from_plan(pool_plan)
+    pack_p = pack_layer_experts(
+        tmp_path / "bounded_meta.bin", meta, *pool_plan.prepare_weights(*w_raw)
+    )
+
+    pool = GlobalExpertSlotPool(
+        meta,
+        total_slots=total_slots,
+        half_life_steps=32.0,
+        prefill_protect_rows=8,
+        meta_staging_slots=3,
+    )
+    try:
+        assert pool._meta_staging_slots == 3
+        v = pool.register_layer(meta=meta, pack_path=pack_p, nowait_decode=False)
+        # Queue 3 background reads (exhausting all 3 meta staging slots), then immediately
+        # demand-load 12 distinct experts (4x staging capacity!) in a single step.
+        v.prefetch_async([0, 1, 2], max_new=3)
+        rows = 8
+        x_bf16 = torch.randn(rows, hidden, dtype=torch.bfloat16, device="cuda")
+        x_q = linear.cast_mxfp8(x_bf16)
+        ids = torch.arange(3, 3 + rows * topk, dtype=torch.int32, device="cuda").view(
+            rows, topk
+        )
+        tw = torch.softmax(
+            torch.randn(rows, topk, dtype=torch.float32, device="cuda"), dim=-1
+        )
+        out_pool = torch.empty(rows, hidden, dtype=torch.bfloat16, device="cuda")
+        out_ref = torch.empty(rows, hidden, dtype=torch.bfloat16, device="cuda")
+        v.run(pool_plan, x_q, ids, tw, out_pool)
+        ref_plan.run(x_q, ids, tw, ref_w, out_ref)
+        torch.cuda.synchronize()
+        assert torch.equal(out_pool, out_ref)
+    finally:
+        pool.close()

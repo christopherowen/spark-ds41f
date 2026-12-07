@@ -203,6 +203,11 @@ def log_startup_memory_breakdown(
     if device is None:
         return {}
 
+    from spark_ds41.worker.mem_utils import trim_host_heap
+
+    gc.collect()
+    trim_host_heap()
+
     snapshot = MemorySnapshot(device=device)
     model_runner = getattr(worker, "model_runner", None)
     cache_config = getattr(worker, "cache_config", None)
@@ -590,9 +595,15 @@ class SparkWorkerMixin:
         has_expert_offload = expert_slots_raw == "auto" or (
             expert_slots_raw.lstrip("-").isdigit() and int(expert_slots_raw) > 0
         )
-        repack_floor = (
-            int(1.0 * 1024**3) if has_expert_offload else int(1.5 * 1024**3)
-        )
+        use_global_pool = os.environ.get(
+            "VLLM_DS41_EXPERT_GLOBAL_POOL", "1"
+        ).strip().lower() not in ("0", "false", "no", "off")
+        if has_expert_offload and use_global_pool:
+            repack_floor = int(0.45 * 1024**3)
+        elif has_expert_offload:
+            repack_floor = int(1.0 * 1024**3)
+        else:
+            repack_floor = int(1.5 * 1024**3)
         repack_and_ws = max(int(max_moe_bytes), repack_floor)
         par_cfg = getattr(self, "parallel_config", None)
         pp_size = int(getattr(par_cfg, "pipeline_parallel_size", 1) or 1)
@@ -613,7 +624,11 @@ class SparkWorkerMixin:
             draft_tp = max(1, draft_tp)
             if offload_dspark:
                 draft_and_other = max(
-                    int(0.85 * 1024**3), int((1.0 * 1024**3) // draft_tp)
+                    int(0.75 * 1024**3), int((0.85 * 1024**3) // draft_tp)
+                )
+            elif has_expert_offload and use_global_pool:
+                draft_and_other = max(
+                    int(1.0 * 1024**3), int((7.2 * 1024**3) // draft_tp)
                 )
             elif has_expert_offload:
                 draft_and_other = max(

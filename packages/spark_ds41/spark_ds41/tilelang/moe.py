@@ -2394,19 +2394,24 @@ class MoeExpertsV41Plan:
 
     def workspace_specs(self, rows, idx_dtype=torch.int64):
         """One call's scratch, laid out for the call's tile height (``tile_height``):
-        ``prefill_block_M`` tiles pad each expert's routes to more rows."""
+        ``prefill_block_M`` tiles pad each expert's routes to more rows.
+
+        When SwiGLU runs as a separate kernel (``not fused``), ``gate_up``'s BF16
+        output ``h`` is consumed completely by ``swiglu`` (writing ``hq, h_sf``)
+        before ``down`` writes its BF16 output ``y``, so ``h`` and ``y`` alias
+        one contiguous BF16 slab of width ``max(hidden, 2 * inter)``.
+        """
         dispatch = self._dispatch_for(rows, idx_dtype)
         layout_rows = dispatch.tiles(rows) * dispatch.block_M
         hidden, inter = self.hidden, self.intermediate
         fused = self._is_fused_rows(rows)
-        specs = [*dispatch.workspace_specs(rows)]
-        if not fused:
-            specs.append(((layout_rows, 2 * inter), torch.bfloat16))  # gate/up output
-        specs.extend((
+        bf16_cols = hidden if fused else max(hidden, 2 * inter)
+        specs = [
+            *dispatch.workspace_specs(rows),
             ((layout_rows, inter), torch.float8_e4m3fn),  # down input, MXFP8
             ((layout_rows, 4 * scale_words(inter)), torch.uint8),
-            ((layout_rows, hidden), torch.bfloat16),  # down output
-        ))
+            ((layout_rows, bf16_cols), torch.bfloat16),  # down output (aliases gate/up output)
+        ]
         return tuple(specs)
 
     def run(
@@ -2509,7 +2514,13 @@ class MoeExpertsV41Plan:
                 h_sf,
             )
         else:
-            h, hq, h_sf, y = buffers[count:]
+            hq, h_sf, hy = buffers[count:]
+            layout_rows = hy.shape[0]
+            flat_hy = hy.view(-1)
+            h = flat_hy[: layout_rows * (2 * self.intermediate)].view(
+                layout_rows, 2 * self.intermediate
+            )
+            y = flat_hy[: layout_rows * self.hidden].view(layout_rows, self.hidden)
             h_words = h_sf.view(torch.uint32)
             gate_up_kernel(x.values, x_words, *_present(gate_up), order, tile_expert, h)
             swiglu_kernel(h, hq, h_sf, order, layout["layout_weights"], tile_expert)

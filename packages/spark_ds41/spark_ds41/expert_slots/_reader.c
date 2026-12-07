@@ -122,6 +122,11 @@ typedef struct {
     unsigned w2_chunks;
     unsigned meta_spc;
     unsigned meta_chunks;
+    unsigned meta_staging_slots;
+    uint32_t *w13_meta_free;
+    unsigned w13_meta_free_top;
+    uint32_t *w2_meta_free;
+    unsigned w2_meta_free_top;
     uint8_t *slot_ready;
     uint8_t *slot_bg_rem;
 
@@ -181,8 +186,8 @@ static uint64_t monotonic_ns(void) {
     return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
 }
 
-static void scatter_w13_meta(expert_slot_reader_t *r, unsigned d) {
-    const char *src = r->meta_staging + (size_t)d * r->meta_slot_stride;
+static void scatter_w13_meta(expert_slot_reader_t *r, unsigned d, unsigned stage_slot) {
+    const char *src = r->meta_staging + (size_t)stage_slot * r->meta_slot_stride;
     memcpy(r->w13_codes_base + (size_t)d * r->w13_codes_slot_bytes, src, r->w13_codes_slot_bytes);
     src += r->w13_codes_slot_bytes;
     if (r->w13_tails_base != NULL && r->w13_tails_slot_bytes > 0) {
@@ -192,9 +197,9 @@ static void scatter_w13_meta(expert_slot_reader_t *r, unsigned d) {
     memcpy(r->w13_base_base + (size_t)d * r->w13_base_slot_bytes, src, r->w13_base_slot_bytes);
 }
 
-static void scatter_w2_meta(expert_slot_reader_t *r, unsigned d) {
+static void scatter_w2_meta(expert_slot_reader_t *r, unsigned d, unsigned stage_slot) {
     const char *src =
-        r->meta_staging + (size_t)d * r->meta_slot_stride + r->w13_meta_aligned_bytes;
+        r->meta_staging + (size_t)stage_slot * r->meta_slot_stride + r->w13_meta_aligned_bytes;
     memcpy(r->w2_codes_base + (size_t)d * r->w2_codes_slot_bytes, src, r->w2_codes_slot_bytes);
     src += r->w2_codes_slot_bytes;
     if (r->w2_tails_base != NULL && r->w2_tails_slot_bytes > 0) {
@@ -224,8 +229,10 @@ static int consume_cqe(
     uint64_t tag = cqe->user_data;
     io_uring_cqe_seen(&r->ring, cqe);
 
-    unsigned kind = (unsigned)(tag >> 32);
+    unsigned kind = (unsigned)((tag >> 32) & 0xFu);
+    unsigned mslot = (unsigned)(tag >> 36);
     unsigned d = (unsigned)(tag & 0xFFFFFFFFu);
+    unsigned stage_slot = r->is_pool ? mslot : d;
     if (res < 0) {
         snprintf(
             err_buf,
@@ -235,6 +242,15 @@ static int consume_cqe(
             d,
             strerror(-res)
         );
+        if (r->is_pool) {
+            if ((kind == KIND_W13_META || kind == KIND_BG_W13_META) &&
+                r->w13_meta_free != NULL && r->w13_meta_free_top < r->meta_staging_slots) {
+                r->w13_meta_free[r->w13_meta_free_top++] = mslot;
+            } else if ((kind == KIND_W2_META || kind == KIND_BG_W2_META) &&
+                       r->w2_meta_free != NULL && r->w2_meta_free_top < r->meta_staging_slots) {
+                r->w2_meta_free[r->w2_meta_free_top++] = mslot;
+            }
+        }
         if (kind == KIND_W13_TILES || kind == KIND_W13_META) {
             if (r->pending_w13 > 0) r->pending_w13--;
         } else if (kind == KIND_W2_TILES || kind == KIND_W2_META) {
@@ -256,7 +272,10 @@ static int consume_cqe(
         r->w13_bytes_read += (uint64_t)res;
     } else if (kind == KIND_W13_META) {
         expected = r->w13_meta_aligned_bytes;
-        scatter_w13_meta(r, d);
+        scatter_w13_meta(r, d, stage_slot);
+        if (r->is_pool && r->w13_meta_free != NULL) {
+            r->w13_meta_free[r->w13_meta_free_top++] = mslot;
+        }
         if (r->pending_w13 > 0) r->pending_w13--;
         r->w13_bytes_read += (uint64_t)res;
     } else if (kind == KIND_W2_TILES) {
@@ -265,7 +284,10 @@ static int consume_cqe(
         r->w2_bytes_read += (uint64_t)res;
     } else if (kind == KIND_W2_META) {
         expected = r->w2_meta_aligned_bytes;
-        scatter_w2_meta(r, d);
+        scatter_w2_meta(r, d, stage_slot);
+        if (r->is_pool && r->w2_meta_free != NULL) {
+            r->w2_meta_free[r->w2_meta_free_top++] = mslot;
+        }
         if (r->pending_w2 > 0) r->pending_w2--;
         r->w2_bytes_read += (uint64_t)res;
     } else if (kind == KIND_BG_W13_TILES) {
@@ -273,14 +295,20 @@ static int consume_cqe(
         is_bg = true;
     } else if (kind == KIND_BG_W13_META) {
         expected = r->w13_meta_aligned_bytes;
-        scatter_w13_meta(r, d);
+        scatter_w13_meta(r, d, stage_slot);
+        if (r->is_pool && r->w13_meta_free != NULL) {
+            r->w13_meta_free[r->w13_meta_free_top++] = mslot;
+        }
         is_bg = true;
     } else if (kind == KIND_BG_W2_TILES) {
         expected = r->w2_tiles_slot_bytes;
         is_bg = true;
     } else if (kind == KIND_BG_W2_META) {
         expected = r->w2_meta_aligned_bytes;
-        scatter_w2_meta(r, d);
+        scatter_w2_meta(r, d, stage_slot);
+        if (r->is_pool && r->w2_meta_free != NULL) {
+            r->w2_meta_free[r->w2_meta_free_top++] = mslot;
+        }
         is_bg = true;
     } else {
         snprintf(err_buf, err_cap, "unknown io_uring tag kind=%u", kind);
@@ -415,6 +443,12 @@ static void reader_close(expert_slot_reader_t *r) {
         }
         r->pool_file_count = 0;
     }
+    free(r->w13_meta_free);
+    r->w13_meta_free = NULL;
+    r->w13_meta_free_top = 0;
+    free(r->w2_meta_free);
+    r->w2_meta_free = NULL;
+    r->w2_meta_free_top = 0;
     free(r->slot_bg_rem);
     r->slot_bg_rem = NULL;
     r->slot_ready = NULL;
@@ -918,10 +952,11 @@ static PyObject *py_open_pool_reader(PyObject *self, PyObject *args) {
 
     unsigned long long meta_staging_ptr = 0;
     unsigned long long slot_ready_ptr = 0;
+    unsigned meta_staging_slots = 0;
 
     if (!PyArg_ParseTuple(
             args,
-            "IKnKnKnKnnKnKnKnKnnKK",
+            "IKnKnKnKnnKnKnKnKnnKK|I",
             &total_slots,
             &w13_tiles_ptr,
             &w13_tiles_slot_bytes,
@@ -942,7 +977,8 @@ static PyObject *py_open_pool_reader(PyObject *self, PyObject *args) {
             &w2_base_slot_bytes,
             &w2_meta_aligned_bytes,
             &meta_staging_ptr,
-            &slot_ready_ptr
+            &slot_ready_ptr,
+            &meta_staging_slots
         )) {
         return NULL;
     }
@@ -958,6 +994,9 @@ static PyObject *py_open_pool_reader(PyObject *self, PyObject *args) {
     }
     r->static_slots = 0;
     r->dynamic_slots = total_slots;
+    r->meta_staging_slots = (meta_staging_slots > 0 && meta_staging_slots <= total_slots)
+        ? meta_staging_slots
+        : total_slots;
 
     r->w13_tiles_slot_bytes = (size_t)w13_tiles_slot_bytes;
     r->w13_codes_slot_bytes = (size_t)w13_codes_slot_bytes;
@@ -990,15 +1029,29 @@ static PyObject *py_open_pool_reader(PyObject *self, PyObject *args) {
     r->slot_ready = slot_ready_ptr ? (uint8_t *)(uintptr_t)slot_ready_ptr : NULL;
     if (total_slots > 0) {
         r->slot_bg_rem = (uint8_t *)calloc(total_slots, sizeof(uint8_t));
-        if (r->slot_bg_rem == NULL) {
+        r->w13_meta_free = (uint32_t *)malloc((size_t)r->meta_staging_slots * sizeof(uint32_t));
+        r->w2_meta_free = (uint32_t *)malloc((size_t)r->meta_staging_slots * sizeof(uint32_t));
+        if (r->slot_bg_rem == NULL || r->w13_meta_free == NULL || r->w2_meta_free == NULL) {
+            free(r->slot_bg_rem);
+            free(r->w13_meta_free);
+            free(r->w2_meta_free);
             free(r);
             return PyErr_NoMemory();
         }
+        for (unsigned i = 0; i < r->meta_staging_slots; i++) {
+            unsigned rev = r->meta_staging_slots - 1u - i;
+            r->w13_meta_free[i] = rev;
+            r->w2_meta_free[i] = rev;
+        }
+        r->w13_meta_free_top = r->meta_staging_slots;
+        r->w2_meta_free_top = r->meta_staging_slots;
     }
 
     int ret = io_uring_queue_init(RING_DEPTH, &r->ring, 0);
     if (ret < 0) {
         free(r->slot_bg_rem);
+        free(r->w13_meta_free);
+        free(r->w2_meta_free);
         free(r);
         errno = -ret;
         return PyErr_SetFromErrno(PyExc_OSError);
@@ -1018,7 +1071,7 @@ static PyObject *py_open_pool_reader(PyObject *self, PyObject *args) {
         r->meta_spc = (unsigned)(meta_spc_sz > 0 ? meta_spc_sz : 1u);
         r->w13_chunks = (total_slots + r->w13_spc - 1u) / r->w13_spc;
         r->w2_chunks = (total_slots + r->w2_spc - 1u) / r->w2_spc;
-        r->meta_chunks = (total_slots + r->meta_spc - 1u) / r->meta_spc;
+        r->meta_chunks = (r->meta_staging_slots + r->meta_spc - 1u) / r->meta_spc;
 
         unsigned iov_count = r->w13_chunks + r->w2_chunks + r->meta_chunks;
         if (iov_count <= 1024u) {
@@ -1048,7 +1101,7 @@ static PyObject *py_open_pool_reader(PyObject *self, PyObject *args) {
             }
             for (unsigned c = 0; c < r->meta_chunks; c++) {
                 unsigned s0 = c * r->meta_spc;
-                unsigned cnt = total_slots - s0;
+                unsigned cnt = r->meta_staging_slots - s0;
                 if (cnt > r->meta_spc) cnt = r->meta_spc;
                 r->iovecs[idx].iov_base = r->meta_staging + (size_t)s0 * r->meta_slot_stride;
                 r->iovecs[idx].iov_len = (size_t)cnt * r->meta_slot_stride;
@@ -1242,8 +1295,14 @@ static PyObject *py_submit_pool_reads(PyObject *self, PyObject *args) {
     }
 
     for (unsigned i = 0; i < count && err == 0; i++) {
-        while (r->pending_w13 + r->pending_w2 + r->pending_bg + 2u > RING_DEPTH) {
-            io_uring_submit(&r->ring);
+        while (r->pending_w13 + r->pending_w2 + r->pending_bg + 2u > RING_DEPTH ||
+               r->w13_meta_free_top == 0u) {
+            int sret_bp = io_uring_submit(&r->ring);
+            if (sret_bp < 0) {
+                snprintf(err_buf, sizeof(err_buf), "io_uring_submit failed: %s", strerror(-sret_bp));
+                err = -1;
+                break;
+            }
             if (reap_one_cqe(r, err_buf, sizeof(err_buf)) < 0) {
                 err = -1;
                 break;
@@ -1254,9 +1313,10 @@ static PyObject *py_submit_pool_reads(PyObject *self, PyObject *args) {
         unsigned f = (unsigned)reqs[i].file_idx;
         unsigned e = (unsigned)reqs[i].expert;
         unsigned d = (unsigned)reqs[i].dyn_slot;
+        unsigned mslot = r->w13_meta_free[--r->w13_meta_free_top];
         off_t base_off = (off_t)(r->pool_header_bytes[f] + (size_t)e * r->expert_stride);
         unsigned w13_bidx = d / r->w13_spc;
-        unsigned meta_bidx = r->w13_chunks + r->w2_chunks + (d / r->meta_spc);
+        unsigned meta_bidx = r->w13_chunks + r->w2_chunks + (mslot / r->meta_spc);
 
         struct io_uring_sqe *sqe_tiles = io_uring_get_sqe(&r->ring);
         if (sqe_tiles == NULL) {
@@ -1284,18 +1344,24 @@ static PyObject *py_submit_pool_reads(PyObject *self, PyObject *args) {
             r,
             sqe_meta,
             f,
-            r->meta_staging + (size_t)d * r->meta_slot_stride,
+            r->meta_staging + (size_t)mslot * r->meta_slot_stride,
             r->w13_meta_aligned_bytes,
             base_off + (off_t)r->w13_tiles_slot_bytes,
             meta_bidx,
-            ((uint64_t)k_w13_m << 32) | (uint64_t)d
+            ((uint64_t)mslot << 36) | ((uint64_t)k_w13_m << 32) | (uint64_t)d
         );
         if (is_background) r->pending_bg++; else r->pending_w13++;
     }
 
     for (unsigned i = 0; i < count && err == 0; i++) {
-        while (r->pending_w13 + r->pending_w2 + r->pending_bg + 2u > RING_DEPTH) {
-            io_uring_submit(&r->ring);
+        while (r->pending_w13 + r->pending_w2 + r->pending_bg + 2u > RING_DEPTH ||
+               r->w2_meta_free_top == 0u) {
+            int sret_bp = io_uring_submit(&r->ring);
+            if (sret_bp < 0) {
+                snprintf(err_buf, sizeof(err_buf), "io_uring_submit failed: %s", strerror(-sret_bp));
+                err = -1;
+                break;
+            }
             if (reap_one_cqe(r, err_buf, sizeof(err_buf)) < 0) {
                 err = -1;
                 break;
@@ -1306,11 +1372,12 @@ static PyObject *py_submit_pool_reads(PyObject *self, PyObject *args) {
         unsigned f = (unsigned)reqs[i].file_idx;
         unsigned e = (unsigned)reqs[i].expert;
         unsigned d = (unsigned)reqs[i].dyn_slot;
+        unsigned mslot = r->w2_meta_free[--r->w2_meta_free_top];
         off_t w2_off = (off_t)(
             r->pool_header_bytes[f] + (size_t)e * r->expert_stride + r->w13_role_bytes
         );
         unsigned w2_bidx = r->w13_chunks + (d / r->w2_spc);
-        unsigned meta_bidx = r->w13_chunks + r->w2_chunks + (d / r->meta_spc);
+        unsigned meta_bidx = r->w13_chunks + r->w2_chunks + (mslot / r->meta_spc);
 
         struct io_uring_sqe *sqe_tiles = io_uring_get_sqe(&r->ring);
         if (sqe_tiles == NULL) {
@@ -1338,11 +1405,11 @@ static PyObject *py_submit_pool_reads(PyObject *self, PyObject *args) {
             r,
             sqe_meta,
             f,
-            r->meta_staging + (size_t)d * r->meta_slot_stride + r->w13_meta_aligned_bytes,
+            r->meta_staging + (size_t)mslot * r->meta_slot_stride + r->w13_meta_aligned_bytes,
             r->w2_meta_aligned_bytes,
             w2_off + (off_t)r->w2_tiles_slot_bytes,
             meta_bidx,
-            ((uint64_t)k_w2_m << 32) | (uint64_t)d
+            ((uint64_t)mslot << 36) | ((uint64_t)k_w2_m << 32) | (uint64_t)d
         );
         if (is_background) r->pending_bg++; else r->pending_w2++;
     }
