@@ -2058,15 +2058,21 @@ class SparkModelRunnerMixin:
         """The scheduled drafter tokens per request. Draft zero (sink
         rejection) is not one: it is the request's last sampled token, the
         input of its first row, which the request state already holds."""
+        cached = getattr(self, "_cached_drafter_spec_tokens", None)
+        if cached is not None and cached[0] is scheduler_output:
+            return cached[1]
         spec_tokens = scheduler_output.scheduled_spec_decode_tokens
         draft_zero = scheduler_output.sink_draft_zero_req_ids
         if not draft_zero:
-            return spec_tokens
-        return {
-            req_id: tokens[1:] if req_id in draft_zero else tokens
-            for req_id, tokens in spec_tokens.items()
-            if req_id not in draft_zero or len(tokens) > 1
-        }
+            result = spec_tokens
+        else:
+            result = {
+                req_id: tokens[1:] if req_id in draft_zero else tokens
+                for req_id, tokens in spec_tokens.items()
+                if req_id not in draft_zero or len(tokens) > 1
+            }
+        self._cached_drafter_spec_tokens = (scheduler_output, result)
+        return result
 
     def _set_sink_decoding(
         self, scheduler_output: SchedulerOutput, batch_req_state: "BatchReqState"
@@ -2074,18 +2080,67 @@ class SparkModelRunnerMixin:
         """Marks the requests that are decoding (not finishing a prefill): the
         rows the detector counts as draft zero. With rejection on these are
         exactly the requests the scheduler gave a draft zero."""
-        decoding = ~batch_req_state.is_prefilling_np
         assert self.sink is not None
+        req_ids = batch_req_state.req_ids
+        num_reqs = len(req_ids)
+        if not batch_req_state.has_prefill:
+            if self.sink.rejection:
+                draft_zero = scheduler_output.sink_draft_zero_req_ids or set()
+                if len(draft_zero) < num_reqs or not draft_zero.issuperset(req_ids):
+                    decoding = ~batch_req_state.is_prefilling_np
+                    for req_id, is_decoding in zip(req_ids, decoding):
+                        assert (req_id in draft_zero) == bool(is_decoding), (
+                            f"{req_id}: scheduler draft zero {req_id in draft_zero}, "
+                            f"decoding {bool(is_decoding)}"
+                        )
+            ones_prefix = getattr(self, "_sink_decoding_ones_prefix", 0)
+            if ones_prefix >= num_reqs:
+                return
+            sink_dec = self._sink_decoding
+            if sink_dec.is_cuda:
+                ring = getattr(self, "_sink_decoding_host_ring", None)
+                cap = int(sink_dec.shape[0])
+                if ring is None or ring.shape[1] < cap:
+                    ring = torch.empty((4, cap), dtype=torch.int8, pin_memory=True)
+                    self._sink_decoding_host_ring = ring
+                    self._sink_decoding_ring_idx = 0
+                slot = (getattr(self, "_sink_decoding_ring_idx", 0) + 1) & 3
+                self._sink_decoding_ring_idx = slot
+                ring.numpy()[slot, ones_prefix:num_reqs] = 1
+                sink_dec[ones_prefix:num_reqs].copy_(
+                    ring[slot, ones_prefix:num_reqs], non_blocking=True
+                )
+            else:
+                sink_dec[ones_prefix:num_reqs].fill_(1)
+            self._sink_decoding_ones_prefix = num_reqs
+            return
+
+        decoding = ~batch_req_state.is_prefilling_np
         if self.sink.rejection:
             draft_zero = scheduler_output.sink_draft_zero_req_ids or set()
-            for req_id, is_decoding in zip(batch_req_state.req_ids, decoding):
+            for req_id, is_decoding in zip(req_ids, decoding):
                 assert (req_id in draft_zero) == bool(is_decoding), (
                     f"{req_id}: scheduler draft zero {req_id in draft_zero}, "
                     f"decoding {bool(is_decoding)}"
                 )
-        async_tensor_h2d(
-            decoding.astype(np.int8), out=self._sink_decoding[: decoding.shape[0]]
-        )
+        decoding_i8 = decoding.astype(np.int8)
+        sink_dec = self._sink_decoding
+        if sink_dec.is_cuda:
+            ring = getattr(self, "_sink_decoding_host_ring", None)
+            cap = int(sink_dec.shape[0])
+            if ring is None or ring.shape[1] < cap:
+                ring = torch.empty((4, cap), dtype=torch.int8, pin_memory=True)
+                self._sink_decoding_host_ring = ring
+                self._sink_decoding_ring_idx = 0
+            slot = (getattr(self, "_sink_decoding_ring_idx", 0) + 1) & 3
+            self._sink_decoding_ring_idx = slot
+            ring.numpy()[slot, :num_reqs] = decoding_i8
+            sink_dec[:num_reqs].copy_(ring[slot, :num_reqs], non_blocking=True)
+        else:
+            async_tensor_h2d(decoding_i8, out=sink_dec[:num_reqs])
+        # Leading all-ones prefix remains valid for subsequent decode steps.
+        first_zero = int(np.argmin(decoding)) if not decoding.all() else num_reqs
+        self._sink_decoding_ones_prefix = first_zero
 
     def _sink_flags(self, input_batch: InputBatch) -> torch.Tensor:
         assert self.sink is not None
@@ -2324,6 +2379,25 @@ class SparkModelRunnerMixin:
         get_columns = getattr(self.model, "get_sink_residual_columns", None)
         columns = get_columns() if callable(get_columns) else None
         existing_events = output.sink.events if output.sink is not None else None
+        out_events: torch.Tensor | None = None
+        if existing_events is None and sample_hidden_states.is_cuda:
+            q_ring = getattr(self, "_quarantine_events_ring", None)
+            max_reqs = max(int(getattr(self, "max_num_reqs", 0)), input_batch.num_reqs, 1)
+            if (
+                q_ring is None
+                or q_ring.device != sample_hidden_states.device
+                or q_ring.shape[1] < max_reqs
+            ):
+                q_ring = torch.empty(
+                    (4, max_reqs, NUM_SINK_EVENT_FIELDS),
+                    dtype=torch.int32,
+                    device=sample_hidden_states.device,
+                )
+                self._quarantine_events_ring = q_ring
+                self._quarantine_events_idx = 0
+            q_slot = (getattr(self, "_quarantine_events_idx", 0) + 1) & 3
+            self._quarantine_events_idx = q_slot
+            out_events = q_ring[q_slot, : input_batch.num_reqs]
         events = tilelang_sampling.quarantine_corrupt_requests(
             sample_hidden_states,
             columns,
@@ -2334,6 +2408,7 @@ class SparkModelRunnerMixin:
             existing_events,
             runaway_threshold=RUNAWAY_RESIDUAL_THRESHOLD,
             num_event_fields=NUM_SINK_EVENT_FIELDS,
+            out=out_events,
         )
         if output.sink is None:
             output.sink = SinkStepOutput(events)

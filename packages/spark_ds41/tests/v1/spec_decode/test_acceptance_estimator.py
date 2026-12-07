@@ -12,11 +12,11 @@ metrics to hint at.
 import pytest
 import torch
 
+from spark_ds41.sampling.sink import SinkOutcome
 from spark_ds41.spec_decode.acceptance_estimator import (
     OnlineAcceptanceEstimator,
 )
 
-pytest.importorskip("triton")
 if not torch.cuda.is_available():
     pytest.skip("CUDA required for acceptance estimator tests", allow_module_level=True)
 
@@ -463,6 +463,10 @@ def test_step_fuses_dead_row_cut_and_copy_int_state(device_name: str):
     copy_int_state = torch.zeros((MAX_NUM_REQS, 2), dtype=torch.int32, device=device)
     # Mark slot 2 as having a pending CopyDrafter proposal (> 0 in column 1).
     copy_int_state[2, 1] = 8
+    sink_events = torch.zeros((5, 6), dtype=torch.int32, device=device)
+    # Mark batch request 4 (slot 7) as SinkOutcome.REJECTED: its rejected count must
+    # be treated as 0 without launching separate eq/masked_fill kernels.
+    sink_events[4, 0] = int(SinkOutcome.REJECTED)
 
     est_fused.step(
         idx_mapping,
@@ -470,10 +474,14 @@ def test_step_fuses_dead_row_cut_and_copy_int_state(device_name: str):
         num_rejected,
         dead_row_cut=dead_row_cut,
         copy_int_state=copy_int_state,
+        sink_events=sink_events,
     )
 
+    sink_masked_rejected = num_rejected.masked_fill(
+        sink_events[:, 0] == int(SinkOutcome.REJECTED), 0
+    )
     live_rejected = (dead_row_cut - (num_sampled - 1).clamp_min(0)).clamp_min(0)
-    ref_rejected = torch.minimum(num_rejected, live_rejected)
+    ref_rejected = torch.minimum(sink_masked_rejected, live_rejected)
     safe_idx = idx_mapping.clamp_min(0)
     ref_idx = torch.where(
         (idx_mapping >= 0) & (copy_int_state[safe_idx, 1] > 0),

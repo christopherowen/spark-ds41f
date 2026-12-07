@@ -4,20 +4,21 @@ rendezvous, TileLang kernel preparation, and engine_grid RPC."""
 
 from __future__ import annotations
 
+import contextlib
+import ctypes
 import gc
 import json
 import os
+import re
+import sys
 import time
+import weakref
 from collections.abc import Callable
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
 import torch
-
-import contextlib
-import re
-import sys
 
 from vllm.config import set_current_vllm_config
 from vllm.platforms import current_platform
@@ -125,8 +126,6 @@ def _roce_busy_exit_on_stream(api) -> None:
         _ROCE_DONE_EVENT_IDX = (_ROCE_DONE_EVENT_IDX + 1) & 15
         ev.record(cur)
         _ROCE_DONE_STREAM.wait_event(ev)
-        import ctypes
-
         rc = launch_host_fn(
             ctypes.c_void_p(_ROCE_DONE_STREAM.cuda_stream), cb_ptr, None
         )
@@ -169,15 +168,27 @@ class _RoceCheckedAsyncOutput(AsyncModelRunnerOutput):
     def __init__(
         self,
         inner: AsyncModelRunnerOutput,
-        check: Callable[[], None],
+        check: Callable[[], None] | None,
         failure: Callable[[], str | None],
+        *,
+        busy_exit: Callable[[], None] | None = None,
     ) -> None:
         self._inner = inner
         self._check = check
         self._failure = failure
+        self._busy_finalizer = (
+            weakref.finalize(self, busy_exit) if busy_exit is not None else None
+        )
+
+    def _release_busy(self) -> None:
+        fin = self._busy_finalizer
+        if fin is not None:
+            self._busy_finalizer = None
+            fin()
 
     def get_output(self) -> ModelRunnerOutput:
-        """Wait for the wrapped output, then run the fail-stop check.
+        """Wait for the wrapped output, release any coalesced step lease, and
+        run the fail-stop check.
 
         Returns:
             The completed ModelRunnerOutput.
@@ -185,9 +196,13 @@ class _RoceCheckedAsyncOutput(AsyncModelRunnerOutput):
         Raises:
             RuntimeError: When a RoCEnante wait timed out or its proxy died.
         """
-        with _collective_cause(self._failure, busy_mode="none"):
-            output = self._inner.get_output()
-        self._check()
+        try:
+            with _collective_cause(self._failure, busy_mode="none"):
+                output = self._inner.get_output()
+        finally:
+            self._release_busy()
+        if self._check is not None:
+            self._check()
         return output
 
     def get_kv_connector_output(self):
@@ -1035,9 +1050,7 @@ class SparkWorkerMixin:
 
     @staticmethod
     def _tp_communicator() -> Any:
-        import sys as _sys
-
-        gpu_worker = _sys.modules.get("vllm.v1.worker.gpu_worker")
+        gpu_worker = sys.modules.get("vllm.v1.worker.gpu_worker")
         tp_group_fn = getattr(gpu_worker, "get_tp_group", get_tp_group)
         return tp_group_fn().device_communicator
 
@@ -1193,13 +1206,16 @@ class SparkWorkerMixin:
         Returns:
             The check callable, or None when neither is in use.
         """
-        checks: list[Callable[[], None]] = []
         communicator = self._tp_communicator()
         comm = getattr(communicator, "roce_ar_comm", None)
         tp_check = getattr(comm, "check_health", None)
+        pp_runtimes = self._pp_p2p_runtimes()
+        if not pp_runtimes:
+            return tp_check
+        checks: list[Callable[[], None]] = []
         if tp_check is not None:
             checks.append(tp_check)
-        for rt in self._pp_p2p_runtimes():
+        for rt in pp_runtimes:
             pp_check = getattr(rt, "check_health", None)
             if pp_check is not None:
                 checks.append(pp_check)
@@ -1214,35 +1230,121 @@ class SparkWorkerMixin:
 
         return _check_all
 
-    def _roce_guarded(self, output):
+    def _roce_guarded(self, output, *, busy_api: Any = None):
         """Fail-stop RoCEnante check once the step's output is on the host.
 
         A RoCEnante wait that timed out records itself and freezes the runtime.
         A synchronous output already holds the sampled tokens on the host, so
         every collective of the step has completed and the check runs now; an
         asynchronous output is wrapped so the check runs right after its
-        ``get_output()`` completes the copy.  Either way a failed collective's
-        output never leaves the worker.  Every rank reaches the same state on
-        its own (a stalled rank starves its peers' waits), so the raise is
-        coordinated without a supervisor.  Two pinned-memory reads; no added
-        synchronization.
-
-        Args:
-            output: The model runner's output for this step, possibly None.
-
-        Returns:
-            The same output, or a wrapper for an asynchronous output.
-
-        Raises:
-            RuntimeError: When a RoCEnante wait timed out or its proxy died.
+        ``get_output()`` completes the copy.  When ``busy_api`` is transferred
+        from a ``"spin"`` decode step, ``_RoceCheckedAsyncOutput.get_output()``
+        releases the proxy refcount directly on the host without enqueuing any
+        off-stream ``cudaLaunchHostFunc`` driver callbacks.
         """
         check = self._roce_health_check()
-        if check is None:
-            return output
         if isinstance(output, AsyncModelRunnerOutput):
-            return _RoceCheckedAsyncOutput(output, check, self._roce_failure)
-        check()
+            if check is None and busy_api is None:
+                return output
+            return _RoceCheckedAsyncOutput(
+                output,
+                check,
+                self._roce_failure,
+                busy_exit=(busy_api[0] if busy_api is not None else None),
+            )
+        if busy_api is not None:
+            _roce_busy_exit_on_stream(busy_api)
+        if check is not None:
+            check()
         return output
+
+    def _roce_release_stale_step_lease(self) -> None:
+        api = getattr(self, "_roce_active_step_busy_api", None)
+        if api is not None:
+            self._roce_active_step_busy_api = None
+            api[0]()
+
+    @contextmanager
+    def _roce_execute_model_guard(self, scheduler_output: Any):
+        """Hold one RoCE busy lease across ``execute_model``, keeping ``"spin"``
+        leases open into ``sample_tokens`` whenever sampling is deferred."""
+        self._roce_release_stale_step_lease()
+        mode = self._roce_step_busy_mode(scheduler_output)
+        self._roce_step_busy_mode_value = mode
+        pending_api = _roce_busy_enter(mode)
+
+        def _finish(output: Any) -> Any:
+            nonlocal pending_api
+            api, pending_api = pending_api, None
+            runner = getattr(self, "model_runner", None)
+            deferred = getattr(runner, "execute_model_state", None) is not None
+            if deferred and mode == "spin" and api is not None:
+                self._roce_active_step_busy_api = api
+                return self._roce_guarded(output)
+            if api is not None:
+                _roce_busy_exit_on_stream(api)
+            return self._roce_guarded(output)
+
+        failed = False
+        try:
+            yield _finish
+        except Exception as error:
+            failed = True
+            report = self._roce_failure()
+            if report is not None:
+                logger.error("GPU fail-stop root cause: %s", report)
+                raise RuntimeError(report) from error
+            raise
+        finally:
+            if pending_api is not None:
+                runner = getattr(self, "model_runner", None)
+                deferred = (
+                    not failed
+                    and getattr(runner, "execute_model_state", None) is not None
+                )
+                if deferred and mode == "spin":
+                    self._roce_active_step_busy_api = pending_api
+                else:
+                    _roce_busy_exit_on_stream(pending_api)
+
+    @contextmanager
+    def _roce_sample_tokens_guard(self):
+        """Continue or acquire the step's RoCE busy lease for ``sample_tokens``,
+        transferring ``"spin"`` release to ``_RoceCheckedAsyncOutput.get_output()``
+        so decode steps perform zero ``cudaLaunchHostFunc`` callbacks."""
+        mode = getattr(self, "_roce_step_busy_mode_value", "spin")
+        inherited = getattr(self, "_roce_active_step_busy_api", None)
+        if inherited is not None:
+            self._roce_active_step_busy_api = None
+            pending_api = inherited
+            mode = "spin"
+        else:
+            pending_api = _roce_busy_enter(mode)
+
+        def _finish(output: Any) -> Any:
+            nonlocal pending_api
+            api, pending_api = pending_api, None
+            if (
+                mode == "spin"
+                and api is not None
+                and isinstance(output, AsyncModelRunnerOutput)
+            ):
+                return self._roce_guarded(output, busy_api=api)
+            if api is not None:
+                _roce_busy_exit_on_stream(api)
+            return self._roce_guarded(output)
+
+        try:
+            yield _finish
+        except Exception as error:
+            report = self._roce_failure()
+            if report is not None:
+                logger.error("GPU fail-stop root cause: %s", report)
+                raise RuntimeError(report) from error
+            raise
+        finally:
+            if pending_api is not None:
+                _roce_busy_exit_on_stream(pending_api)
 
     def _roce_step_busy_mode(self, scheduler_output: Any) -> str:
         """Select RoCE proxy busy mode for this step from runtime configuration.

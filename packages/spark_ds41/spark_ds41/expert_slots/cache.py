@@ -48,66 +48,12 @@ import torch.nn.functional as F
 from . import _native
 
 try:
-    import triton
-    import triton.language as tl
+    from spark_ds41.tilelang import expert_offload as _tilelang_offload
 
-    _HAS_TRITON = True
-except ImportError:
-    triton = None  # type: ignore[assignment]
-    tl = None  # type: ignore[assignment]
-    _HAS_TRITON = False
-
-if _HAS_TRITON:
-
-    @triton.jit
-    def _copy_valid_routes_kernel(
-        y_src_ptr,
-        route_pos_ptr,
-        y_dst_ptr,
-        HIDDEN: tl.constexpr,
-        BLOCK_D: tl.constexpr,
-    ):
-        r = tl.program_id(0)
-        pos = tl.load(route_pos_ptr + r)
-        if pos < 0:
-            return
-        src_base = y_src_ptr + pos.to(tl.int64) * HIDDEN
-        dst_base = y_dst_ptr + r.to(tl.int64) * HIDDEN
-        offs = tl.arange(0, BLOCK_D)
-        for start in tl.static_range(0, HIDDEN, BLOCK_D):
-            cols = start + offs
-            mask = cols < HIDDEN
-            vals = tl.load(src_base + cols, mask=mask)
-            tl.store(dst_base + cols, vals, mask=mask)
-
-    @triton.jit
-    def _router_lookahead_topk_kernel(
-        logits_ptr,
-        bias_ptr,
-        out_topk_ptr,
-        stride_lr,
-        NUM_EXPERTS: tl.constexpr,
-        TOP_K: tl.constexpr,
-        HAS_BIAS: tl.constexpr,
-        BLOCK_E: tl.constexpr,
-    ):
-        r = tl.program_id(0)
-        cols = tl.arange(0, BLOCK_E)
-        mask = cols < NUM_EXPERTS
-        z = tl.load(logits_ptr + r * stride_lr + cols, mask=mask, other=-1e9).to(
-            tl.float32
-        )
-        sp = tl.where(z > 20.0, z, tl.log(1.0 + tl.exp(z)))
-        sc = tl.sqrt(tl.maximum(sp, 0.0))
-        if HAS_BIAS:
-            b = tl.load(bias_ptr + cols, mask=mask, other=0.0).to(tl.float32)
-            sc = sc + b
-        sc = tl.where(mask, sc, -1e30)
-        out_base = out_topk_ptr + r * TOP_K
-        for k_idx in tl.static_range(0, TOP_K):
-            best_idx = tl.argmax(sc, axis=0)
-            tl.store(out_base + k_idx, best_idx.to(tl.int32))
-            sc = tl.where(cols == best_idx, -1e30, sc)
+    _HAS_TILELANG_OFFLOAD = True
+except Exception:
+    _tilelang_offload = None  # type: ignore[assignment]
+    _HAS_TILELANG_OFFLOAD = False
 
 logger = logging.getLogger(__name__)
 
@@ -137,21 +83,13 @@ def _scatter_valid_routes_bf16(
     y_all: torch.Tensor,
     hidden: int,
 ) -> None:
-    """Scatter valid per-route BF16 rows from ``y`` into ``y_all`` using
-    ``_copy_valid_routes_kernel`` without GPU->CPU syncs or temp allocations."""
+    """Scatter valid per-route BF16 rows from ``y`` into ``y_all`` using pure
+    TileLang ``copy_valid_routes`` without GPU->CPU syncs or temp allocations."""
     n_elem = int(route_pos.numel())
     if n_elem <= 0:
         return
-    if _HAS_TRITON and y.is_cuda:
-        block_d = min(1024, triton.next_power_of_2(hidden))
-        _copy_valid_routes_kernel[(n_elem,)](
-            y,
-            route_pos,
-            y_all,
-            HIDDEN=hidden,
-            BLOCK_D=block_d,
-            num_warps=4,
-        )
+    if _HAS_TILELANG_OFFLOAD and y.is_cuda:
+        _tilelang_offload.copy_valid_routes(y, route_pos, y_all, hidden)
         return
     flat_pos = route_pos.reshape(-1)
     dst_idx = torch.nonzero(flat_pos >= 0, as_tuple=False).squeeze(1)
@@ -1365,26 +1303,23 @@ class RouterLookaheadPredictor:
         self._pinned_topk_np = self._pinned_topk_host.numpy()
         self._ready_event = torch.cuda.Event()
         if (
-            _HAS_TRITON
+            _HAS_TILELANG_OFFLOAD
             and w.is_cuda
             and 1 <= self.top_k <= 8
             and 1 <= int(w.shape[0]) <= 1024
         ):
-            dummy_logits = torch.zeros(
-                (1, int(w.shape[0])), dtype=w.dtype, device=w.device
-            )
-            block_e = max(16, triton.next_power_of_2(int(w.shape[0])))
-            _router_lookahead_topk_kernel[(1,)](
-                dummy_logits,
-                self._bias_f32_1d if self._bias_f32_1d is not None else dummy_logits,
-                self._pinned_topk_gpu,
-                dummy_logits.stride(0),
-                NUM_EXPERTS=int(w.shape[0]),
-                TOP_K=self.top_k,
-                HAS_BIAS=(self._bias_f32_1d is not None),
-                BLOCK_E=block_e,
-                num_warps=4,
-            )
+            from spark_ds41.tilelang import prepare as _tl_prepare
+
+            if not _tl_prepare.is_frozen():
+                dummy_logits = torch.zeros(
+                    (1, int(w.shape[0])), dtype=w.dtype, device=w.device
+                )
+                _tilelang_offload.router_lookahead_topk(
+                    dummy_logits,
+                    self._bias_f32_1d,
+                    self._pinned_topk_gpu,
+                    self.top_k,
+                )
 
     @torch.no_grad()
     def enqueue_ranked_experts_gpu(self, hidden_states: torch.Tensor) -> int:
@@ -1399,18 +1334,12 @@ class RouterLookaheadPredictor:
         x_in = x if x.dtype == w.dtype else x.to(w.dtype)
         logits = F.linear(x_in, w)
         num_e = int(w.shape[0])
-        if _HAS_TRITON and 1 <= self.top_k <= 8 and 1 <= num_e <= 1024:
-            block_e = max(16, triton.next_power_of_2(num_e))
-            _router_lookahead_topk_kernel[(rows,)](
+        if _HAS_TILELANG_OFFLOAD and 1 <= self.top_k <= 8 and 1 <= num_e <= 1024:
+            _tilelang_offload.router_lookahead_topk(
                 logits,
-                self._bias_f32_1d if self._bias_f32_1d is not None else logits,
+                self._bias_f32_1d,
                 self._pinned_topk_gpu,
-                logits.stride(0),
-                NUM_EXPERTS=num_e,
-                TOP_K=self.top_k,
-                HAS_BIAS=(self._bias_f32_1d is not None),
-                BLOCK_E=block_e,
-                num_warps=4,
+                self.top_k,
             )
         else:
             logits_f = logits.float()
@@ -3371,16 +3300,16 @@ class GlobalExpertSlotPool:
         self._y_all_decode_buf = torch.empty(
             (64 * 16, m.hidden), dtype=torch.bfloat16, device=self.device
         )
-        if _HAS_TRITON and self.device.type == "cuda":
-            block_d = min(1024, triton.next_power_of_2(m.hidden))
-            _copy_valid_routes_kernel[(1,)](
-                self._y_all_decode_buf,
-                self._arange_routes_gpu,
-                self._y_all_decode_buf,
-                HIDDEN=m.hidden,
-                BLOCK_D=block_d,
-                num_warps=4,
-            )
+        if _HAS_TILELANG_OFFLOAD and self.device.type == "cuda":
+            from spark_ds41.tilelang import prepare as _tl_prepare
+
+            if not _tl_prepare.is_frozen():
+                _tilelang_offload.copy_valid_routes(
+                    self._y_all_decode_buf[:1],
+                    self._arange_routes_gpu[:1],
+                    self._y_all_decode_buf[:1],
+                    m.hidden,
+                )
 
         self._mod = _native.load()
         self._reader = self._mod.open_pool_reader(
@@ -4941,8 +4870,8 @@ class PooledLayerSlotView:
             else None
         )
 
-        use_triton_routes = (
-            _HAS_TRITON
+        use_tilelang_routes = (
+            _HAS_TILELANG_OFFLOAD
             and out is not None
             and p._y_all_decode_buf is not None
             and n_elem <= p._y_all_decode_buf.shape[0]
@@ -4960,16 +4889,13 @@ class PooledLayerSlotView:
             expert_to_slot=self.expert_to_slot_gpu,
             wait_w2=None,
         )
-        if use_triton_routes:
+        if use_tilelang_routes:
             y_all = p._y_all_decode_buf[:n_elem]
-            block_d = min(1024, triton.next_power_of_2(plan.hidden))
-            _copy_valid_routes_kernel[(n_elem,)](
+            _tilelang_offload.copy_valid_routes(
                 y0,
                 layout0["route_pos"],
                 y_all,
-                HIDDEN=plan.hidden,
-                BLOCK_D=block_d,
-                num_warps=4,
+                plan.hidden,
             )
         else:
             safe_src0 = layout0["route_pos"].reshape(-1).clamp(min=0).to(torch.long)
@@ -5030,14 +4956,12 @@ class PooledLayerSlotView:
             expert_to_slot=self.expert_to_slot_gpu,
             wait_w2=wait_w2,
         )
-        if use_triton_routes:
-            _copy_valid_routes_kernel[(n_elem,)](
+        if use_tilelang_routes:
+            _tilelang_offload.copy_valid_routes(
                 y1,
                 layout1["route_pos"],
                 y_all,
-                HIDDEN=plan.hidden,
-                BLOCK_D=block_d,
-                num_warps=4,
+                plan.hidden,
             )
         else:
             flat_pos1 = layout1["route_pos"].reshape(-1)

@@ -2327,9 +2327,12 @@ class MoeExpertsV41Plan:
         plan's kernels, stored on the plans once prepared."""
 
         def calls() -> list[prepare.TileLangCall]:
+            from spark_ds41.tilelang.expert_offload import expert_offload_calls
+
             out = _calls(self.kernels())
             for dispatch in self._dispatches():
                 out.extend(_calls(dispatch.kernels()))
+            out.extend(expert_offload_calls())
             return out
 
         def bind() -> None:

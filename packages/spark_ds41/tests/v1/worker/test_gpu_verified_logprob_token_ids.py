@@ -421,6 +421,8 @@ def test_tilelang_worker_modules_hold_no_live_triton_reference_kernels():
         "spark_ds41.sampling.tilelang_sampling",
         "spark_ds41.spec_decode.dflash",
         "spark_ds41.spec_decode.dspark_greedy",
+        "spark_ds41.spec_decode.acceptance_estimator",
+        "spark_ds41.expert_slots.cache",
     )
     for mod_name in triton_free_modules:
         mod = importlib.import_module(mod_name)

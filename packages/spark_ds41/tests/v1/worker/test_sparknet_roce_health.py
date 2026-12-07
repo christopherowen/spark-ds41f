@@ -240,3 +240,73 @@ def test_roce_step_busy_mode_is_config_driven(monkeypatch):
     assert worker._roce_step_busy_mode(SimpleNamespace(total_num_scheduled_tokens=32)) == "spin"
     assert worker._roce_step_busy_mode(SimpleNamespace(total_num_scheduled_tokens=256)) == "spin"
     assert worker._roce_step_busy_mode(SimpleNamespace(total_num_scheduled_tokens=16192)) == "poll"
+
+
+def test_spin_decode_step_coalesces_lease_without_stream_hostfunc(monkeypatch):
+    """Deferred spin decode steps enter RoCE busy once in execute_model and
+    release directly on the host in _RoceCheckedAsyncOutput.get_output(),
+    launching zero off-stream cudaLaunchHostFunc callbacks."""
+    import gc
+    import spark_ds41.worker.mixin as worker_mixin
+
+    events: list[str] = []
+    fake_api = (
+        lambda: events.append("spin_enter"),
+        lambda: events.append("spin_exit"),
+        object(),
+        lambda: events.append("poll_enter"),
+        lambda: events.append("poll_exit"),
+        object(),
+        lambda *args: events.append("host_func") or 0,
+    )
+    monkeypatch.setattr(worker_mixin, "_get_roce_busy_api", lambda: fake_api)
+    stream_exits: list[str] = []
+    monkeypatch.setattr(
+        worker_mixin,
+        "_roce_busy_exit_on_stream",
+        lambda api: (stream_exits.append("stream_exit"), api[0]()),
+    )
+
+    comm = Mock()
+    comm.check_health.side_effect = lambda: events.append("check_health")
+    worker = _worker_with_communicator(monkeypatch, comm)
+    worker.compilation_config = SimpleNamespace(max_cudagraph_capture_size=203)
+    worker.model_runner = SimpleNamespace(execute_model_state=object())
+
+    sched = SimpleNamespace(total_num_scheduled_tokens=16)
+    with worker._roce_execute_model_guard(sched) as finish_exec:
+        exec_out = finish_exec(None)
+    assert exec_out is None
+    # Lease remains open across execute_model -> sample_tokens with zero stream exits.
+    assert events == ["spin_enter", "check_health"]
+    assert stream_exits == []
+
+    worker.model_runner.execute_model_state = None
+    with worker._roce_sample_tokens_guard() as finish_sample:
+        sampled_out = finish_sample(_AsyncOutput(_sync_output(), events))
+    assert isinstance(sampled_out, _RoceCheckedAsyncOutput)
+    assert events == ["spin_enter", "check_health"]
+    assert stream_exits == []
+
+    final = sampled_out.get_output()
+    assert final.sampled_token_ids == [[1]]
+    assert events == [
+        "spin_enter",
+        "check_health",
+        "get_output",
+        "spin_exit",
+        "check_health",
+    ]
+    assert stream_exits == []
+
+    # An unconsumed wrapped async output still releases its spin lease on GC.
+    events.clear()
+    worker.model_runner.execute_model_state = object()
+    with worker._roce_execute_model_guard(sched) as finish_exec:
+        finish_exec(None)
+    worker.model_runner.execute_model_state = None
+    with worker._roce_sample_tokens_guard() as finish_sample:
+        abandoned = finish_sample(_AsyncOutput(_sync_output(), events))
+    del abandoned
+    gc.collect()
+    assert "spin_exit" in events

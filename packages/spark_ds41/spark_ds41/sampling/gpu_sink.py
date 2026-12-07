@@ -139,6 +139,36 @@ class SinkSampler:
         self.warming = False
         # Each logits row's largest |column| of the last flags() call.
         self.row_values: torch.Tensor | None = None
+        self._ring_size = 4
+        self._flags_ring_idx = 0
+        self._apply_ring_idx = 0
+        max_logits = max(1, max_num_reqs * (max(num_speculative_steps, 1) + 2))
+        self._flags_ring = torch.empty(
+            (self._ring_size, max_logits), dtype=torch.int8, device=device
+        )
+        self._values_ring = torch.empty(
+            (self._ring_size, max_logits), dtype=torch.float32, device=device
+        )
+        self._events_ring = torch.empty(
+            (self._ring_size, max(1, max_num_reqs), NUM_SINK_EVENT_FIELDS),
+            dtype=torch.int32,
+            device=device,
+        )
+        self._tokens_rings: dict[int, torch.Tensor] = {}
+        if self.rejection:
+            for cols in dict.fromkeys((2, max(num_speculative_steps, 1) + 2)):
+                self._tokens_rings[cols] = torch.empty(
+                    (self._ring_size, max(1, max_num_reqs), cols),
+                    dtype=torch.int64,
+                    device=device,
+                )
+            self._num_tokens_ring: torch.Tensor | None = torch.empty(
+                (self._ring_size, max(1, max_num_reqs)),
+                dtype=torch.int32,
+                device=device,
+            )
+        else:
+            self._num_tokens_ring = None
 
     def flags(
         self,
@@ -155,6 +185,15 @@ class SinkSampler:
         (``dead_cut``) are never flagged: they skipped routed MoE."""
         from spark_ds41.sampling import tilelang_sampling
 
+        num_logits = int(logits_indices.shape[0])
+        out_pair: tuple[torch.Tensor, torch.Tensor] | None = None
+        if num_logits <= self._flags_ring.shape[1] and columns.device == self.device:
+            slot = (self._flags_ring_idx + 1) % self._ring_size
+            self._flags_ring_idx = slot
+            out_pair = (
+                self._flags_ring[slot, :num_logits],
+                self._values_ring[slot, :num_logits],
+            )
         flags, self.row_values = tilelang_sampling.sink_flags(
             columns,
             logits_indices,
@@ -162,6 +201,7 @@ class SinkSampler:
             num_reqs,
             dead_cut,
             self.config.threshold,
+            out=out_pair,
         )
         return flags
 
@@ -388,19 +428,43 @@ class SinkSampler:
             values = self.row_values
         if values is None:
             values = torch.zeros(flags.shape, dtype=torch.float32, device=self.device)
-        events = torch.empty(
-            (num_reqs, NUM_SINK_EVENT_FIELDS), dtype=torch.int32, device=self.device
+        use_ring = (
+            sampled.device == self.device
+            and num_reqs <= self._events_ring.shape[1]
+            and (not self.rejection or sampled_width + 1 <= 32)
         )
+        if use_ring:
+            slot = (self._apply_ring_idx + 1) % self._ring_size
+            self._apply_ring_idx = slot
+            events = self._events_ring[slot, :num_reqs]
+        else:
+            slot = 0
+            events = torch.empty(
+                (num_reqs, NUM_SINK_EVENT_FIELDS), dtype=torch.int32, device=self.device
+            )
         logprobs = alternates is not None and alternates.logprobs is not None
         out = SinkStepOutput(events)
         if self.rejection:
             assert alternates is not None
-            out.tokens = torch.empty(
-                (num_reqs, sampled_width + 1), dtype=torch.int64, device=self.device
-            )
-            out.num_tokens = torch.empty(
-                num_reqs, dtype=torch.int32, device=self.device
-            )
+            if use_ring and self._num_tokens_ring is not None:
+                cols = sampled_width + 1
+                tok_ring = self._tokens_rings.get(cols)
+                if tok_ring is None:
+                    tok_ring = torch.empty(
+                        (self._ring_size, self._events_ring.shape[1], cols),
+                        dtype=torch.int64,
+                        device=self.device,
+                    )
+                    self._tokens_rings[cols] = tok_ring
+                out.tokens = tok_ring[slot, :num_reqs]
+                out.num_tokens = self._num_tokens_ring[slot, :num_reqs]
+            else:
+                out.tokens = torch.empty(
+                    (num_reqs, sampled_width + 1), dtype=torch.int64, device=self.device
+                )
+                out.num_tokens = torch.empty(
+                    num_reqs, dtype=torch.int32, device=self.device
+                )
             if logprobs:
                 # The policy writes every request's: 0 where nothing was recovered.
                 out.recovered_logprobs = torch.empty(

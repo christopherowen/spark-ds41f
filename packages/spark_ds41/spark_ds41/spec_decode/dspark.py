@@ -428,6 +428,7 @@ class DSparkSpeculator(DFlashSpeculator):
         num_rejected: torch.Tensor,
         dead_row_cut: torch.Tensor | None = None,
         copy_int_state: torch.Tensor | None = None,
+        sink_events: torch.Tensor | None = None,
     ) -> None:
         if self.acceptance_estimator is not None:
             self.acceptance_estimator.step(
@@ -436,6 +437,7 @@ class DSparkSpeculator(DFlashSpeculator):
                 num_rejected,
                 dead_row_cut=dead_row_cut,
                 copy_int_state=copy_int_state,
+                sink_events=sink_events,
             )
 
     def prepare_propose(
@@ -447,6 +449,7 @@ class DSparkSpeculator(DFlashSpeculator):
         *,
         dead_row_cut: torch.Tensor | None = None,
         copy_int_state: torch.Tensor | None = None,
+        sink_events: torch.Tensor | None = None,
     ) -> None:
         from vllm.v1.watermarking.gpu_sampler import GPUWatermarkSampler
 
@@ -456,6 +459,7 @@ class DSparkSpeculator(DFlashSpeculator):
             num_rejected,
             dead_row_cut=dead_row_cut,
             copy_int_state=copy_int_state,
+            sink_events=sink_events,
         )
         if isinstance(sampler, GPUWatermarkSampler):
             self.prepare_watermarking(sampler, input_batch.idx_mapping)
@@ -536,6 +540,18 @@ class DSparkSpeculator(DFlashSpeculator):
         without one fails here); or the full-vocabulary one, when no logits
         cache, vocabulary map or estimator needs the logits."""
         super().register_warmups(block_table_layouts)
+        est = getattr(self, "acceptance_estimator", None)
+        if est is not None and hasattr(est, "register_warmups"):
+            processor = getattr(self.model, "logits_processor", None)
+            head_dt = (
+                (processor.head_dtype or self.dtype)
+                if processor is not None and hasattr(processor, "head_dtype")
+                else self.dtype
+            )
+            est.register_warmups(
+                needs_logits=_needs_logits_for_acceptance(self),
+                logits_dtypes=tuple(dict.fromkeys((head_dt, self.dtype, torch.float32))),
+            )
         local_head = getattr(self.model, "supports_local_draft_argmax", lambda: False)()
         if self._draft_topk is not None:
             if not getattr(self, "sample_from_anchor", False):

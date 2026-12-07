@@ -959,6 +959,13 @@ def freeze(reason: str) -> None:
     freeze_cache(reason)
 
 
+def is_frozen() -> bool:
+    """Return True once the TileLang kernel cache has been frozen."""
+    from tilelang.cache import frozen
+
+    return frozen() is not None
+
+
 _BOUND_CACHE: dict[_CallKey, Any] | None = None
 
 

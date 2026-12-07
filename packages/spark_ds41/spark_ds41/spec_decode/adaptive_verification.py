@@ -296,10 +296,23 @@ class AdaptiveVerificationManager:
         )
         self._confidence_probs = self._confidence_buffer[0]
         self._planned_probs = self._confidence_buffer[-1]
-        self._batch_draft_capacity = torch.empty(
-            max_num_reqs, dtype=torch.int32, device=device
+        self._realloc_ring_size = 4
+        self._realloc_ring_idx = 0
+        self._realloc_host_ring = torch.empty(
+            (self._realloc_ring_size, 2 * max_num_reqs),
+            dtype=torch.int32,
+            pin_memory=device.type == "cuda",
         )
-        self._num_non_draft_tokens = torch.empty_like(query_start_loc[:-1])
+        self._realloc_host_np = self._realloc_host_ring.numpy()
+        self._realloc_gpu_ring = torch.zeros(
+            (self._realloc_ring_size, 2 * max_num_reqs),
+            dtype=torch.int32,
+            device=device,
+        )
+        self._batch_draft_capacity = self._realloc_gpu_ring[0, :max_num_reqs]
+        self._num_non_draft_tokens = self._realloc_gpu_ring[
+            0, max_num_reqs : 2 * max_num_reqs
+        ]
         self._cu_num_logits = torch.empty_like(query_start_loc)
         self._copy_admitted_drafts_to_host = bool(copy_admitted_drafts_to_host)
         self.step_admitted_draft_tokens: AdmittedDraftCounts | None = None
@@ -1048,7 +1061,13 @@ class AdaptiveVerificationManager:
         draft_lens_cpu[: draft_budget % num_verification_reqs] += 1
         return num_non_draft_tokens + draft_lens_cpu, cu_num_logits_np
 
-    def dead_row_args(self, is_padding: torch.Tensor, num_reqs: int) -> DeadRows | None:
+    def dead_row_args(
+        self,
+        is_padding: torch.Tensor,
+        num_reqs: int,
+        *,
+        padded_rows: int = 0,
+    ) -> DeadRows | None:
         """Arguments for the fused dead-row marking, or None when disabled.
 
         The confidences are the current drafts', broadcast from rank 0, so
@@ -1058,18 +1077,25 @@ class AdaptiveVerificationManager:
         self._step_dead_rows_rc = None
         step_tau = getattr(self, "_step_dead_rows_tau", None)
         self._step_dead_rows_tau = None
+        self._verified_clamped = False
         if not getattr(self, "_has_admitted_drafts", True):
             return None
+        cap_arg = (
+            self._batch_draft_capacity[:num_reqs] if padded_rows > 0 else None
+        )
         if (
             step_rc is not None
             and step_rc > 0.0
             and float(getattr(self, "dead_rows_tau", 0.0)) > 0.0
         ):
+            self._verified_clamped = cap_arg is not None
             return DeadRows(
                 self._confidence_probs,
                 is_padding,
                 self._dead_row_cut[:num_reqs],
                 float(step_rc),
+                int(padded_rows),
+                cap_arg,
             )
         tau = (
             self.effective_dead_rows_tau(num_reqs=num_reqs)
@@ -1078,11 +1104,14 @@ class AdaptiveVerificationManager:
         )
         if tau <= 0:
             return None
+        self._verified_clamped = cap_arg is not None
         return DeadRows(
             self._confidence_probs,
             is_padding,
             self._dead_row_cut[:num_reqs],
             float(np.log(tau)),
+            int(padded_rows),
+            cap_arg,
         )
 
     def get_verified_draft_counts(
@@ -1090,7 +1119,9 @@ class AdaptiveVerificationManager:
     ) -> torch.Tensor:
         """Return the device-selected live draft count for each request."""
         capacities = self._batch_draft_capacity[:num_reqs]
-        if dead_row_cut is not None:
+        clamped = getattr(self, "_verified_clamped", False)
+        self._verified_clamped = False
+        if dead_row_cut is not None and not clamped:
             torch.minimum(capacities, dead_row_cut[:num_reqs], out=capacities)
         return capacities
 
@@ -1127,12 +1158,32 @@ class AdaptiveVerificationManager:
         )
         self.step_steps = step_steps
         self._has_admitted_drafts = draft_budget > 0
-        capacities = self._batch_draft_capacity[:num_reqs]
-        if draft_budget:
-            if num_reqs == 1:
-                scheduled_drafts[0] = draft_budget
-            async_tensor_h2d(scheduled_drafts, out=capacities)
-            if draft_budget < int(scheduled_drafts.sum()):
+        self._verified_clamped = False
+        if draft_budget and num_reqs == 1:
+            scheduled_drafts[0] = draft_budget
+        ring_size = getattr(self, "_realloc_ring_size", 0)
+        if ring_size > 0 and num_reqs <= self._realloc_host_np.shape[1] // 2:
+            slot = (getattr(self, "_realloc_ring_idx", 0) + 1) % ring_size
+            self._realloc_ring_idx = slot
+            host_np = self._realloc_host_np[slot]
+            host_np[:num_reqs] = scheduled_drafts
+            host_np[num_reqs : 2 * num_reqs] = num_non_draft_tokens
+            gpu_slot = self._realloc_gpu_ring[slot]
+            if draft_budget:
+                gpu_slot[: 2 * num_reqs].copy_(
+                    self._realloc_host_ring[slot, : 2 * num_reqs],
+                    non_blocking=True,
+                )
+            else:
+                gpu_slot[num_reqs : 2 * num_reqs].copy_(
+                    self._realloc_host_ring[slot, num_reqs : 2 * num_reqs],
+                    non_blocking=True,
+                )
+            max_reqs = self._realloc_host_np.shape[1] // 2
+            self._batch_draft_capacity = gpu_slot[:max_reqs]
+            capacities = gpu_slot[:num_reqs]
+            num_non_draft_tokens_gpu = gpu_slot[num_reqs : 2 * num_reqs]
+            if draft_budget and draft_budget < int(scheduled_drafts.sum()):
                 tilelang_inputs.assign_draft_budget(
                     self._confidence_probs[:, :step_steps],
                     idx_mapping,
@@ -1140,9 +1191,20 @@ class AdaptiveVerificationManager:
                     draft_budget,
                     step_steps,
                 )
-
-        num_non_draft_tokens_gpu = self._num_non_draft_tokens[:num_reqs]
-        async_tensor_h2d(num_non_draft_tokens, out=num_non_draft_tokens_gpu)
+        else:
+            capacities = self._batch_draft_capacity[:num_reqs]
+            if draft_budget:
+                async_tensor_h2d(scheduled_drafts, out=capacities)
+                if draft_budget < int(scheduled_drafts.sum()):
+                    tilelang_inputs.assign_draft_budget(
+                        self._confidence_probs[:, :step_steps],
+                        idx_mapping,
+                        capacities,
+                        draft_budget,
+                        step_steps,
+                    )
+            num_non_draft_tokens_gpu = self._num_non_draft_tokens[:num_reqs]
+            async_tensor_h2d(num_non_draft_tokens, out=num_non_draft_tokens_gpu)
         # Both prefix sums, query_start_loc's tail and the expanded logits rows in
         # one kernel, which zeroes capacities on a step without drafts.
         expanded_idx_mapping, expanded_local_pos = tilelang_inputs.adaptive_offsets(

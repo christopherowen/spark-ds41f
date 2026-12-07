@@ -763,12 +763,17 @@ def sink_flags(
     num_reqs: int,
     dead_cut: torch.Tensor | None,
     threshold: float,
+    *,
+    out: tuple[torch.Tensor, torch.Tensor] | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """``SinkSampler.flags``' launch: each logits row's int8 flag and its largest
     |column| (FP32), for the logits rows of ``logits_indices``."""
     num_logits = logits_indices.shape[0]
-    flags = torch.empty(num_logits, dtype=torch.int8, device=columns.device)
-    values = torch.empty(num_logits, dtype=torch.float32, device=columns.device)
+    if out is not None:
+        flags, values = out
+    else:
+        flags = torch.empty(num_logits, dtype=torch.int8, device=columns.device)
+        values = torch.empty(num_logits, dtype=torch.float32, device=columns.device)
     if num_logits:
         _kernel(sink_flags_kernel, dead_cut is not None)(
             columns,
@@ -800,6 +805,7 @@ def quarantine_corrupt_requests_kernel(
         "num_logits, hidden_size, hidden_stride"
     )
     cu_len, sampled_len, reqs = T.dynamic("cu_len, sampled_len, reqs")
+    vec = 8 if hidden_dtype in ("bfloat16", "float16") else 4
 
     if has_columns:
         tokens, streams = T.dynamic("tokens, streams")
@@ -815,6 +821,7 @@ def quarantine_corrupt_requests_kernel(
             num_sampled: T.Tensor((sampled_len,), T.int32),
             events: T.Tensor((reqs, num_event_fields), T.int32),
             runaway_threshold: T.float32,
+            aligned: T.int32,
         ):
             with T.Kernel(reqs, threads=_THREADS) as req:
                 tx = T.get_thread_binding()
@@ -828,6 +835,7 @@ def quarantine_corrupt_requests_kernel(
                 s_bad = T.alloc_shared((_THREADS,), T.int32)
                 s_row = T.alloc_shared((_THREADS,), T.int32)
                 s_mag = T.alloc_shared((_THREADS,), T.float32)
+                raw_vec = T.alloc_local((vec,), hidden_dtype)
                 start = T.alloc_var(T.int32, init=cu_num_logits[req])
                 logits_n = T.alloc_var(T.int32, init=cu_num_logits[req + 1] - start)
                 sampled_n = T.alloc_var(
@@ -838,12 +846,23 @@ def quarantine_corrupt_requests_kernel(
                 max_mag = T.alloc_var(T.float32, init=T.float32(0))
                 for r in T.serial(sampled_n):
                     row = start + r
-                    for col in T.serial(tx, hidden_size, _THREADS):
-                        h = T.cast(hidden[row, col], T.float32)
-                        if not T.isfinite(h):
-                            bad = 1
-                            first_row = T.min(first_row, r)
-                            max_mag = T.max_value(T.float32)
+                    if aligned != 0:
+                        for col0 in T.serial(tx * vec, hidden_size, _THREADS * vec):
+                            for k in T.vectorized(vec):
+                                raw_vec[k] = hidden[row, col0 + k]
+                            for k in T.unroll(vec):
+                                h = T.cast(raw_vec[k], T.float32)
+                                if not T.isfinite(h):
+                                    bad = 1
+                                    first_row = T.min(first_row, r)
+                                    max_mag = T.max_value(T.float32)
+                    else:
+                        for col in T.serial(tx, hidden_size, _THREADS):
+                            h = T.cast(hidden[row, col], T.float32)
+                            if not T.isfinite(h):
+                                bad = 1
+                                first_row = T.min(first_row, r)
+                                max_mag = T.max_value(T.float32)
                     if tx < streams:
                         tok = logits_indices[row]
                         c = columns[tok, tx]
@@ -887,6 +906,7 @@ def quarantine_corrupt_requests_kernel(
         cu_num_logits: T.Tensor((cu_len,), T.int32),
         num_sampled: T.Tensor((sampled_len,), T.int32),
         events: T.Tensor((reqs, num_event_fields), T.int32),
+        aligned: T.int32,
     ):
         with T.Kernel(reqs, threads=_THREADS) as req:
             tx = T.get_thread_binding()
@@ -899,6 +919,7 @@ def quarantine_corrupt_requests_kernel(
                 events[req, 5] = -1
             s_bad = T.alloc_shared((_THREADS,), T.int32)
             s_row = T.alloc_shared((_THREADS,), T.int32)
+            raw_vec = T.alloc_local((vec,), hidden_dtype)
             start = T.alloc_var(T.int32, init=cu_num_logits[req])
             logits_n = T.alloc_var(T.int32, init=cu_num_logits[req + 1] - start)
             sampled_n = T.alloc_var(
@@ -908,11 +929,21 @@ def quarantine_corrupt_requests_kernel(
             first_row = T.alloc_var(T.int32, init=0x7FFFFFFF)
             for r in T.serial(sampled_n):
                 row = start + r
-                for col in T.serial(tx, hidden_size, _THREADS):
-                    h = T.cast(hidden[row, col], T.float32)
-                    if not T.isfinite(h):
-                        bad = 1
-                        first_row = T.min(first_row, r)
+                if aligned != 0:
+                    for col0 in T.serial(tx * vec, hidden_size, _THREADS * vec):
+                        for k in T.vectorized(vec):
+                            raw_vec[k] = hidden[row, col0 + k]
+                        for k in T.unroll(vec):
+                            h = T.cast(raw_vec[k], T.float32)
+                            if not T.isfinite(h):
+                                bad = 1
+                                first_row = T.min(first_row, r)
+                else:
+                    for col in T.serial(tx, hidden_size, _THREADS):
+                        h = T.cast(hidden[row, col], T.float32)
+                        if not T.isfinite(h):
+                            bad = 1
+                            first_row = T.min(first_row, r)
             s_bad[tx] = bad
             s_row[tx] = first_row
             T.sync_threads()
@@ -941,15 +972,20 @@ def quarantine_corrupt_requests(
     *,
     runaway_threshold: float = 1.0e8,
     num_event_fields: int = 6,
+    out: torch.Tensor | None = None,
 ) -> torch.Tensor:
     """Inspect active sampled rows for NaN/Inf hidden states or runaway residual
     overflow, writing ``SinkOutcome.CORRUPTED`` (4) into ``events[:, 0]``."""
     init_events = events is None
     if events is None:
-        events = torch.empty(
-            (num_reqs, num_event_fields),
-            dtype=torch.int32,
-            device=sample_hidden_states.device,
+        events = (
+            out
+            if out is not None
+            else torch.empty(
+                (num_reqs, num_event_fields),
+                dtype=torch.int32,
+                device=sample_hidden_states.device,
+            )
         )
     if num_reqs <= 0 or sample_hidden_states.shape[0] <= 0:
         if init_events and num_reqs > 0:
@@ -959,6 +995,20 @@ def quarantine_corrupt_requests(
         return events
     if sample_hidden_states.stride(1) != 1:
         sample_hidden_states = sample_hidden_states.contiguous()
+    vec = 16 // sample_hidden_states.element_size()
+    aligned = (
+        1
+        if (
+            sample_hidden_states.shape[1] % vec == 0
+            and sample_hidden_states.data_ptr() % 16 == 0
+            and (
+                sample_hidden_states.stride(0) * sample_hidden_states.element_size()
+            )
+            % 16
+            == 0
+        )
+        else 0
+    )
     has_cols = columns is not None and logits_indices is not None
     kernel = _kernel(
         quarantine_corrupt_requests_kernel,
@@ -979,6 +1029,7 @@ def quarantine_corrupt_requests(
             num_sampled,
             events,
             float(runaway_threshold),
+            aligned,
         )
     else:
         kernel(
@@ -986,6 +1037,7 @@ def quarantine_corrupt_requests(
             cu_num_logits,
             num_sampled,
             events,
+            aligned,
         )
     return events
 

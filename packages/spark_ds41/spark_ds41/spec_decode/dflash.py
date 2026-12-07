@@ -306,6 +306,12 @@ class DFlashSpeculator(DraftModelSpeculator):
             lambda: tilelang_inputs.dflash_calls(sample_from_anchor, layouts)
             + tilelang_inputs.padding_rows_calls()
         )
+        est = getattr(self, "acceptance_estimator", None)
+        if est is not None and hasattr(est, "register_warmups"):
+            est.register_warmups(
+                needs_logits=not getattr(self, "use_confidence_head", False),
+                logits_dtypes=tuple(dict.fromkeys((self.dtype, torch.float32))),
+            )
 
     def _setup_vocab_parallel_drafting(self, model: nn.Module) -> None:
         """Keep draft logits vocab-sharded (VLLM_DFLASH_VOCAB_PARALLEL_DRAFT=1).

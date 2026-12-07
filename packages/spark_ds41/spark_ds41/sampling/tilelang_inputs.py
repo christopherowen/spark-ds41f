@@ -1566,6 +1566,7 @@ def combine_sampled_and_draft_tokens_kernel(
     conf_stride = T.dynamic("conf_stride")
     padding_len = T.dynamic("padding_len")
     cut_len = T.dynamic("cut_len")
+    cap_len = T.dynamic("cap_len")
     scan_strides = tuple(1 << i for i in range(max(block - 1, 0).bit_length()))
 
     @T.macro
@@ -1709,16 +1710,35 @@ def combine_sampled_and_draft_tokens_kernel(
         ),
         is_padding: T.Tensor((padding_len,), T.uint8),
         dead_cut: T.Tensor((cut_len,), T.int32),
+        capacities: T.Tensor((cap_len,), T.int32),
         log_tau: T.float32,
+        padded_rows: T.int32,
+        clamp_capacities: T.int32,
     ):
         with T.Kernel(num_reqs, threads=32) as b:
             T.import_source(_LOAD_IF + _STORE_IF)
-            if T.get_thread_binding() == 0:
+            tx = T.get_thread_binding()
+            if padded_rows > 0:
+                if b == 0:
+                    q0 = query_start_loc[0]
+                    for t in T.serial(tx, q0, 32):
+                        is_padding[t] = T.uint8(0)
+                q_start = query_start_loc[b]
+                q_end = query_start_loc[b + 1]
+                for t in T.serial(q_start + tx, q_end, 32):
+                    is_padding[t] = T.uint8(0)
+                if b + 1 == num_reqs:
+                    for t in T.serial(q_end + tx, padded_rows, 32):
+                        is_padding[t] = T.uint8(1)
+                T.sync_threads()
+            if tx == 0:
                 request(
                     b, input_ids, idx_mapping, last_sampled, query_start_loc, seq_lens,
                     prefill_len, draft_tokens, cu_num_logits, logits_indices,
                     confidence, is_padding, dead_cut, log_tau,
                 )  # fmt: skip
+                if clamp_capacities != 0:
+                    capacities[b] = T.min(capacities[b], dead_cut[b])
 
     return combine_sampled_and_draft_tokens
 
@@ -2199,11 +2219,15 @@ def combine_sampled_and_draft_tokens(
         logits_indices,
     ]
     if dead_rows is not None:
+        cap_buf = getattr(dead_rows, "capacities", None)
         args += [
             _as(dead_rows.confidence, torch.float32),
             dead_rows.is_padding.view(torch.uint8),
             dead_rows.cut,
+            cap_buf if cap_buf is not None else dead_rows.cut,
             dead_rows.log_tau,
+            int(getattr(dead_rows, "padded_rows", 0)),
+            1 if cap_buf is not None else 0,
         ]
     _kernel(combine_sampled_and_draft_tokens_kernel, *key)(*args)
 
@@ -3223,3 +3247,5 @@ class DeadRows(NamedTuple):
     is_padding: torch.Tensor
     cut: torch.Tensor
     log_tau: float
+    padded_rows: int = 0
+    capacities: torch.Tensor | None = None
