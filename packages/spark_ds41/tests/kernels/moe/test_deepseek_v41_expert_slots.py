@@ -1397,3 +1397,95 @@ def test_resident_first_decode_and_all_dynamic_slots_bit_exact(tmp_path: Path):
         assert torch.equal(out_ref_p, out_slot_p)
     finally:
         cache.close()
+
+
+def test_coordinator_piece_scheduling_settlement_and_bit_exact(tmp_path: Path, monkeypatch):
+    monkeypatch.setenv("VLLM_DS41_EXPERT_COORDINATOR", "1")
+    monkeypatch.setenv("VLLM_DS41_EXPERT_RESIDENT_FIRST", "1")
+    monkeypatch.setenv("VLLM_DS41_EXPERT_LRU_WINDOW", "0.5")
+
+    num_experts = 16
+    num_slots = 8
+    static_slots = 0
+    topk = 4
+    hidden = 256
+    intermediate = 128
+
+    w13, s13, w2, s2 = _make_random_weights(
+        num_experts, hidden, intermediate, seed=909
+    )
+    ref_plan = MoeExpertsV41Plan(
+        num_experts,
+        hidden,
+        intermediate,
+        topk,
+        renormalize=True,
+        w13_packed=True,
+        w2_packed=True,
+        w13_has_tails=False,
+        w2_has_tails=False,
+        device="cuda",
+    )
+    slot_plan = MoeExpertsV41Plan(
+        num_slots,
+        hidden,
+        intermediate,
+        topk,
+        renormalize=True,
+        w13_packed=True,
+        w2_packed=True,
+        w13_has_tails=False,
+        w2_has_tails=False,
+        device="cuda",
+    )
+    ref_weights = ref_plan.prepare(w13, s13, w2, s2)
+    pack_path = tmp_path / "layer_coord.bin"
+    meta = pack_layer_experts(pack_path, ref_weights, ref_plan)
+    cache = ExpertSlotCache(
+        meta,
+        pack_path,
+        num_slots=num_slots,
+        static_slots=static_slots,
+        initial_experts=list(range(num_slots)),
+        half_life_steps=32.0,
+        device="cuda",
+    )
+    try:
+        assert cache._use_coordinator is True
+        # Issue ranked predictions for cold experts [10, 11, 12], then run a
+        # Resident-First decode step selecting hit [0, 1], predicted [10],
+        # and unpredicted miss [14] (settling 11 & 12 as canceled/abandoned/demoted).
+        submitted = cache.prefetch_async_coordinated([10, 11, 12])
+        assert submitted == 3
+
+        rows = 4
+        x_bf16 = torch.randn(rows, hidden, dtype=torch.bfloat16, device="cuda")
+        x_q = linear.cast_mxfp8(x_bf16)
+        topk_ids = torch.tensor(
+            [
+                [0, 10, 1, 14],
+                [10, 2, 14, 3],
+                [0, 1, 2, 3],
+                [-1, -1, -1, -1],
+            ],
+            dtype=torch.int64,
+            device="cuda",
+        )
+        topk_w = torch.softmax(
+            torch.randn(rows, topk, dtype=torch.float32, device="cuda"), dim=-1
+        )
+        shared = torch.randn(rows, hidden, dtype=torch.bfloat16, device="cuda")
+
+        out_ref = torch.empty(rows, hidden, dtype=torch.bfloat16, device="cuda")
+        out_slot = torch.empty(rows, hidden, dtype=torch.bfloat16, device="cuda")
+        ref_plan.run(x_q, topk_ids, topk_w, ref_weights, out_ref, shared=shared)
+        cache.run(slot_plan, x_q, topk_ids, topk_w, out_slot, shared=lambda: shared)
+        torch.cuda.synchronize()
+        assert torch.equal(out_ref[:3], out_slot[:3])
+
+        cstats = cache._mod.coord_stats()
+        assert cstats["initialized"] is True
+        assert cstats["pieces_demand"] > 0
+        assert (cstats["jobs_promoted"] + cstats["jobs_landed_hit"]) >= 1
+    finally:
+        cache.close()

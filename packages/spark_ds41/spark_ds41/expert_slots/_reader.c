@@ -30,11 +30,13 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <liburing.h>
+#include <pthread.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/eventfd.h>
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
@@ -43,6 +45,13 @@
 #define ABI_VERSION 1
 #define RING_DEPTH 1024u
 #define PACK_HEADER_BYTES 4096u
+
+#define COORD_RING_DEPTH 256u
+#define COORD_PIECE_BYTES (2u * 1024u * 1024u)
+#define COORD_MAX_INFLIGHT 16u
+#define COORD_MAX_PRED_INFLIGHT 8u
+#define COORD_MAX_PIECES 32u
+#define COORD_WAKE_TAG 0xFFFFFFFFFFFFFFFFull
 
 enum {
     KIND_W13_TILES = 1u,
@@ -113,7 +122,79 @@ typedef struct {
     uint64_t experts_loaded;
     uint64_t lba_ordered_submissions;
     uint64_t contiguous_slot_pairs;
+
+    int coord_err;
+    char coord_err_msg[256];
 } expert_slot_reader_t;
+
+typedef struct coord_job coord_job_t;
+
+enum {
+    PIECE_QUEUED = 0,
+    PIECE_INFLIGHT = 1,
+    PIECE_DONE = 2,
+    PIECE_CANCELED = 3
+};
+
+typedef struct {
+    coord_job_t *job;
+    void *buf;
+    size_t nbytes;
+    off_t offset;
+    unsigned kind;
+    unsigned state;
+    bool was_pred;
+} coord_piece_t;
+
+struct coord_job {
+    expert_slot_reader_t *r;
+    int32_t expert;
+    unsigned dyn_slot;
+    bool is_pred;
+    bool abandoned;
+    unsigned num_pieces;
+    unsigned w13_end;
+    unsigned next_w13;
+    unsigned next_w2;
+    unsigned rem_w13;
+    unsigned rem_w2;
+    unsigned inflight;
+    coord_piece_t pieces[COORD_MAX_PIECES];
+    struct coord_job *prev;
+    struct coord_job *next;
+};
+
+typedef struct {
+    pthread_mutex_t mu;
+    pthread_cond_t cv;
+    bool initialized;
+    bool shutdown;
+    int wake_efd;
+    uint64_t wake_buf;
+    bool wake_armed;
+    struct io_uring ring;
+    pthread_t worker;
+    unsigned total_inflight;
+    unsigned pred_inflight;
+    coord_job_t *jobs_head;
+    coord_job_t *jobs_tail;
+    uint64_t pieces_demand;
+    uint64_t pieces_pred;
+    uint64_t pieces_canceled;
+    uint64_t jobs_promoted;
+    uint64_t jobs_abandoned;
+    uint64_t jobs_landed_hit;
+} coord_t;
+
+static coord_t g_coord = {
+    .mu = PTHREAD_MUTEX_INITIALIZER,
+    .cv = PTHREAD_COND_INITIALIZER,
+    .initialized = false,
+    .shutdown = false,
+    .wake_efd = -1,
+};
+
+static void coord_detach_reader(expert_slot_reader_t *r);
 
 typedef struct {
     int32_t expert;
@@ -259,6 +340,7 @@ static void reader_close(expert_slot_reader_t *r) {
     if (r == NULL) {
         return;
     }
+    coord_detach_reader(r);
     if (r->ring_ready) {
         char err_buf[256];
         while (r->pending_w13 > 0 || r->pending_w2 > 0) {
@@ -768,12 +850,753 @@ static PyObject *py_close_reader(PyObject *self, PyObject *args) {
     Py_RETURN_NONE;
 }
 
+/* ---------------- Global piece-level io_uring coordinator ---------------- */
+
+static void coord_wake_locked(void) {
+    if (g_coord.wake_efd >= 0) {
+        uint64_t one = 1;
+        ssize_t n = write(g_coord.wake_efd, &one, sizeof(one));
+        (void)n;
+    }
+}
+
+static void coord_link_job_locked(coord_job_t *job) {
+    job->prev = g_coord.jobs_tail;
+    job->next = NULL;
+    if (g_coord.jobs_tail != NULL) {
+        g_coord.jobs_tail->next = job;
+    } else {
+        g_coord.jobs_head = job;
+    }
+    g_coord.jobs_tail = job;
+}
+
+static void coord_unlink_job_locked(coord_job_t *job) {
+    if (job->prev != NULL) {
+        job->prev->next = job->next;
+    } else {
+        g_coord.jobs_head = job->next;
+    }
+    if (job->next != NULL) {
+        job->next->prev = job->prev;
+    } else {
+        g_coord.jobs_tail = job->prev;
+    }
+    job->prev = NULL;
+    job->next = NULL;
+}
+
+static coord_job_t *coord_alloc_job(
+    expert_slot_reader_t *r, int32_t expert, unsigned dyn_slot, bool is_pred
+) {
+    coord_job_t *job = (coord_job_t *)calloc(1, sizeof(*job));
+    if (job == NULL) {
+        return NULL;
+    }
+    job->r = r;
+    job->expert = expert;
+    job->dyn_slot = dyn_slot;
+    job->is_pred = is_pred;
+    job->abandoned = false;
+
+    size_t piece_sz = COORD_PIECE_BYTES;
+    size_t max_tile = r->w13_tiles_slot_bytes > r->w2_tiles_slot_bytes
+                          ? r->w13_tiles_slot_bytes
+                          : r->w2_tiles_slot_bytes;
+    while (piece_sz > 0 &&
+           ((r->w13_tiles_slot_bytes + piece_sz - 1) / piece_sz) +
+                   ((r->w2_tiles_slot_bytes + piece_sz - 1) / piece_sz) + 2u >
+               COORD_MAX_PIECES) {
+        piece_sz *= 2u;
+        if (piece_sz >= max_tile) {
+            break;
+        }
+    }
+
+    off_t base_off = (off_t)(r->header_bytes + (size_t)expert * r->expert_stride);
+    unsigned idx = 0;
+
+    /* Role 0: w13 tiles in 2 MiB pieces + w13 meta. */
+    char *w13_buf = r->w13_tiles_base + (size_t)dyn_slot * r->w13_tiles_slot_bytes;
+    for (size_t off = 0; off < r->w13_tiles_slot_bytes; off += piece_sz) {
+        size_t len = r->w13_tiles_slot_bytes - off;
+        if (len > piece_sz) len = piece_sz;
+        coord_piece_t *p = &job->pieces[idx++];
+        p->job = job;
+        p->buf = w13_buf + off;
+        p->nbytes = len;
+        p->offset = base_off + (off_t)off;
+        p->kind = KIND_W13_TILES;
+        p->state = PIECE_QUEUED;
+    }
+    if (r->w13_meta_aligned_bytes > 0) {
+        coord_piece_t *p = &job->pieces[idx++];
+        p->job = job;
+        p->buf = r->meta_staging + (size_t)dyn_slot * r->meta_slot_stride;
+        p->nbytes = r->w13_meta_aligned_bytes;
+        p->offset = base_off + (off_t)r->w13_tiles_slot_bytes;
+        p->kind = KIND_W13_META;
+        p->state = PIECE_QUEUED;
+    }
+    job->w13_end = idx;
+    job->next_w13 = 0;
+    job->rem_w13 = idx;
+
+    /* Role 1: w2 tiles in 2 MiB pieces + w2 meta. */
+    off_t w2_off = base_off + (off_t)r->w13_role_bytes;
+    char *w2_buf = r->w2_tiles_base + (size_t)dyn_slot * r->w2_tiles_slot_bytes;
+    for (size_t off = 0; off < r->w2_tiles_slot_bytes; off += piece_sz) {
+        size_t len = r->w2_tiles_slot_bytes - off;
+        if (len > piece_sz) len = piece_sz;
+        coord_piece_t *p = &job->pieces[idx++];
+        p->job = job;
+        p->buf = w2_buf + off;
+        p->nbytes = len;
+        p->offset = w2_off + (off_t)off;
+        p->kind = KIND_W2_TILES;
+        p->state = PIECE_QUEUED;
+    }
+    if (r->w2_meta_aligned_bytes > 0) {
+        coord_piece_t *p = &job->pieces[idx++];
+        p->job = job;
+        p->buf = r->meta_staging + (size_t)dyn_slot * r->meta_slot_stride +
+                 r->w13_meta_aligned_bytes;
+        p->nbytes = r->w2_meta_aligned_bytes;
+        p->offset = w2_off + (off_t)r->w2_tiles_slot_bytes;
+        p->kind = KIND_W2_META;
+        p->state = PIECE_QUEUED;
+    }
+    job->num_pieces = idx;
+    job->next_w2 = job->w13_end;
+    job->rem_w2 = idx - job->w13_end;
+    return job;
+}
+
+static coord_piece_t *coord_pick_next_piece_locked(void) {
+    /* Priority 1: demand w13 pieces. */
+    for (coord_job_t *j = g_coord.jobs_head; j != NULL; j = j->next) {
+        if (!j->is_pred && !j->abandoned) {
+            while (j->next_w13 < j->w13_end &&
+                   j->pieces[j->next_w13].state != PIECE_QUEUED) {
+                j->next_w13++;
+            }
+            if (j->next_w13 < j->w13_end) {
+                return &j->pieces[j->next_w13++];
+            }
+        }
+    }
+    /* Priority 2: demand w2 pieces. */
+    for (coord_job_t *j = g_coord.jobs_head; j != NULL; j = j->next) {
+        if (!j->is_pred && !j->abandoned) {
+            while (j->next_w2 < j->num_pieces &&
+                   j->pieces[j->next_w2].state != PIECE_QUEUED) {
+                j->next_w2++;
+            }
+            if (j->next_w2 < j->num_pieces) {
+                return &j->pieces[j->next_w2++];
+            }
+        }
+    }
+    /* Priority 3: predicted pieces, capped at COORD_MAX_PRED_INFLIGHT. */
+    if (g_coord.pred_inflight >= COORD_MAX_PRED_INFLIGHT) {
+        return NULL;
+    }
+    for (coord_job_t *j = g_coord.jobs_head; j != NULL; j = j->next) {
+        if (j->is_pred && !j->abandoned) {
+            while (j->next_w13 < j->w13_end &&
+                   j->pieces[j->next_w13].state != PIECE_QUEUED) {
+                j->next_w13++;
+            }
+            if (j->next_w13 < j->w13_end) {
+                return &j->pieces[j->next_w13++];
+            }
+        }
+    }
+    for (coord_job_t *j = g_coord.jobs_head; j != NULL; j = j->next) {
+        if (j->is_pred && !j->abandoned) {
+            while (j->next_w2 < j->num_pieces &&
+                   j->pieces[j->next_w2].state != PIECE_QUEUED) {
+                j->next_w2++;
+            }
+            if (j->next_w2 < j->num_pieces) {
+                return &j->pieces[j->next_w2++];
+            }
+        }
+    }
+    return NULL;
+}
+
+static void coord_handle_cqe_locked(struct io_uring_cqe *cqe) {
+    uint64_t tag = cqe->user_data;
+    int32_t res = cqe->res;
+    if (tag == COORD_WAKE_TAG) {
+        g_coord.wake_armed = false;
+        return;
+    }
+    coord_piece_t *p = (coord_piece_t *)(uintptr_t)tag;
+    coord_job_t *j = p->job;
+    expert_slot_reader_t *r = j->r;
+
+    if (g_coord.total_inflight > 0) g_coord.total_inflight--;
+    if (p->was_pred && g_coord.pred_inflight > 0) g_coord.pred_inflight--;
+    if (j->inflight > 0) j->inflight--;
+    p->state = PIECE_DONE;
+
+    if (res < 0 || (size_t)res != p->nbytes) {
+        if (!j->abandoned && r->coord_err == 0) {
+            r->coord_err = -1;
+            if (res < 0) {
+                snprintf(
+                    r->coord_err_msg,
+                    sizeof(r->coord_err_msg),
+                    "coordinator io_uring read failed (expert=%d, slot=%u): %s",
+                    j->expert,
+                    j->dyn_slot,
+                    strerror(-res)
+                );
+            } else {
+                snprintf(
+                    r->coord_err_msg,
+                    sizeof(r->coord_err_msg),
+                    "coordinator short read (expert=%d, slot=%u): got %d, expected %zu",
+                    j->expert,
+                    j->dyn_slot,
+                    res,
+                    p->nbytes
+                );
+            }
+        }
+    } else {
+        r->total_bytes_read += (uint64_t)res;
+        if (p->kind == KIND_W13_TILES || p->kind == KIND_W13_META) {
+            r->w13_bytes_read += (uint64_t)res;
+            if (!j->abandoned && p->kind == KIND_W13_META) {
+                scatter_w13_meta(r, j->dyn_slot);
+            }
+        } else {
+            r->w2_bytes_read += (uint64_t)res;
+            if (!j->abandoned && p->kind == KIND_W2_META) {
+                scatter_w2_meta(r, j->dyn_slot);
+            }
+        }
+    }
+
+    if (p->kind == KIND_W13_TILES || p->kind == KIND_W13_META) {
+        if (j->rem_w13 > 0) j->rem_w13--;
+    } else {
+        if (j->rem_w2 > 0) j->rem_w2--;
+    }
+
+    bool notify = false;
+    if (j->abandoned && j->inflight == 0) {
+        coord_unlink_job_locked(j);
+        free(j);
+        notify = true;
+    } else if (j->rem_w13 == 0 || j->rem_w2 == 0) {
+        notify = true;
+    }
+    if (notify) {
+        pthread_cond_broadcast(&g_coord.cv);
+    }
+}
+
+static void *coord_worker_main(void *arg) {
+    (void)arg;
+    pthread_mutex_lock(&g_coord.mu);
+    while (!g_coord.shutdown) {
+        unsigned submitted = 0;
+        while (g_coord.total_inflight < COORD_MAX_INFLIGHT) {
+            coord_piece_t *p = coord_pick_next_piece_locked();
+            if (p == NULL) {
+                break;
+            }
+            struct io_uring_sqe *sqe = io_uring_get_sqe(&g_coord.ring);
+            if (sqe == NULL) {
+                break;
+            }
+            io_uring_prep_read(sqe, p->job->r->fd, p->buf, (unsigned)p->nbytes, p->offset);
+            sqe->user_data = (uint64_t)(uintptr_t)p;
+            p->state = PIECE_INFLIGHT;
+            p->was_pred = p->job->is_pred;
+            p->job->inflight++;
+            g_coord.total_inflight++;
+            if (p->was_pred) {
+                g_coord.pred_inflight++;
+                g_coord.pieces_pred++;
+            } else {
+                g_coord.pieces_demand++;
+            }
+            submitted++;
+        }
+        if (!g_coord.wake_armed && g_coord.wake_efd >= 0) {
+            struct io_uring_sqe *wsqe = io_uring_get_sqe(&g_coord.ring);
+            if (wsqe != NULL) {
+                io_uring_prep_read(
+                    wsqe, g_coord.wake_efd, &g_coord.wake_buf, sizeof(g_coord.wake_buf), 0
+                );
+                wsqe->user_data = COORD_WAKE_TAG;
+                g_coord.wake_armed = true;
+                submitted++;
+            }
+        }
+        if (submitted > 0) {
+            io_uring_submit(&g_coord.ring);
+        }
+
+        /* Drain any already-ready CQEs before sleeping. */
+        struct io_uring_cqe *cqe = NULL;
+        bool reaped_any = false;
+        while (io_uring_peek_cqe(&g_coord.ring, &cqe) == 0 && cqe != NULL) {
+            coord_handle_cqe_locked(cqe);
+            io_uring_cqe_seen(&g_coord.ring, cqe);
+            reaped_any = true;
+        }
+        if (reaped_any) {
+            continue;
+        }
+
+        pthread_mutex_unlock(&g_coord.mu);
+        cqe = NULL;
+        int wret = io_uring_wait_cqe(&g_coord.ring, &cqe);
+        pthread_mutex_lock(&g_coord.mu);
+        if (wret == 0 && cqe != NULL) {
+            coord_handle_cqe_locked(cqe);
+            io_uring_cqe_seen(&g_coord.ring, cqe);
+            while (io_uring_peek_cqe(&g_coord.ring, &cqe) == 0 && cqe != NULL) {
+                coord_handle_cqe_locked(cqe);
+                io_uring_cqe_seen(&g_coord.ring, cqe);
+            }
+        }
+    }
+    pthread_mutex_unlock(&g_coord.mu);
+    return NULL;
+}
+
+static int coord_ensure_started(char *err_buf, size_t err_cap) {
+    pthread_mutex_lock(&g_coord.mu);
+    if (g_coord.initialized) {
+        pthread_mutex_unlock(&g_coord.mu);
+        return 0;
+    }
+    int efd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
+    if (efd < 0) {
+        snprintf(err_buf, err_cap, "eventfd failed: %s", strerror(errno));
+        pthread_mutex_unlock(&g_coord.mu);
+        return -1;
+    }
+    int ret = io_uring_queue_init(COORD_RING_DEPTH, &g_coord.ring, 0);
+    if (ret < 0) {
+        close(efd);
+        snprintf(err_buf, err_cap, "coordinator io_uring_queue_init failed: %s", strerror(-ret));
+        pthread_mutex_unlock(&g_coord.mu);
+        return -1;
+    }
+    g_coord.wake_efd = efd;
+    g_coord.wake_armed = false;
+    g_coord.shutdown = false;
+    g_coord.total_inflight = 0;
+    g_coord.pred_inflight = 0;
+    int pret = pthread_create(&g_coord.worker, NULL, coord_worker_main, NULL);
+    if (pret != 0) {
+        io_uring_queue_exit(&g_coord.ring);
+        close(efd);
+        g_coord.wake_efd = -1;
+        snprintf(err_buf, err_cap, "pthread_create failed: %s", strerror(pret));
+        pthread_mutex_unlock(&g_coord.mu);
+        return -1;
+    }
+    g_coord.initialized = true;
+    pthread_mutex_unlock(&g_coord.mu);
+    return 0;
+}
+
+static void coord_cancel_job_locked(coord_job_t *j) {
+    j->abandoned = true;
+    for (unsigned i = 0; i < j->num_pieces; i++) {
+        if (j->pieces[i].state == PIECE_QUEUED) {
+            j->pieces[i].state = PIECE_CANCELED;
+            g_coord.pieces_canceled++;
+            if (j->pieces[i].kind == KIND_W13_TILES ||
+                j->pieces[i].kind == KIND_W13_META) {
+                if (j->rem_w13 > 0) j->rem_w13--;
+            } else {
+                if (j->rem_w2 > 0) j->rem_w2--;
+            }
+        }
+    }
+}
+
+static void coord_detach_reader(expert_slot_reader_t *r) {
+    pthread_mutex_lock(&g_coord.mu);
+    if (!g_coord.initialized) {
+        pthread_mutex_unlock(&g_coord.mu);
+        return;
+    }
+    coord_job_t *j = g_coord.jobs_head;
+    while (j != NULL) {
+        coord_job_t *nxt = j->next;
+        if (j->r == r) {
+            coord_cancel_job_locked(j);
+            if (j->inflight == 0) {
+                coord_unlink_job_locked(j);
+                free(j);
+            }
+        }
+        j = nxt;
+    }
+    coord_wake_locked();
+    for (;;) {
+        bool any = false;
+        for (coord_job_t *c = g_coord.jobs_head; c != NULL; c = c->next) {
+            if (c->r == r) {
+                any = true;
+                break;
+            }
+        }
+        if (!any) break;
+        pthread_cond_wait(&g_coord.cv, &g_coord.mu);
+    }
+    pthread_mutex_unlock(&g_coord.mu);
+}
+
+static PyObject *coord_submit_impl(PyObject *args, bool is_pred) {
+    PyObject *capsule = NULL;
+    Py_buffer experts_buf = {0};
+    Py_buffer slots_buf = {0};
+    if (!PyArg_ParseTuple(args, "Oy*y*", &capsule, &experts_buf, &slots_buf)) {
+        return NULL;
+    }
+    expert_slot_reader_t *r = get_reader(capsule);
+    if (r == NULL) {
+        PyBuffer_Release(&experts_buf);
+        PyBuffer_Release(&slots_buf);
+        return NULL;
+    }
+    if (experts_buf.len != slots_buf.len ||
+        (experts_buf.len % (Py_ssize_t)sizeof(int32_t)) != 0) {
+        PyBuffer_Release(&experts_buf);
+        PyBuffer_Release(&slots_buf);
+        PyErr_SetString(PyExc_ValueError, "experts and dyn_slots must be equal-length int32 buffers");
+        return NULL;
+    }
+    char err_buf[256] = {0};
+    if (coord_ensure_started(err_buf, sizeof(err_buf)) < 0) {
+        PyBuffer_Release(&experts_buf);
+        PyBuffer_Release(&slots_buf);
+        PyErr_SetString(PyExc_RuntimeError, err_buf);
+        return NULL;
+    }
+
+    unsigned count = (unsigned)(experts_buf.len / (Py_ssize_t)sizeof(int32_t));
+    const int32_t *experts = (const int32_t *)experts_buf.buf;
+    const int32_t *dyn_slots = (const int32_t *)slots_buf.buf;
+    expert_slot_req_t *reqs = NULL;
+    if (count > 0) {
+        reqs = (expert_slot_req_t *)malloc((size_t)count * sizeof(*reqs));
+        if (reqs == NULL) {
+            PyBuffer_Release(&experts_buf);
+            PyBuffer_Release(&slots_buf);
+            return PyErr_NoMemory();
+        }
+    }
+    for (unsigned i = 0; i < count; i++) {
+        if (experts[i] < 0 || (unsigned)experts[i] >= r->num_experts ||
+            dyn_slots[i] < 0 || (unsigned)dyn_slots[i] >= r->dynamic_slots) {
+            free(reqs);
+            PyBuffer_Release(&experts_buf);
+            PyBuffer_Release(&slots_buf);
+            PyErr_SetString(PyExc_ValueError, "expert or dyn_slot out of range");
+            return NULL;
+        }
+        reqs[i].expert = experts[i];
+        reqs[i].dyn_slot = dyn_slots[i];
+    }
+    /* Sort demand reads by ascending LBA; preserve rank priority for predictions. */
+    if (!is_pred && count > 1) {
+        qsort(reqs, (size_t)count, sizeof(*reqs), cmp_expert_slot_req);
+    }
+
+    int oom = 0;
+    Py_BEGIN_ALLOW_THREADS
+    pthread_mutex_lock(&g_coord.mu);
+    for (unsigned i = 0; i < count; i++) {
+        coord_job_t *job = coord_alloc_job(r, reqs[i].expert, (unsigned)reqs[i].dyn_slot, is_pred);
+        if (job == NULL) {
+            oom = 1;
+            break;
+        }
+        coord_link_job_locked(job);
+    }
+    if (!oom && count > 0) {
+        r->submissions++;
+        r->experts_loaded += count;
+        if (!is_pred) {
+            r->lba_ordered_submissions++;
+        }
+        coord_wake_locked();
+    }
+    pthread_mutex_unlock(&g_coord.mu);
+    Py_END_ALLOW_THREADS
+
+    free(reqs);
+    PyBuffer_Release(&experts_buf);
+    PyBuffer_Release(&slots_buf);
+    if (oom) {
+        return PyErr_NoMemory();
+    }
+    Py_RETURN_NONE;
+}
+
+static PyObject *py_coord_submit_demand(PyObject *self, PyObject *args) {
+    (void)self;
+    return coord_submit_impl(args, false);
+}
+
+static PyObject *py_coord_submit_predict(PyObject *self, PyObject *args) {
+    (void)self;
+    return coord_submit_impl(args, true);
+}
+
+static PyObject *py_coord_settle(PyObject *self, PyObject *args) {
+    (void)self;
+    PyObject *capsule = NULL;
+    Py_buffer active_buf = {0};
+    if (!PyArg_ParseTuple(args, "Oy*", &capsule, &active_buf)) {
+        return NULL;
+    }
+    expert_slot_reader_t *r = get_reader(capsule);
+    if (r == NULL) {
+        PyBuffer_Release(&active_buf);
+        return NULL;
+    }
+    if ((active_buf.len % (Py_ssize_t)sizeof(int32_t)) != 0) {
+        PyBuffer_Release(&active_buf);
+        PyErr_SetString(PyExc_ValueError, "active_experts must be int32 buffer");
+        return NULL;
+    }
+    unsigned n_active = (unsigned)(active_buf.len / (Py_ssize_t)sizeof(int32_t));
+    const int32_t *active = (const int32_t *)active_buf.buf;
+
+    PyObject *promoted = PyList_New(0);
+    PyObject *landed = PyList_New(0);
+    PyObject *canceled_slots = PyList_New(0);
+    PyObject *abandoned_busy_slots = PyList_New(0);
+    if (!promoted || !landed || !canceled_slots || !abandoned_busy_slots) {
+        Py_XDECREF(promoted);
+        Py_XDECREF(landed);
+        Py_XDECREF(canceled_slots);
+        Py_XDECREF(abandoned_busy_slots);
+        PyBuffer_Release(&active_buf);
+        return NULL;
+    }
+
+    pthread_mutex_lock(&g_coord.mu);
+    if (g_coord.initialized) {
+        bool woke = false;
+        coord_job_t *j = g_coord.jobs_head;
+        while (j != NULL) {
+            coord_job_t *nxt = j->next;
+            if (j->r == r) {
+                if (j->abandoned) {
+                    if (j->inflight > 0) {
+                        PyObject *v = PyLong_FromUnsignedLong(j->dyn_slot);
+                        if (v) {
+                            PyList_Append(abandoned_busy_slots, v);
+                            Py_DECREF(v);
+                        }
+                    } else {
+                        coord_unlink_job_locked(j);
+                        free(j);
+                    }
+                } else if (j->is_pred) {
+                    bool selected = false;
+                    for (unsigned k = 0; k < n_active; k++) {
+                        if (active[k] == j->expert) {
+                            selected = true;
+                            break;
+                        }
+                    }
+                    if (selected) {
+                        if (j->rem_w13 == 0 && j->rem_w2 == 0) {
+                            g_coord.jobs_landed_hit++;
+                            PyObject *v = PyLong_FromLong(j->expert);
+                            if (v) {
+                                PyList_Append(landed, v);
+                                Py_DECREF(v);
+                            }
+                            coord_unlink_job_locked(j);
+                            free(j);
+                        } else {
+                            j->is_pred = false;
+                            g_coord.jobs_promoted++;
+                            woke = true;
+                            PyObject *v = PyLong_FromLong(j->expert);
+                            if (v) {
+                                PyList_Append(promoted, v);
+                                Py_DECREF(v);
+                            }
+                        }
+                    } else {
+                        if (j->rem_w13 == 0 && j->rem_w2 == 0) {
+                            /* Already landed; leave in cache as probationary/demoted. */
+                            coord_unlink_job_locked(j);
+                            free(j);
+                        } else {
+                            coord_cancel_job_locked(j);
+                            g_coord.jobs_abandoned++;
+                            woke = true;
+                            if (j->inflight == 0) {
+                                PyObject *v = PyLong_FromUnsignedLong(j->dyn_slot);
+                                if (v) {
+                                    PyList_Append(canceled_slots, v);
+                                    Py_DECREF(v);
+                                }
+                                coord_unlink_job_locked(j);
+                                free(j);
+                            } else {
+                                PyObject *v = PyLong_FromUnsignedLong(j->dyn_slot);
+                                if (v) {
+                                    PyList_Append(abandoned_busy_slots, v);
+                                    Py_DECREF(v);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            j = nxt;
+        }
+        if (woke) {
+            coord_wake_locked();
+        }
+    }
+    pthread_mutex_unlock(&g_coord.mu);
+    PyBuffer_Release(&active_buf);
+
+    return Py_BuildValue(
+        "(NNNN)", promoted, landed, canceled_slots, abandoned_busy_slots
+    );
+}
+
+static PyObject *py_coord_wait_role(PyObject *self, PyObject *args) {
+    (void)self;
+    PyObject *capsule = NULL;
+    int role = ROLE_ALL;
+    if (!PyArg_ParseTuple(args, "Oi", &capsule, &role)) {
+        return NULL;
+    }
+    expert_slot_reader_t *r = get_reader(capsule);
+    if (r == NULL) {
+        return NULL;
+    }
+
+    int err = 0;
+    char err_buf[256] = {0};
+
+    Py_BEGIN_ALLOW_THREADS
+    uint64_t t0 = monotonic_ns();
+    pthread_mutex_lock(&g_coord.mu);
+    if (g_coord.initialized) {
+        for (;;) {
+            bool pending = false;
+            for (coord_job_t *j = g_coord.jobs_head; j != NULL; j = j->next) {
+                if (j->r != r) continue;
+                if (role == ROLE_W13) {
+                    if (!j->is_pred && !j->abandoned && j->rem_w13 > 0) {
+                        pending = true;
+                        break;
+                    }
+                } else if (role == ROLE_W2) {
+                    if (!j->is_pred && !j->abandoned && (j->rem_w13 > 0 || j->rem_w2 > 0)) {
+                        pending = true;
+                        break;
+                    }
+                } else {
+                    if (j->abandoned) {
+                        if (j->inflight > 0) {
+                            pending = true;
+                            break;
+                        }
+                    } else if (j->rem_w13 > 0 || j->rem_w2 > 0) {
+                        pending = true;
+                        break;
+                    }
+                }
+            }
+            if (!pending) break;
+            pthread_cond_wait(&g_coord.cv, &g_coord.mu);
+        }
+        /* Free finished demand jobs (and all finished jobs on ROLE_ALL). */
+        if (role == ROLE_W2 || role == ROLE_ALL) {
+            coord_job_t *j = g_coord.jobs_head;
+            while (j != NULL) {
+                coord_job_t *nxt = j->next;
+                if (j->r == r && j->inflight == 0) {
+                    bool free_it = j->abandoned ||
+                                   (!j->is_pred && j->rem_w13 == 0 && j->rem_w2 == 0) ||
+                                   (role == ROLE_ALL && j->rem_w13 == 0 && j->rem_w2 == 0);
+                    if (free_it) {
+                        coord_unlink_job_locked(j);
+                        free(j);
+                    }
+                }
+                j = nxt;
+            }
+        }
+        if (r->coord_err != 0) {
+            err = r->coord_err;
+            snprintf(err_buf, sizeof(err_buf), "%s", r->coord_err_msg);
+            r->coord_err = 0;
+            r->coord_err_msg[0] = '\0';
+        }
+    }
+    if (role == ROLE_W13) {
+        r->w13_wait_ns += monotonic_ns() - t0;
+    } else {
+        r->w2_wait_ns += monotonic_ns() - t0;
+    }
+    pthread_mutex_unlock(&g_coord.mu);
+    __atomic_thread_fence(__ATOMIC_SEQ_CST);
+    Py_END_ALLOW_THREADS
+
+    if (err < 0) {
+        PyErr_SetString(PyExc_RuntimeError, err_buf);
+        return NULL;
+    }
+    Py_RETURN_NONE;
+}
+
+static PyObject *py_coord_stats(PyObject *self, PyObject *args) {
+    (void)self;
+    (void)args;
+    pthread_mutex_lock(&g_coord.mu);
+    PyObject *out = Py_BuildValue(
+        "{s:O,s:I,s:I,s:K,s:K,s:K,s:K,s:K,s:K}",
+        "initialized", g_coord.initialized ? Py_True : Py_False,
+        "total_inflight", g_coord.total_inflight,
+        "pred_inflight", g_coord.pred_inflight,
+        "pieces_demand", (unsigned long long)g_coord.pieces_demand,
+        "pieces_pred", (unsigned long long)g_coord.pieces_pred,
+        "pieces_canceled", (unsigned long long)g_coord.pieces_canceled,
+        "jobs_promoted", (unsigned long long)g_coord.jobs_promoted,
+        "jobs_abandoned", (unsigned long long)g_coord.jobs_abandoned,
+        "jobs_landed_hit", (unsigned long long)g_coord.jobs_landed_hit
+    );
+    pthread_mutex_unlock(&g_coord.mu);
+    return out;
+}
+
 static PyMethodDef methods[] = {
     {"open_reader", py_open_reader, METH_VARARGS, "Open an O_DIRECT io_uring expert slot reader."},
     {"submit_reads", py_submit_reads, METH_VARARGS, "Submit role-major w13 and w2 reads into dynamic slots."},
     {"wait_role", py_wait_role, METH_VARARGS, "Wait for w13 (0), w2 (1), or all (2) pending reads."},
     {"stats", py_stats, METH_VARARGS, "Return reader telemetry and registration flags."},
     {"close_reader", py_close_reader, METH_VARARGS, "Close the reader and unregister io_uring resources."},
+    {"coord_submit_demand", py_coord_submit_demand, METH_VARARGS, "Submit demand expert reads to the global piece-level coordinator."},
+    {"coord_submit_predict", py_coord_submit_predict, METH_VARARGS, "Submit predicted expert reads to the global piece-level coordinator."},
+    {"coord_settle", py_coord_settle, METH_VARARGS, "Settle outstanding predicted reads for a layer against active experts."},
+    {"coord_wait_role", py_coord_wait_role, METH_VARARGS, "Wait for w13 (0), w2 (1), or all (2) coordinator reads for a layer."},
+    {"coord_stats", py_coord_stats, METH_NOARGS, "Return global piece-level coordinator statistics."},
     {NULL, NULL, 0, NULL}
 };
 

@@ -1560,9 +1560,11 @@ def test_pp_adaptive_verification_validation_and_apply_confidences():
 def test_c1_concave_preserves_short_rows_and_unblocks_wide_copy():
     # Rows 1..16 must be identical; rows 17..32 must drop the 2x convex cliff.
     confs = np.full((1, 31), 0.95, dtype=np.float32)
-    mgr_convex = make_manager(confs, row_cost=0.035, calibrated_confidence=True)
+    mgr_convex = make_manager(confs, row_cost=0.035)
+    mgr_convex.calibrated_confidence = True
     mgr_convex.num_draft_steps = 5
-    mgr_concave = make_manager(confs, row_cost=0.035, calibrated_confidence=True)
+    mgr_concave = make_manager(confs, row_cost=0.035)
+    mgr_concave.calibrated_confidence = True
     mgr_concave.num_draft_steps = 5
     mgr_concave.c1_concave = True
 
