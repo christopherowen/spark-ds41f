@@ -353,7 +353,21 @@ def test_tilelang_routed_experts_partial_and_zero_shard_trimming_bit_exact(
             _w1=SimpleNamespace(scale=None),
             _w2=SimpleNamespace(scale=None),
         )
-        experts = TileLangExperts(moe_cfg, q_cfg)
+        experts = TileLangExperts.__new__(TileLangExperts)
+        experts.moe_config = moe_cfg
+        experts.quant_config = q_cfg
+        experts._plan = None
+        experts._is_zero_shard = False
+        experts._tails = (None, None)
+        experts._bases = (None, None)
+        experts._codes_2bit = (None, None)
+        experts._narrow = (None, None)
+        experts._slot_cache = None
+        experts._next_lookahead = None
+        experts.fold_shared = False
+        experts.combine_addend = None
+        experts.defer_combine = False
+        experts.deferred_combine = None
         layer = torch.nn.Module()
         layer.apply_router_weight_on_input = False
         layer._router_indices_dtype = torch.int64

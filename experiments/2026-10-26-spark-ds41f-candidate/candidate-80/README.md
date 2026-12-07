@@ -1,6 +1,6 @@
 # candidate-80
 
-Release-candidate profile (`spark-ds41f:candidate-80-r22`) building on `candidate-79` across all 16 shapes (`tp4-ring`, `pp2-tp2-ring`, `tp3-triangle`, `tp3-triangle-4k`, `tp2-direct`, `tp1`, `tp2..tp8-switched`, `pp2-tp2/3/4-switched`) with cross-shape memory reclamation, `GlobalExpertSlotPool` + graphed DSpark offload on `tp1`/`tp2-*`, uneven-TP zero-shard/zero-tail elimination and water-filling shard placement, and Cluster-0 Cortex-X925 thermal core parking.
+Release-candidate profile (`spark-ds41f:candidate-80-r23`) building on `candidate-79` across all 16 shapes (`tp4-ring`, `pp2-tp2-ring`, `tp3-triangle`, `tp3-triangle-4k`, `tp2-direct`, `tp1`, `tp2..tp8-switched`, `pp2-tp2/3/4-switched`) with cross-shape memory reclamation, `GlobalExpertSlotPool` + graphed DSpark offload on `tp1`/`tp2-*`, uneven-TP zero-shard/zero-tail elimination and water-filling shard placement, and Cluster-0 Cortex-X925 thermal core parking.
 
 ## Changes Over `candidate-79`
 
@@ -22,7 +22,7 @@ Release-candidate profile (`spark-ds41f:candidate-80-r22`) building on `candidat
 
 ## Image & Lock
 
-- Image: `spark-ds41f:candidate-80-r22`
+- Image: `spark-ds41f:candidate-80-r23`
 - Lock: `experiments/2026-10-26-spark-ds41f-candidate/candidate-80/upstreams.lock.json`
 - Experiment record: `experiments/2026-12-07-c80-tp1-offload-ab/README.md`
 - Branch: `candidate-80`

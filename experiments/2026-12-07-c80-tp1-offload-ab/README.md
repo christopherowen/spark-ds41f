@@ -2,7 +2,7 @@
 
 - **Date:** 2026-12-07
 - **Base commit:** `efd4a34cac0` (`candidate-79` base) / published `spark-ds41f-1126`
-- **Implementation commits:** `195a01af4ab` .. `48f7a5fdce2` (`spark-ds41f:candidate-80-r22`)
+- **Implementation commits:** `195a01af4ab` .. `48f7a5fdce2` (`spark-ds41f:candidate-80-r23`)
 - **Test node:** `dgx3` (single GB10 128 GiB UMA node for `tp1` benchmarks and SM121 GPU unit tests)
 - **Affected shapes:**
   - Cross-shape memory reclamation (`WorkspaceManager` route staging, RoPE table trim, contiguous pool slack): all 16 shapes
@@ -75,7 +75,7 @@ Every arm ran after `drop_caches=3` and `compact_memory=1` across 4 cold `1,024`
 
 ---
 
-## Part 2: Uneven-TP Zero-Shard / Zero-Tail Elimination, Water-Filling Shard Placement, and Cluster-0 CPU Parking (`candidate-80-r22`)
+## Part 2: Uneven-TP Zero-Shard / Zero-Tail Elimination, Water-Filling Shard Placement, and Cluster-0 CPU Parking (`candidate-80-r23`)
 
 ### Root causes of thermal and memory wastage on `TP7` and uneven/multi-node shapes
 
@@ -90,7 +90,7 @@ Every arm ran after `drop_caches=3` and `compact_memory=1` across 4 cold `1,024`
 4. **Idle GB10 Cluster-0 Cortex-X925 (`CPUs 5..9`) wakeups:**
    - Periodic background polling threads (`gloo_tcp_loop`, `pt_nccl_watchdg`, `cuda-EvtHandlr`) ran on Cluster-0 Cortex-X925 (`5..9`) across multi-node shapes even when no multi-threaded NVMe expert pool was active, and `VLLM_ROCE_AUX_EFFICIENCY_CORES=1` silently fell back to `5..9` whenever `NCCL_PROXY_CPUSET=0-4` matched the container's efficiency cpuset (`--cpuset-cpus=0-9,15-19`).
 
-### `0-ULP` optimizations implemented in `spark-ds41f:candidate-80-r22`
+### `0-ULP` optimizations implemented in `spark-ds41f:candidate-80-r23`
 
 1. **Zero-shard FFN fast-skip & partial zero-tail trimming (`tilelang/moe_experts.py`, `tilelang/linear.py`, `model/moe.py`):**
    - `real_inter == 0` (`TP7`): empties routed and shared expert weights/workspaces (`~3.9 GiB` saved on that shard), compiles only `zero_packs_kernel`, skips `gate`, `router`, `shared_experts`, and `TileLangExperts` on non-SP forwards (and skips `shared_experts` + `TileLangExperts` on SP prefill after `route_local`), while preserving L2 hooks and TP `all_reduce` / `reduce_scatter` collectives.
