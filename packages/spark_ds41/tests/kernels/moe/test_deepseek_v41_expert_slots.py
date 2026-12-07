@@ -342,7 +342,11 @@ def test_tilelang_experts_layer_integration_with_slot_cache(tmp_path: Path):
         ws_shape = ref_ex.workspace_shapes(
             rows, 2 * intermediate, hidden, topk, num_experts, num_experts, None, MoEActivation.SILU
         )[1]
-        ws = torch.empty(ws_shape, dtype=torch.bfloat16, device="cuda")
+        ws = torch.empty(
+            ws_shape,
+            dtype=ref_ex.workspace_dtype(ref_ex.output_dtype),
+            device="cuda",
+        )
 
         out_ref = torch.empty(rows, hidden, dtype=torch.float32, device="cuda")
         out_slot = torch.empty(rows, hidden, dtype=torch.float32, device="cuda")
@@ -1861,7 +1865,7 @@ def test_pool_bounded_meta_staging_backpressure_bit_exact(tmp_path):
     hidden, inter, topk = 256, 128, 2
     num_experts = 24
     total_slots = 20
-    w_raw = _synthetic_mxfp4_weights(num_experts, hidden, inter)
+    w_raw = _make_random_weights(num_experts, hidden, inter, seed=911)
 
     ref_plan = moe.MoeExpertsV41Plan(
         num_experts,
