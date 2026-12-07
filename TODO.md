@@ -911,14 +911,91 @@ committed token, step time and serving tok/s alongside the kernel timings.
     their own `topk`, before the indexer finishes, as item 6 does for layers
     that reuse an earlier layer's `topk`. It is a hint only: the gather still
     reads the exact selection, so output is unchanged.
-24. **Time a step waits on disk reads.** No record gives the share of a decode
-    step spent waiting on NVMe: row misses in the disk Engram readers (layers
-    1 and 14) on every shape, and routed-expert reads through the `io_uring`
-    expert slot cache on `TP1`/`TP2`. Count the time a step is blocked on a
-    read beside `rows.stats()` and the slot cache's counters, and report it as
-    a share of step time on recorded agent traffic and on cold lookups, at one
-    and eight streams. It sizes item 14 and says whether reads need to be
-    issued earlier in the step.
+24. **Time a step waits on disk reads.** Owner target (2026-12-07): at least
+    5 tok/s more at one stream on `tp1`, from a decode window of 15.1–15.3
+    (`prose-c1`) and 15.9–16.0 tok/s (`code-c1`) on `candidate-78-r27` and
+    `r28`. For routed-expert reads on `TP1`/`TP2` the only split is one
+    instrumented run from before the resident-first changes: 68.5% of wall
+    time on `tp1` `code-c1` was NVMe wait (`w13` 52.2%, `w2` 16.3%;
+    `experiments/2026-12-06-expert-offload-resident-first` on the candidate
+    branch). Since then the step fell from 288.7 to 178.3 ms (`code-c1`) and
+    from 202.3 to 148.2 ms (`prose-c1`), and no run splits the new step.
+    Repeat the per-layer instrumentation on the current candidate at one and
+    four streams and report three shares: blocked on reads, GPU kernels, and
+    host time between kernels. Record misses per step and bytes read per token
+    beside them. The blocked share is the ceiling for items 25 and 26. The
+    kernel share, set against the time to read one step's weights once at the
+    GB10's measured memory bandwidth, says what is left in the kernels. No
+    record covers row misses in the disk Engram readers (layers 1 and 14) on
+    any shape: count the blocked time beside `rows.stats()` on recorded agent
+    traffic and on cold lookups, at one and eight streams. That sizes item 14.
+25. **Read-ahead for routed experts, served behind demand reads
+    (`TP1`/`TP2`).** The record of the lookahead switched off on 2026-12-06
+    (`VLLM_DS41_EXPERT_LOOKAHEAD`, default `0`) points at how its reads were
+    issued. Predicted reads went onto the queue ahead of the layer's own
+    misses. Each was a whole expert that could not be dropped. 32.8% of all
+    bytes read were for experts the routing did not select, and they evicted
+    warm experts (+15.0% misses). Precision by rank was 89.4%, 75.4%, 58.3%,
+    44.5%, 30.4% and 22.3%. Retry it with the reader changed first:
+    - one demand queue served before any predicted read, and predicted reads
+      held to a share of the entries in flight;
+    - reads in pieces of about 2 MiB, so a predicted read the routing did not
+      select stops at the next piece, and one it did select continues as a
+      demand read without reading anything twice;
+    - predictions issued when the layer's demand reads are queued, not after
+      `w2`;
+    - a predicted expert takes a free or probationary slot only, and a wrong
+      one that has landed is first in line for eviction;
+    - the first one or two ranks only (89.4% and 75.4%), read back in the host
+      sync that already carries the routing, since `cap=1` after `w2` cost
+      more in host syncs than it saved in NVMe wait.
+
+    Measure against `02_dyn108_rf_k0` on `tp1` and `tp2-direct`, two boots,
+    and count the outcome of every predicted read: selected and landed,
+    selected and still reading, dropped, read in full without being selected.
+    Routing and the combine order do not change, so output stays exact.
+    Follow-on if item 24 still shows blocked time: while a layer waits for
+    misses, run the next layer's attention and router on its output with the
+    missing experts left out, on a second stream, only to choose reads. The
+    next layer is still computed from the exact input.
+26. **Eviction closer to the offline optimum (`TP1`/`TP2`).** The exact
+    offline simulation at 108 slots leaves 26% of the all-dynamic cache's
+    misses avoidable on `code` (4,215 against 3,118 for Belady), 23% on
+    `prose` (4,304 against 3,324) and 41% on four mixed streams (10,720
+    against 6,375). Replay the same recorded traces through four changes, one
+    at a time:
+    - use-count credit for the experts the router ranked just below the
+      selected ones, which are likely to be selected within a few steps;
+    - eviction by decayed count among the least recently used half of the
+      slots only;
+    - one pool across the 40 layers in place of 108 slots each, or per-layer
+      counts set from the trace's misses per layer;
+    - the resident set saved at shutdown and reloaded at start, in place of
+      the bundled hotlist.
+
+    This is offline and needs no GPU. Build the best and check it on `tp1`
+    over two boots.
+27. **More expert slots on `tp1`.** 108 of 384 experts per layer are resident
+    (28%). Extend the offline simulation to 120, 132, 144 and 156 slots per
+    layer to get the misses each added slot removes. Then audit what holds
+    the rest of the node's memory: the 6.0 GiB KV pool (24 full 256K contexts
+    for 4 seats), the 6.55 GiB minimum `MemAvailable` of the `r27` run
+    against the 4 GiB floor, the non-routed weights, and the engine's own
+    host and CUDA allocations. On `tp2-direct` the bound was a prefill
+    transient, not steady state: 252 slots dipped to 3.76 GiB `MemAvailable`
+    at a 131K prefill on the `y_all` staging buffer (`candidate-71`). Check
+    the same transient on `tp1` before sizing from steady state.
+28. **Drafts the verify rule skips on `tp1` code.** At `1126`, `code-c1`
+    verified 2.31 drafts a step and accepted 83% of them, and the cost
+    recalculated on `r27` (`row_cost` 0.25, `DEAD_ROWS_TAU` 0.45) moved
+    `code-c1` by +0.3%. Find out whether the rule stops early on text that
+    drafts well. On the same prompts, run with adaptive verification off (all
+    five drafts verified) and record acceptance by position for the positions
+    the rule skipped, against the survival it predicted for them. If predicted
+    survival is low where acceptance is high, calibration is the lever. If
+    they agree, the row cost is: fit it from each engine's own step times,
+    reads included and recent steps weighted more, in place of the per-shape
+    constant.
 
 ## Speculative decoding
 
