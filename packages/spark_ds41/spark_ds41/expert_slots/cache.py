@@ -3741,10 +3741,20 @@ class GlobalExpertSlotPool:
                             in_mru = self.slot_last_call[cand_idx] > lc_cut
                             base_prio = np.where(in_mru, base_prio + 1e3, base_prio)
                 if is_prefill:
+                    n_target = max(
+                        1, sum(1 for vw in self.views if not vw.nowait_decode)
+                    )
+                    in_current_prefill = (
+                        self.slot_last_call[cand_idx] > 0
+                    ) & ((tick - self.slot_last_call[cand_idx]) < n_target)
                     base_prio = np.where(
-                        self.slot_score[cand_idx] >= 1.0,
-                        base_prio + 1e3,
-                        base_prio,
+                        in_current_prefill,
+                        base_prio + 2e3,
+                        np.where(
+                            self.slot_score[cand_idx] >= 1.0,
+                            base_prio + 1e3,
+                            base_prio,
+                        ),
                     )
                 base_prio = np.where(below_floor, base_prio + 1e4, base_prio)
                 prio = np.where(

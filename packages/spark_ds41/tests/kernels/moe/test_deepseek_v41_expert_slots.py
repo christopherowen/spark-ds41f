@@ -2019,3 +2019,92 @@ def test_pool_prefill_wave_overlap_and_fair_share_retention_bit_exact(tmp_path: 
         assert torch.equal(out_p1, out_r1)
     finally:
         pool.close()
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
+def test_pool_prefill_current_chunk_recency_prevents_cross_layer_ping_pong(
+    tmp_path: Path,
+):
+    from spark_ds41.expert_slots.cache import GlobalExpertSlotPool
+    from spark_ds41.tilelang import linear, moe
+
+    num_experts = 16
+    total_slots = 32  # 4 layers x 8 slots fair share
+    topk = 2
+    hidden = 256
+    inter = 128
+
+    pool_plan = moe.MoeExpertsV41Plan(
+        num_experts,
+        topk,
+        hidden,
+        inter,
+        num_slots=total_slots,
+        narrow_codes=False,
+        slot_map=True,
+    )
+    pool_plan.declare_kernels()
+    meta = ExpertPackMeta.from_plan(pool_plan)
+
+    packs = []
+    for lid in range(4):
+        w_raw = _make_random_weights(num_experts, hidden, inter, seed=8200 + lid)
+        packs.append(
+            pack_layer_experts(
+                tmp_path / f"pp_l{lid}.bin",
+                meta,
+                *pool_plan.prepare_weights(*w_raw),
+            )
+        )
+
+    pool = GlobalExpertSlotPool(
+        meta,
+        total_slots=total_slots,
+        half_life_steps=32.0,
+        prefill_protect_rows=8,
+    )
+    try:
+        views = [
+            pool.register_layer(meta=meta, pack_path=p, nowait_decode=False)
+            for p in packs
+        ]
+        # Warm all 32 slots across the 4 layers with prior decode traffic (score >= 1.0).
+        for lid, vw in enumerate(views):
+            vw.preload_experts_from_disk(list(range(8)))
+        for s in range(total_slots):
+            lid = int(pool.slot_owner_layer[s])
+            exp = int(pool.slot_owner_expert[s])
+            views[lid].expert_scores[exp] = 2.0
+            pool.slot_score[s] = 2.0
+            pool.slot_last_call[s] = 1
+        pool.call_counter = 100
+
+        # Now run a 2-chunk prefill (rows=16 > prefill_protect_rows=8) that touches
+        # 4 resident experts (0..3) + 2 cold experts (8, 9) in every layer (6 <= 8 fair share).
+        rows = 16
+        x_bf16 = torch.randn(rows, hidden, dtype=torch.bfloat16, device="cuda")
+        x_q = linear.cast_mxfp8(x_bf16)
+        active = torch.tensor([0, 1, 2, 3, 8, 9], dtype=torch.int32, device="cuda")
+        ids = active[
+            torch.arange(rows * topk, device="cuda") % active.numel()
+        ].view(rows, topk)
+        tw = torch.softmax(
+            torch.randn(rows, topk, dtype=torch.float32, device="cuda"), dim=-1
+        )
+        out = torch.empty(rows, hidden, dtype=torch.bfloat16, device="cuda")
+
+        # Chunk 1 loads cold experts (8, 9) in each layer without Layer L+1 evicting Layer L's!
+        for vw in views:
+            vw.run(pool_plan, x_q, ids, tw, out)
+        torch.cuda.synchronize()
+        misses_after_chunk1 = sum(vw.misses for vw in views)
+        assert misses_after_chunk1 == 8  # 2 cold experts x 4 layers
+
+        # Chunk 2 with the exact same working set must suffer ZERO ping-pong misses!
+        for vw in views:
+            vw.run(pool_plan, x_q, ids, tw, out)
+        torch.cuda.synchronize()
+        misses_after_chunk2 = sum(vw.misses for vw in views)
+        assert misses_after_chunk2 == misses_after_chunk1
+    finally:
+        pool.close()
