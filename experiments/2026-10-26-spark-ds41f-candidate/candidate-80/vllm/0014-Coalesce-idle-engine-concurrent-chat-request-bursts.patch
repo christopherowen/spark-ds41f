@@ -51,34 +51,53 @@ index 639ae8275..32a0bd847 100644
          if isinstance(result, ErrorResponse):
              return result
  
+diff --git a/vllm/v1/engine/__init__.py b/vllm/v1/engine/__init__.py
+index 62eb0f7c9..c99be38a5 100644
+--- a/vllm/v1/engine/__init__.py
++++ b/vllm/v1/engine/__init__.py
+@@ -247,6 +247,7 @@ class EngineCoreRequest(
+     # Prompt block hashes computed by the frontend with the engine's
+     # PrefixHashConfig, including any extra keys (LoRA, multimodal, cache salt).
+     block_hashes: list[bytes] | None = None
++    idle_burst_size: int = 0
+ 
+     @property
+     def params(self) -> SamplingParams | PoolingParams:
 diff --git a/vllm/v1/engine/core.py b/vllm/v1/engine/core.py
 index fe6154837..f6b68d2fc 100644
 --- a/vllm/v1/engine/core.py
 +++ b/vllm/v1/engine/core.py
-@@ -2024,6 +2024,8 @@ class EngineCoreProc(EngineCore):
+@@ -2024,6 +2024,9 @@ class EngineCoreProc(EngineCore):
              self._handle_client_request(*self._deferred_inputs.popleft())
  
          waited = False
 +        woke_from_idle = not self.has_work()
 +        idle_admitted = 0
++        idle_expected_burst = 0
          while not self.has_work() and self.is_running():
              # Notify callbacks waiting for engine to become idle.
              self._notify_idle_state_callbacks()
-@@ -2038,6 +2040,8 @@ class EngineCoreProc(EngineCore):
+@@ -2038,6 +2041,11 @@ class EngineCoreProc(EngineCore):
              try:
                  with get_watch_dog().disable():
                      req = self.input_queue.get(block=block)
 +                if req[0] == EngineCoreRequestType.ADD:
 +                    idle_admitted += 1
++                    bs = int(getattr(req[1], "idle_burst_size", 0) or 0)
++                    if bs > idle_expected_burst:
++                        idle_expected_burst = bs
                  self._handle_client_request(*req)
              except queue.Empty:
                  break
-@@ -2048,13 +2052,28 @@ class EngineCoreProc(EngineCore):
+@@ -2048,13 +2056,39 @@ class EngineCoreProc(EngineCore):
              logger.debug("EngineCore loop active.")
  
          # Handle any more client requests.
 -        self._admit_arrivals()
-+        idle_admitted += self._admit_arrivals()
++        arr_cnt, arr_bs = self._admit_arrivals_with_burst()
++        idle_admitted += arr_cnt
++        if arr_bs > idle_expected_burst:
++            idle_expected_burst = arr_bs
 +        if woke_from_idle and idle_admitted >= 1:
 +            from spark_ds41.scheduler.burst import drain_idle_burst_queue
 +
@@ -89,18 +108,26 @@ index fe6154837..f6b68d2fc 100644
 +                self.is_running,
 +                woke_from_idle=woke_from_idle,
 +                idle_admitted=idle_admitted,
++                expected_burst_size=idle_expected_burst,
 +            )
  
 -    def _admit_arrivals(self) -> None:
-+    def _admit_arrivals(self) -> int:
++    def _admit_arrivals_with_burst(self) -> tuple[int, int]:
          """Handle every client request that has arrived, without blocking."""
 +        admitted = 0
++        max_burst = 0
          while not self.input_queue.empty():
              req = self.input_queue.get_nowait()
 +            if req[0] == EngineCoreRequestType.ADD:
 +                admitted += 1
++                bs = int(getattr(req[1], "idle_burst_size", 0) or 0)
++                if bs > max_burst:
++                    max_burst = bs
              self._handle_client_request(*req)
-+        return admitted
++        return admitted, max_burst
++
++    def _admit_arrivals(self) -> int:
++        return self._admit_arrivals_with_burst()[0]
  
      def execute_dummy_batch(self) -> None:
          records = self.model_executor.execute_dummy_batch()

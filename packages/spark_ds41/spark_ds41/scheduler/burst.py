@@ -20,6 +20,7 @@ bypasses buffering with 0.000 ms added latency.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import os
 import queue
 import time
@@ -137,7 +138,10 @@ class IdleBurstCoalescer:
         post_flush_cb = self._post_flush_cb
         assert send_cb is not None
         send_futs: list[tuple[Any, asyncio.Future[Any]]] = []
+        burst_size = len(buf)
         for req, done in buf:
+            with contextlib.suppress(AttributeError, TypeError):
+                req.idle_burst_size = burst_size
             try:
                 send_futs.append((send_cb(req), done))
             except BaseException as exc:
@@ -198,28 +202,33 @@ def drain_idle_burst_queue(
     *,
     woke_from_idle: bool,
     idle_admitted: int,
+    expected_burst_size: int = 0,
     max_wait_s: float | None = None,
     quiet_gap_s: float | None = None,
 ) -> None:
     """Drain burst stragglers when ADD requests wake an idle EngineCore.
 
-    When ``VLLM_IDLE_BURST_QUIET_MS`` is 0, only drains when ``idle_admitted >= 2``
-    so single-request traffic pays 0.000 ms. When ``VLLM_IDLE_BURST_QUIET_MS`` > 0,
-    also holds ``quiet_gap_s`` on ``idle_admitted == 1`` so sibling ADD frames
-    flushed back-to-back over ZMQ by AsyncMPClient finish deserializing before
-    EngineCore launches a 1-request step 0.
+    When ``expected_burst_size > 0`` (stamped by ``IdleBurstCoalescer.flush``),
+    returns immediately in 0.000 ms once ``idle_admitted >= expected_burst_size``
+    so completed bursts (including ``c=1``) never pay a trailing timeout sleep.
     """
     if not (woke_from_idle and idle_admitted >= 1 and is_running()):
+        return
+    if expected_burst_size > 0 and idle_admitted >= expected_burst_size:
         return
     cap_s = idle_burst_coalesce_s() if max_wait_s is None else max(0.0, max_wait_s)
     if cap_s <= 0.0:
         return
     env_quiet_s = idle_burst_quiet_s() if quiet_gap_s is None else max(0.0, quiet_gap_s)
-    if idle_admitted < 2 and env_quiet_s <= 0.0:
+    if idle_admitted < 2 and env_quiet_s <= 0.0 and expected_burst_size < 2:
         return
     gap_s = max(env_quiet_s, 0.001) if quiet_gap_s is None else max(0.0, quiet_gap_s)
     deadline = time.monotonic() + min(cap_s, 0.010)
+    admitted = idle_admitted
+    expected = expected_burst_size
     while is_running():
+        if expected > 0 and admitted >= expected:
+            break
         rem = deadline - time.monotonic()
         if rem <= 0.0:
             break
@@ -227,5 +236,12 @@ def drain_idle_burst_queue(
             req = input_queue.get(timeout=min(gap_s, rem))
         except queue.Empty:
             break
+        if len(req) >= 2 and getattr(req[0], "name", None) == "ADD":
+            admitted += 1
+            bs = int(getattr(req[1], "idle_burst_size", 0) or 0)
+            if bs > expected:
+                expected = bs
         handle_request(*req)
-        admit_arrivals()
+        extra = admit_arrivals()
+        if isinstance(extra, int) and extra > 0:
+            admitted += extra

@@ -138,11 +138,15 @@ class OnlineAcceptanceEstimator:
         self._refits = 0
         self._warm_started = False
 
-        # The learned coefficients used for predicting acceptance.
-        self.slope = torch.full((1,), init_slope, dtype=torch.float32, device=device)
-        self.intercepts = torch.full(
-            (num_speculative_steps,), init_bias, dtype=torch.float32, device=device
-        )
+        # The learned coefficients used for predicting acceptance, backed by a
+        # single 16-byte-padded FP32 buffer so periodic refits can synchronize
+        # [slope, intercepts] across TP ranks in one 32-byte all-reduce.
+        param_len = ((1 + num_speculative_steps + 3) // 4) * 4
+        self._param_buf = torch.zeros(param_len, dtype=torch.float32, device=device)
+        self.slope = self._param_buf[:1]
+        self.intercepts = self._param_buf[1 : 1 + num_speculative_steps]
+        self.slope.fill_(init_slope)
+        self.intercepts.fill_(init_bias)
         # Holds logit(max q), which is used as the feature for the logistic.
         # Stored in stable slots keyed by persistent request-state index.
         self.features = torch.zeros(
@@ -495,10 +499,43 @@ class OnlineAcceptanceEstimator:
         )
         self.slope[0] = new_w
         self.intercepts.copy_(new_bias)
+        self._sync_params_across_tp()
         self.info.mul_(self.INFO_RETENTION)
         self.grad.zero_()
         self.counts.mul_(self.INFO_RETENTION)
         self._refits += 1
+
+    def _sync_params_across_tp(self) -> None:
+        if (
+            self._param_buf.device.type != "cuda"
+            or torch.cuda.is_current_stream_capturing()
+        ):
+            return
+        try:
+            from vllm.distributed import (
+                get_tp_group,
+                model_parallel_is_initialized,
+                tensor_model_parallel_all_reduce,
+            )
+
+            if not model_parallel_is_initialized():
+                return
+            tp_group = get_tp_group()
+            if int(getattr(tp_group, "world_size", 1) or 1) <= 1:
+                return
+            if getattr(tp_group, "device_communicator", None) is None:
+                return
+            sync = torch.zeros_like(self._param_buf)
+            if int(getattr(tp_group, "rank_in_group", 0) or 0) == 0:
+                sync[: 1 + self.num_speculative_steps].copy_(
+                    self._param_buf[: 1 + self.num_speculative_steps]
+                )
+            synced = tensor_model_parallel_all_reduce(sync)
+            self._param_buf[: 1 + self.num_speculative_steps].copy_(
+                synced[: 1 + self.num_speculative_steps]
+            )
+        except Exception:
+            return
 
     def calibrate_confidence_probs(
         self,

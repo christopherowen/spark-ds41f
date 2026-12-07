@@ -337,3 +337,45 @@ def test_idle_burst_deadline_cap_flushes_despite_continuous_arrivals(monkeypatch
         assert (time.monotonic() - t0) >= 0.008
 
     asyncio.run(run())
+
+
+def test_stamped_expected_burst_size_exits_drain_without_trailing_sleep(monkeypatch):
+    """Completed bursts stamped by IdleBurstCoalescer.flush exit drain_idle_burst_queue
+    immediately instead of waiting for quiet_gap_s after the final frame."""
+    from types import SimpleNamespace
+
+    monkeypatch.setenv("VLLM_IDLE_BURST_COALESCE_MS", "20")
+    monkeypatch.setenv("VLLM_IDLE_BURST_QUIET_MS", "5")
+    q: queue.Queue = queue.Queue()
+    seen: list[str] = []
+
+    # 1. c=1 stamped burst (expected_burst_size=1, idle_admitted=1) exits in ~0 ms.
+    t0 = time.monotonic()
+    drain_idle_burst_queue(
+        q,
+        lambda _t, p: seen.append(p.name),
+        lambda: 0,
+        lambda: True,
+        woke_from_idle=True,
+        idle_admitted=1,
+        expected_burst_size=1,
+    )
+    assert seen == []
+    assert (time.monotonic() - t0) < 0.001
+
+    # 2. 3-request burst where frame #2 and #3 are queued exits right after frame #3.
+    add_tag = SimpleNamespace(name="ADD")
+    q.put((add_tag, SimpleNamespace(name="b1", idle_burst_size=3)))
+    q.put((add_tag, SimpleNamespace(name="b2", idle_burst_size=3)))
+    t0 = time.monotonic()
+    drain_idle_burst_queue(
+        q,
+        lambda _t, p: seen.append(p.name),
+        lambda: 0,
+        lambda: True,
+        woke_from_idle=True,
+        idle_admitted=1,
+        expected_burst_size=3,
+    )
+    assert seen == ["b1", "b2"]
+    assert (time.monotonic() - t0) < 0.002

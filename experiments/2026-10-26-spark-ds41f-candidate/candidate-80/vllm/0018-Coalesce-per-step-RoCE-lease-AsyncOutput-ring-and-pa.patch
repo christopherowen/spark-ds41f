@@ -103,7 +103,7 @@ index ca8177eff..c5796d396 100644
 +        self,
 +        max_num_reqs: int,
 +        max_sampled_cols: int = 24,
-+        ring_size: int = 4,
++        ring_size: int = 8,
 +    ) -> None:
 +        size = max(2, int(ring_size))
 +        self._slots = tuple(
@@ -377,7 +377,7 @@ index 0aab0b43f..4306bcd7a 100644
 +            AsyncOutputRing(
 +                max_num_reqs=self.max_num_reqs,
 +                max_sampled_cols=max(8, self.num_speculative_steps + 4),
-+                ring_size=max(4, vllm_config.max_concurrent_batches + 2),
++                ring_size=max(8, vllm_config.max_concurrent_batches + 4),
 +            )
 +            if current_platform.is_cuda_alike()
 +            else None

@@ -404,7 +404,7 @@ def configure_worker_cpu_affinity(
         os.environ[ENV_SPARKNET_PROXY_CPU] = format_cpu_list(plan.proxy_cpus)
 
     raw_eff = os.environ.get(ENV_ROCE_AUX_EFFICIENCY, "").strip().lower()
-    eff_disabled = raw_eff in ("0", "false", "no", "off")
+    eff_enabled = raw_eff in ("1", "true", "yes", "on")
     has_expert_offload = False
     with contextlib.suppress(ValueError):
         has_expert_offload = (
@@ -412,7 +412,7 @@ def configure_worker_cpu_affinity(
         )
     park_cluster0 = (
         bool(plan.aux_efficiency_cpus)
-        and not eff_disabled
+        and eff_enabled
         and not has_expert_offload
     )
 
@@ -467,7 +467,7 @@ def apply_worker_thread_affinity(
             tasks.append((tid, comm))
 
         raw_eff = os.environ.get(ENV_ROCE_AUX_EFFICIENCY, "").strip().lower()
-        eff_disabled = raw_eff in ("0", "false", "no", "off")
+        eff_enabled = raw_eff in ("1", "true", "yes", "on")
         has_expert_offload = False
         with contextlib.suppress(ValueError):
             has_expert_offload = (
@@ -475,7 +475,7 @@ def apply_worker_thread_affinity(
             )
         park_cluster0 = (
             bool(plan.aux_efficiency_cpus)
-            and not eff_disabled
+            and eff_enabled
             and not has_expert_offload
         )
         aux_target = (

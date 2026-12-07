@@ -105,7 +105,9 @@ def compute_cluster_shard_plan(
         for s in range(tp_size)
     )
 
-    if len(set(attn_groups)) <= 1 and len(set(moe_cols)) <= 1:
+    has_empty_attn_rank = 0 in attn_groups
+    has_uneven_moe = len(set(moe_cols)) > 1
+    if not has_empty_attn_rank and not has_uneven_moe:
         return (identity,) * total_layers, (identity,) * total_layers
 
     # Approximate MiB weight + thermal cost per logical shard, with a modest

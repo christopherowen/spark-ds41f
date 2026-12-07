@@ -120,10 +120,10 @@ def _roce_busy_exit_on_stream(api) -> None:
         if _ROCE_DONE_STREAM is None:
             _ROCE_DONE_STREAM = torch.cuda.Stream(device=cur.device)
             _ROCE_DONE_EVENTS.extend(
-                torch.cuda.Event(enable_timing=False) for _ in range(16)
+                torch.cuda.Event(enable_timing=False) for _ in range(64)
             )
         ev = _ROCE_DONE_EVENTS[_ROCE_DONE_EVENT_IDX]
-        _ROCE_DONE_EVENT_IDX = (_ROCE_DONE_EVENT_IDX + 1) & 15
+        _ROCE_DONE_EVENT_IDX = (_ROCE_DONE_EVENT_IDX + 1) & 63
         ev.record(cur)
         _ROCE_DONE_STREAM.wait_event(ev)
         rc = launch_host_fn(
@@ -170,25 +170,13 @@ class _RoceCheckedAsyncOutput(AsyncModelRunnerOutput):
         inner: AsyncModelRunnerOutput,
         check: Callable[[], None] | None,
         failure: Callable[[], str | None],
-        *,
-        busy_exit: Callable[[], None] | None = None,
     ) -> None:
         self._inner = inner
         self._check = check
         self._failure = failure
-        self._busy_finalizer = (
-            weakref.finalize(self, busy_exit) if busy_exit is not None else None
-        )
-
-    def _release_busy(self) -> None:
-        fin = self._busy_finalizer
-        if fin is not None:
-            self._busy_finalizer = None
-            fin()
 
     def get_output(self) -> ModelRunnerOutput:
-        """Wait for the wrapped output, release any coalesced step lease, and
-        run the fail-stop check.
+        """Wait for the wrapped output and run the fail-stop check.
 
         Returns:
             The completed ModelRunnerOutput.
@@ -196,11 +184,8 @@ class _RoceCheckedAsyncOutput(AsyncModelRunnerOutput):
         Raises:
             RuntimeError: When a RoCEnante wait timed out or its proxy died.
         """
-        try:
-            with _collective_cause(self._failure, busy_mode="none"):
-                output = self._inner.get_output()
-        finally:
-            self._release_busy()
+        with _collective_cause(self._failure, busy_mode="none"):
+            output = self._inner.get_output()
         if self._check is not None:
             self._check()
         return output
@@ -387,7 +372,19 @@ class SparkWorkerMixin:
             except (AttributeError, OSError, ValueError):
                 page_bytes = 65536
         block_bytes = 512 * 1024 * 1024 if page_bytes >= 65536 else 2 * 1024 * 1024
-        _, avail_bytes, unmov_sub_bytes = self._read_proc_uma_memory_state(page_bytes)
+        high_bytes, avail_bytes, unmov_sub_bytes = self._read_proc_uma_memory_state(
+            page_bytes
+        )
+        if page_bytes == 4096 and 0 < high_bytes < pool_bytes and avail_bytes > 0:
+            with contextlib.suppress(Exception):
+                from spark_ds41.direct_io.direct_loader import _try_thp_buddy_defrag
+
+                _try_thp_buddy_defrag(
+                    pool_bytes - high_bytes, avail_bytes=avail_bytes
+                )
+                high_bytes, avail_bytes, unmov_sub_bytes = (
+                    self._read_proc_uma_memory_state(page_bytes)
+                )
 
         # One-shot soak of MIGRATE_UNMOVABLE sub-target blocks so nvidia.ko
         # draws the weight pool from clean hugepages (>= 2 MiB on 4K, 512 MiB on 64K)
@@ -753,7 +750,105 @@ class SparkWorkerMixin:
             draft_and_other = int(1.0 * 1024**3)
         raw_desired = int(total_model_bytes) + repack_and_ws + draft_and_other
         desired_bytes = ((raw_desired + block_bytes - 1) // block_bytes) * block_bytes
-        return max(block_bytes, min(desired_bytes, self._contiguous_pool_max_bytes))
+        max_cap = getattr(self, "_contiguous_pool_max_bytes", 0)
+        if max_cap > 0:
+            desired_bytes = min(desired_bytes, max_cap)
+        return max(block_bytes, desired_bytes)
+
+    def _estimate_initial_pool_bytes(self) -> int | None:
+        """Estimate the rank's weight + draft + workspace pool size upfront from
+        model/parallel config so ``_preallocate_contiguous_cuda_pool`` allocates
+        the exact post-compaction contiguous pool once without a second resize."""
+        model_cfg = getattr(self, "model_config", None)
+        hf_cfg = getattr(
+            model_cfg,
+            "hf_text_config",
+            getattr(model_cfg, "hf_config", None),
+        )
+        if hf_cfg is None:
+            return None
+        num_layers = int(getattr(hf_cfg, "num_hidden_layers", 0) or 0)
+        hidden = int(getattr(hf_cfg, "hidden_size", 0) or 0)
+        n_experts = int(getattr(hf_cfg, "n_routed_experts", 0) or 0)
+        moe_inter = int(
+            getattr(
+                hf_cfg,
+                "original_moe_intermediate_size",
+                getattr(hf_cfg, "moe_intermediate_size", 0),
+            )
+            or 0
+        )
+        if num_layers <= 0 or hidden <= 0 or n_experts <= 0 or moe_inter <= 0:
+            return None
+
+        par_cfg = getattr(self, "parallel_config", None)
+        tp_size = max(1, int(getattr(par_cfg, "tensor_parallel_size", 1) or 1))
+        pp_size = max(1, int(getattr(par_cfg, "pipeline_parallel_size", 1) or 1))
+        local_layers = (num_layers + pp_size - 1) // pp_size
+        rank = int(getattr(self, "rank", 0) or 0)
+        pp_rank = (rank // tp_size) % pp_size if pp_size > 1 else 0
+        layer_start = pp_rank * local_layers
+        layer_end = min(num_layers, layer_start + local_layers)
+        stage_layers = max(1, layer_end - layer_start)
+
+        expert_slots_raw = os.environ.get("VLLM_DS41_EXPERT_SLOTS", "0").strip().lower()
+        has_expert_offload = expert_slots_raw == "auto" or (
+            expert_slots_raw.lstrip("-").isdigit() and int(expert_slots_raw) > 0
+        )
+        moe_quantum = tp_size * 64
+        pad_moe = ((moe_inter + moe_quantum - 1) // moe_quantum) * moe_quantum
+        local_moe = pad_moe // tp_size
+        per_layer_moe = (
+            0
+            if has_expert_offload
+            else (n_experts * 3 * hidden * local_moe * 17) // 32
+        )
+        routed_moe_bytes = stage_layers * per_layer_moe
+
+        engram_bytes = 0
+        engram_nums = getattr(hf_cfg, "engram_num_embeddings", None) or ()
+        engram_dim = int(getattr(hf_cfg, "engram_head_dim", 0) or 0)
+        if engram_nums and engram_dim > 0:
+            engram_layer_ids = tuple(
+                int(x) for x in (getattr(hf_cfg, "engram_layer_ids", None) or ())
+            )
+            if engram_layer_ids:
+                local_engram_rows = sum(
+                    int(rows)
+                    for lid, rows in zip(engram_layer_ids, engram_nums)
+                    if layer_start <= lid < layer_end
+                )
+            else:
+                local_engram_rows = sum(int(rows) for rows in engram_nums)
+            vllm_cfg = getattr(self, "vllm_config", None)
+            eng_cfg = getattr(vllm_cfg, "engram_config", None)
+            table_mem = getattr(eng_cfg, "table_memory", None)
+            if table_mem is None:
+                table_mem = (
+                    "disk"
+                    if os.environ.get("VLLM_ENGRAM_DISK_OFFLOAD", "0").strip().lower()
+                    in ("1", "true", "yes", "on")
+                    else "device"
+                )
+            disk_res_scales = bool(getattr(eng_cfg, "disk_resident_scales", False))
+            if table_mem == "device":
+                engram_bytes = (local_engram_rows * engram_dim * 33 // 32) // tp_size
+            elif table_mem == "disk" and not disk_res_scales and local_engram_rows > 0:
+                engram_bytes = (
+                    local_engram_rows * max(1, engram_dim // 32)
+                ) // tp_size + int(0.8 * 1024**3) // tp_size
+
+        vocab_size = int(getattr(hf_cfg, "vocab_size", 129280) or 129280)
+        dense_layer_bytes = (
+            stage_layers * (hidden * 7168 + 3 * hidden * moe_inter * 17 // 32)
+        ) // tp_size
+        head_and_evac_bytes = (2 * vocab_size * hidden * 2) // tp_size + int(
+            1.8 * 1024**3
+        )
+        est_total = (
+            routed_moe_bytes + engram_bytes + dense_layer_bytes + head_and_evac_bytes
+        )
+        return self._compute_desired_pool_bytes(est_total, per_layer_moe)
 
     def _resize_contiguous_cuda_pool_for_model(
         self, model_bytes: int, max_moe_bytes: int = 0
@@ -991,6 +1086,9 @@ class SparkWorkerMixin:
                 else req_bytes
             )
             target_bytes = min(req_bytes, cap_bytes)
+            est_pool_bytes = self._estimate_initial_pool_bytes()
+            if est_pool_bytes is not None and est_pool_bytes > 0:
+                target_bytes = min(target_bytes, est_pool_bytes)
             pool_bytes = (target_bytes // block_bytes) * block_bytes
             if pool_bytes < 16 * 1024**3:
                 return 0
@@ -1230,30 +1328,24 @@ class SparkWorkerMixin:
 
         return _check_all
 
-    def _roce_guarded(self, output, *, busy_api: Any = None):
+    def _roce_guarded(self, output):
         """Fail-stop RoCEnante check once the step's output is on the host.
 
         A RoCEnante wait that timed out records itself and freezes the runtime.
         A synchronous output already holds the sampled tokens on the host, so
         every collective of the step has completed and the check runs now; an
         asynchronous output is wrapped so the check runs right after its
-        ``get_output()`` completes the copy.  When ``busy_api`` is transferred
-        from a ``"spin"`` decode step, ``_RoceCheckedAsyncOutput.get_output()``
-        releases the proxy refcount directly on the host without enqueuing any
-        off-stream ``cudaLaunchHostFunc`` driver callbacks.
+        ``get_output()`` completes the copy.
         """
         check = self._roce_health_check()
         if isinstance(output, AsyncModelRunnerOutput):
-            if check is None and busy_api is None:
+            if check is None:
                 return output
             return _RoceCheckedAsyncOutput(
                 output,
                 check,
                 self._roce_failure,
-                busy_exit=(busy_api[0] if busy_api is not None else None),
             )
-        if busy_api is not None:
-            _roce_busy_exit_on_stream(busy_api)
         if check is not None:
             check()
         return output
@@ -1262,7 +1354,7 @@ class SparkWorkerMixin:
         api = getattr(self, "_roce_active_step_busy_api", None)
         if api is not None:
             self._roce_active_step_busy_api = None
-            api[0]()
+            _roce_busy_exit_on_stream(api)
 
     @contextmanager
     def _roce_execute_model_guard(self, scheduler_output: Any):
@@ -1309,27 +1401,20 @@ class SparkWorkerMixin:
 
     @contextmanager
     def _roce_sample_tokens_guard(self):
-        """Continue or acquire the step's RoCE busy lease for ``sample_tokens``,
-        transferring ``"spin"`` release to ``_RoceCheckedAsyncOutput.get_output()``
-        so decode steps perform zero ``cudaLaunchHostFunc`` callbacks."""
+        """Continue or acquire the step's RoCE busy lease across ``sample_tokens``
+        (including ``speculator.propose``) and release it in GPU stream order on
+        every TP rank via a single coalesced tail callback."""
         mode = getattr(self, "_roce_step_busy_mode_value", "spin")
         inherited = getattr(self, "_roce_active_step_busy_api", None)
         if inherited is not None:
             self._roce_active_step_busy_api = None
             pending_api = inherited
-            mode = "spin"
         else:
             pending_api = _roce_busy_enter(mode)
 
         def _finish(output: Any) -> Any:
             nonlocal pending_api
             api, pending_api = pending_api, None
-            if (
-                mode == "spin"
-                and api is not None
-                and isinstance(output, AsyncModelRunnerOutput)
-            ):
-                return self._roce_guarded(output, busy_api=api)
             if api is not None:
                 _roce_busy_exit_on_stream(api)
             return self._roce_guarded(output)

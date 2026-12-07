@@ -139,7 +139,7 @@ class SinkSampler:
         self.warming = False
         # Each logits row's largest |column| of the last flags() call.
         self.row_values: torch.Tensor | None = None
-        self._ring_size = 4
+        self._ring_size = 8
         self._flags_ring_idx = 0
         self._apply_ring_idx = 0
         max_logits = max(1, max_num_reqs * (max(num_speculative_steps, 1) + 2))

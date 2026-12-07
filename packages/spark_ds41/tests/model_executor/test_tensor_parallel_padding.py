@@ -810,14 +810,15 @@ def test_water_filling_shard_placement_balances_weights_and_preserves_monotonic_
         moe_intermediate_size=2688,
     )
 
-    for tp_size in (1, 2, 4):
+    # TP1, TP2, TP3 (no 0-head rank, uniform MoE), and TP4 keep identity placement
+    # so TP3 preserves 0-ULP rank-order reduction and single-shape per-rank I-cache:
+    for tp_size in (1, 2, 3, 4):
         ap, mp = compute_cluster_shard_plan(tp_size, 40, 3, 8, 2304)
         ident = tuple(range(tp_size))
         assert all(p == ident for p in ap)
         assert all(p == ident for p in mp)
 
     expected_min_savings_gib = {
-        3: 0.15,
         5: 0.65,
         6: 0.35,
         7: 0.95,

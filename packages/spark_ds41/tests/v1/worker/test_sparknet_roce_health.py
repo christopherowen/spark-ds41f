@@ -242,10 +242,10 @@ def test_roce_step_busy_mode_is_config_driven(monkeypatch):
     assert worker._roce_step_busy_mode(SimpleNamespace(total_num_scheduled_tokens=16192)) == "poll"
 
 
-def test_spin_decode_step_coalesces_lease_without_stream_hostfunc(monkeypatch):
+def test_spin_decode_step_coalesces_lease_and_releases_on_gpu_stream(monkeypatch):
     """Deferred spin decode steps enter RoCE busy once in execute_model and
-    release directly on the host in _RoceCheckedAsyncOutput.get_output(),
-    launching zero off-stream cudaLaunchHostFunc callbacks."""
+    release in GPU stream order at the tail of sample_tokens across all TP ranks
+    (including non-driver ranks where get_output() is never called)."""
     import gc
     import spark_ds41.worker.mixin as worker_mixin
 
@@ -285,22 +285,24 @@ def test_spin_decode_step_coalesces_lease_without_stream_hostfunc(monkeypatch):
     with worker._roce_sample_tokens_guard() as finish_sample:
         sampled_out = finish_sample(_AsyncOutput(_sync_output(), events))
     assert isinstance(sampled_out, _RoceCheckedAsyncOutput)
-    assert events == ["spin_enter", "check_health"]
-    assert stream_exits == []
+    assert events == ["spin_enter", "check_health", "spin_exit"]
+    assert stream_exits == ["stream_exit"]
 
     final = sampled_out.get_output()
     assert final.sampled_token_ids == [[1]]
     assert events == [
         "spin_enter",
         "check_health",
-        "get_output",
         "spin_exit",
+        "get_output",
         "check_health",
     ]
-    assert stream_exits == []
+    assert stream_exits == ["stream_exit"]
 
-    # An unconsumed wrapped async output still releases its spin lease on GC.
+    # Non-driver TP ranks discard sample_tokens() return value without calling
+    # get_output(); release still goes strictly through _roce_busy_exit_on_stream.
     events.clear()
+    stream_exits.clear()
     worker.model_runner.execute_model_state = object()
     with worker._roce_execute_model_guard(sched) as finish_exec:
         finish_exec(None)
@@ -309,4 +311,5 @@ def test_spin_decode_step_coalesces_lease_without_stream_hostfunc(monkeypatch):
         abandoned = finish_sample(_AsyncOutput(_sync_output(), events))
     del abandoned
     gc.collect()
-    assert "spin_exit" in events
+    assert stream_exits == ["stream_exit"]
+    assert events == ["spin_enter", "check_health", "spin_exit"]

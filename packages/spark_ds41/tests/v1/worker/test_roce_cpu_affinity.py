@@ -337,8 +337,8 @@ def test_apply_worker_thread_affinity_auto_parks_diskless_ranks_only(
         raising=False,
     )
 
-    # 1. Diskless rank (tp6/7/8-switched, or PP Stage 1 without engram-reader):
-    # aux threads automatically park on A725 (0..4), leaving X925 5..9 thread-free.
+    # 1. Default (unset VLLM_ROCE_AUX_EFFICIENCY_CORES): keeps NCCL_PROXY_CPUSET (0..4)
+    # dedicated to NCCL RoCE proxy threads and pins worker aux threads to X925 (5..9).
     diskless_dir = tmp_path / "task_diskless"
     for tid, comm in [
         (100, "VLLM::Worker_TP"),
@@ -355,21 +355,21 @@ def test_apply_worker_thread_affinity_auto_parks_diskless_ranks_only(
     )
     assert calls[100] == {18}
     assert calls[103] == {19}
-    assert calls[101] == {0, 1, 2, 3, 4}
-    assert calls[102] == {0, 1, 2, 3, 4}
+    assert calls[101] == {5, 6, 7, 8, 9}
+    assert calls[102] == {5, 6, 7, 8, 9}
 
-    # 2. Explicit VLLM_ROCE_AUX_EFFICIENCY_CORES=0 keeps X925 5..9 even on diskless rank.
+    # 2. Explicit VLLM_ROCE_AUX_EFFICIENCY_CORES=1 (tp6/7/8-switched):
+    # parks aux threads on A725 (0..4), leaving X925 5..9 thread-free.
     calls.clear()
-    monkeypatch.setenv("VLLM_ROCE_AUX_EFFICIENCY_CORES", "0")
+    monkeypatch.setenv("VLLM_ROCE_AUX_EFFICIENCY_CORES", "1")
     cpu_affinity.apply_worker_thread_affinity(
         plan, sysfs_root=sysfs, task_root=diskless_dir, main_tid=100
     )
-    assert calls[101] == {5, 6, 7, 8, 9}
-    monkeypatch.delenv("VLLM_ROCE_AUX_EFFICIENCY_CORES", raising=False)
+    assert calls[101] == {0, 1, 2, 3, 4}
+    assert calls[102] == {0, 1, 2, 3, 4}
 
-    # 3. Disk Engram rank (tp3/4/5, PP Stage 0: 1 engram-reader thread, no expert offload):
-    # pins engram-reader to dedicated X925 core (5,), background pollers to A725 (0..4),
-    # leaving 4/5 Cluster-0 X925 cores (6..9) completely thread-free.
+    # 3. With explicit VLLM_ROCE_AUX_EFFICIENCY_CORES=1 and engram-reader present:
+    # pins engram-reader to dedicated X925 core (5,), background pollers to A725 (0..4).
     calls.clear()
     td_eng = diskless_dir / "104"
     td_eng.mkdir(parents=True)
@@ -382,7 +382,7 @@ def test_apply_worker_thread_affinity_auto_parks_diskless_ranks_only(
     assert calls[104] == {5}
 
     # 4. Multi-threaded NVMe expert-offload rank (tp2-direct / tp2-switched: EXPERT_SLOTS > 0):
-    # keeps all 5 Cluster-0 X925 cores (5..9) active for the pread worker pool.
+    # keeps all 5 Cluster-0 X925 cores (5..9) active even if VLLM_ROCE_AUX_EFFICIENCY_CORES=1.
     calls.clear()
     monkeypatch.setenv("VLLM_DS41_EXPERT_SLOTS", "240")
     cpu_affinity.apply_worker_thread_affinity(
