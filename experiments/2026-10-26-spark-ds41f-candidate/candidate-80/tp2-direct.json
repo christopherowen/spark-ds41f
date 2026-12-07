@@ -27,10 +27,14 @@
         "--security-opt=seccomp=unconfined",
         "--security-opt=label=disable",
         "--shm-size=16g",
-        "--memory=112g",
-        "--memory-swap=112g",
+        "--memory=118g",
+        "--memory-swap=118g",
         "--cpuset-cpus=0-9,15-19"
       ]
+    },
+    "host": {
+      "memguard_gib": 2,
+      "startup_memguard_gib": 4
     },
     "upstreams_config": "experiments/2026-10-26-spark-ds41f-candidate/candidate-80/upstreams.lock.json",
     "environment": {
@@ -49,7 +53,7 @@
       "SPARKNET_ROCE_IDLE_SPIN_MS": "25",
       "VLLM_USE_BREAKABLE_CUDAGRAPH": "1",
       "VLLM_DS41_EXPERT_GLOBAL_POOL": "1",
-      "VLLM_DS41_EXPERT_GLOBAL_SLOTS": "10800",
+      "VLLM_DS41_EXPERT_GLOBAL_SLOTS": "11000",
       "VLLM_DS41_EXPERT_LRU_WINDOW_FRAC": "0.50",
       "VLLM_DS41_EXPERT_STATIC_SLOTS": "0",
       "VLLM_DS41_EXPERT_HALF_LIFE": "32",
@@ -68,6 +72,10 @@
       "adaptive_verification_c1_concave": true,
       "copy_drafts_max_drafts": 15
     }
+  },
+  "serve_options": {
+    "--kv-cache-memory-bytes": "3221225472",
+    "--renderer-num-workers": "2"
   },
   "unset": [
     "environment.NCCL_IB_GID_INDEX",
