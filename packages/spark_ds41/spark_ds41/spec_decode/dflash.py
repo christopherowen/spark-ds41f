@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
 import copy
+import os
 from collections.abc import Mapping, Sequence
 from typing import Any, NamedTuple
 
@@ -154,6 +155,11 @@ class DFlashSpeculator(DraftModelSpeculator):
         self.query_cudagraph_manager: DFlashCudaGraphManager | None = None
         self.draft_kv_cache_group_id: int = -1
         self._context_preparer = None
+        self._initial_cudagraph_mode = getattr(
+            getattr(vllm_config, "compilation_config", None),
+            "cudagraph_mode",
+            None,
+        )
 
     @property
     def attn_vllm_config(self) -> VllmConfig:
@@ -165,8 +171,29 @@ class DFlashSpeculator(DraftModelSpeculator):
         )
         return config
 
+    def _has_offloaded_draft_experts(self) -> bool:
+        model = getattr(self, "model", None)
+        if model is None:
+            return False
+        for mod in model.modules():
+            if getattr(mod, "_slot_cache", None) is not None:
+                return True
+        return False
+
     def init_cudagraph_manager(self, cudagraph_mode: CUDAGraphMode) -> None:
         wants_full = cudagraph_mode.decode_mode() == CUDAGraphMode.FULL
+        if (
+            not wants_full
+            and not getattr(self.vllm_config.model_config, "enforce_eager", False)
+            and self._initial_cudagraph_mode not in (None, CUDAGraphMode.NONE)
+            and int(os.environ.get("VLLM_DS41_EXPERT_SLOTS", "0") or 0) != 0
+            and os.environ.get("VLLM_DS41_DRAFT_CUDAGRAPH", "1") != "0"
+            and not self._has_offloaded_draft_experts()
+        ):
+            # Target expert-slot offload downgrades PIECEWISE to NONE when the
+            # target runs eagerly; DSpark remains resident and supports full
+            # decode and context CUDA graphs independently.
+            wants_full = True
         supports_full = (
             self.attn_cg_support.min_cg_support.value
             >= AttentionCGSupport.UNIFORM_BATCH.value
@@ -219,6 +246,11 @@ class DFlashSpeculator(DraftModelSpeculator):
         # existing eager context path and graph policy.
         capture_context = getattr(self.model, "capture_context_preparation", None)
         if capture_context is not None and self.query_cudagraph_manager.needs_capture():
+            if self._context_preparer is not None:
+                close_fn = getattr(self._context_preparer, "close", None)
+                if callable(close_fn):
+                    close_fn()
+                self._context_preparer = None
             self._context_preparer = capture_context(
                 self.vllm_config,
                 self.hidden_states,

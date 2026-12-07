@@ -1074,27 +1074,14 @@ class CountDecayLFU:
             dyn_prob[:] = False
         return count
 
-    def release_slot(self, slot: int) -> None:
-        """Unmap any expert in ``slot`` and return the slot to the free eviction head."""
-        if self.static_slots <= slot < self.num_slots:
-            old_expert = int(self.slot_to_expert[slot])
-            if old_expert >= 0 and int(self.expert_to_slot[old_expert]) == slot:
-                self.expert_to_slot[old_expert] = -1
-            self.slot_to_expert[slot] = -1
-            self.probationary[slot] = False
-            self.last_used[slot] = 0
-
     def _candidate_dynamic_slots(
         self,
         protected_experts: set[int],
         *,
         is_prefill: bool = False,
-        protected_slots: set[int] | None = None,
     ) -> list[tuple[int, float, int, int]]:
         candidates: list[tuple[int, float, int, int]] = []
         for slot in range(self.static_slots, self.num_slots):
-            if protected_slots and slot in protected_slots:
-                continue
             if bool(self.probationary[slot]):
                 continue
             occ = int(self.slot_to_expert[slot])
@@ -1103,19 +1090,6 @@ class CountDecayLFU:
             score = float(self.scores[occ]) if occ >= 0 else -1.0
             hot_flag = 1 if (is_prefill and score >= self.hot_threshold) else 0
             candidates.append((hot_flag, score, int(self.last_used[slot]), slot))
-        lru_window = getattr(self, "lru_window_frac", 0.0)
-        if not is_prefill and lru_window > 0.0 and len(candidates) > 16:
-            # Separate free/demoted slots (score <= 0) from resident slots;
-            # restrict resident eviction to the older lru_window fraction by last_used.
-            free_cands = [c for c in candidates if c[1] <= 0.0]
-            res_cands = [c for c in candidates if c[1] > 0.0]
-            if len(res_cands) > 8:
-                res_cands.sort(key=lambda c: (c[2], c[1], c[3]))
-                keep = max(8, int(len(res_cands) * lru_window))
-                old_half = sorted(res_cands[:keep])
-                new_half = sorted(res_cands[keep:])
-                free_cands.sort()
-                return free_cands + old_half + new_half
         candidates.sort()
         return candidates
 
@@ -1185,7 +1159,6 @@ class CountDecayLFU:
         *,
         is_prefill: bool = False,
         probationary: bool = False,
-        protected_slots: set[int] | None = None,
     ) -> tuple[list[int], list[int]]:
         """Allocate dynamic slots for multiple missed experts by sorting both the
         missed expert IDs (ascending LBA file offset) and the chosen victim dynamic
@@ -1208,7 +1181,6 @@ class CountDecayLFU:
         candidates = self._candidate_dynamic_slots(
             protected_experts | set(sorted_experts),
             is_prefill=is_prefill,
-            protected_slots=protected_slots,
         )
         needed = len(sorted_experts)
         if len(candidates) < needed:
@@ -1226,47 +1198,6 @@ class CountDecayLFU:
                 probationary=probationary,
             )
         return sorted_experts, sorted_slots
-
-    def allocate_dynamic_slots_ranked(
-        self,
-        ranked_experts: Iterable[int],
-        protected_experts: set[int],
-        *,
-        probationary: bool = True,
-        protected_slots: set[int] | None = None,
-    ) -> tuple[list[int], list[int]]:
-        """Allocate dynamic slots preserving input rank priority order."""
-        ordered: list[int] = []
-        seen: set[int] = set()
-        for e in ranked_experts:
-            ei = int(e)
-            if (
-                0 <= ei < self.num_experts
-                and ei not in seen
-                and int(self.expert_to_slot[ei]) < 0
-            ):
-                seen.add(ei)
-                ordered.append(ei)
-        if not ordered or self.dynamic_slots <= 0:
-            return [], []
-        candidates = self._candidate_dynamic_slots(
-            protected_experts | seen,
-            is_prefill=False,
-            protected_slots=protected_slots,
-        )
-        take = min(len(ordered), len(candidates))
-        if take <= 0:
-            return [], []
-        chosen_exps = ordered[:take]
-        chosen_slots = [c[3] for c in candidates[:take]]
-        for exp, slot in zip(chosen_exps, chosen_slots):
-            self._bind_slot(
-                slot,
-                exp,
-                is_prefill=False,
-                probationary=probationary,
-            )
-        return chosen_exps, chosen_slots
 
 
 class RouterLookaheadPredictor:
@@ -1302,39 +1233,8 @@ class RouterLookaheadPredictor:
                 bias_f32 = self.bias.float().unsqueeze(0)
                 self._bias_f32 = bias_f32
             scores = scores + bias_f32
-        _, topk_ids = torch.topk(scores, k=self.top_k, dim=-1, largest=True, sorted=True)
+        _, topk_ids = torch.topk(scores, k=self.top_k, dim=-1, largest=True, sorted=False)
         return topk_ids.to(torch.int32)
-
-    @torch.no_grad()
-    def predict_ranked_experts(
-        self,
-        hidden_states: torch.Tensor,
-        live_mask: np.ndarray,
-        *,
-        single_row_limit: int = 5,
-        multi_row_limit: int = 12,
-    ) -> list[int]:
-        """Predict next-layer experts interleaved by router rank across live rows,
-        capped to ``single_row_limit`` (1 live row) or ``multi_row_limit`` (>1 rows).
-        Resident experts count toward the limit so low-rank tail guesses are skipped."""
-        tk = self.predict_topk_gpu(hidden_states)
-        if tk is None or tk.shape[0] != live_mask.shape[0]:
-            return []
-        pred_slice = tk.cpu().numpy()[live_mask]
-        if pred_slice.size == 0:
-            return []
-        limit = single_row_limit if pred_slice.shape[0] <= 1 else multi_row_limit
-        # Interleave by rank: column 0 across all live rows, then column 1, ...
-        flat = pred_slice.T.reshape(-1)
-        out: list[int] = []
-        seen: set[int] = set()
-        for e in flat.tolist():
-            if e >= 0 and e not in seen:
-                seen.add(e)
-                out.append(int(e))
-                if len(out) >= limit:
-                    break
-        return out
 
     @torch.no_grad()
     def predict_experts(self, hidden_states: torch.Tensor) -> list[int]:
@@ -1479,13 +1379,6 @@ class ExpertSlotCache:
             os.getenv("VLLM_DS41_EXPERT_RESIDENT_FIRST", "1").strip().lower()
             not in ("0", "false", "no", "off")
         )
-        self._use_coordinator = (
-            os.getenv("VLLM_DS41_EXPERT_COORDINATOR", "0").strip().lower()
-            in ("1", "true", "yes", "on")
-        )
-        lru_win = float(os.getenv("VLLM_DS41_EXPERT_LRU_WINDOW", "0") or 0.0)
-        if lru_win > 0.0:
-            self.lfu.lru_window_frac = min(1.0, max(0.1, lru_win))
 
         meta_stride = meta.w13_meta_aligned_bytes + meta.w2_meta_aligned_bytes
         meta_staging_bytes = max(1, self.dynamic_slots * meta_stride)
@@ -1870,81 +1763,11 @@ class ExpertSlotCache:
 
         return len(miss_experts)
 
-    def _settle_coordinator(
-        self, active_experts: list[int]
-    ) -> tuple[set[int], set[int], set[int]]:
-        """Settle all outstanding predicted reads on this layer against ``active_experts``.
-
-        Returns ``(promoted_experts, landed_experts, busy_slots)``.
-        """
-        if self._reader is None:
-            return set(), set(), set()
-        act_arr = np.asarray(active_experts, dtype=np.int32)
-        promoted_list, landed_list, canceled_dyn, busy_dyn = self._mod.coord_settle(
-            self._reader, act_arr.tobytes()
-        )
-        for d in canceled_dyn:
-            self.lfu.release_slot(self.static_slots + int(d))
-        busy_slots: set[int] = set()
-        for d in busy_dyn:
-            slot = self.static_slots + int(d)
-            self.lfu.release_slot(slot)
-            busy_slots.add(slot)
-        promoted = {int(e) for e in promoted_list}
-        landed = {int(e) for e in landed_list}
-        for exp in promoted | landed:
-            self.lfu.promote_probationary(exp)
-            self._in_flight_lookahead.discard(exp)
-            self.lookahead_hits += 1
-        unhit = self.lfu.clear_probation()
-        if unhit > 0:
-            self.lookahead_evictable += unhit
-        self._in_flight_lookahead.clear()
-        if canceled_dyn or busy_dyn:
-            self._sync_slot_map()
-        return promoted, landed, busy_slots
-
-    def prefetch_async_coordinated(self, ranked_experts: Iterable[int]) -> int:
-        """Issue rank-prioritized piece-level predicted reads through the global coordinator."""
-        if self.dynamic_slots <= 0:
-            return 0
-        self._ensure_reader_open()
-        _, _, busy_slots = self._settle_coordinator([])
-        cold: list[int] = []
-        seen: set[int] = set()
-        for e in ranked_experts:
-            ei = int(e)
-            if 0 <= ei < self.num_experts and ei not in seen:
-                seen.add(ei)
-                if int(self.lfu.expert_to_slot[ei]) < 0:
-                    cold.append(ei)
-        if not cold:
-            return 0
-        miss_experts, miss_slots = self.lfu.allocate_dynamic_slots_ranked(
-            cold,
-            set(),
-            probationary=True,
-            protected_slots=busy_slots,
-        )
-        if miss_experts:
-            for exp in miss_experts:
-                self._in_flight_lookahead.add(exp)
-            miss_dyn_slots = [slot - self.static_slots for slot in miss_slots]
-            exp_arr = np.asarray(miss_experts, dtype=np.int32)
-            slot_arr = np.asarray(miss_dyn_slots, dtype=np.int32)
-            self._mod.coord_submit_predict(
-                self._reader, exp_arr.tobytes(), slot_arr.tobytes()
-            )
-            self._sync_slot_map()
-            self.lookahead_submitted += len(miss_experts)
-        return len(miss_experts)
-
     def ensure_active(
         self,
         active_experts: Iterable[int],
         *,
         is_prefill: bool = False,
-        early_lookahead: Callable[[], None] | None = None,
     ) -> Callable[[], None] | None:
         """Ensure all ``active_experts`` are mapped to slots, promote demanded
         lookahead slots while demoting unused lookahead slots to evictable
@@ -1957,54 +1780,6 @@ class ExpertSlotCache:
             if 0 <= ei < self.num_experts and ei not in seen:
                 seen.add(ei)
                 unique_active.append(ei)
-
-        if getattr(self, "_use_coordinator", False):
-            promoted, _, busy_slots = self._settle_coordinator(unique_active)
-            raw_misses: list[int] = []
-            for exp in unique_active:
-                if int(self.lfu.expert_to_slot[exp]) >= 0:
-                    self.hits += 1
-                else:
-                    self.misses += 1
-                    raw_misses.append(exp)
-            protected = set(unique_active)
-            miss_experts: list[int] = []
-            miss_slots: list[int] = []
-            if raw_misses:
-                self._ensure_reader_open()
-                avail = self.lfu._candidate_dynamic_slots(
-                    protected, is_prefill=is_prefill, protected_slots=busy_slots
-                )
-                if len(avail) < len(raw_misses) and busy_slots:
-                    self._mod.coord_wait_role(self._reader, self._mod.ROLE_ALL)
-                    busy_slots.clear()
-                miss_experts, miss_slots = self.lfu.allocate_dynamic_slots_lba(
-                    raw_misses,
-                    protected,
-                    is_prefill=is_prefill,
-                    probationary=False,
-                    protected_slots=busy_slots,
-                )
-            self.lfu.record_step(unique_active, is_prefill=is_prefill)
-            if miss_experts:
-                miss_dyn_slots = [slot - self.static_slots for slot in miss_slots]
-                exp_arr = np.asarray(miss_experts, dtype=np.int32)
-                slot_arr = np.asarray(miss_dyn_slots, dtype=np.int32)
-                self._mod.coord_submit_demand(
-                    self._reader, exp_arr.tobytes(), slot_arr.tobytes()
-                )
-                self._sync_slot_map()
-            if early_lookahead is not None and not is_prefill:
-                early_lookahead()
-            if miss_experts or promoted:
-                self._ensure_reader_open()
-                self._mod.coord_wait_role(self._reader, self._mod.ROLE_W13)
-
-                def coord_wait_w2() -> None:
-                    self._mod.coord_wait_role(self._reader, self._mod.ROLE_W2)
-
-                return coord_wait_w2
-            return None
 
         raw_misses: list[int] = []
         for exp in unique_active:
@@ -2273,164 +2048,11 @@ class ExpertSlotCache:
         out: torch.Tensor | None,
         workspace: torch.Tensor | None,
         shared,
-        *,
-        early_lookahead: Callable[[], None] | None = None,
     ):
         """Overlap resident hit experts and ``shared`` on the GPU with ``w13``
         NVMe DMA for cold/in-flight misses, with zero D2H synchronizations and
         bit-identical ``k=0..topk-1`` combine order."""
         rows, topk = topk_ids.shape
-        uniq_list = uniq.tolist()
-        use_coord = getattr(self, "_use_coordinator", False)
-        if use_coord:
-            promoted, _, busy_slots = self._settle_coordinator(uniq_list)
-            slots = self.lfu.expert_to_slot[uniq]
-            hit_exps = np.array(
-                [
-                    int(e)
-                    for e, s in zip(uniq, slots)
-                    if s >= 0 and int(e) not in promoted
-                ],
-                dtype=np.int32,
-            )
-            miss_or_la = np.array(
-                [
-                    int(e)
-                    for e, s in zip(uniq, slots)
-                    if s < 0 or int(e) in promoted
-                ],
-                dtype=np.int32,
-            )
-            if miss_or_la.size == 0:
-                self.hits += len(uniq_list)
-                self.lfu.record_step(uniq_list, is_prefill=False)
-                if early_lookahead is not None:
-                    early_lookahead()
-                return plan.run(
-                    x,
-                    topk_ids,
-                    topk_weights,
-                    self.weights,
-                    out,
-                    workspace=workspace,
-                    shared=shared,
-                    expert_to_slot=self.expert_to_slot_gpu,
-                    wait_w2=None,
-                )
-            raw_misses = [
-                int(e) for e in uniq_list if int(self.lfu.expert_to_slot[int(e)]) < 0
-            ]
-            self.hits += len(uniq_list) - len(raw_misses)
-            self.misses += len(raw_misses)
-            protected = set(uniq_list)
-            miss_experts: list[int] = []
-            miss_slots: list[int] = []
-            if raw_misses:
-                self._ensure_reader_open()
-                avail = self.lfu._candidate_dynamic_slots(
-                    protected, is_prefill=False, protected_slots=busy_slots
-                )
-                if len(avail) < len(raw_misses) and busy_slots:
-                    self._mod.coord_wait_role(self._reader, self._mod.ROLE_ALL)
-                    busy_slots.clear()
-                miss_experts, miss_slots = self.lfu.allocate_dynamic_slots_lba(
-                    raw_misses,
-                    protected,
-                    is_prefill=False,
-                    probationary=False,
-                    protected_slots=busy_slots,
-                )
-            self.lfu.record_step(uniq_list, is_prefill=False)
-            if miss_experts:
-                miss_dyn_slots = [slot - self.static_slots for slot in miss_slots]
-                exp_arr = np.asarray(miss_experts, dtype=np.int32)
-                slot_arr = np.asarray(miss_dyn_slots, dtype=np.int32)
-                self._mod.coord_submit_demand(
-                    self._reader, exp_arr.tobytes(), slot_arr.tobytes()
-                )
-                self._sync_slot_map()
-            if early_lookahead is not None:
-                early_lookahead()
-            if hit_exps.size == 0:
-                self._ensure_reader_open()
-                self._mod.coord_wait_role(self._reader, self._mod.ROLE_W13)
-
-                def _coord_wait_w2_all() -> None:
-                    self._mod.coord_wait_role(self._reader, self._mod.ROLE_W2)
-
-                return plan.run(
-                    x,
-                    topk_ids,
-                    topk_weights,
-                    self.weights,
-                    out,
-                    workspace=workspace,
-                    shared=shared,
-                    expert_to_slot=self.expert_to_slot_gpu,
-                    wait_w2=_coord_wait_w2_all,
-                )
-            mask_np = self._batch_mask_host.numpy()
-            mask_np[:] = False
-            mask_np[hit_exps] = True
-            safe_ids = topk_ids.clamp(min=0)
-            valid_ids = topk_ids >= 0
-            is_hit = valid_ids & self._batch_mask_gpu[safe_ids]
-            hit_ids = torch.where(is_hit, topk_ids, -1)
-            miss_ids = torch.where(valid_ids & (~is_hit), topk_ids, -1)
-            _, layout0, y0 = plan.run_routed(
-                x,
-                hit_ids,
-                topk_weights,
-                self.weights,
-                workspace=workspace,
-                expert_to_slot=self.expert_to_slot_gpu,
-                wait_w2=None,
-            )
-            safe_src0 = layout0["route_pos"].reshape(-1).clamp(min=0).to(torch.long)
-            y_all = y0.index_select(0, safe_src0)
-            if callable(shared):
-                shared = shared()
-            self._ensure_reader_open()
-            self._mod.coord_wait_role(self._reader, self._mod.ROLE_W13)
-
-            def _coord_wait_w2() -> None:
-                self._mod.coord_wait_role(self._reader, self._mod.ROLE_W2)
-
-            dispatch1, layout1, y1 = plan.run_routed(
-                x,
-                miss_ids,
-                topk_weights,
-                self.weights,
-                workspace=workspace,
-                expert_to_slot=self.expert_to_slot_gpu,
-                wait_w2=_coord_wait_w2,
-            )
-            flat_pos1 = layout1["route_pos"].reshape(-1)
-            safe_src1 = flat_pos1.clamp(min=0).to(torch.long)
-            y_all = torch.where(
-                (flat_pos1 >= 0).unsqueeze(1), y1.index_select(0, safe_src1), y_all
-            )
-            combine_route_pos = torch.where(
-                valid_ids,
-                torch.arange(rows * topk, dtype=torch.int32, device=self.device).view(
-                    rows, topk
-                ),
-                torch.tensor(-1, dtype=torch.int32, device=self.device),
-            )
-            combine_layout = {
-                "route_pos": combine_route_pos,
-                "layout_weights": layout1["layout_weights"],
-            }
-            if out is not None:
-                return dispatch1.combine(y_all, combine_layout, out, shared=shared)
-
-            def combine_coord(start: int, stop: int, rows_out: torch.Tensor) -> None:
-                dispatch1.combine(
-                    y_all, combine_layout, rows_out, shared=shared, start=start, stop=stop
-                )
-
-            return combine_coord
-
         slots = self.lfu.expert_to_slot[uniq]
         in_flight = self._in_flight_lookahead
         hit_exps = np.array(
@@ -2604,42 +2226,12 @@ class ExpertSlotCache:
         topk_ids_np: np.ndarray,
         next_lookahead: tuple[RouterLookaheadPredictor, ExpertSlotCache] | None,
         lookahead_hidden: torch.Tensor | None,
-        *,
-        precomputed_pred_np: np.ndarray | None = None,
     ) -> None:
-        if next_lookahead is None or (
-            lookahead_hidden is None and precomputed_pred_np is None
-        ):
+        if next_lookahead is None or lookahead_hidden is None:
             return
         predictor, next_cache = next_lookahead
         live_mask = (topk_ids_np >= 0).any(axis=-1)
         if not live_mask.any():
-            return
-        if getattr(next_cache, "_use_coordinator", False):
-            if precomputed_pred_np is not None:
-                pred_slice = precomputed_pred_np[live_mask]
-                if pred_slice.size > 0:
-                    limit = 5 if pred_slice.shape[0] <= 1 else 12
-                    flat = pred_slice.T.reshape(-1)
-                    ranked: list[int] = []
-                    seen: set[int] = set()
-                    for e in flat.tolist():
-                        if e >= 0 and e not in seen:
-                            seen.add(e)
-                            ranked.append(int(e))
-                            if len(ranked) >= limit:
-                                break
-                    if ranked:
-                        next_cache.prefetch_async_coordinated(ranked)
-                return
-            ranked = predictor.predict_ranked_experts(
-                lookahead_hidden,
-                live_mask,
-                single_row_limit=5,
-                multi_row_limit=12,
-            )
-            if ranked:
-                next_cache.prefetch_async_coordinated(ranked)
             return
         if getattr(self, "_fast_lookahead", False):
             p_gpu = predictor.predict_topk_gpu(lookahead_hidden)
@@ -2698,28 +2290,7 @@ class ExpertSlotCache:
 
         rows = topk_ids.shape[0]
         is_prefill = rows > self.prefill_protect_rows
-        precomputed_pred_np: np.ndarray | None = None
-        if (
-            not is_prefill
-            and getattr(self, "_use_coordinator", False)
-            and next_lookahead is not None
-            and lookahead_hidden is not None
-        ):
-            p_gpu = next_lookahead[0].predict_topk_gpu(lookahead_hidden)
-            if p_gpu is not None and p_gpu.shape[0] == rows:
-                k_cur = topk_ids.shape[1]
-                combined_np = (
-                    torch.cat([topk_ids.to(torch.int32), p_gpu], dim=1)
-                    .detach()
-                    .cpu()
-                    .numpy()
-                )
-                topk_ids_np = combined_np[:, :k_cur]
-                precomputed_pred_np = combined_np[:, k_cur:]
-            else:
-                topk_ids_np = topk_ids.detach().cpu().numpy()
-        else:
-            topk_ids_np = topk_ids.detach().cpu().numpy()
+        topk_ids_np = topk_ids.detach().cpu().numpy()
 
         num_experts = getattr(self, "num_experts", None)
         if num_experts is not None and getattr(self, "lfu", None) is not None:
@@ -2748,42 +2319,12 @@ class ExpertSlotCache:
                 np.count_nonzero((slots < 0) | (slots >= self.static_slots))
             )
             if non_static_count <= self.dynamic_slots:
-                use_early_la = (
-                    not is_prefill
-                    and getattr(self, "_use_coordinator", False)
-                    and next_lookahead is not None
-                    and lookahead_hidden is not None
-                )
-                early_cb = (
-                    (
-                        lambda: self._submit_next_lookahead(
-                            topk_ids_np,
-                            next_lookahead,
-                            lookahead_hidden,
-                            precomputed_pred_np=precomputed_pred_np,
-                        )
-                    )
-                    if use_early_la
-                    else None
-                )
                 if not is_prefill and getattr(self, "_resident_first_decode", False):
                     res = self._run_resident_first_decode(
-                        plan,
-                        x,
-                        topk_ids,
-                        topk_weights,
-                        uniq,
-                        out,
-                        workspace,
-                        shared,
-                        early_lookahead=early_cb,
+                        plan, x, topk_ids, topk_weights, uniq, out, workspace, shared
                     )
                 else:
-                    wait_w2 = self.ensure_active(
-                        uniq.tolist(),
-                        is_prefill=is_prefill,
-                        early_lookahead=early_cb,
-                    )
+                    wait_w2 = self.ensure_active(uniq.tolist(), is_prefill=is_prefill)
                     res = plan.run(
                         x,
                         topk_ids,
@@ -2795,7 +2336,7 @@ class ExpertSlotCache:
                         expert_to_slot=self.expert_to_slot_gpu,
                         wait_w2=wait_w2,
                     )
-                if not is_prefill and not use_early_la:
+                if not is_prefill:
                     self._submit_next_lookahead(
                         topk_ids_np, next_lookahead, lookahead_hidden
                     )

@@ -75,6 +75,7 @@ CALIBRATED_TILE_COST_SHARE = 0.30
 CALIBRATED_STEP_TAU_CAP = 0.25
 CALIBRATED_STALE_FIRST_DRAFT_SHRINK = 0.25
 _ONLINE_ROW_COST_ENV = os.environ.get("SPARK_DS41F_ONLINE_ROW_COST", "").strip()
+_UTILITY_DEAD_ROWS_ENV = os.environ.get("SPARK_DS41F_UTILITY_DEAD_ROWS", "").strip()
 _ONLINE_COST_DECAY = 0.97
 _ONLINE_COST_MIN_RC = 0.02
 _ONLINE_COST_MAX_RC = 0.50
@@ -228,6 +229,7 @@ class AdaptiveVerificationManager:
         calibrated_wide_row_cost_scale: float = CALIBRATED_WIDE_ROW_COST_SCALE,
         c1_concave: bool = False,
         online_row_cost: bool = False,
+        utility_dead_rows: bool = False,
         max_cudagraph_tokens: int = 0,
         copy_admitted_drafts_to_host: bool = False,
     ):
@@ -263,10 +265,13 @@ class AdaptiveVerificationManager:
         self._online_cost: OnlineStepCostModel | None = (
             OnlineStepCostModel(row_cost) if online_row_cost and row_cost > 0.0 else None
         )
+        self.utility_dead_rows = bool(utility_dead_rows)
+        self._pending_c1_obs: tuple[int, int, int, float, bool] | None = None
         self.max_cudagraph_tokens = int(max_cudagraph_tokens)
         self.dead_rows_tau = _DEAD_ROWS_TAU
         self._has_admitted_drafts = False
         self._step_dead_rows_tau: float | None = None
+        self._step_dead_rows_rc: float | None = None
         self._dead_row_cut = torch.empty(
             req_states.max_num_reqs, dtype=torch.int32, device=device
         )
@@ -823,8 +828,14 @@ class AdaptiveVerificationManager:
             # let device DeadRows prune on current-step confidences rather than
             # intersecting against 1-step-stale host confidences (p_k^2).
             draft_budget = max_draft_budget
-            self._step_dead_rows_tau = tau
+            if getattr(self, "utility_dead_rows", False) and self.row_cost > 0.0:
+                self._step_dead_rows_rc = float(self._calibrated_row_cost(num_reqs=1))
+                self._step_dead_rows_tau = None
+            else:
+                self._step_dead_rows_rc = None
+                self._step_dead_rows_tau = tau
         else:
+            self._step_dead_rows_rc = None
             if getattr(self, "_pp_async_copy_pending", False):
                 with gpu_sync_allowed():
                     self._copy_events[self._stale_idx].synchronize()
@@ -932,28 +943,60 @@ class AdaptiveVerificationManager:
         total_out_tokens = sum(num_non_draft_tokens_per_req.values()) + draft_budget
         online = getattr(self, "_online_cost", None)
         if online is not None:
+            pending = getattr(self, "_pending_c1_obs", None)
+            if (
+                pending is not None
+                and online._last_pure_decode
+                and online._last_reqs == 1
+            ):
+                prev_non_draft, prev_budget, prev_slot, prev_param, prev_is_util = pending
+                c_prev = self._stale_confidences[self._stale_idx].np[
+                    prev_slot, :prev_budget
+                ].astype(np.float64, copy=False)
+                surv_prev = np.cumprod(c_prev)
+                if prev_is_util:
+                    k_vec = np.concatenate(([1.0], 1.0 + np.cumsum(surv_prev)))
+                    c_vec = 1.0 + prev_param * (
+                        1.0 + np.arange(len(c_prev) + 1, dtype=np.float64)
+                    )
+                    live_prev = int(np.argmax(k_vec / c_vec))
+                else:
+                    live_prev = int(np.count_nonzero(surv_prev >= prev_param))
+                online._last_rows = prev_non_draft + live_prev
+
             pure_decode = (
                 num_reqs > 0
                 and max_non_draft <= self.num_bonus_tokens
                 and int(num_sampling_requests) == num_reqs
             )
             obs_rows = total_out_tokens
+            step_rc_now = getattr(self, "_step_dead_rows_rc", None)
+            step_tau_now = getattr(self, "_step_dead_rows_tau", None)
             if (
                 pure_decode
                 and num_reqs == 1
                 and draft_budget > 0
                 and int(eligible_drafts.max(initial=0)) <= num_draft_steps
-                and (self._step_dead_rows_tau or 0.0) > 0.0
+                and ((step_rc_now or 0.0) > 0.0 or (step_tau_now or 0.0) > 0.0)
             ):
-                # Device DeadRows prunes c1 rows below tau; estimate live rows
-                # from the CPU confidence snapshot (zero GPU sync) so x varies
-                # with actual executed verification depth.
-                c_np = self._stale_confidences[self._stale_idx].np[
-                    slots[0], :draft_budget
-                ].astype(np.float64, copy=False)
-                surv = np.cumprod(c_np)
-                live_drafts = int(np.count_nonzero(surv >= float(self._step_dead_rows_tau)))
-                obs_rows = non_draft_total + max(1, live_drafts)
+                if (step_rc_now or 0.0) > 0.0:
+                    self._pending_c1_obs = (
+                        non_draft_total,
+                        draft_budget,
+                        int(slots[0]),
+                        float(step_rc_now),
+                        True,
+                    )
+                else:
+                    self._pending_c1_obs = (
+                        non_draft_total,
+                        draft_budget,
+                        int(slots[0]),
+                        float(step_tau_now),
+                        False,
+                    )
+            else:
+                self._pending_c1_obs = None
             online.observe(
                 now_s=time.perf_counter(),
                 num_reqs=num_reqs,
@@ -1008,14 +1051,29 @@ class AdaptiveVerificationManager:
         The confidences are the current drafts', broadcast from rank 0, so
         every rank marks the same rows.
         """
+        step_rc = getattr(self, "_step_dead_rows_rc", None)
+        self._step_dead_rows_rc = None
         step_tau = getattr(self, "_step_dead_rows_tau", None)
         self._step_dead_rows_tau = None
+        if not getattr(self, "_has_admitted_drafts", True):
+            return None
+        if (
+            step_rc is not None
+            and step_rc > 0.0
+            and float(getattr(self, "dead_rows_tau", 0.0)) > 0.0
+        ):
+            return DeadRows(
+                self._confidence_probs,
+                is_padding,
+                self._dead_row_cut[:num_reqs],
+                float(step_rc),
+            )
         tau = (
             self.effective_dead_rows_tau(num_reqs=num_reqs)
             if step_tau is None
             else float(step_tau)
         )
-        if tau <= 0 or not getattr(self, "_has_admitted_drafts", True):
+        if tau <= 0:
             return None
         return DeadRows(
             self._confidence_probs,
@@ -1227,6 +1285,13 @@ def maybe_create_adaptive_verification_manager(
     else:
         online_row_cost = expert_slots > 0 and tp_size == 1 and pp_size == 1
 
+    if _UTILITY_DEAD_ROWS_ENV == "1":
+        utility_dead_rows = True
+    elif _UTILITY_DEAD_ROWS_ENV == "0":
+        utility_dead_rows = False
+    else:
+        utility_dead_rows = expert_slots != 0
+
     return AdaptiveVerificationManager(
         req_states,
         query_start_loc,
@@ -1254,6 +1319,7 @@ def maybe_create_adaptive_verification_manager(
         ),
         c1_concave=c1_concave,
         online_row_cost=online_row_cost,
+        utility_dead_rows=utility_dead_rows,
         max_cudagraph_tokens=int(
             getattr(
                 getattr(vllm_config, "compilation_config", None),

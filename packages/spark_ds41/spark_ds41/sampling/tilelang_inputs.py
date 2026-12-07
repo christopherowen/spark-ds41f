@@ -1621,23 +1621,45 @@ def combine_sampled_and_draft_tokens_kernel(
             # Requests without drafts are never clamped.
             cut = T.alloc_var(T.int32, init=block + 1)
             if seq > prefill and num_drafts > 0:
-                survival = T.alloc_local((block,), T.float32)
-                for j in tuple(range(block)):
-                    if j < drafts:
-                        survival[j] = T.log(
-                            T.if_then_else(j < num_drafts, confs[j], T.float32(1.0))
-                        )
-                    else:
-                        survival[j] = T.log(T.float32(1.0))
-                for stride in scan_strides:
-                    # Descending, so each lane adds its neighbour's sum of the
-                    # previous stage, as the warp's shuffles do.
-                    for j in tuple(range(block - 1, stride - 1, -1)):
-                        survival[j] = survival[j - stride] + survival[j]
-                cut = 0
-                for j in tuple(range(block)):
-                    if survival[j] >= log_tau and j < num_drafts:
-                        cut = cut + 1
+                if log_tau > T.float32(0.0):
+                    # Positive log_tau encodes row_cost rc > 0 for exact per-step
+                    # utility maximization argmax_{n in 0..num_drafts} K(n)/(1 + rc*(n+1)).
+                    rc = log_tau
+                    best_cut = T.alloc_var(T.int32, init=0)
+                    best_util = T.alloc_var(
+                        T.float32, init=T.float32(1.0) / (T.float32(1.0) + rc)
+                    )
+                    prod = T.alloc_var(T.float32, init=T.float32(1.0))
+                    expected_toks = T.alloc_var(T.float32, init=T.float32(1.0))
+                    for j in tuple(range(drafts)):
+                        if j < num_drafts:
+                            prod = prod * confs[j]
+                            expected_toks = expected_toks + prod
+                            util_j = expected_toks / (
+                                T.float32(1.0) + rc * T.float32(j + 2)
+                            )
+                            if util_j > best_util:
+                                best_util = util_j
+                                best_cut = j + 1
+                    cut = best_cut
+                else:
+                    survival = T.alloc_local((block,), T.float32)
+                    for j in tuple(range(block)):
+                        if j < drafts:
+                            survival[j] = T.log(
+                                T.if_then_else(j < num_drafts, confs[j], T.float32(1.0))
+                            )
+                        else:
+                            survival[j] = T.log(T.float32(1.0))
+                    for stride in scan_strides:
+                        # Descending, so each lane adds its neighbour's sum of the
+                        # previous stage, as the warp's shuffles do.
+                        for j in tuple(range(block - 1, stride - 1, -1)):
+                            survival[j] = survival[j - stride] + survival[j]
+                    cut = 0
+                    for j in tuple(range(block)):
+                        if survival[j] >= log_tau and j < num_drafts:
+                            cut = cut + 1
                 for j in T.unroll(block):
                     if j < num_drafts and j >= cut:
                         is_padding[query_end - num_drafts + j] = T.uint8(1)

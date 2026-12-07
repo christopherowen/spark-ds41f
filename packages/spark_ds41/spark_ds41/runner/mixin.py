@@ -811,6 +811,69 @@ class SparkModelRunnerMixin:
     def post_kv_cache_wake_up(self) -> None:
         self.block_tables.init_block_table_layout_tensors()
 
+    def _speculator_needs_cudagraph_capture(self) -> bool:
+        spec = getattr(self, "speculator", None)
+        if spec is None:
+            return False
+        query_cg = getattr(spec, "query_cudagraph_manager", None)
+        return bool(query_cg is not None and query_cg.needs_capture())
+
+    def needs_cudagraph_capture(self) -> bool:
+        return (
+            super().needs_cudagraph_capture()
+            or self._speculator_needs_cudagraph_capture()
+        )
+
+    @torch.inference_mode()
+    def capture_model(self, *, profile_only: bool = False) -> int:
+        if super().needs_cudagraph_capture() or not self._speculator_needs_cudagraph_capture():
+            return super().capture_model(profile_only=profile_only)
+
+        from vllm.compilation.counter import compilation_counter
+        from vllm.utils.gc_utils import freeze_gc_for_cudagraph_capture
+        from vllm.v1.worker.workspace import lock_workspace
+        from spark_ds41.worker.mem_utils import trim_host_heap
+
+        compilation_counter.num_gpu_runner_capture_triggers += 1
+        start_time = time.perf_counter()
+        with freeze_gc_for_cudagraph_capture():
+            torch.accelerator.empty_cache()
+            trim_host_heap()
+            start_free_gpu_memory = torch.accelerator.get_memory_info()[0]
+            with self.maybe_setup_dummy_loras(self.lora_config):
+                if self.speculator is not None:
+                    torch.accelerator.empty_cache()
+                    trim_host_heap()
+                    with self.draft_context():
+                        self.speculator.capture()
+                    torch.accelerator.empty_cache()
+                    trim_host_heap()
+                self.kv_connector.reset_capture_state()
+
+        if self.adaptive_verification is not None and not profile_only:
+            with self.maybe_setup_dummy_loras(self.lora_config):
+                self.profile_adaptive_verification()
+            gc.collect()
+
+        torch.accelerator.empty_cache()
+        trim_host_heap()
+        end_free_gpu_memory = torch.accelerator.get_memory_info()[0]
+
+        if not profile_only:
+            lock_workspace()
+            from spark_ds41.worker import display_carveout
+
+            display_carveout.start_checks()
+
+        elapsed_time = time.perf_counter() - start_time
+        cuda_graph_size = max(0, start_free_gpu_memory - end_free_gpu_memory)
+        logger.info(
+            "Speculator graph capturing finished in %.0f secs, took %.2f GiB",
+            elapsed_time,
+            cuda_graph_size / (1 << 30),
+        )
+        return cuda_graph_size
+
     def profile_adaptive_verification(self) -> None:
         if self.adaptive_verification is None:
             return

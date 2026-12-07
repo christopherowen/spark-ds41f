@@ -544,7 +544,21 @@ def _combine_sampled_and_draft_tokens_kernel(
                 other=1.0,
             )
             log_survival = tl.cumsum(tl.log(confidence), axis=0)
-            cut = tl.sum(((log_survival >= log_tau) & mask).to(tl.int32), axis=0)
+            if log_tau > 0.0:
+                surv = tl.exp(log_survival)
+                cum_surv = tl.cumsum(tl.where(mask, surv, 0.0), axis=0)
+                util0 = 1.0 / (1.0 + log_tau)
+                utils = (1.0 + cum_surv) / (1.0 + log_tau * (block.to(tl.float32) + 2.0))
+                utils = tl.where(mask, utils, -1.0)
+                best_u = tl.max(utils, axis=0)
+                if best_u <= util0:
+                    cut = 0
+                else:
+                    # Smallest index achieving best_u + 1
+                    best_idx = tl.min(tl.where(utils == best_u, block, BLOCK_SIZE), axis=0)
+                    cut = best_idx + 1
+            else:
+                cut = tl.sum(((log_survival >= log_tau) & mask).to(tl.int32), axis=0)
             tl.store(dead_cut_ptr + batch_idx, cut)
             tl.store(
                 is_padding_ptr + query_end - num_draft_tokens + block,
