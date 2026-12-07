@@ -827,6 +827,21 @@ Open levers:
   (`num_speculative_tokens_per_batch_size`) or per-request acceptance-aware
   draft depth schedules on recorded agent traffic and the paired Sonar
   suites.
+- **Expert-offload (`tp1` / `tp2`) single-stream verification depth on
+  high-acceptance code.** On `dgx4` (`tp1`, `spark-ds41f:candidate-79-r2`,
+  `adaptive_verification_row_cost = 0.25`, `SPARK_DS41F_DSPARK_DEAD_ROWS_TAU = 0.45`,
+  `108` all-dynamic slots, `256` output tokens, `temperature = 0.0`),
+  `code-c1` hit `84.4%` per-token acceptance (`1.784` accepted / `2.114`
+  verified drafts/step, `175.3 ms/step`, `12.40` agg / `16.53` decode tok/s
+  warm; `10.40` / `13.55` cold from a fresh process with Linux page cache
+  dropped), yet `code-c1` decode (`16.53 tok/s`) barely beat `prose-c1`
+  (`15.93 tok/s`, `1.268 / 1.567 = 80.9%`, `165.1 ms/step`) because adaptive
+  verification capped `c1` at `~2.1` verified drafts/step. Measure marginal
+  NVMe expert-miss growth per additional verified row on `tp1` and `tp2` for
+  `code` versus `prose` (`c1` and `c4`): if consecutive high-acceptance code
+  tokens mostly reuse already-resident experts, a lower `c1` marginal row cost
+  or `DEAD_ROWS_TAU` (or a concurrency-aware offload row-cost schedule) should
+  raise `code-c1` committed tokens/step without regressing `prose-c1` or `c4`.
 - **Coupled `(seed, pos, vocab_id)` Gumbel-Max sampling and block-wise prefix
   verification for `temp > 0`.** When DSpark drafts greedily ($q(x_t) = 1$) and
   `tilelang_rejection.py` verifies at `temp = 1.0`, exact rejection sampling
