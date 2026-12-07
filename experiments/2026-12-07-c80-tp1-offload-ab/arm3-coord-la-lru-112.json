@@ -1,0 +1,14 @@
+{
+  "notes": "Arm 3: candidate-80 tp1 + coordinator + lookahead + windowed LRU-LFU (0.5) + 112 expert slots",
+  "extends": {
+    "config": "experiments/2026-10-26-spark-ds41f-candidate/candidate-80/tp1.json"
+  },
+  "set": {
+    "environment": {
+      "VLLM_DS41_EXPERT_COORDINATOR": "1",
+      "VLLM_DS41_EXPERT_LOOKAHEAD": "1",
+      "VLLM_DS41_EXPERT_LRU_WINDOW": "0.5",
+      "VLLM_DS41_EXPERT_SLOTS": "112"
+    }
+  }
+}
