@@ -1638,20 +1638,13 @@ def test_utility_dead_rows_and_zero_lag_online_observation():
     assert dead0.log_tau == pytest.approx(0.25)
 
     # End of step 0 records low confidences [0.15, ...], where utility cut = 0 -> 1 row.
-    mgr._stale_confidences[mgr._stale_idx].np[0] = np.array(
-        [0.15, 0.15, 0.15, 0.15, 0.15], dtype=np.float32
-    )
-    # Step 1 observes step 0's exact 1-row execution before recording step 1.
-    mgr.get_num_tokens({"r0": 6}, {"r0": [1, 2, 3, 4, 5]})
-    st = mgr._online_cost._stats.get(1)
-    assert st is not None
-    # Wait at least 5 ms so dt is within [0.005, 1.5] on step 2.
     import time as _time
 
     _time.sleep(0.008)
     mgr._stale_confidences[mgr._stale_idx].np[0] = np.array(
         [0.15, 0.15, 0.15, 0.15, 0.15], dtype=np.float32
     )
+    # Step 1 observes step 0's exact 1-row execution before recording step 1.
     mgr.get_num_tokens({"r0": 6}, {"r0": [1, 2, 3, 4, 5]})
     st = mgr._online_cost._stats.get(1)
     assert st is not None and st[0] >= 1.0

@@ -218,6 +218,16 @@ class DFlashSpeculator(DraftModelSpeculator):
             decode_query_lens={self.num_query_per_req: self.vllm_config.scheduler_config.max_num_seqs},
         )
 
+    def wants_context_cudagraph_capture(self) -> bool:
+        capture_context = getattr(getattr(self, "model", None), "capture_context_preparation", None)
+        if capture_context is None:
+            return False
+        if getattr(self.vllm_config.model_config, "enforce_eager", False):
+            return False
+        if self._initial_cudagraph_mode in (None, CUDAGraphMode.NONE):
+            return False
+        return os.environ.get("VLLM_DS41_DRAFT_CUDAGRAPH", "1") != "0"
+
     def capture(self) -> None:
         logger.info("Capturing model for %s speculator...", self._speculator_name)
         # Padded sample rows must not scatter into a live request during capture.
@@ -225,27 +235,32 @@ class DFlashSpeculator(DraftModelSpeculator):
         self.sample_pos.zero_()
         self.sample_idx_mapping.fill_(-1)
         assert self.query_cudagraph_manager is not None
-        # Capture runs dummy rows only: route none of them.
-        self._is_padding.fill_(True)
-        self._padding_live = 0
-        self.query_cudagraph_manager.capture(
-            self._generate_draft,
-            self.input_buffers,
-            self.block_tables,
-            self.attn_groups,
-            self.kv_cache_config,
-            self.max_model_len,
-            causal=self._group_causal,
-            progress_bar_desc=f"Capturing {self._speculator_name.lower()} CUDA graphs",
-            capture_attn_metadata=not self._full_cg_needs_attn_metadata_build,
-        )
-        if torch.cuda.is_available():
-            torch.accelerator.synchronize()
-            torch.accelerator.empty_cache()
-        # Only V4.1 DSpark supplies this hook. Other draft models retain their
-        # existing eager context path and graph policy.
+        if self.query_cudagraph_manager.needs_capture():
+            # Capture runs dummy rows only: route none of them.
+            self._is_padding.fill_(True)
+            self._padding_live = 0
+            self.query_cudagraph_manager.capture(
+                self._generate_draft,
+                self.input_buffers,
+                self.block_tables,
+                self.attn_groups,
+                self.kv_cache_config,
+                self.max_model_len,
+                causal=self._group_causal,
+                progress_bar_desc=f"Capturing {self._speculator_name.lower()} CUDA graphs",
+                capture_attn_metadata=not self._full_cg_needs_attn_metadata_build,
+            )
+            if torch.cuda.is_available():
+                torch.accelerator.synchronize()
+                torch.accelerator.empty_cache()
+        # Only V4.1 DSpark supplies this hook. Context preparation runs only
+        # dense main_proj + context KV projections (no routed MoE), so it can
+        # capture even when DSpark's routed experts are slot-cached.
         capture_context = getattr(self.model, "capture_context_preparation", None)
-        if capture_context is not None and self.query_cudagraph_manager.needs_capture():
+        if capture_context is not None and (
+            self.query_cudagraph_manager.needs_capture()
+            or self.wants_context_cudagraph_capture()
+        ):
             if self._context_preparer is not None:
                 close_fn = getattr(self._context_preparer, "close", None)
                 if callable(close_fn):

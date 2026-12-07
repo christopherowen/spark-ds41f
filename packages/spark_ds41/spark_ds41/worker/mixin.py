@@ -601,9 +601,17 @@ class SparkWorkerMixin:
                 getattr(spec_cfg, "draft_tensor_parallel_size", None) or default_tp
             )
             draft_tp = max(1, draft_tp)
-            draft_and_other = max(
-                int(1.0 * 1024**3), int((8.0 * 1024**3) // draft_tp)
-            )
+            offload_dspark = os.environ.get(
+                "VLLM_DS41_OFFLOAD_DSPARK", "0"
+            ).strip().lower() in ("1", "true", "yes", "on")
+            if offload_dspark:
+                draft_and_other = max(
+                    int(1.25 * 1024**3), int((2.0 * 1024**3) // draft_tp)
+                )
+            else:
+                draft_and_other = max(
+                    int(1.0 * 1024**3), int((8.0 * 1024**3) // draft_tp)
+                )
         else:
             draft_and_other = int(1.0 * 1024**3)
         raw_desired = int(total_model_bytes) + repack_and_ws + draft_and_other

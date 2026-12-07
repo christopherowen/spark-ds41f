@@ -2058,13 +2058,13 @@ class MoeExpertsV41Plan:
             intermediate,
         )
         self.num_slots = num_experts if num_slots is None else num_slots
-        if self.num_slots <= 0 or self.num_slots > num_experts:
+        self.slot_map = (
+            (self.num_slots != num_experts) if slot_map is None else bool(slot_map)
+        )
+        if self.num_slots <= 0 or (not self.slot_map and self.num_slots > num_experts):
             raise ValueError(
                 f"num_slots ({self.num_slots}) must be in 1..{num_experts}"
             )
-        self.slot_map = (
-            (self.num_slots < num_experts) if slot_map is None else bool(slot_map)
-        )
         self.narrow_codes = (
             (not self.slot_map) if narrow_codes is None else bool(narrow_codes)
         )

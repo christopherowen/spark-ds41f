@@ -11,6 +11,7 @@ include the future query tokens in the top-k indices for each query token.
 """
 
 import copy
+import os
 from collections.abc import Iterable
 
 import regex as re
@@ -375,13 +376,61 @@ class DSparkDeepseekV4Model(nn.Module):
             0 if getattr(config, "sample_from_anchor", True) else 1
         )
         draft_max_rows = vllm_config.scheduler_config.max_num_seqs * query_rows
-        for layer in self.layers:
+        for i, layer in enumerate(self.layers):
             router = getattr(layer.ffn.experts, "router", None)
             if hasattr(router, "max_rows"):
                 router.max_rows = draft_max_rows
             routed = getattr(layer.ffn.experts, "routed_experts", None)
             if routed is not None:
                 routed._router_max_rows = draft_max_rows
+
+        if os.environ.get("VLLM_DS41_OFFLOAD_DSPARK", "0").strip().lower() in (
+            "1",
+            "true",
+            "yes",
+            "on",
+        ):
+            from spark_ds41.expert_slots import GlobalExpertSlotPool
+
+            pool = GlobalExpertSlotPool.get_active_pool()
+            if pool is not None and pool.cache_dir is not None:
+                for i, layer in enumerate(self.layers):
+                    routed = getattr(layer.ffn.experts, "routed_experts", None)
+                    if routed is None:
+                        continue
+                    for pname in (
+                        "w13_weight",
+                        "w13_weight_scale",
+                        "w2_weight",
+                        "w2_weight_scale",
+                    ):
+                        param = getattr(routed, pname, None)
+                        if isinstance(param, nn.Parameter) and param.device.type != "cpu":
+                            old_dict = dict(param.__dict__)
+                            cpu_param = nn.Parameter(
+                                param.data.to("cpu"), requires_grad=False
+                            )
+                            cpu_param.__dict__.update(old_dict)
+                            setattr(routed, pname, cpu_param)
+                    routed.slot_cache_config = {
+                        "global_pool": pool,
+                        "pack_path": str(pool.cache_dir / f"dspark_layer_{i:03d}.bin"),
+                        "disk_cache": pool.disk_cache,
+                        "checkpoint_key": (
+                            f"{pool.model_tag}:{pool.revision}:"
+                            f"tp{pool.tp_size}:r{pool.tp_rank}:dspark{i}"
+                        ),
+                        "gate_module": getattr(layer.ffn, "gate", None),
+                        "initial_slot_count": 40,
+                        "nowait_decode": True,
+                        "background_write": True,
+                    }
+                logger.info(
+                    "Configured DSpark %d routed MoE layers to share GlobalExpertSlotPool "
+                    "(nowait_decode=True, dir=%s)",
+                    len(self.layers),
+                    pool.cache_dir,
+                )
 
         # Heads: final norm, and the Markov + confidence heads.
         # Loaded from the "final" MTP layer weights (mtp.*) in the target
@@ -1260,6 +1309,11 @@ class DSparkDeepseekV4ForCausalLM(nn.Module):
             first_layer.hc_attn_fn_broadcast = broadcast
         else:
             first_layer.hc_attn_fn_broadcast.copy_(broadcast)
+        from spark_ds41.expert_slots import GlobalExpertSlotPool
+
+        pool = GlobalExpertSlotPool.get_active_pool()
+        if pool is not None and pool.disk_cache is not None:
+            pool.disk_cache.loading_done()
 
     def _remap_dspark_name(self, name: str) -> str | None:
         """Map a checkpoint ``mtp.{i}.*`` name to this model's parameter path.

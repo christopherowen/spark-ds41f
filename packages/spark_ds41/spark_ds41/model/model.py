@@ -1667,19 +1667,21 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
         from spark_ds41.expert_slots import (
             ExpertDiskCache,
             ExpertPackMeta,
+            GlobalExpertSlotPool,
             compute_uma_slot_budget,
             plan_layer_slot_budgets,
             rank_experts_by_router_bias,
         )
 
-        expert_bytes = ExpertPackMeta.from_plan(
+        meta_template = ExpertPackMeta.from_plan(
             SimpleNamespace(
                 num_experts=num_experts,
                 hidden=int(qm0.hidden_size),
                 intermediate=int(qm0.intermediate_size),
                 block_N=128,
             )
-        ).expert_stride
+        )
+        expert_bytes = meta_template.expert_stride
 
         layer_indices = [idx for idx, _, _, _ in moe_entries]
         model_path_str = str(getattr(vllm_config.model_config, "model", "") or "")
@@ -1751,6 +1753,49 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
                 hotlist_mode,
             )
 
+        use_global_pool = os.getenv(
+            "VLLM_DS41_EXPERT_GLOBAL_POOL", "1"
+        ).strip().lower() not in ("0", "false", "no", "off")
+        global_slots_override = int(
+            os.getenv("VLLM_DS41_EXPERT_GLOBAL_SLOTS", "0") or 0
+        )
+        offload_dspark = os.getenv(
+            "VLLM_DS41_OFFLOAD_DSPARK", "0"
+        ).strip().lower() in ("1", "true", "yes", "on")
+
+        pool = None
+        if use_global_pool:
+            pool_total_slots = (
+                global_slots_override if global_slots_override > 0 else total_slot_budget
+            )
+            dspark_reserve = (
+                min(pool_total_slots // 8, 3 * 40) if offload_dspark else 0
+            )
+            init_target_budget = max(len(moe_entries), pool_total_slots - dspark_reserve)
+            budgets = plan_layer_slot_budgets(
+                layer_biases,
+                init_target_budget,
+                min_slots_per_layer=min(32, num_experts),
+                max_slots_per_layer=num_experts,
+                dynamic_slots_per_layer=dynamic_req,
+            )
+            pool = GlobalExpertSlotPool(
+                meta_template,
+                total_slots=pool_total_slots,
+                half_life_steps=half_life,
+                prefill_protect_rows=protect_rows,
+                disk_cache=disk_cache,
+                cache_dir=cache_dir,
+                model_tag=model_tag,
+                revision=revision,
+                tp_size=tp_size,
+                tp_rank=tp_rank,
+                allocate_on_init=False,
+            )
+            GlobalExpertSlotPool.set_active_pool(pool)
+        else:
+            GlobalExpertSlotPool.set_active_pool(None)
+
         for (layer_idx, _, routed, _), bias, (num_slots, static_slots) in zip(
             moe_entries, layer_biases, budgets
         ):
@@ -1768,6 +1813,8 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
             else:
                 initial_experts = rank_experts_by_router_bias(bias)[:num_slots]
             routed.slot_cache_config = {
+                "global_pool": pool,
+                "initial_slot_count": int(num_slots),
                 "num_slots": int(num_slots),
                 "static_slots": int(static_slots),
                 "initial_experts": initial_experts,
@@ -1784,12 +1831,13 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
         slot_counts = [n for n, _ in budgets]
         logger.info(
             "Configured DS4.1 expert slot cache across %d MoE layers (E=%d, tp=%d/%d, "
-            "total_slots=%d, min=%d, max=%d, dynamic_req=%d, dir=%s)",
+            "mode=%s, total_slots=%d, init_min=%d, init_max=%d, dynamic_req=%d, dir=%s)",
             len(moe_entries),
             num_experts,
             tp_rank,
             tp_size,
-            sum(slot_counts),
+            "global_pool" if pool is not None else "per_layer",
+            pool.total_slots if pool is not None else sum(slot_counts),
             min(slot_counts),
             max(slot_counts),
             dynamic_req,

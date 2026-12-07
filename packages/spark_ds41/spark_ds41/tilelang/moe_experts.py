@@ -210,8 +210,17 @@ class TileLangExperts(mk.FusedMoEExpertsModular):
         if max_rows is None:
             max_rows = getattr(layer, "_router_max_rows", None)
         slot_cfg = getattr(layer, "slot_cache_config", None)
+        global_pool = slot_cfg.get("global_pool") if slot_cfg is not None else None
         plan_kw = (
-            {"num_slots": int(slot_cfg["num_slots"]), "narrow_codes": False}
+            {
+                "num_slots": int(
+                    global_pool.total_slots
+                    if global_pool is not None
+                    else slot_cfg["num_slots"]
+                ),
+                "narrow_codes": False,
+                "slot_map": True,
+            }
             if slot_cfg is not None
             else {}
         )
@@ -236,14 +245,67 @@ class TileLangExperts(mk.FusedMoEExpertsModular):
                 ExpertDiskCache,
                 ExpertPackMeta,
                 ExpertSlotCache,
+                rank_experts_by_router_bias,
             )
 
             meta = ExpertPackMeta.from_plan(self._plan)
             pack_path = Path(slot_cfg["pack_path"])
             router_bias = slot_cfg.get("router_bias")
             if router_bias is None:
-                router_bias = getattr(layer, "e_score_correction_bias", None)
+                gate_mod = slot_cfg.get("gate_module")
+                if gate_mod is not None:
+                    router_bias = getattr(gate_mod, "e_score_correction_bias", None)
+                if router_bias is None:
+                    router_bias = getattr(layer, "e_score_correction_bias", None)
             disk_cache = slot_cfg.get("disk_cache")
+            if global_pool is not None:
+                init_exps = slot_cfg.get("initial_experts")
+                init_cnt = int(slot_cfg.get("initial_slot_count", 0))
+                if init_exps is None and router_bias is not None and init_cnt > 0:
+                    init_exps = rank_experts_by_router_bias(router_bias)[:init_cnt]
+                own_disk_cache = disk_cache is None
+                if own_disk_cache:
+                    disk_cache = ExpertDiskCache(pack_path.parent)
+                was_cpu = w13.device.type == "cpu"
+                self._slot_cache = disk_cache.build_or_load_pooled_layer(
+                    global_pool,
+                    str(pack_path),
+                    meta,
+                    self._plan,
+                    w13,
+                    layer.w13_weight_scale,
+                    w2,
+                    layer.w2_weight_scale,
+                    initial_experts=init_exps,
+                    initial_slot_count=init_cnt,
+                    nowait_decode=bool(slot_cfg.get("nowait_decode", False)),
+                    checkpoint_key=str(slot_cfg.get("checkpoint_key", "")),
+                    spot_check_seed=slot_cfg.get("spot_check_seed"),
+                    background_write=bool(
+                        slot_cfg.get("background_write", not own_disk_cache)
+                    ),
+                )
+                del w13, w2
+                if own_disk_cache:
+                    disk_cache.loading_done()
+                replace_parameter(layer, "w13_weight", self._slot_cache.w13_tiles)
+                replace_parameter(layer, "w13_weight_scale", self._slot_cache.w13_codes)
+                replace_parameter(layer, "w2_weight", self._slot_cache.w2_tiles)
+                replace_parameter(layer, "w2_weight_scale", self._slot_cache.w2_codes)
+                self._tails = (self._slot_cache.w13_tails, self._slot_cache.w2_tails)
+                self._bases = (self._slot_cache.w13_base, self._slot_cache.w2_base)
+                self._codes_2bit = (None, None)
+                self._narrow = (None, None)
+                self.quant_config._w1.scale = layer.w13_weight_scale
+                self.quant_config._w2.scale = layer.w2_weight_scale
+                torch.cuda.empty_cache()
+                if was_cpu:
+                    import gc
+                    from spark_ds41.worker.mem_utils import trim_host_heap
+
+                    gc.collect()
+                    trim_host_heap()
+                return
             is_legacy_headerless = (
                 pack_path.is_file()
                 and pack_path.stat().st_size == meta.num_experts * meta.expert_stride

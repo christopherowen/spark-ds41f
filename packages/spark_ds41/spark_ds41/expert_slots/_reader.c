@@ -43,12 +43,18 @@
 #define ABI_VERSION 1
 #define RING_DEPTH 1024u
 #define PACK_HEADER_BYTES 4096u
+#define MAX_POOL_FILES 128u
+#define POOL_CHUNK_TARGET (384ull * 1024ull * 1024ull)
 
 enum {
     KIND_W13_TILES = 1u,
     KIND_W13_META = 2u,
     KIND_W2_TILES = 3u,
-    KIND_W2_META = 4u
+    KIND_W2_META = 4u,
+    KIND_BG_W13_TILES = 5u,
+    KIND_BG_W13_META = 6u,
+    KIND_BG_W2_TILES = 7u,
+    KIND_BG_W2_META = 8u
 };
 
 enum {
@@ -103,10 +109,26 @@ typedef struct {
 
     unsigned pending_w13;
     unsigned pending_w2;
+    unsigned pending_bg;
+
+    bool is_pool;
+    int pool_fds[MAX_POOL_FILES];
+    size_t pool_header_bytes[MAX_POOL_FILES];
+    unsigned pool_num_experts[MAX_POOL_FILES];
+    unsigned pool_file_count;
+    unsigned w13_spc;
+    unsigned w13_chunks;
+    unsigned w2_spc;
+    unsigned w2_chunks;
+    unsigned meta_spc;
+    unsigned meta_chunks;
+    uint8_t *slot_ready;
+    uint8_t *slot_bg_rem;
 
     uint64_t total_bytes_read;
     uint64_t w13_bytes_read;
     uint64_t w2_bytes_read;
+    uint64_t bg_bytes_read;
     uint64_t w13_wait_ns;
     uint64_t w2_wait_ns;
     uint64_t submissions;
@@ -123,6 +145,27 @@ typedef struct {
 static int cmp_expert_slot_req(const void *a, const void *b) {
     const expert_slot_req_t *ra = (const expert_slot_req_t *)a;
     const expert_slot_req_t *rb = (const expert_slot_req_t *)b;
+    if (ra->expert != rb->expert) {
+        return (ra->expert < rb->expert) ? -1 : 1;
+    }
+    if (ra->dyn_slot != rb->dyn_slot) {
+        return (ra->dyn_slot < rb->dyn_slot) ? -1 : 1;
+    }
+    return 0;
+}
+
+typedef struct {
+    int32_t file_idx;
+    int32_t expert;
+    int32_t dyn_slot;
+} pool_slot_req_t;
+
+static int cmp_pool_slot_req(const void *a, const void *b) {
+    const pool_slot_req_t *ra = (const pool_slot_req_t *)a;
+    const pool_slot_req_t *rb = (const pool_slot_req_t *)b;
+    if (ra->file_idx != rb->file_idx) {
+        return (ra->file_idx < rb->file_idx) ? -1 : 1;
+    }
     if (ra->expert != rb->expert) {
         return (ra->expert < rb->expert) ? -1 : 1;
     }
@@ -171,6 +214,106 @@ static inline void cpu_relax_spin(void) {
 #endif
 }
 
+static int consume_cqe(
+    expert_slot_reader_t *r,
+    struct io_uring_cqe *cqe,
+    char *err_buf,
+    size_t err_cap
+) {
+    int32_t res = cqe->res;
+    uint64_t tag = cqe->user_data;
+    io_uring_cqe_seen(&r->ring, cqe);
+
+    unsigned kind = (unsigned)(tag >> 32);
+    unsigned d = (unsigned)(tag & 0xFFFFFFFFu);
+    if (res < 0) {
+        snprintf(
+            err_buf,
+            err_cap,
+            "io_uring read failed (kind=%u, slot=%u): %s",
+            kind,
+            d,
+            strerror(-res)
+        );
+        if (kind == KIND_W13_TILES || kind == KIND_W13_META) {
+            if (r->pending_w13 > 0) r->pending_w13--;
+        } else if (kind == KIND_W2_TILES || kind == KIND_W2_META) {
+            if (r->pending_w2 > 0) r->pending_w2--;
+        } else {
+            if (r->pending_bg > 0) r->pending_bg--;
+            if (r->slot_bg_rem != NULL && d < r->dynamic_slots && r->slot_bg_rem[d] > 0) {
+                r->slot_bg_rem[d]--;
+            }
+        }
+        return -1;
+    }
+
+    size_t expected = 0;
+    bool is_bg = false;
+    if (kind == KIND_W13_TILES) {
+        expected = r->w13_tiles_slot_bytes;
+        if (r->pending_w13 > 0) r->pending_w13--;
+        r->w13_bytes_read += (uint64_t)res;
+    } else if (kind == KIND_W13_META) {
+        expected = r->w13_meta_aligned_bytes;
+        scatter_w13_meta(r, d);
+        if (r->pending_w13 > 0) r->pending_w13--;
+        r->w13_bytes_read += (uint64_t)res;
+    } else if (kind == KIND_W2_TILES) {
+        expected = r->w2_tiles_slot_bytes;
+        if (r->pending_w2 > 0) r->pending_w2--;
+        r->w2_bytes_read += (uint64_t)res;
+    } else if (kind == KIND_W2_META) {
+        expected = r->w2_meta_aligned_bytes;
+        scatter_w2_meta(r, d);
+        if (r->pending_w2 > 0) r->pending_w2--;
+        r->w2_bytes_read += (uint64_t)res;
+    } else if (kind == KIND_BG_W13_TILES) {
+        expected = r->w13_tiles_slot_bytes;
+        is_bg = true;
+    } else if (kind == KIND_BG_W13_META) {
+        expected = r->w13_meta_aligned_bytes;
+        scatter_w13_meta(r, d);
+        is_bg = true;
+    } else if (kind == KIND_BG_W2_TILES) {
+        expected = r->w2_tiles_slot_bytes;
+        is_bg = true;
+    } else if (kind == KIND_BG_W2_META) {
+        expected = r->w2_meta_aligned_bytes;
+        scatter_w2_meta(r, d);
+        is_bg = true;
+    } else {
+        snprintf(err_buf, err_cap, "unknown io_uring tag kind=%u", kind);
+        return -1;
+    }
+
+    if (is_bg) {
+        if (r->pending_bg > 0) r->pending_bg--;
+        r->bg_bytes_read += (uint64_t)res;
+        if (r->slot_bg_rem != NULL && d < r->dynamic_slots && r->slot_bg_rem[d] > 0) {
+            r->slot_bg_rem[d]--;
+            if (r->slot_bg_rem[d] == 0 && r->slot_ready != NULL) {
+                __atomic_store_n(&r->slot_ready[d], 1u, __ATOMIC_RELEASE);
+            }
+        }
+    }
+
+    r->total_bytes_read += (uint64_t)res;
+    if ((size_t)res != expected) {
+        snprintf(
+            err_buf,
+            err_cap,
+            "short io_uring read (kind=%u, slot=%u): got %d bytes, expected %zu",
+            kind,
+            d,
+            res,
+            expected
+        );
+        return -1;
+    }
+    return 0;
+}
+
 static int reap_one_cqe(expert_slot_reader_t *r, char *err_buf, size_t err_cap) {
     struct io_uring_cqe *cqe = NULL;
     int ret = -EAGAIN;
@@ -191,67 +334,7 @@ static int reap_one_cqe(expert_slot_reader_t *r, char *err_buf, size_t err_cap) 
         snprintf(err_buf, err_cap, "io_uring_wait_cqe failed: %s", strerror(-ret));
         return -1;
     }
-    int32_t res = cqe->res;
-    uint64_t tag = cqe->user_data;
-    io_uring_cqe_seen(&r->ring, cqe);
-
-    unsigned kind = (unsigned)(tag >> 32);
-    unsigned d = (unsigned)(tag & 0xFFFFFFFFu);
-    if (res < 0) {
-        snprintf(
-            err_buf,
-            err_cap,
-            "io_uring read failed (kind=%u, slot=%u): %s",
-            kind,
-            d,
-            strerror(-res)
-        );
-        if (kind == KIND_W13_TILES || kind == KIND_W13_META) {
-            if (r->pending_w13 > 0) r->pending_w13--;
-        } else {
-            if (r->pending_w2 > 0) r->pending_w2--;
-        }
-        return -1;
-    }
-
-    size_t expected = 0;
-    if (kind == KIND_W13_TILES) {
-        expected = r->w13_tiles_slot_bytes;
-        if (r->pending_w13 > 0) r->pending_w13--;
-        r->w13_bytes_read += (uint64_t)res;
-    } else if (kind == KIND_W13_META) {
-        expected = r->w13_meta_aligned_bytes;
-        scatter_w13_meta(r, d);
-        if (r->pending_w13 > 0) r->pending_w13--;
-        r->w13_bytes_read += (uint64_t)res;
-    } else if (kind == KIND_W2_TILES) {
-        expected = r->w2_tiles_slot_bytes;
-        if (r->pending_w2 > 0) r->pending_w2--;
-        r->w2_bytes_read += (uint64_t)res;
-    } else if (kind == KIND_W2_META) {
-        expected = r->w2_meta_aligned_bytes;
-        scatter_w2_meta(r, d);
-        if (r->pending_w2 > 0) r->pending_w2--;
-        r->w2_bytes_read += (uint64_t)res;
-    } else {
-        snprintf(err_buf, err_cap, "unknown io_uring tag kind=%u", kind);
-        return -1;
-    }
-
-    r->total_bytes_read += (uint64_t)res;
-    if ((size_t)res != expected) {
-        snprintf(
-            err_buf,
-            err_cap,
-            "short io_uring read (kind=%u, slot=%u): got %d bytes, expected %zu",
-            kind,
-            d,
-            res,
-            expected
-        );
-        return -1;
-    }
-    return 0;
+    return consume_cqe(r, cqe, err_buf, err_cap);
 }
 
 static void prep_slot_sqe(
@@ -275,13 +358,35 @@ static void prep_slot_sqe(
     sqe->user_data = user_data;
 }
 
+static void prep_pool_sqe(
+    expert_slot_reader_t *r,
+    struct io_uring_sqe *sqe,
+    unsigned file_idx,
+    void *buf,
+    size_t nbytes,
+    off_t offset,
+    unsigned buf_index,
+    uint64_t user_data
+) {
+    int fd = r->files_registered ? (int)file_idx : r->pool_fds[file_idx];
+    if (r->buffers_registered) {
+        io_uring_prep_read_fixed(sqe, fd, buf, (unsigned)nbytes, offset, (int)buf_index);
+    } else {
+        io_uring_prep_read(sqe, fd, buf, (unsigned)nbytes, offset);
+    }
+    if (r->files_registered) {
+        sqe->flags |= IOSQE_FIXED_FILE;
+    }
+    sqe->user_data = user_data;
+}
+
 static void reader_close(expert_slot_reader_t *r) {
     if (r == NULL) {
         return;
     }
     if (r->ring_ready) {
         char err_buf[256];
-        while (r->pending_w13 > 0 || r->pending_w2 > 0) {
+        while (r->pending_w13 > 0 || r->pending_w2 > 0 || r->pending_bg > 0) {
             if (reap_one_cqe(r, err_buf, sizeof(err_buf)) < 0) {
                 break;
             }
@@ -301,6 +406,18 @@ static void reader_close(expert_slot_reader_t *r) {
         close(r->fd);
         r->fd = -1;
     }
+    if (r->is_pool) {
+        for (unsigned i = 0; i < r->pool_file_count; i++) {
+            if (r->pool_fds[i] >= 0) {
+                close(r->pool_fds[i]);
+                r->pool_fds[i] = -1;
+            }
+        }
+        r->pool_file_count = 0;
+    }
+    free(r->slot_bg_rem);
+    r->slot_bg_rem = NULL;
+    r->slot_ready = NULL;
     free(r->iovecs);
     r->iovecs = NULL;
 }
@@ -320,7 +437,7 @@ static expert_slot_reader_t *get_reader(PyObject *capsule) {
     if (r == NULL) {
         return NULL;
     }
-    if (!r->ring_ready || r->fd < 0) {
+    if (!r->ring_ready || (!r->is_pool && r->fd < 0)) {
         PyErr_SetString(PyExc_RuntimeError, "expert slot reader is closed");
         return NULL;
     }
@@ -754,16 +871,18 @@ static PyObject *py_stats(PyObject *self, PyObject *args) {
         return NULL;
     }
     return Py_BuildValue(
-        "{s:O,s:O,s:O,s:I,s:I,s:K,s:K,s:K,s:K,s:K,s:K,s:K,s:K,s:K,s:K}",
+        "{s:O,s:O,s:O,s:I,s:I,s:I,s:K,s:K,s:K,s:K,s:K,s:K,s:K,s:K,s:K,s:K,s:K}",
         "o_direct", r->o_direct ? Py_True : Py_False,
         "buffers_registered", r->buffers_registered ? Py_True : Py_False,
         "files_registered", r->files_registered ? Py_True : Py_False,
         "pending_w13", r->pending_w13,
         "pending_w2", r->pending_w2,
+        "pending_bg", r->pending_bg,
         "header_bytes", (unsigned long long)r->header_bytes,
         "total_bytes_read", (unsigned long long)r->total_bytes_read,
         "w13_bytes_read", (unsigned long long)r->w13_bytes_read,
         "w2_bytes_read", (unsigned long long)r->w2_bytes_read,
+        "bg_bytes_read", (unsigned long long)r->bg_bytes_read,
         "w13_wait_ns", (unsigned long long)r->w13_wait_ns,
         "w2_wait_ns", (unsigned long long)r->w2_wait_ns,
         "submissions", (unsigned long long)r->submissions,
@@ -771,6 +890,554 @@ static PyObject *py_stats(PyObject *self, PyObject *args) {
         "lba_ordered_submissions", (unsigned long long)r->lba_ordered_submissions,
         "contiguous_slot_pairs", (unsigned long long)r->contiguous_slot_pairs
     );
+}
+
+static PyObject *py_open_pool_reader(PyObject *self, PyObject *args) {
+    (void)self;
+    unsigned total_slots = 0;
+
+    unsigned long long w13_tiles_ptr = 0;
+    Py_ssize_t w13_tiles_slot_bytes = 0;
+    unsigned long long w13_codes_ptr = 0;
+    Py_ssize_t w13_codes_slot_bytes = 0;
+    unsigned long long w13_tails_ptr = 0;
+    Py_ssize_t w13_tails_slot_bytes = 0;
+    unsigned long long w13_base_ptr = 0;
+    Py_ssize_t w13_base_slot_bytes = 0;
+    Py_ssize_t w13_meta_aligned_bytes = 0;
+
+    unsigned long long w2_tiles_ptr = 0;
+    Py_ssize_t w2_tiles_slot_bytes = 0;
+    unsigned long long w2_codes_ptr = 0;
+    Py_ssize_t w2_codes_slot_bytes = 0;
+    unsigned long long w2_tails_ptr = 0;
+    Py_ssize_t w2_tails_slot_bytes = 0;
+    unsigned long long w2_base_ptr = 0;
+    Py_ssize_t w2_base_slot_bytes = 0;
+    Py_ssize_t w2_meta_aligned_bytes = 0;
+
+    unsigned long long meta_staging_ptr = 0;
+    unsigned long long slot_ready_ptr = 0;
+
+    if (!PyArg_ParseTuple(
+            args,
+            "IKnKnKnKnnKnKnKnKnnKK",
+            &total_slots,
+            &w13_tiles_ptr,
+            &w13_tiles_slot_bytes,
+            &w13_codes_ptr,
+            &w13_codes_slot_bytes,
+            &w13_tails_ptr,
+            &w13_tails_slot_bytes,
+            &w13_base_ptr,
+            &w13_base_slot_bytes,
+            &w13_meta_aligned_bytes,
+            &w2_tiles_ptr,
+            &w2_tiles_slot_bytes,
+            &w2_codes_ptr,
+            &w2_codes_slot_bytes,
+            &w2_tails_ptr,
+            &w2_tails_slot_bytes,
+            &w2_base_ptr,
+            &w2_base_slot_bytes,
+            &w2_meta_aligned_bytes,
+            &meta_staging_ptr,
+            &slot_ready_ptr
+        )) {
+        return NULL;
+    }
+
+    expert_slot_reader_t *r = (expert_slot_reader_t *)calloc(1, sizeof(*r));
+    if (r == NULL) {
+        return PyErr_NoMemory();
+    }
+    r->fd = -1;
+    r->is_pool = true;
+    for (unsigned i = 0; i < MAX_POOL_FILES; i++) {
+        r->pool_fds[i] = -1;
+    }
+    r->static_slots = 0;
+    r->dynamic_slots = total_slots;
+
+    r->w13_tiles_slot_bytes = (size_t)w13_tiles_slot_bytes;
+    r->w13_codes_slot_bytes = (size_t)w13_codes_slot_bytes;
+    r->w13_tails_slot_bytes = (size_t)w13_tails_slot_bytes;
+    r->w13_base_slot_bytes = (size_t)w13_base_slot_bytes;
+    r->w13_meta_aligned_bytes = (size_t)w13_meta_aligned_bytes;
+    r->w13_role_bytes = r->w13_tiles_slot_bytes + r->w13_meta_aligned_bytes;
+
+    r->w2_tiles_slot_bytes = (size_t)w2_tiles_slot_bytes;
+    r->w2_codes_slot_bytes = (size_t)w2_codes_slot_bytes;
+    r->w2_tails_slot_bytes = (size_t)w2_tails_slot_bytes;
+    r->w2_base_slot_bytes = (size_t)w2_base_slot_bytes;
+    r->w2_meta_aligned_bytes = (size_t)w2_meta_aligned_bytes;
+    r->w2_role_bytes = r->w2_tiles_slot_bytes + r->w2_meta_aligned_bytes;
+
+    r->expert_stride = r->w13_role_bytes + r->w2_role_bytes;
+    r->meta_slot_stride = r->w13_meta_aligned_bytes + r->w2_meta_aligned_bytes;
+
+    r->w13_tiles_base = (char *)(uintptr_t)w13_tiles_ptr;
+    r->w13_codes_base = (char *)(uintptr_t)w13_codes_ptr;
+    r->w13_tails_base = w13_tails_ptr ? (char *)(uintptr_t)w13_tails_ptr : NULL;
+    r->w13_base_base = (char *)(uintptr_t)w13_base_ptr;
+
+    r->w2_tiles_base = (char *)(uintptr_t)w2_tiles_ptr;
+    r->w2_codes_base = (char *)(uintptr_t)w2_codes_ptr;
+    r->w2_tails_base = w2_tails_ptr ? (char *)(uintptr_t)w2_tails_ptr : NULL;
+    r->w2_base_base = (char *)(uintptr_t)w2_base_ptr;
+
+    r->meta_staging = (char *)(uintptr_t)meta_staging_ptr;
+    r->slot_ready = slot_ready_ptr ? (uint8_t *)(uintptr_t)slot_ready_ptr : NULL;
+    if (total_slots > 0) {
+        r->slot_bg_rem = (uint8_t *)calloc(total_slots, sizeof(uint8_t));
+        if (r->slot_bg_rem == NULL) {
+            free(r);
+            return PyErr_NoMemory();
+        }
+    }
+
+    int ret = io_uring_queue_init(RING_DEPTH, &r->ring, 0);
+    if (ret < 0) {
+        free(r->slot_bg_rem);
+        free(r);
+        errno = -ret;
+        return PyErr_SetFromErrno(PyExc_OSError);
+    }
+    r->ring_ready = true;
+
+    if (io_uring_register_files_sparse(&r->ring, MAX_POOL_FILES) == 0) {
+        r->files_registered = true;
+    }
+
+    if (total_slots > 0) {
+        size_t w13_spc_sz = POOL_CHUNK_TARGET / (r->w13_tiles_slot_bytes ? r->w13_tiles_slot_bytes : 1u);
+        size_t w2_spc_sz = POOL_CHUNK_TARGET / (r->w2_tiles_slot_bytes ? r->w2_tiles_slot_bytes : 1u);
+        size_t meta_spc_sz = POOL_CHUNK_TARGET / (r->meta_slot_stride ? r->meta_slot_stride : 1u);
+        r->w13_spc = (unsigned)(w13_spc_sz > 0 ? w13_spc_sz : 1u);
+        r->w2_spc = (unsigned)(w2_spc_sz > 0 ? w2_spc_sz : 1u);
+        r->meta_spc = (unsigned)(meta_spc_sz > 0 ? meta_spc_sz : 1u);
+        r->w13_chunks = (total_slots + r->w13_spc - 1u) / r->w13_spc;
+        r->w2_chunks = (total_slots + r->w2_spc - 1u) / r->w2_spc;
+        r->meta_chunks = (total_slots + r->meta_spc - 1u) / r->meta_spc;
+
+        unsigned iov_count = r->w13_chunks + r->w2_chunks + r->meta_chunks;
+        if (iov_count <= 1024u) {
+            r->iovecs = (struct iovec *)calloc(iov_count, sizeof(struct iovec));
+            if (r->iovecs == NULL) {
+                reader_close(r);
+                free(r);
+                return PyErr_NoMemory();
+            }
+            r->iovec_count = iov_count;
+            unsigned idx = 0;
+            for (unsigned c = 0; c < r->w13_chunks; c++) {
+                unsigned s0 = c * r->w13_spc;
+                unsigned cnt = total_slots - s0;
+                if (cnt > r->w13_spc) cnt = r->w13_spc;
+                r->iovecs[idx].iov_base = r->w13_tiles_base + (size_t)s0 * r->w13_tiles_slot_bytes;
+                r->iovecs[idx].iov_len = (size_t)cnt * r->w13_tiles_slot_bytes;
+                idx++;
+            }
+            for (unsigned c = 0; c < r->w2_chunks; c++) {
+                unsigned s0 = c * r->w2_spc;
+                unsigned cnt = total_slots - s0;
+                if (cnt > r->w2_spc) cnt = r->w2_spc;
+                r->iovecs[idx].iov_base = r->w2_tiles_base + (size_t)s0 * r->w2_tiles_slot_bytes;
+                r->iovecs[idx].iov_len = (size_t)cnt * r->w2_tiles_slot_bytes;
+                idx++;
+            }
+            for (unsigned c = 0; c < r->meta_chunks; c++) {
+                unsigned s0 = c * r->meta_spc;
+                unsigned cnt = total_slots - s0;
+                if (cnt > r->meta_spc) cnt = r->meta_spc;
+                r->iovecs[idx].iov_base = r->meta_staging + (size_t)s0 * r->meta_slot_stride;
+                r->iovecs[idx].iov_len = (size_t)cnt * r->meta_slot_stride;
+                idx++;
+            }
+            if (io_uring_register_buffers(&r->ring, r->iovecs, iov_count) == 0) {
+                r->buffers_registered = true;
+            }
+        }
+    }
+
+    PyObject *cap = PyCapsule_New(r, READER_CAPSULE, capsule_destructor);
+    if (cap == NULL) {
+        reader_close(r);
+        free(r);
+        return NULL;
+    }
+    return cap;
+}
+
+static PyObject *py_register_pool_file(PyObject *self, PyObject *args) {
+    (void)self;
+    PyObject *capsule = NULL;
+    const char *path = NULL;
+    unsigned num_experts = 0;
+    if (!PyArg_ParseTuple(args, "OsI", &capsule, &path, &num_experts)) {
+        return NULL;
+    }
+    expert_slot_reader_t *r = get_reader(capsule);
+    if (r == NULL) {
+        return NULL;
+    }
+    if (!r->is_pool) {
+        PyErr_SetString(PyExc_RuntimeError, "register_pool_file requires a pool reader");
+        return NULL;
+    }
+    if (r->pool_file_count >= MAX_POOL_FILES) {
+        PyErr_SetString(PyExc_RuntimeError, "exceeded MAX_POOL_FILES in pool reader");
+        return NULL;
+    }
+
+    bool used_odirect = false;
+    int fd = open(path, O_RDONLY | O_DIRECT | O_CLOEXEC);
+    if (fd >= 0) {
+        used_odirect = true;
+    } else if (errno == EINVAL) {
+        fd = open(path, O_RDONLY | O_CLOEXEC);
+        if (fd < 0) {
+            return PyErr_SetFromErrnoWithFilename(PyExc_OSError, path);
+        }
+    } else {
+        return PyErr_SetFromErrnoWithFilename(PyExc_OSError, path);
+    }
+
+    unsigned fidx = r->pool_file_count;
+    r->pool_fds[fidx] = fd;
+    r->pool_num_experts[fidx] = num_experts;
+    if (fidx == 0) {
+        r->o_direct = used_odirect;
+    } else if (!used_odirect) {
+        r->o_direct = false;
+    }
+
+    struct stat st;
+    r->pool_header_bytes[fidx] = 0;
+    if (fstat(fd, &st) == 0) {
+        size_t body_bytes = (size_t)num_experts * r->expert_stride;
+        if ((size_t)st.st_size == (size_t)PACK_HEADER_BYTES + body_bytes) {
+            r->pool_header_bytes[fidx] = (size_t)PACK_HEADER_BYTES;
+        }
+    }
+    if (r->files_registered) {
+        if (io_uring_register_files_update(&r->ring, fidx, &fd, 1) < 0) {
+            io_uring_unregister_files(&r->ring);
+            r->files_registered = false;
+        }
+    }
+    r->pool_file_count++;
+    return PyLong_FromUnsignedLong(fidx);
+}
+
+static PyObject *py_submit_pool_reads(PyObject *self, PyObject *args) {
+    (void)self;
+    PyObject *capsule = NULL;
+    Py_buffer files_buf = {0};
+    Py_buffer experts_buf = {0};
+    Py_buffer slots_buf = {0};
+    int is_background = 0;
+
+    if (!PyArg_ParseTuple(
+            args,
+            "Oy*y*y*|p",
+            &capsule,
+            &files_buf,
+            &experts_buf,
+            &slots_buf,
+            &is_background
+        )) {
+        return NULL;
+    }
+    expert_slot_reader_t *r = get_reader(capsule);
+    if (r == NULL) {
+        PyBuffer_Release(&files_buf);
+        PyBuffer_Release(&experts_buf);
+        PyBuffer_Release(&slots_buf);
+        return NULL;
+    }
+    if (!r->is_pool) {
+        PyBuffer_Release(&files_buf);
+        PyBuffer_Release(&experts_buf);
+        PyBuffer_Release(&slots_buf);
+        PyErr_SetString(PyExc_RuntimeError, "submit_pool_reads requires a pool reader");
+        return NULL;
+    }
+    if (files_buf.len != experts_buf.len || experts_buf.len != slots_buf.len ||
+        (experts_buf.len % (Py_ssize_t)sizeof(int32_t)) != 0) {
+        PyBuffer_Release(&files_buf);
+        PyBuffer_Release(&experts_buf);
+        PyBuffer_Release(&slots_buf);
+        PyErr_SetString(PyExc_ValueError, "file_indices, experts, and slots must be equal-length int32 buffers");
+        return NULL;
+    }
+
+    unsigned count = (unsigned)(experts_buf.len / (Py_ssize_t)sizeof(int32_t));
+    const int32_t *fidxs = (const int32_t *)files_buf.buf;
+    const int32_t *experts = (const int32_t *)experts_buf.buf;
+    const int32_t *slots = (const int32_t *)slots_buf.buf;
+
+    pool_slot_req_t *reqs = NULL;
+    if (count > 0) {
+        reqs = (pool_slot_req_t *)malloc((size_t)count * sizeof(pool_slot_req_t));
+        if (reqs == NULL) {
+            PyBuffer_Release(&files_buf);
+            PyBuffer_Release(&experts_buf);
+            PyBuffer_Release(&slots_buf);
+            return PyErr_NoMemory();
+        }
+    }
+    for (unsigned i = 0; i < count; i++) {
+        if (fidxs[i] < 0 || (unsigned)fidxs[i] >= r->pool_file_count || r->pool_fds[fidxs[i]] < 0) {
+            free(reqs);
+            PyBuffer_Release(&files_buf);
+            PyBuffer_Release(&experts_buf);
+            PyBuffer_Release(&slots_buf);
+            PyErr_Format(PyExc_ValueError, "pool file_idx %d out of range", fidxs[i]);
+            return NULL;
+        }
+        unsigned max_e = r->pool_num_experts[fidxs[i]];
+        if (experts[i] < 0 || (unsigned)experts[i] >= max_e) {
+            free(reqs);
+            PyBuffer_Release(&files_buf);
+            PyBuffer_Release(&experts_buf);
+            PyBuffer_Release(&slots_buf);
+            PyErr_Format(PyExc_ValueError, "expert id %d out of range 0..%u", experts[i], max_e);
+            return NULL;
+        }
+        if (slots[i] < 0 || (unsigned)slots[i] >= r->dynamic_slots) {
+            free(reqs);
+            PyBuffer_Release(&files_buf);
+            PyBuffer_Release(&experts_buf);
+            PyBuffer_Release(&slots_buf);
+            PyErr_Format(PyExc_ValueError, "global slot %d out of range 0..%u", slots[i], r->dynamic_slots);
+            return NULL;
+        }
+        reqs[i].file_idx = fidxs[i];
+        reqs[i].expert = experts[i];
+        reqs[i].dyn_slot = slots[i];
+    }
+    if (count > 1) {
+        qsort(reqs, (size_t)count, sizeof(pool_slot_req_t), cmp_pool_slot_req);
+    }
+
+    char err_buf[256] = {0};
+    int err = 0;
+    unsigned k_w13_t = is_background ? KIND_BG_W13_TILES : KIND_W13_TILES;
+    unsigned k_w13_m = is_background ? KIND_BG_W13_META : KIND_W13_META;
+    unsigned k_w2_t = is_background ? KIND_BG_W2_TILES : KIND_W2_TILES;
+    unsigned k_w2_m = is_background ? KIND_BG_W2_META : KIND_W2_META;
+
+    Py_BEGIN_ALLOW_THREADS
+    if (is_background) {
+        for (unsigned i = 0; i < count; i++) {
+            unsigned d = (unsigned)reqs[i].dyn_slot;
+            if (r->slot_ready != NULL) {
+                __atomic_store_n(&r->slot_ready[d], 0u, __ATOMIC_RELEASE);
+            }
+            if (r->slot_bg_rem != NULL) {
+                r->slot_bg_rem[d] = 4u;
+            }
+        }
+    }
+
+    for (unsigned i = 0; i < count && err == 0; i++) {
+        while (r->pending_w13 + r->pending_w2 + r->pending_bg + 2u > RING_DEPTH) {
+            io_uring_submit(&r->ring);
+            if (reap_one_cqe(r, err_buf, sizeof(err_buf)) < 0) {
+                err = -1;
+                break;
+            }
+        }
+        if (err < 0) break;
+
+        unsigned f = (unsigned)reqs[i].file_idx;
+        unsigned e = (unsigned)reqs[i].expert;
+        unsigned d = (unsigned)reqs[i].dyn_slot;
+        off_t base_off = (off_t)(r->pool_header_bytes[f] + (size_t)e * r->expert_stride);
+        unsigned w13_bidx = d / r->w13_spc;
+        unsigned meta_bidx = r->w13_chunks + r->w2_chunks + (d / r->meta_spc);
+
+        struct io_uring_sqe *sqe_tiles = io_uring_get_sqe(&r->ring);
+        if (sqe_tiles == NULL) {
+            io_uring_submit(&r->ring);
+            sqe_tiles = io_uring_get_sqe(&r->ring);
+        }
+        prep_pool_sqe(
+            r,
+            sqe_tiles,
+            f,
+            r->w13_tiles_base + (size_t)d * r->w13_tiles_slot_bytes,
+            r->w13_tiles_slot_bytes,
+            base_off,
+            w13_bidx,
+            ((uint64_t)k_w13_t << 32) | (uint64_t)d
+        );
+        if (is_background) r->pending_bg++; else r->pending_w13++;
+
+        struct io_uring_sqe *sqe_meta = io_uring_get_sqe(&r->ring);
+        if (sqe_meta == NULL) {
+            io_uring_submit(&r->ring);
+            sqe_meta = io_uring_get_sqe(&r->ring);
+        }
+        prep_pool_sqe(
+            r,
+            sqe_meta,
+            f,
+            r->meta_staging + (size_t)d * r->meta_slot_stride,
+            r->w13_meta_aligned_bytes,
+            base_off + (off_t)r->w13_tiles_slot_bytes,
+            meta_bidx,
+            ((uint64_t)k_w13_m << 32) | (uint64_t)d
+        );
+        if (is_background) r->pending_bg++; else r->pending_w13++;
+    }
+
+    for (unsigned i = 0; i < count && err == 0; i++) {
+        while (r->pending_w13 + r->pending_w2 + r->pending_bg + 2u > RING_DEPTH) {
+            io_uring_submit(&r->ring);
+            if (reap_one_cqe(r, err_buf, sizeof(err_buf)) < 0) {
+                err = -1;
+                break;
+            }
+        }
+        if (err < 0) break;
+
+        unsigned f = (unsigned)reqs[i].file_idx;
+        unsigned e = (unsigned)reqs[i].expert;
+        unsigned d = (unsigned)reqs[i].dyn_slot;
+        off_t w2_off = (off_t)(
+            r->pool_header_bytes[f] + (size_t)e * r->expert_stride + r->w13_role_bytes
+        );
+        unsigned w2_bidx = r->w13_chunks + (d / r->w2_spc);
+        unsigned meta_bidx = r->w13_chunks + r->w2_chunks + (d / r->meta_spc);
+
+        struct io_uring_sqe *sqe_tiles = io_uring_get_sqe(&r->ring);
+        if (sqe_tiles == NULL) {
+            io_uring_submit(&r->ring);
+            sqe_tiles = io_uring_get_sqe(&r->ring);
+        }
+        prep_pool_sqe(
+            r,
+            sqe_tiles,
+            f,
+            r->w2_tiles_base + (size_t)d * r->w2_tiles_slot_bytes,
+            r->w2_tiles_slot_bytes,
+            w2_off,
+            w2_bidx,
+            ((uint64_t)k_w2_t << 32) | (uint64_t)d
+        );
+        if (is_background) r->pending_bg++; else r->pending_w2++;
+
+        struct io_uring_sqe *sqe_meta = io_uring_get_sqe(&r->ring);
+        if (sqe_meta == NULL) {
+            io_uring_submit(&r->ring);
+            sqe_meta = io_uring_get_sqe(&r->ring);
+        }
+        prep_pool_sqe(
+            r,
+            sqe_meta,
+            f,
+            r->meta_staging + (size_t)d * r->meta_slot_stride + r->w13_meta_aligned_bytes,
+            r->w2_meta_aligned_bytes,
+            w2_off + (off_t)r->w2_tiles_slot_bytes,
+            meta_bidx,
+            ((uint64_t)k_w2_m << 32) | (uint64_t)d
+        );
+        if (is_background) r->pending_bg++; else r->pending_w2++;
+    }
+
+    if (err == 0 && count > 0) {
+        int sret = io_uring_submit(&r->ring);
+        if (sret < 0) {
+            snprintf(err_buf, sizeof(err_buf), "io_uring_submit failed: %s", strerror(-sret));
+            err = -1;
+        } else {
+            r->submissions++;
+            r->lba_ordered_submissions++;
+            r->experts_loaded += count;
+        }
+    }
+    Py_END_ALLOW_THREADS
+
+    free(reqs);
+    PyBuffer_Release(&files_buf);
+    PyBuffer_Release(&experts_buf);
+    PyBuffer_Release(&slots_buf);
+
+    if (err < 0) {
+        PyErr_SetString(PyExc_RuntimeError, err_buf);
+        return NULL;
+    }
+    Py_RETURN_NONE;
+}
+
+static PyObject *py_drain_ready_cqes(PyObject *self, PyObject *args) {
+    (void)self;
+    PyObject *capsule = NULL;
+    if (!PyArg_ParseTuple(args, "O", &capsule)) {
+        return NULL;
+    }
+    expert_slot_reader_t *r = get_reader(capsule);
+    if (r == NULL) {
+        return NULL;
+    }
+    char err_buf[256] = {0};
+    int err = 0;
+    unsigned reaped = 0;
+    struct io_uring_cqe *cqe = NULL;
+    while (io_uring_peek_cqe(&r->ring, &cqe) == 0 && cqe != NULL) {
+        if (consume_cqe(r, cqe, err_buf, sizeof(err_buf)) < 0) {
+            err = -1;
+            break;
+        }
+        reaped++;
+        cqe = NULL;
+    }
+    if (reaped > 0) {
+        __atomic_thread_fence(__ATOMIC_SEQ_CST);
+    }
+    if (err < 0) {
+        PyErr_SetString(PyExc_RuntimeError, err_buf);
+        return NULL;
+    }
+    return PyLong_FromUnsignedLong(reaped);
+}
+
+static PyObject *py_wait_slot_ready(PyObject *self, PyObject *args) {
+    (void)self;
+    PyObject *capsule = NULL;
+    unsigned slot = 0;
+    if (!PyArg_ParseTuple(args, "OI", &capsule, &slot)) {
+        return NULL;
+    }
+    expert_slot_reader_t *r = get_reader(capsule);
+    if (r == NULL) {
+        return NULL;
+    }
+    if (slot >= r->dynamic_slots) {
+        PyErr_SetString(PyExc_ValueError, "slot out of range");
+        return NULL;
+    }
+    char err_buf[256] = {0};
+    int err = 0;
+    Py_BEGIN_ALLOW_THREADS
+    uint64_t t0 = monotonic_ns();
+    while (r->slot_bg_rem != NULL && r->slot_bg_rem[slot] > 0) {
+        if (reap_one_cqe(r, err_buf, sizeof(err_buf)) < 0) {
+            err = -1;
+            break;
+        }
+    }
+    r->w13_wait_ns += monotonic_ns() - t0;
+    __atomic_thread_fence(__ATOMIC_SEQ_CST);
+    Py_END_ALLOW_THREADS
+
+    if (err < 0) {
+        PyErr_SetString(PyExc_RuntimeError, err_buf);
+        return NULL;
+    }
+    Py_RETURN_NONE;
 }
 
 static PyObject *py_close_reader(PyObject *self, PyObject *args) {
@@ -790,7 +1457,12 @@ static PyObject *py_close_reader(PyObject *self, PyObject *args) {
 
 static PyMethodDef methods[] = {
     {"open_reader", py_open_reader, METH_VARARGS, "Open an O_DIRECT io_uring expert slot reader."},
+    {"open_pool_reader", py_open_pool_reader, METH_VARARGS, "Open a shared multi-file O_DIRECT io_uring expert pool reader."},
+    {"register_pool_file", py_register_pool_file, METH_VARARGS, "Register a layer pack file into a shared pool reader."},
     {"submit_reads", py_submit_reads, METH_VARARGS, "Submit role-major w13 and w2 reads into dynamic slots."},
+    {"submit_pool_reads", py_submit_pool_reads, METH_VARARGS, "Submit role-major or background reads into global pool slots."},
+    {"drain_ready_cqes", py_drain_ready_cqes, METH_VARARGS, "Non-blockingly reap any completed CQEs on the ring."},
+    {"wait_slot_ready", py_wait_slot_ready, METH_VARARGS, "Wait until an in-flight background slot finishes reading."},
     {"wait_role", py_wait_role, METH_VARARGS, "Wait for w13 (0), w2 (1), or all (2) pending reads."},
     {"stats", py_stats, METH_VARARGS, "Return reader telemetry and registration flags."},
     {"close_reader", py_close_reader, METH_VARARGS, "Close the reader and unregister io_uring resources."},

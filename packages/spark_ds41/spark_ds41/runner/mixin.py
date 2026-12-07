@@ -93,6 +93,36 @@ logger = init_logger(__name__)
 
 
 class SparkModelRunnerMixin:
+    def __init_subclass__(cls, **kwargs: Any) -> None:
+        super().__init_subclass__(**kwargs)
+        orig_needs = cls.__dict__.get("needs_cudagraph_capture")
+        if callable(orig_needs) and not getattr(orig_needs, "_spark_wrapped", False):
+
+            def _wrapped_needs_cudagraph_capture(self) -> bool:
+                return bool(
+                    orig_needs(self)
+                    or SparkModelRunnerMixin._speculator_needs_cudagraph_capture(self)
+                )
+
+            _wrapped_needs_cudagraph_capture._spark_wrapped = True  # type: ignore[attr-defined]
+            cls.needs_cudagraph_capture = _wrapped_needs_cudagraph_capture  # type: ignore[assignment]
+
+        orig_capture = cls.__dict__.get("capture_model")
+        if callable(orig_capture) and not getattr(orig_capture, "_spark_wrapped", False):
+
+            @torch.inference_mode()
+            def _wrapped_capture_model(self, *, profile_only: bool = False) -> int:
+                if orig_needs is not None and orig_needs(self):
+                    return orig_capture(self, profile_only=profile_only)
+                if not SparkModelRunnerMixin._speculator_needs_cudagraph_capture(self):
+                    return orig_capture(self, profile_only=profile_only)
+                return SparkModelRunnerMixin._capture_speculator_only(
+                    self, profile_only=profile_only
+                )
+
+            _wrapped_capture_model._spark_wrapped = True  # type: ignore[attr-defined]
+            cls.capture_model = _wrapped_capture_model  # type: ignore[assignment]
+
     _REAL_CONTEXT_ALIGN = 256
     _REAL_CONTEXT_CHUNK = 4096
     _filling_real_context: bool = False
@@ -816,7 +846,10 @@ class SparkModelRunnerMixin:
         if spec is None:
             return False
         query_cg = getattr(spec, "query_cudagraph_manager", None)
-        return bool(query_cg is not None and query_cg.needs_capture())
+        if query_cg is not None and query_cg.needs_capture():
+            return True
+        wants_ctx = getattr(spec, "wants_context_cudagraph_capture", None)
+        return bool(callable(wants_ctx) and wants_ctx())
 
     def needs_cudagraph_capture(self) -> bool:
         return (
@@ -825,10 +858,7 @@ class SparkModelRunnerMixin:
         )
 
     @torch.inference_mode()
-    def capture_model(self, *, profile_only: bool = False) -> int:
-        if super().needs_cudagraph_capture() or not self._speculator_needs_cudagraph_capture():
-            return super().capture_model(profile_only=profile_only)
-
+    def _capture_speculator_only(self, *, profile_only: bool = False) -> int:
         from vllm.compilation.counter import compilation_counter
         from vllm.utils.gc_utils import freeze_gc_for_cudagraph_capture
         from vllm.v1.worker.workspace import lock_workspace
@@ -873,6 +903,12 @@ class SparkModelRunnerMixin:
             cuda_graph_size / (1 << 30),
         )
         return cuda_graph_size
+
+    @torch.inference_mode()
+    def capture_model(self, *, profile_only: bool = False) -> int:
+        if super().needs_cudagraph_capture() or not self._speculator_needs_cudagraph_capture():
+            return super().capture_model(profile_only=profile_only)
+        return self._capture_speculator_only(profile_only=profile_only)
 
     def profile_adaptive_verification(self) -> None:
         if self.adaptive_verification is None:

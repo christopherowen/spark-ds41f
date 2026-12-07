@@ -1397,3 +1397,145 @@ def test_resident_first_decode_and_all_dynamic_slots_bit_exact(tmp_path: Path):
         assert torch.equal(out_ref_p, out_slot_p)
     finally:
         cache.close()
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
+def test_global_expert_slot_pool_multi_layer_and_nowait(tmp_path: Path):
+    from spark_ds41.expert_slots import GlobalExpertSlotPool
+    from spark_ds41.tilelang import linear
+
+    hidden = 256
+    intermediate = 128
+    topk = 4
+    total_slots = 20  # Intentionally > num_experts (16) to test global slot_map!
+
+    # Two 16-expert target layers and one 8-expert DSpark-like nowait layer.
+    w_l0 = _make_random_weights(16, hidden, intermediate, seed=201)
+    w_l1 = _make_random_weights(16, hidden, intermediate, seed=202)
+    w_dr = _make_random_weights(8, hidden, intermediate, seed=203)
+
+    ref_plan16 = MoeExpertsV41Plan(
+        16, topk, hidden, intermediate, swiglu_limit=7.0, out_dtype=torch.bfloat16
+    )
+    ref_plan8 = MoeExpertsV41Plan(
+        8, topk, hidden, intermediate, swiglu_limit=7.0, out_dtype=torch.bfloat16
+    )
+    pool_plan16 = MoeExpertsV41Plan(
+        16,
+        topk,
+        hidden,
+        intermediate,
+        swiglu_limit=7.0,
+        out_dtype=torch.bfloat16,
+        num_slots=total_slots,
+        narrow_codes=False,
+        slot_map=True,
+    )
+    pool_plan8 = MoeExpertsV41Plan(
+        8,
+        topk,
+        hidden,
+        intermediate,
+        swiglu_limit=7.0,
+        out_dtype=torch.bfloat16,
+        num_slots=total_slots,
+        narrow_codes=False,
+        slot_map=True,
+    )
+    for pl in (ref_plan16, ref_plan8, pool_plan16, pool_plan8):
+        pl.declare_kernels()
+
+    ref_w0 = ref_plan16.prepare_weights(*w_l0)
+    ref_w1 = ref_plan16.prepare_weights(*w_l1)
+    ref_wd = ref_plan8.prepare_weights(*w_dr)
+
+    meta16 = ExpertPackMeta.from_plan(pool_plan16)
+    meta8 = ExpertPackMeta.from_plan(pool_plan8)
+
+    prep0 = pool_plan16.prepare_weights(*w_l0)
+    prep1 = pool_plan16.prepare_weights(*w_l1)
+    prepd = pool_plan8.prepare_weights(*w_dr)
+    p0 = pack_layer_experts(tmp_path / "pool_l0.bin", meta16, prep0[0], prep0[1])
+    p1 = pack_layer_experts(tmp_path / "pool_l1.bin", meta16, prep1[0], prep1[1])
+    pd = pack_layer_experts(tmp_path / "pool_dr.bin", meta8, prepd[0], prepd[1])
+
+    pool = GlobalExpertSlotPool(
+        meta16,
+        total_slots=total_slots,
+        half_life_steps=16.0,
+        prefill_protect_rows=8,
+    )
+    try:
+        v0 = pool.register_layer(meta=meta16, pack_path=p0, nowait_decode=False)
+        v1 = pool.register_layer(meta=meta16, pack_path=p1, nowait_decode=False)
+        vd = pool.register_layer(meta=meta8, pack_path=pd, nowait_decode=True)
+
+        v0.preload_experts_from_disk([0, 1, 2, 3])
+        v1.preload_experts_from_disk([0, 1, 2, 3])
+        vd.preload_experts_from_disk([0, 1])
+
+        rows = 4
+        x_bf16 = torch.randn(rows, hidden, dtype=torch.bfloat16, device="cuda")
+        x_q = linear.cast_mxfp8(x_bf16)
+        ids0 = torch.tensor(
+            [[0, 1, 10, 11], [2, 12, 3, 13], [1, 10, 14, 15], [-1, -1, -1, -1]],
+            dtype=torch.int64,
+            device="cuda",
+        )
+        ids1 = torch.tensor(
+            [[0, 5, 6, 7], [1, 8, 9, 10], [2, 11, 12, 13], [-1, -1, -1, -1]],
+            dtype=torch.int64,
+            device="cuda",
+        )
+        tw = torch.softmax(
+            torch.randn(rows, topk, dtype=torch.float32, device="cuda"), dim=-1
+        )
+        shared = torch.randn(rows, hidden, dtype=torch.bfloat16, device="cuda")
+
+        out_ref0 = torch.empty(rows, hidden, dtype=torch.bfloat16, device="cuda")
+        out_pool0 = torch.empty(rows, hidden, dtype=torch.bfloat16, device="cuda")
+        ref_plan16.run(x_q, ids0, tw, ref_w0, out_ref0, shared=shared)
+        v0.run(pool_plan16, x_q, ids0, tw, out_pool0, shared=shared)
+        torch.cuda.synchronize()
+        assert torch.equal(out_ref0[:3], out_pool0[:3])
+
+        out_ref1 = torch.empty(rows, hidden, dtype=torch.bfloat16, device="cuda")
+        out_pool1 = torch.empty(rows, hidden, dtype=torch.bfloat16, device="cuda")
+        ref_plan16.run(x_q, ids1, tw, ref_w1, out_ref1, shared=shared)
+        v1.run(pool_plan16, x_q, ids1, tw, out_pool1, shared=shared)
+        torch.cuda.synchronize()
+        assert torch.equal(out_ref1[:3], out_pool1[:3])
+
+        # Nowait draft layer: [0, 1] resident, [4, 5] cold -> masks [4, 5] to -1
+        # on first call while queueing background fetch, then matches full [0, 1, 4, 5]
+        # once background fetch lands!
+        ids_d = torch.tensor(
+            [[0, 1, 4, 5], [0, 1, 4, 5], [-1, -1, -1, -1], [-1, -1, -1, -1]],
+            dtype=torch.int64,
+            device="cuda",
+        )
+        ids_d_hit_only = torch.tensor(
+            [[0, 1, -1, -1], [0, 1, -1, -1], [-1, -1, -1, -1], [-1, -1, -1, -1]],
+            dtype=torch.int64,
+            device="cuda",
+        )
+        out_ref_d_partial = torch.empty(rows, hidden, dtype=torch.bfloat16, device="cuda")
+        out_pool_d1 = torch.empty(rows, hidden, dtype=torch.bfloat16, device="cuda")
+        ref_plan8.run(x_q, ids_d_hit_only, tw, ref_wd, out_ref_d_partial, shared=shared)
+        vd.run(pool_plan8, x_q, ids_d, tw, out_pool_d1, shared=shared)
+        torch.cuda.synchronize()
+        assert torch.equal(out_ref_d_partial[:2], out_pool_d1[:2])
+
+        # Wait for background reads to complete, then verify full bit-exactness!
+        for bg_slot in list(pool.bg_inflight_map.values()):
+            pool._mod.wait_slot_ready(pool._reader, bg_slot)
+        pool.poll_completed_bg()
+
+        out_ref_d_full = torch.empty(rows, hidden, dtype=torch.bfloat16, device="cuda")
+        out_pool_d2 = torch.empty(rows, hidden, dtype=torch.bfloat16, device="cuda")
+        ref_plan8.run(x_q, ids_d, tw, ref_wd, out_ref_d_full, shared=shared)
+        vd.run(pool_plan8, x_q, ids_d, tw, out_pool_d2, shared=shared)
+        torch.cuda.synchronize()
+        assert torch.equal(out_ref_d_full[:2], out_pool_d2[:2])
+    finally:
+        pool.close()

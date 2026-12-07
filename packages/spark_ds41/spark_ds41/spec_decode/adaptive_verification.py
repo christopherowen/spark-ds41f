@@ -103,14 +103,17 @@ class OnlineStepCostModel:
         self.decay = float(decay)
         self.min_row_cost = float(min_row_cost)
         self.max_row_cost = float(max_row_cost)
-        # Fixed prior: 2 pseudo-passes at x=2, 2 at x=4 with y = a0 * (1 + rc0 * x).
+        # Fixed prior: 1 pseudo-pass at x=2, 1 at x=4 with y = a0 * (1 + rc_init * x)
+        # so WLS adapts within a few steps on high-acceptance code while staying
+        # well-conditioned before 2+ distinct row counts arrive.
         a0 = float(prior_base_s)
-        s0 = a0 * self.prior_row_cost
-        self._p_w = 4.0
-        self._p_x = 2.0 * 2.0 + 2.0 * 4.0  # 12.0
-        self._p_xx = 2.0 * 4.0 + 2.0 * 16.0  # 40.0
-        self._p_y = 2.0 * (a0 + 2.0 * s0) + 2.0 * (a0 + 4.0 * s0)
-        self._p_xy = 2.0 * 2.0 * (a0 + 2.0 * s0) + 2.0 * 4.0 * (a0 + 4.0 * s0)
+        rc_init = min(self.prior_row_cost, 0.18)
+        s0 = a0 * rc_init
+        self._p_w = 2.0
+        self._p_x = 2.0 + 4.0  # 6.0
+        self._p_xx = 4.0 + 16.0  # 20.0
+        self._p_y = (a0 + 2.0 * s0) + (a0 + 4.0 * s0)
+        self._p_xy = 2.0 * (a0 + 2.0 * s0) + 4.0 * (a0 + 4.0 * s0)
         # Per-concurrency running sufficient statistics: [w, wx, wxx, wy, wxy].
         self._stats: dict[int, list[float]] = {}
         self._last_t: float | None = None
