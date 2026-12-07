@@ -132,6 +132,7 @@ class AdaptiveVerificationManager:
         calibrated_high_row_cost_scale: float = CALIBRATED_HIGH_ROW_COST_SCALE,
         wide_row_cost_knee: int = WIDE_ROW_COST_KNEE,
         calibrated_wide_row_cost_scale: float = CALIBRATED_WIDE_ROW_COST_SCALE,
+        c1_concave: bool = False,
         max_cudagraph_tokens: int = 0,
         copy_admitted_drafts_to_host: bool = False,
     ):
@@ -163,6 +164,7 @@ class AdaptiveVerificationManager:
         self.calibrated_high_row_cost_scale = float(calibrated_high_row_cost_scale)
         self.wide_row_cost_knee = int(wide_row_cost_knee)
         self.calibrated_wide_row_cost_scale = float(calibrated_wide_row_cost_scale)
+        self.c1_concave = bool(c1_concave)
         self.max_cudagraph_tokens = int(max_cudagraph_tokens)
         self.dead_rows_tau = _DEAD_ROWS_TAU
         self._has_admitted_drafts = False
@@ -522,6 +524,42 @@ class AdaptiveVerificationManager:
                 )
                 r1 = np.minimum(rows, base_block)
                 if knee > base_block:
+                    if getattr(self, "c1_concave", False):
+                        hi_scale = float(
+                            getattr(
+                                self,
+                                "calibrated_high_row_cost_scale",
+                                CALIBRATED_HIGH_ROW_COST_SCALE,
+                            )
+                        )
+                        wide_knee = int(
+                            getattr(self, "wide_row_cost_knee", WIDE_ROW_COST_KNEE)
+                        )
+                        wide_scale = float(
+                            getattr(
+                                self,
+                                "calibrated_wide_row_cost_scale",
+                                CALIBRATED_WIDE_ROW_COST_SCALE,
+                            )
+                        )
+                        r2 = np.maximum(np.minimum(rows, knee) - base_block, 0)
+                        if wide_knee > knee:
+                            r3 = np.maximum(np.minimum(rows, wide_knee) - knee, 0)
+                            r4 = np.maximum(rows - wide_knee, 0)
+                            return (
+                                1.0
+                                + c1_rc * r1
+                                + self.row_cost * r2
+                                + (self.row_cost * hi_scale) * r3
+                                + (self.row_cost * wide_scale) * r4
+                            )
+                        r3 = np.maximum(rows - knee, 0)
+                        return (
+                            1.0
+                            + c1_rc * r1
+                            + self.row_cost * r2
+                            + (self.row_cost * hi_scale) * r3
+                        )
                     r2 = np.maximum(np.minimum(rows, knee) - base_block, 0)
                     r3 = np.maximum(rows - knee, 0)
                     return 1.0 + c1_rc * r1 + self.row_cost * r2 + (c1_rc * spill) * r3
@@ -967,6 +1005,7 @@ def maybe_create_adaptive_verification_manager(
     adaptive_verification_high_row_cost_scale: float = CALIBRATED_HIGH_ROW_COST_SCALE,
     adaptive_verification_wide_row_cost_knee: int = WIDE_ROW_COST_KNEE,
     adaptive_verification_wide_row_cost_scale: float = CALIBRATED_WIDE_ROW_COST_SCALE,
+    adaptive_verification_c1_concave: bool | None = None,
     target_layer_names: set[str] | None = None,
     additional_attn_cg_support: tuple[AttentionCGSupport, str | None] | None = None,
     planned_confidences: bool = False,
@@ -1034,6 +1073,17 @@ def maybe_create_adaptive_verification_manager(
             "use a backend that does."
         )
 
+    spec_cfg = getattr(vllm_config, "speculative_config", None)
+    if adaptive_verification_c1_concave is None:
+        c1_concave = bool(
+            getattr(spec_cfg, "adaptive_verification_c1_concave", False)
+        ) or (
+            getattr(getattr(spec_cfg, "copy_drafts", None), "max_drafts", 0)
+            > HIGH_ROW_COST_KNEE
+        )
+    else:
+        c1_concave = bool(adaptive_verification_c1_concave)
+
     return AdaptiveVerificationManager(
         req_states,
         query_start_loc,
@@ -1042,7 +1092,7 @@ def maybe_create_adaptive_verification_manager(
         row_cost=adaptive_verification_row_cost,
         planned_confidences=planned_confidences,
         num_draft_steps=getattr(
-            getattr(vllm_config, "speculative_config", None),
+            spec_cfg,
             "num_speculative_tokens",
             None,
         )
@@ -1059,6 +1109,7 @@ def maybe_create_adaptive_verification_manager(
         calibrated_wide_row_cost_scale=(
             adaptive_verification_wide_row_cost_scale
         ),
+        c1_concave=c1_concave,
         max_cudagraph_tokens=int(
             getattr(
                 getattr(vllm_config, "compilation_config", None),

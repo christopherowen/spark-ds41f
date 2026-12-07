@@ -1,0 +1,38 @@
+{
+  "notes": "candidate-80 at tp1: canonical vLLM de7cf7f8cb5d + 10 seam patches + packages/spark_ds41 + TileLang v0.1.16 (0013 ws mbarrier fix) + sparknet v0.6.0 (event-driven futex RoCE proxy) + NCCL v2.32.3-1",
+  "extends": {
+    "config": "releases/spark-ds41f-1126/cluster.json",
+    "shape": "tp1"
+  },
+  "set": {
+    "container": {
+      "image": "spark-ds41f:candidate-80",
+      "expected_labels": {
+        "local.spark-ds41f.vllm.tree": "e4bfc45eba15cc1fe02c63a501b18eea6c327dc9",
+        "local.spark-ds41f.nccl.tree": "bae6b6ad4d6c885814fc36115821dbd5232c4217",
+        "local.spark-ds41f.tilelang.tree": "272ad5cae8234df9ceaacb93f93c8fb575510c34",
+        "local.spark-ds41f.tile_kernels.tree": "cb2fa41c8af290204c81c547ed678ebf957cca53",
+        "local.spark-ds41f.sparknet.tree": "c30a397d4977cb7fa29860cfe3d8e8baacf871e9",
+        "local.spark-ds41f.spark_ds41.tree": "37084346634e425613a8a99eb7346eadabcb412b02ba3199b65a52e9da7469f4"
+      }
+    },
+    "upstreams_config": "experiments/2026-10-26-spark-ds41f-candidate/candidate-80/upstreams.lock.json",
+    "deployment": {
+      "branch": "candidate-80"
+    },
+    "environment": {
+      "VLLM_IDLE_BURST_COALESCE_MS": "20",
+      "VLLM_IDLE_BURST_QUIET_MS": "0.4",
+      "VLLM_DS41_EXPERT_STATIC_SLOTS": "0",
+      "VLLM_DS41_EXPERT_HALF_LIFE": "32",
+      "SPARK_DS41F_DSPARK_DEAD_ROWS_TAU": "0.45"
+    },
+    "speculative": {
+      "adaptive_verification_row_cost": 0.25
+    }
+  },
+  "unset": [
+    "environment.VLLM_DS41_EXPERT_DYNAMIC_SLOTS",
+    "environment.VLLM_DS41_EXPERT_FAST_LOOKAHEAD"
+  ]
+}

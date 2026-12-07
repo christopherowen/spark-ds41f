@@ -1555,3 +1555,35 @@ def test_pp_adaptive_verification_validation_and_apply_confidences():
     np.testing.assert_allclose(
         mgr._stale_confidences[mgr._stale_idx].np, conf_slice[0].numpy()
     )
+
+
+def test_c1_concave_preserves_short_rows_and_unblocks_wide_copy():
+    # Rows 1..16 must be identical; rows 17..32 must drop the 2x convex cliff.
+    confs = np.full((1, 31), 0.95, dtype=np.float32)
+    mgr_convex = make_manager(
+        confs, row_cost=0.035, num_draft_steps=5, calibrated_confidence=True
+    )
+    mgr_concave = make_manager(
+        confs, row_cost=0.035, num_draft_steps=5, calibrated_confidence=True
+    )
+    mgr_concave.c1_concave = True
+
+    short_rows = np.arange(1, 17, dtype=np.float64)
+    np.testing.assert_allclose(
+        mgr_concave._step_cost(short_rows, num_sampling_requests=1),
+        mgr_convex._step_cost(short_rows, num_sampling_requests=1),
+    )
+
+    wide_rows = np.arange(17, 33, dtype=np.float64)
+    c_concave = mgr_concave._step_cost(wide_rows, num_sampling_requests=1)
+    c_convex = mgr_convex._step_cost(wide_rows, num_sampling_requests=1)
+    assert np.all(c_concave < c_convex)
+    # Marginal slope above row 16 must be <= row_cost (concave, never 2x c1_rc).
+    diffs = np.diff(c_concave)
+    assert np.all(diffs <= 0.035 * 0.65 + 1e-9)
+
+    # With 0.95 confidence across 31 copy drafts, concave c1 admits > 16 drafts.
+    admitted_convex = mgr_convex.get_num_tokens({"r0": 32}, {"r0": [1] * 31}) - 1
+    admitted_concave = mgr_concave.get_num_tokens({"r0": 32}, {"r0": [1] * 31}) - 1
+    assert admitted_concave > admitted_convex
+    assert admitted_concave > 16
