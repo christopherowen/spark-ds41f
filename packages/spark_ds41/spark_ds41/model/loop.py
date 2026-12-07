@@ -41,9 +41,10 @@ import torch
 from safetensors.torch import load_file as load_safetensors
 
 ENTRY_EPS: float = 1e-6
-# Above 1e18, `x * x` in FP32 approaches FLT_MAX (3.40e38); max-scale only in
-# that extreme regime so normal values remain 0-ULP bitwise identical.
-_RMS_SCALE_THRESHOLD: float = 1.0e18
+# Above 1e16 (well below sqrt(FLT_MAX / 5120) ~= 2.578e17), a full 5120-wide row
+# sum of `x * x` in FP32 can approach FLT_MAX (3.40e38); max-scale only in that
+# extreme regime so all normal/sink values remain 0-ULP bitwise identical.
+_RMS_SCALE_THRESHOLD: float = 1.0e16
 # Bound contrastive LoopCD-Hidden RMS rescaling when `mf` and `rf` cancel on a
 # dominant attention-sink channel (e.g. column 2455 at deep context).
 LOOP_CD_MAX_GAIN: float = float(
@@ -114,9 +115,10 @@ class LoopRuntimeConfig:
 def _rms(x: torch.Tensor) -> torch.Tensor:
     """Overflow-safe RMS along last dimension in fp32 with epsilon=1e-6.
 
-    Preserves exact 0-ULP arithmetic whenever ``max(|x|) <= 1e18``, and switches
-    to max-magnitude scaling above ``1e18`` so large finite BF16/FP32 values
-    (up to ``3.39e38``) never overflow ``x * x`` to ``+Inf``.
+    Preserves exact 0-ULP arithmetic whenever ``max(|x|) <= 1e16``, and switches
+    to max-magnitude scaling above ``1e16`` so large finite BF16/FP32 values
+    (including multi-column 5120-wide rows in ``(2.58e17, 3.39e38]``) never
+    overflow ``sum(x * x)`` to ``+Inf``.
     """
     normal = torch.sqrt(torch.mean(x * x, dim=-1, keepdim=True) + ENTRY_EPS)
     peak = x.abs().amax(dim=-1, keepdim=True)

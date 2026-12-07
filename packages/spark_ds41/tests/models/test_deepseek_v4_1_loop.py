@@ -605,6 +605,33 @@ def test_rms_entry_and_loop_cd_survive_extreme_bf16_and_sink_cancellation():
     assert torch.isfinite(out_cancel).all()
     assert out_cancel[:, :, 1:].abs().max().item() <= loop_mod.LOOP_CD_MAX_GAIN * 2.0
 
+    # Multi-column 5120-wide row in (sqrt(FLT_MAX / 5120) = 2.58e17, 1.0e18]
+    # must rescale cleanly instead of overflowing sum(x * x) to +Inf.
+    wide_mid = torch.full((2, hc, 5120), 5.0e17, dtype=torch.bfloat16)
+    rms_wide = loop_mod._rms(wide_mid.to(torch.float32))
+    assert torch.isfinite(rms_wide).all()
+    assert torch.allclose(
+        rms_wide,
+        torch.full_like(rms_wide, float(wide_mid[0, 0, 0].to(torch.float32))),
+        rtol=1e-3,
+    )
+
+
+def test_loop_modified_model_modules_compile_cleanly():
+    """Ensure all loop-touched spark_ds41 modules parse/compile without SyntaxError."""
+    pkg_root = Path(loop_mod.__file__).resolve().parents[1]
+    for rel in (
+        "model/loop.py",
+        "model/model.py",
+        "model/attention.py",
+        "model/moe.py",
+        "model/vl_model.py",
+        "tilelang/loop.py",
+        "tilelang/wo.py",
+    ):
+        target = pkg_root / rel
+        compile(target.read_bytes(), str(target), "exec")
+
 
 def test_dequant_mxfp8_guards_ue8m0_nan_code_0xff_and_e4m3_nan():
     """UE8M0 byte 0xFF (255) paired with zero E4M3 elements and E4M3 NaN codes

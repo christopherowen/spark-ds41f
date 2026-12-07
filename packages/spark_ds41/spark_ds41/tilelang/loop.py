@@ -151,7 +151,7 @@ def loop_entry_norm_cat_kernel(dtype: str, hidden: int):
 
             peak_a = _block_reduce_max(max_a, smem, tx, threads)
             rms_a = T.alloc_var(T.float32)
-            if T.isfinite(peak_a) and peak_a > 1.0e18:
+            if T.isfinite(peak_a) and peak_a > 1.0e16:
                 sa_scaled = T.alloc_var(T.float32, init=0.0)
                 for i in T.unroll(per_thread):
                     c = i * threads + tx
@@ -168,7 +168,7 @@ def loop_entry_norm_cat_kernel(dtype: str, hidden: int):
 
             peak_s = _block_reduce_max(max_s, smem, tx, threads)
             rms_s = T.alloc_var(T.float32)
-            if T.isfinite(peak_s) and peak_s > 1.0e18:
+            if T.isfinite(peak_s) and peak_s > 1.0e16:
                 ss_scaled = T.alloc_var(T.float32, init=0.0)
                 for i in T.unroll(per_thread):
                     c = i * threads + tx
@@ -286,7 +286,7 @@ def loop_cd_kernel(dtype: str, hidden: int):
 
             peak_m = _block_reduce_max(max_m, smem, tx, threads)
             rms_m = T.alloc_var(T.float32)
-            if T.isfinite(peak_m) and peak_m > 1.0e18:
+            if T.isfinite(peak_m) and peak_m > 1.0e16:
                 sm_sc = T.alloc_var(T.float32, init=0.0)
                 for i in T.unroll(per_thread):
                     c = i * threads + tx
@@ -303,7 +303,7 @@ def loop_cd_kernel(dtype: str, hidden: int):
 
             peak_p = _block_reduce_max(max_p, smem, tx, threads)
             rms_p = T.alloc_var(T.float32)
-            if T.isfinite(peak_p) and peak_p > 1.0e18:
+            if T.isfinite(peak_p) and peak_p > 1.0e16:
                 sp_sc = T.alloc_var(T.float32, init=0.0)
                 for i in T.unroll(per_thread):
                     c = i * threads + tx

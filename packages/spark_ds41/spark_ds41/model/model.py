@@ -1542,15 +1542,7 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
                         boundary_encoder_only = (
                             boundary_indices is not None and encoder_only
                         )
-                        if (
-                    self.ced_decoder_start is not None
-                    and lbundle.core_start <= self.ced_decoder_start
-                ):
-                    raise NotImplementedError(
-                        f"spark_ds41 loop requires core_start ({lbundle.core_start}) "
-                        f"> ced_decoder_start ({self.ced_decoder_start})"
-                    )
-                cand_src = getattr(layer.attn, "candidate_source_layer", -1)
+                        cand_src = getattr(layer.attn, "candidate_source_layer", -1)
                         if (
                             sp is not None
                             and not boundary_encoder_only
