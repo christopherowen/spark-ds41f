@@ -270,11 +270,23 @@ def moe_dispatch_v41(
                 T.sync_threads()
                 if tx < routes:
                     if expert >= 0:
-                        Order[scan[expert] + rank] = tx
-                        LayoutWeights[scan[expert] + rank] = TopkWeights[
-                            tx // topk, tx % topk
-                        ]
-                        RoutePos[tx // topk, tx % topk] = scan[expert] + rank
+                        if ExpertToSlot is not None:
+                            if ExpertToSlot[expert] >= 0:
+                                Order[scan[expert] + rank] = tx
+                                LayoutWeights[scan[expert] + rank] = TopkWeights[
+                                    tx // topk, tx % topk
+                                ]
+                                RoutePos[tx // topk, tx % topk] = scan[expert] + rank
+                            else:
+                                Order[scan[expert] + rank] = -1
+                                LayoutWeights[scan[expert] + rank] = 0
+                                RoutePos[tx // topk, tx % topk] = -1
+                        else:
+                            Order[scan[expert] + rank] = tx
+                            LayoutWeights[scan[expert] + rank] = TopkWeights[
+                                tx // topk, tx % topk
+                            ]
+                            RoutePos[tx // topk, tx % topk] = scan[expert] + rank
                     else:
                         RoutePos[tx // topk, tx % topk] = -1
 

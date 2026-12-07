@@ -1768,8 +1768,11 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
             pool_total_slots = (
                 global_slots_override if global_slots_override > 0 else total_slot_budget
             )
+            dspark_slots = max(
+                8, int(os.getenv("VLLM_DS41_DSPARK_SLOTS", "48") or 48)
+            )
             dspark_reserve = (
-                min(pool_total_slots // 8, 3 * 40) if offload_dspark else 0
+                min(pool_total_slots // 6, 3 * dspark_slots) if offload_dspark else 0
             )
             init_target_budget = max(len(moe_entries), pool_total_slots - dspark_reserve)
             budgets = plan_layer_slot_budgets(

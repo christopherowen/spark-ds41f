@@ -1539,3 +1539,154 @@ def test_global_expert_slot_pool_multi_layer_and_nowait(tmp_path: Path):
         assert torch.equal(out_ref_d_full[:2], out_pool_d2[:2])
     finally:
         pool.close()
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
+def test_global_expert_slot_pool_lfu_resists_outlier_thrashing_and_nowait_cudagraph(
+    tmp_path: Path,
+):
+    from spark_ds41.expert_slots import GlobalExpertSlotPool
+    from spark_ds41.tilelang import linear
+
+    hidden = 256
+    intermediate = 128
+    topk = 2
+    total_slots = 12
+
+    w_l0 = _make_random_weights(16, hidden, intermediate, seed=301)
+    w_l1 = _make_random_weights(16, hidden, intermediate, seed=302)
+    w_dr = _make_random_weights(8, hidden, intermediate, seed=303)
+
+    ref_plan8 = MoeExpertsV41Plan(
+        8, topk, hidden, intermediate, swiglu_limit=7.0, out_dtype=torch.bfloat16
+    )
+    pool_plan16 = MoeExpertsV41Plan(
+        16,
+        topk,
+        hidden,
+        intermediate,
+        swiglu_limit=7.0,
+        out_dtype=torch.bfloat16,
+        num_slots=total_slots,
+        narrow_codes=False,
+        slot_map=True,
+    )
+    pool_plan8 = MoeExpertsV41Plan(
+        8,
+        topk,
+        hidden,
+        intermediate,
+        swiglu_limit=7.0,
+        out_dtype=torch.bfloat16,
+        num_slots=total_slots,
+        narrow_codes=False,
+        slot_map=True,
+    )
+    for pl in (ref_plan8, pool_plan16, pool_plan8):
+        pl.declare_kernels()
+
+    ref_wd = ref_plan8.prepare_weights(*w_dr)
+    meta16 = ExpertPackMeta.from_plan(pool_plan16)
+    meta8 = ExpertPackMeta.from_plan(pool_plan8)
+    p0 = pack_layer_experts(
+        tmp_path / "lfu_l0.bin", meta16, *pool_plan16.prepare_weights(*w_l0)
+    )
+    p1 = pack_layer_experts(
+        tmp_path / "lfu_l1.bin", meta16, *pool_plan16.prepare_weights(*w_l1)
+    )
+    pd = pack_layer_experts(
+        tmp_path / "lfu_dr.bin", meta8, *pool_plan8.prepare_weights(*w_dr)
+    )
+
+    pool = GlobalExpertSlotPool(
+        meta16,
+        total_slots=total_slots,
+        half_life_steps=16.0,
+        prefill_protect_rows=8,
+    )
+    try:
+        v0 = pool.register_layer(meta=meta16, pack_path=p0, nowait_decode=False)
+        v1 = pool.register_layer(meta=meta16, pack_path=p1, nowait_decode=False)
+        vd = pool.register_layer(meta=meta8, pack_path=pd, nowait_decode=True)
+
+        v0.preload_experts_from_disk([0, 1, 2])
+        v1.preload_experts_from_disk([0, 1, 2])
+        vd.preload_experts_from_disk([0, 1])
+
+        rows = 2
+        x_bf16 = torch.randn(rows, hidden, dtype=torch.bfloat16, device="cuda")
+        x_q = linear.cast_mxfp8(x_bf16)
+        tw = torch.softmax(
+            torch.randn(rows, topk, dtype=torch.float32, device="cuda"), dim=-1
+        )
+        out_buf = torch.empty(rows, hidden, dtype=torch.bfloat16, device="cuda")
+
+        # 1) Warm working-set experts [0, 1] on v0 and v1 twice, then stream
+        #    12 single-use cold outliers [4..15] through v0. Working-set experts
+        #    [0, 1] on BOTH v0 and v1 plus vd's [0, 1] must remain resident!
+        warm_ids = torch.tensor([[0, 1], [0, 1]], dtype=torch.int32, device="cuda")
+        for _ in range(2):
+            v0.run(pool_plan16, x_q, warm_ids, tw, out_buf)
+            v1.run(pool_plan16, x_q, warm_ids, tw, out_buf)
+
+        for outlier in range(4, 16):
+            ids_mix = torch.tensor(
+                [[0, 1], [outlier, -1]], dtype=torch.int32, device="cuda"
+            )
+            v0.run(pool_plan16, x_q, ids_mix, tw, out_buf)
+            v1.run(pool_plan16, x_q, warm_ids, tw, out_buf)
+
+        assert int(v0.expert_to_slot_np[0]) >= 0
+        assert int(v0.expert_to_slot_np[1]) >= 0
+        assert int(v1.expert_to_slot_np[0]) >= 0
+        assert int(v1.expert_to_slot_np[1]) >= 0
+        assert int(vd.expert_to_slot_np[0]) >= 0
+        assert int(vd.expert_to_slot_np[1]) >= 0
+
+        # 2) Capture a CUDA graph around vd.run (nowait_decode=True) with [0] resident
+        #    and [5] cold, verify partial match, then load [5] into vd and replay the
+        #    EXACT SAME captured CUDA graph to verify live zero-copy slot pickup!
+        ids_d = torch.tensor([[0, 5], [1, 5]], dtype=torch.int64, device="cuda")
+        ids_d_partial = torch.tensor(
+            [[0, -1], [1, -1]], dtype=torch.int64, device="cuda"
+        )
+        ws_bytes = pool_plan8.workspace_specs(rows, ids_d.dtype)
+        from spark_ds41.tilelang.moe import workspace_bytes
+
+        ws_d = torch.empty(
+            workspace_bytes(ws_bytes), dtype=torch.uint8, device="cuda"
+        )
+        out_cg = torch.empty(rows, hidden, dtype=torch.bfloat16, device="cuda")
+        # Warmup outside capture
+        pool_plan8.run(
+            x_q,
+            ids_d,
+            tw,
+            vd.weights,
+            out_cg,
+            workspace=ws_d,
+            expert_to_slot=vd.expert_to_slot_gpu,
+        )
+        torch.cuda.synchronize()
+
+        g = torch.cuda.CUDAGraph()
+        with torch.cuda.graph(g):
+            vd.run(pool_plan8, x_q, ids_d, tw, out_cg, workspace=ws_d)
+
+        out_cg.zero_()
+        g.replay()
+        out_ref_partial = torch.empty(rows, hidden, dtype=torch.bfloat16, device="cuda")
+        ref_plan8.run(x_q, ids_d_partial, tw, ref_wd, out_ref_partial)
+        torch.cuda.synchronize()
+        assert torch.equal(out_cg, out_ref_partial)
+
+        # Now load expert 5 into vd without recapturing the CUDA graph and replay!
+        vd.preload_experts_from_disk([0, 1, 5])
+        out_cg.zero_()
+        g.replay()
+        out_ref_full = torch.empty(rows, hidden, dtype=torch.bfloat16, device="cuda")
+        ref_plan8.run(x_q, ids_d, tw, ref_wd, out_ref_full)
+        torch.cuda.synchronize()
+        assert torch.equal(out_cg, out_ref_full)
+    finally:
+        pool.close()

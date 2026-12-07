@@ -394,6 +394,9 @@ class DSparkDeepseekV4Model(nn.Module):
 
             pool = GlobalExpertSlotPool.get_active_pool()
             if pool is not None and pool.cache_dir is not None:
+                dspark_slots = max(
+                    8, int(os.environ.get("VLLM_DS41_DSPARK_SLOTS", "48") or 48)
+                )
                 for i, layer in enumerate(self.layers):
                     routed = getattr(layer.ffn.experts, "routed_experts", None)
                     if routed is None:
@@ -421,7 +424,9 @@ class DSparkDeepseekV4Model(nn.Module):
                             f"tp{pool.tp_size}:r{pool.tp_rank}:dspark{i}"
                         ),
                         "gate_module": getattr(layer.ffn, "gate", None),
-                        "initial_slot_count": 40,
+                        "initial_slot_count": min(
+                            dspark_slots, int(getattr(routed, "num_experts", 128))
+                        ),
                         "nowait_decode": True,
                         "background_write": True,
                     }

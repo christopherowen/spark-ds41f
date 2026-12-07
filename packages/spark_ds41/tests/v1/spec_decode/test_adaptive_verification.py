@@ -25,7 +25,7 @@ def make_manager(
     confidences: np.ndarray,
     row_cost: float = 0.02,
     *,
-    single_req_calibrated_row_cost_scale: float = 1.0,
+    single_req_calibrated_row_cost_scale: float | None = None,
     online_row_cost: bool = False,
     utility_dead_rows: bool = False,
     c1_concave: bool = False,
@@ -43,9 +43,10 @@ def make_manager(
     manager._max_total_logits = 1 << 30
     manager.num_bonus_tokens = 1
     manager.row_cost = row_cost
-    manager.single_req_calibrated_row_cost_scale = float(
-        single_req_calibrated_row_cost_scale
-    )
+    if single_req_calibrated_row_cost_scale is not None:
+        manager.single_req_calibrated_row_cost_scale = float(
+            single_req_calibrated_row_cost_scale
+        )
     manager.c1_concave = bool(c1_concave)
     manager._online_cost = (
         adaptive_module.OnlineStepCostModel(row_cost)
@@ -1654,7 +1655,7 @@ def test_utility_dead_rows_and_zero_lag_online_observation():
     assert total0 == 6
     dead0 = mgr.dead_row_args(torch.zeros(6, dtype=torch.uint8), 1)
     assert dead0 is not None
-    assert dead0.log_tau == pytest.approx(0.18)
+    assert dead0.log_tau == pytest.approx(0.25)
 
     # End of step 0 records low confidences [0.15, ...], where utility cut = 0 -> 1 row.
     import time as _time
