@@ -1407,7 +1407,7 @@ def test_global_expert_slot_pool_multi_layer_and_nowait(tmp_path: Path):
     hidden = 256
     intermediate = 128
     topk = 4
-    total_slots = 20  # Intentionally > num_experts (16) to test global slot_map!
+    total_slots = 26  # Intentionally > num_experts (16) to test global slot_map!
 
     # Two 16-expert target layers and one 8-expert DSpark-like nowait layer.
     w_l0 = _make_random_weights(16, hidden, intermediate, seed=201)

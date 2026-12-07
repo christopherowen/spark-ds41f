@@ -1861,8 +1861,17 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
         from spark_ds41.expert_slots import RouterLookaheadPredictor
 
         protect_rows = int(envs.VLLM_DS41_EXPERT_PREFILL_PROTECT_ROWS)
+        use_norm_ratio = (
+            os.getenv("VLLM_DS41_EXPERT_LOOKAHEAD_NORM_RATIO", "1").strip().lower()
+            not in ("0", "false", "no", "off")
+        )
         linked = 0
-        for (_, _, prev_routed, prev_qm), (_, next_layer, next_routed, next_qm) in zip(
+        for (_, prev_layer, prev_routed, prev_qm), (
+            _,
+            next_layer,
+            next_routed,
+            next_qm,
+        ) in zip(
             moe_entries[:-1], moe_entries[1:]
         ):
             prev_kernel = getattr(prev_qm, "moe_kernel", None)
@@ -1874,6 +1883,8 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
                 continue
 
             next_gate = getattr(next_layer.ffn, "gate", None)
+            if getattr(next_gate, "tid2eid", None) is not None:
+                continue
             gate_w = getattr(next_gate, "weight", None)
             if gate_w is None or gate_w.is_meta:
                 continue
@@ -1881,6 +1892,25 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
                 from spark_ds41.tilelang.linear import unpack_bf16_layer
 
                 gate_w = unpack_bf16_layer(next_gate)
+            prev_nw = getattr(getattr(prev_layer, "ffn_norm", None), "weight", None)
+            next_nw = getattr(getattr(next_layer, "ffn_norm", None), "weight", None)
+            if (
+                use_norm_ratio
+                and prev_nw is not None
+                and next_nw is not None
+                and not prev_nw.is_meta
+                and not next_nw.is_meta
+                and prev_nw.shape == next_nw.shape
+                and prev_nw.numel() == gate_w.shape[-1]
+            ):
+                p_f = prev_nw.detach().to(torch.float32)
+                n_f = next_nw.detach().to(torch.float32)
+                ratio = torch.where(
+                    p_f.abs() >= 1e-3, (n_f / p_f).clamp(-8.0, 8.0), torch.ones_like(n_f)
+                )
+                gate_w = (
+                    gate_w.detach().to(torch.float32) * ratio.unsqueeze(0)
+                ).to(gate_w.dtype)
             top_k = int(getattr(next_layer.ffn, "n_activated_experts", 6))
             bias = getattr(next_gate, "e_score_correction_bias", None)
             predictor = RouterLookaheadPredictor(

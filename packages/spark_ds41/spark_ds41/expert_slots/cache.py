@@ -1390,6 +1390,11 @@ class ExpertSlotCache:
             torch.uint8,
             device=self.device,
         )
+        self._arange_routes_gpu = (
+            torch.arange(8192 * 8, dtype=torch.int32, device=self.device)
+            if self.device.type == "cuda"
+            else None
+        )
 
         self._mod = _native.load()
         self._reader = None
@@ -1644,6 +1649,13 @@ class ExpertSlotCache:
             m.w2_meta_aligned_bytes,
             meta_staging_ptr,
         )
+
+    def _arange_routes(self, count: int) -> torch.Tensor:
+        if self._arange_routes_gpu is None or count > self._arange_routes_gpu.numel():
+            self._arange_routes_gpu = torch.arange(
+                max(count, 8192 * 8), dtype=torch.int32, device=self.device
+            )
+        return self._arange_routes_gpu[:count]
 
     def _sync_slot_map(self) -> None:
         self.expert_to_slot_host.numpy()[:] = self.lfu.expert_to_slot
@@ -1943,6 +1955,13 @@ class ExpertSlotCache:
 
         safe_ids = topk_ids.clamp(min=0)
         valid_ids = topk_ids >= 0
+        # Materialize combine_route_pos upfront so it finishes well before
+        # moe_combine_v41's pre-PDL-barrier preamble reads RoutePos.
+        combine_route_pos = torch.where(
+            valid_ids,
+            self._arange_routes(rows * topk).view(rows, topk),
+            -1,
+        )
         # Stage per-route BF16 down-projection outputs in (token, k) order so
         # the final TileLang combine reduces routes in exact k=0..topk-1 order,
         # bit-identical to ref_plan.run regardless of cache state or wave split.
@@ -2018,13 +2037,6 @@ class ExpertSlotCache:
                 torch.cuda.current_stream(self.device).synchronize()
 
         assert last_dispatch is not None and last_layout is not None
-        combine_route_pos = torch.where(
-            valid_ids,
-            torch.arange(rows * topk, dtype=torch.int32, device=self.device).view(
-                rows, topk
-            ),
-            torch.tensor(-1, dtype=torch.int32, device=self.device),
-        )
         combine_layout = {
             "route_pos": combine_route_pos,
             "layout_weights": last_layout["layout_weights"],
@@ -2097,6 +2109,13 @@ class ExpertSlotCache:
         is_hit = valid_ids & self._batch_mask_gpu[safe_ids]
         hit_ids = torch.where(is_hit, topk_ids, -1)
         miss_ids = torch.where(valid_ids & (~is_hit), topk_ids, -1)
+        # Materialize combine_route_pos upfront before Pass 0 / Pass 1 so it is
+        # ready before moe_combine_v41's pre-PDL-barrier RoutePos read.
+        combine_route_pos = torch.where(
+            valid_ids,
+            self._arange_routes(rows * topk).view(rows, topk),
+            -1,
+        )
 
         uniq_list = uniq.tolist()
         raw_misses: list[int] = []
@@ -2203,13 +2222,6 @@ class ExpertSlotCache:
             (flat_pos1 >= 0).unsqueeze(1), y1.index_select(0, safe_src1), y_all
         )
 
-        combine_route_pos = torch.where(
-            valid_ids,
-            torch.arange(rows * topk, dtype=torch.int32, device=self.device).view(
-                rows, topk
-            ),
-            torch.tensor(-1, dtype=torch.int32, device=self.device),
-        )
         combine_layout = {
             "route_pos": combine_route_pos,
             "layout_weights": layout1["layout_weights"],
@@ -3221,6 +3233,7 @@ class GlobalExpertSlotPool:
         experts: Sequence[int],
         *,
         protected_slots: set[int] | np.ndarray | None = None,
+        exclude_view_id: int = -1,
         is_prefill: bool = False,
         probationary: bool = False,
         tick: int,
@@ -3237,6 +3250,8 @@ class GlobalExpertSlotPool:
         rem = k - len(chosen)
         if rem > 0:
             eligible = (self.slot_ready_np != 0) & (self.slot_owner_layer != view_id)
+            if exclude_view_id >= 0:
+                eligible &= self.slot_owner_layer != exclude_view_id
             if protected_slots is not None and len(protected_slots) > 0:
                 prot_arr = np.asarray(list(protected_slots), dtype=np.intp)
                 eligible[prot_arr] = False
@@ -3257,6 +3272,8 @@ class GlobalExpertSlotPool:
                         self._mod.wait_slot_ready(self._reader, bg_slot)
                     self.poll_completed_bg()
                     eligible = (self.slot_ready_np != 0) & (self.slot_owner_layer != view_id)
+                    if exclude_view_id >= 0:
+                        eligible &= self.slot_owner_layer != exclude_view_id
                     if protected_slots is not None and len(protected_slots) > 0:
                         eligible[np.asarray(list(protected_slots), dtype=np.intp)] = False
                     if chosen:
@@ -3417,13 +3434,19 @@ class PooledLayerSlotView:
                 uniq.append(ei)
         if not uniq:
             return
+        rank_map = {exp: idx for idx, exp in enumerate(uniq)}
         tick = self.pool.step_tick()
         exps, slots = self.pool.allocate_slots(
             self.view_id, uniq, is_prefill=False, probationary=False, tick=tick
         )
-        for rank, s in enumerate(slots):
-            # Mild initial hotlist gradient so colder initial experts yield first.
-            self.pool.slot_score[s] = max(0.05, 0.5 * (1.0 - rank / max(1, len(slots))))
+        base_hi = 1.75 if self.nowait_decode else 0.55
+        base_lo = 1.00 if self.nowait_decode else 0.08
+        denom = max(1, len(uniq))
+        for exp, s in zip(exps, slots):
+            rank = rank_map.get(int(exp), denom - 1)
+            self.pool.slot_score[s] = base_lo + (base_hi - base_lo) * (
+                1.0 - rank / denom
+            )
 
     def populate_reserved_from_chunk_bytes(
         self,
@@ -3571,6 +3594,7 @@ class PooledLayerSlotView:
         predicted_experts: Iterable[int],
         *,
         max_prefetch: int | None = None,
+        exclude_view_id: int = -1,
     ) -> int:
         p = self.pool
         p.poll_completed_bg()
@@ -3596,7 +3620,12 @@ class PooledLayerSlotView:
         fidx = self._ensure_file_registered()
         tick = p.call_counter
         exps, slots = p.allocate_slots(
-            self.view_id, cold, is_prefill=False, probationary=True, tick=tick
+            self.view_id,
+            cold,
+            exclude_view_id=exclude_view_id,
+            is_prefill=False,
+            probationary=True,
+            tick=tick,
         )
         if not exps:
             return 0
@@ -3792,7 +3821,9 @@ class PooledLayerSlotView:
                 preds = predictor.predict_experts(h_sub)
                 if preds:
                     cap = 5 if int(live_idx.size) <= 1 else 12
-                    next_view.prefetch_async(preds, max_prefetch=cap)
+                    next_view.prefetch_async(
+                        preds, max_prefetch=cap, exclude_view_id=self.view_id
+                    )
         return self._run_resident_first_decode(
             plan, x, topk_ids, topk_weights, uniq, out, workspace, shared, tick
         )
@@ -3851,6 +3882,13 @@ class PooledLayerSlotView:
 
         safe_ids = topk_ids.clamp(min=0)
         valid_ids = topk_ids >= 0
+        # Materialize combine_route_pos upfront before routed GEMM passes so
+        # moe_combine_v41's pre-PDL-barrier preamble never overlaps torch.where.
+        combine_route_pos = torch.where(
+            valid_ids,
+            p.arange_routes(rows * topk).view(rows, topk),
+            -1,
+        )
         y_all = torch.empty(
             (rows * topk, plan.hidden), dtype=torch.bfloat16, device=self.device
         )
@@ -3919,11 +3957,6 @@ class PooledLayerSlotView:
                 torch.cuda.current_stream(self.device).synchronize()
 
         assert last_dispatch is not None and last_layout is not None
-        combine_route_pos = torch.where(
-            valid_ids,
-            p.arange_routes(rows * topk).view(rows, topk),
-            -1,
-        )
         combine_layout = {
             "route_pos": combine_route_pos,
             "layout_weights": last_layout["layout_weights"],
@@ -3986,6 +4019,13 @@ class PooledLayerSlotView:
         is_hit = valid_ids & self._batch_mask_gpu[safe_ids]
         hit_ids = torch.where(is_hit, topk_ids, -1)
         miss_ids = torch.where(valid_ids & (~is_hit), topk_ids, -1)
+        # Materialize combine_route_pos upfront before Pass 0 / Pass 1 so
+        # moe_combine_v41's pre-PDL-barrier preamble never overlaps torch.where.
+        combine_route_pos = torch.where(
+            valid_ids,
+            p.arange_routes(rows * topk).view(rows, topk),
+            -1,
+        )
 
         hit_slots = slots[hit_mask]
         for s in hit_slots:
@@ -4084,11 +4124,6 @@ class PooledLayerSlotView:
             (flat_pos1 >= 0).unsqueeze(1), y1.index_select(0, safe_src1), y_all
         )
 
-        combine_route_pos = torch.where(
-            valid_ids,
-            p.arange_routes(rows * topk).view(rows, topk),
-            -1,
-        )
         combine_layout = {
             "route_pos": combine_route_pos,
             "layout_weights": layout1["layout_weights"],
