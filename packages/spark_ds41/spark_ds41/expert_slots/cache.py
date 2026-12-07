@@ -4613,13 +4613,17 @@ class PooledLayerSlotView:
             wait_w2 = self._ensure_demand_active(
                 uniq.tolist(), is_prefill=False, stream_synced=True, tick=tick
             )
+            la_cap = (
+                min(2, p.lookahead_cap)
+                if miss_exps.size <= 1
+                else min(1, p.lookahead_cap)
+            )
             if la_ticket is not None:
                 self._finish_coordinated_lookahead_cpu(
                     la_ticket,
-                    cap=min(1, p.lookahead_cap),
+                    cap=la_cap,
                     allow_behind_demand=True,
-                    max_rank_cols=1,
-                    max_bg_inflight=2,
+                    max_bg_inflight=6,
                 )
             return plan.run(
                 x,
@@ -4778,14 +4782,19 @@ class PooledLayerSlotView:
                     la_ticket,
                     cap=p.lookahead_cap,
                     allow_behind_demand=False,
+                    max_bg_inflight=6,
                 )
             else:
+                la_cap = (
+                    min(2, p.lookahead_cap)
+                    if len(raw_misses) <= 1
+                    else min(1, p.lookahead_cap)
+                )
                 self._finish_coordinated_lookahead_cpu(
                     la_ticket,
-                    cap=min(1, p.lookahead_cap),
+                    cap=la_cap,
                     allow_behind_demand=True,
-                    max_rank_cols=1,
-                    max_bg_inflight=2,
+                    max_bg_inflight=6,
                 )
 
         for ei, bg_slot in bg_wait_slots:

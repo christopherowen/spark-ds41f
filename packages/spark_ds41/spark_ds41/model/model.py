@@ -1928,7 +1928,7 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
                     gate_w.detach().to(torch.float32) * ratio.unsqueeze(0)
                 ).to(gate_w.dtype)
             default_la_topk = int(
-                os.getenv("VLLM_DS41_EXPERT_LOOKAHEAD_TOPK", "3") or 3
+                os.getenv("VLLM_DS41_EXPERT_LOOKAHEAD_TOPK", "6") or 6
             )
             top_k = max(1, min(8, default_la_topk))
             bias = getattr(next_gate, "e_score_correction_bias", None)
