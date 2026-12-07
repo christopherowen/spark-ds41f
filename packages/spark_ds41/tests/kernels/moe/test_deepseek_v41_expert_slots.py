@@ -1487,6 +1487,7 @@ def test_coordinator_piece_scheduling_settlement_and_bit_exact(tmp_path: Path, m
 
         cstats = cache._mod.coord_stats()
         assert cstats["initialized"] is True
+        assert cstats["buffers_registered"] is True
         assert cstats["pieces_demand"] > 0
         assert (cstats["jobs_promoted"] + cstats["jobs_landed_hit"]) >= 1
     finally:

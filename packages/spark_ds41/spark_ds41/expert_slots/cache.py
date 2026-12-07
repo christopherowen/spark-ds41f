@@ -2604,14 +2604,34 @@ class ExpertSlotCache:
         topk_ids_np: np.ndarray,
         next_lookahead: tuple[RouterLookaheadPredictor, ExpertSlotCache] | None,
         lookahead_hidden: torch.Tensor | None,
+        *,
+        precomputed_pred_np: np.ndarray | None = None,
     ) -> None:
-        if next_lookahead is None or lookahead_hidden is None:
+        if next_lookahead is None or (
+            lookahead_hidden is None and precomputed_pred_np is None
+        ):
             return
         predictor, next_cache = next_lookahead
         live_mask = (topk_ids_np >= 0).any(axis=-1)
         if not live_mask.any():
             return
         if getattr(next_cache, "_use_coordinator", False):
+            if precomputed_pred_np is not None:
+                pred_slice = precomputed_pred_np[live_mask]
+                if pred_slice.size > 0:
+                    limit = 5 if pred_slice.shape[0] <= 1 else 12
+                    flat = pred_slice.T.reshape(-1)
+                    ranked: list[int] = []
+                    seen: set[int] = set()
+                    for e in flat.tolist():
+                        if e >= 0 and e not in seen:
+                            seen.add(e)
+                            ranked.append(int(e))
+                            if len(ranked) >= limit:
+                                break
+                    if ranked:
+                        next_cache.prefetch_async_coordinated(ranked)
+                return
             ranked = predictor.predict_ranked_experts(
                 lookahead_hidden,
                 live_mask,
@@ -2678,7 +2698,28 @@ class ExpertSlotCache:
 
         rows = topk_ids.shape[0]
         is_prefill = rows > self.prefill_protect_rows
-        topk_ids_np = topk_ids.detach().cpu().numpy()
+        precomputed_pred_np: np.ndarray | None = None
+        if (
+            not is_prefill
+            and getattr(self, "_use_coordinator", False)
+            and next_lookahead is not None
+            and lookahead_hidden is not None
+        ):
+            p_gpu = next_lookahead[0].predict_topk_gpu(lookahead_hidden)
+            if p_gpu is not None and p_gpu.shape[0] == rows:
+                k_cur = topk_ids.shape[1]
+                combined_np = (
+                    torch.cat([topk_ids.to(torch.int32), p_gpu], dim=1)
+                    .detach()
+                    .cpu()
+                    .numpy()
+                )
+                topk_ids_np = combined_np[:, :k_cur]
+                precomputed_pred_np = combined_np[:, k_cur:]
+            else:
+                topk_ids_np = topk_ids.detach().cpu().numpy()
+        else:
+            topk_ids_np = topk_ids.detach().cpu().numpy()
 
         num_experts = getattr(self, "num_experts", None)
         if num_experts is not None and getattr(self, "lfu", None) is not None:
@@ -2716,7 +2757,10 @@ class ExpertSlotCache:
                 early_cb = (
                     (
                         lambda: self._submit_next_lookahead(
-                            topk_ids_np, next_lookahead, lookahead_hidden
+                            topk_ids_np,
+                            next_lookahead,
+                            lookahead_hidden,
+                            precomputed_pred_np=precomputed_pred_np,
                         )
                     )
                     if use_early_la

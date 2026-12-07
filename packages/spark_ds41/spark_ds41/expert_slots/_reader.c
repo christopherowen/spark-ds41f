@@ -144,6 +144,7 @@ typedef struct {
     unsigned kind;
     unsigned state;
     bool was_pred;
+    int stage_idx;
 } coord_piece_t;
 
 struct coord_job {
@@ -174,6 +175,10 @@ typedef struct {
     bool wake_armed;
     struct io_uring ring;
     pthread_t worker;
+    bool buffers_registered;
+    void *stage_bufs[COORD_MAX_INFLIGHT];
+    struct iovec stage_iovs[COORD_MAX_INFLIGHT];
+    uint32_t stage_free_mask;
     unsigned total_inflight;
     unsigned pred_inflight;
     coord_job_t *jobs_head;
@@ -928,6 +933,7 @@ static coord_job_t *coord_alloc_job(
         p->offset = base_off + (off_t)off;
         p->kind = KIND_W13_TILES;
         p->state = PIECE_QUEUED;
+        p->stage_idx = -1;
     }
     if (r->w13_meta_aligned_bytes > 0) {
         coord_piece_t *p = &job->pieces[idx++];
@@ -937,6 +943,7 @@ static coord_job_t *coord_alloc_job(
         p->offset = base_off + (off_t)r->w13_tiles_slot_bytes;
         p->kind = KIND_W13_META;
         p->state = PIECE_QUEUED;
+        p->stage_idx = -1;
     }
     job->w13_end = idx;
     job->next_w13 = 0;
@@ -955,6 +962,7 @@ static coord_job_t *coord_alloc_job(
         p->offset = w2_off + (off_t)off;
         p->kind = KIND_W2_TILES;
         p->state = PIECE_QUEUED;
+        p->stage_idx = -1;
     }
     if (r->w2_meta_aligned_bytes > 0) {
         coord_piece_t *p = &job->pieces[idx++];
@@ -965,6 +973,7 @@ static coord_job_t *coord_alloc_job(
         p->offset = w2_off + (off_t)r->w2_tiles_slot_bytes;
         p->kind = KIND_W2_META;
         p->state = PIECE_QUEUED;
+        p->stage_idx = -1;
     }
     job->num_pieces = idx;
     job->next_w2 = job->w13_end;
@@ -1041,8 +1050,13 @@ static void coord_handle_cqe_locked(struct io_uring_cqe *cqe) {
     if (p->was_pred && g_coord.pred_inflight > 0) g_coord.pred_inflight--;
     if (j->inflight > 0) j->inflight--;
     p->state = PIECE_DONE;
+    int stage_idx = p->stage_idx;
+    p->stage_idx = -1;
 
     if (res < 0 || (size_t)res != p->nbytes) {
+        if (stage_idx >= 0) {
+            g_coord.stage_free_mask |= (1u << (unsigned)stage_idx);
+        }
         if (!j->abandoned && r->coord_err == 0) {
             r->coord_err = -1;
             if (res < 0) {
@@ -1067,6 +1081,12 @@ static void coord_handle_cqe_locked(struct io_uring_cqe *cqe) {
             }
         }
     } else {
+        if (stage_idx >= 0) {
+            if (!j->abandoned) {
+                memcpy(p->buf, g_coord.stage_bufs[stage_idx], p->nbytes);
+            }
+            g_coord.stage_free_mask |= (1u << (unsigned)stage_idx);
+        }
         r->total_bytes_read += (uint64_t)res;
         if (p->kind == KIND_W13_TILES || p->kind == KIND_W13_META) {
             r->w13_bytes_read += (uint64_t)res;
@@ -1114,7 +1134,26 @@ static void *coord_worker_main(void *arg) {
             if (sqe == NULL) {
                 break;
             }
-            io_uring_prep_read(sqe, p->job->r->fd, p->buf, (unsigned)p->nbytes, p->offset);
+            if (g_coord.buffers_registered &&
+                p->nbytes <= COORD_PIECE_BYTES &&
+                g_coord.stage_free_mask != 0u) {
+                unsigned b = (unsigned)__builtin_ctz(g_coord.stage_free_mask);
+                g_coord.stage_free_mask &= ~(1u << b);
+                p->stage_idx = (int)b;
+                io_uring_prep_read_fixed(
+                    sqe,
+                    p->job->r->fd,
+                    g_coord.stage_bufs[b],
+                    (unsigned)p->nbytes,
+                    p->offset,
+                    (int)b
+                );
+            } else {
+                p->stage_idx = -1;
+                io_uring_prep_read(
+                    sqe, p->job->r->fd, p->buf, (unsigned)p->nbytes, p->offset
+                );
+            }
             sqe->user_data = (uint64_t)(uintptr_t)p;
             p->state = PIECE_INFLIGHT;
             p->was_pred = p->job->is_pred;
@@ -1196,6 +1235,28 @@ static int coord_ensure_started(char *err_buf, size_t err_cap) {
     g_coord.shutdown = false;
     g_coord.total_inflight = 0;
     g_coord.pred_inflight = 0;
+    g_coord.buffers_registered = false;
+    g_coord.stage_free_mask = 0u;
+    bool stage_ok = true;
+    for (unsigned i = 0; i < COORD_MAX_INFLIGHT; i++) {
+        g_coord.stage_bufs[i] = NULL;
+        if (posix_memalign(&g_coord.stage_bufs[i], 4096u, COORD_PIECE_BYTES) != 0) {
+            stage_ok = false;
+            break;
+        }
+        g_coord.stage_iovs[i].iov_base = g_coord.stage_bufs[i];
+        g_coord.stage_iovs[i].iov_len = COORD_PIECE_BYTES;
+    }
+    if (stage_ok &&
+        io_uring_register_buffers(&g_coord.ring, g_coord.stage_iovs, COORD_MAX_INFLIGHT) == 0) {
+        g_coord.buffers_registered = true;
+        g_coord.stage_free_mask = (1u << COORD_MAX_INFLIGHT) - 1u;
+    } else {
+        for (unsigned i = 0; i < COORD_MAX_INFLIGHT; i++) {
+            free(g_coord.stage_bufs[i]);
+            g_coord.stage_bufs[i] = NULL;
+        }
+    }
     int pret = pthread_create(&g_coord.worker, NULL, coord_worker_main, NULL);
     if (pret != 0) {
         io_uring_queue_exit(&g_coord.ring);
@@ -1571,8 +1632,9 @@ static PyObject *py_coord_stats(PyObject *self, PyObject *args) {
     (void)args;
     pthread_mutex_lock(&g_coord.mu);
     PyObject *out = Py_BuildValue(
-        "{s:O,s:I,s:I,s:K,s:K,s:K,s:K,s:K,s:K}",
+        "{s:O,s:O,s:I,s:I,s:K,s:K,s:K,s:K,s:K,s:K}",
         "initialized", g_coord.initialized ? Py_True : Py_False,
+        "buffers_registered", g_coord.buffers_registered ? Py_True : Py_False,
         "total_inflight", g_coord.total_inflight,
         "pred_inflight", g_coord.pred_inflight,
         "pieces_demand", (unsigned long long)g_coord.pieces_demand,
