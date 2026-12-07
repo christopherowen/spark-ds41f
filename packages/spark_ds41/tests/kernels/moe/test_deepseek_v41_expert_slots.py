@@ -1906,7 +1906,7 @@ def test_pool_bounded_meta_staging_backpressure_bit_exact(tmp_path):
         v = pool.register_layer(meta=meta, pack_path=pack_p, nowait_decode=False)
         # Queue 3 background reads (exhausting all 3 meta staging slots), then immediately
         # demand-load 12 distinct experts (4x staging capacity!) in a single step.
-        v.prefetch_async([0, 1, 2], max_new=3)
+        v.prefetch_async([0, 1, 2], max_prefetch=3)
         rows = 8
         x_bf16 = torch.randn(rows, hidden, dtype=torch.bfloat16, device="cuda")
         x_q = linear.cast_mxfp8(x_bf16)
