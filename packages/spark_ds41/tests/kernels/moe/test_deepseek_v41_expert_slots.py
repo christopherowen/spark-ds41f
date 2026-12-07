@@ -1690,3 +1690,148 @@ def test_global_expert_slot_pool_lfu_resists_outlier_thrashing_and_nowait_cudagr
         assert torch.equal(out_cg, out_ref_full)
     finally:
         pool.close()
+
+
+def test_global_pool_lru_window_and_captured_nowait_bg_warming(tmp_path: Path):
+    from spark_ds41.expert_slots import GlobalExpertSlotPool, RouterLookaheadPredictor
+    from spark_ds41.tilelang import linear
+    from spark_ds41.tilelang.moe import MoeExpertsV41Plan, workspace_bytes
+
+    hidden = 256
+    intermediate = 128
+    topk = 2
+    total_slots = 24
+
+    w_l0 = _make_random_weights(32, hidden, intermediate, seed=401)
+    w_dr = _make_random_weights(8, hidden, intermediate, seed=402)
+
+    ref_plan8 = MoeExpertsV41Plan(
+        8, topk, hidden, intermediate, swiglu_limit=7.0, out_dtype=torch.bfloat16
+    )
+    pool_plan32 = MoeExpertsV41Plan(
+        32,
+        topk,
+        hidden,
+        intermediate,
+        swiglu_limit=7.0,
+        out_dtype=torch.bfloat16,
+        num_slots=total_slots,
+        narrow_codes=False,
+        slot_map=True,
+    )
+    pool_plan8 = MoeExpertsV41Plan(
+        8,
+        topk,
+        hidden,
+        intermediate,
+        swiglu_limit=7.0,
+        out_dtype=torch.bfloat16,
+        num_slots=total_slots,
+        narrow_codes=False,
+        slot_map=True,
+    )
+    for pl in (ref_plan8, pool_plan32, pool_plan8):
+        pl.declare_kernels()
+
+    ref_wd = ref_plan8.prepare_weights(*w_dr)
+    meta32 = ExpertPackMeta.from_plan(pool_plan32)
+    meta8 = ExpertPackMeta.from_plan(pool_plan8)
+    p0 = pack_layer_experts(
+        tmp_path / "lru_l0.bin", meta32, *pool_plan32.prepare_weights(*w_l0)
+    )
+    pd = pack_layer_experts(
+        tmp_path / "lru_dr.bin", meta8, *pool_plan8.prepare_weights(*w_dr)
+    )
+
+    # 1) Verify RouterLookaheadPredictor.predict_ranked_experts interleaves by rank.
+    gate_w = torch.zeros((8, hidden), dtype=torch.bfloat16, device="cuda")
+    gate_w[5, 0] = 10.0  # row 0 rank 0 -> 5 (even though 5 > 2!)
+    gate_w[2, 0] = 4.0   # row 0 rank 1 -> 2
+    gate_w[6, 1] = 9.0   # row 1 rank 0 -> 6
+    gate_w[1, 1] = 3.0   # row 1 rank 1 -> 1
+    pred = RouterLookaheadPredictor(gate_w, top_k=2)
+    h_in = torch.zeros((2, hidden), dtype=torch.bfloat16, device="cuda")
+    h_in[0, 0] = 1.0
+    h_in[1, 1] = 1.0
+    ranked = pred.predict_ranked_experts(h_in)
+    assert ranked[:4] == [5, 6, 2, 1]
+
+    # 2) Verify 50% LRU window evicts unhit boot-preloaded slots (slot_last_call=0)
+    #    before recently demanded 1-hit MRU working-set slots, AND captured CUDA graph
+    #    replay on vd (nowait_decode=True) automatically background-warms cold experts!
+    pool = GlobalExpertSlotPool(
+        meta32,
+        total_slots=total_slots,
+        half_life_steps=32.0,
+        prefill_protect_rows=8,
+    )
+    try:
+        v0 = pool.register_layer(meta=meta32, pack_path=p0, nowait_decode=False)
+        vd = pool.register_layer(meta=meta8, pack_path=pd, nowait_decode=True)
+
+        # Fill all 24 slots at boot: 22 on v0 ([0..21]) and 2 on vd ([0, 1]).
+        v0.preload_experts_from_disk(list(range(22)))
+        vd.preload_experts_from_disk([0, 1])
+        assert len(pool._free_slots) == 0
+
+        rows = 2
+        x_bf16 = torch.randn(rows, hidden, dtype=torch.bfloat16, device="cuda")
+        x_q = linear.cast_mxfp8(x_bf16)
+        tw = torch.softmax(
+            torch.randn(rows, topk, dtype=torch.float32, device="cuda"), dim=-1
+        )
+        out_buf = torch.empty(rows, hidden, dtype=torch.bfloat16, device="cuda")
+
+        # Demand 8 new cold experts [22..29] one step at a time on v0; all 8 must stay
+        # resident in the MRU half by evicting unhit boot slots from [0..21]!
+        for e_new in range(22, 30):
+            ids_step = torch.tensor(
+                [[e_new, -1], [e_new, -1]], dtype=torch.int32, device="cuda"
+            )
+            v0.run(pool_plan32, x_q, ids_step, tw, out_buf)
+        for e_new in range(22, 30):
+            assert int(v0.expert_to_slot_np[e_new]) >= 0
+
+        # Capture a Full CUDA graph around vd.run selecting cold expert 6 alongside 0 & 1.
+        ids_d = torch.tensor([[0, 6], [1, 6]], dtype=torch.int64, device="cuda")
+        ws_d = torch.empty(
+            workspace_bytes(pool_plan8.workspace_specs(rows, ids_d.dtype)),
+            dtype=torch.uint8,
+            device="cuda",
+        )
+        out_cg = torch.empty(rows, hidden, dtype=torch.bfloat16, device="cuda")
+        pool_plan8.run(
+            x_q,
+            ids_d,
+            tw,
+            vd.weights,
+            out_cg,
+            workspace=ws_d,
+            expert_to_slot=vd.expert_to_slot_gpu,
+        )
+        torch.cuda.synchronize()
+        assert int(vd.expert_to_slot_np[6]) < 0
+
+        g = torch.cuda.CUDAGraph()
+        with torch.cuda.graph(g):
+            vd.run(pool_plan8, x_q, ids_d, tw, out_cg, workspace=ws_d)
+
+        # Replay captured graph -> notify pool -> target layer v0.run drains & submits bg read!
+        g.replay()
+        pool.notify_nowait_graph_replay(rows)
+        ids_v0 = torch.tensor([[22, 23], [24, 25]], dtype=torch.int32, device="cuda")
+        v0.run(pool_plan32, x_q, ids_v0, tw, out_buf)
+        for _, bg_slot in list(pool.bg_inflight_map.items()):
+            pool._mod.wait_slot_ready(pool._reader, bg_slot)
+        pool.poll_completed_bg()
+
+        # Expert 6 on vd was warmed automatically in the background from the captured graph!
+        assert int(vd.expert_to_slot_np[6]) >= 0
+        out_cg.zero_()
+        g.replay()
+        out_ref_full = torch.empty(rows, hidden, dtype=torch.bfloat16, device="cuda")
+        ref_plan8.run(x_q, ids_d, tw, ref_wd, out_ref_full)
+        torch.cuda.synchronize()
+        assert torch.equal(out_cg, out_ref_full)
+    finally:
+        pool.close()

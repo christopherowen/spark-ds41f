@@ -1253,7 +1253,9 @@ class RouterLookaheadPredictor:
         self.max_rows = max_rows
 
     @torch.no_grad()
-    def predict_topk_gpu(self, hidden_states: torch.Tensor) -> torch.Tensor | None:
+    def predict_topk_gpu(
+        self, hidden_states: torch.Tensor, *, sorted_topk: bool = False
+    ) -> torch.Tensor | None:
         """Predict [rows, top_k] int32 expert IDs on GPU without FP32 weight cast or D2H sync."""
         x = hidden_states.reshape(-1, hidden_states.shape[-1])
         if x.shape[0] == 0 or x.shape[0] > self.max_rows:
@@ -1269,8 +1271,28 @@ class RouterLookaheadPredictor:
                 bias_f32 = self.bias.float().unsqueeze(0)
                 self._bias_f32 = bias_f32
             scores = scores + bias_f32
-        _, topk_ids = torch.topk(scores, k=self.top_k, dim=-1, largest=True, sorted=False)
+        _, topk_ids = torch.topk(
+            scores, k=self.top_k, dim=-1, largest=True, sorted=sorted_topk
+        )
         return topk_ids.to(torch.int32)
+
+    @torch.no_grad()
+    def predict_ranked_experts(self, hidden_states: torch.Tensor) -> list[int]:
+        """Predict unique routed expert IDs interleaved by router rank across rows."""
+        tk = self.predict_topk_gpu(hidden_states, sorted_topk=True)
+        if tk is None:
+            return []
+        arr = tk.cpu().numpy()
+        rows, cols = arr.shape
+        ranked: list[int] = []
+        seen: set[int] = set()
+        for col in range(cols):
+            for row in range(rows):
+                ei = int(arr[row, col])
+                if ei >= 0 and ei not in seen:
+                    seen.add(ei)
+                    ranked.append(ei)
+        return ranked
 
     @torch.no_grad()
     def predict_experts(self, hidden_states: torch.Tensor) -> list[int]:
@@ -3064,6 +3086,14 @@ class GlobalExpertSlotPool:
         self.lookahead_cap: int = max(
             1, int(os.getenv("VLLM_DS41_EXPERT_LOOKAHEAD_CAP", "2") or 2)
         )
+        self.lru_window_frac: float = float(
+            os.getenv("VLLM_DS41_EXPERT_LRU_WINDOW_FRAC", "0.50") or 0.50
+        )
+        self.max_score: float = max(
+            1.0, float(os.getenv("VLLM_DS41_EXPERT_MAX_SCORE", "32.0") or 32.0)
+        )
+        self.has_nowait_views: bool = False
+        self._pending_nowait_live_rows: int = 0
         if allocate_on_init:
             self._ensure_allocated()
 
@@ -3251,6 +3281,8 @@ class GlobalExpertSlotPool:
         vid = len(self.views)
         self._grow_layer_arrays(vid + 1)
         self._nowait_view_mask[vid] = bool(nowait_decode)
+        if nowait_decode:
+            self.has_nowait_views = True
         view = PooledLayerSlotView(
             pool=self,
             view_id=vid,
@@ -3295,6 +3327,58 @@ class GlobalExpertSlotPool:
                                     self.slot_score[s_upd] = v.expert_scores[e_upd]
         return self.call_counter
 
+    def notify_nowait_graph_replay(self, live_rows: int) -> None:
+        if live_rows > 0 and self.has_nowait_views:
+            self._pending_nowait_live_rows = int(live_rows)
+
+    def drain_captured_nowait_views(
+        self, *, stream_synced: bool, tick: int
+    ) -> int:
+        live_rows = self._pending_nowait_live_rows
+        if live_rows <= 0:
+            return 0
+        self._pending_nowait_live_rows = 0
+        self.poll_completed_bg()
+        submitted = 0
+        for v in self.views:
+            if not v.nowait_decode or v._captured_topk <= 0 or v._captured_topk_np is None:
+                continue
+            n_el = min(v._captured_topk_np.size, live_rows * v._captured_topk)
+            if n_el <= 0:
+                continue
+            flat = v._captured_topk_np[:n_el]
+            valid = flat[(flat >= 0) & (flat < v.num_experts)]
+            if valid.size == 0:
+                continue
+            uniq_d = np.unique(valid)
+            slots_d = v.expert_to_slot_np[uniq_d]
+            hit_mask = slots_d >= 0
+            hit_exps = uniq_d[hit_mask]
+            miss_exps = uniq_d[~hit_mask]
+            if hit_exps.size > 0:
+                hit_slots = slots_d[hit_mask]
+                for s in hit_slots:
+                    if self.slot_probationary[s]:
+                        self.slot_probationary[s] = False
+                self.touch_hits(
+                    v.view_id,
+                    hit_exps.astype(np.intp),
+                    hit_slots.astype(np.intp),
+                    is_prefill=False,
+                    tick=tick,
+                )
+                v.hits += int(hit_exps.size)
+            if miss_exps.size > 0:
+                v.misses += int(miss_exps.size)
+                submitted += v.prefetch_async(
+                    miss_exps.tolist(),
+                    max_prefetch=3,
+                    allow_behind_demand=True,
+                    max_bg_inflight=12,
+                    stream_synced=stream_synced,
+                )
+        return submitted
+
     def poll_completed_bg(self) -> int:
         if self._reader is None or not self.bg_inflight_map:
             return 0
@@ -3337,7 +3421,9 @@ class GlobalExpertSlotPool:
         v = self.views[view_id]
         self.slot_last_call[slots] = tick
         if not is_prefill:
-            np.minimum(v.expert_scores[exps] + 1.0, 3.0, out=v.expert_scores[exps])
+            np.minimum(
+                v.expert_scores[exps] + 1.0, self.max_score, out=v.expert_scores[exps]
+            )
             self.slot_score[slots] = v.expert_scores[exps]
         else:
             v.expert_scores[exps] += 0.05
@@ -3411,23 +3497,34 @@ class GlobalExpertSlotPool:
 
             take = min(rem, int(cand_idx.size))
             if take > 0:
-                n_target = max(1, sum(1 for v in self.views if not v.nowait_decode))
                 owners = self.slot_owner_layer[cand_idx]
                 safe_owners = np.maximum(owners, 0)
                 below_floor = (owners >= 0) & (
                     self.layer_slot_count[safe_owners]
                     <= self.layer_min_floor[safe_owners]
                 )
-                alloc_grace = (self.slot_alloc_tick[cand_idx] > 0) & (
-                    (tick - self.slot_alloc_tick[cand_idx]) < n_target
-                )
                 base_prio = (
                     self.slot_score[cand_idx] + self.slot_last_call[cand_idx] * 1e-12
                 )
-                base_prio = np.where(alloc_grace, base_prio + 2.5, base_prio)
+                if (
+                    not is_prefill
+                    and 0.0 < self.lru_window_frac < 1.0
+                    and cand_idx.size > max(take * 2, 16)
+                ):
+                    pool_mask = (~self.slot_probationary[cand_idx]) & (~below_floor)
+                    n_pool = int(np.count_nonzero(pool_mask))
+                    if n_pool > take:
+                        win_sz = max(take, int(n_pool * self.lru_window_frac))
+                        if win_sz < n_pool:
+                            lc_pool = self.slot_last_call[cand_idx[pool_mask]]
+                            lc_cut = int(
+                                np.partition(lc_pool, win_sz - 1)[win_sz - 1]
+                            )
+                            in_mru = self.slot_last_call[cand_idx] > lc_cut
+                            base_prio = np.where(in_mru, base_prio + 1e3, base_prio)
                 if is_prefill:
                     base_prio = np.where(
-                        self.slot_score[cand_idx] >= 1.1,
+                        self.slot_score[cand_idx] >= 1.0,
                         base_prio + 1e3,
                         base_prio,
                     )
@@ -3450,18 +3547,20 @@ class GlobalExpertSlotPool:
         exps_final = exps_sorted[: len(chosen)]
         v = self.views[view_id]
         for exp, s in zip(exps_final, chosen):
-            self.slot_last_call[s] = tick
             self.slot_probationary[s] = probationary
             if probationary:
+                self.slot_last_call[s] = 0
                 self.slot_score[s] = 0.0
                 self.slot_alloc_tick[s] = 0
                 self._clear_owner(s)
             else:
                 self._set_owner(s, view_id, exp)
                 if init_preload:
+                    self.slot_last_call[s] = 0
                     self.slot_alloc_tick[s] = 0
                     self.slot_score[s] = float(v.expert_scores[exp])
                 elif is_prefill:
+                    self.slot_last_call[s] = tick
                     self.slot_alloc_tick[s] = 0
                     if float(v.expert_scores[exp]) < 0.20:
                         v.expert_scores[exp] = 0.20
@@ -3469,9 +3568,11 @@ class GlobalExpertSlotPool:
                         v.expert_scores[exp] += 0.05
                     self.slot_score[s] = float(v.expert_scores[exp])
                 else:
+                    self.slot_last_call[s] = tick
                     self.slot_alloc_tick[s] = tick
-                    bump = 1.0 if float(v.expert_scores[exp]) >= 0.45 else 0.90
-                    v.expert_scores[exp] = min(3.0, float(v.expert_scores[exp]) + bump)
+                    v.expert_scores[exp] = min(
+                        self.max_score, float(v.expert_scores[exp]) + 1.0
+                    )
                     self.slot_score[s] = float(v.expert_scores[exp])
         return exps_final, chosen
 
@@ -3549,6 +3650,18 @@ class PooledLayerSlotView:
         self._miss_i64_np = self._miss_i64_host.numpy()
         self._combine_pos_np = self._combine_pos_host.numpy()
 
+        self._captured_topk: int = 0
+        if self.nowait_decode:
+            self._captured_topk_host, self._captured_topk_gpu = alloc_pinned_aligned(
+                (256,), torch.int32, device=self.device
+            )
+            self._captured_topk_np: np.ndarray | None = self._captured_topk_host.numpy()
+            self._captured_topk_np.fill(-1)
+        else:
+            self._captured_topk_host = None
+            self._captured_topk_gpu = None
+            self._captured_topk_np = None
+
         self.hits: int = 0
         self.misses: int = 0
         self.lookahead_submitted: int = 0
@@ -3619,17 +3732,16 @@ class PooledLayerSlotView:
         if not uniq:
             return
         rank_map = {exp: idx for idx, exp in enumerate(uniq)}
-        base_hi = 8.0 if self.nowait_decode else 1.40
-        base_lo = 4.0 if self.nowait_decode else 0.50
+        base_hi = 0.35 if self.nowait_decode else 0.09
+        base_lo = 0.05 if self.nowait_decode else 0.01
         denom = max(1, len(uniq))
         for exp, idx in rank_map.items():
             frac = 1.0 - idx / denom
             self.expert_scores[exp] = base_lo + (base_hi - base_lo) * frac
-            if not self.nowait_decode:
-                self.hotlist_prior[exp] = 0.05 + 0.20 * frac
+            self.hotlist_prior[exp] = 0.0
         if self.nowait_decode:
             self._explicit_min_floor = min(
-                len(uniq), max(1, self.pool.total_slots // 6)
+                len(uniq), 48, max(1, self.pool.total_slots // 6)
             )
             self.pool.layer_min_floor[self.view_id] = self._explicit_min_floor
         already_slots = [
@@ -3807,11 +3919,16 @@ class PooledLayerSlotView:
         *,
         max_prefetch: int | None = None,
         exclude_view_id: int = -1,
+        allow_behind_demand: bool = False,
+        max_bg_inflight: int = 8,
         stream_synced: bool = False,
     ) -> int:
         p = self.pool
         p.poll_completed_bg()
-        if not p.has_no_pending_demand():
+        if allow_behind_demand:
+            if p._reader is None or len(p.bg_inflight_map) >= max_bg_inflight:
+                return 0
+        elif not p.has_no_pending_demand():
             return 0
         cap = 4 if max_prefetch is None else min(int(max_prefetch), 8)
         cold: list[int] = []
@@ -3939,6 +4056,39 @@ class PooledLayerSlotView:
 
         return _wait_w2
 
+    def _submit_coordinated_lookahead(
+        self,
+        topk_np: np.ndarray,
+        next_lookahead,
+        lookahead_hidden: torch.Tensor | None,
+        *,
+        cap: int,
+        allow_behind_demand: bool,
+    ) -> None:
+        if next_lookahead is None or lookahead_hidden is None or cap <= 0:
+            return
+        predictor, next_view = next_lookahead
+        live_mask = (topk_np >= 0).any(axis=-1)
+        if not live_mask.any():
+            return
+        live_idx = np.flatnonzero(live_mask)
+        n_pred_rows = min(4, int(live_idx[-1]) + 1)
+        h_sub = lookahead_hidden[:n_pred_rows]
+        preds = (
+            predictor.predict_ranked_experts(h_sub)
+            if hasattr(predictor, "predict_ranked_experts")
+            else predictor.predict_experts(h_sub)
+        )
+        if preds:
+            next_view.prefetch_async(
+                preds,
+                max_prefetch=cap,
+                exclude_view_id=self.view_id,
+                allow_behind_demand=allow_behind_demand,
+                max_bg_inflight=6,
+                stream_synced=True,
+            )
+
     def run(
         self,
         plan,
@@ -3957,6 +4107,13 @@ class PooledLayerSlotView:
                 raise RuntimeError(
                     "Demand-paged PooledLayerSlotView cannot be captured in a CUDA graph"
                 )
+            if self._captured_topk_gpu is not None:
+                n_cap = min(int(topk_ids.numel()), int(self._captured_topk_gpu.numel()))
+                if n_cap > 0:
+                    self._captured_topk_gpu[:n_cap].copy_(
+                        topk_ids.reshape(-1)[:n_cap], non_blocking=True
+                    )
+                    self._captured_topk = int(topk_ids.shape[-1])
             return plan.run(
                 x,
                 topk_ids,
@@ -3975,6 +4132,8 @@ class PooledLayerSlotView:
         tick = p.step_tick(is_prefill=is_prefill)
 
         topk_np = topk_ids.detach().cpu().numpy()
+        if not self.nowait_decode and p._pending_nowait_live_rows > 0:
+            p.drain_captured_nowait_views(stream_synced=True, tick=tick)
         valid_flat = topk_np[topk_np >= 0]
         if valid_flat.size == 0:
             return plan.run(
@@ -3991,7 +4150,7 @@ class PooledLayerSlotView:
         uniq = np.unique(valid_flat)
 
         # Non-blocking draft-head path: never block on NVMe for 5-draft proposals;
-        #moe_dispatch_v41 natively sets RoutePos = -1 for any ExpertToSlot[e] < 0,
+        # moe_dispatch_v41 natively sets RoutePos = -1 for any ExpertToSlot[e] < 0,
         # and when eager we also opportunistically queue up to 2 cold experts in bg.
         if self.nowait_decode and not is_prefill and rows <= 20:
             p.poll_completed_bg()
@@ -4004,14 +4163,23 @@ class PooledLayerSlotView:
                 for s in hit_slots:
                     if p.slot_probationary[s]:
                         p.slot_probationary[s] = False
-                p.slot_last_call[hit_slots.astype(np.intp)] = tick
+                p.touch_hits(
+                    self.view_id,
+                    hit_exps.astype(np.intp),
+                    hit_slots.astype(np.intp),
+                    is_prefill=False,
+                    tick=tick,
+                )
                 self.hits += int(hit_exps.size)
             if miss_exps.size > 0:
                 self.misses += int(miss_exps.size)
-                if p.has_no_pending_demand():
-                    self.prefetch_async(
-                        miss_exps.tolist(), max_prefetch=2, stream_synced=True
-                    )
+                self.prefetch_async(
+                    miss_exps.tolist(),
+                    max_prefetch=3,
+                    allow_behind_demand=True,
+                    max_bg_inflight=12,
+                    stream_synced=True,
+                )
             return plan.run(
                 x,
                 topk_ids,
@@ -4028,27 +4196,6 @@ class PooledLayerSlotView:
             return self._run_prefill(
                 plan, x, topk_ids, topk_weights, uniq, out, workspace, shared, tick
             )
-        if (
-            next_lookahead is not None
-            and lookahead_hidden is not None
-            and not np.any(self.expert_to_slot_np[uniq] < 0)
-        ):
-            predictor, next_view = next_lookahead
-            live_mask = (topk_np >= 0).any(axis=-1)
-            if live_mask.any():
-                live_idx = np.flatnonzero(live_mask)
-                # Only predict from the leading high-survival row(s) so low-survival
-                # tail drafts never pollute NVMe bandwidth.
-                n_pred_rows = min(2, int(live_idx[-1]) + 1)
-                h_sub = lookahead_hidden[:n_pred_rows]
-                preds = predictor.predict_experts(h_sub)
-                if preds:
-                    next_view.prefetch_async(
-                        preds,
-                        max_prefetch=p.lookahead_cap,
-                        exclude_view_id=self.view_id,
-                        stream_synced=True,
-                    )
         return self._run_resident_first_decode(
             plan,
             x,
@@ -4060,6 +4207,8 @@ class PooledLayerSlotView:
             workspace,
             shared,
             tick,
+            next_lookahead=next_lookahead,
+            lookahead_hidden=lookahead_hidden,
         )
 
     def _run_prefill(
@@ -4233,6 +4382,9 @@ class PooledLayerSlotView:
         workspace: torch.Tensor | None,
         shared,
         tick: int,
+        *,
+        next_lookahead=None,
+        lookahead_hidden: torch.Tensor | None = None,
     ):
         p = self.pool
         if p._w2_pending:
@@ -4247,9 +4399,25 @@ class PooledLayerSlotView:
         miss_exps = uniq[~hit_mask]
 
         if hit_exps.size == 0 or miss_exps.size == 0:
+            if miss_exps.size == 0:
+                self._submit_coordinated_lookahead(
+                    topk_np,
+                    next_lookahead,
+                    lookahead_hidden,
+                    cap=p.lookahead_cap,
+                    allow_behind_demand=False,
+                )
             wait_w2 = self._ensure_demand_active(
                 uniq.tolist(), is_prefill=False, stream_synced=True, tick=tick
             )
+            if miss_exps.size > 0 and next_lookahead is not None:
+                self._submit_coordinated_lookahead(
+                    topk_np,
+                    next_lookahead,
+                    lookahead_hidden,
+                    cap=min(1, p.lookahead_cap),
+                    allow_behind_demand=True,
+                )
             return plan.run(
                 x,
                 topk_ids,
@@ -4356,6 +4524,15 @@ class PooledLayerSlotView:
             )
             p._w2_pending = True
 
+        if next_lookahead is not None:
+            self._submit_coordinated_lookahead(
+                topk_np,
+                next_lookahead,
+                lookahead_hidden,
+                cap=min(1, p.lookahead_cap),
+                allow_behind_demand=True,
+            )
+
         use_triton_routes = (
             _HAS_TRITON
             and out is not None
@@ -4397,7 +4574,9 @@ class PooledLayerSlotView:
             p._set_owner(bg_slot, self.view_id, ei)
             p.slot_probationary[bg_slot] = False
             p.slot_alloc_tick[bg_slot] = tick
-            self.expert_scores[ei] = min(3.0, float(self.expert_scores[ei]) + 1.0)
+            self.expert_scores[ei] = min(
+                p.max_score, float(self.expert_scores[ei]) + 1.0
+            )
             p.slot_score[bg_slot] = float(self.expert_scores[ei])
             p.slot_last_call[bg_slot] = tick
 

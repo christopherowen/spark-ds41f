@@ -1016,6 +1016,12 @@ class DFlashSpeculator(DraftModelSpeculator):
                     num_reqs, n_spec
                 )[:, active_spec:].fill_(-1)
             self.query_cudagraph_manager.run_fullgraph(batch_desc)
+            if not dummy_run and live > 0:
+                from spark_ds41.expert_slots.cache import GlobalExpertSlotPool
+
+                pool = GlobalExpertSlotPool.get_active_pool()
+                if pool is not None and pool.has_nowait_views:
+                    pool.notify_nowait_graph_replay(live)
             if truncated_graph:
                 conf = getattr(self, "draft_token_confidence_probs", None)
                 if conf is not None:

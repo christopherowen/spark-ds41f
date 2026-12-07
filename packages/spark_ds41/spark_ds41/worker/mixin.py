@@ -583,7 +583,16 @@ class SparkWorkerMixin:
     ) -> int:
         block_bytes = 512 * 1024 * 1024
         spec_cfg = getattr(self, "speculative_config", None)
-        repack_and_ws = max(int(max_moe_bytes), int(1.5 * 1024**3))
+        offload_dspark = os.environ.get(
+            "VLLM_DS41_OFFLOAD_DSPARK", "0"
+        ).strip().lower() in ("1", "true", "yes", "on")
+        expert_slots = int(os.environ.get("VLLM_DS41_EXPERT_SLOTS", "0") or 0)
+        repack_floor = (
+            int(1.0 * 1024**3)
+            if (offload_dspark and expert_slots > 0)
+            else int(1.5 * 1024**3)
+        )
+        repack_and_ws = max(int(max_moe_bytes), repack_floor)
         par_cfg = getattr(self, "parallel_config", None)
         pp_size = int(getattr(par_cfg, "pipeline_parallel_size", 1) or 1)
         has_local_drafter = spec_cfg is not None
@@ -601,12 +610,9 @@ class SparkWorkerMixin:
                 getattr(spec_cfg, "draft_tensor_parallel_size", None) or default_tp
             )
             draft_tp = max(1, draft_tp)
-            offload_dspark = os.environ.get(
-                "VLLM_DS41_OFFLOAD_DSPARK", "0"
-            ).strip().lower() in ("1", "true", "yes", "on")
             if offload_dspark:
                 draft_and_other = max(
-                    int(1.25 * 1024**3), int((2.0 * 1024**3) // draft_tp)
+                    int(0.85 * 1024**3), int((1.0 * 1024**3) // draft_tp)
                 )
             else:
                 draft_and_other = max(
