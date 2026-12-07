@@ -1,0 +1,12 @@
+{
+  "notes": "Arm 5: candidate-80-r3 tp1 + copy_drafts_max_drafts=31 + concave c1",
+  "extends": {
+    "config": "experiments/2026-10-26-spark-ds41f-candidate/candidate-80/tp1.json"
+  },
+  "set": {
+    "speculative": {
+      "copy_drafts_max_drafts": 31,
+      "adaptive_verification_c1_concave": true
+    }
+  }
+}
