@@ -37,6 +37,11 @@ if TYPE_CHECKING:
 NUM_SINK_EVENT_FIELDS = 6
 
 
+# Residual magnitude (~800x above DeepSeek V4.1's 125,440 BOS sink ceiling)
+# indicating runaway numerical divergence rather than an ordinary attention sink.
+RUNAWAY_RESIDUAL_THRESHOLD: float = 1.0e8
+
+
 class SinkOutcome(IntEnum):
     """What happened at a request's row 0 (the row whose input is the step's
     first token: draft zero of a decoding request, the last prompt token of a
@@ -50,6 +55,10 @@ class SinkOutcome(IntEnum):
     REJECTED = 2
     # Draft zero was sunk past its alternates and committed as it is.
     FALLTHROUGH = 3
+    # An evaluated row produced non-finite (NaN/Inf) hidden states or runaway
+    # residual overflow (>= RUNAWAY_RESIDUAL_THRESHOLD): terminate only this
+    # request (FINISHED_ERROR) so concurrent requests and the engine survive.
+    CORRUPTED = 4
 
 
 class SinkRow(IntEnum):

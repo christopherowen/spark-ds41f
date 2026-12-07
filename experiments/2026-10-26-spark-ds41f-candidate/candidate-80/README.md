@@ -1,6 +1,6 @@
 # candidate-80
 
-Release-candidate profile (`spark-ds41f:candidate-80-r23`) building on `candidate-79` across all 16 shapes (`tp4-ring`, `pp2-tp2-ring`, `tp3-triangle`, `tp3-triangle-4k`, `tp2-direct`, `tp1`, `tp2..tp8-switched`, `pp2-tp2/3/4-switched`) with cross-shape memory reclamation, `GlobalExpertSlotPool` + graphed DSpark offload on `tp1`/`tp2-*`, uneven-TP zero-shard/zero-tail elimination and water-filling shard placement, and Cluster-0 Cortex-X925 thermal core parking.
+Release-candidate profile (`spark-ds41f:candidate-80-r24`) building on `candidate-79` across all 16 shapes (`tp4-ring`, `pp2-tp2-ring`, `tp3-triangle`, `tp3-triangle-4k`, `tp2-direct`, `tp1`, `tp2..tp8-switched`, `pp2-tp2/3/4-switched`) with cross-shape memory reclamation, `GlobalExpertSlotPool` + graphed DSpark offload on `tp1`/`tp2-*`, uneven-TP zero-shard/zero-tail elimination and water-filling shard placement, Cluster-0 Cortex-X925 thermal core parking, and numerical blast-radius containment.
 
 ## Changes Over `candidate-79`
 
@@ -20,9 +20,14 @@ Release-candidate profile (`spark-ds41f:candidate-80-r23`) building on `candidat
 4. **GB10 Cluster-0 Cortex-X925 thermal core parking (`tp3..tp8`, `pp2-*`):**
    - Fixes `VLLM_ROCE_AUX_EFFICIENCY_CORES=1` with `NCCL_PROXY_CPUSET=0-4` (`tp6/7/8-switched.json`) and automatically parks non-IO auxiliary worker polling threads on `A725 (0..4)` across all 13 non-expert-offload multi-node shapes (`5/5` Cluster-0 X925 cores `5..9` parked on `tp6/7/8-switched` and `pp2-*` Stage 1; `4/5` cores `6..9` parked with dedicated core `5` for `engram-reader` on `tp3/4/5` and `pp2-*` Stage 0).
 
+5. **Numerical blast-radius containment and sticky-CUDA-error teardown hardening:**
+   - Replaces device-wide `T.device_assert` in `route_partials` and `moe_topk_gate_forward` with warp-wide non-finite row quarantine (`topk_idx = -1, topk_weights = 0.0`) so a single corrupted request row never triggers sticky `CUDA_ERROR_ASSERT` across concurrent requests.
+   - Adds `quarantine_corrupt_requests` + `SinkOutcome.CORRUPTED` (`runner/mixin.py`, `tilelang_sampling.py`, `scheduler/mixin.py`) to detect non-finite active `sample_hidden_states` or runaway residual overflow (`>= 1e8`), suppress uncommitted tokens/KV prefix-cache publication, and terminate only the offending request with `FINISHED_ERROR`.
+   - Guards `LayerProgress` against non-final recurrent loop passes (`_skip_late_admission_record`) and hardens `_release_contiguous_cuda_pool` against sticky CUDA context errors during `Worker.shutdown()`.
+
 ## Image & Lock
 
-- Image: `spark-ds41f:candidate-80-r23`
+- Image: `spark-ds41f:candidate-80-r24`
 - Lock: `experiments/2026-10-26-spark-ds41f-candidate/candidate-80/upstreams.lock.json`
 - Experiment record: `experiments/2026-12-07-c80-tp1-offload-ab/README.md`
 - Branch: `candidate-80`

@@ -32,7 +32,7 @@ from spark_ds41.sampling import (
     tilelang_structured,
     tilelang_token_counts,
 )
-from spark_ds41.sampling.gpu_sink import SinkAlternates, SinkSampler
+from spark_ds41.sampling.gpu_sink import SinkAlternates, SinkSampler, SinkStepOutput
 from spark_ds41.sampling.greedy_verification import (
     greedy_rejection_sample,
     register_greedy_verification_warmups,
@@ -42,7 +42,11 @@ from spark_ds41.sampling.greedy_verification import (
     vocab_parallel_pairs,
     vocab_parallel_pairs_from_head,
 )
-from spark_ds41.sampling.sink import SinkConfig
+from spark_ds41.sampling.sink import (
+    NUM_SINK_EVENT_FIELDS,
+    RUNAWAY_RESIDUAL_THRESHOLD,
+    SinkConfig,
+)
 from spark_ds41.sampling.tilelang_inputs import logits_rows
 from spark_ds41.tilelang import prepare as tilelang_prepare
 from vllm import envs
@@ -2265,6 +2269,75 @@ class SparkModelRunnerMixin:
                 tp_size,
                 apply_temperature=True,
             )
+        from spark_ds41.sampling import tilelang_sampling
+
+        batch_reqs = min(
+            int(getattr(dummy_input_batch, "num_reqs", num_reqs)),
+            max(0, int(dummy_input_batch.cu_num_logits.shape[0]) - 1),
+        )
+        if batch_reqs > 0 and hidden_states.shape[0] > 0:
+            dummy_sampled_counts = torch.ones(
+                batch_reqs, dtype=torch.int32, device=self.device
+            )
+            dummy_indices = torch.arange(
+                hidden_states.shape[0], dtype=torch.int64, device=self.device
+            )
+            get_columns = getattr(self.model, "get_sink_residual_columns", None)
+            dummy_cols = get_columns() if callable(get_columns) else None
+            if dummy_cols is not None and dummy_cols.shape[0] < hidden_states.shape[0]:
+                dummy_cols = None
+            dummy_events = tilelang_sampling.quarantine_corrupt_requests(
+                hidden_states,
+                dummy_cols,
+                dummy_indices,
+                dummy_input_batch.cu_num_logits,
+                dummy_sampled_counts,
+                batch_reqs,
+                None,
+                runaway_threshold=RUNAWAY_RESIDUAL_THRESHOLD,
+                num_event_fields=NUM_SINK_EVENT_FIELDS,
+            )
+            tilelang_sampling.quarantine_corrupt_requests(
+                hidden_states,
+                dummy_cols,
+                dummy_indices,
+                dummy_input_batch.cu_num_logits,
+                dummy_sampled_counts,
+                batch_reqs,
+                dummy_events,
+                runaway_threshold=RUNAWAY_RESIDUAL_THRESHOLD,
+                num_event_fields=NUM_SINK_EVENT_FIELDS,
+            )
+
+    def _finalize_spark_sample(
+        self,
+        output: SamplerOutput,
+        sample_hidden_states: torch.Tensor,
+        input_batch: InputBatch,
+        sink_flags: torch.Tensor | None,
+    ) -> tuple[SamplerOutput, torch.Tensor, torch.Tensor]:
+        if sink_flags is not None:
+            self._apply_sink(output, input_batch, sink_flags)
+        assert output.num_sampled is not None and output.num_rejected is not None
+        from spark_ds41.sampling import tilelang_sampling
+
+        get_columns = getattr(self.model, "get_sink_residual_columns", None)
+        columns = get_columns() if callable(get_columns) else None
+        existing_events = output.sink.events if output.sink is not None else None
+        events = tilelang_sampling.quarantine_corrupt_requests(
+            sample_hidden_states,
+            columns,
+            input_batch.logits_indices,
+            input_batch.cu_num_logits,
+            output.num_sampled,
+            input_batch.num_reqs,
+            existing_events,
+            runaway_threshold=RUNAWAY_RESIDUAL_THRESHOLD,
+            num_event_fields=NUM_SINK_EVENT_FIELDS,
+        )
+        if output.sink is None:
+            output.sink = SinkStepOutput(events)
+        return output, output.num_sampled, output.num_rejected
 
     def _spark_try_sample(
         self,
@@ -2287,30 +2360,26 @@ class SparkModelRunnerMixin:
             output = self._verify_greedily(
                 sample_hidden_states, input_batch, sink_flags
             )
-            if sink_flags is not None:
-                self._apply_sink(output, input_batch, sink_flags)
-            assert output.num_sampled is not None and output.num_rejected is not None
-            return output, output.num_sampled, output.num_rejected
+            return self._finalize_spark_sample(
+                output, sample_hidden_states, input_batch, sink_flags
+            )
         if hasattr(input_batch, "ensure_expanded_idx_mapping"):
             input_batch.ensure_expanded_idx_mapping(self.input_buffers)
         if self._verifies_from_shards(input_batch, grammar_output, sink_flags):
             output = self._verify_from_shards(sample_hidden_states, input_batch)
-            if sink_flags is not None:
-                self._apply_sink(output, input_batch, sink_flags)
-            assert output.num_sampled is not None and output.num_rejected is not None
-            return output, output.num_sampled, output.num_rejected
+            return self._finalize_spark_sample(
+                output, sample_hidden_states, input_batch, sink_flags
+            )
         if self._samples_from_shards(input_batch, grammar_output, sink_flags):
             output = self._sample_from_shards(sample_hidden_states, input_batch)
-            if sink_flags is not None:
-                self._apply_sink(output, input_batch, sink_flags)
-            assert output.num_sampled is not None and output.num_rejected is not None
-            return output, output.num_sampled, output.num_rejected
+            return self._finalize_spark_sample(
+                output, sample_hidden_states, input_batch, sink_flags
+            )
         if self._samples_split_from_shards(input_batch, grammar_output, sink_flags):
             output = self._sample_split_from_shards(sample_hidden_states, input_batch)
-            if sink_flags is not None:
-                self._apply_sink(output, input_batch, sink_flags)
-            assert output.num_sampled is not None and output.num_rejected is not None
-            return output, output.num_sampled, output.num_rejected
+            return self._finalize_spark_sample(
+                output, sample_hidden_states, input_batch, sink_flags
+            )
         logits = self.model_state.compute_sample_logits(sample_hidden_states)
         if self.masked_token_ids is not None:
             logits.index_fill_(-1, self.masked_token_ids, float("-inf"))
@@ -2336,7 +2405,6 @@ class SparkModelRunnerMixin:
                 dead_row_cut=getattr(self, "_dead_row_cut", None),
                 sink_flags=sink_flags,
             )
-        if sink_flags is not None:
-            self._apply_sink(output, input_batch, sink_flags)
-        assert output.num_sampled is not None and output.num_rejected is not None
-        return output, output.num_sampled, output.num_rejected
+        return self._finalize_spark_sample(
+            output, sample_hidden_states, input_batch, sink_flags
+        )
