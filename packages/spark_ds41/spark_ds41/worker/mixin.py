@@ -11,6 +11,7 @@ import json
 import os
 import re
 import sys
+import threading
 import time
 import weakref
 from collections.abc import Callable
@@ -37,6 +38,8 @@ _ROCE_BUSY_CACHE: tuple | None = None
 _ROCE_DONE_STREAM: torch.cuda.Stream | None = None
 _ROCE_DONE_EVENTS: list[torch.cuda.Event] = []
 _ROCE_DONE_EVENT_IDX: int = 0
+_ROCE_IDLE_HOLD_NS: int = 200_000_000  # 200 ms post-step spin hold before stream-drained release
+_ROCE_WATCH_POLL_S: float = 0.05
 
 
 def _get_roce_busy_api():
@@ -87,52 +90,171 @@ def _get_roce_busy_api():
     return _ROCE_BUSY_CACHE
 
 
+class _RoceBusyLeaseController:
+    """Hold the RoCE proxy host-busy state across back-to-back GPU steps without
+    per-step ``cuEventRecord`` / ``cuStreamWaitEvent`` / ``cudaLaunchHostFunc``
+    callbacks or cross-cluster ``g_host_busy`` cache-line invalidations.
+
+    While steps are flowing, ``g_host_busy`` stays ``1`` continuously on every
+    participating rank (eliminating both per-step driver callback interrupts on
+    ``NCCL_PROXY_CPUSET`` cores and mid-pipeline futex sleep races). Once host
+    step activity goes quiet for ``_ROCE_IDLE_HOLD_NS`` *and* ``stream.query()``
+    confirms all queued GPU work has drained, a parked daemon watcher drops the
+    lease so ``sparknet-proxy`` parks cleanly on ``FUTEX_WAIT_PRIVATE``.
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._wake = threading.Event()
+        self._held_mode: str = "none"
+        self._held_exit: Callable[[], None] | None = None
+        self._in_flight: int = 0
+        self._last_activity_ns: int = 0
+        self._tracked_stream: Any = None
+        self._watcher_started: bool = False
+
+    def _ensure_watcher(self) -> None:
+        if self._watcher_started:
+            return
+        self._watcher_started = True
+        t = threading.Thread(
+            target=self._watch_loop,
+            name="roce-lease-watcher",
+            daemon=True,
+        )
+        t.start()
+
+    def _watch_loop(self) -> None:
+        while True:
+            self._wake.wait()
+            time.sleep(_ROCE_WATCH_POLL_S)
+            exit_to_call: Callable[[], None] | None = None
+            with self._lock:
+                if self._held_mode == "none":
+                    self._wake.clear()
+                    continue
+                if self._in_flight > 0:
+                    continue
+                if (time.monotonic_ns() - self._last_activity_ns) < _ROCE_IDLE_HOLD_NS:
+                    continue
+                stream = self._tracked_stream
+                if stream is not None:
+                    try:
+                        if not stream.query():
+                            continue
+                    except Exception:
+                        pass
+                exit_to_call = self._held_exit
+                self._held_mode = "none"
+                self._held_exit = None
+                self._tracked_stream = None
+                self._wake.clear()
+            if exit_to_call is not None:
+                with contextlib.suppress(Exception):
+                    exit_to_call()
+
+    def enter(self, busy_mode: str, api: tuple) -> tuple | None:
+        (
+            spin_enter,
+            spin_exit,
+            spin_cb_ptr,
+            poll_enter,
+            poll_exit,
+            poll_cb_ptr,
+            launch_host_fn,
+        ) = api
+        target_enter = poll_enter if busy_mode == "poll" else spin_enter
+        target_exit = poll_exit if busy_mode == "poll" else spin_exit
+        target_cb = poll_cb_ptr if busy_mode == "poll" else spin_cb_ptr
+        try:
+            cuda_live = (
+                torch.cuda.is_initialized()
+                and not torch.cuda.is_current_stream_capturing()
+            )
+        except Exception:
+            cuda_live = False
+        if not cuda_live:
+            # Non-CUDA / unit-test / stream-capture fallback: scoped per-call lease
+            # (first flush any live session lease so modes never overlap).
+            self.flush()
+            target_enter()
+            return (target_exit, launch_host_fn, target_cb, False)
+
+        cur_stream = torch.cuda.current_stream()
+        prev_exit: Callable[[], None] | None = None
+        need_enter = False
+        with self._lock:
+            self._in_flight += 1
+            self._last_activity_ns = time.monotonic_ns()
+            self._tracked_stream = cur_stream
+            if self._held_mode != busy_mode:
+                prev_exit = self._held_exit
+                self._held_mode = busy_mode
+                self._held_exit = target_exit
+                need_enter = True
+                self._ensure_watcher()
+                self._wake.set()
+        if need_enter:
+            # Enter the new mode before exiting the previous mode so the proxy
+            # never observes a transient 0-busy gap during spin <-> poll handoff.
+            target_enter()
+            if prev_exit is not None:
+                with contextlib.suppress(Exception):
+                    prev_exit()
+        return (target_exit, launch_host_fn, target_cb, True)
+
+    def exit(self) -> None:
+        with self._lock:
+            if self._in_flight > 0:
+                self._in_flight -= 1
+            self._last_activity_ns = time.monotonic_ns()
+            if self._held_mode != "none":
+                self._wake.set()
+
+    def flush(self, *, sync_stream: bool = False) -> None:
+        """Deterministically release any held session lease (for shutdown/tests)."""
+        exit_to_call: Callable[[], None] | None = None
+        stream = None
+        with self._lock:
+            if self._held_mode != "none":
+                exit_to_call = self._held_exit
+                stream = self._tracked_stream
+                self._held_mode = "none"
+                self._held_exit = None
+                self._tracked_stream = None
+                self._in_flight = 0
+                self._wake.clear()
+        if sync_stream and stream is not None:
+            with contextlib.suppress(Exception):
+                stream.synchronize()
+        if exit_to_call is not None:
+            with contextlib.suppress(Exception):
+                exit_to_call()
+
+
+_ROCE_LEASE = _RoceBusyLeaseController()
+
+
+def flush_roce_busy_lease(*, sync_stream: bool = False) -> None:
+    """Flush any session-held RoCE busy lease immediately."""
+    _ROCE_LEASE.flush(sync_stream=sync_stream)
+
+
 def _roce_busy_enter(busy_mode: str = "spin"):
     if busy_mode == "none":
         return None
     api = _get_roce_busy_api()
     if api is None:
         return None
-    (
-        spin_enter,
-        spin_exit,
-        spin_cb_ptr,
-        poll_enter,
-        poll_exit,
-        poll_cb_ptr,
-        launch_host_fn,
-    ) = api
-    if busy_mode == "poll":
-        poll_enter()
-        return (poll_exit, launch_host_fn, poll_cb_ptr)
-    spin_enter()
-    return (spin_exit, launch_host_fn, spin_cb_ptr)
+    return _ROCE_LEASE.enter(busy_mode, api)
 
 
 def _roce_busy_exit_on_stream(api) -> None:
-    global _ROCE_DONE_STREAM, _ROCE_DONE_EVENT_IDX
-    exit_fn, launch_host_fn, cb_ptr = api
-    try:
-        if not torch.cuda.is_initialized() or torch.cuda.is_current_stream_capturing():
-            exit_fn()
-            return
-        cur = torch.cuda.current_stream()
-        if _ROCE_DONE_STREAM is None:
-            _ROCE_DONE_STREAM = torch.cuda.Stream(device=cur.device)
-            _ROCE_DONE_EVENTS.extend(
-                torch.cuda.Event(enable_timing=False) for _ in range(64)
-            )
-        ev = _ROCE_DONE_EVENTS[_ROCE_DONE_EVENT_IDX]
-        _ROCE_DONE_EVENT_IDX = (_ROCE_DONE_EVENT_IDX + 1) & 63
-        ev.record(cur)
-        _ROCE_DONE_STREAM.wait_event(ev)
-        rc = launch_host_fn(
-            ctypes.c_void_p(_ROCE_DONE_STREAM.cuda_stream), cb_ptr, None
-        )
-        if rc != 0:
-            exit_fn()
-    except Exception:
-        exit_fn()
+    if len(api) == 4 and api[3]:
+        _ROCE_LEASE.exit()
+        return
+    exit_fn = api[0]
+    exit_fn()
 
 
 @contextmanager
@@ -398,7 +520,7 @@ class SparkWorkerMixin:
         )
         soak_bytes = (
             (min(unmov_sub_bytes, max_soak) // soak_align) * soak_align
-            if unmov_sub_bytes >= block_bytes and max_soak >= block_bytes
+            if unmov_sub_bytes >= soak_align and max_soak >= soak_align
             else 0
         )
 
@@ -969,6 +1091,7 @@ class SparkWorkerMixin:
             set_preallocated_cuda_pool_bytes(
                 desired_bytes,
                 front_clean=front_clean,
+                pool_range=self._contiguous_pool_range,
                 resize_cb=None,
                 release_cb=self._release_contiguous_cuda_pool,
             )
@@ -1113,6 +1236,7 @@ class SparkWorkerMixin:
         set_preallocated_cuda_pool_bytes(
             pool_bytes,
             front_clean=front_clean,
+            pool_range=self._contiguous_pool_range,
             resize_cb=(
                 None
                 if self._contiguous_pool_override

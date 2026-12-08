@@ -163,7 +163,9 @@ def test_real_context_pool_layout_handles_lcm_blocks_and_swa_at_1m():
     harness._real_context_depths = {4096, 32768, 131072, 262144, 524288, 1048576}
     harness.kv_cache_config = SimpleNamespace(
         num_blocks=num_blocks,
-        kv_cache_groups=[SimpleNamespace(layer_names=[]) for _ in range(19)],
+        kv_cache_groups=[
+            SimpleNamespace(layer_names=[f"layer_{i}"]) for i in range(19)
+        ],
     )
     harness.compilation_config = SimpleNamespace(static_forward_context={})
     harness.block_tables = SimpleNamespace(
@@ -174,8 +176,21 @@ def test_real_context_pool_layout_handles_lcm_blocks_and_swa_at_1m():
     )
     harness._ring_kv_groups = lambda: ring_flags
 
+    # Without static_forward_context kv_cache tensors, falls back to LCM ratios.
+    assert harness._group_blocks_per_kv() == [2] * 7 + [1] + [8] * 3 + [2] * 8
+
+    # With realistic unified-page (~270 KiB) kv_cache tensors on TP3 (21,460 blocks):
+    # SWA-128 packs 4 sub-blocks/page, ring-256 uses 1, indexer-32 packs 64, and
+    # compressed-KV-128 packs 8.
+    unified_bpk = [4] * 7 + [1] + [64] * 3 + [8] * 8
+    harness.compilation_config.static_forward_context = {
+        f"layer_{i}": SimpleNamespace(
+            kv_cache=torch.empty((bpk_i * num_blocks, 1), dtype=torch.uint8)
+        )
+        for i, bpk_i in enumerate(unified_bpk)
+    }
     bpk = harness._group_blocks_per_kv()
-    assert bpk == [2] * 7 + [1] + [8] * 3 + [2] * 8
+    assert bpk == unified_bpk
 
     usable, spans = harness._real_context_pool_layout()
     assert usable == num_blocks - 1
@@ -189,12 +204,15 @@ def test_real_context_pool_layout_handles_lcm_blocks_and_swa_at_1m():
         prev_end = base + g_share
     assert prev_end <= usable
 
-    # Every 1M full-paged group needs ceil(1M / 256) = 4096 scheduler blocks + tail margin.
-    for g in range(8, 19):
-        assert spans[g][1] >= 4096 + 34, f"group {g} share {spans[g][1]} < 4130"
+    # Every 1M full-paged group meets its 1,048,576-token unified-page block count + margin:
+    # 32-tok indexer groups: ceil(32768 / 64) = 512 + 9; 128-tok KV groups: ceil(8192 / 8) = 1024 + 34.
+    for g in range(8, 11):
+        assert spans[g][1] >= 512 + 9, f"indexer group {g} share {spans[g][1]} < 521"
+    for g in range(11, 19):
+        assert spans[g][1] >= 1024 + 34, f"kv group {g} share {spans[g][1]} < 1058"
 
     # SWA groups preserve target-depth windows disjoint from recycled scratch blocks.
-    win_k, win_kv, scratch_kv, windows = harness._swa_real_context_geometry(128, 2, 2048)
+    win_k, win_kv, scratch_kv, windows = harness._swa_real_context_geometry(128, 4, 2048)
     assert len(windows) == 6
     snap_offsets = {
         harness._swa_kv_col_offset(c, scratch_kv, windows)

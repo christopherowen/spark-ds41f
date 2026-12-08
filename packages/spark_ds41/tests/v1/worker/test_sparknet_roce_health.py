@@ -260,6 +260,7 @@ def test_spin_decode_step_coalesces_lease_and_releases_on_gpu_stream(monkeypatch
         lambda *args: events.append("host_func") or 0,
     )
     monkeypatch.setattr(worker_mixin, "_get_roce_busy_api", lambda: fake_api)
+    monkeypatch.setattr(worker_mixin.torch.cuda, "is_initialized", lambda: False)
     stream_exits: list[str] = []
     monkeypatch.setattr(
         worker_mixin,
@@ -313,3 +314,74 @@ def test_spin_decode_step_coalesces_lease_and_releases_on_gpu_stream(monkeypatch
     gc.collect()
     assert stream_exits == ["stream_exit"]
     assert events == ["spin_enter", "check_health", "spin_exit"]
+
+
+def test_session_roce_spin_lease_avoids_per_step_callbacks_on_live_cuda(monkeypatch):
+    """When CUDA is initialized, back-to-back decode steps hold one continuous
+    spin lease with zero per-step cudaLaunchHostFunc callbacks or spin_exit/enter
+    bounces, transition cleanly across poll prefill steps, and release once idle."""
+    import spark_ds41.worker.mixin as worker_mixin
+
+    events: list[str] = []
+    fake_api = (
+        lambda: events.append("spin_enter"),
+        lambda: events.append("spin_exit"),
+        object(),
+        lambda: events.append("poll_enter"),
+        lambda: events.append("poll_exit"),
+        object(),
+        lambda *args: events.append("host_func") or 0,
+    )
+    fake_stream = SimpleNamespace(
+        query=lambda: True,
+        synchronize=lambda: events.append("stream_sync"),
+    )
+    monkeypatch.setattr(worker_mixin, "_get_roce_busy_api", lambda: fake_api)
+    monkeypatch.setattr(worker_mixin.torch.cuda, "is_initialized", lambda: True)
+    monkeypatch.setattr(
+        worker_mixin.torch.cuda, "is_current_stream_capturing", lambda: False
+    )
+    monkeypatch.setattr(
+        worker_mixin.torch.cuda, "current_stream", lambda *a, **kw: fake_stream
+    )
+    monkeypatch.setenv("SPARKNET_ROCE_PREFILL_POLL_BUSY", "1")
+
+    worker = _worker_with_communicator(monkeypatch, None)
+    worker.compilation_config = SimpleNamespace(max_cudagraph_capture_size=203)
+    worker.model_runner = SimpleNamespace(execute_model_state=None)
+    decode_sched = SimpleNamespace(total_num_scheduled_tokens=16)
+    prefill_sched = SimpleNamespace(total_num_scheduled_tokens=16384)
+
+    worker_mixin.flush_roce_busy_lease()
+    try:
+        # Three back-to-back decode steps: spin_enter runs once, zero host_func/spin_exit!
+        for _ in range(3):
+            worker.model_runner.execute_model_state = object()
+            with worker._roce_execute_model_guard(decode_sched) as finish_exec:
+                finish_exec(None)
+            worker.model_runner.execute_model_state = None
+            with worker._roce_sample_tokens_guard() as finish_sample:
+                finish_sample(_sync_output())
+        assert events == ["spin_enter"]
+
+        # Eager prefill chunk transitions spin -> poll without dropping busy count to 0.
+        with worker._roce_execute_model_guard(prefill_sched) as finish_exec:
+            finish_exec(_sync_output())
+        assert events == ["spin_enter", "poll_enter", "spin_exit"]
+
+        # Next decode step transitions poll -> spin seamlessly.
+        with worker._roce_execute_model_guard(decode_sched) as finish_exec:
+            finish_exec(_sync_output())
+        assert events == [
+            "spin_enter",
+            "poll_enter",
+            "spin_exit",
+            "spin_enter",
+            "poll_exit",
+        ]
+
+        worker_mixin.flush_roce_busy_lease()
+        assert events[-1] == "spin_exit"
+        assert "host_func" not in events
+    finally:
+        worker_mixin.flush_roce_busy_lease()

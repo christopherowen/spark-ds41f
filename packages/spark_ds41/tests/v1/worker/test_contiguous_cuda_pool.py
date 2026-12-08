@@ -557,3 +557,100 @@ def test_resize_does_not_keep_pool_when_cached_free_below_model_bytes(monkeypatc
         assert new_bytes == realloc_calls[0]
     finally:
         direct_loader.set_preallocated_cuda_pool_bytes(0)
+
+
+def test_hot_tier_reservation_places_drafter_ahead_of_target_moe():
+    """Inside a pre-allocated contiguous pool, target dense arena lands past the
+    front Unmovable guard, and trim_held_weight_arena_sponges opens the reserved
+    low-offset Order-13 hot-tier window so the drafter lands ahead of target MoE."""
+    if not torch.cuda.is_available():
+        pytest.skip("CUDA required")
+
+    from vllm.model_executor.layers.fused_moe.fused_moe_method_base import (
+        FusedMoEMethodBase,
+    )
+
+    class _FakeMoEMethod(FusedMoEMethodBase):
+        moe = None
+
+        def create_weights(self, *a, **kw):
+            pass
+
+        def apply(self, *a, **kw):
+            pass
+
+        def get_fused_moe_quant_config(self, *a, **kw):
+            return None
+
+    class _FakeMoELayer(torch.nn.Module):
+        def __init__(self, mib: int):
+            super().__init__()
+            self.quant_method = _FakeMoEMethod.__new__(_FakeMoEMethod)
+            self.w13 = torch.nn.Parameter(
+                torch.empty((mib * 1024 * 256,), dtype=torch.float32, device="cuda:0")
+            )
+            self.w2 = torch.nn.Parameter(
+                torch.empty((mib * 1024 * 128,), dtype=torch.float32, device="cuda:0")
+            )
+
+    class _FakeTarget(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.dense = torch.nn.Parameter(
+                torch.empty((16 * 1024 * 256,), dtype=torch.float32, device="cuda:0")
+            )
+            self.moe0 = _FakeMoELayer(32)
+            self.moe1 = _FakeMoELayer(32)
+
+    class _FakeDrafter(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.dense = torch.nn.Parameter(
+                torch.empty((16 * 1024 * 256,), dtype=torch.float32, device="cuda:0")
+            )
+
+    worker = _make_worker(requested_gib=4.0, kv_gib=0.0, tp_size=3)
+    worker.device = torch.device("cuda:0")
+    pool_bytes = int(1.5 * (1024**3))
+    try:
+        worker._allocate_soaked_contiguous_pool(pool_bytes)
+        pool_ptr, pool_end = worker._contiguous_pool_range
+        direct_loader.set_preallocated_cuda_pool_bytes(
+            pool_bytes,
+            front_clean=False,
+            pool_range=(pool_ptr, pool_end),
+        )
+        with direct_loader.hold_weight_arena_sponge(worker.device):
+            target = _FakeTarget()
+            t_arena = direct_loader.bind_weight_arena(
+                target,
+                device=worker.device,
+                sponge_min_model_bytes=1024,
+                retain_sponge=True,
+            )
+            assert t_arena is not None
+            assert hasattr(target, "_direct_pool_front_guard")
+            assert hasattr(target, "_direct_hot_tier_guard")
+            assert direct_loader.defer_weight_arena_sponge_release(target) is True
+
+            direct_loader.trim_held_weight_arena_sponges(worker.device)
+            assert not hasattr(target, "_direct_hot_tier_guard")
+
+            drafter = _FakeDrafter()
+            d_arena = direct_loader.bind_weight_arena(
+                drafter,
+                device=worker.device,
+                sponge_min_model_bytes=1024,
+                retain_sponge=True,
+            )
+            assert d_arena is not None
+
+        t_arena_ptr = int(t_arena.data_ptr())
+        d_arena_ptr = int(d_arena.data_ptr())
+        t_moe0_ptr = int(target.moe0.w13.untyped_storage().data_ptr())
+        assert pool_ptr + (250 << 20) <= t_arena_ptr < d_arena_ptr < t_moe0_ptr < pool_end
+        del target, drafter, t_arena, d_arena
+    finally:
+        direct_loader.set_preallocated_cuda_pool_bytes(0)
+        worker._release_contiguous_cuda_pool()
+        torch.cuda.empty_cache()

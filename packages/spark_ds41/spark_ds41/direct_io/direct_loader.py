@@ -76,8 +76,11 @@ _NVIDIA_MIN_SYS_ALLOC_BYTES = 65536
 _GPU_HUGEPAGE_BYTES = 1 << 21
 _HIGH_ORDER_SPONGE_TARGETS_64K = tuple(65536 << order for order in range(13, 5, -1))
 _HELD_SPONGE_STACK: list[list[torch.nn.Module]] = []
+_HELD_TAIL_MASK_STACK: list[list[torch.Tensor]] = []
 _PREALLOCATED_CUDA_POOL_BYTES: int = 0
 _PREALLOCATED_CUDA_POOL_FRONT_CLEAN: bool = True
+_PREALLOCATED_CUDA_POOL_RANGE: tuple[int, int] = (0, 0)
+_PREALLOCATED_CUDA_POOL_GUARDED: bool = False
 _PREALLOCATED_CUDA_POOL_RESIZE_CB = None
 _PREALLOCATED_CUDA_POOL_RELEASE_CB = None
 _DEFER_ARENA_WEIGHT_ALLOC: int = 0
@@ -104,6 +107,7 @@ def set_preallocated_cuda_pool_bytes(
     num_bytes: int,
     *,
     front_clean: bool = True,
+    pool_range: tuple[int, int] = (0, 0),
     resize_cb=None,
     release_cb=None,
 ) -> None:
@@ -113,12 +117,45 @@ def set_preallocated_cuda_pool_bytes(
     (when release_cb is provided) releases the pool atomically on fallback."""
     global _PREALLOCATED_CUDA_POOL_BYTES
     global _PREALLOCATED_CUDA_POOL_FRONT_CLEAN
+    global _PREALLOCATED_CUDA_POOL_RANGE
+    global _PREALLOCATED_CUDA_POOL_GUARDED
     global _PREALLOCATED_CUDA_POOL_RESIZE_CB
     global _PREALLOCATED_CUDA_POOL_RELEASE_CB
-    _PREALLOCATED_CUDA_POOL_BYTES = max(0, int(num_bytes))
+    clamped = max(0, int(num_bytes))
+    _PREALLOCATED_CUDA_POOL_BYTES = clamped
     _PREALLOCATED_CUDA_POOL_FRONT_CLEAN = bool(front_clean)
+    _PREALLOCATED_CUDA_POOL_RANGE = (
+        (int(pool_range[0]), int(pool_range[1])) if clamped > 0 else (0, 0)
+    )
+    _PREALLOCATED_CUDA_POOL_GUARDED = False
     _PREALLOCATED_CUDA_POOL_RESIZE_CB = resize_cb
     _PREALLOCATED_CUDA_POOL_RELEASE_CB = release_cb
+
+
+def _alloc_in_pool_range(
+    nbytes: int,
+    device: torch.device,
+    pool_range: tuple[int, int],
+) -> torch.Tensor | None:
+    """Allocate a ``uint8`` slice strictly inside ``[pool_ptr, pool_end)``.
+
+    If the caching allocator ever satisfied the request from a newly created
+    segment outside ``pool_range``, free and return ``None`` immediately so
+    in-pool tier guards never trigger an extra ``cudaMalloc``.
+    """
+    pool_ptr, pool_end = pool_range
+    if nbytes <= 0 or pool_ptr <= 0 or pool_end <= pool_ptr:
+        return None
+    try:
+        buf = torch.empty((nbytes,), dtype=torch.uint8, device=device)
+    except torch.OutOfMemoryError:
+        return None
+    ptr = int(buf.data_ptr()) if hasattr(buf, "data_ptr") else 0
+    if not (pool_ptr <= ptr < pool_end):
+        del buf
+        torch.accelerator.empty_cache()
+        return None
+    return buf
 
 
 def _align_up(value: int, alignment: int) -> int:
@@ -531,12 +568,15 @@ def release_weight_arena_sponge(
     model: torch.nn.Module,
     device: torch.device | None = None,
 ) -> None:
-    """Release a retained ``model._direct_buddy_sponge`` after post-load processing."""
+    """Release a retained ``model._direct_buddy_sponge`` and any hot-tier guard
+    after post-load processing."""
     sponge = getattr(model, "_direct_buddy_sponge", None)
     if hasattr(model, "_direct_buddy_sponge"):
         delattr(model, "_direct_buddy_sponge")
     if hasattr(model, "_direct_buddy_sponge_target_bsz"):
         delattr(model, "_direct_buddy_sponge_target_bsz")
+    if hasattr(model, "_direct_hot_tier_guard"):
+        delattr(model, "_direct_hot_tier_guard")
     had_sponge = bool(sponge)
     if sponge:
         sponge.clear()
@@ -544,15 +584,51 @@ def release_weight_arena_sponge(
 
 
 def defer_weight_arena_sponge_release(model: torch.nn.Module) -> bool:
-    """Defer releasing ``model._direct_buddy_sponge`` when a ``hold_weight_arena_sponge``
-    scope is active (for example, to keep the target's buddy sponge pinned until a
-    speculative drafter finishes loading)."""
-    if not _HELD_SPONGE_STACK or not hasattr(model, "_direct_buddy_sponge"):
+    """Defer releasing ``model._direct_buddy_sponge`` or ``_direct_hot_tier_guard``
+    when a ``hold_weight_arena_sponge`` scope is active (for example, to keep the
+    target's sponge / hot-tier Order-13 reservation pinned until a speculative
+    drafter begins loading)."""
+    if not _HELD_SPONGE_STACK or not (
+        hasattr(model, "_direct_buddy_sponge")
+        or hasattr(model, "_direct_hot_tier_guard")
+    ):
         return False
     held = _HELD_SPONGE_STACK[-1]
     if model not in held:
         held.append(model)
     return True
+
+
+def _mask_pool_tail_before_hot_tier_release(
+    device: torch.device,
+    pool_range: tuple[int, int],
+) -> list[torch.Tensor]:
+    """Temporarily mask ``>= 128 MiB`` cached-free tail holes inside ``pool_range``
+    before releasing ``_direct_hot_tier_guard`` so PyTorch's size-ordered best-fit
+    ``lower_bound`` cannot route drafter weights into a smaller low-order tail hole."""
+    pool_ptr, pool_end = pool_range
+    if (
+        device.type != "cuda"
+        or not torch.cuda.is_available()
+        or pool_ptr <= 0
+        or pool_end <= pool_ptr
+    ):
+        return []
+    masks: list[torch.Tensor] = []
+    for chunk_bytes in (1024 << 20, 512 << 20, 256 << 20, 128 << 20):
+        while len(masks) < 32:
+            cached_free = max(
+                0,
+                int(torch.cuda.memory_reserved(device))
+                - int(torch.cuda.memory_allocated(device)),
+            )
+            if cached_free < chunk_bytes + (64 << 20):
+                break
+            buf = _alloc_in_pool_range(chunk_bytes, device, pool_range)
+            if buf is None:
+                break
+            masks.append(buf)
+    return masks
 
 
 def trim_held_weight_arena_sponges(
@@ -564,11 +640,20 @@ def trim_held_weight_arena_sponges(
     post_load_headroom_bytes: int = _SPONGE_POST_LOAD_HEADROOM_BYTES,
 ) -> None:
     """Trim or release any sponges held in the active ``hold_weight_arena_sponge``
-    scope so ``MemAvailable`` stays at or above ``post_load_headroom_bytes`` before
-    a subsequent model (such as a speculative drafter) allocates weights."""
+    scope so ``MemAvailable`` stays at or above ``post_load_headroom_bytes`` and
+    open any reserved Order-13 hot-tier window right before a subsequent model
+    (such as a speculative drafter) allocates weights."""
     if not _HELD_SPONGE_STACK:
         return
     for model in list(_HELD_SPONGE_STACK[-1]):
+        if hasattr(model, "_direct_hot_tier_guard"):
+            if _HELD_TAIL_MASK_STACK:
+                _HELD_TAIL_MASK_STACK[-1].extend(
+                    _mask_pool_tail_before_hot_tier_release(
+                        device, _PREALLOCATED_CUDA_POOL_RANGE
+                    )
+                )
+            delattr(model, "_direct_hot_tier_guard")
         sponge = getattr(model, "_direct_buddy_sponge", None)
         if not sponge:
             continue
@@ -594,13 +679,19 @@ def hold_weight_arena_sponge(device: torch.device | None = None):
     """Hold retained buddy sponges across sequential model loads (target + drafter)
     and release them together on exit."""
     held: list[torch.nn.Module] = []
+    tail_masks: list[torch.Tensor] = []
     _HELD_SPONGE_STACK.append(held)
+    _HELD_TAIL_MASK_STACK.append(tail_masks)
     try:
         yield held
     finally:
+        _HELD_TAIL_MASK_STACK.pop()
+        tail_masks.clear()
         _HELD_SPONGE_STACK.pop()
         had_sponge = False
         for model in held:
+            if hasattr(model, "_direct_hot_tier_guard"):
+                delattr(model, "_direct_hot_tier_guard")
             sponge = getattr(model, "_direct_buddy_sponge", None)
             if hasattr(model, "_direct_buddy_sponge"):
                 delattr(model, "_direct_buddy_sponge")
@@ -658,8 +749,11 @@ def bind_weight_arena(
 
     moe_storage_ptrs: set[int] = set()
     deferred_moe_param_ids: set[int] = set()
+    first_moe_module_bytes: int = 0
     for module in model.modules():
         if isinstance(getattr(module, "quant_method", None), FusedMoEMethodBase):
+            seen_first_mod_ptrs: set[int] = set()
+            mod_large_bytes = 0
             for param in module.parameters(recurse=True):
                 data = param.data
                 if (
@@ -668,12 +762,23 @@ def bind_weight_arena(
                     and data.numel() > 0
                 ):
                     deferred_moe_param_ids.add(id(param))
+                    nb = int(data.numel() * data.element_size())
+                    if nb > _PRESERVE_STORAGE_MAX_BYTES:
+                        mod_large_bytes += nb
                 elif (
                     data.device.type == "cuda"
                     and data.numel() > 0
                     and data.untyped_storage().nbytes() > 0
                 ):
-                    moe_storage_ptrs.add(data.untyped_storage().data_ptr())
+                    st = data.untyped_storage()
+                    sptr = int(st.data_ptr())
+                    moe_storage_ptrs.add(sptr)
+                    nb = int(st.nbytes())
+                    if nb > _PRESERVE_STORAGE_MAX_BYTES and sptr not in seen_first_mod_ptrs:
+                        seen_first_mod_ptrs.add(sptr)
+                        mod_large_bytes += nb
+            if first_moe_module_bytes == 0 and mod_large_bytes > 0:
+                first_moe_module_bytes = mod_large_bytes
 
     arena_groups: dict[
         int,
@@ -898,10 +1003,15 @@ def bind_weight_arena(
                 model._direct_weight_arena = buf
                 return buf
 
-            def _alloc_moe() -> None:
-                for ptr, (nbytes, views) in sorted(
-                    moe_groups.items(), key=lambda item: item[1][0], reverse=True
-                ):
+            def _alloc_moe(*, preserve_module_order: bool = False) -> None:
+                ordered_items = (
+                    list(moe_groups.items())
+                    if preserve_module_order
+                    else sorted(
+                        moe_groups.items(), key=lambda item: item[1][0], reverse=True
+                    )
+                )
+                for ptr, (nbytes, views) in ordered_items:
                     moe_buf = torch.empty((nbytes,), dtype=torch.uint8, device=device)
                     if ptr in cpu_snapshots:
                         moe_buf.copy_(cpu_snapshots.pop(ptr))
@@ -914,7 +1024,75 @@ def bind_weight_arena(
                             delattr(param, "_direct_deferred_alloc")
                     del moe_buf, moe_storage
 
-            if use_preallocated_pool and _PREALLOCATED_CUDA_POOL_FRONT_CLEAN:
+            global _PREALLOCATED_CUDA_POOL_GUARDED
+            pool_range = _PREALLOCATED_CUDA_POOL_RANGE
+            has_live_pool_range = (
+                use_preallocated_pool
+                and pool_range[1] > pool_range[0] > 0
+                and device.type == "cuda"
+            )
+            if has_live_pool_range:
+                # Physical layout inside Segment #1 on UMA hosts:
+                #   [0 .. ~512 MiB)          : unprivileged Unmovable low-order prefix
+                #   [512 MiB .. o13_end)     : contiguous 512 MiB Order-13 blocks
+                #   [o13_end .. pool_end)    : descending Order-12..Order-5 tail
+                # Guard the Unmovable front prefix, place dense MLA/heads arena first,
+                # reserve an Order-13 hot-tier window for DSpark + WorkspaceManager,
+                # and leave one layer-sized repack slot ahead of module-ordered MoE
+                # storages so post-load repacking dominoes monotonically in-place.
+                live_free = max(
+                    0,
+                    int(torch.cuda.memory_reserved(device))
+                    - int(torch.cuda.memory_allocated(device)),
+                )
+                slack_bytes = max(0, live_free - total_bytes)
+                safety_bytes = 384 << 20
+                repack_need = (
+                    first_moe_module_bytes + (32 << 20)
+                    if first_moe_module_bytes > 0
+                    else 0
+                )
+                repack_guard: torch.Tensor | None = None
+                if not _PREALLOCATED_CUDA_POOL_GUARDED:
+                    _PREALLOCATED_CUDA_POOL_GUARDED = True
+                    # Inside unprivileged containers /proc/pagetypeinfo is 0400, so
+                    # always guard the <512 MiB Unmovable prefix when slack allows.
+                    front_guard_bytes = 0
+                    if slack_bytes >= repack_need + safety_bytes + (512 << 20):
+                        front_guard_bytes = 510 << 20
+                    elif slack_bytes >= repack_need + safety_bytes + (256 << 20):
+                        front_guard_bytes = 254 << 20
+                    if front_guard_bytes > 0:
+                        fg = _alloc_in_pool_range(front_guard_bytes, device, pool_range)
+                        if fg is not None:
+                            model._direct_pool_front_guard = fg
+                            slack_bytes = max(0, slack_bytes - front_guard_bytes)
+                    arena = _alloc_arena()
+                    hot_budget = max(0, slack_bytes - repack_need - safety_bytes)
+                    hot_bytes = min(
+                        int(4.25 * (1024**3)),
+                        (hot_budget // (64 << 20)) * (64 << 20),
+                    )
+                    if retain_sponge and moe_groups and hot_bytes >= (256 << 20):
+                        hg = _alloc_in_pool_range(hot_bytes, device, pool_range)
+                        if hg is not None:
+                            model._direct_hot_tier_guard = hg
+                            slack_bytes = max(0, slack_bytes - hot_bytes)
+                    if repack_need > 0 and slack_bytes >= repack_need + (128 << 20):
+                        repack_guard = _alloc_in_pool_range(
+                            repack_need, device, pool_range
+                        )
+                    _alloc_moe(preserve_module_order=(repack_guard is not None))
+                    del repack_guard
+                else:
+                    arena = _alloc_arena()
+                    if repack_need > 0 and slack_bytes >= repack_need + (64 << 20):
+                        repack_guard = _alloc_in_pool_range(
+                            repack_need, device, pool_range
+                        )
+                    _alloc_moe(preserve_module_order=(repack_guard is not None))
+                    del repack_guard
+            elif use_preallocated_pool and _PREALLOCATED_CUDA_POOL_FRONT_CLEAN:
                 # Front of the pre-allocated segment is pure 512 MiB order-13
                 # blocks: place the dense arena at the aligned front first.
                 arena = _alloc_arena()

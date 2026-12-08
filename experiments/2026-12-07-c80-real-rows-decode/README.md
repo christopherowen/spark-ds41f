@@ -57,3 +57,97 @@ bin/spark --cluster-config experiments/2026-10-26-spark-ds41f-candidate/candidat
    - Stamp `idle_burst_size` on `EngineCoreRequest` frames in `IdleBurstCoalescer.flush()` so `drain_idle_burst_queue` exits with `0.000 ms` trailing wait once `idle_admitted >= expected_burst_size`.
 6. **`spec_decode/acceptance_estimator.py`:**
    - Back `[slope, intercepts]` with a 32-byte contiguous FP32 buffer and synchronize rank 0's refitted parameters across `get_tp_group()` once every `REFIT_INTERVAL = 100` steps.
+
+## Recorded `candidate-80-r30` Boot 1 (`c80-r30-b1`) results (`d65457ca008b`)
+
+Commands executed on `dgx1`:
+```bash
+bin/spark --cluster-config experiments/2026-10-26-spark-ds41f-candidate/candidate-80/tp3-dev.json bench \
+  --suite release-tp3 \
+  --output results/private/suites/c80-r30-tp3-triangle/c80-r30-b1 \
+  --label c80-r30-b1 \
+  --against manifests/suites/2026-11-26-spark-ds41f-1126-tp3
+bin/spark --cluster-config experiments/2026-10-26-spark-ds41f-candidate/candidate-80/tp3-dev.json bench \
+  --suite single-stream \
+  --output results/private/suites/c80-r30-tp3-triangle-single-stream/c80-r30-b1 \
+  --label c80-r30-b1
+bin/spark --cluster-config experiments/2026-10-26-spark-ds41f-candidate/candidate-80/tp3-dev.json bench \
+  --suite sampled \
+  --output results/private/suites/c80-r30-tp3-triangle-sampled/c80-r30-b1 \
+  --label c80-r30-b1
+```
+
+### `c80-r30-b1` summary (`c79-b2 -> c80-r30-b1` on same-session hosts, and vs `1126-tp3`)
+
+- **`model` parity vs `c79-b2`:** **`256/256` greedy identical** (`outputs_sha256: 4ce8fcf84506db624870e8df25b04991b35805cc974ba9d201e60d7727eb22e2`), `100.00%` identical teacher-forced distributions, `KL = 0.000e+00`, `perplexity = 1.31373 -> 1.31373`, `generate_s = 387.32 s` (vs `388.31 s` on `-r27`).
+- **`single-stream` (`c1`, vs `c79-b2`):** `70.28 ± 3.80% tok/s`, **`decode tok/s, paired: 69.902 -> 70.057 (+0.18% ± 0.11%, better)`**, `TPOT p50: 14.087 -> 13.941 ms (-1.04%)`, `failed: []`.
+- **`sampled` (`c16 / c8 / c1`, vs `c79-b2`):** **`failed: []` across all 3 steps** (`c16 = 215.79 ± 0.96%`, `c8 = 165.65 ± 1.17%`, `c1 = 68.34 ± 3.25% tok/s`, every CI metric `same` vs `c79-b2`, **`0` RoCE timeouts** — confirming `-r30`'s stream-ordered tail `_roce_busy_exit_on_stream` eliminated `-r27`'s `sampled c8` `sequence 6230167` timeout).
+- **`c8` / `c4` / `poisson`:**
+  - `c8`: `169.39 ± 1.18% tok/s` (`same` vs `c79-b2` `169.77`; **`TTFT paired -0.28% ± 0.13%, better`** vs `c79-b2`; `+0.97 tok/s` faster than `-r27`).
+  - `c4`: `131.39 ± 1.42% tok/s` (`same` vs `c79-b2` `131.66`; `+0.70 tok/s` faster than `-r27`).
+  - `poisson`: `119.59 ± 20.05% tok/s` (`same` vs both `c79-b2` `119.58` and `1126-tp3` `119.62`, `goodput = 0.460 req/s`).
+- **`stall-3 / stall-6 / stall-7` (vs `1126-tp3`):**
+  - `stall-3`: `decode step p90 -5.35% ± 1.32% better`, `prefill 131K under decode +2.70% better`.
+  - `stall-6`: `decode step mean -2.78% ± 2.08% better`, `decode step p90 -4.72% ± 0.41% better`, `prefill 131K under decode +3.06% ± 1.35% better`.
+  - `stall-7`: `worst decode wait -3.89% ± 2.56% better`, `decode step mean -3.92% ± 0.99% better`, `decode step p90 -4.73% ± 0.59% better`, `prefill 131K under decode +3.64% ± 2.21% better`.
+- **`prefill`:** `32K = 7,403` (`+0.54%` vs `c79-b2`, `+1.04%` vs `1126-tp3`), `131K = 7,578` (`+0.34%` vs `c79-b2`), `262K = 7,534` (`+0.37%` vs `c79-b2`), `524K = 7,369` (`+0.11%` vs `c79-b2`), `1M = 7,047 tok/s` (`same` vs `c79-b2` `7,074`).
+- **Diagnostic findings during manual `sonar engine --real-rows` probe on `c80-r30-b1`:**
+  1. `_real_context_pool_layout` divided `21,460` scheduler KV blocks evenly across all 19 KV groups (`1,129` blocks/group), failing at `1M` context where full-attention groups need `4,096` `256`-token scheduler blocks (`8,192` `128`-token or `32,768` `32`-token sub-blocks).
+  2. `MultiprocExecutor.collective_rpc` (`vllm/v1/executor/multiproc_executor.py`) raised immediately upon reading `rank 0`'s `FAILURE` response without popping `rank 1..N-1`'s `response_mqs`, leaving stale `FAILURE` entries that desynchronized subsequent `unique_reply_rank=0` steps.
+
+## Lazy Compiler Loading, Swizzle Guards, and Single-Variable GPU Screens on `dgx4` (`-r31`..`-r32`)
+
+### Startup Compiler Isolation & Queue Draining (`candidate-80-r31`, `f8120b7a6d09`)
+
+1. **`docker/Dockerfile` & `tilelang/l2_prefetch_base.py` & `sampling/tilelang_topk_topp.py`:**
+   - Set `ENV TORCH_DISABLE_NATIVE_JIT=1` in `runtime-tilelang` so `torch._native` does not eagerly import `triton` (`502.4 MiB` `libtriton.so`) and `cutlass` (`173.9 MiB` `_cutlass_ir.so`).
+   - Switch default `VLLM_L2_PREFETCH_KERNELS` to `"tilelang"` (`l2_prefetch_kernel.py`) and defer all `cutlass`/`cute`/`quack` imports inside `_compile_cute_launcher()`.
+   - Remove top-level Triton sampler fallback import from `tilelang_topk_topp.py` and fix latent recursion in `_spark_topp_split_count`.
+2. **`tilelang/indexer.py`:**
+   - Add compile-time bijection assertions (`heads % 8 == 0 and heads <= 32` for the `40`-`bf16`-stride `contrib_bf16` swizzle and `segment % 32 == 0` / `entries % 32 == 0` for `_swizzle_key_idx`).
+3. **`vllm/0019` (`MultiprocExecutor.collective_rpc`) & `spark_ds41f/cluster.py`:**
+   - Drain all `response_mqs` across every worker rank before raising `first_error` in `MultiprocExecutor.collective_rpc`.
+   - Extend pre-start host defragmentation with a 2-pass `hugepages-32768kB` (`32 MiB` `Order-13`) sweep on `4 KiB`-page kernels.
+
+### Screen B on `dgx4` (GB10 SM121, 20 SMs) — Indexer Entry `mhc.finalize_norm` + `[32, 5120]` `weights_proj` & `aux_stream` Overlap
+
+1. **Part A (`finalize_norm(write_bf16)` + 40-shard Tensor Core `bf16_gemm_splitk` vs fused SIMT `finalize_norm_with_head_weights`):**
+   - `norm_T` (`write_bf16=True`) vs `norm_F` (`write_bf16=False`): `1.09 vs 1.12 us` (`M=2`), `1.36 vs 1.34 us` (`M=8`), `1.36 vs 1.34 us` (`M=16`), `2.00 vs 1.84 us` (`M=48`).
+   - `sep_main` (`norm_T` + 40-shard Tensor Core `bf16_gemm_splitk`) vs `fused_w` (fused SIMT `finalize_norm` + 40-shard reduce): `2.76 vs 8.81 us` (`M=2`), `3.13 vs 9.01 us` (`M=8`), `3.38 vs 9.45 us` (`M=16`), `4.23 vs 10.45 us` (`M=32`, `1 ULP` diff), `4.63 vs 12.19 us` (`M=48`). Tensor Core MMA amortizes the `327 KiB` `[32, 5120]` weight across 16-row tiles and beats per-row SIMT fusion by `2.6x..3.2x`.
+2. **Part B (Non-compressor Indexer decode front: `aux_stream` fork/join vs `main_stream` linear PDL):**
+   - `M=2`: `aux_ovlp = 10.14 us` vs `main_pdl = 11.22 us` (`main_pdl` `+6.5 us/step` slower across 6 layers)
+   - `M=4`: `aux_ovlp = 8.79 us` vs `main_pdl = 9.45 us` (`+4.0 us/step` slower)
+   - `M=8`: `aux_ovlp = 8.53 us` vs `main_pdl = 8.98 us` (`+2.7 us/step` slower)
+   - `M=12`: `aux_ovlp = 8.46 us` vs `main_pdl = 9.06 us` (`+3.6 us/step` slower)
+   - `M=16`: `aux_ovlp = 8.22 us` vs `main_pdl = 8.65 us` (`+2.6 us/step` slower)
+   - **Conclusion:** Existing `aux_stream` overlap (`rope(q) + weights_proj` concurrent with `indexer.wq_b` 64-CTA 3.2-wave tail) and `bf16_gemm_splitk` are already optimal and `0-ULP`; retained unchanged.
+
+### Screen A on `dgx4` (GB10 SM121, 20 SMs) — Routed MoE SwiGLU Fusion & PDL Trigger Wave Rule (`candidate-80-r32`, `8c0ab92e6e41`)
+
+1. **5-Arm Warm-Graph Parity Sweep (`TP3` `inter=768`, `TP4` `inter=576`, `TP6` `inter=384`, `TP8` `inter=320`, `M = 2..48`):**
+   - Verified **`0-ULP` bit-exact equality (`torch.equal`)** across all 5 arms (`unfused_early`, `unfused_late`, `fused_late`, `fused_early`, `r58_mismatch`) and all 48 `(TP, M)` points.
+   - `fused_early` (`fuse_swiglu=True, trigger_after_loop=False`) consistently trailed `fused_late` (`+120..+430 us` across 43 layers) because early trigger launches `down` CTAs into SM slots where they preload 2 K-tiles of `w2` and stall on `pdl.wait()`, starving `aux_stream` `shared_experts`.
+2. **3-Layer Rotating Cold-L2 Validation (`48 MiB` L2 flush between graph replays, concurrent `aux_stream` `shared_experts`):**
+   - **`TP3` (`inter = 768`, `72` `gate_up` CTAs/row = `3.6` waves/row on 20 SMs):**
+     - `M = 2` (`7.2` waves): `unfused_early = 347.21 us` vs `fused_late = 347.48 us` (`unfused_early` wins)
+     - `M = 3..6` (`10.8..21.6` waves): tie within `<= 0.06%` (`462.18 vs 461.98 us`, `843.12 vs 842.83 us`)
+     - `M = 8` (`28.8` waves): `1080.66 vs 1078.88 us` (**`fused_late` `-76.6 us/step`**)
+     - `M = 12` (`43.2` waves): `1616.58 vs 1612.62 us` (**`fused_late` `-170.4 us/step`**)
+     - `M = 14` (`50.4` waves): `1815.72 vs 1810.66 us` (**`fused_late` `-217.6 us/step`**)
+     - `M = 16` (`57.6` waves): `2013.82 vs 2002.60 us` (**`fused_late` `-482.5 us/step`**)
+   - **`TP4` (`inter = 576`, `54` `gate_up` CTAs/row = `2.7` waves/row on 20 SMs):**
+     - `M = 2, 3, 6` (`5.4..16.2` waves): `unfused_early` wins (`268.41 vs 268.65 us`, `354.61 vs 355.32 us`, `641.61 vs 642.04 us`)
+     - `M = 8` (`21.6` waves): `822.27 vs 821.85 us` (`-18.3 us/step` tie)
+     - `M = 12` (`32.4` waves): `1228.29 vs 1225.71 us` (**`fused_late` `-111.0 us/step`**)
+     - `M = 14` (`37.8` waves): `1379.84 vs 1374.18 us` (**`fused_late` `-243.3 us/step`**)
+     - `M = 16` (`43.2` waves): `1525.16 vs 1520.55 us` (**`fused_late` `-198.2 us/step`**)
+   - **Adopted General Rule (`tilelang/moe.py`):**
+     `late_trigger_rows(topk, intermediate, block_N, num_sms)` with `LATE_TRIGGER_WAVES = 28` (`ceil(28 * num_sms / (topk * ceil(2 * intermediate / block_N)))`), yielding `8` rows on `TP3` target (`c1` `M <= 6` stays `unfused_early`; `c4` `4x2=8, 4x3=12` switches to `fused_late`), `11` rows on `TP4` target, `12` on `TP5`, `16` on `TP6/TP7` and `TP3` DSpark drafter (`topk=3`), and `19` on `TP8` target (`0-ULP` bit-exact).
+
+### Live Boot Verification of `candidate-80-r32` (`8c0ab92e6e41`) & `candidate-80-r33` (`0d4d8a5431c`) Fixes
+
+- **`c80-r32` live boot (`dgx1..dgx3`, `86.92 s` wall, API ready `+76.3 s`):**
+  - Confirmed `PID 1` (`APIServer`) and `PID 94` (`EngineCore`) have `0` `_cutlass_ir.so` mappings (`cutlass=False`), and `POST /reset_prefix_cache` returned `200 OK` immediately after a worker `ValueError` (verifying `vllm/0019` all-rank `collective_rpc` queue draining).
+  - Uncovered two findings addressed in `candidate-80-r33` (`0d4d8a5431c`):
+    1. `sonar engine --real-rows` at `1,048,576` tokens raised `ValueError: real_rows fill needs 1440 blocks > group 0 share 1433` because `SparkModelRunnerMixin` used `blocks_per_kv = [1] * num_groups` instead of `cache.shape[0] // num_blocks` (`lcm_block_size = 256` -> `bpk = 2` for `128`-token groups, `8` for `32`-token groups, `1` for `256`-token groups) and allocated full `8,192`-block histories to `SlidingWindowManager` (`_sliding_window_reach = 2048`) groups. Fixed in `runner/mixin.py` via `_group_blocks_per_kv()`, `_swa_real_context_geometry()` sliding-window recycling with preserved target-depth snapshots, and demand-weighted `_real_context_pool_layout()`.
+    2. Purged preinstalled retired-backend wheels from `purelib` in `docker/Dockerfile` (`runtime-core-canonical`) and removed all remaining retired-backend code, patch stack, CLI/build/lab branches, unit tests, and active docs across the repository.
