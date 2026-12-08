@@ -1,0 +1,14 @@
+{
+  "notes": "TP1 offload step-time experiment arm (1,1,0): +C host route/evict + shared_experts deferred into Pass 0 after submit_pool_reads.",
+  "extends": {
+    "config": "experiments/2026-10-26-spark-ds41f-candidate/candidate-81/tp1-dev.json"
+  },
+  "set": {
+    "environment": {
+      "VLLM_DS41_EXPERT_FAST_HOST_ROUTE": "1",
+      "VLLM_DS41_EXPERT_DEFER_SHARED_PASS0": "1",
+      "VLLM_DS41_EXPERT_PRIORITY_IO": "0",
+      "VLLM_DS41_EXPERT_LOG_TIMING_STEPS": "32"
+    }
+  }
+}
