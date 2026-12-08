@@ -981,6 +981,91 @@ committed token, step time and serving tok/s alongside the kernel timings.
     misses, run the next layer's attention and router on its output with the
     missing experts left out, on a second stream, only to choose reads. The
     next layer is still computed from the exact input.
+
+    Design for the retry, one arm each, in this order:
+    - **One order for every read not yet started.** Demand reads first. Then
+      predicted reads by the step they are wanted at, soonest first, then by
+      probability, highest first. Re-sort whenever a probability or a step
+      changes. A demand miss on an expert whose predicted read is in flight
+      moves that read's unstarted pieces to demand priority and issues no
+      second read. A predicted read whose step has passed with no piece
+      started is cancelled; one with a piece started either runs on, or is
+      cancelled with `IORING_OP_ASYNC_CANCEL` and its slot freed when the
+      completion arrives (measure which is cheaper at our piece size).
+    - **A measured probability on every prediction, in place of `CAP` and
+      `TOPK`.** Keep hits over predictions in a table indexed by router rank,
+      lead (layers or steps ahead) and the number of rows that named the
+      expert, over the current and the previous pool turnover (the tokens the
+      pool takes to replace its dynamic slots once). A cell with no record
+      reads 1.0, so it is tried and then measured. A read is issued only
+      while its cell's rate passes admission (next two bullets), so rank 6 at
+      22.3% stops by itself and rank 1 at 89.4% keeps reading. Reset the
+      table when the pool is resized.
+    - **Admission against a full pool, in expected uses.** A predicted read
+      takes a free slot, or displaces the eviction order's first victim only
+      when its expected uses over the next turnover exceed the victim's by
+      more than the read's cost. The cost is the share of the read that the
+      step's idle time does not hide, plus `1 - p` (the chance the read is
+      wasted) whenever the drive is the bottleneck, which item 24's split
+      decides per shape: blocked-on-reads share against kernel share. The
+      comparison is strict, so two experts can never evict each other in
+      turn. Item 26's ranking supplies the expected uses.
+    - **A budget in seconds of drive time, per step.** Admit predicted reads
+      in queue order until the step's idle drive time is spent. Idle time is
+      the measured gap between a layer's last demand read finishing and the
+      next layer's request (mean over a turnover), plus the drafter's run,
+      minus the reads already queued. A read spends its measured time: the
+      recorded demand stall, never less than its bytes over the drive's peak
+      rate. Where the drive is the bottleneck the gap is short and random, so
+      take the expected overlap of an exponential gap with the read in place
+      of the whole gap.
+    - **A cap on bytes in flight from the drive's own curve.** No record
+      gives this NVMe's rate against bytes in flight at our read sizes. Probe
+      it at start, uncached, from 128 KiB to whole-expert reads at depths 1
+      to 256, and keep the curve. Demand bytes plus predicted bytes in flight
+      stay under the knee (the smallest window within 5% of the top rate);
+      past it a predicted read only delays a demand read. Set the demand
+      piece size from the same probe (the read size with the lowest lone
+      latency), in place of a fixed 2 MiB.
+    - **No host wait to learn a prediction.** On the candidate branch,
+      `RouterLookaheadPredictor.collect_ranked_experts_cpu` blocks on a CUDA
+      event. Have the kernel write the ranked ids and their router weights
+      into the pinned buffer under a sequence word: 0 and a
+      `__threadfence_system` before the entries, the step's number and a
+      fence after them. The reader thread polls the word while the step runs
+      (a few tens of µs between polls while decode is active, backing off
+      when idle) and takes a list only when the word is non-zero and
+      unchanged across its read. The same word format serves the provisional
+      rows below.
+    - **Reads from the eviction ranking while the drive is idle.** A source
+      of predictions that needs no kernel: the absent experts with the
+      highest chance of use on the next step, from item 26's statistics,
+      read during the drafter's run and after a layer's last demand read.
+      Give it its own factor, `(hits + 1) / (sum of predicted p + 1)` over
+      the last two turnovers, multiplied into every `p` it issues, with no
+      floor, so a ranking that predicts badly stops reading. Cancel what has
+      not started when its step passes.
+    - **Provisional rows: predictions a whole step ahead.** The layer-ahead
+      router gives a read one layer of lead. A step is 148–178 ms on `tp1`,
+      so a prediction made one step early leaves time for any read. DSpark
+      drafts five tokens and the verify rule keeps 2.31 of them on `code-c1`
+      (item 28); the pruned drafts are guesses of the tokens the next step's
+      rows run on. Run them through the target as provisional rows. A
+      provisional row never waits: in each layer it computes only the
+      experts already resident or selected by a verified row, leaves the
+      others out, and publishes every expert it selected, with its weight,
+      for reading before the next step. Its logits and state writes are
+      discarded like a rejected draft's.
+      - **Count first, offline:** on the recorded routes, the share of a
+        step's first-row misses that the previous step's draft rows named at
+        the same layer, by draft position (exact routes, so an upper bound),
+        and the precision of those names. Stop there if the share is small.
+      - **Then the row's cost:** kernel time and resident-expert reads of
+        one added row at 1 and 4 streams, against the read wait it removes.
+      - **Exactness:** verified rows must be bit-identical with and without
+        provisional rows in the batch; `token_determinism.py --wide` on two
+        boots. A provisional row's own routes drift where an expert was left
+        out, which the hit table above measures by lead.
 26. **Eviction closer to the offline optimum (`TP1`/`TP2`).** The exact
     offline simulation at 108 slots leaves 26% of the all-dynamic cache's
     misses avoidable on `code` (4,215 against 3,118 for Belady), 23% on
@@ -998,6 +1083,62 @@ committed token, step time and serving tok/s alongside the kernel timings.
 
     This is offline and needs no GPU. Build the best and check it on `tp1`
     over two boots.
+
+    Design for the ranking, replayed offline in this order. It needs the
+    router's score for all 384 experts of a layer at every step, so extend
+    the trace first if it holds only the six selected.
+    - **Rank by expected uses over one turnover.** Turnover `τ` is the tokens
+      a slot lasts at the measured replacement rate: slots times the tokens
+      of the last complete window and the running one, over the replacements
+      in them plus one. With `ā` tokens per step, an expert's key is the sum
+      of its use probabilities over the next `h = τ / ā` steps: measured
+      near-term probabilities for the first `L` steps (next bullet) and the
+      long-run rate past `L`. Break ties by the same sum weighted toward
+      sooner steps, then by the last step read. Recompute a layer's keys at
+      each read of that layer; the victim is the pool's least key among slots
+      the current step does not read.
+    - **Near-term probability by position, measured.** This is the exact
+      form of the use-count credit above. At each step sort a layer's experts
+      by the router's own mass over the step's rows,
+      `1 - prod(1 - p[row, expert])`. For each position in that order and
+      each lead `g = 1..L`, count whether the expert at that position was
+      selected `g` steps later. Read a probability as
+      `(used + prior) / (seen + 1)` with the expert's router mass as the
+      prior; experts tied on score share their hits equally. Keep the current
+      and the previous turnover and no decay. An expert ranked seventh then
+      carries the measured rate of "seventh, one step later", not a guess.
+    - **Draft rows by how often they are accepted.** A verify step's draft
+      rows are routes for later tokens. Weight row `f`'s routes by the
+      measured rate at which drafts reach position `f`, and for the case
+      where the draft falls at `f` use a second table counted from the steps
+      where it did. This feeds leads `1..d` for a step with `d` draft rows.
+    - **The long-run rate from several half-lives at once.** In place of one
+      `HALF_LIFE` (32 on `candidate-80`), keep each expert's decayed count at
+      half-lives of 1, 2, 4, up to 1,024 steps and with no decay. For each
+      layer and each half-life simulate "hold the top N by this count" and
+      keep its misses, decayed over 128 steps. Each layer ranks by the
+      half-life with the fewest misses, chosen again every step. Then read
+      the long-run probability as the measured hit rate of the expert's
+      position in that order, smoothed to fall with position, not as the raw
+      decayed count.
+    - **Prompt seeding in the same unit.** During prefill rank the experts
+      the prompt routed by a blend of the prompt's own route rate and the
+      prior rate, weighted by prompt tokens against the tokens of decode
+      history (capped at `τ`). Cap a layer's evictions for seeds at its share
+      of the held slots, so one long prompt cannot empty the pool for the
+      layers after it. Compare with `candidate-80-r20`'s current-chunk
+      protection on the 32K repeat that showed slot ping-pong.
+    - **A bound with limited foresight.** Extend the Belady simulation to
+      `j = 0..5` steps of known future routes with the ranking above past
+      `j`. The misses per token at each `j` say how much any predictor with
+      that lead can save, which sizes item 25's provisional rows before they
+      are built. If it earns its place, run the same replay live on its own
+      thread a few steps behind the engine.
+    - **Every pool size in one pass.** Record each routed read's depth in the
+      layer's reuse order (the number of distinct experts read since its
+      last use). The count of reads deeper than `N` is the misses at `N`
+      slots, for every `N` at once. This gives item 27's sizes and the
+      per-layer shares without one simulation per size.
 27. **More expert slots on `tp1`.** 108 of 384 experts per layer are resident
     (28%). Extend the offline simulation to 120, 132, 144 and 156 slots per
     layer to get the misses each added slot removes. Then audit what holds
