@@ -2506,8 +2506,6 @@ class ExpertSlotCache:
         post-layer cross-layer router lookahead."""
         from spark_ds41.tilelang.linear import slice_mxfp8
 
-        if not self.pool._allocated:
-            self.pool.finalize_allocation()
         if torch.cuda.is_current_stream_capturing():
             return plan.run(
                 x,
