@@ -1268,6 +1268,12 @@ class DirectModelLoader(DefaultModelLoader):
             finally:
                 self._session = None
         reclaim_uma_memory(device, synchronize=True)
+        from spark_ds41.expert_slots import GlobalExpertSlotPool
+
+        active_pool = GlobalExpertSlotPool.get_active_pool()
+        if active_pool is not None and not active_pool._allocated:
+            active_pool.finalize_allocation()
+            reclaim_uma_memory(device, synchronize=False)
         seconds = (
             self.counter_after_loading_weights - self.counter_before_loading_weights
         )

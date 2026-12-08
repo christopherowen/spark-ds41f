@@ -77,24 +77,30 @@ def _run_breakable_slot_cache(
     next_lookahead,
     lookahead_hidden: torch.Tensor,
 ) -> None:
-    from spark_ds41.tilelang.linear import MXFP8Rows
+    from spark_ds41.tilelang.linear import MXFP8Rows, provide_mxfp8
 
     x_mxfp8 = MXFP8Rows(x_tuple[0], x_tuple[1], x_tuple[2])
     shared_arg = shared
     if deferred_se is not None:
         deferred_se._deferred_input = lookahead_hidden
         shared_arg = deferred_se.run_deferred_now
-    slot_cache.run(
-        plan,
-        x_mxfp8,
-        topk_ids,
-        topk_weights,
-        output,
-        workspace,
-        shared_arg,
-        next_lookahead=next_lookahead,
-        lookahead_hidden=lookahead_hidden,
-    )
+    try:
+        with provide_mxfp8(x_mxfp8):
+            slot_cache.run(
+                plan,
+                x_mxfp8,
+                topk_ids,
+                topk_weights,
+                output,
+                workspace,
+                shared_arg,
+                next_lookahead=next_lookahead,
+                lookahead_hidden=lookahead_hidden,
+            )
+    finally:
+        if deferred_se is not None:
+            deferred_se._deferred_input = None
+            deferred_se._output[deferred_se._output_idx] = None
 
 
 def _output_dtype() -> torch.dtype:
@@ -408,16 +414,43 @@ class TileLangExperts(mk.FusedMoEExpertsModular):
                 del w13, w2
                 if own_disk_cache:
                     disk_cache.loading_done()
-                replace_parameter(layer, "w13_weight", self._slot_cache.w13_tiles)
-                replace_parameter(layer, "w13_weight_scale", self._slot_cache.w13_codes)
-                replace_parameter(layer, "w2_weight", self._slot_cache.w2_tiles)
-                replace_parameter(layer, "w2_weight_scale", self._slot_cache.w2_codes)
-                self._tails = (self._slot_cache.w13_tails, self._slot_cache.w2_tails)
-                self._bases = (self._slot_cache.w13_base, self._slot_cache.w2_base)
-                self._codes_2bit = (None, None)
-                self._narrow = (None, None)
-                self.quant_config._w1.scale = layer.w13_weight_scale
-                self.quant_config._w2.scale = layer.w2_weight_scale
+
+                def _bind_pooled_slot_params() -> None:
+                    replace_parameter(layer, "w13_weight", self._slot_cache.w13_tiles)
+                    replace_parameter(
+                        layer, "w13_weight_scale", self._slot_cache.w13_codes
+                    )
+                    replace_parameter(layer, "w2_weight", self._slot_cache.w2_tiles)
+                    replace_parameter(
+                        layer, "w2_weight_scale", self._slot_cache.w2_codes
+                    )
+                    self._tails = (
+                        self._slot_cache.w13_tails,
+                        self._slot_cache.w2_tails,
+                    )
+                    self._bases = (self._slot_cache.w13_base, self._slot_cache.w2_base)
+                    self._codes_2bit = (None, None)
+                    self._narrow = (None, None)
+                    self.quant_config._w1.scale = layer.w13_weight_scale
+                    self.quant_config._w2.scale = layer.w2_weight_scale
+
+                if global_pool._allocated:
+                    _bind_pooled_slot_params()
+                else:
+                    empty_u8 = torch.empty(
+                        (0,), dtype=torch.uint8, device=global_pool.device
+                    )
+                    replace_parameter(layer, "w13_weight", empty_u8)
+                    replace_parameter(layer, "w13_weight_scale", empty_u8)
+                    replace_parameter(layer, "w2_weight", empty_u8)
+                    replace_parameter(layer, "w2_weight_scale", empty_u8)
+                    self._tails = (None, None)
+                    self._bases = (None, None)
+                    self._codes_2bit = (None, None)
+                    self._narrow = (None, None)
+                    self.quant_config._w1.scale = layer.w13_weight_scale
+                    self.quant_config._w2.scale = layer.w2_weight_scale
+                    global_pool.add_on_allocated_callback(_bind_pooled_slot_params)
                 torch.cuda.empty_cache()
                 if was_cpu:
                     import gc

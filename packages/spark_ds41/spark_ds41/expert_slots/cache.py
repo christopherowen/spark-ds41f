@@ -2506,6 +2506,8 @@ class ExpertSlotCache:
         post-layer cross-layer router lookahead."""
         from spark_ds41.tilelang.linear import slice_mxfp8
 
+        if not self.pool._allocated:
+            self.pool.finalize_allocation()
         if torch.cuda.is_current_stream_capturing():
             return plan.run(
                 x,
@@ -3083,7 +3085,10 @@ class ExpertDiskCache:
                     open_file_now=True,
                 )
                 if init_list:
-                    view.preload_experts_from_disk(init_list)
+                    if pool._allocated:
+                        view.preload_experts_from_disk(init_list)
+                    else:
+                        view._deferred_preload_experts = list(init_list)
                 return view
 
             with self._lock:
@@ -3114,16 +3119,25 @@ class ExpertDiskCache:
             open_file_now=False,
             disk_ready_event=done_event,
         )
-        view.reserve_initial_slots(init_list)
+        if pool._allocated:
+            view.reserve_initial_slots(init_list)
+        elif init_list:
+            view._deferred_preload_experts = list(init_list)
 
         E = meta.num_experts
         prep_dev = pool.device
         # When GlobalExpertSlotPool has already claimed UMA RAM (e.g. 91 GiB on
-        # TP1), stream small 16-expert (~292 MiB) chunks directly to O_DIRECT disk
-        # instead of buffering a 6.85 GiB list[bytes] alongside the 4.5 GiB raw
-        # checkpoint tensors.
-        stream_direct = not background_write or pool._allocated
-        step = min(self.chunk_experts, 16) if pool._allocated else self.chunk_experts
+        # TP1) or is deferring allocation across a 40-layer load, stream small
+        # 16-expert (~292 MiB) chunks directly to O_DIRECT disk instead of
+        # buffering a 6.85 GiB list[bytes] alongside the 4.5 GiB raw tensors.
+        stream_direct = (
+            not background_write or pool._allocated or pool.defer_allocation
+        )
+        step = (
+            min(self.chunk_experts, 16)
+            if (pool._allocated or pool.defer_allocation)
+            else self.chunk_experts
+        )
 
         def _iter_prepared_chunks():
             for start in range(0, E, step):
@@ -3146,7 +3160,8 @@ class ExpertDiskCache:
                     num_chunk_experts=count,
                 )
                 del gu_chunk, dn_chunk
-                view.populate_reserved_from_chunk_bytes(chunk_buf, start, count)
+                if pool._allocated:
+                    view.populate_reserved_from_chunk_bytes(chunk_buf, start, count)
                 yield chunk_buf
                 del chunk_buf
 
@@ -3177,7 +3192,10 @@ class ExpertDiskCache:
                     self.background_writes_skipped_low_disk += 1
             done_event.set()
             if wrote and pack_path.exists():
-                view._ensure_file_registered()
+                if pool._allocated:
+                    view._ensure_file_registered()
+                else:
+                    view._deferred_open_file = True
         return view
 
     def stats(self) -> dict[str, int]:
@@ -3225,6 +3243,7 @@ class GlobalExpertSlotPool:
         tp_size: int = 1,
         tp_rank: int = 0,
         allocate_on_init: bool = True,
+        defer_allocation: bool = False,
         meta_staging_slots: int = 256,
     ) -> None:
         if total_slots <= 0:
@@ -3301,8 +3320,44 @@ class GlobalExpertSlotPool:
         self._topk_stage_i32_gpu: torch.Tensor | None = None
         self._topk_stage_i64_host: torch.Tensor | None = None
         self._topk_stage_i64_gpu: torch.Tensor | None = None
+        self.defer_allocation: bool = bool(defer_allocation) and not bool(
+            allocate_on_init
+        )
+        self._on_allocated_callbacks: list[Callable[[], None]] = []
         if allocate_on_init:
             self._ensure_allocated()
+
+    def add_on_allocated_callback(self, cb: Callable[[], None]) -> None:
+        if self._allocated:
+            cb()
+        else:
+            self._on_allocated_callbacks.append(cb)
+
+    def finalize_allocation(self) -> None:
+        """Allocate deferred host-pinned pool buffers, bind waiting layer
+        parameters, register pack files with ``io_uring``, and preload each
+        registered view's initial hotlist experts."""
+        self.defer_allocation = False
+        if not self._allocated:
+            if self.device.type == "cuda" and torch.cuda.is_available():
+                import gc
+
+                gc.collect()
+                torch.cuda.empty_cache()
+            self._ensure_allocated()
+        if self._on_allocated_callbacks:
+            cbs = list(self._on_allocated_callbacks)
+            self._on_allocated_callbacks.clear()
+            for cb in cbs:
+                cb()
+        for v in self.views:
+            if v._deferred_open_file and v.pack_path.exists():
+                v._deferred_open_file = False
+                v._ensure_file_registered()
+            if v._deferred_preload_experts:
+                init_exps = v._deferred_preload_experts
+                v._deferred_preload_experts = None
+                v.preload_experts_from_disk(init_exps)
 
     def estimated_allocation_bytes(self) -> int:
         """Return total host-pinned + staging bytes ``_ensure_allocated`` will claim."""
@@ -3516,7 +3571,8 @@ class GlobalExpertSlotPool:
         open_file_now: bool = True,
         disk_ready_event: threading.Event | None = None,
     ) -> PooledLayerSlotView:
-        self._ensure_allocated()
+        if not self.defer_allocation:
+            self._ensure_allocated()
         vid = len(self.views)
         self._grow_layer_arrays(vid + 1)
         self._nowait_view_mask[vid] = bool(nowait_decode)
@@ -3539,8 +3595,11 @@ class GlobalExpertSlotPool:
         for v in self.views:
             if not v.nowait_decode and v._explicit_min_floor is None:
                 self.layer_min_floor[v.view_id] = default_target_floor
-        if open_file_now and pack_path.exists():
-            view._ensure_file_registered()
+        if open_file_now:
+            if self._allocated and pack_path.exists():
+                view._ensure_file_registered()
+            else:
+                view._deferred_open_file = True
         return view
 
     def step_tick(
@@ -4094,6 +4153,8 @@ class PooledLayerSlotView:
         self.nowait_decode = bool(nowait_decode)
         self._disk_ready_event = disk_ready_event
         self.file_idx: int = -1
+        self._deferred_open_file: bool = False
+        self._deferred_preload_experts: list[int] | None = None
 
         self.expert_to_slot_host, self.expert_to_slot_gpu = alloc_pinned_aligned(
             (self.num_experts,),
@@ -4193,6 +4254,8 @@ class PooledLayerSlotView:
         return self.pool.weights
 
     def _ensure_file_registered(self) -> int:
+        if not self.pool._allocated:
+            self.pool.finalize_allocation()
         if self.file_idx >= 0:
             return self.file_idx
         if self._disk_ready_event is not None:
@@ -4660,6 +4723,8 @@ class PooledLayerSlotView:
         next_lookahead=None,
         lookahead_hidden: torch.Tensor | None = None,
     ):
+        if not self.pool._allocated:
+            self.pool.finalize_allocation()
         if torch.cuda.is_current_stream_capturing():
             if not self.nowait_decode:
                 raise RuntimeError(

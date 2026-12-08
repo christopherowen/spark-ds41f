@@ -1810,6 +1810,7 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
                 tp_size=tp_size,
                 tp_rank=tp_rank,
                 allocate_on_init=False,
+                defer_allocation=True,
             )
             GlobalExpertSlotPool.set_active_pool(pool)
         else:
@@ -1924,6 +1925,13 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
         if disk_cache is not None:
             stats = disk_cache.loading_done()
             logger.info("DS4.1 expert disk cache stats: %s", stats)
+
+        from spark_ds41.direct_io.weight_transfer import is_weight_transfer_active
+        from spark_ds41.expert_slots import GlobalExpertSlotPool
+
+        pool = GlobalExpertSlotPool.get_active_pool()
+        if pool is not None and not is_weight_transfer_active():
+            pool.finalize_allocation()
 
         if os.getenv("VLLM_DS41_EXPERT_LOOKAHEAD", "0") != "1":
             return

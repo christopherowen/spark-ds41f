@@ -275,3 +275,158 @@ def test_priority_io_defers_captured_nowait_behind_demand_misses(tmp_path: Path)
         assert len(pool._deferred_nowait_queue) == 3
     finally:
         pool.close()
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
+def test_deferred_pool_allocation_and_breakable_shared_mxfp8_replay(tmp_path: Path):
+    """Verify (1) GlobalExpertSlotPool(defer_allocation=True) registers both cold
+    and warm layers without allocating pinned slots until finalize_allocation(),
+    and (2) _run_breakable_slot_cache re-establishes provide_mxfp8(x_mxfp8) for
+    deferred shared_experts replay when no outer provide_mxfp8 context is active."""
+    from spark_ds41.expert_slots import ExpertDiskCache
+    from spark_ds41.tilelang.linear import provided_mxfp8
+    from spark_ds41.tilelang.moe_experts import _run_breakable_slot_cache
+
+    hidden = 256
+    intermediate = 128
+    topk = 2
+    total_slots = 12
+
+    w0 = _make_random_weights(12, hidden, intermediate, seed=7101)
+    w1 = _make_random_weights(12, hidden, intermediate, seed=7102)
+
+    ref_plan = MoeExpertsV41Plan(
+        12, topk, hidden, intermediate, swiglu_limit=7.0, out_dtype=torch.bfloat16
+    )
+    pool_plan = MoeExpertsV41Plan(
+        12,
+        topk,
+        hidden,
+        intermediate,
+        swiglu_limit=7.0,
+        out_dtype=torch.bfloat16,
+        num_slots=total_slots,
+        narrow_codes=False,
+        slot_map=True,
+    )
+    ref_plan.declare_kernels()
+    pool_plan.declare_kernels()
+    ref_w0 = ref_plan.prepare_weights(*w0)
+    ref_w1 = ref_plan.prepare_weights(*w1)
+
+    meta = ExpertPackMeta.from_plan(pool_plan)
+    disk_cache = ExpertDiskCache(tmp_path, min_free_bytes=0, chunk_experts=4)
+    # Pre-create layer 0 pack so we exercise warm + cold together under defer_allocation=True
+    p0_warm = tmp_path / "def_l0.bin"
+    pack_layer_experts(p0_warm, meta, *pool_plan.prepare_weights(*w0))
+    p1_cold = tmp_path / "def_l1.bin"
+
+    pool = GlobalExpertSlotPool(
+        meta,
+        total_slots=total_slots,
+        allocate_on_init=False,
+        defer_allocation=True,
+    )
+    bound_calls = [0]
+    try:
+        assert not pool._allocated
+        v0 = disk_cache.build_or_load_pooled_layer(
+            pool,
+            str(p0_warm),
+            meta,
+            pool_plan,
+            *w0,
+            initial_experts=[0, 1, 2],
+            initial_slot_count=3,
+        )
+        assert not pool._allocated
+        v1 = disk_cache.build_or_load_pooled_layer(
+            pool,
+            str(p1_cold),
+            meta,
+            pool_plan,
+            *w1,
+            initial_experts=[3, 4, 5],
+            initial_slot_count=3,
+        )
+        assert not pool._allocated
+        assert p1_cold.exists()
+        pool.add_on_allocated_callback(
+            lambda: bound_calls.__setitem__(0, bound_calls[0] + 1)
+        )
+        assert bound_calls[0] == 0
+
+        pool.finalize_allocation()
+        assert pool._allocated
+        assert bound_calls[0] == 1
+        assert all(int(v0.expert_to_slot_np[e]) >= 0 for e in (0, 1, 2))
+        assert all(int(v1.expert_to_slot_np[e]) >= 0 for e in (3, 4, 5))
+
+        rows = 4
+        x_bf16 = torch.randn(rows, hidden, dtype=torch.bfloat16, device="cuda")
+        x_q = linear.cast_mxfp8(x_bf16)
+        ids = torch.tensor(
+            [[0, 6], [1, 7], [2, 8], [0, 1]], dtype=torch.int32, device="cuda"
+        )
+        tw = torch.softmax(
+            torch.randn(rows, topk, dtype=torch.float32, device="cuda"), dim=-1
+        )
+        shared_expected = (
+            torch.randn(rows, hidden, dtype=torch.bfloat16, device="cuda") * 0.25
+        )
+
+        seen_mxfp8 = [0]
+
+        class _FakeDeferredShared:
+            def __init__(self) -> None:
+                self._deferred_input = None
+                self._output = [None]
+                self._output_idx = 0
+
+            def run_deferred_now(self) -> torch.Tensor:
+                inp = self._deferred_input
+                self._deferred_input = None
+                assert inp is not None
+                # Must succeed via provide_mxfp8 inside _run_breakable_slot_cache!
+                mrows = provided_mxfp8(inp)
+                assert mrows.values.data_ptr() == x_q.values.data_ptr()
+                seen_mxfp8[0] += 1
+                self._output[self._output_idx] = shared_expected
+                return shared_expected
+
+        fake_se = _FakeDeferredShared()
+        out_ref = torch.empty(rows, hidden, dtype=torch.bfloat16, device="cuda")
+        out_brk = torch.empty(rows, hidden, dtype=torch.bfloat16, device="cuda")
+        ws = torch.empty(64 * 1024, dtype=torch.uint8, device="cuda")
+
+        ref_plan.run(x_q, ids, tw, ref_w0, out_ref, shared=shared_expected)
+        # Call _run_breakable_slot_cache WITHOUT an outer provide_mxfp8(x_q),
+        # matching post-capture BreakableCUDAGraph replay!
+        _run_breakable_slot_cache(
+            v0,
+            pool_plan,
+            (x_q.rows, x_q.values, x_q.scales),
+            ids,
+            tw,
+            out_brk,
+            ws,
+            None,
+            fake_se,
+            None,
+            x_bf16,
+        )
+        torch.cuda.synchronize()
+        assert seen_mxfp8[0] == 1
+        assert fake_se._deferred_input is None
+        assert fake_se._output[0] is None
+        assert torch.equal(out_ref, out_brk)
+
+        out_ref1 = torch.empty(rows, hidden, dtype=torch.bfloat16, device="cuda")
+        out_v1 = torch.empty(rows, hidden, dtype=torch.bfloat16, device="cuda")
+        ref_plan.run(x_q, ids, tw, ref_w1, out_ref1, shared=shared_expected)
+        v1.run(pool_plan, x_q, ids, tw, out_v1, shared=lambda: shared_expected)
+        torch.cuda.synchronize()
+        assert torch.equal(out_ref1, out_v1)
+    finally:
+        disk_cache.close()
+        pool.close()
