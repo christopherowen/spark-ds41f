@@ -1,0 +1,70 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Christopher Owen <3221756+christopherowen@users.noreply.github.com>
+Date: Tue, 8 Dec 2026 00:11:33 +0100
+Subject: [PATCH] Drain all rank queues before raising collective_rpc errors
+
+Dequeue every rank in MultiprocExecutor.collective_rpc before raising a
+non-fatal worker error so non-driver response queues never retain stale
+FAILURE entries across unique_reply_rank=0 steps.
+
+Upstream base: de7cf7f8cb5dc47d2e65207e0fabbe2c8f0d73b3
+Rationale: Prevent one failed collective_rpc call from leaving unread worker
+responses on non-zero ranks that desynchronize subsequent collective_rpc calls.
+Quality impact: None; identical runtime execution.
+Tests: tests/v1/executor/
+Upstream status: Upstream bug-fix candidate.
+---
+ vllm/v1/executor/multiproc_executor.py | 20 +++++++++++++++-----
+ 1 file changed, 15 insertions(+), 5 deletions(-)
+
+diff --git a/vllm/v1/executor/multiproc_executor.py b/vllm/v1/executor/multiproc_executor.py
+index 0e7da9228..a4eab6d23 100644
+--- a/vllm/v1/executor/multiproc_executor.py
++++ b/vllm/v1/executor/multiproc_executor.py
+@@ -578,6 +578,7 @@ class MultiprocExecutor(Executor):
+         def get_response():
+             responses = []
+             has_failure = False
++            first_error: RuntimeError | None = None
+ 
+             for mq in response_mqs:
+                 dequeue_timeout = (
+@@ -593,7 +594,11 @@ class MultiprocExecutor(Executor):
+                         not self.vllm_config.parallel_config.enable_fault_tolerance
+                         or self.is_failed
+                     ):
+-                        raise RuntimeError("Worker failed with KV connector output")
++                        if first_error is None:
++                            first_error = RuntimeError(
++                                "Worker failed with KV connector output"
++                            )
++                        continue
+                     has_failure = True
+                     assert isinstance(result, KVConnectorOutput)
+                     responses.append(result)
+@@ -602,14 +607,19 @@ class MultiprocExecutor(Executor):
+                         not self.vllm_config.parallel_config.enable_fault_tolerance
+                         or self.is_failed
+                     ):
+-                        raise RuntimeError(
+-                            f"Worker failed with error '{result}', please check the"
+-                            " stack trace above for the root cause"
+-                        )
++                        if first_error is None:
++                            first_error = RuntimeError(
++                                f"Worker failed with error '{result}', please check the"
++                                " stack trace above for the root cause"
++                            )
++                        continue
+                     has_failure = True
+                 else:
+                     responses.append(result)
+ 
++            if first_error is not None:
++                raise first_error
++
+             if has_failure:
+                 kv_connector_outputs: list[KVConnectorOutput | None] = []
+                 for resp in responses:
+-- 
+2.43.0

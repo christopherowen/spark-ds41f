@@ -1,0 +1,63 @@
+From 7cbd91957b9d58f39af12d832f4313a9a01f994f Mon Sep 17 00:00:00 2001
+From: Christopher Owen <christopherowen@users.noreply.github.com>
+Date: Tue, 1 Dec 2026 17:14:25 +0100
+Subject: [PATCH 1/2] Avoid double mbarrier arrival in warp-specialized
+ cp.async producers
+
+Upstream-base: tile-ai/tilelang@640fdcae3cd93620e5fcf98d36ee0ef7e17ae1f1 (v0.1.16)
+Rationale: When a warp-specialized producer has both TMA and SIMT/cp.async
+copies, emitting both ptx_cp_async_barrier() and mbarrier.arrive() on an
+init(128) barrier causes synccheck Missing-wait errors and allows the
+synchronous arrive to complete before cp.async finishes. Issuing
+__threadfence_block() before a single ptx_cp_async_barrier_noinc() orders
+any synchronous shared-memory writes and consumes each thread's arrival
+credit exactly once upon cp.async completion.
+Quality: Fixes a producer barrier synchronization bug without changing
+numerical outputs.
+Tests: Verified with compute-sanitizer synccheck/memcheck on mixed sync +
+cp.async warp-specialized producers and full MXFP8 prefill GEMMs.
+Upstream-status: local fix pending upstream PR.
+---
+ src/cuda/transform/producer_consumer_ws.cc | 18 ++++++++++--------
+ 1 file changed, 10 insertions(+), 8 deletions(-)
+
+diff --git a/src/cuda/transform/producer_consumer_ws.cc b/src/cuda/transform/producer_consumer_ws.cc
+index 68eae676..ce7fa917 100644
+--- a/src/cuda/transform/producer_consumer_ws.cc
++++ b/src/cuda/transform/producer_consumer_ws.cc
+@@ -1758,22 +1758,24 @@ private:
+     // SIMT producers may retain synchronous stores after async-copy lowering.
+     // Publish those writes, as well as prefix writes, with a regular release.
+     if (!producer_is_single_warp) {
++      if (has_async_producer && (has_producer_prefix || has_simt_producer)) {
++        // Order any synchronous producer shared-memory stores before the
++        // deferred cp.async arrival consumes each thread's barrier credit.
++        producer_stmts.push_back(Evaluate(
++            Call(DataType::Void(), builtin::call_extern(),
++                 {StringImm("__threadfence_block")})));
++      }
+       for (int fwd_base = 0; fwd_base < num_fwd; fwd_base += num_stages) {
+         PrimExpr fwd_id = IntImm(DataType::Int(32), fwd_base) + p_stage_expr;
+         if (!has_async_producer) {
+           // No async copy: each thread publishes its writes and arrives.
+           producer_stmts.push_back(MakeArriveBarrier(barrier_buf, fwd_id));
+-        } else if (!has_producer_prefix && !has_simt_producer) {
+-          // Async copy only: completion consumes the thread's arrival credit.
++        } else {
++          // Async copy completion consumes each thread's single arrival credit
++          // once (avoiding double-arrive with a separate mbarrier.arrive).
+           producer_stmts.push_back(Evaluate(
+               Call(DataType::Handle(), tl::ptx_cp_async_barrier_noinc(),
+                    {MakeBarrierRef(barrier_buf, fwd_id)})));
+-        } else {
+-          // Reserve async completion before publishing synchronous writes.
+-          producer_stmts.push_back(
+-              Evaluate(Call(DataType::Handle(), builtin::ptx_cp_async_barrier(),
+-                            {MakeBarrierRef(barrier_buf, fwd_id)})));
+-          producer_stmts.push_back(MakeArriveBarrier(barrier_buf, fwd_id));
+         }
+       }
+     }
+-- 
+2.43.0
+
