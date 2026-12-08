@@ -3636,7 +3636,7 @@ class GlobalExpertSlotPool:
         self,
         *,
         max_inflight: int = 2,
-        exclude_view_id: int = -1,
+        protected_slots: set[int] | None = None,
         stream_synced: bool = True,
     ) -> int:
         if (
@@ -3670,7 +3670,7 @@ class GlobalExpertSlotPool:
             n_sub = self.views[vid].prefetch_async(
                 exps[:rem_b],
                 max_prefetch=rem_b,
-                exclude_view_id=exclude_view_id,
+                protected_slots=protected_slots,
                 allow_behind_demand=True,
                 max_bg_inflight=max_inflight,
                 stream_synced=stream_synced,
@@ -4380,6 +4380,7 @@ class PooledLayerSlotView:
         *,
         max_prefetch: int | None = None,
         exclude_view_id: int = -1,
+        protected_slots: set[int] | None = None,
         allow_behind_demand: bool = False,
         max_bg_inflight: int = 8,
         stream_synced: bool = False,
@@ -4415,6 +4416,7 @@ class PooledLayerSlotView:
         exps, slots = p.allocate_slots(
             self.view_id,
             cold,
+            protected_slots=protected_slots,
             exclude_view_id=exclude_view_id,
             is_prefill=False,
             probationary=True,
@@ -4731,7 +4733,11 @@ class PooledLayerSlotView:
                     )
                     p.drain_deferred_nowait_if_idle(
                         max_inflight=2,
-                        exclude_view_id=self.view_id,
+                        protected_slots=(
+                            set(slots[hit_mask].tolist())
+                            if hit_exps.size > 0
+                            else None
+                        ),
                         stream_synced=True,
                     )
                 else:
@@ -5139,7 +5145,7 @@ class PooledLayerSlotView:
             if p.priority_io:
                 p.drain_deferred_nowait_if_idle(
                     max_inflight=2,
-                    exclude_view_id=self.view_id,
+                    protected_slots=None,
                     stream_synced=True,
                 )
             p.host_route_evict_ns += max(
@@ -5194,7 +5200,9 @@ class PooledLayerSlotView:
             if p.priority_io and la_sub == 0:
                 p.drain_deferred_nowait_if_idle(
                     max_inflight=2,
-                    exclude_view_id=self.view_id,
+                    protected_slots=set(
+                        np.frombuffer(hit_bytes, dtype=np.int32).tolist()
+                    ),
                     stream_synced=True,
                 )
             p.host_route_evict_ns += max(
@@ -5336,7 +5344,10 @@ class PooledLayerSlotView:
             if p.priority_io and next_lookahead is None and not p._w2_pending:
                 p.drain_deferred_nowait_if_idle(
                     max_inflight=2,
-                    exclude_view_id=self.view_id,
+                    protected_slots=(
+                        set(miss_slots0) if raw_misses_0 else set()
+                    )
+                    | {s for _, s in bg_wait_0},
                     stream_synced=True,
                 )
             return res
@@ -5363,6 +5374,7 @@ class PooledLayerSlotView:
                 self.misses += 1
                 raw_misses.append(int(ei))
 
+        miss_slots_allocated: list[int] = []
         if raw_misses:
             fidx = self._ensure_file_registered()
             protected = set(hit_slots_list) | {s for _, s in bg_wait_slots}
@@ -5525,7 +5537,9 @@ class PooledLayerSlotView:
             if p.priority_io and next_lookahead is None and not p._w2_pending:
                 p.drain_deferred_nowait_if_idle(
                     max_inflight=2,
-                    exclude_view_id=self.view_id,
+                    protected_slots=set(hit_slots_list)
+                    | set(miss_slots_allocated)
+                    | {s for _, s in bg_wait_slots},
                     stream_synced=True,
                 )
             return res
@@ -5609,7 +5623,7 @@ class PooledLayerSlotView:
                 if p.priority_io and la_sub == 0:
                     p.drain_deferred_nowait_if_idle(
                         max_inflight=2,
-                        exclude_view_id=self.view_id,
+                        protected_slots=set(slots[hit_mask].tolist()),
                         stream_synced=True,
                     )
                 p.host_route_evict_ns += max(
@@ -5680,7 +5694,11 @@ class PooledLayerSlotView:
             if p.priority_io and next_lookahead is None and not p._w2_pending:
                 p.drain_deferred_nowait_if_idle(
                     max_inflight=2,
-                    exclude_view_id=self.view_id,
+                    protected_slots={
+                        int(self.expert_to_slot_np[int(e)])
+                        for e in uniq.tolist()
+                        if int(self.expert_to_slot_np[int(e)]) >= 0
+                    },
                     stream_synced=True,
                 )
             return res
@@ -5917,7 +5935,9 @@ class PooledLayerSlotView:
             if p.priority_io and next_lookahead is None and not p._w2_pending:
                 p.drain_deferred_nowait_if_idle(
                     max_inflight=2,
-                    exclude_view_id=self.view_id,
+                    protected_slots=set(hit_slots.tolist())
+                    | set(miss_slots_allocated)
+                    | {s for _, s in bg_wait_slots},
                     stream_synced=True,
                 )
             return res

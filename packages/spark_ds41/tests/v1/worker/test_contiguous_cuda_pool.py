@@ -677,7 +677,7 @@ def test_preallocate_and_desired_pool_activates_for_sub_16gib_offload_shapes(mon
     monkeypatch.setenv("VLLM_DS41_EXPERT_GLOBAL_POOL", "1")
     monkeypatch.setenv("VLLM_DS41_OFFLOAD_DSPARK", "1")
 
-    worker = _make_worker(requested_gib=19.0, kv_gib=3.0, tp_size=1, has_speculator=True)
+    worker = _make_worker(requested_gib=20.0, kv_gib=3.0, tp_size=1, has_speculator=True)
     worker.model_config = SimpleNamespace(
         hf_text_config=SimpleNamespace(
             num_hidden_layers=40,
@@ -698,7 +698,7 @@ def test_preallocate_and_desired_pool_activates_for_sub_16gib_offload_shapes(mon
     try:
         got = worker._preallocate_contiguous_cuda_pool()
         assert got == int(4.0 * (1024**3))
-        assert worker._contiguous_pool_max_bytes == int(16.0 * (1024**3))
+        assert worker._contiguous_pool_max_bytes == int(17.0 * (1024**3))
         # Exact TP1 fit: 10.75 GiB target + 1.05 GiB ws + 1.50 GiB offloaded DSpark = 13.30 -> 13.50 GiB
         desired_tp1 = worker._compute_desired_pool_bytes(
             int(10.75 * (1024**3)), int(0.09 * (1024**3))
