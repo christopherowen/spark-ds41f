@@ -603,9 +603,10 @@ def _mask_pool_tail_before_hot_tier_release(
     device: torch.device,
     pool_range: tuple[int, int],
 ) -> list[torch.Tensor]:
-    """Temporarily mask ``>= 128 MiB`` cached-free tail holes inside ``pool_range``
-    before releasing ``_direct_hot_tier_guard`` so PyTorch's size-ordered best-fit
-    ``lower_bound`` cannot route drafter weights into a smaller low-order tail hole."""
+    """Temporarily mask all ``>= 2 MiB`` cached-free ``large_pool`` holes inside
+    ``pool_range`` before releasing ``_direct_hot_tier_guard`` so PyTorch's
+    size-ordered best-fit ``lower_bound`` cannot route drafter weights into any
+    smaller low-order tail hole."""
     pool_ptr, pool_end = pool_range
     if (
         device.type != "cuda"
@@ -615,14 +616,15 @@ def _mask_pool_tail_before_hot_tier_release(
     ):
         return []
     masks: list[torch.Tensor] = []
-    for chunk_bytes in (1024 << 20, 512 << 20, 256 << 20, 128 << 20):
-        while len(masks) < 32:
+    for shift in range(30, 20, -1):  # 1 GiB down to 2 MiB (large_pool floor)
+        chunk_bytes = 1 << shift
+        while len(masks) < 128:
             cached_free = max(
                 0,
                 int(torch.cuda.memory_reserved(device))
                 - int(torch.cuda.memory_allocated(device)),
             )
-            if cached_free < chunk_bytes + (64 << 20):
+            if cached_free < chunk_bytes:
                 break
             buf = _alloc_in_pool_range(chunk_bytes, device, pool_range)
             if buf is None:
@@ -779,6 +781,7 @@ def bind_weight_arena(
                         mod_large_bytes += nb
             if first_moe_module_bytes == 0 and mod_large_bytes > 0:
                 first_moe_module_bytes = mod_large_bytes
+    param = data = st = None  # type: ignore[assignment]
 
     arena_groups: dict[
         int,
