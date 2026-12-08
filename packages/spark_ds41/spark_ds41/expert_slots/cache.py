@@ -612,26 +612,33 @@ def write_layer_expert_file(
         return None
 
     if isinstance(records, (bytes, bytearray, memoryview)):
-        chunks: list[memoryview] = [memoryview(records)]
+        eager_chunks: list[memoryview] | None = [memoryview(records)]
+    elif isinstance(records, (list, tuple)):
+        eager_chunks = [memoryview(c) for c in records]
     else:
-        chunks = [memoryview(c) for c in records]
+        eager_chunks = None
 
-    actual_body = sum(len(c) for c in chunks)
-    if actual_body != expected_body:
-        raise ValueError(
-            f"records byte length {actual_body} != expected {expected_body}"
-        )
-    for c in chunks:
-        if len(c) % PAGE_BYTES != 0:
+    if eager_chunks is not None:
+        actual_body = sum(len(c) for c in eager_chunks)
+        if actual_body != expected_body:
             raise ValueError(
-                f"chunk length {len(c)} is not a multiple of {PAGE_BYTES} B"
+                f"records byte length {actual_body} != expected {expected_body}"
             )
+        for c in eager_chunks:
+            if len(c) % PAGE_BYTES != 0:
+                raise ValueError(
+                    f"chunk length {len(c)} is not a multiple of {PAGE_BYTES} B"
+                )
+        max_chunk = max([PACK_HEADER_BYTES, *[len(c) for c in eager_chunks]])
+        bounce_cap = _align_up(min(max_chunk, 16 * 1024 * 1024), PAGE_BYTES)
+        chunk_stream: Iterable[bytes | bytearray | memoryview] = eager_chunks
+    else:
+        bounce_cap = 16 * 1024 * 1024
+        chunk_stream = records
 
     header = build_pack_header(meta, checkpoint_key=checkpoint_key)
     tmp_path = target.parent / f"{target.name}.tmp.{os.getpid()}"
 
-    max_chunk = max([PACK_HEADER_BYTES, *[len(c) for c in chunks]])
-    bounce_cap = _align_up(min(max_chunk, 16 * 1024 * 1024), PAGE_BYTES)
     mm = mmap.mmap(-1, bounce_cap)
     mm_view = memoryview(mm)
 
@@ -682,9 +689,24 @@ def write_layer_expert_file(
                 pos += n
 
         _write_all_aligned(memoryview(header))
-        for chunk in chunks:
-            if len(chunk) > 0:
-                _write_all_aligned(chunk)
+        streamed_body = 0
+        for raw_chunk in chunk_stream:
+            mv = memoryview(raw_chunk)
+            clen = len(mv)
+            if clen % PAGE_BYTES != 0:
+                mv.release()
+                raise ValueError(
+                    f"chunk length {clen} is not a multiple of {PAGE_BYTES} B"
+                )
+            if clen > 0:
+                _write_all_aligned(mv)
+                streamed_body += clen
+            mv.release()
+            del raw_chunk
+        if streamed_body != expected_body:
+            raise ValueError(
+                f"records byte length {streamed_body} != expected {expected_body}"
+            )
         if not used_odirect:
             os.fsync(fd)
             posix_fadvise = getattr(os, "posix_fadvise", None)
@@ -3094,32 +3116,42 @@ class ExpertDiskCache:
         )
         view.reserve_initial_slots(init_list)
 
-        chunks: list[bytes] = []
         E = meta.num_experts
-        step = self.chunk_experts
         prep_dev = pool.device
-        for start in range(0, E, step):
-            end = min(E, start + step)
-            count = end - start
-            gu_chunk = plan.prepare_weight(
-                w13_weight[start:end].to(prep_dev), w13_scale[start:end].to(prep_dev)
-            )
-            dn_chunk = plan.prepare_weight(
-                w2_weight[start:end].to(prep_dev), w2_scale[start:end].to(prep_dev)
-            )
-            with self._lock:
-                self.prepared_experts_total += count
-            chunk_buf = pack_expert_chunk_bytes(
-                meta,
-                gu_chunk,
-                dn_chunk,
-                num_chunk_experts=count,
-            )
-            view.populate_reserved_from_chunk_bytes(chunk_buf, start, count)
-            chunks.append(bytes(chunk_buf))
-            del gu_chunk, dn_chunk
+        # When GlobalExpertSlotPool has already claimed UMA RAM (e.g. 91 GiB on
+        # TP1), stream small 16-expert (~292 MiB) chunks directly to O_DIRECT disk
+        # instead of buffering a 6.85 GiB list[bytes] alongside the 4.5 GiB raw
+        # checkpoint tensors.
+        stream_direct = not background_write or pool._allocated
+        step = min(self.chunk_experts, 16) if pool._allocated else self.chunk_experts
 
-        if background_write:
+        def _iter_prepared_chunks():
+            for start in range(0, E, step):
+                end = min(E, start + step)
+                count = end - start
+                gu_chunk = plan.prepare_weight(
+                    w13_weight[start:end].to(prep_dev),
+                    w13_scale[start:end].to(prep_dev),
+                )
+                dn_chunk = plan.prepare_weight(
+                    w2_weight[start:end].to(prep_dev),
+                    w2_scale[start:end].to(prep_dev),
+                )
+                with self._lock:
+                    self.prepared_experts_total += count
+                chunk_buf = pack_expert_chunk_bytes(
+                    meta,
+                    gu_chunk,
+                    dn_chunk,
+                    num_chunk_experts=count,
+                )
+                del gu_chunk, dn_chunk
+                view.populate_reserved_from_chunk_bytes(chunk_buf, start, count)
+                yield chunk_buf
+                del chunk_buf
+
+        if not stream_direct:
+            chunks = [bytes(c) for c in _iter_prepared_chunks()]
             bg_event = self.enqueue_write(
                 pack_path,
                 meta,
@@ -3128,10 +3160,12 @@ class ExpertDiskCache:
             )
             view._disk_ready_event = bg_event
         else:
+            if self._thread is not None and self._thread.is_alive():
+                self._queue.join()
             wrote = write_layer_expert_file(
                 pack_path,
                 meta,
-                chunks,
+                _iter_prepared_chunks(),
                 checkpoint_key=checkpoint_key,
                 min_free_bytes=self.min_free_bytes,
                 use_o_direct=self.use_o_direct,
