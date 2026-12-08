@@ -472,6 +472,29 @@ evictions, or large new tool outputs.
   `16K/32K` chunk when `active_decodes == 0`), and letting queued short delta
   prefills (`<= 512–1,024` uncached tokens) preempt at the next sub-chunk
   boundary rather than waiting behind `--prefill-yield-limit-s 10`.
+- **Decode steps on an SM slice beside a prefill chunk.** Unsized: no record shows whether a
+  decode step keeps its step time on a few of GB10's 48 SMs, or what a prefill chunk loses on
+  the rest. A mixed step holds sibling decode streams for `~1.8–2.1 s` behind the chunk
+  (`stall-3` / `stall-11`), and the chunk-stepping entry above buys a shorter hold with
+  prefill throughput. The decode step is bandwidth-bound (`24.42` of `27.53 ms`), so it may
+  not need every SM; both sides would still share the one memory bus.
+  - **Size first (kernels only, nothing served):** on one GB10, run one layer's decode-shape
+    kernel chain (routed MoE, dense projections and sparse MLA at 1 to 16 rows, cold L2) in a
+    CUDA Green Context of 4, 8 and 16 SMs, alone and beside a `16,384`-row prefill chain on
+    the remaining SMs. Report each side's time alone, back to back and overlapped. Stop if
+    the overlapped pair is not clearly faster than back to back.
+  - **Not a repeat of the 2026-11-08 audit.** That one put the L2-prefetch side stream on a
+    `2/46` split inside one step and lost to the cross-context event wait at every fork
+    (`+1.71 µs/fork`; under "Tried and not adopted"). Here the two contexts run independent
+    steps and meet only at a step boundary.
+  - **The lever, if it is material:** a second forward path for decode rows on the small
+    partition while a chunk runs, on every rank, with the two paths' collectives kept apart
+    on the fabric and one engine loop driving both. It is a large change; the sizing decides
+    whether to design it.
+  - **Exactness:** the same kernels compute the same rows, so the outputs are bit-identical;
+    `token_determinism.py --wide` covers it.
+  - **Measure:** `stall-3` / `stall-11` probe TTFT and sibling ITL, and cold 131K prefill, on
+    two boots against the recorded runs.
 - **Token-budget-gated parallel short-delta prefills (`<= 512–1,024` combined
   uncached tokens).** Global `--max-parallel-prefills 8` regressed four-`64K`
   cold prefills because batching multiple long prompts defeats CED's
@@ -1491,6 +1514,27 @@ Remaining kernel-level investigations:
   round-to-nearest TF32 for `mhc.project_streams` moved `reference_sha256` in
   `c61-r2` and was reverted, so that part needs the owner's decision; the rest
   of both has not been screened in a candidate.
+- **Stream rate by load instruction.** Unsized: no record compares the cold stream rate of
+  `cp.async`, plain global loads and TMA on GB10. The recorded `251–257 GB/s` sequential
+  figure is the display carve-out's. Bulk weight tiles load through TMA; `0029` copies the
+  last 64 columns of each routed-expert weight tile (64 of 576 at TP4) and the scale words
+  with `cp.async`.
+  - **Count first:** from the current series, list every serving kernel that reads cold
+    bytes through `cp.async` and its share of a decode step's bytes. Stop there if the share
+    is small.
+  - **Then time:** a streaming microbenchmark of the three instructions on device memory,
+    over a range well past L2, sequential and at the routed-expert scatter.
+  - **The lever, if one instruction is slower:** move the listed loads to the faster one.
+    The bytes loaded are the same, so the outputs are bit-identical.
+- **Stream rate of pinned host memory under TMA.** Unsized: on `TP1` and `TP2` the expert
+  slot cache (`0822`) lets `grouped_fp8_fp4_gemm` read `cudaHostAlloc` memory through TMA,
+  and no record gives that path's stream rate against device memory.
+  - **Time first:** TMA weight-tile loads from a pinned slot buffer and from the CUDA pool,
+    same tile pattern, cold L2. Stop there if the rates match.
+  - **The lever, if pinned memory is slower:** slot memory that `io_uring` can still
+    register and the GPU reads at the device rate; the DMA-BUF VMM range export under
+    "dgx1 headroom" is the first candidate. Then the `TP1` and `TP2` lean screens on two
+    boots.
 
 ## Upstream and hygiene
 
