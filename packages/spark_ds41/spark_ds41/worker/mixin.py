@@ -962,10 +962,10 @@ class SparkWorkerMixin:
 
         vocab_size = int(getattr(hf_cfg, "vocab_size", 129280) or 129280)
         dense_layer_bytes = (
-            stage_layers * (hidden * 7168 + 3 * hidden * moe_inter * 17 // 32)
-        ) // tp_size
+            stage_layers * (hidden * 32768 + 3 * hidden * moe_inter * 17 // 32)
+        ) // tp_size + stage_layers * (16 * 1024 * 1024)
         head_and_evac_bytes = (2 * vocab_size * hidden * 2) // tp_size + int(
-            1.8 * 1024**3
+            0.35 * 1024**3
         )
         est_total = (
             routed_moe_bytes + engram_bytes + dense_layer_bytes + head_and_evac_bytes
@@ -1208,6 +1208,7 @@ class SparkWorkerMixin:
                 if avail_bytes > 0
                 else req_bytes
             )
+            ceiling_bytes = (min(req_bytes, cap_bytes) // block_bytes) * block_bytes
             target_bytes = min(req_bytes, cap_bytes)
             est_pool_bytes = self._estimate_initial_pool_bytes()
             if est_pool_bytes is not None and est_pool_bytes > 0:
@@ -1216,7 +1217,9 @@ class SparkWorkerMixin:
             if pool_bytes < 4 * 1024**3:
                 return 0
 
-        self._contiguous_pool_max_bytes = pool_bytes
+        self._contiguous_pool_max_bytes = (
+            pool_bytes if override_mib is not None else ceiling_bytes
+        )
         t0 = time.perf_counter()
         try:
             soak_bytes, unmov_sub_bytes, avail_bytes, front_clean = (
