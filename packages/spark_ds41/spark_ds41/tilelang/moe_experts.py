@@ -100,7 +100,8 @@ def _run_breakable_slot_cache(
     finally:
         if deferred_se is not None:
             deferred_se._deferred_input = None
-            deferred_se._output[deferred_se._output_idx] = None
+            if not BreakableCUDAGraphCapture.is_active():
+                deferred_se._output[deferred_se._output_idx] = None
 
 
 def _output_dtype() -> torch.dtype:

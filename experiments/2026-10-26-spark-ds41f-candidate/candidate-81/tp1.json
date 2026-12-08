@@ -6,14 +6,14 @@
   },
   "set": {
     "container": {
-      "image": "spark-ds41f:candidate-81-r9",
+      "image": "spark-ds41f:candidate-81-r10",
       "expected_labels": {
         "local.spark-ds41f.vllm.tree": "3ebe744f8d86d51165ce5e9c071db5641eae54d5",
         "local.spark-ds41f.nccl.tree": "bae6b6ad4d6c885814fc36115821dbd5232c4217",
         "local.spark-ds41f.tilelang.tree": "272ad5cae8234df9ceaacb93f93c8fb575510c34",
         "local.spark-ds41f.tile_kernels.tree": "cb2fa41c8af290204c81c547ed678ebf957cca53",
         "local.spark-ds41f.sparknet.tree": "c30a397d4977cb7fa29860cfe3d8e8baacf871e9",
-        "local.spark-ds41f.spark_ds41.tree": "564b8819b7cd88a83cbc7ab599d72da48f309b53734007222fca7de7adcd9825"
+        "local.spark-ds41f.spark_ds41.tree": "0a02559249e1c44e03e71eb25d762383b327286a469e0eb2ceaefdf151cfbb5c"
       },
       "docker_run_args": [
         "--network=host",
@@ -44,7 +44,7 @@
       "VLLM_IDLE_BURST_QUIET_MS": "0.4",
       "VLLM_USE_BREAKABLE_CUDAGRAPH": "1",
       "VLLM_DS41_EXPERT_GLOBAL_POOL": "1",
-      "VLLM_DS41_EXPERT_GLOBAL_SLOTS": "5400",
+      "VLLM_DS41_EXPERT_GLOBAL_SLOTS": "5160",
       "VLLM_DS41_OFFLOAD_DSPARK": "1",
       "VLLM_DS41_DSPARK_SLOTS": "96",
       "VLLM_DS41_EXPERT_LRU_WINDOW_FRAC": "0.50",
