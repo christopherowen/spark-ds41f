@@ -397,11 +397,7 @@ def test_deferred_pool_allocation_and_breakable_shared_mxfp8_replay(tmp_path: Pa
         fake_se = _FakeDeferredShared()
         out_ref = torch.empty(rows, hidden, dtype=torch.bfloat16, device="cuda")
         out_brk = torch.empty(rows, hidden, dtype=torch.bfloat16, device="cuda")
-        ws = torch.empty(
-            max(128 * 1024, pool_plan.workspace_bytes(rows)),
-            dtype=torch.uint8,
-            device="cuda",
-        )
+        ws = torch.empty(512 * 1024, dtype=torch.uint8, device="cuda")
 
         ref_plan.run(x_q, ids, tw, ref_w0, out_ref, shared=shared_expected)
         # Call _run_breakable_slot_cache WITHOUT an outer provide_mxfp8(x_q),
