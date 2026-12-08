@@ -945,12 +945,11 @@ def bind_weight_arena(
         _refresh_module_weight_views(model)
     max_moe_bytes = max((nbytes for nbytes, _ in moe_groups.values()), default=0)
 
-    # One-shot model-exact sizing of the pre-allocated contiguous CUDA pool.
+    # One-shot model-exact creation or sizing of the contiguous CUDA pool.
     global _PREALLOCATED_CUDA_POOL_RESIZE_CB
     resize_cb = _PREALLOCATED_CUDA_POOL_RESIZE_CB
     if (
         resize_cb is not None
-        and _PREALLOCATED_CUDA_POOL_BYTES > 0
         and device.type == "cuda"
         and torch.cuda.is_available()
     ):

@@ -877,112 +877,19 @@ class SparkWorkerMixin:
             desired_bytes = min(desired_bytes, max_cap)
         return max(block_bytes, desired_bytes)
 
-    def _estimate_initial_pool_bytes(self) -> int | None:
-        """Estimate the rank's weight + draft + workspace pool size upfront from
-        model/parallel config so ``_preallocate_contiguous_cuda_pool`` allocates
-        the exact post-compaction contiguous pool once without a second resize."""
-        model_cfg = getattr(self, "model_config", None)
-        hf_cfg = getattr(
-            model_cfg,
-            "hf_text_config",
-            getattr(model_cfg, "hf_config", None),
-        )
-        if hf_cfg is None:
-            return None
-        num_layers = int(getattr(hf_cfg, "num_hidden_layers", 0) or 0)
-        hidden = int(getattr(hf_cfg, "hidden_size", 0) or 0)
-        n_experts = int(getattr(hf_cfg, "n_routed_experts", 0) or 0)
-        moe_inter = int(
-            getattr(
-                hf_cfg,
-                "original_moe_intermediate_size",
-                getattr(hf_cfg, "moe_intermediate_size", 0),
-            )
-            or 0
-        )
-        if num_layers <= 0 or hidden <= 0 or n_experts <= 0 or moe_inter <= 0:
-            return None
-
-        par_cfg = getattr(self, "parallel_config", None)
-        tp_size = max(1, int(getattr(par_cfg, "tensor_parallel_size", 1) or 1))
-        pp_size = max(1, int(getattr(par_cfg, "pipeline_parallel_size", 1) or 1))
-        local_layers = (num_layers + pp_size - 1) // pp_size
-        rank = int(getattr(self, "rank", 0) or 0)
-        pp_rank = (rank // tp_size) % pp_size if pp_size > 1 else 0
-        layer_start = pp_rank * local_layers
-        layer_end = min(num_layers, layer_start + local_layers)
-        stage_layers = max(1, layer_end - layer_start)
-
-        expert_slots_raw = os.environ.get("VLLM_DS41_EXPERT_SLOTS", "0").strip().lower()
-        has_expert_offload = expert_slots_raw == "auto" or (
-            expert_slots_raw.lstrip("-").isdigit() and int(expert_slots_raw) > 0
-        )
-        moe_quantum = tp_size * 64
-        pad_moe = ((moe_inter + moe_quantum - 1) // moe_quantum) * moe_quantum
-        local_moe = pad_moe // tp_size
-        per_layer_moe = (
-            0
-            if has_expert_offload
-            else (n_experts * 3 * hidden * local_moe * 17) // 32
-        )
-        routed_moe_bytes = stage_layers * per_layer_moe
-
-        engram_bytes = 0
-        engram_nums = getattr(hf_cfg, "engram_num_embeddings", None) or ()
-        engram_dim = int(getattr(hf_cfg, "engram_head_dim", 0) or 0)
-        if engram_nums and engram_dim > 0:
-            engram_layer_ids = tuple(
-                int(x) for x in (getattr(hf_cfg, "engram_layer_ids", None) or ())
-            )
-            if engram_layer_ids:
-                local_engram_rows = sum(
-                    int(rows)
-                    for lid, rows in zip(engram_layer_ids, engram_nums)
-                    if layer_start <= lid < layer_end
-                )
-            else:
-                local_engram_rows = sum(int(rows) for rows in engram_nums)
-            vllm_cfg = getattr(self, "vllm_config", None)
-            eng_cfg = getattr(vllm_cfg, "engram_config", None)
-            table_mem = getattr(eng_cfg, "table_memory", None)
-            if table_mem is None:
-                table_mem = (
-                    "disk"
-                    if os.environ.get("VLLM_ENGRAM_DISK_OFFLOAD", "0").strip().lower()
-                    in ("1", "true", "yes", "on")
-                    else "device"
-                )
-            disk_res_scales = bool(getattr(eng_cfg, "disk_resident_scales", False))
-            if table_mem == "device":
-                engram_bytes = (local_engram_rows * engram_dim * 33 // 32) // tp_size
-            elif table_mem == "disk" and not disk_res_scales and local_engram_rows > 0:
-                engram_bytes = (
-                    local_engram_rows * max(1, engram_dim // 32)
-                ) // tp_size + int(0.8 * 1024**3) // tp_size
-
-        vocab_size = int(getattr(hf_cfg, "vocab_size", 129280) or 129280)
-        dense_layer_bytes = (
-            stage_layers * (hidden * 32768 + 3 * hidden * moe_inter * 17 // 32)
-        ) // tp_size + stage_layers * (16 * 1024 * 1024)
-        head_and_evac_bytes = (2 * vocab_size * hidden * 2) // tp_size + int(
-            0.35 * 1024**3
-        )
-        est_total = (
-            routed_moe_bytes + engram_bytes + dense_layer_bytes + head_and_evac_bytes
-        )
-        return self._compute_desired_pool_bytes(est_total, per_layer_moe)
-
     def _resize_contiguous_cuda_pool_for_model(
         self, model_bytes: int, max_moe_bytes: int = 0
     ) -> tuple[int, bool]:
-        """Shrink the initial scratch contiguous pool to the model's actual rank
-        weight + draft + workspace footprint so shapes with large KV pools or
-        offloaded experts (TP1, TP2, TP4..TP8, or smaller models) never pin
-        unused host RAM inside Segment #1."""
+        """Allocate (or shrink) the contiguous CUDA pool to the model's exact rank
+        weight + draft + workspace footprint once ``bind_weight_arena`` knows the
+        instantiated parameter byte count."""
         if (
             self._contiguous_pool_finalized
             or self._contiguous_pool_override
-            or self._contiguous_pool_bytes <= 0
+            or (
+                self._contiguous_pool_bytes <= 0
+                and getattr(self, "_contiguous_pool_max_bytes", 0) <= 0
+            )
             or model_bytes <= 0
         ):
             return self._contiguous_pool_bytes, self._contiguous_pool_front_clean
@@ -1002,35 +909,37 @@ class SparkWorkerMixin:
                 pass
             return old_bytes
 
-        # Fast path: keep the already-soaked segment only when it is within
-        # <= 1 GiB of initial pool AND actually has >= model_bytes cached free.
-        est_desired = self._compute_desired_pool_bytes(model_bytes, max_moe_bytes)
-        if (
-            est_desired >= old_bytes - 2 * block_bytes
-            and _cached_free_bytes() >= model_bytes
-        ):
-            logger.info(
-                "Keeping %.1f GiB contiguous CUDA pool (exact fit for %.1f GiB "
-                "weights, desired %.1f GiB, front_clean=%s)",
-                old_bytes / (1024**3),
-                model_bytes / (1024**3),
-                est_desired / (1024**3),
-                self._contiguous_pool_front_clean,
-            )
-            return old_bytes, self._contiguous_pool_front_clean
+        if old_bytes > 0:
+            est_desired = self._compute_desired_pool_bytes(model_bytes, max_moe_bytes)
+            if (
+                old_bytes - 2 * block_bytes <= est_desired <= old_bytes
+                and _cached_free_bytes() >= model_bytes
+            ):
+                logger.info(
+                    "Keeping %.1f GiB contiguous CUDA pool (exact fit for %.1f GiB "
+                    "weights, desired %.1f GiB, front_clean=%s)",
+                    old_bytes / (1024**3),
+                    model_bytes / (1024**3),
+                    est_desired / (1024**3),
+                    self._contiguous_pool_front_clean,
+                )
+                return old_bytes, self._contiguous_pool_front_clean
 
         t0 = time.perf_counter()
-        pool_ptr, pool_end = getattr(self, "_contiguous_pool_range", (0, 0))
+        if old_bytes > 0:
+            pool_ptr, pool_end = getattr(self, "_contiguous_pool_range", (0, 0))
+        else:
+            pool_ptr, pool_end = (1, 1 << 62)
         evac_bytes, evac_groups, evac_snapshots = self._evacuate_tensors_in_pool_range(
             pool_ptr, pool_end
         )
         try:
-            # Include any evacuated model/vocab/buffer tensors in the final size!
             desired_bytes = self._compute_desired_pool_bytes(
                 model_bytes + evac_bytes, max_moe_bytes
             )
             if (
-                desired_bytes >= old_bytes - 2 * block_bytes
+                old_bytes > 0
+                and old_bytes - 2 * block_bytes <= desired_bytes <= old_bytes
                 and _cached_free_bytes() >= model_bytes
             ):
                 logger.info(
@@ -1056,7 +965,11 @@ class SparkWorkerMixin:
             except Exception:
                 post_release_reserved = 0
             freed_bytes = pre_release_reserved - post_release_reserved
-            if post_release_reserved >= desired_bytes and freed_bytes < (old_bytes // 2):
+            if (
+                old_bytes > 0
+                and post_release_reserved >= desired_bytes
+                and freed_bytes < (old_bytes // 2)
+            ):
                 self._contiguous_pool_anchor = torch.empty(
                     (2 * 1024 * 1024,), dtype=torch.uint8, device=self.device
                 )
@@ -1081,7 +994,7 @@ class SparkWorkerMixin:
             except (torch.OutOfMemoryError, RuntimeError) as exc:
                 set_preallocated_cuda_pool_bytes(0)
                 logger.warning(
-                    "Resizing contiguous CUDA pool to %.1f GiB failed (%s); "
+                    "Allocating contiguous CUDA pool of %.1f GiB failed (%s); "
                     "falling back to standard allocator",
                     desired_bytes / (1024**3),
                     exc,
@@ -1096,15 +1009,14 @@ class SparkWorkerMixin:
                 release_cb=self._release_contiguous_cuda_pool,
             )
             logger.info(
-                "Resized contiguous CUDA pool %.1f -> %.1f GiB for %.1f GiB weights "
-                "(+%.2f GiB evacuated) in %.2f s (freed %.1f GiB, soaked %.2f/%.2f GiB "
+                "Allocated exact %.1f GiB single contiguous CUDA pool for %.1f GiB weights "
+                "(+%.2f GiB evacuated, prev %.1f GiB) in %.2f s (soaked %.2f/%.2f GiB "
                 "Unmovable sub-O13, MemAvailable was %.1f GiB, front_clean=%s)",
-                old_bytes / (1024**3),
                 desired_bytes / (1024**3),
                 model_bytes / (1024**3),
                 evac_bytes / (1024**3),
+                old_bytes / (1024**3),
                 time.perf_counter() - t0,
-                (old_bytes - desired_bytes) / (1024**3),
                 soak_bytes / (1024**3),
                 unmov_sub_bytes / (1024**3),
                 avail_bytes / (1024**3),
@@ -1188,6 +1100,7 @@ class SparkWorkerMixin:
             pool_bytes = (override_mib * 1024 * 1024 // block_bytes) * block_bytes
             if pool_bytes <= 0:
                 pool_bytes = override_mib * 1024 * 1024
+            self._contiguous_pool_max_bytes = pool_bytes
             self._contiguous_pool_override = True
             self._contiguous_pool_finalized = True
         else:
@@ -1209,17 +1122,16 @@ class SparkWorkerMixin:
                 else req_bytes
             )
             ceiling_bytes = (min(req_bytes, cap_bytes) // block_bytes) * block_bytes
-            target_bytes = min(req_bytes, cap_bytes)
-            est_pool_bytes = self._estimate_initial_pool_bytes()
-            if est_pool_bytes is not None and est_pool_bytes > 0:
-                target_bytes = min(target_bytes, est_pool_bytes)
-            pool_bytes = (target_bytes // block_bytes) * block_bytes
-            if pool_bytes < 4 * 1024**3:
+            if ceiling_bytes < 4 * 1024**3:
                 return 0
+            # Pre-allocate one fixed 4.0 GiB (8 x 512 MiB Order-13) soaked
+            # bootstrap segment so early runner buffers and <16 MiB non-deferred
+            # model tensors stay inside a single cudaMalloc instead of scattering
+            # dozens of small SMMU L3 page-table allocations; bind_weight_arena
+            # then replaces it once with the exact model + draft + workspace pool.
+            self._contiguous_pool_max_bytes = ceiling_bytes
+            pool_bytes = 4 * 1024**3
 
-        self._contiguous_pool_max_bytes = (
-            pool_bytes if override_mib is not None else ceiling_bytes
-        )
         t0 = time.perf_counter()
         try:
             soak_bytes, unmov_sub_bytes, avail_bytes, front_clean = (

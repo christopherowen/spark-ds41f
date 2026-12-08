@@ -1820,13 +1820,59 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
         )
 
         breakable_cg = is_breakable_cudagraph_enabled(vllm_config.compilation_config)
+
+        def _install_deferred_slot_cache_shared(se) -> None:
+            if getattr(se, "_slot_cache_deferred_installed", False):
+                return
+            orig_forward = se.forward
+            se._slot_cache_deferred_installed = True
+            se._deferred_input = None
+
+            def _run_deferred_now() -> torch.Tensor:
+                inp = se._deferred_input
+                se._deferred_input = None
+                idx = se._output_idx
+                if inp is None:
+                    out = se._output[idx]
+                    assert out is not None
+                    return out
+                out = se._layer(inp)
+                se._output[idx] = out
+                return out
+
+            _run_deferred_now._is_deferred_shared_fn = True  # type: ignore[attr-defined]
+            _run_deferred_now._shared_experts = se  # type: ignore[attr-defined]
+            se.run_deferred_now = _run_deferred_now
+
+            def _lazy_forward(shared_experts_input: torch.Tensor, order):
+                if os.environ.get(
+                    "VLLM_DS41_EXPERT_DEFER_SHARED_PASS0", "1"
+                ).strip().lower() in ("0", "false", "no", "off"):
+                    return orig_forward(shared_experts_input, order)
+                experts_order = se._determine_shared_experts_order(shared_experts_input)
+                if order != experts_order:
+                    return None
+                assert se._output[se._output_idx] is None
+                se._deferred_input = shared_experts_input
+                return None
+
+            def _lazy_peek_output():
+                if se._deferred_input is not None:
+                    return _run_deferred_now
+                return se._output[se._output_idx]
+
+            se.forward = _lazy_forward
+            se.peek_output = _lazy_peek_output
+
         for (layer_idx, layer, routed, _), bias, (num_slots, static_slots) in zip(
             moe_entries, layer_biases, budgets
         ):
             if breakable_cg:
                 se = getattr(getattr(layer.ffn, "experts", None), "_shared_experts", None)
-                if se is not None and getattr(se, "_stream", None) is not None:
-                    se._stream = None
+                if se is not None:
+                    if getattr(se, "_stream", None) is not None:
+                        se._stream = None
+                    _install_deferred_slot_cache_shared(se)
             if static_override >= 0:
                 static_slots = min(num_slots, static_override)
             hl_counts = hotlist_by_layer.get(layer_idx)

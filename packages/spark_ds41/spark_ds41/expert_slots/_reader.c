@@ -135,11 +135,17 @@ typedef struct {
     uint64_t w2_bytes_read;
     uint64_t bg_bytes_read;
     uint64_t w13_wait_ns;
+    uint64_t w13_wait_bg_busy_ns;
+    uint64_t w13_wait_bg_idle_ns;
+    uint64_t w13_waits_bg_busy;
+    uint64_t w13_waits_bg_idle;
     uint64_t w2_wait_ns;
     uint64_t submissions;
     uint64_t experts_loaded;
     uint64_t lba_ordered_submissions;
     uint64_t contiguous_slot_pairs;
+    int64_t *evict_lc_scratch;
+    uint8_t *evict_prot_scratch;
 } expert_slot_reader_t;
 
 typedef struct {
@@ -452,6 +458,10 @@ static void reader_close(expert_slot_reader_t *r) {
     free(r->slot_bg_rem);
     r->slot_bg_rem = NULL;
     r->slot_ready = NULL;
+    free(r->evict_lc_scratch);
+    r->evict_lc_scratch = NULL;
+    free(r->evict_prot_scratch);
+    r->evict_prot_scratch = NULL;
     free(r->iovecs);
     r->iovecs = NULL;
 }
@@ -860,13 +870,22 @@ static PyObject *py_wait_role(PyObject *self, PyObject *args) {
     Py_BEGIN_ALLOW_THREADS
     uint64_t t0 = monotonic_ns();
     if (role == ROLE_W13) {
+        bool bg_busy = (r->pending_bg > 0);
         while (r->pending_w13 > 0) {
             if (reap_one_cqe(r, err_buf, sizeof(err_buf)) < 0) {
                 err = -1;
                 break;
             }
         }
-        r->w13_wait_ns += monotonic_ns() - t0;
+        uint64_t dt = monotonic_ns() - t0;
+        r->w13_wait_ns += dt;
+        if (bg_busy) {
+            r->w13_wait_bg_busy_ns += dt;
+            r->w13_waits_bg_busy++;
+        } else {
+            r->w13_wait_bg_idle_ns += dt;
+            r->w13_waits_bg_idle++;
+        }
     } else if (role == ROLE_W2) {
         while (r->pending_w2 > 0) {
             if (reap_one_cqe(r, err_buf, sizeof(err_buf)) < 0) {
@@ -905,7 +924,7 @@ static PyObject *py_stats(PyObject *self, PyObject *args) {
         return NULL;
     }
     return Py_BuildValue(
-        "{s:O,s:O,s:O,s:I,s:I,s:I,s:K,s:K,s:K,s:K,s:K,s:K,s:K,s:K,s:K,s:K,s:K}",
+        "{s:O,s:O,s:O,s:I,s:I,s:I,s:K,s:K,s:K,s:K,s:K,s:K,s:K,s:K,s:K,s:K,s:K,s:K,s:K,s:K,s:K}",
         "o_direct", r->o_direct ? Py_True : Py_False,
         "buffers_registered", r->buffers_registered ? Py_True : Py_False,
         "files_registered", r->files_registered ? Py_True : Py_False,
@@ -918,6 +937,10 @@ static PyObject *py_stats(PyObject *self, PyObject *args) {
         "w2_bytes_read", (unsigned long long)r->w2_bytes_read,
         "bg_bytes_read", (unsigned long long)r->bg_bytes_read,
         "w13_wait_ns", (unsigned long long)r->w13_wait_ns,
+        "w13_wait_bg_busy_ns", (unsigned long long)r->w13_wait_bg_busy_ns,
+        "w13_wait_bg_idle_ns", (unsigned long long)r->w13_wait_bg_idle_ns,
+        "w13_waits_bg_busy", (unsigned long long)r->w13_waits_bg_busy,
+        "w13_waits_bg_idle", (unsigned long long)r->w13_waits_bg_idle,
         "w2_wait_ns", (unsigned long long)r->w2_wait_ns,
         "submissions", (unsigned long long)r->submissions,
         "experts_loaded", (unsigned long long)r->experts_loaded,
@@ -1029,10 +1052,16 @@ static PyObject *py_open_pool_reader(PyObject *self, PyObject *args) {
     r->slot_ready = slot_ready_ptr ? (uint8_t *)(uintptr_t)slot_ready_ptr : NULL;
     if (total_slots > 0) {
         r->slot_bg_rem = (uint8_t *)calloc(total_slots, sizeof(uint8_t));
+        r->evict_lc_scratch = (int64_t *)malloc((size_t)total_slots * sizeof(int64_t));
+        r->evict_prot_scratch = (uint8_t *)calloc(total_slots, sizeof(uint8_t));
         r->w13_meta_free = (uint32_t *)malloc((size_t)r->meta_staging_slots * sizeof(uint32_t));
         r->w2_meta_free = (uint32_t *)malloc((size_t)r->meta_staging_slots * sizeof(uint32_t));
-        if (r->slot_bg_rem == NULL || r->w13_meta_free == NULL || r->w2_meta_free == NULL) {
+        if (r->slot_bg_rem == NULL || r->evict_lc_scratch == NULL ||
+            r->evict_prot_scratch == NULL || r->w13_meta_free == NULL ||
+            r->w2_meta_free == NULL) {
             free(r->slot_bg_rem);
+            free(r->evict_lc_scratch);
+            free(r->evict_prot_scratch);
             free(r->w13_meta_free);
             free(r->w2_meta_free);
             free(r);
@@ -1050,6 +1079,8 @@ static PyObject *py_open_pool_reader(PyObject *self, PyObject *args) {
     int ret = io_uring_queue_init(RING_DEPTH, &r->ring, 0);
     if (ret < 0) {
         free(r->slot_bg_rem);
+        free(r->evict_lc_scratch);
+        free(r->evict_prot_scratch);
         free(r->w13_meta_free);
         free(r->w2_meta_free);
         free(r);
@@ -1489,6 +1520,7 @@ static PyObject *py_wait_slot_ready(PyObject *self, PyObject *args) {
     char err_buf[256] = {0};
     int err = 0;
     Py_BEGIN_ALLOW_THREADS
+    bool bg_busy = (r->pending_bg > 0);
     uint64_t t0 = monotonic_ns();
     while (r->slot_bg_rem != NULL && r->slot_bg_rem[slot] > 0) {
         if (reap_one_cqe(r, err_buf, sizeof(err_buf)) < 0) {
@@ -1496,7 +1528,15 @@ static PyObject *py_wait_slot_ready(PyObject *self, PyObject *args) {
             break;
         }
     }
-    r->w13_wait_ns += monotonic_ns() - t0;
+    uint64_t dt = monotonic_ns() - t0;
+    r->w13_wait_ns += dt;
+    if (bg_busy) {
+        r->w13_wait_bg_busy_ns += dt;
+        r->w13_waits_bg_busy++;
+    } else {
+        r->w13_wait_bg_idle_ns += dt;
+        r->w13_waits_bg_idle++;
+    }
     __atomic_thread_fence(__ATOMIC_SEQ_CST);
     Py_END_ALLOW_THREADS
 
@@ -1505,6 +1545,421 @@ static PyObject *py_wait_slot_ready(PyObject *self, PyObject *args) {
         return NULL;
     }
     Py_RETURN_NONE;
+}
+
+static void nth_element_i64(int64_t *arr, int n, int k) {
+    int left = 0;
+    int right = n - 1;
+    while (left < right) {
+        int mid = left + ((right - left) >> 1);
+        int64_t pivot = arr[mid];
+        arr[mid] = arr[right];
+        arr[right] = pivot;
+        int store = left;
+        for (int i = left; i < right; i++) {
+            if (arr[i] < pivot) {
+                int64_t tmp = arr[store];
+                arr[store] = arr[i];
+                arr[i] = tmp;
+                store++;
+            }
+        }
+        arr[right] = arr[store];
+        arr[store] = pivot;
+        if (k == store) {
+            return;
+        } else if (k < store) {
+            right = store - 1;
+        } else {
+            left = store + 1;
+        }
+    }
+}
+
+typedef struct {
+    double prio;
+    int32_t slot;
+} slot_prio_t;
+
+static inline bool slot_prio_less(slot_prio_t a, slot_prio_t b) {
+    if (a.prio != b.prio) {
+        return a.prio < b.prio;
+    }
+    return a.slot < b.slot;
+}
+
+static void heap_sift_down(slot_prio_t *heap, int k, int idx) {
+    while (true) {
+        int largest = idx;
+        int l = (idx << 1) + 1;
+        int r = l + 1;
+        if (l < k && slot_prio_less(heap[largest], heap[l])) {
+            largest = l;
+        }
+        if (r < k && slot_prio_less(heap[largest], heap[r])) {
+            largest = r;
+        }
+        if (largest == idx) {
+            break;
+        }
+        slot_prio_t tmp = heap[idx];
+        heap[idx] = heap[largest];
+        heap[largest] = tmp;
+        idx = largest;
+    }
+}
+
+static PyObject *py_decode_split_routes(PyObject *self, PyObject *args) {
+    (void)self;
+    unsigned long long topk_ptr = 0;
+    int n_elem = 0;
+    int is_int64 = 0;
+    int num_experts = 0;
+    unsigned long long e2s_ptr = 0;
+    unsigned long long hit_out_ptr = 0;
+    unsigned long long miss_out_ptr = 0;
+    unsigned long long combine_pos_ptr = 0;
+    unsigned long long slot_prob_ptr = 0;
+    unsigned long long slot_lc_ptr = 0;
+    unsigned long long slot_score_ptr = 0;
+    unsigned long long exp_scores_ptr = 0;
+    long long tick = 0;
+    double max_score_d = 32.0;
+    int topk_cols = 8;
+    int total_slots = 0;
+
+    if (!PyArg_ParseTuple(
+            args,
+            "KiiiKKKKKKKKLdii",
+            &topk_ptr,
+            &n_elem,
+            &is_int64,
+            &num_experts,
+            &e2s_ptr,
+            &hit_out_ptr,
+            &miss_out_ptr,
+            &combine_pos_ptr,
+            &slot_prob_ptr,
+            &slot_lc_ptr,
+            &slot_score_ptr,
+            &exp_scores_ptr,
+            &tick,
+            &max_score_d,
+            &topk_cols,
+            &total_slots
+        )) {
+        return NULL;
+    }
+    if (n_elem <= 0 || n_elem > 1024 || num_experts <= 0 || num_experts > 1024 || topk_cols <= 0) {
+        PyErr_SetString(PyExc_ValueError, "decode_split_routes geometry out of range");
+        return NULL;
+    }
+
+    const int32_t *e2s = (const int32_t *)(uintptr_t)e2s_ptr;
+    int32_t *combine_pos = (int32_t *)(uintptr_t)combine_pos_ptr;
+    uint8_t *slot_prob = (uint8_t *)(uintptr_t)slot_prob_ptr;
+    int64_t *slot_lc = (int64_t *)(uintptr_t)slot_lc_ptr;
+    float *slot_score = (float *)(uintptr_t)slot_score_ptr;
+    float *exp_scores = (float *)(uintptr_t)exp_scores_ptr;
+    float max_score = (float)max_score_d;
+
+    uint64_t seen_hit[16] = {0};
+    uint64_t seen_miss[16] = {0};
+    int32_t hit_slots[512];
+    int32_t miss_exps[512];
+    int n_hits = 0;
+    int n_misses = 0;
+    int la_promoted = 0;
+    int max_live_row = 0;
+
+    if (is_int64) {
+        const int64_t *tk = (const int64_t *)(uintptr_t)topk_ptr;
+        int64_t *hit_out = (int64_t *)(uintptr_t)hit_out_ptr;
+        int64_t *miss_out = (int64_t *)(uintptr_t)miss_out_ptr;
+        for (int i = 0; i < n_elem; i++) {
+            int64_t exp64 = tk[i];
+            if (exp64 < 0 || exp64 >= (int64_t)num_experts) {
+                hit_out[i] = -1;
+                miss_out[i] = -1;
+                combine_pos[i] = -1;
+                continue;
+            }
+            int exp = (int)exp64;
+            int row1 = (i / topk_cols) + 1;
+            if (row1 > max_live_row) max_live_row = row1;
+            combine_pos[i] = (int32_t)i;
+            int32_t slot = e2s[exp];
+            unsigned w = (unsigned)exp >> 6;
+            uint64_t bit = 1ull << ((unsigned)exp & 63u);
+            if (slot >= 0 && slot < total_slots) {
+                hit_out[i] = exp64;
+                miss_out[i] = -1;
+                if ((seen_hit[w] & bit) == 0ull) {
+                    seen_hit[w] |= bit;
+                    hit_slots[n_hits++] = slot;
+                    if (slot_prob[slot] != 0) {
+                        slot_prob[slot] = 0;
+                        la_promoted++;
+                    }
+                    slot_lc[slot] = (int64_t)tick;
+                    float ns = exp_scores[exp] + 1.0f;
+                    if (ns > max_score) ns = max_score;
+                    exp_scores[exp] = ns;
+                    slot_score[slot] = ns;
+                }
+            } else {
+                hit_out[i] = -1;
+                miss_out[i] = exp64;
+                if ((seen_miss[w] & bit) == 0ull) {
+                    seen_miss[w] |= bit;
+                    miss_exps[n_misses++] = (int32_t)exp;
+                }
+            }
+        }
+    } else {
+        const int32_t *tk = (const int32_t *)(uintptr_t)topk_ptr;
+        int32_t *hit_out = (int32_t *)(uintptr_t)hit_out_ptr;
+        int32_t *miss_out = (int32_t *)(uintptr_t)miss_out_ptr;
+        for (int i = 0; i < n_elem; i++) {
+            int32_t exp = tk[i];
+            if (exp < 0 || exp >= num_experts) {
+                hit_out[i] = -1;
+                miss_out[i] = -1;
+                combine_pos[i] = -1;
+                continue;
+            }
+            int row1 = (i / topk_cols) + 1;
+            if (row1 > max_live_row) max_live_row = row1;
+            combine_pos[i] = (int32_t)i;
+            int32_t slot = e2s[exp];
+            unsigned w = (unsigned)exp >> 6;
+            uint64_t bit = 1ull << ((unsigned)exp & 63u);
+            if (slot >= 0 && slot < total_slots) {
+                hit_out[i] = exp;
+                miss_out[i] = -1;
+                if ((seen_hit[w] & bit) == 0ull) {
+                    seen_hit[w] |= bit;
+                    hit_slots[n_hits++] = slot;
+                    if (slot_prob[slot] != 0) {
+                        slot_prob[slot] = 0;
+                        la_promoted++;
+                    }
+                    slot_lc[slot] = (int64_t)tick;
+                    float ns = exp_scores[exp] + 1.0f;
+                    if (ns > max_score) ns = max_score;
+                    exp_scores[exp] = ns;
+                    slot_score[slot] = ns;
+                }
+            } else {
+                hit_out[i] = -1;
+                miss_out[i] = exp;
+                if ((seen_miss[w] & bit) == 0ull) {
+                    seen_miss[w] |= bit;
+                    miss_exps[n_misses++] = exp;
+                }
+            }
+        }
+    }
+
+    for (int i = 1; i < n_misses; i++) {
+        int32_t key = miss_exps[i];
+        int j = i - 1;
+        while (j >= 0 && miss_exps[j] > key) {
+            miss_exps[j + 1] = miss_exps[j];
+            j--;
+        }
+        miss_exps[j + 1] = key;
+    }
+
+    PyObject *miss_bytes = PyBytes_FromStringAndSize(
+        (const char *)miss_exps, (Py_ssize_t)n_misses * (Py_ssize_t)sizeof(int32_t)
+    );
+    PyObject *hit_bytes = PyBytes_FromStringAndSize(
+        (const char *)hit_slots, (Py_ssize_t)n_hits * (Py_ssize_t)sizeof(int32_t)
+    );
+    if (miss_bytes == NULL || hit_bytes == NULL) {
+        Py_XDECREF(miss_bytes);
+        Py_XDECREF(hit_bytes);
+        return NULL;
+    }
+    return Py_BuildValue("iiiiNN", n_hits, n_misses, la_promoted, max_live_row, miss_bytes, hit_bytes);
+}
+
+static PyObject *py_pool_select_victims(PyObject *self, PyObject *args) {
+    (void)self;
+    PyObject *capsule = NULL;
+    int rem = 0;
+    int exclude_view_id = -1;
+    Py_buffer prot_buf = {0};
+    int is_prefill = 0;
+    int n_target = 40;
+    long long tick = 0;
+    double lru_window_frac = 0.5;
+    unsigned long long owner_layer_ptr = 0;
+    unsigned long long slot_score_ptr = 0;
+    unsigned long long slot_lc_ptr = 0;
+    unsigned long long slot_prob_ptr = 0;
+    unsigned long long layer_count_ptr = 0;
+    unsigned long long layer_floor_ptr = 0;
+    int n_layers = 0;
+
+    if (!PyArg_ParseTuple(
+            args,
+            "Oiis*iiLdKKKKKKi",
+            &capsule,
+            &rem,
+            &exclude_view_id,
+            &prot_buf,
+            &is_prefill,
+            &n_target,
+            &tick,
+            &lru_window_frac,
+            &owner_layer_ptr,
+            &slot_score_ptr,
+            &slot_lc_ptr,
+            &slot_prob_ptr,
+            &layer_count_ptr,
+            &layer_floor_ptr,
+            &n_layers
+        )) {
+        return NULL;
+    }
+
+    expert_slot_reader_t *r = get_reader(capsule);
+    if (r == NULL) {
+        PyBuffer_Release(&prot_buf);
+        return NULL;
+    }
+    int S = (int)r->dynamic_slots;
+    if (rem <= 0 || rem > 64 || S <= 0 || r->slot_ready == NULL ||
+        r->evict_lc_scratch == NULL || r->evict_prot_scratch == NULL) {
+        PyBuffer_Release(&prot_buf);
+        return PyBytes_FromStringAndSize("", 0);
+    }
+
+    const int32_t *prot_slots = (const int32_t *)prot_buf.buf;
+    int n_prot = (int)(prot_buf.len / (Py_ssize_t)sizeof(int32_t));
+    uint8_t *prot_mask = r->evict_prot_scratch;
+    for (int i = 0; i < n_prot; i++) {
+        int32_t ps = prot_slots[i];
+        if (ps >= 0 && ps < S) {
+            prot_mask[ps] = 1u;
+        }
+    }
+
+    const uint8_t *slot_ready = r->slot_ready;
+    const int32_t *owners = (const int32_t *)(uintptr_t)owner_layer_ptr;
+    const float *scores = (const float *)(uintptr_t)slot_score_ptr;
+    const int64_t *last_call = (const int64_t *)(uintptr_t)slot_lc_ptr;
+    const uint8_t *prob = (const uint8_t *)(uintptr_t)slot_prob_ptr;
+    const int32_t *l_cnt = (const int32_t *)(uintptr_t)layer_count_ptr;
+    const int32_t *l_flr = (const int32_t *)(uintptr_t)layer_floor_ptr;
+
+    int n_cand = 0;
+    int n_pool = 0;
+    int64_t *lc_scratch = r->evict_lc_scratch;
+
+    for (int s = 0; s < S; s++) {
+        if (slot_ready[s] == 0u || prot_mask[s] != 0u) continue;
+        int32_t ow = owners[s];
+        if (exclude_view_id >= 0 && ow == exclude_view_id) continue;
+        n_cand++;
+        if (!is_prefill && lru_window_frac > 0.0 && lru_window_frac < 1.0) {
+            bool below_fl = (ow >= 0 && ow < n_layers && l_cnt[ow] <= l_flr[ow]);
+            if (prob[s] == 0u && !below_fl) {
+                lc_scratch[n_pool++] = last_call[s];
+            }
+        }
+    }
+
+    int take = (rem < n_cand) ? rem : n_cand;
+    if (take <= 0) {
+        for (int i = 0; i < n_prot; i++) {
+            int32_t ps = prot_slots[i];
+            if (ps >= 0 && ps < S) prot_mask[ps] = 0u;
+        }
+        PyBuffer_Release(&prot_buf);
+        return PyBytes_FromStringAndSize("", 0);
+    }
+
+    bool use_mru_cut = false;
+    int64_t lc_cut = 0;
+    int min_cand_for_lru = (take * 2 > 16) ? (take * 2) : 16;
+    if (!is_prefill && lru_window_frac > 0.0 && lru_window_frac < 1.0 &&
+        n_cand > min_cand_for_lru && n_pool > take) {
+        int win_sz = (int)((double)n_pool * lru_window_frac);
+        if (win_sz < take) win_sz = take;
+        if (win_sz < n_pool) {
+            nth_element_i64(lc_scratch, n_pool, win_sz - 1);
+            lc_cut = lc_scratch[win_sz - 1];
+            use_mru_cut = true;
+        }
+    }
+
+    slot_prio_t heap[64];
+    int heap_sz = 0;
+    for (int s = 0; s < S; s++) {
+        if (slot_ready[s] == 0u || prot_mask[s] != 0u) continue;
+        int32_t ow = owners[s];
+        if (exclude_view_id >= 0 && ow == exclude_view_id) continue;
+
+        double prio;
+        int64_t lc = last_call[s];
+        if (prob[s] != 0u) {
+            prio = -1e6 + (double)lc * 1e-9;
+        } else {
+            prio = (double)scores[s] + (double)lc * 1e-12;
+            if (use_mru_cut && lc > lc_cut) {
+                prio += 1e3;
+            }
+            if (is_prefill) {
+                if (lc > 0 && ((int64_t)tick - lc) < (int64_t)n_target) {
+                    prio += 2e3;
+                } else if (scores[s] >= 1.0f) {
+                    prio += 1e3;
+                }
+            }
+            if (ow >= 0 && ow < n_layers && l_cnt[ow] <= l_flr[ow]) {
+                prio += 1e4;
+            }
+        }
+
+        slot_prio_t item;
+        item.prio = prio;
+        item.slot = (int32_t)s;
+        if (heap_sz < take) {
+            int idx = heap_sz++;
+            heap[idx] = item;
+            while (idx > 0) {
+                int p = (idx - 1) >> 1;
+                if (slot_prio_less(heap[p], heap[idx])) {
+                    slot_prio_t tmp = heap[p];
+                    heap[p] = heap[idx];
+                    heap[idx] = tmp;
+                    idx = p;
+                } else {
+                    break;
+                }
+            }
+        } else if (slot_prio_less(item, heap[0])) {
+            heap[0] = item;
+            heap_sift_down(heap, take, 0);
+        }
+    }
+
+    for (int i = 0; i < n_prot; i++) {
+        int32_t ps = prot_slots[i];
+        if (ps >= 0 && ps < S) prot_mask[ps] = 0u;
+    }
+    PyBuffer_Release(&prot_buf);
+
+    int32_t picked[64];
+    for (int i = 0; i < heap_sz; i++) {
+        picked[i] = heap[i].slot;
+    }
+    return PyBytes_FromStringAndSize(
+        (const char *)picked, (Py_ssize_t)heap_sz * (Py_ssize_t)sizeof(int32_t)
+    );
 }
 
 static PyObject *py_close_reader(PyObject *self, PyObject *args) {
@@ -1531,6 +1986,8 @@ static PyMethodDef methods[] = {
     {"drain_ready_cqes", py_drain_ready_cqes, METH_VARARGS, "Non-blockingly reap any completed CQEs on the ring."},
     {"wait_slot_ready", py_wait_slot_ready, METH_VARARGS, "Wait until an in-flight background slot finishes reading."},
     {"wait_role", py_wait_role, METH_VARARGS, "Wait for w13 (0), w2 (1), or all (2) pending reads."},
+    {"decode_split_routes", py_decode_split_routes, METH_VARARGS, "Split decode routes into hit/miss views and touch resident hit slots."},
+    {"pool_select_victims", py_pool_select_victims, METH_VARARGS, "Select lowest-priority eligible victim slots in O(slots) C."},
     {"stats", py_stats, METH_VARARGS, "Return reader telemetry and registration flags."},
     {"close_reader", py_close_reader, METH_VARARGS, "Close the reader and unregister io_uring resources."},
     {NULL, NULL, 0, NULL}

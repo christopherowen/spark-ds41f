@@ -73,12 +73,17 @@ def _run_breakable_slot_cache(
     output: torch.Tensor,
     workspace: torch.Tensor,
     shared: torch.Tensor | None,
+    deferred_se,
     next_lookahead,
     lookahead_hidden: torch.Tensor,
 ) -> None:
     from spark_ds41.tilelang.linear import MXFP8Rows
 
     x_mxfp8 = MXFP8Rows(x_tuple[0], x_tuple[1], x_tuple[2])
+    shared_arg = shared
+    if deferred_se is not None:
+        deferred_se._deferred_input = lookahead_hidden
+        shared_arg = deferred_se.run_deferred_now
     slot_cache.run(
         plan,
         x_mxfp8,
@@ -86,7 +91,7 @@ def _run_breakable_slot_cache(
         topk_weights,
         output,
         workspace,
-        shared,
+        shared_arg,
         next_lookahead=next_lookahead,
         lookahead_hidden=lookahead_hidden,
     )
@@ -658,8 +663,14 @@ class TileLangExperts(mk.FusedMoEExpertsModular):
                 and not getattr(slot_cache, "nowait_decode", False)
                 and BreakableCUDAGraphCapture.is_active()
             ):
+                deferred_se = None
                 if callable(shared):
-                    shared = shared()
+                    if getattr(shared, "_is_deferred_shared_fn", False):
+                        deferred_se = shared._shared_experts
+                        deferred_se._deferred_input = None
+                        shared = None
+                    else:
+                        shared = shared()
                 xm = _provided_mxfp8(hidden_states)
                 _run_breakable_slot_cache(
                     slot_cache,
@@ -670,6 +681,7 @@ class TileLangExperts(mk.FusedMoEExpertsModular):
                     output,
                     workspace,
                     shared,
+                    deferred_se,
                     getattr(self, "_next_lookahead", None),
                     hidden_states,
                 )

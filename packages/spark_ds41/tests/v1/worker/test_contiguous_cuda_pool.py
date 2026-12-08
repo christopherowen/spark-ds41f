@@ -176,9 +176,10 @@ def test_preallocate_activates_on_4k_uma_kernel(monkeypatch):
     monkeypatch.setattr("vllm.v1.worker.gpu_worker.torch.accelerator.empty_cache", lambda: None)
     try:
         got = worker._preallocate_contiguous_cuda_pool()
-        assert got == int(99.0 * (1024**3))
-        assert alloc_sizes == [int(1.0 * (1024**3)), int(99.0 * (1024**3)), 2 * 1024 * 1024]
-        assert direct_loader._PREALLOCATED_CUDA_POOL_BYTES == int(99.0 * (1024**3))
+        assert got == int(4.0 * (1024**3))
+        assert worker._contiguous_pool_max_bytes == int(99.0 * (1024**3))
+        assert alloc_sizes == [int(1.0 * (1024**3)), int(4.0 * (1024**3)), 2 * 1024 * 1024]
+        assert direct_loader._PREALLOCATED_CUDA_POOL_BYTES == int(4.0 * (1024**3))
         assert direct_loader._PREALLOCATED_CUDA_POOL_FRONT_CLEAN is True
     finally:
         direct_loader.set_preallocated_cuda_pool_bytes(0)
@@ -208,9 +209,10 @@ def test_preallocate_excludes_kv_and_soaks_unmovable_sub_o13(monkeypatch):
     monkeypatch.setattr("vllm.v1.worker.gpu_worker.torch.accelerator.empty_cache", lambda: None)
     try:
         got = worker._preallocate_contiguous_cuda_pool()
-        expected_pool = int(96.5 * (1024**3))
+        expected_pool = int(4.0 * (1024**3))
         expected_soak = int(8.0 * (1024**3))
         assert got == expected_pool
+        assert worker._contiguous_pool_max_bytes == int(96.5 * (1024**3))
         assert alloc_sizes == [expected_soak, expected_pool, 2 * 1024 * 1024]
         assert worker._contiguous_pool_anchor is not None
         assert direct_loader._PREALLOCATED_CUDA_POOL_BYTES == expected_pool
@@ -222,7 +224,7 @@ def test_preallocate_excludes_kv_and_soaks_unmovable_sub_o13(monkeypatch):
 
 def test_preallocate_caps_soak_and_marks_front_dirty_when_unmov_large(monkeypatch):
     worker = _make_worker(requested_gib=101.5, kv_gib=4.90625, tp_size=3)
-    _patch_uma_64k(monkeypatch, o13_count=190, avail_gib=113.5, o12_unmov=60)
+    _patch_uma_64k(monkeypatch, o13_count=190, avail_gib=21.0, o12_unmov=60)
 
     alloc_sizes: list[int] = []
     monkeypatch.setattr(
@@ -231,15 +233,15 @@ def test_preallocate_caps_soak_and_marks_front_dirty_when_unmov_large(monkeypatc
     monkeypatch.setattr("vllm.v1.worker.gpu_worker.torch.accelerator.empty_cache", lambda: None)
     try:
         got = worker._preallocate_contiguous_cuda_pool()
-        assert got == int(96.5 * (1024**3))
+        assert got == int(4.0 * (1024**3))
         assert alloc_sizes[0] == int(9.0 * (1024**3))
         assert direct_loader._PREALLOCATED_CUDA_POOL_FRONT_CLEAN is False
     finally:
         direct_loader.set_preallocated_cuda_pool_bytes(0)
 
 
-def test_resize_keeps_pool_on_tp3_exact_fit_fast_path(monkeypatch):
-    worker = _make_worker(requested_gib=101.5, kv_gib=4.90625, tp_size=3, has_speculator=True)
+def test_resize_keeps_bootstrap_on_exact_fit_and_grows_for_tp3(monkeypatch):
+    worker = _make_worker(requested_gib=101.5, kv_gib=4.90625, tp_size=3, has_speculator=False)
     _patch_uma_64k(monkeypatch, o13_count=205, avail_gib=115.5, o12_unmov=16)
 
     alloc_sizes: list[int] = []
@@ -248,15 +250,25 @@ def test_resize_keeps_pool_on_tp3_exact_fit_fast_path(monkeypatch):
     )
     monkeypatch.setattr("vllm.v1.worker.gpu_worker.torch.accelerator.empty_cache", lambda: None)
     try:
-        assert worker._preallocate_contiguous_cuda_pool() == int(96.5 * (1024**3))
+        assert worker._preallocate_contiguous_cuda_pool() == int(4.0 * (1024**3))
         before_calls = len(alloc_sizes)
-        # TP3: 92.86 GiB weights + 2.3 GiB max_moe + 2.67 GiB draft -> clamped to 96.5 GiB
+        # 1.2 GiB model + 1.5 GiB ws + 1.0 GiB other = 3.7 -> 4.0 GiB exact fit on bootstrap
         final_bytes, clean = worker._resize_contiguous_cuda_pool_for_model(
-            int(92.86 * (1024**3)), max_moe_bytes=int(2.3 * (1024**3))
+            int(1.2 * (1024**3)), max_moe_bytes=0
         )
-        assert final_bytes == int(96.5 * (1024**3))
+        assert final_bytes == int(4.0 * (1024**3))
         assert clean is True
         assert len(alloc_sizes) == before_calls
+
+        worker_tp3 = _make_worker(requested_gib=101.5, kv_gib=4.90625, tp_size=3, has_speculator=True)
+        assert worker_tp3._preallocate_contiguous_cuda_pool() == int(4.0 * (1024**3))
+        monkeypatch.setattr(torch.cuda, "memory_reserved", lambda _dev=None: 0)
+        # TP3: 92.86 GiB weights + 2.3 GiB max_moe + 2.67 GiB draft -> clamped to 96.5 GiB ceiling
+        tp3_bytes, tp3_clean = worker_tp3._resize_contiguous_cuda_pool_for_model(
+            int(92.86 * (1024**3)), max_moe_bytes=int(2.3 * (1024**3))
+        )
+        assert tp3_bytes == int(96.5 * (1024**3))
+        assert tp3_clean is True
     finally:
         direct_loader.set_preallocated_cuda_pool_bytes(0)
 
@@ -302,12 +314,13 @@ def test_resize_shrinks_pool_universally_across_all_shapes(
         torch, "empty", lambda shape, **kw: (alloc_sizes.append(int(shape[0])) or _FakeBuf())
     )
     monkeypatch.setattr("vllm.v1.worker.gpu_worker.torch.accelerator.empty_cache", lambda: None)
-    # Simulate scratch segment releasing cleanly from initial+2G down to 2G runner buffers
-    reserved_seq = iter([int((expected_initial_gib + 2.0) * (1024**3)), int(2.0 * (1024**3))])
+    # Simulate 4 GiB bootstrap segment releasing cleanly down to 0 reserved
+    reserved_seq = iter([int(4.0 * (1024**3)), 0])
     monkeypatch.setattr(torch.cuda, "memory_reserved", lambda _dev=None: next(reserved_seq, 0))
     try:
         got_init = worker._preallocate_contiguous_cuda_pool()
-        assert got_init == int(expected_initial_gib * (1024**3))
+        assert got_init == int(4.0 * (1024**3))
+        assert worker._contiguous_pool_max_bytes == int(expected_initial_gib * (1024**3))
         final_bytes, clean = worker._resize_contiguous_cuda_pool_for_model(
             int(weights_gib * (1024**3)), max_moe_bytes=int(max_moe_gib * (1024**3))
         )
@@ -325,21 +338,21 @@ def test_resize_shrinks_pool_universally_across_all_shapes(
 
 
 def test_resize_falls_back_gracefully_if_external_tensor_pins_scratch(monkeypatch):
-    worker = _make_worker(requested_gib=101.5, kv_gib=16.5, tp_size=4, has_speculator=True)
+    worker = _make_worker(requested_gib=101.5, kv_gib=16.5, tp_size=4, has_speculator=False)
     _patch_uma_64k(monkeypatch, o13_count=205, avail_gib=115.5, o12_unmov=8)
 
     monkeypatch.setattr(torch, "empty", lambda shape, **kw: _FakeBuf())
     monkeypatch.setattr("vllm.v1.worker.gpu_worker.torch.accelerator.empty_cache", lambda: None)
-    # Simulate an external CUDA allocation keeping the 85 GiB segment pinned across empty_cache()
+    # Simulate an external CUDA allocation keeping the 4 GiB bootstrap segment pinned across empty_cache()
     monkeypatch.setattr(
-        torch.cuda, "memory_reserved", lambda _dev=None: int(85.0 * (1024**3))
+        torch.cuda, "memory_reserved", lambda _dev=None: int(4.0 * (1024**3))
     )
     try:
-        assert worker._preallocate_contiguous_cuda_pool() == int(85.0 * (1024**3))
+        assert worker._preallocate_contiguous_cuda_pool() == int(4.0 * (1024**3))
         final_bytes, clean = worker._resize_contiguous_cuda_pool_for_model(
-            int(70.5 * (1024**3)), max_moe_bytes=int(1.7 * (1024**3))
+            int(0.4 * (1024**3)), max_moe_bytes=0
         )
-        assert final_bytes == int(85.0 * (1024**3))
+        assert final_bytes == int(4.0 * (1024**3))
         assert clean is True
         assert worker._contiguous_pool_anchor is not None
     finally:
@@ -684,7 +697,8 @@ def test_preallocate_and_desired_pool_activates_for_sub_16gib_offload_shapes(mon
     monkeypatch.setattr("vllm.v1.worker.gpu_worker.torch.accelerator.empty_cache", lambda: None)
     try:
         got = worker._preallocate_contiguous_cuda_pool()
-        assert int(8.0 * (1024**3)) <= got <= int(16.0 * (1024**3))
+        assert got == int(4.0 * (1024**3))
+        assert worker._contiguous_pool_max_bytes == int(16.0 * (1024**3))
         # Exact TP1 fit: 10.75 GiB target + 1.05 GiB ws + 1.50 GiB offloaded DSpark = 13.30 -> 13.50 GiB
         desired_tp1 = worker._compute_desired_pool_bytes(
             int(10.75 * (1024**3)), int(0.09 * (1024**3))
