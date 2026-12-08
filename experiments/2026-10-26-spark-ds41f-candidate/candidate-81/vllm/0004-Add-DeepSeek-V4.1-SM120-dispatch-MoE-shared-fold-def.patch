@@ -16,6 +16,26 @@ EngineCoreProc eligible for fork startup before CUDA initialization.
 Quality impact: Exact BF16/FP8/MXFP4 numerics; saves ~2 GiB UMA via carve-out.
 Tests: packages/spark_ds41/tests/; tests/test_vllm_canonical_seams.py
 Upstream status: Local SM120/GB10 model-executor seam.
+---
+ vllm/model_executor/layers/fused_moe/layer.py |   4 +
+ .../layers/fused_moe/modular_kernel.py        |   6 +-
+ .../layers/fused_moe/oracle/mxfp4.py          |  15 +-
+ .../layers/fused_moe/runner/moe_runner.py     | 328 ++++++++++++++++--
+ .../layers/fused_moe/runner/shared_experts.py |  15 +
+ vllm/model_executor/layers/linear.py          |  52 ++-
+ .../model_executor/layers/logits_processor.py |  61 +++-
+ .../layers/quantization/mxfp4.py              | 142 +++++---
+ .../layers/vocab_parallel_embedding.py        | 119 ++++++-
+ vllm/model_executor/models/config.py          |  61 +++-
+ vllm/model_executor/models/qwen3_dspark.py    |   6 +-
+ vllm/model_executor/parameter.py              |  79 +++--
+ vllm/model_executor/utils.py                  |   5 +
+ vllm/models/deepseek_v41/__init__.py          |  33 +-
+ vllm/models/deepseek_v4_1/__init__.py         |   1 +
+ vllm/models/deepseek_v4_1/glp.py              |   5 +
+ 16 files changed, 807 insertions(+), 125 deletions(-)
+ create mode 100644 vllm/models/deepseek_v4_1/__init__.py
+ create mode 100644 vllm/models/deepseek_v4_1/glp.py
 
 diff --git a/vllm/model_executor/layers/fused_moe/layer.py b/vllm/model_executor/layers/fused_moe/layer.py
 index 8dc895aed..a72162f72 100644
@@ -127,7 +147,7 @@ index dd369b9f5..61d77cb42 100644
              w1_bias=w1_bias,
              w2_bias=w2_bias,
 diff --git a/vllm/model_executor/layers/fused_moe/runner/moe_runner.py b/vllm/model_executor/layers/fused_moe/runner/moe_runner.py
-index 24f0e8ac5..514cc619d 100644
+index 24f0e8ac5..0f6bc8232 100644
 --- a/vllm/model_executor/layers/fused_moe/runner/moe_runner.py
 +++ b/vllm/model_executor/layers/fused_moe/runner/moe_runner.py
 @@ -9,6 +9,7 @@ import torch.nn.functional as F
@@ -161,7 +181,7 @@ index 24f0e8ac5..514cc619d 100644
          if (
              not self.moe_config.is_sequence_parallel
              and not self.moe_config.skip_final_all_reduce
-@@ -622,6 +632,125 @@ class MoERunner(MoERunnerInterface):
+@@ -622,6 +632,104 @@ class MoERunner(MoERunnerInterface):
              assert shared_experts_input is not None
              self._shared_experts(shared_experts_input, order)
  
@@ -193,7 +213,6 @@ index 24f0e8ac5..514cc619d 100644
 +            and not getattr(impl.fused_experts, "expects_unquantized_inputs", True)
 +            else hidden_dim
 +        )
-+        import math
 +        from vllm.config import get_current_vllm_config
 +        from vllm.v1.worker.workspace import _workspace_lane
 +
@@ -227,26 +246,6 @@ index 24f0e8ac5..514cc619d 100644
 +                draft_max = max(max_num_seqs * (num_spec + 1), capture_max)
 +                if draft_max > 0:
 +                    effective_max = min(effective_max, draft_max)
-+            else:
-+                tp_size = int(
-+                    getattr(
-+                        vllm_config.parallel_config, "tensor_parallel_size", 1
-+                    )
-+                    or 1
-+                )
-+                if tp_size > 1 and not self.moe_config.is_sequence_parallel:
-+                    sp_min = getattr(vllm_config, "_spark_sp_min_rows", None)
-+                    if sp_min is None:
-+                        try:
-+                            from spark_ds41.model.sp_prefill import resolve_min_rows
-+
-+                            sp_min = resolve_min_rows(vllm_config)
-+                        except Exception:
-+                            sp_min = 0
-+                        vllm_config._spark_sp_min_rows = sp_min
-+                    if sp_min > 0:
-+                        sp_max = max(sp_min - 1, math.ceil(effective_max / tp_size))
-+                        effective_max = min(effective_max, sp_max)
 +            log_flag = f"_spark_moe_reserve_logged_lane_{lane}"
 +            if not getattr(vllm_config, log_flag, False):
 +                setattr(vllm_config, log_flag, True)
@@ -287,7 +286,7 @@ index 24f0e8ac5..514cc619d 100644
      def _apply_quant_method(
          self,
          hidden_states: torch.Tensor,
-@@ -647,6 +776,36 @@ class MoERunner(MoERunnerInterface):
+@@ -647,6 +755,36 @@ class MoERunner(MoERunnerInterface):
          self._maybe_apply_shared_experts(
              shared_experts_input, SharedExpertsOrder.NO_OVERLAP
          )
@@ -324,7 +323,7 @@ index 24f0e8ac5..514cc619d 100644
  
          if (
              self.routed_experts.quant_method.is_monolithic
-@@ -681,20 +840,32 @@ class MoERunner(MoERunnerInterface):
+@@ -681,20 +819,32 @@ class MoERunner(MoERunnerInterface):
          else:
              assert hidden_states_scale is None
              # Modular kernels: select experts first, then call routed_experts
@@ -368,7 +367,7 @@ index 24f0e8ac5..514cc619d 100644
  
          if shared_experts_overlapping:
              assert self._shared_experts is not None
-@@ -740,12 +911,103 @@ class MoERunner(MoERunnerInterface):
+@@ -740,12 +890,103 @@ class MoERunner(MoERunnerInterface):
              result = result + zero_expert_output
          return result
  
@@ -472,7 +471,7 @@ index 24f0e8ac5..514cc619d 100644
      ) -> torch.Tensor:
          """Invoke the fused moe layer.
  
-@@ -789,16 +1051,40 @@ class MoERunner(MoERunnerInterface):
+@@ -789,16 +1030,40 @@ class MoERunner(MoERunnerInterface):
              )
          )
  
@@ -522,7 +521,7 @@ index 24f0e8ac5..514cc619d 100644
  
          #
          # Note: there are two all-reduce points below. They are mutually
-@@ -812,6 +1098,8 @@ class MoERunner(MoERunnerInterface):
+@@ -812,6 +1077,8 @@ class MoERunner(MoERunnerInterface):
          # Extract outputs from result
          shared_output, fused_output = _unpack(result)
          fused_output = cast(torch.Tensor, fused_output)
@@ -531,7 +530,7 @@ index 24f0e8ac5..514cc619d 100644
  
          if og_hidden_dim_pre_xform is not None:
              fused_output = fused_output[..., :og_hidden_dim_pre_xform]
-@@ -852,9 +1140,19 @@ class MoERunner(MoERunnerInterface):
+@@ -852,9 +1119,19 @@ class MoERunner(MoERunnerInterface):
                  fused_output if shared_output is None else shared_output + fused_output
              )
  
@@ -554,7 +553,7 @@ index 24f0e8ac5..514cc619d 100644
  
          return self._maybe_add_zero_expert_output(result)
  
-@@ -990,7 +1288,10 @@ class MoERunner(MoERunnerInterface):
+@@ -990,7 +1267,10 @@ class MoERunner(MoERunnerInterface):
          # If using multi-stream overlap for shared experts, we must launch it
          # before routed expert dispatch.
          shared_experts_overlapping = False

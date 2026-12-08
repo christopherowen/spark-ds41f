@@ -76,6 +76,8 @@ def _run_breakable_slot_cache(
     deferred_se,
     next_lookahead,
     lookahead_hidden: torch.Tensor,
+    pre_staged_topk: int = 0,
+    pre_staged_la_rows: int = 0,
 ) -> None:
     from spark_ds41.tilelang.linear import MXFP8Rows, provide_mxfp8
 
@@ -96,6 +98,8 @@ def _run_breakable_slot_cache(
                 shared_arg,
                 next_lookahead=next_lookahead,
                 lookahead_hidden=lookahead_hidden,
+                pre_staged_topk=bool(pre_staged_topk),
+                pre_staged_la_rows=int(pre_staged_la_rows),
             )
     finally:
         if deferred_se is not None:
@@ -623,10 +627,26 @@ class TileLangExperts(mk.FusedMoEExpertsModular):
         expert_tokens_meta: mk.ExpertTokensMetadata | None,
         activation: MoEActivation,
     ) -> tuple[tuple[int, ...], tuple[int, ...], tuple[int, ...]]:
-        del N, topk, global_num_experts, local_num_experts, expert_tokens_meta
+        del N, global_num_experts, local_num_experts, expert_tokens_meta
         if getattr(self, "_is_zero_shard", False):
             return (0,), (1,), (M, K)
         nbytes = _kernels().workspace_bytes(self._plan.workspace_specs(M))
+        sc = getattr(self, "_slot_cache", None)
+        if sc is not None and not getattr(sc, "nowait_decode", False):
+            sc_pool = getattr(sc, "pool", None)
+            prot_rows = int(
+                getattr(
+                    sc,
+                    "prefill_protect_rows",
+                    getattr(sc_pool, "prefill_protect_rows", 24),
+                )
+            )
+            if M > prot_rows:
+                aligned_off = (nbytes + 255) // 256 * 256
+                nbytes = (
+                    aligned_off
+                    + M * int(topk) * int(self._plan.hidden) * torch.bfloat16.itemsize
+                )
         itemsize = self.workspace_dtype(self.output_dtype).itemsize
         return (0,), ((nbytes + itemsize - 1) // itemsize,), (M, K)
 
@@ -706,6 +726,22 @@ class TileLangExperts(mk.FusedMoEExpertsModular):
                     else:
                         shared = shared()
                 xm = _provided_mxfp8(hidden_states)
+                next_la = getattr(self, "_next_lookahead", None)
+                stage_fn = getattr(slot_cache, "stage_topk_pre_sync_gpu", None)
+                pre_staged_topk = (
+                    1 if (callable(stage_fn) and stage_fn(topk_ids)) else 0
+                )
+                pre_staged_la_rows = 0
+                if (
+                    pre_staged_topk
+                    and next_la is not None
+                    and getattr(slot_cache.pool, "lookahead_cap", 0) > 0
+                ):
+                    enq_cap = getattr(next_la[0], "enqueue_captured_gpu", None)
+                    if callable(enq_cap):
+                        pre_staged_la_rows = int(
+                            enq_cap(hidden_states, max_pred_rows=8)
+                        )
                 _run_breakable_slot_cache(
                     slot_cache,
                     self._plan,
@@ -716,8 +752,10 @@ class TileLangExperts(mk.FusedMoEExpertsModular):
                     workspace,
                     shared,
                     deferred_se,
-                    getattr(self, "_next_lookahead", None),
+                    next_la,
                     hidden_states,
+                    pre_staged_topk,
+                    pre_staged_la_rows,
                 )
                 combine = None
             else:
