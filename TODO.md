@@ -982,6 +982,25 @@ committed token, step time and serving tok/s alongside the kernel timings.
     missing experts left out, on a second stream, only to choose reads. The
     next layer is still computed from the exact input.
 
+    Carry that pass through every remaining layer, not only the next.
+    `candidate-80-r20` took 4.47 misses per token on `tp1` `code-c4-same`
+    (`experiments/2026-12-07-c80-tp1-offload-ab` on the candidate branch).
+    They fall in different layers, and a layer's misses are known only when
+    the layers before it have read theirs, so the waits add up. While layer
+    L's reads are in flight, run layers L to 39 on a scratch copy of the
+    hidden state. Where a routed expert is not resident, take the layer's
+    next-ranked resident experts until six are resident. Write no KV. Collect
+    every layer's routes and queue the experts that are not resident as
+    predicted reads in layer order, behind demand reads and under the rules
+    above. The exact step then resumes from L on its exact input, so output
+    does not change. Measure first, in one instrumented run on `tp1`
+    `code-c1` and `prose-c1`: at every step with a miss, the share of the
+    pass's routes that the exact step then selects, by layers ahead of L,
+    against the 89.4% of rank 1 one layer ahead. Stop if the share two or
+    more layers ahead is under 58.3%, the lookahead's rank-3 precision.
+    Record the kernel time of the pass beside the read wait it overlaps: it
+    costs one more forward of the remaining layers at every step with a miss.
+
     Design for the retry, one arm each, in this order:
     - **One order for every read not yet started.** Demand reads first. Then
       predicted reads by the step they are wanted at, soonest first, then by
@@ -1160,6 +1179,38 @@ committed token, step time and serving tok/s alongside the kernel timings.
     they agree, the row cost is: fit it from each engine's own step times,
     reads included and recent steps weighted more, in place of the per-shape
     constant.
+29. **Layers without a miss stay in the captured graph (`TP1`/`TP2`).**
+    Unsized. With `VLLM_USE_BREAKABLE_CUDAGRAPH=1` every offloaded layer
+    breaks the decode graph and copies its routes to the host, 40 times a
+    step, whether or not an expert is missing. Count first, from item 24's
+    instrumentation on `tp1` (5,400 slots) and `tp2-direct` (11,000):
+    - per layer, the share of steps in which every routed expert was
+      resident, and how many of its 384 experts the pool never evicted;
+    - the share of steps with no miss in any layer;
+    - the time of one break and host route, which the `FAST_HOST_ROUTE` arm
+      of `experiments/2026-12-08-tp1-offload-step-time` (candidate branch)
+      reports.
+
+    Stop if no layer is free of misses in 99% of steps on either shape.
+    Levers, one arm each, in this order:
+    - **A layer the pool holds whole becomes a resident layer.** It gets 384
+      static slots and runs inside the graph, with no break and no host
+      route. Its slots come out of the pool: replay the recorded trace
+      (item 26) for the misses that adds in the other layers before building.
+    - **Use counts kept on the device.** The eviction ranking needs each
+      step's routes. Accumulate them per layer in a device table and copy it
+      to pinned host memory once a step, so a layer without a miss needs no
+      host route for the ranking either.
+    - **A whole step in one graph when nothing is missing.** The routed-MoE
+      kernel checks the expert-to-slot table on the device and sets a flag in
+      pinned host memory on a miss. If the flag is set, the host discards the
+      step before sampling and repeats it on the breakable path. Build it
+      only where the count shows most steps without a miss. At 4.47 misses
+      per token that is not `tp1` `code-c4-same`.
+
+    Exactness: a resident layer computes the same routes and the same
+    combine, and a repeated step rewrites the same KV positions. Run
+    `token_determinism.py --wide` on both shapes.
 
 ## Speculative decoding
 
@@ -1207,6 +1258,15 @@ Open levers:
   (`num_speculative_tokens_per_batch_size`) or per-request acceptance-aware
   draft depth schedules on recorded agent traffic and the paired Sonar
   suites.
+  For the acceptance-aware schedule, screen two depths switched on accepted
+  over drafted tokens in a window. Mean accepted length cannot serve: it is
+  at most the current depth, so a rule that sets the depth from it can lower
+  the depth and not raise it again. Step down after two windows under the
+  lower threshold and up after one window over the higher, and leave out of a
+  window any step drafted at the previous depth. On `TP1`/`TP2` count the
+  reads a deeper draft causes: seven drafts on `candidate-80-r20` raised
+  `tp1` `code-c4-same` from 4.47 to 5.55 misses per token and lost 9.4%
+  (Decode item 28).
 - **Coupled `(seed, pos, vocab_id)` Gumbel-Max sampling and block-wise prefix
   verification for `temp > 0`.** When DSpark drafts greedily ($q(x_t) = 1$) and
   `tilelang_rejection.py` verifies at `temp = 1.0`, exact rejection sampling
