@@ -1,70 +1,22 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Christopher Owen <3221756+christopherowen@users.noreply.github.com>
 Date: Tue, 8 Dec 2026 00:11:33 +0100
-Subject: [PATCH] Defer B12X CuTe submodule imports and drain failed
- collective_rpc queues
+Subject: [PATCH] Drain all rank queues before raising collective_rpc errors
 
-Import B12X submodules lazily on first accessor call instead of eagerly at
-vllm.utils.b12x module import time so pure-TileLang processes do not map
-cutlass/CuTe MLIR shared libraries at startup, and dequeue every rank in
-MultiprocExecutor.collective_rpc before raising a non-fatal worker error so
-non-driver response queues never retain stale FAILURE entries across
-unique_reply_rank=0 steps.
+Dequeue every rank in MultiprocExecutor.collective_rpc before raising a
+non-fatal worker error so non-driver response queues never retain stale
+FAILURE entries across unique_reply_rank=0 steps.
 
 Upstream base: de7cf7f8cb5dc47d2e65207e0fabbe2c8f0d73b3
-Rationale: Avoid eager 174 MiB _cutlass_ir.so loads across APIServer,
-EngineCore, and Worker processes when B12X is unused, and prevent one failed
-collective_rpc from poisoning subsequent all-rank collective_rpc calls.
+Rationale: Prevent one failed collective_rpc call from leaving unread worker
+responses on non-zero ranks that desynchronize subsequent collective_rpc calls.
 Quality impact: None; identical runtime execution.
-Tests: tests/v1/executor/; packages/spark_ds41/tests/v1/worker/
-Upstream status: Upstream bug-fix and lazy-import candidate.
+Tests: tests/v1/executor/
+Upstream status: Upstream bug-fix candidate.
 ---
- vllm/utils/b12x.py                     | 18 +++---------------
  vllm/v1/executor/multiproc_executor.py | 20 +++++++++++++++-----
- 2 files changed, 18 insertions(+), 20 deletions(-)
+ 1 file changed, 15 insertions(+), 5 deletions(-)
 
-diff --git a/vllm/utils/b12x.py b/vllm/utils/b12x.py
-index cb7a1fb3b..2f3c53fed 100644
---- a/vllm/utils/b12x.py
-+++ b/vllm/utils/b12x.py
-@@ -2,6 +2,7 @@
- # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
- """Accessors for the `b12x` package shipped with flashinfer-python."""
- 
-+import functools
- import importlib
- import importlib.util
- from collections.abc import Callable, Hashable, Iterable
-@@ -34,27 +35,14 @@ def _import_submodule(module_name: str) -> ModuleType | None:
-         return None
- 
- 
--_B12X_SUBMODULES = {
--    module_name: _import_submodule(module_name)
--    for module_name in (
--        "b12x.attention.paged",
--        "b12x.gemm.blockscaled",
--        # TODO: Remove once B12X exposes the scale-swizzle API publicly.
--        "b12x._lib.intrinsics",
--        "b12x.gemm.mxfp8_linear",
--        "b12x.gemm.tensor_fp8_linear",
--        "b12x.moe.fused_moe",
--    )
--}
--
--
- def has_b12x() -> bool:
-     """Return whether the b12x package is available."""
-     return _HAS_B12X
- 
- 
-+@functools.cache
- def _get_submodule(module_name: str) -> ModuleType | None:
--    return _B12X_SUBMODULES.get(module_name)
-+    return _import_submodule(module_name)
- 
- 
- def get_b12x_blockscaled() -> ModuleType | None:
 diff --git a/vllm/v1/executor/multiproc_executor.py b/vllm/v1/executor/multiproc_executor.py
 index 0e7da9228..a4eab6d23 100644
 --- a/vllm/v1/executor/multiproc_executor.py

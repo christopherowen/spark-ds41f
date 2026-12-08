@@ -744,7 +744,7 @@ IMAGE_ENV = [
     "CUDA_VERSION=13.0.2",
     "NVIDIA_VISIBLE_DEVICES=all",
     "NVIDIA_DRIVER_CAPABILITIES=compute,utility",
-    "PYTHONPATH=/opt/spark3/candidate/vllm:/opt/spark3/candidate/b12x",
+    "PYTHONPATH=/opt/spark3/candidate/vllm",
     "SPARKNET_ROCE_CACHE_DIR=/opt/sparknet/roce",
     "VLLM_USAGE_SOURCE=production-docker-image",
 ]
@@ -793,10 +793,10 @@ class LiveEnvironmentTest(unittest.TestCase):
         self.assertNotIn("live cluster matches", output.getvalue())
 
     def test_changed_value_is_reported(self) -> None:
-        live = container_env({**self.wanted, "VLLM_DS41_KERNEL_BACKEND": "b12x"})
+        live = container_env({**self.wanted, "VLLM_DS41_KERNEL_BACKEND": "triton"})
         self.assertEqual(
             spark.environment_problems("dgx2", self.wanted, live, IMAGE_ENV),
-            ["dgx2: VLLM_DS41_KERNEL_BACKEND='b12x', expected 'tilelang'"],
+            ["dgx2: VLLM_DS41_KERNEL_BACKEND='triton', expected 'tilelang'"],
         )
 
     def test_missing_variable_is_reported(self) -> None:

@@ -19,11 +19,6 @@ scratch and converts it with Torch (``scratch_chunks``). Scalars and declared me
 are read with O_DIRECT into CPU tensors, and a copy from a CPU tensor whose layout
 matches its destination is queued as a host copy. The session declines every other
 copy from a real tensor, and the copy goes to Torch.
-
-Ported from local-inference-lab/b12x b12x/loader/_checkpoint.py at 236ddff04a5f
-(Apache-2.0). Changed: only the bounce ring is kept (no GDS transport, shared read
-group or progress callbacks), and the descriptor planning is in functions of its own
-so it can be checked without a GPU.
 """
 
 from __future__ import annotations

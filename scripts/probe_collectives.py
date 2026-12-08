@@ -148,7 +148,7 @@ def main() -> None:
         initialize_model_parallel(tensor_model_parallel_size=args.world_size)
     group = get_tp_group()
     communicator = group.device_communicator
-    adapter = communicator.b12x_ar_comm
+    adapter = getattr(communicator, "sparknet_ar_comm", None)
     if not roce_enabled and adapter is not None:
         raise RuntimeError("nccl-ring probe unexpectedly initialized a one-shot communicator")
     if roce_enabled and (adapter is None or adapter.disabled):

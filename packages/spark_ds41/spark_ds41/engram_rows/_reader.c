@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: Apache-2.0
+ * SPDX-FileCopyrightText: Copyright contributors to the b12x project
  * SPDX-FileCopyrightText: Copyright contributors to the vLLM project
  *
  * Disk readers for DeepSeek-V4.1's Engram tables on one rank.
@@ -22,9 +23,8 @@
  * GPU's wait then stops it at once with a named record instead of letting it read
  * stale rows.
  *
- * Request planning (_row_plan.h) and io_uring execution come from b12x's PLE
- * reader (local-inference-lab/b12x b12x/loader/_ple_reader.c, Apache-2.0): rows
- * are sorted, deduplicated and coalesced into 4 KiB-aligned O_DIRECT reads into
+ * Request planning (_row_plan.h) and io_uring execution: rows are sorted,
+ * deduplicated and coalesced into 4 KiB-aligned O_DIRECT reads into
  * registered staging buffers, then scattered to their lookup slots. A short read
  * continues into the rest of its buffer; only the end of the file fails it.
  */
@@ -153,7 +153,7 @@ static void control_store(reader_t *reader, int word, uint32_t value) {
     __atomic_store_n(&reader->control[word], value, __ATOMIC_RELAXED);
 }
 
-/* --- io_uring execution, from b12x's PLE reader ------------------------------ */
+/* --- io_uring execution ------------------------------------------------------ */
 
 static void ple_error(reader_t *reader, const char *operation, int error) {
     if (!reader->plan.failure.message[0])

@@ -35,12 +35,9 @@ def _tilelang_layer(layer_id):
     return module
 
 
-def test_attention_offers_b12x_preparation_nothing():
-    # B12X's preparation used to compile and launch helper plans for this layer
-    # while memory profiling; the layer declares TileLang kernels only.
+def test_attention_starts_unbound_before_tilelang_declaration():
+    # The layer declares TileLang kernels only and stays unready until bound.
     module = _tilelang_layer(layer_id=3)
-    assert getattr(module, "b12x_preparation_provider", None) is None
-    assert not hasattr(module, "get_b12x_preparation_units")
     assert not module._ready
 
 

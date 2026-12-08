@@ -95,7 +95,6 @@ def test_swa_geometry_defaults_and_capacity_warning(main, swa, expected, warning
     [
         (None, "auto"),
         ("tilelang", "tilelang"),
-        ("b12x", "b12x"),
         ("FLASHINFER-CUTLASS", "flashinfer_cutlass"),
     ],
 )
@@ -107,10 +106,10 @@ def test_moe_backend_deployment_default(monkeypatch, configured, expected):
 
 
 @pytest.mark.parametrize(
-    "backend", ["auto", "tilelang", "b12x", "flashinfer_cutlass"]
+    "backend", ["auto", "tilelang", "flashinfer_cutlass"]
 )
 def test_explicit_moe_backend_overrides_deployment_default(monkeypatch, backend):
-    monkeypatch.setenv("VLLM_DEFAULT_MOE_BACKEND", "b12x")
+    monkeypatch.setenv("VLLM_DEFAULT_MOE_BACKEND", "flashinfer_cutlass")
     assert KernelConfig(moe_backend=backend).moe_backend == backend
 
 

@@ -39,7 +39,7 @@ else:
 class SelectionTest(unittest.TestCase):
     def test_stack_paths(self):
         for path in ("tests/kernels/test_deepseek_v41_tilelang_rope.py",
-                     "tests/v1/worker/test_b12x_roce_health.py",
+                     "tests/v1/worker/test_sparknet_roce_health.py",
                      "tests/v1/worker/test_startup_rendezvous.py"):
             self.assertTrue(release_tests.STACK.search(path), path)
         for path in ("tests/models/multimodal/processing/test_common.py",
@@ -76,7 +76,7 @@ class ClassificationTest(unittest.TestCase):
         classify = release_tests.classify
         self.assertEqual(classify("tests/kernels/test_deepseek_v41_engram_rows.py", self.CONFIG),
                          ["periodic"])
-        self.assertEqual(classify("tests/models/qwen4_exp/test_b12x_qsa.py", self.CONFIG),
+        self.assertEqual(classify("tests/models/qwen4_exp/test_qwen_qsa.py", self.CONFIG),
                          ["excluded"])
         self.assertEqual(classify("tests/v1/core/test_scheduler.py", self.CONFIG), [])
         # A gate file that also matches an exclusion is ambiguous, which check reports.

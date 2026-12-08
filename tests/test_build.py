@@ -35,14 +35,14 @@ class BuildDirectoryTest(unittest.TestCase):
                 self.assertEqual(inputs[name]["patch_head"], manifest[name]["patch_head"])
 
     def test_directory_is_stable_and_follows_every_input(self) -> None:
-        directory = spark.build_directory(self.inputs)
-        self.assertEqual(directory, spark.build_directory(copy.deepcopy(self.inputs)))
+        directory = spark.build_directory(self.promoted_inputs)
+        self.assertEqual(directory, spark.build_directory(copy.deepcopy(self.promoted_inputs)))
         self.assertEqual(directory.parent, ROOT / ".work/build")
-        self.assertTrue(directory.name.startswith(
-            f"vllm-{self.inputs['vllm']['revision'][:12]}-b12x-{self.inputs['b12x']['revision'][:12]}-"
-        ))
-        self.assertNotIn("-b12x-", spark.build_directory(self.promoted_inputs).name)
-        changed = copy.deepcopy(self.inputs)
+        self.assertRegex(
+            directory.name,
+            rf"^vllm-{self.promoted_inputs['vllm']['revision'][:12]}-[0-9a-f]{{8}}$",
+        )
+        changed = copy.deepcopy(self.promoted_inputs)
         changed["cutlass"]["revision"] = "0" * 40
         self.assertNotEqual(directory, spark.build_directory(changed))
 
@@ -80,15 +80,12 @@ class BuildDirectoryTest(unittest.TestCase):
             self.assertEqual((root / "d").stat().st_mode & 0o777, 0o755)
 
 
-class LockWithoutB12xTest(unittest.TestCase):
-    """A lock without B12X (the release after next, experiments/2026-10-26-retire-b12x)
-    builds no B12X project, context, stage or label, and its smoke checks B12X is absent;
-    the promoted lock, which lists B12X, builds as before."""
+class TileLangCoreBuildTest(unittest.TestCase):
+    """TileLang runtime builds directly on runtime-core (or runtime-core-canonical)
+    with only active upstream projects, contexts, stages and labels."""
 
     def setUp(self) -> None:
-        self.lock = spark.read_json("releases/spark-ds41f-1107/upstreams.lock.json")
-        self.without = copy.deepcopy(self.lock)
-        del self.without["sources"]["b12x"]
+        self.lock = spark.read_json("upstreams.lock.json")
 
     def plan(self, lock: dict, max_compile_jobs=None) -> str:
         import argparse
@@ -97,10 +94,7 @@ class LockWithoutB12xTest(unittest.TestCase):
         from unittest import mock
 
         output = io.StringIO()
-        cluster = spark.read_cluster("releases/spark-ds41f-1107/cluster.json", "tp4-ring")
-        if "b12x" not in lock.get("sources", {}):
-            # A profile of a lock without B12X expects no B12X tree label.
-            cluster["container"]["expected_labels"].pop("local.spark-ds41f.b12x.tree", None)
+        cluster = spark.read_cluster("config/cluster.json", "tp4-ring")
         with mock.patch.object(spark, "configuration", return_value=(cluster, None, lock)), \
                 mock.patch.object(spark, "build_problems", return_value=[]), \
                 mock.patch.object(spark, "repository_dirty", return_value=""), \
@@ -110,36 +104,25 @@ class LockWithoutB12xTest(unittest.TestCase):
                                                          max_compile_jobs=max_compile_jobs))
         return output.getvalue()
 
-    def test_inputs_contexts_and_directory_leave_b12x_out(self) -> None:
-        promoted = spark.build_inputs(self.lock)
-        inputs = spark.build_inputs(self.without)
-        self.assertEqual(inputs, {name: value for name, value in promoted.items() if name != "b12x"})
-        self.assertNotIn("b12x", spark.build_projects(inputs))
-        self.assertNotIn("b12x-source", spark.build_contexts(inputs))
-        self.assertIn("b12x-source", spark.build_contexts(promoted))
+    def test_inputs_contexts_and_directory_follow_active_projects(self) -> None:
+        inputs = spark.build_inputs(self.lock)
+        self.assertEqual(spark.build_projects(inputs), ("vllm", "nccl", "tilelang", "tile_kernels", "sparknet"))
         name = spark.build_directory(inputs).name
         self.assertRegex(name, rf"^vllm-{inputs['vllm']['revision'][:12]}-[0-9a-f]{{8}}$")
-        self.assertIn(f"-b12x-{promoted['b12x']['revision'][:12]}-", spark.build_directory(promoted).name)
 
     def test_the_tilelang_runtime_builds_on_the_core_stage(self) -> None:
-        promoted = spark.build_inputs(self.lock)
-        inputs = spark.build_inputs(self.without)
-        self.assertEqual(spark.tilelang_base_stage(promoted), "runtime")
-        self.assertEqual(spark.tilelang_base_stage(inputs), "runtime-core")
-        self.assertEqual(spark.runtime_stage(inputs), spark.runtime_stage(promoted))
-        # Without B12X the image is TileLang's: a lock without either is refused.
+        inputs = spark.build_inputs(self.lock)
+        self.assertEqual(spark.tilelang_base_stage(inputs), "runtime-core-cuda-13-5")
+        self.assertEqual(spark.runtime_stage(inputs), "runtime-tilelang-sparknet")
         bare = {name: value for name, value in inputs.items()
                 if name not in (*spark.OPTIONAL_BUILD_PROJECTS, *spark.INDEPENDENT_BUILD_PROJECTS)}
         with self.assertRaises(SystemExit):
             spark.runtime_stage(bare)
 
-    def test_image_plan_has_no_b12x_context_or_arguments(self) -> None:
-        promoted, without = self.plan(self.lock), self.plan(self.without)
-        for expected in ("TILELANG_BASE_STAGE=runtime ", "--build-context b12x-source=", "B12X_TREE="):
-            self.assertIn(expected, promoted + " ")
-        self.assertIn("TILELANG_BASE_STAGE=runtime-core", without)
-        for absent in ("b12x-source", "B12X_"):
-            self.assertNotIn(absent, without)
+    def test_image_plan_uses_runtime_core_base_stage(self) -> None:
+        rendered = self.plan(self.lock)
+        self.assertIn("TILELANG_BASE_STAGE=runtime-core-cuda-13-5", rendered)
+        self.assertIn("RUNTIME_STAGE=runtime-tilelang-sparknet", rendered)
 
     def test_opt_in_job_cap_covers_nccl_without_changing_default(self) -> None:
         original, capped = self.plan(self.lock), self.plan(self.lock, 2)
@@ -149,32 +132,23 @@ class LockWithoutB12xTest(unittest.TestCase):
         self.assertIn("TILELANG_COMPILE_JOBS=", capped)
         self.assertIn("at most 2; sized from MemAvailable", capped)
 
+    def test_smoke_imports_ds41_modules_cleanly(self) -> None:
+        script = spark.smoke_script(self.lock)
+        compile(script, "smoke", "exec")
+        for expected in ("pkgutil.walk_packages(dsv41.__path__",
+                         "import vllm.models.deepseek_v4_1.nvidia.model",
+                         "import tilelang\n"):
+            self.assertIn(expected, script)
+        self.assertNotIn("vocab_pack", script)
 
-    def test_smoke_imports_no_b12x_module_and_checks_it_is_absent(self) -> None:
-        promoted, without = spark.smoke_script(self.lock), spark.smoke_script(self.without)
-        compile(without, "smoke", "exec")
-        self.assertIn(spark.B12X_MLA_IMPORT, promoted)
-        self.assertNotIn("find_spec", promoted)
-        self.assertNotIn("b12x_mla_sparse", without)
-        self.assertNotIn("b12x_roce_all_reduce", without)
-        for expected in ('find_spec("b12x") is None', "pkgutil.walk_packages(dsv41.__path__",
-                         'name == "b12x" or name.startswith("b12x.")',
-                         "import vllm.models.deepseek_v4_1.nvidia.model", "import tilelang\n"):
-            self.assertIn(expected, without)
-        # every module it imports by name must exist in the tree it smokes (tilelang.vocab_pack did not)
-        self.assertNotIn("vocab_pack", without)
-
-    def test_only_the_b12x_stage_reads_the_b12x_context(self) -> None:
+    def test_runtime_core_prebuilds_native_extensions(self) -> None:
         stages = {}
         for block in (ROOT / "docker/Dockerfile").read_text().split("\nFROM ")[1:]:
             header = block.splitlines()[0]
             code = "\n".join(line for line in block.splitlines() if not line.lstrip().startswith("#"))
             stages[header.split(" AS ")[-1] if " AS " in header else "final"] = code
-        self.assertEqual([name for name, code in stages.items() if "b12x-source" in code], ["runtime"])
-        # runtime-core, or a CUDA toolkit build's re-wired runtime-core (CudaToolkitTest).
-        self.assertTrue(stages["runtime"].startswith("${RUNTIME_CORE_STAGE} AS runtime"))
+        self.assertNotIn("runtime", stages)
         self.assertTrue(stages["runtime-tilelang"].startswith("${TILELANG_BASE_STAGE} AS runtime-tilelang"))
-        self.assertNotIn("b12x", stages["runtime-core"].lower())
         self.assertIn("VLLM_NATIVE_CACHE_DIR=/opt/spark-ds41f/native", stages["runtime-core"])
         self.assertIn("from vllm.model_executor.model_loader.direct_io import _native as direct_native", stages["runtime-core"])
         self.assertIn("from vllm.models.deepseek_v4_1.engram_rows import _native as engram_native", stages["runtime-core"])
@@ -281,26 +255,27 @@ class CudaToolkitTest(unittest.TestCase):
                 added = ["--build-context", context, "--build-arg", "CUDA_STAGE=cuda-13-5",
                          "--build-arg", "RUNTIME_CORE_STAGE=runtime-core-cuda-13-5"]
                 # The same command in the toolkit's build directory, plus its context and stages.
-                expected = [word.replace(plain_dir, toolkit_dir) for word in plain]
+                expected = [
+                    word.replace(plain_dir, toolkit_dir).replace(
+                        "TILELANG_BASE_STAGE=runtime-core",
+                        "TILELANG_BASE_STAGE=runtime-core-cuda-13-5",
+                    )
+                    for word in plain
+                ]
                 at_context = expected.index("--build-arg")
                 at_stage = expected.index("RUNTIME_STAGE=runtime-tilelang-sparknet") - 1
                 expected = (expected[:at_context] + added[:2] + expected[at_context:at_stage]
                             + added[2:] + expected[at_stage:])
                 self.assertEqual(toolkit, expected)
-                # With B12X the TileLang runtime still builds on `runtime`, which starts
-                # from RUNTIME_CORE_STAGE.
-                self.assertIn("TILELANG_BASE_STAGE=runtime", toolkit)
+                self.assertIn("TILELANG_BASE_STAGE=runtime-core-cuda-13-5", toolkit)
 
-    def test_without_b12x_the_tilelang_runtime_builds_on_the_rewired_core(self) -> None:
+    def test_tilelang_runtime_builds_on_the_rewired_core(self) -> None:
         lock = spark.read_json("releases/spark-ds41f-1107/upstreams.lock.json")
-        del lock["sources"]["b12x"]
         self.assertEqual(spark.tilelang_base_stage(spark.build_inputs(lock)), "runtime-core")
         inputs = spark.build_inputs(self.with_toolkit(lock))
         self.assertEqual(spark.tilelang_base_stage(inputs), "runtime-core-cuda-13-5")
         self.assertEqual(spark.cuda_stages(inputs), ("cuda-13-5", "runtime-core-cuda-13-5"))
-        # Promoted 1120 already retires b12x and ships CUDA 13.5 directly.
         promoted = spark.build_inputs(spark.read_json("upstreams.lock.json"))
-        self.assertNotIn("b12x", promoted)
         self.assertEqual(spark.tilelang_base_stage(promoted), "runtime-core-cuda-13-5")
         self.assertEqual(spark.cuda_stages(promoted), ("cuda-13-5", "runtime-core-cuda-13-5"))
 
@@ -436,7 +411,6 @@ class CudaToolkitTest(unittest.TestCase):
         for name in ("vllm-native-builder", "nccl-builder", "tilelang-builder", "sparknet-builder", "runtime-core"):
             self.assertTrue(stages[name].startswith(f"${{CUDA_STAGE}} AS {name}"), name)
         self.assertTrue(stages["runtime-core-cuda-13-5"].startswith("runtime-core AS runtime-core-cuda-13-5"))
-        self.assertTrue(stages["runtime"].startswith("${RUNTIME_CORE_STAGE} AS runtime"))
         self.assertEqual([name for name, code in stages.items() if "cuda-toolkit-debs" in code], ["cuda-13-5"])
         self.assertEqual([name for name, code in stages.items() if "spark-wire-cuda-13-5" in code],
                          ["cuda-13-5", "cuda-13-5-torch-2-16", "runtime-core-cuda-13-5"])
@@ -490,8 +464,7 @@ class TorchWheelsTest(unittest.TestCase):
         return lock
 
     def test_inputs_stages_and_context_follow_the_lock(self) -> None:
-        lock = spark.read_json("releases/spark-ds41f-1107/upstreams.lock.json")
-        del lock["sources"]["b12x"]
+        lock = spark.read_json("releases/spark-ds41f-1120/upstreams.lock.json")
         toolkit_only = self.with_torch(lock)
         del toolkit_only["sources"]["torch"]
         plain = spark.build_inputs(toolkit_only)
@@ -584,13 +557,13 @@ class TorchWheelsTest(unittest.TestCase):
 
 class BuildResourcePolicyTest(unittest.TestCase):
     def test_cap_preserves_cpu_sizing_and_memory_floor(self) -> None:
-        with mock.patch.object(spark.os, "sched_getaffinity", return_value=set(range(24))):
+        with mock.patch.object(spark.os, "sched_getaffinity", return_value=set(range(24)), create=True):
             self.assertEqual(spark.compile_jobs(64), 5)
             self.assertEqual(spark.compile_jobs(64, 2), 2)
             self.assertEqual(spark.compile_jobs(64, 20), 5)
             with self.assertRaises(SystemExit):
                 spark.compile_jobs(63, 1)
-        with mock.patch.object(spark.os, "sched_getaffinity", return_value=set(range(6))):
+        with mock.patch.object(spark.os, "sched_getaffinity", return_value=set(range(6)), create=True):
             self.assertEqual(spark.compile_jobs(96, 2), 1)
 
     def test_invalid_caps_fail_before_build_configuration_or_dispatch(self) -> None:
@@ -638,7 +611,7 @@ class BuildResourcePolicyTest(unittest.TestCase):
                        "require_idle_build_host": None, "available_memory_gib": 96, "smoke_script": "pass"}
             for name, value in returns.items():
                 stack.enter_context(mock.patch.object(spark, name, return_value=value))
-            stack.enter_context(mock.patch.object(spark.os, "sched_getaffinity", return_value=set(range(24))))
+            stack.enter_context(mock.patch.object(spark.os, "sched_getaffinity", return_value=set(range(24)), create=True))
             stack.enter_context(mock.patch.object(spark, "image_labels", side_effect=[None, {"id": "sha256:" + "a" * 64, "labels": labels}]))
             build = stack.enter_context(mock.patch.object(spark, "run_memory_guarded", return_value=90))
             smoke = stack.enter_context(mock.patch.object(spark, "smoke_image"))

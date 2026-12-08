@@ -5,15 +5,15 @@ reference.
 
 Bit for bit (compared as bits): the patch padding and the spatial merge (copies),
 the residual add with RMSNorm, the 2-D RoPE and the bias epilogue's single
-rounding, against torch models of the tower's arithmetic (``_b12x_*``, read from
-the CuTe kernels the port replaced: the same reduction tree, FMAs where libNVVM
-contracts, the same FP32 constants); the GELU and SwiGLU epilogues against
-DeepSeek's reference activations (torch's ``F.gelu``), on every BF16 input.
+rounding, against torch models of the tower's exact kernel arithmetic (``_ref_*``:
+the same reduction tree, FMAs where libNVVM contracts, the same FP32 constants);
+the GELU and SwiGLU epilogues against DeepSeek's reference activations (torch's
+``F.gelu``), on every BF16 input.
 
 Against FP64 references (DeepSeek's ``deepseek_v4/common/vision.py`` math in FP64,
 rounded to BF16 where its modules return BF16), with tolerances no looser than fixed
-ones nor than B12X's own error on the same inputs (``B12X_ERROR``, measured on the
-tower this one replaced): the projections, attention, and the whole tower and aligner
+ones nor than the recorded baseline tower's error on the same inputs
+(``BASELINE_ERROR``): the projections, attention, and the whole tower and aligner
 at grids from 1x1 to the capacity, odd sizes included for the merge padding. Then
 non-finite values (the reference's positions), stale capacity rows, CUDA graph replay,
 the data-parallel runner and declaration coverage.
@@ -80,12 +80,11 @@ REAL = _config(
 SMALL_GRIDS = [(1, 1), (1, 7), (4, 7), (5, 5), (7, 11), (12, 12), (3, 48), (1, 144)]
 REAL_GRIDS = [(1, 1), (5, 7), (13, 17), (24, 24), (1, 576)]
 
-# B12X's error at each FP64 comparison below, on the same inputs: candidate 6's vision
-# test on its image (spark-ds41f experiments/2026-10-25-retire-conditionals,
-# bundles/vision-b12x-error; dgx4, 2026-10-25), which measured both towers. Projections:
-# (worst BF16 steps, values off the correctly rounded); attention: (relative RMS, worst
-# BF16 steps); towers, by width and grid: (ViT, aligner) relative RMS.
-B12X_ERROR = {
+# Recorded baseline error at each FP64 comparison below, on the same inputs.
+# Projections: (worst BF16 steps, values off the correctly rounded); attention:
+# (relative RMS, worst BF16 steps); towers, by width and grid: (ViT, aligner)
+# relative RMS.
+BASELINE_ERROR = {
     "qkv at 1 rows": (0.49664192447845906, 0),
     "wo at 1 rows": (0.49470068153396846, 0),
     "mlp gate/up at 1 rows": (0.49794636391807, 0),
@@ -252,11 +251,11 @@ def _max_ulps(out: torch.Tensor, ref: torch.Tensor, floor) -> float:
     return ((out.double() - ref).abs() / (_bf16_ulp(ref) + floor)).max().item()
 
 
-# --- B12X's arithmetic, as torch ----------------------------------------------------
+# --- Exact kernel arithmetic, as torch ---------------------------------------------
 
 
-def _b12x_rmsnorm(x: torch.Tensor, weight: torch.Tensor, fused: bool = True):
-    """B12X's grouped RMSNorm (one stream, not zero-centered, eps 1e-6) in its
+def _ref_rmsnorm(x: torch.Tensor, weight: torch.Tensor, fused: bool = True):
+    """Grouped RMSNorm (one stream, not zero-centered, eps 1e-6) in exact tree
     order: thread ``t`` of 256 adds the squares of columns ``t, t + 256, ...``
     (``fused``: by FMA, as libNVVM contracts ``square_sum += value * value``), a
     butterfly over each warp's lanes, the eight warp sums in one warp's butterfly,
@@ -284,7 +283,7 @@ def _b12x_rmsnorm(x: torch.Tensor, weight: torch.Tensor, fused: bool = True):
 
 
 def _inv_freq(config) -> torch.Tensor:
-    """B12X's FP32 inverse frequencies (computed on the CPU, as its workspace)."""
+    """FP32 inverse frequencies (computed on the CPU)."""
     dim = config.vision_dim // config.vision_n_heads
     inv = 1.0 / (
         config.vision_rope_theta
@@ -293,8 +292,8 @@ def _inv_freq(config) -> torch.Tensor:
     return inv.to(DEVICE)
 
 
-def _b12x_rope(qkv, height, width, inv_freq, heads, form: str = "left"):
-    """B12X's 2-D split-half RoPE of q and k in ``qkv``: pair ``j`` of a head rotates
+def _ref_rope(qkv, height, width, inv_freq, heads, form: str = "left"):
+    """2-D split-half RoPE of q and k in ``qkv``: pair ``j`` of a head rotates
     by ``float(position) * inv_freq[j % (dim / 4)]`` (the row for ``j < dim / 4``,
     else the column), ``cosf``/``sinf`` of that FP32 product. ``form`` is how
     ``q0 * cos + sign * q1 * sin`` rounds: ``left`` (the left product fused, as
@@ -460,18 +459,18 @@ def _add_norm(width, x, branch, weight):
 @pytest.mark.parametrize("config", [SMALL, REAL], ids=["narrow", "v41"])
 @pytest.mark.parametrize("rows", [1, 3, 257])
 @pytest.mark.parametrize("add", [False, True])
-def test_add_norm_is_b12x_arithmetic(config, rows, add):
+def test_add_norm_is_exact_kernel_arithmetic(config, rows, add):
     width = config.vision_dim
     x = _randn(rows, width, seed=rows, scale=3.0)
     branch = _randn(rows, width, seed=rows + 1, scale=2.0) if add else None
     weight = _norm_weight(width, seed=rows)
-    weight[3] = -0.0  # B12X's (0 + weight) turns it positive
+    weight[3] = -0.0  # (0 + weight) turns -0.0 positive
     summed, out = _add_norm(width, x, branch, weight)
     total = x
     if add:
         total = (x.float() + branch.float()).bfloat16()
         _assert_bits(summed, total, "residual sum")
-    _assert_bits(out, _b12x_rmsnorm(total, weight), "normalized rows")
+    _assert_bits(out, _ref_rmsnorm(total, weight), "normalized rows")
     # DeepSeek's FP64 norm of the same rounded sum: within one BF16 step.
     ref = _norm64(total, weight)
     assert _max_ulps(out, ref, 0.0) <= 1.0
@@ -498,7 +497,7 @@ def test_add_norm_nonfinite_like_the_reference():
 
 @pytest.mark.parametrize("config", [SMALL, REAL], ids=["narrow", "v41"])
 @pytest.mark.parametrize("height, width", [(1, 1), (3, 5), (5, 3), (7, 11), (24, 24)])
-def test_rope_is_b12x_arithmetic(config, height, width):
+def test_rope_is_exact_kernel_arithmetic(config, height, width):
     heads, hidden = config.vision_n_heads, config.vision_dim
     rows = height * width
     kernel = vision.resolve(vision.rope_call(heads, hidden // heads))
@@ -509,7 +508,7 @@ def test_rope_is_b12x_arithmetic(config, height, width):
     qkv = _randn(rows, 3 * hidden, seed=rows + hidden, scale=4.0)
     buffer[:rows] = qkv
     kernel(buffer[:rows], inv, width)
-    _assert_bits(buffer[:rows], _b12x_rope(qkv, height, width, inv, heads), "rope")
+    _assert_bits(buffer[:rows], _ref_rope(qkv, height, width, inv, heads), "rope")
     _assert_bits(buffer[:rows, 2 * hidden :], qkv[:, 2 * hidden :], "v moved")
     assert bool(buffer[rows:].isnan().all()), "rows past the call were written"
     # DeepSeek's FP64 rotation (true cos and sin of the exact angle): within one
@@ -553,7 +552,7 @@ def test_rope_nonfinite_like_the_reference():
     qkv[7, hidden + 64 + 40] = INF  # k head 1, second half
     poisoned = qkv.clone()
     kernel(poisoned, inv, width)
-    model = _b12x_rope(qkv, height, width, inv, heads)
+    model = _ref_rope(qkv, height, width, inv, heads)
     assert_same_nonfinite(poisoned, model)
     assert_finite_equal(poisoned, model)
     assert_other_rows_equal(poisoned, clean, [2, 7])
@@ -578,15 +577,15 @@ def _projection_error(out, a, weight, bias):
 def _check_projection(name, ours):
     """Ours within one BF16 step of the reference (plus accumulation noise), and off
     the correctly rounded value no more often than for 1% of the outputs nor than
-    B12X (1.5x), plus four values for sampling noise."""
+    the recorded baseline (1.5x), plus four values for sampling noise."""
     error, off, total = ours
-    b12x_error, b12x_off = B12X_ERROR[name]
+    base_error, base_off = BASELINE_ERROR[name]
     message = (
         f"{name}: ours {error:.3f} steps, {off} of {total} off; "
-        f"B12X {b12x_error:.3f} steps, {b12x_off} off"
+        f"baseline {base_error:.3f} steps, {base_off} off"
     )
     assert error <= 1.0, message
-    assert off <= min(0.01 * total, 1.5 * b12x_off) + 4, message
+    assert off <= min(0.01 * total, 1.5 * base_off) + 4, message
 
 
 def _projection_cases(vit, aligner, rows: int):
@@ -824,7 +823,7 @@ def _mlp_activated(vit, x: torch.Tensor) -> torch.Tensor:
 
 @pytest.mark.parametrize("rows", [1, 33, 144])
 def test_swiglu_epilogue_against_the_reference(small, rows):
-    """SwiGLU of the rounded gate/up, as the reference rounds them. ``__expf`` (B12X's
+    """SwiGLU of the rounded gate/up, as the reference rounds them. ``__expf`` (device
     fast exponential) and its reciprocal may move SiLU's last FP32 bits, so a SiLU
     may round to the neighbouring BF16 value; times ``up`` and rounded again, that
     is at most two BF16 steps, and rare."""
@@ -865,8 +864,8 @@ def _split64(qkv: torch.Tensor, heads: int):
 
 @pytest.mark.parametrize("rows", [1, 77, 300, 576])
 def test_attention_against_fp64(real, rows):
-    """Relative RMS error at most 2^-8 and 1.25x B12X's, and the worst element at most
-    one BF16 step past B12X's worst (FP64 softmax attention, in BF16 steps of the
+    """Relative RMS error at most 2^-8 and 1.25x baseline's, and the worst element at most
+    one BF16 step past baseline's worst (FP64 softmax attention, in BF16 steps of the
     reference plus 2^-12 of its RMS)."""
     vit, _ = real
     heads = REAL.vision_n_heads
@@ -875,10 +874,10 @@ def test_attention_against_fp64(real, rows):
     floor = 2.0**-12 * ref.square().mean().sqrt()
     out = _attention(vit, qkv)
     ours = (_relative(out, ref), _max_ulps(out, ref, floor))
-    theirs = B12X_ERROR[f"attention at {rows} rows"]
+    theirs = BASELINE_ERROR[f"attention at {rows} rows"]
     message = (
         f"{rows} rows: ours {ours[0]:.3e} relative, {ours[1]:.2f} steps; "
-        f"B12X {theirs[0]:.3e} relative, {theirs[1]:.2f} steps"
+        f"baseline {theirs[0]:.3e} relative, {theirs[1]:.2f} steps"
     )
     assert ours[0] <= min(2.0**-8, 1.25 * theirs[0]), message
     assert ours[1] <= theirs[1] + 1.0, message
@@ -924,10 +923,10 @@ def _tower_case(vit, aligner, height, width, seed):
     vit_ref = _vit_reference(vit, patches, height, width)
     aligner_ref = _aligner_reference(aligner, encoded, height, width)
     ours = (_relative(encoded, vit_ref), _relative(aligned, aligner_ref))
-    theirs = B12X_ERROR[f"tower {vit.config.vision_dim} {height}x{width}"]
+    theirs = BASELINE_ERROR[f"tower {vit.config.vision_dim} {height}x{width}"]
     message = (
         f"{height}x{width}: ViT {ours[0]:.3e}, aligner {ours[1]:.3e} relative to FP64; "
-        f"B12X {theirs[0]:.3e}, {theirs[1]:.3e}"
+        f"baseline {theirs[0]:.3e}, {theirs[1]:.3e}"
     )
     # Both round the same activations to BF16; their errors come from FP32
     # accumulation orders and attention, so ours may differ by sampling noise.

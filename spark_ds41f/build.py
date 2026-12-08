@@ -284,10 +284,6 @@ BUILD_ROOT = ROOT / ".work/build"
 # directories are re-prepared.
 BUILD_LAYOUT = 2
 BUILD_PROJECTS = ("vllm", "nccl")
-# Built while the lock lists it: B12X, which spark-ds41f-1025's lock and earlier
-# ones list. A lock without it builds an image without B12X (the TileLang runtime
-# on Dockerfile stage runtime-core).
-LEGACY_BUILD_PROJECTS = ("b12x",)
 # Built only when the lock lists them (the TileLang kernel backend); each adds
 # its own <name>-source context.
 OPTIONAL_BUILD_PROJECTS = ("tilelang", "tile_kernels")
@@ -327,7 +323,7 @@ TORCH_LINE = re.compile(
 NCCL_VERSION_CODE = 23007
 NCCL_TAG = re.compile(r"^refs/tags/v(?P<major>[0-9]+)\.(?P<minor>[0-9]+)\.(?P<patch>[0-9]+)-[0-9]+$")
 # The projects a lock may list or leave out, each with a <name>-source context.
-LISTED_BUILD_PROJECTS = (*LEGACY_BUILD_PROJECTS, *OPTIONAL_BUILD_PROJECTS, *INDEPENDENT_BUILD_PROJECTS)
+LISTED_BUILD_PROJECTS = (*OPTIONAL_BUILD_PROJECTS, *INDEPENDENT_BUILD_PROJECTS)
 # git am with a fixed committer and committer date reproduces the recorded
 # patch heads byte for byte.
 PATCH_COMMITTER = ("Christopher Owen", "3221756+christopherowen@users.noreply.github.com")
@@ -347,45 +343,31 @@ import torch
 
 assert torch.cuda.is_available()
 print("device", torch.cuda.get_device_name(0), torch.cuda.get_device_capability(0))
-import vllm.distributed.device_communicators.b12x_roce_all_reduce  # noqa: F401
 import vllm.models.deepseek_v4_1.nvidia.dspark  # noqa: F401
 import vllm.models.deepseek_v4_1.nvidia.model  # noqa: F401
 import vllm.models.deepseek_v4_1.nvidia.vl_model  # noqa: F401
-import vllm.v1.attention.backends.mla.b12x_mla_sparse  # noqa: F401
 from vllm.models.deepseek_v41 import DeepseekV41ForCausalLM
 
 print("DS4.1 SM12x class:", DeepseekV41ForCausalLM.__module__)
 assert DeepseekV41ForCausalLM.__module__.startswith("vllm.models.deepseek_v4_1")
 print("GPU import smoke passed")
 """
-# A TileLang-only vLLM series (kernel_backend.TILELANG_ONLY) deletes B12X's RoCE
-# collectives with the kernel-family switch.
-B12X_ROCE_IMPORT = "import vllm.distributed.device_communicators.b12x_roce_all_reduce  # noqa: F401\n"
-B12X_MLA_IMPORT = "import vllm.v1.attention.backends.mla.b12x_mla_sparse  # noqa: F401\n"
-# An image whose lock does not list B12X: the package must be absent, and every DS4.1
-# module imports without it and loads no B12X module. (It named one module,
-# tilelang.vocab_pack, which no B12X-free series has: candidate-55's #1096 moves the
-# packed head off B12X in place.)
-WITHOUT_B12X_SMOKE = """\
-import importlib
-import importlib.util
-import pkgutil
-import sys
 
-assert importlib.util.find_spec("b12x") is None, "B12X is installed"
+ISOLATION_SMOKE = """\
+import importlib
+import pkgutil
+
 import vllm.models.deepseek_v4_1 as dsv41
 
 names = sorted(info.name for info in pkgutil.walk_packages(dsv41.__path__, dsv41.__name__ + "."))
 for name in names:
     importlib.import_module(name)
-loaded = sorted(name for name in sys.modules if name == "b12x" or name.startswith("b12x."))
-assert not loaded, loaded
-print(f"B12X is not installed; the {len(names)} DS4.1 modules import without it")
+print(f"the {len(names)} DS4.1 modules import cleanly")
 """
 
 
 def build_projects(sources: dict) -> tuple[str, ...]:
-    """The required projects, then each the lock or inputs list (B12X, TileLang, sparknet)."""
+    """The required projects, then each listed optional project (TileLang, sparknet)."""
     return BUILD_PROJECTS + tuple(name for name in LISTED_BUILD_PROJECTS if name in sources)
 
 
@@ -541,15 +523,13 @@ def nccl_version_code(inputs: dict) -> int:
     return int(match["major"]) * 10000 + int(match["minor"]) * 100 + int(match["patch"])
 
 
-def runtime_stage(inputs: dict) -> str | None:
-    """The Dockerfile stage the image ends with; None keeps the B12X runtime."""
-    if "b12x" not in inputs and "tilelang" not in inputs:
-        raise SystemExit("an image without B12X is the TileLang runtime; the lock must list the TileLang sources")
+def runtime_stage(inputs: dict) -> str:
+    """The Dockerfile stage the image ends with."""
+    if "tilelang" not in inputs:
+        raise SystemExit("the runtime image requires the TileLang sources in its upstreams lock")
     if "sparknet" in inputs:
-        if "tilelang" not in inputs:
-            raise SystemExit("sparknet is installed on the TileLang runtime; the lock must list the TileLang sources")
         return "runtime-tilelang-sparknet"
-    return "runtime-tilelang" if "tilelang" in inputs else None
+    return "runtime-tilelang"
 
 
 def final_stage(cluster: dict, stage: str | None) -> str | None:
@@ -566,11 +546,9 @@ def final_stage(cluster: dict, stage: str | None) -> str | None:
 
 
 def tilelang_base_stage(inputs: dict) -> str:
-    """The Dockerfile stage the TileLang runtime builds on: B12X's while the lock lists it,
-    runtime-core-canonical when the lock uses spark_ds41 on a native CUDA/prebuilt vLLM base,
-    else runtime-core (re-wired for the lock's CUDA toolkit when it lists one)."""
-    if "b12x" in inputs:
-        return "runtime"
+    """The Dockerfile stage the TileLang runtime builds on: runtime-core-canonical
+    when the lock uses spark_ds41 on a native CUDA/prebuilt vLLM base, else
+    runtime-core (re-wired for the lock's CUDA toolkit when it lists one)."""
     if "spark_ds41" in inputs and inputs.get("vllm", {}).get("prebuilt_native"):
         return "runtime-core-canonical"
     stages = cuda_stages(inputs)
@@ -593,14 +571,12 @@ def missing_patches(source: dict) -> list[str]:
 
 
 def smoke_script(upstreams: dict) -> str:
-    """The GPU import smoke, extended for an image with the TileLang sources; for a lock
-    without B12X (a TileLang image), it imports no B12X module and checks B12X is absent."""
+    """The GPU import smoke for an image built from the lock's TileLang sources."""
     if "tilelang" not in upstreams["sources"]:
         return SMOKE_SCRIPT
     version = upstreams["sources"]["tilelang"]["version"]
     manifest = read_json(upstreams["source_manifest"])
     capabilities = manifest["vllm"].get("capabilities", [])
-    b12x = "b12x" in upstreams["sources"]
     has_spark_ds41 = "spark_ds41" in upstreams["sources"]
     if has_spark_ds41:
         spark_ver = upstreams["sources"]["spark_ds41"]["version"]
@@ -645,10 +621,6 @@ def smoke_script(upstreams: dict) -> str:
             )
         return script
     script = SMOKE_SCRIPT
-    if kernel_backend.TILELANG_ONLY in capabilities or not b12x:
-        script = script.replace(B12X_ROCE_IMPORT, "")
-    if not b12x:
-        script = script.replace(B12X_MLA_IMPORT, "")
     script += (
         "import importlib.metadata\n\n"
         "import tilelang\n"
@@ -668,8 +640,7 @@ def smoke_script(upstreams: dict) -> str:
             "print(\"sparknet proxy ABI\", load().roce_abi_version())\n"
             "print(\"sparknet import smoke passed\")\n"
         )
-    if not b12x:
-        script += WITHOUT_B12X_SMOKE
+    script += ISOLATION_SMOKE
     return script
 
 
@@ -1104,11 +1075,9 @@ def build_inputs(upstreams: dict, parts: list[str] | None = None) -> dict:
 
 
 def build_directory(inputs: dict) -> Path:
-    """One directory per set of build inputs: same lock, same directory (a lock that
-    lists B12X keeps the name it always had)."""
+    """One directory per set of build inputs: same lock, same directory."""
     digest = hashlib.sha256(json.dumps(inputs, sort_keys=True).encode()).hexdigest()
-    b12x = f"-b12x-{inputs['b12x']['revision'][:12]}" if "b12x" in inputs else ""
-    return BUILD_ROOT / f"vllm-{inputs['vllm']['revision'][:12]}{b12x}-{digest[:8]}"
+    return BUILD_ROOT / f"vllm-{inputs['vllm']['revision'][:12]}-{digest[:8]}"
 
 
 def project_problems(source: Path, record: dict) -> list[str]:

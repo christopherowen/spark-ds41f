@@ -3,10 +3,6 @@
  * SPDX-FileCopyrightText: Copyright contributors to the vLLM project
  *
  * Whether a pointer range lies in CUDA device allocations of one device.
- *
- * Ported from local-inference-lab/b12x b12x/loader/_cuda_range.h at 236ddff04a5f
- * (Apache-2.0). Changed: the include guard's name, and external dma-buf device
- * mappings under CUDA 13.5 forward compatibility.
  */
 #ifndef VLLM_DIRECT_IO_CUDA_RANGE_H
 #define VLLM_DIRECT_IO_CUDA_RANGE_H

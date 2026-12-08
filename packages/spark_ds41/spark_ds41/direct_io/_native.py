@@ -8,11 +8,6 @@ It needs the Python and CUDA headers (``CUDA_HOME``, default /usr/local/cuda), t
 runtime and driver libraries, and liburing with pkg-config. It is built on first use
 into ``$XDG_CACHE_HOME/vllm/direct_io/<digest>``, where the digest covers the C sources
 and the build identity, so a changed source rebuilds.
-
-Ported from local-inference-lab/b12x b12x/loader/_native.py at 236ddff04a5f
-(Apache-2.0). Changed: liburing is required, the cache directory and module name are
-vLLM's, and the build identity no longer names the PyTorch version (the helper does
-not link it).
 """
 
 import functools

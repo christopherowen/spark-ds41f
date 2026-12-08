@@ -8,7 +8,7 @@ usage:
   release_tests.py bundle MANIFEST.json IMAGE BUNDLE_DIR LABEL
 
 ``select`` lists the DeepSeek V4.1 Flash deployment's test files: those of its stack, by path
-(DeepSeek V4.1, TileLang, B12X, Engram, DSpark and the DFlash base it uses, CED, kernel
+(DeepSeek V4.1, TileLang, Engram, DSpark and the DFlash base it uses, CED, kernel
 preparation and startup, the JIT monitor, RoCE collectives), and every test file the release's
 patch series (BASE..HEAD) adds or changes. Each file records why it was selected. Upstream
 tests outside the stack are not this deployment's to run.
@@ -40,7 +40,7 @@ ROOT = HERE.parent
 CONFIG = ROOT / "config/release-tests.json"
 PACKAGE_TESTS = ROOT / "packages/spark_ds41/tests"
 STACK = re.compile(
-    r"v4_1|v41|ds41|deepseek_v4|b12x|tilelang|engram|dspark|dflash|dfly|test_ced|_ced_|"
+    r"v4_1|v41|ds41|deepseek_v4|tilelang|engram|dspark|dflash|dfly|test_ced|_ced_|"
     r"startup_rendezvous|prepare_kernels|jit_monitor|sparknet|roce_|_roce",
     re.IGNORECASE,
 )

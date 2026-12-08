@@ -47,7 +47,7 @@ ALLOWED = {
     "str | LayerName",
 }
 
-_VLLM_INTEGRATION_MARKERS = ("spark_ds41", "tilelang", "sparknet", "b12x")
+_VLLM_INTEGRATION_MARKERS = ("spark_ds41", "tilelang", "sparknet")
 
 
 def _annotation(node):

@@ -1195,23 +1195,19 @@ class OverlayTest(unittest.TestCase):
 
 
 class KernelLabTest(unittest.TestCase):
-    CANDIDATE = {"image": "img:tag", "env": {"B12X_AUTOTUNE": "0"}, "argv": ["/r/replay.py", "/cap"],
+    CANDIDATE = {"image": "img:tag", "env": {"TILELANG_AUTOTUNE": "0"}, "argv": ["/r/replay.py", "/cap"],
                  "mounts": [["~/captures", "/cap"]], "source_root": "/opt/spark3/candidate"}
 
     def test_overlay_files_mount_at_the_candidate_tree(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             bundle = Path(directory)
-            target = bundle / "overlay" / "b12x" / "norm" / "mhc" / "_kernels.py"
-            target.parent.mkdir(parents=True)
-            target.write_text("")
-            vllm = bundle / "overlay" / "vllm" / "models" / "deepseek_v4_1" / "b12x_layers.py"
+            vllm = bundle / "overlay" / "vllm" / "models" / "deepseek_v4_1" / "tilelang_layers.py"
             vllm.parent.mkdir(parents=True)
             vllm.write_text("")
             command = lab.bundle_command(bundle, self.CANDIDATE, bundle / "out")
         joined = " ".join(command)
-        self.assertIn(":/opt/spark3/candidate/b12x/b12x/norm/mhc/_kernels.py:ro", joined)
-        self.assertIn(":/opt/spark3/candidate/vllm/vllm/models/deepseek_v4_1/b12x_layers.py:ro", joined)
-        self.assertIn("B12X_AUTOTUNE=0", command)
+        self.assertIn(":/opt/spark3/candidate/vllm/vllm/models/deepseek_v4_1/tilelang_layers.py:ro", joined)
+        self.assertIn("TILELANG_AUTOTUNE=0", command)
         self.assertEqual(command[-3:], ["img:tag", "/r/replay.py", "/cap"])
 
     def test_display_carveout_bundles_do_not_mount_drm_card(self) -> None:
@@ -1781,7 +1777,7 @@ class SourceRootTest(unittest.TestCase):
     after the rename, /opt/spark3/candidate in the images before it."""
 
     def inspect(self, root: str):
-        env = [f"PYTHONPATH={root}/vllm:{root}/b12x", "PATH=/usr/bin"]
+        env = [f"PYTHONPATH={root}/vllm", "PATH=/usr/bin"]
         return mock.patch.object(lab.subprocess, "run",
                                  return_value=subprocess.CompletedProcess([], 0, json.dumps(env) + "\n", ""))
 
@@ -1799,7 +1795,7 @@ class SourceRootTest(unittest.TestCase):
             with self.subTest(root=root):
                 command = self.command({}, root)
                 self.assertTrue(any(arg.endswith(f":{root}/vllm/vllm/models/x.py:ro") for arg in command))
-                self.assertEqual(command[command.index("-w") + 1], f"{root}/b12x")
+                self.assertEqual(command[command.index("-w") + 1], f"{root}/vllm")
                 relative = self.command({"workdir": "vllm"}, root)
                 self.assertEqual(relative[relative.index("-w") + 1], f"{root}/vllm")
         # A bundle recorded with an absolute directory keeps it.

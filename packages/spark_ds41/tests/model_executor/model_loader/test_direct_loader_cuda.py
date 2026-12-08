@@ -5,8 +5,6 @@ destinations, padding and neighbours untouched, bounded alignment and scratch,
 ownership of retained views, failures without buffered retries, and the loader's
 routing into CUDA parameters with the weight digest of a Torch copy.
 
-Ported from local-inference-lab/b12x tests/loader/test_direct.py and
-tests/loader/test_vllm.py at 236ddff04a5f (Apache-2.0), for the bounce ring only.
 O_DIRECT needs a real filesystem (not tmpfs or overlayfs): the checkpoints are
 written under DIRECT_IO_TEST_DIR, /cache/direct-io-test by default (the fleet's
 cache mount). Needs the native helper's build tools (direct_io/_native.py).

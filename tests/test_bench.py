@@ -309,14 +309,17 @@ class ReferenceShapeTest(unittest.TestCase):
             (["transport", "kernel_backend"], []),
         )
         # Reports before r5p record neither the node map nor the transport, and
-        # those before r6 no kernel_backend, which means B12X.
-        self.assertEqual(spark.bench_shape({}), {"nodes": None, "transport": None, "kernel_backend": "b12x"})
+        # those before r6 omit kernel_backend.
+        self.assertEqual(spark.bench_shape({}), {"nodes": None, "transport": None, "kernel_backend": None})
         name = "experiments/2026-10-05-tilelang-r6/r5p/cluster-64k.json"
-        b12x, nodes = self.profile(name)
-        b12x["promoted_baseline"] = "2026-10-02-karmic-kraken-r5o-64k"
-        status, output = self.bench(name, b12x, nodes, "--report", self.report(b12x, nodes))
+        older, nodes = self.profile(name)
+        older["promoted_baseline"] = "2026-10-02-karmic-kraken-r5o-64k"
+        status, output = self.bench(name, older, nodes, "--report", self.report(older, nodes))
         self.assertEqual(status, 0)
-        self.assertIn(f"WARN: cannot compare nodes, transport with reference {self.OLD_REFERENCE}: not recorded\n", output)
+        self.assertIn(
+            f"WARN: cannot compare nodes, transport, kernel_backend with reference {self.OLD_REFERENCE}: not recorded\n",
+            output,
+        )
         self.assertNotIn("ERROR", output)
 
     def test_doctor_checks_a_named_reference(self) -> None:
@@ -330,9 +333,20 @@ class ReferenceShapeTest(unittest.TestCase):
         cluster["benchmark_reference"] = self.OLD_REFERENCE
         problems = spark.benchmark_reference_problems(cluster, nodes)
         self.assertEqual(spark.split_findings(problems), (
-            [f"benchmark_reference {self.OLD_REFERENCE} was measured with kernel_backend b12x; "
+            [],
+            [f"benchmark_reference {self.OLD_REFERENCE} does not record nodes, transport, kernel_backend; "
+             "bench cannot check them"],
+        ))
+        with mock.patch.object(
+            spark,
+            "reference_identity",
+            return_value={"topology": nodes, "transport": "oneshot-ring4", "kernel_backend": "triton"},
+        ):
+            mismatch = spark.benchmark_reference_problems(cluster, nodes)
+        self.assertEqual(spark.split_findings(mismatch), (
+            [f"benchmark_reference {self.OLD_REFERENCE} was measured with kernel_backend triton; "
              "this profile has kernel_backend tilelang"],
-            [f"benchmark_reference {self.OLD_REFERENCE} does not record nodes, transport; bench cannot check them"],
+            [],
         ))
         cluster["benchmark_reference"] = "manifests/benchmarks/missing.json"
         self.assertEqual(

@@ -332,7 +332,7 @@ def test_project_head_greedy_pairs_borrows_workspace_and_reuses_layer_scratch(
 
 @pytest.mark.parametrize("n,k", [(512, 256), (2500, 512), (32320, 5120)])
 @pytest.mark.parametrize("in_place", [False, True])
-def test_tilelang_pack_bf16_weight_round_trips_and_matches_b12x(n, k, in_place):
+def test_tilelang_pack_bf16_weight_round_trips(n, k, in_place):
     weight = _head(n, k, seed=n + k + 41)
     weight[0, :7] = torch.tensor(
         [0.0, -0.0, 1e-30, 3.0, -2.5, 1e-7, 6e-39], dtype=torch.bfloat16, device=DEVICE
@@ -344,17 +344,8 @@ def test_tilelang_pack_bf16_weight_round_trips_and_matches_b12x(n, k, in_place):
     unpacked = unpack_bf16_weight(packed)
     assert torch.equal(unpacked.view(torch.int16), original.view(torch.int16))
 
-    b12x_packed_mod = pytest.importorskip("b12x.gemm.packed_bf16_vocab_projection")
-    ref = b12x_packed_mod.pack(original.clone(), in_place=False)
-    assert packed.exponent_base == ref.exponent_base
-    assert packed.exceptions == ref.exceptions
-    assert torch.equal(packed.values, ref.values)
-    assert torch.equal(packed.row_offsets, ref.row_offsets)
-    assert torch.equal(packed.exception_rows, ref.exception_rows)
-    assert torch.equal(packed.exception_entries, ref.exception_entries)
 
-
-def test_packed_bf16_lm_head_method_tilelang_without_b12x(monkeypatch):
+def test_packed_bf16_lm_head_method_tilelang(monkeypatch):
     from vllm.config import KernelConfig, VllmConfig, set_current_vllm_config
     from spark_ds41.worker.packed_bf16 import (
         PackedBf16LmHeadMethod,

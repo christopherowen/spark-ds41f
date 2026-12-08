@@ -127,7 +127,7 @@ def _e2m1_rne(x):
 
 
 def _quantize_mxfp4(x):
-    """B12X's MXFP4 quantizer: UE8M0 ``pow2_ceil(amax * fp32(1/6))``, RNE values."""
+    """Reference MXFP4 quantizer: UE8M0 ``pow2_ceil(amax * fp32(1/6))``, RNE values."""
     groups = x.float().reshape(*x.shape[:-1], INDEX_DIM // SF_BLOCK, SF_BLOCK)
     amax = groups.abs().amax(-1).clamp_min(6.0 * 2.0**-126)
     bits = (amax * torch.tensor(1.0 / 6.0, dtype=torch.float32)).view(torch.int32)

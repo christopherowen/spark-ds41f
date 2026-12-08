@@ -24,17 +24,6 @@
       "recorded_base_digest": "sha256:3cf14c52765a0f0c2f09035e05fa79e1e4b2f9788b64afa90fa41c1ff12d29cf",
       "role": "CUDA 13.0.2 and vLLM runtime base"
     },
-    "b12x": {
-      "kind": "git",
-      "upstream": "https://github.com/local-inference-lab/b12x.git",
-      "contribution_remote": null,
-      "tracking_ref": "refs/heads/integration/karmic-kraken-beta",
-      "revision": "236ddff04a5f5064084b46464800b70b34ec7d8c",
-      "revision_url": "https://github.com/local-inference-lab/b12x/commit/236ddff04a5f5064084b46464800b70b34ec7d8c",
-      "applied_upstream_commits": [],
-      "role": "the checkpoint loader (--load-format b12x) and the modules vLLM still imports; no B12X kernel runs in serving. The repository is archived and continues in FlashInfer (flashinfer/experimental/b12x), and this is its last commit",
-      "patch_series": "experiments/2026-10-08-lil-rebase/b12x/series"
-    },
     "nccl": {
       "kind": "git",
       "upstream": "https://github.com/NVIDIA/nccl.git",
@@ -70,7 +59,7 @@
       "upstream": "https://pypi.org/project/nvidia-cutlass-dsl/4.7.1/",
       "version": "4.7.1",
       "lockfile": "requirements/cutlass-dsl-aarch64.txt",
-      "role": "CuTe DSL compiler and CUDA 12/13 runtime libraries; required at 4.7.1 by vLLM and at >=4.7 by quack-kernels, used by B12X (pin moved by patch 0002), FlashInfer and the cuDNN frontend"
+      "role": "CuTe DSL compiler and CUDA 12/13 runtime libraries; required at 4.7.1 by vLLM and at >=4.7 by quack-kernels, FlashInfer and the cuDNN frontend"
     },
     "model": {
       "kind": "huggingface",
@@ -138,7 +127,7 @@
       "observed_revision": "58d929c517d5a3655403f6145f13cb0ea784d08f",
       "observed_tag": "v14",
       "added_to_watchlist": "2026-09-24",
-      "role": "native DeepSeek V4.1 Flash runtime with an RTX coordinator and DGX Spark expert workers; verification-cycle and host-synchronization mechanisms, dSpark policy, and A/B release methodology; not a vLLM/B12X source"
+      "role": "native DeepSeek V4.1 Flash runtime with an RTX coordinator and DGX Spark expert workers; verification-cycle and host-synchronization mechanisms, dSpark policy, and A/B release methodology; not a vLLM source"
     },
     "cudafast_qwen38_engine": {
       "kind": "git-watch",

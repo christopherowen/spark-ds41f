@@ -14,9 +14,9 @@
       "patch_series": "experiments/2026-10-26-spark-ds41f-candidate/candidate-80/vllm/series",
       "prebuilt_native": true,
       "patch_count": 15,
-      "patch_head": "de53e10630c794775dca0bd3bccef71a1203fcb7",
-      "expected_tree": "41445f343acb63287688ece5b69d6e0d208c73ae",
-      "patchset_sha256": "a26d43fcb8c435c617cc0ce623afd20329078951d5b44224a9d0616a9703e55c"
+      "patch_head": "6b860de7b6d413c4f35f1054324a24c6c677b199",
+      "expected_tree": "2fa5700b2ef53e14df5bacfa4f22abe6fb7d5d87",
+      "patchset_sha256": "463ab621884b5e798f55369d4bd1ae22995e88c1b42c2bc1616b0ef3403193a3"
     },
     "vllm_base_image": {
       "kind": "oci",
@@ -30,7 +30,7 @@
       "kind": "local",
       "path": "packages/spark_ds41",
       "version": "0.1.0",
-      "expected_tree": "f3939a2348c51f45ca0db3cec5e7d9d5fefa5cf743378d7fcdd392382259cf1a",
+      "expected_tree": "45c8877bb1254cfdfaf0d77a90ef29e5bc17e21b602fb0f2749d844d1d4a4441",
       "role": "standalone Spark DS4.1 runtime wheel (TileLang kernels, DSpark, direct io_uring loader, O13 pool, display carve-out, GLP, scheduler, sampling)",
       "upstream": "https://github.com/christopherowen/spark-ds41f.git",
       "tree_digest": "d376c5f1d32969757eb2826df0ce15325747f358107a84f5ab4e94c83bb027e1"
@@ -124,7 +124,7 @@
       "observed_revision": "58d929c517d5a3655403f6145f13cb0ea784d08f",
       "observed_tag": "v14",
       "added_to_watchlist": "2026-09-24",
-      "role": "native DeepSeek V4.1 Flash runtime with an RTX coordinator and DGX Spark expert workers; verification-cycle and host-synchronization mechanisms, dSpark policy, and A/B release methodology; not a vLLM/B12X source"
+      "role": "native DeepSeek V4.1 Flash runtime with an RTX coordinator and DGX Spark expert workers; verification-cycle and host-synchronization mechanisms, dSpark policy, and A/B release methodology; not a vLLM/TileLang source"
     },
     "cudafast_qwen38_engine": {
       "kind": "git-watch",

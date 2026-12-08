@@ -39,8 +39,8 @@ prefill on `TP1`/`TP2`), `GLP-27 alpha=2.0` with `0.3/0.95` weightless defaults,
 empty-index-slice decode RoPE (`0868`), and `~35 s` faster warm startup (`+78.5 s`).
 [Release history](#release-history) has what each release changed and measured.
 
-The promoted kernel family is **TileLang** (the only kernel family in the image;
-B12X was retired in `vLLM 0802` / #1096): TileLang kernels for SM121 (`CUDA 13.5.37`),
+The promoted kernel family is **TileLang** (the only kernel family in the image):
+TileLang kernels for SM121 (`CUDA 13.5.37`),
 with DeepSeek's TileKernels and the one-shot RoCE collectives of
 [sparknet](https://github.com/christopherowen/dgx-spark-networking). Checkpoints load
 directly (`--load-format direct`, `VLLM_PLUGINS` empty). The
@@ -166,7 +166,7 @@ and memory sizing):
   `oneshot-direct`) or through a switch (`oneshot-switched`), or local `uni` on `tp1`;
 - Local Inference Lab's `integration/karmic-kraken-beta` vLLM (`19f2c20e`) with `candidate-62`'s
   vLLM series (`0001-0829`, `702` active patches, patch head `9b251a18`, tree `8fc99ca7`),
-  CUDA `13.5.37` (hash-locked `.deb` layer over base `13.0.2`), and complete B12X retirement
+  CUDA `13.5.37` (hash-locked `.deb` layer over base `13.0.2`), and pure TileLang runtime closure
   (`0802`):
   - TileLang `0.1.15+snapshot.35f15411cf3af0fc06a1cb0097215b1372a40464` (`14` patches, tree `741806c7`)
     and a device-compiler cache key (`0014`), preparing and freezing every declared kernel before memory profiling;
@@ -267,7 +267,7 @@ tok/s`) and prefill `512/1024 +816%..+1,232%`. Frozen in
 Before spark-ds41f-1126, production was **spark-ds41f-1120**, serving DeepSeek-V4.1-Flash-1017 across all
 twelve supported topologies ([release record](experiments/2026-10-26-spark-ds41f-candidate/README.md#spark-ds41f-1120-candidate-62),
 [release notes](experiments/2026-10-26-spark-ds41f-candidate/release-notes.md)). It advances
-`spark-ds41f-1107` onto CUDA `13.5.37` (hash-locked over `13.0.2`), retires B12X (`0802`), updates
+`spark-ds41f-1107` onto CUDA `13.5.37` (hash-locked over `13.0.2`), completes pure TileLang runtime closure (`0802`), updates
 vLLM through `0829` (`702` active patches), raises `TP4..TP8` concurrency from 16 to 32 streams
 (`192`-row CUDA graphs, expanded KV pools up to `25.5 GiB`/rank on TP8), adds `tp1`, `tp2-direct`,
 `tp2-switched`, and `tp3-triangle-4k` (with zero-copy `io_uring` expert slot cache on `TP1`/`TP2`
@@ -761,8 +761,7 @@ spark-ds41f is licensed under the [Apache License 2.0](LICENSE).
 
 Files copied or ported from upstream projects keep their own copyright and license
 headers — including the Apache-2.0 `direct_io` and `engram_rows` loader modules
-in `packages/spark_ds41/spark_ds41/` (ported from `local-inference-lab/b12x` at
-`236ddff04a5f`), historical experiment overlays and bundles, and
+in `packages/spark_ds41/spark_ds41/`, historical experiment overlays and bundles, and
 `docs/serving-audit-2026-10-01/sources`. Each patch series changes its upstream's
 code under that project's license. The upstreams are listed in
 [docs/upstreams.md](docs/upstreams.md).

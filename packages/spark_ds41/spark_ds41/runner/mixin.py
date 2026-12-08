@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import gc
 import inspect
+import math
 import os
 import time
 from collections.abc import Callable
@@ -258,11 +259,14 @@ class SparkModelRunnerMixin:
                     preserved.update(group_snaps.values())
             ring_blocks: set[int] = {0}
             if num_groups > 0 and usable >= 1:
-                share = max(usable // num_groups, 1)
+                usable_pool, share = self._real_context_pool_layout()
                 for group, is_ring in enumerate(self._ring_kv_groups()):
                     if is_ring:
-                        for off in range(share):
-                            bid = (group * share + off) % usable + 1
+                        g_share = self._real_context_group_share(group, share)
+                        for off in range(g_share):
+                            bid = self._real_context_pool_block(
+                                group, off, usable_pool, share
+                            )
                             if bid not in preserved:
                                 ring_blocks.add(bid)
             self.kv_block_zeroer._fill_block_ids(sorted(ring_blocks), 0)
@@ -373,6 +377,86 @@ class SparkModelRunnerMixin:
             "shapes": results,
         }
 
+    def _group_blocks_per_kv(self) -> list[int]:
+        bt = self.block_tables
+        num_groups = len(bt.input_block_tables)
+        if num_groups == 0:
+            return []
+        cfg = getattr(self, "kv_cache_config", None)
+        num_blocks = int(getattr(cfg, "num_blocks", 0) or 0)
+        groups = getattr(cfg, "kv_cache_groups", None) or ()
+        sfc = (
+            getattr(
+                getattr(self, "compilation_config", None),
+                "static_forward_context",
+                None,
+            )
+            or {}
+        )
+        block_sizes = list(getattr(bt, "block_sizes", ()) or ())
+        lcm_bs = math.lcm(*block_sizes) if block_sizes and all(bs > 0 for bs in block_sizes) else 0
+        out: list[int] = []
+        for idx in range(num_groups):
+            bpk = 0
+            if num_blocks > 0 and idx < len(groups):
+                for lname in getattr(groups[idx], "layer_names", ()) or ():
+                    layer = sfc.get(lname)
+                    cache = getattr(layer, "kv_cache", None)
+                    if (
+                        cache is not None
+                        and getattr(cache, "ndim", 0) >= 1
+                        and cache.shape[0] >= num_blocks
+                        and cache.shape[0] % num_blocks == 0
+                    ):
+                        bpk = int(cache.shape[0] // num_blocks)
+                        break
+            if bpk <= 0:
+                if lcm_bs > 0 and idx < len(block_sizes) and len(set(block_sizes)) > 1:
+                    bpk = max(lcm_bs // int(block_sizes[idx]), 1)
+                else:
+                    bpk = 1
+            out.append(bpk)
+        return out
+
+    def _group_sliding_window_reach(self) -> list[int]:
+        bt = self.block_tables
+        num_groups = len(bt.input_block_tables)
+        reach = list(getattr(bt, "_sliding_window_reach", ()) or ())
+        if len(reach) == num_groups:
+            return [max(int(r), 0) for r in reach]
+        return [0] * num_groups
+
+    def _swa_real_context_geometry(
+        self, block_size: int, bpk: int, reach: int
+    ) -> tuple[int, int, int, list[tuple[int, int, int]]]:
+        win_kblocks = cdiv(reach, block_size) + 2
+        chunk_kblocks = cdiv(self._REAL_CONTEXT_CHUNK, block_size) + 2
+        win_kv = cdiv(win_kblocks, bpk) + 1
+        scratch_kv = cdiv(win_kblocks + chunk_kblocks, bpk) + 1
+        depths = sorted(
+            int(d)
+            for d in (getattr(self, "_real_context_depths", None) or ())
+            if int(d) > 0
+        )
+        windows: list[tuple[int, int, int]] = []
+        for d_idx, td in enumerate(depths):
+            shared_td = td // block_size
+            first_td = max(0, shared_td - win_kblocks)
+            kv_lo = first_td // bpk
+            kv_hi = cdiv(shared_td, bpk)
+            if kv_hi > kv_lo:
+                windows.append((kv_lo, kv_hi, scratch_kv + d_idx * win_kv))
+        return win_kblocks, win_kv, scratch_kv, windows
+
+    @staticmethod
+    def _swa_kv_col_offset(
+        kv_col: int, scratch_kv: int, windows: list[tuple[int, int, int]]
+    ) -> int:
+        for kv_lo, kv_hi, snap_base in windows:
+            if kv_lo <= kv_col < kv_hi:
+                return snap_base + (kv_col - kv_lo)
+        return kv_col % scratch_kv
+
     def _real_context_pool_layout(
         self,
     ) -> tuple[int, int | tuple[tuple[int, int], ...]]:
@@ -391,20 +475,69 @@ class SparkModelRunnerMixin:
             else list(getattr(bt, "_slot_mapping_circular", ()) or ())
         )
         if len(ring_groups) != num_groups:
-            return usable, equal_share
-        num_ring = sum(1 for r in ring_groups if r)
-        num_paged = num_groups - num_ring
-        ring_cap = max(64, 1 + 32 + int(getattr(bt, "max_num_reqs", 32) or 32))
-        if num_ring == 0 or num_paged == 0 or equal_share <= ring_cap:
-            return usable, equal_share
-        paged_pool = usable - num_ring * ring_cap
-        paged_share = max(paged_pool // num_paged, 1)
-        if paged_share <= equal_share:
-            return usable, equal_share
+            ring_groups = [False] * num_groups
+        bpk_list = self._group_blocks_per_kv()
+        sw_reach = self._group_sliding_window_reach()
+        block_sizes = list(getattr(bt, "block_sizes", ()) or [1] * num_groups)
+        max_reqs = max(int(getattr(bt, "max_num_reqs", 32) or 32), 1)
+        ring_cap = max(64, 1 + 32 + max_reqs)
+        num_depths_cap = max(
+            len(getattr(self, "_real_context_depths", None) or ()), 16
+        )
+
+        fixed_caps: list[int | None] = []
+        paged_weights: list[int] = []
+        for idx, (table, bs, bpk, is_ring, reach) in enumerate(
+            zip(bt.input_block_tables, block_sizes, bpk_list, ring_groups, sw_reach)
+        ):
+            if is_ring:
+                fixed_caps.append(ring_cap)
+                paged_weights.append(0)
+            elif reach > 0:
+                win_k = cdiv(reach, bs) + 2
+                chunk_k = cdiv(self._REAL_CONTEXT_CHUNK, bs) + 2
+                win_kv = cdiv(win_k, bpk) + 1
+                scratch_kv = cdiv(win_k + chunk_k, bpk) + 1
+                swa_cap = scratch_kv + num_depths_cap * win_kv + 2 * max_reqs + 4
+                fixed_caps.append(swa_cap)
+                paged_weights.append(0)
+            else:
+                fixed_caps.append(None)
+                full_kv = cdiv(int(table.shape[1]), bpk) + 2 * max_reqs + 2
+                paged_weights.append(max(full_kv, 1))
+
+        total_fixed = sum(c for c in fixed_caps if c is not None)
+        total_weight = sum(paged_weights)
+        if total_weight == 0 or usable <= total_fixed + num_groups:
+            # Fallback to demand-proportional across all groups when pool is small
+            all_weights = [
+                (c if c is not None else w)
+                for c, w in zip(fixed_caps, paged_weights)
+            ]
+            w_sum = sum(all_weights)
+            if w_sum <= 0 or len(set(all_weights)) <= 1:
+                return usable, equal_share
+            shares = [max(1, (usable * w) // w_sum) for w in all_weights]
+        else:
+            rem_pool = usable - total_fixed
+            shares = [
+                (
+                    c
+                    if c is not None
+                    else max(1, (rem_pool * w) // total_weight)
+                )
+                for c, w in zip(fixed_caps, paged_weights)
+            ]
+        # Keep sum(shares) <= usable
+        while sum(shares) > usable:
+            widest = max(range(num_groups), key=shares.__getitem__)
+            if shares[widest] <= 1:
+                return usable, equal_share
+            shares[widest] -= 1
+
         spans: list[tuple[int, int]] = []
         base = 0
-        for is_ring in ring_groups:
-            g_share = ring_cap if is_ring else paged_share
+        for g_share in shares:
             spans.append((base, g_share))
             base += g_share
         return usable, tuple(spans)
@@ -623,17 +756,19 @@ class SparkModelRunnerMixin:
         if not ring_groups:
             ring_groups = [False] * len(block_tables)
         table_block_sizes = bt.block_sizes
-        blocks_per_kv = [1] * len(block_tables)
+        blocks_per_kv = self._group_blocks_per_kv()
+        sw_reach = self._group_sliding_window_reach()
         if filling:
             assert num_reqs == 1
             d0 = req_depths[0]
             q0 = query_lens[0]
-            for group, (table, block_size, bpk, ring) in enumerate(
+            for group, (table, block_size, bpk, ring, reach) in enumerate(
                 zip(
                     block_tables,
                     table_block_sizes,
                     blocks_per_kv,
                     ring_groups,
+                    sw_reach,
                 )
             ):
                 device = table.device
@@ -644,6 +779,40 @@ class SparkModelRunnerMixin:
                     )
                     cols = min(bpk, table.shape[1])
                     table[0, :cols] = k_ids[:cols]
+                elif reach > 0:
+                    total_blocks = min(cdiv(d0 + q0, block_size), table.shape[1])
+                    win_kblocks, _win_kv, scratch_kv, windows = (
+                        self._swa_real_context_geometry(block_size, bpk, reach)
+                    )
+                    first_col = max(0, d0 // block_size - win_kblocks)
+                    if first_col > 0:
+                        table[0, :first_col].zero_()
+                    kv_lo = first_col // bpk
+                    kv_hi = cdiv(total_blocks, bpk)
+                    if kv_hi > kv_lo:
+                        g_share = self._real_context_group_share(group, share)
+                        kv_ids_list = []
+                        for kv_c in range(kv_lo, kv_hi):
+                            off = self._swa_kv_col_offset(kv_c, scratch_kv, windows)
+                            if off >= g_share:
+                                raise ValueError(
+                                    f"real_rows SWA fill offset {off} >= group {group} share {g_share}"
+                                )
+                            kv_ids_list.append(
+                                self._real_context_pool_block(group, off, usable, share)
+                            )
+                        kv_ids = torch.tensor(
+                            kv_ids_list, dtype=torch.int64, device=device
+                        )
+                        kernel_ids = (
+                            kv_ids.unsqueeze(1) * bpk
+                            + torch.arange(bpk, dtype=torch.int64, device=device)
+                        ).reshape(-1)
+                        k_start = kv_lo * bpk
+                        k_count = total_blocks - k_start
+                        table[0, k_start:total_blocks] = kernel_ids[:k_count].to(
+                            table.dtype
+                        )
                 else:
                     total_blocks = min(cdiv(d0 + q0, block_size), table.shape[1])
                     kv_blocks = cdiv(total_blocks, bpk)
@@ -673,12 +842,13 @@ class SparkModelRunnerMixin:
                 getattr(self, "_real_context_max_len", 0),
                 max(req_depths, default=0),
             )
-            for group, (table, block_size, bpk, ring) in enumerate(
+            for group, (table, block_size, bpk, ring, reach) in enumerate(
                 zip(
                     block_tables,
                     table_block_sizes,
                     blocks_per_kv,
                     ring_groups,
+                    sw_reach,
                 )
             ):
                 device = table.device
@@ -698,6 +868,77 @@ class SparkModelRunnerMixin:
                             pool_id * bpk
                         )
                         table[req, :cols] = k_ids[:cols]
+                elif reach > 0:
+                    win_kblocks, win_kv, scratch_kv, windows = (
+                        self._swa_real_context_geometry(block_size, bpk, reach)
+                    )
+                    next_off = scratch_kv + len(windows) * win_kv
+                    g_share = self._real_context_group_share(group, share)
+                    for req, (d, q) in enumerate(zip(req_depths, query_lens)):
+                        if d % block_size:
+                            raise ValueError(
+                                f"real_rows context {d} splits a {block_size}-token block"
+                            )
+                        shared = min(d // block_size, table.shape[1])
+                        total_blocks = min(cdiv(d + q, block_size), table.shape[1])
+                        tail_blocks = max(total_blocks - shared, 0)
+                        if shared > 0:
+                            first_col = max(0, shared - win_kblocks)
+                            if first_col > 0:
+                                table[req, :first_col].zero_()
+                            kv_lo = first_col // bpk
+                            kv_hi = cdiv(shared, bpk)
+                            if kv_hi > kv_lo:
+                                hist_ids = torch.tensor(
+                                    [
+                                        self._real_context_pool_block(
+                                            group,
+                                            self._swa_kv_col_offset(
+                                                kv_c, scratch_kv, windows
+                                            ),
+                                            usable,
+                                            share,
+                                        )
+                                        for kv_c in range(kv_lo, kv_hi)
+                                    ],
+                                    dtype=torch.int64,
+                                    device=device,
+                                )
+                                hist_k = (
+                                    hist_ids.unsqueeze(1) * bpk
+                                    + torch.arange(bpk, dtype=torch.int64, device=device)
+                                ).reshape(-1)
+                                k_start = kv_lo * bpk
+                                skip = first_col - k_start
+                                count = shared - first_col
+                                table[req, first_col:shared] = hist_k[
+                                    skip : skip + count
+                                ].to(table.dtype)
+                        if tail_blocks > 0:
+                            tail_kv = cdiv(tail_blocks, bpk)
+                            if next_off + tail_kv > g_share:
+                                raise ValueError(
+                                    f"real_rows needs {next_off + tail_kv} SWA blocks "
+                                    f"in group {group}, only {g_share} available"
+                                )
+                            tail_ids = torch.tensor(
+                                [
+                                    self._real_context_pool_block(
+                                        group, next_off + k, usable, share
+                                    )
+                                    for k in range(tail_kv)
+                                ],
+                                dtype=torch.int64,
+                                device=device,
+                            )
+                            tail_k = (
+                                tail_ids.unsqueeze(1) * bpk
+                                + torch.arange(bpk, dtype=torch.int64, device=device)
+                            ).reshape(-1)
+                            table[req, shared : shared + tail_blocks] = tail_k[
+                                :tail_blocks
+                            ].to(table.dtype)
+                            next_off += tail_kv
                 else:
                     hist_blocks = min(max_hist_len // block_size, table.shape[1])
                     hist_kv_blocks = cdiv(hist_blocks, bpk)

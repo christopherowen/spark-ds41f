@@ -38,7 +38,7 @@ class SourceLabelTest(unittest.TestCase):
         self.assertEqual(source_labels.get({"local.spark3.vllm.tree": TREE}, "vllm.tree"), TREE)
         self.assertEqual(source_labels.get({"local.spark-ds41f.vllm.tree": TREE}, "vllm.tree"), TREE)
         self.assertIsNone(source_labels.get({}, "vllm.tree"))
-        self.assertIsNone(source_labels.get({"local.spark3.b12x.tree": TREE}, "vllm.tree"))
+        self.assertIsNone(source_labels.get({"local.spark3.nccl.tree": TREE}, "vllm.tree"))
 
     def test_the_current_name_wins_and_names_what_is_missing(self) -> None:
         both = {"local.spark3.vllm.tree": "old", "local.spark-ds41f.vllm.tree": "new"}

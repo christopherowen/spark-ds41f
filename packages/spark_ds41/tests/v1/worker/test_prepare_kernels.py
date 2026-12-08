@@ -383,33 +383,24 @@ def test_bounded_moe_and_router_declarations_omit_unreachable_cold_boot_kernels(
     assert set(vocab._bf16_head_kernels(markov_head, torch.bfloat16)) == {16}
 
 
-def test_tilelang_backend_decouples_b12x_and_declares_pooling_and_sampling_holdouts(
+def test_tilelang_backend_initializes_logits_processor_and_sp_prefill(
     monkeypatch,
 ):
-    """TileLang backend initializes LogitsProcessor, sp_prefill, and mxfp4_csf
-    without b12x coupling, and declares pooling and sampling holdouts."""
-    import sys
-    import torch
-
+    """TileLang backend initializes LogitsProcessor and sp_prefill cleanly."""
     import importlib.util
 
-    import spark_ds41.model.quant_config as quant_config
     import spark_ds41.model.sp_prefill as sp_prefill
     from vllm.model_executor.layers import logits_processor as lp_mod
 
     assert importlib.util.find_spec("spark_ds41.model.mxfp4_csf") is None
-    assert "B12xExperts" not in quant_config.__dict__
 
     cfg = SimpleNamespace(
         model_config=SimpleNamespace(head_dtype=None),
         kernel_config=SimpleNamespace(linear_backend="tilelang", moe_backend="tilelang"),
     )
     monkeypatch.setattr(lp_mod, "get_current_vllm_config", lambda: cfg)
-    monkeypatch.setitem(sys.modules, "vllm.utils.b12x", None)
     lp = lp_mod.LogitsProcessor(32768)
     assert lp.use_tilelang_vocab_projection is True
-    assert not getattr(lp, "use_b12x_vocab_projection", False)
-    assert not getattr(lp, "use_b12x_packed_vocab_projection", False)
 
     monkeypatch.setattr(sp_prefill, "model_parallel_is_initialized", lambda: True)
     dev_comm = SimpleNamespace(all_reduce_capacity_bytes=1048576)

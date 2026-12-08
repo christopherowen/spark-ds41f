@@ -46,9 +46,7 @@ PyTorch 2.16 runtime foundation directly; all DeepSeek-V4.1 Spark kernels,
 direct `O_DIRECT` / `io_uring` loaders, model code, and speculators live in
 `packages/spark_ds41/` inside this repository, leaving only thin integration
 seam patches against upstream vLLM. Historical locks (`spark-ds41f-1126` and
-earlier) remain reproducible from their frozen `releases/` manifests; B12X
-(`local-inference-lab/b12x`) was retired completely in `spark-ds41f-1120`
-(`vLLM 0802`) and is not installed or built on current locks.
+earlier) remain reproducible from their frozen `releases/` manifests.
 
 ## Source map
 
@@ -107,7 +105,7 @@ small patch series, build a new immutable image tag, and record it as an experim
 Do not advance `upstreams.lock.json` merely because a newer commit exists.
 
 Shared runtime packages move forward, never back. CuTe DSL is used by vLLM,
-quack-kernels, FlashInfer, and the cuDNN frontend (and historical B12X locks); the
+quack-kernels, FlashInfer, and the cuDNN frontend; the
 locked wheel set in
 `requirements/cutlass-dsl-aarch64.txt` must satisfy every one of them and must
 not be older than the version the vLLM base image installs. When a component
@@ -145,19 +143,16 @@ To ship a release plus one or more local patches so `build prepare`, `build imag
 
 ## Third-party notices and historical locks
 
-Two C/Python loader subsystems inside `packages/spark_ds41/` were ported from
-Apache-2.0 code in `local-inference-lab/b12x` (`236ddff04a5f`) and retain their
-required Apache-2.0 copyright and provenance headers:
+Two C/Python loader subsystems inside `packages/spark_ds41/` retain their
+required upstream Apache-2.0 copyright and license headers:
 
 - `packages/spark_ds41/spark_ds41/direct_io/` (direct `O_DIRECT` checkpoint loader
   and `io_uring` batching helpers)
 - `packages/spark_ds41/spark_ds41/engram_rows/` (`_row_plan.h` and `_reader.c`
   `io_uring` Engram row staging)
 
-No `b12x` package, kernel, or runtime dependency is installed in current images.
-Historical locks (`spark-ds41f-1025` and earlier, which still list `b12x`, and
-`spark-ds41f-1126` and earlier, which used `local-inference-lab/vllm`) remain
-reproducible from their frozen `releases/` manifests.
+Historical locks (`spark-ds41f-1126` and earlier, which used `local-inference-lab/vllm`)
+remain reproducible from their frozen `releases/` manifests.
 
 ## Contributing back
 

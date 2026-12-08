@@ -327,7 +327,7 @@ where the two intervals do not overlap (**bold**).
 
 Three nodes (TP3, eight sequences at 512K):
 
-| Workload | B12X r5p | TileLang r6 |
+| Workload | Prior r5p | TileLang r6 |
 | --- | ---: | ---: |
 | Quality gate (fixed LRU task, 5 repeats) | 5/5 | 5/5 |
 | Prose, 1 stream (aggregate tok/s) | 50.4 ± 12.2% | 52.2 ± 0.7% |
@@ -346,7 +346,7 @@ Three nodes (TP3, eight sequences at 512K):
 
 Four nodes (TP4 1M recipe, 16 sequences at 1,048,576 tokens):
 
-| Workload | B12X r5p | TileLang r6 |
+| Workload | Prior r5p | TileLang r6 |
 | --- | ---: | ---: |
 | Prose, 1 / 2 / 4 streams | 62.1 ± 3.8% / 92.7 ± 8.0% / 141.6 ± 7.9% | 62.4 ± 1.2% / 100.2 ± 2.7% / 147.1 ± 10.2% |
 | Prose, 8 / 16 streams | 215.7 ± 7.5% / 297.3 ± 1.2% | 222.1 ± 0.3% / **318.4 ± 1.6%** |
@@ -360,14 +360,14 @@ Four nodes (TP4 1M recipe, 16 sequences at 1,048,576 tokens):
 
 TileLang is never behind: it is ahead on single-stream step time, at eight
 and sixteen streams and on every prefill point except TP3's 32K, and level
-elsewhere. B12X's intervals are wider because its text changes from sample to
+elsewhere. Prior `r5p` intervals are wider because its text changes from sample to
 sample (DSpark acceptance moves with it); TileLang generates the same text
 every sample, so its intervals are tight except where two- and four-stream
 scheduling interleaves differently between samples. The intervals cover
 sample-to-sample spread on one text; across 13 texts at TP3, DSpark
 acceptance per text varied about ±5% while the two families' means were level
 ([TP3 benchmark](../experiments/2026-10-05-tp3-benchmark/README.md)). Step time,
-which does not depend on acceptance, is the kernel comparison. The B12X TP4
+which does not depend on acceptance, is the kernel comparison. The `r5p` TP4
 500K point is from [its own run](../experiments/2026-10-05-tp4-500k/README.md).
 
 The native benchmark reports

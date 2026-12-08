@@ -28,7 +28,7 @@ The three-rank container remains capped at 112 GiB per node and TP2 full-model
 loading is prohibited by the hardware envelope.
 
 The later patch-0022 qualification proved that a steady-state-only memguard was
-not sufficient: selected model kernels and B12X plans can exhaust driver and
+not sufficient: selected model kernels and preparation plans can exhaust driver and
 management headroom before API readiness. Every coordinated start now pre-arms
 a protected 5 GiB, quarter-second startup guard before `docker run`, waits for its
 first successful memory sample, and only then permits the rank to launch. The
@@ -68,7 +68,7 @@ bound. The same drop-in is installed and checked on every node.
 A patch-0022 recovery launch disabled the eager JIT registry sweep but left the
 startup memguard off under the old policy. The required profile forward pass
 then compiled model-selected TileLang mHC kernels after 98.1 GiB of weights and
-270 B12X plans were resident. Observed MemAvailable fell to 1.01--1.72 GiB and
+270 kernel plans were resident. Observed MemAvailable fell to 1.01--1.72 GiB and
 the NVIDIA driver reported allocation failures on every node. The runtime
 reached the intended 1,353,553-token KV allocation but never became ready; all
 three management paths subsequently became unavailable.

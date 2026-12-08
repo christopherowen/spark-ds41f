@@ -144,3 +144,62 @@ def test_engine_grid_restores_gc_on_exception(monkeypatch):
     finally:
         if not was_enabled:
             gc.disable()
+
+
+def test_real_context_pool_layout_handles_lcm_blocks_and_swa_at_1m():
+    from spark_ds41.runner.mixin import SparkModelRunnerMixin
+
+    class _PoolHarness(SparkModelRunnerMixin):
+        pass
+
+    # Exact 19-group TP3 1M geometry: 7x SWA-128, 1x ring-256, 3x paged-32, 8x paged-128.
+    block_sizes = [128] * 7 + [256] + [32] * 3 + [128] * 8
+    ring_flags = [False] * 7 + [True] + [False] * 11
+    sw_reach = [2048] * 7 + [0] * 12
+    widths = [8192] * 7 + [2] + [32768] * 3 + [8192] * 8
+    num_blocks = 21460
+
+    harness = _PoolHarness()
+    harness._real_context_depths = {4096, 32768, 131072, 262144, 524288, 1048576}
+    harness.kv_cache_config = SimpleNamespace(
+        num_blocks=num_blocks,
+        kv_cache_groups=[SimpleNamespace(layer_names=[]) for _ in range(19)],
+    )
+    harness.compilation_config = SimpleNamespace(static_forward_context={})
+    harness.block_tables = SimpleNamespace(
+        input_block_tables=[torch.empty((16, w), dtype=torch.int32) for w in widths],
+        block_sizes=block_sizes,
+        _sliding_window_reach=sw_reach,
+        max_num_reqs=16,
+    )
+    harness._ring_kv_groups = lambda: ring_flags
+
+    bpk = harness._group_blocks_per_kv()
+    assert bpk == [2] * 7 + [1] + [8] * 3 + [2] * 8
+
+    usable, spans = harness._real_context_pool_layout()
+    assert usable == num_blocks - 1
+    assert isinstance(spans, tuple) and len(spans) == 19
+
+    # Disjoint contiguous spans within usable pool.
+    prev_end = 0
+    for base, g_share in spans:
+        assert base == prev_end
+        assert g_share >= 1
+        prev_end = base + g_share
+    assert prev_end <= usable
+
+    # Every 1M full-paged group needs ceil(1M / 256) = 4096 scheduler blocks + tail margin.
+    for g in range(8, 19):
+        assert spans[g][1] >= 4096 + 34, f"group {g} share {spans[g][1]} < 4130"
+
+    # SWA groups preserve target-depth windows disjoint from recycled scratch blocks.
+    win_k, win_kv, scratch_kv, windows = harness._swa_real_context_geometry(128, 2, 2048)
+    assert len(windows) == 6
+    snap_offsets = {
+        harness._swa_kv_col_offset(c, scratch_kv, windows)
+        for lo, hi, _ in windows
+        for c in range(lo, hi)
+    }
+    assert all(off >= scratch_kv for off in snap_offsets)
+    assert max(snap_offsets) < spans[0][1]

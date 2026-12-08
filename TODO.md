@@ -1049,7 +1049,7 @@ Open levers:
 ## Boot
 
 - **Post-load preparation and routing metadata:** audit remaining post-load
-  preparation time with `py-spy` now that B12X is retired and 264-byte packed
+  preparation time with `py-spy` now that legacy preparation is retired and 264-byte packed
   Engram shards are reused across boots (`0750` logs `bytes`, `written_bytes`,
   `reused`, and `pack_s` per rank/layer at startup).
 - **API server setup (~8 s):** mostly tokenizer `from_pretrained` copies and
@@ -1208,11 +1208,9 @@ Open levers:
 
 ## TileLang kernel family
 
-The TileLang runtime migration is complete in `1030` and `1107`: no B12X kernel
-runs in serving (`--load-format direct` and all model, drafter, sampler,
-rank-reduction, gather-store, scoring, vision-tower, L2-prefetch, and collective
-paths run on TileLang + `sparknet`). `1120` retires B12X completely (`0802`,
-#1096).
+The TileLang runtime migration is complete: `--load-format direct` and all model,
+drafter, sampler, rank-reduction, gather-store, scoring, vision-tower,
+L2-prefetch, and collective paths run on TileLang + `sparknet` (`0802`, #1096).
 
 Remaining kernel-level investigations:
 - **TMA stage releases outside DS4.1's active kernel set**

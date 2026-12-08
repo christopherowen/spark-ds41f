@@ -17,14 +17,13 @@ ARG BASE_IMAGE=docker.io/vllm/vllm-openai@sha256:3cf14c52765a0f0c2f09035e05fa79e
 ARG CUDA_STAGE=base
 ARG RUNTIME_CORE_STAGE=runtime-core
 # The target image stage (`runtime-tilelang-sparknet` for current locks;
-# `runtime-tilelang` or legacy `runtime` for historical pre-1030 locks).
+# `runtime-tilelang` for standalone TileLang locks).
 # BuildKit builds only the stages the selected target needs.
-ARG RUNTIME_STAGE=runtime
+ARG RUNTIME_STAGE=runtime-tilelang-sparknet
 # The stage the TileLang runtime builds on: `runtime-core-canonical` for
-# canonical vLLM + spark_ds41 builds, `runtime-core` / `runtime-core-cuda-13-5`
-# for TileLang locks without B12X, or legacy `runtime` for historical pre-1030
-# locks that list B12X.
-ARG TILELANG_BASE_STAGE=runtime
+# canonical vLLM + spark_ds41 builds, or `runtime-core` / `runtime-core-cuda-13-5`
+# for standalone TileLang locks.
+ARG TILELANG_BASE_STAGE=runtime-core
 
 # The base image as it is: CUDA 13.0.2 (nvcc/ptxas 13.0.88, libcublasLt 13.1.1.3).
 FROM ${BASE_IMAGE} AS base
@@ -218,10 +217,9 @@ COPY --from=spark_ds41-source . /workspace/spark_ds41/
 RUN python3 -m pip wheel --no-cache-dir --no-deps --wheel-dir /opt/spark_ds41 /workspace/spark_ds41 && \
     ls /opt/spark_ds41/spark_ds41-*.whl
 
-# Everything the image holds but B12X: the candidate vLLM tree with its two
-# rebuilt native extensions, the patched NCCL and the hash-locked CuTe DSL wheels.
-# While the lock lists B12X (spark-ds41f-1025 and earlier), `runtime` adds it on
-# top; a lock without it builds the TileLang runtime on this stage directly.
+# Core runtime stage: the candidate vLLM tree with its two rebuilt native
+# extensions, the patched NCCL and the hash-locked CuTe DSL wheels.
+# The TileLang runtime builds directly on this stage.
 FROM ${CUDA_STAGE} AS runtime-core
 
 # No usage reporting: vLLM's usage stats (stats.vllm.ai) stay off in every image and
@@ -581,64 +579,22 @@ for label, mod in (
 print("canonical runtime build checks passed")
 PY
 
-# B12X, while the lock lists it (spark-ds41f-1025 and earlier): its tree on
-# PYTHONPATH, installed without dependencies (patches/b12x moves its exact CuTe
-# DSL pin to the locked wheel set's version).
-FROM ${RUNTIME_CORE_STAGE} AS runtime
-
-ARG B12X_UPSTREAM=unrecorded
-ARG B12X_REF=unrecorded
-ARG B12X_REVISION=unrecorded
-ARG B12X_PATCH_HEAD=unrecorded
-ARG B12X_TREE=unrecorded
-
-LABEL local.spark-ds41f.b12x.upstream="${B12X_UPSTREAM}" \
-      local.spark-ds41f.b12x.ref="${B12X_REF}" \
-      local.spark-ds41f.b12x.revision="${B12X_REVISION}" \
-      local.spark-ds41f.b12x.patch-head="${B12X_PATCH_HEAD}" \
-      local.spark-ds41f.b12x.tree="${B12X_TREE}"
-
-COPY --from=b12x-source . /opt/spark-ds41f/candidate/b12x/
-RUN python3 -m pip install --no-cache-dir --no-build-isolation --no-deps \
-      /opt/spark-ds41f/candidate/b12x
 RUN python3 - <<'PY'
-import importlib.metadata as metadata
+import glob
+import shutil
+import sysconfig
 
-from packaging.requirements import Requirement
-
-for raw_requirement in metadata.requires("b12x") or ():
-    requirement = Requirement(raw_requirement)
-    if requirement.marker and not requirement.marker.evaluate():
-        continue
-    installed = metadata.version(requirement.name)
-    if requirement.specifier and installed not in requirement.specifier:
-        raise RuntimeError(f"B12X requires {requirement}, but {installed} is installed")
-PY
-
-ENV PYTHONPATH=/opt/spark-ds41f/candidate/vllm:/opt/spark-ds41f/candidate/b12x
-
-RUN LIBRARY_PATH=/usr/local/cuda/lib64/stubs python3 - <<'PY'
-import subprocess
-
-import b12x.attention.compressed_sparse_mla  # noqa: F401
-import b12x.comm.roce  # noqa: F401
-import b12x.integration.vllm.loader  # noqa: F401
-import b12x.sequence.engram  # noqa: F401
-from b12x.comm.roce._proxy import load
-from b12x.loader._native import _build
-print("RoCE proxy ABI", load().roce_abi_version())
-native_path = _build()
-linked = subprocess.check_output(["ldd", native_path], text=True)
-assert "liburing.so" in linked, "B12X was built without io_uring row staging"
-print("B12X build checks passed")
+pure = sysconfig.get_paths()["purelib"]
+for pattern in ("b12x*", "flashinfer/experimental/b12x*"):
+    for entry in glob.glob(f"{pure}/{pattern}"):
+        shutil.rmtree(entry, ignore_errors=True)
 PY
 
 # The TileLang kernel backend: the patched TileLang replaces the base image's
 # tilelang 0.1.12 (vLLM's pin), and TileKernels is added, both without
 # dependencies. Every requirement must already hold; no shared package moves
-# back to suit one consumer (docs/upstreams.md). It builds on `runtime` while
-# the lock lists B12X and on `runtime-core` once it does not
-# (TILELANG_BASE_STAGE, set by `bin/spark build image`).
+# back to suit one consumer (docs/upstreams.md). It builds on `TILELANG_BASE_STAGE`,
+# set by `bin/spark build image`.
 FROM ${TILELANG_BASE_STAGE} AS runtime-tilelang
 
 ARG TILELANG_UPSTREAM=unrecorded

@@ -32,11 +32,6 @@ loader refuses others, since it has no GPU-direct-storage path. The native helpe
 (``direct_io/_native.py``) is built on first use. ``model_loader_extra_config`` takes
 ``io_threads``, the reads in flight (1-16, default 8). The loader logs one summary line
 once the weights are loaded.
-
-Ported from local-inference-lab/b12x b12x/integration/vllm/loader.py at 236ddff04a5f
-(Apache-2.0) and vLLM's former copy of it (``b12x_loader.py``, the ``b12x`` load
-format). Changed: no GDS transport, shared read group, IPC-exportable allocations or
-progress panel.
 """
 
 from contextlib import contextmanager

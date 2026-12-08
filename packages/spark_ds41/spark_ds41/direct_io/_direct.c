@@ -4,9 +4,6 @@
  *
  * Small O_DIRECT reads for safetensors headers and CPU metadata. Included by
  * _storage.c.
- *
- * Ported from local-inference-lab/b12x b12x/loader/_direct.c at 236ddff04a5f
- * (Apache-2.0). Changed: the capsule is direct_io.reader.
  */
 #include <fcntl.h>
 #define IO_ALIGNMENT 4096

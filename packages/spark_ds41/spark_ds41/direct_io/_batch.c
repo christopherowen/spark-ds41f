@@ -6,9 +6,6 @@
  * most 64 MiB, checked for overlapping destinations, ordered by source and run
  * through the bounce ring (_bounce.c). Descriptor destinations are ordinary
  * CUDA tensors retained by Python. Included by _storage.c.
- *
- * Ported from local-inference-lab/b12x b12x/loader/_batch.c at 236ddff04a5f
- * (Apache-2.0). Changed: the capsule is direct_io.batch_executor.
  */
 #include <limits.h>
 #include <time.h>

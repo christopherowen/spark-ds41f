@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
 """The Engram disk reader and its TileLang wait and gather, and a resident table's
-gather: the lookup reference's bits (B12X's lookup, in torch), fresh
+gather: the lookup reference's bits (in torch), fresh
 rows on every step, other ranks' slots (rows or hash columns) never read, tables read in staging order, rows
 that arrive while the main thread holds the GIL, and failures that name themselves (a
 short read, a reader failure that stops the GPU at once, and a GPU wait that times
@@ -62,7 +62,7 @@ def _write_table(directory: str, seed: int = 0):
 
 
 def _reference(codes, scales, ids, live, start, end, columns=ALL_COLUMNS):
-    """b12x's lookup in torch: value times its E8M0 scale, rounded to BF16, of the
+    """Reference lookup in torch: value times its E8M0 scale, rounded to BF16, of the
     hash columns in the mask ``columns``, side by side."""
     owned = [h for h in range(HEADS) if columns >> h & 1]
     rows = ids.cpu().long()[:, owned]

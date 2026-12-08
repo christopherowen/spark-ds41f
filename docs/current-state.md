@@ -41,7 +41,7 @@ all 12 hardware shapes (`tp4-ring` by default on dgx1-dgx4; `tp1`, `tp2-direct`,
 [release notes](../experiments/2026-10-26-spark-ds41f-candidate/release-notes.md)): image
 `spark-ds41f:1120` (`sha256:5c12472565a708518ec0566b6653b5bd324e06881a34b90f69d6b8210a386d08`, built on dgx4
 as `spark-ds41f:candidate-62` and copied to dgx1-dgx3 and sp1-sp8, one image ID on all 12 nodes),
-CUDA `13.5.37` (hash-locked over the base image's CUDA `13.0.2`), complete B12X retirement (`0802`),
+CUDA `13.5.37` (hash-locked over the base image's CUDA `13.0.2`), pure TileLang runtime closure (`0802`),
 vLLM `0762-0829` (`702` active patches in `candidate-62/vllm/series`, patch head `9b251a18`, tree `8fc99ca7`),
 TileLang `2123e412ce22` (`14` patches, tree `741806c7`), TileKernels `2.0.0` (`1` patch, tree `cb2fa41c`),
 and sparknet `0.5.0` (`3` patches, tree `e06f6a06`). It raises `TP4..TP8` concurrency from `16` to `32`
@@ -149,7 +149,7 @@ until 2026-10-26 08:10. It was promoted
 `spark-ds41f:19f2c20ed4d6-next-6`, spark-ds41f-1022's sources with candidate 4's vLLM 0228-0265, the
 TileLang completion (vLLM `tilelang-ports` through 26382f5cf, here 0300-0488) and two test fixes,
 0489-0490 (patch head `11171760`, tree `6f8e062f`). Every kernel serving launches is TileLang except
-NCCL and a few rare-path ATen copies; no B12X preparation runs (B12X keeps the checkpoint loader).
+NCCL and a few rare-path ATen copies; legacy kernel preparation is disabled.
 0228 draws fresh random numbers in each block-verification round (vllm-project/vllm#61161);
 0229-0255 move the CED row selection to TileLang and skip its nonfinal rows; 0256-0257 are the
 tokenizer's generation controls and the API's `thinking` switch (#447); GLP steering is available,

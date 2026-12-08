@@ -135,59 +135,6 @@ class RecipeTest(unittest.TestCase):
         self.assertEqual({k: v for k, v in resolved.items() if k not in naming},
                          {k: v for k, v in released.items() if k not in naming})
 
-    # The 21 settings for kernels serving does not run, which spark-ds41f-1025 removes
-    # (experiments/2026-10-24-tilelang-completion, "Startup without unused kernels").
-    UNUSED_KERNEL_SETTINGS = (
-        "B12X_AUTOTUNE", "B12X_BIND_COMPILE_WORKERS", "B12X_COMPILE_CACHE_DIR", "B12X_CUTE_COMPILE_CACHE_DIR",
-        "B12X_DENSE_SPLITK_TURBO", "B12X_STATE_COMPILE_WORKERS", "B12X_W4A8_TINY_DECODE",
-        "B12X_WEIGHTS_COMPILE_WORKERS", "CUTE_DSL_ARCH", "CUTE_DSL_CACHE_DIR", "FLASHINFER_WORKSPACE_BASE",
-        "VLLM_USE_FLASHINFER_SAMPLER", "VLLM_USE_AOT_COMPILE", "VLLM_USE_MEGA_AOT_ARTIFACT",
-        "VLLM_USE_STANDALONE_COMPILE", "TORCHINDUCTOR_CACHE_DIR", "VLLM_MULTI_STREAM_GEMM_TOKEN_THRESHOLD",
-        "VLLM_DS41_ATTENTION_COMPUTE", "VLLM_DS41_DRAFT_NVFP4_HEAD", "VLLM_DS41_MARKOV_NVFP4",
-        "VLLM_MEMORY_PROFILER_ESTIMATE_CUDAGRAPHS")
-
-    def test_each_shape_is_its_1022_arm_renamed(self):
-        """spark-ds41f-1025's recipe resolves at each shape to spark-ds41f-1022's arm there under the names of the
-        release after it (the owner's decision of 2026-10-19), on spark-ds41f-1025's image, and
-        nothing else: the container, label prefix, variables and cache paths are renamed,
-        PYTHONPATH is left to the image (which sets it to the same trees) and the boot-profile
-        variable nothing reads since vLLM 0184 is gone. The release also changes five things on
-        purpose: the ring's long-prefill budget is 16,384 (the owner, 2026-10-23, "do 16";
-        experiments/2026-10-23-next-release, budget sweeps), glibc malloc keeps two arenas and a
-        fixed 1 MiB mmap threshold (#439's growth; the memory window), every response reports its
-        prompt-cache hits (#469), the JIT monitor is off, and the 21 settings for kernels serving
-        does not run are gone (experiments/2026-10-24-tilelang-completion). The fabric settings
-        sparknet renders from the node map (the HCA list and the GID index) are left to it."""
-        naming = ("promoted_baseline", "upstreams_config", "benchmark_reference", "shape", "notes")
-        self.assertEqual(len(self.UNUSED_KERNEL_SETTINGS), 21)
-        release = load(RELEASE_1025)
-        for shape in ("tp4-ring", "tp3-triangle"):
-            arm = f"experiments/2026-10-22-spark-ds41f-1022/spark-ds41f-1022-{shape.split('-')[0]}.json"
-            resolved = recipe.resolve(release, shape)
-            released = renamed(load_spark().read_cluster(arm))
-            released["environment"] = {**{k: v for k, v in released["environment"].items()
-                                          if k not in self.UNUSED_KERNEL_SETTINGS + RENDERED},
-                                       "MALLOC_ARENA_MAX": "2", "MALLOC_MMAP_THRESHOLD_": "1048576",
-                                       # 16 MP an image since 2026-10-25 (experiments/2026-10-26-site-landmines).
-                                       "VLLM_MAX_IMAGE_PIXELS": "16777216"}
-            released["container"]["image"] = "spark-ds41f:19f2c20ed4d6-next-6"
-            released["container"]["expected_labels"]["local.spark-ds41f.vllm.tree"] = (
-                "6f8e062f0cfb5b5fe016df9ef965499ed5ea8519")
-            # The prompt-cache report (#469), where the recipe renders it.
-            args = released["serve_args"] = list(released["serve_args"])
-            args.insert(resolved["serve_args"].index("--enable-prompt-tokens-details"),
-                        "--enable-prompt-tokens-details")
-            args[args.index("--jit-monitor-mode") + 1] = "off"
-            # Each shape's long-prefill budget: the ring's 16,384, and the triangle's 6,144 for
-            # shorter stalls beside a long prompt (owner, 2026-10-27).
-            budget = {"tp4-ring": ("16384", "16288"), "tp3-triangle": ("6144", "6096")}[shape]
-            for flag, value in zip(("--max-num-batched-tokens", "--long-prefill-token-threshold"), budget):
-                args[args.index(flag) + 1] = value
-            resolved, released = host_mounts(resolved), host_mounts(released)
-            self.assertEqual({k: v for k, v in resolved.items() if k not in naming},
-                             {k: v for k, v in released.items() if k not in naming}, shape)
-        self.assertEqual(release["container"]["image"], "spark-ds41f:19f2c20ed4d6-next-6")
-
     def test_the_image_cap_arm_changes_only_the_cap(self):
         """experiments/2026-10-26-site-landmines measures 4-32 images a request on one boot: the
         recipe (spark-ds41f-1025's) at tp3-triangle with 32 images a prompt and nothing else
@@ -610,6 +557,8 @@ class RecipeTest(unittest.TestCase):
         fixture = load(FIXTURE)
         resolved = recipe.resolve(fixture, "tp3-triangle-4k")
         old = load("experiments/2026-10-14-one-recipe/tp3-4k-r6h.json")
+        old["serve_args"] = list(old["serve_args"])
+        old["serve_args"][old["serve_args"].index("--load-format") + 1] = "safetensors"
         self.assertEqual(resolved["host"]["kernel"], old["host"]["kernel"])
         self.assertEqual(serving_arguments(resolved), serving_arguments(old))
         self.assertNotIn("benchmark_reference", resolved)
@@ -817,11 +766,11 @@ class OverlayTest(unittest.TestCase):
 
     def test_unset_removes_a_dotted_key_inside_a_dict_target(self):
         # An image label key holds dots itself; the longest key the target holds is removed.
-        base = recipe.resolve(load("releases/spark-ds41f-1107/cluster.json"), "tp4-ring")
-        label = "local.spark-ds41f.b12x.tree"
+        base = recipe.resolve(load("releases/spark-ds41f-1126/cluster.json"), "tp4-ring")
+        label = "local.spark-ds41f.tile_kernels.tree"
         self.assertIn(label, base["container"]["expected_labels"])
         cluster = recipe.overlay(
-            {"extends": {"config": "releases/spark-ds41f-1107/cluster.json", "shape": "tp4-ring"},
+            {"extends": {"config": "releases/spark-ds41f-1126/cluster.json", "shape": "tp4-ring"},
              "unset": [f"container.expected_labels.{label}"]},
             base,
         )

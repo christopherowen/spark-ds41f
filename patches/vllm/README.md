@@ -146,7 +146,7 @@ Base: `local-inference-lab/vllm@04c30fa98e7917fee0a24c739ea503ce1e22538d`
   install a `torch._library.utils.fill_defaults` that reads
   `schema.arguments` once. torch's version reads it once per argument
   (quadratic), from the ADInplaceOrView kernel of every mutating
-  `torch.library.custom_op`; B12X's 64-argument dynamic MoE launch spent
+  `torch.library.custom_op`; a 64-argument dynamic MoE launch spent
   about 0.8 ms of host time per call there (873 us against 48 us). Same
   arguments returned; output unchanged. Upstream status: the bug is still in
   PyTorch main; not submitted.
@@ -181,7 +181,7 @@ Base: `local-inference-lab/vllm@04c30fa98e7917fee0a24c739ea503ce1e22538d`
 
 - `0023-deepseek-v41-bf16-sparse-attention.patch` backports the attention half
   of Local Inference Lab `40371c7bb0`: V4.1 sparse attention uses BF16
-  arithmetic by default instead of B12X's FP8 internals (about 3% relative
+  arithmetic by default instead of the earlier FP8 internals (about 3% relative
   error against DeepSeek's reference `sparse_attn`);
   `VLLM_DS41_ATTENTION_COMPUTE=auto` restores the tuner's choice and
   `=reference` also runs decode rows single-pass. Output moves toward the
@@ -208,7 +208,7 @@ Base: `local-inference-lab/vllm@04c30fa98e7917fee0a24c739ea503ce1e22538d`
   GEMV rounds differently at another row count.
   `SPARK3_DS41_INDEXER_SPLIT_CHECK=1` also runs the full-row indexer twice and
   logs how far the split's selections differ from the first run beside the
-  second run's spread (validation only): B12X's radix top-k keeps an arbitrary
+  second run's spread (validation only): the earlier radix top-k kept an arbitrary
   subset of the positions tied at its threshold, so full-row runs differ too.
   Selections are unchanged beyond those ties. Upstream status: candidate, not
   submitted.
@@ -226,11 +226,11 @@ Base: `local-inference-lab/vllm@04c30fa98e7917fee0a24c739ea503ce1e22538d`
   policy fail-stop: a multi-node RoCE selection is a required RoCE/PyNCCL
   policy, startup errors abort, and ineligible operations go directly to
   PyNCCL instead of other accelerators or the PyTorch process-group fallback.
-  It reports dispatch and registered capacity separately (with B12X 0010).
+  It reports dispatch and registered capacity separately.
   From `experiments/2026-10-03-collective-contract`. Upstream status: local.
 
 - `0028-deepseek-v41-packed-bf16-lm-head.patch` serves the DeepSeek V4.1
-  target head, which the BF16 DSpark draft head shares, from B12X 0012's exact
+  target head, which the BF16 DSpark draft head shares, from an exact
   12-bit packed form, packed in place after loading
   (`VLLM_DS41_PACKED_BF16_LM_HEAD=1`). From
   `experiments/2026-10-03-packed-bf16-head`. Upstream status: candidate.

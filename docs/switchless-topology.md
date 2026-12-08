@@ -7,7 +7,7 @@ The site names its cabling with `bin/spark site shape NAME --apply`. The
 `tp4-ring` shape reads the site's ring map from `config/nodes-ring4.local.json`
 ([config/examples/nodes-ring4.json](../config/examples/nodes-ring4.json)); `tp2-direct` reads `config/nodes-direct2.local.json` ([config/examples/nodes-direct2.json](../config/examples/nodes-direct2.json)), and `tp1` reads `config/nodes-tp1.local.json` ([config/examples/nodes-tp1.json](../config/examples/nodes-tp1.json)).
 
-The history of the four-node path, measured with B12X: NCCL ring, RoCEnante CPU
+The early four-node hardware screen: NCCL ring, RoCEnante CPU
 relay and NIC forwarding pass the hardware collective probe on four connected
 Sparks. The relay plus four-channel NCCL candidate passes the main DS4.1
 serving screen, with about 23% faster prefill than the one-channel TP4 control.
@@ -18,7 +18,7 @@ Sustained-load cooling and full-context qualification remain open; see the
 [four-path comparison](../experiments/2026-10-02-mesh4-fourpaths/README.md).
 RoCEnante's transports (`rocenante-direct`, `rocenante-ring4` and
 `rocenante-mesh4`) are retired, with the mesh4 NIC tooling and `bin/spark
-tuning` (B12X's transport profiles); those records keep the commands they ran.
+tuning` (legacy transport profiles); those records keep the commands they ran.
 
 The [matched TP3–TP4 workload comparison](../experiments/2026-10-03-tp3-tp4-comparison/README.md)
 measures the four-node candidate against the historical three-node control.
@@ -38,7 +38,7 @@ peer-HCA map only chooses an interface for each neighbour; it does not relay
 through another host.
 
 Every configuration names its transport in `fabric.transport`. Configurations
-recorded before r6 have none: they ran B12X's `rocenante-direct`, which is
+recorded before r6 have none: they ran `rocenante-direct`, which is
 retired, and doctor refuses them.
 
 ## Configuration

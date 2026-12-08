@@ -596,13 +596,12 @@ BENCH_SHAPE = ("nodes", "transport", "kernel_backend")
 
 def bench_shape(identity: dict) -> dict:
     """The node count, transport and kernel family a report's identity records.
-    None marks a field it does not record; reports from before r6 omit
-    kernel_backend, which then means B12X."""
+    None marks a field it does not record."""
     nodes = (identity.get("topology") or {}).get("nodes")
     return {
         "nodes": len(nodes) if nodes else None,
         "transport": identity.get("transport"),
-        "kernel_backend": identity.get("kernel_backend", kernel_backend.DEFAULT),
+        "kernel_backend": identity.get("kernel_backend"),
     }
 
 

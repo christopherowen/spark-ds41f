@@ -30,7 +30,7 @@ and canonical `vllm/tests/` for every stack and patched-seam module.
 - every test file in `packages/spark_ds41/tests/` (GB10 TileLang kernels, DSpark/DFlash, CED,
   direct `io_uring` loading, Engram, `sparknet` RoCE collectives, and Spark scheduler, KV-cache,
   worker, runner, tokenizer, parser, and entrypoint seams);
-- the stack's upstream test files in `vllm/tests/`, by path (DeepSeek V4.1, TileLang, B12X, Engram,
+- the stack's upstream test files in `vllm/tests/`, by path (DeepSeek V4.1, TileLang, Engram,
   DSpark and the DFlash base it uses, CED, kernel preparation and startup, the JIT monitor, RoCE
   collectives);
 - the upstream test files the patch series (`BASE..HEAD`) adds or changes;
@@ -45,7 +45,7 @@ and canonical `vllm/tests/` for every stack and patched-seam module.
   and every test must pass or skip.
 - **periodic**: worth running, not gating (none yet).
 - **excluded**: paths or globs, with the reason: a model or path this deployment does not serve
-  (other models' DSpark/DFlash, DeepSeek V4, GLM, Kimi, Qwen), a B12X path production does not
+  (other models' DSpark/DFlash, DeepSeek V4, GLM, Kimi, Qwen), a retired kernel path production does not
   take under TileLang (its TileLang equivalent is gated), an optional test-only dependency or
   multi-GPU environment the serving image does not carry, or unpromoted candidate tests.
 - **deselect**: single tests of gate files left out, with the reason (intentional DS4.1 serving
@@ -141,10 +141,10 @@ Hand-built objects (`__new__`, `SimpleNamespace`) that miss attributes the code 
 environment assumptions. Fixed in the series: the CED metadata tests (model state and drafter
 attributes), the DFlash `propose` fixture (`_is_padding`, `_row_index`), the greedy Markov
 sampler (`_vocab_parallel_greedy`), adaptive verification under a cost directory, the CED model
-forward under GB10's default L2 prefetch, and DS4.1 backend selection (B12X-only, stale error
-message). Broken but excluded (they test B12X paths production does not take): the DS4.1 B12X
-attention preparation tests, 43 of 50 B12X workspace cases, three GLM/V3.2 sparse-MLA cases.
-DS4.1's two configuration tests moved out of the B12X sparse-MLA API file (GLM, V3.2, DeepSeek V4)
+forward under GB10's default L2 prefetch, and DS4.1 backend selection (retired-backend-only, stale error
+message). Broken but excluded (they test retired paths production does not take): the legacy DS4.1
+attention preparation tests, 43 of 50 legacy workspace cases, three GLM/V3.2 sparse-MLA cases.
+DS4.1's two configuration tests moved out of the legacy sparse-MLA API file (GLM, V3.2, DeepSeek V4)
 into `tests/models/test_deepseek_v4_1_config.py`.
 
 ### Coverage gaps closed
@@ -162,12 +162,12 @@ into `tests/models/test_deepseek_v4_1_config.py`.
 - No DS4.1 DSpark end-to-end acceptance test (acceptance is measured only by the bench).
 - The JIT monitor's TileLang hook is tested only against fakes of TileLang internals; one test
   should compile a real kernel.
-- The TileLang compressor test lacks the B12X compressor test's null-block, >2^31 element
+- The TileLang compressor test lacks the earlier compressor test's null-block, >2^31 element
   offset and rejected-suffix scenarios.
 - The metadata and compressor TileLang tests use Triton kernels as oracles that production
-  runs only on the B12X path: freeze them as test-local oracles before that path is deleted.
-- B12X's 4 GiB-plus workspace and replay tests drive shared code (graph replay, CED
-  attention, the metadata builder) through B12X kernels; they should be rewritten on TileLang.
+  does not run: freeze them as test-local oracles.
+- Legacy 4 GiB-plus workspace and replay tests drove shared code (graph replay, CED
+  attention, the metadata builder) through retired kernels; they should be rewritten on TileLang.
 
 ### Consolidation
 
@@ -179,7 +179,7 @@ into `tests/models/test_deepseek_v4_1_config.py`.
   replay tests into one file.
 - The DFlash speculator base that DSpark uses: one shared hand-built-speculator fixture, so a new
   attribute is added in one place (the cause of three of the breakages above).
-- Worker startup: preparation, rendezvous, RoCE health and B12X preparation coordination as
+- Worker startup: preparation, rendezvous, RoCE health and startup preparation coordination as
   one group.
 - `test_deepseek_v41_sp_project_reduce_scatter.py` into `test_deepseek_v4_1_sp_prefill.py`;
   the reasoning-effort tests into `test_deepseek_v41.py`.

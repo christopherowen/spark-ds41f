@@ -36,7 +36,7 @@ def test_tilelang_runs_deepseek_v41(component) -> None:
     assert kernel.linear_backend == kernel.moe_backend == "tilelang"
     assert config.scheduler_config.align_prefill_chunks
 
-    setattr(kernel, component, "b12x")
+    setattr(kernel, component, "triton")
     with pytest.raises(ValueError, match="requires the tilelang"):
         DeepseekV41ForCausalLMConfig.verify_and_update_config(config)
     setattr(kernel, component, "tilelang")

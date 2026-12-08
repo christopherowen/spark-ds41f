@@ -17,9 +17,9 @@ import spark_ds41f as spark
 topology = spark.topology
 
 
-# A configuration recorded before sparknet, without fabric.transport: r5p's B12X
+# A configuration recorded before sparknet, without fabric.transport: r5p's
 # TP3 configuration, which ran RoCEnante's direct-peer collectives.
-B12X_BASE = "experiments/2026-10-05-tilelang-r6/r5p/cluster-64k.json"
+PRE_SPARKNET_BASE = "experiments/2026-10-05-tilelang-r6/r5p/cluster-64k.json"
 
 
 class TopologyTest(unittest.TestCase):
@@ -97,7 +97,7 @@ class TopologyTest(unittest.TestCase):
             changed = copy.deepcopy(self.base)
             changed["fabric"]["transport"] = mode
             self.assertIn(f"unknown fabric transport {mode!r}", topology.problems(changed, self.three))
-        recorded = spark.read_json(B12X_BASE)
+        recorded = spark.read_json(PRE_SPARKNET_BASE)
         recorded["distributed"]["master_addr"] = self.base["distributed"]["master_addr"]
         self.assertIsNone(topology.transport(recorded))
         self.assertTrue(any("fabric.transport is required" in p for p in topology.problems(recorded, self.three)))
@@ -238,7 +238,14 @@ class TopologyTest(unittest.TestCase):
         experiment = "experiments/2026-10-04-tilelang-1m"
         cluster = spark.read_json(f"{experiment}/candidate.json")
         cluster["distributed"]["master_addr"] = next(n for n in self.four["nodes"] if n.get("head"))["management_ip"]
-        return cluster, spark.read_json(f"{experiment}/upstreams.lock.json")
+        lock = spark.read_json(f"{experiment}/upstreams.lock.json")
+        active = set(spark.BUILD_PROJECTS) | set(spark.LISTED_BUILD_PROJECTS)
+        lock["sources"] = {
+            name: source
+            for name, source in lock["sources"].items()
+            if name in active or source.get("kind") != "git"
+        }
+        return cluster, lock
 
     def test_oneshot_ring4_runs_sparknet_under_its_own_names(self):
         cluster, lock = self.sparknet()

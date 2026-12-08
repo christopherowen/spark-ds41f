@@ -1,9 +1,11 @@
 /* SPDX-License-Identifier: Apache-2.0
- * Row planning for the Engram disk reader, from b12x's PLE reader
- * (local-inference-lab/b12x b12x/loader/_row_plan.h, Apache-2.0): immutable source
- * registration and allocation-free planning of 4 KiB-aligned direct reads. Unlike
- * b12x's, it leaves the slots of other ranks' rows untouched: a rank owns the rows in
- * [tp_start, tp_end) of the hash columns in its mask (lookup i is column i % 24). */
+ * SPDX-FileCopyrightText: Copyright contributors to the b12x project
+ * SPDX-FileCopyrightText: Copyright contributors to the vLLM project
+ *
+ * Row planning for the Engram disk reader: immutable source registration and
+ * allocation-free planning of 4 KiB-aligned direct reads. Leaves the slots of
+ * other ranks' rows untouched: a rank owns the rows in [tp_start, tp_end) of
+ * the hash columns in its mask (lookup i is column i % 24). */
 
 #ifndef SPARK_DS41_ROW_PLAN_H
 #define SPARK_DS41_ROW_PLAN_H

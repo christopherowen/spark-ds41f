@@ -1,12 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
-"""The DeepSeek V4.1 compressor owes nothing to B12X preparation.
-
-B12X prepares its units' plans while memory profiling, a distributed forward, so a
-B12X unit would compile its CuTe kernel there on a rank whose cache is cold. The
-compressor offers none; binding its declared TileLang kernels allocates the serving
-storage before profiling instead.
-"""
+"""The DeepSeek V4.1 compressor allocates serving storage on TileLang kernel binding."""
 
 from types import SimpleNamespace
 
@@ -44,10 +38,9 @@ def _bind(monkeypatch, compressor: DeepseekCompressor) -> None:
 
 
 @pytest.mark.parametrize("ratio", [1, 2])
-def test_offers_b12x_preparation_nothing(ratio):
+def test_compressor_starts_unbound(ratio):
     compressor = _compressor(ratio)
-    assert getattr(compressor, "b12x_preparation_provider", None) is None
-    assert not hasattr(compressor, "get_b12x_preparation_units")
+    assert compressor._values is None and compressor._latent is None
 
 
 def test_binding_allocates_the_serving_storage(monkeypatch):
@@ -85,7 +78,6 @@ def test_norm_weight_loads_unchanged_without_a_norm_module(monkeypatch):
     assert weight.shape == (512,) and weight.dtype == torch.float32
     assert not weight.requires_grad and not hasattr(weight, "weight_loader")
     assert type(compressor.norm) is torch.nn.Module
-    assert not hasattr(compressor.norm, "b12x_preparation_provider")
 
 
 def test_forwarding_before_binding_fails_by_name():

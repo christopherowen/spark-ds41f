@@ -89,7 +89,7 @@ REQUEST = Path.home() / "spark-request.json"
 LEGACY_HOLD = Path.home() / "spark3-hold.json"
 LEGACY_REQUEST = Path.home() / "spark3-request.json"
 HOLDER_PREFIX = "spark-lab"
-# The image's source trees (vLLM, B12X) live under its candidate root: /opt/spark-ds41f/candidate
+# The image's source trees (vLLM) live under its candidate root: /opt/spark-ds41f/candidate
 # from the release after spark-ds41f-1022, /opt/spark3/candidate in the images before it.
 SOURCE_ROOTS = ("/opt/spark-ds41f/candidate", "/opt/spark3/candidate")
 DEFAULT_MINUTES = 0  # no time cap: a window ends when its work is done or it is asked for
@@ -2614,7 +2614,7 @@ def image_source_root(image: str) -> str:
 
 
 def bundle_command(bundle: Path, candidate: dict, out: Path) -> list[str]:
-    """docker run for one kernel-lab bundle: overlay/{vllm,b12x}/... mounted at the image's candidate
+    """docker run for one kernel-lab bundle: overlay/vllm/... mounted at the image's candidate
     tree (``source_root``, else the image's own). A relative ``workdir`` is under that root."""
     image = candidate["image"]
     root = candidate.get("source_root") or image_source_root(image)
@@ -2630,13 +2630,13 @@ def bundle_command(bundle: Path, candidate: dict, out: Path) -> list[str]:
         for path in sorted(p for p in overlay.rglob("*") if p.is_file()):
             relative = path.relative_to(overlay)
             package = relative.parts[0]
-            if package not in ("vllm", "b12x"):
+            if package != "vllm":
                 continue
             command += ["-v", f"{path}:{root}/{package}/{package}/{Path(*relative.parts[1:])}:ro"]
     for source, destination in bundle_mounts(bundle, candidate):
         command += ["-v", f"{source}:{destination}:ro"]
     command += ["-v", f"{compile_cache(candidate)}:/c"]
-    command += ["-w", str(Path(root) / candidate.get("workdir", "b12x")), "--entrypoint", "python3", image,
+    command += ["-w", str(Path(root) / candidate.get("workdir", "vllm")), "--entrypoint", "python3", image,
                 *candidate["argv"]]
     return command
 

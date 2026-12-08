@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
-"""TileLang V4.1 cache records against a torch replica of B12X's arithmetic."""
+"""TileLang V4.1 cache records against a torch replica of the record arithmetic."""
 
 import pytest
 import torch
@@ -15,7 +15,7 @@ BOUNDARIES = torch.tensor([0.25, 0.75, 1.25, 1.75, 2.5, 3.5, 5.0])
 
 
 def _records(kv: torch.Tensor, kind: str) -> torch.Tensor:
-    """B12X's V4.1 records, one row per token, computed in torch."""
+    """V4.1 cache records, one row per token, computed in torch."""
     group = 32 if kind == "swa" else 16
     x = kv.float().cpu().reshape(kv.shape[0], 512 // group, group)
     amax = x.abs().amax(dim=-1)
@@ -59,7 +59,7 @@ def _kv(tokens: int, seed: int) -> torch.Tensor:
 @pytest.mark.parametrize("kind", ["swa", "indexed"])
 @pytest.mark.parametrize("slot_dtype", [torch.int64, torch.int32])
 @pytest.mark.parametrize("layout", ["flat", "padded", "records"])
-def test_records_match_b12x(kind, slot_dtype, layout):
+def test_records_match_reference(kind, slot_dtype, layout):
     page_size, pages, tokens = 64, 6, 200
     record = RECORD_BYTES[kind]
     kv = _kv(tokens, 3)

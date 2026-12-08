@@ -7,10 +7,6 @@
  * cudaMemcpy2DAsync (strided rows as one 2-D copy, BF16 expanded to FP32 in the
  * slot first) while reads into the other slots stay in flight. Fixed read slots stay
  * owned until their CUDA copy finishes. Included by _batch.c.
- *
- * Ported from local-inference-lab/b12x b12x/loader/_bounce.c at 236ddff04a5f
- * (Apache-2.0). Changed: liburing is required (_native.py refuses to build
- * without it), so the builds without io_uring support are gone.
  */
 #define BOUNCE_SLOTS 16
 #define BOUNCE_SLOT_BYTES (1 << 20)
