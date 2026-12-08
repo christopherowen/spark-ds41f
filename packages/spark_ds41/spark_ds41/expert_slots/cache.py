@@ -24,6 +24,7 @@ cold experts into layer L+1's dynamic slots before layer L's MoE GEMMs begin.
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Sequence
+import contextlib
 import ctypes
 from dataclasses import dataclass
 import errno
@@ -1500,6 +1501,10 @@ class ExpertSlotCache:
         )
 
         S = num_slots
+        with contextlib.suppress(Exception):
+            from spark_ds41.direct_io.direct_loader import release_held_buddy_sponges
+
+            release_held_buddy_sponges(self.device)
         self.w13_tiles_host, self.w13_tiles = alloc_pinned_aligned(
             (S * meta.n_blocks_13 * meta.k_full_13, meta.block_N, 64),
             torch.int8,
@@ -3228,9 +3233,32 @@ class GlobalExpertSlotPool:
         if allocate_on_init:
             self._ensure_allocated()
 
+    def estimated_allocation_bytes(self) -> int:
+        """Return total host-pinned + staging bytes ``_ensure_allocated`` will claim."""
+        S = self.total_slots
+        m = self.meta
+        slot_bytes = (
+            m.w13_tiles_slot_bytes
+            + m.w13_codes_slot_bytes
+            + (m.w13_tails_slot_bytes if m.tail_13 > 0 else 0)
+            + m.w13_base_slot_bytes
+            + m.w2_tiles_slot_bytes
+            + m.w2_codes_slot_bytes
+            + (m.w2_tails_slot_bytes if m.tail_2 > 0 else 0)
+            + m.w2_base_slot_bytes
+        )
+        meta_stride = m.w13_meta_aligned_bytes + m.w2_meta_aligned_bytes
+        meta_slots = max(1, min(S, self._requested_meta_staging_slots))
+        meta_bytes = _align_up(max(PAGE_BYTES, meta_slots * meta_stride), PAGE_BYTES)
+        return int(S * slot_bytes + meta_bytes)
+
     def _ensure_allocated(self) -> None:
         if self._allocated:
             return
+        with contextlib.suppress(Exception):
+            from spark_ds41.direct_io.direct_loader import release_held_buddy_sponges
+
+            release_held_buddy_sponges(self.device)
         S = self.total_slots
         block_K = 128
         m = self.meta

@@ -829,9 +829,9 @@ class SparkWorkerMixin:
             "VLLM_DS41_EXPERT_GLOBAL_POOL", "1"
         ).strip().lower() not in ("0", "false", "no", "off")
         if has_expert_offload and use_global_pool:
-            repack_floor = int(0.45 * 1024**3)
+            repack_floor = int(1.05 * 1024**3)
         elif has_expert_offload:
-            repack_floor = int(1.0 * 1024**3)
+            repack_floor = int(1.05 * 1024**3)
         else:
             repack_floor = int(1.5 * 1024**3)
         repack_and_ws = max(int(max_moe_bytes), repack_floor)
@@ -854,7 +854,7 @@ class SparkWorkerMixin:
             draft_tp = max(1, draft_tp)
             if offload_dspark:
                 draft_and_other = max(
-                    int(0.75 * 1024**3), int((0.85 * 1024**3) // draft_tp)
+                    int(1.35 * 1024**3), int((1.50 * 1024**3) // draft_tp)
                 )
             elif has_expert_offload and use_global_pool:
                 draft_and_other = max(
@@ -1213,7 +1213,7 @@ class SparkWorkerMixin:
             if est_pool_bytes is not None and est_pool_bytes > 0:
                 target_bytes = min(target_bytes, est_pool_bytes)
             pool_bytes = (target_bytes // block_bytes) * block_bytes
-            if pool_bytes < 16 * 1024**3:
+            if pool_bytes < 4 * 1024**3:
                 return 0
 
         self._contiguous_pool_max_bytes = pool_bytes

@@ -1,6 +1,6 @@
 # candidate-81
 
-Release-candidate profile (`spark-ds41f:candidate-81`) building on `candidate-79` across all 16 shapes (`tp4-ring`, `pp2-tp2-ring`, `tp3-triangle`, `tp3-triangle-4k`, `tp2-direct`, `tp1`, `tp2..tp8-switched`, `pp2-tp2/3/4-switched`) with pure-TileLang runtime kernels, coalesced V2 per-step decode overhead, bank-conflict-free `indexer_score_v41` (`REG:144 STACK:0`), pre-sized post-compaction contiguous CUDA pools, `GlobalExpertSlotPool` + graphed DSpark offload on `tp1`/`tp2-*`, uneven-TP (`tp5..tp8-switched`) zero-shard/zero-tail elimination and water-filling shard placement, opt-in Cluster-0 efficiency-core parking (`tp6..tp8-switched`), and numerical blast-radius containment.
+Release-candidate profile (`spark-ds41f:candidate-81-r2`) building on `candidate-79` across all 16 shapes (`tp4-ring`, `pp2-tp2-ring`, `tp3-triangle`, `tp3-triangle-4k`, `tp2-direct`, `tp1`, `tp2..tp8-switched`, `pp2-tp2/3/4-switched`) with pure-TileLang runtime kernels, coalesced V2 per-step decode overhead, bank-conflict-free `indexer_score_v41` (`REG:144 STACK:0`), pre-sized post-compaction contiguous CUDA pools, `GlobalExpertSlotPool` + graphed DSpark offload on `tp1`/`tp2-*`, uneven-TP (`tp5..tp8-switched`) zero-shard/zero-tail elimination and water-filling shard placement, opt-in Cluster-0 efficiency-core parking (`tp6..tp8-switched`), and numerical blast-radius containment.
 
 ## Changes Over `candidate-79`
 
@@ -30,7 +30,7 @@ Release-candidate profile (`spark-ds41f:candidate-81`) building on `candidate-79
 
 ## Image & Lock
 
-- Image: `spark-ds41f:candidate-81`
+- Image: `spark-ds41f:candidate-81-r2`
 - Lock: `experiments/2026-10-26-spark-ds41f-candidate/candidate-81/upstreams.lock.json`
 - Experiment records:
   - `experiments/2026-12-07-c80-tp1-offload-ab/README.md`

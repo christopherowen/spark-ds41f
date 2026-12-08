@@ -397,6 +397,8 @@ def _allocate_order13_sponge(
     if sub_target_bytes < eff_chunk or high_target_bytes < _SPONGE_MIN_CHUNK_BYTES:
         return []
     avail_bytes = _available_uma_or_gpu_bytes(device, meminfo_path=meminfo_path)
+    if buddyinfo_path == Path("/proc/buddyinfo") and meminfo_path == Path("/proc/meminfo"):
+        avail_bytes = max(0, avail_bytes - _pending_offload_pool_bytes())
     if avail_bytes <= 0:
         return []
     if (
@@ -564,6 +566,55 @@ def _trim_sponge_for_post_load(
     return sponge
 
 
+def _pending_offload_pool_bytes() -> int:
+    """Return host-pinned bytes reserved for an unallocated ``GlobalExpertSlotPool``."""
+    try:
+        from spark_ds41.expert_slots.cache import GlobalExpertSlotPool
+
+        pool = GlobalExpertSlotPool.get_active_pool()
+        if pool is not None and not getattr(pool, "_allocated", True):
+            return int(pool.estimated_allocation_bytes())
+    except Exception:  # noqa: BLE001
+        pass
+    return 0
+
+
+def _is_expert_offload_active() -> bool:
+    raw = os.environ.get("VLLM_DS41_EXPERT_SLOTS", "0").strip().lower()
+    if raw == "auto" or (raw.lstrip("-").isdigit() and int(raw) > 0):
+        return True
+    try:
+        from spark_ds41.expert_slots.cache import GlobalExpertSlotPool
+
+        return GlobalExpertSlotPool.get_active_pool() is not None
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def release_held_buddy_sponges(device: torch.device | None = None) -> None:
+    """Release any retained ``_direct_buddy_sponge`` across active hold scopes
+    before large deferred host-pinned allocations (e.g. ``GlobalExpertSlotPool``),
+    preserving ``_direct_hot_tier_guard`` for subsequent drafter/workspace placement."""
+    if not _HELD_SPONGE_STACK:
+        return
+    had_sponge = False
+    for frame in _HELD_SPONGE_STACK:
+        for model in list(frame):
+            sponge = getattr(model, "_direct_buddy_sponge", None)
+            if hasattr(model, "_direct_buddy_sponge"):
+                delattr(model, "_direct_buddy_sponge")
+            if hasattr(model, "_direct_buddy_sponge_target_bsz"):
+                delattr(model, "_direct_buddy_sponge_target_bsz")
+            if sponge:
+                had_sponge = True
+                sponge.clear()
+    if had_sponge:
+        reclaim_uma_memory(
+            device,
+            synchronize=device is not None and device.type == "cuda",
+        )
+
+
 def release_weight_arena_sponge(
     model: torch.nn.Module,
     device: torch.device | None = None,
@@ -591,6 +642,7 @@ def defer_weight_arena_sponge_release(model: torch.nn.Module) -> bool:
     if not _HELD_SPONGE_STACK or not (
         hasattr(model, "_direct_buddy_sponge")
         or hasattr(model, "_direct_hot_tier_guard")
+        or hasattr(model, "_direct_pool_front_guard")
     ):
         return False
     held = _HELD_SPONGE_STACK[-1]
@@ -690,10 +742,13 @@ def hold_weight_arena_sponge(device: torch.device | None = None):
         _HELD_TAIL_MASK_STACK.pop()
         tail_masks.clear()
         _HELD_SPONGE_STACK.pop()
+        release_front_guard = _is_expert_offload_active()
         had_sponge = False
         for model in held:
             if hasattr(model, "_direct_hot_tier_guard"):
                 delattr(model, "_direct_hot_tier_guard")
+            if release_front_guard and hasattr(model, "_direct_pool_front_guard"):
+                delattr(model, "_direct_pool_front_guard")
             sponge = getattr(model, "_direct_buddy_sponge", None)
             if hasattr(model, "_direct_buddy_sponge"):
                 delattr(model, "_direct_buddy_sponge")
@@ -938,8 +993,11 @@ def bind_weight_arena(
         max(total_bytes // 4, _GPU_HUGEPAGE_BYTES),
     )
     live_buddy = buddyinfo_path == Path("/proc/buddyinfo")
+    pending_offload = _pending_offload_pool_bytes() if live_buddy else 0
     avail_pre_sponge = (
-        _available_uma_or_gpu_bytes(device) if live_buddy and retain_sponge else 0
+        max(0, _available_uma_or_gpu_bytes(device) - pending_offload)
+        if live_buddy and retain_sponge
+        else 0
     )
     can_retain_post_load = retain_sponge and (
         not live_buddy

@@ -6,14 +6,14 @@
   },
   "set": {
     "container": {
-      "image": "spark-ds41f:candidate-81",
+      "image": "spark-ds41f:candidate-81-r2",
       "expected_labels": {
         "local.spark-ds41f.vllm.tree": "3ebe744f8d86d51165ce5e9c071db5641eae54d5",
         "local.spark-ds41f.nccl.tree": "bae6b6ad4d6c885814fc36115821dbd5232c4217",
         "local.spark-ds41f.tilelang.tree": "272ad5cae8234df9ceaacb93f93c8fb575510c34",
         "local.spark-ds41f.tile_kernels.tree": "cb2fa41c8af290204c81c547ed678ebf957cca53",
         "local.spark-ds41f.sparknet.tree": "c30a397d4977cb7fa29860cfe3d8e8baacf871e9",
-        "local.spark-ds41f.spark_ds41.tree": "e684f0938e9ae47914db26c13e6ad5088b3d8f42744baf22e122dc2468db06b0"
+        "local.spark-ds41f.spark_ds41.tree": "febdcd874067f82eb330b17bc22a58c37699c558250cea56288dcaaca134d87a"
       },
       "docker_run_args": [
         "--network=host",
@@ -33,7 +33,7 @@
     },
     "host": {
       "memguard_gib": 2,
-      "startup_memguard_gib": 4
+      "startup_memguard_gib": 3
     },
     "upstreams_config": "experiments/2026-10-26-spark-ds41f-candidate/candidate-81/upstreams.lock.json",
     "deployment": {

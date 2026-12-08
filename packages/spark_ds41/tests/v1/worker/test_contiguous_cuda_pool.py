@@ -654,3 +654,104 @@ def test_hot_tier_reservation_places_drafter_ahead_of_target_moe():
         direct_loader.set_preallocated_cuda_pool_bytes(0)
         worker._release_contiguous_cuda_pool()
         torch.cuda.empty_cache()
+
+
+def test_preallocate_and_desired_pool_activates_for_sub_16gib_offload_shapes(monkeypatch):
+    """TP1 (13.5 GiB) and TP2 (10.5 GiB) offload shapes must activate the
+    pre-allocated Order-13 contiguous pool rather than falling back to a retained
+    buddy hugepage sponge during GlobalExpertSlotPool allocation."""
+    monkeypatch.setenv("VLLM_DS41_EXPERT_SLOTS", "auto")
+    monkeypatch.setenv("VLLM_DS41_EXPERT_GLOBAL_POOL", "1")
+    monkeypatch.setenv("VLLM_DS41_OFFLOAD_DSPARK", "1")
+
+    worker = _make_worker(requested_gib=19.0, kv_gib=3.0, tp_size=1, has_speculator=True)
+    worker.model_config = SimpleNamespace(
+        hf_text_config=SimpleNamespace(
+            num_hidden_layers=40,
+            hidden_size=5120,
+            n_routed_experts=384,
+            moe_intermediate_size=1536,
+            vocab_size=129280,
+            engram_num_embeddings=(),
+            engram_head_dim=0,
+        )
+    )
+    _patch_uma_64k(monkeypatch, o13_count=205, avail_gib=116.5, o12_unmov=1)
+    alloc_sizes: list[int] = []
+    monkeypatch.setattr(
+        torch, "empty", lambda shape, **kw: (alloc_sizes.append(int(shape[0])) or _FakeBuf())
+    )
+    monkeypatch.setattr("vllm.v1.worker.gpu_worker.torch.accelerator.empty_cache", lambda: None)
+    try:
+        got = worker._preallocate_contiguous_cuda_pool()
+        assert int(8.0 * (1024**3)) <= got <= int(16.0 * (1024**3))
+        # Exact TP1 fit: 10.75 GiB target + 1.05 GiB ws + 1.50 GiB offloaded DSpark = 13.30 -> 13.50 GiB
+        desired_tp1 = worker._compute_desired_pool_bytes(
+            int(10.75 * (1024**3)), int(0.09 * (1024**3))
+        )
+        assert desired_tp1 == int(13.5 * (1024**3))
+        # Exact TP2 fit: 5.55 GiB target + 1.05 GiB ws + 3.60 GiB resident DSpark = 10.20 -> 10.50 GiB
+        monkeypatch.setenv("VLLM_DS41_OFFLOAD_DSPARK", "0")
+        worker_tp2 = _make_worker(requested_gib=16.0, kv_gib=3.0, tp_size=2, has_speculator=True)
+        desired_tp2 = worker_tp2._compute_desired_pool_bytes(
+            int(5.55 * (1024**3)), int(0.05 * (1024**3))
+        )
+        assert desired_tp2 == int(10.5 * (1024**3))
+    finally:
+        direct_loader.set_preallocated_cuda_pool_bytes(0)
+
+
+def test_release_held_buddy_sponges_and_offload_front_guard_cleanup(monkeypatch):
+    """Held buddy sponges must release before GlobalExpertSlotPool allocates pinned
+    host slots while preserving _direct_hot_tier_guard, and _direct_pool_front_guard
+    must release on hold_weight_arena_sponge exit when expert offload is active."""
+    from spark_ds41.expert_slots.cache import ExpertPackMeta, GlobalExpertSlotPool
+
+    meta = ExpertPackMeta(
+        num_experts=384,
+        hidden=5120,
+        intermediate=1536,
+        block_N=64,
+        n_blocks_13=48,
+        k_full_13=40,
+        k_blocks_13=40,
+        tail_13=0,
+        n_blocks_2=80,
+        k_full_2=12,
+        k_blocks_2=12,
+        tail_2=0,
+        w13_tiles_slot_bytes=8 << 20,
+        w13_codes_slot_bytes=1 << 20,
+        w13_tails_slot_bytes=0,
+        w13_base_slot_bytes=4096,
+        w13_meta_aligned_bytes=4096,
+        w2_tiles_slot_bytes=8 << 20,
+        w2_codes_slot_bytes=1 << 20,
+        w2_tails_slot_bytes=0,
+        w2_base_slot_bytes=4096,
+        w2_meta_aligned_bytes=4096,
+    )
+    pool = GlobalExpertSlotPool(meta, total_slots=100, allocate_on_init=False)
+    GlobalExpertSlotPool.set_active_pool(pool)
+    monkeypatch.setenv("VLLM_DS41_EXPERT_SLOTS", "auto")
+    try:
+        est = direct_loader._pending_offload_pool_bytes()
+        assert est > (100 * (18 << 20))
+
+        model = torch.nn.Linear(4, 4)
+        model._direct_buddy_sponge = [torch.zeros(16)]
+        model._direct_buddy_sponge_target_bsz = 512 << 20
+        model._direct_hot_tier_guard = torch.zeros(16)
+        model._direct_pool_front_guard = torch.zeros(16)
+
+        with direct_loader.hold_weight_arena_sponge(torch.device("cpu")):
+            assert direct_loader.defer_weight_arena_sponge_release(model) is True
+            direct_loader.release_held_buddy_sponges(torch.device("cpu"))
+            assert not hasattr(model, "_direct_buddy_sponge")
+            assert hasattr(model, "_direct_hot_tier_guard")
+            assert hasattr(model, "_direct_pool_front_guard")
+
+        assert not hasattr(model, "_direct_hot_tier_guard")
+        assert not hasattr(model, "_direct_pool_front_guard")
+    finally:
+        GlobalExpertSlotPool.set_active_pool(None)
