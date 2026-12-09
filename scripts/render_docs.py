@@ -823,16 +823,21 @@ def render_readme_performance_summary(data: dict[str, Any]) -> str:
     p4 = _prefill_map(tp4_ref)
     p3 = _prefill_map(tp3_ref)
 
+    c32_4 = tp4_ref["runs"].get("c32", {}).get("output_tps")
+    c24_4 = tp4_ref["runs"].get("c24", {}).get("output_tps")
     c16_4 = tp4_ref["runs"].get("c16", {}).get("output_tps")
     c8_4 = tp4_ref["runs"].get("c8", {}).get("output_tps")
     c1_4 = tp4_ref["runs"].get("c1", {}).get("output_tps")
     pois_4 = tp4_ref["runs"].get("poisson", {}).get("output_tps")
+    pois32_4 = tp4_ref["runs"].get("poisson-c32", {}).get("output_tps")
+    samp32_4 = tp4_ref["sampled"].get("c32", {}).get("output_tps")
     samp16_4 = tp4_ref["sampled"].get("c16", {}).get("output_tps")
     samp8_4 = tp4_ref["sampled"].get("c8", {}).get("output_tps")
     samp1_4 = tp4_ref["sampled"].get("c1", {}).get("output_tps")
     grid_4 = tp4_ref["grid"]["geomean_ms"]
     stall3_ttft = tp4_ref["stalls"].get("stall-3", {}).get("probe_ttft_p50_s")
     stall11_ttft = tp4_ref["stalls"].get("stall-11", {}).get("probe_ttft_p50_s")
+    stall23_ttft = tp4_ref["stalls"].get("stall-23", {}).get("probe_ttft_p50_s")
 
     c8_3 = tp3_ref["runs"].get("c8", {}).get("output_tps")
     c4_3 = tp3_ref["runs"].get("c4", {}).get("output_tps")
@@ -856,19 +861,51 @@ def render_readme_performance_summary(data: dict[str, Any]) -> str:
         f"| Metric | `tp4-ring` ([`{tp4_ref['release']}`]({tp4_ref['path']}/)) | `tp3-triangle` ([`{tp3_ref['release']}`]({tp3_ref['path']}/)) |",
         "| --- | ---: | ---: |",
         f"| Decode step geometric mean ({tp4_ref['grid']['shape_count']} TP4 / {tp3_ref['grid']['shape_count']} TP3 shapes) | {grid_4:.2f} ms | {grid_3:.2f} ms |",
-        f"| Decode, 16 streams (`c16` output tok/s) | {c16_4:.1f} | — |",
-        f"| Decode, 8 streams (`c8` output tok/s) | {c8_4:.1f} | {c8_3:.1f} |",
-        f"| Decode, 4 streams (`c4` output tok/s) | — | {c4_3:.1f} |",
-        f"| One conversation at a time (`single-stream` `c1` output tok/s) | {c1_4:.1f} | {c1_3:.1f} |",
-        f"| Sampled decode (`temp=1.0, top_p=1.0`), c16 / c8 / c1 (tok/s) | {samp16_4:.1f} / {samp8_4:.1f} / {samp1_4:.1f} | {samp16_3:.1f} / {samp8_3:.1f} / {samp1_3:.1f} |",
-        f"| Poisson arrivals (0.7 TP4 / 0.42 TP3 req/s), output (tok/s) | {pois_4:.1f} | {pois_3:.1f} |",
-        f"| Source-text prefill, 32K (tok/s) | {p4[32768]:,.0f} | {p3[32768]:,.0f} |",
-        f"| Prefill, 131K (tok/s) | {p4[131072]:,.0f} | {p3[131072]:,.0f} |",
-        f"| Prefill, 262K (tok/s) | {p4[262144]:,.0f} | {p3[262144]:,.0f} |",
-        f"| Prefill, 524K (TP4) / 500K (TP3) (tok/s) | {p4[524288]:,.0f} | {p3.get(524288, p3.get(500000)):,.0f} |",
-        f"| Prefill, 1M (tok/s) | {p4[1000000]:,.0f} | {f'{p3[1000000]:,.0f}' if 1000000 in p3 else '3,952 (cold 1M)'} |",
-        f"| Short-request TTFT p50 during 131K prefill, 3 / 11 (TP4) or 3 / 6 (TP3) streams | {stall3_ttft:.2f} s / {stall11_ttft:.2f} s | {tp3_stall_cell} |",
     ]
+    if c32_4 is not None:
+        lines.append(f"| Decode, 32 streams (`c32` output tok/s) | {c32_4:.1f} | — |")
+    if c24_4 is not None:
+        lines.append(f"| Decode, 24 streams (`c24` output tok/s) | {c24_4:.1f} | — |")
+    lines.extend(
+        [
+            f"| Decode, 16 streams (`c16` output tok/s) | {c16_4:.1f} | — |",
+            f"| Decode, 8 streams (`c8` output tok/s) | {c8_4:.1f} | {c8_3:.1f} |",
+            f"| Decode, 4 streams (`c4` output tok/s) | — | {c4_3:.1f} |",
+            f"| One conversation at a time (`single-stream` `c1` output tok/s) | {c1_4:.1f} | {c1_3:.1f} |",
+        ]
+    )
+    if samp32_4 is not None:
+        lines.append(
+            f"| Sampled decode (`temp=1.0, top_p=1.0`), c32 / c16 / c8 / c1 (tok/s) | {samp32_4:.1f} / {samp16_4:.1f} / {samp8_4:.1f} / {samp1_4:.1f} | — / {samp16_3:.1f} / {samp8_3:.1f} / {samp1_3:.1f} |"
+        )
+    else:
+        lines.append(
+            f"| Sampled decode (`temp=1.0, top_p=1.0`), c16 / c8 / c1 (tok/s) | {samp16_4:.1f} / {samp8_4:.1f} / {samp1_4:.1f} | {samp16_3:.1f} / {samp8_3:.1f} / {samp1_3:.1f} |"
+        )
+    if pois32_4 is not None:
+        lines.append(
+            f"| Poisson arrivals (0.7 / 1.0 TP4 or 0.42 TP3 req/s), output (tok/s) | {pois_4:.1f} / {pois32_4:.1f} | {pois_3:.1f} |"
+        )
+    else:
+        lines.append(
+            f"| Poisson arrivals (0.7 TP4 / 0.42 TP3 req/s), output (tok/s) | {pois_4:.1f} | {pois_3:.1f} |"
+        )
+    tp4_stall_label = "3 / 11 / 23 (TP4)" if stall23_ttft is not None else "3 / 11 (TP4)"
+    tp4_stall_cell = (
+        f"{stall3_ttft:.2f} s / {stall11_ttft:.2f} s / {stall23_ttft:.2f} s"
+        if stall23_ttft is not None
+        else f"{stall3_ttft:.2f} s / {stall11_ttft:.2f} s"
+    )
+    lines.extend(
+        [
+            f"| Source-text prefill, 32K (tok/s) | {p4[32768]:,.0f} | {p3[32768]:,.0f} |",
+            f"| Prefill, 131K (tok/s) | {p4[131072]:,.0f} | {p3[131072]:,.0f} |",
+            f"| Prefill, 262K (tok/s) | {p4[262144]:,.0f} | {p3[262144]:,.0f} |",
+            f"| Prefill, 524K (TP4) / 500K (TP3) (tok/s) | {p4[524288]:,.0f} | {p3.get(524288, p3.get(500000)):,.0f} |",
+            f"| Prefill, 1M (tok/s) | {p4[1000000]:,.0f} | {f'{p3[1000000]:,.0f}' if 1000000 in p3 else '3,952 (cold 1M)'} |",
+            f"| Short-request TTFT p50 during 131K prefill, {tp4_stall_label} or 3 / 6 (TP3) streams | {tp4_stall_cell} | {tp3_stall_cell} |",
+        ]
+    )
     return "\n".join(lines)
 
 
@@ -1008,7 +1045,7 @@ def render_current_state_active_settings(data: dict[str, Any]) -> str:
         ),
         (
             "Page-size profiles",
-            f"64 KiB selected (11 shapes); 4 KiB (`tp3-triangle-4k`) retains {tp3_4k['kv_cache_gib']} KV and a {tp3_4k['max_model_len']:,}-token limit",
+            f"64 KiB selected ({sum(1 for s in data['shapes'] if s['page_size_bytes'] == 65536)} shapes); 4 KiB (`tp3-triangle-4k`) retains {tp3_4k['kv_cache_gib']} KV and a {tp3_4k['max_model_len']:,}-token limit",
         ),
         (
             "Output head & display carve-out",
@@ -1092,6 +1129,12 @@ def render_todo_current_reference(data: dict[str, Any]) -> str:
     s6_3 = tp3_ref["stalls"].get("stall-6", {}).get("probe_ttft_p50_s")
     tp3_stall = f"{s3_3:.2f} s / {s6_3:.2f} s" if s3_3 is not None and s6_3 is not None else "—"
 
+    c32_4 = tp4_ref["runs"].get("c32", {}).get("output_tps")
+    c24_4 = tp4_ref["runs"].get("c24", {}).get("output_tps")
+    samp32_4 = tp4_ref["sampled"].get("c32", {}).get("output_tps")
+    pois32_4 = tp4_ref["runs"].get("poisson-c32", {}).get("output_tps")
+    s23_4 = tp4_ref["stalls"].get("stall-23", {}).get("probe_ttft_p50_s")
+
     lines = [
         f"Active baseline manifest: [`manifests/baselines/{data['promoted_baseline']}.json`](manifests/baselines/{data['promoted_baseline']}.json) (`{data['promoted_short']}`). "
         "Releases are judged by the release, single-stream and sampled suites, measured with Sonar (`docs/release-benchmark.md`, `scripts/sonar_table.py`). "
@@ -1100,19 +1143,51 @@ def render_todo_current_reference(data: dict[str, Any]) -> str:
         f"| Measure | `tp4-ring` (`{tp4_ref['release']}`, 1M, {shapes['tp4-ring']['max_num_seqs']} seqs, 16K batch) | `tp3-triangle` (`{tp3_ref['release']}`, 1M, {shapes['tp3-triangle']['max_num_seqs']} seqs, 6K batch) |",
         "| --- | ---: | ---: |",
         f"| Decode grid geometric mean ({tp4_ref['grid']['shape_count']} TP4 / {tp3_ref['grid']['shape_count']} TP3 shapes) | {tp4_ref['grid']['geomean_ms']:.2f} ms | {tp3_ref['grid']['geomean_ms']:.2f} ms |",
-        f"| Decode `c16`, 16 streams (output tok/s) | {tp4_ref['runs']['c16']['output_tps']:.1f} | — |",
-        f"| Decode `c8`, 8 streams (output tok/s) | {tp4_ref['runs']['c8']['output_tps']:.1f} | {tp3_ref['runs']['c8']['output_tps']:.1f} |",
-        f"| Decode `c4`, 4 streams (output tok/s) | — | {tp3_ref['runs']['c4']['output_tps']:.1f} |",
-        f"| Single-stream `c1` (output tok/s) | {tp4_ref['runs']['c1']['output_tps']:.1f} | {tp3_ref['runs']['c1']['output_tps']:.1f} |",
-        f"| Sampled `c16` / `c8` / `c1` (`temp=1.0`, output tok/s) | {tp4_ref['sampled']['c16']['output_tps']:.1f} / {tp4_ref['sampled']['c8']['output_tps']:.1f} / {tp4_ref['sampled']['c1']['output_tps']:.1f} | {tp3_ref['sampled']['c16']['output_tps']:.1f} / {tp3_ref['sampled']['c8']['output_tps']:.1f} / {tp3_ref['sampled']['c1']['output_tps']:.1f} |",
-        f"| Poisson arrivals (0.7 TP4 / 0.42 TP3 req/s, output tok/s) | {tp4_ref['runs']['poisson']['output_tps']:.1f} | {tp3_ref['runs']['poisson']['output_tps']:.1f} |",
-        f"| Source-text prefill 32K (tok/s) | {p4[32768]:,.0f} | {p3[32768]:,.0f} |",
-        f"| Prefill 131K (tok/s) | {p4[131072]:,.0f} | {p3[131072]:,.0f} |",
-        f"| Prefill 262K (tok/s) | {p4[262144]:,.0f} | {p3[262144]:,.0f} |",
-        f"| Prefill 524K (TP4) / 500K (TP3) (tok/s) | {p4[524288]:,.0f} | {p3.get(524288, p3.get(500000)):,.0f} |",
-        f"| Prefill 1M (tok/s) | {p4[1000000]:,.0f} | {f'{p3[1000000]:,.0f}' if 1000000 in p3 else '3,952'} |",
-        f"| Short-request TTFT p50 during 131K prefill (3 / 11 TP4 or 3 / 6 TP3 streams) | {tp4_ref['stalls']['stall-3']['probe_ttft_p50_s']:.2f} s / {tp4_ref['stalls']['stall-11']['probe_ttft_p50_s']:.2f} s | {tp3_stall} |",
     ]
+    if c32_4 is not None:
+        lines.append(f"| Decode `c32`, 32 streams (output tok/s) | {c32_4:.1f} | — |")
+    if c24_4 is not None:
+        lines.append(f"| Decode `c24`, 24 streams (output tok/s) | {c24_4:.1f} | — |")
+    lines.extend(
+        [
+            f"| Decode `c16`, 16 streams (output tok/s) | {tp4_ref['runs']['c16']['output_tps']:.1f} | — |",
+            f"| Decode `c8`, 8 streams (output tok/s) | {tp4_ref['runs']['c8']['output_tps']:.1f} | {tp3_ref['runs']['c8']['output_tps']:.1f} |",
+            f"| Decode `c4`, 4 streams (output tok/s) | — | {tp3_ref['runs']['c4']['output_tps']:.1f} |",
+            f"| Single-stream `c1` (output tok/s) | {tp4_ref['runs']['c1']['output_tps']:.1f} | {tp3_ref['runs']['c1']['output_tps']:.1f} |",
+        ]
+    )
+    if samp32_4 is not None:
+        lines.append(
+            f"| Sampled `c32` / `c16` / `c8` / `c1` (`temp=1.0`, output tok/s) | {samp32_4:.1f} / {tp4_ref['sampled']['c16']['output_tps']:.1f} / {tp4_ref['sampled']['c8']['output_tps']:.1f} / {tp4_ref['sampled']['c1']['output_tps']:.1f} | — / {tp3_ref['sampled']['c16']['output_tps']:.1f} / {tp3_ref['sampled']['c8']['output_tps']:.1f} / {tp3_ref['sampled']['c1']['output_tps']:.1f} |"
+        )
+    else:
+        lines.append(
+            f"| Sampled `c16` / `c8` / `c1` (`temp=1.0`, output tok/s) | {tp4_ref['sampled']['c16']['output_tps']:.1f} / {tp4_ref['sampled']['c8']['output_tps']:.1f} / {tp4_ref['sampled']['c1']['output_tps']:.1f} | {tp3_ref['sampled']['c16']['output_tps']:.1f} / {tp3_ref['sampled']['c8']['output_tps']:.1f} / {tp3_ref['sampled']['c1']['output_tps']:.1f} |"
+        )
+    if pois32_4 is not None:
+        lines.append(
+            f"| Poisson arrivals (0.7 / 1.0 TP4 or 0.42 TP3 req/s, output tok/s) | {tp4_ref['runs']['poisson']['output_tps']:.1f} / {pois32_4:.1f} | {tp3_ref['runs']['poisson']['output_tps']:.1f} |"
+        )
+    else:
+        lines.append(
+            f"| Poisson arrivals (0.7 TP4 / 0.42 TP3 req/s, output tok/s) | {tp4_ref['runs']['poisson']['output_tps']:.1f} | {tp3_ref['runs']['poisson']['output_tps']:.1f} |"
+        )
+    tp4_stall_lbl = "3 / 11 / 23 TP4" if s23_4 is not None else "3 / 11 TP4"
+    tp4_stall_val = (
+        f"{tp4_ref['stalls']['stall-3']['probe_ttft_p50_s']:.2f} s / {tp4_ref['stalls']['stall-11']['probe_ttft_p50_s']:.2f} s / {s23_4:.2f} s"
+        if s23_4 is not None
+        else f"{tp4_ref['stalls']['stall-3']['probe_ttft_p50_s']:.2f} s / {tp4_ref['stalls']['stall-11']['probe_ttft_p50_s']:.2f} s"
+    )
+    lines.extend(
+        [
+            f"| Source-text prefill 32K (tok/s) | {p4[32768]:,.0f} | {p3[32768]:,.0f} |",
+            f"| Prefill 131K (tok/s) | {p4[131072]:,.0f} | {p3[131072]:,.0f} |",
+            f"| Prefill 262K (tok/s) | {p4[262144]:,.0f} | {p3[262144]:,.0f} |",
+            f"| Prefill 524K (TP4) / 500K (TP3) (tok/s) | {p4[524288]:,.0f} | {p3.get(524288, p3.get(500000)):,.0f} |",
+            f"| Prefill 1M (tok/s) | {p4[1000000]:,.0f} | {f'{p3[1000000]:,.0f}' if 1000000 in p3 else '3,952'} |",
+            f"| Short-request TTFT p50 during 131K prefill ({tp4_stall_lbl} or 3 / 6 TP3 streams) | {tp4_stall_val} | {tp3_stall} |",
+        ]
+    )
     return "\n".join(lines)
 
 

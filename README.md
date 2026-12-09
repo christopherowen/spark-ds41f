@@ -143,18 +143,20 @@ Current qualified reference runs by shape (from `config/cluster.json` and `manif
 | Metric | `tp4-ring` ([`spark-ds41f-1209`](manifests/suites/2026-12-09-spark-ds41f-1209-tp4/)) | `tp3-triangle` ([`spark-ds41f-1209`](manifests/suites/2026-12-09-spark-ds41f-1209-tp3/)) |
 | --- | ---: | ---: |
 | Decode step geometric mean (20 TP4 / 15 TP3 shapes) | 18.78 ms | 18.52 ms |
+| Decode, 32 streams (`c32` output tok/s) | 375.5 | — |
+| Decode, 24 streams (`c24` output tok/s) | 330.8 | — |
 | Decode, 16 streams (`c16` output tok/s) | 282.1 | — |
 | Decode, 8 streams (`c8` output tok/s) | 215.1 | 171.8 |
 | Decode, 4 streams (`c4` output tok/s) | — | 133.2 |
 | One conversation at a time (`single-stream` `c1` output tok/s) | 90.1 | 71.5 |
-| Sampled decode (`temp=1.0, top_p=1.0`), c16 / c8 / c1 (tok/s) | 277.3 / 211.0 / 88.5 | 219.9 / 168.8 / 69.3 |
-| Poisson arrivals (0.7 TP4 / 0.42 TP3 req/s), output (tok/s) | 180.2 | 119.7 |
+| Sampled decode (`temp=1.0, top_p=1.0`), c32 / c16 / c8 / c1 (tok/s) | 370.6 / 277.3 / 211.0 / 88.5 | — / 219.9 / 168.8 / 69.3 |
+| Poisson arrivals (0.7 / 1.0 TP4 or 0.42 TP3 req/s), output (tok/s) | 180.2 / 254.1 | 119.7 |
 | Source-text prefill, 32K (tok/s) | 9,702 | 7,523 |
 | Prefill, 131K (tok/s) | 10,221 | 7,720 |
 | Prefill, 262K (tok/s) | 10,227 | 7,686 |
 | Prefill, 524K (TP4) / 500K (TP3) (tok/s) | 10,044 | 7,542 |
 | Prefill, 1M (tok/s) | 9,671 | 7,259 |
-| Short-request TTFT p50 during 131K prefill, 3 / 11 (TP4) or 3 / 6 (TP3) streams | 1.58 s / 1.32 s | 0.80 s / 0.58 s |
+| Short-request TTFT p50 during 131K prefill, 3 / 11 / 23 (TP4) or 3 / 6 (TP3) streams | 1.58 s / 1.32 s / 1.32 s | 0.80 s / 0.58 s |
 <!-- END GENERATED: performance-summary -->
 
 Across all fifteen qualified shapes in `spark-ds41f-1209` (interactive tables and charts by

@@ -303,18 +303,20 @@ Active baseline manifest: [`manifests/baselines/2026-12-09-spark-ds41f-1209.json
 | Measure | `tp4-ring` (`spark-ds41f-1209`, 1M, 32 seqs, 16K batch) | `tp3-triangle` (`spark-ds41f-1209`, 1M, 16 seqs, 6K batch) |
 | --- | ---: | ---: |
 | Decode grid geometric mean (20 TP4 / 15 TP3 shapes) | 18.78 ms | 18.52 ms |
+| Decode `c32`, 32 streams (output tok/s) | 375.5 | — |
+| Decode `c24`, 24 streams (output tok/s) | 330.8 | — |
 | Decode `c16`, 16 streams (output tok/s) | 282.1 | — |
 | Decode `c8`, 8 streams (output tok/s) | 215.1 | 171.8 |
 | Decode `c4`, 4 streams (output tok/s) | — | 133.2 |
 | Single-stream `c1` (output tok/s) | 90.1 | 71.5 |
-| Sampled `c16` / `c8` / `c1` (`temp=1.0`, output tok/s) | 277.3 / 211.0 / 88.5 | 219.9 / 168.8 / 69.3 |
-| Poisson arrivals (0.7 TP4 / 0.42 TP3 req/s, output tok/s) | 180.2 | 119.7 |
+| Sampled `c32` / `c16` / `c8` / `c1` (`temp=1.0`, output tok/s) | 370.6 / 277.3 / 211.0 / 88.5 | — / 219.9 / 168.8 / 69.3 |
+| Poisson arrivals (0.7 / 1.0 TP4 or 0.42 TP3 req/s, output tok/s) | 180.2 / 254.1 | 119.7 |
 | Source-text prefill 32K (tok/s) | 9,702 | 7,523 |
 | Prefill 131K (tok/s) | 10,221 | 7,720 |
 | Prefill 262K (tok/s) | 10,227 | 7,686 |
 | Prefill 524K (TP4) / 500K (TP3) (tok/s) | 10,044 | 7,542 |
 | Prefill 1M (tok/s) | 9,671 | 7,259 |
-| Short-request TTFT p50 during 131K prefill (3 / 11 TP4 or 3 / 6 TP3 streams) | 1.58 s / 1.32 s | 0.80 s / 0.58 s |
+| Short-request TTFT p50 during 131K prefill (3 / 11 / 23 TP4 or 3 / 6 TP3 streams) | 1.58 s / 1.32 s / 1.32 s | 0.80 s / 0.58 s |
 <!-- END GENERATED: current-reference -->
 
 A step-time saving is a fixed cost per step. At one stream it converts almost
