@@ -1818,6 +1818,38 @@ class LoopDoctorAndDownloadTest(unittest.TestCase):
         self.assertIn("msuiche/DeepSeek-V4.1-Flash-1017-abliterated-cyber-GLP-27-L11-37-a3.5", downloaded[1][1])
         self.assertIn("JordiHugging/spark-ds41f-loop-adapter", downloaded[2][1])
 
+    def test_run_node_hf_download_container_fallback_sets_hf_entrypoint(self) -> None:
+        import subprocess
+        from unittest import mock
+
+        cluster = {"container": {"image": "spark-ds41f:candidate-82"}, "host": {"home": "/home/swank"}}
+        nodes = {"ssh_user": "swank", "nodes": [{"name": "dgx2", "rank": 1}]}
+        captured_scripts: list[str] = []
+
+        def fake_remote_shell(_nodes, _node, script):
+            captured_scripts.append(script)
+            return subprocess.CompletedProcess(["ssh"], 0, "", "")
+
+        with (
+            mock.patch.object(spark, "_node_free_gib", return_value=500.0),
+            mock.patch.object(spark, "remote_shell", side_effect=fake_remote_shell),
+        ):
+            err = spark._run_node_hf_download(
+                cluster,
+                nodes,
+                nodes["nodes"][0],
+                ["hf", "download", "JordiHugging/spark-ds41f-loop-adapter", "--revision", "59d1f9ef"],
+                min_free_gib=1.0,
+                label="AC7.1 loop adapter",
+            )
+        self.assertIsNone(err)
+        self.assertEqual(len(captured_scripts), 1)
+        self.assertIn(
+            "--entrypoint hf spark-ds41f:candidate-82 download JordiHugging/spark-ds41f-loop-adapter --revision 59d1f9ef",
+            captured_scripts[0],
+        )
+        self.assertNotIn("spark-ds41f:candidate-82 hf download", captured_scripts[0])
+
 
 if __name__ == "__main__":
     unittest.main()

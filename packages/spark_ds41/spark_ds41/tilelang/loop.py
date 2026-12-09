@@ -104,12 +104,101 @@ def select_entry_split_k(hidden: int, r_total: int = 128, *, anchor_only: bool =
     return anc_sk if anchor_only else pair_sk
 
 
+_LOOP_PART_BUFFERS: dict[torch.device, torch.Tensor] = {}
+
+
+def _pack_1d_in(t: torch.Tensor) -> torch.Tensor:
+    n = int(t.shape[0])
+    if n == 0 or t.stride(0) == 1:
+        return t
+    if n == 1:
+        return t.as_strided((1,), (1,), t.storage_offset())
+    tc = t.contiguous()
+    return tc if tc.stride(0) == 1 else tc.as_strided((n,), (1,), tc.storage_offset())
+
+
+def _pack_1d_inout(t: torch.Tensor) -> tuple[torch.Tensor, bool]:
+    n = int(t.shape[0])
+    if n == 0 or t.stride(0) == 1:
+        return t, False
+    if n == 1:
+        return t.as_strided((1,), (1,), t.storage_offset()), False
+    tc = t.contiguous()
+    if tc.stride(0) != 1:
+        tc = tc.as_strided((n,), (1,), tc.storage_offset())
+    return tc, True
+
+
+def _pack_2d_in(t: torch.Tensor) -> torch.Tensor:
+    m, n = int(t.shape[0]), int(t.shape[1])
+    if m == 0 or (t.stride(1) == 1 and t.stride(0) == n):
+        return t
+    if m == 1 and t.stride(1) == 1:
+        return t.as_strided((1, n), (n, 1), t.storage_offset())
+    tc = t.contiguous()
+    return (
+        tc
+        if (tc.stride(1) == 1 and tc.stride(0) == n)
+        else tc.as_strided((m, n), (n, 1), tc.storage_offset())
+    )
+
+
+def _pack_2d_inout(t: torch.Tensor) -> tuple[torch.Tensor, bool]:
+    m, n = int(t.shape[0]), int(t.shape[1])
+    if m == 0 or (t.stride(1) == 1 and t.stride(0) == n):
+        return t, False
+    if m == 1 and t.stride(1) == 1:
+        return t.as_strided((1, n), (n, 1), t.storage_offset()), False
+    tc = t.contiguous()
+    if tc.stride(1) != 1 or tc.stride(0) != n:
+        tc = tc.as_strided((m, n), (n, 1), tc.storage_offset())
+    return tc, True
+
+
+def _pack_3d(t: torch.Tensor) -> torch.Tensor:
+    d0, d1, d2 = int(t.shape[0]), int(t.shape[1]), int(t.shape[2])
+    s0, s1 = d1 * d2, d2
+    if d0 == 0 or (t.stride(2) == 1 and t.stride(1) == s1 and t.stride(0) == s0):
+        return t
+    if d0 == 1 and t.stride(2) == 1 and (d1 <= 1 or t.stride(1) == s1):
+        return t.as_strided((d0, d1, d2), (s0, s1, 1), t.storage_offset())
+    tc = t.contiguous()
+    if tc.stride(2) != 1 or tc.stride(1) != s1 or tc.stride(0) != s0:
+        tc = tc.as_strided((d0, d1, d2), (s0, s1, 1), tc.storage_offset())
+    return tc
+
+
+def _normalize_cuda_device(device: torch.device | str | None = None) -> torch.device | None:
+    if device is not None:
+        dev = torch.device(device)
+        if dev.type != "cuda":
+            return dev
+        idx = torch.cuda.current_device() if dev.index is None else dev.index
+        return torch.device("cuda", idx)
+    try:
+        from vllm.v1.worker.workspace import (
+            current_workspace_manager,
+            is_workspace_manager_initialized,
+        )
+
+        if is_workspace_manager_initialized():
+            mgr_dev = torch.device(current_workspace_manager()._device)
+            if mgr_dev.type == "cuda":
+                idx = torch.cuda.current_device() if mgr_dev.index is None else mgr_dev.index
+                return torch.device("cuda", idx)
+    except Exception:
+        pass
+    if torch.cuda.is_available():
+        return torch.device("cuda", torch.cuda.current_device())
+    return None
+
+
 def required_workspace_bytes(
     max_num_tokens: int,
     max_r: int = 128,
     max_split_k: int = 8,
 ) -> int:
-    """Bytes required in ``current_preallocated_workspace()`` for ``Part``."""
+    """Bytes required in the dedicated per-device ``_LOOP_PART_BUFFERS`` for ``Part``."""
     return int(max_num_tokens) * int(max_split_k) * int(max_r) * 4
 
 
@@ -122,68 +211,54 @@ def _acquire_part_buffer(
 ) -> torch.Tensor:
     needed_elems = rows * split_k * r_total
     needed_bytes = needed_elems * 4
-    ws = workspace
-    if ws is None and device.type == "cuda":
-        try:
-            from vllm.v1.worker.workspace import current_preallocated_workspace
-
-            ws = current_preallocated_workspace()
-        except Exception:
-            ws = None
-    if ws is not None:
-        buf = getattr(ws, "buffer", None)
-        if isinstance(ws, torch.Tensor):
-            raw_u8 = ws.view(torch.uint8).reshape(-1)
+    if workspace is not None:
+        buf = getattr(workspace, "buffer", None)
+        if isinstance(workspace, torch.Tensor):
+            raw_u8 = workspace.view(torch.uint8).reshape(-1)
             if raw_u8.device == device and raw_u8.numel() >= needed_bytes:
-                return raw_u8[:needed_bytes].view(torch.float32).view(rows, split_k, r_total)
-        elif hasattr(ws, "get_tensors"):
-            views = ws.get_tensors([((rows, split_k, r_total), torch.float32)])
-            return views[0]
+                return _pack_3d(
+                    raw_u8[:needed_bytes].view(torch.float32).view(rows, split_k, r_total)
+                )
+        elif hasattr(workspace, "get_tensors"):
+            views = workspace.get_tensors([((rows, split_k, r_total), torch.float32)])
+            return _pack_3d(views[0])
         elif isinstance(buf, torch.Tensor):
             raw_u8 = buf.view(torch.uint8).reshape(-1)
             if raw_u8.device == device and raw_u8.numel() >= needed_bytes:
-                return raw_u8[:needed_bytes].view(torch.float32).view(rows, split_k, r_total)
+                return _pack_3d(
+                    raw_u8[:needed_bytes].view(torch.float32).view(rows, split_k, r_total)
+                )
     if device.type == "cuda":
-        try:
-            from vllm.v1.worker.workspace import (
-                current_workspace_manager,
-                is_workspace_manager_initialized,
-            )
-
-            if is_workspace_manager_initialized():
-                mgr = current_workspace_manager()
-                return mgr.get_simultaneous(((rows, split_k, r_total), torch.float32))[0]
-        except Exception:
-            pass
-    return torch.empty((rows, split_k, r_total), dtype=torch.float32, device=device)
+        dev = _normalize_cuda_device(device)
+        assert dev is not None
+        cur = _LOOP_PART_BUFFERS.get(dev)
+        if cur is None or cur.numel() < needed_bytes:
+            cur = torch.empty((needed_bytes,), dtype=torch.uint8, device=dev)
+            _LOOP_PART_BUFFERS[dev] = cur
+        return _pack_3d(
+            cur[:needed_bytes].view(torch.float32).view(rows, split_k, r_total)
+        )
+    return _pack_3d(torch.empty((rows, split_k, r_total), dtype=torch.float32, device=device))
 
 
 def reserve_loop_workspace(
     max_num_tokens: int,
     max_r: int = 128,
     max_split_k: int = 8,
+    *,
+    device: torch.device | str | None = None,
 ) -> int:
-    """Touch ``required_workspace_bytes`` on ``current_preallocated_workspace()``
-    and the active ``WorkspaceManager`` lane during profile scratch reservation."""
+    """Pre-allocate the dedicated disjoint per-device ``Part`` buffer before KV/memory
+    profiling so ``loop_lora_mxfp8_add_inplace`` never aliases live ``(xq, sf)``
+    views inside ``current_preallocated_workspace()``."""
     req_bytes = required_workspace_bytes(max_num_tokens, max_r=max_r, max_split_k=max_split_k)
-    try:
-        from vllm.v1.worker.workspace import (
-            current_preallocated_workspace,
-            current_workspace_manager,
-            is_workspace_manager_initialized,
-        )
-
-        ws = current_preallocated_workspace()
-        if isinstance(ws, torch.Tensor):
-            raw_u8 = ws.view(torch.uint8).reshape(-1)
-            if raw_u8.numel() >= req_bytes:
-                _ = raw_u8[:req_bytes]
-        elif ws is not None and hasattr(ws, "get_tensors"):
-            ws.get_tensors([((req_bytes,), torch.uint8)])
-        if is_workspace_manager_initialized():
-            current_workspace_manager().get_simultaneous(((req_bytes,), torch.uint8))
-    except Exception:
-        pass
+    if req_bytes <= 0:
+        return 0
+    dev = _normalize_cuda_device(device)
+    if dev is not None and dev.type == "cuda":
+        cur = _LOOP_PART_BUFFERS.get(dev)
+        if cur is None or cur.numel() < req_bytes:
+            _LOOP_PART_BUFFERS[dev] = torch.empty((req_bytes,), dtype=torch.uint8, device=dev)
     return req_bytes
 
 
@@ -1148,15 +1223,18 @@ def loop_lora_bf16_add_inplace(
         raise ValueError(
             f"loop_rows length {loop_rows.shape[0]} < M={m}"
         )
-    rows_m = loop_rows[:m].contiguous()
+    rows_m = _pack_1d_in(loop_rows[:m])
     sk = select_split_k(k, r_total, mxfp8=False) if split_k is None else int(split_k)
-    x_c = x if x.is_contiguous() else x.contiguous()
-    a_c = a if a.is_contiguous() else a.contiguous()
-    b_c = b if b.is_contiguous() else b.contiguous()
+    x_c = _pack_2d_in(x)
+    a_c = _pack_2d_in(a)
+    b_c = _pack_2d_in(b)
     part = _acquire_part_buffer(m, sk, r_total, x.device, workspace)
     if x.is_cuda:
+        out_c, out_copied = _pack_2d_inout(out)
         _kernel(loop_lora_down_bf16_kernel, k, r_total, sk)(x_c, a_c, rows_m, part)
-        _kernel(loop_lora_up_add_kernel, r_total, n, sk)(part, b_c, rows_m, out)
+        _kernel(loop_lora_up_add_kernel, r_total, n, sk)(part, b_c, rows_m, out_c)
+        if out_copied:
+            out.copy_(out_c)
         return out
 
     bk = _pick_block_k(k // sk, mxfp8=False)
@@ -1196,22 +1274,23 @@ def loop_lora_mxfp8_add_inplace(
         )
     if loop_rows.shape[0] < m:
         raise ValueError(f"loop_rows length {loop_rows.shape[0]} < rows={m}")
-    rows_m = loop_rows[:m].contiguous()
+    rows_m = _pack_1d_in(loop_rows[:m])
     sk = select_split_k(k, r_total, mxfp8=True) if split_k is None else int(split_k)
-    xq_u8 = values.view(torch.uint8)[:m]
-    if not xq_u8.is_contiguous():
-        xq_u8 = xq_u8.contiguous()
+    xq_u8 = _pack_2d_in(values.view(torch.uint8)[:m])
     xs_u8 = scales.view(torch.uint8)[:m, : k // 32]
     if xs_u8.stride(-1) != 1:
-        xs_u8 = xs_u8.contiguous()
-    a_c = a if a.is_contiguous() else a.contiguous()
-    b_c = b if b.is_contiguous() else b.contiguous()
+        xs_u8 = _pack_2d_in(xs_u8)
+    a_c = _pack_2d_in(a)
+    b_c = _pack_2d_in(b)
     part = _acquire_part_buffer(m, sk, r_total, values.device, workspace)
     if values.is_cuda:
+        out_c, out_copied = _pack_2d_inout(out)
         _kernel(loop_lora_down_mxfp8_kernel, k, r_total, sk)(
             xq_u8, xs_u8, a_c, rows_m, part
         )
-        _kernel(loop_lora_up_add_kernel, r_total, n, sk)(part, b_c, rows_m, out)
+        _kernel(loop_lora_up_add_kernel, r_total, n, sk)(part, b_c, rows_m, out_c)
+        if out_copied:
+            out.copy_(out_c)
         return out
 
     x_bf16 = _cpu_decode_mxfp8_to_bf16(xq_u8, xs_u8.contiguous())
@@ -1258,14 +1337,14 @@ def loop_entry_apply(
         return out
     if loop_rows.shape[0] < m:
         raise ValueError(f"loop_rows length {loop_rows.shape[0]} < M={m}")
-    rows_m = loop_rows[:m].contiguous()
+    rows_m = _pack_1d_in(loop_rows[:m])
     r_total = int(b_bf16.shape[0])
     if b_bf16.shape != (r_total, hidden):
         raise ValueError(f"WorkspaceEntry B expected {(r_total, hidden)}, got {tuple(b_bf16.shape)}")
-    a_use = (
-        a_bf16[hidden:, :].contiguous()
+    a_use = _pack_2d_in(
+        a_bf16[hidden:, :]
         if (anchor_only and a_bf16.shape[0] == 2 * hidden)
-        else a_bf16.contiguous()
+        else a_bf16
     )
     expected_k = hidden if anchor_only else 2 * hidden
     if a_use.shape != (expected_k, r_total):
@@ -1273,17 +1352,19 @@ def loop_entry_apply(
             f"WorkspaceEntry A expected {(expected_k, r_total)}, got {tuple(a_use.shape)}"
         )
     sk = select_entry_split_k(hidden, r_total, anchor_only=anchor_only)
-    b_c = b_bf16 if b_bf16.is_contiguous() else b_bf16.contiguous()
+    b_c = _pack_2d_in(b_bf16)
     part = _acquire_part_buffer(m, sk, r_total, anchor.device, workspace)
 
     if anchor.is_cuda:
-        norm_buf = torch.empty(
-            (m, expected_k), dtype=torch.bfloat16, device=anchor.device
+        norm_buf = _pack_2d_in(
+            torch.empty((m, expected_k), dtype=torch.bfloat16, device=anchor.device)
         )
         interp_buf = (
             None
             if anchor_only
-            else torch.empty((m, hidden), dtype=torch.float32, device=anchor.device)
+            else _pack_2d_in(
+                torch.empty((m, hidden), dtype=torch.float32, device=anchor.device)
+            )
         )
         down_k = _kernel(loop_lora_down_bf16_kernel, expected_k, r_total, sk)
         up_comb_k = _kernel(
@@ -1296,26 +1377,25 @@ def loop_entry_apply(
             None if anchor_only else _kernel(loop_entry_norm_pair_kernel, hidden)
         )
         for c in range(hc):
-            anc_c = anchor[:, c, :].contiguous()
-            out_c = out[:, c, :]
-            out_c_contig = out_c if out_c.is_contiguous() else out_c.contiguous()
-            gm_c = gm[c].contiguous()
+            anc_c = _pack_2d_in(anchor[:, c, :])
+            out_c, out_copied = _pack_2d_inout(out[:, c, :])
+            gm_c = _pack_1d_in(gm[c])
             if anchor_only:
                 assert norm_anc_k is not None
                 norm_anc_k(anc_c, rows_m, norm_buf, float(eps))
                 down_k(norm_buf, a_use, rows_m, part)
-                up_comb_k(part, b_c, anc_c, gm_c, rows_m, out_c_contig)
+                up_comb_k(part, b_c, anc_c, gm_c, rows_m, out_c)
             else:
                 assert norm_pair_k is not None and interp_buf is not None
-                st_c = state[:, c, :].contiguous()
-                tgs_c = tanh_gs[c].contiguous()
+                st_c = _pack_2d_in(state[:, c, :])
+                tgs_c = _pack_1d_in(tanh_gs[c])
                 norm_pair_k(
                     anc_c, st_c, tgs_c, rows_m, norm_buf, interp_buf, float(eps)
                 )
                 down_k(norm_buf, a_use, rows_m, part)
-                up_comb_k(part, b_c, interp_buf, gm_c, rows_m, out_c_contig)
-            if out_c_contig.data_ptr() != out_c.data_ptr():
-                out[:, c, :].copy_(out_c_contig)
+                up_comb_k(part, b_c, interp_buf, gm_c, rows_m, out_c)
+            if out_copied:
+                out[:, c, :].copy_(out_c)
         return out
 
     bk = _pick_block_k(expected_k // sk, mxfp8=False)
@@ -1388,37 +1468,41 @@ def loop_cd_apply(
     m = orig_shape[0]
     if loop_rows.shape[0] < m:
         raise ValueError(f"loop_rows length {loop_rows.shape[0]} < M={m}")
-    rows_m = loop_rows[:m].contiguous()
+    rows_m = _pack_1d_in(loop_rows[:m])
     if orig_shape == (m, orig_shape[-1]):
-        out = final.clone()
+        out = final.clone(memory_format=torch.contiguous_format)
         hidden = orig_shape[-1]
         if final.is_cuda:
             dt = _DTYPES[final.dtype]
+            out_c, out_copied = _pack_2d_inout(out)
             _kernel(loop_cd_kernel, dt, hidden)(
-                final.contiguous(),
-                ref.contiguous(),
+                _pack_2d_in(final),
+                _pack_2d_in(ref),
                 rows_m,
-                out,
+                out_c,
                 float(omega),
                 float(max_gain),
                 float(eps),
             )
+            if out_copied:
+                out.copy_(out_c)
             return out
         return _cpu_loop_cd_2d(final, ref, rows_m, omega, max_gain, eps)
 
     if final.ndim == 3:
         _, hc, hidden = orig_shape
-        out = final.clone()
+        out = final.clone(memory_format=torch.contiguous_format)
         for c in range(hc):
-            fc = final[:, c, :].contiguous()
-            rc = ref[:, c, :].contiguous()
+            fc = _pack_2d_in(final[:, c, :])
+            rc = _pack_2d_in(ref[:, c, :])
             if final.is_cuda:
                 dt = _DTYPES[final.dtype]
-                oc = out[:, c, :].contiguous()
+                oc, oc_copied = _pack_2d_inout(out[:, c, :])
                 _kernel(loop_cd_kernel, dt, hidden)(
                     fc, rc, rows_m, oc, float(omega), float(max_gain), float(eps)
                 )
-                out[:, c, :].copy_(oc)
+                if oc_copied:
+                    out[:, c, :].copy_(oc)
             else:
                 out[:, c, :] = _cpu_loop_cd_2d(fc, rc, rows_m, omega, max_gain, eps)
         return out
@@ -1508,20 +1592,34 @@ def _row_select_dispatch(
         return out
     if loop_rows.shape[0] < m:
         raise ValueError(f"loop_rows length {loop_rows.shape[0]} < M={m}")
-    rows_m = loop_rows[:m].contiguous()
+    rows_m = _pack_1d_in(loop_rows[:m])
     width = int(base[0].numel())
-    out_2d = out.view(m, width)
-    other_2d = other.contiguous().view(m, width)
+    other_2d = _pack_2d_in(other.reshape(m, width))
     if base.is_cuda:
         dt = _DTYPES[base.dtype]
-        _kernel(loop_row_select_kernel, dt, width, select_marked)(
-            other_2d, rows_m, out_2d
-        )
+        try:
+            out_view = out.view(m, width)
+        except RuntimeError:
+            out_c = _pack_2d_in(out.reshape(m, width)).clone()
+            _kernel(loop_row_select_kernel, dt, width, select_marked)(
+                other_2d, rows_m, out_c
+            )
+            out.copy_(out_c.view(out.shape))
+        else:
+            out_c, out_copied = _pack_2d_inout(out_view)
+            _kernel(loop_row_select_kernel, dt, width, select_marked)(
+                other_2d, rows_m, out_c
+            )
+            if out_copied:
+                out_view.copy_(out_c)
         return out
+    out_2d = out.reshape(m, width)
     for r in range(m):
         marked = int(rows_m[r].item()) != 0
         if marked == select_marked:
             out_2d[r].copy_(other_2d[r])
+    if out_2d.data_ptr() != out.data_ptr():
+        out.copy_(out_2d.view(out.shape))
     return out
 
 
@@ -1538,11 +1636,14 @@ def loop_mask_slots(
     if total == 0:
         return out
     m = min(total, int(loop_rows.shape[0]))
-    rows_m = loop_rows[:m].contiguous()
-    slots_c = slot_mapping if slot_mapping.is_contiguous() else slot_mapping.contiguous()
+    rows_m = _pack_1d_in(loop_rows[:m])
+    slots_c = _pack_1d_in(slot_mapping)
     if slot_mapping.is_cuda:
         dt = _SLOT_DTYPES[slot_mapping.dtype]
-        _kernel(loop_mask_slots_kernel, dt)(slots_c, rows_m, out)
+        out_c, out_copied = _pack_1d_inout(out)
+        _kernel(loop_mask_slots_kernel, dt)(slots_c, rows_m, out_c)
+        if out_copied:
+            out.copy_(out_c)
         return out
     out.fill_(-1)
     if m > 0:

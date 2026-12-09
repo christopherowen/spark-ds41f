@@ -1622,17 +1622,13 @@ def apply_wqa_wkv_lora_inplace(
             hidden_states, lora.wqakv[0], lora.wqakv[1], loop_rows, qr_kv
         )
     if lora.wq_a is not None:
-        q_part = qr_kv[:, :q_lora_rank].contiguous()
         tilelang_loop.loop_lora_bf16_add_inplace(
-            hidden_states, lora.wq_a[0], lora.wq_a[1], loop_rows, q_part
+            hidden_states, lora.wq_a[0], lora.wq_a[1], loop_rows, qr_kv[:, :q_lora_rank]
         )
-        qr_kv[:, :q_lora_rank].copy_(q_part)
     if lora.wkv is not None:
-        kv_part = qr_kv[:, q_lora_rank:].contiguous()
         tilelang_loop.loop_lora_bf16_add_inplace(
-            hidden_states, lora.wkv[0], lora.wkv[1], loop_rows, kv_part
+            hidden_states, lora.wkv[0], lora.wkv[1], loop_rows, qr_kv[:, q_lora_rank:]
         )
-        qr_kv[:, q_lora_rank:].copy_(kv_part)
     return qr_kv
 
 
@@ -1647,7 +1643,9 @@ def apply_bf16_lora_inplace(
     x_2d = x.reshape(-1, a.shape[0])
     out_2d = out.reshape(-1, b.shape[1])
     tilelang_loop.loop_lora_bf16_add_inplace(x_2d, a, b, loop_rows, out_2d)
-    return out_2d.view(orig_shape)
+    if out_2d.data_ptr() != out.data_ptr():
+        out.copy_(out_2d.view(orig_shape))
+    return out
 
 
 def apply_mxfp8_lora_inplace(
@@ -1664,7 +1662,9 @@ def apply_mxfp8_lora_inplace(
     tilelang_loop.loop_lora_mxfp8_add_inplace(
         values, scales, rows, a, b, loop_rows, out_2d
     )
-    return out_2d.view(orig_shape)
+    if out_2d.data_ptr() != out.data_ptr():
+        out.copy_(out_2d.view(orig_shape))
+    return out
 
 
 def apply_grouped_wo_a_lora_inplace(

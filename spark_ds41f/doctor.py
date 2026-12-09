@@ -2215,7 +2215,7 @@ def _run_node_hf_download(
         '  if [ -n "${HF_TOKEN:-}" ]; then tok_args=(-e "HF_TOKEN=$HF_TOKEN"); fi\n'
         '  exec docker run --rm --pull=never -u "$(id -u):$(id -g)" "${tok_args[@]}" '
         f"-e HF_HOME=/hf-cache -v {shlex.quote(hf_cache)}:/hf-cache "
-        f"{shlex.quote(image)} hf {subargs}\n"
+        f"--entrypoint hf {shlex.quote(image)} {subargs}\n"
         "fi\n"
         "echo 'hf CLI is not installed (install huggingface_hub[cli] in ~/.venvs/hf)' >&2\n"
         "exit 127\n"

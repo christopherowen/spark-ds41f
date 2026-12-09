@@ -136,7 +136,7 @@ def main() -> int:
     _, models = request(base, "/v1/models")
     names = [entry["id"] for entry in (models or {}).get("data", [])]
     stock = names[0] if names else None
-    checks["models"] = len(names) == 2 and names[1] == steered
+    checks["models"] = len(names) >= 2 and names[1] == steered
     detail["models"] = names
     if not checks["models"]:
         print(json.dumps({"summary": {"pass": False, "checks": checks, "detail": detail}}))

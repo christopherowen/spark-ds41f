@@ -1669,3 +1669,144 @@ def test_online_step_cost_model_and_late_admission_per_step_gating():
     # Step 4 observes Step 3's clean stock 11ms duration -> st[0] grows!
     online.observe(now_s=1.101, num_reqs=1, rows=3, pure_decode=True)
     assert online._stats[1][0] > w_after_stock
+
+
+@pytest.mark.parametrize("m", [1, 4, 17])
+def test_non_packed_column_sliced_and_m1_views_preserve_exact_math_and_unmarked_rows(m: int):
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    gen = torch.Generator(device="cpu").manual_seed(20261209 + m)
+
+    loop_rows_wide = torch.zeros((m * 2,), dtype=torch.int32)
+    for r in range(m):
+        loop_rows_wide[r * 2] = 1 if (r % 2 == 0) else 0
+    loop_rows_strided = loop_rows_wide[::2].to(device)  # stride(0) == 2 even on M=1!
+    loop_rows_packed = loop_rows_strided.contiguous()
+    if m == 1:
+        assert loop_rows_strided.stride(0) == 2
+
+    # 1) BF16 LoRA on column-sliced qr_kv (stride(0) > n, is_contiguous()==True on M=1!)
+    k_bf16, r_lora, n_out, n_pad = 256, 64, 192, 64
+    x_wide = torch.randn((m, k_bf16 + 32), generator=gen, dtype=torch.bfloat16).to(device)
+    x_sliced = x_wide[:, :k_bf16]
+    a_bf16 = (torch.randn((k_bf16, r_lora), generator=gen, dtype=torch.bfloat16) * 0.05).to(device)
+    b_bf16 = (torch.randn((r_lora, n_out), generator=gen, dtype=torch.bfloat16) * 0.05).to(device)
+    out_full = torch.randn((m, n_out + n_pad), generator=gen, dtype=torch.bfloat16).to(device)
+    out_tail_before = out_full[:, n_out:].clone()
+    out_unmarked_before = out_full[:, :n_out].clone()
+    out_ref = out_full[:, :n_out].contiguous().clone()
+
+    if m == 1:
+        assert out_full[:, :n_out].is_contiguous() is True
+        assert out_full[:, :n_out].stride(0) == n_out + n_pad
+
+    tilelang_loop.loop_lora_bf16_add_inplace(
+        x_sliced, a_bf16, b_bf16, loop_rows_strided, out_full[:, :n_out]
+    )
+    tilelang_loop.loop_lora_bf16_add_inplace(
+        x_sliced.contiguous(), a_bf16, b_bf16, loop_rows_packed, out_ref
+    )
+    assert torch.equal(out_full[:, :n_out], out_ref)
+    assert torch.equal(out_full[:, n_out:], out_tail_before)
+    for r in range(m):
+        if int(loop_rows_packed[r].item()) == 0:
+            assert torch.equal(out_full[r, :n_out], out_unmarked_before[r])
+
+    # 2) MXFP8 LoRA on column-sliced out and padded values/scales
+    k_fp8 = 256
+    xq_wide = torch.randint(0, 120, (m + 2, k_fp8 + 32), generator=gen, dtype=torch.uint8).to(device)
+    xs_wide = torch.randint(120, 132, (m + 2, (k_fp8 // 32) + 4), generator=gen, dtype=torch.uint8).to(device)
+    a_fp8 = (torch.randn((k_fp8, r_lora), generator=gen, dtype=torch.bfloat16) * 0.05).to(device)
+    out_fp8_full = torch.randn((m, n_out + n_pad), generator=gen, dtype=torch.bfloat16).to(device)
+    out_fp8_ref = out_fp8_full[:, :n_out].contiguous().clone()
+    tilelang_loop.loop_lora_mxfp8_add_inplace(
+        xq_wide[:m, :k_fp8], xs_wide[:m, : k_fp8 // 32], m, a_fp8, b_bf16, loop_rows_strided, out_fp8_full[:, :n_out]
+    )
+    tilelang_loop.loop_lora_mxfp8_add_inplace(
+        xq_wide[:m, :k_fp8].contiguous(),
+        xs_wide[:m, : k_fp8 // 32].contiguous(),
+        m,
+        a_fp8,
+        b_bf16,
+        loop_rows_packed,
+        out_fp8_ref,
+    )
+    assert torch.equal(out_fp8_full[:, :n_out], out_fp8_ref)
+
+    # 3) WorkspaceEntry (1-pass anchor_only and 2-pass) on 3D [M, hc, D] where M=1 has stride (hc*D, 1)
+    hc, d_entry, r_entry = 4, 128, 64
+    anchor = torch.randn((m, hc, d_entry), generator=gen, dtype=torch.bfloat16).to(device)
+    state = torch.randn((m, hc, d_entry), generator=gen, dtype=torch.bfloat16).to(device)
+    tanh_gs = (torch.randn((hc, d_entry), generator=gen, dtype=torch.float32) * 0.2).to(device)
+    gm = (torch.randn((hc, d_entry), generator=gen, dtype=torch.float32) * 0.2).to(device)
+    a_ent = (torch.randn((2 * d_entry, r_entry), generator=gen, dtype=torch.bfloat16) * 0.05).to(device)
+    b_ent = (torch.randn((r_entry, d_entry), generator=gen, dtype=torch.bfloat16) * 0.05).to(device)
+    for anc_only in (True, False):
+        got_ent = tilelang_loop.loop_entry_apply(
+            anchor, state, tanh_gs, gm, a_ent, b_ent, loop_rows_strided, anchor_only=anc_only
+        )
+        for r in range(m):
+            if int(loop_rows_packed[r].item()) == 0:
+                assert torch.equal(got_ent[r], state[r])
+
+    # 4) LoopCD, row_select, and mask_slots on non-packed views
+    cd_out = tilelang_loop.loop_cd_apply(anchor, state, loop_rows_strided, omega=0.5)
+    for r in range(m):
+        if int(loop_rows_packed[r].item()) == 0:
+            assert torch.equal(cd_out[r], anchor[r])
+
+    sel_base = out_full[:, :n_out].clone()
+    sel_other = torch.randn((m, n_out + n_pad), generator=gen, dtype=torch.bfloat16).to(device)[:, :n_out]
+    tilelang_loop.loop_row_select_bf16(sel_base, sel_other, loop_rows_strided, out=out_full[:, :n_out])
+    for r in range(m):
+        expected_row = sel_other[r] if int(loop_rows_packed[r].item()) != 0 else sel_base[r]
+        assert torch.equal(out_full[r, :n_out], expected_row)
+
+    slots_wide = torch.arange(m * 2, dtype=torch.int64, device=device)
+    out_slots_wide = torch.zeros(m * 2, dtype=torch.int64, device=device)
+    tilelang_loop.loop_mask_slots(slots_wide[::2], loop_rows_strided, out=out_slots_wide[::2])
+    for r in range(m):
+        expected_slot = int(slots_wide[r * 2].item()) if int(loop_rows_packed[r].item()) != 0 else -1
+        assert int(out_slots_wide[r * 2].item()) == expected_slot
+
+
+def test_mxfp8_lora_part_buffer_never_aliases_preallocated_workspace(monkeypatch):
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    gen = torch.Generator(device="cpu").manual_seed(998877)
+    m, k, r_lora, n_out = 32, 4096, 64, 256  # k=4096 => split_k=8
+
+    # Simulate wo.py / moe.py placing (xq, sf) at offset 0 of current_preallocated_workspace()!
+    fake_ws = torch.zeros((4 * 1024 * 1024,), dtype=torch.uint8, device=device)
+    xq_bytes = m * k
+    sf_bytes = m * (k // 32)
+    xq_src = torch.randint(1, 120, (m, k), generator=gen, dtype=torch.uint8).to(device)
+    sf_src = torch.randint(122, 130, (m, k // 32), generator=gen, dtype=torch.uint8).to(device)
+    fake_ws[:xq_bytes].copy_(xq_src.view(-1))
+    fake_ws[xq_bytes : xq_bytes + sf_bytes].copy_(sf_src.view(-1))
+    xq_ws = fake_ws[:xq_bytes].view(m, k)
+    sf_ws = fake_ws[xq_bytes : xq_bytes + sf_bytes].view(m, k // 32)
+
+    try:
+        import vllm.v1.worker.workspace as ws_mod
+
+        monkeypatch.setattr(ws_mod, "current_preallocated_workspace", lambda: fake_ws)
+    except Exception:
+        pass
+
+    tilelang_loop.reserve_loop_workspace(m, device=device)
+    a = (torch.randn((k, r_lora), generator=gen, dtype=torch.bfloat16) * 0.05).to(device)
+    b = (torch.randn((r_lora, n_out), generator=gen, dtype=torch.bfloat16) * 0.05).to(device)
+    loop_rows = torch.ones((m,), dtype=torch.int32, device=device)
+    base_out = torch.randn((m, n_out), generator=gen, dtype=torch.bfloat16).to(device)
+
+    out_ws_1 = base_out.clone()
+    out_ws_2 = base_out.clone()
+    out_ref = base_out.clone()
+    tilelang_loop.loop_lora_mxfp8_add_inplace(xq_ws, sf_ws, m, a, b, loop_rows, out_ws_1)
+    tilelang_loop.loop_lora_mxfp8_add_inplace(xq_ws, sf_ws, m, a, b, loop_rows, out_ws_2)
+    tilelang_loop.loop_lora_mxfp8_add_inplace(xq_src.clone(), sf_src.clone(), m, a, b, loop_rows, out_ref)
+
+    # Workspace-resident (xq, sf) must remain 100% untouched and outputs 0-ULP deterministic!
+    assert torch.equal(xq_ws, xq_src)
+    assert torch.equal(sf_ws, sf_src)
+    assert torch.equal(out_ws_1, out_ref)
+    assert torch.equal(out_ws_2, out_ref)
