@@ -969,17 +969,23 @@ class LoopRecipeTest(unittest.TestCase):
             ["deepseek-v4.1-flash", "deepseek-v4.1-flash-weightless", "loop", "--host"],
         )
         env = cluster["environment"]
-        self.assertEqual(env["VLLM_DS41_LOOP_DIR"], "/loop")
+        expected_rel = (
+            "models--JordiHugging--spark-ds41f-loop-adapter"
+            "/snapshots/59d1f9efeefef075a6047a90985b0b0ae3624ce0/checkpoints/adapter-candidate-7.1"
+        )
+        self.assertEqual(env["VLLM_DS41_LOOP_DIR"], f"/hub/{expected_rel}")
         self.assertEqual(env["VLLM_DS41_LOOP_MODEL"], "loop")
         self.assertEqual(env["VLLM_DS41_LOOP_DEPTH"], "2")
         self.assertEqual(env["VLLM_DS41_LOOP_ANCHOR_ONLY"], "1")
         self.assertEqual(env["VLLM_DS41_LOOP_ANCHOR_1PASS"], "1")
         self.assertEqual(env["VLLM_DS41_LOOP_CD_OMEGA"], "0.0")
-        self.assertIn([recipe.loop_dir(cluster), "/loop", "ro"], cluster["container"]["mounts"])
+        self.assertEqual(
+            [m for m in cluster["container"]["mounts"] if m[1] in ("/hub", "/loop-hub")],
+            [["{home}/.cache/huggingface/hub", "/hub", "ro"]],
+        )
         self.assertEqual(
             recipe.loop_dir(cluster),
-            "{home}/.cache/huggingface/hub/models--JordiHugging--spark-ds41f-loop-adapter"
-            "/snapshots/59d1f9efeefef075a6047a90985b0b0ae3624ce0/checkpoints/adapter-candidate-7.1",
+            f"{{home}}/.cache/huggingface/hub/{expected_rel}",
         )
         self.assertIn(
             "JordiHugging/spark-ds41f-loop-adapter",
@@ -993,8 +999,21 @@ class LoopRecipeTest(unittest.TestCase):
         self.assertNotIn("loop", stripped)
         self.assertNotIn("VLLM_DS41_LOOP_DIR", stripped["environment"])
         self.assertNotIn("VLLM_DS41_LOOP_MODEL", stripped["environment"])
-        self.assertNotIn("/loop", [m[1] for m in stripped["container"]["mounts"]])
         self.assertEqual(stripped["serve_args"], base["serve_args"])
+
+        no_hub_base = copy.deepcopy(base)
+        no_hub_base["container"]["mounts"] = [["{checkout}/cache", "/cache", "rw"]]
+        no_hub_cluster = recipe.overlay(arm, no_hub_base)
+        self.assertEqual(
+            no_hub_cluster["environment"]["VLLM_DS41_LOOP_DIR"],
+            f"/loop-hub/{expected_rel}",
+        )
+        self.assertIn(
+            ["{home}/.cache/huggingface/hub", "/loop-hub", "ro"],
+            no_hub_cluster["container"]["mounts"],
+        )
+        no_hub_stripped = recipe.without_loop(no_hub_cluster)
+        self.assertNotIn("/loop-hub", [m[1] for m in no_hub_stripped["container"]["mounts"]])
 
     def test_loop_env_written_by_hand_or_duplicate_name_is_refused(self):
         import copy

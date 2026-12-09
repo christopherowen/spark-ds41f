@@ -87,6 +87,7 @@ GLP_KEYS = ("served_model_name", "repo", "revision", "file", "sha256")
 # node's Hugging Face hub cache, serving its own ``--served-model-name`` beside stock and
 # ``glp`` without altering either.
 LOOP_TARGET = "/loop"
+LOOP_HUB_TARGET = "/loop-hub"
 LOOP_DIR = "VLLM_DS41_LOOP_DIR"
 LOOP_MODEL = "VLLM_DS41_LOOP_MODEL"
 LOOP_DEPTH = "VLLM_DS41_LOOP_DEPTH"
@@ -537,15 +538,32 @@ def without_glp(cluster: dict) -> dict:
     return result
 
 
+def loop_relpath(loop: dict) -> str:
+    """The path of the ``loop`` checkpoint directory relative to the Hugging Face hub root."""
+    owner, name = loop["repo"].split("/", 1)
+    subdir = str(loop["subdir"]).strip("/")
+    return f"models--{owner}--{name}/snapshots/{loop['revision']}/{subdir}"
+
+
 def loop_dir(cluster: dict) -> str | None:
     """The host directory (``{home}`` unexpanded) of the ``loop`` block's checkpoint
     files: its pinned revision and subdirectory in the node's Hugging Face hub cache."""
     loop = cluster.get("loop")
     if not loop:
         return None
-    owner, name = loop["repo"].split("/", 1)
-    subdir = str(loop["subdir"]).strip("/")
-    return f"{GLP_HUB}/models--{owner}--{name}/snapshots/{loop['revision']}/{subdir}"
+    return f"{GLP_HUB}/{loop_relpath(loop)}"
+
+
+def loop_mounts(cluster: dict, loop: dict) -> tuple[list[list[str]], str]:
+    """The container mount(s) and in-container path for ``loop``. Hugging Face Xet
+    snapshot directories link through ``../../../../blobs/* -> ../../blobs/*`` into the
+    hub's shared store, so the hub root is mounted (reusing ``/hub`` when the model
+    profile already mounts it)."""
+    rel = loop_relpath(loop)
+    mounts = cluster.get("container", {}).get("mounts", [])
+    if any(mount[:2] == [GLP_HUB, "/hub"] for mount in mounts):
+        return [], f"/hub/{rel}"
+    return [[GLP_HUB, LOOP_HUB_TARGET, "ro"]], f"{LOOP_HUB_TARGET}/{rel}"
 
 
 def loop_download_argv(cluster: dict | None = None) -> list[str]:
@@ -559,9 +577,9 @@ def loop_download(cluster: dict | None = None) -> str:
     return shlex.join(loop_download_argv(cluster))
 
 
-def _loop_rendering(loop: dict) -> tuple[dict[str, str], list[str]]:
+def _loop_rendering(loop: dict, container_dir: str = LOOP_TARGET) -> dict[str, str]:
     environment: dict[str, str] = {
-        LOOP_DIR: LOOP_TARGET,
+        LOOP_DIR: container_dir,
         LOOP_MODEL: loop["served_model_name"],
     }
     depth = loop.get("depth", 2)
@@ -608,13 +626,14 @@ def _loop_rendering(loop: dict) -> tuple[dict[str, str], list[str]]:
                 raise SystemExit(f"loop generation_defaults.min_p must be in [0, 1], got {value!r}")
         if gen_defaults:
             environment[LOOP_GEN_DEFAULTS] = json.dumps(gen_defaults, separators=(",", ":"))
-    return environment, [loop_dir({"loop": loop}), LOOP_TARGET, "ro"]
+    return environment
 
 
 def _with_loop(cluster: dict, previous: dict | None = None) -> None:
     """Render ``loop`` (the looped model name and its pinned adapter directory) as an
     additional ``--served-model-name``, vLLM's ``VLLM_DS41_LOOP_*`` variables and a
-    read-only mount of the adapter directory, after removing what ``previous`` rendered."""
+    read-only hub mount (when ``/hub`` is not already mounted), after removing what
+    ``previous`` rendered."""
     args, environment = cluster["serve_args"], cluster["environment"]
     mounts = cluster["container"].setdefault("mounts", [])
     if previous:
@@ -622,7 +641,7 @@ def _with_loop(cluster: dict, previous: dict | None = None) -> None:
             args.remove(previous["served_model_name"])
         for key in LOOP_ENV_KEYS:
             environment.pop(key, None)
-        mounts[:] = [mount for mount in mounts if mount[1] != LOOP_TARGET]
+        mounts[:] = [mount for mount in mounts if mount[1] not in (LOOP_TARGET, LOOP_HUB_TARGET)]
     loop = cluster.get("loop")
     if not loop:
         return
@@ -632,9 +651,9 @@ def _with_loop(cluster: dict, previous: dict | None = None) -> None:
     if not isinstance(loop.get("files"), dict) or not loop["files"]:
         raise SystemExit("loop files must be a non-empty mapping of relative paths to sha256 digests")
     if (any(key in environment for key in LOOP_ENV_KEYS)
-            or any(mount[1] == LOOP_TARGET for mount in mounts)):
+            or any(mount[1] in (LOOP_TARGET, LOOP_HUB_TARGET) for mount in mounts)):
         raise SystemExit(
-            f"loop renders {', '.join(LOOP_ENV_KEYS)} and the {LOOP_TARGET} mount; "
+            f"loop renders {', '.join(LOOP_ENV_KEYS)} and the {LOOP_HUB_TARGET} mount; "
             "a profile does not set them itself"
         )
     if "--served-model-name" not in args:
@@ -645,9 +664,9 @@ def _with_loop(cluster: dict, previous: dict | None = None) -> None:
     if loop["served_model_name"] in args[args.index("--served-model-name") + 1 : at]:
         raise SystemExit(f"loop.served_model_name {loop['served_model_name']!r} duplicates an existing served model name")
     args.insert(at, loop["served_model_name"])
-    rendered, mount = _loop_rendering(loop)
-    environment.update(rendered)
-    mounts.append(mount)
+    extra_mounts, container_dir = loop_mounts(cluster, loop)
+    environment.update(_loop_rendering(loop, container_dir))
+    mounts.extend(extra_mounts)
 
 
 def without_loop(cluster: dict) -> dict:

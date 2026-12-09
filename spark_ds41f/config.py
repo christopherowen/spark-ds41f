@@ -717,14 +717,22 @@ def loop_problems(cluster: dict) -> list[str]:
 
 
 def loop_reader_command(cluster: dict, path: str) -> list[str]:
-    cmd = [
+    loop = cluster.get("loop")
+    hub_host = host_path(cluster, cluster_recipe.GLP_HUB)
+    if loop and path == f"{hub_host}/{cluster_recipe.loop_relpath(loop)}":
+        vol = f"{hub_host}:{cluster_recipe.LOOP_HUB_TARGET}:ro"
+        target = f"{cluster_recipe.LOOP_HUB_TARGET}/{cluster_recipe.loop_relpath(loop)}"
+    else:
+        vol = f"{path}:{cluster_recipe.LOOP_TARGET}:ro"
+        target = cluster_recipe.LOOP_TARGET
+    return [
         "docker", "run", "--rm", "--pull=never", "--network=none",
         "--entrypoint=/usr/bin/timeout",
-        "--volume", f"{path}:{cluster_recipe.LOOP_TARGET}:ro",
+        "--volume", vol,
         cluster["container"]["image"],
-        "--signal=TERM", "--kill-after=10s", LOOP_READER_TIMEOUT, *LOOP_READER,
+        "--signal=TERM", "--kill-after=10s", LOOP_READER_TIMEOUT,
+        "python3", "-m", "spark_ds41.model.loop", target,
     ]
-    return cmd
 
 
 def loop_reader_problems(cluster: dict, nodes: dict, node: dict, path: str) -> list[str]:
