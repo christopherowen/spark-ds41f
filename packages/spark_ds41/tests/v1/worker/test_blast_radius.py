@@ -248,6 +248,24 @@ def test_scheduler_mixin_isolates_corrupted_request_from_healthy_peers():
     assert r1.sink_provisional is None and r1.sink_draft_zero is False
     assert r0.sink_provisional == 11 and r2.sink_provisional == 33
 
+    # The error must be a RequestError: it travels to the API server as
+    # EngineCoreOutput.error (`RequestError | None`). A plain str fails the
+    # msgspec decode there ("Expected `object | null`, got `str`") and the
+    # API server exits, failing every in-flight request, not just req-1.
+    from vllm.outputs import RequestError
+    from vllm.v1.engine import EngineCoreOutput, EngineCoreOutputs
+    from vllm.v1.serial_utils import MsgpackDecoder, MsgpackEncoder
+
+    err = err_seen["req-1"]
+    assert isinstance(err, RequestError)
+    assert err.code == "numerical_corruption" and err.retryable
+    wire = MsgpackEncoder().encode(
+        EngineCoreOutputs(outputs=[EngineCoreOutput("req-1", [], error=err)])
+    )
+    decoded = MsgpackDecoder(EngineCoreOutputs).decode(wire).outputs[0].error
+    assert isinstance(decoded, RequestError)
+    assert decoded.code == "numerical_corruption"
+
 
 def test_late_admission_skips_non_final_loop_passes():
     """LayerProgress must skip event.record() while _skip_late_admission_record
