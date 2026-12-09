@@ -602,7 +602,7 @@ def run_model_gate(
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="Auto tool_choice and finish_reason qualification gate for stock and GLP-steered models."
+        description="Auto tool_choice and finish_reason qualification gate for stock, GLP-steered, and loop models."
     )
     parser.add_argument(
         "--base",
@@ -612,7 +612,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--models",
         default="deepseek-v4.1-flash,deepseek-v4.1-flash-weightless",
-        help="Comma-separated served model names to test (default: stock + weightless)",
+        help="Comma-separated served model names to test (e.g. deepseek-v4.1-flash,deepseek-v4.1-flash-weightless,loop)",
     )
     parser.add_argument(
         "--temperatures",

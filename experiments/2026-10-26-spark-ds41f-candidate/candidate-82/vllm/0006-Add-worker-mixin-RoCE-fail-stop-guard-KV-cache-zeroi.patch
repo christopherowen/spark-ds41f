@@ -1,0 +1,2331 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Christopher Owen <3221756+christopherowen@users.noreply.github.com>
+Date: Mon, 30 Nov 2026 03:42:15 +0100
+Subject: [PATCH] Add worker mixin, RoCE fail-stop guard, KV-cache zeroing
+ skip, and workspace
+
+Wire SparkWorkerMixin into GPU Worker with RoCE fail-stop error attribution on
+determine_available_memory, execute_model, and sample_tokens, post-capture
+warmup and UMA heap trimming, thread CPU affinity, TILELANG attention backend
+registration, GLP weightless prefix-cache block hash isolation, and written-slot
+KV-cache zeroing skip (with VLLM_KV_CACHE_POISON test support).
+
+Upstream base: f07ca06331e194be6b7ef56504f38a0f258535ee
+Rationale: Attribute stalled RoCE collectives to the failing peer, skip
+redundant mixed-precision KV block zeroing when kernels only read written slots,
+and isolate GLP-steered prefix cache blocks.
+Quality impact: Exact KV isolation and NaN-poison verification; fail-stop safety.
+Tests: packages/spark_ds41/tests/; tests/v1/kv_cache/
+Upstream status: uses_only_written_slots candidate for upstream; worker hooks local.
+---
+ vllm/compilation/monitor.py                  |  13 +
+ vllm/entrypoints/cli/serve.py                |  10 +
+ vllm/platforms/cuda.py                       |   6 +
+ vllm/platforms/interface.py                  |   4 +-
+ vllm/utils/gc_utils.py                       |  14 +
+ vllm/utils/mem_utils.py                      |  31 ++-
+ vllm/utils/torch_utils.py                    |   6 +-
+ vllm/v1/attention/backend.py                 |   6 +-
+ vllm/v1/attention/backends/registry.py       |   1 +
+ vllm/v1/core/kv_cache_coordinator.py         | 238 +++++++++++++++-
+ vllm/v1/core/kv_cache_manager.py             |  25 +-
+ vllm/v1/core/kv_cache_planning.py            |  54 +++-
+ vllm/v1/core/kv_cache_utils.py               |  56 +++-
+ vllm/v1/core/single_type_kv_cache_manager.py | 277 ++++++++++++++++++-
+ vllm/v1/executor/multiproc_executor.py       |  97 ++++++-
+ vllm/v1/kv_cache_interface.py                |  49 +++-
+ vllm/v1/worker/gpu_worker.py                 | 253 +++++++++++++++--
+ vllm/v1/worker/utils.py                      | 105 ++++++-
+ vllm/v1/worker/workspace.py                  | 214 +++++++++++++-
+ 19 files changed, 1363 insertions(+), 96 deletions(-)
+
+diff --git a/vllm/compilation/monitor.py b/vllm/compilation/monitor.py
+index 7023c29fd..dc709dd57 100644
+--- a/vllm/compilation/monitor.py
++++ b/vllm/compilation/monitor.py
+@@ -93,3 +93,16 @@ def monitor_profiling_run(tag: str = "") -> Generator[None, None, None]:
+         log_prefix,
+         elapsed,
+     )
++
++
++cudagraph_capturing_enabled: bool = False
++
++
++def set_cudagraph_capturing_enabled(enabled: bool) -> None:
++    global cudagraph_capturing_enabled
++    cudagraph_capturing_enabled = enabled
++
++
++def is_cudagraph_capturing_enabled() -> bool:
++    """Return whether the model runner is preparing or capturing CUDA graphs."""
++    return cudagraph_capturing_enabled
+diff --git a/vllm/entrypoints/cli/serve.py b/vllm/entrypoints/cli/serve.py
+index dcaee0538..294cef6e8 100644
+--- a/vllm/entrypoints/cli/serve.py
++++ b/vllm/entrypoints/cli/serve.py
+@@ -229,7 +229,14 @@ def run_headless(args: argparse.Namespace):
+             head_node_address,
+         )
+ 
++        from spark_ds41.worker.cpu_affinity import (
++            apply_role_cpu_affinity,
++            get_container_cpuset,
++        )
++
++        get_container_cpuset(record_env=True)
+         executor = MultiprocExecutor(vllm_config, monitor_workers=False)
++        apply_role_cpu_affinity("engine_core")
+         executor.start_worker_monitor(inline=True)
+         return
+ 
+@@ -355,6 +362,9 @@ def run_multi_api_server(args: argparse.Namespace):
+     zmq_listeners = bind_engine_zmq_listeners(vllm_config, num_api_servers)
+     addresses = zmq_listeners.addresses
+ 
++    from spark_ds41.worker.cpu_affinity import get_container_cpuset
++
++    get_container_cpuset(record_env=True)
+     with launch_core_engines(
+         vllm_config, executor_class, collect_stats, addresses
+     ) as engine_launch:
+diff --git a/vllm/platforms/cuda.py b/vllm/platforms/cuda.py
+index 8c7d08d6c..dbc51a765 100644
+--- a/vllm/platforms/cuda.py
++++ b/vllm/platforms/cuda.py
+@@ -415,6 +415,12 @@ class CudaPlatformBase(Platform):
+         torch.cuda.reset_peak_memory_stats(device)
+         return torch.cuda.max_memory_allocated(device)
+ 
++    @classmethod
++    def free_device_memory(cls, device: torch.device | None = None) -> int:
++        from vllm.utils.mem_utils import device_memory_info
++
++        return device_memory_info(device)[0]
++
+     @classmethod
+     def get_valid_backends(
+         cls,
+diff --git a/vllm/platforms/interface.py b/vllm/platforms/interface.py
+index adbd9d29d..7b4c8d27e 100644
+--- a/vllm/platforms/interface.py
++++ b/vllm/platforms/interface.py
+@@ -1313,9 +1313,7 @@ class Platform:
+         """Free bytes on device (None: the current one) to size memory from.
+         Platforms whose reported free memory is too low override this.
+         """
+-        from vllm.utils.mem_utils import device_memory_info
+-
+-        return device_memory_info(device)[0]
++        return torch.accelerator.get_memory_info(device)[0]
+ 
+     @classmethod
+     def get_punica_wrapper(cls) -> str:
+diff --git a/vllm/utils/gc_utils.py b/vllm/utils/gc_utils.py
+index bc3261a25..71a4cb39a 100644
+--- a/vllm/utils/gc_utils.py
++++ b/vllm/utils/gc_utils.py
+@@ -99,8 +99,17 @@ def freeze_gc_for_cudagraph_capture():
+     a finalized Triton kernel unloads its module. Opt out with
+     VLLM_ENABLE_CUDAGRAPH_GC=1.
+     """
++    from spark_ds41.worker.mem_utils import trim_host_heap
++    from vllm.compilation.monitor import (
++        is_cudagraph_capturing_enabled,
++        set_cudagraph_capturing_enabled,
++    )
++
++    was_capturing_enabled = is_cudagraph_capturing_enabled()
++    set_cudagraph_capturing_enabled(True)
+     gc_was_enabled = gc.isenabled()
+     gc.collect()
++    trim_host_heap()
+     should_freeze = not envs.VLLM_ENABLE_CUDAGRAPH_GC
+     if should_freeze:
+         gc.freeze()
+@@ -108,10 +117,12 @@ def freeze_gc_for_cudagraph_capture():
+     try:
+         yield
+     finally:
++        set_cudagraph_capturing_enabled(was_capturing_enabled)
+         if should_freeze:
+             try:
+                 gc.unfreeze()
+                 gc.collect()
++                trim_host_heap()
+             finally:
+                 if gc_was_enabled:
+                     gc.enable()
+@@ -127,8 +138,11 @@ def freeze_gc_heap() -> None:
+     """
+     # Garbage collect all generations, then run a fast collection on gen 0
+     # only in case the initial collection created more cyclic garbage.
++    from spark_ds41.worker.mem_utils import trim_host_heap
++
+     gc.collect()
+     gc.collect(0)
++    trim_host_heap()
+     # Freeze all GC tracked objects
+     gc.freeze()
+ 
+diff --git a/vllm/utils/mem_utils.py b/vllm/utils/mem_utils.py
+index 1cc9284f4..1208f7fd5 100644
+--- a/vllm/utils/mem_utils.py
++++ b/vllm/utils/mem_utils.py
+@@ -48,6 +48,29 @@ _UMA_PRESSURE_THRESHOLD = 0.8
+ _UMA_MIN_RELEASE_BYTES = 512 * MiB_bytes
+ 
+ 
++def trim_host_heap() -> None:
++    try:
++        from spark_ds41.worker.mem_utils import trim_host_heap as _trim
++        _trim()
++    except ImportError:
++        pass
++
++
++def release_memory_to_os(
++    device: torch.device | None = None,
++    *,
++    synchronize: bool = True,
++    empty_cache: bool = True,
++) -> None:
++    try:
++        from spark_ds41.worker.mem_utils import release_memory_to_os as _release
++        _release(device=device, synchronize=synchronize, empty_cache=empty_cache)
++    except ImportError:
++        gc.collect()
++        if empty_cache:
++            torch.accelerator.empty_cache()
++
++
+ def release_device_memory_under_pressure(device: torch.device) -> bool:
+     """On integrated (UMA) GPUs, release caching-allocator memory back to the
+     OS when system memory pressure is high. The OS may start thrashing before
+@@ -71,8 +94,10 @@ def release_device_memory_under_pressure(device: torch.device) -> bool:
+     if mem.available > (1 - _UMA_PRESSURE_THRESHOLD) * mem.total:
+         return False
+ 
++    gc.collect()
+     torch.accelerator.synchronize(device)
+     torch.accelerator.empty_cache()
++    trim_host_heap()
+     logger.debug(
+         "Released %sGiB of cached device memory under memory pressure",
+         format_gib(releasable),
+@@ -87,6 +112,7 @@ class DeviceMemoryProfiler:
+     def current_memory_usage(self) -> float:
+         # Return the memory usage in bytes.
+         gc.collect()
++        trim_host_heap()
+         return current_platform.get_current_memory_usage(self.device)
+ 
+     def __enter__(self):
+@@ -98,8 +124,9 @@ class DeviceMemoryProfiler:
+         self.final_memory = self.current_memory_usage()
+         self.consumed_memory = self.final_memory - self.initial_memory
+ 
+-        # Force garbage collection
++        # Force garbage collection and return host arena slack to the OS.
+         gc.collect()
++        trim_host_heap()
+ 
+ 
+ def device_memory_info(device: torch.types.Device = None) -> tuple[int, int]:
+@@ -298,6 +325,7 @@ def memory_profiling(
+     """
+     gc.collect()
+     torch.accelerator.empty_cache()
++    trim_host_heap()
+     torch.accelerator.reset_peak_memory_stats(baseline_snapshot.device_)
+ 
+     result = MemoryProfilingResult(
+@@ -312,6 +340,7 @@ def memory_profiling(
+ 
+     gc.collect()
+     torch.accelerator.empty_cache()
++    trim_host_heap()
+ 
+     result.after_profile.measure()
+ 
+diff --git a/vllm/utils/torch_utils.py b/vllm/utils/torch_utils.py
+index 377f30a6c..7adb21b0f 100644
+--- a/vllm/utils/torch_utils.py
++++ b/vllm/utils/torch_utils.py
+@@ -857,7 +857,11 @@ def aux_stream() -> torch.cuda.Stream | None:
+     from vllm.platforms import current_platform
+ 
+     if _aux_stream is None and current_platform.is_cuda_alike():
+-        _aux_stream = torch.cuda.Stream()
++        try:
++            _, high_priority = torch.cuda.Stream.priority_range()
++            _aux_stream = torch.cuda.Stream(priority=high_priority)
++        except Exception:
++            _aux_stream = torch.cuda.Stream()
+ 
+     return _aux_stream
+ 
+diff --git a/vllm/v1/attention/backend.py b/vllm/v1/attention/backend.py
+index f5ca77647..35eb986f2 100644
+--- a/vllm/v1/attention/backend.py
++++ b/vllm/v1/attention/backend.py
+@@ -610,7 +610,11 @@ def max_decode_query_len(vllm_config: "VllmConfig") -> int:
+     # query.
+     return (
+         1
+-        + speculative_config.num_speculative_tokens
++        + getattr(
++            vllm_config,
++            "num_verification_tokens",
++            speculative_config.num_speculative_tokens,
++        )
+         + speculative_config.max_num_new_slots_for_drafting
+     )
+ 
+diff --git a/vllm/v1/attention/backends/registry.py b/vllm/v1/attention/backends/registry.py
+index 73bb6e6c2..2f7735cb7 100644
+--- a/vllm/v1/attention/backends/registry.py
++++ b/vllm/v1/attention/backends/registry.py
+@@ -128,6 +128,7 @@ class AttentionBackendEnum(Enum, metaclass=_AttentionBackendEnumMeta):
+         "vllm.models.deepseek_v41.sparse_mla.FlashMLAMegaAttnBackend"
+     )
+     B12X = "vllm.v1.attention.backends.b12x.B12xPagedAttentionBackend"
++    TILELANG = "spark_ds41.tilelang.attention.DeepseekV41TileLangBackend"
+     FLASH_ATTN_MLA = "vllm.v1.attention.backends.mla.flashattn_mla.FlashAttnMLABackend"
+     FLASH_ATTN_MLA_SPARSE = (
+         "vllm.v1.attention.backends.mla.flashattn_mla_sparse.FlashAttnMLASparseBackend"
+diff --git a/vllm/v1/core/kv_cache_coordinator.py b/vllm/v1/core/kv_cache_coordinator.py
+index 09d6a1955..5deecc431 100644
+--- a/vllm/v1/core/kv_cache_coordinator.py
++++ b/vllm/v1/core/kv_cache_coordinator.py
+@@ -151,6 +151,10 @@ class KVCacheCoordinator(ABC):
+         self.group_block_sizes = tuple(
+             manager.block_size for manager in self.single_type_managers
+         )
++        self.prefix_replay_tokens = max(
++            (g.prefix_replay_tokens for g in kv_cache_config.kv_cache_groups),
++            default=0,
++        )
+ 
+     def get_num_blocks_to_allocate(
+         self,
+@@ -343,10 +347,23 @@ class KVCacheCoordinator(ABC):
+                 (including tokens that are already cached).
+ 
+         """
+-        boundaries = replay_boundaries(
+-            request.num_prompt_tokens,
+-            num_hash_lookahead_tokens=self.block_pool.num_hash_lookahead_tokens,
++        max_replay = max(
++            (m.prefix_replay_tokens(m.manager_config) for m in self.single_type_managers),
++            default=0,
+         )
++        if max_replay > 1:
++            resend_pos = max(request.num_prompt_tokens - max_replay, 0)
++            boundaries: tuple[int, ...] = (
++                (resend_pos, request.num_prompt_tokens)
++                if resend_pos // self.scheduler_block_size
++                != request.num_prompt_tokens // self.scheduler_block_size
++                else (resend_pos,)
++            )
++        else:
++            boundaries = replay_boundaries(
++                request.num_prompt_tokens,
++                num_hash_lookahead_tokens=self.block_pool.num_hash_lookahead_tokens,
++            )
+         num_cacheable_tokens = self.get_num_cacheable_tokens(num_computed_tokens)
+         for manager in self.single_type_managers:
+             if not manager.enable_caching:
+@@ -383,15 +400,196 @@ class KVCacheCoordinator(ABC):
+         return True
+ 
+     def free(self, request: Request) -> None:
+-        """Free the blocks for the request.
+-
+-        Args:
+-            request: The request.
++        """Free the blocks for the request."""
++        request_id = request.request_id
++        if len(self.single_type_managers) <= 1:
++            for manager in self.single_type_managers:
++                manager.cache_blocks_on_free(request)
++                manager.free(request_id)
++            return
+ 
+-        """
+         for manager in self.single_type_managers:
+             manager.cache_blocks_on_free(request)
+-            manager.free(request.request_id)
++
++        max_full_end = 0
++        full_items: list[tuple[int, int, int, int, KVCacheBlock, object]] = []
++        swa_retained_by_group: dict[
++            int, tuple[SlidingWindowManager, dict[int, tuple[KVCacheBlock, object]]]
++        ] = {}
++        for group_id, manager in enumerate(self.single_type_managers):
++            if not manager.enable_caching or not manager.prefix_cacheable(
++                manager.manager_config
++            ):
++                continue
++            is_sparse = (
++                1 if isinstance(manager, (SlidingWindowManager, MambaManager)) else 0
++            )
++            block_size = manager.block_size
++            if isinstance(manager, SlidingWindowManager):
++                retained = manager._req_retained_blocks.get(request_id)
++                if retained:
++                    swa_retained_by_group[group_id] = (manager, dict(retained))
++            else:
++                for blk_idx, blk in enumerate(
++                    manager.req_to_blocks.get(request_id, ())
++                ):
++                    if not blk.is_null and blk.block_hash is not None:
++                        end_token = (blk_idx + 1) * block_size
++                        if end_token > max_full_end:
++                            max_full_end = end_token
++                        full_items.append(
++                            (
++                                end_token,
++                                is_sparse,
++                                group_id,
++                                blk_idx,
++                                blk,
++                                blk.block_hash,
++                            )
++                        )
++
++        tagged_blocks: list[tuple[int, int, int, int, KVCacheBlock]] = []
++        for group_id, manager in enumerate(self.single_type_managers):
++            is_sparse = (
++                1 if isinstance(manager, (SlidingWindowManager, MambaManager)) else 0
++            )
++            block_size = manager.block_size
++            for blk_idx, blk in enumerate(manager.pop_blocks_for_free(request_id)):
++                end_token = (blk_idx + 1) * block_size
++                tagged_blocks.append((end_token, -is_sparse, -group_id, blk_idx, blk))
++        tagged_blocks.sort(key=lambda item: item[:4])
++        self.block_pool.free_blocks(reversed([item[4] for item in tagged_blocks]))
++
++        if not swa_retained_by_group or max_full_end <= 0:
++            return
++
++        anchored_items: list[tuple[int, int, int, int, KVCacheBlock, object]] = []
++        aged_items: list[tuple[int, int, int, int, KVCacheBlock, object]] = []
++        for group_id, (manager, retained) in swa_retained_by_group.items():
++            block_size = manager.block_size
++            align = manager.cache_hit_alignment_tokens or block_size
++            valid: list[tuple[int, int, KVCacheBlock, object]] = []
++            for blk_idx, (blk, expected_hash) in sorted(retained.items()):
++                end_token = (blk_idx + 1) * block_size
++                if (
++                    end_token <= max_full_end
++                    and not blk.is_null
++                    and blk.ref_cnt == 0
++                    and blk.block_hash == expected_hash
++                    and blk.prev_free_block is not None
++                    and blk.next_free_block is not None
++                ):
++                    valid.append((end_token, blk_idx, blk, expected_hash))
++            if not valid:
++                continue
++            anchored_ends: set[int] = {max_full_end}
++            below = [
++                item
++                for item in valid
++                if item[0] <= max_full_end - 1024 and item[0] % align == 0
++            ]
++            if not below:
++                below = [
++                    item
++                    for item in valid
++                    if item[0] < max_full_end and item[0] % align == 0
++                ]
++            if below:
++                anchored_ends.add(below[0][0])
++                anchored_ends.add(below[-1][0])
++                if len(below) > 32:
++                    for end_token, _, _, _ in below:
++                        if end_token % 4096 == 0:
++                            anchored_ends.add(end_token)
++            for end_token, blk_idx, blk, expected_hash in valid:
++                entry = (end_token, 1, group_id, blk_idx, blk, expected_hash)
++                if end_token in anchored_ends:
++                    anchored_items.append(entry)
++                else:
++                    aged_items.append(entry)
++
++        queue = self.block_pool.free_block_queue
++        if aged_items:
++            aged_items.sort(key=lambda item: (-item[0], item[1], item[2], -item[3]))
++            seen_aged: set[int] = set()
++            ordered_aged: list[KVCacheBlock] = []
++            for _, _, _, _, blk, _ in aged_items:
++                if blk.block_id not in seen_aged:
++                    seen_aged.add(blk.block_id)
++                    ordered_aged.append(blk)
++            curr = queue.fake_free_list_head.next_free_block
++            steps = 0
++            while (
++                curr is not None
++                and curr is not queue.fake_free_list_tail
++                and curr.block_hash is None
++                and steps < 8
++            ):
++                curr = curr.next_free_block
++                steps += 1
++            if (
++                curr is not None
++                and curr is not queue.fake_free_list_tail
++                and curr.block_hash is None
++            ):
++                scan = ordered_aged[-1]
++                while scan.prev_free_block is not None and (
++                    scan.prev_free_block is not queue.fake_free_list_head
++                ):
++                    prev = scan.prev_free_block
++                    if prev.block_hash is not None:
++                        scan = prev
++                    elif (
++                        prev.prev_free_block is not None
++                        and prev.prev_free_block is not queue.fake_free_list_head
++                        and prev.prev_free_block.block_hash is not None
++                    ):
++                        scan = prev.prev_free_block
++                    else:
++                        break
++                anchor_prev = (
++                    scan.prev_free_block
++                    if scan.prev_free_block is not None
++                    else queue.fake_free_list_head
++                )
++            else:
++                anchor_prev = (
++                    curr.prev_free_block
++                    if curr is not None and curr.prev_free_block is not None
++                    else queue.fake_free_list_head
++                )
++            for blk in ordered_aged:
++                queue.remove(blk)
++            next_node = anchor_prev.next_free_block
++            assert next_node is not None
++            prev_node = anchor_prev
++            for blk in ordered_aged:
++                blk.prev_free_block = prev_node
++                prev_node.next_free_block = blk
++                prev_node = blk
++            prev_node.next_free_block = next_node
++            next_node.prev_free_block = prev_node
++            queue.num_free_blocks += len(ordered_aged)
++
++        run_items = full_items + anchored_items
++        run_items.sort(key=lambda item: (-item[0], item[1], item[2], -item[3]))
++        seen_run: set[int] = set()
++        ordered_run: list[KVCacheBlock] = []
++        for _, _, _, _, blk, expected_hash in run_items:
++            if (
++                blk.block_id not in seen_run
++                and blk.ref_cnt == 0
++                and not blk.is_null
++                and blk.block_hash == expected_hash
++                and blk.prev_free_block is not None
++                and blk.next_free_block is not None
++            ):
++                seen_run.add(blk.block_id)
++                ordered_run.append(blk)
++        if ordered_run:
++            for blk in ordered_run:
++                queue.remove(blk)
++            queue.append_n(ordered_run)
+ 
+     def pop_blocks_for_free(self, request: Request) -> list[KVCacheBlock]:
+         """Pop the request's bookkeeping from all single-type managers and
+@@ -545,13 +743,16 @@ class UnitaryKVCacheCoordinator(KVCacheCoordinator):
+         )
+         self.group_block_size = self.kv_cache_config.kv_cache_groups[0].block_size
+         self.manager_config = self.kv_cache_config.kv_cache_groups[0].manager_config
++        self.prefix_cacheable = self.kv_cache_config.kv_cache_groups[0].prefix_cacheable
+         self.dcp_world_size = self.single_type_managers[0].dcp_world_size
+         self.block_size = self.single_type_managers[0].block_size
+         # For models using only Mamba, block_size is set to max_model_len when
+         # prefix caching is disabled, and hash_block_size validation is skipped.
+-        assert not enable_caching or (hash_block_size == self.block_size), (
+-            "UnitaryKVCacheCoordinator assumes hash_block_size == block_size"
+-        )
++        assert (
++            not enable_caching
++            or not self.prefix_cacheable
++            or (hash_block_size == self.block_size)
++        ), "UnitaryKVCacheCoordinator assumes hash_block_size == block_size"
+         assert len(self.kv_cache_config.kv_cache_groups) == 1, (
+             "UnitaryKVCacheCoordinator assumes only one kv cache group"
+         )
+@@ -562,6 +763,8 @@ class UnitaryKVCacheCoordinator(KVCacheCoordinator):
+         max_cache_hit_length: int,
+         num_request_tokens: int | None = None,
+     ) -> tuple[tuple[list[KVCacheBlock], ...], int, int]:
++        if not self.prefix_cacheable:
++            return ([],), 0, 0
+         hit_blocks, hit_length = self.single_type_managers[0].find_longest_cache_hit(
+             block_hashes=block_hashes,
+             max_length=max_cache_hit_length,
+@@ -678,9 +881,12 @@ class HybridKVCacheCoordinator(KVCacheCoordinator):
+         groups = self.kv_cache_config.kv_cache_groups
+         self.attention_groups = prefix_lookup_groups(groups)
+ 
+-        assert self.attention_groups, (
+-            "HybridKVCacheCoordinator requires at least one cacheable group."
+-        )
++        assert self.attention_groups or not any(
++            g.prefix_cacheable for g in groups
++        ), "HybridKVCacheCoordinator requires at least one cacheable group."
++        if not self.attention_groups:
++            self.full_attention_group_id = None
++            return
+ 
+         # Put full attention first: its efficient left-to-right scan provides
+         # a tighter initial bound, reducing work for subsequent groups.
+@@ -734,6 +940,8 @@ class HybridKVCacheCoordinator(KVCacheCoordinator):
+ 
+         """
+         num_groups = len(self.kv_cache_config.kv_cache_groups)
++        if not self.attention_groups:
++            return tuple([] for _ in range(num_groups)), 0, 0
+         if num_request_tokens is None:
+             num_request_tokens = max_cache_hit_length + 1
+         hit_length = max_cache_hit_length
+diff --git a/vllm/v1/core/kv_cache_manager.py b/vllm/v1/core/kv_cache_manager.py
+index f8771a83d..860b8a927 100644
+--- a/vllm/v1/core/kv_cache_manager.py
++++ b/vllm/v1/core/kv_cache_manager.py
+@@ -261,6 +261,23 @@ class KVCacheManager:
+         """Whether a local prefix cache lookup may be run for this request."""
+         return self.enable_caching and request.prefix_cache_hit_limit != 0
+ 
++    def _max_prefix_hit_length(
++        self, request: Request, max_cache_hit_length: int | None = None
++    ) -> int:
++        replay_tokens = self.coordinator.prefix_replay_tokens
++        if replay_tokens > 0:
++            fixed_prompt = getattr(request, "streaming_queue", None) is None
++            replay_end = (
++                request.num_prompt_tokens if fixed_prompt else request.num_tokens
++            )
++            replay_cap = max(0, replay_end - replay_tokens)
++            max_cache_hit_length = (
++                replay_cap
++                if max_cache_hit_length is None
++                else min(max_cache_hit_length, replay_cap)
++            )
++        return request.get_max_cache_hit_length(max_cache_hit_length)
++
+     def get_num_cached_tokens(self, request: Request) -> int:
+         """How many of a request's tokens are already in the prefix cache.
+ 
+@@ -279,7 +296,9 @@ class KVCacheManager:
+             return 0
+         # Mirrors `get_computed_blocks`: the last token is always recomputed.
+         _, num_computed_tokens, _ = self.coordinator.find_longest_cache_hit(
+-            request.block_hashes, request.num_tokens - 1
++            request.block_hashes,
++            self._max_prefix_hit_length(request),
++            request.num_tokens,
+         )
+         return num_computed_tokens
+ 
+@@ -348,7 +367,9 @@ class KVCacheManager:
+         # the single last token, because allocate_slots() requires
+         # num_computed_tokens to be block-size aligned. Removing this limitation
+         # could slightly improve performance in the future.
+-        max_cache_hit_length = request.get_max_cache_hit_length(max_cache_hit_length)
++        max_cache_hit_length = self._max_prefix_hit_length(
++            request, max_cache_hit_length
++        )
+         computed_blocks, num_new_computed_tokens, num_uncached = (
+             self.coordinator.find_longest_cache_hit(
+                 request.block_hashes, max_cache_hit_length, request.num_tokens
+diff --git a/vllm/v1/core/kv_cache_planning.py b/vllm/v1/core/kv_cache_planning.py
+index 893bae81f..25948d89c 100644
+--- a/vllm/v1/core/kv_cache_planning.py
++++ b/vllm/v1/core/kv_cache_planning.py
+@@ -4,7 +4,7 @@
+ 
+ import math
+ from collections import defaultdict
+-from collections.abc import Sequence
++from collections.abc import Mapping, Sequence
+ from dataclasses import replace
+ from functools import reduce
+ from typing import TYPE_CHECKING, Any
+@@ -138,13 +138,36 @@ def _check_enough_kv_cache_memory(
+         )
+ 
+ 
++def check_enough_kv_cache_memory(
++    vllm_config: VllmConfig,
++    layer_configs: Mapping[str, KVCacheLayerConfig],
++    available_memory: int,
++) -> None:
++    """Verify `available_memory` fits at least one `max_model_len` request
++    after reserving the null block."""
++    builder = get_kv_cache_config_builder(vllm_config)
++    kv_cache_groups = get_kv_cache_groups_from_builder(
++        builder, vllm_config, dict(layer_configs)
++    )
++    if kv_cache_groups:
++        available_memory -= _pool_bytes_per_block_from_builder(
++            builder, vllm_config, kv_cache_groups
++        )
++    _check_enough_kv_cache_memory(
++        builder, vllm_config, kv_cache_groups, available_memory
++    )
++
++
+ def can_share_block_table(layer_configs: dict[str, KVCacheLayerConfig]) -> bool:
+     """Whether the layers can form one KV cache group: one manager policy, block
+     size and DCP sharding, with layouts the manager accepts side by side."""
+     first = next(iter(layer_configs.values()))
+     specs = [lc.spec for lc in layer_configs.values()]
++    merged = first.manager_cls.merge_manager_configs(
++        [lc.manager_config for lc in layer_configs.values()]
++    )
+     return (
+-        all(lc.manager_config == first.manager_config for lc in layer_configs.values())
++        merged is not None
+         and len({(spec.block_size, spec.dcp_sharded) for spec in specs}) == 1
+         and first.manager_cls.can_share_block_table(specs)
+     )
+@@ -991,6 +1014,28 @@ def get_kv_cache_groups(
+         ]
+         return packed_groups
+ 
++    parallel_config = getattr(vllm_config, "parallel_config", None)
++    if (
++        not vllm_config.scheduler_config.disable_hybrid_kv_cache_manager
++        and getattr(parallel_config, "decode_context_parallel_size", 1) > 1
++    ):
++        replicated = {
++            k: v
++            for k, v in filtered_spec.items()
++            if not v.spec.dcp_sharded and isinstance(v.spec, AttentionSpec)
++        }
++        sharded = {k: v for k, v in filtered_spec.items() if k not in replicated}
++        if replicated and sharded and can_share_block_table(replicated):
++            groups = [
++                *get_kv_cache_groups(vllm_config, sharded),
++                KVCacheGroup.from_layers(replicated),
++            ]
++            groups += [
++                KVCacheGroup.from_layers({name: layer_configs[name]})
++                for name in hidden_specs
++            ]
++            return groups
++
+     # Prefer preserving each layer's cache semantics. If physical pages cannot
+     # be unified, try a supported allocation-only fallback before failing.
+     try:
+@@ -1557,7 +1602,10 @@ def get_global_kv_cache_groups(
+             merged_layer_configs[layer_name] = replace(
+                 layer_config,
+                 manager_config=config.replace_params(
+-                    extra_retained_tokens=extra_retained_tokens
++                    extra_retained_tokens=max(
++                        config.params.extra_retained_tokens,
++                        extra_retained_tokens,
++                    )
+                 ),
+             )
+ 
+diff --git a/vllm/v1/core/kv_cache_utils.py b/vllm/v1/core/kv_cache_utils.py
+index 9dc986554..f1029f8d9 100644
+--- a/vllm/v1/core/kv_cache_utils.py
++++ b/vllm/v1/core/kv_cache_utils.py
+@@ -20,6 +20,7 @@ from typing import (
+     overload,
+ )
+ 
++from spark_ds41.direct_io import loop_endpoint, weightless
+ from vllm import envs
+ from vllm.config import VllmConfig
+ from vllm.logger import init_logger
+@@ -705,8 +706,23 @@ def generate_block_hash_extra_keys(
+         request, start_token_idx, end_token_idx
+     )
+ 
++    steering_keys: list[Any] = (
++        [weightless.BLOCK_HASH_KEY]
++        if start_token_idx == 0 and weightless.is_marked(request.sampling_params)
++        else []
++    )
++    loop_keys: list[Any] = (
++        [loop_endpoint.BLOCK_HASH_KEY]
++        if start_token_idx == 0 and loop_endpoint.is_marked(request.sampling_params)
++        else []
++    )
+     extra_keys: list[Any] = (
+-        lora_extra_keys + mm_extra_keys + cache_salt_keys + prompt_embeds_keys
++        lora_extra_keys
++        + mm_extra_keys
++        + cache_salt_keys
++        + prompt_embeds_keys
++        + steering_keys
++        + loop_keys
+     )
+ 
+     if not extra_keys:
+@@ -1143,6 +1159,18 @@ def generate_lookahead_block_hash_extra_keys(
+     return extra_keys, mm_idx
+ 
+ 
++def check_enough_kv_cache_memory(
++    vllm_config: VllmConfig,
++    layer_configs: Any,
++    available_memory: int,
++) -> None:
++    from vllm.v1.core.kv_cache_planning import (
++        check_enough_kv_cache_memory as _check_enough_kv_cache_memory,
++    )
++
++    _check_enough_kv_cache_memory(vllm_config, layer_configs, available_memory)
++
++
+ def get_max_concurrency_for_kv_cache_config(
+     vllm_config: VllmConfig, kv_cache_config: KVCacheConfig
+ ) -> float:
+@@ -1152,17 +1180,33 @@ def get_max_concurrency_for_kv_cache_config(
+     table, and all device groups draw those block ids from one shared pool, so
+     the per-request total is the sum over groups.
+ 
++    For sliding-window groups under overlapping batches, unsettled tokens fill
++    at most `max_in_flight_tokens` across all requests per step, so the window
++    can be charged per request and unsettled blocks once (`max_capacity_blocks`).
++    Both accountings bound the pool's use, so the larger concurrency stands.
++
+     Host groups use a separate pool; the smaller concurrency limit applies.
+     """
+-    num_blocks_per_request = 0
++    peak_blocks_per_request = 0
++    num_blocks_per_request = 0.0
++    shared_blocks = 0.0
+     host_blocks_per_request = 0
+     for group in kv_cache_config.kv_cache_groups:
+         required = group.max_allocated_blocks_per_request(vllm_config)
+         if group.host_resident:
+             host_blocks_per_request += required
+-        else:
+-            num_blocks_per_request += required
+-    limits = [kv_cache_config.num_blocks / num_blocks_per_request]
++            continue
++        per_request, shared = group.max_capacity_blocks(vllm_config)
++        peak_blocks_per_request += required
++        num_blocks_per_request += per_request
++        shared_blocks += shared
++    num_blocks = kv_cache_config.num_blocks
++    limits = [
++        max(
++            num_blocks / peak_blocks_per_request,
++            (num_blocks - shared_blocks) / num_blocks_per_request,
++        )
++    ]
+     if host_blocks_per_request:
+         assert kv_cache_config.hisparse_host_num_blocks is not None
+         limits.append(
+@@ -1261,7 +1305,7 @@ class BlockHashListWithBlockSize:
+ 
+     def __init__(
+         self,
+-        block_hashes: list[BlockHash],
++        block_hashes: Sequence[BlockHash],
+         hash_block_size: int,
+         target_block_size: int,
+     ):
+diff --git a/vllm/v1/core/single_type_kv_cache_manager.py b/vllm/v1/core/single_type_kv_cache_manager.py
+index 507d27232..c4d6c1421 100644
+--- a/vllm/v1/core/single_type_kv_cache_manager.py
++++ b/vllm/v1/core/single_type_kv_cache_manager.py
+@@ -4,7 +4,7 @@ import itertools
+ from abc import ABC, abstractmethod
+ from collections import defaultdict
+ from collections.abc import Iterable, Sequence
+-from dataclasses import dataclass
++from dataclasses import dataclass, replace
+ from typing import TYPE_CHECKING, Any, ClassVar, Final
+ 
+ from vllm.distributed.kv_events import MEDIUM_CPU
+@@ -101,6 +101,33 @@ class SingleTypeKVCacheManager(ABC):
+         they already share this manager's policy, block size and DCP sharding."""
+         return True
+ 
++    @classmethod
++    def merge_manager_configs(
++        cls, configs: Sequence[ManagerConfig]
++    ) -> ManagerConfig | None:
++        """Group-level manager policy when `configs` can share a block table,
++        or None when their policies are incompatible."""
++        first = configs[0]
++        return first if all(c == first for c in configs) else None
++
++    @classmethod
++    def max_capacity_blocks(
++        cls,
++        config: ManagerConfig,
++        block_size: int,
++        dcp_sharded: bool,
++        vllm_config: "VllmConfig",
++    ) -> tuple[float, float]:
++        """(per-request blocks, shared unsettled-batch blocks) for concurrency."""
++        return (
++            float(
++                cls.max_allocated_blocks_per_request(
++                    config, block_size, dcp_sharded, vllm_config
++                )
++            ),
++            0.0,
++        )
++
+     @classmethod
+     def max_admission_blocks(
+         cls,
+@@ -136,7 +163,8 @@ class SingleTypeKVCacheManager(ABC):
+         )
+         if max_blocks is not None:
+             return max_blocks
+-        dcp_world_size = vllm_config.parallel_config.decode_context_parallel_size
++        parallel_config = getattr(vllm_config, "parallel_config", None)
++        dcp_world_size = getattr(parallel_config, "decode_context_parallel_size", 1)
+         if dcp_sharded and dcp_world_size > 1:
+             max_model_len = cdiv(max_model_len, dcp_world_size)
+         return cdiv(max_model_len, block_size)
+@@ -162,7 +190,8 @@ class SingleTypeKVCacheManager(ABC):
+                 encoder length for encoder-decoder models.
+ 
+         """
+-        dcp_world_size = vllm_config.parallel_config.decode_context_parallel_size
++        parallel_config = getattr(vllm_config, "parallel_config", None)
++        dcp_world_size = getattr(parallel_config, "decode_context_parallel_size", 1)
+         kv_shard_count = dcp_world_size if dcp_sharded else 1
+         return cdiv(max_len, block_size * kv_shard_count)
+ 
+@@ -226,7 +255,10 @@ class SingleTypeKVCacheManager(ABC):
+         self.max_admission_blocks_per_request = max_admission_blocks_per_request
+         # Record newly allocated block ids only when worker-side zeroing will
+         # consume them and this manager's blocks get zeroed.
+-        self._record_new_block_ids = needs_kv_cache_zeroing and self.zeroes_new_blocks
++        import vllm.envs as _envs
++        self._record_new_block_ids = needs_kv_cache_zeroing and (
++            self.zeroes_new_blocks or _envs.VLLM_KV_CACHE_POISON
++        )
+         self.new_block_ids: list[int] = []
+ 
+         # Mapping from request ID to blocks to track the blocks allocated
+@@ -1098,6 +1130,53 @@ class SlidingWindowManager(SingleTypeKVCacheManager):
+         assert isinstance(params, SlidingWindowManager.Params)
+         return params.sliding_window - 1 + params.extra_retained_tokens
+ 
++    @classmethod
++    def merge_manager_configs(
++        cls, configs: Sequence[ManagerConfig]
++    ) -> ManagerConfig | None:
++        first = configs[0]
++        if any(
++            c.manager_cls is not cls or type(c.params) is not cls.Params
++            for c in configs
++        ):
++            return None
++        first_base = replace(first.params, extra_retained_tokens=0)
++        if any(
++            replace(c.params, extra_retained_tokens=0) != first_base
++            for c in configs
++        ):
++            return None
++        max_extra = max(c.params.extra_retained_tokens for c in configs)
++        return first.replace_params(extra_retained_tokens=max_extra)
++
++    @classmethod
++    def max_capacity_blocks(
++        cls,
++        config: ManagerConfig,
++        block_size: int,
++        dcp_sharded: bool,
++        vllm_config: "VllmConfig",
++    ) -> tuple[float, float]:
++        assert (
++            not dcp_sharded
++            or vllm_config.parallel_config.decode_context_parallel_size == 1
++        ), "DCP not support sliding window."
++        if getattr(vllm_config, "max_concurrent_batches", 1) <= 1:
++            return (
++                float(
++                    cls.max_allocated_blocks_per_request(
++                        config, block_size, dcp_sharded, vllm_config
++                    )
++                ),
++                0.0,
++            )
++        whole = cdiv(vllm_config.model_config.max_model_len, block_size)
++        kept = cls.sliding_window_reach(config)
++        per_request = (kept + vllm_config.num_lookahead_tokens - 2) / block_size + 2
++        if per_request >= whole:
++            return float(whole), 0.0
++        return per_request, vllm_config.max_in_flight_tokens / block_size
++
+     @classmethod
+     def max_admission_blocks(
+         cls,
+@@ -1148,6 +1227,178 @@ class SlidingWindowManager(SingleTypeKVCacheManager):
+         params = self.manager_config.params
+         assert isinstance(params, SlidingWindowManager.Params)
+         self.num_retained_tokens = self.sliding_window_reach(self.manager_config)
++        self._req_retained_blocks: dict[
++            str, dict[int, tuple[KVCacheBlock, Any]]
++        ] = {}
++        self._req_decode_frontier_blocks: dict[
++            str, dict[int, tuple[KVCacheBlock, Any]]
++        ] = {}
++        self._block_prefix_chain: dict[
++            int, tuple[int, KVCacheBlock, Any, Any]
++        ] = {}
++        self._req_last_chain_node: dict[
++            str, tuple[int, KVCacheBlock, Any, Any] | None
++        ] = {}
++
++    def reset_prefix_cache(self) -> None:
++        self._req_retained_blocks.clear()
++        self._req_decode_frontier_blocks.clear()
++        self._block_prefix_chain.clear()
++        self._req_last_chain_node.clear()
++
++    def pop_blocks_for_free(self, request_id: str) -> list[KVCacheBlock]:
++        self._req_retained_blocks.pop(request_id, None)
++        self._req_decode_frontier_blocks.pop(request_id, None)
++        self._req_last_chain_node.pop(request_id, None)
++        return super().pop_blocks_for_free(request_id)
++
++    def add_local_computed_blocks(
++        self,
++        request_id: str,
++        new_computed_blocks: Sequence[KVCacheBlock],
++        num_local_computed_tokens: int,
++        num_external_computed_tokens: int,
++    ) -> None:
++        super().add_local_computed_blocks(
++            request_id,
++            new_computed_blocks,
++            num_local_computed_tokens,
++            num_external_computed_tokens,
++        )
++        if not self.enable_caching or not self.prefix_cacheable(self.manager_config):
++            return
++        req_blocks = self.req_to_blocks[request_id]
++        retained = self._req_retained_blocks.setdefault(request_id, {})
++        tail_block: KVCacheBlock | None = None
++        for idx, blk in enumerate(req_blocks):
++            if not blk.is_null and blk.block_hash is not None:
++                retained[idx] = (blk, blk.block_hash)
++                tail_block = blk
++        if tail_block is not None and tail_block.block_hash is not None:
++            node = self._block_prefix_chain.get(tail_block.block_id)
++            if node is not None and node[2] == tail_block.block_hash:
++                self._req_last_chain_node[request_id] = node
++                curr = node[3]
++                while curr is not None:
++                    b_idx, b, expected_hash, curr = curr
++                    if not b.is_null and b.block_hash == expected_hash:
++                        retained.setdefault(b_idx, (b, expected_hash))
++
++    def _resolve_decode_frontier_boundaries(
++        self, num_tokens: int, alignment_tokens: int
++    ) -> tuple[int, ...]:
++        aligned_ext = num_tokens // alignment_tokens * alignment_tokens
++        replay_back = max(1, self.prefix_replay_tokens(self.manager_config))
++        resend_lo = max(aligned_ext - replay_back, 0)
++        resend_hi = max(aligned_ext + alignment_tokens - 1 - replay_back, 0)
++        return tuple(
++            dict.fromkeys(b for b in (resend_lo, resend_hi, aligned_ext) if b > 0)
++        )
++
++    def cache_blocks(
++        self,
++        request: Request,
++        num_tokens: int,
++        retention_interval: int | None = None,
++        *,
++        replay_boundaries: Sequence[int],
++    ) -> None:
++        if not self.enable_caching or not self.prefix_cacheable(self.manager_config):
++            return
++        num_cached_before = self.num_cached_block.get(request.request_id, 0)
++        num_hashed_tokens = len(request.block_hashes) * self.block_pool.hash_block_size
++        num_full_blocks = min(num_tokens, num_hashed_tokens) // self.block_size
++        mask_align = self.cache_hit_alignment_tokens
++        effective_replay_boundaries: Sequence[int] = replay_boundaries
++        permanent_mask: list[bool] | None = None
++        if (
++            num_full_blocks > num_cached_before
++            and retention_interval is not None
++            and num_tokens > request.num_prompt_tokens
++            and mask_align is not None
++        ):
++            prompt_reachable = list(replay_boundaries)
++            if request.shared_prefix_boundary:
++                prompt_reachable.append(request.shared_prefix_boundary)
++            permanent_mask = self.reachable_block_mask(
++                start_block=num_cached_before,
++                end_block=num_full_blocks,
++                alignment_tokens=mask_align,
++                block_size=self.group_block_size,
++                manager_config=self.manager_config,
++                retention_interval=retention_interval,
++                reachable_boundaries=prompt_reachable,
++                dcp_world_size=self.dcp_world_size,
++            )
++            decode_boundaries = self._resolve_decode_frontier_boundaries(
++                num_tokens, mask_align
++            )
++            effective_replay_boundaries = (*prompt_reachable, *decode_boundaries)
++            frontier = self._req_decode_frontier_blocks.get(request.request_id)
++            if frontier:
++                retained = self._req_retained_blocks.get(request.request_id)
++                recycled_free: list[KVCacheBlock] = []
++                for old_idx, (old_blk, old_hash) in list(frontier.items()):
++                    still_keep = self.reachable_block_mask(
++                        start_block=old_idx,
++                        end_block=old_idx + 1,
++                        alignment_tokens=mask_align,
++                        block_size=self.group_block_size,
++                        manager_config=self.manager_config,
++                        retention_interval=0,
++                        reachable_boundaries=decode_boundaries,
++                        dcp_world_size=self.dcp_world_size,
++                    )
++                    if still_keep is None or still_keep[0]:
++                        continue
++                    frontier.pop(old_idx, None)
++                    if retained is not None:
++                        retained.pop(old_idx, None)
++                    if not old_blk.is_null and old_blk.block_hash == old_hash:
++                        self.block_pool._maybe_evict_cached_block(old_blk)
++                        if (
++                            old_blk.ref_cnt == 0
++                            and old_blk.prev_free_block is not None
++                            and old_blk.next_free_block is not None
++                        ):
++                            recycled_free.append(old_blk)
++                if recycled_free:
++                    queue = self.block_pool.free_block_queue
++                    for blk in recycled_free:
++                        queue.remove(blk)
++                    queue.prepend_n(recycled_free)
++
++        super().cache_blocks(
++            request,
++            num_tokens,
++            retention_interval=retention_interval,
++            replay_boundaries=effective_replay_boundaries,
++        )
++        num_cached_after = self.num_cached_block.get(request.request_id, 0)
++        if num_cached_after > num_cached_before:
++            blocks = self.req_to_blocks[request.request_id]
++            retained = self._req_retained_blocks.setdefault(request.request_id, {})
++            frontier = (
++                self._req_decode_frontier_blocks.setdefault(request.request_id, {})
++                if permanent_mask is not None
++                else None
++            )
++            last_node = self._req_last_chain_node.get(request.request_id)
++            for idx in range(num_cached_before, num_cached_after):
++                blk = blocks[idx]
++                if blk.is_null or blk.block_hash is None:
++                    continue
++                retained[idx] = (blk, blk.block_hash)
++                node = (idx, blk, blk.block_hash, last_node)
++                self._block_prefix_chain[blk.block_id] = node
++                last_node = node
++                if (
++                    frontier is not None
++                    and permanent_mask is not None
++                    and not permanent_mask[idx - num_cached_before]
++                ):
++                    frontier[idx] = (blk, blk.block_hash)
++            self._req_last_chain_node[request.request_id] = last_node
+ 
+     @classmethod
+     def find_longest_cache_hit(
+@@ -1409,6 +1660,24 @@ class DFlashSlidingWindowManager(SlidingWindowManager):
+         )
+         return min(window_blocks, (params.max_in_flight_steps + 1) * tail_blocks)
+ 
++    @classmethod
++    def merge_manager_configs(
++        cls, configs: Sequence[ManagerConfig]
++    ) -> ManagerConfig | None:
++        return SingleTypeKVCacheManager.merge_manager_configs(configs)
++
++    @classmethod
++    def max_capacity_blocks(
++        cls,
++        config: ManagerConfig,
++        block_size: int,
++        dcp_sharded: bool,
++        vllm_config: "VllmConfig",
++    ) -> tuple[float, float]:
++        return SingleTypeKVCacheManager.max_capacity_blocks(
++            config, block_size, dcp_sharded, vllm_config
++        )
++
+     def __init__(self, kv_cache_group: KVCacheGroup, **kwargs) -> None:
+         super().__init__(kv_cache_group, **kwargs)
+         params = self.manager_config.params
+diff --git a/vllm/v1/executor/multiproc_executor.py b/vllm/v1/executor/multiproc_executor.py
+index 3b304b5eb..7d67e1b28 100644
+--- a/vllm/v1/executor/multiproc_executor.py
++++ b/vllm/v1/executor/multiproc_executor.py
+@@ -1,10 +1,13 @@
+ # SPDX-License-Identifier: Apache-2.0
+ # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
++import ctypes
++import gc
+ import multiprocessing
+ import os
+ import pickle
+ import queue
+ import signal
++import sys
+ import threading
+ import time
+ import traceback
+@@ -27,6 +30,8 @@ import torch
+ 
+ import vllm.envs as envs
+ from vllm.config import VllmConfig
++from vllm.config.logging import LoggingConfig
++from vllm.config.watchdog_config import WatchdogConfig
+ from vllm.distributed import destroy_distributed_environment, destroy_model_parallel
+ from vllm.distributed.device_communicators.shm_broadcast import Handle, MessageQueue
+ from vllm.distributed.ec_transfer.ec_connector.utils import ECOutputAggregator
+@@ -82,6 +87,16 @@ from vllm.v1.worker.worker_base import WorkerWrapperBase
+ logger = init_logger(__name__)
+ 
+ 
++def _trim_host_heap() -> None:
++    """Release unreachable Python objects and return free host heap pages to the OS."""
++    from vllm.utils.mem_utils import trim_host_heap
++
++    gc.collect()
++    if not trim_host_heap() and sys.platform == "linux":
++        with suppress(Exception):
++            ctypes.CDLL("libc.so.6").malloc_trim(0)
++
++
+ class ExceptionWithKVConnectorOutput(Exception):
+     """Carries a worker's KV connector output along with its failure."""
+ 
+@@ -212,6 +227,31 @@ class MultiprocExecutor(Executor):
+         # Create workers
+         context = get_mp_context()
+         shared_worker_lock = context.Lock()
++        self._inline_worker_kwargs: dict[str, Any] | None = None
++        if self._use_inline_headless_worker():
++            global_rank = (
++                self.local_world_size * self.parallel_config.node_rank_within_dp
++            )
++            self._inline_worker_kwargs = {
++                "vllm_config": self.vllm_config,
++                "local_rank": 0,
++                "rank": global_rank,
++                "distributed_init_method": distributed_init_method,
++                "input_shm_handle": scheduler_output_handle,
++                "ready_pipe": None,
++                "death_pipe": None,
++                "shared_worker_lock": shared_worker_lock,
++                "is_driver_worker": self._is_driver_worker(global_rank),
++                "inherited_fds": [],
++            }
++            self.workers = []
++            self.response_mqs = []
++            self.futures_queue = deque[FutureWrapper]()
++            self.held_replies: dict[int, deque[tuple[Any, Any]]] = {}
++            self._post_init_executor()
++            self.output_rank = self._get_output_rank()
++            return
++
+         unready_workers: list[UnreadyWorkerProcHandle] = []
+         success = False
+         try:
+@@ -306,6 +346,7 @@ class MultiprocExecutor(Executor):
+             self.futures_queue = deque[FutureWrapper]()
+ 
+             self._post_init_executor()
++            _trim_host_heap()
+ 
+             success = True
+         finally:
+@@ -320,6 +361,15 @@ class MultiprocExecutor(Executor):
+ 
+         self.output_rank = self._get_output_rank()
+ 
++    def _use_inline_headless_worker(self) -> bool:
++        return (
++            not self.monitor_workers
++            and self.parallel_config.node_rank_within_dp > 0
++            and self.local_world_size == 1
++            and not getattr(self.parallel_config, "numa_bind", False)
++            and not current_platform.is_cpu()
++        )
++
+     def get_response_mqs(self, unique_reply_rank: int = -1) -> list[MessageQueue]:
+         assert unique_reply_rank >= -1 and unique_reply_rank < self.world_size, (
+             f"unique_reply_rank must be -1 or < world_size,"
+@@ -394,6 +444,11 @@ class MultiprocExecutor(Executor):
+             future.result()
+ 
+     def start_worker_monitor(self, inline=False) -> None:
++        if inline and getattr(self, "_inline_worker_kwargs", None) is not None:
++            inline_kwargs = self._inline_worker_kwargs
++            self._inline_worker_kwargs = None
++            WorkerProc.worker_main(**inline_kwargs)
++            return
+         workers = self.workers
+         self_ref = weakref.ref(self)
+ 
+@@ -1050,7 +1105,10 @@ class WorkerProc:
+     def worker_main(*args, **kwargs):
+         """Worker initialization and execution loops.
+         This runs a background process"""
+-        if logging_config := getattr(kwargs["vllm_config"], "logging_config", None):
++        if isinstance(
++            logging_config := getattr(kwargs["vllm_config"], "logging_config", None),
++            LoggingConfig,
++        ):
+             configure_logging(logging_config)
+ 
+         # Signal handler used for graceful termination.
+@@ -1088,7 +1146,8 @@ class WorkerProc:
+         set_worker_net_device(kwargs.get("local_rank", 0), kwargs["vllm_config"])
+ 
+         worker = None
+-        ready_writer = kwargs.pop("ready_pipe")
++        ready_writer = kwargs.pop("ready_pipe", None)
++        inline_worker = ready_writer is None
+         death_pipe = kwargs.pop("death_pipe", None)
+ 
+         # Close inherited pipes from parent (incl. other worker pipes)
+@@ -1117,24 +1176,31 @@ class WorkerProc:
+ 
+             worker.monitor_death_pipe(death_pipe, shutdown_requested)
+ 
+-            # Send READY once we know everything is loaded
+-            ready_writer.send(
+-                {
+-                    "status": WorkerProc.READY_STR,
+-                    "handle": worker.worker_response_mq.export_handle(),
+-                    "peer_response_handles": worker.peer_response_handles,
+-                }
+-            )
++            if ready_writer is not None:
++                # Send READY once we know everything is loaded
++                ready_writer.send(
++                    {
++                        "status": WorkerProc.READY_STR,
++                        "handle": worker.worker_response_mq.export_handle(),
++                        "peer_response_handles": worker.peer_response_handles,
++                    }
++                )
+ 
+             # Ensure message queues are ready. Will deadlock if re-ordered.
+             # Must be kept consistent with the Executor
+             if worker.rpc_broadcast_mq is not None:
+                 worker.rpc_broadcast_mq.wait_until_ready()
+             worker.worker_response_mq.wait_until_ready()
+-            ready_writer.close()
+-            ready_writer = None
++            if ready_writer is not None:
++                ready_writer.close()
++                ready_writer = None
+ 
+-            start_watch_dog(f"worker_{rank}", vllm_config.watchdog_config, logger)
++            _trim_host_heap()
++            if isinstance(
++                watchdog_config := getattr(vllm_config, "watchdog_config", None),
++                WatchdogConfig,
++            ):
++                start_watch_dog(f"worker_{rank}", watchdog_config, logger)
+             worker.worker_busy_loop()
+ 
+         except Exception:
+@@ -1143,9 +1209,10 @@ class WorkerProc:
+             # which triggers system shutdown.
+             # TODO(rob): handle case where the MQ itself breaks.
+ 
++            was_shutdown_requested = shutdown_requested.is_set()
+             if ready_writer is not None:
+                 logger.exception("WorkerProc failed to start.")
+-            elif shutdown_requested.is_set():
++            elif was_shutdown_requested:
+                 logger.debug_once(
+                     "[shutdown] WorkerProc: exiting after shutdown request"
+                 )
+@@ -1156,6 +1223,8 @@ class WorkerProc:
+             # any worker dies. Set this value so we don't re-throw
+             # SystemExit() to avoid zmq exceptions in __del__.
+             shutdown_requested.set()
++            if inline_worker and not was_shutdown_requested:
++                raise
+ 
+         except SystemExit as e:
+             # SystemExit is raised on SIGTERM or SIGKILL, which usually indicates that
+diff --git a/vllm/v1/kv_cache_interface.py b/vllm/v1/kv_cache_interface.py
+index 935ff66fb..8c7f403ff 100644
+--- a/vllm/v1/kv_cache_interface.py
++++ b/vllm/v1/kv_cache_interface.py
+@@ -607,6 +607,7 @@ class AttentionSpec(KVCacheSpec):
+     """Whether `num_head_slots` slots are grouped by KV head (`H2ND`: head
+     `h`'s K and V slots are adjacent), so every KV head is one contiguous run
+     of the page and the page re-shards across TP by byte offset."""
++    uses_only_written_slots: bool = False
+     tokens_per_state: int | Fraction = 1
+     cache_role: SparseCacheRole | None = None
+     """Role in a sparse-attention index group; None for dense attention."""
+@@ -826,15 +827,17 @@ class KVCacheGroup:
+     ) -> KVCacheGroup:
+         """A group of layers sharing a manager policy and block size."""
+         first = next(iter(layer_configs.values()))
+-        assert all(
+-            lc.manager_config == first.manager_config
+-            and lc.spec.block_size == first.spec.block_size
++        merged_config = first.manager_cls.merge_manager_configs(
++            [lc.manager_config for lc in layer_configs.values()]
++        )
++        assert merged_config is not None and all(
++            lc.spec.block_size == first.spec.block_size
+             and lc.spec.dcp_sharded == first.spec.dcp_sharded
+             for lc in layer_configs.values()
+         ), "Layers in a KV cache group must share a manager policy and block size."
+         return cls(
+             {name: lc.spec for name, lc in layer_configs.items()},
+-            first.manager_config,
++            merged_config,
+             first.spec.block_size,
+             first.spec.dcp_sharded,
+             **kwargs,
+@@ -886,6 +889,12 @@ class KVCacheGroup:
+             self.manager_config, self.block_size, self.dcp_sharded, vllm_config
+         )
+ 
++    def max_capacity_blocks(self, vllm_config: VllmConfig) -> tuple[float, float]:
++        """(per-request blocks, shared unsettled-batch blocks) for concurrency."""
++        return self.manager_cls.max_capacity_blocks(
++            self.manager_config, self.block_size, self.dcp_sharded, vllm_config
++        )
++
+     def max_num_blocks_per_req(
+         self, vllm_config: VllmConfig, max_len: int | None = None
+     ) -> int:
+@@ -986,15 +995,35 @@ class KVCacheConfig:
+     """The KV cache of every pipeline stage, by PP rank, resolved by the engine
+     core so that both halves of a KV connector see every stage."""
+ 
+-    needs_kv_cache_zeroing: bool = field(init=False)
+-    """Whether newly allocated attention blocks must be zeroed before use.
++    _needs_kv_cache_zeroing: bool = field(default=False, init=False, repr=False)
+ 
+-    Resolved across workers before scheduler projection and worker initialization.
+-    """
++    @property
++    def attention_uses_only_written_slots(self) -> bool:
++        attn_specs = [
++            spec
++            for group in self.kv_cache_groups
++            for spec in group.kv_cache_specs.values()
++            if isinstance(spec, AttentionSpec)
++        ]
++        return bool(attn_specs) and all(
++            spec.uses_only_written_slots for spec in attn_specs
++        )
++
++    @property
++    def needs_kv_cache_zeroing(self) -> bool:
++        """Whether newly allocated attention blocks must be zeroed before use."""
++        import vllm.envs as envs
++
++        return bool(self._needs_kv_cache_zeroing or envs.VLLM_KV_CACHE_POISON)
++
++    @needs_kv_cache_zeroing.setter
++    def needs_kv_cache_zeroing(self, value: bool) -> None:
++        self._needs_kv_cache_zeroing = bool(value)
+ 
+     def __post_init__(self) -> None:
+-        self.needs_kv_cache_zeroing = (
+-            self.has_mamba_layers or self.has_mixed_precision_kv_cache
++        self._needs_kv_cache_zeroing = self.has_mamba_layers or (
++            self.has_mixed_precision_kv_cache
++            and not self.attention_uses_only_written_slots
+         )
+ 
+     @cached_property
+diff --git a/vllm/v1/worker/gpu_worker.py b/vllm/v1/worker/gpu_worker.py
+index d19ffcdb4..974e6bf26 100644
+--- a/vllm/v1/worker/gpu_worker.py
++++ b/vllm/v1/worker/gpu_worker.py
+@@ -201,7 +201,14 @@ if TYPE_CHECKING:
+ _MAX_SPLIT_SIZE_MB = 21
+ 
+ 
+-class Worker(WorkerBase):
++from spark_ds41.worker.mixin import (
++    SparkWorkerMixin,
++    _collective_cause,
++    log_startup_memory_breakdown,
++)
++
++
++class Worker(SparkWorkerMixin, WorkerBase):
+     def __init__(
+         self,
+         vllm_config: VllmConfig,
+@@ -220,6 +227,11 @@ class Worker(WorkerBase):
+             is_driver_worker=is_driver_worker,
+         )
+         self._external_weight_charges = ExternalWeightCharges()
++        self._startup_heartbeat = None
++        self._contiguous_cuda_pool: torch.Tensor | None = None
++        self._contiguous_cuda_pool_bytes: int = 0
++        self._pp_p2p = None
++        self._lazy_dev_profiler: bool = False
+ 
+         # configure float32 matmul precision according to vLLM env.
+         precision = envs.VLLM_FLOAT32_MATMUL_PRECISION
+@@ -519,6 +531,8 @@ class Worker(WorkerBase):
+             # memory snapshot
+             # This ensures NCCL buffers are allocated before we measure
+             # available memory
++            from spark_ds41.worker.cpu_affinity import configure_worker_cpu_affinity
++            self._cpu_affinity_plan = configure_worker_cpu_affinity(self.local_rank)
+             init_worker_distributed_environment(
+                 self.vllm_config,
+                 self.rank,
+@@ -526,6 +540,8 @@ class Worker(WorkerBase):
+                 self.local_rank,
+                 current_platform.dist_backend,
+             )
++            self._start_startup_heartbeat()
++            self._startup_rendezvous("distributed_init")
+ 
+             warn_if_flashinfer_kernels_missing()
+ 
+@@ -599,6 +615,19 @@ class Worker(WorkerBase):
+         )
+         with self._maybe_get_memory_pool_context(tag="runtime"):
+             self.model_runner: GPUModelRunner = self._make_model_runner()
++        if (
++            self.parallel_config.pipeline_parallel_size > 1
++            and os.environ.get("VLLM_PP_SPARKNET_P2P", "0") == "1"
++        ):
++            from sparknet.integration.vllm import SparknetOneShotP2P
++
++            pp_p2p = SparknetOneShotP2P(
++                group=get_pp_group().cpu_group,
++                device=self.device,
++            )
++            if not pp_p2p.disabled:
++                self._pp_p2p = pp_p2p
++                self.model_runner._pp_p2p = pp_p2p
+         if self.rank == 0:
+             # If usage stat is enabled, collect relevant info.
+             report_usage_stats(self.vllm_config)
+@@ -620,13 +649,35 @@ class Worker(WorkerBase):
+     # FIXME(youkaichao & ywang96): Use TorchDispatchMode instead of memory pool
+     # to hijack tensor allocation.
+     def load_model(self, *, load_dummy_weights: bool = False) -> None:
++        if preallocate := getattr(self, "_preallocate_contiguous_cuda_pool", None):
++            preallocate()
+         with (
++            _collective_cause(getattr(self, "_roce_failure", lambda: None)),
+             self._maybe_get_memory_pool_context(tag="weights"),
+             set_current_vllm_config(self.vllm_config),
+-            self._scoped_allocator_max_split(max_split_size_mb=_MAX_SPLIT_SIZE_MB),
++            (
++                nullcontext()
++                if getattr(self, "_contiguous_pool_anchor", None) is not None
++                else self._scoped_allocator_max_split(max_split_size_mb=_MAX_SPLIT_SIZE_MB)
++            ),
+             self._external_weight_charges.track(),
+         ):
+             self.model_runner.load_model(load_dummy_weights=load_dummy_weights)
++        if (
++            getattr(self, "_contiguous_pool_bytes", 0) > 0
++            and not getattr(self, "_contiguous_pool_finalized", True)
++        ):
++            self._contiguous_pool_finalized = True
++            from spark_ds41.direct_io.direct_loader import (
++                set_preallocated_cuda_pool_bytes,
++            )
++            set_preallocated_cuda_pool_bytes(
++                self._contiguous_pool_bytes,
++                front_clean=getattr(self, "_contiguous_pool_front_clean", True),
++                resize_cb=None,
++            )
++        from spark_ds41.worker.cpu_affinity import apply_worker_thread_affinity
++        apply_worker_thread_affinity(getattr(self, "_cpu_affinity_plan", None))
+ 
+         if self._external_weight_charges.fallback_bytes:
+             self.requested_memory = self._resolve_requested_memory()
+@@ -712,6 +763,13 @@ class Worker(WorkerBase):
+ 
+     @torch.inference_mode()
+     def determine_available_memory(self) -> int:
++        with _collective_cause(getattr(self, "_roce_failure", lambda: None)):
++            determine = getattr(self, "_determine_available_memory", None)
++            if determine is not None:
++                return determine()
++            return Worker._determine_available_memory(self)
++
++    def _determine_available_memory(self) -> int:
+         """Profiles the peak memory usage of the model to determine how much
+         memory can be used for KV cache without OOMs.
+ 
+@@ -726,14 +784,49 @@ class Worker(WorkerBase):
+         """
+         maybe_apply_startup_plan(self)
+ 
++        if prepare := getattr(self, "_prepare_kernels", None):
++            prepare()
++        if rendezvous := getattr(self, "_startup_rendezvous", None):
++            rendezvous("memory profiling")
+         if kv_cache_memory_bytes := self.cache_config.kv_cache_memory_bytes:
+-            # still need a profile run which compiles the model for
+-            # max_num_batched_tokens
+-            with set_current_vllm_config(self.vllm_config):
+-                self.model_runner.profile_run(
+-                    randomize_inputs=self.randomize_dummy_inputs
++            skip_profile = False
++            if hasattr(self.model_runner, "_reserve_profile_scratch"):
++                from vllm.config.compilation import CompilationMode
++
++                get_model = getattr(self.model_runner, "get_model", None)
++                has_compiled = any(
++                    hasattr(m, "do_not_compile") and not m.do_not_compile
++                    for model in (
++                        get_model() if get_model is not None else None,
++                        getattr(self.model_runner, "get_draft_model", lambda: None)(),
++                    )
++                    if model is not None
++                    for m in model.modules()
+                 )
++                compilation_config = getattr(
++                    self.vllm_config, "compilation_config", None
++                )
++                skip_profile = (
++                    compilation_config is not None
++                    and compilation_config.mode == CompilationMode.NONE
++                ) or not has_compiled
++            if skip_profile:
++                self.model_runner._reserve_profile_scratch()
+                 self._reserve_dbo_workspaces()
++                from spark_ds41.worker.mem_utils import reclaim_uma_memory
++
++                reclaim_uma_memory(synchronize=False)
++            else:
++                with set_current_vllm_config(self.vllm_config):
++                    self.model_runner.profile_run(
++                        randomize_inputs=self.randomize_dummy_inputs
++                    )
++                if hasattr(self.model_runner, "_reserve_profile_scratch"):
++                    self.model_runner._reserve_profile_scratch()
++                self._reserve_dbo_workspaces()
++                from spark_ds41.worker.mem_utils import reclaim_uma_memory
++
++                reclaim_uma_memory(synchronize=False)
+ 
+             msg = (
+                 f"Initial free memory {format_gib(self.init_snapshot.free_memory)} "
+@@ -772,6 +865,8 @@ class Worker(WorkerBase):
+             set_current_vllm_config(self.vllm_config),
+         ):
+             self.model_runner.profile_run(randomize_inputs=self.randomize_dummy_inputs)
++            if hasattr(self.model_runner, "_reserve_profile_scratch"):
++                self.model_runner._reserve_profile_scratch()
+             self._reserve_dbo_workspaces()
+ 
+         # Profile CUDA graph memory if graphs will be captured. The runner
+@@ -929,6 +1024,15 @@ class Worker(WorkerBase):
+     @instrument(span_name="Allocate KV cache")
+     def initialize_from_config(self, kv_cache_config: KVCacheConfig) -> None:
+         """Allocate GPU KV cache with the specified kv_cache_config."""
++        # Reclaim temporary profiling/tuning allocations on every rank before
++        # allocating the serving pool, including when its size is explicit.
++        from spark_ds41.worker.mem_utils import trim_host_heap
++
++        gc.collect()
++        torch.accelerator.synchronize()
++        torch.accelerator.empty_cache()
++        trim_host_heap()
++
+         # Update local config with adjusted num blocks after profiling,
+         # so that it's available to the warmup stage.
+         self.cache_config.num_gpu_blocks = kv_cache_config.num_blocks
+@@ -938,10 +1042,12 @@ class Worker(WorkerBase):
+         # through the config.
+         if kv_cache_config.kv_cache_layout is not None:
+             record_kv_cache_layout(self.cache_config, kv_cache_config.kv_cache_layout)
+-        self.cache_config.hash_block_size = kv_cache_config.hash_block_size
+-        self.cache_config.cache_hit_alignment_tokens = (
+-            kv_cache_config.cache_hit_alignment_tokens
+-        )
++        if hasattr(kv_cache_config, "hash_block_size"):
++            self.cache_config.hash_block_size = kv_cache_config.hash_block_size
++        if hasattr(kv_cache_config, "cache_hit_alignment_tokens"):
++            self.cache_config.cache_hit_alignment_tokens = (
++                kv_cache_config.cache_hit_alignment_tokens
++            )
+ 
+         # Init kv cache connector here, because it requires
+         # `kv_cache_config`.
+@@ -949,7 +1055,10 @@ class Worker(WorkerBase):
+         # because `initialize_kv_cache` will inject kv cache groups not
+         # related to kv cache connector (e.g. kv cache sharing layers).
+         allocation_context = self._maybe_get_memory_pool_context(tag="kv_cache")
+-        if self.cache_config.enable_extensible_kv_cache:
++        enable_extensible = getattr(
++            self.cache_config, "enable_extensible_kv_cache", False
++        )
++        if enable_extensible:
+             kv_cache_config = pad_kv_cache_segments(
+                 kv_cache_config,
+                 self.cache_config.get_resolved_kv_cache_layout(),
+@@ -976,7 +1085,7 @@ class Worker(WorkerBase):
+             else self._maybe_get_memory_pool_context(tag="runtime")
+         )
+         with runtime_pool:
+-            if self.cache_config.enable_extensible_kv_cache:
++            if enable_extensible:
+                 self.model_runner.initialize_kv_cache(
+                     kv_cache_config,
+                     kv_cache_allocation_context=allocation_context,
+@@ -1048,7 +1157,29 @@ class Worker(WorkerBase):
+     def compile_or_warm_up_model(self) -> CompilationTimes:
+         # Warmup forwards record expert load like real ones.
+         with self.model_runner.eplb.suppress():
+-            return self._compile_or_warm_up_model()
++            if rendezvous := getattr(self, "_startup_rendezvous", None):
++                rendezvous("warm-up")
++            with _collective_cause(getattr(self, "_roce_failure", lambda: None)):
++                compile_or_warm_up = getattr(self, "_compile_or_warm_up_model", None)
++                if compile_or_warm_up is not None:
++                    times = compile_or_warm_up()
++                else:
++                    times = Worker._compile_or_warm_up_model(self)
++            if (heartbeat := getattr(self, "_startup_heartbeat", None)) is not None:
++                heartbeat.stop()
++                self._startup_heartbeat = None
++            import sys as _sys
++            if "sparknet.oneshot" in _sys.modules:
++                _sys.modules["sparknet.oneshot"].freeze_kernel_resolution(
++                    "sparknet one-shot kernel resolution frozen after warm-up"
++                )
++            from spark_ds41.worker.cpu_affinity import apply_worker_thread_affinity
++
++            apply_worker_thread_affinity(getattr(self, "_cpu_affinity_plan", None))
++            log_startup_memory_breakdown(
++                self, getattr(self, "_last_cuda_graph_memory_bytes", 0)
++            )
++            return times
+ 
+     def _compile_or_warm_up_model(self) -> CompilationTimes:
+         if self.cache_config.enable_extensible_kv_cache:
+@@ -1102,12 +1233,21 @@ class Worker(WorkerBase):
+ 
+         # An extensible KV cache is sized from the peak of these full-batch
+         # steps, so they also run when JIT warmup is off (enforce_eager).
+-        if (
+-            self.vllm_config.kernel_config.enable_jit_warmup
+-            or self.cache_config.enable_extensible_kv_cache
+-        ):
++        kernel_config = getattr(self.vllm_config, "kernel_config", None)
++        enable_jit_warmup = (
++            True
++            if kernel_config is None
++            else getattr(kernel_config, "enable_jit_warmup", True)
++        )
++        if enable_jit_warmup or self.cache_config.enable_extensible_kv_cache:
+             # A workspace resize after capture frees what the graphs point at.
+             warmup_kernels(self.model_runner, self.execute_model, self.sample_tokens)
++            from spark_ds41.worker.mem_utils import trim_host_heap
++
++            gc.collect()
++            torch.accelerator.synchronize()
++            torch.accelerator.empty_cache()
++            trim_host_heap()
+         if self.cache_config.enable_extensible_kv_cache:
+             kv_cache = self.model_runner.extensible_kv_cache
+             assert kv_cache is not None
+@@ -1135,6 +1275,23 @@ class Worker(WorkerBase):
+         if not self.model_config.enforce_eager:
+             with self._get_cudagraph_capture_context():
+                 cuda_graph_memory_bytes = self.model_runner.capture_model()
++        self._last_cuda_graph_memory_bytes = cuda_graph_memory_bytes
++        if (
++            not self.model_config.enforce_eager
++            and self.compilation_config.cudagraph_mode != CUDAGraphMode.NONE
++        ):
++            warmup_kernels(
++                self.model_runner,
++                self.execute_model,
++                self.sample_tokens,
++                post_capture=True,
++            )
++            from spark_ds41.worker.mem_utils import trim_host_heap
++
++            gc.collect()
++            torch.accelerator.synchronize()
++            torch.accelerator.empty_cache()
++            trim_host_heap()
+ 
+         # Compare actual vs estimated CUDA graph memory (if we did profiling)
+         if (
+@@ -1210,7 +1367,11 @@ class Worker(WorkerBase):
+ 
+             maybe_save_startup_plan(self, kv_cache_memory_bytes_to_requested_limit)
+ 
+-        if not self.model_runner.is_pooling_model:
++        if (
++            not getattr(self.model_runner, "is_pooling_model", False)
++            and hasattr(self, "scheduler_config")
++            and hasattr(self.model_runner, "_dummy_run")
++        ):
+             # Every PP rank runs an attention-bearing forward here, so lazily
+             # built attention state is ready before the sync check below.
+             max_num_reqs = min(
+@@ -1233,14 +1394,19 @@ class Worker(WorkerBase):
+ 
+         # Reset the seed to ensure that the random state is not affected by
+         # the model initialization and profiling.
++        parallel_config = getattr(self, "parallel_config", None)
+         set_random_seed(
+-            self.model_config.seed, self.parallel_config.data_parallel_index
++            self.model_config.seed,
++            getattr(parallel_config, "data_parallel_index", 0),
+         )
+ 
+         # Eagerly trigger inductor's once-per-process lazy inits during
+         # warmup (rather than on a later compile cache-miss at runtime).
+         c_config = self.compilation_config
+-        if c_config.mode != CompilationMode.NONE and c_config.backend == "inductor":
++        if (
++            c_config.mode != CompilationMode.NONE
++            and getattr(c_config, "backend", None) == "inductor"
++        ):
+             from vllm.compilation.compiler_interface import (
+                 trigger_inductor_lazy_init,
+             )
+@@ -1254,7 +1420,11 @@ class Worker(WorkerBase):
+ 
+         # All warmup is done — start monitoring for unexpected JIT
+         # compilations that would cause latency spikes during inference.
+-        self._maybe_activate_jit_monitor()
++        maybe_activate = getattr(self, "_maybe_activate_jit_monitor", None)
++        if maybe_activate is not None:
++            maybe_activate()
++        elif hasattr(self, "observability_config"):
++            Worker._maybe_activate_jit_monitor(self)
+ 
+         # Unfreeze and run GC (also frees cyclic garbage objects since init_device),
+         # then refreeze so that GC won't scan static objects (model weights, KV caches,
+@@ -1292,7 +1462,13 @@ class Worker(WorkerBase):
+         # When JIT warmup is disabled (e.g. enforce_eager), runtime JIT
+         # compilation is expected, so monitoring would only produce noise
+         # (or spurious errors in "error" mode).
+-        if not self.vllm_config.kernel_config.enable_jit_warmup:
++        kernel_config = getattr(self.vllm_config, "kernel_config", None)
++        if kernel_config is not None and not getattr(
++            kernel_config, "enable_jit_warmup", True
++        ):
++            return
++
++        if self.observability_config.jit_monitor_mode == "off":
+             return
+ 
+         from vllm.utils.jit_monitor import activate as activate_jit_monitor
+@@ -1490,7 +1666,10 @@ class Worker(WorkerBase):
+     def sample_tokens(
+         self, grammar_output: "GrammarOutput | None"
+     ) -> ModelRunnerOutput | AsyncModelRunnerOutput:
+-        return self.model_runner.sample_tokens(grammar_output)
++        with _collective_cause(getattr(self, "_roce_failure", lambda: None)):
++            output = self.model_runner.sample_tokens(grammar_output)
++        roce_guarded = getattr(self, "_roce_guarded", None)
++        return roce_guarded(output) if roce_guarded is not None else output
+ 
+     @torch.inference_mode()
+     @with_gpu_sync_check
+@@ -1505,11 +1684,19 @@ class Worker(WorkerBase):
+ 
+         intermediate_tensors = None
+         forward_pass = scheduler_output.total_num_scheduled_tokens > 0
+-        if forward_pass and not get_pp_group().is_first_rank:
++        _sparknet_pp_p2p = getattr(self, "_pp_p2p", None)
++        if (
++            forward_pass
++            and not get_pp_group().is_first_rank
++            and _sparknet_pp_p2p is None
++        ):
+             assert self._pp_transport is not None
+             intermediate_tensors = self._pp_transport.recv(get_pp_group())
+ 
+-        with self.annotate_profile(scheduler_output):
++        with (
++            self.annotate_profile(scheduler_output),
++            _collective_cause(getattr(self, "_roce_failure", lambda: None)),
++        ):
+             output = self.model_runner.execute_model(
+                 scheduler_output, intermediate_tensors
+             )
+@@ -1518,7 +1705,8 @@ class Worker(WorkerBase):
+             if isinstance(
+                 output, ModelRunnerOutput | AsyncModelRunnerOutput | NoneType
+             ):
+-                return output
++                roce_guarded = getattr(self, "_roce_guarded", None)
++                return roce_guarded(output) if roce_guarded is not None else output
+ 
+         assert isinstance(output, IntermediateTensors)
+         parallel_config = self.vllm_config.parallel_config
+@@ -1856,7 +2044,16 @@ class Worker(WorkerBase):
+             self.model_runner.on_target_weights_replaced()
+ 
+     def shutdown(self) -> None:
+-        if (model_runner := getattr(self, "model_runner", None)) is not None and (
++        if pp_p2p := getattr(self, "_pp_p2p", None):
++            pp_p2p.close()
++            self._pp_p2p = None
++        if release_pool := getattr(self, "_release_contiguous_cuda_pool", None):
++            release_pool()
++        model_runner = getattr(self, "model_runner", None)
++        pp_handler = getattr(model_runner, "pp_handler", None)
++        if pp_handler is not None and hasattr(pp_handler, "close"):
++            pp_handler.close()
++        if model_runner is not None and (
+             eplb_state := getattr(model_runner, "eplb_state", None)
+         ) is not None:
+             eplb_state.stop_async_loop()
+diff --git a/vllm/v1/worker/utils.py b/vllm/v1/worker/utils.py
+index 072ddc4ca..0657ac709 100644
+--- a/vllm/v1/worker/utils.py
++++ b/vllm/v1/worker/utils.py
+@@ -10,6 +10,7 @@ from typing import Any
+ import numpy as np
+ import torch
+ 
++import vllm.envs as envs
+ from vllm.config import CacheConfig
+ from vllm.logger import init_logger
+ from vllm.model_executor.layers.attention import Attention
+@@ -102,6 +103,55 @@ def _zero_kv_blocks_kernel(
+     )
+ 
+ 
++KV_POISON_WORD = -1
++
++
++def declare_zero_kv_blocks_kernel() -> None:
++    import sys
++
++    tilelang_inputs = sys.modules.get("spark_ds41.sampling.tilelang_inputs")
++    if tilelang_inputs is None:
++        import spark_ds41.sampling.tilelang_inputs as tilelang_inputs
++
++    if envs.VLLM_KV_CACHE_POISON:
++        tilelang_inputs.declare(tilelang_inputs.fill_kv_blocks_calls)
++    else:
++        tilelang_inputs.declare(tilelang_inputs.zero_kv_blocks_calls)
++
++
++def _zero_kv_blocks(
++    seg_addrs: torch.Tensor,
++    seg_block_strides: torch.Tensor,
++    seg_page_sizes: torch.Tensor,
++    block_ids: torch.Tensor,
++    max_page_size_el: int,
++) -> None:
++    import sys
++
++    tilelang_inputs = sys.modules.get("spark_ds41.sampling.tilelang_inputs")
++    if tilelang_inputs is None:
++        import spark_ds41.sampling.tilelang_inputs as tilelang_inputs
++
++    tilelang_inputs.zero_kv_blocks(
++        seg_addrs, seg_block_strides, seg_page_sizes, block_ids, max_page_size_el
++    )
++
++
++def _fill_kv_blocks(
++    seg_addrs: torch.Tensor,
++    seg_block_strides: torch.Tensor,
++    seg_page_sizes: torch.Tensor,
++    block_ids: torch.Tensor,
++    max_page_size_el: int,
++    word: int,
++) -> None:
++    import spark_ds41.sampling.tilelang_inputs as tilelang_inputs
++
++    tilelang_inputs.fill_kv_blocks(
++        seg_addrs, seg_block_strides, seg_page_sizes, block_ids, max_page_size_el, word
++    )
++
++
+ class KVBlockZeroer:
+     """Manages efficient zeroing of KV cache blocks via a Triton kernel.
+ 
+@@ -138,6 +188,7 @@ class KVBlockZeroer:
+         Only AttentionSpec layers are processed; Mamba layers are skipped.
+         """
+         self.device = device
++        self._fill_word = KV_POISON_WORD if envs.VLLM_KV_CACHE_POISON else None
+         self._meta: (
+             tuple[torch.Tensor, torch.Tensor, torch.Tensor, int, int, int] | None
+         ) = None
+@@ -229,10 +280,33 @@ class KVBlockZeroer:
+             len(seg_addrs),
+         )
+ 
++    _fill_word: int | None = None
++
++    def _fill_block_ids(self, block_ids: list[int], word: int) -> None:
++        if not block_ids or self._meta is None:
++            return
++        seg_addrs, seg_block_strides, seg_page_sizes, max_chunks, blk_size, _ = (
++            self._meta
++        )
++        idx = async_tensor_h2d(block_ids, device=self.device, dtype=torch.int64)
++        _fill_kv_blocks(
++            seg_addrs.view(torch.int64),
++            seg_block_strides,
++            seg_page_sizes,
++            idx,
++            int(max_chunks * blk_size),
++            int(word),
++        )
++
+     def zero_block_ids(self, block_ids: list[int]) -> None:
+-        """Zero the KV cache memory for the given block IDs."""
++        """Zero (or poison under VLLM_KV_CACHE_POISON) KV cache blocks."""
++        if self._fill_word is not None:
++            self._fill_block_ids(block_ids, self._fill_word)
++            return
+         if not block_ids or self._meta is None:
+             return
++        from spark_ds41 import use_tilelang_runner_kernels
++
+         (
+             seg_addrs,
+             seg_block_strides,
+@@ -241,8 +315,17 @@ class KVBlockZeroer:
+             blk_size,
+             n_segs,
+         ) = self._meta
+-        n_blocks = len(block_ids)
+         idx = async_tensor_h2d(block_ids, device=self.device, dtype=torch.int64)
++        if use_tilelang_runner_kernels():
++            _zero_kv_blocks(
++                seg_addrs.view(torch.int64),
++                seg_block_strides,
++                seg_page_sizes,
++                idx,
++                int(max_chunks * blk_size),
++            )
++            return
++        n_blocks = len(block_ids)
+         grid = (n_blocks, n_segs, max_chunks)
+         _zero_kv_blocks_kernel[grid](
+             seg_addrs,
+@@ -254,7 +337,11 @@ class KVBlockZeroer:
+ 
+     def warmup(self, num_kv_blocks: int) -> None:
+         """JIT-compile the zeroing kernel before the first real request."""
+-        if num_kv_blocks > 0:
++        if num_kv_blocks <= 0:
++            return
++        if self._fill_word is not None:
++            self._fill_block_ids([0], 0)
++        else:
+             self.zero_block_ids([0])
+ 
+ 
+@@ -967,10 +1054,14 @@ def clear_layer_kv_caches(layers: Iterable[Any]) -> None:
+     alone does not release the KV cache memory on teardown paths.
+     """
+     for layer in layers:
+-        if not hasattr(layer, "kv_cache"):
+-            continue
+-        kv_cache = layer.kv_cache
+-        layer.kv_cache = torch.tensor([]) if isinstance(kv_cache, torch.Tensor) else []
++        unbind = getattr(layer, "unbind_kv_cache", None)
++        if callable(unbind):
++            unbind()
++        elif hasattr(layer, "kv_cache"):
++            kv_cache = layer.kv_cache
++            layer.kv_cache = (
++                torch.tensor([]) if isinstance(kv_cache, torch.Tensor) else []
++            )
+         # Clean up quantized KV cache scale views
+         # (int8_per_token_head, fp8_per_token_head)
+         if hasattr(layer, "impl"):
+diff --git a/vllm/v1/worker/workspace.py b/vllm/v1/worker/workspace.py
+index 8cad1f4b4..05d50dc6d 100644
+--- a/vllm/v1/worker/workspace.py
++++ b/vllm/v1/worker/workspace.py
+@@ -3,7 +3,8 @@
+ 
+ import inspect
+ import os
+-from collections.abc import Callable, Generator, Hashable
++from typing import Any
++from collections.abc import Iterator, Callable, Generator, Hashable
+ from contextlib import AbstractContextManager, contextmanager, nullcontext
+ from contextvars import ContextVar
+ from itertools import accumulate
+@@ -50,6 +51,56 @@ def use_workspace_lane(lane: int) -> Generator[None]:
+         _workspace_lane.reset(token)
+ 
+ 
++
++_preallocated_workspace: ContextVar[torch.Tensor | None] = ContextVar(
++    "_preallocated_workspace", default=None
++)
++_cuda_graph_capture_resources: ContextVar[list[Any] | None] = ContextVar(
++    "_cuda_graph_capture_resources", default=None
++)
++
++
++@contextmanager
++def use_preallocated_workspace(workspace: torch.Tensor | None) -> Iterator[None]:
++    token = _preallocated_workspace.set(workspace)
++    try:
++        yield
++    finally:
++        _preallocated_workspace.reset(token)
++
++
++def current_preallocated_workspace() -> torch.Tensor | None:
++    return _preallocated_workspace.get()
++
++
++@contextmanager
++def collect_cuda_graph_capture_resources() -> Iterator[list[Any]]:
++    resources: list[Any] = []
++    token = _cuda_graph_capture_resources.set(resources)
++    try:
++        yield resources
++    finally:
++        _cuda_graph_capture_resources.reset(token)
++
++
++@contextmanager
++def suspend_cuda_graph_capture_resources() -> Iterator[None]:
++    """Do not retain temporary owners from an uncaptured, in-place operation."""
++    token = _cuda_graph_capture_resources.set(None)
++    try:
++        yield
++    finally:
++        _cuda_graph_capture_resources.reset(token)
++
++
++def retain_cuda_graph_capture_resource(resource: Any) -> bool:
++    resources = _cuda_graph_capture_resources.get()
++    if resources is None:
++        return False
++    resources.append(resource)
++    return True
++
++
+ class WorkspaceManager:
+     """Manager for workspace allocation.
+ 
+@@ -82,6 +133,9 @@ class WorkspaceManager:
+         self._retained: list[tuple[Hashable, int] | None] = [
+             None for _ in self._current_workspaces
+         ]
++        self._moe_output_buffers: list[torch.Tensor | None] = [None] * (
++            self._num_ubatches * self._num_lanes
++        )
+         self._locked: bool = False
+ 
+     @staticmethod
+@@ -91,6 +145,10 @@ class WorkspaceManager:
+             return 0
+         return workspace.numel() * workspace.element_size()
+ 
++    @property
++    def _moe_output_bytes(self) -> int:
++        return sum(map(self._workspace_size_bytes, self._moe_output_buffers))
++
+     def lock(self) -> None:
+         """Lock the workspace to prevent growth or new persistent resources.
+ 
+@@ -129,6 +187,12 @@ class WorkspaceManager:
+         """Check if workspace is locked."""
+         return self._locked
+ 
++    def available_bytes(self) -> int:
++        """Capacity of the active execution slot, without allocating storage."""
++        return self._workspace_size_bytes(
++            self._current_workspaces[self._get_workspace_id()]
++        )
++
+     def _get_workspace_id(self) -> int:
+         lane = _workspace_lane.get()
+         if lane >= self._num_lanes:
+@@ -263,6 +327,154 @@ class WorkspaceManager:
+         view = current_workspace[start : start + num_bytes].view(dtype).reshape(shape)
+         return view, intact
+ 
++    def get_moe_output_buffer(
++        self, shape: tuple[int, ...], dtype: torch.dtype
++    ) -> torch.Tensor:
++        """Return a reusable MoE output tensor view for the active ``(ubatch, lane)``.
++
++        Unlike :meth:`get_simultaneous`, this buffer is separate from the scratch
++        workspace arena so consumers that run between two MoE layers (such as
++        ``mHC`` and attention) never overwrite the previous MoE layer's output.
++        """
++        workspace_id = self._get_workspace_id()
++        actual_bytes = _compute_bytes(shape, dtype)
++        buf = self._moe_output_buffers[workspace_id]
++        current_size = self._workspace_size_bytes(buf)
++        if current_size < actual_bytes:
++            if self._locked or (
++                self._device.type == "cuda" and torch.cuda.is_current_stream_capturing()
++            ):
++                return torch.empty(shape, dtype=dtype, device=self._device)
++            alloc_bytes = actual_bytes
++            from vllm.config import get_current_vllm_config_or_none
++
++            vllm_config = get_current_vllm_config_or_none()
++            sched_cfg = getattr(vllm_config, "scheduler_config", None)
++            max_tokens = getattr(sched_cfg, "max_num_batched_tokens", None)
++            if isinstance(max_tokens, int) and max_tokens > 0 and len(shape) >= 1:
++                alloc_rows = max(shape[0], max_tokens)
++                alloc_bytes = max(
++                    alloc_bytes,
++                    alloc_rows * prod(shape[1:]) * dtype.itemsize,
++                )
++            if self._device.type == "cuda" and buf is not None:
++                torch.accelerator.synchronize(self._device)
++            self._moe_output_buffers[workspace_id] = None
++            del buf
++            torch.accelerator.empty_cache()
++            with self._alloc_context():
++                buf = torch.empty(
++                    (alloc_bytes,), dtype=torch.uint8, device=self._device
++                )
++            self._moe_output_buffers[workspace_id] = buf
++        assert buf is not None
++        return buf[:actual_bytes].view(dtype).reshape(shape)
++
++    def reserve_all(
++        self, *shapes_and_dtypes: tuple[tuple[int, ...], torch.dtype]
++    ) -> None:
++        """Reserve one equal-size workspace for every execution slot.
++
++        Startup code uses this method when a runtime path can execute in any
++        microbatch or model lane. Reserving every slot before memory profiling
++        prevents the first request on an otherwise unused slot from growing
++        device memory after the KV-cache budget has been assigned.
++
++        Args:
++            *shapes_and_dtypes: Simultaneously live tensor shapes and dtypes.
++
++        Raises:
++            AssertionError: If the manager is locked and any slot is too small.
++        """
++        required_bytes = sum(
++            round_up(_compute_bytes(shape, dtype), _VIEW_ALIGNMENT)
++            for shape, dtype in shapes_and_dtypes
++        )
++        required_bytes = max(
++            required_bytes,
++            max(map(self._workspace_size_bytes, self._current_workspaces), default=0),
++        )
++        self._reserve_slots(
++            [required_bytes] * len(self._current_workspaces), operation="reserve_all"
++        )
++
++    def reserve_by_lane(self) -> None:
++        """Cover every microbatch without copying capacity between model lanes.
++
++        A target and its drafter have separate scratch contracts. A microbatch
++        can execute either model, but each model always uses its assigned lane.
++        """
++        lane_bytes = [
++            max(
++                map(
++                    self._workspace_size_bytes,
++                    self._current_workspaces[lane :: self._num_lanes],
++                ),
++                default=0,
++            )
++            for lane in range(self._num_lanes)
++        ]
++        self._reserve_slots(
++            lane_bytes * self._num_ubatches, operation="reserve_by_lane"
++        )
++        moe_lane_bytes = [
++            max(
++                map(
++                    self._workspace_size_bytes,
++                    self._moe_output_buffers[lane :: self._num_lanes],
++                ),
++                default=0,
++            )
++            for lane in range(self._num_lanes)
++        ]
++        for workspace_id, required in enumerate(moe_lane_bytes * self._num_ubatches):
++            if (
++                not self._locked
++                and self._workspace_size_bytes(self._moe_output_buffers[workspace_id])
++                < required
++            ):
++                current_buf = self._moe_output_buffers[workspace_id]
++                if self._device.type == "cuda" and current_buf is not None:
++                    torch.accelerator.synchronize(self._device)
++                self._moe_output_buffers[workspace_id] = None
++                del current_buf
++                torch.accelerator.empty_cache()
++                with self._alloc_context():
++                    self._moe_output_buffers[workspace_id] = torch.empty(
++                        (required,), dtype=torch.uint8, device=self._device
++                    )
++
++    def _reserve_slots(self, sizes: list[int], *, operation: str) -> None:
++        undersized = [
++            workspace_id
++            for workspace_id, workspace in enumerate(self._current_workspaces)
++            if self._workspace_size_bytes(workspace) < sizes[workspace_id]
++        ]
++        if self._locked and undersized:
++            raise AssertionError(
++                f"Workspace is locked but {operation} requires "
++                f"larger capacity in slot(s) {undersized}."
++            )
++
++        for workspace_id in undersized:
++            current_workspace = self._current_workspaces[workspace_id]
++            if self._device.type == "cuda" and current_workspace is not None:
++                torch.accelerator.synchronize(self._device)
++            self._current_workspaces[workspace_id] = None
++            self._retained[workspace_id] = None
++            del current_workspace
++            torch.accelerator.empty_cache()
++            with self._alloc_context():
++                self._current_workspaces[workspace_id] = torch.empty(
++                    (sizes[workspace_id],), dtype=torch.uint8, device=self._device
++                )
++
++        if envs.VLLM_DEBUG_WORKSPACE and undersized:
++            logger.info(
++                "[WORKSPACE DEBUG] Reserved execution slots (slot, MB): %s",
++                [(slot, sizes[slot] / _MB) for slot in undersized],
++            )
++
+     def _ensure_workspace_size(
+         self, required_bytes: int, workspace_id: int | None = None
+     ) -> torch.Tensor:

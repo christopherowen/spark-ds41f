@@ -209,6 +209,26 @@ def test_a_continuing_prompt_decides_the_next_step_at_once(opt_model_path):
     assert batches[4] == ["a", "b"]
 
 
+def test_continuing_prompt_waits_for_late_admission_when_prefill_yield_active(
+    opt_model_path,
+):
+    """When prefill_yield is active, continuing prompt chunks also wait for
+    late_admission so short prompts arriving during chunk 1 preempt chunk 2."""
+    engine, log, arrivals = _engine(
+        opt_model_path, late_admission=True, max_num_batched_tokens=16
+    )
+    engine.scheduler.prefill_yield = True
+    assert engine.scheduler.late_admission_on_continuing_prefill is True
+    long_req = create_requests(1, num_tokens=40, max_tokens=8, req_ids=["long"])[0]
+    short_req = create_requests(1, num_tokens=4, max_tokens=4, req_ids=["short"])[0]
+    engine.scheduler.add_request(long_req)
+    engine.step_with_batch_queue()
+    assert engine.scheduler.continues_prefill(engine.batch_queue[0][1])
+    arrivals.append(short_req)
+    engine.step_with_batch_queue()
+    assert log[1:4] == [("reached layer", 1), ("admit", ["short"]), ("execute", 2)]
+
+
 def test_no_wait_when_nothing_is_in_flight(opt_model_path):
     engine, log, _ = _engine(opt_model_path, late_admission=True)
     engine.scheduler.add_request(create_requests(1, num_tokens=8, req_ids=["a"])[0])

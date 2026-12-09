@@ -222,7 +222,9 @@ def drain_idle_burst_queue(
     env_quiet_s = idle_burst_quiet_s() if quiet_gap_s is None else max(0.0, quiet_gap_s)
     if idle_admitted < 2 and env_quiet_s <= 0.0 and expected_burst_size < 2:
         return
-    gap_s = max(env_quiet_s, 0.001) if quiet_gap_s is None else max(0.0, quiet_gap_s)
+    gap_s = env_quiet_s if quiet_gap_s is None else max(0.0, quiet_gap_s)
+    if gap_s <= 0.0 and idle_admitted < 2 and expected_burst_size < 2:
+        return
     deadline = time.monotonic() + min(cap_s, 0.010)
     admitted = idle_admitted
     expected = expected_burst_size

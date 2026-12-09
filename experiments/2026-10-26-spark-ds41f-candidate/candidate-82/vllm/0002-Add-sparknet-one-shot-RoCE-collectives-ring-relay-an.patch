@@ -1,0 +1,841 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Christopher Owen <3221756+christopherowen@users.noreply.github.com>
+Date: Mon, 30 Nov 2026 03:42:15 +0100
+Subject: [PATCH] Add sparknet one-shot RoCE collectives, ring relay, and SHM
+ spin wakeups
+
+Wire optional dgx-spark-networking one-shot RoCE TP collectives and 4-node
+switchless ring relay hooks into CudaCommunicator and PyNcclCommunicator, and
+bound SpinCondition's busy-yield window to 2 ms per wait with stale-notify
+draining before parking on ZMQ poll.
+
+Upstream base: f07ca06331e194be6b7ef56504f38a0f258535ee
+Rationale: Enable sub-microsecond RoCE one-shot collectives on switchless
+DGX Spark links and avoid 1-second CPU core pinning between idle RPC steps.
+Quality impact: Bit-identical collective numerics; lower host CPU contention.
+Tests: tests/distributed/test_shm_broadcast.py; packages/spark_ds41/tests/
+Upstream status: SHM spin wakeup candidate for upstream; sparknet hooks local.
+---
+ vllm/distributed/communication_op.py          |   7 +
+ .../device_communicators/cuda_communicator.py | 239 +++++++++++++++++-
+ .../device_communicators/pynccl.py            | 107 ++++++++
+ .../device_communicators/shm_broadcast.py     | 118 +++++++--
+ vllm/distributed/parallel_state.py            |  65 ++++-
+ 5 files changed, 499 insertions(+), 37 deletions(-)
+
+diff --git a/vllm/distributed/communication_op.py b/vllm/distributed/communication_op.py
+index 5ad99e4e1..de3694561 100644
+--- a/vllm/distributed/communication_op.py
++++ b/vllm/distributed/communication_op.py
+@@ -41,3 +41,10 @@ def broadcast_tensor_dict(
+     if not torch.distributed.is_initialized():
+         return tensor_dict
+     return get_tp_group().broadcast_tensor_dict(tensor_dict, src)
++
++
++def tensor_model_parallel_all_to_all_rows(
++    input_: torch.Tensor, rows: int
++) -> torch.Tensor:
++    """All-to-all row blocks of ``rows`` across the tensor model parallel group."""
++    return get_tp_group().all_to_all_rows(input_, rows)
+diff --git a/vllm/distributed/device_communicators/cuda_communicator.py b/vllm/distributed/device_communicators/cuda_communicator.py
+index 1d938970b..042e49820 100644
+--- a/vllm/distributed/device_communicators/cuda_communicator.py
++++ b/vllm/distributed/device_communicators/cuda_communicator.py
+@@ -32,6 +32,44 @@ logger = init_logger(__name__)
+ NCCL_DIRECT_SYMM_RS_OUTPUT_MIN_VERSION = 22902
+ 
+ 
++# PyNCCL communicators shared by groups over the same ranks and device
++# (VLLM_SHARE_PYNCCL_COMMS): key -> [communicator, owners].
++_SHARED_PYNCCL: dict[tuple, list] = {}
++
++
++def _acquire_pynccl(group, device: torch.device):
++    """Return (communicator, share key, created)."""
++    from vllm.distributed.device_communicators.pynccl import PyNcclCommunicator
++
++    if not envs.VLLM_SHARE_PYNCCL_COMMS or isinstance(group, StatelessProcessGroup):
++        return PyNcclCommunicator(group=group, device=device), None, True
++    import torch.distributed as dist
++
++    key = (tuple(dist.get_process_group_ranks(group)), str(device))
++    entry = _SHARED_PYNCCL.get(key)
++    if entry is not None:
++        entry[1] += 1
++        logger.info("Reusing the PyNCCL communicator of ranks %s", key[0])
++        return entry[0], key, False
++    comm = PyNcclCommunicator(group=group, device=device)
++    _SHARED_PYNCCL[key] = [comm, 1]
++    return comm, key, True
++
++
++def _release_pynccl(comm, key: tuple | None) -> None:
++    if key is None:
++        comm.destroy()
++        return
++    entry = _SHARED_PYNCCL.get(key)
++    if entry is None or entry[0] is not comm:
++        comm.destroy()
++        return
++    entry[1] -= 1
++    if entry[1] == 0:
++        del _SHARED_PYNCCL[key]
++        comm.destroy()
++
++
+ class CudaCommunicator(DeviceCommunicatorBase):
+     def __init__(
+         self,
+@@ -104,12 +142,13 @@ class CudaCommunicator(DeviceCommunicatorBase):
+         from vllm.distributed.device_communicators.symm_mem import SymmMemCommunicator
+ 
+         self.pynccl_comm: PyNcclCommunicator | None = None
++        self._pynccl_share_key: tuple | None = None
+         if self.world_size > 1:
+-            self.pynccl_comm = PyNcclCommunicator(
+-                group=self.cpu_group if tcp_store_group is None else tcp_store_group,
+-                device=self.device,
++            self.pynccl_comm, self._pynccl_share_key, created = _acquire_pynccl(
++                self.cpu_group if tcp_store_group is None else tcp_store_group,
++                self.device,
+             )
+-            if is_symmetric_memory_enabled():
++            if created and is_symmetric_memory_enabled():
+                 register_nccl_symmetric_ops(self.pynccl_comm)
+ 
+         self.ca_comm: CustomAllreduce | None = None
+@@ -120,6 +159,37 @@ class CudaCommunicator(DeviceCommunicatorBase):
+         self.aiter_ar_comm: AiterCustomAllreduce | None = None
+         self.use_aiter_ag_rs: bool = False
+         self.use_aiter_tp_all_gather: bool = False
++        self.roce_ar_comm = None
++        self._roce_policy = False
++        if (
++            self.world_size > 1
++            and use_custom_allreduce
++            and current_platform.is_cuda()
++            and not current_platform.is_rocm()
++        ):
++            try:
++                from sparknet.integration.vllm import SparknetOneShotAllReduce
++                from vllm.distributed.parallel_state import in_the_same_node_as
++
++                roce_comm = SparknetOneShotAllReduce(
++                    group=self.cpu_group,
++                    device_group=self.device_group,
++                    device=self.device,
++                    global_ranks=self.ranks,
++                    nccl_available=(
++                        self.pynccl_comm is not None and not self.pynccl_comm.disabled
++                    ),
++                    in_the_same_node=in_the_same_node_as(self.cpu_group, source_rank=0),
++                )
++                if not roce_comm.disabled:
++                    self.roce_ar_comm = roce_comm
++                    self._roce_policy = True
++                    use_torch_symm_mem = self.use_torch_symm_mem = False
++                    self.use_flashinfer_allreduce = False
++                    self.use_flashinfer_pcie_ipc_allreduce = False
++                    self.use_aiter_allreduce = False
++            except ImportError:
++                pass
+ 
+         # cuMem graph buffers cannot be IPC-registered; capture copies them instead.
+         config = get_current_vllm_config_or_none()
+@@ -396,7 +466,65 @@ class CudaCommunicator(DeviceCommunicatorBase):
+     def supports_sharded_sequential_sampling(self) -> bool:
+         return self.pynccl_comm is not None and not self.pynccl_comm.disabled
+ 
++    @property
++    def all_reduce_capacity_bytes(self) -> int:
++        comm = getattr(self, "roce_ar_comm", None)
++        return int(getattr(comm, "all_reduce_capacity_bytes", 0)) if comm is not None else 0
++
++    @property
++    def rank_order_reduce_scatter(self) -> bool:
++        return self._roce_policy
++
++    @property
++    def owns_broadcast(self) -> bool:
++        return self._roce_policy
++
++    def roce_failure(self) -> str | None:
++        if self._roce_policy and self.roce_ar_comm is not None:
++            return self.roce_ar_comm.failure()
++        return None
++
++    def _require_roce_policy(self) -> None:
++        if not self._roce_policy:
++            return
++        if self.roce_ar_comm is None or self.roce_ar_comm.disabled:
++            raise RuntimeError("SparkNet RoCE policy lost its RoCE communicator")
++        if self.pynccl_comm is None or self.pynccl_comm.disabled:
++            raise RuntimeError("SparkNet RoCE policy lost its PyNCCL communicator")
++
++    def _broadcast_one_shot(self, tensor: torch.Tensor, src: int) -> torch.Tensor:
++        flat = tensor.view(-1)
++        if not self.roce_ar_comm.should_all_gather(flat, 0):
++            raise RuntimeError(
++                f"SparkNet RoCE one-shot broadcast cannot take {tuple(tensor.shape)} {tensor.dtype}"
++            )
++        gathered = self.roce_ar_comm.all_gather(flat, 0)
++        if self.rank_in_group != src:
++            flat.copy_(gathered.view(self.world_size, -1)[src])
++        return tensor
++
+     def all_reduce(self, input_):
++        self._require_roce_policy()
++        roce_comm = self.roce_ar_comm
++        if (
++            roce_comm is not None
++            and not roce_comm.disabled
++            and roce_comm.should_custom_ar(input_)
++        ):
++            out = roce_comm.custom_all_reduce(input_)
++            if out is None:
++                raise RuntimeError("SparkNet RoCE all-reduce returned None")
++            return out
++        if self._roce_policy:
++            from spark_ds41.tilelang.collectives import all_reduce_rank_order
++
++            return all_reduce_rank_order(
++                self.pynccl_comm,
++                input_,
++                self.rank_in_group,
++                self.world_size,
++                roce_comm=roce_comm,
++            )
+         fi_ar_comm = self.fi_ar_comm
+         use_fi_ar = (
+             fi_ar_comm is not None
+@@ -495,6 +623,14 @@ class CudaCommunicator(DeviceCommunicatorBase):
+         return ca_comm.custom_reduce_scatter(input_.contiguous())
+ 
+     def all_gather(self, input_: torch.Tensor, dim: int = -1) -> torch.Tensor:
++        self._require_roce_policy()
++        roce_comm = self.roce_ar_comm
++        if (
++            roce_comm is not None
++            and not roce_comm.disabled
++            and roce_comm.should_all_gather(input_, dim)
++        ):
++            return roce_comm.all_gather(input_, dim)
+         # Route uniform dim-0 all-gathers through NVLS symmetric memory when
+         # enabled (mirrors reduce_scatter); otherwise fall back to the
+         # PyNccl/base-class all-gather. Sequence parallelism's
+@@ -528,6 +664,14 @@ class CudaCommunicator(DeviceCommunicatorBase):
+         if dim == 0:
+             # NCCL writes rank shards in the order needed for a dim-0 gather.
+             return output_tensor
++        if dim > 0 and dim == input_.dim() - 1:
++            from spark_ds41.tilelang.collectives import concat_rank_shards
++
++            concatenated = concat_rank_shards(
++                output_tensor, self.world_size, tuple(input_size)
++            )
++            if concatenated is not None:
++                return concatenated
+         output_tensor = output_tensor.reshape((self.world_size,) + input_size)
+         output_tensor = output_tensor.movedim(0, dim)
+         return output_tensor.reshape(
+@@ -563,6 +707,7 @@ class CudaCommunicator(DeviceCommunicatorBase):
+         )
+ 
+     def reduce_scatter(self, input_: torch.Tensor, dim: int = -1):
++        self._require_roce_policy()
+         world_size = self.world_size
+         pynccl_comm = self.pynccl_comm
+         if pynccl_comm is None or pynccl_comm.disabled:
+@@ -572,6 +717,18 @@ class CudaCommunicator(DeviceCommunicatorBase):
+             # Convert negative dim to positive.
+             dim += input_.dim()
+ 
++        roce_ar_comm = self.roce_ar_comm
++        should_rs = getattr(roce_ar_comm, "should_reduce_scatter", None)
++        rs = getattr(roce_ar_comm, "reduce_scatter", None)
++        if (
++            roce_ar_comm is not None
++            and not roce_ar_comm.disabled
++            and should_rs is not None
++            and should_rs(input_, dim)
++        ):
++            assert rs is not None
++            return rs(input_, dim)
++
+         # Note: This will produce an incorrect answer if we don't make
+         # the input_tensor contiguous. Possible bug in reduce_scatter_tensor?
+         input_tensor = input_.movedim(0, dim).contiguous()
+@@ -580,7 +737,13 @@ class CudaCommunicator(DeviceCommunicatorBase):
+         chunk_size = input_tensor.shape[0] // world_size
+         output_shape = (chunk_size,) + input_tensor.shape[1:]
+ 
+-        if (
++        if self._roce_policy:
++            from spark_ds41.tilelang.collectives import reduce_scatter_rank_order
++
++            output = reduce_scatter_rank_order(
++                pynccl_comm, input_tensor, self.rank_in_group, world_size
++            )
++        elif (
+             envs.VLLM_BATCH_INVARIANT
+             and current_platform.is_rocm()
+             and input_.is_floating_point()
+@@ -864,8 +1027,11 @@ class CudaCommunicator(DeviceCommunicatorBase):
+ 
+     def broadcast(self, tensor: torch.Tensor, src: int = 0) -> torch.Tensor:
+         """Broadcast a tensor from source rank to all ranks."""
++        self._require_roce_policy()
+         if self.world_size == 1:
+             return tensor
++        if self._roce_policy:
++            return self._broadcast_one_shot(tensor, src)
+ 
+         pynccl_comm = self.pynccl_comm
+         if pynccl_comm is not None and not pynccl_comm.disabled:
+@@ -876,7 +1042,7 @@ class CudaCommunicator(DeviceCommunicatorBase):
+ 
+     def destroy(self):
+         if self.pynccl_comm is not None:
+-            self.pynccl_comm.destroy()
++            _release_pynccl(self.pynccl_comm, getattr(self, "_pynccl_share_key", None))
+             self.pynccl_comm = None
+         if self.ca_comm is not None:
+             self.ca_comm = None
+@@ -1152,8 +1318,69 @@ class CudaCommunicator(DeviceCommunicatorBase):
+         )
+ 
+     def batch_isend_irecv(self, p2p_ops: list):
++        self._require_roce_policy()
+         pynccl_comm = self.pynccl_comm
+         if pynccl_comm is not None and not pynccl_comm.disabled:
+             pynccl_comm.batch_isend_irecv(p2p_ops)
+         else:
+             raise ValueError("No PyNCCL communicator found")
++
++    def gather(
++        self, input_: torch.Tensor, dst: int = 0, dim: int = -1
++    ) -> torch.Tensor | None:
++        if self._roce_policy:
++            raise RuntimeError("RoCEnante policy has no gather")
++        return super().gather(input_, dst=dst, dim=dim)
++
++    def all_to_all_single(
++        self,
++        input_: torch.Tensor,
++        output_split_sizes: list[int] | None = None,
++        input_split_sizes: list[int] | None = None,
++    ) -> torch.Tensor:
++        if self._roce_policy:
++            raise RuntimeError("RoCEnante policy has no all_to_all_single")
++        return super().all_to_all_single(
++            input_,
++            output_split_sizes=output_split_sizes,
++            input_split_sizes=input_split_sizes,
++        )
++
++    def all_reduce_in_place(self, input_: torch.Tensor) -> torch.Tensor:
++        """Use NCCL's aliasing contract for a caller-donated intermediate."""
++        if self._roce_policy:
++            # The policy reduces with the one-shot runtime or the rank-order
++            # exchange. NCCL's in-place ring adds in another order, and no model
++            # served on this policy reduces in place.
++            raise RuntimeError("RoCEnante policy has no in-place all-reduce")
++        pynccl_comm = self.pynccl_comm
++        if (
++            pynccl_comm is None
++            or pynccl_comm.disabled
++            or pynccl_comm.all_reduce(input_, out_tensor=input_) is None
++        ):
++            torch.distributed.all_reduce(input_, group=self.device_group)
++        return input_
++
++    def all_to_all_rows(self, input_: torch.Tensor, rows: int) -> torch.Tensor:
++        """Row blocks of ``rows``: block r goes to rank r; the output's [s] holds
++        rank s's block (rows past this rank's real rows unwritten)."""
++        self._require_roce_policy()
++        roce_ar_comm = self.roce_ar_comm
++        should_a2a = getattr(roce_ar_comm, "should_all_to_all_rows", None)
++        a2a = getattr(roce_ar_comm, "all_to_all_rows", None)
++        if (
++            roce_ar_comm is not None
++            and not roce_ar_comm.disabled
++            and should_a2a is not None
++            and should_a2a(input_, rows)
++        ):
++            assert a2a is not None
++            return a2a(input_, rows)
++        pynccl_comm = self.pynccl_comm
++        if pynccl_comm is None or pynccl_comm.disabled:
++            raise RuntimeError("all_to_all_rows needs the PyNCCL communicator")
++        input_ = input_.contiguous()
++        output = input_.new_empty((self.world_size, rows, *input_.shape[1:]))
++        pynccl_comm.all_to_all_rows(output, input_, rows)
++        return output
+diff --git a/vllm/distributed/device_communicators/pynccl.py b/vllm/distributed/device_communicators/pynccl.py
+index 8361b9c9c..1b2af1bdc 100644
+--- a/vllm/distributed/device_communicators/pynccl.py
++++ b/vllm/distributed/device_communicators/pynccl.py
+@@ -4,6 +4,8 @@
+ 
+ # ===================== import region =====================
+ import contextlib
++import functools
++import os
+ import threading
+ 
+ import torch
+@@ -30,6 +32,17 @@ logger = init_logger(__name__)
+ _warmup_tls = threading.local()
+ 
+ 
++@functools.cache
++def ring4_relay() -> bool:
++    """Whether a four-rank exchange relays the opposite rank's rows through a
++    neighbour, as a switchless four-node ring needs (ranks two apart share no
++    cable). Only a fabric that reaches every peer in one hop says so: sparknet's
++    ``direct`` topology (``SPARKNET_ROCE_TOPOLOGY=direct``: every rank behind one
++    switch) exchanges straight with every peer. Any other value, or none, keeps
++    the relay, which works on every fabric."""
++    return os.environ.get("SPARKNET_ROCE_TOPOLOGY") != "direct"
++
++
+ def _warmup_deferred() -> bool:
+     return getattr(_warmup_tls, "deferred", False)
+ 
+@@ -638,6 +651,100 @@ class PyNcclCommunicator:
+             cudaStream_t(stream.cuda_stream),
+         )
+ 
++    def all_to_all_rows(
++        self,
++        output: torch.Tensor,
++        input_: torch.Tensor,
++        rows: int,
++        stream=None,
++        *,
++        copy_self: bool = True,
++    ):
++        """Row blocks of ``rows``: rank r receives ``input_``'s rows
++        ``[r * rows, (r + 1) * rows)``, the last ranks' blocks short or empty when
++        ``input_`` has fewer rows; ``output[s, :n]`` receives rank s's block for this
++        rank (n its real rows, the same from every rank), and later rows are not
++        written. With ``copy_self=False``, ``output[me, :mine]`` is already written in
++        place by the caller and is not copied from ``input_``. One grouped send/recv
++        per peer; at four ranks, neighbours only (``_all_to_all_rows_ring``) unless the
++        fabric is ``direct`` (``ring4_relay``)."""
++        if self.disabled:
++            return
++        world, me, total = self.world_size, self.rank, input_.shape[0]
++        if output.shape[:2] != (world, rows) or output.shape[2:] != input_.shape[1:]:
++            raise ValueError(
++                f"all_to_all_rows: {tuple(input_.shape)} in blocks of {rows} rows "
++                f"cannot fill {tuple(output.shape)}"
++            )
++
++        def real(rank: int) -> int:
++            return max(0, min(rows, total - rank * rows))
++
++        if stream is None:
++            stream = current_stream()
++        mine = real(me)
++        if copy_self and mine:
++            output[me, :mine].copy_(input_[me * rows : me * rows + mine])
++        if world == 4 and ring4_relay():
++            self._all_to_all_rows_ring(output, input_, rows, real, stream)
++            return
++        self.group_start()
++        for peer in range(world):
++            if peer == me:
++                continue
++            if real(peer):
++                self.send(input_[peer * rows : peer * rows + real(peer)], peer, stream)
++            if mine:
++                self.recv(output[peer, :mine], peer, stream)
++        self.group_end()
++
++    def _all_to_all_rows_ring(self, output, input_, rows, real, stream) -> None:
++        """``all_to_all_rows`` over a switchless four-node ring (sparknet's ring4
++        cable order): ranks two apart share no cable, so NCCL cannot connect them.
++        Each rank sends its neighbours their blocks and each half of the opposite
++        rank's block through one neighbour, which forwards it in a second group, as
++        the rank-order reduce-scatter does (``deepseek_v4_1.tilelang.collectives.
++        exchange_into``); the four links carry equal bytes. Blocks keep their real
++        lengths, the same on both ends of every transfer."""
++        me = self.rank
++        nxt, prv, opp = (me + 1) % 4, (me + 3) % 4, (me + 2) % 4
++
++        def block(rank: int) -> torch.Tensor:
++            return input_[rank * rows : rank * rows + real(rank)]
++
++        def half(rank: int) -> int:  # rows of a block for ``rank`` that go the next way
++            return -(-real(rank) // 2)
++
++        def send(tensor: torch.Tensor, peer: int) -> None:
++            if tensor.shape[0]:
++                self.send(tensor, peer, stream)
++
++        def recv(tensor: torch.Tensor, peer: int) -> None:
++            if tensor.shape[0]:
++                self.recv(tensor, peer, stream)
++
++        mine, tail = real(me), input_.shape[1:]
++        # In transit: the previous rank's block for the next rank (its first half),
++        # and the next rank's block for the previous rank (its second half).
++        relay_a = input_.new_empty((half(nxt), *tail))
++        relay_b = input_.new_empty((real(prv) - half(prv), *tail))
++        self.group_start()
++        send(block(nxt), nxt)
++        send(block(opp)[: half(opp)], nxt)
++        send(block(prv), prv)
++        send(block(opp)[half(opp) :], prv)
++        recv(output[prv, :mine], prv)
++        recv(relay_a, prv)
++        recv(output[nxt, :mine], nxt)
++        recv(relay_b, nxt)
++        self.group_end()
++        self.group_start()
++        send(relay_a, nxt)
++        send(relay_b, prv)
++        recv(output[opp, : half(me)], prv)
++        recv(output[opp, half(me) : mine], nxt)
++        self.group_end()
++
+     def group_start(self):
+         self.nccl.ncclGroupStart()
+ 
+diff --git a/vllm/distributed/device_communicators/shm_broadcast.py b/vllm/distributed/device_communicators/shm_broadcast.py
+index fef44a326..a429004c1 100644
+--- a/vllm/distributed/device_communicators/shm_broadcast.py
++++ b/vllm/distributed/device_communicators/shm_broadcast.py
+@@ -10,7 +10,7 @@ import sys
+ import threading
+ import time
+ import weakref
+-from collections.abc import Sized
++from collections.abc import Callable, Sized
+ from contextlib import contextmanager
+ from dataclasses import dataclass, field
+ from multiprocessing import shared_memory
+@@ -76,6 +76,11 @@ SHM_READER_RECHECK_INTERVAL_MS = 5000
+ # but libzmq still queues an internal command per notification until the socket
+ # is polled, so a reader that never goes idle would grow without bound.
+ SHM_NOTIFY_POLL_INTERVAL_S = 2.0
++# How long a reader busy-spins via sched_yield() once a wait begins before
++# parking on the notify socket. 2 ms covers sub-millisecond RPC/step jitter
++# without socket-poll overhead while letting idle readers park during longer
++# gaps instead of pinning a CPU core at 100%.
++SHM_SPIN_BUSY_LOOP_S = 0.002
+ 
+ 
+ from_bytes_big = functools.partial(int.from_bytes, byteorder="big")
+@@ -141,15 +146,22 @@ class SpinCondition:
+         is_reader: bool,
+         context: zmq.Context,
+         notify_address: str,
+-        busy_loop_s: float = 1,
++        busy_loop_s: float = SHM_SPIN_BUSY_LOOP_S,
++        set_parked: Callable[[bool], None] | None = None,
+     ):
+         self.is_reader = is_reader
++        self._set_parked = set_parked
+ 
+         if is_reader:
+             # Time of last shm buffer read
+             self.last_read = time.monotonic()
+             # Time a busy reader last polled the notify socket
+             self.last_notify_poll = self.last_read
++            # Per-wait spin anchor so long compute steps between reads do not
++            # exhaust the 2 ms spin window before the next wait even starts.
++            self._read_epoch = 0
++            self._wait_epoch = -1
++            self.wait_started = self.last_read
+ 
+             # Time to keep busy-looping on the shm buffer before going idle
+             self.busy_loop_s = busy_loop_s
+@@ -181,7 +193,7 @@ class SpinCondition:
+             # Set high water mark to 1 - we don't need to send a massive amount of
+             # pings during busy operation. PUB sockets will silently drop subsequent
+             # messages after the high water mark is reached.
+-            self.local_notify_socket.setsockopt(zmq.SNDHWM, 1)
++            self.local_notify_socket.setsockopt(zmq.SNDHWM, 64)
+             self.local_notify_socket.bind(notify_address)
+ 
+             self.last_read = 0
+@@ -192,6 +204,7 @@ class SpinCondition:
+ 
+     def record_read(self):
+         self.last_read = time.monotonic()
++        self._read_epoch += 1
+         if self.last_read - self.last_notify_poll >= SHM_NOTIFY_POLL_INTERVAL_S:
+             self.last_notify_poll = self.last_read
+             # poll() makes libzmq process the queued commands; a bare recv()
+@@ -206,32 +219,65 @@ class SpinCondition:
+             logger.debug("Canceling waiting reads on SHM Buffer")
+             self.write_cancel_socket.send(b"\x00")
+ 
+-    def wait(self, timeout_ms: int | None = None) -> None:
++    def wait(
++        self,
++        timeout_ms: int | None = None,
++        ready: Callable[[], bool] | None = None,
++    ) -> None:
+         """Wait for data on the shared memory buffer.
+ 
+-        Yields the scheduler then returns immediately if it has been less than
+-        self.busy_loop_s since the last read.
++        Yields the scheduler then returns immediately while within
++        `self.busy_loop_s` of the last read (or start of the current wait
++        after a long compute gap).
+ 
+-        Otherwise, enters idle mode and awaits a socket ping for at most
+-        `timeout_ms` milliseconds, or indefinitely if timeout_ms is None.
++        Otherwise, drains any stale notify ping, re-checks `ready` if
++        provided, and enters idle mode awaiting a socket ping for at most
++        `timeout_ms` milliseconds, or indefinitely if `timeout_ms` is None.
+         """
+         assert self.is_reader, "Only readers can wait"
+ 
+         current_time = time.monotonic()
+-        if current_time <= self.last_read + self.busy_loop_s:
++        if self.last_read <= 0:
++            spin_deadline = self.last_read + self.busy_loop_s
++        else:
++            if self._wait_epoch != self._read_epoch:
++                self._wait_epoch = self._read_epoch
++                self.wait_started = current_time
++            spin_deadline = (
++                max(self.last_read, self.wait_started) + self.busy_loop_s
++            )
++        if current_time <= spin_deadline:
+             sched_yield()
+         else:
+-            events = dict(self.poller.poll(timeout=timeout_ms))
+-
+-            if self.read_cancel_socket in events:
+-                logger.debug("Poller received cancel event")
+-            elif self.local_notify_socket in events:
+-                logger.debug("Poller received notify event")
+-                # Since zmq.CONFLATE is set, there will only be one notification
+-                # to read from the socket
+-                self.local_notify_socket.recv(flags=zmq.NOBLOCK, copy=False)
+-            else:
+-                logger.debug("Poller timed out")
++            if self.busy_loop_s > 0:
++                while self.local_notify_socket.poll(timeout=0):
++                    self.local_notify_socket.recv(flags=zmq.NOBLOCK, copy=False)
++                self.last_notify_poll = current_time
++            if self._set_parked is not None:
++                self._set_parked(True)
++                # Full barrier orders parked=1 before checking written_flag in
++                # ready(), pairing with enqueue()'s barrier between
++                # written_flag=1 and any_reader_parked() so no wakeup is lost.
++                memory_fence()
++            try:
++                if ready is not None and ready():
++                    return
++                events = dict(self.poller.poll(timeout=timeout_ms))
++
++                if self.read_cancel_socket in events:
++                    logger.debug("Poller received cancel event")
++                elif self.local_notify_socket in events:
++                    logger.debug("Poller received notify event")
++                    # Since zmq.CONFLATE is set, there will only be one notification
++                    # to read from the socket
++                    self.local_notify_socket.recv(flags=zmq.NOBLOCK, copy=False)
++                    self.last_notify_poll = time.monotonic()
++                else:
++                    logger.debug("Poller timed out")
++            finally:
++                if self._set_parked is not None:
++                    self._set_parked(False)
++                    memory_fence()
+ 
+     def notify(self):
+         """Notifies all readers to wake up"""
+@@ -338,11 +384,12 @@ class ShmRingBuffer:
+         self.metadata_size = 1 + n_reader
+         self.max_chunk_bytes = max_chunk_bytes
+         self.max_chunks = max_chunks
+-        self.total_bytes_of_buffer = (
+-            self.max_chunk_bytes + self.metadata_size
+-        ) * self.max_chunks
+         self.data_offset = 0
+         self.metadata_offset = self.max_chunk_bytes * self.max_chunks
++        self.parked_offset = (
++            self.metadata_offset + self.metadata_size * self.max_chunks
++        )
++        self.total_bytes_of_buffer = self.parked_offset + self.n_reader
+ 
+         if name is None:
+             # we are creating a buffer
+@@ -415,6 +462,17 @@ class ShmRingBuffer:
+         with self.shared_memory.buf[start:end] as buf:
+             yield buf
+ 
++    def set_reader_parked(self, local_reader_rank: int, parked: bool) -> None:
++        assert self.shared_memory.buf is not None, "Buffer has been closed"
++        self.shared_memory.buf[self.parked_offset + local_reader_rank] = (
++            1 if parked else 0
++        )
++
++    def any_reader_parked(self) -> bool:
++        assert self.shared_memory.buf is not None, "Buffer has been closed"
++        start = self.parked_offset
++        return any(self.shared_memory.buf[start : start + self.n_reader])
++
+ 
+ def _rebuild_tensor(buf: Any, shape: tuple[int, ...], dtype_str: str) -> torch.Tensor:
+     """Rebuild a tensor from an out-of-band pickle buffer.
+@@ -665,7 +723,12 @@ class MessageQueue:
+             self.remote_socket = None
+             assert isinstance(handle.local_notify_addr, str)
+             self._spin_condition = SpinCondition(
+-                is_reader=True, context=context, notify_address=handle.local_notify_addr
++                is_reader=True,
++                context=context,
++                notify_address=handle.local_notify_addr,
++                set_parked=functools.partial(
++                    self.buffer.set_reader_parked, self.local_reader_rank
++                ),
+             )
+         else:
+             self.buffer = None
+@@ -870,7 +933,9 @@ class MessageQueue:
+         # for readers, `self.current_idx` is the next block to read
+         # if this block is not ready,
+         # we need to wait until it is written
+-        self._spin_condition.wait(timeout_ms=read_timeout.timeout_ms())
++        self._spin_condition.wait(
++            timeout_ms=read_timeout.timeout_ms(), ready=check_readable
++        )
+ 
+         if self.shutting_down:
+             raise RuntimeError("cancelled")
+@@ -1017,7 +1082,8 @@ class MessageQueue:
+                         buf[offset:buf_offset] = to_bytes_big(buf_len, 4)
+                         buf[buf_offset : (offset := buf_offset + buf_len)] = buffer
+ 
+-            self._spin_condition.notify()
++            if self.buffer.any_reader_parked():
++                self._spin_condition.notify()
+ 
+         if self.n_remote_reader > 0:
+             self.remote_socket.send_multipart(all_buffers, copy=False)
+diff --git a/vllm/distributed/parallel_state.py b/vllm/distributed/parallel_state.py
+index 5e9627ca0..f11332695 100644
+--- a/vllm/distributed/parallel_state.py
++++ b/vllm/distributed/parallel_state.py
+@@ -244,6 +244,22 @@ def all_gather_fake(
+     return torch.empty(new_shape, dtype=tensor.dtype, device=tensor.device)
+ 
+ 
++def all_to_all_rows(
++    tensor: torch.Tensor, rows: int, world_size: int, group_name: str
++) -> torch.Tensor:
++    assert group_name in _groups, f"Group {group_name} is not found."
++    group = _groups[group_name]()
++    if group is None:
++        raise ValueError(f"Group {group_name} is destroyed.")
++    return group._all_to_all_rows_out_place(tensor, rows)
++
++
++def all_to_all_rows_fake(
++    tensor: torch.Tensor, rows: int, world_size: int, group_name: str
++) -> torch.Tensor:
++    return tensor.new_empty((world_size, rows, *tensor.shape[1:]))
++
++
+ def patched_fused_scaled_matmul_reduce_scatter_fake(
+     A: torch.Tensor,
+     B: torch.Tensor,
+@@ -414,6 +430,12 @@ direct_register_custom_op(
+     fake_impl=all_gather_fake,
+ )
+ 
++direct_register_custom_op(
++    op_name="all_to_all_rows",
++    op_func=all_to_all_rows,
++    fake_impl=all_to_all_rows_fake,
++)
++
+ # TODO: Remove this once the pytorch fix
+ # (https://github.com/pytorch/pytorch/pull/165086) gets released,
+ # in either 2.9.1 or 2.10
+@@ -500,17 +522,22 @@ class GroupCoordinator:
+             device_timeout = get_distributed_timeout_or_none()
+ 
+             for ranks in group_ranks:
+-                device_group = torch.distributed.new_group(
+-                    ranks,
+-                    backend=torch_distributed_backend,
+-                    timeout=device_timeout,
+-                )
+                 # a group with `gloo` backend, to allow direct coordination between
+                 # processes through the CPU.
+                 with suppress_stdout():
+                     cpu_group = torch.distributed.new_group(
+                         ranks, backend="gloo", timeout=self.cpu_timeout
+                     )
++                if len(ranks) == 1 and torch_distributed_backend == "nccl":
++                    # Avoid PyTorch 2.16 / NCCL 2.32+ allocating ~390 MiB per
++                    # singleton subgroup whose collectives all short-circuit.
++                    device_group = cpu_group
++                else:
++                    device_group = torch.distributed.new_group(
++                        ranks,
++                        backend=torch_distributed_backend,
++                        timeout=device_timeout,
++                    )
+                 if self.rank in ranks:
+                     self.ranks = ranks
+                     self.world_size = len(ranks)
+@@ -791,6 +818,25 @@ class GroupCoordinator:
+             raise ValueError("No device communicator found")
+         return self.device_communicator.all_gather(input_, dim)
+ 
++    def all_to_all_rows(self, input_: torch.Tensor, rows: int) -> torch.Tensor:
++        """Row blocks of ``rows``: block r of the input goes to rank r (the last
++        ranks' blocks short or empty), and the output's [s] holds rank s's block
++        for this rank; rows past this rank's real rows are not written."""
++        if self.world_size == 1:
++            return input_.unsqueeze(0)
++        if self.use_custom_op_call:
++            return torch.ops.vllm.all_to_all_rows(
++                input_, rows, self.world_size, group_name=self.unique_name
++            )
++        return self._all_to_all_rows_out_place(input_, rows)
++
++    def _all_to_all_rows_out_place(
++        self, input_: torch.Tensor, rows: int
++    ) -> torch.Tensor:
++        if self.device_communicator is None:
++            raise ValueError("No device communicator found")
++        return self.device_communicator.all_to_all_rows(input_, rows)
++
+     def all_gatherv(
+         self,
+         input_: torch.Tensor | list[torch.Tensor],
+@@ -866,6 +912,9 @@ class GroupCoordinator:
+         # Bypass the function if we are using only 1 GPU.
+         if self.world_size == 1:
+             return input_
++        if getattr(self.device_communicator, "owns_broadcast", False):
++            # A collective policy keeps serving off the PyTorch process group.
++            return self.device_communicator.broadcast(input_, src)
+         # Broadcast.
+         torch.distributed.broadcast(
+             input_, src=self.ranks[src], group=self.device_group
+@@ -1974,6 +2023,12 @@ def init_distributed_environment(
+                 distributed_init_method,
+             )
+     if not torch.distributed.is_initialized():
++        if (
++            world_size == 1
++            and backend == "nccl"
++            and torch.distributed.is_gloo_available()
++        ):
++            backend = "gloo"
+         logger.info(
+             "world_size=%d rank=%d local_rank=%d distributed_init_method=%s backend=%s",
+             world_size,

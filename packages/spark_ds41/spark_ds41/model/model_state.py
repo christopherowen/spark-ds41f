@@ -6,7 +6,7 @@ import numpy as np
 import torch
 import torch.nn as nn
 
-from spark_ds41.direct_io import weightless
+from spark_ds41.direct_io import loop_endpoint, weightless
 from vllm.compilation.breakable_cudagraph import is_breakable_cudagraph_enabled
 from vllm.config import VllmConfig, get_layers_from_vllm_config
 from vllm.config.compilation import CUDAGraphMode
@@ -16,6 +16,7 @@ from spark_ds41.model.ced import (
     CED_WINDOW,
     CEDState,
     ced_decoder_start,
+    loop_ced_window,
     replay_rows,
 )
 
@@ -65,12 +66,16 @@ class DeepseekV41ModelState(DefaultModelState):
         self._ced_prefix_start: dict[str, int] = {}
         self._ced_recovery_prompt_end: dict[str, int] = {}
         self._ced_batch: InputBatch | None = None
+        self._loop_ced_window: int = loop_ced_window()
         self.max_cudagraph_query_len: int | None = None
         if ced_decoder_start(self.model_config.hf_config) is not None:
             cg_compact_max = min(
                 self.max_num_tokens, self.max_num_reqs * CED_CUDAGRAPH_QUERY_LEN
             )
             compact_max = min(self.max_num_tokens, self.max_num_reqs * CED_WINDOW)
+            loop_compact_max = min(
+                self.max_num_tokens, self.max_num_reqs * self._loop_ced_window
+            )
             # Compaction changes the model's optional-input branch; FULL graphs
             # remain valid for every short/varlen decode split, never long chunks
             # or a short chunk that compacts (compacts_short_queries).
@@ -92,6 +97,18 @@ class DeepseekV41ModelState(DefaultModelState):
                             CED_CUDAGRAPH_QUERY_LEN,
                         ),
                         *range(CED_WINDOW, compact_max + 1, CED_WINDOW),
+                        *(
+                            (
+                                loop_compact_max,
+                                *range(
+                                    self._loop_ced_window,
+                                    loop_compact_max + 1,
+                                    self._loop_ced_window,
+                                ),
+                            )
+                            if self._loop_ced_window > CED_WINDOW
+                            else ()
+                        ),
                         *(
                             size
                             for size in (
@@ -189,6 +206,22 @@ class DeepseekV41ModelState(DefaultModelState):
             from spark_ds41.tilelang import glp_rows, prepare
 
             prepare.declare(lambda: [prepare.call(glp_rows.mark_rows_kernel, "int64")])
+        self.loop_runtime = next(
+            (
+                module.loop_runtime
+                for module in model.modules()
+                if isinstance(module, DeepseekV4Model)
+                and getattr(module, "loop_runtime", None) is not None
+            ),
+            None,
+        )
+        self.loop_requests = UvaBackedTensor(self.max_num_reqs, torch.int32)
+        self._loop_req_ids: set[str] = set()
+        self._loop_rows_dirty_len: int = 0
+        if self.loop_runtime is not None and self.steering is None:
+            from spark_ds41.tilelang import glp_rows, prepare
+
+            prepare.declare(lambda: [prepare.call(glp_rows.mark_rows_kernel, "int64")])
 
     def prepare_streaming_update(self, req_id: str) -> None:
         """Keep decoder history when the runner refreshes a live request."""
@@ -269,6 +302,16 @@ class DeepseekV41ModelState(DefaultModelState):
                     steered_ids.add(new_req_data.req_id)
                 else:
                     steered_ids.discard(new_req_data.req_id)
+        loop_reqs = getattr(self, "loop_requests", None)
+        looped = loop_endpoint.is_marked(sampling)
+        if loop_reqs is not None:
+            loop_reqs.np[req_index] = looped
+        loop_ids = getattr(self, "_loop_req_ids", None)
+        if loop_ids is not None:
+            if looped:
+                loop_ids.add(new_req_data.req_id)
+            else:
+                loop_ids.discard(new_req_data.req_id)
         if sampling is not None and sampling.prompt_logprobs is not None:
             self._ced_prompt_logprobs.add(new_req_data.req_id)
         else:
@@ -302,6 +345,9 @@ class DeepseekV41ModelState(DefaultModelState):
         steered_ids = getattr(self, "_steered_req_ids", None)
         if steered_ids is not None:
             steered_ids.discard(req_id)
+        loop_ids = getattr(self, "_loop_req_ids", None)
+        if loop_ids is not None:
+            loop_ids.discard(req_id)
 
     def compacts_short_queries(self, batch) -> bool:
         """Whether CED compacts a request whose chunk fits the graphs' query bound
@@ -317,7 +363,18 @@ class DeepseekV41ModelState(DefaultModelState):
             for q, full, limit in zip(batch.num_scheduled_tokens, keep_full, limits)
         )
 
+    def requires_eager_execution(self, batch) -> bool:
+        return bool(
+            getattr(self, "loop_runtime", None) is not None
+            and getattr(self, "_loop_req_ids", None)
+            and batch is not None
+            and any(r in self._loop_req_ids for r in batch.req_ids)
+        )
+
     def can_use_single_request_prefill_graph(self, num_reqs, num_tokens, req_ids):
+        loop_ids = getattr(self, "_loop_req_ids", None)
+        if loop_ids and any(r in loop_ids for r in req_ids):
+            return False
         return (
             self.single_request_prefill_cudagraph_tokens > 0
             and num_reqs == 1
@@ -335,6 +392,21 @@ class DeepseekV41ModelState(DefaultModelState):
     def get_ced_indices(self) -> torch.Tensor | None:
         return None if self.ced_state is None else self.ced_state.get_indices()
 
+    def _ced_req_windows(self, req_ids) -> list[int] | None:
+        loop_win = getattr(self, "_loop_ced_window", CED_WINDOW)
+        loop_ids = getattr(self, "_loop_req_ids", None)
+        if (
+            loop_win <= CED_WINDOW
+            or not loop_ids
+            or getattr(self, "loop_runtime", None) is None
+            or not any(r in loop_ids for r in req_ids)
+        ):
+            return None
+        return [
+            loop_win if req_id in loop_ids else CED_WINDOW
+            for req_id in req_ids
+        ]
+
     def _ced_rows(self, batch) -> tuple[list[bool], list[int], list[int]]:
         """``keep_full`` and ``replay_rows``' floors and limits of a batch's requests:
         an ``InputBatch``, or the runner's request state before dispatch (the same
@@ -342,6 +414,7 @@ class DeepseekV41ModelState(DefaultModelState):
         req_ids = batch.req_ids
         nr = len(req_ids)
         keep_full = [req_id in self._ced_prompt_logprobs for req_id in req_ids]
+        req_windows = self._ced_req_windows(req_ids)
         floors, limits = replay_rows(
             batch.num_scheduled_tokens[:nr],
             batch.num_computed_prefill_tokens_np[:nr],
@@ -356,6 +429,7 @@ class DeepseekV41ModelState(DefaultModelState):
                 if self._ced_recovery_prompt_end
                 else None
             ),
+            req_windows=req_windows,
         )
         return keep_full, floors, limits
 
@@ -365,9 +439,10 @@ class DeepseekV41ModelState(DefaultModelState):
             return
         nr = input_batch.num_reqs
         if force_full:
-            keep_full, floors, limits = [True] * nr, [0] * nr, None
+            keep_full, floors, limits, req_windows = [True] * nr, [0] * nr, None, None
         else:
             keep_full, floors, limits = self._ced_rows(input_batch)
+            req_windows = self._ced_req_windows(input_batch.req_ids[:nr])
         state.stage(
             input_batch.query_start_loc,
             input_batch.seq_lens,
@@ -375,6 +450,7 @@ class DeepseekV41ModelState(DefaultModelState):
             keep_full,
             floors,
             limits,
+            req_windows=req_windows,
         )
         encoder_only = (
             not force_full
@@ -524,6 +600,47 @@ class DeepseekV41ModelState(DefaultModelState):
                 if dirty_len > 0:
                     self.steering.rows[:dirty_len].zero_()
                     self._steering_rows_dirty_len = 0
+        loop_rt = getattr(self, "loop_runtime", None)
+        if loop_rt is not None:
+            num_reqs = input_batch.num_reqs
+            num_tokens_padded = input_batch.num_tokens_after_padding
+            loop_ids = getattr(self, "_loop_req_ids", None)
+            loop_reqs = getattr(self, "loop_requests", None)
+            if loop_ids:
+                loop_count = sum(
+                    1 for req_id in input_batch.req_ids[:num_reqs] if req_id in loop_ids
+                )
+                has_loop = loop_count > 0
+                all_loop = num_reqs > 0 and loop_count == num_reqs
+            else:
+                idx_np = getattr(input_batch, "idx_mapping_np", None)
+                if idx_np is not None and loop_reqs is not None and num_reqs > 0:
+                    marks_np = loop_reqs.np[idx_np[:num_reqs]]
+                    has_loop = bool(marks_np.any())
+                    all_loop = bool(marks_np.all())
+                else:
+                    has_loop = False
+                    all_loop = False
+            loop_rt.step_active = has_loop
+            loop_rt.step_all_loop = all_loop
+            if has_loop and loop_reqs is not None:
+                from spark_ds41.tilelang.glp_rows import mark_rows
+
+                mark_rows(
+                    loop_rt.step_rows(num_tokens_padded),
+                    input_batch.idx_mapping[:num_reqs],
+                    input_batch.query_start_loc[: num_reqs + 1],
+                    loop_reqs.copy_to_uva(),
+                )
+                self._loop_rows_dirty_len = max(
+                    getattr(self, "_loop_rows_dirty_len", 0),
+                    num_tokens_padded,
+                )
+            else:
+                dirty_len = getattr(self, "_loop_rows_dirty_len", 0)
+                if dirty_len > 0:
+                    loop_rt.rows[:dirty_len].zero_()
+                    self._loop_rows_dirty_len = 0
         if window is not None:
             model_inputs["lookback_token_ids"] = window
         return model_inputs
@@ -731,6 +848,12 @@ class DeepseekV41ModelState(DefaultModelState):
             self.steering.rows.zero_()
             self.steering.step_active = True
             self._steering_rows_dirty_len = 0
+        loop_rt = getattr(self, "loop_runtime", None)
+        if loop_rt is not None:
+            loop_rt.step_active = False
+            loop_rt.step_all_loop = False
+            loop_rt.rows.zero_()
+            self._loop_rows_dirty_len = 0
         if self.lookback_token_ids is not None:
             # The captured graph reads this buffer; replays refill it in place.
             self.lookback_token_ids.fill_(-1)

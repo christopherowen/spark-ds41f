@@ -1,0 +1,1333 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Christopher Owen <3221756+christopherowen@users.noreply.github.com>
+Date: Mon, 30 Nov 2026 03:42:15 +0100
+Subject: [PATCH] Add JIT warmup registry hook and SM120 TileLang block,
+ rejection, and sampling paths
+
+Expose JitWarmupRegistry.active() for ahead-of-time TileLang kernel collection,
+and dispatch BlockTables slot-mapping/gather, StructuredOutputsWorker bitmasks,
+NaN logit counting, and one-hot block rejection verification to TileLang on
+SM120-family GPUs while preserving canonical Triton paths elsewhere.
+
+Upstream base: f07ca06331e194be6b7ef56504f38a0f258535ee
+Rationale: Replace Triton runner/rejection glue with AOT-warmed TileLang
+kernels on SM120/SM121 without touching canonical BlockTables layout.
+Quality impact: Exact slot mapping, bitmasking, and block rejection semantics.
+Tests: packages/spark_ds41/tests/test_tilelang_rejection.py; tests/v1/worker/
+Upstream status: Local SM120 TileLang kernel dispatch seam.
+---
+ vllm/model_executor/warmup/jit_warmup.py      |  54 ++++++-
+ vllm/utils/jit_monitor.py                     |   2 +
+ vllm/v1/worker/gpu/block_table.py             | 122 ++++++++++++++-
+ vllm/v1/worker/gpu/metrics/logits.py          |   6 +
+ vllm/v1/worker/gpu/sample/trace_replay.py     |  23 +++
+ .../gpu/spec_decode/rejection_sampler.py      |  63 ++++++--
+ .../spec_decode/rejection_sampler_utils.py    | 105 +++++++++++--
+ vllm/v1/worker/gpu/spec_decode/speculator.py  |  59 +++++++-
+ vllm/v1/worker/gpu/spec_decode/utils.py       |  60 +++++++-
+ vllm/v1/worker/gpu/structured_outputs.py      | 133 +++++++++++++---
+ vllm/v1/worker/gpu/warmup.py                  | 143 +++++++++++++-----
+ 11 files changed, 672 insertions(+), 98 deletions(-)
+
+diff --git a/vllm/model_executor/warmup/jit_warmup.py b/vllm/model_executor/warmup/jit_warmup.py
+index db0ea510b..8750f1d90 100644
+--- a/vllm/model_executor/warmup/jit_warmup.py
++++ b/vllm/model_executor/warmup/jit_warmup.py
+@@ -974,6 +974,24 @@ def _same_registration(
+     ) and all(_same_value(left_kwargs[k], right_kwargs[k]) for k in left_kwargs)
+ 
+ 
++_FAST_KEY_ATOMS = (int, float, str, bytes, bool, type(None), type)
++
++
++def _fast_registration_key(value: Any) -> Any:
++    if isinstance(value, _FAST_KEY_ATOMS):
++        return (type(value), value)
++    if callable(value):
++        return (id, id(value))
++    if isinstance(value, tuple):
++        return (tuple, tuple(_fast_registration_key(x) for x in value))
++    if isinstance(value, dict) and all(isinstance(k, str) for k in value):
++        return (
++            dict,
++            tuple((k, _fast_registration_key(value[k])) for k in sorted(value)),
++        )
++    raise TypeError
++
++
+ class JitWarmupRegistry:
+     """Collect and compile JIT kernels selected during runner setup."""
+ 
+@@ -988,6 +1006,11 @@ class JitWarmupRegistry:
+             VllmJitKernel[Any],
+             list[tuple[tuple[Any, ...], dict[str, Any]]],
+         ] = {}
++        self._fast_registration_keys: dict[VllmJitKernel[Any], set[Any]] = {}
++        self._slow_registrations: dict[
++            VllmJitKernel[Any],
++            list[tuple[tuple[Any, ...], dict[str, Any]]],
++        ] = {}
+ 
+     @classmethod
+     def capture(cls, init_fn: Callable[..., None]) -> Callable[..., None]:
+@@ -1011,6 +1034,11 @@ class JitWarmupRegistry:
+         finally:
+             self._active.reset(token)
+ 
++    @classmethod
++    def active(cls) -> JitWarmupRegistry | None:
++        """The registry collecting registrations in this context, if any."""
++        return cls._active.get()
++
+     @classmethod
+     def register(
+         cls,
+@@ -1036,16 +1064,32 @@ class JitWarmupRegistry:
+         # get_warmup_keys once per distinct registration is sufficient. Dedup on
+         # identity-or-equality -- identity short-circuits shared singletons like
+         # vllm_config before any deep __eq__.
+-        if any(
+-            _same_registration(registered, (args, kwargs))
+-            for registered in registrations
+-        ):
+-            return
++        try:
++            fast_key = _fast_registration_key((args, kwargs))
++        except TypeError:
++            slow = self._slow_registrations.setdefault(kernel, [])
++            if any(
++                _same_registration(registered, (args, kwargs))
++                for registered in slow
++            ):
++                return
++            slow.append((args, kwargs))
++        else:
++            fast_keys = self._fast_registration_keys.setdefault(kernel, set())
++            if fast_key in fast_keys:
++                return
++            fast_keys.add(fast_key)
+         registrations.append((args, kwargs))
+ 
+     def __len__(self) -> int:
+         return sum(len(registrations) for registrations in self._registrations.values())
+ 
++    def registrations(
++        self,
++    ) -> list[tuple[VllmJitKernel[Any], list[tuple[tuple[Any, ...], dict[str, Any]]]]]:
++        """Each registered kernel and its distinct registrations."""
++        return [(kernel, list(regs)) for kernel, regs in self._registrations.items()]
++
+     def warmup(self) -> None:
+         """Expand registrations and compile each wrapper/key pair once."""
+         from tqdm import tqdm
+diff --git a/vllm/utils/jit_monitor.py b/vllm/utils/jit_monitor.py
+index be753f17f..c52778749 100644
+--- a/vllm/utils/jit_monitor.py
++++ b/vllm/utils/jit_monitor.py
+@@ -67,6 +67,8 @@ def activate(*, mode: JitMonitorMode = "warn", verbose: bool = False) -> None:
+     global _active, _mode, _verbose
+     if _active:
+         return
++    if mode == "off":
++        return
+     if mode not in ("warn", "error"):
+         raise ValueError(f"Unsupported JIT monitor mode: {mode!r}")
+     _active = True
+diff --git a/vllm/v1/worker/gpu/block_table.py b/vllm/v1/worker/gpu/block_table.py
+index 30144dd28..c7a9a1773 100644
+--- a/vllm/v1/worker/gpu/block_table.py
++++ b/vllm/v1/worker/gpu/block_table.py
+@@ -15,6 +15,24 @@ from vllm.v1.worker.gpu.buffer_utils import (
+ )
+ 
+ 
++def slot_mapping_mode(layer_spec) -> tuple[bool, bool]:
++    """Return whether the worker computes slot mappings for a group with this
++    layer spec or layer config, and whether the group is a per-request ring."""
++    from vllm.v1 import kv_cache_interface
++    from vllm.v1.core.single_type_kv_cache_manager import CircularBufferManager
++
++    manager_cls = getattr(layer_spec, "manager_cls", None)
++    if manager_cls is not None:
++        return (
++            bool(manager_cls.uses_slot_mapping),
++            issubclass(manager_cls, CircularBufferManager),
++        )
++    circular_spec_cls = getattr(kv_cache_interface, "CircularBufferSpec", ())
++    uses_slots = getattr(layer_spec, "uses_slot_mapping", True)
++    is_ring = isinstance(layer_spec, circular_spec_cls)
++    return bool(uses_slots), is_ring
++
++
+ def make_slot_mappings(
+     num_groups: int, num_tokens: int, device: torch.device
+ ) -> torch.Tensor:
+@@ -46,6 +64,7 @@ class BlockTables:
+         cp_rank: int = 0,
+         cp_interleave: int = 1,
+         slot_mapping_enabled: list[bool] | None = None,
++        slot_mapping_circular: list[bool] | None = None,
+         dcp_sharded: list[bool] | None = None,
+         sliding_window_reach: list[int] | None = None,
+     ):
+@@ -64,10 +83,17 @@ class BlockTables:
+             slot_mapping_enabled = [True] * self.num_kv_cache_groups
+         assert len(slot_mapping_enabled) == self.num_kv_cache_groups
+         self._slot_mapping_enabled = slot_mapping_enabled
++        if slot_mapping_circular is None:
++            slot_mapping_circular = [False] * self.num_kv_cache_groups
++        assert len(slot_mapping_circular) == self.num_kv_cache_groups
++        self._slot_mapping_circular = slot_mapping_circular
+         if dcp_sharded is None:
+             dcp_sharded = [True] * self.num_kv_cache_groups
+         assert len(dcp_sharded) == self.num_kv_cache_groups
+-        self.dcp_sharded = torch.tensor(dcp_sharded, dtype=torch.bool, device=device)
++        self._dcp_sharded = list(dcp_sharded)
++        self.dcp_sharded = torch.tensor(
++            self._dcp_sharded, dtype=torch.bool, device=device
++        )
+         # Per group, how many tokens below a request's first scheduled position
+         # attention can still read; 0 disables it for the group. Under context
+         # parallelism a block-table column does not map to a contiguous token
+@@ -106,6 +132,7 @@ class BlockTables:
+         self.slot_mappings = make_slot_mappings(
+             self.num_kv_cache_groups, self.max_num_batched_tokens, self.device
+         )
++        self._dirty = False
+ 
+         self.init_block_table_layout_tensors()
+ 
+@@ -130,10 +157,17 @@ class BlockTables:
+         self.slot_mapping_enabled = torch.tensor(
+             self._slot_mapping_enabled, dtype=torch.bool, device=self.device
+         )
++        self.slot_mapping_circular = torch.tensor(
++            self._slot_mapping_circular, dtype=torch.bool, device=self.device
++        )
++        self.dcp_sharded = torch.tensor(
++            self._dcp_sharded, dtype=torch.bool, device=self.device
++        )
+         self.sliding_window_reach = torch.tensor(
+             self._sliding_window_reach, dtype=torch.int32, device=self.device
+         )
+         self.input_block_table_ptrs = self._make_ptr_tensor(self.input_block_tables)
++        self._gather_chunks: tuple[torch.Tensor, torch.Tensor] | None = None
+ 
+     def append_block_ids(
+         self,
+@@ -142,8 +176,10 @@ class BlockTables:
+         overwrite: bool,
+     ) -> None:
+         for i in range(self.num_kv_cache_groups):
+-            start = self.num_blocks.np[i, req_index] if not overwrite else 0
+             block_ids = new_block_ids[i]
++            if not overwrite and not block_ids:
++                continue
++            start = self.num_blocks.np[i, req_index] if not overwrite else 0
+             if self.redirect_writes_to_null_block:
+                 block_ids = [0] * len(block_ids)
+             end = start + len(block_ids)
+@@ -155,10 +191,16 @@ class BlockTables:
+                 )
+             self.block_tables[i].stage_write(req_index, start, block_ids)
+             self.num_blocks.np[i, req_index] = end
++            self._dirty = True
+ 
+     def apply_staged_writes(self) -> None:
+         if self.num_kv_cache_groups == 0:
+             return
++        if not self._dirty and not any(
++            t._staged_write_indices for t in self.block_tables
++        ):
++            return
++        self._dirty = False
+         if self.num_kv_cache_groups == 1:
+             # Single group: write directly, skipping the per-write group lookup.
+             self.block_tables[0].apply_write()
+@@ -206,6 +248,26 @@ class BlockTables:
+         else:
+             assert out_ptrs is not None
+             assert len(out) == self.num_kv_cache_groups
++        if not mask_sliding_window:
++            from spark_ds41 import use_tilelang_runner_kernels
++
++            if use_tilelang_runner_kernels():
++                from spark_ds41.sampling import tilelang_inputs
++
++                if self._gather_chunks is None:
++                    self._gather_chunks = tilelang_inputs.gather_chunks(
++                        [b.gpu.shape[1] for b in self.block_tables], self.device
++                    )
++                tilelang_inputs.gather_block_tables(
++                    idx_mapping,
++                    self.block_table_ptrs,
++                    out_ptrs,
++                    self.block_table_strides,
++                    self.num_blocks.gpu,
++                    self._gather_chunks,
++                    num_rows,
++                )
++                return tuple(bt[:num_reqs_padded] for bt in out)
+         # Also clear rows left by a larger batch in the shared buffer.
+         _gather_block_tables_kernel[(self.num_kv_cache_groups, num_rows)](
+             idx_mapping,
+@@ -257,6 +319,28 @@ class BlockTables:
+         num_reqs = idx_mapping.shape[0]
+         num_groups = self.num_kv_cache_groups
+         slot_mappings = self.slot_mappings if out is None else out
++        from spark_ds41 import use_tilelang_runner_kernels
++
++        if use_tilelang_runner_kernels():
++            from spark_ds41.sampling import tilelang_inputs
++
++            tilelang_inputs.compute_slot_mappings(
++                idx_mapping,
++                query_start_loc,
++                positions,
++                self.block_table_ptrs,
++                self.block_table_strides,
++                self.num_blocks.gpu,
++                self.block_sizes_tensor,
++                self.slot_mapping_enabled,
++                self.slot_mapping_circular,
++                self.dcp_sharded,
++                slot_mappings,
++                self.cp_rank,
++                self.cp_size,
++                self.cp_interleave,
++            )
++            return slot_mappings[:, :num_tokens_padded]
+         _compute_slot_mappings_kernel[(num_groups, num_reqs + 1)](
+             slot_mappings.shape[1],
+             idx_mapping,
+@@ -264,8 +348,11 @@ class BlockTables:
+             positions,
+             self.block_table_ptrs,
+             self.block_table_strides,
++            self.num_blocks.gpu,
++            self.num_blocks.gpu.stride(0),
+             self.block_sizes_tensor,
+             self.slot_mapping_enabled,
++            self.slot_mapping_circular,
+             self.dcp_sharded,
+             slot_mappings,
+             slot_mappings.stride(0),
+@@ -356,8 +443,11 @@ def _compute_slot_mappings_kernel(
+     pos,  # [num_tokens]
+     block_table_ptrs,  # [num_kv_cache_groups]
+     block_table_strides,  # [num_kv_cache_groups]
++    num_blocks_ptr,  # [num_kv_cache_groups, max_num_reqs]
++    num_blocks_stride,
+     block_sizes,  # [num_kv_cache_groups]
+     slot_mapping_enabled,  # [num_kv_cache_groups]
++    slot_mapping_circular,  # [num_kv_cache_groups]
+     dcp_sharded,  # [num_kv_cache_groups]
+     slot_mappings_ptr,  # [num_kv_cache_groups, max_num_tokens]
+     slot_mappings_stride,
+@@ -387,13 +477,19 @@ def _compute_slot_mappings_kernel(
+     block_table_stride = tl.load(block_table_strides + group_id)
+     kv_block_size = tl.load(block_sizes + group_id)
+     mapping_enabled = tl.load(slot_mapping_enabled + group_id)
++    mapping_circular = tl.load(slot_mapping_circular + group_id)
+     if CP_SIZE != 1:
+-        sharded = tl.load(dcp_sharded + group_id)
++        sharded = tl.load(dcp_sharded + group_id) & (~mapping_circular)
+ 
+     req_state_idx = tl.load(idx_mapping + batch_idx)
+     # idx_mapping == -1 marks a dummy (or CUDA-graph padding) request that owns
+     # no blocks: never read its block-table row and emit PAD for its tokens.
+     is_real_req = req_state_idx >= 0
++    req_num_blocks = tl.load(
++        num_blocks_ptr + group_id * num_blocks_stride + req_state_idx,
++        mask=is_real_req,
++        other=0,
++    )
+     start_idx = tl.load(query_start_loc + batch_idx)
+     end_idx = tl.load(query_start_loc + batch_idx + 1)
+     for i in range(start_idx, end_idx, TRITON_BLOCK_SIZE):
+@@ -417,16 +513,30 @@ def _compute_slot_mappings_kernel(
+             local_positions = tl.where(sharded, local_positions, positions)
+             is_local = ~sharded | is_local
+ 
+-        block_indices = tl.where(mapping_enabled, local_positions // kv_block_size, 0)
++        block_indices = tl.where(
++            mapping_enabled & (~mapping_circular), local_positions // kv_block_size, 0
++        )
++        in_bounds = block_indices < req_num_blocks
+         block_offsets = local_positions % kv_block_size
+         block_numbers = tl.load(
+             block_table_ptr + req_state_idx * block_table_stride + block_indices,
+-            mask=is_local & is_real_req,
++            mask=is_local & is_real_req & in_bounds,
+             other=0,
+         )
++        valid_slot = in_bounds & ((~mapping_circular) | (block_numbers != 0))
+         slot_ids = block_numbers * kv_block_size + block_offsets
+         if CP_SIZE != 1:
+             slot_ids = tl.where(is_local, slot_ids, PAD_ID)
+ 
+-        slot_ids = tl.where(mapping_enabled & is_real_req, slot_ids, PAD_ID)
++        slot_ids = tl.where(
++            mapping_enabled & is_real_req & valid_slot, slot_ids, PAD_ID
++        )
+         tl.store(slot_mapping_ptr + offset, slot_ids, mask=offset < end_idx)
++
++
++def declare_block_table_kernels(*, cp_size: int, cp_interleave: int) -> None:
++    from spark_ds41.sampling import tilelang_inputs
++
++    tilelang_inputs.declare(
++        lambda: tilelang_inputs.block_table_calls(cp_size, cp_interleave)
++    )
+diff --git a/vllm/v1/worker/gpu/metrics/logits.py b/vllm/v1/worker/gpu/metrics/logits.py
+index 2e5e6cf39..f4554107b 100644
+--- a/vllm/v1/worker/gpu/metrics/logits.py
++++ b/vllm/v1/worker/gpu/metrics/logits.py
+@@ -29,6 +29,12 @@ def _num_nans_kernel(
+ 
+ 
+ def get_num_nans(logits: torch.Tensor) -> torch.Tensor:
++    from spark_ds41 import use_tilelang_runner_kernels
++
++    if logits.is_cuda and use_tilelang_runner_kernels():
++        from spark_ds41.sampling import tilelang_auxiliary
++
++        return tilelang_auxiliary.count_nans(logits)
+     num_reqs, vocab_size = logits.shape
+     BLOCK_SIZE = 8192
+     num_nans = torch.empty(num_reqs, dtype=torch.int32, device=logits.device)
+diff --git a/vllm/v1/worker/gpu/sample/trace_replay.py b/vllm/v1/worker/gpu/sample/trace_replay.py
+index c2e5367ba..5375e9308 100644
+--- a/vllm/v1/worker/gpu/sample/trace_replay.py
++++ b/vllm/v1/worker/gpu/sample/trace_replay.py
+@@ -43,6 +43,15 @@ class TraceReplayState:
+         self.trace_len.copy_to_uva()
+         self.trace_token_ids.apply_write()
+ 
++    def register_warmups(self) -> None:
++        from spark_ds41 import use_tilelang_runner_kernels
++
++        self.trace_token_ids.register_warmup()
++        if use_tilelang_runner_kernels():
++            from spark_ds41.sampling import tilelang_sampling
++
++            tilelang_sampling.declare(tilelang_sampling.trace_replay_calls)
++
+     def apply_trace(
+         self,
+         sampled: torch.Tensor,
+@@ -121,6 +130,20 @@ def apply_trace_tokens(
+     prompt_len: torch.Tensor,
+ ) -> None:
+     """Overwrite `sampled` in place with trace tokens for the current step."""
++    from spark_ds41 import use_tilelang_runner_kernels
++
++    if sampled.is_cuda and use_tilelang_runner_kernels():
++        from spark_ds41.sampling import tilelang_sampling
++
++        tilelang_sampling.apply_trace_tokens(
++            sampled,
++            idx_mapping,
++            trace_token_ids,
++            trace_len,
++            total_len,
++            prompt_len,
++        )
++        return
+     num_reqs = idx_mapping.shape[0]
+     _trace_replay_kernel[(num_reqs,)](
+         sampled,
+diff --git a/vllm/v1/worker/gpu/spec_decode/rejection_sampler.py b/vllm/v1/worker/gpu/spec_decode/rejection_sampler.py
+index bfdc9dcf5..aa798c203 100644
+--- a/vllm/v1/worker/gpu/spec_decode/rejection_sampler.py
++++ b/vllm/v1/worker/gpu/spec_decode/rejection_sampler.py
+@@ -21,6 +21,7 @@ from vllm.v1.worker.gpu.sample.output import SamplerOutput, SamplingMaskTensors
+ from vllm.v1.worker.gpu.sample.sampler import Sampler
+ from vllm.v1.worker.gpu.spec_decode.draft_logits import DraftLogitsCache
+ from vllm.v1.worker.gpu.spec_decode.rejection_sampler_utils import (
++    register_rejection_sample_warmups,
+     rejection_sample,
+ )
+ 
+@@ -167,7 +168,9 @@ class RejectionSampler:
+         self.watermark_key = watermark_key
+         if watermark_key is not None:
+             assert isinstance(sampler, GPUWatermarkSampler)
+-        self.num_speculative_steps = spec_config.num_speculative_tokens
++        self.sink = None
++        self.num_speculative_steps = spec_config.num_verification_tokens
++        self.num_draft_steps = spec_config.num_speculative_tokens
+         self.enable_adaptive_verification = spec_config.enable_adaptive_verification
+         rejection_sample_method = spec_config.rejection_sample_method
+         self.use_block_verification: bool = False
+@@ -209,17 +212,29 @@ class RejectionSampler:
+ 
+         num_reqs = cu_num_logits.shape[0] - 1
+         num_logits = logits.shape[0]
+-        flat_sampled = torch.zeros(
+-            num_logits, dtype=sampled.dtype, device=sampled.device
+-        )
+-        _flatten_sampled_kernel[(num_reqs,)](
+-            flat_sampled,
+-            sampled,
+-            sampled.stride(0),
+-            num_sampled,
+-            cu_num_logits,
+-            num_warps=1,
+-        )
++        from spark_ds41 import use_tilelang_runner_kernels
++
++        if sampled.is_cuda and use_tilelang_runner_kernels():
++            from spark_ds41.sampling import tilelang_inputs
++
++            flat_sampled = tilelang_inputs.flatten_sampled(
++                sampled,
++                num_sampled,
++                cu_num_logits,
++                num_logits,
++            )
++        else:
++            flat_sampled = torch.zeros(
++                num_logits, dtype=sampled.dtype, device=sampled.device
++            )
++            _flatten_sampled_kernel[(num_reqs,)](
++                flat_sampled,
++                sampled,
++                sampled.stride(0),
++                num_sampled,
++                cu_num_logits,
++                num_warps=1,
++            )
+         expanded_logits = num_logits != num_reqs
+         cu_num_generated_tokens: list[int] | torch.Tensor | None = None
+         if expanded_logits:
+@@ -265,6 +280,30 @@ class RejectionSampler:
+             "watermark_key": self.watermark_key,
+         }
+ 
++    def register_warmups(
++        self,
++        logits: list[tuple[torch.dtype, int]],
++        vocab_size: int,
++        num_speculative_steps: int,
++        *,
++        dead_rows: bool = False,
++    ) -> None:
++        if getattr(self, "watermark_key", None) is not None:
++            return
++        register_rejection_sample_warmups(
++            logits=logits,
++            vocab_size=vocab_size,
++            num_speculative_steps=num_speculative_steps,
++            synthetic_mode=getattr(self, "synthetic_conditional_rates", None) is not None,
++            use_block_verification=getattr(self, "use_block_verification", False),
++            use_fp64=getattr(self.sampler, "use_fp64_gumbel", False),
++            dead_rows=dead_rows,
++        )
++        from spark_ds41.sampling import tilelang_inputs
++        tilelang_inputs.declare(tilelang_inputs.flatten_sampled_calls)
++        if dead_rows and self.use_block_verification:
++            tilelang_inputs.declare(tilelang_inputs.mask_dead_rows_calls)
++
+     def _verify(
+         self,
+         logits: torch.Tensor,
+diff --git a/vllm/v1/worker/gpu/spec_decode/rejection_sampler_utils.py b/vllm/v1/worker/gpu/spec_decode/rejection_sampler_utils.py
+index 8150f1339..bddabd8d1 100644
+--- a/vllm/v1/worker/gpu/spec_decode/rejection_sampler_utils.py
++++ b/vllm/v1/worker/gpu/spec_decode/rejection_sampler_utils.py
+@@ -1,7 +1,18 @@
+ # SPDX-License-Identifier: Apache-2.0
+ # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
++from collections.abc import Sequence
++
+ import torch
+ 
++from spark_ds41.sampling.tilelang_rejection import (
++    register_block_verification,
++    verify_and_resample,
++)
++from spark_ds41.sampling.tilelang_resampled import (
++    insert_resampled,
++    register_insert,
++)
++
+ from vllm.triton_utils import tl, tldevice, triton
+ from vllm.v1.worker.gpu.sample.gumbel import (
+     gumbel_block_argmax,
+@@ -1180,6 +1191,9 @@ def rejection_sample(
+     fly_entropy_top_k: int = 3,
+     skip_masked_vocab_blocks: bool = False,
+     draft_temperature: torch.Tensor | None = None,
++    dead_row_cut: torch.Tensor | None = None,
++    kernel_steps: int | None = None,
++    apply_temperature: bool = False,
+ ) -> tuple[torch.Tensor, torch.Tensor]:
+     assert target_logits.ndim == 2 and target_logits.stride(-1) == 1
+     if draft_temperature is None:
+@@ -1187,7 +1201,10 @@ def rejection_sample(
+     assert draft_temperature.shape == temperature.shape
+     draft_logits = None
+     draft_logits_row_mapping = None
+-    if draft_logits_cache is not None:
++    if isinstance(draft_logits_cache, torch.Tensor):
++        draft_logits = draft_logits_cache
++        draft_logits_row_mapping = None
++    elif draft_logits_cache is not None:
+         draft_logits = draft_logits_cache.values
+         draft_logits_row_mapping = draft_logits_cache.row_mapping
+     assert draft_logits is None or (
+@@ -1200,6 +1217,52 @@ def rejection_sample(
+     assert watermark == (watermarking is not None) == (watermark_key is not None), (
+         "contexts, watermarking and watermark_key must be set together."
+     )
++    from spark_ds41 import use_tilelang_runner_kernels
++
++    if (
++        use_tilelang_runner_kernels()
++        and draft_logits is None
++        and (
++            draft_temperature is None
++            or draft_temperature.data_ptr() == temperature.data_ptr()
++        )
++        and use_block_verification
++        and synthetic_conditional_rates is None
++        and not watermark
++        and not use_fp64
++        and fly_window_size == 0
++    ):
++        sampled, num_sampled, resampled_local_argmax, resampled_local_max = (
++            verify_and_resample(
++                target_logits,
++                draft_sampled,
++                cu_num_logits,
++                pos,
++                idx_mapping,
++                expanded_idx_mapping,
++                expanded_local_pos,
++                temperature,
++                seed,
++                num_speculative_steps,
++                dead_row_cut,
++                kernel_steps,
++                apply_temperature,
++            )
++        )
++        insert_resampled(
++            sampled,
++            num_sampled,
++            resampled_local_argmax,
++            resampled_local_max,
++            cu_num_logits,
++            expanded_idx_mapping,
++            temperature,
++        )
++        return sampled, num_sampled
++    assert dead_row_cut is None or not use_block_verification, (
++        "Block verification with dead rows runs as the TileLang kernels only: "
++        "one-hot drafts, FP32 draws, no watermark."
++    )
+     assert watermarking_skip_mask is None or watermark, (
+         "watermarking_skip_mask requires watermarking."
+     )
+@@ -1483,21 +1546,43 @@ def rejection_sample(
+     )
+ 
+     # Insert the resampled tokens into the output sampled.
+-    _insert_resampled_kernel[(num_reqs,)](
++    insert_resampled(
+         sampled,
+-        sampled.stride(0),
+         num_sampled,
+         resampled_local_argmax,
+-        resampled_local_argmax.stride(0),
+         resampled_local_max,
+-        resampled_local_max.stride(0),
+-        resample_num_blocks,
+         cu_num_logits,
+         expanded_idx_mapping,
+         temperature,
+-        PADDED_RESAMPLE_NUM_BLOCKS=padded_resample_num_blocks,
+-        # The kernel reads and updates num_sampled in place. Multiple warps can
+-        # observe the increment before loading the original resampling index.
+-        num_warps=1,
++        dead_row_cut,
+     )
+     return sampled, num_sampled
++
++
++_RESAMPLE_BLOCK_SIZE = 1024
++
++
++def register_rejection_sample_warmups(
++    *,
++    logits: Sequence[tuple[torch.dtype, int]],
++    vocab_size: int,
++    num_speculative_steps: int,
++    synthetic_mode: bool,
++    use_block_verification: bool,
++    use_fp64: bool,
++    dead_rows: bool = False,
++) -> None:
++    if use_block_verification and not synthetic_mode and not use_fp64:
++        register_block_verification(
++            [logits_dtype for logits_dtype, _ in logits],
++            vocab_size,
++            num_speculative_steps,
++            dead_rows,
++            logits_strides=logits,
++        )
++    register_insert(
++        triton.cdiv(vocab_size, _RESAMPLE_BLOCK_SIZE),
++        use_fp64,
++        num_speculative_steps + 1,
++        limits=(False, True) if dead_rows and not use_block_verification else (False,),
++    )
+diff --git a/vllm/v1/worker/gpu/spec_decode/speculator.py b/vllm/v1/worker/gpu/spec_decode/speculator.py
+index 8ce2229fc..22718c910 100644
+--- a/vllm/v1/worker/gpu/spec_decode/speculator.py
++++ b/vllm/v1/worker/gpu/spec_decode/speculator.py
+@@ -148,6 +148,10 @@ class BaseSpeculator(ABC):
+         requests have finished. No-op by default."""
+         return
+ 
++    def reset_attn(self) -> None:
++        """Release objects derived from a target KV-cache allocation."""
++        return None
++
+     def update_max_model_len(self, max_model_len: int) -> None:
+         """Apply a reduced max_model_len. Auto-fit can call this after capture,
+         when CUDA graphs no longer see Python values. No-op by default."""
+@@ -440,6 +444,28 @@ class DraftModelSpeculator(BaseSpeculator):
+         self.target_attn_groups = target_attn_groups
+         self._configure_decode_metadata_update()
+ 
++    def reset_attn(self) -> None:
++        """Release attention builders, tables, and graphs created by set_attn."""
++        self.pcp_manager = None
++        for name in (
++            "model_state",
++            "kv_cache_config",
++            "attn_groups",
++            "attn_cg_support",
++            "block_tables",
++            "target_attn_groups",
++        ):
++            if hasattr(self, name):
++                delattr(self, name)
++        for name in (
++            "prefill_cudagraph_manager",
++            "decode_cudagraph_manager",
++            "cudagraph_manager",
++            "query_cudagraph_manager",
++        ):
++            if hasattr(self, name):
++                setattr(self, name, None)
++
+     def _build_drafter_attn_metadata(
+         self,
+         input_batch: InputBatch,
+@@ -502,6 +528,7 @@ class DraftModelSpeculator(BaseSpeculator):
+         causal: bool | Mapping[int, bool] = True,
+         dcp_local_seq_lens: torch.Tensor | None = None,
+         slot_mappings: torch.Tensor | None = None,
++        max_query_len: int | None = None,
+     ) -> dict[str, Any] | None:
+         num_reqs_padded = batch_desc.num_reqs or num_reqs
+         # A FULL graph replays a captured shape whose padded requests each hold
+@@ -519,7 +546,10 @@ class DraftModelSpeculator(BaseSpeculator):
+             query_start_loc_np[: num_reqs + 1]
+         )
+         query_start_loc_cpu[num_reqs:] = query_start_loc_cpu[num_reqs]
+-        max_query_len = int((query_start_loc_cpu[1:] - query_start_loc_cpu[:-1]).max())
++        if max_query_len is None:
++            max_query_len = int(
++                (query_start_loc_cpu[1:] - query_start_loc_cpu[:-1]).max()
++            )
+         block_tables = [
+             x[:num_reqs_padded] for x in self.block_tables.input_block_tables
+         ]
+@@ -534,17 +564,30 @@ class DraftModelSpeculator(BaseSpeculator):
+             out=draft_seq_lens_cpu_upper_bound[:num_reqs],
+         )
+         draft_seq_lens_cpu_upper_bound[:num_reqs].clamp_(max=self.max_model_len)
+-        if dcp_local_seq_lens is None and self.dcp_size > 1:
++        dcp_size = getattr(self, "dcp_size", getattr(self.block_tables, "cp_size", 1))
++        if dcp_local_seq_lens is None and dcp_size > 1:
+             # Draft steps advance and rewind their own global sequence lengths,
+             # so the target model's DCP-local lengths may already be stale.
+             dcp_local_seq_lens = prepare_dcp_local_seq_lens(
+                 self.input_buffers.dcp_local_seq_lens,
+                 self.input_buffers.seq_lens,
+                 num_reqs,
+-                self.dcp_size,
++                dcp_size,
+                 self.block_tables.cp_rank,
+                 self.block_tables.cp_interleave,
+             )
++        prepare_draft = getattr(self.model_state, "prepare_draft_attn_metadata", None)
++        model_specific_attn_metadata = (
++            prepare_draft(
++                idx_mapping=self.idx_mapping,
++                num_reqs=num_reqs,
++                num_reqs_padded=num_reqs_padded,
++                draft_index=step,
++            )
++            if callable(prepare_draft)
++            else None
++        )
++        positions = getattr(self.input_buffers, "positions", None)
+         attn_metadata = build_attn_metadata(
+             attn_groups=self.attn_groups,
+             num_reqs=num_reqs_padded,
+@@ -566,8 +609,9 @@ class DraftModelSpeculator(BaseSpeculator):
+             kv_cache_config=self.kv_cache_config,
+             causal=causal,
+             seq_lens_cpu_upper_bound=draft_seq_lens_cpu_upper_bound,
+-            positions=self.input_buffers.positions[:num_tokens],
++            positions=None if positions is None else positions[:num_tokens],
+             is_prefilling=self.draft_is_prefilling[:num_reqs_padded],
++            model_specific_attn_metadata=model_specific_attn_metadata,
+         )
+         return attn_metadata
+ 
+@@ -656,6 +700,12 @@ class DraftModelSpeculator(BaseSpeculator):
+         self._maybe_predict_acceptance(logits, idx_mapping, draft_step)
+         return sampled
+ 
++    @property
++    def tp_invariant_confidence(self) -> bool:
++        """Whether every TP rank computes bitwise-identical draft confidences
++        when TP reductions are rank-ordered."""
++        return bool(getattr(self.acceptance_estimator, "tp_invariant", False))
++
+     def _maybe_predict_acceptance(
+         self, logits: torch.Tensor, idx_mapping: torch.Tensor, draft_step: torch.Tensor
+     ) -> None:
+@@ -783,6 +833,7 @@ class DraftModelSpeculator(BaseSpeculator):
+             step=step,
+             causal=causal,
+             dcp_local_seq_lens=dcp_local_seq_lens,
++            max_query_len=num_query_per_req if num_reqs > 0 else 0,
+         )
+ 
+     def _update_draft_decode_metadata(
+diff --git a/vllm/v1/worker/gpu/spec_decode/utils.py b/vllm/v1/worker/gpu/spec_decode/utils.py
+index 60bf3bae6..0dfb0a2ce 100644
+--- a/vllm/v1/worker/gpu/spec_decode/utils.py
++++ b/vllm/v1/worker/gpu/spec_decode/utils.py
+@@ -50,9 +50,16 @@ class _PendingCopy:
+ 
+ 
+ class DraftTokensHandler:
+-    def __init__(self, device: torch.device | None = None):
++    def __init__(
++        self,
++        device: torch.device | None = None,
++        track_consumed_drafts: bool = False,
++    ):
+         self.device = device
++        self.track_consumed_drafts = track_consumed_drafts
+         self.copy_stream = new_d2h_stream(device)
++        self._consumed: torch.Tensor | None = None
++        self._consumed_copy_event: torch.Event | None = None
+ 
+         # Latest drafts per live request: a row view into an async-copied
+         # pinned array with its copy's event (synced in get_draft_tokens), or
+@@ -74,6 +81,8 @@ class DraftTokensHandler:
+     def set_draft_tokens(
+         self, input_batch: InputBatch, draft_tokens: torch.Tensor
+     ) -> None:
++        if self.track_consumed_drafts:
++            return
+         if not input_batch.has_structured_output_reqs:
+             # No draft token validation needs to be performed by
+             # the scheduler for this batch. Record draft token widths only.
+@@ -100,6 +109,55 @@ class DraftTokensHandler:
+         for req_id, row in zip(input_batch.req_ids, draft_tokens_np):
+             self._draft_tokens_by_req[req_id] = (row, copy)
+ 
++    def set_consumed_draft_tokens(
++        self, input_batch: InputBatch, draft_tokens: torch.Tensor
++    ) -> None:
++        """Record the drafts that this step's inputs were built from."""
++        if not self.track_consumed_drafts:
++            return
++        self._draft_tokens_by_req.clear()
++        num_drafts = input_batch.num_draft_tokens_per_req
++        if num_drafts is None or not input_batch.has_structured_output_reqs:
++            for req_id in input_batch.req_ids:
++                self._draft_tokens_by_req[req_id] = 0
++            return
++        from spark_ds41.sampling import tilelang_inputs
++
++        num_reqs = input_batch.idx_mapping.shape[0]
++        width = min(int(num_drafts.max()), draft_tokens.shape[1])
++        if width <= 0:
++            for req_id in input_batch.req_ids:
++                self._draft_tokens_by_req[req_id] = 0
++            return
++        consumed = self._consumed
++        if (
++            consumed is None
++            or consumed.dtype != draft_tokens.dtype
++            or consumed.numel() < num_reqs * width
++        ):
++            consumed = self._consumed = torch.empty(
++                max(draft_tokens.numel(), num_reqs * width),
++                dtype=draft_tokens.dtype,
++                device=draft_tokens.device,
++            )
++        rows = consumed[: num_reqs * width].view(num_reqs, width)
++        current_stream = torch.accelerator.current_stream(self.device)
++        if self._consumed_copy_event is not None:
++            current_stream.wait_event(self._consumed_copy_event)
++        tilelang_inputs.gather_rows(input_batch.idx_mapping, draft_tokens, rows)
++
++        copy_event = torch.Event(blocking=True)
++        self.copy_stream.wait_stream(current_stream)
++        with stream(self.copy_stream, current_stream):
++            draft_tokens_np = async_copy_to_np(rows)
++            rows.record_stream(self.copy_stream)
++            copy_event.record()
++        self._consumed_copy_event = copy_event
++
++        copy = _PendingCopy(copy_event)
++        for req_id, row in zip(input_batch.req_ids, draft_tokens_np):
++            self._draft_tokens_by_req[req_id] = (row, copy)
++
+     def discard(self, req_id: str) -> None:
+         self._draft_tokens_by_req.pop(req_id, None)
+ 
+diff --git a/vllm/v1/worker/gpu/structured_outputs.py b/vllm/v1/worker/gpu/structured_outputs.py
+index df6ba2d06..e55456a88 100644
+--- a/vllm/v1/worker/gpu/structured_outputs.py
++++ b/vllm/v1/worker/gpu/structured_outputs.py
+@@ -9,13 +9,80 @@ from vllm.v1.worker.gpu.buffer_utils import UvaBufferPool
+ from vllm.v1.worker.gpu.input_batch import InputBatch
+ 
+ 
++def _build_grammar_mapping(
++    req_ids: list[str],
++    grammar_req_ids: list[str],
++    cu_num_logits_np: np.ndarray,
++    num_draft_tokens_per_req: np.ndarray | None,
++    num_bonus_tokens: int,
++    mask_stride: int,
++    num_invalid_spec_tokens: dict[str, int] | None = None,
++    *,
++    fixed_stride: bool = False,
++) -> list[int]:
++    mapping: list[int] = []
++    req_id_to_idx = {req_id: i for i, req_id in enumerate(req_ids)}
++    for grammar_req_id in grammar_req_ids:
++        req_idx = req_id_to_idx[grammar_req_id]
++        if num_draft_tokens_per_req is None:
++            num_positions = int(
++                cu_num_logits_np[req_idx + 1] - cu_num_logits_np[req_idx]
++            )
++        else:
++            # Grammar masks follow the scheduled layout even when adaptive
++            # verification compacts the actual CPU logit offsets to bonus-only.
++            num_positions = int(num_draft_tokens_per_req[req_idx]) + num_bonus_tokens
++        row_count = mask_stride if fixed_stride else num_positions
++        base = len(mapping)
++        mapping.extend(
++            req_idx * mask_stride + position for position in range(row_count)
++        )
++        num_invalid = (num_invalid_spec_tokens or {}).get(grammar_req_id, 0)
++        # Negative keys mark input tokens in the invalid draft suffix. The
++        # first logit row consumes the preceding sampled token, not a draft.
++        for pos in range(
++            max(1, num_positions - num_invalid), min(num_positions, row_count)
++        ):
++            mapping[base + pos] = -mapping[base + pos] - 1
++    return mapping
++
++
+ class StructuredOutputsWorker:
+-    def __init__(self, vocab_size: int, mask_stride: int):
++    def __init__(
++        self,
++        vocab_size: int,
++        mask_stride: int,
++        num_bonus_tokens: int = 1,
++    ):
+         # The kernel reads each bitmask word once, so it reads them over UVA.
+         # Start at one row: the pools grow to the largest batch actually seen.
+         self.logits_indices = UvaBufferPool(1, torch.int32)
+         self.grammar_bitmask = UvaBufferPool((1, cdiv(vocab_size, 32)), torch.int32)
+         self.mask_stride = mask_stride
++        self.num_bonus_tokens = num_bonus_tokens
++
++    def register_warmups(
++        self,
++        *,
++        logits,
++        vocab_size: int,
++        invalid_spec_tokens: bool,
++    ) -> None:
++        from spark_ds41.sampling import tilelang_structured
++        from spark_ds41.sampling.tilelang_sampling import _call, declare
++
++        declare(
++            lambda: [
++                _call(
++                    tilelang_structured.grammar_bitmask_kernel,
++                    *tilelang_structured.grammar_bitmask_key(
++                        dtype, self.mask_stride, has_invalid
++                    ),
++                )
++                for dtype in dict.fromkeys(dt for dt, _ in logits)
++                for has_invalid in ((False, True) if invalid_spec_tokens else (False,))
++            ]
++        )
+ 
+     def apply_grammar_bitmask(
+         self,
+@@ -23,36 +90,58 @@ class StructuredOutputsWorker:
+         input_batch: InputBatch,
+         grammar_req_ids: list[str],
+         grammar_bitmask: np.ndarray,
++        num_invalid_spec_tokens: dict[str, int] | None = None,
+     ) -> None:
+         if not grammar_req_ids:
+             return
+ 
+-        # Each grammar request owns `mask_stride` bitmask rows. Key them by
+-        # (request, position); the kernel skips positions beyond the device
+-        # cu_num_logits, which adaptive verification may trim.
+-        req_id_to_idx = {req_id: i for i, req_id in enumerate(input_batch.req_ids)}
+-        mapping = [
+-            req_id_to_idx[req_id] * self.mask_stride + position
+-            for req_id in grammar_req_ids
+-            for position in range(self.mask_stride)
+-        ]
+         num_masks = grammar_bitmask.shape[0]
++        mapping = _build_grammar_mapping(
++            input_batch.req_ids,
++            grammar_req_ids,
++            input_batch.cu_num_logits_np,
++            input_batch.num_draft_tokens_per_req,
++            self.num_bonus_tokens,
++            self.mask_stride,
++            num_invalid_spec_tokens,
++            fixed_stride=(
++                num_masks == len(grammar_req_ids) * self.mask_stride
++            ),
++        )
+         assert num_masks == len(mapping)
+         logits_indices = self.logits_indices.copy_to_uva(mapping)
+         bitmask = self.grammar_bitmask.copy_to_uva(grammar_bitmask)
+ 
+-        vocab_size = logits.shape[-1]
+-        grid = lambda meta: (num_masks, triton.cdiv(vocab_size, meta["BLOCK_SIZE"]))
+-        _apply_grammar_bitmask_kernel[grid](
+-            logits,
+-            logits.stride(0),
+-            logits_indices,
+-            input_batch.cu_num_logits,
+-            bitmask,
+-            bitmask.stride(0),
+-            vocab_size,
+-            MASK_STRIDE=self.mask_stride,
+-        )
++        from spark_ds41 import use_tilelang_runner_kernels
++
++        if logits.is_cuda and use_tilelang_runner_kernels():
++            from spark_ds41.sampling import tilelang_structured
++
++            tilelang_structured.apply_grammar_bitmask(
++                logits,
++                logits_indices,
++                input_batch.cu_num_logits,
++                input_batch.input_ids if num_invalid_spec_tokens else None,
++                input_batch.logits_indices if num_invalid_spec_tokens else None,
++                bitmask,
++                self.mask_stride,
++            )
++        else:
++            vocab_size = logits.shape[-1]
++            grid = lambda meta: (
++                num_masks,
++                triton.cdiv(vocab_size, meta["BLOCK_SIZE"]),
++            )
++            _apply_grammar_bitmask_kernel[grid](
++                logits,
++                logits.stride(0),
++                logits_indices,
++                input_batch.cu_num_logits,
++                bitmask,
++                bitmask.stride(0),
++                vocab_size,
++                MASK_STRIDE=self.mask_stride,
++            )
+ 
+ 
+ # Adapted from
+diff --git a/vllm/v1/worker/gpu/warmup.py b/vllm/v1/worker/gpu/warmup.py
+index 7f85b19d6..edb63fb04 100644
+--- a/vllm/v1/worker/gpu/warmup.py
++++ b/vllm/v1/worker/gpu/warmup.py
+@@ -95,7 +95,11 @@ def _warmup_block_counter(
+     num_lookahead_tokens = vllm_config.num_lookahead_tokens
+     max_model_len = model_runner.max_model_len
+     max_encoder_len = getattr(model_runner.model_state, "max_encoder_len", 0)
+-    dcp_world_size = vllm_config.parallel_config.decode_context_parallel_size
++    dcp_world_size = getattr(
++        getattr(vllm_config, "parallel_config", None),
++        "decode_context_parallel_size",
++        1,
++    )
+ 
+     def block_count(num_tokens: int, group: KVCacheGroup) -> int:
+         return _reserved_block_count(
+@@ -114,17 +118,29 @@ def _warmup_block_counter(
+ def _num_draft_slots(model_runner: GPUModelRunner) -> int:
+     """Token budget the scheduler reserves per request for drafting."""
+     spec_config = model_runner.speculative_config
+-    return spec_config.max_num_new_slots_for_drafting if spec_config is not None else 0
++    return (
++        getattr(spec_config, "max_num_new_slots_for_drafting", 0)
++        if spec_config is not None
++        else 0
++    )
+ 
+ 
+ def _cap_num_warmup_reqs(
+     model_runner: GPUModelRunner, num_reqs: int, num_tokens_per_req: int
+ ) -> int:
+     """Limit synthetic requests to the scheduler's token budget."""
++    num_draft_slots = _num_draft_slots(model_runner)
++    max_num_tokens = getattr(
++        model_runner,
++        "max_num_tokens",
++        getattr(
++            getattr(model_runner, "scheduler_config", None),
++            "max_num_batched_tokens",
++            num_reqs * (num_tokens_per_req + num_draft_slots),
++        ),
++    )
+     return min(
+-        num_reqs,
+-        model_runner.max_num_tokens
+-        // (num_tokens_per_req + _num_draft_slots(model_runner)),
++        num_reqs, max_num_tokens // (num_tokens_per_req + num_draft_slots)
+     )
+ 
+ 
+@@ -231,6 +247,11 @@ def _pack_prefill_lens(num_tokens: int, num_prompts: int, max_len: int) -> list[
+     ]
+ 
+ 
++def _sink_draft_zero(model_runner: GPUModelRunner) -> bool:
++    sink = getattr(model_runner, "sink", None)
++    return sink is not None and sink.rejection
++
++
+ def run_mixed_prefill_decode_warmup(
+     model_runner: GPUModelRunner,
+     worker_execute_model: Callable[[SchedulerOutput], Any],
+@@ -415,7 +436,12 @@ def run_mixed_prefill_decode_warmup(
+     mixed_output.num_scheduled_tokens = dict.fromkeys(
+         decode_req_ids, decode_scheduled_tokens
+     )
+-    if num_spec_steps:
++    if with_decode and _sink_draft_zero(model_runner):
++        mixed_output.scheduled_spec_decode_tokens = {
++            req_id: [0] * decode_scheduled_tokens for req_id in decode_req_ids
++        }
++        mixed_output.sink_draft_zero_req_ids = set(decode_req_ids)
++    elif num_spec_steps:
+         mixed_output.scheduled_spec_decode_tokens = {
+             req_id: [0] * num_spec_steps for req_id in decode_req_ids
+         }
+@@ -638,29 +664,53 @@ def warmup_kernels(
+     model_runner: GPUModelRunner,
+     worker_execute_model: Callable[[SchedulerOutput], Any],
+     worker_sample_tokens: Callable[[GrammarOutput | None], Any],
++    *,
++    post_capture: bool = False,
+ ) -> None:
+     """Run scheduler-realistic prefill and decode steps to JIT compile kernels.
+ 
+     We must call the provided worker's execute_model for pipeline parallel
+     coordination.
+     """
+-    with _fixed_draft_counts(model_runner):
+-        _warmup_kernels(model_runner, worker_execute_model, worker_sample_tokens)
+-        # All PP ranks must run the same forwards to match sends and receives.
+-        if model_runner.speculative_config is not None:
+-            # Greedy batches skip logits processing, so rejection kernels
+-            # also see model-dtype logits instead of FP32.
+-            _warmup_kernels(
+-                model_runner, worker_execute_model, worker_sample_tokens, greedy=True
+-            )
+-    adaptive_verification = model_runner.adaptive_verification
+-    if adaptive_verification is not None:
+-        adaptive_verification.warmup_budget_kernel()
+-    acceptance_estimator = getattr(
+-        model_runner.speculator, "acceptance_estimator", None
+-    )
+-    if acceptance_estimator is not None:
+-        acceptance_estimator.warmup()
++    sink = getattr(model_runner, "sink", None)
++    if sink is not None:
++        sink.warming = True
++    try:
++        with _fixed_draft_counts(model_runner):
++            if post_capture:
++                _warmup_kernels(
++                    model_runner,
++                    worker_execute_model,
++                    worker_sample_tokens,
++                    post_capture=True,
++                )
++            else:
++                _warmup_kernels(
++                    model_runner,
++                    worker_execute_model,
++                    worker_sample_tokens,
++                )
++                if model_runner.speculative_config is not None:
++                    _warmup_kernels(
++                        model_runner,
++                        worker_execute_model,
++                        worker_sample_tokens,
++                        greedy=True,
++                    )
++    finally:
++        if sink is not None:
++            sink.end_warmup()
++    if not post_capture:
++        adaptive_verification = model_runner.adaptive_verification
++        if adaptive_verification is not None and hasattr(
++            adaptive_verification, "warmup_budget_kernel"
++        ):
++            adaptive_verification.warmup_budget_kernel()
++        acceptance_estimator = getattr(
++            model_runner.speculator, "acceptance_estimator", None
++        )
++        if acceptance_estimator is not None:
++            acceptance_estimator.warmup()
+ 
+ 
+ def _warmup_kernels(
+@@ -668,11 +718,16 @@ def _warmup_kernels(
+     worker_execute_model: Callable[[SchedulerOutput], Any],
+     worker_sample_tokens: Callable[[GrammarOutput | None], Any],
+     greedy: bool = False,
++    post_capture: bool = False,
+ ) -> None:
+     if model_runner.vllm_config.is_mm_encoder_only:
+         return
+ 
+-    num_spec_steps = model_runner.vllm_config.num_scheduled_spec_tokens
++    num_spec_steps = getattr(
++        model_runner.vllm_config,
++        "num_scheduled_spec_tokens",
++        getattr(model_runner, "num_speculative_steps", 0),
++    )
+     decode_query_len = model_runner.decode_query_len
+     # Use decode_query_len + 1 tokens so the prefill batch's per-request query
+     # length exceeds decode_query_len, preventing it from being misclassified as
+@@ -745,7 +800,7 @@ def _warmup_kernels(
+ 
+     # The KV-block zeroing kernel is driven by the scheduler's
+     # new_block_ids_to_zero, so none of the steps below reach it.
+-    if model_runner.kv_block_zeroer is not None:
++    if not post_capture and model_runner.kv_block_zeroer is not None:
+         model_runner.kv_block_zeroer.warmup(model_runner.kv_cache_config.num_blocks)
+ 
+     # Step 1: Prefill all requests with 1 + decode_query_len prompt tokens each.
+@@ -778,7 +833,7 @@ def _warmup_kernels(
+         # Warm up sampler and perform a decode step for non-pooling models.
+ 
+         grammar_output = None
+-        if model_runner.is_last_pp_rank:
++        if not post_capture and model_runner.is_last_pp_rank:
+             # Build a GrammarOutput to exercise the structured output bitmask
+             # kernel during the prefill step.
+             vocab_size = model_runner.model_config.get_vocab_size()
+@@ -797,6 +852,10 @@ def _warmup_kernels(
+         # Per-request state carried across the decode steps.
+         req_computed = [prompt_len] * num_reqs
+         req_blocks = [list(prefill_block_counts) for _ in range(num_reqs)]
++        draft_zero = _sink_draft_zero(model_runner)
++        uniform_query_len = getattr(
++            model_runner, "uniform_decode_query_len", decode_query_len
++        )
+ 
+         def _run_decode_step(indices: list[int], spec_flags: list[bool]) -> None:
+             """Decode `indices`, spec-decoding the ones flagged in `spec_flags`."""
+@@ -808,8 +867,9 @@ def _warmup_kernels(
+ 
+             step_num_scheduled_tokens: dict[str, int] = {}
+             step_spec_tokens: dict[str, list[int]] = {}
+-            for i, use_spec in zip(indices, spec_flags):
+-                num_tokens = decode_query_len if use_spec else 1
++            for position, (i, use_spec) in enumerate(zip(indices, spec_flags)):
++                query_len = decode_query_len if position == 0 else uniform_query_len
++                num_tokens = query_len if use_spec else 1
+                 after = req_computed[i] + num_tokens
+                 deltas = [
+                     block_count(after, spec) - held
+@@ -822,12 +882,18 @@ def _warmup_kernels(
+                     held + delta for held, delta in zip(req_blocks[i], deltas)
+                 ]
+                 step_num_scheduled_tokens[req_ids[i]] = num_tokens
+-                if use_spec:
+-                    step_spec_tokens[req_ids[i]] = [0] * num_spec_steps
++                if draft_zero:
++                    step_spec_tokens[req_ids[i]] = [0] * num_tokens
++                elif use_spec:
++                    step_spec_tokens[req_ids[i]] = [0] * (
++                        query_len - decode_query_len + num_spec_steps
++                    )
+ 
+             decode_output = SchedulerOutput.make_empty()
+             decode_output.num_spec_tokens_to_schedule = num_spec_steps
+             decode_output.scheduled_cached_reqs = cached_req_data
++            if draft_zero:
++                decode_output.sink_draft_zero_req_ids = {req_ids[i] for i in indices}
+             decode_output.num_scheduled_tokens = step_num_scheduled_tokens
+             decode_output.scheduled_spec_decode_tokens = step_spec_tokens
+             decode_output.total_num_scheduled_tokens = sum(
+@@ -837,8 +903,8 @@ def _warmup_kernels(
+             worker_execute_model(decode_output)
+             worker_sample_tokens(None)
+ 
+-            for i, use_spec in zip(indices, spec_flags):
+-                req_computed[i] += decode_query_len if use_spec else 1
++            for i in indices:
++                req_computed[i] += step_num_scheduled_tokens[req_ids[i]]
+ 
+         all_indices = list(range(num_reqs))
+         use_spec_decode = num_spec_steps > 0
+@@ -857,12 +923,13 @@ def _warmup_kernels(
+                 # Exercise the model paths that split a batch by whether each
+                 # request received draft tokens.
+                 decode_steps.append(([0, 1], [False, False]))
+-        if num_reqs > 1:
+-            decode_steps.append(([0], [use_spec_decode]))
+-            if use_spec_decode:
++        if not post_capture:
++            if num_reqs > 1:
++                decode_steps.append(([0], [use_spec_decode]))
++                if use_spec_decode:
++                    decode_steps.append(([0], [False]))
++            elif use_spec_decode:
+                 decode_steps.append(([0], [False]))
+-        elif use_spec_decode:
+-            decode_steps.append(([0], [False]))
+ 
+         for step_indices, step_spec_flags in decode_steps:
+             _run_decode_step(step_indices, step_spec_flags)
+@@ -875,6 +942,6 @@ def _warmup_kernels(
+         # Reset state for drafters that learn across requests.
+         model_runner.speculator.reset_state()
+     model_runner.kv_connector.set_disabled(False)
+-    if model_runner.kv_block_zeroer is not None:
++    if not post_capture and model_runner.kv_block_zeroer is not None:
+         model_runner.kv_block_zeroer.zero_block_ids([0])
+     torch.accelerator.synchronize()

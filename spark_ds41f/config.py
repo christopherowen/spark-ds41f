@@ -379,7 +379,10 @@ def transfer_target(nodes: dict, node: dict) -> str:
     return f"{nodes['ssh_user']}@{host}"
 
 
-SSH_CONTROL_DIR = Path(tempfile.gettempdir()) / f"spark-ssh-{os.getuid()}"
+_TMP_BASE = Path(tempfile.gettempdir())
+if len(str(_TMP_BASE)) > 24 and Path("/tmp").is_dir():
+    _TMP_BASE = Path("/tmp")
+SSH_CONTROL_DIR = _TMP_BASE / f"spark-ssh-{os.getuid()}"
 
 
 def ssh_options() -> list[str]:
@@ -642,6 +645,146 @@ def node_glp_problems(cluster: dict, nodes: dict, node: dict) -> list[str]:
                 f"{cluster['glp']['sha256']}; remove it and {fix}"]
     # Every rank holds the same image and file, so the head's reader speaks for all.
     return glp_reader_problems(cluster, nodes, node, path) if node.get("head") else []
+
+
+LOOP_FIELDS = {
+    "repo": re.compile(r"[\w.-]+/[\w.-]+"),
+    "revision": re.compile(r"[0-9a-f]{40}"),
+    "subdir": re.compile(r"[\w./-]+"),
+}
+_SHA256_RE = re.compile(r"[0-9a-f]{64}")
+_REL_FILE_RE = re.compile(r"(?!.*/\.\.(?:/|$))(?!\.\.(?:/|$))[\w./-]+")
+
+LOOP_READER = ["python3", "-m", "spark_ds41.model.loop", cluster_recipe.LOOP_TARGET]
+LOOP_READER_TIMEOUT = "120s"
+
+_NODE_LOOP_CHECK = """
+import hashlib, json, os, sys
+root = sys.argv[1]
+expected = json.loads(sys.argv[2])
+if not os.path.isdir(root):
+    print(json.dumps({"missing_dir": root})); raise SystemExit(0)
+missing = []
+mismatched = {}
+for rel, wanted in sorted(expected.items()):
+    p = os.path.join(root, rel)
+    if not os.path.isfile(p):
+        missing.append(rel)
+        continue
+    d = hashlib.sha256()
+    with open(p, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            d.update(chunk)
+    got = d.hexdigest()
+    if got != wanted:
+        mismatched[rel] = got
+print(json.dumps({"missing": missing, "mismatched": mismatched}))
+"""
+
+
+def loop_problems(cluster: dict) -> list[str]:
+    """Validate the profile's ``loop`` block and ensure loop env vars are not set ad-hoc."""
+    loop = cluster.get("loop")
+    environment = cluster.get("environment", {})
+    loop_vars = (cluster_recipe.LOOP_DIR, cluster_recipe.LOOP_MODEL)
+    if not loop:
+        written = [key for key in loop_vars if key in environment]
+        return [f"{', '.join(written)} set without a loop block, which configures the loop endpoint"] if written else []
+    problems = [
+        f"loop.{key} is {loop.get(key)!r}, not a valid {key} (docs/setup.md, section 5)"
+        for key, pattern in LOOP_FIELDS.items()
+        if not pattern.fullmatch(str(loop.get(key, "")))
+    ]
+    files = loop.get("files")
+    if not isinstance(files, dict) or not files:
+        problems.append("loop.files must be a non-empty mapping of relative paths to sha256 digests")
+    else:
+        for rel, digest in sorted(files.items()):
+            if not isinstance(rel, str) or rel.startswith("/") or not _REL_FILE_RE.fullmatch(rel):
+                problems.append(f"loop.files key {rel!r} is not a clean relative file path")
+            if not isinstance(digest, str) or not _SHA256_RE.fullmatch(digest):
+                problems.append(f"loop.files[{rel!r}] is {digest!r}, not a sha256")
+    name, names = loop.get("served_model_name"), served_model_names(cluster)
+    if not name or names.count(name) != 1 or names.index(name) == 0:
+        problems.append(
+            f"loop.served_model_name {name!r} must be served once, after the stock name "
+            f"(--served-model-name {' '.join(names)}): the first is the stock model every tool "
+            "and probe uses"
+        )
+    if cluster.get("glp") and name == cluster["glp"].get("served_model_name"):
+        problems.append(f"loop.served_model_name {name!r} must differ from glp.served_model_name")
+    return problems
+
+
+def loop_reader_command(cluster: dict, path: str) -> list[str]:
+    cmd = [
+        "docker", "run", "--rm", "--pull=never", "--network=none",
+        "--entrypoint=/usr/bin/timeout",
+        "--volume", f"{path}:{cluster_recipe.LOOP_TARGET}:ro",
+        cluster["container"]["image"],
+        "--signal=TERM", "--kill-after=10s", LOOP_READER_TIMEOUT, *LOOP_READER,
+    ]
+    return cmd
+
+
+def loop_reader_problems(cluster: dict, nodes: dict, node: dict, path: str) -> list[str]:
+    image = cluster["container"]["image"]
+    result = run_ssh(nodes, node, *loop_reader_command(cluster, path))
+    if result.returncode == 0:
+        return []
+    detail = result.stderr.strip() or result.stdout.strip()
+    lines = detail.splitlines() or [f"exit status {result.returncode}"]
+    first, last = lines[0], lines[-1]
+    if (result.returncode == 125 and "no such image" in detail.lower()) or "docker.sock" in detail:
+        return []
+    if result.returncode == 255:
+        return [f"{node['name']}: cannot check the loop adapter directory with {image}'s reader: {first}"]
+    if result.returncode in (125, 126, 127):
+        return [f"{node['name']}: cannot run {image}'s loop reader: {first}"]
+    if result.returncode == 124:
+        return [f"{node['name']}: {image}'s loop reader did not finish within {LOOP_READER_TIMEOUT}"]
+    return [
+        f"{node['name']}: {image} cannot read the loop adapter directory {path}: {last}; "
+        "pin an adapter checkpoint this image reads, or an image that reads this one"
+    ]
+
+
+def node_loop_problems(cluster: dict, nodes: dict, node: dict, loop_override: dict | None = None) -> list[str]:
+    """Verify the ``loop`` adapter directory and all pinned file sha256 digests on one node."""
+    effective = {"loop": loop_override} if loop_override is not None else cluster
+    source = cluster_recipe.loop_dir(effective)
+    if source is None:
+        return []
+    loop = effective["loop"]
+    path = host_path(cluster, source)
+    expected_json = json.dumps(loop["files"], sort_keys=True)
+    result = run_ssh(nodes, node, "python3", "-c", _NODE_LOOP_CHECK, path, expected_json)
+    if result.returncode == 255:
+        return [f"{node['name']}: cannot check the loop adapter directory: {result.stderr.strip()}"]
+    fix = f"run {cluster_recipe.loop_download(effective)} (docs/setup.md, section 5)"
+    try:
+        report = json.loads(result.stdout.strip())
+    except ValueError:
+        return [
+            f"{node['name']}: cannot inspect the loop adapter directory at {path}: "
+            f"{result.stderr.strip() or result.stdout.strip()}"
+        ]
+    if "missing_dir" in report:
+        return [f"{node['name']}: loop adapter directory is missing: {path}; {fix}"]
+    problems: list[str] = []
+    if report.get("missing"):
+        problems.append(
+            f"{node['name']}: loop adapter directory {path} is missing {', '.join(report['missing'])}; {fix}"
+        )
+    for rel, got in sorted((report.get("mismatched") or {}).items()):
+        wanted = loop["files"][rel]
+        problems.append(
+            f"{node['name']}: loop adapter file {path}/{rel} has sha256 {got}, not loop.files[{rel!r}] "
+            f"{wanted}; remove it and {fix}"
+        )
+    if problems or loop_override is not None or not node.get("head"):
+        return problems
+    return loop_reader_problems(cluster, nodes, node, path)
 
 
 DRAFTER_PATTERNS = {

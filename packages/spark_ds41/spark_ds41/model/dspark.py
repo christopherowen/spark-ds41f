@@ -56,8 +56,8 @@ from vllm.v1.worker.gpu.cudagraph_utils import (
     dense_varlen_decode_shapes,
 )
 
-from spark_ds41.model import kernels, l2_prefetch
-from spark_ds41.tilelang import columns, dspark_context, prepare
+from spark_ds41.model import kernels, l2_prefetch, loop as loop_mod
+from spark_ds41.tilelang import columns, dspark_context, loop as tilelang_loop, prepare
 from spark_ds41.model.model import (
     DeepseekV4DecoderLayer,
     _linear_scale_param_name,
@@ -294,6 +294,10 @@ class DSparkContextCudaGraphs:
         )
 
     def can_run(self, num_tokens: int) -> bool:
+        get_rt = getattr(self.model, "_get_loop_runtime", None)
+        loop_rt = get_rt() if callable(get_rt) else loop_mod.get_active_loop_runtime()
+        if loop_rt is not None and getattr(loop_rt, "step_active", False):
+            return False
         desc = self.manager.dispatch(1, num_tokens, None, 0)
         return desc in self.manager.graphs
 
@@ -412,8 +416,15 @@ class DSparkDeepseekV4Model(nn.Module):
         main_proj_cls = (
             _PaddedColumnParallelLinear if main_proj_tp else ReplicatedLinear
         )
+        self._main_proj_tp = main_proj_tp
+        self._main_proj_cls = main_proj_cls
+        self._main_proj_input_size = config.hidden_size * len(self.target_layer_ids)
+        self._main_proj_prefix = maybe_prefix(prefix, "loop_main_proj")
+        self._quant_config = vllm_config.quant_config
+        self.loop_main_proj: nn.Module | None = None
+        self._loop_runtime: loop_mod.LoopRuntime | None = None
         self.main_proj = main_proj_cls(
-            config.hidden_size * len(self.target_layer_ids),
+            self._main_proj_input_size,
             config.hidden_size,
             bias=False,
             return_bias=False,
@@ -576,6 +587,97 @@ class DSparkDeepseekV4Model(nn.Module):
             prepare.declare(warm=lambda: _warm_casts(self.hidden_size))
         elif hasattr(self.main_norm, "with_cast"):
             self.main_norm.with_cast = False
+        if getattr(self, "loop_main_proj", None) is not None:
+            hidden_size = self.hidden_size
+            prepare.declare(
+                lambda: [
+                    prepare.call(
+                        tilelang_loop.loop_row_select_kernel,
+                        "bfloat16",
+                        hidden_size,
+                        True,
+                    )
+                ]
+            )
+
+    def _get_loop_runtime(self) -> loop_mod.LoopRuntime | None:
+        rt = getattr(self, "_loop_runtime", None)
+        if rt is not None:
+            return rt
+        return loop_mod.get_active_loop_runtime()
+
+    def bind_loop_main_proj(
+        self,
+        linear_scale_name: str = "weight_scale_inv",
+        folded_tensors: dict[str, torch.Tensor] | None = None,
+    ) -> nn.Module | None:
+        """Instantiate and load a separate ``self.loop_main_proj`` when a folded
+        ``mtp.0.main_proj`` FP8 checkpoint is present, never mutating ``self.main_proj``."""
+        if folded_tensors is None:
+            folded_tensors = loop_mod.load_optional_mtp_folded_fp8(logger=logger)
+        if folded_tensors is None:
+            return None
+        w_fp8 = folded_tensors.get("mtp.0.main_proj.weight")
+        s_e8m0 = folded_tensors.get("mtp.0.main_proj.scale")
+        if w_fp8 is None or s_e8m0 is None:
+            return None
+        expected_w = (self.hidden_size, self._main_proj_input_size)
+        expected_s = (self.hidden_size // 32, self._main_proj_input_size // 32)
+        if tuple(w_fp8.shape) != expected_w:
+            raise ValueError(
+                f"mtp.0.main_proj.weight shape {tuple(w_fp8.shape)} != {expected_w}"
+            )
+        if tuple(s_e8m0.shape) != expected_s:
+            raise ValueError(
+                f"mtp.0.main_proj.scale shape {tuple(s_e8m0.shape)} != {expected_s}"
+            )
+        device = self.main_proj.weight.device
+        with torch.device(device):
+            loop_proj = self._main_proj_cls(
+                self._main_proj_input_size,
+                self.hidden_size,
+                bias=False,
+                return_bias=False,
+                quant_config=self._quant_config,
+                prefix=self._main_proj_prefix,
+                **({"gather_output": True} if self._main_proj_tp else {}),
+            )
+        scale_param = getattr(loop_proj, linear_scale_name, None)
+        if scale_param is None:
+            scale_param = getattr(loop_proj, "weight_scale_inv", None)
+        if scale_param is None:
+            scale_param = getattr(loop_proj, "weight_scale", None)
+        if scale_param is None:
+            raise RuntimeError(
+                f"loop_main_proj missing scale parameter ({linear_scale_name!r})"
+            )
+        # Zero padded rows/blocks (e.g. TP=3 1728 rows / 54 blocks) before loading.
+        loop_proj.weight.data.view(torch.uint8).zero_()
+        scale_param.data.view(torch.uint8).zero_()
+        if w_fp8.dtype != loop_proj.weight.dtype:
+            w_fp8 = w_fp8.to(loop_proj.weight.dtype)
+        if s_e8m0.dtype != scale_param.dtype:
+            if (
+                s_e8m0.dtype == torch.uint8
+                and scale_param.dtype == torch.float8_e8m0fnu
+            ):
+                s_e8m0 = s_e8m0.view(torch.float8_e8m0fnu)
+            elif (
+                s_e8m0.dtype == torch.float8_e8m0fnu
+                and scale_param.dtype == torch.uint8
+            ):
+                s_e8m0 = s_e8m0.view(torch.uint8)
+            else:
+                s_e8m0 = s_e8m0.to(scale_param.dtype)
+        w_loader = getattr(loop_proj.weight, "weight_loader", default_weight_loader)
+        s_loader = getattr(scale_param, "weight_loader", default_weight_loader)
+        w_loader(loop_proj.weight, w_fp8)
+        s_loader(scale_param, s_e8m0)
+        qm = getattr(loop_proj, "quant_method", None)
+        if qm is not None and hasattr(qm, "process_weights_after_loading"):
+            qm.process_weights_after_loading(loop_proj)
+        self.loop_main_proj = loop_proj
+        return loop_proj
 
     def embed_input_ids(self, input_ids: torch.Tensor) -> torch.Tensor:
         assert self.embed_tokens is not None
@@ -591,7 +693,38 @@ class DSparkDeepseekV4Model(nn.Module):
         the context KV projections read a producer's MXFP8 cast, ``main_norm``
         also emits ``main_x``'s MXFP8 cast in the same launch.
         """
-        projected = self.main_proj(aux_hidden_states)
+        loop_rt = self._get_loop_runtime()
+        if (
+            getattr(self, "loop_main_proj", None) is None
+            or loop_rt is None
+            or not getattr(loop_rt, "step_active", False)
+        ):
+            projected = self.main_proj(aux_hidden_states)
+        elif getattr(loop_rt, "step_all_loop", False):
+            projected = self.loop_main_proj(aux_hidden_states)
+        else:
+            rows = aux_hidden_states.shape[0]
+            try_mxfp8 = getattr(kernels, "try_provided_mxfp8", None)
+            shared_cast = (
+                try_mxfp8(aux_hidden_states) if callable(try_mxfp8) else None
+            )
+            if (
+                shared_cast is None
+                and aux_hidden_states.is_cuda
+                and aux_hidden_states.dtype == torch.bfloat16
+                and _casts_main_proj_input(self)
+            ):
+                shared_cast = kernels.cast_mxfp8(aux_hidden_states)
+            if shared_cast is not None:
+                with kernels.mxfp8_inputs(shared_cast):
+                    base_proj = self.main_proj(aux_hidden_states)
+                    loop_proj = self.loop_main_proj(aux_hidden_states)
+            else:
+                base_proj = self.main_proj(aux_hidden_states)
+                loop_proj = self.loop_main_proj(aux_hidden_states)
+            projected = tilelang_loop.loop_row_select_bf16(
+                base_proj, loop_proj, loop_rt.step_rows(rows)
+            )
         if _casts_context_main_x(self) and hasattr(
             self.main_norm, "forward_with_cast"
         ):
@@ -841,6 +974,9 @@ class DSparkDeepseekV4ForCausalLM(nn.Module):
 
     def embed_input_ids(self, input_ids: torch.Tensor) -> torch.Tensor:
         return self.model.embed_input_ids(input_ids)
+
+    def _get_loop_runtime(self) -> loop_mod.LoopRuntime | None:
+        return self.model._get_loop_runtime()
 
     def combine_hidden_states(
         self, aux_hidden_states: torch.Tensor, out: torch.Tensor | None = None
@@ -1408,6 +1544,7 @@ class DSparkDeepseekV4ForCausalLM(nn.Module):
             first_layer.hc_attn_fn_broadcast = broadcast
         else:
             first_layer.hc_attn_fn_broadcast.copy_(broadcast)
+        self.model.bind_loop_main_proj(self.linear_scale_name)
         from spark_ds41.expert_slots import GlobalExpertSlotPool
 
         pool = GlobalExpertSlotPool.get_active_pool()

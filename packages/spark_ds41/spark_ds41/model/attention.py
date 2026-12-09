@@ -660,6 +660,13 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
             window=self.window_size,
             draft=self.is_draft,
         )
+        self._base_swa_cache_layer = self.swa_cache_layer
+        self.pass_swa_caches = nn.ModuleList()
+        self._loop_adapted = False
+        self._loop_needs_bf16_wo_a = False
+        self._dsv41_lora_active = False
+        self._dsv41_lora = None
+        self._dsv41_loop_runtime = None
         self.compressor = (
             DeepseekCompressor(
                 vllm_config,
@@ -821,9 +828,27 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
         if declare_wo is not None:
             declare_wo()
 
+    def register_loop_swa_caches(self, vllm_config, num_passes: int) -> None:
+        """Register isolated per-pass SWA caches when multi-pass loop mode is active."""
+        if num_passes <= 1:
+            self.pass_swa_caches = nn.ModuleList()
+            return
+        self.pass_swa_caches = nn.ModuleList(
+            [
+                _Cache(
+                    vllm_config,
+                    f"{self.prefix}.swa_cache.pass{p}",
+                    kind="swa",
+                    window=self.window_size,
+                    draft=self.is_draft,
+                )
+                for p in range(1, num_passes)
+            ]
+        )
+
     def _owned_caches(self) -> list:
         """The cache layers this layer allocates: one per KV-cache group it joins."""
-        caches = [self.swa_cache_layer]
+        caches = [self._base_swa_cache_layer, *self.pass_swa_caches]
         if self.is_kv_source:
             caches.append(self)
         if self.indexer is not None and self.indexer.owns_k:
@@ -1725,6 +1750,27 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
             with kernels.mxfp8_inputs(gathered):
                 qr_kv, _ = self.fused_wqa_wkv(hidden_states)
             del gathered
+            if self._dsv41_lora_active:
+                loop_rt = self._dsv41_loop_runtime
+                lora = (
+                    self._dsv41_lora
+                    if (loop_rt is not None and loop_rt.step_active)
+                    else None
+                )
+                if lora is not None and (
+                    lora.wqakv is not None
+                    or lora.wq_a is not None
+                    or lora.wkv is not None
+                ):
+                    from spark_ds41.model.loop import apply_wqa_wkv_lora_inplace
+
+                    apply_wqa_wkv_lora_inplace(
+                        hidden_states,
+                        qr_kv,
+                        self.q_lora_rank,
+                        lora,
+                        loop_rt.current_rows(rows),
+                    )
             front = self._front(qr_kv, positions)
             if front is None:
                 if getattr(self, "n_local_heads", 1) > 0:
@@ -1780,7 +1826,25 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
             q = None
         elif self.n_local_heads > 0:
             with kernels.mxfp8_inputs(q_cast):
-                q = self.wq_b(qr).view(rows, self.n_local_heads, 512)
+                q_proj = self.wq_b(qr)
+            if self._dsv41_lora_active:
+                loop_rt = self._dsv41_loop_runtime
+                lora = (
+                    self._dsv41_lora
+                    if (loop_rt is not None and loop_rt.step_active)
+                    else None
+                )
+                if lora is not None and lora.wq_b is not None:
+                    from spark_ds41.model.loop import apply_bf16_lora_inplace
+
+                    apply_bf16_lora_inplace(
+                        qr,
+                        lora.wq_b[0],
+                        lora.wq_b[1],
+                        loop_rt.current_rows(rows),
+                        q_proj,
+                    )
+            q = q_proj.view(rows, self.n_local_heads, 512)
         else:
             q = torch.empty((rows, 0, 512), dtype=qr.dtype, device=qr.device)
         if not defer_q:
@@ -2814,7 +2878,10 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
         # The checkpoint tensors in place, no packing.
         self.wo_a.o_lora_rank = rank
         self._wo_projection_weights = TileLangWOProjection(
-            self.wo_a, self.wo_b, groups=groups
+            self.wo_a,
+            self.wo_b,
+            groups=groups,
+            enable_bf16_wo_a=bool(getattr(self, "_loop_needs_bf16_wo_a", False)),
         )
         enable_sp = getattr(self._wo_projection_weights, "enable_sp", None)
         if enable_sp is not None:
@@ -2853,7 +2920,21 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
                 then=then,
             )
         local = torch.empty((rows, hidden), dtype=torch.bfloat16, device=o.device)
-        self._wo_projection_weights(o, local)
+        if self._dsv41_lora_active:
+            loop_rt = self._dsv41_loop_runtime
+            lora = (
+                self._dsv41_lora
+                if (loop_rt is not None and loop_rt.step_active)
+                else None
+            )
+            if lora is not None and (lora.wo_a is not None or lora.wo_b is not None):
+                self._wo_projection_weights.project_with_lora(
+                    o, local, lora, loop_rt.current_rows(rows)
+                )
+            else:
+                self._wo_projection_weights(o, local)
+        else:
+            self._wo_projection_weights(o, local)
         l2_prefetch.issue(self._l2pf_ffn, rows)
         if get_tensor_model_parallel_world_size() > 1:
             local = get_tp_group().all_reduce(local)

@@ -1,0 +1,45 @@
+{
+  "notes": "candidate-82 at tp2-direct: vLLM 0.35 cu135-nightly f07ca06331e1 + 18 seam patches + packages/spark_ds41 + AC7.1 loop endpoint + 1209 TTFT/TPOT fixes",
+  "extends": {
+    "config": "releases/spark-ds41f-1209/cluster.json",
+    "shape": "tp2-direct"
+  },
+  "set": {
+    "container": {
+      "image": "spark-ds41f:candidate-82",
+      "expected_labels": {
+        "local.spark-ds41f.vllm.tree": "aaa0eb204c39193a230a863d79192aeca3fa1b06",
+        "local.spark-ds41f.nccl.tree": "bae6b6ad4d6c885814fc36115821dbd5232c4217",
+        "local.spark-ds41f.tilelang.tree": "272ad5cae8234df9ceaacb93f93c8fb575510c34",
+        "local.spark-ds41f.tile_kernels.tree": "cb2fa41c8af290204c81c547ed678ebf957cca53",
+        "local.spark-ds41f.sparknet.tree": "c30a397d4977cb7fa29860cfe3d8e8baacf871e9",
+        "local.spark-ds41f.spark_ds41.tree": "f8dfa82edd77e4725e9b09fab8265711f6da88a940788da1f4ce1b5c3b8acddf"
+      }
+    },
+    "upstreams_config": "experiments/2026-10-26-spark-ds41f-candidate/candidate-82/upstreams.lock.json",
+    "loop": {
+      "served_model_name": "loop",
+      "repo": "JordiHugging/spark-ds41f-loop-adapter",
+      "revision": "59d1f9efeefef075a6047a90985b0b0ae3624ce0",
+      "subdir": "checkpoints/adapter-candidate-7.1",
+      "depth": 2,
+      "anchor_only": true,
+      "anchor_1pass": true,
+      "cd_omega": 0.0,
+      "files": {
+        "loop.json": "5358d5b77f48c5a16763402ce8f46f41f7dc578805174d3eb2a73431aa672287",
+        "entry.safetensors": "3a710fd0a83e210d392aa8a5b6fba40a7543dc1c62b5b543507b75c3b82fbcfc",
+        "core/adapter_config.json": "b7b60b3cc54e6f00d9aff3854f535fd3b8f042ef8d2e1c7143a6508a77847bef",
+        "core/adapter.safetensors": "b05d100e79924dd3c021d1c8dba98bb3cf9991bec007a41e56178fd47d800726",
+        "coda/adapter_config.json": "ccf8fe22bccb8ab7ac5e20c2464fe8c62fcbeeac77099109c28913e8feca178d",
+        "coda/adapter.safetensors": "4183f18f35d3c0b254098db58df64851962fb27acaad5d6163e1921abb68afd4",
+        "mtp_main_proj_folded_fp8_t2.safetensors": "cb610c3bbab9fa6c1e444e243ec24d8fe200269a78e6ca51fe7af446822e71ee"
+      },
+      "notes": "AC7.1 loop adapter for DeepSeek-V4.1-Flash-1017 (r=64, entry=128, L24-35 core + L36-37 coda + folded DSpark main_proj) in 1-Pass Anchor-Only mode; stock and weightless beside it are unchanged."
+    }
+  },
+  "unset": [
+    "environment.VLLM_IDLE_BURST_QUIET_MS",
+    "environment.VLLM_USE_V2_MODEL_RUNNER"
+  ]
+}

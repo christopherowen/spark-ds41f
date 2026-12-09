@@ -282,6 +282,7 @@ def test_aux_efficiency_cores_parks_x925_cluster0_with_nccl_proxy_cpuset(
 
     monkeypatch.setenv("NCCL_PROXY_CPUSET", "0-4")
     monkeypatch.setenv("VLLM_ROCE_AUX_EFFICIENCY_CORES", "1")
+    monkeypatch.delenv("VLLM_DS41_EXPERT_SLOTS", raising=False)
     plan = cpu_affinity.partition_cpu_affinity(
         allowed={0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 15, 16, 17, 18, 19},
         sysfs_root=gb10,
@@ -290,16 +291,54 @@ def test_aux_efficiency_cores_parks_x925_cluster0_with_nccl_proxy_cpuset(
     assert plan.proxy_cpus == (19,)
     assert plan.worker_main_cpus == (18,)
     assert plan.engine_core_cpus == (17,)
-    assert plan.api_server_cpus == (15, 16)
+    # Rank-0 API server & renderer workers move to Cluster-0 X925 (6..9), leaving
+    # (5,) dedicated to engram-reader and keeping Cluster 1 L3 (15..19) isolated
+    # for EngineCore (17), Worker_TP0 (18), and sparknet-proxy (19); non-head
+    # worker ranks have no api_server so (6..9, 15..16) stay parked in C-state.
+    assert plan.api_server_cpus == (6, 7, 8, 9)
     assert plan.worker_aux_cpus == (0, 1, 2, 3, 4)
-    used = (
+    assert plan.cluster0_fast_cpus == (5, 6, 7, 8, 9)
+    worker_rank_used = (
         set(plan.proxy_cpus)
         | set(plan.worker_main_cpus)
         | set(plan.engine_core_cpus)
-        | set(plan.api_server_cpus)
         | set(plan.worker_aux_cpus)
     )
-    assert used.isdisjoint({5, 6, 7, 8, 9})
+    assert worker_rank_used.isdisjoint({5, 6, 7, 8, 9, 15, 16})
+    assert set(plan.api_server_cpus).isdisjoint({15, 16, 17, 18, 19})
+    assert set(plan.api_server_cpus).isdisjoint({5})
+
+    # Verify fresh partition_cpu_affinity with VLLM_ROCE_AUX_EFFICIENCY_CORES=1
+    # still pins engram-reader to X925 (5,), never slow A725 (0,).
+    calls: dict[int, set[int]] = {}
+    monkeypatch.setattr(
+        cpu_affinity.os,
+        "sched_getaffinity",
+        lambda pid: {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 15, 16, 17, 18, 19},
+        raising=False,
+    )
+    monkeypatch.setattr(
+        cpu_affinity.os,
+        "sched_setaffinity",
+        lambda pid, cpus: calls.__setitem__(int(pid), set(cpus)),
+        raising=False,
+    )
+    monkeypatch.delenv(cpu_affinity.ENV_ENGRAM_CPU_AFFINITY, raising=False)
+    live_plan = cpu_affinity.configure_worker_cpu_affinity(0, sysfs_root=gb10)
+    assert live_plan is not None
+    assert cpu_affinity.os.environ[cpu_affinity.ENV_ENGRAM_CPU_AFFINITY] == "5"
+    task_dir = tmp_path / "live_eff_tasks"
+    for tid, comm in [(200, "VLLM::Worker_TP"), (201, "gloo_tcp_loop"), (204, "engram-reader")]:
+        td = task_dir / str(tid)
+        td.mkdir(parents=True)
+        (td / "comm").write_text(f"{comm}\n", encoding="utf-8")
+    calls.clear()
+    cpu_affinity.apply_worker_thread_affinity(
+        live_plan, sysfs_root=gb10, task_root=task_dir, main_tid=200
+    )
+    assert calls[200] == {18}
+    assert calls[201] == {0, 1, 2, 3, 4}
+    assert calls[204] == {5}
 
 
 def test_apply_worker_thread_affinity_auto_parks_diskless_ranks_only(

@@ -156,6 +156,75 @@ def glp_line(profile: dict, missing: list[str], verified: list[str], total: int)
     return f"GLP: {name} with the pinned sha256 on {where}"
 
 
+def without_missing_loop(cluster: dict, nodes: dict) -> tuple[dict, list[str]]:
+    """The profile as it can be served here, and a warning when that is without the loop adapter."""
+    path, missing = loop_missing(cluster, nodes)
+    if not missing:
+        return cluster, []
+    return cluster_recipe.without_loop(cluster), [loop_not_installed(cluster, path, missing)]
+
+
+def loop_not_installed(cluster: dict, path: str, missing: list[str]) -> str:
+    looped = cluster["loop"]["served_model_name"]
+    others = ", ".join(name for name in served_model_names(cluster) if name != looped)
+    return Warn(
+        f"Loop adapter is not installed on {', '.join(missing)} ({path}): the cluster serves "
+        f"{others} only, and a request for {looped} is refused as an unknown model. To serve it "
+        f"too, run `bin/spark doctor --download` or on each of those nodes run "
+        f"{cluster_recipe.loop_download(cluster)} (docs/setup.md, section 5), then start again"
+    )
+
+
+def loop_missing(cluster: dict, nodes: dict) -> tuple[str, list[str]]:
+    """The ``loop`` adapter directory on a node and the nodes that lack it; none without the block."""
+    source = cluster_recipe.loop_dir(cluster)
+    if source is None or not nodes.get("nodes"):
+        return "", []
+    path = host_path(cluster, source)
+    with concurrent.futures.ThreadPoolExecutor(max_workers=len(nodes["nodes"])) as pool:
+        results = list(pool.map(lambda node: run_ssh(nodes, node, "test", "-d", path), nodes["nodes"]))
+    return path, [node["name"] for node, result in zip(nodes["nodes"], results) if result.returncode == 1]
+
+
+def engine_looped(cluster: dict, nodes: dict) -> bool:
+    """Whether every running serving container carries VLLM_DS41_LOOP_DIR."""
+    def looped(node: dict) -> bool | None:
+        result = run_ssh(nodes, node, "docker", "inspect", "--format",
+                         "{{.State.Running}} {{json .Config.Env}}", cluster["container"]["name"])
+        running, _, environment = result.stdout.strip().partition(" ")
+        if result.returncode or running != "true":
+            return None
+        try:
+            variables = json.loads(environment) or []
+        except ValueError:
+            return None
+        return any(str(variable).startswith(cluster_recipe.LOOP_DIR + "=") for variable in variables)
+
+    found = [answer for answer in map(looped, nodes["nodes"]) if answer is not None]
+    return bool(found) and all(found)
+
+
+def looped_without_dir(cluster: dict, path: str, missing: list[str]) -> str:
+    looped = cluster["loop"]["served_model_name"]
+    others = ", ".join(name for name in served_model_names(cluster) if name != looped)
+    return Warn(
+        f"Loop adapter directory is no longer on {', '.join(missing)} ({path}), and the running engine "
+        f"was started with it: the adapter is loaded and {looped} is still served beside {others}, "
+        f"so nothing is wrong with the engine. The next start would serve {others} only. To keep "
+        f"{looped}, run `bin/spark doctor --download` or on each of those nodes run "
+        f"{cluster_recipe.loop_download(cluster)} (docs/setup.md, section 5) before that start"
+    )
+
+
+def loop_line(profile: dict, missing: list[str], verified: list[str], total: int) -> str | None:
+    if not profile.get("loop") or missing or not verified:
+        return None
+    subdir = profile["loop"]["subdir"]
+    count = len(profile["loop"].get("files") or ())
+    where = f"all {total} nodes" if len(verified) == total else ", ".join(verified)
+    return f"loop: {subdir} ({count} files) with the pinned sha256 on {where}"
+
+
 def fan_control_enabled(cluster: dict) -> bool:
     """Whether the site runs the fan-floor control (host.fan_control, default true).
 
@@ -367,6 +436,8 @@ def qualified_recipe_problems(cluster: dict, nodes: dict, upstreams: dict) -> li
             # A site without the GLP file serves the stock name alone (without_missing_glp
             # says so once); the steered name and its variables are then not drift.
             ref = cluster_recipe.without_glp(ref)
+        if ref is not None and ref.get("loop") and not cluster.get("loop"):
+            ref = cluster_recipe.without_loop(ref)
         if ref is not None:
             # The socket interface names are the site's own (config/site.json), not drift.
             ignored = _RENDERED_ENV_KEYS | checked_keys | set(cluster_recipe.SITE_ENVIRONMENT_KEYS)
@@ -588,6 +659,7 @@ def local_doctor(cluster: dict, nodes: dict, upstreams: dict) -> list[str]:
         elif sha256(candidate) != wanted:
             problems.append(f"deployment artifact differs from manifest: {relative}")
     problems.extend(glp_problems(cluster))
+    problems.extend(loop_problems(cluster))
     problems.extend(drafter_problems(cluster))
     problems.extend(tracked_secret_problems())
     return problems
@@ -1707,17 +1779,27 @@ def live_doctor(cluster: dict, nodes: dict, notes: list[str] | None = None) -> l
         return site_problems
     profile = cluster
     path, missing = glp_missing(profile, nodes)
+    loop_path, missing_loop = loop_missing(profile, nodes)
     # A node without the steering file serves the stock model alone, and so does every
     # rank. An engine that was started with the file and then lost it is still the
     # steered one: it is compared with the profile it was started from, under one warning.
     steered = bool(missing) and engine_steered(profile, nodes)
+    looped = bool(missing_loop) and engine_looped(profile, nodes)
     problems: list[str] = []
+    serving = profile
     if missing:
-        cluster = cluster_recipe.without_glp(profile)
+        cluster = cluster_recipe.without_glp(cluster)
+        if not steered:
+            serving = cluster_recipe.without_glp(serving)
         problems.append((steered_without_file if steered else glp_not_installed)(profile, path, missing))
-    serving = profile if steered else cluster
+    if missing_loop:
+        cluster = cluster_recipe.without_loop(cluster)
+        if not looped:
+            serving = cluster_recipe.without_loop(serving)
+        problems.append((looped_without_dir if looped else loop_not_installed)(profile, loop_path, missing_loop))
     kernels: dict[str, tuple[str, int | None]] = {}
     glp_verified: list[str] = []
+    loop_verified: list[str] = []
     running_images = {}
     trial_path = kernel_policy_path(cluster)
     trial = json.loads(trial_path.read_text()) if trial_path.exists() else None
@@ -1777,6 +1859,10 @@ def live_doctor(cluster: dict, nodes: dict, notes: list[str] | None = None) -> l
         problems.extend(glp_problems_here)
         if not glp_problems_here and not missing:
             glp_verified.append(node["name"])
+        loop_problems_here = node_loop_problems(cluster, nodes, node)
+        problems.extend(loop_problems_here)
+        if not loop_problems_here and not missing_loop:
+            loop_verified.append(node["name"])
         problems.extend(node_drafter_problems(cluster, nodes, node))
         result = run_ssh(nodes, node, "docker", "inspect", name)
         if result.returncode:
@@ -1852,6 +1938,9 @@ def live_doctor(cluster: dict, nodes: dict, notes: list[str] | None = None) -> l
         line = glp_line(profile, missing, glp_verified, len(nodes["nodes"]))
         if line:
             notes.append(line)
+        l_line = loop_line(profile, missing_loop, loop_verified, len(nodes["nodes"]))
+        if l_line:
+            notes.append(l_line)
     return problems
 
 
@@ -2075,6 +2164,157 @@ def report_doctor(problems: list[str], warnings: list[str], live: bool) -> int:
     return 0
 
 
+def _node_free_gib(cluster: dict, nodes: dict, node: dict) -> float | None:
+    cache_root = host_path(cluster, "{home}/.cache")
+    script = (
+        f"mkdir -p {shlex.quote(cache_root)} && "
+        f"df -PB1 {shlex.quote(cache_root)} | awk 'NR==2 {{print $4}}'"
+    )
+    result = remote_shell(nodes, node, script)
+    if result.returncode:
+        return None
+    raw = result.stdout.strip().splitlines()[-1] if result.stdout.strip() else ""
+    return int(raw) / float(1 << 30) if raw.isdigit() else None
+
+
+def _run_node_hf_download(
+    cluster: dict,
+    nodes: dict,
+    node: dict,
+    hf_args: list[str],
+    *,
+    min_free_gib: float,
+    label: str,
+) -> str | None:
+    """Run ``hf download ...`` on one node, checking free disk space first and locating
+    the node's ``hf`` CLI (host PATH, ~/.venvs/hf/bin/hf, ~/.local/bin/hf, or container fallback)."""
+    free_gib = _node_free_gib(cluster, nodes, node)
+    if free_gib is None:
+        return f"{node['name']}: cannot read free disk space before downloading {label}"
+    if free_gib < min_free_gib:
+        return (
+            f"{node['name']}: only {free_gib:.1f} GiB free under ~/.cache, need at least "
+            f"{min_free_gib:.1f} GiB before downloading {label}"
+        )
+    assert hf_args and hf_args[0] == "hf"
+    subargs = shlex.join(hf_args[1:])
+    hf_cache = host_path(cluster, "{home}/.cache/huggingface")
+    image = cluster.get("container", {}).get("image", "spark-ds41f:1209")
+    script = (
+        "set -euo pipefail\n"
+        f"mkdir -p {shlex.quote(hf_cache)}\n"
+        'for cand in "$HOME/.venvs/hf/bin/hf" "$HOME/.local/bin/hf" "/usr/local/bin/hf" '
+        '"$(command -v hf 2>/dev/null || true)" "$(command -v huggingface-cli 2>/dev/null || true)"; do\n'
+        '  if [ -n "$cand" ] && [ -x "$cand" ]; then\n'
+        f"    exec \"$cand\" {subargs}\n"
+        "  fi\n"
+        "done\n"
+        "if python3 -c 'import huggingface_hub' >/dev/null 2>&1; then\n"
+        f"  exec python3 -m huggingface_hub.commands.huggingface_cli {subargs}\n"
+        "fi\n"
+        f"if docker image inspect {shlex.quote(image)} >/dev/null 2>&1; then\n"
+        '  tok_args=()\n'
+        '  if [ -n "${HF_TOKEN:-}" ]; then tok_args=(-e "HF_TOKEN=$HF_TOKEN"); fi\n'
+        '  exec docker run --rm --pull=never -u "$(id -u):$(id -g)" "${tok_args[@]}" '
+        f"-e HF_HOME=/hf-cache -v {shlex.quote(hf_cache)}:/hf-cache "
+        f"{shlex.quote(image)} hf {subargs}\n"
+        "fi\n"
+        "echo 'hf CLI is not installed (install huggingface_hub[cli] in ~/.venvs/hf)' >&2\n"
+        "exit 127\n"
+    )
+    print(f"{node['name']}: downloading {label} ({shlex.join(hf_args)})...")
+    result = remote_shell(nodes, node, script)
+    if result.returncode:
+        detail = (result.stderr.strip() or result.stdout.strip() or f"exit {result.returncode}").splitlines()[-1]
+        return f"{node['name']}: failed to download {label}: {detail}"
+    return None
+
+
+def download_pinned_artifacts(cluster: dict, nodes: dict) -> list[str]:
+    """Ensure the pinned 1209 model snapshot, GLP steering vector, and AC7.1 loop adapter
+    are downloaded and sha256-verified on every configured node."""
+    site_problems = site_node_problems(cluster, nodes)
+    if site_problems:
+        return site_problems
+    problems: list[str] = []
+    effective_loop = cluster.get("loop") or cluster_recipe.DEFAULT_LOOP_ADAPTER
+    for node in nodes["nodes"]:
+        # 1. Pinned 1209 model snapshot (e.g. DeepSeek-V4.1-Flash-1017 @ 1bae0e10...)
+        if "models" in cluster:
+            m_probs = node_model_problems(cluster, nodes, node)
+            if any("cannot check the model snapshot" in p for p in m_probs):
+                problems.extend(m_probs)
+                continue
+            if m_probs:
+                dl_cmd = cluster_recipe.model_download(cluster)
+                if not dl_cmd:
+                    problems.extend(m_probs)
+                else:
+                    err = _run_node_hf_download(
+                        cluster, nodes, node, shlex.split(dl_cmd),
+                        min_free_gib=220.0, label=f"model ({cluster.get('model', 'default')})",
+                    )
+                    if err:
+                        problems.append(err)
+                    else:
+                        problems.extend(node_model_problems(cluster, nodes, node))
+            if not any(p.startswith(f"{node['name']}:") for p in problems):
+                print(f"{node['name']}: model snapshot verified ({cluster_recipe.model_snapshot(cluster)})")
+
+        # 2. Pinned 1209 GLP steering vector (GLP-27)
+        if cluster.get("glp"):
+            glp = cluster["glp"]
+            g_probs = node_glp_problems(cluster, nodes, node)
+            has_glp_mismatch = any("has sha256" in p or "cannot read the GLP" in p for p in g_probs)
+            if g_probs and not has_glp_mismatch:
+                err = _run_node_hf_download(
+                    cluster, nodes, node,
+                    ["hf", "download", glp["repo"], glp["file"], "--revision", glp["revision"]],
+                    min_free_gib=1.0, label=f"GLP vector ({glp['file']})",
+                )
+                if err:
+                    problems.append(err)
+                g_probs = node_glp_problems(cluster, nodes, node)
+            problems.extend(g_probs)
+            if not g_probs:
+                print(f"{node['name']}: GLP verified ({glp['file']}, sha256 {glp['sha256'][:12]}...)")
+
+        # 3. Pinned AC7.1 loop adapter (JordiHugging/spark-ds41f-loop-adapter @ 59d1f9ef...)
+        l_probs = node_loop_problems(cluster, nodes, node, loop_override=effective_loop)
+        has_mismatch = any("has sha256" in p for p in l_probs)
+        if l_probs and not has_mismatch:
+            err = _run_node_hf_download(
+                cluster, nodes, node,
+                cluster_recipe.loop_download_argv({"loop": effective_loop}),
+                min_free_gib=1.0,
+                label=f"AC7.1 loop adapter ({effective_loop['repo']} {effective_loop['subdir']})",
+            )
+            if err:
+                problems.append(err)
+            l_probs = node_loop_problems(cluster, nodes, node, loop_override=effective_loop)
+        problems.extend(l_probs)
+        if not l_probs:
+            print(
+                f"{node['name']}: loop adapter verified ({effective_loop['subdir']}, "
+                f"{len(effective_loop['files'])} files)"
+            )
+
+        # 4. Optional standalone drafter when configured
+        if cluster.get("drafter"):
+            d_probs = node_drafter_problems(cluster, nodes, node)
+            dl_drafter = cluster_recipe.drafter_download(cluster)
+            if d_probs and dl_drafter:
+                err = _run_node_hf_download(
+                    cluster, nodes, node, shlex.split(dl_drafter),
+                    min_free_gib=10.0, label=f"drafter ({cluster['drafter']})",
+                )
+                if err:
+                    problems.append(err)
+                d_probs = node_drafter_problems(cluster, nodes, node)
+            problems.extend(d_probs)
+    return problems
+
+
 def command_doctor(args: argparse.Namespace) -> int:
     _, canonical = cluster_config_path(args)
     if (
@@ -2091,6 +2331,8 @@ def command_doctor(args: argparse.Namespace) -> int:
     if getattr(args, "stream_rate", False) and not args.live:
         raise SystemExit("--stream-rate measures the nodes: use it with --live")
     findings = local_doctor(cluster, nodes, upstreams)
+    if getattr(args, "download", False) and not split_findings(findings)[0]:
+        findings.extend(download_pinned_artifacts(cluster, nodes))
     if args.live and not split_findings(findings)[0]:
         notes: list[str] = []
         findings.extend(live_doctor(cluster, nodes, notes))

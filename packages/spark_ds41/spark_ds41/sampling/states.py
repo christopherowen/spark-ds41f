@@ -27,11 +27,23 @@ def unseeded_request_seed_rng(seed: int | None) -> np.random.Generator:
 
 
 class SamplingStates:
-    def __init__(self, max_num_reqs: int, vocab_size: int, seed: int | None = None):
+    def __init__(
+        self,
+        max_num_reqs: int,
+        vocab_size: int,
+        seed: int | None = None,
+        draft_temperature_scale: float = 1.0,
+    ):
         self.max_num_reqs = max_num_reqs
         self.vocab_size = vocab_size
+        self.draft_temperature_scale = float(draft_temperature_scale)
 
         self.temperature = UvaBackedTensor(max_num_reqs, dtype=torch.float32)
+        self.draft_temperature = (
+            self.temperature
+            if self.draft_temperature_scale == 1.0
+            else UvaBackedTensor(max_num_reqs, dtype=torch.float32)
+        )
         self.top_k = UvaBackedTensor(max_num_reqs, dtype=torch.int32)
         self.top_p = UvaBackedTensor(max_num_reqs, dtype=torch.float32)
         self.min_p = UvaBackedTensor(max_num_reqs, dtype=torch.float32)
@@ -56,6 +68,10 @@ class SamplingStates:
 
     def add_request(self, req_idx: int, sampling_params: SamplingParams) -> None:
         self.temperature.np[req_idx] = sampling_params.temperature
+        if self.draft_temperature is not self.temperature:
+            self.draft_temperature.np[req_idx] = (
+                sampling_params.temperature * self.draft_temperature_scale
+            )
         self.top_p.np[req_idx] = sampling_params.top_p
         top_k = sampling_params.top_k
         if top_k <= 0 or top_k > self.vocab_size:
@@ -84,6 +100,8 @@ class SamplingStates:
 
     def apply_staged_writes(self) -> None:
         self.temperature.copy_to_uva()
+        if self.draft_temperature is not self.temperature:
+            self.draft_temperature.copy_to_uva()
         self.top_p.copy_to_uva()
         self.top_k.copy_to_uva()
         self.min_p.copy_to_uva()

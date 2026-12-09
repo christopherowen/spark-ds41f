@@ -1,0 +1,164 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Christopher Owen <3221756+christopherowen@users.noreply.github.com>
+Date: Thu, 3 Dec 2026 03:42:04 +0100
+Subject: [PATCH] Wire lockstep PP adaptive verification and confidence
+ broadcast in model_runner
+
+Restore the three GPUModelRunner hooks for lockstep PP adaptive verification
+from spark-ds41f-1126 that were missed during the canonical vLLM rebase:
+
+- Initialize self.adaptive_verification on non-last PP ranks following
+  speculative_config.enable_adaptive_verification and copy_drafts, and
+  call pp_handler.configure_confidence_broadcast() on all PP ranks.
+- Consume lockstep pp_size-deep confidences in update_pp_decode_requests()
+  on both last (consume_local_confidences) and non-last
+  (get_prev_sampled_outputs(..., on_confidences=...)) PP ranks.
+- Prepare TP-agreed PP confidences via prepare_pp_confidences() in
+  sample_tokens() and pass input_batch, confidences, and is_calibrated
+  to pp_handler.broadcast_drafts().
+
+Zero behavior change when pipeline_parallel_size == 1.
+
+Upstream base: f07ca06331e194be6b7ef56504f38a0f258535ee
+Rationale: Keeps PP0 and PP1 adaptive verification batch shapes and dead-row cuts bit-identical under pipeline_parallel_size > 1.
+Quality: Exact parity with single-stage adaptive verification; prevents PP0/PP1 activation count mismatch on SparknetOneShotP2P.
+Tests: pytest tests/v1/spec_decode/test_adaptive_verification.py and live pp2-tp2-ring det-wide c8 verification.
+Upstream status: Local PP adaptive verification hook.
+---
+ vllm/v1/worker/gpu/model_runner.py | 72 ++++++++++++++++++++++--------
+ 1 file changed, 54 insertions(+), 18 deletions(-)
+
+diff --git a/vllm/v1/worker/gpu/model_runner.py b/vllm/v1/worker/gpu/model_runner.py
+index 0dab959aa..c762ae2d0 100644
+--- a/vllm/v1/worker/gpu/model_runner.py
++++ b/vllm/v1/worker/gpu/model_runner.py
+@@ -841,10 +841,24 @@ class GPUModelRunner(SparkModelRunnerMixin, LoRAModelRunnerMixin):
+         additional_attn_cg_support = self.model_state.get_additional_cg_support()
+         attn_cg_support = attn_cg_support.narrow(*additional_attn_cg_support)
+         # The speculator clears the flag at load time when the checkpoint has
+-        # no confidence head, so it holds the effective value.
+-        if self._use_spark_tilelang and getattr(
+-            self.speculator, "enable_adaptive_verification", False
+-        ):
++        # no confidence head, so it holds the effective value on the last PP rank;
++        # non-last PP ranks follow speculative_config so all stages agree.
++        adaptive_enabled = (
++            getattr(self.speculator, "enable_adaptive_verification", False)
++            if self.is_last_pp_rank
++            else bool(
++                self.speculative_config is not None
++                and self.speculative_config.enable_adaptive_verification
++            )
++        )
++        planned_confidences_enabled = (
++            self.copy_drafter is not None
++            if self.is_last_pp_rank
++            else bool(
++                getattr(self.speculative_config, "copy_drafts", None) is not None
++            )
++        )
++        if self._use_spark_tilelang and adaptive_enabled:
+             from spark_ds41.spec_decode.adaptive_verification import (
+                 maybe_create_adaptive_verification_manager as _spark_av_factory,
+             )
+@@ -860,7 +874,7 @@ class GPUModelRunner(SparkModelRunnerMixin, LoRAModelRunnerMixin):
+                 "vllm_config": self.vllm_config,
+                 "target_layer_names": target_attn_layer_names,
+                 "additional_attn_cg_support": additional_attn_cg_support,
+-                "planned_confidences": self.copy_drafter is not None,
++                "planned_confidences": planned_confidences_enabled,
+                 "tp_invariant_confidence": bool(
+                     getattr(self.speculator, "tp_invariant_confidence", True)
+                 ),
+@@ -896,9 +910,7 @@ class GPUModelRunner(SparkModelRunnerMixin, LoRAModelRunnerMixin):
+             self.adaptive_verification = _spark_av_factory(**_av_kw)
+         else:
+             self.adaptive_verification = maybe_create_adaptive_verification_manager(
+-                enable_adaptive_verification=getattr(
+-                    self.speculator, "enable_adaptive_verification", False
+-                ),
++                enable_adaptive_verification=adaptive_enabled,
+                 attn_groups=self.attn_groups,
+                 req_states=self.req_states,
+                 query_start_loc=self.input_buffers.query_start_loc,
+@@ -909,6 +921,10 @@ class GPUModelRunner(SparkModelRunnerMixin, LoRAModelRunnerMixin):
+                 additional_attn_cg_support=additional_attn_cg_support,
+                 copy_admitted_drafts_to_host=self.batch_sharder is not None,
+             )
++        if self.pp_handler is not None and self.adaptive_verification is not None:
++            self.pp_handler.configure_confidence_broadcast(
++                True, planes=self.adaptive_verification._confidence_buffer.shape[0]
++            )
+ 
+         from vllm.v1.core.single_type_kv_cache_manager import CircularBufferManager
+ 
+@@ -1538,10 +1554,23 @@ class GPUModelRunner(SparkModelRunnerMixin, LoRAModelRunnerMixin):
+     def update_pp_decode_requests(self):
+         # For non-last PP ranks, update decode requests with sampler output from
+         # the prior step in which they were scheduled (pp_size steps ago).
++        # With PP adaptive verification, both last and non-last ranks consume
++        # their lockstep pp_size-deep confidence queue here so every stage sees
++        # bit-identical confidences before prepare_inputs().
+         if self.pp_handler is not None:
+-            outputs = self.pp_handler.get_prev_sampled_outputs()
+-            if outputs is not None:
+-                self.postprocess_sampled(**outputs)
++            on_conf = (
++                self.adaptive_verification.apply_pp_confidences
++                if self.adaptive_verification is not None
++                else None
++            )
++            if self.is_last_pp_rank:
++                self.pp_handler.consume_local_confidences(on_conf)
++            else:
++                outputs = self.pp_handler.get_prev_sampled_outputs(
++                    on_confidences=on_conf,
++                )
++                if outputs is not None:
++                    self.postprocess_sampled(**outputs)
+ 
+     def add_requests(self, scheduler_output: SchedulerOutput) -> None:
+         for new_req_data in scheduler_output.scheduled_new_reqs:
+@@ -3005,6 +3034,8 @@ class GPUModelRunner(SparkModelRunnerMixin, LoRAModelRunnerMixin):
+         )
+ 
+         draft_tokens_for_next_step: torch.Tensor | None = None
++        pp_conf_slice: torch.Tensor | None = None
++        pp_is_cal = False
+         if self.speculator is not None:
+             assert self.sampler is not None
+             if isinstance(self.speculator, DraftModelSpeculator):
+@@ -3133,7 +3164,13 @@ class GPUModelRunner(SparkModelRunnerMixin, LoRAModelRunnerMixin):
+                     input_batch.idx_mapping, :num_draft_cols
+                 ] = draft_tokens
+             if self.adaptive_verification is not None and num_spec_tokens > 0:
+-                if planned_confidences is not None:
++                if self.pp_handler is not None:
++                    pp_conf_slice, pp_is_cal = (
++                        self.adaptive_verification.prepare_pp_confidences(
++                            confidences, input_batch, planned=planned_confidences
++                        )
++                    )
++                elif planned_confidences is not None:
+                     self.adaptive_verification.record_confidences(
+                         confidences, input_batch, planned=planned_confidences
+                     )
+@@ -3155,13 +3192,12 @@ class GPUModelRunner(SparkModelRunnerMixin, LoRAModelRunnerMixin):
+             )
+             # Drafts aren't used when none were proposed this step (e.g. skip_drafts).
+             if self.pp_handler is not None and num_spec_tokens > 0:
+-                pp_drafts = (
+-                    self.req_states.draft_tokens[input_batch.idx_mapping]
+-                    if draft_tokens_for_next_step is not None
+-                    and next_drafts.shape[1] != self.req_states.draft_tokens.shape[1]
+-                    else next_drafts
++                self.pp_handler.broadcast_drafts(
++                    self.req_states.draft_tokens,
++                    input_batch,
++                    confidences=pp_conf_slice,
++                    is_calibrated=pp_is_cal,
+                 )
+-                self.pp_handler.broadcast_drafts(pp_drafts)
+ 
+         if self.sink is not None:
+             self.sink.log_counts(get_tensor_model_parallel_rank())

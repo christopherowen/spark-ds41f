@@ -1,0 +1,25 @@
+From 3cc498c5761188fcb59914711ee04d857a532f36 Mon Sep 17 00:00:00 2001
+From: Christopher Owen <christopherowen@users.noreply.github.com>
+Date: Tue, 1 Dec 2026 17:14:25 +0100
+Subject: [PATCH 2/2] Namespace the v0.1.16 compiler snapshot by source version
+
+Upstream-base: tile-ai/tilelang@640fdcae3cd93620e5fcf98d36ee0ef7e17ae1f1 (v0.1.16)
+Pre-metadata tree: b3c346747ec63de0886d906edb2b761e77de68b9
+Rationale: isolate the patched v0.1.16 compiler's persistent cache namespace from earlier 0.1.16 snapshots.
+Quality: VERSION is the sole source delta; algorithms and numerical contracts are unchanged.
+Tests: version provider, wheel metadata, and full GPU sanitizer/serving gate.
+Upstream-status: local snapshot namespace patch.
+---
+ VERSION | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/VERSION b/VERSION
+index e8e277f2..dcd41db5 100644
+--- a/VERSION
++++ b/VERSION
+@@ -1 +1 @@
+-0.1.16
++0.1.16+snapshot.b3c346747ec63de0886d906edb2b761e77de68b9
+-- 
+2.43.0
+

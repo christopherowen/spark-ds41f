@@ -186,7 +186,9 @@ def test_engine_core_proc_idle_burst_drain_and_single_request_fast_path(monkeypa
     assert proc1.handled == ["solo"]
     assert (time.monotonic() - t0) < 0.0015
 
-    # 2) Burst (>= 2 ADD) drains a straggler arriving 0.4 ms later.
+    # 2) Burst (>= 2 ADD) with explicit VLLM_IDLE_BURST_QUIET_MS drains a straggler
+    #    arriving 0.4 ms later without enforcing a 1 ms floor when quiet=0.
+    monkeypatch.setenv("VLLM_IDLE_BURST_QUIET_MS", "1.0")
     proc2 = FakeProc()
     proc2.input_queue.put((EngineCoreRequestType.ADD, "b0"))
     proc2.input_queue.put((EngineCoreRequestType.ADD, "b1"))
@@ -200,6 +202,7 @@ def test_engine_core_proc_idle_burst_drain_and_single_request_fast_path(monkeypa
     proc2._process_input_queue()
     th.join()
     assert proc2.handled == ["b0", "b1", "b2"]
+    monkeypatch.delenv("VLLM_IDLE_BURST_QUIET_MS", raising=False)
 
     # 3) Disabled config skips drain even for >= 2 ADD requests.
     monkeypatch.setenv("VLLM_IDLE_BURST_COALESCE_MS", "0")

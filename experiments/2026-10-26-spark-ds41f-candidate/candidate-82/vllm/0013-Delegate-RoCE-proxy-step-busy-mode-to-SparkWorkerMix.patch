@@ -1,0 +1,122 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Christopher Owen <3221756+christopherowen@users.noreply.github.com>
+Date: Sat, 5 Dec 2026 15:57:00 +0100
+Subject: [PATCH] Delegate RoCE proxy step busy mode to SparkWorkerMixin
+
+Select _collective_cause busy_mode per step via SparkWorkerMixin._roce_step_busy_mode
+(controlled by SPARKNET_ROCE_PREFILL_POLL_BUSY in cluster configuration),
+extend _collective_cause across the PP intermediate tensor send, and propagate
+that step's busy_mode into Worker.sample_tokens.
+
+Cluster-type policy stays in cluster configuration rather than inside vLLM:
+PP=2 shapes opt into SPARKNET_ROCE_PREFILL_POLL_BUSY=1 to keep idle P2P proxy
+threads from stealing GB10 package power during multi-second prefill chunks,
+while PP=1 shapes keep default hot-spin on active steps and 0.00/s idle parking.
+
+Upstream base: f07ca06331e194be6b7ef56504f38a0f258535ee
+Rationale: Keeps vLLM seam policy-free and records cluster-specific RoCE prefill wait policy explicitly in cluster configuration.
+Quality: Proxy wait scheduling only; zero numerical change.
+Tests: pytest packages/spark_ds41/tests/v1/worker/test_sparknet_roce_health.py and live tp4-ring / pp2-tp2-ring prefill.
+Upstream status: Local SparkNet RoCE worker guard hook.
+---
+ vllm/v1/worker/gpu_worker.py | 77 ++++++++++++++++++++----------------
+ 1 file changed, 44 insertions(+), 33 deletions(-)
+
+diff --git a/vllm/v1/worker/gpu_worker.py b/vllm/v1/worker/gpu_worker.py
+index b095ed4de..0de68b9dd 100644
+--- a/vllm/v1/worker/gpu_worker.py
++++ b/vllm/v1/worker/gpu_worker.py
+@@ -1666,7 +1666,10 @@ class Worker(SparkWorkerMixin, WorkerBase):
+     def sample_tokens(
+         self, grammar_output: "GrammarOutput | None"
+     ) -> ModelRunnerOutput | AsyncModelRunnerOutput:
+-        with _collective_cause(getattr(self, "_roce_failure", lambda: None)):
++        with _collective_cause(
++            getattr(self, "_roce_failure", lambda: None),
++            busy_mode=getattr(self, "_roce_step_busy_mode_value", "spin"),
++        ):
+             output = self.model_runner.sample_tokens(grammar_output)
+         roce_guarded = getattr(self, "_roce_guarded", None)
+         return roce_guarded(output) if roce_guarded is not None else output
+@@ -1693,41 +1696,49 @@ class Worker(SparkWorkerMixin, WorkerBase):
+             assert self._pp_transport is not None
+             intermediate_tensors = self._pp_transport.recv(get_pp_group())
+ 
+-        with (
+-            self.annotate_profile(scheduler_output),
+-            _collective_cause(getattr(self, "_roce_failure", lambda: None)),
++        _mode_fn = getattr(self, "_roce_step_busy_mode", None)
++        _roce_busy_mode = (
++            _mode_fn(scheduler_output) if _mode_fn is not None else "spin"
++        )
++        self._roce_step_busy_mode_value = _roce_busy_mode
++        with _collective_cause(
++            getattr(self, "_roce_failure", lambda: None),
++            busy_mode=_roce_busy_mode,
+         ):
+-            output = self.model_runner.execute_model(
+-                scheduler_output, intermediate_tensors
++            with self.annotate_profile(scheduler_output):
++                output = self.model_runner.execute_model(
++                    scheduler_output, intermediate_tensors
++                )
++                if self.model_runner.is_pooling_model and output is None:
++                    output = self.model_runner.pool()
++                if isinstance(
++                    output, ModelRunnerOutput | AsyncModelRunnerOutput | NoneType
++                ):
++                    roce_guarded = getattr(self, "_roce_guarded", None)
++                    return roce_guarded(output) if roce_guarded is not None else output
++
++            assert isinstance(output, IntermediateTensors)
++            parallel_config = self.vllm_config.parallel_config
++            assert (
++                parallel_config.distributed_executor_backend != "external_launcher"
++                and not get_pp_group().is_last_rank
+             )
+-            if self.model_runner.is_pooling_model and output is None:
+-                output = self.model_runner.pool()
+-            if isinstance(
+-                output, ModelRunnerOutput | AsyncModelRunnerOutput | NoneType
+-            ):
+-                roce_guarded = getattr(self, "_roce_guarded", None)
+-                return roce_guarded(output) if roce_guarded is not None else output
+ 
+-        assert isinstance(output, IntermediateTensors)
+-        parallel_config = self.vllm_config.parallel_config
+-        assert (
+-            parallel_config.distributed_executor_backend != "external_launcher"
+-            and not get_pp_group().is_last_rank
+-        )
+-
+-        if _sparknet_pp_p2p is not None:
+-            pp_group = get_pp_group()
+-            dst = (pp_group.rank_in_group + 1) % pp_group.world_size
+-            keys = [
+-                k
+-                for k in sorted(output.tensors.keys())
+-                if output.tensors[k].numel() > 0
+-            ]
+-            if keys:
+-                _sparknet_pp_p2p.send_tensor_dict_fixed(output.tensors, keys, dst=dst)
+-        else:
+-            assert self._pp_transport is not None
+-            self._pp_transport.send(output.tensors, get_pp_group())
++            if _sparknet_pp_p2p is not None:
++                pp_group = get_pp_group()
++                dst = (pp_group.rank_in_group + 1) % pp_group.world_size
++                keys = [
++                    k
++                    for k in sorted(output.tensors.keys())
++                    if output.tensors[k].numel() > 0
++                ]
++                if keys:
++                    _sparknet_pp_p2p.send_tensor_dict_fixed(
++                        output.tensors, keys, dst=dst
++                    )
++            else:
++                assert self._pp_transport is not None
++                self._pp_transport.send(output.tensors, get_pp_group())
+ 
+         if self.model_runner.is_pooling_model:
+             return self.model_runner.pool()

@@ -1,0 +1,87 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Christopher Owen <3221756+christopherowen@users.noreply.github.com>
+Date: Thu, 3 Dec 2026 02:33:12 +0100
+Subject: [PATCH] Wire SparknetOneShotP2P forward activation send and receive
+
+Route pipeline-parallel intermediate tensor sends and receives through
+SparknetOneShotP2P when configured, bypassing stock PPTransport buffer creation
+and receiving directly into the persistent intermediate tensor views passed to
+PPHandler.prepare_intermediate_tensors.
+
+Upstream base: f07ca06331e194be6b7ef56504f38a0f258535ee
+Rationale: Avoid stock PPTransport allocation and metadata round-trips when
+direct SparkNet one-shot RDMA P2P is active across pipeline stages.
+Quality impact: Bit-identical pipeline activation relay with lower P2P latency.
+Tests: packages/spark_ds41/tests/
+Upstream status: Deployment-specific SparkNet P2P transport seam.
+---
+ vllm/v1/worker/gpu/model_runner.py | 18 +++++++++++++++++-
+ vllm/v1/worker/gpu_worker.py       | 17 ++++++++++++++---
+ 2 files changed, 31 insertions(+), 4 deletions(-)
+
+diff --git a/vllm/v1/worker/gpu/model_runner.py b/vllm/v1/worker/gpu/model_runner.py
+index 06efaf828..0dab959aa 100644
+--- a/vllm/v1/worker/gpu/model_runner.py
++++ b/vllm/v1/worker/gpu/model_runner.py
+@@ -2664,9 +2664,25 @@ class GPUModelRunner(SparkModelRunnerMixin, LoRAModelRunnerMixin):
+                 model_inputs["input_ids"] = None
+             model_inputs["inputs_embeds"] = None
+ 
+-            assert intermediate_tensors is not None
+             assert self.intermediate_tensors is not None
+             assert self.pp_handler is not None
++            _pp_p2p = getattr(self, "_pp_p2p", None)
++            if not dummy_run and intermediate_tensors is None and _pp_p2p is not None:
++                num_tokens = input_batch.num_tokens
++                pp_group = get_pp_group()
++                src = (pp_group.rank_in_group - 1) % pp_group.world_size
++                rx_tensors = {
++                    k: v[:num_tokens]
++                    for k, v in self.intermediate_tensors.tensors.items()
++                }
++                keys = [
++                    k for k in sorted(rx_tensors.keys()) if rx_tensors[k].numel() > 0
++                ]
++                if keys:
++                    _pp_p2p.recv_tensor_dict_fixed(rx_tensors, keys, src=src)
++                intermediate_tensors = IntermediateTensors(rx_tensors)
++            elif not dummy_run:
++                assert intermediate_tensors is not None
+             model_inputs["intermediate_tensors"] = (
+                 self.pp_handler.prepare_intermediate_tensors(
+                     self.intermediate_tensors,
+diff --git a/vllm/v1/worker/gpu_worker.py b/vllm/v1/worker/gpu_worker.py
+index 974e6bf26..b095ed4de 100644
+--- a/vllm/v1/worker/gpu_worker.py
++++ b/vllm/v1/worker/gpu_worker.py
+@@ -686,7 +686,7 @@ class Worker(SparkWorkerMixin, WorkerBase):
+                 format_gib(self.requested_memory),
+             )
+ 
+-        if self._pp_transport is None:
++        if self._pp_transport is None and getattr(self, "_pp_p2p", None) is None:
+             # After init_device, so memory profiling counts its buffers.
+             from vllm.distributed.pp_transport import create_pp_transport
+ 
+@@ -1715,8 +1715,19 @@ class Worker(SparkWorkerMixin, WorkerBase):
+             and not get_pp_group().is_last_rank
+         )
+ 
+-        assert self._pp_transport is not None
+-        self._pp_transport.send(output.tensors, get_pp_group())
++        if _sparknet_pp_p2p is not None:
++            pp_group = get_pp_group()
++            dst = (pp_group.rank_in_group + 1) % pp_group.world_size
++            keys = [
++                k
++                for k in sorted(output.tensors.keys())
++                if output.tensors[k].numel() > 0
++            ]
++            if keys:
++                _sparknet_pp_p2p.send_tensor_dict_fixed(output.tensors, keys, dst=dst)
++        else:
++            assert self._pp_transport is not None
++            self._pp_transport.send(output.tensors, get_pp_group())
+ 
+         if self.model_runner.is_pooling_model:
+             return self.model_runner.pool()

@@ -83,6 +83,49 @@ STEER_GEN_DEFAULTS = "WEIGHTLESS_STEER_GENERATION_DEFAULTS"
 GLP_GEN_DEFAULT_KEYS = frozenset({"temperature", "top_p", "top_k", "min_p"})
 GLP_HUB = "{home}/.cache/huggingface/hub"
 GLP_KEYS = ("served_model_name", "repo", "revision", "file", "sha256")
+# Recurrent-depth / Anchor-Only loop adapter (``loop``): mounted read-only from each
+# node's Hugging Face hub cache, serving its own ``--served-model-name`` beside stock and
+# ``glp`` without altering either.
+LOOP_TARGET = "/loop"
+LOOP_DIR = "VLLM_DS41_LOOP_DIR"
+LOOP_MODEL = "VLLM_DS41_LOOP_MODEL"
+LOOP_DEPTH = "VLLM_DS41_LOOP_DEPTH"
+LOOP_ANCHOR_ONLY = "VLLM_DS41_LOOP_ANCHOR_ONLY"
+LOOP_ANCHOR_1PASS = "VLLM_DS41_LOOP_ANCHOR_1PASS"
+LOOP_CD_OMEGA = "VLLM_DS41_LOOP_CD_OMEGA"
+LOOP_CED_WINDOW = "VLLM_DS41_LOOP_CED_REPLAY_WINDOW"
+LOOP_GEN_DEFAULTS = "VLLM_DS41_LOOP_GENERATION_DEFAULTS"
+LOOP_ENV_KEYS = (
+    LOOP_DIR,
+    LOOP_MODEL,
+    LOOP_DEPTH,
+    LOOP_ANCHOR_ONLY,
+    LOOP_ANCHOR_1PASS,
+    LOOP_CD_OMEGA,
+    LOOP_CED_WINDOW,
+    LOOP_GEN_DEFAULTS,
+)
+LOOP_KEYS = ("served_model_name", "repo", "revision", "subdir", "files")
+DEFAULT_LOOP_ADAPTER = {
+    "served_model_name": "loop",
+    "repo": "JordiHugging/spark-ds41f-loop-adapter",
+    "revision": "59d1f9efeefef075a6047a90985b0b0ae3624ce0",
+    "subdir": "checkpoints/adapter-candidate-7.1",
+    "depth": 2,
+    "anchor_only": True,
+    "anchor_1pass": True,
+    "cd_omega": 0.0,
+    "files": {
+        "loop.json": "5358d5b77f48c5a16763402ce8f46f41f7dc578805174d3eb2a73431aa672287",
+        "entry.safetensors": "3a710fd0a83e210d392aa8a5b6fba40a7543dc1c62b5b543507b75c3b82fbcfc",
+        "core/adapter_config.json": "b7b60b3cc54e6f00d9aff3854f535fd3b8f042ef8d2e1c7143a6508a77847bef",
+        "core/adapter.safetensors": "b05d100e79924dd3c021d1c8dba98bb3cf9991bec007a41e56178fd47d800726",
+        "coda/adapter_config.json": "ccf8fe22bccb8ab7ac5e20c2464fe8c62fcbeeac77099109c28913e8feca178d",
+        "coda/adapter.safetensors": "4183f18f35d3c0b254098db58df64851962fb27acaad5d6163e1921abb68afd4",
+        "mtp_main_proj_folded_fp8_t2.safetensors": "cb610c3bbab9fa6c1e444e243ec24d8fe200269a78e6ca51fe7af446822e71ee",
+    },
+    "notes": "AC7.1 loop adapter for DeepSeek-V4.1-Flash-1017 (r=64, entry=128, L24-35 core + L36-37 coda + folded DSpark main_proj) in 1-Pass Anchor-Only mode; stock and weightless beside it are unchanged.",
+}
 SIZING_KEYS = ("max_model_len", "max_num_seqs", "max_num_batched_tokens", "kv_cache_memory_bytes",
                "prefix_cache_retention_interval")
 # Keys a shape may set beside its sizing; anything else belongs to every shape.
@@ -494,6 +537,129 @@ def without_glp(cluster: dict) -> dict:
     return result
 
 
+def loop_dir(cluster: dict) -> str | None:
+    """The host directory (``{home}`` unexpanded) of the ``loop`` block's checkpoint
+    files: its pinned revision and subdirectory in the node's Hugging Face hub cache."""
+    loop = cluster.get("loop")
+    if not loop:
+        return None
+    owner, name = loop["repo"].split("/", 1)
+    subdir = str(loop["subdir"]).strip("/")
+    return f"{GLP_HUB}/models--{owner}--{name}/snapshots/{loop['revision']}/{subdir}"
+
+
+def loop_download_argv(cluster: dict | None = None) -> list[str]:
+    loop = (cluster or {}).get("loop") or DEFAULT_LOOP_ADAPTER
+    subdir = str(loop["subdir"]).strip("/")
+    files = [f"{subdir}/{rel}" for rel in loop["files"]]
+    return ["hf", "download", loop["repo"], *files, "--revision", loop["revision"]]
+
+
+def loop_download(cluster: dict | None = None) -> str:
+    return shlex.join(loop_download_argv(cluster))
+
+
+def _loop_rendering(loop: dict) -> tuple[dict[str, str], list[str]]:
+    environment: dict[str, str] = {
+        LOOP_DIR: LOOP_TARGET,
+        LOOP_MODEL: loop["served_model_name"],
+    }
+    depth = loop.get("depth", 2)
+    if isinstance(depth, bool) or not isinstance(depth, int) or depth < 2:
+        raise SystemExit(f"loop depth is {depth!r}; loop depth must be an integer >= 2")
+    environment[LOOP_DEPTH] = str(depth)
+    for field_name, env_key in (
+        ("anchor_only", LOOP_ANCHOR_ONLY),
+        ("anchor_1pass", LOOP_ANCHOR_1PASS),
+    ):
+        flag = loop.get(field_name)
+        if flag is not None:
+            if not isinstance(flag, bool):
+                raise SystemExit(f"loop {field_name} must be true or false, got {flag!r}")
+            environment[env_key] = "1" if flag else "0"
+    omega = loop.get("cd_omega")
+    if omega is not None:
+        if isinstance(omega, bool) or not isinstance(omega, (int, float)) or not math.isfinite(omega):
+            raise SystemExit(f"loop cd_omega must be a finite number, got {omega!r}")
+        environment[LOOP_CD_OMEGA] = repr(float(omega))
+    ced_window = loop.get("ced_replay_window")
+    if ced_window is not None:
+        if isinstance(ced_window, bool) or not isinstance(ced_window, int) or ced_window < CED_REPLAY_WINDOW_MIN:
+            raise SystemExit(
+                f"loop ced_replay_window must be an integer >= {CED_REPLAY_WINDOW_MIN}, got {ced_window!r}"
+            )
+        environment[LOOP_CED_WINDOW] = str(ced_window)
+    gen_defaults = loop.get("generation_defaults")
+    if gen_defaults is not None:
+        if not isinstance(gen_defaults, dict):
+            raise SystemExit("loop generation_defaults must be an object")
+        unknown = sorted(set(gen_defaults) - GLP_GEN_DEFAULT_KEYS)
+        if unknown:
+            raise SystemExit(f"loop generation_defaults has unsupported keys: {', '.join(unknown)}")
+        for key, value in gen_defaults.items():
+            if (isinstance(value, bool) or not isinstance(value, (int, float))
+                    or not math.isfinite(value)):
+                raise SystemExit(f"loop generation_defaults.{key} must be a finite number, got {value!r}")
+            if key == "temperature" and value < 0:
+                raise SystemExit(f"loop generation_defaults.temperature must be >= 0, got {value!r}")
+            if key == "top_p" and not (0 < value <= 1):
+                raise SystemExit(f"loop generation_defaults.top_p must be in (0, 1], got {value!r}")
+            if key == "min_p" and not (0 <= value <= 1):
+                raise SystemExit(f"loop generation_defaults.min_p must be in [0, 1], got {value!r}")
+        if gen_defaults:
+            environment[LOOP_GEN_DEFAULTS] = json.dumps(gen_defaults, separators=(",", ":"))
+    return environment, [loop_dir({"loop": loop}), LOOP_TARGET, "ro"]
+
+
+def _with_loop(cluster: dict, previous: dict | None = None) -> None:
+    """Render ``loop`` (the looped model name and its pinned adapter directory) as an
+    additional ``--served-model-name``, vLLM's ``VLLM_DS41_LOOP_*`` variables and a
+    read-only mount of the adapter directory, after removing what ``previous`` rendered."""
+    args, environment = cluster["serve_args"], cluster["environment"]
+    mounts = cluster["container"].setdefault("mounts", [])
+    if previous:
+        if previous["served_model_name"] in args:
+            args.remove(previous["served_model_name"])
+        for key in LOOP_ENV_KEYS:
+            environment.pop(key, None)
+        mounts[:] = [mount for mount in mounts if mount[1] != LOOP_TARGET]
+    loop = cluster.get("loop")
+    if not loop:
+        return
+    missing = [key for key in LOOP_KEYS if not loop.get(key)]
+    if missing:
+        raise SystemExit(f"loop lacks {', '.join(missing)}")
+    if not isinstance(loop.get("files"), dict) or not loop["files"]:
+        raise SystemExit("loop files must be a non-empty mapping of relative paths to sha256 digests")
+    if (any(key in environment for key in LOOP_ENV_KEYS)
+            or any(mount[1] == LOOP_TARGET for mount in mounts)):
+        raise SystemExit(
+            f"loop renders {', '.join(LOOP_ENV_KEYS)} and the {LOOP_TARGET} mount; "
+            "a profile does not set them itself"
+        )
+    if "--served-model-name" not in args:
+        raise SystemExit("loop needs --served-model-name in serve_args: the stock name it serves beside")
+    at = args.index("--served-model-name") + 1
+    while at < len(args) and not args[at].startswith("--"):
+        at += 1
+    if loop["served_model_name"] in args[args.index("--served-model-name") + 1 : at]:
+        raise SystemExit(f"loop.served_model_name {loop['served_model_name']!r} duplicates an existing served model name")
+    args.insert(at, loop["served_model_name"])
+    rendered, mount = _loop_rendering(loop)
+    environment.update(rendered)
+    mounts.append(mount)
+
+
+def without_loop(cluster: dict) -> dict:
+    """A copy of ``cluster`` without the ``loop`` block and without the served name,
+    variables and mount the block renders."""
+    result = copy.deepcopy(cluster)
+    loop = result.pop("loop", None)
+    if loop:
+        _with_loop(result, previous=loop)
+    return result
+
+
 def _with_generation_defaults(cluster: dict) -> None:
     """Render ``generation_defaults`` (the sampling a request that sets none gets) as
     vLLM's ``--override-generation-config``, beside ``--generation-config``."""
@@ -678,6 +844,8 @@ def resolve(recipe: dict, name: str) -> dict:
         _with_generation_defaults(cluster)
     if "glp" in recipe:
         _with_glp(cluster)
+    if "loop" in recipe:
+        _with_loop(cluster)
     return cluster
 
 
@@ -797,6 +965,8 @@ def overlay(arm: dict, base: dict) -> dict:
         # Rendered again whatever the arm changed: a serve_args or mount list it sets
         # replaces the base's, which held the rendering.
         _with_glp(cluster, previous=base.get("glp"))
+    if base.get("loop") or cluster.get("loop"):
+        _with_loop(cluster, previous=base.get("loop"))
     return cluster
 
 

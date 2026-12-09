@@ -948,6 +948,73 @@ class GLPTest(unittest.TestCase):
                 "24e97d41a9a4f77adad78ff4cb888cb4e339eb62151dbf37a7fcd3ea30eb442e",
             )
             self.assertEqual(cluster["environment"]["WEIGHTLESS_STEER_PATH"], "/glp/vector.gguf")
+
+
+class LoopRecipeTest(unittest.TestCase):
+    """``loop`` renders the third served model name, VLLM_DS41_LOOP_* variables and /loop mount."""
+
+    def base_cluster(self) -> dict:
+        return recipe.resolve(load("config/cluster.json"), "tp4-ring")
+
+    def test_loop_overlay_renders_beside_stock_and_glp(self):
+        import copy
+
+        base = self.base_cluster()
+        arm = {"extends": {}, "set": {"loop": copy.deepcopy(recipe.DEFAULT_LOOP_ADAPTER)}}
+        cluster = recipe.overlay(arm, base)
+        args = cluster["serve_args"]
+        at = args.index("--served-model-name")
+        self.assertEqual(
+            args[at + 1 : at + 5],
+            ["deepseek-v4.1-flash", "deepseek-v4.1-flash-weightless", "loop", "--host"],
+        )
+        env = cluster["environment"]
+        self.assertEqual(env["VLLM_DS41_LOOP_DIR"], "/loop")
+        self.assertEqual(env["VLLM_DS41_LOOP_MODEL"], "loop")
+        self.assertEqual(env["VLLM_DS41_LOOP_DEPTH"], "2")
+        self.assertEqual(env["VLLM_DS41_LOOP_ANCHOR_ONLY"], "1")
+        self.assertEqual(env["VLLM_DS41_LOOP_ANCHOR_1PASS"], "1")
+        self.assertEqual(env["VLLM_DS41_LOOP_CD_OMEGA"], "0.0")
+        self.assertIn([recipe.loop_dir(cluster), "/loop", "ro"], cluster["container"]["mounts"])
+        self.assertEqual(
+            recipe.loop_dir(cluster),
+            "{home}/.cache/huggingface/hub/models--JordiHugging--spark-ds41f-loop-adapter"
+            "/snapshots/59d1f9efeefef075a6047a90985b0b0ae3624ce0/checkpoints/adapter-candidate-7.1",
+        )
+        self.assertIn(
+            "JordiHugging/spark-ds41f-loop-adapter",
+            recipe.loop_download(cluster),
+        )
+        self.assertIn(
+            "checkpoints/adapter-candidate-7.1/mtp_main_proj_folded_fp8_t2.safetensors",
+            recipe.loop_download(cluster),
+        )
+        stripped = recipe.without_loop(cluster)
+        self.assertNotIn("loop", stripped)
+        self.assertNotIn("VLLM_DS41_LOOP_DIR", stripped["environment"])
+        self.assertNotIn("VLLM_DS41_LOOP_MODEL", stripped["environment"])
+        self.assertNotIn("/loop", [m[1] for m in stripped["container"]["mounts"]])
+        self.assertEqual(stripped["serve_args"], base["serve_args"])
+
+    def test_loop_env_written_by_hand_or_duplicate_name_is_refused(self):
+        import copy
+
+        base = self.base_cluster()
+        with self.assertRaisesRegex(SystemExit, "does not set them itself"):
+            recipe.overlay(
+                {
+                    "extends": {},
+                    "set": {
+                        "loop": copy.deepcopy(recipe.DEFAULT_LOOP_ADAPTER),
+                        "environment": {"VLLM_DS41_LOOP_DIR": "/loop"},
+                    },
+                },
+                base,
+            )
+        dup = copy.deepcopy(recipe.DEFAULT_LOOP_ADAPTER)
+        dup["served_model_name"] = "deepseek-v4.1-flash-weightless"
+        with self.assertRaisesRegex(SystemExit, "duplicates an existing served model name"):
+            recipe.overlay({"extends": {}, "set": {"loop": dup}}, base)
             self.assertEqual(cluster["environment"]["WEIGHTLESS_STEER_MODEL"], self.STEERED)
             self.assertIn(
                 [recipe.glp_file(cluster), "/glp/vector.gguf", "ro"],

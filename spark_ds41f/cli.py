@@ -98,6 +98,11 @@ def parser() -> argparse.ArgumentParser:
         "--fragmentation-commands", action="store_true",
         help="check remote checkpoint fragmentation and print correction commands only; never execute them",
     )
+    doctor.add_argument(
+        "--download", action="store_true",
+        help="download and verify missing pinned 1209 model, GLP steering vector, and AC7.1 loop adapter "
+             "into each configured node's Hugging Face hub cache",
+    )
     doctor.set_defaults(func=command_doctor)
     fabric = commands.add_parser("topology", help="prepare a three- or four-node switchless configuration")
     fabric_commands = fabric.add_subparsers(dest="topology_command", required=True)

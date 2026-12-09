@@ -700,6 +700,30 @@ warn about a node whose file is missing and refuse one whose file differs, with 
 image's own GLP reader on the head's copy, so a vector the image cannot read is
 refused before a boot ([doctor](doctor.md#glp-steering-file)).
 
+### AC7.1 loop adapter (`loop` endpoint)
+
+A profile with a `loop` block also serves the `AC7.1` recurrent-depth / Anchor-Only adapter under its own served model name (`loop`) beside `deepseek-v4.1-flash` and `deepseek-v4.1-flash-weightless`, without altering either. The block pins `JordiHugging/spark-ds41f-loop-adapter` at revision `59d1f9efeefef075a6047a90985b0b0ae3624ce0`, subdirectory `checkpoints/adapter-candidate-7.1`, and the sha256 digest of each of its seven runtime files (`loop.json`, `entry.safetensors`, `core/adapter_config.json`, `core/adapter.safetensors`, `coda/adapter_config.json`, `coda/adapter.safetensors`, and `mtp_main_proj_folded_fp8_t2.safetensors`, 311 MiB total). Like `glp`, the adapter is optional: when a node lacks it, `cluster start` warns once and leaves the `loop` block out across every rank so stock and `weightless` still serve.
+
+To download and verify the pinned `1209` model checkpoint, the `GLP-27` steering file, and the `AC7.1` loop adapter across all configured nodes in one step:
+
+```sh
+bin/spark doctor --download
+```
+
+Or on each node directly:
+
+```sh
+hf download JordiHugging/spark-ds41f-loop-adapter \
+  checkpoints/adapter-candidate-7.1/loop.json \
+  checkpoints/adapter-candidate-7.1/entry.safetensors \
+  checkpoints/adapter-candidate-7.1/core/adapter_config.json \
+  checkpoints/adapter-candidate-7.1/core/adapter.safetensors \
+  checkpoints/adapter-candidate-7.1/coda/adapter_config.json \
+  checkpoints/adapter-candidate-7.1/coda/adapter.safetensors \
+  checkpoints/adapter-candidate-7.1/mtp_main_proj_folded_fp8_t2.safetensors \
+  --revision 59d1f9efeefef075a6047a90985b0b0ae3624ce0
+```
+
 ## 6. Image
 
 On one idle node (the build host), from a clean checkout of `main`:

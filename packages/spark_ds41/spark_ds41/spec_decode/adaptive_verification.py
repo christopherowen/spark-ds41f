@@ -268,6 +268,7 @@ class AdaptiveVerificationManager:
         self._online_cost: OnlineStepCostModel | None = (
             OnlineStepCostModel(row_cost) if online_row_cost and row_cost > 0.0 else None
         )
+        self.loop_runtime: Any = None
         self.utility_dead_rows = bool(utility_dead_rows)
         self._pending_c1_obs: tuple[int, int, int, float, bool] | None = None
         self.max_cudagraph_tokens = int(max_cudagraph_tokens)
@@ -959,6 +960,18 @@ class AdaptiveVerificationManager:
         total_out_tokens = sum(num_non_draft_tokens_per_req.values()) + draft_budget
         online = getattr(self, "_online_cost", None)
         if online is not None:
+            loop_rt = getattr(self, "loop_runtime", None)
+            if loop_rt is None:
+                from spark_ds41.model import loop as loop_mod
+
+                loop_rt = loop_mod.get_active_loop_runtime()
+            if loop_rt is not None and getattr(loop_rt, "step_active", False):
+                # Gate strictly per-step on loop_runtime.step_active so an active
+                # loop step's longer eager runtime does not skew stock/weightless
+                # OnlineStepCostModel estimates, while pure stock and weightless
+                # steps keep 100% of online adaptive verification.
+                self._pending_c1_obs = None
+                online._last_pure_decode = False
             pending = getattr(self, "_pending_c1_obs", None)
             if (
                 pending is not None

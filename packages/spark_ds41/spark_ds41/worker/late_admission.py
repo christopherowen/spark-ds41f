@@ -78,11 +78,27 @@ class LayerProgress:
             if event_factory is not None
             else torch.cuda.Event(blocking=True, external=True)
         )
+        self._loop_runtime = None
+        for candidate in (
+            model,
+            getattr(model, "model", None),
+            getattr(getattr(model, "language_model", None), "model", None),
+        ):
+            rt = getattr(candidate, "loop_runtime", None) if candidate is not None else None
+            if rt is not None:
+                self._loop_runtime = rt
+                break
         self._handle = layers[layer].register_forward_pre_hook(self._record)
 
     def _record(self, module: nn.Module, args) -> None:
         if getattr(module, "_skip_late_admission_record", False):
-            return
+            loop_rt = getattr(self, "_loop_runtime", None)
+            if loop_rt is None:
+                from spark_ds41.model import loop as loop_mod
+
+                loop_rt = loop_mod.get_active_loop_runtime()
+            if loop_rt is None or getattr(loop_rt, "step_active", False):
+                return
         self.event.record()
 
     def reply(self) -> StepReachedLayer:

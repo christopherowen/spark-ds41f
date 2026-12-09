@@ -1,0 +1,636 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Christopher Owen <3221756+christopherowen@users.noreply.github.com>
+Date: Mon, 7 Dec 2026 19:36:03 +0100
+Subject: [PATCH] Coalesce per-step RoCE lease, AsyncOutput ring, and
+ padding-row marking
+
+Upstream base: f07ca06331e194be6b7ef56504f38a0f258535ee
+Rationale: Remove per-step CUDA driver and host allocator overhead in the V2
+decode loop by (1) delegating Worker.execute_model and Worker.sample_tokens
+through SparkWorkerMixin's single-lease RoCE step guards so spin decode steps
+avoid off-stream cudaLaunchHostFunc callbacks, (2) pooling AsyncOutput's
+blocking copy event and pinned host D2H slabs in AsyncOutputRing while
+coalescing output D2H copies onto output_copy_stream with copy_draft_alloc,
+(3) fusing padding-row initialization into combine_sampled_and_draft_tokens
+when adaptive verification's ring owns capacities, and (4) passing sink.events
+directly into speculator.prepare_propose without eager ATen masked_fill
+launches.
+Quality: 0-ULP lossless; sampled tokens, logprobs, sink rejection, and
+speculative verification outputs are unchanged.
+Tests: test_async_verified_draft_counts.py, test_sparknet_roce_health.py,
+test_acceptance_estimator.py, test_gpu_tilelang_inputs.py.
+Upstream status: Local Spark V2 runner latency seam.
+---
+ vllm/v1/worker/gpu/async_utils.py  | 257 +++++++++++++++++++++++------
+ vllm/v1/worker/gpu/model_runner.py |  96 ++++++++---
+ vllm/v1/worker/gpu_worker.py       |  68 +++++---
+ 3 files changed, 324 insertions(+), 97 deletions(-)
+
+diff --git a/vllm/v1/worker/gpu/async_utils.py b/vllm/v1/worker/gpu/async_utils.py
+index 205513c9b..0af4537f8 100644
+--- a/vllm/v1/worker/gpu/async_utils.py
++++ b/vllm/v1/worker/gpu/async_utils.py
+@@ -114,6 +114,90 @@ class StepTimingCollector:
+             self._step = None
+ 
+ 
++class AsyncOutputSlot:
++    """Persistent blocking copy event and pinned host byte slabs for one
++    in-flight AsyncOutput, eliminating per-step cuEventCreateWithFlags and
++    CachingHostAllocator traffic on steady-state decode steps."""
++
++    __slots__ = (
++        "copy_event",
++        "_sampled_bytes",
++        "_num_sampled_bytes",
++        "_sink_events_bytes",
++        "_num_drafted_bytes",
++        "_num_verified_bytes",
++    )
++
++    def __init__(self, max_num_reqs: int, max_sampled_cols: int = 24) -> None:
++        cap_reqs = max(1, int(max_num_reqs))
++        cap_cols = max(8, int(max_sampled_cols))
++        self.copy_event = torch.Event(blocking=True)
++        self._sampled_bytes = torch.empty(
++            (cap_reqs * cap_cols * 8,), dtype=torch.uint8, pin_memory=True
++        )
++        self._num_sampled_bytes = torch.empty(
++            (cap_reqs * 8,), dtype=torch.uint8, pin_memory=True
++        )
++        self._sink_events_bytes = torch.empty(
++            (cap_reqs * 8 * 8,), dtype=torch.uint8, pin_memory=True
++        )
++        self._num_drafted_bytes = torch.empty(
++            (cap_reqs * 8,), dtype=torch.uint8, pin_memory=True
++        )
++        self._num_verified_bytes = torch.empty(
++            (cap_reqs * 8,), dtype=torch.uint8, pin_memory=True
++        )
++
++    @staticmethod
++    def _copy(buf: torch.Tensor, src: torch.Tensor) -> np.ndarray:
++        nbytes = src.numel() * src.element_size()
++        if src.is_cuda and src.is_contiguous() and nbytes <= buf.numel():
++            dst = buf[:nbytes].view(src.dtype).view(src.shape)
++            dst.copy_(src, non_blocking=True)
++            return dst.numpy()
++        return async_copy_to_np(src)
++
++    def copy_sampled(self, src: torch.Tensor) -> np.ndarray:
++        return self._copy(self._sampled_bytes, src)
++
++    def copy_num_sampled(self, src: torch.Tensor) -> np.ndarray:
++        return self._copy(self._num_sampled_bytes, src)
++
++    def copy_sink_events(self, src: torch.Tensor) -> np.ndarray:
++        return self._copy(self._sink_events_bytes, src)
++
++    def copy_num_drafted(self, src: torch.Tensor) -> np.ndarray:
++        return self._copy(self._num_drafted_bytes, src)
++
++    def copy_num_verified(self, src: torch.Tensor) -> np.ndarray:
++        return self._copy(self._num_verified_bytes, src)
++
++
++class AsyncOutputRing:
++    """Fixed ring of AsyncOutputSlot instances sized beyond max concurrent
++    in-flight batches so pinned host views remain untouched until consumed."""
++
++    __slots__ = ("_slots", "_idx")
++
++    def __init__(
++        self,
++        max_num_reqs: int,
++        max_sampled_cols: int = 24,
++        ring_size: int = 8,
++    ) -> None:
++        size = max(2, int(ring_size))
++        self._slots = tuple(
++            AsyncOutputSlot(max_num_reqs, max_sampled_cols=max_sampled_cols)
++            for _ in range(size)
++        )
++        self._idx = 0
++
++    def next_slot(self) -> AsyncOutputSlot:
++        idx = self._idx
++        self._idx = (idx + 1) % len(self._slots)
++        return self._slots[idx]
++
++
+ class AsyncOutput(AsyncModelRunnerOutput):
+     def __init__(
+         self,
+@@ -127,6 +211,9 @@ class AsyncOutput(AsyncModelRunnerOutput):
+         num_drafted_tokens_per_req: torch.Tensor | None = None,
+         num_verified_tokens_per_req: torch.Tensor | None = None,
+         take_kv_transfer_results: Callable[[ModelRunnerOutput], None] | None = None,
++        output_slot: AsyncOutputSlot | None = None,
++        pre_cloned_counts: bool = False,
++        defer_copy: bool = False,
+     ):
+         self.take_kv_transfer_results = take_kv_transfer_results
+         # NOTE(woosuk): We must retain references to the GPU tensors,
+@@ -137,18 +224,28 @@ class AsyncOutput(AsyncModelRunnerOutput):
+         self.copy_stream = copy_stream
+         self.num_sampled_tokens = num_sampled_tokens
+         self.pending_aux_output = pending_aux_output
+-        self.num_drafted_tokens_per_req = (
+-            num_drafted_tokens_per_req.clone()
+-            if num_drafted_tokens_per_req is not None
+-            else None
+-        )
+-        self.num_verified_tokens_per_req = (
+-            num_verified_tokens_per_req.clone()
+-            if num_verified_tokens_per_req is not None
+-            else None
+-        )
++        if pre_cloned_counts:
++            self.num_drafted_tokens_per_req = num_drafted_tokens_per_req
++            self.num_verified_tokens_per_req = num_verified_tokens_per_req
++        else:
++            self.num_drafted_tokens_per_req = (
++                num_drafted_tokens_per_req.clone()
++                if num_drafted_tokens_per_req is not None
++                else None
++            )
++            self.num_verified_tokens_per_req = (
++                num_verified_tokens_per_req.clone()
++                if num_verified_tokens_per_req is not None
++                else None
++            )
+         # Blocking (sleep) event to avoid busy-polling the accelerator driver lock.
+-        self.copy_event = torch.Event(blocking=True)
++        self.copy_event = (
++            output_slot.copy_event
++            if output_slot is not None
++            else torch.Event(blocking=True)
++        )
++        self._output_slot = output_slot
++        self._main_stream = main_stream
+         self._has_fault: torch.Tensor | None = None
+         self._copy_stream = copy_stream
+         self.copy_draft_alloc: torch.Tensor | None = None
+@@ -162,71 +259,114 @@ class AsyncOutput(AsyncModelRunnerOutput):
+             sampled_token_ids = sink.tokens
+             num_sampled_tokens = sink.num_tokens
+             self.num_sampled_tokens = num_sampled_tokens
++        self._sampled_token_ids_gpu = sampled_token_ids
++        self._sink = sink
++        self.sampled_token_ids: np.ndarray | None = None
++        self.num_sampled_tokens_np: np.ndarray | None = None
++        self.num_drafted_tokens_per_req_np: np.ndarray | None = None
++        self.num_verified_tokens_per_req_np: np.ndarray | None = None
+         self.sink_events: np.ndarray | None = None
+         self.sink_recovered_logprobs: np.ndarray | None = None
+         self.sink_recovered_ranks: np.ndarray | None = None
++        self.logprobs_tensors: LogprobsTensors | None = None
++        self.num_nans: np.ndarray | None = None
++        self.sampling_mask_tensors: SamplingMaskTensors | None = None
++        self.prompt_logprobs_dict: dict[str, LogprobsTensors | None] = {}
++        self.prompt_token_id_logprobs_dict: dict[str, torch.Tensor] = {}
+         self._has_fault_gpu: torch.Tensor | None = None
+         if check_ep_fault:
+             # Computed on the main stream: the copy stream only carries copies.
+             self._has_fault_gpu = get_ep_all2all_manager().query_fault()
+ 
+-        with stream(copy_stream, main_stream):
+-            copy_stream.wait_stream(main_stream)
++        self._copy_deferred = False
++        if defer_copy:
++            self._copy_deferred = True
++        else:
++            with stream(copy_stream, main_stream):
++                self._enqueue_d2h_copies(wait_main=True, record_copy_event=True)
+ 
+-            self.sampled_token_ids = async_copy_to_np(sampled_token_ids)
+-            if sink is not None:
+-                self.sink_events = async_copy_to_np(sink.events)
+-                if sink.recovered_logprobs is not None:
+-                    assert sink.recovered_ranks is not None
+-                    self.sink_recovered_logprobs = async_copy_to_np(
+-                        sink.recovered_logprobs
+-                    )
+-                    self.sink_recovered_ranks = async_copy_to_np(sink.recovered_ranks)
+-            self.logprobs_tensors: LogprobsTensors | None = None
+-            if sampler_output.logprobs_tensors is not None:
+-                self.logprobs_tensors = (
+-                    sampler_output.logprobs_tensors.to_cpu_nonblocking()
++    def _enqueue_d2h_copies(
++        self, *, wait_main: bool, record_copy_event: bool
++    ) -> None:
++        if wait_main:
++            self._copy_stream.wait_stream(self._main_stream)
++        slot = self._output_slot
++        sink = self._sink
++        sampler_output = self.sampler_output
++        self.sampled_token_ids = (
++            slot.copy_sampled(self._sampled_token_ids_gpu)
++            if slot is not None
++            else async_copy_to_np(self._sampled_token_ids_gpu)
++        )
++        if sink is not None:
++            self.sink_events = (
++                slot.copy_sink_events(sink.events)
++                if slot is not None
++                else async_copy_to_np(sink.events)
++            )
++            if sink.recovered_logprobs is not None:
++                assert sink.recovered_ranks is not None
++                self.sink_recovered_logprobs = async_copy_to_np(
++                    sink.recovered_logprobs
+                 )
+-            self.num_nans: np.ndarray | None = None
+-            if sampler_output.num_nans is not None:
+-                self.num_nans = async_copy_to_np(sampler_output.num_nans)
+-            self.num_sampled_tokens_np = async_copy_to_np(num_sampled_tokens)
++                self.sink_recovered_ranks = async_copy_to_np(sink.recovered_ranks)
++        if sampler_output.logprobs_tensors is not None:
++            self.logprobs_tensors = (
++                sampler_output.logprobs_tensors.to_cpu_nonblocking()
++            )
++        if sampler_output.num_nans is not None:
++            self.num_nans = async_copy_to_np(sampler_output.num_nans)
++        self.num_sampled_tokens_np = (
++            slot.copy_num_sampled(self.num_sampled_tokens)
++            if slot is not None
++            else async_copy_to_np(self.num_sampled_tokens)
++        )
++        if self.num_drafted_tokens_per_req is not None:
+             self.num_drafted_tokens_per_req_np = (
+-                async_copy_to_np(self.num_drafted_tokens_per_req)
+-                if self.num_drafted_tokens_per_req is not None
+-                else None
++                slot.copy_num_drafted(self.num_drafted_tokens_per_req)
++                if slot is not None
++                else async_copy_to_np(self.num_drafted_tokens_per_req)
+             )
++        if self.num_verified_tokens_per_req is not None:
+             self.num_verified_tokens_per_req_np = (
+-                async_copy_to_np(self.num_verified_tokens_per_req)
+-                if self.num_verified_tokens_per_req is not None
+-                else None
++                slot.copy_num_verified(self.num_verified_tokens_per_req)
++                if slot is not None
++                else async_copy_to_np(self.num_verified_tokens_per_req)
+             )
+-            self.sampling_mask_tensors: SamplingMaskTensors | None = None
+-            if sampler_output.sampling_mask_tensors is not None:
+-                self.sampling_mask_tensors = (
+-                    sampler_output.sampling_mask_tensors.to_cpu_nonblocking()
+-                )
++        if sampler_output.sampling_mask_tensors is not None:
++            self.sampling_mask_tensors = (
++                sampler_output.sampling_mask_tensors.to_cpu_nonblocking()
++            )
++        if self.model_runner_output.prompt_logprobs_dict:
+             self.prompt_logprobs_dict = {
+                 k: v.to_cpu_nonblocking() if v is not None else None
+                 for k, v in self.model_runner_output.prompt_logprobs_dict.items()
+             }
+-            token_id_logprobs = self.model_runner_output.prompt_token_id_logprobs_dict
++        token_id_logprobs = self.model_runner_output.prompt_token_id_logprobs_dict
++        if token_id_logprobs:
+             self.prompt_token_id_logprobs_dict = {
+                 k: v.to("cpu", non_blocking=True) for k, v in token_id_logprobs.items()
+             }
+-            if self.pending_aux_output is not None:
+-                self.pending_aux_output.enqueue_cpu_copy(
+-                    num_sampled=self.num_sampled_tokens_np,
+-                    num_rejected=async_copy_to_np(sampler_output.num_rejected),
+-                )
+-            if self._has_fault_gpu is not None:
+-                self._has_fault = self._has_fault_gpu.to("cpu", non_blocking=True)
+-            self.copy_event.record(copy_stream)
++        if self.pending_aux_output is not None:
++            self.pending_aux_output.enqueue_cpu_copy(
++                num_sampled=self.num_sampled_tokens_np,
++                num_rejected=async_copy_to_np(sampler_output.num_rejected),
++            )
++        if self._has_fault_gpu is not None:
++            self._has_fault = self._has_fault_gpu.to("cpu", non_blocking=True)
++        self._copy_deferred = False
++        if record_copy_event:
++            self.copy_event.record(self._copy_stream)
+ 
+     def wait_for_stream(self, main_stream: torch.Stream) -> None:
+         """Delay output readiness until work queued on main_stream completes."""
++        if self._copy_deferred:
++            with stream(self._copy_stream, self._main_stream):
++                self._enqueue_d2h_copies(wait_main=True, record_copy_event=False)
+         self.copy_stream.wait_stream(main_stream)
+         self.copy_event.record(self.copy_stream)
++        if self._copy_draft_alloc_same_stream and self.copy_draft_alloc_event is not None:
++            self.copy_draft_alloc_event.record(self.copy_stream)
+ 
+     def attach_copy_draft_alloc(
+         self,
+@@ -240,14 +380,22 @@ class AsyncOutput(AsyncModelRunnerOutput):
+         self.copy_draft_alloc_event = (
+             alloc_event if alloc_event is not None else torch.Event(blocking=True)
+         )
+-        self._copy_draft_alloc_same_stream = (
++        same_stream = (
+             copy_stream is self._copy_stream or copy_stream == self._copy_stream
+         )
++        self._copy_draft_alloc_same_stream = same_stream
++        if self._copy_deferred and not same_stream:
++            with stream(self._copy_stream, self._main_stream):
++                self._enqueue_d2h_copies(wait_main=True, record_copy_event=True)
+         if hasattr(copy_draft_alloc, "copy_to_cpu"):
+             n = copy_draft_alloc.gpu.shape[0] if num_reqs is None else num_reqs
+             self.copy_draft_alloc = copy_draft_alloc.gpu[:n]
+             with stream(copy_stream, main_stream):
+                 copy_stream.wait_stream(main_stream)
++                if self._copy_deferred:
++                    self._enqueue_d2h_copies(
++                        wait_main=False, record_copy_event=False
++                    )
+                 copy_draft_alloc.copy_to_cpu(n)
+                 self.copy_draft_alloc_np = copy_draft_alloc.np[:n]
+                 self.copy_draft_alloc_event.record(copy_stream)
+@@ -255,10 +403,17 @@ class AsyncOutput(AsyncModelRunnerOutput):
+         self.copy_draft_alloc = copy_draft_alloc.clone()
+         with stream(copy_stream, main_stream):
+             copy_stream.wait_stream(main_stream)
++            if self._copy_deferred:
++                self._enqueue_d2h_copies(
++                    wait_main=False, record_copy_event=False
++                )
+             self.copy_draft_alloc_np = async_copy_to_np(self.copy_draft_alloc)
+             self.copy_draft_alloc_event.record(copy_stream)
+ 
+     def get_output(self) -> ModelRunnerOutput:
++        if self._copy_deferred:
++            with stream(self._copy_stream, self._main_stream):
++                self._enqueue_d2h_copies(wait_main=True, record_copy_event=True)
+         synced_draft_alloc = bool(
+             self.copy_draft_alloc_np is not None
+             and self.copy_draft_alloc_event is not None
+diff --git a/vllm/v1/worker/gpu/model_runner.py b/vllm/v1/worker/gpu/model_runner.py
+index c762ae2d0..cb5022b36 100644
+--- a/vllm/v1/worker/gpu/model_runner.py
++++ b/vllm/v1/worker/gpu/model_runner.py
+@@ -109,6 +109,7 @@ from vllm.v1.worker.extensible_kv_cache import (
+ from vllm.v1.worker.gpu import pcp_manager as pcp
+ from vllm.v1.worker.gpu.async_utils import (
+     AsyncOutput,
++    AsyncOutputRing,
+     AsyncPoolingOutput,
+     StepTimingCollector,
+     new_d2h_stream,
+@@ -317,6 +318,15 @@ class GPUModelRunner(SparkModelRunnerMixin, LoRAModelRunnerMixin):
+         )
+         self.num_draft_steps = vllm_config.num_speculative_tokens
+         self.copy_drafter: Any = None
++        self._async_output_ring: AsyncOutputRing | None = (
++            AsyncOutputRing(
++                max_num_reqs=self.max_num_reqs,
++                max_sampled_cols=max(8, self.num_speculative_steps + 4),
++                ring_size=max(8, vllm_config.max_concurrent_batches + 4),
++            )
++            if current_platform.is_cuda_alike()
++            else None
++        )
+         num_prefill_lookahead = max(1, vllm_config.num_prefill_lookahead_tokens)
+         use_dense_all_token_ids = (
+             self.speculative_config is not None
+@@ -1782,16 +1792,10 @@ class GPUModelRunner(SparkModelRunnerMixin, LoRAModelRunnerMixin):
+         # compact_batch's budget is only primed when drafts are scheduled.
+         adaptive_verification = self.adaptive_verification if draft_tokens else None
+         is_padding = self.input_buffers.is_padding[:num_tokens_after_padding]
+-        if envs.VLLM_MOE_SKIP_PADDING or adaptive_verification is not None:
+-            if getattr(self, "_use_spark_tilelang", False):
+-                from spark_ds41.sampling import tilelang_inputs
+-
+-                tilelang_inputs.padding_rows(
+-                    self.input_buffers.is_padding, num_tokens, num_tokens_after_padding
+-                )
+-            else:
+-                is_padding[:num_tokens].fill_(False)
+-                is_padding[num_tokens:].fill_(True)
++        need_padding_rows = (
++            envs.VLLM_MOE_SKIP_PADDING or adaptive_verification is not None
++        )
++        use_spark_tl = getattr(self, "_use_spark_tilelang", False)
+ 
+         req_ids = batch_req_state.req_ids
+         num_scheduled_tokens_np = batch_req_state.num_scheduled_tokens
+@@ -1965,11 +1969,42 @@ class GPUModelRunner(SparkModelRunnerMixin, LoRAModelRunnerMixin):
+ 
+         # Dead verification rows are marked inside the draft combine;
+         # sample() clamps committed tokens to live rows.
++        fused_padding_rows = (
++            num_tokens_after_padding
++            if use_spark_tl
++            and need_padding_rows
++            and getattr(adaptive_verification, "_realloc_ring_size", 0) > 0
++            else 0
++        )
+         dead_rows = None
+-        if adaptive_verification is not None and self.batch_sharder is None and hasattr(adaptive_verification, "dead_row_args"):
+-            dead_rows = adaptive_verification.dead_row_args(
+-                self.input_buffers.is_padding, num_reqs
++        if (
++            adaptive_verification is not None
++            and self.batch_sharder is None
++            and hasattr(adaptive_verification, "dead_row_args")
++        ):
++            dead_rows = (
++                adaptive_verification.dead_row_args(
++                    self.input_buffers.is_padding,
++                    num_reqs,
++                    padded_rows=fused_padding_rows,
++                )
++                if fused_padding_rows > 0
++                else adaptive_verification.dead_row_args(
++                    self.input_buffers.is_padding, num_reqs
++                )
+             )
++        if need_padding_rows and (
++            dead_rows is None or getattr(dead_rows, "padded_rows", 0) <= 0
++        ):
++            if use_spark_tl:
++                from spark_ds41.sampling import tilelang_inputs
++
++                tilelang_inputs.padding_rows(
++                    self.input_buffers.is_padding, num_tokens, num_tokens_after_padding
++                )
++            else:
++                is_padding[:num_tokens].fill_(False)
++                is_padding[num_tokens:].fill_(True)
+         self._dead_row_cut = dead_rows.cut if dead_rows is not None else None
+ 
+         if adaptive_verification is not None and hasattr(adaptive_verification, "step_steps"):
+@@ -2982,7 +3017,21 @@ class GPUModelRunner(SparkModelRunnerMixin, LoRAModelRunnerMixin):
+         num_drafted_tokens_per_req, num_verified_tokens_per_req = (
+             self._get_num_drafted_and_verified(input_batch)
+         )
+-        # Start async output copy here so that it can overlap with speculator proposal.
++        # Start async output copy here (or coalesce onto output_copy_stream
++        # with copy_draft_alloc right before speculator.propose launches).
++        output_ring = getattr(self, "_async_output_ring", None)
++        pre_cloned_counts = bool(
++            num_drafted_tokens_per_req is None
++            and self.adaptive_verification is not None
++            and getattr(self.adaptive_verification, "_realloc_ring_size", 0) > 0
++        )
++        defer_output_copy = bool(
++            self.speculator is not None
++            and self.copy_drafter is not None
++            and num_spec_tokens > 0
++            and not self.check_ep_fault
++            and pending_aux_output is None
++        )
+         async_output = AsyncOutput(
+             model_runner_output=model_runner_output,
+             sampler_output=sampler_output,
+@@ -2994,6 +3043,11 @@ class GPUModelRunner(SparkModelRunnerMixin, LoRAModelRunnerMixin):
+             num_drafted_tokens_per_req=num_drafted_tokens_per_req,
+             num_verified_tokens_per_req=num_verified_tokens_per_req,
+             take_kv_transfer_results=self.kv_connector.transfer_results_taker(),
++            output_slot=(
++                output_ring.next_slot() if output_ring is not None else None
++            ),
++            pre_cloned_counts=pre_cloned_counts,
++            defer_copy=defer_output_copy,
+         )
+ 
+         # Collect KV transfer results now; finalize saves after the drafter runs.
+@@ -3040,18 +3094,11 @@ class GPUModelRunner(SparkModelRunnerMixin, LoRAModelRunnerMixin):
+             assert self.sampler is not None
+             if isinstance(self.speculator, DraftModelSpeculator):
+                 if hasattr(self.speculator, "_dspark_use_acceptance_estimator"):
+-                    observed_rejected = num_rejected
+-                    if getattr(sampler_output, "sink", None) is not None:
+-                        from spark_ds41.sampling.sink import SinkOutcome
+-
+-                        observed_rejected = observed_rejected.masked_fill(
+-                            sampler_output.sink.events[:, 0] == SinkOutcome.REJECTED,
+-                            0,
+-                        )
++                    sink_obj = getattr(sampler_output, "sink", None)
+                     self.speculator.prepare_propose(
+                         input_batch,
+                         num_sampled,
+-                        observed_rejected,
++                        num_rejected,
+                         self.sampler,
+                         dead_row_cut=getattr(self, "_dead_row_cut", None),
+                         copy_int_state=(
+@@ -3059,6 +3106,9 @@ class GPUModelRunner(SparkModelRunnerMixin, LoRAModelRunnerMixin):
+                             if self.copy_drafter is not None
+                             else None
+                         ),
++                        sink_events=(
++                            sink_obj.events if sink_obj is not None else None
++                        ),
+                     )
+                 else:
+                     self.speculator.prepare_propose(
+diff --git a/vllm/v1/worker/gpu_worker.py b/vllm/v1/worker/gpu_worker.py
+index 0de68b9dd..634c970a8 100644
+--- a/vllm/v1/worker/gpu_worker.py
++++ b/vllm/v1/worker/gpu_worker.py
+@@ -1666,6 +1666,11 @@ class Worker(SparkWorkerMixin, WorkerBase):
+     def sample_tokens(
+         self, grammar_output: "GrammarOutput | None"
+     ) -> ModelRunnerOutput | AsyncModelRunnerOutput:
++        sample_guard = getattr(self, "_roce_sample_tokens_guard", None)
++        if sample_guard is not None:
++            with sample_guard() as finish_roce:
++                output = self.model_runner.sample_tokens(grammar_output)
++                return finish_roce(output)
+         with _collective_cause(
+             getattr(self, "_roce_failure", lambda: None),
+             busy_mode=getattr(self, "_roce_step_busy_mode_value", "spin"),
+@@ -1696,28 +1701,19 @@ class Worker(SparkWorkerMixin, WorkerBase):
+             assert self._pp_transport is not None
+             intermediate_tensors = self._pp_transport.recv(get_pp_group())
+ 
+-        _mode_fn = getattr(self, "_roce_step_busy_mode", None)
+-        _roce_busy_mode = (
+-            _mode_fn(scheduler_output) if _mode_fn is not None else "spin"
+-        )
+-        self._roce_step_busy_mode_value = _roce_busy_mode
+-        with _collective_cause(
+-            getattr(self, "_roce_failure", lambda: None),
+-            busy_mode=_roce_busy_mode,
+-        ):
++        def _run_forward_and_send() -> tuple[Any, bool]:
+             with self.annotate_profile(scheduler_output):
+-                output = self.model_runner.execute_model(
++                out = self.model_runner.execute_model(
+                     scheduler_output, intermediate_tensors
+                 )
+-                if self.model_runner.is_pooling_model and output is None:
+-                    output = self.model_runner.pool()
++                if self.model_runner.is_pooling_model and out is None:
++                    out = self.model_runner.pool()
+                 if isinstance(
+-                    output, ModelRunnerOutput | AsyncModelRunnerOutput | NoneType
++                    out, ModelRunnerOutput | AsyncModelRunnerOutput | NoneType
+                 ):
+-                    roce_guarded = getattr(self, "_roce_guarded", None)
+-                    return roce_guarded(output) if roce_guarded is not None else output
++                    return out, True
+ 
+-            assert isinstance(output, IntermediateTensors)
++            assert isinstance(out, IntermediateTensors)
+             parallel_config = self.vllm_config.parallel_config
+             assert (
+                 parallel_config.distributed_executor_backend != "external_launcher"
+@@ -1729,20 +1725,46 @@ class Worker(SparkWorkerMixin, WorkerBase):
+                 dst = (pp_group.rank_in_group + 1) % pp_group.world_size
+                 keys = [
+                     k
+-                    for k in sorted(output.tensors.keys())
+-                    if output.tensors[k].numel() > 0
++                    for k in sorted(out.tensors.keys())
++                    if out.tensors[k].numel() > 0
+                 ]
+                 if keys:
+                     _sparknet_pp_p2p.send_tensor_dict_fixed(
+-                        output.tensors, keys, dst=dst
++                        out.tensors, keys, dst=dst
+                     )
+             else:
+                 assert self._pp_transport is not None
+-                self._pp_transport.send(output.tensors, get_pp_group())
++                self._pp_transport.send(out.tensors, get_pp_group())
++            return (
++                self.model_runner.pool()
++                if self.model_runner.is_pooling_model
++                else None,
++                False,
++            )
+ 
+-        if self.model_runner.is_pooling_model:
+-            return self.model_runner.pool()
+-        return None
++        exec_guard = getattr(self, "_roce_execute_model_guard", None)
++        if exec_guard is not None:
++            with exec_guard(scheduler_output) as finish_roce:
++                output, guard_result = _run_forward_and_send()
++                if guard_result:
++                    return finish_roce(output)
++                finish_roce(None)
++                return output
++
++        _mode_fn = getattr(self, "_roce_step_busy_mode", None)
++        _roce_busy_mode = (
++            _mode_fn(scheduler_output) if _mode_fn is not None else "spin"
++        )
++        self._roce_step_busy_mode_value = _roce_busy_mode
++        with _collective_cause(
++            getattr(self, "_roce_failure", lambda: None),
++            busy_mode=_roce_busy_mode,
++        ):
++            output, guard_result = _run_forward_and_send()
++            if guard_result:
++                roce_guarded = getattr(self, "_roce_guarded", None)
++                return roce_guarded(output) if roce_guarded is not None else output
++        return output
+ 
+     def next_kv_transfer_poll_time(self) -> float | None:
+         return self.model_runner.kv_connector.next_poll_time()

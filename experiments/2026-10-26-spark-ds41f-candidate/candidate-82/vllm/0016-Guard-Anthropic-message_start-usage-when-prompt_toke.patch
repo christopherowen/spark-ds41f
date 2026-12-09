@@ -1,0 +1,62 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Christopher Owen <3221756+christopherowen@users.noreply.github.com>
+Date: Sun, 6 Dec 2026 23:27:50 +0100
+Subject: [PATCH] Guard Anthropic message_start usage when
+ prompt_tokens_details is absent
+
+Upstream base: f07ca06331e194be6b7ef56504f38a0f258535ee
+Rationale: Guard AnthropicServingMessages message_start against leaking unsplit
+prompt_tokens when prompt_tokens_details is absent (PR #1338), and attach
+prompt_tokens_details on the echo chunk in OpenAIServingChat.
+Quality: Pure serving metadata fix; model arithmetic and greedy outputs unchanged.
+Tests: Verified on /v1/messages streaming and unit suite.
+Upstream status: Proposed for vLLM / spark-ds41f (#1338).
+---
+ vllm/entrypoints/anthropic/serving.py              | 9 ++++++++-
+ vllm/entrypoints/openai/chat_completion/serving.py | 6 ++++++
+ 2 files changed, 14 insertions(+), 1 deletion(-)
+
+diff --git a/vllm/entrypoints/anthropic/serving.py b/vllm/entrypoints/anthropic/serving.py
+index 88769958d..93de996fd 100644
+--- a/vllm/entrypoints/anthropic/serving.py
++++ b/vllm/entrypoints/anthropic/serving.py
+@@ -1252,6 +1252,13 @@ class AnthropicServingMessages(OpenAIServingChat):
+                 if isinstance(origin_chunk, ErrorResponse):
+                     raise _StreamError(origin_chunk.error)
+                 if first_item:
++                    start_usage = origin_chunk.usage
++                    if (
++                        self.enable_prompt_tokens_details
++                        and start_usage is not None
++                        and start_usage.prompt_tokens_details is None
++                    ):
++                        start_usage = None
+                     chunk = AnthropicStreamEvent(
+                         type="message_start",
+                         message=AnthropicMessagesResponse(
+@@ -1267,7 +1274,7 @@ class AnthropicServingMessages(OpenAIServingChat):
+                             model=origin_chunk.model,
+                             stop_reason=None,
+                             stop_sequence=None,
+-                            usage=_build_anthropic_usage(origin_chunk.usage),
++                            usage=_build_anthropic_usage(start_usage),
+                         ),
+                     )
+                     first_item = False
+diff --git a/vllm/entrypoints/openai/chat_completion/serving.py b/vllm/entrypoints/openai/chat_completion/serving.py
+index ba16dd826..6c7810082 100644
+--- a/vllm/entrypoints/openai/chat_completion/serving.py
++++ b/vllm/entrypoints/openai/chat_completion/serving.py
+@@ -701,6 +701,12 @@ class OpenAIServingChat(GenerateBaseServing):
+                                             if self._include_reasoning_tokens_details
+                                             else None
+                                         ),
++                                        prompt_tokens_details=_make_prompt_tokens_details(
++                                            self.enable_prompt_tokens_details,
++                                            num_cached_tokens,
++                                            num_cache_creation_tokens,
++                                            mm_token_counts,
++                                        ),
+                                     )
+ 
+                                 yield chunk

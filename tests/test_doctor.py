@@ -1713,5 +1713,103 @@ class QualifiedRecipeProblemsTest(unittest.TestCase):
         self.assertIn("serve_args differ from qualified profile", warnings[0])
 
 
+class LoopDoctorAndDownloadTest(unittest.TestCase):
+    NODES = {
+        "ssh_user": "swank",
+        "nodes": [
+            {"name": "dgx1", "rank": 0, "head": True},
+            {"name": "dgx2", "rank": 1, "head": False},
+        ],
+    }
+
+    def cluster_with_loop(self) -> dict:
+        import copy
+
+        base = spark.cluster_recipe.resolve(spark.read_json("config/cluster.json"), "tp4-ring")
+        return spark.cluster_recipe.overlay(
+            {"extends": {}, "set": {"loop": copy.deepcopy(spark.cluster_recipe.DEFAULT_LOOP_ADAPTER)}},
+            base,
+        )
+
+    def test_loop_problems_and_without_missing_loop(self) -> None:
+        import subprocess
+        from unittest import mock
+
+        cluster = self.cluster_with_loop()
+        self.assertEqual(spark.loop_problems(cluster), [])
+
+        def fake_ssh(_nodes, node, *cmd):
+            assert cmd[:2] == ("test", "-d")
+            rc = 1 if node["name"] == "dgx2" else 0
+            return subprocess.CompletedProcess(cmd, rc, "", "")
+
+        with mock.patch.object(spark, "run_ssh", side_effect=fake_ssh):
+            degraded, warnings = spark.without_missing_loop(cluster, self.NODES)
+        self.assertNotIn("loop", degraded)
+        self.assertEqual(len(warnings), 1)
+        self.assertIn("dgx2", warnings[0])
+        self.assertIn("bin/spark doctor --download", warnings[0])
+        self.assertEqual(
+            spark.served_model_names(degraded),
+            ["deepseek-v4.1-flash", "deepseek-v4.1-flash-weightless"],
+        )
+        self.assertIsNone(spark.loop_line(cluster, ["dgx2"], ["dgx1"], 2))
+        self.assertEqual(
+            spark.loop_line(cluster, [], ["dgx1", "dgx2"], 2),
+            "loop: checkpoints/adapter-candidate-7.1 (7 files) with the pinned sha256 on all 2 nodes",
+        )
+
+    def test_download_pinned_artifacts_downloads_missing_1209_glp_and_ac71(self) -> None:
+        import subprocess
+        from unittest import mock
+
+        base = spark.cluster_recipe.resolve(spark.read_json("config/cluster.json"), "tp4-ring")
+        downloaded: list[tuple[str, list[str]]] = []
+        state = {"model_ok": False, "glp_ok": False, "loop_ok": False}
+
+        def fake_model_probs(_c, _n, node):
+            return [] if state["model_ok"] else [f"{node['name']}: the model snapshot is missing: /m"]
+
+        def fake_glp_probs(_c, _n, node):
+            return [] if state["glp_ok"] else [f"{node['name']}: GLP steering file is missing"]
+
+        def fake_loop_probs(_c, _n, node, loop_override=None):
+            assert loop_override is not None
+            assert loop_override["repo"] == "JordiHugging/spark-ds41f-loop-adapter"
+            return [] if state["loop_ok"] else [f"{node['name']}: loop adapter directory is missing"]
+
+        def fake_ssh(_nodes, _node, *cmd):
+            if cmd[:2] == ("test", "-f"):
+                return subprocess.CompletedProcess(cmd, 0 if state["glp_ok"] else 1, "", "")
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+
+        def fake_dl(_c, _n, node, hf_args, *, min_free_gib, label):
+            downloaded.append((node["name"], list(hf_args)))
+            joined = " ".join(hf_args)
+            if "GLP-27" in joined:
+                state["glp_ok"] = True
+            elif "DeepSeek-V4.1-Flash-1017" in joined:
+                state["model_ok"] = True
+            elif "JordiHugging/spark-ds41f-loop-adapter" in joined:
+                state["loop_ok"] = True
+            return None
+
+        single_node = {"ssh_user": "swank", "nodes": [{"name": "dgx1", "rank": 0, "head": True}]}
+        with (
+            mock.patch.object(spark, "site_node_problems", return_value=[]),
+            mock.patch.object(spark, "node_model_problems", side_effect=fake_model_probs),
+            mock.patch.object(spark, "node_glp_problems", side_effect=fake_glp_probs),
+            mock.patch.object(spark, "node_loop_problems", side_effect=fake_loop_probs),
+            mock.patch.object(spark, "run_ssh", side_effect=fake_ssh),
+            mock.patch.object(spark, "_run_node_hf_download", side_effect=fake_dl),
+        ):
+            problems = spark.download_pinned_artifacts(base, single_node)
+        self.assertEqual(problems, [])
+        self.assertEqual(len(downloaded), 3)
+        self.assertIn("deepseek-ai/DeepSeek-V4.1-Flash-1017", downloaded[0][1])
+        self.assertIn("msuiche/DeepSeek-V4.1-Flash-1017-abliterated-cyber-GLP-27-L11-37-a3.5", downloaded[1][1])
+        self.assertIn("JordiHugging/spark-ds41f-loop-adapter", downloaded[2][1])
+
+
 if __name__ == "__main__":
     unittest.main()

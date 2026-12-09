@@ -57,6 +57,7 @@ class CpuAffinityPlan:
     engine_core_cpus: tuple[int, ...]
     api_server_cpus: tuple[int, ...]
     aux_efficiency_cpus: tuple[int, ...] = ()
+    cluster0_fast_cpus: tuple[int, ...] = ()
 
 
 def parse_cpu_list(spec: str) -> list[int]:
@@ -317,29 +318,47 @@ def partition_cpu_affinity(
         )
     )
 
+    cluster0_fast_cpus: tuple[int, ...] = ()
+    has_expert_offload = False
+    with contextlib.suppress(ValueError):
+        has_expert_offload = (
+            int(os.environ.get("VLLM_DS41_EXPERT_SLOTS", "0") or 0) != 0
+        )
     n_rem = len(remaining_fast)
     if n_rem >= 5:
         # GB10 (10 fast cores -> 9 remaining after proxy=19):
         # worker_main = (18,) (same L3 cluster 15..19 as proxy=19)
         # engine_core = (17,)
-        # api_server_fast = (15, 16) (when n_rem >= 6) or (16,)
-        # worker_aux = (5, 6, 7, 8, 9) (Cluster 0 fast cores), or aux_eff_cpus when
-        # VLLM_ROCE_AUX_EFFICIENCY_CORES=1 parks Cluster 0 fast cores in C-state.
+        # api_fast = (15, 16) (when n_rem >= 6) or (16,)
+        # cluster0_fast = (5, 6, 7, 8, 9) (Cluster 0 fast cores)
+        # When VLLM_ROCE_AUX_EFFICIENCY_CORES=1 (without expert offload):
+        # - worker_aux moves background pollers to aux_eff_cpus (0..4)
+        # - engram-reader pins to dedicated Cortex-X925 (5,) (cluster0_fast[:1])
+        # - Rank-0 api_server + renderer workers use Cortex-X925 (6, 7, 8, 9) in
+        #   Cluster 0 L3, keeping Cluster 1 L3 (15..19) completely isolated for
+        #   EngineCore (17), Worker_TP0 (18), and sparknet-proxy (19), while
+        #   non-head worker nodes keep (6..9, 15..16) thread-free in C-state.
         worker_main_cpus = (remaining_fast[-1],)
         engine_core_cpus = (remaining_fast[-2],)
         api_fast_count = 2 if n_rem >= 6 else 1
         api_fast = remaining_fast[-(2 + api_fast_count):-2]
-        use_eff_aux = os.environ.get(ENV_ROCE_AUX_EFFICIENCY, "0").strip().lower() in (
-            "1",
-            "true",
-            "yes",
+        cluster0_fast_cpus = remaining_fast[:-(2 + api_fast_count)]
+        use_eff_aux = (
+            not has_expert_offload
+            and os.environ.get(ENV_ROCE_AUX_EFFICIENCY, "0").strip().lower()
+            in ("1", "true", "yes", "on")
         )
         worker_aux_cpus = (
             tuple(aux_eff_cpus)
             if use_eff_aux and aux_eff_cpus
-            else remaining_fast[:-(2 + api_fast_count)]
+            else cluster0_fast_cpus
         )
-        api_server_cpus = tuple(sorted(set(bg_eff_cpus) | set(api_fast)))
+        api_fast_target = (
+            cluster0_fast_cpus[1:]
+            if (use_eff_aux and aux_eff_cpus and len(cluster0_fast_cpus) >= 3)
+            else api_fast
+        )
+        api_server_cpus = tuple(sorted(set(bg_eff_cpus) | set(api_fast_target)))
     elif n_rem == 4:
         worker_main_cpus = (remaining_fast[-1],)
         engine_core_cpus = (remaining_fast[-2],)
@@ -379,6 +398,7 @@ def partition_cpu_affinity(
         engine_core_cpus=engine_core_cpus,
         api_server_cpus=api_server_cpus,
         aux_efficiency_cpus=tuple(aux_eff_cpus),
+        cluster0_fast_cpus=tuple(cluster0_fast_cpus),
     )
 
 
@@ -416,17 +436,16 @@ def configure_worker_cpu_affinity(
         and not has_expert_offload
     )
 
-    if ENV_ENGRAM_CPU_AFFINITY not in os.environ and plan.worker_aux_cpus:
-        engram_cpus = (
-            plan.worker_aux_cpus[:1] if park_cluster0 else plan.worker_aux_cpus
-        )
+    fast_aux_pool = plan.cluster0_fast_cpus or plan.worker_aux_cpus
+    if ENV_ENGRAM_CPU_AFFINITY not in os.environ and fast_aux_pool:
+        engram_cpus = fast_aux_pool[:1] if park_cluster0 else fast_aux_pool
         os.environ[ENV_ENGRAM_CPU_AFFINITY] = format_cpu_list(engram_cpus)
 
     # Set the worker process mask while distributed groups and helper threads
     # (gloo_tcp_loop, pt_nccl_watchdg, pt_tcpstore_uv) spawn so they inherit the
     # parked efficiency cluster when available instead of waking Cortex-X925 cores.
     init_aux_cpus = (
-        plan.aux_efficiency_cpus if park_cluster0 else plan.worker_aux_cpus
+        plan.aux_efficiency_cpus if park_cluster0 else fast_aux_pool
     )
     if init_aux_cpus:
         with contextlib.suppress(OSError):
@@ -478,13 +497,14 @@ def apply_worker_thread_affinity(
             and eff_enabled
             and not has_expert_offload
         )
+        fast_aux_pool = plan.cluster0_fast_cpus or plan.worker_aux_cpus
         aux_target = (
-            plan.aux_efficiency_cpus if park_cluster0 else plan.worker_aux_cpus
+            plan.aux_efficiency_cpus if park_cluster0 else fast_aux_pool
         )
         engram_target = (
-            plan.worker_aux_cpus[:1]
-            if (park_cluster0 and plan.worker_aux_cpus)
-            else plan.worker_aux_cpus
+            fast_aux_pool[:1]
+            if (park_cluster0 and fast_aux_pool)
+            else fast_aux_pool
         )
 
         for tid, comm in tasks:

@@ -1,0 +1,630 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Christopher Owen <christopherowen@users.noreply.github.com>
+Date: Tue, 1 Dec 2026 09:05:06 +0100
+Subject: [PATCH] RoCE proxy: event-driven futex parking and host wake-on-work
+
+Upstream base: christopherowen/dgx-spark-networking b01f350d061a6434c2186df73fa568ab4a9e4aa0 (v0.6.0).
+Rationale: stock 20 us nanosleep loop wakes 46,371 times/s when idle, blocking
+GB10 LPI-3 deep sleep, while a longer nanosleep adds cold-start wakeup latency.
+Replace the idle loop with a lock-free seq_cst parked-word + FUTEX_WAIT_PRIVATE
+protocol (matching shm_broadcast PR #795). After a 50 ms active spin window with
+no outstanding WRs, the proxy parks on a futex: infinitely (0 wakeups/s) when
+host-wake mode is enabled (roce_set_host_wake(1) / SPARKNET_ROCE_HOST_WAKE=1),
+or with a 3 ms fallback timeout for standalone callers. Eager runtime/P2P launches
+and CUDA graph replay call roce_wake_all() (1 atomic load when awake, ~3 us
+FUTEX_WAKE_PRIVATE when parked, overlapped with GPU launch).
+Quality implications: none (idle wait mechanism only; active RDMA path untouched).
+Tests: -Wall -Wextra -Werror, tests/oneshot_sim/simulate.c (31000 collectives),
+and dedicated futex park/wake/shutdown test.
+---
+ sparknet/oneshot/__init__.py   |   3 +
+ sparknet/oneshot/_proxy.py     |  24 +++
+ sparknet/oneshot/_roce_proxy.c | 364 +++++++++++++++++++++++++++++++--
+ sparknet/oneshot/p2p.py        |   3 +-
+ sparknet/oneshot/runtime.py    |   3 +-
+ 5 files changed, 379 insertions(+), 18 deletions(-)
+
+diff --git a/sparknet/oneshot/__init__.py b/sparknet/oneshot/__init__.py
+index 656881e..dd5396c 100644
+--- a/sparknet/oneshot/__init__.py
++++ b/sparknet/oneshot/__init__.py
+@@ -19,6 +19,7 @@ launchers are prepared.
+ 
+ from __future__ import annotations
+ 
++from ._proxy import set_host_wake, wake_all as wake_proxies
+ from ._freeze import (
+     KernelResolutionFrozenError,
+     freeze_kernel_resolution,
+@@ -58,6 +59,8 @@ __all__ = [
+     "TOPOLOGIES",
+     "discover_hcas",
+     "freeze_kernel_resolution",
++    "set_host_wake",
++    "wake_proxies",
+     "is_supported",
+     "kernel_resolution_frozen",
+     "thaw_kernel_resolution",
+diff --git a/sparknet/oneshot/_proxy.py b/sparknet/oneshot/_proxy.py
+index 88fe8bc..b9ab298 100644
+--- a/sparknet/oneshot/_proxy.py
++++ b/sparknet/oneshot/_proxy.py
+@@ -198,6 +198,18 @@ def load() -> ctypes.CDLL:
+         lib.roce_p2p_proxy_cpus.argtypes = [p, ctypes.POINTER(ctypes.c_int), ctypes.c_int]
+         lib.roce_p2p_destroy.restype = None
+         lib.roce_p2p_destroy.argtypes = [p]
++        lib.roce_wake_all.restype = None
++        lib.roce_wake_all.argtypes = []
++        lib.roce_set_host_wake.restype = None
++        lib.roce_set_host_wake.argtypes = [ctypes.c_int]
++        lib.roce_get_host_wake.restype = ctypes.c_int
++        lib.roce_get_host_wake.argtypes = []
++        lib.roce_host_busy_enter.restype = None
++        lib.roce_host_busy_enter.argtypes = []
++        lib.roce_host_busy_exit.restype = None
++        lib.roce_host_busy_exit.argtypes = []
++        lib.roce_get_host_busy.restype = ctypes.c_int
++        lib.roce_get_host_busy.argtypes = []
+         if lib.roce_abi_version() != 10:
+             raise RuntimeError("unexpected one-shot proxy ABI version")
+         if lib.roce_p2p_abi_version() != 1:
+@@ -206,6 +218,18 @@ def load() -> ctypes.CDLL:
+         return lib
+ 
+ 
++def wake_all() -> None:
++    """Wake any parked RoCE proxy thread (lock-free fast path when awake)."""
++    lib = _LIB
++    if lib is not None:
++        lib.roce_wake_all()
++
++
++def set_host_wake(enabled: bool = True) -> None:
++    """Enable or disable infinite event-driven futex parking for RoCE proxies."""
++    load().roce_set_host_wake(1 if enabled else 0)
++
++
+ class Layout:
+     """Byte offsets of the pinned region shared by the kernel and the proxy."""
+ 
+diff --git a/sparknet/oneshot/_roce_proxy.c b/sparknet/oneshot/_roce_proxy.c
+index 5a468de..2a5688a 100644
+--- a/sparknet/oneshot/_roce_proxy.c
++++ b/sparknet/oneshot/_roce_proxy.c
+@@ -49,6 +49,8 @@
+ #include <sys/prctl.h>
+ #endif
+ #include <time.h>
++#include <linux/futex.h>
++#include <sys/syscall.h>
+ #include <unistd.h>
+ 
+ #ifndef CPU_SETSIZE
+@@ -74,10 +76,19 @@
+ // flag[m][slot][fragment]) on hop 1 and forwarded into opp's recv[rank][slot]
+ // on hop 2, so the GPU flag wait is unchanged.
+ #define ROCE_MODE_EXCHANGE 0x80000000u
+-// Model graphs leave sub-millisecond gaps between collectives.  Keep the
+-// proxy hot across those gaps; sleeping there adds one scheduler wakeup to
+-// every collective on the graph's critical path.
+-#define ROCE_IDLE_SPINS 20000000
++// Wall-clock active spin before parking the proxy thread on a futex.
++// Active decode/prefill steps leave multi-millisecond gaps (vocab, drafter,
++// prefill chunks, Engram reads); spin for 500 ms across active gaps, then park
++// cleanly on FUTEX_WAIT_PRIVATE (overridable via SPARKNET_ROCE_IDLE_SPIN_MS).
++// When host-wake mode is enabled (roce_set_host_wake(1) or
++// SPARKNET_ROCE_HOST_WAKE=1), the proxy sleeps indefinitely with zero polling
++// wakeups until roce_wake_all() signals incoming work; otherwise it wakes on a
++// fallback timeout (default 3 ms, above GB10 LPI-3 residency).
++#define ROCE_IDLE_SPIN_DEFAULT_MS 500ull
++#define ROCE_IDLE_SPIN_MAX_MS 60000ull
++#define ROCE_IDLE_DEEP_DEFAULT_US 3000ull
++#define ROCE_IDLE_SLEEP_MAX_US 100000ull
++#define ROCE_MAX_PROXY_SLOTS 64
+ 
+ typedef struct {
+     uint32_t abi, world, rank, ring4, mesh_rotate;
+@@ -131,6 +142,7 @@ typedef struct {
+     pthread_t thread;
+     atomic_int running;
+     atomic_int failed;
++    int parked_slot;
+     uint32_t last_seq;
+     uint64_t ops_posted;
+     uint64_t writes_completed;
+@@ -1139,6 +1151,189 @@ static int post_op(roce_ctx_t *c, uint32_t seq, uint32_t raw_nbytes) {
+     return 0;
+ }
+ 
++// Process-lifetime parked-word table so roce_wake_all() never dereferences a
++// destroyed context even under concurrent teardown.
++// g_wake_epoch + g_parked_count form a seq_cst Peterson-style handshake so a
++// roce_wake_all() that races just before the proxy stores parked=1 is never
++// lost even when the GPU doorbell will not be written for milliseconds later.
++static _Alignas(64) atomic_uint g_parked_words[ROCE_MAX_PROXY_SLOTS];
++static _Alignas(64) atomic_uint_least64_t g_wake_epoch;
++static _Alignas(64) atomic_int g_parked_count;
++static _Alignas(64) atomic_int g_host_busy;
++static atomic_int g_parked_in_use[ROCE_MAX_PROXY_SLOTS];
++static atomic_int g_parked_hi;
++static atomic_int g_host_wake;
++static atomic_int g_host_wake_env_checked;
++
++static inline void futex_wait_private(atomic_uint *addr, uint32_t expected,
++                                      const struct timespec *timeout) {
++    syscall(SYS_futex, (uint32_t *)addr, FUTEX_WAIT_PRIVATE, expected, timeout, NULL, 0);
++}
++
++static inline void futex_wake_private(atomic_uint *addr) {
++    syscall(SYS_futex, (uint32_t *)addr, FUTEX_WAKE_PRIVATE, 1, NULL, NULL, 0);
++}
++
++static int alloc_parked_slot(void) {
++    for (int i = 0; i < ROCE_MAX_PROXY_SLOTS; i++) {
++        int expected = 0;
++        if (atomic_compare_exchange_strong_explicit(
++                &g_parked_in_use[i], &expected, 1,
++                memory_order_acq_rel, memory_order_relaxed)) {
++            atomic_store_explicit(&g_parked_words[i], 0u, memory_order_release);
++            int hi = atomic_load_explicit(&g_parked_hi, memory_order_relaxed);
++            while (i + 1 > hi &&
++                   !atomic_compare_exchange_weak_explicit(
++                       &g_parked_hi, &hi, i + 1,
++                       memory_order_release, memory_order_relaxed)) {
++            }
++            return i;
++        }
++    }
++    return -1;
++}
++
++static void free_parked_slot(int slot) {
++    if (slot >= 0 && slot < ROCE_MAX_PROXY_SLOTS) {
++        atomic_store_explicit(&g_parked_words[slot], 0u, memory_order_release);
++        atomic_store_explicit(&g_parked_in_use[slot], 0, memory_order_release);
++    }
++}
++
++static void wake_parked_slot(int slot) {
++    if (slot >= 0 && slot < ROCE_MAX_PROXY_SLOTS) {
++        atomic_store_explicit(&g_parked_words[slot], 0u, memory_order_seq_cst);
++        futex_wake_private(&g_parked_words[slot]);
++    }
++}
++
++static void init_host_wake_env(void) {
++    if (!atomic_load_explicit(&g_host_wake_env_checked, memory_order_acquire)) {
++        const char *raw = getenv("SPARKNET_ROCE_HOST_WAKE");
++        if (raw != NULL && raw[0] == '1' && raw[1] == '\0') {
++            atomic_store_explicit(&g_host_wake, 1, memory_order_release);
++        }
++        atomic_store_explicit(&g_host_wake_env_checked, 1, memory_order_release);
++    }
++}
++
++void roce_wake_all(void) {
++    // Increment the monotonic wake epoch with seq_cst before inspecting
++    // g_parked_count. Pairs with each proxy publishing parked=1 and
++    // incrementing g_parked_count (seq_cst) before re-reading g_wake_epoch:
++    // either the proxy observes the new epoch and aborts parking, or this
++    // caller observes g_parked_count > 0 and wakes the parked slot.
++    atomic_fetch_add_explicit(&g_wake_epoch, 1u, memory_order_seq_cst);
++    if (__builtin_expect(
++            atomic_load_explicit(&g_parked_count, memory_order_seq_cst) > 0, 0)) {
++        int hi = atomic_load_explicit(&g_parked_hi, memory_order_acquire);
++        for (int i = 0; i < hi; i++) {
++            if (atomic_exchange_explicit(&g_parked_words[i], 0u, memory_order_seq_cst) != 0u) {
++                futex_wake_private(&g_parked_words[i]);
++            }
++        }
++    }
++}
++
++void roce_set_host_wake(int enabled) {
++    atomic_store_explicit(&g_host_wake_env_checked, 1, memory_order_release);
++    int prev = atomic_exchange_explicit(&g_host_wake, enabled ? 1 : 0, memory_order_seq_cst);
++    if (prev && !enabled) {
++        // Wake any proxy parked indefinitely so it switches to timed fallback.
++        roce_wake_all();
++    }
++}
++
++int roce_get_host_wake(void) {
++    init_host_wake_env();
++    return atomic_load_explicit(&g_host_wake, memory_order_acquire);
++}
++
++void roce_host_busy_enter(void) {
++    atomic_fetch_add_explicit(&g_host_busy, 1, memory_order_seq_cst);
++    roce_wake_all();
++}
++
++void roce_host_busy_exit(void) {
++    int cur = atomic_load_explicit(&g_host_busy, memory_order_acquire);
++    while (cur > 0 &&
++           !atomic_compare_exchange_weak_explicit(
++               &g_host_busy, &cur, cur - 1,
++               memory_order_seq_cst, memory_order_relaxed)) {
++    }
++    if (cur <= 1) {
++        // Start a fresh spin countdown once all GPU steps have drained.
++        atomic_fetch_add_explicit(&g_wake_epoch, 1u, memory_order_seq_cst);
++    }
++}
++
++void roce_host_busy_exit_cb(void *user_data) {
++    (void)user_data;
++    roce_host_busy_exit();
++}
++
++int roce_get_host_busy(void) {
++    return atomic_load_explicit(&g_host_busy, memory_order_acquire);
++}
++
++static uint64_t configured_idle_spin_ns(void) {
++    const char *raw = getenv("SPARKNET_ROCE_IDLE_SPIN_MS");
++    if (raw == NULL || raw[0] == '\0') {
++        return ROCE_IDLE_SPIN_DEFAULT_MS * 1000000ull;
++    }
++    char *end = NULL;
++    errno = 0;
++    unsigned long long val = strtoull(raw, &end, 10);
++    if (errno != 0 || end == raw || *end != '\0') {
++        return ROCE_IDLE_SPIN_DEFAULT_MS * 1000000ull;
++    }
++    if (val > ROCE_IDLE_SPIN_MAX_MS) {
++        val = ROCE_IDLE_SPIN_MAX_MS;
++    }
++    return (uint64_t)val * 1000000ull;
++}
++
++static uint64_t idle_now_ns(void) {
++    struct timespec ts;
++    clock_gettime(CLOCK_MONOTONIC_RAW, &ts);
++    return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
++}
++
++static uint64_t configured_idle_sleep_us(void) {
++    const char *raw = getenv("SPARKNET_ROCE_IDLE_SLEEP_US");
++    if (raw == NULL || raw[0] == '\0') {
++        return ROCE_IDLE_DEEP_DEFAULT_US;
++    }
++    char *end = NULL;
++    errno = 0;
++    unsigned long long val = strtoull(raw, &end, 10);
++    if (errno != 0 || end == raw || *end != '\0') {
++        return ROCE_IDLE_DEEP_DEFAULT_US;
++    }
++    if (val > ROCE_IDLE_SLEEP_MAX_US) {
++        return ROCE_IDLE_SLEEP_MAX_US;
++    }
++    return (uint64_t)val;
++}
++
++static int hca_has_outstanding(const roce_hca_t *hca, int world) {
++    for (int p = 0; p < world; p++) {
++        if (hca->outstanding[p] != 0) {
++            return 1;
++        }
++    }
++    return 0;
++}
++
++static int any_hca_outstanding(const roce_hca_t *hcas, int n_hca, int world) {
++    for (int h = 0; h < n_hca; h++) {
++        if (hca_has_outstanding(&hcas[h], world)) {
++            return 1;
++        }
++    }
++    return 0;
++}
++
+ static void *proxy_main(void *arg) {
+     roce_ctx_t *c = (roce_ctx_t *)arg;
+     volatile uint32_t *ctrl = (volatile uint32_t *)(c->region + c->ctrl_off);
+@@ -1152,25 +1347,77 @@ static void *proxy_main(void *arg) {
+     // serving process.  The missed-doorbell catch-up below keeps the protocol
+     // correct however long the thread is away.
+     uint64_t idle = 0;
+-    const struct timespec nap = {0, 20000};
++    uint64_t idle_since_ns = 0;
++    const uint64_t max_sleep_us = configured_idle_sleep_us();
++    const uint64_t idle_spin_ns = configured_idle_spin_ns();
++    init_host_wake_env();
++    atomic_uint *parked = (c->parked_slot >= 0) ? &g_parked_words[c->parked_slot] : NULL;
++    uint64_t seen_wake_epoch = atomic_load_explicit(&g_wake_epoch, memory_order_acquire);
+     while (atomic_load_explicit(&c->running, memory_order_relaxed)) {
+         uint32_t seq = __atomic_load_n(&ctrl[0], __ATOMIC_ACQUIRE);
+         if (seq == c->last_seq) {
+             idle++;
+-            if (idle % 64 == 0) {
++            if ((idle & 63u) == 0) {
+                 for (int h = 0; h < c->n_hca; h++) {
+-                    if (drain_cq(c, h) != 0) {
++                    if (hca_has_outstanding(&c->hca[h], c->world) && drain_cq(c, h) != 0) {
+                         atomic_store(&c->failed, 1);
+                         return NULL;
+                     }
+                 }
+-            }
+-            if (idle >= ROCE_IDLE_SPINS) {
+-                nanosleep(&nap, NULL);
++                int host_wake = atomic_load_explicit(&g_host_wake, memory_order_relaxed);
++                if (max_sleep_us > 0 || host_wake) {
++                    uint64_t now = idle_now_ns();
++                    uint64_t cur_epoch = atomic_load_explicit(&g_wake_epoch, memory_order_acquire);
++                    if (cur_epoch != seen_wake_epoch ||
++                        atomic_load_explicit(&g_host_busy, memory_order_acquire) > 0) {
++                        seen_wake_epoch = cur_epoch;
++                        idle_since_ns = now;
++                    } else if (idle_since_ns == 0) {
++                        idle_since_ns = now;
++                    } else if ((now - idle_since_ns) >= idle_spin_ns &&
++                               !any_hca_outstanding(c->hca, c->n_hca, c->world)) {
++                        if (parked != NULL) {
++                            atomic_store_explicit(parked, 1u, memory_order_seq_cst);
++                            atomic_fetch_add_explicit(&g_parked_count, 1, memory_order_seq_cst);
++                            uint64_t recheck = atomic_load_explicit(&g_wake_epoch, memory_order_seq_cst);
++                            if (recheck != seen_wake_epoch ||
++                                atomic_load_explicit(&g_host_busy, memory_order_seq_cst) > 0 ||
++                                __atomic_load_n(&ctrl[0], __ATOMIC_ACQUIRE) != c->last_seq ||
++                                !atomic_load_explicit(&c->running, memory_order_acquire)) {
++                                atomic_fetch_sub_explicit(&g_parked_count, 1, memory_order_release);
++                                atomic_store_explicit(parked, 0u, memory_order_release);
++                                seen_wake_epoch = recheck;
++                                idle_since_ns = idle_now_ns();
++                                continue;
++                            }
++                            if (host_wake) {
++                                futex_wait_private(parked, 1u, NULL);
++                            } else {
++                                struct timespec ts = {
++                                    (time_t)(max_sleep_us / 1000000ull),
++                                    (long)((max_sleep_us % 1000000ull) * 1000ull),
++                                };
++                                futex_wait_private(parked, 1u, &ts);
++                            }
++                            atomic_fetch_sub_explicit(&g_parked_count, 1, memory_order_release);
++                            atomic_store_explicit(parked, 0u, memory_order_release);
++                            seen_wake_epoch = atomic_load_explicit(&g_wake_epoch, memory_order_acquire);
++                            idle = 0;
++                            idle_since_ns = idle_now_ns();
++                        } else if (max_sleep_us > 0) {
++                            struct timespec nap = {
++                                (time_t)(max_sleep_us / 1000000ull),
++                                (long)((max_sleep_us % 1000000ull) * 1000ull),
++                            };
++                            nanosleep(&nap, NULL);
++                        }
++                    }
++                }
+             }
+             continue;
+         }
+         idle = 0;
++        idle_since_ns = 0;
+         // The doorbell holds only the newest sequence.  Our kernel for op N
+         // completes on the peers' payloads alone, so op N+1 can ring before
+         // this thread has seen op N (it slept, or the scheduler moved it).
+@@ -1241,11 +1488,14 @@ int roce_start(roce_ctx_t *c) {
+         c->last_seq = ctrl[0];
+         c->started = 1;
+     }
++    c->parked_slot = alloc_parked_slot();
+     atomic_store(&c->failed, 0);
+     atomic_store(&c->running, 1);
+     int rc = pthread_create(&c->thread, NULL, proxy_main, c);
+     if (rc != 0) {
+         atomic_store(&c->running, 0);
++        free_parked_slot(c->parked_slot);
++        c->parked_slot = -1;
+         set_err(c, "pthread_create", rc);
+         return -1;
+     }
+@@ -1254,7 +1504,10 @@ int roce_start(roce_ctx_t *c) {
+ 
+ void roce_stop(roce_ctx_t *c) {
+     if (atomic_exchange(&c->running, 0)) {
++        wake_parked_slot(c->parked_slot);
+         pthread_join(c->thread, NULL);
++        free_parked_slot(c->parked_slot);
++        c->parked_slot = -1;
+     }
+ }
+ 
+@@ -1408,6 +1661,7 @@ typedef struct {
+     pthread_t thread;
+     atomic_int running;
+     atomic_int failed;
++    int parked_slot;
+     uint32_t last_tx_seq[ROCE_MAX_PEERS];
+     uint32_t last_ack_seq[ROCE_MAX_PEERS];
+     uint64_t sends_posted;
+@@ -1968,6 +2222,26 @@ static int p2p_place_proxy_thread(roce_p2p_ctx_t *c) {
+     return 0;
+ }
+ 
++static int p2p_has_pending_doorbell(const roce_p2p_ctx_t *c) {
++    for (int p = 0; p < c->world; p++) {
++        if (p == c->rank) {
++            continue;
++        }
++        int pi = p2p_peer_slot(c->rank, p);
++        volatile uint32_t *ack_ctrl =
++            (volatile uint32_t *)(c->region + c->ack_ctrl_off + (size_t)pi * ROCE_FLAG_STRIDE);
++        if (__atomic_load_n(&ack_ctrl[0], __ATOMIC_ACQUIRE) != c->last_ack_seq[pi]) {
++            return 1;
++        }
++        volatile uint32_t *tx_ctrl =
++            (volatile uint32_t *)(c->region + c->tx_ctrl_off + (size_t)pi * ROCE_FLAG_STRIDE);
++        if (__atomic_load_n(&tx_ctrl[0], __ATOMIC_ACQUIRE) != c->last_tx_seq[pi]) {
++            return 1;
++        }
++    }
++    return 0;
++}
++
+ static void *p2p_proxy_main(void *arg) {
+     roce_p2p_ctx_t *c = (roce_p2p_ctx_t *)arg;
+     if (p2p_place_proxy_thread(c) != 0) {
+@@ -1975,7 +2249,12 @@ static void *p2p_proxy_main(void *arg) {
+         return NULL;
+     }
+     uint64_t idle = 0;
+-    const struct timespec nap = {0, 20000};
++    uint64_t idle_since_ns = 0;
++    const uint64_t max_sleep_us = configured_idle_sleep_us();
++    const uint64_t idle_spin_ns = configured_idle_spin_ns();
++    init_host_wake_env();
++    atomic_uint *parked = (c->parked_slot >= 0) ? &g_parked_words[c->parked_slot] : NULL;
++    uint64_t seen_wake_epoch = atomic_load_explicit(&g_wake_epoch, memory_order_acquire);
+     while (atomic_load_explicit(&c->running, memory_order_relaxed)) {
+         int did_work = 0;
+         for (int p = 0; p < c->world; p++) {
+@@ -2021,6 +2300,7 @@ static void *p2p_proxy_main(void *arg) {
+         }
+         if (did_work) {
+             idle = 0;
++            idle_since_ns = 0;
+             for (int h = 0; h < c->n_hca; h++) {
+                 if (p2p_drain_cq(c, h) != 0) {
+                     atomic_store(&c->failed, 1);
+@@ -2029,16 +2309,62 @@ static void *p2p_proxy_main(void *arg) {
+             }
+         } else {
+             idle++;
+-            if (idle % 64 == 0) {
++            if ((idle & 63u) == 0) {
+                 for (int h = 0; h < c->n_hca; h++) {
+-                    if (p2p_drain_cq(c, h) != 0) {
++                    if (hca_has_outstanding(&c->hca[h], c->world) && p2p_drain_cq(c, h) != 0) {
+                         atomic_store(&c->failed, 1);
+                         return NULL;
+                     }
+                 }
+-            }
+-            if (idle >= ROCE_IDLE_SPINS) {
+-                nanosleep(&nap, NULL);
++                int host_wake = atomic_load_explicit(&g_host_wake, memory_order_relaxed);
++                if (max_sleep_us > 0 || host_wake) {
++                    uint64_t now = idle_now_ns();
++                    uint64_t cur_epoch = atomic_load_explicit(&g_wake_epoch, memory_order_acquire);
++                    if (cur_epoch != seen_wake_epoch ||
++                        atomic_load_explicit(&g_host_busy, memory_order_acquire) > 0) {
++                        seen_wake_epoch = cur_epoch;
++                        idle_since_ns = now;
++                    } else if (idle_since_ns == 0) {
++                        idle_since_ns = now;
++                    } else if ((now - idle_since_ns) >= idle_spin_ns &&
++                               !any_hca_outstanding(c->hca, c->n_hca, c->world)) {
++                        if (parked != NULL) {
++                            atomic_store_explicit(parked, 1u, memory_order_seq_cst);
++                            atomic_fetch_add_explicit(&g_parked_count, 1, memory_order_seq_cst);
++                            uint64_t recheck = atomic_load_explicit(&g_wake_epoch, memory_order_seq_cst);
++                            if (recheck != seen_wake_epoch ||
++                                atomic_load_explicit(&g_host_busy, memory_order_seq_cst) > 0 ||
++                                p2p_has_pending_doorbell(c) ||
++                                !atomic_load_explicit(&c->running, memory_order_acquire)) {
++                                atomic_fetch_sub_explicit(&g_parked_count, 1, memory_order_release);
++                                atomic_store_explicit(parked, 0u, memory_order_release);
++                                seen_wake_epoch = recheck;
++                                idle_since_ns = idle_now_ns();
++                                continue;
++                            }
++                            if (host_wake) {
++                                futex_wait_private(parked, 1u, NULL);
++                            } else {
++                                struct timespec ts = {
++                                    (time_t)(max_sleep_us / 1000000ull),
++                                    (long)((max_sleep_us % 1000000ull) * 1000ull),
++                                };
++                                futex_wait_private(parked, 1u, &ts);
++                            }
++                            atomic_fetch_sub_explicit(&g_parked_count, 1, memory_order_release);
++                            atomic_store_explicit(parked, 0u, memory_order_release);
++                            seen_wake_epoch = atomic_load_explicit(&g_wake_epoch, memory_order_acquire);
++                            idle = 0;
++                            idle_since_ns = idle_now_ns();
++                        } else if (max_sleep_us > 0) {
++                            struct timespec nap = {
++                                (time_t)(max_sleep_us / 1000000ull),
++                                (long)((max_sleep_us % 1000000ull) * 1000ull),
++                            };
++                            nanosleep(&nap, NULL);
++                        }
++                    }
++                }
+             }
+         }
+     }
+@@ -2064,11 +2390,14 @@ int roce_p2p_start(roce_p2p_ctx_t *c) {
+         }
+         c->started = 1;
+     }
++    c->parked_slot = alloc_parked_slot();
+     atomic_store(&c->failed, 0);
+     atomic_store(&c->running, 1);
+     int rc = pthread_create(&c->thread, NULL, p2p_proxy_main, c);
+     if (rc != 0) {
+         atomic_store(&c->running, 0);
++        free_parked_slot(c->parked_slot);
++        c->parked_slot = -1;
+         p2p_set_err(c, "pthread_create", rc);
+         return -1;
+     }
+@@ -2077,7 +2406,10 @@ int roce_p2p_start(roce_p2p_ctx_t *c) {
+ 
+ void roce_p2p_stop(roce_p2p_ctx_t *c) {
+     if (atomic_exchange(&c->running, 0)) {
++        wake_parked_slot(c->parked_slot);
+         pthread_join(c->thread, NULL);
++        free_parked_slot(c->parked_slot);
++        c->parked_slot = -1;
+     }
+ }
+ 
+diff --git a/sparknet/oneshot/p2p.py b/sparknet/oneshot/p2p.py
+index 6eaf0be..e18ab94 100644
+--- a/sparknet/oneshot/p2p.py
++++ b/sparknet/oneshot/p2p.py
+@@ -36,7 +36,7 @@ import torch.distributed as dist
+ from torch.distributed import ProcessGroup
+ 
+ from ._kernels import PACK_BYTES, P2PLaunch, kernel_setting_problems, p2p_recv_launcher, p2p_send_launcher
+-from ._proxy import P2PLayout, P2PProxy, load as _load_proxy_library
++from ._proxy import P2PLayout, P2PProxy, load as _load_proxy_library, wake_all as _wake_proxies
+ from .runtime import (
+     API_VERSION,
+     CTRL_TIMEOUT_WORD,
+@@ -484,6 +484,7 @@ class RoceOneshotP2P:
+             elif current != self._capture_stream:
+                 raise RuntimeError("RoCE P2P operations must all be captured on one stream")
+             return
++        _wake_proxies()
+         if self._last_stream is not None and current != self._last_stream:
+             current.wait_event(self._stream_event)
+ 
+diff --git a/sparknet/oneshot/runtime.py b/sparknet/oneshot/runtime.py
+index 716e330..b13d92f 100644
+--- a/sparknet/oneshot/runtime.py
++++ b/sparknet/oneshot/runtime.py
+@@ -53,7 +53,7 @@ from ._kernels import (
+     reduce_launcher,
+     reducescatter_launcher,
+ )
+-from ._proxy import Layout, Proxy, load as _load_proxy_library
++from ._proxy import Layout, Proxy, load as _load_proxy_library, wake_all as _wake_proxies
+ 
+ logger = logging.getLogger(__name__)
+ 
+@@ -1121,6 +1121,7 @@ class RoceOneshotAllReduce:
+                     "RoCE collectives must all be captured on one stream"
+                 )
+             return
++        _wake_proxies()
+         if self._last_stream is not None and current != self._last_stream:
+             current.wait_event(self._stream_event)
+ 
+-- 
+2.43.0
+

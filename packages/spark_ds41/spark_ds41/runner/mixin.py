@@ -1079,6 +1079,25 @@ class SparkModelRunnerMixin:
                         reserve(self.max_num_tokens)
                     else:
                         reserve()
+        target_model = self.get_model()
+        loop_rt = None
+        for cand in (
+            target_model,
+            getattr(target_model, "model", None),
+            getattr(getattr(target_model, "language_model", None), "model", None),
+        ):
+            loop_rt = getattr(cand, "loop_runtime", None) if cand is not None else None
+            if loop_rt is not None:
+                break
+        if loop_rt is None:
+            from spark_ds41.model import loop as loop_mod
+
+            loop_rt = loop_mod.get_active_loop_runtime()
+        if loop_rt is not None:
+            from spark_ds41.tilelang import loop as tilelang_loop
+
+            with use_workspace_lane(0):
+                tilelang_loop.reserve_loop_workspace(self.max_num_tokens)
         try:
             mgr = current_workspace_manager()
         except AssertionError:

@@ -57,9 +57,14 @@ class Sampler:
         seed: int | None = None,
         vllm_config=None,
         custom_logits_processors=(),
+        draft_temperature_scale: float | None = None,
     ):
         if seed is None and vllm_config is not None:
             seed = getattr(vllm_config.model_config, "seed", None)
+        if draft_temperature_scale is None:
+            spec_cfg = getattr(vllm_config, "speculative_config", None)
+            raw_scale = getattr(spec_cfg, "draft_temperature_scale", None)
+            draft_temperature_scale = 1.0 if raw_scale is None else float(raw_scale)
         self.custom_logits_processors = tuple(custom_logits_processors)
         self.logprobs_mode = logprobs_mode
         self.compute_nans = envs.VLLM_COMPUTE_NANS_IN_LOGITS  # False by default.
@@ -67,7 +72,12 @@ class Sampler:
 
         self.req_states = req_states
         # Unseeded requests' seeds follow the configured seed (ModelConfig.seed).
-        self.sampling_states = SamplingStates(max_num_reqs, vocab_size, seed=seed)
+        self.sampling_states = SamplingStates(
+            max_num_reqs,
+            vocab_size,
+            seed=seed,
+            draft_temperature_scale=draft_temperature_scale,
+        )
         self.penalties_state = PenaltiesState(req_states)
         self.logit_bias_state = LogitBiasState(max_num_reqs, device)
         self.bad_words_state = BadWordsState(req_states)

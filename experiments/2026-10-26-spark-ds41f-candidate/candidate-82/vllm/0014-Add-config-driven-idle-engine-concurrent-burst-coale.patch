@@ -1,0 +1,257 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Christopher Owen <3221756+christopherowen@users.noreply.github.com>
+Date: Sat, 5 Dec 2026 15:57:00 +0100
+Subject: [PATCH] Add config-driven idle-engine concurrent burst coalescing
+ seam
+
+Delegate idle-engine concurrent request burst coalescing to
+spark_ds41.scheduler.burst (controlled by VLLM_IDLE_BURST_COALESCE_MS, default
+0 = disabled). When enabled in cluster configuration, concurrent requests that
+start rendering while the engine is idle are flushed together in one ZMQ burst
+so the wave enters step 0 together instead of stranding sibling requests behind
+a 1-request prefill step. Single-request (c=1) and busy-engine traffic bypass
+the coalescer with 0.000 ms added latency.
+
+Upstream base: f07ca06331e194be6b7ef56504f38a0f258535ee
+Rationale: Eliminates 32-55 ms burst TTFT stagger and bimodal decode variance generically across all shapes via a thin, config-driven seam.
+Quality: Request batching order only; zero numerical change.
+Tests: pytest packages/spark_ds41/tests/v1/core/test_idle_burst_coalesce.py and live tp4-ring / tp8-switched decode.
+Upstream status: Local API-server / EngineCore idle burst coalescing seam.
+---
+ .../openai/chat_completion/serving.py         | 23 +++++++++++-
+ vllm/entrypoints/openai/completion/serving.py | 23 +++++++++++-
+ vllm/entrypoints/openai/responses/serving.py  | 27 ++++++++++++--
+ vllm/v1/engine/__init__.py                    |  1 +
+ vllm/v1/engine/core.py                        | 37 ++++++++++++++++++-
+ vllm/v1/engine/core_client.py                 | 30 +++++++++++++++
+ 6 files changed, 134 insertions(+), 7 deletions(-)
+
+diff --git a/vllm/entrypoints/openai/chat_completion/serving.py b/vllm/entrypoints/openai/chat_completion/serving.py
+index 3193adf71..ba16dd826 100644
+--- a/vllm/entrypoints/openai/chat_completion/serving.py
++++ b/vllm/entrypoints/openai/chat_completion/serving.py
+@@ -316,7 +316,28 @@ class OpenAIServingChat(GenerateBaseServing):
+         parser: Parser | None = None
+         if self.parser_cls is not None:
+             parser = self._make_parser(request, tokenizer, chat_template_kwargs)
+-        result = await self.render_chat_request(request)
++        _ec = getattr(self.engine_client, "engine_core", None)
++        _op = getattr(self.engine_client, "output_processor", None)
++        _burst_tracked = (
++            _ec is not None
++            and hasattr(_ec, "begin_idle_burst_render")
++            and _op is not None
++            and (
++                not _op.has_unfinished_requests()
++                or (
++                    hasattr(_ec, "is_idle_burst_open")
++                    and _ec.is_idle_burst_open()
++                )
++            )
++            and _ec.begin_idle_burst_render()
++        )
++        _will_submit = False
++        try:
++            result = await self.render_chat_request(request)
++            _will_submit = not isinstance(result, ErrorResponse)
++        finally:
++            if _burst_tracked:
++                _ec.end_idle_burst_render(will_submit=_will_submit)
+         if isinstance(result, ErrorResponse):
+             return result
+ 
+diff --git a/vllm/entrypoints/openai/completion/serving.py b/vllm/entrypoints/openai/completion/serving.py
+index 548fc210c..f86d2df3c 100644
+--- a/vllm/entrypoints/openai/completion/serving.py
++++ b/vllm/entrypoints/openai/completion/serving.py
+@@ -229,7 +229,28 @@ class OpenAIServingCompletion(GenerateBaseServing):
+                 "Streaming is not currently supported with beam search"
+             )
+ 
+-        result = await self.render_completion_request(request)
++        _ec = getattr(self.engine_client, "engine_core", None)
++        _op = getattr(self.engine_client, "output_processor", None)
++        _burst_tracked = (
++            _ec is not None
++            and hasattr(_ec, "begin_idle_burst_render")
++            and _op is not None
++            and (
++                not _op.has_unfinished_requests()
++                or (
++                    hasattr(_ec, "is_idle_burst_open")
++                    and _ec.is_idle_burst_open()
++                )
++            )
++            and _ec.begin_idle_burst_render()
++        )
++        _will_submit = False
++        try:
++            result = await self.render_completion_request(request)
++            _will_submit = not isinstance(result, ErrorResponse)
++        finally:
++            if _burst_tracked:
++                _ec.end_idle_burst_render(will_submit=_will_submit)
+         if isinstance(result, ErrorResponse):
+             return result
+ 
+diff --git a/vllm/entrypoints/openai/responses/serving.py b/vllm/entrypoints/openai/responses/serving.py
+index b27526223..be9aeba49 100644
+--- a/vllm/entrypoints/openai/responses/serving.py
++++ b/vllm/entrypoints/openai/responses/serving.py
+@@ -351,10 +351,31 @@ class OpenAIServingResponses(GenerateBaseServing):
+         lora_request = self._maybe_get_adapters(request)
+         model_name = self._served_model_name(request, lora_request)
+ 
+-        render_result = await self._render_resolved_response_inputs(
+-            request,
+-            prev_response,
++        _ec = getattr(self.engine_client, "engine_core", None)
++        _op = getattr(self.engine_client, "output_processor", None)
++        _burst_tracked = (
++            _ec is not None
++            and hasattr(_ec, "begin_idle_burst_render")
++            and _op is not None
++            and (
++                not _op.has_unfinished_requests()
++                or (
++                    hasattr(_ec, "is_idle_burst_open")
++                    and _ec.is_idle_burst_open()
++                )
++            )
++            and _ec.begin_idle_burst_render()
+         )
++        _will_submit = False
++        try:
++            render_result = await self._render_resolved_response_inputs(
++                request,
++                prev_response,
++            )
++            _will_submit = not isinstance(render_result, ErrorResponse)
++        finally:
++            if _burst_tracked:
++                _ec.end_idle_burst_render(will_submit=_will_submit)
+         if isinstance(render_result, ErrorResponse):
+             return render_result
+         messages = render_result.messages
+diff --git a/vllm/v1/engine/__init__.py b/vllm/v1/engine/__init__.py
+index 7c52d8c58..7dadf97ed 100644
+--- a/vllm/v1/engine/__init__.py
++++ b/vllm/v1/engine/__init__.py
+@@ -264,6 +264,7 @@ class EngineCoreRequest(
+     # Prompt block hashes computed by the frontend with the engine's
+     # PrefixHashConfig, including any extra keys (LoRA, multimodal, cache salt).
+     block_hashes: list[bytes] | None = None
++    idle_burst_size: int = 0
+ 
+     @property
+     def params(self) -> SamplingParams | PoolingParams:
+diff --git a/vllm/v1/engine/core.py b/vllm/v1/engine/core.py
+index 3a18e51f7..1759688d6 100644
+--- a/vllm/v1/engine/core.py
++++ b/vllm/v1/engine/core.py
+@@ -2058,6 +2058,9 @@ class EngineCoreProc(EngineCore):
+             self._handle_client_request(*self._deferred_inputs.popleft())
+ 
+         waited = False
++        woke_from_idle = not self.has_work()
++        idle_admitted = 0
++        idle_expected_burst = 0
+         while not self.has_work() and self.is_running():
+             # Notify callbacks waiting for engine to become idle.
+             self._notify_idle_state_callbacks()
+@@ -2073,6 +2076,11 @@ class EngineCoreProc(EngineCore):
+             try:
+                 with get_watch_dog().disable():
+                     req = self.input_queue.get(block=block)
++                if req[0] == EngineCoreRequestType.ADD:
++                    idle_admitted += 1
++                    bs = int(getattr(req[1], "idle_burst_size", 0) or 0)
++                    if bs > idle_expected_burst:
++                        idle_expected_burst = bs
+                 self._handle_client_request(*req)
+             except queue.Empty:
+                 break
+@@ -2083,13 +2091,38 @@ class EngineCoreProc(EngineCore):
+             logger.debug("EngineCore loop active.")
+ 
+         # Handle any more client requests.
+-        self._admit_arrivals()
++        self._last_admitted_burst_size = 0
++        idle_admitted += self._admit_arrivals()
++        arr_bs = int(getattr(self, "_last_admitted_burst_size", 0) or 0)
++        if arr_bs > idle_expected_burst:
++            idle_expected_burst = arr_bs
++        if woke_from_idle and idle_admitted >= 1:
++            from spark_ds41.scheduler.burst import drain_idle_burst_queue
++
++            drain_idle_burst_queue(
++                self.input_queue,
++                self._handle_client_request,
++                self._admit_arrivals,
++                self.is_running,
++                woke_from_idle=woke_from_idle,
++                idle_admitted=idle_admitted,
++                expected_burst_size=idle_expected_burst,
++            )
+ 
+-    def _admit_arrivals(self) -> None:
++    def _admit_arrivals(self) -> int:
+         """Handle every client request that has arrived, without blocking."""
++        admitted = 0
++        max_burst = 0
+         while not self.input_queue.empty():
+             req = self.input_queue.get_nowait()
++            if req[0] == EngineCoreRequestType.ADD:
++                admitted += 1
++                bs = int(getattr(req[1], "idle_burst_size", 0) or 0)
++                if bs > max_burst:
++                    max_burst = bs
+             self._handle_client_request(*req)
++        self._last_admitted_burst_size = max_burst
++        return admitted
+ 
+         if self._reported_idle and self.has_work():
+             self._report_idle(False)
+diff --git a/vllm/v1/engine/core_client.py b/vllm/v1/engine/core_client.py
+index 6d5796056..b177fec7e 100644
+--- a/vllm/v1/engine/core_client.py
++++ b/vllm/v1/engine/core_client.py
+@@ -1411,8 +1411,38 @@ class AsyncMPClient(MPClient):
+     async def get_supported_tasks_async(self) -> tuple[SupportedTask, ...]:
+         return await self.call_utility_async("get_supported_tasks")
+ 
++    def _get_idle_burst_coalescer(self):
++        coalescer = getattr(self, "_idle_burst_coalescer", None)
++        if coalescer is None:
++            from spark_ds41.scheduler.burst import IdleBurstCoalescer
++
++            coalescer = IdleBurstCoalescer()
++            self._idle_burst_coalescer = coalescer
++        return coalescer
++
++    def is_idle_burst_open(self) -> bool:
++        coalescer = getattr(self, "_idle_burst_coalescer", None)
++        return bool(coalescer is not None and coalescer.is_open)
++
++    def begin_idle_burst_render(self) -> bool:
++        return self._get_idle_burst_coalescer().begin_render()
++
++    def end_idle_burst_render(self, *, will_submit: bool = True) -> None:
++        coalescer = getattr(self, "_idle_burst_coalescer", None)
++        if coalescer is not None:
++            coalescer.end_render(will_submit=will_submit)
++
+     async def add_request_async(self, request: EngineCoreRequest) -> None:
+         request.client_index = self.client_index
++        coalescer = getattr(self, "_idle_burst_coalescer", None)
++        if coalescer is not None and await coalescer.submit(
++            request,
++            lambda req: self._send_input(
++                EngineCoreRequestType.ADD, _with_packed_prompt(req)
++            ),
++            self._ensure_output_queue_task,
++        ):
++            return
+         await self._send_input(EngineCoreRequestType.ADD, _with_packed_prompt(request))
+         self._ensure_output_queue_task()
+ 

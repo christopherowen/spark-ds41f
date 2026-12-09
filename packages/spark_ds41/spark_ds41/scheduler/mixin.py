@@ -113,6 +113,13 @@ class SparkSchedulerMixin:
         self._prefill_stall_accum_s: float = 0.0
         self._prefill_decode_interleave_remaining: int = 0
 
+    @property
+    def late_admission_on_continuing_prefill(self) -> bool:
+        """When prefill_yield is active, wait for VLLM_LATE_ADMISSION_LAYER on
+        continuing prompt chunks too so newly arrived short prompts preempt the
+        next chunk instead of sitting behind two locked-in chunks."""
+        return bool(getattr(self, "prefill_yield", False))
+
     def continues_prefill(self, scheduler_output: SchedulerOutput) -> bool:
         """Whether a scheduled step carries a prompt chunk that is not its
         request's last, so late admission decides the next step immediately."""

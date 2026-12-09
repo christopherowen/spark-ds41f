@@ -1,0 +1,1542 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Christopher Owen <3221756+christopherowen@users.noreply.github.com>
+Date: Mon, 30 Nov 2026 03:42:15 +0100
+Subject: [PATCH] Add DeepSeek-V4.1 SM120 dispatch, MoE shared-fold, deferred
+ arena, and packed-BF16 LM head
+
+Dispatch DeepseekV41ForCausalLM and DSparkDeepseekV4ForCausalLM to spark_ds41
+across the SM120 capability family via NVML (without initializing libcudart at
+import time), allocate mandatory vocabulary tables in the GB10 display
+carve-out when configured, and wire shared-expert folding, deferred arena
+materialization, and packed-BF16 LM-head hooks.
+
+Upstream base: f07ca06331e194be6b7ef56504f38a0f258535ee
+Rationale: Route SM120/SM121 GPUs to TileLang DS4.1 kernels while keeping
+EngineCoreProc eligible for fork startup before CUDA initialization.
+Quality impact: Exact BF16/FP8/MXFP4 numerics; saves ~2 GiB UMA via carve-out.
+Tests: packages/spark_ds41/tests/; tests/test_vllm_canonical_seams.py
+Upstream status: Local SM120/GB10 model-executor seam.
+---
+ vllm/model_executor/layers/fused_moe/layer.py |   4 +
+ .../layers/fused_moe/modular_kernel.py        |   6 +-
+ .../layers/fused_moe/oracle/mxfp4.py          |  15 +-
+ .../layers/fused_moe/runner/moe_runner.py     | 328 ++++++++++++++++--
+ .../layers/fused_moe/runner/shared_experts.py |  15 +
+ vllm/model_executor/layers/linear.py          |  52 ++-
+ .../model_executor/layers/logits_processor.py |  61 +++-
+ .../layers/quantization/mxfp4.py              | 142 +++++---
+ .../layers/vocab_parallel_embedding.py        | 119 ++++++-
+ vllm/model_executor/models/config.py          |  61 +++-
+ vllm/model_executor/models/qwen3_dspark.py    |   6 +-
+ vllm/model_executor/parameter.py              |  79 +++--
+ vllm/model_executor/utils.py                  |   5 +
+ vllm/models/deepseek_v41/__init__.py          |  33 +-
+ vllm/models/deepseek_v4_1/__init__.py         |   1 +
+ vllm/models/deepseek_v4_1/glp.py              |   5 +
+ 16 files changed, 807 insertions(+), 125 deletions(-)
+ create mode 100644 vllm/models/deepseek_v4_1/__init__.py
+ create mode 100644 vllm/models/deepseek_v4_1/glp.py
+
+diff --git a/vllm/model_executor/layers/fused_moe/layer.py b/vllm/model_executor/layers/fused_moe/layer.py
+index 3e45cdb02..e7474101d 100644
+--- a/vllm/model_executor/layers/fused_moe/layer.py
++++ b/vllm/model_executor/layers/fused_moe/layer.py
+@@ -470,6 +470,10 @@ def FusedMoEFactory(
+     if runner_cls is None:
+         runner_cls = MoERunner
+ 
++    routed_experts._router_indices_dtype = getattr(router, "indices_dtype", None)
++    if (router_max_rows := getattr(router, "max_rows", None)) is not None:
++        routed_experts._router_max_rows = router_max_rows
++
+     runner = runner_cls(
+         layer_name=layer_name,
+         moe_config=moe_config,
+diff --git a/vllm/model_executor/layers/fused_moe/modular_kernel.py b/vllm/model_executor/layers/fused_moe/modular_kernel.py
+index 89ae6eb00..efd92affd 100644
+--- a/vllm/model_executor/layers/fused_moe/modular_kernel.py
++++ b/vllm/model_executor/layers/fused_moe/modular_kernel.py
+@@ -1492,9 +1492,10 @@ class FusedMoEKernelModularImpl:
+             out_dim = self.fused_experts.output_hidden_dim(a1q.size(-1))
+             return a1q.new_empty((*a1q.shape[:-1], out_dim), dtype=in_dtype)
+ 
++        out_dtype = getattr(self.fused_experts, "output_dtype", in_dtype)
+         workspace13, workspace2, fused_out, fused_out_is_specialized = (
+             self._allocate_buffers(
+-                in_dtype,
++                out_dtype,
+                 a1q.device,
+                 M_full,
+                 M_full,
+@@ -1681,7 +1682,8 @@ class FusedMoEKernelModularImpl:
+             (
+                 *hidden_states.shape[:-1],
+                 self.fused_experts.output_hidden_dim(hidden_states.size(-1)),
+-            )
++            ),
++            dtype=getattr(self.fused_experts, "output_dtype", hidden_states.dtype),
+         )
+ 
+         local_num_experts = w1.shape[0]
+diff --git a/vllm/model_executor/layers/fused_moe/oracle/mxfp4.py b/vllm/model_executor/layers/fused_moe/oracle/mxfp4.py
+index 7dd33a36a..0b5f6db3b 100644
+--- a/vllm/model_executor/layers/fused_moe/oracle/mxfp4.py
++++ b/vllm/model_executor/layers/fused_moe/oracle/mxfp4.py
+@@ -153,6 +153,7 @@ class Mxfp4MoeBackend(Enum):
+     # b12x backends
+     B12X_MXFP4_MXFP8 = "B12X_MXFP4_MXFP8"
+     B12X_MXFP4_BF16 = "B12X_MXFP4_BF16"
++    TILELANG_MXFP4_MXFP8 = "TILELANG_MXFP4_MXFP8"
+     # DeepGEMM FP8xFP4 backend (SM100+)
+     DEEPGEMM_MXFP4 = "DEEPGEMM_MXFP4"
+     # FlashInfer TRTLLM backends
+@@ -243,6 +244,11 @@ def backend_to_kernel_cls(
+ 
+         return [B12xExperts]
+ 
++    elif backend == Mxfp4MoeBackend.TILELANG_MXFP4_MXFP8:
++        from spark_ds41.tilelang.moe_experts import TileLangExperts
++
++        return [TileLangExperts]
++
+     elif backend == Mxfp4MoeBackend.DEEPGEMM_MXFP4:
+         from vllm.model_executor.layers.fused_moe.experts.deep_gemm_moe import (
+             DeepGemmFP4Experts,
+@@ -413,6 +419,7 @@ def map_mxfp4_backend(runner_backend: MoEBackend) -> list[Mxfp4MoeBackend]:
+     """
+     mapping: dict[str, list[Mxfp4MoeBackend]] = {
+         "b12x": list(B12X_BACKENDS),
++        "tilelang": [Mxfp4MoeBackend.TILELANG_MXFP4_MXFP8],
+         "deep_gemm": [Mxfp4MoeBackend.DEEPGEMM_MXFP4],
+         "flashinfer_trtllm": [
+             Mxfp4MoeBackend.FLASHINFER_TRTLLM_MXFP4_BF16,
+@@ -530,7 +537,7 @@ def _backend_activation_key(backend: Mxfp4MoeBackend) -> QuantKey | None:
+     """Map backend to the activation key used for selection."""
+     if backend == Mxfp4MoeBackend.DEEPGEMM_MXFP4:
+         return kFp8Dynamic128Sym
+-    if backend == Mxfp4MoeBackend.B12X_MXFP4_MXFP8:
++    if backend in (Mxfp4MoeBackend.B12X_MXFP4_MXFP8, Mxfp4MoeBackend.TILELANG_MXFP4_MXFP8):
+         return kMxfp8Dynamic
+     if backend == Mxfp4MoeBackend.AITER_MXFP4_MXFP8:
+         # TODO: Use the real activation key once selection can preserve priority.
+@@ -981,7 +988,7 @@ def mxfp4_round_up_hidden_size_and_intermediate_size(
+     if backend in FLASHINFER_MOE_EP_MXFP4_BACKENDS:
+         # The megakernel takes the model's dimensions and validates them itself.
+         return hidden_size, intermediate_size
+-    if backend in B12X_BACKENDS:
++    if backend in (*B12X_BACKENDS, Mxfp4MoeBackend.TILELANG_MXFP4_MXFP8):
+         # b12x plans for the exact model dimensions. B12xExperts validates the
+         # required MXFP4 block alignment before selecting the backend.
+         return hidden_size, intermediate_size
+@@ -1728,7 +1735,7 @@ def convert_weight_to_mxfp4_moe_kernel_format(
+     Supports CUTLASS, DeepGEMM, FlashInfer, TRTLLM MXFP8, Triton and Marlin
+     backends.
+     """
+-    if mxfp4_backend in B12X_BACKENDS:
++    if mxfp4_backend in (*B12X_BACKENDS, Mxfp4MoeBackend.TILELANG_MXFP4_MXFP8):
+         return (
+             w13_weight.data,
+             w2_weight.data,
+@@ -2293,7 +2300,7 @@ def make_mxfp4_moe_quant_config(
+     if mxfp4_backend in FLASHINFER_MOE_EP_MXFP4_BACKENDS:
+         # The megakernel quantizes activations itself and owns its scales.
+         return FusedMoEQuantConfig.make("nvfp4", weight_dtype="mxfp4")
+-    if mxfp4_backend == Mxfp4MoeBackend.B12X_MXFP4_MXFP8:
++    if mxfp4_backend in (Mxfp4MoeBackend.B12X_MXFP4_MXFP8, Mxfp4MoeBackend.TILELANG_MXFP4_MXFP8):
+         return mxfp4_mxfp8_moe_quant_config(
+             w1_bias=w1_bias,
+             w2_bias=w2_bias,
+diff --git a/vllm/model_executor/layers/fused_moe/runner/moe_runner.py b/vllm/model_executor/layers/fused_moe/runner/moe_runner.py
+index f72eb5a8c..504da19bc 100644
+--- a/vllm/model_executor/layers/fused_moe/runner/moe_runner.py
++++ b/vllm/model_executor/layers/fused_moe/runner/moe_runner.py
+@@ -9,6 +9,7 @@ import torch.nn.functional as F
+ 
+ from vllm.config import VllmConfig, get_current_vllm_config
+ from vllm.config.parallel import ExpertPlacementStrategy
++from vllm.distributed.communication_op import tensor_model_parallel_reduce_scatter
+ from vllm.distributed import (
+     get_ep_group,
+     get_pcp_group,
+@@ -282,6 +283,12 @@ class MoERunner(MoERunnerInterface):
+         self.shared_expert_gate = shared_expert_gate
+         self.routed_experts = routed_experts
+         self.enable_dbo = enable_dbo
++        try:
++            from vllm.config import get_current_vllm_config
++
++            self._spark_vllm_config = get_current_vllm_config()
++        except Exception:
++            self._spark_vllm_config = None
+ 
+         # When both gates are present and FSE is enabled, fuse their
+         # weight matrices into [num_experts + num_shared, hidden] so one
+@@ -530,6 +537,9 @@ class MoERunner(MoERunnerInterface):
+         if output_is_reduced is None:
+             output_is_reduced = self._fused_output_is_reduced
+ 
++        _hook = getattr(self, "_l2_prefetch_pre_reduce_hook", None)
++        if _hook is not None:
++            _hook(states.shape[0])
+         if (
+             not self.moe_config.is_sequence_parallel
+             and not self.moe_config.skip_final_all_reduce
+@@ -619,6 +629,104 @@ class MoERunner(MoERunnerInterface):
+             assert shared_experts_input is not None
+             self._shared_experts(shared_experts_input, order)
+ 
++    def reserve_profile_scratch(self, max_num_tokens: int) -> None:
++        """Reserve worst-case MoE workspace before locking the workspace arena
++        when profile_run is skipped under pinned kv_cache_memory_bytes."""
++        if current_platform.is_cpu() or max_num_tokens <= 0:
++            return
++        from vllm.model_executor.layers.fused_moe import modular_kernel as mk
++        from vllm.v1.worker.workspace import (
++            current_workspace_manager,
++            is_workspace_manager_initialized,
++        )
++
++        if not is_workspace_manager_initialized():
++            return
++        kernel = getattr(self._quant_method, "moe_kernel", None)
++        impl = getattr(kernel, "impl", None)
++        if not isinstance(impl, mk.FusedMoEKernelModularImpl):
++            return
++        workspace_manager = current_workspace_manager()
++        device = workspace_manager._device
++        in_dtype = self.moe_config.in_dtype
++        out_dtype = getattr(impl.fused_experts, "output_dtype", in_dtype) or in_dtype
++        hidden_dim = self.moe_config.hidden_dim
++        alloc_hidden_dim = (
++            hidden_dim // 2
++            if getattr(impl.fused_experts, "quant_dtype", None) == "nvfp4"
++            and not getattr(impl.fused_experts, "expects_unquantized_inputs", True)
++            else hidden_dim
++        )
++        from vllm.config import get_current_vllm_config
++        from vllm.v1.worker.workspace import _workspace_lane
++
++        effective_max = max_num_tokens
++        vllm_config = getattr(self, "_spark_vllm_config", None)
++        if vllm_config is None:
++            try:
++                vllm_config = get_current_vllm_config()
++            except Exception:
++                vllm_config = None
++        lane = _workspace_lane.get()
++        if vllm_config is not None:
++            if lane != 0:
++                max_num_seqs = int(
++                    getattr(vllm_config.scheduler_config, "max_num_seqs", 0) or 0
++                )
++                spec_cfg = vllm_config.speculative_config
++                num_spec = int(
++                    getattr(vllm_config, "num_verification_tokens", 0)
++                    or (getattr(spec_cfg, "num_speculative_tokens", 0) if spec_cfg else 0)
++                    or 0
++                )
++                capture_max = int(
++                    getattr(
++                        vllm_config.compilation_config,
++                        "max_cudagraph_capture_size",
++                        0,
++                    )
++                    or 0
++                )
++                draft_max = max(max_num_seqs * (num_spec + 1), capture_max)
++                if draft_max > 0:
++                    effective_max = min(effective_max, draft_max)
++            log_flag = f"_spark_moe_reserve_logged_lane_{lane}"
++            if not getattr(vllm_config, log_flag, False):
++                setattr(vllm_config, log_flag, True)
++                logger.info(
++                    "[moe_runner] reserve_profile_scratch lane=%d max_num_tokens=%d effective_max=%d",
++                    lane,
++                    max_num_tokens,
++                    effective_max,
++                )
++
++        candidate_rows: set[int] = {effective_max}
++        plan = getattr(impl.fused_experts, "_plan", None)
++        if plan is not None:
++            topk = getattr(plan, "topk", 0)
++            num_experts = getattr(plan, "num_experts", 0)
++            if topk > 0 and num_experts > 0:
++                for attr in ("decode_block_M", "block_M"):
++                    bm = getattr(plan, attr, 0)
++                    if bm > 0:
++                        tier_max = (bm * num_experts - 1) // topk
++                        if 0 < tier_max < effective_max:
++                            candidate_rows.add(tier_max)
++        for rows in sorted(candidate_rows):
++            impl._allocate_buffers(
++                out_dtype,
++                device,
++                rows,
++                rows,
++                self.moe_config.intermediate_size_per_partition,
++                alloc_hidden_dim,
++                self.moe_config.experts_per_token,
++                self.moe_config.num_experts,
++                self.moe_config.num_local_experts,
++                None,
++                self.moe_config.activation,
++            )
++
+     def _apply_quant_method(
+         self,
+         hidden_states: torch.Tensor,
+@@ -644,6 +752,36 @@ class MoERunner(MoERunnerInterface):
+         self._maybe_apply_shared_experts(
+             shared_experts_input, SharedExpertsOrder.NO_OVERLAP
+         )
++        _fold_experts = self._spark_fused_experts()
++        _launch_shared = None
++        if getattr(_fold_experts, "fold_shared", False):
++            assert self._shared_experts is not None
++            assert shared_experts_input is not None
++            _order = self._shared_experts._determine_shared_experts_order(
++                shared_experts_input
++            )
++            if _order == SharedExpertsOrder.NO_OVERLAP:
++                _fold_experts.combine_addend = self._shared_experts.peek_output()
++            else:
++                if not shared_experts_overlapping:
++                    _se = self._shared_experts
++
++                    def _launch() -> None:
++                        nonlocal _launch_shared, shared_experts_overlapping
++                        if _launch_shared is None:
++                            return
++                        _launch_shared = None
++                        shared_experts_overlapping = _se.maybe_forward_async(
++                            shared_experts_input
++                        )
++
++                    _launch_shared = _launch
++                    if (
++                        not getattr(self.router, "routes_hidden_states", False)
++                        or hidden_states.shape[0] > 16
++                    ):
++                        _launch_shared()
++                _fold_experts.combine_addend = self._shared_experts.wait_output
+ 
+         if (
+             self.routed_experts.quant_method.is_monolithic
+@@ -678,20 +816,32 @@ class MoERunner(MoERunnerInterface):
+         else:
+             assert hidden_states_scale is None
+             # Modular kernels: select experts first, then call routed_experts
+-            topk_weights, topk_ids = self.router.select_experts(
+-                hidden_states=hidden_states,
+-                router_logits=router_logits,
+-                topk_indices_dtype=self._quant_method.topk_indices_dtype,
+-                input_ids=input_ids,
+-            )
+-
+-            fused_out = self.routed_experts.forward_modular(
++            if _launch_shared is not None:
++                self.router._post_gate_hook = _launch_shared
++            try:
++                topk_weights, topk_ids = self.router.select_experts(
++                    hidden_states=hidden_states,
++                    router_logits=router_logits,
++                    topk_indices_dtype=self._quant_method.topk_indices_dtype,
++                    input_ids=input_ids,
++                )
++            finally:
++                if hasattr(self.router, "_post_gate_hook"):
++                    self.router._post_gate_hook = None
++            if _launch_shared is not None:
++                _launch_shared()
++
++            try:
++                fused_out = self.routed_experts.forward_modular(
+                 x=hidden_states,
+                 topk_weights=topk_weights,
+                 topk_ids=topk_ids,
+-                shared_experts=self._shared_experts,
+-                shared_experts_input=shared_experts_input,
+-            )
++                    shared_experts=self._shared_experts,
++                    shared_experts_input=shared_experts_input,
++                )
++            finally:
++                if _fold_experts is not None and hasattr(_fold_experts, "combine_addend"):
++                    _fold_experts.combine_addend = None
+ 
+         if shared_experts_overlapping:
+             assert self._shared_experts is not None
+@@ -737,12 +887,103 @@ class MoERunner(MoERunnerInterface):
+             result = result + zero_expert_output
+         return result
+ 
++    def _spark_fused_experts(self):
++        moe_kernel = getattr(self._quant_method, "moe_kernel", None)
++        if moe_kernel is not None:
++            impl = getattr(moe_kernel, "impl", moe_kernel)
++            return getattr(impl, "fused_experts", None)
++        return getattr(self._quant_method, "modular_experts", None)
++
++    def _shared_output_fold(
++        self, shared_experts_input: torch.Tensor | None
++    ):
++        if (
++            self._shared_experts is None
++            or shared_experts_input is None
++            or self._fused_output_is_reduced
++            or getattr(self.routed_output_transform, "accumulates_residual", False)
++            or self.routed_output_transform is not None
++        ):
++            return None
++        experts = self._spark_fused_experts()
++        if experts is None or not getattr(experts, "folds_shared_output", False):
++            return None
++        order = self._shared_experts._determine_shared_experts_order(
++            shared_experts_input
++        )
++        if order == SharedExpertsOrder.MULTI_STREAM_OVERLAPPED:
++            supported = getattr(experts, "folds_deferred_shared_output", False)
++        else:
++            supported = order == SharedExpertsOrder.NO_OVERLAP
++        return experts if supported else None
++
++    def _reduce_scatter_final_output(
++        self,
++        shared_output: torch.Tensor | None,
++        fused_output: torch.Tensor,
++        padded_rows: int,
++        trunc_size: int | None,
++        output_is_reduced: bool,
++        combine=None,
++    ) -> torch.Tensor:
++        if (
++            output_is_reduced
++            or self.moe_config.is_sequence_parallel
++            or self.moe_config.skip_final_all_reduce
++            or isinstance(self.router, ZeroExpertRouter)
++        ):
++            raise NotImplementedError("MoE reduce-scatter needs an unreduced output")
++        rows = fused_output.shape[0]
++        dtype = (
++            fused_output.dtype
++            if shared_output is None
++            else torch.result_type(shared_output, fused_output)
++        )
++        if dtype != self.moe_config.in_dtype:
++            dtype = self.moe_config.in_dtype
++        _hook = getattr(self, "_l2_prefetch_pre_reduce_hook", None)
++        _reduce = getattr(self, "_sp_project_reduce_scatter_hook", None)
++        if _reduce is not None:
++            if trunc_size is not None:
++                raise NotImplementedError(
++                    "MoE reduce-scatter hook with a trimmed output"
++                )
++            if combine is None:
++                raise NotImplementedError(
++                    "MoE reduce-scatter hook needs the experts' deferred combine"
++                )
++            return _reduce(
++                combine,
++                rows,
++                padded_rows,
++                fused_output.shape[1:],
++                dtype,
++                fused_output.device,
++                None if _hook is None else lambda: _hook(rows),
++            )
++        states = fused_output.new_empty(
++            (padded_rows, *fused_output.shape[1:]), dtype=dtype
++        )
++        states[rows:].zero_()
++        if shared_output is None:
++            states[:rows].copy_(fused_output)
++        else:
++            torch.add(shared_output, fused_output, out=states[:rows])
++        if _hook is not None:
++            _hook(rows)
++        if self.moe_config.tp_size == 1:
++            return states[..., :trunc_size] if trunc_size is not None else states
++
++        states = tensor_model_parallel_reduce_scatter(states, dim=0)
++        return states[..., :trunc_size] if trunc_size is not None else states
++
+     def forward(
+         self,
+         hidden_states: torch.Tensor,
+         router_logits: torch.Tensor,
+         input_ids: torch.Tensor | None = None,
+         shared_experts_input: torch.Tensor | None = None,
++        reduce_scatter_rows: int | None = None,
+     ) -> torch.Tensor:
+         """Invoke the fused moe layer.
+ 
+@@ -786,16 +1027,40 @@ class MoERunner(MoERunnerInterface):
+             )
+         )
+ 
+-        result = self._forward_entry(
+-            hidden_states,
+-            router_logits,
+-            shared_experts_input,
+-            input_ids,
+-            self._encode_layer_name(),
+-            self.moe_config.hidden_dim_unpadded
+-            if self._quant_method.has_unpadded_output
+-            else 0,
++        fold = (
++            self._shared_output_fold(shared_experts_input)
++            if og_hidden_dim_pre_xform is None and og_hidden_dim_post_xform is None
++            else None
+         )
++        defer = (
++            fold is not None
++            and reduce_scatter_rows is not None
++            and getattr(self, "_sp_project_reduce_scatter_hook", None) is not None
++        )
++        deferred_combine = None
++        if fold is not None:
++            fold.fold_shared = True
++            fold.defer_combine = defer
++            fold.deferred_combine = None
++        try:
++            result = self._forward_entry(
++                hidden_states,
++                router_logits,
++                shared_experts_input,
++                input_ids,
++                self._encode_layer_name(),
++                self.moe_config.hidden_dim_unpadded
++                if self._quant_method.has_unpadded_output
++                else 0,
++            )
++            if defer and fold is not None:
++                deferred_combine = fold.deferred_combine
++        finally:
++            if fold is not None:
++                fold.fold_shared = False
++                fold.combine_addend = None
++                fold.defer_combine = False
++                fold.deferred_combine = None
+ 
+         #
+         # Note: there are two all-reduce points below. They are mutually
+@@ -809,6 +1074,8 @@ class MoERunner(MoERunnerInterface):
+         # Extract outputs from result
+         shared_output, fused_output = _unpack(result)
+         fused_output = cast(torch.Tensor, fused_output)
++        if fold is not None:
++            shared_output = None
+ 
+         if og_hidden_dim_pre_xform is not None:
+             fused_output = fused_output[..., :og_hidden_dim_pre_xform]
+@@ -849,9 +1116,19 @@ class MoERunner(MoERunnerInterface):
+                 fused_output if shared_output is None else shared_output + fused_output
+             )
+ 
+-        result = self._maybe_reduce_final_output(
+-            result, og_hidden_dim_post_xform, fused_output_is_reduced
+-        )
++        if reduce_scatter_rows is not None:
++            result = self._reduce_scatter_final_output(
++                None,
++                result,
++                reduce_scatter_rows,
++                og_hidden_dim_post_xform,
++                fused_output_is_reduced,
++                combine=deferred_combine,
++            )
++        else:
++            result = self._maybe_reduce_final_output(
++                result, og_hidden_dim_post_xform, fused_output_is_reduced
++            )
+ 
+         return self._maybe_add_zero_expert_output(result)
+ 
+@@ -987,7 +1264,10 @@ class MoERunner(MoERunnerInterface):
+         # If using multi-stream overlap for shared experts, we must launch it
+         # before routed expert dispatch.
+         shared_experts_overlapping = False
+-        if self._shared_experts is not None:
++        _fold_experts = self._spark_fused_experts()
++        if self._shared_experts is not None and not getattr(
++            _fold_experts, "fold_shared", False
++        ):
+             shared_experts_overlapping = self._shared_experts.maybe_forward_async(
+                 shared_experts_input
+             )
+diff --git a/vllm/model_executor/layers/fused_moe/runner/shared_experts.py b/vllm/model_executor/layers/fused_moe/runner/shared_experts.py
+index e9d80b75c..8c61ac5fb 100644
+--- a/vllm/model_executor/layers/fused_moe/runner/shared_experts.py
++++ b/vllm/model_executor/layers/fused_moe/runner/shared_experts.py
+@@ -153,6 +153,7 @@ class SharedExperts(torch.nn.Module):
+         assert self._stream is not None
+         idx = self._output_idx
+         assert self._output[idx] is None
++        shared_experts_input.record_stream(self._stream)
+         self._input_ready_event[idx].record(current_stream())
+         with torch.cuda.stream(self._stream):
+             self._input_ready_event[idx].wait(self._stream)
+@@ -164,6 +165,20 @@ class SharedExperts(torch.nn.Module):
+         """Block the main stream until `maybe_forward_async` output is ready."""
+         assert self._stream is not None
+         self._output_ready_event[self._output_idx].wait(current_stream())
++        output = self._output[self._output_idx]
++        if output is not None:
++            output.record_stream(current_stream())
++
++    def peek_output(self) -> torch.Tensor | None:
++        """The finished output, left in place for `output` to take."""
++        return self._output[self._output_idx]
++
++    def wait_output(self) -> torch.Tensor:
++        """`wait`, then the finished output, left in place for `output`."""
++        self.wait()
++        output = self.peek_output()
++        assert output is not None
++        return output
+ 
+     @property
+     def _output_idx(self) -> int:
+diff --git a/vllm/model_executor/layers/linear.py b/vllm/model_executor/layers/linear.py
+index cef74de96..30496c9d9 100644
+--- a/vllm/model_executor/layers/linear.py
++++ b/vllm/model_executor/layers/linear.py
+@@ -44,6 +44,7 @@ from vllm.model_executor.parameter import (
+     PackedvLLMParameter,
+     PerTensorScaleParameter,
+     RowvLLMParameter,
++    copy_tensor_parallel_shard,
+ )
+ from vllm.model_executor.utils import copy_weight_, set_weight_attrs
+ from vllm.platforms import current_platform
+@@ -606,7 +607,15 @@ class ColumnParallelLinear(LinearBase):
+         if output_dim is not None and not is_sharded_weight:
+             shard_size = param_data.shape[output_dim]
+             start_idx = self.tp_rank * shard_size
+-            loaded_weight = loaded_weight.narrow(output_dim, start_idx, shard_size)
++            copy_tensor_parallel_shard(
++                param_data,
++                loaded_weight,
++                output_dim,
++                start_idx,
++                shard_size,
++                allow_padding=getattr(param, "allow_tp_padding", False),
++            )
++            return
+ 
+         # Special case for loading scales off disk, which often do not
+         # have a shape (such as in the case of AutoFP8).
+@@ -941,7 +950,15 @@ class MergedColumnParallelLinear(StackedColumnParallelLinear):
+             param_data = param_data.narrow(output_dim, shard_offset, shard_size)
+             start_idx = self.tp_rank * shard_size
+             if not is_sharded_weight:
+-                loaded_weight = loaded_weight.narrow(output_dim, start_idx, shard_size)
++                copy_tensor_parallel_shard(
++                    param_data,
++                    loaded_weight,
++                    output_dim,
++                    start_idx,
++                    shard_size,
++                    allow_padding=getattr(param, "allow_tp_padding", False),
++                )
++                return
+         # Special case for per-tensor scales in fused case.
+         elif needs_scalar_to_array:
+             param_data, loaded_weight = adjust_scalar_to_fused_array(
+@@ -1393,7 +1410,15 @@ class QKVParallelLinear(StackedColumnParallelLinear):
+             start_idx = shard_rank * shard_size
+ 
+             if not is_sharded_weight:
+-                loaded_weight = loaded_weight.narrow(output_dim, start_idx, shard_size)
++                copy_tensor_parallel_shard(
++                    param_data,
++                    loaded_weight,
++                    output_dim,
++                    start_idx,
++                    shard_size,
++                    allow_padding=getattr(param, "allow_tp_padding", False),
++                )
++                return
+ 
+         # Special case for per-tensor scales in fused case.
+         elif needs_scalar_to_array:
+@@ -1621,11 +1646,14 @@ class MinimaxM3QKVParallelLinearWithIndexer(QKVParallelLinear):
+             shard_rank = 0  # replicated to every rank
+         else:
+             shard_rank = self.tp_rank // self.num_kv_head_replicas
+-        loaded_weight = loaded_weight.narrow(
+-            output_dim, shard_rank * shard_size, shard_size
++        copy_tensor_parallel_shard(
++            param_data,
++            loaded_weight,
++            output_dim,
++            shard_rank * shard_size,
++            shard_size,
++            allow_padding=getattr(param, "allow_tp_padding", False),
+         )
+-        assert param_data.shape == loaded_weight.shape
+-        copy_weight_(param_data, loaded_weight)
+ 
+ 
+ class KimiK3MergedQKVGateLinear(MergedColumnParallelLinear):
+@@ -1846,7 +1874,15 @@ class RowParallelLinear(LinearBase):
+         if input_dim is not None and not is_sharded_weight:
+             shard_size = param_data.shape[input_dim]
+             start_idx = self.tp_rank * shard_size
+-            loaded_weight = loaded_weight.narrow(input_dim, start_idx, shard_size)
++            copy_tensor_parallel_shard(
++                param_data,
++                loaded_weight,
++                input_dim,
++                start_idx,
++                shard_size,
++                allow_padding=getattr(param, "allow_tp_padding", False),
++            )
++            return
+ 
+         # Special case for loading scales off disk, which often do not
+         # have a shape (such as in the case of AutoFP8).
+diff --git a/vllm/model_executor/layers/logits_processor.py b/vllm/model_executor/layers/logits_processor.py
+index 4be952a4d..27f4fad5b 100644
+--- a/vllm/model_executor/layers/logits_processor.py
++++ b/vllm/model_executor/layers/logits_processor.py
+@@ -73,6 +73,8 @@ class LogitsProcessor(PluggableLayer):
+         scale: float = 1.0,
+         logits_as_input: bool = False,
+         soft_cap: float | None = None,
++        *,
++        lm_head: torch.nn.Module | None = None,
+     ) -> None:
+         """Args:
+         scale: A scaling factor to apply to the logits.
+@@ -92,8 +94,35 @@ class LogitsProcessor(PluggableLayer):
+         # Dtype of the lm_head projection. Defaults to the model dtype; an
+         # fp32 head (via `--hf-overrides '{"head_dtype": "float32"}'`) is
+         # required for RL training-inference consistency.
+-        model_config = get_current_vllm_config().model_config
++        vllm_config = get_current_vllm_config()
++        model_config = vllm_config.model_config
+         self.head_dtype = model_config.head_dtype if model_config is not None else None
++        kernel_config = getattr(vllm_config, "kernel_config", None)
++        self.use_tilelang_vocab_projection = (
++            getattr(kernel_config, "linear_backend", None) == "tilelang"
++        )
++        self._tilelang_vocab_heads: list[VocabParallelEmbedding] = []
++        if lm_head is not None:
++            self.prepare_vocab_projection(lm_head)
++
++    def prepare_vocab_projection(self, lm_head: torch.nn.Module) -> None:
++        if self.use_tilelang_vocab_projection:
++            if (
++                not _is_packed_head(lm_head)
++                and not hasattr(lm_head, "tilelang_vocab_dtype")
++                and _is_plain_bf16_head(lm_head)
++            ):
++                lm_head.tilelang_vocab_dtype = self.head_dtype or lm_head.weight.dtype
++                self._tilelang_vocab_heads.append(lm_head)
++
++    def declare_kernels(self) -> None:
++        heads = getattr(self, "_tilelang_vocab_heads", None)
++        if not heads:
++            return
++        from spark_ds41.tilelang.vocab import prepare_bf16_head
++
++        for head in heads:
++            prepare_bf16_head(head, head.tilelang_vocab_dtype)
+ 
+     def forward(
+         self,
+@@ -144,6 +173,16 @@ class LogitsProcessor(PluggableLayer):
+         embedding_bias: torch.Tensor | None,
+     ) -> torch.Tensor:
+         """Project hidden states through the lm_head, honoring head_dtype."""
++        if (
++            self.use_tilelang_vocab_projection
++            and embedding_bias is None
++            and hasattr(lm_head, "tilelang_vocab")
++        ):
++            from spark_ds41.tilelang.vocab import project_head
++
++            flat = hidden_states.reshape(-1, hidden_states.shape[-1])
++            logits = project_head(lm_head, flat)
++            return logits.reshape(*hidden_states.shape[:-1], -1)
+         if self.head_dtype is None or self.head_dtype == hidden_states.dtype:
+             return lm_head.quant_method.apply(
+                 lm_head, hidden_states, bias=embedding_bias
+@@ -336,3 +375,23 @@ class LogitsProcessor(PluggableLayer):
+         s += f", org_vocab_size={self.org_vocab_size}"
+         s += f", scale={self.scale}, logits_as_input={self.logits_as_input}"
+         return s
++
++
++def _is_packed_head(head: torch.nn.Module) -> bool:
++    from spark_ds41.worker.packed_bf16 import PackedBf16LmHeadMethod
++
++    return isinstance(getattr(head, "quant_method", None), PackedBf16LmHeadMethod)
++
++
++def _is_plain_bf16_head(head: torch.nn.Module) -> bool:
++    """A loaded, unquantized, contiguous BF16 vocabulary head on the GPU."""
++    return (
++        isinstance(head, VocabParallelEmbedding)
++        and isinstance(
++            head.quant_method, (UnquantizedEmbeddingMethod, UnquantizedLinearMethod)
++        )
++        and head.weight.ndim == 2
++        and head.weight.dtype == torch.bfloat16
++        and head.weight.is_cuda
++        and head.weight.is_contiguous()
++    )
+diff --git a/vllm/model_executor/layers/quantization/mxfp4.py b/vllm/model_executor/layers/quantization/mxfp4.py
+index 3c263cbfe..d0eee7e9b 100644
+--- a/vllm/model_executor/layers/quantization/mxfp4.py
++++ b/vllm/model_executor/layers/quantization/mxfp4.py
+@@ -646,31 +646,75 @@ class Mxfp4MoEMethod(FusedMoEMethodBase):
+         layer.num_experts = num_experts
+         self.intermediate_size = intermediate_size_per_partition
+         self.hidden_size = hidden_size
++        import vllm.envs as envs
++        from spark_ds41.direct_io.direct_loader import (
++            is_deferring_arena_weight_alloc,
++        )
++
+         weight_loader = extra_weight_attrs.pop("weight_loader")
+         scale_weight_loader = Mxfp4MoEMethod.get_scale_weight_loader(weight_loader)
+ 
++        slot_target = envs.VLLM_DS41_EXPERT_SLOTS
++        prefix = getattr(layer, "prefix", None) or getattr(layer, "layer_name", "") or ""
++        is_draft_layer = "dspark" in prefix or "mtp" in prefix
++        if not is_draft_layer and "layers." in prefix:
++            from vllm.model_executor.models.utils import extract_layer_index
++
++            try:
++                is_draft_layer = extract_layer_index(prefix) >= 40
++            except ValueError:
++                pass
++        use_slot_meta = (
++            slot_target != 0
++            and not is_draft_layer
++            and (slot_target < 0 or slot_target < num_experts)
++        )
++        defer_arena_meta = (not use_slot_meta) and is_deferring_arena_weight_alloc()
++        if use_slot_meta:
++            self.uses_meta_device = True
++            alloc_fn = lambda shape, dt: torch.empty(
++                shape, dtype=dt, device=torch.device("meta")
++            )
++        elif defer_arena_meta:
++            alloc_fn = lambda shape, dt: torch.empty((1,), dtype=dt).expand(shape)
++        else:
++            alloc_fn = lambda shape, dt: torch.zeros(shape, dtype=dt)
++
++        def _mark_deferred(param: torch.nn.Parameter) -> torch.nn.Parameter:
++            if defer_arena_meta:
++                param._direct_deferred_alloc = True
++            return param
++
+         # Fused gate_up_proj (column parallel)
+-        w13_weight = torch.nn.Parameter(
+-            torch.zeros(
+-                num_experts,
+-                self.moe.w13_num_shards * intermediate_size_per_partition,
+-                hidden_size // 2,
+-                dtype=weight_dtype,
+-            ),
+-            requires_grad=False,
++        w13_weight = _mark_deferred(
++            torch.nn.Parameter(
++                alloc_fn(
++                    (
++                        num_experts,
++                        self.moe.w13_num_shards * intermediate_size_per_partition,
++                        hidden_size // 2,
++                    ),
++                    weight_dtype,
++                ),
++                requires_grad=False,
++            )
+         )
+         layer.register_parameter("w13_weight", w13_weight)
+         set_weight_attrs(w13_weight, extra_weight_attrs)
+         set_weight_attrs(w13_weight, {"weight_loader": weight_loader})
+ 
+-        w13_weight_scale = torch.nn.Parameter(
+-            torch.zeros(
+-                num_experts,
+-                self.moe.w13_num_shards * intermediate_size_per_partition,
+-                hidden_size // mxfp4_block,
+-                dtype=scale_dtype,
+-            ),
+-            requires_grad=False,
++        w13_weight_scale = _mark_deferred(
++            torch.nn.Parameter(
++                alloc_fn(
++                    (
++                        num_experts,
++                        self.moe.w13_num_shards * intermediate_size_per_partition,
++                        hidden_size // mxfp4_block,
++                    ),
++                    scale_dtype,
++                ),
++                requires_grad=False,
++            )
+         )
+         layer.register_parameter("w13_weight_scale", w13_weight_scale)
+         set_weight_attrs(w13_weight_scale, extra_weight_attrs)
+@@ -678,27 +722,35 @@ class Mxfp4MoEMethod(FusedMoEMethodBase):
+         w13_weight_scale.quant_method = "block"
+ 
+         # down_proj (row parallel)
+-        w2_weight = torch.nn.Parameter(
+-            torch.zeros(
+-                num_experts,
+-                hidden_size,
+-                intermediate_size_per_partition // 2,
+-                dtype=weight_dtype,
+-            ),
+-            requires_grad=False,
++        w2_weight = _mark_deferred(
++            torch.nn.Parameter(
++                alloc_fn(
++                    (
++                        num_experts,
++                        hidden_size,
++                        intermediate_size_per_partition // 2,
++                    ),
++                    weight_dtype,
++                ),
++                requires_grad=False,
++            )
+         )
+         layer.register_parameter("w2_weight", w2_weight)
+         set_weight_attrs(w2_weight, extra_weight_attrs)
+         set_weight_attrs(w2_weight, {"weight_loader": weight_loader})
+ 
+-        w2_weight_scale = torch.nn.Parameter(
+-            torch.zeros(
+-                num_experts,
+-                hidden_size,
+-                intermediate_size_per_partition // mxfp4_block,
+-                dtype=scale_dtype,
+-            ),
+-            requires_grad=False,
++        w2_weight_scale = _mark_deferred(
++            torch.nn.Parameter(
++                alloc_fn(
++                    (
++                        num_experts,
++                        hidden_size,
++                        intermediate_size_per_partition // mxfp4_block,
++                    ),
++                    scale_dtype,
++                ),
++                requires_grad=False,
++            )
+         )
+         layer.register_parameter("w2_weight_scale", w2_weight_scale)
+         set_weight_attrs(w2_weight_scale, extra_weight_attrs)
+@@ -707,10 +759,12 @@ class Mxfp4MoEMethod(FusedMoEMethodBase):
+ 
+         if self.moe.has_bias:
+             w13_bias = torch.nn.Parameter(
+-                torch.zeros(
+-                    num_experts,
+-                    self.moe.w13_num_shards * intermediate_size_per_partition,
+-                    dtype=torch.bfloat16,
++                alloc_fn(
++                    (
++                        num_experts,
++                        self.moe.w13_num_shards * intermediate_size_per_partition,
++                    ),
++                    torch.bfloat16,
+                 ),
+                 requires_grad=False,
+             )
+@@ -719,17 +773,20 @@ class Mxfp4MoEMethod(FusedMoEMethodBase):
+             set_weight_attrs(w13_bias, {"weight_loader": weight_loader})
+ 
+             w2_bias = torch.nn.Parameter(
+-                torch.zeros(
+-                    num_experts,
+-                    hidden_size,
+-                    dtype=torch.bfloat16,
+-                ),
++                alloc_fn((num_experts, hidden_size), torch.bfloat16),
+                 requires_grad=False,
+             )
+             layer.register_parameter("w2_bias", w2_bias)
+             set_weight_attrs(w2_bias, extra_weight_attrs)
+             set_weight_attrs(w2_bias, {"weight_loader": weight_loader})
+ 
++        if use_slot_meta:
++            from vllm.model_executor.model_loader.reload.layerwise import (
++                initialize_online_processing,
++            )
++
++            initialize_online_processing(layer)
++
+     def _setup_kernel(
+         self,
+         layer: RoutedExperts,
+@@ -852,6 +909,9 @@ class Mxfp4MoEMethod(FusedMoEMethodBase):
+         )
+ 
+     def process_weights_after_loading(self, layer: RoutedExperts) -> None:
++        if getattr(layer, "_already_called_process_weights_after_loading", False):
++            return
++        layer._already_called_process_weights_after_loading = True
+         if self.mxfp4_backend == Mxfp4MoeBackend.NONE:
+             return
+ 
+diff --git a/vllm/model_executor/layers/vocab_parallel_embedding.py b/vllm/model_executor/layers/vocab_parallel_embedding.py
+index 29adf74d0..25af5bddc 100644
+--- a/vllm/model_executor/layers/vocab_parallel_embedding.py
++++ b/vllm/model_executor/layers/vocab_parallel_embedding.py
+@@ -1,6 +1,7 @@
+ # SPDX-License-Identifier: Apache-2.0
+ # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
+ 
++import math
+ from collections.abc import Sequence
+ from dataclasses import dataclass
+ 
+@@ -16,6 +17,7 @@ from vllm.distributed import (
+     get_tensor_model_parallel_rank,
+     get_tensor_model_parallel_world_size,
+     tensor_model_parallel_all_reduce,
++    tensor_model_parallel_reduce_scatter,
+ )
+ from vllm.model_executor.custom_op import PluggableLayer
+ from vllm.model_executor.determinism.batch_invariant import (
+@@ -56,12 +58,16 @@ class UnquantizedEmbeddingMethod(QuantizeMethodBase):
+         **extra_weight_attrs,
+     ):
+         """Create weights for embedding layer."""
++        shape = (sum(output_partition_sizes), input_size_per_partition)
++        data = None
++        if isinstance(layer, VocabParallelEmbedding):
++            from spark_ds41.worker import display_carveout
++
++            data = display_carveout.allocate(
++                shape, params_dtype, torch.get_default_device()
++            )
+         weight = Parameter(
+-            torch.empty(
+-                sum(output_partition_sizes),
+-                input_size_per_partition,
+-                dtype=params_dtype,
+-            ),
++            data if data is not None else torch.empty(*shape, dtype=params_dtype),
+             requires_grad=False,
+         )
+         set_weight_attrs(weight, {"input_dim": 1, "output_dim": 0})
+@@ -92,6 +98,25 @@ class UnquantizedEmbeddingMethod(QuantizeMethodBase):
+     def embedding(self, layer: torch.nn.Module, input_: torch.Tensor) -> torch.Tensor:
+         return F.embedding(input_, layer.weight)
+ 
++    def parallel_embedding(
++        self,
++        layer: torch.nn.Module,
++        input_ids: torch.Tensor,
++        out: torch.Tensor | None = None,
++    ) -> torch.Tensor:
++        """This rank's partial embeddings of the 1-D ``input_ids``."""
++        shard = layer.shard_indices
++        return ops.vocab_parallel_embedding(
++            input_ids,
++            layer.weight,
++            shard.org_vocab_start_index,
++            shard.org_vocab_end_index,
++            shard.num_org_vocab_padding,
++            shard.added_vocab_start_index,
++            shard.added_vocab_end_index,
++            out=out,
++        )
++
+     def tie_weights(
+         self, layer: torch.nn.Module, embed_tokens: "VocabParallelEmbedding"
+     ):
+@@ -270,6 +295,7 @@ class VocabParallelEmbedding(PluggableLayer):
+         reduce_results: bool = True,
+         quant_method: QuantizeMethodBase | None = None,
+         parallel_group: GroupCoordinator | None = None,
++        lm_head_quantization: str | None = None,
+     ):
+         super().__init__()
+ 
+@@ -287,7 +313,9 @@ class VocabParallelEmbedding(PluggableLayer):
+             self.tp_size = get_tensor_model_parallel_world_size()
+         self.tp_rank = tp_rank
+         self.num_embeddings = num_embeddings
+-        self.padding_size = padding_size
++        # The global padded vocabulary must satisfy both the requested storage
++        # alignment and the TP partitioning constraint for every world size.
++        self.padding_size = math.lcm(padding_size, self.tp_size)
+         self.org_vocab_size = org_num_embeddings or num_embeddings
+         self.num_added_embeddings = num_embeddings - self.org_vocab_size
+         self.org_vocab_size_padded = pad_vocab_size(
+@@ -331,6 +359,11 @@ class VocabParallelEmbedding(PluggableLayer):
+         # method must implement the embedding operation. If we are another
+         # layer type like ParallelLMHead, this is not important.
+         is_embedding_layer = not isinstance(self, ParallelLMHead)
++        self.runtime_lm_head_quantization: str | None = None
++        if not is_embedding_layer and lm_head_quantization == "packed_bf16":
++            from spark_ds41.worker.packed_bf16 import PackedBf16LmHeadMethod
++            quant_method = PackedBf16LmHeadMethod()
++            self.runtime_lm_head_quantization = "packed_bf16"
+         quant_method_implements_embedding = method_has_implemented_embedding(
+             type(quant_method)
+         )
+@@ -542,20 +575,34 @@ class VocabParallelEmbedding(PluggableLayer):
+         copy_weight_(param[: loaded_weight.shape[0]].data, loaded_weight)
+         param[loaded_weight.shape[0] :].data.fill_(0)
+ 
++    def _fused_embedding(
++        self, input_ids: torch.Tensor, out: torch.Tensor | None = None
++    ) -> torch.Tensor:
++        parallel_emb = getattr(self.quant_method, "parallel_embedding", None)
++        if parallel_emb is not None:
++            return parallel_emb(self, input_ids, out=out)
++        result = ops.vocab_parallel_embedding(
++            input_ids,
++            self.weight,
++            self.shard_indices.org_vocab_start_index,
++            self.shard_indices.org_vocab_end_index,
++            self.shard_indices.num_org_vocab_padding,
++            self.shard_indices.added_vocab_start_index,
++            self.shard_indices.added_vocab_end_index,
++        )
++        if out is not None:
++            out.copy_(result)
++            return out
++        return result
++
+     def forward(self, input_):
+         """Look up IDs, optionally reducing contributions from vocabulary shards."""
+         if self.tp_size == 1:
+-            return self.quant_method.embedding(self, input_.long())
++            return self.quant_method.embedding(self, input_.clamp_min(0).long())
+ 
+         if self.use_fused_embedding:
+-            output_parallel = ops.vocab_parallel_embedding(
+-                input_ if input_.ndim == 1 else input_.reshape(-1),
+-                self.weight,
+-                self.shard_indices.org_vocab_start_index,
+-                self.shard_indices.org_vocab_end_index,
+-                self.shard_indices.num_org_vocab_padding,
+-                self.shard_indices.added_vocab_start_index,
+-                self.shard_indices.added_vocab_end_index,
++            output_parallel = self._fused_embedding(
++                input_ if input_.ndim == 1 else input_.reshape(-1)
+             )
+             if input_.ndim != 1:
+                 output_parallel = output_parallel.view(
+@@ -586,6 +633,46 @@ class VocabParallelEmbedding(PluggableLayer):
+             )
+         return output_parallel.view(output_dtype)
+ 
++    def forward_reduce_scatter(
++        self, input_: torch.Tensor, padded_rows: int
++    ) -> torch.Tensor:
++        rows = input_.shape[0]
++        if (
++            self.tp_size == 1
++            or self.parallel_group is not None
++            or input_.ndim != 1
++            or padded_rows < rows
++            or padded_rows % self.tp_size
++        ):
++            raise ValueError(
++                "Embedding reduce-scatter needs 1-D ids, the default TP group "
++                f"and padded rows divisible by it (rows={rows}, "
++                f"padded_rows={padded_rows}, tp_size={self.tp_size})"
++            )
++        if self.use_fused_embedding:
++            output_parallel = torch.empty(
++                (padded_rows, self.embedding_dim),
++                dtype=self.params_dtype,
++                device=self.weight.device,
++            )
++            self._fused_embedding(input_, out=output_parallel[:rows])
++        else:
++            masked_input, input_mask = get_masked_input_and_mask(
++                input_,
++                self.shard_indices.org_vocab_start_index,
++                self.shard_indices.org_vocab_end_index,
++                self.shard_indices.num_org_vocab_padding,
++                self.shard_indices.added_vocab_start_index,
++                self.shard_indices.added_vocab_end_index,
++            )
++            local = self.quant_method.embedding(self, masked_input.long())
++            if is_fp8(local.dtype):
++                raise NotImplementedError("FP8 embedding reduce-scatter")
++            output_parallel = local.new_empty((padded_rows, *local.shape[1:]))
++            output_parallel[:rows].copy_(local.masked_fill_(input_mask[:, None], 0))
++        output_parallel[rows:].zero_()
++        return tensor_model_parallel_reduce_scatter(output_parallel, dim=0)
++
+     def extra_repr(self) -> str:
+         s = f"num_embeddings={self.num_embeddings}"
+         s += f", num_embeddings_per_partition={self.num_embeddings_per_partition}"
+@@ -631,6 +718,7 @@ class ParallelLMHead(VocabParallelEmbedding):
+         *,
+         disable_tp: bool = False,
+         quant_method: QuantizeMethodBase | None = None,
++        lm_head_quantization: str | None = None,
+     ):
+         self.has_bias = bias
+         super().__init__(
+@@ -643,6 +731,7 @@ class ParallelLMHead(VocabParallelEmbedding):
+             prefix,
+             disable_tp=disable_tp,
+             quant_method=quant_method,
++            lm_head_quantization=lm_head_quantization,
+         )
+         self.quant_config = quant_config
+         if bias:
+diff --git a/vllm/model_executor/models/config.py b/vllm/model_executor/models/config.py
+index 79f85f93b..c653baefb 100644
+--- a/vllm/model_executor/models/config.py
++++ b/vllm/model_executor/models/config.py
+@@ -15,7 +15,7 @@ from vllm.utils.math_utils import round_up
+ if TYPE_CHECKING:
+     from transformers import PreTrainedConfig
+ 
+-    from vllm.config import CacheConfig, ModelConfig, VllmConfig
++    from vllm.config import CacheConfig, ModelConfig, ParallelConfig, VllmConfig
+     from vllm.config.cache import MambaDType
+     from vllm.v1.attention.backends.registry import AttentionBackendEnum
+ 
+@@ -32,6 +32,12 @@ class VerifyAndUpdateConfig:
+     def verify_and_update_model_config(model_config: "ModelConfig") -> None:
+         return
+ 
++    @staticmethod
++    def update_model_config_for_parallelism(
++        model_config: "ModelConfig", parallel_config: "ParallelConfig"
++    ) -> None:
++        return
++
+ 
+ class AliceAIForCausalLMConfig(VerifyAndUpdateConfig):
+     @staticmethod
+@@ -969,6 +975,9 @@ class DeepseekV4ForCausalLMConfig(VerifyAndUpdateConfig):
+                 vllm_config
+             )
+         _set_deepseek_indexer_logits_dtype(vllm_config)
++        from spark_ds41.model.config import update_deepseek_v41_vllm_config
++
++        update_deepseek_v41_vllm_config(vllm_config)
+ 
+     @staticmethod
+     def verify_and_update_model_config(model_config: "ModelConfig") -> None:
+@@ -992,6 +1001,17 @@ class DeepseekV4ForCausalLMConfig(VerifyAndUpdateConfig):
+                 model_config.hf_text_config.quantization_config["quant_method"] = (
+                     "deepseek_v4_fp8"
+                 )
++        from spark_ds41.model.config import update_deepseek_v41_model_config
++
++        update_deepseek_v41_model_config(model_config)
++
++    @staticmethod
++    def update_model_config_for_parallelism(
++        model_config: "ModelConfig", parallel_config: "ParallelConfig"
++    ) -> None:
++        from spark_ds41.model.config import update_deepseek_v41_parallel_config
++
++        update_deepseek_v41_parallel_config(model_config, parallel_config)
+ 
+ 
+ ERGO_STRICT_THINKING = (
+@@ -1995,6 +2015,42 @@ class LongcatFlashNgramForCausalLMConfig(VerifyAndUpdateConfig):
+             compilation_config.cudagraph_mode = CUDAGraphMode.FULL
+ 
+ 
++
++class DeepseekV41ForCausalLMConfig(DeepseekV4ForCausalLMConfig):
++    @staticmethod
++    def verify_and_update_config(vllm_config: "VllmConfig") -> None:
++        from spark_ds41.model.config import update_deepseek_v41_vllm_config
++
++        update_deepseek_v41_vllm_config(vllm_config, known_v41=True)
++        attention_config = getattr(vllm_config, "attention_config", None)
++        if (
++            attention_config is not None
++            and hasattr(attention_config, "indexer_sparse_logits")
++            and hasattr(vllm_config, "model_config")
++        ):
++            if attention_config.indexer_sparse_logits is None:
++                attention_config.indexer_sparse_logits = (
++                    _indexer_sparse_logits_supported(vllm_config)
++                )
++            _set_deepseek_indexer_logits_dtype(vllm_config)
++
++    @staticmethod
++    def verify_and_update_model_config(model_config: "ModelConfig") -> None:
++        DeepseekV4ForCausalLMConfig.verify_and_update_model_config(model_config)
++        from spark_ds41.model.config import update_deepseek_v41_model_config
++
++        update_deepseek_v41_model_config(model_config, known_v41=True)
++
++    @staticmethod
++    def update_model_config_for_parallelism(
++        model_config: "ModelConfig", parallel_config: "ParallelConfig"
++    ) -> None:
++        from spark_ds41.model.config import update_deepseek_v41_parallel_config
++
++        update_deepseek_v41_parallel_config(
++            model_config, parallel_config, known_v41=True
++        )
++
+ MODELS_CONFIG_MAP: dict[str, type[VerifyAndUpdateConfig]] = {
+     "AliceAIForCausalLM": AliceAIForCausalLMConfig,
+     "ColBERTJinaRobertaModel": JinaRobertaModelConfig,
+@@ -2002,7 +2058,8 @@ MODELS_CONFIG_MAP: dict[str, type[VerifyAndUpdateConfig]] = {
+     "D3ForSequenceClassification": D3ForSequenceClassificationConfig,
+     "DeepseekV4ForCausalLM": DeepseekV4ForCausalLMConfig,
+     "DeepseekV4ForConditionalGeneration": DeepseekV4ForCausalLMConfig,
+-    "DeepseekV41ForCausalLM": DeepseekV4ForCausalLMConfig,
++    "DeepseekV41ForCausalLM": DeepseekV41ForCausalLMConfig,
++    "DSparkV41DraftModel": DeepseekV41ForCausalLMConfig,
+     "DeepseekV32ForCausalLM": DeepseekV32ForCausalLM,
+     "DiffusionGemmaForBlockDiffusion": DiffusionGemmaModelForBlockDiffusionConfig,  # noqa: E501
+     "EmbeddingGemma2Model": EmbeddingGemma2ModelConfig,
+diff --git a/vllm/model_executor/models/qwen3_dspark.py b/vllm/model_executor/models/qwen3_dspark.py
+index 8ce33f780..9f84232b7 100644
+--- a/vllm/model_executor/models/qwen3_dspark.py
++++ b/vllm/model_executor/models/qwen3_dspark.py
+@@ -165,15 +165,19 @@ class DSparkMarkovHead(nn.Module):
+ class DSparkConfidenceHead(nn.Module):
+     """DSpark acceptance-confidence head."""
+ 
++    tp_invariant: bool = False
++
+     def __init__(
+         self,
+         input_dim: int,
+-        prefix: str,
++        prefix: str = "",
+         bias: bool = False,
+         with_markov: bool = True,
++        tp_invariant: bool = False,
+     ) -> None:
+         super().__init__()
+         self.with_markov = with_markov
++        self.tp_invariant = tp_invariant
+         self.proj = ReplicatedLinear(
+             input_dim,
+             1,
+diff --git a/vllm/model_executor/parameter.py b/vllm/model_executor/parameter.py
+index 4a13e3401..cfbc6fee7 100644
+--- a/vllm/model_executor/parameter.py
++++ b/vllm/model_executor/parameter.py
+@@ -15,6 +15,35 @@ from vllm.distributed import (
+ )
+ from vllm.model_executor.utils import copy_weight_
+ 
++
++def copy_tensor_parallel_shard(
++    destination: torch.Tensor,
++    loaded_weight: torch.Tensor,
++    dim: int,
++    start: int,
++    size: int,
++    *,
++    allow_padding: bool = False,
++) -> None:
++    """Load a TP shard directly, zero-filling padding in the destination."""
++    if not allow_padding or start + size <= loaded_weight.shape[dim]:
++        source = loaded_weight.narrow(dim, start, size)
++        assert destination.shape == source.shape
++        copy_weight_(destination, source)
++        return
++
++    shape = list(loaded_weight.shape)
++    shape[dim] = size
++    assert list(destination.shape) == shape
++    available = max(0, loaded_weight.shape[dim] - start)
++    destination.narrow(dim, available, size - available).zero_()
++    if available:
++        copy_weight_(
++            destination.narrow(dim, 0, available),
++            loaded_weight.narrow(dim, start, available),
++        )
++
++
+ __all__ = [
+     "BasevLLMParameter",
+     "PackedvLLMParameter",
+@@ -24,6 +53,7 @@ __all__ = [
+     "GroupQuantScaleParameter",
+     "PackedColumnParameter",
+     "RowvLLMParameter",
++    "copy_tensor_parallel_shard",
+ ]
+ 
+ 
+@@ -136,11 +166,14 @@ class _ColumnvLLMParameter(BasevLLMParameter):
+ 
+     def load_column_parallel_weight(self, loaded_weight: torch.Tensor):
+         shard_size = self.data.shape[self.output_dim]
+-        loaded_weight = loaded_weight.narrow(
+-            self.output_dim, self.tp_rank * shard_size, shard_size
++        copy_tensor_parallel_shard(
++            self.data,
++            loaded_weight,
++            self.output_dim,
++            self.tp_rank * shard_size,
++            shard_size,
++            allow_padding=getattr(self, "allow_tp_padding", False),
+         )
+-        assert self.data.shape == loaded_weight.shape
+-        copy_weight_(self.data, loaded_weight)
+ 
+     def load_merged_column_weight(self, loaded_weight: torch.Tensor, **kwargs):
+         shard_offset: int = kwargs["shard_offset"]
+@@ -158,11 +191,14 @@ class _ColumnvLLMParameter(BasevLLMParameter):
+         param_data = self.data
+ 
+         param_data = param_data.narrow(self.output_dim, shard_offset, shard_size)
+-        loaded_weight = loaded_weight.narrow(
+-            self.output_dim, self.tp_rank * shard_size, shard_size
++        copy_tensor_parallel_shard(
++            param_data,
++            loaded_weight,
++            self.output_dim,
++            self.tp_rank * shard_size,
++            shard_size,
++            allow_padding=getattr(self, "allow_tp_padding", False),
+         )
+-        assert param_data.shape == loaded_weight.shape
+-        copy_weight_(param_data, loaded_weight)
+ 
+     def load_qkv_weight(self, loaded_weight: torch.Tensor, **kwargs):
+         shard_offset: int = kwargs["shard_offset"]
+@@ -182,13 +218,15 @@ class _ColumnvLLMParameter(BasevLLMParameter):
+         param_data = self.data
+         shard_id_int = self.tp_rank if shard_id == "q" else self.tp_rank // num_heads
+         param_data = param_data.narrow(self.output_dim, shard_offset, shard_size)
+-        loaded_weight = loaded_weight.narrow(
+-            self.output_dim, shard_id_int * shard_size, shard_size
++        copy_tensor_parallel_shard(
++            param_data,
++            loaded_weight,
++            self.output_dim,
++            shard_id_int * shard_size,
++            shard_size,
++            allow_padding=getattr(self, "allow_tp_padding", False),
+         )
+ 
+-        assert param_data.shape == loaded_weight.shape
+-        copy_weight_(param_data, loaded_weight)
+-
+ 
+ class RowvLLMParameter(BasevLLMParameter):
+     """Parameter class defining weight_loading functionality
+@@ -207,16 +245,15 @@ class RowvLLMParameter(BasevLLMParameter):
+ 
+     def load_row_parallel_weight(self, loaded_weight: torch.Tensor):
+         shard_size = self.data.shape[self.input_dim]
+-        loaded_weight = loaded_weight.narrow(
+-            self.input_dim, self.tp_rank * shard_size, shard_size
++        copy_tensor_parallel_shard(
++            self.data,
++            loaded_weight,
++            self.input_dim,
++            self.tp_rank * shard_size,
++            shard_size,
++            allow_padding=getattr(self, "allow_tp_padding", False),
+         )
+ 
+-        if len(loaded_weight.shape) == 0:
+-            loaded_weight = loaded_weight.reshape(1)
+-
+-        assert self.data.shape == loaded_weight.shape
+-        copy_weight_(self.data, loaded_weight)
+-
+ 
+ class ModelWeightParameter(_ColumnvLLMParameter, RowvLLMParameter):
+     """Parameter class for linear layer weights. Uses both column and
+diff --git a/vllm/model_executor/utils.py b/vllm/model_executor/utils.py
+index 418e88452..c674229d6 100644
+--- a/vllm/model_executor/utils.py
++++ b/vllm/model_executor/utils.py
+@@ -98,6 +98,11 @@ def copy_weight_(dst: torch.Tensor, src: torch.Tensor) -> torch.Tensor:
+     a CPU temporary. Sources with at most one element are skipped: they count
+     as contiguous with any stride, which `view(torch.uint8)` rejects.
+     """
++    from spark_ds41.direct_io.weight_transfer import _writer
++
++    writer = _writer.get()
++    if writer is not None and not dst.is_meta and writer(dst, src):
++        return dst
+     if (
+         src.dtype != dst.dtype
+         and src.dtype in _BYTE_CONTAINERS
+diff --git a/vllm/models/deepseek_v41/__init__.py b/vllm/models/deepseek_v41/__init__.py
+index b69e1c6dc..de55d704f 100644
+--- a/vllm/models/deepseek_v41/__init__.py
++++ b/vllm/models/deepseek_v41/__init__.py
+@@ -2,16 +2,37 @@
+ # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
+ """DeepSeek V4.1 hardware-isolated model entry point."""
+ 
++import importlib
++import importlib.util
++
+ from vllm.platforms import current_platform
+ 
+ from .quant_config import DeepseekV4FP8Config
+ 
+-if current_platform.is_rocm():
+-    from .amd.dspark import DSparkDeepseekV4ForCausalLM
+-    from .amd.vl_model import DeepseekV41ForCausalLM
+-else:
+-    from .nvidia.dspark import DSparkDeepseekV4ForCausalLM
+-    from .nvidia.vl_model import DeepseekV41ForCausalLM
++
++def _use_spark_tilelang() -> bool:
++    if not (
++        current_platform.is_cuda()
++        and current_platform.is_device_capability_family(120)
++    ):
++        return False
++    return importlib.util.find_spec("spark_ds41") is not None
++
++
++def __getattr__(name: str):
++    if name in ("DSparkDeepseekV4ForCausalLM", "DeepseekV41ForCausalLM"):
++        sub = "dspark" if name.startswith("DSpark") else "vl_model"
++        if current_platform.is_rocm():
++            mod = importlib.import_module(f".amd.{sub}", __name__)
++        elif _use_spark_tilelang():
++            mod = importlib.import_module(f"spark_ds41.model.{sub}")
++        else:
++            mod = importlib.import_module(f".nvidia.{sub}", __name__)
++        val = getattr(mod, name)
++        globals()[name] = val
++        return val
++    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
++
+ 
+ __all__ = [
+     "DSparkDeepseekV4ForCausalLM",
+diff --git a/vllm/models/deepseek_v4_1/__init__.py b/vllm/models/deepseek_v4_1/__init__.py
+new file mode 100644
+index 000000000..206a7d80f
+--- /dev/null
++++ b/vllm/models/deepseek_v4_1/__init__.py
+@@ -0,0 +1 @@
++# Compatibility shim package for spark_ds41.
+diff --git a/vllm/models/deepseek_v4_1/glp.py b/vllm/models/deepseek_v4_1/glp.py
+new file mode 100644
+index 000000000..2374027dc
+--- /dev/null
++++ b/vllm/models/deepseek_v4_1/glp.py
+@@ -0,0 +1,5 @@
++from spark_ds41.model.glp import *  # noqa: F401,F403
++from spark_ds41.model.glp import main
++
++if __name__ == "__main__":
++    raise SystemExit(main())
