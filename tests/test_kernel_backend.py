@@ -22,7 +22,6 @@ import spark_ds41f as spark
 kernel_backend = spark.kernel_backend
 source_labels = spark.source_labels
 
-CANDIDATE = "experiments/2026-10-26-spark-ds41f-candidate/candidate-55"
 FLAGS = ("--attention-backend", "--linear-backend", "--moe-backend")
 
 
@@ -34,9 +33,9 @@ class KernelBackendTest(unittest.TestCase):
     def setUp(self):
         self.nodes = spark.read_json("config/nodes.example.json")
         head = self.nodes["nodes"][0]["management_ip"]
-        self.candidate = spark.read_cluster(f"{CANDIDATE}/tp3.json")
+        self.candidate = spark.read_cluster("config/cluster.json", "tp3-triangle")
         self.candidate["distributed"]["master_addr"] = head
-        self.candidate_lock = spark.read_json(f"{CANDIDATE}/upstreams.lock.json")
+        self.candidate_lock = spark.read_json("upstreams.lock.json")
 
     def ready(self):
         """The candidate, with a copy of its source manifest that the test may edit."""
@@ -286,12 +285,19 @@ class KernelBackendTest(unittest.TestCase):
         with patch:
             script = spark.smoke_script(lock)
             compile(script, "smoke", "exec")
-            self.assertTrue(script.startswith(spark.SMOKE_SCRIPT))
+            for expected in ("import spark_ds41\n", "import spark_ds41.tilelang",
+                             "import tilelang\n", "import tile_kernels"):
+                self.assertIn(expected, script)
+            legacy_lock = copy.deepcopy(lock)
+            legacy_lock["sources"].pop("spark_ds41", None)
+            legacy_script = spark.smoke_script(legacy_lock)
+            compile(legacy_script, "smoke", "exec")
+            self.assertTrue(legacy_script.startswith(spark.SMOKE_SCRIPT))
             for expected in ("import tilelang\n", "import tile_kernels",
                              "import vllm.models.deepseek_v4_1.tilelang"):
-                self.assertIn(expected, script)
+                self.assertIn(expected, legacy_script)
             manifest["vllm"]["capabilities"] = []
-            self.assertNotIn("deepseek_v4_1.tilelang", spark.smoke_script(lock))
+            self.assertNotIn("deepseek_v4_1.tilelang", spark.smoke_script(legacy_lock))
 
     def test_expected_labels_mismatch_names_manifest_and_upstreams_config_hint(self):
         cluster, lock, manifest, _ = self.ready()

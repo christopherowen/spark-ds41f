@@ -1750,7 +1750,7 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
             with kernels.mxfp8_inputs(gathered):
                 qr_kv, _ = self.fused_wqa_wkv(hidden_states)
             del gathered
-            if self._dsv41_lora_active:
+            if getattr(self, "_dsv41_lora_active", False):
                 loop_rt = self._dsv41_loop_runtime
                 lora = (
                     self._dsv41_lora
@@ -1827,7 +1827,7 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
         elif self.n_local_heads > 0:
             with kernels.mxfp8_inputs(q_cast):
                 q_proj = self.wq_b(qr)
-            if self._dsv41_lora_active:
+            if getattr(self, "_dsv41_lora_active", False):
                 loop_rt = self._dsv41_loop_runtime
                 lora = (
                     self._dsv41_lora
@@ -1845,6 +1845,7 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
                         q_proj,
                     )
             q = q_proj.view(rows, self.n_local_heads, 512)
+            del q_proj
         else:
             q = torch.empty((rows, 0, 512), dtype=qr.dtype, device=qr.device)
         if not defer_q:
@@ -2877,11 +2878,16 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
 
         # The checkpoint tensors in place, no packing.
         self.wo_a.o_lora_rank = rank
+        wo_kwargs = (
+            {"enable_bf16_wo_a": True}
+            if getattr(self, "_loop_needs_bf16_wo_a", False)
+            else {}
+        )
         self._wo_projection_weights = TileLangWOProjection(
             self.wo_a,
             self.wo_b,
             groups=groups,
-            enable_bf16_wo_a=bool(getattr(self, "_loop_needs_bf16_wo_a", False)),
+            **wo_kwargs,
         )
         enable_sp = getattr(self._wo_projection_weights, "enable_sp", None)
         if enable_sp is not None:
@@ -2920,7 +2926,7 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
                 then=then,
             )
         local = torch.empty((rows, hidden), dtype=torch.bfloat16, device=o.device)
-        if self._dsv41_lora_active:
+        if getattr(self, "_dsv41_lora_active", False):
             loop_rt = self._dsv41_loop_runtime
             lora = (
                 self._dsv41_lora

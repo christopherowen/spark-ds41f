@@ -68,9 +68,10 @@ class SamplingStates:
 
     def add_request(self, req_idx: int, sampling_params: SamplingParams) -> None:
         self.temperature.np[req_idx] = sampling_params.temperature
-        if self.draft_temperature is not self.temperature:
-            self.draft_temperature.np[req_idx] = (
-                sampling_params.temperature * self.draft_temperature_scale
+        draft_temperature = getattr(self, "draft_temperature", self.temperature)
+        if draft_temperature is not self.temperature:
+            draft_temperature.np[req_idx] = (
+                sampling_params.temperature * getattr(self, "draft_temperature_scale", 1.0)
             )
         self.top_p.np[req_idx] = sampling_params.top_p
         top_k = sampling_params.top_k

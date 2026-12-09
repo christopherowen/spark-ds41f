@@ -40,7 +40,7 @@ ROOT = HERE.parent
 CONFIG = ROOT / "config/release-tests.json"
 PACKAGE_TESTS = ROOT / "packages/spark_ds41/tests"
 STACK = re.compile(
-    r"v4_1|v41|ds41|deepseek_v4|tilelang|engram|dspark|dflash|dfly|test_ced|_ced_|"
+    r"v4_1|v41|ds41|deepseek_v4|tilelang|engram|dspark|dflash|test_ced|_ced_|"
     r"startup_rendezvous|prepare_kernels|jit_monitor|sparknet|roce_|_roce",
     re.IGNORECASE,
 )

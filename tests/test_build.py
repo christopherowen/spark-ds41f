@@ -161,9 +161,15 @@ class TileLangCoreBuildTest(unittest.TestCase):
         import io
         from unittest import mock
 
-        lock = spark.read_json("experiments/2026-10-26-spark-ds41f-candidate/candidate-33/upstreams.lock.json")
-        cluster = spark.read_cluster("experiments/2026-10-26-spark-ds41f-candidate/candidate-33/tp4.json")
-        cluster["notes"] = "candidate-33 at tp4-ring: vLLM 0568..0636 (patch head 2c2d396f, tree 88468fc7)."
+        lock = spark.read_json("upstreams.lock.json")
+        manifest = spark.read_json(lock["source_manifest"])
+        expected_tree = manifest["vllm"]["expected_tree"][:8]
+        patches = spark.active_series_patches(ROOT / lock["sources"]["vllm"]["patch_series"])
+        last_num = patches[-1].split("-", 1)[0]
+        wrong_end = "0001" if last_num != "0001" else "0002"
+
+        cluster = spark.read_cluster("config/cluster.json", "tp4-ring")
+        cluster["notes"] = f"test arm at tp4-ring: vLLM 0001..{wrong_end} (patch head deadbeef, tree cafebabe)."
         cluster["container"]["expected_labels"]["local.spark-ds41f.vllm.tree"] = "041f8e3c" + "0" * 32
 
         for fn, args in (
@@ -179,8 +185,8 @@ class TileLangCoreBuildTest(unittest.TestCase):
             self.assertEqual(code, 1, fn.__name__)
             text = output.getvalue()
             self.assertIn("local.spark-ds41f.vllm.tree", text)
-            self.assertIn("arm notes cite vllm tree 88468fc7, expected 354fd6e6", text)
-            self.assertIn("arm notes cite vLLM 0568..0636", text)
+            self.assertIn(f"arm notes cite vllm tree cafebabe, expected {expected_tree}", text)
+            self.assertIn(f"arm notes cite vLLM 0001..{wrong_end}", text)
 
 
 CUDA_TOOLKIT_SOURCE = {
@@ -486,8 +492,10 @@ class TorchWheelsTest(unittest.TestCase):
         self.assertTrue(torch["url"].startswith("https://download.pytorch.org/whl/nightly/cu135/torch-2.16.0"))
         self.assertIn("nvidia_nccl_cu13-2.32.3-py3-none-manylinux_2_27_aarch64.whl", wheels)
 
-    def test_candidate_55_lists_it_with_the_nccl_release_it_needs(self) -> None:
-        lock = spark.read_json("experiments/2026-10-26-spark-ds41f-candidate/candidate-55/upstreams.lock.json")
+    def test_cuda_13_5_lock_supports_torch_wheel_override_with_matching_nccl(self) -> None:
+        lock = copy.deepcopy(spark.read_json("releases/spark-ds41f-1107/upstreams.lock.json"))
+        lock["sources"]["cuda_toolkit"] = dict(CUDA_TOOLKIT_SOURCE)
+        lock["sources"]["nccl"]["tracking_ref"] = "refs/tags/v2.30.7-1"
         self.assertEqual(spark.torch_problems(lock["sources"]), [])
         inputs = spark.build_inputs(lock)
         self.assertNotIn("torch", inputs)
@@ -499,9 +507,7 @@ class TorchWheelsTest(unittest.TestCase):
         torch_inputs = spark.build_inputs(with_torch)
         self.assertEqual(torch_inputs["torch"]["version"], "2.16.0.dev20261113+cu135")
         self.assertEqual(spark.nccl_version_code(torch_inputs), 23203)
-        for released in ("upstreams.lock.json",
-                         "experiments/2026-10-26-spark-ds41f-candidate/candidate-54/upstreams.lock.json"):
-            self.assertNotIn("torch", spark.build_inputs(spark.read_json(released)))
+        self.assertNotIn("torch", spark.build_inputs(spark.read_json("upstreams.lock.json")))
 
     def test_malformed_torch_sources_and_lockfiles_are_refused(self) -> None:
         lock = spark.read_json("releases/spark-ds41f-1107/upstreams.lock.json")

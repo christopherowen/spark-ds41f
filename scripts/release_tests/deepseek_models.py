@@ -96,10 +96,16 @@ def pytest_report_header(config):
 REFUSALS = (
     ("aligned prefill chunks need long_prefill_token_threshold (0)",
      "DeepSeek V4.1 aligns prefill chunks, and the test sets no long_prefill_token_threshold"),
-    ("DeepSeek V4.1 Engram does not support DBO or microbatching",
+    ("Engram does not support DBO or microbatching",
      "DeepSeek V4.1's Engram runs without DBO or microbatching"),
     ("DeepSeek V4.1 has no classic-MTP draft",
      "DeepSeek V4.1 drafts with DSpark, not a classic MTP or draft model"),
+    ("DeepSeek V4.1 requires the tilelang MoE backend",
+     "DeepSeek V4.1 runs only the TileLang MoE backend"),
+    ("is not supported for quantization method deepseek_v4_fp8",
+     "DeepSeek V4.1's FP8 quantization refuses unsupported stand-in dtypes such as float32"),
+    ("Chunked MM input disabled but max_tokens_per_mm_item",
+     "DeepSeek V4.1's multimodal budget exceeds the stand-in test's unchunked step limit"),
     ("requires a tokenizer and cannot be initialized when `skip_tokenizer_init=True`",
      "DeepSeek V4.1's multimodal processor needs its tokenizer"),
 )

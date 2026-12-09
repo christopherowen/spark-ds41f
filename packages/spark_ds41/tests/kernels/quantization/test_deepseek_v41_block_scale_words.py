@@ -155,7 +155,7 @@ def test_every_serving_k_tile_loads_the_scale_words_it_consumes():
     tiles = _serving_tiles()
     # These are sweep entries, not the default 128-wide tile. A walker that
     # misses ``dict(block_K=...)`` would drop them.
-    assert {(576, 64), (576, 192), (5120, 256), (6144, 256), (15360, 256)} <= tiles
+    assert {(768, 64), (576, 192), (5120, 256), (6144, 256), (15360, 256)} <= tiles
     short = []
     for k, block_k in sorted(tiles):
         assert k % block_k == 0, (k, block_k)

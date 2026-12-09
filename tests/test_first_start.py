@@ -270,7 +270,7 @@ class MissingVectorLiveTests(unittest.TestCase):
              "fbdev_problems", "drm_card_problems", "drm_master_problems", "console_mode_problems",
              "splash_problems", "idle_service_warnings", "nvme_coalescing_warnings", "nvme_apst_warnings",
              "wireless_warnings", "lldpd_warnings", "fan_control_problems", "roce_gid_findings",
-             "node_model_problems", "node_drafter_problems", "clock_latch_problems",
+             "node_model_problems", "clock_latch_problems",
              "memory_block_warnings", "running_image_problems", "cpuset_problems")
 
     def setUp(self):

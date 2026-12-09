@@ -660,7 +660,6 @@ def local_doctor(cluster: dict, nodes: dict, upstreams: dict) -> list[str]:
             problems.append(f"deployment artifact differs from manifest: {relative}")
     problems.extend(glp_problems(cluster))
     problems.extend(loop_problems(cluster))
-    problems.extend(drafter_problems(cluster))
     problems.extend(tracked_secret_problems())
     return problems
 
@@ -1863,7 +1862,6 @@ def live_doctor(cluster: dict, nodes: dict, notes: list[str] | None = None) -> l
         problems.extend(loop_problems_here)
         if not loop_problems_here and not missing_loop:
             loop_verified.append(node["name"])
-        problems.extend(node_drafter_problems(cluster, nodes, node))
         result = run_ssh(nodes, node, "docker", "inspect", name)
         if result.returncode:
             detail = docker_error_detail(node["name"], result.stderr)
@@ -2298,20 +2296,6 @@ def download_pinned_artifacts(cluster: dict, nodes: dict) -> list[str]:
                 f"{node['name']}: loop adapter verified ({effective_loop['subdir']}, "
                 f"{len(effective_loop['files'])} files)"
             )
-
-        # 4. Optional standalone drafter when configured
-        if cluster.get("drafter"):
-            d_probs = node_drafter_problems(cluster, nodes, node)
-            dl_drafter = cluster_recipe.drafter_download(cluster)
-            if d_probs and dl_drafter:
-                err = _run_node_hf_download(
-                    cluster, nodes, node, shlex.split(dl_drafter),
-                    min_free_gib=10.0, label=f"drafter ({cluster['drafter']})",
-                )
-                if err:
-                    problems.append(err)
-                d_probs = node_drafter_problems(cluster, nodes, node)
-            problems.extend(d_probs)
     return problems
 
 
@@ -2473,17 +2457,14 @@ def weight_fragmentation_findings(cluster: dict, nodes: dict, commands: bool = F
     )
     if source is None:
         return [Warn("cannot check weight fragmentation: no model mount")]
-    roots = [host_path(cluster, source)]
-    drafter_source = cluster_recipe.drafter_snapshot(cluster)
-    if drafter_source is not None:
-        roots.append(host_path(cluster, drafter_source))
+    root = host_path(cluster, source)
     code = (ROOT / "scripts/weight_fragmentation.py").read_text()
 
     def inspect(node: dict) -> dict:
         try:
             result = subprocess.run(
                 ["ssh", *ssh_options(), ssh_target(nodes, node),
-                 shlex.join(["python3", "-c", code, *roots])],
+                 shlex.join(["python3", "-c", code, root])],
                 capture_output=True, text=True, timeout=30, check=True,
             )
             return json.loads(result.stdout)

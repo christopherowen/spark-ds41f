@@ -279,6 +279,7 @@ def _make_capture_runner(captured: bool) -> GPUModelRunner:
     runner.model = None
     runner.input_buffers = None
     runner.pcp_manager = None
+    runner.pp_handler = None
     runner.intermediate_tensors = None
     runner.block_tables = None
     runner.attn_groups = None
@@ -405,7 +406,13 @@ def test_full_cudagraph_decode_attn_prep_follows_kv_connector(
         kv_connector_module, "has_kv_transfer_group", lambda: has_kv_transfer_group
     )
     monkeypatch.setattr(kv_connector_module, "get_kv_transfer_group", Mock)
-    connector = model_runner_module.get_kv_connector(SimpleNamespace(), {})
+    connector = model_runner_module.get_kv_connector(
+        SimpleNamespace(
+            model_config=None,
+            parallel_config=SimpleNamespace(pipeline_parallel_size=1),
+        ),
+        {},
+    )
     if has_kv_transfer_group:
         assert isinstance(connector, ActiveKVConnector)
     else:
@@ -415,6 +422,9 @@ def test_full_cudagraph_decode_attn_prep_follows_kv_connector(
     input_batch = SimpleNamespace(
         num_reqs=1,
         num_reqs_after_padding=1,
+        num_tokens=6,
+        req_ids=["decode-request"],
+        idx_mapping=torch.zeros(1, dtype=torch.int32),
         seq_lens=torch.ones(1, dtype=torch.int32),
         input_ids=torch.zeros(6, dtype=torch.int32),
         positions=torch.zeros(6, dtype=torch.int64),
@@ -426,6 +436,7 @@ def test_full_cudagraph_decode_attn_prep_follows_kv_connector(
 
     model_state = SimpleNamespace(
         max_cudagraph_query_len=None,
+        requires_eager_execution=lambda *args: False,
         preprocess_state=lambda *args: None,
         stage_full_cudagraph_attn=lambda batch: events.append(("stage", batch)),
         prepare_attn=lambda *args, **kwargs: events.append(
@@ -438,6 +449,9 @@ def test_full_cudagraph_decode_attn_prep_follows_kv_connector(
         total_num_scheduled_tokens=6,
         num_scheduled_tokens={"decode-request": 6},
         skip_drafts=False,
+        kv_connector_metadata=object(),
+        has_pending_kv_transfers=False,
+        has_sync_kv_loads=False,
     )
     runner = SimpleNamespace(
         **{
@@ -810,7 +824,7 @@ def test_dflash_metadata_refresh_precedes_query_and_keeps_live_inputs(
 
     def capture(self, create_forward, progress_bar_desc):
         desc = BatchExecutionDescriptor(mode, 10, 2, 5)
-        forward = create_forward(desc, warmup=False)
+        forward = create_forward(desc)
         forward(mode)
         inputs.seq_lens[1] = 7
         tables.input_block_tables[0][1, 0] = 3
@@ -1185,7 +1199,7 @@ def test_target_model_full_cudagraph_metadata_and_state_replay(monkeypatch, mode
 
     def capture(self, create_forward, progress_bar_desc):
         desc = BatchExecutionDescriptor(mode, 10, 2, 5)
-        forward = create_forward(desc, warmup=False)
+        forward = create_forward(desc)
         forward(mode)
         inputs.seq_lens[1] = 7
         tables.input_block_tables[0][1, 0] = 3
@@ -1647,7 +1661,9 @@ def test_post_capture_warmup_skips_non_graph_steps(monkeypatch):
         model_config=SimpleNamespace(get_vocab_size=lambda: 64, use_fp64_gumbel=False),
         model_state=SimpleNamespace(max_encoder_len=0),
         scheduler_config=SimpleNamespace(max_num_seqs=4, max_num_batched_tokens=2048),
-        kv_cache_config=SimpleNamespace(kv_cache_groups=[group], num_blocks=1024),
+        kv_cache_config=SimpleNamespace(
+            kv_cache_groups=[group], num_blocks=1024, block_pool_ids=[0]
+        ),
         vllm_config=SimpleNamespace(
             num_lookahead_tokens=num_spec_steps, is_mm_encoder_only=False
         ),

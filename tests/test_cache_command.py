@@ -19,7 +19,6 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 import spark_ds41f as spark
 
-CANDIDATE = "experiments/2026-10-26-spark-ds41f-candidate/candidate-55"
 NODES3 = {"ssh_user": "u", "nodes": [
     {"name": "dgx1", "head": True, "rank": 0, "management_ip": "1", "roce_peer_hcas": {}},
     {"name": "dgx2", "head": False, "rank": 1, "management_ip": "2", "roce_peer_hcas": {}},
@@ -105,16 +104,24 @@ class DirectoryMappingTest(unittest.TestCase):
             "tilelang": f"{mount}/spark-ds41f/jit/tilelang", "nv-compute": f"{mount}/spark-ds41f/jit/nv-compute",
             "triton": f"{mount}/spark-ds41f/jit/triton", "vllm": f"{mount}/spark-ds41f/jit/vllm"})
 
-    def test_a_candidate_profile_maps_the_same_way(self) -> None:
-        profile = spark.read_cluster(f"{CANDIDATE}/tp4.json")
+    def test_an_overlay_profile_maps_the_same_way(self) -> None:
+        base = spark.read_cluster("config/cluster.json", "tp4-ring")
+        profile = spark.cluster_recipe.overlay(
+            {"extends": {}, "set": {"environment": {"VLLM_SERVER_DEV_MODE": "1"}}},
+            base,
+        )
         mount = spark.host_path(profile, "{checkout}/cache")
         self.assertEqual(self.directories(profile)["tilelang"], f"{mount}/spark-ds41f/jit/tilelang")
 
     def test_an_arm_with_its_own_tilelang_directory_names_that_one(self) -> None:
-        profile = spark.read_cluster(f"{CANDIDATE}/rows24-attribution/tp4-no982-dev.json")
+        base = spark.read_cluster("config/cluster.json", "tp4-ring")
+        profile = spark.cluster_recipe.overlay(
+            {"extends": {}, "set": {"environment": {"TILELANG_CACHE_DIR": "/cache/tilelang/custom-arm"}}},
+            base,
+        )
         mount = spark.host_path(profile, "{checkout}/cache")
         found = self.directories(profile)
-        self.assertEqual(found["tilelang"], f"{mount}/tilelang/c55-rows24")
+        self.assertEqual(found["tilelang"], f"{mount}/tilelang/custom-arm")
         self.assertEqual(found["triton"], f"{mount}/spark-ds41f/jit/triton")
 
     def test_placeholders_are_rendered_as_the_mounts_are(self) -> None:
@@ -140,8 +147,8 @@ class DirectoryMappingTest(unittest.TestCase):
 
 class PathGuardTest(unittest.TestCase):
     def test_a_directory_two_below_the_mount_is_accepted(self) -> None:
-        self.assertEqual(spark.cache_host_directory(cluster(), "/cache/tilelang/c55-rows24"),
-                         "/h/r/cache/tilelang/c55-rows24")
+        self.assertEqual(spark.cache_host_directory(cluster(), "/cache/tilelang/custom-arm"),
+                         "/h/r/cache/tilelang/custom-arm")
         self.assertEqual(spark.cache_host_directory(cluster(), "/cache/a/./b/"), "/h/r/cache/a/b")
 
     def test_paths_a_clear_must_never_touch_are_refused(self) -> None:

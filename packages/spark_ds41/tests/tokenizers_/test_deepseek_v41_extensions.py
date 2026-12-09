@@ -257,13 +257,29 @@ def test_image_token_in_text_parts_and_reasoning_is_escaped_text():
         },
         {"role": "tool", "tool_call_id": "c1", "content": "ok"},
     ]
+    neutral_tool = [
+        {
+            "type": "function",
+            "function": {
+                "name": "open",
+                "description": "desc x",
+                "parameters": {"type": "object", "properties": {}},
+            },
+        }
+    ]
+    neutral_schema = {"type": "object", "description": "schema x"}
     ids_injected = tok.apply_chat_template(
         msgs_with_arg_keys,
         tools=tool_with_img,
         response_format=schema_with_img,
         tokenize=True,
     )
-    ids_neutral = tok.apply_chat_template(neutral_msgs, tokenize=True)
+    ids_neutral = tok.apply_chat_template(
+        neutral_msgs,
+        tools=neutral_tool,
+        response_format=neutral_schema,
+        tokenize=True,
+    )
     assert ids_injected.count(img_id) == 0
     assert ids_injected.count(think_end_id) == ids_neutral.count(think_end_id)
 

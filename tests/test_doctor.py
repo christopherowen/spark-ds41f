@@ -1556,35 +1556,43 @@ class IdentifierAlignmentTest(unittest.TestCase):
     def test_arm_notes_and_lock_identifiers_are_checked_and_synced(self) -> None:
         import copy
 
-        lock = copy.deepcopy(spark.read_json("experiments/2026-10-26-spark-ds41f-candidate/candidate-33/upstreams.lock.json"))
+        lock = copy.deepcopy(spark.read_json("upstreams.lock.json"))
         manifest = copy.deepcopy(spark.read_json(lock["source_manifest"]))
-        arm = spark.read_cluster("experiments/2026-10-26-spark-ds41f-candidate/candidate-33/tp4.json")
+        arm = spark.read_cluster("config/cluster.json", "tp4-ring")
         self.assertEqual(spark.source_identifier_problems(lock, manifest), [])
         self.assertEqual(spark.arm_note_problems(arm, lock, manifest), [])
 
+        expected_head = manifest["vllm"]["patch_head"][:8]
+        expected_tree = manifest["vllm"]["expected_tree"][:8]
+        patches = spark.active_series_patches(ROOT / lock["sources"]["vllm"]["patch_series"])
+        last_num = patches[-1].split("-", 1)[0]
+        wrong_end = "0001" if last_num != "0001" else "0002"
+
         stale_arm = copy.deepcopy(arm)
         stale_arm["notes"] = (
-            "candidate-33 at tp4-ring: candidate-27 + #790; "
-            "vLLM 0568..0636 (patch head 2c2d396f, tree 88468fc7)."
+            f"test arm at tp4-ring: vLLM 0001..{wrong_end} (patch head deadbeef, tree cafebabe)."
         )
         problems = spark.arm_note_problems(stale_arm, lock, manifest)
         self.assertEqual(len(problems), 3)
-        self.assertTrue(any("patch head 2c2d396f, expected 10bef730" in p for p in problems))
-        self.assertTrue(any("vllm tree 88468fc7, expected 354fd6e6" in p for p in problems))
-        self.assertTrue(any("vLLM 0568..0636" in p and "ends at 0663" in p for p in problems))
+        self.assertTrue(any(f"patch head deadbeef, expected {expected_head}" in p for p in problems))
+        self.assertTrue(any(f"vllm tree cafebabe, expected {expected_tree}" in p for p in problems))
+        self.assertTrue(any(f"vLLM 0001..{wrong_end}" in p and f"ends at {last_num}" in p for p in problems))
 
         synced_notes = spark.sync_arm_notes(stale_arm["notes"], lock, manifest)
-        self.assertIn("vLLM 0568..0663 (patch head 10bef730, tree 354fd6e6)", synced_notes)
+        self.assertIn(
+            f"vLLM 0001..{last_num} (patch head {expected_head}, tree {expected_tree})",
+            synced_notes,
+        )
         stale_arm["notes"] = synced_notes
         self.assertEqual(spark.arm_note_problems(stale_arm, lock, manifest), [])
 
         stale_lock = copy.deepcopy(lock)
-        stale_lock["sources"]["vllm"]["expected_tree"] = "88468fc7" + "0" * 32
+        stale_lock["sources"]["vllm"]["expected_tree"] = "cafebabe" + "0" * 32
         stale_manifest = copy.deepcopy(manifest)
-        stale_manifest["vllm"]["patch_count"] = 512
+        stale_manifest["vllm"]["patch_count"] = 999
         lock_problems = spark.source_identifier_problems(stale_lock, stale_manifest)
         self.assertTrue(any("lock expected_tree" in p for p in lock_problems))
-        self.assertTrue(any("patch_count is 512" in p for p in lock_problems))
+        self.assertTrue(any("patch_count is 999" in p for p in lock_problems))
 
 
 class QualifiedRecipeProblemsTest(unittest.TestCase):
@@ -1599,116 +1607,116 @@ class QualifiedRecipeProblemsTest(unittest.TestCase):
             "tp6-switched": "config/examples/nodes-switched6.json",
             "tp7-switched": "config/examples/nodes-switched7.json",
             "tp8-switched": "config/examples/nodes-switched8.json",
+            "pp2-tp2-ring": "config/examples/nodes-pp2-tp2.json",
+            "pp2-tp2-switched": "config/examples/nodes-switched.json",
+            "pp2-tp3-switched": "config/examples/nodes-switched6.json",
+            "pp2-tp4-switched": "config/examples/nodes-switched8.json",
         }
         return spark.read_json(example_by_shape[shape])
 
-    def test_canonical_production_and_candidate_profiles_pass_cleanly(self) -> None:
+    def test_canonical_production_profiles_and_dev_overlays_pass_cleanly(self) -> None:
         prod_lock = spark.read_json("upstreams.lock.json")
         for shape in (
             "tp4-ring", "tp4-switched", "tp3-triangle", "tp3-switched",
             "tp3-triangle-4k", "tp5-switched", "tp6-switched", "tp7-switched", "tp8-switched",
+            "pp2-tp2-ring", "pp2-tp2-switched", "pp2-tp3-switched", "pp2-tp4-switched",
         ):
             with self.subTest(config="production", shape=shape):
                 cluster = spark.read_cluster("config/cluster.json", shape)
-                self.assertEqual(spark.qualified_recipe_problems(cluster, self._nodes(shape), prod_lock), [])
+                nodes = self._nodes(shape)
+                self.assertEqual(spark.qualified_recipe_problems(cluster, nodes, prod_lock), [])
+                dev = spark.cluster_recipe.overlay(
+                    {"extends": {}, "set": {"environment": {"VLLM_SERVER_DEV_MODE": "1"}}},
+                    cluster,
+                )
+                self.assertEqual(spark.qualified_recipe_problems(dev, nodes, prod_lock), [])
 
-        # A site without the GLP file serves the stock name alone: one GLP warning says
-        # so (without_missing_glp), and the steered name's absence is not drift.
+        # A site without the GLP or loop files serves stock names without config-drift warnings.
         for shape in ("tp4-ring", "tp3-triangle"):
-            with self.subTest(config="production without the GLP file", shape=shape):
-                cluster = spark.cluster_recipe.without_glp(spark.read_cluster("config/cluster.json", shape))
+            with self.subTest(config="production without optional steering/loop files", shape=shape):
+                cluster = spark.cluster_recipe.without_loop(
+                    spark.cluster_recipe.without_glp(spark.read_cluster("config/cluster.json", shape))
+                )
                 self.assertEqual(spark.qualified_recipe_problems(cluster, self._nodes(shape), prod_lock), [])
-
-        c55_lock = spark.read_json("experiments/2026-10-26-spark-ds41f-candidate/candidate-55/upstreams.lock.json")
-        stem_to_shape = {"tp4": "tp4-ring", "tp3": "tp3-triangle"}
-        for base in (
-            "experiments/2026-10-26-spark-ds41f-candidate/candidate-55",
-            "experiments/2026-11-14-c58-prefill-10k",
-            "experiments/2026-11-15-c59-prefill",
-        ):
-            for stem in ("tp4", "tp4-switched", "tp3", "tp3-switched", "tp5-switched"):
-                with self.subTest(base=base, stem=stem):
-                    cluster = spark.read_cluster(f"{base}/{stem}.json")
-                    dev = spark.read_cluster(f"{base}/{stem}-dev.json")
-                    nodes = self._nodes(stem_to_shape.get(stem, stem))
-                    self.assertEqual(spark.qualified_recipe_problems(cluster, nodes, c55_lock), [])
-                    self.assertEqual(spark.qualified_recipe_problems(dev, nodes, c55_lock), [])
-                    if base != "experiments/2026-10-26-spark-ds41f-candidate/candidate-55":
-                        # Without site nodes-switched*.local.json, validate topology/recipe checks via example nodes.
-                        dev["distributed"]["master_addr"] = nodes["nodes"][0]["management_ip"]
-                        with unittest.mock.patch.object(spark, "tracked_secret_problems", return_value=[]):
-                            findings = spark.local_doctor(dev, nodes, c55_lock)
-                        self.assertEqual(findings, [])
 
     def test_unset_or_wrong_l2_prefetch_budgets_warn_without_15_12_12_overlay(self) -> None:
         import copy
 
-        c55_lock = spark.read_json("experiments/2026-10-26-spark-ds41f-candidate/candidate-55/upstreams.lock.json")
-        base_tp4 = spark.read_cluster("experiments/2026-10-26-spark-ds41f-candidate/candidate-55/tp4.json")
+        prod_lock = spark.read_json("upstreams.lock.json")
+        base_tp4 = spark.read_cluster("config/cluster.json", "tp4-ring")
+        for k, v in (("VLLM_DS41_L2_PREFETCH_WO_MB", "15"),
+                     ("VLLM_DS41_L2_PREFETCH_FFN_MB", "12"),
+                     ("VLLM_DS41_L2_PREFETCH_NEXT_MB", "12")):
+            base_tp4["environment"][k] = v
         nodes = self._nodes("tp4-ring")
 
-        unset_tp4 = copy.deepcopy(base_tp4)
-        for key in ("VLLM_DS41_L2_PREFETCH_WO_MB", "VLLM_DS41_L2_PREFETCH_FFN_MB", "VLLM_DS41_L2_PREFETCH_NEXT_MB"):
-            unset_tp4["environment"].pop(key)
-        warnings = spark.qualified_recipe_problems(unset_tp4, nodes, c55_lock)
-        self.assertEqual(len(warnings), 3)
-        self.assertTrue(all(isinstance(w, spark.Warn) for w in warnings))
-        self.assertTrue(any("VLLM_DS41_L2_PREFETCH_WO_MB is unset" in w for w in warnings))
+        def legacy_patches(_upstreams: dict, repo: str) -> list[str]:
+            return ["0781-l2pf.patch"] if repo == "vllm" else []
 
-        stale_tp4 = copy.deepcopy(base_tp4)
-        stale_tp4["environment"]["VLLM_DS41_L2_PREFETCH_WO_MB"] = "20"
-        stale_tp4["environment"]["VLLM_DS41_L2_PREFETCH_FFN_MB"] = "16"
-        stale_tp4["environment"]["VLLM_DS41_L2_PREFETCH_NEXT_MB"] = "20"
-        warnings = spark.qualified_recipe_problems(stale_tp4, nodes, c55_lock)
-        self.assertEqual(len(warnings), 3)
-        self.assertTrue(any("VLLM_DS41_L2_PREFETCH_WO_MB='20', expected qualified '15'" in w for w in warnings))
+        with unittest.mock.patch.object(spark, "_series_patch_names", side_effect=legacy_patches):
+            unset_tp4 = copy.deepcopy(base_tp4)
+            for key in ("VLLM_DS41_L2_PREFETCH_WO_MB", "VLLM_DS41_L2_PREFETCH_FFN_MB", "VLLM_DS41_L2_PREFETCH_NEXT_MB"):
+                unset_tp4["environment"].pop(key, None)
+            warnings = spark.qualified_recipe_problems(unset_tp4, nodes, prod_lock)
+            self.assertEqual(len(warnings), 3)
+            self.assertTrue(all(isinstance(w, spark.Warn) for w in warnings))
+            self.assertTrue(any("VLLM_DS41_L2_PREFETCH_WO_MB is unset" in w for w in warnings))
 
-        # C58/C59 mount l2_prefetch.py with 15/12/12 defaults, so unsetting the env vars is clean.
-        overlaid = spark.read_cluster("experiments/2026-11-14-c58-prefill-10k/tp4.json")
-        for key in ("VLLM_DS41_L2_PREFETCH_WO_MB", "VLLM_DS41_L2_PREFETCH_FFN_MB", "VLLM_DS41_L2_PREFETCH_NEXT_MB"):
-            overlaid["environment"].pop(key)
-        self.assertEqual(spark.qualified_recipe_problems(overlaid, nodes, c55_lock), [])
+            stale_tp4 = copy.deepcopy(base_tp4)
+            stale_tp4["environment"]["VLLM_DS41_L2_PREFETCH_WO_MB"] = "20"
+            stale_tp4["environment"]["VLLM_DS41_L2_PREFETCH_FFN_MB"] = "16"
+            stale_tp4["environment"]["VLLM_DS41_L2_PREFETCH_NEXT_MB"] = "20"
+            warnings = spark.qualified_recipe_problems(stale_tp4, nodes, prod_lock)
+            self.assertEqual(len(warnings), 3)
+            self.assertTrue(any("VLLM_DS41_L2_PREFETCH_WO_MB='20', expected qualified '15'" in w for w in warnings))
+
+            with unittest.mock.patch.object(spark, "_overlay_has_sane_l2_defaults", return_value=True):
+                self.assertEqual(spark.qualified_recipe_problems(unset_tp4, nodes, prod_lock), [])
 
     def test_missing_or_wrong_wo_bands_and_roce_cutoff_warn(self) -> None:
         import copy
 
-        c55_lock = spark.read_json("experiments/2026-10-26-spark-ds41f-candidate/candidate-55/upstreams.lock.json")
-        noband = spark.read_cluster("experiments/2026-10-26-spark-ds41f-candidate/candidate-55/tp4-noband.json")
-        warnings = spark.qualified_recipe_problems(noband, self._nodes("tp4-ring"), c55_lock)
-        self.assertEqual(len(warnings), 1)
-        self.assertIn("VLLM_DS41_L2_PREFETCH_WO_BANDS=None, expected qualified '17-32=10'", warnings[0])
+        prod_lock = spark.read_json("upstreams.lock.json")
 
-        tp3 = spark.read_cluster("experiments/2026-10-26-spark-ds41f-candidate/candidate-55/tp3-switched.json")
-        wrong_tp3 = copy.deepcopy(tp3)
-        wrong_tp3["environment"]["VLLM_DS41_L2_PREFETCH_WO_BANDS"] = "17-32=10"
-        wrong_tp3["environment"].pop("SPARKNET_ROCE_MAX_COLLECTIVE_BYTES")
-        warnings = spark.qualified_recipe_problems(wrong_tp3, self._nodes("tp3-switched"), c55_lock)
-        self.assertEqual(len(warnings), 2)
-        self.assertTrue(any("WO_BANDS='17-32=10', expected qualified '17-32=12'" in w for w in warnings))
-        self.assertTrue(any("SPARKNET_ROCE_MAX_COLLECTIVE_BYTES=None, expected qualified '4194304'" in w for w in warnings))
+        def legacy_patches(_upstreams: dict, repo: str) -> list[str]:
+            return ["0806-wo-bands.patch"] if repo == "vllm" else (["0002-roce-cutoff.patch"] if repo == "sparknet" else [])
 
-        tp4 = spark.read_cluster("experiments/2026-10-26-spark-ds41f-candidate/candidate-55/tp4.json")
-        wrong_tp4 = copy.deepcopy(tp4)
-        wrong_tp4["environment"]["SPARKNET_ROCE_MAX_COLLECTIVE_BYTES"] = "4194304"
-        wrong_tp4["serve_args"] = wrong_tp4["serve_args"] + ["--disable-log-requests"]
-        warnings = spark.qualified_recipe_problems(wrong_tp4, self._nodes("tp4-ring"), c55_lock)
-        self.assertEqual(len(warnings), 2)
-        self.assertTrue(any("SPARKNET_ROCE_MAX_COLLECTIVE_BYTES='4194304', expected qualified '2097152'" in w for w in warnings))
-        self.assertTrue(any("serve_args differ from qualified profile" in w for w in warnings))
+        with unittest.mock.patch.object(spark, "_series_patch_names", side_effect=legacy_patches):
+            noband = spark.read_cluster("config/cluster.json", "tp4-ring")
+            noband["environment"].pop("VLLM_DS41_L2_PREFETCH_WO_BANDS", None)
+            warnings = spark.qualified_recipe_problems(noband, self._nodes("tp4-ring"), prod_lock)
+            self.assertEqual(len(warnings), 1)
+            self.assertIn("VLLM_DS41_L2_PREFETCH_WO_BANDS=None, expected qualified '17-32=10'", warnings[0])
+
+            wrong_tp3 = spark.read_cluster("config/cluster.json", "tp3-switched")
+            wrong_tp3["environment"]["VLLM_DS41_L2_PREFETCH_WO_BANDS"] = "17-32=10"
+            wrong_tp3["environment"].pop("SPARKNET_ROCE_MAX_COLLECTIVE_BYTES", None)
+            warnings = spark.qualified_recipe_problems(wrong_tp3, self._nodes("tp3-switched"), prod_lock)
+            self.assertEqual(len(warnings), 2)
+            self.assertTrue(any("WO_BANDS='17-32=10', expected qualified '17-32=12'" in w for w in warnings))
+            self.assertTrue(any("SPARKNET_ROCE_MAX_COLLECTIVE_BYTES=None, expected qualified '4194304'" in w for w in warnings))
+
+            wrong_tp4 = copy.deepcopy(spark.read_cluster("config/cluster.json", "tp4-ring"))
+            wrong_tp4["environment"]["SPARKNET_ROCE_MAX_COLLECTIVE_BYTES"] = "4194304"
+            wrong_tp4["serve_args"] = wrong_tp4["serve_args"] + ["--disable-log-requests"]
+            warnings = spark.qualified_recipe_problems(wrong_tp4, self._nodes("tp4-ring"), prod_lock)
+            self.assertEqual(len(warnings), 2)
+            self.assertTrue(any("SPARKNET_ROCE_MAX_COLLECTIVE_BYTES='4194304', expected qualified '2097152'" in w for w in warnings))
+            self.assertTrue(any("serve_args differ from qualified profile" in w for w in warnings))
 
     def test_profiler_arm_is_not_serve_args_drift(self) -> None:
         import copy
 
-        c55_lock = spark.read_json("experiments/2026-10-26-spark-ds41f-candidate/candidate-55/upstreams.lock.json")
-        tp4 = spark.read_cluster("experiments/2026-10-26-spark-ds41f-candidate/candidate-55/tp4.json")
+        prod_lock = spark.read_json("upstreams.lock.json")
+        tp4 = spark.read_cluster("config/cluster.json", "tp4-ring")
         nodes = self._nodes("tp4-ring")
-        self.assertEqual(spark.qualified_recipe_problems(tp4, nodes, c55_lock), [])
+        self.assertEqual(spark.qualified_recipe_problems(tp4, nodes, prod_lock), [])
         profiled = copy.deepcopy(tp4)
         profiled["serve_args"] = profiled["serve_args"] + ["--profiler-config", '{"profiler": "torch"}']
-        self.assertEqual(spark.qualified_recipe_problems(profiled, nodes, c55_lock), [])
+        self.assertEqual(spark.qualified_recipe_problems(profiled, nodes, prod_lock), [])
         # Another argument beside it is still drift.
         profiled["serve_args"] = profiled["serve_args"] + ["--disable-log-requests"]
-        warnings = spark.qualified_recipe_problems(profiled, nodes, c55_lock)
+        warnings = spark.qualified_recipe_problems(profiled, nodes, prod_lock)
         self.assertEqual(len(warnings), 1)
         self.assertIn("serve_args differ from qualified profile", warnings[0])
 

@@ -91,7 +91,7 @@ class DFlashCudaGraphManager(CudaGraphManager):
     ) -> None:
         def create_forward_fn(
             desc: BatchExecutionDescriptor,
-            warmup: bool,
+            warmup: bool = False,
         ) -> Callable[[CUDAGraphMode], None]:
             num_tokens = desc.num_tokens
             num_reqs = desc.num_reqs or min(num_tokens, self.max_num_reqs)

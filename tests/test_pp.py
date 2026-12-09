@@ -100,47 +100,11 @@ class PipelineParallelRecipeTest(unittest.TestCase):
 
 
 class PipelineParallelTopologyAndOverlaysTest(unittest.TestCase):
-    OVERLAY_CASES = [
-        (
-            "experiments/2026-11-20-pp2-tp2/pp2-tp2-ring.json",
-            "config/examples/nodes-pp2-tp2.json",
-            4,
-            2,
-            2,
-            "pp2-tp2-ring",
-        ),
-        (
-            "experiments/2026-11-20-pp2-tp2/pp2-tp2-socket.json",
-            "config/examples/nodes-pp2-tp2.json",
-            4,
-            2,
-            2,
-            "pp2-tp2-socket",
-        ),
-        (
-            "experiments/2026-11-20-pp2-tp2/pp2-tp2-switched.json",
-            "config/examples/nodes-switched.json",
-            4,
-            2,
-            2,
-            "pp2-tp2-switched",
-        ),
-        (
-            "experiments/2026-11-20-pp2-tp2/pp2-tp3-switched.json",
-            "config/examples/nodes-switched6.json",
-            6,
-            3,
-            2,
-            "pp2-tp3-switched",
-        ),
-        (
-            "experiments/2026-11-20-pp2-tp2/pp2-tp4-switched.json",
-            "config/examples/nodes-switched8.json",
-            8,
-            4,
-            2,
-            "pp2-tp4-switched",
-        ),
+    SHAPE_CASES = [
+        ("pp2-tp2-ring", "config/examples/nodes-pp2-tp2.json", 4, 2, 2, "oneshot-pp2-ring4"),
+        ("pp2-tp2-switched", "config/examples/nodes-switched.json", 4, 2, 2, "oneshot-switched"),
+        ("pp2-tp3-switched", "config/examples/nodes-switched6.json", 6, 3, 2, "oneshot-switched"),
+        ("pp2-tp4-switched", "config/examples/nodes-switched8.json", 8, 4, 2, "oneshot-switched"),
     ]
 
     def _aligned_nodes(self, cluster: dict, nodes_path: str) -> dict:
@@ -150,24 +114,35 @@ class PipelineParallelTopologyAndOverlaysTest(unittest.TestCase):
                 node["management_ip"] = cluster["distributed"]["master_addr"]
         return nodes
 
-    def test_all_pp2_experiment_overlays_validate(self):
-        for cfg_path, nodes_path, count, tp, pp, expected_shape in self.OVERLAY_CASES:
-            with self.subTest(config=cfg_path):
-                cluster = spark_config.read_cluster(cfg_path)
+    def test_promoted_pp2_shapes_and_dev_overlays_validate(self):
+        lock = spark_config.read_json("upstreams.lock.json")
+        for shape_name, nodes_path, count, tp, pp, expected_transport in self.SHAPE_CASES:
+            with self.subTest(shape=shape_name):
+                cluster = spark_config.read_cluster("config/cluster.json", shape_name)
+                dev = recipe.overlay(
+                    {"extends": {}, "set": {"environment": {"VLLM_SERVER_DEV_MODE": "1"}}},
+                    cluster,
+                )
                 nodes = self._aligned_nodes(cluster, nodes_path)
                 self.assertEqual(topology.problems(cluster, nodes), [])
                 self.assertEqual(_arg(cluster["serve_args"], "--nnodes"), str(count))
                 self.assertEqual(_arg(cluster["serve_args"], "--tensor-parallel-size"), str(tp))
                 self.assertEqual(_arg(cluster["serve_args"], "--pipeline-parallel-size"), str(pp))
+                self.assertEqual(cluster["fabric"]["transport"], expected_transport)
+                self.assertNotIn("VLLM_LATE_ADMISSION_LAYER", cluster["environment"])
+                if expected_transport == "oneshot-pp2-ring4":
+                    self.assertNotIn("NCCL_SWITCHLESS_BIDIRECTIONAL", cluster["environment"])
                 spec = json.loads(_arg(cluster["serve_args"], "--speculative-config"))
                 self.assertEqual(spec["draft_tensor_parallel_size"], tp)
-                self.assertEqual(spark_doctor._cluster_shape(cluster), expected_shape)
+                self.assertEqual(spark_doctor._cluster_shape(cluster), shape_name)
                 shape = spark_cluster.engine_shape(cluster["serve_args"])
                 self.assertEqual(shape["pp"], str(pp))
                 self.assertIn(f"PP{pp} TP{tp}", spark_cluster.engine_text(shape))
+                self.assertEqual(dev["environment"].get("VLLM_SERVER_DEV_MODE"), "1")
+                self.assertEqual(spark_doctor.qualified_recipe_problems(cluster, nodes, lock), [])
 
     def test_pp2_ring4_node_environment_splits_tp_and_pp_links(self):
-        cluster = spark_config.read_cluster("experiments/2026-11-20-pp2-tp2/pp2-tp2-ring.json")
+        cluster = spark_config.read_cluster("config/cluster.json", "pp2-tp2-ring")
         nodes = self._aligned_nodes(cluster, "config/examples/nodes-pp2-tp2.json")
         expected_tp_peers = {
             0: ("1", ["rocep1s0f0", "roceP2p1s0f0"]),
@@ -206,7 +181,7 @@ class PipelineParallelTopologyAndOverlaysTest(unittest.TestCase):
             self.assertIn("SPARKNET_ROCE_SUBNETS", env)
 
     def test_pp2_ring4_node_environment_without_gid_pin_sets_tp_and_pp_subnets(self):
-        cluster = spark_config.read_cluster("experiments/2026-11-20-pp2-tp2/pp2-tp2-ring.json")
+        cluster = spark_config.read_cluster("config/cluster.json", "pp2-tp2-ring")
         cluster["environment"].pop("NCCL_IB_GID_INDEX", None)
         nodes = self._aligned_nodes(cluster, "config/examples/nodes-pp2-tp2.json")
         env0 = topology.node_environment(cluster, nodes["nodes"][0])
@@ -227,13 +202,12 @@ class PipelineParallelTopologyAndOverlaysTest(unittest.TestCase):
             [(n["name"], n["rank"]) for n in derived["nodes"]],
             [("dgx1", 0), ("dgx2", 1), ("dgx4", 2), ("dgx3", 3)],
         )
-        cluster = spark_config.read_cluster("experiments/2026-11-20-pp2-tp2/pp2-tp2-ring.json")
+        cluster = spark_config.read_cluster("config/cluster.json", "pp2-tp2-ring")
         derived["nodes"][0]["management_ip"] = cluster["distributed"]["master_addr"]
         self.assertEqual(topology.problems(cluster, derived), [])
 
     def test_topology_rejects_invalid_pp_configurations(self):
-        # PP=2 on oneshot-ring4 is invalid (must use oneshot-pp2-ring4).
-        ring = spark_config.read_cluster("experiments/2026-11-20-pp2-tp2/pp2-tp2-ring.json")
+        ring = spark_config.read_cluster("config/cluster.json", "pp2-tp2-ring")
         ring_nodes = self._aligned_nodes(ring, "config/examples/nodes-pp2-tp2.json")
 
         bad_bidir = copy.deepcopy(ring)
@@ -256,38 +230,6 @@ class PipelineParallelTopologyAndOverlaysTest(unittest.TestCase):
         self.assertTrue(
             any("mismatched roce_subnets" in err for err in topology.problems(ring, bad_subnet))
         )
-
-    def test_candidate_69_pp2_shapes_resolve_and_pass_doctor(self):
-        cases = [
-            ("pp2-tp2-ring", 4, 2, "oneshot-pp2-ring4", "config/examples/nodes-pp2-tp2.json"),
-            ("pp2-tp2-switched", 4, 2, "oneshot-switched", "config/examples/nodes-switched.json"),
-            ("pp2-tp3-switched", 6, 3, "oneshot-switched", "config/examples/nodes-switched6.json"),
-            ("pp2-tp4-switched", 8, 4, "oneshot-switched", "config/examples/nodes-switched8.json"),
-        ]
-        c69_lock = spark_config.read_json(
-            "experiments/2026-10-26-spark-ds41f-candidate/candidate-69/upstreams.lock.json"
-        )
-        for shape, expected_nodes, expected_tp, expected_transport, example_nodes in cases:
-            with self.subTest(source="candidate-69", shape=shape):
-                c69 = spark_config.read_cluster(
-                    f"experiments/2026-10-26-spark-ds41f-candidate/candidate-69/{shape}.json"
-                )
-                c69_dev = spark_config.read_cluster(
-                    f"experiments/2026-10-26-spark-ds41f-candidate/candidate-69/{shape}-dev.json"
-                )
-                nodes = self._aligned_nodes(c69, example_nodes)
-                self.assertEqual(_arg(c69["serve_args"], "--nnodes"), str(expected_nodes))
-                self.assertEqual(_arg(c69["serve_args"], "--tensor-parallel-size"), str(expected_tp))
-                self.assertEqual(_arg(c69["serve_args"], "--pipeline-parallel-size"), "2")
-                self.assertEqual(c69["fabric"]["transport"], expected_transport)
-                self.assertNotIn("VLLM_LATE_ADMISSION_LAYER", c69["environment"])
-                if expected_transport == "oneshot-pp2-ring4":
-                    self.assertNotIn("NCCL_SWITCHLESS_BIDIRECTIONAL", c69["environment"])
-                self.assertEqual(c69["container"]["image"], "spark-ds41f:candidate-69-r2")
-                self.assertEqual(topology.problems(c69, nodes), [])
-                self.assertEqual(spark_doctor._cluster_shape(c69), shape)
-                self.assertEqual(c69_dev["environment"].get("VLLM_SERVER_DEV_MODE"), "1")
-                self.assertEqual(spark_doctor.qualified_recipe_problems(c69, nodes, c69_lock), [])
 
 
 if __name__ == "__main__":

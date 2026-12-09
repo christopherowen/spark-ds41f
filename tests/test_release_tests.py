@@ -166,7 +166,12 @@ class DeepseekModelsTest(unittest.TestCase):
             "rows within the 8192-token step budget"))
         self.assertIn("DBO", refusal("ValidationError: Value error, DeepSeek V4.1 Engram does not "
                                      "support DBO or microbatching."))
+        self.assertIn("DBO", refusal("ValidationError: Value error, DeepseekV41ForCausalLM Engram does not "
+                                     "support DBO or microbatching."))
         self.assertIn("DSpark", refusal("ValidationError: DeepSeek V4.1 has no classic-MTP draft: ..."))
+        self.assertIn("TileLang", refusal("ValidationError: Value error, DeepSeek V4.1 requires the tilelang MoE backend"))
+        self.assertIn("FP8", refusal("ValidationError: Value error, torch.float32 is not supported for quantization method deepseek_v4_fp8."))
+        self.assertIn("multimodal budget", refusal("ValueError: Chunked MM input disabled but max_tokens_per_mm_item (1024) is larger than max_num_batched_tokens (512)."))
         self.assertIn("tokenizer", refusal(
             "ValueError: DeepseekV4VLMultiModalProcessor requires a tokenizer and cannot be "
             "initialized when `skip_tokenizer_init=True`."))

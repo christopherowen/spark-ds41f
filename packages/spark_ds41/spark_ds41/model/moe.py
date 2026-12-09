@@ -156,7 +156,7 @@ class DeepseekV4MLP(nn.Module):
         self._dsv41_loop_runtime = None
 
     def forward(self, x):
-        if self._dsv41_lora_active:
+        if getattr(self, "_dsv41_lora_active", False):
             loop_rt = self._dsv41_loop_runtime
             lora = (
                 self._dsv41_lora

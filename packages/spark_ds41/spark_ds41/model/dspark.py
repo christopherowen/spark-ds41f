@@ -693,7 +693,8 @@ class DSparkDeepseekV4Model(nn.Module):
         the context KV projections read a producer's MXFP8 cast, ``main_norm``
         also emits ``main_x``'s MXFP8 cast in the same launch.
         """
-        loop_rt = self._get_loop_runtime()
+        get_rt = getattr(self, "_get_loop_runtime", None)
+        loop_rt = get_rt() if callable(get_rt) else None
         if (
             getattr(self, "loop_main_proj", None) is None
             or loop_rt is None
@@ -976,7 +977,8 @@ class DSparkDeepseekV4ForCausalLM(nn.Module):
         return self.model.embed_input_ids(input_ids)
 
     def _get_loop_runtime(self) -> loop_mod.LoopRuntime | None:
-        return self.model._get_loop_runtime()
+        get_rt = getattr(getattr(self, "model", None), "_get_loop_runtime", None)
+        return get_rt() if callable(get_rt) else None
 
     def combine_hidden_states(
         self, aux_hidden_states: torch.Tensor, out: torch.Tensor | None = None

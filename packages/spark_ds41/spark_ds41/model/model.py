@@ -914,7 +914,7 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
     def bind_loop_weights(self) -> None:
         tp_world = get_tensor_model_parallel_world_size()
         sync_tp = tp_world > 1 and torch.distributed.is_initialized()
-        if not self._loop_tp_verified:
+        if not getattr(self, "_loop_tp_verified", False):
             if sync_tp:
                 from vllm.distributed import get_tp_group
 
@@ -922,11 +922,14 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
                 if cpu_group is not None:
                     gathered: list[typing.Any] = [None] * tp_world
                     torch.distributed.all_gather_object(
-                        gathered, self._loop_tp_signature, group=cpu_group
+                        gathered,
+                        getattr(self, "_loop_tp_signature", None),
+                        group=cpu_group,
                     )
                     loop_mod.validate_tp_signatures(gathered)
             self._loop_tp_verified = True
-        if self.loop_runtime is None or self.loop_runtime.weights_bound:
+        loop_rt = getattr(self, "loop_runtime", None)
+        if loop_rt is None or loop_rt.weights_bound:
             return
         if sync_tp:
             from vllm.distributed import get_tp_group
