@@ -766,6 +766,7 @@ def post_streams(hidden_size: int, threads: int = 128, world: int = 1):
             out: T.Tensor((M, MULT, hidden_size), T.bfloat16),
         ):
             with T.Kernel(M * blocks, threads=threads) as pid:
+                pdl.chain()
                 token = pid // blocks
                 col = (pid % blocks * threads + T.get_thread_binding()) * VEC
                 xv = T.alloc_local((VEC,), T.bfloat16)
@@ -782,7 +783,6 @@ def post_streams(hidden_size: int, threads: int = 128, world: int = 1):
                 for m in T.unroll(MULT):
                     for v in T.vectorized(VEC):
                         rv[m * VEC + v] = residual[token, m, col + v]
-                pdl.chain()
                 for v in T.vectorized(VEC):
                     xv[v] = x[token, col + v]
                 for n in T.unroll(MULT):
@@ -813,6 +813,7 @@ def post_streams(hidden_size: int, threads: int = 128, world: int = 1):
         out: T.Tensor((M, MULT, hidden_size), T.bfloat16),
     ):
         with T.Kernel(M * blocks, threads=threads) as pid:
+            pdl.chain()
             token = pid // blocks
             col = (pid % blocks * threads + T.get_thread_binding()) * VEC
             xv = T.alloc_local((VEC,), T.bfloat16)
@@ -831,7 +832,6 @@ def post_streams(hidden_size: int, threads: int = 128, world: int = 1):
             for m in T.unroll(MULT):
                 for v in T.vectorized(VEC):
                     rv[m * VEC + v] = residual[token, m, col + v]
-            pdl.chain()
             for r in T.unroll(world):
                 for v in T.vectorized(VEC):
                     xp[r * VEC + v] = X[r, token, col + v]

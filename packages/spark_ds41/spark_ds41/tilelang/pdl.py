@@ -47,8 +47,8 @@ TileKernels' kernels on the chain (``per_token_cast``, ``norm_forward``,
 ``moe_topk_gate_forward`` here) use DeepSeek's own PDL switch, set only for the
 call: these place the wait first and the trigger after their stores. The switch
 stays off for every other TileKernels kernel. Some read an input before their
-wait (the mHC post its mixes, RoPE its positions), which is safe only where the
-kernel launched just before them did not write it.
+wait (RoPE its positions), which is safe only where the kernel launched just
+before them did not write it.
 """
 
 import contextlib

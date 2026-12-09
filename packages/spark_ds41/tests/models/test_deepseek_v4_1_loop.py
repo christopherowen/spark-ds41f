@@ -1810,3 +1810,45 @@ def test_mxfp8_lora_part_buffer_never_aliases_preallocated_workspace(monkeypatch
     assert torch.equal(sf_ws, sf_src)
     assert torch.equal(out_ws_1, out_ref)
     assert torch.equal(out_ws_2, out_ref)
+
+
+def test_glp_steer_into_mhc_post_pdl_chain_is_race_free():
+    if not torch.cuda.is_available():
+        pytest.skip("PDL stream serialization race test requires CUDA GPU")
+    from spark_ds41.tilelang import glp as tl_glp
+    from spark_ds41.tilelang import mhc as tl_mhc
+
+    device = torch.device("cuda")
+    gen = torch.Generator(device="cpu").manual_seed(20261210)
+    tokens, hc_mult, hidden = 48, 4, 2560
+    # Mixed batch: loop rows (unsteered), weightless rows (steered), stock rows (unsteered)
+    steer_rows = torch.zeros((tokens,), dtype=torch.int32, device=device)
+    steer_rows[16:36] = 1
+
+    parts_init = torch.randn((1, tokens, hidden), generator=gen, dtype=torch.bfloat16).to(device)
+    res_init = torch.randn((tokens, hc_mult, hidden), generator=gen, dtype=torch.bfloat16).to(device)
+    post_init = (torch.randn((tokens, hc_mult), generator=gen, dtype=torch.float32) * 1.5).to(device)
+    comb_init = (torch.randn((tokens, hc_mult, hc_mult), generator=gen, dtype=torch.float32) * 0.5).to(device)
+    raw_dir = torch.randn((hidden,), generator=gen, dtype=torch.float32)
+    direction = (raw_dir / torch.linalg.norm(raw_dir)).to(device)
+    alpha = torch.tensor([2.0], dtype=torch.float32, device=device)
+
+    # Synchronized reference between glp_steer and standalone mhc_post (L23 -> L24 loop boundary)
+    res_ref = res_init.clone()
+    post_ref = post_init.clone()
+    comb_ref = comb_init.clone()
+    out_ref = torch.empty_like(res_ref)
+    tl_glp.glp_steer(parts_init, res_ref, post_ref, comb_ref, steer_rows, direction, alpha, True)
+    torch.cuda.synchronize()
+    tl_mhc._mhc_post(parts_init[0], res_ref, post_ref, comb_ref, out_ref)
+    torch.cuda.synchronize()
+
+    # Back-to-back unsynchronized PDL chain launches across 32 trials must match 0-ULP!
+    for _ in range(32):
+        res_cur = res_init.clone()
+        post_cur = post_init.clone()
+        comb_cur = comb_init.clone()
+        out_cur = torch.empty_like(res_cur)
+        tl_glp.glp_steer(parts_init, res_cur, post_cur, comb_cur, steer_rows, direction, alpha, True)
+        tl_mhc._mhc_post(parts_init[0], res_cur, post_cur, comb_cur, out_cur)
+        assert torch.equal(out_cur, out_ref)
