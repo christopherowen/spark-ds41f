@@ -7,8 +7,8 @@
   "set": {
     "models": {
       "site-1017": {
-        "snapshot": "{home}/ds41f-1017/snapshot",
-        "blobs": "{home}/ds41f-1017/blobs",
+        "snapshot": "{home}/<model-dir>/snapshot",
+        "blobs": "{home}/<model-dir>/blobs",
         "notes": "DeepSeek-V4.1-Flash-1017, native weights, sha256-verified on the head; workers read the blobs over NFS from the head. NOTE: the snapshot's entries are relative symlinks and must resolve from the HOST path as well as inside the container - see the receipt README, finding 1."
       }
     },
