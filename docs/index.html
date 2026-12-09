@@ -10,7 +10,7 @@
   <meta property="og:type" content="website">
   <meta property="og:url" content="https://switchle.ss/">
   <meta property="og:site_name" content="switchless">
-  <meta property="og:image" content="https://switchle.ss/og.png?v=f8355116df">
+  <meta property="og:image" content="https://switchle.ss/og.png?v=adfc2e8849">
   <meta property="og:image:type" content="image/png">
   <meta property="og:image:width" content="2400">
   <meta property="og:image:height" content="1260">
@@ -18,7 +18,7 @@
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="switchless* · DeepSeek V4.1 Flash on DGX Spark">
   <meta name="twitter:description" content="Native weights, a million tokens of context, correctness first, then speed. No switch required.*">
-  <meta name="twitter:image" content="https://switchle.ss/og.png?v=f8355116df">
+  <meta name="twitter:image" content="https://switchle.ss/og.png?v=adfc2e8849">
   <meta name="theme-color" content="#0f0d0b">
   <link rel="icon" type="image/png" href="logo.png">
   <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -151,7 +151,8 @@
     }
     .hero-wires { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; opacity: 0.5; }
     .hero-wires path { fill: none; stroke: var(--accent); stroke-width: 1; opacity: 0.35; }
-    .hero-grid { position: relative; display: grid; grid-template-columns: minmax(0, 1.06fr) minmax(0, 0.94fr); gap: 48px; align-items: center; }
+    /* The second column never gets narrower than the explorer's controls need on one line. */
+    .hero-grid { position: relative; display: grid; grid-template-columns: minmax(0, 1.06fr) minmax(480px, 0.94fr); gap: 48px; align-items: center; }
     .eyebrow {
       font: 500 12px/1.4 var(--mono); letter-spacing: 0.14em; text-transform: uppercase; color: var(--ink-3);
       display: flex; flex-wrap: wrap; align-items: center; gap: 10px;
@@ -191,6 +192,20 @@
     /* The stages row keeps its height when a shape has no pipeline form, so the diagram does not jump. */
     .chips.split { display: flex; justify-content: flex-end; min-height: 34px; margin-top: 8px; }
     .chips.split[data-empty="true"] { visibility: hidden; }
+    /* Beside the text, the fabric switch and the Sparks chips share one line, also with seven chips. */
+    @media (min-width: 981px) {
+      /* Just above the one-column width the text column is at its narrowest (the viewport less the
+         gutters, the gap and the explorer: 584px). The headline and the line above it shrink to fit. */
+      h1 { font-size: clamp(40px, min(5.3vw, (100vw - 584px) / 8.7), 66px); }
+      .fabric-top { flex-wrap: nowrap; gap: 8px; }
+      .seg button { padding: 8px 11px; }
+      .chips { gap: 0; }
+      .chips span { margin-right: 4px; }
+      .chips button { padding: 7px 5px; min-width: 26px; }
+    }
+    @media (min-width: 981px) and (max-width: 1040px) {
+      .eyebrow { letter-spacing: 0.08em; gap: 6px; }
+    }
     #fabric-svg { display: block; width: 100%; height: auto; max-height: 400px; margin: 4px auto 0; }
     .cable { fill: none; stroke: var(--accent); stroke-width: 2; stroke-linecap: round; stroke-dasharray: 600; stroke-dashoffset: 600; animation: draw 0.9s ease forwards; }
     .cable-glow { fill: none; stroke: var(--accent); stroke-width: 9; opacity: 0.09; stroke-linecap: round; }
