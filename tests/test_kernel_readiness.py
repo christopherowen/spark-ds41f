@@ -52,13 +52,13 @@ def ready(uuid="node-a"):
 
 class ReadinessTest(unittest.TestCase):
     def test_staged_not_running_is_success(self):
-        self.assertEqual(kernel.findings("dgx1", ready(), POLICY), ([], []))
+        self.assertEqual(kernel.findings("dgx1", ready(), POLICY, fan_control=True), ([], []))
 
     def test_missing_package_is_not_installed(self):
         data = ready()
         package = next(iter(data["packages"]))
         data["packages"][package] = ""
-        issues, fixes = kernel.findings("dgx1", data, POLICY)
+        issues, fixes = kernel.findings("dgx1", data, POLICY, fan_control=True)
         self.assertTrue(any("package versions differ" in x for x in issues))
         self.assertIn(f"{package}={POLICY['packages'][package]}", fixes[0])
 
@@ -67,38 +67,38 @@ class ReadinessTest(unittest.TestCase):
         for suffix in ("+1", "+2", "+9"):
             data = ready()
             data["packages"][modules] = POLICY["packages"][modules] + suffix
-            self.assertEqual(kernel.findings("dgx1", data, POLICY), ([], []))
+            self.assertEqual(kernel.findings("dgx1", data, POLICY, fan_control=True), ([], []))
         data = ready()
         data["packages"][modules] = "7.0.0-1020.20~24.04.1+1"
-        issues, fixes = kernel.findings("dgx1", data, POLICY)
+        issues, fixes = kernel.findings("dgx1", data, POLICY, fan_control=True)
         self.assertTrue(any("package versions differ" in x for x in issues))
         self.assertTrue(fixes[0].endswith(f"install {modules}"))
 
     def test_wrong_driver_and_vermagic(self):
         data = ready()
         data["modules"]["nvidia"] = {"version": "wrong", "vermagic": OLD}
-        issues, _ = kernel.findings("dgx1", data, POLICY)
+        issues, _ = kernel.findings("dgx1", data, POLICY, fan_control=True)
         self.assertEqual(sum("nvidia" in x for x in issues), 2)
 
     def test_missing_fan_and_initrd(self):
         data = ready()
         data["fan_dkms"] = "built"
         data["files"][f"/boot/initrd.img-{NEW}"] = False
-        issues, fixes = kernel.findings("dgx1", data, POLICY)
+        issues, fixes = kernel.findings("dgx1", data, POLICY, fan_control=True)
         self.assertTrue(any("initrd" in x for x in issues))
         self.assertTrue(any("dkms autoinstall" in x for x in fixes))
 
     def test_numeric_default_is_not_a_safe_pin(self):
         data = ready()
         data["grub"] = kernel.grub_inventory(menu(default="0"), "")
-        self.assertTrue(any("normal boot" in x for x in kernel.findings("dgx1", data, POLICY)[0]))
+        self.assertTrue(any("normal boot" in x for x in kernel.findings("dgx1", data, POLICY, fan_control=True)[0]))
 
     def test_one_shot_and_recovery_overrides(self):
         for env in ("next_entry=trial", "initrdfail=1\nprev_entry=trial"):
             with self.subTest(env=env):
                 data = ready()
                 data["grub"] = kernel.grub_inventory(menu(), env)
-                self.assertTrue(any("override is armed" in x for x in kernel.findings("dgx1", data, POLICY)[0]))
+                self.assertTrue(any("override is armed" in x for x in kernel.findings("dgx1", data, POLICY, fan_control=True)[0]))
 
     def test_node_specific_grub_ids_do_not_cause_drift(self):
         self.assertEqual(kernel.alignment({"dgx1": ready("a"), "dgx2": ready("b")}), [])
@@ -124,22 +124,46 @@ class ReadinessTest(unittest.TestCase):
     def test_absent_module_is_reported(self):
         data = ready()
         del data["modules"]["mlx5_ib"]
-        self.assertTrue(any("mlx5_ib" in x for x in kernel.findings("dgx1", data, POLICY)[0]))
+        self.assertTrue(any("mlx5_ib" in x for x in kernel.findings("dgx1", data, POLICY, fan_control=True)[0]))
 
     def test_identically_wrong_live_driver_still_warns(self):
         data = ready()
         data["driver"] = "wrong"
-        self.assertTrue(any("loaded driver" in x for x in kernel.findings("dgx1", data, POLICY)[0]))
+        self.assertTrue(any("loaded driver" in x for x in kernel.findings("dgx1", data, POLICY, fan_control=True)[0]))
 
     def test_kernel_page_size_disagreement(self):
         data = ready()
         data["page_size"] = 65536
-        self.assertTrue(any("kernel/page size" in x for x in kernel.findings("dgx1", data, POLICY)[0]))
+        self.assertTrue(any("kernel/page size" in x for x in kernel.findings("dgx1", data, POLICY, fan_control=True)[0]))
 
     def test_unsigned_fan_is_not_ready_under_secure_boot(self):
         data = ready()
         data["fan_signer"] = ""
-        self.assertTrue(any("candidate fan signature" in x for x in kernel.findings("dgx1", data, POLICY)[0]))
+        self.assertTrue(any("candidate fan signature" in x for x in kernel.findings("dgx1", data, POLICY, fan_control=True)[0]))
+
+    def test_site_without_fan_control_is_not_asked_for_a_fan_module(self):
+        # A 64 KiB node after `dkms remove dgx-spark-fan-control/0.1.5 --all` at a site
+        # with host.fan_control false: no module, no DKMS build, no signer. None of that
+        # is a kernel left unprepared.
+        data = ready()
+        data["modules"]["dgx_ec_fan_control"] = {"vermagic": "", "version": ""}
+        data["fan_dkms"] = ""
+        data["fan_signer"] = ""
+        data["fan_key_enrolled"] = False
+        self.assertEqual(kernel.findings("dgx2", data, POLICY, fan_control=False), ([], []))
+        issues, fixes = kernel.findings("dgx2", data, POLICY, fan_control=True)
+        self.assertEqual(issues, [
+            f"dgx2: dgx_ec_fan_control is not prepared for {NEW}",
+            f"dgx2: fan-control DKMS is not installed for {NEW}",
+            "dgx2: Secure Boot is enabled but the candidate fan signature/enrolled key is unverified",
+        ])
+        self.assertEqual(fixes, [f"dgx2: sudo dkms autoinstall -k {NEW}"])
+
+    def test_the_other_modules_are_checked_without_fan_control(self):
+        data = ready()
+        data["modules"]["mlx5_ib"]["vermagic"] = OLD + " SMP"
+        issues, _ = kernel.findings("dgx2", data, POLICY, fan_control=False)
+        self.assertEqual(issues, [f"dgx2: mlx5_ib is not prepared for {NEW}"])
 
     def test_mokutil_enrollment_exit_status_is_not_shell_success(self):
         self.assertTrue(kernel.key_enrolled(1, "/root/key.der is already enrolled\n"))
@@ -149,7 +173,7 @@ class ReadinessTest(unittest.TestCase):
     def test_64k_boot_requires_its_swap_and_memory_policy(self):
         data = ready()
         data.update(kernel=NEW, page_size=65536)
-        issues, fixes = kernel.findings("dgx1", data, POLICY)
+        issues, fixes = kernel.findings("dgx1", data, POLICY, fan_control=True)
         self.assertTrue(any("64 KiB swap" in x for x in issues))
         # The service is spark-ds41f's since the release after spark-ds41f-1022 (host/kernel-memory).
         self.assertTrue(any("journalctl -u spark-ds41f-kernel-memory.service" in x for x in fixes))
@@ -157,7 +181,7 @@ class ReadinessTest(unittest.TestCase):
                     memory_service_unit="spark-ds41f-kernel-memory.service")
         data["uvm_leaf_packing"] = "Y"
         data["loaded_nvidia_sources"]["nvidia_uvm"] = POLICY["memory_saver"]["srcversion"]
-        self.assertEqual(kernel.findings("dgx1", data, POLICY), ([], []))
+        self.assertEqual(kernel.findings("dgx1", data, POLICY, fan_control=True), ([], []))
 
     def test_legacy_spark3_memory_service_is_the_same_policy(self):
         data = ready()
@@ -166,7 +190,7 @@ class ReadinessTest(unittest.TestCase):
                     memory_service_unit="spark3-kernel-memory.service")
         data["uvm_leaf_packing"] = "Y"
         data["loaded_nvidia_sources"]["nvidia_uvm"] = POLICY["memory_saver"]["srcversion"]
-        issues, fixes = kernel.findings("dgx1", data, POLICY)
+        issues, fixes = kernel.findings("dgx1", data, POLICY, fan_control=True)
         self.assertTrue(any("still spark3-kernel-memory.service" in x for x in issues))
         self.assertFalse(any("is not active" in x for x in issues))
         self.assertTrue(any("journalctl -u spark3-kernel-memory.service" in x for x in fixes))
@@ -175,7 +199,7 @@ class ReadinessTest(unittest.TestCase):
         data = ready()
         data["memory_saver_dkms"] = ""
         data["memory_saver_disk"]["srcversion"] = "stock"
-        issues, fixes = kernel.findings("dgx1", data, POLICY)
+        issues, fixes = kernel.findings("dgx1", data, POLICY, fan_control=True)
         self.assertTrue(any("memory-saver DKMS" in x and "missing" in x for x in issues))
         self.assertTrue(any("dkms install" in x for x in fixes))
         profile = {"release": OLD, "page_size": 4096, "memory_saver_required": False}
@@ -206,7 +230,7 @@ class ReadinessTest(unittest.TestCase):
         data = ready()
         new_id = next(k for k,v in data["grub"]["entries"].items() if v == NEW)
         data["grub"] = kernel.grub_inventory(menu(default=new_id), "")
-        self.assertEqual(kernel.findings("dgx1", data, dict(POLICY, default=NEW)), ([], []))
+        self.assertEqual(kernel.findings("dgx1", data, dict(POLICY, default=NEW), fan_control=True), ([], []))
 
 
 class RmQualificationTest(unittest.TestCase):

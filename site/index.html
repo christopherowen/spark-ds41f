@@ -50,6 +50,7 @@
       --accent: #e3c690;
       --accent-ink: #1a1408;
       --copper: #c98f58;
+      --stage-2: var(--copper);
       --glow: rgba(227, 198, 144, 0.16);
       --good: #9bcf9c;
       --bad: #e58f7c;
@@ -75,6 +76,8 @@
       --accent: #94631f;
       --accent-ink: #fdf9f0;
       --copper: #b06f33;
+      /* On paper the copper sits too close to the accent to tell two pipeline stages apart. */
+      --stage-2: #a3462b;
       --glow: rgba(176, 111, 51, 0.13);
       --good: #2f7d43;
       --bad: #b5432c;
@@ -185,6 +188,9 @@
     .chips span { font: 400 11px var(--mono); color: var(--ink-3); letter-spacing: 0.1em; text-transform: uppercase; margin-right: 6px; }
     .chips button { padding: 8px 6px; min-width: 28px; }
     .seg button[aria-pressed="true"] .ast { color: inherit; }
+    /* The stages row keeps its height when a shape has no pipeline form, so the diagram does not jump. */
+    .chips.split { display: flex; justify-content: flex-end; min-height: 34px; margin-top: 8px; }
+    .chips.split[data-empty="true"] { visibility: hidden; }
     #fabric-svg { display: block; width: 100%; height: auto; max-height: 400px; margin: 4px auto 0; }
     .cable { fill: none; stroke: var(--accent); stroke-width: 2; stroke-linecap: round; stroke-dasharray: 600; stroke-dashoffset: 600; animation: draw 0.9s ease forwards; }
     .cable-glow { fill: none; stroke: var(--accent); stroke-width: 9; opacity: 0.09; stroke-linecap: round; }
@@ -198,6 +204,17 @@
     .node .shade { fill: #000; stroke: none; opacity: 0.28; }
     html[data-theme="light"] .node .shade { opacity: 0.1; }
     .node text { font-family: var(--mono); font-weight: 500; fill: var(--ink); text-anchor: middle; }
+    /* The second pipeline stage, in copper. */
+    .node.s2 polygon:not(.shade):not(.foam) { stroke: var(--stage-2); }
+    .node.s2 .lid { fill: color-mix(in srgb, var(--stage-2) 46%, var(--panel-2)); }
+    .node.s2 .flank { fill: color-mix(in srgb, var(--stage-2) 24%, var(--panel-2)); }
+    .node.s2 .face { fill: color-mix(in srgb, var(--stage-2) 12%, var(--panel-2)); }
+    .node.s2 .grip { fill: color-mix(in srgb, var(--stage-2) 40%, var(--panel-2)); }
+    .cable.pipe { stroke-dasharray: 2 7; stroke-dashoffset: 0; animation: none; }
+    /* A pipeline stage: a faint frame around its Sparks, and the layers it runs underneath. */
+    .stage-box { fill: color-mix(in srgb, var(--accent) 5%, transparent); stroke: color-mix(in srgb, var(--accent) 38%, transparent); stroke-width: 1; }
+    .stage-box.s2 { fill: color-mix(in srgb, var(--stage-2) 6%, transparent); stroke: color-mix(in srgb, var(--stage-2) 48%, transparent); }
+    .stage-label { font: 400 11px var(--mono); fill: var(--ink-3); letter-spacing: 0.04em; text-anchor: middle; }
     #foam circle { fill: var(--accent); }
     .node { animation: pop 0.5s ease backwards; }
     .hub-ghost { fill: none; stroke: var(--ink-3); stroke-width: 1.2; stroke-dasharray: 3 5; }
@@ -328,6 +345,7 @@
     .glyph { width: 30px; height: 30px; display: block; }
     .glyph line, .glyph path { stroke: var(--accent); stroke-width: 1.3; fill: none; }
     .glyph circle { fill: var(--ink-2); }
+    .glyph circle.s2 { fill: var(--stage-2); }
     .note { font-size: 13px; color: var(--ink-3); margin-top: 12px; }
 
     /* ---------- releases ---------- */
@@ -437,6 +455,14 @@
       .tile { padding: 18px 16px; }
       .wl-copy, .wl-code { padding: 24px 20px; }
       .fabric-top { justify-content: center; }
+      .chips.split { justify-content: center; }
+    }
+    /* On a phone the diagram is drawn at about two thirds of its size, and its text shrinks with it. The
+       labels are set larger there, and the number on a Spark keeps a floor. */
+    @media (max-width: 440px) {
+      .stage-label, .hub-label { font-size: 14.5px; }
+      .hub text { font-size: 13.5px; }
+      #fabric-svg { --number-floor: 11.5px; }
     }
     @media (prefers-reduced-motion: reduce) {
       html { scroll-behavior: auto; }
@@ -501,7 +527,7 @@
             <a class="btn primary" href="https://github.com/christopherowen/spark-ds41f#quick-start" rel="noopener">Get the recipe <span aria-hidden="true">→</span></a>
             <a class="btn" href="#numbers">See the numbers <span aria-hidden="true">↓</span></a>
           </div>
-          <button class="footnote" id="fn" type="button"><span class="ast">*</span> We do support switches. <span id="fn-range">Three to eight Sparks</span>, same recipe.</button>
+          <button class="footnote" id="fn" type="button"><span class="ast">*</span> We do support switches. <span id="fn-range">Three to eight Sparks</span>, same recipe.<span id="fn-one"></span></button>
         </div>
 
         <div class="fabric" aria-label="Cluster fabric explorer">
@@ -512,6 +538,7 @@
             </div>
             <div class="chips" role="group" aria-label="Number of Sparks" id="node-chips"></div>
           </div>
+          <div class="chips split" role="group" aria-label="Number of pipeline stages" id="split-chips" data-empty="true"></div>
           <svg id="fabric-svg" viewBox="0 0 440 400" role="img" aria-labelledby="fabric-name"></svg>
           <div class="fabric-cap">
             <span class="name" id="fabric-name">tp4-ring</span>
@@ -654,7 +681,7 @@
               <tbody id="compare"></tbody>
             </table>
           </div>
-          <p class="note">Change compares the two recorded suites as published. A promotion is decided on paired runs with confidence intervals, recorded in each release's notes.</p>
+          <p class="note">Change compares the two recorded suites as published. A promotion is decided on paired runs with confidence intervals, recorded in each release's notes.<span id="bench-note"></span></p>
         </div>
       </div>
     </section>
@@ -807,7 +834,7 @@ __MANIFEST_DATA__
     const still = CARD || (window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches);
     const WORDS = ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten",
       "eleven", "twelve", "thirteen", "fourteen", "fifteen", "sixteen"];
-    const MORE_WORDS = { 32: "thirty-two" };
+    const MORE_WORDS = { 24: "twenty-four", 32: "thirty-two" };
     const word = n => WORDS[n] || MORE_WORDS[n] || String(n);
     // The fewest and the most Sparks the model is split across: one Spark alone has nothing to split.
     const SPLIT = (l => [Math.min.apply(null, l), Math.max.apply(null, l)])(DATA.shapes.map(s => s.nodes).filter(n => n > 1));
@@ -862,29 +889,37 @@ __MANIFEST_DATA__
 
     /* ---------- shapes and suites ---------- */
     const fabricOf = s => /switched/.test(s.transport || s.name || "") ? "switched" : "switchless";
-    const SHAPES = DATA.shapes.map(s => Object.assign({ fabric: fabricOf(s) }, s));
-    const topStreams = suite => [16, 8, 4, 2].find(n => suite.runs["c" + n]) || 0;
+    // pp: pipeline stages. One is plain tensor parallelism; two runs half the layers on each half of the Sparks.
+    const SHAPES = DATA.shapes.map(s => Object.assign({ fabric: fabricOf(s), pp: s.pipeline_parallel_size || 1 }, s));
+    const topStreams = suite => [32, 16, 8, 4, 2].find(n => suite.runs["c" + n]) || 0;
     const suiteFor = s => DATA.suites.find(x => x.path === s.benchmark_reference)
       || DATA.suites.find(x => x.id === DATA.promoted_baseline + "-" + s.name) || null;
     const benchFor = s => (DATA.benchmarks || []).find(x => x.path === s.benchmark_reference)
       || (DATA.benchmarks || []).find(x => x.shape === s.name && shortRel(x.release) === shortRel(DATA.promoted_short)) || null;
-    // One diagram entry per (fabric, node count): the first shape listed wins, so the 4 KiB variant stays in the table only.
+    // One diagram entry per (fabric, node count, pipeline stages): the first shape listed wins, so the 4 KiB variant stays in the table only.
     const DIAGRAM = {};
     const SHAPE_BY_NAME = {};
-    SHAPES.forEach(s => { const k = s.fabric + s.nodes; if (!DIAGRAM[k]) DIAGRAM[k] = s; SHAPE_BY_NAME[s.name] = s; });
+    const diagramKey = (fabric, n, pp) => fabric + n + (pp > 1 ? "x" + pp : "");
+    SHAPES.forEach(s => { const k = diagramKey(s.fabric, s.nodes, s.pp); if (!DIAGRAM[k]) DIAGRAM[k] = s; SHAPE_BY_NAME[s.name] = s; });
+    // The pipeline forms a (fabric, node count) offers, fewest stages first.
+    const splits = (fabric, n) => SHAPES.filter(s => s.fabric === fabric && s.nodes === n).map(s => s.pp)
+      .filter((p, i, a) => a.indexOf(p) === i).sort((a, b) => a - b);
     const counts = f => SHAPES.filter(s => s.fabric === f).map(s => s.nodes).filter((n, i, a) => a.indexOf(n) === i).sort((a, b) => a - b);
     const sparks = n => n === 1 ? "one Spark" : `${word(n)} Sparks`;
     // How a shape is laid out, in a word: the table, the fabric menu and the link-preview card all use it.
-    const layout = (fabric, n) => fabric === "switched" ? "switched" : n === 1 ? "local" : n === 2 ? "direct" : n === 3 ? "triangle" : "ring";
-    const how = s => s.fabric === "switched" ? "one cable each, into a switch"
+    const layout = (fabric, n, pp) => (fabric === "switched" ? "switched" : n === 1 ? "local" : n === 2 ? "direct" : n === 3 ? "triangle" : "ring")
+      + (pp > 1 ? `, ${word(pp)} stages` : "");
+    const how = s => s.pp > 1 ? `${word(s.pp)} pipeline stages of ${word(s.nodes / s.pp)}, ${s.fabric === "switched" ? "through a switch" : "on the same ring of cables"}`
+      : s.fabric === "switched" ? "one cable each, into a switch"
       : s.nodes === 1 ? "on its own: no cables, no peers"
       : s.nodes === 2 ? "one cable between them"
       : s.nodes === 3 ? "every Spark cabled to both of the others"
       : "each Spark cabled to its two neighbours";
 
-    function geometry(fabric, n, cx, cy, R) {
+    function geometry(fabric, n, cx, cy, R, pp) {
       // One Spark sits alone in the middle; two with a switch sit either side of it.
-      if (n === 1) return { pts: [[cx, cy]], edges: [] };
+      if (n === 1) return { pts: [[cx, cy]], edges: [], flow: [], pipe: [] };
+      if (pp > 1) return pipeline(fabric, n, cx, cy, R, pp);
       const off = fabric === "switched" ? (n === 2 ? 180 : -90) : n % 2 ? -90 : -90 - 180 / n;
       const pts = [];
       for (let i = 0; i < n; i++) {
@@ -896,37 +931,108 @@ __MANIFEST_DATA__
       else if (n === 2) edges = [`M${pts[0][0]},${pts[0][1]} L${pts[1][0]},${pts[1][1]}`];
       else if (n === 3) edges = pts.map((p, i) => `M${p[0]},${p[1]} L${pts[(i + 1) % n][0]},${pts[(i + 1) % n][1]}`);
       else edges = pts.map((p, i) => `M${p[0]},${p[1]} A${R},${R} 0 0 1 ${pts[(i + 1) % n][0]},${pts[(i + 1) % n][1]}`);
-      return { pts, edges };
+      return { pts, edges, flow: edges.map(() => false), pipe: edges.map(() => false) };
     }
 
-    function glyph(fabric, n) {
-      const g = geometry(fabric, n, 15, 15, 11);
+    // A pipeline shape is drawn as its stages, each a small cluster of Sparks inside its own circle, set on the
+    // diagonal from the top left to the bottom right: two equal circles fill a near-square drawing that way,
+    // and the work moves the way the page is read. The cables are the same ones: a ring of four stays a ring,
+    // and a switch stays in the middle. An edge in `flow` is drawn in the direction the work moves, from the
+    // earlier stage to the later one; an edge in `pipe` is a cable that only carries the hand-off between stages.
+    function pipeline(fabric, n, cx, cy, R, pp) {
+      const per = n / pp, switched = fabric === "switched", icon = R < 40, k = slabScale(n, pp);
+      // Steep enough that the first circle ends above the middle line and the last begins below it, which
+      // leaves that line free for the hub and the two layer labels.
+      const tilt = Math.atan2(0.66, 0.74);
+      // At icon size the clusters are spread wider, so the dots stay apart.
+      const r = R * (icon ? (per === 2 ? 0.42 : 0.52) : per === 2 ? 0.28 : per === 3 ? 0.3 : 0.315);
+      // Where a stage's Sparks sit, in units of r. +x faces the next stage; the Sparks on the far side sit
+      // nearer the axis, so their cables to a switch pass between the near ones instead of behind them.
+      const spots = { 2: [[0, -1], [0, 1]], 3: [[0.55, -0.87], [-0.85, 0], [0.55, 0.87]],
+        4: [[0.66, -0.9], [-0.72, -0.42], [-0.72, 0.42], [0.66, 0.9]] }[per]
+        || Array.from({ length: per }, (_, j) => [0, per === 1 ? 0 : -1 + 2 * j / (per - 1)]);
+      // A stage's Sparks, as offsets from its centre. The later stage is the earlier one turned half a turn, so
+      // on a ring neighbours stay neighbours. Through a switch there are no neighbours to keep, and its Sparks
+      // are numbered downwards like the first stage's.
+      const cluster = t => {
+        const a = tilt + (t > 0 ? Math.PI : 0), cos = Math.cos(a), sin = Math.sin(a);
+        return (switched && t > 0 ? spots.slice().reverse() : spots).map(o =>
+          [(o[0] * cos - o[1] * sin) * r, (o[0] * sin + o[1] * cos) * r]);
+      };
+      // A stage's circle fits its Sparks with one margin all round, and stops a wider gap short of the middle:
+      // the hub stands between the stages, further from either circle than a circle is from its own Sparks.
+      const fit = icon ? r : Math.max(...cluster(-1).flatMap(o => SLAB.map(v => Math.hypot(o[0] + v[0] * k, o[1] + v[1] * k)))) + 11;
+      const away = icon ? R * 0.95 : fit + R * 0.44, dx = away * Math.cos(tilt), dy = away * Math.sin(tilt);
+      const pts = [], stages = [];
+      for (let s = 0; s < pp; s++) {
+        const t = (s - (pp - 1) / 2) * 2 / (pp - 1), x = cx + t * dx, y = cy + t * dy;
+        stages.push({ x: +x.toFixed(1), y: +y.toFixed(1), r: +fit.toFixed(1) });
+        cluster(t).forEach(o => pts.push([+(x + o[0]).toFixed(1), +(y + o[1]).toFixed(1)]));
+      }
+      const line = (a, b) => `M${a[0]},${a[1]} L${b[0]},${b[1]}`;
+      const edges = [], flow = [], pipe = [];
+      pts.forEach((p, i) => {
+        if (switched) {
+          // Everything crosses the switch: in from the first stage, out to the last.
+          edges.push(stageOf(i, n, pp) === 0 ? line(p, [cx, cy]) : line([cx, cy], p)); flow.push(true); pipe.push(false);
+        } else {
+          const q = pts[(i + 1) % n], a = stageOf(i, n, pp), b = stageOf((i + 1) % n, n, pp);
+          edges.push(a <= b ? line(p, q) : line(q, p)); flow.push(a !== b); pipe.push(a !== b);
+        }
+      });
+      return { pts, edges, flow, pipe, stages };
+    }
+
+    // The scale a Spark's slab is drawn at, and the slab's outline in its own units around the point it sits at.
+    const slabScale = (n, pp) => n === 1 ? 2.2 : pp > 1 ? ({ 2: 1.35, 3: 1.12 }[n / pp] || 0.95) : n <= 4 ? 1.6 : n <= 6 ? 1.34 : 1.08;
+    const SLAB = [[0, -18.5], [26, -5.5], [26, 5.5], [0, 18.5], [-26, 5.5], [-26, -5.5]];
+    // Which pipeline stage a Spark sits in: the first n / pp Sparks are stage 0, and so on.
+    const stageOf = (i, n, pp) => pp > 1 ? Math.floor(i * pp / n) : 0;
+    // DeepSeek V4.1 Flash has 40 decoder layers (docs/fundamentals.md); the stages split them evenly.
+    const LAYERS = 40;
+
+    function glyph(fabric, n, pp) {
+      const g = geometry(fabric, n, 15, 15, 11, pp);
       return `<svg class="glyph" viewBox="0 0 30 30" aria-hidden="true">${g.edges.map(d => `<path d="${d}"/>`).join("")}` +
-        g.pts.map(p => `<circle cx="${p[0]}" cy="${p[1]}" r="2.4"/>`).join("") +
+        g.pts.map((p, i) => `<circle${stageOf(i, n, pp) ? ' class="s2"' : ""} cx="${p[0]}" cy="${p[1]}" r="${pp > 1 ? (n > 4 ? 1.6 : 2) : 2.4}"/>`).join("") +
         // Two Sparks through a switch would otherwise draw as two cabled directly: mark the switch.
         (fabric === "switched" && n === 2 ? `<circle cx="15" cy="15" r="1.5"/>` : "") + `</svg>`;
     }
 
-    const state = { fabric: "switchless", nodes: 4 };
+    const state = { fabric: "switchless", nodes: 4, pp: 1 };
     (function () {
       const d = SHAPES.find(s => s.name === DATA.default_shape) || SHAPES[0];
-      state.fabric = d.fabric; state.nodes = d.nodes;
+      state.fabric = d.fabric; state.nodes = d.nodes; state.pp = d.pp;
     })();
 
     function drawFabric() {
-      const { fabric, nodes: n } = state;
+      const { fabric, nodes: n, pp } = state;
       const cx = 220, cy = 200, R = n > 6 ? 150 : 142;
-      const g = geometry(fabric, n, cx, cy, R);
+      const g = geometry(fabric, n, cx, cy, R, pp);
+      const k = slabScale(n, pp);
       let out = "";
-      out += `<circle cx="${cx}" cy="${cy}" r="${R}" fill="none" stroke="var(--line)" stroke-dasharray="1 7"/>`;
+      if (pp > 1) {
+        // Each stage gets a faint circle and the layers it runs. The labels share the hub's line across the
+        // middle, under the first stage and over the last, read left to right. Each sits a little outwards of
+        // its circle's centre, clear of the cables that cross the middle.
+        g.stages.forEach((c, s) => {
+          out += `<circle class="stage-box${s ? " s2" : ""}" cx="${c.x}" cy="${c.y}" r="${c.r}"/>` +
+            `<text class="stage-label" x="${(c.x + (c.x < cx ? -20 : 20)).toFixed(1)}" y="${cy + 4}">layers ${s * LAYERS / pp + 1}–${(s + 1) * LAYERS / pp}</text>`;
+        });
+      } else {
+        out += `<circle cx="${cx}" cy="${cy}" r="${R}" fill="none" stroke="var(--line)" stroke-dasharray="1 7"/>`;
+      }
+      // A cable that only carries the hand-off between stages is drawn dotted.
       g.edges.forEach((d, i) => {
-        out += `<path class="cable-glow" d="${d}"/><path class="cable" d="${d}" style="animation-delay:${i * 70}ms"/>`;
+        out += `<path class="cable-glow" d="${d}"/><path class="cable${g.pipe[i] ? " pipe" : ""}" d="${d}" style="animation-delay:${i * 70}ms"/>`;
       });
       if (!still) {
         g.edges.forEach((d, i) => {
           const dur = (fabric === "switched" ? 1.5 : 2.3) + (i % 3) * 0.17;
+          // Tensor traffic runs both ways along a cable; the pipeline's hand-off runs one way.
+          const back = g.flow[i] ? "" : ` keyPoints="1;0" keyTimes="0;1" calcMode="linear"`;
           out += `<circle class="pulse" r="2.6"><animateMotion dur="${dur}s" begin="-${(i * 0.31).toFixed(2)}s" repeatCount="indefinite" path="${d}"/></circle>`;
-          out += `<circle class="pulse" r="2.6"><animateMotion dur="${dur}s" begin="-${(i * 0.31 + dur / 2).toFixed(2)}s" repeatCount="indefinite" path="${d}" keyPoints="1;0" keyTimes="0;1" calcMode="linear"/></circle>`;
+          out += `<circle class="pulse" r="2.6"><animateMotion dur="${dur}s" begin="-${(i * 0.31 + dur / 2).toFixed(2)}s" repeatCount="indefinite" path="${d}"${back}/></circle>`;
         });
       }
       if (fabric === "switched") {
@@ -936,17 +1042,16 @@ __MANIFEST_DATA__
       } else if (n === 2) {
         out += `<text class="hub-label" x="${cx}" y="${cy + 30}">no switch</text>`;
       } else {
-        out += `<circle class="hub-ghost" cx="${cx}" cy="${cy}" r="34"/><text class="hub-label" x="${cx}" y="${cy + 4}">no switch</text>`;
+        out += `<circle class="hub-ghost" cx="${cx}" cy="${cy}" r="${pp > 1 ? 28 : 34}"/><text class="hub-label" x="${cx}" y="${cy + 4}">no switch</text>`;
       }
       // A Spark, drawn as its own low slab: plain lid and flank, a foam front with a grip at each end.
-      const k = n === 1 ? 2.2 : n <= 4 ? 1.6 : n <= 6 ? 1.34 : 1.08;
       g.pts.forEach((p, i) => {
         const at = (x, y) => `${(p[0] + x * k).toFixed(1)},${(p[1] + y * k).toFixed(1)}`;
         const poly = (cls, pts) => `<polygon class="${cls}" points="${pts.map(q => at(q[0], q[1])).join(" ")}"/>`;
         // The front face runs from its near corner (0, 7.5) to the right corner (26, -5.5) and is 11 tall.
         const face = (u0, u1, v0, v1) => [[26 * u0, 7.5 - 13 * u0 + 11 * v0], [26 * u1, 7.5 - 13 * u1 + 11 * v0],
           [26 * u1, 7.5 - 13 * u1 + 11 * v1], [26 * u0, 7.5 - 13 * u0 + 11 * v1]];
-        out += `<g class="node" style="transform-origin:${p[0]}px ${p[1]}px;animation-delay:${i * 60}ms">` +
+        out += `<g class="node${stageOf(i, n, pp) ? " s2" : ""}" style="transform-origin:${p[0]}px ${p[1]}px;animation-delay:${i * 60}ms">` +
           poly("shade", [[0, -3], [29, 11.5], [0, 26], [-29, 11.5]]) +
           poly("flank", [[-26, -5.5], [0, 7.5], [0, 18.5], [-26, 5.5]]) +
           poly("face", face(0, 1, 0, 1)) +
@@ -954,7 +1059,7 @@ __MANIFEST_DATA__
           poly("grip", face(0.07, 0.2, 0.2, 0.8)) +
           poly("grip", face(0.8, 0.93, 0.2, 0.8)) +
           poly("lid", [[0, -18.5], [26, -5.5], [0, 7.5], [-26, -5.5]]) +
-          `<text x="${p[0]}" y="${(p[1] - 2.2 * k).toFixed(1)}" font-size="${(8.4 * k).toFixed(1)}">${i + 1}</text></g>`;
+          `<text x="${p[0]}" y="${(p[1] - 2.2 * k).toFixed(1)}" style="font-size:max(${(8.4 * k).toFixed(1)}px, var(--number-floor, 0px))">${i + 1}</text></g>`;
       });
       out = `<defs><pattern id="foam" width="2.6" height="2.6" patternUnits="userSpaceOnUse" patternTransform="matrix(1 -0.5 0 1 0 0)">` +
         `<circle cx="0.7" cy="0.7" r="0.42"/><circle cx="2" cy="1.9" r="0.36"/></pattern></defs>` + out;
@@ -979,10 +1084,21 @@ __MANIFEST_DATA__
     function selectShape() {
       const list = counts(state.fabric);
       if (list.indexOf(state.nodes) < 0) state.nodes = state.fabric === "switched" && list.indexOf(6) >= 0 ? 6 : list[list.length - 1];
-      const s = DIAGRAM[state.fabric + state.nodes];
+      const forms = splits(state.fabric, state.nodes);
+      if (forms.indexOf(state.pp) < 0) state.pp = forms[0];
+      const s = DIAGRAM[diagramKey(state.fabric, state.nodes, state.pp)];
       document.querySelectorAll(".seg button").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.fabric === state.fabric)));
       $("#node-chips").innerHTML = `<span>Sparks</span>` + list.map(n =>
         `<button type="button" data-n="${n}" aria-pressed="${n === state.nodes}">${n}</button>`).join("");
+      // The stages row is a second count under the Sparks: it offers a choice only where the same Sparks can
+      // also run as pipeline stages. What a stage is, the diagram shows.
+      const split = $("#split-chips");
+      split.dataset.empty = String(forms.length < 2);
+      split.innerHTML = forms.length < 2 ? "" : `<span>Stages</span>` + forms.map(p => {
+        const tip = p > 1 ? `${cap(word(p))} stages of ${word(state.nodes / p)} Sparks: each stage runs ${LAYERS / p} of the ${LAYERS} layers`
+          : `One stage: every Spark runs all ${LAYERS} layers`;
+        return `<button type="button" data-pp="${p}" aria-pressed="${p === state.pp}" aria-label="${tip}" title="${tip}">${p}</button>`;
+      }).join("");
       drawFabric();
       $("#fabric-name").textContent = s.name;
       $("#fabric-how").textContent = `${cap(sparks(s.nodes))}, ${how(s)}`;
@@ -1064,6 +1180,10 @@ __MANIFEST_DATA__
       const b = e.target.closest("button"); if (!b) return;
       state.nodes = +b.dataset.n; syncLaneToShape(selectShape());
     });
+    $("#split-chips").addEventListener("click", e => {
+      const b = e.target.closest("button"); if (!b) return;
+      state.pp = +b.dataset.pp; syncLaneToShape(selectShape());
+    });
     function plugIn(e) {
       if (e) e.preventDefault();
       state.fabric = state.fabric === "switched" ? "switchless" : "switched";
@@ -1080,15 +1200,21 @@ __MANIFEST_DATA__
       const def = SHAPES.find(s => s.name === DATA.default_shape) || SHAPES[0];
       if ($("#hero-seq") && def) $("#hero-seq").textContent = word(def.max_num_seqs);
       const sw = counts("switched"), sl = counts("switchless");
+      // The node counts that have a pipeline form, as "four, six or eight".
+      const staged = SHAPES.filter(s => s.pp > 1).map(s => s.nodes).filter((n, i, a) => a.indexOf(n) === i).sort((a, b) => a - b).map(word);
+      const orList = l => l.length > 1 ? l.slice(0, -1).join(", ") + " or " + l[l.length - 1] : l[0];
       const span = l => l.length > 1 ? `${word(l[0])} to ${word(l[l.length - 1])}` : word(l[0]);
       if (sw.length) $("#fn-range").textContent = `${cap(span(sw))} Sparks`;
+      // The range is the switch's, which needs two Sparks; one on its own is a shape too.
+      if (DATA.shapes.some(s => s.nodes === 1)) $("#fn-one").textContent = " One Spark works too.";
       $("#tp-range").textContent = `${word(SPLIT[0])} to ${word(SPLIT[1])}`;
       const made = { 2: "cable straight to each other", 3: "make a triangle", 4: "make a ring" };
       const cabled = sl.filter(n => n > 1).map((n, i) => `${i ? word(n) : cap(word(n)) + " Sparks"} ${made[n] || "cable to their neighbours"}`);
       const list = cabled.length > 1 ? cabled.slice(0, -1).join(", ") + " and " + cabled[cabled.length - 1] : cabled[0];
       $("#shapes-lede").innerHTML = (sl[0] === 1 ? "One Spark serves the model on its own. " : "") +
         (list ? `${list}, with nothing between them but cable. ` : "") +
-        (sw.length ? `If you would rather use a switch<span class="ast">*</span>, the same image serves ${span(sw)}.` : "");
+        (sw.length ? `If you would rather use a switch<span class="ast">*</span>, the same image serves ${span(sw)}.` : "") +
+        (staged.length ? ` ${cap(orList(staged))} Sparks can also run as two pipeline stages: each Spark holds half the layers, and the memory that frees goes to the prompt cache.` : "");
       const least = Math.min.apply(null, SHAPES.map(s => s.nodes));
       $("#need").textContent = least === 1 ? "You need one DGX Spark, or several and the cables between them."
         : `You need ${word(least)} or more DGX Sparks and the cables between them.`;
@@ -1199,7 +1325,7 @@ __MANIFEST_DATA__
     const isBenchLane = k => LANES[k] && LANES[k][0] && LANES[k][0].kind === "bench";
     const laneLabel = k => {
       const sh = SHAPE_BY_NAME[k];
-      if (isBenchLane(k) && sh) return `${cap(sparks(sh.nodes))}, ${layout(sh.fabric, sh.nodes)}${sh.page_size_bytes < 65536 ? " · 4 KiB" : ""} (bench)`;
+      if (isBenchLane(k) && sh) return `${cap(sparks(sh.nodes))}, ${layout(sh.fabric, sh.nodes, sh.pp)}${sh.page_size_bytes < 65536 ? " · 4 KiB" : ""} (bench)`;
       const m = /^tp(\d+)/.exec(k);
       const n = m ? +m[1] : 0;
       return `${cap(sparks(n))}, ${layout(/switched/.test(k) ? "switched" : "switchless", n)}`;
@@ -1229,6 +1355,9 @@ __MANIFEST_DATA__
       const base = list.find(s => s.id === baseSel.value) || list[0];
       const cand = list.find(s => s.id === candSel.value) || list[list.length - 1];
       const isBench = list[0] && list[0].kind === "bench";
+      // The release bench times decode from the first token; the wait for that token is its own figure.
+      $("#bench-note").textContent = isBench && cand.decode_from_first_token
+        ? " Decode is counted from a request's first token; the wait for that token is listed beside each row." : "";
       const top = Math.max.apply(null, list.map(topStreams)) || 4, mid = Math.max(2, top / 2);
       const col = k => list.map(s => s.runs[k] ? s.runs[k].output_tps : null);
       const decSeries = [{ name: `${top} streams`, color: "var(--s3)", values: col("c" + top), label: true }];
@@ -1236,7 +1365,7 @@ __MANIFEST_DATA__
       decSeries.push({ name: "1 stream", color: "var(--s1)", values: col("c1"), label: true });
       lineChart($("#chart-decode"), {
         title: "Decode throughput by release",
-        sub: isBench ? "Prose output tokens per second (shared-prefix release bench), higher is better" : "Output tokens per second, higher is better",
+        sub: isBench ? "Prose tokens per second, counted from the first token (shared-prefix release bench), higher is better" : "Output tokens per second, higher is better",
         x: list.map(s => shortRel(s.release)), xTip: list.map(s => `${shortRel(s.release)} · ${s.date}`),
         fmt: v => v.toFixed(1) + " tok/s",
         series: decSeries
@@ -1266,7 +1395,7 @@ __MANIFEST_DATA__
       const f1 = v => v.toFixed(1), f2 = v => v.toFixed(2);
       const fmtPf = v => v < 100 ? f1(v) : int(v);
       if (isBench) {
-        ["c16", "c8", "c4", "c2", "c1"].forEach(k => {
+        ["c32", "c16", "c8", "c4", "c2", "c1"].forEach(k => {
           ["prose", "code"].forEach(style => {
             const b = ((base.decode || {})[style] || {})[k], c = ((cand.decode || {})[style] || {})[k];
             if (!b && !c) return;
@@ -1279,7 +1408,7 @@ __MANIFEST_DATA__
         });
         sizes.forEach(z => push(`Prefill, ${sizeLabel(z)} prompt (tok/s)`, at(base, z), at(cand, z), fmtPf, false, "uncached source text"));
       } else {
-        ["c16", "c8", "c4", "c1"].forEach(k => {
+        ["c32", "c24", "c16", "c8", "c4", "c1"].forEach(k => {
           const b = base.runs[k], c = cand.runs[k]; if (!b && !c) return;
           const nstr = +k.slice(1), r = c || b;
           push(`Decode, ${nstr === 1 ? "one stream" : word(nstr) + " streams"} (tok/s)`, b && b.output_tps, c && c.output_tps, f1, false,
@@ -1293,7 +1422,7 @@ __MANIFEST_DATA__
         });
         const bp = base.runs.poisson, cp = cand.runs.poisson;
         if (bp || cp) push("Decode, random arrivals (tok/s)", bp && bp.output_tps, cp && cp.output_tps, f1, false, `Poisson, ${(cp || bp).rate} requests/s`);
-        ["c16", "c8", "c1"].forEach(k => {
+        ["c32", "c16", "c8", "c1"].forEach(k => {
           const b = (base.sampled || {})[k], c = (cand.sampled || {})[k]; if (!b && !c) return;
           push(`Sampled decode, ${word(+k.slice(1))} stream${k === "c1" ? "" : "s"} (tok/s)`, b && b.output_tps, c && c.output_tps, f1, false, "temperature 1.0, seeded");
         });
@@ -1319,9 +1448,9 @@ __MANIFEST_DATA__
         ? `<a href="${REPO}/${refKind}/main/${esc(s.benchmark_reference)}" rel="noopener">${esc(shortRel(s.qualified_release))}</a>`
         : s.qualified_release ? esc(shortRel(s.qualified_release)) : '<span class="flat">not yet</span>';
       return `<tr>
-        <td>${glyph(s.fabric, s.nodes)}</td>
+        <td>${glyph(s.fabric, s.nodes, s.pp)}</td>
         <td class="lead nw"><code>${esc(s.name)}</code>${s.default ? '<span class="pill">default</span>' : ""}</td>
-        <td class="nw">${cap(sparks(s.nodes))}, ${layout(s.fabric, s.nodes)}${s.page_size_bytes < 65536 ? " · stock 4 KiB kernel" : ""}</td>
+        <td class="nw">${cap(sparks(s.nodes))}, ${layout(s.fabric, s.nodes, s.pp)}${s.page_size_bytes < 65536 ? " · stock 4 KiB kernel" : ""}</td>
         <td class="n">${int(s.max_model_len)}</td>
         <td class="n">${s.max_num_seqs}</td>
         <td class="n">${kv.full_contexts} full context${kv.full_contexts === 1 ? "" : "s"}</td>

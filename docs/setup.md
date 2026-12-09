@@ -258,6 +258,19 @@ curve. With Secure Boot, its installation creates and enrolls a MOK signing
 key, and the memory saver's install script in [stage 2](#2-kernel-64-kib-profiles)
 signs with the same key.
 
+The driver binds only where a unit's firmware answers as the one it was
+validated on. Where it does not, `scripts/install-fan-control` builds and loads
+the module, prints the driver's lines from the kernel log (it logs as
+`dgx-ec-fan-control`, with hyphens), unloads the module again and names what an
+earlier install left on the node. `doctor --live` reports a module that is loaded
+without its fan device as a refused unit, not as a missing install. A site that
+runs without fan control says so in `config/site.json`, and `doctor --live` and
+the bench stop asking for it:
+
+```json
+{"shape": "tp4-ring", "set": {"host": {"fan_control": false}}}
+```
+
 Install its `dgx-fan-control.service` as well; `doctor --live` warns until it
 is installed. `bin/spark bench` starts the
 service's performance curve on every node while it measures, so every
@@ -545,10 +558,11 @@ Two files describe your site and stay out of git:
   `{home}/projects/spark-ds41f`), `deployment.repository` and `deployment.branch`
   (a fork; the launch checks every node's `origin` against it), the three
   socket interface names above (the wired management interface, when yours is
-  not `enP7s7`), and `environment.VLLM_DS41_CED_REPLAY_WINDOW` (bounded CED
-  prefill replay window, decimal integer string `>= 128`, default `"128"`).
-  Nothing else: any other change to the recipe changes what is served, and is a
-  commit ([below](#carrying-a-site-change-of-your-own)).
+  not `enP7s7`), `environment.VLLM_DS41_CED_REPLAY_WINDOW` (bounded CED
+  prefill replay window, decimal integer string `>= 128`, default `"128"`), and
+  `host.fan_control` (`false` where the units run without
+  [fan control](#fan-floor-control)). Nothing else: any other change to the recipe changes what is
+  served, and is a commit ([below](#carrying-a-site-change-of-your-own)).
   A node map entry that names `management_interface` sets the three socket
   interfaces for that node itself, in place of the site value; `bin/spark doctor`
   refuses a site value that differs from it, so change the interface in one place.

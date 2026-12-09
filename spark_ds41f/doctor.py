@@ -159,9 +159,10 @@ def glp_line(profile: dict, missing: list[str], verified: list[str], total: int)
 def fan_control_enabled(cluster: dict) -> bool:
     """Whether the site runs the fan-floor control (host.fan_control, default true).
 
-    The driver binds NVIDIA's P4242 board only. Sites on other GB10 boards set
-    host.fan_control false: doctor then records the absence instead of erroring,
-    and benchmarks skip the curve instead of refusing to measure.
+    The driver matches board P4242 and binds only where the EC answers as the
+    firmware it was validated on does. A site whose units it refuses, or one on
+    another GB10 board, sets host.fan_control false (config/site.json): doctor then
+    says nothing about its absence, and benchmarks cool without it.
     """
     return cluster.get("host", {}).get("fan_control", True) is not False
 
@@ -746,6 +747,15 @@ HOST_FACTS_QUERY += r"""printf 'buddy=%s\n' "$(awk '{
 printf 'page_kb=%s\n' "$(( $(getconf PAGESIZE) / 1024 ))"
 printf 'gpu_apps=%s\n' "$(nvidia-smi --query-compute-apps=pid --format=csv,noheader 2>/dev/null | grep -c .)"
 """
+# The kernel's NTP status word (adjtimex with no modes set only reads; STA_UNSYNC is bit 6
+# of the int at byte 40 of struct timex) and the names of the hardware clock devices.
+# The names are sysfs strings: nothing here reads a hardware clock.
+HOST_FACTS_QUERY += r"""printf 'kernel_clock=%s|%s\n' "$(python3 -c 'import ctypes
+b = ctypes.create_string_buffer(256)
+print("" if ctypes.CDLL(None).adjtimex(b) < 0 else (int.from_bytes(b.raw[40:44], "little") >> 6) & 1)' 2>/dev/null)" "$(for r in /sys/class/rtc/rtc*; do
+  [ -e "$r/name" ] && awk '{print $1}' "$r/name"
+done | paste -sd, -)"
+"""
 
 
 def host_facts(output: str) -> dict[str, str]:
@@ -1081,6 +1091,42 @@ def nvme_coalescing_warnings(node_name: str, facts: dict[str, str]) -> list[str]
     return warnings
 
 
+HARDWARE_CLOCK_FIX = "sudo scripts/configure-time-sync"
+
+
+def hardware_clock_write_warnings(node_name: str, facts: dict[str, str]) -> list[str]:
+    """The kernel's periodic hardware clock write, which this site keeps off.
+
+    While an NTP daemon reports the clock synchronised (STA_UNSYNC clear), the kernel
+    copies the system time into the hardware clock (CONFIG_RTC_SYSTOHC): once just
+    after the first sync of a boot, then every 11 minutes. On a GB10 that write is an
+    embedded-controller command (UEFI SetTime, EC 05 02) on the same mailbox the fan
+    and thermal traffic uses, with no lock between the two. A collision can stop the
+    controller publishing the SoC's power limits, and the GPU then runs at about
+    600 MHz until AC power is removed: the GB10 clock latch (docs/recovery.md).
+    systemd-timesyncd, the DGX OS default, always arms the write; chrony without
+    rtcsync keeps the time and leaves STA_UNSYNC set. A node with no hardware clock
+    device has nothing to write. This is a warning: the write is a risk at every
+    sync, not a fault now.
+    """
+    value = facts.get("kernel_clock")
+    if value is None:
+        return []
+    unsync, _, devices = value.partition("|")
+    if not devices:
+        return []
+    if unsync not in ("0", "1"):
+        return [Warn(f"{node_name}: cannot read the kernel's NTP status (adjtimex through python3)")]
+    if unsync == "1":
+        return []
+    return [Warn(
+        f"{node_name}: the kernel writes the hardware clock ({devices}) at every NTP sync and "
+        "every 11 minutes after; on a GB10 that write can collide with fan and thermal "
+        "traffic in the embedded controller and latch the GPU clock until AC power is "
+        f"removed (docs/recovery.md); run {HARDWARE_CLOCK_FIX}"
+    )]
+
+
 def wireless_warnings(
     node_name: str,
     facts: dict[str, str],
@@ -1154,6 +1200,8 @@ def lldpd_warnings(node_name: str, facts: dict[str, str], cabled: bool = True) -
 
 
 FAN_CONTROL_VERSION = "0.1.5"
+# The driver logs under its own name, with hyphens; the module's name has underscores.
+FAN_CONTROL_REFUSAL_LOG = "sudo dmesg | grep -i dgx-ec"
 FAN_CONTROL_UPGRADE = ("https://github.com/christopherowen/dgx-spark-fan-control/blob/"
                        f"v{FAN_CONTROL_VERSION}/docs/maintenance.md")
 
@@ -1202,8 +1250,12 @@ def fan_control_problems(node_name: str, facts: dict[str, str],
     if facts.get("fan_cooling_device") != "1":
         return [
             Warn(
-                f"{node_name}: dgx_ec_fan_control is loaded but its dgx_ec_fan_floor cooling device "
-                "is missing (the driver refused it at probe; see dmesg)"
+                f"{node_name}: dgx_ec_fan_control is loaded, but the driver refused this unit at probe "
+                "and registered no dgx_ec_fan_floor cooling device. It binds only where the EC answers "
+                "as the firmware it was validated on does; the kernel log names the check that failed "
+                f"({FAN_CONTROL_REFUSAL_LOG}). Installing it again does not change that. Serving does "
+                "not need fan control and bench cools without it: to run this site without it, set "
+                "host.fan_control to false under set in config/site.json"
             )
         ]
     if facts.get("fan_service") == "absent":
@@ -1674,6 +1726,8 @@ def live_doctor(cluster: dict, nodes: dict, notes: list[str] | None = None) -> l
     name = cluster["container"]["name"]
     kernel_profile = cluster.get("host", {}).get("kernel")
     drm_carveout = drm_carveout_enabled(cluster)
+    # Read once: every fan check below, the kernel inventory's included, takes this.
+    fan_control = fan_control_enabled(cluster)
     for node in nodes["nodes"]:
         desktop = remote_shell(nodes, node, DESKTOP_QUERY)
         if desktop.returncode == 255:
@@ -1684,7 +1738,7 @@ def live_doctor(cluster: dict, nodes: dict, notes: list[str] | None = None) -> l
             inventory = node_kernel_inventory(nodes, node, trial)
             kernel_inventories[node["name"]] = inventory
             warnings, fixes = kernel_readiness.findings(
-                node["name"], inventory, trial
+                node["name"], inventory, trial, fan_control=fan_control
             )
             profile_warnings = kernel_readiness.profile_problems(
                 node["name"], inventory, kernel_profile, trial
@@ -1710,10 +1764,10 @@ def live_doctor(cluster: dict, nodes: dict, notes: list[str] | None = None) -> l
         problems.extend(idle_service_warnings(node["name"], facts))
         problems.extend(nvme_coalescing_warnings(node["name"], facts))
         problems.extend(nvme_apst_warnings(node["name"], facts))
+        problems.extend(hardware_clock_write_warnings(node["name"], facts))
         problems.extend(wireless_warnings(node["name"], facts, node=node, env=cluster.get("environment")))
         problems.extend(lldpd_warnings(node["name"], facts, cabled=lldp_cabled(cluster, nodes)))
-        problems.extend(fan_control_problems(
-            node["name"], facts, fan_control=fan_control_enabled(cluster)))
+        problems.extend(fan_control_problems(node["name"], facts, fan_control=fan_control))
         problems.extend(memory_block_warnings(node["name"], facts))
         _, hcas = roce_gid_setting(cluster, node)
         gids = remote_shell(nodes, node, roce_gid_query(hcas))
@@ -1873,6 +1927,13 @@ LIVE_RECOMMENDATION_RULES: tuple[tuple[str, str, tuple[str, ...]], ...] = (
         ),
     ),
     (
+        "stop hardware clock writes",
+        HARDWARE_CLOCK_FIX,
+        (
+            "writes the hardware clock",
+        ),
+    ),
+    (
         "management port off wireless",
         "sudo nmcli radio wifi off",
         (
@@ -1889,12 +1950,19 @@ LIVE_RECOMMENDATION_RULES: tuple[tuple[str, str, tuple[str, ...]], ...] = (
         ),
     ),
     (
+        # A loaded module without its cooling device: the installer has done all it can.
+        "read why the fan driver refused the unit, or set host.fan_control false in config/site.json",
+        FAN_CONTROL_REFUSAL_LOG,
+        (
+            "the driver refused this unit at probe",
+        ),
+    ),
+    (
         "install fan-control",
         "scripts/install-fan-control",
         (
             "dgx-spark-fan-control",
             "dgx_ec_fan_control is not loaded",
-            "dgx_ec_fan_floor cooling device",
             "dgx-fan-control.service",
         ),
     ),

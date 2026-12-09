@@ -395,14 +395,14 @@ def _benchmark_shape(stem: str, ident: dict[str, Any]) -> str | None:
     nodes = len((ident.get("topology") or {}).get("nodes") or [])
     transport = ident.get("transport") or ""
     cfg = ident.get("cluster_config") or ""
-    if stem.endswith("-pp2tp2ring") or transport == "oneshot-pp2-ring4" or "pp2-tp2-ring" in cfg:
+    # A pipeline-parallel run shares its node count and fabric with a tensor-parallel shape: its profile names it.
+    pp = re.search(r"(pp\d+-tp\d+-(?:ring|switched))(?:-dev)?\.json$", cfg) or re.search(
+        r"-(pp\d+)(tp\d+)(ring|switched)$", stem
+    )
+    if pp:
+        return "-".join(pp.groups())
+    if transport == "oneshot-pp2-ring4":
         return "pp2-tp2-ring"
-    if stem.endswith("-pp2tp2switched") or "pp2-tp2-switched" in cfg:
-        return "pp2-tp2-switched"
-    if stem.endswith("-pp2tp3switched") or "pp2-tp3-switched" in cfg:
-        return "pp2-tp3-switched"
-    if stem.endswith("-pp2tp4switched") or "pp2-tp4-switched" in cfg:
-        return "pp2-tp4-switched"
     if transport == "local" or nodes == 1 or stem.endswith("-tp1"):
         return "tp1"
     if nodes == 2 or stem.endswith(("-direct2", "-switched2")):
@@ -427,7 +427,7 @@ def load_benchmark_file(path: Path) -> dict[str, Any]:
     data = json.loads(path.read_text())
     stem = path.stem
     m = re.match(
-        r"^(\d{4}-\d{2}-\d{2})-(?:karmic-kraken-)?(.+?)(?:-(tp1|direct2|switched[2-8]?|tp34k|tp3|tp4|pp2tp2ring|pp2tp[234]switched))?$",
+        r"^(\d{4}-\d{2}-\d{2})-(?:karmic-kraken-)?(.+?)(?:-(tp1|direct2|switched[2-8]?|tp34k|tp3|tp4|pp\d+tp\d+(?:ring|switched)))?$",
         stem,
     )
     date_str = m.group(1) if m else ""
@@ -443,12 +443,18 @@ def load_benchmark_file(path: Path) -> dict[str, Any]:
             row = decode_pts.get(f"{style}-c{c}")
             if not isinstance(row, dict):
                 continue
-            tps_obj = row.get("tps")
+            # Decode is counted from the first token wherever the run recorded that window; the wait
+            # for the first token is its own figure (ttft_s). Runs older than the window keep the
+            # whole-request rate and say so.
+            window_obj = row.get("decode_window_tps")
+            from_first_token = _stat_mean(window_obj) is not None
+            tps_obj = window_obj if from_first_token else row.get("tps")
             tps_mean = _stat_mean(tps_obj)
             if tps_mean is None:
                 continue
             entry: dict[str, Any] = {
                 "concurrency": c,
+                "from_first_token": from_first_token,
                 "tps": round(tps_mean, 2),
                 "ci95_pct": round(float(tps_obj["ci95_pct"]), 2)
                 if isinstance(tps_obj, dict) and tps_obj.get("ci95_pct") is not None
@@ -529,6 +535,8 @@ def load_benchmark_file(path: Path) -> dict[str, Any]:
         "id": stem,
         "path": f"manifests/benchmarks/{path.name}",
         "kind": "bench",
+        "decode_from_first_token": bool(decode)
+        and all(e["from_first_token"] for by_conc in decode.values() for e in by_conc.values()),
         "date": date_str,
         "release": release_name,
         "shape": _benchmark_shape(stem, ident),
@@ -645,6 +653,7 @@ def collect_manifest_data() -> dict[str, Any]:
                 "name": shape_name,
                 "default": shape_name == cluster.get("default_shape"),
                 "nodes": int(entry["nodes"]),
+                "pipeline_parallel_size": int(entry.get("pipeline_parallel_size") or 1),
                 "transport": entry["fabric"]["transport"],
                 "kernel_release": resolved["host"]["kernel"]["release"],
                 "page_size_bytes": int(resolved["host"]["kernel"]["page_size"]),

@@ -155,6 +155,15 @@ class ReleaseTest(unittest.TestCase):
                 self.assertEqual(s["memory"]["max_swap_growth_gib"], 0.0, s["name"])
             else:
                 self.assertIsNone(s["memory"], s["name"])
+        # A pipeline-parallel shape says so, and its reference run is filed under it, not under
+        # the tensor-parallel shape that has the same Sparks and fabric.
+        for s in data["shapes"]:
+            self.assertEqual(s["pipeline_parallel_size"], 2 if s["name"].startswith("pp2-") else 1, s["name"])
+        by_path = {b["path"]: b for b in data["benchmarks"]}
+        for s in data["shapes"]:
+            if s["pipeline_parallel_size"] > 1 and s["benchmark_reference"]:
+                self.assertEqual(by_path[s["benchmark_reference"]]["shape"], s["name"])
+                self.assertEqual(by_path[s["benchmark_reference"]]["release"], s["qualified_release"])
         suite_dirs = sorted(
             p.name
             for p in (ROOT / "manifests/suites").iterdir()

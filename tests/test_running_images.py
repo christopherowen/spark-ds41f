@@ -68,7 +68,7 @@ class RunningImageTest(unittest.TestCase):
             output = "a" * 40
         return subprocess.CompletedProcess(command, 0, output, "")
 
-    def doctor(self):
+    def doctor(self, kernel_policy=None):
         with contextlib.ExitStack() as stack:
             for name in (
                 "site_node_problems", "desktop_problems", "boot_order_problems", "modeset_problems",
@@ -79,8 +79,9 @@ class RunningImageTest(unittest.TestCase):
                 "memory_block_warnings",
             ):
                 stack.enter_context(mock.patch.object(spark, name, return_value=[]))
-            stack.enter_context(mock.patch.object(spark, "kernel_policy_path",
-                                                  return_value=self.config_path.with_name("absent.json")))
+            stack.enter_context(mock.patch.object(
+                spark, "kernel_policy_path",
+                return_value=kernel_policy or self.config_path.with_name("absent.json")))
             stack.enter_context(mock.patch.object(spark, "carveout_weights_enabled", return_value=False))
             stack.enter_context(mock.patch.object(spark, "roce_gid_setting", return_value=(None, [])))
             stack.enter_context(mock.patch.object(spark, "remote_shell",
@@ -103,6 +104,27 @@ class RunningImageTest(unittest.TestCase):
             mock.patch.object(spark.kernel_backend, "backend", return_value="tilelang"),
         ):
             return spark.bench_identity(self.cluster, self.nodes, "arm.json", self.config_path)
+
+    def test_site_fan_control_setting_reaches_the_kernel_check(self):
+        # live_doctor reads host.fan_control once; the kernel inventory's fan module,
+        # DKMS build and signature are judged by it like every other fan check.
+        for setting in (False, True):
+            with self.subTest(fan_control=setting):
+                seen = {}
+
+                def findings(name, inventory, policy, *, fan_control):
+                    seen[name] = fan_control
+                    return [], []
+
+                self.cluster["host"] = {"fan_control": setting}
+                with (
+                    mock.patch.object(spark, "node_kernel_inventory", return_value={}),
+                    mock.patch.object(spark.kernel_readiness, "findings", side_effect=findings),
+                    mock.patch.object(spark.kernel_readiness, "profile_problems", return_value=[]),
+                    mock.patch.object(spark.kernel_readiness, "alignment", return_value=[]),
+                ):
+                    self.doctor(kernel_policy=ROOT / "config/kernel-trial.json")
+                self.assertEqual(seen, {"dgx1": setting, "dgx2": setting})
 
     def test_faithful_copies_with_different_store_ids_pass(self):
         self.assertEqual(self.doctor(), [])

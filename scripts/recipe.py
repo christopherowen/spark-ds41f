@@ -51,10 +51,12 @@ SITE_ENVIRONMENT_KEYS = (*SITE_SOCKET_ENVIRONMENT_KEYS, *SITE_RUNTIME_ENVIRONMEN
 CED_REPLAY_WINDOW_MIN = 128
 SITE_SETTINGS = {
     "distributed": ("master_addr",),
-    "host": ("home",),
+    "host": ("home", "fan_control"),
     "deployment": ("path", "repository", "branch"),
     "environment": SITE_ENVIRONMENT_KEYS,
 }
+# The site settings that are true or false; the others are non-empty strings.
+SITE_SWITCHES = {("host", "fan_control")}
 
 
 def ced_replay_window_problem(value: object) -> str | None:
@@ -824,7 +826,10 @@ def site_file(root: Path) -> dict:
                 raise SystemExit(
                     f"{SITE_FILE}: set.{section}.{key} is not a site setting; set may name {allowed}. "
                     "Any other change to the recipe is a commit (docs/setup.md, Carrying a site change of your own)")
-            if not isinstance(value, str) or not value:
+            if (section, key) in SITE_SWITCHES:
+                if not isinstance(value, bool):
+                    raise SystemExit(f"{SITE_FILE}: set.{section}.{key} must be true or false")
+            elif not isinstance(value, str) or not value:
                 raise SystemExit(f"{SITE_FILE}: set.{section}.{key} must be a non-empty string")
             if section == "environment" and key == "VLLM_DS41_CED_REPLAY_WINDOW":
                 problem = ced_replay_window_problem(value)
@@ -846,7 +851,8 @@ def site_settings(root: Path) -> dict:
 def with_site_settings(cluster: dict, settings: dict) -> dict:
     """``cluster`` with the site's own values in place of the recipe's. They name the
     site, not the engine: where the head listens, where the checkout lives and is
-    fetched from, and which interface carries the control traffic."""
+    fetched from, which interface carries the control traffic, and whether its units
+    run the fan-floor control."""
     return _merge(cluster, settings) if settings else cluster
 
 

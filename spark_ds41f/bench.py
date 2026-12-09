@@ -766,7 +766,8 @@ def suite_reference(args: argparse.Namespace, cluster: dict, nodes: dict, defini
     return path, None
 
 
-def bench_suite(args: argparse.Namespace, cluster: dict, nodes: dict, config_name: str, config_path: Path) -> int:
+def bench_suite(args: argparse.Namespace, cluster: dict, nodes: dict, config_name: str, config_path: Path,
+                fan_control: bool) -> int:
     """Run a Sonar suite (config/suites/<name>.json, a Sonar built-in, or a JSON file) on the
     live service under every bench's conditions: the nodes cooled, the fan performance curve
     running, memory and temperatures watched (a breach stops the run), and the deployment's
@@ -825,11 +826,11 @@ def bench_suite(args: argparse.Namespace, cluster: dict, nodes: dict, config_nam
     try:
         try:
             conditions["cooling"] = cool_nodes(nodes, nodes["nodes"], args.cool_below, args.cool_timeout,
-                                               fan_control=fan_control_enabled(cluster))
+                                               fan_control=fan_control)
         except RuntimeError as error:
             print(f"ERROR: cooling failed: {error}")
             return SUITE_REFUSED
-        conditions["fan_curve"] = start_fan_curve(nodes, nodes["nodes"], fan_control=fan_control_enabled(cluster))
+        conditions["fan_curve"] = start_fan_curve(nodes, nodes["nodes"], fan_control=fan_control)
         missing_curve = fan_curve_problems(conditions["fan_curve"])
         if missing_curve:
             if not args.allow_mismatch and fan_curve_failed(conditions["fan_curve"]):
@@ -890,9 +891,11 @@ def bench_suite(args: argparse.Namespace, cluster: dict, nodes: dict, config_nam
 
 def command_bench(args: argparse.Namespace) -> int:
     cluster, nodes, _ = configuration(args)
+    # Read once: cooling and the fan curve, here and in a suite run, take this.
+    fan_control = fan_control_enabled(cluster)
     config_path, config_name = cluster_config_path(args)
     if args.suite:
-        return bench_suite(args, cluster, nodes, config_name, config_path)
+        return bench_suite(args, cluster, nodes, config_name, config_path, fan_control)
     try:
         matrix = sonar.module("matrix")
     except sonar.SonarUnavailable as error:
@@ -995,7 +998,7 @@ def command_bench(args: argparse.Namespace) -> int:
         try:
             records = cool_nodes(
                 nodes, nodes["nodes"], args.cool_below, args.cool_timeout,
-                fan_control=fan_control_enabled(cluster),
+                fan_control=fan_control,
             )
         except RuntimeError as error:
             raise BenchAbort(f"cooling failed ({phase}): {error}") from error
@@ -1009,11 +1012,10 @@ def command_bench(args: argparse.Namespace) -> int:
     try:
         try:
             report["cooling"] = cool_nodes(nodes, nodes["nodes"], args.cool_below,
-                                           args.cool_timeout, fan_control=fan_control_enabled(cluster))
+                                           args.cool_timeout, fan_control=fan_control)
         except RuntimeError as error:
             raise BenchAbort(f"cooling failed: {error}") from error
-        report["fan_curve"] = start_fan_curve(nodes, nodes["nodes"],
-                                              fan_control=fan_control_enabled(cluster))
+        report["fan_curve"] = start_fan_curve(nodes, nodes["nodes"], fan_control=fan_control)
         save()
         missing_curve = fan_curve_problems(report["fan_curve"])
         if missing_curve:

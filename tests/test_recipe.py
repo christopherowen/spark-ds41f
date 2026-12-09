@@ -585,6 +585,7 @@ class RecipeTest(unittest.TestCase):
             "distributed": {"master_addr": "192.0.2.10"},
             "deployment": {"repository": "https://example.invalid/fork.git", "branch": "site"},
             "environment": {"NCCL_SOCKET_IFNAME": "eno1"},
+            "host": {"fan_control": False},
         }
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -599,6 +600,9 @@ class RecipeTest(unittest.TestCase):
         self.assertEqual(sited["deployment"]["branch"], "site")
         self.assertEqual(sited["deployment"]["path"], base["deployment"]["path"])
         self.assertEqual(sited["environment"]["NCCL_SOCKET_IFNAME"], "eno1")
+        # A unit whose firmware the fan driver refuses: the site says so, without a commit.
+        self.assertIs(sited["host"]["fan_control"], False)
+        self.assertEqual(sited["host"]["home"], base["host"]["home"])
         self.assertEqual(sited["serve_args"], base["serve_args"])
         self.assertIs(recipe.with_site_settings(base, {}), base)
 
@@ -607,6 +611,8 @@ class RecipeTest(unittest.TestCase):
             {"shape": "tp4-ring", "set": {"environment": {"VLLM_L2_PREFETCH_GRID": "2"}}},
             {"shape": "tp4-ring", "set": {"serve_args": ["--max-num-seqs", "64"]}},
             {"shape": "tp4-ring", "set": {"distributed": {"master_addr": ""}}},
+            {"shape": "tp4-ring", "set": {"host": {"fan_control": "false"}}},
+            {"shape": "tp4-ring", "set": {"host": {"home": False}}},
             {"shape": "tp4-ring", "model": "other"},
         ):
             with tempfile.TemporaryDirectory() as directory:
