@@ -1,7 +1,8 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Christopher Owen <3221756+christopherowen@users.noreply.github.com>
 Date: Thu, 3 Dec 2026 02:33:12 +0100
-Subject: [PATCH] Wire SparknetOneShotP2P forward activation send and receive
+Subject: [PATCH 10/18] Wire SparknetOneShotP2P forward activation send and
+ receive
 
 Route pipeline-parallel intermediate tensor sends and receives through
 SparknetOneShotP2P when configured, bypassing stock PPTransport buffer creation
@@ -20,7 +21,7 @@ Upstream status: Deployment-specific SparkNet P2P transport seam.
  2 files changed, 31 insertions(+), 4 deletions(-)
 
 diff --git a/vllm/v1/worker/gpu/model_runner.py b/vllm/v1/worker/gpu/model_runner.py
-index 06efaf828..0dab959aa 100644
+index ad09172c..01d4a453 100644
 --- a/vllm/v1/worker/gpu/model_runner.py
 +++ b/vllm/v1/worker/gpu/model_runner.py
 @@ -2664,9 +2664,25 @@ class GPUModelRunner(SparkModelRunnerMixin, LoRAModelRunnerMixin):
@@ -51,7 +52,7 @@ index 06efaf828..0dab959aa 100644
                  self.pp_handler.prepare_intermediate_tensors(
                      self.intermediate_tensors,
 diff --git a/vllm/v1/worker/gpu_worker.py b/vllm/v1/worker/gpu_worker.py
-index 974e6bf26..b095ed4de 100644
+index 974e6bf2..b095ed4d 100644
 --- a/vllm/v1/worker/gpu_worker.py
 +++ b/vllm/v1/worker/gpu_worker.py
 @@ -686,7 +686,7 @@ class Worker(SparkWorkerMixin, WorkerBase):

@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Christopher Owen <3221756+christopherowen@users.noreply.github.com>
 Date: Mon, 30 Nov 2026 03:42:15 +0100
-Subject: [PATCH] Add GPU model runner mixin, deferred idx expansion, and
+Subject: [PATCH 07/18] Add GPU model runner mixin, deferred idx expansion, and
  DSpark hooks
 
 Wire SparkModelRunnerMixin into GPUModelRunner with DeepSeek-V4.1 attention
@@ -36,7 +36,7 @@ Upstream status: Deferred idx expansion candidate for upstream; runner mixin loc
  15 files changed, 2380 insertions(+), 373 deletions(-)
 
 diff --git a/vllm/compilation/breakable_cudagraph.py b/vllm/compilation/breakable_cudagraph.py
-index d3901a07c..f35375a33 100644
+index d3901a07..f35375a3 100644
 --- a/vllm/compilation/breakable_cudagraph.py
 +++ b/vllm/compilation/breakable_cudagraph.py
 @@ -46,9 +46,29 @@ from vllm.model_executor.layers.fusion.quant_activation import QuantizedActivati
@@ -217,7 +217,7 @@ index d3901a07c..f35375a33 100644
  
          logger.debug(
 diff --git a/vllm/compilation/cuda_graph.py b/vllm/compilation/cuda_graph.py
-index f009987c2..f07b99d84 100644
+index f009987c..f07b99d8 100644
 --- a/vllm/compilation/cuda_graph.py
 +++ b/vllm/compilation/cuda_graph.py
 @@ -27,6 +27,22 @@ from vllm.utils.torch_utils import current_stream, weak_ref_tensors
@@ -287,7 +287,7 @@ index f009987c2..f07b99d84 100644
              with ExitStack() as stack:
                  if self.cudagraph_options.gc_disable:
 diff --git a/vllm/v1/worker/encoder_cudagraph.py b/vllm/v1/worker/encoder_cudagraph.py
-index 0b1eb7b12..96ebbc7ca 100644
+index 0b1eb7b1..96ebbc7c 100644
 --- a/vllm/v1/worker/encoder_cudagraph.py
 +++ b/vllm/v1/worker/encoder_cudagraph.py
 @@ -34,6 +34,22 @@ from vllm.v1.worker.encoder_cudagraph_defs import (
@@ -323,7 +323,7 @@ index 0b1eb7b12..96ebbc7ca 100644
              torch.inference_mode(),
              torch.cuda.graph(graph, pool=self.graph_pool, stream=current_stream()),
 diff --git a/vllm/v1/worker/gpu/async_utils.py b/vllm/v1/worker/gpu/async_utils.py
-index 51c973c64..205513c9b 100644
+index 51c973c6..205513c9 100644
 --- a/vllm/v1/worker/gpu/async_utils.py
 +++ b/vllm/v1/worker/gpu/async_utils.py
 @@ -3,7 +3,7 @@
@@ -516,7 +516,7 @@ index 51c973c64..205513c9b 100644
                  raise_if_nan_logits(self.model_runner_output.num_nans_in_logits)
  
 diff --git a/vllm/v1/worker/gpu/buffer_utils.py b/vllm/v1/worker/gpu/buffer_utils.py
-index 8ebbc8ba6..3af738d40 100644
+index 8ebbc8ba..3af738d4 100644
 --- a/vllm/v1/worker/gpu/buffer_utils.py
 +++ b/vllm/v1/worker/gpu/buffer_utils.py
 @@ -237,6 +237,12 @@ class StagedWriteTensor:
@@ -650,7 +650,7 @@ index 8ebbc8ba6..3af738d40 100644
              t.clear_staged_writes()
  
 diff --git a/vllm/v1/worker/gpu/cudagraph_utils.py b/vllm/v1/worker/gpu/cudagraph_utils.py
-index d66f864e2..8ac8f8b3a 100644
+index d66f864e..8ac8f8b3 100644
 --- a/vllm/v1/worker/gpu/cudagraph_utils.py
 +++ b/vllm/v1/worker/gpu/cudagraph_utils.py
 @@ -1,11 +1,13 @@
@@ -1537,7 +1537,7 @@ index d66f864e2..8ac8f8b3a 100644
 +        (min(num_tokens, max_num_reqs), num_tokens) for num_tokens in unique_tokens
 +    )
 diff --git a/vllm/v1/worker/gpu/input_batch.py b/vllm/v1/worker/gpu/input_batch.py
-index 90c6bcee8..45fba4b11 100644
+index 90c6bcee..45fba4b1 100644
 --- a/vllm/v1/worker/gpu/input_batch.py
 +++ b/vllm/v1/worker/gpu/input_batch.py
 @@ -1,8 +1,8 @@
@@ -1999,7 +1999,7 @@ index 90c6bcee8..45fba4b11 100644
          idx_mapping,
          expanded_idx_mapping,
 diff --git a/vllm/v1/worker/gpu/kv_connector.py b/vllm/v1/worker/gpu/kv_connector.py
-index 6e0cd85e0..92c42ee2c 100644
+index 6e0cd85e..92c42ee2 100644
 --- a/vllm/v1/worker/gpu/kv_connector.py
 +++ b/vllm/v1/worker/gpu/kv_connector.py
 @@ -135,7 +135,7 @@ class ActiveKVConnector(KVConnector):
@@ -2012,7 +2012,7 @@ index 6e0cd85e0..92c42ee2c 100644
              kv_transfer_config is not None and kv_transfer_config.is_kv_producer
          )
 diff --git a/vllm/v1/worker/gpu/model_runner.py b/vllm/v1/worker/gpu/model_runner.py
-index c2aed6c27..06efaf828 100644
+index c2aed6c2..ad09172c 100644
 --- a/vllm/v1/worker/gpu/model_runner.py
 +++ b/vllm/v1/worker/gpu/model_runner.py
 @@ -49,6 +49,7 @@ from vllm.distributed.aux_output_connector.worker import (
@@ -3187,7 +3187,7 @@ index c2aed6c27..06efaf828 100644
 +                ),
 +                self.max_num_reqs,
 +            )
-+            max_q = batch_desc.max_query_len or batch_desc.num_tokens
++            max_q = min(batch_desc.max_query_len or self.max_model_len, self.max_model_len)
 +            dummy_num_reqs = (
 +                num_reqs
 +                if not is_profile
@@ -3612,7 +3612,7 @@ index c2aed6c27..06efaf828 100644
          num_in_forward = input_batch.cu_num_logits.diff() - num_bonus_tokens
          num_verified = torch.minimum(num_in_forward, num_drafted)
 diff --git a/vllm/v1/worker/gpu/model_states/interface.py b/vllm/v1/worker/gpu/model_states/interface.py
-index daaadc1db..9249b2c9e 100644
+index daaadc1d..9249b2c9 100644
 --- a/vllm/v1/worker/gpu/model_states/interface.py
 +++ b/vllm/v1/worker/gpu/model_states/interface.py
 @@ -40,6 +40,26 @@ class ModelSpecificAttnMetadata:
@@ -3643,7 +3643,7 @@ index daaadc1db..9249b2c9e 100644
      """Whether this state implements user-provided prompt embeddings."""
  
 diff --git a/vllm/v1/worker/gpu/pp_utils.py b/vllm/v1/worker/gpu/pp_utils.py
-index 6b73562c0..b0100d688 100644
+index 6b73562c..b0100d68 100644
 --- a/vllm/v1/worker/gpu/pp_utils.py
 +++ b/vllm/v1/worker/gpu/pp_utils.py
 @@ -2,7 +2,9 @@
@@ -4161,7 +4161,7 @@ index 6b73562c0..b0100d688 100644
 +            self._pp_bcast_p2p.close()
 +            self._pp_bcast_p2p = None
 diff --git a/vllm/v1/worker/gpu/sample/output.py b/vllm/v1/worker/gpu/sample/output.py
-index 028eed6f8..9852a8dc8 100644
+index 028eed6f..9852a8dc 100644
 --- a/vllm/v1/worker/gpu/sample/output.py
 +++ b/vllm/v1/worker/gpu/sample/output.py
 @@ -4,7 +4,7 @@ from __future__ import annotations
@@ -4218,7 +4218,7 @@ index 028eed6f8..9852a8dc8 100644
              compact_sampling_mask = _compact_sampling_mask_xpu
          else:
 diff --git a/vllm/v1/worker/gpu/sample/sampler.py b/vllm/v1/worker/gpu/sample/sampler.py
-index 4b3ebdf1a..2c0cf5a32 100644
+index 4b3ebdf1..2c0cf5a3 100644
 --- a/vllm/v1/worker/gpu/sample/sampler.py
 +++ b/vllm/v1/worker/gpu/sample/sampler.py
 @@ -88,6 +88,8 @@ class Sampler:
@@ -4243,7 +4243,7 @@ index 4b3ebdf1a..2c0cf5a32 100644
          """(num_logprobs, max_per_req_token_ids) for the given requests, or
          None when none of them want logprobs."""
 diff --git a/vllm/v1/worker/gpu/spec_decode/__init__.py b/vllm/v1/worker/gpu/spec_decode/__init__.py
-index 6ec9afdd4..65f2025c9 100644
+index 6ec9afdd..65f2025c 100644
 --- a/vllm/v1/worker/gpu/spec_decode/__init__.py
 +++ b/vllm/v1/worker/gpu/spec_decode/__init__.py
 @@ -31,6 +31,17 @@ def init_speculator(
@@ -4265,7 +4265,7 @@ index 6ec9afdd4..65f2025c9 100644
          raise NotImplementedError(f"{speculative_config.method} is not supported yet.")
      speculator_cls = resolve_obj_by_qualname(qualname)
 diff --git a/vllm/v1/worker/gpu/states.py b/vllm/v1/worker/gpu/states.py
-index c29c26a0f..ebc6a3851 100644
+index c29c26a0..ebc6a385 100644
 --- a/vllm/v1/worker/gpu/states.py
 +++ b/vllm/v1/worker/gpu/states.py
 @@ -3,6 +3,7 @@

@@ -33,12 +33,17 @@ def test_api_effort_aliases_render_the_api_budgets(effort, budget):
     """The DeepSeek API's aliases, as an OpenAI-style client sends them, render
     the budget of the name they alias (minimal as low, medium as high, ultra as
     max) and turn thinking on."""
+    from vllm.renderers.deepseek_v41 import DeepseekV41Renderer
+
     request = ChatCompletionRequest(
         model="deepseek-ai/DeepSeek-V4.1-Flash",
         messages=[{"role": "user", "content": "question"}],
         reasoning_effort=effort,
     )
-    kwargs = request.build_chat_params().get_apply_chat_template_kwargs()
+    renderer = DeepseekV41Renderer.__new__(DeepseekV41Renderer)
+    renderer.chat_template_config = None
+    resolved = renderer.resolve_chat_params(request.build_chat_params())
+    kwargs = resolved.get_apply_chat_template_kwargs()
     assert render(request.messages, **kwargs) == (
         "<｜begin▁of▁sentence｜><｜System｜>"
         f"Reasoning Effort: {budget} (range 1-100, the higher the value, "

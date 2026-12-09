@@ -1,8 +1,8 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Christopher Owen <3221756+christopherowen@users.noreply.github.com>
 Date: Mon, 30 Nov 2026 03:42:15 +0100
-Subject: [PATCH] Add DirectModelLoader, buddy sponge, layerwise direct load,
- and dummy arena
+Subject: [PATCH 03/18] Add DirectModelLoader, buddy sponge, layerwise direct
+ load, and dummy arena
 
 Support --load-format direct (including when VLLM_PLUGINS is empty), release or
 defer the GB10 order-13 weight-arena sponge around model loading, flush queued
@@ -26,7 +26,7 @@ Upstream status: Local GB10 unified-memory loader seam.
  7 files changed, 234 insertions(+), 49 deletions(-)
 
 diff --git a/vllm/model_executor/model_loader/__init__.py b/vllm/model_executor/model_loader/__init__.py
-index 630f887f2..90a1f596a 100644
+index 630f887f..90a1f596 100644
 --- a/vllm/model_executor/model_loader/__init__.py
 +++ b/vllm/model_executor/model_loader/__init__.py
 @@ -41,6 +41,7 @@ logger = init_logger(__name__)
@@ -49,7 +49,7 @@ index 630f887f2..90a1f596a 100644
          raise ValueError(f"Load format `{load_format}` is not supported")
      return _LOAD_FORMAT_TO_MODEL_LOADER[load_format]
 diff --git a/vllm/model_executor/model_loader/base_loader.py b/vllm/model_executor/model_loader/base_loader.py
-index 17ed747c9..4a0a7ede8 100644
+index 17ed747c..4a0a7ede 100644
 --- a/vllm/model_executor/model_loader/base_loader.py
 +++ b/vllm/model_executor/model_loader/base_loader.py
 @@ -176,13 +176,29 @@ class BaseModelLoader(ABC):
@@ -83,7 +83,7 @@ index 17ed747c9..4a0a7ede8 100644
              gc.collect()
              torch.accelerator.empty_cache()
 diff --git a/vllm/model_executor/model_loader/default_loader.py b/vllm/model_executor/model_loader/default_loader.py
-index a508ac260..51766f457 100644
+index a508ac26..51766f45 100644
 --- a/vllm/model_executor/model_loader/default_loader.py
 +++ b/vllm/model_executor/model_loader/default_loader.py
 @@ -87,6 +87,13 @@ class DefaultModelLoader(BaseModelLoader):
@@ -260,7 +260,7 @@ index a508ac260..51766f457 100644
          logger.info_once(
              "Loading weights took %.2f seconds",
 diff --git a/vllm/model_executor/model_loader/dummy_loader.py b/vllm/model_executor/model_loader/dummy_loader.py
-index ff732f6b2..eb2f8bca7 100644
+index ff732f6b..eb2f8bca 100644
 --- a/vllm/model_executor/model_loader/dummy_loader.py
 +++ b/vllm/model_executor/model_loader/dummy_loader.py
 @@ -32,6 +32,29 @@ class DummyModelLoader(BaseModelLoader):
@@ -294,7 +294,7 @@ index ff732f6b2..eb2f8bca7 100644
          for layer in model.modules():
              info = get_layerwise_info(layer)
 diff --git a/vllm/model_executor/model_loader/reload/layerwise.py b/vllm/model_executor/model_loader/reload/layerwise.py
-index 2f55589d9..46501deeb 100644
+index 2f55589d..46501dee 100644
 --- a/vllm/model_executor/model_loader/reload/layerwise.py
 +++ b/vllm/model_executor/model_loader/reload/layerwise.py
 @@ -12,6 +12,17 @@ from vllm.config import ModelConfig
@@ -371,7 +371,7 @@ index 2f55589d9..46501deeb 100644
      _process_loaded_layer(layer, info)
      logger.debug("%s: Processed", layer.__class__.__name__)
 diff --git a/vllm/model_executor/model_loader/utils.py b/vllm/model_executor/model_loader/utils.py
-index 2f3125a7c..e9c7df266 100644
+index 2f3125a7..e9c7df26 100644
 --- a/vllm/model_executor/model_loader/utils.py
 +++ b/vllm/model_executor/model_loader/utils.py
 @@ -191,6 +191,14 @@ def process_weights_after_loading(
@@ -417,7 +417,7 @@ index 2f3125a7c..e9c7df266 100644
  
  
 diff --git a/vllm/model_executor/model_loader/weight_utils.py b/vllm/model_executor/model_loader/weight_utils.py
-index a2cca4577..f1792fc58 100644
+index a2cca457..f1792fc5 100644
 --- a/vllm/model_executor/model_loader/weight_utils.py
 +++ b/vllm/model_executor/model_loader/weight_utils.py
 @@ -57,6 +57,10 @@ from vllm.platforms import current_platform

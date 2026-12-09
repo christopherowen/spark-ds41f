@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Christopher Owen <3221756+christopherowen@users.noreply.github.com>
 Date: Mon, 7 Dec 2026 19:36:03 +0100
-Subject: [PATCH] Coalesce per-step RoCE lease, AsyncOutput ring, and
+Subject: [PATCH 18/18] Coalesce per-step RoCE lease, AsyncOutput ring, and
  padding-row marking
 
 Upstream base: f07ca06331e194be6b7ef56504f38a0f258535ee
@@ -27,7 +27,7 @@ Upstream status: Local Spark V2 runner latency seam.
  3 files changed, 324 insertions(+), 97 deletions(-)
 
 diff --git a/vllm/v1/worker/gpu/async_utils.py b/vllm/v1/worker/gpu/async_utils.py
-index 205513c9b..0af4537f8 100644
+index 205513c9..0af4537f 100644
 --- a/vllm/v1/worker/gpu/async_utils.py
 +++ b/vllm/v1/worker/gpu/async_utils.py
 @@ -114,6 +114,90 @@ class StepTimingCollector:
@@ -368,7 +368,7 @@ index 205513c9b..0af4537f8 100644
              self.copy_draft_alloc_np is not None
              and self.copy_draft_alloc_event is not None
 diff --git a/vllm/v1/worker/gpu/model_runner.py b/vllm/v1/worker/gpu/model_runner.py
-index c762ae2d0..cb5022b36 100644
+index 88cbf787..cd30747b 100644
 --- a/vllm/v1/worker/gpu/model_runner.py
 +++ b/vllm/v1/worker/gpu/model_runner.py
 @@ -109,6 +109,7 @@ from vllm.v1.worker.extensible_kv_cache import (
@@ -529,7 +529,7 @@ index c762ae2d0..cb5022b36 100644
                  else:
                      self.speculator.prepare_propose(
 diff --git a/vllm/v1/worker/gpu_worker.py b/vllm/v1/worker/gpu_worker.py
-index 0de68b9dd..634c970a8 100644
+index 0de68b9d..634c970a 100644
 --- a/vllm/v1/worker/gpu_worker.py
 +++ b/vllm/v1/worker/gpu_worker.py
 @@ -1666,6 +1666,11 @@ class Worker(SparkWorkerMixin, WorkerBase):

@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Christopher Owen <3221756+christopherowen@users.noreply.github.com>
 Date: Thu, 3 Dec 2026 03:42:04 +0100
-Subject: [PATCH] Wire lockstep PP adaptive verification and confidence
+Subject: [PATCH 11/18] Wire lockstep PP adaptive verification and confidence
  broadcast in model_runner
 
 Restore the three GPUModelRunner hooks for lockstep PP adaptive verification
@@ -29,7 +29,7 @@ Upstream status: Local PP adaptive verification hook.
  1 file changed, 54 insertions(+), 18 deletions(-)
 
 diff --git a/vllm/v1/worker/gpu/model_runner.py b/vllm/v1/worker/gpu/model_runner.py
-index 0dab959aa..c762ae2d0 100644
+index 01d4a453..88cbf787 100644
 --- a/vllm/v1/worker/gpu/model_runner.py
 +++ b/vllm/v1/worker/gpu/model_runner.py
 @@ -841,10 +841,24 @@ class GPUModelRunner(SparkModelRunnerMixin, LoRAModelRunnerMixin):
@@ -44,20 +44,20 @@ index 0dab959aa..c762ae2d0 100644
 +        # non-last PP ranks follow speculative_config so all stages agree.
 +        adaptive_enabled = (
 +            getattr(self.speculator, "enable_adaptive_verification", False)
-+            if self.is_last_pp_rank
++            if getattr(self, "is_last_pp_rank", True)
 +            else bool(
 +                self.speculative_config is not None
 +                and self.speculative_config.enable_adaptive_verification
 +            )
 +        )
 +        planned_confidences_enabled = (
-+            self.copy_drafter is not None
-+            if self.is_last_pp_rank
++            getattr(self, "copy_drafter", None) is not None
++            if getattr(self, "is_last_pp_rank", True)
 +            else bool(
-+                getattr(self.speculative_config, "copy_drafts", None) is not None
++                getattr(getattr(self, "speculative_config", None), "copy_drafts", None) is not None
 +            )
 +        )
-+        if self._use_spark_tilelang and adaptive_enabled:
++        if getattr(self, "_use_spark_tilelang", False) and adaptive_enabled:
              from spark_ds41.spec_decode.adaptive_verification import (
                  maybe_create_adaptive_verification_manager as _spark_av_factory,
              )
@@ -85,7 +85,7 @@ index 0dab959aa..c762ae2d0 100644
                  additional_attn_cg_support=additional_attn_cg_support,
                  copy_admitted_drafts_to_host=self.batch_sharder is not None,
              )
-+        if self.pp_handler is not None and self.adaptive_verification is not None:
++        if getattr(self, "pp_handler", None) is not None and self.adaptive_verification is not None:
 +            self.pp_handler.configure_confidence_broadcast(
 +                True, planes=self.adaptive_verification._confidence_buffer.shape[0]
 +            )

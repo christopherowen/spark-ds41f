@@ -1,8 +1,8 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Christopher Owen <3221756+christopherowen@users.noreply.github.com>
 Date: Mon, 30 Nov 2026 03:42:15 +0100
-Subject: [PATCH] Add worker mixin, RoCE fail-stop guard, KV-cache zeroing
- skip, and workspace
+Subject: [PATCH 06/18] Add worker mixin, RoCE fail-stop guard, KV-cache
+ zeroing skip, and workspace
 
 Wire SparkWorkerMixin into GPU Worker with RoCE fail-stop error attribution on
 determine_available_memory, execute_model, and sample_tokens, post-capture
@@ -40,7 +40,7 @@ Upstream status: uses_only_written_slots candidate for upstream; worker hooks lo
  19 files changed, 1363 insertions(+), 96 deletions(-)
 
 diff --git a/vllm/compilation/monitor.py b/vllm/compilation/monitor.py
-index 7023c29fd..dc709dd57 100644
+index 7023c29f..dc709dd5 100644
 --- a/vllm/compilation/monitor.py
 +++ b/vllm/compilation/monitor.py
 @@ -93,3 +93,16 @@ def monitor_profiling_run(tag: str = "") -> Generator[None, None, None]:
@@ -61,7 +61,7 @@ index 7023c29fd..dc709dd57 100644
 +    """Return whether the model runner is preparing or capturing CUDA graphs."""
 +    return cudagraph_capturing_enabled
 diff --git a/vllm/entrypoints/cli/serve.py b/vllm/entrypoints/cli/serve.py
-index dcaee0538..294cef6e8 100644
+index dcaee053..294cef6e 100644
 --- a/vllm/entrypoints/cli/serve.py
 +++ b/vllm/entrypoints/cli/serve.py
 @@ -229,7 +229,14 @@ def run_headless(args: argparse.Namespace):
@@ -90,7 +90,7 @@ index dcaee0538..294cef6e8 100644
          vllm_config, executor_class, collect_stats, addresses
      ) as engine_launch:
 diff --git a/vllm/platforms/cuda.py b/vllm/platforms/cuda.py
-index 8c7d08d6c..dbc51a765 100644
+index 8c7d08d6..dbc51a76 100644
 --- a/vllm/platforms/cuda.py
 +++ b/vllm/platforms/cuda.py
 @@ -415,6 +415,12 @@ class CudaPlatformBase(Platform):
@@ -107,7 +107,7 @@ index 8c7d08d6c..dbc51a765 100644
      def get_valid_backends(
          cls,
 diff --git a/vllm/platforms/interface.py b/vllm/platforms/interface.py
-index adbd9d29d..7b4c8d27e 100644
+index adbd9d29..7b4c8d27 100644
 --- a/vllm/platforms/interface.py
 +++ b/vllm/platforms/interface.py
 @@ -1313,9 +1313,7 @@ class Platform:
@@ -122,7 +122,7 @@ index adbd9d29d..7b4c8d27e 100644
      @classmethod
      def get_punica_wrapper(cls) -> str:
 diff --git a/vllm/utils/gc_utils.py b/vllm/utils/gc_utils.py
-index bc3261a25..71a4cb39a 100644
+index bc3261a2..71a4cb39 100644
 --- a/vllm/utils/gc_utils.py
 +++ b/vllm/utils/gc_utils.py
 @@ -99,8 +99,17 @@ def freeze_gc_for_cudagraph_capture():
@@ -169,7 +169,7 @@ index bc3261a25..71a4cb39a 100644
      gc.freeze()
  
 diff --git a/vllm/utils/mem_utils.py b/vllm/utils/mem_utils.py
-index 1cc9284f4..1208f7fd5 100644
+index 1cc9284f..1208f7fd 100644
 --- a/vllm/utils/mem_utils.py
 +++ b/vllm/utils/mem_utils.py
 @@ -48,6 +48,29 @@ _UMA_PRESSURE_THRESHOLD = 0.8
@@ -249,7 +249,7 @@ index 1cc9284f4..1208f7fd5 100644
      result.after_profile.measure()
  
 diff --git a/vllm/utils/torch_utils.py b/vllm/utils/torch_utils.py
-index 377f30a6c..7adb21b0f 100644
+index 377f30a6..7adb21b0 100644
 --- a/vllm/utils/torch_utils.py
 +++ b/vllm/utils/torch_utils.py
 @@ -857,7 +857,11 @@ def aux_stream() -> torch.cuda.Stream | None:
@@ -266,7 +266,7 @@ index 377f30a6c..7adb21b0f 100644
      return _aux_stream
  
 diff --git a/vllm/v1/attention/backend.py b/vllm/v1/attention/backend.py
-index f5ca77647..35eb986f2 100644
+index f5ca7764..35eb986f 100644
 --- a/vllm/v1/attention/backend.py
 +++ b/vllm/v1/attention/backend.py
 @@ -610,7 +610,11 @@ def max_decode_query_len(vllm_config: "VllmConfig") -> int:
@@ -283,7 +283,7 @@ index f5ca77647..35eb986f2 100644
      )
  
 diff --git a/vllm/v1/attention/backends/registry.py b/vllm/v1/attention/backends/registry.py
-index 73bb6e6c2..2f7735cb7 100644
+index 73bb6e6c..2f7735cb 100644
 --- a/vllm/v1/attention/backends/registry.py
 +++ b/vllm/v1/attention/backends/registry.py
 @@ -128,6 +128,7 @@ class AttentionBackendEnum(Enum, metaclass=_AttentionBackendEnumMeta):
@@ -295,7 +295,7 @@ index 73bb6e6c2..2f7735cb7 100644
      FLASH_ATTN_MLA_SPARSE = (
          "vllm.v1.attention.backends.mla.flashattn_mla_sparse.FlashAttnMLASparseBackend"
 diff --git a/vllm/v1/core/kv_cache_coordinator.py b/vllm/v1/core/kv_cache_coordinator.py
-index 09d6a1955..5deecc431 100644
+index 09d6a195..5deecc43 100644
 --- a/vllm/v1/core/kv_cache_coordinator.py
 +++ b/vllm/v1/core/kv_cache_coordinator.py
 @@ -151,6 +151,10 @@ class KVCacheCoordinator(ABC):
@@ -594,7 +594,7 @@ index 09d6a1955..5deecc431 100644
              num_request_tokens = max_cache_hit_length + 1
          hit_length = max_cache_hit_length
 diff --git a/vllm/v1/core/kv_cache_manager.py b/vllm/v1/core/kv_cache_manager.py
-index f8771a83d..860b8a927 100644
+index f8771a83..860b8a92 100644
 --- a/vllm/v1/core/kv_cache_manager.py
 +++ b/vllm/v1/core/kv_cache_manager.py
 @@ -261,6 +261,23 @@ class KVCacheManager:
@@ -644,7 +644,7 @@ index f8771a83d..860b8a927 100644
              self.coordinator.find_longest_cache_hit(
                  request.block_hashes, max_cache_hit_length, request.num_tokens
 diff --git a/vllm/v1/core/kv_cache_planning.py b/vllm/v1/core/kv_cache_planning.py
-index 893bae81f..25948d89c 100644
+index 893bae81..25948d89 100644
 --- a/vllm/v1/core/kv_cache_planning.py
 +++ b/vllm/v1/core/kv_cache_planning.py
 @@ -4,7 +4,7 @@
@@ -736,7 +736,7 @@ index 893bae81f..25948d89c 100644
              )
  
 diff --git a/vllm/v1/core/kv_cache_utils.py b/vllm/v1/core/kv_cache_utils.py
-index 9dc986554..f1029f8d9 100644
+index 9dc98655..f1029f8d 100644
 --- a/vllm/v1/core/kv_cache_utils.py
 +++ b/vllm/v1/core/kv_cache_utils.py
 @@ -20,6 +20,7 @@ from typing import (
@@ -839,7 +839,7 @@ index 9dc986554..f1029f8d9 100644
          target_block_size: int,
      ):
 diff --git a/vllm/v1/core/single_type_kv_cache_manager.py b/vllm/v1/core/single_type_kv_cache_manager.py
-index 507d27232..c4d6c1421 100644
+index 507d2723..c4d6c142 100644
 --- a/vllm/v1/core/single_type_kv_cache_manager.py
 +++ b/vllm/v1/core/single_type_kv_cache_manager.py
 @@ -4,7 +4,7 @@ import itertools
@@ -1176,7 +1176,7 @@ index 507d27232..c4d6c1421 100644
          super().__init__(kv_cache_group, **kwargs)
          params = self.manager_config.params
 diff --git a/vllm/v1/executor/multiproc_executor.py b/vllm/v1/executor/multiproc_executor.py
-index 3b304b5eb..7d67e1b28 100644
+index 3b304b5e..7d67e1b2 100644
 --- a/vllm/v1/executor/multiproc_executor.py
 +++ b/vllm/v1/executor/multiproc_executor.py
 @@ -1,10 +1,13 @@
@@ -1374,7 +1374,7 @@ index 3b304b5eb..7d67e1b28 100644
          except SystemExit as e:
              # SystemExit is raised on SIGTERM or SIGKILL, which usually indicates that
 diff --git a/vllm/v1/kv_cache_interface.py b/vllm/v1/kv_cache_interface.py
-index 935ff66fb..8c7f403ff 100644
+index 935ff66f..8c7f403f 100644
 --- a/vllm/v1/kv_cache_interface.py
 +++ b/vllm/v1/kv_cache_interface.py
 @@ -607,6 +607,7 @@ class AttentionSpec(KVCacheSpec):
@@ -1463,7 +1463,7 @@ index 935ff66fb..8c7f403ff 100644
  
      @cached_property
 diff --git a/vllm/v1/worker/gpu_worker.py b/vllm/v1/worker/gpu_worker.py
-index d19ffcdb4..974e6bf26 100644
+index d19ffcdb..974e6bf2 100644
 --- a/vllm/v1/worker/gpu_worker.py
 +++ b/vllm/v1/worker/gpu_worker.py
 @@ -201,7 +201,14 @@ if TYPE_CHECKING:
@@ -1908,7 +1908,7 @@ index d19ffcdb4..974e6bf26 100644
          ) is not None:
              eplb_state.stop_async_loop()
 diff --git a/vllm/v1/worker/utils.py b/vllm/v1/worker/utils.py
-index 072ddc4ca..0657ac709 100644
+index 072ddc4c..0657ac70 100644
 --- a/vllm/v1/worker/utils.py
 +++ b/vllm/v1/worker/utils.py
 @@ -10,6 +10,7 @@ from typing import Any
@@ -2070,7 +2070,7 @@ index 072ddc4ca..0657ac709 100644
          # (int8_per_token_head, fp8_per_token_head)
          if hasattr(layer, "impl"):
 diff --git a/vllm/v1/worker/workspace.py b/vllm/v1/worker/workspace.py
-index 8cad1f4b4..05d50dc6d 100644
+index 8cad1f4b..05d50dc6 100644
 --- a/vllm/v1/worker/workspace.py
 +++ b/vllm/v1/worker/workspace.py
 @@ -3,7 +3,8 @@

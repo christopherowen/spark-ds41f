@@ -1,8 +1,8 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Christopher Owen <3221756+christopherowen@users.noreply.github.com>
 Date: Mon, 30 Nov 2026 03:42:15 +0100
-Subject: [PATCH] Add GLP steered and loop alias serving, SSE keep-alive/abort
- shielding, and DS4.1 structural DSML
+Subject: [PATCH 09/18] Add GLP steered and loop alias serving, SSE
+ keep-alive/abort shielding, and DS4.1 structural DSML
 
 Wire GLP steered and loop model alias request marking, sampling defaults, and
 response model-name reporting across OpenAI chat, batch chat, completion, and
@@ -28,7 +28,7 @@ Upstream status: Structural DSML and SSE keep-alive candidates for upstream.
  .../entrypoints/launchers/api_server/entry.py |    6 +
  .../openai/chat_completion/api_router.py      |   13 +-
  .../openai/chat_completion/batch_serving.py   |    9 +-
- .../openai/chat_completion/protocol.py        |   77 +-
+ .../openai/chat_completion/protocol.py        |   71 +-
  .../openai/chat_completion/serving.py         |    9 +-
  .../openai/completion/api_router.py           |   13 +-
  .../entrypoints/openai/completion/protocol.py |    9 +-
@@ -56,7 +56,7 @@ Upstream status: Structural DSML and SSE keep-alive candidates for upstream.
  vllm/parser/parser_manager.py                 |   21 +
  vllm/renderers/base.py                        |   19 +-
  vllm/renderers/deepseek_v4.py                 |   33 +-
- vllm/renderers/deepseek_v41.py                |   84 ++
+ vllm/renderers/deepseek_v41.py                |   97 ++
  vllm/renderers/online_renderer.py             |    2 +
  vllm/renderers/params.py                      |    4 +-
  vllm/renderers/registry.py                    |    2 +-
@@ -65,11 +65,11 @@ Upstream status: Structural DSML and SSE keep-alive candidates for upstream.
  vllm/tokenizers/deepseek_v41_encoding.py      |  583 ++++++--
  vllm/tokenizers/registry.py                   |   10 +-
  vllm/v1/engine/async_llm.py                   |  217 ++-
- 43 files changed, 4634 insertions(+), 688 deletions(-)
+ 43 files changed, 4641 insertions(+), 688 deletions(-)
  create mode 100644 vllm/renderers/deepseek_v41.py
 
 diff --git a/vllm/entrypoints/anthropic/api_router.py b/vllm/entrypoints/anthropic/api_router.py
-index 5d00ab38c..87aa1d889 100644
+index 5d00ab38..87aa1d88 100644
 --- a/vllm/entrypoints/anthropic/api_router.py
 +++ b/vllm/entrypoints/anthropic/api_router.py
 @@ -17,6 +17,10 @@ from vllm.entrypoints.anthropic.protocol import (
@@ -97,7 +97,7 @@ index 5d00ab38c..87aa1d889 100644
  
  @router.post(
 diff --git a/vllm/entrypoints/anthropic/serving.py b/vllm/entrypoints/anthropic/serving.py
-index 78a13ed0b..88769958d 100644
+index 78a13ed0..88769958 100644
 --- a/vllm/entrypoints/anthropic/serving.py
 +++ b/vllm/entrypoints/anthropic/serving.py
 @@ -5,6 +5,7 @@
@@ -367,7 +367,7 @@ index 78a13ed0b..88769958d 100644
          )
          result = await self.render_chat_request(
 diff --git a/vllm/entrypoints/generate/base/serving.py b/vllm/entrypoints/generate/base/serving.py
-index bee107f80..abca9a7e9 100644
+index bee107f8..abca9a7e 100644
 --- a/vllm/entrypoints/generate/base/serving.py
 +++ b/vllm/entrypoints/generate/base/serving.py
 @@ -21,7 +21,7 @@ from vllm.entrypoints.openai.completion.protocol import CompletionRequest
@@ -408,7 +408,7 @@ index bee107f80..abca9a7e9 100644
      final_res: "RequestOutput | None",
  ) -> SpeculativeDecodingMetrics | None:
 diff --git a/vllm/entrypoints/launchers/api_server/entry.py b/vllm/entrypoints/launchers/api_server/entry.py
-index d84937f7e..522758cfc 100644
+index d84937f7..522758cf 100644
 --- a/vllm/entrypoints/launchers/api_server/entry.py
 +++ b/vllm/entrypoints/launchers/api_server/entry.py
 @@ -179,6 +179,12 @@ async def run_server(args, **uvicorn_kwargs) -> None:
@@ -425,7 +425,7 @@ index d84937f7e..522758cfc 100644
      init_parser_plugin(args)
  
 diff --git a/vllm/entrypoints/openai/chat_completion/api_router.py b/vllm/entrypoints/openai/chat_completion/api_router.py
-index ce9decd69..3037c918f 100644
+index ce9decd6..3037c918 100644
 --- a/vllm/entrypoints/openai/chat_completion/api_router.py
 +++ b/vllm/entrypoints/openai/chat_completion/api_router.py
 @@ -23,7 +23,13 @@ from vllm.entrypoints.serve.utils.api_utils import (
@@ -457,7 +457,7 @@ index ce9decd69..3037c918f 100644
      )
  
 diff --git a/vllm/entrypoints/openai/chat_completion/batch_serving.py b/vllm/entrypoints/openai/chat_completion/batch_serving.py
-index 1fc277b2a..5b8dd2f0e 100644
+index 1fc277b2..5b8dd2f0 100644
 --- a/vllm/entrypoints/openai/chat_completion/batch_serving.py
 +++ b/vllm/entrypoints/openai/chat_completion/batch_serving.py
 @@ -152,7 +152,7 @@ class OpenAIServingChatBatch(OpenAIServingChat):
@@ -485,7 +485,7 @@ index 1fc277b2a..5b8dd2f0e 100644
                  sub_request_id,
                  engine_prompt,
 diff --git a/vllm/entrypoints/openai/chat_completion/protocol.py b/vllm/entrypoints/openai/chat_completion/protocol.py
-index 153a391dd..41eb22b80 100644
+index 153a391d..896cf26f 100644
 --- a/vllm/entrypoints/openai/chat_completion/protocol.py
 +++ b/vllm/entrypoints/openai/chat_completion/protocol.py
 @@ -67,6 +67,7 @@ from vllm.sampling_params import (
@@ -562,7 +562,7 @@ index 153a391dd..41eb22b80 100644
              reasoning_content = msg.pop("reasoning_content", None)
              if reasoning_content is not None and msg.get("reasoning") is None:
                  msg["reasoning"] = reasoning_content
-@@ -675,11 +704,35 @@ class ChatCompletionRequest(OpenAIBaseModel):
+@@ -675,11 +704,29 @@ class ChatCompletionRequest(OpenAIBaseModel):
  
      def build_chat_params(self) -> ChatParams:
          extra_kwargs: dict[str, Any] = dict(
@@ -589,17 +589,11 @@ index 153a391dd..41eb22b80 100644
 +                enabled = self.thinking.type == "enabled"
 +                extra_kwargs["thinking"] = enabled
 +                extra_kwargs["enable_thinking"] = enabled
-+        elif self.reasoning_effort is not None:
-+            enabled = self.reasoning_effort != "none"
-+            if "enable_thinking" not in user_kwargs:
-+                extra_kwargs["enable_thinking"] = enabled
-+            if "thinking" not in user_kwargs:
-+                extra_kwargs["thinking"] = enabled
 +
          return ChatParams(
              chat_template=self.chat_template,
              chat_template_kwargs=merge_kwargs(
-@@ -796,6 +849,11 @@ class ChatCompletionRequest(OpenAIBaseModel):
+@@ -796,6 +843,11 @@ class ChatCompletionRequest(OpenAIBaseModel):
          if prompt_logprobs is None and self.echo:
              prompt_logprobs = self.top_logprobs
  
@@ -611,7 +605,7 @@ index 153a391dd..41eb22b80 100644
          extra_args: dict[str, Any] = self.vllm_xargs if self.vllm_xargs else {}
          if self.kv_transfer_params:
              # Pass in kv_transfer_params via extra_args
-@@ -830,11 +888,11 @@ class ChatCompletionRequest(OpenAIBaseModel):
+@@ -830,11 +882,11 @@ class ChatCompletionRequest(OpenAIBaseModel):
              structured_outputs=self.extract_structured_outputs(),
              logit_bias=self.logit_bias,
              bad_words=self.bad_words,
@@ -625,7 +619,7 @@ index 153a391dd..41eb22b80 100644
              routed_experts_prompt_start=self.routed_experts_prompt_start,
          )
  
-@@ -983,13 +1041,22 @@ class ChatCompletionRequest(OpenAIBaseModel):
+@@ -983,13 +1035,22 @@ class ChatCompletionRequest(OpenAIBaseModel):
          if not isinstance(data, dict):
              return data
  
@@ -649,7 +643,7 @@ index 153a391dd..41eb22b80 100644
              # omitted tool_choice defaults to auto if tools are provided
              if tool_choice is None:
 diff --git a/vllm/entrypoints/openai/chat_completion/serving.py b/vllm/entrypoints/openai/chat_completion/serving.py
-index ffe218e37..3193adf71 100644
+index ffe218e3..3193adf7 100644
 --- a/vllm/entrypoints/openai/chat_completion/serving.py
 +++ b/vllm/entrypoints/openai/chat_completion/serving.py
 @@ -21,6 +21,7 @@ from vllm.entrypoints.generate.base.protocol import (
@@ -705,7 +699,7 @@ index ffe218e37..3193adf71 100644
          request_metadata.final_usage_info = usage
  
 diff --git a/vllm/entrypoints/openai/completion/api_router.py b/vllm/entrypoints/openai/completion/api_router.py
-index d56e2d551..6ad674eaa 100644
+index d56e2d55..6ad674ea 100644
 --- a/vllm/entrypoints/openai/completion/api_router.py
 +++ b/vllm/entrypoints/openai/completion/api_router.py
 @@ -21,7 +21,13 @@ from vllm.entrypoints.serve.utils.api_utils import (
@@ -737,7 +731,7 @@ index d56e2d551..6ad674eaa 100644
      )
  
 diff --git a/vllm/entrypoints/openai/completion/protocol.py b/vllm/entrypoints/openai/completion/protocol.py
-index cd709fbd6..7fc96dda4 100644
+index cd709fbd..7fc96dda 100644
 --- a/vllm/entrypoints/openai/completion/protocol.py
 +++ b/vllm/entrypoints/openai/completion/protocol.py
 @@ -404,6 +404,11 @@ class CompletionRequest(OpenAIBaseModel):
@@ -764,7 +758,7 @@ index cd709fbd6..7fc96dda4 100644
          )
  
 diff --git a/vllm/entrypoints/openai/completion/serving.py b/vllm/entrypoints/openai/completion/serving.py
-index 568167730..548fc210c 100644
+index 56816773..548fc210 100644
 --- a/vllm/entrypoints/openai/completion/serving.py
 +++ b/vllm/entrypoints/openai/completion/serving.py
 @@ -19,6 +19,7 @@ from vllm.entrypoints.generate.base.protocol import (
@@ -822,7 +816,7 @@ index 568167730..548fc210c 100644
          request_metadata.final_usage_info = usage
  
 diff --git a/vllm/entrypoints/openai/responses/api_router.py b/vllm/entrypoints/openai/responses/api_router.py
-index ed7b709d5..c396ab6ed 100644
+index ed7b709d..c396ab6e 100644
 --- a/vllm/entrypoints/openai/responses/api_router.py
 +++ b/vllm/entrypoints/openai/responses/api_router.py
 @@ -15,6 +15,10 @@ from vllm.entrypoints.openai.responses.protocol import (
@@ -865,7 +859,7 @@ index ed7b709d5..c396ab6ed 100644
  
  
 diff --git a/vllm/entrypoints/openai/responses/protocol.py b/vllm/entrypoints/openai/responses/protocol.py
-index 24b9ab6fa..ec3bcb996 100644
+index 24b9ab6f..ec3bcb99 100644
 --- a/vllm/entrypoints/openai/responses/protocol.py
 +++ b/vllm/entrypoints/openai/responses/protocol.py
 @@ -88,6 +88,7 @@ from vllm.renderers import (
@@ -907,7 +901,7 @@ index 24b9ab6fa..ec3bcb996 100644
              skip_clone=True,  # Created fresh per request, safe to skip clone
              skip_special_tokens=skip_special_tokens,
 diff --git a/vllm/entrypoints/openai/responses/serving.py b/vllm/entrypoints/openai/responses/serving.py
-index ee749311d..b27526223 100644
+index ee749311..b2752622 100644
 --- a/vllm/entrypoints/openai/responses/serving.py
 +++ b/vllm/entrypoints/openai/responses/serving.py
 @@ -100,6 +100,7 @@ logger = init_logger(__name__)
@@ -939,7 +933,7 @@ index ee749311d..b27526223 100644
              trace_headers = (
                  None
 diff --git a/vllm/entrypoints/openai/responses/streaming_events.py b/vllm/entrypoints/openai/responses/streaming_events.py
-index 9315f42a0..f51400531 100644
+index 9315f42a..f5140053 100644
 --- a/vllm/entrypoints/openai/responses/streaming_events.py
 +++ b/vllm/entrypoints/openai/responses/streaming_events.py
 @@ -847,6 +847,7 @@ class SimpleStreamingState:
@@ -1005,7 +999,7 @@ index 9315f42a0..f51400531 100644
      return events
  
 diff --git a/vllm/entrypoints/openai/responses/utils.py b/vllm/entrypoints/openai/responses/utils.py
-index 40062017e..688fd777d 100644
+index 40062017..688fd777 100644
 --- a/vllm/entrypoints/openai/responses/utils.py
 +++ b/vllm/entrypoints/openai/responses/utils.py
 @@ -697,13 +697,13 @@ def _construct_message_from_response_item(
@@ -1025,7 +1019,7 @@ index 40062017e..688fd777d 100644
      return frozenset(names)
  
 diff --git a/vllm/entrypoints/serve/engine/protocol.py b/vllm/entrypoints/serve/engine/protocol.py
-index ef1592199..344d79973 100644
+index ef159219..344d7997 100644
 --- a/vllm/entrypoints/serve/engine/protocol.py
 +++ b/vllm/entrypoints/serve/engine/protocol.py
 @@ -132,6 +132,18 @@ class CompletionTokenUsageInfo(OpenAIBaseModel):
@@ -1055,7 +1049,7 @@ index ef1592199..344d79973 100644
 +        default=None, exclude_if=lambda value: value is None
 +    )
 diff --git a/vllm/entrypoints/serve/engine/serving.py b/vllm/entrypoints/serve/engine/serving.py
-index a74bf675b..dd5e3d846 100644
+index a74bf675..dd5e3d84 100644
 --- a/vllm/entrypoints/serve/engine/serving.py
 +++ b/vllm/entrypoints/serve/engine/serving.py
 @@ -2,6 +2,9 @@
@@ -1141,7 +1135,7 @@ index a74bf675b..dd5e3d846 100644
          if not model_name:
              return True
 diff --git a/vllm/entrypoints/serve/tokenize/serving.py b/vllm/entrypoints/serve/tokenize/serving.py
-index cbb403e42..e2381eca0 100644
+index cbb403e4..e2381eca 100644
 --- a/vllm/entrypoints/serve/tokenize/serving.py
 +++ b/vllm/entrypoints/serve/tokenize/serving.py
 @@ -28,6 +28,7 @@ from vllm.tokenizers import TokenizerLike
@@ -1153,7 +1147,7 @@ index cbb403e42..e2381eca0 100644
          self,
          models: OpenAIServingModels | OpenAIModelRegistry,
 diff --git a/vllm/entrypoints/serve/utils/api_utils.py b/vllm/entrypoints/serve/utils/api_utils.py
-index d5c82c8e4..54d66e24f 100644
+index d5c82c8e..54d66e24 100644
 --- a/vllm/entrypoints/serve/utils/api_utils.py
 +++ b/vllm/entrypoints/serve/utils/api_utils.py
 @@ -52,65 +52,56 @@ async def listen_for_disconnect(request: Request) -> None:
@@ -1334,7 +1328,7 @@ index d5c82c8e4..54d66e24f 100644
          return response
  
 diff --git a/vllm/entrypoints/serve/utils/sse_keep_alive.py b/vllm/entrypoints/serve/utils/sse_keep_alive.py
-index 9904b762a..c6d2317aa 100644
+index 9904b762..c6d2317a 100644
 --- a/vllm/entrypoints/serve/utils/sse_keep_alive.py
 +++ b/vllm/entrypoints/serve/utils/sse_keep_alive.py
 @@ -2,64 +2,205 @@
@@ -1572,7 +1566,7 @@ index 9904b762a..c6d2317aa 100644
 +            if interrupted is not None:
 +                raise interrupted
 diff --git a/vllm/multimodal/hasher.py b/vllm/multimodal/hasher.py
-index 088526512..ad5c65093 100644
+index 08852651..ad5c6509 100644
 --- a/vllm/multimodal/hasher.py
 +++ b/vllm/multimodal/hasher.py
 @@ -59,7 +59,7 @@ def _get_hasher_factory(
@@ -1585,7 +1579,7 @@ index 088526512..ad5c65093 100644
          return hashlib.sha256
      elif algorithm == "sha512":
 diff --git a/vllm/multimodal/inputs.py b/vllm/multimodal/inputs.py
-index cd1ad2c33..23a4909d3 100644
+index cd1ad2c3..23a4909d 100644
 --- a/vllm/multimodal/inputs.py
 +++ b/vllm/multimodal/inputs.py
 @@ -3,7 +3,7 @@
@@ -1709,7 +1703,7 @@ index cd1ad2c33..23a4909d3 100644
  
  
 diff --git a/vllm/multimodal/media/image.py b/vllm/multimodal/media/image.py
-index c622449ba..67284a0ac 100644
+index c622449b..67284a0a 100644
 --- a/vllm/multimodal/media/image.py
 +++ b/vllm/multimodal/media/image.py
 @@ -1,6 +1,10 @@
@@ -2035,7 +2029,7 @@ index c622449ba..67284a0ac 100644
      def load_base64(
          self, media_type: str, data: str
 diff --git a/vllm/multimodal/processing/processor.py b/vllm/multimodal/processing/processor.py
-index bd5474b5d..8d0721cde 100644
+index bd5474b5..8d0721cd 100644
 --- a/vllm/multimodal/processing/processor.py
 +++ b/vllm/multimodal/processing/processor.py
 @@ -1,7 +1,8 @@
@@ -2276,7 +2270,7 @@ index bd5474b5d..8d0721cde 100644
  
          with timing_ctx.record("get_mm_hashes"):
 diff --git a/vllm/parser/deepseek_v41.py b/vllm/parser/deepseek_v41.py
-index d2d8d5fd2..f6ead253a 100644
+index d2d8d5fd..f6ead253 100644
 --- a/vllm/parser/deepseek_v41.py
 +++ b/vllm/parser/deepseek_v41.py
 @@ -1,38 +1,929 @@
@@ -3531,7 +3525,7 @@ index d2d8d5fd2..f6ead253a 100644
 +if _STRUCTURAL_ACTIVE:
 +    logger.info("%s: structural DSML closers active", OVERLAY_ID)
 diff --git a/vllm/parser/engine/incremental_lexer.py b/vllm/parser/engine/incremental_lexer.py
-index a1eb32e62..91efb8127 100644
+index a1eb32e6..91efb812 100644
 --- a/vllm/parser/engine/incremental_lexer.py
 +++ b/vllm/parser/engine/incremental_lexer.py
 @@ -26,13 +26,14 @@ class LexToken:
@@ -3789,7 +3783,7 @@ index a1eb32e62..91efb8127 100644
                  continue
              remaining = n - i
 diff --git a/vllm/parser/engine/parser_engine.py b/vllm/parser/engine/parser_engine.py
-index e293fe105..103110d6d 100644
+index e293fe10..103110d6 100644
 --- a/vllm/parser/engine/parser_engine.py
 +++ b/vllm/parser/engine/parser_engine.py
 @@ -72,6 +72,8 @@ class ToolCallSlot:
@@ -4084,7 +4078,7 @@ index e293fe105..103110d6d 100644
                          logger.debug(
                              "arg converter failed (extract): %s", raw_body[:80]
 diff --git a/vllm/parser/engine/parser_engine_config.py b/vllm/parser/engine/parser_engine_config.py
-index 4228a4d10..3d29331c8 100644
+index 4228a4d1..3d29331c 100644
 --- a/vllm/parser/engine/parser_engine_config.py
 +++ b/vllm/parser/engine/parser_engine_config.py
 @@ -42,6 +42,7 @@ class ParserState(Enum):
@@ -4110,7 +4104,7 @@ index 4228a4d10..3d29331c8 100644
          if self.arg_value_extender is not None and (
              self.arg_converter is None or not self.stream_arg_deltas
 diff --git a/vllm/parser/engine/streaming_parser_engine.py b/vllm/parser/engine/streaming_parser_engine.py
-index c697028f8..64dad9062 100644
+index c697028f..64dad906 100644
 --- a/vllm/parser/engine/streaming_parser_engine.py
 +++ b/vllm/parser/engine/streaming_parser_engine.py
 @@ -37,6 +37,11 @@ class _DropInfo:
@@ -4356,7 +4350,7 @@ index c697028f8..64dad9062 100644
  
          for event_type in transition.events:
 diff --git a/vllm/parser/engine/token_id_scanner.py b/vllm/parser/engine/token_id_scanner.py
-index 12060aff2..004accca9 100644
+index 12060aff..004accca 100644
 --- a/vllm/parser/engine/token_id_scanner.py
 +++ b/vllm/parser/engine/token_id_scanner.py
 @@ -5,10 +5,17 @@ pre-lexed terminals and plain text chunks."""
@@ -4679,7 +4673,7 @@ index 12060aff2..004accca9 100644
  
          If the same anchor text appears multiple times as real special
 diff --git a/vllm/parser/parser_manager.py b/vllm/parser/parser_manager.py
-index 1038bd08d..68b56439e 100644
+index 1038bd08..68b56439 100644
 --- a/vllm/parser/parser_manager.py
 +++ b/vllm/parser/parser_manager.py
 @@ -261,6 +261,27 @@ class ParserManager:
@@ -4711,7 +4705,7 @@ index 1038bd08d..68b56439e 100644
  
          r_cls = reasoning_parser_cls
 diff --git a/vllm/renderers/base.py b/vllm/renderers/base.py
-index c90737589..f8529a9a1 100644
+index c9073758..f8529a9a 100644
 --- a/vllm/renderers/base.py
 +++ b/vllm/renderers/base.py
 @@ -243,12 +243,26 @@ class BaseRenderer(ABC, Generic[_T]):
@@ -4760,7 +4754,7 @@ index c90737589..f8529a9a1 100644
              self._mm_warmup_done = True
  
 diff --git a/vllm/renderers/deepseek_v4.py b/vllm/renderers/deepseek_v4.py
-index 8f34d2ea1..ebb970e98 100644
+index 8f34d2ea..ebb970e9 100644
 --- a/vllm/renderers/deepseek_v4.py
 +++ b/vllm/renderers/deepseek_v4.py
 @@ -10,9 +10,10 @@ from vllm.renderers.chat_utils import (
@@ -4822,10 +4816,10 @@ index 8f34d2ea1..ebb970e98 100644
 +    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 diff --git a/vllm/renderers/deepseek_v41.py b/vllm/renderers/deepseek_v41.py
 new file mode 100644
-index 000000000..796826eeb
+index 00000000..1d656228
 --- /dev/null
 +++ b/vllm/renderers/deepseek_v41.py
-@@ -0,0 +1,84 @@
+@@ -0,0 +1,97 @@
 +# SPDX-License-Identifier: Apache-2.0
 +# SPDX-FileCopyrightText: Copyright contributors to the vLLM project
 +
@@ -4887,6 +4881,19 @@ index 000000000..796826eeb
 +
 +    renders_tool_reference = True
 +
++    def resolve_chat_params(self, chat_params: ChatParams, **kwargs) -> ChatParams:
++        had_effort = chat_params.reasoning_effort is not None
++        resolved = super().resolve_chat_params(chat_params, **kwargs)
++        if (
++            had_effort
++            and "enable_thinking" in resolved.chat_template_kwargs
++            and "thinking" not in resolved.chat_template_kwargs
++        ):
++            new_kw = dict(resolved.chat_template_kwargs)
++            new_kw["thinking"] = new_kw["enable_thinking"]
++            resolved = replace(resolved, chat_template_kwargs=new_kw)
++        return resolved
++
 +    def _apply_chat_template(self, *args, **kwargs):
 +        kwargs["tokenize"] = True
 +        return super()._apply_chat_template(*args, **kwargs)
@@ -4911,7 +4918,7 @@ index 000000000..796826eeb
 +            params if params is None else _with_api_semantics(params),
 +        )
 diff --git a/vllm/renderers/online_renderer.py b/vllm/renderers/online_renderer.py
-index 08daa1868..362262444 100644
+index 08daa186..36226244 100644
 --- a/vllm/renderers/online_renderer.py
 +++ b/vllm/renderers/online_renderer.py
 @@ -441,6 +441,8 @@ class OnlineRenderer:
@@ -4924,7 +4931,7 @@ index 08daa1868..362262444 100644
              return False
          chat_template = renderer.resolve_chat_template(tool_dicts)
 diff --git a/vllm/renderers/params.py b/vllm/renderers/params.py
-index 37a2a4749..3b4693fb5 100644
+index 37a2a474..3b4693fb 100644
 --- a/vllm/renderers/params.py
 +++ b/vllm/renderers/params.py
 @@ -26,7 +26,9 @@ logger = init_logger(__name__)
@@ -4939,7 +4946,7 @@ index 37a2a4749..3b4693fb5 100644
  # Prompt keys whose entry i describes token i of the prompt, so they must be
  # reduced with the same slice as the prompt tokens themselves. Anything added
 diff --git a/vllm/renderers/registry.py b/vllm/renderers/registry.py
-index a0a9eb866..eb1e11215 100644
+index a0a9eb86..eb1e1121 100644
 --- a/vllm/renderers/registry.py
 +++ b/vllm/renderers/registry.py
 @@ -24,7 +24,7 @@ _VLLM_RENDERERS = {
@@ -4952,7 +4959,7 @@ index a0a9eb866..eb1e11215 100644
      "glm5_next": ("hf", "HfRenderer"),
      "hf": ("hf", "HfRenderer"),
 diff --git a/vllm/tokenizers/deepseek_v4.py b/vllm/tokenizers/deepseek_v4.py
-index 3fac4fa6c..ddf0f9372 100644
+index 3fac4fa6..ddf0f937 100644
 --- a/vllm/tokenizers/deepseek_v4.py
 +++ b/vllm/tokenizers/deepseek_v4.py
 @@ -19,6 +19,9 @@ def get_deepseek_v4_tokenizer(tokenizer: HfTokenizer) -> HfTokenizer:
@@ -4966,7 +4973,7 @@ index 3fac4fa6c..ddf0f9372 100644
              self,
              messages: list["ChatCompletionMessageParam"],
 diff --git a/vllm/tokenizers/deepseek_v41.py b/vllm/tokenizers/deepseek_v41.py
-index 637171666..606e6dcac 100644
+index 63717166..606e6dca 100644
 --- a/vllm/tokenizers/deepseek_v41.py
 +++ b/vllm/tokenizers/deepseek_v41.py
 @@ -2,37 +2,37 @@
@@ -6282,7 +6289,7 @@ index 637171666..606e6dcac 100644
          tokenizer = TokenizersBackend.from_pretrained(*args, **kwargs)
          return get_cached_tokenizer(get_deepseek_v41_tokenizer(tokenizer))
 diff --git a/vllm/tokenizers/deepseek_v41_encoding.py b/vllm/tokenizers/deepseek_v41_encoding.py
-index 7a0d12e43..b22bd38bf 100644
+index 7a0d12e4..b22bd38b 100644
 --- a/vllm/tokenizers/deepseek_v41_encoding.py
 +++ b/vllm/tokenizers/deepseek_v41_encoding.py
 @@ -4,20 +4,77 @@
@@ -7107,7 +7114,7 @@ index 7a0d12e43..b22bd38bf 100644
 +        return prompt + cue
      return prompt
 diff --git a/vllm/tokenizers/registry.py b/vllm/tokenizers/registry.py
-index 3502a8426..b484b4779 100644
+index 3502a842..b484b477 100644
 --- a/vllm/tokenizers/registry.py
 +++ b/vllm/tokenizers/registry.py
 @@ -274,7 +274,15 @@ def get_tokenizer(
@@ -7128,7 +7135,7 @@ index 3502a8426..b484b4779 100644
              # AutoTokenizer selects some tokenizer classes by Hub ID
              config = copy(config)
 diff --git a/vllm/v1/engine/async_llm.py b/vllm/v1/engine/async_llm.py
-index 80cd26121..1cc91d186 100644
+index 80cd2612..1cc91d18 100644
 --- a/vllm/v1/engine/async_llm.py
 +++ b/vllm/v1/engine/async_llm.py
 @@ -4,11 +4,12 @@ import asyncio

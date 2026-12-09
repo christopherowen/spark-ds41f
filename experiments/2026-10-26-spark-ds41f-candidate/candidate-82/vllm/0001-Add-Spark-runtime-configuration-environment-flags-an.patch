@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Christopher Owen <3221756+christopherowen@users.noreply.github.com>
 Date: Mon, 30 Nov 2026 03:42:14 +0100
-Subject: [PATCH] Add Spark runtime configuration, environment flags, and
+Subject: [PATCH 01/18] Add Spark runtime configuration, environment flags, and
  sampling params
 
 Pin tilelang==0.1.16 in requirements/cuda.txt and expose Spark DS4.1 runtime
@@ -35,7 +35,7 @@ Upstream status: Local deployment integration seam.
  16 files changed, 789 insertions(+), 21 deletions(-)
 
 diff --git a/requirements/cuda.txt b/requirements/cuda.txt
-index 5a2641523..d1c32953c 100644
+index 5a264152..d1c32953 100644
 --- a/requirements/cuda.txt
 +++ b/requirements/cuda.txt
 @@ -12,7 +12,7 @@ torchcodec >= 0.16
@@ -48,7 +48,7 @@ index 5a2641523..d1c32953c 100644
  # (NVIDIA/cudnn-frontend#1195); older versions can replay an unloaded kernel.
  nvidia-cudnn-frontend>=1.33.0
 diff --git a/vllm/_custom_ops.py b/vllm/_custom_ops.py
-index 7895fb3dd..bb715685e 100644
+index 7895fb3d..bb715685 100644
 --- a/vllm/_custom_ops.py
 +++ b/vllm/_custom_ops.py
 @@ -229,6 +229,7 @@ def vocab_parallel_embedding(
@@ -80,7 +80,7 @@ index 7895fb3dd..bb715685e 100644
          out,
          input_ids,
 diff --git a/vllm/config/cache.py b/vllm/config/cache.py
-index afb8de73d..fc9f3a6d7 100644
+index afb8de73..fc9f3a6d 100644
 --- a/vllm/config/cache.py
 +++ b/vllm/config/cache.py
 @@ -183,11 +183,17 @@ class CacheConfig:
@@ -102,7 +102,7 @@ index afb8de73d..fc9f3a6d7 100644
      """Whether block_size was explicitly provided. Derived automatically."""
      kv_cache_layout: str | None = field(default=None, init=False)
 diff --git a/vllm/config/compilation.py b/vllm/config/compilation.py
-index fe0689eea..793734605 100644
+index fe0689ee..79373460 100644
 --- a/vllm/config/compilation.py
 +++ b/vllm/config/compilation.py
 @@ -963,6 +963,7 @@ class CompilationConfig:
@@ -130,7 +130,7 @@ index fe0689eea..793734605 100644
                  "post_grad_custom_post_pass": True,
              },
 diff --git a/vllm/config/engram.py b/vllm/config/engram.py
-index 80f56ba85..fd0fea30b 100644
+index 80f56ba8..fd0fea30 100644
 --- a/vllm/config/engram.py
 +++ b/vllm/config/engram.py
 @@ -5,6 +5,7 @@ from typing import TYPE_CHECKING, Literal, Self
@@ -241,7 +241,7 @@ index 80f56ba85..fd0fea30b 100644
 +
 +        return hash_factors(self.compile_factors())
 diff --git a/vllm/config/kernel.py b/vllm/config/kernel.py
-index 1f8caf14c..e42e63d11 100644
+index 1f8caf14..e42e63d1 100644
 --- a/vllm/config/kernel.py
 +++ b/vllm/config/kernel.py
 @@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, Any, Final, Literal, get_args
@@ -281,7 +281,7 @@ index 1f8caf14c..e42e63d11 100644
      add names to the in-tree options:
  
 diff --git a/vllm/config/model.py b/vllm/config/model.py
-index b5ad04ea2..e895b1da0 100644
+index b5ad04ea..e895b1da 100644
 --- a/vllm/config/model.py
 +++ b/vllm/config/model.py
 @@ -105,6 +105,7 @@ TokenizerMode = Literal[
@@ -318,7 +318,7 @@ index b5ad04ea2..e895b1da0 100644
              if not current_platform.is_cuda_alike():
                  raise ValueError("--enable-hc-sp currently requires CUDA or ROCm")
 diff --git a/vllm/config/observability.py b/vllm/config/observability.py
-index 2bbf7bd40..4621e89a0 100644
+index 2bbf7bd4..4621e89a 100644
 --- a/vllm/config/observability.py
 +++ b/vllm/config/observability.py
 @@ -119,7 +119,7 @@ class ObservabilityConfig:
@@ -331,7 +331,7 @@ index 2bbf7bd40..4621e89a0 100644
  
      jit_monitor_verbose: bool = False
 diff --git a/vllm/config/scheduler.py b/vllm/config/scheduler.py
-index ee732abcb..e5ea026ac 100644
+index ee732abc..e5ea026a 100644
 --- a/vllm/config/scheduler.py
 +++ b/vllm/config/scheduler.py
 @@ -20,6 +20,9 @@ RunnerType = Literal["generate", "pooling", "draft"]
@@ -382,7 +382,7 @@ index ee732abcb..e5ea026ac 100644
  
      def verify_max_model_len(self, max_model_len: int) -> Self:
 diff --git a/vllm/config/speculative.py b/vllm/config/speculative.py
-index 38e8361ec..4a5bca5cd 100644
+index 38e8361e..4a5bca5c 100644
 --- a/vllm/config/speculative.py
 +++ b/vllm/config/speculative.py
 @@ -438,6 +438,58 @@ _DRAFT_VLLM_CONFIG_OVERRIDES = (
@@ -546,7 +546,7 @@ index 38e8361ec..4a5bca5cd 100644
      def max_num_new_slots_for_drafting(self) -> int:
          """Return the maximum additional drafting slots per request.
 diff --git a/vllm/config/vllm.py b/vllm/config/vllm.py
-index 12a617c9a..277375876 100644
+index 12a617c9..27737587 100644
 --- a/vllm/config/vllm.py
 +++ b/vllm/config/vllm.py
 @@ -735,6 +735,27 @@ class VllmConfig:
@@ -801,7 +801,7 @@ index 12a617c9a..277375876 100644
      def validate_mamba_block_size(self) -> "VllmConfig":
          if self.model_config is None:
 diff --git a/vllm/engine/arg_utils.py b/vllm/engine/arg_utils.py
-index d209dd04e..805eb218b 100644
+index d209dd04..805eb218 100644
 --- a/vllm/engine/arg_utils.py
 +++ b/vllm/engine/arg_utils.py
 @@ -575,6 +575,7 @@ class EngineArgs:
@@ -883,7 +883,7 @@ index d209dd04e..805eb218b 100644
                  self.long_prefill_token_threshold_adaptive
              ),
 diff --git a/vllm/env_override.py b/vllm/env_override.py
-index f1371e471..6b122a6a7 100644
+index f1371e47..6b122a6a 100644
 --- a/vllm/env_override.py
 +++ b/vllm/env_override.py
 @@ -307,3 +307,29 @@ def _patch_inductor_pattern_matcher() -> None:
@@ -917,7 +917,7 @@ index f1371e471..6b122a6a7 100644
 +
 +_patch_custom_op_fill_defaults()
 diff --git a/vllm/envs.py b/vllm/envs.py
-index ae9d96078..69d7989e8 100644
+index ae9d9607..69d7989e 100644
 --- a/vllm/envs.py
 +++ b/vllm/envs.py
 @@ -372,6 +372,91 @@ if TYPE_CHECKING:
@@ -1252,7 +1252,7 @@ index ae9d96078..69d7989e8 100644
          # cannot affect compiled artifacts, and hashing them means relocating
          # HOME or the XDG roots silently invalidates every compile cache
 diff --git a/vllm/forward_context.py b/vllm/forward_context.py
-index eb25b32a6..255e41eb0 100644
+index eb25b32a..255e41eb 100644
 --- a/vllm/forward_context.py
 +++ b/vllm/forward_context.py
 @@ -133,6 +133,14 @@ class DPMetadata:
@@ -1303,7 +1303,7 @@ index eb25b32a6..255e41eb0 100644
  
      try:
 diff --git a/vllm/sampling_params.py b/vllm/sampling_params.py
-index f503924ac..5cdd36098 100644
+index f503924a..5cdd3609 100644
 --- a/vllm/sampling_params.py
 +++ b/vllm/sampling_params.py
 @@ -586,6 +586,10 @@ class SamplingParams(

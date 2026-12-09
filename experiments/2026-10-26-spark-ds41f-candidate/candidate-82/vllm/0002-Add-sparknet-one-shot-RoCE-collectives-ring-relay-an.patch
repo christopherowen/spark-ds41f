@@ -1,8 +1,8 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Christopher Owen <3221756+christopherowen@users.noreply.github.com>
 Date: Mon, 30 Nov 2026 03:42:15 +0100
-Subject: [PATCH] Add sparknet one-shot RoCE collectives, ring relay, and SHM
- spin wakeups
+Subject: [PATCH 02/18] Add sparknet one-shot RoCE collectives, ring relay, and
+ SHM spin wakeups
 
 Wire optional dgx-spark-networking one-shot RoCE TP collectives and 4-node
 switchless ring relay hooks into CudaCommunicator and PyNcclCommunicator, and
@@ -24,7 +24,7 @@ Upstream status: SHM spin wakeup candidate for upstream; sparknet hooks local.
  5 files changed, 499 insertions(+), 37 deletions(-)
 
 diff --git a/vllm/distributed/communication_op.py b/vllm/distributed/communication_op.py
-index 5ad99e4e1..de3694561 100644
+index 5ad99e4e..de369456 100644
 --- a/vllm/distributed/communication_op.py
 +++ b/vllm/distributed/communication_op.py
 @@ -41,3 +41,10 @@ def broadcast_tensor_dict(
@@ -39,7 +39,7 @@ index 5ad99e4e1..de3694561 100644
 +    """All-to-all row blocks of ``rows`` across the tensor model parallel group."""
 +    return get_tp_group().all_to_all_rows(input_, rows)
 diff --git a/vllm/distributed/device_communicators/cuda_communicator.py b/vllm/distributed/device_communicators/cuda_communicator.py
-index 1d938970b..042e49820 100644
+index 1d938970..042e4982 100644
 --- a/vllm/distributed/device_communicators/cuda_communicator.py
 +++ b/vllm/distributed/device_communicators/cuda_communicator.py
 @@ -32,6 +32,44 @@ logger = init_logger(__name__)
@@ -373,7 +373,7 @@ index 1d938970b..042e49820 100644
 +        pynccl_comm.all_to_all_rows(output, input_, rows)
 +        return output
 diff --git a/vllm/distributed/device_communicators/pynccl.py b/vllm/distributed/device_communicators/pynccl.py
-index 8361b9c9c..1b2af1bdc 100644
+index 8361b9c9..1b2af1bd 100644
 --- a/vllm/distributed/device_communicators/pynccl.py
 +++ b/vllm/distributed/device_communicators/pynccl.py
 @@ -4,6 +4,8 @@
@@ -505,7 +505,7 @@ index 8361b9c9c..1b2af1bdc 100644
          self.nccl.ncclGroupStart()
  
 diff --git a/vllm/distributed/device_communicators/shm_broadcast.py b/vllm/distributed/device_communicators/shm_broadcast.py
-index fef44a326..a429004c1 100644
+index fef44a32..a429004c 100644
 --- a/vllm/distributed/device_communicators/shm_broadcast.py
 +++ b/vllm/distributed/device_communicators/shm_broadcast.py
 @@ -10,7 +10,7 @@ import sys
@@ -723,7 +723,7 @@ index fef44a326..a429004c1 100644
          if self.n_remote_reader > 0:
              self.remote_socket.send_multipart(all_buffers, copy=False)
 diff --git a/vllm/distributed/parallel_state.py b/vllm/distributed/parallel_state.py
-index 5e9627ca0..f11332695 100644
+index 5e9627ca..f1133269 100644
 --- a/vllm/distributed/parallel_state.py
 +++ b/vllm/distributed/parallel_state.py
 @@ -244,6 +244,22 @@ def all_gather_fake(

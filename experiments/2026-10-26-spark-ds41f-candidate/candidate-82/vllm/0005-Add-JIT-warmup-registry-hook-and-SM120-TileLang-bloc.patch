@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Christopher Owen <3221756+christopherowen@users.noreply.github.com>
 Date: Mon, 30 Nov 2026 03:42:15 +0100
-Subject: [PATCH] Add JIT warmup registry hook and SM120 TileLang block,
+Subject: [PATCH 05/18] Add JIT warmup registry hook and SM120 TileLang block,
  rejection, and sampling paths
 
 Expose JitWarmupRegistry.active() for ahead-of-time TileLang kernel collection,
@@ -30,7 +30,7 @@ Upstream status: Local SM120 TileLang kernel dispatch seam.
  11 files changed, 672 insertions(+), 98 deletions(-)
 
 diff --git a/vllm/model_executor/warmup/jit_warmup.py b/vllm/model_executor/warmup/jit_warmup.py
-index db0ea510b..8750f1d90 100644
+index db0ea510..8750f1d9 100644
 --- a/vllm/model_executor/warmup/jit_warmup.py
 +++ b/vllm/model_executor/warmup/jit_warmup.py
 @@ -974,6 +974,24 @@ def _same_registration(
@@ -121,7 +121,7 @@ index db0ea510b..8750f1d90 100644
          """Expand registrations and compile each wrapper/key pair once."""
          from tqdm import tqdm
 diff --git a/vllm/utils/jit_monitor.py b/vllm/utils/jit_monitor.py
-index be753f17f..c52778749 100644
+index be753f17..c5277874 100644
 --- a/vllm/utils/jit_monitor.py
 +++ b/vllm/utils/jit_monitor.py
 @@ -67,6 +67,8 @@ def activate(*, mode: JitMonitorMode = "warn", verbose: bool = False) -> None:
@@ -134,7 +134,7 @@ index be753f17f..c52778749 100644
          raise ValueError(f"Unsupported JIT monitor mode: {mode!r}")
      _active = True
 diff --git a/vllm/v1/worker/gpu/block_table.py b/vllm/v1/worker/gpu/block_table.py
-index 30144dd28..c7a9a1773 100644
+index 30144dd2..c7a9a177 100644
 --- a/vllm/v1/worker/gpu/block_table.py
 +++ b/vllm/v1/worker/gpu/block_table.py
 @@ -15,6 +15,24 @@ from vllm.v1.worker.gpu.buffer_utils import (
@@ -380,7 +380,7 @@ index 30144dd28..c7a9a1773 100644
 +        lambda: tilelang_inputs.block_table_calls(cp_size, cp_interleave)
 +    )
 diff --git a/vllm/v1/worker/gpu/metrics/logits.py b/vllm/v1/worker/gpu/metrics/logits.py
-index 2e5e6cf39..f4554107b 100644
+index 2e5e6cf3..f4554107 100644
 --- a/vllm/v1/worker/gpu/metrics/logits.py
 +++ b/vllm/v1/worker/gpu/metrics/logits.py
 @@ -29,6 +29,12 @@ def _num_nans_kernel(
@@ -397,7 +397,7 @@ index 2e5e6cf39..f4554107b 100644
      BLOCK_SIZE = 8192
      num_nans = torch.empty(num_reqs, dtype=torch.int32, device=logits.device)
 diff --git a/vllm/v1/worker/gpu/sample/trace_replay.py b/vllm/v1/worker/gpu/sample/trace_replay.py
-index c2e5367ba..5375e9308 100644
+index c2e5367b..5375e930 100644
 --- a/vllm/v1/worker/gpu/sample/trace_replay.py
 +++ b/vllm/v1/worker/gpu/sample/trace_replay.py
 @@ -43,6 +43,15 @@ class TraceReplayState:
@@ -438,7 +438,7 @@ index c2e5367ba..5375e9308 100644
      _trace_replay_kernel[(num_reqs,)](
          sampled,
 diff --git a/vllm/v1/worker/gpu/spec_decode/rejection_sampler.py b/vllm/v1/worker/gpu/spec_decode/rejection_sampler.py
-index bfdc9dcf5..aa798c203 100644
+index bfdc9dcf..aa798c20 100644
 --- a/vllm/v1/worker/gpu/spec_decode/rejection_sampler.py
 +++ b/vllm/v1/worker/gpu/spec_decode/rejection_sampler.py
 @@ -21,6 +21,7 @@ from vllm.v1.worker.gpu.sample.output import SamplerOutput, SamplingMaskTensors
@@ -533,7 +533,7 @@ index bfdc9dcf5..aa798c203 100644
          self,
          logits: torch.Tensor,
 diff --git a/vllm/v1/worker/gpu/spec_decode/rejection_sampler_utils.py b/vllm/v1/worker/gpu/spec_decode/rejection_sampler_utils.py
-index 8150f1339..bddabd8d1 100644
+index 8150f133..bddabd8d 100644
 --- a/vllm/v1/worker/gpu/spec_decode/rejection_sampler_utils.py
 +++ b/vllm/v1/worker/gpu/spec_decode/rejection_sampler_utils.py
 @@ -1,7 +1,18 @@
@@ -684,7 +684,7 @@ index 8150f1339..bddabd8d1 100644
 +        limits=(False, True) if dead_rows and not use_block_verification else (False,),
 +    )
 diff --git a/vllm/v1/worker/gpu/spec_decode/speculator.py b/vllm/v1/worker/gpu/spec_decode/speculator.py
-index 8ce2229fc..22718c910 100644
+index 8ce2229f..22718c91 100644
 --- a/vllm/v1/worker/gpu/spec_decode/speculator.py
 +++ b/vllm/v1/worker/gpu/spec_decode/speculator.py
 @@ -148,6 +148,10 @@ class BaseSpeculator(ABC):
@@ -813,7 +813,7 @@ index 8ce2229fc..22718c910 100644
  
      def _update_draft_decode_metadata(
 diff --git a/vllm/v1/worker/gpu/spec_decode/utils.py b/vllm/v1/worker/gpu/spec_decode/utils.py
-index 60bf3bae6..0dfb0a2ce 100644
+index 60bf3bae..0dfb0a2c 100644
 --- a/vllm/v1/worker/gpu/spec_decode/utils.py
 +++ b/vllm/v1/worker/gpu/spec_decode/utils.py
 @@ -50,9 +50,16 @@ class _PendingCopy:
@@ -900,7 +900,7 @@ index 60bf3bae6..0dfb0a2ce 100644
          self._draft_tokens_by_req.pop(req_id, None)
  
 diff --git a/vllm/v1/worker/gpu/structured_outputs.py b/vllm/v1/worker/gpu/structured_outputs.py
-index df6ba2d06..e55456a88 100644
+index df6ba2d0..e55456a8 100644
 --- a/vllm/v1/worker/gpu/structured_outputs.py
 +++ b/vllm/v1/worker/gpu/structured_outputs.py
 @@ -9,13 +9,80 @@ from vllm.v1.worker.gpu.buffer_utils import UvaBufferPool
@@ -1066,7 +1066,7 @@ index df6ba2d06..e55456a88 100644
  
  # Adapted from
 diff --git a/vllm/v1/worker/gpu/warmup.py b/vllm/v1/worker/gpu/warmup.py
-index 7f85b19d6..edb63fb04 100644
+index 7f85b19d..edb63fb0 100644
 --- a/vllm/v1/worker/gpu/warmup.py
 +++ b/vllm/v1/worker/gpu/warmup.py
 @@ -95,7 +95,11 @@ def _warmup_block_counter(

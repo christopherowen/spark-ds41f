@@ -1,8 +1,8 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Christopher Owen <3221756+christopherowen@users.noreply.github.com>
 Date: Mon, 30 Nov 2026 03:42:15 +0100
-Subject: [PATCH] Add scheduler prefill-yield, late admission, and EngineCore
- fork startup
+Subject: [PATCH 08/18] Add scheduler prefill-yield, late admission, and
+ EngineCore fork startup
 
 Delegate prefill-yield fairness and late request admission hooks from Scheduler
 to SparkSchedulerMixin, and allow EngineCoreProc to fork before CUDA is
@@ -36,7 +36,7 @@ Upstream status: Local scheduler and startup seam.
  18 files changed, 1562 insertions(+), 356 deletions(-)
 
 diff --git a/vllm/outputs.py b/vllm/outputs.py
-index 908a61c00..362d6b651 100644
+index 908a61c0..362d6b65 100644
 --- a/vllm/outputs.py
 +++ b/vllm/outputs.py
 @@ -98,6 +98,7 @@ class CompletionOutput:
@@ -48,7 +48,7 @@ index 908a61c00..362d6b651 100644
      aux_objects: list[tuple[str, int, int]] | None = None
  
 diff --git a/vllm/v1/core/sched/async_scheduler.py b/vllm/v1/core/sched/async_scheduler.py
-index 142c82e84..a28a4d05f 100644
+index 142c82e8..a28a4d05 100644
 --- a/vllm/v1/core/sched/async_scheduler.py
 +++ b/vllm/v1/core/sched/async_scheduler.py
 @@ -19,7 +19,9 @@ class AsyncScheduler(Scheduler):
@@ -101,7 +101,7 @@ index 142c82e84..a28a4d05f 100644
 +        request.sink_provisional = token_id
 +        request.sink_provisional_logprobs = logprobs
 diff --git a/vllm/v1/core/sched/interface.py b/vllm/v1/core/sched/interface.py
-index 3eea03c68..03707edb2 100644
+index 3eea03c6..03707edb 100644
 --- a/vllm/v1/core/sched/interface.py
 +++ b/vllm/v1/core/sched/interface.py
 @@ -285,6 +285,10 @@ class SchedulerInterface(ABC):
@@ -116,7 +116,7 @@ index 3eea03c68..03707edb2 100644
          return None
  
 diff --git a/vllm/v1/core/sched/output.py b/vllm/v1/core/sched/output.py
-index 8d3c3ec46..4b1ec7847 100644
+index 8d3c3ec4..4b1ec784 100644
 --- a/vllm/v1/core/sched/output.py
 +++ b/vllm/v1/core/sched/output.py
 @@ -1,10 +1,14 @@
@@ -423,7 +423,7 @@ index 8d3c3ec46..4b1ec7847 100644
      # when the step schedules no tokens but frees encoder cache entries.
      encoder_cache_events: "list[ECCacheEvent] | None" = None
 diff --git a/vllm/v1/core/sched/scheduler.py b/vllm/v1/core/sched/scheduler.py
-index 0eebefeca..d66dc2036 100644
+index 0eebefec..d66dc203 100644
 --- a/vllm/v1/core/sched/scheduler.py
 +++ b/vllm/v1/core/sched/scheduler.py
 @@ -63,7 +63,7 @@ from vllm.v1.core.sched.request_queue import (
@@ -1956,7 +1956,7 @@ index 0eebefeca..d66dc2036 100644
      def _update_requests_with_invalid_blocks(
          self,
 diff --git a/vllm/v1/core/sched/utils.py b/vllm/v1/core/sched/utils.py
-index 7db0ee84c..c1913799a 100644
+index 7db0ee84..c1913799 100644
 --- a/vllm/v1/core/sched/utils.py
 +++ b/vllm/v1/core/sched/utils.py
 @@ -138,3 +138,17 @@ def check_stop(request: Request, max_model_len: int) -> bool:
@@ -1978,7 +1978,7 @@ index 7db0ee84c..c1913799a 100644
 +        or request.num_output_tokens + 1 >= request.max_tokens
 +    )
 diff --git a/vllm/v1/engine/__init__.py b/vllm/v1/engine/__init__.py
-index 64b35dd63..7c52d8c58 100644
+index 64b35dd6..7c52d8c5 100644
 --- a/vllm/v1/engine/__init__.py
 +++ b/vllm/v1/engine/__init__.py
 @@ -20,6 +20,7 @@ from vllm.sampling_params import SamplingParams
@@ -2004,7 +2004,7 @@ index 64b35dd63..7c52d8c58 100644
      def finished(self) -> bool:
          return self.finish_reason is not None
 diff --git a/vllm/v1/engine/core.py b/vllm/v1/engine/core.py
-index 76b708408..3a18e51f7 100644
+index 76b70840..3a18e51f 100644
 --- a/vllm/v1/engine/core.py
 +++ b/vllm/v1/engine/core.py
 @@ -133,7 +133,21 @@ HANDSHAKE_TIMEOUT_MINS = 5
@@ -2277,7 +2277,7 @@ index 76b708408..3a18e51f7 100644
              self.abort_requests(request)
          elif request_type == EngineCoreRequestType.UTILITY:
 diff --git a/vllm/v1/engine/core_client.py b/vllm/v1/engine/core_client.py
-index 0b34bce49..6d5796056 100644
+index 0b34bce4..6d579605 100644
 --- a/vllm/v1/engine/core_client.py
 +++ b/vllm/v1/engine/core_client.py
 @@ -10,7 +10,7 @@ from abc import ABC, abstractmethod
@@ -2360,7 +2360,7 @@ index 0b34bce49..6d5796056 100644
      async def get_supported_tasks_async(self) -> tuple[SupportedTask, ...]:
          return await self.call_utility_async("get_supported_tasks")
 diff --git a/vllm/v1/engine/logprobs.py b/vllm/v1/engine/logprobs.py
-index 23bb133ac..fe087d602 100644
+index 23bb133a..fe087d60 100644
 --- a/vllm/v1/engine/logprobs.py
 +++ b/vllm/v1/engine/logprobs.py
 @@ -355,8 +355,14 @@ class LogprobsProcessor:
@@ -2380,7 +2380,7 @@ index 23bb133ac..fe087d602 100644
              if len(sample_logprobs.logprobs) > num_tokens:
                  # Drop the rows of tokens trimmed at a stop string.
 diff --git a/vllm/v1/engine/output_processor.py b/vllm/v1/engine/output_processor.py
-index 2b0e762dd..ac6ab213a 100644
+index 2b0e762d..ac6ab213 100644
 --- a/vllm/v1/engine/output_processor.py
 +++ b/vllm/v1/engine/output_processor.py
 @@ -236,6 +236,7 @@ class RequestState:
@@ -2409,7 +2409,7 @@ index 2b0e762dd..ac6ab213a 100644
              request_error = None
              if (
 diff --git a/vllm/v1/metrics/loggers.py b/vllm/v1/metrics/loggers.py
-index 891b15964..08c93da7f 100644
+index 891b1596..08c93da7 100644
 --- a/vllm/v1/metrics/loggers.py
 +++ b/vllm/v1/metrics/loggers.py
 @@ -27,6 +27,7 @@ from vllm.v1.metrics.cache_hit_source import CacheHitSource
@@ -2529,7 +2529,7 @@ index 891b15964..08c93da7f 100644
                  self.kv_connector_prom.observe(
                      scheduler_stats.kv_connector_stats, engine_idx
 diff --git a/vllm/v1/metrics/stats.py b/vllm/v1/metrics/stats.py
-index f5b406c6a..2498fc740 100644
+index f5b406c6..2498fc74 100644
 --- a/vllm/v1/metrics/stats.py
 +++ b/vllm/v1/metrics/stats.py
 @@ -17,6 +17,7 @@ from vllm.v1.spec_decode.metrics import SpecDecodingStats
@@ -2617,7 +2617,7 @@ index f5b406c6a..2498fc740 100644
      ec_connector_stats: dict[str, Any] | None = None
  
 diff --git a/vllm/v1/outputs.py b/vllm/v1/outputs.py
-index 6795696f2..d36dea7bb 100644
+index 6795696f..d36dea7b 100644
 --- a/vllm/v1/outputs.py
 +++ b/vllm/v1/outputs.py
 @@ -5,7 +5,7 @@ from abc import ABC, abstractmethod
@@ -2644,7 +2644,7 @@ index 6795696f2..d36dea7bb 100644
      aux_dropped_objects: list[str] | None = None
  
 diff --git a/vllm/v1/request.py b/vllm/v1/request.py
-index 5019d52e1..4c4ad1a9e 100644
+index 5019d52e..4c4ad1a9 100644
 --- a/vllm/v1/request.py
 +++ b/vllm/v1/request.py
 @@ -238,6 +238,15 @@ class Request:
@@ -2664,7 +2664,7 @@ index 5019d52e1..4c4ad1a9e 100644
          # Prompt block hashes precomputed by the frontend; the hasher continues
          # from the first block they don't cover. Hidden from the cyclic GC: it
 diff --git a/vllm/v1/spec_decode/metrics.py b/vllm/v1/spec_decode/metrics.py
-index 2ee5117a6..5a1c351eb 100644
+index 2ee5117a..5a1c351e 100644
 --- a/vllm/v1/spec_decode/metrics.py
 +++ b/vllm/v1/spec_decode/metrics.py
 @@ -279,9 +279,16 @@ class SpecDecodingProm:
@@ -2714,7 +2714,7 @@ index 2ee5117a6..5a1c351eb 100644
              self.counter_spec_decode_num_accepted_tokens_per_pos.get(engine_idx, [])
          ):
 diff --git a/vllm/v1/structured_output/__init__.py b/vllm/v1/structured_output/__init__.py
-index 8f6537687..b539d1c50 100644
+index 8f653768..b539d1c5 100644
 --- a/vllm/v1/structured_output/__init__.py
 +++ b/vllm/v1/structured_output/__init__.py
 @@ -355,6 +355,7 @@ class StructuredOutputManager:
@@ -2801,7 +2801,7 @@ index 8f6537687..b539d1c50 100644
                  if state_advancements > 0:
                      grammar.rollback(state_advancements)
 diff --git a/vllm/v1/utils.py b/vllm/v1/utils.py
-index 8801d09e6..4845f32c9 100644
+index 8801d09e..4845f32c 100644
 --- a/vllm/v1/utils.py
 +++ b/vllm/v1/utils.py
 @@ -107,6 +107,86 @@ class ConstantList(Sequence[T]):

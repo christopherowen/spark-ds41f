@@ -1,8 +1,8 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Christopher Owen <3221756+christopherowen@users.noreply.github.com>
 Date: Sat, 5 Dec 2026 15:57:00 +0100
-Subject: [PATCH] Add config-driven idle-engine concurrent burst coalescing
- seam
+Subject: [PATCH 14/18] Add config-driven idle-engine concurrent burst
+ coalescing seam
 
 Delegate idle-engine concurrent request burst coalescing to
 spark_ds41.scheduler.burst (controlled by VLLM_IDLE_BURST_COALESCE_MS, default
@@ -27,7 +27,7 @@ Upstream status: Local API-server / EngineCore idle burst coalescing seam.
  6 files changed, 134 insertions(+), 7 deletions(-)
 
 diff --git a/vllm/entrypoints/openai/chat_completion/serving.py b/vllm/entrypoints/openai/chat_completion/serving.py
-index 3193adf71..ba16dd826 100644
+index 3193adf7..ba16dd82 100644
 --- a/vllm/entrypoints/openai/chat_completion/serving.py
 +++ b/vllm/entrypoints/openai/chat_completion/serving.py
 @@ -316,7 +316,28 @@ class OpenAIServingChat(GenerateBaseServing):
@@ -61,7 +61,7 @@ index 3193adf71..ba16dd826 100644
              return result
  
 diff --git a/vllm/entrypoints/openai/completion/serving.py b/vllm/entrypoints/openai/completion/serving.py
-index 548fc210c..f86d2df3c 100644
+index 548fc210..f86d2df3 100644
 --- a/vllm/entrypoints/openai/completion/serving.py
 +++ b/vllm/entrypoints/openai/completion/serving.py
 @@ -229,7 +229,28 @@ class OpenAIServingCompletion(GenerateBaseServing):
@@ -95,7 +95,7 @@ index 548fc210c..f86d2df3c 100644
              return result
  
 diff --git a/vllm/entrypoints/openai/responses/serving.py b/vllm/entrypoints/openai/responses/serving.py
-index b27526223..be9aeba49 100644
+index b2752622..be9aeba4 100644
 --- a/vllm/entrypoints/openai/responses/serving.py
 +++ b/vllm/entrypoints/openai/responses/serving.py
 @@ -351,10 +351,31 @@ class OpenAIServingResponses(GenerateBaseServing):
@@ -134,7 +134,7 @@ index b27526223..be9aeba49 100644
              return render_result
          messages = render_result.messages
 diff --git a/vllm/v1/engine/__init__.py b/vllm/v1/engine/__init__.py
-index 7c52d8c58..7dadf97ed 100644
+index 7c52d8c5..7dadf97e 100644
 --- a/vllm/v1/engine/__init__.py
 +++ b/vllm/v1/engine/__init__.py
 @@ -264,6 +264,7 @@ class EngineCoreRequest(
@@ -146,7 +146,7 @@ index 7c52d8c58..7dadf97ed 100644
      @property
      def params(self) -> SamplingParams | PoolingParams:
 diff --git a/vllm/v1/engine/core.py b/vllm/v1/engine/core.py
-index 3a18e51f7..1759688d6 100644
+index 3a18e51f..1759688d 100644
 --- a/vllm/v1/engine/core.py
 +++ b/vllm/v1/engine/core.py
 @@ -2058,6 +2058,9 @@ class EngineCoreProc(EngineCore):
@@ -213,7 +213,7 @@ index 3a18e51f7..1759688d6 100644
          if self._reported_idle and self.has_work():
              self._report_idle(False)
 diff --git a/vllm/v1/engine/core_client.py b/vllm/v1/engine/core_client.py
-index 6d5796056..b177fec7e 100644
+index 6d579605..b177fec7 100644
 --- a/vllm/v1/engine/core_client.py
 +++ b/vllm/v1/engine/core_client.py
 @@ -1411,8 +1411,38 @@ class AsyncMPClient(MPClient):
