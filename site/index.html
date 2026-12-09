@@ -830,6 +830,8 @@ __MANIFEST_DATA__
     const esc = v => v === null || v === undefined ? "" : String(v)
       .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
     const int = n => Math.round(n).toLocaleString("en-US");
+    // A rate to one decimal place, with a thousands separator: 1,015.5.
+    const rate = n => n.toLocaleString("en-US", { minimumFractionDigits: 1, maximumFractionDigits: 1 });
     const CARD = document.documentElement.classList.contains("og-mode");
     const still = CARD || (window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches);
     const WORDS = ["zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten",
@@ -845,10 +847,10 @@ __MANIFEST_DATA__
     const GATES = [
       ["Reference arithmetic", "DeepSeek's reference implementation, followed term for term: FP32 logits, an exact FP32 mHC projection, MoE partial sums rounded once."],
       ["Batch invariance", "At temperature 0, your answer does not depend on who else happens to be in the batch."],
-      ["A determinism gate", "Repeated runs must agree to the token and the logprob, and match the release before. Release 1120 passed 2-boot determinism and greedy parity across its verified topologies alongside 1107's 20-for-20 across five shapes."],
+      ["A determinism gate", "Repeated runs must agree to the token and the logprob, and match the release before. Release 1209's wide determinism run on the four-Spark ring had 0 token differences and 0 logprob differences, and its golden hashes are bit-identical to those of 1120 and 1126."],
       ["NaNs stay NaNs", "Kernels keep a NaN instead of clamping it into something plausible. Ten kernel families carry non-finite contract tests."],
       ["A fabric that fails loudly", "A collective that times out stops, and names the peer and the lane. There is no quiet fallback path to hide a bad cable."],
-      ["Quality, every promotion", "Release 1120: 12,023 release tests passed across 169 files and 5/5 live quality checks on all 12 shapes (building on 1107's RULER 26 of 26 from 4K to 256K, HumanEval+ 164 of 164, and 1h AgentX runs with zero errors)."],
+      ["Quality, every promotion", "Release 1209 passed its tool-call gate 80 of 80 with no derailments, and all 26 in-image gate tests of its new runtime package. It builds on 1120's 12,023 release tests across 169 files and 1107's RULER 26 of 26 from 4K to 256K, HumanEval+ 164 of 164, and 1h AgentX runs with zero errors."],
       ["The losing runs are kept", "More than 280 experiments live in the repository, each with its commands, its runs and its verdict, including the ones that lost."]
     ];
     const GAINERS = [
@@ -1129,19 +1131,19 @@ __MANIFEST_DATA__
         if (!split) CODE_TILE.remove();
         tiles.classList.toggle("five", !!split);
         $("#t-c1-k").textContent = split ? "One stream, prose" : "One stream";
-        tween($("#t-c1"), split ? split.prose.tps : one.output_tps, v => v.toFixed(1));
+        tween($("#t-c1"), split ? split.prose.tps : one.output_tps, rate);
         $("#t-c1-d").textContent = (split ? (isBench ? "decode, prose prompt" : "decode, prose prompts") : "decode, one conversation") + firstToken;
         if (split) {
-          tween($("#t-code", CODE_TILE), split.code.tps, v => v.toFixed(1));
+          tween($("#t-code", CODE_TILE), split.code.tps, rate);
           $("#t-code-d").textContent = isBench ? "decode, code prompt" : "decode, Python and SQL prompts";
         }
         const cnTile = $("#t-cn").closest(".tile");
         cnTile.style.visibility = run ? "" : "hidden";
         if (run) {
           $("#t-cn-k").textContent = isBench ? `${cap(word(top))} streams, prose` : `${cap(word(top))} streams`;
-          tween($("#t-cn"), run.output_tps, v => v.toFixed(1));
+          tween($("#t-cn"), run.output_tps, rate);
           $("#t-cn-d").textContent = isBench
-            ? (run.code_tps ? `shared-prefix bench · code ${run.code_tps.toFixed(1)} tok/s` : "shared-prefix release bench")
+            ? (run.code_tps ? `shared-prefix bench · code ${rate(run.code_tps)} tok/s` : "shared-prefix release bench")
             : "decode, combined output";
         }
         const pfs = rec.prefill || [];
@@ -1367,7 +1369,7 @@ __MANIFEST_DATA__
         title: "Decode throughput by release",
         sub: isBench ? "Prose tokens per second, counted from the first token (shared-prefix release bench), higher is better" : "Output tokens per second, higher is better",
         x: list.map(s => shortRel(s.release)), xTip: list.map(s => `${shortRel(s.release)} · ${s.date}`),
-        fmt: v => v.toFixed(1) + " tok/s",
+        fmt: v => rate(v) + " tok/s",
         series: decSeries
       });
       const seenSizes = [];
@@ -1392,7 +1394,7 @@ __MANIFEST_DATA__
       $("#th-cand").textContent = shortRel(cand.release);
       const rows = [];
       const push = (name, b, c, f, lower, note) => { if (b == null && c == null) return; rows.push([name, b == null ? "–" : f(b), c == null ? "–" : f(c), delta(b, c, lower), note || ""]); };
-      const f1 = v => v.toFixed(1), f2 = v => v.toFixed(2);
+      const f1 = rate, f2 = v => v.toFixed(2);
       const fmtPf = v => v < 100 ? f1(v) : int(v);
       if (isBench) {
         ["c32", "c16", "c8", "c4", "c2", "c1"].forEach(k => {
@@ -1510,12 +1512,12 @@ __MANIFEST_DATA__
       // share every engine step, so their total stays one figure for the mix.
       const one = suite && suite.runs.c1, split = one && one.tps_by_style;
       if (split) {
-        $("#og-c1").innerHTML = `${split.prose.tps.toFixed(1)}<i> / </i>${split.code.tps.toFixed(1)}`;
+        $("#og-c1").innerHTML = `${rate(split.prose.tps)}<i> / </i>${rate(split.code.tps)}`;
         $("#og-c1-k").textContent = "tok/s prose / code, 1 stream";
       } else {
-        $("#og-c1").textContent = one ? one.output_tps.toFixed(1) : "–";
+        $("#og-c1").textContent = one ? rate(one.output_tps) : "–";
       }
-      $("#og-cn").textContent = run ? run.output_tps.toFixed(1) : "–";
+      $("#og-cn").textContent = run ? rate(run.output_tps) : "–";
       $("#og-cn-k").textContent = `tok/s, ${top} streams`;
       const pf = suite && (suite.prefill || []).find(q => q.size === 131072);
       $("#og-pf-box").hidden = !pf;
