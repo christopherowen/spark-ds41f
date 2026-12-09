@@ -665,21 +665,34 @@ class RecipeTest(unittest.TestCase):
         self.assertEqual(sorted(p.name for p in (ROOT / "config").glob("cluster*.json")), ["cluster.json"])
 
     def test_all_switched_shapes_use_direct_fabric_profile(self):
-        """Every switched shape (tp2-switched through tp8-switched) uses sparknet's direct /
-        oneshot-switched profile (8 NCCL channels, 1 MiB NCCL buffers, cuMem off, 4 MiB
-        one-shot all-gather cap), strips ring-only controls, and declares the direct profile
-        explicitly on the switched base shapes."""
-        self.assertEqual(
-            self.recipe["shapes"]["tp4-switched"].get("environment"),
-            recipe.SWITCHED_DIRECT_ENV,
-            "tp4-switched",
-        )
-        for base_switched in ("tp2-switched", "tp3-switched"):
+        """Every switched shape (tp2-switched through tp8-switched) uses the switched RoCE
+        profile (8 NCCL channels, 2 MiB NCCL buffers, cuMem off, 4 MiB one-shot all-gather and
+        collective caps, NCCL 2.32.3 disabled-feature flags), strips ring-only controls, and
+        declares the switched profile explicitly on the switched base shapes."""
+        switched_base_env = {
+            "NCCL_BUFFSIZE": "2097152",
+            "NCCL_COLLNET_ENABLE": "0",
+            "NCCL_CUMEM_ENABLE": "0",
+            "NCCL_GIN_ENABLE": "0",
+            "NCCL_MAX_NCHANNELS": "8",
+            "NCCL_MNNVL_ENABLE": "0",
+            "NCCL_PAT_ENABLE": "0",
+            "NCCL_RMA_DISABLE": "1",
+            "NCCL_RUNTIME_CONNECT": "1",
+            "SPARKNET_ROCE_ALLGATHER_MAX_BYTES": "4194304",
+            "SPARKNET_ROCE_MAX_COLLECTIVE_BYTES": "4194304",
+        }
+        for base_switched in ("tp3-switched", "tp4-switched"):
             self.assertEqual(
                 self.recipe["shapes"][base_switched].get("environment"),
-                {**recipe.SWITCHED_DIRECT_ENV, "SPARKNET_ROCE_MAX_COLLECTIVE_BYTES": "4194304"},
+                switched_base_env,
                 base_switched,
             )
+        self.assertEqual(
+            self.recipe["shapes"]["tp2-switched"].get("environment"),
+            {**switched_base_env, "VLLM_DS41_EXPERT_GLOBAL_SLOTS": "9600"},
+            "tp2-switched",
+        )
         switched_shapes = (
             "tp2-switched",
             "tp3-switched",
@@ -689,6 +702,7 @@ class RecipeTest(unittest.TestCase):
             "tp7-switched",
             "tp8-switched",
         )
+        explicit_kept = set(switched_base_env)
         resolved_envs = {}
         for name in switched_shapes:
             resolved = recipe.resolve(self.recipe, name)
@@ -699,31 +713,43 @@ class RecipeTest(unittest.TestCase):
             )
             env = resolved["environment"]
             resolved_envs[name] = env
-            for key, value in recipe.SWITCHED_DIRECT_ENV.items():
+            for key, value in switched_base_env.items():
                 self.assertEqual(env[key], value, (name, key))
             for key in recipe.SWITCHED_STRIP_RING_KEYS:
-                if name in ("tp2-switched", "tp3-switched") and key == "SPARKNET_ROCE_MAX_COLLECTIVE_BYTES":
-                    self.assertEqual(env[key], "4194304", (name, key))
+                if key in explicit_kept:
+                    self.assertEqual(env[key], switched_base_env[key], (name, key))
                 else:
                     self.assertNotIn(key, env, (name, key))
-        # TP4..8 switched shapes render identical environments; TP3 differs only on carve-out,
-        # WO band, and the 4 MiB collective cap; TP2 further adds the io_uring expert-slot cache
-        # and its calibrated TP2 dead-row threshold (SPARK_DS41F_DSPARK_DEAD_ROWS_TAU=0.45).
         tp4_env = resolved_envs["tp4-switched"]
-        for name in ("tp5-switched", "tp6-switched", "tp7-switched", "tp8-switched"):
-            self.assertEqual(resolved_envs[name], tp4_env, name)
-        tp3_diff = {"SPARK_DS41F_DISPLAY_CARVEOUT_WEIGHTS", "VLLM_DS41_L2_PREFETCH_WO_BANDS",
-                    "SPARKNET_ROCE_MAX_COLLECTIVE_BYTES"}
+        self.assertEqual(resolved_envs["tp5-switched"], tp4_env, "tp5-switched")
+        for name in ("tp6-switched", "tp7-switched"):
+            self.assertEqual(
+                resolved_envs[name],
+                {**tp4_env, "VLLM_ROCE_AUX_EFFICIENCY_CORES": "1"},
+                name,
+            )
+        self.assertEqual(
+            resolved_envs["tp8-switched"],
+            {
+                **tp4_env,
+                "VLLM_ROCE_AUX_EFFICIENCY_CORES": "1",
+                "SPARKNET_ROCE_ALLREDUCE_DISPATCH_MAX_BYTES": "1048576",
+            },
+            "tp8-switched",
+        )
+        tp3_diff = {"SPARK_DS41F_DISPLAY_CARVEOUT_WEIGHTS", "VLLM_DS41_L2_PREFETCH_WO_BANDS"}
         self.assertEqual(
             {k: v for k, v in resolved_envs["tp3-switched"].items() if k not in tp3_diff},
             {k: v for k, v in tp4_env.items() if k not in tp3_diff},
         )
-        self.assertEqual(resolved_envs["tp2-switched"]["SPARK_DS41F_DSPARK_DEAD_ROWS_TAU"], "0.45")
+        self.assertEqual(resolved_envs["tp2-switched"]["SPARK_DS41F_DSPARK_DEAD_ROWS_TAU"], "0.30")
+        self.assertEqual(resolved_envs["tp2-switched"]["VLLM_USE_BREAKABLE_CUDAGRAPH"], "1")
+        tp2_diff = {"SPARK_DS41F_DSPARK_DEAD_ROWS_TAU", "VLLM_USE_BREAKABLE_CUDAGRAPH"}
         self.assertEqual(
             {k: v for k, v in resolved_envs["tp2-switched"].items()
-             if not k.startswith("VLLM_DS41_EXPERT_") and k != "SPARK_DS41F_DSPARK_DEAD_ROWS_TAU"},
+             if not k.startswith("VLLM_DS41_EXPERT_") and k not in tp2_diff},
             {k: v for k, v in resolved_envs["tp3-switched"].items()
-             if k != "SPARK_DS41F_DSPARK_DEAD_ROWS_TAU"},
+             if k not in tp2_diff},
         )
         # Mutating tp3-triangle's environment does not move tp3-switched's direct profile.
         mutated = json.loads(json.dumps(self.recipe))
@@ -735,7 +761,7 @@ class RecipeTest(unittest.TestCase):
             "NCCL_ALGO": "Ring",
         })
         tp3_sw_mut = recipe.resolve(mutated, "tp3-switched")["environment"]
-        for key, value in recipe.SWITCHED_DIRECT_ENV.items():
+        for key, value in switched_base_env.items():
             self.assertEqual(tp3_sw_mut[key], value, key)
         self.assertNotIn("NCCL_ALGO", tp3_sw_mut)
 

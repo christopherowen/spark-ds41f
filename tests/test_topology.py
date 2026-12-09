@@ -42,9 +42,14 @@ class TopologyTest(unittest.TestCase):
             expected.update(VLLM_HOST_IP=node["management_ip"], NCCL_IB_HCA="=" + ",".join(hcas),
                             SPARKNET_ROCE_PEER_HCAS=json.dumps(node["roce_peer_hcas"], separators=(",", ":")),
                             SPARKNET_ROCE_TOPOLOGY="direct")
-            if "roce_gid_index" in node:
-                expected.update(NCCL_IB_GID_INDEX=str(node["roce_gid_index"]),
-                                SPARKNET_ROCE_GID_INDEX=str(node["roce_gid_index"]))
+            if topology.gid_pinned(self.base):
+                if "roce_gid_index" in node:
+                    expected.update(NCCL_IB_GID_INDEX=str(node["roce_gid_index"]),
+                                    SPARKNET_ROCE_GID_INDEX=str(node["roce_gid_index"]))
+            elif "roce_subnets" in node:
+                expected["SPARKNET_ROCE_SUBNETS"] = json.dumps(
+                    dict(sorted(node["roce_subnets"].items())), separators=(",", ":")
+                )
             self.assertEqual(topology.node_environment(self.base, node), expected)
             command = spark.expected_command(self.base, node)
             self.assertEqual(command[:len(self.base["serve_args"])], self.base["serve_args"])
@@ -182,16 +187,20 @@ class TopologyTest(unittest.TestCase):
         [extra] = topology.gid_subnet_problems(node, output + "\nrocep1s0f0 2 RoCEv2 ::ffff:192.0.2.1 en0")
         self.assertIn("also has an IPv4 RoCE v2 GID outside 10.40.0.0/24 (192.0.2.1 at index 2); NCCL takes", extra)
         self.assertEqual(topology.gid_subnet_problems(node, "rocep1s0f0 missing\n" + "\n".join(lines[1:])), [])
-        # A configuration that pins a slot (here NCCL's, moved per node) must also find the GID there.
+        # By default the promoted ring finds GIDs by subnet address; a configuration
+        # that pins a slot (here NCCL's, moved per node) must also find the GID there.
+        self.assertFalse(topology.gid_pinned(self.ring))
+        pinned = copy.deepcopy(self.ring)
+        pinned["environment"]["NCCL_IB_GID_INDEX"] = "3"
         node["roce_gid_index"] = 4
-        self.assertTrue(topology.gid_pinned(self.ring))
-        self.assertEqual(spark.roce_gid_pins(self.ring, node), {4: ["NCCL_IB_GID_INDEX"]})
-        self.assertEqual(spark.roce_gid_findings(self.ring, node, output), [])
-        moved = spark.roce_gid_findings(self.ring, node, output.replace(" 4 RoCEv2", " 5 RoCEv2"))
+        self.assertTrue(topology.gid_pinned(pinned))
+        self.assertEqual(spark.roce_gid_pins(pinned, node), {4: ["NCCL_IB_GID_INDEX"]})
+        self.assertEqual(spark.roce_gid_findings(pinned, node, output), [])
+        moved = spark.roce_gid_findings(pinned, node, output.replace(" 4 RoCEv2", " 5 RoCEv2"))
         self.assertEqual(len(moved), len(node["roce_subnets"]))
         self.assertIn("dgx1: rocep1s0f0 GID index 4 (fixed by NCCL_IB_GID_INDEX) is empty; its IPv4 RoCE v2 GID is "
                       "at index 5; re-activate en0 with nmcli while nothing uses RDMA", moved)
-        missing = spark.roce_gid_findings(self.ring, node, "rocep1s0f0 missing\n" + "\n".join(lines[1:]))
+        missing = spark.roce_gid_findings(pinned, node, "rocep1s0f0 missing\n" + "\n".join(lines[1:]))
         self.assertEqual(missing, ["dgx1: RDMA device rocep1s0f0 is missing"])
 
     def test_probe_is_bounded_and_does_not_share_serving_ipc(self):

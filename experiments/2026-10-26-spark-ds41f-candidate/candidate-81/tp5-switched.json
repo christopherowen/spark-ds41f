@@ -1,7 +1,7 @@
 {
   "notes": "candidate-81 at tp5-switched: canonical vLLM de7cf7f8cb5d + 10 seam patches + packages/spark_ds41 + TileLang v0.1.16 (0013 ws mbarrier fix) + sparknet v0.6.0 (event-driven futex RoCE proxy) + NCCL v2.32.3-1",
   "extends": {
-    "config": "releases/spark-ds41f-1126/cluster.json",
+    "config": "releases/spark-ds41f-1209/cluster.json",
     "shape": "tp5-switched"
   },
   "set": {
@@ -14,52 +14,8 @@
         "local.spark-ds41f.tile_kernels.tree": "cb2fa41c8af290204c81c547ed678ebf957cca53",
         "local.spark-ds41f.sparknet.tree": "c30a397d4977cb7fa29860cfe3d8e8baacf871e9",
         "local.spark-ds41f.spark_ds41.tree": "f35e4da7cb03e8f4cd4a380158e8f59683e690ce457749a68bd2821cf79e4910"
-      },
-      "docker_run_args": [
-        "--network=host",
-        "--ipc=host",
-        "--gpus=all",
-        "--device=/dev/infiniband:/dev/infiniband:rwm",
-        "--cap-add=IPC_LOCK",
-        "--ulimit=memlock=-1:-1",
-        "--ulimit=stack=67108864:67108864",
-        "--ulimit=core=0",
-        "--security-opt=seccomp=unconfined",
-        "--security-opt=label=disable",
-        "--shm-size=16g",
-        "--memory=112g",
-        "--memory-swap=112g",
-        "--cpuset-cpus=0-9,15-19"
-      ]
+      }
     },
-    "upstreams_config": "experiments/2026-10-26-spark-ds41f-candidate/candidate-81/upstreams.lock.json",
-    "environment": {
-      "NCCL_COLLNET_ENABLE": "0",
-      "NCCL_GIN_ENABLE": "0",
-      "NCCL_MNNVL_ENABLE": "0",
-      "NCCL_PAT_ENABLE": "0",
-      "NCCL_RMA_DISABLE": "1",
-      "NCCL_RUNTIME_CONNECT": "1",
-      "SPARKNET_ROCE_HOST_WAKE": "1",
-      "SPARKNET_ROCE_MAX_COLLECTIVE_BYTES": "4194304",
-      "VLLM_SHARE_PYNCCL_COMMS": "1",
-      "VLLM_IDLE_BURST_COALESCE_MS": "20",
-      "VLLM_IDLE_BURST_QUIET_MS": "0.4",
-      "NCCL_PROXY_CPUSET": "0-4",
-      "SPARKNET_ROCE_PREFILL_POLL_BUSY": "1",
-      "SPARKNET_ROCE_IDLE_SPIN_MS": "25",
-      "NCCL_BUFFSIZE": "2097152"
-    },
-    "deployment": {
-      "branch": "candidate-81"
-    },
-    "speculative": {
-      "copy_drafts_max_drafts": 31,
-      "adaptive_verification_c1_concave": true
-    }
-  },
-  "unset": [
-    "environment.NCCL_IB_GID_INDEX",
-    "environment.NCCL_LL128_BUFFSIZE"
-  ]
+    "upstreams_config": "experiments/2026-10-26-spark-ds41f-candidate/candidate-81/upstreams.lock.json"
+  }
 }

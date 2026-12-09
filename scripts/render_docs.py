@@ -395,6 +395,14 @@ def _benchmark_shape(stem: str, ident: dict[str, Any]) -> str | None:
     nodes = len((ident.get("topology") or {}).get("nodes") or [])
     transport = ident.get("transport") or ""
     cfg = ident.get("cluster_config") or ""
+    if stem.endswith("-pp2tp2ring") or transport == "oneshot-pp2-ring4" or "pp2-tp2-ring" in cfg:
+        return "pp2-tp2-ring"
+    if stem.endswith("-pp2tp2switched") or "pp2-tp2-switched" in cfg:
+        return "pp2-tp2-switched"
+    if stem.endswith("-pp2tp3switched") or "pp2-tp3-switched" in cfg:
+        return "pp2-tp3-switched"
+    if stem.endswith("-pp2tp4switched") or "pp2-tp4-switched" in cfg:
+        return "pp2-tp4-switched"
     if transport == "local" or nodes == 1 or stem.endswith("-tp1"):
         return "tp1"
     if nodes == 2 or stem.endswith(("-direct2", "-switched2")):
@@ -419,7 +427,7 @@ def load_benchmark_file(path: Path) -> dict[str, Any]:
     data = json.loads(path.read_text())
     stem = path.stem
     m = re.match(
-        r"^(\d{4}-\d{2}-\d{2})-(?:karmic-kraken-)?(.+?)(?:-(tp1|direct2|switched[2-8]?|tp34k|tp3|tp4))?$",
+        r"^(\d{4}-\d{2}-\d{2})-(?:karmic-kraken-)?(.+?)(?:-(tp1|direct2|switched[2-8]?|tp34k|tp3|tp4|pp2tp2ring|pp2tp[234]switched))?$",
         stem,
     )
     date_str = m.group(1) if m else ""
@@ -534,7 +542,12 @@ def load_benchmark_file(path: Path) -> dict[str, Any]:
     }
 
 
-def _load_shape_memory(bench_ref: str | None, override_raw: dict[str, Any] | None = None) -> dict[str, Any] | None:
+def _load_shape_memory(
+    bench_ref: str | None,
+    override_raw: dict[str, Any] | None = None,
+    startup_guard_gib: float = 5.0,
+    steady_guard_gib: float = 3.0,
+) -> dict[str, Any] | None:
     if not bench_ref:
         return None
     if isinstance(override_raw, dict) and override_raw:
@@ -575,8 +588,8 @@ def _load_shape_memory(bench_ref: str | None, override_raw: dict[str, Any] | Non
         "worker_max_available_gib": worker_max,
         "cluster_min_available_gib": cluster_min,
         "max_swap_growth_gib": max_swap,
-        "headroom_above_startup_guard_gib": round(cluster_min - 5.0, 2),
-        "headroom_above_steady_guard_gib": round(cluster_min - 3.0, 2),
+        "headroom_above_startup_guard_gib": round(cluster_min - startup_guard_gib, 2),
+        "headroom_above_steady_guard_gib": round(cluster_min - steady_guard_gib, 2),
     }
 
 
@@ -647,9 +660,13 @@ def collect_manifest_data() -> dict[str, Any]:
                 "kv_cache_gib": _format_gib(int(entry["sizing"]["kv_cache_memory_bytes"])),
                 "prefix_cache_retention_interval": int(entry["sizing"]["prefix_cache_retention_interval"]),
                 "kv_capacity": kv,
+                "startup_memguard_gib": float(resolved["host"]["startup_memguard_gib"]),
+                "steady_memguard_gib": float(resolved["host"]["memguard_gib"]),
                 "memory": _load_shape_memory(
                     bench_ref,
                     (promoted_manifest.get("capacity", {}).get(shape_name) or {}).get("memory"),
+                    startup_guard_gib=float(resolved["host"]["startup_memguard_gib"]),
+                    steady_guard_gib=float(resolved["host"]["memguard_gib"]),
                 ),
                 "benchmark_reference": bench_ref,
                 "qualified_release": qualified_release,

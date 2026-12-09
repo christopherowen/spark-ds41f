@@ -1,0 +1,11 @@
+prepared vllm dir=.work/build/vllm-de7cf7f8cb5d-95bf9904/src/vllm HEAD=ebbddec2e825bbb16a92e1c04425d42d3c0741bc tree=8440162542860fbc756e51821c36ac2505eae4ed
+280 selected test files: {'gate': 184, 'periodic': 0, 'excluded': 96}; 0 problems
+..........................                                               [100%]
+=============================== warnings summary ===============================
+../usr/local/lib/python3.14/dist-packages/tilelang/language/eager/builder.py:1172: 14 warnings
+kernels/moe/test_expert_pool_fast_decode.py: 3 warnings
+  /usr/local/lib/python3.14/dist-packages/tilelang/language/eager/builder.py:1172: DeprecationWarning: Failing to pass a value to the 'type_params' parameter of 'typing._eval_type' is deprecated, as it leads to incorrect behaviour when calling typing._eval_type on a stringified annotation that references a PEP 695 type parameter. It will be disallowed in Python 3.15.
+    hints[name] = _eval_type(value, globalns=globalns, localns=localns)
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+26 passed, 17 warnings in 9.93s

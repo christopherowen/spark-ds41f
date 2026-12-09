@@ -1,0 +1,24 @@
+
+rows a step (window means; survival = accepted at k a draft, coverage = verified at k a draft)
+step     arm                                                                tokens requests   rows  yield  wasted  by position (survival/coverage)
+c1       c81-b1                                                              2.418     0.98   3.57  0.677    1.15  0:0.675/1.000 1:0.390/0.758 2:0.212/0.465 3:0.119/0.265 4:0.070/0.152 5:0.000/0.000 6:0.000/0.000 7:0.000/0.000 8:0.000/0.000 9:0.000/0.000 10:0.000/0.000 11:0.000/0.000 12:0.000/0.000 13:0.000/0.000 14:0.000/0.000 15:0.000/0.000 16:0.000/0.000 17:0.000/0.000 18:0.000/0.000 19:0.000/0.000 20:0.000/0.000 21:0.000/0.000 22:0.000/0.000 23:0.000/0.000 24:0.000/0.000 25:0.000/0.000 26:0.000/0.000 27:0.000/0.000 28:0.000/0.000 29:0.000/0.000 30:0.000/0.000 [cond/yield 0:0.675/0.675 1:0.578/0.514 2:0.545/0.456 3:0.562/0.450 4:0.586/0.460 5:0.001/0.500 6:1.000/0.500 7:1.000/0.500 8:1.000/0.500 9:1.000/0.500 10:1.000/0.500 11:1.000/0.500 12:1.000/0.500 13:1.000/0.500 14:1.000/0.500 15:1.000/0.500 16:0.000/0.000]
+c1       2026-11-20-spark-ds41f-1120-tp8-switched-single-stream (recorded)   2.430     0.98   3.57  0.681    1.14  0:0.682/1.000 1:0.400/0.766 2:0.213/0.462 3:0.115/0.258 4:0.067/0.149 5:0.000/0.000 6:0.000/0.000 7:0.000/0.000 8:0.000/0.000 9:0.000/0.000 10:0.000/0.000 11:0.000/0.000 12:0.000/0.000 13:0.000/0.000 14:0.000/0.000 15:0.000/0.000 [cond/yield 0:0.682/0.682 1:0.587/0.523 2:0.532/0.461 3:0.538/0.445 4:0.582/0.447]
+
+######## 2026-11-20-spark-ds41f-1120-tp8-switched-single-stream (recorded) -> c81-b1
+suite single-stream (7c59b27e8503): c61-r2 -> c81-tp8s
+
+== c1
+metric                       c61-r2     c81-tp8s   change    ±95%  verdict
+output tok/s                129.427      131.150   +1.33%   3.15%  same
+decode tok/s, paired        129.310      130.163   +1.83%   1.81%  better
+engine steps/s               53.293       54.260   +1.81%   1.21%  better
+output tokens/step            2.430        2.418   -0.46%   4.24%  same
+accepted/draft                1.476        1.466   -0.64%   6.82%  same
+TTFT p50 s                    0.078        0.079   +1.10%          same (no interval)
+TTFT p99 s                    0.095        0.090   -4.85%          better (no interval)
+TTFT, paired                  0.078        0.079   -0.00%   2.29%  same
+TPOT p50 ms                   7.691        7.638   -0.69%          same (no interval)
+TPOT p99 ms                   9.384        9.243   -1.51%          same (no interval)
+per-user tok/s p50          130.021      130.669   +0.50%          same (no interval)
+paired: 151 requests in both windows, each the same prompt on both builds; 5 streamed in as many chunks on both
+speculative log-tps: total +1.34% (1+tau -0.38%, steps/s +1.81%, reqs/step -0.08%; rows/step +0.16%, row yield -0.62%)

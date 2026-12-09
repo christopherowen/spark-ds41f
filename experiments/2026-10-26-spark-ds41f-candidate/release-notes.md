@@ -1,3 +1,60 @@
+# spark-ds41f-1209: release notes
+
+`spark-ds41f-1209` ([manifests/baselines/2026-12-09-spark-ds41f-1209.json](../../manifests/baselines/2026-12-09-spark-ds41f-1209.json),
+[releases/spark-ds41f-1209/](../../releases/spark-ds41f-1209/)) is `candidate-81`, promoted on 2026-12-09.
+The model is DeepSeek-V4.1-Flash-1017, DeepSeek's checkpoint, with native weights.
+
+It rebases the deployment from the 742-patch `local-inference-lab/vllm` integration tree onto canonical
+`vllm-project/vllm` `main` (`de7cf7f8cb5d`, `19` thin integration seam patches in
+[candidate-81/vllm/series](candidate-81/vllm/series); `patch_head` `ebbddec2`, `expected_tree` `84401625`)
+paired with the standalone [packages/spark_ds41/](../../packages/spark_ds41/) runtime wheel (`expected_tree`
+`f35e4da7`) on the official ARM64 `cu135-nightly` base (`sha256:9e55ab45...`: CUDA `13.5.37`, Python `3.14.10`,
+PyTorch `2.16`, CuTe DSL `4.8.0`), `TileLang v0.1.16` (`640fdcae3cd9`, `14` patches, `expected_tree` `272ad5ca`),
+`NCCL v2.32.3-1` (`12df1a11afad`, `4` patches, `expected_tree` `bae6b6ad`), and `dgx-spark-networking v0.6.0`
+with event-driven futex RoCE proxy parking and host wake-on-work (`2` patches, `expected_tree` `c30a397d`,
+`0.0` idle wakeups/s). Image `spark-ds41f:1209` (built from commit `a499057ecad6d1698390d622226e0c7b340c7fcf`
+as `spark-ds41f:candidate-81-r11`; `sha256:49905d5c7816d04eb372985303c10f96df9142a27fb04d09c7baf86f0034b882`
+across `dgx1..dgx4` and `sha256:45b637d40d57cca870ce3e05189c2d350221b7d5d3481994873df8c9d5685fac` with
+identical 6 source-tree labels across `spark-0009..spark-0016`).
+
+Fifteen of the sixteen configured topologies are freshly qualified on `spark-ds41f:1209` (`tp1`, `tp2-direct`,
+`tp2-switched`, `tp3-triangle`, `tp3-triangle-4k`, `tp3-switched`, `tp4-ring`, `tp4-switched`, `tp5-switched`,
+`tp6-switched`, `tp7-switched`, `tp8-switched`, `pp2-tp2-ring`, `pp2-tp2-switched`, and `pp2-tp3-switched`);
+8-node `pp2-tp4-switched` is configured in [config/cluster.json](../../config/cluster.json) and remains
+`--unqualified-shape` pending an AC power-cycle of `spark-0014` after a warm-reboot EC clock latch.
+
+## Highlights (`spark-ds41f-1209` vs `spark-ds41f-1126` / `spark-ds41f-1120`)
+
+- **`tp4-ring` ([manifests/suites/2026-12-09-spark-ds41f-1209-tp4](../../manifests/suites/2026-12-09-spark-ds41f-1209-tp4/) + `-c32` + [2026-12-09-spark-ds41f-1209-tp4.json](../../manifests/benchmarks/2026-12-09-spark-ds41f-1209-tp4.json)):**
+  - Engine decode grid (20 shapes): **`-2.22% ±0.10%`** (**better**).
+  - Single-stream `c1` paired decode: **`+0.68% ±0.12%`** (`90.06 tok/s`, **better**); sampled `c16` **`+0.79% ±0.77%`** (`277.28 tok/s`, **better**), `c1` **`+0.55% ±0.28%`** (`88.51 tok/s`, **better**), `c8` `+0.55%` (`same`); Poisson (`0.7 req/s`) paired decode **`+0.43%`** (**better**, `0.707 req/s` goodput).
+  - Closed-loop `c8` (`215.10 tok/s`, `-0.07%` paired, `same`) and `c16` (`282.14 tok/s`, `-0.30%` single-boot paired, inside the `0.43%` recorded `c16` A/A boot floor); source-text prefill `32K..1M` `9,702 / 10,221 / 10,227 / 10,043 / 9,671 tok/s` (within `0.15%..0.50%` of `1126`).
+  - `131K` prefill stalls (`stall-3 / 11 / 15`): decode step `p99` **`-3.23% / -3.38% / -3.87%`** (all **better**), prefill under decode **`+1.79% / +3.42% / +3.15%`** (`stall-11` and `stall-15` **better**).
+  - First `c32` Sonar release suite (`-c32`): `c24` **`330.81 tok/s`**, `c32` **`375.52 tok/s`** (`TTFT p50 0.548 s`), `c32-sampled` **`370.57 tok/s`**, `poisson-c32` (`1.0 req/s`) **`254.13 tok/s`** (`TTFT p50 0.343 s`, `p99 1.361 s`); matrix `bench` at `c32`: **`923.23` prose / `1,001.62` code `tok/s`**.
+  - Warm boot **`+67.9 s`** (vs `1126`'s `+78.5 s` and `1120`'s `+113–116 s`), `min MemAvailable 12.20–14.74 GiB`, `0.0 GiB` swap.
+  - Wide determinism (`--wide` and `--wide --no-logprobs`): **`0` token diffs, `0` logprob diffs**, bit-identical golden hashes to `1120` and `1126` (`18d619615e51` / `d65686498eb8` / `0a2dacdde6ff` / `12fd825767d2`).
+  - `tool_gate` (`T=0.0, 0.3`, stock + `deepseek-v4.1-flash-weightless`): **`80/80` strict PASS (`0` derailments)**.
+- **`tp3-triangle` ([manifests/suites/2026-12-09-spark-ds41f-1209-tp3](../../manifests/suites/2026-12-09-spark-ds41f-1209-tp3/)) & `tp3-triangle-4k` ([2026-12-09-spark-ds41f-1209-tp34k.json](../../manifests/benchmarks/2026-12-09-spark-ds41f-1209-tp34k.json)):**
+  - `tp3-triangle` vs `1126`: engine decode grid (15 shapes) **`-3.04% ±0.05%`** (**better**, `15/15` shapes faster); source-text prefill `32K / 131K / 262K / 524K / 1M` **`+2.68% / +1.82% / +1.88% / +1.94% / +1.96%`** (`7,523 / 7,720 / 7,685 / 7,542 / 7,259 tok/s`, all 5 **better**); `single-stream c1` **`+0.25% ±0.12%`** (`71.49 tok/s`, **better**); `sampled c1` **`+0.22% ±0.18%`** (**better**; `c8 +1.26%`, `c16 +0.44%` `same`); `stall-3 / 6 / 7` prefill under decode **`+3.60% / +4.64% / +4.99%`** (all 3 **better**) and `stall-6` short-request `TTFT p50` **`-36.01%`** (`0.905 s → 0.579 s`, **better**).
+  - `tp3-triangle-4k` (stock `4 KiB` pages without Memory Saver): `prose c1..c8` `63.01 / 117.91 / 221.47 / 388.01 tok/s`, `code c8` `465.63 tok/s`, prefill `32K / 131K / 262K` **`8,535 / 8,560 / 8,498 tok/s`**, `min MemAvailable 8.35–10.24 GiB`, `0.0 GiB` swap.
+- **Switched `TP3..TP8` qualification ([2026-12-09-spark-ds41f-1209-tp4-switched](../../manifests/suites/2026-12-09-spark-ds41f-1209-tp4-switched/), [2026-12-09-spark-ds41f-1209-tp8-switched](../../manifests/suites/2026-12-09-spark-ds41f-1209-tp8-switched/), and `switched{3,5,6,7,8}.json`):**
+  - **`tp4-switched` vs `1120`:** grid **`-4.64% ±0.12%`** (**better**), `single-stream c1` **`+1.45%`** (`90.13 tok/s`, **better**), `sampled c1` **`+1.65%`** (`88.74 tok/s`, **better**), `c8` **`+0.52%`** (`214.37 tok/s`, **better**; `c16` `281.38 tok/s` `same`), Poisson **`+1.82%`** (`+3.41%` goodput), prefill `32K..1M` **`+3.64%..+6.36%`** (`9,917..10,507..9,900 tok/s`, all 5 **better**), `stall-3/11/15` `p99` **`-6.34%..-8.65%`** (all 3 **better**), `c32` suite **`373.63 tok/s`**, matrix `bench` `c32` **`928.33` prose / `1,000.29` code `tok/s`**, `min MemAvailable 9.71–12.33 GiB`.
+  - **`tp8-switched` vs `1120`:** grid **`-3.85% ±0.09%`** (**better**), `c16` **`+0.83%`** (`398.70 tok/s`, **better**), `c8` **`+1.21%`** (`316.54 tok/s`, **better**), `single-stream c1` **`+1.83%`** (`131.15 tok/s`, **better**), `sampled c16 / c8` **`+1.16% / +1.53%`** (`391.99 / 311.48 tok/s`, **better**), Poisson **`+3.31%`** (`TTFT p50 -5.23%`, **better**), prefill `32K..1M` **`+5.77%..+7.34%`** (`12,529 / 13,171 / 13,166 / 12,994 / 12,673 tok/s`, all 5 **better**), `stall-3/11/15` `p99` **`-7.68%..-10.03%`** (all 3 **better**) and `stall-11` `TTFT p50` **`-34.75%`** (`0.990 s`), `c32` suite **`528.11 tok/s`** (`517.99` sampled), matrix `bench` `c32` **`1,033.38` prose / `1,149.87` code `tok/s`**, `min MemAvailable 8.52–11.12 GiB`.
+  - **Uneven `tp5 / tp6 / tp7-switched` & `tp3-switched`:** zero-shard/zero-tail MoE elimination, `0`-head attention skip, water-filling shard placement, and Cluster-0 efficiency-core parking (`VLLM_ROCE_AUX_EFFICIENCY_CORES=1` on `tp6..tp8`) deliver `prose / code c32` **`940.2 / 1,043.4 tok/s`** (`1M` prefill **`10,873 tok/s`**, `24.0 GiB` KV) on `tp5-switched`, **`937.9 / 1,077.1 tok/s`** (`1M` prefill **`11,115 tok/s`**, `9.50 GiB` KV, device Engram) on `tp6-switched`, **`891.0 / 1,023.2 tok/s`** (`1M` prefill **`11,290 tok/s`**, `16.0 GiB` KV, device Engram) on `tp7-switched`, and `prose / code c16` **`621.9 / 716.2 tok/s`** (`1M` prefill **`7,099 tok/s`**) on `tp3-switched`.
+- **Unified `GlobalExpertSlotPool` & graphed DSpark offload on `tp1`, `tp2-direct`, and `tp2-switched`:**
+  - **`tp1` ([2026-12-09-spark-ds41f-1209-tp1.json](../../manifests/benchmarks/2026-12-09-spark-ds41f-1209-tp1.json)):** `5,120`-slot global target pool + `96`-slot graphed DSpark offload (`--memory=118g`, `3.00 GiB` KV = `11.42x` `256K` contexts): `prose c1 / c2 / c4` **`13.48 / 26.04 / 50.39 tok/s`** and `code c4` **`52.66 tok/s`** (**`+45%..+85%`** over `1126`), unlocking full `32K..131K` single-node prefill at **`2,467..2,740 tok/s`** (`min MemAvailable 4.01 GiB`, `0.0 GiB` swap).
+  - **`tp2-direct` ([2026-12-09-spark-ds41f-1209-direct2.json](../../manifests/benchmarks/2026-12-09-spark-ds41f-1209-direct2.json)) & `tp2-switched` ([2026-12-09-spark-ds41f-1209-switched2.json](../../manifests/benchmarks/2026-12-09-spark-ds41f-1209-switched2.json)):** `10,120` (`tp2-direct`) and `9,600` (`tp2-switched`) target slots/rank + `100%` resident DSpark experts deliver `prose / code c4` **`126.88 / 145.14 tok/s`** (**`+36.6%..+53.9%`** over `1126`, `131K` prefill `4,885 tok/s`) on `tp2-direct` and **`114.79 / 131.84 tok/s`** (**`+114%`** over `1120`, `131K` prefill `2,758 tok/s`) on `tp2-switched`.
+- **Pipeline-parallel `PP=2` across switchless and switched fabrics (`pp2-tp2-ring`, `pp2-tp2-switched`, `pp2-tp3-switched`):**
+  - **`pp2-tp2-ring` ([2026-12-09-spark-ds41f-1209-pp2tp2ring.json](../../manifests/benchmarks/2026-12-09-spark-ds41f-1209-pp2tp2ring.json)):** `24.0 GiB` KV (`27.66M` tokens = `26.38x` `1M` contexts), `prose / code c16` **`507.30 / 550.07 tok/s`** (**`+17.1%..+22.4%`** over `1126`), `prose / code c32` **`641.08 / 695.02 tok/s`**, `32K..1M` prefill **`6,239..6,539..6,116 tok/s`**, `min MemAvailable 9.56–13.07 GiB`.
+  - **`pp2-tp2-switched` (new qualified shape, [2026-12-09-spark-ds41f-1209-pp2tp2switched.json](../../manifests/benchmarks/2026-12-09-spark-ds41f-1209-pp2tp2switched.json)):** `prose / code c32` **`631.87 / 674.50 tok/s`**, `32K..524K` prefill **`6,360..6,584..6,398 tok/s`**, `min MemAvailable 8.03–11.18 GiB`.
+  - **`pp2-tp3-switched` (new qualified shape on 6 unlatched Spaceport nodes `spark-0009..0012, 0015, 0016`, [2026-12-09-spark-ds41f-1209-pp2tp3switched.json](../../manifests/benchmarks/2026-12-09-spark-ds41f-1209-pp2tp3switched.json)):** `24.0 GiB` KV (`27.17M` tokens = `25.91x` `1M` contexts), `prose c1..c32` **`61.0 / 111.5 / 203.6 / 353.3 / 615.5 / 802.3 tok/s`**, `code c1..c32` **`77.1 / 141.7 / 249.8 / 448.8 / 754.0 / 975.8 tok/s`**, `32K..1M` prefill **`8,409 / 8,766 / 8,697 / 8,516 / 8,176 tok/s`**, `min MemAvailable 29.21–31.23 GiB`, `0.0 GiB` swap.
+- **Runtime resilience, pure-TileLang execution, & release gates:**
+  - Pure-TileLang serving runtime (`0` active Triton or CuTe kernels, `0` eager `cutlass`/`flashinfer`/`triton` startup imports), bank-conflict-free `indexer_score_v41` (`REG:144 STACK:0`), coalesced V2 per-step decode overhead, and upfront pre-sized Order-13 contiguous CUDA pools across all 16 shapes.
+  - Numerical blast-radius containment: warp-wide non-finite router quarantine (replacing device-wide `T.device_assert` context poisoning) and `SinkOutcome.CORRUPTED` single-request quarantine without prefix-cache pollution.
+  - `release_tests.py check`: `280` selected files (`184` gate, `0` periodic, `96` excluded, `0` problems) + `26/26` new `packages/spark_ds41` in-image gate tests passed (`dgx4`), plus full Linux repository unit suite (`dgx1`).
+
+---
+
 # spark-ds41f-1126: release notes
 
 `spark-ds41f-1126` ([manifests/baselines/2026-11-26-spark-ds41f-1126.json](../../manifests/baselines/2026-11-26-spark-ds41f-1126.json),

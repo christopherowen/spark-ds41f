@@ -137,8 +137,11 @@ class ReferenceShapeTest(unittest.TestCase):
                 self.assertIn(relative.parent.as_posix(), ("manifests/benchmarks", "manifests/suites"))
                 # A reference is a baseline's release run of the shape: the promoted baseline's,
                 # or an earlier one's when the shape's path did not change (r6v's TP3 path is r6u's).
-                baseline = relative.stem.rsplit("-", 1)[0]
-                self.assertTrue((ROOT / "manifests" / "baselines" / f"{baseline}.json").is_file(), baseline)
+                baselines = [p.stem for p in (ROOT / "manifests" / "baselines").glob("*.json")]
+                self.assertTrue(
+                    any(relative.stem == b or relative.stem.startswith(f"{b}-") for b in baselines),
+                    relative.stem,
+                )
                 identity = spark.reference_identity(reference)
                 self.assertEqual(
                     spark.shape_differences(spark.profile_shape(cluster, nodes), spark.bench_shape(identity)),

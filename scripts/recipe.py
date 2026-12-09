@@ -103,12 +103,17 @@ LOCAL_STRIP_FABRIC_KEYS = (
     "SPARKNET_ROCE_ALLREDUCE_DISPATCH_MAX_BYTES",
     "SPARKNET_ROCE_PROXY_CPU",
     "SPARKNET_ROCE_TIMEOUT_MS",
+    "SPARKNET_ROCE_HOST_WAKE",
+    "SPARKNET_ROCE_PREFILL_POLL_BUSY",
+    "SPARKNET_ROCE_IDLE_SPIN_MS",
     "SPARKNET_ROCE_PP_PEER_HCAS",
     "SPARKNET_ROCE_PP_HCA",
     "SPARKNET_ROCE_PP_SLOT_BYTES",
     "SPARKNET_ROCE_PP_PACK_BYTES",
     "SPARKNET_ROCE_PP_TIMEOUT_MS",
     "SPARKNET_ROCE_PP_PROXY_CPU",
+    "VLLM_SHARE_PYNCCL_COMMS",
+    "NCCL_PROXY_CPUSET",
 )
 # sparknet's direct / oneshot-switched fabric settings (replacing tp4-ring's 4-channel ring values).
 SWITCHED_DIRECT_ENV = {
@@ -608,6 +613,7 @@ def values(recipe: dict, shape: dict) -> dict[str, str]:
         "drafts": drafts,
         "engram_on_disk": str(on_disk).lower(),
         "engram_table_memory": "disk" if on_disk else "device",
+        "renderer_num_workers": sizing.get("renderer_num_workers", 8),
     }
     return {key: str(value) for key, value in {**sizing, **derived}.items()}
 
@@ -627,20 +633,33 @@ def resolve(recipe: dict, name: str) -> dict:
     _with_pipeline_parallel(cluster, int(fill["pipeline_parallel_size"]), int(fill["nnodes"]))
     _with_engram_on_disk(cluster, engram_on_disk(recipe, shape))
     _with_speculative(cluster, shape)
-    cluster["environment"] = {**recipe["environment"], **shape.get("environment", {})}
-    overlap = set(recipe["environment"]) & set(shape.get("environment", {}))
+    shape_env = shape.get("environment", {})
+    overlap = set(recipe["environment"]) & set(shape_env)
     if overlap:
         raise SystemExit(f"shape {name} repeats shared environment {', '.join(sorted(overlap))}")
+    cluster["environment"] = {
+        k: v for k, v in {**recipe["environment"], **shape_env}.items() if v is not None
+    }
     if int(fill["pipeline_parallel_size"]) > 1:
         cluster["environment"].pop("VLLM_LATE_ADMISSION_LAYER", None)
     cluster["fabric"] = shape["fabric"]
+    memory_gib = shape["sizing"].get("memory_gib")
+    if memory_gib is not None:
+        docker_args = cluster.get("container", {}).get("docker_run_args")
+        if isinstance(docker_args, list):
+            cluster["container"]["docker_run_args"] = [
+                f"--memory={memory_gib}g" if arg.startswith("--memory=") else
+                f"--memory-swap={memory_gib}g" if arg.startswith("--memory-swap=") else arg
+                for arg in docker_args
+            ]
     if isinstance(shape.get("fabric"), dict) and shape["fabric"].get("transport") == "oneshot-pp2-ring4":
         cluster["environment"].pop("NCCL_SWITCHLESS_BIDIRECTIONAL", None)
     if isinstance(shape.get("fabric"), dict) and shape["fabric"].get("transport") == "local":
         docker_args = cluster.get("container", {}).get("docker_run_args")
         if isinstance(docker_args, list):
             cluster["container"]["docker_run_args"] = [
-                arg for arg in docker_args if arg != "--device=/dev/infiniband:/dev/infiniband:rwm"
+                "--cpuset-cpus=5-9,15-19" if arg == "--cpuset-cpus=0-9,15-19" else arg
+                for arg in docker_args if arg != "--device=/dev/infiniband:/dev/infiniband:rwm"
             ]
         for key in LOCAL_STRIP_FABRIC_KEYS:
             cluster["environment"].pop(key, None)

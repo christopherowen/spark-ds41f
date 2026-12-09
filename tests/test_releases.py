@@ -147,10 +147,11 @@ class ReleaseTest(unittest.TestCase):
         )
         for s in data["shapes"]:
             if s["benchmark_reference"]:
+                steady_guard = float(s.get("steady_memguard_gib", 3.0))
                 self.assertIsNotNone(s["memory"], s["name"])
-                self.assertGreater(s["memory"]["head_min_available_gib"], 5.0, s["name"])
-                self.assertGreater(s["memory"]["worker_min_available_gib"], 5.0, s["name"])
-                self.assertGreater(s["memory"]["headroom_above_startup_guard_gib"], 0.0, s["name"])
+                self.assertGreater(s["memory"]["head_min_available_gib"], steady_guard + 1.0, s["name"])
+                self.assertGreater(s["memory"]["worker_min_available_gib"], steady_guard + 1.0, s["name"])
+                self.assertGreater(s["memory"]["headroom_above_steady_guard_gib"], 1.0, s["name"])
                 self.assertEqual(s["memory"]["max_swap_growth_gib"], 0.0, s["name"])
             else:
                 self.assertIsNone(s["memory"], s["name"])

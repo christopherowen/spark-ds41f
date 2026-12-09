@@ -39,7 +39,7 @@ def fixture(count=4, shape='tp4-ring'):
         suffix = '1' if rank < 2 else '0'
         rails = [f'rocep1s0f{suffix}', f'roceP2p1s0f{suffix}']
         nodes['nodes'].append(dict(name=name, rank=rank, head=rank == 0,
-            management_ip=f'192.0.2.{11+rank}', roce_gid_index=3,
+            management_ip=f'192.0.2.{11+rank}',
             management_interface='ens1f1np1' if rank < 2 else 'ens1f0np0',
             roce_hcas=rails, roce_subnets=dict(zip(rails, ['10.50.1.0/24', '10.50.2.0/24']))))
     return cluster, nodes
@@ -141,7 +141,7 @@ class SwitchedTopologyTest(unittest.TestCase):
                 for node in nodes['nodes']:
                     env = spark.expected_environment(shape_cluster, node)
                     self.assertEqual(env['SPARKNET_ROCE_TOPOLOGY'], 'direct')
-                    self.assertEqual(env['NCCL_BUFFSIZE'], '1048576')
+                    self.assertEqual(env['NCCL_BUFFSIZE'], '2097152')
                     self.assertEqual(env['NCCL_CUMEM_ENABLE'], '0')
                     self.assertEqual(env['NCCL_MAX_NCHANNELS'], '8')
                     self.assertEqual(env['SPARKNET_ROCE_ALLGATHER_MAX_BYTES'], '4194304')

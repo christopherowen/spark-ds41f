@@ -1,0 +1,116 @@
+{
+ "cooling": [
+  {
+   "node": "spark-0009",
+   "start_c": 63.7,
+   "cooled": true,
+   "seconds": 200.6,
+   "final_c": 48.8,
+   "fan_floor": null,
+   "restored": null
+  },
+  {
+   "node": "spark-0010",
+   "start_c": 63.8,
+   "cooled": true,
+   "seconds": 200.6,
+   "final_c": 48.8,
+   "fan_floor": null,
+   "restored": null
+  },
+  {
+   "node": "spark-0011",
+   "start_c": 62.4,
+   "cooled": true,
+   "seconds": 200.6,
+   "final_c": 48.8,
+   "fan_floor": null,
+   "restored": null
+  },
+  {
+   "node": "spark-0012",
+   "start_c": 60.8,
+   "cooled": true,
+   "seconds": 200.6,
+   "final_c": 47.8,
+   "fan_floor": null,
+   "restored": null
+  }
+ ],
+ "fan_curve": [
+  {
+   "node": "spark-0009",
+   "service": "absent",
+   "started": false
+  },
+  {
+   "node": "spark-0010",
+   "service": "absent",
+   "started": false
+  },
+  {
+   "node": "spark-0011",
+   "service": "absent",
+   "started": false
+  },
+  {
+   "node": "spark-0012",
+   "service": "absent",
+   "started": false
+  }
+ ],
+ "fan_stop_failures": [],
+ "thermal": {
+  "spark-0009": {
+   "max_gpu_c": 79.0,
+   "min_headroom_c": 10.0,
+   "max_system_c": 88.0,
+   "max_power_w": 73.71,
+   "thermal_slowdown_ms": 0.0,
+   "power_cap_ms": 0.0
+  },
+  "spark-0010": {
+   "max_gpu_c": 82.0,
+   "min_headroom_c": 8.0,
+   "max_system_c": 88.5,
+   "max_power_w": 75.71,
+   "thermal_slowdown_ms": 20.0,
+   "power_cap_ms": 0.0
+  },
+  "spark-0011": {
+   "max_gpu_c": 80.0,
+   "min_headroom_c": 8.0,
+   "max_system_c": 86.3,
+   "max_power_w": 76.15,
+   "thermal_slowdown_ms": 0.0,
+   "power_cap_ms": 0.0
+  },
+  "spark-0012": {
+   "max_gpu_c": 77.0,
+   "min_headroom_c": 10.0,
+   "max_system_c": 84.8,
+   "max_power_w": 74.61,
+   "thermal_slowdown_ms": 0.0,
+   "power_cap_ms": 0.0
+  }
+ },
+ "memory": {
+  "spark-0009": {
+   "min_available_gib": 9.72,
+   "swap_growth_gib": 0.0
+  },
+  "spark-0010": {
+   "min_available_gib": 12.22,
+   "swap_growth_gib": 0.0
+  },
+  "spark-0011": {
+   "min_available_gib": 11.14,
+   "swap_growth_gib": 0.0
+  },
+  "spark-0012": {
+   "min_available_gib": 12.05,
+   "swap_growth_gib": 0.0
+  }
+ },
+ "halted": null
+}

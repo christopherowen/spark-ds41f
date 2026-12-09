@@ -1,0 +1,298 @@
+{
+  "schema_version": 1,
+  "status": "promoted-baseline",
+  "captured_at": "20261209T062500Z",
+  "container_name": "spark-ds41f",
+  "shape": "tp4-ring",
+  "image_tag": "spark-ds41f:1209",
+  "image_id": "sha256:49905d5c7816d04eb372985303c10f96df9142a27fb04d09c7baf86f0034b882",
+  "nodes": {
+    "dgx1": {
+      "image_id": "sha256:49905d5c7816d04eb372985303c10f96df9142a27fb04d09c7baf86f0034b882",
+      "role": "api-head-rank-0"
+    },
+    "dgx2": {
+      "image_id": "sha256:49905d5c7816d04eb372985303c10f96df9142a27fb04d09c7baf86f0034b882",
+      "role": "headless-rank-1"
+    },
+    "dgx3": {
+      "image_id": "sha256:49905d5c7816d04eb372985303c10f96df9142a27fb04d09c7baf86f0034b882",
+      "role": "headless-rank-2"
+    },
+    "dgx4": {
+      "image_id": "sha256:49905d5c7816d04eb372985303c10f96df9142a27fb04d09c7baf86f0034b882",
+      "role": "headless-rank-3"
+    }
+  },
+  "source_identity": {
+    "vllm_repository": "https://github.com/vllm-project/vllm",
+    "vllm_ref": "refs/heads/main",
+    "vllm_revision": "de7cf7f8cb5dc47d2e65207e0fabbe2c8f0d73b3",
+    "vllm_patch_head": "ebbddec2e825bbb16a92e1c04425d42d3c0741bc",
+    "vllm_tree": "8440162542860fbc756e51821c36ac2505eae4ed",
+    "spark_ds41_path": "packages/spark_ds41",
+    "spark_ds41_version": "0.1.0",
+    "spark_ds41_tree": "f35e4da7cb03e8f4cd4a380158e8f59683e690ce457749a68bd2821cf79e4910",
+    "nccl_repository": "https://github.com/NVIDIA/nccl",
+    "nccl_ref": "refs/tags/v2.32.3-1",
+    "nccl_revision": "12df1a11afad322be5a204a2db890161cbf8131d",
+    "nccl_patch_head": "cf042e6608b67dde9f22d5893879a54b33639c03",
+    "nccl_tree": "bae6b6ad4d6c885814fc36115821dbd5232c4217",
+    "runtime_base_image": "docker.io/vllm/vllm-openai@sha256:9e55ab450cb96488964eff0dbfbe366675e5a93599e54950e408f3209e13005d",
+    "cuda_toolkit_version": "13.5.37",
+    "cutlass_dsl_version": "4.8.0",
+    "flashinfer_version": "0.7.4",
+    "image_build_deployment_commit": "a499057ecad6d1698390d622226e0c7b340c7fcf",
+    "model_revision": "1bae0e1088993b9b82de08f59de5be5a34e42170",
+    "image_build_recipe": "bin/spark build (docker/Dockerfile, runtime-core-canonical stage, CUDA 13.5.37)",
+    "tilelang_repository": "https://github.com/tile-ai/tilelang",
+    "tilelang_ref": "refs/tags/v0.1.16",
+    "tilelang_revision": "640fdcae3cd93620e5fcf98d36ee0ef7e17ae1f1",
+    "tilelang_patch_head": "04c7647a40f100074d48f6926c676f8d1e6b58fd",
+    "tilelang_tree": "272ad5cae8234df9ceaacb93f93c8fb575510c34",
+    "tilelang_version": "0.1.16+snapshot.b3c346747ec63de0886d906edb2b761e77de68b9",
+    "tile_kernels_repository": "https://github.com/deepseek-ai/TileKernels",
+    "tile_kernels_ref": "main",
+    "tile_kernels_revision": "66258df6175d2f630ffecb04c5ab66bff8a2ae6a",
+    "tile_kernels_patch_head": "edfa64d018bc64006fcb07c95c32fa196363c0ae",
+    "tile_kernels_tree": "cb2fa41c8af290204c81c547ed678ebf957cca53",
+    "tile_kernels_version": "2.0.0",
+    "sparknet_repository": "https://github.com/christopherowen/dgx-spark-networking",
+    "sparknet_ref": "refs/tags/v0.6.0",
+    "sparknet_revision": "b01f350d061a6434c2186df73fa568ab4a9e4aa0",
+    "sparknet_patch_head": "b969994b21348c1326de2d0878e32d564593fbf3",
+    "sparknet_tree": "c30a397d4977cb7fa29860cfe3d8e8baacf871e9",
+    "sparknet_version": "0.6.0",
+    "model_repository": "deepseek-ai/DeepSeek-V4.1-Flash-1017"
+  },
+  "runtime_choices": {
+    "kernel_backend": "tilelang: pure-TileLang runtime in packages/spark_ds41 (0 active Triton or CuTe serving kernels, 0 eager cutlass/flashinfer/triton startup imports); every serving kernel is TileLang except NCCL and rare-path ATen copies, with VLLM_PLUGINS empty",
+    "speculative": "DSpark, 5 tokens, draft TP equal to TP (TP 1..8), greedy drafting with block verification; calibrated IRLS/piecewise adaptive verification across TP4..TP8 (row_cost=0.035, c1_concave, copy_drafts_max_drafts=31), TP3 (row_cost=0.049 piecewise), PP=2 (async zero-sync row_cost=0.25, VLLM_SINK_REJECTION=1), TP2 (row_cost=0.12, c1_concave, DEAD_ROWS_TAU=0.30, copy_drafts_max_drafts=15), and TP1 (row_cost=0.25, c1_concave, DEAD_ROWS_TAU=0.45, copy_drafts_max_drafts=15, graphed 96-slot DSpark offload)",
+    "cudagraph": "FULL_AND_PIECEWISE, capture sizes 1-192 (32 seats, ladder to 192 rows) on tp4-ring, tp4..8-switched, and pp2-tp*; 1-96 (16 seats) on tp3-triangle and tp3-switched; 1-48 (8 seats) on tp3-triangle-4k; breakable PIECEWISE 1-24 (4 seats) + FULL DSpark draft/context KV graphs on tp2-* and tp1",
+    "max_num_batched_tokens": "16384 on tp4-ring, tp4-switched, and pp2-tp2-*; 24576 on tp6-switched and pp2-tp3-switched; 32768 on tp5/tp7/tp8-switched and pp2-tp4-switched; 6144 on tp3-triangle and tp3-switched; 8192 on tp2-direct, tp2-switched, and tp1; 4096 on tp3-triangle-4k",
+    "memguards_gib": {
+      "startup": "5 (3 on tp1 and tp2-*)",
+      "steady": "3 (2 on tp1 and tp2-*)"
+    },
+    "flashinfer_autotune": "disabled (--no-enable-flashinfer-autotune); official cu135-nightly ARM64 CUDA 13.5.37 runtime base",
+    "engram_projection": "sharded across ranks (projection_tp, padded to 25632 rows)",
+    "engram_rows": "Clock-Pro shielded direct native reader with disk tables on TP1..TP5 and PP2, and device-resident tables on tp6..tp8-switched",
+    "compile_cache": "/cache/spark-ds41f/jit/vllm",
+    "multimodal": "row-parallel TileLang vision tower with multi-image packing and fast multimodal prefix caching; default 67 images per request (--limit-mm-per-prompt '{\"image\":67}'), --enable-per-request-metrics, and --renderer-num-workers 8 (2 on tp1 and tp2-*)",
+    "host_sysctl": "vm.watermark_boost_factor=0 on every node",
+    "l2_prefetch": "on: side-stream per-type L2 prefetch schedule (VLLM_L2_PREFETCH_KERNELS=tilelang, 12/12/15 MB budgets, band override 17-32=10 on TP4..8 and 17-32=12 on TP1..TP3) with SM-wave MoE down PDL preload (LATE_TRIGGER_WAVES=28) and dead-segment skip on uneven TP",
+    "nccl": "2.32.3-1 rebuilt for SM121 with IB fence and switchless ring patches; TP3 triangle runs 6-channel bidirectional 8 MiB Ring",
+    "chat_template_defaults": "none: thinking is the default when a request names neither key; token-provenance DSML, prompt hygiene (no empty <think></think> blocks), headless parameter recovery, and forced-tool provenance",
+    "prefill": "sequence-parallel above one-shot RoCE all-reduce; 64k chunked globaltimer-paced L2 prefetch, sliced SP Engram row exchange pipeline, SP routing mask cache, and uneven-TP zero-head/zero-shard fast skip",
+    "host": "cpuset-isolated RoCE proxy (0-4) and X925 serving clusters (5-9, 15-19; 5-9,15-19 on local tp1), opt-in Cluster-0 efficiency-core parking (VLLM_ROCE_AUX_EFFICIENCY_CORES=1 on tp6..tp8-switched), idle burst coalescing (20 ms / 0.4 ms), and fast subchunk tokenizer/detokenizer path",
+    "cutlass_dsl": "4.8.0 (native in cu135-nightly base image)",
+    "jit_caches": "driver PTX JIT cache (CUDA_CACHE_PATH, 4 GiB), TileLang v0.1.16 snapshot cache, and Triton cache on /cache",
+    "jit_warmup": "trimmed cold-boot kernel preparation before memory profiling with TileLang cache frozen (--jit-monitor-mode off)",
+    "display_carveout": "off on tp4-ring, tp4..8-switched, pp2-*, and tp1 (SPARK_DS41F_DISPLAY_CARVEOUT_WEIGHTS=0); RM scanout carve-out via nvidiactl on tp3-* and tp2-* (=1)",
+    "indexer_split": "under SP prefill; hardware e2m1x2 indexer/mxfp4 quantize and bank-conflict-free indexer_score_v41 (40-bf16 stride + swizzle, REG:144 STACK:0)",
+    "lsa": "FP8 group-32 dominance upgrade available via VLLM_DS41_LSA=1, off by default across every cluster shape",
+    "host_memory": "64 KiB pages on 15 shapes (memory-saver DKMS 0.4.1) and 4 KiB pages without memory-saver on tp3-triangle-4k; upfront pre-sized Order-13 post-compaction contiguous CUDA pool (garbage_collection_threshold:0.6), workspace-staged pooled MoE prefill routes, meta-device offloaded expert streaming, trimmed RoPE cos/sin cache, and uneven-TP water-filling shard placement",
+    "vocabulary_head": "exact 12-bit packed BF16 (VLLM_DS41_PACKED_BF16_LM_HEAD=1) with FP32 logits (VLLM_DS41_HEAD_DTYPE=float32) and grid-40 persistent refine",
+    "collective_policy": "sparknet v0.6.0 with event-driven futex RoCE proxy parking and host wake-on-work (2 patches, 0.0 idle wakeups/s, session-held GPU-stream-ordered spin lease); oneshot-ring4, oneshot-pp2-ring4, oneshot-direct, oneshot-switched, or local uni (tp1)",
+    "expert_slot_cache": "unified GlobalExpertSlotPool across all 40 target MoE layers (+ 96-slot graphed DSpark offload on tp1): 5,120 target slots on tp1, 10,120 target slots/rank on tp2-direct, and 9,600 target slots/rank on tp2-switched (+ 100% resident DSpark experts on TP2) under --memory=118g and 3.00 GiB KV, with LRU-windowed decayed-LFU eviction (LRU_WINDOW_FRAC=0.50, HALF_LIFE=32), bundled multidomain hotlist, and overlapped behind-demand TileLang router lookahead",
+    "blast_radius_and_api": "warp-wide non-finite router quarantine (no device_assert context poison), SinkOutcome.CORRUPTED per-request quarantine without prefix-cache pollution, recurrent LayerProgress guard, sticky-error-safe pool teardown, CustomTool/OpenResponses normalization, and 544/272-row structured-output bitmasks",
+    "glp_steering": "served under deepseek-v4.1-flash-weightless using GLP-27 Spec v3 (msuiche, 27 layers L11-37) at alpha=2.0 folded into hc_fold_pre_engram with per-model generation defaults (temperature 0.3, top_p 0.95); stock deepseek-v4.1-flash beside it stays bit-identical at DeepSeek stock defaults (1.0 / 1.0)",
+    "pipeline_parallelism": "PP=2 with TP=2..4 (pp2-tp2-ring over oneshot-pp2-ring4, pp2-tp2/3/4-switched over oneshot-switched + VLLM_PP_SPARKNET_P2P=1): 24.0 GiB KV on pp2-tp2-* and pp2-tp3-switched (36.0 GiB on pp2-tp4-switched), disk Engram on Stage 0, Stage-1 DSpark VocabParallelEmbedding, async zero-sync PP adaptive verification (row_cost=0.25) + VLLM_SINK_REJECTION=1 + SPARK_DS41F_PP_USE_ENGINE_REQS=1, and intra-stage SP"
+  },
+  "capacity": {
+    "tp4-ring": {
+      "kv_cache_tokens": 18711942,
+      "max_model_len": 1048576,
+      "max_num_seqs": 32,
+      "reported_full_context_concurrency": 17.85,
+      "kv_cache_memory_bytes": 17716740096,
+      "note": "16.50 GiB KV pool per rank (17 full 1M contexts, 17.85x; up to 579,840 tokens on all 32 sequences)"
+    },
+    "tp4-switched": {
+      "kv_cache_tokens": 18711942,
+      "max_model_len": 1048576,
+      "max_num_seqs": 32,
+      "reported_full_context_concurrency": 17.85,
+      "kv_cache_memory_bytes": 17716740096,
+      "note": "16.50 GiB KV pool per rank (17 full 1M contexts, 17.85x)"
+    },
+    "tp5-switched": {
+      "kv_cache_tokens": 26687154,
+      "max_model_len": 1048576,
+      "max_num_seqs": 32,
+      "reported_full_context_concurrency": 25.45,
+      "kv_cache_memory_bytes": 25769803776,
+      "note": "24.00 GiB KV pool per rank (25 full 1M contexts, 25.45x; disk Engram, trimmed partial MoE tails + water-filling placement)"
+    },
+    "tp6-switched": {
+      "kv_cache_tokens": 9875037,
+      "max_model_len": 1048576,
+      "max_num_seqs": 32,
+      "reported_full_context_concurrency": 9.42,
+      "kv_cache_memory_bytes": 10200547328,
+      "note": "9.50 GiB KV pool per rank (9 full 1M contexts, 9.42x; device Engram, water-filling placement, and Cluster-0 efficiency-core parking)"
+    },
+    "tp7-switched": {
+      "kv_cache_tokens": 17143479,
+      "max_model_len": 1048576,
+      "max_num_seqs": 32,
+      "reported_full_context_concurrency": 16.35,
+      "kv_cache_memory_bytes": 17179869184,
+      "note": "16.00 GiB KV pool per rank (16 full 1M contexts, 16.35x; device Engram, 0-column MoE fast skip, and water-filling placement)"
+    },
+    "tp8-switched": {
+      "kv_cache_tokens": 28476609,
+      "max_model_len": 1048576,
+      "max_num_seqs": 32,
+      "reported_full_context_concurrency": 27.16,
+      "kv_cache_memory_bytes": 27380416512,
+      "note": "25.50 GiB KV pool per rank (27 full 1M contexts, 27.16x; device Engram, trimmed partial MoE tails, and Cluster-0 efficiency-core parking)"
+    },
+    "tp3-triangle": {
+      "kv_cache_tokens": 5488353,
+      "max_model_len": 1048576,
+      "max_num_seqs": 16,
+      "reported_full_context_concurrency": 5.23,
+      "kv_cache_memory_bytes": 5268045824,
+      "note": "4.90625 GiB KV pool per rank (5 full 1M contexts, 5.23x)"
+    },
+    "tp3-switched": {
+      "kv_cache_tokens": 5488353,
+      "max_model_len": 1048576,
+      "max_num_seqs": 16,
+      "reported_full_context_concurrency": 5.23,
+      "kv_cache_memory_bytes": 5268045824,
+      "note": "4.90625 GiB KV pool per rank (5 full 1M contexts, 5.23x)"
+    },
+    "tp3-triangle-4k": {
+      "kv_cache_tokens": 2304107,
+      "max_model_len": 262144,
+      "max_num_seqs": 8,
+      "reported_full_context_concurrency": 8.79,
+      "kv_cache_memory_bytes": 2362232012,
+      "note": "2.20 GiB KV pool per rank (8 full 256K contexts, 8.79x; stock 4 KiB pages without memory-saver)"
+    },
+    "tp2-direct": {
+      "kv_cache_tokens": 2992620,
+      "max_model_len": 262144,
+      "max_num_seqs": 4,
+      "reported_full_context_concurrency": 11.42,
+      "kv_cache_memory_bytes": 3221225472,
+      "note": "3.00 GiB KV pool per rank (11 full 256K contexts, 11.42x; direct CX-7 links, --memory=118g, 10,120-slot/rank GlobalExpertSlotPool + resident DSpark experts)"
+    },
+    "tp2-switched": {
+      "kv_cache_tokens": 2992620,
+      "max_model_len": 262144,
+      "max_num_seqs": 4,
+      "reported_full_context_concurrency": 11.42,
+      "kv_cache_memory_bytes": 3221225472,
+      "note": "3.00 GiB KV pool per rank (11 full 256K contexts, 11.42x; switched fabric, --memory=118g, 9,600-slot/rank GlobalExpertSlotPool + resident DSpark experts)"
+    },
+    "tp1": {
+      "kv_cache_tokens": 2992620,
+      "max_model_len": 262144,
+      "max_num_seqs": 4,
+      "reported_full_context_concurrency": 11.42,
+      "kv_cache_memory_bytes": 3221225472,
+      "note": "3.00 GiB KV pool on single node (11 full 256K contexts, 11.42x; local uni executor, --memory=118g, 5,120-slot GlobalExpertSlotPool + 96-slot graphed DSpark offload)"
+    },
+    "note": "16 topologies configured (15 qualified across TP1..TP8 plus PP2 TP2..TP3 on 64 KiB and 4 KiB; 8-node pp2-tp4-switched configured and unqualified)",
+    "pp2-tp2-ring": {
+      "kv_cache_tokens": 27659217,
+      "max_model_len": 1048576,
+      "max_num_seqs": 32,
+      "reported_full_context_concurrency": 26.38,
+      "kv_cache_memory_bytes": 25769803776,
+      "note": "24.00 GiB KV pool per rank on PP=2, TP=2 switchless ring (oneshot-pp2-ring4; 26 full 1M contexts, 26.38x)"
+    },
+    "pp2-tp2-switched": {
+      "kv_cache_tokens": 27659217,
+      "max_model_len": 1048576,
+      "max_num_seqs": 32,
+      "reported_full_context_concurrency": 26.38,
+      "kv_cache_memory_bytes": 25769803776,
+      "note": "24.00 GiB KV pool per rank on PP=2, TP=2 switched fabric (oneshot-switched; 26 full 1M contexts, 26.38x)"
+    },
+    "pp2-tp3-switched": {
+      "kv_cache_tokens": 27173186,
+      "max_model_len": 1048576,
+      "max_num_seqs": 32,
+      "reported_full_context_concurrency": 25.91,
+      "kv_cache_memory_bytes": 25769803776,
+      "note": "24.00 GiB KV pool per rank on PP=2, TP=3 switched fabric, 24K batched, disk Engram (oneshot-switched; 25 full 1M contexts, 25.91x)"
+    },
+    "pp2-tp4-switched": {
+      "kv_cache_tokens": 41003047,
+      "max_model_len": 1048576,
+      "max_num_seqs": 32,
+      "reported_full_context_concurrency": 39.1,
+      "kv_cache_memory_bytes": 38654705664,
+      "note": "36.00 GiB KV pool per rank on PP=2, TP=4 switched fabric, 32K batched, disk Engram (unqualified pending 8-node unlatched switched hardware)"
+    }
+  },
+  "change_from_previous": "Rebases from the 742-patch local-inference-lab/vllm tree onto canonical vllm-project/vllm main (de7cf7f8cb5d, 19 thin seam patches) + standalone packages/spark_ds41 wheel on official cu135-nightly (CUDA 13.5.37, Python 3.14.10, PyTorch 2.16, CuTe DSL 4.8), TileLang v0.1.16 (14 patches), NCCL 2.32.3-1 (4 patches), and sparknet v0.6.0 with event-driven futex RoCE proxy parking + host wake (2 patches, 0.0 idle wakeups/s). Adds unified GlobalExpertSlotPool + graphed DSpark offload (+45%..+85% decode and 131K prefill at 2,740 tok/s on tp1; +37%..+54% decode on tp2-direct; +114% decode on tp2-switched), uneven-TP zero-shard/zero-tail skip + water-filling shard placement + Cluster-0 efficiency-core parking (tp5..tp8-switched), bank-conflict-free indexer_score_v41 (REG:144 STACK:0), coalesced V2 per-step decode overhead, upfront pre-sized Order-13 contiguous CUDA pools, numerical blast-radius containment, first c32 Sonar release suites, and freshly qualified switched shapes through tp8-switched, pp2-tp2-switched, and pp2-tp3-switched (15/16 shapes qualified; 8-node pp2-tp4-switched remains --unqualified-shape).",
+  "evidence": {
+    "experiments": [
+      "experiments/2026-10-26-spark-ds41f-candidate/",
+      "experiments/2026-10-26-spark-ds41f-candidate/candidate-81/",
+      "experiments/2026-12-07-c80-tp1-offload-ab/",
+      "experiments/2026-12-07-c80-fixed-step-overhead/",
+      "experiments/2026-12-07-c80-real-rows-decode/"
+    ],
+    "summary": "Built from deployment commit a499057ecad6d1698390d622226e0c7b340c7fcf as spark-ds41f:candidate-81-r11 and retagged spark-ds41f:1209 across dgx1..dgx4 (sha256:49905d5c7816d04eb372985303c10f96df9142a27fb04d09c7baf86f0034b882, built on dgx4) and spark-0009..spark-0016 (sha256:45b637d40d57cca870ce3e05189c2d350221b7d5d3481994873df8c9d5685fac, built on sp1 with identical 6 source-tree labels). Gates: release_tests.py check 280 selected files (184 gate, 0 periodic, 96 excluded, 0 problems) + 26/26 new packages/spark_ds41 gate tests in-container; Linux repo unit suite on dgx1; wide sonar_determinism on tp4-ring (--wide and --wide --no-logprobs) 0 token diffs / 0 logprob diffs across all 6 scenarios, bit-identical golden hashes to 1120 and 1126 (18d619615e51 / d65686498eb8 / 0a2dacdde6ff / 12fd825767d2); tool_gate on tp4-ring (T=0.0, 0.3, stock + weightless) 80/80 strict PASS (0 derailments); warm tp4-ring API ready at +67.9 s. Fifteen shapes qualified with 0.0 GiB swap growth: (1) tp4-ring vs 1126 (manifests/suites/2026-12-09-spark-ds41f-1209-tp4 + -c32): grid -2.22% \u00b10.10% (better), single-stream c1 +0.68% (90.06 tok/s, better), sampled c16 +0.79% / c1 +0.55% (better), poisson paired +0.43% (better), stall-3/11/15 p99 -3.23%..-3.87% (all better), c32 suite 375.52 tok/s greedy / 370.57 sampled, matrix bench c32 923.2 prose / 1,001.6 code tok/s, min MemAvailable 12.20-14.74 GiB; (2) tp3-triangle vs 1126 (manifests/suites/2026-12-09-spark-ds41f-1209-tp3): grid -3.04% \u00b10.05% (better), prefill 32K..1M +1.82%..+2.68% (7,523..7,259 tok/s, all 5 better), single-stream c1 +0.25% (71.49 tok/s, better), sampled c1 +0.22% (better), stall-3/6/7 prefill +3.60%..+4.99% and stall-6 TTFT p50 -36.01% (all better); (3) tp4-switched vs 1120 (manifests/suites/2026-12-09-spark-ds41f-1209-tp4-switched + -c32): grid -4.64% (better), single-stream c1 +1.45% (90.13 tok/s, better), sampled c1 +1.65% (better), c8 +0.52% (better), poisson +1.82% (+3.41% goodput), prefill 32K..1M +3.64%..+6.36% (all 5 better), c32 suite 373.63 tok/s, matrix bench c32 928.3 prose / 1,000.3 code tok/s, min MemAvailable 9.71-12.33 GiB; (4) tp8-switched vs 1120 (manifests/suites/2026-12-09-spark-ds41f-1209-tp8-switched + -c32): grid -3.85% (better), c16 +0.83% (398.70 tok/s, better), c8 +1.21% (better), single-stream c1 +1.83% (131.15 tok/s, better), sampled c16 +1.16% / c8 +1.53% (better), poisson +3.31% (better), prefill 32K..1M +5.77%..+7.34% (12,529..13,171..12,673 tok/s, all 5 better), c32 suite 528.11 tok/s greedy / 517.99 sampled, matrix bench c32 1,033.4 prose / 1,149.9 code tok/s, min MemAvailable 8.52-11.12 GiB; (5) tp5/tp6/tp7-switched (switched5/6/7.json): code c32 1,043.4 / 1,077.1 / 1,023.2 tok/s, 1M prefill 10,873 / 11,115 / 11,290 tok/s, min MemAvailable >= 4.45 GiB; (6) tp3-switched (switched3.json) & tp3-triangle-4k (tp34k.json): code c16 716.2 tok/s & 1M prefill 7,099 tok/s on tp3-switched; prefill 32K..262K 8,498-8,560 tok/s on tp3-triangle-4k; (7) tp2-direct (direct2.json), tp2-switched (switched2.json), & tp1 (tp1.json): prose/code c4 126.9/145.1 tok/s (+37%..+54%) on tp2-direct, 114.8/131.8 tok/s (+114%) on tp2-switched, and 50.4/52.7 tok/s (+66%..+85%, 131K prefill 2,740 tok/s) on tp1; (8) pp2-tp2-ring (pp2tp2ring.json), pp2-tp2-switched (pp2tp2switched.json), & pp2-tp3-switched (pp2tp3switched.json, qualified on unlatched 6-node set spark-0009..0012,0015,0016): prose/code c32 641.1/695.0 tok/s (1M prefill 6,116 tok/s) on pp2-tp2-ring, 631.9/674.5 tok/s (524K prefill 6,398 tok/s) on pp2-tp2-switched, and 802.3/975.8 tok/s (131K prefill 8,766 tok/s, 1M prefill 8,176 tok/s, min MemAvailable 29.21-31.23 GiB) on pp2-tp3-switched. 8-node pp2-tp4-switched remains --unqualified-shape because spark-0014 hit a warm-reboot EC clock latch (663-676 MHz) requiring AC power-cycle."
+  },
+  "build": {
+    "image": "spark-ds41f:1209",
+    "image_id": "sha256:49905d5c7816d04eb372985303c10f96df9142a27fb04d09c7baf86f0034b882",
+    "spaceports_image_id": "sha256:45b637d40d57cca870ce3e05189c2d350221b7d5d3481994873df8c9d5685fac",
+    "built_utc": "2026-12-08T13:16:03Z",
+    "build_host": "dgx4",
+    "copies": "dgx4 to dgx3, dgx2, dgx1 over 200 GbE ring (sha256:49905d5c...); sp1 to spark-0010..spark-0016 over switched 200 GbE fabric (sha256:45b637d4..., built from identical commit a499057ecad6d1698390d622226e0c7b340c7fcf and identical 6 source-tree labels)",
+    "built_as": "spark-ds41f:candidate-81-r11",
+    "note": "built as spark-ds41f:candidate-81-r11 at commit a499057ecad6d1698390d622226e0c7b340c7fcf and retagged spark-ds41f:1209"
+  },
+  "benchmark_reference": "manifests/suites/2026-12-09-spark-ds41f-1209-tp4",
+  "recipe": "releases/spark-ds41f-1209/cluster.json",
+  "qualified_arms": {
+    "tp4-ring": "experiments/2026-10-26-spark-ds41f-candidate/candidate-81/tp4.json",
+    "tp4-switched": "experiments/2026-10-26-spark-ds41f-candidate/candidate-81/tp4-switched.json",
+    "tp5-switched": "experiments/2026-10-26-spark-ds41f-candidate/candidate-81/tp5-switched.json",
+    "tp6-switched": "experiments/2026-10-26-spark-ds41f-candidate/candidate-81/tp6-switched.json",
+    "tp7-switched": "experiments/2026-10-26-spark-ds41f-candidate/candidate-81/tp7-switched.json",
+    "tp8-switched": "experiments/2026-10-26-spark-ds41f-candidate/candidate-81/tp8-switched.json",
+    "tp3-triangle": "experiments/2026-10-26-spark-ds41f-candidate/candidate-81/tp3.json",
+    "tp3-switched": "experiments/2026-10-26-spark-ds41f-candidate/candidate-81/tp3-switched.json",
+    "tp3-triangle-4k": "experiments/2026-10-26-spark-ds41f-candidate/candidate-81/tp3-triangle-4k.json",
+    "tp2-direct": "experiments/2026-10-26-spark-ds41f-candidate/candidate-81/tp2-direct.json",
+    "tp2-switched": "experiments/2026-10-26-spark-ds41f-candidate/candidate-81/tp2-switched.json",
+    "tp1": "experiments/2026-10-26-spark-ds41f-candidate/candidate-81/tp1.json",
+    "pp2-tp2-ring": "experiments/2026-10-26-spark-ds41f-candidate/candidate-81/pp2-tp2-ring.json",
+    "pp2-tp2-switched": "experiments/2026-10-26-spark-ds41f-candidate/candidate-81/pp2-tp2-switched.json",
+    "pp2-tp3-switched": "experiments/2026-10-26-spark-ds41f-candidate/candidate-81/pp2-tp3-switched.json",
+    "pp2-tp4-switched": "experiments/2026-10-26-spark-ds41f-candidate/candidate-81/pp2-tp4-switched.json"
+  },
+  "previous_baseline": "2026-11-26-spark-ds41f-1126",
+  "hosts": {
+    "os": "DGX Spark 26.09.2 (dgx-spark-ota-update-meta)",
+    "kernel": "7.0.0-1019-nvidia-64k with kho=off",
+    "nvidia_driver": "580.178.04",
+    "cuda_toolkit": "13.5.37",
+    "boot_target": "multi-user.target (no desktop)",
+    "sysctl": "vm.watermark_boost_factor=0",
+    "page_size": 65536,
+    "memory_saver": {
+      "package": "dgx-spark-memory-saver",
+      "version": "0.4.1",
+      "repository": "https://github.com/christopherowen/dgx-spark-memory-saver.git"
+    },
+    "secure_boot": "enabled; existing enrolled DGX Fleet key signs the DKMS module",
+    "uvm_leaf_packing": "Y",
+    "boot_default": "7.0.0-1019-nvidia-64k; 7.0.0-1019-nvidia retained",
+    "memory_policy": {
+      "thp": "never",
+      "min_free_kbytes": 45166,
+      "swap": "/swap-64k.img"
+    },
+    "nvme_power": "APST on with 2 s / 60 s idle thresholds (applied 2026-10-16 12:48 UTC)"
+  }
+}

@@ -1,6 +1,6 @@
-# candidate-81
+# candidate-81 (`spark-ds41f-1209`)
 
-Release-candidate profile (`spark-ds41f:candidate-81-r3`) building on `candidate-79` across all 16 shapes (`tp4-ring`, `pp2-tp2-ring`, `tp3-triangle`, `tp3-triangle-4k`, `tp2-direct`, `tp1`, `tp2..tp8-switched`, `pp2-tp2/3/4-switched`) with pure-TileLang runtime kernels, coalesced V2 per-step decode overhead, bank-conflict-free `indexer_score_v41` (`REG:144 STACK:0`), pre-sized post-compaction contiguous CUDA pools, `GlobalExpertSlotPool` + graphed DSpark offload on `tp1`/`tp2-*`, uneven-TP (`tp5..tp8-switched`) zero-shard/zero-tail elimination and water-filling shard placement, opt-in Cluster-0 efficiency-core parking (`tp6..tp8-switched`), and numerical blast-radius containment.
+Promoted on `2026-12-09` as `spark-ds41f-1209` ([manifests/baselines/2026-12-09-spark-ds41f-1209.json](../../../manifests/baselines/2026-12-09-spark-ds41f-1209.json), [releases/spark-ds41f-1209/](../../../releases/spark-ds41f-1209/), [release-notes.md](../release-notes.md)). Built as `spark-ds41f:candidate-81-r11` (retagged `spark-ds41f:1209`) across all 16 configured shapes (`15` qualified: `tp4-ring`, `pp2-tp2-ring`, `tp3-triangle`, `tp3-triangle-4k`, `tp2-direct`, `tp1`, `tp2..tp8-switched`, `pp2-tp2-switched`, and `pp2-tp3-switched`; 8-node `pp2-tp4-switched` remains `--unqualified-shape` because `spark-0014` hit a warm-reboot EC clock latch) with pure-TileLang runtime kernels, coalesced V2 per-step decode overhead, bank-conflict-free `indexer_score_v41` (`REG:144 STACK:0`), pre-sized post-compaction contiguous CUDA pools, `GlobalExpertSlotPool` + graphed DSpark offload on `tp1`/`tp2-*`, uneven-TP (`tp5..tp8-switched`) zero-shard/zero-tail elimination and water-filling shard placement, opt-in Cluster-0 efficiency-core parking (`tp6..tp8-switched`), and numerical blast-radius containment.
 
 ## Changes Over `candidate-79`
 
@@ -10,7 +10,7 @@ Release-candidate profile (`spark-ds41f:candidate-81-r3`) building on `candidate
    - Trims RoPE `cos_sin_cache` tables to `max(4096, max_model_len + 1024)` (`-0.41 GiB` on `262K`-context shapes).
    - Tightens post-evacuation contiguous CUDA pool sizing (`torch_allocator_slack = 0.26 GiB`, `-0.35 GiB`).
 2. **Unified `GlobalExpertSlotPool`, graphed DSpark offload, and `TP1` / `TP2` tuning (`tp1`, `tp2-direct`, `tp2-switched`):**
-   - `GlobalExpertSlotPool` across all `40` target MoE layers (+ `3` DSpark MoE layers on single-rank `tp1`): `5,400` slots on `tp1` under `memguard_gib = 2`, `--memory=118g`, `--renderer-num-workers = 2`, and `3.0 GiB` KV cache (`2,986,465` tokens = `11.39x` `256K` context); **`11,000` target slots** (`71.6%` target + `100%` resident `384` DSpark experts in cross-rank lockstep = `72.3%` total expert residency, `+1,400` slots over `spark-ds41f-1126`) on `tp2-direct` and `tp2-switched` under matching `memguard_gib = 2`, `--memory=118g`, `--renderer-num-workers = 2`, and `3.0 GiB/rank` KV (`3.22M` tokens = `12.29x` `256K` context), with LRU-windowed decayed-LFU eviction (`LRU_WINDOW_FRAC=0.50`, `HALF_LIFE=32`, `STATIC_SLOTS=0`) and current-chunk prefill recency protection.
+   - `GlobalExpertSlotPool` across all `40` target MoE layers (+ `3` DSpark MoE layers with `96` slots on single-rank `tp1`): `5,120` target slots on `tp1`, `10,120` target slots/rank on `tp2-direct`, and `9,600` target slots/rank on `tp2-switched` (`+ 100%` resident `384` DSpark experts in cross-rank lockstep on TP2) under `memguard_gib = 2`, `--memory=118g`, `--renderer-num-workers = 2`, and `3.00 GiB` KV (`2,992,620` tokens = `11.42x` `256K` context), with LRU-windowed decayed-LFU eviction (`LRU_WINDOW_FRAC=0.50`, `HALF_LIFE=32`, `STATIC_SLOTS=0`) and current-chunk prefill recency protection (`24` rows).
    - Breakable PIECEWISE target CUDA graphs + FULL DSpark draft and 33-shape context KV CUDA graphs + `nowait_decode` draft background promotion + overlapped behind-demand TileLang router lookahead (`LOOKAHEAD=1`, `CAP=2`, `TOPK=6`, `drafts = 5`).
    - Verified 2-boot `tp1` (`dgx3`): `c-hashtable` `24.65 tok/s`, `py-lru` `19.96 tok/s`, `en-story` `14.63 tok/s`, `zh-essay` `15.56 tok/s`, `code-c4-same` `84.60 tok/s`, `prose-c4-same` `52.75 tok/s`, `262K` prefill `2,707.5 tok/s`, `min_mem_avail_gib = 3.23 / 3.06 GiB` (`> 3.00 GiB` `MemoryWatch` floor).
 3. **Uneven-TP zero-shard / zero-tail elimination, `0`-head attention skip, and water-filling shard placement (`tp5..tp8-switched`, `0-ULP`):**
@@ -30,7 +30,7 @@ Release-candidate profile (`spark-ds41f:candidate-81-r3`) building on `candidate
 
 ## Image & Lock
 
-- Image: `spark-ds41f:candidate-81-r3`
+- Image: `spark-ds41f:candidate-81-r11`
 - Lock: `experiments/2026-10-26-spark-ds41f-candidate/candidate-81/upstreams.lock.json`
 - Experiment records:
   - `experiments/2026-12-07-c80-tp1-offload-ab/README.md`
