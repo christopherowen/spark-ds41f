@@ -1820,7 +1820,7 @@ def test_glp_steer_into_mhc_post_pdl_chain_is_race_free():
 
     device = torch.device("cuda")
     gen = torch.Generator(device="cpu").manual_seed(20261210)
-    tokens, hc_mult, hidden = 48, 4, 2560
+    tokens, hc_mult, hidden = 48, 4, 5120
     # Mixed batch: loop rows (unsteered), weightless rows (steered), stock rows (unsteered)
     steer_rows = torch.zeros((tokens,), dtype=torch.int32, device=device)
     steer_rows[16:36] = 1
