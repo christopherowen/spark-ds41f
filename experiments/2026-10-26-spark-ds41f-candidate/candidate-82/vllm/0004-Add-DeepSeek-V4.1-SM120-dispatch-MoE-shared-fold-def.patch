@@ -1,8 +1,8 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
-From: Christopher Owen <3221756+christopherowen@users.noreply.github.com>
+From 94aae6b76df7ad58a58f5579d9089e7b7c31127b Mon Sep 17 00:00:00 2001
+From: Christopher Owen <christopherowen@users.noreply.github.com>
 Date: Mon, 30 Nov 2026 03:42:15 +0100
-Subject: [PATCH 04/18] Add DeepSeek-V4.1 SM120 dispatch, MoE shared-fold,
- deferred arena, and packed-BF16 LM head
+Subject: [PATCH] Add DeepSeek-V4.1 SM120 dispatch, MoE shared-fold, deferred
+ arena, and packed-BF16 LM head
 
 Dispatch DeepseekV41ForCausalLM and DSparkDeepseekV4ForCausalLM to spark_ds41
 across the SM120 capability family via NVML (without initializing libcudart at
@@ -20,7 +20,7 @@ Upstream status: Local SM120/GB10 model-executor seam.
  vllm/model_executor/layers/fused_moe/layer.py |   4 +
  .../layers/fused_moe/modular_kernel.py        |   6 +-
  .../layers/fused_moe/oracle/mxfp4.py          |  15 +-
- .../layers/fused_moe/runner/moe_runner.py     | 328 ++++++++++++++++--
+ .../layers/fused_moe/runner/moe_runner.py     | 330 ++++++++++++++++--
  .../layers/fused_moe/runner/shared_experts.py |  15 +
  vllm/model_executor/layers/linear.py          |  52 ++-
  .../model_executor/layers/logits_processor.py |  61 +++-
@@ -33,12 +33,12 @@ Upstream status: Local SM120/GB10 model-executor seam.
  vllm/models/deepseek_v41/__init__.py          |  33 +-
  vllm/models/deepseek_v4_1/__init__.py         |   1 +
  vllm/models/deepseek_v4_1/glp.py              |   5 +
- 16 files changed, 807 insertions(+), 125 deletions(-)
+ 16 files changed, 809 insertions(+), 125 deletions(-)
  create mode 100644 vllm/models/deepseek_v4_1/__init__.py
  create mode 100644 vllm/models/deepseek_v4_1/glp.py
 
 diff --git a/vllm/model_executor/layers/fused_moe/layer.py b/vllm/model_executor/layers/fused_moe/layer.py
-index 3e45cdb0..e7474101 100644
+index 3e45cdb02..e7474101d 100644
 --- a/vllm/model_executor/layers/fused_moe/layer.py
 +++ b/vllm/model_executor/layers/fused_moe/layer.py
 @@ -470,6 +470,10 @@ def FusedMoEFactory(
@@ -53,7 +53,7 @@ index 3e45cdb0..e7474101 100644
          layer_name=layer_name,
          moe_config=moe_config,
 diff --git a/vllm/model_executor/layers/fused_moe/modular_kernel.py b/vllm/model_executor/layers/fused_moe/modular_kernel.py
-index 89ae6eb0..efd92aff 100644
+index 89ae6eb00..efd92affd 100644
 --- a/vllm/model_executor/layers/fused_moe/modular_kernel.py
 +++ b/vllm/model_executor/layers/fused_moe/modular_kernel.py
 @@ -1492,9 +1492,10 @@ class FusedMoEKernelModularImpl:
@@ -79,7 +79,7 @@ index 89ae6eb0..efd92aff 100644
  
          local_num_experts = w1.shape[0]
 diff --git a/vllm/model_executor/layers/fused_moe/oracle/mxfp4.py b/vllm/model_executor/layers/fused_moe/oracle/mxfp4.py
-index 7dd33a36..0b5f6db3 100644
+index 7dd33a36a..0b5f6db3b 100644
 --- a/vllm/model_executor/layers/fused_moe/oracle/mxfp4.py
 +++ b/vllm/model_executor/layers/fused_moe/oracle/mxfp4.py
 @@ -153,6 +153,7 @@ class Mxfp4MoeBackend(Enum):
@@ -147,7 +147,7 @@ index 7dd33a36..0b5f6db3 100644
              w1_bias=w1_bias,
              w2_bias=w2_bias,
 diff --git a/vllm/model_executor/layers/fused_moe/runner/moe_runner.py b/vllm/model_executor/layers/fused_moe/runner/moe_runner.py
-index f72eb5a8..504da19b 100644
+index f72eb5a8c..fcc808dc9 100644
 --- a/vllm/model_executor/layers/fused_moe/runner/moe_runner.py
 +++ b/vllm/model_executor/layers/fused_moe/runner/moe_runner.py
 @@ -9,6 +9,7 @@ import torch.nn.functional as F
@@ -181,7 +181,7 @@ index f72eb5a8..504da19b 100644
          if (
              not self.moe_config.is_sequence_parallel
              and not self.moe_config.skip_final_all_reduce
-@@ -619,6 +629,104 @@ class MoERunner(MoERunnerInterface):
+@@ -619,6 +629,106 @@ class MoERunner(MoERunnerInterface):
              assert shared_experts_input is not None
              self._shared_experts(shared_experts_input, order)
  
@@ -248,8 +248,10 @@ index f72eb5a8..504da19b 100644
 +                    effective_max = min(effective_max, draft_max)
 +            log_flag = f"_spark_moe_reserve_logged_lane_{lane}"
 +            if not getattr(vllm_config, log_flag, False):
++                from vllm.logger import init_logger
++
 +                setattr(vllm_config, log_flag, True)
-+                logger.info(
++                init_logger(__name__).info(
 +                    "[moe_runner] reserve_profile_scratch lane=%d max_num_tokens=%d effective_max=%d",
 +                    lane,
 +                    max_num_tokens,
@@ -286,7 +288,7 @@ index f72eb5a8..504da19b 100644
      def _apply_quant_method(
          self,
          hidden_states: torch.Tensor,
-@@ -644,6 +752,36 @@ class MoERunner(MoERunnerInterface):
+@@ -644,6 +754,36 @@ class MoERunner(MoERunnerInterface):
          self._maybe_apply_shared_experts(
              shared_experts_input, SharedExpertsOrder.NO_OVERLAP
          )
@@ -323,7 +325,7 @@ index f72eb5a8..504da19b 100644
  
          if (
              self.routed_experts.quant_method.is_monolithic
-@@ -678,20 +816,32 @@ class MoERunner(MoERunnerInterface):
+@@ -678,20 +818,32 @@ class MoERunner(MoERunnerInterface):
          else:
              assert hidden_states_scale is None
              # Modular kernels: select experts first, then call routed_experts
@@ -367,7 +369,7 @@ index f72eb5a8..504da19b 100644
  
          if shared_experts_overlapping:
              assert self._shared_experts is not None
-@@ -737,12 +887,103 @@ class MoERunner(MoERunnerInterface):
+@@ -737,12 +889,103 @@ class MoERunner(MoERunnerInterface):
              result = result + zero_expert_output
          return result
  
@@ -471,7 +473,7 @@ index f72eb5a8..504da19b 100644
      ) -> torch.Tensor:
          """Invoke the fused moe layer.
  
-@@ -786,16 +1027,40 @@ class MoERunner(MoERunnerInterface):
+@@ -786,16 +1029,40 @@ class MoERunner(MoERunnerInterface):
              )
          )
  
@@ -521,7 +523,7 @@ index f72eb5a8..504da19b 100644
  
          #
          # Note: there are two all-reduce points below. They are mutually
-@@ -809,6 +1074,8 @@ class MoERunner(MoERunnerInterface):
+@@ -809,6 +1076,8 @@ class MoERunner(MoERunnerInterface):
          # Extract outputs from result
          shared_output, fused_output = _unpack(result)
          fused_output = cast(torch.Tensor, fused_output)
@@ -530,7 +532,7 @@ index f72eb5a8..504da19b 100644
  
          if og_hidden_dim_pre_xform is not None:
              fused_output = fused_output[..., :og_hidden_dim_pre_xform]
-@@ -849,9 +1116,19 @@ class MoERunner(MoERunnerInterface):
+@@ -849,9 +1118,19 @@ class MoERunner(MoERunnerInterface):
                  fused_output if shared_output is None else shared_output + fused_output
              )
  
@@ -553,7 +555,7 @@ index f72eb5a8..504da19b 100644
  
          return self._maybe_add_zero_expert_output(result)
  
-@@ -987,7 +1264,10 @@ class MoERunner(MoERunnerInterface):
+@@ -987,7 +1266,10 @@ class MoERunner(MoERunnerInterface):
          # If using multi-stream overlap for shared experts, we must launch it
          # before routed expert dispatch.
          shared_experts_overlapping = False
@@ -566,7 +568,7 @@ index f72eb5a8..504da19b 100644
                  shared_experts_input
              )
 diff --git a/vllm/model_executor/layers/fused_moe/runner/shared_experts.py b/vllm/model_executor/layers/fused_moe/runner/shared_experts.py
-index e9d80b75..8c61ac5f 100644
+index e9d80b75c..8c61ac5fb 100644
 --- a/vllm/model_executor/layers/fused_moe/runner/shared_experts.py
 +++ b/vllm/model_executor/layers/fused_moe/runner/shared_experts.py
 @@ -153,6 +153,7 @@ class SharedExperts(torch.nn.Module):
@@ -599,7 +601,7 @@ index e9d80b75..8c61ac5f 100644
      @property
      def _output_idx(self) -> int:
 diff --git a/vllm/model_executor/layers/linear.py b/vllm/model_executor/layers/linear.py
-index cef74de9..30496c9d 100644
+index cef74de96..30496c9d9 100644
 --- a/vllm/model_executor/layers/linear.py
 +++ b/vllm/model_executor/layers/linear.py
 @@ -44,6 +44,7 @@ from vllm.model_executor.parameter import (
@@ -698,7 +700,7 @@ index cef74de9..30496c9d 100644
          # Special case for loading scales off disk, which often do not
          # have a shape (such as in the case of AutoFP8).
 diff --git a/vllm/model_executor/layers/logits_processor.py b/vllm/model_executor/layers/logits_processor.py
-index 4be952a4..27f4fad5 100644
+index 4be952a4d..27f4fad5b 100644
 --- a/vllm/model_executor/layers/logits_processor.py
 +++ b/vllm/model_executor/layers/logits_processor.py
 @@ -73,6 +73,8 @@ class LogitsProcessor(PluggableLayer):
@@ -789,7 +791,7 @@ index 4be952a4..27f4fad5 100644
 +        and head.weight.is_contiguous()
 +    )
 diff --git a/vllm/model_executor/layers/quantization/mxfp4.py b/vllm/model_executor/layers/quantization/mxfp4.py
-index 3c263cbf..d0eee7e9 100644
+index 3c263cbfe..d0eee7e9b 100644
 --- a/vllm/model_executor/layers/quantization/mxfp4.py
 +++ b/vllm/model_executor/layers/quantization/mxfp4.py
 @@ -646,31 +646,75 @@ class Mxfp4MoEMethod(FusedMoEMethodBase):
@@ -990,7 +992,7 @@ index 3c263cbf..d0eee7e9 100644
              return
  
 diff --git a/vllm/model_executor/layers/vocab_parallel_embedding.py b/vllm/model_executor/layers/vocab_parallel_embedding.py
-index 29adf74d..25af5bdd 100644
+index 29adf74d0..25af5bddc 100644
 --- a/vllm/model_executor/layers/vocab_parallel_embedding.py
 +++ b/vllm/model_executor/layers/vocab_parallel_embedding.py
 @@ -1,6 +1,7 @@
@@ -1196,7 +1198,7 @@ index 29adf74d..25af5bdd 100644
          self.quant_config = quant_config
          if bias:
 diff --git a/vllm/model_executor/models/config.py b/vllm/model_executor/models/config.py
-index 79f85f93..c653baef 100644
+index 79f85f93b..c653baefb 100644
 --- a/vllm/model_executor/models/config.py
 +++ b/vllm/model_executor/models/config.py
 @@ -15,7 +15,7 @@ from vllm.utils.math_utils import round_up
@@ -1303,7 +1305,7 @@ index 79f85f93..c653baef 100644
      "DiffusionGemmaForBlockDiffusion": DiffusionGemmaModelForBlockDiffusionConfig,  # noqa: E501
      "EmbeddingGemma2Model": EmbeddingGemma2ModelConfig,
 diff --git a/vllm/model_executor/models/qwen3_dspark.py b/vllm/model_executor/models/qwen3_dspark.py
-index 8ce33f78..9f84232b 100644
+index 8ce33f780..9f84232b7 100644
 --- a/vllm/model_executor/models/qwen3_dspark.py
 +++ b/vllm/model_executor/models/qwen3_dspark.py
 @@ -165,15 +165,19 @@ class DSparkMarkovHead(nn.Module):
@@ -1328,7 +1330,7 @@ index 8ce33f78..9f84232b 100644
              input_dim,
              1,
 diff --git a/vllm/model_executor/parameter.py b/vllm/model_executor/parameter.py
-index 4a13e340..cfbc6fee 100644
+index 4a13e3401..cfbc6fee7 100644
 --- a/vllm/model_executor/parameter.py
 +++ b/vllm/model_executor/parameter.py
 @@ -15,6 +15,35 @@ from vllm.distributed import (
@@ -1459,7 +1461,7 @@ index 4a13e340..cfbc6fee 100644
  class ModelWeightParameter(_ColumnvLLMParameter, RowvLLMParameter):
      """Parameter class for linear layer weights. Uses both column and
 diff --git a/vllm/model_executor/utils.py b/vllm/model_executor/utils.py
-index 418e8845..c674229d 100644
+index 418e88452..c674229d6 100644
 --- a/vllm/model_executor/utils.py
 +++ b/vllm/model_executor/utils.py
 @@ -98,6 +98,11 @@ def copy_weight_(dst: torch.Tensor, src: torch.Tensor) -> torch.Tensor:
@@ -1475,7 +1477,7 @@ index 418e8845..c674229d 100644
          src.dtype != dst.dtype
          and src.dtype in _BYTE_CONTAINERS
 diff --git a/vllm/models/deepseek_v41/__init__.py b/vllm/models/deepseek_v41/__init__.py
-index b69e1c6d..de55d704 100644
+index b69e1c6dc..de55d704f 100644
 --- a/vllm/models/deepseek_v41/__init__.py
 +++ b/vllm/models/deepseek_v41/__init__.py
 @@ -2,16 +2,37 @@
@@ -1524,14 +1526,14 @@ index b69e1c6d..de55d704 100644
      "DSparkDeepseekV4ForCausalLM",
 diff --git a/vllm/models/deepseek_v4_1/__init__.py b/vllm/models/deepseek_v4_1/__init__.py
 new file mode 100644
-index 00000000..206a7d80
+index 000000000..206a7d80f
 --- /dev/null
 +++ b/vllm/models/deepseek_v4_1/__init__.py
 @@ -0,0 +1 @@
 +# Compatibility shim package for spark_ds41.
 diff --git a/vllm/models/deepseek_v4_1/glp.py b/vllm/models/deepseek_v4_1/glp.py
 new file mode 100644
-index 00000000..2374027d
+index 000000000..2374027dc
 --- /dev/null
 +++ b/vllm/models/deepseek_v4_1/glp.py
 @@ -0,0 +1,5 @@
@@ -1540,3 +1542,5 @@ index 00000000..2374027d
 +
 +if __name__ == "__main__":
 +    raise SystemExit(main())
+-- 
+2.43.0
