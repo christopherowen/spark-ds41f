@@ -16,11 +16,12 @@ shape on one image; a shape changes only its cabling and its memory sizing.
 
 | Sparks | Cabling | Shape | Context | Sequences | KV per rank | Kernel | Memory saver |
 | --- | --- | --- | ---: | ---: | ---: | --- | --- |
-| 1 | none | `tp1` | 262,144 | 4 | 8 GiB | 64 KiB | required |
-| 2 | one cable | `tp2-direct` | 262,144 | 4 | 8 GiB | 64 KiB | required |
+| 1 | none | `tp1` | 262,144 | 4 | 3.0 GiB | 64 KiB | required |
+| 2 | one cable | `tp2-direct` | 262,144 | 4 | 3.0 GiB | 64 KiB | required |
 | 3 | triangle | `tp3-triangle-4k` | 262,144 | 8 | 2.2 GiB | stock 4 KiB | not needed |
-| 3 | triangle | `tp3-triangle` | 1,048,576 | 8 | 4.91 GiB | 64 KiB | required |
+| 3 | triangle | `tp3-triangle` | 1,048,576 | 16 | 4.91 GiB | 64 KiB | required |
 | 4 | ring | `tp4-ring` | 1,048,576 | 32 | 16.5 GiB | 64 KiB | required |
+| 4 | ring (PP=2, TP=2) | `pp2-tp2-ring` | 1,048,576 | 32 | 24.0 GiB | 64 KiB | required |
 
 A shape is qualified for the recipe's image when the recipe names its release
 benchmark (`benchmark_reference`); `cluster start` refuses an unqualified one
@@ -37,12 +38,15 @@ and was started with `--unqualified-shape`
 qualified recipe is unchanged: `tp4-ring` requires the 64 KiB kernel and the
 memory saver.
 
-**One or two Sparks** (`tp1`, `tp2-direct`, `tp2-switched`) load routed experts
-from NVMe into GPU-accessible slots on demand, through an `io_uring` cache under
-the checkout's `cache/ds41_expert_slots`. That is what lets the model fit, and it
-is why these shapes are slow: one stream decodes at about 4 tok/s on one Spark
-and 18 tok/s on two, and four streams together reach about 11 and 53 tok/s
-(prose, each shape's release benchmark in
+**One or two Sparks** (`tp1`, `tp2-direct`, `tp2-switched`) load cold routed experts
+from NVMe into a unified `GlobalExpertSlotPool` (`5,120` target slots + `96` graphed
+DSpark slots on `tp1`; `10,120` / `9,600` target slots per rank + resident DSpark
+experts on `tp2-direct` / `tp2-switched`) on demand, through a zero-copy `io_uring`
+cache under the checkout's `cache/ds41_expert_slots`. That is what lets the native
+weights fit on one or two nodes (`--memory=118g`, `3.0 GiB` KV/rank): one prose stream
+decodes at about `13.5 tok/s` on one Spark and `38.8 tok/s` on two (`33.7` switched),
+and four streams together reach about `50 tok/s` (`52.7` code) on one Spark and
+`127 tok/s` (`145` code; `115` / `132` switched) on two (each shape's release benchmark in
 [manifests/benchmarks](../manifests/benchmarks/)). They serve 262,144 tokens of
 context and four sequences.
 
@@ -493,16 +497,21 @@ Two files describe your site and stay out of git:
   `config/nodes-direct2.local.json` for two cabled directly (start from
   [config/examples/nodes-direct2.json](../config/examples/nodes-direct2.json)),
   `config/nodes-ring4.local.json` for the TP4 ring profile (start from
-  [config/examples/nodes-ring4.json](../config/examples/nodes-ring4.json)), or
-  `config/nodes-switched.local.json` for a switched four-node deployment (start from
+  [config/examples/nodes-ring4.json](../config/examples/nodes-ring4.json)),
+  `config/nodes-pp2-tp2.local.json` for the four-node `pp2-tp2-ring` pipeline
+  profile (start from [config/examples/nodes-pp2-tp2.json](../config/examples/nodes-pp2-tp2.json)),
+  or `config/nodes-switched*.local.json` for switched deployments (start from
   [config/examples/nodes-switched.json](../config/examples/nodes-switched.json) and see
   [switched-fabric.md](switched-fabric.md)). For offline checks on a fresh clone before writing host maps, `./scripts/example_site.py` initializes git-ignored example maps for every shape.
   It names each node (`name`, which is used both as the SSH target and in status
   messages and must resolve via `~/.ssh/config` or DNS/hosts; if an earlier node
   map set `ssh_host`, either rename nodes to their SSH targets or add SSH
   aliases, because `name` is now the SSH target),
-  its rank (the head is rank 0), management IP, `ssh_user`, and `roce_peer_hcas`:
-  for each peer rank, the local RoCE devices cabled to it (`rdma link` shows them).
+  its rank (the head is rank 0), management IP, `ssh_user`, `roce_peer_hcas` (for
+  each peer rank, the local RoCE devices cabled to it; `rdma link` shows them), and
+  `roce_subnets` (each local RoCE device's `/24` cable subnet, which NCCL and
+  sparknet use to select each HCA's IPv4 RoCEv2 GID by address; do not set
+  `roce_gid_index`).
   `sparknet topology discover` writes it. A site set up with NVIDIA Sync
   converts the Cluster Assistant's file instead; Sync does not record the
   management addresses, so name one per device:
@@ -673,22 +682,20 @@ The block names the GLP file it steers with: a Hugging Face `repo`, its pinned
 `WEIGHTLESS_STEER_PATH` and `WEIGHTLESS_STEER_MODEL`, and a read-only mount of the file
 from the node's hub cache; a profile does not set those itself. The file is optional: when
 a node lacks it, `cluster start` warns, leaves the block out on every rank and serves
-`deepseek-v4.1-flash` alone. To serve the steered name too, every node needs the file
-(785 KiB). The repository is gated. With the Hugging Face account whose token is on the node, accept
-its agreement once on the
-[repository page](https://huggingface.co/msuiche/DeepSeek-V4.1-Flash-1017-abliterated-cyber-GLP-39-L1-39-a0.75),
-then download the pinned revision on every node:
+`deepseek-v4.1-flash` alone. To serve the steered name too (`GLP-27` Spec v3, 27 layers
+`L11–37`, served at `alpha=2.0` with `temperature=0.3, top_p=0.95` defaults), every node
+needs the file (544 KiB) from its public
+[repository page](https://huggingface.co/msuiche/DeepSeek-V4.1-Flash-1017-abliterated-cyber-GLP-27-L11-37-a3.5):
 
 ```sh
-hf download msuiche/DeepSeek-V4.1-Flash-1017-abliterated-cyber-GLP-39-L1-39-a0.75 \
-  glp.deepseek-v41-flash-1017-GLP-39-L1-39-a0.75.gguf \
-  --revision 2715ffd51f59899115853e1118db080536966c44
+hf download msuiche/DeepSeek-V4.1-Flash-1017-abliterated-cyber-GLP-27-L11-37-a3.5 \
+  glp.deepseek-v41-flash-1017-GLP-27-L11-37-a3.5.gguf \
+  --revision 4d570926e9dd4fa7247d126072c34e249c89abd7
 ```
 
-The file is 803,392 bytes, sha256
-`9c66d47701e0ceb42c33906f2d3789c0f1f16b21e7d97185f20f7f3f09fbf5cf`. A node without a
-token can take a copy from another node instead: the snapshot path and the
-`hub/blobs` file it links to. `bin/spark doctor --live` and the launch preflight
+The file is 556,672 bytes, sha256
+`24e97d41a9a4f77adad78ff4cb888cb4e339eb62151dbf37a7fcd3ea30eb442e`. You can also copy
+the snapshot path and the `hub/blobs` file it links to from another node. `bin/spark doctor --live` and the launch preflight
 warn about a node whose file is missing and refuse one whose file differs, with this command, and run the
 image's own GLP reader on the head's copy, so a vector the image cannot read is
 refused before a boot ([doctor](doctor.md#glp-steering-file)).
@@ -702,10 +709,12 @@ bin/spark build prepare
 bin/spark --cluster-config config/cluster.json build image --apply
 ```
 
-`build prepare` fetches the pinned vLLM, NCCL, CUTLASS, TileLang, TileKernels
-and sparknet sources plus the hash-locked CUDA `13.5.37` and wheel inputs,
-applies the patch series, and checks every result against the recorded trees.
-`build image --apply` refuses to run next to a
+`build prepare` fetches the pinned canonical `vllm-project/vllm`, `NCCL`,
+`TileLang` (with its submodules), `TileKernels` and `sparknet` sources, stages
+the in-repository `packages/spark_ds41` runtime package, applies each patch
+series, and checks every result against the recorded trees over the official
+ARM64 `cu135-nightly` base image digest (CUDA `13.5.37`, Python `3.14.10`,
+PyTorch `2.16`). `build image --apply` refuses to run next to a
 live service, sizes its compile jobs to available memory, never overwrites
 an existing tag, and runs a GPU import smoke test. The first build takes
 longer because it builds TileLang and TileKernels. More detail is in
@@ -753,8 +762,9 @@ too. Every `--apply` needs the configuration named: there is no default for a
 command that changes the nodes.
 
 `cluster start` runs the [launch preflight](doctor.md#launch-preflight),
-arms a 5 GiB startup memory guard on every node, starts the ranks, waits for
-the API, then switches to the 3 GiB steady guard. If a guard trips, the
+arms a 5 GiB startup memory guard on every node (`3 GiB` on `tp1` and `tp2-*`),
+starts the ranks, waits for the API, then switches to the 3 GiB steady guard
+(`2 GiB` on `tp1` and `tp2-*`). If a guard trips, the
 launch rolls back and each rank's log is kept under
 `results/private/failed-starts/`.
 
@@ -814,6 +824,50 @@ kernel backend. `--full` runs every suite to tighter intervals (about
 or a point is significantly slower than the reference (Welch 95% interval) by
 more than 3%. See the README's [Benchmarking](../README.md#benchmarking)
 section.
+
+## 9. Upgrading an existing site
+
+To upgrade an existing deployment (for example `spark-ds41f-1126` or `spark-ds41f-1120`) to
+`spark-ds41f-1209`:
+
+1. **Stop the running release** using the frozen recipe it started from (for example
+   `releases/spark-ds41f-1126/cluster.json`), then pull `main` (or check out tag
+   `spark-ds41f-1209`) on the head node:
+
+   ```sh
+   bin/spark --cluster-config releases/spark-ds41f-1126/cluster.json cluster stop --apply
+   git fetch --tags origin
+   git pull --ff-only origin main
+   ```
+
+2. **Update git-ignored node maps (`roce_gid_index` removed).** `spark-ds41f-1209` selects each
+   HCA's IPv4 RoCEv2 GID by cable subnet address (`roce_subnets`) rather than pinning
+   `NCCL_IB_GID_INDEX=3`, so a port whose GID shifted slots across a reboot still connects. If
+   your site's `config/nodes.json` or `config/nodes-*.local.json` still carries
+   `"roce_gid_index": 3` from an earlier release, delete `"roce_gid_index"` from every node
+   entry (keeping `roce_subnets`, which `sparknet topology discover` and
+   `scripts/sync_node_map.py` already write). Verify with `bin/spark doctor` (`configuration OK`).
+3. **Optional GLP steering vector (`<= 1120` upgrades).** Sites upgrading from `spark-ds41f-1120`
+   or earlier that serve `deepseek-v4.1-flash-weightless` should download the public
+   `GLP-27-L11-37-a3.5` vector ([stage 5](#glp-steering-file)) on every node; `1126` sites
+   already have it.
+4. **Build, sync, and start `spark-ds41f:1209`:**
+
+   ```sh
+   bin/spark build prepare
+   bin/spark --cluster-config config/cluster.json build check
+   bin/spark --cluster-config config/cluster.json build image --apply
+   bin/spark --cluster-config config/cluster.json cluster sync --apply
+   bin/spark --cluster-config config/cluster.json cluster start --replace --apply
+   bin/spark --cluster-config config/cluster.json doctor --live
+   ```
+
+   `TileLang` (`0.1.16+snapshot...`) and `vLLM` (Python `3.14` / canonical `vllm`) namespace their
+   JIT cache entries automatically, and `tp1`/`tp2-*` spot-verify `cache/ds41_expert_slots` on
+   startup, so clearing caches before starting is not required. To reclaim disk space from older
+   builds' JIT caches while the engine is stopped, run
+   `bin/spark --cluster-config config/cluster.json cache clear --apply` (the first boot after a
+   clear recompiles the kernels).
 
 ## When something fails
 

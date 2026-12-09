@@ -1,7 +1,45 @@
 # Current state
 
-Production is **spark-ds41f-1126** ([config/cluster.json](../config/cluster.json), frozen in
-[releases/spark-ds41f-1126](../releases/spark-ds41f-1126/)), serving DeepSeek-V4.1-Flash-1017 across
+Production is **spark-ds41f-1209** ([config/cluster.json](../config/cluster.json), frozen in
+[releases/spark-ds41f-1209](../releases/spark-ds41f-1209/)), serving DeepSeek-V4.1-Flash-1017 across
+16 configured hardware shapes (`tp4-ring` by default on `dgx1..dgx4`; 15 shapes freshly qualified
+across `dgx1..dgx4` and `spark-0009..spark-0016` — `tp1`, `tp2-direct`, `tp2-switched`,
+`tp3-triangle`, `tp3-triangle-4k`, `tp3-switched`, `tp4-ring`, `tp4-switched`, `tp5-switched`,
+`tp6-switched`, `tp7-switched`, `tp8-switched`, `pp2-tp2-ring`, `pp2-tp2-switched`, and
+`pp2-tp3-switched` — with 8-node `pp2-tp4-switched` configured and `--unqualified-shape`). It was
+promoted 2026-12-09 as
+[`2026-12-09-spark-ds41f-1209`](../manifests/baselines/2026-12-09-spark-ds41f-1209.json)
+([release record](../experiments/2026-10-26-spark-ds41f-candidate/candidate-81/README.md),
+[release notes](../experiments/2026-10-26-spark-ds41f-candidate/release-notes.md)): image
+`spark-ds41f:1209` (built from commit `a499057ecad6d1698390d622226e0c7b340c7fcf` as
+`spark-ds41f:candidate-81-r11`; `sha256:49905d5c7816d04eb372985303c10f96df9142a27fb04d09c7baf86f0034b882`
+across `dgx1..dgx4` and `sha256:45b637d40d57cca870ce3e05189c2d350221b7d5d3481994873df8c9d5685fac`
+with identical 6 source-tree labels across `spark-0009..spark-0016`), canonical `vllm-project/vllm`
+`main` (`de7cf7f8cb5d`, `19` seam patches in `candidate-81/vllm/series`, `patch_head` `ebbddec2`,
+tree `84401625`), standalone `packages/spark_ds41` (`0.1.0`, tree `f35e4da7`), official ARM64
+`cu135-nightly` base (`sha256:9e55ab45...`, CUDA `13.5.37`, Python `3.14.10`, PyTorch `2.16`, CuTe
+DSL `4.8.0`), `TileLang v0.1.16` (`640fdcae3cd9`, `14` patches, tree `272ad5ca`), `NCCL v2.32.3-1`
+(`12df1a11afad`, `4` patches, tree `bae6b6ad`), TileKernels `2.0.0` (`1` patch, tree `cb2fa41c`),
+and `sparknet v0.6.0` with event-driven futex RoCE proxy parking and host wake (`2` patches, tree
+`c30a397d`, `0.0` idle wakeups/s). Gates: `release_tests.py check` `184` gate files (`0` problems,
+`26/26` new `packages/spark_ds41` gate tests), `1,009/1,009` Linux repo unit tests (`dgx1`),
+`tp4-ring` wide determinism `0` token / `0` logprob diffs (matching `1120` and `1126` golden hashes),
+and `tool_gate` `80/80` strict PASS (`T=0.0, 0.3`, stock + weightless). Highlights: `tp4-ring`
+decode grid `-2.22%` (`better`), `single-stream c1 +0.68%` (`90.06 tok/s`, `better`), `sampled c16
++0.79%` / `c1 +0.55%` (`better`), `stall-3/11/15` `p99 -3.23%..-3.87%` (`better`), first `c32` Sonar
+suite (`375.52 tok/s` greedy / `370.57` sampled) and `1,001.6 tok/s` code matrix `c32`, warm startup
+`+67.9 s`; `tp3-triangle` grid `-3.04%` (`better`) and `32K..1M` prefill `+1.82%..+2.68%` (all 5
+`better`); `tp4-switched` grid `-4.64%` and `32K..1M` prefill `+3.64%..+6.36%` vs `1120`;
+`tp8-switched` grid `-3.85%`, `c16 +0.83%` (`398.70 tok/s`), `c1 +1.83%` (`131.15 tok/s`), `32K..1M`
+prefill `+5.77%..+7.34%` (up to `13,171 tok/s`), `c32` suite `528.11 tok/s` (`1,149.9` code matrix
+`c32`); `tp1` decode `+45%..+85%` (`50.39 / 52.66 tok/s` `c4`) and `131K` prefill `2,740 tok/s`;
+`tp2-direct` `+37%..+54%` (`126.88 / 145.14 tok/s` `c4`) and `tp2-switched` `+114%` (`114.79 /
+131.84 tok/s`); newly qualified `pp2-tp2-switched` (`631.87 / 674.50 tok/s` `c32`) and
+`pp2-tp3-switched` (`802.3 / 975.8 tok/s` `c32`, `1M` prefill `8,176 tok/s`, `29.21–31.23 GiB` free
+RAM). `spark-ds41f-1126` (frozen in [releases/spark-ds41f-1126](../releases/spark-ds41f-1126/),
+image `spark-ds41f:1126`) is the rollback.
+
+Before spark-ds41f-1209, production was **spark-ds41f-1126** ([releases/spark-ds41f-1126](../releases/spark-ds41f-1126/)), serving DeepSeek-V4.1-Flash-1017 across
 16 configured hardware shapes (`tp4-ring` by default on dgx1-dgx4; all six switchless shapes —
 `tp4-ring`, `pp2-tp2-ring`, `tp3-triangle`, `tp3-triangle-4k`, `tp2-direct`, and `tp1` — freshly
 qualified across two rebooted boots each; switched shapes retaining their `spark-ds41f-1120`

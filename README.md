@@ -17,26 +17,31 @@ the Docker/vLLM build, the tuning, and every benchmark behind it. The site,
 | | |
 | --- | --- |
 | Context | 1,048,576 tokens on 3–8 Sparks (`262,144` on 1–2 Sparks and 4 KiB TP3) |
-| Sessions | 32 at once on 4–8 Sparks (`192`-row CUDA graphs), 8 on 3 Sparks, 4 on 1–2 Sparks |
-| Prompt cache | up to 29 full 1M contexts on `pp2-tp2-ring` (`24.0 GiB`/rank, 30.70M tok), 27 on `tp8-switched` (`25.5 GiB`/rank), 17 on `tp4-ring` (`16.5 GiB`/rank), 5 on `tp3`, 24 full 256K contexts on `tp1`/`tp2` (`6.0 GiB`/rank); every response reports its cache hits |
+| Sessions | 32 at once on 4–8 Sparks (`192`-row CUDA graphs), 16 on 3 Sparks (`8` on 4 KiB TP3), 4 on 1–2 Sparks |
+| Prompt cache | up to 27 full 1M contexts on `tp8-switched` (`25.5 GiB`/rank), 26 on `pp2-tp2-*` (`24.0 GiB`/rank), 25 on `tp5-switched` & `pp2-tp3-switched` (`24.0 GiB`/rank), 17 on `tp4-*` (`16.5 GiB`/rank), 5 on `tp3-*`, 11 full 256K contexts on `tp1`/`tp2-*` (`3.0 GiB`/rank); every response reports its cache hits |
 | Fabrics | single-node (`tp1`), switchless direct (`tp2-direct`), triangle (`tp3-triangle`, `-4k`), ring (`tp4-ring`, `pp2-tp2-ring`), and switched\* (`tp2-switched` to `tp8-switched`, `pp2-tp2..4-switched`) |
-| Speed | DSpark and CopyDrafter speculative decoding, CED row skip, prefill yield, CUDA `13.5.37`, TileLang kernels, upstream `sparknet v0.6.0` one-shot RoCE collectives and PP P2P, expert-centric prefill streaming + `io_uring` expert slot cache + multidomain hotlist (`TP1`/`TP2`); current numbers in [Performance](#performance) |
+| Speed | DSpark and CopyDrafter speculative decoding, CED row skip, prefill yield, CUDA `13.5.37`, pure-TileLang kernels (`TileLang v0.1.16`), `sparknet v0.6.0` event-driven futex RoCE collectives and PP P2P, unified `GlobalExpertSlotPool` + graphed DSpark offload (`TP1`/`TP2`), and uneven-TP water-filling shard placement (`TP5..TP8`); current numbers in [Performance](#performance) |
 | Steering | [weightless](https://weightle.ss): a second served name, `deepseek-v4.1-flash-weightless`, steered per request by `GLP-27 alpha=2.0` (`0.3 / 0.95` defaults), with the stock name bit-identical beside it |
 | API | OpenAI-compatible, with the DeepSeek API's effort aliases and `thinking` switch, plus OpenResponses / `CustomTool` support |
 
-\* We do support switches: `tp2-switched` to `tp8-switched` (qualified in `spark-ds41f-1120`) and
-`pp2-tp2..4-switched` ([docs/switched-fabric.md](docs/switched-fabric.md)). We just never needed one.
+\* We do support switches: `tp2-switched` to `tp8-switched` and `pp2-tp2..3-switched` (qualified in
+`spark-ds41f-1209`, plus configured 8-node `pp2-tp4-switched`; [docs/switched-fabric.md](docs/switched-fabric.md)). We just never needed one.
 
-Production is **spark-ds41f-1126**, serving DeepSeek-V4.1-Flash-1017 across sixteen
-hardware shapes ([release record](experiments/2026-10-26-spark-ds41f-candidate/candidate-74/README.md),
+Production is **spark-ds41f-1209**, serving DeepSeek-V4.1-Flash-1017 across sixteen
+hardware shapes (`15` freshly qualified on `spark-ds41f:1209`; [release record](experiments/2026-10-26-spark-ds41f-candidate/candidate-81/README.md),
 [release notes](experiments/2026-10-26-spark-ds41f-candidate/release-notes.md), frozen in
-[releases/spark-ds41f-1126](releases/spark-ds41f-1126/)). It advances `spark-ds41f-1120` with
-vLLM `0830-0869` (`742` active patches, universal contiguous CUDA pool with PP>1 anchor and
-atomic fallback release), upstream `sparknet v0.6.0` (`0` local patches, one-shot PP P2P + proxy
-ABI 10), qualified `pp2-tp2-ring` (`24.0 GiB` KV / `30.70M` tokens), expert-centric prefill
-streaming + multidomain hotlist + BF16 fast lookahead (`+41%..+177%` decode and `+1,695%..+1,975%`
-prefill on `TP1`/`TP2`), `GLP-27 alpha=2.0` with `0.3/0.95` weightless defaults, reworked
-empty-index-slice decode RoPE (`0868`), and `~35 s` faster warm startup (`+78.5 s`).
+[releases/spark-ds41f-1209](releases/spark-ds41f-1209/)). It rebases the deployment from the
+742-patch integration fork onto canonical `vllm-project/vllm` `main` (`de7cf7f8cb5d`, `19` thin seam
+patches) + the standalone [packages/spark_ds41](packages/spark_ds41/) runtime wheel on the official
+ARM64 `cu135-nightly` base (CUDA `13.5.37`, Python `3.14.10`, PyTorch `2.16`, CuTe DSL `4.8.0`),
+`TileLang v0.1.16` (`14` patches), `NCCL v2.32.3-1` (`4` patches), and `sparknet v0.6.0` with
+event-driven futex RoCE proxy parking (`2` patches, `0.0` idle wakeups/s), while keeping temperature-0
+outputs and logprobs bit-identical to `1120` and `1126`. It adds unified `GlobalExpertSlotPool` +
+graphed DSpark offload (`+45%..+85%` decode and `131K` prefill at `2,740 tok/s` on `tp1`;
+`+37%..+54%` decode on `tp2-direct`; `+114%` on `tp2-switched`), uneven-TP zero-shard/zero-tail skip
+and water-filling shard placement (`tp5..tp8-switched`), newly qualified `pp2-tp2-switched` and
+`pp2-tp3-switched`, `c32` Sonar release suites, numerical blast-radius containment, and `+67.9 s`
+warm `tp4-ring` startup.
 [Release history](#release-history) has what each release changed and measured.
 
 The promoted kernel family is **TileLang** (the only kernel family in the image):
@@ -54,7 +59,7 @@ how TP3 and TP4 split the layers. The site, [switchle.ss](https://switchle.ss), 
 with the manifests' numbers embedded by `scripts/render_docs.py`.
 
 One recipe, [config/cluster.json](config/cluster.json), serves all sixteen shapes
-on one image (`spark-ds41f:1126`): single-node (`tp1`), two nodes direct or switched
+on one image (`spark-ds41f:1209`): single-node (`tp1`), two nodes direct or switched
 (`tp2-direct`, `tp2-switched`), three nodes in a [switchless triangle](docs/switchless-topology.md)
 (`tp3-triangle`, `tp3-triangle-4k`) or switched (`tp3-switched`), four in a
 ring (`tp4-ring`, `pp2-tp2-ring`, 1,048,576-token context with 32 sequences, [Performance](#performance)),
@@ -72,7 +77,8 @@ One or two Sparks read routed experts from disk on demand, so they serve a short
 context and decode far slower than three or more
 ([docs/setup.md](docs/setup.md#requirements-and-tested-configurations)).
 [docs/setup.md](docs/setup.md) is the full
-guide: what each stage changes on your machines, how to check it, and how to
+guide: what each stage changes on your machines, how to check it, how to
+[upgrade an existing site](docs/setup.md#9-upgrading-an-existing-site), and how to
 undo it.
 
 | Sparks | Shape of [config/cluster.json](config/cluster.json) | Context | Kernel | [Memory saver](https://github.com/christopherowen/dgx-spark-memory-saver) |
@@ -81,9 +87,9 @@ undo it.
 | 2 | `tp2-direct` | 262,144 | 64 KiB | required |
 | 3 | `tp3-triangle-4k` | 262,144 | stock 4 KiB | not needed |
 | 3 | `tp3-triangle` | 1,048,576 | 64 KiB | required |
-| 4 | `tp4-ring` | 1,048,576 | 64 KiB | required |
+| 4 | `tp4-ring`, `pp2-tp2-ring` | 1,048,576 | 64 KiB | required |
 | 2, switched | `tp2-switched` ([docs/switched-fabric.md](docs/switched-fabric.md)) | 262,144 | 64 KiB | required |
-| 3 to 8, switched | `tp3-switched` to `tp8-switched` ([docs/switched-fabric.md](docs/switched-fabric.md)) | 1,048,576 | 64 KiB | required |
+| 3 to 8, switched | `tp3-switched` to `tp8-switched`, `pp2-tp2..3-switched` (`pp2-tp4-switched` `--unqualified-shape`; [docs/switched-fabric.md](docs/switched-fabric.md)) | 1,048,576 | 64 KiB | required |
 
 Name your cabling once with `bin/spark site shape NAME --apply`; every command
 then resolves the recipe at that shape (`--shape NAME` overrides it). A site that
@@ -118,12 +124,14 @@ unless told to ([launch preflight](docs/doctor.md#launch-preflight)).
 ## Current baseline
 
 The baseline is
-[manifests/baselines/2026-11-26-spark-ds41f-1126.json](manifests/baselines/2026-11-26-spark-ds41f-1126.json)
-([release record](experiments/2026-10-26-spark-ds41f-candidate/candidate-74/README.md),
-[release notes](experiments/2026-10-26-spark-ds41f-candidate/release-notes.md)), qualified
-across all four cabled switchless DGX topologies (`tp4-ring`, `pp2-tp2-ring`, `tp2-direct`, `tp1`)
-with triangle and switched shapes retaining their `spark-ds41f-1120` references pending recabling /
-community switched qualification ([docs/switched-qualification.md](docs/switched-qualification.md)).
+[manifests/baselines/2026-12-09-spark-ds41f-1209.json](manifests/baselines/2026-12-09-spark-ds41f-1209.json)
+([release record](experiments/2026-10-26-spark-ds41f-candidate/candidate-81/README.md),
+[release notes](experiments/2026-10-26-spark-ds41f-candidate/release-notes.md)), freshly qualified
+across fifteen of the sixteen configured topologies (`tp1`, `tp2-direct`, `tp2-switched`,
+`tp3-triangle`, `tp3-triangle-4k`, `tp3-switched`, `tp4-ring`, `tp4-switched`, `tp5-switched`,
+`tp6-switched`, `tp7-switched`, `tp8-switched`, `pp2-tp2-ring`, `pp2-tp2-switched`, and
+`pp2-tp3-switched`; 8-node `pp2-tp4-switched` is configured and `--unqualified-shape`, see
+[docs/switched-qualification.md](docs/switched-qualification.md)).
 See [docs/current-state.md](docs/current-state.md) and [switchle.ss](https://switchle.ss)
 ([docs/index.html](docs/index.html), regenerated and verified by `scripts/render_docs.py`).
 
@@ -148,54 +156,62 @@ See [docs/current-state.md](docs/current-state.md) and [switchle.ss](https://swi
 | `pp2-tp4-switched` | TP8 `oneshot-switched` (64 KiB) | 1,048,576 | 32 (up to 1,048,576 tok each) | 32,768 | 36.0 GiB | — | 39 (39.12x; startup `15,067,185` / `14.37x`) | unqualified (`--unqualified-shape`) |
 <!-- END GENERATED: current-baseline-summary -->
 
-The promoted deployment (`tp4-ring` on four nodes by default; all twelve shapes share one
-image, `spark-ds41f:1120`, differing only in cabling, transport, carve-out/expert-slot policy,
+The promoted deployment (`tp4-ring` on four nodes by default; all sixteen shapes share one
+image, `spark-ds41f:1209`, differing only in cabling, transport, carve-out/expert-slot policy,
 and memory sizing):
 
-- twelve qualified shapes across `1..8` DGX Sparks: `tp4-ring` (`1M`, `32` seqs, `16.5 GiB` KV,
-  `--cpuset-cpus=5-9,15-19`), `tp4..8-switched` (`1M`, `32` seqs, `13.0–25.5 GiB` KV),
-  `tp3-triangle` and `tp3-switched` (`1M`, `8` seqs, `4.90625 GiB` KV), `tp3-triangle-4k` (`4 KiB`,
-  `256K`, `8` seqs, `2.20 GiB` KV without Memory Saver), `tp2-direct` and `tp2-switched` (`256K`, `4`
-  seqs, `8.00 GiB` KV), and single-node `tp1` (`local` `uni` executor, `256K`, `4` seqs, `8.00 GiB`
-  KV), all (except `tp3-triangle-4k`) on DGX Spark 26.09.2 with kernel `7.0.0-1019-nvidia-64k`
-  (`kho=off`), signed memory-saver DKMS 0.4.1 with UVM leaf-table packing enabled, no desktop,
+- fifteen qualified shapes across `1..8` DGX Sparks (plus configured 8-node `pp2-tp4-switched`):
+  `tp4-ring` (`1M`, `32` seqs, `16.5 GiB` KV, `--cpuset-cpus=0-9,15-19`), `tp4..8-switched` (`1M`,
+  `32` seqs, `9.5–25.5 GiB` KV), `pp2-tp2-ring`, `pp2-tp2-switched`, and `pp2-tp3-switched` (`PP=2`,
+  `1M`, `32` seqs, `24.0 GiB` KV), `tp3-triangle` and `tp3-switched` (`1M`, `16` seqs, `4.90625 GiB`
+  KV), `tp3-triangle-4k` (`4 KiB`, `256K`, `8` seqs, `2.20 GiB` KV without Memory Saver), `tp2-direct`
+  and `tp2-switched` (`256K`, `4` seqs, `3.00 GiB` KV, `--memory=118g`), and single-node `tp1`
+  (`local` `uni` executor, `256K`, `4` seqs, `3.00 GiB` KV, `--memory=118g`), all (except
+  `tp3-triangle-4k`) on DGX Spark 26.09.2 with kernel `7.0.0-1019-nvidia-64k` (`kho=off`), signed
+  memory-saver DKMS 0.4.1 with UVM leaf-table packing enabled, no desktop,
   `vm.watermark_boost_factor=0`, and glibc malloc pinned (`MALLOC_ARENA_MAX=2`,
   `MALLOC_MMAP_THRESHOLD_=1048576`); vLLM's usage reporting off (`VLLM_NO_USAGE_STATS=1`,
   `DO_NOT_TRACK=1`, in the recipe and the image);
 - dual ConnectX-7 200 GbE RoCE paths between every adjacent pair on switchless (`oneshot-ring4`,
-  `oneshot-direct`) or through a switch (`oneshot-switched`), or local `uni` on `tp1`;
-- Local Inference Lab's `integration/karmic-kraken-beta` vLLM (`19f2c20e`) with `candidate-62`'s
-  vLLM series (`0001-0829`, `702` active patches, patch head `9b251a18`, tree `8fc99ca7`),
-  CUDA `13.5.37` (hash-locked `.deb` layer over base `13.0.2`), and pure TileLang runtime closure
-  (`0802`):
-  - TileLang `0.1.15+snapshot.35f15411cf3af0fc06a1cb0097215b1372a40464` (`14` patches, tree `741806c7`)
-    and a device-compiler cache key (`0014`), preparing and freezing every declared kernel before memory profiling;
-  - DS4.1 TileLang kernels end to end: sparse MLA front/indexer/quantize (`0777`, `0808`, `0813`, `0817`),
-    64K globaltimer-paced SP prefill L2 prefetch (`0781`), sliced SP Engram row exchange (`0779`),
-    Clock-Pro shielded direct native Engram reader (`0815`), grid-40 persistent vocab refine (`0819`),
-    MoE down PDL preload (`0822`), UMA buddy sponge across post-load (`0800-0801`), zero-copy
-    `io_uring` expert slot cache on `TP1`/`TP2` (`0822`), RM `nvidiactl` display carve-out on `TP2`/`TP3`
-    (`0821`), and TileLang vision tower with multi-image packing and fast MM prefix cache (`0812`);
-  - DeepSeek's TileKernels 2.0.0 (`cb2fa41c`, `1` patch) and sparknet 0.5.0 (`e06f6a06`, `3` patches:
-    big-core RoCE proxy, pipelined multi-stage RoCE collectives, PDL collective chaining) with
-    fail-stop `SPARKNET_ROCE_TIMEOUT_MS=10000`;
-  - direct O_DIRECT checkpoint loading (`--load-format direct`, `VLLM_PLUGINS` empty) and rebuilt
-    NCCL `2.30.7` (`6af10aa7`, `4` patches, 6-channel bidirectional ring on `tp3-triangle`);
+  `oneshot-pp2-ring4`, `oneshot-direct`) or through a switch (`oneshot-switched`), with RoCEv2 GIDs
+  selected by cable subnet address (`roce_subnets`), or local `uni` on `tp1`;
+- canonical `vllm-project/vllm` `main` (`de7cf7f8cb5d`) with `candidate-81`'s `19` thin seam patches
+  (patch head `ebbddec2`, tree `84401625`) + standalone [packages/spark_ds41](packages/spark_ds41/)
+  (`0.1.0`, tree `f35e4da7`) on the official ARM64 `cu135-nightly` base (`sha256:9e55ab45...`: CUDA
+  `13.5.37`, Python `3.14.10`, PyTorch `2.16`, CuTe DSL `4.8.0`):
+  - TileLang `0.1.16+snapshot.b3c346747ec63de0886d906edb2b761e77de68b9` (`640fdcae3cd9`, `14`
+    patches, tree `272ad5ca`), preparing and freezing every declared kernel before memory profiling
+    with `0` active Triton or CuTe serving kernels;
+  - DS4.1 TileLang kernels end to end: bank-conflict-free `indexer_score_v41` (`REG:144 STACK:0`),
+    64K globaltimer-paced SP prefill L2 prefetch, sliced SP Engram row exchange, Clock-Pro shielded
+    direct native Engram reader, grid-40 persistent vocab refine, SM-wave MoE down PDL preload
+    (`LATE_TRIGGER_WAVES=28`), upfront pre-sized Order-13 post-compaction contiguous CUDA pools,
+    unified `GlobalExpertSlotPool` + graphed DSpark offload on `TP1`/`TP2`, uneven-TP zero-shard /
+    zero-tail skip + water-filling shard placement + Cluster-0 efficiency-core parking (`TP5..TP8`),
+    RM `nvidiactl` display carve-out on `TP2`/`TP3`, and TileLang vision tower with multi-image
+    packing and fast MM prefix cache;
+  - DeepSeek's TileKernels 2.0.0 (`cb2fa41c`, `1` patch) and `sparknet` 0.6.0 (`c30a397d`, `2`
+    patches: event-driven futex RoCE proxy parking and host wake-on-work, `0.0` idle wakeups/s,
+    one-shot PP P2P) with fail-stop `SPARKNET_ROCE_TIMEOUT_MS=10000`;
+  - direct `O_DIRECT` checkpoint loading (`--load-format direct`, `VLLM_PLUGINS` empty) and rebuilt
+    NCCL `2.32.3-1` (`bae6b6ad`, `4` patches, 6-channel bidirectional ring on `tp3-triangle`);
 - DeepSeek-V4.1-Flash-1017 (`1bae0e10`) native FP8/FP4/BF16 weights, with exact 12-bit packed BF16
   LM head (`VLLM_DS41_PACKED_BF16_LM_HEAD=1`, `VLLM_DS41_HEAD_DTYPE=float32`) and both
-  `deepseek-v4.1-flash` and GLP-steered `deepseek-v4.1-flash-weightless`; opt-in FP8 group-32 LSA
-  available via `VLLM_DS41_LSA=1` (`0828`, off by default);
-- DSpark 5-token speculative decoding (`FULL_AND_PIECEWISE` CUDA graphs `1-192` on `TP4..TP8`, `1-48`
-  on `TP3`, `PIECEWISE` `1-24` on `TP1`/`TP2`), margin confidence head + grid-40 Markov refinement
-  (`0814`, `0819-0820`), calibrated piecewise curve on `TP3`, and CopyDrafter + late admission +
-  prefill yield;
-- hardened DSML token-provenance streaming/holdback (`0824`, `0829`), structured-output bitmask
-  sizing (`0823`), SSE keep-alive callback binding (`0825`), OpenResponses / `CustomTool` (`0826`),
-  and checkpoint `ignored_layers` normalization (`0827`).
+  `deepseek-v4.1-flash` and GLP-steered `deepseek-v4.1-flash-weightless` (`GLP-27 alpha=2.0`,
+  `0.3/0.95` defaults); opt-in FP8 group-32 LSA available via `VLLM_DS41_LSA=1` (off by default);
+- DSpark 5-token speculative decoding (`FULL_AND_PIECEWISE` CUDA graphs `1-192` on `TP4..TP8` and
+  `PP=2`, `1-96` on `TP3`, `1-48` on `4 KiB TP3`, breakable `PIECEWISE` `1-24` + `FULL` DSpark
+  draft/context KV graphs on `TP1`/`TP2`), calibrated IRLS/piecewise adaptive verification, and
+  CopyDrafter + late admission + prefill yield + idle burst coalescing;
+- numerical blast-radius containment (warp-wide non-finite router quarantine + per-request
+  `SinkOutcome.CORRUPTED` quarantine without prefix-cache pollution), hardened DSML token-provenance
+  streaming/holdback, structured-output bitmask sizing, OpenResponses / `CustomTool`, and sticky-error
+  safe pool teardown.
 
-One content-addressed image (`spark-ds41f:1120`, `sha256:5c12472565a7`) runs identically on all 12
-nodes (`dgx1..dgx4`, `sp1..sp8`) and passes the release test suite (`12,023` passed, `356` skipped,
-`0` failed across `169` files); see [Performance](#performance).
+`spark-ds41f:1209` (`sha256:49905d5c7816` on `dgx1..dgx4`; `sha256:45b637d40d57` with identical 6
+source-tree labels on `spark-0009..spark-0016`) passes `release_tests.py check` (`184` gate files, `0`
+problems, `26/26` new `packages/spark_ds41` gate tests), `1,009/1,009` Linux repo unit tests, `0/0`
+bit-identical wide determinism, and `80/80` strict `tool_gate`; see [Performance](#performance).
 
 The machine-readable desired configuration is the recipe
 [config/cluster.json](config/cluster.json): everything the shapes share once,
@@ -239,7 +255,34 @@ over 8 streams on stock `4 KiB` kernels) are archived in
 
 ## Release history
 
-Production is **spark-ds41f-1126**, serving DeepSeek-V4.1-Flash-1017 across sixteen configured
+Production is **spark-ds41f-1209**, serving DeepSeek-V4.1-Flash-1017 across sixteen configured
+topologies (`15` freshly qualified across `dgx1..dgx4` and `spark-0009..spark-0016`, with 8-node
+`pp2-tp4-switched` configured and `--unqualified-shape`;
+[release record](experiments/2026-10-26-spark-ds41f-candidate/candidate-81/README.md),
+[release notes](experiments/2026-10-26-spark-ds41f-candidate/release-notes.md)). It rebases from
+the 742-patch integration fork onto canonical `vllm-project/vllm` `main` (`de7cf7f8cb5d`, `19` seam
+patches, `patch_head` `ebbddec2`, tree `84401625`) + [packages/spark_ds41](packages/spark_ds41/)
+(`f35e4da7`) on `cu135-nightly` (CUDA `13.5.37`, Python `3.14.10`, PyTorch `2.16`, CuTe DSL `4.8.0`),
+`TileLang v0.1.16` (`14` patches, tree `272ad5ca`), `NCCL v2.32.3-1` (`4` patches, tree `bae6b6ad`),
+and `sparknet v0.6.0` with event-driven futex RoCE proxy parking (`2` patches, tree `c30a397d`,
+`0.0` idle wakeups/s). Passes `1,009/1,009` Linux repo unit tests, `release_tests.py check` (`184`
+gate files, `26/26` new `packages/spark_ds41` tests), `0/0` wide determinism on `tp4-ring` matching
+`1120`/`1126` golden hashes, and `80/80` strict `tool_gate`. Highlights: `tp4-ring` decode grid
+`-2.22%` (`better`), `single-stream c1 +0.68%` (`90.1 tok/s`, `better`), `sampled c16 +0.79%` / `c1
++0.55%` (`better`), `stall-3/11/15` `p99 -3.23%..-3.87%` (`better`), `c32` suite `375.5 tok/s`
+(`1,001.6` code `tok/s` matrix `c32`), warm startup `+67.9 s`; `tp3-triangle` grid `-3.04%`
+(`better`) and `32K..1M` prefill `+1.82%..+2.68%` (all 5 `better`); `tp4-switched` grid `-4.64%`
+and `32K..1M` prefill `+3.64%..+6.36%` vs `1120`; `tp8-switched` grid `-3.85%`, `c16 +0.83%`
+(`398.7 tok/s`), `c8 +1.21%`, `c1 +1.83%` (`131.2 tok/s`), `32K..1M` prefill `+5.77%..+7.34%` (up to
+`13,171 tok/s`), `c32` suite `528.1 tok/s` (`1,149.9` code `tok/s` matrix `c32`); `tp1` decode
+`+45%..+85%` (`50.4 / 52.7 tok/s` `c4`) and `131K` prefill `2,740 tok/s`; `tp2-direct` decode
+`+37%..+54%` (`126.9 / 145.1 tok/s` `c4`) and `tp2-switched` `+114%` (`114.8 / 131.8 tok/s`); newly
+qualified `pp2-tp2-switched` (`631.9 / 674.5 tok/s` `c32`) and `pp2-tp3-switched` (`802.3 / 975.8
+tok/s` `c32`, `1M` prefill `8,176 tok/s`, `29.2–31.2 GiB` free RAM). Frozen in
+[releases/spark-ds41f-1209](releases/spark-ds41f-1209/); `spark-ds41f-1126`, the rollback, in
+[releases/spark-ds41f-1126](releases/spark-ds41f-1126/).
+
+Before spark-ds41f-1209, production was **spark-ds41f-1126**, serving DeepSeek-V4.1-Flash-1017 across sixteen configured
 topologies (all six switchless shapes — `tp4-ring`, `pp2-tp2-ring`, `tp3-triangle`,
 `tp3-triangle-4k`, `tp2-direct`, and `tp1` — freshly qualified across two rebooted boots each on
 `dgx1..dgx4`; [release record](experiments/2026-10-26-spark-ds41f-candidate/candidate-74/README.md),

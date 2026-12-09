@@ -99,9 +99,10 @@ export CFG="experiments/2026-10-26-spark-ds41f-candidate/$CANDIDATE/$SHAPE.json"
 
 ## Priority shapes
 
-1. **`tp8-switched`** — live verification of empty-index-slice decode RoPE batch invariance (`0868` / PR `#1323`), plus 2-boot `bench --full` and `release` / `single-stream` / `sampled` / `c32`.
-2. **`pp2-tp4-switched` & `pp2-tp3-switched`** — switched qualification of `PP=2` (`36 GiB` / `24 GiB` KV, determinism, `tool_gate`, 2-boot `bench --full --compare none`, `c32`).
-3. **`tp4-switched`, `tp3-switched`, `tp6-switched`, `tp7-switched`, `tp5-switched`, `tp2-switched`** — 2-boot `bench --full` and determinism (plus `release` / `single-stream` / `sampled` on `tp4-switched` and `tp3-switched`).
+In `spark-ds41f-1209`, nine switched shapes (`tp2-switched`..`tp8-switched`, `pp2-tp2-switched`, and `pp2-tp3-switched`) are already qualified on `spark-0009..spark-0016`. The top priority for community switched qualification is:
+
+1. **`pp2-tp4-switched` (8 nodes, `PP=2, TP=4`, `36.0 GiB` KV/rank)** — the single configured shape remaining `--unqualified-shape` in `spark-ds41f-1209` (run on tag `spark-ds41f-1209` with `CFG="config/cluster.json" --shape pp2-tp4-switched --unqualified-shape`, recording wide determinism, `tool_gate`, 2-boot `bench --full --compare none`, and `--suite c32`).
+2. **Independent 2-boot switched reproductions (`tp8-switched`, `pp2-tp3-switched`, `tp4-switched`, `tp3-switched`)** — cross-switch PFC / ECN comparisons and 2-boot Sonar `release` / `single-stream` / `sampled` / `c32` receipts on external switch hardware.
 
 ## What to submit
 

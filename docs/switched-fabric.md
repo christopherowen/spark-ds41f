@@ -89,7 +89,7 @@ replaces NCCL with sparknet cannot run it, and it requires
 
 ## Qualification scope
 
-**Two to eight nodes (`tp2-switched` through `tp8-switched`) are qualified in `spark-ds41f-1120`:** `tp2-switched` serves `262,144` context (`4` sequences, `8.00 GiB` KV) using the zero-copy `io_uring` expert slot cache (`vLLM 0822`) and RM display scanout carve-out (`vLLM 0821`); `tp3-switched` serves `1,048,576` context (`8` sequences, `4.90625 GiB` KV); and `tp4-switched` through `tp8-switched` serve `1,048,576` context at `32` sequences (`192`-row CUDA graphs, `13.00–25.50 GiB` KV/rank). Each shape has a two-boot `bin/spark bench` reference (`manifests/benchmarks/2026-11-20-spark-ds41f-1120-switched*.json`) alongside example site node maps (`config/examples/nodes-switched*.json`), and `tp3-switched`, `tp4-switched`, and `tp8-switched` also carry full 2-boot Sonar release/single-stream/sampled suites (`manifests/suites/2026-11-20-spark-ds41f-1120-tp*-switched/`).
+**Nine switched topologies (`tp2-switched` through `tp8-switched`, `pp2-tp2-switched`, and `pp2-tp3-switched`) are qualified in `spark-ds41f-1209`** (8-node `pp2-tp4-switched` is configured and remains `--unqualified-shape` pending an unlatched 8-node run): `tp2-switched` serves `262,144` context (`4` sequences, `3.00 GiB` KV, `--memory=118g`) using the `9,600`-slot/rank `GlobalExpertSlotPool` and RM display scanout carve-out; `tp3-switched` serves `1,048,576` context (`16` sequences, `4.90625 GiB` KV); `tp4-switched` through `tp8-switched` serve `1,048,576` context at `32` sequences (`192`-row CUDA graphs, `9.50–25.50 GiB` KV/rank, with uneven-TP water-filling shard placement and Cluster-0 efficiency-core parking on `tp6..tp8`); and `pp2-tp2-switched` (`4` nodes) and `pp2-tp3-switched` (`6` nodes) serve `PP=2` at `1,048,576` context, `32` sequences, and `24.00 GiB` KV/rank. Each shape names its `spark-ds41f-1209` benchmark or Sonar suite reference (`manifests/benchmarks/2026-12-09-spark-ds41f-1209-*switched*.json` and `manifests/suites/2026-12-09-spark-ds41f-1209-tp{4,8}-switched/` with `-c32` companions) alongside example site node maps (`config/examples/nodes-switched*.json`).
 
 ## Qualifying one
 
@@ -105,8 +105,7 @@ throughput and end-to-end serving numbers separately.
 
 ## Switch configuration
 
-The fabric assumes a lossless RoCEv2 path: RoCEv2 with GID index 3, one `/24`
-per lane, and jumbo frames end to end. The reference deployment ran **MTU 9000**
+The fabric assumes a lossless RoCEv2 path: one `/24` IPv4 subnet per rail (NCCL and sparknet discover each HCA's IPv4 RoCEv2 GID by cable subnet address rather than pinning GID index 3), and jumbo frames end to end. The reference deployment ran **MTU 9000**
 on both lanes and revalidated GID, MTU and routes on every host before launch.
 
 The reference deployment used a four-port 200 Gb/s switch with one port per
