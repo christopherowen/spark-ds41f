@@ -21,10 +21,10 @@ Upstream status: Deployment-specific SparkNet P2P transport seam.
  2 files changed, 31 insertions(+), 4 deletions(-)
 
 diff --git a/vllm/v1/worker/gpu/model_runner.py b/vllm/v1/worker/gpu/model_runner.py
-index ad09172c..01d4a453 100644
+index 5d6f783d..ce171899 100644
 --- a/vllm/v1/worker/gpu/model_runner.py
 +++ b/vllm/v1/worker/gpu/model_runner.py
-@@ -2664,9 +2664,25 @@ class GPUModelRunner(SparkModelRunnerMixin, LoRAModelRunnerMixin):
+@@ -2671,9 +2671,25 @@ class GPUModelRunner(SparkModelRunnerMixin, LoRAModelRunnerMixin):
                  model_inputs["input_ids"] = None
              model_inputs["inputs_embeds"] = None
  

@@ -26,14 +26,14 @@ Upstream status: Deferred idx expansion candidate for upstream; runner mixin loc
  vllm/v1/worker/gpu/cudagraph_utils.py        |  550 ++++++++-
  vllm/v1/worker/gpu/input_batch.py            |  294 ++++-
  vllm/v1/worker/gpu/kv_connector.py           |    2 +-
- vllm/v1/worker/gpu/model_runner.py           | 1049 +++++++++++++++---
+ vllm/v1/worker/gpu/model_runner.py           | 1056 +++++++++++++++---
  vllm/v1/worker/gpu/model_states/interface.py |   20 +
  vllm/v1/worker/gpu/pp_utils.py               |  400 ++++++-
  vllm/v1/worker/gpu/sample/output.py          |   32 +-
  vllm/v1/worker/gpu/sample/sampler.py         |    7 +
  vllm/v1/worker/gpu/spec_decode/__init__.py   |   11 +
  vllm/v1/worker/gpu/states.py                 |   32 +-
- 15 files changed, 2380 insertions(+), 373 deletions(-)
+ 15 files changed, 2387 insertions(+), 373 deletions(-)
 
 diff --git a/vllm/compilation/breakable_cudagraph.py b/vllm/compilation/breakable_cudagraph.py
 index d3901a07..f35375a3 100644
@@ -2012,7 +2012,7 @@ index 6e0cd85e..92c42ee2 100644
              kv_transfer_config is not None and kv_transfer_config.is_kv_producer
          )
 diff --git a/vllm/v1/worker/gpu/model_runner.py b/vllm/v1/worker/gpu/model_runner.py
-index c2aed6c2..ad09172c 100644
+index c2aed6c2..5d6f783d 100644
 --- a/vllm/v1/worker/gpu/model_runner.py
 +++ b/vllm/v1/worker/gpu/model_runner.py
 @@ -49,6 +49,7 @@ from vllm.distributed.aux_output_connector.worker import (
@@ -3105,15 +3105,17 @@ index c2aed6c2..ad09172c 100644
                  # A query-length bound alone would admit a short prefill.
                  max_query_len = None
              if self.pcp_manager is not None:
-@@ -1931,6 +2347,33 @@ class GPUModelRunner(LoRAModelRunnerMixin):
+@@ -1931,6 +2347,40 @@ class GPUModelRunner(LoRAModelRunnerMixin):
              # cross-attention cache with dynamic encoder outputs.
              skip_compiled = True
  
++        model_state = getattr(self, "model_state", None)
 +        can_use_single_prefill_graph = (
 +            not dummy_run
 +            and self.cudagraph_manager is not None
 +            and getattr(self.cudagraph_manager, "use_breakable_cg", False) is True
-+            and self.model_state.can_use_single_request_prefill_graph(
++            and model_state is not None
++            and model_state.can_use_single_request_prefill_graph(
 +                num_reqs, num_toks, scheduler_output.num_scheduled_tokens
 +            )
 +            is True
@@ -3121,25 +3123,30 @@ index c2aed6c2..ad09172c 100644
 +        if can_use_single_prefill_graph:
 +            max_query_len = raw_max_query_len
 +        max_cudagraph_query_len = getattr(
-+            self.model_state, "max_cudagraph_query_len", None
++            model_state, "max_cudagraph_query_len", None
 +        )
 +        exceeds_cudagraph_query_len = (
 +            not dummy_run
 +            and isinstance(max_cudagraph_query_len, int)
 +            and (
 +                raw_max_query_len > max_cudagraph_query_len
-+                or self.model_state.compacts_short_queries(batch_req_state)
++                or (
++                    model_state is not None
++                    and model_state.compacts_short_queries(batch_req_state)
++                )
 +            )
 +            and not can_use_single_prefill_graph
 +        )
-+        model_state_needs_eager = not dummy_run and (
-+            self.model_state.requires_eager_execution(batch_req_state)
++        model_state_needs_eager = (
++            not dummy_run
++            and model_state is not None
++            and model_state.requires_eager_execution(batch_req_state)
 +        )
 +
          batch_desc, dp_sync_state = dispatch_cg_and_sync_dp(
              self.cudagraph_manager,
              num_reqs,
-@@ -1939,13 +2382,19 @@ class GPUModelRunner(LoRAModelRunnerMixin):
+@@ -1939,13 +2389,19 @@ class GPUModelRunner(LoRAModelRunnerMixin):
              self.dp_size,
              self.dp_rank,
              max_query_len=max_query_len,
@@ -3161,7 +3168,7 @@ index c2aed6c2..ad09172c 100644
              allow_skip_drafts=scheduler_output.skip_drafts,
          )
  
-@@ -1964,6 +2413,11 @@ class GPUModelRunner(LoRAModelRunnerMixin):
+@@ -1964,6 +2420,11 @@ class GPUModelRunner(LoRAModelRunnerMixin):
              input_batch = self.prepare_inputs(
                  scheduler_output, batch_req_state, batch_desc, num_active_loras
              )
@@ -3173,7 +3180,7 @@ index c2aed6c2..ad09172c 100644
              block_tables, slot_mappings = self.prepare_attn(input_batch)
              # Mamba prefix-cache pre-copy: migrate recurrent state across block
              # boundaries before the forward. Runs only on real batches, and
-@@ -1989,11 +2443,22 @@ class GPUModelRunner(LoRAModelRunnerMixin):
+@@ -1989,11 +2450,22 @@ class GPUModelRunner(LoRAModelRunnerMixin):
              # No actual tokens to run. A dummy run for DP or memory profiling.
              # DP padding can exceed max_model_len; split so each dummy request
              # fits a block-table row (bounded by max_num_reqs).
@@ -3200,7 +3207,7 @@ index c2aed6c2..ad09172c 100644
              input_batch = InputBatch.make_dummy(
                  dummy_num_reqs,
                  batch_desc.num_tokens,
-@@ -2011,6 +2476,7 @@ class GPUModelRunner(LoRAModelRunnerMixin):
+@@ -2011,6 +2483,7 @@ class GPUModelRunner(LoRAModelRunnerMixin):
                  # Profiling and warmup must route the dummy tokens to experts
                  # so MoE memory is measured and MoE kernels are exercised.
                  is_padding=not is_profile,
@@ -3208,7 +3215,7 @@ index c2aed6c2..ad09172c 100644
              )
              if randomize_inputs:
                  # All-zero input_ids route every token to the same experts.
-@@ -2042,6 +2508,26 @@ class GPUModelRunner(LoRAModelRunnerMixin):
+@@ -2042,6 +2515,26 @@ class GPUModelRunner(LoRAModelRunnerMixin):
                          self.max_model_len,
                          input_block_tables=block_tables,
                      )
@@ -3235,7 +3242,7 @@ index c2aed6c2..ad09172c 100644
  
          if self.dcp_size > 1 and not (dummy_run and skip_attn_for_dummy_run):
              input_buffers = self.input_buffers
-@@ -2072,33 +2558,63 @@ class GPUModelRunner(LoRAModelRunnerMixin):
+@@ -2072,33 +2565,63 @@ class GPUModelRunner(LoRAModelRunnerMixin):
                  for_capture=dummy_run and batch_desc.cg_mode == CUDAGraphMode.FULL,
              )
          elif not (dummy_run and skip_attn_for_dummy_run):
@@ -3326,7 +3333,7 @@ index c2aed6c2..ad09172c 100644
  
          input_ids = input_batch.input_ids
          inputs_embeds = None
-@@ -2167,6 +2683,29 @@ class GPUModelRunner(LoRAModelRunnerMixin):
+@@ -2167,6 +2690,29 @@ class GPUModelRunner(LoRAModelRunnerMixin):
              self.model_config, input_batch.num_tokens, ubatch_slices
          )
  
@@ -3356,7 +3363,7 @@ index c2aed6c2..ad09172c 100644
          self.step_timing.record_batch(
              input_batch, batch_desc.cg_mode == CUDAGraphMode.FULL
          )
-@@ -2186,6 +2725,12 @@ class GPUModelRunner(LoRAModelRunnerMixin):
+@@ -2186,6 +2732,12 @@ class GPUModelRunner(LoRAModelRunnerMixin):
              # For piecewise and eager mode, just call model().
              batch_descriptor = BatchDescriptor(
                  num_tokens=input_batch.num_tokens_after_padding,
@@ -3369,7 +3376,7 @@ index c2aed6c2..ad09172c 100644
                  num_active_loras=batch_desc.num_active_loras,
              )
  
-@@ -2198,6 +2743,7 @@ class GPUModelRunner(LoRAModelRunnerMixin):
+@@ -2198,6 +2750,7 @@ class GPUModelRunner(LoRAModelRunnerMixin):
                  and dp_sync_state.num_tokens_across_dp,
                  batch_descriptor=batch_descriptor,
                  ubatch_slices=ubatch_slices,
@@ -3377,7 +3384,7 @@ index c2aed6c2..ad09172c 100644
                  slot_mapping=slot_mappings_by_layer,
                  skip_compiled=skip_compiled,
                  is_padding=input_batch.is_padding,
-@@ -2275,9 +2821,21 @@ class GPUModelRunner(LoRAModelRunnerMixin):
+@@ -2275,9 +2828,21 @@ class GPUModelRunner(LoRAModelRunnerMixin):
              output_intermediate_tensors = self.pp_handler.relay_aux_hidden_states(
                  model_inputs["intermediate_tensors"], output_intermediate_tensors
              )
@@ -3400,7 +3407,7 @@ index c2aed6c2..ad09172c 100644
          return None
  
      @torch.inference_mode()
-@@ -2430,11 +2988,67 @@ class GPUModelRunner(LoRAModelRunnerMixin):
+@@ -2430,11 +2995,67 @@ class GPUModelRunner(LoRAModelRunnerMixin):
              input_batch.query_start_loc,
          )
  
@@ -3470,7 +3477,7 @@ index c2aed6c2..ad09172c 100644
                  )
              spec_hidden_states = get_drafter_hidden_states(
                  self.model, draft_hidden_states
-@@ -2452,7 +3066,7 @@ class GPUModelRunner(LoRAModelRunnerMixin):
+@@ -2452,7 +3073,7 @@ class GPUModelRunner(LoRAModelRunnerMixin):
                      self.req_states.next_prefill_tokens,
                      self.sampler.sampling_states.draft_temperature.gpu,
                      self.sampler.sampling_states.seeds.gpu,
@@ -3479,7 +3486,7 @@ index c2aed6c2..ad09172c 100644
                      dp_sync_state=dp_sync_state,
                      mm_inputs=mm_inputs,
                  )
-@@ -2460,24 +3074,81 @@ class GPUModelRunner(LoRAModelRunnerMixin):
+@@ -2460,24 +3081,81 @@ class GPUModelRunner(LoRAModelRunnerMixin):
                  self.pcp_manager.sync_drafts(
                      draft_tokens, input_batch.idx_mapping, self.speculator.draft_logits
                  )
@@ -3570,7 +3577,7 @@ index c2aed6c2..ad09172c 100644
  
          if defer_kv_finalize:
              self.kv_connector.finalize_step()
-@@ -2487,6 +3158,15 @@ class GPUModelRunner(LoRAModelRunnerMixin):
+@@ -2487,6 +3165,15 @@ class GPUModelRunner(LoRAModelRunnerMixin):
              # The output copy was enqueued before the drafter's KV writes.
              async_output.wait_for_stream(self.main_stream)
  
@@ -3586,7 +3593,7 @@ index c2aed6c2..ad09172c 100644
          return async_output
  
      def _get_num_drafted_and_verified(
-@@ -2498,9 +3178,24 @@ class GPUModelRunner(LoRAModelRunnerMixin):
+@@ -2498,9 +3185,24 @@ class GPUModelRunner(LoRAModelRunnerMixin):
          """
          if self.speculator is None or input_batch.num_draft_tokens_per_req is None:
              return None, None

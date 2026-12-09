@@ -47,25 +47,25 @@ Upstream status: Structural DSML and SSE keep-alive candidates for upstream.
  vllm/multimodal/inputs.py                     |   99 +-
  vllm/multimodal/media/image.py                |  234 +++-
  vllm/multimodal/processing/processor.py       |  188 ++-
- vllm/parser/deepseek_v41.py                   | 1204 ++++++++++++++++-
+ vllm/parser/deepseek_v41.py                   | 1204 +++++++++++++++-
  vllm/parser/engine/incremental_lexer.py       |  149 +-
  vllm/parser/engine/parser_engine.py           |  145 +-
  vllm/parser/engine/parser_engine_config.py    |    8 +
  vllm/parser/engine/streaming_parser_engine.py |  104 +-
- vllm/parser/engine/token_id_scanner.py        |  227 +++-
+ vllm/parser/engine/token_id_scanner.py        |  227 ++-
  vllm/parser/parser_manager.py                 |   21 +
  vllm/renderers/base.py                        |   19 +-
  vllm/renderers/deepseek_v4.py                 |   33 +-
- vllm/renderers/deepseek_v41.py                |   97 ++
+ vllm/renderers/deepseek_v41.py                |  101 ++
  vllm/renderers/online_renderer.py             |    2 +
  vllm/renderers/params.py                      |    4 +-
  vllm/renderers/registry.py                    |    2 +-
  vllm/tokenizers/deepseek_v4.py                |    3 +
- vllm/tokenizers/deepseek_v41.py               | 1193 ++++++++++++----
- vllm/tokenizers/deepseek_v41_encoding.py      |  583 ++++++--
+ vllm/tokenizers/deepseek_v41.py               | 1214 +++++++++++++----
+ vllm/tokenizers/deepseek_v41_encoding.py      |  557 ++++++--
  vllm/tokenizers/registry.py                   |   10 +-
  vllm/v1/engine/async_llm.py                   |  217 ++-
- 43 files changed, 4641 insertions(+), 688 deletions(-)
+ 43 files changed, 4668 insertions(+), 660 deletions(-)
  create mode 100644 vllm/renderers/deepseek_v41.py
 
 diff --git a/vllm/entrypoints/anthropic/api_router.py b/vllm/entrypoints/anthropic/api_router.py
@@ -4816,10 +4816,10 @@ index 8f34d2ea..ebb970e9 100644
 +    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 diff --git a/vllm/renderers/deepseek_v41.py b/vllm/renderers/deepseek_v41.py
 new file mode 100644
-index 00000000..1d656228
+index 00000000..879f86d3
 --- /dev/null
 +++ b/vllm/renderers/deepseek_v41.py
-@@ -0,0 +1,97 @@
+@@ -0,0 +1,101 @@
 +# SPDX-License-Identifier: Apache-2.0
 +# SPDX-FileCopyrightText: Copyright contributors to the vLLM project
 +
@@ -4896,6 +4896,10 @@ index 00000000..1d656228
 +
 +    def _apply_chat_template(self, *args, **kwargs):
 +        kwargs["tokenize"] = True
++        if "conversation" in kwargs:
++            image_order: list[int] = []
++            kwargs["image_order"] = image_order
++            return super()._apply_chat_template(*args, **kwargs), image_order
 +        return super()._apply_chat_template(*args, **kwargs)
 +
 +    def render_messages(
@@ -4973,7 +4977,7 @@ index 3fac4fa6..ddf0f937 100644
              self,
              messages: list["ChatCompletionMessageParam"],
 diff --git a/vllm/tokenizers/deepseek_v41.py b/vllm/tokenizers/deepseek_v41.py
-index 63717166..606e6dca 100644
+index 63717166..180b9fba 100644
 --- a/vllm/tokenizers/deepseek_v41.py
 +++ b/vllm/tokenizers/deepseek_v41.py
 @@ -2,37 +2,37 @@
@@ -5020,16 +5024,17 @@ index 63717166..606e6dca 100644
 +# Keys whose values are protocol identifiers, never rendered request text.
 +_PROTOCOL_KEYS = frozenset({"role", "type"})
  # Message keys the encoder reads that no client may set.
- _ENCODER_KEYS = ("content_blocks", "updated_tools", "wo_eos", "_tool_references")
+-_ENCODER_KEYS = ("content_blocks", "updated_tools", "wo_eos", "_tool_references")
 -
 -# As in deepseek-recipe, the only special tokens that assistant content and
 -# reasoning content can contain are the grounding tokens; every other added
 -# token there is plain text.
++_ENCODER_KEYS = ("content_blocks", "updated_tools", "wo_eos", "_tool_references", "_image_indices")
 +# Vision grounding special tokens permitted in assistant content and reasoning.
  _ASSISTANT_SPECIAL_TOKENS = frozenset(
      {
          "<｜ref｜>",
-@@ -43,243 +43,838 @@ _ASSISTANT_SPECIAL_TOKENS = frozenset(
+@@ -43,243 +43,860 @@ _ASSISTANT_SPECIAL_TOKENS = frozenset(
          "<｜/point｜>",
          "<｜polygon｜>",
          "<｜/polygon｜>",
@@ -5230,18 +5235,14 @@ index 63717166..606e6dca 100644
 +            chunks.extend(_split_after(turn, thinking_end_token))
 +    return chunks
 +
++
++class _ControlSpellings:
++    """Keeps control-token spellings written in request text out of the vocabulary.
  
 -def _make_escape(
 -    added_tokens_re: re.Pattern[str] | None, nonce: str
 -) -> Callable[[Any], Any]:
 -    prefix = f"{_ESCAPE_OPEN}{nonce}:"
-+class _ControlSpellings:
-+    """Keeps control-token spellings written in request text out of the vocabulary.
- 
--    def escape(text: Any) -> Any:
--        if text is not None and not isinstance(text, str):
--            raise ValueError(f"DeepSeek V4.1 expects text, got {type(text).__name__}")
--        if added_tokens_re is None or text is None:
 +    The encoder renders one prompt string, so a control token the template writes
 +    and the same spelling inside a message, a tool result, a tool call or a tool
 +    definition are indistinguishable once rendered. Before rendering, every such
@@ -5250,7 +5251,11 @@ index 63717166..606e6dca 100644
 +    remain, which can only come from the template, and the text between them is
 +    encoded without the added vocabulary, with the sentinels restored. This
 +    matches DeepSeek's encoder, which encodes a typed spelling as plain text.
-+
+ 
+-    def escape(text: Any) -> Any:
+-        if text is not None and not isinstance(text, str):
+-            raise ValueError(f"DeepSeek V4.1 expects text, got {type(text).__name__}")
+-        if added_tokens_re is None or text is None:
 +    The image placeholder is left alone: image parts render it, and
 +    `_normalize_messages` escapes the typed spelling in text to ordinary text.
 +    """
@@ -5343,7 +5348,11 @@ index 63717166..606e6dca 100644
 +            return active_pattern.sub(self._sentinel, value)
 +        if isinstance(value, Mapping):
 +            return {
-+                k: (
++                (
++                    k
++                    if k in _PROTOCOL_KEYS
++                    else self._protect(k, pattern=active_pattern)
++                ): (
 +                    item
 +                    if k in _PROTOCOL_KEYS
 +                    else self._protect(item, k, pattern=active_pattern)
@@ -5376,7 +5385,7 @@ index 63717166..606e6dca 100644
          )
  
 -    return escape
- 
++
 +def _decode_arguments(arguments: str) -> Any:
 +    """Tool-call arguments as `encode_arguments_to_dsml` decodes them."""
 +    for _ in range(2):
@@ -5398,6 +5407,8 @@ index 63717166..606e6dca 100644
 +                yield from _strings(decoded)
 +    elif isinstance(value, Mapping):
 +        for k, item in value.items():
++            if k not in _PROTOCOL_KEYS and isinstance(k, str):
++                yield k
 +            yield from _strings(item, k)
 +    elif isinstance(value, (list, tuple)):
 +        for item in value:
@@ -5413,8 +5424,11 @@ index 63717166..606e6dca 100644
 +        if not any(chr(code) in text for text in texts)
 +    )
 +    return next(free), next(free)
-+
-+
+ 
+ 
+-def _escape_deep(value: Any, escape: Callable[[Any], Any]) -> Any:
+-    """Escape every key and string of a JSON-like value."""
+-    if isinstance(value, dict):
 +def _plain_text_encoder(tokenizer: Any) -> Callable[[list[str]], list[list[int]]]:
 +    """Encode text with the model vocabulary but none of the added tokens."""
 +    from tokenizers import Tokenizer as RustTokenizer
@@ -5436,10 +5450,7 @@ index 63717166..606e6dca 100644
 +
 +def _escape_image_token_literal(value: Any, key: str | None = None) -> Any:
 +    """Escape the image token's literal spelling in request text to plain text.
- 
--def _escape_deep(value: Any, escape: Callable[[Any], Any]) -> Any:
--    """Escape every key and string of a JSON-like value."""
--    if isinstance(value, dict):
++
 +    The image token in the prompt comes only from image content blocks. The
 +    token's literal spelling typed into a message, text part, tool result,
 +    reasoning or tool-call arguments is ordinary text: escape it to the
@@ -5455,9 +5466,15 @@ index 63717166..606e6dca 100644
 +    if isinstance(value, Mapping):
          return {
 -            _escape_deep(k, escape): _escape_deep(v, escape) for k, v in value.items()
-+            k: item
-+            if k in _PROTOCOL_KEYS
-+            else _escape_image_token_literal(item, k)
++            (
++                k
++                if k in _PROTOCOL_KEYS
++                else _escape_image_token_literal(k)
++            ): (
++                item
++                if k in _PROTOCOL_KEYS
++                else _escape_image_token_literal(item, k)
++            )
 +            for k, item in value.items()
          }
 -    if isinstance(value, list):
@@ -5483,7 +5500,6 @@ index 63717166..606e6dca 100644
 -        if isinstance(content, Iterator):
 -            original_message["content"] = list(content)
 -        result.append(dict(copy.deepcopy(original_message)))
--    image_idx = 0
 +        if isinstance(original_message, Mapping):
 +            content = original_message.get("content")
 +            if isinstance(content, Iterator):
@@ -5491,10 +5507,11 @@ index 63717166..606e6dca 100644
 +        result.append(dict(original_message))
 +    if any(IMAGE_PLACEHOLDER in text for text in _strings(result)):
 +        result = [_escape_image_token_literal(message) for message in result]
+     image_idx = 0
      for message in result:
          for key in _ENCODER_KEYS:
              message.pop(key, None)
--        image_indices = message["_image_indices"] = []
+         image_indices = message["_image_indices"] = []
          role = message.get("role")
 -        if role not in ("system", "developer", "user", "assistant", "tool"):
 +        if role not in (
@@ -5507,8 +5524,6 @@ index 63717166..606e6dca 100644
 +        ):
              raise ValueError(f"Invalid role: {role}")
 -        if "reasoning" in message:
-+        if role == "developer":
-+            message["role"] = "system"
 +        if message.get("reasoning") is not None:
              message["reasoning_content"] = message["reasoning"]
 -
@@ -5586,6 +5601,8 @@ index 63717166..606e6dca 100644
 +                        structured_parts.append(
 +                            {"type": "text", "text": IMAGE_PLACEHOLDER}
 +                        )
++                        image_indices.append(image_idx)
++                        image_idx += 1
 +                    elif part_type == "tool_reference":
 +                        ref_name = block.get("name") or block.get("tool_name") or ""
 +                        structured_parts.append(
@@ -5615,6 +5632,8 @@ index 63717166..606e6dca 100644
 +                        "image_embeds",
 +                    ):
 +                        parts.append(IMAGE_PLACEHOLDER)
++                        image_indices.append(image_idx)
++                        image_idx += 1
 +                    elif part_type == "tool_reference":
 +                        ref_name = block.get("name") or block.get("tool_name") or ""
 +                        parts.append(str(ref_name))
@@ -6001,6 +6020,12 @@ index 63717166..606e6dca 100644
 +            # the tools in the first system message (the V4.1 renderer sets it
 +            # from the request's response_format, as DeepSeek's API does).
 +            response_format = kwargs.get("response_format")
++            if tools and any(IMAGE_PLACEHOLDER in text for text in _strings(tools)):
++                tools = _escape_image_token_literal(tools)
++            if response_format is not None and any(
++                IMAGE_PLACEHOLDER in text for text in _strings(response_format)
++            ):
++                response_format = _escape_image_token_literal(response_format)
 +            # Control-token spellings in request text must not become control
 +            # tokens (see _ControlSpellings); requests without any are unchanged.
 +            controls = _ControlSpellings(text_spellings, assistant_text_spellings)
@@ -6047,7 +6072,7 @@ index 63717166..606e6dca 100644
  
              thinking = bool(kwargs.get("thinking") or kwargs.get("enable_thinking"))
              if "thinking" not in kwargs and "enable_thinking" not in kwargs:
-@@ -295,71 +890,169 @@ def get_deepseek_v41_tokenizer(tokenizer: HfTokenizer) -> HfTokenizer:
+@@ -295,71 +912,170 @@ def get_deepseek_v41_tokenizer(tokenizer: HfTokenizer) -> HfTokenizer:
                  or (isinstance(effort, str) and effort in REASONING_EFFORT_MAPPINGS)
              ):
                  raise ValueError(
@@ -6089,7 +6114,7 @@ index 63717166..606e6dca 100644
 -                image_order=image_order,
 -                add_generation_prompt=kwargs.get("add_generation_prompt", True),
 -                continue_final_message=kwargs.get("continue_final_message", False),
-             )
+-            )
 -            tokenizer_kwargs = {
 -                key: kwargs[key]
 -                for key in ("truncation", "max_length")
@@ -6102,7 +6127,8 @@ index 63717166..606e6dca 100644
 -
 -            sentinel_re = re.compile(
 -                f"{_ESCAPE_OPEN}{nonce}:(.*?){_ESCAPE_CLOSE}", re.DOTALL
--            )
++                image_order=kwargs.get("image_order"),
+             )
 -            # Tokenizing this text again would make the escaped tokens special.
 -            if not kwargs.get("tokenize", True):
 -                return sentinel_re.sub(lambda m: m.group(1), prompt)
@@ -6271,7 +6297,7 @@ index 63717166..606e6dca 100644
          def num_special_tokens_to_add(self) -> int:
              return len(self.encode(""))
  
-@@ -369,6 +1062,8 @@ def get_deepseek_v41_tokenizer(tokenizer: HfTokenizer) -> HfTokenizer:
+@@ -369,6 +1085,8 @@ def get_deepseek_v41_tokenizer(tokenizer: HfTokenizer) -> HfTokenizer:
          def __reduce__(self):
              return get_deepseek_v41_tokenizer, (tokenizer,)
  
@@ -6280,7 +6306,7 @@ index 63717166..606e6dca 100644
      _DeepseekV41Tokenizer.__name__ = f"DSV41{tokenizer.__class__.__name__}"
      wrapped.__class__ = _DeepseekV41Tokenizer
      return wrapped
-@@ -376,6 +1071,6 @@ def get_deepseek_v41_tokenizer(tokenizer: HfTokenizer) -> HfTokenizer:
+@@ -376,6 +1094,6 @@ def get_deepseek_v41_tokenizer(tokenizer: HfTokenizer) -> HfTokenizer:
  
  class DeepseekV41Tokenizer(TokenizerLike):
      @classmethod
@@ -6289,7 +6315,7 @@ index 63717166..606e6dca 100644
          tokenizer = TokenizersBackend.from_pretrained(*args, **kwargs)
          return get_cached_tokenizer(get_deepseek_v41_tokenizer(tokenizer))
 diff --git a/vllm/tokenizers/deepseek_v41_encoding.py b/vllm/tokenizers/deepseek_v41_encoding.py
-index 7a0d12e4..b22bd38b 100644
+index 7a0d12e4..935f842c 100644
 --- a/vllm/tokenizers/deepseek_v41_encoding.py
 +++ b/vllm/tokenizers/deepseek_v41_encoding.py
 @@ -4,20 +4,77 @@
@@ -6614,32 +6640,16 @@ index 7a0d12e4..b22bd38b 100644
          role = msg.get("role")
  
          if role == "tool":
-@@ -96,7 +345,6 @@ def merge_tool_messages(messages: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-                 "type": "tool_result",
-                 "tool_use_id": msg.get("tool_call_id", ""),
-                 "content": msg.get("content", ""),
--                "_image_indices": msg.get("_image_indices", []),
-             }
-             # Merge into previous message if it's already a user (merged tool)
-             if (
-@@ -115,13 +363,9 @@ def merge_tool_messages(messages: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-         elif role == "user":
-             content_blocks = msg.get("content_blocks")
-             if content_blocks is None:
--                content_blocks = [
--                    {
--                        "type": "text",
--                        "text": msg.get("content", ""),
--                        "_image_indices": msg.get("_image_indices", []),
--                    }
--                ]
-+                content_blocks = [{"type": "text", "text": msg.get("content", "")}]
+@@ -122,6 +371,8 @@ def merge_tool_messages(messages: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+                         "_image_indices": msg.get("_image_indices", []),
+                     }
+                 ]
 +            else:
 +                content_blocks = list(content_blocks)
              if (
                  merged
                  and merged[-1].get("role") == "user"
-@@ -131,7 +375,7 @@ def merge_tool_messages(messages: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+@@ -131,7 +382,7 @@ def merge_tool_messages(messages: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
                  merged[-1]["content_blocks"].extend(content_blocks)
              else:
                  # Preserve structured content and all message-level metadata.
@@ -6648,7 +6658,7 @@ index 7a0d12e4..b22bd38b 100644
                  new_msg["content_blocks"] = content_blocks
                  merged.append(new_msg)
          else:
-@@ -159,10 +403,14 @@ def sort_tool_results_by_call_order(
+@@ -159,10 +410,14 @@ def sort_tool_results_by_call_order(
                      last_tool_call_order[tc_id] = idx
  
          elif role == "user" and msg.get("content_blocks"):
@@ -6667,7 +6677,7 @@ index 7a0d12e4..b22bd38b 100644
                  sorted_blocks = sorted(
                      tool_blocks,
                      key=lambda b: last_tool_call_order.get(b.get("tool_use_id", ""), 0),
-@@ -180,6 +428,59 @@ def sort_tool_results_by_call_order(
+@@ -180,6 +435,59 @@ def sort_tool_results_by_call_order(
      return messages
  
  
@@ -6727,7 +6737,7 @@ index 7a0d12e4..b22bd38b 100644
  SYSTEM_SP_TOKEN = "<｜System｜>"
  
  tool_calls_block_name: str = " calls"
-@@ -197,8 +498,14 @@ REASONING_EFFORT_TEMPLATE = (
+@@ -197,8 +505,14 @@ REASONING_EFFORT_TEMPLATE = (
  REASONING_EFFORT_MAPPINGS: Dict[str, int] = {
      "low": 50,
      "high": 75,
@@ -6742,7 +6752,7 @@ index 7a0d12e4..b22bd38b 100644
  }
  
  DEFAULT_REASONING_EFFORT = "high"
-@@ -317,7 +624,7 @@ def encode_arguments_to_dsml(tool_call: Dict[str, Any]) -> str:
+@@ -317,7 +631,7 @@ def encode_arguments_to_dsml(tool_call: Dict[str, Any]) -> str:
  
  def find_last_user_index(messages: List[Dict[str, Any]]) -> int:
      """
@@ -6751,16 +6761,16 @@ index 7a0d12e4..b22bd38b 100644
  
      V4.1 supports mid-conversation system messages, which count as user
      messages for the purposes of the assistant generation header.
-@@ -326,7 +633,7 @@ def find_last_user_index(messages: List[Dict[str, Any]]) -> int:
+@@ -326,7 +640,7 @@ def find_last_user_index(messages: List[Dict[str, Any]]) -> int:
      last_user_index = -1
      for idx in range(len(messages) - 1, -1, -1):
          role = messages[idx].get("role")
 -        if role in ["user", "developer"] or (role == "system" and idx > 0):
-+        if role == "user" or (role == "system" and idx > 0):
++        if role in ("user", "developer") or (role == "system" and idx > 0):
              content_blocks = messages[idx].get("content_blocks")
              if content_blocks and not any(
                  block.get("type") in ("text", "image", "image_url")
-@@ -338,15 +645,36 @@ def find_last_user_index(messages: List[Dict[str, Any]]) -> int:
+@@ -338,6 +652,28 @@ def find_last_user_index(messages: List[Dict[str, Any]]) -> int:
      return last_user_index
  
  
@@ -6789,10 +6799,10 @@ index 7a0d12e4..b22bd38b 100644
  def render_message(
      index: int,
      messages: List[Dict[str, Any]],
-     thinking_mode: str,
+@@ -345,8 +681,8 @@ def render_message(
      drop_thinking: bool = True,
      reasoning_effort: Union[str, int, None] = None,
--    image_order: Optional[List[int]] = None,
+     image_order: Optional[List[int]] = None,
 -    add_generation_prompt: bool = True,
 -    continue_final_message: bool = False,
 +    last_user_idx: Optional[int] = None,
@@ -6800,7 +6810,7 @@ index 7a0d12e4..b22bd38b 100644
  ) -> str:
      """
      Render a single message at the given index into its V4.1 encoded string form.
-@@ -357,7 +685,8 @@ def render_message(
+@@ -357,7 +693,8 @@ def render_message(
      )
  
      msg = messages[index]
@@ -6810,22 +6820,20 @@ index 7a0d12e4..b22bd38b 100644
  
      role = msg.get("role")
      content = msg.get("content")
-@@ -365,20 +694,14 @@ def render_message(
+@@ -365,10 +702,8 @@ def render_message(
      response_format = msg.get("response_format")
      tool_calls = msg.get("tool_calls")
      reasoning_content = msg.get("reasoning_content")
 -    is_last = index == len(messages) - 1
 -    wo_eos = msg.get("wo_eos", False) or (is_last and continue_final_message)
--
--    # Collect source indices only from content that survives preprocessing.
--    if image_order is not None:
--        if role == "user" and msg.get("content_blocks"):
--            for block in msg["content_blocks"]:
--                if block.get("type") in ("text", "tool_result"):
--                    image_order.extend(block.get("_image_indices", []))
--        else:
--            image_order.extend(msg.get("_image_indices", []))
 +    wo_eos = msg.get("wo_eos", False)
+ 
+-    # Collect source indices only from content that survives preprocessing.
+     if image_order is not None:
+         if role == "user" and msg.get("content_blocks"):
+             for block in msg["content_blocks"]:
+@@ -378,7 +713,11 @@ def render_message(
+             image_order.extend(msg.get("_image_indices", []))
  
      if tools:
 -        tools = tools_from_openai_format(tools)
@@ -6837,7 +6845,7 @@ index 7a0d12e4..b22bd38b 100644
      if tool_calls:
          tool_calls = tool_calls_from_openai_format(tool_calls)
  
-@@ -402,31 +725,11 @@ def render_message(
+@@ -402,29 +741,19 @@ def render_message(
          prompt += system_msg_template.format(content=content or "")
          if tools:
              prompt += "\n\n" + render_tools(tools)
@@ -6851,25 +6859,24 @@ index 7a0d12e4..b22bd38b 100644
                  schema=to_json(response_format)
              )
  
--    elif role == "developer":
+     elif role == "developer":
 -        assert content, f"Invalid message for role `{role}`: {msg}"
 -
 -        content_developer = USER_SP_TOKEN
 -        content_developer += content
 -
--        if tools:
--            content_developer += "\n\n" + render_tools(tools)
--        if response_format:
--            content_developer += "\n\n" + response_format_template.format(
--                schema=to_json(response_format)
--            )
++        content_developer = USER_SP_TOKEN + (content or "")
+         if tools:
+             content_developer += "\n\n" + render_tools(tools)
+         if response_format:
+             content_developer += "\n\n" + response_format_template.format(
+                 schema=to_json(response_format)
+             )
 -
--        prompt += user_msg_template.format(content=content_developer)
--
-     elif role == "user":
-         prompt += USER_SP_TOKEN
+         prompt += user_msg_template.format(content=content_developer)
  
-@@ -437,16 +740,30 @@ def render_message(
+     elif role == "user":
+@@ -437,16 +766,30 @@ def render_message(
              for block in content_blocks:
                  block_type = block.get("type")
                  if block_type == "text":
@@ -6904,7 +6911,7 @@ index 7a0d12e4..b22bd38b 100644
                          tool_content = "\n\n".join(text_parts)
                      parts.append(tool_output_template.format(content=tool_content))
                  else:
-@@ -486,26 +803,24 @@ def render_message(
+@@ -486,26 +829,24 @@ def render_message(
              )
  
          summary_content = content or ""
@@ -6944,7 +6951,7 @@ index 7a0d12e4..b22bd38b 100644
  
          if wo_eos:
              prompt += assistant_msg_wo_eos_template.format(
-@@ -522,10 +837,6 @@ def render_message(
+@@ -522,10 +863,6 @@ def render_message(
      else:
          raise ValueError(f"Invalid role: {role}")
  
@@ -6955,7 +6962,7 @@ index 7a0d12e4..b22bd38b 100644
      # Append transition tokens based on what follows
      if index + 1 < len(messages) and messages[index + 1].get("role") not in [
          "assistant",
-@@ -554,18 +865,15 @@ def render_message(
+@@ -554,18 +891,15 @@ def render_message(
              )
              prompt += task_sp_token
  
@@ -6965,7 +6972,7 @@ index 7a0d12e4..b22bd38b 100644
 -        # A final assistant message left open by wo_eos is not followed by a turn.
 -        or (is_last and role == "assistant" and not wo_eos)
 -    ):
-+    elif role == "user" or (role == "system" and index > 0):
++    elif role in ("user", "developer") or (role == "system" and index > 0):
          # Normal generation: append Assistant + thinking token
          # (mid-conversation system messages also trigger the assistant header)
          prompt += ASSISTANT_SP_TOKEN
@@ -6980,7 +6987,7 @@ index 7a0d12e4..b22bd38b 100644
              prompt += thinking_start_token
          else:
              prompt += thinking_end_token
-@@ -573,12 +881,16 @@ def render_message(
+@@ -573,12 +907,16 @@ def render_message(
      return prompt
  
  
@@ -6999,7 +7006,7 @@ index 7a0d12e4..b22bd38b 100644
      result = []
      keep_roles = {"user", "system", "tool", "latest_reminder", "direct_search_results"}
  
-@@ -590,7 +902,6 @@ def _drop_thinking_messages(messages: List[Dict[str, Any]]) -> List[Dict[str, An
+@@ -590,7 +928,6 @@ def _drop_thinking_messages(messages: List[Dict[str, Any]]) -> List[Dict[str, An
              msg = copy.copy(msg)
              msg.pop("reasoning_content", None)
              result.append(msg)
@@ -7007,11 +7014,10 @@ index 7a0d12e4..b22bd38b 100644
  
      return result
  
-@@ -602,18 +913,12 @@ def encode_messages(
-     drop_thinking: bool = True,
+@@ -603,17 +940,12 @@ def encode_messages(
      add_default_bos_token: bool = True,
      reasoning_effort: Union[str, int, None] = None,
--    image_order: Optional[List[int]] = None,
+     image_order: Optional[List[int]] = None,
 -    add_generation_prompt: bool = True,
 +    add_generation_prompt: Optional[bool] = None,
      continue_final_message: bool = False,
@@ -7029,7 +7035,7 @@ index 7a0d12e4..b22bd38b 100644
      context = context if context else []
  
      # Preprocess: merge tool messages and sort tool results
-@@ -625,31 +930,71 @@ def encode_messages(
+@@ -625,31 +957,72 @@ def encode_messages(
  
      full_messages = context + messages
  
@@ -7085,6 +7091,7 @@ index 7a0d12e4..b22bd38b 100644
 +                thinking_mode=thinking_mode,
 +                drop_thinking=effective_drop_thinking,
 +                reasoning_effort=reasoning_effort,
++                image_order=image_order,
 +                last_user_idx=last_user_idx,
 +                tool_catalog=tool_catalog,
 +            )

@@ -2151,6 +2151,267 @@ def command_overlay(args: argparse.Namespace, ssh: Ssh | None = None) -> int:
 
 # ---------------------------------------------------------------- close
 
+def refresh_hold_heartbeat_script(holder: str) -> str:
+    return (
+        "python3 - "
+        + shlex.quote(holder)
+        + " <<'PY'\n"
+        "import datetime, json, pathlib, sys\n"
+        "holder = sys.argv[1]\n"
+        "path = pathlib.Path.home() / 'spark-hold.json'\n"
+        "if path.is_file():\n"
+        "    data = json.loads(path.read_text(encoding='utf-8'))\n"
+        "    if data.get('holder') == holder:\n"
+        "        data['heartbeat'] = datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')\n"
+        "        path.write_text(json.dumps(data, indent=2) + '\\n', encoding='utf-8')\n"
+        "PY"
+    )
+
+
+def command_reboot(
+    args: argparse.Namespace,
+    ssh: Ssh | None = None,
+    clock: Callable[[], float] = time.monotonic,
+    sleep: Callable[[float], None] = time.sleep,
+) -> int:
+    from . import bench as bench_mod
+
+    ssh = ssh or Ssh()
+    testbed = testbeds_of([args.testbed])[0]
+    hosts = tuple(dict.fromkeys(args.nodes)) if args.nodes else testbed.nodes
+    if not hosts:
+        raise Refused("no target hosts specified")
+    state = read_state(ssh, testbed)
+    say("\n".join(describe_state(state)))
+    if state.busy:
+        raise Refused(
+            f"{testbed.name}: queue work is active ({', '.join(state.running + state.pending)}); not rebooting"
+        )
+    active_holder: str | None = None
+    if state.hold:
+        active_holder = str(state.hold.get("holder", ""))
+        if args.holder != active_holder:
+            raise Refused(
+                f"{testbed.name}: held by {active_holder!r}; pass --holder {active_holder!r} if you own this window"
+            )
+    if args.stop and not args.profile:
+        raise Refused("--stop requires --profile PATH naming the profile to stop on the head node")
+
+    survey_script = "\n".join([
+        'printf "boot_id=%s\\n" "$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)"',
+        'printf "containers=%s\\n" "$(docker ps --filter label=spark.cluster-config --format \'{{.Names}}\' 2>/dev/null | tr \'\\n\' \' \')"',
+        bench_mod.REBOOT_THERMAL_FAN_QUERY,
+    ])
+
+    def read_host(host: str) -> tuple[str, list[str], dict]:
+        res = ssh.call(host, survey_script)
+        if res.returncode:
+            raise RemoteError(f"{host}: survey exited {res.returncode}: {res.stderr.strip()[-200:]}")
+        fields: dict[str, str] = {}
+        for line in res.stdout.splitlines():
+            key, sep, val = line.strip().partition("=")
+            if sep:
+                fields[key] = val.strip()
+        boot_id = fields.get("boot_id", "")
+        if not boot_id:
+            raise Refused(f"{host}: cannot read /proc/sys/kernel/random/boot_id")
+        containers = [c for c in fields.get("containers", "").split() if c]
+        tf = bench_mod.parse_reboot_thermal_fan(res.stdout)
+        if tf is None:
+            raise Refused(f"{host}: cannot read thermal zones")
+        return boot_id, containers, tf
+
+    boot_ids: dict[str, str] = {}
+    running_by_host: dict[str, list[str]] = {}
+    thermals: dict[str, dict] = {}
+    for host in hosts:
+        bid, containers, tf = read_host(host)
+        boot_ids[host] = bid
+        if containers:
+            running_by_host[host] = containers
+        thermals[host] = tf
+
+    if running_by_host and not args.stop:
+        where = ", ".join(f"{h} ({', '.join(cs)})" for h, cs in running_by_host.items())
+        raise Refused(f"serving container(s) running on {where}; stop first or pass --stop --profile PATH")
+
+    order = (*[h for h in hosts if h != testbed.head], *([testbed.head] if testbed.head in hosts else []))
+    say(
+        "  thermal: "
+        + ", ".join(bench_mod.describe_reboot_thermal_fan(h, thermals[h]) for h in hosts)
+    )
+    if args.stop and args.profile:
+        stop_cmd = f"bin/spark --cluster-config {shlex.quote(repo_relative(args.profile))} cluster stop --apply"
+        say(f"  {testbed.head}$ {in_checkout(testbed, stop_cmd)}")
+    say(
+        f"  cool {', '.join(hosts)} below {args.cool_below:g} C, settle >= {args.cool_dwell:g} s, "
+        "and verify fans are in the low automatic state"
+    )
+    say(f"  reboot in order ({', '.join(order)}) and wait up to {args.boot_timeout:g} s for a new boot_id")
+    if not args.apply:
+        say("plan only; pass --apply to cool and reboot")
+        return 0
+
+    def refresh_hold() -> None:
+        if active_holder:
+            ssh.call(testbed.head, refresh_hold_heartbeat_script(active_holder), timeout=30)
+
+    if args.stop and args.profile:
+        stop_cmd = f"bin/spark --cluster-config {shlex.quote(repo_relative(args.profile))} cluster stop --apply"
+        stopped = ssh.call(testbed.head, in_checkout(testbed, stop_cmd), timeout=600, retry=False)
+        say((stopped.stdout + stopped.stderr).strip())
+        if stopped.returncode:
+            raise Refused(f"{testbed.name}: cluster stop failed (exit {stopped.returncode})")
+        for host in hosts:
+            bid, containers, tf = read_host(host)
+            boot_ids[host] = bid
+            thermals[host] = tf
+            if containers:
+                raise Refused(f"{host}: serving container(s) still running after stop: {', '.join(containers)}")
+
+    began = clock()
+    min_cool_s = max(0.0, float(args.cool_dwell))
+    active_target_c = max(35.0, args.cool_below - 1.0) if args.cool_below > 0 else 0.0
+    last_hb = began
+
+    def precool_if_needed() -> None:
+        if args.cool_below > 0 and any(thermals[h]["temp_c"] >= args.cool_below for h in hosts):
+            controlled = [
+                h for h in hosts if thermals[h]["service_active"] or thermals[h]["floor_state"] is not None
+            ]
+            for h in controlled:
+                res = ssh.call(
+                    h,
+                    f"sudo -n systemctl stop {shlex.quote(bench_mod.FAN_SERVICE)} 2>/dev/null || true\n"
+                    "sudo -n dgx-fan-control set-state 12",
+                    timeout=30,
+                )
+                if res.returncode:
+                    raise Refused(f"{h}: cannot select fan floor 12 before reboot")
+            try:
+                while not all(
+                    thermals[h]["temp_c"] < (active_target_c if h in controlled else args.cool_below)
+                    for h in hosts
+                ):
+                    if clock() - began > args.cool_timeout:
+                        still = ", ".join(bench_mod.describe_reboot_thermal_fan(h, thermals[h]) for h in hosts)
+                        raise Refused(
+                            f"reboot cooling timed out after {args.cool_timeout:g} s during pre-cool: {still}"
+                        )
+                    sleep(bench_mod.COOL_POLL_S)
+                    for h in hosts:
+                        _, _, thermals[h] = read_host(h)
+            finally:
+                for h in controlled:
+                    res = ssh.call(
+                        h,
+                        f"sudo -n systemctl stop {shlex.quote(bench_mod.FAN_SERVICE)} 2>/dev/null || true\n"
+                        "sudo -n dgx-fan-control automatic",
+                        timeout=30,
+                    )
+                    if res.returncode:
+                        raise Refused(f"{h}: cannot restore NVIDIA automatic fan control before reboot")
+        else:
+            for h in hosts:
+                if thermals[h]["service_active"] or thermals[h]["floor_state"] is not None:
+                    res = ssh.call(
+                        h,
+                        f"sudo -n systemctl stop {shlex.quote(bench_mod.FAN_SERVICE)} 2>/dev/null || true\n"
+                        "sudo -n dgx-fan-control automatic",
+                        timeout=30,
+                    )
+                    if res.returncode:
+                        raise Refused(f"{h}: cannot restore NVIDIA automatic fan control before reboot")
+        for h in hosts:
+            _, _, thermals[h] = read_host(h)
+
+    precool_if_needed()
+    while True:
+        now = clock()
+        elapsed = now - began
+        if now - last_hb >= 120.0:
+            refresh_hold()
+            last_hb = now
+        ready = [
+            (args.cool_below <= 0 or thermals[h]["temp_c"] < args.cool_below)
+            and bench_mod.fan_is_low(thermals[h])
+            for h in hosts
+        ]
+        if elapsed >= min_cool_s and all(ready):
+            break
+        if elapsed > args.cool_timeout:
+            still = ", ".join(bench_mod.describe_reboot_thermal_fan(h, thermals[h]) for h in hosts)
+            raise Refused(
+                f"nodes not cool and fan-low for reboot after {elapsed:.1f} s "
+                f"(limit {args.cool_timeout:g} s, min dwell {min_cool_s:g} s): {still}"
+            )
+        if args.cool_below > 0 and any(
+            (thermals[h]["floor_state"] is not None or thermals[h]["service_active"])
+            and thermals[h]["temp_c"] >= args.cool_below
+            for h in hosts
+        ):
+            precool_if_needed()
+            continue
+        wait_s = (
+            min(bench_mod.COOL_POLL_S, max(0.1, min_cool_s - elapsed))
+            if all(ready)
+            else bench_mod.COOL_POLL_S
+        )
+        sleep(wait_s)
+        for h in hosts:
+            _, _, thermals[h] = read_host(h)
+
+    say(
+        "  cooled:  "
+        + ", ".join(bench_mod.describe_reboot_thermal_fan(h, thermals[h]) for h in hosts)
+        + f" after {clock() - began:.1f} s"
+    )
+    refresh_hold()
+
+    for host in order:
+        try:
+            res = ssh.call(host, "sync && sudo -n systemctl reboot", timeout=30, retry=False)
+            if res.returncode not in (0, 255):
+                raise Refused(f"{host}: reboot failed (exit {res.returncode}): {res.stderr.strip()[-200:]}")
+        except RemoteError:
+            pass  # sshd can close the connection as systemd enters reboot.target
+        say(f"  {host}: reboot triggered (previous boot {boot_ids[host][:8]})")
+
+    boot_began = clock()
+    pending = list(hosts)
+    probe = (
+        'bid=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null) || exit 1\n'
+        '[ -n "$bid" ] || exit 1\n'
+        'docker info >/dev/null 2>&1 || exit 2\n'
+        'nvidia-smi -L >/dev/null 2>&1 || exit 3\n'
+        'printf "%s\\n" "$bid"'
+    )
+    while pending:
+        still = []
+        for host in pending:
+            try:
+                res = ssh.call(host, probe, timeout=20, retry=False)
+            except RemoteError:
+                still.append(host)
+                continue
+            new_id = res.stdout.strip() if res.returncode == 0 else ""
+            if new_id and new_id != boot_ids[host]:
+                say(f"  {host}: booted ({new_id[:8]}, ready in {clock() - boot_began:.1f} s)")
+            else:
+                still.append(host)
+        pending = still
+        if not pending:
+            break
+        if clock() - boot_began >= args.boot_timeout:
+            raise Refused(
+                f"timed out after {args.boot_timeout:g} s waiting for rebooted host(s): {', '.join(pending)}"
+            )
+        sleep(5.0)
+    refresh_hold()
+    say(f"all {len(hosts)} host(s) on {testbed.name} rebooted cleanly after cooldown")
+    return 0
+
+
 def command_close(args: argparse.Namespace, ssh: Ssh | None = None) -> int:
     ssh = ssh or Ssh()
     testbed = testbeds_of([args.testbed])[0]
@@ -2295,6 +2556,22 @@ def add_parser(commands) -> None:
     close.add_argument("testbed", choices=sorted(TESTBEDS))
     close.add_argument("--apply", action="store_true")
     close.set_defaults(func=guarded(command_close))
+
+    reboot = sub.add_parser(
+        "reboot",
+        help="cool a testbed's nodes, wait for fans to settle into the low automatic state, and reboot",
+    )
+    reboot.add_argument("testbed", choices=sorted(TESTBEDS))
+    reboot.add_argument("--nodes", nargs="+", metavar="HOST", help="override the testbed's host list")
+    reboot.add_argument("--profile", metavar="PATH", help="with --stop: repository-relative profile to stop first")
+    reboot.add_argument("--stop", action="store_true", help="stop --profile on the head node before cooling")
+    reboot.add_argument("--holder", help="expected ~/spark-hold.json holder when a window hold is open")
+    reboot.add_argument("--cool-below", type=float, default=49.0, help="hottest-zone ceiling in C (default 49)")
+    reboot.add_argument("--cool-dwell", type=float, default=120.0, help="minimum cooldown dwell in s (default 120)")
+    reboot.add_argument("--cool-timeout", type=float, default=900.0, help="cooldown timeout in s (default 900)")
+    reboot.add_argument("--boot-timeout", type=float, default=600.0, help="post-reboot readiness timeout in s (default 600)")
+    reboot.add_argument("--apply", action="store_true")
+    reboot.set_defaults(func=guarded(command_reboot))
 
     lint = sub.add_parser("lint", help="lint specs, profiles and Markdown the candidate process writes")
     lint.add_argument("files", nargs="+")

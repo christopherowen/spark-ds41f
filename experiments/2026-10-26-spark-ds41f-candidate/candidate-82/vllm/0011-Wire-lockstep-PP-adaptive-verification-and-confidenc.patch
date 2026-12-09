@@ -29,7 +29,7 @@ Upstream status: Local PP adaptive verification hook.
  1 file changed, 54 insertions(+), 18 deletions(-)
 
 diff --git a/vllm/v1/worker/gpu/model_runner.py b/vllm/v1/worker/gpu/model_runner.py
-index 01d4a453..88cbf787 100644
+index ce171899..2ac2a563 100644
 --- a/vllm/v1/worker/gpu/model_runner.py
 +++ b/vllm/v1/worker/gpu/model_runner.py
 @@ -841,10 +841,24 @@ class GPUModelRunner(SparkModelRunnerMixin, LoRAModelRunnerMixin):
@@ -119,7 +119,7 @@ index 01d4a453..88cbf787 100644
  
      def add_requests(self, scheduler_output: SchedulerOutput) -> None:
          for new_req_data in scheduler_output.scheduled_new_reqs:
-@@ -3005,6 +3034,8 @@ class GPUModelRunner(SparkModelRunnerMixin, LoRAModelRunnerMixin):
+@@ -3012,6 +3041,8 @@ class GPUModelRunner(SparkModelRunnerMixin, LoRAModelRunnerMixin):
          )
  
          draft_tokens_for_next_step: torch.Tensor | None = None
@@ -128,7 +128,7 @@ index 01d4a453..88cbf787 100644
          if self.speculator is not None:
              assert self.sampler is not None
              if isinstance(self.speculator, DraftModelSpeculator):
-@@ -3133,7 +3164,13 @@ class GPUModelRunner(SparkModelRunnerMixin, LoRAModelRunnerMixin):
+@@ -3140,7 +3171,13 @@ class GPUModelRunner(SparkModelRunnerMixin, LoRAModelRunnerMixin):
                      input_batch.idx_mapping, :num_draft_cols
                  ] = draft_tokens
              if self.adaptive_verification is not None and num_spec_tokens > 0:
@@ -143,7 +143,7 @@ index 01d4a453..88cbf787 100644
                      self.adaptive_verification.record_confidences(
                          confidences, input_batch, planned=planned_confidences
                      )
-@@ -3155,13 +3192,12 @@ class GPUModelRunner(SparkModelRunnerMixin, LoRAModelRunnerMixin):
+@@ -3162,13 +3199,12 @@ class GPUModelRunner(SparkModelRunnerMixin, LoRAModelRunnerMixin):
              )
              # Drafts aren't used when none were proposed this step (e.g. skip_drafts).
              if self.pp_handler is not None and num_spec_tokens > 0:

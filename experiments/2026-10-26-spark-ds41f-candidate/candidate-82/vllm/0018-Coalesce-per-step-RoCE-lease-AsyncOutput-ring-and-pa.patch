@@ -368,7 +368,7 @@ index 205513c9..0af4537f 100644
              self.copy_draft_alloc_np is not None
              and self.copy_draft_alloc_event is not None
 diff --git a/vllm/v1/worker/gpu/model_runner.py b/vllm/v1/worker/gpu/model_runner.py
-index 88cbf787..cd30747b 100644
+index 2ac2a563..8917bfe6 100644
 --- a/vllm/v1/worker/gpu/model_runner.py
 +++ b/vllm/v1/worker/gpu/model_runner.py
 @@ -109,6 +109,7 @@ from vllm.v1.worker.extensible_kv_cache import (
@@ -462,7 +462,7 @@ index 88cbf787..cd30747b 100644
          self._dead_row_cut = dead_rows.cut if dead_rows is not None else None
  
          if adaptive_verification is not None and hasattr(adaptive_verification, "step_steps"):
-@@ -2982,7 +3017,21 @@ class GPUModelRunner(SparkModelRunnerMixin, LoRAModelRunnerMixin):
+@@ -2989,7 +3024,21 @@ class GPUModelRunner(SparkModelRunnerMixin, LoRAModelRunnerMixin):
          num_drafted_tokens_per_req, num_verified_tokens_per_req = (
              self._get_num_drafted_and_verified(input_batch)
          )
@@ -485,7 +485,7 @@ index 88cbf787..cd30747b 100644
          async_output = AsyncOutput(
              model_runner_output=model_runner_output,
              sampler_output=sampler_output,
-@@ -2994,6 +3043,11 @@ class GPUModelRunner(SparkModelRunnerMixin, LoRAModelRunnerMixin):
+@@ -3001,6 +3050,11 @@ class GPUModelRunner(SparkModelRunnerMixin, LoRAModelRunnerMixin):
              num_drafted_tokens_per_req=num_drafted_tokens_per_req,
              num_verified_tokens_per_req=num_verified_tokens_per_req,
              take_kv_transfer_results=self.kv_connector.transfer_results_taker(),
@@ -497,7 +497,7 @@ index 88cbf787..cd30747b 100644
          )
  
          # Collect KV transfer results now; finalize saves after the drafter runs.
-@@ -3040,18 +3094,11 @@ class GPUModelRunner(SparkModelRunnerMixin, LoRAModelRunnerMixin):
+@@ -3047,18 +3101,11 @@ class GPUModelRunner(SparkModelRunnerMixin, LoRAModelRunnerMixin):
              assert self.sampler is not None
              if isinstance(self.speculator, DraftModelSpeculator):
                  if hasattr(self.speculator, "_dspark_use_acceptance_estimator"):
@@ -518,7 +518,7 @@ index 88cbf787..cd30747b 100644
                          self.sampler,
                          dead_row_cut=getattr(self, "_dead_row_cut", None),
                          copy_int_state=(
-@@ -3059,6 +3106,9 @@ class GPUModelRunner(SparkModelRunnerMixin, LoRAModelRunnerMixin):
+@@ -3066,6 +3113,9 @@ class GPUModelRunner(SparkModelRunnerMixin, LoRAModelRunnerMixin):
                              if self.copy_drafter is not None
                              else None
                          ),

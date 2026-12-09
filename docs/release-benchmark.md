@@ -34,7 +34,7 @@ PR that misses goes to rework ([methodology](methodology.md#round-purpose-report
 Each round follows the steps below. Candidates 47-49 are the worked example
 ([experiments/2026-10-26-spark-ds41f-candidate](../experiments/2026-10-26-spark-ds41f-candidate/README.md)).
 The steps that drive the testbeds (queueing, waiting, image copies, gates, verdicts, receipts,
-controls, closing a window) are `bin/spark candidate` commands, run from the owner's laptop
+controls, guarded reboots, closing a window) are `bin/spark candidate` commands, run from the owner's laptop
 ([lab.md](lab.md#candidate-tooling)).
 
 Owner rules for these rounds (2026-11-09):
@@ -250,7 +250,12 @@ serves, `tp3-triangle` included.
   and cold boots;
 - the full release set on two cleanly rebooted candidate boots (`b1`, `b2`), against the previous
   release's recorded runs, with universal inter-step cooldown (`--cool-below 49 --cool-timeout 900`,
-  49 °C or 900 s whichever comes first):
+  49 °C or 900 s whichever comes first) and guarded pre-reboot cooldown (`bin/spark --cluster-config
+  <profile> cluster reboot --stop --apply` or `bin/spark candidate reboot <testbed> --stop --profile
+  <profile> --apply`, or `bench --cool-for-reboot`): every node stops serving, returns its EC fan
+  policy to NVIDIA automatic (`dgx-fan-control.service` stopped, floor `0/12`), cools below 49 °C,
+  dwells at least 120 s so board/VRM/NIC heat soak conducts out, and verifies `dgx_ec_fan` speeds have
+  settled into their low idle state (`<= 3,400 / 4,800 RPM`, non-zero) before initiating `systemctl reboot`:
   - `release` (`release-tp3` at TP3), `single-stream`, and `sampled`;
   - **`c32`** ([config/suites/c32.json](../config/suites/c32.json): 32/24-stream greedy closed loops,
     32-stream sampled decode, Poisson at 1.0 req/s, and 23/31-stream stalls) on every release-suite
@@ -539,7 +544,13 @@ to the release suite, so their model behaviour is scored on the first arm's text
 print each table with `scripts/sonar_table.py` as above (`<run>`,
 `<run>-single-stream`, `<run>-sampled`, and `<run>-c32` on 32-seat shapes). `bin/spark bench` cools every node first, runs the
 fan performance curve, watches memory and temperature (a breach stops the run) and records
-the deployment's identity in the run; it refuses a cluster that differs from its arm.
+the deployment's identity in the run; it refuses a cluster that differs from its arm. Before
+rebooting between `b1` and `b2` (never invoke raw `reboot` right after a hot run), pass
+`--cool-for-reboot` to the final `bench` command or reboot from the laptop through
+`bin/spark --cluster-config <arm>-dev.json cluster reboot --stop --apply` (or
+`bin/spark candidate reboot <testbed> --stop --profile <arm>-dev.json --apply`), which stops
+serving, cools every rank below 49 °C, waits at least 120 s, and verifies the fans have spun
+down to their low automatic state before triggering `systemctl reboot`.
 
 ### Reading the table
 

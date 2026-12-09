@@ -1374,6 +1374,284 @@ def command_cluster_stop(args: argparse.Namespace) -> int:
     return int(failed)
 
 
+def local_boot_id() -> str | None:
+    path = Path("/proc/sys/kernel/random/boot_id")
+    try:
+        value = path.read_text(encoding="utf-8").strip()
+    except OSError:
+        return None
+    return value or None
+
+
+def local_host_aliases() -> set[str]:
+    aliases = set()
+    for raw in (socket.gethostname(), socket.getfqdn()):
+        cleaned = raw.strip().lower()
+        if cleaned:
+            aliases.add(cleaned)
+            aliases.add(cleaned.split(".", 1)[0])
+    return aliases
+
+
+def reboot_node_survey_script(cluster: dict) -> str:
+    return "\n".join([
+        'printf "boot_id=%s\\n" "$(cat /proc/sys/kernel/random/boot_id 2>/dev/null)"',
+        f"names=$({serving_containers_command(cluster)} 2>&1); status=$?",
+        'printf "containers_rc=%s\\ncontainers=%s\\n" "$status" "$(printf \'%s\' "$names" | tr \'\\n\' \' \')"',
+        REBOOT_THERMAL_FAN_QUERY,
+    ]) + "\n"
+
+
+def parse_reboot_node_survey(text: str) -> dict:
+    fields: dict[str, str] = {}
+    for raw_line in text.splitlines():
+        key, sep, value = raw_line.strip().partition("=")
+        if sep:
+            fields[key] = value.strip()
+    boot_id = fields.get("boot_id") or None
+    rc_raw = fields.get("containers_rc", "")
+    running: list[tuple[str, str | None]] | None = None
+    docker_error: str | None = None
+    if rc_raw == "0":
+        raw_containers = fields.get("containers", "")
+        running = [
+            (cname, profile or None)
+            for cname, _, profile in (item.partition("=") for item in raw_containers.split())
+            if cname
+        ]
+    else:
+        docker_error = fields.get("containers") or f"docker ps exited {rc_raw or '?'}"
+    return {
+        "boot_id": boot_id,
+        "running": running,
+        "docker_error": docker_error,
+        "thermal_fan": parse_reboot_thermal_fan(text),
+    }
+
+
+def survey_reboot_nodes(cluster: dict, nodes: dict) -> list[tuple[dict | None, str | None]]:
+    script = reboot_node_survey_script(cluster)
+
+    def one(node: dict) -> tuple[dict | None, str | None]:
+        result = remote_shell(nodes, node, script)
+        if result.returncode == 255:
+            return None, f"unreachable: {result.stderr.strip() or 'SSH failed'}"
+        if result.returncode:
+            detail = result.stderr.strip() or result.stdout.strip() or f"exit {result.returncode}"
+            return None, f"cannot inspect node: {detail}"
+        return parse_reboot_node_survey(result.stdout), None
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=len(nodes["nodes"])) as pool:
+        return list(pool.map(one, nodes["nodes"]))
+
+
+def wait_for_rebooted_nodes(
+    nodes: dict,
+    targets: list[dict],
+    previous_boot_ids: dict[str, str],
+    timeout_s: float,
+    *,
+    poll_s: float = 5.0,
+) -> dict[str, str]:
+    """Wait until every target reports a new boot_id, Docker readiness and GPU visibility."""
+    began = time.monotonic()
+    deadline = began + timeout_s
+    probe = (
+        'bid=$(cat /proc/sys/kernel/random/boot_id 2>/dev/null) || exit 1; '
+        '[ -n "$bid" ] || exit 1; '
+        'docker info >/dev/null 2>&1 || exit 2; '
+        'nvidia-smi -L >/dev/null 2>&1 || exit 3; '
+        'printf "%s\\n" "$bid"'
+    )
+    recovered: dict[str, str] = {}
+    pending = list(targets)
+    while pending:
+        still: list[dict] = []
+        with concurrent.futures.ThreadPoolExecutor(max_workers=len(pending)) as pool:
+            results = list(pool.map(lambda node: run_ssh(nodes, node, "sh", "-c", probe), pending))
+        for node, result in zip(pending, results):
+            new_id = result.stdout.strip() if result.returncode == 0 else ""
+            if new_id and new_id != previous_boot_ids[node["name"]]:
+                recovered[node["name"]] = new_id
+                elapsed = round(time.monotonic() - began, 1)
+                print(f"{node['name']}: booted ({new_id[:8]}, Docker and GPU ready in {elapsed:g} s)", flush=True)
+            else:
+                still.append(node)
+        pending = still
+        if not pending:
+            return recovered
+        if time.monotonic() >= deadline:
+            waiting = ", ".join(node["name"] for node in pending)
+            raise RuntimeError(f"timed out after {timeout_s:g} s waiting for rebooted nodes: {waiting}")
+        time.sleep(poll_s)
+    return recovered
+
+
+def command_cluster_reboot(args: argparse.Namespace) -> int:
+    require_named_profile(args)
+    cluster, nodes, _ = configuration(args)
+    _, config_relative = cluster_config_path(args)
+    fan_control = fan_control_enabled(cluster)
+    name = cluster["container"]["name"]
+    order = deployment_order(nodes)
+    covered = engine_shape(expected_command(cluster, head_node(nodes)))["nodes"]
+
+    refusals: list[str] = []
+    try:
+        live = live_engine(cluster, nodes)
+        live_text = describe_live(live)
+        if live and live["running"] and live["shape"]["nodes"] != covered:
+            refusals.append(
+                f"the running engine spans {live['shape']['nodes']} nodes and this profile covers "
+                f"{covered}; stopping or rebooting only these would leave the rest on a broken engine. "
+                f"Stop it with its own profile first: {stop_own_profile(live)}"
+            )
+    except RuntimeError as error:
+        live = None
+        live_text = str(error)
+        refusals.append(str(error))
+
+    surveys = survey_reboot_nodes(cluster, nodes)
+    host_boot_id = local_boot_id()
+    host_names = local_host_aliases()
+    thermal_summaries: list[str] = []
+    engines: dict[tuple[str, str | None], list[str]] = {}
+    boot_ids: dict[str, str] = {}
+
+    for node, (found, problem) in zip(nodes["nodes"], surveys):
+        if node["name"].lower() in host_names:
+            refusals.append(
+                f"this command runs from an off-cluster host (such as the laptop), not on target node {node['name']}"
+            )
+        if problem or found is None:
+            thermal_summaries.append(f"{node['name']} unreachable")
+            refusals.append(f"{node['name']}: {problem or 'unreachable'}; a reboot covers every configured node or none")
+            continue
+        if host_boot_id and found["boot_id"] == host_boot_id:
+            refusals.append(
+                f"this command runs from an off-cluster host (such as the laptop), not on target node {node['name']}"
+            )
+        if not found["boot_id"]:
+            refusals.append(f"{node['name']}: cannot read /proc/sys/kernel/random/boot_id")
+        else:
+            boot_ids[node["name"]] = found["boot_id"]
+        if found["thermal_fan"] is None:
+            thermal_summaries.append(f"{node['name']} thermal zones unreadable")
+            refusals.append(f"{node['name']}: cannot read thermal zones")
+        else:
+            thermal_summaries.append(
+                describe_reboot_thermal_fan(node["name"], found["thermal_fan"], fan_control=fan_control)
+            )
+        if found["running"] is None:
+            detail = docker_error_detail(node["name"], found["docker_error"] or "no container listing")
+            refusals.append(f"{node['name']}: cannot tell whether an engine is running: {detail}")
+        for engine in found["running"] or []:
+            engines.setdefault(engine, []).append(node["name"])
+
+    for (container, profile), where in engines.items():
+        if container != name:
+            refusals.append(
+                f"{container} is serving on {', '.join(where)}; stop it with its own profile before rebooting: "
+                f"{stop_own_profile({'profile': profile})}"
+            )
+        elif not args.stop:
+            refusals.append(
+                f"{container} is running on {', '.join(where)}; pass --stop to stop it before cooling and rebooting"
+            )
+
+    refusals = list(dict.fromkeys(refusals))
+    print(f"profile: {config_relative} on {', '.join(node['name'] for node in nodes['nodes'])}")
+    print(f"live:    {live_text}")
+    print(f"thermal: {', '.join(thermal_summaries)}")
+    print("reboot plan:")
+    if args.stop:
+        stop_verb = "stop and remove" if args.remove else "stop"
+        print(f"  every node: {stop_verb} exact container {name} and stop its memguard")
+    print(
+        f"  every node: cool below {args.cool_below:g} C, settle >= {args.cool_dwell:g} s, "
+        "and verify fans are in the low automatic state"
+    )
+    print(
+        f"  reboot in order ({', '.join(node['name'] for node in order)}) and wait up to "
+        f"{args.boot_timeout:g} s for a new boot_id, Docker and GPU readiness"
+    )
+    if not args.apply:
+        for refusal in refusals:
+            print(f"--apply would refuse: {refusal}")
+        print("plan only; pass --apply to cool and reboot the cluster")
+        return 0
+    if refusals:
+        for refusal in refusals:
+            print(f"ERROR: {refusal}", file=sys.stderr)
+        return 1
+
+    if args.stop:
+        def stop_for_reboot(node: dict) -> str | None:
+            guard = stop_memguard(cluster, nodes, node)
+            if memguard_is_active(cluster, nodes, node):
+                detail = guard.stderr.strip() or "unit remains active"
+                return f"{node['name']}: could not stop memguard: {detail}"
+            exists = run_ssh(nodes, node, "docker", "inspect", name)
+            if exists.returncode:
+                return None
+            stopped = run_ssh(nodes, node, "docker", "stop", "--time", "60", name)
+            if stopped.returncode:
+                return f"{node['name']}: {stopped.stderr.strip() or f'could not stop {name}'}"
+            if args.remove:
+                removed = run_ssh(nodes, node, "docker", "rm", name)
+                if removed.returncode:
+                    return f"{node['name']}: {removed.stderr.strip() or f'could not remove {name}'}"
+            return None
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=len(nodes["nodes"])) as pool:
+            stop_errors = [err for err in pool.map(stop_for_reboot, nodes["nodes"]) if err]
+        if stop_errors:
+            for err in stop_errors:
+                print(f"ERROR: {err}", file=sys.stderr)
+            return 1
+        post_stop = survey_reboot_nodes(cluster, nodes)
+        still_serving = [
+            f"{node['name']} ({', '.join(c for c, _ in (found['running'] or []))})"
+            for node, (found, problem) in zip(nodes["nodes"], post_stop)
+            if problem or found is None or found["running"] is None or found["running"]
+        ]
+        if still_serving:
+            print(
+                f"ERROR: containers remain active or unverified after --stop: {', '.join(still_serving)}",
+                file=sys.stderr,
+            )
+            return 1
+
+    try:
+        cool_for_reboot(
+            nodes,
+            nodes["nodes"],
+            args.cool_below,
+            args.cool_timeout,
+            min_cool_s=args.cool_dwell,
+            fan_control=fan_control,
+        )
+    except RuntimeError as error:
+        print(f"ERROR: reboot cooling failed: {error}", file=sys.stderr)
+        return 1
+
+    for node in order:
+        triggered = run_ssh(nodes, node, "sh", "-c", "sync && sudo -n systemctl reboot")
+        if triggered.returncode not in (0, 255):
+            detail = (triggered.stderr or triggered.stdout).strip() or f"exit {triggered.returncode}"
+            print(f"ERROR: {node['name']}: reboot failed: {detail}", file=sys.stderr)
+            return 1
+        print(f"{node['name']}: reboot triggered (previous boot {boot_ids[node['name']][:8]})", flush=True)
+
+    try:
+        wait_for_rebooted_nodes(nodes, nodes["nodes"], boot_ids, args.boot_timeout)
+    except RuntimeError as error:
+        print(f"ERROR: {error}", file=sys.stderr)
+        return 1
+    print(f"all {len(nodes['nodes'])} nodes rebooted cleanly after cooldown")
+    return 0
+
+
 # The nodes' long-lived JIT caches: the directories the profile's environment names under
 # the container's cache mount. They outlive the image that filled them, so `cache status`
 # shows what each node holds and `cache clear` empties them on every node.

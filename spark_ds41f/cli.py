@@ -164,6 +164,50 @@ def parser() -> argparse.ArgumentParser:
         "--parallel", action="store_true", help="stop the nodes concurrently instead of in turn"
     )
     cluster_stop.set_defaults(func=command_cluster_stop)
+    cluster_reboot = cluster_commands.add_parser(
+        "reboot",
+        help="cool every node, wait for fans to settle into the low automatic state, and reboot workers then head",
+    )
+    cluster_reboot.add_argument(
+        "--stop",
+        action="store_true",
+        help="stop the profile's serving container and memguard on every node before cooling and rebooting",
+    )
+    cluster_reboot.add_argument(
+        "--remove",
+        action="store_true",
+        help="with --stop: remove stopped serving containers before rebooting",
+    )
+    cluster_reboot.add_argument(
+        "--cool-below",
+        type=float,
+        default=COOL_BELOW_C,
+        help=f"require every node's hottest thermal zone below this many C before rebooting (default {COOL_BELOW_C:g})",
+    )
+    cluster_reboot.add_argument(
+        "--cool-dwell",
+        type=float,
+        default=REBOOT_MIN_COOL_S,
+        help=f"minimum pre-reboot cooldown dwell in seconds so board heat soak and EC fan hysteresis settle "
+        f"(default {REBOOT_MIN_COOL_S:g})",
+    )
+    cluster_reboot.add_argument(
+        "--cool-timeout",
+        type=float,
+        default=COOL_TIMEOUT_S,
+        help=f"seconds a node may take to cool and settle fans before reboot is refused (default {COOL_TIMEOUT_S:g})",
+    )
+    cluster_reboot.add_argument(
+        "--boot-timeout",
+        type=float,
+        default=REBOOT_BOOT_TIMEOUT_S,
+        help=f"seconds to wait for every node to report a new boot_id, Docker and GPU readiness "
+        f"(default {REBOOT_BOOT_TIMEOUT_S:g})",
+    )
+    cluster_reboot.add_argument(
+        "--apply", action="store_true", help="perform the planned pre-reboot cooldown and coordinated reboot"
+    )
+    cluster_reboot.set_defaults(func=command_cluster_reboot)
     cache = commands.add_parser(
         "cache", help="inspect or clear the JIT caches the profile names on every node"
     )
@@ -302,6 +346,18 @@ def parser() -> argparse.ArgumentParser:
         type=float,
         default=COOL_TIMEOUT_S,
         help=f"seconds a node may take to cool before the bench aborts (default {COOL_TIMEOUT_S:g})",
+    )
+    bench.add_argument(
+        "--cool-for-reboot",
+        action="store_true",
+        help="after measuring (and stopping the fan curve), cool every node below --cool-below, wait at least "
+        "--cool-dwell seconds, and verify fans have spun down into the low automatic state before exiting",
+    )
+    bench.add_argument(
+        "--cool-dwell",
+        type=float,
+        default=REBOOT_MIN_COOL_S,
+        help=f"with --cool-for-reboot: minimum post-benchmark cooldown dwell in seconds (default {REBOOT_MIN_COOL_S:g})",
     )
     bench.add_argument("--min-samples", type=int, help="default 3, or 6 with --full")
     bench.add_argument("--max-samples", type=int, help="default 4, or 40 with --full")

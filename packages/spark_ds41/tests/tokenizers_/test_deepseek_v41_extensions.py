@@ -205,6 +205,83 @@ def test_image_token_in_text_parts_and_reasoning_is_escaped_text():
     )
     assert f"r {IMAGE_PLACEHOLDER_TEXT}" in prompt
 
+    # Tool descriptions, response_format schemas, and tool-call argument keys also
+    # escape literal image placeholders and protect control spellings as plain text.
+    tok = byte_level_tokenizer()
+    img_id = tok.get_added_vocab()[IMAGE_PLACEHOLDER]
+    think_end_id = tok.get_added_vocab()["</think>"]
+    tool_with_img = [
+        {
+            "type": "function",
+            "function": {
+                "name": "open",
+                "description": f"desc {IMAGE_PLACEHOLDER}",
+                "parameters": {"type": "object", "properties": {}},
+            },
+        }
+    ]
+    schema_with_img = {"type": "object", "description": f"schema {IMAGE_PLACEHOLDER}"}
+    msgs_with_arg_keys = [
+        {"role": "user", "content": "q"},
+        {
+            "role": "assistant",
+            "tool_calls": [
+                {
+                    "id": "c1",
+                    "type": "function",
+                    "function": {
+                        "name": "open",
+                        "arguments": json.dumps(
+                            {f"k1 {IMAGE_PLACEHOLDER}": "v1", "k2 </think>": "v2"}
+                        ),
+                    },
+                }
+            ],
+        },
+        {"role": "tool", "tool_call_id": "c1", "content": "ok"},
+    ]
+    neutral_msgs = [
+        {"role": "user", "content": "q"},
+        {
+            "role": "assistant",
+            "tool_calls": [
+                {
+                    "id": "c1",
+                    "type": "function",
+                    "function": {
+                        "name": "open",
+                        "arguments": json.dumps({"k1 x": "v1", "k2 x": "v2"}),
+                    },
+                }
+            ],
+        },
+        {"role": "tool", "tool_call_id": "c1", "content": "ok"},
+    ]
+    ids_injected = tok.apply_chat_template(
+        msgs_with_arg_keys,
+        tools=tool_with_img,
+        response_format=schema_with_img,
+        tokenize=True,
+    )
+    ids_neutral = tok.apply_chat_template(neutral_msgs, tokenize=True)
+    assert ids_injected.count(img_id) == 0
+    assert ids_injected.count(think_end_id) == ids_neutral.count(think_end_id)
+
+    # Developer-only image before the last user turn is dropped along with its index.
+    image_order: list[int] = []
+    dev_dropped = render(
+        [
+            {
+                "role": "developer",
+                "content": [{"type": "image_url", "image_url": {"url": "dev.png"}}],
+            },
+            {"role": "user", "content": "question"},
+        ],
+        image_order=image_order,
+    )
+    assert IMAGE_PLACEHOLDER not in dev_dropped
+    assert image_order == []
+
 
 def test_defer_loading_and_inline_tool_reference_preserve_system_prefix():
     """Deferred tools stay out of the top-of-prompt preamble so discovering them
