@@ -966,7 +966,12 @@ class LoopRecipeTest(unittest.TestCase):
         at = args.index("--served-model-name")
         self.assertEqual(
             args[at + 1 : at + 5],
-            ["deepseek-v4.1-flash", "deepseek-v4.1-flash-weightless", "loop", "--host"],
+            [
+                "deepseek-v4.1-flash",
+                "deepseek-v4.1-flash-weightless",
+                "deepseek-v4.1-flash-looping",
+                "--host",
+            ],
         )
         env = cluster["environment"]
         expected_rel = (
@@ -974,7 +979,7 @@ class LoopRecipeTest(unittest.TestCase):
             "/snapshots/59d1f9efeefef075a6047a90985b0b0ae3624ce0/checkpoints/adapter-candidate-7.1"
         )
         self.assertEqual(env["VLLM_DS41_LOOP_DIR"], f"/hub/{expected_rel}")
-        self.assertEqual(env["VLLM_DS41_LOOP_MODEL"], "loop")
+        self.assertEqual(env["VLLM_DS41_LOOP_MODEL"], "deepseek-v4.1-flash-looping")
         self.assertEqual(env["VLLM_DS41_LOOP_DEPTH"], "2")
         self.assertEqual(env["VLLM_DS41_LOOP_ANCHOR_ONLY"], "1")
         self.assertEqual(env["VLLM_DS41_LOOP_ANCHOR_1PASS"], "1")

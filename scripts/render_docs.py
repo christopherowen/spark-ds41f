@@ -756,8 +756,14 @@ def collect_manifest_data() -> dict[str, Any]:
         "served_models": [
             "deepseek-v4.1-flash",
             cluster.get("glp", {}).get("served_model_name", "deepseek-v4.1-flash-weightless"),
+            *(
+                [cluster["loop"]["served_model_name"]]
+                if cluster.get("loop", {}).get("served_model_name")
+                else []
+            ),
         ],
         "glp": cluster.get("glp"),
+        "loop": cluster.get("loop"),
         "max_request_images": json.loads(
             cluster["serve_args"][cluster["serve_args"].index("--limit-mm-per-prompt") + 1]
         )["image"],
@@ -965,7 +971,14 @@ def render_current_state_active_settings(data: dict[str, Any]) -> str:
         ),
         (
             "Served models",
-            f"`{data['served_models'][0]}` (`{data['model_repo']}`, revision `{data['model_revision']}`) and per-request GLP-steered `{data['served_models'][1]}` (`{data['glp']['repo']}`, revision `{data['glp']['revision'][:8]}`)",
+            (
+                f"`{data['served_models'][0]}` (`{data['model_repo']}`, revision `{data['model_revision']}`) and per-request GLP-steered `{data['served_models'][1]}` (`{data['glp']['repo']}`, revision `{data['glp']['revision'][:8]}`)"
+                + (
+                    f", plus per-request looped `{data['loop']['served_model_name']}` (`{data['loop']['repo']}`, revision `{data['loop']['revision'][:8]}`)"
+                    if data.get("loop")
+                    else ""
+                )
+            ),
         ),
         (
             "Kernel backend",

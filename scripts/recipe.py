@@ -105,7 +105,7 @@ LOOP_ENV_KEYS = (
 )
 LOOP_KEYS = ("served_model_name", "repo", "revision", "subdir", "files")
 DEFAULT_LOOP_ADAPTER = {
-    "served_model_name": "loop",
+    "served_model_name": "deepseek-v4.1-flash-looping",
     "repo": "JordiHugging/spark-ds41f-loop-adapter",
     "revision": "59d1f9efeefef075a6047a90985b0b0ae3624ce0",
     "subdir": "checkpoints/adapter-candidate-7.1",
