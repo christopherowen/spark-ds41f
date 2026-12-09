@@ -3195,15 +3195,13 @@ def input_batch_calls(
                     ),
                 )
             )
-    if num_speculative_steps > 0:
-        calls.append(
-            _call(
-                expand_idx_mapping_kernel,
-                *expand_idx_mapping_key(
-                    num_speculative_steps + num_new_sampled_tokens, RUNNER_IDX_DTYPE
-                ),
-            )
-        )
+    expand_keys = dict.fromkeys(
+        expand_idx_mapping_key(steps + num_new_sampled_tokens, RUNNER_IDX_DTYPE)
+        for steps in (draft_widths or (num_speculative_steps,))
+        if steps > 0
+    )
+    for key in expand_keys:
+        calls.append(_call(expand_idx_mapping_kernel, *key))
     for width in dict.fromkeys(sampled_widths):
         for bin_counts, has_query, boundary in dict.fromkeys(commits):
             calls.append(

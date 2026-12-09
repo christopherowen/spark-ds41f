@@ -1446,6 +1446,21 @@ def test_declared_calls_cover_the_call_sites(monkeypatch):
     assert all(not kwargs for _, _, kwargs in declared)
     assert launched == declared_keys
 
+    wide_declared = {
+        (id(function), args)
+        for function, args, _ in tli.input_batch_calls(
+            num_lookahead=1,
+            num_speculative_steps=31,
+            num_new_sampled_tokens=1,
+            dead_rows=True,
+            sampled_widths=(1, 6, 32),
+            commits=((True, True, False),),
+            draft_widths=(5, 31),
+        )
+    }
+    assert (id(tli.expand_idx_mapping_kernel), (8, tli.RUNNER_IDX_DTYPE)) in wide_declared
+    assert (id(tli.expand_idx_mapping_kernel), (32, tli.RUNNER_IDX_DTYPE)) in wide_declared
+
     # The Engram lookback: the model state declares the key the gather uses.
     window = torch.zeros((MAX_REQS, 3), dtype=torch.int32, device=DEVICE)
     used = []
