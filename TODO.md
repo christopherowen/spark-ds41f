@@ -437,6 +437,26 @@ on the first.
   #1134 measured the three parts together (the host gap's boot-to-boot SD
   `16.4x` lower on `sp8`). Measure the third alone on the host gap before
   carrying it.
+- **Background compaction while serving is unmeasured.** Unsized. `dgx3` and
+  `dgx4` run the kernel defaults `vm.compaction_proactiveness=20` and
+  `vm.swappiness=60` with a 16 GiB swap file (read 2026-12-09; `dgx1` and
+  `dgx2` not read), and nothing in this repository sets or checks either. On
+  GB10 the GPU maps ordinary system pages, so a page the background compactor
+  migrates is first unmapped from the GPU. Pre-boot defragmentation (above)
+  and `experiments/2026-10-14-boot-spread` cover the layout at boot only:
+  compaction before boot added 0.1-1.5 GiB of blocks of 2 MiB or more, and
+  boot-to-boot SD was 0.23-0.61%, so there is no slow-boot mode to explain.
+  The open question is stalls during serving. Count first, with no host
+  change: across one suite on the shape in service, record on every node the
+  deltas of `compact_daemon_wake`, `compact_daemon_migrate_scanned`,
+  `pgmigrate_success`, `compact_stall` and `pswpout` in `/proc/vmstat`, and
+  the CPU time of `kcompactd0`. Stop if the compactor did not wake and nothing
+  was migrated or swapped. Otherwise one arm with
+  `vm.compaction_proactiveness=0` on every node (the owner's decision; set
+  with `sysctl -w` for the window and restored after), judged on inter-token
+  p99 and the stall probes against a boot at 20 in the same window. Direct
+  compaction on an allocation failure still runs at 0. `vm.swappiness` is a
+  second arm only if `pswpout` moved.
 
 ## Mixed prefill and decode
 
