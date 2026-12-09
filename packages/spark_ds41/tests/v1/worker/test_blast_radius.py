@@ -248,6 +248,31 @@ def test_scheduler_mixin_isolates_corrupted_request_from_healthy_peers():
     assert r1.sink_provisional is None and r1.sink_draft_zero is False
     assert r0.sink_provisional == 11 and r2.sink_provisional == 33
 
+    from vllm.outputs import RequestError
+    from vllm.v1.engine import EngineCoreOutput, EngineCoreOutputs, FinishReason
+    from vllm.v1.serial_utils import MsgpackDecoder, MsgpackEncoder
+
+    req_err = err_seen["req-1"]
+    assert isinstance(req_err, RequestError)
+    assert req_err.code == "numerical_corruption"
+    assert req_err.retryable is True
+    assert "2.14748e+09" in req_err.message
+    wire = MsgpackEncoder().encode(
+        EngineCoreOutputs(
+            engine_index=0,
+            outputs=[
+                EngineCoreOutput(
+                    request_id="req-1",
+                    new_token_ids=[],
+                    finish_reason=FinishReason.ERROR,
+                    error=req_err,
+                )
+            ],
+        )
+    )
+    decoded = MsgpackDecoder(EngineCoreOutputs).decode(wire)
+    assert decoded.outputs[0].error == req_err
+
 
 def test_late_admission_skips_non_final_loop_passes():
     """LayerProgress must skip event.record() while _skip_late_admission_record
