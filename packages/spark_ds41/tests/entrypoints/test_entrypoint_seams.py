@@ -293,7 +293,7 @@ class TestChatCompletionThinkingParam:
     @pytest.mark.parametrize("kind, enabled", [("enabled", True), ("disabled", False)])
     def test_type_sets_both_template_switches(self, kind, enabled):
         request = _build_chat_request(thinking={"type": kind})
-        params = request.build_chat_params(None, "auto")
+        params = request.build_chat_params()
         assert params.chat_template_kwargs["thinking"] is enabled
         assert params.chat_template_kwargs["enable_thinking"] is enabled
 
@@ -301,7 +301,7 @@ class TestChatCompletionThinkingParam:
         request = _build_chat_request(
             thinking={"type": "disabled"}, reasoning_effort="high"
         )
-        params = request.build_chat_params(None, "auto")
+        params = request.build_chat_params()
         assert params.chat_template_kwargs["thinking"] is False
         assert params.chat_template_kwargs["enable_thinking"] is False
 
@@ -310,13 +310,13 @@ class TestChatCompletionThinkingParam:
         request = _build_chat_request(
             thinking={"type": "disabled"}, chat_template_kwargs={key: True}
         )
-        params = request.build_chat_params(None, "auto")
+        params = request.build_chat_params()
         assert params.chat_template_kwargs[key] is True
         other = "enable_thinking" if key == "thinking" else "thinking"
         assert other not in params.chat_template_kwargs
 
     def test_absent_injects_nothing(self):
-        params = _build_chat_request().build_chat_params(None, "auto")
+        params = _build_chat_request().build_chat_params()
         assert "thinking" not in params.chat_template_kwargs
 
     def test_unknown_type_is_rejected(self):

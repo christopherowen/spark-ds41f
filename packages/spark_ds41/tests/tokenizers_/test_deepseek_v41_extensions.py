@@ -38,7 +38,7 @@ def test_api_effort_aliases_render_the_api_budgets(effort, budget):
         messages=[{"role": "user", "content": "question"}],
         reasoning_effort=effort,
     )
-    kwargs = request.build_chat_params(None, "auto").get_apply_chat_template_kwargs()
+    kwargs = request.build_chat_params().get_apply_chat_template_kwargs()
     assert render(request.messages, **kwargs) == (
         "<｜begin▁of▁sentence｜><｜System｜>"
         f"Reasoning Effort: {budget} (range 1-100, the higher the value, "
@@ -610,7 +610,7 @@ def test_chat_request_on_assistant_terminated_conversation_opens_a_turn():
     request = ChatCompletionRequest(
         model="deepseek-ai/DeepSeek-V4.1-Flash", messages=_ASSISTANT_TURNS
     )
-    kwargs = request.build_chat_params(None, "auto").get_apply_chat_template_kwargs()
+    kwargs = request.build_chat_params().get_apply_chat_template_kwargs()
     assert render(request.messages, **kwargs).endswith(
         "4." + _EOS + "<｜Assistant｜><think>"
     )
@@ -712,7 +712,7 @@ def test_deepseek_api_thinking_disabled_renders_chat_mode():
     def rendered(**request):
         params = ChatCompletionRequest(
             model="m", messages=messages, **request
-        ).build_chat_params(None, "auto")
+        ).build_chat_params()
         return tokenizer.apply_chat_template(
             messages, tokenize=False, **params.chat_template_kwargs
         )
@@ -727,7 +727,7 @@ def test_deepseek_api_thinking_disabled_renders_chat_mode():
 def _rendered_request(request):
     from vllm.renderers.deepseek_v41 import _with_api_semantics
 
-    original = request.build_chat_params(None, "auto")
+    original = request.build_chat_params()
     before = copy.deepcopy(original.chat_template_kwargs)
     params = _with_api_semantics(original)
     return (

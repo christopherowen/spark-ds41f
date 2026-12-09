@@ -175,6 +175,9 @@ def test_engine_core_proc_idle_burst_drain_and_single_request_fast_path(monkeypa
         def _notify_idle_state_callbacks(self):
             pass
 
+        def _report_idle(self, is_idle: bool):
+            pass
+
         def _handle_client_request(self, req_type, payload):
             self.handled.append(payload)
 

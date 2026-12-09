@@ -323,6 +323,8 @@ def test_aux_efficiency_cores_parks_x925_cluster0_with_nccl_proxy_cpuset(
         lambda pid, cpus: calls.__setitem__(int(pid), set(cpus)),
         raising=False,
     )
+    monkeypatch.delenv(cpu_affinity.ENV_CONTAINER_CPUSET, raising=False)
+    monkeypatch.delenv(cpu_affinity.ENV_SPARKNET_PROXY_CPU, raising=False)
     monkeypatch.delenv(cpu_affinity.ENV_ENGRAM_CPU_AFFINITY, raising=False)
     live_plan = cpu_affinity.configure_worker_cpu_affinity(0, sysfs_root=gb10)
     assert live_plan is not None
