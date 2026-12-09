@@ -1,0 +1,39 @@
+{
+  "notes": "External site receipt, spark-ds41f-1209 on tp3-switched over node1 (rank 0, head, NFS source), node2 and node3; node4 free. Addresses and paths are generalised - the head address is the documentation range 192.0.2.1. Stock 1209: no overlays of any kind. Sizing is the recipe's own (16 sequences, 6,144 batched tokens, --long-prefill-token-threshold 6048, 4.9062 GiB KV), unchanged from 1126. Site deltas are only the three noted in the receipt README: the 64-image multimodal limit, the display carve-out forced to 0 (Errno 38 on these hosts), and scripts/memguard.sh patched to warn instead of kill. roce_gid_index is absent from the node maps for this release, as the upgrade guide requires; the maps already carried roce_subnets.",
+  "extends": {
+    "config": "config/cluster.json",
+    "shape": "tp3-switched"
+  },
+  "set": {
+    "models": {
+      "site-1017": {
+        "snapshot": "{home}/ds41f-1017/snapshot",
+        "blobs": "{home}/ds41f-1017/blobs",
+        "notes": "DeepSeek-V4.1-Flash-1017, native weights, sha256-verified on the head; workers read the blobs over NFS from the head. NOTE: the snapshot's entries are relative symlinks and must resolve from the HOST path as well as inside the container - see the receipt README, finding 1."
+      }
+    },
+    "model": "site-1017",
+    "host": {
+      "home": "/home/<user>",
+      "fan_control": false
+    },
+    "distributed": {
+      "master_addr": "192.0.2.1"
+    },
+    "deployment": {
+      "repository": "/home/<user>/<node-local-origin>.git",
+      "launch_enabled": true
+    },
+    "nodes_config": "config/nodes-switched3.local.json",
+    "environment": {
+      "SPARK_DS41F_DISPLAY_CARVEOUT_WEIGHTS": "0"
+    }
+  },
+  "serve_options": {
+    "--limit-mm-per-prompt": "{\"image\":64}"
+  },
+  "unset": [
+    "glp",
+    "deployment.branch"
+  ]
+}
