@@ -18,6 +18,82 @@ Community end-to-end evaluations archived with verbatim receipts under
 
 ## Earlier release comparisons
 
+spark-ds41f-1209 against spark-ds41f-1126 (and `1120` on switched shapes), serving
+DeepSeek-V4.1-Flash-1017 across fifteen freshly qualified shapes on canonical
+`vllm-project/vllm` `main` (`de7cf7f8cb5d`, `19` seam patches) + `packages/spark_ds41`
+(2026-12-09; [release record](../experiments/2026-10-26-spark-ds41f-candidate/candidate-81/README.md);
+[release notes](../experiments/2026-10-26-spark-ds41f-candidate/release-notes.md); suite runs
+[`tp4-ring`](../manifests/suites/2026-12-09-spark-ds41f-1209-tp4/),
+[`tp3-triangle`](../manifests/suites/2026-12-09-spark-ds41f-1209-tp3/),
+[`tp4-switched`](../manifests/suites/2026-12-09-spark-ds41f-1209-tp4-switched/), and
+[`tp8-switched`](../manifests/suites/2026-12-09-spark-ds41f-1209-tp8-switched/); per-shape
+matrices [`2026-12-09-spark-ds41f-1209-*.json`](../manifests/benchmarks/)). Wide determinism
+`0` token / `0` logprob diffs on `tp4-ring` matching `1120`/`1126` golden hashes; `tool_gate`
+`80/80` strict PASS.
+
+| Shape | Comparison | Decode & Step Time | Prefill & Stalls |
+| --- | --- | --- | --- |
+| `tp4-ring` | vs `1126` (2 boots) | grid `18.78 ms` (**-2.22%**), `c1` `90.1 tok/s` (**+0.68%**), `c16` `282.1`, `c32` suite `375.5` (`1,001.6` code matrix `c32`), sampled `c16` **+0.79%** / `c1` **+0.55%** | `32K..1M` `9,702..9,671 tok/s` (`131K` `10,221`); `stall-3/11/15` p99 **-3.23%..-3.87%**; warm startup `+67.9 s` |
+| `tp3-triangle` | vs `1126` (2 boots) | grid `18.52 ms` (**-3.04%**), `c8` `171.8 tok/s`, `c4` `133.2`, `c1` `71.5` | `32K..1M` `7,523..7,259 tok/s` (**+1.82%..+2.68%**, all 5 `better`) |
+| `tp4-switched` | vs `1120` (2 boots) | grid `18.17 ms` (**-4.64%**), `c16` `281.4 tok/s`, `c32` suite `373.6` | `32K..1M` `9,917..9,900 tok/s` (**+3.64%..+6.36%**) |
+| `tp8-switched` | vs `1120` (2 boots) | grid `16.92 ms` (**-3.85%**), `c16` `398.7 tok/s` (**+0.83%**), `c8` **+1.21%**, `c1` `131.2` (**+1.83%**), `c32` suite `528.1` (`1,149.9` code matrix `c32`) | `32K..1M` `12,529..12,673 tok/s` (`131K` `13,171`, **+5.77%..+7.34%**) |
+| `tp1` / `tp2-direct` / `tp2-switched` | vs `1126` / `1120` | `tp1` `c4` `50.4 / 52.7 tok/s` (**+45%..+85%**); `tp2-direct` `c4` `126.9 / 145.1` (**+37%..+54%**); `tp2-switched` `c4` `114.8 / 131.8` (**+114%**) | `131K` prefill: `tp1` `2,740 tok/s`, `tp2-direct` `4,885`, `tp2-switched` `2,758` |
+| `pp2-tp2-ring` / `pp2-tp2-switched` / `pp2-tp3-switched` | `PP=2` matrices | `pp2-tp2-ring` `c32` `682.1 tok/s`; `pp2-tp2-switched` `c32` `631.9 / 674.5` (first qual); `pp2-tp3-switched` `c32` `802.3 / 975.8` (first qual) | `1M` prefill: `pp2-tp2-ring` `6,116 tok/s`, `pp2-tp3-switched` `8,176 tok/s` (`29.2–31.2 GiB` free RAM) |
+
+spark-ds41f-1126 against spark-ds41f-1120 across all six switchless shapes across two
+fresh-rebooted boots each on `dgx1..dgx4` (2026-11-26;
+[release record](../experiments/2026-10-26-spark-ds41f-candidate/candidate-74/README.md);
+[release notes](../experiments/2026-10-26-spark-ds41f-candidate/release-notes.md); suites
+[`tp4-ring`](../manifests/suites/2026-11-26-spark-ds41f-1126-tp4/) and
+[`tp3-triangle`](../manifests/suites/2026-11-26-spark-ds41f-1126-tp3/)):
+- `tp4-ring`: decode grid **-0.71%** (`better`), paired `c16` **+0.86%**, `c8` **+0.67%**,
+  `single-stream c1` **+0.62%**, `sampled c1` **+0.61%**, prefill `131K..1M` **+1.62%..+3.07%**
+  (all `better`), `0` worse verdicts, warm startup `+78.5 s` (down from `+113–116 s`).
+- `tp3-triangle`: decode grid **-25.19%** (`better`), paired `c8` **+0.77%**, `c4` **+1.34%**,
+  `single-stream c1` **+1.30%** (`71.32 tok/s`), `sampled c1` **+1.39%**, `sampled c16`
+  **+31.53%** aggregate output (`220.0 tok/s`, `-96.5%` TTFT from `max_num_seqs 8 -> 16`), and
+  prefill `131K..1M` **+1.06%..+2.86%** (all `better`).
+- `tp3-triangle-4k`: prefill `32K..262K` **+22.0%..+24.2%** (`8,337–8,471 tok/s`).
+- `pp2-tp2-ring`: first qualification (`24.0 GiB` KV, `0` diffs wide determinism matching
+  `tp2-direct`, `6,059–6,513 tok/s` prefill through `1M`).
+- `tp2-direct` & `tp1`: `tp2-direct` decode **+41.0%..+75.5%** (`prose-c4` `92.7–92.9 tok/s`)
+  and prefill **+1,695%..+1,975%** (`4,646–4,888 tok/s`); `tp1` decode **+74.6%..+177.2%**
+  (`prose-c4` `30.2–30.3 tok/s`) and prefill `512/1024` **+816%..+1,232%**.
+
+spark-ds41f-1120 against spark-ds41f-1107 across twelve topologies on CUDA `13.5.37` across
+two boots each (2026-11-20;
+[release record](../experiments/2026-10-26-spark-ds41f-candidate/README.md#spark-ds41f-1120-candidate-62);
+[release notes](../experiments/2026-10-26-spark-ds41f-candidate/release-notes.md); suites
+[`tp4-ring`](../manifests/suites/2026-11-20-spark-ds41f-1120-tp4/),
+[`tp3-triangle`](../manifests/suites/2026-11-20-spark-ds41f-1120-tp3/),
+[`tp4-switched`](../manifests/suites/2026-11-20-spark-ds41f-1120-tp4-switched/), and
+[`tp8-switched`](../manifests/suites/2026-11-20-spark-ds41f-1120-tp8-switched/)):
+- `tp4-ring`: decode grid **-7.73%** (`19.36 ms`), paired `c16` **+3.07%** (`280.43 tok/s`),
+  `c8` **+2.70%** (`213.57 tok/s`), `single-stream c1` **+7.30%** (`89.06 tok/s`), prefill
+  **+12.91%..+56.31%** (`9,615..9,397 tok/s`), stall `131K` TTFT p50 `0.73 / 1.14 s`.
+- `tp3-triangle`: `c8` **+5.99%** (`170.68 tok/s`), `c4` **+6.26%** (`131.59 tok/s`), `c1`
+  **+10.39%** (`70.36 tok/s`), prefill **+12.17%..+55.69%** (`7,270..6,922 tok/s`).
+- Switched & new shapes: `tp4-switched` grid **-9.83%** (`19.05 ms`), `tp8-switched` grid
+  **-9.92%** (`17.60 ms`, `c16` `395.40 tok/s`, prefill up to `12,429 tok/s`), `tp3-switched`
+  (`c8` `168.92 tok/s`, `c1` `69.26 tok/s`), plus first qualification of `tp1`, `tp2-direct`,
+  `tp2-switched`, and `tp3-triangle-4k` ([`2026-11-20-spark-ds41f-1120-*.json`](../manifests/benchmarks/)).
+
+spark-ds41f-1107 against spark-ds41f-1030 across eight topologies (2026-11-07;
+[release record](../experiments/2026-10-26-spark-ds41f-candidate/README.md);
+[release notes](../experiments/2026-10-26-spark-ds41f-candidate/release-notes.md); suites
+[`tp4-ring`](../manifests/suites/2026-11-07-spark-ds41f-1107-tp4/) and
+[`tp3-triangle`](../manifests/suites/2026-11-07-spark-ds41f-1107-tp3/)):
+- `tp4-ring`: decode grid **-14.36%** (`21.48` vs `25.09 ms`, `20/20` shapes faster), paired
+  `c16` **+5.30%** (`272.86 tok/s`), `c8` **+4.04%** (`207.45`), `c1` **+4.92%** (`82.62`),
+  prefill **+8.34%..+17.05%** from `32K` to `1M` (`8,508..6,012 tok/s`), short-request TTFT
+  p50 beside `131K` prefill (`3 / 11` streams) `3.30 -> 1.02 s` and `3.59 -> 1.44 s`; greedy
+  `256/256` identical.
+- `tp3-triangle`: decode grid **-15.36%** (`21.29` vs `25.15 ms`, `15/15` shapes faster),
+  paired `c8` **+1.70%** (`160.80 tok/s`), `c4` **+2.04%** (`123.73`), `c1` **+2.59%**
+  (`64.28`), prefill **+2.99%..+10.55%** from `32K` to `1M`; greedy `256/256` identical; plus
+  first switched qualification across `tp3-switched` through `tp8-switched`
+  ([`2026-11-07-spark-ds41f-1107-switched*.json`](../manifests/benchmarks/)).
+
 spark-ds41f-1030 against spark-ds41f-1025 on four nodes, both serving
 DeepSeek-V4.1-Flash-1017 (2026-10-29), measured with the `release`, `single-stream` and
 `sampled` suites in one session (candidate 12, spark-ds41f-1025, candidate 12 again;
@@ -423,4 +499,62 @@ at 95% confidence; temperature-0 outputs differ between identical requests
 (the indexer's radix top-k keeps an arbitrary subset of positions tied at its
 threshold), which moves acceptance from sample to sample. Report:
 [decode, prefill, prefix cache, and admission](../manifests/benchmarks/2026-09-29-karmic-kraken-r5l.json).
-See [Benchmarking](../README.md#benchmarking) to reproduce them.
+See [Reproducing with `bin/spark bench`](#reproducing-with-binspark-bench) below and
+[release-benchmark.md](release-benchmark.md) for the Sonar suite harness.
+
+## Reproducing with `bin/spark bench`
+
+`bin/spark bench` measures the live service from the head node with Sonar's measurement matrix
+([config/sonar.json](../config/sonar.json)) and writes one self-contained report to
+`results/private/bench/<UTC time>/bench.json` (`--output` to change). Before sending requests
+it runs the `doctor --live` comparison, refuses a cluster that differs from its configuration,
+and records the configuration hash, each node's image ID and checkout, the client commit, and
+the Sonar revision.
+
+- **Default quick run (~6 minutes):** the `quality` gate and every configured `decode` point
+  with 3–4 samples each.
+- **`--full` (~35 minutes):** runs all suites below in order (`--suites` selects a subset) and
+  samples each decode point until its 95% confidence interval is within `--precision` (`2%`)
+  of the mean (`--min-samples 6` to `--max-samples 40`).
+
+Suites of the full run:
+
+- `quality`: the fixed LRU request five times at temperature 0; all five must pass, or the run
+  stops before measuring anything.
+- `compliance` (opt-in via `--suites compliance`): structured-output correctness on natural
+  completion across eight 12-object JSON array prompts (`4,096` tokens) run prompt-only and
+  with `response_format` schema enforcement (`python-jsonschema`). Outputs are saved under
+  `outputs/compliance-<arm>/`.
+- `decode`: prose and code prompts at concurrency `1, 2, 4` up to the shape's configured
+  sweep (`4` on `TP1`/`TP2`, `8` on `4 KiB TP3`, `16` on `TP3`, `32` on `TP4..TP8` and `PP=2`),
+  `256` output tokens, reasoning on, temperature 0, sampled in shuffled rounds after a
+  discarded warmup round.
+  - `--decode-cases` selects alternate workloads: `*-nothink` (`prose-nothink`, `code-nothink`,
+    `json-nothink`), `portable` (`count`, `explain`, `tasks`, `rows`, `math`, `chat`, `essay`,
+    `story`, `chat-sampled` with reasoning off, `256` tokens via `min_tokens` + `ignore_eos`,
+    and distinct prompts per stream), and `precision` (`prose-1k`, `code-1k`, `json-1k` at
+    `1,024` tokens converging on `step_ms` across `5..12` samples, plus opt-in
+    `json-schema-1k`).
+  - Each decode point reports `tps`, `decode_window_tps` (excluding prefill and wave start
+    stagger), and three engine primaries: `step_ms`, `accepted_per_verified`, and
+    `tokens_per_step` (with `derived_tps = tokens_per_step * streams / step_ms`). Gate kernel,
+    transport, and host changes on `step_ms`; use acceptance figures to explain why `tps`
+    moved.
+- `sampled`: DSpark accepted drafts per step at temperature `1.0` from engine counters, `32`
+  requests per case at concurrency `1` and `4`.
+- `prefill`: cold prefill across the shape's context ladder (three unique uncached prompts per
+  size; `--prefill-text` selects cached `filler`, uncached `novel`, or Python `source`).
+- `prefix`: a `32K` prompt followed by two identical replays, reporting cold and warm TTFT and
+  cache hit rate.
+- `admission`: four concurrent `64K`-token contexts admitted at once without preemption.
+
+Safety and comparison rules:
+
+- A sample starts only when the engine reports zero running or waiting requests, repeats if
+  overlapping external traffic is detected, and aborts cleanly (cancelling in-flight requests
+  and writing the partial report) if `MemAvailable` on any node falls within `1 GiB` of the
+  steady memory guard.
+- Against the shape's `benchmark_reference` (or `--compare PATH`; `--compare none` skips),
+  every decode and prefill point reports its percent change with a Welch 95% interval and
+  exits non-zero on a failed quality or admission check, any failed request, an early stop, or
+  a point significantly slower beyond `--tolerance` (`3%`).

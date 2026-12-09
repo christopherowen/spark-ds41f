@@ -100,7 +100,6 @@ In-image gate: `12,023` passed, `356` skipped, `0` failed across `169` files. `s
 [releases/spark-ds41f-1107](../releases/spark-ds41f-1107/), image `spark-ds41f:1107`) is the rollback.
 
 Before spark-ds41f-1120 production was **spark-ds41f-1107** ([releases/spark-ds41f-1107](../releases/spark-ds41f-1107/)), serving DeepSeek-V4.1-Flash-1017 at
-[releases/spark-ds41f-1107](../releases/spark-ds41f-1107/)), serving DeepSeek-V4.1-Flash-1017 at
 1,048,576 tokens on the `tp4-ring` shape (dgx1-dgx4). It was promoted 2026-11-07 as
 [`2026-11-07-spark-ds41f-1107`](../manifests/baselines/2026-11-07-spark-ds41f-1107.json)
 ([release record](../experiments/2026-10-26-spark-ds41f-candidate/README.md),
@@ -494,4 +493,24 @@ The previous state
 (2026-09-20, 498,145 KV tokens in 3 GiB, incoherent code output) is retained in
 [`2026-09-20-live`](../manifests/baselines/2026-09-20-live.json).
 
-To reproduce it elsewhere, follow [setup.md](setup.md).
+## Historical names
+
+The project was `spark3-vllm-ds41f` until 2026-10-05; the command is `bin/spark` (dated
+experiment records keep `bin/spark3` as they ran it). From `spark-ds41f-1025` onward (owner
+decision of 2026-10-19), all live names use `spark-ds41f`:
+
+- container `spark-ds41f` (memory guard `spark-ds41f-memguard`) and release images
+  `spark-ds41f:<release>` (for example `spark-ds41f:1209`);
+- image labels `local.spark-ds41f.*`, container source root `/opt/spark-ds41f/candidate`,
+  runtime variables `SPARK_DS41F_*` / `VLLM_DS41_*`, JIT caches under `cache/spark-ds41f`
+  (`/cache/spark-ds41f` in the container), and host service
+  `spark-ds41f-kernel-memory.service`.
+
+Frozen recipes through `spark-ds41f-1022` keep the names they were built and recorded with
+(`vllm-ds41f-kkref:*` images, `local.spark3.*` labels, `/opt/spark3`, `SPARK3_*`, container
+`dsv41-karmic-kraken`, and Local Inference Lab's `integration/karmic-kraken-beta` branch on
+releases through `spark-ds41f-1126`). Repo tooling and lab windows accept both naming families
+(including `cache/kkref -> cache/spark-ds41f` symlinks and `~/spark3-hold.json` /
+`~/spark3-request.json` hold files).
+
+To reproduce the deployment elsewhere, follow [setup.md](setup.md).
