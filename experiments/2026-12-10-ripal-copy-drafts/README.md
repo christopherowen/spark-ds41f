@@ -91,8 +91,67 @@ ssh dgx1 'cd ~/projects/spark-ds41f && setsid -f scripts/lab.py run \
 
 ## Runs
 
-Pending.
+All on `spark-ds41f:1209` (image `sha256:49905d5c…`, the release's) at tp4-ring, dgx1-dgx4,
+2026-12-10, every boot warm (no kernels compiled). Decode is RIPAL's aggregate decode tok/s
+(C=1 / C=2 / C=4); flags are RIPAL's "major word corruption" findings.
+
+| run | cap | temp | decode C1 / C2 / C4 | score | flags (level) |
+| --- | --- | --- | --- | --- | --- |
+| ab `1209` | 31 | 1 | 94.8 / 142.1 / 204.8 | 2,335.7 | 2 (C4) + a loop at C4 |
+| ab `no-copy` | 16 | 1 | 95.5 / 142.1 / 213.3 | 2,328.0 | 0 (C2 match 85.8%) |
+| ab `1209-again` | 31 | 1 | 93.5 / 141.0 / 204.2 | 2,305.4 | 4 (C4) |
+| ab `no-copy-again` | 16 | 1 | 96.0 / 150.1 / 202.2 | 2,342.6 | 2 (C4) |
+| repeats `cap31-r-1` | 31 | 1 | 94.1 / 143.4 / 207.5 | 2,368.6 | 0 |
+| repeats `cap31-r-2` | 31 | 1 | 95.1 / 144.5 / 210.0 | 2,347.3 | 3 (C4) |
+| repeats `cap31-r-3` | 31 | 1 | 95.3 / 145.6 / 212.7 | 2,362.1 | 1 (C4) |
+| repeats `cap31-r` | 31 | **0** | 94.8 / 140.6 / 211.8 | 2,370.7 | **1 (C1, L1/T16, 25%)** |
+| repeats `cap16-r-1` | 16 | 1 | 96.1 / 142.0 / 217.1 | 2,368.1 | 3 (C2 x2, C4) |
+| repeats `cap16-r-2` | 16 | 1 | C1 only | - | 1 (C1), then the engine crashed |
+| repeats `cap16-r-3`, `cap16-r` t0 | 16 | 1, 0 | not run: no server | - | - |
+
+Copy drafts went past five drafts on 2.3% of draft steps (509 of 21,804 in the first run).
+Every run had exactly 7 length-capped requests (RIPAL's short probes). The site report's 1126
+receipt reads 92.5 / 145.1 / 205.2 and 2,341.4; its 1209 runs read 64.5-65.7 / 80.4-82.4 /
+95.5-100.7.
+
+**A flagged submission** (`1209-again`, C=4, L4/T2, alternating case): the stream emits one
+token a step near the end (`gO`, `oS`, ` E`), then a literal `?`, then closes the string
+and the call normally (`finish_reason: tool_calls`). Another (L4/T4) put the start of the
+tool-call closing markup into an argument: `"path": "/workspace/session-3/file-5.jsonl</｜DSML｜"`.
+
+**The crash** (`cap16-r-2`, 19:14:02 UTC): the scheduler's sink check logged `numerical
+corruption (NaN/Inf or runaway residual 2.14748e+09 at row 0); terminating request to contain
+blast radius` (2.14748e+09 is 2^31 to six digits). The terminate path stores a plain string in
+`grammar_compile_error_reqs` (`packages/spark_ds41/spark_ds41/scheduler/mixin.py`), whose
+values vLLM types `RequestError` (`EngineCoreOutput.error`, field 18); the API server's
+decoder refused it (`msgspec.ValidationError: Expected object | null, got str - at
+$[1][0][18]`), its output handler died and the server shut down. One request's containment
+took the whole engine down. The window then restored production; the last two runs of the
+arm found no server.
+
+**The sink detector** logged 36 flagged rows (all draft zero, rejected and redrawn) on every
+rank on the `cap16-r` boot by 19:13:31 UTC. The replies' `usage.sink_rejection` counts
+committed output only, so the flagged replies show zeros: across the first run's 806 replies
+one reply carries a flag.
 
 ## Conclusion
 
-Pending.
+1. **No long-context decode regression in 1209 here.** Both caps read the report's 1126
+   numbers at every level, ten runs over six boots. The report's 1209 slowdown belongs to its
+   site or its own build of the image, not to the release.
+2. **The copy-draft cap does not cause the corruption.** Cap 31: 10 flags in 5 runs at
+   temperature 1; cap 16 (1126's): 6 flags in about 3.3 runs. Both caps corrupt at similar
+   rates.
+3. **The corruption is a numerical fault, not sampling.** It appears at temperature 0
+   (greedy), the sink detector fires on every rank at this depth, and one row reached a
+   runaway residual of 2^31. Flags concentrate at C=4, where each lane's context (about 82K)
+   is shorter than at C=1 (about 104K): timing, not depth.
+4. **Lead suspect: the `mhc_post` PDL race candidate-82 fixed** (`2065858af94`, "Wait on PDL
+   dependency before loading mhc_post mixes and residual"). `mhc_post` loaded `comb`, `post`
+   and `residual` before its PDL wait; on GLP-steered layers (11-37, served on this recipe and
+   on the reporting site) the kernel before it, `glp_steer`, writes all three. A race that
+   reads half-written residuals fits garbage values, greedy corruption and a dependence on
+   batch timing. Not yet tested: RIPAL on candidate-82-r9, which carries the fix.
+5. **Separate bug: sink containment crashes the server.** The terminate path must store
+   `RequestError(code=..., message=...)`, as vLLM's own grammar-error path does; the test
+   `tests/v1/worker/test_blast_radius.py` checks the string form, so it did not catch this.
