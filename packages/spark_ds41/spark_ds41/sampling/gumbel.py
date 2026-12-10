@@ -126,26 +126,3 @@ def warmup_processed_gumbel(
         is_drafting=False,
         use_fp64=use_fp64,
     )
-
-_TRITON_REFS = frozenset(
-    (
-        "_DRAFT_NOISE_SALT",
-        "_TL_RAND_MIN",
-        "_gumbel_sample_kernel",
-        "_temperature_kernel",
-        "gumbel_block_argmax",
-        "gumbel_noised_argmax",
-        "gumbel_noised_scores",
-        "spec_step_seed",
-        "tl_rand32",
-        "tl_rand64",
-    )
-)
-
-
-def __getattr__(name: str):
-    if name in _TRITON_REFS:
-        from spark_ds41.sampling import _triton_refs
-
-        return getattr(_triton_refs, name)
-    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

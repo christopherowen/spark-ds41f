@@ -3,13 +3,13 @@
 """1126 Triton rejection-sampling reference kernels for test_tilelang_rejection."""
 
 from vllm.triton_utils import tl, tldevice, triton
-from spark_ds41.sampling.gumbel import (
+from tests._triton_refs import (
+    _insert_resampled_kernel,
     gumbel_block_argmax,
     spec_step_seed,
     tl_rand32,
 )
 from vllm.v1.worker.gpu.sample.watermark import philox_gumbel_block_argmax
-from spark_ds41.sampling._triton_refs import _insert_resampled_kernel
 
 __all__ = [
     "_compute_local_logits_stats_kernel",

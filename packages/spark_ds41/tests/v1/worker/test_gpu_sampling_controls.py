@@ -13,8 +13,7 @@ if not torch.cuda.is_available():
 from spark_ds41.sampling import penalties
 from spark_ds41.sampling import tilelang_auxiliary as auxiliary
 from spark_ds41.sampling import tilelang_controls as candidate
-from spark_ds41.sampling.min_p import _min_p_kernel
-from spark_ds41.sampling.penalties import _bincount_kernel, _penalties_kernel
+from tests._triton_refs import _bincount_kernel, _min_p_kernel, _penalties_kernel
 from vllm.platforms import current_platform
 
 _SM12X = pytest.mark.skipif(
@@ -273,7 +272,7 @@ def test_bincount_clears_then_accumulates(length, num_rows):
 @pytest.mark.parametrize("index_dtype", [torch.int32, torch.int64])
 @pytest.mark.parametrize("word_count", [1, 7, 33, 129])
 def test_bad_words_match_across_committed_and_draft_boundary(index_dtype, word_count):
-    from spark_ds41.sampling.bad_words import _bad_words_kernel
+    from tests._triton_refs import _bad_words_kernel
 
     rows, states, vocab = 18, 11, 129280
     logits = torch.randn((rows, vocab + 13), device="cuda")[:, :vocab]
@@ -324,7 +323,7 @@ def test_bad_words_match_across_committed_and_draft_boundary(index_dtype, word_c
 @pytest.mark.parametrize("index_dtype", [torch.int32, torch.int64])
 @pytest.mark.parametrize("length", [0, 1, 1023, 1025, 8192])
 def test_prompt_ids_shift_each_chunk_to_its_next_token(index_dtype, length):
-    from spark_ds41.sampling.prompt_logprob import _prompt_logprobs_token_ids_kernel
+    from tests._triton_refs import _prompt_logprobs_token_ids_kernel
 
     states = 9
     mapping = torch.tensor([8, 2, 4], device="cuda", dtype=index_dtype)
@@ -345,7 +344,7 @@ def test_prompt_ids_shift_each_chunk_to_its_next_token(index_dtype, length):
 
 
 def test_prompt_ids_accepts_padded_query_starts_buffer():
-    from spark_ds41.sampling.prompt_logprob import _prompt_logprobs_token_ids_kernel
+    from tests._triton_refs import _prompt_logprobs_token_ids_kernel
 
     states = 9
     mapping = torch.tensor([8, 2, 4], device="cuda", dtype=torch.int64)
@@ -367,7 +366,7 @@ def test_prompt_ids_accepts_padded_query_starts_buffer():
 def test_custom_logprob_ids_override_topk_and_clear_the_rest(index_dtype, topk):
     """Every column is written: the Triton reference over the zeros the outputs
     were allocated with before, from garbage outputs here."""
-    from spark_ds41.sampling.logprob import _fill_logprob_token_ids_kernel
+    from tests._triton_refs import _fill_logprob_token_ids_kernel
 
     states, rows = 11, 6
     cols = max(topk, 17)
@@ -431,7 +430,7 @@ def test_bias_preserves_allowed_logits_and_applies_bias_before_stop_mask(
     index_dtype, vocab, restore
 ):
     from spark_ds41.sampling import tilelang_bias
-    from spark_ds41.sampling.logit_bias import _bias_kernel
+    from tests._triton_refs import _bias_kernel
 
     torch.manual_seed(81419)
     states, rows, width = 11, 6, 32
@@ -497,7 +496,7 @@ def test_bias_restores_stops_when_only_nan_or_masked_logits_remain(index_dtype, 
     """The all-masked check ignores NaN, as Triton's maximum does: a row whose only
     logit left after the stop mask is NaN restores its stop tokens."""
     from spark_ds41.sampling import tilelang_bias
-    from spark_ds41.sampling.logit_bias import _bias_kernel
+    from tests._triton_refs import _bias_kernel
 
     torch.manual_seed(52031)
     states, rows, width = 9, 5, 8
@@ -579,7 +578,7 @@ def test_bias_restore_decided_by_allowed_ids_whatever_biases_meet_outside(vocab)
     (stays masked), the allowed ids being stop tokens (restores), no allowed list
     (the row's scan)."""
     from spark_ds41.sampling import tilelang_bias
-    from spark_ds41.sampling.logit_bias import _bias_kernel
+    from tests._triton_refs import _bias_kernel
 
     torch.manual_seed(70913)
     states, rows, width = 6, 4, 8
@@ -662,7 +661,7 @@ def test_bias_restore_scan_finds_the_last_live_column(vocab):
     last whole tile or the partial tail, a row whose only other value is NaN, and a
     dead row, against Triton's full-row maximum."""
     from spark_ds41.sampling import tilelang_bias
-    from spark_ds41.sampling.logit_bias import _bias_kernel
+    from tests._triton_refs import _bias_kernel
 
     torch.manual_seed(31337)
     columns = sorted(

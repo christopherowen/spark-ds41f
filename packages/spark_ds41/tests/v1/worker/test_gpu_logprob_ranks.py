@@ -11,13 +11,14 @@ if not torch.cuda.is_available():
     pytest.skip("CUDA rank kernels", allow_module_level=True)
 
 from spark_ds41.sampling import logprob, tilelang_logprob
+from tests._triton_refs import _ranks_kernel
 
 DTYPES = (torch.float32, torch.float16, torch.bfloat16)
 
 
 def reference(logits, ids):
     output = torch.empty(logits.shape[0], device="cuda", dtype=torch.int64)
-    logprob._ranks_kernel[(logits.shape[0],)](
+    _ranks_kernel[(logits.shape[0],)](
         output, logits, logits.stride(0), ids, logits.shape[1], BLOCK_SIZE=8192
     )
     return output

@@ -244,34 +244,42 @@ index 30144dd2..c7a9a177 100644
          if self.num_kv_cache_groups == 1:
              # Single group: write directly, skipping the per-write group lookup.
              self.block_tables[0].apply_write()
-@@ -206,6 +248,26 @@ class BlockTables:
+@@ -206,6 +248,34 @@ class BlockTables:
          else:
              assert out_ptrs is not None
              assert len(out) == self.num_kv_cache_groups
-+        if not mask_sliding_window:
-+            from spark_ds41 import use_tilelang_runner_kernels
++        from spark_ds41 import use_tilelang_runner_kernels
 +
-+            if use_tilelang_runner_kernels():
-+                from spark_ds41.sampling import tilelang_inputs
++        if use_tilelang_runner_kernels():
++            from spark_ds41.sampling import tilelang_inputs
 +
-+                if self._gather_chunks is None:
-+                    self._gather_chunks = tilelang_inputs.gather_chunks(
-+                        [b.gpu.shape[1] for b in self.block_tables], self.device
-+                    )
-+                tilelang_inputs.gather_block_tables(
-+                    idx_mapping,
-+                    self.block_table_ptrs,
-+                    out_ptrs,
-+                    self.block_table_strides,
-+                    self.num_blocks.gpu,
-+                    self._gather_chunks,
-+                    num_rows,
++            if self._gather_chunks is None:
++                self._gather_chunks = tilelang_inputs.gather_chunks(
++                    [b.gpu.shape[1] for b in self.block_tables], self.device
 +                )
-+                return tuple(bt[:num_reqs_padded] for bt in out)
++            tilelang_inputs.gather_block_tables(
++                idx_mapping,
++                self.block_table_ptrs,
++                out_ptrs,
++                self.block_table_strides,
++                self.num_blocks.gpu,
++                self._gather_chunks,
++                num_rows,
++                num_computed_tokens=(
++                    num_computed_tokens if mask_sliding_window else None
++                ),
++                sliding_window_reach=(
++                    self.sliding_window_reach if mask_sliding_window else None
++                ),
++                block_sizes=(
++                    self.block_sizes_tensor if mask_sliding_window else None
++                ),
++            )
++            return tuple(bt[:num_reqs_padded] for bt in out)
          # Also clear rows left by a larger batch in the shared buffer.
          _gather_block_tables_kernel[(self.num_kv_cache_groups, num_rows)](
              idx_mapping,
-@@ -257,6 +319,28 @@ class BlockTables:
+@@ -257,6 +327,28 @@ class BlockTables:
          num_reqs = idx_mapping.shape[0]
          num_groups = self.num_kv_cache_groups
          slot_mappings = self.slot_mappings if out is None else out
@@ -300,7 +308,7 @@ index 30144dd2..c7a9a177 100644
          _compute_slot_mappings_kernel[(num_groups, num_reqs + 1)](
              slot_mappings.shape[1],
              idx_mapping,
-@@ -264,8 +348,11 @@ class BlockTables:
+@@ -264,8 +356,11 @@ class BlockTables:
              positions,
              self.block_table_ptrs,
              self.block_table_strides,
@@ -312,7 +320,7 @@ index 30144dd2..c7a9a177 100644
              self.dcp_sharded,
              slot_mappings,
              slot_mappings.stride(0),
-@@ -356,8 +443,11 @@ def _compute_slot_mappings_kernel(
+@@ -356,8 +451,11 @@ def _compute_slot_mappings_kernel(
      pos,  # [num_tokens]
      block_table_ptrs,  # [num_kv_cache_groups]
      block_table_strides,  # [num_kv_cache_groups]
@@ -324,7 +332,7 @@ index 30144dd2..c7a9a177 100644
      dcp_sharded,  # [num_kv_cache_groups]
      slot_mappings_ptr,  # [num_kv_cache_groups, max_num_tokens]
      slot_mappings_stride,
-@@ -387,13 +477,19 @@ def _compute_slot_mappings_kernel(
+@@ -387,13 +485,19 @@ def _compute_slot_mappings_kernel(
      block_table_stride = tl.load(block_table_strides + group_id)
      kv_block_size = tl.load(block_sizes + group_id)
      mapping_enabled = tl.load(slot_mapping_enabled + group_id)
@@ -345,7 +353,7 @@ index 30144dd2..c7a9a177 100644
      start_idx = tl.load(query_start_loc + batch_idx)
      end_idx = tl.load(query_start_loc + batch_idx + 1)
      for i in range(start_idx, end_idx, TRITON_BLOCK_SIZE):
-@@ -417,16 +513,30 @@ def _compute_slot_mappings_kernel(
+@@ -417,16 +521,30 @@ def _compute_slot_mappings_kernel(
              local_positions = tl.where(sharded, local_positions, positions)
              is_local = ~sharded | is_local
  

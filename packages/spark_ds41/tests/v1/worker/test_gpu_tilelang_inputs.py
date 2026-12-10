@@ -36,8 +36,8 @@ from vllm.v1.worker.gpu.block_table import (  # noqa: E402
     _compute_slot_mappings_kernel,
 )
 from vllm.v1.worker.gpu.buffer_utils import StagedWriteTensor  # noqa: E402
-from spark_ds41.sampling import _triton_refs as triton_refs  # noqa: E402
-from spark_ds41.sampling._triton_refs import (  # noqa: E402
+from tests import _triton_refs as triton_refs  # noqa: E402
+from tests._triton_refs import (  # noqa: E402
     _apply_write_kernel,
     _gather_block_tables_kernel,
 )
@@ -96,7 +96,15 @@ def _idx(num_reqs: int, gen: torch.Generator, dtype=torch.int64) -> torch.Tensor
 # --- Block tables -------------------------------------------------------------
 
 
-def _block_tables(gen, *, cp_size=1, cp_rank=0, cp_interleave=1, dcp_sharded=None):
+def _block_tables(
+    gen,
+    *,
+    cp_size=1,
+    cp_rank=0,
+    cp_interleave=1,
+    dcp_sharded=None,
+    sliding_window_reach=None,
+):
     """A geometry like the deployment's: wide and narrow tables, widths that are
     and are not multiples of four, rings and disabled groups."""
     block_sizes = [256, 128, 256, 64, 8, 256, 16]
@@ -113,6 +121,7 @@ def _block_tables(gen, *, cp_size=1, cp_rank=0, cp_interleave=1, dcp_sharded=Non
         slot_mapping_enabled=[True, True, True, False, True, True, True],
         slot_mapping_circular=[False, False, False, False, True, False, False],
         dcp_sharded=dcp_sharded,
+        sliding_window_reach=sliding_window_reach,
     )
     for g, table in enumerate(tables.block_tables):
         width = table.gpu.shape[1]
@@ -187,6 +196,58 @@ def test_gather_block_tables_into_the_input_tables():
     torch.accelerator.synchronize()
     for r, o in zip(ref, tables.input_block_tables):
         assert torch.equal(r, o)
+
+
+@pytest.mark.parametrize("num_reqs", REQUEST_COUNTS)
+@pytest.mark.parametrize("padded", [0, 3])
+@pytest.mark.parametrize("idx_dtype", [torch.int64, torch.int32])
+def test_gather_block_tables_sliding_window(num_reqs, padded, idx_dtype):
+    """Sliding-window groups null leading blocks wholly below
+    ``num_computed_tokens - reach`` directly in TileLang (including 16-byte quad
+    edges, non-multiple-of-4 widths, dummy -1 request rows, and 100K+ contexts)."""
+    gen = _gen(num_reqs * 11 + padded + 97)
+    reaches = [0, 511, 512, 0, 0, 1023, 31]
+    tables = _block_tables(gen, sliding_window_reach=reaches)
+    rows = min(num_reqs + padded, MAX_REQS)
+    idx = _idx(num_reqs, gen, idx_dtype)
+    if num_reqs > 2:
+        idx[1] = -1
+    num_computed = _randint(0, 150000, (MAX_REQS,), gen)
+    if MAX_REQS >= 4:
+        num_computed[0] = 0
+        num_computed[1] = 511
+        num_computed[2] = 512
+        num_computed[3] = 102400
+
+    ours = [
+        _garbage(table.gpu.shape, torch.int32, _gen(table.gpu.shape[1] + 5))
+        for table in tables.block_tables
+    ]
+    ref = [t.clone() for t in ours]
+    for g, table in enumerate(tables.block_tables):
+        reach = reaches[g]
+        bsize = tables.block_sizes[g]
+        for row in range(rows):
+            if row >= num_reqs or int(idx[row]) < 0:
+                ref[g][row].zero_()
+                continue
+            req = int(idx[row])
+            cnt = int(tables.num_blocks.gpu[g, req])
+            num_null = max(int(num_computed[req]) - reach, 0) // bsize if reach > 0 else 0
+            ref[g][row].zero_()
+            if num_null < cnt:
+                ref[g][row, num_null:cnt] = table.gpu[req, num_null:cnt]
+
+    tables.gather_block_tables(
+        idx,
+        rows,
+        out=tuple(ours),
+        out_ptrs=_ptrs(ours),
+        num_computed_tokens=num_computed,
+    )
+    torch.accelerator.synchronize()
+    for g, (r, o) in enumerate(zip(ref, ours)):
+        assert torch.equal(r, o), f"group {g} mismatch"
 
 
 def _slot_case(gen, num_reqs, prefill, first):
@@ -930,9 +991,7 @@ def test_assign_draft_budget(num_reqs, fraction):
     survival products in cumprod's order (CUB's sequential scan for one request,
     the Sklansky scan for several), torch.topk's ranking (ties to the lower slot,
     NaN first) and each request's admitted count."""
-    from spark_ds41.spec_decode.adaptive_verification import (
-        _assign_draft_token_budget,
-    )
+    from tests._triton_refs import _assign_draft_token_budget
 
     gen = _gen(num_reqs * 13 + int(fraction * 10))
     probs, idx, capacities = _budget_case(num_reqs, gen)
@@ -1153,7 +1212,7 @@ def test_prepare_dflash_inputs(num_reqs, prefill, cp):
     num_blocks = triton.cdiv(
         int(batch.num_scheduled_tokens.max()) + nqpr, dflash._PREPARE_BLOCK_SIZE
     )
-    dflash._prepare_dflash_inputs_kernel[(num_reqs, num_blocks)](
+    triton_refs._prepare_dflash_inputs_kernel[(num_reqs, num_blocks)](
         ref.input_ids,
         ref.positions,
         ref.query_start_loc,
@@ -1361,6 +1420,8 @@ def test_declared_calls_cover_the_call_sites(monkeypatch):
     # The step's inputs, as the runner prepares and commits a decode step.
     history = _history(gen, 256)
     computed = _randint(0, 100, (MAX_REQS,), gen)
+    sw_tables = _block_tables(gen, sliding_window_reach=[0, 512, 0, 0, 0, 0, 0])
+    sw_tables.gather_block_tables(idx, 8, num_computed_tokens=computed)
     next_tokens = torch.zeros((1, MAX_REQS), dtype=torch.int32, device=DEVICE)
     ids = torch.zeros(MAX_TOKENS, dtype=torch.int32, device=DEVICE)
     input_batch.prepare_prefill_inputs(

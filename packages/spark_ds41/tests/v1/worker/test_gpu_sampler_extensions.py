@@ -116,8 +116,8 @@ def _triton_apply_thinking_budget(
     reasoning_end_token_ids,
 ):
     """The Triton kernels the TileLang ones replaced, launched as the sampler did."""
-    from spark_ds41.sampling.thinking_budget import (
-        _COLD_SCAN_BLOCK,
+    from spark_ds41.sampling.thinking_budget import _COLD_SCAN_BLOCK
+    from tests._triton_refs import (
         _thinking_budget_kernel,
         _update_committed_marker_cache_kernel,
     )
