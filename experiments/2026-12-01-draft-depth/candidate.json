@@ -1,0 +1,10 @@
+{
+  "intended_variable": "the draft depth at which the TileLang confidence head declares its calibrate kernel: the configured num_speculative_tokens instead of a fixed 5 (vLLM 0874); the screening arms then serve depths 2 and 3",
+  "configuration_delta": {
+    "speculative.num_speculative_tokens": "2 (d2.json) or 3 (d3.json); 5 is the recipe's and is unchanged by the patch"
+  },
+  "source_delta": [
+    "vllm/0874-dspark-confidence-head-declares-the-configured-draft-depth.patch"
+  ],
+  "image_digest": "not built: screened by bind-mounting screen/confidence.py (sha256 16e13453e17fcce5b5e251abc625b050ea0ac6d173ee0360ffdbb046da723f41) on the site's image; tp4-switched.json is this repository's arm, not built"
+}

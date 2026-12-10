@@ -1,0 +1,18 @@
+{
+  "notes": "vLLM 0874, the confidence head declares its calibrate kernel at the configured draft depth, at tp4-switched: candidate-77's stack with 0873 and the patch. Not built and not served on this recipe: the measurements are the screen beside it (experiments/2026-12-01-draft-depth-screen), taken with the patch's confidence.py bind-mounted on the spark-eb1a site's image of the stack (aotsukiqx/spark-ds41f, site/on-main) at draft depths 2 and 3. Depth 5 declares the same two calls as before, so this recipe's default depth is unchanged by the patch.",
+  "extends": {
+    "config": "releases/spark-ds41f-1126/cluster.json",
+    "shape": "tp4-switched"
+  },
+  "set": {
+    "container": {
+      "image": "spark-ds41f:draft-depth",
+      "expected_labels": {
+        "local.spark-ds41f.vllm.tree": "0fe18cfc5ee50ffe43266647e0713808297b0e7e",
+        "local.spark-ds41f.sparknet.tree": "1739407706277142da7a12c95fca3c503c8cb11c",
+        "local.spark-ds41f.tilelang.tree": "16c9ce75cead3b893572b9432f2c39b662391de8"
+      }
+    },
+    "upstreams_config": "experiments/2026-12-01-draft-depth/upstreams.lock.json"
+  }
+}

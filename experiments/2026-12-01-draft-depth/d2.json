@@ -1,0 +1,17 @@
+{
+  "notes": "Draft depth 2 on the production image, without an image build: the site's dev arm (experiments/2026-11-29-site-on-main/tp4-switched-dev.json) with vLLM 0874's confidence.py bind-mounted over the image's copy (screen/confidence.py; the image puts /opt/spark-ds41f/candidate/vllm first on PYTHONPATH), and num_speculative_tokens 2 inside --speculative-config. Two variables against 1129 as served, both meant: without the mount a depth other than 5 raises KernelNotPreparedError at the first draft. The mounts list replaces the base's, so it carries the base's /cache mount; adaptive verification and every other key stay the dev arm's. Record the mounted file's sha256 in results/private/lab/overlays-<run>.txt before the first boot; restore production from config/cluster.json afterwards.",
+  "extends": {
+    "config": "experiments/2026-11-29-site-on-main/tp4-switched-dev.json"
+  },
+  "set": {
+    "speculative": {
+      "num_speculative_tokens": 2
+    },
+    "container": {
+      "mounts": [
+        ["{checkout}/cache", "/cache", "rw"],
+        ["{checkout}/experiments/2026-12-01-draft-depth/screen/confidence.py", "/opt/spark-ds41f/candidate/vllm/vllm/models/deepseek_v4_1/tilelang/confidence.py", "ro"]
+      ]
+    }
+  }
+}

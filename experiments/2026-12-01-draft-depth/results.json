@@ -1,0 +1,19 @@
+{
+  "status": "evaluated",
+  "runs": [
+    "aotsukiqx/upstream-pkg-tilelang @ b9f0aa349: experiments/2026-12-01-draft-depth-screen/receipts/table.txt",
+    "aotsukiqx/upstream-pkg-tilelang @ b9f0aa349: experiments/2026-12-01-draft-depth-screen/receipts/depth/results-d2-b1.json",
+    "aotsukiqx/upstream-pkg-tilelang @ b9f0aa349: experiments/2026-12-01-draft-depth-screen/receipts/depth/results-d2-b2.json",
+    "aotsukiqx/upstream-pkg-tilelang @ b9f0aa349: experiments/2026-12-01-draft-depth-screen/receipts/depth/results-d3-b1.json",
+    "aotsukiqx/upstream-pkg-tilelang @ b9f0aa349: experiments/2026-12-01-draft-depth-screen/receipts/depth/results-d3-b2.json"
+  ],
+  "summary": {
+    "ttft_seconds": null,
+    "decode_tps_per_stream": null,
+    "decode_tps_aggregate": null,
+    "minimum_host_mem_available_gib": 21.6,
+    "request_failures": 0,
+    "quality_gate": "temperature-0 step and tok/s only; output text under depths 2 and 3 was not compared with depth 5's (the screen judges speed); the patch's six declaration tests pass, depth 5 declaring the same two calls as before"
+  },
+  "notes": "Against depth 5 (c16 k=16 132.74 ms / 270 tok/s; c8 k=8 88.89 ms / 210; c1 27.58 ms / 87): depth 3 reads 129.96 / 263.9, 85.35-85.43 / 204.2-204.4, 25.89-25.90 / 86.2-86.3; depth 2 reads 122.28-122.53 / 255.8-256.1, 81.89-82.0 / 197.9-198.4, 24.39-24.41 / 83.2-83.3. Every point lower in tok/s; the decision is to keep depth 5 and carry the patch as the registry fix."
+}
