@@ -1,0 +1,85 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Christopher Owen <3221756+christopherowen@users.noreply.github.com>
+Date: Thu, 10 Dec 2026 21:56:53 +0100
+Subject: [PATCH] Share the grammar bitmask stride between scheduler and GPU
+ worker
+
+Upstream base: f07ca06331e194be6b7ef56504f38a0f258535ee
+Rationale: The scheduler fills max(num_speculative_tokens,
+num_verification_tokens) + 1 grammar bitmask rows per structured-output
+request: 32 with copy drafts at 31. The V2 GPU worker took its mask stride
+from decode_query_len, which vLLM 0.35 builds from
+num_spec_tokens_for_verification (num_speculative_tokens, 5) where 0.34 used
+num_verification_tokens, so it expected 6. The worker then mapped one row
+for a request finishing its prefill, and apply_grammar_bitmask's
+num_masks == len(mapping) assertion stopped every rank on the first sampling
+step of any request with an active grammar, the structural DSML tool-call
+closers included. Both sides now read VllmConfig.grammar_bitmask_stride.
+Quality: Lossless. Restores 0.34's layout (32-row blocks with copy drafts at
+31); without copy drafts the stride is unchanged (num_speculative_tokens + 1).
+Tests: packages/spark_ds41/tests/v1/spec_decode/test_adaptive_verification.py
+(stride under copy drafts, prefill block mapping, shared wiring).
+Upstream status: Local; copy drafts and num_verification_tokens are Spark
+seams.
+---
+ vllm/config/vllm.py                   | 14 ++++++++++++++
+ vllm/v1/structured_output/__init__.py |  2 +-
+ vllm/v1/worker/gpu/model_runner.py    |  4 +++-
+ 3 files changed, 18 insertions(+), 2 deletions(-)
+
+diff --git a/vllm/config/vllm.py b/vllm/config/vllm.py
+index 277375876..6d8c9f949 100644
+--- a/vllm/config/vllm.py
++++ b/vllm/config/vllm.py
+@@ -748,6 +748,20 @@ class VllmConfig:
+             )
+         return self.num_speculative_tokens
+ 
++    @property
++    def grammar_bitmask_stride(self) -> int:
++        """Rows per request in the structured-output grammar bitmask.
++
++        The scheduler fills one block of this many rows for each grammar
++        request and the GPU worker maps logits onto those blocks, so both read
++        it here: a row for every position a step can verify (copy drafts
++        included) and one for the bonus token, which diffusion LLMs do not
++        sample.
++        """
++        return max(self.num_speculative_tokens, self.num_verification_tokens) + (
++            0 if self.model_config.is_diffusion else 1
++        )
++
+     @property
+     def max_decode_rows(self) -> int:
+         return (
+diff --git a/vllm/v1/structured_output/__init__.py b/vllm/v1/structured_output/__init__.py
+index b539d1c50..510b5f660 100644
+--- a/vllm/v1/structured_output/__init__.py
++++ b/vllm/v1/structured_output/__init__.py
+@@ -371,7 +371,7 @@ class StructuredOutputManager:
+                 max_num_spec_tokens, spec_config.num_verification_tokens
+             )
+         is_diffusion = self.vllm_config.model_config.is_diffusion
+-        mask_stride = max_num_spec_tokens + (0 if is_diffusion else 1)
++        mask_stride = self.vllm_config.grammar_bitmask_stride
+ 
+         if self._grammar_bitmask is None:
+             max_batch_size = self.vllm_config.scheduler_config.max_num_seqs
+diff --git a/vllm/v1/worker/gpu/model_runner.py b/vllm/v1/worker/gpu/model_runner.py
+index 8917bfe66..9588f05a8 100644
+--- a/vllm/v1/worker/gpu/model_runner.py
++++ b/vllm/v1/worker/gpu/model_runner.py
+@@ -670,7 +670,9 @@ class GPUModelRunner(SparkModelRunnerMixin, LoRAModelRunnerMixin):
+             )
+             self.structured_outputs_worker = StructuredOutputsWorker(
+                 vocab_size=self.vocab_size,
+-                mask_stride=self.decode_query_len,
++                # The scheduler's block per request: copy drafts verify more
++                # positions than decode_query_len counts.
++                mask_stride=self.vllm_config.grammar_bitmask_stride,
+                 num_bonus_tokens=self.model_state.num_new_sampled_tokens_per_step,
+             )
+             if self.sink_config is not None:
+-- 
+2.43.0
+
