@@ -34,7 +34,7 @@ PR that misses goes to rework ([methodology](methodology.md#round-purpose-report
 Each round follows the steps below. Candidates 47-49 are the worked example
 ([experiments/2026-10-26-spark-ds41f-candidate](../experiments/2026-10-26-spark-ds41f-candidate/README.md)).
 The steps that drive the testbeds (queueing, waiting, image copies, gates, verdicts, receipts,
-controls, closing a window) are `bin/spark candidate` commands, run from the owner's laptop
+controls, guarded reboots, closing a window) are `bin/spark candidate` commands, run from the owner's laptop
 ([lab.md](lab.md#candidate-tooling)).
 
 Owner rules for these rounds (2026-11-09):
@@ -145,7 +145,7 @@ bin/spark --cluster-config <dir>/image-dgx4.json build prepare --only vllm --loc
     does all of this, resumably, and verifies the IDs. With `--queue <testbed>=<spec>` it then
     queues the testbed's specs.
 - **Production first:** a spaceport window opens only with its production profile live
-  (`doctor --live`). If the testbed was stopped, start 1107 there first:
+  (`doctor --live`). If the testbed was stopped, start the promoted release there first:
   `bin/spark --cluster-config config/cluster.json cluster start --replace --apply`, after reading
   the plan.
 
@@ -250,7 +250,12 @@ serves, `tp3-triangle` included.
   and cold boots;
 - the full release set on two cleanly rebooted candidate boots (`b1`, `b2`), against the previous
   release's recorded runs, with universal inter-step cooldown (`--cool-below 49 --cool-timeout 900`,
-  49 °C or 900 s whichever comes first):
+  49 °C or 900 s whichever comes first) and guarded pre-reboot cooldown (`bin/spark --cluster-config
+  <profile> cluster reboot --stop --apply` or `bin/spark candidate reboot <testbed> --stop --profile
+  <profile> --apply`, or `bench --cool-for-reboot`): every node stops serving, returns its EC fan
+  policy to NVIDIA automatic (`dgx-fan-control.service` stopped, floor `0/12`), cools below 49 °C,
+  dwells at least 120 s so board/VRM/NIC heat soak conducts out, and verifies `dgx_ec_fan` speeds have
+  settled into their low idle state (`<= 3,400 / 4,800 RPM`, non-zero) before initiating `systemctl reboot`:
   - `release` (`release-tp3` at TP3), `single-stream`, and `sampled`;
   - **`c32`** ([config/suites/c32.json](../config/suites/c32.json): 32/24-stream greedy closed loops,
     32-stream sampled decode, Poisson at 1.0 req/s, and 23/31-stream stalls) on every release-suite
@@ -457,7 +462,7 @@ the paired decode verdict.
 | Suite | Steps | Time a build |
 | --- | --- | --- |
 | `release` (TP4) | model behaviour on 256 prompts at 16 streams; the engine grid (20 fixed decode shapes, 100 replays); closed loops at 16 and 8 streams; Poisson arrivals at 0.7 requests/s with goodput under 2 s first token and 100 ms a token; decode stalls during a 131K prefill at 3, 11 and 15 streams (3 and 11 with short probes' first-token wait), three repeats; real-text prefill at 32K, 128K, 256K, 512K and 1,000,000 tokens, three repeats | about 60 min |
-| `release-tp3` (TP3) | the same at three nodes: 8 streams, 512K context, grid up to 8 requests, closed loops at 8 and 4, Poisson at 0.42 requests/s, stalls at 3, 6 and 7 streams | about 61 min |
+| `release-tp3` (TP3) | the three-node release suite (`tp3-triangle` / `tp3-switched`, `16` sequences at `1M` context; suite definition keeps 8-stream / 512K steps for cross-release continuity): grid up to 8 requests, closed loops at 8 and 4, Poisson at 0.42 requests/s, stalls at 3, 6 and 7 streams | about 61 min |
 | `single-stream` | one conversation at a time on distinct prompts, 300 s measured | about 6 min |
 | `sampled` | closed loops at 16, 8 and 1 stream at the recipe's temperature 1 and top-p 1, fixed per-request seed | about 18 min |
 | `c32` (32-seat shapes) | 32- and 24-stream greedy closed loops, 32-stream sampled decode (`temp=1, top_p=1`), Poisson at 1.0 req/s (2 s TTFT / 100 ms TPOT SLO), and 131K prefill stalls at 23 and 31 streams — required on every shape with `--max-num-seqs >= 32` | about 35 min |
@@ -539,7 +544,13 @@ to the release suite, so their model behaviour is scored on the first arm's text
 print each table with `scripts/sonar_table.py` as above (`<run>`,
 `<run>-single-stream`, `<run>-sampled`, and `<run>-c32` on 32-seat shapes). `bin/spark bench` cools every node first, runs the
 fan performance curve, watches memory and temperature (a breach stops the run) and records
-the deployment's identity in the run; it refuses a cluster that differs from its arm.
+the deployment's identity in the run; it refuses a cluster that differs from its arm. Before
+rebooting between `b1` and `b2` (never invoke raw `reboot` right after a hot run), pass
+`--cool-for-reboot` to the final `bench` command or reboot from the laptop through
+`bin/spark --cluster-config <arm>-dev.json cluster reboot --stop --apply` (or
+`bin/spark candidate reboot <testbed> --stop --profile <arm>-dev.json --apply`), which stops
+serving, cools every rank below 49 °C, waits at least 120 s, and verifies the fans have spun
+down to their low automatic state before triggering `systemctl reboot`.
 
 ### Reading the table
 

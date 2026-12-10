@@ -1,7 +1,7 @@
 # Single-node and switchless deployments (one to four Sparks)
 
-The deployment tools accept one to four Sparks without a switch (`one GPU and one TP rank per node`), all as shapes of one recipe,
-[config/cluster.json](../config/cluster.json): `tp1` (single-node `local` executor, `262,144` context, `4` sequences, `8.00 GiB` KV), `tp2-direct` (two Sparks cabled directly over ConnectX-7, `262,144` context, `4` sequences, `8.00 GiB` KV, using the zero-copy `io_uring` expert slot cache and RM carve-out), `tp3-triangle-4k` (stock `4 KiB` pages without Memory Saver, `262,144` context, `8` sequences, `2.20 GiB` KV), `tp3-triangle` (`1,048,576` context, `8` sequences, `4.90625 GiB` KV), and `tp4-ring` for the four-node ring (`1,048,576` context, `32` sequences, `16.50 GiB` KV), each with the TileLang kernel family and sparknet's
+The deployment tools accept one to four Sparks without a switch, all as shapes of one recipe,
+[config/cluster.json](../config/cluster.json): `tp1` (single-node `local` executor, `262,144` context, `4` sequences, `3.00 GiB` KV, unified `GlobalExpertSlotPool` + graphed DSpark offload), `tp2-direct` (two Sparks cabled directly over ConnectX-7, `262,144` context, `4` sequences, `3.00 GiB` KV, using the zero-copy `io_uring` `GlobalExpertSlotPool` and RM carve-out), `tp3-triangle-4k` (stock `4 KiB` pages without Memory Saver, `262,144` context, `8` sequences, `2.20 GiB` KV), `tp3-triangle` (`1,048,576` context, `16` sequences, `4.90625 GiB` KV), `tp4-ring` for the four-node ring (`1,048,576` context, `32` sequences, `16.50 GiB` KV), and `pp2-tp2-ring` (`PP=2, TP=2` over the four-node ring, `1,048,576` context, `32` sequences, `24.00 GiB` KV), each with the TileLang kernel family and sparknet's
 one-shot collectives ([r6 record](../experiments/2026-10-05-tilelang-r6/README.md)).
 The site names its cabling with `bin/spark site shape NAME --apply`. The
 `tp4-ring` shape reads the site's ring map from `config/nodes-ring4.local.json`
@@ -101,8 +101,8 @@ cable actually delivers RDMA packets. The collective probe checks communication.
 
 ## Why the NCCL settings matter
 
-The pinned NCCL source is
-[`73cf1122`](https://github.com/NVIDIA/nccl/tree/73cf112295c33aee2b895f329f592f2a9b4b0f97).
+The pinned NCCL source in `upstreams.lock.json` is `v2.32.3-1`
+([`12df1a11afad`](https://github.com/NVIDIA/nccl/tree/12df1a11afad322be5a204a2db890161cbf8131d), rebuilt for SM121 with switchless-ring patches; earlier pre-`1209` releases used `v2.30.7-1` / `73cf1122`).
 
 - `NCCL_ALGO=Ring` and ranks in cable order keep collective communication on
   neighbour edges. See `src/graph/connect.cc:connectRings`. The generated profile
