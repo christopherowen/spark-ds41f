@@ -1728,3 +1728,199 @@ def test_combine_sampled_and_draft_tokens_utility_cut_gpu():
     assert pad_rows[0] == [0, 1, 1, 1, 1, 1]
     assert pad_rows[1] == [0, 0, 1, 1, 1, 1]
     assert pad_rows[2] == [0, 0, 0, 0, 0, 0]
+
+
+def test_calibrated_c1_dead_rows_starvation_explores_without_dead_rows():
+    """Calibrated c1 delegates pruning to GPU DeadRows (keeping host draft_budget=5);
+    when un-shrunk confidences stay below tau for EXPLORE_AFTER_IDLE_STEPS steps,
+    one exploration step must disable DeadRows so the estimator can observe drafts."""
+    idle = adaptive_module.EXPLORE_AFTER_IDLE_STEPS
+    confs = np.full((1, 5), 0.01, dtype=np.float32)
+    mgr = make_manager(confs, row_cost=0.035)
+    mgr.req_states.req_id_to_index = {"r0": 0}
+    mgr.calibrated_confidence = True
+    mgr.dead_rows_tau = 0.20
+    mgr._has_admitted_drafts = True
+    mgr._confidence_probs = torch.full((1, 5), 0.01, dtype=torch.float32)
+    mgr._dead_row_cut = torch.zeros(1, dtype=torch.int32)
+
+    dead_enabled = []
+    budgets = []
+    for _ in range(2 * idle):
+        mgr.get_num_tokens({"r0": 6}, {"r0": [1, 2, 3, 4, 5]})
+        budgets.append(mgr._batch_budget[2])
+        dead = mgr.dead_row_args(torch.zeros(6, dtype=torch.uint8), 1)
+        dead_enabled.append(dead is not None)
+
+    assert budgets == [5] * (2 * idle)
+    assert dead_enabled == ([True] * (idle - 1) + [False]) * 2
+
+
+def test_utility_dead_rows_starvation_explores_without_dead_rows():
+    """Utility-mode DeadRows (positive rc) must also trigger exploration with
+    DeadRows disabled when confidences stay at or below rc / (1 + rc)."""
+    idle = adaptive_module.EXPLORE_AFTER_IDLE_STEPS
+    confs = np.full((1, 5), 0.15, dtype=np.float32)
+    mgr = make_manager(
+        confs,
+        row_cost=0.25,
+        single_req_calibrated_row_cost_scale=1.0,
+        utility_dead_rows=True,
+    )
+    mgr.req_states.req_id_to_index = {"r0": 0}
+    mgr.calibrated_confidence = True
+    mgr.dead_rows_tau = 0.45
+    mgr._has_admitted_drafts = True
+    mgr._confidence_probs = torch.full((1, 5), 0.15, dtype=torch.float32)
+    mgr._dead_row_cut = torch.zeros(1, dtype=torch.int32)
+
+    dead_enabled = []
+    for _ in range(idle + 1):
+        mgr.get_num_tokens({"r0": 6}, {"r0": [1, 2, 3, 4, 5]})
+        dead = mgr.dead_row_args(torch.zeros(6, dtype=torch.uint8), 1)
+        dead_enabled.append(dead is not None)
+
+    assert dead_enabled == [True] * (idle - 1) + [False, True]
+
+
+def test_calibrated_c2_dead_rows_starvation_drops_shrink_and_explores():
+    """At c2+, stale first-draft shrink must not mask persistent DeadRows
+    starvation or waste graph rows; after 2 starved steps host budget drops to 0,
+    and at EXPLORE_AFTER_IDLE_STEPS it probes with DeadRows disabled."""
+    idle = adaptive_module.EXPLORE_AFTER_IDLE_STEPS
+    confs = np.full((2, 5), 0.001, dtype=np.float32)
+    mgr = make_manager(confs, row_cost=0.035)
+    mgr.req_states.req_id_to_index = {"r0": 0, "r1": 1}
+    mgr.req_states.num_computed_tokens_np = np.ones(2, dtype=np.int32)
+    mgr.req_states.prefill_len = SimpleNamespace(np=np.ones(2, dtype=np.int32))
+    mgr.calibrated_confidence = True
+    mgr.dead_rows_tau = 0.20
+    mgr._confidence_probs = torch.full((2, 5), 0.001, dtype=torch.float32)
+    mgr._dead_row_cut = torch.zeros(2, dtype=torch.int32)
+
+    budgets = []
+    dead_enabled = []
+    for _ in range(idle):
+        mgr.get_num_tokens(
+            {"r0": 6, "r1": 6}, {"r0": [1, 2, 3, 4, 5], "r1": [1, 2, 3, 4, 5]}
+        )
+        budget = mgr._batch_budget[2]
+        budgets.append(budget)
+        mgr._has_admitted_drafts = budget > 0
+        dead = mgr.dead_row_args(torch.zeros(2 + budget, dtype=torch.uint8), 2)
+        dead_enabled.append(dead is not None)
+
+    # First 2 steps allow transient stale shrink; steps 3..idle-1 drop to budget 0;
+    # step idle probes 1 draft per request with DeadRows disabled.
+    assert budgets[2:-1] == [0] * (idle - 3)
+    assert budgets[-1] == 2
+    assert dead_enabled[-1] is False
+
+
+def test_mixed_copy_and_starved_dspark_explores_dspark_request():
+    """CopyDrafter hits must not prevent a starved DSpark request from exploring,
+    and the exploration budget must reach past the copy slots to the DSpark slot."""
+    idle = adaptive_module.EXPLORE_AFTER_IDLE_STEPS
+    confs = np.zeros((2, 16), dtype=np.float32)
+    confs[0, :] = 0.95  # CopyDrafter request
+    confs[1, :5] = 0.001  # Starved DSpark request
+    mgr = make_manager(confs, row_cost=0.035)
+    mgr.num_draft_steps = 5
+    mgr.req_states.req_id_to_index = {"copy": 0, "dspark": 1}
+    mgr.req_states.num_computed_tokens_np = np.ones(2, dtype=np.int32)
+    mgr.req_states.prefill_len = SimpleNamespace(np=np.ones(2, dtype=np.int32))
+    mgr.calibrated_confidence = True
+    mgr.dead_rows_tau = 0.20
+    mgr._has_admitted_drafts = True
+    mgr._confidence_probs = torch.from_numpy(confs.copy())
+    mgr._dead_row_cut = torch.zeros(2, dtype=torch.int32)
+
+    # Run idle-1 mixed steps; CopyDrafter activity must not reset DSpark idle.
+    for _ in range(idle - 1):
+        mgr.get_num_tokens(
+            {"copy": 17, "dspark": 6},
+            {"copy": list(range(16)), "dspark": [1, 2, 3, 4, 5]},
+        )
+        assert mgr.dead_row_args(torch.zeros(23, dtype=torch.uint8), 2) is not None
+
+    # A CopyDrafter-only step in between must not clear the accumulated idle count.
+    mgr.get_num_tokens({"copy": 17}, {"copy": list(range(16))})
+    assert mgr._steps_without_drafts == idle - 1
+
+    # Next mixed step hits EXPLORE_AFTER_IDLE_STEPS: budgets copy(16) + dspark(1)
+    # and disables DeadRows so the DSpark slot verifies and grades the estimator.
+    mgr.get_num_tokens(
+        {"copy": 17, "dspark": 6},
+        {"copy": list(range(16)), "dspark": [1, 2, 3, 4, 5]},
+    )
+    assert mgr._batch_budget[2] >= 17
+    assert mgr.dead_row_args(torch.zeros(23, dtype=torch.uint8), 2) is None
+
+
+def test_dead_rows_estimator_recovers_after_zero_acceptance_burst():
+    """End-to-end regression test for the OnlineAcceptanceEstimator <-> DeadRows
+    deadlock: a sustained 0%-acceptance request drives calibrated p_0 below tau,
+    and subsequent healthy traffic must recover to live multi-draft verification."""
+    from spark_ds41.spec_decode.acceptance_estimator import OnlineAcceptanceEstimator
+
+    est = OnlineAcceptanceEstimator.for_confidence_head(
+        4, 5, torch.device("cpu"), warm_start=True
+    )
+    est.reset_for_confidence_head(warm_start=True, with_margin=True)
+
+    confs = np.ones((1, 5), dtype=np.float32)
+    mgr = make_manager(confs, row_cost=0.035)
+    mgr.req_states.req_id_to_index = {"r0": 0}
+    mgr.calibrated_confidence = True
+    mgr.dead_rows_tau = 0.20
+    mgr._has_admitted_drafts = True
+    mgr._confidence_probs = torch.ones((1, 5), dtype=torch.float32)
+    mgr._dead_row_cut = torch.zeros(1, dtype=torch.int32)
+
+    slots = torch.tensor([0], dtype=torch.int32)
+    feat = torch.tensor([4.5, 4.0, 3.8, 3.6, 3.5], dtype=torch.float32)
+    tau = mgr.effective_dead_rows_tau(num_reqs=1)
+
+    def run_step(true_acc: int) -> tuple[int, bool]:
+        est.features[0] = feat
+        probs = torch.sigmoid(est.slope[0] * feat + est.intercepts)
+        est.predictions[0] = probs
+        mgr._stale_confidences[0].np[0] = probs.numpy()
+        mgr.get_num_tokens({"r0": 6}, {"r0": [1, 2, 3, 4, 5]})
+        dead = mgr.dead_row_args(torch.zeros(6, dtype=torch.uint8), 1)
+        if dead is None:
+            cut = 5
+            dead_cut = None
+        else:
+            surv = torch.cumprod(probs, dim=0)
+            cut = int((surv >= tau).sum().item())
+            dead_cut = torch.tensor([cut], dtype=torch.int32)
+        n_acc = min(cut, true_acc)
+        est.step(
+            slots,
+            torch.tensor([n_acc + 1], dtype=torch.int32),
+            torch.tensor([5 - n_acc], dtype=torch.int32),
+            dead_row_cut=dead_cut,
+        )
+        return cut, dead is None
+
+    # Phase 1: 800 steps of 0% acceptance drive p_0 below tau (cut drops to 0).
+    saw_zero_cut = False
+    for _ in range(800):
+        cut, explored = run_step(true_acc=0)
+        if cut == 0 and not explored:
+            saw_zero_cut = True
+    assert saw_zero_cut
+    assert float(torch.sigmoid(est.slope[0] * feat[0] + est.intercepts[0])) < tau
+
+    # Phase 2: healthy traffic (3 drafts accepted) must recover to non-explore cut>=2.
+    recovered_step = None
+    for step in range(1, 501):
+        cut, explored = run_step(true_acc=3)
+        if not explored and cut >= 2:
+            recovered_step = step
+            break
+    assert recovered_step is not None, (
+        f"Estimator failed to recover: slope={est.slope.item():.3f}, "
+        f"intercepts={est.intercepts.tolist()}"
+    )
