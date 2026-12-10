@@ -196,10 +196,17 @@ _timeline_tables: list = []
 
 
 def _dump_timelines() -> None:
+    import contextlib
     import json
     import socket
     import time
 
+    with contextlib.suppress(Exception):
+        from spark_ds41.worker.cpu_affinity import (
+            pin_current_thread_for_worker_helper,
+        )
+
+        pin_current_thread_for_worker_helper("engram-timeline")
     os.makedirs(ENGRAM_TIMELINE_DIR, exist_ok=True)
     host = socket.gethostname()
     while True:

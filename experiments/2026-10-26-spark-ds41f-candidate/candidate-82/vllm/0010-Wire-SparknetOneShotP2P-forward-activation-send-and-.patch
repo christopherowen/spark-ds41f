@@ -52,10 +52,10 @@ index 5d6f783d..ce171899 100644
                  self.pp_handler.prepare_intermediate_tensors(
                      self.intermediate_tensors,
 diff --git a/vllm/v1/worker/gpu_worker.py b/vllm/v1/worker/gpu_worker.py
-index 974e6bf2..b095ed4d 100644
+index 6852a566..cdb888f0 100644
 --- a/vllm/v1/worker/gpu_worker.py
 +++ b/vllm/v1/worker/gpu_worker.py
-@@ -686,7 +686,7 @@ class Worker(SparkWorkerMixin, WorkerBase):
+@@ -692,7 +692,7 @@ class Worker(SparkWorkerMixin, WorkerBase):
                  format_gib(self.requested_memory),
              )
  
@@ -64,7 +64,7 @@ index 974e6bf2..b095ed4d 100644
              # After init_device, so memory profiling counts its buffers.
              from vllm.distributed.pp_transport import create_pp_transport
  
-@@ -1715,8 +1715,19 @@ class Worker(SparkWorkerMixin, WorkerBase):
+@@ -1721,8 +1721,19 @@ class Worker(SparkWorkerMixin, WorkerBase):
              and not get_pp_group().is_last_rank
          )
  

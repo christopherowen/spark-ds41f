@@ -319,6 +319,12 @@ def _fast_load_workers(
 
 def _prepare_compile_in_process(item: tuple[Any, Any]) -> str:
     """Top-level worker entry point for single-pool ``spawn`` compilation (#3903)."""
+    import contextlib
+
+    with contextlib.suppress(Exception):
+        from spark_ds41.worker.cpu_affinity import widen_compile_process_affinity
+
+        widen_compile_process_affinity()
     from tilelang.jit import _compile_in_process
 
     config, task = item

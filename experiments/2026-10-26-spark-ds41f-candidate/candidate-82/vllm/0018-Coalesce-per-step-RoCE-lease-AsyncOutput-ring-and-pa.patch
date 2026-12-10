@@ -529,10 +529,10 @@ index 2ac2a563..8917bfe6 100644
                  else:
                      self.speculator.prepare_propose(
 diff --git a/vllm/v1/worker/gpu_worker.py b/vllm/v1/worker/gpu_worker.py
-index 0de68b9d..634c970a 100644
+index 08acb91b..61ab28e6 100644
 --- a/vllm/v1/worker/gpu_worker.py
 +++ b/vllm/v1/worker/gpu_worker.py
-@@ -1666,6 +1666,11 @@ class Worker(SparkWorkerMixin, WorkerBase):
+@@ -1672,6 +1672,11 @@ class Worker(SparkWorkerMixin, WorkerBase):
      def sample_tokens(
          self, grammar_output: "GrammarOutput | None"
      ) -> ModelRunnerOutput | AsyncModelRunnerOutput:
@@ -544,7 +544,7 @@ index 0de68b9d..634c970a 100644
          with _collective_cause(
              getattr(self, "_roce_failure", lambda: None),
              busy_mode=getattr(self, "_roce_step_busy_mode_value", "spin"),
-@@ -1696,28 +1701,19 @@ class Worker(SparkWorkerMixin, WorkerBase):
+@@ -1702,28 +1707,19 @@ class Worker(SparkWorkerMixin, WorkerBase):
              assert self._pp_transport is not None
              intermediate_tensors = self._pp_transport.recv(get_pp_group())
  
@@ -580,7 +580,7 @@ index 0de68b9d..634c970a 100644
              parallel_config = self.vllm_config.parallel_config
              assert (
                  parallel_config.distributed_executor_backend != "external_launcher"
-@@ -1729,20 +1725,46 @@ class Worker(SparkWorkerMixin, WorkerBase):
+@@ -1735,20 +1731,46 @@ class Worker(SparkWorkerMixin, WorkerBase):
                  dst = (pp_group.rank_in_group + 1) % pp_group.world_size
                  keys = [
                      k

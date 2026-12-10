@@ -22,7 +22,7 @@ Upstream status: Local scheduler and startup seam.
  vllm/v1/core/sched/scheduler.py       | 1076 ++++++++++++++++++-------
  vllm/v1/core/sched/utils.py           |   14 +
  vllm/v1/engine/__init__.py            |    8 +
- vllm/v1/engine/core.py                |  188 ++++-
+ vllm/v1/engine/core.py                |  206 ++++-
  vllm/v1/engine/core_client.py         |   44 +-
  vllm/v1/engine/logprobs.py            |    8 +-
  vllm/v1/engine/output_processor.py    |    4 +
@@ -33,7 +33,7 @@ Upstream status: Local scheduler and startup seam.
  vllm/v1/spec_decode/metrics.py        |   23 +-
  vllm/v1/structured_output/__init__.py |   40 +-
  vllm/v1/utils.py                      |   86 ++
- 18 files changed, 1562 insertions(+), 356 deletions(-)
+ 18 files changed, 1580 insertions(+), 356 deletions(-)
 
 diff --git a/vllm/outputs.py b/vllm/outputs.py
 index 908a61c0..362d6b65 100644
@@ -2004,7 +2004,7 @@ index 64b35dd6..7c52d8c5 100644
      def finished(self) -> bool:
          return self.finish_reason is not None
 diff --git a/vllm/v1/engine/core.py b/vllm/v1/engine/core.py
-index 76b70840..3a18e51f 100644
+index 76b70840..53669415 100644
 --- a/vllm/v1/engine/core.py
 +++ b/vllm/v1/engine/core.py
 @@ -133,7 +133,21 @@ HANDSHAKE_TIMEOUT_MINS = 5
@@ -2216,9 +2216,9 @@ index 76b70840..3a18e51f 100644
          signal_callback: SignalCallback | None = None
          clean_shutdown = False
 +        try:
-+            from spark_ds41.worker.cpu_affinity import apply_role_cpu_affinity
++            from spark_ds41.worker.cpu_affinity import get_container_cpuset
 +
-+            apply_role_cpu_affinity("engine_core")
++            get_container_cpuset(record_env=True)
 +        except Exception:
 +            pass
          try:
@@ -2252,7 +2252,32 @@ index 76b70840..3a18e51f 100644
              if data_parallel and vllm_config.model_config.is_moe:
                  # Set data parallel rank for this engine process.
                  parallel_config.data_parallel_rank = dp_rank
-@@ -1939,6 +2083,10 @@ class EngineCoreProc(EngineCore):
+@@ -1815,6 +1959,24 @@ class EngineCoreProc(EngineCore):
+             signal_callback = SignalCallback(wakeup_engine)
+ 
+             start_watch_dog(f"engine_{dp_rank}", vllm_config.watchdog_config, logger)
++            try:
++                from spark_ds41.worker.cpu_affinity import (
++                    apply_role_cpu_affinity,
++                    apply_worker_thread_affinity,
++                )
++
++                driver_worker = getattr(
++                    engine_core.model_executor, "driver_worker", None
++                )
++                if driver_worker is not None:
++                    inner_worker = getattr(driver_worker, "worker", driver_worker)
++                    apply_worker_thread_affinity(
++                        getattr(inner_worker, "_cpu_affinity_plan", None)
++                    )
++                else:
++                    apply_role_cpu_affinity("engine_core")
++            except Exception:
++                pass
+             engine_core.run_busy_loop()
+ 
+         except SystemExit as e:
+@@ -1939,6 +2101,10 @@ class EngineCoreProc(EngineCore):
              logger.debug("EngineCore loop active.")
  
          # Handle any more client requests.
@@ -2263,7 +2288,7 @@ index 76b70840..3a18e51f 100644
          while not self.input_queue.empty():
              req = self.input_queue.get_nowait()
              self._handle_client_request(*req)
-@@ -2084,7 +2232,11 @@ class EngineCoreProc(EngineCore):
+@@ -2084,7 +2250,11 @@ class EngineCoreProc(EngineCore):
              req, request_wave = request
              if self._reject_add_in_shutdown(req) or self._reject_add_while_paused(req):
                  return

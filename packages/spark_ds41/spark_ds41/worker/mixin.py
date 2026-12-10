@@ -125,6 +125,12 @@ class _RoceBusyLeaseController:
         t.start()
 
     def _watch_loop(self) -> None:
+        with contextlib.suppress(Exception):
+            from spark_ds41.worker.cpu_affinity import (
+                pin_current_thread_for_worker_helper,
+            )
+
+            pin_current_thread_for_worker_helper("roce-lease-watcher")
         while True:
             self._wake.wait()
             time.sleep(_ROCE_WATCH_POLL_S)
@@ -1306,6 +1312,10 @@ class SparkWorkerMixin:
                     mode=self.observability_config.jit_monitor_mode,
                     verbose=self.observability_config.jit_monitor_verbose,
                 )
+        with contextlib.suppress(Exception):
+            from spark_ds41.worker.cpu_affinity import apply_worker_thread_affinity
+
+            apply_worker_thread_affinity(getattr(self, "_cpu_affinity_plan", None))
         logger.info(
             "Prepared %d TileLang calls and the registry's other kernels in %.1f s.",
             tilelang_calls,

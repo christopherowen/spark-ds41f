@@ -23,10 +23,10 @@ Upstream status: Local SparkNet RoCE worker guard hook.
  1 file changed, 44 insertions(+), 33 deletions(-)
 
 diff --git a/vllm/v1/worker/gpu_worker.py b/vllm/v1/worker/gpu_worker.py
-index b095ed4d..0de68b9d 100644
+index cdb888f0..08acb91b 100644
 --- a/vllm/v1/worker/gpu_worker.py
 +++ b/vllm/v1/worker/gpu_worker.py
-@@ -1666,7 +1666,10 @@ class Worker(SparkWorkerMixin, WorkerBase):
+@@ -1672,7 +1672,10 @@ class Worker(SparkWorkerMixin, WorkerBase):
      def sample_tokens(
          self, grammar_output: "GrammarOutput | None"
      ) -> ModelRunnerOutput | AsyncModelRunnerOutput:
@@ -38,7 +38,7 @@ index b095ed4d..0de68b9d 100644
              output = self.model_runner.sample_tokens(grammar_output)
          roce_guarded = getattr(self, "_roce_guarded", None)
          return roce_guarded(output) if roce_guarded is not None else output
-@@ -1693,41 +1696,49 @@ class Worker(SparkWorkerMixin, WorkerBase):
+@@ -1699,41 +1702,49 @@ class Worker(SparkWorkerMixin, WorkerBase):
              assert self._pp_transport is not None
              intermediate_tensors = self._pp_transport.recv(get_pp_group())
  

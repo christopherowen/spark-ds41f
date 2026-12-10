@@ -2752,6 +2752,12 @@ class ExpertDiskCache:
             self._thread.start()
 
     def _worker_loop(self) -> None:
+        with contextlib.suppress(Exception):
+            from spark_ds41.worker.cpu_affinity import (
+                pin_current_thread_for_worker_helper,
+            )
+
+            pin_current_thread_for_worker_helper("ds41-expert-disk-writer")
         while True:
             item = self._queue.get()
             if item is None:

@@ -19,7 +19,7 @@ Tests: packages/spark_ds41/tests/; tests/v1/kv_cache/
 Upstream status: uses_only_written_slots candidate for upstream; worker hooks local.
 ---
  vllm/compilation/monitor.py                  |  13 +
- vllm/entrypoints/cli/serve.py                |  10 +
+ vllm/entrypoints/cli/serve.py                |  14 +
  vllm/platforms/cuda.py                       |   6 +
  vllm/platforms/interface.py                  |   4 +-
  vllm/utils/gc_utils.py                       |  14 +
@@ -34,10 +34,10 @@ Upstream status: uses_only_written_slots candidate for upstream; worker hooks lo
  vllm/v1/core/single_type_kv_cache_manager.py | 277 ++++++++++++++++++-
  vllm/v1/executor/multiproc_executor.py       |  97 ++++++-
  vllm/v1/kv_cache_interface.py                |  49 +++-
- vllm/v1/worker/gpu_worker.py                 | 253 +++++++++++++++--
+ vllm/v1/worker/gpu_worker.py                 | 259 +++++++++++++++--
  vllm/v1/worker/utils.py                      | 105 ++++++-
  vllm/v1/worker/workspace.py                  | 214 +++++++++++++-
- 19 files changed, 1363 insertions(+), 96 deletions(-)
+ 19 files changed, 1373 insertions(+), 96 deletions(-)
 
 diff --git a/vllm/compilation/monitor.py b/vllm/compilation/monitor.py
 index 7023c29f..dc709dd5 100644
@@ -61,7 +61,7 @@ index 7023c29f..dc709dd5 100644
 +    """Return whether the model runner is preparing or capturing CUDA graphs."""
 +    return cudagraph_capturing_enabled
 diff --git a/vllm/entrypoints/cli/serve.py b/vllm/entrypoints/cli/serve.py
-index dcaee053..294cef6e 100644
+index dcaee053..bcd9f6aa 100644
 --- a/vllm/entrypoints/cli/serve.py
 +++ b/vllm/entrypoints/cli/serve.py
 @@ -229,7 +229,14 @@ def run_headless(args: argparse.Namespace):
@@ -75,20 +75,31 @@ index dcaee053..294cef6e 100644
 +
 +        get_container_cpuset(record_env=True)
          executor = MultiprocExecutor(vllm_config, monitor_workers=False)
-+        apply_role_cpu_affinity("engine_core")
++        apply_role_cpu_affinity("supervisor")
          executor.start_worker_monitor(inline=True)
          return
  
-@@ -355,6 +362,9 @@ def run_multi_api_server(args: argparse.Namespace):
+@@ -355,6 +362,12 @@ def run_multi_api_server(args: argparse.Namespace):
      zmq_listeners = bind_engine_zmq_listeners(vllm_config, num_api_servers)
      addresses = zmq_listeners.addresses
  
-+    from spark_ds41.worker.cpu_affinity import get_container_cpuset
++    from spark_ds41.worker.cpu_affinity import (
++        apply_role_cpu_affinity,
++        get_container_cpuset,
++    )
 +
 +    get_container_cpuset(record_env=True)
      with launch_core_engines(
          vllm_config, executor_class, collect_stats, addresses
      ) as engine_launch:
+@@ -405,6 +418,7 @@ def run_multi_api_server(args: argparse.Namespace):
+         # will be aborted with an error.
+         engine_launch.watched_frontend_processes = api_server_manager.processes
+ 
++    apply_role_cpu_affinity("supervisor")
+     # Wait for API servers.
+     try:
+         wait_for_completion_or_failure(
 diff --git a/vllm/platforms/cuda.py b/vllm/platforms/cuda.py
 index 8c7d08d6..dbc51a76 100644
 --- a/vllm/platforms/cuda.py
@@ -1463,7 +1474,7 @@ index 935ff66f..8c7f403f 100644
  
      @cached_property
 diff --git a/vllm/v1/worker/gpu_worker.py b/vllm/v1/worker/gpu_worker.py
-index d19ffcdb..974e6bf2 100644
+index d19ffcdb..6852a566 100644
 --- a/vllm/v1/worker/gpu_worker.py
 +++ b/vllm/v1/worker/gpu_worker.py
 @@ -201,7 +201,14 @@ if TYPE_CHECKING:
@@ -1494,25 +1505,29 @@ index d19ffcdb..974e6bf2 100644
  
          # configure float32 matmul precision according to vLLM env.
          precision = envs.VLLM_FLOAT32_MATMUL_PRECISION
-@@ -519,6 +531,8 @@ class Worker(WorkerBase):
+@@ -519,6 +531,11 @@ class Worker(WorkerBase):
              # memory snapshot
              # This ensures NCCL buffers are allocated before we measure
              # available memory
-+            from spark_ds41.worker.cpu_affinity import configure_worker_cpu_affinity
++            from spark_ds41.worker.cpu_affinity import (
++                configure_worker_cpu_affinity,
++                promote_worker_main_for_startup,
++            )
 +            self._cpu_affinity_plan = configure_worker_cpu_affinity(self.local_rank)
              init_worker_distributed_environment(
                  self.vllm_config,
                  self.rank,
-@@ -526,6 +540,8 @@ class Worker(WorkerBase):
+@@ -526,6 +543,9 @@ class Worker(WorkerBase):
                  self.local_rank,
                  current_platform.dist_backend,
              )
 +            self._start_startup_heartbeat()
 +            self._startup_rendezvous("distributed_init")
++            promote_worker_main_for_startup(self._cpu_affinity_plan)
  
              warn_if_flashinfer_kernels_missing()
  
-@@ -599,6 +615,19 @@ class Worker(WorkerBase):
+@@ -599,6 +619,19 @@ class Worker(WorkerBase):
          )
          with self._maybe_get_memory_pool_context(tag="runtime"):
              self.model_runner: GPUModelRunner = self._make_model_runner()
@@ -1532,7 +1547,7 @@ index d19ffcdb..974e6bf2 100644
          if self.rank == 0:
              # If usage stat is enabled, collect relevant info.
              report_usage_stats(self.vllm_config)
-@@ -620,13 +649,35 @@ class Worker(WorkerBase):
+@@ -620,13 +653,37 @@ class Worker(WorkerBase):
      # FIXME(youkaichao & ywang96): Use TorchDispatchMode instead of memory pool
      # to hijack tensor allocation.
      def load_model(self, *, load_dummy_weights: bool = False) -> None:
@@ -1565,11 +1580,13 @@ index d19ffcdb..974e6bf2 100644
 +                resize_cb=None,
 +            )
 +        from spark_ds41.worker.cpu_affinity import apply_worker_thread_affinity
-+        apply_worker_thread_affinity(getattr(self, "_cpu_affinity_plan", None))
++        apply_worker_thread_affinity(
++            getattr(self, "_cpu_affinity_plan", None), startup_phase=True
++        )
  
          if self._external_weight_charges.fallback_bytes:
              self.requested_memory = self._resolve_requested_memory()
-@@ -712,6 +763,13 @@ class Worker(WorkerBase):
+@@ -712,6 +769,13 @@ class Worker(WorkerBase):
  
      @torch.inference_mode()
      def determine_available_memory(self) -> int:
@@ -1583,7 +1600,7 @@ index d19ffcdb..974e6bf2 100644
          """Profiles the peak memory usage of the model to determine how much
          memory can be used for KV cache without OOMs.
  
-@@ -726,14 +784,49 @@ class Worker(WorkerBase):
+@@ -726,14 +790,49 @@ class Worker(WorkerBase):
          """
          maybe_apply_startup_plan(self)
  
@@ -1620,7 +1637,7 @@ index d19ffcdb..974e6bf2 100644
 +                ) or not has_compiled
 +            if skip_profile:
 +                self.model_runner._reserve_profile_scratch()
-                 self._reserve_dbo_workspaces()
++                self._reserve_dbo_workspaces()
 +                from spark_ds41.worker.mem_utils import reclaim_uma_memory
 +
 +                reclaim_uma_memory(synchronize=False)
@@ -1631,14 +1648,14 @@ index d19ffcdb..974e6bf2 100644
 +                    )
 +                if hasattr(self.model_runner, "_reserve_profile_scratch"):
 +                    self.model_runner._reserve_profile_scratch()
-+                self._reserve_dbo_workspaces()
+                 self._reserve_dbo_workspaces()
 +                from spark_ds41.worker.mem_utils import reclaim_uma_memory
 +
 +                reclaim_uma_memory(synchronize=False)
  
              msg = (
                  f"Initial free memory {format_gib(self.init_snapshot.free_memory)} "
-@@ -772,6 +865,8 @@ class Worker(WorkerBase):
+@@ -772,6 +871,8 @@ class Worker(WorkerBase):
              set_current_vllm_config(self.vllm_config),
          ):
              self.model_runner.profile_run(randomize_inputs=self.randomize_dummy_inputs)
@@ -1647,7 +1664,7 @@ index d19ffcdb..974e6bf2 100644
              self._reserve_dbo_workspaces()
  
          # Profile CUDA graph memory if graphs will be captured. The runner
-@@ -929,6 +1024,15 @@ class Worker(WorkerBase):
+@@ -929,6 +1030,15 @@ class Worker(WorkerBase):
      @instrument(span_name="Allocate KV cache")
      def initialize_from_config(self, kv_cache_config: KVCacheConfig) -> None:
          """Allocate GPU KV cache with the specified kv_cache_config."""
@@ -1663,7 +1680,7 @@ index d19ffcdb..974e6bf2 100644
          # Update local config with adjusted num blocks after profiling,
          # so that it's available to the warmup stage.
          self.cache_config.num_gpu_blocks = kv_cache_config.num_blocks
-@@ -938,10 +1042,12 @@ class Worker(WorkerBase):
+@@ -938,10 +1048,12 @@ class Worker(WorkerBase):
          # through the config.
          if kv_cache_config.kv_cache_layout is not None:
              record_kv_cache_layout(self.cache_config, kv_cache_config.kv_cache_layout)
@@ -1680,7 +1697,7 @@ index d19ffcdb..974e6bf2 100644
  
          # Init kv cache connector here, because it requires
          # `kv_cache_config`.
-@@ -949,7 +1055,10 @@ class Worker(WorkerBase):
+@@ -949,7 +1061,10 @@ class Worker(WorkerBase):
          # because `initialize_kv_cache` will inject kv cache groups not
          # related to kv cache connector (e.g. kv cache sharing layers).
          allocation_context = self._maybe_get_memory_pool_context(tag="kv_cache")
@@ -1692,7 +1709,7 @@ index d19ffcdb..974e6bf2 100644
              kv_cache_config = pad_kv_cache_segments(
                  kv_cache_config,
                  self.cache_config.get_resolved_kv_cache_layout(),
-@@ -976,7 +1085,7 @@ class Worker(WorkerBase):
+@@ -976,7 +1091,7 @@ class Worker(WorkerBase):
              else self._maybe_get_memory_pool_context(tag="runtime")
          )
          with runtime_pool:
@@ -1701,7 +1718,7 @@ index d19ffcdb..974e6bf2 100644
                  self.model_runner.initialize_kv_cache(
                      kv_cache_config,
                      kv_cache_allocation_context=allocation_context,
-@@ -1048,7 +1157,29 @@ class Worker(WorkerBase):
+@@ -1048,7 +1163,29 @@ class Worker(WorkerBase):
      def compile_or_warm_up_model(self) -> CompilationTimes:
          # Warmup forwards record expert load like real ones.
          with self.model_runner.eplb.suppress():
@@ -1732,7 +1749,7 @@ index d19ffcdb..974e6bf2 100644
  
      def _compile_or_warm_up_model(self) -> CompilationTimes:
          if self.cache_config.enable_extensible_kv_cache:
-@@ -1102,12 +1233,21 @@ class Worker(WorkerBase):
+@@ -1102,12 +1239,21 @@ class Worker(WorkerBase):
  
          # An extensible KV cache is sized from the peak of these full-batch
          # steps, so they also run when JIT warmup is off (enforce_eager).
@@ -1758,7 +1775,7 @@ index d19ffcdb..974e6bf2 100644
          if self.cache_config.enable_extensible_kv_cache:
              kv_cache = self.model_runner.extensible_kv_cache
              assert kv_cache is not None
-@@ -1135,6 +1275,23 @@ class Worker(WorkerBase):
+@@ -1135,6 +1281,23 @@ class Worker(WorkerBase):
          if not self.model_config.enforce_eager:
              with self._get_cudagraph_capture_context():
                  cuda_graph_memory_bytes = self.model_runner.capture_model()
@@ -1782,7 +1799,7 @@ index d19ffcdb..974e6bf2 100644
  
          # Compare actual vs estimated CUDA graph memory (if we did profiling)
          if (
-@@ -1210,7 +1367,11 @@ class Worker(WorkerBase):
+@@ -1210,7 +1373,11 @@ class Worker(WorkerBase):
  
              maybe_save_startup_plan(self, kv_cache_memory_bytes_to_requested_limit)
  
@@ -1795,7 +1812,7 @@ index d19ffcdb..974e6bf2 100644
              # Every PP rank runs an attention-bearing forward here, so lazily
              # built attention state is ready before the sync check below.
              max_num_reqs = min(
-@@ -1233,14 +1394,19 @@ class Worker(WorkerBase):
+@@ -1233,14 +1400,19 @@ class Worker(WorkerBase):
  
          # Reset the seed to ensure that the random state is not affected by
          # the model initialization and profiling.
@@ -1817,7 +1834,7 @@ index d19ffcdb..974e6bf2 100644
              from vllm.compilation.compiler_interface import (
                  trigger_inductor_lazy_init,
              )
-@@ -1254,7 +1420,11 @@ class Worker(WorkerBase):
+@@ -1254,7 +1426,11 @@ class Worker(WorkerBase):
  
          # All warmup is done — start monitoring for unexpected JIT
          # compilations that would cause latency spikes during inference.
@@ -1830,7 +1847,7 @@ index d19ffcdb..974e6bf2 100644
  
          # Unfreeze and run GC (also frees cyclic garbage objects since init_device),
          # then refreeze so that GC won't scan static objects (model weights, KV caches,
-@@ -1292,7 +1462,13 @@ class Worker(WorkerBase):
+@@ -1292,7 +1468,13 @@ class Worker(WorkerBase):
          # When JIT warmup is disabled (e.g. enforce_eager), runtime JIT
          # compilation is expected, so monitoring would only produce noise
          # (or spurious errors in "error" mode).
@@ -1845,7 +1862,7 @@ index d19ffcdb..974e6bf2 100644
              return
  
          from vllm.utils.jit_monitor import activate as activate_jit_monitor
-@@ -1490,7 +1666,10 @@ class Worker(WorkerBase):
+@@ -1490,7 +1672,10 @@ class Worker(WorkerBase):
      def sample_tokens(
          self, grammar_output: "GrammarOutput | None"
      ) -> ModelRunnerOutput | AsyncModelRunnerOutput:
@@ -1857,7 +1874,7 @@ index d19ffcdb..974e6bf2 100644
  
      @torch.inference_mode()
      @with_gpu_sync_check
-@@ -1505,11 +1684,19 @@ class Worker(WorkerBase):
+@@ -1505,11 +1690,19 @@ class Worker(WorkerBase):
  
          intermediate_tensors = None
          forward_pass = scheduler_output.total_num_scheduled_tokens > 0
@@ -1879,7 +1896,7 @@ index d19ffcdb..974e6bf2 100644
              output = self.model_runner.execute_model(
                  scheduler_output, intermediate_tensors
              )
-@@ -1518,7 +1705,8 @@ class Worker(WorkerBase):
+@@ -1518,7 +1711,8 @@ class Worker(WorkerBase):
              if isinstance(
                  output, ModelRunnerOutput | AsyncModelRunnerOutput | NoneType
              ):
@@ -1889,7 +1906,7 @@ index d19ffcdb..974e6bf2 100644
  
          assert isinstance(output, IntermediateTensors)
          parallel_config = self.vllm_config.parallel_config
-@@ -1856,7 +2044,16 @@ class Worker(WorkerBase):
+@@ -1856,7 +2050,16 @@ class Worker(WorkerBase):
              self.model_runner.on_target_weights_replaced()
  
      def shutdown(self) -> None:

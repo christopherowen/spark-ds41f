@@ -146,10 +146,10 @@ index 7c52d8c5..7dadf97e 100644
      @property
      def params(self) -> SamplingParams | PoolingParams:
 diff --git a/vllm/v1/engine/core.py b/vllm/v1/engine/core.py
-index 3a18e51f..1759688d 100644
+index 53669415..234752b7 100644
 --- a/vllm/v1/engine/core.py
 +++ b/vllm/v1/engine/core.py
-@@ -2058,6 +2058,9 @@ class EngineCoreProc(EngineCore):
+@@ -2076,6 +2076,9 @@ class EngineCoreProc(EngineCore):
              self._handle_client_request(*self._deferred_inputs.popleft())
  
          waited = False
@@ -159,7 +159,7 @@ index 3a18e51f..1759688d 100644
          while not self.has_work() and self.is_running():
              # Notify callbacks waiting for engine to become idle.
              self._notify_idle_state_callbacks()
-@@ -2073,6 +2076,11 @@ class EngineCoreProc(EngineCore):
+@@ -2091,6 +2094,11 @@ class EngineCoreProc(EngineCore):
              try:
                  with get_watch_dog().disable():
                      req = self.input_queue.get(block=block)
@@ -171,7 +171,7 @@ index 3a18e51f..1759688d 100644
                  self._handle_client_request(*req)
              except queue.Empty:
                  break
-@@ -2083,13 +2091,38 @@ class EngineCoreProc(EngineCore):
+@@ -2101,13 +2109,38 @@ class EngineCoreProc(EngineCore):
              logger.debug("EngineCore loop active.")
  
          # Handle any more client requests.

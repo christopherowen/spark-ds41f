@@ -858,6 +858,12 @@ class _IntegrityCheck:
         ).start()
 
     def _run(self) -> None:
+        with contextlib.suppress(Exception):
+            from spark_ds41.worker.cpu_affinity import (
+                pin_current_thread_for_worker_helper,
+            )
+
+            pin_current_thread_for_worker_helper("display-carveout-check")
         if self._stream is not None:
             torch.cuda.set_device(self.device)
         while self.failure is None:
