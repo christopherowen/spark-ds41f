@@ -833,6 +833,15 @@ class AdaptiveVerificationManager:
         if _PP_USE_ENGINE_REQS:
             eff_reqs = max(eff_reqs, len(self.req_states.req_id_to_index))
         tau = self.effective_dead_rows_tau(num_reqs=eff_reqs)
+        idle = getattr(self, "_steps_without_drafts", 0)
+        dspark_verifying = verifying_mask & (eligible_drafts <= num_draft_steps)
+        if getattr(self, "_pp_async_copy_pending", False):
+            with gpu_sync_allowed():
+                self._copy_events[self._stale_idx].synchronize()
+            self._pp_async_copy_pending = False
+        stale_confidences = self._stale_confidences[self._stale_idx].np[
+            slots, :step_steps
+        ]
         if (
             num_reqs == 1
             and self._is_calibrated()
@@ -852,15 +861,8 @@ class AdaptiveVerificationManager:
                 self._step_dead_rows_tau = tau
         else:
             self._step_dead_rows_rc = None
-            if getattr(self, "_pp_async_copy_pending", False):
-                with gpu_sync_allowed():
-                    self._copy_events[self._stale_idx].synchronize()
-                self._pp_async_copy_pending = False
-            stale_confidences = self._stale_confidences[self._stale_idx].np[
-                slots, :step_steps
-            ]
             stale_f64 = stale_confidences.astype(np.float64, copy=True)
-            if self._is_calibrated() and stale_f64.shape[1] > 0:
+            if self._is_calibrated() and stale_f64.shape[1] > 0 and idle < 2:
                 dspark_mask = eligible_drafts <= num_draft_steps
                 shrink0 = float(
                     getattr(
@@ -931,16 +933,51 @@ class AdaptiveVerificationManager:
             else:
                 self._step_dead_rows_tau = tau
         # The confidences come from an estimator that learns only from admitted
-        # drafts, so a long run of empty budgets would leave it without the
-        # evidence to ever admit one again. Periodically verify one draft per
-        # request to keep it grounded.
-        idle = getattr(self, "_steps_without_drafts", 0)
-        if draft_budget == 0 and max_draft_budget > 0:
+        # live drafts, so a long run of empty budgets -- or of device DeadRows
+        # pruning every DSpark draft to 0 -- would leave it without the evidence
+        # to ever admit one again. Periodically verify with DeadRows disabled
+        # to keep it grounded.
+        step_rc = getattr(self, "_step_dead_rows_rc", None)
+        step_tau = getattr(self, "_step_dead_rows_tau", None)
+        if step_rc is not None and step_rc > 0.0:
+            dead_cutoff = float(step_rc) / (1.0 + float(step_rc))
+            dead_rows_strict_gt = True
+        elif step_tau is not None and step_tau > 0.0:
+            dead_cutoff = float(step_tau)
+            dead_rows_strict_gt = False
+        else:
+            dead_cutoff = 0.0
+            dead_rows_strict_gt = False
+
+        has_dspark_verifying = bool(np.any(dspark_verifying))
+        dead_rows_starved = False
+        if (
+            dead_cutoff > 0.0
+            and has_dspark_verifying
+            and stale_confidences.shape[1] > 0
+        ):
+            raw_p0 = stale_confidences[dspark_verifying, 0]
+            if dead_rows_strict_gt:
+                dead_rows_starved = bool(np.all(~(raw_p0 > dead_cutoff)))
+            else:
+                dead_rows_starved = bool(np.all(~(raw_p0 >= dead_cutoff)))
+
+        if (draft_budget == 0 and max_draft_budget > 0) or dead_rows_starved:
             idle += 1
             if idle >= EXPLORE_AFTER_IDLE_STEPS:
-                draft_budget = min(num_reqs, max_draft_budget)
+                if draft_budget == 0:
+                    draft_budget = min(num_reqs, max_draft_budget)
+                elif dead_rows_starved and num_reqs > 1:
+                    copy_drafts = int(eligible_drafts[~dspark_verifying].sum())
+                    min_dspark_budget = min(
+                        copy_drafts + int(np.count_nonzero(dspark_verifying)),
+                        max_draft_budget,
+                    )
+                    draft_budget = max(draft_budget, min_dspark_budget)
+                self._step_dead_rows_tau = 0.0
+                self._step_dead_rows_rc = None
                 idle = 0
-        else:
+        elif max_draft_budget > 0 and (dead_cutoff <= 0.0 or has_dspark_verifying):
             idle = 0
         self._steps_without_drafts = idle
         logger.debug(
