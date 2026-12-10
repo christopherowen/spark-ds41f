@@ -197,7 +197,7 @@ skipped when the head lacks the image; the image checks report that.
 
 ### Loop adapter and `--download`
 
-A profile with a `loop` block follows the same contract for the `AC7.1` loop adapter (`JordiHugging/spark-ds41f-loop-adapter` `checkpoints/adapter-candidate-7.1`, mounted read-only at `/loop` and served as `loop` beside stock and `deepseek-v4.1-flash-weightless`):
+A profile with a `loop` block follows the same contract for the `AC7.1` loop adapter (`JordiHugging/spark-ds41f-loop-adapter` `checkpoints/adapter-candidate-7.1`, mounted read-only at `/loop` and served as `deepseek-v4.1-flash-looping` beside stock and `deepseek-v4.1-flash-weightless`):
 - An absent adapter directory on any node emits one warning and omits the `loop` block across every rank without reporting config drift.
 - A present directory with a missing file or a sha256 mismatch against `loop.files` is an error, and on the head the profile image's `python3 -m spark_ds41.model.loop /loop` reader validates the manifest and tensors without a GPU or network.
 - `bin/spark doctor` remains read-only by default. Passing `bin/spark doctor --download` checks free disk space on each configured node, downloads any missing `1209` model snapshot, `GLP-27` vector, or `AC7.1` loop adapter files into `{home}/.cache/huggingface/hub`, and verifies every shard and pinned sha256 digest.

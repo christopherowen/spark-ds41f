@@ -2,27 +2,37 @@
 
 The serving image and model arithmetic are identical in every shape of the
 recipe (`config/cluster.json`). Each shape records its required running
-kernel; launch refuses a mismatch. The first two are the three-node (TP3)
-shapes; `tp4-ring` is the four-node ring's TP4 1M shape, with 16 sequences, whose
-pool holds 11 full 1M contexts at once ([KV capacity](#kv-capacity)).
+kernel; launch refuses a mismatch. `tp4-ring` (the default shape) serves a
+four-node switchless ring at `1,048,576` context with `32` concurrent sequences
+and a `16.5 GiB`/rank KV pool holding `17` full `1M` contexts at once
+([KV capacity](#kv-capacity)).
 
-| Shape | CPU pages | KV allocation per rank | Per-request token limit |
-| --- | ---: | ---: | ---: |
-| `tp3-triangle-4k` | 4 KiB | 2.2 GiB | 262,144 |
-| `tp3-triangle` | 64 KiB, memory-saver enabled | 4.91 GiB | 1,048,576 |
-| `tp4-ring` (four nodes) | 64 KiB, memory-saver enabled | 10.5 GiB | 1,048,576 |
+| Shape | CPU pages | Sequences | KV allocation per rank | Per-request token limit |
+| --- | ---: | ---: | ---: | ---: |
+| `tp1` (single Spark, NVMe expert pool) | 64 KiB, memory-saver enabled | 4 | 3.0 GiB | 262,144 |
+| `tp2-direct`, `tp2-switched` (NVMe expert pool) | 64 KiB, memory-saver enabled | 4 | 3.0 GiB | 262,144 |
+| `tp3-triangle-4k` | 4 KiB | 8 | 2.2 GiB | 262,144 |
+| `tp3-triangle`, `tp3-switched` | 64 KiB, memory-saver enabled | 16 | 4.91 GiB | 1,048,576 |
+| `tp4-ring`, `tp4-switched` | 64 KiB, memory-saver enabled | 32 | 16.5 GiB | 1,048,576 |
+| `tp5-switched` | 64 KiB, memory-saver enabled | 32 | 24.0 GiB | 1,048,576 |
+| `tp6-switched` (device Engram) | 64 KiB, memory-saver enabled | 32 | 9.5 GiB | 1,048,576 |
+| `tp7-switched` (device Engram) | 64 KiB, memory-saver enabled | 32 | 16.0 GiB | 1,048,576 |
+| `tp8-switched` (device Engram) | 64 KiB, memory-saver enabled | 32 | 25.5 GiB | 1,048,576 |
+| `pp2-tp2-ring`, `pp2-tp2-switched`, `pp2-tp3-switched` | 64 KiB, memory-saver enabled | 32 | 24.0 GiB | 1,048,576 |
+| `pp2-tp4-switched` (`--unqualified-shape`) | 64 KiB, memory-saver enabled | 32 | 36.0 GiB | 1,048,576 |
 
-**Externally reported, not qualified here:** another site served `tp4-ring` at
-this sizing on DGX OS 7.5.0's stock 4 KiB kernel (`6.17.0-1032-nvidia`) without
+**Externally reported, not qualified here:** an external site served `tp4-ring` at
+its earlier `10.5 GiB` / `16`-sequence sizing on DGX OS 7.5.0's stock 4 KiB kernel (`6.17.0-1032-nvidia`) without
 the memory saver, keeping 18-21 GiB of MemAvailable per node through a 993K-token prefill
 ([receipt](../experiments/2026-10-17-site-tp4-4k-1017/README.md): one boot, the
 site's own battery rather than `bin/spark bench`, no soak). The qualified
-`tp4-ring` row above is unchanged.
+`tp4-ring` row above (`32` sequences, `16.5 GiB` KV/rank on the 64 KiB kernel) is unchanged.
 
-The limit includes prompt and generated tokens. Eight sequences remain admitted;
-the token limit does not promise eight simultaneous full-length contexts. The selected
-profile's pool holds five full 1,048,576-token contexts at once at its 6,144-token budget,
-or all eight sequences at up to 682,240 tokens each (since r6x, whose expert scale codes
+The limit includes prompt and generated tokens. On `tp3-triangle` (`16` sequences admitted;
+`8` on `tp3-triangle-4k`),
+the token limit does not promise sixteen simultaneous full-length contexts. `tp3-triangle`'s
+pool holds five full 1,048,576-token contexts at once at its 6,144-token budget,
+or all sixteen sequences at up to 335,360 tokens each (`8 x 682,240` prior to `spark-ds41f-1126`; since r6x, whose expert scale codes
 freed the memory; r6v's 3.5 GiB pool held seven full 524,288-token contexts).
 spark-ds41f-1025's startup line reports 4,009,281 KV tokens, 3.82 contexts at 8,192 (4,354,971,
 4.15 at 6,144; spark-ds41f-1022
@@ -59,13 +69,26 @@ states. The prompt being filled also holds, in every window group, its chunk in 
 its next chunk. The pool needs that once, not for every request. Each shape as the recipe
 sizes it:
 
-| Shape | Batched tokens | Pool blocks | Full-length contexts at once | All sequences at once | spark-ds41f-1025's startup line | The next candidate's (vLLM 0491) |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| `tp4-ring` | 16,384 | 49,483 | 11 (11.03) | 16 x 718,848 tokens | 6,512,700 tokens (6.21x) | 11,554,122 tokens (11.02x) |
-| `tp3-triangle` | 6,144 | 23,121 | 5 (5.24) | 8 x 682,240 tokens | 4,354,971 tokens (4.15x) | 5,488,353 tokens (5.23x) |
-| `tp3-triangle-4k`, 262,144 tokens | 4,096 | 10,367 | 8 (8.80) | 8 x 262,144 tokens | 1,348,708 tokens (5.14x) | 2,304,107 tokens (8.79x) |
+| Shape | Batched tokens | Pool blocks | Full-length contexts at once | All sequences at once | Startup line (`spark-ds41f-1209`) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `tp4-ring`, `tp4-switched` | 16,384 | 77,759 | 17 (17.86) | 32 x 579,840 tokens | 18,711,942 tokens (17.85x) |
+| `tp5-switched` | 32,768 | 113,104 | 25 (25.46) | 32 x 831,744 tokens | 26,687,154 tokens (25.45x) |
+| `tp6-switched` | 24,576 | 44,770 | 9 (9.43) | 32 x 300,544 tokens | 9,875,037 tokens (9.42x) |
+| `tp7-switched` | 32,768 | 75,403 | 16 (16.36) | 32 x 530,176 tokens | 17,143,479 tokens (16.35x) |
+| `tp8-switched` | 32,768 | 120,173 | 27 (27.17) | 32 x 888,320 tokens | 28,476,609 tokens (27.16x) |
+| `tp3-triangle`, `tp3-switched` | 6,144 | 23,121 | 5 (5.24) | 16 x 335,360 tokens | 5,488,353 tokens (5.23x) |
+| `tp3-triangle-4k` (262,144 tokens) | 4,096 | 10,367 | 8 (8.80) | 8 x 262,144 tokens | 2,304,107 tokens (8.79x) |
+| `tp2-direct`, `tp2-switched`, `tp1` (262,144 tokens) | 8,192 | 14,138 | 11 (11.43) | 4 x 262,144 tokens | 2,992,620 tokens (11.42x) |
+| `pp2-tp2-ring`, `pp2-tp2-switched` | 16,384 | 113,104 | 26 (26.39) | 32 x 862,464 tokens | 27,659,217 tokens (26.38x) |
+| `pp2-tp3-switched` | 24,576 | 113,104 | 25 (25.93) | 32 x 847,104 tokens | 27,173,186 tokens (25.91x) |
+| `pp2-tp4-switched` (`--unqualified-shape`) | 32,768 | 169,657 | 39 (39.12) | 32 x 1,048,576 tokens | 41,003,047 tokens (39.10x) |
 
-History: spark-ds41f-1025 served the triangle at 8,192 (5 full contexts, 5.12; 8 x 666,880
+History: through `spark-ds41f-1107`, `tp4-ring` served `16` sequences with a `10.5 GiB` pool
+(`49,483` blocks, `11` full `1M` contexts, `11,554,122` startup tokens); `spark-ds41f-1120`
+expanded `TP4..TP8` to `32` sequences (`16.5 GiB` on `tp4-*`), `spark-ds41f-1126` raised
+`tp3-triangle` to `16` sequences and added `pp2-tp2-ring` (`24.0 GiB`), and `spark-ds41f-1209`
+sized `tp1` and `tp2-*` at `3.0 GiB` KV alongside the unified `GlobalExpertSlotPool`.
+Earlier, spark-ds41f-1025 served the triangle at 8,192 (5 full contexts, 5.12; 8 x 666,880
 tokens; startup line 4,009,281 tokens, 3.82x). The budgets served through spark-ds41f-1022:
 
 | Shape | Batched tokens | Full-length contexts at once | All sequences at once | spark-ds41f-1022's startup line |

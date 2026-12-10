@@ -145,7 +145,7 @@ bin/spark --cluster-config <dir>/image-dgx4.json build prepare --only vllm --loc
     does all of this, resumably, and verifies the IDs. With `--queue <testbed>=<spec>` it then
     queues the testbed's specs.
 - **Production first:** a spaceport window opens only with its production profile live
-  (`doctor --live`). If the testbed was stopped, start 1107 there first:
+  (`doctor --live`). If the testbed was stopped, start the promoted release there first:
   `bin/spark --cluster-config config/cluster.json cluster start --replace --apply`, after reading
   the plan.
 
@@ -462,7 +462,7 @@ the paired decode verdict.
 | Suite | Steps | Time a build |
 | --- | --- | --- |
 | `release` (TP4) | model behaviour on 256 prompts at 16 streams; the engine grid (20 fixed decode shapes, 100 replays); closed loops at 16 and 8 streams; Poisson arrivals at 0.7 requests/s with goodput under 2 s first token and 100 ms a token; decode stalls during a 131K prefill at 3, 11 and 15 streams (3 and 11 with short probes' first-token wait), three repeats; real-text prefill at 32K, 128K, 256K, 512K and 1,000,000 tokens, three repeats | about 60 min |
-| `release-tp3` (TP3) | the same at three nodes: 8 streams, 512K context, grid up to 8 requests, closed loops at 8 and 4, Poisson at 0.42 requests/s, stalls at 3, 6 and 7 streams | about 61 min |
+| `release-tp3` (TP3) | the three-node release suite (`tp3-triangle` / `tp3-switched`, `16` sequences at `1M` context; suite definition keeps 8-stream / 512K steps for cross-release continuity): grid up to 8 requests, closed loops at 8 and 4, Poisson at 0.42 requests/s, stalls at 3, 6 and 7 streams | about 61 min |
 | `single-stream` | one conversation at a time on distinct prompts, 300 s measured | about 6 min |
 | `sampled` | closed loops at 16, 8 and 1 stream at the recipe's temperature 1 and top-p 1, fixed per-request seed | about 18 min |
 | `c32` (32-seat shapes) | 32- and 24-stream greedy closed loops, 32-stream sampled decode (`temp=1, top_p=1`), Poisson at 1.0 req/s (2 s TTFT / 100 ms TPOT SLO), and 131K prefill stalls at 23 and 31 streams — required on every shape with `--max-num-seqs >= 32` | about 35 min |

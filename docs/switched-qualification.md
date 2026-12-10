@@ -15,7 +15,7 @@ How to build, verify, and benchmark a release candidate on two to eight DGX Spar
 Run on the head node (rank 0):
 
 ```bash
-export CANDIDATE=candidate-73
+export CANDIDATE=candidate-82
 export SHAPE=tp8-switched   # tp2-switched..tp8-switched, or pp2-tp2-switched / pp2-tp3-switched / pp2-tp4-switched
 
 git clone https://github.com/christopherowen/spark-ds41f.git

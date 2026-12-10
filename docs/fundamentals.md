@@ -4,8 +4,8 @@ The shapes, number formats and terms behind the kernel work: what M, N and K
 mean, what one decoder layer computes, how tensor parallelism splits it across
 Sparks, and why decode speed is mostly a question of bytes.
 
-Checkpoint `deepseek-ai/DeepSeek-V4.1-Flash` @ `dba1be0a`. Shapes are per rank
-at TP4 unless marked.
+Checkpoint `deepseek-ai/DeepSeek-V4.1-Flash-1017` @ `1bae0e10` (same architecture,
+tokenizer and tensor layout as `dba1be0a`). Shapes are per rank at TP4 unless marked.
 
 - [Reading a GEMM: M, N and K](#reading-a-gemm-m-n-and-k)
 - [GB10 numbers that matter](#gb10-numbers-that-matter)
