@@ -1,0 +1,244 @@
+"""scripts/step_cost.py: a step's cost per kernel family, from a trace or from its archived summary.
+
+The archived summaries this file reads are the six under experiments/2026-12-01-profile/receipts/analysis
+that the token-diversity report regenerates its tables from. The directory's other receipts (the text
+tables, the kinds and single-load summaries) and the window's own analyser scripts are on fork
+aotsukiqx/upstream-pkg-tilelang @ b9f0aa349, with the wider test that reads them.
+"""
+
+import contextlib
+import importlib.util
+import io
+import json
+import re
+import shlex
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def load(name: str, path: Path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+step_cost = load("step_cost", ROOT / "scripts" / "step_cost.py")
+ANALYSIS = ROOT / "experiments" / "2026-12-01-profile" / "receipts" / "analysis"
+REPORT = ROOT / "experiments" / "2026-12-02-token-diversity-cost" / "README.md"
+# The two traces this repository keeps (rank 0, the 2026-09 r5 stack on three nodes).
+TRACES = tuple(sorted(next((ROOT / "experiments" / name / "runs" / run).glob("*.pt.trace.json.gz"))
+                      for name, run in (("2026-09-24-kk-speed-tuning", "profile-c1"),
+                                        ("2026-09-24-improvement-leads", "profile-engramtp-c1"))))
+
+
+def run(*argv: str) -> str:
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        if step_cost.main(list(argv)):
+            raise AssertionError(f"rc != 0 for {argv}")
+    return out.getvalue()
+
+
+def summary(name: str) -> dict:
+    return json.loads((ANALYSIS / name).read_text(encoding="utf-8"))
+
+
+class ArchivedSummaries(unittest.TestCase):
+    """The summaries the report reads, one from another where the report derives it."""
+
+    def test_a_diff_regenerates_from_its_two_sides(self):
+        text = run("--summary", str(ANALYSIS / "c16-k1-steady.json"), str(ANALYSIS / "c16-k16-steady.json"),
+                   "--label", "c16-k1=c16-k16", "--top", "25")
+        self.assertEqual(text, run("--summary", str(ANALYSIS / "diff-c16-k1-vs-k16-steady16.json"), "--top", "25"))
+
+
+class TheProfileReadmeNumbers(unittest.TestCase):
+    """The profile's tables 1 to 4 (its README is on the fork), from the summaries they name."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.k1 = summary("c16-k1-steady.json")
+        cls.k16 = summary("c16-k16-steady.json")
+        cls.span = summary("c16-k1-lockstep-A-by-span.json")
+
+    def test_table_1_the_grouped_gemm_is_the_whole_difference(self):
+        diff = step_cost.diff_reports(self.k1, self.k16, 25, "c16-k1", "c16-k16")
+        gemm = next(row for row in diff["families"] if row["family"] == "MoE grouped GEMM")
+        self.assertEqual((round(gemm["a_owned"], 3), round(gemm["b_owned"], 3), round(gemm["b_owned"] - gemm["a_owned"], 3)),
+                         (54.689, 101.096, 46.407))
+        self.assertEqual(round(diff["check"]["window_ms"], 3), 45.590)
+        # The books close: the kernel deltas and the idle delta are the window delta.
+        self.assertAlmostEqual(diff["check"]["kernels_ms"] + diff["check"]["idle_ms"], diff["check"]["window_ms"], places=6)
+        # One kernel: no other moves by more than 0.35 ms a step.
+        kernel = next(row for row in diff["kernels"] if row["name"] == "moe_grouped_fp8_fp4_gemm_kernel")
+        self.assertEqual((round(kernel["a_owned"], 3), round(kernel["b_owned"], 3)), (54.689, 101.096))
+        others = [abs(row["b_owned"] - row["a_owned"]) for row in diff["kernels"] + diff["rest"]
+                  if row["name"] != "moe_grouped_fp8_fp4_gemm_kernel"]
+        self.assertLessEqual(max(others), 0.35)
+        # Every other family is within 0.6 ms; the GPU is idle for no step time.
+        families = [abs(row["b_owned"] - row["a_owned"]) for row in diff["families"] if row["family"] != "MoE grouped GEMM"]
+        self.assertLess(max(families), 0.6)
+        self.assertLess(abs(self.k1["per_step"]["idle_ms"]), 0.1)
+        self.assertLess(abs(self.k16["per_step"]["idle_ms"]), 0.1)
+        # At the same launch count.
+        self.assertAlmostEqual(gemm["a_launches"], gemm["b_launches"], delta=0.2)
+
+    def test_table_2_lockstep_to_drift(self):
+        lockstep, middle, drift = self.span["buckets"]
+        self.assertEqual([row["steps"] for row in self.span["buckets"]], [201, 188, 296])
+        for row, length, gemm in ((lockstep, 47.3, 18.43), (middle, 63.1, 30.99), (drift, 81.4, 45.38)):
+            self.assertEqual(round(row["mean_span_ms"], 1), length)
+            self.assertEqual(round(row["owned_ms"]["MoE grouped GEMM"], 2), gemm)
+        delta = self.span["delta_last_minus_first"]
+        self.assertEqual(round(delta["families"]["MoE grouped GEMM"], 2), 26.95)
+        self.assertAlmostEqual(delta["kernels_ms"], delta["span_ms"], places=2)
+
+    def test_markdown_diff_is_the_readme_table(self):
+        text = run("--summary", str(ANALYSIS / "diff-c16-k1-vs-k16-steady16.json"), "--markdown", "--top", "10")
+        self.assertIn("| +46.407 | 54.689 | 101.096 | +0.1 | 55.362 | 101.467 | MoE grouped GEMM |", text)
+        self.assertIn("| window +45.590 | 84.932 | 130.522 | +4.2 launches | | | idle -0.074 / +0.018 |", text)
+        self.assertIn("Σ kernel Δ +45.50 + idle Δ +0.09 = +45.59 against the window Δ +45.59 ms per step.", text)
+
+    def test_markdown_span_is_the_readme_table(self):
+        text = run("--summary", str(ANALYSIS / "c16-k1-lockstep-A-by-span.json"), "--markdown")
+        self.assertIn("| 201 (< 55 ms) | 47.27 |", text)
+        self.assertIn("18.43 |", text)
+        self.assertIn("| 296 (>= 70 ms) | 81.41 |", text)
+        self.assertIn("45.38 |", text)
+
+
+class TheReportReadmeTables(unittest.TestCase):
+    """experiments/2026-12-02-token-diversity-cost/README.md: section 2's commands print its tables,
+    and section 1.3 is its summaries."""
+
+    NAMED = ("collectives", "dense GEMM", "mhc", "L2 prefetch")
+
+    @classmethod
+    def setUpClass(cls):
+        cls.readme = REPORT.read_text(encoding="utf-8")
+        cls.prose = " ".join(cls.readme.split())
+        cls.span = summary("c16-k1-lockstep-A-by-span.json")
+        cls.k16 = summary("c16-k16-steady.json")
+
+    def test_the_commands_print_the_tables(self):
+        commands = re.findall(r"^(python3 scripts/step_cost\.py --summary \$A/\S+ .*)$", self.readme, re.M)
+        tables = [table.rstrip("\n") for table in re.findall(r"```markdown\n(.*?)```", self.readme, re.S)]
+        self.assertEqual(len(commands), 4)
+        self.assertEqual(len(tables), 4)
+        printed = [run(*shlex.split(command.replace("$A/", f"{ANALYSIS}/"))[2:]).rstrip("\n") for command in commands]
+        # Each of the four commands prints one of the README's four tables byte for byte, in order.
+        self.assertEqual(printed, tables)
+
+    def test_the_step_table(self):
+        lockstep, middle, drift = self.span["buckets"]
+        self.assertEqual([row["steps"] for row in self.span["buckets"]], [201, 188, 296])
+        self.assertEqual(self.k16["steps"]["decode"], 79)
+        # Steps of intermediate length (188 of 63.12 ms) read 30.99 ms.
+        self.assertEqual((round(middle["mean_span_ms"], 2), round(middle["owned_ms"]["MoE grouped GEMM"], 2)), (63.12, 30.99))
+        # Step ms, the grouped GEMM and the four named families; launches; the rest's ceiling: the table's three rows.
+        rows = ((lockstep["mean_span_ms"], lockstep["owned_ms"], lockstep["launches"],
+                 (47.27, 18.43, 10.92, 6.39, 2.41, 3.64), 1517, 2.7),
+                (drift["mean_span_ms"], drift["owned_ms"], drift["launches"],
+                 (81.41, 45.38, 13.96, 7.83, 3.64, 4.17), 1512, 2.8),
+                (self.k16["per_step"]["window_ms"], {name: row["owned_ms"] for name, row in self.k16["families"].items()},
+                 self.k16["per_step"]["launches"], (130.52, 101.10, 12.24, 5.53, 2.67, 4.17), 1517, 2.7))
+        for step_ms, owned, launches, expected, launches_expected, rest in rows:
+            with self.subTest(expected=expected):
+                self.assertEqual(tuple(round(ms, 2) for ms in
+                                       (step_ms, owned["MoE grouped GEMM"], *(owned[name] for name in self.NAMED))), expected)
+                self.assertEqual(round(launches), launches_expected)
+                self.assertLessEqual(max(ms for name, ms in owned.items()
+                                          if name != "MoE grouped GEMM" and name not in self.NAMED), rest)
+        # The answer, over the same three rows: the collectives move 3.05 ms (10.92 to 13.96 ms a
+        # step) and every other family at most 2.30 ms (the dense GEMM, 5.53 to 7.83).
+        tables = [row[1] for row in rows]
+        low, high = min(table["collectives"] for table in tables), max(table["collectives"] for table in tables)
+        self.assertEqual((round(low, 2), round(high, 2), round(high - low, 2)), (10.92, 13.96, 3.05))
+        moved = {name: max(table[name] for table in tables) - min(table[name] for table in tables)
+                 for name in tables[0] if name not in ("MoE grouped GEMM", "collectives")}
+        self.assertEqual((max(moved, key=moved.get), round(max(moved.values()), 2)), ("dense GEMM", 2.30))
+        dense = (min(table["dense GEMM"] for table in tables), max(table["dense GEMM"] for table in tables))
+        self.assertIn(f"({low:.2f} to {high:.2f} ms a step)", self.prose)
+        self.assertIn(f"at most 2.30 ms (the dense GEMM, {dense[0]:.2f} to {dense[1]:.2f})", self.prose)
+        # Section 2: drafter + verification is 0.50 / 0.64 / 0.78 over the three buckets.
+        pairs = [(bucket["owned_ms"]["speculative verification"], bucket["owned_ms"]["drafter (dspark)"])
+                 for bucket in self.span["buckets"]]
+        self.assertEqual([tuple(round(ms, 2) for ms in (verification + drafter, verification, drafter))
+                          for verification, drafter in pairs], [(0.50, 0.28, 0.22), (0.64, 0.38, 0.26), (0.78, 0.48, 0.30)])
+        self.assertIn("(" + " / ".join(f"{verification + drafter:.2f}" for verification, drafter in pairs) + " here: "
+                      + ", ".join(f"{verification:.2f} + {drafter:.2f}" for verification, drafter in pairs) + ")", self.prose)
+
+    def test_the_step_growth_sentence(self):
+        a, b = summary("c16-k1-steady.json"), summary("c16-k16-steady.json")
+        diff = step_cost.diff_reports(a, b, 25, "c16-k1", "c16-k16")
+        gemm = next(row for row in diff["kernels"] if row["name"] == "moe_grouped_fp8_fp4_gemm_kernel")
+        # The step grows by 45.59 ms and the grouped GEMM by 46.41 ms.
+        self.assertEqual((round(diff["check"]["window_ms"], 2), round(gemm["b_owned"] - gemm["a_owned"], 2)), (45.59, 46.41))
+        # 0.64 to 1.18 ms a launch at 85.9 to 86.0 launches a step.
+        self.assertEqual((round(gemm["a_owned"] / gemm["a_launches"], 2), round(gemm["b_owned"] / gemm["b_launches"], 2),
+                          round(gemm["a_launches"], 1), round(gemm["b_launches"], 1)), (0.64, 1.18, 85.9, 86.0))
+        # No other kernel moves by more than 0.35 ms, the idle moves by 0.09 ms, and the two are the window.
+        self.assertLessEqual(max(abs(row["b_owned"] - row["a_owned"]) for row in diff["kernels"] + diff["rest"]
+                                 if row["name"] != "moe_grouped_fp8_fp4_gemm_kernel"), 0.35)
+        self.assertEqual(round(diff["check"]["idle_ms"], 2), 0.09)
+        self.assertEqual(round(diff["check"]["kernels_ms"] + diff["check"]["idle_ms"], 2), round(diff["check"]["window_ms"], 2))
+        # The README names the two windows the 45.59 ms is read between: each load's sixteen-stream
+        # decode steps as a whole (165 and 79), not the by-span table's drift bucket, 296 steps of
+        # another trace of the one-prompt load (81.41 ms, which would read 49.11).
+        drift = summary("c16-k1-lockstep-A-by-span.json")["buckets"][2]
+        self.assertEqual((a["steps"]["count"], b["steps"]["count"]), (165, 79))
+        self.assertEqual((round(a["per_step"]["window_ms"], 2), round(b["per_step"]["window_ms"], 2)), (84.93, 130.52))
+        self.assertEqual((drift["steps"], round(drift["mean_span_ms"], 2), round(b["per_step"]["window_ms"] - drift["mean_span_ms"], 2)),
+                         (296, 81.41, 49.11))
+        self.assertIn(f"the first table's `c16-k1` ({a['steps']['count']} steps, {a['per_step']['window_ms']:.2f} ms)", self.prose)
+        self.assertIn(f"`c16-k16` ({b['steps']['count']} steps, {b['per_step']['window_ms']:.2f} ms)", self.prose)
+
+    def test_the_context_pair(self):
+        pair = summary("diff-c8-ctx0-vs-ctx32K-steady8.json")
+        # The steady 8-stream decode step costs 87.90 ms at no context and 88.48 ms at 32K per stream
+        # (87.895 and 88.484 in the summary).
+        self.assertEqual((round(pair["a"]["per_step"]["window_ms"], 3), round(pair["b"]["per_step"]["window_ms"], 3)), (87.895, 88.484))
+        # Attention +0.28, collectives +0.88, grouped GEMM -1.43.
+        rows = {row["family"]: row for row in pair["diff"]["families"]}
+        self.assertEqual(tuple(round(rows[name]["b_owned"] - rows[name]["a_owned"], 2)
+                               for name in ("attention", "collectives", "MoE grouped GEMM")), (0.28, 0.88, -1.43))
+
+
+class TraceMode(unittest.TestCase):
+    """The trace mode on the two traces this repository keeps: a trace's text is its summary's text,
+    and --grids splits a kernel by its launch grid."""
+
+    def test_the_text_of_a_trace_is_the_text_of_its_summary(self):
+        first, second = TRACES
+        text = run("--trace", str(first), str(second), "--label", "kk=engramtp", "--decode-only", "--top", "25")
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "diff.json"
+            with contextlib.redirect_stdout(io.StringIO()):
+                step_cost.main(["--trace", str(first), str(second), "--label", "kk=engramtp", "--decode-only", "--top", "25",
+                                "--json", str(path)])
+            self.assertEqual(run("--summary", str(path), "--top", "25"), text)
+
+    def test_grids_split_a_kernel_by_its_launch_grid(self):
+        first = TRACES[0]
+        with tempfile.TemporaryDirectory() as directory:
+            plain, split = Path(directory) / "plain.json", Path(directory) / "split.json"
+            with contextlib.redirect_stdout(io.StringIO()):
+                step_cost.main(["--trace", str(first), "--json", str(plain)])
+                step_cost.main(["--trace", str(first), "--grids", "--json", str(split)])
+            plain, split = json.loads(plain.read_text(encoding="utf-8")), json.loads(split.read_text(encoding="utf-8"))
+        self.assertTrue(any("[" in row["name"] and "x" in row["name"] for row in split["kernels"]))
+        self.assertEqual(sum(row["launches"] for row in plain["kernels"]), sum(row["launches"] for row in split["kernels"]))
+        self.assertAlmostEqual(plain["per_step"]["busy_ms"], split["per_step"]["busy_ms"], places=9)
+        for family, row in plain["families"].items():
+            self.assertAlmostEqual(row["owned_ms"], split["families"][family]["owned_ms"], places=9)
+            self.assertEqual(row["launches"], split["families"][family]["launches"])
+
+
+if __name__ == "__main__":
+    unittest.main()
