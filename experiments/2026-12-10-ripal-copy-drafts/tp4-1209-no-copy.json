@@ -1,5 +1,8 @@
 {
-  "notes": "spark-ds41f-1209 at tp4-ring with copy drafts off (copy_drafts_max_drafts removed, as 1126 ran); everything else as released, adaptive_verification_c1_concave included.",
+  "notes": "spark-ds41f-1209 at tp4-ring with copy drafts off (copy_drafts_max_drafts removed, as 1126 ran); everything else as released, adaptive_verification_c1_concave included. The lock is a verbatim copy of the release's, so doctor does not read the deliberate difference as drift from the qualified profile.",
   "extends": {"config": "config/cluster.json", "shape": "tp4-ring"},
-  "set": {"speculative": {"copy_drafts_max_drafts": null}}
+  "set": {
+    "upstreams_config": "experiments/2026-12-10-ripal-copy-drafts/upstreams.lock.json",
+    "speculative": {"copy_drafts_max_drafts": null}
+  }
 }

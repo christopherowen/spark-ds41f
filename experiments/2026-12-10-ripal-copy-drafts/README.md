@@ -33,7 +33,10 @@ included.
 - `tp4-1209.json`: `config/cluster.json` at `tp4-ring`, unchanged.
 - `tp4-1209-no-copy.json`: the same with `speculative.copy_drafts_max_drafts` removed. Its
   resolved `--speculative-config` differs from the released one only by the missing
-  `"copy_drafts_max_drafts":31`.
+  `"copy_drafts_max_drafts":31`. It names a verbatim copy of the release's
+  `upstreams.lock.json`, so doctor compares it with no qualified profile instead of
+  refusing the deliberate difference as drift (the first start of the run did, before any
+  boot).
 
 ## Workload
 
