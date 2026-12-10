@@ -140,14 +140,33 @@ one reply carries a flag.
 
 1. **No long-context decode regression in 1209 here.** Both caps read the report's 1126
    numbers at every level, ten runs over six boots. The report's 1209 slowdown belongs to its
-   site or its own build of the image, not to the release.
+   site or its own build of the image, not to the release. A fresh compile of every kernel reads the
+   same (`experiments/2026-12-10-ripal-cold-jit`).
 2. **The copy-draft cap does not cause the corruption.** Cap 31: 10 flags in 5 runs at
    temperature 1; cap 16 (1126's): 6 flags in about 3.3 runs. Both caps corrupt at similar
    rates.
-3. **The corruption is a numerical fault, not sampling.** It appears at temperature 0
-   (greedy), the sink detector fires on every rank at this depth, and one row went
-   non-finite or past 2^31 (the report saturates there). Flags concentrate at C=4, where each lane's context (about 82K)
-   is shorter than at C=1 (about 104K): timing, not depth.
+3. **The flags are not shown to be a numerical fault.** An earlier version of this record
+   said they were; the evidence does not carry it.
+   - The temperature-0 flag (`cap31-r`, C=1, L1/T16, reverse words) is a full 256-word
+     submission that starts reversed and drifts into removing vowels, the rule of the lane's
+     remove-vowels tasks (`… gtr jckt prsm dmnd cn prsly …`). It is the model mixing two
+     tasks' rules, not a broken token.
+   - The sink detector's 36 flagged rows were all draft zero of steps whose output was
+     discarded. One reply in the ten runs carries a `sink_rejection` count, and RIPAL did not
+     flag it.
+   - The flags RIPAL raises at the recipe temperature are early closes: a word broken mid-token
+     or a stray `?`, `...` or `¿`, then the string and the call close normally. Counting
+     submissions with fewer than 90% of the expected words over the nine temperature-1 runs:
+     1 of 144 tasks at C=1, 4 of 128 at C=2, 14 of 128 at C=4.
+   - The levels run different tasks: RIPAL draws each level's fixtures from its own seed, so
+     no C=1 task appears at C=4. The same C=4 tasks close early run after run (L4/T2
+     alternating case, L4/T3 pig latin, L4/T4 reverse words), so the C=4 concentration
+     shows which tasks are hard. It does not show that concurrency causes the early closes.
+   - The crash's runaway residual (below) is a real numerical event, once in this record, with
+     its cause open.
+
+   Whether the early closes are the model's own temperature-1 sampling or the verification
+   path is `experiments/2026-12-10-ripal-c4-verification`.
 4. **Not the `mhc_post` PDL race candidate-82 fixed** (`2065858af94`). An earlier version of
    this record named it the lead suspect; that was wrong. `mhc_post` read `comb`, `post` and
    `residual` before its PDL wait, and the kernel before it on GLP layers, `glp_steer`, writes
@@ -195,13 +214,11 @@ running `ripal_arm.py` and refreshing the window's heartbeat.
   without the change (the tests expect a three-node map; this site has the four-node ring).
 - **Not changed:** r9's `decode_query_len` (6) also sizes the sampler's per-request rows, the
   batch sharder and the decode CUDA-graph query lengths, all 32 in 1209. Whether copy-draft
-  steps past 5 drafts are handled elsewhere in candidate-82 is not checked here.
-- Both fixes (`3463700407d`, `2263565c352`) land in the next build, r10, which the profiles
-  already name and which is not built yet.
-- The driver restarted r9 once before it was stopped. Production (`config/cluster.json`, 1209)
-  was restored from `6fba229edc1` at 20:33:21 UTC (`doctor --live` OK, hold removed).
-- Outputs on dgx1: `results/private/realmark/ripal-c82-r9/` (driver log, RIPAL output, every
-  rank's engine log).
+  steps past 5 drafts are handled elsewhere in candidate-82 is not checked here. (Later: they are not. vLLM patch 0020, `7d9233a6782`, sizes that width by the verified draft
+  positions, 32 again.)
+- Both fixes (`3463700407d`, `2263565c352`) and 0020 land in r11 (`7d9233a6782`). The r10 tag
+  the profiles named was already taken: an r10 image was built on dgx4 at 08:56 UTC the same day
+  from r9's vLLM tree, before either fix, so the corrected build is r11.
 
 `ripal_arm.py` now prints its summary when the final `/metrics` scrape fails (an engine that
 died during the run), with `counter_deltas` null and `engine_alive_after` false.
