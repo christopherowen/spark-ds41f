@@ -179,6 +179,25 @@ running `ripal_arm.py` and refreshing the window's heartbeat.
   token prefill chunk with no draft tokens; RIPAL sends `tool_choice: auto`, and the grammar
   is the deployment's structural DSML closer (`dsv41-structural-dsml-v1`), which 1209 also runs
   without fault. A candidate-82 bug; RIPAL cannot measure r9.
+- **Cause:** a rebase seam. The scheduler fills max(`num_speculative_tokens`,
+  `num_verification_tokens`) + 1 bitmask rows per grammar request, 32 with copy drafts at 31.
+  The V2 worker took its stride from `decode_query_len`, which vLLM 0.35 builds from
+  `num_spec_tokens_for_verification` (= `num_speculative_tokens`, 5); 0.34 built it from
+  `num_verification_tokens`, which our patch 0007 still redefines. So the worker expected 6
+  rows, mapped one row for the prefill-finishing request and asserted.
+- **Fix:** `2263565c352` on `candidate-82`, vLLM patch 0019: `VllmConfig.grammar_bitmask_stride`,
+  read by both the scheduler and the worker. The 19-patch series replays from scratch (patch
+  head `6ee00353b7c3`, tree `25f92d455bb6`). On dgx4, in a CPU-only r9 container with the three
+  patched files mounted and the release tests' `deepseek_models` plugin:
+  `test_copy_draft_bitmask_rows.py` passes 9 of 9 (without the patch its 5 new cases fail),
+  and the worker's own `_build_grammar_mapping` maps 32 of 32 rows at the shared stride and 1
+  of 32 at 6. The host suite: 993 of 996 pass; the 3 `test_topology` failures are the same
+  without the change (the tests expect a three-node map; this site has the four-node ring).
+- **Not changed:** r9's `decode_query_len` (6) also sizes the sampler's per-request rows, the
+  batch sharder and the decode CUDA-graph query lengths, all 32 in 1209. Whether copy-draft
+  steps past 5 drafts are handled elsewhere in candidate-82 is not checked here.
+- Both fixes (`3463700407d`, `2263565c352`) land in the next build, r10, which the profiles
+  already name and which is not built yet.
 - The driver restarted r9 once before it was stopped. Production (`config/cluster.json`, 1209)
   was restored from `6fba229edc1` at 20:33:21 UTC (`doctor --live` OK, hold removed).
 - Outputs on dgx1: `results/private/realmark/ripal-c82-r9/` (driver log, RIPAL output, every
