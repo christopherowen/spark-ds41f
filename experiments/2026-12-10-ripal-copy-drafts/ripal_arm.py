@@ -109,13 +109,18 @@ def main() -> int:
         command += ["--temperature", f"{args.temperature:g}"]
     print("$ " + " ".join(command), flush=True)
     code = subprocess.run(command, stdout=sys.stdout, stderr=subprocess.STDOUT).returncode
-    after = scrape(url)
-    (out_dir / f"{stem}.metrics-after.txt").write_text(after)
-
-    start, end = counters(before), counters(after)
-    deltas = {name: end[name] - start.get(name, 0.0) for name in sorted(end) if end[name] != start.get(name, 0.0)}
+    try:
+        after = scrape(url)
+    except OSError as error:  # the engine died during the run: keep RIPAL's results
+        after, deltas = None, None
+        print(f"final /metrics scrape failed: {error}", flush=True)
+    else:
+        (out_dir / f"{stem}.metrics-after.txt").write_text(after)
+        start, end = counters(before), counters(after)
+        deltas = {name: end[name] - start.get(name, 0.0) for name in sorted(end) if end[name] != start.get(name, 0.0)}
     summary = {"label": stem, "ripal_exit": code, "results": str(results),
-               "temperature": args.temperature, "counter_deltas": deltas}
+               "temperature": args.temperature, "counter_deltas": deltas,
+               "engine_alive_after": after is not None}
     if results.exists():
         summary.update(ripal_summary(ripal, results))
     print(json.dumps({"summary": summary}), flush=True)

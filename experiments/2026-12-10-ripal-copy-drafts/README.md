@@ -121,7 +121,9 @@ tool-call closing markup into an argument: `"path": "/workspace/session-3/file-5
 
 **The crash** (`cap16-r-2`, 19:14:02 UTC): the scheduler's sink check logged `numerical
 corruption (NaN/Inf or runaway residual 2.14748e+09 at row 0); terminating request to contain
-blast radius` (2.14748e+09 is 2^31 to six digits). The terminate path stores a plain string in
+blast radius`. 2.14748e+09 is the report's ceiling, not a measured residual: the kernel
+saturates a non-finite value, or any value of 2^31 or more, at 2,147,483,647
+(`tilelang_sampling.py`). The terminate path stored a plain string in
 `grammar_compile_error_reqs` (`packages/spark_ds41/spark_ds41/scheduler/mixin.py`), whose
 values vLLM types `RequestError` (`EngineCoreOutput.error`, field 18); the API server's
 decoder refused it (`msgspec.ValidationError: Expected object | null, got str - at
@@ -143,15 +145,50 @@ one reply carries a flag.
    temperature 1; cap 16 (1126's): 6 flags in about 3.3 runs. Both caps corrupt at similar
    rates.
 3. **The corruption is a numerical fault, not sampling.** It appears at temperature 0
-   (greedy), the sink detector fires on every rank at this depth, and one row reached a
-   runaway residual of 2^31. Flags concentrate at C=4, where each lane's context (about 82K)
+   (greedy), the sink detector fires on every rank at this depth, and one row went
+   non-finite or past 2^31 (the report saturates there). Flags concentrate at C=4, where each lane's context (about 82K)
    is shorter than at C=1 (about 104K): timing, not depth.
-4. **Lead suspect: the `mhc_post` PDL race candidate-82 fixed** (`2065858af94`, "Wait on PDL
-   dependency before loading mhc_post mixes and residual"). `mhc_post` loaded `comb`, `post`
-   and `residual` before its PDL wait; on GLP-steered layers (11-37, served on this recipe and
-   on the reporting site) the kernel before it, `glp_steer`, writes all three. A race that
-   reads half-written residuals fits garbage values, greedy corruption and a dependence on
-   batch timing. Not yet tested: RIPAL on candidate-82-r9, which carries the fix.
+4. **Not the `mhc_post` PDL race candidate-82 fixed** (`2065858af94`). An earlier version of
+   this record named it the lead suspect; that was wrong. `mhc_post` read `comb`, `post` and
+   `residual` before its PDL wait, and the kernel before it on GLP layers, `glp_steer`, writes
+   them, but only for steered rows: `glp_steer` returns at once for an unmarked row
+   (`tilelang/glp.py`), and the recipe steers only requests to
+   `deepseek-v4.1-flash-weightless` (`config/cluster.json`, `glp`). RIPAL calls the stock name,
+   so the race never touches its rows. The cause of the corruption is open.
 5. **Separate bug: sink containment crashes the server.** The terminate path must store
    `RequestError(code=..., message=...)`, as vLLM's own grammar-error path does; the test
-   `tests/v1/worker/test_blast_radius.py` checks the string form, so it did not catch this.
+   `tests/v1/worker/test_blast_radius.py` checked the string form, so it did not catch this.
+   Fixed on `candidate-82` in `3463700407d` (below).
+
+## Candidate-82-r9 attempt (2026-12-10)
+
+The plan was the repeats routine (two boots, each three runs at the recipe's temperature and
+one at 0) on `spark-ds41f:candidate-82-r9` (`sha256:7e9f616a0b7f…`, on all four nodes), the
+build that carries `2065858af94`. The lab runs only from `origin/main`, whose host code cannot
+start a vLLM 0.35 image, so it ran by hand inside a lab window (`dgx1-1796934076`, opened
+20:21:16 UTC): nodes synced to `faa13e597e4` (the commit naming r9),
+`cluster start --replace --apply` with
+`experiments/2026-10-26-spark-ds41f-candidate/candidate-82/tp4.json`, and a driver on dgx1
+running `ripal_arm.py` and refreshing the window's heartbeat.
+
+- Boot: ready in 82 s, no kernels compiled.
+- **r9 crashed on RIPAL's first measured task**, 8 s into the run (20:23:55 UTC), on all four
+  ranks: `AssertionError` at `assert num_masks == len(mapping)` in vLLM's
+  `v1/worker/gpu/structured_outputs.py:111` (`apply_grammar_bitmask`), called from
+  `spark_ds41/runner/mixin.py:2769` (`_spark_try_sample`). The step was one request's 7,961
+  token prefill chunk with no draft tokens; RIPAL sends `tool_choice: auto`, and the grammar
+  is the deployment's structural DSML closer (`dsv41-structural-dsml-v1`), which 1209 also runs
+  without fault. A candidate-82 bug; RIPAL cannot measure r9.
+- The driver restarted r9 once before it was stopped. Production (`config/cluster.json`, 1209)
+  was restored from `6fba229edc1` at 20:33:21 UTC (`doctor --live` OK, hold removed).
+- Outputs on dgx1: `results/private/realmark/ripal-c82-r9/` (driver log, RIPAL output, every
+  rank's engine log).
+
+`ripal_arm.py` now prints its summary when the final `/metrics` scrape fails (an engine that
+died during the run), with `counter_deltas` null and `engine_alive_after` false.
+
+**The containment fix** (`3463700407d` on `candidate-82`) stores
+`RequestError(code="numerical_corruption", ...)` and adds a test that sends the error through
+vLLM's engine-output encoder and decoder. On dgx4, in a CPU-only container of the r9 image:
+without the fix both scheduler tests fail, the new one with the server's `ValidationError`;
+with the fixed `mixin.py` mounted, the file passes (4 passed, 3 CUDA-only skipped).
