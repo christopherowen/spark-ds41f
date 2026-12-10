@@ -1,0 +1,14 @@
+{
+  "notes": "spark-ds41f-1209 at tp4-ring as released, with its four JIT caches (TileLang, CUDA compute, Triton, vLLM) in a new empty directory, so the first boot compiles every kernel from the image's sources, as a site does after bin/spark cache clear. The released caches stay untouched. The lock is a verbatim copy of the release's, so doctor does not read the changed environment as drift from the qualified profile.",
+  "extends": {"config": "config/cluster.json", "shape": "tp4-ring"},
+  "set": {
+    "upstreams_config": "experiments/2026-12-10-ripal-cold-jit/upstreams.lock.json",
+    "environment": {
+      "TILELANG_CACHE_DIR": "/cache/spark-ds41f/jit-cold-20261210/tilelang",
+      "CUDA_CACHE_PATH": "/cache/spark-ds41f/jit-cold-20261210/nv-compute",
+      "TRITON_CACHE_DIR": "/cache/spark-ds41f/jit-cold-20261210/triton",
+      "VLLM_CACHE_DIR": "/cache/spark-ds41f/jit-cold-20261210/vllm",
+      "VLLM_CACHE_ROOT": "/cache/spark-ds41f/jit-cold-20261210/vllm"
+    }
+  }
+}
