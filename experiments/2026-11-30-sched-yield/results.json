@@ -1,0 +1,18 @@
+{
+  "status": "evaluated",
+  "runs": [
+    "aotsukiqx/upstream-pkg-tilelang @ b9f0aa349: experiments/2026-11-30-sched-yield-screen/receipts/tables/table-screen.txt",
+    "aotsukiqx/upstream-pkg-tilelang @ b9f0aa349: experiments/2026-12-01-sched-yield-qual/receipts/tables/release-table.txt",
+    "aotsukiqx/upstream-pkg-tilelang @ b9f0aa349: experiments/2026-12-01-sched-yield-qual/receipts/tables/tier-table.txt",
+    "aotsukiqx/upstream-pkg-tilelang @ b9f0aa349: experiments/2026-12-01-sched-yield-qual/reference-8192/release-table.txt"
+  ],
+  "summary": {
+    "ttft_seconds": null,
+    "decode_tps_per_stream": null,
+    "decode_tps_aggregate": null,
+    "minimum_host_mem_available_gib": 18.86,
+    "request_failures": 0,
+    "quality_gate": "release tests 12,100 passed, 356 skipped, 0 failed; temperature-0 output bit-identical to the base on two boots (the gate's four hashes)"
+  },
+  "notes": "Throughput rows are `same` on two boots (c16 +4.05% is the day: the unpatched image read the same that afternoon); the patch's rows are the stall steps: worst decode wait beside a 131K prefill 1.81-2.03 s -> 0.72-0.96 s (4,096) or 1.06-1.18 s (8,192), the long prefill itself -30 / -37 / -41 % (4,096) or -13 / -16 / -18 % (8,192). The tables hold every number."
+}

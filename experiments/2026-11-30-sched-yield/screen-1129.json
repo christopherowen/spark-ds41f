@@ -1,0 +1,23 @@
+{
+  "notes": "Screening arm for vLLM 0873 without an image: the production image spark-ds41f:1129 with the patch's scheduler.py bind-mounted over the image's copy (the image puts /opt/spark-ds41f/candidate/vllm first on PYTHONPATH). The source is this checkout's experiments/2026-11-30-sched-yield/screen/scheduler.py, which reaches every node by cluster sync; doctor and cluster start both read this profile, so the mount is expected. Everything else is the frozen 1129 recipe on tp4-switched-eb1a. Judge it with the release suite against a 1129 run of the same suite, then restore production from config/cluster.json.",
+  "extends": {
+    "config": "releases/spark-ds41f-1129/cluster.json",
+    "shape": "tp4-switched-eb1a"
+  },
+  "set": {
+    "container": {
+      "mounts": [
+        [
+          "{checkout}/cache",
+          "/cache",
+          "rw"
+        ],
+        [
+          "{checkout}/experiments/2026-11-30-sched-yield/screen/scheduler.py",
+          "/opt/spark-ds41f/candidate/vllm/vllm/v1/core/sched/scheduler.py",
+          "ro"
+        ]
+      ]
+    }
+  }
+}
