@@ -168,3 +168,28 @@ def test_scheduler_and_gpu_worker_read_one_grammar_stride() -> None:
     assert "mask_stride=self.vllm_config.grammar_bitmask_stride" in source(
         "vllm.v1.worker.gpu.model_runner"
     )
+
+
+@pytest.mark.parametrize(
+    ("num_speculative_tokens", "copy_max_drafts", "positions"),
+    [
+        (5, 31, 31),
+        (5, 16, 16),
+        (5, None, 5),
+        (None, None, 0),
+    ],
+)
+def test_runner_decode_width_covers_copy_drafts(
+    num_speculative_tokens: int | None,
+    copy_max_drafts: int | None,
+    positions: int,
+) -> None:
+    """The V2 runner's decode width is the verified draft positions plus the
+    bonus token. vLLM 0.35 built it from num_spec_tokens_for_verification (5),
+    so copy-draft steps of up to 32 rows met a sampler, batch sharder, logits
+    index expansion and decode graphs sized for 6."""
+    vllm_config, _, _ = _manager_with_request(num_speculative_tokens, copy_max_drafts)
+    assert vllm_config.num_verified_draft_positions == positions
+    assert "self.vllm_config.num_verified_draft_positions\n" in Path(
+        importlib.util.find_spec("vllm.v1.worker.gpu.model_runner").origin
+    ).read_text()

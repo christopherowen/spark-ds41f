@@ -1,19 +1,19 @@
 {
-  "notes": "candidate-82 at tp2-switched: vLLM 0.35 cu135-nightly + 19 seam patches + packages/spark_ds41 + AC7.1 loop endpoint + 1209 TTFT/TPOT fixes",
+  "notes": "candidate-82 at tp2-switched: vLLM 0.35 cu135-nightly + 20 seam patches + packages/spark_ds41 + AC7.1 loop endpoint + 1209 TTFT/TPOT fixes",
   "extends": {
     "config": "releases/spark-ds41f-1209/cluster.json",
     "shape": "tp2-switched"
   },
   "set": {
     "container": {
-      "image": "spark-ds41f:candidate-82-r10",
+      "image": "spark-ds41f:candidate-82-r11",
       "expected_labels": {
-        "local.spark-ds41f.vllm.tree": "25f92d455bb683dead8764ba91da2d8ae04891fb",
+        "local.spark-ds41f.vllm.tree": "c630de0cb6fbcb7eba3714ae85878339c9ce8e10",
         "local.spark-ds41f.nccl.tree": "bae6b6ad4d6c885814fc36115821dbd5232c4217",
         "local.spark-ds41f.tilelang.tree": "272ad5cae8234df9ceaacb93f93c8fb575510c34",
         "local.spark-ds41f.tile_kernels.tree": "cb2fa41c8af290204c81c547ed678ebf957cca53",
         "local.spark-ds41f.sparknet.tree": "c30a397d4977cb7fa29860cfe3d8e8baacf871e9",
-        "local.spark-ds41f.spark_ds41.tree": "8eea52017ecfff60ba5b449be09c13b9c88671de150d6156b12209a8d9f80b34"
+        "local.spark-ds41f.spark_ds41.tree": "365ff857c5e96b10b350960d64a1cd0fbad2348c1963858e726328bbe08129f5"
       }
     },
     "upstreams_config": "experiments/2026-10-26-spark-ds41f-candidate/candidate-82/upstreams.lock.json",

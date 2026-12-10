@@ -1,0 +1,72 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Christopher Owen <3221756+christopherowen@users.noreply.github.com>
+Date: Thu, 10 Dec 2026 22:40:31 +0100
+Subject: [PATCH 20/20] Size the V2 runner's decode width by the verified draft
+ positions
+
+Upstream base: f07ca06331e194be6b7ef56504f38a0f258535ee
+Rationale: vLLM 0.35 builds the V2 runner's decode_query_len from
+num_spec_tokens_for_verification (num_speculative_tokens, 5) where 0.34 used
+num_verification_tokens (31 with copy drafts at 31). Copy-draft steps still
+verify up to 32 rows a request, and the model side sizes for them
+(spark_ds41's DSpark graphs, attention, compressor and rejection sampler read
+num_verification_tokens), but the runner sized the sampler, the batch
+sharder, the logits index expansion and the decode CUDA graphs for 6:
+expand_idx_mapping fills min(num_logits, 8) entries a request on the
+non-fused path, and the copy-width decode graphs (dense_varlen_decode_shapes'
+has_copy_width) were never captured. decode_query_len now reads
+VllmConfig.num_verified_draft_positions: num_spec_tokens_for_verification
+widened to num_verification_tokens, still 0 when verification is skipped.
+Quality: Lossless. Restores 0.34's decode width (32 with copy drafts at 31);
+without copy drafts it is unchanged (num_speculative_tokens + 1).
+Tests: packages/spark_ds41/tests/v1/structured_output/test_copy_draft_bitmask_rows.py
+(the verified positions under copy drafts and the runner's wiring).
+Upstream status: Local; copy drafts and num_verification_tokens are Spark
+seams.
+---
+ vllm/config/vllm.py                | 12 ++++++++++++
+ vllm/v1/worker/gpu/model_runner.py |  4 +++-
+ 2 files changed, 15 insertions(+), 1 deletion(-)
+
+diff --git a/vllm/config/vllm.py b/vllm/config/vllm.py
+index 6d8c9f949..12c9a9dc0 100644
+--- a/vllm/config/vllm.py
++++ b/vllm/config/vllm.py
+@@ -748,6 +748,18 @@ class VllmConfig:
+             )
+         return self.num_speculative_tokens
+ 
++    @property
++    def num_verified_draft_positions(self) -> int:
++        """Draft positions one request can verify in a step: those
++        num_spec_tokens_for_verification reserves, widened to
++        num_verification_tokens when copy drafts verify more. The V2 runner's
++        decode width (sampler, batch sharder, logits index expansion, decode
++        CUDA graphs) is this plus the bonus token."""
++        num_positions = self.num_spec_tokens_for_verification
++        if num_positions == 0:
++            return 0
++        return max(num_positions, self.num_verification_tokens)
++
+     @property
+     def grammar_bitmask_stride(self) -> int:
+         """Rows per request in the structured-output grammar bitmask.
+diff --git a/vllm/v1/worker/gpu/model_runner.py b/vllm/v1/worker/gpu/model_runner.py
+index 9588f05a8..983605cd2 100644
+--- a/vllm/v1/worker/gpu/model_runner.py
++++ b/vllm/v1/worker/gpu/model_runner.py
+@@ -551,8 +551,10 @@ class GPUModelRunner(SparkModelRunnerMixin, LoRAModelRunnerMixin):
+                 self.model_state.positions_depend_on_encoder
+             )
+ 
++        # Copy drafts verify more positions than num_speculative_tokens; every
++        # consumer of the decode width has to hold the widest verification.
+         self.decode_query_len = (
+-            self.vllm_config.num_spec_tokens_for_verification
++            self.vllm_config.num_verified_draft_positions
+             + self.model_state.num_new_sampled_tokens_per_step
+         )
+         self.uniform_decode_query_len = (
+-- 
+2.43.0
+

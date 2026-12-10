@@ -1,8 +1,8 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Christopher Owen <3221756+christopherowen@users.noreply.github.com>
 Date: Thu, 10 Dec 2026 21:56:53 +0100
-Subject: [PATCH] Share the grammar bitmask stride between scheduler and GPU
- worker
+Subject: [PATCH 19/20] Share the grammar bitmask stride between scheduler and
+ GPU worker
 
 Upstream base: f07ca06331e194be6b7ef56504f38a0f258535ee
 Rationale: The scheduler fills max(num_speculative_tokens,
@@ -17,8 +17,9 @@ step of any request with an active grammar, the structural DSML tool-call
 closers included. Both sides now read VllmConfig.grammar_bitmask_stride.
 Quality: Lossless. Restores 0.34's layout (32-row blocks with copy drafts at
 31); without copy drafts the stride is unchanged (num_speculative_tokens + 1).
-Tests: packages/spark_ds41/tests/v1/spec_decode/test_adaptive_verification.py
-(stride under copy drafts, prefill block mapping, shared wiring).
+Tests: packages/spark_ds41/tests/v1/structured_output/test_copy_draft_bitmask_rows.py
+(the shared stride under copy drafts, the scheduler's block for a request
+finishing its prefill, the wiring on both sides).
 Upstream status: Local; copy drafts and num_verification_tokens are Spark
 seams.
 ---
