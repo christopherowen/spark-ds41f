@@ -245,9 +245,76 @@ def test_scheduler_mixin_isolates_corrupted_request_from_healthy_peers():
     assert sampled_seen == [[101, 102], [], [301]]
     assert events_seen is not None and list(events_seen.keys()) == ["req-0"]
     assert "req-1" in err_seen and "req-0" not in err_seen and "req-2" not in err_seen
+    # The error travels to the API server as EngineCoreOutput.error, typed
+    # RequestError; a plain string there fails its decoder and stops the server.
+    from vllm.outputs import RequestError
+
+    assert isinstance(err_seen["req-1"], RequestError)
+    assert err_seen["req-1"].code == "numerical_corruption"
+    assert "2.14748e+09" in err_seen["req-1"].message
     assert r1.sink_provisional is None and r1.sink_draft_zero is False
     assert r0.sink_provisional == 11 and r2.sink_provisional == 33
 
+
+
+def test_scheduler_mixin_corruption_error_crosses_engine_output_decoder():
+    """The containment error must survive the engine-to-API-server msgpack hop:
+    a corrupted request finishes with its error while the server keeps running
+    (a plain string there raised msgspec.ValidationError in the output handler
+    and shut the API server down)."""
+    from vllm.outputs import RequestError
+    from vllm.v1.engine import EngineCoreOutput, EngineCoreOutputs, FinishReason
+    from vllm.v1.serial_utils import MsgpackDecoder, MsgpackEncoder
+
+    class DummyScheduler(SparkSchedulerMixin):
+        def __init__(self):
+            self.requests = {}
+            self.grammar_compile_error_reqs = {}
+            self.errors = None
+
+        def update_from_output(self, scheduler_output, model_runner_output):
+            self.errors = dict(self.grammar_compile_error_reqs)
+            return "ok"
+
+    sched = DummyScheduler()
+    sched.requests = {
+        "req-1": SimpleNamespace(
+            request_id="req-1",
+            num_output_tokens=568,
+            num_stale_output_tokens=0,
+            sink_provisional=None,
+            sink_provisional_logprobs=None,
+            sink_draft_zero=False,
+            is_finished=lambda: False,
+        )
+    }
+    mro = SimpleNamespace(
+        req_ids=["req-1"],
+        sampled_token_ids=[[7]],
+        sink_events={
+            "req-1": SinkEvent(
+                SinkOutcome.CORRUPTED, SinkRow.DRAFT_ZERO, 0, -1, value=2147483647, value_row=0
+            )
+        },
+    )
+    assert sched.update_from_output(SimpleNamespace(num_scheduled_tokens={"req-1": 6}), mro) == "ok"
+
+    error = sched.errors["req-1"]
+    frames = MsgpackEncoder().encode(
+        EngineCoreOutputs(
+            outputs=[
+                EngineCoreOutput(
+                    request_id="req-1",
+                    new_token_ids=[],
+                    finish_reason=FinishReason.ERROR,
+                    error=error,
+                )
+            ]
+        )
+    )
+    decoded = MsgpackDecoder(EngineCoreOutputs).decode(frames)
+    assert decoded.outputs[0].finish_reason == FinishReason.ERROR
+    assert decoded.outputs[0].error == error
 
 def test_late_admission_skips_non_final_loop_passes():
     """LayerProgress must skip event.record() while _skip_late_admission_record

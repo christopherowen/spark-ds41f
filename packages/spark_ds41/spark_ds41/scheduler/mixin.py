@@ -623,6 +623,7 @@ class SparkSchedulerMixin:
         if not corrupted_ids:
             return
 
+        from vllm.outputs import RequestError
         from vllm.v1.core.sched import scheduler as _sched_mod
 
         req_indices = {
@@ -669,9 +670,15 @@ class SparkSchedulerMixin:
                 ev.value,
                 ev.value_row,
             )
-            self.grammar_compile_error_reqs[req_id] = (
-                f"Numerical corruption (NaN/Inf or runaway residual {ev.value:g} "
-                f"at row {ev.value_row}) detected during generation."
+            # The scheduler sends these as EngineCoreOutput.error, typed
+            # RequestError: a plain string fails the API server's decoder and
+            # takes every request down with it.
+            self.grammar_compile_error_reqs[req_id] = RequestError(
+                code="numerical_corruption",
+                message=(
+                    f"Numerical corruption (NaN/Inf or runaway residual {ev.value:g} "
+                    f"at row {ev.value_row}) detected during generation."
+                ),
             )
         if events_copied and not model_runner_output.sink_events:
             model_runner_output.sink_events = None
