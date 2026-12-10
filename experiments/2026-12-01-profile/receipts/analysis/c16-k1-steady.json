@@ -1,0 +1,1509 @@
+{
+ "trace": "/tmp/rt1201b-mac/traces/c16-k1-rank0.pt.trace.json.gz",
+ "meta": {
+  "vllm_version": "0.29.1rc1.dev187+gaf1c01499",
+  "host_name": "spark-eb1a",
+  "distributedInfo": {
+   "backend": "nccl",
+   "rank": 0,
+   "world_size": 4,
+   "pg_count": 39,
+   "pg_config": [
+    {
+     "pg_name": "0",
+     "pg_desc": "default_pg",
+     "backend_config": "cuda:nccl",
+     "pg_size": 4,
+     "ranks": [
+      0,
+      1,
+      2,
+      3
+     ]
+    },
+    {
+     "pg_name": "1",
+     "pg_desc": "undefined",
+     "backend_config": "cuda:nccl",
+     "pg_size": 4,
+     "ranks": [
+      0,
+      1,
+      2,
+      3
+     ]
+    },
+    {
+     "pg_name": "2",
+     "pg_desc": "undefined",
+     "backend_config": "cpu:gloo,cuda:gloo",
+     "pg_size": 4,
+     "ranks": [
+      0,
+      1,
+      2,
+      3
+     ]
+    },
+    {
+     "pg_name": "3",
+     "pg_desc": "undefined",
+     "backend_config": "cuda:nccl",
+     "pg_size": 4,
+     "ranks": [
+      0,
+      1,
+      2,
+      3
+     ]
+    },
+    {
+     "pg_name": "4",
+     "pg_desc": "undefined",
+     "backend_config": "cpu:gloo,cuda:gloo",
+     "pg_size": 4,
+     "ranks": [
+      0,
+      1,
+      2,
+      3
+     ]
+    },
+    {
+     "pg_name": "5",
+     "pg_desc": "undefined",
+     "backend_config": "cuda:nccl",
+     "pg_size": 1,
+     "ranks": [
+      0
+     ]
+    },
+    {
+     "pg_name": "6",
+     "pg_desc": "undefined",
+     "backend_config": "cpu:gloo,cuda:gloo",
+     "pg_size": 1,
+     "ranks": [
+      0
+     ]
+    },
+    {
+     "pg_name": "13",
+     "pg_desc": "undefined",
+     "backend_config": "cuda:nccl",
+     "pg_size": 1,
+     "ranks": [
+      0
+     ]
+    },
+    {
+     "pg_name": "14",
+     "pg_desc": "undefined",
+     "backend_config": "cpu:gloo,cuda:gloo",
+     "pg_size": 1,
+     "ranks": [
+      0
+     ]
+    },
+    {
+     "pg_name": "21",
+     "pg_desc": "undefined",
+     "backend_config": "cuda:nccl",
+     "pg_size": 1,
+     "ranks": [
+      0
+     ]
+    },
+    {
+     "pg_name": "22",
+     "pg_desc": "undefined",
+     "backend_config": "cpu:gloo,cuda:gloo",
+     "pg_size": 1,
+     "ranks": [
+      0
+     ]
+    },
+    {
+     "pg_name": "29",
+     "pg_desc": "undefined",
+     "backend_config": "cuda:nccl",
+     "pg_size": 1,
+     "ranks": [
+      0
+     ]
+    },
+    {
+     "pg_name": "30",
+     "pg_desc": "undefined",
+     "backend_config": "cpu:gloo,cuda:gloo",
+     "pg_size": 1,
+     "ranks": [
+      0
+     ]
+    },
+    {
+     "pg_name": "37",
+     "pg_desc": "undefined",
+     "backend_config": "cuda:nccl",
+     "pg_size": 4,
+     "ranks": [
+      0,
+      1,
+      2,
+      3
+     ]
+    },
+    {
+     "pg_name": "38",
+     "pg_desc": "undefined",
+     "backend_config": "cpu:gloo,cuda:gloo",
+     "pg_size": 4,
+     "ranks": [
+      0,
+      1,
+      2,
+      3
+     ]
+    }
+   ],
+   "nccl_version": "2.29.7"
+  },
+  "traceName": "/tmp/tmp6k8lgarm.json"
+ },
+ "categories": {
+  "user_annotation": 205,
+  "cpu_op": 82640,
+  "kernel": 309621,
+  "overhead": 42,
+  "cuda_runtime": 36522,
+  "cuda_driver": 9414,
+  "gpu_memcpy": 3578,
+  "gpu_user_annotation": 815,
+  "Trace": 1
+ },
+ "annotation_names": {
+  "execute_context_0(0)_generation_16(96)": 161,
+  "execute_context_0(0)_generation_16(95)": 4,
+  "execute_context_1(17)_generation_15(88)": 1,
+  "execute_context_3(40)_generation_13(77)": 1,
+  "execute_context_3(29)_generation_13(78)": 1,
+  "execute_context_1(6)_generation_15(88)": 1,
+  "execute_context_2(34)_generation_14(84)": 1,
+  "execute_context_2(12)_generation_14(79)": 1,
+  "execute_context_5(85)_generation_11(66)": 1,
+  "execute_context_5(30)_generation_11(65)": 1,
+  "execute_context_1(17)_generation_15(90)": 5,
+  "execute_context_1(6)_generation_15(89)": 2,
+  "execute_context_1(6)_generation_15(90)": 3,
+  "execute_context_0(0)_generation_15(90)": 1,
+  "execute_context_0(0)_generation_15(87)": 1,
+  "execute_context_0(0)_generation_12(69)": 1,
+  "execute_context_0(0)_generation_9(53)": 1,
+  "execute_context_0(0)_generation_8(45)": 1,
+  "execute_context_0(0)_generation_5(30)": 2,
+  "execute_context_0(0)_generation_5(29)": 1,
+  "execute_context_0(0)_generation_4(24)": 3,
+  "execute_context_0(0)_generation_4(23)": 1,
+  "execute_context_0(0)_generation_3(18)": 2,
+  "execute_context_0(0)_generation_3(17)": 1,
+  "execute_context_0(0)_generation_2(12)": 2,
+  "execute_context_0(0)_generation_2(11)": 1,
+  "execute_context_0(0)_generation_1(6)": 2,
+  "execute_context_0(0)_generation_1(5)": 1,
+  "execute_context_0(0)_generation_0(0)": 1
+ },
+ "window": {
+  "first_ts": 5220818676868.737,
+  "window_us": 14013751.161132812,
+  "launches": 249599,
+  "streams": 89
+ },
+ "decode_only": true,
+ "excluded": {
+  "kernels": 60022,
+  "sum_us": 4588684.728515625,
+  "min_requests": 16
+ },
+ "steps": {
+  "count": 165,
+  "source": "step annotations",
+  "decode": 165,
+  "mixed": 18,
+  "prefill_only": 1
+ },
+ "per_step": {
+  "window_ms": 84.93182521898675,
+  "busy_ms": 85.00624380326704,
+  "idle_ms": -0.07441858428030304,
+  "launches": 1512.7212121212121
+ },
+ "idle_share": -0.0008762155303789062,
+ "families": {
+  "L2 prefetch": {
+   "sum_ms": 11.461713612689394,
+   "owned_ms": 4.045405196496212,
+   "alone_ms": 0.01913158143939394,
+   "launches": 132.8060606060606
+  },
+  "MLA compressed KV": {
+   "sum_ms": 0.39612875236742423,
+   "owned_ms": 0.016375349195075755,
+   "alone_ms": 0.00021935961174242424,
+   "launches": 7.0
+  },
+  "MoE activation/other": {
+   "sum_ms": 1.5605258581912878,
+   "owned_ms": 0.6386846235795455,
+   "alone_ms": 0.24488384824810605,
+   "launches": 85.86666666666666
+  },
+  "MoE dispatch/combine": {
+   "sum_ms": 0.6290523082386363,
+   "owned_ms": 0.19732182173295454,
+   "alone_ms": 0.08974946732954546,
+   "launches": 85.86060606060606
+  },
+  "MoE grouped GEMM": {
+   "sum_ms": 55.36210670572917,
+   "owned_ms": 54.68898325047349,
+   "alone_ms": 53.4348306640625,
+   "launches": 85.86666666666666
+  },
+  "MoE routing": {
+   "sum_ms": 0.6228037227746211,
+   "owned_ms": 0.005099887547348484,
+   "alone_ms": 1.494436553030303e-05,
+   "launches": 42.92727272727273
+  },
+  "RoPE": {
+   "sum_ms": 0.47525078716856056,
+   "owned_ms": 0.0382421815814394,
+   "alone_ms": 0.00913619199810606,
+   "launches": 42.93333333333333
+  },
+  "aten/PyTorch": {
+   "sum_ms": 0.004318128551136364,
+   "owned_ms": 0.004318128551136364,
+   "alone_ms": 0.004318128551136364,
+   "launches": 2.981818181818182
+  },
+  "attention": {
+   "sum_ms": 3.706206238162879,
+   "owned_ms": 0.5342474491003788,
+   "alone_ms": 0.28451615175189393,
+   "launches": 94.81212121212121
+  },
+  "collectives": {
+   "sum_ms": 13.698189216382575,
+   "owned_ms": 12.28163768939394,
+   "alone_ms": 2.7612657019412876,
+   "launches": 144.9090909090909
+  },
+  "dense GEMM": {
+   "sum_ms": 11.854952521306817,
+   "owned_ms": 6.039500810842803,
+   "alone_ms": 2.841230285274621,
+   "launches": 380.41212121212124
+  },
+  "drafter (dspark)": {
+   "sum_ms": 0.26673702059659093,
+   "owned_ms": 0.2581734375,
+   "alone_ms": 0.25364897608901515,
+   "launches": 10.969696969696969
+  },
+  "engram": {
+   "sum_ms": 0.27975826822916666,
+   "owned_ms": 0.06359865648674243,
+   "alone_ms": 0.05165461647727272,
+   "launches": 5.0
+  },
+  "indexer other": {
+   "sum_ms": 0.03256750118371213,
+   "owned_ms": 0.0005201467803030303,
+   "alone_ms": 1.2026515151515151e-05,
+   "launches": 4.0
+  },
+  "indexer score": {
+   "sum_ms": 0.14294310487689393,
+   "owned_ms": 0.0039290660511363635,
+   "alone_ms": 0.0017454663825757575,
+   "launches": 7.987878787878788
+  },
+  "indexer top-k": {
+   "sum_ms": 0.11055516098484848,
+   "owned_ms": 0.0005721354166666666,
+   "alone_ms": 8.612097537878788e-05,
+   "launches": 12.987878787878788
+  },
+  "memcpy": {
+   "sum_ms": 0.016942915482954547,
+   "owned_ms": 0.004071951941287879,
+   "alone_ms": 0.004071951941287879,
+   "launches": 7.987878787878788
+  },
+  "mhc": {
+   "sum_ms": 9.204136754261365,
+   "owned_ms": 2.9207392696496215,
+   "alone_ms": 1.9591330965909093,
+   "launches": 259.58787878787876
+  },
+  "norm/cast": {
+   "sum_ms": 0.16496100852272727,
+   "owned_ms": 0.02152810724431818,
+   "alone_ms": 0.020194312263257574,
+   "launches": 4.9818181818181815
+  },
+  "sampling (logit bias)": {
+   "sum_ms": 0.005080812026515152,
+   "owned_ms": 0.005080812026515152,
+   "alone_ms": 0.005080812026515152,
+   "launches": 0.9939393939393939
+  },
+  "scheduler/metadata": {
+   "sum_ms": 0.35977584043560606,
+   "owned_ms": 0.18506872040719696,
+   "alone_ms": 0.13733294862689394,
+   "launches": 76.97575757575757
+  },
+  "speculative verification": {
+   "sum_ms": 0.36778519176136365,
+   "owned_ms": 0.36778519176136365,
+   "alone_ms": 0.36778519176136365,
+   "launches": 5.921212121212121
+  },
+  "vocabulary head": {
+   "sum_ms": 2.6857088008996213,
+   "owned_ms": 2.685359919507576,
+   "alone_ms": 2.6765251716382576,
+   "launches": 8.951515151515151
+  }
+ },
+ "kernels": [
+  {
+   "name": "moe_grouped_fp8_fp4_gemm_kernel",
+   "family": "MoE grouped GEMM",
+   "launches": 14168,
+   "sum_ms": 55.36210670572917,
+   "owned_ms": 54.68898325047349
+  },
+  {
+   "name": "oneshot_allreduce_kernel",
+   "family": "collectives",
+   "launches": 14496,
+   "sum_ms": 10.502359108664772,
+   "owned_ms": 9.951176248816287
+  },
+  {
+   "name": "gemm_mxfp8_kernel",
+   "family": "dense GEMM",
+   "launches": 35914,
+   "sum_ms": 6.719733605587121,
+   "owned_ms": 4.510177935606061
+  },
+  {
+   "name": "l2_prefetch_kernel",
+   "family": "L2 prefetch",
+   "launches": 21913,
+   "sum_ms": 11.461713612689394,
+   "owned_ms": 4.045405196496212
+  },
+  {
+   "name": "vocab_packed_projection_kernel",
+   "family": "vocabulary head",
+   "launches": 984,
+   "sum_ms": 2.5986013908617425,
+   "owned_ms": 2.5985916962594695
+  },
+  {
+   "name": "mhc_project_streams_kernel",
+   "family": "mhc",
+   "launches": 14168,
+   "sum_ms": 7.2695844637784095,
+   "owned_ms": 2.382551716382576
+  },
+  {
+   "name": "oneshot_allgather_kernel",
+   "family": "collectives",
+   "launches": 9257,
+   "sum_ms": 2.2781419507575755,
+   "owned_ms": 1.4127732836174243
+  },
+  {
+   "name": "ncclDevKernel_AllGather_RING_LL(ncclDevKernelArgsStorage<4096ul>)",
+   "family": "collectives",
+   "launches": 157,
+   "sum_ms": 0.9176881569602273,
+   "owned_ms": 0.9176881569602273
+  },
+  {
+   "name": "gemm_fp8w_bf16_partials_kernel",
+   "family": "dense GEMM",
+   "launches": 7084,
+   "sum_ms": 2.6025133463541663,
+   "owned_ms": 0.5551070845170455
+  },
+  {
+   "name": "mhc_finalize_sinkhorn_kernel",
+   "family": "mhc",
+   "launches": 14168,
+   "sum_ms": 0.9864181699810606,
+   "owned_ms": 0.5181809363162879
+  },
+  {
+   "name": "activation_swiglu_clamp_cast_kernel",
+   "family": "MoE activation/other",
+   "launches": 7083,
+   "sum_ms": 1.310078184185606,
+   "owned_ms": 0.3894948153409091
+  },
+  {
+   "name": "gemm_bf16_partials_kernel",
+   "family": "dense GEMM",
+   "launches": 9030,
+   "sum_ms": 0.9091754438920454,
+   "owned_ms": 0.3465648674242424
+  },
+  {
+   "name": "sparse_mla_kernel",
+   "family": "attention",
+   "launches": 7084,
+   "sum_ms": 2.5586482421874996,
+   "owned_ms": 0.3233900272253788
+  },
+  {
+   "name": "gemm_bf16_splitk_kernel",
+   "family": "dense GEMM",
+   "launches": 660,
+   "sum_ms": 0.3279821614583333,
+   "owned_ms": 0.2782824041193182
+  },
+  {
+   "name": "moe_swiglu_cast_kernel_kernel",
+   "family": "MoE activation/other",
+   "launches": 7085,
+   "sum_ms": 0.2504476740056818,
+   "owned_ms": 0.24918980823863637
+  },
+  {
+   "name": "gemm_mxfp8_rope_mxfp4_kernel",
+   "family": "dense GEMM",
+   "launches": 1318,
+   "sum_ms": 0.5626993607954546,
+   "owned_ms": 0.24045355705492424
+  },
+  {
+   "name": "collectives_rank_rows_kernel",
+   "family": "speculative verification",
+   "launches": 157,
+   "sum_ms": 0.23648033854166667,
+   "owned_ms": 0.23648033854166667
+  },
+  {
+   "name": "copy_logits_masked_kernel",
+   "family": "drafter (dspark)",
+   "launches": 164,
+   "sum_ms": 0.22726558948863634,
+   "owned_ms": 0.22726558948863634
+  },
+  {
+   "name": "moe_combine_kernel",
+   "family": "MoE dispatch/combine",
+   "launches": 7083,
+   "sum_ms": 0.18666012073863636,
+   "owned_ms": 0.18587020004734847
+  },
+  {
+   "name": "attention_front_kernel",
+   "family": "attention",
+   "launches": 7248,
+   "sum_ms": 1.0793911103219698,
+   "owned_ms": 0.14305688328598484
+  },
+  {
+   "name": "local_stats_kernel",
+   "family": "speculative verification",
+   "launches": 164,
+   "sum_ms": 0.10678070549242424,
+   "owned_ms": 0.10678070549242424
+  },
+  {
+   "name": "vocab_packed_markov_greedy_partials_kernel",
+   "family": "vocabulary head",
+   "launches": 164,
+   "sum_ms": 0.07254071969696971,
+   "owned_ms": 0.07220153290719697
+  },
+  {
+   "name": "gemm_splitk_reduce_cast_kernel",
+   "family": "dense GEMM",
+   "launches": 7084,
+   "sum_ms": 0.5463171579071969,
+   "owned_ms": 0.06686809303977273
+  },
+  {
+   "name": "metadata_builder_kernel",
+   "family": "scheduler/metadata",
+   "launches": 4617,
+   "sum_ms": 0.10551107954545455,
+   "owned_ms": 0.061903125
+  },
+  {
+   "name": "partial_argmax_kernel",
+   "family": "scheduler/metadata",
+   "launches": 656,
+   "sum_ms": 0.0465444306344697,
+   "owned_ms": 0.04651846590909091
+  },
+  {
+   "name": "gemm_mxfp8_partials_kernel",
+   "family": "dense GEMM",
+   "launches": 164,
+   "sum_ms": 0.038811020359848486,
+   "owned_ms": 0.03848204900568181
+  },
+  {
+   "name": "rope_kernel",
+   "family": "RoPE",
+   "launches": 7084,
+   "sum_ms": 0.47525078716856056,
+   "owned_ms": 0.0382421815814394
+  },
+  {
+   "name": "engram_post_gate_blocked_kernel",
+   "family": "engram",
+   "launches": 330,
+   "sum_ms": 0.24886408617424244,
+   "owned_ms": 0.0340956025094697
+  },
+  {
+   "name": "engram_rows_step_kernel",
+   "family": "engram",
+   "launches": 330,
+   "sum_ms": 0.023458706202651516,
+   "owned_ms": 0.022067578125
+  },
+  {
+   "name": "sink_candidates_kernel",
+   "family": "attention",
+   "launches": 164,
+   "sum_ms": 0.021884623579545456,
+   "owned_ms": 0.021884623579545456
+  },
+  {
+   "name": "vocab_packed_embedding_kernel",
+   "family": "vocabulary head",
+   "launches": 329,
+   "sum_ms": 0.014566690340909091,
+   "owned_ms": 0.014566690340909091
+  },
+  {
+   "name": "compress_kernel",
+   "family": "MLA compressed KV",
+   "launches": 660,
+   "sum_ms": 0.13701256510416668,
+   "owned_ms": 0.014038559422348485
+  },
+  {
+   "name": "mhc_post_collapse_norm_kernel",
+   "family": "mhc",
+   "launches": 164,
+   "sum_ms": 0.11682493489583334,
+   "owned_ms": 0.013893560606060607
+  },
+  {
+   "name": "context_inputs_kernel",
+   "family": "attention",
+   "launches": 164,
+   "sum_ms": 0.01351221590909091,
+   "owned_ms": 0.01314586884469697
+  },
+  {
+   "name": "gather_block_tables_kernel",
+   "family": "scheduler/metadata",
+   "launches": 165,
+   "sum_ms": 0.012639885179924242,
+   "owned_ms": 0.012639885179924242
+  },
+  {
+   "name": "resample_kernel",
+   "family": "speculative verification",
+   "launches": 164,
+   "sum_ms": 0.012194963304924242,
+   "owned_ms": 0.012194963304924242
+  },
+  {
+   "name": "moe_dispatch_kernel",
+   "family": "MoE dispatch/combine",
+   "launches": 7084,
+   "sum_ms": 0.4423921875,
+   "owned_ms": 0.01145162168560606
+  },
+  {
+   "name": "per_token_cast_kernel_kernel",
+   "family": "norm/cast",
+   "launches": 494,
+   "sum_ms": 0.09217614228219696,
+   "owned_ms": 0.01105243252840909
+  },
+  {
+   "name": "norm_forward_and_per_token_cast_kernel_kernel",
+   "family": "norm/cast",
+   "launches": 328,
+   "sum_ms": 0.07278486624053031,
+   "owned_ms": 0.010475674715909091
+  },
+  {
+   "name": "select_first_argmax_embed_top2_kernel",
+   "family": "scheduler/metadata",
+   "launches": 656,
+   "sum_ms": 0.009995679450757576,
+   "owned_ms": 0.009945265151515151
+  },
+  {
+   "name": "sink_flags_kernel",
+   "family": "attention",
+   "launches": 164,
+   "sum_ms": 0.009876213304924242,
+   "owned_ms": 0.009876213304924242
+  },
+  {
+   "name": "post_update_kernel",
+   "family": "scheduler/metadata",
+   "launches": 164,
+   "sum_ms": 0.009704764441287879,
+   "owned_ms": 0.009704764441287879
+  },
+  {
+   "name": "compute_slot_mappings_kernel",
+   "family": "scheduler/metadata",
+   "launches": 165,
+   "sum_ms": 0.009302136600378787,
+   "owned_ms": 0.009302136600378787
+  },
+  {
+   "name": "engram_hash_kernel",
+   "family": "engram",
+   "launches": 165,
+   "sum_ms": 0.007435475852272728,
+   "owned_ms": 0.007435475852272728
+  },
+  {
+   "name": "prepare_dflash_inputs_kernel",
+   "family": "attention",
+   "launches": 164,
+   "sum_ms": 0.0072904296875,
+   "owned_ms": 0.0072904296875
+  },
+  {
+   "name": "metadata_decode_kernel",
+   "family": "scheduler/metadata",
+   "launches": 2475,
+   "sum_ms": 0.09844782788825758,
+   "owned_ms": 0.006565713778409091
+  },
+  {
+   "name": "dspark_confidence_calibrate_kernel",
+   "family": "drafter (dspark)",
+   "launches": 164,
+   "sum_ms": 0.006478799715909091,
+   "owned_ms": 0.006478799715909091
+  },
+  {
+   "name": "sink_policy_kernel",
+   "family": "attention",
+   "launches": 164,
+   "sum_ms": 0.00627787050189394,
+   "owned_ms": 0.00627787050189394
+  },
+  {
+   "name": "router_partials_kernel",
+   "family": "MoE routing",
+   "launches": 7083,
+   "sum_ms": 0.6228037227746211,
+   "owned_ms": 0.005099887547348484
+  },
+  {
+   "name": "mask_dead_rows_kernel",
+   "family": "speculative verification",
+   "launches": 164,
+   "sum_ms": 0.005086683238636364,
+   "owned_ms": 0.005086683238636364
+  },
+  {
+   "name": "bias_kernel",
+   "family": "sampling (logit bias)",
+   "launches": 164,
+   "sum_ms": 0.005080812026515152,
+   "owned_ms": 0.005080812026515152
+  },
+  {
+   "name": "finish_packed_markov_top2_exact_kernel_kernel",
+   "family": "drafter (dspark)",
+   "launches": 164,
+   "sum_ms": 0.013357250236742424,
+   "owned_ms": 0.004927687026515151
+  },
+  {
+   "name": "finish_argmax_kernel",
+   "family": "scheduler/metadata",
+   "launches": 656,
+   "sum_ms": 0.004735783617424242,
+   "owned_ms": 0.004735008285984848
+  },
+  {
+   "name": "sink_merge_kernel",
+   "family": "attention",
+   "launches": 164,
+   "sum_ms": 0.004726100852272728,
+   "owned_ms": 0.004726100852272728
+  },
+  {
+   "name": "mhc_post_collapse_kernel",
+   "family": "mhc",
+   "launches": 164,
+   "sum_ms": 0.13619566761363638,
+   "owned_ms": 0.004693205492424243
+  },
+  {
+   "name": "sink_cut_kernel",
+   "family": "attention",
+   "launches": 328,
+   "sum_ms": 0.0045994318181818185,
+   "owned_ms": 0.0045994318181818185
+  },
+  {
+   "name": "ced_copy_rows_kernel",
+   "family": "scheduler/metadata",
+   "launches": 164,
+   "sum_ms": 0.004353420928030303,
+   "owned_ms": 0.004353420928030303
+  },
+  {
+   "name": "verify_kernel",
+   "family": "speculative verification",
+   "launches": 164,
+   "sum_ms": 0.004350680634469697,
+   "owned_ms": 0.004350680634469697
+  },
+  {
+   "name": "markov_anchor_embed_kernel",
+   "family": "drafter (dspark)",
+   "launches": 164,
+   "sum_ms": 0.00430915009469697,
+   "owned_ms": 0.004175130208333333
+  },
+  {
+   "name": "memcpy32_post",
+   "family": "memcpy",
+   "launches": 1318,
+   "sum_ms": 0.016942915482954547,
+   "owned_ms": 0.004071951941287879
+  },
+  {
+   "name": "indexer_score_kernel",
+   "family": "indexer score",
+   "launches": 1318,
+   "sum_ms": 0.14294310487689393,
+   "owned_ms": 0.0039290660511363635
+  },
+  {
+   "name": "gemm_splitk_reduce_kernel",
+   "family": "dense GEMM",
+   "launches": 1482,
+   "sum_ms": 0.1461921756628788,
+   "owned_ms": 0.0034069424715909087
+  },
+  {
+   "name": "ced_requests_kernel",
+   "family": "scheduler/metadata",
+   "launches": 165,
+   "sum_ms": 0.0034006865530303034,
+   "owned_ms": 0.0034006865530303034
+  },
+  {
+   "name": "scatter_rows_kernel",
+   "family": "scheduler/metadata",
+   "launches": 492,
+   "sum_ms": 0.003324739583333333,
+   "owned_ms": 0.003324739583333333
+  },
+  {
+   "name": "logits_rows_kernel",
+   "family": "scheduler/metadata",
+   "launches": 164,
+   "sum_ms": 0.003015376420454545,
+   "owned_ms": 0.003015376420454545
+  },
+  {
+   "name": "_accumulate_kernel",
+   "family": "scheduler/metadata",
+   "launches": 164,
+   "sum_ms": 0.002900248579545455,
+   "owned_ms": 0.002900248579545455
+  },
+  {
+   "name": "insert_kernel",
+   "family": "speculative verification",
+   "launches": 164,
+   "sum_ms": 0.002891820549242424,
+   "owned_ms": 0.002891820549242424
+  },
+  {
+   "name": "copy_match_kernel",
+   "family": "drafter (dspark)",
+   "launches": 164,
+   "sum_ms": 0.002884836647727273,
+   "owned_ms": 0.002884836647727273
+  },
+  {
+   "name": "copy_apply_kernel",
+   "family": "drafter (dspark)",
+   "launches": 164,
+   "sum_ms": 0.0025130445075757578,
+   "owned_ms": 0.0025130445075757578
+  },
+  {
+   "name": "compress_gather_partial_state_kernel",
+   "family": "MLA compressed KV",
+   "launches": 495,
+   "sum_ms": 0.2591161872632576,
+   "owned_ms": 0.002336789772727273
+  },
+  {
+   "name": "assign_draft_budget_kernel",
+   "family": "drafter (dspark)",
+   "launches": 165,
+   "sum_ms": 0.002184309895833333,
+   "owned_ms": 0.002184309895833333
+  },
+  {
+   "name": "adaptive_offsets_kernel",
+   "family": "drafter (dspark)",
+   "launches": 165,
+   "sum_ms": 0.002144253077651515,
+   "owned_ms": 0.002144253077651515
+  },
+  {
+   "name": "token_counts_kernel",
+   "family": "scheduler/metadata",
+   "launches": 164,
+   "sum_ms": 0.002022946259469697,
+   "owned_ms": 0.002022946259469697
+  },
+  {
+   "name": "combine_sampled_and_draft_tokens_kernel",
+   "family": "drafter (dspark)",
+   "launches": 165,
+   "sum_ms": 0.002017086884469697,
+   "owned_ms": 0.002017086884469697
+  },
+  {
+   "name": "copy_alloc_kernel",
+   "family": "drafter (dspark)",
+   "launches": 164,
+   "sum_ms": 0.0018111328124999998,
+   "owned_ms": 0.0018111328124999998
+  },
+  {
+   "name": "gather_lookback_kernel",
+   "family": "drafter (dspark)",
+   "launches": 165,
+   "sum_ms": 0.001754113399621212,
+   "owned_ms": 0.001754113399621212
+  },
+  {
+   "name": "prepare_pos_seq_lens_kernel",
+   "family": "scheduler/metadata",
+   "launches": 165,
+   "sum_ms": 0.0016420158617424243,
+   "owned_ms": 0.0016420158617424243
+  },
+  {
+   "name": "void at::native::vectorized_elementwise_kernel<4, at::native::BinaryFunctor<int, int, int, at::native::minimum_kernel_cuda(at::TensorIteratorBase&)::{lambda()#1}::operator()() const::{lambda()#3}::operator()() const::{lambda(int, int)#1}>, std::array<char*, 3ul> >(int, at::native::BinaryFunctor<int, int, int, at::native::minimum_kernel_cuda(at::TensorIteratorBase&)::{lambda()#1}::operator()() const::{lambda()#3}::operator()() const::{lambda(int, int)#1}>, std::array<char*, 3ul>)",
+   "family": "aten/PyTorch",
+   "launches": 164,
+   "sum_ms": 0.0014805516098484847,
+   "owned_ms": 0.0014805516098484847
+  },
+  {
+   "name": "void at::native::vectorized_elementwise_kernel<4, at::native::(anonymous namespace)::masked_fill_kernel(at::TensorIterator&, c10::Scalar const&)::{lambda()#1}::operator()() const::{lambda()#3}::operator()() const::{lambda(int, bool)#1}, std::array<char*, 3ul> >(int, at::native::(anonymous namespace)::masked_fill_kernel(at::TensorIterator&, c10::Scalar const&)::{lambda()#1}::operator()() const::{lambda()#3}::operator()() const::{lambda(int, bool)#1}, std::array<char*, 3ul>)",
+   "family": "aten/PyTorch",
+   "launches": 164,
+   "sum_ms": 0.0014773615056818182,
+   "owned_ms": 0.0014773615056818182
+  },
+  {
+   "name": "mhc_finalize_norm_kernel",
+   "family": "mhc",
+   "launches": 14168,
+   "sum_ms": 0.6951135179924243,
+   "owned_ms": 0.0014198508522727273
+  },
+  {
+   "name": "void at::native::elementwise_kernel<128, 4, at::native::gpu_kernel_impl_nocast<at::native::AUnaryFunctor<int, int, bool, at::native::(anonymous namespace)::CompareEqFunctor<int> > >(at::TensorIteratorBase&, at::native::AUnaryFunctor<int, int, bool, at::native::(anonymous namespace)::CompareEqFunctor<int> > const&)::{lambda(int)#1}>(int, at::native::gpu_kernel_impl_nocast<at::native::AUnaryFunctor<int, int, bool, at::native::(anonymous namespace)::CompareEqFunctor<int> > >(at::TensorIteratorBase&, at::native::AUnaryFunctor<int, int, bool, at::native::(anonymous namespace)::CompareEqFunctor<int> > const&)::{lambda(int)#1})",
+   "family": "aten/PyTorch",
+   "launches": 164,
+   "sum_ms": 0.0013602154356060605,
+   "owned_ms": 0.0013602154356060605
+  },
+  {
+   "name": "select_first_argmax_top2_kernel",
+   "family": "scheduler/metadata",
+   "launches": 164,
+   "sum_ms": 0.0010282315340909092,
+   "owned_ms": 0.0010282315340909092
+  },
+  {
+   "name": "apply_write_kernel",
+   "family": "scheduler/metadata",
+   "launches": 23,
+   "sum_ms": 0.0009328657670454546,
+   "owned_ms": 0.0009328657670454546
+  },
+  {
+   "name": "padding_rows_kernel",
+   "family": "scheduler/metadata",
+   "launches": 165,
+   "sum_ms": 0.0009166193181818182,
+   "owned_ms": 0.0009166193181818182
+  },
+  {
+   "name": "indexer_topk_segment_kernel",
+   "family": "indexer top-k",
+   "launches": 1483,
+   "sum_ms": 0.0829795868844697,
+   "owned_ms": 0.0005416785037878788
+  },
+  {
+   "name": "indexer_mxfp4_quantize_kernel",
+   "family": "indexer other",
+   "launches": 660,
+   "sum_ms": 0.03256750118371213,
+   "owned_ms": 0.0005201467803030303
+  },
+  {
+   "name": "gemm_bf16_kernel",
+   "family": "dense GEMM",
+   "launches": 32,
+   "sum_ms": 0.0015282492897727273,
+   "owned_ms": 0.00015787760416666665
+  },
+  {
+   "name": "metadata_pages_kernel",
+   "family": "scheduler/metadata",
+   "launches": 330,
+   "sum_ms": 0.016927633759469696,
+   "owned_ms": 0.00014214015151515152
+  },
+  {
+   "name": "metadata_mask_lengths_kernel",
+   "family": "scheduler/metadata",
+   "launches": 165,
+   "sum_ms": 0.003729290956439394,
+   "owned_ms": 7.506510416666667e-05
+  },
+  {
+   "name": "indexer_topk_merge_kernel",
+   "family": "indexer top-k",
+   "launches": 660,
+   "sum_ms": 0.027575574100378787,
+   "owned_ms": 3.045691287878788e-05
+  },
+  {
+   "name": "_refit_kernel",
+   "family": "drafter (dspark)",
+   "launches": 2,
+   "sum_ms": 1.7453835227272727e-05,
+   "owned_ms": 1.7453835227272727e-05
+  },
+  {
+   "name": "metadata_chunk_kernel",
+   "family": "scheduler/metadata",
+   "launches": 822,
+   "sum_ms": 0.018700177556818184,
+   "owned_ms": 0.0
+  }
+ ],
+ "gaps": [
+  {
+   "before": "moe_grouped_fp8_fp4_gemm_kernel",
+   "family": "MoE grouped GEMM",
+   "count": 12874,
+   "idle_ms": 0.03970710227272728,
+   "per_step": 78.02424242424243
+  },
+  {
+   "before": "scatter_rows_kernel",
+   "family": "scheduler/metadata",
+   "count": 492,
+   "idle_ms": 0.02263541074810606,
+   "per_step": 2.981818181818182
+  },
+  {
+   "before": "engram_hash_kernel",
+   "family": "engram",
+   "count": 165,
+   "idle_ms": 0.01958602627840909,
+   "per_step": 1.0
+  },
+  {
+   "before": "oneshot_allreduce_kernel",
+   "family": "collectives",
+   "count": 622,
+   "idle_ms": 0.016155894886363636,
+   "per_step": 3.7696969696969695
+  },
+  {
+   "before": "padding_rows_kernel",
+   "family": "scheduler/metadata",
+   "count": 165,
+   "idle_ms": 0.015603586647727272,
+   "per_step": 1.0
+  },
+  {
+   "before": "gemm_mxfp8_kernel",
+   "family": "dense GEMM",
+   "count": 71,
+   "idle_ms": 0.012239796401515152,
+   "per_step": 0.4303030303030303
+  },
+  {
+   "before": "assign_draft_budget_kernel",
+   "family": "drafter (dspark)",
+   "count": 165,
+   "idle_ms": 0.010365151515151515,
+   "per_step": 1.0
+  },
+  {
+   "before": "moe_swiglu_cast_kernel_kernel",
+   "family": "MoE activation/other",
+   "count": 4993,
+   "idle_ms": 0.005940648674242424,
+   "per_step": 30.26060606060606
+  },
+  {
+   "before": "memcpy32_post",
+   "family": "memcpy",
+   "count": 637,
+   "idle_ms": 0.00495390625,
+   "per_step": 3.860606060606061
+  },
+  {
+   "before": "void at::native::vectorized_elementwise_kernel<4, at::native::BinaryFunctor<int, int, int, at::native::minimum_kernel_cuda(at::TensorIteratorBase&)::{lambda()#1}::operator()() const::{lambda()#3}::operator()() const::{lambda(int, int)#1}>, std::array<char*, 3ul> >(int, at::native::BinaryFunctor<int, int, int, at::native::minimum_kernel_cuda(at::TensorIteratorBase&)::{lambda()#1}::operator()() const::{lambda()#3}::operator()() const::{lambda(int, int)#1}>, std::array<char*, 3ul>)",
+   "family": "aten/PyTorch",
+   "count": 164,
+   "idle_ms": 0.0042471472537878785,
+   "per_step": 0.9939393939393939
+  },
+  {
+   "before": "context_inputs_kernel",
+   "family": "attention",
+   "count": 164,
+   "idle_ms": 0.0032272017045454544,
+   "per_step": 0.9939393939393939
+  },
+  {
+   "before": "attention_front_kernel",
+   "family": "attention",
+   "count": 927,
+   "idle_ms": 0.0029551017992424243,
+   "per_step": 5.618181818181818
+  },
+  {
+   "before": "vocab_packed_projection_kernel",
+   "family": "vocabulary head",
+   "count": 804,
+   "idle_ms": 0.0029188802083333332,
+   "per_step": 4.872727272727273
+  },
+  {
+   "before": "dspark_confidence_calibrate_kernel",
+   "family": "drafter (dspark)",
+   "count": 164,
+   "idle_ms": 0.0027474964488636362,
+   "per_step": 0.9939393939393939
+  },
+  {
+   "before": "mhc_post_collapse_norm_kernel",
+   "family": "mhc",
+   "count": 164,
+   "idle_ms": 0.002439743134469697,
+   "per_step": 0.9939393939393939
+  },
+  {
+   "before": "void at::native::elementwise_kernel<128, 4, at::native::gpu_kernel_impl_nocast<at::native::AUnaryFunctor<int, int, bool, at::native::(anonymous namespace)::CompareEqFunctor<int> > >(at::TensorIteratorBase&, at::native::AUnaryFunctor<int, int, bool, at::native::(anonymous namespace)::CompareEqFunctor<int> > const&)::{lambda(int)#1}>(int, at::native::gpu_kernel_impl_nocast<at::native::AUnaryFunctor<int, int, bool, at::native::(anonymous namespace)::CompareEqFunctor<int> > >(at::TensorIteratorBase&, at::native::AUnaryFunctor<int, int, bool, at::native::(anonymous namespace)::CompareEqFunctor<int> > const&)::{lambda(int)#1})",
+   "family": "aten/PyTorch",
+   "count": 164,
+   "idle_ms": 0.0022361919981060607,
+   "per_step": 0.9939393939393939
+  },
+  {
+   "before": "sink_cut_kernel",
+   "family": "attention",
+   "count": 328,
+   "idle_ms": 0.0021324159564393937,
+   "per_step": 1.9878787878787878
+  },
+  {
+   "before": "oneshot_allgather_kernel",
+   "family": "collectives",
+   "count": 1232,
+   "idle_ms": 0.0020759765625000003,
+   "per_step": 7.466666666666667
+  },
+  {
+   "before": "finish_argmax_kernel",
+   "family": "scheduler/metadata",
+   "count": 656,
+   "idle_ms": 0.001811410984848485,
+   "per_step": 3.9757575757575756
+  },
+  {
+   "before": "compute_slot_mappings_kernel",
+   "family": "scheduler/metadata",
+   "count": 165,
+   "idle_ms": 0.0013614879261363638,
+   "per_step": 1.0
+  },
+  {
+   "before": "mask_dead_rows_kernel",
+   "family": "speculative verification",
+   "count": 164,
+   "idle_ms": 0.0012445312500000002,
+   "per_step": 0.9939393939393939
+  },
+  {
+   "before": "sink_candidates_kernel",
+   "family": "attention",
+   "count": 164,
+   "idle_ms": 0.0012297821969696969,
+   "per_step": 0.9939393939393939
+  },
+  {
+   "before": "verify_kernel",
+   "family": "speculative verification",
+   "count": 164,
+   "idle_ms": 0.0011610736268939394,
+   "per_step": 0.9939393939393939
+  },
+  {
+   "before": "l2_prefetch_kernel",
+   "family": "L2 prefetch",
+   "count": 260,
+   "idle_ms": 0.0011447798295454545,
+   "per_step": 1.5757575757575757
+  },
+  {
+   "before": "prepare_pos_seq_lens_kernel",
+   "family": "scheduler/metadata",
+   "count": 165,
+   "idle_ms": 0.0011361742424242426,
+   "per_step": 1.0
+  },
+  {
+   "before": "logits_rows_kernel",
+   "family": "scheduler/metadata",
+   "count": 164,
+   "idle_ms": 0.0011335700757575758,
+   "per_step": 0.9939393939393939
+  },
+  {
+   "before": "resample_kernel",
+   "family": "speculative verification",
+   "count": 164,
+   "idle_ms": 0.0011318892045454544,
+   "per_step": 0.9939393939393939
+  },
+  {
+   "before": "insert_kernel",
+   "family": "speculative verification",
+   "count": 164,
+   "idle_ms": 0.0011266157670454546,
+   "per_step": 0.9939393939393939
+  },
+  {
+   "before": "copy_logits_masked_kernel",
+   "family": "drafter (dspark)",
+   "count": 164,
+   "idle_ms": 0.0011236919981060607,
+   "per_step": 0.9939393939393939
+  },
+  {
+   "before": "sink_policy_kernel",
+   "family": "attention",
+   "count": 164,
+   "idle_ms": 0.0011008049242424243,
+   "per_step": 0.9939393939393939
+  },
+  {
+   "before": "bias_kernel",
+   "family": "sampling (logit bias)",
+   "count": 164,
+   "idle_ms": 0.0010994969223484849,
+   "per_step": 0.9939393939393939
+  },
+  {
+   "before": "ced_copy_rows_kernel",
+   "family": "scheduler/metadata",
+   "count": 164,
+   "idle_ms": 0.0010970703125000002,
+   "per_step": 0.9939393939393939
+  },
+  {
+   "before": "collectives_rank_rows_kernel",
+   "family": "speculative verification",
+   "count": 157,
+   "idle_ms": 0.0010786872632575757,
+   "per_step": 0.9515151515151515
+  },
+  {
+   "before": "gather_block_tables_kernel",
+   "family": "scheduler/metadata",
+   "count": 165,
+   "idle_ms": 0.000941400331439394,
+   "per_step": 1.0
+  },
+  {
+   "before": "sink_merge_kernel",
+   "family": "attention",
+   "count": 164,
+   "idle_ms": 0.0009303385416666667,
+   "per_step": 0.9939393939393939
+  },
+  {
+   "before": "_accumulate_kernel",
+   "family": "scheduler/metadata",
+   "count": 164,
+   "idle_ms": 0.0009132279829545454,
+   "per_step": 0.9939393939393939
+  },
+  {
+   "before": "combine_sampled_and_draft_tokens_kernel",
+   "family": "drafter (dspark)",
+   "count": 165,
+   "idle_ms": 0.0009011186079545454,
+   "per_step": 1.0
+  },
+  {
+   "before": "gather_lookback_kernel",
+   "family": "drafter (dspark)",
+   "count": 165,
+   "idle_ms": 0.000843744081439394,
+   "per_step": 1.0
+  },
+  {
+   "before": "vocab_packed_embedding_kernel",
+   "family": "vocabulary head",
+   "count": 48,
+   "idle_ms": 0.0007619554924242425,
+   "per_step": 0.2909090909090909
+  },
+  {
+   "before": "partial_argmax_kernel",
+   "family": "scheduler/metadata",
+   "count": 655,
+   "idle_ms": 0.0006059895833333333,
+   "per_step": 3.9696969696969697
+  },
+  {
+   "before": "copy_match_kernel",
+   "family": "drafter (dspark)",
+   "count": 164,
+   "idle_ms": 0.0005909268465909091,
+   "per_step": 0.9939393939393939
+  },
+  {
+   "before": "post_update_kernel",
+   "family": "scheduler/metadata",
+   "count": 164,
+   "idle_ms": 0.0005697798295454545,
+   "per_step": 0.9939393939393939
+  },
+  {
+   "before": "copy_alloc_kernel",
+   "family": "drafter (dspark)",
+   "count": 164,
+   "idle_ms": 0.0005677497632575757,
+   "per_step": 0.9939393939393939
+  },
+  {
+   "before": "select_first_argmax_embed_top2_kernel",
+   "family": "scheduler/metadata",
+   "count": 650,
+   "idle_ms": 0.0004869791666666667,
+   "per_step": 3.9393939393939394
+  },
+  {
+   "before": "adaptive_offsets_kernel",
+   "family": "drafter (dspark)",
+   "count": 165,
+   "idle_ms": 0.00046583806818181815,
+   "per_step": 1.0
+  },
+  {
+   "before": "local_stats_kernel",
+   "family": "speculative verification",
+   "count": 164,
+   "idle_ms": 0.0003686848958333334,
+   "per_step": 0.9939393939393939
+  },
+  {
+   "before": "token_counts_kernel",
+   "family": "scheduler/metadata",
+   "count": 164,
+   "idle_ms": 0.000348538115530303,
+   "per_step": 0.9939393939393939
+  },
+  {
+   "before": "void at::native::vectorized_elementwise_kernel<4, at::native::(anonymous namespace)::masked_fill_kernel(at::TensorIterator&, c10::Scalar const&)::{lambda()#1}::operator()() const::{lambda()#3}::operator()() const::{lambda(int, bool)#1}, std::array<char*, 3ul> >(int, at::native::(anonymous namespace)::masked_fill_kernel(at::TensorIterator&, c10::Scalar const&)::{lambda()#1}::operator()() const::{lambda()#3}::operator()() const::{lambda(int, bool)#1}, std::array<char*, 3ul>)",
+   "family": "aten/PyTorch",
+   "count": 164,
+   "idle_ms": 0.00034024621212121214,
+   "per_step": 0.9939393939393939
+  },
+  {
+   "before": "ncclDevKernel_AllGather_RING_LL(ncclDevKernelArgsStorage<4096ul>)",
+   "family": "collectives",
+   "count": 157,
+   "idle_ms": 0.0003184303977272727,
+   "per_step": 0.9515151515151515
+  },
+  {
+   "before": "copy_apply_kernel",
+   "family": "drafter (dspark)",
+   "count": 164,
+   "idle_ms": 0.0003115116003787879,
+   "per_step": 0.9939393939393939
+  },
+  {
+   "before": "sink_flags_kernel",
+   "family": "attention",
+   "count": 164,
+   "idle_ms": 0.00030757575757575753,
+   "per_step": 0.9939393939393939
+  },
+  {
+   "before": "metadata_builder_kernel",
+   "family": "scheduler/metadata",
+   "count": 223,
+   "idle_ms": 0.0002870383522727273,
+   "per_step": 1.3515151515151516
+  },
+  {
+   "before": "ced_requests_kernel",
+   "family": "scheduler/metadata",
+   "count": 164,
+   "idle_ms": 0.00016483783143939393,
+   "per_step": 0.9939393939393939
+  },
+  {
+   "before": "prepare_dflash_inputs_kernel",
+   "family": "attention",
+   "count": 101,
+   "idle_ms": 0.00013224431818181816,
+   "per_step": 0.6121212121212121
+  },
+  {
+   "before": "select_first_argmax_top2_kernel",
+   "family": "scheduler/metadata",
+   "count": 164,
+   "idle_ms": 0.00011893939393939394,
+   "per_step": 0.9939393939393939
+  },
+  {
+   "before": "norm_forward_and_per_token_cast_kernel_kernel",
+   "family": "norm/cast",
+   "count": 164,
+   "idle_ms": 0.00011208570075757577,
+   "per_step": 0.9939393939393939
+  },
+  {
+   "before": "mhc_project_streams_kernel",
+   "family": "mhc",
+   "count": 35,
+   "idle_ms": 7.465080492424242e-05,
+   "per_step": 0.21212121212121213
+  },
+  {
+   "before": "apply_write_kernel",
+   "family": "scheduler/metadata",
+   "count": 23,
+   "idle_ms": 4.264914772727273e-05,
+   "per_step": 0.1393939393939394
+  },
+  {
+   "before": "gemm_splitk_reduce_kernel",
+   "family": "dense GEMM",
+   "count": 4,
+   "idle_ms": 3.3931107954545454e-05,
+   "per_step": 0.024242424242424242
+  },
+  {
+   "before": "engram_rows_step_kernel",
+   "family": "engram",
+   "count": 14,
+   "idle_ms": 3.335700757575757e-05,
+   "per_step": 0.08484848484848485
+  },
+  {
+   "before": "per_token_cast_kernel_kernel",
+   "family": "norm/cast",
+   "count": 33,
+   "idle_ms": 3.278882575757576e-05,
+   "per_step": 0.2
+  },
+  {
+   "before": "rope_kernel",
+   "family": "RoPE",
+   "count": 37,
+   "idle_ms": 3.238636363636364e-05,
+   "per_step": 0.22424242424242424
+  },
+  {
+   "before": "mhc_finalize_sinkhorn_kernel",
+   "family": "mhc",
+   "count": 4,
+   "idle_ms": 2.637310606060606e-05,
+   "per_step": 0.024242424242424242
+  },
+  {
+   "before": "activation_swiglu_clamp_cast_kernel",
+   "family": "MoE activation/other",
+   "count": 1,
+   "idle_ms": 1.318655303030303e-05,
+   "per_step": 0.006060606060606061
+  },
+  {
+   "before": "gemm_splitk_reduce_cast_kernel",
+   "family": "dense GEMM",
+   "count": 1,
+   "idle_ms": 1.0274621212121213e-05,
+   "per_step": 0.006060606060606061
+  },
+  {
+   "before": "_refit_kernel",
+   "family": "drafter (dspark)",
+   "count": 2,
+   "idle_ms": 6.5991950757575756e-06,
+   "per_step": 0.012121212121212121
+  },
+  {
+   "before": "compress_kernel",
+   "family": "MLA compressed KV",
+   "count": 8,
+   "idle_ms": 6.007339015151515e-06,
+   "per_step": 0.048484848484848485
+  },
+  {
+   "before": "moe_combine_kernel",
+   "family": "MoE dispatch/combine",
+   "count": 1,
+   "idle_ms": 2.130681818181818e-06,
+   "per_step": 0.006060606060606061
+  }
+ ],
+ "memcpy": {
+  "count": 3578,
+  "sum_ms": 0.040902876420454544
+ }
+}
