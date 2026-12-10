@@ -488,6 +488,15 @@ def _swiglu_case(rows, intermediate, num_experts, topk, block_M=32):
     return layout, h.bfloat16().contiguous()
 
 
+def _live_layout_mask(layout, block_M: int) -> torch.Tensor:
+    """Boolean mask of live layout rows without reading unused tail tiles."""
+    order = layout["order"]
+    used = int(layout["num_tiles"].item()) * block_M
+    mask = torch.zeros(order.shape[0], dtype=torch.bool, device=order.device)
+    mask[:used] = order[:used] >= 0
+    return mask
+
+
 def _swiglu_outputs(layout_rows, intermediate):
     out = torch.zeros(
         (layout_rows, intermediate), dtype=torch.float8_e4m3fn, device=DEVICE
@@ -509,7 +518,7 @@ def test_moe_swiglu_cast_equals_tile_kernels(
     TP3's 768 columns a rank, decode and prefill sizes), and a NaN gate value reaches
     its row's output in both."""
     layout, h = _swiglu_case(rows, intermediate, num_experts, topk)
-    live = layout["order"] >= 0
+    live = _live_layout_mask(layout, 32)
     ours, theirs = (
         moe_swiglu_cast(intermediate, 32, LIMIT),
         _tile_kernels_swiglu(intermediate, num_experts, 32),
@@ -662,7 +671,7 @@ def test_moe_swiglu_cast_prefill_tiles_equal_tile_kernels(
     and scales still equal TileKernels' kernel over the same layout."""
     try:
         layout, h = _swiglu_case(rows, intermediate, num_experts, topk, block_M=block_M)
-        live = layout["order"] >= 0
+        live = _live_layout_mask(layout, block_M)
         ours = moe_swiglu_cast(intermediate, block_M, LIMIT)
         theirs = _tile_kernels_swiglu(intermediate, num_experts, block_M)
         a, a_sf = _swiglu_outputs(h.shape[0], intermediate)
@@ -746,7 +755,7 @@ def test_coded_scales_give_the_uncoded_gemm_bits(rows, n, k, gather):
         xq, x_words, tiles, *extra, tile_codes(codes, block_N), row_base, order,
         tile_expert, out2,
     )  # fmt: skip
-    live = order >= 0
+    live = _live_layout_mask(layout, 32)
     assert torch.equal(out1[live].view(torch.int16), out2[live].view(torch.int16))
 
 
@@ -842,7 +851,7 @@ def test_narrow_and_wide_codes_give_the_uncoded_gemm_bits(rows, n, k, gather):
         tile_expert,
         out_mixed,
     )
-    live = order >= 0
+    live = _live_layout_mask(layout, 32)
     assert torch.equal(
         out_plain[live].view(torch.int16), out_mixed[live].view(torch.int16)
     )
@@ -943,7 +952,8 @@ def test_routed_moe_pdl_preloads_before_wait():
         assert down_src.index("Narrow[") < wait_pos
         assert "__syncwarp()" in down_src
         assert "cp_async_gs(" not in down_src
-        assert "cp_async_wait<" not in down_src
+        assert "cp_async_wait<" in down_src
+        assert "mbarrier_cp_async_arrive" not in down_src
 
     swiglu_src = moe_swiglu_cast(768, 16, LIMIT).get_kernel_source()
     wait_pos = swiglu_src.index("cudaGridDependencySynchronize()")

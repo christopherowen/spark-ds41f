@@ -46,7 +46,6 @@ import math
 import tilelang
 import tilelang.language as T
 import torch
-from tilelang.language.builtin import cp_async_barrier_noinc
 
 from spark_ds41.tilelang import pdl, prepare
 
@@ -882,6 +881,11 @@ __device__ __forceinline__ void __tl_fused_swiglu_epilogue(
     const unsigned int biased_exp = ((bits - 1u) >> 23) + 1u;
     if (lane == 0) {
       C_sf[out_row * (int64_t)hsf_width + sf_col] = (unsigned char)biased_exp;
+      if (c_col + 32 == inter) {
+        for (int pad_s = sf_col + 1; pad_s < hsf_width; ++pad_s) {
+          C_sf[out_row * (int64_t)hsf_width + pad_s] = 0;
+        }
+      }
     }
     const float sf_inv = __uint_as_float((254u - biased_exp) << 23);
     C[out_row * (int64_t)inter + c_col] = (fp8_e4_t)(val * sf_inv);
@@ -996,7 +1000,7 @@ def _grouped_fp8_fp4_gemm(
     )
 
     @T.macro
-    def tma_weight_tile(B, B_shared, loaded, expert, bx, ko, s):
+    def tma_weight_tile(B, B_shared, loaded, expert, bx, tx, ko, s):
         """Issue one full-K TMA weight tile load into stage s."""
         tile = (expert * n_blocks + bx) * k_full + ko
         T.tma_copy(
@@ -1005,18 +1009,16 @@ def _grouped_fp8_fp4_gemm(
             barrier=loaded[s],
             eviction_policy=eviction_policy,
         )
+        if tx < 32:
+            T.barrier_arrive(loaded[s])
 
     @T.macro
-    def load_weight_tile(B, BT, SFB, B_shared, SFB_shared, loaded, expert, bx,
-                         tx, ko, s, SFB8, SFC8, Narrow_flag=None, code_base=None,
-                         max_ko=-1):  # fmt: skip
-        """Stage s <- K block ko weight tile and expert scale words/codes."""
+    def load_weight_cp_async(BT, SFB, B_shared, SFB_shared, expert, bx, tx, ko,
+                             s, SFB8, SFC8, Narrow_flag=None, code_base=None,
+                             max_ko=-1):  # fmt: skip
+        """Stage s <- K block ko tail weight bytes (if any) and scale words/codes."""
         always_full = (max_ko >= 0) and (max_ko < k_full)
-        if always_full:
-            tma_weight_tile(B, B_shared, loaded, expert, bx, ko, s)
-        else:
-            if ko < k_full:
-                tma_weight_tile(B, B_shared, loaded, expert, bx, ko, s)
+        if not always_full:
             # The tail exists at trace time (BT); its block is chosen on device.
             if BT is not None:  # noqa: SIM102
                 if ko == k_full:
@@ -1077,6 +1079,22 @@ def _grouped_fp8_fp4_gemm(
                     )
 
     @T.macro
+    def load_weight_tile(B, BT, SFB, B_shared, SFB_shared, loaded, expert, bx,
+                         tx, ko, s, SFB8, SFC8, Narrow_flag=None, code_base=None,
+                         max_ko=-1):  # fmt: skip
+        """Stage s <- K block ko weight tile and expert scale words/codes."""
+        always_full = (max_ko >= 0) and (max_ko < k_full)
+        if always_full:
+            tma_weight_tile(B, B_shared, loaded, expert, bx, tx, ko, s)
+        else:
+            if ko < k_full:
+                tma_weight_tile(B, B_shared, loaded, expert, bx, tx, ko, s)
+        load_weight_cp_async(
+            BT, SFB, B_shared, SFB_shared, expert, bx, tx, ko, s, SFB8, SFC8,
+            Narrow_flag, code_base, max_ko,
+        )
+
+    @T.macro
     def load_act_tile(A, SFA, A_shared, SFA_shared, a_row, sfa_row, loaded,
                       tx, ko, s, max_ko=-1):  # fmt: skip
         """Stage s <- K block ko gathered activation rows/scales and commit barrier."""
@@ -1115,9 +1133,10 @@ def _grouped_fp8_fp4_gemm(
                     1,
                     sfa_row[c] >= 0,
                 )
-        # The arrival waits for this thread's copies to land, so the wait on
-        # loaded[s] publishes every thread's copies and codes across the CTA.
-        cp_async_barrier_noinc(loaded[s])
+        # Commit this stage's cp.async copies into a FIFO async group; TMA
+        # uses loaded[s] separately so mbarrier.expect_tx never shares phases
+        # with cp.async.mbarrier.arrive.noinc.
+        T.ptx_commit_group()
 
     @T.macro
     def load_k_tile(A, SFA, B, BT, SFB, SFB8, SFC8, A_shared, B_shared,
@@ -1189,7 +1208,22 @@ def _grouped_fp8_fp4_gemm(
                         loaded, expert, bx, tx, nxt, nxt_s, Narrow_flag,
                         code_base, max_nxt,
                     )
-        T.barrier_wait(loaded[s], phase)
+        if max_ko < k_full:
+            T.barrier_wait(loaded[s], phase)
+        else:
+            if ko < k_full:
+                T.barrier_wait(loaded[s], phase)
+        if do_load:
+            if max_nxt < k_blocks:
+                T.ptx_wait_group(stages - 1)
+            else:
+                if nxt < k_blocks:
+                    T.ptx_wait_group(stages - 1)
+                else:
+                    T.ptx_wait_group(k_blocks - 1 - max_ko)
+        else:
+            T.ptx_wait_group(k_blocks - 1 - max_ko)
+        T.sync_threads()
         if coded_scales:
             # Every thread expands its own rows: the stage's barrier waited for
             # every thread's copies. A narrow expert's row is one byte of four
@@ -1345,25 +1379,33 @@ def _grouped_fp8_fp4_gemm(
             # keeps empty CTAs free of barrier initialization and synchronization,
             # while the barrier-init sync publishes rows_shared in one barrier.
             with T.sblock("gemm"):
-                loaded = T.alloc_barrier([threads] * stages)
+                loaded = T.alloc_barrier([32] * stages)
                 sf_dest = SFC_shared if coded_scales else SFB_shared
 
                 T.clear(C_local)
                 if not gather:
-                    # Down weights and scale codes depend only on metadata loaded above,
-                    # so stage their first K block before stalling on SwiGLU's PDL signal.
+                    # Down weights and scale codes depend only on metadata loaded above:
+                    # preload every stage's TMA weight tile and stage 0's cp.async scales
+                    # before stalling on SwiGLU's PDL signal, keeping stages 1..stages-2
+                    # cp.async copies aligned with their own commit_group() after wait.
                     for p in T.unroll(stages - 1):
                         if p < k_blocks:
-                            if narrow_codes:
-                                load_weight_tile(
-                                    B, BT, SFB, B_shared, sf_dest, loaded, expert,
-                                    bx, tx, p, p, SFB8, SFC8, Narrow_flag,
-                                    code_base, p,
-                                )
-                            else:
-                                load_weight_tile(
-                                    B, BT, SFB, B_shared, sf_dest, loaded, expert,
-                                    bx, tx, p, p, SFB, SFB_shared, max_ko=p,
+                            if p == 0:
+                                if narrow_codes:
+                                    load_weight_tile(
+                                        B, BT, SFB, B_shared, sf_dest, loaded,
+                                        expert, bx, tx, p, p, SFB8, SFC8,
+                                        Narrow_flag, code_base, p,
+                                    )
+                                else:
+                                    load_weight_tile(
+                                        B, BT, SFB, B_shared, sf_dest, loaded,
+                                        expert, bx, tx, p, p, SFB, SFB_shared,
+                                        max_ko=p,
+                                    )
+                            elif p < k_full:
+                                tma_weight_tile(
+                                    B, B_shared, loaded, expert, bx, tx, p, p
                                 )
                     if trigger_after_loop:
                         pdl.wait()
@@ -1377,6 +1419,18 @@ def _grouped_fp8_fp4_gemm(
                         sfa_row[c] = rows_shared[T.min(c * threads + tx, block_M - 1)]
                     for p in T.unroll(stages - 1):
                         if p < k_blocks:
+                            if p > 0:
+                                if narrow_codes:
+                                    load_weight_cp_async(
+                                        BT, SFB, B_shared, sf_dest, expert, bx,
+                                        tx, p, p, SFB8, SFC8, Narrow_flag,
+                                        code_base, p,
+                                    )
+                                else:
+                                    load_weight_cp_async(
+                                        BT, SFB, B_shared, sf_dest, expert, bx,
+                                        tx, p, p, SFB, SFB_shared, max_ko=p,
+                                    )
                             load_act_tile(
                                 A, SFA, A_shared, SFA_shared, a_row, sfa_row,
                                 loaded, tx, p, p, p,
@@ -1827,7 +1881,9 @@ def moe_swiglu_cast(
     threads = warp * warps
     reduce_rounds = (SF_BLOCK // vec).bit_length() - 1
     sf_lanes = SF_BLOCK // vec
+    sf_blocks = intermediate // SF_BLOCK
     sf_width = 4 * scale_words(intermediate)
+    sf_pad = sf_width - sf_blocks
     tiles = T.dynamic("tiles")
     rows = tiles * block_M
 
@@ -1877,6 +1933,9 @@ def moe_swiglu_cast(
         sf, sf_inv = get_sf_and_inv(amax[0], out_config)
         if (tid % warp) % sf_lanes == 0:
             OutSF[row, col // SF_BLOCK] = sf
+        if sf_pad > 0:
+            if tid < sf_pad:
+                OutSF[row, sf_blocks + tid] = T.uint8(0)
         for j in T.vectorized(vec):
             x[j] *= sf_inv
         for j in T.vectorized(vec):

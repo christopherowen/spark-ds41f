@@ -547,6 +547,14 @@ def get_per_token_cast_kernel_cuda(
     out_sf_stride = T.dynamic("out_sf_stride")
     x_sf_shape = get_sf_shape((num_tokens, hidden), in_config)
     sf_shape = get_sf_shape((num_tokens, hidden), out_config)
+    total_sf_groups = ceil_div(hidden, num_per_channels)
+    sf_pad = (
+        sf_shape[1] - total_sf_groups
+        if out_config.use_packed_ue8m0
+        and not out_config.use_tma_aligned_col_major_sf
+        and not out_config.sf_col_pack
+        else 0
+    )
 
     def x_layout_fn(i: int, j: int):
         idx = i * block_k + j
@@ -649,6 +657,10 @@ def get_per_token_cast_kernel_cuda(
                     m_idx = pid_token * block_m + i
                     k_idx = pid_hidden * num_groups + j
                     store_sf(out_sf, sf, m_idx, k_idx, out_config)
+                    if sf_pad > 0:
+                        if k_idx == total_sf_groups - 1:
+                            for p in T.unroll(sf_pad):
+                                out_sf[m_idx, total_sf_groups + p] = T.uint8(0)
                     sf_inv_fragment[i, j] = sf_inv
 
                 if not sf_only:
@@ -719,6 +731,10 @@ def get_per_token_cast_kernel_cuda(
                         m_idx = pid_token * block_m + i
                         k_idx = pid_hidden * num_groups + j
                         store_sf(out_sf, sf, m_idx, k_idx, out_config)
+                        if sf_pad > 0:
+                            if k_idx == total_sf_groups - 1:
+                                for p in T.unroll(sf_pad):
+                                    out_sf[m_idx, total_sf_groups + p] = T.uint8(0)
                         sf_inv_fragment[i, j] = sf_inv
 
                 if not sf_only:

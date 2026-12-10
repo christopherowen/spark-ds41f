@@ -115,7 +115,9 @@ def test_vocab_parallel_pairs_borrows_workspace_scratch(monkeypatch):
     monkeypatch.setattr(
         gv,
         "tensor_model_parallel_all_gather",
-        lambda t, dim=-1: t.repeat(1, 4),
+        lambda t, dim=-1: torch.cat(
+            [t[:, :2], torch.zeros_like(t[:, 2:])], dim=-1
+        ).repeat(1, 4),
     )
 
     pairs_tp1_a = vocab_parallel_pairs(logits, 32320, 0, 1)

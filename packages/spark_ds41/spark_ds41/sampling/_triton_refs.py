@@ -10,15 +10,152 @@ lazily via ``__getattr__`` for unit tests and kernel benchmarks.
 import torch
 from torch._inductor.runtime.triton_helpers import libdevice
 
-from vllm.triton_utils import HAS_TRITON, tl, triton
+from vllm.triton_utils import HAS_TRITON, tl, tldevice, triton
 PROMPT_CHECKPOINT_SLOT = 0
 RESPONSE_CHECKPOINT_SLOT = 1
 INSTRUCTION_CHECKPOINT_SLOT = 2
 PREFILL_TAIL_CHECKPOINT_SLOT = 3
-from spark_ds41.sampling.gumbel import (
-    gumbel_block_argmax,
-    gumbel_noised_scores,
-)
+
+_TL_RAND_MIN = tl.constexpr(4.6566127342e-10) if HAS_TRITON else 4.6566127342e-10
+_DRAFT_NOISE_SALT = tl.constexpr(1 << 30) if HAS_TRITON else (1 << 30)
+
+
+@triton.jit
+def tl_rand64(seed, offset, includes_zero: tl.constexpr):
+    lo, hi, _, _ = tl.randint4x(seed, offset)
+    lo = lo.to(tl.uint32, bitcast=True).to(tl.uint64)
+    hi = hi.to(tl.uint32, bitcast=True).to(tl.uint64)
+    r = (hi << 32) | lo
+    scale = 5.421010862427522170037e-20
+    u = r.to(tl.float64) * scale
+    if not includes_zero:
+        u = tl.maximum(u, 2.2250738585072014e-308)
+    return u
+
+
+@triton.jit
+def tl_rand32(seed, offset, includes_zero: tl.constexpr):
+    u = tl.rand(seed, offset)
+    if not includes_zero:
+        u = tl.maximum(u, _TL_RAND_MIN)
+    return u
+
+
+@triton.jit
+def spec_step_seed(seed, step):
+    """Mix a speculative step into the high bits of a request seed."""
+    return seed ^ (tl.cast(step, tl.int64) << 32)
+
+
+@triton.jit
+def gumbel_noised_argmax(
+    logits,
+    keys,
+    mask,
+    seed,
+    pos,
+    temp,
+    IS_DRAFTING: tl.constexpr,
+    USE_FP64: tl.constexpr,
+    APPLY_TEMPERATURE: tl.constexpr = True,
+):
+    logits = gumbel_noised_scores(
+        logits,
+        keys,
+        mask,
+        seed,
+        pos,
+        temp,
+        IS_DRAFTING=IS_DRAFTING,
+        USE_FP64=USE_FP64,
+        APPLY_TEMPERATURE=APPLY_TEMPERATURE,
+    )
+    return tl.max(logits, axis=0, return_indices=True)
+
+
+@triton.jit
+def gumbel_noised_scores(
+    logits,
+    keys,
+    mask,
+    seed,
+    pos,
+    temp,
+    IS_DRAFTING: tl.constexpr,
+    USE_FP64: tl.constexpr,
+    APPLY_TEMPERATURE: tl.constexpr = True,
+):
+    if temp != 0.0 and APPLY_TEMPERATURE:
+        logits = logits / temp
+    if USE_FP64:
+        logits = logits.to(tl.float64)
+    if temp != 0.0:
+        if IS_DRAFTING:
+            pos = pos + _DRAFT_NOISE_SALT
+        gumbel_seed = tl.randint(seed, pos)
+        if USE_FP64:
+            u = tl_rand64(gumbel_seed, keys, includes_zero=False)
+            gumbel_noise = -tl.log(-tl.log(u))
+        else:
+            u = tl_rand32(gumbel_seed, keys, includes_zero=False)
+            gumbel_noise = -tl.log(-tldevice.log1p(-u))
+        logits = tl.where(mask, logits + gumbel_noise, float("-inf"))
+    return logits
+
+
+@triton.jit
+def gumbel_block_argmax(
+    logits,
+    block,
+    mask,
+    token_idx,
+    expanded_idx_mapping_ptr,
+    temp_ptr,
+    seeds_ptr,
+    pos_ptr,
+    logits_cache_ptr,
+    logits_cache_stride_0,
+    logits_cache_stride_1,
+    logits_cache_col_ptr,
+    vocab_size,
+    IS_DRAFTING: tl.constexpr,
+    APPLY_TEMPERATURE: tl.constexpr,
+    USE_FP64: tl.constexpr,
+    PER_TOKEN_COL: tl.constexpr = False,
+):
+    req_state_idx = tl.load(expanded_idx_mapping_ptr + token_idx).to(tl.int64)
+    is_valid_req = req_state_idx >= 0
+    temp = tl.load(temp_ptr + req_state_idx, mask=is_valid_req, other=0.0).to(
+        tl.float32
+    )
+    if logits_cache_ptr is not None:
+        if PER_TOKEN_COL:
+            col = tl.load(logits_cache_col_ptr + token_idx)
+        else:
+            col = tl.load(logits_cache_col_ptr)
+        tl.store(
+            logits_cache_ptr
+            + req_state_idx * logits_cache_stride_0
+            + col * logits_cache_stride_1
+            + block,
+            logits,
+            mask=mask & is_valid_req,
+        )
+    seed = tl.load(seeds_ptr + req_state_idx, mask=is_valid_req, other=0)
+    pos = tl.load(pos_ptr + token_idx)
+    if logits_cache_ptr is not None:
+        seed = spec_step_seed(seed, col)
+    return gumbel_noised_argmax(
+        logits,
+        block,
+        mask,
+        seed,
+        pos,
+        temp,
+        IS_DRAFTING=IS_DRAFTING,
+        USE_FP64=USE_FP64,
+        APPLY_TEMPERATURE=APPLY_TEMPERATURE,
+    )
 
 _PROMPT_CHECKPOINT_SLOT = (
     tl.constexpr(PROMPT_CHECKPOINT_SLOT) if HAS_TRITON else PROMPT_CHECKPOINT_SLOT

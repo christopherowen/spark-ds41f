@@ -76,6 +76,12 @@ def swiglu_clamp_cast_kernel(n: int, limit: float, threads: int = 128):
     per_block = threads * _VEC
     sf_width = 4 * scale_words(n)
 
+    sf_blocks = n // 32
+    sf_pad = sf_width - sf_blocks
+    tail_idle = (n % per_block != 0) and (
+        (per_block - (n % per_block)) // _VEC >= sf_pad
+    )
+
     @T.prim_func
     def activation_swiglu_clamp_cast(
         X: T.Tensor((M, 2 * n), T.bfloat16),
@@ -104,6 +110,12 @@ def swiglu_clamp_cast_kernel(n: int, limit: float, threads: int = 128):
                     u = T.if_then_else(u < -limit, T.float32(-limit), u)
                     out[v] = T.Cast(T.bfloat16, g / (1.0 + T.exp(-g)) * u)
                 cast_block_mxfp8(out, xq, _VEC, Yq, Ysf, by, col)
+            elif sf_pad > 0 and tail_idle:
+                if col < n + sf_pad * _VEC:
+                    Ysf[by, sf_blocks + (col - n) // _VEC] = T.uint8(0)
+            if sf_pad > 0 and not tail_idle:
+                if bx == 0 and T.get_thread_binding() < sf_pad:
+                    Ysf[by, sf_blocks + T.get_thread_binding()] = T.uint8(0)
 
     return activation_swiglu_clamp_cast
 

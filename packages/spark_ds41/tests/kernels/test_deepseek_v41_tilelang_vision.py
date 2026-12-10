@@ -1271,6 +1271,8 @@ def test_tp_sharding_weight_padding_and_data_parallel_override(real):
 
     with torch.device(DEVICE):
         arena_model = _ArenaTower()
+    for param in arena_model.parameters():
+        param.data.fill_(NAN)
     arena = bind_weight_arena(arena_model, torch.device(DEVICE), order13_sponge=False)
     assert arena is not None
     arena_start = arena.data_ptr()

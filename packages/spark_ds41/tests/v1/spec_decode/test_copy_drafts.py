@@ -1062,7 +1062,11 @@ def test_async_alloc_ring_wrap_with_two_inflight_outputs_and_busy_copy_stream():
     for step in range(12):
         assert len(pending) < 2
         for i, req in enumerate(("a", "b")):
-            _set_history(states, req, repeated if (step + i) % 2 == 0 else unique)
+            toks = list(map(int, repeated if (step + i) % 2 == 0 else unique))
+            slot = states.req_id_to_index[req]
+            states.all_token_ids.stage_write(slot, 0, toks)
+            states.total_len.stage_write_elem(slot, len(toks))
+        states.apply_staged_writes()
         drafter.prepare_alloc(idx, one, zero, None)
         async_output = AsyncOutput(
             ModelRunnerOutput(["a", "b"]),
