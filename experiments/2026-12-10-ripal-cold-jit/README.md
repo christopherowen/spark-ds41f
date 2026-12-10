@@ -43,4 +43,40 @@ ssh dgx1 'cd ~/projects/spark-ds41f && setsid -f scripts/lab.py run --keep-open 
 
 ## Runs
 
-Pending.
+`spark-ds41f:1209` (the release's image, `sha256:49905d5c…`) at tp4-ring, dgx1-dgx4, lab window
+`dgx1-1796939447`, 2026-12-10, nodes at `33d4355ca56`. Decode is RIPAL's aggregate decode tok/s;
+draft and accepted tokens are per draft step, from the engine's `/metrics` deltas over the run.
+
+| boot | run | decode C1 / C2 / C4 | score | draft / accepted per step | flags |
+| --- | --- | --- | --- | --- | --- |
+| cold: ready +1,050.8 s, 3,663 kernel files compiled on every node | `cold-1` | 94.7 / 144.9 / 210.5 | 2,376.1 | 2.12 / 1.48 | 0 |
+| | `cold-2` | 95.0 / 143.1 / 199.1 | 2,349.9 | 2.13 / 1.49 | 1 |
+| repeat: ready +72.1 s, nothing compiled | `cold-again-1` | 94.1 / 145.7 / 205.9 | 2,339.5 | 2.15 / 1.50 | 3 |
+| | `cold-again-2` | 95.2 / 141.3 / 209.3 | 2,368.0 | 2.13 / 1.50 | 2 |
+
+The warm runs of `experiments/2026-12-10-ripal-copy-drafts` read 93.5-96.1 / 140.6-150.1 /
+202.2-217.1, with 2.13-2.17 draft and 1.50-1.53 accepted tokens per step. The cold boot took as
+long as the report's first boot (+1,067 s).
+
+Truncated submissions (fewer than 90% of the expected words, `finish_reason: tool_calls`), the
+class the report calls word corruption: 3 at C=1, 1 at C=2 and 3 at C=4 over the four runs. Each
+ends as the report's do: a word broken mid-token or a stray `?`, then the string and the call
+close normally.
+
+## Conclusion
+
+A fresh compile does not reproduce the report's slowdown. Every level of every run, on the
+compiling boot and on the boot that loads its kernels, reads the release's warm numbers, and
+the verifier drafts and accepts as many tokens a step as on warm boots. Compiling during the boot
+does not skew adaptive verification either: the compiling boot drafts as the repeat boot does.
+
+The report's 1209 decode (64.5-65.7 / 80.4-82.4 / 95.5-100.7) is therefore not the release's
+kernels as a fresh site compiles them. Its aggregate barely grows with streams (65 to 100 tok/s
+from C=1 to C=4, against 95 to 210 here), which points at something serial on that site. What
+would separate it there: the engine's `vllm:spec_decode_num_*` counters across a RIPAL run (as
+`ripal_arm.py` records them), GPU clocks and throttle reasons during the C=4 level, and per-thread
+CPU of `VLLM::EngineCore`, `VLLM::Worker_TP` and `sparknet-proxy`, which `cpu_affinity.py` pins
+to CPUs 17, 18 and 19.
+
+The `jit-cold-20261210` caches (`/cache/spark-ds41f/jit-cold-20261210/` on every node) serve no
+profile and can be removed.
