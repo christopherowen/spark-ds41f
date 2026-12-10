@@ -1,4 +1,4 @@
-# RealMark RIPAL on tp4-ring 1209: copy drafts on and off
+# RealMark RIPAL on tp4-ring 1209: copy-draft cap 31 against 16
 
 ## Question
 
@@ -16,24 +16,32 @@ Our recorded 1209 tp4-ring references already rule out two explanations:
   sends no temperature) matches 1126 at c1, c8 and c16, draft acceptance included
   (`manifests/suites/2026-12-09-spark-ds41f-1209-tp4-sampled`).
 
-What RIPAL loads and our suites do not is copy drafts. `copy_drafts_max_drafts: 31` is new
-on tp4-ring in 1209 (1126 had no copy drafts there), and RIPAL's tasks copy and transform
-records out of a long history, the text copy drafts propose from. A copy step verifies up
-to 32 rows a request. At temperature 1 a long copied draft is rejected early, so those
+What RIPAL loads and our suites do not is copy drafts. tp4-ring raised
+`copy_drafts_max_drafts` from the engine default 16 (what 1126 ran: its sampled reference
+drafts out to position 15) to 31 in 1209, and RIPAL's tasks copy and transform records out
+of a long history, the text copy drafts propose from. A copy step verifies up to 32 rows a
+request. At temperature 1 a long copied draft is rejected early, so those
 rows are mostly wasted, more so with more streams. The sink sampler also leaves its output
 ring on exactly those steps (`sampled_width + 1 <= 32` fails at 31 drafts,
 `packages/spark_ds41/spark_ds41/sampling/gpu_sink.py`), a suspect for the corruption.
 
 ## Variable
 
-One: `copy_drafts_max_drafts` 31 (as released) against absent (copy drafts off, as 1126
-ran). Everything else is the released tp4-ring profile, `adaptive_verification_c1_concave`
-included.
+One: `copy_drafts_max_drafts` 31 (as released) against absent, which is the engine default
+16, the cap 1126 ran. Everything else is the released tp4-ring profile,
+`adaptive_verification_c1_concave` included.
+
+Copy drafts cannot be turned off on this profile. `SpeculativeConfig` builds a
+`CopyDraftsConfig` whenever the method is DSpark with adaptive verification and greedy
+drafts, with `max_drafts` defaulting to 16 (`vllm/config/speculative.py` in the image).
+The arm file is named `no-copy` and its first run is labelled `no-copy` because the spec
+was written on the opposite assumption; the counters show the truth (drafts out to
+position 15, none beyond).
 
 - `tp4-1209.json`: `config/cluster.json` at `tp4-ring`, unchanged.
-- `tp4-1209-no-copy.json`: the same with `speculative.copy_drafts_max_drafts` removed. Its
-  resolved `--speculative-config` differs from the released one only by the missing
-  `"copy_drafts_max_drafts":31`. It names a verbatim copy of the release's
+- `tp4-1209-no-copy.json` (cap 16): the same with `speculative.copy_drafts_max_drafts`
+  removed. Its resolved `--speculative-config` differs from the released one only by the
+  missing `"copy_drafts_max_drafts":31`. It names a verbatim copy of the release's
   `upstreams.lock.json`, so doctor compares it with no qualified profile instead of
   refusing the deliberate difference as drift (the first start of the run did, before any
   boot).
@@ -66,8 +74,20 @@ ssh dgx1 'cd ~/projects/spark-ds41f && setsid -f scripts/lab.py run \
   > results/private/lab/ripal-copy-drafts-ab.log 2>&1 < /dev/null'
 ```
 
-Arms in order: released, no-copy, released again, no-copy again (a boot and a repeat
-boot each).
+Arms in order: released (cap 31), cap 16 (labelled `no-copy`), cap 31 again, cap 16 again
+(a boot and a repeat boot each).
+
+Corruption flags are rare (the report counted 6, 0 and 1 in three runs), so
+`ripal-copy-drafts-repeats.json` boots each arm once more and runs RIPAL three times at the
+default temperature and once at temperature 0 on that boot. Greedy decoding at temperature
+0 should never truncate or mangle a submission; a flag there would be an engine fault
+rather than sampling.
+
+```sh
+ssh dgx1 'cd ~/projects/spark-ds41f && setsid -f scripts/lab.py run \
+  experiments/2026-12-10-ripal-copy-drafts/ripal-copy-drafts-repeats.json \
+  > results/private/lab/ripal-copy-drafts-repeats.log 2>&1 < /dev/null'
+```
 
 ## Runs
 

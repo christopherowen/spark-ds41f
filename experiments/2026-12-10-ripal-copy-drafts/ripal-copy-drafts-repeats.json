@@ -1,0 +1,76 @@
+{
+  "experiment": "experiments/2026-12-10-ripal-copy-drafts",
+  "run": "ripal-copy-drafts-repeats",
+  "jobs": [
+    {
+      "kind": "sync"
+    },
+    {
+      "kind": "measure",
+      "bench": false,
+      "bracket": false,
+      "extras": [
+        [
+          "ripal_arm.py",
+          [
+            "--ripal",
+            "~/spark-lab/inputs/realmark-bf2ea3a/ripal.py",
+            "--out-dir",
+            "results/private/realmark/{run}",
+            "--label",
+            "{label}-1"
+          ],
+          "ripal-1"
+        ],
+        [
+          "ripal_arm.py",
+          [
+            "--ripal",
+            "~/spark-lab/inputs/realmark-bf2ea3a/ripal.py",
+            "--out-dir",
+            "results/private/realmark/{run}",
+            "--label",
+            "{label}-2"
+          ],
+          "ripal-2"
+        ],
+        [
+          "ripal_arm.py",
+          [
+            "--ripal",
+            "~/spark-lab/inputs/realmark-bf2ea3a/ripal.py",
+            "--out-dir",
+            "results/private/realmark/{run}",
+            "--label",
+            "{label}-3"
+          ],
+          "ripal-3"
+        ],
+        [
+          "ripal_arm.py",
+          [
+            "--ripal",
+            "~/spark-lab/inputs/realmark-bf2ea3a/ripal.py",
+            "--out-dir",
+            "results/private/realmark/{run}",
+            "--label",
+            "{label}",
+            "--temperature",
+            "0"
+          ],
+          "ripal-t0"
+        ]
+      ],
+      "arms": [
+        {
+          "config": "tp4-1209.json",
+          "label": "cap31-r"
+        },
+        {
+          "config": "tp4-1209-no-copy.json",
+          "label": "cap16-r"
+        }
+      ]
+    }
+  ]
+}
