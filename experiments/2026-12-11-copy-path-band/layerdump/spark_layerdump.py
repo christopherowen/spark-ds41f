@@ -14,6 +14,11 @@ positions of the single-request steps to record (comma-separated).
   to the k-th step record at that position. (The forward may run after the next step's
   ``prepare_attn``, so a per-step flag would be stale.)
 
+- For layers 0 and 1 it also wraps ``_cache_context_kv`` (the eager-segment SWA write
+  of breakable graphs): it compares the records left at the live slots with a fresh
+  encoding of the same kv rows ("write" lines), and after the layer's attention it
+  lists the rows whose records changed since the write ("clobbered").
+
 Lines go to ``/cache/layerdump/rank0.jsonl``. For the copy-path-band experiment only.
 """
 
@@ -131,12 +136,122 @@ def _on_layer(layer, positions, output):
         record["topk"] = torch.sort(topk[:n], dim=1).values.tolist()
     if record["layer"] in (0, 1):
         record["swa"] = _swa_records(layer, n, pos0)
+        record["clobbered"] = _clobbered(layer, n)
     if record["layer"] == 0:
         ids = STATE.get("input_ids")
         if ids is not None:
             record["ids_now"] = ids[:n].tolist()
             record["pos_now"] = STATE["positions"][:n].tolist()
     _write(record)
+
+
+def _layer_pages(layer):
+    import torch
+
+    pages = layer.swa_cache_layer.kv_cache.view(torch.uint8)
+    if pages.dim() > 2:
+        pages = pages.flatten(1)
+    return pages, int(layer.swa_cache_layer.block_size)
+
+
+def _slot_bytes(layer, slots):
+    import torch
+
+    pages, ps = _layer_pages(layer)
+    lanes = torch.arange(528, device=pages.device)
+    safe = slots.long().clamp(min=0)
+    return pages[(safe // ps).unsqueeze(1), ((safe % ps) * 528).unsqueeze(1) + lanes]
+
+
+def _live_slots(layer, n):
+    from vllm.forward_context import get_forward_context
+
+    meta = get_forward_context().attn_metadata
+    swa = layer._query_metadata(meta[layer.swa_cache_layer.prefix])
+    return swa.slot_mapping[:n].clone()
+
+
+@_guard
+def _before_write_checked(layer, kv, positions, box):
+    import torch
+
+    if kv is None or positions is None or getattr(layer, "is_draft", False):
+        return
+    if int(getattr(layer, "layer_id", -1)) not in (0, 1):
+        return
+    if _rank() != 0 or torch.cuda.is_current_stream_capturing():
+        return
+    n = int(kv.shape[0])
+    if n == 0 or n > 64:
+        return
+    torch.cuda.synchronize()
+    pos0 = int(positions[0].item())
+    if pos0 not in POS0:
+        return
+    box.append({"n": n, "pos0": pos0, "kv": kv[:n].clone(), "pos": positions[:n].clone()})
+
+
+def _before_write(layer, kv, positions):
+    box = []
+    _before_write_checked(layer, kv, positions, box)
+    return box[0] if box else None
+
+
+@_guard
+def _after_write(layer, before):
+    """Compare the records the write left at the live slots with a fresh encoding of
+    the same kv rows, and keep them for the post-attention comparison."""
+    import torch
+    from spark_ds41.tilelang.cache_writer import write_cache
+
+    torch.cuda.synchronize()
+    n, kv, pos = before["n"], before["kv"], before["pos"]
+    slots = _live_slots(layer, n)
+    actual = _slot_bytes(layer, slots).clone()
+    _, ps = _layer_pages(layer)
+    rotated = layer._rope(kv.clone(), pos, "kv")
+    scratch = torch.zeros(((n + ps - 1) // ps + 1, ps * 528), dtype=torch.uint8, device=kv.device)
+    write_cache(rotated, scratch, torch.arange(n, dtype=torch.int32, device=kv.device), page_size=ps, cache_kind="swa")
+    torch.cuda.synchronize()
+    fresh = scratch.flatten()[: n * 528].view(n, 528)
+    mismatch = (actual != fresh).any(dim=1).nonzero().flatten().tolist()
+    lid = int(layer.layer_id)
+    seen = STATE.setdefault("wseen", {})
+    occurrence = seen.get((before["pos0"], lid), 0)
+    seen[(before["pos0"], lid)] = occurrence + 1
+    STATE.setdefault("written", {})[lid] = (slots, actual)
+    proj = STATE["proj"].get(512)
+    if proj is None:
+        gen = torch.Generator(device="cpu").manual_seed(1234)
+        proj = torch.randn((512, 8), generator=gen).to(kv.device)
+        STATE["proj"][512] = proj
+    kvf = kv.float()
+    _write({
+        "kind": "write",
+        "pos0": before["pos0"],
+        "occurrence": occurrence,
+        "layer": lid,
+        "rows": n,
+        "slots": slots.tolist(),
+        "write_mismatch": mismatch,
+        "kv_norm": kvf.norm(dim=1).tolist(),
+        "kv_proj": (kvf @ proj).tolist(),
+        "pos": pos.tolist(),
+    })
+
+
+def _clobbered(layer, n):
+    """Rows whose records changed between this layer's write and the end of its attention."""
+    import torch
+
+    written = STATE.get("written", {}).pop(int(getattr(layer, "layer_id", -1)), None)
+    if written is None:
+        return None
+    slots, actual = written
+    if slots.shape[0] != n:
+        return None
+    now = _slot_bytes(layer, slots)
+    return (now != actual).any(dim=1).nonzero().flatten().tolist()
 
 
 def _swa_records(layer, n, pos0):
@@ -214,7 +329,17 @@ def _patch_attention(module):
         return result
 
     cls.forward_mqa = eager_break_during_capture(forward_mqa)
-    print("spark_layerdump: forward_mqa wrapped", file=sys.stderr, flush=True)
+    write_inner = cls._cache_context_kv.__wrapped__
+
+    def _cache_context_kv(self, kv, positions):
+        before = _before_write(self, kv, positions)
+        result = write_inner(self, kv, positions)
+        if before is not None:
+            _after_write(self, before)
+        return result
+
+    cls._cache_context_kv = eager_break_during_capture(_cache_context_kv)
+    print("spark_layerdump: forward_mqa and _cache_context_kv wrapped", file=sys.stderr, flush=True)
 
 
 TARGETS = {
