@@ -104,6 +104,17 @@ docker run --rm --gpus all --entrypoint sh -v ~/spark-lab/nan-origin:/nw \
 docker exec spark-ds41f touch /cache/nanwatch/inject     # on dgx2
 ```
 
+```sh
+# cache-mode smoke test, one GPU
+docker run --rm --gpus all --entrypoint sh -v <checkout>/experiments/2026-12-11-nan-origin/nanwatch:/nw:ro \
+  -v /tmp/c/smoke:/out -e SPARK_NANWATCH=1 -e SPARK_NANWATCH_EVERY=4 -e SPARK_NANWATCH_CACHE=1 \
+  -e SPARK_NANWATCH_INJECT_LAYER=99 spark-ds41f:1209 -c 'cd /tmp && python3 -I /nw/smoke_cache.py /out/cache'
+# prefill GEMM repeat test, one GPU per node (TileLang cache: a copy of the node's)
+docker run --rm --gpus all --entrypoint sh -v <checkout>/experiments/2026-12-11-nan-origin:/exp:ro \
+  -v /tmp/c/gemm:/g -e TILELANG_CACHE_DIR=/g/tilelang -e XDG_CACHE_HOME=/g/xdg -e CUDA_CACHE_PATH=/g/nv \
+  spark-ds41f:1209 -c 'cd /tmp && python3 -I /exp/gemmrace/gemm_repeat.py /g/out.json [--repeats 3000 --rows 1000,4096 --noise]'
+```
+
 The hunt runs RIPAL (realmark `bf2ea3a`, `experiments/2026-12-10-ripal-c4-verification/ripal_arm.py`,
 its default C=1/2/4 schedule at the recipe's temperature, plain model name) in a loop on the watch
 arm, and after each run copies every node's watch file and counts the engine's quarantine lines.
@@ -267,6 +278,46 @@ Read from the 1209 container's `spark_ds41` and compared with the `candidate-82-
 Next: a cache-write watch (every writer into the caches, at every forward, prefill included),
 which catches a bad write whether or not a decode row ever reads it, and a repeat-and-compare
 test of 1209's prefill `mxfp8_gemm` at the deployment's projection shapes.
+
+### Prefill GEMM repeat test (`gemmrace/gemm_repeat.py`, `75eac701b20`)
+
+Lab window `dgx1-1796998171` (opened 14:09 UTC), engine stopped on all four nodes
+(`cluster stop --apply`), one container per node in the 1209 image with a copy of the node's
+TileLang cache. At each TP4 prefill shape of the block-32 FP8 projections (fused Q-A/KV
+1792 x 5120, Q-B 8192 x 1280, indexer Q-B 4096 x 1280, WO-B 5120 x 2048 and 5120 x 1024, shared
+gate/up 1152 x 5120, DSpark context KV 512 x 5120 split-K, DSpark main projection 1280 x 15360),
+the kernel as 1209 serves it runs back to back against a reference: the same `_mxfp8_gemm`
+compiled in the same image with `TL_ENABLE_ASYNC_COPY=False`, as candidate-82 builds it. The
+generated CUDA differs as intended: the served build stages its scale words with
+`tl::cp_async_gs` onto the TMA mbarriers (2 per kernel), the reference with plain stores (0);
+both compile cold in under 2 s, so neither came from the other's cache entry.
+
+| pass | runs per shape and row count | rows | side stream | nodes | served runs | differing | non-finite |
+| --- | ---: | --- | --- | --- | ---: | ---: | ---: |
+| 1 | 300 | 65, 1000, 4096 | none | dgx1-4 | 28,800 | 0 | 0 |
+| 2 | 3,000 | 1000, 4096 | 512 MiB `mul_` per GEMM | dgx1, dgx3 | 96,000 | 0 | 0 |
+| 2 | 3,000 | 1000, 4096 | none | dgx2, dgx4 | 96,000 | 0 | 0 |
+
+The reference repeated bit-identically too. In isolation, and with a competing memory stream,
+1209's prefill GEMM gave the reference's bits on every one of 220,800 runs: the race candidate-82
+removed did not show at these shapes. It is not ruled out under serving's own concurrency (PDL
+chains, the aux stream, collectives), but nothing here points at it.
+
+### Hunt on 1209 with the cache-write watch (`tp4-1209-nanwatch-cache.json`, `75eac701b20`)
+
+The smoke tests passed first on dgx1's GPU in the 1209 image: shallow (`L2.attn_out` first),
+deep (`L2.kv_lat` first) and `smoke_cache.py` (padding ignored under graph replay; a NaN only in
+layer 3's compressor latent found at `L3.c_lat` and `L3.ikey` row 1 in the injected step; a
+sequence-parallel rank's rows reported by global row: `L1.proj` row 10, `L0.c_val`, `L0.c_lat`
+and `L0.ikey` row 12).
+
+Same driver (`drive2.sh dgx1-1796998171 4 <arm> hunt-1209-cache`), cap four hours. Booted at
+14:20 UTC (85 s). Every rank loads the front, compressor and index-key checks, none disabled.
+The first beat (step 4,128) shows cache checks at all 40 target layers with nothing skipped:
+`proj` at every layer, `c_val` and `c_lat` at the compressor layers, `ikey` at the index
+sources (layer 20: `proj` 1.9, `c_val` 4.8, `c_lat` 7.2, `ikey` 2.4).
+
+(In progress.)
 
 ## Conclusion
 
