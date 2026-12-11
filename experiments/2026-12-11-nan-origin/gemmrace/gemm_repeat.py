@@ -12,7 +12,9 @@ non-finite values that differ from the reference. Run it in each image:
 
 Same inputs, same arithmetic: the two kernels differ only in how scales reach shared
 memory, so any difference is the race. Each kernel's generated CUDA is fingerprinted
-(cp.async count) to show the two builds really differ.
+(``tl::cp_async_gs`` scale copies) to show the two builds really differ. With
+``--noise`` a side stream streams a 512 MiB buffer through memory beside every GEMM, to
+vary the timing the race would need.
 """
 
 import argparse
@@ -63,7 +65,7 @@ def cp_async_count(kernel):
         src = kernel.get_kernel_source()
     except Exception as exc:  # fingerprint only
         return f"unavailable: {exc!r}"
-    return src.count("cp.async")
+    return src.count("cp_async_gs")
 
 
 def main():
@@ -73,12 +75,21 @@ def main():
     ap.add_argument("--ref-repeats", type=int, default=30)
     ap.add_argument("--shapes", default=",".join(SHAPES))
     ap.add_argument("--rows", default="65,1000,4096")
+    ap.add_argument("--noise", action="store_true")
     args = ap.parse_args()
+    noise_stream = torch.cuda.Stream() if args.noise else None
+    noise_buf = (torch.ones(128 * 1024 * 1024, dtype=torch.float32, device=DEVICE)
+                 if args.noise else None)
+
+    def noise():
+        if noise_stream is not None:
+            with torch.cuda.stream(noise_stream):
+                noise_buf.mul_(1.0)
     rows_list = [int(r) for r in args.rows.split(",")]
     fixed_jit = tilelang.jit(
         pass_configs={tilelang.PassConfigKey.TL_ENABLE_ASYNC_COPY: False}
     )(G._mxfp8_gemm)
-    report = {"device": torch.cuda.get_device_name(), "repeats": args.repeats,
+    report = {"device": torch.cuda.get_device_name(), "repeats": args.repeats, "noise": args.noise,
               "ref_repeats": args.ref_repeats, "results": []}
     for name in args.shapes.split(","):
         n, k, layout = SHAPES[name]
@@ -115,6 +126,7 @@ def main():
             ref_rows = torch.zeros(args.ref_repeats, dtype=torch.int64, device=DEVICE)
             t0 = time.time()
             for i in range(args.repeats):
+                noise()
                 served(xq[:rows], w, words[:rows], weight_sf, out)
                 ne = out.view(torch.int16) != ref.view(torch.int16)
                 served_rows[i] = ne.any(dim=1).sum()
