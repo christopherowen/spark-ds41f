@@ -29,6 +29,12 @@ Injection (to prove the watch): with ``SPARK_NANWATCH_INJECT_LAYER=L``, rank
 ``SPARK_NANWATCH_INJECT_RANK`` (default 0) sets row 0 of layer L's attention output to
 NaN in the one step after it finds ``/cache/nanwatch/inject`` (and removes the file).
 
+Deep mode: with ``SPARK_NANWATCH_DEEP=1`` each watched attention layer adds four
+checkpoints between its input and its output, in computation order: the q and kv
+latents the fused front returns (``_front``: normalized, kv rotated, before the SWA
+record is written), q as it enters the attention core (``forward_mqa``) and the core's
+output before ``o_proj``. The step ring then also records ``query_start_loc``.
+
 Containment (for releases before candidate-82): with ``SPARK_NANWATCH_CONTAIN=1`` the
 scheduler's quarantine stores its error as ``RequestError(code="numerical_corruption")``
 instead of a plain string, as candidate-82's ``3463700407d`` does, so the API server
@@ -53,9 +59,20 @@ INJECT_LAYER = int(os.environ.get("SPARK_NANWATCH_INJECT_LAYER", "-1"))
 INJECT_RANK = int(os.environ.get("SPARK_NANWATCH_INJECT_RANK", "0"))
 INJECT_FILE = os.path.join(OUT_DIR, "inject")
 CONTAIN = os.environ.get("SPARK_NANWATCH_CONTAIN") == "1"
+DEEP = os.environ.get("SPARK_NANWATCH_DEEP") == "1"
 
 MAX_LAYERS = 64
-KINDS = ("pre_res", "attn_out", "ffn_in", "ffn_out", "out_res")
+KINDS = (
+    ("pre_res", "q_lat", "kv_lat", "q", "core", "attn_out", "ffn_in", "ffn_out", "out_res")
+    if DEEP
+    else ("pre_res", "attn_out", "ffn_in", "ffn_out", "out_res")
+)
+KIND = {name: i for i, name in enumerate(KINDS)}
+
+
+def slot(layer, kind):
+    return layer * len(KINDS) + KIND[kind]
+
 EMBED = MAX_LAYERS * len(KINDS)
 FINAL = EMBED + 1
 SLOTS = FINAL + 1
@@ -133,7 +150,7 @@ def _check(slot, t, rows):
     import torch
 
     tt = STATE["t"]
-    if tt is None or not isinstance(t, torch.Tensor) or t.dim() == 0:
+    if tt is None or not isinstance(t, torch.Tensor) or t.dim() == 0 or t.numel() == 0:
         return
     if t.shape[0] != rows or rows == 0 or rows > MAX_ROWS:
         STATE["skipped"] += 1
@@ -266,6 +283,10 @@ def _on_prepare(input_batch):
             "scheduled": [int(v) for v in input_batch.num_scheduled_tokens[: input_batch.num_reqs]],
             "computed": [int(v) for v in input_batch.num_computed_tokens_np[: input_batch.num_reqs]],
         })
+        if DEEP:
+            STATE["ring"][-1]["qsl"] = [
+                int(v) for v in input_batch.query_start_loc_np[: input_batch.num_reqs + 1]
+            ]
         if step % EVERY == 0:
             _dump()
     except Exception as exc:  # debug hook: never break the step
@@ -352,7 +373,7 @@ def _patch_model(module):
             CUR["layer"] = None
         if not STATE["failed"] and isinstance(out, tuple) and len(out) > 1:
             try:
-                _check(layer * len(KINDS) + 4, out[1], rows)
+                _check(slot(layer, "out_res"), out[1], rows)
             except Exception as exc:
                 _disable(exc)
         return out
@@ -383,13 +404,61 @@ def _patch_attention(module):
                 ):
                     head = out[:1]
                     head.copy_(torch.where(STATE["t"]["inj"] > 0, STATE["t"]["nan"], head))
-                _check(layer * len(KINDS) + 1, out, CUR["rows"])
+                _check(slot(layer, "attn_out"), out, CUR["rows"])
             except Exception as exc:
                 _disable(exc)
         return out
 
     cls.forward = wrapper
     print("spark_nanwatch: attention wrapped", file=sys.stderr, flush=True)
+    if not DEEP:
+        return
+
+    def _mine(self):
+        layer = CUR["layer"]
+        if layer is None or STATE["failed"] or getattr(self, "layer_id", None) != layer:
+            return None
+        return layer
+
+    front = cls._front
+
+    def front_wrapper(self, qr_kv, positions, *args, **kwargs):
+        out = front(self, qr_kv, positions, *args, **kwargs)
+        layer = _mine(self)
+        if layer is not None and out is not None:
+            try:
+                _check(slot(layer, "q_lat"), out[0], CUR["rows"])
+                _check(slot(layer, "kv_lat"), out[1], CUR["rows"])
+            except Exception as exc:
+                _disable(exc)
+        return out
+
+    cls._front = front_wrapper
+    mqa = cls.forward_mqa
+
+    def mqa_wrapper(self, q, kv, positions, output, *args, **kwargs):
+        layer = _mine(self)
+        if layer is not None:
+            try:
+                _check(slot(layer, "q"), q, CUR["rows"])
+            except Exception as exc:
+                _disable(exc)
+        res = mqa(self, q, kv, positions, output, *args, **kwargs)
+        if layer is not None and not STATE["failed"]:
+            try:
+                import torch
+
+                _check(
+                    slot(layer, "core"),
+                    res if isinstance(res, torch.Tensor) else output,
+                    CUR["rows"],
+                )
+            except Exception as exc:
+                _disable(exc)
+        return res
+
+    cls.forward_mqa = mqa_wrapper
+    print("spark_nanwatch: attention front and core wrapped", file=sys.stderr, flush=True)
 
 
 def _patch_moe(module):
@@ -401,13 +470,13 @@ def _patch_moe(module):
         mine = layer is not None and not kwargs.get("reduce_scatter_rows")
         if mine and not STATE["failed"]:
             try:
-                _check(layer * len(KINDS) + 2, hidden_states, CUR["rows"])
+                _check(slot(layer, "ffn_in"), hidden_states, CUR["rows"])
             except Exception as exc:
                 _disable(exc)
         out = forward(self, hidden_states, *args, **kwargs)
         if mine and not STATE["failed"]:
             try:
-                _check(layer * len(KINDS) + 3, out, CUR["rows"])
+                _check(slot(layer, "ffn_out"), out, CUR["rows"])
             except Exception as exc:
                 _disable(exc)
         return out
@@ -430,7 +499,7 @@ def _patch_mhc(module):
                     # The updated streams come from the main-stream projection kernel;
                     # only the mixes (post, comb, pre) are left pending on the Sinkhorn
                     # side stream, so this read does not race.
-                    _check(layer * len(KINDS) + 0, out[0], CUR["rows"])
+                    _check(slot(layer, "pre_res"), out[0], CUR["rows"])
                 except Exception as exc:
                     _disable(exc)
         return out

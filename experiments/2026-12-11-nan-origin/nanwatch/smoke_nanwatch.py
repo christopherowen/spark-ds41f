@@ -7,6 +7,10 @@ later checkpoints at the same step and nothing before it.
 
     SPARK_NANWATCH=1 SPARK_NANWATCH_INJECT_LAYER=2 SPARK_NANWATCH_EVERY=4 \
       python3 -I smoke_nanwatch.py OUT_DIR
+
+With SPARK_NANWATCH_DEEP=1 the stand-in attention runs a front and a core as the real one
+does, and also sets row 0 of layer 2's kv latent to NaN in the injected step: the event
+must start at L2.kv_lat, reach L2.core and L2.attn_out, and leave L2.q_lat and L2.q clean.
 """
 
 import json
@@ -35,7 +39,24 @@ class Attn:
         return self.forward(*a, **k)
 
     def forward(self, positions, hidden_states, llama_4_scaling=None):
-        return self.x_q * 0.5  # as the projections read mHC pre's MXFP8 copy
+        if not nw.DEEP:
+            return self.x_q * 0.5  # as the projections read mHC pre's MXFP8 copy
+        qr, kv, _ = self._front(self.x_q, positions)
+        q = qr * 2.0
+        output = torch.empty_like(q)
+        self.forward_mqa(q, kv, positions, output)
+        return output * 0.5
+
+    def _front(self, qr_kv, positions, sp_rows=None):
+        kv = qr_kv + 1.0
+        if self.layer_id == 2:
+            tt = nw.STATE["t"]
+            kv[:1].copy_(torch.where(tt["inj"] > 0, tt["nan"], kv[:1]))
+        return qr_kv * 1.0, kv, None
+
+    def forward_mqa(self, q, kv, positions, output, *, index_query=None):
+        output.copy_(q + kv)
+        return output
 
 
 class MoE:
@@ -123,6 +144,7 @@ def batch(n):
     return types.SimpleNamespace(
         num_tokens=n, num_tokens_after_padding=ROWS, num_reqs=1, req_ids=["req-a"],
         num_scheduled_tokens=np.array([n]), num_computed_tokens_np=np.array([100]),
+        query_start_loc_np=np.array([0, n]),
     )
 
 
@@ -144,11 +166,17 @@ events = [r for r in records if r["kind"] == "event"]
 assert len(events) == 1, events
 ev = events[0]
 first = ev["nonfinite"][0]
-assert first["slot"] == "L2.attn_out" and first["row"] == 0, ev["nonfinite"]
 slots = [e["slot"] for e in ev["nonfinite"]]
 assert all(e["step"] == first["step"] for e in ev["nonfinite"]), ev["nonfinite"]
 assert not any(s.startswith(("L0.", "L1.", "embed")) or s == "L2.pre_res" for s in slots), slots
+if nw.DEEP:
+    assert first["slot"] == "L2.kv_lat" and first["row"] == 0, ev["nonfinite"]
+    assert {"L2.core", "L2.attn_out"} <= set(slots), slots
+    assert not {"L2.q_lat", "L2.q"} & set(slots), slots
+    assert ev["requests"][0]["qsl"] == [0, 5], ev["requests"]
+else:
+    assert first["slot"] == "L2.attn_out" and first["row"] == 0, ev["nonfinite"]
 assert first["step"] == nw.STATE["injected"][0], (first, nw.STATE["injected"])
 assert ev["requests"] and ev["requests"][0]["reqs"] == ["req-a"], ev["requests"]
 print("event slots:", slots)
-print("smoke ok: padding NaN ignored, injection found at L2.attn_out, step", first["step"])
+print("smoke ok: padding NaN ignored, injection found at", first["slot"], "step", first["step"])

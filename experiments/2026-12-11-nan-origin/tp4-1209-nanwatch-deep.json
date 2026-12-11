@@ -1,0 +1,11 @@
+{
+  "notes": "Debug arm: tp4-1209-nanwatch.json (spark-ds41f-1209 as released, the watch every 32 steps, quarantine containment) with SPARK_NANWATCH_DEEP=1: inside each watched attention layer, the q and kv latents from the fused front, q at the core and the core output before o_proj, and query_start_loc in the step ring.",
+  "extends": {
+    "config": "experiments/2026-12-11-nan-origin/tp4-1209-nanwatch.json"
+  },
+  "set": {
+    "environment": {
+      "SPARK_NANWATCH_DEEP": "1"
+    }
+  }
+}

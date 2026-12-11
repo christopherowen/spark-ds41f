@@ -27,6 +27,8 @@ debug hook that records where activations first go non-finite.
 - `tp4-c82-r12-nanwatch.json`: r12 with the watch (`SPARK_NANWATCH=1`).
 - `tp4-c82-r12-nanwatch-inject.json`: the same with an injection armed on rank 1 at layer 21, to
   prove the watch end to end. Its boot is not used for the hunt.
+- `tp4-1209-nanwatch-deep.json`: the 1209 arm with `SPARK_NANWATCH_DEEP=1`: four more checkpoints
+  inside each watched attention layer (below), and `query_start_loc` in the step ring.
 - `tp4-1209-nanwatch.json`: spark-ds41f-1209 as released (`config/cluster.json`, tp4-ring) with the
   watch writing every 32 steps, for a hunt on the release our own event came from. On 1209 a
   quarantine takes the API server down (the plain string in `grammar_compile_error_reqs`), and
@@ -73,6 +75,15 @@ value that appears on one rank and reaches the others one collective later names
 
 `nanwatch/smoke_nanwatch.py` checks the hook on one GPU with stand-in classes under a captured
 CUDA graph: a NaN in a padding row is ignored and an injected NaN is found at its layer and step.
+
+Deep mode (`SPARK_NANWATCH_DEEP=1`) adds four checkpoints between `pre_res` and `attn_out`, in
+computation order: `q_lat` and `kv_lat`, the latents the fused front returns (`_front`: q
+normalized, kv normalized and rotated, before the SWA record is written); `q`, as the attention
+core (`forward_mqa`) receives it; and `core`, the core's output before `o_proj`. `forward_mqa`
+joins its side streams before the core writes on the main stream, so reading its output after
+the call is ordered. A step's first slot is the earliest in that order, so `kv_lat` first would
+mean the projection or the norm, `core` first with clean latents the core (its selection or the
+cache it reads), and `attn_out` first with a clean `core` the output projection.
 
 ## Commands
 
@@ -153,6 +164,43 @@ chance about one time in five, so r12 is not yet shown free of it.
 The same window and loop (`drive2.sh dgx1-1796975535 4 <arm> hunt-1209`), cap four hours.
 Booted at 09:58 UTC (97 s). The container's log shows the four model hooks and the quarantine
 containment loaded, and every rank writes a beat every 32 steps.
+
+`hunt-1` to `hunt-4`: no event (RIPAL flags 1, 3, 1, 2). `hunt-5` (flags 2): one quarantine,
+10:38:26 UTC, at the C=4 level: `Sink: request chatcmpl-ac91f1db…, next output position 60:
+numerical corruption (NaN/Inf or runaway residual 2.14748e+09 at row 4)`. With the containment
+the engine kept serving and `hunt-6` started on time.
+
+The watch, identical on all four ranks:
+
+| | |
+| --- | --- |
+| step | 65875: 24 rows, four requests at 81,651 to 82,524 tokens of context (scheduled 6, 6, 6, 17: upper bounds, since 1209 verifies adaptively; the ring did not record the row split) |
+| first non-finite | `L20.attn_out`, row 8, on every rank; `L20.pre_res` finite |
+| then | every later checkpoint of the same step and row through `L39.out_res`, and `final` (row 7) |
+| steps | two in the interval with a non-finite `L20.attn_out` |
+
+Reading:
+
+- `attn_out` is this rank's attention output before any cross-rank reduction: in the injection,
+  ranks other than the injected one first saw the NaN at `ffn_out`. Here every rank's own
+  attention turned a finite input into NaN in the same row. The cause is something the ranks
+  share (the projection of the replicated kv latent, the index or candidate selection, the KV
+  cache it reads), not one rank's arithmetic or its collective.
+- Layer 20 is special in the 1017 checkpoint's `text_config`: the first layer at compress ratio 1
+  (2 for layers 2 to 19), the last KV source (`kv_source_layer_ids` [2, 8, 14, 20]: layers 20 to
+  39 read its cache), an index source, and the candidate source (`candidate_source_layer_id` 20,
+  `candidate_topk_blocks` 2048).
+- The quarantined request's row 4 is the watch's row 8, so its rows start at 8 - 4 = 4. Rows 0 to 7
+  (the earlier requests and this request's first four rows) stayed finite; row 4 and the rows
+  after it, which attend to row 4's position, did not. That fits a NaN in row 4's own kv, or in what
+  row 4 alone selected from the cache.
+- A 24-row step runs on the decode GEMM tiles (`DECODE_ROWS` 64), which 1209 already ran without
+  warp specialization, so the prefill tiles' scale-staging race candidate-82 fixed (`847d4b4d56f`)
+  is not this step's projection; KV written earlier by a prefill is not ruled out.
+
+To locate it inside the attention layer, the hunt moved to `tp4-1209-nanwatch-deep.json` (below).
+
+### Hunt on 1209, deep (`tp4-1209-nanwatch-deep.json`)
 
 (In progress.)
 
