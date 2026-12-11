@@ -19,7 +19,8 @@ positions of the single-request steps to record (comma-separated).
   encoding of the same kv rows ("write" lines), and after the layer's attention it
   lists the rows whose records changed since the write ("clobbered").
 
-Lines go to ``/cache/layerdump/rank0.jsonl``. For the copy-path-band experiment only.
+Step records come from every TP rank (``/cache/layerdump/rank<r>.jsonl`` on each node);
+layer records from rank 0 only. For the copy-path-band experiment only.
 """
 
 import importlib.abc
@@ -49,7 +50,7 @@ def _rank():
 def _write(record):
     if STATE["out"] is None:
         os.makedirs(OUT_DIR, exist_ok=True)
-        STATE["out"] = open(os.path.join(OUT_DIR, "rank0.jsonl"), "a", buffering=1)
+        STATE["out"] = open(os.path.join(OUT_DIR, f"rank{_rank()}.jsonl"), "a", buffering=1)
     STATE["out"].write(json.dumps(record) + "\n")
 
 
@@ -72,7 +73,7 @@ def _on_prepare(input_batch):
 
     STATE["step"] += 1
     STATE["flag"] = None
-    if _rank() != 0 or input_batch.num_reqs != 1 or not input_batch.num_draft_tokens:
+    if input_batch.num_reqs != 1 or not input_batch.num_draft_tokens:
         return
     n = int(input_batch.num_tokens)
     torch.cuda.synchronize()
@@ -83,6 +84,7 @@ def _on_prepare(input_batch):
     STATE["positions"] = input_batch.positions
     _write({
         "kind": "step",
+        "rank": _rank(),
         "step": STATE["step"],
         "req": input_batch.req_ids[0],
         "rows": n,
