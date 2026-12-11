@@ -209,7 +209,7 @@ def _after_write(layer, before):
     slots = _live_slots(layer, n)
     actual = _slot_bytes(layer, slots).clone()
     _, ps = _layer_pages(layer)
-    rotated = layer._rope(kv.clone(), pos, "kv")
+    rotated = kv.clone() if before.get("rotated") else layer._rope(kv.clone(), pos, "kv")
     scratch = torch.zeros(((n + ps - 1) // ps + 1, ps * 528), dtype=torch.uint8, device=kv.device)
     write_cache(rotated, scratch, torch.arange(n, dtype=torch.int32, device=kv.device), page_size=ps, cache_kind="swa")
     torch.cuda.synchronize()
@@ -228,6 +228,7 @@ def _after_write(layer, before):
     kvf = kv.float()
     _write({
         "kind": "write",
+        "source": "front" if before.get("rotated") else "cache_context_kv",
         "pos0": before["pos0"],
         "occurrence": occurrence,
         "layer": lid,
@@ -324,6 +325,11 @@ def _patch_attention(module):
     inner = cls.forward_mqa.__wrapped__
 
     def forward_mqa(self, q, kv, positions, output, **kwargs):
+        before = _before_write(self, kv, positions)
+        if before is not None:
+            # The front already wrote the records and rotated kv.
+            before["rotated"] = True
+            _after_write(self, before)
         result = inner(self, q, kv, positions, output, **kwargs)
         _on_layer(self, positions, result if result is not None else output)
         return result
