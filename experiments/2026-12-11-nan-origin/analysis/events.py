@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Summarize a nan-origin run: each watch event's first slot per rank, its step's requests,
-and the engine's quarantine lines.
+"""Summarize a nan-origin run: each watch event's first slot per rank (hidden-state,
+big-value and cache-write checkpoints), its step's requests, and the engine's quarantine
+lines.
 
     events.py RUN_DIR
 
@@ -56,6 +57,8 @@ for rank in sorted(ranks, key=str):
             by_step.setdefault(item["step"], []).append(item)
         for item in event["big"]:
             by_step.setdefault(item["step"], []).append(dict(item, big=True))
+        for item in event.get("cache", []):
+            by_step.setdefault(item["step"], []).append(dict(item, cache=True))
         requests = {r["step"]: r for r in event["requests"]}
         for step, items in by_step.items():
             entry = seen_steps.setdefault(step, {"ranks": {}, "requests": requests.get(step)})
@@ -66,7 +69,8 @@ for rank in sorted(ranks, key=str):
 for step in sorted(seen_steps):
     entry = seen_steps[step]
     req = entry["requests"] or {}
-    print(f"\nstep {step}: tokens {req.get('tokens')} (padded {req.get('padded')})")
+    print(f"\nstep {step}: tokens {req.get('tokens')} (padded {req.get('padded')})"
+          + (f", query_start_loc {req['qsl']}" if req.get("qsl") else ""))
     for rid, sched, comp in zip(req.get("reqs", []), req.get("scheduled", []), req.get("computed", [])):
         q = quarantines.get(rid)
         print(f"  request {rid}: scheduled {sched}, computed {comp}"
@@ -74,7 +78,7 @@ for step in sorted(seen_steps):
     for rank in sorted(entry["ranks"], key=str):
         items = entry["ranks"][rank]
         first = items[0]
-        kind = "big" if first.get("big") else "non-finite"
+        kind = "big" if first.get("big") else "cache write" if first.get("cache") else "non-finite"
         print(f"  rank {rank}: first {kind} {first['slot']} row {first['row']}"
               + (f" maxmag {first['maxmag']:.3g}" if first.get("big") else "")
               + f"; {len(items)} slots: " + ", ".join(i["slot"] for i in items[:8])

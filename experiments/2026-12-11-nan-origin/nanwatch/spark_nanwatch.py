@@ -35,6 +35,16 @@ latents the fused front returns (``_front``: normalized, kv rotated, before the 
 record is written), q as it enters the attention core (``forward_mqa``) and the core's
 output before ``o_proj``. The step ring then also records ``query_start_loc``.
 
+Cache-write mode: with ``SPARK_NANWATCH_CACHE=1`` the watch also checks, at every forward
+of a target layer, sequence-parallel prefill included, what that layer writes to its caches:
+the fused Q-A/KV projection's output (``proj``: ``_front``'s input, or ``_sp_front``'s on
+this rank's own rows), the compressor's projected values and its normalized latent
+(``c_val``, ``c_lat``: the compressed KV), and the index keys (``ikey``). A bad entry is
+caught when written, whether or not a decode row ever selects it. Rows past the step's
+token count are ignored; a sequence-parallel rank's rows are reported by global row. These
+events carry a ``cache`` list beside ``nonfinite``, and the step ring records
+``query_start_loc``.
+
 Containment (for releases before candidate-82): with ``SPARK_NANWATCH_CONTAIN=1`` the
 scheduler's quarantine stores its error as ``RequestError(code="numerical_corruption")``
 instead of a plain string, as candidate-82's ``3463700407d`` does, so the API server
@@ -60,6 +70,8 @@ INJECT_RANK = int(os.environ.get("SPARK_NANWATCH_INJECT_RANK", "0"))
 INJECT_FILE = os.path.join(OUT_DIR, "inject")
 CONTAIN = os.environ.get("SPARK_NANWATCH_CONTAIN") == "1"
 DEEP = os.environ.get("SPARK_NANWATCH_DEEP") == "1"
+CACHE = os.environ.get("SPARK_NANWATCH_CACHE") == "1"
+CACHE_ROWS = int(os.environ.get("SPARK_NANWATCH_CACHE_ROWS", "65536"))
 
 MAX_LAYERS = 64
 KINDS = (
@@ -73,6 +85,19 @@ KIND = {name: i for i, name in enumerate(KINDS)}
 def slot(layer, kind):
     return layer * len(KINDS) + KIND[kind]
 
+CKINDS = ("proj", "c_val", "c_lat", "ikey")
+CKIND = {name: i for i, name in enumerate(CKINDS)}
+CSLOTS = MAX_LAYERS * len(CKINDS)
+
+
+def cslot(layer, kind):
+    return layer * len(CKINDS) + CKIND[kind]
+
+
+def cslot_name(s):
+    return f"L{s // len(CKINDS)}.{CKINDS[s % len(CKINDS)]}"
+
+
 EMBED = MAX_LAYERS * len(KINDS)
 FINAL = EMBED + 1
 SLOTS = FINAL + 1
@@ -85,6 +110,7 @@ STATE = {
     "inj_on": False,
     "injected": [],
     "skipped": 0,
+    "cskipped": 0,
     "failed": False,
     "dumps": 0,
     "ring": collections.deque(maxlen=4096),
@@ -137,6 +163,14 @@ def _ensure(device):
         "bigrow": torch.zeros(SLOTS, **i64),
         "fwd": torch.zeros((), **i64),
     }
+    if CACHE:
+        STATE["t"].update({
+            "car": torch.arange(CACHE_ROWS, **i64),
+            "cfirst": torch.zeros(CSLOTS, **i64),
+            "crow": torch.zeros(CSLOTS, **i64),
+            "ccount": torch.zeros(CSLOTS, **i64),
+            "cmax": torch.zeros(CSLOTS, dtype=torch.float32, device=device),
+        })
     STATE["rank"] = (
         torch.distributed.get_rank() if torch.distributed.is_initialized() else 0
     )
@@ -160,6 +194,40 @@ def _check(slot, t, rows):
     )
     dst = tt["buf"][slot, :rows]
     torch.maximum(dst, m, out=dst)
+
+
+def _check_cache(cs, t, nrows, row0=0, masked=True):
+    """Record a cache write's first non-finite row (global row ``row0`` + i). With
+    ``masked``, rows at or past the step's token count (graph padding) are ignored."""
+    import torch
+
+    tt = STATE["t"]
+    if tt is None or "cfirst" not in tt or not isinstance(t, torch.Tensor):
+        return
+    if nrows <= 0 or t.dim() == 0 or t.shape[0] < nrows or t.numel() == 0:
+        return
+    if nrows > CACHE_ROWS:
+        STATE["cskipped"] += 1
+        return
+    m = torch.linalg.vector_norm(
+        t[:nrows].reshape(nrows, -1), ord=float("inf"), dim=1, dtype=torch.float32
+    )
+    fin = torch.isfinite(m)
+    bad = ~fin
+    if masked:
+        live = tt["car"][:nrows] < tt["nt"]
+        bad = bad & live
+        fin = fin & live
+    anybad = bad.any()
+    first = tt["cfirst"][cs : cs + 1]
+    newly = anybad & (first == 0)
+    first.copy_(torch.where(newly, tt["step"], first))
+    row = tt["crow"][cs : cs + 1]
+    row.copy_(torch.where(newly, bad.to(torch.int32).argmax().to(torch.int64) + row0, row))
+    tt["ccount"][cs : cs + 1].add_(anybad.to(torch.int64))
+    peak = torch.where(fin, m, 0.0).amax().reshape(1)
+    cmax = tt["cmax"][cs : cs + 1]
+    torch.maximum(cmax, peak, out=cmax)
 
 
 def _reduce(rows):
@@ -198,8 +266,9 @@ def _dump():
     torch.cuda.synchronize()
     first = tt["first"].cpu().tolist()
     big = tt["big"].cpu().tolist()
+    cfirst = tt["cfirst"].cpu().tolist() if "cfirst" in tt else []
     STATE["dumps"] += 1
-    if any(first) or any(big):
+    if any(first) or any(big) or any(cfirst):
         row = tt["row"].cpu().tolist()
         bigrow = tt["bigrow"].cpu().tolist()
         count = tt["count"].cpu().tolist()
@@ -208,7 +277,10 @@ def _dump():
             (first[s], s) for s in range(SLOTS) if first[s]
         )
         bigs = sorted((big[s], s) for s in range(SLOTS) if big[s])
-        steps = {f for f, _ in events} | {b for b, _ in bigs}
+        cevents = sorted((cfirst[s], s) for s in range(len(cfirst)) if cfirst[s])
+        crow = tt["crow"].cpu().tolist() if cevents else []
+        ccount = tt["ccount"].cpu().tolist() if cevents else []
+        steps = {f for f, _ in events} | {b for b, _ in bigs} | {f for f, _ in cevents}
         ring = [e for e in STATE["ring"] if e["step"] in steps]
         _write({
             "kind": "event",
@@ -223,9 +295,16 @@ def _dump():
                 {"slot": slot_name(s), "step": b, "row": bigrow[s], "maxmag": maxmag[s]}
                 for b, s in bigs
             ],
+            "cache": [
+                {"slot": cslot_name(s), "step": f, "row": crow[s], "steps_so_far": ccount[s]}
+                for f, s in cevents
+            ],
             "requests": ring,
             "injected": STATE["injected"][-4:],
         })
+        if "cfirst" in tt:
+            tt["cfirst"].zero_()
+            tt["crow"].zero_()
         tt["first"].zero_()
         tt["row"].zero_()
         tt["big"].zero_()
@@ -236,7 +315,7 @@ def _dump():
         for s in range(EMBED):
             if maxmag[s]:
                 layers.setdefault(s // len(KINDS), []).append(round(maxmag[s], 3))
-        _write({
+        beat = {
             "kind": "beat",
             "rank": STATE["rank"],
             "time": time.time(),
@@ -251,7 +330,19 @@ def _dump():
                 "final": round(maxmag[FINAL], 3),
                 "layers": layers,
             },
-        })
+        }
+        if "cfirst" in tt:
+            cmax = tt["cmax"].cpu().tolist()
+            cl = {}
+            for s in range(CSLOTS):
+                if cmax[s]:
+                    cl.setdefault(s // len(CKINDS), {})[CKINDS[s % len(CKINDS)]] = round(cmax[s], 3)
+            beat["cache_skipped"] = STATE["cskipped"]
+            beat["cache_nonfinite_steps"] = {
+                cslot_name(s): c for s, c in enumerate(tt["ccount"].cpu().tolist()) if c
+            }
+            beat["cache_maxmag"] = cl
+        _write(beat)
 
 
 def _on_prepare(input_batch):
@@ -283,7 +374,7 @@ def _on_prepare(input_batch):
             "scheduled": [int(v) for v in input_batch.num_scheduled_tokens[: input_batch.num_reqs]],
             "computed": [int(v) for v in input_batch.num_computed_tokens_np[: input_batch.num_reqs]],
         })
-        if DEEP:
+        if DEEP or CACHE:
             STATE["ring"][-1]["qsl"] = [
                 int(v) for v in input_batch.query_start_loc_np[: input_batch.num_reqs + 1]
             ]
@@ -411,7 +502,7 @@ def _patch_attention(module):
 
     cls.forward = wrapper
     print("spark_nanwatch: attention wrapped", file=sys.stderr, flush=True)
-    if not DEEP:
+    if not (DEEP or CACHE):
         return
 
     def _mine(self):
@@ -420,11 +511,23 @@ def _patch_attention(module):
             return None
         return layer
 
+    def _cache_layer(self):
+        if not CACHE or STATE["failed"] or STATE["t"] is None or getattr(self, "is_draft", False):
+            return None
+        layer = getattr(self, "layer_id", None)
+        return layer if layer is not None and layer < MAX_LAYERS else None
+
     front = cls._front
 
     def front_wrapper(self, qr_kv, positions, *args, **kwargs):
+        cl = _cache_layer(self)
+        if cl is not None:
+            try:
+                _check_cache(cslot(cl, "proj"), qr_kv, int(qr_kv.shape[0]))
+            except Exception as exc:
+                _disable(exc)
         out = front(self, qr_kv, positions, *args, **kwargs)
-        layer = _mine(self)
+        layer = _mine(self) if DEEP else None
         if layer is not None and out is not None:
             try:
                 _check(slot(layer, "q_lat"), out[0], CUR["rows"])
@@ -434,6 +537,24 @@ def _patch_attention(module):
         return out
 
     cls._front = front_wrapper
+    if CACHE:
+        sp_front = cls._sp_front
+
+        def sp_front_wrapper(self, sp_rows, hidden_states, qr_kv, positions, *args, **kwargs):
+            cl = _cache_layer(self)
+            if cl is not None:
+                try:
+                    real = int(getattr(sp_rows, "real_rows", qr_kv.shape[0]))
+                    start = int(getattr(sp_rows, "start", 0))
+                    _check_cache(cslot(cl, "proj"), qr_kv, real, row0=start, masked=False)
+                except Exception as exc:
+                    _disable(exc)
+            return sp_front(self, sp_rows, hidden_states, qr_kv, positions, *args, **kwargs)
+
+        cls._sp_front = sp_front_wrapper
+        print("spark_nanwatch: attention front projections checked", file=sys.stderr, flush=True)
+    if not DEEP:
+        return
     mqa = cls.forward_mqa
 
     def mqa_wrapper(self, q, kv, positions, output, *args, **kwargs):
@@ -508,6 +629,63 @@ def _patch_mhc(module):
     print("spark_nanwatch: mHC pre wrapped", file=sys.stderr, flush=True)
 
 
+def _patch_compressor(module):
+    import re
+
+    cls = module.DeepseekCompressor
+    original = cls._forward_tilelang
+    pattern = re.compile(r"(?:^|\.)layers\.(\d+)\.")
+
+    def layer_of(self):
+        if STATE["failed"] or STATE["t"] is None:
+            return None
+        m = pattern.search(str(getattr(self, "prefix", "")))
+        layer = int(m.group(1)) if m else None
+        return layer if layer is not None and layer < MAX_LAYERS else None
+
+    def wrapper(self, rows, *args, **kwargs):
+        layer = layer_of(self)
+        if layer is not None:
+            try:
+                values = kwargs.get("values")
+                _check_cache(
+                    cslot(layer, "c_val"), self._values if values is None else values, int(rows)
+                )
+            except Exception as exc:
+                _disable(exc)
+        out = original(self, rows, *args, **kwargs)
+        if layer is not None and not STATE["failed"]:
+            try:
+                _check_cache(cslot(layer, "c_lat"), self._latent, int(rows))
+            except Exception as exc:
+                _disable(exc)
+        return out
+
+    cls._forward_tilelang = wrapper
+    print("spark_nanwatch: compressor writes checked", file=sys.stderr, flush=True)
+
+
+def _patch_tl_attention(module):
+    cls = module.DeepseekV41TileLangAttention
+    original = cls._write_index_keys
+
+    def wrapper(self, key, slot_mapping, positions=None):
+        layer = None
+        if not STATE["failed"] and STATE["t"] is not None and not getattr(self, "is_draft", False):
+            layer = getattr(self, "layer_id", None)
+            if layer is not None and layer >= MAX_LAYERS:
+                layer = None
+        if layer is not None:
+            try:
+                _check_cache(cslot(layer, "ikey"), key, int(key.shape[0]))
+            except Exception as exc:
+                _disable(exc)
+        return original(self, key, slot_mapping, positions=positions)
+
+    cls._write_index_keys = wrapper
+    print("spark_nanwatch: index-key writes checked", file=sys.stderr, flush=True)
+
+
 def _patch_scheduler(module):
     from vllm.outputs import RequestError
 
@@ -535,6 +713,9 @@ TARGETS = {
 }
 if CONTAIN:
     TARGETS["spark_ds41.scheduler.mixin"] = _patch_scheduler
+if CACHE:
+    TARGETS["spark_ds41.model.compressor"] = _patch_compressor
+    TARGETS["spark_ds41.tilelang.attention"] = _patch_tl_attention
 
 
 class _Finder(importlib.abc.MetaPathFinder):

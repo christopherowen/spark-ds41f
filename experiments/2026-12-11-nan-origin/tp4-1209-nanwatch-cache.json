@@ -1,0 +1,11 @@
+{
+  "notes": "Debug arm: tp4-1209-nanwatch-deep.json (spark-ds41f-1209 as released, the watch every 32 steps, deep attention checkpoints, quarantine containment) with SPARK_NANWATCH_CACHE=1: at every forward of a target layer, sequence-parallel prefill included, the cache writes (fused Q-A/KV projection output, compressor values and latent, index keys) are checked for non-finite rows when written.",
+  "extends": {
+    "config": "experiments/2026-12-11-nan-origin/tp4-1209-nanwatch-deep.json"
+  },
+  "set": {
+    "environment": {
+      "SPARK_NANWATCH_CACHE": "1"
+    }
+  }
+}

@@ -254,15 +254,19 @@ Read from the 1209 container's `spark_ds41` and compared with the `candidate-82-
   rarity. Sequence-parallel prefill takes `_sp_front`, not `_front`, so the deep `q_lat` and
   `kv_lat` cover decode only, and no checkpoint reads what the compressor or the front writes to
   the caches.
-- **A writer that fits: 1209's prefill GEMM tiles.** Every block-32 FP8 projection above 64 rows
-  runs `mxfp8_gemm`'s prefill tiles, which in 1209 staged scales with cp.async onto TMA mbarriers
-  (fixed in r12 by `847d4b4d56f`). That includes the compressor's projection feeding layer 20's
-  compressed KV and index keys. A wrong or unwritten scale byte (UE8M0 0xFF is NaN) there makes a
-  NaN latent that goes only into the cache.
+- **1209's prefill GEMM tiles are one candidate writer.** Every block-32 FP8 projection above 64
+  rows runs `mxfp8_gemm`'s prefill tiles, which in 1209 staged scales with cp.async onto TMA
+  mbarriers (fixed in r12 by `847d4b4d56f`). A wrong or unwritten scale byte (UE8M0 0xFF is NaN)
+  gives a wrong or NaN row. Of the writers into layer 20's caches only the fused Q-A/KV
+  projection (1792 x 5120, the SWA records) is block-32 FP8; the compressor's projection
+  (`SPLIT_BF16`) and the index keys' `wk` (`project_bf16_partials`) are BF16 GEMMs. A bad SWA
+  record from a prefill would reach every row within 128 positions, including the earlier rows
+  of the request that stayed finite, so this path does not fit the event as well as a selected
+  compressed entry does.
 
-Next: a cache-write watch (the compressor's latent and the projections' outputs at every forward,
-prefill included), which catches a bad write whether or not a decode row ever reads it, and a
-repeat-and-compare test of 1209's prefill `mxfp8_gemm` at the compressor and front shapes.
+Next: a cache-write watch (every writer into the caches, at every forward, prefill included),
+which catches a bad write whether or not a decode row ever reads it, and a repeat-and-compare
+test of 1209's prefill `mxfp8_gemm` at the deployment's projection shapes.
 
 ## Conclusion
 
