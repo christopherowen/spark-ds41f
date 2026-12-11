@@ -1,0 +1,13 @@
+{
+  "notes": "Debug arm: tp4-1209-nanwatch-cache.json (spark-ds41f-1209 as released, the watch every 32 steps with deep attention checkpoints and cache-write checks, quarantine containment) with poison. VLLM_KV_CACHE_POISON=1 fills every newly allocated cache block with 0xFFFFFFFF; SPARK_NANWATCH_POISON=1 fills the null block (block 0) the same way before every step and fills the attention core's decode metadata, top-k and layer 20's decode scratch before their producers write them, with values that send any read of an unwritten entry to the null block. A read before a write, or of an entry never written, becomes a NaN the watch finds. Its own TileLang cache, a copy of the node's, because the poison fill kernel is not in production's.",
+  "extends": {
+    "config": "experiments/2026-12-11-nan-origin/tp4-1209-nanwatch-cache.json"
+  },
+  "set": {
+    "environment": {
+      "SPARK_NANWATCH_POISON": "1",
+      "VLLM_KV_CACHE_POISON": "1",
+      "TILELANG_CACHE_DIR": "/cache/spark-ds41f/jit-poison/tilelang"
+    }
+  }
+}

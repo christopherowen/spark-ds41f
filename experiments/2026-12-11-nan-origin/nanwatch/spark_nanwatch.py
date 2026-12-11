@@ -50,6 +50,27 @@ scheduler's quarantine stores its error as ``RequestError(code="numerical_corrup
 instead of a plain string, as candidate-82's ``3463700407d`` does, so the API server
 survives a quarantine and the workers go on to write the watch's record of it. It changes
 only what happens after a quarantine, not the arithmetic that leads to one.
+
+Poison mode: with ``SPARK_NANWATCH_POISON=1`` (and ``VLLM_KV_CACHE_POISON=1``, which fills
+every newly allocated cache block with 0xFFFFFFFF through ``fill_kv_blocks``) the inputs
+the attention core reads are filled before their producers write them, with values that
+lead any read of an unwritten entry to the null block (block 0, never allocated), which is
+poisoned before every step. Every record format reads that block as non-finite, so a read
+before the write, or of an entry its producer never writes, turns into a NaN the watch
+finds, where stale values would have passed unseen:
+
+- the decode metadata (``_write_decode_metadata``): SWA slots 0 (the null block), window
+  and top-k lengths at their full widths, and the main page table 0 (the null block; the
+  metadata kernel writes only a row's live columns and maps block 0 itself to -1);
+- the top-k (``_index_chunk``'s ``output_indices``, and the receive buffer of the eager
+  asynchronous top-k gather): ``1 << 30``, a position no row reaches, which the sparse MLA
+  clamps to the page table's last column, which no row below ~1M tokens writes;
+- the decode schedule's ``Partial`` and ``PartialStats`` at the layers in
+  ``SPARK_NANWATCH_POISON_SCRATCH`` (default 20): NaN.
+
+Each fill runs on its producer's stream just before the producer, never between producer
+and consumer. Not poisoned: q (allocated inside the projection), the positions and slot
+maps the step's builders write, and the synchronous top-k all-gather's receive buffer.
 """
 
 import collections
@@ -72,6 +93,13 @@ CONTAIN = os.environ.get("SPARK_NANWATCH_CONTAIN") == "1"
 DEEP = os.environ.get("SPARK_NANWATCH_DEEP") == "1"
 CACHE = os.environ.get("SPARK_NANWATCH_CACHE") == "1"
 CACHE_ROWS = int(os.environ.get("SPARK_NANWATCH_CACHE_ROWS", "65536"))
+POISON = os.environ.get("SPARK_NANWATCH_POISON") == "1"
+# A logical indexed position no row reaches: its page clamps to the page table's last
+# column, which no row shorter than the table's 4,096 pages writes.
+POISON_TOPK = 1 << 30
+POISON_SCRATCH_LAYERS = frozenset(
+    int(v) for v in os.environ.get("SPARK_NANWATCH_POISON_SCRATCH", "20").split(",") if v.strip()
+)
 
 MAX_LAYERS = 64
 KINDS = (
@@ -112,6 +140,8 @@ STATE = {
     "skipped": 0,
     "cskipped": 0,
     "failed": False,
+    "pfailed": False,
+    "poison": [],
     "dumps": 0,
     "ring": collections.deque(maxlen=4096),
 }
@@ -176,7 +206,14 @@ def _ensure(device):
     )
     _write({"kind": "start", "rank": STATE["rank"], "time": time.time(),
             "every": EVERY, "big": BIG, "inject_layer": INJECT_LAYER,
-            "inject_rank": INJECT_RANK, "max_rows": MAX_ROWS})
+            "inject_rank": INJECT_RANK, "max_rows": MAX_ROWS,
+            "poison": {
+                "enabled": POISON,
+                "kv_cache_poison": os.environ.get("VLLM_KV_CACHE_POISON"),
+                "topk": POISON_TOPK,
+                "scratch_layers": sorted(POISON_SCRATCH_LAYERS),
+                "patched": list(STATE["poison"]),
+            } if POISON else None})
     return True
 
 
@@ -389,6 +426,8 @@ def _patch_runner(module):
     original = cls.prepare_attn
 
     def prepare_attn(self, input_batch, *args, **kwargs):
+        if POISON:
+            _poison_null_block(self)
         result = original(self, input_batch, *args, **kwargs)
         _on_prepare(input_batch)
         return result
@@ -704,6 +743,152 @@ def _patch_scheduler(module):
     print("spark_nanwatch: quarantine stores RequestError", file=sys.stderr, flush=True)
 
 
+def _poison_off(exc):
+    STATE["pfailed"] = True
+    print(f"spark_nanwatch: poison disabled after {exc!r}", file=sys.stderr, flush=True)
+
+
+def _poisoning():
+    return POISON and not STATE["pfailed"]
+
+
+def _poison_note(piece):
+    if piece not in STATE["poison"]:
+        STATE["poison"].append(piece)
+        print(f"spark_nanwatch: poison {piece}", file=sys.stderr, flush=True)
+
+
+def _poison_null_block(runner):
+    """Fill block 0 (the block pool's null block, never allocated to a request) with
+    the KV poison word before every step, on the step's stream, outside any capture."""
+    if not _poisoning():
+        return
+    try:
+        import torch
+
+        if torch.cuda.is_current_stream_capturing():
+            return
+        zeroer = getattr(runner, "kv_block_zeroer", None)
+        if zeroer is None or getattr(zeroer, "_fill_word", None) is None:
+            _poison_note("null-block missing (no poisoning zeroer: VLLM_KV_CACHE_POISON unset?)")
+            return
+        zeroer.zero_block_ids([0])
+        _poison_note("null-block")
+    except Exception as exc:  # debug hook: never break the step
+        _poison_off(exc)
+
+
+def _patch_poison_attention(module):
+    import torch
+
+    cls = module.DeepseekV4Attention
+    write = cls._write_decode_metadata
+
+    def write_wrapper(self, buffers, *args, **kwargs):
+        if _poisoning():
+            try:
+                swa_indices, swa_lengths, top_lengths = buffers[:3]
+                swa_indices.fill_(0)
+                swa_lengths.fill_(int(swa_indices.shape[-1]))
+                top_lengths.fill_(512)
+                # The main page table, when the layer has one; an arena passes its
+                # scratch after the metadata.
+                if len(buffers) > 3 and buffers[3].dtype == torch.int32:
+                    buffers[3].fill_(0)
+                    _poison_note("page-table")
+                _poison_note("decode-metadata")
+            except Exception as exc:
+                _poison_off(exc)
+        return write(self, buffers, *args, **kwargs)
+
+    cls._write_decode_metadata = write_wrapper
+
+
+def _patch_poison_tl_attention(module):
+    cls = module.DeepseekV41TileLangAttention
+    index_chunk = cls._index_chunk
+
+    def index_wrapper(self, mode, rows, *args, output_indices, **kwargs):
+        if _poisoning():
+            try:
+                output_indices.fill_(POISON_TOPK)
+                _poison_note("topk")
+            except Exception as exc:
+                _poison_off(exc)
+        return index_chunk(self, mode, rows, *args, output_indices=output_indices, **kwargs)
+
+    cls._index_chunk = index_wrapper
+    attend = cls._attend
+
+    def attend_wrapper(self, mode, q, output, *, scratch, positions, **indices):
+        if (
+            scratch
+            and _poisoning()
+            and getattr(self, "layer_id", None) in POISON_SCRATCH_LAYERS
+            and not getattr(self, "is_draft", False)
+        ):
+            try:
+                for t in scratch:
+                    if t.is_floating_point():
+                        t.fill_(float("nan"))
+                _poison_note("decode-scratch")
+            except Exception as exc:
+                _poison_off(exc)
+        return attend(self, mode, q, output, scratch=scratch, positions=positions, **indices)
+
+    cls._attend = attend_wrapper
+
+
+def _poison_gather_out(out):
+    """The top-k's gather receive buffer: [rows, 512] int32."""
+    if not _poisoning():
+        return
+    try:
+        import torch
+
+        if out.dtype == torch.int32 and out.dim() == 2 and out.shape[1] == 512:
+            out.fill_(POISON_TOPK)
+            _poison_note("topk-gather")
+    except Exception as exc:
+        _poison_off(exc)
+
+
+def _patch_poison_sp(module):
+    """``SPRows._launch_pynccl_gather`` with one added line: the receive buffer is
+    poisoned on the main stream after it is allocated, before the gather's ready event."""
+    import inspect
+    import textwrap
+
+    cls = module.SPRows
+    src = textwrap.dedent(inspect.getsource(cls._launch_pynccl_gather))
+    anchor = (
+        "        out = torch.empty(\n"
+        "            (alloc_rows, *inp.shape[1:]), dtype=inp.dtype, device=inp.device\n"
+        "        )\n"
+    )
+    if src.count(anchor) != 1:
+        _poison_note("topk-gather NOT patched (source differs)")
+        return
+    src = src.replace(anchor, anchor + "        _spark_poison_gather_out(out)\n")
+    module.__dict__["_spark_poison_gather_out"] = _poison_gather_out
+    ns = {}
+    exec(compile(src, f"{module.__file__} (nanwatch poison)", "exec"), module.__dict__, ns)
+    cls._launch_pynccl_gather = ns["_launch_pynccl_gather"]
+
+
+def _chain_target(name, patch):
+    first = TARGETS.get(name)
+    if first is None:
+        TARGETS[name] = patch
+        return
+
+    def both(module):
+        first(module)
+        patch(module)
+
+    TARGETS[name] = both
+
+
 TARGETS = {
     "vllm.v1.worker.gpu.model_runner": _patch_runner,
     "spark_ds41.model.model": _patch_model,
@@ -716,6 +901,10 @@ if CONTAIN:
 if CACHE:
     TARGETS["spark_ds41.model.compressor"] = _patch_compressor
     TARGETS["spark_ds41.tilelang.attention"] = _patch_tl_attention
+if POISON:
+    _chain_target("spark_ds41.model.attention", _patch_poison_attention)
+    _chain_target("spark_ds41.tilelang.attention", _patch_poison_tl_attention)
+    _chain_target("spark_ds41.model.sp_prefill", _patch_poison_sp)
 
 
 class _Finder(importlib.abc.MetaPathFinder):

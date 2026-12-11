@@ -370,6 +370,77 @@ re-run the same kernel at once on the settled inputs, recording the row's top-k,
 and slots on every rank. Finite on the re-run: an input was not ready when the kernel read it (a
 race). Non-finite again: bad bytes, which the record names.
 
+### Poison hunt on 1209 (`tp4-1209-nanwatch-poison.json`)
+
+In place of the re-run check: poison, which raises the event rate as well as separating the two
+explanations. Under CUDA graphs the attention core's inputs sit at fixed graph-pool addresses, so a
+read before their producer writes them mostly sees the previous step's values for the same row,
+finite and plausible, and passes unseen; only rarely are the leftover bytes garbage that becomes
+a NaN. Poisoned, every such read becomes a NaN.
+
+The arm is the cache-write hunt's (`tp4-1209-nanwatch-cache.json`) with three settings:
+
+- `VLLM_KV_CACHE_POISON=1`, vLLM's own debug switch: every newly allocated block of every
+  attention cache (SWA, main, index keys, compressor state) is filled with 0xFFFFFFFF through
+  1209's TileLang `fill_kv_blocks` (`runner/step_kernels.py`), instead of keeping a freed
+  block's old records. Every record format reads that as non-finite: FP8 0xFF is NaN, and the
+  index keys' FP4 nibbles carry an FP8 scale of 0xFF. A read of a slot its request has not
+  written becomes a NaN. This tests the cache spec's own claim (`uses_only_written_slots`: no
+  V4.1 kernel uses a slot its block's owner has not written).
+- `SPARK_NANWATCH_POISON=1`, in the watch hook (`nanwatch/spark_nanwatch.py`, poison mode):
+  - before every step, block 0 is filled the same way (`kv_block_zeroer.zero_block_ids([0])`).
+    Block 0 is the block pool's null block, never allocated to a request, and the metadata
+    kernels map it to -1, so no correct read reaches it;
+  - `_write_decode_metadata`, before the metadata kernel writes them on its own stream: SWA
+    slots 0 (the null block), window and top-k lengths at their full widths, and the main page
+    table 0 (the kernel writes only a row's live columns, so every other column then holds the
+    null block, not stale pages);
+  - `_index_chunk`'s top-k output, before the selection writes it, and the receive buffer of
+    the eager asynchronous top-k gather (`SPRows._launch_pynccl_gather` with one added line,
+    before the gather's ready event): `1 << 30`, a position no row reaches. The sparse MLA
+    clamps its page to the page table's last column (4,095), which no row shorter than about
+    1M tokens writes, so it resolves to the null block;
+  - `Partial` and `PartialStats`, the decode schedule's scratch, at layer 20: NaN.
+
+  Each fill runs on its producer's stream just before the producer, never between producer
+  and consumer, so it adds no barrier inside a producer-consumer pair. Not poisoned: q (the
+  projection allocates it), the positions and slot maps the step's builders write, and the
+  synchronous all-gather's receive buffer (vLLM allocates it; the graphs use this path).
+- `TILELANG_CACHE_DIR=/cache/spark-ds41f/jit-poison/tilelang`, a copy of each node's TileLang
+  cache, because the poison fill kernel is not in production's.
+
+This needs no kernel change: the poison values route a bad read to the null block through
+each kernel's own lookup, so the check sits in the data the kernels already read. It does
+not name the buffer. The layer where the NaN starts narrows it (decode metadata is built at
+layers 0, 2 and 20; top-k at the index sources 2, 8, 14, 20, 24, 28, 32 and 36), and with the
+event rate raised, an arm with one poison off settles it quickly.
+
+Reading the outcome:
+
+- NaN events far more often than one in two to three hours: something reads before the write
+  or reads entries never written. Splitting the poisons (KV poison off, or the buffer fills
+  off) names which.
+- Events every step from the first requests, on every rank alike: a kernel that loads and
+  then masks unwritten entries (0 × NaN), an artefact of poison, not the fault. Each is
+  either masked and the hunt rerun, or is itself a read past the written entries worth fixing.
+- No change in the rate: neither reading early nor reading unwritten cache, for the buffers
+  poisoned here. What remains is q, the step builders' buffers, and arithmetic.
+
+The import check passed in the 1209 image without a GPU (CUDA platform forced, device
+capability stubbed): every poison patch applies (the gather's source edit, the metadata,
+top-k and scratch wrappers, the per-step null-block fill) beside the watch's own wrappers.
+
+```sh
+# TileLang cache copy, each node (the container owns the cache files)
+docker run --rm --network none --entrypoint sh -v ~/projects/spark-ds41f/cache:/cache spark-ds41f:1209 \
+  -c 'mkdir -p /cache/spark-ds41f/jit-poison && cp -a /cache/spark-ds41f/jit/tilelang /cache/spark-ds41f/jit-poison/'
+# inside the window, on dgx1, at this experiment's commit
+bin/spark --cluster-config experiments/2026-12-11-nan-origin/tp4-1209-nanwatch-poison.json cluster sync --apply
+./drive2.sh <window> 4 experiments/2026-12-11-nan-origin/tp4-1209-nanwatch-poison.json hunt-1209-poison
+```
+
+(In progress.)
+
 ## Conclusion
 
 Open. The NaN starts inside layer 20's sparse attention, on some ranks only, from inputs that
