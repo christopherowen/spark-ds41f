@@ -7,9 +7,12 @@ positions of the single-request steps to record (comma-separated).
 - It wraps ``GPUModelRunner.prepare_attn`` to flag a step whose one request starts at a
   listed position, and records the step's row token ids and positions.
 - It re-wraps ``DeepseekV4Attention.forward_mqa`` inside ``eager_break_during_capture``
-  (so breakable-graph replays call it). In a flagged step it synchronizes after each
-  layer's attention and records, per row: the attention output's norm and 8 fixed random
-  projections, and for index layers the row's sorted top-k selection.
+  (so breakable-graph replays call it). After each target layer's attention it
+  synchronizes, reads the layer's first row position, and for a listed one records, per
+  row: the attention output's norm and 8 fixed random projections, and for index layers
+  the row's sorted top-k selection. The k-th record of a (position, layer) pair belongs
+  to the k-th step record at that position. (The forward may run after the next step's
+  ``prepare_attn``, so a per-step flag would be stale.)
 
 Lines go to ``/cache/layerdump/rank0.jsonl``. For the copy-path-band experiment only.
 """
@@ -71,7 +74,6 @@ def _on_prepare(input_batch):
     pos0 = int(input_batch.positions[0].item())
     if pos0 not in POS0:
         return
-    STATE["flag"] = (STATE["step"], n)
     _write({
         "kind": "step",
         "step": STATE["step"],
@@ -83,29 +85,45 @@ def _on_prepare(input_batch):
 
 
 @_guard
-def _on_layer(layer, output):
+def _on_layer(layer, positions, output):
     import torch
 
-    flag = STATE["flag"]
-    if flag is None or output is None:
+    if output is None or positions is None or getattr(layer, "is_draft", False):
         return
-    step, n = flag
+    if _rank() != 0:
+        return
+    n = int(output.shape[0])
+    if n == 0 or n > 64:
+        return
     torch.cuda.synchronize()
+    pos0 = int(positions[0].item())
+    if pos0 not in POS0:
+        return
+    prefix = getattr(layer, "prefix", "")
+    key = (pos0, prefix)
+    seen = STATE.setdefault("seen", {})
+    occurrence = seen.get(key, 0)
+    seen[key] = occurrence + 1
     out = output[:n].reshape(n, -1).float()
     width = out.shape[1]
-    proj = STATE["proj"].get(width)
-    if proj is None:
-        gen = torch.Generator(device="cpu").manual_seed(1234)
-        proj = torch.randn((width, 8), generator=gen).to(out.device)
-        STATE["proj"][width] = proj
     record = {
         "kind": "layer",
-        "step": step,
+        "pos0": pos0,
+        "occurrence": occurrence,
+        "rows": n,
         "layer": int(getattr(layer, "layer_id", -1)),
-        "prefix": getattr(layer, "prefix", ""),
-        "norm": out.norm(dim=1).tolist(),
-        "proj": (out @ proj).tolist(),
+        "prefix": prefix,
+        "width": width,
+        "pos": positions[:n].tolist(),
     }
+    if width:
+        proj = STATE["proj"].get(width)
+        if proj is None:
+            gen = torch.Generator(device="cpu").manual_seed(1234)
+            proj = torch.randn((width, 8), generator=gen).to(out.device)
+            STATE["proj"][width] = proj
+        record["norm"] = out.norm(dim=1).tolist()
+        record["proj"] = (out @ proj).tolist()
     topk = getattr(layer, "topk_indices_buffer", None)
     if topk is not None and getattr(layer, "indexer", None) is not None:
         record["topk"] = torch.sort(topk[:n], dim=1).values.tolist()
@@ -132,7 +150,7 @@ def _patch_attention(module):
 
     def forward_mqa(self, q, kv, positions, output, **kwargs):
         result = inner(self, q, kv, positions, output, **kwargs)
-        _on_layer(self, result if result is not None else output)
+        _on_layer(self, positions, result if result is not None else output)
         return result
 
     cls.forward_mqa = eager_break_during_capture(forward_mqa)
