@@ -1,5 +1,5 @@
 {
-  "notes": "Debug arm: tp4-c82-r12-idsum (candidate-82 r12 with every rank's per-step input id checksum) with copy drafts off (copy_drafts_max_drafts removed, as the 1209 no-copy arm of experiments/2026-12-10-ripal-copy-drafts ran): whether the ranks ever verify different ids with DSpark's drafts alone.",
+  "notes": "Debug arm: tp4-c82-r12-idsum (candidate-82 r12 with every rank's per-step input id checksum) with copy_drafts_max_drafts removed. Meant as copy drafts off, it is not: the engine default keeps copy drafts on at 16 (237 single-request steps of this boot verified 17 rows), the cap 1126 ran and the same as the 1209 'no-copy' arm of experiments/2026-12-10-ripal-copy-drafts, which that record lists as cap 16. Its results are labelled nocopy.",
   "extends": {
     "config": "experiments/2026-12-11-copy-path-band/tp4-c82-r12-idsum.json"
   },

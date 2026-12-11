@@ -1,0 +1,751 @@
+node: dgx4
+container: spark-ds41f
+inspect_returncode: 0
+
+[docker inspect]
+[
+    {
+        "Id": "609b4cbb9742f2afd8c1fe1f1e69eff9ebff9fde66e154d33546c77fcc6cbd5a",
+        "Created": "2026-12-11T01:09:51.784377534Z",
+        "Path": "vllm",
+        "Args": [
+            "serve",
+            "/hub/models--deepseek-ai--DeepSeek-V4.1-Flash-1017/snapshots/1bae0e1088993b9b82de08f59de5be5a34e42170",
+            "--served-model-name",
+            "deepseek-v4.1-flash",
+            "deepseek-v4.1-flash-weightless",
+            "deepseek-v4.1-flash-looping",
+            "--host",
+            "0.0.0.0",
+            "--port",
+            "8000",
+            "--tokenizer-mode",
+            "deepseek_v41",
+            "--dtype",
+            "bfloat16",
+            "--tensor-parallel-size",
+            "4",
+            "--load-format",
+            "direct",
+            "--block-size",
+            "256",
+            "--enable-prefix-caching",
+            "--enable-prompt-tokens-details",
+            "--enable-per-request-metrics",
+            "--enable-chunked-prefill",
+            "--max-model-len",
+            "1048576",
+            "--max-num-seqs",
+            "32",
+            "--max-parallel-prefills",
+            "1",
+            "--gpu-memory-utilization",
+            "0.82",
+            "--max-num-batched-tokens",
+            "16384",
+            "--kv-cache-memory-bytes",
+            "17716740096",
+            "--max-cudagraph-capture-size",
+            "192",
+            "--generation-config",
+            "vllm",
+            "--override-generation-config",
+            "{\"temperature\":1.0,\"top_p\":1.0}",
+            "--engram-config",
+            "{\"table_memory\":\"disk\",\"disk_resident_scales\":false,\"projection_tp\":true}",
+            "--attention-backend",
+            "TILELANG",
+            "--linear-backend",
+            "tilelang",
+            "--moe-backend",
+            "tilelang",
+            "--speculative-config",
+            "{\"method\":\"dspark\",\"num_speculative_tokens\":5,\"draft_tensor_parallel_size\":4,\"attention_backend\":\"TILELANG\",\"draft_sample_method\":\"greedy\",\"rejection_sample_method\":\"block\",\"enable_adaptive_verification\":true,\"adaptive_verification_row_cost\":0.035,\"copy_drafts_max_drafts\":31,\"adaptive_verification_c1_concave\":true}",
+            "--jit-monitor-mode",
+            "off",
+            "--compilation-config",
+            "{\"cudagraph_mode\":\"FULL_AND_PIECEWISE\",\"custom_ops\":[\"all\"],\"cudagraph_capture_sizes\":[1,2,3,4,6,8,12,16,20,24,28,32,40,48,56,64,72,80,88,96,104,112,120,128,136,144,152,160,168,176,184,192]}",
+            "--prefix-cache-retention-interval",
+            "8192",
+            "--long-prefill-token-threshold",
+            "16192",
+            "--async-scheduling",
+            "--reasoning-parser",
+            "deepseek_v41",
+            "--tool-call-parser",
+            "deepseek_v41",
+            "--enable-auto-tool-choice",
+            "--distributed-executor-backend",
+            "mp",
+            "--nnodes",
+            "4",
+            "--no-scheduler-reserve-full-isl",
+            "--no-enable-flashinfer-autotune",
+            "--limit-mm-per-prompt",
+            "{\"image\":67}",
+            "--mm-processor-cache-gb",
+            "0",
+            "--prefill-yield",
+            "short",
+            "--prefill-yield-limit-s",
+            "10",
+            "--renderer-num-workers",
+            "8",
+            "--node-rank",
+            "3",
+            "--master-addr",
+            "10.0.1.71",
+            "--master-port",
+            "9999",
+            "--headless"
+        ],
+        "State": {
+            "Status": "running",
+            "Running": true,
+            "Paused": false,
+            "Restarting": false,
+            "OOMKilled": false,
+            "Dead": false,
+            "Pid": 1198271,
+            "ExitCode": 0,
+            "Error": "",
+            "StartedAt": "2026-12-11T01:09:51.867175732Z",
+            "FinishedAt": "0001-01-01T00:00:00Z"
+        },
+        "Image": "sha256:477284d2795c25d9a0fed72d0bcf0dbc0d3d9699786d7bcda0ebbcacfa230231",
+        "ResolvConfPath": "/var/lib/docker/containers/609b4cbb9742f2afd8c1fe1f1e69eff9ebff9fde66e154d33546c77fcc6cbd5a/resolv.conf",
+        "HostnamePath": "/var/lib/docker/containers/609b4cbb9742f2afd8c1fe1f1e69eff9ebff9fde66e154d33546c77fcc6cbd5a/hostname",
+        "HostsPath": "/var/lib/docker/containers/609b4cbb9742f2afd8c1fe1f1e69eff9ebff9fde66e154d33546c77fcc6cbd5a/hosts",
+        "LogPath": "/var/lib/docker/containers/609b4cbb9742f2afd8c1fe1f1e69eff9ebff9fde66e154d33546c77fcc6cbd5a/609b4cbb9742f2afd8c1fe1f1e69eff9ebff9fde66e154d33546c77fcc6cbd5a-json.log",
+        "Name": "/spark-ds41f",
+        "RestartCount": 0,
+        "Driver": "overlayfs",
+        "Platform": "linux",
+        "MountLabel": "",
+        "ProcessLabel": "",
+        "AppArmorProfile": "docker-default",
+        "ExecIDs": null,
+        "HostConfig": {
+            "Binds": [
+                "/home/swank/projects/spark-ds41f/experiments/2026-12-11-copy-path-band/layerdump/spark_layerdump.py:/usr/local/lib/python3.14/dist-packages/spark_layerdump.py:ro",
+                "/home/swank/projects/spark-ds41f/experiments/2026-12-11-copy-path-band/layerdump/zz_spark_layerdump.pth:/usr/local/lib/python3.14/dist-packages/zz_spark_layerdump.pth:ro",
+                "/home/swank/.cache/huggingface/hub/models--msuiche--DeepSeek-V4.1-Flash-1017-abliterated-cyber-GLP-27-L11-37-a3.5/snapshots/4d570926e9dd4fa7247d126072c34e249c89abd7/glp.deepseek-v41-flash-1017-GLP-27-L11-37-a3.5.gguf:/glp/vector.gguf:ro",
+                "/home/swank/.cache/huggingface/hub:/hub:ro",
+                "/home/swank/projects/spark-ds41f/cache:/cache:rw"
+            ],
+            "ContainerIDFile": "",
+            "LogConfig": {
+                "Type": "json-file",
+                "Config": {}
+            },
+            "NetworkMode": "host",
+            "PortBindings": {},
+            "RestartPolicy": {
+                "Name": "no",
+                "MaximumRetryCount": 0
+            },
+            "AutoRemove": false,
+            "VolumeDriver": "",
+            "VolumesFrom": null,
+            "ConsoleSize": [
+                0,
+                0
+            ],
+            "CapAdd": [
+                "CAP_IPC_LOCK"
+            ],
+            "CapDrop": null,
+            "CgroupnsMode": "private",
+            "Dns": null,
+            "DnsOptions": [],
+            "DnsSearch": [],
+            "ExtraHosts": null,
+            "GroupAdd": null,
+            "IpcMode": "host",
+            "Cgroup": "",
+            "Links": null,
+            "OomScoreAdj": 0,
+            "PidMode": "",
+            "Privileged": false,
+            "PublishAllPorts": false,
+            "ReadonlyRootfs": false,
+            "SecurityOpt": [
+                "seccomp=unconfined",
+                "label=disable"
+            ],
+            "UTSMode": "",
+            "UsernsMode": "",
+            "ShmSize": 17179869184,
+            "Runtime": "runc",
+            "Isolation": "",
+            "CpuShares": 0,
+            "Memory": 120259084288,
+            "NanoCpus": 0,
+            "CgroupParent": "",
+            "BlkioWeight": 0,
+            "BlkioWeightDevice": [],
+            "BlkioDeviceReadBps": [],
+            "BlkioDeviceWriteBps": [],
+            "BlkioDeviceReadIOps": [],
+            "BlkioDeviceWriteIOps": [],
+            "CpuPeriod": 0,
+            "CpuQuota": 0,
+            "CpuRealtimePeriod": 0,
+            "CpuRealtimeRuntime": 0,
+            "CpusetCpus": "0-9,15-19",
+            "CpusetMems": "",
+            "Devices": [
+                {
+                    "PathOnHost": "/dev/infiniband",
+                    "PathInContainer": "/dev/infiniband",
+                    "CgroupPermissions": "rwm"
+                }
+            ],
+            "DeviceCgroupRules": null,
+            "DeviceRequests": [
+                {
+                    "Driver": "",
+                    "Count": -1,
+                    "DeviceIDs": null,
+                    "Capabilities": [
+                        [
+                            "gpu"
+                        ]
+                    ],
+                    "Options": {}
+                }
+            ],
+            "MemoryReservation": 0,
+            "MemorySwap": 120259084288,
+            "MemorySwappiness": null,
+            "OomKillDisable": null,
+            "PidsLimit": null,
+            "Ulimits": [
+                {
+                    "Name": "core",
+                    "Hard": 0,
+                    "Soft": 0
+                },
+                {
+                    "Name": "memlock",
+                    "Hard": -1,
+                    "Soft": -1
+                },
+                {
+                    "Name": "stack",
+                    "Hard": 67108864,
+                    "Soft": 67108864
+                }
+            ],
+            "CpuCount": 0,
+            "CpuPercent": 0,
+            "IOMaximumIOps": 0,
+            "IOMaximumBandwidth": 0,
+            "MaskedPaths": [
+                "/proc/acpi",
+                "/proc/asound",
+                "/proc/interrupts",
+                "/proc/kcore",
+                "/proc/keys",
+                "/proc/latency_stats",
+                "/proc/sched_debug",
+                "/proc/scsi",
+                "/proc/timer_list",
+                "/proc/timer_stats",
+                "/sys/devices/virtual/powercap",
+                "/sys/firmware"
+            ],
+            "ReadonlyPaths": [
+                "/proc/bus",
+                "/proc/fs",
+                "/proc/irq",
+                "/proc/sys",
+                "/proc/sysrq-trigger"
+            ]
+        },
+        "Storage": {
+            "RootFS": {
+                "Snapshot": {
+                    "Name": "overlayfs"
+                }
+            }
+        },
+        "Mounts": [
+            {
+                "Type": "bind",
+                "Source": "/home/swank/projects/spark-ds41f/experiments/2026-12-11-copy-path-band/layerdump/spark_layerdump.py",
+                "Destination": "/usr/local/lib/python3.14/dist-packages/spark_layerdump.py",
+                "Mode": "ro",
+                "RW": false,
+                "Propagation": "rprivate"
+            },
+            {
+                "Type": "bind",
+                "Source": "/home/swank/projects/spark-ds41f/experiments/2026-12-11-copy-path-band/layerdump/zz_spark_layerdump.pth",
+                "Destination": "/usr/local/lib/python3.14/dist-packages/zz_spark_layerdump.pth",
+                "Mode": "ro",
+                "RW": false,
+                "Propagation": "rprivate"
+            },
+            {
+                "Type": "bind",
+                "Source": "/home/swank/.cache/huggingface/hub/models--msuiche--DeepSeek-V4.1-Flash-1017-abliterated-cyber-GLP-27-L11-37-a3.5/snapshots/4d570926e9dd4fa7247d126072c34e249c89abd7/glp.deepseek-v41-flash-1017-GLP-27-L11-37-a3.5.gguf",
+                "Destination": "/glp/vector.gguf",
+                "Mode": "ro",
+                "RW": false,
+                "Propagation": "rprivate"
+            },
+            {
+                "Type": "bind",
+                "Source": "/home/swank/.cache/huggingface/hub",
+                "Destination": "/hub",
+                "Mode": "ro",
+                "RW": false,
+                "Propagation": "rprivate"
+            },
+            {
+                "Type": "bind",
+                "Source": "/home/swank/projects/spark-ds41f/cache",
+                "Destination": "/cache",
+                "Mode": "rw",
+                "RW": true,
+                "Propagation": "rprivate"
+            }
+        ],
+        "Config": {
+            "Hostname": "dgx4",
+            "Domainname": "",
+            "User": "root",
+            "AttachStdin": false,
+            "AttachStdout": false,
+            "AttachStderr": false,
+            "Tty": false,
+            "OpenStdin": false,
+            "StdinOnce": false,
+            "Env": [
+                "SPARKNET_ROCE_MAX_COLLECTIVE_BYTES=2097152",
+                "SPARKNET_ROCE_PEER_HCAS={\"0\":[\"rocep1s0f0\",\"roceP2p1s0f0\"],\"2\":[\"rocep1s0f1\",\"roceP2p1s0f1\"]}",
+                "TP_SOCKET_IFNAME=enP7s7",
+                "TRANSFORMERS_OFFLINE=1",
+                "VLLM_CACHE_ROOT=/cache/spark-ds41f/jit/vllm",
+                "VLLM_DS41_LOOP_ANCHOR_1PASS=1",
+                "VLLM_PLUGINS=",
+                "HF_HUB_OFFLINE=1",
+                "VLLM_IDLE_BURST_COALESCE_MS=20",
+                "WEIGHTLESS_STEER_PATH=/glp/vector.gguf",
+                "NCCL_DEBUG_SUBSYS=INIT",
+                "NCCL_NVLS_ENABLE=0",
+                "VLLM_DS41_LOOP_CD_OMEGA=0.0",
+                "XDG_CACHE_HOME=/cache/spark-ds41f/jit",
+                "SPARKNET_ROCE_ALLGATHER_MAX_BYTES=2097152",
+                "SPARKNET_ROCE_PREFILL_POLL_BUSY=1",
+                "SPARKNET_ROCE_TIMEOUT_MS=10000",
+                "SPARKNET_ROCE_TOPOLOGY=ring4",
+                "SPARK_LAYERDUMP=1",
+                "VLLM_DISABLE_PYNCCL=0",
+                "VLLM_EXECUTE_MODEL_TIMEOUT_SECONDS=900",
+                "WEIGHTLESS_STEER_MODEL=deepseek-v4.1-flash-weightless",
+                "SPARK_DS41F_DISPLAY_CARVEOUT_WEIGHTS=0",
+                "NCCL_IB_ADDR_FAMILY=AF_INET",
+                "NCCL_PAT_ENABLE=0",
+                "NCCL_SOCKET_IFNAME=enP7s7",
+                "PYTORCH_CUDA_ALLOC_CONF=garbage_collection_threshold:0.6",
+                "TRITON_CACHE_DIR=/cache/spark-ds41f/jit/triton",
+                "NCCL_CUMEM_ENABLE=1",
+                "NCCL_IB_DISABLE=0",
+                "NCCL_NET_PLUGIN=none",
+                "SPARKNET_ROCE_HOST_WAKE=1",
+                "SPARKNET_ROCE_PROXY_CPU=big",
+                "VLLM_ENABLE_PCIE_ALLREDUCE=0",
+                "WEIGHTLESS_STEER_GENERATION_DEFAULTS={\"temperature\":0.3,\"top_p\":0.95}",
+                "GLOO_SOCKET_IFNAME=enP7s7",
+                "HF_HOME=/cache/huggingface",
+                "NCCL_IB_MERGE_NICS=1",
+                "NCCL_MAX_NCHANNELS=4",
+                "NCCL_MIN_TRAFFIC_PER_CHANNEL=512",
+                "NCCL_RMA_DISABLE=1",
+                "NCCL_SHM_DISABLE=1",
+                "OMP_NUM_THREADS=8",
+                "NCCL_DEBUG=WARN",
+                "NCCL_RUNTIME_CONNECT=1",
+                "SPARKNET_ROCE_ALLREDUCE_CAPACITY_BYTES=2097152",
+                "SPARKNET_ROCE_IDLE_SPIN_MS=25",
+                "SPARKNET_ROCE_SUBNETS={\"roceP2p1s0f0\":\"10.14.2.0/24\",\"roceP2p1s0f1\":\"10.34.2.0/24\",\"rocep1s0f0\":\"10.14.1.0/24\",\"rocep1s0f1\":\"10.34.1.0/24\"}",
+                "SPARK_DS41F_DSPARK_VOCAB_PARALLEL=1",
+                "VLLM_ALLOW_LONG_MAX_MODEL_LEN=1",
+                "VLLM_DS41_L2_PREFETCH_NEXT_MB=12",
+                "CUDA_DEVICE_MAX_CONNECTIONS=32",
+                "MAX_JOBS=2",
+                "NCCL_CUMEM_HOST_ENABLE=0",
+                "NCCL_IB_SUBNET_AWARE_ROUTING=1",
+                "SPARK_DS41F_DSPARK_DEAD_ROWS_TAU=0.2",
+                "VLLM_DS41_LOOP_MODEL=deepseek-v4.1-flash-looping",
+                "VLLM_ENGINE_READY_TIMEOUT_S=3600",
+                "VLLM_HOST_IP=10.0.1.74",
+                "MALLOC_MMAP_THRESHOLD_=1048576",
+                "NCCL_IGNORE_CPU_AFFINITY=1",
+                "VLLM_DS41_LOOP_ANCHOR_ONLY=1",
+                "VLLM_DS41_LOOP_DIR=/hub/models--JordiHugging--spark-ds41f-loop-adapter/snapshots/59d1f9efeefef075a6047a90985b0b0ae3624ce0/checkpoints/adapter-candidate-7.1",
+                "VLLM_L2_PREFETCH_GRID=2",
+                "VLLM_L2_PREFETCH_KERNELS=tilelang",
+                "VLLM_NO_USAGE_STATS=1",
+                "VLLM_USE_BREAKABLE_CUDAGRAPH=0",
+                "NCCL_ALGO=Ring",
+                "NCCL_COLLNET_ENABLE=0",
+                "NCCL_CROSS_NIC=1",
+                "NCCL_IB_SUBNET_PREFIX_LEN=24",
+                "SPARK_DS41F_DSPARK_MAIN_PROJ_TP=1",
+                "VLLM_CACHE_DIR=/cache/spark-ds41f/jit/vllm",
+                "VLLM_DS41_L2_PREFETCH_FFN_MB=12",
+                "VLLM_DS41_PACKED_BF16_LM_HEAD=1",
+                "CUDA_CACHE_MAXSIZE=4294967296",
+                "CUDA_CACHE_PATH=/cache/spark-ds41f/jit/nv-compute",
+                "NCCL_IB_ROCE_VERSION_NUM=2",
+                "NCCL_MNNVL_ENABLE=0",
+                "NCCL_SWITCHLESS_BIDIRECTIONAL=2",
+                "VLLM_LATE_ADMISSION_LAYER=30",
+                "VLLM_SHARE_PYNCCL_COMMS=1",
+                "MALLOC_ARENA_MAX=2",
+                "NCCL_GIN_ENABLE=0",
+                "NCCL_MIN_NCHANNELS=4",
+                "NCCL_NET=IB",
+                "SPARKNET_ROCE_ALLREDUCE_DISPATCH_MAX_BYTES=2097152",
+                "TORCH_NCCL_ASYNC_ERROR_HANDLING=1",
+                "VLLM_DS41_LOOP_DEPTH=2",
+                "WEIGHTLESS_STEER_ALPHA=2.0",
+                "DO_NOT_TRACK=1",
+                "NCCL_P2P_DISABLE=1",
+                "SPARK_LAYERDUMP_POS0=77579,77583",
+                "VLLM_DS41_HEAD_DTYPE=float32",
+                "VLLM_DS41_L2_PREFETCH_WO_BANDS=17-32=10",
+                "VLLM_MAX_IMAGE_PIXELS=16777216",
+                "NCCL_BUFFSIZE=4194304",
+                "NCCL_IB_HCA==roceP2p1s0f0,roceP2p1s0f1,rocep1s0f0,rocep1s0f1",
+                "NCCL_PROTO=^LL128",
+                "NCCL_PROXY_CPUSET=0-4",
+                "NCCL_THREAD_THRESHOLDS=-2 -2 -2 1 1 1",
+                "TILELANG_CACHE_DIR=/cache/spark-ds41f/jit/tilelang",
+                "VLLM_DS41_L2_PREFETCH_WO_MB=15",
+                "SAFETENSORS_FAST_GPU=1",
+                "PATH=/usr/local/cuda/bin:/usr/local/nvidia/bin:/usr/local/cuda/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+                "NVARCH=sbsa",
+                "NVIDIA_REQUIRE_CUDA=cuda>=13.5 brand=unknown,driver>=535,driver<536 brand=grid,driver>=535,driver<536 brand=tesla,driver>=535,driver<536 brand=nvidia,driver>=535,driver<536 brand=quadro,driver>=535,driver<536 brand=quadrortx,driver>=535,driver<536 brand=nvidiartx,driver>=535,driver<536 brand=vapps,driver>=535,driver<536 brand=vpc,driver>=535,driver<536 brand=vcs,driver>=535,driver<536 brand=vws,driver>=535,driver<536 brand=cloudgaming,driver>=535,driver<536 brand=unknown,driver>=580,driver<581 brand=grid,driver>=580,driver<581 brand=tesla,driver>=580,driver<581 brand=nvidia,driver>=580,driver<581 brand=quadro,driver>=580,driver<581 brand=quadrortx,driver>=580,driver<581 brand=nvidiartx,driver>=580,driver<581 brand=vapps,driver>=580,driver<581 brand=vpc,driver>=580,driver<581 brand=vcs,driver>=580,driver<581 brand=vws,driver>=580,driver<581 brand=cloudgaming,driver>=580,driver<581 brand=unknown,driver>=595,driver<596 brand=grid,driver>=595,driver<596 brand=tesla,driver>=595,driver<596 brand=nvidia,driver>=595,driver<596 brand=quadro,driver>=595,driver<596 brand=quadrortx,driver>=595,driver<596 brand=nvidiartx,driver>=595,driver<596 brand=vapps,driver>=595,driver<596 brand=vpc,driver>=595,driver<596 brand=vcs,driver>=595,driver<596 brand=vws,driver>=595,driver<596 brand=cloudgaming,driver>=595,driver<596 brand=unknown,driver>=610,driver<611 brand=grid,driver>=610,driver<611 brand=tesla,driver>=610,driver<611 brand=nvidia,driver>=610,driver<611 brand=quadro,driver>=610,driver<611 brand=quadrortx,driver>=610,driver<611 brand=nvidiartx,driver>=610,driver<611 brand=vapps,driver>=610,driver<611 brand=vpc,driver>=610,driver<611 brand=vcs,driver>=610,driver<611 brand=vws,driver>=610,driver<611 brand=cloudgaming,driver>=610,driver<611 brand=unknown,driver>=615,driver<616 brand=grid,driver>=615,driver<616 brand=tesla,driver>=615,driver<616 brand=nvidia,driver>=615,driver<616 brand=quadro,driver>=615,driver<616 brand=quadrortx,driver>=615,driver<616 brand=nvidiartx,driver>=615,driver<616 brand=vapps,driver>=615,driver<616 brand=vpc,driver>=615,driver<616 brand=vcs,driver>=615,driver<616 brand=vws,driver>=615,driver<616 brand=cloudgaming,driver>=615,driver<616",
+                "NV_CUDA_CUDART_VERSION=13.5.37-1",
+                "CUDA_VERSION=13.5.0",
+                "LD_LIBRARY_PATH=/usr/local/nvidia/lib64:/usr/local/cuda/lib64:/usr/local/cuda/lib64:/usr/local/nvidia/lib:/usr/local/nvidia/lib64:/usr/local/cuda/lib64",
+                "NVIDIA_VISIBLE_DEVICES=all",
+                "NVIDIA_DRIVER_CAPABILITIES=compute,utility",
+                "DEBIAN_FRONTEND=noninteractive",
+                "CUDA_HOME=/usr/local/cuda",
+                "CRIU_CUDA_PLUGIN_DIR=/usr/local/lib/criu",
+                "UV_HTTP_TIMEOUT=500",
+                "UV_INDEX_STRATEGY=unsafe-best-match",
+                "UV_LINK_MODE=copy",
+                "UV_PYTHON_INSTALL_DIR=/opt/uv/python",
+                "UV_CACHE_DIR=/opt/uv/cache",
+                "UV_COMPILE_BYTECODE=1",
+                "UV_OVERRIDE=/etc/uv-overrides.txt",
+                "VLLM_ENABLE_CUDA_COMPATIBILITY=0",
+                "VLLM_CUDA_COMPATIBILITY_PATH=/usr/local/cuda/compat",
+                "TORCH_CUDA_ARCH_LIST=8.0 8.7 8.9 9.0 10.0 11.0 12.0",
+                "VLLM_USAGE_SOURCE=production-docker-image",
+                "VLLM_BUILD_COMMIT=f07ca06331e194be6b7ef56504f38a0f258535ee",
+                "VLLM_BUILD_PIPELINE=019d130e-464e-4ff7-b84b-492992c0c06b",
+                "VLLM_BUILD_URL=https://buildkite.com/vllm/release-v2/builds/12529",
+                "VLLM_IMAGE_TAG=vllm/vllm-openai:cu135-nightly-f07ca06331e194be6b7ef56504f38a0f258535ee",
+                "PYTHONPATH=/opt/spark-ds41f/candidate/vllm",
+                "VLLM_NATIVE_CACHE_DIR=/opt/spark-ds41f/native",
+                "TORCH_DISABLE_NATIVE_JIT=1",
+                "SPARKNET_ROCE_CACHE_DIR=/opt/sparknet/roce"
+            ],
+            "Cmd": [
+                "/hub/models--deepseek-ai--DeepSeek-V4.1-Flash-1017/snapshots/1bae0e1088993b9b82de08f59de5be5a34e42170",
+                "--served-model-name",
+                "deepseek-v4.1-flash",
+                "deepseek-v4.1-flash-weightless",
+                "deepseek-v4.1-flash-looping",
+                "--host",
+                "0.0.0.0",
+                "--port",
+                "8000",
+                "--tokenizer-mode",
+                "deepseek_v41",
+                "--dtype",
+                "bfloat16",
+                "--tensor-parallel-size",
+                "4",
+                "--load-format",
+                "direct",
+                "--block-size",
+                "256",
+                "--enable-prefix-caching",
+                "--enable-prompt-tokens-details",
+                "--enable-per-request-metrics",
+                "--enable-chunked-prefill",
+                "--max-model-len",
+                "1048576",
+                "--max-num-seqs",
+                "32",
+                "--max-parallel-prefills",
+                "1",
+                "--gpu-memory-utilization",
+                "0.82",
+                "--max-num-batched-tokens",
+                "16384",
+                "--kv-cache-memory-bytes",
+                "17716740096",
+                "--max-cudagraph-capture-size",
+                "192",
+                "--generation-config",
+                "vllm",
+                "--override-generation-config",
+                "{\"temperature\":1.0,\"top_p\":1.0}",
+                "--engram-config",
+                "{\"table_memory\":\"disk\",\"disk_resident_scales\":false,\"projection_tp\":true}",
+                "--attention-backend",
+                "TILELANG",
+                "--linear-backend",
+                "tilelang",
+                "--moe-backend",
+                "tilelang",
+                "--speculative-config",
+                "{\"method\":\"dspark\",\"num_speculative_tokens\":5,\"draft_tensor_parallel_size\":4,\"attention_backend\":\"TILELANG\",\"draft_sample_method\":\"greedy\",\"rejection_sample_method\":\"block\",\"enable_adaptive_verification\":true,\"adaptive_verification_row_cost\":0.035,\"copy_drafts_max_drafts\":31,\"adaptive_verification_c1_concave\":true}",
+                "--jit-monitor-mode",
+                "off",
+                "--compilation-config",
+                "{\"cudagraph_mode\":\"FULL_AND_PIECEWISE\",\"custom_ops\":[\"all\"],\"cudagraph_capture_sizes\":[1,2,3,4,6,8,12,16,20,24,28,32,40,48,56,64,72,80,88,96,104,112,120,128,136,144,152,160,168,176,184,192]}",
+                "--prefix-cache-retention-interval",
+                "8192",
+                "--long-prefill-token-threshold",
+                "16192",
+                "--async-scheduling",
+                "--reasoning-parser",
+                "deepseek_v41",
+                "--tool-call-parser",
+                "deepseek_v41",
+                "--enable-auto-tool-choice",
+                "--distributed-executor-backend",
+                "mp",
+                "--nnodes",
+                "4",
+                "--no-scheduler-reserve-full-isl",
+                "--no-enable-flashinfer-autotune",
+                "--limit-mm-per-prompt",
+                "{\"image\":67}",
+                "--mm-processor-cache-gb",
+                "0",
+                "--prefill-yield",
+                "short",
+                "--prefill-yield-limit-s",
+                "10",
+                "--renderer-num-workers",
+                "8",
+                "--node-rank",
+                "3",
+                "--master-addr",
+                "10.0.1.71",
+                "--master-port",
+                "9999",
+                "--headless"
+            ],
+            "Image": "spark-ds41f:candidate-82-r11",
+            "Volumes": null,
+            "WorkingDir": "/vllm-workspace",
+            "Entrypoint": [
+                "vllm",
+                "serve"
+            ],
+            "Labels": {
+                "ai.vllm.build.commit": "f07ca06331e194be6b7ef56504f38a0f258535ee",
+                "ai.vllm.build.pipeline": "019d130e-464e-4ff7-b84b-492992c0c06b",
+                "ai.vllm.build.url": "https://buildkite.com/vllm/release-v2/builds/12529",
+                "ai.vllm.image.tag": "vllm/vllm-openai:cu135-nightly-f07ca06331e194be6b7ef56504f38a0f258535ee",
+                "local.spark-ds41f.nccl.patch-head": "cf042e6608b67dde9f22d5893879a54b33639c03",
+                "local.spark-ds41f.nccl.ref": "refs/tags/v2.32.3-1",
+                "local.spark-ds41f.nccl.revision": "12df1a11afad322be5a204a2db890161cbf8131d",
+                "local.spark-ds41f.nccl.tree": "bae6b6ad4d6c885814fc36115821dbd5232c4217",
+                "local.spark-ds41f.nccl.upstream": "https://github.com/NVIDIA/nccl",
+                "local.spark-ds41f.spark_ds41.tree": "365ff857c5e96b10b350960d64a1cd0fbad2348c1963858e726328bbe08129f5",
+                "local.spark-ds41f.spark_ds41.version": "0.1.0",
+                "local.spark-ds41f.sparknet.patch-head": "b969994b21348c1326de2d0878e32d564593fbf3",
+                "local.spark-ds41f.sparknet.ref": "refs/tags/v0.6.0",
+                "local.spark-ds41f.sparknet.revision": "b01f350d061a6434c2186df73fa568ab4a9e4aa0",
+                "local.spark-ds41f.sparknet.tree": "c30a397d4977cb7fa29860cfe3d8e8baacf871e9",
+                "local.spark-ds41f.sparknet.upstream": "https://github.com/christopherowen/dgx-spark-networking",
+                "local.spark-ds41f.tile_kernels.patch-head": "edfa64d018bc64006fcb07c95c32fa196363c0ae",
+                "local.spark-ds41f.tile_kernels.ref": "main",
+                "local.spark-ds41f.tile_kernels.revision": "66258df6175d2f630ffecb04c5ab66bff8a2ae6a",
+                "local.spark-ds41f.tile_kernels.tree": "cb2fa41c8af290204c81c547ed678ebf957cca53",
+                "local.spark-ds41f.tile_kernels.upstream": "https://github.com/deepseek-ai/TileKernels",
+                "local.spark-ds41f.tilelang.patch-head": "04c7647a40f100074d48f6926c676f8d1e6b58fd",
+                "local.spark-ds41f.tilelang.ref": "refs/tags/v0.1.16",
+                "local.spark-ds41f.tilelang.revision": "640fdcae3cd93620e5fcf98d36ee0ef7e17ae1f1",
+                "local.spark-ds41f.tilelang.tree": "272ad5cae8234df9ceaacb93f93c8fb575510c34",
+                "local.spark-ds41f.tilelang.upstream": "https://github.com/tile-ai/tilelang",
+                "local.spark-ds41f.vllm.patch-head": "e5c840100105c6d0f09d3329b67414b1910732f7",
+                "local.spark-ds41f.vllm.ref": "main",
+                "local.spark-ds41f.vllm.revision": "f07ca06331e194be6b7ef56504f38a0f258535ee",
+                "local.spark-ds41f.vllm.tree": "c630de0cb6fbcb7eba3714ae85878339c9ce8e10",
+                "local.spark-ds41f.vllm.upstream": "https://github.com/vllm-project/vllm",
+                "maintainer": "NVIDIA CORPORATION <cudatools@nvidia.com>",
+                "org.opencontainers.image.base.digest": "sha256:3b2e7471d4c251342621a6bb03a58854cf66f5a596d04490a759485262d3b816",
+                "org.opencontainers.image.base.name": "docker.io/vllm/vllm-openai",
+                "org.opencontainers.image.revision": "7d9233a6782add343e3982a4180120242db5a018",
+                "org.opencontainers.image.source": "https://github.com/christopherowen/spark-ds41f",
+                "org.opencontainers.image.url": "https://buildkite.com/vllm/release-v2/builds/12529",
+                "org.opencontainers.image.version": "vllm/vllm-openai:cu135-nightly-f07ca06331e194be6b7ef56504f38a0f258535ee",
+                "spark.cluster-config": "experiments/2026-12-11-copy-path-band/tp4-c82-layerdump.json"
+            }
+        },
+        "NetworkSettings": {
+            "SandboxID": "3b75cad10682ba5430ab3b862ea7e80c7ba976ed18ddbf45c18d91723df2ba39",
+            "SandboxKey": "/var/run/docker/netns/default",
+            "Ports": {},
+            "Networks": {
+                "host": {
+                    "IPAMConfig": null,
+                    "Links": null,
+                    "Aliases": null,
+                    "DriverOpts": null,
+                    "GwPriority": 0,
+                    "NetworkID": "5384dddf263e4d4a4ed3814f775ea514badcb8afaf4559f0a5e986ebc2ebdfba",
+                    "EndpointID": "d908be24eb03e675493721a0b05c80a94fb8b35eae97ebacbdbbcd9d19234144",
+                    "Gateway": "",
+                    "IPAddress": "",
+                    "MacAddress": "",
+                    "IPPrefixLen": 0,
+                    "IPv6Gateway": "",
+                    "GlobalIPv6Address": "",
+                    "GlobalIPv6PrefixLen": 0,
+                    "DNSNames": null
+                }
+            }
+        },
+        "ImageManifestDescriptor": {
+            "mediaType": "application/vnd.oci.image.manifest.v1+json",
+            "digest": "sha256:cafee30bd4d37aa3559a6dba36576b3373b36dbed0ee6ed325bcdd0a5dc3b090",
+            "size": 10394,
+            "platform": {
+                "architecture": "arm64",
+                "os": "linux"
+            }
+        }
+    }
+]
+
+[docker logs]
+2026-12-11T01:09:58.003821950Z (MainProcess pid=1) WARNING 12-11 01:09:58 [interface.py:1714] Unknown vLLM environment variable detected: VLLM_IDLE_BURST_COALESCE_MS
+2026-12-11T01:09:58.016256434Z /usr/local/lib/python3.14/dist-packages/transformers/configuration_utils.py:732: FutureWarning: `rope_scaling` is deprecated and will be removed in a future version. Set `rope_parameters` instead, with `rope_type` and `rope_theta` included.
+2026-12-11T01:09:58.016306034Z   warnings.warn(
+2026-12-11T01:09:58.017182560Z (MainProcess pid=1) INFO 12-11 01:09:58 [config.py:1078] Detected quantization_config.scale_fmt=ue8m0; enabling UE8M0 for DeepGEMM.
+2026-12-11T01:09:58.033167692Z (MainProcess pid=1) INFO 12-11 01:09:58 [model.py:786] Resolved architecture: DeepseekV41ForCausalLM
+2026-12-11T01:09:58.033212780Z (MainProcess pid=1) INFO 12-11 01:09:58 [model.py:2469] Using max model len 1048576
+2026-12-11T01:09:58.863567661Z (MainProcess pid=1) INFO 12-11 01:09:58 [arg_utils.py:2607] Inferred data_parallel_rank 0 from node_rank 3
+2026-12-11T01:09:58.865107289Z (MainProcess pid=1) INFO 12-11 01:09:58 [model.py:786] Resolved architecture: DeepseekV41ForCausalLM
+2026-12-11T01:09:58.865130473Z (MainProcess pid=1) INFO 12-11 01:09:58 [model.py:2469] Using max model len 1048576
+2026-12-11T01:09:59.377168695Z (MainProcess pid=1) INFO 12-11 01:09:59 [scheduler.py:428] Chunked prefill is enabled with max_num_batched_tokens=16384.
+2026-12-11T01:09:59.377421895Z (MainProcess pid=1) INFO 12-11 01:09:59 [vllm.py:1737] Resolved Engram configuration: EngramConfig(cpu_offload=True, disk_offload=False, table_memory='disk', projection_tp=True, disk_resident_scales=False, embedding_across_dp=False, dp_shared_memory=False, use_thp=False, peer_group_size=0, peer_group_transport='nvlink', peer_group_fetch='sync', peer_group_rdma_inflight=8, peer_group_thp_dir=None, peer_group_store=None)
+2026-12-11T01:09:59.378294437Z (MainProcess pid=1) INFO 12-11 01:09:59 [kernel.py:712] Final IR op priority after setting platform defaults: IrOpPriorityConfig(rms_norm=['native'], fused_add_rms_norm=['native'], gelu_and_mul_sparse=['triton', 'native'], rotary_embedding=['vllm_c', 'native'], rotary_embedding_query_only=['vllm_c', 'native'])
+2026-12-11T01:09:59.378310981Z (MainProcess pid=1) INFO 12-11 01:09:59 [vllm.py:2712] Copy drafts widen max_num_batched_tokens from 16384 to 16410: an aligned 16192-token prefill chunk beside 218 decode rows.
+2026-12-11T01:09:59.378313493Z (MainProcess pid=1) INFO 12-11 01:09:59 [vllm.py:2742] Copy drafts widen the CUDA-graph capture range from 192 to 218 rows.
+2026-12-11T01:09:59.378320341Z (MainProcess pid=1) WARNING 12-11 01:09:59 [vllm.py:3018] cudagraph_capture_sizes and max_cudagraph_capture_size are deprecated. Set the token counts of prefill CUDA graphs with prefill_cudagraph_capture_token_sizes or max_prefill_cudagraph_capture_tokens, and the request counts of decode CUDA graphs with decode_cudagraph_capture_request_sizes or max_decode_cudagraph_capture_requests.
+2026-12-11T01:09:59.398963414Z (MainProcess pid=1) INFO 12-11 01:09:59 [deepseek_v41.py:1231] dsv41-structural-dsml-v1: structural DSML closers active
+2026-12-11T01:09:59.473745662Z (MainProcess pid=1) INFO 12-11 01:09:59 [compilation.py:446] Enabled custom fusions: norm_quant, act_quant
+2026-12-11T01:09:59.473766382Z (MainProcess pid=1) INFO 12-11 01:09:59 [serve.py:225] Launching vLLM (v0.35.0rc1.dev499+gf07ca0633.d20261208) headless multiproc executor, with head node address 10.0.1.71:9999 for torch.distributed process group.
+2026-12-11T01:10:03.489951011Z (Worker pid=1) INFO 12-11 01:10:03 [parallel_state.py:2032] world_size=4 rank=3 local_rank=0 distributed_init_method=tcp://10.0.1.71:9999 backend=nccl
+2026-12-11T01:10:11.752984085Z (Worker pid=1) WARNING 12-11 01:10:11 [custom_all_reduce.py:227] Custom collectives are disabled because this multi-node group does not share an NVLink fabric.
+2026-12-11T01:10:11.817456404Z (Worker pid=1) INFO 12-11 01:10:11 [cuda_communicator.py:52] Reusing the PyNCCL communicator of ranks (0, 1, 2, 3)
+2026-12-11T01:10:11.817506244Z (Worker pid=1) INFO 12-11 01:10:11 [parallel_state.py:2516] rank 3 in world size 4 is assigned as DP rank 0, PP rank 0, PCP rank 0, TP rank 3, ETP rank 3, EP rank 3, EPLB rank N/A
+2026-12-11T01:10:12.426856791Z (Worker pid=1) INFO 12-11 01:10:12 [cuda.py:240] NVIDIA Confidential Computing not detected via NVML
+2026-12-11T01:10:12.473490813Z (Worker pid=1) INFO 12-11 01:10:12 [dspark.py:317] DSpark pre-drafting Markov head truncation enabled
+2026-12-11T01:10:12.597772085Z (Worker_TP3 pid=1) INFO 12-11 01:10:12 [model_runner.py:481] Loading model from scratch...
+2026-12-11T01:10:13.628585218Z spark_layerdump: forward_mqa wrapped
+2026-12-11T01:10:13.748674564Z (Worker_TP3 pid=1) WARNING 12-11 01:10:13 [sp_prefill.py:174] max_cudagraph_capture_size (218) exceeds one-shot RoCE all-reduce capacity (204 rows, 2097152 bytes); captured forwards of 205..218 rows cannot use sequence parallelism or one-shot all-reduce
+2026-12-11T01:10:13.748708692Z (Worker_TP3 pid=1) INFO 12-11 01:10:13 [sp_prefill.py:192] DeepSeek V4.1 prefill sequence parallelism from 219 tokens (capacity floor=2097152 bytes; independent of all-reduce dispatch)
+2026-12-11T01:10:13.780870699Z /usr/local/lib/python3.14/dist-packages/transformers/configuration_utils.py:732: FutureWarning: `rope_scaling` is deprecated and will be removed in a future version. Set `rope_parameters` instead, with `rope_type` and `rope_theta` included.
+2026-12-11T01:10:13.780899979Z   warnings.warn(
+2026-12-11T01:10:15.424137668Z (Worker_TP3 pid=1) INFO 12-11 01:10:15 [glp.py:290] GLP file /glp/vector.gguf: sha256=24e97d41a9a4f77a content_sha256=f0aaba2fd1d5d52d spec_version=3 directions=27 layers=[11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37] hook=hc_fold_pre_engram alpha_default=3.5 base=DeepSeek-V4.1-Flash-1017@1bae0e1088993b9b82de08f59de5be5a34e42170
+2026-12-11T01:10:15.424277716Z (Worker_TP3 pid=1) INFO 12-11 01:10:15 [glp.py:537] GLP steering on (hc_fold_pre_engram, spec_version=3): alpha=2.0 (alpha_default=3.5, source=override), layers=27 [11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37], file_sha256=24e97d41a9a4f77a, content_sha256=f0aaba2fd1d5d52d, requests to 'deepseek-v4.1-flash-weightless'
+2026-12-11T01:10:15.704521884Z (Worker_TP3 pid=1) INFO 12-11 01:10:15 [loop.py:1519] spark_ds41 loop enabled: dir=/hub/models--JordiHugging--spark-ds41f-loop-adapter/snapshots/59d1f9efeefef075a6047a90985b0b0ae3624ce0/checkpoints/adapter-candidate-7.1 depth=2 1pass_anchor=True zero=False cd_omega=0.000 cd_ref=prev anchor_only=True core=[24,36) coda_end=38 trained_passes=2 scale=2.000 control=False served_model='deepseek-v4.1-flash-looping'
+2026-12-11T01:10:15.752486496Z (Worker_TP3 pid=1) WARNING 12-11 01:10:15 [compilation.py:1542] Op 'quant_fp8' not present in model, enabling with '+quant_fp8' has no effect
+2026-12-11T01:10:15.752518208Z (Worker_TP3 pid=1) WARNING 12-11 01:10:15 [vllm.py:4272] `torch.compile` is turned on, but the model /hub/models--deepseek-ai--DeepSeek-V4.1-Flash-1017/snapshots/1bae0e1088993b9b82de08f59de5be5a34e42170 does not support it. Please open an issue on GitHub if you want it to be supported.
+2026-12-11T01:10:15.939018188Z (Worker_TP3 pid=1) INFO 12-11 01:10:15 [direct_loader.py:487] Buddy hugepage sponge soaked 1920.0 MiB (15 chunks) in 0.06 s so 73569.4 MiB of weights draw >= 32.0 MiB contiguous physical blocks (80960.0 MiB available)
+2026-12-11T01:10:18.063986679Z (Worker_TP3 pid=1) INFO 12-11 01:10:18 [base_loader.py:149] Initializing model took 5.463799 seconds
+2026-12-11T01:10:34.383599357Z (Worker_TP3 pid=1) INFO 12-11 01:10:34 [direct_loader.py:1394] Loading weights took 16.27 seconds
+2026-12-11T01:10:34.439012417Z (Worker_TP3 pid=1) INFO 12-11 01:10:34 [prepare.py:875] TileLang warm index: 4 fast-loaded, 0 compiled/missed (warm) in 0.02 s (index=prepare-index-dec7ab5e600161bb.json)
+2026-12-11T01:10:34.455364844Z (Worker_TP3 pid=1) INFO 12-11 01:10:34 [base.py:396] Using MoEPrepareAndFinalizeNoDPEPModular
+2026-12-11T01:10:36.521516795Z (Worker_TP3 pid=1) INFO 12-11 01:10:36 [packed_bf16.py:141] Packed the BF16 LM head exactly into 12 bits per weight: exponents 112..126, 27293 out-of-window values kept exactly per shard.
+2026-12-11T01:10:36.538450709Z (Worker_TP3 pid=1) INFO 12-11 01:10:36 [engram.py:808] Engram packed rows layer=1 tp=4 rank=3 layout=264-v1 bytes=26214871040 written_bytes=0 reused=True pack_s=0.000000 path=/cache/spark-ds41f/engram-264-v1/engram-layer1-tp4-rank3.packed
+2026-12-11T01:10:37.230902749Z (Worker_TP3 pid=1) INFO 12-11 01:10:37 [engram.py:808] Engram packed rows layer=14 tp=4 rank=3 layout=264-v1 bytes=26215579648 written_bytes=0 reused=True pack_s=0.000000 path=/cache/spark-ds41f/engram-264-v1/engram-layer14-tp4-rank3.packed
+2026-12-11T01:10:37.314472848Z (Worker_TP3 pid=1) INFO 12-11 01:10:37 [model.py:948] spark_ds41 loop bound on tp_rank=3/4 device=cuda:0 (depth=2 1pass_anchor=True zero=False cd_omega=0.000 cd_ref=prev anchor_only=True core=[24,36) entries=1 core_lora=12 coda_lora=2)
+2026-12-11T01:10:37.437430251Z (Worker_TP3 pid=1) INFO 12-11 01:10:37 [direct_loader.py:1281] Direct loader: weights loaded, 75.47 GB of checkpoint payload in 16.27 s (4.64 GB/s); 149.89 GB read from disk, 0.00 GB BF16 expanded in the ring, 0.00 GB converted in the GPU scratch, 0.00 GB copied by Torch
+2026-12-11T01:10:37.443570717Z (Worker_TP3 pid=1) INFO 12-11 01:10:37 [eagle3_utils.py:29] Using Eagle3 auxiliary layers from config: (37, 38, 39)
+2026-12-11T01:10:37.568318468Z (Worker_TP3 pid=1) INFO 12-11 01:10:37 [kernel.py:712] Final IR op priority after setting platform defaults: IrOpPriorityConfig(rms_norm=['native'], fused_add_rms_norm=['native'], gelu_and_mul_sparse=['triton', 'native'], rotary_embedding=['vllm_c', 'native'], rotary_embedding_query_only=['vllm_c', 'native'])
+2026-12-11T01:10:37.568352356Z (Worker_TP3 pid=1) INFO 12-11 01:10:37 [kernel.py:712] Final IR op priority after setting platform defaults: IrOpPriorityConfig(rms_norm=['native'], fused_add_rms_norm=['native'], gelu_and_mul_sparse=['triton', 'native'], rotary_embedding=['vllm_c', 'native'], rotary_embedding_query_only=['vllm_c', 'native'])
+2026-12-11T01:10:37.642620541Z (Worker_TP3 pid=1) WARNING 12-11 01:10:37 [vllm.py:4272] `torch.compile` is turned on, but the model /hub/models--deepseek-ai--DeepSeek-V4.1-Flash-1017/snapshots/1bae0e1088993b9b82de08f59de5be5a34e42170 does not support it. Please open an issue on GitHub if you want it to be supported.
+2026-12-11T01:10:37.911623951Z (Worker_TP3 pid=1) INFO 12-11 01:10:37 [direct_loader.py:487] Buddy hugepage sponge soaked 10880.0 MiB (85 chunks) in 0.26 s so 2822.2 MiB of weights draw >= 128.0 MiB contiguous physical blocks (6528.0 MiB available)
+2026-12-11T01:10:37.977952649Z (Worker_TP3 pid=1) INFO 12-11 01:10:37 [base_loader.py:149] Initializing model took 0.408890 seconds
+2026-12-11T01:10:38.046194367Z (Worker_TP3 pid=1) INFO 12-11 01:10:38 [weight_transfer.py:198] Safetensors index filter selected 3/48 checkpoint shards.
+2026-12-11T01:10:38.116389489Z (Worker_TP3 pid=1) INFO 12-11 01:10:38 [dspark.py:1508] DSpark draft model loaded: 97 params
+2026-12-11T01:10:38.484385844Z (Worker_TP3 pid=1) INFO 12-11 01:10:38 [direct_loader.py:1394] Loading weights took 0.44 seconds
+2026-12-11T01:10:38.563732497Z (Worker_TP3 pid=1) INFO 12-11 01:10:38 [prepare.py:875] TileLang warm index: 4 fast-loaded, 0 compiled/missed (warm) in 0.01 s (index=prepare-index-dec7ab5e600161bb.json)
+2026-12-11T01:10:38.564716383Z (Worker_TP3 pid=1) INFO 12-11 01:10:38 [packed_bf16.py:141] Packed the BF16 LM head exactly into 12 bits per weight: exponents 114..128, 1594 out-of-window values kept exactly per shard.
+2026-12-11T01:10:38.586062895Z (Worker_TP3 pid=1) INFO 12-11 01:10:38 [loop.py:1876] spark_ds41 DSpark separate folded Block-32 FP8 loop_main_proj loaded from /hub/models--JordiHugging--spark-ds41f-loop-adapter/snapshots/59d1f9efeefef075a6047a90985b0b0ae3624ce0/checkpoints/adapter-candidate-7.1/mtp_main_proj_folded_fp8_t2.safetensors
+2026-12-11T01:10:38.617677431Z (Worker_TP3 pid=1) INFO 12-11 01:10:38 [direct_loader.py:1281] Direct loader: weights loaded, 2.07 GB of checkpoint payload in 0.44 s (4.72 GB/s); 4.00 GB read from disk, 0.00 GB BF16 expanded in the ring, 0.00 GB converted in the GPU scratch, 0.00 GB copied by Torch
+2026-12-11T01:10:38.619285588Z (Worker_TP3 pid=1) WARNING 12-11 01:10:38 [speculator.py:329] Draft model DSparkDeepseekV4ForCausalLM does not support external multimodal embeddings. Embeddings from the target model will not be passed to the drafter; using text-only draft inputs instead.
+2026-12-11T01:10:38.708796618Z (Worker_TP3 pid=1) INFO 12-11 01:10:38 [model_runner.py:540] Model loading took 71.75 GiB memory and 26.112114 seconds
+2026-12-11T01:10:38.718257973Z (Worker_TP3 pid=1) INFO 12-11 01:10:38 [model_state.py:83] CED replay window=128, max_cudagraph_query_len=128
+2026-12-11T01:10:39.400136324Z (Worker_TP3 pid=1) INFO 12-11 01:10:39 [mixin.py:2352] Sink detector: residual column 2455, threshold 85000, rejection on (3 alternates per provisional token)
+2026-12-11T01:10:39.401060386Z (Worker_TP3 pid=1) WARNING 12-11 01:10:39 [torch_utils.py:290] OMP_NUM_THREADS=8 is set; leaving Torch threads at 8 for serving. Multi-threaded torch CPU ops during serving can degrade performance through spin-wait contention and cgroup CPU-quota throttling.
+2026-12-11T01:10:40.841207429Z (Worker_TP3 pid=1) INFO 12-11 01:10:40 [prepare.py:875] TileLang warm index: 320 fast-loaded, 0 compiled/missed (warm) in 0.46 s (index=prepare-index-dec7ab5e600161bb.json)
+2026-12-11T01:10:40.994116044Z (Worker_TP3 pid=1) INFO 12-11 01:10:40 [l2_prefetch.py:209] [l2_prefetch] persisting L2 set-aside on cuda:0: L2 24.0 MiB, max 18.0 MiB, requested 0.0 MiB, now 0.0 MiB
+2026-12-11T01:10:40.994140524Z (Worker_TP3 pid=1) INFO 12-11 01:10:40 [l2_prefetch_base.py:307] [l2_prefetch] TileLang kernel ready (grid=2 block=32 chunk=65536)
+2026-12-11T01:10:40.994350940Z (Worker_TP3 pid=1) INFO 12-11 01:10:40 [model.py:566] [l2_prefetch] layer 0 WO 3 segs 15.0 MB: wo_a.weight:8.4MB, wo_a.tilelang_weight_sf:0.0MB, wo_b.weight[head]:6.6MB [17-32 rows: 10.0 MB] | COMP - | FFN 7 segs 12.0 MB: mhc.hc_ffn_fn:2.0MB, mhc.hc_ffn_base:0.0MB, ffn_norm.weight:0.0MB, gate.weight:3.9MB, gate_up_proj.weight:5.9MB, gate_up_proj.tilelang_weight_sf:0.0MB, down_proj.weight[head]:0.2MB | NEXT 6 segs 12.0 MB: mhc.hc_attn_fn:2.0MB, mhc.hc_attn_base:0.0MB, attn_norm.weight:0.0MB, wqa_wkv.weight:2.3MB, wqa_wkv.tilelang_weight_sf:0.0MB, wq_b.weight[head]:7.7MB | ENGRAM 1 segs 12.0 MB: engram.wkv.weight[head]:12.0MB
+2026-12-11T01:10:40.998030131Z (Worker_TP3 pid=1) INFO 12-11 01:10:40 [model.py:566] [l2_prefetch] layer 39 WO 3 segs 15.0 MB: wo_a.weight:8.4MB, wo_a.tilelang_weight_sf:0.0MB, wo_b.weight[head]:6.6MB [17-32 rows: 10.0 MB] | COMP - | FFN 7 segs 12.0 MB: mhc.hc_ffn_fn:2.0MB, mhc.hc_ffn_base:0.0MB, ffn_norm.weight:0.0MB, gate.weight:3.9MB, gate_up_proj.weight:5.9MB, gate_up_proj.tilelang_weight_sf:0.0MB, down_proj.weight[head]:0.2MB | NEXT - | ENGRAM -
+2026-12-11T01:10:41.344754902Z (Worker_TP3 pid=1) INFO 12-11 01:10:41 [mixin.py:1274] Greedy verification from vocabulary shards: on
+2026-12-11T01:10:41.344777478Z (Worker_TP3 pid=1) INFO 12-11 01:10:41 [mixin.py:1291] Sampled verification from vocabulary shards: on
+2026-12-11T01:10:41.610510351Z (Worker_TP3 pid=1) INFO 12-11 01:10:41 [prepare.py:875] TileLang warm index: 169 fast-loaded, 0 compiled/missed (warm) in 0.26 s (index=prepare-index-dec7ab5e600161bb.json)
+2026-12-11T01:10:41.722349043Z (Worker_TP3 pid=1) INFO 12-11 01:10:41 [mixin.py:1319] Prepared 323 TileLang calls and the registry's other kernels in 1.9 s.
+2026-12-11T01:10:41.727782423Z (Worker_TP3 pid=1) INFO 12-11 01:10:41 [moe_runner.py:698] [moe_runner] reserve_profile_scratch lane=0 max_num_tokens=16410 effective_max=16410
+2026-12-11T01:10:41.780887679Z (Worker_TP3 pid=1) INFO 12-11 01:10:41 [moe_runner.py:698] [moe_runner] reserve_profile_scratch lane=1 max_num_tokens=16410 effective_max=1024
+2026-12-11T01:10:41.805698839Z (Worker_TP3 pid=1) INFO 12-11 01:10:41 [gpu_worker.py:849] Initial free memory 115.27 GiB, reserved 16.5 GiB memory for KV Cache as specified by kv_cache_memory_bytes config and skipped memory profiling. This does not respect the gpu_memory_utilization config. Only use kv_cache_memory_bytes config when you want manual control of KV cache memory size. If OOM'ed, check the difference of initial free memory between the current run and the previous run where kv_cache_memory_bytes is suggested and update it correspondingly.
+2026-12-11T01:10:42.090424101Z (Worker_TP3 pid=1) INFO 12-11 01:10:42 [adaptive_verification.py:283] DSpark dead verification rows below survival 0.2
+2026-12-11T01:10:42.097029990Z (Worker_TP3 pid=1) INFO 12-11 01:10:42 [speculator.py:515] Attention backend(s) DSV41 cannot update draft decode metadata in place; falling back to rebuilding attention metadata eagerly.
+2026-12-11T01:10:42.491226862Z (Worker_TP3 pid=1) INFO 12-11 01:10:42 [kernel_warmup.py:298] JIT kernel warmup starting.
+2026-12-11T01:10:42.495526692Z (Worker_TP3 pid=1) INFO 12-11 01:10:42 [kernel_warmup.py:308] JIT kernel warmup finished in 0.00s.
+2026-12-11T01:10:42.576909613Z /usr/local/lib/python3.14/dist-packages/triton/knobs.py:504: UserWarning: TRITON_DEFAULT_FP_FUSION is unset: defaulting to FP fusion ENABLED for backward compatibility in Triton 3.9. The default will change to DISABLED in Triton 3.10; set TRITON_DEFAULT_FP_FUSION=1 to keep fusion enabled or =0 to adopt the new default early and silence this warning.
+2026-12-11T01:10:42.576929997Z   warn_once(FP_FUSION_DEFAULT_WARNING)
+2026-12-11T01:10:42.872419123Z (Worker_TP3 pid=1) INFO 12-11 01:10:42 [kernel_warmup.py:412] Skipping FlashInfer autotune because it is disabled.
+2026-12-11T01:10:43.509474055Z (Worker_TP3 pid=1) INFO 12-11 01:10:43 [model.py:566] [l2_prefetch] layer 40 WO 3 segs 15.0 MB: wo_a.weight:8.4MB, wo_a.tilelang_weight_sf:0.0MB, wo_b.weight[head]:6.6MB [17-32 rows: 10.0 MB] | COMP - | FFN 7 segs 12.0 MB: mhc.hc_ffn_fn:2.0MB, mhc.hc_ffn_base:0.0MB, ffn_norm.weight:0.0MB, gate.weight:1.3MB, gate_up_proj.weight:5.9MB, gate_up_proj.tilelang_weight_sf:0.0MB, down_proj.weight[head]:2.8MB | NEXT 6 segs 12.0 MB: mhc.hc_attn_fn:2.0MB, mhc.hc_attn_base:0.0MB, attn_norm.weight:0.0MB, wqa_wkv.weight:9.2MB, wqa_wkv.tilelang_weight_sf:0.0MB, wq_b.weight[head]:0.8MB | ENGRAM -
+2026-12-11T01:10:43.509673095Z (Worker_TP3 pid=1) INFO 12-11 01:10:43 [model.py:566] [l2_prefetch] layer 42 WO 3 segs 15.0 MB: wo_a.weight:8.4MB, wo_a.tilelang_weight_sf:0.0MB, wo_b.weight[head]:6.6MB [17-32 rows: 10.0 MB] | COMP - | FFN 7 segs 12.0 MB: mhc.hc_ffn_fn:2.0MB, mhc.hc_ffn_base:0.0MB, ffn_norm.weight:0.0MB, gate.weight:1.3MB, gate_up_proj.weight:5.9MB, gate_up_proj.tilelang_weight_sf:0.0MB, down_proj.weight[head]:2.8MB | NEXT - | ENGRAM -
+2026-12-11T01:10:43.668450369Z (Worker_TP3 pid=1) INFO 12-11 01:10:43 [mhc.py:1601] [mhc] async Sinkhorn split active (max_rows=128)
+2026-12-11T01:10:44.208252113Z (Worker_TP3 pid=1) INFO 12-11 01:10:44 [mixin.py:1708] Using certified W_q screened greedy verification under sink rejection (top_k=4)
+2026-12-11T01:10:47.760072716Z (Worker_TP3 pid=1) INFO 12-11 01:10:47 [dflash.py:233] Capturing model for DSpark speculator...
+2026-12-11T01:10:49.992993044Z [rank3]:[W1211 01:10:49.779076552 TCPStore.cpp:116] [c10d] sendBytes failed on SocketImpl(fd=26, addr=[dgx4-direct]:30080, remote=[dgx1-direct]:9999): Broken pipe
+2026-12-11T01:10:49.993025412Z Exception raised from sendBytes at /__w/pytorch/pytorch/torch/csrc/distributed/c10d/Utils.hpp:758 (most recent call first):
+2026-12-11T01:10:49.993028100Z frame #0: c10::Error::Error(c10::SourceLocation, std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> >) + 0xd0 (0xf636d1a13450 in /usr/local/lib/python3.14/dist-packages/torch/lib/libc10.so)
+2026-12-11T01:10:49.993030884Z frame #1: c10::DistError::DistError(c10::SourceLocation, std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> >) + 0x80 (0xf636d16c3c60 in /usr/local/lib/python3.14/dist-packages/torch/lib/libc10.so)
+2026-12-11T01:10:49.993033460Z frame #2: c10::DistNetworkError::DistNetworkError(c10::SourceLocation, std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> >) + 0x80 (0xf636d16c4060 in /usr/local/lib/python3.14/dist-packages/torch/lib/libc10.so)
+2026-12-11T01:10:49.993035764Z frame #3: <unknown function> + 0xd0ebf3c (0xf637000ebf3c in /usr/local/lib/python3.14/dist-packages/torch/lib/libtorch_cpu.so)
+2026-12-11T01:10:49.993037764Z frame #4: c10d::TCPStore::set(std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> > const&, std::vector<unsigned char, std::allocator<unsigned char> > const&) + 0x118 (0xf636ffa424d8 in /usr/local/lib/python3.14/dist-packages/torch/lib/libtorch_cpu.so)
+2026-12-11T01:10:49.993043588Z frame #5: <unknown function> + 0xd1882d4 (0xf637001882d4 in /usr/local/lib/python3.14/dist-packages/torch/lib/libtorch_cpu.so)
+2026-12-11T01:10:49.993045524Z frame #6: <unknown function> + 0x13dfa74 (0xf63702bdfa74 in /usr/local/lib/python3.14/dist-packages/torch/lib/libtorch_python.so)
+2026-12-11T01:10:49.993047364Z frame #7: <unknown function> + 0x1466ce0 (0xf63702c66ce0 in /usr/local/lib/python3.14/dist-packages/torch/lib/libtorch_python.so)
+2026-12-11T01:10:49.993049156Z frame #8: <unknown function> + 0x1e05c84 (0xf63703605c84 in /usr/local/lib/python3.14/dist-packages/torch/lib/libtorch_python.so)
+2026-12-11T01:10:49.993050916Z frame #9: PyObject_Vectorcall + 0x4c (0x4c6b00 in VLLM::Worker_TP3)
+2026-12-11T01:10:49.993052788Z frame #10: _PyEval_EvalFrameDefault + 0xc74 (0x4de6a4 in VLLM::Worker_TP3)
+2026-12-11T01:10:49.993055188Z frame #11: VLLM::Worker_TP3() [0x517148]
+2026-12-11T01:10:49.993056852Z frame #12: VLLM::Worker_TP3() [0x561e14]
+2026-12-11T01:10:49.993058308Z frame #13: _PyEval_EvalFrameDefault + 0x452c (0x4e1f5c in VLLM::Worker_TP3)
+2026-12-11T01:10:49.993059940Z frame #14: VLLM::Worker_TP3() [0x517148]
+2026-12-11T01:10:49.993061332Z frame #15: VLLM::Worker_TP3() [0x561e14]
+2026-12-11T01:10:49.993062836Z frame #16: VLLM::Worker_TP3() [0x631f64]
+2026-12-11T01:10:49.993064276Z frame #17: VLLM::Worker_TP3() [0x6a8c9c]
+2026-12-11T01:10:49.993065764Z frame #18: _PyEval_EvalFrameDefault + 0x34c8 (0x4e0ef8 in VLLM::Worker_TP3)
+2026-12-11T01:10:49.993067332Z frame #19: VLLM::Worker_TP3() [0x517148]
+2026-12-11T01:10:49.993068772Z frame #20: VLLM::Worker_TP3() [0x561e14]
+2026-12-11T01:10:49.993070084Z frame #21: VLLM::Worker_TP3() [0x6a71d4]
+2026-12-11T01:10:49.993071524Z frame #22: VLLM::Worker_TP3() [0x6a6ff0]
+2026-12-11T01:10:49.993073092Z frame #23: <unknown function> + 0x8580c (0xf6378b7d580c in /lib/aarch64-linux-gnu/libc.so.6)
+2026-12-11T01:10:49.993074772Z frame #24: <unknown function> + 0xebb4c (0xf6378b83bb4c in /lib/aarch64-linux-gnu/libc.so.6)
+2026-12-11T01:10:49.993076500Z 

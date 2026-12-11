@@ -101,8 +101,9 @@ Every run, in order (2026-12-10 23:3x to 2026-12-11), 23 replies each:
 | `tp4-c82-layerdump` | + record check decoded in torch | 15 | 8 |
 | `tp4-c82-layerdump` | + every rank's step ids | 9 | 14 |
 
-`tp4-c82-noadaptive` is refused by design: `copy_drafts_max_drafts` requires DSpark adaptive
-verification (failed-start logs in `runs/failed-starts/`). `set.cudagraph_mode` in an arm is
+`tp4-c82-noadaptive` is refused by design, twice: `adaptive_verification_row_cost` and then, with
+it dropped, `copy_drafts_max_drafts` require DSpark adaptive verification (failed-start logs in
+`runs/failed-starts/`; the third there is the layer dump that synchronized inside a capture). `set.cudagraph_mode` in an arm is
 rendered into `--compilation-config` from the shape before the arm's `set` merges, so it does
 nothing (`docker inspect` showed the base's `--compilation-config`); the `*-piecewise2` arms set
 the flag through `serve_options` instead (inspected: PIECEWISE).
@@ -115,7 +116,7 @@ What the debug arms showed, on the 32-row copy steps at positions 77579 and 7758
    same ids already differs at layer 0's attention, from row 2 on.
 3. Layer 0 is sliding-window only. Its records for a few in-step rows hold different bytes
    in the bad request, some written from a near-zero vector (every scale at the 1e-4 floor).
-   Each record decodes to the kv row the layer computed (relative error at most 3.3%, FP8
+   Each record decodes to the kv row the layer computed (relative error at most 3.2%, FP8
    rounding), and none changes during attention: the kv rows themselves differ.
 4. The rows whose kv is zero are exactly the rows whose token is outside rank 0's vocabulary
    shard (57739, 34756, 46148, 60515 are rank 1's; 128825, 128803 rank 3's), a different peer
@@ -152,12 +153,83 @@ keeps the larger of its entry and the carry and passes the smaller on. A bucket 
 four largest entries in descending order whatever the order of insertion, and the current
 generation outranks every stale entry, so it holds the latest positions, and every rank builds
 the same index. `test_copy_index_does_not_depend_on_insertion_order` indexes a history with
-about 190 repeats of eight aligned 8-grams, in one pass and in several, against that
+about 200 repeats of eight aligned 8-grams, in one pass and in several, against that
 reference: it fails on r11's kernel (all three cases) and passes on r12's; the whole
 `test_copy_drafts.py` passes (51) on r12's package.
 
-Pending: r12 replays and RIPAL.
+## Verification on r12
+
+`spark-ds41f:candidate-82-r12` was built on dgx4 from `473ae68a30d` (import smokes passed) and
+copied to the other nodes (image `sha256:faa278ff976e…` on dgx1 and dgx4). Four boots in the same
+window, each replaying the request as above and then running RIPAL with
+`experiments/2026-12-10-ripal-c4-verification/ripal_arm.py`
+(`--lanes 4 --task-schedule 4:4` for C=4 alone, `--temperature 0` for the greedy runs):
+
+| Arm | What it adds | ok | bad |
+|---|---|---|---|
+| `tp4-c82-r12-rankids` | every rank's step ids (layer dump, step records only), FULL graphs | 23 | 0 |
+| `tp4-c82-r12` | none: `candidate-82/tp4.json` at r12 | 23 | 0 |
+| `tp4-c82-r12-idsum` | every rank's checksum of every step's input ids and positions | 23 | 0 |
+| `tp4-c82-r12-nocopy-idsum` | the same with `copy_drafts_max_drafts` removed, which leaves copy drafts at 16, not off (its notes) | 23 | 0 |
+
+The rank-ids boot recorded the two 32-row copy steps of the request, three times each: all four
+ranks verified the same 32 ids at the same positions every time (r11's ranks split two
+against two at the same steps).
+
+`idsum/spark_idsum.py` wraps `GPUModelRunner.prepare_attn` and appends, on every rank, each
+step's row count and a checksum of its input ids (each id weighted by its row) and positions;
+`analysis/idsumcmp.py` compares the ranks line by line. The checksum sees the ids the model
+embeds: for the request's 32-row steps it equals the checksum of the ids the rank-ids boot
+recorded inside the layers.
+
+| Boot | Steps (with draft rows) | Steps whose ids or positions differ between ranks |
+|---|---|---|
+| `tp4-c82-r12-idsum`: replays and three C=4 runs | 7,711 (7,706) | 0 |
+| `tp4-c82-r12-nocopy-idsum` (copy drafts at 16): replays and three runs | 17,531 (17,526) | 0 |
+
+RIPAL, `results/private/realmark/ripal-c82-r12/`; mangled paths by `analysis/pathbad.py`, flags
+from every footnote of the run card by `analysis/flagcount.py`:
+
+| Run | Boot | Temperature | Levels | Mangled `read_file` paths | Word flags | C=4 decode, t/s (per stream) |
+|---|---|---|---|---|---|---|
+| `r12-1` | `tp4-c82-r12` | 1.0 | 1, 2, 4 | 0 of 48 | 2 (C=1 L1/T16, C=4 L3/T4) | 212.2 (53.0) |
+| `r12-2` | | 1.0 | 1, 2, 4 | 0 of 48 | 1 (C=1 L1/T16) | 215.8 (54.0) |
+| `r12-t0` | | 0 | 1, 2, 4 | 0 of 48 | 1 (C=1 L1/T16) | 217.2 (54.3) |
+| `r12-c4-1` | | 1.0 | 4 | 0 of 16 | 1 (L4/T4) | 210.3 (52.6) |
+| `r12-c4-2` | | 1.0 | 4 | 0 of 16 | 0 | 216.2 (54.1) |
+| `r12-c4-3` | | 1.0 | 4 | 0 of 16 | 2 (L3/T3, L3/T4) | 208.7 (52.2) |
+| `r12-idsum-c4-1` | `tp4-c82-r12-idsum` | 1.0 | 4 | 0 of 16 | 1 (L3/T4) | 208.2 (52.0) |
+| `r12-idsum-c4-2` | | 1.0 | 4 | 0 of 16 | 1 (L4/T3) | 208.3 (52.1) |
+| `r12-idsum-c4-t0` | | 0 | 4 | 0 of 16 | 0 | 211.3 (52.8) |
+| `r12-nocopy-c4-1` | `tp4-c82-r12-nocopy-idsum` | 1.0 | 4 | 0 of 16 | 0 | 212.6 (53.1) |
+| `r12-nocopy-c4-2` | | 1.0 | 4 | 0 of 16 | 0 | 210.2 (52.6) |
+| `r12-nocopy-1` | | 1.0 | 1, 2, 4 | 0 of 48 | 3 (C=1 L1/T4, L1/T8, L1/T11) | 218.1 (54.5) |
+
+The engine logs of the `tp4-c82-r12` and `nocopy` boots hold no traceback and no contained request. For comparison, the
+speculative runs on 1209 and candidate-82 before r12 mangled 5 to 17% of C=4 `read_file` calls
+(`experiments/2026-12-10-ripal-c4-verification`: 16 of 144), and the no-spec arm none of 64.
+
+The word flags that remain are not this fault. They are the same early closes the no-spec arm of
+`experiments/2026-12-10-ripal-c4-verification` produces: a `?` lands inside a word and the
+model closes the call (`hcrobby? yb? led? ah? no?` here, `rcket? nope -> rOcKeT` without
+speculation), or, on the deepest C=1 task (L1/T16, 104K tokens), the lane mixes the
+reverse-words rule with the remove-vowels rule of its earlier tasks, which 1209's own retry of
+that task also starts to do. None is a broken copied token, and the ranks agreed on every step
+of the runs that produced them.
 
 ## Conclusion
 
-Pending.
+1. **Cause:** TP ranks verified different copy drafts. `copy_index` kept bucket entries in an
+   order that depended on thread timing, so above 32K tokens with repeated 8-grams each rank's
+   index chose another source, the ranks embedded different tokens in the same rows, and the
+   vocabulary-parallel all-reduce summed them into a broken step. Only copy drafts reach past
+   six rows, so only requests verifying more than six rows were hit.
+2. **Fix:** candidate-82 r12 (`473ae68a30d`) inserts through an `atomicMax` cascade, so every
+   rank builds the same index. The request that failed 7 to 16 times in 23 on every r11 boot at
+   copy drafts 31 passed 92 of 92 on four r12 boots; RIPAL mangled none of 320 `read_file` calls; every rank
+   verified the same ids on all 25,242 steps checked, with copy drafts at 31 and at 16.
+3. **Not the cause:** the WO row band of #1252, sink rejection, the dead-row cut, graph mode,
+   the decode index split and Engram read timing.
+4. **No second mechanism:** the 1209 "no-copy" arm that still mangled paths
+   (`experiments/2026-12-10-ripal-copy-drafts`) ran copy drafts at 16, as this record's own
+   "nocopy" boot did. The remaining word flags happen without speculation.
