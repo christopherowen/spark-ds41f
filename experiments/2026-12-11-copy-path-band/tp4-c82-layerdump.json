@@ -1,7 +1,7 @@
 {
-  "notes": "Debug arm: tp4-c82-base with a per-layer dump (layerdump/spark_layerdump.py, loaded by a mounted .pth, switched on by SPARK_LAYERDUMP=1). For the single-request steps whose first row is at position 77579 or 77583 of the knife-edge replay it records every layer's attention output per row (norm and 8 fixed projections) and each index layer's top-k, on TP rank 0, to {checkout}/cache/layerdump/rank0.jsonl. Compares a good and a bad request's identical steps layer by layer.",
+  "notes": "Debug arm: tp4-c82-piecewise (copy drafts 31, cudagraph_mode PIECEWISE, so attention runs in Python every step; it reproduced the fault 11 of 23) with a per-layer dump (layerdump/spark_layerdump.py, loaded by a mounted .pth, switched on by SPARK_LAYERDUMP=1). For the single-request steps whose first row is at position 77579 or 77583 of the knife-edge replay it records every layer's attention output per row (norm and 8 fixed projections) and each index layer's top-k, on TP rank 0, to {checkout}/cache/layerdump/rank0.jsonl. Compares a good and a bad request's identical steps layer by layer.",
   "extends": {
-    "config": "experiments/2026-12-11-copy-path-band/tp4-c82-base.json"
+    "config": "experiments/2026-12-11-copy-path-band/tp4-c82-piecewise.json"
   },
   "set": {
     "environment": {
