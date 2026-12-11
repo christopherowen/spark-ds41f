@@ -1,0 +1,32 @@
+{
+  "notes": "Debug arm: spark-ds41f-1209 at tp4-ring as released, with the non-finite watch (nanwatch/spark_nanwatch.py, SPARK_NANWATCH=1) writing every 32 steps, since on 1209 a quarantine takes the API server down (the str in grammar_compile_error_reqs) and the last interval would be lost at 256.",
+  "extends": {
+    "config": "config/cluster.json",
+    "shape": "tp4-ring"
+  },
+  "set": {
+    "environment": {
+      "SPARK_NANWATCH": "1",
+      "SPARK_NANWATCH_EVERY": "32"
+    },
+    "container": {
+      "mounts": [
+        [
+          "{checkout}/cache",
+          "/cache",
+          "rw"
+        ],
+        [
+          "{checkout}/experiments/2026-12-11-nan-origin/nanwatch/spark_nanwatch.py",
+          "/usr/local/lib/python3.14/dist-packages/spark_nanwatch.py",
+          "ro"
+        ],
+        [
+          "{checkout}/experiments/2026-12-11-nan-origin/nanwatch/zz_spark_nanwatch.pth",
+          "/usr/local/lib/python3.14/dist-packages/zz_spark_nanwatch.pth",
+          "ro"
+        ]
+      ]
+    }
+  }
+}

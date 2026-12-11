@@ -27,6 +27,9 @@ debug hook that records where activations first go non-finite.
 - `tp4-c82-r12-nanwatch.json`: r12 with the watch (`SPARK_NANWATCH=1`).
 - `tp4-c82-r12-nanwatch-inject.json`: the same with an injection armed on rank 1 at layer 21, to
   prove the watch end to end. Its boot is not used for the hunt.
+- `tp4-1209-nanwatch.json`: spark-ds41f-1209 as released (`config/cluster.json`, tp4-ring) with the
+  watch writing every 32 steps, for a hunt on the release our own event came from. On 1209 a
+  quarantine still takes the API server down, so the last 256-step interval would be lost.
 
 ## The watch
 
@@ -121,6 +124,13 @@ largest finite values per layer in this boot's first 256 steps: the returned res
 at layer 0 to 3.2e5 by layer 39; attention outputs stay below 75, MoE outputs below 2.2e4.
 
 ### Hunt (`tp4-c82-r12-nanwatch.json`, `ab4b9154250`)
+
+Booted at 08:03 UTC (92 s). A RIPAL run takes about 8.5 minutes (56K generated tokens, C=1 up to
+104K of context a lane). The watch's cost, from `hunt-1` against `r12-1` and `r12-2`
+(`experiments/2026-12-11-copy-path-band`, the same arm without it): decode 90.5 t/s at C=1
+against 96.2 and 98.5 (about 7% slower), 135.7 at C=2 against 144.0 and 146.5 (6%), 212.9 at
+C=4 against 212.2 and 215.8 (none visible). Its beats show one checked forward a step and no
+slot flagged.
 
 (In progress.)
 
