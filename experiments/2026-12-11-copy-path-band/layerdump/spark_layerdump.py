@@ -74,6 +74,8 @@ def _on_prepare(input_batch):
     pos0 = int(input_batch.positions[0].item())
     if pos0 not in POS0:
         return
+    STATE["input_ids"] = input_batch.input_ids
+    STATE["positions"] = input_batch.positions
     _write({
         "kind": "step",
         "step": STATE["step"],
@@ -129,6 +131,11 @@ def _on_layer(layer, positions, output):
         record["topk"] = torch.sort(topk[:n], dim=1).values.tolist()
     if record["layer"] in (0, 1):
         record["swa"] = _swa_records(layer, n, pos0)
+    if record["layer"] == 0:
+        ids = STATE.get("input_ids")
+        if ids is not None:
+            record["ids_now"] = ids[:n].tolist()
+            record["pos_now"] = STATE["positions"][:n].tolist()
     _write(record)
 
 
@@ -162,7 +169,10 @@ def _swa_records(layer, n, pos0):
     window = torch.arange(max(pos0 - 130, 0), pos0 + n, device=pages.device)
     blocks = bt[window // ps]
     window_slots = blocks * ps + window % ps
+    safe = slots.long().clamp(min=0)
+    raw = pages[(safe // ps).unsqueeze(1), ((safe % ps) * rec).unsqueeze(1) + lanes]
     out = {
+        "row_bytes": raw.tolist() if layer.layer_id == 0 else None,
         "page_size": ps,
         "slots": slots.tolist(),
         "row_sums": sums(slots),
