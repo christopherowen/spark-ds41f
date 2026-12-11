@@ -66,11 +66,63 @@ CUDA graph: a NaN in a padding row is ignored and an injected NaN is found at it
 
 ## Commands
 
-(Filled in as run.)
+Inside lab window `dgx1-1796975535` (opened 2026-12-11 07:52 UTC), driven by hand: the nodes
+detached at this experiment's commit with `cluster sync --apply`, each arm booted with
+`bin/spark --cluster-config <arm> cluster start --replace --apply`, a heartbeat loop refreshing the
+hold. The watch files are root-owned (the container writes them), so they are removed through a
+container (`docker run --rm --entrypoint rm -v .../cache:/cache <image> -rf /cache/nanwatch`).
+
+```sh
+# smoke test, one GPU on dgx1
+docker run --rm --gpus all --entrypoint sh -v ~/spark-lab/nan-origin:/nw \
+  -e SPARK_NANWATCH=1 -e SPARK_NANWATCH_INJECT_LAYER=2 -e SPARK_NANWATCH_EVERY=4 \
+  spark-ds41f:candidate-82-r12 -c 'cd /tmp && python3 -I /nw/smoke_nanwatch.py /nw/smoke-out'
+# injection: a 30,000-token greedy request, then the inject file on rank 1's node
+docker exec spark-ds41f touch /cache/nanwatch/inject     # on dgx2
+```
+
+The hunt runs RIPAL (realmark `bf2ea3a`, `experiments/2026-12-10-ripal-c4-verification/ripal_arm.py`,
+its default C=1/2/4 schedule at the recipe's temperature, plain model name) in a loop on the watch
+arm, and after each run copies every node's watch file and counts the engine's quarantine lines.
+It ends at six hours, on a cluster request, or after two runs with watch events; it then restores
+production from `origin/main` and closes the window.
 
 ## Runs
 
-(Filled in as run.)
+### Smoke test
+
+Passed at `ab4b9154250`: under CUDA graph replay a NaN in padding rows is not reported, the
+injected NaN is reported at `L2.attn_out` row 0 at its step with every later checkpoint at the same
+step, and the device forward counter counts the replays (5 when step 4 began: the eager call, the
+capture's warmup call and three replays), so the recorded graph runs the checks. On the engine the
+counter reads 266 at step 256 on every rank: the profiling and warmup forwards plus one a step.
+
+The first version also checked the attention's BF16 input. On the first injection boot (`1ca96307926`)
+that slot read values near the BF16 maximum and NaN from the engine's warmup requests on, in the
+layers without a compressor or indexer only (`write_bf16=False`, above), with every output clean.
+It was replaced by `pre_res`.
+
+### Injection (`tp4-c82-r12-nanwatch-inject.json`, `ab4b9154250`)
+
+Booted in 74 s. A 600-token warmup request, then a 30,000-token greedy request; rank 1 found the
+inject file at its step 228 (one request, 32 rows: a verify step with 31 drafts) and set row 0 of
+layer 21's attention output to NaN.
+
+| Rank | First slot at step 228 | Slots flagged |
+|---|---|---|
+| 1 (dgx2, injected) | `L21.attn_out`, row 0 | 95 |
+| 0, 2, 3 | `L21.ffn_out`, row 0 (one collective later) | 92 |
+
+The sampler's quarantine fired in the same step: `Sink: request ..., next output position 1798:
+numerical corruption (NaN/Inf or runaway residual 2.14748e+09 at row 0)`, the reports' value. The
+request ended with `numerical_corruption` and the engine went on serving: a 1,200-token request
+right after completed. No slot was flagged before step 228 and no finite value passed 1e7. The
+largest finite values per layer in this boot's first 256 steps: the returned residual grows from 1.3
+at layer 0 to 3.2e5 by layer 39; attention outputs stay below 75, MoE outputs below 2.2e4.
+
+### Hunt (`tp4-c82-r12-nanwatch.json`, `ab4b9154250`)
+
+(In progress.)
 
 ## Conclusion
 
