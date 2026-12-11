@@ -127,7 +127,57 @@ def _on_layer(layer, positions, output):
     topk = getattr(layer, "topk_indices_buffer", None)
     if topk is not None and getattr(layer, "indexer", None) is not None:
         record["topk"] = torch.sort(topk[:n], dim=1).values.tolist()
+    if record["layer"] in (0, 1):
+        record["swa"] = _swa_records(layer, n, pos0)
     _write(record)
+
+
+def _swa_records(layer, n, pos0):
+    """Checksums of the SWA cache records this step's rows wrote (at the metadata's
+    slots) and of every position from 130 before the step to its last row (through
+    the request's block table), with the SWA metadata the kernels read."""
+    import torch
+    from vllm.forward_context import get_forward_context
+
+    meta = get_forward_context().attn_metadata
+    swa = layer._query_metadata(meta[layer.swa_cache_layer.prefix])
+    ps = int(layer.swa_cache_layer.block_size)
+    pages = layer.swa_cache_layer.kv_cache.view(torch.uint8)
+    if pages.dim() > 2:
+        pages = pages.flatten(1)
+    rec = 528
+    weights = torch.arange(1, rec + 1, device=pages.device, dtype=torch.int64)
+    lanes = torch.arange(rec, device=pages.device)
+
+    def sums(slots):
+        slots = slots.long()
+        valid = slots >= 0
+        safe = torch.where(valid, slots, torch.zeros_like(slots))
+        rows = pages[(safe // ps).unsqueeze(1), ((safe % ps) * rec).unsqueeze(1) + lanes]
+        out = (rows.long() * weights).sum(dim=1)
+        return torch.where(valid, out, torch.full_like(out, -1)).tolist()
+
+    slots = swa.slot_mapping[:n]
+    bt = swa.block_table[0].long()
+    window = torch.arange(max(pos0 - 130, 0), pos0 + n, device=pages.device)
+    blocks = bt[window // ps]
+    window_slots = blocks * ps + window % ps
+    out = {
+        "page_size": ps,
+        "slots": slots.tolist(),
+        "row_sums": sums(slots),
+        "window_first": int(window[0].item()),
+        "window_blocks": blocks.tolist(),
+        "window_sums": sums(window_slots),
+        "max_query_len": int(getattr(swa, "max_query_len", -1)),
+        "num_decode_tokens": int(getattr(swa, "num_decode_tokens", -1)),
+        "is_decode": bool(swa.is_decode),
+    }
+    for name in ("cache_lengths", "live_counts", "request_positions", "positions", "query_start_loc", "swa_replay_start"):
+        value = getattr(swa, name, None)
+        if isinstance(value, torch.Tensor):
+            out[name] = value[: max(n, 2)].tolist()
+    return out
 
 
 def _patch_runner(module):
