@@ -1,0 +1,173 @@
+"""Debug only: per-layer attention outputs of chosen verification steps, TP rank 0.
+
+Loaded by ``zz_spark_layerdump.pth`` in every Python process of the container; it does
+nothing unless ``SPARK_LAYERDUMP=1``. ``SPARK_LAYERDUMP_POS0`` lists the first row
+positions of the single-request steps to record (comma-separated).
+
+- It wraps ``GPUModelRunner.prepare_attn`` to flag a step whose one request starts at a
+  listed position, and records the step's row token ids and positions.
+- It re-wraps ``DeepseekV4Attention.forward_mqa`` inside ``eager_break_during_capture``
+  (so breakable-graph replays call it). In a flagged step it synchronizes after each
+  layer's attention and records, per row: the attention output's norm and 8 fixed random
+  projections, and for index layers the row's sorted top-k selection.
+
+Lines go to ``/cache/layerdump/rank0.jsonl``. For the copy-path-band experiment only.
+"""
+
+import importlib.abc
+import importlib.util
+import json
+import os
+import sys
+
+ENABLED = os.environ.get("SPARK_LAYERDUMP") == "1"
+POS0 = {
+    int(v) for v in os.environ.get("SPARK_LAYERDUMP_POS0", "").split(",") if v.strip()
+}
+OUT_DIR = "/cache/layerdump"
+STATE = {"step": 0, "flag": None, "rank": None, "out": None, "proj": {}, "failed": False}
+
+
+def _rank():
+    import torch
+
+    if STATE["rank"] is None:
+        STATE["rank"] = (
+            torch.distributed.get_rank() if torch.distributed.is_initialized() else 0
+        )
+    return STATE["rank"]
+
+
+def _write(record):
+    if STATE["out"] is None:
+        os.makedirs(OUT_DIR, exist_ok=True)
+        STATE["out"] = open(os.path.join(OUT_DIR, "rank0.jsonl"), "a", buffering=1)
+    STATE["out"].write(json.dumps(record) + "\n")
+
+
+def _guard(fn):
+    def run(*args, **kwargs):
+        if STATE["failed"]:
+            return
+        try:
+            fn(*args, **kwargs)
+        except Exception as exc:  # debug hook: never break the step
+            STATE["failed"] = True
+            print(f"spark_layerdump: disabled after {exc!r}", file=sys.stderr, flush=True)
+
+    return run
+
+
+@_guard
+def _on_prepare(input_batch):
+    import torch
+
+    STATE["step"] += 1
+    STATE["flag"] = None
+    if _rank() != 0 or input_batch.num_reqs != 1 or not input_batch.num_draft_tokens:
+        return
+    n = int(input_batch.num_tokens)
+    torch.cuda.synchronize()
+    pos0 = int(input_batch.positions[0].item())
+    if pos0 not in POS0:
+        return
+    STATE["flag"] = (STATE["step"], n)
+    _write({
+        "kind": "step",
+        "step": STATE["step"],
+        "req": input_batch.req_ids[0],
+        "rows": n,
+        "ids": input_batch.input_ids[:n].tolist(),
+        "pos": input_batch.positions[:n].tolist(),
+    })
+
+
+@_guard
+def _on_layer(layer, output):
+    import torch
+
+    flag = STATE["flag"]
+    if flag is None or output is None:
+        return
+    step, n = flag
+    torch.cuda.synchronize()
+    out = output[:n].reshape(n, -1).float()
+    width = out.shape[1]
+    proj = STATE["proj"].get(width)
+    if proj is None:
+        gen = torch.Generator(device="cpu").manual_seed(1234)
+        proj = torch.randn((width, 8), generator=gen).to(out.device)
+        STATE["proj"][width] = proj
+    record = {
+        "kind": "layer",
+        "step": step,
+        "layer": int(getattr(layer, "layer_id", -1)),
+        "prefix": getattr(layer, "prefix", ""),
+        "norm": out.norm(dim=1).tolist(),
+        "proj": (out @ proj).tolist(),
+    }
+    topk = getattr(layer, "topk_indices_buffer", None)
+    if topk is not None and getattr(layer, "indexer", None) is not None:
+        record["topk"] = torch.sort(topk[:n], dim=1).values.tolist()
+    _write(record)
+
+
+def _patch_runner(module):
+    cls = module.GPUModelRunner
+    original = cls.prepare_attn
+
+    def prepare_attn(self, input_batch, *args, **kwargs):
+        result = original(self, input_batch, *args, **kwargs)
+        _on_prepare(input_batch)
+        return result
+
+    cls.prepare_attn = prepare_attn
+
+
+def _patch_attention(module):
+    from vllm.compilation.breakable_cudagraph import eager_break_during_capture
+
+    cls = module.DeepseekV4Attention
+    inner = cls.forward_mqa.__wrapped__
+
+    def forward_mqa(self, q, kv, positions, output, **kwargs):
+        result = inner(self, q, kv, positions, output, **kwargs)
+        _on_layer(self, result if result is not None else output)
+        return result
+
+    cls.forward_mqa = eager_break_during_capture(forward_mqa)
+    print("spark_layerdump: forward_mqa wrapped", file=sys.stderr, flush=True)
+
+
+TARGETS = {
+    "vllm.v1.worker.gpu.model_runner": _patch_runner,
+    "spark_ds41.model.attention": _patch_attention,
+}
+
+
+class _Finder(importlib.abc.MetaPathFinder):
+    def find_spec(self, name, path, target=None):
+        patch = TARGETS.get(name)
+        if patch is None:
+            return None
+        sys.meta_path.remove(self)
+        try:
+            spec = importlib.util.find_spec(name)
+        finally:
+            if len(TARGETS) > 1:
+                sys.meta_path.insert(0, self)
+        TARGETS.pop(name)
+        if spec is None or spec.loader is None:
+            return spec
+        exec_module = spec.loader.exec_module
+
+        def exec_and_patch(module):
+            exec_module(module)
+            patch(module)
+
+        spec.loader.exec_module = exec_and_patch
+        return spec
+
+
+if ENABLED:
+    sys.meta_path.insert(0, _Finder())

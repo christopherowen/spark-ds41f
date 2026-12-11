@@ -1,0 +1,41 @@
+{
+  "notes": "Debug arm: tp4-c82-base with a per-layer dump (layerdump/spark_layerdump.py, loaded by a mounted .pth, switched on by SPARK_LAYERDUMP=1). For the single-request steps whose first row is at position 77579 or 77583 of the knife-edge replay it records every layer's attention output per row (norm and 8 fixed projections) and each index layer's top-k, on TP rank 0, to {checkout}/cache/layerdump/rank0.jsonl. Compares a good and a bad request's identical steps layer by layer.",
+  "extends": {
+    "config": "experiments/2026-12-11-copy-path-band/tp4-c82-base.json"
+  },
+  "set": {
+    "environment": {
+      "SPARK_LAYERDUMP": "1",
+      "SPARK_LAYERDUMP_POS0": "77579,77583"
+    },
+    "container": {
+      "mounts": [
+        [
+          "{home}/.cache/huggingface/hub",
+          "/hub",
+          "ro"
+        ],
+        [
+          "{checkout}/cache",
+          "/cache",
+          "rw"
+        ],
+        [
+          "{home}/.cache/huggingface/hub/models--msuiche--DeepSeek-V4.1-Flash-1017-abliterated-cyber-GLP-27-L11-37-a3.5/snapshots/4d570926e9dd4fa7247d126072c34e249c89abd7/glp.deepseek-v41-flash-1017-GLP-27-L11-37-a3.5.gguf",
+          "/glp/vector.gguf",
+          "ro"
+        ],
+        [
+          "{checkout}/experiments/2026-12-11-copy-path-band/layerdump/spark_layerdump.py",
+          "/usr/local/lib/python3.14/dist-packages/spark_layerdump.py",
+          "ro"
+        ],
+        [
+          "{checkout}/experiments/2026-12-11-copy-path-band/layerdump/zz_spark_layerdump.pth",
+          "/usr/local/lib/python3.14/dist-packages/zz_spark_layerdump.pth",
+          "ro"
+        ]
+      ]
+    }
+  }
+}
