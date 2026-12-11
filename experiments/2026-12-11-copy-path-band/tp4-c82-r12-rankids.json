@@ -1,0 +1,41 @@
+{
+  "notes": "Debug arm: tp4-c82-r12 (candidate-82 r12, copy drafts 31, FULL decode graphs as served) with the layer dump's step records only (layerdump/spark_layerdump.py, SPARK_LAYERDUMP=1): every TP rank writes the input ids and positions of the single-request steps whose first row is at position 77579 or 77583 to {checkout}/cache/layerdump/rank<r>.jsonl on its node, so the ranks' verified tokens can be compared. (FULL graphs replay attention without Python, so no layer records.)",
+  "extends": {
+    "config": "experiments/2026-12-11-copy-path-band/tp4-c82-r12.json"
+  },
+  "set": {
+    "environment": {
+      "SPARK_LAYERDUMP": "1",
+      "SPARK_LAYERDUMP_POS0": "77579,77583"
+    },
+    "container": {
+      "mounts": [
+        [
+          "{home}/.cache/huggingface/hub",
+          "/hub",
+          "ro"
+        ],
+        [
+          "{checkout}/cache",
+          "/cache",
+          "rw"
+        ],
+        [
+          "{home}/.cache/huggingface/hub/models--msuiche--DeepSeek-V4.1-Flash-1017-abliterated-cyber-GLP-27-L11-37-a3.5/snapshots/4d570926e9dd4fa7247d126072c34e249c89abd7/glp.deepseek-v41-flash-1017-GLP-27-L11-37-a3.5.gguf",
+          "/glp/vector.gguf",
+          "ro"
+        ],
+        [
+          "{checkout}/experiments/2026-12-11-copy-path-band/layerdump/spark_layerdump.py",
+          "/usr/local/lib/python3.14/dist-packages/spark_layerdump.py",
+          "ro"
+        ],
+        [
+          "{checkout}/experiments/2026-12-11-copy-path-band/layerdump/zz_spark_layerdump.pth",
+          "/usr/local/lib/python3.14/dist-packages/zz_spark_layerdump.pth",
+          "ro"
+        ]
+      ]
+    }
+  }
+}
