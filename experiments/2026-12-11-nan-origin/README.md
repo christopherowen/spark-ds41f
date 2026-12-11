@@ -35,9 +35,14 @@ The target model runs without torch.compile and the FULL decode graphs record it
 so every hook is capture-safe (fixed-shape torch ops on buffers allocated in the profiling run, no
 synchronization, no branch on a device value) and the graphs check every replay.
 
-- Per target layer (draft layers skipped), each row's max-abs value at five checkpoints: attention
-  input, attention output, MoE input, MoE output and the residual the layer returns; plus the
-  embedding and the model output. A row's max-abs is NaN or Inf when any of its values is.
+- Per target layer (draft layers skipped), each row's max-abs value at five checkpoints: the
+  residual streams mHC pre hands the attention sublayer (`pre_res`, the layer's input), the
+  attention output, the MoE input, the MoE output and the residual the layer returns; plus the
+  embedding and the model output. Not the attention's BF16 input: in the layers without a
+  compressor or indexer mHC pre runs with `write_bf16=False` and writes only the MXFP8 copy the
+  projections read, so that tensor is never written (the first injection boot read values near
+  the BF16 maximum and NaN there from the engine's warmup on, with every output clean). A row's
+  max-abs is NaN or Inf when any of its values is.
 - Steps whose rows reach the layers in place are checked: decode and prefill below the CED
   boundary's 2048 tokens. Sequence-parallel prefill and the CED-gathered layers are skipped
   (counted as `skipped`).
@@ -50,10 +55,11 @@ synchronization, no branch on a device value) and the graphs check every replay.
   maxima and the forward count (which proves the hooks run in graph replays).
 
 Reading an event: the earliest slot at the first step on the earliest rank is where the value
-starts. `L<n>.attn_out` with a clean `L<n>.attn_in` is attention; `L<n>.ffn_in` with a clean
-`attn_out` is mHC post/pre (or GLP steering, which acts between them); `L<n>.ffn_out` with a clean
-`ffn_in` is the MoE; a value that appears on one rank and reaches the others one collective later
-names the rank.
+starts. `L<n>.attn_out` with a clean `L<n>.pre_res` is attention; `L<n>.ffn_in` or
+`L<n>.out_res` with a clean `attn_out` is mHC post_pre or its attention-side mixes (or GLP
+steering, which acts between them); `L<n>.ffn_out` with a clean `ffn_in` is the MoE;
+`L<n+1>.pre_res` with a clean `L<n>.ffn_out` and `out_res` is mHC pre or the FFN-side mixes; a
+value that appears on one rank and reaches the others one collective later names the rank.
 
 `nanwatch/smoke_nanwatch.py` checks the hook on one GPU with stand-in classes under a captured
 CUDA graph: a NaN in a padding row is ignored and an injected NaN is found at its layer and step.

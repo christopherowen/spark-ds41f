@@ -46,9 +46,14 @@ class MoE:
         return hidden_states + 1.0
 
 
+class MHC:
+    def pre(self, residual, *args, **kwargs):
+        return residual * 1.0, None, None, torch.empty_like(residual), None, None
+
+
 class Layer:
     def __init__(self, i):
-        self.attn, self.ffn = Attn(i), MoE()
+        self.attn, self.ffn, self.mhc = Attn(i), MoE(), MHC()
 
     def __call__(self, *a, **k):
         return self.forward(*a, **k)
@@ -60,8 +65,11 @@ class Layer:
             x, pre_mix, post_mix, res_mix, residual = x.pop(), x.pop(), x.pop(), x.pop(), x.pop()
         if residual is None:
             residual = x
-        residual = residual + x
-        a = self.attn(positions, residual, None)
+        residual = self.mhc.pre(residual + x)[0]
+        # As with write_bf16=False: the attention input is never written; the watch
+        # must not read it.
+        a = self.attn(positions, torch.empty_like(residual).fill_(float("nan")), None) * 0
+        a = a.nan_to_num(0.0) + residual * 0.5
         f = self.ffn(a, input_ids)
         return f, residual, None, None, None
 
@@ -91,6 +99,7 @@ nw._patch_model(fake_model)
 nw._patch_attention(types.SimpleNamespace(DeepseekV4Attention=Attn))
 nw._patch_moe(types.SimpleNamespace(DeepseekV4MoE=MoE))
 nw._patch_runner(types.SimpleNamespace(GPUModelRunner=Runner))
+nw._patch_mhc(types.SimpleNamespace(TileKernelsMHC=MHC))
 
 model, runner = Model(), Runner()
 ids = torch.zeros(ROWS, dtype=torch.int64, device=dev)
@@ -138,7 +147,7 @@ first = ev["nonfinite"][0]
 assert first["slot"] == "L2.attn_out" and first["row"] == 0, ev["nonfinite"]
 slots = [e["slot"] for e in ev["nonfinite"]]
 assert all(e["step"] == first["step"] for e in ev["nonfinite"]), ev["nonfinite"]
-assert not any(s.startswith(("L0.", "L1.", "embed")) or s == "L2.attn_in" for s in slots), slots
+assert not any(s.startswith(("L0.", "L1.", "embed")) or s == "L2.pre_res" for s in slots), slots
 assert first["step"] == nw.STATE["injected"][0], (first, nw.STATE["injected"])
 assert ev["requests"] and ev["requests"][0]["reqs"] == ["req-a"], ev["requests"]
 print("event slots:", slots)

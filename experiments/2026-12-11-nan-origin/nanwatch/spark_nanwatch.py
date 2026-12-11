@@ -8,10 +8,11 @@ capture. Every hook here is capture-safe: fixed-shape torch ops on buffers alloc
 before capture, no synchronization and no branch on a device value, so the recorded
 graph checks every replay.
 
-- ``DeepseekV4DecoderLayer.forward``, ``DeepseekV4Attention.forward`` and
-  ``DeepseekV4MoE.forward`` record, per target layer, each row's max-abs value at five
-  checkpoints: attention input and output, MoE input and output, and the residual the
-  layer returns. ``DeepseekV4Model.forward`` adds the embedding (layer 0's input) and
+- ``DeepseekV4DecoderLayer.forward``, ``TileKernelsMHC.pre``,
+  ``DeepseekV4Attention.forward`` and ``DeepseekV4MoE.forward`` record, per target
+  layer, each row's max-abs value at five checkpoints: the residual streams mHC pre
+  hands the attention sublayer (the layer's input), the attention output, the MoE
+  input and output, and the residual the layer returns. ``DeepseekV4Model.forward`` adds the embedding (layer 0's input) and
   the model output. A row's max-abs is NaN or Inf when any of its values is.
 - Only steps whose rows reach the layers as they are (no sequence-parallel prefill, no
   CED row gather) are checked; draft (DSpark) layers are skipped.
@@ -47,7 +48,7 @@ INJECT_RANK = int(os.environ.get("SPARK_NANWATCH_INJECT_RANK", "0"))
 INJECT_FILE = os.path.join(OUT_DIR, "inject")
 
 MAX_LAYERS = 64
-KINDS = ("attn_in", "attn_out", "ffn_in", "ffn_out", "out_res")
+KINDS = ("pre_res", "attn_out", "ffn_in", "ffn_out", "out_res")
 EMBED = MAX_LAYERS * len(KINDS)
 FINAL = EMBED + 1
 SLOTS = FINAL + 1
@@ -64,7 +65,7 @@ STATE = {
     "dumps": 0,
     "ring": collections.deque(maxlen=4096),
 }
-CUR = {"layer": None, "rows": 0}
+CUR = {"layer": None, "rows": 0, "pre": 0}
 
 
 def slot_name(slot):
@@ -337,7 +338,7 @@ def _patch_model(module):
                     _check(EMBED, first_x, rows)
         except Exception as exc:
             _disable(exc)
-        CUR["layer"], CUR["rows"] = layer, rows
+        CUR["layer"], CUR["rows"], CUR["pre"] = layer, rows, 0
         try:
             out = layer_forward(self, x, positions, *args, **kwargs)
         finally:
@@ -360,11 +361,8 @@ def _patch_attention(module):
     def wrapper(self, positions, hidden_states, *args, **kwargs):
         layer = CUR["layer"]
         mine = layer is not None and getattr(self, "layer_id", None) == layer
-        if mine and not STATE["failed"]:
-            try:
-                _check(layer * len(KINDS) + 0, hidden_states, CUR["rows"])
-            except Exception as exc:
-                _disable(exc)
+        # Not hidden_states: with write_bf16=False (layers without a compressor or
+        # indexer) mHC pre writes only the MXFP8 copy, so the BF16 input is unwritten.
         out = forward(self, positions, hidden_states, *args, **kwargs)
         if mine and not STATE["failed"]:
             try:
@@ -411,11 +409,35 @@ def _patch_moe(module):
     print("spark_nanwatch: MoE wrapped", file=sys.stderr, flush=True)
 
 
+def _patch_mhc(module):
+    cls = module.TileKernelsMHC
+    pre = cls.pre
+
+    def wrapper(self, residual, *args, **kwargs):
+        out = pre(self, residual, *args, **kwargs)
+        layer = CUR["layer"]
+        if layer is not None and not STATE["failed"]:
+            CUR["pre"] += 1
+            if CUR["pre"] == 1:  # the attention entry; the FFN entry's streams are out_res
+                try:
+                    # The updated streams come from the main-stream projection kernel;
+                    # only the mixes (post, comb, pre) are left pending on the Sinkhorn
+                    # side stream, so this read does not race.
+                    _check(layer * len(KINDS) + 0, out[0], CUR["rows"])
+                except Exception as exc:
+                    _disable(exc)
+        return out
+
+    cls.pre = wrapper
+    print("spark_nanwatch: mHC pre wrapped", file=sys.stderr, flush=True)
+
+
 TARGETS = {
     "vllm.v1.worker.gpu.model_runner": _patch_runner,
     "spark_ds41.model.model": _patch_model,
     "spark_ds41.model.attention": _patch_attention,
     "spark_ds41.model.moe": _patch_moe,
+    "spark_ds41.tilelang.mhc": _patch_mhc,
 }
 
 
