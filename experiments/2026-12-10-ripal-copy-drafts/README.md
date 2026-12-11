@@ -174,6 +174,10 @@ one reply carries a flag.
    (`tilelang/glp.py`), and the recipe steers only requests to
    `deepseek-v4.1-flash-weightless` (`config/cluster.json`, `glp`). RIPAL calls the stock name,
    so the race never touches its rows. The cause of the corruption is open.
+   Later answered: the early closes happen without speculation
+   (`experiments/2026-12-10-ripal-c4-verification`); the mangled `read_file` paths, a separate
+   fault, were TP ranks verifying different copy drafts, fixed in candidate-82 r12
+   (`experiments/2026-12-11-copy-path-band`).
 5. **Separate bug: sink containment crashes the server.** The terminate path must store
    `RequestError(code=..., message=...)`, as vLLM's own grammar-error path does; the test
    `tests/v1/worker/test_blast_radius.py` checked the string form, so it did not catch this.
