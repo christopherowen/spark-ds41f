@@ -35,7 +35,7 @@ class Attn:
         return self.forward(*a, **k)
 
     def forward(self, positions, hidden_states, llama_4_scaling=None):
-        return hidden_states * 0.5
+        return self.x_q * 0.5  # as the projections read mHC pre's MXFP8 copy
 
 
 class MoE:
@@ -66,10 +66,10 @@ class Layer:
         if residual is None:
             residual = x
         residual = self.mhc.pre(residual + x)[0]
-        # As with write_bf16=False: the attention input is never written; the watch
-        # must not read it.
-        a = self.attn(positions, torch.empty_like(residual).fill_(float("nan")), None) * 0
-        a = a.nan_to_num(0.0) + residual * 0.5
+        # As with write_bf16=False: the BF16 attention input is never written (NaN
+        # here) and attention reads the side copy; the watch must not flag the input.
+        self.attn.x_q = residual
+        a = self.attn(positions, torch.empty_like(residual).fill_(float("nan")), None)
         f = self.ffn(a, input_ids)
         return f, residual, None, None, None
 
