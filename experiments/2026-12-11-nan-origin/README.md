@@ -317,8 +317,61 @@ The first beat (step 4,128) shows cache checks at all 40 target layers with noth
 `proj` at every layer, `c_val` and `c_lat` at the compressor layers, `ikey` at the index
 sources (layer 20: `proj` 1.9, `c_val` 4.8, `c_lat` 7.2, `ikey` 2.4).
 
-(In progress.)
+`hunt-1` to `hunt-23` (14:20 to 17:33 UTC), RIPAL flags 0, 5, 3, 1, 7, 0, 2, 4, 4, 3, 1, 2, 6, 2,
+1, 4, 4, 1, 0, 2, 1, 3, 1 (57 in 23 runs). `hunt-6` exited 2 with the suite incomplete: one
+response failure at C=2 and one at C=4, where four of 16 tasks finished; no watch event or
+quarantine, not investigated further. No quarantine in any run. One watch event, in `hunt-14`
+(16:09 to 16:17 UTC), identical on all four ranks (`events.py`):
+
+| | |
+| --- | --- |
+| step | 181,972: 54 rows, three C=4 requests of 18 verify rows each (query starts 0, 18, 36, 54), 77,550, 77,609 and 77,610 tokens computed |
+| row | 52: the third request's 17th row, position 77,626, a draft position |
+| first non-finite | `L20.core` on ranks 1 and 2 (dgx2, dgx3); on ranks 0 and 3 `L20.attn_out`, after the reduction |
+| finite at layer 20 | `pre_res`, `q_lat`, `kv_lat` and `q` on every rank |
+| cache writes | every write into the caches of layers 0 to 20 finite for the whole run; the row's `proj` at layers 21 to 39 non-finite, downstream of the NaN |
+| then | every later checkpoint of the row through `final` |
+| outcome | no quarantine: the request (C=4 lane 2, task 2, request 5) finished normally with a `read_file` call, so the row's token was not kept; neither of the run's two flags is on that task |
+
+The driver was stopped with `stop-hunt` during `hunt-24` at 17:39 UTC: the arm could localize no
+further. It restored production (main sync, boot 139.8 s, `doctor --live` OK) and closed the
+window at 17:43:41 UTC.
+
+Reading, with the 1209 source (`spark_ds41`, the image's vLLM):
+
+- **The bytes differ by rank.** Every rank writes the same records, the cache buffer starts
+  zeroed (`_allocate_kv_cache_buffer`), and new blocks are not re-zeroed
+  (`uses_only_written_slots`), so a slot inside the cache holds zeros or an older finite record,
+  the same on every rank. Keys and values are the same latent, so a non-finite element in any
+  attended record would reach every head on every rank. Ranks 0 and 3 stayed finite: ranks 1
+  and 2 read bytes that ranks 0 and 3 did not.
+- **The top-k cannot leave the written page columns.** At layer 20 (compress ratio 1, 256-entry
+  pages) the index-key and main caches share one per-row visible length, `(position + 1) /
+  ratio` (`builder_kernel`). The decode metadata writes every page column below it; the top-k
+  selects below it, `-1` padded, and the candidate count covers only positions below the
+  extent (`_final_writer`). Even a stale score past the extent stays in the last written
+  column. Correct indices reach only in-cache slots, the same on every rank.
+- **Two kernels, one layer.** The 54-row step ran the sparse MLA kernel's extend schedule (the
+  decode schedule covers up to 28 rows: 16 heads a rank, 5 segments, 48 SMs); `hunt-5`'s
+  quarantined 24-row step ran the decode schedule. That points at how the inputs become ready
+  rather than at either kernel's code.
+- **PDL holds within the stream.** Every PDL kernel on the path (front, compressor, index-key
+  writer, scorer, top-k, RoPE, decode metadata, sparse MLA) waits at top level, so no CTA skips
+  it, and TileLang sets the launch attribute only on kernels that contain the wait
+  (`has_cuda_pdl_sync`). The reads before a wait are weights, slot maps, positions, block
+  tables and the RoPE table, which the step's builders write before the forward.
+- **Not yet checked:** the joins into the main stream of the aux stream (index query,
+  compressor, deferred q RoPE, decode metadata) and the side stream (the top-k all-gather), and
+  whether the next step's builders can overwrite the positions, slots and lengths this step
+  still reads.
+
+Next: at layer 20, check the attention output after the kernel and, on a non-finite row,
+re-run the same kernel at once on the settled inputs, recording the row's top-k, page-table row
+and slots on every rank. Finite on the re-run: an input was not ready when the kernel read it (a
+race). Non-finite again: bad bytes, which the record names.
 
 ## Conclusion
 
-Open.
+Open. The NaN starts inside layer 20's sparse attention, on some ranks only, from inputs that
+are finite once written and with every cache write finite. The next arm decides between an
+input read before it was ready and bytes read from outside the written cache.
