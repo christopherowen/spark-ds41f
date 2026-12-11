@@ -1,0 +1,40 @@
+{
+  "notes": "Debug arm: candidate-82 r12 at tp4-ring exactly as candidate-82/tp4.json, with the non-finite watch (nanwatch/spark_nanwatch.py, SPARK_NANWATCH=1): per target layer and TP rank, the first step and row whose attention input/output, MoE input/output or returned residual holds NaN or Inf, written with the step's requests to {checkout}/cache/nanwatch/rank<r>.jsonl on each node.",
+  "extends": {
+    "config": "experiments/2026-12-11-copy-path-band/tp4-c82-r12.json"
+  },
+  "set": {
+    "environment": {
+      "SPARK_NANWATCH": "1"
+    },
+    "container": {
+      "mounts": [
+        [
+          "{home}/.cache/huggingface/hub",
+          "/hub",
+          "ro"
+        ],
+        [
+          "{checkout}/cache",
+          "/cache",
+          "rw"
+        ],
+        [
+          "{home}/.cache/huggingface/hub/models--msuiche--DeepSeek-V4.1-Flash-1017-abliterated-cyber-GLP-27-L11-37-a3.5/snapshots/4d570926e9dd4fa7247d126072c34e249c89abd7/glp.deepseek-v41-flash-1017-GLP-27-L11-37-a3.5.gguf",
+          "/glp/vector.gguf",
+          "ro"
+        ],
+        [
+          "{checkout}/experiments/2026-12-11-nan-origin/nanwatch/spark_nanwatch.py",
+          "/usr/local/lib/python3.14/dist-packages/spark_nanwatch.py",
+          "ro"
+        ],
+        [
+          "{checkout}/experiments/2026-12-11-nan-origin/nanwatch/zz_spark_nanwatch.pth",
+          "/usr/local/lib/python3.14/dist-packages/zz_spark_nanwatch.pth",
+          "ro"
+        ]
+      ]
+    }
+  }
+}

@@ -1,0 +1,447 @@
+"""Debug only: the first layer whose activations go non-finite, on every TP rank.
+
+Loaded by ``zz_spark_nanwatch.pth`` in every Python process of the container; it does
+nothing unless ``SPARK_NANWATCH=1``. For the nan-origin experiment only.
+
+The target model runs uncompiled; FULL decode graphs record its Python forward at
+capture. Every hook here is capture-safe: fixed-shape torch ops on buffers allocated
+before capture, no synchronization and no branch on a device value, so the recorded
+graph checks every replay.
+
+- ``DeepseekV4DecoderLayer.forward``, ``DeepseekV4Attention.forward`` and
+  ``DeepseekV4MoE.forward`` record, per target layer, each row's max-abs value at five
+  checkpoints: attention input and output, MoE input and output, and the residual the
+  layer returns. ``DeepseekV4Model.forward`` adds the embedding (layer 0's input) and
+  the model output. A row's max-abs is NaN or Inf when any of its values is.
+- Only steps whose rows reach the layers as they are (no sequence-parallel prefill, no
+  CED row gather) are checked; draft (DSpark) layers are skipped.
+- After each forward one reduction masks the padding rows (row >= the step's token
+  count) and, per checkpoint, keeps the first step and row with a non-finite value, the
+  number of such steps, the largest finite max-abs seen, and the first step whose
+  finite max-abs exceeds ``SPARK_NANWATCH_BIG`` (default 1e7).
+- ``GPUModelRunner.prepare_attn`` numbers the steps (host and device alike), writes the
+  step's token count, keeps the last 4096 steps' requests, and every
+  ``SPARK_NANWATCH_EVERY`` steps (default 256) synchronizes once, writes any new events
+  with the requests of their steps to ``/cache/nanwatch/rank<r>.jsonl`` and clears them.
+
+Injection (to prove the watch): with ``SPARK_NANWATCH_INJECT_LAYER=L``, rank
+``SPARK_NANWATCH_INJECT_RANK`` (default 0) sets row 0 of layer L's attention output to
+NaN in the one step after it finds ``/cache/nanwatch/inject`` (and removes the file).
+"""
+
+import collections
+import importlib.abc
+import importlib.util
+import json
+import os
+import sys
+import time
+
+ENABLED = os.environ.get("SPARK_NANWATCH") == "1"
+OUT_DIR = "/cache/nanwatch"
+EVERY = max(1, int(os.environ.get("SPARK_NANWATCH_EVERY", "256")))
+BIG = float(os.environ.get("SPARK_NANWATCH_BIG", "1e7"))
+MAX_ROWS = int(os.environ.get("SPARK_NANWATCH_ROWS", "16448"))
+INJECT_LAYER = int(os.environ.get("SPARK_NANWATCH_INJECT_LAYER", "-1"))
+INJECT_RANK = int(os.environ.get("SPARK_NANWATCH_INJECT_RANK", "0"))
+INJECT_FILE = os.path.join(OUT_DIR, "inject")
+
+MAX_LAYERS = 64
+KINDS = ("attn_in", "attn_out", "ffn_in", "ffn_out", "out_res")
+EMBED = MAX_LAYERS * len(KINDS)
+FINAL = EMBED + 1
+SLOTS = FINAL + 1
+
+STATE = {
+    "t": None,  # device tensors, allocated on the first eager forward
+    "rank": None,
+    "out": None,
+    "hstep": 0,
+    "inj_on": False,
+    "injected": [],
+    "skipped": 0,
+    "failed": False,
+    "dumps": 0,
+    "ring": collections.deque(maxlen=4096),
+}
+CUR = {"layer": None, "rows": 0}
+
+
+def slot_name(slot):
+    if slot == EMBED:
+        return "embed"
+    if slot == FINAL:
+        return "final"
+    return f"L{slot // len(KINDS)}.{KINDS[slot % len(KINDS)]}"
+
+
+def _disable(exc):
+    STATE["failed"] = True
+    print(f"spark_nanwatch: disabled after {exc!r}", file=sys.stderr, flush=True)
+
+
+def _write(record):
+    if STATE["out"] is None:
+        os.makedirs(OUT_DIR, exist_ok=True)
+        path = os.path.join(OUT_DIR, f"rank{STATE['rank']}.jsonl")
+        STATE["out"] = open(path, "a", buffering=1)
+    STATE["out"].write(json.dumps(record) + "\n")
+
+
+def _ensure(device):
+    """Allocate the state on the first eager call; never inside a capture."""
+    import torch
+
+    if STATE["t"] is not None or STATE["failed"]:
+        return STATE["t"] is not None
+    if torch.cuda.is_current_stream_capturing():
+        return False
+    i64 = dict(dtype=torch.int64, device=device)
+    STATE["t"] = {
+        "buf": torch.zeros((SLOTS, MAX_ROWS), dtype=torch.float32, device=device),
+        "ar": torch.arange(MAX_ROWS, **i64),
+        "step": torch.zeros((), **i64),
+        "nt": torch.zeros((), **i64),
+        "inj": torch.zeros((), **i64),
+        "nan": torch.tensor(float("nan"), dtype=torch.float32, device=device),
+        "first": torch.zeros(SLOTS, **i64),
+        "row": torch.zeros(SLOTS, **i64),
+        "count": torch.zeros(SLOTS, **i64),
+        "maxmag": torch.zeros(SLOTS, dtype=torch.float32, device=device),
+        "big": torch.zeros(SLOTS, **i64),
+        "bigrow": torch.zeros(SLOTS, **i64),
+        "fwd": torch.zeros((), **i64),
+    }
+    STATE["rank"] = (
+        torch.distributed.get_rank() if torch.distributed.is_initialized() else 0
+    )
+    _write({"kind": "start", "rank": STATE["rank"], "time": time.time(),
+            "every": EVERY, "big": BIG, "inject_layer": INJECT_LAYER,
+            "inject_rank": INJECT_RANK, "max_rows": MAX_ROWS})
+    return True
+
+
+def _check(slot, t, rows):
+    import torch
+
+    tt = STATE["t"]
+    if tt is None or not isinstance(t, torch.Tensor) or t.dim() == 0:
+        return
+    if t.shape[0] != rows or rows == 0 or rows > MAX_ROWS:
+        STATE["skipped"] += 1
+        return
+    m = torch.linalg.vector_norm(
+        t.reshape(rows, -1), ord=float("inf"), dim=1, dtype=torch.float32
+    )
+    dst = tt["buf"][slot, :rows]
+    torch.maximum(dst, m, out=dst)
+
+
+def _reduce(rows):
+    import torch
+
+    tt = STATE["t"]
+    if tt is None or rows == 0 or rows > MAX_ROWS:
+        return
+    m = tt["buf"][:, :rows]
+    valid = tt["ar"][:rows] < tt["nt"]
+    fin = torch.isfinite(m)
+    nonfin = (~fin) & valid
+    anybad = nonfin.any(dim=1)
+    newly = anybad & (tt["first"] == 0)
+    tt["first"].copy_(torch.where(newly, tt["step"], tt["first"]))
+    tt["row"].copy_(
+        torch.where(newly, nonfin.to(torch.int32).argmax(dim=1).to(torch.int64), tt["row"])
+    )
+    tt["count"].add_(anybad.to(torch.int64))
+    finite = torch.where(fin & valid, m, 0.0)
+    mags = finite.amax(dim=1)
+    torch.maximum(tt["maxmag"], mags, out=tt["maxmag"])
+    bigrows = finite > BIG
+    newbig = bigrows.any(dim=1) & (tt["big"] == 0)
+    tt["big"].copy_(torch.where(newbig, tt["step"], tt["big"]))
+    tt["bigrow"].copy_(
+        torch.where(newbig, bigrows.to(torch.int32).argmax(dim=1).to(torch.int64), tt["bigrow"])
+    )
+    tt["fwd"].add_(1)
+
+
+def _dump():
+    import torch
+
+    tt = STATE["t"]
+    torch.cuda.synchronize()
+    first = tt["first"].cpu().tolist()
+    big = tt["big"].cpu().tolist()
+    STATE["dumps"] += 1
+    if any(first) or any(big):
+        row = tt["row"].cpu().tolist()
+        bigrow = tt["bigrow"].cpu().tolist()
+        count = tt["count"].cpu().tolist()
+        maxmag = tt["maxmag"].cpu().tolist()
+        events = sorted(
+            (first[s], s) for s in range(SLOTS) if first[s]
+        )
+        bigs = sorted((big[s], s) for s in range(SLOTS) if big[s])
+        steps = {f for f, _ in events} | {b for b, _ in bigs}
+        ring = [e for e in STATE["ring"] if e["step"] in steps]
+        _write({
+            "kind": "event",
+            "rank": STATE["rank"],
+            "time": time.time(),
+            "hstep": STATE["hstep"],
+            "nonfinite": [
+                {"slot": slot_name(s), "step": f, "row": row[s], "steps_so_far": count[s]}
+                for f, s in events
+            ],
+            "big": [
+                {"slot": slot_name(s), "step": b, "row": bigrow[s], "maxmag": maxmag[s]}
+                for b, s in bigs
+            ],
+            "requests": ring,
+            "injected": STATE["injected"][-4:],
+        })
+        tt["first"].zero_()
+        tt["row"].zero_()
+        tt["big"].zero_()
+        tt["bigrow"].zero_()
+    if STATE["dumps"] % 16 == 1:
+        maxmag = tt["maxmag"].cpu().tolist()
+        layers = {}
+        for s in range(EMBED):
+            if maxmag[s]:
+                layers.setdefault(s // len(KINDS), []).append(round(maxmag[s], 3))
+        _write({
+            "kind": "beat",
+            "rank": STATE["rank"],
+            "time": time.time(),
+            "hstep": STATE["hstep"],
+            "forwards": int(tt["fwd"].item()),
+            "skipped": STATE["skipped"],
+            "nonfinite_steps": {
+                slot_name(s): c for s, c in enumerate(tt["count"].cpu().tolist()) if c
+            },
+            "maxmag": {
+                "embed": round(maxmag[EMBED], 3),
+                "final": round(maxmag[FINAL], 3),
+                "layers": layers,
+            },
+        })
+
+
+def _on_prepare(input_batch):
+    tt = STATE["t"]
+    if tt is None or STATE["failed"]:
+        return
+    try:
+        STATE["hstep"] += 1
+        step = STATE["hstep"]
+        tt["step"].fill_(step)
+        tt["nt"].fill_(int(input_batch.num_tokens))
+        inject = (
+            INJECT_LAYER >= 0
+            and STATE["rank"] == INJECT_RANK
+            and os.path.exists(INJECT_FILE)
+        )
+        if inject:
+            os.remove(INJECT_FILE)
+            STATE["injected"].append(step)
+            print(f"spark_nanwatch: injecting at step {step}", file=sys.stderr, flush=True)
+        if inject or STATE["inj_on"]:
+            tt["inj"].fill_(1 if inject else 0)
+            STATE["inj_on"] = inject
+        STATE["ring"].append({
+            "step": step,
+            "tokens": int(input_batch.num_tokens),
+            "padded": int(input_batch.num_tokens_after_padding),
+            "reqs": list(input_batch.req_ids),
+            "scheduled": [int(v) for v in input_batch.num_scheduled_tokens[: input_batch.num_reqs]],
+            "computed": [int(v) for v in input_batch.num_computed_tokens_np[: input_batch.num_reqs]],
+        })
+        if step % EVERY == 0:
+            _dump()
+    except Exception as exc:  # debug hook: never break the step
+        _disable(exc)
+
+
+def _patch_runner(module):
+    cls = module.GPUModelRunner
+    original = cls.prepare_attn
+
+    def prepare_attn(self, input_batch, *args, **kwargs):
+        result = original(self, input_batch, *args, **kwargs)
+        _on_prepare(input_batch)
+        return result
+
+    cls.prepare_attn = prepare_attn
+
+
+def _patch_model(module):
+    model_cls = module.DeepseekV4Model
+    model_forward = model_cls.forward
+
+    def model_wrapper(self, input_ids, positions, *args, **kwargs):
+        rows = int(positions.shape[-1]) if positions is not None else 0
+        armed = False
+        if not STATE["failed"] and rows and positions.is_cuda:
+            try:
+                armed = _ensure(positions.device)
+                if armed and rows <= MAX_ROWS:
+                    STATE["t"]["buf"][:, :rows].zero_()
+            except Exception as exc:
+                _disable(exc)
+                armed = False
+        out = model_forward(self, input_ids, positions, *args, **kwargs)
+        if armed and not STATE["failed"]:
+            try:
+                hidden = out[0] if isinstance(out, tuple) else out
+                _check(FINAL, hidden, rows)
+                _reduce(rows)
+            except Exception as exc:
+                _disable(exc)
+        return out
+
+    model_cls.forward = model_wrapper
+
+    layer_cls = module.DeepseekV4DecoderLayer
+    layer_forward = layer_cls.forward
+
+    def layer_wrapper(self, x, positions, *args, **kwargs):
+        attn = getattr(self, "attn", None)
+        layer = getattr(attn, "layer_id", None)
+        # forward(x, positions, input_ids, pre_mix, post_mix, res_mix, residual,
+        #         engram_hashes, engram_mask, ced_indices, sp_rows, *, ...)
+        ced = kwargs.get("ced_indices", args[7] if len(args) > 7 else None)
+        sp_rows = kwargs.get("sp_rows", args[8] if len(args) > 8 else None)
+        watch = (
+            STATE["t"] is not None
+            and not STATE["failed"]
+            and layer is not None
+            and layer < MAX_LAYERS
+            and not getattr(attn, "is_draft", False)
+            and sp_rows is None
+            and ced is None
+            and not kwargs.get("encoder_only", False)
+        )
+        if not watch:
+            return layer_forward(self, x, positions, *args, **kwargs)
+        rows = int(positions.shape[-1])
+        try:
+            if layer == 0:
+                carry = x if isinstance(x, list) else None
+                first_x = carry[-1] if carry else x
+                residual = carry[0] if carry else kwargs.get(
+                    "residual", args[4] if len(args) > 4 else None
+                )
+                if residual is None:
+                    _check(EMBED, first_x, rows)
+        except Exception as exc:
+            _disable(exc)
+        CUR["layer"], CUR["rows"] = layer, rows
+        try:
+            out = layer_forward(self, x, positions, *args, **kwargs)
+        finally:
+            CUR["layer"] = None
+        if not STATE["failed"] and isinstance(out, tuple) and len(out) > 1:
+            try:
+                _check(layer * len(KINDS) + 4, out[1], rows)
+            except Exception as exc:
+                _disable(exc)
+        return out
+
+    layer_cls.forward = layer_wrapper
+    print("spark_nanwatch: model and decoder layers wrapped", file=sys.stderr, flush=True)
+
+
+def _patch_attention(module):
+    cls = module.DeepseekV4Attention
+    forward = cls.forward
+
+    def wrapper(self, positions, hidden_states, *args, **kwargs):
+        layer = CUR["layer"]
+        mine = layer is not None and getattr(self, "layer_id", None) == layer
+        if mine and not STATE["failed"]:
+            try:
+                _check(layer * len(KINDS) + 0, hidden_states, CUR["rows"])
+            except Exception as exc:
+                _disable(exc)
+        out = forward(self, positions, hidden_states, *args, **kwargs)
+        if mine and not STATE["failed"]:
+            try:
+                import torch
+
+                if (
+                    layer == INJECT_LAYER
+                    and STATE["rank"] == INJECT_RANK
+                    and isinstance(out, torch.Tensor)
+                    and out.shape[0] > 0
+                ):
+                    head = out[:1]
+                    head.copy_(torch.where(STATE["t"]["inj"] > 0, STATE["t"]["nan"], head))
+                _check(layer * len(KINDS) + 1, out, CUR["rows"])
+            except Exception as exc:
+                _disable(exc)
+        return out
+
+    cls.forward = wrapper
+    print("spark_nanwatch: attention wrapped", file=sys.stderr, flush=True)
+
+
+def _patch_moe(module):
+    cls = module.DeepseekV4MoE
+    forward = cls.forward
+
+    def wrapper(self, hidden_states, *args, **kwargs):
+        layer = CUR["layer"]
+        mine = layer is not None and not kwargs.get("reduce_scatter_rows")
+        if mine and not STATE["failed"]:
+            try:
+                _check(layer * len(KINDS) + 2, hidden_states, CUR["rows"])
+            except Exception as exc:
+                _disable(exc)
+        out = forward(self, hidden_states, *args, **kwargs)
+        if mine and not STATE["failed"]:
+            try:
+                _check(layer * len(KINDS) + 3, out, CUR["rows"])
+            except Exception as exc:
+                _disable(exc)
+        return out
+
+    cls.forward = wrapper
+    print("spark_nanwatch: MoE wrapped", file=sys.stderr, flush=True)
+
+
+TARGETS = {
+    "vllm.v1.worker.gpu.model_runner": _patch_runner,
+    "spark_ds41.model.model": _patch_model,
+    "spark_ds41.model.attention": _patch_attention,
+    "spark_ds41.model.moe": _patch_moe,
+}
+
+
+class _Finder(importlib.abc.MetaPathFinder):
+    def find_spec(self, name, path, target=None):
+        patch = TARGETS.get(name)
+        if patch is None:
+            return None
+        sys.meta_path.remove(self)
+        try:
+            spec = importlib.util.find_spec(name)
+        finally:
+            if len(TARGETS) > 1:
+                sys.meta_path.insert(0, self)
+        TARGETS.pop(name)
+        if spec is None or spec.loader is None:
+            return spec
+        exec_module = spec.loader.exec_module
+
+        def exec_and_patch(module):
+            exec_module(module)
+            patch(module)
+
+        spec.loader.exec_module = exec_and_patch
+        return spec
+
+
+if ENABLED:
+    sys.meta_path.insert(0, _Finder())

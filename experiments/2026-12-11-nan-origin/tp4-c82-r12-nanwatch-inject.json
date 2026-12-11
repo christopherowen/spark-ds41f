@@ -1,0 +1,13 @@
+{
+  "notes": "The watch arm with injection armed: rank 1 sets row 0 of layer 21's attention output to NaN in the one step after it finds {checkout}/cache/nanwatch/inject on its node. Proves the watch end to end; never used for the hunt (a poisoned request's KV blocks stay in the prefix cache).",
+  "extends": {
+    "config": "experiments/2026-12-11-nan-origin/tp4-c82-r12-nanwatch.json"
+  },
+  "set": {
+    "environment": {
+      "SPARK_NANWATCH": "1",
+      "SPARK_NANWATCH_INJECT_LAYER": "21",
+      "SPARK_NANWATCH_INJECT_RANK": "1"
+    }
+  }
+}
