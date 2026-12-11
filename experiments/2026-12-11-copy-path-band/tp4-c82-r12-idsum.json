@@ -1,0 +1,40 @@
+{
+  "notes": "Debug arm: tp4-c82-r12 (candidate-82 r12, copy drafts 31, FULL decode graphs as served) with a per-step checksum of the verified input ids and positions on every TP rank (idsum/spark_idsum.py, SPARK_IDSUM=1) to {checkout}/cache/idsum/rank<r>.jsonl on each node: the ranks' k-th lines must match.",
+  "extends": {
+    "config": "experiments/2026-12-11-copy-path-band/tp4-c82-r12.json"
+  },
+  "set": {
+    "environment": {
+      "SPARK_IDSUM": "1"
+    },
+    "container": {
+      "mounts": [
+        [
+          "{home}/.cache/huggingface/hub",
+          "/hub",
+          "ro"
+        ],
+        [
+          "{checkout}/cache",
+          "/cache",
+          "rw"
+        ],
+        [
+          "{home}/.cache/huggingface/hub/models--msuiche--DeepSeek-V4.1-Flash-1017-abliterated-cyber-GLP-27-L11-37-a3.5/snapshots/4d570926e9dd4fa7247d126072c34e249c89abd7/glp.deepseek-v41-flash-1017-GLP-27-L11-37-a3.5.gguf",
+          "/glp/vector.gguf",
+          "ro"
+        ],
+        [
+          "{checkout}/experiments/2026-12-11-copy-path-band/idsum/spark_idsum.py",
+          "/usr/local/lib/python3.14/dist-packages/spark_idsum.py",
+          "ro"
+        ],
+        [
+          "{checkout}/experiments/2026-12-11-copy-path-band/idsum/zz_spark_idsum.pth",
+          "/usr/local/lib/python3.14/dist-packages/zz_spark_idsum.pth",
+          "ro"
+        ]
+      ]
+    }
+  }
+}
