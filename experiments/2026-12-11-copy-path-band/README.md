@@ -141,8 +141,8 @@ different tokens: a peer's row came back zero or as another token, and the targe
 prediction broke for every rank alike.
 
 Only copy drafts beyond DSpark's five reach past six rows, which is why every arm that let
-a request verify more than six rows was damaged and copy drafts at 5 were clean (46 of 46
-replies; the record does not show whether those copies diverged without effect or never
+a request verify more than six rows was damaged and copy drafts at 5 were clean (69 of 69
+replies over three boots; the record does not show whether those copies diverged without effect or never
 won over DSpark at these steps). The WO row band, sink rejection, the dead-row cut, graph
 mode, the decode index split and Engram timing were each ruled out by their arm.
 
