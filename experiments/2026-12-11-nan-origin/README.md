@@ -202,7 +202,19 @@ Reading:
 
 To locate it inside the attention layer, the hunt moved to `tp4-1209-nanwatch-deep.json` (below).
 
-### Hunt on 1209, deep (`tp4-1209-nanwatch-deep.json`)
+`hunt-6` (flags 2) finished on the shallow arm after its driver was stopped at 10:45 UTC to
+switch arms (killed without its restore, so the window stayed open): no further event. On 1209,
+one quarantine in six runs; on r12, none in fourteen.
+
+### Hunt on 1209, deep (`tp4-1209-nanwatch-deep.json`, `f00cd26241f`)
+
+The engine stopped with `cluster stop --apply` for the smoke test on dgx1's GPU in the 1209 image,
+in both modes: shallow, the injection first at `L2.attn_out`; deep, the stand-in's NaN kv latent
+first at `L2.kv_lat`, then `L2.core` and `L2.attn_out`, with `L2.q_lat` and `L2.q` clean and the
+padding NaN ignored, under CUDA-graph replay. Booted at 10:49 UTC (85 s), cap three hours: every
+rank loads the front-and-core wrapper, none disabled, and its beats carry nine checkpoints a layer
+(layer 20 at step 32: `pre_res` 14,208, `q_lat` 7.7, `kv_lat` 4.9, `q` 17.3, `core` 4.5,
+`attn_out` 4.2, `ffn_in` 19.4, `ffn_out` 17,792, `out_res` 14,208).
 
 (In progress.)
 
