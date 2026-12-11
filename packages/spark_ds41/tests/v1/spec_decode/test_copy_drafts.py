@@ -14,6 +14,10 @@ design's walk, and temperature-0 output with and without copy drafts.
   tokens past the length of its new request, and other requests' text in the
   same batch, never propose; a slot's copy state starts afresh with each request.
 - The kernels replay in a CUDA graph with new inputs as they run eagerly.
+- The long-context hash index holds each bucket's four largest entries, latest
+  first, whatever order its positions are inserted in (one pass or several, with
+  buckets overflowing), so every TP rank indexes a request alike and proposes the
+  same copy.
 - Preparation and proposals follow the current model stream, including when
   that stream is busy. Async allocation delivery survives delayed copies and
   repeated ring wrap under the runner's two-in-flight-output bound.
@@ -1751,6 +1755,70 @@ def test_copy_match_long_context_mid_document_hash_index_and_isolation():
     drafter.apply_staged_writes()
     assert int(drafter.indexed_upto[s0_wrap, 1]) == 1
     assert bool((drafter.hash_table[s0_wrap] == 0).all())
+
+
+def _ref_hash8(tokens):
+    h = 2166136261
+    for t in tokens:
+        h = ((h ^ (int(t) & 0xFFFFFFFF)) * 16777619) & 0xFFFFFFFF
+    h ^= h >> 16
+    h = (h * 0x85EBCA6B) & 0xFFFFFFFF
+    h ^= h >> 13
+    return h & (tlc.HASH_BUCKETS - 1)
+
+
+def _ref_index(S, length, gen=1):
+    """A slot's hash table after indexing ``S[:length]`` from empty: each bucket
+    holds its four largest entries in descending order, zeros after them."""
+    end = ((length - tlc._RECENT_WINDOW) // tlc.INDEX_STRIDE) * tlc.INDEX_STRIDE
+    buckets: dict[int, list[int]] = {}
+    for a in range(tlc.INDEX_GRAM, end + 1, tlc.INDEX_STRIDE):
+        if (a >> 3) > tlc._HASH_POS_MASK:
+            break
+        entry = (gen << tlc._HASH_POS_BITS) | (a >> 3)
+        buckets.setdefault(_ref_hash8(S[a - 8 : a]), []).append(entry)
+    table = np.zeros(tlc.HASH_TABLE_WIDTH, dtype=np.int32)
+    for bucket, entries in buckets.items():
+        top = sorted(entries, reverse=True)[: tlc.HASH_WAYS]
+        table[bucket * tlc.HASH_WAYS : bucket * tlc.HASH_WAYS + len(top)] = top
+    return table
+
+
+@pytest.mark.parametrize("passes", [1, 3, 8])
+def test_copy_index_does_not_depend_on_insertion_order(passes):
+    """Each TP rank indexes its own copy of a request, and the ranks must propose
+    the same drafts: they embed their own input ids, so a rank whose index kept
+    other positions of a repeated 8-gram copies from another source and corrupts
+    the step for every rank (RealMark RIPAL on tp4-ring, 2026-12-11,
+    experiments/2026-12-11-copy-path-band). A history whose 8-grams repeat far
+    more often than a bucket's four ways, indexed in one pass or in several (each
+    a different interleaving of the inserting threads), leaves every bucket with
+    its four largest entries, latest first."""
+    rng = np.random.default_rng(20261211)
+    length = 49152
+    S = rng.integers(10, VOCAB, length, dtype=np.int32)
+    block = rng.integers(10, VOCAB, 64, dtype=np.int32)
+    for start in range(1024, length - tlc._RECENT_WINDOW - 64, 160):
+        S[start : start + 64] = block  # ~190 repeats of eight aligned 8-grams
+    history = _history(1, length + 64)
+    history[0, :length] = torch.from_numpy(S).to(DEVICE)
+    total_len = torch.zeros(1, dtype=torch.int32, device=DEVICE)
+    indexed_upto = torch.zeros(
+        (1, tlc.INDEX_STATE_COLUMNS), dtype=torch.int32, device=DEVICE
+    )
+    indexed_upto[:, 1] = 1
+    hash_table = torch.zeros((1, tlc.HASH_TABLE_WIDTH), dtype=torch.int32, device=DEVICE)
+    idx = torch.zeros(1, dtype=torch.int64, device=DEVICE)
+    steps = np.linspace(tlc._DENSE_SCAN_LIMIT + 8, length, passes + 1)[1:]
+    for upto in steps.astype(int).tolist():
+        total_len[0] = upto
+        tlc.copy_index(idx, history, total_len, indexed_upto, hash_table)
+        # copy_match commits the cursor the same way once the pass completes.
+        indexed_upto[0, 0] = (
+            (upto - tlc._RECENT_WINDOW) // tlc.INDEX_STRIDE
+        ) * tlc.INDEX_STRIDE
+    torch.cuda.synchronize()
+    np.testing.assert_array_equal(hash_table[0].cpu().numpy(), _ref_index(S, length))
 
 
 def test_short_requests_skip_hash_index_and_clear():
