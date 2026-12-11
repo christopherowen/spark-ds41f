@@ -1,0 +1,11 @@
+{
+  "notes": "Debug arm: tp4-c82-r12-idsum (candidate-82 r12 with every rank's per-step input id checksum) with copy drafts off (copy_drafts_max_drafts removed, as the 1209 no-copy arm of experiments/2026-12-10-ripal-copy-drafts ran): whether the ranks ever verify different ids with DSpark's drafts alone.",
+  "extends": {
+    "config": "experiments/2026-12-11-copy-path-band/tp4-c82-r12-idsum.json"
+  },
+  "set": {
+    "speculative": {
+      "copy_drafts_max_drafts": null
+    }
+  }
+}
