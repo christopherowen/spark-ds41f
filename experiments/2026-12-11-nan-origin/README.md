@@ -139,6 +139,21 @@ against 96.2 and 98.5 (about 7% slower), 135.7 at C=2 against 144.0 and 146.5 (6
 C=4 against 212.2 and 215.8 (none visible). Its beats show one checked forward a step and no
 slot flagged.
 
+Fourteen runs, 08:03 to 09:54 UTC (`hunt-1` to `hunt-14`), 184,576 decode steps on every rank:
+no non-finite value and no finite max-abs above 1e7 in any checked slot on any rank, and no
+quarantine in the engine log. RIPAL flagged 34 submissions in those runs (0, 1, 3, 3, 5, 4, 3,
+3, 0, 1, 5, 0, 2 and 4): word corruption without a numerical event. `hunt-15` was stopped 40 s in
+to move the window to the 1209 hunt (`drive.sh` killed without its restore, so the window stayed
+open). For scale: 1209 and its copy-cap variants quarantined once in about nine RIPAL runs
+(`experiments/2026-12-10-ripal-copy-drafts`, `cap16-r-2`); at that rate 14 clean runs happen by
+chance about one time in five, so r12 is not yet shown free of it.
+
+### Hunt on 1209 (`tp4-1209-nanwatch.json`, `9f552ad1f1c`)
+
+The same window and loop (`drive2.sh dgx1-1796975535 4 <arm> hunt-1209`), cap four hours.
+Booted at 09:58 UTC (97 s). The container's log shows the four model hooks and the quarantine
+containment loaded, and every rank writes a beat every 32 steps.
+
 (In progress.)
 
 ## Conclusion
