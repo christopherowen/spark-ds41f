@@ -1,0 +1,9 @@
+{
+  "notes": "tp4-c82-base (copy drafts 31) with --compilation-config cudagraph_mode PIECEWISE (serve_options), so no step replays a full graph and attention runs eagerly in every step.",
+  "extends": {
+    "config": "experiments/2026-12-11-copy-path-band/tp4-c82-base.json"
+  },
+  "serve_options": {
+    "--compilation-config": "{\"cudagraph_mode\":\"PIECEWISE\",\"custom_ops\":[\"all\"],\"cudagraph_capture_sizes\":[1,2,3,4,6,8,12,16,20,24,28,32,40,48,56,64,72,80,88,96,104,112,120,128,136,144,152,160,168,176,184,192]}"
+  }
+}

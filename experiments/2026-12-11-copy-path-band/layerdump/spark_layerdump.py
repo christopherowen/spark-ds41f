@@ -90,7 +90,7 @@ def _on_layer(layer, positions, output):
 
     if output is None or positions is None or getattr(layer, "is_draft", False):
         return
-    if _rank() != 0:
+    if _rank() != 0 or torch.cuda.is_current_stream_capturing():
         return
     n = int(output.shape[0])
     if n == 0 or n > 64:

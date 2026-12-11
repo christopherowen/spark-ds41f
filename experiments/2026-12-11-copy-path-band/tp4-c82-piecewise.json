@@ -1,5 +1,5 @@
 {
-  "notes": "candidate-82 r11 at tp4-ring with cudagraph_mode PIECEWISE (no full decode graphs); everything else as candidate-82/tp4.json.",
+  "notes": "candidate-82 r11 at tp4-ring with cudagraph_mode PIECEWISE (no full decode graphs); everything else as candidate-82/tp4.json. Not applied: set.cudagraph_mode is rendered into --compilation-config from the shape before an arm's set merges, so the engine ran FULL_AND_PIECEWISE (docker inspect) and this run repeats tp4-c82-base. tp4-c82-piecewise2 sets --compilation-config through serve_options instead.",
   "extends": {
     "config": "releases/spark-ds41f-1209/cluster.json",
     "shape": "tp4-ring"

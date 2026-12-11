@@ -1,0 +1,9 @@
+{
+  "notes": "tp4-c82-copy5 (no request verifies more than 6 rows) with --compilation-config cudagraph_mode PIECEWISE (serve_options), so attention runs eagerly in every step. Against tp4-c82-piecewise2 it separates request width from graph mode.",
+  "extends": {
+    "config": "experiments/2026-12-11-copy-path-band/tp4-c82-copy5.json"
+  },
+  "serve_options": {
+    "--compilation-config": "{\"cudagraph_mode\":\"PIECEWISE\",\"custom_ops\":[\"all\"],\"cudagraph_capture_sizes\":[1,2,3,4,6,8,12,16,20,24,28,32,40,48,56,64,72,80,88,96,104,112,120,128,136,144,152,160,168,176,184,192]}"
+  }
+}

@@ -1,5 +1,5 @@
 {
-  "notes": "tp4-c82-copy5 (copy drafts capped at 5, so no request verifies more than 6 rows) with cudagraph_mode PIECEWISE, so every decode step runs attention eagerly. Separates the eager attention path from request width: tp4-c82-piecewise (copy drafts 31) was bad 11 of 23, tp4-c82-copy5 (full graphs) 0 of 23.",
+  "notes": "tp4-c82-copy5 (copy drafts capped at 5, so no request verifies more than 6 rows) with cudagraph_mode PIECEWISE, so every decode step runs attention eagerly. Separates the eager attention path from request width: tp4-c82-piecewise (copy drafts 31) was bad 11 of 23, tp4-c82-copy5 (full graphs) 0 of 23. Not applied: set.cudagraph_mode is rendered into --compilation-config from the shape before an arm's set merges, so the engine ran FULL_AND_PIECEWISE (docker inspect) and this run repeats tp4-c82-copy5. tp4-c82-copy5-piecewise2 sets --compilation-config through serve_options instead.",
   "extends": {
     "config": "experiments/2026-12-11-copy-path-band/tp4-c82-copy5.json"
   },
