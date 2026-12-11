@@ -216,7 +216,53 @@ rank loads the front-and-core wrapper, none disabled, and its beats carry nine c
 (layer 20 at step 32: `pre_res` 14,208, `q_lat` 7.7, `kv_lat` 4.9, `q` 17.3, `core` 4.5,
 `attn_out` 4.2, `ffn_in` 19.4, `ffn_out` 17,792, `out_res` 14,208).
 
-(In progress.)
+`hunt-1` to `hunt-23` (10:51 to 13:54 UTC): no watch event and no quarantine, 305,184 decode steps
+on every rank, none skipped. RIPAL flags 3, 4, 1, 0, 3, 7, 1, 1, 1, 2, 2, 1, 2, 4, 4, 3, 1, 4, 4, 2,
+3, 0, 3 (56 in 23 runs, 2.4 a run, as on r12: 34 in 14). The cap ended the hunt; the driver
+restored production (main sync, boot 73.6 s, `doctor --live` OK) and closed the window at
+13:56:56 UTC.
+
+On 1209 that makes two quarantines in 38 runs (one in about nine earlier, one in six shallow,
+none in 23 deep), about 5% a run. At that rate 23 clean runs happen by chance about one time in
+three, and r12's 14 about one time in two: neither the deep arm's silence nor r12's says anything
+yet, and at about 2.7 hours a decode event the hunt is too slow to localize further.
+
+### Code read: layer 20's attention in 1209
+
+Read from the 1209 container's `spark_ds41` and compared with the `candidate-82-r12` image's.
+
+- **1209 and r12 run the same attention code.** `model/attention.py` differs only by the loop
+  LoRA hooks, inactive in serving. Whatever r12 changed that bears on this lies outside the
+  attention module: the prefill GEMM tiles (`847d4b4d56f`), the mHC post's PDL wait
+  (`2065858af94`, after attention, so not the origin of a NaN first seen at `attn_out`), the copy
+  drafts (`473ae68a30d`) and the scale tails.
+- **No read before a PDL wait races in the attention path.** A scan of every 1209 TileLang kernel
+  for global loads before `pdl.chain()`/`wait()` finds, on this path, the compressor (step
+  metadata, slot maps), the MXFP4 index-key writer (positions, slots) and sparse MLA (positions,
+  cos/sin, sinks). All read metadata the step's builder wrote before the forward, or weights;
+  none is written by the kernel launched just before. The one hazardous case, the mHC post's
+  residual and mixes, is the one r12 fixed.
+- **The overlapped decode path orders its streams.** At layer 20 (compressor and indexer) the
+  index query runs on the aux stream while the compressor finishes on the main stream; the
+  deferred q RoPE and the shared decode metadata run on aux once main has waited for it; main
+  waits again before attention. No missing wait found. With 24 rows the indexer splits rows
+  across ranks (`rows >= 24`) and all-gathers the selections before attention reads them.
+- **The probes cannot see cache writes.** A NaN first in `core`, with `q` and the latents finite,
+  can come from a cache entry written earlier and read only when a decode row's top-k selects
+  it. That fits the event: one row of one request, rows 0 to 7 finite, again on the next step,
+  first at layer 20, the KV source of layers 20 to 39 and the first at ratio 1. It also fits the
+  rarity. Sequence-parallel prefill takes `_sp_front`, not `_front`, so the deep `q_lat` and
+  `kv_lat` cover decode only, and no checkpoint reads what the compressor or the front writes to
+  the caches.
+- **A writer that fits: 1209's prefill GEMM tiles.** Every block-32 FP8 projection above 64 rows
+  runs `mxfp8_gemm`'s prefill tiles, which in 1209 staged scales with cp.async onto TMA mbarriers
+  (fixed in r12 by `847d4b4d56f`). That includes the compressor's projection feeding layer 20's
+  compressed KV and index keys. A wrong or unwritten scale byte (UE8M0 0xFF is NaN) there makes a
+  NaN latent that goes only into the cache.
+
+Next: a cache-write watch (the compressor's latent and the projections' outputs at every forward,
+prefill included), which catches a bad write whether or not a decode row ever reads it, and a
+repeat-and-compare test of 1209's prefill `mxfp8_gemm` at the compressor and front shapes.
 
 ## Conclusion
 
