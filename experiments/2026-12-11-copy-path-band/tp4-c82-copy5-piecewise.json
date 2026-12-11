@@ -1,0 +1,9 @@
+{
+  "notes": "tp4-c82-copy5 (copy drafts capped at 5, so no request verifies more than 6 rows) with cudagraph_mode PIECEWISE, so every decode step runs attention eagerly. Separates the eager attention path from request width: tp4-c82-piecewise (copy drafts 31) was bad 11 of 23, tp4-c82-copy5 (full graphs) 0 of 23.",
+  "extends": {
+    "config": "experiments/2026-12-11-copy-path-band/tp4-c82-copy5.json"
+  },
+  "set": {
+    "cudagraph_mode": "PIECEWISE"
+  }
+}
