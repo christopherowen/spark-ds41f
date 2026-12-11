@@ -83,7 +83,9 @@ core (`forward_mqa`) receives it; and `core`, the core's output before `o_proj`.
 joins its side streams before the core writes on the main stream, so reading its output after
 the call is ordered. A step's first slot is the earliest in that order, so `kv_lat` first would
 mean the projection or the norm, `core` first with clean latents the core (its selection or the
-cache it reads), and `attn_out` first with a clean `core` the output projection.
+cache it reads), and `attn_out` first with a clean `core` the output projection or its
+reduction. `q` and `core` are each rank's own heads, so the ranks that flag them first are the
+ones whose heads went non-finite; the latents may be gathered and read alike on every rank.
 
 ## Commands
 
@@ -181,11 +183,11 @@ The watch, identical on all four ranks:
 
 Reading:
 
-- `attn_out` is this rank's attention output before any cross-rank reduction: in the injection,
-  ranks other than the injected one first saw the NaN at `ffn_out`. Here every rank's own
-  attention turned a finite input into NaN in the same row. The cause is something the ranks
-  share (the projection of the replicated kv latent, the index or candidate selection, the KV
-  cache it reads), not one rank's arithmetic or its collective.
+- `attn_out` is the attention layer's output after its own cross-rank reduction: in the
+  injection, the NaN put into rank 1's `attn_out` reached the other ranks only at `ffn_out`, so
+  nothing between `attn_out` and the MoE combines ranks. A NaN from any one rank's heads reaches
+  every rank's `attn_out`, so this checkpoint cannot name the rank. The deep checkpoints `q` and
+  `core` hold each rank's own heads before `o_proj`, and can.
 - Layer 20 is special in the 1017 checkpoint's `text_config`: the first layer at compress ratio 1
   (2 for layers 2 to 19), the last KV source (`kv_source_layer_ids` [2, 8, 14, 20]: layers 20 to
   39 read its cache), an index source, and the candidate source (`candidate_source_layer_id` 20,
