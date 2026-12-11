@@ -202,19 +202,14 @@ def _after_write(layer, before):
     """Compare the records the write left at the live slots with a fresh encoding of
     the same kv rows, and keep them for the post-attention comparison."""
     import torch
-    from spark_ds41.tilelang.cache_writer import write_cache
 
     torch.cuda.synchronize()
     n, kv, pos = before["n"], before["kv"], before["pos"]
     slots = _live_slots(layer, n)
     actual = _slot_bytes(layer, slots).clone()
-    _, ps = _layer_pages(layer)
     rotated = kv.clone() if before.get("rotated") else layer._rope(kv.clone(), pos, "kv")
-    scratch = torch.zeros(((n + ps - 1) // ps + 1, ps * 528), dtype=torch.uint8, device=kv.device)
-    write_cache(rotated, scratch, torch.arange(n, dtype=torch.int32, device=kv.device), page_size=ps, cache_kind="swa")
-    torch.cuda.synchronize()
-    fresh = scratch.flatten()[: n * 528].view(n, 528)
-    mismatch = (actual != fresh).any(dim=1).nonzero().flatten().tolist()
+    error = _record_error(actual, rotated)
+    mismatch = (error > 0.1).nonzero().flatten().tolist()
     lid = int(layer.layer_id)
     seen = STATE.setdefault("wseen", {})
     occurrence = seen.get((before["pos0"], lid), 0)
@@ -235,10 +230,23 @@ def _after_write(layer, before):
         "rows": n,
         "slots": slots.tolist(),
         "write_mismatch": mismatch,
+        "record_error": [round(v, 4) for v in error.tolist()],
         "kv_norm": kvf.norm(dim=1).tolist(),
         "kv_proj": (kvf @ proj).tolist(),
         "pos": pos.tolist(),
     })
+
+
+def _record_error(records, kv):
+    """Per row: relative error of the decoded SWA record (16 groups of 32 E4M3 values,
+    then 16 UE8M0 scales) against the BF16 row it should encode."""
+    import torch
+
+    values = records[:, :512].contiguous().view(torch.float8_e4m3fn).float()
+    scales = torch.exp2(records[:, 512:528].float() - 127.0)
+    decoded = (values.view(-1, 16, 32) * scales.unsqueeze(-1)).view(-1, 512)
+    ref = kv.float()
+    return (decoded - ref).norm(dim=1) / ref.norm(dim=1).clamp(min=1e-12)
 
 
 def _clobbered(layer, n):
