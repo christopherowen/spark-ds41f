@@ -1,0 +1,40 @@
+{
+  "notes": "Debug arm: tp4-c82-base (candidate-82 r11, copy drafts at 31) with a step dump. stepdump/spark_stepdump.py, loaded by a .pth file mounted into the image's dist-packages and switched on by SPARK_STEPDUMP=1, logs every draft step's row token ids, positions, query_start_loc, seq_lens, logits indices and slot mappings on TP rank 0 to {checkout}/cache/stepdump/rank0.jsonl. It synchronizes every such step, so its timings are not comparable.",
+  "extends": {
+    "config": "experiments/2026-12-11-copy-path-band/tp4-c82-base.json"
+  },
+  "set": {
+    "environment": {
+      "SPARK_STEPDUMP": "1"
+    },
+    "container": {
+      "mounts": [
+        [
+          "{home}/.cache/huggingface/hub",
+          "/hub",
+          "ro"
+        ],
+        [
+          "{checkout}/cache",
+          "/cache",
+          "rw"
+        ],
+        [
+          "{home}/.cache/huggingface/hub/models--msuiche--DeepSeek-V4.1-Flash-1017-abliterated-cyber-GLP-27-L11-37-a3.5/snapshots/4d570926e9dd4fa7247d126072c34e249c89abd7/glp.deepseek-v41-flash-1017-GLP-27-L11-37-a3.5.gguf",
+          "/glp/vector.gguf",
+          "ro"
+        ],
+        [
+          "{checkout}/experiments/2026-12-11-copy-path-band/stepdump/spark_stepdump.py",
+          "/usr/local/lib/python3.14/dist-packages/spark_stepdump.py",
+          "ro"
+        ],
+        [
+          "{checkout}/experiments/2026-12-11-copy-path-band/stepdump/zz_spark_stepdump.pth",
+          "/usr/local/lib/python3.14/dist-packages/zz_spark_stepdump.pth",
+          "ro"
+        ]
+      ]
+    }
+  }
+}
