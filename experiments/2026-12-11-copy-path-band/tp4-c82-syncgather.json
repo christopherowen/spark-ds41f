@@ -1,0 +1,40 @@
+{
+  "notes": "tp4-c82-base with the rank-split decode indexer's top-k gather forced synchronous (abhooks: SPRows.can_gather_async returns False), as captured graphs run it. One variable against tp4-c82-base: the side-stream PyNCCL gather of eager steps.",
+  "extends": {
+    "config": "experiments/2026-12-11-copy-path-band/tp4-c82-base.json"
+  },
+  "set": {
+    "environment": {
+      "SPARK_AB_SYNC_GATHER": "1"
+    },
+    "container": {
+      "mounts": [
+        [
+          "{home}/.cache/huggingface/hub",
+          "/hub",
+          "ro"
+        ],
+        [
+          "{checkout}/cache",
+          "/cache",
+          "rw"
+        ],
+        [
+          "{home}/.cache/huggingface/hub/models--msuiche--DeepSeek-V4.1-Flash-1017-abliterated-cyber-GLP-27-L11-37-a3.5/snapshots/4d570926e9dd4fa7247d126072c34e249c89abd7/glp.deepseek-v41-flash-1017-GLP-27-L11-37-a3.5.gguf",
+          "/glp/vector.gguf",
+          "ro"
+        ],
+        [
+          "{checkout}/experiments/2026-12-11-copy-path-band/abhooks/spark_abhooks.py",
+          "/usr/local/lib/python3.14/dist-packages/spark_abhooks.py",
+          "ro"
+        ],
+        [
+          "{checkout}/experiments/2026-12-11-copy-path-band/abhooks/zz_spark_abhooks.pth",
+          "/usr/local/lib/python3.14/dist-packages/zz_spark_abhooks.pth",
+          "ro"
+        ]
+      ]
+    }
+  }
+}
