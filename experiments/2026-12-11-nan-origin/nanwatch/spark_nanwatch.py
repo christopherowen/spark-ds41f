@@ -28,6 +28,12 @@ graph checks every replay.
 Injection (to prove the watch): with ``SPARK_NANWATCH_INJECT_LAYER=L``, rank
 ``SPARK_NANWATCH_INJECT_RANK`` (default 0) sets row 0 of layer L's attention output to
 NaN in the one step after it finds ``/cache/nanwatch/inject`` (and removes the file).
+
+Containment (for releases before candidate-82): with ``SPARK_NANWATCH_CONTAIN=1`` the
+scheduler's quarantine stores its error as ``RequestError(code="numerical_corruption")``
+instead of a plain string, as candidate-82's ``3463700407d`` does, so the API server
+survives a quarantine and the workers go on to write the watch's record of it. It changes
+only what happens after a quarantine, not the arithmetic that leads to one.
 """
 
 import collections
@@ -46,6 +52,7 @@ MAX_ROWS = int(os.environ.get("SPARK_NANWATCH_ROWS", "16448"))
 INJECT_LAYER = int(os.environ.get("SPARK_NANWATCH_INJECT_LAYER", "-1"))
 INJECT_RANK = int(os.environ.get("SPARK_NANWATCH_INJECT_RANK", "0"))
 INJECT_FILE = os.path.join(OUT_DIR, "inject")
+CONTAIN = os.environ.get("SPARK_NANWATCH_CONTAIN") == "1"
 
 MAX_LAYERS = 64
 KINDS = ("pre_res", "attn_out", "ffn_in", "ffn_out", "out_res")
@@ -432,6 +439,24 @@ def _patch_mhc(module):
     print("spark_nanwatch: mHC pre wrapped", file=sys.stderr, flush=True)
 
 
+def _patch_scheduler(module):
+    from vllm.outputs import RequestError
+
+    cls = module.SparkSchedulerMixin
+    orig = cls._quarantine_corrupted_sink_outputs
+
+    def wrapper(self, *args, **kwargs):
+        out = orig(self, *args, **kwargs)
+        errors = self.grammar_compile_error_reqs
+        for req_id, value in list(errors.items()):
+            if isinstance(value, str):
+                errors[req_id] = RequestError(code="numerical_corruption", message=value)
+        return out
+
+    cls._quarantine_corrupted_sink_outputs = wrapper
+    print("spark_nanwatch: quarantine stores RequestError", file=sys.stderr, flush=True)
+
+
 TARGETS = {
     "vllm.v1.worker.gpu.model_runner": _patch_runner,
     "spark_ds41.model.model": _patch_model,
@@ -439,6 +464,8 @@ TARGETS = {
     "spark_ds41.model.moe": _patch_moe,
     "spark_ds41.tilelang.mhc": _patch_mhc,
 }
+if CONTAIN:
+    TARGETS["spark_ds41.scheduler.mixin"] = _patch_scheduler
 
 
 class _Finder(importlib.abc.MetaPathFinder):

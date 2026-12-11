@@ -29,7 +29,14 @@ debug hook that records where activations first go non-finite.
   prove the watch end to end. Its boot is not used for the hunt.
 - `tp4-1209-nanwatch.json`: spark-ds41f-1209 as released (`config/cluster.json`, tp4-ring) with the
   watch writing every 32 steps, for a hunt on the release our own event came from. On 1209 a
-  quarantine still takes the API server down, so the last 256-step interval would be lost.
+  quarantine takes the API server down (the plain string in `grammar_compile_error_reqs`), and
+  the workers would stop before writing the event, so the arm also sets
+  `SPARK_NANWATCH_CONTAIN=1`: the hook stores the quarantine's error as `RequestError`, as
+  candidate-82's `3463700407d` does. That changes what happens after a quarantine, not the
+  arithmetic before it. `nanwatch/contain_check.py` runs the quarantine on one corrupted request
+  in the 1209 image (CPU) and sends its error through the engine-to-API-server decoder: switch
+  off, the error is a `str` and the decode fails (`ValidationError: Expected object | null, got
+  str`), the crash; switch on, a `RequestError` that decodes.
 
 ## The watch
 

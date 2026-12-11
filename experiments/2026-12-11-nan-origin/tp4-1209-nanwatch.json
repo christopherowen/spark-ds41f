@@ -1,5 +1,5 @@
 {
-  "notes": "Debug arm: spark-ds41f-1209 at tp4-ring as released, with the non-finite watch (nanwatch/spark_nanwatch.py, SPARK_NANWATCH=1) writing every 32 steps, since on 1209 a quarantine takes the API server down (the str in grammar_compile_error_reqs) and the last interval would be lost at 256.",
+  "notes": "Debug arm: spark-ds41f-1209 at tp4-ring as released, with the non-finite watch (nanwatch/spark_nanwatch.py, SPARK_NANWATCH=1) writing every 32 steps, and SPARK_NANWATCH_CONTAIN=1: the quarantine stores its error as RequestError, as candidate-82's 3463700407d does, so a quarantine no longer takes the API server down before the workers write the watch's record. Containment changes only what happens after a quarantine.",
   "extends": {
     "config": "config/cluster.json",
     "shape": "tp4-ring"
@@ -7,7 +7,8 @@
   "set": {
     "environment": {
       "SPARK_NANWATCH": "1",
-      "SPARK_NANWATCH_EVERY": "32"
+      "SPARK_NANWATCH_EVERY": "32",
+      "SPARK_NANWATCH_CONTAIN": "1"
     },
     "container": {
       "mounts": [
