@@ -7,6 +7,7 @@ heads with a single pipeline stage to fit the shared memory on SM121.
 """
 import argparse
 from contextlib import ExitStack
+import faulthandler
 import hashlib
 import json
 import os
@@ -74,10 +75,13 @@ class Weights:
                     (p.dtype == torch.float32 and x.dtype == torch.bfloat16)),
                     f"{name}: checkpoint {x.dtype} {list(x.shape)}, model {p.dtype} {list(p.shape)}")
             # Bytewise transfer also works for the packed float4 dtype.
+            # Stage file-backed pages on the host before transfer. Letting
+            # device copies fault them in as the mapped file set grows makes
+            # this check impractically slow on the shared-memory system.
             if x.dtype == p.dtype and x.element_size() == 1:
-                p.view(torch.uint8).copy_(x.view(torch.uint8))
+                p.view(torch.uint8).copy_(x.view(torch.uint8).clone())
             else:
-                p.copy_(x)
+                p.copy_(x.clone())
             self.count += 1
 
 
@@ -131,6 +135,10 @@ def build(snapshot, tokenizer, weights):
         if isinstance(module, (Rows, Routed)):
             module.prefix = name + "."
     weights.fill(net)
+    for i, block in enumerate(net.layers):
+        if i % 5 == 0:
+            block.register_forward_pre_hook(
+                lambda *args, at=i: print("layer", at, "tensors", weights.count, flush=True))
     return net.eval()
 
 def head_groups(attend):
@@ -165,6 +173,8 @@ def run(snapshot, controls, out):
         weights = Weights(snapshot, stack)
         with torch.device("cuda"), torch.inference_mode(), patch.object(
                 model, "sparse_attn", head_groups(model.sparse_attn)):
+            faulthandler.dump_traceback_later(75, repeat=True)
+            stack.callback(faulthandler.cancel_dump_traceback_later)
             net = build(snapshot, tokenizer, weights)
             print("dense tensors", weights.count, "GPU bytes", torch.cuda.memory_allocated(), flush=True)
             result = {}
