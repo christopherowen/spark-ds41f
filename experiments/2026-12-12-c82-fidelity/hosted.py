@@ -127,7 +127,10 @@ def record(name, prompt, model, reply):
     for i, t in enumerate(tokens):
         lp = t["logprob"]
         require(math.isfinite(lp) and -9999 < lp <= 0, f"{name}: invalid score at {i}")
-        top = {digest(item["token"]): item["logprob"] for item in t["top_logprobs"]}
+        # At temperature zero the hosted API can report a point mass with
+        # -9999 for every alternative. Do not treat sentinels as real scores.
+        top = {digest(item["token"]): item["logprob"] for item in t["top_logprobs"]
+               if item["logprob"] != -9999}
         require(top and all(math.isfinite(v) and -9999 < v <= 0 for v in top.values()),
                 f"{name}: invalid alternative scores at {i}")
         rows.append(dict(token=digest(t["token"]), lp=lp, top=top))
@@ -172,7 +175,8 @@ def compare(left, right):
         same = a["answer_sha256"] == b["answer_sha256"]
         deltas = []
         alternatives = []
-        if aligned:
+        informative = any(t["lp"] < 0 for t in b["rows"])
+        if aligned and informative:
             for x, y in zip(a["rows"], b["rows"]):
                 # The distributions at the first differing choice still have
                 # the same preceding output. Never compare beyond that point.
@@ -181,9 +185,11 @@ def compare(left, right):
                 if x["token"] != y["token"]:
                     break
                 deltas.append(abs(x["lp"] - y["lp"]))
-        identical = same and aligned and a["rows"] == b["rows"]
+        identical = same and aligned and [t["token"] for t in a["rows"]] == [t["token"] for t in b["rows"]]
+        if informative:
+            identical &= a["rows"] == b["rows"]
         print(name, "local/hosted correct", a["correct"], b["correct"], "same answer", same,
-              "same input length", aligned, "common scored tokens", len(deltas),
+              "same input length", aligned, "usable probabilities", informative, "common scored tokens", len(deltas),
               "peak difference", max(deltas, default=None), "common alternatives", len(alternatives),
               "peak alternative difference", max(alternatives, default=None))
         mismatches += not (identical and a["correct"] and b["correct"])
