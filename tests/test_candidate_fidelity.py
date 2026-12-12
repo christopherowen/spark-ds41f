@@ -1,6 +1,7 @@
 """CPU contract checks for the candidate fidelity harness. No private inputs required."""
 import copy
 import importlib
+import io
 from pathlib import Path
 import sys
 import tempfile
@@ -12,6 +13,7 @@ with patch.object(sys, "path", [str(PROBES), *sys.path]), patch.dict(sys.modules
     fidelity = importlib.import_module("fidelity")
     context_checks = importlib.import_module("context_checks")
     replay = importlib.import_module("replay")
+    path_sweep = importlib.import_module("path_sweep")
 
 
 class Coverage(unittest.TestCase):
@@ -22,6 +24,41 @@ class Coverage(unittest.TestCase):
             self.assertTrue({first - 1, first} <= sizes)
         for first in (2048 * 8 + 1, 2049 * 8 + 1):
             self.assertTrue({first - 1, first} <= sizes)
+
+
+class ReplayPaths(unittest.TestCase):
+    def run_sweep(self, fault):
+        def post(body):
+            prefix, n = body["prompt"], body["max_tokens"]
+            warm = n == 1 and "-new-" not in body["cache_salt"]
+            hit = int(warm and fault != "no hits")
+            token = 2 if fault == "choice" and warm else 1
+            second = -3. if fault == "score" and warm else -2.
+            scores = {f"token_id:{token}": -.2, "token_id:3": second}
+            if fault == "short":
+                n -= 1
+            return dict(model=fidelity.MODEL, usage=dict(
+                prompt_tokens=len(prefix), completion_tokens=n,
+                prompt_tokens_details=dict(cached_tokens=hit)),
+                choices=[dict(prompt_token_ids=prefix, token_ids=[token] * n,
+                              logprobs=dict(top_logprobs=[scores] * n))])
+
+        with (tempfile.TemporaryDirectory() as d, patch.object(path_sweep, "SIZES", (4,)),
+              patch.object(sys, "stdout", io.StringIO())):
+            return path_sweep.sweep(post, [0] * 4, Path(d))
+
+    def test_detects_cache_only_score_and_choice_drift(self):
+        self.assertEqual(self.run_sweep(None), dict(
+            positions=4, hits=4, step_cold=0, step_replay=0, cold_replay=0, choices=0))
+        self.assertEqual(self.run_sweep("score"), dict(
+            positions=4, hits=4, step_cold=0, step_replay=4, cold_replay=4, choices=0))
+        self.assertEqual(self.run_sweep("choice")["choices"], 4)
+
+    def test_requires_real_hits_and_full_histories(self):
+        with self.assertRaisesRegex(fidelity.InvalidProbe, "no cache hit"):
+            self.run_sweep("no hits")
+        with self.assertRaisesRegex(fidelity.InvalidProbe, "expected 4 tokens"):
+            self.run_sweep("short")
 
 
 class Context(unittest.TestCase):

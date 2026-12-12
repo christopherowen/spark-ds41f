@@ -16,7 +16,7 @@ R16 = ROOT / "experiments/2026-12-12-c82-r16"
 CONTROLS = {
     "SPARK_DS41F_R14_CONTROL", "SPARK_DEAD_ARM", "VLLM_SERVER_DEV_MODE",
     "SPARK_DS41F_R16_PROBE_HASH",
-    "VLLM_DS41_LOOP_CED_REPLAY_WINDOW", "VLLM_DS41_CED_REPLAY_WINDOW",
+    "VLLM_DS41_LOOP_CED_REPLAY_WINDOW",
 }
 MODULES = ("spark_arithmetic_probe", "spark_dead_probe", "spark_wo_probe",
            "model_watch", "sitecustomize")
@@ -55,6 +55,10 @@ class ReleaseIsolation(unittest.TestCase):
                 cluster = read_cluster(str(path.relative_to(ROOT)))
                 images.add(cluster["container"]["image"])
                 self.assertFalse(CONTROLS.intersection(cluster["environment"]))
+                # Twenty decoder layers, each reaching back 127 positions.
+                span = 1 + 20 * (128 - 1)
+                replay = int(cluster["environment"]["VLLM_DS41_CED_REPLAY_WINDOW"])
+                self.assertEqual(replay, ((span + 127) // 128) * 128)
                 for src, dst, *_ in cluster["container"]["mounts"]:
                     self.assertFalse(dst.endswith((".pth", ".py")), (src, dst))
                     self.assertNotIn("/experiments/", src)

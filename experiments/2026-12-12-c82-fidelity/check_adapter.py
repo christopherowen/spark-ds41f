@@ -13,7 +13,14 @@ def check_context(tokenizer_path):
     import hashlib
     from tokenizers import Tokenizer
     from vllm.entrypoints.openai.completion.protocol import CompletionRequest
+    import vllm
     import context_checks as ctx
+
+    expected = Path("/opt/spark-ds41f/candidate/vllm/vllm")
+    actual = Path(vllm.__file__).resolve().parent
+    if actual != expected:
+        raise RuntimeError(f"expected candidate vLLM at {expected}, imported {actual}. "
+                           "Run python3 -P in the candidate image with its PYTHONPATH.")
 
     assert hashlib.sha256(tokenizer_path.read_bytes()).hexdigest() == reference.TOKENIZER
     tokenizer = Tokenizer.from_file(str(tokenizer_path))
@@ -52,7 +59,7 @@ def check_context(tokenizer_path):
             assert second["prefix_matched"] and second["correct"]
             seen += 1
         assert seen == 3
-        print(f"1017 template and r17 completion schema passed at {limit} tokens for all three depths")
+        print(f"1017 template and candidate completion schema passed at {limit} tokens for all three depths")
 
 
 def main(cases):
