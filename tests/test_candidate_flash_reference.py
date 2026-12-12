@@ -20,6 +20,8 @@ with patch.object(sys, "path", [str(PROBES), *sys.path]), patch.dict(sys.modules
     native = importlib.import_module("native_short")
     projections = importlib.import_module("projection_controls")
     native_answers = importlib.import_module("native_answers")
+    greedy = importlib.import_module("rsi_greedy")
+    first_letter = importlib.import_module("rsi_first")
     benchmark = importlib.import_module("rsi_benchmark")
     hosted = importlib.import_module("hosted")
 
@@ -418,6 +420,72 @@ class SyntheticFidelity(unittest.TestCase):
             result = native.completion(net, Prompt(), Token(151), Tokenizer())
             self.assertEqual(result["correct"], correct)
             self.assertEqual(positions, list(range(19, 19 + len(suffix))))
+
+    def test_greedy_collector_is_off_peak_bounded_and_never_resamples(self):
+        layout, items, ceiling = greedy.register()
+        self.assertEqual(len(items) * len(greedy.PASSES), 12)
+        self.assertEqual(ceiling * len(greedy.PASSES), 12400128)
+        self.assertEqual(layout["cases"]["32768"]["prompt_tokens"], 32640)
+        sent = []
+
+        def post(data):
+            sent.append(data)
+            raise hosted.Invalid("HTTP 402")
+
+        with tempfile.TemporaryDirectory() as d:
+            folder = Path(d)
+            with patch.object(greedy, "off_peak", return_value=False):
+                with self.assertRaisesRegex(hosted.Invalid, "off-peak"):
+                    greedy.collect(folder / "peak", post)
+            self.assertFalse(sent)
+            with patch.object(greedy, "off_peak", return_value=True):
+                with self.assertRaisesRegex(hosted.Invalid, "first 32768: HTTP 402"):
+                    greedy.collect(folder / "one", post)
+                with self.assertRaises(FileExistsError):
+                    greedy.collect(folder / "one", post)
+            self.assertEqual(len(sent), 1)
+            self.assertEqual(sent[0]["messages"], [{"role": "user", "content": items[0][2]}])
+            self.assertEqual(sent[0]["temperature"], 0)
+            self.assertEqual(sent[0]["thinking"], {"type": "disabled"})
+            self.assertFalse(sent[0]["logprobs"])
+            self.assertNotIn("top_logprobs", sent[0])
+            self.assertFalse((folder / "one/manifest.json").exists())
+
+    def test_same_grade_can_hide_two_different_wrong_lines(self):
+        item = dict(prompt_tokens=32640, sha256="input", count=6486)
+        lines = [register.entry(i) for i in register.lookup(item["count"])[:25]]
+        self.assertEqual(lines[0], "R003243=C")
+
+        def measured(letter, hits=32384):
+            answer = "\n".join([lines[0][:-1] + letter] + lines[1:])
+            reply = dict(model=hosted.REMOTE, system_fingerprint="same",
+                         choices=[dict(message=dict(content=answer), finish_reason="length")],
+                         usage=dict(prompt_tokens=32640, completion_tokens=128, total_tokens=32768,
+                                    prompt_cache_hit_tokens=hits, prompt_cache_miss_tokens=256))
+            return greedy.extract("32768", item, reply)
+
+        a = measured("A")
+        self.assertEqual(greedy.estimate(a), 212352)
+        self.assertEqual(greedy.compare([a, measured("D")]),
+                         dict(same=False, changed=[0], grade_changes=[], same_backend_id=True))
+        self.assertEqual(greedy.compare([a, measured("C")])["grade_changes"], [0])
+        with self.assertRaisesRegex(hosted.Invalid, "hits"):
+            measured("A", 32768)
+
+    def test_first_decision_scores_the_same_prefix_even_if_the_draw_differs(self):
+        rows = [dict(bytes=list(x)) for x in (b"R", b"003", b"243", b"=D")]
+        rows[-1]["top_logprobs"] = [dict(bytes=list(token), logprob=math.log(p))
+                                    for token, p in ((b"=C", .6), (b"=D", .3))]
+        reply = dict(choices=[dict(logprobs=dict(content=rows))])
+        scores = first_letter.decision(reply, "R003243=C")
+        self.assertGreater(scores["=C"], scores["=D"])
+        rows[1]["bytes"] = list(b"023")
+        with self.assertRaisesRegex(hosted.Invalid, "boundaries"):
+            first_letter.decision(reply, "R003243=C")
+        rows[1]["bytes"] = list(b"003")
+        rows[-1]["top_logprobs"][0]["logprob"] = -9999
+        with self.assertRaisesRegex(hosted.Invalid, "censored"):
+            first_letter.decision(reply, "R003243=C")
 
     def test_register_limits_and_off_peak_budget(self):
         layout, items, ceiling = collect.plan(PROBES / "rsi_register_layout.json")
