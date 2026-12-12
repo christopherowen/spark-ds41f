@@ -1,0 +1,44 @@
+{
+  "extends": {
+    "config": "experiments/2026-10-26-spark-ds41f-candidate/candidate-82/tp4.json"
+  },
+  "set": {
+    "environment": {
+      "SPARK_DS41F_RIPAL_ROUND": "control"
+    },
+    "container": {
+      "mounts": [
+        [
+          "{checkout}/cache",
+          "/cache",
+          "rw"
+        ],
+        [
+          "{checkout}/experiments/2026-12-12-c82-fidelity/spark_projection_check.py",
+          "/usr/local/lib/python3.14/dist-packages/spark_projection_check.py",
+          "ro"
+        ],
+        [
+          "{checkout}/experiments/2026-12-12-c82-fidelity/spark_tp4_sums.py",
+          "/usr/local/lib/python3.14/dist-packages/spark_tp4_sums.py",
+          "ro"
+        ],
+        [
+          "{checkout}/experiments/2026-12-12-c82-fidelity/spark_five.py",
+          "/usr/local/lib/python3.14/dist-packages/spark_five.py",
+          "ro"
+        ],
+        [
+          "{checkout}/experiments/2026-12-12-c82-fidelity/spark_five_rank.py",
+          "/usr/local/lib/python3.14/dist-packages/spark_five_rank.py",
+          "ro"
+        ],
+        [
+          "{checkout}/experiments/2026-12-12-c82-fidelity/zz_spark_five.pth",
+          "/usr/local/lib/python3.14/dist-packages/zz_spark_five.pth",
+          "ro"
+        ]
+      ]
+    }
+  }
+}
