@@ -96,7 +96,7 @@ def proposals():
 
 def prepare(arm, draft, conf):
     stale = np.full((N, WIDTH), .95, dtype=np.float32)
-    stale[::2] = .86
+    stale[::2] = .98
     m = manager(arm, stale, conf, device="cuda")
     widths = np.array([WIDTH, 5] * 4)
     b = budget(m, widths)
@@ -116,6 +116,8 @@ def prepare(arm, draft, conf):
     live = m.get_verified_draft_counts(N, cut).clone()
     agree(live)
     assert torch.equal(pad, local > live[expanded])
+    assert torch.equal(ids[local > 0].long(), draft[expanded[local > 0], local[local > 0].long()-1])
+    assert (live > 5).any(), "test must exercise wide copy verification"
     if ARMS[arm][1]:
         assert (live < cu.diff()-1).any() and (live == 0).any()
     return ids.long(), cu.diff(), live, cut, local

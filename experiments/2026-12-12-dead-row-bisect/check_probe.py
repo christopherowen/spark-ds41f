@@ -3,11 +3,9 @@ from io import StringIO
 import os
 from types import SimpleNamespace as NS
 
-import numpy as np
 import torch
 
 from compare import compare
-from screen import ARMS, layout, WIDTH
 from spark_dead_probe import record
 from vllm.v1.worker.gpu.model_runner import GPUModelRunner
 from spark_ds41.spec_decode.adaptive_verification import AdaptiveVerificationManager
