@@ -12,6 +12,9 @@ with patch.object(sys, "path", [str(PROBES), *sys.path]), patch.dict(sys.modules
     cases = importlib.import_module("rsi_cases")
     collect = importlib.import_module("rsi_reference")
     scoring = importlib.import_module("rsi_score")
+    register = importlib.import_module("rsi_register")
+    long_run = importlib.import_module("rsi_long")
+    benchmark = importlib.import_module("rsi_benchmark")
     hosted = importlib.import_module("hosted")
 
 
@@ -106,6 +109,89 @@ class SyntheticFidelity(unittest.TestCase):
         self.assertAlmostEqual(result["target_delta"], -.001)
         self.assertFalse(result["winner_changed"])
         self.assertEqual(result["winner_delta"], 0)
+
+    def test_benchmark_rejects_another_draw_and_changed_file_before_inference(self):
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            folder = root / "reference"
+            folder.mkdir()
+            manifest = folder / "manifest.json"
+            sample = folder / "case.json"
+            sample.write_text("{}")
+            collect.dump(manifest, {"files": {"case": collect.sha(sample)}})
+            with self.assertRaisesRegex(hosted.Invalid, "expected frozen"):
+                benchmark.run(root, None, None, root / "run")
+            sample.write_text("changed")
+            with patch.dict(benchmark.MANIFESTS, reference=collect.sha(manifest)):
+                with self.assertRaisesRegex(hosted.Invalid, "case.json: sample checksum changed"):
+                    benchmark.run(root, None, None, root / "run")
+            self.assertFalse((root / "run").exists())
+
+    def test_benchmark_keeps_quality_failures_and_finishes_repeats_without_provider(self):
+        with tempfile.TemporaryDirectory() as d, \
+                patch.object(hosted, "provider", side_effect=AssertionError), \
+                patch.object(benchmark, "check_samples"), \
+                patch.object(scoring, "run", side_effect=[1, 0]) as short, \
+                patch.object(scoring, "verify", return_value=0) as direct, \
+                patch.object(long_run, "served", return_value=0) as registers, \
+                patch.object(benchmark, "report", return_value=0) as report:
+            root = Path(d)
+            out = root / "run"
+            self.assertEqual(benchmark.run(root, "tokenizer", "profile", out), 1)
+            self.assertEqual(short.call_count, 2)
+            self.assertEqual(registers.call_count, 2)
+            direct.assert_called_once_with(root / "reference", "tokenizer", "profile",
+                                           out / "short", out / "direct.json")
+            report.assert_called_once_with(root, out)
+            with self.assertRaisesRegex(hosted.Invalid, "new result directory"):
+                benchmark.run(root, "tokenizer", "profile", out)
+            self.assertEqual(short.call_count, 2)
+
+    def test_register_limits_and_off_peak_budget(self):
+        layout, items, ceiling = collect.plan(PROBES / "rsi_register_layout.json")
+        self.assertEqual(ceiling, 6200064)
+        self.assertLess(ceiling, 2 * collect.REGISTER_LIMIT)
+        self.assertEqual([x[1] for x in items], list(register.LENGTHS))
+        self.assertEqual(layout["cases"]["1048576"]["prompt_tokens"], 1048448)
+        for (_, _, small), (_, _, big) in zip(items, items[1:]):
+            self.assertTrue(big.startswith(small.split("Margin:")[0]))
+        now = collect.datetime.datetime(2026, 12, 14, tzinfo=collect.datetime.timezone.utc)
+        self.assertFalse(collect.off_peak(now.replace(hour=1)))
+        self.assertFalse(collect.off_peak(now.replace(hour=9)))
+        self.assertTrue(collect.off_peak(now.replace(hour=12)))
+        self.assertTrue(collect.off_peak(now.replace(day=12, hour=1)))
+
+    def test_maximum_scores_final_token_without_overflowing_the_profile(self):
+        ids = [8, 24, 35, 36, 37]
+
+        def post(data):
+            self.assertEqual(len(data["prompt"]) + data["max_tokens"], len(ids))
+            self.assertEqual(data["logprob_token_ids"], [37])
+            self.assertEqual(data["prompt_logprobs"], 0)
+            rows = [None] + [{str(t): dict(logprob=-t)} for t in (24, 35, 36)]
+            choice = dict(prompt_token_ids=data["prompt"], prompt_logprobs=rows,
+                          finish_reason="length", logprobs=dict(top_logprobs=[{"token_id:37": -37}]))
+            return dict(model=hosted.LOCAL, choices=[choice],
+                        usage=dict(prompt_tokens=4, completion_tokens=1))
+
+        self.assertEqual(long_run.suffix("test", ids, 2, post), [-35, -36, -37])
+
+        def missing(data):
+            d = post(data)
+            d["choices"][0]["logprobs"]["top_logprobs"][0].clear()
+            return d
+
+        with self.assertRaisesRegex(hosted.Invalid, "missing final score"):
+            long_run.suffix("test", ids, 2, missing)
+
+    def test_register_grades_known_answers_independently_of_sampler(self):
+        first = [register.entry(i) for i in register.lookup(5000)[:25]]
+        self.assertEqual(long_run.grade(5000, "\n".join(first))["correct"], 25)
+        first[0] = "incorrect"
+        grade = long_run.grade(5000, "\n".join(first[:22]))
+        self.assertFalse(grade["middle"])
+        self.assertTrue(grade["early"] and grade["late"])
+        self.assertEqual(grade["missed"], [0, 22, 23, 24])
 
     def test_chat_identity_and_score_positions(self):
         prefix = cases.CHAT_PREFIX + [25] + cases.CHAT_SUFFIX
