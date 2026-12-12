@@ -1,65 +1,81 @@
 # TP8 switched all-reduce dispatch
 
-**Proposed experiment on the original 1209 image.** No wheel changes or new dependencies.
-The [candidate](candidate.json) overrides one environment variable on every rank.
-Use the released `tp8-switched` profile as the control.
+Can a lower one-shot limit improve 32-stream decode without slowing single
+requests or cold prefill? The [candidate](candidate.json) inherits
+`tp8-switched` and changes one environment variable on all eight ranks.
+Use the [1209 release](https://github.com/christopherowen/spark-ds41f/releases/tag/spark-ds41f-1209)
+at `dd8841721b1d2f1eab130fed662d130ac3878d9c` as the baseline.
+The promoted configuration stays unchanged.
 
-## Hypothesis
+## Why 160 KiB
 
-For 5,120 BF16 values per row, 16 rows occupy 163,840 bytes. The release's
-1 MiB threshold admits up to 102 complete rows. Reducing the threshold to
-160 KiB moves eligible larger decode reductions to rank-ordered reduce-scatter
-and all-gather. Test whether less traffic at high concurrency outweighs the
-extra collective launch. Watch for slower small batches near the crossover.
-The independent exchange and all-gather size limits stay unchanged.
+One row of 5,120 BF16 values occupies 10,240 bytes. The released limit of
+1,048,576 bytes admits 102 complete rows. At 163,840 bytes it admits 16.
+For eligible inputs of this width, physical rows 17–102 take the existing
+[rank-ordered reduce-scatter and all-gather](../../packages/spark_ds41/spark_ds41/tilelang/collectives.py#L714)
+instead. A request can occupy several rows during speculative verification.
+The registered capacity and the separate exchange and all-gather limits
+stay fixed.
 
-## Protocol
+The aim is to trade an extra collective launch for less traffic. Small batches
+near the crossover may lose. Look for higher C32 output tok/s beyond both
+boot repeats, unchanged determinism and no repeatable regression elsewhere.
+Reject an arm with request errors, a failed correctness check or a memory
+guard trip. A short screen can justify a longer test. Promotion needs the
+[release checks](../../docs/release-benchmark.md).
 
-Start from the [1209 release](https://github.com/christopherowen/spark-ds41f/releases/tag/spark-ds41f-1209)
-and add only this experiment. Use the same eight ranks, wiring, stock image,
-weights, cache allocation, client revision and cooling policy in both arms.
-Verify the node map, listener and deployment origin before any cluster operation.
-The candidate inherits the stock listener. Use an isolated test network.
+## Repeat the screen
 
-Publish the experiment commit on your deployment branch before syncing.
-Use the same `origin` on every rank and set `set.deployment.repository` and
-`set.deployment.branch` in the local `config/site.json` to that repository and
-branch. The inherited default points to upstream main. Review the site shape
-and select `tp8-switched` with `bin/spark site shape tp8-switched --apply`
-on the test site before syncing so the remote checks use the same shape.
-The candidate doctor can warn about the intentional dispatch threshold change.
+Compare in A–B–B–A order, A for 1 MiB and B for 160 KiB. The released
+[suite](../../manifests/suites/2026-12-09-spark-ds41f-1209-tp8-switched)
+has no matching seeded C32 bursts. Keep this local comparison separate
+from the release record. Keep the image, weights, cache sizing, compiler
+settings, vision support and Sonar pin identical on all ranks and boots.
 
-Run the following from the head for each profile. Use the
-[coordinated startup procedure](../../docs/setup.md#7-first-start) between
-validation and measurement. Supply the actual local URL if the site changes it.
+On an idle TP8 site, validate each profile before a coordinated
+[start](../../docs/setup.md#7-first-start). Use the same site overrides
+throughout. Start a fresh engine for each boot and check image input before
+measuring. Never mix settings within a boot. Restore the control after testing.
 
 ```sh
-# Control
-set -- --cluster-config config/cluster.json --shape tp8-switched
-# For the candidate use this instead
-# set -- --cluster-config experiments/2026-12-13-tp8-dispatch/candidate.json
-bin/spark "$@" doctor
-bin/spark "$@" cluster sync
-# Review and apply the sync plan on the idle testbed before checking start.
-bin/spark "$@" cluster start
-# After coordinated startup on the selected profile
-url=http://127.0.0.1:8000
-python3 scripts/sonar_determinism.py "$url" --tokens 192 --long-lines 700 --wide
-bin/spark "$@" bench --url "$url" --compare none \
-  --suites quality,decode,prefill,prefix --concurrency 1,8,16,32 \
-  --prefill-sizes 32768,262144 --prefill-text source
+bin/spark --shape tp8-switched doctor
+bin/spark --cluster-config experiments/2026-12-13-tp8-dispatch/candidate.json doctor
 ```
 
-Use two independent candidate boots and the same-shape recorded reference pair.
-If that workload has no reference, collect the missing control pair first.
-Retain every receipt, including failures. Match token IDs and logprobs to the
-control before interpreting speed. Compare all boot pairings at 32 streams,
-reporting per-user and aggregate decode, TTFT, prefill, KV pressure, memory,
-swap and temperatures. Keep the change only if the throughput gain exceeds
-both repeat margins without a reproducible regression elsewhere. Reject any
-determinism failure, request error or memory guard violation. Restore the
-unmodified release profile on every rank.
+The second check warns about the intentional threshold change. On the head,
+use the [pinned Sonar checkout](../../config/sonar.json) with Python 3.12.3.
+Run the following once per boot with a fresh output directory. The
+example uses the default local port. Adjust it to the listener in use.
 
-## Decision
+```bash
+python3 -BEuS experiments/2026-12-13-tp8-dispatch/screen.py http://127.0.0.1:8000 control-1
+```
 
-Pending native Sonar receipts on this exact control and candidate. No promotion.
+The [screen](screen.py) runs both wide determinism modes with a 192-token
+limit for short prompts and 64 for the 700-line prompt. In each of three
+rounds it sends a code request, a prose request and then 32 concurrent
+requests. Each burst response is fixed at 128 tokens. The code seeds are 6, 11 and
+23, prose seeds 0, 3 and 33, and burst seeds 702–704. It finishes with two
+cold documents each at nominal 16K and 32K. Sonar salts each timed request.
+Use the same source corpus across boots and check the resulting input counts.
+
+The pinned Sonar CLI writes each burst receipt and then tries to read a
+scalar server metric as a dictionary in `command_run`. The driver catches
+only that post-write `AttributeError` and validates the file independently.
+The driver checks prompt order, 128 output tokens per request, overlap in each
+C32 wave, zero errors, rejections and foreign requests, and matching server
+completion counts. It checks for zero preemptions and prefix hits during
+bursts and prefill. The determinism suite intentionally reuses prompts.
+
+Use a different output directory for each boot. Before comparing speed,
+compare the reference and long-prompt hashes across boots within each
+determinism mode. The timed bursts do not check output identity.
+
+## Reporting
+
+Keep the native files and the counter deltas for each boot. Report every
+comparison, including adverse changes in first-token delay and prefill.
+Average the three bursts per boot, then average the percentage changes
+across all four control/candidate pairings. Report each arm's repeat
+separately. Include the complete results in the upstream review following
+the [contribution guidelines](../../AGENTS.md#hold-benchmarks-of-unreleased-work).
