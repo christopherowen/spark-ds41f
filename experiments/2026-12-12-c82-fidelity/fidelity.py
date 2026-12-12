@@ -88,9 +88,13 @@ def completion_score(name, ids, result):
     # Row i is the probability of token i given tokens [:i]. Never use the sampled bonus.
     last = rows[-1]
     require(str(ids[-1]) in last and len(last) >= 2, f"{name}: expected target and top two")
-    ranked = sorted(((entry["logprob"], int(token)) for token, entry in last.items()), reverse=True)
-    return score(dict(target_lp=last[str(ids[-1])]["logprob"], top_id=ranked[0][1],
-                      top_lp=ranked[0][0], second_lp=ranked[1][0]), name)
+    # A two-entry row can contain only the winner and a low-ranked target.
+    # Require explicit ranks instead of interpreting that as a top-two margin.
+    ranked = {entry["rank"]: (int(token), entry["logprob"]) for token, entry in last.items()}
+    require(len(ranked) == len(last) and 1 in ranked and 2 in ranked,
+            f"{name}: prompt scores missing distinct ranks 1 and 2")
+    return score(dict(target_lp=last[str(ids[-1])]["logprob"], top_id=ranked[1][0],
+                      top_lp=ranked[1][1], second_lp=ranked[2][1]), name)
 
 
 def capture(cases, source, evaluate):

@@ -25,7 +25,8 @@ class Fidelity(unittest.TestCase):
         self.reply = dict(model=fidelity.MODEL, usage=dict(prompt_tokens=3), choices=[dict(
             prompt_token_ids=self.ids.copy(),
             prompt_logprobs=[None, {"8": {"logprob": -.2}}, {
-                "1": {"logprob": -2.}, "8": {"logprob": -.4}, "4": {"logprob": -1.9}}],
+                "1": {"rank": 17, "logprob": -2.}, "8": {"rank": 1, "logprob": -.4},
+                "4": {"rank": 2, "logprob": -1.9}}],
             token_ids=[2])])
 
     def record(self, source):
@@ -36,7 +37,7 @@ class Fidelity(unittest.TestCase):
 
     def test_candidate_uses_the_checked_model_and_forces_the_target(self):
         profile = Path("experiments/2026-10-26-spark-ds41f-candidate/candidate-82/tp4.json")
-        study = unittest.mock.Mock()
+        study = unittest.mock.Mock(URL="http://127.0.0.1:8000")
         post = study.client.return_value._post
         post.return_value = self.reply
         with patch.dict(sys.modules, study=study), patch.object(sys, "path", sys.path.copy()), \
@@ -52,6 +53,7 @@ class Fidelity(unittest.TestCase):
         for mutation in (lambda q: q["prompt_token_ids"].reverse(),
                          lambda q: q["prompt_logprobs"].pop(0),
                          lambda q: q["prompt_logprobs"][-1].pop("1"),
+                         lambda q: q["prompt_logprobs"][-1].pop("4"),
                          lambda q: q["prompt_logprobs"][-1].clear()):
             reply = copy.deepcopy(self.reply)
             mutation(reply["choices"][0])
