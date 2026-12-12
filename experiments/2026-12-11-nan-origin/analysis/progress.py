@@ -15,13 +15,15 @@ def load(directory, rank):
             assert item["rank"] == rank
             if item["kind"] == "start":
                 boots += 1
+                history.clear()
+                events.clear()
             if item["kind"] == "history":
                 for rec in item["records"]:
                     assert rec["step"] not in history
                     history[rec["step"]] = rec
             if item["kind"] == "event":
                 events.update(x["step"] for x in item["nonfinite"])
-    assert boots == 1 and history, (rank, boots, len(history))
+    assert boots >= 1 and history, (rank, boots, len(history))
     return history, events
 
 
