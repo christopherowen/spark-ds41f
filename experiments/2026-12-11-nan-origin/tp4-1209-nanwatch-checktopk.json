@@ -1,0 +1,11 @@
+{
+  "notes": "Debug arm: tp4-1209-nanwatch-cache.json (no poison) with SPARK_NANWATCH_CHECK_TOPK=1: every synchronous top-k gather of a split decode step is repeated through PyNCCL and compared, right after the gather and again where each layer's sparse attention reads the indexed positions. The step keeps using the device communicator's result (SparkNet's one-shot RoCE all-gather), so serving is unchanged apart from the extra gather and comparisons.",
+  "extends": {
+    "config": "experiments/2026-12-11-nan-origin/tp4-1209-nanwatch-cache.json"
+  },
+  "set": {
+    "environment": {
+      "SPARK_NANWATCH_CHECK_TOPK": "1"
+    }
+  }
+}

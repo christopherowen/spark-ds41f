@@ -85,6 +85,14 @@ through the TP group's PyNCCL communicator instead of the device communicator's
 ``all_gather`` (SparkNet's one-shot RoCE all-gather). Under poison its receive buffer is
 filled with the poison position first, on the same stream.
 
+With ``SPARK_NANWATCH_CHECK_TOPK=1`` (poison or not) every synchronous top-k gather of a
+split decode step is checked twice against a second gather of the same shard through
+PyNCCL: right after the gather (slot ``L<n>.gather``: the device communicator's result,
+which the step keeps using, against PyNCCL's), and at each layer's sparse attention
+(``L<n>.core``: the indexed positions the core is about to read against the reference of
+the last gather in the forward). A mismatching live row is counted in the graph; an event
+record lists the first step, row, column, both values and the row's differing entries.
+
 Each fill runs on its producer's stream just before the producer, never between producer
 and consumer. Not poisoned: q (allocated inside the projection), the positions and slot
 maps the step's builders write, and the synchronous top-k all-gather's receive buffer.
@@ -121,6 +129,8 @@ NO_OVERLAP = os.environ.get("SPARK_NANWATCH_NO_OVERLAP") == "1"
 NO_SPLIT = os.environ.get("SPARK_NANWATCH_NO_SPLIT") == "1"
 # The split's synchronous top-k gather through PyNCCL instead of SparkNet's RoCE all-gather.
 TOPK_NCCL = os.environ.get("SPARK_NANWATCH_TOPK_NCCL") == "1"
+# Check each split top-k gather against a PyNCCL gather of the same shard.
+CHECK_TOPK = os.environ.get("SPARK_NANWATCH_CHECK_TOPK") == "1"
 # A logical indexed position no row reaches: its page clamps to the page table's last
 # column, which no row shorter than the table's 4,096 pages writes.
 POISON_TOPK = 1 << 30
@@ -153,6 +163,18 @@ def cslot_name(s):
     return f"L{s // len(CKINDS)}.{CKINDS[s % len(CKINDS)]}"
 
 
+KKINDS = ("gather", "core")
+KSLOTS = MAX_LAYERS * len(KKINDS)
+
+
+def kslot(layer, kind):
+    return layer * len(KKINDS) + KKINDS.index(kind)
+
+
+def kslot_name(s):
+    return f"L{s // len(KKINDS)}.{KKINDS[s % len(KKINDS)]}"
+
+
 EMBED = MAX_LAYERS * len(KINDS)
 FINAL = EMBED + 1
 SLOTS = FINAL + 1
@@ -171,6 +193,7 @@ STATE = {
     "poison": [],
     "dumps": 0,
     "ring": collections.deque(maxlen=4096),
+    "kref": None,  # (layer, reference top-k) of the forward's last checked gather
 }
 CUR = {"layer": None, "rows": 0, "pre": 0}
 
@@ -228,10 +251,20 @@ def _ensure(device):
             "ccount": torch.zeros(CSLOTS, **i64),
             "cmax": torch.zeros(CSLOTS, dtype=torch.float32, device=device),
         })
+    if CHECK_TOPK:
+        STATE["t"].update({
+            "kar": torch.arange(CACHE_ROWS, **i64),
+            "kfirst": torch.zeros(KSLOTS, **i64),
+            "krow": torch.zeros(KSLOTS, **i64),
+            "kval": torch.zeros((KSLOTS, 4), **i64),
+            "kcount": torch.zeros(KSLOTS, **i64),
+            "krows": torch.zeros(KSLOTS, **i64),
+            "kchecks": torch.zeros(KSLOTS, **i64),
+        })
     STATE["rank"] = (
         torch.distributed.get_rank() if torch.distributed.is_initialized() else 0
     )
-    _write({"kind": "start", "rank": STATE["rank"], "time": time.time(),
+    _write({"kind": "start", "check_topk": CHECK_TOPK, "rank": STATE["rank"], "time": time.time(),
             "every": EVERY, "big": BIG, "inject_layer": INJECT_LAYER,
             "inject_rank": INJECT_RANK, "max_rows": MAX_ROWS,
             "poison": {
@@ -298,6 +331,43 @@ def _check_cache(cs, t, nrows, row0=0, masked=True):
     torch.maximum(cmax, peak, out=cmax)
 
 
+def _check_topk(ks, got, ref, nrows):
+    """Count the live rows of ``got`` that differ from ``ref`` in slot ``ks``; on the
+    slot's first mismatch keep the step, row, first differing column, both values there
+    and the row's number of differing entries."""
+    import torch
+
+    tt = STATE["t"]
+    if tt is None or "kfirst" not in tt or nrows <= 0:
+        return
+    if nrows > CACHE_ROWS:
+        STATE["cskipped"] += 1
+        return
+    g = got[:nrows].to(torch.int64)
+    r = ref[:nrows].to(torch.int64)
+    diff = g != r
+    rowbad = diff.any(dim=1) & (tt["kar"][:nrows] < tt["nt"])
+    anybad = rowbad.any()
+    first = tt["kfirst"][ks : ks + 1]
+    newly = anybad & (first == 0)
+    first.copy_(torch.where(newly, tt["step"], first))
+    row = rowbad.to(torch.int32).argmax().to(torch.int64)
+    tt["krow"][ks : ks + 1].copy_(torch.where(newly, row, tt["krow"][ks : ks + 1]))
+    rdiff = diff.index_select(0, row.reshape(1))[0]
+    col = rdiff.to(torch.int32).argmax().to(torch.int64)
+    vals = torch.stack([
+        col,
+        g.index_select(0, row.reshape(1))[0].gather(0, col.reshape(1))[0],
+        r.index_select(0, row.reshape(1))[0].gather(0, col.reshape(1))[0],
+        rdiff.sum(),
+    ])
+    kval = tt["kval"][ks]
+    kval.copy_(torch.where(newly, vals, kval))
+    tt["kcount"][ks : ks + 1].add_(anybad.to(torch.int64))
+    tt["krows"][ks : ks + 1].add_(rowbad.sum())
+    tt["kchecks"][ks : ks + 1].add_(1)
+
+
 def _reduce(rows):
     import torch
 
@@ -335,8 +405,9 @@ def _dump():
     first = tt["first"].cpu().tolist()
     big = tt["big"].cpu().tolist()
     cfirst = tt["cfirst"].cpu().tolist() if "cfirst" in tt else []
+    kfirst = tt["kfirst"].cpu().tolist() if "kfirst" in tt else []
     STATE["dumps"] += 1
-    if any(first) or any(big) or any(cfirst):
+    if any(first) or any(big) or any(cfirst) or any(kfirst):
         row = tt["row"].cpu().tolist()
         bigrow = tt["bigrow"].cpu().tolist()
         count = tt["count"].cpu().tolist()
@@ -348,7 +419,14 @@ def _dump():
         cevents = sorted((cfirst[s], s) for s in range(len(cfirst)) if cfirst[s])
         crow = tt["crow"].cpu().tolist() if cevents else []
         ccount = tt["ccount"].cpu().tolist() if cevents else []
-        steps = {f for f, _ in events} | {b for b, _ in bigs} | {f for f, _ in cevents}
+        kevents = sorted((kfirst[s], s) for s in range(len(kfirst)) if kfirst[s])
+        krow = tt["krow"].cpu().tolist() if kevents else []
+        kval = tt["kval"].cpu().tolist() if kevents else []
+        kcount = tt["kcount"].cpu().tolist() if kevents else []
+        steps = (
+            {f for f, _ in events} | {b for b, _ in bigs} | {f for f, _ in cevents}
+            | {f for f, _ in kevents}
+        )
         ring = [e for e in STATE["ring"] if e["step"] in steps]
         _write({
             "kind": "event",
@@ -367,9 +445,18 @@ def _dump():
                 {"slot": cslot_name(s), "step": f, "row": crow[s], "steps_so_far": ccount[s]}
                 for f, s in cevents
             ],
+            "topk": [
+                {"slot": kslot_name(s), "step": f, "row": krow[s], "col": kval[s][0],
+                 "got": kval[s][1], "ref": kval[s][2], "ndiff": kval[s][3],
+                 "steps_so_far": kcount[s]}
+                for f, s in kevents
+            ],
             "requests": ring,
             "injected": STATE["injected"][-4:],
         })
+        if "kfirst" in tt:
+            tt["kfirst"].zero_()
+            tt["krow"].zero_()
         if "cfirst" in tt:
             tt["cfirst"].zero_()
             tt["crow"].zero_()
@@ -410,6 +497,15 @@ def _dump():
                 cslot_name(s): c for s, c in enumerate(tt["ccount"].cpu().tolist()) if c
             }
             beat["cache_maxmag"] = cl
+        if "kfirst" in tt:
+            checks = tt["kchecks"].cpu().tolist()
+            beat["topk_checks"] = {kslot_name(s): c for s, c in enumerate(checks) if c}
+            beat["topk_mismatch_steps"] = {
+                kslot_name(s): c for s, c in enumerate(tt["kcount"].cpu().tolist()) if c
+            }
+            beat["topk_mismatch_rows"] = {
+                kslot_name(s): c for s, c in enumerate(tt["krows"].cpu().tolist()) if c
+            }
         _write(beat)
 
 
@@ -473,6 +569,7 @@ def _patch_model(module):
     def model_wrapper(self, input_ids, positions, *args, **kwargs):
         rows = int(positions.shape[-1]) if positions is not None else 0
         armed = False
+        STATE["kref"] = None
         if not STATE["failed"] and rows and positions.is_cuda:
             try:
                 armed = _ensure(positions.device)
@@ -958,6 +1055,76 @@ def _patch_topk_nccl(module):
     cls.gather = topk_gather
 
 
+def _patch_check_gather(module):
+    cls = module.SPRows
+    gather = cls.gather
+
+    def checked_gather(self, x):
+        import torch
+
+        got = gather(self, x)
+        layer = CUR["layer"]
+        if (
+            STATE["failed"]
+            or STATE["t"] is None
+            or "kfirst" not in STATE["t"]
+            or layer is None
+            or x.dtype != torch.int32
+            or x.dim() != 2
+            or x.shape[-1] != 512
+        ):
+            return got
+        try:
+            comm = module._tp_pynccl_comm()
+            if comm is None:
+                return got
+            src = module.materialize(x).contiguous()
+            ref = torch.empty(
+                (self.padded_rows, *src.shape[1:]), dtype=src.dtype, device=src.device
+            )
+            comm.all_gather(ref, src)
+            ref = ref[: self.num_tokens]
+            _check_topk(kslot(layer, "gather"), got, ref, min(got.shape[0], ref.shape[0]))
+            STATE["kref"] = (layer, ref)
+            _poison_note("top-k gather checked against PyNCCL")
+        except Exception as exc:
+            _disable(exc)
+        return got
+
+    cls.gather = checked_gather
+
+
+def _patch_check_core(module):
+    cls = module.DeepseekV41TileLangAttention
+    attend = cls._attend
+
+    def checked_attend(self, mode, q, output, *, scratch, positions, **indices):
+        indexed = indices.get("indexed_indices")
+        kref = STATE["kref"]
+        layer = getattr(self, "layer_id", None)
+        if (
+            indexed is not None
+            and kref is not None
+            and layer is not None
+            and layer < MAX_LAYERS
+            and not STATE["failed"]
+            and not getattr(self, "is_draft", False)
+            and not getattr(self, "is_ced_decoder", False)
+        ):
+            try:
+                ref = kref[1]
+                n = min(indexed.shape[0], ref.shape[0])
+                _check_topk(kslot(layer, "core"), indexed, ref, n)
+                _poison_note("core top-k checked against the reference")
+            except Exception as exc:
+                _disable(exc)
+        return attend(
+            self, mode, q, output, scratch=scratch, positions=positions, **indices
+        )
+
+    cls._attend = checked_attend
+
+
 def _patch_poison_zeroer(module):
     """``SPARK_NANWATCH_POISON_FRESH=0``: fill only block 0 (the null block), so newly
     allocated blocks keep their old records as in production."""
@@ -1010,6 +1177,9 @@ if NO_SPLIT:
     _chain_target("spark_ds41.model.attention", _patch_no_split)
 if TOPK_NCCL:
     _chain_target("spark_ds41.model.sp_prefill", _patch_topk_nccl)
+if CHECK_TOPK:
+    _chain_target("spark_ds41.model.sp_prefill", _patch_check_gather)
+    _chain_target("spark_ds41.tilelang.attention", _patch_check_core)
 
 
 class _Finder(importlib.abc.MetaPathFinder):
