@@ -2,6 +2,14 @@
 
 Post-`spark-ds41f-1209` candidate built from release commit `5a108e99bce`.
 
+### Revision 14
+
+The greedy head can compact more than 256 verification rows without
+overrunning the shared threshold cache (#1386). The grouped FP4 GEMM is
+rebuilt inside each cold compile worker and its TIR fingerprint is checked
+before publication (#1395). The vLLM patch stack and serving defaults are
+unchanged.
+
 ### Revision 13
 
 The 21st vLLM patch passes configured repetition detection and thinking
