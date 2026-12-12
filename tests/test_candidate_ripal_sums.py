@@ -11,6 +11,7 @@ sys.path[:0] = [str(ROOT), str(ROOT / EXP)]
 from spark_ds41f.config import read_cluster
 import ripal_sums
 import ripal_stable
+import ripal_prefix
 import ripal_lanes as lanes
 import spark_tp4_sums as probe
 
@@ -38,6 +39,25 @@ class Sums(unittest.TestCase):
         self.assertEqual(ripal_stable.stable(["a", "b", "c"], [["x", "b"], ["x", "b"]]),
                          dict(unavoidable=[0, 2], same_substitution=[0], always_deleted=[2]))
         self.assertEqual(ripal_stable.stable(["a"], [["a", "b"], ["a", "c"]])["unavoidable"], [])
+
+    def test_prefix_withholds_word_and_suffix(self):
+        encode = lambda x: [ord(c) for c in x]
+        before, target = ripal_prefix.span(["old", "new", "after"], 1, encode)
+        self.assertEqual(before, encode("old"))
+        self.assertEqual(target, encode(" new"))
+        with self.assertRaises(lanes.fidelity.InvalidProbe):
+            ripal_prefix.span(["old", "new", "after"], 1, lambda x: [len(x)])
+
+    def test_partial_word_is_not_correct(self):
+        def post(body):
+            self.assertEqual(body["prompt"], [1, 2])
+            self.assertEqual(body["temperature"], 0)
+            return dict(model=body["model"], choices=[dict(token_ids=[4, 5], text=" abcd ",
+                        prompt_token_ids=[1, 2])], usage=dict(prompt_tokens=2, completion_tokens=2))
+        result = ripal_prefix.probe(post, [1, 2], dict(word="abc", wanted=[4], cap=2,
+                                                      continuation=[4, 5]))
+        self.assertTrue(result["token_match"] and result["repeated"])
+        self.assertFalse(result["correct"])
 
     def test_isolation(self):
         ordinary = read_cluster(str(BASE / "tp4.json"))
