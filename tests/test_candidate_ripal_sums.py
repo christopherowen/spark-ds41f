@@ -1,0 +1,74 @@
+"""Offline regression and scope checks for TP4 release-only arithmetic sweeps."""
+import json
+from pathlib import Path
+import sys
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+EXP = Path("experiments/2026-12-12-c82-fidelity")
+BASE = Path("experiments/2026-10-26-spark-ds41f-candidate/candidate-82")
+sys.path[:0] = [str(ROOT), str(ROOT / EXP)]
+from spark_ds41f.config import read_cluster
+import ripal_sums
+import spark_tp4_sums as probe
+
+
+class Sums(unittest.TestCase):
+    def test_isolation(self):
+        ordinary = read_cluster(str(BASE / "tp4.json"))
+        for i in range(8):
+            arm = f"{i:03b}"
+            cfg = read_cluster(str(EXP / f"tp4-sums-{arm}.json"))
+            self.assertEqual(cfg["environment"].pop("SPARK_DS41F_RIPAL_SUMS"), arm)
+            mounts = cfg["container"]["mounts"]
+            hooks = [row for row in mounts if row[1].endswith((".py", ".pth"))]
+            self.assertEqual(len(hooks), 3)
+            for row in hooks:
+                src, dst, mode = row
+                self.assertEqual(mode, "ro")
+                self.assertEqual(src, "{checkout}/" + str(EXP / Path(dst).name))
+                self.assertTrue((ROOT / EXP / Path(dst).name).is_file())
+                mounts.remove(row)
+            for key in ("container", "environment", "serve_args", "model"):
+                self.assertEqual(cfg[key], ordinary[key], (arm, key))
+
+    def test_reject_unknown_factors(self):
+        for value in ("", "1111", "011 ", "0x0", "11"):
+            with self.assertRaises(RuntimeError):
+                probe.install(value)
+
+    def test_changes_keep_kwargs(self):
+        old = (object(), (128,), {"out_dtype": "bfloat16", "num_stages": 4})
+        new = probe.fp32(old)
+        self.assertEqual(new[:2], old[:2])
+        self.assertEqual(old[-1]["out_dtype"], "bfloat16")
+        self.assertEqual(new[-1], {"out_dtype": "float32", "num_stages": 4})
+
+    def test_strict_call(self):
+        fixture = {"submit_key": "test", "target": {"id": 13, "revision": 1, "payload": "turn"},
+                   "transformation": "reverse_words"}
+        def call(**kw):
+            args = dict(key="test", id=13, revision=1, text="nrut")
+            args.update(kw)
+            f = dict(name="submit_result", arguments=json.dumps(args))
+            return ripal_sums.grade(dict(finish_reason="tool_calls",
+                                         message={"tool_calls": [{"function": f}]}), fixture)
+        self.assertTrue(call()["correct"])
+        for args in (dict(revision=True), dict(extra=0), dict(key="other"), dict(text="trn")):
+            self.assertFalse(call(**args)["correct"])
+
+    def test_tradeoff(self):
+        def row(before, after):
+            return dict(before=dict(correct=before), after=dict(correct=after, edits=int(not after)),
+                        first_difference=0 if before != after else None, identical_scores=False)
+        summary = ripal_sums.summarize({"ced-9": row(True, False), "ced-13": row(False, True),
+                                       "ced-1": row(True, True)})
+        self.assertEqual(summary["passed"], ["13", "1"])
+        self.assertEqual(summary["fixed"], ["13"])
+        self.assertEqual(summary["broken"], ["9"])
+        self.assertEqual(summary["changed_ids"], ["9", "13"])
+        self.assertEqual(summary["changed_scores"], ["9", "13", "1"])
+
+
+if __name__ == "__main__":
+    unittest.main()
