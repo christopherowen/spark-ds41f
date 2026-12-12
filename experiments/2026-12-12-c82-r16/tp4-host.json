@@ -1,0 +1,36 @@
+{
+  "extends": {
+    "config": "experiments/2026-10-26-spark-ds41f-candidate/candidate-82/tp4.json"
+  },
+  "set": {
+    "environment": {
+      "VLLM_SINK_REJECTION": "0",
+      "SPARK_DS41F_DSPARK_DEAD_ROWS_TAU": "0.2",
+      "VLLM_SAMPLED_VERIFICATION": "1",
+      "SPARK_DEAD_ARM": "host"
+    },
+    "container": {
+      "mounts": [
+        [
+          "{checkout}/cache",
+          "/cache",
+          "rw"
+        ],
+        [
+          "{checkout}/experiments/2026-12-12-dead-row-bisect/spark_dead_probe.py",
+          "/usr/local/lib/python3.14/dist-packages/spark_dead_probe.py",
+          "ro"
+        ],
+        [
+          "{checkout}/experiments/2026-12-12-dead-row-bisect/zz_spark_dead_probe.pth",
+          "/usr/local/lib/python3.14/dist-packages/zz_spark_dead_probe.pth",
+          "ro"
+        ]
+      ]
+    }
+  },
+  "unset": [
+    "glp",
+    "loop"
+  ]
+}
