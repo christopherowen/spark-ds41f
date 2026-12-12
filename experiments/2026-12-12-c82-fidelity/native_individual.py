@@ -1,4 +1,4 @@
-"""One real request per forward call, including all earlier disputed controls."""
+"""Canonical 1017 answer reference. One real request per forward through EOS."""
 import argparse
 from contextlib import ExitStack
 import hashlib
@@ -12,11 +12,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import native_answers as answers
 from hosted import require
 import native_short
-
-# Four single-question checks from the first study, all disagreements in
-# accuracy between standard and batched runs, plus the 79 * 61 long reply.
-CASES = (5, 6, 7, 0, 33, 44, 52, 69, 64, 13, 12, 34)
-
 
 def run(snapshot, baseline, out):
     import torch
@@ -40,13 +35,15 @@ def run(snapshot, baseline, out):
                 model, "sparse_attn", native_short.head_groups(model.sparse_attn)):
             net = native_short.build(snapshot, tokenizer, weights)
             result = {}
-            for i in CASES:
+            for i in range(len(data)):
                 (_, _, row), = answers.responses(net, tokenizer, [(i, prompts[i])], data, ["native"])
                 result[i] = row
                 print("case", i, row["correct"], row["first"], row["target_lp"], flush=True)
+            ordered = list(result.values())
             answers.fidelity.save(out, dict(revision=answers.fidelity.REVISION,
-                                            baseline=answers.BASELINE, rows=result,
+                                            baseline=answers.BASELINE, rows=ordered,
                                             peak=torch.cuda.max_memory_allocated()))
+            print("standard to individual", answers.matched(data, ordered), flush=True)
             return int(any(not row["correct"] for row in result.values()))
 
 
