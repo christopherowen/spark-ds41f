@@ -42,7 +42,7 @@ def profile_fields(args: argparse.Namespace) -> dict:
 
 
 def rank_report(rank: int, state, logs) -> None:
-    """Only copy validated Docker fields and fixed signatures, never log lines."""
+    """Only copy validated fields and fixed signatures, never log lines."""
     fields = {"rank": rank, "inspect_exit": state.returncode, "logs_exit": logs.returncode}
     for key, pattern in (
         ("state", "created|running|paused|restarting|removing|exited|dead"),
@@ -57,8 +57,19 @@ def rank_report(rank: int, state, logs) -> None:
         "TileLang process compilation failed", "AssertionError", "ValidationError",
         "numerical corruption", "AsyncLLM output_handler failed", "No space left on device",
         "Address already in use", "Permission denied", "FileNotFoundError",
+        "Failed to set the allowed dynamic shared memory size",
     )
     fields["signals"] = [s for s in signatures if s in logs.stdout or s in logs.stderr]
+    for stream in (logs.stdout, logs.stderr):
+        size = re.search(
+            r"Failed to set the allowed dynamic shared memory size to ([0-9]{1,7})(?=\s|$)",
+            stream,
+        )
+        if size:
+            fields["dynamic_shared_bytes"] = int(size[1])
+            if "in __tvm_ffi_sparse_mla\n" in stream:
+                fields["kernel"] = "sparse_mla"
+            break
     print("spark report " + json.dumps(fields, sort_keys=True), file=sys.stderr)
 
 

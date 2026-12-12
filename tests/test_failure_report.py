@@ -111,6 +111,26 @@ class FailureReportTest(unittest.TestCase):
         self.assertEqual(record["signals"], ["CUDA out of memory"])
         self.assertEqual((record["exit"], record["oom"], record["image_id"]), ("137", "true", digest))
 
+    def test_shared_memory_launch_failure_reports_bytes_without_raw_trace(self):
+        state = subprocess.CompletedProcess([], 0, "state=exited exit=1 oom=false", "")
+        trace = ("private path in __tvm_ffi_sparse_mla\n"
+                 "tvm.error.InternalError: Failed to set the allowed dynamic shared memory "
+                 "size to 103744\nprivate")
+        failure_report.rank_report(1, state, subprocess.CompletedProcess([], 0, "", trace))
+        data = self.report()
+        self.assertEqual(data["dynamic_shared_bytes"], 103744)
+        self.assertEqual(data["kernel"], "sparse_mla")
+        self.assertEqual(data["signals"], ["Failed to set the allowed dynamic shared memory size"])
+
+    def test_unbounded_shared_memory_value_and_unknown_kernel_are_omitted(self):
+        state = subprocess.CompletedProcess([], 0, "", "")
+        trace = ("in __tvm_ffi_private\n"
+                 "Failed to set the allowed dynamic shared memory size to 1234567890")
+        failure_report.rank_report(1, state, subprocess.CompletedProcess([], 0, trace, ""))
+        data = self.report()
+        self.assertNotIn("dynamic_shared_bytes", data)
+        self.assertNotIn("kernel", data)
+
     def test_stopped_container_reports_exit_zero_and_guard_failure(self):
         node = {"rank": 0, "name": "head", "head": True}
         config = ({"container": {"name": "svc"}}, {"nodes": [node]}, {})
