@@ -25,15 +25,20 @@ def main():
                                          digest=f.digest(prompt), trials=args.count))
     post = f.live_post(args.profile)
     groups = Counter()
+    reference = None
+    changed = False
     for trial in range(1, args.count + 1):
         row = generate(post, prompt, 4, f"{args.output.name}-{trial}")
         f.require(row["cached"] == 0, f"unexpected hit at trial {trial}")
         f.save(args.output / f"{trial}.json", row)
+        if reference is None:
+            reference = row["rows"]
+        changed |= row["rows"] != reference
         signature = f.digest(row["rows"])[:16]
         groups[signature] += 1
         print(trial, signature, flush=True)
     print(json.dumps(dict(groups), sort_keys=True))
-    return int(len(groups) > 1)
+    return int(changed)
 
 
 if __name__ == "__main__":

@@ -16,6 +16,7 @@ with patch.object(sys, "path", [str(PROBES), *sys.path]), patch.dict(sys.modules
     retrieval = importlib.import_module("retrieval")
     path_sweep = importlib.import_module("path_sweep")
     mixed = importlib.import_module("mixed_replay")
+    compare_replay = importlib.import_module("compare_replay")
 
 
 class Coverage(unittest.TestCase):
@@ -70,6 +71,49 @@ class ReplayPaths(unittest.TestCase):
         runs["repeat"]["loop"]["rows"][0]["top_lp"] = -1.
         runs["after"]["stock"]["cached"] = 0
         self.assertTrue(mixed.failed(mixed.summary(runs)))
+
+    def test_compare_two_boots_requires_matching_inputs_and_replay_reserve(self):
+        with (tempfile.TemporaryDirectory() as d,
+              patch.object(compare_replay, "SIZE", 4), patch.object(compare_replay, "SIZES", (4,))):
+            root = Path(d)
+            code = [9] * 4
+            cfg = dict(commit="a", image="b", profile_sha256="c", max_model_len=64,
+                       prompt_replay_tokens=3)
+            boots = [(root / f"path{i}", root / f"cold{i}") for i in range(2)]
+
+            def write_boot(boot, second, cached=1):
+                paths, cold = boot
+                paths.mkdir()
+                cold.mkdir()
+                fidelity.save(paths / "run.json", cfg)
+                fidelity.save(cold / "run.json", dict(**cfg, digest=fidelity.digest(code), trials=2))
+                row = dict(top_id=7, target_lp=-0.1, top_lp=-0.1, second_lp=second)
+                records = [dict(digest=fidelity.digest(code + [7] * i), step=row,
+                                cold=dict(cached=0, rows=[row]), replay=dict(cached=cached, rows=[row]))
+                           for i in range(4)]
+                fidelity.save(paths / "4.json", records)
+                for trial in (1, 2):
+                    fidelity.save(cold / f"{trial}.json", dict(cached=0, rows=[row] * 4))
+
+            write_boot(boots[0], -2.)
+            write_boot(boots[1], -2.)
+            result = compare_replay.compare(code, boots)
+            self.assertEqual((result["mismatches"], result["hits"]), (0, [4, 4]))
+            with self.assertRaisesRegex(fidelity.InvalidProbe, "same run"):
+                compare_replay.compare(code, [boots[0], boots[0]])
+            with self.assertRaisesRegex(fidelity.InvalidProbe, "different input"):
+                compare_replay.compare([3] * 4, boots)
+            # Both boots are internally stable, but their runner-up scores differ.
+            different = (root / "paths2", root / "cold2")
+            write_boot(different, -2.0000001)
+            result = compare_replay.compare(code, [boots[0], different])
+            self.assertEqual(result["mismatches"], 20)
+            self.assertEqual(result["first"][0]["fields"], ["second_lp"])
+            self.assertNotIn("top_id", str(result))
+            short = (root / "paths3", root / "cold3")
+            write_boot(short, -2., cached=2)
+            with self.assertRaisesRegex(fidelity.InvalidProbe, "leaves 2 tokens, need 3"):
+                compare_replay.compare(code, [boots[0], short])
 
     def test_requires_real_hits_and_full_histories(self):
         with self.assertRaisesRegex(fidelity.InvalidProbe, "no cache hit"):
