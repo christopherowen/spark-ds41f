@@ -14,6 +14,7 @@ with patch.object(sys, "path", [str(PROBES), *sys.path]), patch.dict(sys.modules
     scoring = importlib.import_module("rsi_score")
     register = importlib.import_module("rsi_register")
     long_run = importlib.import_module("rsi_long")
+    independent = importlib.import_module("answer_key")
     benchmark = importlib.import_module("rsi_benchmark")
     hosted = importlib.import_module("hosted")
 
@@ -172,6 +173,46 @@ class SyntheticFidelity(unittest.TestCase):
         self.assertEqual(checked["expected"], item[-1])
         self.assertTrue(checked["correct"])
         self.assertEqual(checked["target_delta"], 0)
+
+    def test_answer_key_reads_presented_records_in_requested_order(self):
+        keys = [f"R{n:06d}" for n in range(33)]
+        prompt = ("Records\n" + "\n".join(k + "=B" for k in keys)
+                  + "\nMargin:\nQuery\n" + ", ".join(reversed(keys)))
+        self.assertEqual(independent.parse(prompt)[0], (keys[-1], 32, "B"))
+        edit = prompt.replace(keys[-1] + "=B", keys[-1] + "=D")
+        self.assertEqual(independent.parse(edit)[0], (keys[-1], 32, "D"))
+        with self.assertRaisesRegex(hosted.Invalid, "duplicate"):
+            independent.parse(prompt.replace(keys[0], keys[1]))
+        with self.assertRaisesRegex(hosted.Invalid, "present"):
+            independent.parse(prompt.replace(keys[0], "R999999", 1))
+
+    def test_answer_key_preserves_only_correct_history_and_varies_one_source(self):
+        letters = dict(A=8, B=9, C=10, D=11)
+        lines = [[3, i, 17, 8, 41] for i in range(25)]
+        rows = [dict(record=str(i), source=5 * i + 3, expected="A") for i in range(25)]
+        packet = dict(rows=rows, prompt=sum(lines, []) + [16], suffix=sum(lines, []))
+        size = len(packet["prompt"]) + cases.OUTPUT
+        examples = list(independent.histories(size, packet, letters))
+        self.assertEqual(examples[1][1][126:], lines[0] + lines[1][:3])
+        self.assertEqual(examples[-1][1][-3:], lines[-1][:3])
+        seen = []
+
+        def post(data):
+            prefix = data["prompt"]
+            seen.append(prefix)
+            winner = prefix[rows[21]["source"]]
+            scores = {f"token_id:{t}": -.15 if t == winner else -4. for t in letters.values()}
+            return dict(model=hosted.LOCAL, usage=dict(prompt_tokens=len(prefix)),
+                        choices=[dict(prompt_token_ids=prefix, token_ids=[winner],
+                                      logprobs=dict(top_logprobs=[scores]))])
+        with patch("builtins.print"):
+            results = independent.interventions(size, packet, letters, post)
+        self.assertTrue(all(x["correct"] for x in results.values()))
+        self.assertEqual(len(seen), 4)
+        self.assertEqual([i for i, t in enumerate(zip(*seen)) if len(set(t)) > 1], [rows[21]["source"]])
+        packet["prompt"][3] = 15
+        with self.assertRaisesRegex(hosted.Invalid, "disagree"):
+            list(independent.histories(size, packet, letters))
 
     def test_register_limits_and_off_peak_budget(self):
         layout, items, ceiling = collect.plan(PROBES / "rsi_register_layout.json")

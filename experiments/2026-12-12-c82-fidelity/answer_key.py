@@ -15,6 +15,7 @@ from rsi_register import LENGTHS
 from rsi_score import predict
 
 SCHEMA = "flash-register-answer-key-v1"
+PACKET = "2da7102d478d2ebdc520234e015c1df3412ee0ccfd9f68497037afb9e2812458"
 LIMIT = 25
 LETTERS = "ABCD"
 # Index 21 is the first 262K disagreement we investigated, at position 262124.
@@ -116,6 +117,7 @@ def interventions(size, packet, letters, post):
 
 
 def served(folder, profile, out):
+    require(sha(folder / "manifest.json") == PACKET, "unexpected answer packet or tokenizer")
     manifest = read(folder / "manifest.json")
     require(manifest["schema"] == SCHEMA and manifest["layout"] == REGISTER_DIGEST
             and set(manifest["files"]) == set(map(str, LENGTHS)), "bad register manifest")

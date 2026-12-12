@@ -19,7 +19,7 @@ CONTROLS = {
     "VLLM_DS41_LOOP_CED_REPLAY_WINDOW",
 }
 MODULES = ("spark_arithmetic_probe", "spark_dead_probe", "spark_wo_probe",
-           "model_watch", "sitecustomize", "spark_prefill_trace")
+           "model_watch", "sitecustomize", "spark_prefill_trace", "spark_register_index")
 
 
 class ReleaseIsolation(unittest.TestCase):
@@ -67,8 +67,14 @@ class ReleaseIsolation(unittest.TestCase):
                     self.assertNotIn(name, launch)
         self.assertEqual(len(images), 1)
 
-    def test_prefill_trace_is_an_external_read_only_mount(self):
-        path = ROOT / "experiments/2026-12-12-c82-fidelity/tp4-prefill-trace.json"
+    def test_attached_diagnostics_use_only_read_only_mounts(self):
+        for profile in ("prefill-trace", "register-index"):
+            with self.subTest(profile=profile):
+                self.check_trace(profile)
+
+    def check_trace(self, profile):
+        module = "spark_" + profile.replace("-", "_")
+        path = ROOT / f"experiments/2026-12-12-c82-fidelity/tp4-{profile}.json"
         trace = read_cluster(str(path.relative_to(ROOT)))
         standard = read_cluster(str((CANDIDATE / "tp4.json").relative_to(ROOT)))
         self.assertEqual(trace["environment"], standard["environment"])
@@ -78,7 +84,7 @@ class ReleaseIsolation(unittest.TestCase):
                          standard["container"].pop("mounts"))
         self.assertEqual(trace["container"], standard["container"])
         self.assertEqual([(Path(dst).name, mode) for _, dst, mode in extras],
-                         [("spark_prefill_trace.py", "ro"), ("zz_spark_prefill_trace.pth", "ro")])
+                         [(module + ".py", "ro"), ("zz_" + module + ".pth", "ro")])
 
     def test_diagnostic_entry_points_stay_external(self):
         for arm in ("activation", "router"):
