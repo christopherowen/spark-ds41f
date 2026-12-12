@@ -17,7 +17,8 @@ Known so far:
   `cap16-r-2`, `experiments/2026-12-10-ripal-copy-drafts`) was on the plain name at C=1 with 77K to
   104K of context.
 - The copy-draft divergence (`473ae68a30d`, candidate-82 r12) made the TP ranks verify different
-  drafts above 32K of context. It has not been shown to produce a non-finite value.
+  drafts above 32K of context. The paired 1209 traces below connect that divergence to the
+  first non-finite KV read.
 
 ## Variable
 
@@ -652,26 +653,151 @@ closed 02:32:24 UTC. A separate `bin/spark --cluster-config config/cluster.json 
 confirmed all four nodes matched, with a weight fragmentation recommendation on
 dgx2 and dgx3. The hold was gone and `/v1/models` listed both production endpoints.
 
+### Tracing the bad read
+
+Window `dgx1-1797043832` began at 02:50:32 UTC on the qualified TP4
+ring. Diagnostic source was published on `feat/nan-origin-trace` and synced
+at `c33262766f7` for the first boot and `3a253e6c976` for the history boot.
+The deployment image remained `spark-ds41f:1209`. The initial trace profile
+adds device-side copies of the actual request starts, input IDs, positions,
+padding bits, selected indices, mapped cache slots and scale bytes from
+layers 0, 2 and 20. The history profile also records the chosen copy source,
+proposed drafts, committed token counts and returned tokens for every rank. Each
+trace keeps a bounded 32-step ring and writes it with a watch event. The
+private logs are under `results/private/nan-origin/trace-1209/` on dgx1.
+
+The first 1209 replay ran `c4-1` and `c4-2` using the pinned RIPAL runner,
+then a rebuilt 79,532-token request from its saved telemetry. The first
+history replay used the same request and temperature 1.0, four concurrent
+copies, 16 rounds. It produced 9 malformed `read_file` paths in 64 replies.
+The history analyzer found 36 rank disagreements in copy-source choice,
+26 in committed count, 69 in input position, and 12 distinct non-finite
+steps. Two requests were quarantined. The first complete chain in that
+boot is below.
+
+| Step | First rank difference | Consequence |
+| ---: | --- | --- |
+| 33 | Copy source 7,940 on one rank and 77,459 on three | Different proposed continuations |
+| 34 | Committed token count 16 on one rank and 17 on three | The next request position differs by one |
+| 35 | The rank behind reads a selected index at its future position | Its corresponding KV scale is poison and `L20.core` becomes non-finite |
+
+At another failing step, all four ranks had identical selected indices and
+mapped them to the same physical cache slot. The rank behind held the
+0xFF poison scale there, while ranks at the next position held finite
+records. The split gather had delivered the same index to every rank.
+The missing write is explained by the earlier rank-local committed count.
+Layer 2 showed the same one-token overrun at its compression ratio of two.
+The old no-split arm also failed, including at layer 0. The evidence now
+locates the first divergence before indexed attention.
+
+The controlled fix arm mounts only `tilelang_copy.py` from candidate-82 r12
+commit `473ae68a30d` over the 1209 image. Its deterministic atomic maximum
+cascade keeps the most recent four positions in each hash bucket. The
+container's mounted source hash differed from the 1209 source. On the
+same 64-reply replay, all 64 paths were valid. The complete fixed boot covered 29,496 recorded steps, 59,676 request steps
+and 1,815 copy-offered requests. It found zero rank disagreements in copy
+choice, proposals, input tokens, committed counts or positions. Every rank
+reported zero watch events through step 29,728, and the engine log had zero
+quarantines. The same 1209 image with the old copy index had twelve recorded
+non-finite steps and two quarantines in the matched 64-reply replay.
+Earlier candidate-82 r12 work also found zero rank input checksum
+mismatches across 7,711 steps.
+
+Commands run from the published checkout on dgx1 after opening the window,
+checking the planned shape and synchronizing all four nodes follow. The
+second profile changes only the mounted copy-index source. The raw
+per-rank JSON and full engine logs remain private.
+
+```sh
+EXP=experiments/2026-12-11-nan-origin
+bin/spark --cluster-config "$EXP/tp4-1209-nanwatch-trace.json" cluster start --replace --apply
+python3 "$EXP/hunt/ripal_arm.py" http://127.0.0.1:8000 \
+  --ripal "$HOME/spark-lab/inputs/realmark-bf2ea3a/ripal.py" \
+  --out-dir results/private/nan-origin/trace-1209/a --label c4-1 --lanes 4
+python3 -I experiments/2026-12-11-copy-path-band/rebuild.py \
+  results/private/nan-origin/hunt-1209-split2/tp4-1209-nanwatch-poison-kv/hunt-1.json \
+  c=4 1 79532 results/private/nan-origin/trace-1209/79532.json
+python3 -I experiments/2026-12-11-copy-path-band/replay.py \
+  results/private/nan-origin/trace-1209/79532.json \
+  --rounds 16 --copies 4 --temperature 1 --label rep2
+bin/spark --cluster-config "$EXP/tp4-1209-nanwatch-trace-fixed.json" cluster start --replace --apply
+python3 -I experiments/2026-12-11-copy-path-band/replay.py \
+  results/private/nan-origin/trace-1209/79532.json \
+  --rounds 16 --copies 4 --temperature 1 --label rep3
+python3 "$EXP/analysis/reads.py" results/private/nan-origin/trace-1209/a2
+python3 "$EXP/analysis/progress.py" results/private/nan-origin/trace-1209/a2
+```
+
+A C4 RIPAL run on the fixed boot reported one word-overlap flag. Two full
+C1/C2/C4 RIPAL runs reported two and one. They had no watch events,
+quarantines or rank disagreements. The earlier candidate-82 r12 record also
+contains occasional word-overlap flags with no mangled paths. These flags
+are separate semantic outcomes. RIPAL marks one when the submitted text has
+less than 70% word overlap with the expected text. They do not establish
+numerical corruption, and these results do not explain their cause.
+
+The first isolated CPU test failed when an import check used Python's `-I`
+flag, which removed the image's `PYTHONPATH`. Running the check without
+`-I` passed. A first container launch also used a file mount below a
+read-only directory and failed before Python started. Both mistakes were
+corrected before cluster deployment. The trace round trip, history round
+trip and import check then passed on DGX with the 1209 image.
+
+### Paired replay without split or overlap
+
+To check whether the split gather or decode overlap caused the earlier rank
+divergence, both arms disabled them and kept the combined poison diagnostic.
+The only source difference was the mounted copy index. Both boots used the
+1209 image, the same TP4 ring and the same rebuilt 79,532-token request,
+replayed for 16 rounds with four concurrent copies at temperature 1.0.
+
+| Arm | Copy index | Valid paths | Rank disagreements in copy choice / committed count / next position | Non-finite events |
+| --- | --- | ---: | ---: | ---: |
+| `c` | 1209 original | 50/64 | 68 / 50 / 139 | 0 |
+| `d` | candidate-82 r12 | 64/64 | 0 / 0 / 0 | 0 |
+
+The old index first selected copy source 7,940 on some ranks and 77,459 on
+others at step 33. At step 34 the ranks committed 16 versus 17 tokens. At
+step 35 their next positions differed by one. This reproduces the first
+three links of the chain without either gather optimization. Both arms had
+192 copy-offered request steps in the recorded history. The fixed arm had
+no rank disagreement across 924 request steps, zero quarantines and no
+non-finite watch events. All four fixed containers mounted the same
+`tilelang_copy.py` with SHA-256
+`c8a75c40e63f186a879b7448345df90e6334e8ded05a297cb5f979a318270541`.
+The original 1209 file had SHA-256
+`cb71ca58eea4799852998f907ffc2ad7d2ed1881de277fd9ff4c6b4cc78cdfe3`.
+
+```sh
+EXP=experiments/2026-12-11-nan-origin
+bin/spark --cluster-config "$EXP/tp4-1209-nanwatch-trace-nosplit.json" cluster start --replace --apply
+python3 -I experiments/2026-12-11-copy-path-band/replay.py \
+  results/private/nan-origin/trace-1209/79532.json \
+  --rounds 16 --copies 4 --temperature 1 --label rep4
+bin/spark --cluster-config "$EXP/tp4-1209-nanwatch-trace-nosplit-fixed.json" cluster start --replace --apply
+python3 -I experiments/2026-12-11-copy-path-band/replay.py \
+  results/private/nan-origin/trace-1209/79532.json \
+  --rounds 16 --copies 4 --temperature 1 --label rep5
+python3 "$EXP/analysis/progress.py" results/private/nan-origin/trace-1209/d --require-clean
+```
+
 ## Conclusion
 
-The split gather and decode overlap are each unnecessary for a failure under
-combined poison. The layer 0 case also rules out indexed attention as a
-universal explanation. The two separate arms both reproduced failures. Neither
-isolates one kind of bad read perfectly, since both touch the null block and
-the extra fills change timing. The higher KV count warrants investigating
-unwritten slots. These runs do not establish which bytes were read.
+The first rank divergence is the 1209 copy index. Concurrent insertion into
+its four-way hash bucket could leave different copy sources on different TP
+ranks. Those ranks proposed different drafts, committed different token
+counts and advanced to different positions. In the split trace a lagging rank
+then read a cache slot whose scale still held the 0xFF diagnostic poison, and
+`L20.core` became non-finite. The ranks had received identical selected
+indices and mapped them to the same physical slot. The no-split trace
+reproduced the draft and position divergence with the old index, while the
+candidate-82 r12 index eliminated that divergence under the matched replay.
 
-The selector pattern persists, while the initial opposite-rank concentration
-weakened. A receiver could have different row boundaries, visibility or page
-mappings even if it got exactly the selected indices. In particular 1209 predates
-the [deterministic copy index](../2026-12-11-copy-path-band/README.md).
-The logs cannot establish whether a copy diverged on any affected step. There
-is no basis yet for changing the SparkNet relay or treating a RIPAL word flag
-as evidence of a NaN.
+The deterministic copy-index fix was already in candidate-82 at
+`473ae68a30d`; the lasting addition from this investigation is the causal
+trace and paired regression record. The RIPAL word-overlap flags observed on
+otherwise clean fixed runs remain a separate unresolved semantic symptom.
 
-The discriminating measurement is a per-rank record of GPU query starts, input
-IDs and positions, padding masks, visible lengths and the slots actually read
-at the first bad row. Compare those with slots written for the current cache
-allocation, including the sliding window at layer 0. For split steps compare
-the selected indices with the independent gather and again at consumption.
-Keep the same workload on the deterministic-copy build as a separate control.
+The diagnostic window closed at 03:41:35 UTC on 2026-12-12. Its restoration
+booted `config/cluster.json` on all four nodes and `doctor --live` passed.
+The hold was removed, and `/v1/models` listed both production endpoints.
