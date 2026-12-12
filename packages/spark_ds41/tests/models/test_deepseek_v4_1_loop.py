@@ -632,6 +632,33 @@ def test_loop_partial_targets_keep_bf16_fallback(target):
     assert not mxfp8
 
 
+def test_loop_eight_targets_keep_bf16_down_projections(tmp_path):
+    path = _build_sushi_export(
+        tmp_path / "weights", eight_target=True, v_head_dim=32, shexp_inter=2304
+    )
+    bundle = loop_mod.load_loop_bundle(path)
+    attn, ffn = _mock_layer_modules_for_tp(
+        attn_shard_rank=0, moe_shard_rank=0, tp_size=1, v_head_dim=128
+    )
+    ffn.shared_experts.act_fn = SimpleNamespace(forward_mxfp8=lambda x: x)
+    ffn.shared_experts.down_proj.tilelang_mxfp8_input = True
+    shard = loop_mod.ShardedLayerLoRA.from_layer_modules(
+        bundle.core_lora[24],
+        scale=bundle.lora_scale,
+        attn=attn,
+        ffn=ffn,
+        tp_rank=0,
+        tp_size=1,
+        device=torch.device("cpu"),
+    )
+    bf16, mxfp8 = set(), set()
+    shard.collect_kernel_shapes(bf16, mxfp8)
+    # WO-A and gate/up LoRA force BF16 even on MXFP8-capable modules.
+    assert (1024, 16, 128) in bf16
+    assert (2304, 16, 128) in bf16
+    assert not mxfp8
+
+
 @pytest.mark.parametrize("tp_size", [3, 5])
 def test_uneven_tp_sharding_and_zero_head_trailing_rank(tmp_path, tp_size):
     hidden = 128
