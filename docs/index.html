@@ -10,7 +10,7 @@
   <meta property="og:type" content="website">
   <meta property="og:url" content="https://switchle.ss/">
   <meta property="og:site_name" content="switchless">
-  <meta property="og:image" content="https://switchle.ss/og.png?v=dc0201a96a">
+  <meta property="og:image" content="https://switchle.ss/og.png?v=0dd3d352a0">
   <meta property="og:image:type" content="image/png">
   <meta property="og:image:width" content="2400">
   <meta property="og:image:height" content="1260">
@@ -18,7 +18,7 @@
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="switchless* · DeepSeek V4.1 Flash on DGX Spark">
   <meta name="twitter:description" content="Native weights, a million tokens of context, correctness first, then speed. No switch required.*">
-  <meta name="twitter:image" content="https://switchle.ss/og.png?v=dc0201a96a">
+  <meta name="twitter:image" content="https://switchle.ss/og.png?v=0dd3d352a0">
   <meta name="theme-color" content="#0f0d0b">
   <link rel="icon" type="image/png" href="logo.png">
   <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -30084,17 +30084,15 @@ bin/spark --cluster-config config/cluster.json \
       const d = LINKED_SHAPE || DEFAULT_SHAPE;
       state.fabric = d.fabric; state.nodes = d.nodes; state.pp = d.pp;
     })();
-    // The address follows the selection, so an address copied from the browser previews as the shape on
-    // screen: the site's own address for the default shape, <site>/<shape>/ for any other.
-    const HOME = location.pathname.replace(/[^/]*$/, "");
-    function showAddress(s) {
+    // A shape link lands on the site's own address: the shape is selected and its name leaves the
+    // address, so the reader sees <site>/ whichever shape the link named.
+    if (new URLSearchParams(location.search).has("shape")) (function () {
       if (CARD || !/^https?:$/.test(location.protocol)) return;
       const rest = new URLSearchParams(location.search);
       rest.delete("shape");
-      const address = HOME + (s.name === DEFAULT_SHAPE.name ? "" : s.name + "/") + (rest.toString() ? "?" + rest : "") + location.hash;
-      if (address === location.pathname + location.search + location.hash) return;
+      const address = location.pathname + (rest.toString() ? "?" + rest : "") + location.hash;
       try { history.replaceState(history.state, "", address); } catch (e) {}
-    }
+    })();
 
     function drawFabric() {
       const { fabric, nodes: n, pp } = state;
@@ -30252,7 +30250,6 @@ bin/spark --cluster-config config/cluster.json \
           ? `<b>${esc(s.name)}</b> · ${esc(DATA.promoted_short)} · release bench · <a href="${REPO}/blob/main/${esc(rec.path)}" rel="noopener">${esc(rec.path)}</a>`
           : `<b>${esc(s.name)}</b> · ${esc(DATA.promoted_short)} · <a href="${REPO}/tree/main/${esc(rec.path)}" rel="noopener">${esc(rec.path)}</a>`;
       }
-      showAddress(s);
       return s;
     }
     function suiteShapes() {

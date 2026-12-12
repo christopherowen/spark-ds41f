@@ -110,8 +110,8 @@ Full active settings, source-tree digests, and image provenance are in
 [docs/current-state.md](docs/current-state.md) and on [switchle.ss](https://switchle.ss)
 ([docs/index.html](docs/index.html), rendered and verified by `scripts/render_docs.py`).
 Each shape the site can select has its own address, `switchle.ss/<shape>/` (for example
-[switchle.ss/tp3-triangle/](https://switchle.ss/tp3-triangle/)): it opens the site on that
-shape, and a link to it previews as that shape's card.
+[switchle.ss/tp3-triangle/](https://switchle.ss/tp3-triangle/)): a link to it previews as that
+shape's card and opens the site, at its own address, with that shape selected.
 
 <!-- BEGIN GENERATED: current-baseline-summary -->
 | Shape | Ranks & transport | Context | Sequences | Batch budget | KV pool / rank | Min free RAM (head / workers) | Full contexts held (startup line) | Qualified reference |

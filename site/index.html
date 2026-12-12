@@ -1028,17 +1028,15 @@ __MANIFEST_DATA__
       const d = LINKED_SHAPE || DEFAULT_SHAPE;
       state.fabric = d.fabric; state.nodes = d.nodes; state.pp = d.pp;
     })();
-    // The address follows the selection, so an address copied from the browser previews as the shape on
-    // screen: the site's own address for the default shape, <site>/<shape>/ for any other.
-    const HOME = location.pathname.replace(/[^/]*$/, "");
-    function showAddress(s) {
+    // A shape link lands on the site's own address: the shape is selected and its name leaves the
+    // address, so the reader sees <site>/ whichever shape the link named.
+    if (new URLSearchParams(location.search).has("shape")) (function () {
       if (CARD || !/^https?:$/.test(location.protocol)) return;
       const rest = new URLSearchParams(location.search);
       rest.delete("shape");
-      const address = HOME + (s.name === DEFAULT_SHAPE.name ? "" : s.name + "/") + (rest.toString() ? "?" + rest : "") + location.hash;
-      if (address === location.pathname + location.search + location.hash) return;
+      const address = location.pathname + (rest.toString() ? "?" + rest : "") + location.hash;
       try { history.replaceState(history.state, "", address); } catch (e) {}
-    }
+    })();
 
     function drawFabric() {
       const { fabric, nodes: n, pp } = state;
@@ -1196,7 +1194,6 @@ __MANIFEST_DATA__
           ? `<b>${esc(s.name)}</b> · ${esc(DATA.promoted_short)} · release bench · <a href="${REPO}/blob/main/${esc(rec.path)}" rel="noopener">${esc(rec.path)}</a>`
           : `<b>${esc(s.name)}</b> · ${esc(DATA.promoted_short)} · <a href="${REPO}/tree/main/${esc(rec.path)}" rel="noopener">${esc(rec.path)}</a>`;
       }
-      showAddress(s);
       return s;
     }
     function suiteShapes() {
