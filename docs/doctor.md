@@ -324,6 +324,10 @@ After the kill the guard saves what `docker rm -f` would otherwise destroy to
 largest host processes), `inspect.json` and `container.log` (the last 2000
 lines). The journal names that directory. Saving never delays the kill.
 
+After startup the same guard reports an unexpected container exit at
+error priority, including exit code zero. Coordinated shutdown disarms
+the guard first. See [outage detection and recovery](model-watch.md).
+
 A host may set a warn line above the steady guard, `host.memguard_warn_gib`
 (default 0: none). The steady guard then logs `low headroom on <container>
 during steady` once each time MemAvailable falls below that line, and again

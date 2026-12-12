@@ -10,8 +10,9 @@ rebuilt inside each cold compile worker and its TIR fingerprint is checked
 before publication (#1395). The vLLM patch stack and serving defaults are
 unchanged. The [r14 checks](../../2026-12-12-c82-r14/README.md) cover
 the 60-sequence startup, paired quality probes and mixed endpoints.
-See [API outage detection](../../../docs/model-watch.md) for the optional
-host watcher and operator recovery procedure.
+All shapes report unexpected rank exits through the existing host memory
+guard. See [outage detection](../../../docs/model-watch.md) for recovery.
+The release probes live under experiments and load only on diagnostic boots.
 
 ### Revision 13
 

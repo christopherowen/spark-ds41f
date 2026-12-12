@@ -104,12 +104,12 @@ while true; do
   else
     container_pid=
     container_starttime=
-    if ! inspect_out=$(docker inspect --format '{{.State.Running}} {{.State.Pid}}' "$CONTAINER_NAME" 2>/dev/null); then
+    if ! inspect_out=$(docker inspect --format '{{.State.Running}} {{.State.Pid}} {{.State.ExitCode}}' "$CONTAINER_NAME" 2>/dev/null); then
       inspectable=false
       running=
     else
       inspected_pid=
-      read -r running inspected_pid <<<"$inspect_out"
+      read -r running inspected_pid exit_code <<<"$inspect_out"
       if [[ "$running" == "true" && "$inspected_pid" =~ ^[1-9][0-9]*$ ]] && read_pid_starttime "$inspected_pid"; then
         container_pid=$inspected_pid
         container_starttime=$pid_starttime
@@ -125,6 +125,15 @@ while true; do
   if [[ "$running" == "true" ]]; then
     observed_running=true
   elif [[ "$observed_running" == "true" ]]; then
+    # Coordinated stop and replacement disarm the guard first. A live
+    # steady guard observing a stopped rank means the service was lost,
+    # even when the API server's shutdown path reported success.
+    if [[ "$MEMGUARD_PHASE" == "steady" ]]; then
+      message="unexpected exit of $CONTAINER_NAME during steady serving (container exit=${exit_code:-unknown})"
+      printf '%s\n' "$message" >&2
+      logger -p daemon.err -t spark-memguard "$message" || true
+      exit 1
+    fi
     exit 0
   elif ((SECONDS >= deadline)); then
     logger -t spark-memguard \

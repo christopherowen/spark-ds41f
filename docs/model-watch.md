@@ -1,6 +1,24 @@
 # Detecting an API outage
 
-Run the watcher on a host that can reach the API. It checks the stock model
+Every shape uses the existing steady memory guard to detect a stopped
+rank. When a running container exits unexpectedly, the guard writes its
+exit code to the journal at error priority and fails even for code zero.
+Coordinated stop and replacement disarm the guard before stopping ranks.
+There is no new background service, request hook or periodic HTTP traffic.
+
+```sh
+journalctl -t spark-memguard -p err
+bin/spark --cluster-config config/cluster.json status
+```
+
+This catches the reported clean exit. An unresponsive API inside a still
+running container or a failed host needs an independent availability check.
+No notification destination or automatic rank restart is configured.
+
+## Release checks
+
+The HTTP probe is off during ordinary serving. Run it from a host that
+can reach the API during release testing. It checks the stock model
 in the response from `/v1/models` independently of Docker's exit code.
 A missing model, malformed JSON, HTTP error or timeout counts as a failure.
 One success resets the consecutive count. Status transitions go to stdout.
@@ -11,12 +29,6 @@ atomically. Monitor its timestamp as well as its status.
 python3 -I spark_ds41f/model_watch.py --samples 1
 python3 -I spark_ds41f/model_watch.py --url http://127.0.0.1:8000 --continuous --state "$HOME/.local/state/spark-model-watch/status.json"
 ```
-
-[The example user unit](../host/spark-model-watch.service) restarts only the
-watcher after a minute. Adapt the checkout and URL to the monitoring host.
-Use the journal's `down` event or exit 1 for an external alert. A watcher
-on the head cannot report loss of the head itself. An intentional maintenance
-window produces the same event. No notification destination is configured.
 
 ## One coordinated recovery
 
