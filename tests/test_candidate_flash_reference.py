@@ -134,6 +134,7 @@ class SyntheticFidelity(unittest.TestCase):
                 patch.object(scoring, "run", side_effect=[1, 0]) as short, \
                 patch.object(scoring, "verify", return_value=0) as direct, \
                 patch.object(long_run, "served", return_value=0) as registers, \
+                patch.object(long_run, "verify", return_value=0) as check_long, \
                 patch.object(benchmark, "report", return_value=0) as report:
             root = Path(d)
             out = root / "run"
@@ -142,10 +143,35 @@ class SyntheticFidelity(unittest.TestCase):
             self.assertEqual(registers.call_count, 2)
             direct.assert_called_once_with(root / "reference", "tokenizer", "profile",
                                            out / "short", out / "direct.json")
+            check_long.assert_called_once_with(root / "register", "tokenizer", "profile",
+                                               out / "long", out / "long-direct.json")
             report.assert_called_once_with(root, out)
             with self.assertRaisesRegex(hosted.Invalid, "new result directory"):
                 benchmark.run(root, "tokenizer", "profile", out)
             self.assertEqual(short.call_count, 2)
+
+    def test_long_direct_measures_the_exact_letter_before_showing_the_answer(self):
+        item = register.entry(register.lookup(5000)[0])
+        table = {("=" + c).encode(): i for i, c in enumerate("ABCD", 7)}
+        correct = table[item[-2:].encode()]
+        raw = [item[:1], item[1:4], item[4:7], item[7:]]
+        sample = dict(tokens=[(t.encode().hex(), -1) for t in raw])
+        n = 32768 - cases.OUTPUT
+        ids = [12] * n + [8, 24, 35, correct, 77]
+        row = dict(worst_position=n + 3, actual=[0, 0, 0, -0.5])
+
+        def post(data):
+            self.assertEqual(data["prompt"], ids[:-2])
+            self.assertEqual(data["logprob_token_ids"], list(table.values()))
+            scores = {f"token_id:{t}": -0.5 if t == correct else -3 for t in table.values()}
+            return dict(model=hosted.LOCAL, usage=dict(prompt_tokens=n + 3),
+                        choices=[dict(prompt_token_ids=data["prompt"], token_ids=[correct],
+                                      logprobs=dict(top_logprobs=[scores]))])
+
+        checked = long_run.direct("32768", row, ids, sample, 5000, table, post)
+        self.assertEqual(checked["expected"], item[-1])
+        self.assertTrue(checked["correct"])
+        self.assertEqual(checked["target_delta"], 0)
 
     def test_register_limits_and_off_peak_budget(self):
         layout, items, ceiling = collect.plan(PROBES / "rsi_register_layout.json")

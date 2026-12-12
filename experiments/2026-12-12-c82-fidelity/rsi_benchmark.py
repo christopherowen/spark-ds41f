@@ -90,6 +90,12 @@ def report(root, out):
     print(len(direct), "direct checks")
     short = read(out / "short/summary.json")["bands"]
     long = read(out / "long/summary.json")["bands"]
+    long_direct = read(out / "long-direct.json")
+    require(set(long_direct) == set(long), "incomplete register direct checks")
+    for key, row in long_direct.items():
+        require(row["position"] == long[key]["worst_position"], f"{key}: wrong register check position")
+        print(key, "direct delta", row["target_delta"], "letter correct", row["correct"])
+        failed |= bool(row["target_delta"]) or row["correct"] is False
     for size in sorted(short, key=int):
         row = short[size]
         print(size, "median k3", row["median_k3"], "worst sequence", row["worst"])
@@ -115,6 +121,7 @@ def run(root, tokenizer, profile, out):
     failed |= rsi_score.verify(root / "reference", tokenizer, profile, out / "short", out / "direct.json")
     for name in ("long", "long-repeat"):
         failed |= rsi_long.served(root / "register", tokenizer, profile, out / name)
+    failed |= rsi_long.verify(root / "register", tokenizer, profile, out / "long", out / "long-direct.json")
     return failed | report(root, out)
 
 

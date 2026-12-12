@@ -92,27 +92,37 @@ def k3(reference, candidate):
     return math.expm1(delta) - delta
 
 
-def direct(key, row, ids, post):
-    """Rescore the worst position using generation with no target or suffix supplied."""
-    position = row["worst_position"]
-    target = ids[position]
-    rep = post(dict(model=LOCAL, prompt=ids[:position], add_special_tokens=False,
+def predict(key, prefix, requested, post):
+    position = len(prefix)
+    rep = post(dict(model=LOCAL, prompt=prefix, add_special_tokens=False,
                     return_token_ids=True, return_tokens_as_token_ids=True, seed=0, temperature=0,
-                    logprobs=4, logprob_token_ids=[target], max_tokens=1))
+                    logprobs=4, logprob_token_ids=requested, max_tokens=1))
     choice = rep["choices"][0]
     require(rep["model"] == LOCAL and len(rep["choices"]) == 1
-            and choice["prompt_token_ids"] == ids[:position]
+            and choice["prompt_token_ids"] == prefix
             and rep["usage"]["prompt_tokens"] == position and len(choice["token_ids"]) == 1,
             f"{key} at {position}: wrong continuation or history")
     winner = choice["token_ids"][0]
     top = choice["logprobs"]["top_logprobs"][0]
-    require(all(f"token_id:{t}" in top for t in (target, winner)),
+    require(all(f"token_id:{t}" in top for t in (*requested, winner)),
             f"{key} at {position}: missing target or winner score")
+    scores = {t: top[f"token_id:{t}"] for t in (*requested, winner)}
+    require(all(math.isfinite(x) and -9999 < x <= 0 for x in scores.values())
+            and max(scores.values()) == scores[winner], f"{key} at {position}: invalid scores")
+    cached = (rep["usage"].get("prompt_tokens_details") or {}).get("cached_tokens")
+    return winner, scores, cached
+
+
+def direct(key, row, ids, post):
+    """Rescore the worst position using generation with no target or suffix supplied."""
+    position = row["worst_position"]
+    target = ids[position]
+    winner, scores, _ = predict(key, ids[:position], [target], post)
     start = row["band"] - OUTPUT
     teacher = row["actual"][position - start]
     result = dict(position=position, winner_changed=winner != teacher["top_id"],
-                  target_delta=top[f"token_id:{target}"] - teacher["target_lp"],
-                  winner_delta=top[f"token_id:{winner}"] - teacher["top_lp"])
+                  target_delta=scores[target] - teacher["target_lp"],
+                  winner_delta=scores[winner] - teacher["top_lp"])
     require(all(math.isfinite(x) for x in result.values()), f"{key}: nonfinite continuation")
     return result
 

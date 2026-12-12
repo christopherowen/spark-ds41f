@@ -11,7 +11,7 @@ from hosted import Invalid, LOCAL, REMOTE, digest, require
 from rsi_cases import OUTPUT, tokenizer_bytes
 from rsi_reference import REGISTER_DIGEST, dump, plan, read, sha
 from rsi_register import LENGTHS, SCHEMA, entry, lookup
-from rsi_score import byte_ids, k3, targets
+from rsi_score import byte_ids, k3, predict, query, targets
 
 
 def grade(count, answer):
@@ -121,6 +121,64 @@ def served(folder, tokenizer, profile, output):
     return int(any(row["greedy"]["missed"] for row in summary.values()))
 
 
+def direct(key, row, ids, sample, count, table, post):
+    """Check the worst score using just the preceding tokens. At a known
+    letter, request all four alternatives to separate accuracy from drift.
+    """
+    position = row["worst_position"]
+    offset = position - (int(key) - OUTPUT)
+    target = ids[position]
+    prior = b"".join(bytes.fromhex(t) for t, _ in sample["tokens"][:offset]).split(b"\n")
+    index = len(prior) - 1
+    letter_ids = {}
+    expected = None
+    if index < 25:
+        want = entry(lookup(count)[index])
+        if prior[-1] == want[:-2].encode() and bytes.fromhex(sample["tokens"][offset][0]) in (
+                b"=A", b"=B", b"=C", b"=D"):
+            letter_ids = {c: table[("=" + c).encode()] for c in "ABCD"}
+            expected = want[-1]
+    requested = list(letter_ids.values()) or [target]
+    winner, scores, cached = predict(key, ids[:position], requested, post)
+    return dict(position=position, target_delta=scores[target] - row["actual"][offset],
+                cached=cached, winner=winner, expected=expected,
+                correct=None if expected is None else winner == letter_ids[expected],
+                letters={c: scores[t] for c, t in letter_ids.items()})
+
+
+def verify(folder, tokenizer, profile, recorded, output):
+    batch = load(folder, tokenizer)
+    cfg = fidelity.configuration(profile)
+    prior = read(recorded / "summary.json")
+    require(not output.exists() and prior["reference"] == sha(folder / "manifest.json")
+            and prior["profile_sha256"] == cfg["profile_sha256"],
+            "need a fresh result path and matching reference and deployment")
+    table = byte_ids(json.loads(tokenizer_bytes(tokenizer))["model"]["vocab"])
+    post = fidelity.live_post(profile)
+    import study
+    sonar = study.client()
+
+    def chat(data):
+        return sonar._post(study.URL + "/v1/chat/completions", data, 900)
+
+    checked = {}
+    for key, band, prompt, item, target, reference, _ in batch:
+        if band > cfg["max_model_len"]:
+            continue
+        row = read(recorded / (key + ".json"))
+        require(row["ids"] == target and row["reference"] == reference
+                and row["input_sha256"] == item["ids_sha256"]
+                and band - OUTPUT <= row["worst_position"] < band,
+                f"{key}: different recorded history")
+        ids = query(key, prompt, band - OUTPUT, item["ids_sha256"], target, chat)
+        sample = read(folder / (key + ".json"))
+        checked[key] = direct(key, row, ids, sample, item["count"], table, post)
+        print(key, checked[key], flush=True)
+    require(checked and set(checked) == set(prior["bands"]), "incomplete register checks")
+    dump(output, checked)
+    return int(any(r["target_delta"] or r["correct"] is False for r in checked.values()))
+
+
 def compare(first, second):
     a, b = [read(d / "summary.json") for d in (first, second)]
     require(not first.samefile(second) and a["reference"] == b["reference"]
@@ -144,6 +202,7 @@ def main():
     modes = parser.add_subparsers(dest="action", required=True)
     for name, fields in (("check", ("reference", "tokenizer")),
                          ("served", ("reference", "tokenizer", "profile", "output")),
+                         ("verify", ("reference", "tokenizer", "profile", "recorded", "output")),
                          ("compare", ("first", "second"))):
         command = modes.add_parser(name)
         for field in fields:
@@ -152,6 +211,8 @@ def main():
     if args.action == "check":
         print("validated lengths", [x[1] for x in load(args.reference, args.tokenizer)])
         return 0
+    if args.action == "verify":
+        return verify(args.reference, args.tokenizer, args.profile, args.recorded, args.output)
     if args.action == "compare":
         return compare(args.first, args.second)
     return served(args.reference, args.tokenizer, args.profile, args.output)
