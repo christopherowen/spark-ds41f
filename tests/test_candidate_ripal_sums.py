@@ -130,6 +130,32 @@ class Sums(unittest.TestCase):
         with self.assertRaises(lanes.fidelity.InvalidProbe):
             lanes.compare(rows, other)
 
+    def test_uppercase_diagnostic_never_overrides_the_grade(self):
+        fixture = {"submit_key": "test", "target": {"id": 13, "revision": 1, "payload": "Ab cD"},
+                   "transformation": "invert_case"}
+        args = dict(key="test", id=13, revision=1, text="AB Cd")
+        fn = dict(name="submit_result", arguments=json.dumps(args))
+        choice = dict(finish_reason="tool_calls", message={"tool_calls": [{"function": fn}]})
+        row = lanes.grade(choice, fixture)
+        self.assertEqual(row, dict(correct=False, edits=1, folded_exact=True, folded_edits=0))
+        data = {f"c1-l1-t{i}": row for i in range(1, 17)}
+        data.update({str(i): row for i in range(32)})
+        self.assertEqual(lanes.outside_screen(data),
+                         dict(count=41, exact=0, edits=41, invalid=[], folded_exact=41, folded_edits=0))
+        data.pop("c1-l1-t4")
+        with self.assertRaises(lanes.fidelity.InvalidProbe):
+            lanes.outside_screen(data)
+
+    def test_shared_failures_separate_identical_and_different_answers(self):
+        wrong = dict(correct=False, answer="a")
+        other = dict(correct=False, answer="b")
+        right = dict(correct=True, answer="c")
+        records = [[right, wrong, wrong, right], [wrong, wrong, other, right]]
+        self.assertEqual(ripal_sums.shared_errors(records),
+                         dict(missed_by_all=[1, 2], same_wrong_answer=[1]))
+        with self.assertRaises(ValueError):
+            ripal_sums.shared_errors([records[0], records[1][:-1]])
+
     def test_strict_call(self):
         fixture = {"submit_key": "test", "target": {"id": 13, "revision": 1, "payload": "turn"},
                    "transformation": "reverse_words"}

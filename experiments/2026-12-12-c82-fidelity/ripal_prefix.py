@@ -106,6 +106,8 @@ def served(profile, directory, packet, digest):
 def audit(stock, trial):
     require(stock["packet"] == trial["packet"] and stock["rows"].keys() == trial["rows"].keys()
             and len(stock["rows"]) == 15, "unpaired positions")
+    for field in ("image", "prompt_replay_tokens", "max_model_len", "commit"):
+        require(stock[field] == trial[field], f"word probe changed {field}")
     for key, ctl in stock["rows"].items():
         for side in ("observed", "repaired"):
             require(ctl[side]["prefix"] == trial["rows"][key][side]["prefix"],

@@ -53,10 +53,35 @@ def summarize(items):
                 changed_scores=ids(lambda v: not v["identical_scores"]))
 
 
+def shared_errors(groups):
+    """Count complete failures and identify those with identical wrong answer text."""
+    missed, same = [], []
+    for i, rows in enumerate(zip(*groups, strict=True)):
+        if not any(r["correct"] for r in rows):
+            missed.append(i)
+            if len({r["answer"] for r in rows}) == 1:
+                same.append(i)
+    return dict(missed_by_all=missed, same_wrong_answer=same)
+
+
+def crosscheck(directory, runs, path):
+    """Pair a validated TP4 grid with the previously verified single-GPU grid."""
+    import native_grid
+
+    native = native_grid.read(path)["runs"]
+    require(set(native) == set(native_grid.ARMS), "incomplete independent grid")
+    served = {n[:3]: fidelity.read(directory / f"{n}-products.json")["rows"] for n in runs}
+    native_grid.verify(native["native"], served["000"])
+    by_arm = {k: native_grid.verify(native[k], rows) for k, rows in served.items()}
+    return dict(tp4_to_native=by_arm, tp4=shared_errors(served.values()),
+                combined=shared_errors([*served.values(), *native.values()]))
+
+
 def grid(directory, runs):
     """Match fixed histories, one service revision and one release profile per cell."""
     import math
     from projection_controls import questions
+    from hosted import digest
 
     def load(name, suffix):
         return fidelity.read(directory / f"{name}-{suffix}.json")
@@ -81,6 +106,10 @@ def grid(directory, runs):
             require((a, b, delta) == (row["a"], row["b"], row["offset"])
                     and row["history"] == controls.setdefault(i, row["history"]),
                     f"{run} changed product case {i}")
+            require(row["correct"] is (row["answer"] == digest(str(a * b))) and
+                    row["distractor"] is (delta is not None and
+                                          row["answer"] == digest(str((a + delta) * b))),
+                    f"{run} product case {i}: check answer digest, whitespace and grade")
         data = load(run, "vs-stock")
         items, score = data["tasks"], data["summary"]
         require(summarize(items) == score and not score["malformed"], f"{run} invalid submissions")
@@ -114,8 +143,12 @@ if __name__ == "__main__":
         parser = argparse.ArgumentParser(description="Aggregate eight matched TP4 precision arms.")
         parser.add_argument("directory", type=Path)
         parser.add_argument("runs", nargs=8)
+        parser.add_argument("--native", type=Path, help="also pair the validated native grid")
         args = parser.parse_args(sys.argv[2:])
-        print(json.dumps(grid(args.directory, args.runs), indent=2))
+        result = grid(args.directory, args.runs)
+        if args.native:
+            result = dict(grid=result, products=crosscheck(args.directory, args.runs, args.native))
+        print(json.dumps(result, indent=2))
         sys.exit(0)
     parser = argparse.ArgumentParser(description=__doc__)
     for key in ("telemetry", "control", "candidate", "result"):

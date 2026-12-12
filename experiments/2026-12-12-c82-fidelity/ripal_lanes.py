@@ -44,7 +44,10 @@ def grade(choice, fixture):
         return dict(correct=False, error="wrong_record_or_fields")
     expected = transform(target["payload"], fixture["transformation"])
     text = submitted["text"]
-    return dict(correct=text == expected, edits=replay.distance(expected.split(), text.split()))
+    # Folding only diagnoses casing. Exact equality still determines the grade.
+    return dict(correct=text == expected, edits=replay.distance(expected.split(), text.split()),
+                folded_exact=text.casefold() == expected.casefold(),
+                folded_edits=replay.distance(expected.casefold().split(), text.casefold().split()))
 
 
 def lane_cases(lane, tools, level, number):
@@ -106,7 +109,9 @@ def archive(path):
 def summarize(rows):
     invalid = [k for k, v in rows.items() if "error" in v]
     return dict(exact=sum(v["correct"] for v in rows.values()), count=len(rows), invalid=invalid,
-                edits=None if invalid else sum(v["edits"] for v in rows.values()))
+                edits=None if invalid else sum(v["edits"] for v in rows.values()),
+                folded_exact=sum(v.get("folded_exact", False) for v in rows.values()),
+                folded_edits=None if invalid else sum(v["folded_edits"] for v in rows.values()))
 
 
 def collect(cases, profile, folder):
@@ -168,6 +173,32 @@ def compare(before, after):
                 changed=sum(v["output"] != after[k]["output"] for k, v in before.items()))
 
 
+def outside_screen(rows):
+    used = {"c1-l1-t" + k[4:] for k in replay.PROMPTS if k.startswith("ced-")}
+    require(len(used) == 7 and used <= rows.keys() and len(rows) == 48, "incomplete RIPAL panel")
+    return summarize({k: v for k, v in rows.items() if k not in used})
+
+
+def persistent(cases, folders):
+    """Count source positions that both runs miss on every optimal alignment."""
+    from ripal_stable import stable
+
+    by_rule = {rule: dict(unavoidable=0, same_substitution=0, always_deleted=0) for rule in RULES}
+    for lanes in cases.values():
+        for lane in lanes:
+            for key, _, fixture, _ in lane:
+                rule = fixture["transformation"]
+                target = transform(fixture["target"]["payload"], rule).split()
+                actual = []
+                for folder in folders:
+                    choice, = fidelity.read(folder / (key + ".json"))["choices"]
+                    call, = choice["message"]["tool_calls"]
+                    actual.append(json.loads(call["function"]["arguments"])["text"].split())
+                for field, sites in stable(target, actual).items():
+                    by_rule[rule][field] += len(sites)
+    return by_rule
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("telemetry", type=Path)
@@ -187,7 +218,18 @@ def main():
         for group in groups:
             print(group, summarize({k: v for k, v in rows.items() if v[field] == group}))
     if args.control:
-        print("paired", compare(assess(cases, args.control), rows))
+        baseline, trial = [fidelity.read(folder / "config.json")
+                           for folder in (args.control, args.folder)]
+        for field in ("image", "prompt_replay_tokens", "max_model_len", "commit"):
+            require(baseline[field] == trial[field], f"lane replay changed {field}")
+        control = assess(cases, args.control)
+        print("paired", compare(control, rows))
+        print("other 41", outside_screen(control), outside_screen(rows))
+        if all("error" not in v for group in (control, rows) for v in group.values()):
+            delta = [v["edits"] - rows[k]["edits"] for k, v in control.items()]
+            print("fewer, more, equal edits", sum(d > 0 for d in delta),
+                  sum(d < 0 for d in delta), delta.count(0))
+            print("shared errors by rule", persistent(cases, [args.control, args.folder]))
     return int(any(not row["correct"] for row in rows.values()))
 
 
