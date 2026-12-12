@@ -3350,6 +3350,9 @@ def indexer_topk_gather32_v41(
                             Indices[row, s] = -1
                             Values[row, s] = -T.infinity(T.bfloat16)
                 if Counts is not None:
+                    # All warps must finish reading the selected count in the last
+                    # scan slot before an idle warp can overwrite it with zero.
+                    T.sync_threads()
                     scan[tx] = pos_cnt
                     T.sync_threads()
                     for s_off in (256, 128, 64, 32, 16, 8, 4, 2, 1):
