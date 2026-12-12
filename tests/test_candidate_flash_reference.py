@@ -15,6 +15,7 @@ with patch.object(sys, "path", [str(PROBES), *sys.path]), patch.dict(sys.modules
     register = importlib.import_module("rsi_register")
     long_run = importlib.import_module("rsi_long")
     independent = importlib.import_module("answer_key")
+    register_replay = importlib.import_module("register_replay")
     benchmark = importlib.import_module("rsi_benchmark")
     hosted = importlib.import_module("hosted")
 
@@ -261,6 +262,13 @@ class SyntheticFidelity(unittest.TestCase):
                     self.assertEqual(independent.compare(left, right), status)
             with self.assertRaisesRegex(hosted.Invalid, "distinct runs"):
                 independent.compare(left, left)
+
+    def test_register_replay_reproduces_the_first_wrong_token_on_each_line(self):
+        packet = dict(rows=[{}, {}, {}], suffix=[2, 5, 6, 8, 1] * 3)
+        response = [2, 5, 6, 8, 1, 2, 5, 6, 9, 1, 2, 5, 7, 9, 1]
+        self.assertEqual(register_replay.mistakes("test", packet, response, [1, 2]), {1: 8, 2: 12})
+        with self.assertRaisesRegex(hosted.Invalid, "line and token differences"):
+            register_replay.mistakes("test", packet, response, [1])
 
     def test_register_limits_and_off_peak_budget(self):
         layout, items, ceiling = collect.plan(PROBES / "rsi_register_layout.json")
