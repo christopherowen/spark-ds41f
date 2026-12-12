@@ -48,6 +48,29 @@ for rank in sorted(ranks, key=str):
     print(f"rank {rank} ({node}): boots {len(starts)}, last beat hstep {last.get('hstep')}, "
           f"forwards {last.get('forwards')}, skipped {last.get('skipped')}, events {len(events)}")
 
+    # The watch saves the first step per slot per dump. A cumulative counter
+    # can reveal repeated hits hidden by that sampling interval.
+    count = last.get("nonfinite_steps", {}).get("final", 0)
+    if count:
+        print(f"  final non-finite steps through last beat {count}")
+    for key in ("topk_checks", "topk_mismatch_steps", "topk_mismatch_rows"):
+        if key in last:
+            print(f"  {key} {last[key]}")
+
+
+def report_topk(rank, item, req):
+    # The graph size includes token padding before splitting among four ranks.
+    rows = req.get("padded")
+    route = "unknown route"
+    if rows and isinstance(rank, int) and 0 <= item["row"] < rows:
+        owner = item["row"] // ((rows + 3) // 4)
+        hop = ("local", "neighbour", "opposite", "neighbour")[(rank - owner) % 4]
+        route = f"selector {owner}, {hop}"
+    print(f"  rank {rank}: top-k {item['slot']} row {item['row']} col {item['col']}"
+          f" got {item['got']} ref {item['ref']} differing entries {item['ndiff']}"
+          f" ({route})")
+
+
 seen_steps = {}
 for rank in sorted(ranks, key=str):
     node, _, _, events = ranks[rank]
@@ -59,10 +82,12 @@ for rank in sorted(ranks, key=str):
             by_step.setdefault(item["step"], []).append(dict(item, big=True))
         for item in event.get("cache", []):
             by_step.setdefault(item["step"], []).append(dict(item, cache=True))
+        for item in event.get("topk", []):
+            by_step.setdefault(item["step"], []).append(dict(item, topk=True))
         requests = {r["step"]: r for r in event["requests"]}
         for step, items in by_step.items():
             entry = seen_steps.setdefault(step, {"ranks": {}, "requests": requests.get(step)})
-            entry["ranks"][rank] = items
+            entry["ranks"].setdefault(rank, []).extend(items)
             if entry["requests"] is None:
                 entry["requests"] = requests.get(step)
 
@@ -70,13 +95,19 @@ for step in sorted(seen_steps):
     entry = seen_steps[step]
     req = entry["requests"] or {}
     print(f"\nstep {step}: tokens {req.get('tokens')} (padded {req.get('padded')})"
-          + (f", query_start_loc {req['qsl']}" if req.get("qsl") else ""))
+          + (f", host query_start_loc {req['qsl']}" if req.get("qsl") else ""))
     for rid, sched, comp in zip(req.get("reqs", []), req.get("scheduled", []), req.get("computed", [])):
         q = quarantines.get(rid)
-        print(f"  request {rid}: scheduled {sched}, computed {comp}"
+        print(f"  request {rid}: scheduled upper bound {sched}, computed {comp}"
               + (f"; quarantined at output position {q['position']} value {q['value']} row {q['row']} ({q['time']})" if q else ""))
     for rank in sorted(entry["ranks"], key=str):
         items = entry["ranks"][rank]
+        for item in items:
+            if item.get("topk"):
+                report_topk(rank, item, req)
+        items = [item for item in items if not item.get("topk")]
+        if not items:
+            continue
         first = items[0]
         kind = "big" if first.get("big") else "cache write" if first.get("cache") else "non-finite"
         print(f"  rank {rank}: first {kind} {first['slot']} row {first['row']}"

@@ -115,7 +115,7 @@ docker run --rm --gpus all --entrypoint sh -v <checkout>/experiments/2026-12-11-
   spark-ds41f:1209 -c 'cd /tmp && python3 -I /exp/gemmrace/gemm_repeat.py /g/out.json [--repeats 3000 --rows 1000,4096 --noise]'
 ```
 
-The hunt runs RIPAL (realmark `bf2ea3a`, `experiments/2026-12-10-ripal-c4-verification/ripal_arm.py`,
+The hunt runs RIPAL (realmark `bf2ea3a`, `hunt/ripal_arm.py`,
 its default C=1/2/4 schedule at the recipe's temperature, plain model name) in a loop on the watch
 arm, and after each run copies every node's watch file and counts the engine's quarantine lines.
 It ends at six hours, on a cluster request, or after two runs with watch events; it then restores
@@ -325,8 +325,8 @@ quarantine, not investigated further. No quarantine in any run. One watch event,
 
 | | |
 | --- | --- |
-| step | 181,972: 54 rows, three C=4 requests of 18 verify rows each (query starts 0, 18, 36, 54), 77,550, 77,609 and 77,610 tokens computed |
-| row | 52: the third request's 17th row, position 77,626, a draft position |
+| step | 181,972: 54 rows, three C=4 requests (scheduled upper bounds 6, 17, 32, host query starts 0, 18, 36, 54), 77,550, 77,609 and 77,610 tokens computed |
+| row | 52: the third request's draft at zero-based offset 29 or 30 (the first two requests together occupy 22 or 23 rows) |
 | first non-finite | `L20.core` on ranks 1 and 2 (dgx2, dgx3); on ranks 0 and 3 `L20.attn_out`, after the reduction |
 | finite at layer 20 | `pre_res`, `q_lat`, `kv_lat` and `q` on every rank |
 | cache writes | every write into the caches of layers 0 to 20 finite for the whole run; the row's `proj` at layers 21 to 39 non-finite, downstream of the NaN |
@@ -460,10 +460,10 @@ at layer 2 or layer 20, in the core on one or two ranks:
 | step | rows | row (request row) | first non-finite | ranks with `core` first |
 | --- | --- | --- | --- | --- |
 | 24,518 | 24 | 22 (4th request, row 4 of 6) | `L2.core` | 0, 2 |
-| 25,739 | 75 | 42 (3rd request, row 30 of 32) | `L20.core` | 0 |
+| 25,739 | 75 | 42 (3rd request, offset 30 or 31) | `L20.core` | 0 |
 | 26,156 | 35 | 10 (2nd request, row 4 of 6) | `L2.core` | 3 |
-| 48,587 | 36 | 34 (2nd request, row 28 of 32) | `L20.core` | 0, 1 |
-| 53,160 | 46 | 44 (4th request, row 26 of 32) | `L20.core` | 1 |
+| 48,587 | 36 | 34 (2nd request, offset 28 to 30) | `L20.core` | 0, 1 |
+| 53,160 | 46 | 44 (4th request, offset 26 to 30) | `L20.core` | 1 |
 
 Both quarantines are event rows that were kept (steps 24,518 and 26,156); the other three
 were draft rows the verification discarded. Layer 2's caches were written finite every time
@@ -502,8 +502,8 @@ the other poison pieces. Four events in two runs (RIPAL flags 3 and 1), one quar
 | --- | --- | --- | --- | --- |
 | 835 | 32 | 30 (1 request, row 30 of 32) | `L20.core` | 1 |
 | 14,656 | 25 | 17 (1 request of 32 scheduled, row 17) | `L20.core` | 1 |
-| 25,310 | 51 | 43 (3rd request, row 20 of 32) | `L2.core` | 1 |
-| 25,731 | 63 | 36 (2nd request, row 30 of 32) | `L20.core` | 0 |
+| 25,310 | 51 | 43 (3rd request, offset 20 to 24) | `L2.core` | 1 |
+| 25,731 | 63 | 36 (2nd or 3rd request, split unknown) | `L20.core` | 0 |
 
 The rate did not fall, so the aux stream is not needed. The even rows of the first arm were
 chance (rows 17 and 43 here).
@@ -530,15 +530,15 @@ not the rank that selected the event row:
 | 25,731 | 63 | 16 | 36 | 2 | 0 |
 | run 14 (cache hunt) | 54 | 14 | 52 | 3 | 1, 2 |
 
-By chance about 2% (three in four for one rank, one in two for two). The selecting rank reads
-the row from the same gathered buffer, so the received copy on the other ranks differs from
-what was selected. Every captured step (CUDA graphs reach 218 rows) gathers synchronously:
+Six of the seven single-rank starts were opposite the selector on the ring
+(rank difference two modulo four). These are retrospective patterns. The watch measured
+the core output, never the received indices. The rank pattern alone cannot establish
+a bad relay. Every captured step (CUDA graphs reach 218 rows) gathers synchronously:
 `SPRows.gather` calls `tensor_model_parallel_all_gather`, and `CudaCommunicator.all_gather`
 sends a shard within its dispatch limit (here 8 to 20 rows of 2 KiB) through the RoCE
 communicator, SparkNet's one-shot all-gather (`SparknetOneShotAllReduce.all_gather`), not
 NCCL. Not yet explained: every index layer (2, 8, 14, 20, 24, 28, 32, 36) gathers its own
-top-k, but the events start only at layers 2 and 20. The decode metadata those layers build
-comes from the step's inputs for every row on every rank, so it cannot differ by rank.
+top-k, but the events start only at layers 2 and 20. The metadata is built locally on each rank. Its contents at the point of use were not recorded.
 
 A correction to the first arm's reading: `_can_overlap_decode` is given the sequence-parallel
 prefill rows, None in decode, so decode steps of 24 to 64 rows do overlap and run the split
@@ -557,13 +557,50 @@ Both import-checked in the 1209 image (the patched methods resolve to the hook's
 The window moved to them without a restore: `switch-arms.sh` stopped drive3 with SIGKILL
 (its EXIT trap is the restore) during the no-overlap arm's second run, let that run finish,
 flushed and collected it as `finish_arm` does, synced the nodes and started a new drive3 with
-the no-split arm (six runs), then the buffer and KV arms. `switch2.sh` does the same into the
-PyNCCL arm if the no-split arm reaches its sixth run without an event.
+the no-split arm (up to six runs), then the buffer and KV arms. `switch3.sh` replaced
+`switch2.sh`. It would have tried the PyNCCL comparison first, followed by PyNCCL gather,
+if the first five runs had been clean. It exited without switching at 01:31:10 UTC.
+Neither gather arm ran.
 
-(In progress.)
+### No split and separate poison sources
 
-## Conclusion
+Window `dgx1-1797035548` continued on `cbd0ace9d59`. The driver invoked by the switch was
 
-Open. The NaN starts inside layer 20's sparse attention, on some ranks only, from inputs that
-are finite once written and with every cache write finite. The next arm decides between an
-input read before it was ready and bytes read from outside the written cache.
+```sh
+EXP=experiments/2026-12-11-nan-origin
+./drive3.sh dgx1-1797035548 hunt-1209-split2 \
+  "$EXP/tp4-1209-nanwatch-poison-nosplit.json:6:2" \
+  "$EXP/tp4-1209-nanwatch-poison-buffers.json:4:2" \
+  "$EXP/tp4-1209-nanwatch-poison-kv.json:4:2"
+```
+
+The runner in `hunt/ripal_arm.py` matches the DGX copy byte for byte. For each arm use
+`python3 analysis/events.py <arm-directory>` on its collected logs. The copy in
+`~/spark-lab/nan-origin` omits cache-write slots and host query starts. The driver
+counts JSON records across ranks. A dump saves the first hit per slot in 32 steps,
+so several ranks can report the same step and several bad steps can share one dump.
+
+**Row attribution correction.** In 1209, `model_runner.py` constructs
+`query_start_loc_np` from an evenly divided budget. Adaptive verification reallocates
+on the GPU only. The recorded host starts are placeholders and the scheduled counts
+are upper bounds. The row ranges above use those bounds and total live rows. For example,
+at step 181,972 a split of 18/18/18 would exceed the first request's six scheduled rows.
+Use the padded graph size for the selector calculation, independent of request boundaries.
+
+**No split.** Boot 00:53:25 to 00:54:50 UTC. All four engine logs confirm both overlap
+and splitting disabled. Four complete runs through 01:30:58, flags 1, 1, 6, 2.
+Runs 1 and 2 had word flags at C=2 and C=1 respectively with no watch hits.
+Runs 3 and 4 reached the stopping rule. Sixteen rank records cover four distinct
+reported steps and three quarantined requests.
+
+| Run | Step | Live rows | Event row | First core | Ranks | Quarantine output position |
+| --- | ---: | ---: | ---: | --- | --- | ---: |
+| 3 | 27,839 | 32 | 0 | L20 | 3 | 447 |
+| 3 | 27,840 | 32 | 0 | L20 | 3 | same request |
+| 3 | 30,876 | 7 | 0 | L0 | 1, 2, 3 | 240 |
+| 4 | 51,106 | 9 | 6 | L20 | 1, 2 | 116 |
+
+The first cache-write hit in each report is the next layer's projection.
+At step 30,876 there is one request with 91,514 tokens computed. Layer 0 uses
+sliding-window attention without indexed top-k. This rules out the split gather as
+a necessary cause even without relying on the hook switch.
