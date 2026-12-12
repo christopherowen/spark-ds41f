@@ -2,12 +2,28 @@
 
 Post-`spark-ds41f-1209` candidate built from release commit `5a108e99bce`.
 
+### Revisions 16 and 17
+
+The standard profiles use r17. Prompt scores exclude speculative decode
+rows, even when a one-token prefill shares the same step. Echo and
+explicit prompt logprobs respect chunk boundaries and the requested
+start. An incomplete native DSML argument now fails that request
+before the parser can report a successful call with a missing parameter.
+Discard streamed fragments when the request ends in an error. Validate
+parsed arguments against the tool schema.
+
+Ring image distribution uses the verified head copy for a bulk-transfer
+alias on a link the builder lacks. The [r16 and r17 verification record](../../2026-12-12-c82-r16/README.md)
+covers the incident reproductions, mixed service, probability controls,
+long-context tasks and the host/device threshold split. Precision and
+row-tracing probes have no mounts or callbacks in regular service.
+
 ### Revision 15
 
 Numerical failures carry a per-incident identifier from EngineCore to the
 client. Compiler failures identify the failing specialization. Failed
 commands and stopped ranks include details for [reporting a failure](../../../docs/model-watch.md#reporting-a-failure).
-All normal profiles use the same r15 package. The service loads no release
+All normal profiles used the same r15 package. The service loads no release
 probe and generates incident metadata only on the fault path.
 See the [r15 checks](../../2026-12-12-c82-r15/README.md).
 

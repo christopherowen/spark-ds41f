@@ -40,8 +40,10 @@ describes the intended deployment. Check `bin/spark status` for the actual
 stopped image ID, exit code, OOM flag, finish time and guard state.
 For a failed launch, include the affected rank and the first redacted error.
 The rank reports list fixed signatures found in each log. A match can be a
-secondary symptom. A compiler failure can also include a key, target, job
-index and worker count in the private log.
+secondary symptom. If a launch fails while setting dynamic shared memory,
+include `dynamic_shared_bytes` and `kernel` when present. The byte count
+is the requested size. A compiler failure can also include a key, target,
+job index and worker count in the private log.
 
 Keep raw logs, tracebacks, command lines, node maps and environment
 variables private. They can contain credentials, prompts, outputs, request
