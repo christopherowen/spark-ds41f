@@ -45,6 +45,13 @@ def digest(ids):
     return hashlib.sha256(json.dumps(ids, separators=(",", ":")).encode()).hexdigest()
 
 
+def lengths(limit):
+    """Visible tokens either side of each power of two, reserving one output."""
+    require(limit in (262144, 1048576), f"unqualified context limit {limit}")
+    return [n + offset for n in (32768, 65536, 131072, 262144, 524288, 1048576)
+            for offset in (-1, 0, 1) if n + offset < limit]
+
+
 def read(path):
     return json.loads(path.read_bytes())
 
@@ -105,8 +112,11 @@ def completion_score(name, ids, result, *, position=None):
     ranked = {entry["rank"]: (int(token), entry["logprob"]) for token, entry in row.items()}
     require(len(ranked) == len(row) and 1 in ranked and 2 in ranked,
             f"{name}: prompt scores missing distinct ranks 1 and 2")
-    return score(dict(target_lp=row[str(ids[pos])]["logprob"], top_id=ranked[1][0],
-                      top_lp=ranked[1][1], second_lp=ranked[2][1]), name)
+    result = score(dict(target_lp=row[str(ids[pos])]["logprob"], top_id=ranked[1][0],
+                        top_lp=ranked[1][1], second_lp=ranked[2][1]), name)
+    require(result["top_id"] == ids[pos] or result["target_lp"] <= result["second_lp"],
+            f"{name}: inconsistent target rank at {pos}")
+    return result
 
 
 def capture(cases, source, evaluate):
@@ -167,32 +177,40 @@ def changed(checks):
     )
 
 
-def served(cases, profile):
-    # Live measurements are explicit and use the same Sonar pin as the original replay.
+def configuration(profile):
     root = Path(__file__).resolve().parents[2]
     sys.path[:0] = [str(root), str(root / "experiments/2026-12-12-c82-r14")]
-    from spark_ds41f.config import cluster_recipe, read_cluster
-    import study
+    from spark_ds41f.config import cluster_recipe, read_cluster, topology
     cfg = read_cluster(str(profile))
     snapshot = cluster_recipe.model_snapshot(cfg)
     require(Path(snapshot).name == REVISION, "serving checkpoint differs from 1017")
+    return dict(image=cfg["container"]["image"],
+                max_model_len=int(topology.argument(cfg, "--max-model-len")),
+                profile_sha256=hashlib.sha256(json.dumps(cfg, sort_keys=True).encode()).hexdigest(),
+                commit=subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True).strip())
+
+
+def live_post(profile):
+    # Live measurements use the same Sonar pin as the original replay.
+    import study
     subprocess.run(["bin/spark", "--cluster-config", str(profile), "doctor", "--live"],
                    check=True, stdout=sys.stderr)
     sonar = study.client()
+    return lambda body: sonar._post(study.URL + "/v1/completions", body, 900)
+
+
+def served(cases, profile):
+    metadata = configuration(profile)
+    post = live_post(profile)
     controls = {}
 
     def evaluate(name, ids):
-        row, controls[name] = position_checks(
-            name, ids, lambda body: sonar._post(study.URL + "/v1/completions", body, 900))
+        row, controls[name] = position_checks(name, ids, post)
         return row
 
     record = capture(cases, "served", evaluate)
     record["controls"] = controls
-    record["image"] = cfg["container"]["image"]
-    # Several diagnostic overlays use one image. Preserve the resolved recipe
-    # identity without including any site settings in the report.
-    record["profile_sha256"] = hashlib.sha256(json.dumps(cfg, sort_keys=True).encode()).hexdigest()
-    record["commit"] = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True).strip()
+    record.update(metadata)
     return record
 
 

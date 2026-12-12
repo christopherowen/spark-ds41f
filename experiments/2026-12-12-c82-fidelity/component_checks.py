@@ -96,7 +96,7 @@ def route(logits, bias):
     return scores, picked, 1.5 * (weight / (weight.sum(-1, keepdim=True) + 1e-20))
 
 
-def moe(checkpoint, x):
+def router(checkpoint, x):
     gate = checkpoint.get("layers.0.ffn.gate.weight").float()
     bias = checkpoint.get("layers.0.ffn.gate.bias").float()
     logits = x @ gate.T
@@ -108,6 +108,11 @@ def moe(checkpoint, x):
                     gate_bf16=selections(scores, route(bf(logits), bias)[0], 6),
                     no_bias_control=selections(scores, route(logits, 0.)[0], 6),
                     min_sixth_seventh_gap=float((values[:, 5] - values[:, 6]).min()))
+    return controls, ids, weights
+
+
+def moe(checkpoint, x):
+    controls, ids, weights = router(checkpoint, x)
     q = mxfp8(x)
     shape = (*ids.shape, x.shape[-1])
     full, unrounded, split, partial = [torch.empty(shape) for _ in range(4)]
@@ -152,7 +157,7 @@ def block_mask(scores):
     return keep.repeat_interleave(8, dim=-1)[:, :width]
 
 
-def attention(checkpoint, x):
+def attention(checkpoint, x, positions):
     # Fixed, exactly representable E2M1 queries and keys. Both layouts start
     # with the same per-head BF16 contributions. Only the sum grouping changes.
     rng = torch.Generator().manual_seed(1017)
@@ -163,17 +168,25 @@ def attention(checkpoint, x):
     def heads(layer):
         w = checkpoint.get(f"layers.{layer}.attn.indexer.weights_proj.weight")
         weights = bf(x @ w.float().T) / 64
-        q, k = inputs(32, 128), inputs(16393, 128)
-        dots = bf(q @ k.T).relu()
-        contributions = bf(weights.T.unsqueeze(-1) * dots.unsqueeze(1))
-        all_heads = bf(ordered_sum(contributions))
-        groups = [bf(ordered_sum(c)) for c in contributions.chunk(4)]
-        return all_heads, bf(ordered_sum(groups))
+        q = inputs(32, 128)
+        # Bound key and per-head storage even at one million positions.
+        width = max(positions)
+        full = torch.empty(len(x), width)
+        grouped = torch.empty_like(full)
+        for start in range(0, width, 16393):
+            part = slice(start, min(start + 16393, width))
+            k = inputs(part.stop - start, 128)
+            dots = bf(q @ k.T).relu()
+            contributions = bf(weights.T.unsqueeze(-1) * dots.unsqueeze(1))
+            full[:, part] = bf(ordered_sum(contributions))
+            groups = [bf(ordered_sum(c)) for c in contributions.chunk(4)]
+            grouped[:, part] = bf(ordered_sum(groups))
+        return full, grouped
 
     source, grouped_source = heads(20)
     consumer, grouped_consumer = heads(24)
     result = {}
-    for pos in (512, 513, 16384, 16385, 16392, 16393):
+    for pos in positions:
         a, b = source[:, :pos], grouped_source[:, :pos]
         domain, alternative = block_mask(a), block_mask(b)
         for mask in (domain, alternative):
@@ -240,10 +253,21 @@ def main():
     # Use the embedding of the final *visible* token as a controlled stimulus.
     # This is not the model's hidden state and includes no target token.
     rows = [packet[name][-2] for name in fidelity.SITES]
-    x = w.get("embed.weight", rows).float()
-    x = bf(x * torch.rsqrt(x.square().mean(-1, keepdim=True) + 1e-20))
+
+    def normalized(tokens):
+        x = w.get("embed.weight", tokens).float()
+        return bf(x * torch.rsqrt(x.square().mean(-1, keepdim=True) + 1e-20))
+
+    x = normalized(rows)
+    sample = list(dict.fromkeys(t for ids in packet.values() for t in ids[:-1]))[:1024]
+    fidelity.require(len(sample) == 1024, "insufficient unique gate inputs")
+    # Keep one query fixed across the full ladder. Include the last storage
+    # slot too, which would leave no room for an API completion.
+    long_positions = sorted(set(fidelity.lengths(1048576)) | {1048576})
     report = dict(revision=fidelity.REVISION, rows=len(rows), distinct_inputs=len(set(rows)),
-                  moe=moe(w, x), attention=attention(w, x))
+                  moe=moe(w, x), gate_sample=router(w, normalized(sample))[0],
+                  attention=attention(w, x, (512, 513, 16384, 16385, 16392, 16393)),
+                  long_attention=attention(w, x[:1], long_positions))
     print(json.dumps(report, allow_nan=False, sort_keys=True))
 
 
