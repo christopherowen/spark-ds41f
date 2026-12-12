@@ -2,10 +2,12 @@
 import io
 import json
 from pathlib import Path
+import sys
 import tempfile
 import unittest
 from unittest import mock
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from spark_ds41f import model_watch as monitor
 from spark_ds41f import model_recovery as recovery
 from spark_ds41f import lab, cluster
@@ -110,3 +112,7 @@ class RecoveryTests(unittest.TestCase):
             recovery.recover(True)
         self.assertTrue(lab.HOLD.exists())
         self.assertEqual(self.cli.call_count, 3)
+
+
+if __name__ == "__main__":
+    unittest.main()
