@@ -14,6 +14,8 @@ import tempfile
 import threading
 
 PINS = {
+    "model/glp.py": "17e6b20a33351fc0267e2fea2a516a4d439d5a1bac99260d93302861c6c3510a",
+    "tilelang/glp.py": "c289776ee3aed17e4a82aadae6732f8307ba47694eed1dea64fffe0ad6e1c364",
     "model/attention.py": "b45cbd8a15557515f18943178c38e29db708471a202b9187983c70dec9b8402e",
     "model/compressor.py": "c91b1288551f9f8a376d3e1aec43d24675f6b9301b7d89fd9ce2d1625c16bb3a",
     "model/model.py": "1c3f0e4e2352bcac0dd449aca47ae4c4f427b23706ad28fdf9619493ceb170ce",
@@ -64,6 +66,24 @@ def compressor(text):
 def compression(text):
     text = change(text, "T.float32 if ratio == 2 else T.bfloat16", "T.float32")
     return change(text, "T.float32, T.Cast(T.bfloat16, pooled)", "T.float32, pooled")
+
+
+def steering(text):
+    # Both steering kernels are captured even for ordinary, unmarked
+    # rows. Their sublayer writes must agree with the mHC inputs.
+    text = change(text, "parts: T.Tensor((world, tokens, hidden), T.bfloat16)",
+                  "parts: T.Tensor((world, tokens, hidden), T.float32)")
+    text = change(text, "pv = T.alloc_local((world * vec,), T.bfloat16)",
+                  "pv = T.alloc_local((world * vec,), T.float32)")
+    text = change(text, "xs[v] = T.Cast(T.float32, T.Cast(T.bfloat16, xs[v]))",
+                  "# Already summed in FP32.")
+    before, write = text.split("def glp_steer_write_kernel(", 1)
+    return before + "def glp_steer_write_kernel(" + change(write, "T.bfloat16", "T.float32")
+
+
+def steering_inputs(text):
+    text = change(text, "parts.dtype != torch.bfloat16", "parts.dtype != torch.float32")
+    return change(text, "BF16 writes with a mark per row", "FP32 writes with a mark per row")
 
 
 def mhc(text):
@@ -206,6 +226,8 @@ def edits(arm):
         ops["tilelang/router.py"] = router
     if arm == "after":
         ops.update({
+            "model/glp.py": steering_inputs,
+            "tilelang/glp.py": steering,
             "model/attention.py": attention,
             "model/compressor.py": compressor,
             "tilelang/compress.py": compression,

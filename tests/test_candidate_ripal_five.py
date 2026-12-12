@@ -25,6 +25,11 @@ class JointRounding(unittest.TestCase):
                 self.assertNotIn("all_reduce(out).bfloat16()", files["spark_projection_check.py"])
                 self.assertNotIn("T.Cast(T.bfloat16, pooled)", files["tilelang/compress.py"])
                 self.assertIn("self.weights_proj.out_dtype = torch.float32", files["model/attention.py"])
+                self.assertIn("parts.dtype != torch.float32", files["model/glp.py"])
+                steer = files["tilelang/glp.py"]
+                self.assertEqual(steer.count("parts: T.Tensor((world, tokens, hidden), T.float32)"), 2)
+                self.assertIn("residual: T.Tensor((tokens, hc_mult, hidden), T.bfloat16)", steer)
+                self.assertEqual(steer.count("if rows[t] == 0:"), 2)
                 mhc = files["tilelang/mhc.py"]
                 self.assertIn("av[v] = T.Cast(T.float32, xv[v])", mhc)
                 self.assertIn("red[0] += col[v] * col[v]", mhc)
