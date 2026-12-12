@@ -11,9 +11,16 @@ def compare(streams):
     groups = Counter()
     arm = None
     for step, lines in enumerate(zip_longest(*streams), 1):
-        if None in lines or len(set(lines)) != 1:
-            raise ValueError(f"TP mismatch or incomplete trace at step {step}")
-        row = json.loads(lines[0])
+        if None in lines:
+            raise ValueError(f"Incomplete trace at step {step}")
+        rows = [json.loads(line) for line in lines]
+        if [r.pop("rank") for r in rows] != [0, 1, 2]:
+            raise ValueError(f"Expected ordered TP ranks 0,1,2 at step {step}")
+        row = rows[0]
+        if any(other != row for other in rows[1:]):
+            raise ValueError(f"TP mismatch at step {step}")
+        if len(row["admitted"]) != row["n"]:
+            raise ValueError(f"Incorrect number of requests at step {step}")
         arm = arm or row["arm"]
         if row["step"] != step or row["arm"] != arm:
             raise ValueError(f"Unexpected step or arm at {step}")

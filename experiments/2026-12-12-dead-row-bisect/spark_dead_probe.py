@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import sys
 import textwrap
+import time
 
 ARMS = {"both": (True, True), "host": (True, False),
         "device": (False, True), "neither": (False, False)}
@@ -68,13 +69,14 @@ def record(runner, batch, output, counts):
     for i, count in enumerate(rows[3]):
         digest.update(tokens[i, :count].numpy().tobytes())
     if not hasattr(runner, "_probe_out"):
-        rank = torch.distributed.get_rank()
+        runner._probe_rank = torch.distributed.get_rank()
         directory = Path("/cache/dead-row") / os.environ["SPARK_DEAD_ARM"]
         directory.mkdir(parents=True, exist_ok=True)
-        runner._probe_out = (directory / f"rank{rank}-{os.getpid()}.jsonl").open("x", buffering=1)
+        name = f"rank{runner._probe_rank}-{time.time_ns()}.jsonl"
+        runner._probe_out = (directory / name).open("x", buffering=1)
         runner._probe_step = 0
     runner._probe_step += 1
-    line = dict(step=runner._probe_step, arm=os.environ["SPARK_DEAD_ARM"],
+    line = dict(rank=runner._probe_rank, step=runner._probe_step, arm=os.environ["SPARK_DEAD_ARM"],
                 path=runner._probe_path, n=n, prefill=bool(batch.has_prefill),
                 tau=getattr(runner.adaptive_verification, "probe_tau", None),
                 cut=cut is not None, digest=digest.hexdigest(),

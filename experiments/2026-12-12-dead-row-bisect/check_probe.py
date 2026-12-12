@@ -15,10 +15,10 @@ assert AdaptiveVerificationManager.get_num_tokens.__code__.co_filename == "<host
 assert os.environ["SPARK_DEAD_ARM"] == "device"
 
 
-def trace(token):
+def trace(rank, token):
     trace = StringIO()
     runner = NS(
-        _probe_out=trace, _probe_step=0, _probe_path="_verify_from_shards",
+        _probe_rank=rank, _probe_out=trace, _probe_step=0, _probe_path="_verify_from_shards",
         _dead_row_cut=torch.tensor([1, 0]),
         adaptive_verification=NS(probe_tau=.2),
         copy_drafter=NS(int_state=torch.tensor([[0, 0], [1, 3]])),
@@ -33,13 +33,13 @@ def trace(token):
     return trace.getvalue()
 
 
-line = trace(9)
-_, totals, _ = compare([[line]] * 3)
+lines = [[trace(i, 9)] for i in range(3)]
+_, totals, _ = compare(lines)
 assert totals["admitted"] == 4 and totals["pruned"] == 3
 assert totals["committed"] == 3 and totals["copy_accepted"] == 1
-for different in ([], [trace(8)]):
+for different in ([], [trace(2, 8)], lines[0]):
     try:
-        compare([[line], [line], different])
+        compare([*lines[:2], different])
     except ValueError:
         pass
     else:
