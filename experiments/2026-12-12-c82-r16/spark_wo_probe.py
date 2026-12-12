@@ -3,6 +3,7 @@ import hashlib
 import os
 from pathlib import Path
 import sys
+import textwrap
 import spark_arithmetic_probe as probe
 
 GEMM = "spark_ds41.tilelang.gemm"
@@ -30,17 +31,32 @@ def edits(name, raw):
     start = raw.index("                # WO-A's input, staged")
     end = raw.index("                        T.reduce_absmax(X", start)
     old = raw[start:end]
-    widen = old.replace("Q_shared", "wo_acc").replace("T.bfloat16, T.ieee_fmaf", "T.float32, T.ieee_fmaf")
+    # Keep the original attention tile and reduction order. Only stage
+    # the independent heads consumed by one output quantization iteration.
+    # A full 16-head FP32 temporary took 103744 B including the other
+    # shared buffers, above the SM121 launch limit.
+    rotate = old[old.index("                for h, i in T.Parallel(block_H, half_rope)"):
+                 old.index("                for h_step in T.serial")]
+    rotate = (rotate.replace("block_H, half_rope", "h_chunk, half_rope")
+              .replace("h0 + h < heads", "h0 + h_base + h < heads")
+              .replace("T.bfloat16, T.ieee_fmaf", "T.float32, T.ieee_fmaf")
+              .replace("Q_shared", "wo_acc"))
+    convert = old[old.index("                        for r, e in T.Parallel"):]
+    convert = convert.replace("Q_shared", "wo_acc").replace("h_base + r //", "r //")
+    widen = """                for h_step in T.serial(block_H // h_chunk):
+                    h_base = h_step * h_chunk
+                    if h0 + h_base < heads:
+                        T.sync_threads()
+                        for h, d in T.Parallel(block_H, D):
+                            if h // h_chunk == h_step:
+                                wo_acc[h % h_chunk, d] = T.fmul(acc_o[h, d], L[h])
+                        T.sync_threads()
+""" + textwrap.indent(rotate, "        ") + convert
     helper = raw[raw.index("def wo_input("):raw.index("    _reference_roundtrip(O_shared,")]
     return [
-        # A full 32-head FP32 staging tile pushed the installed extend
-        # kernel to 103744 B on SM121. Halving independent heads per CTA
-        # keeps block_I and segment_chunks (the summation order) fixed.
-        ('                "extend",\n                block_H=block_H,\n                threads=threads,',
-         '                "extend",\n                block_H=16,\n                threads=min(128, threads),'),
         ("            acc_o = T.alloc_fragment([block_H, D], accum_dtype)",
          "            acc_o = T.alloc_fragment([block_H, D], accum_dtype)\n"
-         "            wo_acc = T.alloc_shared([block_H, D], accum_dtype)"),
+         "            wo_acc = T.alloc_shared([h_chunk, D], accum_dtype)"),
         (old, widen),
         ("O_shared = T.alloc_shared([1, D], dtype)", "O_shared = T.alloc_shared([1, D], accum_dtype)"),
         (helper, helper.replace("T.bfloat16, T.ieee_fmaf", "T.float32, T.ieee_fmaf")),
