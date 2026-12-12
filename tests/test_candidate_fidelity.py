@@ -58,8 +58,10 @@ class HostedReference(unittest.TestCase):
             return dict(model=body["model"], usage=dict(prompt_tokens=30, completion_tokens=2,
                                                       total_tokens=32),
                         choices=[dict(finish_reason="stop", message=dict(content="1517"),
-                                      logprobs=dict(content=[dict(token="15", logprob=-.2),
-                                                             dict(token="17", logprob=-.3)]))])
+                                      logprobs=dict(content=[
+                                          dict(token=t, logprob=-.2,
+                                               top_logprobs=[dict(token=t, logprob=-.2)])
+                                          for t in ("15", "17")]))])
 
         with tempfile.TemporaryDirectory() as d, patch.object(sys, "stdout", io.StringIO()):
             left, right = Path(d) / "local", Path(d) / "official"
@@ -78,6 +80,15 @@ class HostedReference(unittest.TestCase):
             output.write_text(hosted.json.dumps(row))
             self.assertEqual(hosted.compare(left, right), 1)
             data = answer({"model": hosted.REMOTE})
+            tokens = data["choices"][0]["logprobs"]["content"]
+            tokens.append(dict(token="<｜end▁of▁sentence｜>"))
+            data["usage"].update(completion_tokens=3, total_tokens=33)
+            parsed = hosted.record("plain", hosted.QUESTION, hosted.REMOTE, data)
+            self.assertEqual(len(parsed["rows"]), 2)
+            self.assertEqual(parsed["output_tokens"], 3)
+            tokens[-1]["token"] = "stray"
+            with self.assertRaisesRegex(hosted.Invalid, "misaligned"):
+                hosted.record("plain", hosted.QUESTION, hosted.REMOTE, data)
             data["usage"]["completion_tokens"] = 100
             with self.assertRaisesRegex(hosted.Invalid, "usage outside"):
                 hosted.record("plain", hosted.QUESTION, hosted.REMOTE, data)

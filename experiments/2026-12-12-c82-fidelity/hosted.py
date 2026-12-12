@@ -117,13 +117,20 @@ def record(name, prompt, model, reply):
             f"{name}: expected a complete non-thinking answer")
     answer = message["content"]
     tokens = choice["logprobs"]["content"]
+    # The local chat API scores the terminal EOS but omits it from text.
+    # Compare visible tokens only. Keep the billed output count unchanged.
+    if tokens and tokens[-1]["token"] == "<｜end▁of▁sentence｜>":
+        tokens = tokens[:-1]
     require(tokens and "".join(t["token"] for t in tokens) == answer,
             f"{name}: missing or misaligned generated scores")
     rows = []
     for i, t in enumerate(tokens):
         lp = t["logprob"]
         require(math.isfinite(lp) and -9999 < lp <= 0, f"{name}: invalid score at {i}")
-        rows.append(dict(token=digest(t["token"]), lp=lp))
+        top = {digest(item["token"]): item["logprob"] for item in t["top_logprobs"]}
+        require(top and all(math.isfinite(v) and -9999 < v <= 0 for v in top.values()),
+                f"{name}: invalid alternative scores at {i}")
+        rows.append(dict(token=digest(t["token"]), lp=lp, top=top))
     return dict(name=name, input_sha256=digest(prompt), prompt_tokens=n, output_tokens=m,
                 model=model, correct=answer.strip() == "1517", answer_sha256=digest(answer),
                 rows=rows)
@@ -137,6 +144,8 @@ def collect(directory, model, post, config):
         try:
             data = record(name, prompt, model, post(body(prompt, model)))
         except Invalid as exc:
+            if str(exc).startswith(name + ":"):
+                raise
             raise Invalid(f"{name}: {exc}") from exc
         except Exception as exc:
             raise Invalid(f"{name}: {type(exc).__name__}, inspect connection or response schema") from exc
@@ -162,15 +171,21 @@ def compare(left, right):
         aligned = a["prompt_tokens"] == b["prompt_tokens"]
         same = a["answer_sha256"] == b["answer_sha256"]
         deltas = []
+        alternatives = []
         if aligned:
             for x, y in zip(a["rows"], b["rows"]):
+                # The distributions at the first differing choice still have
+                # the same preceding output. Never compare beyond that point.
+                alternatives.extend(abs(x["top"][k] - y["top"][k])
+                                    for k in x["top"].keys() & y["top"].keys())
                 if x["token"] != y["token"]:
                     break
                 deltas.append(abs(x["lp"] - y["lp"]))
         identical = same and aligned and a["rows"] == b["rows"]
         print(name, "local/hosted correct", a["correct"], b["correct"], "same answer", same,
               "same input length", aligned, "common scored tokens", len(deltas),
-              "peak difference", max(deltas, default=None))
+              "peak difference", max(deltas, default=None), "common alternatives", len(alternatives),
+              "peak alternative difference", max(alternatives, default=None))
         mismatches += not (identical and a["correct"] and b["correct"])
     return int(bool(mismatches))
 
