@@ -18,18 +18,49 @@ if TYPE_CHECKING:
     from .sp_prefill import SPRows
     from .sparse_mla import DeepseekV41Metadata
 
+# Graph dispatch and prompt replay are independent contracts. In particular,
+# raising the replay budget must not change which queries can use a graph.
 CED_CUDAGRAPH_QUERY_LEN = 128
-CED_WINDOW = max(
-    CED_CUDAGRAPH_QUERY_LEN,
-    int(os.environ.get("VLLM_DS41_CED_REPLAY_WINDOW", "128")),
-)
+MIN_PROMPT_REPLAY_TOKENS = 128
 
 
-def loop_ced_window() -> int:
-    raw = os.environ.get("VLLM_DS41_LOOP_CED_REPLAY_WINDOW", "").strip()
-    if not raw:
-        return CED_WINDOW
-    return max(CED_WINDOW, int(raw))
+@dataclass(frozen=True, slots=True)
+class PromptReplay:
+    """Prompt tokens the decoder needs to rebuild before generation."""
+
+    standard_tokens: int
+    loop_tokens: int
+
+    @property
+    def prefix_reserve(self) -> int:
+        # Prefix lookup has one cap for all requests, including drafts.
+        return max(self.standard_tokens, self.loop_tokens)
+
+    @classmethod
+    def from_environment(cls) -> PromptReplay:
+        def tokens(name: str, default: int, *, optional: bool = False) -> int:
+            raw = os.environ.get(name, str(default)).strip()
+            if optional and not raw:
+                return default
+            try:
+                value = int(raw)
+            except ValueError:
+                value = -1
+            if not raw.isascii() or not raw.isdecimal() or value < 0:
+                raise ValueError(f"{name}={raw!r} must be a decimal token count")
+            return value
+
+        standard = tokens("VLLM_DS41_CED_REPLAY_WINDOW", MIN_PROMPT_REPLAY_TOKENS)
+        if standard < MIN_PROMPT_REPLAY_TOKENS:
+            raise ValueError(
+                f"VLLM_DS41_CED_REPLAY_WINDOW={standard} leaves too little "
+                f"prompt history, expected at least {MIN_PROMPT_REPLAY_TOKENS} tokens"
+            )
+        loop = tokens("VLLM_DS41_LOOP_CED_REPLAY_WINDOW", standard, optional=True)
+        return cls(standard, max(standard, loop))
+
+
+PROMPT_REPLAY = PromptReplay.from_environment()
 
 
 # The kept-row limit of a request that keeps every row (prompt logprobs, capture).
@@ -114,7 +145,7 @@ def plan_ced(
     limits=None,
     req_windows=None,
 ) -> CEDPlan | None:
-    """The CPU bounds of a step's decoder rows: each request's last ``CED_WINDOW``
+    """The CPU bounds of a step's decoder rows: each request's last replay window of
     rows (or its per-request ``req_windows[i]``), or every row where ``keep_full``.
     ``limits`` (``replay_rows``) lowers a request's kept rows further, or expands
     them while recovering accepted outputs after preemption. None when every
@@ -126,7 +157,7 @@ def plan_ced(
         else min(
             int(q),
             max(
-                CED_WINDOW if req_windows is None else int(req_windows[i]),
+                PROMPT_REPLAY.standard_tokens if req_windows is None else int(req_windows[i]),
                 int(limits[i]) if limits is not None else 0,
             ),
         )
@@ -159,9 +190,9 @@ def replay_rows(
 ) -> tuple[list[int], list[int]]:
     """Each request's replay floor and kept-row limit, anchored at its prompt end.
 
-    The decoder replays the last ``CED_WINDOW`` tokens of the prompt (the V4.1
-    paper's bounded replay): a prefilling request's floor is ``prefill_len -
-    CED_WINDOW``, or its prefix start where that is later (the decoder has no rows
+    The decoder replays the configured tail of the prompt. A prefilling
+    request starts replay at the prompt end minus its replay length, or
+    its prefix start where that is later (the decoder has no rows
     before it), and every chunk of the prompt keeps exactly its rows from the floor
     on. A chunk that ends at or before the floor keeps one row, its last, whose
     logits the runner discards (a chunked prefill samples no token); the requests
@@ -173,7 +204,7 @@ def replay_rows(
     recovery to the final window would change the earlier rows that deeper
     decoder layers consume.
 
-    A decoding request keeps up to ``CED_WINDOW`` rows from its prefix start: its
+    A decoding request keeps up to one replay window of rows from its prefix start: its
     rows lie past the prompt's floor, whose window no longer reaches it. A
     ``keep_full`` request (prompt logprobs) keeps every row from its prefix start.
     """
@@ -183,7 +214,7 @@ def replay_rows(
     ):
         start, total, prefix = int(start), int(total), int(prefix)
         prompt_end = total if prompt_lens is None else int(prompt_lens[i])
-        win = CED_WINDOW if req_windows is None else int(req_windows[i])
+        win = PROMPT_REPLAY.standard_tokens if req_windows is None else int(req_windows[i])
         if full:
             floors.append(prefix)
             limits.append(KEEP_ALL)
@@ -336,7 +367,7 @@ class CEDState:
                 KEEP_ALL
                 if full
                 else (
-                    (CED_WINDOW if req_windows is None else int(req_windows[i]))
+                    (PROMPT_REPLAY.standard_tokens if req_windows is None else int(req_windows[i]))
                     if limits is None
                     else limits[i]
                 )

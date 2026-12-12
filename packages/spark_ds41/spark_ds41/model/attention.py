@@ -36,8 +36,7 @@ from vllm.model_executor.layers.linear import (
 from vllm.model_executor.parameter import BlockQuantScaleParameter
 from vllm.model_executor.utils import set_weight_attrs
 from spark_ds41.direct_io.weight_transfer import copy_weight
-from spark_ds41.model import kernels, l2_prefetch, sp_prefill
-from spark_ds41.model.ced import ced_decoder_start, loop_ced_window
+from spark_ds41.model import ced, kernels, l2_prefetch, sp_prefill
 from spark_ds41.model.compressor import DeepseekCompressor
 from spark_ds41.model.quant_config import Block32FP8LinearMethod
 from spark_ds41.model.sparse_mla import (
@@ -147,7 +146,7 @@ class _Cache(nn.Module, AttentionLayerBase):
             uses_only_written_slots=True,
         )
         if self.kind == "swa":
-            boundary = ced_decoder_start(config.model_config.hf_config)
+            boundary = ced.ced_decoder_start(config.model_config.hf_config)
             layer_id = int(re.search(r"layers\.(\d+)", self.prefix).group(1))
             bounded_replay = self.draft or (
                 boundary is not None and layer_id >= boundary
@@ -166,7 +165,7 @@ class _Cache(nn.Module, AttentionLayerBase):
                 sliding_window=self.window,
                 extra_retained_tokens=int(self.draft),
                 bounded_replay=True,
-                replay_tokens=loop_ced_window(),
+                replay_tokens=ced.PROMPT_REPLAY.prefix_reserve,
             )
         return FullAttentionManager.layer_config(MLAAttentionSpec(**common))
 
@@ -504,7 +503,7 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
             and spec is not None
             and spec.use_dspark()
         )
-        boundary = ced_decoder_start(hf)
+        boundary = ced.ced_decoder_start(hf)
         self.is_ced_decoder = (
             not self.is_draft and boundary is not None and self.layer_id >= boundary
         )

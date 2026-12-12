@@ -11,12 +11,11 @@ from vllm.compilation.breakable_cudagraph import is_breakable_cudagraph_enabled
 from vllm.config import VllmConfig, get_layers_from_vllm_config
 from vllm.config.compilation import CUDAGraphMode
 from vllm.logger import init_logger
+from spark_ds41.model import ced
 from spark_ds41.model.ced import (
     CED_CUDAGRAPH_QUERY_LEN,
-    CED_WINDOW,
     CEDState,
     ced_decoder_start,
-    loop_ced_window,
     replay_rows,
 )
 
@@ -66,60 +65,34 @@ class DeepseekV41ModelState(DefaultModelState):
         self._ced_prefix_start: dict[str, int] = {}
         self._ced_recovery_prompt_end: dict[str, int] = {}
         self._ced_batch: InputBatch | None = None
-        self._loop_ced_window: int = loop_ced_window()
         self.max_cudagraph_query_len: int | None = None
         if ced_decoder_start(self.model_config.hf_config) is not None:
-            cg_compact_max = min(
-                self.max_num_tokens, self.max_num_reqs * CED_CUDAGRAPH_QUERY_LEN
-            )
-            compact_max = min(self.max_num_tokens, self.max_num_reqs * CED_WINDOW)
-            loop_compact_max = min(
-                self.max_num_tokens, self.max_num_reqs * self._loop_ced_window
-            )
-            # Compaction changes the model's optional-input branch; FULL graphs
-            # remain valid for every short/varlen decode split, never long chunks
-            # or a short chunk that compacts (compacts_short_queries).
+            replay = ced.PROMPT_REPLAY
             self.max_cudagraph_query_len = CED_CUDAGRAPH_QUERY_LEN
             logger.info(
-                "CED replay window=%d, max_cudagraph_query_len=%d",
-                CED_WINDOW,
+                "CED prompt replay tokens=%d, loop tokens=%d, prefix reserve=%d, "
+                "max_cudagraph_query_len=%d",
+                replay.standard_tokens,
+                replay.loop_tokens,
+                replay.prefix_reserve,
                 self.max_cudagraph_query_len,
             )
-            capacities = tuple(
-                sorted(
-                    {
-                        self.max_num_tokens,
-                        cg_compact_max,
-                        compact_max,
-                        *range(
-                            CED_CUDAGRAPH_QUERY_LEN,
-                            cg_compact_max + 1,
-                            CED_CUDAGRAPH_QUERY_LEN,
-                        ),
-                        *range(CED_WINDOW, compact_max + 1, CED_WINDOW),
-                        *(
-                            (
-                                loop_compact_max,
-                                *range(
-                                    self._loop_ced_window,
-                                    loop_compact_max + 1,
-                                    self._loop_ced_window,
-                                ),
-                            )
-                            if self._loop_ced_window > CED_WINDOW
-                            else ()
-                        ),
-                        *(
-                            size
-                            for size in (
-                                vllm_config.compilation_config.cudagraph_capture_sizes
-                                or ()
-                            )
-                            if 0 < size <= self.max_num_tokens
-                        ),
-                    }
-                )
+            # Every graph and prompt mode needs a capacity for each request
+            # count, capped at the scheduler's total token budget.
+            sizes = {self.max_num_tokens}
+            for rows in {
+                self.max_cudagraph_query_len,
+                replay.standard_tokens,
+                replay.loop_tokens,
+            }:
+                upper = min(self.max_num_tokens, self.max_num_reqs * rows)
+                sizes.add(upper)
+                sizes.update(range(rows, upper + 1, rows))
+            sizes.update(
+                n for n in (vllm_config.compilation_config.cudagraph_capture_sizes or ())
+                if 0 < n <= self.max_num_tokens
             )
+            capacities = tuple(sorted(sizes))
             self.ced_state = CEDState(
                 self.max_num_reqs, self.max_num_tokens, capacities, device
             )
@@ -351,13 +324,13 @@ class DeepseekV41ModelState(DefaultModelState):
 
     def compacts_short_queries(self, batch) -> bool:
         """Whether CED compacts a request whose chunk fits the graphs' query bound
-        (``max_cudagraph_query_len``): a prefill chunk of at most ``CED_WINDOW`` rows
+        (``max_cudagraph_query_len``): a prefill chunk of at most that many rows
         that keeps fewer, such as the first chunk after a prefix hit just before a
         chunk boundary. A compacted step runs eagerly; ``batch`` is the runner's
         request state before dispatch."""
         if self.ced_state is None or batch is None or not batch.has_prefill:
             return False
-        keep_full, _, limits = self._ced_rows(batch)
+        keep_full, _, limits, _ = self._ced_rows(batch)
         return any(
             not full and limit < q <= CED_CUDAGRAPH_QUERY_LEN
             for q, full, limit in zip(batch.num_scheduled_tokens, keep_full, limits)
@@ -393,22 +366,24 @@ class DeepseekV41ModelState(DefaultModelState):
         return None if self.ced_state is None else self.ced_state.get_indices()
 
     def _ced_req_windows(self, req_ids) -> list[int] | None:
-        loop_win = getattr(self, "_loop_ced_window", CED_WINDOW)
+        replay = ced.PROMPT_REPLAY
         loop_ids = getattr(self, "_loop_req_ids", None)
         if (
-            loop_win <= CED_WINDOW
+            replay.loop_tokens == replay.standard_tokens
             or not loop_ids
             or getattr(self, "loop_runtime", None) is None
             or loop_ids.isdisjoint(req_ids)
         ):
             return None
         return [
-            loop_win if req_id in loop_ids else CED_WINDOW
+            replay.loop_tokens if req_id in loop_ids else replay.standard_tokens
             for req_id in req_ids
         ]
 
-    def _ced_rows(self, batch) -> tuple[list[bool], list[int], list[int]]:
-        """``keep_full`` and ``replay_rows``' floors and limits of a batch's requests:
+    def _ced_rows(
+        self, batch
+    ) -> tuple[list[bool], list[int], list[int], list[int] | None]:
+        """Full-row flags, replay floors, row limits and optional per-request windows for
         an ``InputBatch``, or the runner's request state before dispatch (the same
         fields)."""
         req_ids = batch.req_ids
@@ -431,7 +406,7 @@ class DeepseekV41ModelState(DefaultModelState):
             ),
             req_windows=req_windows,
         )
-        return keep_full, floors, limits
+        return keep_full, floors, limits, req_windows
 
     def _stage_ced(self, input_batch: InputBatch, *, force_full: bool = False) -> None:
         state = self.ced_state
@@ -441,8 +416,7 @@ class DeepseekV41ModelState(DefaultModelState):
         if force_full:
             keep_full, floors, limits, req_windows = [True] * nr, [0] * nr, None, None
         else:
-            keep_full, floors, limits = self._ced_rows(input_batch)
-            req_windows = self._ced_req_windows(input_batch.req_ids[:nr])
+            keep_full, floors, limits, req_windows = self._ced_rows(input_batch)
         state.stage(
             input_batch.query_start_loc,
             input_batch.seq_lens,
@@ -474,7 +448,7 @@ class DeepseekV41ModelState(DefaultModelState):
         state = self.ced_state
         if state is None:
             return
-        _, floors, _ = self._ced_rows(input_batch)
+        _, floors, _, _ = self._ced_rows(input_batch)
         state.stage_floors(floors)
         self._ced_batch = input_batch
 

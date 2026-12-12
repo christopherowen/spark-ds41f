@@ -1623,7 +1623,7 @@ def test_model_forward_mixed_batch_0_ulp_stock_isolation_and_slot_masking(
 
 def test_ced_per_request_loop_window_preserves_stock_128_window(monkeypatch):
     monkeypatch.setenv("VLLM_DS41_LOOP_CED_REPLAY_WINDOW", "512")
-    assert ced_mod.loop_ced_window() == 512
+    assert ced_mod.PromptReplay.from_environment().loop_tokens == 512
 
     # 3 requests in batch: req 0 stock (400 toks), req 1 loop (600 toks), req 2 weightless (400 toks).
     q_lens = [400, 600, 400]
