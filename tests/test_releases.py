@@ -179,6 +179,27 @@ class ReleaseTest(unittest.TestCase):
             self.assertTrue((site_dir / "data.json").is_file())
             site_data = json.loads((site_dir / "data.json").read_text())
             self.assertEqual(site_data["promoted_baseline"], production["promoted_baseline"])
+            # Every shape the page can select has its own address: its own link-preview card, then
+            # on to the page with the shape selected. A later variant of a layout has none.
+            linked = [s["name"] for s in render_docs.site_link_shapes(data)]
+            self.assertIn(production["default_shape"], linked)
+            self.assertNotIn("tp3-triangle-4k", linked)
+            self.assertEqual(
+                sorted(p.parent.name for p in site_dir.glob("*/index.html")),
+                sorted(linked),
+            )
+            self.assertEqual(sorted(p.stem for p in (site_dir / "og").glob("*.png")), sorted(linked))
+            for name in linked:
+                shape_page = (site_dir / name / "index.html").read_text()
+                self.assertNotIn("__", shape_page, name)
+                self.assertIn(f'<meta property="og:url" content="https://switchle.ss/{name}/">', shape_page)
+                self.assertRegex(
+                    shape_page,
+                    rf'<meta name="twitter:image" content="https://switchle\.ss/og/{name}\.png\?v=[0-9a-f]{{10}}">',
+                )
+                self.assertIn(f'location.replace("../?shape={name}" + location.hash)', shape_page)
+                # A crawler that followed a refresh would read the page's card, not the shape's.
+                self.assertNotIn("http-equiv", shape_page)
             html_text = (site_dir / "index.html").read_text()
             self.assertNotIn("__SPARK_RANGE__", html_text)
             self.assertIn("one to eight DGX Sparks", html_text)
