@@ -1,0 +1,29 @@
+W1212 00:32:12.913000 9 torch/utils/cpp_extension.py:184] No CUDA runtime is found, using CUDA_HOME='/usr/local/cuda'
+Failed to import from vllm._C: ModuleNotFoundError("No module named 'vllm._C'")
+720 insert orders, distinct retained sets 10 1
+8 both live [1, 1, 1, 1, 1, 1, 1, 1] committed 356075 max chi2 8.465
+8 host live [5, 5, 5, 5, 5, 13, 5, 5] committed 386633 max chi2 4.932
+8 device live [1, 1, 1, 1, 1, 1, 1, 1] committed 356075 max chi2 8.465
+8 neither live [5, 5, 5, 5, 5, 13, 5, 5] committed 386633 max chi2 4.932
+4 both live [1, 1, 1, 1] committed 184311 max chi2 8.465
+4 host live [8, 8, 8, 12] committed 201796 max chi2 8.556
+4 device live [1, 1, 1, 1] committed 184311 max chi2 8.465
+4 neither live [8, 8, 8, 12] committed 201796 max chi2 8.556
+2 both live [1, 1] committed 93886 max chi2 8.465
+2 host live [5, 5] committed 101714 max chi2 4.932
+2 device live [1, 1] committed 93886 max chi2 8.465
+2 neither live [5, 5] committed 101714 max chi2 4.932
+1 both live [1] committed 53377 max chi2 8.465
+1 host live [5] committed 59407 max chi2 4.932
+1 device live [1] committed 53377 max chi2 8.465
+1 neither live [5] committed 59407 max chi2 4.932
+both {'admitted': 4457, 'verified': 4024, 'pruned': 433}
+host {'admitted': 4457, 'verified': 4457, 'pruned': 0}
+device {'admitted': 4461, 'verified': 4025, 'pruned': 436}
+neither {'admitted': 4461, 'verified': 4461, 'pruned': 0}
+different host budgets per 128 batches {8: 0, 4: 0, 2: 0, 1: 4}
+...                                                                      [100%]
+3 passed in 2.61s
+W1212 00:32:24.355000 96 torch/utils/cpp_extension.py:184] No CUDA runtime is found, using CUDA_HOME='/usr/local/cuda'
+Failed to import from vllm._C: ModuleNotFoundError("No module named 'vllm._C'")
+hook, positive/negative trace controls passed
