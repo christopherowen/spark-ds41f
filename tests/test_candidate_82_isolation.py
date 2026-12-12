@@ -31,3 +31,7 @@ class ReleaseIsolation(unittest.TestCase):
                 self.assertNotIn("VLLM_SERVER_DEV_MODE", cluster["environment"])
                 self.assertEqual(cluster["container"]["mounts"], inherited["container"]["mounts"])
         self.assertEqual(len(images), 1)
+
+
+if __name__ == "__main__":
+    unittest.main()
