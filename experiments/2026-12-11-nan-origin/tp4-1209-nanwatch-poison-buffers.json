@@ -1,0 +1,11 @@
+{
+  "notes": "Debug arm: tp4-1209-nanwatch-poison.json with SPARK_NANWATCH_POISON_FRESH=0: the null block is still poisoned before every step and the decode metadata, top-k and layer 20's decode scratch are still filled before their producers write them, but newly allocated cache blocks are left as production leaves them (a freed block's old records). Separates an early read of those buffers from a read of unwritten cache slots.",
+  "extends": {
+    "config": "experiments/2026-12-11-nan-origin/tp4-1209-nanwatch-poison.json"
+  },
+  "set": {
+    "environment": {
+      "SPARK_NANWATCH_POISON_FRESH": "0"
+    }
+  }
+}
