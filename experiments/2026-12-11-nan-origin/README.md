@@ -439,6 +439,62 @@ bin/spark --cluster-config experiments/2026-12-11-nan-origin/tp4-1209-nanwatch-p
 ./drive2.sh <window> 4 experiments/2026-12-11-nan-origin/tp4-1209-nanwatch-poison.json hunt-1209-poison
 ```
 
+Window `dgx1-1797032918` (opened 2026-12-11 23:48 UTC), nodes detached at `571a348d1a3`, booted
+23:49 to 23:51 UTC (149 s; `fill_kv_blocks` compiled once into the arm's cache). Every rank's
+container carries the three settings and logs every poison piece in action (`null-block`,
+`decode-metadata`, `page-table`, `topk`, `topk-gather`, `decode-scratch`), none disabled; the
+watch's start records carry the poison settings. No traceback.
+
+| run | RIPAL flags | new watch events | quarantines |
+| --- | --- | --- | --- |
+| `hunt-1` | 1 | 0 | 0 |
+| `hunt-2` | 2 | 3 | 2 |
+| `hunt-3` | 2 | 0 | 0 |
+| `hunt-4` | 0 | 2 | 0 |
+
+Five events in four runs (40 minutes), against one in 23 runs (three hours) on the same arm
+without poison. No flood: no event in the first run, none at short context, none identical
+on every rank. Every event is a C=4 decode step at 72K to 80K tokens of context, and starts
+at layer 2 or layer 20, in the core on one or two ranks:
+
+| step | rows | row (request row) | first non-finite | ranks with `core` first |
+| --- | --- | --- | --- | --- |
+| 24,518 | 24 | 22 (4th request, row 4 of 6) | `L2.core` | 0, 2 |
+| 25,739 | 75 | 42 (3rd request, row 30 of 32) | `L20.core` | 0 |
+| 26,156 | 35 | 10 (2nd request, row 4 of 6) | `L2.core` | 3 |
+| 48,587 | 36 | 34 (2nd request, row 28 of 32) | `L20.core` | 0, 1 |
+| 53,160 | 46 | 44 (4th request, row 26 of 32) | `L20.core` | 1 |
+
+Both quarantines are event rows that were kept (steps 24,518 and 26,156); the other three
+were draft rows the verification discarded. Layer 2's caches were written finite every time
+(the cache-write watch first flags `L3.proj`, downstream).
+
+Layers 2 and 20 are the first layer of the ratio-2 and ratio-1 cache groups. In decode they
+build their group's decode metadata on the aux stream (`_launch_pending_decode_aux`, with the
+deferred q RoPE), and layers 3 to 19 and 21 to 39 reuse it from the forward context. Layers 8
+and 14 also select a top-k on the aux-stream path but reuse layer 2's metadata, and had no
+event. With the two layer-20 events of the unpoisoned hunts, all seven events start at a
+metadata-building layer.
+
+### Split arms (`drive3.sh`, `88402e1699e`)
+
+Three arms back to back in window `dgx1-1797035548` (opened 2026-12-12 00:32 UTC), each up to
+four RIPAL runs or two runs with events:
+
+- `tp4-1209-nanwatch-poison-nooverlap.json`: full poison with `SPARK_NANWATCH_NO_OVERLAP=1`
+  (`_can_overlap_decode` returns False), so the index query, q RoPE and decode metadata run
+  in order on the main stream. Tests the aux-stream path.
+- `tp4-1209-nanwatch-poison-buffers.json`: `SPARK_NANWATCH_POISON_FRESH=0`, the buffer fills and
+  the null block only; new blocks keep a freed block's records, as in production.
+- `tp4-1209-nanwatch-poison-kv.json`: vLLM's `VLLM_KV_CACHE_POISON=1` alone.
+
+```sh
+./drive3.sh <window> hunt-1209-split \
+  experiments/2026-12-11-nan-origin/tp4-1209-nanwatch-poison-nooverlap.json:4:2 \
+  experiments/2026-12-11-nan-origin/tp4-1209-nanwatch-poison-buffers.json:4:2 \
+  experiments/2026-12-11-nan-origin/tp4-1209-nanwatch-poison-kv.json:4:2
+```
+
 (In progress.)
 
 ## Conclusion

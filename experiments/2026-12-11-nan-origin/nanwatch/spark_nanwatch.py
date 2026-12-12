@@ -75,6 +75,10 @@ With ``SPARK_NANWATCH_NO_OVERLAP=1`` decode runs without the aux-stream overlap
 (``_can_overlap_decode`` returns False): the index query, q RoPE and the decode metadata run
 in order on the main stream.
 
+With ``SPARK_NANWATCH_NO_SPLIT=1`` decode never splits the top-k selection across the TP
+ranks (``_decode_index_split`` returns None outside sequence-parallel prefill): every rank
+scores and selects every row, and the selected positions are not gathered.
+
 Each fill runs on its producer's stream just before the producer, never between producer
 and consumer. Not poisoned: q (allocated inside the projection), the positions and slot
 maps the step's builders write, and the synchronous top-k all-gather's receive buffer.
@@ -107,6 +111,8 @@ POISON_FRESH = os.environ.get("SPARK_NANWATCH_POISON_FRESH", "1") != "0"
 # Decode without the aux-stream overlap: the index query, q RoPE and decode metadata run
 # in order on the main stream.
 NO_OVERLAP = os.environ.get("SPARK_NANWATCH_NO_OVERLAP") == "1"
+# Decode without the top-k split across ranks: every rank selects every row.
+NO_SPLIT = os.environ.get("SPARK_NANWATCH_NO_SPLIT") == "1"
 # A logical indexed position no row reaches: its page clamps to the page table's last
 # column, which no row shorter than the table's 4,096 pages writes.
 POISON_TOPK = 1 << 30
@@ -226,6 +232,8 @@ def _ensure(device):
                 "topk": POISON_TOPK,
                 "scratch_layers": sorted(POISON_SCRATCH_LAYERS),
                 "fresh_blocks": POISON_FRESH,
+                "no_overlap": NO_OVERLAP,
+                "no_split": NO_SPLIT,
                 "patched": list(STATE["poison"]),
             } if POISON else None})
     return True
@@ -900,6 +908,19 @@ def _patch_no_overlap(module):
     cls._can_overlap_decode = no_overlap
 
 
+def _patch_no_split(module):
+    cls = module.DeepseekV4Attention
+    split = cls._decode_index_split
+
+    def no_split(self, swa, sp_rows, rows, metadata):
+        if sp_rows is None:
+            _poison_note("decode top-k split off")
+            return None
+        return split(self, swa, sp_rows, rows, metadata)
+
+    cls._decode_index_split = no_split
+
+
 def _patch_poison_zeroer(module):
     """``SPARK_NANWATCH_POISON_FRESH=0``: fill only block 0 (the null block), so newly
     allocated blocks keep their old records as in production."""
@@ -948,6 +969,8 @@ if POISON:
         _chain_target("vllm.v1.worker.utils", _patch_poison_zeroer)
 if NO_OVERLAP:
     _chain_target("spark_ds41.model.attention", _patch_no_overlap)
+if NO_SPLIT:
+    _chain_target("spark_ds41.model.attention", _patch_no_split)
 
 
 class _Finder(importlib.abc.MetaPathFinder):

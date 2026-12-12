@@ -1,0 +1,11 @@
+{
+  "notes": "Debug arm: tp4-1209-nanwatch-poison-nooverlap.json with SPARK_NANWATCH_NO_SPLIT=1: decode never splits the top-k selection across the TP ranks (_decode_index_split returns None outside sequence-parallel prefill), so every rank selects every row and nothing is gathered. Every poison event so far is on a step of 24 rows or more, where decode splits the selection, and on a rank that received the event row through the gather. The no-overlap arm is the control: one variable, the split.",
+  "extends": {
+    "config": "experiments/2026-12-11-nan-origin/tp4-1209-nanwatch-poison-nooverlap.json"
+  },
+  "set": {
+    "environment": {
+      "SPARK_NANWATCH_NO_SPLIT": "1"
+    }
+  }
+}
