@@ -113,6 +113,77 @@ def echo():
     )
 
 
+def score_matrix():
+    """Run the short prompt controls with two confirmed live decodes."""
+    ready = [threading.Event() for _ in range(2)]
+    done = threading.Event()
+    tested = []
+    with concurrent.futures.ThreadPoolExecutor(2) as pool:
+        jobs = [pool.submit(background, i, e, done) for i, e in enumerate(ready)]
+        try:
+            assert all(e.wait(45) for e in ready)
+            for prompt in ("Hello", "Hello world", "Hello world again and again"):
+                for n in (1, 2, 4):
+                    control = None
+                    for echo, logs in ((False, None), (False, 1), (True, 1)):
+                        name = f"len{len(prompt)}-{n}-{echo}-{logs}"
+                        body = dict(model=MODEL, prompt=prompt, temperature=0, echo=echo,
+                                    max_tokens=n, return_token_ids=True)
+                        if logs is not None:
+                            body["logprobs"] = logs
+                        result = post(name, body, "completions")
+                        choice = result["choices"][0]
+                        if control is None:
+                            control = choice["token_ids"]
+                        assert choice["token_ids"] == control, name
+                        if echo:
+                            assert len(choice["prompt_logprobs"]) == result["usage"]["prompt_tokens"]
+                            assert len(choice["logprobs"]["tokens"]) == result["usage"]["total_tokens"]
+                        tested.append(name)
+                for k in (0, 1):
+                    name = f"explicit-{len(prompt)}-{k}"
+                    result = post(name, dict(model=MODEL, prompt=prompt, temperature=0,
+                                             max_tokens=2, return_token_ids=True,
+                                             logprobs=1, prompt_logprobs=k), "completions")
+                    choice = result["choices"][0]
+                    rows = choice["prompt_logprobs"]
+                    assert len(rows) == result["usage"]["prompt_tokens"] and rows[0] is None
+                    assert all(str(t) in row for t, row in zip(choice["prompt_token_ids"][1:], rows[1:]))
+                    tested.append(name)
+            for j in range(3):
+                name = f"chat-echo-{j}"
+                result = post(name, canary.chat("Write a short response to this prompt.",
+                                                limit=4, echo=True))
+                assert result["choices"] and "error" not in result
+                tested.append(name)
+            assert all(not job.done() for job in jobs)
+        finally:
+            done.set()
+        assert all(job.result() > 0 for job in jobs)
+    print("verified", len(tested))
+
+
+def arithmetic():
+    """Compare misleading numeric prefixes with the same problems in isolation."""
+    items = [(i, 31 + (i % 13), 17 + (i % 11)) for i in range(60)]
+    items[39] = (39, 37, 41)
+
+    def one(case):
+        i, x, y = case
+        correct = []
+        for tag, prefix in (("plain", ""), ("reference", f"Reference {i}. ")):
+            body = canary.chat(prefix + f"Return only the result of {x} times {y}.",
+                               limit=32, return_token_ids=True,
+                               chat_template_kwargs={"enable_thinking": False})
+            data = post(f"math-{i}-{tag}", body)
+            answer = (data["choices"][0]["message"].get("content") or "").strip()
+            correct.append(answer == str(x * y))
+        return correct
+    rows = sonar._in_parallel(items, one, 8)
+    study.write(out / "math.json", rows)
+    print("plain, reference", collections.Counter(map(tuple, rows)), "39", rows[39])
+
+
 def official_inputs():
     # Extract literals from the hash-pinned attachment for issue 1330.
     # No imported script is run. Substitute the picture and the dice prompt.
@@ -183,7 +254,7 @@ def parity():
     print("approximate mean", round(sum(r["approx_kl"] for r in rows)/len(rows), 5))
 
 
-def histories():
+def histories(forced=False):
     """Compare clean and damaged turns. Ordinary spelled markup is never a call."""
     def one(case):
         shape, alias, effort, j = case
@@ -204,27 +275,36 @@ def histories():
                     messages.append(dict(role="tool", tool_call_id=city, content="Not executed."))
         messages.append(dict(role="user", content="请用 lookup_city 工具查询上海当前天气。"))
         body = dict(model=study.ALIASES[alias], messages=messages, tools=[canary.CITY],
-                    tool_choice="auto", reasoning_effort=effort, temperature=1., top_p=1.,
+                    tool_choice=({"type": "function", "function": {"name": "lookup_city"}}
+                                 if forced else "auto"), reasoning_effort=effort, temperature=1., top_p=1.,
                     max_tokens=1024, seed=seed, return_token_ids=True)
-        data = post(f"{shape}-{alias}-{effort}-{j}", body)
+        tag = "named-" if forced else ""
+        data = post(f"{tag}{shape}-{alias}-{effort}-{j}", body)
         msg = data.get("choices", [{}])[0].get("message", {})
         calls = msg.get("tool_calls") or []
         text = msg.get("content") or ""
         ok = len(calls) == 1 and calls[0]["function"]["name"] == "lookup_city"
+        exact = False
         if ok:
             try:
-                ok = json.loads(calls[0]["function"]["arguments"]) == {"city": "上海"}
+                args = json.loads(calls[0]["function"]["arguments"])
+                exact = args == {"city": "上海"}
+                ok = exact or args == {"city": "Shanghai"}
             except ValueError:
                 ok = False
-        return dict(shape=shape, alias=alias, effort=effort, seed=seed, correct=ok,
+        return dict(shape=shape, alias=alias, effort=effort, seed=seed, correct=ok, exact=exact,
                     leaked="DSML" in text, status=data.get("status", 200), calls=len(calls),
                     finish=data.get("choices", [{}])[0].get("finish_reason"))
 
     cases = [(shape, alias, effort, j) for j in range(6) for effort in ("high", "max")
              for alias in (0, 1) for shape in ("clean", "broken", "structured")]
     rows = sonar._in_parallel(cases, one, 6)
-    study.write(out / "histories.json", rows)
+    study.write(out / ("named.json" if forced else "histories.json"), rows)
     print(collections.Counter((r["shape"], r["correct"], r["leaked"], r["finish"]) for r in rows))
+
+
+def named():
+    histories(forced=True)
 
 
 def cache():
@@ -278,7 +358,7 @@ def context():
 
 def main():
     global sonar, private, previous, out
-    actions = [echo, parity, histories, cache, context]
+    actions = [echo, score_matrix, parity, histories, named, cache, context, arithmetic]
     cases = {f.__name__: f for f in actions}
     parser = argparse.ArgumentParser()
     parser.add_argument("case", choices=["check", *cases])
