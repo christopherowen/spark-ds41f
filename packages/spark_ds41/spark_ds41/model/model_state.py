@@ -368,12 +368,12 @@ class DeepseekV41ModelState(DefaultModelState):
             getattr(self, "loop_runtime", None) is not None
             and getattr(self, "_loop_req_ids", None)
             and batch is not None
-            and any(r in self._loop_req_ids for r in batch.req_ids)
+            and not self._loop_req_ids.isdisjoint(batch.req_ids)
         )
 
     def can_use_single_request_prefill_graph(self, num_reqs, num_tokens, req_ids):
         loop_ids = getattr(self, "_loop_req_ids", None)
-        if loop_ids and any(r in loop_ids for r in req_ids):
+        if loop_ids and not loop_ids.isdisjoint(req_ids):
             return False
         return (
             self.single_request_prefill_cudagraph_tokens > 0
@@ -399,7 +399,7 @@ class DeepseekV41ModelState(DefaultModelState):
             loop_win <= CED_WINDOW
             or not loop_ids
             or getattr(self, "loop_runtime", None) is None
-            or not any(r in loop_ids for r in req_ids)
+            or loop_ids.isdisjoint(req_ids)
         ):
             return None
         return [
@@ -568,18 +568,12 @@ class DeepseekV41ModelState(DefaultModelState):
         if self.steering is not None:
             num_reqs = input_batch.num_reqs
             num_tokens_padded = input_batch.num_tokens_after_padding
-            steered_ids = getattr(self, "_steered_req_ids", None)
-            if steered_ids:
-                has_steered = any(
-                    req_id in steered_ids for req_id in input_batch.req_ids
-                )
-            else:
-                idx_np = getattr(input_batch, "idx_mapping_np", None)
-                has_steered = bool(
-                    idx_np is not None
-                    and self.steered_requests is not None
-                    and self.steered_requests.np[idx_np[:num_reqs]].any()
-                )
+            # Membership follows add/remove, unlike the per-slot marks which
+            # can outlive a removed request until its slot is reused.
+            steered_ids = self._steered_req_ids
+            has_steered = bool(steered_ids) and not steered_ids.isdisjoint(
+                input_batch.req_ids
+            )
             self.steering.step_active = has_steered
             if has_steered:
                 from spark_ds41.tilelang.glp_rows import mark_rows
@@ -604,33 +598,23 @@ class DeepseekV41ModelState(DefaultModelState):
         if loop_rt is not None:
             num_reqs = input_batch.num_reqs
             num_tokens_padded = input_batch.num_tokens_after_padding
-            loop_ids = getattr(self, "_loop_req_ids", None)
-            loop_reqs = getattr(self, "loop_requests", None)
+            loop_ids = self._loop_req_ids
+            loop_count = 0
             if loop_ids:
                 loop_count = sum(
-                    1 for req_id in input_batch.req_ids[:num_reqs] if req_id in loop_ids
+                    req_id in loop_ids for req_id in input_batch.req_ids[:num_reqs]
                 )
-                has_loop = loop_count > 0
-                all_loop = num_reqs > 0 and loop_count == num_reqs
-            else:
-                idx_np = getattr(input_batch, "idx_mapping_np", None)
-                if idx_np is not None and loop_reqs is not None and num_reqs > 0:
-                    marks_np = loop_reqs.np[idx_np[:num_reqs]]
-                    has_loop = bool(marks_np.any())
-                    all_loop = bool(marks_np.all())
-                else:
-                    has_loop = False
-                    all_loop = False
-            loop_rt.step_active = has_loop
-            loop_rt.step_all_loop = all_loop
-            if has_loop and loop_reqs is not None:
+            loop_rt.step_active = loop_count > 0
+            loop_rt.step_all_loop = loop_count > 0 and loop_count == num_reqs
+            if loop_rt.step_active:
+                loop_rt.loop_steps += 1
                 from spark_ds41.tilelang.glp_rows import mark_rows
 
                 mark_rows(
                     loop_rt.step_rows(num_tokens_padded),
                     input_batch.idx_mapping[:num_reqs],
                     input_batch.query_start_loc[: num_reqs + 1],
-                    loop_reqs.copy_to_uva(),
+                    self.loop_requests.copy_to_uva(),
                 )
                 self._loop_rows_dirty_len = max(
                     getattr(self, "_loop_rows_dirty_len", 0),

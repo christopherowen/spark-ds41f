@@ -29,7 +29,6 @@ from spark_ds41.model import model as model_mod
 from spark_ds41.model import model_state as model_state_mod
 from spark_ds41.model.engram import _PaddedColumnParallelLinear
 from spark_ds41.model.quant_config import DeepseekV41FP8Config
-from spark_ds41.spec_decode.adaptive_verification import OnlineStepCostModel
 from spark_ds41.tilelang import loop as tilelang_loop
 from spark_ds41.worker.late_admission import LayerProgress
 from vllm.sampling_params import SamplingParams
@@ -1619,8 +1618,98 @@ def test_model_state_loop_tracking_eager_and_dummy_cudagraph_guard():
     assert int(state.loop_runtime.rows.abs().sum()) == 0
 
 
-def test_online_step_cost_model_and_late_admission_per_step_gating():
-    # 1) LayerProgress per-step gating in worker/late_admission.py
+def test_mixed_endpoint_masks_follow_scheduled_requests(monkeypatch):
+    from spark_ds41.tilelang import glp_rows
+
+    def mark_rows(rows, idx_mapping, query_start_loc, marks):
+        rows.zero_()
+        for i, slot in enumerate(idx_mapping):
+            rows[query_start_loc[i] : query_start_loc[i + 1]] = marks[slot]
+
+    monkeypatch.setattr(glp_rows, "mark_rows", mark_rows)
+
+    def buffer():
+        marks = np.zeros(4, dtype=np.int32)
+        return SimpleNamespace(np=marks, copy_to_uva=lambda: torch.from_numpy(marks))
+
+    def runtime():
+        rows = torch.zeros(16, dtype=torch.int32)
+        return SimpleNamespace(rows=rows, step_rows=lambda n: rows[:n], loop_steps=0)
+
+    cls = model_state_mod.DeepseekV41ModelState
+    state = cls.__new__(cls)
+    state.rope_state = state.prompt_embeds_state = state.ced_state = None
+    state.supports_mm_inputs = False
+    state.lookback_token_ids = state._ced_streaming_prefix_start = None
+    state.disk_engram_models = ()
+    state._ced_prompt_logprobs = set()
+    state._ced_prefix_start = {}
+    state._ced_recovery_prompt_end = {}
+    state._prefill_tokens = {}
+    state.single_request_prefill_cudagraph_tokens = 4
+    state.steering, state.loop_runtime = runtime(), runtime()
+    state.steered_requests, state.loop_requests = buffer(), buffer()
+    state._steered_req_ids, state._loop_req_ids = set(), set()
+
+    def add(slot, name, **flags):
+        state.add_request(
+            slot,
+            SimpleNamespace(
+                req_id=name,
+                prefill_token_ids=None,
+                num_computed_tokens=0,
+                sampling_params=SamplingParams(extra_args=flags),
+            ),
+        )
+
+    class Batch(SimpleNamespace):
+        @property
+        def idx_mapping_np(self):
+            pytest.fail("Endpoint dispatch should use live IDs, not gather slot flags")
+
+    def step(ids, slots, starts):
+        batch = Batch(
+            req_ids=ids,
+            num_reqs=len(ids),
+            num_tokens_after_padding=starts[-1] + 1,
+            idx_mapping=torch.tensor(slots),
+            query_start_loc=torch.tensor(starts),
+        )
+        eager = state.requires_eager_execution(batch)
+        state.prepare_inputs(batch, None)
+        assert state.loop_runtime.step_active == eager
+        return eager
+
+    add(0, "stock")
+    assert not step(["stock"], [0], [0, 1])
+    add(3, "weightless", weightless_steer=True)
+    add(1, "loop", ds41_loop=True)
+    assert step(["weightless", "loop", "stock"], [3, 1, 0], [0, 2, 5, 6])
+    assert not state.loop_runtime.step_all_loop
+    assert state.steering.rows[:7].tolist() == [1, 1, 0, 0, 0, 0, 0]
+    assert state.loop_runtime.rows[:7].tolist() == [0, 0, 1, 1, 1, 0, 0]
+
+    # The loop remains resident but does not participate in this step.
+    assert not step(["stock", "weightless"], [0, 3], [0, 1, 2])
+    assert not state.loop_runtime.rows.any()
+    assert state.steering.rows[:3].tolist() == [0, 1, 0]
+    assert state.can_use_single_request_prefill_graph(1, 4, ["weightless"])
+    assert step(["loop"], [1], [0, 4])
+    assert state.loop_runtime.step_all_loop
+    assert not state.steering.rows.any()
+    assert state.loop_runtime.loop_steps == 2
+
+    state.remove_request("loop")
+    state.remove_request("weightless")
+    add(1, "new-stock")
+    assert not step(["new-stock"], [1], [0, 1])
+    assert not state.loop_runtime.step_all_loop
+    assert not state.loop_runtime.rows.any()
+    assert not state.steering.step_active
+    assert state.loop_runtime.loop_steps == 2
+
+
+def test_late_admission_per_step_gating():
     recorded: list[int] = []
 
     class _FakeEvent:
@@ -1648,27 +1737,6 @@ def test_online_step_cost_model_and_late_admission_per_step_gating():
     layers[2]._skip_late_admission_record = False
     layers[2](torch.zeros(1))
     assert len(recorded) == 3
-
-    # 2) OnlineStepCostModel per-step loop bypass
-    online = OnlineStepCostModel(0.05)
-    # Step 1 (pure stock): start observation at t=1.0
-    online.observe(now_s=1.000, num_reqs=1, rows=2, pure_decode=True)
-    # Step 2 (pure stock): records clean stock 10ms step -> weight st[0] becomes 1.0!
-    online.observe(now_s=1.010, num_reqs=1, rows=4, pure_decode=True)
-    w_after_stock = online._stats[1][0]
-    assert w_after_stock == 1.0
-
-    # Step 2 turns out to be an active loop step (step_active=True, taking 80ms eager):
-    # AdaptiveVerificationManager clears online._last_pure_decode = False before Step 3's observe!
-    online._last_pure_decode = False
-    online.observe(now_s=1.090, num_reqs=1, rows=2, pure_decode=True)
-    # Loop step's 80ms duration was NOT added (st[0] unchanged), while Step 3 (pure stock) IS armed!
-    assert online._stats[1][0] == w_after_stock
-    assert online._last_pure_decode is True
-
-    # Step 4 observes Step 3's clean stock 11ms duration -> st[0] grows!
-    online.observe(now_s=1.101, num_reqs=1, rows=3, pure_decode=True)
-    assert online._stats[1][0] > w_after_stock
 
 
 @pytest.mark.parametrize("m", [1, 4, 17])

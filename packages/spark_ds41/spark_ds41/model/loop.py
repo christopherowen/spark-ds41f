@@ -1373,6 +1373,7 @@ class LoopRuntime(nn.Module):
         )
         self.step_active: bool = False
         self.step_all_loop: bool = False
+        self.loop_steps = 0  # Includes steps without speculative drafts.
         self.is_1pass_anchor: bool = bool(
             cfg.anchor_only and cfg.anchor_1pass and cfg.cd_omega == 0.0
         )

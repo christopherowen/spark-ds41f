@@ -1633,6 +1633,35 @@ def test_online_step_cost_model_converges_and_ignores_outliers():
     assert model.row_cost(4) == pytest.approx(0.25)
 
 
+@pytest.mark.parametrize("draft_free_tail", [False, True])
+def test_online_cost_skips_intervals_containing_loop_steps(monkeypatch, draft_free_tail):
+    mgr = make_manager(np.full((2, 1), 0.9, dtype=np.float32), online_row_cost=True)
+    rt = mgr.loop_runtime = SimpleNamespace(step_active=False, loop_steps=0)
+    times = iter([1.0, 1.01, 1.09, 1.101])
+    monkeypatch.setattr(
+        adaptive_module, "time", SimpleNamespace(perf_counter=times.__next__)
+    )
+
+    def budget():
+        mgr.get_num_tokens({"low": 2, "high": 2}, {"low": [7], "high": [8]})
+
+    budget()
+    budget()
+    stats = mgr._online_cost._stats[2]
+    assert stats[0] == 1
+    # The just-budgeted mixed step runs eagerly. A later step without
+    # drafts can clear step_active before the next call to get_num_tokens.
+    rt.loop_steps += 1
+    rt.step_active = not draft_free_tail
+    budget()
+    assert stats[0] == 1
+    assert stats[3] == pytest.approx(0.010)
+    rt.step_active = False
+    budget()
+    assert stats[0] > 1
+    assert stats[3] == pytest.approx(0.010 * mgr._online_cost.decay + 0.011)
+
+
 def test_utility_dead_rows_and_zero_lag_online_observation():
     confs = np.array([[0.15, 0.15, 0.15, 0.15, 0.15]], dtype=np.float32)
     mgr = make_manager(
