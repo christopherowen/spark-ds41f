@@ -8,6 +8,7 @@ different prompts, suffixes and a different checkpoint. They cannot
 certify a result on that task or replace an independent forward pass on
 the exact same token IDs. Nothing in normal serving imports these clients.
 
+For a same-temperature comparison, see the [two greedy runs](#matched-temperature-zero-accuracy-and-repeatability).
 For an independent check, use the [answer tests](ANSWERS.md).
 The report separates repeatability, wrong answers from each engine
 and differences in likelihood on the frozen histories. Matching a
@@ -192,6 +193,87 @@ Before restoration, the four ranks had 14,009,472, 16,815,040,
 16,882,432 and 16,593,856 KiB of available memory. All four logs
 were clear of tracebacks, compilation failures, CUDA errors and
 numerical corruption.
+
+## Matched temperature-zero accuracy and repeatability
+
+The original 117 versus 107 comparison mixed decoding settings. To
+control for that difference, we reissued the six identical register
+prompts twice with `deepseek-flash`, thinking disabled, temperature zero,
+top-p one, logprobs disabled and a 128-token cap. The pre-existing local
+runs already used greedy decoding with seed zero. The same 25 complete
+lines per prompt are graded against the register. No substitutions,
+retries or selection between repeats. These are private release checks.
+
+| Total tokens | Local first | Local repeat | Hosted first | Hosted repeat | Hosted lines changed | Grades changed |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 32,768 | 25 | 25 | 24 | 25 | 1 | 1 |
+| 65,536 | 25 | 25 | 25 | 25 | 0 | 0 |
+| 131,072 | 23 | 23 | 22 | 22 | 0 | 0 |
+| 262,144 | 22 | 22 | 22 | 23 | 1 | 1 |
+| 524,288 | 12 | 12 | 12 | 11 | 5 | 1 |
+| 1,048,576 | 10 | 10 | 12 | 10 | 8 | 4 |
+| Total | 117 | 117 | 117 | 116 | 15 | 7 |
+
+The local answer hashes repeated at every length. Only two of six
+hosted responses repeated byte for byte. Of 15 changed lines, eight
+changed from one wrong letter to another. The reported backend
+fingerprint matched across both hosted runs. Local and hosted
+missed 26 of the same records on the first pass and 28 on the
+repeat. The two longer-context groups do not have a consistent
+winner. These six overlapping prompts cannot establish an overall
+accuracy ranking. Later letter predictions can depend on earlier
+mistakes. In particular, the rows selected for the largest likelihood
+differences in the original comparison do not represent a length band.
+
+At 32,768 the first requested record is R003243, whose stored letter
+is C. The hosted temperature-zero answer began with D and then C on
+repeat. This occurs before any earlier answer could affect the choice.
+Four additional requests at temperature one returned the following
+probabilities before drawing that letter. All four had the exact
+same preceding token bytes (`R`, `003`, `243`), prompt digest, input
+length, reported backend fingerprint and cache hit count of 32,384.
+The scores come from the five alternatives, independently of the
+sampled token.
+
+| Request | P(=C) | P(=D) |
+| ---: | ---: | ---: |
+| 1 | 0.64786 | 0.26392 |
+| 2 | 0.01401 | 0.98297 |
+| 3 | 0.68661 | 0.22798 |
+| 4 | 0.01655 | 0.98273 |
+
+The reported probabilities themselves changed, including the most
+likely assignment. A sampling seed alone cannot ensure exact replay
+when those probabilities vary. The [chat API](https://api-docs.deepseek.com/api/create-chat-completion/)
+documents temperature and the backend fingerprint and exposes no
+replay seed. We have no visibility into the hosted kernel, cache
+contents, batching or precision. There is no basis to assign a cause
+to any one of them.
+
+For exact offline replay, keep both hosted runs in `register-greedy/`
+and all four probability responses in `register-first/`. The manifests
+and every response are pinned independently of the original sampled
+benchmark. Both checks below return 1 on the preserved failures. Exit
+2 signals unusable evidence. Neither command makes network requests.
+
+```sh
+python3 -I "$E/rsi_greedy.py" report "$V/register-greedy" "$V/r20"
+python3 -I "$E/rsi_first.py" --report "$V/register-first"
+```
+
+Historical paid collection on the private client on December 12.
+The original reference files were left untouched. The published client
+at `0600738e853` includes the offline audits. The greedy plan reserved
+$0.6200064 before cache discounts. The four probability requests had
+a separate off-peak ceiling of $0.02. Reported usage at the
+[off-peak rates](https://api-docs.deepseek.com/quick_start/pricing/)
+implies $0.013754880 and $0.000849408 respectively, $0.014604288
+combined. Repeating these commands spends money and creates new data.
+
+```sh
+python3 -u -I "$E/rsi_greedy.py" collect "$V/register-greedy"
+python3 -u -I "$E/rsi_first.py" --collect "$V/register-first"
+```
 
 ## Collection record
 

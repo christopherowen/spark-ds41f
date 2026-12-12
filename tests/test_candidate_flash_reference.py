@@ -22,6 +22,9 @@ with patch.object(sys, "path", [str(PROBES), *sys.path]), patch.dict(sys.modules
     native_answers = importlib.import_module("native_answers")
     greedy = importlib.import_module("rsi_greedy")
     first_letter = importlib.import_module("rsi_first")
+    products = importlib.import_module("hosted_products")
+    grid = importlib.import_module("native_grid")
+    expert_error = importlib.import_module("native_experts")
     benchmark = importlib.import_module("rsi_benchmark")
     hosted = importlib.import_module("hosted")
 
@@ -348,6 +351,71 @@ class SyntheticFidelity(unittest.TestCase):
         after[5]["history"] = "stale"
         with self.assertRaisesRegex(hosted.Invalid, "history mismatch at 5"):
             native_answers.matched(before, after)
+
+    def test_product_collection_rejects_modified_prompts_and_checks_the_operands(self):
+        cases, ceiling = products.plan()
+        self.assertEqual(len(cases), 72)
+        self.assertLessEqual(ceiling, products.LIMIT)
+        reply = dict(model=hosted.REMOTE, system_fingerprint="device",
+                     choices=[dict(message=dict(content="1599"), finish_reason="stop")],
+                     usage=dict(prompt_tokens=19, completion_tokens=2, total_tokens=21, prompt_cache_hit_tokens=0))
+        result = products.extract(6, cases[6], reply)
+        self.assertFalse(result["correct"])
+        self.assertTrue(result["distractor"])
+        with self.assertRaisesRegex(hosted.Invalid, "expected 15"):
+            products.extract(0, cases[0], reply)
+        with patch.object(products.answers, "questions", return_value=cases[::-1]):
+            with self.assertRaisesRegex(hosted.Invalid, "prompt list changed"):
+                products.plan()
+
+    def test_accumulation_grid_estimates_interactions_separately(self):
+        self.assertEqual(len(grid.GRID), 8)
+        self.assertEqual(len(set(grid.GRID.values())), 8)
+        self.assertEqual(grid.GRID["001"], ("early", "rank"))
+        self.assertEqual(grid.GRID["101"], ("global", "rank"))
+        totals = {}
+        for arm in grid.GRID:
+            a, e, r = map(int, arm)
+            totals[arm] = 45 + a - e + 2 * r + 4 * a * e - 2 * e * r + a * e * r
+        self.assertEqual(grid.effects(totals), {"001": 2, "010": -1, "100": 1,
+                                                "011": -2, "101": 0, "110": 4, "111": 1})
+        del totals["010"]
+        with self.assertRaisesRegex(hosted.Invalid, "missing accumulation"):
+            grid.effects(totals)
+
+    def test_grid_control_checks_products_and_eos_independently_of_grades(self):
+        rows = [dict(a=a, b=b, offset=d, history=hosted.digest(text), length=2,
+                     target_lp=-.1, top_lp=-.1, first_correct=True,
+                     **native_answers.grade(a, b, d, str(a * b), True)) for a, b, d, text in projections.questions()]
+        self.assertEqual(grid.verify(rows, rows)["right"], 72)
+        self.assertEqual(grid.scores(rows, rows)["first"], 72)
+        invalid = rows.copy()
+        invalid[6] = dict(rows[6], answer=hosted.digest("1599"))
+        with self.assertRaisesRegex(hosted.Invalid, "case 6: grade"):
+            grid.verify(invalid, rows)
+        invalid[6] = dict(rows[6], stopped=False)
+        with self.assertRaisesRegex(hosted.Invalid, "case 6: invalid completion"):
+            grid.verify(invalid, rows)
+        invalid[6] = dict(rows[6], target_lp=0)
+        with self.assertRaisesRegex(hosted.Invalid, "case 6: invalid completion"):
+            grid.verify(invalid, rows)
+
+    def test_expert_packing_and_weighted_error_against_dense_sums(self):
+        lut = expert_error.table()
+        self.assertEqual(lut[0xF5], [3, -6])
+        self.assertEqual(lut[0x29], [-.5, 1])
+
+        def row(n, error):
+            stats = {arm: dict(squared=error, maximum=3, changed=1)
+                     for arm in ("whole", "00", "01", "10", "11")}
+            stats["11"] = dict(squared=0, maximum=0, changed=0)
+            return dict(width=n, stats=stats, energy=50)
+
+        result = expert_error.summarize([row(3, 9), row(1, 0)])
+        self.assertAlmostEqual(result["00"]["rms"], 1.5)
+        self.assertAlmostEqual(result["00"]["relative"], .3)
+        self.assertEqual(result["11"]["improved"], 1)
+        self.assertEqual(result["11"]["changed"], 0)
 
     def test_rounding_audit_counts_outputs_before_taking_rms(self):
         def row(n, count, squared):

@@ -56,6 +56,32 @@ def verify(rows, standard):
     return pairs
 
 
+def audit(standard, folder):
+    """Check that splitting the remaining operations actually restores the solo control."""
+    require(hashlib.sha256(standard.read_bytes()).hexdigest() == answers.BASELINE, "wrong TP4 baseline")
+    data = answers.fidelity.read(standard)["rows"]
+    solo = read(folder / "canonical.json")["rows"]
+    print("TP4 to independent single-request", verify(solo, data))
+    prior = read(folder / "individual.json")["rows"]
+    require(set(prior) == set(map(str, (5, 6, 7, 0, 33, 44, 52, 69, 64, 13, 12, 34))),
+            "incomplete solo repeat")
+    changed = [i for i in prior if prior[i] != solo[int(i)]]
+    print("solo repeat changes", changed)
+    trials = {name: read(folder / f"{name}.json")["runs"]
+              for name in ("native", "folds", "shapes", "reductions")}
+    for name, runs in trials.items():
+        for label, rows in runs.items():
+            verify(rows, data)
+            paired = answers.matched(solo, rows)
+            exact = sum(x == y for x, y in zip(solo, rows, strict=True))
+            print(name, label, "exact", exact, "same answer", paired["same"],
+                  "correct", paired["right"], "fixed", paired["fixed"], "lost", paired["lost"])
+    require("both" in trials["reductions"], "combined control missing")
+    drift = [i for i, row in enumerate(trials["reductions"]["both"]) if row != solo[i]]
+    print("combined control changes", drift)
+    return int(bool(changed or drift or any(not row["correct"] for row in solo)))
+
+
 def scores(left, rows):
     pairs = answers.matched(left, rows)
     return dict(correct=pairs["right"], fixed=pairs["fixed"], lost=pairs["lost"],
@@ -88,10 +114,7 @@ def report(standard, canonical, trial, repeat=None):
             verify(group, data)
         drift = [i for i, (x, y) in enumerate(zip(solo, runs["native"], strict=True)) if x != y]
         print(path.name, "changed native controls", drift)
-        if drift:
-            print("invalid for attribution, preserve the raw results")
-            failed = True
-            continue
+        require(not drift, f"{path.name}: unchanged control drifted, invalid for attribution")
         stats = {k: scores(runs["000"], rows) for k, rows in runs.items()}
         for name, result in stats.items():
             print(name, result)
@@ -110,14 +133,16 @@ def report(standard, canonical, trial, repeat=None):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     modes = parser.add_subparsers(dest="action", required=True)
-    for name, paths in (("run", "snapshot standard out"), ("report", "standard canonical trial")):
+    for name, paths in (("run", "snapshot standard out"), ("audit", "standard folder"),
+                        ("report", "standard canonical trial")):
         p = modes.add_parser(name)
-        if name == "report":
-            report_parser = p
         for key in paths.split():
             p.add_argument(key, type=Path)
-    report_parser.add_argument("repeat", type=Path, nargs="?")
+        if name == "report":
+            p.add_argument("repeat", type=Path, nargs="?")
     args = parser.parse_args()
+    if args.action == "audit":
+        return audit(args.standard, args.folder)
     if args.action == "report":
         return report(args.standard, args.canonical, args.trial, args.repeat)
     return answers.run(args.snapshot, args.standard, args.out, setup=setup, arms=len(ARMS))
