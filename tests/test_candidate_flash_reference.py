@@ -310,6 +310,50 @@ class SyntheticFidelity(unittest.TestCase):
             with self.assertRaisesRegex(hosted.Invalid, "unmatched history"):
                 projections.compare(left, changed)
 
+    def test_rounding_audit_counts_outputs_before_taking_rms(self):
+        def row(n, count, squared):
+            error = dict(changed=count, squared=squared, maximum=2)
+            return dict(width=n, whole=error, bf16=error, fp32=error)
+
+        stats = projections.error_totals([row(1, 1, 4), row(3, 2, 0)])
+        self.assertEqual(stats["bf16"], dict(elements=4, changed=3, rms=1, maximum=2))
+        with self.assertRaisesRegex(hosted.Invalid, "empty projection"):
+            projections.error_totals([])
+
+    def test_rescored_tool_verdict_checks_the_required_token(self):
+        choice = dict(token_ids=[50], logprobs=dict(content=[dict(logprob=-0.2)]))
+        with tempfile.TemporaryDirectory() as d, patch("builtins.print"), \
+                patch.object(controls.fidelity, "configuration", return_value={}), \
+                patch.object(controls.fidelity, "live_post", return_value=None), \
+                patch.object(controls.replay, "capture", return_value=choice):
+            root = Path(d)
+            collect.dump(root / "ced-4.json", dict(prompt_token_ids=[10, 20]))
+            collect.dump(root / "targets", {"ced-4": dict(offset=0, expected=51, actual=50, lp=-0.2)})
+            for winner in (50, 51):
+                prediction = winner, {winner: -0.2, 101 - winner: -1.7}, 0
+                with patch.object(controls, "predict", return_value=prediction):
+                    code = controls.rescore(root / "targets", root, "profile", root / str(winner))
+                    self.assertEqual(code, int(winner != 51))
+
+    def test_later_text_cannot_change_a_prediction_or_score(self):
+        def response(name, ids, reply, *, position):
+            self.assertEqual(ids[:position], [10, 20, 30])
+            self.assertEqual(ids[position], 40)
+            return dict(top_id=40, target_lp=-0.3 if len(ids) == 1031 else -0.5)
+
+        with tempfile.TemporaryDirectory() as d, patch("builtins.print"), \
+                patch.object(projections.fidelity, "configuration", return_value={}), \
+                patch.object(projections.fidelity, "live_post", return_value=lambda body: {}), \
+                patch.object(projections.fidelity, "completion_score", side_effect=response):
+            inputs = Path(d) / "inputs"
+            collect.dump(inputs, {name: dict(prompt=[10, 20, 30], winner=40)
+                                  for name, _ in hosted.CASES[:4]})
+            with patch.dict(sys.modules, rsi_score=scoring), \
+                    patch.object(scoring, "predict", return_value=(40, {40: -0.5}, None)):
+                out = Path(d) / "results"
+                self.assertEqual(projections.suffix(inputs, "profile", out), 1)
+                self.assertEqual(len(collect.read(out)["items"]["plain"]["lengths"]), 6)
+
     def test_first_correct_digit_alone_does_not_pass_native_control(self):
         class Token(int):
             def item(self):

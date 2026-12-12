@@ -40,6 +40,75 @@ def four_parts(fp32):
     return forward
 
 
+def error_totals(rows):
+    import math
+    require(bool(rows), "empty projection audit")
+    result = {}
+    for kind in ("whole", "bf16", "fp32"):
+        count = sum(r["width"] for r in rows)
+        require(count > 0, "missing projection outputs")
+        result[kind] = dict(elements=count, changed=sum(r[kind]["changed"] for r in rows),
+                            rms=math.sqrt(math.fsum(r[kind]["squared"] for r in rows) / count),
+                            maximum=max(r[kind]["maximum"] for r in rows))
+    return result
+
+
+def rounding(snapshot, controls, out):
+    """Measure the last prompt row at every layer on an unmodified native forward pass."""
+    from tempfile import TemporaryDirectory
+    import torch
+
+    rows = []
+
+    def observe():
+        import model
+        original = model.RowParallelLinear.forward
+        narrow, wide = four_parts(False), four_parts(True)
+
+        def forward(self, x):
+            y = original(self, x)
+            if x.size(-2) == 1:  # Decode normally through the end of the answer.
+                return y
+            w = self.weight
+            n, k = w.shape
+            require((n, k) == (5120, 8192) and w.scale.shape == (n // 32, k // 32)
+                    and x.numel() == x.size(-2) * k, "unexpected WO-B dimensions")
+            last = x.reshape(-1, k)[-1:].contiguous()
+            a, scale = model.act_quant(last, 32, model.scale_fmt, model.scale_dtype)
+            # FP8 values and their power-of-two scales are exactly representable
+            # in double. Expand each 32x32 weight block and each activation group.
+            vec = a.float().double().view(-1, 32) * scale.float().double().view(-1, 1)
+            mat = w.float().double().view(n // 32, 32, k // 32, 32)
+            mat.mul_(w.scale.float().double()[:, None, :, None])
+            gold = mat.view(n, k).mv(vec.flatten())
+            require(bool(gold.isfinite().all()), f"nonfinite FP64 result at row {len(rows)}")
+
+            def error(z):
+                z = z.flatten()
+                require(z.dtype == torch.bfloat16 and z.numel() == n, "unexpected output")
+                diff = z.double() - gold
+                return dict(changed=int((z != gold.bfloat16()).sum()),
+                            squared=float(diff.square().sum()), maximum=float(diff.abs().max()))
+
+            rows.append(dict(width=n, whole=error(y.reshape(-1, n)[-1]),
+                             bf16=error(narrow(self, last)), fp32=error(wide(self, last))))
+            return y
+
+        return forward
+
+    with TemporaryDirectory() as work:
+        native = Path(work) / "native.json"
+        status = native_short.run(snapshot, controls, native, projection=observe)
+        report = fidelity.read(native)
+    layers = fidelity.read(snapshot / "inference/config.json")["n_layers"]
+    require(len(rows) == layers * len(report["cases"]), "missing WO-B measurements")
+    by_case = {name: rows[i * layers:(i + 1) * layers] for i, name in enumerate(report["cases"])}
+    totals = error_totals(rows)
+    fidelity.save(out, dict(native=report, measurements=by_case, totals=totals))
+    print("against FP64", totals)
+    return status
+
+
 def questions():
     for a, b in [(37, 41), (43, 47), (29, 53), (41, 31), (67, 59), (71, 43), (83, 23), (79, 61)]:
         for delta in [None, -5, -3, -2, -1, 1, 2, 3, 5]:
@@ -112,7 +181,8 @@ if __name__ == "__main__":
     os.umask(0o077)
     parser = argparse.ArgumentParser(description=__doc__)
     modes = parser.add_subparsers(dest="action", required=True)
-    for mode, fields in (("bf16", "snapshot controls out"), ("fp32", "snapshot controls out"),
+    for mode, fields in (("rounding", "snapshot controls out"),
+                         ("bf16", "snapshot controls out"), ("fp32", "snapshot controls out"),
                          ("served", "profile out"), ("suffix", "controls profile out"),
                          ("compare", "before after")):
         command = modes.add_parser(mode)
@@ -122,6 +192,8 @@ if __name__ == "__main__":
     if args.action == "compare":
         sys.exit(compare(args.before, args.after))
     require(not args.out.exists(), "choose a fresh result path")
+    if args.action == "rounding":
+        sys.exit(rounding(args.snapshot, args.controls, args.out))
     if args.action == "suffix":
         sys.exit(suffix(args.controls, args.profile, args.out))
     if args.action == "served":

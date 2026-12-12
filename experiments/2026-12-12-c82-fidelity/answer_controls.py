@@ -99,8 +99,9 @@ def rescore(targets, captured, profile, out):
                      target_gap=lp[row["expected"]] - lp[winner], cached=hit)
         print(name, entry["position"], entry["same_winner"], entry["winner_delta"], entry["target_gap"])
         items[name] = entry
+    require(items, "no failed tool positions to rescore")
     fidelity.save(out, dict(**cfg, items=items))
-    return int(bool(items))
+    return int(any(not item["correct"] for item in items.values()))
 
 
 def histories(packet, sampled, measured, profile, out):
