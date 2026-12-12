@@ -216,9 +216,15 @@ def self_test():
     z[0, 0], z[0, 32] = 448., 896.
     fidelity.require(torch.equal(mxfp8(z), z), "bad power-of-two scale")
     logits = torch.zeros(1, 8)
-    scores, ids, weights = route(logits, torch.arange(8).float())
-    fidelity.require(ids.tolist() == [[7, 6, 5, 4, 3, 2]] and (weights == .25).all(),
-                     "bias must select experts without changing their relative weights")
+    _, ids, weights = route(logits, torch.arange(8).float())
+    _, other_ids, other = route(logits, -torch.arange(8).float())
+    fidelity.require(ids.tolist() == [[7, 6, 5, 4, 3, 2]] and other_ids.tolist() == [[0, 1, 2, 3, 4, 5]],
+                     "bias must change selection")
+    fidelity.require(torch.equal(weights, other) and (weights == weights[0, 0]).all(),
+                     "bias changed relative weights")
+    # Six equal FP32 scores need not normalize to exactly 1/4.
+    torch.testing.assert_close(weights, torch.full_like(weights, .25),
+                               rtol=torch.finfo(torch.float32).eps, atol=0.)
 
 
 def main():
