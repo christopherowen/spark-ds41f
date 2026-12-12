@@ -79,6 +79,12 @@ With ``SPARK_NANWATCH_NO_SPLIT=1`` decode never splits the top-k selection acros
 ranks (``_decode_index_split`` returns None outside sequence-parallel prefill): every rank
 scores and selects every row, and the selected positions are not gathered.
 
+With ``SPARK_NANWATCH_TOPK_NCCL=1`` the split stays, but its synchronous top-k gather
+(``SPRows.gather`` of an int32 [rows, 512] tensor, the one a captured decode step uses) goes
+through the TP group's PyNCCL communicator instead of the device communicator's
+``all_gather`` (SparkNet's one-shot RoCE all-gather). Under poison its receive buffer is
+filled with the poison position first, on the same stream.
+
 Each fill runs on its producer's stream just before the producer, never between producer
 and consumer. Not poisoned: q (allocated inside the projection), the positions and slot
 maps the step's builders write, and the synchronous top-k all-gather's receive buffer.
@@ -113,6 +119,8 @@ POISON_FRESH = os.environ.get("SPARK_NANWATCH_POISON_FRESH", "1") != "0"
 NO_OVERLAP = os.environ.get("SPARK_NANWATCH_NO_OVERLAP") == "1"
 # Decode without the top-k split across ranks: every rank selects every row.
 NO_SPLIT = os.environ.get("SPARK_NANWATCH_NO_SPLIT") == "1"
+# The split's synchronous top-k gather through PyNCCL instead of SparkNet's RoCE all-gather.
+TOPK_NCCL = os.environ.get("SPARK_NANWATCH_TOPK_NCCL") == "1"
 # A logical indexed position no row reaches: its page clamps to the page table's last
 # column, which no row shorter than the table's 4,096 pages writes.
 POISON_TOPK = 1 << 30
@@ -234,6 +242,7 @@ def _ensure(device):
                 "fresh_blocks": POISON_FRESH,
                 "no_overlap": NO_OVERLAP,
                 "no_split": NO_SPLIT,
+                "topk_nccl": TOPK_NCCL,
                 "patched": list(STATE["poison"]),
             } if POISON else None})
     return True
@@ -921,6 +930,34 @@ def _patch_no_split(module):
     cls._decode_index_split = no_split
 
 
+def _patch_topk_nccl(module):
+    cls = module.SPRows
+    gather = cls.gather
+
+    def topk_gather(self, x):
+        import torch
+
+        if x.dtype == torch.int32 and x.dim() == 2 and x.shape[-1] == 512:
+            comm = module._tp_pynccl_comm()
+            if comm is not None:
+                _poison_note("top-k gather through PyNCCL")
+                x = module.materialize(x).contiguous()
+                if x.shape[0] != self.local_rows:
+                    raise ValueError(
+                        f"SP gather expects {self.local_rows} rows, got {x.shape}"
+                    )
+                out = torch.empty(
+                    (self.padded_rows, *x.shape[1:]), dtype=x.dtype, device=x.device
+                )
+                if POISON:
+                    out.fill_(POISON_TOPK)
+                comm.all_gather(out, x)
+                return out[: self.num_tokens]
+        return gather(self, x)
+
+    cls.gather = topk_gather
+
+
 def _patch_poison_zeroer(module):
     """``SPARK_NANWATCH_POISON_FRESH=0``: fill only block 0 (the null block), so newly
     allocated blocks keep their old records as in production."""
@@ -971,6 +1008,8 @@ if NO_OVERLAP:
     _chain_target("spark_ds41.model.attention", _patch_no_overlap)
 if NO_SPLIT:
     _chain_target("spark_ds41.model.attention", _patch_no_split)
+if TOPK_NCCL:
+    _chain_target("spark_ds41.model.sp_prefill", _patch_topk_nccl)
 
 
 class _Finder(importlib.abc.MetaPathFinder):

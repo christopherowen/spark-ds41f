@@ -1,0 +1,11 @@
+{
+  "notes": "Debug arm: tp4-1209-nanwatch-poison-nooverlap.json with SPARK_NANWATCH_TOPK_NCCL=1: decode still splits the top-k selection across the TP ranks, but the split's synchronous top-k gather (SPRows.gather of int32 [rows, 512], used by captured decode steps) goes through the TP group's PyNCCL communicator instead of SparkNet's one-shot RoCE all-gather; its receive buffer is filled with the poison position first. The no-overlap arm is the control: one variable, the gather's transport.",
+  "extends": {
+    "config": "experiments/2026-12-11-nan-origin/tp4-1209-nanwatch-poison-nooverlap.json"
+  },
+  "set": {
+    "environment": {
+      "SPARK_NANWATCH_TOPK_NCCL": "1"
+    }
+  }
+}
