@@ -214,6 +214,54 @@ class SyntheticFidelity(unittest.TestCase):
         with self.assertRaisesRegex(hosted.Invalid, "disagree"):
             list(independent.histories(size, packet, letters))
 
+    def test_identical_wrong_arithmetic_fails_even_with_a_perfect_match(self):
+        with tempfile.TemporaryDirectory() as d, patch.object(hosted, "CASES", (("q", "question"),)), \
+                patch("builtins.print") as output:
+            left, right = Path(d) / "local", Path(d) / "hosted"
+            for folder, model in ((left, hosted.LOCAL), (right, hosted.REMOTE)):
+                folder.mkdir()
+                collect.dump(folder / "q.json", dict(
+                    name="q", model=model, input_sha256=hosted.digest("question"),
+                    prompt_tokens=4, answer_sha256=hosted.digest("1516"), correct=False,
+                    rows=[dict(token="token", lp=0, top={})]))
+            self.assertEqual(hosted.compare(left, right), 1)
+            output.assert_any_call("incorrect against 37 * 41", "local", ["q"], "hosted", ["q"])
+            output.assert_any_call("comparison differences", [])
+
+    def test_answer_audit_checks_known_inputs_and_recomputes_correctness(self):
+        scores = dict(A=-3., B=-4., C=-2., D=-.4)
+        row = dict(record="R000017", source=142, expected="C", position=1900, history="prefix",
+                   winner=independent.ASSIGNMENTS["D"], letters=scores, cached=0,
+                   correct=False, margin=-1.6, target_lp=-2.)
+        sha = independent.fidelity.digest([["R000017", 142, "C", 1900, "prefix"]])
+        with patch.dict(independent.HISTORIES, test=sha):
+            independent.validate_rows("test", [row])
+            for edit in (dict(history="changed"), dict(expected="D"), dict(source=143)):
+                with self.assertRaisesRegex(hosted.Invalid, "changed answer"):
+                    independent.validate_rows("test", [dict(row, **edit)])
+            for edit in (dict(correct=True), dict(winner=independent.ASSIGNMENTS["C"]),
+                         dict(target_lp=-.4), dict(margin=0)):
+                with self.assertRaisesRegex(hosted.Invalid, "disagrees"):
+                    independent.validate_rows("test", [dict(row, **edit)])
+            with self.assertRaisesRegex(hosted.Invalid, "invalid scores"):
+                independent.validate_rows("test", [dict(row, letters=dict(scores, D=math.nan))])
+
+    def test_answer_comparison_separates_reproducibility_and_accuracy(self):
+        cfg = dict(image="r20", prompt_replay_tokens=2560, max_model_len=262144, profile_sha256="one")
+        other = dict(cfg, profile_sha256="two")
+        row = dict(history="q", correct=True, winner=4, letters={"A": -.2})
+        with tempfile.TemporaryDirectory() as d, patch("builtins.print"):
+            left, right = Path(d), Path(d) / "repeat"
+            right.mkdir()
+            for a, b, status in (
+                    (row, dict(row, cached=3840), 0),
+                    (row, dict(row, letters={"A": -.1}), 1),
+                    (dict(row, correct=False), dict(row, correct=False), 1)):
+                with patch.object(independent, "audit", side_effect=[(cfg, {"q": [a]}), (other, {"q": [b]})]):
+                    self.assertEqual(independent.compare(left, right), status)
+            with self.assertRaisesRegex(hosted.Invalid, "distinct runs"):
+                independent.compare(left, left)
+
     def test_register_limits_and_off_peak_budget(self):
         layout, items, ceiling = collect.plan(PROBES / "rsi_register_layout.json")
         self.assertEqual(ceiling, 6200064)

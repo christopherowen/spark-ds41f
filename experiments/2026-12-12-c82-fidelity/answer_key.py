@@ -20,6 +20,18 @@ LIMIT = 25
 LETTERS = "ABCD"
 # Index 21 is the first 262K disagreement we investigated, at position 262124.
 FOCUS = (262144, 21)
+# Hash (record, source, answer, position, prefix digest) from the packet alone.
+# Report readers need neither the tokenizer nor a copy of the large input.
+ASSIGNMENTS = dict(A=68819, B=82215, C=62534, D=108006)
+HISTORIES = {
+    "32768": "4b44e323fa1d8785c5635586e4595710d3dbe0c56ded16baa15f1ed608c2d363",
+    "65536": "fcda2e8a792384023c1798800e73d454e20b89e53f1358aa7ae717af582c2361",
+    "131072": "aa3a72ccbfcb65e72c4a91f5a91ab35ec526e4480a466fc9c4ab78a4b74a80c8",
+    "262144": "d92506e69fbf84e9df6f3e8721de98a02b9230a8a723b694f86e16eaf0fb2cc9",
+    "524288": "1e078b3381a417e4aaeb4f5a0fd2a467df0ce311af8abd0bad04fac63190be17",
+    "1048576": "94755f208f562c8bf52c18a803ade169c32912dd50581b683c98692587f6dd1f",
+    "changes": "af778fbadd9f8978c051ee92bc0a3914aba4fbfa2b701621947b59e114a784e7",
+}
 
 
 def parse(text):
@@ -116,6 +128,76 @@ def interventions(size, packet, letters, post):
     return out
 
 
+def statistics(checks):
+    return dict(correct=sum(x["correct"] for x in checks), total=len(checks),
+                mean_nll=-math.fsum(x["target_lp"] for x in checks) / len(checks),
+                hits=sum(bool(x["cached"]) for x in checks))
+
+
+def validate_rows(key, rows):
+    history = [[r[f] for f in ("record", "source", "expected", "position", "history")] for r in rows]
+    require(fidelity.digest(history) == HISTORIES[key], f"{key}: changed answer, source or prefix")
+    for r in rows:
+        loc = f"{key} {r['record']} at {r['position']}"
+        scores, want, winner = r["letters"], r["expected"], r["winner"]
+        require(set(scores) == set(LETTERS) and all(math.isfinite(x) and -9999 < x <= 0
+                for x in scores.values()), f"{loc}: incomplete or invalid scores")
+        cached = r["cached"]
+        require(cached is None or (type(cached) is int and 0 <= cached <= r["position"]),
+                f"{loc}: invalid cache count")
+        margin = scores[want] - max(scores[c] for c in LETTERS if c != want)
+        require(type(winner) is int and winner >= 0 and
+                all(winner != token or scores[c] == max(scores.values()) for c, token in ASSIGNMENTS.items())
+                and r["correct"] is (winner == ASSIGNMENTS[want])
+                and scores[want] == r["target_lp"] and margin == r["margin"],
+                f"{loc}: stored verdict disagrees with scores or winner")
+
+
+def audit(folder):
+    summary = read(folder / "summary.json")
+    limit = summary["max_model_len"]
+    require(limit in (262144, 1048576) and summary["samples"] == PACKET
+            and summary["schema"] == SCHEMA and summary["letters"] == ASSIGNMENTS,
+            f"{folder}: unrecognized test, labels or length")
+    keys = [str(n) for n in LENGTHS if n <= limit]
+    require(set(summary["bands"]) == set(keys), f"{folder}: incomplete bands")
+    groups = {}
+    for key in keys:
+        result = read(folder / (key + ".json"))
+        rows = result.pop("checks")
+        validate_rows(key, rows)
+        require(result == statistics(rows) == summary["bands"][key], f"{key}: inconsistent statistics")
+        groups[key] = rows
+    changes = read(folder / "changes.json")
+    require(set(changes) == set(LETTERS), "missing source substitutions")
+    groups["changes"] = [changes[c] for c in LETTERS]
+    validate_rows("changes", groups["changes"])
+    original = groups[str(FOCUS[0])][FOCUS[1]]
+    require(same_prediction(original, changes[original["expected"]]),
+            f"{folder}: changed prediction for unchanged source")
+    return summary, groups
+
+
+def same_prediction(a, b):
+    return all(a[k] == b[k] for k in ("history", "winner", "letters"))
+
+
+def compare(first, second):
+    require(not first.samefile(second), "expected two distinct runs")
+    left, a = audit(first)
+    right, b = audit(second)
+    for k in ("image", "prompt_replay_tokens", "max_model_len"):
+        require(left[k] == right[k], f"runs differ in {k}")
+    print("profiles", left["profile_sha256"], right["profile_sha256"])
+    failed = False
+    for key, rows in a.items():
+        changes = [i for i, (x, y) in enumerate(zip(rows, b[key], strict=True)) if not same_prediction(x, y)]
+        correct = [sum(x["correct"] for x in run[key]) for run in (a, b)]
+        print(key, "correct", *correct, "of", len(rows), "changed predictions", changes)
+        failed |= bool(changes) or min(correct) != len(rows)
+    return int(failed)
+
+
 def served(folder, profile, out):
     require(sha(folder / "manifest.json") == PACKET, "unexpected answer packet or tokenizer")
     manifest = read(folder / "manifest.json")
@@ -140,9 +222,8 @@ def served(folder, profile, out):
             checks.append(result)
             if not result["correct"]:
                 print(size, i, result["record"], result["position"], "miss", result["margin"], flush=True)
-        stats = dict(correct=sum(x["correct"] for x in checks), total=len(checks),
-                     mean_nll=-math.fsum(x["target_lp"] for x in checks) / len(checks),
-                     hits=sum(bool(x["cached"]) for x in checks))
+        validate_rows(str(size), checks)
+        stats = statistics(checks)
         bands[str(size)] = stats
         dump(out / path.name, dict(**stats, checks=checks))
         print(size, stats, flush=True)
@@ -151,7 +232,8 @@ def served(folder, profile, out):
             dump(out / "changes.json", changes)
             original = checks[FOCUS[1]]
             repeated = changes[original["expected"]]
-            require(all(original[k] == repeated[k] for k in ("history", "winner", "letters")),
+            validate_rows("changes", [changes[c] for c in LETTERS])
+            require(same_prediction(original, repeated),
                     f"{size}: identical history changed on repeat")
     require(set(bands) == {str(n) for n in LENGTHS if n <= cfg["max_model_len"]} and bands,
             "incomplete context sweep")
@@ -164,7 +246,8 @@ def served(folder, profile, out):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     modes = parser.add_subparsers(dest="action", required=True)
-    for name, fields in (("prepare", ("tokenizer", "out")), ("served", ("folder", "profile", "out"))):
+    for name, fields in (("prepare", ("tokenizer", "out")), ("served", ("folder", "profile", "out")),
+                         ("compare", ("first", "second"))):
         command = modes.add_parser(name)
         for key in fields:
             command.add_argument(key, type=Path)
@@ -172,6 +255,8 @@ def main():
     if args.action == "prepare":
         prepare(args.tokenizer, args.out)
         return 0
+    if args.action == "compare":
+        return compare(args.first, args.second)
     return served(args.folder, args.profile, args.out)
 
 

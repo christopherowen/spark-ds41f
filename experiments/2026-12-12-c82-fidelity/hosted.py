@@ -165,7 +165,7 @@ def collect(directory, model, post, config):
 
 
 def compare(left, right):
-    mismatches = 0
+    local_errors, hosted_errors, differences = [], [], []
     for name, prompt in CASES:
         a, b = [json.loads((d / (name + ".json")).read_bytes()) for d in (left, right)]
         for row, model in ((a, LOCAL), (b, REMOTE)):
@@ -192,8 +192,16 @@ def compare(left, right):
               "same input length", aligned, "usable probabilities", informative, "common scored tokens", len(deltas),
               "peak difference", max(deltas, default=None), "common alternatives", len(alternatives),
               "peak alternative difference", max(alternatives, default=None))
-        mismatches += not (identical and a["correct"] and b["correct"])
-    return int(bool(mismatches))
+        if not a["correct"]:
+            local_errors.append(name)
+        if not b["correct"]:
+            hosted_errors.append(name)
+        if not identical:
+            differences.append(name)
+    print("incorrect against 37 * 41", "local", local_errors, "hosted", hosted_errors)
+    print("comparison differences", differences)
+    # Retain the joint screen. Agreement alone never certifies either result.
+    return int(bool(local_errors or hosted_errors or differences))
 
 
 def main():

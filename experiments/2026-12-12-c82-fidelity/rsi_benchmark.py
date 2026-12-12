@@ -71,13 +71,13 @@ def validate_run(root, folder, suite, profile):
 def report(root, out):
     check_samples(root)
     profile = read(out / "short/summary.json")["profile_sha256"]
-    failed = False
+    unstable = False
     for name, suite, scorer in (("short", "reference", rsi_score), ("long", "register", rsi_long)):
         first, repeat = out / name, out / (name + "-repeat")
         for folder in (first, repeat):
             validate_run(root, folder, suite, profile)
         print(name, "repeatability", flush=True)
-        failed |= bool(scorer.compare(first, repeat))
+        unstable |= bool(scorer.compare(first, repeat))
     direct = read(out / "direct.json")
     keys = read(root / "reference/manifest.json")["files"]
     require(set(direct) == set(keys), "incomplete direct checks")
@@ -86,27 +86,41 @@ def report(root, out):
         require(row["position"] == observed["worst_position"], f"{key}: wrong direct check position")
         if row["winner_changed"] or row["target_delta"] or row["winner_delta"]:
             print(key, "direct mismatch", row)
-            failed = True
+            unstable = True
     print(len(direct), "direct checks")
     short = read(out / "short/summary.json")["bands"]
     long = read(out / "long/summary.json")["bands"]
     long_direct = read(out / "long-direct.json")
     require(set(long_direct) == set(long), "incomplete register direct checks")
+    answer_errors = []
     for key, row in long_direct.items():
         require(row["position"] == long[key]["worst_position"], f"{key}: wrong register check position")
         print(key, "direct delta", row["target_delta"], "letter correct", row["correct"])
-        failed |= bool(row["target_delta"]) or row["correct"] is False
+        unstable |= bool(row["target_delta"])
+        if row["correct"] is False:
+            answer_errors.append((key, row["position"]))
+    outside_screen = []
     for size in sorted(short, key=int):
         row = short[size]
         print(size, "median k3", row["median_k3"], "worst sequence", row["worst"])
-        failed |= not row["within_bar"]
+        if not row["within_bar"]:
+            outside_screen.append(size)
+    local_misses = hosted_misses = 0
     for size in sorted(long, key=int):
         row = long[size]
         print(size, "mean k3", row["mean_k3"], "local greedy", row["greedy"]["correct"],
               "hosted sample", row["sampled"]["correct"], "of 25",
               "local missed indices", row["greedy"]["missed"])
-        failed |= bool(row["greedy"]["missed"])
-    return int(failed)
+        local_misses += len(row["greedy"]["missed"])
+        hosted_misses += len(row["sampled"]["missed"])
+    print("local repeat or direct score changed", unstable)
+    print("local wrong answers against register", local_misses, "greedy and", len(answer_errors),
+          "direct on sampled histories", answer_errors)
+    print("hosted sample wrong answers against register", hosted_misses)
+    print("likelihood differences outside historical screen", outside_screen)
+    # A provider comparison can warrant investigation but cannot establish
+    # answer correctness. Retain the original composite release screen.
+    return int(bool(unstable or local_misses or answer_errors or outside_screen))
 
 
 def run(root, tokenizer, profile, out):
