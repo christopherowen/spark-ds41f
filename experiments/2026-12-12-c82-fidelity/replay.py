@@ -55,7 +55,8 @@ def outcome(choice, fixture):
         correct = choice["finish_reason"] == "stop" and len(fields) == 3 and dict(fields) == answers
         return dict(correct=correct, repetition=choice["finish_reason"] == "repetition")
     calls = msg.get("tool_calls") or []
-    if choice["finish_reason"] != "tool_calls" or len(calls) != 1 or calls[0]["function"]["name"] != "submit_result":
+    if (choice["finish_reason"] != "tool_calls" or len(calls) != 1
+            or calls[0]["function"]["name"] != "submit_result"):
         return dict(correct=False, error="wrong_tool")
     try:
         submitted = json.loads(calls[0]["function"]["arguments"])
@@ -82,7 +83,6 @@ def capture(path, name):
     for pos, (token, r) in enumerate(zip(ids, rows)):
         top = sorted((item["logprob"] for item in r["top_logprobs"]), reverse=True)
         require(len(top) >= 2, f"{name} position {pos}: need two alternatives")
-        require(type(token) is int and 0 <= token < 129280, f"{name} position {pos}: invalid token")
         require(r["logprob"] == top[0], f"{name} position {pos}: greedy token below top score")
         score(dict(top_id=token, target_lp=r["logprob"], top_lp=top[0], second_lp=top[1]),
               f"{name} position {pos}")

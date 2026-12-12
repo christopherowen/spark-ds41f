@@ -40,12 +40,16 @@ class Fidelity(unittest.TestCase):
         study = unittest.mock.Mock(URL="http://127.0.0.1:8000")
         post = study.client.return_value._post
         post.return_value = self.reply
-        with patch.dict(sys.modules, study=study), patch.object(sys, "path", sys.path.copy()), \
-                patch.object(fidelity.subprocess, "run") as doctor:
+        with (patch.dict(sys.modules, study=study),
+              patch.object(sys, "path", sys.path.copy()),
+              patch.object(fidelity.subprocess, "check_output", return_value="a" * 40),
+              patch.object(fidelity.subprocess, "run") as doctor):
             result = fidelity.served(self.cases, profile)
         doctor.assert_called_once()
         self.assertIn("--live", doctor.call_args.args[0])
         self.assertEqual(result["source"], "served")
+        self.assertEqual(result["commit"], "a" * 40)
+        self.assertEqual(len(result["profile_sha256"]), 64)
         self.assertEqual(post.call_args.args[1]["prompt"], self.ids)
         self.assertFalse(post.call_args.args[1]["add_special_tokens"])
 
@@ -123,6 +127,18 @@ class Fidelity(unittest.TestCase):
         self.assertTrue(replay.outcome(c, None)["correct"])
         c["message"]["content"] += "\nPAYMENT: 9979.09"
         self.assertFalse(replay.outcome(c, None)["correct"])
+
+    def test_incomplete_tool_is_never_an_exact_match(self):
+        fixture = dict(target=dict(payload="abc", id=3, revision=2), transformation="reverse_words",
+                       submit_key="k")
+        call = dict(function=dict(name="submit_result",
+                    arguments='{"id":3,"revision":2,"key":"k","text":"cba"}'))
+        choice = dict(finish_reason="length", message=dict(tool_calls=[call]))
+        self.assertFalse(replay.outcome(choice, fixture)["correct"])
+        choice["finish_reason"] = "tool_calls"
+        self.assertTrue(replay.outcome(choice, fixture)["correct"])
+        call["function"]["arguments"] = "{}"
+        self.assertFalse(replay.outcome(choice, fixture)["correct"])
 
 
 if __name__ == "__main__":

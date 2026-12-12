@@ -2,6 +2,12 @@
 
 Post-`spark-ds41f-1209` candidate built from release commit `5a108e99bce`.
 
+The [1017 fidelity and replay checks](../../2026-12-12-c82-fidelity/README.md)
+compare fixed token positions and separately score the loan and seven
+long-context tasks. They run outside the server. Archived replays and CPU
+adapter checks are complete. Matched DeepSeek and candidate GPU scores
+are still pending.
+
 ### Revisions 16 and 17
 
 The standard profiles use r17. Prompt scores exclude speculative decode

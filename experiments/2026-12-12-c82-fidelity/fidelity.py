@@ -10,7 +10,6 @@ import sys
 
 REVISION = "1bae0e1088993b9b82de08f59de5be5a34e42170"
 MODEL = "deepseek-v4.1-flash"
-ROOT = Path(__file__).resolve().parents[2]
 # Zero-based target position and SHA-256 of compact JSON IDs through that token.
 # Only the inputs come from RSI. Its reference scores used an earlier model.
 SITES = {
@@ -111,7 +110,8 @@ def capture(cases, source, evaluate):
 
 def served(cases, profile):
     # Live measurements are explicit and use the same Sonar pin as the original replay.
-    sys.path[:0] = [str(ROOT), str(ROOT / "experiments/2026-12-12-c82-r14")]
+    root = Path(__file__).resolve().parents[2]
+    sys.path[:0] = [str(root), str(root / "experiments/2026-12-12-c82-r14")]
     from spark_ds41f.config import cluster_recipe, read_cluster
     import study
     cfg = read_cluster(str(profile))
@@ -128,6 +128,10 @@ def served(cases, profile):
 
     record = capture(cases, "served", evaluate)
     record["image"] = cfg["container"]["image"]
+    # Several diagnostic overlays use one image. Preserve the resolved recipe
+    # identity without including any site settings in the report.
+    record["profile_sha256"] = hashlib.sha256(json.dumps(cfg, sort_keys=True).encode()).hexdigest()
+    record["commit"] = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True).strip()
     return record
 
 
