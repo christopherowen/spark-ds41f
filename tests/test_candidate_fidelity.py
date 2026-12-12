@@ -13,6 +13,7 @@ with patch.object(sys, "path", [str(PROBES), *sys.path]), patch.dict(sys.modules
     fidelity = importlib.import_module("fidelity")
     context_checks = importlib.import_module("context_checks")
     replay = importlib.import_module("replay")
+    retrieval = importlib.import_module("retrieval")
     path_sweep = importlib.import_module("path_sweep")
 
 
@@ -62,6 +63,25 @@ class ReplayPaths(unittest.TestCase):
 
 
 class Context(unittest.TestCase):
+    def test_retrieval_interventions_keep_the_length_and_change_one_field(self):
+        name, prompt, offset = next(p for p in context_checks.probes(262144)
+                                    if p[0] == "262143-middle")
+        cases = list(retrieval.variants(prompt, offset))
+        self.assertEqual(len(cases), 8)
+        self.assertEqual(cases[0], ("original", prompt, offset))
+        self.assertEqual({ids[offset] for _, ids, _ in cases}, set(context_checks.LETTERS))
+        for label, ids, pos in cases[1:]:
+            self.assertEqual(len(ids), len(prompt))
+            self.assertEqual(ids[-7:-3], ids[pos - 5:pos - 1])
+            if label.startswith("neighbor"):
+                self.assertEqual(ids[:-7], prompt[:-7])
+                self.assertEqual(ids[-3:], prompt[-3:])
+                self.assertNotEqual(pos, offset)
+            else:
+                self.assertEqual(pos, offset)
+                self.assertEqual(ids[:pos] + ids[pos+1:], prompt[:pos] + prompt[pos+1:])
+                self.assertNotEqual(ids[pos], prompt[pos])
+
     def test_every_profile_reaches_its_last_prediction(self):
         profiles = Path("experiments/2026-10-26-spark-ds41f-candidate/candidate-82")
         small = {"tp1", "tp2-direct", "tp2-switched", "tp3-triangle-4k"}
