@@ -108,12 +108,15 @@ for step in sorted(seen_steps):
         items = [item for item in items if not item.get("topk")]
         if not items:
             continue
+        cache = next((i for i in items if i.get("cache")), None)
         first = items[0]
         kind = "big" if first.get("big") else "cache write" if first.get("cache") else "non-finite"
         print(f"  rank {rank}: first {kind} {first['slot']} row {first['row']}"
               + (f" maxmag {first['maxmag']:.3g}" if first.get("big") else "")
               + f"; {len(items)} slots: " + ", ".join(i["slot"] for i in items[:8])
               + (" ..." if len(items) > 8 else ""))
+        if cache and cache is not first:
+            print(f"    first cache-write hit {cache['slot']} row {cache['row']}")
 
 matched = {rid for e in seen_steps.values() for rid in (e["requests"] or {}).get("reqs", [])}
 unmatched = {rid: q for rid, q in quarantines.items() if rid not in matched}

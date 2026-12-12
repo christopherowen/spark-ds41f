@@ -28,7 +28,7 @@ debug hook that records where activations first go non-finite.
 - `tp4-c82-r12-nanwatch-inject.json`: the same with an injection armed on rank 1 at layer 21, to
   prove the watch end to end. Its boot is not used for the hunt.
 - `tp4-1209-nanwatch-deep.json`: the 1209 arm with `SPARK_NANWATCH_DEEP=1`: four more checkpoints
-  inside each watched attention layer (below), and `query_start_loc` in the step ring.
+  inside each watched attention layer (below), and host `query_start_loc_np` in the step ring.
 - `tp4-1209-nanwatch.json`: spark-ds41f-1209 as released (`config/cluster.json`, tp4-ring) with the
   watch writing every 32 steps, for a hunt on the release our own event came from. On 1209 a
   quarantine takes the API server down (the plain string in `grammar_compile_error_reqs`), and
@@ -118,8 +118,8 @@ docker run --rm --gpus all --entrypoint sh -v <checkout>/experiments/2026-12-11-
 The hunt runs RIPAL (realmark `bf2ea3a`, `hunt/ripal_arm.py`,
 its default C=1/2/4 schedule at the recipe's temperature, plain model name) in a loop on the watch
 arm, and after each run copies every node's watch file and counts the engine's quarantine lines.
-It ends at six hours, on a cluster request, or after two runs with watch events; it then restores
-production from `origin/main` and closes the window.
+The initial hunt had a six-hour cap. `drive3.sh` uses four hours and per-arm run limits.
+On normal exit the driver restores production from `origin/main` and closes the window.
 
 ## Runs
 
@@ -505,7 +505,7 @@ the other poison pieces. Four events in two runs (RIPAL flags 3 and 1), one quar
 | 25,310 | 51 | 43 (3rd request, offset 20 to 24) | `L2.core` | 1 |
 | 25,731 | 63 | 36 (2nd or 3rd request, split unknown) | `L20.core` | 0 |
 
-The rate did not fall, so the aux stream is not needed. The even rows of the first arm were
+The failures persisted with the aux stream disabled. The even rows of the first arm were
 chance (rows 17 and 43 here).
 
 What the events share. Every step is a decode step with drafts (`copy_drafts_max_drafts` 31:
@@ -533,9 +533,9 @@ not the rank that selected the event row:
 Six of the seven single-rank starts were opposite the selector on the ring
 (rank difference two modulo four). These are retrospective patterns. The watch measured
 the core output, never the received indices. The rank pattern alone cannot establish
-a bad relay. Every captured step (CUDA graphs reach 218 rows) gathers synchronously:
+a bad relay. Every captured split step (CUDA graphs reach 218 rows) gathers synchronously:
 `SPRows.gather` calls `tensor_model_parallel_all_gather`, and `CudaCommunicator.all_gather`
-sends a shard within its dispatch limit (here 8 to 20 rows of 2 KiB) through the RoCE
+sends a shard within its dispatch limit (here 6 to 20 rows of 2 KiB) through the RoCE
 communicator, SparkNet's one-shot all-gather (`SparknetOneShotAllReduce.all_gather`), not
 NCCL. Not yet explained: every index layer (2, 8, 14, 20, 24, 28, 32, 36) gathers its own
 top-k, but the events start only at layers 2 and 20. The metadata is built locally on each rank. Its contents at the point of use were not recorded.
@@ -604,3 +604,74 @@ The first cache-write hit in each report is the next layer's projection.
 At step 30,876 there is one request with 91,514 tokens computed. Layer 0 uses
 sliding-window attention without indexed top-k. This rules out the split gather as
 a necessary cause even without relying on the hook switch.
+
+The cumulative `final` counter is six on each rank through step 53,792. Two
+non-finite steps therefore have no separate first-hit record. The ranks agree on
+the reported step IDs. The counters alone cannot identify the missing rows.
+
+**Buffers and null block.** Boot 01:31:13 to 01:32:40 UTC. All ranks logged the
+metadata, top-k, page table, scratch and null-block fills and confirmed fresh blocks
+were left unpoisoned. Four complete runs through 02:09:49, flags 0, 2, 1, 2.
+Eight rank records, two reported steps, two hits at `final` per rank and no quarantine.
+
+**KV alone.** Boot 02:10:03 to 02:11:39 UTC. The profile sets
+`VLLM_KV_CACHE_POISON=1` and every watch start records the extra buffer poison
+as disabled. Two complete runs through 02:29:43, flags 1, 2. Both runs had
+events. The 32 rank records contain nine distinct reported steps because steps
+24,395 and 24,400 share a dump. Each rank counted eleven non-finite steps at
+`final` through step 27,168. The only quarantined request occurs in both of
+those steps (output position 38). Its first failing step cannot be identified
+from the quarantine line alone.
+
+| Arm | Run | Step | Live / padded | Row | Selector | First core | Ranks |
+| --- | ---: | ---: | --- | ---: | ---: | --- | --- |
+| Buffers | 2 | 25,723 | 80 / 80 | 46 | 2 | L20 | 0, 1, 3 |
+| Buffers | 4 | 46,883 | 32 / 32 | 30 | 3 | L20 | 0, 1 |
+| KV | 1 | 7,960 | 34 / 34 | 33 | 3 | L20 | 2 |
+| KV | 1 | 12,182 | 68 / 72 | 35 | 1 | L20 | 2 |
+| KV | 1 | 12,586 | 56 / 56 | 55 | 3 | L20 | 2 |
+| KV | 2 | 21,465 | 49 / 49 | 48 | 3 | L20 | 0, 2 |
+| KV | 2 | 21,479 | 48 / 48 | 47 | 3 | L20 | 1, 2 |
+| KV | 2 | 24,395 | 84 / 84 | 83 | 3 | L20 | 0 |
+| KV | 2 | 24,400 | 24 / 24 | 22 | 3 | L2 | 0 |
+| KV | 2 | 26,524 | 54 / 54 | 52 | 3 | L20 | 1 |
+| KV | 2 | 26,532 | 44 / 44 | 43 | 3 | L20 | 0, 1, 2 |
+
+In these reports the first affected cache checkpoint for each step was the
+following layer's projection. Eight of nine KV rows are the last or penultimate
+live row of the batch. Six KV steps have one first-failing rank. Only one of
+those six is opposite the selector, compared with six of seven earlier.
+Together that makes seven of thirteen. The selector itself is absent from
+the first core failures in all 21 split-step reports with core data.
+
+All three boots had steady memory guards active at 3 GiB on all nodes.
+No guard trip was reported. These were single diagnostic boots with a stopping
+rule, without peak memory measurements or repeat boots for performance comparisons.
+The driver restored production from main (`55e1e3c9`), sync exit 0, window
+closed 02:32:24 UTC. A separate `bin/spark --cluster-config config/cluster.json doctor --live`
+confirmed all four nodes matched, with a weight fragmentation recommendation on
+dgx2 and dgx3. The hold was gone and `/v1/models` listed both production endpoints.
+
+## Conclusion
+
+The split gather and decode overlap are each unnecessary for a failure under
+combined poison. The layer 0 case also rules out indexed attention as a
+universal explanation. The two separate arms both reproduced failures. Neither
+isolates one kind of bad read perfectly, since both touch the null block and
+the extra fills change timing. The higher KV count warrants investigating
+unwritten slots. These runs do not establish which bytes were read.
+
+The selector pattern persists, while the initial opposite-rank concentration
+weakened. A receiver could have different row boundaries, visibility or page
+mappings even if it got exactly the selected indices. In particular 1209 predates
+the [deterministic copy index](../2026-12-11-copy-path-band/README.md).
+The logs cannot establish whether a copy diverged on any affected step. There
+is no basis yet for changing the SparkNet relay or treating a RIPAL word flag
+as evidence of a NaN.
+
+The discriminating measurement is a per-rank record of GPU query starts, input
+IDs and positions, padding masks, visible lengths and the slots actually read
+at the first bad row. Compare those with slots written for the current cache
+allocation, including the sliding window at layer 0. For split steps compare
+the selected indices with the independent gather and again at consumption.
+Keep the same workload on the deterministic-copy build as a separate control.
