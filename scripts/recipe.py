@@ -46,7 +46,8 @@ from pathlib import Path
 SITE_FILE = "config/site.json"
 # The recipe values a site may name for itself in SITE_FILE, without a commit.
 SITE_SOCKET_ENVIRONMENT_KEYS = ("GLOO_SOCKET_IFNAME", "NCCL_SOCKET_IFNAME", "TP_SOCKET_IFNAME")
-SITE_RUNTIME_ENVIRONMENT_KEYS = ("VLLM_DS41_CED_REPLAY_WINDOW",)
+PROMPT_REPLAY_ENV = "VLLM_DS41_CED_REPLAY_WINDOW"
+SITE_RUNTIME_ENVIRONMENT_KEYS = (PROMPT_REPLAY_ENV,)
 SITE_ENVIRONMENT_KEYS = (*SITE_SOCKET_ENVIRONMENT_KEYS, *SITE_RUNTIME_ENVIRONMENT_KEYS)
 CED_REPLAY_WINDOW_MIN = 128
 SITE_SETTINGS = {
@@ -63,7 +64,7 @@ def ced_replay_window_problem(value: object) -> str | None:
     """Validate VLLM_DS41_CED_REPLAY_WINDOW (decimal integer string >= 128)."""
     if not isinstance(value, str) or not re.fullmatch(r"[0-9]+", value) or int(value) < CED_REPLAY_WINDOW_MIN:
         return (
-            f"environment.VLLM_DS41_CED_REPLAY_WINDOW must be an integer string >= {CED_REPLAY_WINDOW_MIN} "
+            f"environment.{PROMPT_REPLAY_ENV} must be an integer string >= {CED_REPLAY_WINDOW_MIN} "
             f"(got {value!r})"
         )
     return None
@@ -886,7 +887,7 @@ def site_file(root: Path) -> dict:
                     raise SystemExit(f"{SITE_FILE}: set.{section}.{key} must be true or false")
             elif not isinstance(value, str) or not value:
                 raise SystemExit(f"{SITE_FILE}: set.{section}.{key} must be a non-empty string")
-            if section == "environment" and key == "VLLM_DS41_CED_REPLAY_WINDOW":
+            if section == "environment" and key == PROMPT_REPLAY_ENV:
                 problem = ced_replay_window_problem(value)
                 if problem:
                     raise SystemExit(f"{SITE_FILE}: set.{problem}")
@@ -905,9 +906,8 @@ def site_settings(root: Path) -> dict:
 
 def with_site_settings(cluster: dict, settings: dict) -> dict:
     """``cluster`` with the site's own values in place of the recipe's. They name the
-    site, not the engine: where the head listens, where the checkout lives and is
-    fetched from, which interface carries the control traffic, and whether its units
-    run the fan-floor control."""
+    site, including the management interfaces, serving paths, fan control and
+    the optional prompt replay override."""
     return _merge(cluster, settings) if settings else cluster
 
 

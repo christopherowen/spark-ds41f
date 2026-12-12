@@ -510,10 +510,9 @@ def local_doctor(cluster: dict, nodes: dict, upstreams: dict) -> list[str]:
     problems.extend(Warn(warning) for warning in capture_warnings)
     problems.extend(qualified_recipe_problems(cluster, nodes, upstreams))
     problems.extend(benchmark_reference_problems(cluster, nodes))
-    if "VLLM_DS41_CED_REPLAY_WINDOW" in cluster.get("environment", {}):
-        problem = cluster_recipe.ced_replay_window_problem(
-            cluster["environment"]["VLLM_DS41_CED_REPLAY_WINDOW"]
-        )
+    replay_key = cluster_recipe.PROMPT_REPLAY_ENV
+    if replay_key in cluster.get("environment", {}):
+        problem = cluster_recipe.ced_replay_window_problem(cluster["environment"][replay_key])
         if problem:
             problems.append(problem)
     if cluster.get("promoted_baseline") != upstreams.get("generated_from_baseline"):

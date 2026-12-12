@@ -258,6 +258,20 @@ class Fidelity(unittest.TestCase):
             for key in ("repeat", "longer", "suffix"):
                 self.assertEqual(controls[key]["max_abs_delta"], .5 if key == fault else 0)
 
+    def test_site_override_is_recorded_in_effective_replay_and_profile(self):
+        profile = Path("experiments/2026-10-26-spark-ds41f-candidate/candidate-82/tp4.json")
+        with (patch.object(sys, "path", [str(PROBES.parents[1]), *sys.path]),
+              patch.object(fidelity.subprocess, "check_output", return_value="a" * 40)):
+            from spark_ds41f.config import cluster_recipe
+            with patch.object(cluster_recipe, "site_settings", return_value={}):
+                normal = fidelity.configuration(profile)
+            settings = {"environment": {"VLLM_DS41_CED_REPLAY_WINDOW": "512"}}
+            with patch.object(cluster_recipe, "site_settings", return_value=settings):
+                other = fidelity.configuration(profile)
+        self.assertEqual(normal["prompt_replay_tokens"], 2560)
+        self.assertEqual(other["prompt_replay_tokens"], 512)
+        self.assertNotEqual(normal["profile_sha256"], other["profile_sha256"])
+
     def test_candidate_uses_the_checked_model_and_forces_the_target(self):
         profile = Path("experiments/2026-10-26-spark-ds41f-candidate/candidate-82/tp4.json")
         study = unittest.mock.Mock(URL="http://127.0.0.1:8000")

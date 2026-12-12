@@ -189,10 +189,18 @@ def configuration(profile):
     root = Path(__file__).resolve().parents[2]
     sys.path[:0] = [str(root), str(root / "experiments/2026-12-12-c82-r14")]
     from spark_ds41f.config import cluster_recipe, read_cluster, topology
-    cfg = read_cluster(str(profile))
+    # A site can override the candidate's replay length. Record the same
+    # value the launcher uses even when running an offline plan.
+    cfg = cluster_recipe.with_site_settings(
+        read_cluster(str(profile)), cluster_recipe.site_settings(root))
+    replay = cfg.get("environment", {}).get(
+        cluster_recipe.PROMPT_REPLAY_ENV, str(cluster_recipe.CED_REPLAY_WINDOW_MIN))
+    problem = cluster_recipe.ced_replay_window_problem(replay)
+    if problem:
+        raise InvalidProbe(f"{profile}: {problem}")
     snapshot = cluster_recipe.model_snapshot(cfg)
     require(Path(snapshot).name == REVISION, "serving checkpoint differs from 1017")
-    return dict(image=cfg["container"]["image"],
+    return dict(image=cfg["container"]["image"], prompt_replay_tokens=int(replay),
                 max_model_len=int(topology.argument(cfg, "--max-model-len")),
                 profile_sha256=hashlib.sha256(json.dumps(cfg, sort_keys=True).encode()).hexdigest(),
                 commit=subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True).strip())
