@@ -41,9 +41,9 @@ def post(name, body, route=CHAT):
     return data
 
 
-def background(i, ready, done):
+def background(i, ready, done, tokens=512):
     body = canary.chat(f"Session {i}. Enumerate the first 400 positive even integers.",
-                       limit=512, stream=True, ignore_eos=True, min_tokens=512,
+                       limit=tokens, stream=True, ignore_eos=True, min_tokens=tokens,
                        chat_template_kwargs={"enable_thinking": False})
     req = urllib.request.Request(URL + CHAT, json.dumps(body).encode(),
                                  {"Content-Type": "application/json"})
@@ -119,7 +119,7 @@ def score_matrix():
     done = threading.Event()
     tested = []
     with concurrent.futures.ThreadPoolExecutor(2) as pool:
-        jobs = [pool.submit(background, i, e, done) for i, e in enumerate(ready)]
+        jobs = [pool.submit(background, i, e, done, 2048) for i, e in enumerate(ready)]
         try:
             assert all(e.wait(45) for e in ready)
             for prompt in ("Hello", "Hello world", "Hello world again and again"):
