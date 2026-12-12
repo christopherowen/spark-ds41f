@@ -37,7 +37,7 @@ from vllm.model_executor.parameter import BlockQuantScaleParameter
 from vllm.model_executor.utils import set_weight_attrs
 from spark_ds41.direct_io.weight_transfer import copy_weight
 from spark_ds41.model import kernels, l2_prefetch, sp_prefill
-from spark_ds41.model.ced import ced_decoder_start
+from spark_ds41.model.ced import ced_decoder_start, loop_ced_window
 from spark_ds41.model.compressor import DeepseekCompressor
 from spark_ds41.model.quant_config import Block32FP8LinearMethod
 from spark_ds41.model.sparse_mla import (
@@ -152,11 +152,21 @@ class _Cache(nn.Module, AttentionLayerBase):
             bounded_replay = self.draft or (
                 boundary is not None and layer_id >= boundary
             )
-            return SlidingWindowManager.layer_config(
-                MLAAttentionSpec(**common),
+            spec = MLAAttentionSpec(**common)
+            if not bounded_replay:
+                return SlidingWindowManager.layer_config(
+                    spec, sliding_window=self.window
+                )
+            from spark_ds41.model.ced_cache import CEDWindowManager
+
+            # The scheduler shares a single prefix limit across decoder and
+            # draft groups. Leave enough prompt for the longest replay.
+            return CEDWindowManager.layer_config(
+                spec,
                 sliding_window=self.window,
                 extra_retained_tokens=int(self.draft),
-                bounded_replay=bounded_replay,
+                bounded_replay=True,
+                replay_tokens=loop_ced_window(),
             )
         return FullAttentionManager.layer_config(MLAAttentionSpec(**common))
 
