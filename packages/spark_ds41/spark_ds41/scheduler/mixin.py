@@ -634,6 +634,7 @@ class SparkSchedulerMixin:
         }
         sampled_copied = False
         events_copied = False
+        quarantined: set[str] = set()
         for req_id in corrupted_ids:
             ev = sink_events[req_id]
             if not events_copied:
@@ -660,6 +661,11 @@ class SparkSchedulerMixin:
                     sampled_copied = True
                 sampled[req_idx] = []
 
+            # A fault on the final prefill step suppresses the first token.
+            # The scheduler must see no partial prompt scores for that step.
+            quarantined.add(req_id)
+            request.sink_prompt_logprobs = None
+            request.sink_prompt_token_id_logprobs = None
             self._drop_sink_provisional(request)
             _sched_mod.logger.error(
                 "Sink: request %s, next output position %d: numerical corruption "
@@ -680,5 +686,12 @@ class SparkSchedulerMixin:
                     f"at row {ev.value_row}) detected during generation."
                 ),
             )
+        for field in ("prompt_logprobs_dict", "prompt_token_id_logprobs_dict"):
+            scores = getattr(model_runner_output, field, None)
+            if scores and not quarantined.isdisjoint(scores):
+                # The worker may still own the original dictionaries.
+                setattr(model_runner_output, field, {
+                    key: value for key, value in scores.items() if key not in quarantined
+                })
         if events_copied and not model_runner_output.sink_events:
             model_runner_output.sink_events = None

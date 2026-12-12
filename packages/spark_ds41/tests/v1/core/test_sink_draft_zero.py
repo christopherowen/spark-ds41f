@@ -878,6 +878,45 @@ def _assert_prompt_logprobs_once(run: Run, request: Request) -> None:
 
 
 @pytest.mark.parametrize("async_scheduling", [False, True])
+@pytest.mark.parametrize("kind", ["scores", "token_ids", "both"])
+def test_corrupt_prefill_drops_only_its_prompt_scores(async_scheduling, kind):
+    """Run the real final-prefill scheduler path and decode the error on the wire."""
+    from vllm.v1.engine import FinishReason
+    from vllm.v1.serial_utils import MsgpackDecoder, MsgpackEncoder
+
+    scheduler = _scheduler(async_scheduling, 5)
+    bad = _make_request("a", prompt_logprobs=1 if kind != "token_ids" else None)
+    peer = _make_request("b", prompt_logprobs=1)
+    scheduler.add_request(bad)
+    scheduler.add_request(peer)
+    worker = ScriptedWorker(scheduler, {"a": SAY_HI, "b": SAY_HI}, 5)
+    so = scheduler.schedule()
+    out = worker.execute(so)
+    original = out.prompt_logprobs_dict
+    ids = {"a": torch.zeros((19, 1))} if kind != "scores" else {}
+    out.prompt_token_id_logprobs_dict = ids
+    bad.sink_prompt_logprobs = original.get("a")
+    bad.sink_prompt_token_id_logprobs = ids.get("a")
+    out.sink_events = {
+        "a": SinkEvent(SinkOutcome.CORRUPTED, SinkRow.PROMPT, 0, -1,
+                       value=2147483647, value_row=0)
+    }
+
+    batch = scheduler.update_from_output(so, out)[bad.client_index]
+    decoded = MsgpackDecoder(EngineCoreOutputs).decode(MsgpackEncoder().encode(batch))
+    (failed,) = decoded.outputs
+    assert failed.request_id == "a" and failed.finish_reason == FinishReason.ERROR
+    assert failed.error.code == "numerical_corruption" and not failed.new_token_ids
+    assert bad.sink_prompt_logprobs is None and bad.sink_prompt_token_id_logprobs is None
+    assert "a" not in out.prompt_logprobs_dict
+    assert "a" not in out.prompt_token_id_logprobs_dict
+    assert ("a" in original) == (kind != "token_ids")
+    assert ("a" in ids) == (kind != "scores")
+    assert peer.sink_prompt_logprobs is original["b"]
+    assert not peer.is_finished()
+
+
+@pytest.mark.parametrize("async_scheduling", [False, True])
 @pytest.mark.parametrize("num_drafts", [None, 2])
 @pytest.mark.parametrize("max_num_batched_tokens", [8192, 16])
 def test_prompt_logprobs_go_out_with_the_held_first_token(
