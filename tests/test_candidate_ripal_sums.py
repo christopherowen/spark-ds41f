@@ -15,6 +15,10 @@ import spark_tp4_sums as probe
 
 
 class Sums(unittest.TestCase):
+    def test_grid_refuses_duplicate_arms(self):
+        with self.assertRaises(lanes.fidelity.InvalidProbe):
+            ripal_sums.grid(ROOT, ["000a"] * 8)
+
     def test_isolation(self):
         ordinary = read_cluster(str(BASE / "tp4.json"))
         for i in range(8):
