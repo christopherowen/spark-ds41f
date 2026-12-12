@@ -1,0 +1,7 @@
+=== Screened Markov vocab bench (num_reqs=8, active_steps=5, V_shard=32320, K=5120, K_m=256) ===
+exact_top1=True exact_top2=True
+project_head(40x32320): med=1161.34 us
+screen_head_base(40x32320): med=810.10 us
+baseline total (project_head + 5x markov_greedy): med=1306.06 us (min=1300.83)
+candidate total (screen_base + 5x screened_markov): med=1113.02 us (min=1105.50)
+delta (base - cand): 193.04 us (1.17x)
