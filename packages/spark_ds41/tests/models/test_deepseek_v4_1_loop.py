@@ -562,6 +562,76 @@ def _mock_layer_modules_for_tp(
     return attn, ffn
 
 
+@pytest.mark.parametrize("tp_size,rank", [(1, 0), (2, 1), (6, 0), (6, 5)])
+@pytest.mark.parametrize("anchor_only", [False, True])
+def test_loop_binding_releases_checkpoint(tmp_path, tp_size, rank, anchor_only):
+    import weakref
+
+    path = _build_sushi_export(tmp_path / "weights", v_head_dim=32, shexp_inter=2304)
+    bundle = loop_mod.load_loop_bundle(path)
+    cfg = loop_mod.LoopConfig(str(path), depth=2, anchor_only=anchor_only)
+    runtime = loop_mod.LoopRuntime(cfg, bundle, max_tokens=8)
+    signature = loop_mod.loop_tp_signature(runtime, stage_role="full")
+    layers = {}
+    for lid in (*bundle.core_lora, *bundle.coda_lora):
+        attn, ffn = _mock_layer_modules_for_tp(
+            attn_shard_rank=rank, moe_shard_rank=rank, tp_size=tp_size
+        )
+        ffn.shared_experts.act_fn = SimpleNamespace(forward_mxfp8=lambda x: x)
+        ffn.shared_experts.down_proj.tilelang_mxfp8_input = True
+        layers[lid] = SimpleNamespace(attn_norm=attn.attn_norm, attn=attn, ffn=ffn)
+    model = SimpleNamespace(start_layer=0, end_layer=40, layers=layers)
+    runtime.bind_to_model(model, rank, tp_size)
+    assert runtime.bind_to_model(model, rank, tp_size) == ""
+    assert loop_mod.loop_tp_signature(runtime, stage_role="full") == signature
+    assert runtime.bundle.coda_end == 38
+    assert not runtime.bundle.entries
+    assert not runtime.bundle.core_lora and not runtime.bundle.coda_lora
+
+    # A caller sharing the checkpoint still owns an intact copy.
+    raw = bundle.entries[1]
+    ref = raw.anchor_only() if anchor_only else raw
+    entry = runtime.entry_for_pass(1)
+    assert torch.equal(entry.gm, ref.gm)
+    assert torch.equal(entry.tanh_gs, ref.tanh_gs)
+    assert torch.equal(entry.a_bf16, ref.a_anchor_bf16 if anchor_only else ref.a_bf16)
+    assert torch.equal(entry.b_bf16, ref.b_bf16)
+    assert entry.a_bf16.untyped_storage().nbytes() == entry.a_bf16.nbytes
+    assert not hasattr(entry, "a") and not hasattr(entry, "b")
+    refs = [weakref.ref(t) for t in (raw.a, raw.b, *bundle.core_lora[24].wkv)]
+    del raw, ref, bundle
+    assert all(r() is None for r in refs)
+
+    shard = runtime.sharded_layers[24]
+    assert shard.wqakv is not None
+    assert shard.wq_a is None and shard.wkv is None
+    bf16, mxfp8 = set(), set()
+    shard.collect_kernel_shapes(bf16, mxfp8)
+    assert (2304 // tp_size, 16, 128) in mxfp8
+    assert not bf16.intersection(mxfp8)
+    assert len(mxfp8) == (2 if shard.wo_b is not None else 1)
+
+
+@pytest.mark.parametrize("target", ["wq_a", "wkv"])
+def test_loop_partial_targets_keep_bf16_fallback(target):
+    attn, ffn = _mock_layer_modules_for_tp(
+        attn_shard_rank=0, moe_shard_rank=0, tp_size=1
+    )
+    pair = (torch.ones(128, 16), torch.ones(16, 64))
+    raw = loop_mod.LayerLoRA(
+        **{target: pair}, w2=(torch.ones(2304, 16), torch.ones(16, 128))
+    )
+    shard = loop_mod.ShardedLayerLoRA.from_layer_modules(
+        raw, scale=2, attn=attn, ffn=ffn, tp_rank=0, tp_size=1,
+        device=torch.device("cpu"),
+    )
+    assert shard.wqakv is None and getattr(shard, target) is not None
+    bf16, mxfp8 = set(), set()
+    shard.collect_kernel_shapes(bf16, mxfp8)
+    assert bf16 == {(128, 16, 64), (2304, 16, 128)}
+    assert not mxfp8
+
+
 @pytest.mark.parametrize("tp_size", [3, 5])
 def test_uneven_tp_sharding_and_zero_head_trailing_rank(tmp_path, tp_size):
     hidden = 128

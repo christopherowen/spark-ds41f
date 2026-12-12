@@ -16,7 +16,7 @@ import json
 import math
 import os
 import struct
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -203,30 +203,25 @@ class WorkspaceEntry:
         if self.b_bf16 is None:
             self.b_bf16 = self.b.to(torch.bfloat16).contiguous()
 
-    def to(self, device: torch.device) -> WorkspaceEntry:
-        gs_d = self.gs.to(dtype=torch.float32).clone().contiguous().to(device=device)
-        gm_d = self.gm.to(dtype=torch.float32).clone().contiguous().to(device=device)
-        a_d = self.a.to(dtype=torch.float32).clone().contiguous().to(device=device)
-        b_d = self.b.to(dtype=torch.float32).clone().contiguous().to(device=device)
-        tgs_d = torch.tanh(gs_d).contiguous()
-        a_bf16_d = a_d.to(torch.bfloat16).contiguous()
-        d = gs_d.shape[-1]
-        a_anc_d = (
-            a_bf16_d[d:, :].contiguous()
-            if a_bf16_d.shape[0] == 2 * d
-            else a_bf16_d
-        )
-        b_bf16_d = b_d.to(torch.bfloat16).contiguous()
-        return WorkspaceEntry(
-            gs=gs_d,
-            gm=gm_d,
-            a=a_d,
-            b=b_d,
-            is_zero=self.is_zero,
-            tanh_gs=tgs_d,
-            a_bf16=a_bf16_d,
-            a_anchor_bf16=a_anc_d,
-            b_bf16=b_bf16_d,
+    def bind(self, device: torch.device, *, anchor_only: bool) -> BoundWorkspaceEntry:
+        # Keep the original device-side FP32 tanh and BF16 rounding. Only
+        # transfer the anchor half of A when the state input is disabled.
+        gs = self.gs.to(device=device, dtype=torch.float32)
+        a = self.a
+        if anchor_only and a.shape[0] == 2 * gs.shape[-1]:
+            a = a[gs.shape[-1] :]
+
+        def matrix(t: torch.Tensor) -> torch.Tensor:
+            return t.to(device=device, dtype=torch.float32).bfloat16().contiguous()
+
+        return BoundWorkspaceEntry(
+            tanh_gs=torch.zeros_like(gs) if anchor_only else torch.tanh(gs),
+            gm=self.gm.to(device=device, dtype=torch.float32, copy=True).contiguous(),
+            a_bf16=matrix(a),
+            b_bf16=matrix(self.b),
+            is_zero=(
+                bool(torch.count_nonzero(self.gm) == 0) if anchor_only else self.is_zero
+            ),
         )
 
     def anchor_only(self) -> WorkspaceEntry:
@@ -246,6 +241,17 @@ class WorkspaceEntry:
 
 
 WorkspaceEntryWeights = WorkspaceEntry
+
+
+@dataclass
+class BoundWorkspaceEntry:
+    """Only the operands read by the entry kernels survive binding."""
+
+    tanh_gs: torch.Tensor
+    gm: torch.Tensor
+    a_bf16: torch.Tensor
+    b_bf16: torch.Tensor
+    is_zero: bool
 
 
 @dataclass
@@ -1014,6 +1020,7 @@ class ShardedLayerLoRA:
         device: torch.device,
         moe_shard_rank: int | None = None,
         shexp_stride: int | None = None,
+        shexp_mxfp8: bool = False,
     ) -> None:
         self.scale = float(scale)
         eff_moe_rank = tp_rank if moe_shard_rank is None else int(moe_shard_rank)
@@ -1027,16 +1034,9 @@ class ShardedLayerLoRA:
 
         # wq_a and wkv are replicated across TP (needed by indexer even when
         # n_local_groups == 0 on trailing uneven-TP ranks).
-        self.wq_a = (
-            None
-            if raw.wq_a is None
-            else (mv_a(raw.wq_a[0]), mv_b(raw.wq_a[1]))
-        )
-        self.wkv = (
-            None
-            if raw.wkv is None
-            else (mv_a(raw.wkv[0]), mv_b(raw.wkv[1]))
-        )
+        # The fused path never reads separate Q and KV weights.
+        self.wq_a: tuple[torch.Tensor, torch.Tensor] | None = None
+        self.wkv: tuple[torch.Tensor, torch.Tensor] | None = None
         if raw.wq_a is not None and raw.wkv is not None:
             aq, bq = raw.wq_a
             ak, bk = raw.wkv
@@ -1055,6 +1055,10 @@ class ShardedLayerLoRA:
             self.wqakv: tuple[torch.Tensor, torch.Tensor] | None = (a_cat, b_blk)
         else:
             self.wqakv = None
+            if raw.wq_a is not None:
+                self.wq_a = (mv_a(raw.wq_a[0]), mv_b(raw.wq_a[1]))
+            if raw.wkv is not None:
+                self.wkv = (mv_a(raw.wkv[0]), mv_b(raw.wkv[1]))
 
         g0 = int(group_start)
         g1 = g0 + int(group_count)
@@ -1145,6 +1149,7 @@ class ShardedLayerLoRA:
                     mv_b(raw.w2[1]),
                 )
         self.shexp_w2 = self.w2
+        self.shexp_mxfp8 = shexp_mxfp8
 
     @classmethod
     def from_layer_modules(
@@ -1183,8 +1188,9 @@ class ShardedLayerLoRA:
         shexp = getattr(ffn, "shared_experts", None)
         shexp_local_inter: int | None = None
         shexp_stride: int | None = None
+        down = getattr(shexp, "down_proj", None)
+        activation = getattr(shexp, "act_fn", None)
         if shexp is not None:
-            down = getattr(shexp, "down_proj", None)
             gu = getattr(shexp, "gate_up_proj", None)
             if down is not None and hasattr(down, "input_size_per_partition"):
                 shexp_local_inter = int(down.input_size_per_partition)
@@ -1212,6 +1218,11 @@ class ShardedLayerLoRA:
             device=device,
             moe_shard_rank=moe_shard_rank,
             shexp_stride=shexp_stride,
+            # Match the activation consumed by the shared expert in moe.py.
+            shexp_mxfp8=(
+                getattr(activation, "forward_mxfp8", None) is not None
+                and getattr(down, "tilelang_mxfp8_input", False)
+            ),
         )
 
     def collect_kernel_shapes(
@@ -1256,13 +1267,6 @@ class ShardedLayerLoRA:
                     int(self.wo_b[1].shape[1]),
                 )
             )
-            bf16_shapes.add(
-                (
-                    int(self.wo_b[0].shape[0]),
-                    int(self.wo_b[0].shape[1]),
-                    int(self.wo_b[1].shape[1]),
-                )
-            )
 
         if self.w1 is not None or self.w3 is not None:
             for p in (self.w1, self.w3, self.w2):
@@ -1271,20 +1275,9 @@ class ShardedLayerLoRA:
                         (int(p[0].shape[0]), int(p[0].shape[1]), int(p[1].shape[1]))
                     )
         elif self.w2 is not None:
-            mxfp8_shapes.add(
-                (
-                    int(self.w2[0].shape[0]),
-                    int(self.w2[0].shape[1]),
-                    int(self.w2[1].shape[1]),
-                )
-            )
-            bf16_shapes.add(
-                (
-                    int(self.w2[0].shape[0]),
-                    int(self.w2[0].shape[1]),
-                    int(self.w2[1].shape[1]),
-                )
-            )
+            shapes = mxfp8_shapes if self.shexp_mxfp8 else bf16_shapes
+            a, b = self.w2
+            shapes.add((int(a.shape[0]), int(a.shape[1]), int(b.shape[1])))
 
 
 def _extract_stage_bounds(spec: Any) -> tuple[int, int, int]:
@@ -1365,6 +1358,20 @@ class LoopRuntime(nn.Module):
         super().__init__()
         self.cfg = cfg
         self.bundle = bundle
+        # Preserve the TP check after releasing the checkpoint tensors.
+        entry_digests = tuple(
+            (
+                q,
+                round(float(ew.gs.abs().sum().item()), 4),
+                round(float(ew.gm.abs().sum().item()), 4),
+            )
+            for q, ew in sorted(bundle.entries.items())
+        )
+        self.adapter_signature = (
+            tuple(sorted(bundle.core_lora)),
+            tuple(sorted(bundle.coda_lora)),
+            entry_digests,
+        )
         self.max_tokens = max(1, int(max_tokens))
         self.register_buffer(
             "rows",
@@ -1377,7 +1384,7 @@ class LoopRuntime(nn.Module):
         self.is_1pass_anchor: bool = bool(
             cfg.anchor_only and cfg.anchor_1pass and cfg.cd_omega == 0.0
         )
-        self.device_entries: dict[int, WorkspaceEntry] = {}
+        self.device_entries: dict[int, BoundWorkspaceEntry] = {}
         self.sharded_layers: dict[int, ShardedLayerLoRA] = {}
         self.extra_bf16_lora_shapes: set[tuple[int, int, int]] = set()
         self.weights_bound: bool = False
@@ -1400,7 +1407,7 @@ class LoopRuntime(nn.Module):
             )
         return self.rows[:num_tokens]
 
-    def entry_for_pass(self, pass_idx: int) -> WorkspaceEntry:
+    def entry_for_pass(self, pass_idx: int) -> WorkspaceEntry | BoundWorkspaceEntry:
         slot = min(pass_idx, self.bundle.passes - 1)
         if slot in self.device_entries:
             return self.device_entries[slot]
@@ -1412,7 +1419,11 @@ class LoopRuntime(nn.Module):
         bundle = self.bundle
         cfg = self.cfg
         stage_role = classify_pp_stage(model.start_layer, model.end_layer, bundle)
+        # Do not mutate a caller's bundle. Keep only geometry and flags once
+        # all local weights have been materialized successfully.
+        metadata = replace(bundle, entries={}, core_lora={}, coda_lora={})
         if stage_role == "prelude_only":
+            self.bundle = metadata
             self.weights_bound = True
             return ""
         sample_layer = model.layers[bundle.core_start]
@@ -1425,7 +1436,7 @@ class LoopRuntime(nn.Module):
             )
 
         self.device_entries = {
-            q: (ew.anchor_only() if cfg.anchor_only else ew).to(device)
+            q: ew.bind(device, anchor_only=cfg.anchor_only)
             for q, ew in bundle.entries.items()
         }
         self.sharded_layers.clear()
@@ -1459,6 +1470,7 @@ class LoopRuntime(nn.Module):
             if model.start_layer <= lid < model.end_layer:
                 bind_layer(lid, raw)
 
+        self.bundle = metadata
         self.weights_bound = True
         return (
             f"spark_ds41 loop bound on tp_rank={tp_rank}/{tp_size} device={device} "
@@ -1547,14 +1559,6 @@ def loop_tp_signature(
     cfg = runtime.cfg
     bundle = runtime.bundle
     mtp_env = _env_get("VLLM_DS41_LOOP_MTP_DELTA", "DSV41_LOOP_MTP_DELTA", "")
-    entry_digests = tuple(
-        (
-            q,
-            round(float(ew.gs.abs().sum().item()), 4),
-            round(float(ew.gm.abs().sum().item()), 4),
-        )
-        for q, ew in sorted(bundle.entries.items())
-    )
     return (
         stage_role,
         cfg.depth,
@@ -1571,9 +1575,7 @@ def loop_tp_signature(
         bundle.passes,
         round(bundle.lora_scale, 6),
         bundle.control,
-        tuple(sorted(bundle.core_lora.keys())),
-        tuple(sorted(bundle.coda_lora.keys())),
-        entry_digests,
+        *runtime.adapter_signature,
         mtp_env,
     )
 
@@ -1691,7 +1693,7 @@ def apply_grouped_wo_a_lora_inplace(
 def entry_apply_with_weights(
     anchor: torch.Tensor,
     state: torch.Tensor,
-    ew: WorkspaceEntry,
+    ew: WorkspaceEntry | BoundWorkspaceEntry,
     loop_rows: torch.Tensor,
     *,
     anchor_only: bool = False,
@@ -1700,7 +1702,7 @@ def entry_apply_with_weights(
     assert ew.tanh_gs is not None and ew.a_bf16 is not None and ew.b_bf16 is not None
     a_mat = (
         ew.a_anchor_bf16
-        if (anchor_only and ew.a_anchor_bf16 is not None)
+        if anchor_only and isinstance(ew, WorkspaceEntry) and ew.a_anchor_bf16 is not None
         else ew.a_bf16
     )
     return tilelang_loop.loop_entry_apply(
