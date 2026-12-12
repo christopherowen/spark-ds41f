@@ -10,6 +10,7 @@ BASE = Path("experiments/2026-10-26-spark-ds41f-candidate/candidate-82")
 sys.path[:0] = [str(ROOT), str(ROOT / EXP)]
 from spark_ds41f.config import read_cluster
 import ripal_sums
+import ripal_stable
 import ripal_lanes as lanes
 import spark_tp4_sums as probe
 
@@ -24,6 +25,19 @@ class Sums(unittest.TestCase):
         with tempfile.TemporaryDirectory() as path:
             with self.assertRaisesRegex(FileNotFoundError, "000a-products.json"):
                 ripal_sums.grid(Path(path), [f"{i:03b}a" for i in range(8)])
+
+    def test_all_minimum_alignments(self):
+        # Either copy can be dropped, so neither source position is a forced miss.
+        self.assertEqual(ripal_stable.possibilities(["a", "a"], ["a"]),
+                         [{"a", None}, {"a", None}])
+        self.assertEqual(ripal_stable.stable(["a", "a"], [["a"], ["a"]])["unavoidable"], [])
+        self.assertEqual(ripal_stable.stable(["a", "b", "c"], [["a", "x", "c"], ["a", "z", "c"]]),
+                         dict(unavoidable=[1], same_substitution=[], always_deleted=[]))
+
+    def test_stable_replacements_and_omissions(self):
+        self.assertEqual(ripal_stable.stable(["a", "b", "c"], [["x", "b"], ["x", "b"]]),
+                         dict(unavoidable=[0, 2], same_substitution=[0], always_deleted=[2]))
+        self.assertEqual(ripal_stable.stable(["a"], [["a", "b"], ["a", "c"]])["unavoidable"], [])
 
     def test_isolation(self):
         ordinary = read_cluster(str(BASE / "tp4.json"))
