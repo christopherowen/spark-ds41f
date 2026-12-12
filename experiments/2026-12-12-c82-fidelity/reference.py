@@ -82,7 +82,8 @@ def main():
         cases = fidelity.validate(inputs[0])
         config = ModelArgs(**json.loads((folder / "config.json").read_bytes()))
         config.max_batch_size = 1
-        config.max_seq_len = 16384
+        # Round up for partial windows. The boundary probes exceed 16,384.
+        config.max_seq_len = ((max(map(len, cases.values())) + 127) // 128) * 128
         config.temperature = 0.0
         tokenizer = AutoTokenizer.from_pretrained(args.shards, local_files_only=True)
         with torch.device("cuda"):

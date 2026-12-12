@@ -13,6 +13,16 @@ with patch.object(sys, "path", [str(PROBES), *sys.path]), patch.dict(sys.modules
     replay = importlib.import_module("replay")
 
 
+class Coverage(unittest.TestCase):
+    def test_pinned_queries_cross_both_selection_stages(self):
+        sizes = {p for name, (p, _) in fidelity.SITES.items() if name.startswith("code-20480-0@")}
+        for ratio in (1, 2):
+            first = (512 + 1) * ratio
+            self.assertTrue({first - 1, first} <= sizes)
+        for first in (2048 * 8 + 1, 2049 * 8 + 1):
+            self.assertTrue({first - 1, first} <= sizes)
+
+
 class Fidelity(unittest.TestCase):
     def setUp(self):
         self.ids = [4, 8, 1]
@@ -35,11 +45,63 @@ class Fidelity(unittest.TestCase):
     def test_selects_target_even_outside_top_two(self):
         self.assertEqual(fidelity.completion_score("fixture", self.ids, self.reply), self.row)
 
+    def response(self, body):
+        response = copy.deepcopy(self.reply)
+        prompt = body["prompt"]
+        response["usage"]["prompt_tokens"] = len(prompt)
+        choice = response["choices"][0]
+        choice["prompt_token_ids"] = prompt
+        choice["token_ids"] = [8]
+        if "prompt_logprobs" in body:
+            choice["prompt_logprobs"] += [None] * (len(prompt) - len(self.ids))
+        else:
+            del choice["prompt_logprobs"]
+        return response
+
+    def test_scored_position_keeps_its_prefix_with_two_unseen_suffixes(self):
+        prompts = []
+
+        def post(body):
+            prompts.append(body["prompt"])
+            return self.response(body)
+
+        actual, checks = fidelity.position_checks("fixture", self.ids, post)
+        self.assertEqual(actual, self.row)
+        self.assertFalse(fidelity.changed(checks))
+        first, greedy, a, b, repeat = prompts
+        self.assertEqual(first, repeat)
+        self.assertEqual(greedy, first[:-1])
+        self.assertEqual(len(a), len(b))
+        self.assertEqual(a[:3], b[:3])
+        self.assertEqual(a[:3], first)
+        self.assertNotEqual(a[3:], b[3:])
+
+    def test_discriminates_repeat_length_suffix_and_greedy_drift(self):
+        for fault in ("repeat", "longer", "suffix", "greedy"):
+            calls = 0
+
+            def post(body):
+                nonlocal calls
+                calls += 1
+                response = self.response(body)
+                choice = response["choices"][0]
+                if fault == "greedy" and calls == 2:
+                    choice["token_ids"] = [1]
+                if calls in {"repeat": (5,), "longer": (3, 4), "suffix": (4,), "greedy": ()}[fault]:
+                    choice["prompt_logprobs"][2]["1"]["logprob"] -= .5
+                return response
+
+            _, controls = fidelity.position_checks("fixture", self.ids, post)
+            self.assertTrue(fidelity.changed(controls))
+            self.assertEqual(controls["greedy_changed"], fault == "greedy")
+            for key in ("repeat", "longer", "suffix"):
+                self.assertEqual(controls[key]["max_abs_delta"], .5 if key == fault else 0)
+
     def test_candidate_uses_the_checked_model_and_forces_the_target(self):
         profile = Path("experiments/2026-10-26-spark-ds41f-candidate/candidate-82/tp4.json")
         study = unittest.mock.Mock(URL="http://127.0.0.1:8000")
         post = study.client.return_value._post
-        post.return_value = self.reply
+        post.side_effect = lambda url, body, timeout: self.response(body)
         with (patch.dict(sys.modules, study=study),
               patch.object(sys, "path", sys.path.copy()),
               patch.object(fidelity.subprocess, "check_output", return_value="a" * 40),
@@ -48,6 +110,8 @@ class Fidelity(unittest.TestCase):
         doctor.assert_called_once()
         self.assertIn("--live", doctor.call_args.args[0])
         self.assertEqual(result["source"], "served")
+        self.assertFalse(fidelity.changed(result["controls"]["fixture"]))
+        self.assertEqual(post.call_count, 5)
         self.assertEqual(result["commit"], "a" * 40)
         self.assertEqual(len(result["profile_sha256"]), 64)
         self.assertEqual(post.call_args.args[1]["prompt"], self.ids)

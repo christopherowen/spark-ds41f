@@ -19,6 +19,16 @@ SITES = {
     "loan-11": (144, "9fe6e26386c46d9569302be6af095096cbdb811e95120d335c130e86eabcf02c"),
     "loan-51": (184, "769a47b495275d55bc8e7de2066df506adb08e263fac25e4f3917ac087b9904a"),
     "loan-15977": (16110, "ba1e3b15c4e09103b22a00d9f4d000398a079a25f1060a5af7694603afaf6c42"),
+    # Query row p-1 sees p input tokens. Layer 20 compresses 1:1, earlier
+    # indexers 2:1. After 2048 complete blocks of eight, pin the newest.
+    "code-20480-0@512": (512, "5b681365c7ac8a9811d7a2954a9d5df5311163ba7b87501b29e1345b16b01747"),
+    "code-20480-0@513": (513, "518980a0f17068af12337fe49a3f9591abd5960aecfee058d89fedecb6b3f1bb"),
+    "code-20480-0@1025": (1025, "fc15327edd686d9357b42701d9850ceea3176754e175e9fe724ad0fd909b923f"),
+    "code-20480-0@1026": (1026, "96993ee01ea6ad0e081fe25ade9ec7a6c1951985d579b9e711c35c703333c568"),
+    "code-20480-0@16384": (16384, "3cd219a68f2bf21d7ba97738ff66c88c0a411bd32a3f79202033c3aab36c39cd"),
+    "code-20480-0@16385": (16385, "22638f209567686bce4a8909b09ef6ff8cfd3a56c6189e3751fcf8ed34b187d7"),
+    "code-20480-0@16392": (16392, "366c5e7ade2f91f1db2f55d5f7bb9b6377a17700d7603fcea2db2a322b120caa"),
+    "code-20480-0@16393": (16393, "b6cba39a851b367f4048d86422d428b4840dd9cece0173fa3a2e331db01d91ec"),
 }
 
 
@@ -61,7 +71,7 @@ def prepare(rsi, loan):
     data = read(loan)
     require(data["model"] == MODEL and len(data["choices"]) == 1, "wrong loan response")
     ids = data["prompt_token_ids"] + data["choices"][0]["token_ids"]
-    return validate({name: (ids if name.startswith("loan-") else source[name])[:pos + 1]
+    return validate({name: (ids if name.startswith("loan-") else source[name.partition("@")[0]])[:pos + 1]
                      for name, (pos, _) in SITES.items()})
 
 
@@ -77,7 +87,7 @@ def score(row, label):
     return row
 
 
-def completion_score(name, ids, result):
+def completion_score(name, ids, result, *, position=None):
     require(result["model"] == MODEL and len(result["choices"]) == 1, f"{name}: wrong response")
     c = result["choices"][0]
     require(c["prompt_token_ids"] == ids and result["usage"]["prompt_tokens"] == len(ids),
@@ -85,14 +95,17 @@ def completion_score(name, ids, result):
     rows = c["prompt_logprobs"]
     require(len(rows) == len(ids) and rows[0] is None, f"{name}: misaligned prompt scores")
     # Row i is the probability of token i given tokens [:i]. Never use the sampled bonus.
-    last = rows[-1]
-    require(str(ids[-1]) in last and len(last) >= 2, f"{name}: expected target and top two")
+    pos = len(ids) - 1 if position is None else position
+    require(0 < pos < len(ids), f"{name}: score position outside prompt")
+    row = rows[pos]
+    require(isinstance(row, dict) and str(ids[pos]) in row and len(row) >= 2,
+            f"{name} position {pos}: expected target and top two")
     # A two-entry row can contain only the winner and a low-ranked target.
     # Require explicit ranks instead of interpreting that as a top-two margin.
-    ranked = {entry["rank"]: (int(token), entry["logprob"]) for token, entry in last.items()}
-    require(len(ranked) == len(last) and 1 in ranked and 2 in ranked,
+    ranked = {entry["rank"]: (int(token), entry["logprob"]) for token, entry in row.items()}
+    require(len(ranked) == len(row) and 1 in ranked and 2 in ranked,
             f"{name}: prompt scores missing distinct ranks 1 and 2")
-    return score(dict(target_lp=last[str(ids[-1])]["logprob"], top_id=ranked[1][0],
+    return score(dict(target_lp=row[str(ids[pos])]["logprob"], top_id=ranked[1][0],
                       top_lp=ranked[1][1], second_lp=ranked[2][1]), name)
 
 
@@ -108,6 +121,52 @@ def capture(cases, source, evaluate):
     return dict(revision=REVISION, source=source, rows=rows)
 
 
+def position_checks(name, ids, post):
+    """Repeat an identical history, vary its length, then vary only unseen tokens."""
+    pos = len(ids) - 1
+
+    def request(prompt, **kwargs):
+        return post(dict(model=MODEL, prompt=prompt, add_special_tokens=False,
+                         return_token_ids=True, max_tokens=1, temperature=0, seed=0, **kwargs))
+
+    def teacher(prompt):
+        result = request(prompt, prompt_logprobs=2)
+        return completion_score(name, prompt, result, position=pos)
+
+    first = teacher(ids)
+    # A normal completion ends the prompt one token earlier. Compare against
+    # the leading ID, which need not be the teacher-forced target itself.
+    result = request(ids[:-1])
+    require(result["model"] == MODEL and len(result["choices"]) == 1
+            and result["usage"]["prompt_tokens"] == pos, f"{name}: wrong completion")
+    choice = result["choices"][0]
+    require(choice["prompt_token_ids"] == ids[:-1] and len(choice["token_ids"]) == 1,
+            f"{name}: wrong greedy prefix or generated length")
+    # Two equal-length continuations. Cover both sides of a partial
+    # eight-position block and more than a single 32-position score tile.
+    extended = teacher(ids + [32] * 33)
+    alternate = teacher(ids + [99] * 33)
+    repeat = teacher(ids)
+
+    def changes(a, b):
+        delta = max(abs(a[k] - b[k]) for k in ("top_lp", "second_lp", "target_lp"))
+        return dict(top_changed=a["top_id"] != b["top_id"], max_abs_delta=delta)
+
+    return first, dict(
+        greedy_changed=choice["token_ids"][0] != first["top_id"],
+        repeat=changes(first, repeat),
+        longer=changes(first, extended),
+        suffix=changes(extended, alternate),
+    )
+
+
+def changed(checks):
+    return checks["greedy_changed"] or any(
+        checks[k]["top_changed"] or checks[k]["max_abs_delta"] != 0
+        for k in ("repeat", "longer", "suffix")
+    )
+
+
 def served(cases, profile):
     # Live measurements are explicit and use the same Sonar pin as the original replay.
     root = Path(__file__).resolve().parents[2]
@@ -120,13 +179,15 @@ def served(cases, profile):
     subprocess.run(["bin/spark", "--cluster-config", str(profile), "doctor", "--live"],
                    check=True, stdout=sys.stderr)
     sonar = study.client()
+    controls = {}
 
     def evaluate(name, ids):
-        body = dict(model=MODEL, prompt=ids, add_special_tokens=False, return_token_ids=True,
-                    prompt_logprobs=2, max_tokens=1, temperature=0, seed=0)
-        return completion_score(name, ids, sonar._post(study.URL + "/v1/completions", body, 900))
+        row, controls[name] = position_checks(
+            name, ids, lambda body: sonar._post(study.URL + "/v1/completions", body, 900))
+        return row
 
     record = capture(cases, "served", evaluate)
+    record["controls"] = controls
     record["image"] = cfg["container"]["image"]
     # Several diagnostic overlays use one image. Preserve the resolved recipe
     # identity without including any site settings in the report.
@@ -171,6 +232,9 @@ def main():
             else served(validate(read(args.cases)), args.profile))
     save(args.output, data)
     print(f"{args.action}: {len(SITES)} probes, revision {REVISION[:8]}")
+    if args.action == "served":
+        print(json.dumps(data["controls"], allow_nan=False, indent=2))
+        return int(any(changed(check) for check in data["controls"].values()))
     return 0
 
 
