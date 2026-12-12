@@ -18,6 +18,7 @@ from rsi_score import predict
 
 
 def arithmetic(profile, out):
+    fidelity.configuration(profile)
     post = fidelity.live_post(profile)
     import study
     sonar = study.client()
@@ -174,5 +175,7 @@ if __name__ == "__main__":
         sys.exit(main())
     except Exception as exc:
         reason = str(exc) if isinstance(exc, (Invalid, fidelity.InvalidProbe, OSError)) else type(exc).__name__
-        print(f"answer control stopped: {reason}", file=sys.stderr)
+        if isinstance(exc, ModuleNotFoundError):
+            reason = f"missing module {exc.name}"
+        print(f"answer control {sys.argv[1]} stopped: {reason}", file=sys.stderr)
         sys.exit(2)
