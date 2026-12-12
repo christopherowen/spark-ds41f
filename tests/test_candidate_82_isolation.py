@@ -21,11 +21,13 @@ class ReleaseIsolation(unittest.TestCase):
         replay = str(((1 + 20 * (128 - 1) + 127) // 128) * 128)
         for path in profiles:
             with self.subTest(profile=path.name):
-                changes = json.loads(path.read_text())["set"]
-                self.assertEqual(changes["environment"], {"VLLM_DS41_CED_REPLAY_WINDOW": replay})
+                profile = json.loads(path.read_text())
+                base = profile["extends"]
+                inherited = read_cluster(base["config"], base["shape"])
+                self.assertEqual(profile["set"]["environment"], {"VLLM_DS41_CED_REPLAY_WINDOW": replay})
                 cluster = read_cluster(str(path.relative_to(ROOT)))
                 images.add(cluster["container"]["image"])
                 self.assertEqual(cluster["environment"]["VLLM_DS41_CED_REPLAY_WINDOW"], replay)
                 self.assertNotIn("VLLM_SERVER_DEV_MODE", cluster["environment"])
-                self.assertEqual(cluster["container"]["mounts"], [["{checkout}/cache", "/cache", "rw"]])
+                self.assertEqual(cluster["container"]["mounts"], inherited["container"]["mounts"])
         self.assertEqual(len(images), 1)
