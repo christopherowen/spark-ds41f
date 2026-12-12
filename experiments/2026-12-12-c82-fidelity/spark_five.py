@@ -250,6 +250,18 @@ def render(root, arm):
         yield name, src
 
 
+def source_key(sources):
+    # prepare.py hashes the installed package and SPARK_DS41F_* settings.
+    # Our temporary module tree is outside that package. Include its
+    # actual contents (and the Python hooks), never temporary path names.
+    h = hashlib.sha256()
+    for name in sorted(sources):
+        h.update(name.encode() + b"\0" + sources[name].encode() + b"\0")
+    for name in ("spark_five.py", "spark_five_rank.py", "spark_projection_check.py", "spark_tp4_sums.py"):
+        h.update(name.encode() + b"\0" + Path(__file__).with_name(name).read_bytes() + b"\0")
+    return h.hexdigest()
+
+
 class Modules:
     def __init__(self, paths):
         self.paths = paths
@@ -268,7 +280,10 @@ def install():
     # independent real filenames for the TileLang source inspector.
     base = Path(tempfile.mkdtemp(prefix="ripal-round-"))
     paths = {}
-    for name, src in render(root, arm):
+    sources = dict(render(root, arm))
+    key = source_key(sources)
+    os.environ["SPARK_DS41F_RIPAL_ROUND_SOURCES"] = key
+    for name, src in sources.items():
         module = ("spark_ds41." if "/" in name else "") + name[:-3].replace("/", ".")
         require(module not in sys.modules, f"already loaded {module}")
         file = base / name
@@ -278,4 +293,4 @@ def install():
     sys.meta_path.insert(0, Modules(paths))
     import spark_tp4_sums
     spark_tp4_sums.install("111" if arm == "after" else "000")
-    print(f"RIPAL_FIVE arm={arm} modules={len(paths)}", flush=True)
+    print(f"RIPAL_FIVE arm={arm} modules={len(paths)} source={key[:16]}", flush=True)

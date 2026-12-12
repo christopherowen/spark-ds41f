@@ -36,6 +36,16 @@ class JointRounding(unittest.TestCase):
                 self.assertEqual(mhc.count("cv[v] = C[pid,"), 3)
                 self.assertNotIn("xv[v] = T.Cast(T.bfloat16, av[v])", mhc)
 
+    def test_external_source_changes_invalidate_the_warm_index(self):
+        source = ROOT / "packages/spark_ds41/spark_ds41"
+        sources = dict(five.render(source, "after"))
+        key = five.source_key(sources)
+        self.assertEqual(key, five.source_key(dict(reversed(list(sources.items())))))
+        for name in sources:
+            self.assertNotEqual(key, five.source_key({**sources, name: sources[name] + "# changed"}))
+        self.assertEqual(3, len({five.source_key(dict(five.render(source, a))) for a in five.ARMS}))
+        self.assertIn('"SPARK_DS41F_"', (source / "tilelang/prepare.py").read_text())
+
     def test_only_diagnostics(self):
         normal = read_cluster(str(BASE / "tp4.json"))
         for arm in five.ARMS:
