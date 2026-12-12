@@ -8,6 +8,11 @@ different prompts, suffixes and a different checkpoint. They cannot
 certify a result on that task or replace an independent forward pass on
 the exact same token IDs. Nothing in normal serving imports these clients.
 
+For an independent check, use the [answer tests](ANSWERS.md).
+The report separates repeatability, wrong answers from each engine
+and differences in likelihood on the frozen histories. Matching a
+provider sample cannot certify a correct answer.
+
 ## Rerun without provider charges
 
 The private v1 directory contains `reference/` and `register/`. Both contain

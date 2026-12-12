@@ -19,6 +19,12 @@ tokens. A shared record prefix extends the test from 32,768 to
 1,048,576 positions. The report checks fixed-token probabilities,
 next-token scoring, repeatability and lookup accuracy separately.
 
+[Check answers independently of the provider](ANSWERS.md). The
+register and arithmetic tests derive the required answers from the
+original inputs. The projection audit compares the same checkpoint
+activations against FP64 at every layer. The suffix test checks that
+later tokens leave earlier predictions unchanged.
+
 ## Prompt replay
 
 [Verification and reproducible commands](REPLAY.md) cover the effect of
