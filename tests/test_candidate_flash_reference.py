@@ -1,0 +1,115 @@
+"""Private-data-free checks of the Flash reference collector and scorer."""
+import importlib
+import math
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+PROBES = Path(__file__).resolve().parents[1] / "experiments/2026-12-12-c82-fidelity"
+with patch.object(sys, "path", [str(PROBES), *sys.path]), patch.dict(sys.modules):
+    cases = importlib.import_module("rsi_cases")
+    collect = importlib.import_module("rsi_reference")
+    scoring = importlib.import_module("rsi_score")
+    hosted = importlib.import_module("hosted")
+
+
+class SyntheticFidelity(unittest.TestCase):
+    def test_pinned_input_layout_and_peak_ceiling(self):
+        layout, items, ceiling = collect.plan(PROBES / "rsi_layout.json")
+        self.assertEqual(len(items), 32)
+        self.assertEqual(len(set(prompt for _, _, prompt in items)), len(items))
+        self.assertEqual(ceiling, 786432)
+        self.assertLess(ceiling, collect.LIMIT)
+        self.assertEqual(sum(r["prompt_tokens"] for r in layout["cases"].values()), 245760)
+        for band in cases.BANDS:
+            self.assertEqual(sum(size == band for _, size, _ in items), 8)
+        layout["cases"][items[0][0]]["sha256"] = "changed"
+        with self.assertRaisesRegex(hosted.Invalid, "changed prompt"):
+            list(cases.prompts(layout))
+
+    def test_log_ratio_direction_and_band_median(self):
+        self.assertAlmostEqual(scoring.k3(-1, -2), math.e - 2)
+        self.assertEqual(scoring.k3(-1, -1), 0)
+        self.assertGreater(scoring.k3(-1, -1.00000000001), 0)
+        rows = {key: dict(band=n, ids=[7], mean_k3=i % 8)
+                for i, (key, n, *_) in enumerate(cases.cases())}
+        result = scoring.summary(rows)
+        self.assertEqual(len(result), 4)
+        self.assertTrue(all(r["median_k3"] == 3.5 and not r["within_bar"] for r in result.values()))
+        rows.popitem()
+        with self.assertRaisesRegex(hosted.Invalid, "eight sequences"):
+            scoring.summary(rows)
+
+    def test_byte_tokens_preserve_spaces_newlines_and_separate_digits(self):
+        table = scoring.byte_ids({"Ġa": 14, "Ċ": 15, "5": 19, "55": 20})
+        row = dict(name="test", tokens=[["2061", -.3], ["0a", -.4], ["35", -.5], ["35", -.6]])
+        self.assertEqual(scoring.targets(row, table)[0], [14, 15, 19, 19])
+        row["tokens"][0][1] = -9999
+        with self.assertRaisesRegex(hosted.Invalid, "invalid reference"):
+            scoring.targets(row, table)
+        row["tokens"][0] = ["7f", -.5]
+        with self.assertRaisesRegex(hosted.Invalid, "absent"):
+            scoring.targets(row, table)
+
+    def test_collector_requires_real_temperature_one_score_and_exact_bytes(self):
+        tokens = [dict(token="a", bytes=[97], logprob=-.7)]
+        reply = dict(model=hosted.REMOTE, choices=[dict(message=dict(content="a"),
+                     finish_reason="stop", logprobs=dict(content=tokens))],
+                     usage=dict(prompt_tokens=384, completion_tokens=1, total_tokens=385))
+        row = collect.extract("test", 512, reply)
+        self.assertEqual(row["tokens"], [["61", -.7]])
+        for value in (0., -9999., float("nan")):
+            tokens[0]["logprob"] = value
+            with self.assertRaises(hosted.Invalid):
+                collect.extract("test", 512, reply)
+        tokens[0].update(logprob=-.7, bytes=[98])
+        with self.assertRaisesRegex(hosted.Invalid, "do not match"):
+            collect.extract("test", 512, reply)
+
+    def test_collector_does_not_retry_overwrite_or_send_private_inputs(self):
+        layout, items, _ = collect.plan(PROBES / "rsi_layout.json")
+        sent = []
+
+        def post(data):
+            sent.append(data)
+            raise hosted.Invalid("HTTP 402")
+
+        with tempfile.TemporaryDirectory() as d:
+            folder = Path(d) / "reference"
+            with self.assertRaises(hosted.Invalid):
+                collect.collect(folder, layout, items, post)
+            with self.assertRaises(FileExistsError):
+                collect.collect(folder, layout, items, post)
+            self.assertEqual(len(sent), 1)
+            self.assertEqual(sent[0]["messages"][0]["content"], items[0][2])
+            self.assertEqual(sent[0]["temperature"], 1)
+            self.assertEqual(sent[0]["thinking"], {"type": "disabled"})
+            self.assertNotIn("seed", sent[0])
+            self.assertFalse((folder / "manifest.json").exists())
+
+    def test_chat_identity_and_score_positions(self):
+        prefix = cases.CHAT_PREFIX + [25] + cases.CHAT_SUFFIX
+        digest = hosted.digest(",".join(map(str, prefix)))
+
+        def chat(data):
+            return dict(model=hosted.LOCAL, prompt_token_ids=prefix,
+                        usage=dict(prompt_tokens=len(prefix)))
+
+        ids = scoring.query("test", "7", 5, digest, [35, 36], chat)
+        with self.assertRaisesRegex(hosted.Invalid, "template"):
+            scoring.query("test", "7", 5, "invalid", [35], chat)
+
+        def post(data):
+            self.assertEqual(data["prompt"], ids)
+            self.assertFalse(data["add_special_tokens"])
+            self.assertEqual(data["max_tokens"], 1)
+            rows = [None] * 5 + [{str(t): dict(rank=3, logprob=-t),
+                                  "4": dict(rank=1, logprob=-.1),
+                                  "5": dict(rank=2, logprob=-.3)} for t in (35, 36)]
+            return dict(model=hosted.LOCAL, usage=dict(prompt_tokens=7),
+                        choices=[dict(prompt_token_ids=ids, finish_reason="length", prompt_logprobs=rows)])
+
+        result = scoring.score("test", ids, 5, post)
+        self.assertEqual([x["target_lp"] for x in result], [-35, -36])
