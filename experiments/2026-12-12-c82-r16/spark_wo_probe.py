@@ -33,6 +33,11 @@ def edits(name, raw):
     widen = old.replace("Q_shared", "wo_acc").replace("T.bfloat16, T.ieee_fmaf", "T.float32, T.ieee_fmaf")
     helper = raw[raw.index("def wo_input("):raw.index("    _reference_roundtrip(O_shared,")]
     return [
+        # A full 32-head FP32 staging tile pushed the installed extend
+        # kernel to 103744 B on SM121. Halving independent heads per CTA
+        # keeps block_I and segment_chunks (the summation order) fixed.
+        ('                "extend",\n                block_H=block_H,\n                threads=threads,',
+         '                "extend",\n                block_H=16,\n                threads=min(128, threads),'),
         ("            acc_o = T.alloc_fragment([block_H, D], accum_dtype)",
          "            acc_o = T.alloc_fragment([block_H, D], accum_dtype)\n"
          "            wo_acc = T.alloc_shared([block_H, D], accum_dtype)"),
