@@ -495,6 +495,71 @@ four RIPAL runs or two runs with events:
   experiments/2026-12-11-nan-origin/tp4-1209-nanwatch-poison-kv.json:4:2
 ```
 
+The no-overlap arm booted at 00:34 UTC; every rank logged `decode aux-stream overlap off` with
+the other poison pieces. Four events in two runs (RIPAL flags 3 and 1), one quarantine:
+
+| step | rows | row (request row) | first non-finite | ranks with `core` first |
+| --- | --- | --- | --- | --- |
+| 835 | 32 | 30 (1 request, row 30 of 32) | `L20.core` | 1 |
+| 14,656 | 25 | 17 (1 request of 32 scheduled, row 17) | `L20.core` | 1 |
+| 25,310 | 51 | 43 (3rd request, row 20 of 32) | `L2.core` | 1 |
+| 25,731 | 63 | 36 (2nd request, row 30 of 32) | `L20.core` | 0 |
+
+The rate did not fall, so the aux stream is not needed. The even rows of the first arm were
+chance (rows 17 and 43 here).
+
+What the events share. Every step is a decode step with drafts (`copy_drafts_max_drafts` 31:
+32 rows are one verified token and 31 copy drafts) of at least 24 rows: 24 to 75 in these
+nine, 24 and 54 in the unpoisoned hunts. At 24 rows a decode step splits its top-k selection
+across the TP ranks (`DeepseekV4Attention._decode_index_split`): rank r selects rows
+`[r*L, (r+1)*L)` of the step's `L = ceil(rows/4)` padded rows, and the selected positions are
+all-gathered into every rank's `topk_indices_buffer`. In all ten events with a `core` record
+(the nine above and run 14 of the cache hunt), the ranks whose core went non-finite first are
+not the rank that selected the event row:
+
+| step | rows | L | event row | selecting rank | `core` first on |
+| --- | --- | --- | --- | --- | --- |
+| 24,518 | 24 | 6 | 22 | 3 | 0, 2 |
+| 25,739 | 78 (75) | 20 | 42 | 2 | 0 |
+| 26,156 | 35 | 9 | 10 | 1 | 3 |
+| 48,587 | 36 | 9 | 34 | 3 | 0, 1 |
+| 53,160 | 46 | 12 | 44 | 3 | 1 |
+| 835 | 32 | 8 | 30 | 3 | 1 |
+| 14,656 | 25 | 7 | 17 | 2 | 1 |
+| 25,310 | 51 | 13 | 43 | 3 | 1 |
+| 25,731 | 63 | 16 | 36 | 2 | 0 |
+| run 14 (cache hunt) | 54 | 14 | 52 | 3 | 1, 2 |
+
+By chance about 2% (three in four for one rank, one in two for two). The selecting rank reads
+the row from the same gathered buffer, so the received copy on the other ranks differs from
+what was selected. Every captured step (CUDA graphs reach 218 rows) gathers synchronously:
+`SPRows.gather` calls `tensor_model_parallel_all_gather`, and `CudaCommunicator.all_gather`
+sends a shard within its dispatch limit (here 8 to 20 rows of 2 KiB) through the RoCE
+communicator, SparkNet's one-shot all-gather (`SparknetOneShotAllReduce.all_gather`), not
+NCCL. Not yet explained: every index layer (2, 8, 14, 20, 24, 28, 32, 36) gathers its own
+top-k, but the events start only at layers 2 and 20. The decode metadata those layers build
+comes from the step's inputs for every row on every rank, so it cannot differ by rank.
+
+A correction to the first arm's reading: `_can_overlap_decode` is given the sequence-parallel
+prefill rows, None in decode, so decode steps of 24 to 64 rows do overlap and run the split
+(and its query) on the aux stream. The no-overlap arm still split, on the main stream.
+
+Two more arms, one variable each against the no-overlap arm:
+
+- `tp4-1209-nanwatch-poison-nosplit.json` (`cbd0ace9d59`): `SPARK_NANWATCH_NO_SPLIT=1`,
+  `_decode_index_split` returns None in decode, so every rank selects every row and nothing is
+  gathered.
+- `tp4-1209-nanwatch-poison-ncclgather.json` (`68e9c01564a`): `SPARK_NANWATCH_TOPK_NCCL=1`,
+  the split stays but its top-k gather goes through the TP group's PyNCCL communicator (receive
+  buffer filled with the poison position first).
+
+Both import-checked in the 1209 image (the patched methods resolve to the hook's wrappers).
+The window moved to them without a restore: `switch-arms.sh` stopped drive3 with SIGKILL
+(its EXIT trap is the restore) during the no-overlap arm's second run, let that run finish,
+flushed and collected it as `finish_arm` does, synced the nodes and started a new drive3 with
+the no-split arm (six runs), then the buffer and KV arms. `switch2.sh` does the same into the
+PyNCCL arm if the no-split arm reaches its sixth run without an event.
+
 (In progress.)
 
 ## Conclusion
