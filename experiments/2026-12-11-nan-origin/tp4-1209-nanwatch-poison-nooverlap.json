@@ -1,0 +1,11 @@
+{
+  "notes": "Debug arm: tp4-1209-nanwatch-poison.json with SPARK_NANWATCH_NO_OVERLAP=1: decode runs without the aux-stream overlap, so the index query, q RoPE and the decode metadata (built at layers 2 and 20, where the poison arm's events start) run in order on the main stream. Tests whether the poison arm's events come from the aux-stream path.",
+  "extends": {
+    "config": "experiments/2026-12-11-nan-origin/tp4-1209-nanwatch-poison.json"
+  },
+  "set": {
+    "environment": {
+      "SPARK_NANWATCH_NO_OVERLAP": "1"
+    }
+  }
+}

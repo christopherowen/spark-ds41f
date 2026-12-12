@@ -71,6 +71,10 @@ finds, where stale values would have passed unseen:
 With ``SPARK_NANWATCH_POISON_FRESH=0`` only the null block is filled: newly allocated
 blocks keep a freed block's old records, as in production, so only the buffer fills act.
 
+With ``SPARK_NANWATCH_NO_OVERLAP=1`` decode runs without the aux-stream overlap
+(``_can_overlap_decode`` returns False): the index query, q RoPE and the decode metadata run
+in order on the main stream.
+
 Each fill runs on its producer's stream just before the producer, never between producer
 and consumer. Not poisoned: q (allocated inside the projection), the positions and slot
 maps the step's builders write, and the synchronous top-k all-gather's receive buffer.
@@ -100,6 +104,9 @@ POISON = os.environ.get("SPARK_NANWATCH_POISON") == "1"
 # With 0, newly allocated blocks are left as production leaves them (neither zeroed nor
 # poisoned); the null block is still poisoned before every step.
 POISON_FRESH = os.environ.get("SPARK_NANWATCH_POISON_FRESH", "1") != "0"
+# Decode without the aux-stream overlap: the index query, q RoPE and decode metadata run
+# in order on the main stream.
+NO_OVERLAP = os.environ.get("SPARK_NANWATCH_NO_OVERLAP") == "1"
 # A logical indexed position no row reaches: its page clamps to the page table's last
 # column, which no row shorter than the table's 4,096 pages writes.
 POISON_TOPK = 1 << 30
@@ -883,6 +890,16 @@ def _patch_poison_sp(module):
     cls._launch_pynccl_gather = ns["_launch_pynccl_gather"]
 
 
+def _patch_no_overlap(module):
+    cls = module.DeepseekV4Attention
+
+    def no_overlap(self, *args, **kwargs):
+        _poison_note("decode aux-stream overlap off")
+        return False
+
+    cls._can_overlap_decode = no_overlap
+
+
 def _patch_poison_zeroer(module):
     """``SPARK_NANWATCH_POISON_FRESH=0``: fill only block 0 (the null block), so newly
     allocated blocks keep their old records as in production."""
@@ -929,6 +946,8 @@ if POISON:
     _chain_target("spark_ds41.model.sp_prefill", _patch_poison_sp)
     if not POISON_FRESH:
         _chain_target("vllm.v1.worker.utils", _patch_poison_zeroer)
+if NO_OVERLAP:
+    _chain_target("spark_ds41.model.attention", _patch_no_overlap)
 
 
 class _Finder(importlib.abc.MetaPathFinder):
