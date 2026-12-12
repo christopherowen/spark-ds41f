@@ -7,6 +7,7 @@ import json
 import re
 import threading
 import time
+import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -32,8 +33,12 @@ def request(label, payload, api="chat/completions"):
     req = urllib.request.Request(args.url + "/v1/" + api, json.dumps(payload).encode(),
                                  {"Content-Type": "application/json"})
     start = time.monotonic()
-    with urllib.request.urlopen(req, timeout=1200) as response:
-        data = json.load(response)
+    try:
+        with urllib.request.urlopen(req, timeout=1200) as response:
+            data = json.load(response)
+    except urllib.error.HTTPError as error:
+        (args.output / (label + ".error")).write_bytes(error.read())
+        raise
     with out.open("x") as f:
         json.dump(data, f)
     usage = data["usage"]
@@ -72,8 +77,11 @@ def tools():
 
 def budgets():
     for limit in [0, 50, 100]:
-        request(f"budget-{limit}", chat("Calculate 37 times 41. Give just the number.",
+        response = request(f"budget-{limit}", chat("Calculate 37 times 41. Give just the number.",
                 reasoning_effort="high", thinking_token_budget=limit))
+        message = response["choices"][0]["message"]
+        print("budget", limit, "reasoning chars", len(message.get("reasoning") or ""),
+              "answer present", "1517" in (message.get("content") or ""))
     request("repeat", chat("Repeat the string qwx qwx qwx continuously 200 times.",
             limit=300, chat_template_kwargs={"enable_thinking": False},
             repetition_detection={"max_pattern_size": 24, "min_pattern_size": 2, "min_count": 3}))
@@ -133,9 +141,14 @@ def report(label, result, fixture):
     got = submitted.get("text") or ""
     words, output = wanted.split(), got.split()
     matched = sum((collections.Counter(words) & collections.Counter(output)).values())
+    source = target["payload"].split()
+    previous_rule = sum(a == re.sub("[aeiou]", "", b, flags=re.I)
+                        for a, b in zip(output, source))
+    correct = sum(a == b for a, b in zip(output, words))
     identity = all(submitted.get(k) == target[k] for k in ("id", "revision"))
     print(label, "identity", identity, "key", submitted.get("key") == fixture["submit_key"],
           "word overlap", matched, "/", max(1, len(words), len(output)),
+          "ordered", correct, "remove_vowels", previous_rule, "returned", len(output),
           "exact", got == wanted, "prompt", result["usage"]["prompt_tokens"], flush=True)
 
 
@@ -169,6 +182,14 @@ def ripal():
     body = json.loads(args.body.read_text())
     body.pop("stream_options", None)
     body.update(stream=False, return_token_ids=True, logprobs=True, top_logprobs=5)
+    if args.reminder:
+        # Separate prompt control. Only the instruction changes between the two reminders.
+        for label, note in (("neutral", "Complete the current task using the requested rule."),
+                            ("reminder", fixture["instructions"])):
+            messages = body["messages"] + [dict(role="user", content=note)]
+            data = request(label, dict(body, messages=messages, temperature=0, top_p=1, seed=1))
+            report(label, data, fixture)
+        return
     for temp, p, seeds in [(0, 1, [1]), (1, 1, [1, 2, 3]), (1, .95, [1, 2, 3])]:
         for seed in seeds:
             label = f"ripal-{temp}-{p}-{seed}"
@@ -187,6 +208,7 @@ if __name__ == "__main__":
     parser.add_argument("--body", type=Path)
     parser.add_argument("--raw", type=Path)
     parser.add_argument("--reference", type=Path)
+    parser.add_argument("--reminder", action="store_true")
     args = parser.parse_args()
     if args.case == "ripal" and not (args.raw and args.body):
         parser.error("ripal requires --raw and --body")
