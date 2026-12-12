@@ -15,6 +15,7 @@ with patch.object(sys, "path", [str(PROBES), *sys.path]), patch.dict(sys.modules
     replay = importlib.import_module("replay")
     retrieval = importlib.import_module("retrieval")
     path_sweep = importlib.import_module("path_sweep")
+    mixed = importlib.import_module("mixed_replay")
 
 
 class Coverage(unittest.TestCase):
@@ -54,6 +55,21 @@ class ReplayPaths(unittest.TestCase):
         self.assertEqual(self.run_sweep("score"), dict(
             positions=4, hits=4, step_cold=0, step_replay=4, cold_replay=4, choices=0))
         self.assertEqual(self.run_sweep("choice")["choices"], 4)
+
+    def test_mixed_aliases_use_their_own_reference_and_require_hits(self):
+        def generate(post, prompt, count, salt, *, model):
+            return dict(cached=int("-" not in salt), rows=[dict(top_id=model, top_lp=-1.)])
+
+        with patch.object(mixed, "generate", generate):
+            runs = mixed.compare(None, lambda group, call, n: list(map(call, group)),
+                                 ("stock", "glp", "loop"), [1] * 4096)
+        self.assertFalse(mixed.failed(mixed.summary(runs)))
+        self.assertEqual(set(runs["after"]), {"stock", "glp"})
+        runs["repeat"]["loop"]["rows"][0]["top_lp"] = -2.
+        self.assertTrue(mixed.failed(mixed.summary(runs)))
+        runs["repeat"]["loop"]["rows"][0]["top_lp"] = -1.
+        runs["after"]["stock"]["cached"] = 0
+        self.assertTrue(mixed.failed(mixed.summary(runs)))
 
     def test_requires_real_hits_and_full_histories(self):
         with self.assertRaisesRegex(fidelity.InvalidProbe, "no cache hit"):

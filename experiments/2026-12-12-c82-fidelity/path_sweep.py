@@ -13,15 +13,15 @@ SIZES = (4, 17, 31, 32, 63, 64, 95, 96, 126, 127, 128, 129, 160, 191, 192, 203, 
          2539, 2540, 2541, 2559, 2560, 2561, 2815, 2816, 3101, 4096, 8191, 8192, 8193, 16390)
 
 
-def generate(post, prompt, count, salt):
-    reply = post(dict(model=f.MODEL, prompt=prompt, add_special_tokens=False,
+def generate(post, prompt, count, salt, *, model=f.MODEL):
+    reply = post(dict(model=model, prompt=prompt, add_special_tokens=False,
                       return_token_ids=True, return_tokens_as_token_ids=True,
                       max_tokens=count, temperature=0, seed=0, logprobs=3, cache_salt=salt))
     f.require(len(reply["choices"]) == 1, f"expected one completion at prefix {len(prompt)}")
     choice = reply["choices"][0]
     scores = choice["logprobs"]
     ids = choice["token_ids"]
-    f.require(reply["model"] == f.MODEL and choice["prompt_token_ids"] == prompt
+    f.require(reply["model"] == model and choice["prompt_token_ids"] == prompt
               and reply["usage"]["prompt_tokens"] == len(prompt)
               and len(ids) == len(scores["top_logprobs"]) == count == reply["usage"]["completion_tokens"],
               f"invalid completion at prefix {len(prompt)} (expected {count} tokens, got {len(ids)})")
