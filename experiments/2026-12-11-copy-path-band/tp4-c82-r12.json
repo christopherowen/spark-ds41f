@@ -1,6 +1,15 @@
 {
   "notes": "candidate-82 r12 at tp4-ring exactly as candidate-82/tp4.json (copy drafts at 31; copy_index's order-independent bucket insert): the fix's verification arm.",
   "extends": {
-    "config": "experiments/2026-10-26-spark-ds41f-candidate/candidate-82/tp4.json"
+    "config": "experiments/2026-12-11-copy-path-band/tp4-c82-base.json"
+  },
+  "set": {
+    "container": {
+      "image": "spark-ds41f:candidate-82-r12",
+      "expected_labels": {
+        "local.spark-ds41f.spark_ds41.tree": "ec176f7dc30b9d0694a8888a21b0694a5cd35514259943239dee02d7ae690739"
+      }
+    },
+    "upstreams_config": "experiments/2026-12-11-copy-path-band/r12/upstreams.lock.json"
   }
 }
