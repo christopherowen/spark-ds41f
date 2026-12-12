@@ -243,3 +243,7 @@ class SyntheticFidelity(unittest.TestCase):
 
         result = scoring.score("test", ids, 5, post)
         self.assertEqual([x["target_lp"] for x in result], [-35, -36])
+
+
+if __name__ == "__main__":
+    unittest.main()

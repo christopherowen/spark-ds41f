@@ -278,3 +278,16 @@ python3 -I "$E/rsi_long.py" served "$V/register" "$T" "$profile" "$run/long-repe
 python3 -I "$E/rsi_long.py" compare "$run/long" "$run/long-repeat"
 python3 -I "$E/rsi_long.py" verify "$V/register" "$T" "$profile" "$run/long" "$run/long-direct.json"
 ```
+
+## Host checks
+
+The 13 focused tests passed on the builder at `65606b4ba06`. The first
+full run at `a6b7023b243` passed the test cases but failed the repository
+check for direct execution of every test module. The final guard now
+runs all cases when invoked as a script. Check both ways from the
+detached test checkout with the maps described in [REPLAY.md](REPLAY.md).
+
+```sh
+python3 -I tests/test_candidate_flash_reference.py
+python3 -m unittest discover -s tests -p "test_*.py"
+```
