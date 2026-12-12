@@ -10,6 +10,7 @@ import sys
 
 REVISION = "1bae0e1088993b9b82de08f59de5be5a34e42170"
 MODEL = "deepseek-v4.1-flash"
+BOUNDARIES = (32768, 65536, 131072, 262144, 524288, 1048576)
 # Zero-based target position and SHA-256 of compact JSON IDs through that token.
 # Only the inputs come from RSI. Its reference scores used an earlier model.
 SITES = {
@@ -48,7 +49,7 @@ def digest(ids):
 def lengths(limit):
     """Visible tokens either side of each power of two, reserving one output."""
     require(limit in (262144, 1048576), f"unqualified context limit {limit}")
-    return [n + offset for n in (32768, 65536, 131072, 262144, 524288, 1048576)
+    return [n + offset for n in BOUNDARIES
             for offset in (-1, 0, 1) if n + offset < limit]
 
 

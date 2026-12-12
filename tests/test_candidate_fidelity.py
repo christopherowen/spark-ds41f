@@ -10,6 +10,7 @@ from unittest.mock import patch
 PROBES = Path(__file__).resolve().parents[1] / "experiments/2026-12-12-c82-fidelity"
 with patch.object(sys, "path", [str(PROBES), *sys.path]), patch.dict(sys.modules):
     fidelity = importlib.import_module("fidelity")
+    context_checks = importlib.import_module("context_checks")
     replay = importlib.import_module("replay")
 
 
@@ -21,6 +22,118 @@ class Coverage(unittest.TestCase):
             self.assertTrue({first - 1, first} <= sizes)
         for first in (2048 * 8 + 1, 2049 * 8 + 1):
             self.assertTrue({first - 1, first} <= sizes)
+
+
+class Context(unittest.TestCase):
+    def test_every_profile_reaches_its_last_prediction(self):
+        profiles = Path("experiments/2026-10-26-spark-ds41f-candidate/candidate-82")
+        small = {"tp1", "tp2-direct", "tp2-switched", "tp3-triangle-4k"}
+        seen = set()
+        with (patch.object(sys, "path", sys.path.copy()),
+              patch.object(fidelity.subprocess, "check_output", return_value="a" * 40)):
+            for profile in profiles.glob("*.json"):
+                if not profile.stem.startswith(("tp", "pp")) or profile.stem.endswith("-dev"):
+                    continue
+                seen.add(profile.stem)
+                limit = fidelity.configuration(profile)["max_model_len"]
+                self.assertEqual(limit, 262144 if profile.stem in small else 1048576)
+                sizes = fidelity.lengths(limit)
+                self.assertEqual(sizes[-1] + 1, limit)
+                for power in range(15, limit.bit_length() - 1):
+                    n = 1 << power
+                    self.assertTrue({n - 1, n, n + 1} <= set(sizes))
+        self.assertTrue(small | {"tp4", "tp6-switched", "pp2-tp4-switched"} <= seen)
+        with self.assertRaises(fidelity.InvalidProbe):
+            fidelity.lengths(20000)
+
+    def test_full_size_prompts_have_unique_keys_and_known_answers(self):
+        # Check the final queries against an independent scan of the register.
+        for limit in (262144, 1048576):
+            answers = {}
+            totals = set()
+            for name, ids, offset in context_checks.probes(limit):
+                size, depth = name.split("-")
+                self.assertEqual(int(size), len(ids))
+                self.assertLess(len(ids), limit)
+                totals.add(len(ids))
+                self.assertEqual(ids[offset - 5:offset - 1], ids[-7:-3])
+                if len(ids) != limit - 1:
+                    continue
+                answers[depth] = ids[offset]
+                if depth == "early":
+                    keys = [tuple(ids[i + 1:i + 5])
+                            for i in range(len(context_checks.HEADER), len(ids) - 10, 8)
+                            if ids[i] == 24694]
+                    self.assertEqual(len(keys), len(set(keys)))
+                    self.assertLess(offset, 512)
+                elif depth == "middle":
+                    self.assertLess(abs(offset - limit // 2), 512)
+                else:
+                    self.assertLess(limit - offset, 512)
+            self.assertEqual(totals, set(fidelity.lengths(limit)))
+            self.assertEqual(set(answers), set(context_checks.DEPTHS))
+            self.assertEqual(len(set(answers.values())), 3)
+
+    @staticmethod
+    def reply(body, generated):
+        ids = body["prompt"]
+        choices = body["logprob_token_ids"]
+        probs = {f"token_id:{t}": -3. for t in choices}
+        probs[f"token_id:{generated}"] = -.2
+        choice = dict(prompt_token_ids=ids, finish_reason="length", token_ids=[generated],
+                      logprobs=dict(top_logprobs=[probs], token_logprobs=[-.2]))
+        return dict(model=fidelity.MODEL, choices=[choice],
+                    usage=dict(prompt_tokens=len(ids), completion_tokens=1,
+                               prompt_tokens_details=dict(cached_tokens=0)))
+
+    def test_context_rejects_truncation_missing_scores_and_wrong_positions(self):
+        name, prompt, offset = next(context_checks.probes(262144))
+        target = prompt[offset]
+        other = next(t for t in context_checks.LETTERS if t != target)
+        for generated in (target, other, 17):
+            row = context_checks.measure(name, prompt, offset, lambda body: self.reply(body, generated))
+            self.assertEqual(row["correct"], generated == target)
+        for change in (lambda r: r["usage"].update(prompt_tokens=len(prompt) - 1),
+                       lambda r: r["choices"][0].update(prompt_token_ids=prompt[1:]),
+                       lambda r: r["choices"][0].update(token_ids=[]),
+                       lambda r: r["choices"][0]["logprobs"]["top_logprobs"][0].pop(f"token_id:{other}"),
+                       lambda r: r["choices"][0]["logprobs"]["top_logprobs"][0].update(
+                           {f"token_id:{other}": float("nan")})):
+            def broken(body):
+                reply = self.reply(body, target)
+                change(reply)
+                return reply
+            with self.assertRaises(fidelity.InvalidProbe):
+                context_checks.measure(name, prompt, offset, broken)
+
+    def test_context_compares_correctness_repeat_and_margin_separately(self):
+        def post(body):
+            self.assertEqual(body["max_tokens"], 1)
+            self.assertNotIn("prompt_logprobs", body)
+            self.assertNotIn("allowed_token_ids", body)
+            self.assertLess(len(body["prompt"]), 262144)
+            return self.reply(body, context_checks.LETTERS[0])
+
+        with patch.object(sys, "stderr"):
+            rows = context_checks.collect(262144, post)
+        previous = dict(revision=fidelity.REVISION, max_model_len=262144, rows=rows)
+        current = copy.deepcopy(previous)
+        name = next(iter(rows))
+        row = current["rows"][name]
+        row["repeat"]["cached_tokens"] = 1024
+        self.assertFalse(context_checks.summarize(current)[name]["repeat_changed"])
+        row["repeat"]["scores"][1] -= .125
+        row["first"]["margin"] -= .5
+        result = context_checks.summarize(current, previous)[name]
+        self.assertFalse(result["choice_changed"])
+        self.assertTrue(result["repeat_changed"])
+        self.assertAlmostEqual(result["margin_delta"], -.5)
+        row["digest"] = "wrong"
+        with self.assertRaises(fidelity.InvalidProbe):
+            context_checks.summarize(current, previous)
+        del current["rows"][name]
+        with self.assertRaises(fidelity.InvalidProbe):
+            context_checks.summarize(current)
 
 
 class Fidelity(unittest.TestCase):

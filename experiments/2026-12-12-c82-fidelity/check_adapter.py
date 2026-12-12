@@ -9,6 +9,47 @@ import fidelity
 import reference
 
 
+def check_context(tokenizer_path):
+    import hashlib
+    from tokenizers import Tokenizer
+    from vllm.entrypoints.openai.completion.protocol import CompletionRequest
+    import context_checks as ctx
+
+    assert hashlib.sha256(tokenizer_path.read_bytes()).hexdigest() == reference.TOKENIZER
+    tokenizer = Tokenizer.from_file(str(tokenizer_path))
+    assert tokenizer.decode(ctx.HEADER[1:]) == (
+        "Look up the requested record in this register and copy its letter.\n")
+    assert [tokenizer.decode([i]) for i in ctx.LETTERS] == [" A", " B", " C", " D"]
+    assert len(set(tokenizer.decode([i]) for i in ctx.WORDS)) == 32
+    for limit in (262144, 1048576):
+        seen = 0
+        for name, ids, offset in ctx.probes(limit):
+            if len(ids) != limit - 1:
+                continue
+            query = tokenizer.decode(ids[-10:])
+            entry = tokenizer.decode(ids[offset - 6:offset + 2])
+            assert query.startswith("Requested record ") and query.endswith("\nAnswer:")
+            key = query[len("Requested record "):-len("\nAnswer:")]
+            assert entry == f"Record {key}:{tokenizer.decode([ids[offset]])}\n"
+
+            def post(body):
+                request = CompletionRequest.model_validate(body)
+                assert request.prompt == ids and len(request.prompt) + request.max_tokens == limit
+                assert request.logprob_token_ids == list(ctx.LETTERS)
+                assert request.prompt_logprobs is None
+                scores = {f"token_id:{t}": -3. for t in ctx.LETTERS}
+                scores[f"token_id:{ids[offset]}"] = -.2
+                choice = dict(prompt_token_ids=request.prompt, token_ids=[ids[offset]], finish_reason="length",
+                              logprobs=dict(top_logprobs=[scores], token_logprobs=[-.2]))
+                return dict(model=request.model, choices=[choice],
+                            usage=dict(prompt_tokens=len(request.prompt), completion_tokens=1))
+
+            assert ctx.measure(name, ids, offset, post)["correct"]
+            seen += 1
+        assert seen == 3
+        print(f"1017 template and r17 completion schema passed at {limit} tokens for all three depths")
+
+
 def main(cases):
     def model(tokens, start_pos):
         # The target must never be present in the reference prefix.
@@ -51,3 +92,4 @@ def main(cases):
 
 if __name__ == "__main__":
     main(fidelity.validate(fidelity.read(Path(sys.argv[1]))))
+    check_context(Path(sys.argv[2]))
