@@ -173,6 +173,48 @@ def loan(sonar, data, out):
         canary.compare(read(data / "base/loan.json"), result)
 
 
+def wide(sonar, data, out):
+    def one(i):
+        # Distinct prefixes prevent deduplication by prefix caching.
+        body = canary.chat(f"Reference {i}. Return only the result of 37 times 41.",
+                           limit=32, return_token_ids=True,
+                           chat_template_kwargs={"enable_thinking": False})
+        choice = call(sonar, out, f"wide-{i}", body)["choices"][0]
+        return (choice["message"].get("content") or "").strip() == "1517"
+    scores = sonar._in_parallel(list(range(60)), one, 60)
+    print("wide responses", len(scores), "exact answers", sum(scores))
+    if not all(scores):
+        raise SystemExit(1)
+
+
+def thinking(sonar, data, out):
+    # Independent sampled reasoning after the greedy mixed/alone comparisons.
+    # This can expose a malformed response. It cannot certify reasoning quality.
+    def one(i):
+        x, y = 31 + (i % 13), 17 + (i % 11)
+        prompt = f"Calculate {x} times {y}. Return only the integer."
+        body = canary.chat(prompt, ALIASES[i % 3], limit=640, reasoning_effort="low",
+                           thinking_token_budget=512, seed=i + 1209)
+        body.update(temperature=1.0, top_p=1.0)
+        choice = call(sonar, out, f"sample-{i}", body)["choices"][0]
+        msg = choice["message"]
+        reason = msg.get("reasoning") or ""
+        content = (msg.get("content") or "").strip()
+        return dict(alias=i % 3, empty=not content, correct=content == str(x * y),
+                    finish=choice["finish_reason"], reasoning_chars=len(reason),
+                    replacement="\ufffd" in reason + content,
+                    non_latin=bool(re.search(r"[\u3040-\u30ff\u3400-\u9fff]", reason)),
+                    repeated=bool(re.search(r"(.{5,64})\1{8}", reason, re.S)))
+    rows = sonar._in_parallel(list(range(48)), one, 6)
+    write(out / "reasoning-check.json", rows)
+    for i, alias in enumerate(ALIASES):
+        group = [r for r in rows if r["alias"] == i]
+        print("thinking", alias, len(group),
+              {key: sum(r[key] for r in group)
+               for key in ("correct", "empty", "replacement", "non_latin", "repeated")},
+              dict(collections.Counter(r["finish"] for r in group)))
+
+
 def soak(sonar, data, out):
     # Alternate mixed waves with graph-eligible waves. Retain every response.
     with urllib.request.urlopen(URL + "/v1/models", timeout=10) as response:
@@ -217,7 +259,7 @@ def soak(sonar, data, out):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("case", choices=["check", "gpqa", "ced", "loan", "soak", "paired"])
+    parser.add_argument("case", choices=["check", "gpqa", "ced", "loan", "soak", "paired", "wide", "thinking"])
     parser.add_argument("records", type=Path)
     parser.add_argument("label", nargs="?", default="base")
     parser.add_argument("second", nargs="?", default="tau0")
@@ -234,4 +276,6 @@ if __name__ == "__main__":
         import canary
         output = args.records / args.label
         output.mkdir(parents=True, exist_ok=True)
-        {"gpqa": gpqa, "ced": ced, "loan": loan, "soak": soak}[args.case](client(), args.records, output)
+        run = {"gpqa": gpqa, "ced": ced, "loan": loan, "soak": soak,
+               "wide": wide, "thinking": thinking}[args.case]
+        run(client(), args.records, output)
