@@ -1,7 +1,8 @@
 # Candidate 82 fixed-position fidelity and answer replay
 
 Base `d9b886c45b8b3cd79508f710b946e454ea6cc0c9`. This is a release diagnostic.
-It adds no server imports, environment variables, mounts or inference work.
+The standard profiles have no probe imports, diagnostic mounts or tracing work.
+The separate TP4 profile for isolating prefill drift mounts the two trace files.
 Use the same 1017 weights and token histories when comparing arithmetic.
 Keep the Apple task files, token IDs, model outputs and scores private.
 The report prints only positions, counts and score changes.
@@ -10,10 +11,31 @@ The [context and component checks](NUMERICS.md) cover the final prediction
 at 262,144 or 1,048,576 tokens, depending on the profile. A context plan
 needs only the checkout. The arithmetic controls use four checkpoint files.
 
+## Repeatable Flash benchmark
+
+[Run both frozen suites or audit the saved results](FLASH.md) without
+another provider request. The 32 short prompts cover 512 to 20,480
+tokens. A shared record prefix extends the test from 32,768 to
+1,048,576 positions. The report checks fixed-token probabilities,
+next-token scoring, repeatability and lookup accuracy separately.
+
+## Prompt replay
+
+[Verification and reproducible commands](REPLAY.md) cover the effect of
+the prompt replay budget on incremental generation, fresh prompts and
+cache hits. `path_sweep.py` compares the same generated prefixes on all
+three paths. `retrieval.py` checks the stored answer and its neighbors
+when a register query misses. `mixed_replay.py` checks the three aliases
+across concurrent requests and prefix reuse. `repeat_prefill.py` repeats
+a 2,560-token cold prompt. `compare_replay.py` reads both boots offline,
+checks the same profile and exact histories, and reports score differences
+and cache hits that leave too little replay history. The clients require a
+reserved window and the matching profile when contacting a live server.
+
 ## Start with the failures we already have
 
-Run the following on the head in a clean checkout. Only the explicit
-`served` command below contacts an inference API. All output files must
+Run the following on the head in a clean checkout. In this section only the
+explicit `served` command contacts an inference API. All output files must
 be new. These paths point at the [recorded inputs and runs](../2026-12-12-c82-r16/README.md).
 
 ```sh
@@ -157,7 +179,7 @@ For a repeated difference, use that fixed prefix to compare the layer
 outputs and expert or attention selections. For sampling changes retain
 the [separate distribution controls](../2026-12-12-dead-row-bisect/README.md).
 
-## Verification on DGX1
+## Initial offline verification on DGX1
 
 The published branch was checked in a disposable worktree with the
 example default map and the node-local site and ring maps. The private
@@ -196,5 +218,5 @@ git diff --check d9b886c45b8..HEAD
 docker run --rm --pull=never --runtime=runc --network none --cpus=2 --memory=5g \
  -e HF_HUB_OFFLINE=1 -e CUDA_VISIBLE_DEVICES= -e VLLM_TARGET_DEVICE=cpu \
  -v "$SNAP/tokenizer.json":/tokenizer.json:ro -v "$W/$E":/probe:ro -v "$D/$tag-inputs.json":/cases.json:ro \
- -w /tmp --entrypoint python3 sha256:ddad353cb2bdbb083c51745d06ba84302e4fef5e727f851bb31420069583cfa5 -I /probe/check_adapter.py /cases.json /tokenizer.json
+ -w /tmp --entrypoint python3 sha256:ddad353cb2bdbb083c51745d06ba84302e4fef5e727f851bb31420069583cfa5 -P /probe/check_adapter.py /cases.json /tokenizer.json
 ```

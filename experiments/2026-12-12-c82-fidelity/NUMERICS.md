@@ -170,6 +170,6 @@ identifies sensitive operations without establishing a serving bug.
   18,145,344 KiB. The CPU container reports no CUDA runtime as expected.
 
 The plans and arithmetic checks ran on DGX1 in an isolated checkout.
-No GPU result, live retrieval score, throughput comparison or deployment
-change is claimed here. The next evidence is a live sweep on the intended
-profile and a matched 1017 reference on the fixed positions.
+[Prompt replay](REPLAY.md) records the subsequent TP4 ring GPU sweep
+and the corrected schema check in the candidate environment. The full
+1017 reference on the same histories remains outstanding.

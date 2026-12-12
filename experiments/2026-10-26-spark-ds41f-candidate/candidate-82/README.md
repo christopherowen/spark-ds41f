@@ -6,13 +6,36 @@ The [1017 fidelity and replay checks](../../2026-12-12-c82-fidelity/README.md)
 compare 14 fixed token positions and separately score the loan and seven
 long-context tasks. The [context and arithmetic checks](../../2026-12-12-c82-fidelity/NUMERICS.md)
 cover the final prediction at each profile's context limit. All run
-outside the server. Archived replays, CPU controls and request validation
-are complete. Live retrieval and matched DeepSeek and candidate GPU scores
-are still pending.
+outside the server. See [prompt replay](../../2026-12-12-c82-fidelity/REPLAY.md)
+for the live TP4 ring checks. The [frozen Flash benchmark](../../2026-12-12-c82-fidelity/FLASH.md)
+replays saved API scores through 1,048,576 tokens without further
+provider calls. An independent run of the 1017 reference implementation
+on the private histories remains open.
+
+### Revision 20
+
+The standard profiles use r20. The attention indexer now waits for
+every warp to read the selected block count before reusing shared
+memory. Without this ordering a short prefill could silently drop
+positions, even on repeated cold requests. The [regression](../../../packages/spark_ds41/tests/kernels/attention/test_deepseek_v41_candidate_blocks.py)
+checks the ordering in the compiled kernel and compares every stage
+with a stable sort. The layer trace runs only with a separate TP4
+release profile.
+
+### Revision 19
+
+Prompt replay determines how much prompt history is available to rebuild
+the decoder. The existing `VLLM_DS41_CED_REPLAY_WINDOW` is set to 2,560
+tokens on the standard profiles. The cache manager leaves that history
+available even on a prefix hit. One startup policy supplies the decoder,
+drafter, recovery and mixed batch paths. The physical attention window
+and the graph query limit remain 128. Reused prompts can now require
+more prefill than with the shorter replay. A site override changes the
+effective length and is included in fidelity reports.
 
 ### Revisions 16 and 17
 
-The standard profiles use r17. Prompt scores exclude speculative decode
+The standard profiles used r17. Prompt scores exclude speculative decode
 rows, even when a one-token prefill shares the same step. Echo and
 explicit prompt logprobs respect chunk boundaries and the requested
 start. An incomplete native DSML argument now fails that request
