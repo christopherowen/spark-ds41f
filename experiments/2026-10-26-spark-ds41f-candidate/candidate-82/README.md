@@ -10,7 +10,18 @@ The Spark sampler now reads the runner's reasoning configuration. Quarantine
 drops pending prompt scores for a failed request. The draft estimator probes
 after sustained pruning, including when a host budget masked the starvation.
 This build includes the mixed endpoint and loop storage changes since r12.
-See the [quality checks](../../2026-12-12-c82-quality/README.md).
+See the [quality checks](../../2026-12-12-c82-quality/README.md) and
+[three-rank sampler results](../../2026-12-12-dead-row-bisect/README.md).
+
+Keep the configured GLP strength of 2.0 for automatic tool calling.
+At 3.5 the Weightless Max weather request in #1251 emitted malformed
+markup. A named function worked in that case. When consuming a tool
+response, check the parsed name and arguments before acting on it.
+
+An explicit `thinking_token_budget` can reserve output space for an
+answer. A `repetition` finish can still have an empty answer. Handle
+that finish as an incomplete request. Neither control guarantees the
+arithmetic in #1366.
 
 ## Summary of Changes
 
@@ -19,7 +30,8 @@ See the [quality checks](../../2026-12-12-c82-quality/README.md).
    - Adopts `v0.35.0` improvements: RPC `call_id` reply tagging (`#70454`, dropping local patch `0019`), zero-copy `UvaBufferPool` grammar bitmasks (`#71717`) layered with our TileLang bitmask kernel, batched `EngineCoreOutputs` sample-logprobs ZMQ IPC (`#67506`), DeepSeek-V4.1 grounding token allowlisting & `defer_loading` tool search (`#68468`, `#68259`, `#69211`), multimodal `_build_image_span` host-sync removal (`#70067`), warmup per-pool block ID clamping (`#67084`), `draft_temperature_scale` (`#72219`), `/health_generate` (`#60505`), and removal of dead `VLLM_USE_V2_MODEL_RUNNER`.
 2. **Per-request `"deepseek-v4.1-flash-looping"` endpoint (`AC7.1` LoRA + recurrent-depth / Anchor-Only runtime, PR `#1357` corrected):**
    - Serves `--served-model-name deepseek-v4.1-flash deepseek-v4.1-flash-weightless deepseek-v4.1-flash-looping` from one engine, pinning `JordiHugging/spark-ds41f-loop-adapter` (`59d1f9efeefef075a6047a90985b0b0ae3624ce0`, `checkpoints/adapter-candidate-7.1`) with graceful `without_missing_loop` fallback when not installed.
-   - Zero impact on stock and `weightless`: captured FULL and PIECEWISE CUDA graphs exclude all loop kernels; prefix-cache block hashes isolate `"deepseek-v4.1-flash-looping"` via `("ds41_loop",)`; `DSpark` loads `mtp_main_proj_folded_fp8_t2.safetensors` into a separate `self.loop_main_proj` sidecar via `weight_loader` (`TP=1..8` padding-safe) without mutating stock `main_proj`.
+   - A step with active looping requests runs eagerly. Mixed steps select the appropriate LoRA and DSpark projection by row. Stock and Weightless steps can use CUDA graphs again as soon as the batch has no looping request. Adaptive verification excludes timing intervals that contain loop steps.
+   - Prefix-cache block hashes isolate looping requests via `("ds41_loop",)`. DSpark loads `mtp_main_proj_folded_fp8_t2.safetensors` into a separate `self.loop_main_proj` via `weight_loader` (TP 1–8) and preserves the stock `main_proj`.
    - Pure-TileLang batch-invariant (`M`-independent `SPLIT_K`, `BLOCK_M=16`) BF16/MXFP8 LoRA and `amax`-scaled `WorkspaceEntry` kernels with cross-row `NaN` tile firewall, pre-locked workspace reservation on non-`skip_profile` runs, uneven-TP (`_attn_shard_rank` / `_moe_shard_rank`) sharding, and `PP=2` stage classification.
 3. **`bin/spark doctor --download` (`1209` model + `GLP-27` + `AC7.1` LoRA):**
    - Adds `bin/spark doctor --download` (keeping plain `doctor` read-only) to check free disk space, download missing `1209` (`DeepSeek-V4.1-Flash-1017`), `GLP-27`, and `AC7.1` (`checkpoints/adapter-candidate-7.1/*`) files across configured nodes, and verify all shards and pinned SHA-256 digests.

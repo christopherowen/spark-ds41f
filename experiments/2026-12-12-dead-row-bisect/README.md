@@ -49,6 +49,9 @@ stress batch per concurrency, 32,768 reference draws per request gave a
 maximum per-request, per-position chi-squared statistic of 8.556 (screen
 limit 36, minimum expected cell count 10). These trials check the reference
 math. They cannot establish GPU distribution preservation or explain GPQA.
+The same three fixture tests passed in the r13 image, and its 512-batch
+screen reproduced all twelve entries in the count table. The first
+stale snapshot alone does not exercise the starvation recovery.
 
 For six colliding insertions, enumerating all 720 serial orders gave ten
 possible retained sets under the old policy and one under the r12 cascade.
@@ -161,6 +164,20 @@ logits at different batch shapes or reproduce a GPQA score difference.
 The subset, commands, prompts and seeds for the original 43-question
 experiment were absent from the repository and available issue and PR
 records. The 198-question evaluation is a different workload.
+
+The r13 CPU check used `REV=e1a9784f59e` with the same archive input.
+Use the image ID recorded in the [quality checks](../2026-12-12-c82-quality/README.md).
+
+```sh
+git archive "$REV":experiments/2026-12-12-dead-row-bisect | docker run --rm -i --pull=never \
+  --cpus=2 --memory=6g --runtime=runc --network none -e VLLM_TARGET_DEVICE=cpu \
+  -e CUDA_VISIBLE_DEVICES= -e HF_HUB_OFFLINE=1 -w /tmp/probe --entrypoint sh "$IMAGE_ID" -ec '
+tar xf -
+echo "import vllm.tilelang_utils as tl; tl._ensure_tilelang_imported()" > sitecustomize.py
+export PYTHONPATH="/tmp/probe:$PYTHONPATH"
+python3 -m pytest -q --disable-warnings --tb=short test_controls.py
+python3 screen.py'
+```
 
 ## Remaining end-to-end question
 
