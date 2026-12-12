@@ -23,6 +23,7 @@ from __future__ import annotations
 import threading
 import weakref
 from collections.abc import Callable, Iterable
+from dataclasses import dataclass, replace
 from typing import Any
 
 from vllm.model_executor.warmup.jit_warmup import JitWarmupRegistry, VllmJitKernel
@@ -317,6 +318,49 @@ def _fast_load_workers(
     return max(1, min(count, cpus, cap))
 
 
+@dataclass(frozen=True)
+class _GroupedGemmSource:
+    """Rebuild FP4 buffer types in the process that lowers the GEMM (#1395)."""
+
+    args: tuple[Any, ...]
+    kwargs: dict[str, Any]
+    digest: bytes
+
+    @staticmethod
+    def fingerprint(func: Any) -> bytes:
+        # Match the TIR input to TileLang's disk cache key.
+        from hashlib import sha256
+
+        return sha256(func.script(show_meta=True).encode()).digest()
+
+    def rebuild(self, target: Any) -> Any:
+        from copy import copy
+
+        from spark_ds41.tilelang.moe import _grouped_fp8_fp4_gemm
+
+        impl = copy(_grouped_fp8_fp4_gemm)
+        impl.target = target
+        func = impl.get_tir(*self.args, **self.kwargs)
+        if self.fingerprint(func) != self.digest:
+            raise RuntimeError("grouped GEMM TIR changed in the compile worker")
+        return func
+
+
+def _process_task(task: Any, call: TileLangCall) -> Any:
+    # Keep the parent's original PrimFunc for load_published_entry. Only the
+    # grouped FP4 GEMM needs a different wire representation under spawn.
+    import sys
+
+    impl, args, kwargs = call
+    moe = sys.modules.get("spark_ds41.tilelang.moe")
+    if impl is not getattr(moe, "_grouped_fp8_fp4_gemm", None):
+        return task
+    kw = dict(kwargs)
+    kw.update(kw.pop("__tune_params", {}))
+    source = _GroupedGemmSource(args, kw, _GroupedGemmSource.fingerprint(task.func))
+    return replace(task, func=source)
+
+
 def _prepare_compile_in_process(item: tuple[Any, Any]) -> str:
     """Top-level worker entry point for single-pool ``spawn`` compilation (#3903)."""
     import contextlib
@@ -328,6 +372,8 @@ def _prepare_compile_in_process(item: tuple[Any, Any]) -> str:
     from tilelang.jit import _compile_in_process
 
     config, task = item
+    if isinstance(task.func, _GroupedGemmSource):
+        task = replace(task, func=task.func.rebuild(config.target))
     return _compile_in_process(config, task)
 
 
@@ -511,7 +557,10 @@ def _prepare_misses_in_processes(
                 pool = concurrent.futures.ProcessPoolExecutor(pool_workers, **pool_kw)
                 try:
                     future_to_job = {
-                        pool.submit(_prepare_compile_in_process, (cfg, task)): (
+                        pool.submit(
+                            _prepare_compile_in_process,
+                            (cfg, _process_task(task, wave_calls[waiters[0]])),
+                        ): (
                             cache,
                             bc,
                             resolved_verbose,
