@@ -9,6 +9,7 @@ BASE = Path("experiments/2026-10-26-spark-ds41f-candidate/candidate-82")
 sys.path[:0] = [str(ROOT), str(ROOT / EXP)]
 from spark_ds41f.config import read_cluster
 import spark_five as five
+import ripal_five as replay
 
 
 class JointRounding(unittest.TestCase):
@@ -45,6 +46,21 @@ class JointRounding(unittest.TestCase):
             self.assertNotEqual(key, five.source_key({**sources, name: sources[name] + "# changed"}))
         self.assertEqual(3, len({five.source_key(dict(five.render(source, a))) for a in five.ARMS}))
         self.assertIn('"SPARK_DS41F_"', (source / "tilelang/prepare.py").read_text())
+
+    def test_require_the_actual_output_not_just_the_grade(self):
+        item = dict(correct=False, edits=2)
+        tasks = {"ced-8": dict(after=item, output_sha256="one")}
+        rows = {"c1-l1-t8": dict(**item, output="one")}
+        replay.match_screen(rows, tasks)
+        rows["c1-l1-t8"]["output"] = "two"
+        with self.assertRaisesRegex(replay.fidelity.InvalidProbe, "c1-l1-t8"):
+            replay.match_screen(rows, tasks)
+
+    def test_reject_duplicate_and_unpaired_panels(self):
+        with self.assertRaisesRegex(replay.fidelity.InvalidProbe, "control, before and after"):
+            replay.report(None, None, None, dict(control="x", before="x", after="z"))
+        with self.assertRaisesRegex(replay.fidelity.InvalidProbe, "baseline"):
+            replay.matched_panels(ROOT, dict(after="z", control="x"), "control")
 
     def test_only_diagnostics(self):
         normal = read_cluster(str(BASE / "tp4.json"))

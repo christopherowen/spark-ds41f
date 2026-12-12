@@ -78,6 +78,12 @@ def crosscheck(directory, runs, path):
 
 
 def grid(directory, runs):
+    require(len(runs) == 8 and {r[:3] for r in runs} == {f"{i:03b}" for i in range(8)},
+            "need all eight distinct TP4 precisions")
+    return matched_panels(directory, {run[:3]: run for run in sorted(runs)}, "000")
+
+
+def matched_panels(directory, runs, control):
     """Match fixed histories, one service revision and one release profile per cell."""
     import math
     from projection_controls import questions
@@ -86,12 +92,10 @@ def grid(directory, runs):
     def load(name, suffix):
         return fidelity.read(directory / f"{name}-{suffix}.json")
 
-    require(len(runs) == 8 and {r[:3] for r in runs} == {f"{i:03b}" for i in range(8)},
-            "need all eight distinct TP4 precisions")
     panels = {}
     controls = {}
-    for run in sorted(runs):
-        arm = run[:3]
+    require(next(iter(runs), None) == control, "baseline must be scored first")
+    for arm, run in runs.items():
         products, probes = load(run, "products"), load(run, "gaps")
         for field in ("commit", "image", "prompt_replay_tokens", "max_model_len"):
             require(probes[field] == products[field] == controls.setdefault(field, products[field]),
@@ -126,7 +130,7 @@ def grid(directory, runs):
             require(pair == controls.setdefault(key, pair) and math.isfinite(row["target_gap"])
                     and row["target_gap"] <= 0 and (not row["correct"] or row["target_gap"] == 0),
                     f"{run} changed history or invalid scores at {key}")
-        require(arm != "000" or (not score["changed_ids"] and not score["changed_scores"]),
+        require(arm != control or (not score["changed_ids"] and not score["changed_scores"]),
                 f"{run} baseline failed")
         panels[arm] = dict(passed=score["passed"], fixed=score["fixed"], broken=score["broken"],
                            edits=score["edits"], total=sum(score["edits"]),

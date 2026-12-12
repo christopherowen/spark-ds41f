@@ -61,11 +61,17 @@ def stable(expected, outputs):
 def report(telemetry, directory, labels):
     require(len(labels) == 8 and {x[:3] for x in labels} == {f"{i:03b}" for i in range(8)},
             "need all eight precision arms")
+    return matched_outputs(telemetry, [directory / label for label in labels])
+
+
+def matched_outputs(telemetry, folders):
+    """Use every measured output, including further arms on the same histories."""
     data = telemetry.read_bytes()
     require(hashlib.sha256(data).hexdigest() == replay.RIPAL, "unexpected telemetry")
     events = json.loads(data)["runs"]["c=1"]["lanes"][0]["telemetry"]["run"]
     fixtures = {f"ced-{e['task']}": e["fixture"] for e in events if e["type"] == "task_start"}
-    records = {label: read(directory / f"{label}-vs-stock.json")["tasks"] for label in labels}
+    records = {path: read(path.with_name(path.name + "-vs-stock.json"))["tasks"] for path in folders}
+    require(len(records) == len(folders), "duplicate output folder")
     result = {}
     for key in replay.PROMPTS:
         if not key.startswith("ced-"):
@@ -73,12 +79,12 @@ def report(telemetry, directory, labels):
         fixture = fixtures[key]
         target, other = (s.split() for s in replay.transformation_targets(fixture))
         outputs = []
-        for label in labels:
-            c = replay.capture(directory / label, key)
-            original = records[label][key]
+        for path, tasks in records.items():
+            c = replay.capture(path, key)
+            original = tasks[key]
             require(replay.digest(c["token_ids"]) == original["output_sha256"]
                     and grade(c, fixture) == original["after"] and "error" not in original["after"],
-                    f"{label}/{key} changed output or invalid arguments")
+                    f"{path.name}/{key} changed output or invalid arguments")
             body = json.loads(c["message"]["tool_calls"][0]["function"]["arguments"])
             outputs.append(body["text"].split())
         row = stable(target, outputs)
