@@ -100,7 +100,7 @@ def responses(net, tokenizer, batch, data, names):
 
 
 def original(net, stack):
-    return ["native"]
+    return ["native"], dict
 
 
 def run(snapshot, baseline, out, *, setup=original, arms=1):
@@ -123,7 +123,7 @@ def run(snapshot, baseline, out, *, setup=original, arms=1):
         with torch.device("cuda"), torch.inference_mode(), patch.object(
                 model, "sparse_attn", native_short.head_groups(model.sparse_attn)):
             net = native_short.build(snapshot, tokenizer, weights, max_batch_size=arms * max(map(len, batches.values())))
-            names = setup(net, stack)
+            names, trace = setup(net, stack)
             require(len(set(names)) == len(names) == arms, "unexpected experiment layout")
             runs = {name: [None] * len(data) for name in names}
             for length, batch in batches.items():
@@ -131,7 +131,7 @@ def run(snapshot, baseline, out, *, setup=original, arms=1):
                 for name, i, result in responses(net, tokenizer, batch, data, names):
                     runs[name][i] = result
                 print("peak", torch.cuda.max_memory_allocated(), flush=True)
-            report = dict(revision=fidelity.REVISION, baseline=BASELINE, runs=runs,
+            report = dict(revision=fidelity.REVISION, baseline=BASELINE, runs=runs, routes=trace(),
                           peak=torch.cuda.max_memory_allocated())
             fidelity.save(out, report)
     for name in names:
