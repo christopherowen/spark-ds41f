@@ -8,7 +8,10 @@ The greedy head can compact more than 256 verification rows without
 overrunning the shared threshold cache (#1386). The grouped FP4 GEMM is
 rebuilt inside each cold compile worker and its TIR fingerprint is checked
 before publication (#1395). The vLLM patch stack and serving defaults are
-unchanged.
+unchanged. The [r14 checks](../../2026-12-12-c82-r14/README.md) cover
+the 60-sequence startup, paired quality probes and mixed endpoints.
+See [API outage detection](../../../docs/model-watch.md) for the optional
+host watcher and operator recovery procedure.
 
 ### Revision 13
 
