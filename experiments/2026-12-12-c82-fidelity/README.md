@@ -25,6 +25,10 @@ original inputs. The projection audit compares the same checkpoint
 activations against FP64 at every layer. The suffix test checks that
 later tokens leave earlier predictions unchanged.
 
+[Score all eight accumulation settings](NATIVE.md) on the same
+72 questions and compare fixed-input expert sums against FP64.
+The full-width control must match the independent single-request run.
+
 ## Prompt replay
 
 [Verification and reproducible commands](REPLAY.md) cover the effect of

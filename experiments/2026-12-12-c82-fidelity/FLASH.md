@@ -219,8 +219,7 @@ hosted responses repeated byte for byte. Of 15 changed lines, eight
 changed from one wrong letter to another. The reported backend
 fingerprint matched across both hosted runs. Local and hosted
 missed 26 of the same records on the first pass and 28 on the
-repeat. The two longer-context groups do not have a consistent
-winner. These six overlapping prompts cannot establish an overall
+repeat. The longer prompts do not show a consistent winner. These six overlapping prompts cannot establish an overall
 accuracy ranking. Later letter predictions can depend on earlier
 mistakes. In particular, the rows selected for the largest likelihood
 differences in the original comparison do not represent a length band.

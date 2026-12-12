@@ -348,6 +348,15 @@ short steps. It still has to send larger partials and may cross
 a transport threshold. This was a correctness experiment. It does
 not measure latency or throughput.
 
+## Combined precision tests
+
+The [independent checkpoint grid](NATIVE.md) compares all eight
+combinations of attention, expert and rank rounding. It measures
+the effect of changing these together, checks an unchanged arm
+against all 72 solo answers and scores each expert sum against
+an independent dense calculation. Its totals are separate from
+the measurements above on the actual service.
+
 ## Release decision
 
 Keep ordinary r20 arithmetic unchanged. At the checked precision the
