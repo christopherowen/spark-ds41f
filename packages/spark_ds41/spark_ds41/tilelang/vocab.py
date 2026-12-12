@@ -2027,7 +2027,7 @@ __device__ __forceinline__ void vllm_vocab_row_thresholds(
   }
 }
 
-template <int GRID_BLOCKS, int THREADS, int BN>
+template <int GRID_BLOCKS, int THREADS, int BN, int MAX_ROWS>
 __device__ __forceinline__ void vllm_vocab_compact_tiles(
     const float* __restrict__ row_thresh,
     const float* __restrict__ tile_max_u,
@@ -2036,10 +2036,16 @@ __device__ __forceinline__ void vllm_vocab_compact_tiles(
     int* __restrict__ active_count,
     float* __restrict__ T_smem,
     int M, int N, int vocab, int num_tiles, int block_idx, int tx) {
-  for (int m = tx; m < M; m += THREADS) {
-    T_smem[m] = row_thresh[m];
+  // M counts all verification rows, including drafts. The shared cache
+  // is optional. Every thread in the block takes the same branch.
+  const float* thresholds = row_thresh;
+  if (M <= MAX_ROWS) {
+    for (int m = tx; m < M; m += THREADS) {
+      T_smem[m] = row_thresh[m];
+    }
+    __syncthreads();
+    thresholds = T_smem;
   }
-  __syncthreads();
 
   constexpr int WARPS_PER_BLOCK = THREADS >> 5;
   constexpr int TOTAL_WARPS = GRID_BLOCKS * WARPS_PER_BLOCK;
@@ -2050,7 +2056,7 @@ __device__ __forceinline__ void vllm_vocab_compact_tiles(
     bool tile_alive = false;
     for (int m = lane; m < M; m += 32) {
       const float tu = tile_max_u[m * num_tiles + bx];
-      const float tm = T_smem[m];
+      const float tm = thresholds[m];
       if (!(tu < tm)) {
         tile_alive = true;
       }
@@ -2061,7 +2067,7 @@ __device__ __forceinline__ void vllm_vocab_compact_tiles(
       if (lane < BN && col < vocab) {
         for (int m = 0; m < M; ++m) {
           const float u = u_buf[(size_t)m * N + col];
-          const float tm = T_smem[m];
+          const float tm = thresholds[m];
           if (!(u < tm)) {
             col_alive = true;
             break;
@@ -3703,7 +3709,7 @@ def compact_tiles_kernel(
             tx = T.get_thread_binding()
             T.call_extern(
                 "handle",
-                f"vllm_vocab_compact_tiles<{grid_blocks}, {threads}, {block_N}>",
+                f"vllm_vocab_compact_tiles<{grid_blocks}, {threads}, {block_N}, {max_rows}>",
                 T.address_of(row_thresh[0]),
                 T.address_of(tile_max_u[0, 0]),
                 T.address_of(u_buf[0, 0]),

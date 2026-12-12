@@ -271,6 +271,37 @@ def test_packed_head_greedy_pairs_match_greedy_shard_pair(n, k, out_dtype):
             assert torch.equal(from_head[:, :2], expected[:, :2]), (rows, vocab)
 
 
+@pytest.mark.parametrize("rows", [255, 256, 257, 386, 1920, 2048, 2049])
+def test_compact_tiles_wide_verification(rows):
+    # Keep one column alive only on the last row. Also test threshold
+    # equality, a dead tile and a padded column in the last tile.
+    n = 96
+    thresholds = torch.arange(rows, device=DEVICE, dtype=torch.float32) + 1
+    upper = torch.zeros((rows, n), device=DEVICE)
+    upper[0, 3] = 2
+    upper[-1, 68] = rows
+    upper[-1, 95] = rows + 1
+    maxima = upper.view(rows, 3, 32).amax(-1)
+    cols = torch.empty(n, device=DEVICE, dtype=torch.int32)
+    count = torch.zeros(1, device=DEVICE, dtype=torch.int32)
+    packed_format.compact_tiles_kernel(n)(thresholds, maxima, upper, cols, count, 83)
+    assert count.item() == 2
+    assert sorted(cols[:2].tolist()) == [3, 68]
+
+
+def test_wide_greedy_pairs_match_full_projection():
+    from spark_ds41.sampling.greedy_verification import vocab_parallel_pairs
+
+    n, k = 1000, 512
+    layer = _packed_layer(_head(n, k, seed=82))
+    prepare_packed_head(layer, torch.float32)
+    generator = torch.Generator(device=DEVICE).manual_seed(1386)
+    x = torch.randn(386, k, device=DEVICE, generator=generator).bfloat16()
+    expected = vocab_parallel_pairs(project_head(layer, x), n - 37, 32320, tp_size=1)
+    actual = project_head_greedy_pairs(layer, x, vocab=n - 37, vocab_start=32320)
+    assert torch.equal(actual[:, :2], expected[:, :2])
+
+
 def test_project_head_greedy_pairs_borrows_workspace_and_reuses_layer_scratch(
     monkeypatch,
 ):
