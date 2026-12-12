@@ -1,0 +1,44 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Christopher Owen <christopherowen@users.noreply.github.com>
+Date: Sat, 12 Dec 2026 05:04:00 +0100
+Subject: [PATCH] Preserve thinking and repetition controls across serving APIs
+
+Upstream base: f07ca06331e194be6b7ef56504f38a0f258535ee
+Rationale: pass configured reasoning limits and repetition detection to
+the protocol defaults in patch 0009. Map a repetition stop to the same
+stop sequence on streaming and non-streaming Anthropic requests (#1384).
+Quality: explicit request values still win. Without configured limits
+the model's sampling defaults are unchanged.
+Tests: packages/spark_ds41/tests/v1/core/test_repetition_detection_seams.py
+Upstream status: local integration with Spark generation defaults.
+---
+ vllm/config/model.py                  | 2 ++
+ vllm/entrypoints/anthropic/serving.py | 3 +++
+ 2 files changed, 5 insertions(+)
+
+diff --git a/vllm/config/model.py b/vllm/config/model.py
+index e895b1da0..b6fab90a7 100644
+--- a/vllm/config/model.py
++++ b/vllm/config/model.py
+@@ -2166,5 +2166,7 @@ class ModelConfig:
+         available_params = [
+             "repetition_penalty",
++            "repetition_detection",
++            "thinking_token_budget",
+             "presence_penalty",
+             "frequency_penalty",
+             "temperature",
+diff --git a/vllm/entrypoints/anthropic/serving.py b/vllm/entrypoints/anthropic/serving.py
+index 88769958d..5cd070f27 100644
+--- a/vllm/entrypoints/anthropic/serving.py
++++ b/vllm/entrypoints/anthropic/serving.py
+@@ -189,6 +189,9 @@ def _to_anthropic_stop_reason(
+     """
+     if finish_reason == "length":
+         return "max_tokens", None
++    if finish_reason == "repetition":
++        sequence = stop_reason if isinstance(stop_reason, str) else "repetition_detected"
++        return "stop_sequence", sequence
+     if finish_reason not in ("stop", "tool_calls"):
+         return None, None
+     if tool_complete:

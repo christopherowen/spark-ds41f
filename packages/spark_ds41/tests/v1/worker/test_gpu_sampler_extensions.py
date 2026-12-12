@@ -62,6 +62,8 @@ class MockReasoningConfig:
 
 
 def _make_sampler() -> Sampler:
+    from types import SimpleNamespace
+
     req_states = RequestState(
         max_num_reqs=4,
         max_model_len=64,
@@ -75,7 +77,9 @@ def _make_sampler() -> Sampler:
         vocab_size=VOCAB_SIZE,
         device=DEVICE,
         req_states=req_states,
-        reasoning_config=MockReasoningConfig(),
+        vllm_config=SimpleNamespace(
+            model_config=SimpleNamespace(seed=0), reasoning_config=MockReasoningConfig()
+        ),
     )
 
 
@@ -221,6 +225,19 @@ def test_fp64_draw_is_rejected():
 
 
 # --------------------------- Sampler flags & fast paths ---------------------
+
+
+def test_runner_config_enables_zero_budget_and_clears_on_slot_reuse():
+    sampler = _make_sampler()
+    for budget in (0, 50, None):
+        sampler.add_request(
+            0, 1, SamplingParams(temperature=0, thinking_token_budget=budget)
+        )
+        sampler.apply_staged_writes()
+        state = sampler.thinking_budget_state
+        assert state.enabled
+        assert state.configured_budget[0] == (-1 if budget is None else budget)
+        assert bool(sampler.may_mask_logits[0]) == (budget is not None)
 
 
 def test_seeded_filtered_sampler_uses_precompiled_target_kernel():

@@ -61,6 +61,8 @@ class Sampler:
     ):
         if seed is None and vllm_config is not None:
             seed = getattr(vllm_config.model_config, "seed", None)
+        if reasoning_config is None:
+            reasoning_config = getattr(vllm_config, "reasoning_config", None)
         if draft_temperature_scale is None:
             spec_cfg = getattr(vllm_config, "speculative_config", None)
             raw_scale = getattr(spec_cfg, "draft_temperature_scale", None)
