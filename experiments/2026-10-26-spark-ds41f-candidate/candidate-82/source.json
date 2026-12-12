@@ -4,7 +4,7 @@
   "vllm": {
     "base_revision": "f07ca06331e194be6b7ef56504f38a0f258535ee",
     "patch_series": "experiments/2026-10-26-spark-ds41f-candidate/candidate-82/vllm/series",
-    "verification": "bin/spark build prepare applies the 21 seam patches to canonical vllm-project/vllm f07ca06331e1 and checks patch head and tree; image label local.spark-ds41f.vllm.tree matches",
+    "verification": "bin/spark build prepare applies the 22 seam patches to canonical vllm-project/vllm f07ca06331e1 and checks patch head and tree; image label local.spark-ds41f.vllm.tree matches",
     "capabilities": [
       "packed-bf16-lm-head",
       "streamed-vocabulary-weights",
@@ -172,10 +172,10 @@
       "idle-burst-zero-c1-floor",
       "late-admission-on-continuing-prefill-yield"
     ],
-    "patch_head": "5ca4af320c70527a74202cbc22d53d9f59679272",
-    "expected_tree": "b9e1e647e2e21eafc2bda594c9f2ff7f0ef0c94a",
-    "patchset_sha256": "de48bd55d76569a89d67fc19206076eb39592c93869be3dec8097fd1ec114837",
-    "patch_count": 21
+    "patch_head": "2e4c309b550d6deab9b6b17b80565f05c564bb3d",
+    "expected_tree": "21e32c82ef7183ca7ebe380d48c35250b775c71e",
+    "patchset_sha256": "49d6f53783ec7ee48318ea1393fbc63fd1b8f52f391664f14ef75679791c368e",
+    "patch_count": 22
   },
   "nccl": {
     "base_revision": "12df1a11afad322be5a204a2db890161cbf8131d",
