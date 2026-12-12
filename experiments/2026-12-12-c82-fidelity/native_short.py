@@ -150,7 +150,19 @@ def head_groups(attend):
     return compute
 
 
-def run(snapshot, controls, out):
+def completion(net, prompt, first, tokenizer):
+    """Continue through EOS. The expected digits never enter the prompt."""
+    tokens = [int(first.item())]
+    for i in range(3):
+        token, _, _ = net(prompt.new_tensor([[tokens[-1]]]), start_pos=prompt.size(1) + i)
+        if int(token.item()) == tokenizer.eos_token_id:
+            return dict(stopped=True, tokens=len(tokens),
+                        correct=tokenizer.decode(tokens).strip() == str(37 * 41))
+        tokens.append(int(token.item()))
+    return dict(stopped=False, tokens=len(tokens), correct=False)
+
+
+def run(snapshot, controls, out, *, projection=None):
     import torch
     from transformers import AutoTokenizer
     require(not out.exists(), "choose a new output file")
@@ -175,6 +187,8 @@ def run(snapshot, controls, out):
                 model, "sparse_attn", head_groups(model.sparse_attn)):
             faulthandler.dump_traceback_later(75, repeat=True)
             stack.callback(faulthandler.cancel_dump_traceback_later)
+            if projection is not None:
+                stack.enter_context(patch.object(model.RowParallelLinear, "forward", projection()))
             net = build(snapshot, tokenizer, weights)
             print("dense tensors", weights.count, "GPU bytes", torch.cuda.memory_allocated(), flush=True)
             result = {}
@@ -192,9 +206,14 @@ def run(snapshot, controls, out):
                 print(name, stats["same_winner"], stats["first_correct"], stats["served_delta"],
                       stats["target_lp"] - stats["top_lp"], "peak bytes",
                       torch.cuda.max_memory_allocated(), flush=True)
+                if projection is not None:
+                    stats["completion"] = completion(net, x, tok, tokenizer)
+                    print(name, "completion", stats["completion"], flush=True)
                 result[name] = stats
             fidelity.save(out, dict(revision=fidelity.REVISION, cases=result, mp=1,
                                     peak=torch.cuda.max_memory_allocated()))
+            if projection is not None:
+                return int(any(not row["completion"]["correct"] for row in result.values()))
             return int(any(not row["first_correct"] or not row["same_winner"] for row in result.values()))
 
 

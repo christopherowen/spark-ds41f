@@ -18,6 +18,7 @@ with patch.object(sys, "path", [str(PROBES), *sys.path]), patch.dict(sys.modules
     register_replay = importlib.import_module("register_replay")
     controls = importlib.import_module("answer_controls")
     native = importlib.import_module("native_short")
+    projections = importlib.import_module("projection_controls")
     benchmark = importlib.import_module("rsi_benchmark")
     hosted = importlib.import_module("hosted")
 
@@ -289,6 +290,53 @@ class SyntheticFidelity(unittest.TestCase):
         self.assertEqual(native.name_for("layers.14.self_attn.wo_a.weight"), "layers.14.attn.wo_a.weight")
         self.assertEqual(native.name_for("layers.38.ffn.gate.e_score_correction_bias"),
                          "layers.38.ffn.gate.bias")
+
+    def test_projection_sweep_keeps_original_questions_and_detects_regressions(self):
+        questions = list(projections.questions())
+        self.assertEqual(len(questions), 72)
+        self.assertEqual(len(set(x[3] for x in questions)), 72)
+        self.assertTrue(set(dict(hosted.CASES[:4]).values()).issubset({x[3] for x in questions}))
+        rows = [dict(a=a, b=b, offset=d, history=hosted.digest(text), correct=True)
+                for a, b, d, text in questions]
+        with tempfile.TemporaryDirectory() as d, patch("builtins.print"):
+            left, right, changed = (Path(d) / n for n in ("left", "right", "changed"))
+            rows[1]["correct"] = False
+            collect.dump(left, dict(rows=rows))
+            rows[1]["correct"], rows[4]["correct"] = True, False
+            collect.dump(right, dict(rows=rows))
+            self.assertEqual(projections.compare(left, right), 1)
+            rows[0]["history"] = "different"
+            collect.dump(changed, dict(rows=rows))
+            with self.assertRaisesRegex(hosted.Invalid, "unmatched history"):
+                projections.compare(left, changed)
+
+    def test_first_correct_digit_alone_does_not_pass_native_control(self):
+        class Token(int):
+            def item(self):
+                return int(self)
+
+        class Prompt:
+            def size(self, axis):
+                return 19
+
+            def new_tensor(self, ids):
+                return ids
+
+        class Tokenizer:
+            eos_token_id = 99
+            decode = staticmethod(lambda ids: "".join(map(str, ids)))
+
+        for suffix, correct in [([7, 99], True), ([9, 99], False), ([7, 8, 9], False)]:
+            it = iter(suffix)
+            positions = []
+
+            def net(ids, start_pos):
+                positions.append(start_pos)
+                return Token(next(it)), None, None
+
+            result = native.completion(net, Prompt(), Token(151), Tokenizer())
+            self.assertEqual(result["correct"], correct)
+            self.assertEqual(positions, list(range(19, 19 + len(suffix))))
 
     def test_register_limits_and_off_peak_budget(self):
         layout, items, ceiling = collect.plan(PROBES / "rsi_register_layout.json")

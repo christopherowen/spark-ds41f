@@ -19,7 +19,8 @@ CONTROLS = {
     "VLLM_DS41_LOOP_CED_REPLAY_WINDOW",
 }
 MODULES = ("spark_arithmetic_probe", "spark_dead_probe", "spark_wo_probe",
-           "model_watch", "sitecustomize", "spark_prefill_trace", "spark_register_index")
+           "model_watch", "sitecustomize", "spark_prefill_trace", "spark_register_index",
+           "spark_projection_check")
 
 
 class ReleaseIsolation(unittest.TestCase):
@@ -68,7 +69,7 @@ class ReleaseIsolation(unittest.TestCase):
         self.assertEqual(len(images), 1)
 
     def test_attached_diagnostics_use_only_read_only_mounts(self):
-        for profile in ("prefill-trace", "register-index"):
+        for profile in ("prefill-trace", "register-index", "projection-check"):
             with self.subTest(profile=profile):
                 self.check_trace(profile)
 
