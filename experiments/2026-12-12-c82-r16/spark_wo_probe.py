@@ -1,5 +1,6 @@
 """Diagnostic only. Preserve FP32 up to the existing WO quantizers on both schedules."""
 import hashlib
+import os
 from pathlib import Path
 import sys
 import spark_arithmetic_probe as probe
@@ -60,6 +61,12 @@ class Loader(probe.Control):
 def install():
     if any(isinstance(c, Loader) for c in sys.meta_path):
         return
+    # The prepare index hashes the installed package on disk. This probe
+    # substitutes sources at import time, so include both external sources
+    # in the index provenance before any worker imports the model.
+    digest = hashlib.sha256(Path(__file__).read_bytes())
+    digest.update(Path(probe.__file__).read_bytes())
+    os.environ["SPARK_DS41F_R16_PROBE_HASH"] = digest.hexdigest()
     for name in HASHES:
         if name in sys.modules:
             raise RuntimeError(f"{name} already loaded")

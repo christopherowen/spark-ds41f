@@ -15,6 +15,7 @@ PROBES = ROOT / "experiments/2026-12-12-c82-r14"
 R16 = ROOT / "experiments/2026-12-12-c82-r16"
 CONTROLS = {
     "SPARK_DS41F_R14_CONTROL", "SPARK_DEAD_ARM", "VLLM_SERVER_DEV_MODE",
+    "SPARK_DS41F_R16_PROBE_HASH",
     "VLLM_DS41_LOOP_CED_REPLAY_WINDOW", "VLLM_DS41_CED_REPLAY_WINDOW",
 }
 MODULES = ("spark_arithmetic_probe", "spark_dead_probe", "spark_wo_probe",
@@ -72,7 +73,7 @@ class ReleaseIsolation(unittest.TestCase):
         package = ROOT / "packages/spark_ds41/spark_ds41"
         for path in package.rglob("*.py"):
             source = path.read_text()
-            for symbol in ("SPARK_DS41F_R14_CONTROL", "SPARK_DEAD_ARM",
+            for symbol in ("SPARK_DS41F_R14_CONTROL", "SPARK_DS41F_R16_PROBE_HASH", "SPARK_DEAD_ARM",
                            "spark_arithmetic_probe", "spark_dead_probe", "spark_wo_probe"):
                 self.assertNotIn(symbol, source, str(path))
 
