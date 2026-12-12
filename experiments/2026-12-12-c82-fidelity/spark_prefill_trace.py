@@ -63,6 +63,47 @@ def attach(module):
             trial=trial, reference=reference, samples=len(trace),
             changed=len(changed), first=changed[:6])), flush=True)
 
+    def install_attention_checks(impl):
+        from spark_ds41.tilelang.indexer import IndexerV41Plan
+
+        run_index = IndexerV41Plan.run
+        run_mla = impl._attend
+
+        @functools.wraps(run_index)
+        def index(self, data, scales, weights, pool, pages, lengths, *args, **kwargs):
+            result = run_index(self, data, scales, weights, pool, pages, lengths,
+                               *args, **kwargs)
+            if current is not None and current["layer"] == 20:
+                selected, scores = result
+                # Check only the live causal part of the score matrix. Short
+                # rows can bypass scoring because every position fits top-k.
+                extent = lengths[:len(selected)].view(-1, 1)
+                cols = torch.arange(min(SIZE, scores.shape[1]), device=scores.device)
+                active = (extent > selected.shape[-1]) & (cols < extent)
+                live = torch.where(active, scores[:, :SIZE], 0.)
+                observe("packed_query", data)
+                observe("query_scales", scales)
+                observe("head_weights", weights)
+                observe("scores", live)
+                observe("selected", selected)
+            return result
+
+        @functools.wraps(run_mla)
+        def mla(self, mode, q, output, **kwargs):
+            result = run_mla(self, mode, q, output, **kwargs)
+            if current is not None and current["layer"] == 20:
+                # The gathered list and each rank's heads now span all rows.
+                start = current["start"]
+                current["start"] = 0
+                observe("gathered", kwargs["indexed_indices"])
+                observe("queries", q)
+                observe("sparse_mla", output)
+                current["start"] = start
+            return result
+
+        IndexerV41Plan.run = index
+        impl._attend = mla
+
     @functools.wraps(run_attention)
     def attention_forward(self, positions, hidden_states, *args, **kwargs):
         if current is None:
@@ -84,6 +125,9 @@ def attach(module):
         if current is None or index is None:
             return run_layer(self, x, positions, input_ids, *args, **kwargs)
         current.update(layer=index, start=getattr(kwargs.get("sp_rows"), "start", 0))
+        if index == 20 and not getattr(layer_forward, "installed", False):
+            install_attention_checks(type(self.attn))
+            layer_forward.installed = True
         result = run_layer(self, x, positions, input_ids, *args, **kwargs)
         if result[0] is not None:
             observe("residual", result[1])
