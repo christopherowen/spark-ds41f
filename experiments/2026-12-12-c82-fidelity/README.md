@@ -6,6 +6,10 @@ Use the same 1017 weights and token histories when comparing arithmetic.
 Keep the Apple task files, token IDs, model outputs and scores private.
 The report prints only positions, counts and score changes.
 
+The [context and component checks](NUMERICS.md) cover the final prediction
+at 262,144 or 1,048,576 tokens, depending on the profile. A context plan
+needs only the checkout. The arithmetic controls use four checkpoint files.
+
 ## Start with the failures we already have
 
 Run the following on the head in a clean checkout. Only the explicit
@@ -62,8 +66,11 @@ recipe on this evidence.
 The packet contains just the pinned input IDs through the selected token.
 The first three positions come from [October's RSI cases](../2026-10-18-apple-rsi/README.md).
 The recorded RSI log probabilities use `dba1be0a`. They are never imported.
-The other positions use the standard guarded loan with 133 prompt tokens.
+Three positions use the standard guarded loan with 133 prompt tokens.
 Its final 132 tokens repeat an eleven-token pattern twelve times.
+Eight additional positions on the same RSI code sequence straddle the
+first index cutoffs. With a visible prefix of length p, row p−1 predicts
+the zero-based token p.
 
 | Probe | Zero-based token in full input | Reason |
 | --- | ---: | --- |
@@ -73,6 +80,10 @@ Its final 132 tokens repeat an eleven-token pattern twelve times.
 | loan-11 | 144 | First activation change |
 | loan-51 | 184 | First combined precision change |
 | loan-15977 | 16110 | Start of the final repetition |
+| code-20480-0 | 512, 513 | First selection among more than 512 keys at 1:1 |
+| code-20480-0 | 1025, 1026 | Same at 2:1, using complete compressed keys |
+| code-20480-0 | 16384, 16385 | First eviction from 2048 blocks of eight |
+| code-20480-0 | 16392, 16393 | Newest retained block fills, then a new one starts |
 
 Compare one position at a time under a fixed history. The reference
 passes IDs before the target to DeepSeek's Transformer. The API accepts
@@ -80,9 +91,20 @@ the target as the last prompt token and returns its probability given the
 preceding tokens. The extra generated token is ignored. Every input
 digest includes the target. An incorrect prefix, checkpoint, missing rank,
 misaligned score or incomplete case set invalidates the comparison.
-These six positions are deliberately selected failure cases. They cannot
-estimate whole-model divergence. Prompt scoring also uses prefill, so a
-clean result cannot exclude issues limited to incremental decode.
+These 14 positions cannot estimate whole-model divergence. For each,
+`served` issues five requests in order. It scores the target, asks for
+ordinary greedy generation on the preceding tokens, scores the target
+again with two different 33-token suffixes, then repeats the original
+request. The ordinary answer must match the teacher's top choice, which
+may differ from the target. For every scored request the reader checks
+the original position, even when more tokens follow it.
+
+The 70-request run records differences under repetition, a longer
+prompt and changed suffix content at equal length. An unchanged prefix
+should have the same causal prediction. Arithmetic can vary with batch
+shape. Inspect the size of any changes and the gap between the top two
+choices before attributing one to a masking bug. Exit 1 flags any score
+or choice change. The output is preserved. Exit 2 means invalid evidence.
 
 ## Collect matched scores
 
@@ -128,7 +150,8 @@ python3 -I "$E/fidelity.py" compare "$D/$tag-reference.json" "$D/$tag-served.jso
 The comparison reports candidate minus reference log probability of the
 fixed token in nats, each side's gap between ranks one and two, and
 whether the most likely token changed. Exit 1 flags a top choice change
-for investigation. Exit 0 means the six choices agree. It does not certify
+or a failed control. Exit 0 means all 14 choices agree and the controls
+were stable. It does not certify
 numerical equivalence. Inspect the score deltas even when choices agree.
 For a repeated difference, use that fixed prefix to compare the layer
 outputs and expert or attention selections. For sampling changes retain
@@ -157,11 +180,14 @@ comparison was made.
   and all 1,033 host tests passed. The final suite adds a tool completion
   check. It also checks the resolved profile identity in the capture.
 
-Run the offline checks in the isolated checkout after preparing the
-private packet. The adapter container has no network or GPU.
+Run the current offline checks in the isolated checkout after preparing
+the 14-position packet. The adapter container has no network or GPU. It
+checks the pinned tokenizer and the installed completion request schema
+at both context limits with synthetic responses.
 
 ```sh
 W=$PWD
+SNAP=$HOME/.cache/huggingface/hub/models--deepseek-ai--DeepSeek-V4.1-Flash-1017/snapshots/1bae0e1088993b9b82de08f59de5be5a34e42170
 bin/spark doctor
 bin/spark --cluster-config "$C/tp4.json" doctor
 python3 -I tests/test_candidate_fidelity.py
@@ -169,6 +195,6 @@ python3 -m unittest discover -s tests -p "test_*.py"
 git diff --check d9b886c45b8..HEAD
 docker run --rm --pull=never --runtime=runc --network none --cpus=2 --memory=5g \
  -e HF_HUB_OFFLINE=1 -e CUDA_VISIBLE_DEVICES= -e VLLM_TARGET_DEVICE=cpu \
- -v "$W/$E":/probe:ro -v "$D/$tag-inputs.json":/cases.json:ro \
- -w /tmp --entrypoint python3 sha256:ddad353cb2bdbb083c51745d06ba84302e4fef5e727f851bb31420069583cfa5 -I /probe/check_adapter.py /cases.json
+ -v "$SNAP/tokenizer.json":/tokenizer.json:ro -v "$W/$E":/probe:ro -v "$D/$tag-inputs.json":/cases.json:ro \
+ -w /tmp --entrypoint python3 sha256:ddad353cb2bdbb083c51745d06ba84302e4fef5e727f851bb31420069583cfa5 -I /probe/check_adapter.py /cases.json /tokenizer.json
 ```
