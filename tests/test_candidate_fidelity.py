@@ -17,9 +17,18 @@ with patch.object(sys, "path", [str(PROBES), *sys.path]), patch.dict(sys.modules
     path_sweep = importlib.import_module("path_sweep")
     mixed = importlib.import_module("mixed_replay")
     compare_replay = importlib.import_module("compare_replay")
+    trace = importlib.import_module("spark_prefill_trace")
 
 
 class Coverage(unittest.TestCase):
+    def test_index_trace_uses_global_rows_across_rank_local_chunks(self):
+        shard = dict(start=1920)
+        self.assertEqual([trace.chunk_start(shard, n) for n in (256, 256, 128)],
+                         [1920, 2176, 2432])
+        self.assertEqual(shard["start"], 1920)
+        self.assertEqual(shard["next_index_row"], 2560)
+        self.assertEqual(trace.chunk_start(dict(start=0), 256), 0)
+
     def test_pinned_queries_cross_both_selection_stages(self):
         sizes = {p for name, (p, _) in fidelity.SITES.items() if name.startswith("code-20480-0@")}
         for ratio in (1, 2):

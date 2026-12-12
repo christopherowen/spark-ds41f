@@ -14,6 +14,13 @@ MODULE = "spark_ds41.model.model"
 SIZE = 2560
 
 
+def chunk_start(request, rows):
+    """Advance within the local shard, including a partial final chunk."""
+    start = request.get("next_index_row", request["start"])
+    request["next_index_row"] = start + rows
+    return start
+
+
 def attach(module):
     import numpy as np
     import torch
@@ -25,11 +32,12 @@ def attach(module):
     references = {}
     trial = 0
 
-    def observe(label, tensor, *, packed=False):
+    def observe(label, tensor, *, packed=False, start=None):
         if not isinstance(tensor, torch.Tensor):
             tensor = tensor.packed
             packed = True
-        start = current["start"]
+        if start is None:
+            start = current["start"]
         # A rank-order exchange can leave the four partials stacked first.
         if packed:
             tensor = tensor.flatten(0, 1)
@@ -81,11 +89,12 @@ def attach(module):
                 cols = torch.arange(min(SIZE, scores.shape[1]), device=scores.device)
                 active = (extent > selected.shape[-1]) & (cols < extent)
                 live = torch.where(active, scores[:, :SIZE], 0.)
-                observe("packed_query", data)
-                observe("query_scales", scales)
-                observe("head_weights", weights)
-                observe("scores", live)
-                observe("selected", selected)
+                start = chunk_start(current, len(selected))
+                observe("packed_query", data, start=start)
+                observe("query_scales", scales, start=start)
+                observe("head_weights", weights, start=start)
+                observe("scores", live, start=start)
+                observe("selected", selected, start=start)
             return result
 
         @functools.wraps(run_mla)
@@ -93,12 +102,9 @@ def attach(module):
             result = run_mla(self, mode, q, output, **kwargs)
             if current is not None and current["layer"] == 20:
                 # The gathered list and each rank's heads now span all rows.
-                start = current["start"]
-                current["start"] = 0
-                observe("gathered", kwargs["indexed_indices"])
-                observe("queries", q)
-                observe("sparse_mla", output)
-                current["start"] = start
+                observe("gathered", kwargs["indexed_indices"], start=0)
+                observe("queries", q, start=0)
+                observe("sparse_mla", output, start=0)
             return result
 
         IndexerV41Plan.run = index
