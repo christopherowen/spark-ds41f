@@ -1,4 +1,4 @@
-"""Isolate WO-B rounding in ordinary TP4 steps. No standard profile imports this module."""
+"""Isolate WO-B rounding for TP4 across both prefill schedules. Release testing only."""
 import copy
 import importlib.abc
 import importlib.machinery
@@ -44,18 +44,30 @@ def attach(module):
 
     def wide(self, o, sp_rows=None):
         loop = getattr(self, "_dsv41_loop_runtime", None)
-        mode = "sp" if sp_rows is not None else "loop" if loop is not None and loop.step_active else "fp32"
+        active = loop is not None and loop.step_active
+        mode = "loop" if active else ("sp-fp32" if sp_rows is not None else "fp32")
         if self.layer_id == 0 and not torch.cuda.is_current_stream_capturing():
             item = (mode, len(o))
             if item not in counts:
                 counts[item] = True
                 print(f"WO_ROUNDING rows={len(o)} mode={mode}", flush=True)
-        if mode != "fp32":
+        if active:
             return project(self, o, sp_rows)
         out = torch.empty((len(o), self.hidden_size), dtype=torch.float32, device=o.device)
         self._wo_projection_weights.precise(o, out)
-        reduced = get_tp_group().all_reduce(out)
-        return reduced.bfloat16()
+        reduced = get_tp_group().all_reduce(out).bfloat16()
+        if sp_rows is None:
+            return reduced
+        # The control uses exactly the same WO-B kernel and collective
+        # for both schedules. Return only this rank's prefill rows. If
+        # the caller combines rank contributions in the following mHC,
+        # the complete sum occupies one slot and the others contribute zero.
+        local = sp_rows.local_slice(reduced)
+        if not sp_rows.unreduced:
+            return local
+        parts = local.new_zeros((sp_rows.world_size, *local.shape))
+        parts[0].copy_(local)
+        return parts
 
     wo.TileLangWOProjection.declare_kernels = prepare_projection
     layer._o_proj = wide

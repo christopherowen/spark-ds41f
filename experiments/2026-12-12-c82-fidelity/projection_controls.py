@@ -64,6 +64,35 @@ def served(profile, out):
     return int(any(not row["correct"] for row in rows))
 
 
+def suffix(controls, profile, out):
+    """Only later tokens change. Exercise both short TP and sequence-parallel prefill."""
+    from rsi_score import predict
+    cfg = fidelity.configuration(profile)
+    post = fidelity.live_post(profile)
+    inputs = fidelity.read(controls)
+    require(set(inputs) == {"plain", "reference38", "reference39", "reference40"},
+            "missing arithmetic control")
+    records, changed = {}, 0
+    for name, row in inputs.items():
+        prefix, target = row["prompt"], row["winner"]
+        pos = len(prefix)
+        winner, lp, _ = predict(name, prefix, [target], post)
+        results = {}
+        for n in (pos + 1, 142, 515, 1031, 2591, 4097):
+            ids = prefix + [target] + [32] * (n - pos - 1)
+            reply = post(dict(model=fidelity.MODEL, prompt=ids, add_special_tokens=False,
+                              return_token_ids=True, max_tokens=1, temperature=0, seed=0,
+                              prompt_logprobs=2))
+            got = fidelity.completion_score(name, ids, reply, position=pos)
+            results[n] = got
+            delta = got["target_lp"] - lp[target]
+            changed += int(winner != got["top_id"] or delta != 0)
+            print(name, n, winner == got["top_id"], delta, flush=True)
+        records[name] = dict(direct=dict(winner=winner, lp=lp[target]), lengths=results)
+    fidelity.save(out, dict(**cfg, items=records))
+    return int(bool(changed))
+
+
 def compare(before, after):
     left, right = (fidelity.read(file)["rows"] for file in (before, after))
     gained, lost, stable_wrong = [], [], []
@@ -84,7 +113,8 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     modes = parser.add_subparsers(dest="action", required=True)
     for mode, fields in (("bf16", "snapshot controls out"), ("fp32", "snapshot controls out"),
-                         ("served", "profile out"), ("compare", "before after")):
+                         ("served", "profile out"), ("suffix", "controls profile out"),
+                         ("compare", "before after")):
         command = modes.add_parser(mode)
         for field in fields.split():
             command.add_argument(field, type=Path)
@@ -92,6 +122,8 @@ if __name__ == "__main__":
     if args.action == "compare":
         sys.exit(compare(args.before, args.after))
     require(not args.out.exists(), "choose a fresh result path")
+    if args.action == "suffix":
+        sys.exit(suffix(args.controls, args.profile, args.out))
     if args.action == "served":
         sys.exit(served(args.profile, args.out))
     sys.exit(native_short.run(args.snapshot, args.controls, args.out,
