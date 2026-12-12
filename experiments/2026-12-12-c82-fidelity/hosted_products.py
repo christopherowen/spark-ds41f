@@ -76,7 +76,42 @@ def collect(folder, post):
 MANIFEST = "30da7aeb9502860e195e595a4ef37f43d30628b5ebf87197873e854db1015662"
 
 
-def report(folder, grid_path):
+def shared_error(a, b, others, product):
+    """Require the very same wrong integer, not just a pair of failed grades."""
+    text = a["text"]
+    return (a["stopped"] and b["stopped"] and text == b["text"] and
+            text.isascii() and text.isdecimal() and int(text) != product and
+            all(r["answer"] == digest(text) and r.get("stopped", True) for r in others))
+
+
+def compare_controls(directory, cases, recorded, runs):
+    paths = [directory / f"arithmetic-{name}.json" for name in ("standard", "consistent")]
+    require(sha(paths[0]) == answers.BASELINE
+            and sha(paths[1]) == "1d8d9b47a04a1f920523119d250f704784d677e60b8e1f77e5703eab43fef68f",
+            "expected the pinned standard and wide TP4 results")
+    standard, wide = [read(path)["rows"] for path in paths]
+    for name, results in (("standard", standard), ("wide", wide)):
+        answers.matched(runs["native"], results)
+        print(name, "correct product with extra sentence", answers.sentences(results))
+    for name, results in zip(PASSES, recorded, strict=True):
+        print(name, "correct product with extra sentence", answers.sentences(results))
+    shared, shared_solo, fixed_grid, fixed_service = [], [], [], []
+    for i, (a, b, _, _) in enumerate(cases):
+        first, second = [group[i] for group in recorded]
+        if shared_error(first, second, [standard[i]], a * b):
+            shared.append(i)
+            if shared_error(first, second, [runs["native"][i]], a * b):
+                shared_solo.append(i)
+            if runs["111"][i]["correct"]:
+                fixed_grid.append(i)
+            if wide[i]["correct"]:
+                fixed_service.append(i)
+    print("both hosted and standard TP4 emitted the same wrong integer", shared)
+    print("same wrong integer also on solo checkpoint", shared_solo)
+    print("shared integer errors corrected by 111", fixed_grid, "by wide TP4", fixed_service)
+
+
+def report(folder, grid_path, controls):
     import native_grid
     cases, _ = plan()
     require(sha(folder / "manifest.json") == MANIFEST, "expected the frozen pair of 72-question runs")
@@ -109,6 +144,7 @@ def report(folder, grid_path):
     never = [i for i in range(len(cases)) if all(not runs[arm][i]["correct"] for arm in native_grid.GRID)]
     shared = [i for i in never if all(not group[i]["correct"] for group in recorded)]
     print("missed in all split settings", never, "also in both hosted runs", shared)
+    compare_controls(controls, cases, recorded, runs)
     print("estimated USD", manifest["estimated_billionths"] / 1e9)
     return int(any(not row["correct"] for rows in recorded for row in rows)
                or any(a["answer"] != b["answer"] for a, b in zip(*recorded, strict=True)))
@@ -122,9 +158,10 @@ def main():
     offline = modes.add_parser("report")
     offline.add_argument("folder", type=Path)
     offline.add_argument("grid", type=Path)
+    offline.add_argument("controls", type=Path)
     args = parser.parse_args()
     if args.action == "report":
-        return report(args.folder, args.grid)
+        return report(args.folder, args.grid, args.controls)
     rows, cost = plan()
     print(len(PASSES) * len(rows), "off-peak USD ceiling", cost / 2e7, flush=True)
     if args.action == "collect":

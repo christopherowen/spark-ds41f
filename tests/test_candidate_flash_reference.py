@@ -368,6 +368,24 @@ class SyntheticFidelity(unittest.TestCase):
             with self.assertRaisesRegex(hosted.Invalid, "prompt list changed"):
                 products.plan()
 
+    def test_agreement_on_a_wrong_integer_is_an_error_and_prose_is_scored_separately(self):
+        def row(text):
+            return dict(text=text, stopped=True, answer=hosted.digest(text))
+
+        wrong = row("3093")
+        expected = 71 * 43
+        self.assertTrue(products.shared_error(wrong, wrong, [wrong, wrong], expected))
+        self.assertFalse(products.shared_error(wrong, wrong, [row("3053")], expected))
+        self.assertFalse(products.shared_error(wrong, dict(wrong, stopped=False), [wrong], expected))
+        for value in ("3053", "71 times 43 is 3053.", "3093?"):
+            x = row(value)
+            self.assertFalse(products.shared_error(x, x, [x], expected))
+        rows = [native_answers.grade(a, b, d, str(a * b), True) for a, b, d, _ in projections.questions()]
+        rows[69] = native_answers.grade(79, 61, 2, "79 times 61 is 4819.", True)
+        rows[70] = dict(rows[69], stopped=False)
+        self.assertEqual(native_answers.sentences(rows), [69])
+        self.assertFalse(rows[69]["correct"])
+
     def test_accumulation_grid_estimates_interactions_separately(self):
         self.assertEqual(len(grid.GRID), 8)
         self.assertEqual(len(set(grid.GRID.values())), 8)

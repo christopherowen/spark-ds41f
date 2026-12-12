@@ -38,6 +38,12 @@ def grade(a, b, offset, answer, stopped):
                 answer=digest(answer), stopped=stopped)
 
 
+def sentences(rows):
+    """An exact template diagnostic only. Never change the strict answer grade."""
+    return [i for i, (row, (a, b, _, _)) in enumerate(zip(rows, questions(), strict=True))
+            if row.get("stopped", True) and row["answer"] == digest(f"{a} times {b} is {a * b}.")]
+
+
 def matched(a, b):
     result = dict(left=0, right=0, same=0, fixed=[], lost=[], shared_errors=[], distractor=0)
     for i, (x, y, spec) in enumerate(zip(a, b, questions(), strict=True)):

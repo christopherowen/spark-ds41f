@@ -86,7 +86,7 @@ def scores(left, rows):
     pairs = answers.matched(left, rows)
     return dict(correct=pairs["right"], fixed=pairs["fixed"], lost=pairs["lost"],
                 distractor=pairs["distractor"], unfinished=sum(not row["stopped"] for row in rows),
-                first=sum(row["first_correct"] for row in rows),
+                sentence_only=answers.sentences(rows), first=sum(row["first_correct"] for row in rows),
                 nll=-math.fsum(row["target_lp"] for row in rows) / len(rows))
 
 
