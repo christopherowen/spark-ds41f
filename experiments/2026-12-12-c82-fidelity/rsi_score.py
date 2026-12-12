@@ -92,6 +92,60 @@ def k3(reference, candidate):
     return math.expm1(delta) - delta
 
 
+def direct(key, row, ids, post):
+    """Rescore the worst position using generation with no target or suffix supplied."""
+    position = row["worst_position"]
+    target = ids[position]
+    rep = post(dict(model=LOCAL, prompt=ids[:position], add_special_tokens=False,
+                    return_token_ids=True, return_tokens_as_token_ids=True, seed=0, temperature=0,
+                    logprobs=4, logprob_token_ids=[target], max_tokens=1))
+    choice = rep["choices"][0]
+    require(rep["model"] == LOCAL and len(rep["choices"]) == 1
+            and choice["prompt_token_ids"] == ids[:position]
+            and rep["usage"]["prompt_tokens"] == position and len(choice["token_ids"]) == 1,
+            f"{key} at {position}: wrong continuation or history")
+    winner = choice["token_ids"][0]
+    top = choice["logprobs"]["top_logprobs"][0]
+    require(all(f"token_id:{t}" in top for t in (target, winner)),
+            f"{key} at {position}: missing target or winner score")
+    start = row["band"] - OUTPUT
+    teacher = row["actual"][position - start]
+    result = dict(position=position, winner_changed=winner != teacher["top_id"],
+                  target_delta=top[f"token_id:{target}"] - teacher["target_lp"],
+                  winner_delta=top[f"token_id:{winner}"] - teacher["top_lp"])
+    require(all(math.isfinite(x) for x in result.values()), f"{key}: nonfinite continuation")
+    return result
+
+
+def verify(folder, tokenizer, profile, recorded, output):
+    batch = bundle(folder, byte_ids(json.loads(tokenizer_bytes(tokenizer))["model"]["vocab"]))
+    cfg = fidelity.configuration(profile)
+    prior = read(recorded / "summary.json")
+    require(not output.exists() and prior["reference"] == sha(folder / "manifest.json")
+            and prior["profile_sha256"] == cfg["profile_sha256"],
+            "need a fresh result path and matching reference and deployment")
+    post = fidelity.live_post(profile)
+    import study
+    sonar = study.client()
+
+    def chat(data):
+        return sonar._post(study.URL + "/v1/chat/completions", data, 180)
+
+    checked = {}
+    for key, (band, prompt, expected, target_ids, reference) in batch.items():
+        row = read(recorded / (key + ".json"))
+        require(row["ids"] == target_ids and row["reference"] == reference
+                and row["input_sha256"] == expected and row["band"] == band
+                and band - OUTPUT <= row["worst_position"] < band - OUTPUT + len(target_ids),
+                f"{key}: different recorded history")
+        ids = query(key, prompt, band - OUTPUT, expected, target_ids, chat)
+        checked[key] = direct(key, row, ids, post)
+        print(key, checked[key], flush=True)
+    dump(output, checked)
+    return int(any(r["winner_changed"] or r["target_delta"] or r["winner_delta"]
+                   for r in checked.values()))
+
+
 def summary(records):
     bands = {}
     for width in BANDS:
@@ -167,7 +221,12 @@ def main():
     s = modes.add_parser("served")
     for key in ("reference", "tokenizer", "profile", "output"):
         s.add_argument(key, type=Path)
+    v = modes.add_parser("verify")
+    for key in ("reference", "tokenizer", "profile", "recorded", "output"):
+        v.add_argument(key, type=Path)
     args = parser.parse_args()
+    if args.action == "verify":
+        return verify(args.reference, args.tokenizer, args.profile, args.recorded, args.output)
     if args.action == "compare":
         return compare(args.first, args.second)
     return run(args.reference, args.tokenizer, args.profile, args.output)

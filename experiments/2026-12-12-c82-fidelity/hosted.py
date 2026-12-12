@@ -64,7 +64,7 @@ def body(prompt, model):
     return data
 
 
-def provider():
+def provider(*, timeout=60):
     path = Path.home() / ".config/spark-ds41f/deepseek-api-key"
     with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW), "r", encoding="ascii") as stream:
         info = os.fstat(stream.fileno())
@@ -76,7 +76,7 @@ def provider():
 
     def post(data):
         # TLS with the standard trust store. No redirect, retry, proxy or debug log.
-        conn = http.client.HTTPSConnection("api.deepseek.com", timeout=60)
+        conn = http.client.HTTPSConnection("api.deepseek.com", timeout=timeout)
         try:
             conn.request("POST", "/chat/completions", json.dumps(data),
                          {"Authorization": "Bearer " + key, "Content-Type": "application/json"})

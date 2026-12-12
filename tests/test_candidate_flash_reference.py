@@ -89,6 +89,24 @@ class SyntheticFidelity(unittest.TestCase):
             self.assertNotIn("seed", sent[0])
             self.assertFalse((folder / "manifest.json").exists())
 
+    def test_direct_check_excludes_target_and_future_and_keeps_drift(self):
+        row = dict(band=512, worst_position=385,
+                   actual=[{}, dict(top_id=77, target_lp=-5.0, top_lp=-.1)])
+        ids = [12] * 385 + [100, 2]
+
+        def post(data):
+            self.assertEqual(data["prompt"], ids[:385])
+            self.assertEqual(data["logprob_token_ids"], [100])
+            return dict(model=hosted.LOCAL, usage=dict(prompt_tokens=385),
+                        choices=[dict(prompt_token_ids=data["prompt"], token_ids=[77],
+                                      logprobs=dict(top_logprobs=[{"token_id:77": -.1,
+                                                                  "token_id:100": -5.001}]))])
+
+        result = scoring.direct("test", row, ids, post)
+        self.assertAlmostEqual(result["target_delta"], -.001)
+        self.assertFalse(result["winner_changed"])
+        self.assertEqual(result["winner_delta"], 0)
+
     def test_chat_identity_and_score_positions(self):
         prefix = cases.CHAT_PREFIX + [25] + cases.CHAT_SUFFIX
         digest = hosted.digest(",".join(map(str, prefix)))
