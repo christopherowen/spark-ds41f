@@ -85,7 +85,7 @@ class Weights:
             self.count += 1
 
 
-def build(snapshot, tokenizer, weights):
+def build(snapshot, tokenizer, weights, *, max_batch_size=4):
     import torch
     import model
     from unittest.mock import patch
@@ -127,7 +127,7 @@ def build(snapshot, tokenizer, weights):
             return table(torch.arange(len(selected), device=indices.device).view_as(indices))
 
     args = model.ModelArgs(**fidelity.read(snapshot / "inference/config.json"))
-    args.max_seq_len, args.max_batch_size, args.temperature = 128, 4, 0.
+    args.max_seq_len, args.max_batch_size, args.temperature = 128, max_batch_size, 0.
     args.vision_n_layers = args.dspark_block_size = 0
     with patch.object(model, "Expert", expert), patch.object(model, "ParallelEngramEmbedding", Rows):
         net = model.Transformer(args, tokenizer)
