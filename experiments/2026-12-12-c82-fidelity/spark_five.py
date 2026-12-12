@@ -186,6 +186,15 @@ def indexer(text, wide):
     return out + "\nfrom spark_five_rank import FullPlan as IndexerV41Plan\n"
 
 
+def projection(text):
+    # The WO-B monitor must wrap the already-edited attention source.
+    text = change(text, "reduced = get_tp_group().all_reduce(out).bfloat16()",
+                  "reduced = get_tp_group().all_reduce(out)")
+    return change(text, "spec = importlib.machinery.PathFinder.find_spec(fullname, path)",
+                  """from spark_five import Modules
+        spec = next(f for f in sys.meta_path if isinstance(f, Modules)).find_spec(fullname, path)""")
+
+
 def edits(arm):
     require(arm in ARMS, f"unknown arm {arm!r}")
     ops = {
@@ -203,8 +212,7 @@ def edits(arm):
             "tilelang/mhc.py": mhc,
             "model/model.py": lambda s: change(s, "fuse_engram_post = (", "fuse_engram_post = False and ("),
             "spark_tp4_sums.py": experts,
-            "spark_projection_check.py": lambda s: change(s, "reduced = get_tp_group().all_reduce(out).bfloat16()",
-                                                        "reduced = get_tp_group().all_reduce(out)"),
+            "spark_projection_check.py": projection,
         })
     return ops
 

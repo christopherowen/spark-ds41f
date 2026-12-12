@@ -18,6 +18,17 @@ class Five(unittest.TestCase):
                 expected = x.argsort(dim=1, descending=True, stable=True)[:, :n].sort().values
                 self.assertTrue(torch.equal(best(x, n)[1], expected))
 
+    def test_default_bf16_does_not_narrow_the_pinned_group(self):
+        default = torch.get_default_dtype()
+        try:
+            torch.set_default_dtype(torch.bfloat16)
+            x = torch.zeros(1, 16, dtype=torch.float32)
+            _, pool, counts = select(x, torch.tensor([16]), 1, publish=True)
+            self.assertEqual(pool[0, :2].tolist(), [0, 1])
+            self.assertEqual(counts.item(), 16)
+        finally:
+            torch.set_default_dtype(default)
+
     def test_newest_block_and_reindex(self):
         lengths = torch.tensor([0, 7, 512, 16384, 16385, 19321, 32768], dtype=torch.int32)
         width = 32768

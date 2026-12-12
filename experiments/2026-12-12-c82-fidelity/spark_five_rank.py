@@ -31,7 +31,7 @@ def select(scores, lengths, topk, *, candidates=None, publish=False):
         require(n % 8 == 0 and candidates is None, "invalid candidate source")
         groups = scores.view(len(scores), -1, 8).amax(-1)
         last = ((lengths.long() - 1) // 8).clamp_min(0).unsqueeze(1)
-        pinned = torch.where(lengths > 0, torch.inf, -torch.inf)
+        pinned = groups.new_full(lengths.shape, torch.inf).masked_fill_(lengths <= 0, -torch.inf)
         groups.scatter_(1, last, pinned[:, None])
         values, idx = best(groups, 2048)
         valid = values != -torch.inf
