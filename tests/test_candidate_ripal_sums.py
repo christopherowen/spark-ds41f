@@ -10,6 +10,7 @@ BASE = Path("experiments/2026-10-26-spark-ds41f-candidate/candidate-82")
 sys.path[:0] = [str(ROOT), str(ROOT / EXP)]
 from spark_ds41f.config import read_cluster
 import ripal_sums
+import ripal_lanes as lanes
 import spark_tp4_sums as probe
 
 
@@ -70,6 +71,20 @@ class Sums(unittest.TestCase):
         probe.routed_projection(Draft, None)
         self.assertEqual(Draft().kernels(), {"down": "draft"})
         self.assertEqual(Draft().run_routed("intact"), "intact")
+
+    def test_all_four_rules_and_word_boundaries(self):
+        for rule, expected in zip(lanes.RULES, ("Ln b", "lANe B", "anELay bay", "EnaL b"), strict=True):
+            self.assertEqual(lanes.transform("LanE b", rule), expected)
+
+    def test_changed_lane_cannot_score(self):
+        rows = {str(i): dict(prompt=str(i), rule="invert_case", level=1,
+                             output="one", correct=i == 0) for i in range(48)}
+        other = dict(rows)
+        other["1"] = dict(other["1"], correct=True, output="two")
+        self.assertEqual(lanes.compare(rows, other), dict(fixed=["1"], lost=[], changed=1))
+        other["1"]["prompt"] = "0"
+        with self.assertRaises(lanes.fidelity.InvalidProbe):
+            lanes.compare(rows, other)
 
     def test_strict_call(self):
         fixture = {"submit_key": "test", "target": {"id": 13, "revision": 1, "payload": "turn"},
