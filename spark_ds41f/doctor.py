@@ -2480,6 +2480,12 @@ def weight_fragmentation_findings(cluster: dict, nodes: dict, commands: bool = F
     return report_weight_fragmentation(reports, commands=commands)
 
 
+EXIT_STATE_FORMAT = (
+    "state={{.State.Status}} exit={{.State.ExitCode}} oom={{.State.OOMKilled}} "
+    "finished={{.State.FinishedAt}} image_id={{.Image}}"
+)
+
+
 def command_status(args: argparse.Namespace) -> int:
     cluster, nodes, _ = configuration(args)
     name = cluster["container"]["name"]
@@ -2502,8 +2508,16 @@ def command_status(args: argparse.Namespace) -> int:
             "is-active",
             f"{name}-memguard.service",
         )
-        output = result.stdout.strip() if result.returncode == 0 else result.stderr.strip()
-        guard_state = guard.stdout.strip() if guard.returncode == 0 else "inactive"
+        output = result.stdout.strip()
+        if result.returncode:
+            output = f"rank={node['rank']} docker ps failed (exit={result.returncode})"
+        elif not output:
+            state = run_ssh(nodes, node, "docker", "inspect", "--format", EXIT_STATE_FORMAT, name)
+            detail = state.stdout.strip() if not state.returncode else f"inspect exit={state.returncode}"
+            output = f"rank={node['rank']} not running ({detail})"
+        guard_state = guard.stdout.strip() or f"unavailable(exit={guard.returncode})"
         print(f"{node['name']}\t{output or 'not running'}\tmemguard={guard_state}")
         failed |= result.returncode != 0 or not bool(result.stdout.strip())
+    if failed:
+        print("Check journalctl -t spark-memguard on each affected node.", file=sys.stderr)
     return int(failed)

@@ -34,6 +34,11 @@ class WatchTests(unittest.TestCase):
             self.assertEqual(monitor.watch("x", "stock", 1, 1, 2, state, samples=3, continuous=True), 0)
             self.assertEqual(json.loads(state.read_text())["status"], "up")
 
+    def test_http_failure_omits_request_details(self):
+        error = monitor.urllib.error.HTTPError("http://x/private", 503, "private", {}, None)
+        with mock.patch.object(monitor.urllib.request, "urlopen", side_effect=error):
+            self.assertEqual(monitor.failure("http://x", "stock", 1), "HTTP 503")
+
 
 class RecoveryTests(unittest.TestCase):
     def setUp(self):
@@ -99,6 +104,16 @@ class RecoveryTests(unittest.TestCase):
             recovery.recover(True)
         with mock.patch.object(monitor, "failure", return_value=None), self.assertRaises(RuntimeError):
             recovery.recover(True)
+        self.cli.assert_not_called()
+
+    def test_identifies_mismatch_without_exposing_arguments(self):
+        self.item["Config"].update(Image="private", Cmd=["--nnodes", "4", "private"])
+        self.item["State"].update(ExitCode=137, OOMKilled=True)
+        with self.assertRaises(RuntimeError) as error:
+            recovery.recover(True)
+        for field in ("exit=137", "oom=True", "image differs", "shape differs in nodes"):
+            self.assertIn(field, str(error.exception))
+        self.assertNotIn("private", str(error.exception))
         self.cli.assert_not_called()
 
     def test_unsafe_plan_and_failed_restore(self):

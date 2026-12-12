@@ -1032,7 +1032,7 @@ class MountTestScriptTest(unittest.TestCase):
 class ClusterReplaceTest(unittest.TestCase):
     """start --replace stops every node's old container (concurrently) and rolls back on failure."""
 
-    def run_start(self, fail_rename_on=None, fail_launch_on=None):
+    def run_start(self, fail_rename_on=None, fail_launch_on=None, capture_error=None):
         import argparse
         from unittest import mock
 
@@ -1070,7 +1070,8 @@ class ClusterReplaceTest(unittest.TestCase):
             mock.patch.object(spark, "memguard_is_active",
                               side_effect=lambda c, n, node: node["name"] in guards),
             mock.patch.object(spark, "run_ssh", side_effect=run_ssh),
-            mock.patch.object(spark, "preserve_failed_start_logs", return_value=None),
+            mock.patch.object(spark, "preserve_failed_start_logs", return_value=None,
+                              side_effect=capture_error),
             mock.patch.object(spark, "restore_containers"),
             mock.patch.object(spark, "wait_for_memory_recovery",
                               side_effect=lambda c, n, stopped: calls.append(
@@ -1087,6 +1088,11 @@ class ClusterReplaceTest(unittest.TestCase):
         finally:
             for patch in patches:
                 patch.stop()
+
+    def test_failed_log_capture_does_not_skip_rollback(self) -> None:
+        code, _, restore = self.run_start(fail_launch_on="dgx1", capture_error=OSError("disk full"))
+        self.assertEqual(code, 1)
+        restore.assert_called_once()
 
     def test_every_old_container_is_stopped_and_its_backup_removed(self) -> None:
         code, calls, restore = self.run_start()

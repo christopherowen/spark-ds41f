@@ -445,6 +445,15 @@ def parser() -> argparse.ArgumentParser:
     return root
 
 
+def _report_failure(arguments, code, error=None):
+    try:
+        from .failure_report import report
+        report(arguments, code, error)
+    except (Exception, SystemExit):
+        # A broken checkout or closed stderr must not replace the original error.
+        pass
+
+
 def main(argv: list[str] | None = None) -> int:
     arguments = parser().parse_args(argv)
     # A plan goes to stdout and its refusal to stderr. Redirected to one file, a
@@ -452,4 +461,15 @@ def main(argv: list[str] | None = None) -> int:
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(line_buffering=True)
-    return int(arguments.func(arguments) or 0)
+    try:
+        code = int(arguments.func(arguments) or 0)
+    except SystemExit as error:
+        if error.code is not None and error.code != 0:
+            _report_failure(arguments, error.code if isinstance(error.code, int) else 1, error)
+        raise
+    except Exception as error:
+        _report_failure(arguments, 1, error)
+        raise
+    if code:
+        _report_failure(arguments, code)
+    return code

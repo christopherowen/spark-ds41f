@@ -823,6 +823,7 @@ def wait_for_api(cluster: dict, nodes: dict) -> None:
     )
     started = time.monotonic()
     next_report = started + STARTUP_REPORT_SECONDS
+    last_curl = None
     while time.monotonic() < deadline:
         if time.monotonic() >= next_report:
             next_report += STARTUP_REPORT_SECONDS
@@ -858,13 +859,10 @@ def wait_for_api(cluster: dict, nodes: dict) -> None:
                 )
             if not state.stdout.startswith("true "):
                 state_detail = state.stdout.strip() or state.stderr.strip() or "absent"
-                logs = run_ssh(nodes, node, "docker", "logs", "--tail", "20", name)
-                log_detail = (logs.stdout or logs.stderr).strip()
-                if len(log_detail) > 4000:
-                    log_detail = log_detail[-4000:]
                 raise RuntimeError(
-                    f"{node['name']}: {name} stopped before readiness "
-                    f"({state_detail})\n{log_detail}"
+                    f"{node['name']} rank={node['rank']}: {name} stopped before readiness "
+                    f"after {int(time.monotonic() - started)}s ({state_detail}). "
+                    "Check the rank report and the spark-memguard journal."
                 )
             if not memguard_is_active(cluster, nodes, node):
                 raise RuntimeError(
@@ -888,10 +886,15 @@ def wait_for_api(cluster: dict, nodes: dict) -> None:
         if result.returncode == 0:
             print("API ready; JIT/autotuning startup has completed", flush=True)
             return
+        last_curl = result.returncode
         time.sleep(1)
     unreachable = ", ".join(sorted(unreachable_since))
     suffix = f"; unreachable nodes: {unreachable}" if unreachable else ""
-    raise RuntimeError(f"API did not become ready within {timeout}s{suffix}")
+    probe = "no API probe completed" if last_curl is None else f"last curl exit={last_curl}"
+    raise RuntimeError(
+        f"{head['name']} rank={head['rank']}: API did not become ready within "
+        f"{timeout}s ({probe}){suffix}. Check the rank reports for startup failures."
+    )
 
 
 def memguard_settings(cluster: dict, phase: str, mode: str = "running") -> list[str]:
@@ -945,24 +948,21 @@ def preserve_failed_start_logs(
     cluster: dict,
     nodes: dict,
     started: list[dict],
-    cluster_config: str,
 ) -> Path | None:
-    """Copy complete container logs locally before rollback removes containers."""
+    """Keep raw logs private. Print only bounded rank details before rollback."""
     if not started:
         return None
 
-    config_path = ROOT / cluster_config
-    if config_path.parent.parent == ROOT / "experiments":
-        base = config_path.parent / "runs" / "failed-starts"
-    else:
-        base = ROOT / "results" / "private" / "failed-starts"
+    from .failure_report import rank_report
+
+    base = ROOT / "results" / "private" / "failed-starts"
     stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
-    destination = base / f"{stamp}-{cluster['container']['name']}"
-    destination.mkdir(parents=True, exist_ok=False)
+    base.mkdir(parents=True, exist_ok=True)
+    destination = Path(tempfile.mkdtemp(prefix=stamp + "-", dir=base))
 
     name = cluster["container"]["name"]
     for node in started:
-        state = run_ssh(nodes, node, "docker", "inspect", name)
+        state = run_ssh(nodes, node, "docker", "inspect", "--format", EXIT_STATE_FORMAT, name)
         logs = remote_shell(
             nodes,
             node,
@@ -977,7 +977,9 @@ def preserve_failed_start_logs(
             "\n[docker logs]\n"
             f"{logs.stdout}{logs.stderr}"
         )
-        (destination / f"{node['name']}.log").write_text(content, encoding="utf-8")
+        rank = int(node["rank"])
+        rank_report(rank, state, logs)
+        (destination / f"rank-{rank}.log").write_text(content, encoding="utf-8")
     return destination
 
 
@@ -1250,7 +1252,10 @@ def command_cluster_start(args: argparse.Namespace) -> int:
             result = run_ssh(nodes, node, *launch_command(cluster, node, config_relative))
             if result.returncode:
                 detail = result.stderr.strip() or result.stdout.strip()
-                return None, None, f"{node['name']}: launch failed: {detail}"
+                return None, None, (
+                    f"{node['name']} rank={node['rank']}: launch failed "
+                    f"(exit={result.returncode} {elapsed()}): {detail}"
+                )
             return (
                 node,
                 f"{node['name']}: launched {result.stdout.strip()} ({elapsed()})",
@@ -1278,13 +1283,17 @@ def command_cluster_start(args: argparse.Namespace) -> int:
     except (RuntimeError, KeyboardInterrupt) as error:
         detail = str(error) if str(error) else "cluster start interrupted"
         print(f"ERROR: {detail}", file=sys.stderr)
-        log_directory = preserve_failed_start_logs(
-            cluster, nodes, started, config_relative
-        )
-        if log_directory is not None:
+        try:
+            log_directory = preserve_failed_start_logs(cluster, nodes, started)
+            if log_directory is not None:
+                print(
+                    f"Private logs in {log_directory.relative_to(ROOT)}. "
+                    "Share only the spark report lines and a redacted description.",
+                    file=sys.stderr,
+                )
+        except Exception as capture_error:
             print(
-                f"preserved complete failed-start logs in "
-                f"{log_directory.relative_to(ROOT)}",
+                f"WARN: failed-start evidence incomplete ({type(capture_error).__name__})",
                 file=sys.stderr,
             )
         print("rolling back containers started by this command", file=sys.stderr)

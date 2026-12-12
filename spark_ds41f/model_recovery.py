@@ -31,13 +31,24 @@ def confirm_exit(config, nodes, expected_id=None):
         ["docker", "inspect", config["container"]["name"]], text=True, timeout=15)
     item, = json.loads(output)
     state, spec = item["State"], item["Config"]
-    if not (state.get("Status") == "exited" and state.get("ExitCode") == 0
-            and not state["Running"] and not state.get("OOMKilled")
-            and spec["Image"] == config["container"]["image"]
-            and (spec.get("Labels") or {}).get(cluster.PROFILE_LABEL) == cluster.DEFAULT_CLUSTER_CONFIG
-            and cluster.engine_shape(spec["Cmd"]) == cluster.engine_shape(cluster.expected_command(config, head))
-            and (expected_id is None or item["Id"] == expected_id)):
-        raise RuntimeError("cannot confirm the original production container exited cleanly")
+    problems = []
+    if (state.get("Status") != "exited" or state.get("ExitCode") != 0
+            or state["Running"] or state.get("OOMKilled")):
+        problems.append(f"state={state.get('Status')} exit={state.get('ExitCode')} "
+                        f"running={state['Running']} oom={state.get('OOMKilled', False)}")
+    if spec["Image"] != config["container"]["image"]:
+        problems.append("image differs")
+    if (spec.get("Labels") or {}).get(cluster.PROFILE_LABEL) != cluster.DEFAULT_CLUSTER_CONFIG:
+        problems.append("production profile label missing or different")
+    planned = cluster.engine_shape(cluster.expected_command(config, head))
+    changed = cluster.shape_changes({"shape": cluster.engine_shape(spec["Cmd"])}, planned)
+    if changed:
+        problems.append("shape differs in " + ", ".join(changed))
+    if expected_id is not None and item["Id"] != expected_id:
+        problems.append("container replaced during preflight")
+    if problems:
+        raise RuntimeError("recovery refused on head: " + "; ".join(problems)
+                           + ". Check bin/spark status and the memguard journal.")
     if model_watch.failure("http://127.0.0.1:" + lab.serving_port(config),
                            "deepseek-v4.1-flash", 5) is None:
         raise RuntimeError("service already responding")
@@ -60,8 +71,10 @@ def start_once(hold, command):
     thread = threading.Thread(target=heartbeat, daemon=True)
     thread.start()
     try:
-        if lab.spark_cli(*command, "--apply") or not lab.production_live():
-            raise RuntimeError("recovery failed, check all ranks before releasing the recovery hold")
+        status = lab.spark_cli(*command, "--apply")
+        if status or not lab.production_live():
+            reason = f"cluster start exit={status}" if status else "doctor --live failed"
+            raise RuntimeError(f"recovery failed ({reason}), check all ranks before releasing the recovery hold")
     finally:
         stop.set()
         thread.join()

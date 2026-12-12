@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import tempfile
 import time
+import urllib.error
 import urllib.request
 
 
@@ -17,10 +18,16 @@ def failure(url: str, model: str, timeout: float) -> str | None:
         with urllib.request.urlopen(url.rstrip("/") + "/v1/models", timeout=timeout) as response:
             result = json.loads(response.read(1024 * 1024))
         rows = result.get("data") if isinstance(result, dict) else None
-        if not isinstance(rows, list) or not any(
+        if not isinstance(rows, list):
+            return "invalid model list"
+        if not any(
             isinstance(row, dict) and row.get("id") == model for row in rows
         ):
             return "expected model absent"
+    except urllib.error.HTTPError as exc:
+        return f"HTTP {exc.code}"
+    except urllib.error.URLError as exc:
+        return f"URLError ({type(exc.reason).__name__})"
     except (OSError, ValueError, http.client.HTTPException) as exc:
         return type(exc).__name__
     return None
@@ -48,7 +55,8 @@ def watch(url, model, timeout, interval, threshold, state, *, samples=0, continu
         count += 1
         status = "down" if consecutive >= threshold else "suspect" if error else "up"
         event = dict(at=dt.datetime.now(dt.timezone.utc).isoformat(), status=status,
-                     model=model, consecutive=consecutive, reason=error)
+                     model=model, consecutive=consecutive, reason=error,
+                     sample=count, threshold=threshold, timeout_seconds=timeout)
         if state is not None:
             record(state, event)
         if status != last:

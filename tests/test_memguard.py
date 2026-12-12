@@ -51,7 +51,7 @@ case "$1" in
     if [[ "$state" == true && -n "${FAKE_CONTAINER_PID:-}" && "$*" == *"State.Pid"* ]]; then
       printf 'true %s\n' "$FAKE_CONTAINER_PID"
     elif [[ "$state" == false && "$*" == *"State.ExitCode"* ]]; then
-      printf 'false 0 %s\n' "${FAKE_EXIT_CODE:-0}"
+      printf 'false 0 %s false 2026-12-12T00:00:00Z sha256:abc\n' "${FAKE_EXIT_CODE:-0}"
     else
       printf '%s\n' "$state"
     fi
@@ -361,7 +361,8 @@ fi
         self.assertEqual(result.returncode, 1, result.stderr)
         self.assertEqual(self.actions.read_text().splitlines(), [
             "logger -p daemon.err -t spark-memguard unexpected exit of candidate "
-            "during steady serving (container exit=0)"
+            "during steady serving (container exit=0) "
+            "oom=false finished=2026-12-12T00:00:00Z image_id=sha256:abc"
         ])
 
     def test_warn_line_must_exceed_the_kill_line(self) -> None:
