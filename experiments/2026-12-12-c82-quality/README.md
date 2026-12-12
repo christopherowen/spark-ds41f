@@ -52,6 +52,164 @@ git diff --check 63d944fbd97..HEAD
 python3 -m unittest discover -s tests -p "test_*.py"
 ```
 
+## Paired CED replay
+
+The engine logged 128 rows on the base boot and 2560 on the second.
+The weights, image, TP4 shape, stock alias, temperature, seeds and top_p
+were matched within each pair. The prompts came from the same
+reconstruction with 104,367 prompt tokens. Boot order and prior cache
+history differ. This is a one-task diagnostic.
+
+```sh
+bin/spark --cluster-config "$E/tp4-ced2560.json" cluster start --replace --apply
+bin/spark --cluster-config "$E/tp4-ced2560.json" doctor --live
+python3 -u -I "$D/canary.py" ripal "$D/ced" --raw "$RAW" --body "$D/104367.json" --reference "$D/base"
+```
+
+Each score lists matching words by position, multiset overlap and the
+returned word count, in that order. The target has 256 words. All calls
+used the correct tool, record identity and key. None was exact. All
+reported token logprobs were finite and aligned by length with native
+output token IDs. No sink counters were nonzero.
+
+| Temperature | top_p | Seed | Window 128 | Window 2560 |
+| ---: | ---: | ---: | --- | --- |
+| 0 | 1 | 1 | 64 / 64 / 256 | 230 / 230 / 256 |
+| 1 | 1 | 1 | 107 / 238 / 258 | 106 / 133 / 257 |
+| 1 | 1 | 2 | 106 / 121 / 254 | 245 / 245 / 256 |
+| 1 | 1 | 3 | 42 / 42 / 255 | 164 / 233 / 261 |
+| 1 | 0.95 | 1 | 106 / 242 / 257 | 99 / 126 / 257 |
+| 1 | 0.95 | 2 | 106 / 106 / 256 | 245 / 245 / 256 |
+| 1 | 0.95 | 3 | 102 / 239 / 257 | 244 / 244 / 256 |
+
+The greedy responses shared 167 IDs. Over that prefix the largest absolute
+change in selected logprob was 0.4383. At position 167 (zero based) the
+same two leading tokens swapped order. Their logprob gaps were 0.8380 and
+1.0847. Later logits are conditioned on different histories. The longer
+window reduced positional matches to the old vowel rule from 186 to 14.
+The sampled results varied with seed. These comparisons do not support
+changing global sampling or CED defaults. A public API comparison would
+also require matched checkpoint, prompts, and observable reference scores.
+
+## Live controls
+
+The pinned client is `5b80a1688d4`. RIPAL's original 104,367-token case is
+C1 lane 1 task 16 in the r12 greedy run. The reconstruction checked all
+54 request message counts without a mismatch. The API run changes streaming
+to a single response, records five logprobs and native token IDs, and
+sets a seed. All replay output is private. The original task asks to
+reverse letters in each of 256 words. The previous remove-vowels rule is
+scored separately at the same word positions. Counts for different rules
+can overlap.
+
+```sh
+D=results/private/c82-quality
+B=experiments/2026-12-11-copy-path-band
+RAW=results/private/realmark/ripal-c82-r12/r12-t0-t0.json
+git show 5b80a1688d46d55762ba8f519eac9bc7b7522639:"$E/canary.py" >"$D/canary.py"
+python3 -I "$B/rebuild.py" "$RAW" c=1 1 104367 "$D/104367.json"
+bin/spark --cluster-config "$C/tp4.json" cluster start --replace --apply
+bin/spark --cluster-config "$C/tp4.json" doctor --live
+for case in budgets tools mixed; do python3 -u -I "$D/canary.py" "$case" "$D/base"; done
+python3 -I "$B/replay.py" results/private/nan-origin/trace-1209/79532.json --rounds 16 --copies 4 --temperature 1 --label base
+python3 -u -I "$D/canary.py" ripal "$D/base" --raw "$RAW" --body "$D/104367.json"
+python3 -u -I "$D/canary.py" ripal "$D/base-control" --raw "$RAW" --body "$D/104367.json" --reminder
+python3 -u -I "$D/canary.py" loan "$D/base"
+```
+
+The first attempt to log the reminder in the base log directory refused
+to overwrite the previous log before making a request. The separate
+`base-control` path above worked. The first boot passed the live doctor
+with an advisory on shard fragmentation on two nodes. Available host
+memory after startup was 16.7–18.6 GiB per rank in a point sample.
+This is a functional check. No throughput comparison was made.
+
+- The short arithmetic request answered 1517 for budgets 0, 50 and 100.
+  It used 0, 30 and 30 reasoning tokens respectively. The explicit repeat
+  request stopped with `repetition` after 24 tokens.
+- The six #1251 controls returned one correctly formed Shanghai call each
+  at the configured GLP strength 2.0. All three aliases matched their
+  single-request native IDs in two concurrent launches, and stock and
+  weightless still matched after the looping calls finished. Concurrent
+  clients alone cannot identify the graph mode on each internal step.
+- The private 79,532-token numerical-fault capture returned one consistent well-formed
+  path across 16 rounds of four concurrent copies. All 64 had empty sink
+  counters. This is a targeted replay. It cannot exclude a rare failure
+  after days of use with different weights, as in #1397.
+- The 104,367-token greedy call produced exactly the r12 argument bytes,
+  including its wrong text. It returned 256 words and the correct ID,
+  revision and key. Of those words, 64 matched by position, 186 matched
+  vowel removal and 183 matched only vowel removal. Adding a neutral
+  user turn produced 244 overlapping words but only 106 in order out of
+  257 returned. Restating the actual rule gave 244 in order out of 256
+  returned. Both interventions change the prompt and neither was exact.
+
+### Reasoning limits and the greedy loan
+
+The original #1366 request used the stock 1017 model, temperature zero,
+low reasoning effort, 32,768 output cap, no explicit seed and the ring's
+default top_p of 1.0. Driver 580.178.04. It reached the cap with 32,768
+reasoning tokens and no answer. The final 22,897 characters were periodic
+with period 15. All reported sink counters were zero. Reasoning SHA-256
+`0305d0bfcace8338c63f2bc30619228de535410045d507082eea84ba3340fe5e`.
+The original report used a switched fabric and kernel 1025. Reproduction
+on the ring establishes that neither is necessary.
+
+The two capped runs both matched the start of the unbounded reasoning.
+They returned final answers and both got the balance and interest wrong.
+
+| Reasoning budget | Payment | Balance | Interest |
+| --- | ---: | ---: | ---: |
+| 8192 | 9979.09 | 655863.78 | 164727.65 |
+| 4096 | 9979.09 | 646372.44 | 155621.77 |
+| Expected with unrounded intermediates | 9979.09 | 655863.79 | 165110.97 |
+
+The 512-token controls are for cut points only. Greedy 0 and 50,
+temperature 0.6 with 50, top-k 20 at temperature 1 with 50, and greedy
+with a logit bias at 100 all used exactly the requested reasoning counts.
+Four hit the overall 512-token output cap, top-k stopped at 211.
+Messages accepted a 1024-token budget (the pinned API minimum), returned
+both thinking and text, and finished with `end_turn` at 1090 tokens.
+
+```sh
+python3 -u -I - "$D" <<'PY'
+import pathlib,runpy,sys,types
+d=pathlib.Path(sys.argv[1])
+m=runpy.run_path(str(d/"canary.py"))
+request=m["request"]
+request.__globals__["args"]=types.SimpleNamespace(output=d/"protocol",url="http://127.0.0.1:8000")
+(d/"protocol").mkdir(exist_ok=True)
+for t,cap,extra in [(0,0,{}),(0,50,{}),(.6,50,{}),(1,50,{"top_k":20}),(0,100,{"logit_bias":{"10":-1}})]:
+    payload=m["chat"](m["LOAN"],limit=512,thinking_token_budget=cap,reasoning_effort="high",seed=1209,**extra)
+    payload["temperature"]=t
+    result=request(f"loan-{t}-{cap}",payload)
+    msg=result["choices"][0]["message"]
+    print("reasoning chars",len(msg.get("reasoning") or ""), "answer chars",len(msg.get("content") or ""))
+body=m["chat"](m["LOAN"],limit=2048,thinking={"type":"enabled","budget_tokens":1024})
+body.pop("temperature")
+x=request("messages",body,api="messages")
+print([(b["type"],len(b.get("thinking",b.get("text","")))) for b in x["content"]])
+PY
+python3 -u -I - "$D" <<'PY'
+import pathlib,runpy,sys,types,re,json
+d=pathlib.Path(sys.argv[1])
+m=runpy.run_path(str(d/"canary.py"))
+request=m["request"]
+request.__globals__["args"]=types.SimpleNamespace(output=d/"limits",url="http://127.0.0.1:8000")
+(d/"limits").mkdir(exist_ok=True)
+original=json.load((d/"base/loan.json").open())["choices"][0]["message"]["reasoning"]
+for limit in [8192,4096]:
+    payload=m["chat"](m["LOAN"],limit=32768,thinking_token_budget=limit,reasoning_effort="low")
+    result=request(f"bounded-{limit}",payload)
+    msg=result["choices"][0]["message"]
+    text=(msg.get("content") or "").replace(",","")
+    values=re.findall(r"(?:PAYMENT|BALANCE_36|INTEREST_36):\s*\$?\s*(\d+\.\d+)",text)
+    ok=values==["9979.09","655863.79","165110.97"]
+    print("answer values",values,"correct",ok,"same reasoning prefix",original.startswith((msg.get("reasoning") or "").rstrip()),flush=True)
+    if ok:break
+PY
+```
+
 ## Window and GPU checks
 
 The first open refused the previous diagnostic checkout. Syncing all four
