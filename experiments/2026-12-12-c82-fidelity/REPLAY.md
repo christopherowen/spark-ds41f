@@ -123,8 +123,8 @@ On r19 it first diverged at generated token 96 and ended normally at
 13,711 tokens with all three answers correct. This is one run.
 Exact RIPAL transformations remained 2/7 on the same seven inputs.
 Task 16 improved from 64 to 230 correctly positioned words and from
-192 to 26 edits. Previous-rule-only words fell from 186 to 14. Tasks
-4 and 13 each needed one more edit. The current counts for tasks
+192 to 26 edits. Positions matching only the vowel-removal rule from
+task 13 fell from 186 to 14. Tasks 4 and 13 each needed one more edit. The current counts for tasks
 1, 4, 8, 9, 12, 13 and 16 are 0, 3, 9, 0, 9, 3 and 26 edits.
 The answer check still exits 1. No tasks were removed or rewritten.
 

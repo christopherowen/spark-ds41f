@@ -29,6 +29,11 @@ later tokens leave earlier predictions unchanged.
 72 questions and compare fixed-input expert sums against FP64.
 The full-width control must match the independent single-request run.
 
+[Check the same settings on real TP4](SUMS.md) with pinned RIPAL tool
+submissions, all 48 final histories and the persistent reversal errors.
+[Trace five FP32 reductions](BOUNDARIES.md) and test the remaining
+casts before sparse selection and normalization against FP64.
+
 ## Prompt replay
 
 [Verification and reproducible commands](REPLAY.md) cover the effect of
@@ -86,7 +91,8 @@ new answer failed. Exit 2 means invalid evidence. A failed validation invalidate
 
 All three replays exit 1. The standard run repeated all eight r14
 token sequences. Task 4 had only two word edits despite 117 positional
-misses. Task 16 often used the previous rule. The alternative rule count
+misses. Task 16 often matched the vowel removal requested on task 13.
+Task 15 used Pig Latin. The alternative rule count
 uses positions and excludes words that also match the requested rule.
 The exact answer check is unchanged. Word edits are the minimum number
 of insertions, deletions and substitutions. Both arithmetic changes

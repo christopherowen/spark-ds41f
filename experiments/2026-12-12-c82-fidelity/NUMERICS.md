@@ -144,6 +144,10 @@ the downstream sum replaced three, all tied under the original ranking.
 This experiment does not model the exact GPU reduction order. It
 identifies sensitive operations without establishing a serving bug.
 
+[The five reduction paths in r20](BOUNDARIES.md) distinguish these
+sensitivity controls from operations in the actual serving code.
+[The TP4 replay](SUMS.md) tests three rounding boundaries together.
+
 ## Verification record
 
 - `e8a1b98da58` passed both offline doctors, 14 host checks and the

@@ -293,7 +293,7 @@ Every window produced exactly two complete transformations. Task 4
 returned 255 words each time. The 512 window returned 257 for task 16.
 The default task 16 output matched all 702 native IDs and logprobs from
 r13. Both longer windows first changed token 167 (zero-based). The count
-of words matching the previous vowel-removal rule on that task fell from
+of words matching task 13’s vowel-removal rule on task 16 fell from
 186 to 3 and 14 respectively. More context changed a failure mode but
 did not solve the transformation. Keep the 128 default.
 
