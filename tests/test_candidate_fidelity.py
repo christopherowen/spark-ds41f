@@ -18,6 +18,69 @@ with patch.object(sys, "path", [str(PROBES), *sys.path]), patch.dict(sys.modules
     mixed = importlib.import_module("mixed_replay")
     compare_replay = importlib.import_module("compare_replay")
     trace = importlib.import_module("spark_prefill_trace")
+    hosted = importlib.import_module("hosted")
+
+
+class HostedReference(unittest.TestCase):
+    def test_collection_has_a_small_fixed_input_and_output_budget(self):
+        plan = sum(hosted.cost(hosted.allowance(p), hosted.OUTPUT_LIMIT)
+                   for _, p in hosted.CASES)
+        self.assertLessEqual(plan, hosted.BUDGET)
+        self.assertEqual(len(hosted.CASES), 8)
+        self.assertEqual(hosted.BUDGET, 50000)
+        for _, prompt in hosted.CASES:
+            self.assertTrue(prompt.isascii() and prompt.endswith(hosted.QUESTION))
+            local, remote = [hosted.body(prompt, m) for m in (hosted.LOCAL, hosted.REMOTE)]
+            self.assertEqual(remote["messages"], local["messages"])
+            self.assertEqual(remote["thinking"]["type"], "disabled")
+            self.assertFalse(local["chat_template_kwargs"]["enable_thinking"])
+            self.assertEqual(remote["max_tokens"], 12)
+            self.assertNotIn("tools", remote)
+
+    def test_collection_stops_on_first_error_and_cannot_overwrite(self):
+        with tempfile.TemporaryDirectory() as d:
+            folder = Path(d) / "official"
+            sent = []
+
+            def fail(data):
+                sent.append(data)
+                raise hosted.Invalid("HTTP 402")
+
+            with self.assertRaisesRegex(hosted.Invalid, "402"):
+                hosted.collect(folder, hosted.REMOTE, fail, {})
+            with self.assertRaises(FileExistsError):
+                hosted.collect(folder, hosted.REMOTE, fail, {})
+            self.assertEqual(len(sent), 1)
+            self.assertFalse((folder / "run.json").exists())
+
+    def test_comparison_requires_matching_token_boundaries_and_usage(self):
+        def answer(body):
+            return dict(model=body["model"], usage=dict(prompt_tokens=30, completion_tokens=2,
+                                                      total_tokens=32),
+                        choices=[dict(finish_reason="stop", message=dict(content="1517"),
+                                      logprobs=dict(content=[dict(token="15", logprob=-.2),
+                                                             dict(token="17", logprob=-.3)]))])
+
+        with tempfile.TemporaryDirectory() as d, patch.object(sys, "stdout", io.StringIO()):
+            left, right = Path(d) / "local", Path(d) / "official"
+            hosted.collect(left, hosted.LOCAL, answer, {})
+            hosted.collect(right, hosted.REMOTE, answer, {})
+            self.assertEqual(hosted.compare(left, right), 0)
+            output = right / "plain.json"
+            row = fidelity.read(output)
+            self.assertNotIn(hosted.QUESTION, str(row))
+            self.assertNotIn("1517", row.values())
+            row["prompt_tokens"] += 1
+            output.write_text(hosted.json.dumps(row))
+            self.assertEqual(hosted.compare(left, right), 1)
+            row["prompt_tokens"] -= 1
+            row["rows"][0]["token"] = "different"
+            output.write_text(hosted.json.dumps(row))
+            self.assertEqual(hosted.compare(left, right), 1)
+            data = answer({"model": hosted.REMOTE})
+            data["usage"]["completion_tokens"] = 100
+            with self.assertRaisesRegex(hosted.Invalid, "usage outside"):
+                hosted.record("plain", hosted.QUESTION, hosted.REMOTE, data)
 
 
 class Coverage(unittest.TestCase):
