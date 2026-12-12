@@ -44,6 +44,33 @@ class Sums(unittest.TestCase):
         self.assertEqual(old[-1]["out_dtype"], "bfloat16")
         self.assertEqual(new[-1], {"out_dtype": "float32", "num_stages": 4})
 
+    def test_draft_isolated_even_at_the_same_shared_width(self):
+        from types import SimpleNamespace
+        class Layer:
+            def __init__(self, experts, topk):
+                self.n_routed_experts = experts
+                self.n_activated_experts = topk
+                self.shared_experts = SimpleNamespace(down_proj=SimpleNamespace())
+        probe.mark_shared(SimpleNamespace(DeepseekV4MoE=Layer))
+        self.assertTrue(Layer(384, 6).shared_experts.down_proj._sum_probe)
+        self.assertFalse(hasattr(Layer(128, 3).shared_experts.down_proj, "_sum_probe"))
+        with self.assertRaises(RuntimeError):
+            Layer(384, 3)
+
+        class Draft:
+            num_experts = 128
+            topk = 3
+
+            def kernels(self):
+                return {"down": "draft"}
+
+            def run_routed(self, x):
+                return x
+
+        probe.routed_projection(Draft, None)
+        self.assertEqual(Draft().kernels(), {"down": "draft"})
+        self.assertEqual(Draft().run_routed("intact"), "intact")
+
     def test_strict_call(self):
         fixture = {"submit_key": "test", "target": {"id": 13, "revision": 1, "payload": "turn"},
                    "transformation": "reverse_words"}

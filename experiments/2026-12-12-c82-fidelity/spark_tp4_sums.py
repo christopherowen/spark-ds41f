@@ -10,6 +10,7 @@ import importlib.machinery
 import sys
 
 MOE = "spark_ds41.tilelang.moe"
+MODEL = "spark_ds41.model.moe"
 LINEAR = "spark_ds41.tilelang.linear"
 SP = "spark_ds41.model.sp_prefill"
 
@@ -24,28 +25,55 @@ def fp32(call):
     return fn, args, dict(kwargs, out_dtype="float32")
 
 
+def target(experts, topk):
+    require((experts, topk) in {(384, 6), (128, 3)},
+            f"unexpected expert layout {experts} / {topk}")
+    return experts == 384
+
+
+def mark_shared(module):
+    layer = module.DeepseekV4MoE
+    init = layer.__init__
+
+    def construct(self, *args, **kwargs):
+        init(self, *args, **kwargs)
+        if target(self.n_routed_experts, self.n_activated_experts):
+            self.shared_experts.down_proj._sum_probe = True
+
+    layer.__init__ = construct
+
+
 def shared_projection(linear):
-    calls = linear._block32_kernels
+    declare = linear._declare_block32
     apply = linear._apply_block32
     torch = linear.torch
 
-    def kernels(n, k, groups=1, **kwargs):
-        table = calls(n, k, groups, **kwargs)
-        if (n, k, groups) != (5120, 576, 1):
-            return table
+    def kernels(layer, *args, **kwargs):
+        declare(layer, *args, **kwargs)
+        if not getattr(layer, "_sum_probe", False):
+            return
+        n, k = layer.weight.shape
+        require((n, k) == (5120, 576), f"shared W2 shape {n} x {k}")
+        table = linear._block32_kernels(n, k)
         require(set(table) == {"decode", "prefill"}, f"shared W2 kernels {sorted(table)}")
-        return {"decode": {height: fp32(call) for height, call in table["decode"].items()},
+        wide = {"decode": {height: fp32(call) for height, call in table["decode"].items()},
                 "prefill": fp32(table["prefill"])}
 
+        def bind():
+            for name, kernel in linear._launch(wide).items():
+                setattr(layer, "tilelang_" + name, kernel)
+
+        linear.prepare.declare(lambda: linear._calls(wide), bind=bind)
+
     def project(layer, x, **kwargs):
-        if tuple(layer.weight.shape) != (5120, 576):
+        if not getattr(layer, "_sum_probe", False):
             return apply(layer, x, **kwargs)
         require(not kwargs and layer.tilelang_groups == 1, "unexpected shared W2 layout")
         y = torch.empty((*x.shape[:-1], 5120), device=x.device, dtype=torch.float32)
         linear._block32_linear(layer, x, y, linear.current_preallocated_workspace())
         return y
 
-    linear._block32_kernels = kernels
+    linear._declare_block32 = kernels
     linear._apply_block32 = project
 
 
@@ -55,6 +83,8 @@ def routed_projection(plan, torch):
 
     def calls(self):
         table = kernels(self)
+        if not target(self.num_experts, self.topk):
+            return table
         require((self.hidden, self.intermediate) == (5120, 576),
                 f"routed W2 shape {self.hidden} x {self.intermediate}")
         require("down" in table, "missing routed W2")
@@ -63,6 +93,8 @@ def routed_projection(plan, torch):
     def precise(self, *args, **kwargs):
         # Keep the original BF16 alias between the first GEMM and SwiGLU.
         # Only the last launch receives an independent, wider destination.
+        if not target(self.num_experts, self.topk):
+            return run(self, *args, **kwargs)
         wide = None
 
         def select(rows):
@@ -133,10 +165,13 @@ def attach(moe, arm):
     if wide_experts:
         routed_projection(moe.MoeExpertsV41Plan, torch)
     seen = set()
+    original = moe.MoeDispatchV41Plan.combine
 
     def combine(self, y, layout, out, topk_weights=None, shared=None, start=0, stop=None):
         from vllm.distributed import get_tp_group
 
+        if not target(self.num_experts, self.topk):
+            return original(self, y, layout, out, topk_weights, shared, start, stop)
         dtype = torch.float32 if wide_experts else torch.bfloat16
         require(shared is not None and topk_weights is None and self.topk == 6,
                 "expected six preweighted routes and a shared expert")
@@ -202,6 +237,7 @@ def install(arm):
         spark_projection_check.install()
     hooks = {MOE: lambda module: attach(module, arm)}
     if arm[1] == "1":
+        hooks[MODEL] = mark_shared
         hooks[LINEAR] = shared_projection
     if arm[2] == "1":
         hooks[SP] = scatter
