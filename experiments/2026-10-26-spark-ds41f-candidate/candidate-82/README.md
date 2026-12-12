@@ -2,6 +2,16 @@
 
 Post-`spark-ds41f-1209` candidate built from release commit `5a108e99bce`.
 
+### Revision 13
+
+The 21st vLLM patch passes configured repetition detection and thinking
+budgets to the request protocols and reports repetition stops on Messages.
+The Spark sampler now reads the runner's reasoning configuration. Quarantine
+drops pending prompt scores for a failed request. The draft estimator probes
+after sustained pruning, including when a host budget masked the starvation.
+This build includes the mixed endpoint and loop storage changes since r12.
+See the [quality checks](../../2026-12-12-c82-quality/README.md).
+
 ## Summary of Changes
 
 1. **Rebase onto CUDA 13.5 `vLLM 0.35` nightly (`cu135-nightly-f07ca06331e194be6b7ef56504f38a0f258535ee`):**

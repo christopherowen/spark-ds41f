@@ -1,0 +1,5 @@
+{
+  "notes": "Test a 2560-token CED replay window against the r13 TP4 ring with the same fixed input.",
+  "extends": {"config": "experiments/2026-10-26-spark-ds41f-candidate/candidate-82/tp4.json"},
+  "set": {"environment": {"VLLM_DS41_CED_REPLAY_WINDOW": "2560"}}
+}

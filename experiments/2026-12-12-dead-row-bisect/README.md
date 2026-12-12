@@ -1,5 +1,10 @@
 # Separating host admission and device pruning
 
+The original CPU results below used r12 at `eb21a75846a`. The current
+profiles inherit r13 with estimator recovery. The hook checks the installed
+manager against both known source hashes. Keep boot comparisons within a
+single revision.
+
 Base `88402e1699e583e80203453d9dc369e20e980316` on candidate-82. The
 TP3 triangle 4 KiB overlays use candidate-82-r12 (image revision
 `473ae68a30d`, including the copy index fix). This is a follow-up to the

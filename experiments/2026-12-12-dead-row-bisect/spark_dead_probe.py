@@ -1,4 +1,4 @@
-"""Diagnostic-only r12 hooks. No model changes outside the four overlays."""
+"""Diagnostic-only r12 and r13 hooks for the four overlays."""
 import hashlib
 import importlib.abc
 import importlib.util
@@ -16,6 +16,7 @@ ARMS = {"both": (True, True), "host": (True, False),
 ADAPTIVE = "spark_ds41.spec_decode.adaptive_verification"
 RUNNER = "vllm.v1.worker.gpu.model_runner"
 R12 = "089376d62b98d4d4a3d867c4de3481c68b04d74c3e46bc99ef06384443e628de"
+R13 = "fe022e50cbc4257d645c043fe889e2a056897f7291609fbd537352327bcb4c47"
 
 
 def configure(cls, arm):
@@ -116,8 +117,8 @@ class Probe(importlib.abc.MetaPathFinder):
         def apply(module):
             load(module)
             if name == ADAPTIVE:
-                if hashlib.sha256(Path(module.__file__).read_bytes()).hexdigest() != R12:
-                    raise RuntimeError("Expected candidate-82-r12 adaptive verification")
+                if hashlib.sha256(Path(module.__file__).read_bytes()).hexdigest() not in (R12, R13):
+                    raise RuntimeError("Expected candidate-82 r12 or r13 adaptive verification")
                 configure(module.AdaptiveVerificationManager, os.environ["SPARK_DEAD_ARM"])
             else:
                 instrument(module.GPUModelRunner)
