@@ -19,7 +19,7 @@ def test_prompt_start_spans_chunks_and_reordered_slots(monkeypatch, start):
 
     def gather(n, loc, mapping, computed, tokens):
         return torch.cat([
-            tokens[slot, computed[slot]+1:computed[slot]+1+length]
+            tokens[slot, computed[slot] + 1 : computed[slot] + 1 + length]
             for slot, length in zip(mapping, loc.diff())
         ]).long()
 
@@ -52,7 +52,7 @@ def test_prompt_start_spans_chunks_and_reordered_slots(monkeypatch, start):
     result = chunk([0, 3, 1], 3, 2)
     assert "decode" not in result
     for name, slot, skip in [("target", 3, start), ("other", 1, 0)]:
-        expected = tokens[slot, skip+1:7].tolist()
+        expected = tokens[slot, skip + 1 : 7].tolist()
         if not expected:
             assert name not in result
             continue

@@ -131,6 +131,10 @@ class PromptLogprobsWorker(_BasePromptLogprobsWorker):
             )
             if not req_is_prompt_chunked:
                 end_idx -= 1
+            # Row p scores token p+1. The engine already pads the requested
+            # prefix, so skip it once across chunks, using the request's slot.
+            first = int(self.prompt_logprob_start[idx_mapping_np[i]])
+            start_idx += max(first - int(computed_prefill[i]), 0)
 
             width = (
                 prompt_logprobs.shape[1]
