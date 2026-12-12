@@ -895,6 +895,12 @@ To upgrade an existing deployment (for example `spark-ds41f-1126` or `spark-ds41
 
 ## When something fails
 
+Keep the first error and the lines beginning with `spark report ` on
+stderr. Include those report lines, what you expected, what happened,
+and how often it happens. Redact the first error before sharing it.
+See [reporting a failure](model-watch.md#reporting-a-failure) for API
+incidents, stopped ranks and private logs.
+
 - [doctor.md](doctor.md) lists every check, what a failure means and its fix.
 - [recovery.md](recovery.md) covers host incidents: a node that stops
   answering SSH, the boot gate, and the GB10 clock latch.

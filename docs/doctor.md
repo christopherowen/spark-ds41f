@@ -321,8 +321,9 @@ since.
 After the kill the guard saves what `docker rm -f` would otherwise destroy to
 `/var/log/spark-memguard/<container>-<UTC time>/` (`MEMGUARD_EVIDENCE_DIR`):
 `meminfo.txt` (`/proc/meminfo` read just before the kill), `ps-rss.txt` (the
-largest host processes), `inspect.json` and `container.log` (the last 2000
-lines). The journal names that directory. Saving never delays the kill.
+largest host processes), `inspect.json` (Docker state only) and `container.log`
+(the last 2000 lines). The journal names that private directory. Saving
+never delays the kill.
 
 After startup the same guard reports an unexpected container exit at
 error priority, including exit code zero. Coordinated shutdown disarms

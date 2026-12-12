@@ -2,7 +2,8 @@
 
 Every shape uses the existing steady memory guard to detect a stopped
 rank. When a running container exits unexpectedly, the guard writes its
-exit code to the journal at error priority and fails even for code zero.
+exit code, OOM flag, finish time and image ID to the journal at error
+priority and fails even for code zero.
 Coordinated stop and replacement disarm the guard before stopping ranks.
 There is no new background service, request hook or periodic HTTP traffic.
 
@@ -14,6 +15,39 @@ bin/spark --cluster-config config/cluster.json status
 This catches the reported clean exit. An unresponsive API inside a still
 running container or a failed host needs an independent availability check.
 No notification destination or automatic rank restart is configured.
+
+## Reporting a failure
+
+For a failed request on candidate-82 r15 or later, include the UTC time,
+served model, API route, streaming mode and the error message. A numerical
+fault includes an `incident=` value, the prefill or decode phase, the next
+zero-based output position, the signal and row, and the number of tokens
+scheduled for that request in the step. An error after streaming starts
+can arrive in the stream. Discard the incomplete result.
+
+An operator can match the incident to the head's EngineCore log. The
+matching line also records the prompt length, batch size and type of the
+first row. Replace the example incident with the one from the response.
+
+```sh
+docker logs spark-ds41f 2>&1 | grep -F 'incident=0123456789abcdef'
+```
+
+For a failed `bin/spark` command, copy the `spark report ` lines on stderr.
+They identify the operation, time, exit status, checkout and, when available,
+the configured image, source trees, topology and token limits. The profile
+describes the intended deployment. Check `bin/spark status` for the actual
+stopped image ID, exit code, OOM flag, finish time and guard state.
+For a failed launch, include the affected rank and the first redacted error.
+The rank reports list fixed signatures found in each log. A match can be a
+secondary symptom. A compiler failure can also include a key, target, job
+index and worker count in the private log.
+
+Keep raw logs, tracebacks, command lines, node maps and environment
+variables private. They can contain credentials, prompts, outputs, request
+IDs or site addresses. Failed starts save per-rank logs under
+`results/private/failed-starts/` before rollback. Share a small synthetic
+reproduction when possible. No reports are uploaded automatically.
 
 ## Release checks
 

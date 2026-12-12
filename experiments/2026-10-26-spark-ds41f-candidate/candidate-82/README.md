@@ -2,6 +2,15 @@
 
 Post-`spark-ds41f-1209` candidate built from release commit `5a108e99bce`.
 
+### Revision 15
+
+Numerical failures carry a per-incident identifier from EngineCore to the
+client. Compiler failures identify the failing specialization. Failed
+commands and stopped ranks include details for [reporting a failure](../../../docs/model-watch.md#reporting-a-failure).
+All normal profiles use the same r15 package. The service loads no release
+probe and generates incident metadata only on the fault path.
+See the [r15 checks](../../2026-12-12-c82-r15/README.md).
+
 ### Revision 14
 
 The greedy head can compact more than 256 verification rows without
