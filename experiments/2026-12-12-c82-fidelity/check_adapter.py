@@ -34,17 +34,22 @@ def check_context(tokenizer_path):
 
             def post(body):
                 request = CompletionRequest.model_validate(body)
-                assert request.prompt == ids and len(request.prompt) + request.max_tokens == limit
+                assert request.prompt == ids[:len(request.prompt)]
+                assert len(request.prompt) + request.max_tokens == limit
                 assert request.logprob_token_ids == list(ctx.LETTERS)
                 assert request.prompt_logprobs is None
                 scores = {f"token_id:{t}": -3. for t in ctx.LETTERS}
                 scores[f"token_id:{ids[offset]}"] = -.2
-                choice = dict(prompt_token_ids=request.prompt, token_ids=[ids[offset]], finish_reason="length",
-                              logprobs=dict(top_logprobs=[scores], token_logprobs=[-.2]))
+                generated = [ids[-1], ids[offset]][-request.max_tokens:]
+                choice = dict(prompt_token_ids=request.prompt, token_ids=generated, finish_reason="length",
+                              logprobs=dict(top_logprobs=[{"token_id:28": -.1}, scores][-len(generated):],
+                                            token_logprobs=[-.1, -.2][-len(generated):]))
                 return dict(model=request.model, choices=[choice],
-                            usage=dict(prompt_tokens=len(request.prompt), completion_tokens=1))
+                            usage=dict(prompt_tokens=len(request.prompt), completion_tokens=len(generated)))
 
             assert ctx.measure(name, ids, offset, post)["correct"]
+            second = ctx.measure(name, ids, offset, post, continuation=True)
+            assert second["prefix_matched"] and second["correct"]
             seen += 1
         assert seen == 3
         print(f"1017 template and r17 completion schema passed at {limit} tokens for all three depths")

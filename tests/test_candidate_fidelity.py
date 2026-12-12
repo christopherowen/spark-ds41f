@@ -80,10 +80,12 @@ class Context(unittest.TestCase):
         choices = body["logprob_token_ids"]
         probs = {f"token_id:{t}": -3. for t in choices}
         probs[f"token_id:{generated}"] = -.2
-        choice = dict(prompt_token_ids=ids, finish_reason="length", token_ids=[generated],
-                      logprobs=dict(top_logprobs=[probs], token_logprobs=[-.2]))
+        output = [28, generated][-body["max_tokens"]:]
+        choice = dict(prompt_token_ids=ids, finish_reason="length", token_ids=output,
+                      logprobs=dict(top_logprobs=[{"token_id:28": -.1}, probs][-len(output):],
+                                    token_logprobs=[-.1, -.2][-len(output):]))
         return dict(model=fidelity.MODEL, choices=[choice],
-                    usage=dict(prompt_tokens=len(ids), completion_tokens=1,
+                    usage=dict(prompt_tokens=len(ids), completion_tokens=len(output),
                                prompt_tokens_details=dict(cached_tokens=0)))
 
     def test_context_rejects_truncation_missing_scores_and_wrong_positions(self):
@@ -108,7 +110,8 @@ class Context(unittest.TestCase):
 
     def test_context_compares_correctness_repeat_and_margin_separately(self):
         def post(body):
-            self.assertEqual(body["max_tokens"], 1)
+            self.assertIn(body["max_tokens"], (1, 2))
+            self.assertLessEqual(len(body["prompt"]) + body["max_tokens"], 262144)
             self.assertNotIn("prompt_logprobs", body)
             self.assertNotIn("allowed_token_ids", body)
             self.assertLess(len(body["prompt"]), 262144)
@@ -121,13 +124,19 @@ class Context(unittest.TestCase):
         name = next(iter(rows))
         row = current["rows"][name]
         row["repeat"]["cached_tokens"] = 1024
-        self.assertFalse(context_checks.summarize(current)[name]["repeat_changed"])
+        self.assertEqual(context_checks.summarize(current)[name]["repeat"]["max_abs_delta"], 0)
         row["repeat"]["scores"][1] -= .125
         row["first"]["margin"] -= .5
         result = context_checks.summarize(current, previous)[name]
         self.assertFalse(result["choice_changed"])
-        self.assertTrue(result["repeat_changed"])
+        self.assertEqual(result["repeat"]["max_abs_delta"], .125)
+        self.assertEqual(result["continuation"]["max_abs_delta"], 0)
+        self.assertTrue(context_checks.failed(result))
         self.assertAlmostEqual(result["margin_delta"], -.5)
+        row["continuation"]["generated"] = 17
+        self.assertTrue(context_checks.summarize(current)[name]["continuation"]["choice_changed"])
+        row["continuation"]["prefix_matched"] = False
+        self.assertIsNone(context_checks.summarize(current)[name]["continuation"])
         row["digest"] = "wrong"
         with self.assertRaises(fidelity.InvalidProbe):
             context_checks.summarize(current, previous)

@@ -52,34 +52,40 @@ def probes(limit):
             yield f"{length}-{depth}", prompt, offset
 
 
-def measure(name, prompt, offset, post):
-    body = dict(model=f.MODEL, prompt=prompt, add_special_tokens=False, temperature=0,
-                max_tokens=1, seed=0, return_token_ids=True, return_tokens_as_token_ids=True,
+def measure(name, prompt, offset, post, *, continuation=False):
+    # In the two-token case the model supplies the colon after "Answer".
+    # The final prediction is comparable only if that history is unchanged.
+    prefix = prompt[:-1] if continuation else prompt
+    count = 2 if continuation else 1
+    body = dict(model=f.MODEL, prompt=prefix, add_special_tokens=False, temperature=0,
+                max_tokens=count, seed=0, return_token_ids=True, return_tokens_as_token_ids=True,
                 logprobs=4, logprob_token_ids=list(LETTERS))
     reply = post(body)
     usage = reply["usage"]
     f.require(reply["model"] == f.MODEL and len(reply["choices"]) == 1
-              and usage["prompt_tokens"] == len(prompt) and usage["completion_tokens"] == 1,
+              and usage["prompt_tokens"] == len(prefix) and usage["completion_tokens"] == count,
               f"{name}: wrong model or token counts")
     choice = reply["choices"][0]
-    f.require(choice["prompt_token_ids"] == prompt and len(choice["token_ids"]) == 1
+    f.require(choice["prompt_token_ids"] == prefix and len(choice["token_ids"]) == count
               and choice["finish_reason"] in ("stop", "length"), f"{name}: truncated or failed request")
-    token = choice["token_ids"][0]
+    token = choice["token_ids"][-1]
     probs = choice["logprobs"]
-    f.require(type(token) is int and 0 <= token < 129280 and len(probs["top_logprobs"]) == 1,
+    f.require(all(type(t) is int and 0 <= t < 129280 for t in choice["token_ids"])
+              and len(probs["top_logprobs"]) == len(probs["token_logprobs"]) == count,
               f"{name}: invalid generated token or score count")
-    row = probs["top_logprobs"][0]
+    row = probs["top_logprobs"][-1]
     f.require(isinstance(row, dict) and all(f"token_id:{t}" in row for t in (*LETTERS, token)),
               f"{name}: missing generated or choice score")
     scores = [row[f"token_id:{t}"] for t in (*LETTERS, token)]
     f.require(all(type(p) in (float, int) and math.isfinite(p) and p <= 0 for p in scores)
-              and scores[-1] == max(scores) and probs["token_logprobs"] == [scores[-1]],
+              and scores[-1] == max(scores) and probs["token_logprobs"][-1] == scores[-1],
               f"{name}: inconsistent log probabilities")
     cache = (usage.get("prompt_tokens_details") or {}).get("cached_tokens")
-    f.require(cache is None or (type(cache) is int and 0 <= cache <= len(prompt)),
+    f.require(cache is None or (type(cache) is int and 0 <= cache <= len(prefix)),
               f"{name}: invalid cache hit count")
     target = LETTERS.index(prompt[offset])
-    return dict(correct=token == prompt[offset], generated=token, scores=scores,
+    return dict(prefix_matched=not continuation or choice["token_ids"][0] == prompt[-1],
+                correct=token == prompt[offset], generated=token, scores=scores,
                 margin=scores[target] - max(p for i, p in enumerate(scores[:4]) if i != target),
                 cached_tokens=cache)
 
@@ -92,8 +98,14 @@ def collect(limit, post=None):
             print(f"checking {name} with source token at {offset}", file=sys.stderr, flush=True)
             row["first"] = measure(name, prompt, offset, post)
             row["repeat"] = measure(name, prompt, offset, post)
+            row["continuation"] = measure(name, prompt, offset, post, continuation=True)
         rows[name] = row
     return rows
+
+
+def drift(a, b):
+    delta = max(abs(x - y) for x, y in zip(a["scores"], b["scores"], strict=True))
+    return dict(choice_changed=a["generated"] != b["generated"], max_abs_delta=delta)
 
 
 def summarize(run, previous=None):
@@ -105,11 +117,11 @@ def summarize(run, previous=None):
                   and set(record["rows"]) == names, "incomplete or incompatible context sweep")
     summary = {}
     for name, row in run["rows"].items():
-        a, b = row["first"], row["repeat"]
-        delta = max(abs(x - y) for x, y in zip(a["scores"], b["scores"], strict=True))
+        a, b, c = row["first"], row["repeat"], row["continuation"]
         result = dict(correct=a["correct"] and b["correct"], margin=a["margin"],
-                      repeat_changed=a["generated"] != b["generated"] or delta != 0,
-                      repeat_max_abs_delta=delta, cached=[a["cached_tokens"], b["cached_tokens"]])
+                      repeat=drift(a, b), prefix_matched=c["prefix_matched"],
+                      continuation=drift(a, c) if c["prefix_matched"] else None,
+                      cached=[item["cached_tokens"] for item in (a, b, c)])
         if previous is not None:
             old = previous["rows"][name]
             f.require(all(old[k] == row[k] for k in ("digest", "prompt_tokens", "answer_at")),
@@ -119,6 +131,12 @@ def summarize(run, previous=None):
                           previously_correct=old["first"]["correct"] and old["repeat"]["correct"])
         summary[name] = result
     return summary
+
+
+def failed(row):
+    return (not row["correct"] or not row["prefix_matched"]
+            or any(row[key]["choice_changed"] or row[key]["max_abs_delta"] != 0
+                   for key in ("repeat", "continuation")))
 
 
 def main():
@@ -144,7 +162,7 @@ def main():
         f.save(args.output, run)
         results = summarize(run)
     print(json.dumps(results, allow_nan=False, indent=2))
-    return int(any(not row["correct"] or row["repeat_changed"] for row in results.values()))
+    return int(any(failed(row) for row in results.values()))
 
 
 if __name__ == "__main__":
