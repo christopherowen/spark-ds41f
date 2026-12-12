@@ -1,0 +1,15 @@
+[Unit]
+Description=Check the Spark model endpoint independently of the serving container
+After=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/projects/spark-ds41f
+ExecStart=/usr/bin/python3 -I spark_ds41f/model_watch.py --state %h/.local/state/spark-model-watch/status.json
+Restart=on-failure
+RestartSec=60
+NoNewPrivileges=yes
+UMask=0077
+
+[Install]
+WantedBy=default.target
