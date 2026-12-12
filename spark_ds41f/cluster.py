@@ -175,7 +175,13 @@ def load_image(nodes: dict, node: dict, tag: str, identity: dict) -> str | None:
     )
     if result.returncode:
         detail = result.stderr.strip() or result.stdout.strip()
-        return f"{node['name']}: failed to load {tag}: {detail}"
+        hint = ""
+        if "Could not resolve hostname" in detail or "Temporary failure in name resolution" in detail:
+            hint = (
+                " Check the node map's transfer_host from this host. If the head already "
+                "has this image, review the same sync plan there before retrying."
+            )
+        return f"{node['name']}: failed to load {tag} (exit={result.returncode}): {detail}{hint}"
     if image_identity(nodes, node, tag) != identity:
         return f"{node['name']}: image content for {tag} does not match after load"
     return None
@@ -489,6 +495,21 @@ def image_plan(tag: str, problem: str | None, differ: list[dict]) -> str:
     return f"image: copy {tag} from this host to {', '.join(node['name'] for node in differ)}"
 
 
+def record_operation_failure(args, stage, detail="", node=None):
+    """Keep only fixed signatures for the report. Raw stderr can include URLs and hostnames."""
+    args._failure_stage = stage
+    args._failure_rank = node.get("rank") if node else None
+    for signature in (
+        "Could not resolve hostname", "Temporary failure in name resolution",
+        "No space left on device", "Permission denied", "Connection refused",
+        "Connection timed out", "does not match after load", "stopped before readiness",
+        "API did not become ready", "memguard is no longer active",
+    ):
+        if signature in detail:
+            args._failure_signal = signature
+            break
+
+
 def sync_image(args: argparse.Namespace, revision: str, cluster_config: str) -> int:
     """Copy the image the deployed profile names to every node whose copy differs from this
     host's. A host without a copy to give only warns: a build may follow the sync."""
@@ -507,6 +528,7 @@ def sync_image(args: argparse.Namespace, revision: str, cluster_config: str) -> 
         started = time.monotonic()
         failure = load_image(nodes, node, tag, identity)
         if failure:
+            record_operation_failure(args, "image transfer", failure, node)
             print(f"ERROR: {failure}", file=sys.stderr)
             return 1
         print(f"{node['name']}: loaded {tag} in {time.monotonic() - started:.0f} s", flush=True)
@@ -585,9 +607,7 @@ def command_cluster_sync(args: argparse.Namespace) -> int:
         if normalized_repository_url(remote_origin) != normalized_repository_url(
             cluster["deployment"]["repository"]
         ):
-            raise SystemExit(
-                f"{node['name']}: origin {remote_origin!r} is not the configured repository"
-            )
+            raise SystemExit(f"{node['name']}: origin is not the configured repository")
         previous[node["name"]] = old_revision
 
     # Read before any checkout: on the head node the checkout can be ROOT, and
@@ -606,6 +626,7 @@ def command_cluster_sync(args: argparse.Namespace) -> int:
         result = remote_shell(nodes, node, fetch_script)
         if result.returncode:
             detail = result.stderr.strip() or result.stdout.strip()
+            record_operation_failure(args, "fetch", detail, node)
             raise SystemExit(f"{node['name']}: fetch failed: {detail}")
 
     changed: list[dict] = []
@@ -642,6 +663,7 @@ def command_cluster_sync(args: argparse.Namespace) -> int:
                 detail = doctor.stdout.strip() or doctor.stderr.strip()
                 raise RuntimeError(f"{node['name']}: doctor failed after checkout: {detail}")
     except RuntimeError as error:
+        record_operation_failure(args, "checkout", str(error), node)
         print(f"ERROR: {error}", file=sys.stderr)
         print("rolling changed checkouts back", file=sys.stderr)
         for node in reversed(changed):
@@ -1184,6 +1206,7 @@ def command_cluster_start(args: argparse.Namespace) -> int:
     findings = [*glp_warnings, *loop_warnings, *start_findings(cluster, nodes, upstreams, allow_existing=args.replace,
                                                                cluster_config=config_relative)]
     if not report_start_findings(findings, config_relative, sys.stderr):
+        record_operation_failure(args, "preflight")
         return 1
 
     backup_suffix = f"pre-{int(time.time())}"
@@ -1194,6 +1217,7 @@ def command_cluster_start(args: argparse.Namespace) -> int:
     def elapsed() -> str:
         return f"+{time.monotonic() - launch_began:.1f}s"
 
+    stage = "disarm"
     try:
         def stop_stale_memguard(node: dict) -> str | None:
             stop_memguard(cluster, nodes, node)
@@ -1208,6 +1232,7 @@ def command_cluster_start(args: argparse.Namespace) -> int:
         if stale_errors:
             raise RuntimeError("; ".join(stale_errors))
         if args.replace:
+            stage = "replace"
             def replace(node: dict) -> tuple[str | None, str | None]:
                 """Stop and keep one node's old container; return (backup, error)."""
                 exists = run_ssh(nodes, node, "docker", "inspect", name)
@@ -1238,6 +1263,7 @@ def command_cluster_start(args: argparse.Namespace) -> int:
             wait_for_memory_recovery(
                 cluster, nodes, [node for node in nodes["nodes"] if node["name"] in backups]
             )
+        stage = "launch"
         if defragment_before_start(cluster):
             defragment_buddy_memory(nodes, order)
         def launch_node(node: dict) -> tuple[dict | None, str | None, str | None]:
@@ -1277,11 +1303,14 @@ def command_cluster_start(args: argparse.Namespace) -> int:
                     launch_errors.append(error)
             if launch_errors:
                 raise RuntimeError("; ".join(launch_errors))
+        stage = "readiness"
         wait_for_api(cluster, nodes)
         print(f"API ready at {elapsed()}", flush=True)
+        stage = "steady guard"
         start_memguards(cluster, nodes, "steady")
     except (RuntimeError, KeyboardInterrupt) as error:
         detail = str(error) if str(error) else "cluster start interrupted"
+        record_operation_failure(args, stage, detail)
         print(f"ERROR: {detail}", file=sys.stderr)
         try:
             log_directory = preserve_failed_start_logs(cluster, nodes, started)

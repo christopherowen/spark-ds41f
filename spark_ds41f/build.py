@@ -1805,6 +1805,7 @@ def command_build_distribute(args: argparse.Namespace) -> int:
             continue
         failure = load_image(nodes, node, tag, identity)
         if failure:
+            record_operation_failure(args, "image transfer", failure, node)
             raise SystemExit(failure)
         print(f"{node['name']}: loaded {tag}", flush=True)
     return 0

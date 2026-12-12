@@ -57,6 +57,25 @@ class FailureReportTest(unittest.TestCase):
         self.assertEqual((data["exception"], data["exit"], data["profile"]), ("SystemExit", 1, "unresolved"))
         self.assertTrue(data["live"])
 
+    def test_partial_transfer_reports_rank_and_reason_without_host(self):
+        args = spark.parser().parse_args(["cluster", "sync", "--apply"])
+        node = {"name": "private", "rank": 2}
+        config = ({"container": {"image": "candidate"}}, {"nodes": [node]}, {})
+        result = subprocess.CompletedProcess([], 255, "", "ssh: Could not resolve hostname private")
+        with (mock.patch.object(spark, "repository_revision", return_value="abc"),
+              mock.patch.object(spark, "configuration", return_value=config),
+              mock.patch.object(spark, "image_copies", return_value=({}, None, [node])),
+              mock.patch.object(spark, "transfer_target", return_value="private"),
+              mock.patch.object(spark.subprocess, "run", return_value=result),
+              contextlib.redirect_stderr(io.StringIO()) as local):
+            self.assertEqual(spark.sync_image(args, "abc", PROFILE), 1)
+        self.assertIn("transfer_host", local.getvalue())
+        self.assertIn("exit=255", local.getvalue())
+        failure_report.report(args, 1)
+        data = self.report()
+        self.assertEqual((data["rank"], data["stage"]), (2, "image transfer"))
+        self.assertEqual(data["signal"], "Could not resolve hostname")
+
     def test_no_collection_on_success(self):
         with (mock.patch.object(spark, "command_status", return_value=0),
               mock.patch.object(failure_report, "report") as report):

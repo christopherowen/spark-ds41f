@@ -75,6 +75,13 @@ def report(args: argparse.Namespace, code: int, error: BaseException | None = No
         fields["mode"] = "apply" if args.apply else "plan"
     if getattr(args, "live", False):
         fields["live"] = True
+    if hasattr(args, "_failure_stage"):
+        fields["stage"] = args._failure_stage
+    rank = getattr(args, "_failure_rank", None)
+    if isinstance(rank, int):
+        fields["rank"] = rank
+    if hasattr(args, "_failure_signal"):
+        fields["signal"] = args._failure_signal
     if error is not None:
         fields["exception"] = type(error).__name__
         if isinstance(error, OSError) and error.errno is not None:
