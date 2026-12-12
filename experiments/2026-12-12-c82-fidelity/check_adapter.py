@@ -84,13 +84,16 @@ def main(cases):
             return dict(model=fidelity.MODEL, usage=dict(prompt_tokens=len(prompt)), choices=[choice])
 
         row, checks = fidelity.position_checks(name, ids, post)
-        assert not fidelity.changed(checks)
+        controls[name] = checks
         return row
 
     ref = fidelity.capture(cases, "deepseek", lambda name, ids: reference.next_score(model, ids, "cpu"))
+    controls = {}
     served = fidelity.capture(cases, "served", evaluate)
+    served["controls"] = controls
     for result in fidelity.compare(ref, served).values():
         assert not result["top_changed"] and result["target_logprob_delta"] == 0
+        assert not result["controls_changed"]
         assert result["reference_gap"] == result["candidate_gap"]
     print(f"{len(cases)} CPU comparisons agreed on synthetic logits")
 

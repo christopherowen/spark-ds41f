@@ -162,6 +162,8 @@ class Fidelity(unittest.TestCase):
             token_ids=[2])])
 
     def record(self, source):
+        if source == "served":
+            return fidelity.capture_served(self.cases, self.response)
         return fidelity.capture(self.cases, source, lambda name, ids: self.row.copy())
 
     def test_selects_target_even_outside_top_two(self):
@@ -258,6 +260,9 @@ class Fidelity(unittest.TestCase):
     def test_missing_or_unmatched_records(self):
         base = self.record("deepseek")
         for mutation in (lambda b: b.update(revision="dba1be0a"),
+                         lambda b: b.pop("controls"),
+                         lambda b: b["controls"]["fixture"].pop("repeat"),
+                         lambda b: b["controls"]["fixture"]["longer"].update(max_abs_delta=float("nan")),
                          lambda b: b.update(source="deepseek"),
                          lambda b: b["rows"].clear(),
                          lambda b: b["rows"]["fixture"].update(position=1),
@@ -268,6 +273,13 @@ class Fidelity(unittest.TestCase):
             mutation(test)
             with self.assertRaises(ValueError):
                 fidelity.compare(base, test)
+
+    def test_reference_agreement_does_not_hide_unstable_inference(self):
+        base, cand = self.record("deepseek"), self.record("served")
+        cand["controls"]["fixture"]["suffix"]["max_abs_delta"] = .01
+        result = fidelity.compare(base, cand)["fixture"]
+        self.assertFalse(result["top_changed"])
+        self.assertTrue(result["controls_changed"])
 
     def test_summary_does_not_expose_tokens(self):
         base, cand = self.record("deepseek"), self.record("served")

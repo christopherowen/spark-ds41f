@@ -172,10 +172,17 @@ def position_checks(name, ids, post):
 
 
 def changed(checks):
-    return checks["greedy_changed"] or any(
-        checks[k]["top_changed"] or checks[k]["max_abs_delta"] != 0
-        for k in ("repeat", "longer", "suffix")
-    )
+    require(isinstance(checks, dict), "invalid served controls")
+    drift = checks.get("greedy_changed")
+    require(type(drift) is bool, "missing or invalid greedy check")
+    for kind in ("repeat", "longer", "suffix"):
+        row = checks.get(kind, {})
+        require(isinstance(row, dict), f"invalid {kind} check")
+        delta = row.get("max_abs_delta")
+        require(type(row.get("top_changed")) is bool and type(delta) in (float, int)
+                and math.isfinite(delta) and delta >= 0, f"invalid {kind} check")
+        drift = drift or row["top_changed"] or delta != 0
+    return drift
 
 
 def configuration(profile):
@@ -200,9 +207,7 @@ def live_post(profile):
     return lambda body: sonar._post(study.URL + "/v1/completions", body, 900)
 
 
-def served(cases, profile):
-    metadata = configuration(profile)
-    post = live_post(profile)
+def capture_served(cases, post):
     controls = {}
 
     def evaluate(name, ids):
@@ -211,6 +216,12 @@ def served(cases, profile):
 
     record = capture(cases, "served", evaluate)
     record["controls"] = controls
+    return record
+
+
+def served(cases, profile):
+    metadata = configuration(profile)
+    record = capture_served(cases, live_post(profile))
     record.update(metadata)
     return record
 
@@ -220,12 +231,14 @@ def compare(reference, candidate):
         require(record["revision"] == REVISION and record["source"] == source,
                 f"expected {source} scores for 1017")
         require(set(record["rows"]) == set(SITES), f"{source}: incomplete or unexpected probes")
+    require(set(candidate.get("controls", {})) == set(SITES), "incomplete served controls")
     summary = {}
     for name, (pos, sha) in SITES.items():
         a, b = [score(record["rows"][name], name) for record in (reference, candidate)]
         for row in (a, b):
             require((row["position"], row["digest"]) == (pos, sha), f"{name}: mismatched position or input")
         summary[name] = dict(position=pos, top_changed=a["top_id"] != b["top_id"],
+                             controls_changed=changed(candidate["controls"][name]),
                              target_logprob_delta=b["target_lp"] - a["target_lp"],
                              reference_gap=a["top_lp"] - a["second_lp"],
                              candidate_gap=b["top_lp"] - b["second_lp"])
@@ -245,7 +258,7 @@ def main():
     if args.action == "compare":
         result = compare(read(args.reference), read(args.candidate))
         print(json.dumps(result, allow_nan=False, indent=2))
-        return int(any(row["top_changed"] for row in result.values()))
+        return int(any(row["top_changed"] or row["controls_changed"] for row in result.values()))
     require(not args.output.exists(), "choose a new output file")
     data = (prepare(args.rsi, args.loan) if args.action == "prepare"
             else served(validate(read(args.cases)), args.profile))
