@@ -1,0 +1,32 @@
+{
+  "notes": "Same trace and KV poison with only the deterministic copy index from 473ae68a30d.",
+  "extends": {
+    "config": "experiments/2026-12-11-nan-origin/tp4-1209-nanwatch-trace.json"
+  },
+  "set": {
+    "container": {
+      "mounts": [
+        [
+          "{checkout}/cache",
+          "/cache",
+          "rw"
+        ],
+        [
+          "{checkout}/experiments/2026-12-11-nan-origin/nanwatch/spark_nanwatch.py",
+          "/usr/local/lib/python3.14/dist-packages/spark_nanwatch.py",
+          "ro"
+        ],
+        [
+          "{checkout}/experiments/2026-12-11-nan-origin/nanwatch/zz_spark_nanwatch.pth",
+          "/usr/local/lib/python3.14/dist-packages/zz_spark_nanwatch.pth",
+          "ro"
+        ],
+        [
+          "{checkout}/packages/spark_ds41/spark_ds41/sampling/tilelang_copy.py",
+          "/usr/local/lib/python3.14/dist-packages/spark_ds41/sampling/tilelang_copy.py",
+          "ro"
+        ]
+      ]
+    }
+  }
+}

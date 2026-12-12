@@ -219,6 +219,104 @@ def _write(record):
     STATE["out"].write(json.dumps(record) + "\n")
 
 
+# Keep bounded device-side histories through the existing dump interval.
+# Read after attention so the probe cannot introduce a new producer/consumer
+# fence immediately before the suspect kernel.
+TRACE = os.environ.get("SPARK_NANWATCH_TRACE") == "1"
+TRACE_ROWS = 224
+TRACE_LAYERS = (0, 2, 20)
+
+
+def _trace_alloc(tt, device):
+    import torch
+
+    def ring(width):
+        return torch.zeros((EVERY + 1, TRACE_ROWS, width), device=device, dtype=torch.int32)
+
+    tt["batch"] = ring(4)
+    tt["read"] = {layer: ring(260 + (1536 if layer else 0)) for layer in TRACE_LAYERS}
+    tt["trace_slot"] = torch.zeros(1, device=device, dtype=torch.long)
+
+
+def _trace_prepare(tt, batch, step, record):
+    n, nr = int(batch.num_tokens), int(batch.num_reqs)
+    slot_id = step % (EVERY + 1)
+    tt["trace_slot"].fill_(slot_id)
+    if n > TRACE_ROWS or nr >= TRACE_ROWS:
+        return
+    record["trace_slot"] = slot_id
+    target = tt["batch"][slot_id]
+    target[:n, 0].copy_(batch.input_ids[:n])
+    target[:n, 1].copy_(batch.positions[:n])
+    target[:n, 2].copy_(batch.is_padding[:n])
+    target[:nr + 1, 3].copy_(batch.query_start_loc[:nr + 1])
+
+
+def _trace_scale(cache, slots, size, offset):
+    # First scale byte. All-ones KV poison is 255 in both formats.
+    page = cache.shape[1] // size
+    physical = slots.long().clamp(0, cache.shape[0] * page - 1)
+    return cache[physical // page, physical % page * size + offset].int()
+
+
+def _trace_attention(module):
+    import torch
+
+    cls = module.DeepseekV41TileLangAttention
+    attend = cls._attend
+
+    def wrapper(self, mode, q, output, *, scratch, positions, **ix):
+        result = attend(self, mode, q, output, scratch=scratch, positions=positions, **ix)
+        layer = getattr(self, "layer_id", None)
+        tt = STATE["t"]
+        n = q.shape[0]
+        if (tt is None or STATE["failed"] or mode != "decode" or layer not in TRACE_LAYERS
+                or getattr(self, "is_draft", False) or n > TRACE_ROWS):
+            return result
+        try:
+            swa = ix["swa_indices"]
+            assert swa.shape[1] == 128
+            fields = [
+                tt["step"].int().expand(n, 1), positions[:n].int().reshape(n, 1),
+                ix["swa_lengths"][:n, None], swa,
+                _trace_scale(self.swa_cache_layer.kv_cache, swa, 528, 512),
+            ]
+            if layer:
+                ids = ix["indexed_indices"]
+                pages = ix["indexed_page_table"]
+                page = self._main_page
+                col = (ids.clamp_min(0) // page).clamp_max(pages.shape[1] - 1)
+                slots = pages.gather(1, col.long()) * page + ids % page
+                fields.extend([ix["indexed_lengths"][:n, None], ids, slots,
+                               _trace_scale(self._owner().kv_cache, slots, 288, 256)])
+            else:
+                fields.append(ix["swa_lengths"][:n, None])
+            sample = torch.cat(fields, dim=1)
+            tt["read"][layer][:, :n].index_copy_(0, tt["trace_slot"], sample.unsqueeze(0))
+        except Exception as exc:
+            _disable(exc)
+        return result
+
+    cls._attend = wrapper
+
+
+def _trace_dump(tt, records):
+    for record in records:
+        if "trace_slot" not in record:
+            continue
+        i = record.pop("trace_slot")
+        n, nr = record["tokens"], len(record["reqs"])
+        batch = tt["batch"][i].cpu()
+        record["gpu_qsl"] = batch[:nr + 1, 3].tolist()
+        record["inputs"] = batch[:n, :3].tolist()
+        record["reads"] = {}
+        for layer, history in tt["read"].items():
+            data = history[i, :n].cpu()
+            if not (data[:, 0] == record["step"]).all():
+                continue
+            record["reads"][layer] = data[:, 1:].tolist()
+
+
 def _ensure(device):
     """Allocate the state on the first eager call; never inside a capture."""
     import torch
@@ -243,6 +341,8 @@ def _ensure(device):
         "bigrow": torch.zeros(SLOTS, **i64),
         "fwd": torch.zeros((), **i64),
     }
+    if TRACE:
+        _trace_alloc(STATE["t"], device)
     if CACHE:
         STATE["t"].update({
             "car": torch.arange(CACHE_ROWS, **i64),
@@ -427,7 +527,9 @@ def _dump():
             {f for f, _ in events} | {b for b, _ in bigs} | {f for f, _ in cevents}
             | {f for f, _ in kevents}
         )
-        ring = [e for e in STATE["ring"] if e["step"] in steps]
+        ring = [dict(e) for e in STATE["ring"] if e["step"] in steps]
+        if TRACE:
+            _trace_dump(tt, ring)
         _write({
             "kind": "event",
             "rank": STATE["rank"],
@@ -542,6 +644,8 @@ def _on_prepare(input_batch):
             STATE["ring"][-1]["qsl"] = [
                 int(v) for v in input_batch.query_start_loc_np[: input_batch.num_reqs + 1]
             ]
+        if TRACE:
+            _trace_prepare(tt, input_batch, step, STATE["ring"][-1])
         if step % EVERY == 0:
             _dump()
     except Exception as exc:  # debug hook: never break the step
@@ -1180,6 +1284,10 @@ if TOPK_NCCL:
 if CHECK_TOPK:
     _chain_target("spark_ds41.model.sp_prefill", _patch_check_gather)
     _chain_target("spark_ds41.tilelang.attention", _patch_check_core)
+
+
+if TRACE:
+    _chain_target("spark_ds41.tilelang.attention", _trace_attention)
 
 
 class _Finder(importlib.abc.MetaPathFinder):

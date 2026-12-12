@@ -1,0 +1,11 @@
+{
+  "notes": "KV poison with device-side histories of actual input rows, cache mappings and scale bytes on the three suspect layers.",
+  "extends": {
+    "config": "experiments/2026-12-11-nan-origin/tp4-1209-nanwatch-poison-kv.json"
+  },
+  "set": {
+    "environment": {
+      "SPARK_NANWATCH_TRACE": "1"
+    }
+  }
+}
