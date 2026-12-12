@@ -5,7 +5,8 @@ The standard profiles have no probe imports, diagnostic mounts or tracing work.
 The separate TP4 profile for isolating prefill drift mounts the two trace files.
 Use the same 1017 weights and token histories when comparing arithmetic.
 Keep the Apple task files, token IDs, model outputs and scores private.
-The report prints only positions, counts and score changes.
+RIPAL reports use positions, counts and score changes. The register
+answer report prints mismatches on the synthetic lookup exercise.
 
 The [context and component checks](NUMERICS.md) cover the final prediction
 at 262,144 or 1,048,576 tokens, depending on the profile. A context plan
@@ -33,6 +34,10 @@ The full-width control must match the independent single-request run.
 submissions, all 48 final histories and the persistent reversal errors.
 [Trace five FP32 reductions](BOUNDARIES.md) and test the remaining
 casts before sparse selection and normalization against FP64.
+[Compare all five boundaries together](FIVE.md) with two boots
+and the 48-request check. This branch preserves the research tools.
+The release candidate contains the verified serving changes and
+their regression tests.
 
 ## Prompt replay
 

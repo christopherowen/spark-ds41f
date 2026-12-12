@@ -2,10 +2,11 @@
 
 The [real TP4 RIPAL test](SUMS.md) exercised FP32 accumulation at
 all five sites in arm `111`. It still rounded intermediates before
-selection, normalization and residual mixing. **No end-to-end run has
-removed every BF16 cast up to the residual write.** The distinction
-matters when interpreting the seven-task result, 1 exact for 111
-versus 2 for standard r20.
+selection, normalization and residual mixing. The [joint TP4 replay](FIVE.md)
+subsequently delayed these five groups of casts together. It had
+two exact submissions in seven, the same count as stock and one
+more than 111. Across 48 submissions stock and the late-rounding
+arm each passed six.
 
 The checked-out package digest was
 `6d1b99bea2ff2804a49285859de9f8e120faf9fd4f27656409bfbebb20d54cdc`,
@@ -83,8 +84,7 @@ already measures all 40 layers on eight product inputs.
 
 There is evidence that the extra casts affect decisions. There is
 no monotonic relationship established between a smaller local
-rounding error and a correct tool submission. A stricter end-to-end
-test would have to carry FP32 through the indexer's candidate pruning
+rounding error and a correct tool submission. The [follow-up](FIVE.md) carried FP32 through the indexer's candidate pruning
 and tie-breaking, both compressor paths, mHC input normalization and
 the attention and expert handoff to residual mixing. A BF16 score
 buffer or a BF16 collective input would defeat that control.

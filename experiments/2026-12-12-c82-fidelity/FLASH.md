@@ -260,6 +260,43 @@ python3 -I "$E/rsi_greedy.py" report "$V/register-greedy" "$V/r20"
 python3 -I "$E/rsi_first.py" --report "$V/register-first"
 ```
 
+### Verify the generated output itself
+
+The hosted temperature-zero files retain literal answer text and
+usage counts. With logprobs disabled, we received no hosted token
+IDs. The original local register scorer graded the returned content
+and kept the digest of each answer. Its saved `ids` field belongs to
+the separate fixed-prefix probability check.
+
+On December 12 UTC at `8a1301b65c3`, an uninstrumented four-node
+r20 boot repeated the six local requests at temperature zero,
+seed zero, thinking disabled and a 128-token cap. The new recorder
+saved all 768 generated token IDs and their text. The pinned 1017
+vocabulary decoded those IDs to exactly the response bytes. Every
+answer hash and grade matched **both** original r20 passes. The
+private answer manifest SHA-256 is
+`dfac380802012ac36469d7e324a5f8e19500e9684eb78c7590903b3fc5a004d4`.
+
+All 150 record IDs were correct in all three outputs. Comparing
+only the letters therefore gives the same 117, 117 and 116 scores.
+The three outputs agreed on 125 assignments. All three missed
+25 of the same queries and gave the same wrong answer on 16 of
+them. The final partial record on each prompt earns no credit
+and stays outside the 25 graded lines. No new provider calls
+were made.
+
+The first command requires the reserved, verified r20 service and
+a new private output directory. The second runs offline and prints
+each mismatch as expected, local, hosted first, hosted repeat.
+
+```sh
+Y=$V/register-answer-r20
+python3 -B -u -I "$E/rsi_answers.py" capture "$profile" "$Y"
+python3 -B -I "$E/rsi_answers.py" report "$Y" "$SNAP/tokenizer.json" "$V/register-greedy" "$V/r20"
+```
+
+### Original collection
+
 Historical paid collection on the private client on December 12.
 The original reference files were left untouched. The published client
 at `0600738e853` includes the offline audits. The greedy plan reserved
