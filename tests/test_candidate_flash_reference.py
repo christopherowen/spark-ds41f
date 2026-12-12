@@ -19,6 +19,7 @@ with patch.object(sys, "path", [str(PROBES), *sys.path]), patch.dict(sys.modules
     controls = importlib.import_module("answer_controls")
     native = importlib.import_module("native_short")
     projections = importlib.import_module("projection_controls")
+    native_answers = importlib.import_module("native_answers")
     benchmark = importlib.import_module("rsi_benchmark")
     hosted = importlib.import_module("hosted")
 
@@ -309,6 +310,42 @@ class SyntheticFidelity(unittest.TestCase):
             collect.dump(changed, dict(rows=rows))
             with self.assertRaisesRegex(hosted.Invalid, "unmatched history"):
                 projections.compare(left, changed)
+
+    def test_native_batch_matches_every_original_history_and_keeps_adjacent_tokens_out(self):
+        def encode(text):
+            return list(text.encode())
+
+        rows = [dict(a=a, b=b, offset=delta,
+                     history=native_answers.fidelity.digest(
+                         native_answers.CHAT_PREFIX + encode(text) + native_answers.CHAT_SUFFIX))
+                for a, b, delta, text in projections.questions()]
+        grouped = native_answers.histories(rows, encode)
+        self.assertEqual(sorted(len(batch) for batch in grouped.values()), [8, 64])
+        self.assertEqual(sorted(i for batch in grouped.values() for i, _ in batch), list(range(72)))
+        self.assertTrue(all(length == len(ids) for length, batch in grouped.items() for _, ids in batch))
+        rows[56]["history"] = rows[55]["history"]
+        with self.assertRaisesRegex(hosted.Invalid, "question 56"):
+            native_answers.histories(rows, encode)
+
+    def test_native_answer_needs_eos_and_uses_the_actual_operands(self):
+        self.assertTrue(native_answers.grade(43, 47, -1, "2021", True)["correct"])
+        self.assertFalse(native_answers.grade(43, 47, -1, "2021", False)["correct"])
+        miss = native_answers.grade(43, 47, -1, "1974", True)
+        self.assertFalse(miss["correct"])
+        self.assertTrue(miss["distractor"])
+
+    def test_matching_total_does_not_conceal_an_exchanged_failure(self):
+        rows = [dict(a=a, b=b, offset=d, history=hosted.digest(text),
+                     **native_answers.grade(a, b, d, str(a * b), True)) for a, b, d, text in projections.questions()]
+        before, after = rows.copy(), rows.copy()
+        before[33] = dict(before[33], correct=False, answer="x")
+        after[5] = dict(after[5], correct=False, answer="y")
+        paired = native_answers.matched(before, after)
+        self.assertEqual((paired["left"], paired["right"], paired["same"]), (71, 71, 70))
+        self.assertEqual((paired["fixed"], paired["lost"]), ([33], [5]))
+        after[5]["history"] = "stale"
+        with self.assertRaisesRegex(hosted.Invalid, "history mismatch at 5"):
+            native_answers.matched(before, after)
 
     def test_rounding_audit_counts_outputs_before_taking_rms(self):
         def row(n, count, squared):
