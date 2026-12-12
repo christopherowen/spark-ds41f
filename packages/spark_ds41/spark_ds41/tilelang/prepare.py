@@ -573,7 +573,23 @@ def _prepare_misses_in_processes(
                         cache, bc, resolved_verbose, task, waiters = future_to_job[
                             future
                         ]
-                        cache_path = future.result()
+                        try:
+                            cache_path = future.result()
+                        except Exception:
+                            # The outer fallback retries with threads. Preserve
+                            # the exact failing specialization for bug reports.
+                            impl = wave_calls[waiters[0]][0]
+                            logger.warning(
+                                "TileLang process compilation failed for %s "
+                                "(key=%s target=%s call=%d/%d workers=%d)",
+                                getattr(impl, "__name__", type(impl).__name__),
+                                task.key,
+                                bc.target,
+                                offset + waiters[0] + 1,
+                                total,
+                                pool_workers,
+                            )
+                            raise
                         kernel = cache.load_published_entry(
                             task.key,
                             cache_path,

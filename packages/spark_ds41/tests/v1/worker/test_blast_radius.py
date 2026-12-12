@@ -257,7 +257,7 @@ def test_scheduler_mixin_isolates_corrupted_request_from_healthy_peers():
 
 
 
-def test_scheduler_mixin_corruption_error_crosses_engine_output_decoder():
+def test_scheduler_mixin_corruption_error_crosses_engine_output_decoder(monkeypatch):
     """The containment error must survive the engine-to-API-server msgpack hop:
     a corrupted request finishes with its error while the server keeps running
     (a plain string there raised msgspec.ValidationError in the output handler
@@ -265,6 +265,16 @@ def test_scheduler_mixin_corruption_error_crosses_engine_output_decoder():
     from vllm.outputs import RequestError
     from vllm.v1.engine import EngineCoreOutput, EngineCoreOutputs, FinishReason
     from vllm.v1.serial_utils import MsgpackDecoder, MsgpackEncoder
+    from vllm.v1.core.sched import scheduler as sched_module
+    from vllm.entrypoints.serve.exception_handling.error_response import (
+        create_error_response,
+    )
+    from vllm.exceptions import GenerationError
+
+    messages = []
+    monkeypatch.setattr(
+        sched_module.logger, "error", lambda fmt, *args: messages.append(fmt % args)
+    )
 
     class DummyScheduler(SparkSchedulerMixin):
         def __init__(self):
@@ -315,6 +325,25 @@ def test_scheduler_mixin_corruption_error_crosses_engine_output_decoder():
     decoded = MsgpackDecoder(EngineCoreOutputs).decode(frames)
     assert decoded.outputs[0].finish_reason == FinishReason.ERROR
     assert decoded.outputs[0].error == error
+    exposed = decoded.outputs[0].error.to_exception()
+    assert isinstance(exposed, GenerationError)
+    response = create_error_response(exposed).error
+    assert response.code == 500
+    message = response.message
+    assert "during decode" in message and "output position 568 " in message
+    assert "at row 0" in message and "scheduled_tokens=6" in message
+    assert "req-1" not in message and "batch_requests" not in message
+    incident = message.split("incident=")[1].split()[0]
+    assert len(incident) == 16 and int(incident, 16) >= 0
+    assert any(
+        f"incident={incident}" in msg and "batch_requests=1" in msg
+        for msg in messages
+    )
+    streamed = create_error_response(
+        str(exposed), err_type="InternalServerError", status_code=exposed.status_code
+    )
+    assert streamed.error.message == message
+
 
 def test_late_admission_skips_non_final_loop_passes():
     """LayerProgress must skip event.record() while _skip_late_admission_record

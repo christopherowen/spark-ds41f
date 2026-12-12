@@ -907,6 +907,9 @@ def test_corrupt_prefill_drops_only_its_prompt_scores(async_scheduling, kind):
     (failed,) = decoded.outputs
     assert failed.request_id == "a" and failed.finish_reason == FinishReason.ERROR
     assert failed.error.code == "numerical_corruption" and not failed.new_token_ids
+    assert "during prefill" in failed.error.message
+    assert "output position 0 " in failed.error.message
+    assert "incident=" in failed.error.message
     assert bad.sink_prompt_logprobs is None and bad.sink_prompt_token_id_logprobs is None
     assert "a" not in out.prompt_logprobs_dict
     assert "a" not in out.prompt_token_id_logprobs_dict

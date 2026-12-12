@@ -623,8 +623,11 @@ class SparkSchedulerMixin:
         if not corrupted_ids:
             return
 
+        from uuid import uuid4
+
         from vllm.outputs import RequestError
         from vllm.v1.core.sched import scheduler as _sched_mod
+        from spark_ds41.sampling.sink import SinkRow
 
         req_indices = {
             req_id: idx
@@ -667,14 +670,32 @@ class SparkSchedulerMixin:
             request.sink_prompt_logprobs = None
             request.sink_prompt_token_id_logprobs = None
             self._drop_sink_provisional(request)
+            # Generate correlation data only for a live fault. Never embed a
+            # caller-supplied request ID, a prompt or a token in the response.
+            incident = uuid4().hex[:16]
+            row0 = getattr(ev, "row0", None)
+            phase = (
+                "prefill" if row0 == SinkRow.PROMPT
+                else "decode" if row0 == SinkRow.DRAFT_ZERO
+                else "generation"
+            )
+            position = request.num_output_tokens
+            scheduled = scheduler_output.num_scheduled_tokens[req_id]
             _sched_mod.logger.error(
                 "Sink: request %s, next output position %d: numerical corruption "
-                "(NaN/Inf or runaway residual %g at row %d); terminating request "
-                "to contain blast radius",
+                "(NaN/Inf or runaway residual %g at row %d); terminating request. "
+                "incident=%s phase=%s row0=%s scheduled_tokens=%d "
+                "prompt_tokens=%s batch_requests=%d",
                 request.request_id,
-                request.num_output_tokens,
+                position,
                 ev.value,
                 ev.value_row,
+                incident,
+                phase,
+                getattr(row0, "label", row0),
+                scheduled,
+                getattr(request, "num_prompt_tokens", None),
+                len(req_indices),
             )
             # The scheduler sends these as EngineCoreOutput.error, typed
             # RequestError: a plain string fails the API server's decoder and
@@ -683,7 +704,10 @@ class SparkSchedulerMixin:
                 code="numerical_corruption",
                 message=(
                     f"Numerical corruption (NaN/Inf or runaway residual {ev.value:g} "
-                    f"at row {ev.value_row}) detected during generation."
+                    f"at row {ev.value_row}) during {phase}. This request was stopped "
+                    f"at output position {position} (zero-based). "
+                    f"Include incident={incident} and scheduled_tokens={scheduled} "
+                    "in the error report."
                 ),
             )
         for field in ("prompt_logprobs_dict", "prompt_token_id_logprobs_dict"):
