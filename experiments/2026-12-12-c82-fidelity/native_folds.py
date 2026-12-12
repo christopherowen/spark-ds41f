@@ -58,13 +58,13 @@ def add_ranks(p):
 
 def combine(p, mode):
     """Input shape [route including shared, rank, row, hidden]."""
-    require(mode in ("early", "local", "global"), f"unexpected fold {mode}")
+    require(mode in ("early", "local", "rank", "global"), f"unexpected fold {mode}")
     total = None
     for value in p:
-        if mode == "early":
+        if mode in ("early", "rank"):
             value = value.bfloat16().float()
         total = value if total is None else total + value
-    if mode != "global":
+    if mode in ("early", "local"):
         total = total.bfloat16().float()
     return add_ranks(total).bfloat16()
 
