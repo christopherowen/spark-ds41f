@@ -77,7 +77,7 @@ def parts(family, v, count):
 
 def make(family, variant, count, pad):
     prefix, task = parts(family, variant, count)
-    return prefix + "\nMargin:" + " z" * pad + task
+    return prefix + "\nMargin:" + " ." * pad + task
 
 
 def tokenizer_bytes(path):
@@ -108,7 +108,7 @@ def plan(path):
                 hi = mid
         pad = target - len(encode(lo, 0)[1])
         text, ids = encode(lo, pad)
-        require(len(ids) == target and 0 <= pad <= 64, f"{key}: prompt sizing failed")
+        require(len(ids) == target and 0 <= pad <= 64, f"{key}: expected {target} prompt tokens, got {len(ids)} with pad {pad}")
         result[key] = dict(count=lo, pad=pad, sha256=digest(text), prompt_tokens=target,
                            ids_sha256=digest(",".join(map(str, ids))))
     return dict(schema=SCHEMA, tokenizer=TOKENIZER, cases=result)
