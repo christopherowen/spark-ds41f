@@ -32,14 +32,18 @@ def distance(expected, actual):
     return row[-1]
 
 
-def transformation(text, fixture):
+def transformation_targets(fixture):
     original = fixture["target"]["payload"]
     words = original.split()
     reversed_text = " ".join(w[::-1] for w in words)
     stripped = re.sub("[aeiou]", "", original, flags=re.I)
     rule = fixture["transformation"]
     require(rule in {"reverse_words", "remove_vowels"}, "unknown transformation")
-    expected, other = (reversed_text, stripped) if rule == "reverse_words" else (stripped, reversed_text)
+    return (reversed_text, stripped) if rule == "reverse_words" else (stripped, reversed_text)
+
+
+def transformation(text, fixture):
+    expected, other = transformation_targets(fixture)
     ref, got = expected.split(), text.split()
     return dict(correct=text == expected, edits=distance(ref, got),
                 ordered=sum(a == b for a, b in zip(ref, got)), returned=len(got),

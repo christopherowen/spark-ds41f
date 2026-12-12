@@ -16,6 +16,8 @@ with patch.object(sys, "path", [str(PROBES), *sys.path]), patch.dict(sys.modules
     long_run = importlib.import_module("rsi_long")
     independent = importlib.import_module("answer_key")
     register_replay = importlib.import_module("register_replay")
+    controls = importlib.import_module("answer_controls")
+    native = importlib.import_module("native_short")
     benchmark = importlib.import_module("rsi_benchmark")
     hosted = importlib.import_module("hosted")
 
@@ -269,6 +271,24 @@ class SyntheticFidelity(unittest.TestCase):
         self.assertEqual(register_replay.mistakes("test", packet, response, [1, 2]), {1: 8, 2: 12})
         with self.assertRaisesRegex(hosted.Invalid, "line and token differences"):
             register_replay.mistakes("test", packet, response, [1])
+
+    def test_replay_uses_the_rule_and_rejects_ambiguous_offsets(self):
+        src = dict(target=dict(payload="Book Two"), transformation="reverse_words")
+        self.assertEqual(controls.replay.transformation_targets(src), ("kooB owT", "Bk Tw"))
+        src.update(transformation="remove_vowels")
+        self.assertEqual(controls.replay.transformation_targets(src), ("Bk Tw", "kooB owT"))
+        self.assertEqual(controls.first_error("a", [99, 41, 12, 15, 98], [41, 12, 15], [41, 19, 16]),
+                         dict(offset=2, expected=19, actual=12))
+        for ids in ([41, 12, 41, 12], [41, 13]):
+            with self.assertRaisesRegex(hosted.Invalid, "unique"):
+                controls.first_error("a", ids, [41, 12], [41, 13])
+
+    def test_native_reference_preserves_expert_identity(self):
+        self.assertEqual(native.name_for("model.layers.2.mlp.experts.170.w1.weight_scale_inv"),
+                         "layers.2.ffn.experts.170.w1.scale")
+        self.assertEqual(native.name_for("layers.14.self_attn.wo_a.weight"), "layers.14.attn.wo_a.weight")
+        self.assertEqual(native.name_for("layers.38.ffn.gate.e_score_correction_bias"),
+                         "layers.38.ffn.gate.bias")
 
     def test_register_limits_and_off_peak_budget(self):
         layout, items, ceiling = collect.plan(PROBES / "rsi_register_layout.json")
