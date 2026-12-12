@@ -94,10 +94,16 @@ def proposals():
     return draft, conf
 
 
-def prepare(arm, draft, conf):
+def prepare(arm, draft, conf, case):
     stale = np.full((N, WIDTH), .95, dtype=np.float32)
-    stale[::2] = .98
+    stale[::2] = .89 if case == "flat" else .98
     m = manager(arm, stale, conf, device="cuda")
+    if case == "flat":
+        # Isolate host eligibility by making a row free. Stale copy survival
+        # crosses .2 after 13 positions, while current scores stay high.
+        m.row_cost = 0.0
+    if case == "tau0":
+        m.dead_rows_tau = 0.0
     widths = np.array([WIDTH, 5] * 4)
     b = budget(m, widths)
     idx = torch.arange(N, device="cuda")
@@ -118,7 +124,9 @@ def prepare(arm, draft, conf):
     assert torch.equal(pad, local > live[expanded])
     assert torch.equal(ids[local > 0].long(), draft[expanded[local > 0], local[local > 0].long()-1])
     assert (live > 5).any(), "test must exercise wide copy verification"
-    if ARMS[arm][1]:
+    if case == "tau0":
+        assert cut is None and torch.equal(live, cu.diff() - 1)
+    elif ARMS[arm][1]:
         assert (live < cu.diff()-1).any() and (live == 0).any()
     return ids.long(), cu.diff(), live, cut, local
 
@@ -147,8 +155,13 @@ def run():
     assert dist.get_world_size() == 3
     rank = dist.get_rank()
     draft, conf = proposals()
-    for arm in ARMS:
-        batch = prepare(arm, draft, conf)
+    cases = [(case, arm) for case in ("calibrated", "flat") for arm in ARMS]
+    cases.append(("tau0", "both"))
+    totals = {}
+    for case, arm in cases:
+        batch = prepare(arm, draft, conf, case)
+        admitted = int(batch[1].sum().item()) - N
+        totals[case, arm] = admitted
         hist = np.zeros((N, WIDTH+1, 3), dtype=np.int64)
         for start in range(0, 16384, 128):
             args = (rank, *batch, 100000 + start*N, 128)
@@ -167,7 +180,11 @@ def run():
         chi = ((hist[use]-expected[use])**2 / expected[use]).sum(-1)
         assert chi.max() < 36, (arm, chi.max())
         if rank == 0:
-            print(arm, "live", batch[2].tolist(), "max chi2", chi.max())
+            print(case, arm, "admitted", admitted, "live", batch[2].tolist(),
+                  "max chi2", chi.max(), flush=True)
+    assert totals["flat", "both"] == totals["flat", "host"]
+    assert totals["flat", "device"] == totals["flat", "neither"]
+    assert totals["flat", "both"] < totals["flat", "device"], totals
 
 
 if __name__ == "__main__":
