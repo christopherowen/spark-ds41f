@@ -71,7 +71,7 @@ def progress(directory):
                             first[key + "_ranks"] = values
             if step in events and rid in affected:
                 affected[rid].setdefault("event_batch", step)
-    print("steps", len(history[0]), "through", max(history[0]), "event steps", sorted(events))
+    print("history records", len(history[0]), "range", min(history[0]), max(history[0]), "event steps", sorted(events))
     print("disagreements and coverage", dict(counts), "affected requests", len(affected))
     for first in affected.values():
         if "count" in first or "pos" in first:

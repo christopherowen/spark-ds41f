@@ -9,20 +9,24 @@ def load(directory):
     for rank in range(4):
         path = Path(directory) / f"nanwatch-dgx{rank+1}.jsonl"
         boots = 0
+        local = {}
         with path.open() as stream:
             for line in stream:
                 item = json.loads(line)
                 assert item["rank"] == rank
                 if item["kind"] == "start":
                     boots += 1
+                    local.clear()
                 if item["kind"] != "event":
                     continue
                 for req in item["requests"]:
                     step = req["step"]
                     hits = [x for x in item["nonfinite"] if x["step"] == step]
                     if hits:
-                        steps.setdefault(step, {})[rank] = req, hits[0]
-        assert boots == 1, (path, boots)
+                        local[step] = req, hits[0]
+        assert boots >= 1, (path, boots)
+        for step, pair in local.items():
+            steps.setdefault(step, {})[rank] = pair
     return steps
 
 
