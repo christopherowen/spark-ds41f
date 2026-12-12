@@ -19,6 +19,12 @@ class Sums(unittest.TestCase):
         with self.assertRaises(lanes.fidelity.InvalidProbe):
             ripal_sums.grid(ROOT, ["000a"] * 8)
 
+    def test_grid_reads_the_archive(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as path:
+            with self.assertRaisesRegex(FileNotFoundError, "000a-products.json"):
+                ripal_sums.grid(Path(path), [f"{i:03b}a" for i in range(8)])
+
     def test_isolation(self):
         ordinary = read_cluster(str(BASE / "tp4.json"))
         for i in range(8):
