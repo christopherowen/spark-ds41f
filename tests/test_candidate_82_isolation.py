@@ -73,9 +73,11 @@ class ReleaseIsolation(unittest.TestCase):
         standard = read_cluster(str((CANDIDATE / "tp4.json").relative_to(ROOT)))
         self.assertEqual(trace["environment"], standard["environment"])
         mounts = trace["container"].pop("mounts")
-        self.assertEqual(mounts[:-2], standard["container"].pop("mounts"))
+        extras = [m for m in mounts if m[1].endswith((".pth", ".py"))]
+        self.assertEqual([m for m in mounts if m not in extras],
+                         standard["container"].pop("mounts"))
         self.assertEqual(trace["container"], standard["container"])
-        self.assertEqual([(Path(dst).name, mode) for _, dst, mode in mounts[-2:]],
+        self.assertEqual([(Path(dst).name, mode) for _, dst, mode in extras],
                          [("spark_prefill_trace.py", "ro"), ("zz_spark_prefill_trace.pth", "ro")])
 
     def test_diagnostic_entry_points_stay_external(self):
