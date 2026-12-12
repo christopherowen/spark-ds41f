@@ -158,30 +158,62 @@ def image_copies(cluster: dict, nodes: dict, cluster_config: str,
     return identity, None, [node for node, held in zip(nodes["nodes"], found) if held != identity]
 
 
+def image_relay(nodes: dict, node: dict) -> dict | None:
+    """A transfer_host names a link from the head, not a cluster-wide address.
+
+    When the build host is a mapped worker across the ring from this
+    destination, originate that transfer on the directly connected head.
+    """
+    if not node.get("transfer_host") or node.get("head"):
+        return None
+    hosts = local_host_aliases()
+    sources = [n for n in nodes["nodes"] if n["name"].lower() in hosts]
+    if len(sources) != 1 or sources[0].get("head") or sources[0] == node:
+        return None
+    peers = sources[0].get("roce_peer_hcas")
+    target = str(node.get("rank"))
+    if not peers or target in peers:
+        return None
+    head = head_node(nodes)
+    return head if target in head.get("roce_peer_hcas", {}) else None
+
+
+def image_transfer_order(nodes: dict, differ: list[dict]) -> list[dict]:
+    """Stage a missing relay image before loading workers, even on unsorted maps."""
+    if any(image_relay(nodes, node) for node in differ):
+        return sorted(differ, key=lambda node: not node.get("head"))
+    return differ
+
+
 def load_image(nodes: dict, node: dict, tag: str, identity: dict) -> str | None:
-    """Copy this host's tag to a node over its transfer link and check its full content;
-    None on success, else the failure."""
+    """Copy the selected image and verify the full content on the destination."""
     target = transfer_target(nodes, node)
+    relay = image_relay(nodes, node)
+    # A head that already had the image may have changed since inspection.
+    if relay and image_identity(nodes, relay, tag) != identity:
+        return (f"{node['name']}: refusing to load {tag} via {relay['name']}: "
+                "head image content differs from the selected build")
+    # The controller's multiplexing directory is local to the controller.
+    options = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=10"] if relay else ssh_options()
     pipeline = (
         f"docker save {shlex.quote(tag)} | "
-        f"ssh {shlex.join(ssh_options())} {shlex.quote(target)} docker load"
+        f"ssh {shlex.join(options)} {shlex.quote(target)} docker load"
     )
-    result = subprocess.run(
-        ["bash", "-o", "pipefail", "-c", pipeline],
-        text=True,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        check=False,
-    )
+    command = ["bash", "-o", "pipefail", "-c", pipeline]
+    if relay:
+        result = run_ssh(nodes, relay, *command)
+    else:
+        result = subprocess.run(command, text=True, stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE, check=False)
     if result.returncode:
         detail = result.stderr.strip() or result.stdout.strip()
         hint = ""
         if "Could not resolve hostname" in detail or "Temporary failure in name resolution" in detail:
-            hint = (
-                " Check the node map's transfer_host from this host. If the head already "
-                "has this image, review the same sync plan there before retrying."
-            )
-        return f"{node['name']}: failed to load {tag} (exit={result.returncode}): {detail}{hint}"
+            hint = (f" Check the node map's transfer_host from {relay['name']}." if relay else
+                    " Check the node map's transfer_host from this host. If the head already "
+                    "has this image, review the same sync plan there before retrying.")
+        via = f" via {relay['name']}" if relay else ""
+        return f"{node['name']}: failed to load {tag}{via} (exit={result.returncode}): {detail}{hint}"
     if image_identity(nodes, node, tag) != identity:
         return f"{node['name']}: image content for {tag} does not match after load"
     return None
@@ -487,12 +519,16 @@ def report_start_findings(findings: list[str], cluster_config: str, file) -> boo
     return not problems
 
 
-def image_plan(tag: str, problem: str | None, differ: list[dict]) -> str:
+def image_plan(tag: str, problem: str | None, differ: list[dict], nodes: dict | None = None) -> str:
     if problem:
         return f"image: not copied: {problem}"
     if not differ:
         return f"image: every node has this host's {tag}"
-    return f"image: copy {tag} from this host to {', '.join(node['name'] for node in differ)}"
+    targets = []
+    for node in image_transfer_order(nodes, differ) if nodes else differ:
+        relay = image_relay(nodes, node) if nodes else None
+        targets.append(node["name"] + (f" via {relay['name']}" if relay else ""))
+    return f"image: copy {tag} from this host to {', '.join(targets)}"
 
 
 def record_operation_failure(args, stage, detail="", node=None):
@@ -524,7 +560,7 @@ def sync_image(args: argparse.Namespace, revision: str, cluster_config: str) -> 
     if problem:
         print(f"WARN: image not copied: {problem}", file=sys.stderr)
         return 0
-    for node in differ:
+    for node in image_transfer_order(nodes, differ):
         started = time.monotonic()
         failure = load_image(nodes, node, tag, identity)
         if failure:
@@ -551,7 +587,7 @@ def command_cluster_sync(args: argparse.Namespace) -> int:
     if not args.apply:
         if revision == repository_revision():
             _, problem, differ = image_copies(cluster, nodes, config_relative)
-            print(image_plan(cluster["container"]["image"], problem, differ))
+            print(image_plan(cluster["container"]["image"], problem, differ, nodes))
         else:
             print(f"image: then copy the one {config_relative} names at {revision} from this host "
                   "to every node whose copy differs")

@@ -1789,17 +1789,21 @@ def command_build_distribute(args: argparse.Namespace) -> int:
     cluster, nodes, _ = configuration(args)
     tag = getattr(args, "tag", None) or cluster["container"]["image"]
     if not args.apply:
-        for node in nodes["nodes"]:
-            if not node.get("head"):
-                target = transfer_target(nodes, node)
-                print(f"docker save {shlex.quote(tag)} | ssh {shlex.quote(target)} docker load")
+        aliases = local_host_aliases()
+        for node in image_transfer_order(nodes, nodes["nodes"]):
+            if node["name"].lower() in aliases:
+                continue
+            relay = image_relay(nodes, node)
+            source = f"on {relay['name']} after image verification: " if relay else ""
+            target = transfer_target(nodes, node)
+            print(f"{source}docker save {shlex.quote(tag)} | ssh {shlex.quote(target)} docker load")
         print("plan only; pass --apply to distribute the image")
         return 0
     _, config_relative = cluster_config_path(args)
     identity, problem, differ = image_copies(cluster, nodes, config_relative, tag)
     if problem:
         raise SystemExit(problem)
-    for node in nodes["nodes"]:
+    for node in image_transfer_order(nodes, nodes["nodes"]):
         if node not in differ:
             print(f"{node['name']}: {tag} is already present", flush=True)
             continue

@@ -51,6 +51,15 @@ to each checkout alongside the default site file. All cluster operations, render
 live checks and benchmarks resolve the same selected node map. No separate
 node-map command-line option needs forwarding to remote helpers.
 
+The optional `transfer_host` is a bulk-copy address on a link from the
+head. On a ring the opposite worker may have no such link or host alias.
+When building on a mapped worker, `cluster sync` and `build distribute`
+stage the image on the head first if a destination uses that head link
+and is outside the builder's peer map. The plan names the relay. The
+head's layers and runtime configuration must match the builder's before
+forwarding, and the receiving rank is checked after loading. Existing
+direct links and ordinary host names keep their current paths.
+
 Start with `config/examples/nodes-ring4.json`. Its management addresses are
 documentation addresses; replace them, the SSH user and interface names with
 the site's actual values. The private fabric subnets are examples too.
