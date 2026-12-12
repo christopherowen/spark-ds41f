@@ -42,3 +42,32 @@ assert set(record["reads"]) == {0, 20}
 row = record["reads"][20][0]
 assert [row[i] for i in [0, 1, 258, 260, 772, 1284]] == [55, 128, 2, 1, 129, 255]
 print("trace round trip passed")
+
+
+class Runner:
+    def postprocess_sampled(self, *args):
+        return True
+
+    def propose(self, *args):
+        return torch.arange(31).view(1, -1), None, None
+
+
+nw.STATE["hstep"] = 7
+nw.STATE["ring"].clear()
+nw.STATE["ring"].extend([dict(record, trace_slot=7), dict(step=8)])
+nw._trace_results(SimpleNamespace(GPUModelRunner=Runner))
+nw._trace_proposals(SimpleNamespace(CopyDrafter=Runner))
+runner = Runner()
+runner.chosen = torch.tensor([[428, 31, 31]])
+runner.int_state = torch.tensor([[1, 31]])
+idx = torch.tensor([0])
+assert runner.postprocess_sampled(idx, torch.tensor([[0, 1, 2]]), torch.tensor([2]), torch.tensor([1]))
+runner.propose(idx)
+nw.STATE["hstep"] = 8
+logs = []
+nw._write = logs.append
+nw._trace_history(tt)
+r = logs[0]["records"][0]
+assert r["samples"] == [[2, 1, 0, 1]]
+assert r["proposals"][0] == [428, 31, 31, 31, *range(31)]
+print("history round trip passed")

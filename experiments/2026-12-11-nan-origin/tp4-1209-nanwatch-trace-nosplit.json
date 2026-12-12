@@ -1,0 +1,11 @@
+{
+  "notes": "Combined poison without split or overlap. Record per-rank verification, proposals and consumed KV scales.",
+  "extends": {
+    "config": "experiments/2026-12-11-nan-origin/tp4-1209-nanwatch-poison-nosplit.json"
+  },
+  "set": {
+    "environment": {
+      "SPARK_NANWATCH_TRACE": "1"
+    }
+  }
+}

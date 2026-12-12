@@ -233,6 +233,7 @@ def _trace_alloc(tt, device):
     def ring(width):
         return torch.zeros((EVERY + 1, TRACE_ROWS, width), device=device, dtype=torch.int32)
 
+    tt["result"] = torch.zeros((EVERY + 1, 16, 71), device=device, dtype=torch.int32)
     tt["batch"] = ring(4)
     tt["read"] = {layer: ring(260 + (1536 if layer else 0)) for layer in TRACE_LAYERS}
     tt["trace_slot"] = torch.zeros(1, device=device, dtype=torch.long)
@@ -250,6 +251,75 @@ def _trace_prepare(tt, batch, step, record):
     target[:n, 1].copy_(batch.positions[:n])
     target[:n, 2].copy_(batch.is_padding[:n])
     target[:nr + 1, 3].copy_(batch.query_start_loc[:nr + 1])
+
+
+def _trace_results(module):
+    cls = module.GPUModelRunner
+    post = cls.postprocess_sampled
+
+    def postprocess(self, idx_mapping, sampled_tokens, num_sampled, num_rejected, *args, **kw):
+        tt = STATE["t"]
+        n = idx_mapping.shape[0]
+        if tt and STATE["hstep"] and n <= 16 and not STATE["failed"]:
+            try:
+                i = STATE["hstep"] % (EVERY + 1)
+                row = tt["result"][i, :n]
+                row[:, 0].copy_(num_sampled[:n])
+                row[:, 1].copy_(num_rejected[:n])
+                width = min(sampled_tokens.shape[1], 32)
+                row[:, 2:2+width].copy_(sampled_tokens[:n, :width])
+                row[:, 34].copy_(tt["step"].expand(n))
+            except Exception as exc:
+                _disable(exc)
+        return post(self, idx_mapping, sampled_tokens, num_sampled, num_rejected, *args, **kw)
+
+    cls.postprocess_sampled = postprocess
+
+
+def _trace_proposals(module):
+    cls = module.CopyDrafter
+    propose = cls.propose
+
+    def proposals(self, idx_mapping, *args, **kw):
+        result = propose(self, idx_mapping, *args, **kw)
+        tt = STATE["t"]
+        n = idx_mapping.shape[0]
+        if tt and STATE["hstep"] and n <= 16 and not STATE["failed"]:
+            try:
+                i = STATE["hstep"] % (EVERY + 1)
+                row = tt["result"][i, :n]
+                row[:, 35:38].copy_(self.chosen[:n, :3])
+                row[:, 38].copy_(self.int_state[idx_mapping.long(), 1])
+                drafts = result[0]
+                row[:, 39:39+drafts.shape[1]].copy_(drafts)
+                row[:, 70].copy_(tt["step"].expand(n))
+            except Exception as exc:
+                _disable(exc)
+        return result
+
+    cls.propose = proposals
+
+
+def _trace_history(tt):
+    # _dump is called at prepare, before this forward. Include the previous
+    # EVERY steps, including the step that was being prepared at the last dump.
+    batch = tt["batch"].cpu()
+    results = tt["result"].cpu()
+    records = []
+    end = STATE["hstep"]
+    for r in list(STATE["ring"])[-EVERY-1:-1]:
+        step = r["step"]
+        n, nr = r["tokens"], len(r["reqs"])
+        if step >= end or "trace_slot" not in r or nr > 16:
+            continue
+        i = r["trace_slot"]
+        data = results[i, :nr].tolist()
+        samples = [v[:2+v[0]] if v[34] == step else None for v in data]
+        proposals = [v[35:70] if v[70] == step else None for v in data]
+        records.append(dict(step=step, reqs=r["reqs"], inputs=batch[i, :n, :3].tolist(),
+                            starts=batch[i, :nr+1, 3].tolist(), samples=samples,
+                            proposals=proposals))
+    _write(dict(kind="history", rank=STATE["rank"], hstep=end, records=records))
 
 
 def _trace_scale(cache, slots, size, offset):
@@ -502,6 +572,8 @@ def _dump():
 
     tt = STATE["t"]
     torch.cuda.synchronize()
+    if TRACE:
+        _trace_history(tt)
     first = tt["first"].cpu().tolist()
     big = tt["big"].cpu().tolist()
     cfirst = tt["cfirst"].cpu().tolist() if "cfirst" in tt else []
@@ -1288,6 +1360,8 @@ if CHECK_TOPK:
 
 if TRACE:
     _chain_target("spark_ds41.tilelang.attention", _trace_attention)
+    _chain_target("vllm.v1.worker.gpu.model_runner", _trace_results)
+    _chain_target("spark_ds41.sampling.copy_drafts", _trace_proposals)
 
 
 class _Finder(importlib.abc.MetaPathFinder):
