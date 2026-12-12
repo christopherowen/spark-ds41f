@@ -31,7 +31,7 @@ def compile_only():
     ]
     for cut in (False, True):
         keys.extend([
-            (inputs.combine_sampled_and_draft_tokens_kernel, inputs.combine_key(WIDTH, 1, cut, i)),
+            (inputs.combine_sampled_and_draft_tokens_kernel, inputs.combine_key(WIDTH, 1, cut, "int64")),
             (rs.verify_shard_kernel, rs.verify_shard_key(i, i, i, 3, WIDTH, cut)),
             (rs.resample_shard_kernel, rs.resample_key(f, i, i, i, 4, cut)),
             (rs.insert_shard_resampled_kernel, (3, "int64", cut)),
