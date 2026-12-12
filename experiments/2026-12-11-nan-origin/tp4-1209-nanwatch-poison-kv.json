@@ -1,0 +1,12 @@
+{
+  "notes": "Debug arm: tp4-1209-nanwatch-cache.json with vLLM's VLLM_KV_CACHE_POISON=1 alone: every newly allocated cache block is filled with 0xFFFFFFFF (block 0 once, by warmup), and none of the watch's buffer fills. Separates a read of unwritten cache slots from an early read of the decode metadata or top-k. Its own TileLang cache, as the poison arm's.",
+  "extends": {
+    "config": "experiments/2026-12-11-nan-origin/tp4-1209-nanwatch-cache.json"
+  },
+  "set": {
+    "environment": {
+      "VLLM_KV_CACHE_POISON": "1",
+      "TILELANG_CACHE_DIR": "/cache/spark-ds41f/jit-poison/tilelang"
+    }
+  }
+}

@@ -68,6 +68,9 @@ finds, where stale values would have passed unseen:
 - the decode schedule's ``Partial`` and ``PartialStats`` at the layers in
   ``SPARK_NANWATCH_POISON_SCRATCH`` (default 20): NaN.
 
+With ``SPARK_NANWATCH_POISON_FRESH=0`` only the null block is filled: newly allocated
+blocks keep a freed block's old records, as in production, so only the buffer fills act.
+
 Each fill runs on its producer's stream just before the producer, never between producer
 and consumer. Not poisoned: q (allocated inside the projection), the positions and slot
 maps the step's builders write, and the synchronous top-k all-gather's receive buffer.
@@ -94,6 +97,9 @@ DEEP = os.environ.get("SPARK_NANWATCH_DEEP") == "1"
 CACHE = os.environ.get("SPARK_NANWATCH_CACHE") == "1"
 CACHE_ROWS = int(os.environ.get("SPARK_NANWATCH_CACHE_ROWS", "65536"))
 POISON = os.environ.get("SPARK_NANWATCH_POISON") == "1"
+# With 0, newly allocated blocks are left as production leaves them (neither zeroed nor
+# poisoned); the null block is still poisoned before every step.
+POISON_FRESH = os.environ.get("SPARK_NANWATCH_POISON_FRESH", "1") != "0"
 # A logical indexed position no row reaches: its page clamps to the page table's last
 # column, which no row shorter than the table's 4,096 pages writes.
 POISON_TOPK = 1 << 30
@@ -212,6 +218,7 @@ def _ensure(device):
                 "kv_cache_poison": os.environ.get("VLLM_KV_CACHE_POISON"),
                 "topk": POISON_TOPK,
                 "scratch_layers": sorted(POISON_SCRATCH_LAYERS),
+                "fresh_blocks": POISON_FRESH,
                 "patched": list(STATE["poison"]),
             } if POISON else None})
     return True
@@ -876,6 +883,21 @@ def _patch_poison_sp(module):
     cls._launch_pynccl_gather = ns["_launch_pynccl_gather"]
 
 
+def _patch_poison_zeroer(module):
+    """``SPARK_NANWATCH_POISON_FRESH=0``: fill only block 0 (the null block), so newly
+    allocated blocks keep their old records as in production."""
+    cls = module.KVBlockZeroer
+    zero = cls.zero_block_ids
+
+    def zero_wrapper(self, block_ids):
+        if list(block_ids) != [0]:
+            _poison_note("fresh blocks left unpoisoned")
+            return None
+        return zero(self, block_ids)
+
+    cls.zero_block_ids = zero_wrapper
+
+
 def _chain_target(name, patch):
     first = TARGETS.get(name)
     if first is None:
@@ -905,6 +927,8 @@ if POISON:
     _chain_target("spark_ds41.model.attention", _patch_poison_attention)
     _chain_target("spark_ds41.tilelang.attention", _patch_poison_tl_attention)
     _chain_target("spark_ds41.model.sp_prefill", _patch_poison_sp)
+    if not POISON_FRESH:
+        _chain_target("vllm.v1.worker.utils", _patch_poison_zeroer)
 
 
 class _Finder(importlib.abc.MetaPathFinder):
