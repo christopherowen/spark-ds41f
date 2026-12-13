@@ -60,7 +60,10 @@ def gate_case(ps, w, n, active, skew, mask, captured):
         n, active, skew, mask, ps["base"], w)
     if n in (2000, 2048, 2560) and active == 96 and not skew:
         allocation(ps, w, ids, rw, q)
-    live = layout["order"] >= 0
+    # Dispatch initializes padding within occupied tiles. Entire unused
+    # tiles have a negative descriptor and no defined order entries.
+    used_tiles = layout["tile_expert"] >= 0
+    live = layout["order"].view(-1, 64)[used_tiles] >= 0
     assert int(live.sum()) == int((ids >= 0).sum())
     used = torch.unique(ids[ids >= 0]).long()
     narrow = w[0][4].to(torch.int32)[used] & 1
