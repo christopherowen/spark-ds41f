@@ -1,0 +1,143 @@
+{
+  "scope": "Bounded downstream deployment qualification; not a full upstream release/quality benchmark suite.",
+  "release_commit": "dd8841721b1d2f1eab130fed662d130ac3878d9c",
+  "hardware": {
+    "nodes": 4,
+    "platform": "NVIDIA DGX Spark / GB10 / aarch64",
+    "kernel": "7.0.0-1027-nvidia-64k",
+    "page_size": 65536,
+    "nvidia_driver": "580.196.07",
+    "secure_boot_enabled": true,
+    "uvm_packing_enabled": true
+  },
+  "memory_saver": {
+    "version": "0.4.1",
+    "revision": "ec1b17a8ac713c6357b8f22983ded8503a524849",
+    "method": "Manually built for the installed NVIDIA source, locally signed per host, enrolled under Secure Boot; target-kernel override only."
+  },
+  "model_revision": "1bae0e1088993b9b82de08f59de5be5a34e42170",
+  "configured_context": 1048576,
+  "tested_prompt_tokens": 80020,
+  "concurrent_short_requests": 32,
+  "completed_tests": {
+    "synthetic_arithmetic": true,
+    "non_thinking_default": true,
+    "streaming_sse_done": true,
+    "forced_function_call": true,
+    "long_context_needle_retrieval": true,
+    "normal_head_boot_automatic_four_rank_recovery": true,
+    "normal_peer_boot_automatic_four_rank_recovery": true,
+    "normal_both_heads_boot_after_mtu_repair": true,
+    "sixteen_source_bound_control_tcp_checks": true,
+    "sixteen_8972_byte_jumbo_checks": true,
+    "stock_kernels_and_original_packaged_uvm_retained": true
+  },
+  "post_repair_inference_traffic": [
+    {
+      "rank": 0,
+      "lanes": [
+        {
+          "lane": 0,
+          "xmit_bytes": 9068770440,
+          "rcv_bytes": 9069029748
+        },
+        {
+          "lane": 1,
+          "xmit_bytes": 9067484008,
+          "rcv_bytes": 9066589840
+        },
+        {
+          "lane": 2,
+          "xmit_bytes": 9068520776,
+          "rcv_bytes": 9067970192
+        },
+        {
+          "lane": 3,
+          "xmit_bytes": 9067203024,
+          "rcv_bytes": 9068171036
+        }
+      ]
+    },
+    {
+      "rank": 1,
+      "lanes": [
+        {
+          "lane": 0,
+          "xmit_bytes": 9067970192,
+          "rcv_bytes": 9068520776
+        },
+        {
+          "lane": 1,
+          "xmit_bytes": 9068171036,
+          "rcv_bytes": 9067203024
+        },
+        {
+          "lane": 2,
+          "xmit_bytes": 9070511680,
+          "rcv_bytes": 9070175860
+        },
+        {
+          "lane": 3,
+          "xmit_bytes": 9070288652,
+          "rcv_bytes": 9071176500
+        }
+      ]
+    },
+    {
+      "rank": 2,
+      "lanes": [
+        {
+          "lane": 0,
+          "xmit_bytes": 9070175860,
+          "rcv_bytes": 9070511676
+        },
+        {
+          "lane": 1,
+          "xmit_bytes": 9071176500,
+          "rcv_bytes": 9070288652
+        },
+        {
+          "lane": 2,
+          "xmit_bytes": 9070619372,
+          "rcv_bytes": 9070700256
+        },
+        {
+          "lane": 3,
+          "xmit_bytes": 9067998588,
+          "rcv_bytes": 9069090228
+        }
+      ]
+    },
+    {
+      "rank": 3,
+      "lanes": [
+        {
+          "lane": 0,
+          "xmit_bytes": 9070700256,
+          "rcv_bytes": 9070619372
+        },
+        {
+          "lane": 1,
+          "xmit_bytes": 9069090228,
+          "rcv_bytes": 9067998588
+        },
+        {
+          "lane": 2,
+          "xmit_bytes": 9069029752,
+          "rcv_bytes": 9068770444
+        },
+        {
+          "lane": 3,
+          "xmit_bytes": 9066589840,
+          "rcv_bytes": 9067484008
+        }
+      ]
+    }
+  ],
+  "limitations": [
+    "No full one-million-token stress test.",
+    "No upstream full quality/determinism or performance benchmark suite.",
+    "No automatic installer/DKMS compatibility claim.",
+    "Unmodified full stock UVM rollback and allocation/copy/BF16/graph checks exercised on the original two heads; complete former-serving-engine restoration not exercised."
+  ]
+}

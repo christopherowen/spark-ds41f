@@ -1,0 +1,1540 @@
+{
+  "scope": "Model-free TP4 switchless ring correctness, two fresh four-rank container groups; no throughput claim.",
+  "upstream_submission_base": "84f5a6092ffbad80125a11b8dd3639eaa3de914f",
+  "release_commit": "dd8841721b1d2f1eab130fed662d130ac3878d9c",
+  "tested_probe_git_blob": "d3ff63f9c6caf13b78adf2f998628cca24712dd7",
+  "hardware": {
+    "nodes": 4,
+    "platform": "NVIDIA DGX Spark / GB10 / aarch64",
+    "kernel": "7.0.0-1027-nvidia-64k",
+    "page_size": 65536,
+    "nvidia_driver": "580.196.07",
+    "secure_boot_enabled": true,
+    "uvm_packing_enabled": true
+  },
+  "image_content_sha256": "6876e83ad7b4b8a1e22f3a485b4cec32c8a6b794fe5ec2d4860ef00f2c15f55c",
+  "groups": [
+    {
+      "group": 1,
+      "ranks": [
+        {
+          "rank": 0,
+          "exit_code": 0,
+          "world_size": 4,
+          "transport": "oneshot-ring4",
+          "passed": true,
+          "checks": [
+            {
+              "dtype": "torch.bfloat16",
+              "elements_per_rank": 8,
+              "eager": true,
+              "graph_replays": 4
+            },
+            {
+              "dtype": "torch.bfloat16",
+              "elements_per_rank": 5120,
+              "eager": true,
+              "graph_replays": 4
+            },
+            {
+              "dtype": "torch.bfloat16",
+              "elements_per_rank": 136,
+              "eager": true,
+              "graph_replays": 4
+            },
+            {
+              "dtype": "torch.bfloat16",
+              "elements_per_rank": 87040,
+              "eager": true,
+              "graph_replays": 4
+            },
+            {
+              "dtype": "torch.bfloat16",
+              "elements_per_rank": 1024,
+              "eager": true,
+              "graph_replays": 4
+            },
+            {
+              "dtype": "torch.bfloat16",
+              "elements_per_rank": 1049600,
+              "eager": true,
+              "graph_replays": 4
+            },
+            {
+              "dtype": "torch.bfloat16",
+              "elements_per_rank": 1048568,
+              "eager": true,
+              "graph_replays": 4
+            },
+            {
+              "dtype": "torch.bfloat16",
+              "elements_per_rank": 1048576,
+              "eager": true,
+              "graph_replays": 4
+            },
+            {
+              "dtype": "torch.bfloat16",
+              "elements_per_rank": 1048584,
+              "eager": true,
+              "graph_replays": 4
+            },
+            {
+              "dtype": "torch.bfloat16",
+              "elements_per_rank": 2097152,
+              "eager": true,
+              "graph_replays": 4
+            },
+            {
+              "dtype": "torch.float32",
+              "elements_per_rank": 4,
+              "eager": true,
+              "graph_replays": 4
+            },
+            {
+              "dtype": "torch.float32",
+              "elements_per_rank": 5120,
+              "eager": true,
+              "graph_replays": 4
+            },
+            {
+              "dtype": "torch.float32",
+              "elements_per_rank": 68,
+              "eager": true,
+              "graph_replays": 4
+            },
+            {
+              "dtype": "torch.float32",
+              "elements_per_rank": 87040,
+              "eager": true,
+              "graph_replays": 4
+            },
+            {
+              "dtype": "torch.float32",
+              "elements_per_rank": 1049600,
+              "eager": true,
+              "graph_replays": 4
+            },
+            {
+              "dtype": "torch.float32",
+              "elements_per_rank": 1024,
+              "eager": true,
+              "graph_replays": 4
+            },
+            {
+              "dtype": "torch.float32",
+              "elements_per_rank": 524284,
+              "eager": true,
+              "graph_replays": 4
+            },
+            {
+              "dtype": "torch.float32",
+              "elements_per_rank": 524288,
+              "eager": true,
+              "graph_replays": 4
+            },
+            {
+              "dtype": "torch.float32",
+              "elements_per_rank": 524292,
+              "eager": true,
+              "graph_replays": 4
+            },
+            {
+              "dtype": "torch.float32",
+              "elements_per_rank": 2097152,
+              "eager": true,
+              "graph_replays": 4
+            }
+          ],
+          "numerical_diagnostics": [
+            {
+              "dtype": "torch.bfloat16",
+              "elements_per_rank": 5120,
+              "mismatched_reference_elements": 0,
+              "max_abs_reference_difference": 0.0
+            },
+            {
+              "dtype": "torch.bfloat16",
+              "elements_per_rank": 30720,
+              "mismatched_reference_elements": 0,
+              "max_abs_reference_difference": 0.0
+            },
+            {
+              "dtype": "torch.bfloat16",
+              "elements_per_rank": 245760,
+              "mismatched_reference_elements": 0,
+              "max_abs_reference_difference": 0.0
+            },
+            {
+              "dtype": "torch.bfloat16",
+              "elements_per_rank": 1048576,
+              "mismatched_reference_elements": 0,
+              "max_abs_reference_difference": 0.0
+            },
+            {
+              "dtype": "torch.float32",
+              "elements_per_rank": 5120,
+              "mismatched_reference_elements": 0,
+              "max_abs_reference_difference": 0.0
+            },
+            {
+              "dtype": "torch.float32",
+              "elements_per_rank": 30720,
+              "mismatched_reference_elements": 0,
+              "max_abs_reference_difference": 0.0
+            },
+            {
+              "dtype": "torch.float32",
+              "elements_per_rank": 245760,
+              "mismatched_reference_elements": 0,
+              "max_abs_reference_difference": 0.0
+            },
+            {
+              "dtype": "torch.float32",
+              "elements_per_rank": 1048576,
+              "mismatched_reference_elements": 0,
+              "max_abs_reference_difference": 0.0
+            }
+          ],
+          "proxy": {
+            "ops_posted": 177,
+            "writes_completed": 1616,
+            "bytes_posted_per_hca": [
+              41294144,
+              41292304,
+              41294144,
+              41292304
+            ]
+          }
+        },
+        {
+          "rank": 1,
+          "exit_code": 0,
+          "world_size": 4,
+          "transport": "oneshot-ring4",
+          "passed": true,
+          "checks": [
+            {
+              "dtype": "torch.bfloat16",
+              "elements_per_rank": 8,
+              "eager": true,
+              "graph_replays": 4
+            },
+            {
+              "dtype": "torch.bfloat16",
+              "elements_per_rank": 5120,
+              "eager": true,
+              "graph_replays": 4
+            },
+            {
+              "dtype": "torch.bfloat16",
+              "elements_per_rank": 136,
+              "eager": true,
+              "graph_replays": 4
+            },
+            {
+              "dtype": "torch.bfloat16",
+              "elements_per_rank": 87040,
+              "eager": true,
+              "graph_replays": 4
+            },
+            {
+              "dtype": "torch.bfloat16",
+              "elements_per_rank": 1024,
+              "eager": true,
+              "graph_replays": 4
+            },
+            {
+              "dtype": "torch.bfloat16",
+              "elements_per_rank": 1049600,
+              "eager": true,
+              "graph_replays": 4
+            },
+            {
+              "dtype": "torch.bfloat16",
+              "elements_per_rank": 1048568,
+              "eager": true,
+              "graph_replays": 4
+            },
+            {
+              "dtype": "torch.bfloat16",
+              "elements_per_rank": 1048576,
+              "eager": true,
+              "graph_replays": 4
+            },
+            {
+              "dtype": "torch.bfloat16",
+              "elements_per_rank": 1048584,
+              "eager": true,
+              "graph_replays": 4
+            },
+            {
+              "dtype": "torch.bfloat16",
+              "elements_per_rank": 2097152,
+              "eager": true,
+              "graph_replays": 4
+            },
+            {
+              "dtype": "torch.float32",
+              "elements_per_rank": 4,
+              "eager": true,
+              "graph_replays": 4
+            },
+            {
+              "dtype": "torch.float32",
+              "elements_per_rank": 5120,
+              "eager": true,
+              "graph_replays": 4
+            },
+            {
+              "dtype": "torch.float32",
+              "elements_per_rank": 68,
+              "eager": true,
+              "graph_replays": 4
+            },
+            {
+              "dtype": "torch.float32",
+              "elements_per_rank": 87040,
+              "eager": true,
+              "graph_replays": 4
+            },
+            {
+              "dtype": "torch.float32",
+              "elements_per_rank": 1049600,
+              "eager": true,
+              "graph_replays": 4
+            },
+            {
+              "dtype": "torch.float32",
+              "elements_per_rank": 1024,
+              "eager": true,
+              "graph_replays": 4
+            },
+            {
+              "dtype": "torch.float32",
+              "elements_per_rank": 524284,
+              "eager": true,
+              "graph_replays": 4
+            },
+            {
+              "dtype": "torch.float32",
+              "elements_per_rank": 524288,
+              "eager": true,
+              "graph_replays": 4
+            },
+            {
+              "dtype": "torch.float32",
+              "elements_per_rank": 524292,
+              "eager": true,
+              "graph_replays": 4
+            },
+            {
+              "dtype": "torch.float32",
+              "elements_per_rank": 2097152,
+              "eager": true,
+              "graph_replays": 4
+            }
+          ],
+          "numerical_diagnostics": [
+            {
+              "dtype": "torch.bfloat16",
+              "elements_per_rank": 5120,
+              "mismatched_reference_elements": 0,
+              "max_abs_reference_difference": 0.0
+            },
+            {
+              "dtype": "torch.bfloat16",
+              "elements_per_rank": 30720,
+              "mismatched_reference_elements": 0,
+              "max_abs_reference_difference": 0.0
+            },
+            {
+              "dtype": "torch.bfloat16",
+              "elements_per_rank": 245760,
+              "mismatched_reference_elements": 0,
+              "max_abs_reference_difference": 0.0
+            },
+            {
+              "dtype": "torch.bfloat16",
+              "elements_per_rank": 1048576,
+              "mismatched_reference_elements": 0,
+              "max_abs_reference_difference": 0.0
+            },
+            {
+              "dtype": "torch.float32",
+              "elements_per_rank": 5120,
+              "mismatched_reference_elements": 0,
+              "max_abs_reference_difference": 0.0
+            },
+            {
+              "dtype": "torch.float32",
+              "elements_per_rank": 30720,
+              "mismatched_reference_elements": 0,
+              "max_abs_reference_difference": 0.0
+            },
+            {
+              "dtype": "torch.float32",
+              "elements_per_rank": 245760,
+              "mismatched_reference_elements": 0,
+              "max_abs_reference_difference": 0.0
+            },
+            {
+              "dtype": "torch.float32",
+              "elements_per_rank": 1048576,
+              "mismatched_reference_elements": 0,
+              "max_abs_reference_difference": 0.0
+            }
+          ],
+          "proxy": {
+            "ops_posted": 177,
+            "writes_completed": 1616,
+            "bytes_posted_per_hca": [
+              41294144,
+              41292304,
+              41294144,
+              41292304
+            ]
+          }
+        },
+        {
+          "rank": 2,
+          "exit_code": 0,
+          "world_size": 4,
+          "transport": "oneshot-ring4",
+          "passed": true,
+          "checks": [
+            {
+              "dtype": "torch.bfloat16",
+              "elements_per_rank": 8,
+              "eager": true,
+              "graph_replays": 4
+            },
+            {
+              "dtype": "torch.bfloat16",
+              "elements_per_rank": 5120,
+              "eager": true,
+              "graph_replays": 4
+            },
+            {
+              "dtype": "torch.bfloat16",
+              "elements_per_rank": 136,
+              "eager": true,
+              "graph_replays": 4
+            },
+            {
+              "dtype": "torch.bfloat16",
+              "elements_per_rank": 87040,
+              "eager": true,
+              "graph_replays": 4
+            },
+            {
+              "dtype": "torch.bfloat16",
+              "elements_per_rank": 1024,
+              "eager": true,
+              "graph_replays": 4
+            },
+            {
+              "dtype": "torch.bfloat16",
+              "elements_per_rank": 1049600,
+              "eager": true,
+              "graph_replays": 4
+            },
+            {
+              "dtype": "torch.bfloat16",
+              "elements_per_rank": 1048568,
+              "eager": true,
+              "graph_replays": 4
+            },
+            {
+              "dtype": "torch.bfloat16",
+              "elements_per_rank": 1048576,
+              "eager": true,
+              "graph_replays": 4
+            },
+            {
+              "dtype": "torch.bfloat16",
+              "elements_per_rank": 1048584,
+              "eager": true,
+              "graph_replays": 4
+            },
+            {
+              "dtype": "torch.bfloat16",
+              "elements_per_rank": 2097152,
+              "eager": true,
+              "graph_replays": 4
+            },
+            {
+              "dtype": "torch.float32",
+              "elements_per_rank": 4,
+              "eager": true,
+              "graph_replays": 4
+            },
+            {
+              "dtype": "torch.float32",
+              "elements_per_rank": 5120,
+              "eager": true,
+              "graph_replays": 4
+            },
+            {
+              "dtype": "torch.float32",
+              "elements_per_rank": 68,
+              "eager": true,
+              "graph_replays": 4
+            },
+            {
+              "dtype": "torch.float32",
+              "elements_per_rank": 87040,
+              "eager": true,
+              "graph_replays": 4
+            },
+            {
+              "dtype": "torch.float32",
+              "elements_per_rank": 1049600,
+              "eager": true,
+              "graph_replays": 4
+            },
+            {
+              "dtype": "torch.float32",
+              "elements_per_rank": 1024,
+              "eager": true,
+              "graph_replays": 4
+            },
+            {
+              "dtype": "torch.float32",
+              "elements_per_rank": 524284,
+              "eager": true,
+              "graph_replays": 4
+            },
+            {
+              "dtype": "torch.float32",
+              "elements_per_rank": 524288,
+              "eager": true,
+              "graph_replays": 4
+            },
+            {
+              "dtype": "torch.float32",
+              "elements_per_rank": 524292,
+              "eager": true,
+              "graph_replays": 4
+            },
+            {
+              "dtype": "torch.float32",
+              "elements_per_rank": 2097152,
+              "eager": true,
+              "graph_replays": 4
+            }
+          ],
+          "numerical_diagnostics": [
+            {
+              "dtype": "torch.bfloat16",
+              "elements_per_rank": 5120,
+              "mismatched_reference_elements": 0,
+              "max_abs_reference_difference": 0.0
+            },
+            {
+              "dtype": "torch.bfloat16",
+              "elements_per_rank": 30720,
+              "mismatched_reference_elements": 0,
+              "max_abs_reference_difference": 0.0
+            },
+            {
+              "dtype": "torch.bfloat16",
+              "elements_per_rank": 245760,
+              "mismatched_reference_elements": 0,
+              "max_abs_reference_difference": 0.0
+            },
+            {
+              "dtype": "torch.bfloat16",
+              "elements_per_rank": 1048576,
+              "mismatched_reference_elements": 0,
+              "max_abs_reference_difference": 0.0
+            },
+            {
+              "dtype": "torch.float32",
+              "elements_per_rank": 5120,
+              "mismatched_reference_elements": 0,
+              "max_abs_reference_difference": 0.0
+            },
+            {
+              "dtype": "torch.float32",
+              "elements_per_rank": 30720,
+              "mismatched_reference_elements": 0,
+              "max_abs_reference_difference": 0.0
+            },
+            {
+              "dtype": "torch.float32",
+              "elements_per_rank": 245760,
+              "mismatched_reference_elements": 0,
+              "max_abs_reference_difference": 0.0
+            },
+            {
+              "dtype": "torch.float32",
+              "elements_per_rank": 1048576,
+              "mismatched_reference_elements": 0,
+              "max_abs_reference_difference": 0.0
+            }
+          ],
+          "proxy": {
+            "ops_posted": 177,
+            "writes_completed": 1616,
+            "bytes_posted_per_hca": [
+              41294144,
+              41292304,
+              41294144,
+              41292304
+            ]
+          }
+        },
+        {
+          "rank": 3,
+          "exit_code": 0,
+          "world_size": 4,
+          "transport": "oneshot-ring4",
+          "passed": true,
+          "checks": [
+            {
+              "dtype": "torch.bfloat16",
+              "elements_per_rank": 8,
+              "eager": true,
+              "graph_replays": 4
+            },
+            {
+              "dtype": "torch.bfloat16",
+              "elements_per_rank": 5120,
+              "eager": true,
+              "graph_replays": 4
+            },
+            {
+              "dtype": "torch.bfloat16",
+              "elements_per_rank": 136,
+              "eager": true,
+              "graph_replays": 4
+            },
+            {
+              "dtype": "torch.bfloat16",
+              "elements_per_rank": 87040,
+              "eager": true,
+              "graph_replays": 4
+            },
+            {
+              "dtype": "torch.bfloat16",
+              "elements_per_rank": 1024,
+              "eager": true,
+              "graph_replays": 4
+            },
+            {
+              "dtype": "torch.bfloat16",
+              "elements_per_rank": 1049600,
+              "eager": true,
+              "graph_replays": 4
+            },
+            {
+              "dtype": "torch.bfloat16",
+              "elements_per_rank": 1048568,
+              "eager": true,
+              "graph_replays": 4
+            },
+            {
+              "dtype": "torch.bfloat16",
+              "elements_per_rank": 1048576,
+              "eager": true,
+              "graph_replays": 4
+            },
+            {
+              "dtype": "torch.bfloat16",
+              "elements_per_rank": 1048584,
+              "eager": true,
+              "graph_replays": 4
+            },
+            {
+              "dtype": "torch.bfloat16",
+              "elements_per_rank": 2097152,
+              "eager": true,
+              "graph_replays": 4
+            },
+            {
+              "dtype": "torch.float32",
+              "elements_per_rank": 4,
+              "eager": true,
+              "graph_replays": 4
+            },
+            {
+              "dtype": "torch.float32",
+              "elements_per_rank": 5120,
+              "eager": true,
+              "graph_replays": 4
+            },
+            {
+              "dtype": "torch.float32",
+              "elements_per_rank": 68,
+              "eager": true,
+              "graph_replays": 4
+            },
+            {
+              "dtype": "torch.float32",
+              "elements_per_rank": 87040,
+              "eager": true,
+              "graph_replays": 4
+            },
+            {
+              "dtype": "torch.float32",
+              "elements_per_rank": 1049600,
+              "eager": true,
+              "graph_replays": 4
+            },
+            {
+              "dtype": "torch.float32",
+              "elements_per_rank": 1024,
+              "eager": true,
+              "graph_replays": 4
+            },
+            {
+              "dtype": "torch.float32",
+              "elements_per_rank": 524284,
+              "eager": true,
+              "graph_replays": 4
+            },
+            {
+              "dtype": "torch.float32",
+              "elements_per_rank": 524288,
+              "eager": true,
+              "graph_replays": 4
+            },
+            {
+              "dtype": "torch.float32",
+              "elements_per_rank": 524292,
+              "eager": true,
+              "graph_replays": 4
+            },
+            {
+              "dtype": "torch.float32",
+              "elements_per_rank": 2097152,
+              "eager": true,
+              "graph_replays": 4
+            }
+          ],
+          "numerical_diagnostics": [
+            {
+              "dtype": "torch.bfloat16",
+              "elements_per_rank": 5120,
+              "mismatched_reference_elements": 0,
+              "max_abs_reference_difference": 0.0
+            },
+            {
+              "dtype": "torch.bfloat16",
+              "elements_per_rank": 30720,
+              "mismatched_reference_elements": 0,
+              "max_abs_reference_difference": 0.0
+            },
+            {
+              "dtype": "torch.bfloat16",
+              "elements_per_rank": 245760,
+              "mismatched_reference_elements": 0,
+              "max_abs_reference_difference": 0.0
+            },
+            {
+              "dtype": "torch.bfloat16",
+              "elements_per_rank": 1048576,
+              "mismatched_reference_elements": 0,
+              "max_abs_reference_difference": 0.0
+            },
+            {
+              "dtype": "torch.float32",
+              "elements_per_rank": 5120,
+              "mismatched_reference_elements": 0,
+              "max_abs_reference_difference": 0.0
+            },
+            {
+              "dtype": "torch.float32",
+              "elements_per_rank": 30720,
+              "mismatched_reference_elements": 0,
+              "max_abs_reference_difference": 0.0
+            },
+            {
+              "dtype": "torch.float32",
+              "elements_per_rank": 245760,
+              "mismatched_reference_elements": 0,
+              "max_abs_reference_difference": 0.0
+            },
+            {
+              "dtype": "torch.float32",
+              "elements_per_rank": 1048576,
+              "mismatched_reference_elements": 0,
+              "max_abs_reference_difference": 0.0
+            }
+          ],
+          "proxy": {
+            "ops_posted": 177,
+            "writes_completed": 1616,
+            "bytes_posted_per_hca": [
+              41294144,
+              41292304,
+              41294144,
+              41292304
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "group": 2,
+      "ranks": [
+        {
+          "rank": 0,
+          "exit_code": 0,
+          "world_size": 4,
+          "transport": "oneshot-ring4",
+          "passed": true,
+          "checks": [
+            {
+              "dtype": "torch.bfloat16",
+              "elements_per_rank": 8,
+              "eager": true,
+              "graph_replays": 4
+            },
+            {
+              "dtype": "torch.bfloat16",
+              "elements_per_rank": 5120,
+              "eager": true,
+              "graph_replays": 4
+            },
+            {
+              "dtype": "torch.bfloat16",
+              "elements_per_rank": 136,
+              "eager": true,
+              "graph_replays": 4
+            },
+            {
+              "dtype": "torch.bfloat16",
+              "elements_per_rank": 87040,
+              "eager": true,
+              "graph_replays": 4
+            },
+            {
+              "dtype": "torch.bfloat16",
+              "elements_per_rank": 1024,
+              "eager": true,
+              "graph_replays": 4
+            },
+            {
+              "dtype": "torch.bfloat16",
+              "elements_per_rank": 1049600,
+              "eager": true,
+              "graph_replays": 4
+            },
+            {
+              "dtype": "torch.bfloat16",
+              "elements_per_rank": 1048568,
+              "eager": true,
+              "graph_replays": 4
+            },
+            {
+              "dtype": "torch.bfloat16",
+              "elements_per_rank": 1048576,
+              "eager": true,
+              "graph_replays": 4
+            },
+            {
+              "dtype": "torch.bfloat16",
+              "elements_per_rank": 1048584,
+              "eager": true,
+              "graph_replays": 4
+            },
+            {
+              "dtype": "torch.bfloat16",
+              "elements_per_rank": 2097152,
+              "eager": true,
+              "graph_replays": 4
+            },
+            {
+              "dtype": "torch.float32",
+              "elements_per_rank": 4,
+              "eager": true,
+              "graph_replays": 4
+            },
+            {
+              "dtype": "torch.float32",
+              "elements_per_rank": 5120,
+              "eager": true,
+              "graph_replays": 4
+            },
+            {
+              "dtype": "torch.float32",
+              "elements_per_rank": 68,
+              "eager": true,
+              "graph_replays": 4
+            },
+            {
+              "dtype": "torch.float32",
+              "elements_per_rank": 87040,
+              "eager": true,
+              "graph_replays": 4
+            },
+            {
+              "dtype": "torch.float32",
+              "elements_per_rank": 1049600,
+              "eager": true,
+              "graph_replays": 4
+            },
+            {
+              "dtype": "torch.float32",
+              "elements_per_rank": 1024,
+              "eager": true,
+              "graph_replays": 4
+            },
+            {
+              "dtype": "torch.float32",
+              "elements_per_rank": 524284,
+              "eager": true,
+              "graph_replays": 4
+            },
+            {
+              "dtype": "torch.float32",
+              "elements_per_rank": 524288,
+              "eager": true,
+              "graph_replays": 4
+            },
+            {
+              "dtype": "torch.float32",
+              "elements_per_rank": 524292,
+              "eager": true,
+              "graph_replays": 4
+            },
+            {
+              "dtype": "torch.float32",
+              "elements_per_rank": 2097152,
+              "eager": true,
+              "graph_replays": 4
+            }
+          ],
+          "numerical_diagnostics": [
+            {
+              "dtype": "torch.bfloat16",
+              "elements_per_rank": 5120,
+              "mismatched_reference_elements": 0,
+              "max_abs_reference_difference": 0.0
+            },
+            {
+              "dtype": "torch.bfloat16",
+              "elements_per_rank": 30720,
+              "mismatched_reference_elements": 0,
+              "max_abs_reference_difference": 0.0
+            },
+            {
+              "dtype": "torch.bfloat16",
+              "elements_per_rank": 245760,
+              "mismatched_reference_elements": 0,
+              "max_abs_reference_difference": 0.0
+            },
+            {
+              "dtype": "torch.bfloat16",
+              "elements_per_rank": 1048576,
+              "mismatched_reference_elements": 0,
+              "max_abs_reference_difference": 0.0
+            },
+            {
+              "dtype": "torch.float32",
+              "elements_per_rank": 5120,
+              "mismatched_reference_elements": 0,
+              "max_abs_reference_difference": 0.0
+            },
+            {
+              "dtype": "torch.float32",
+              "elements_per_rank": 30720,
+              "mismatched_reference_elements": 0,
+              "max_abs_reference_difference": 0.0
+            },
+            {
+              "dtype": "torch.float32",
+              "elements_per_rank": 245760,
+              "mismatched_reference_elements": 0,
+              "max_abs_reference_difference": 0.0
+            },
+            {
+              "dtype": "torch.float32",
+              "elements_per_rank": 1048576,
+              "mismatched_reference_elements": 0,
+              "max_abs_reference_difference": 0.0
+            }
+          ],
+          "proxy": {
+            "ops_posted": 177,
+            "writes_completed": 1616,
+            "bytes_posted_per_hca": [
+              41294144,
+              41292304,
+              41294144,
+              41292304
+            ]
+          }
+        },
+        {
+          "rank": 1,
+          "exit_code": 0,
+          "world_size": 4,
+          "transport": "oneshot-ring4",
+          "passed": true,
+          "checks": [
+            {
+              "dtype": "torch.bfloat16",
+              "elements_per_rank": 8,
+              "eager": true,
+              "graph_replays": 4
+            },
+            {
+              "dtype": "torch.bfloat16",
+              "elements_per_rank": 5120,
+              "eager": true,
+              "graph_replays": 4
+            },
+            {
+              "dtype": "torch.bfloat16",
+              "elements_per_rank": 136,
+              "eager": true,
+              "graph_replays": 4
+            },
+            {
+              "dtype": "torch.bfloat16",
+              "elements_per_rank": 87040,
+              "eager": true,
+              "graph_replays": 4
+            },
+            {
+              "dtype": "torch.bfloat16",
+              "elements_per_rank": 1024,
+              "eager": true,
+              "graph_replays": 4
+            },
+            {
+              "dtype": "torch.bfloat16",
+              "elements_per_rank": 1049600,
+              "eager": true,
+              "graph_replays": 4
+            },
+            {
+              "dtype": "torch.bfloat16",
+              "elements_per_rank": 1048568,
+              "eager": true,
+              "graph_replays": 4
+            },
+            {
+              "dtype": "torch.bfloat16",
+              "elements_per_rank": 1048576,
+              "eager": true,
+              "graph_replays": 4
+            },
+            {
+              "dtype": "torch.bfloat16",
+              "elements_per_rank": 1048584,
+              "eager": true,
+              "graph_replays": 4
+            },
+            {
+              "dtype": "torch.bfloat16",
+              "elements_per_rank": 2097152,
+              "eager": true,
+              "graph_replays": 4
+            },
+            {
+              "dtype": "torch.float32",
+              "elements_per_rank": 4,
+              "eager": true,
+              "graph_replays": 4
+            },
+            {
+              "dtype": "torch.float32",
+              "elements_per_rank": 5120,
+              "eager": true,
+              "graph_replays": 4
+            },
+            {
+              "dtype": "torch.float32",
+              "elements_per_rank": 68,
+              "eager": true,
+              "graph_replays": 4
+            },
+            {
+              "dtype": "torch.float32",
+              "elements_per_rank": 87040,
+              "eager": true,
+              "graph_replays": 4
+            },
+            {
+              "dtype": "torch.float32",
+              "elements_per_rank": 1049600,
+              "eager": true,
+              "graph_replays": 4
+            },
+            {
+              "dtype": "torch.float32",
+              "elements_per_rank": 1024,
+              "eager": true,
+              "graph_replays": 4
+            },
+            {
+              "dtype": "torch.float32",
+              "elements_per_rank": 524284,
+              "eager": true,
+              "graph_replays": 4
+            },
+            {
+              "dtype": "torch.float32",
+              "elements_per_rank": 524288,
+              "eager": true,
+              "graph_replays": 4
+            },
+            {
+              "dtype": "torch.float32",
+              "elements_per_rank": 524292,
+              "eager": true,
+              "graph_replays": 4
+            },
+            {
+              "dtype": "torch.float32",
+              "elements_per_rank": 2097152,
+              "eager": true,
+              "graph_replays": 4
+            }
+          ],
+          "numerical_diagnostics": [
+            {
+              "dtype": "torch.bfloat16",
+              "elements_per_rank": 5120,
+              "mismatched_reference_elements": 0,
+              "max_abs_reference_difference": 0.0
+            },
+            {
+              "dtype": "torch.bfloat16",
+              "elements_per_rank": 30720,
+              "mismatched_reference_elements": 0,
+              "max_abs_reference_difference": 0.0
+            },
+            {
+              "dtype": "torch.bfloat16",
+              "elements_per_rank": 245760,
+              "mismatched_reference_elements": 0,
+              "max_abs_reference_difference": 0.0
+            },
+            {
+              "dtype": "torch.bfloat16",
+              "elements_per_rank": 1048576,
+              "mismatched_reference_elements": 0,
+              "max_abs_reference_difference": 0.0
+            },
+            {
+              "dtype": "torch.float32",
+              "elements_per_rank": 5120,
+              "mismatched_reference_elements": 0,
+              "max_abs_reference_difference": 0.0
+            },
+            {
+              "dtype": "torch.float32",
+              "elements_per_rank": 30720,
+              "mismatched_reference_elements": 0,
+              "max_abs_reference_difference": 0.0
+            },
+            {
+              "dtype": "torch.float32",
+              "elements_per_rank": 245760,
+              "mismatched_reference_elements": 0,
+              "max_abs_reference_difference": 0.0
+            },
+            {
+              "dtype": "torch.float32",
+              "elements_per_rank": 1048576,
+              "mismatched_reference_elements": 0,
+              "max_abs_reference_difference": 0.0
+            }
+          ],
+          "proxy": {
+            "ops_posted": 177,
+            "writes_completed": 1616,
+            "bytes_posted_per_hca": [
+              41294144,
+              41292304,
+              41294144,
+              41292304
+            ]
+          }
+        },
+        {
+          "rank": 2,
+          "exit_code": 0,
+          "world_size": 4,
+          "transport": "oneshot-ring4",
+          "passed": true,
+          "checks": [
+            {
+              "dtype": "torch.bfloat16",
+              "elements_per_rank": 8,
+              "eager": true,
+              "graph_replays": 4
+            },
+            {
+              "dtype": "torch.bfloat16",
+              "elements_per_rank": 5120,
+              "eager": true,
+              "graph_replays": 4
+            },
+            {
+              "dtype": "torch.bfloat16",
+              "elements_per_rank": 136,
+              "eager": true,
+              "graph_replays": 4
+            },
+            {
+              "dtype": "torch.bfloat16",
+              "elements_per_rank": 87040,
+              "eager": true,
+              "graph_replays": 4
+            },
+            {
+              "dtype": "torch.bfloat16",
+              "elements_per_rank": 1024,
+              "eager": true,
+              "graph_replays": 4
+            },
+            {
+              "dtype": "torch.bfloat16",
+              "elements_per_rank": 1049600,
+              "eager": true,
+              "graph_replays": 4
+            },
+            {
+              "dtype": "torch.bfloat16",
+              "elements_per_rank": 1048568,
+              "eager": true,
+              "graph_replays": 4
+            },
+            {
+              "dtype": "torch.bfloat16",
+              "elements_per_rank": 1048576,
+              "eager": true,
+              "graph_replays": 4
+            },
+            {
+              "dtype": "torch.bfloat16",
+              "elements_per_rank": 1048584,
+              "eager": true,
+              "graph_replays": 4
+            },
+            {
+              "dtype": "torch.bfloat16",
+              "elements_per_rank": 2097152,
+              "eager": true,
+              "graph_replays": 4
+            },
+            {
+              "dtype": "torch.float32",
+              "elements_per_rank": 4,
+              "eager": true,
+              "graph_replays": 4
+            },
+            {
+              "dtype": "torch.float32",
+              "elements_per_rank": 5120,
+              "eager": true,
+              "graph_replays": 4
+            },
+            {
+              "dtype": "torch.float32",
+              "elements_per_rank": 68,
+              "eager": true,
+              "graph_replays": 4
+            },
+            {
+              "dtype": "torch.float32",
+              "elements_per_rank": 87040,
+              "eager": true,
+              "graph_replays": 4
+            },
+            {
+              "dtype": "torch.float32",
+              "elements_per_rank": 1049600,
+              "eager": true,
+              "graph_replays": 4
+            },
+            {
+              "dtype": "torch.float32",
+              "elements_per_rank": 1024,
+              "eager": true,
+              "graph_replays": 4
+            },
+            {
+              "dtype": "torch.float32",
+              "elements_per_rank": 524284,
+              "eager": true,
+              "graph_replays": 4
+            },
+            {
+              "dtype": "torch.float32",
+              "elements_per_rank": 524288,
+              "eager": true,
+              "graph_replays": 4
+            },
+            {
+              "dtype": "torch.float32",
+              "elements_per_rank": 524292,
+              "eager": true,
+              "graph_replays": 4
+            },
+            {
+              "dtype": "torch.float32",
+              "elements_per_rank": 2097152,
+              "eager": true,
+              "graph_replays": 4
+            }
+          ],
+          "numerical_diagnostics": [
+            {
+              "dtype": "torch.bfloat16",
+              "elements_per_rank": 5120,
+              "mismatched_reference_elements": 0,
+              "max_abs_reference_difference": 0.0
+            },
+            {
+              "dtype": "torch.bfloat16",
+              "elements_per_rank": 30720,
+              "mismatched_reference_elements": 0,
+              "max_abs_reference_difference": 0.0
+            },
+            {
+              "dtype": "torch.bfloat16",
+              "elements_per_rank": 245760,
+              "mismatched_reference_elements": 0,
+              "max_abs_reference_difference": 0.0
+            },
+            {
+              "dtype": "torch.bfloat16",
+              "elements_per_rank": 1048576,
+              "mismatched_reference_elements": 0,
+              "max_abs_reference_difference": 0.0
+            },
+            {
+              "dtype": "torch.float32",
+              "elements_per_rank": 5120,
+              "mismatched_reference_elements": 0,
+              "max_abs_reference_difference": 0.0
+            },
+            {
+              "dtype": "torch.float32",
+              "elements_per_rank": 30720,
+              "mismatched_reference_elements": 0,
+              "max_abs_reference_difference": 0.0
+            },
+            {
+              "dtype": "torch.float32",
+              "elements_per_rank": 245760,
+              "mismatched_reference_elements": 0,
+              "max_abs_reference_difference": 0.0
+            },
+            {
+              "dtype": "torch.float32",
+              "elements_per_rank": 1048576,
+              "mismatched_reference_elements": 0,
+              "max_abs_reference_difference": 0.0
+            }
+          ],
+          "proxy": {
+            "ops_posted": 177,
+            "writes_completed": 1616,
+            "bytes_posted_per_hca": [
+              41294144,
+              41292304,
+              41294144,
+              41292304
+            ]
+          }
+        },
+        {
+          "rank": 3,
+          "exit_code": 0,
+          "world_size": 4,
+          "transport": "oneshot-ring4",
+          "passed": true,
+          "checks": [
+            {
+              "dtype": "torch.bfloat16",
+              "elements_per_rank": 8,
+              "eager": true,
+              "graph_replays": 4
+            },
+            {
+              "dtype": "torch.bfloat16",
+              "elements_per_rank": 5120,
+              "eager": true,
+              "graph_replays": 4
+            },
+            {
+              "dtype": "torch.bfloat16",
+              "elements_per_rank": 136,
+              "eager": true,
+              "graph_replays": 4
+            },
+            {
+              "dtype": "torch.bfloat16",
+              "elements_per_rank": 87040,
+              "eager": true,
+              "graph_replays": 4
+            },
+            {
+              "dtype": "torch.bfloat16",
+              "elements_per_rank": 1024,
+              "eager": true,
+              "graph_replays": 4
+            },
+            {
+              "dtype": "torch.bfloat16",
+              "elements_per_rank": 1049600,
+              "eager": true,
+              "graph_replays": 4
+            },
+            {
+              "dtype": "torch.bfloat16",
+              "elements_per_rank": 1048568,
+              "eager": true,
+              "graph_replays": 4
+            },
+            {
+              "dtype": "torch.bfloat16",
+              "elements_per_rank": 1048576,
+              "eager": true,
+              "graph_replays": 4
+            },
+            {
+              "dtype": "torch.bfloat16",
+              "elements_per_rank": 1048584,
+              "eager": true,
+              "graph_replays": 4
+            },
+            {
+              "dtype": "torch.bfloat16",
+              "elements_per_rank": 2097152,
+              "eager": true,
+              "graph_replays": 4
+            },
+            {
+              "dtype": "torch.float32",
+              "elements_per_rank": 4,
+              "eager": true,
+              "graph_replays": 4
+            },
+            {
+              "dtype": "torch.float32",
+              "elements_per_rank": 5120,
+              "eager": true,
+              "graph_replays": 4
+            },
+            {
+              "dtype": "torch.float32",
+              "elements_per_rank": 68,
+              "eager": true,
+              "graph_replays": 4
+            },
+            {
+              "dtype": "torch.float32",
+              "elements_per_rank": 87040,
+              "eager": true,
+              "graph_replays": 4
+            },
+            {
+              "dtype": "torch.float32",
+              "elements_per_rank": 1049600,
+              "eager": true,
+              "graph_replays": 4
+            },
+            {
+              "dtype": "torch.float32",
+              "elements_per_rank": 1024,
+              "eager": true,
+              "graph_replays": 4
+            },
+            {
+              "dtype": "torch.float32",
+              "elements_per_rank": 524284,
+              "eager": true,
+              "graph_replays": 4
+            },
+            {
+              "dtype": "torch.float32",
+              "elements_per_rank": 524288,
+              "eager": true,
+              "graph_replays": 4
+            },
+            {
+              "dtype": "torch.float32",
+              "elements_per_rank": 524292,
+              "eager": true,
+              "graph_replays": 4
+            },
+            {
+              "dtype": "torch.float32",
+              "elements_per_rank": 2097152,
+              "eager": true,
+              "graph_replays": 4
+            }
+          ],
+          "numerical_diagnostics": [
+            {
+              "dtype": "torch.bfloat16",
+              "elements_per_rank": 5120,
+              "mismatched_reference_elements": 0,
+              "max_abs_reference_difference": 0.0
+            },
+            {
+              "dtype": "torch.bfloat16",
+              "elements_per_rank": 30720,
+              "mismatched_reference_elements": 0,
+              "max_abs_reference_difference": 0.0
+            },
+            {
+              "dtype": "torch.bfloat16",
+              "elements_per_rank": 245760,
+              "mismatched_reference_elements": 0,
+              "max_abs_reference_difference": 0.0
+            },
+            {
+              "dtype": "torch.bfloat16",
+              "elements_per_rank": 1048576,
+              "mismatched_reference_elements": 0,
+              "max_abs_reference_difference": 0.0
+            },
+            {
+              "dtype": "torch.float32",
+              "elements_per_rank": 5120,
+              "mismatched_reference_elements": 0,
+              "max_abs_reference_difference": 0.0
+            },
+            {
+              "dtype": "torch.float32",
+              "elements_per_rank": 30720,
+              "mismatched_reference_elements": 0,
+              "max_abs_reference_difference": 0.0
+            },
+            {
+              "dtype": "torch.float32",
+              "elements_per_rank": 245760,
+              "mismatched_reference_elements": 0,
+              "max_abs_reference_difference": 0.0
+            },
+            {
+              "dtype": "torch.float32",
+              "elements_per_rank": 1048576,
+              "mismatched_reference_elements": 0,
+              "max_abs_reference_difference": 0.0
+            }
+          ],
+          "proxy": {
+            "ops_posted": 177,
+            "writes_completed": 1616,
+            "bytes_posted_per_hca": [
+              41294144,
+              41292304,
+              41294144,
+              41292304
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}
