@@ -49,26 +49,17 @@ def exponent_check():
 
 
 def staging_check():
-    # 40 K tiles, two stages. Prologue issues 0. Step j issues j+1
-    # before consuming j. Verify the double buffer at every step.
-    for row in (-1, 0, 1999, 2000, 2047, 16383):
-        slots = [None, None]
-        pending = []
-        def issue(k):
-            if k % 4 == 0:
-                assert (max(row, 0) * 40 + k) * 4 % 16 == 0
-                pending.append((k, [None if row < 0 else row*40 + k + j for j in range(4)]))
-        issue(0)
-        for k in range(40):
-            if k < 39:
-                issue(k+1)
-            if k % 4 == 0:
-                step, data = pending.pop(0)
-                assert step == k
-                slots[k//4 % 2] = data
-            assert slots[k//4 % 2][k%4] == (None if row < 0 else row*40 + k)
-        assert not pending
-    print("aligned 16-byte source spans and two-stage lifetime passed")
+    for stages in (2, 3, 4):
+        for row in (-1, 0, 1999, 2000, 2047, 16383):
+            slots = [None, None]
+            for k in range(40 + stages - 1):
+                if k < 40 and k % 4 == 0:
+                    assert (max(row, 0) * 40 + k) * 4 % 16 == 0
+                    slots[k//4 % 2] = [None if row < 0 else row*40 + k + j for j in range(4)]
+                active = k - (stages - 1)
+                if active >= 0:
+                    assert slots[active//4 % 2][active%4] == (None if row < 0 else row*40 + active)
+    print("aligned 16-byte source spans and 2/3/4-stage lifetimes passed")
 
 
 def replace_once(s, before, after):
@@ -77,25 +68,28 @@ def replace_once(s, before, after):
 
 
 def change_gate(source, *, redux, pack):
-    if redux:
-        left = source.index("    float amax = fabsf(val);", source.index("_FUSED_SWIGLU_EPILOGUE_HEADER ="))
+    if not redux:
+        left = source.index("    // The UE8M0 scale map", source.index("_FUSED_SWIGLU_EPILOGUE_HEADER ="))
         right = source.index("    if (lane == 0)", left)
-        assert source[left:right].count("__shfl_xor_sync") == 1
-        source = source[:left] + """    const float sf = fmaxf(fabsf(val), 0x1.a36e2eb1c432dp-14f) * 0x1.24924ap-9f;
+        assert source[left:right].count("__reduce_max_sync") == 1
+        source = source[:left] + """    float amax = fabsf(val);
+    #pragma unroll
+    for (int shfl_s = 0; shfl_s < 5; ++shfl_s) {
+      amax = fmaxf(amax, __shfl_xor_sync(0xffffffffu, amax, 1 << shfl_s, 32));
+    }
+    const float sf = fmaxf(amax, 0x1.a36e2eb1c432dp-14f) * 0x1.24924ap-9f;
     const unsigned int bits = __float_as_uint(sf);
-    const unsigned int biased_exp = __reduce_max_sync(
-        0xffffffffu, ((bits - 1u) >> 23) + 1u);
+    const unsigned int biased_exp = ((bits - 1u) >> 23) + 1u;
 """ + source[right:]
     if pack:
-        # Only generate the tall gate. Keep the 40 ordered MMA steps and
-        # the same unpacked scale input seen by each one.
+        # Keep the ordered MMA steps and the same unpacked scale input seen by each.
         assert source.count("a_row, sfa_row,") == 10
         source = source.replace("a_row, sfa_row,", "a_row, sfa_row, scale_pack,")
         source = replace_once(source, "            sfa_row = T.alloc_local((sfa_copies,), T.int32)",
                               """            sfa_row = T.alloc_local((sfa_copies,), T.int32)
             scale_pack = T.alloc_shared((2, block_M, 4), T.uint32)""")
         source = replace_once(source, "    a_rows = tokens if gather else tiles * block_M",
-                              """    assert gather and fuse_swiglu and (K, block_M, num_stages, threads) == (5120, 128, 2, 256)
+                              """    assert gather and fuse_swiglu and K % 512 == 0 and block_M <= threads and 2 <= num_stages <= 4
     a_rows = tokens if gather else tiles * block_M""")
         left = source.index("        # One scale word per row covers")
         right = source.index("        # Commit this stage's", left)
@@ -123,7 +117,7 @@ ARMS = {"base": (False, False), "redux": (True, False),
 
 def stage(folder, moe, name):
     redux, pack = ARMS[name]
-    if name == "base":
+    if name == "redux":
         return moe._grouped_fp8_fp4_gemm
     path = folder / ("gate_" + name + ".py")
     path.write_text(change_gate(Path(moe.__file__).read_text(), redux=redux, pack=pack))
@@ -186,20 +180,34 @@ def run():
     target = tvm.target.Target({"kind": "cuda", "arch": "sm_121a"})
     p = plan(16384)
     assert p._joint and p._wave and p.tile_height(2000) == 128
-    _, args, opts = p.kernels()["tall_gate_up"]
-    assert args == (1152, 5120, 6, True, 128) and opts["num_stages"] == 2 and opts["threads"] == 256
+    trials = [(p, "tall_gate_up"), (p, "mid_gate_up"), (p, "late_gate_up"),
+              (plan(16384, 768), "prefill_gate_up")]
     with tempfile.TemporaryDirectory() as d:
         folder = Path(d)
-        for name in ARMS:
-            fn = stage(folder, moe, name)
-            with target, tvm.transform.PassContext(opt_level=3, config=fn.pass_configs):
-                result = tilelang.lower(fn.get_tir(*args, **opts), target=target)
-            code = result.kernel_source
-            call, = [l.strip() for l in str(result.host_mod).splitlines()
-                     if 'T.call_packed("moe_grouped' in l]
-            print("launch", name, call[-196:], flush=True)
-            data = compile_gate(folder, name, code)
-            print("compiled", name, json.dumps(data, sort_keys=True), flush=True)
+        variants = {name: stage(folder, moe, name) for name in ARMS}
+        for config, key in trials:
+            _, args, opts = config.kernels()[key]
+            assert opts["fuse_swiglu"] and args[3]
+            sources = {}
+            for name, fn in variants.items():
+                with target, tvm.transform.PassContext(opt_level=3, config=fn.pass_configs):
+                    result = tilelang.lower(fn.get_tir(*args, **opts), target=target)
+                code = result.kernel_source
+                call, = [l.strip() for l in str(result.host_mod).splitlines()
+                         if 'T.call_packed("moe_grouped' in l]
+                data = compile_gate(folder, name, code)
+                data["smem"] = int(call.rsplit(", ", 1)[1].split(")")[0])
+                data["stage"] = opts["num_stages"]
+                data["width"] = args[0]
+                data["height"] = args[4]
+                data["case"] = name
+                print("compiled", json.dumps(data, sort_keys=True), flush=True)
+                sources[name] = data
+            for old, new in (("base", "redux"), ("pack", "both")):
+                a, b = sources[old], sources[new]
+                assert a["smem"] == b["smem"] and a["QMMA"] == b["QMMA"] > 0
+                assert a["SHFL"] == 5 * b["REDUX"] > 0 and not b["SHFL"]
+                assert all(row["smem"] <= 99 * 1024 for row in (a, b))
 
 
 if __name__ == "__main__":

@@ -941,14 +941,13 @@ __device__ __forceinline__ void __tl_fused_swiglu_epilogue(
     const float act = (val_l / (1.0f + expf(-val_l))) * val_r * Weights[out_row];
     const bfloat16_t x_bf16 = (bfloat16_t)act;
     const float val = (float)x_bf16;
-    float amax = fabsf(val);
-    #pragma unroll
-    for (int shfl_s = 0; shfl_s < 5; ++shfl_s) {
-      amax = fmaxf(amax, __shfl_xor_sync(0xffffffffu, amax, 1 << shfl_s, 32));
-    }
-    const float sf = fmaxf(amax, 0x1.a36e2eb1c432dp-14f) * 0x1.24924ap-9f;
+    // The UE8M0 scale map is monotone on magnitudes. Its positive floor
+    // also maps a NaN to the minimum code, including an all-NaN warp.
+    // Each active warp owns exactly one 32-value scale group per iteration.
+    const float sf = fmaxf(fabsf(val), 0x1.a36e2eb1c432dp-14f) * 0x1.24924ap-9f;
     const unsigned int bits = __float_as_uint(sf);
-    const unsigned int biased_exp = ((bits - 1u) >> 23) + 1u;
+    const unsigned int biased_exp = __reduce_max_sync(
+        0xffffffffu, ((bits - 1u) >> 23) + 1u);
     if (lane == 0) {
       C_sf[out_row * (int64_t)hsf_width + sf_col] = (unsigned char)biased_exp;
       if (c_col + 32 == inter) {
