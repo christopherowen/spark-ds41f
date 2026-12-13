@@ -16,7 +16,14 @@ def case(n, active, skew, mask, p, w, graph):
     local = (n + 3)//world
     sp = types.SimpleNamespace(num_tokens=n, local_rows=local, world_size=world, rank=2,
                                padded_rows=world*local, unreduced=True)
-    sp.exchange_into = lambda send, recv: recv.copy_(send)
+    def loopback(send, recv):
+        # The real exchange omits our own rank. The main stream owns that
+        # slot and may still be writing it while the side stream copies peers.
+        for peer in range(world):
+            if peer != sp.rank:
+                recv[peer].copy_(send[peer])
+
+    sp.exchange_into = loopback
     sp._project_exchange = types.MethodType(sp_prefill.SPRows._project_exchange, sp)
     sp.project_reduce_scatter = types.MethodType(sp_prefill.SPRows.project_reduce_scatter, sp)
     variants = ["base", "bands"]
