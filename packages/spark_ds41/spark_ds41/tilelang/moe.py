@@ -666,12 +666,16 @@ def moe_combine_band(width: int, band: int, hidden: int, block: int):
 
 
 def layout_tiles(rows: int, topk: int, block_M: int, num_experts: int) -> int:
-    """Tiles of the contiguous layout.
+    """Tight capacity for any assignment of at most rows * topk routes.
 
-    Each used tile holds a route, plus at most one partial tile per expert.
+    Each nonempty expert spends one route on its first tile. Every
+    additional tile costs block_M more routes within that expert.
+    The bound increases with the number of active experts, so use the
+    largest possible count, including when some routes are masked.
     """
     routes = rows * topk
-    return min(routes, tilelang.cdiv(routes, block_M) + num_experts)
+    active = min(routes, num_experts)
+    return active + (routes - active) // block_M
 
 
 class MoeDispatchV41Plan:
