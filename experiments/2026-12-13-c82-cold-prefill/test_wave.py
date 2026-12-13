@@ -13,7 +13,15 @@ def check(n, rank, wave):
     assert ("fold_wave" in calls) == wave
     if wave:
         assert calls["fold_wave"][1] == (128, 512, H, 128)
-    assert calls["fold_128"][1] == (128, 1280, H, 128)
+    native = "native" in moe._COLD
+    if native:
+        assert not wave and "stripe_128" not in calls and "fold_128" not in calls
+        fn, args, opts = calls["submit_band"]
+        assert args == (5120, 576, 1, False, 64)
+        assert opts["stripe_width"] == 128 and opts["submit_columns"] == 1280
+    else:
+        assert "submit_band" not in calls
+        assert calls["fold_128"][1] == (128, 1280, H, 128)
 
     # Real strides and bit patterns, including the local slice and all padding.
     local = (n + 3) // 4
@@ -45,8 +53,19 @@ def check(n, rank, wave):
     group = SimpleNamespace(rank=rank, local_rows=local, num_tokens=n, padded_rows=padded,
                             world_size=4, unreduced=True, exchange_into=exchange)
     p.run_routed = lambda *a, **k: (None, {"route_pos": None}, (None,))
-    p.stripe_128 = stripe
-    p.fold_wave = p.fold_128 = fold
+    submits = []
+
+    def submit(_, positions, shared, send, first):
+        submits.append(first)
+        for dest in range(0, columns, 128):
+            stripe(None, first + dest)
+            fold(None, positions, shared, send, first + dest, dest)
+
+    if native:
+        p.submit_band = submit
+    else:
+        p.stripe_128 = stripe
+        p.fold_wave = p.fold_128 = fold
     columns = 512 if wave and n <= 2048 else 1280
     work = p.run(None, SimpleNamespace(shape=(n, 6)), None, None, None, shared=src)
     assert work.columns == columns
@@ -59,6 +78,7 @@ def check(n, rank, wave):
             work, n, padded, (H,), torch.bfloat16, src.device, then=lambda: finished.append(len(seen))
         )
     assert finished == [H // columns] and offsets == list(range(0, H, 128))
+    assert submits == (list(range(0, H, 1280)) if native else [])
     assert torch.equal(out.view(torch.int16), expected)
 
 
@@ -69,4 +89,6 @@ if __name__ == "__main__":
         check(n, i % 4, wave)
     assert "fold_wave" not in plan(1535).kernels()
     assert "fold_wave" not in plan(16384, 768).kernels()
+    assert "submit_band" not in plan(1535).kernels()
+    assert "submit_band" not in plan(16384, 768).kernels()
     print("TP4 transfer widths, stripe order, local and remote data, tail padding passed", wave)

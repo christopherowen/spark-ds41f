@@ -608,6 +608,28 @@ def moe_combine_v41(
     return moe_combine
 
 
+@T.macro
+def _reduce_stripe(Y, Pos, Shared, Send, first, dest, rows, width, block):
+    with T.Kernel(width // block, rows, threads=128) as (bd, row):
+        acc = T.alloc_fragment([block], T.float32)
+        pos = T.alloc_local([6], T.int32)
+        shared_row = T.alloc_fragment([block], T.bfloat16)
+        T.clear(acc)
+        for k in T.unroll(6):
+            pos[k] = Pos[row, k]
+        pdl.chain()
+        for j in T.Parallel(block):
+            shared_row[j] = Shared[row, first + bd * block + j]
+        for k in T.unroll(6):
+            if pos[k] >= 0:
+                for j in T.Parallel(block):
+                    acc[j] = acc[j] + T.cast(Y[pos[k], bd * block + j], T.float32)
+        for j in T.Parallel(block):
+            Send[row, dest + bd * block + j] = T.cast(
+                acc[j] + T.cast(shared_row[j], T.float32), T.bfloat16
+            )
+
+
 @tilelang.jit(
     pass_configs={
         tilelang.PassConfigKey.TL_DISABLE_WARP_SPECIALIZED: True,
@@ -629,24 +651,7 @@ def moe_combine_band(width: int, band: int, hidden: int, block: int):
         first: T.int32,
         dest: T.int32,
     ):
-        with T.Kernel(width // block, rows, threads=128) as (bd, row):
-            acc = T.alloc_fragment([block], T.float32)
-            pos = T.alloc_local([6], T.int32)
-            shared_row = T.alloc_fragment([block], T.bfloat16)
-            T.clear(acc)
-            for k in T.unroll(6):
-                pos[k] = Pos[row, k]
-            pdl.chain()
-            for j in T.Parallel(block):
-                shared_row[j] = Shared[row, first + bd * block + j]
-            for k in T.unroll(6):
-                if pos[k] >= 0:
-                    for j in T.Parallel(block):
-                        acc[j] = acc[j] + T.cast(Y[pos[k], bd * block + j], T.float32)
-            for j in T.Parallel(block):
-                Send[row, dest + bd * block + j] = T.cast(
-                    acc[j] + T.cast(shared_row[j], T.float32), T.bfloat16
-                )
+        _reduce_stripe(Y, Pos, Shared, Send, first, dest, rows, width, block)
 
     return combine_band
 
@@ -979,6 +984,7 @@ def _grouped_fp8_fp4_gemm(
     fuse_swiglu: bool = False,
     swiglu_limit: float | None = None,
     stripe_width: int = 0,
+    submit_columns: int = 0,
     route_output: bool = False,
 ):
     """``C[r] = (A[row(r)] * SFA) @ (B[e] * SFB[e])^T``, ``e`` the expert of row ``r``.
@@ -1668,6 +1674,38 @@ def _grouped_fp8_fp4_gemm(
                 Weights,
             )
 
+    elif submit_columns:
+        # Keep a single 128-column scratch stripe. Lower the loop to
+        # the host, retaining both device launches in stream order.
+        assert (N, K, block_M, block_N, topk, stripe_width) == (5120, 576, 64, 128, 1, 128)
+        assert submit_columns == 1280
+
+        @T.prim_func
+        def moe_grouped_fp8_fp4_gemm(
+            A: T.Tensor((a_rows, K), T.float8_e4m3fn),
+            SFA: T.Tensor((a_rows, sf_words), T.uint32),
+            B: T.Tensor(b_shape, T.float4_e2m1fn),
+            BT: T.Tensor(bt_shape, T.uint8),
+            SFB: sfb_spec,
+            SFB8: sfb8_spec,
+            Narrow: narrow_spec,
+            SFBase: base_spec,
+            Order: T.Tensor((tiles * block_M,), T.int32),
+            TileExpert: T.Tensor((tiles,), T.int32),
+            C: T.Tensor((tiles * block_M, cols), out_dtype),
+            Pos: T.Tensor((tokens, 6), T.int32),
+            Shared: T.Tensor((tokens, N), T.bfloat16),
+            Send: T.Tensor((tokens, submit_columns), T.bfloat16),
+            first_col: T.int32,
+        ):
+            for step in T.serial(submit_columns // stripe_width):
+                body(A, SFA, B, BT, SFB, SFBase, Order, TileExpert, C, SFB8, Narrow,
+                     None, None, first_col + step * stripe_width)
+                _reduce_stripe(
+                    C, Pos, Shared, Send, first_col + step * stripe_width, step * stripe_width,
+                    tokens, stripe_width, stripe_width,
+                )
+
     elif stripe_width:
 
         @T.prim_func
@@ -2298,6 +2336,9 @@ class MoeExpertsV41Plan:
         self._short_bands = tp4 and "bands" in _COLD
         self._long_bands = tp4 and "longbands" in _COLD
         self._wave = self._short_bands and "wave" in _COLD
+        self._native = self._short_bands and "native" in _COLD
+        if self._native and (self._wave or "joint" in _COLD):
+            raise ValueError("Native stripe submission requires 64 rows and 1280 columns")
         self.prefill_min_routes = (
             24 if tp4 and "wide" in _COLD else block_M
         ) * num_experts
@@ -2521,6 +2562,12 @@ class MoeExpertsV41Plan:
                     source = "tall_down" if self._joint and width == 128 else "prefill_down"
                     _, args, kwargs = kernels[source]
                     opts = {"eviction_policy": "evict_first"} if width == 128 else {}
+                    if width == 128 and self._native:
+                        kernels["submit_band"] = prepare.call(
+                            _grouped_fp8_fp4_gemm, *args, **kwargs,
+                            stripe_width=width, submit_columns=1280, **opts
+                        )
+                        continue
                     kernels[f"stripe_{width}"] = prepare.call(
                         _grouped_fp8_fp4_gemm, *args, **kwargs, stripe_width=width, **opts
                     )
@@ -2733,6 +2780,16 @@ class MoeExpertsV41Plan:
                     x, topk_ids, topk_weights, weights, workspace=workspace, band_width=width
                 )
                 addend = shared() if callable(shared) else shared
+                if width == 128 and self._native:
+                    def submit(first, send):
+                        self.submit_band(*args, layout["route_pos"], addend, send, first)
+
+                    if not getattr(MoeExpertsV41Plan.run, "_native_seen", False):
+                        from vllm.logger import init_logger
+                        init_logger(__name__).info("CED native submit rows=%d columns=1280", rows)
+                        MoeExpertsV41Plan.run._native_seen = True
+                    submit.columns = 1280
+                    return submit
                 stripe = getattr(self, f"stripe_{width}")
                 # TP4 ring has a 2 MiB limit on the complete send tensor.
                 # 2048 padded BF16 rows of 512 columns fit in one slot.

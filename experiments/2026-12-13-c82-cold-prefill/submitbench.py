@@ -1,14 +1,12 @@
 """Check native submission against separate calls on the same TP4 buffers."""
 import json
-from pathlib import Path
 import statistics
 import sys
-import tempfile
 import time
 from types import SimpleNamespace
 
 from mixed import inputs, time_calls
-from submit import stage
+from submit import compile_band
 from tiles import H, I, moe, plan, torch, weights
 from spark_ds41.model import sp_prefill
 
@@ -70,16 +68,14 @@ def run():
     assert sys.argv[1:] in ([], ["graph"])
     torch.manual_seed(1017)
     p = plan()
-    _, args, opts = p.kernels()["stripe_128"]
-    with tempfile.TemporaryDirectory() as d:
-        submit = stage(Path(d), moe)(*args, **opts)
-        w = p.prepare_weights(*weights(2*I, H), *weights(H, I))
-        cases = [(n, a, s, False) for n in (2000, 2048, 1536, 2560, 3072)
-                 for a in (96, 384) for s in (False, True)]
-        cases += [(1999, 96, True, True), (2559, 96, True, True)]
-        for args in cases:
-            case(*args, p, w, submit, sys.argv[1:] == ["graph"])
-        print("SUCCESS")
+    submit = compile_band(p)
+    w = p.prepare_weights(*weights(2*I, H), *weights(H, I))
+    cases = [(n, a, s, False) for n in (2000, 2048, 1536, 2560, 3072)
+             for a in (96, 384) for s in (False, True)]
+    cases += [(1999, 96, True, True), (2559, 96, True, True)]
+    for args in cases:
+        case(*args, p, w, submit, sys.argv[1:] == ["graph"])
+    print("SUCCESS")
 
 
 if __name__ == "__main__":
