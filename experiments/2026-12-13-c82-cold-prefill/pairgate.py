@@ -24,7 +24,16 @@ def generate(source, paired, *, first_eight=False):
     change("    cols = stripe_width or N", """    assert (N, K, block_M, block_N, topk) == (1152, 5120, 64, 128, 6)
     assert fuse_swiglu and gather and narrow_codes and not stripe_width
     cols = """ + ("512" if paired else "1024" if first_eight else "128"))
-    change("bx = col + first_column // block_N", "bx = 2 * col" if paired else "bx = 8 + col")
+    address = "2 * col" if paired else "col" if first_eight else "8 + col"
+    groups, slabs = (4, 2) if paired else (8, 1) if first_eight else (1, 1)
+    first = 0 if paired or first_eight else 8
+    # Compile-time guard for both split launches. Check the actual expression
+    # passed to the generator against the entire interval it owns.
+    assert address in ("2 * col", "col", "8 + col")
+    offsets = [(2*col if address == "2 * col" else col if address == "col" else 8+col) + i
+               for col in range(groups) for i in range(slabs)]
+    assert offsets == list(range(first, 9 if first else 8))
+    change("bx = col + first_column // block_N", "bx = " + address)
     if paired:
         # Keep the original N address stride for the packed weights. Only the
         # on-chip width, fragment shape and code staging double.
