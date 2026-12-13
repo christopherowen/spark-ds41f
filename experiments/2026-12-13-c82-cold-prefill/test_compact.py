@@ -16,6 +16,10 @@ def audit():
             for k, c in calls.items():
                 if isinstance(c, tuple):
                     assert c[2].get("route_output", False) == (d.route_output and k == "scatter")
+        # Largest 64-row layout below the long-tile transition. Assign
+        # one route per expert and the remaining routes to one expert.
+        previous_rows = 64 * (383 + (8191 * 6 - 383 + 63) // 64)
+        floor_end = (previous_rows + 5) // 6
         maximum = 0
         for n in range(1, 16385):
             d = p._dispatch_for(n, dtype)
@@ -24,15 +28,15 @@ def audit():
             assert specs[-3][0][0] == specs[-2][0][0] == layout
             y, dt = specs[-1]
             assert dt == torch.bfloat16 and y[1] == 5120
-            assert y[0] == (max(n*6, 73728) if n >= 8192 else layout)
+            assert y[0] == (max(n * 6, previous_rows) if n >= 8192 else layout)
             size = moe.workspace_bytes(specs)
             # A high-water allocation at any supported maximum M must
             # accommodate all smaller calls, even at the 8192 transition.
             assert size >= maximum, (n, size, maximum)
             maximum = size
-            if n in (8191, 8192, 12288, 16192, 16384):
+            if n in (8191, 8192, floor_end - 1, floor_end, 16192, 16384):
                 print(dtype, n, "bytes", size, "saved", (layout-y[0])*10240)
-        assert maximum == 1096787200
+        assert maximum == 1_096_555_264
     for q in (plan(8191), plan(16384, 768), plan(16384, narrow_codes=False),
               plan(16384, slot_map=True, num_slots=96)):
         assert not q._route_output
