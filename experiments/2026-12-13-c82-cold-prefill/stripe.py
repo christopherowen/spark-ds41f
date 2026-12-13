@@ -14,7 +14,8 @@ import tempfile
 import time
 
 
-WIDTHS = (5120, 2560, 1024, 512, 256, 128)
+DENSITY = sys.argv[1:] == ["density"]
+WIDTHS = (128,) if DENSITY else (5120, 2560, 1024, 512, 256, 128)
 
 
 def specialize(source, width):
@@ -125,13 +126,28 @@ def case(n, active, skew, mask, plan, ws, variants):
     for k in labels:
         launch(k)
     verify()
+    graphs = {}
+    if DENSITY:
+        torch.cuda.synchronize()
+        for k in labels:
+            graphs[k] = torch.cuda.CUDAGraph()
+            with torch.cuda.graph(graphs[k]):
+                launch(k)
+        for out in outputs.values():
+            out.fill_(torch.nan)
+        for g in graphs.values():
+            g.replay()
+        verify()
     events = []
     for i in range(10):
         for k in labels if i % 2 == 0 else labels[::-1]:
             a = torch.cuda.Event(enable_timing=True)
             b = torch.cuda.Event(enable_timing=True)
             a.record()
-            launch(k)
+            if DENSITY:
+                graphs[k].replay()
+            else:
+                launch(k)
             b.record()
             events.append((k, a, b))
     torch.cuda.synchronize()
@@ -155,6 +171,18 @@ def run():
     ws = p.prepare_weights(*weights(2 * I, H), *weights(H, I))
     with tempfile.TemporaryDirectory() as folder:
         variants = kernels(Path(folder), p, moe)
+        if DENSITY:
+            for n, active in (
+                (1536, 96), (2000, 72), (2000, 96), (2000, 128), (2000, 160),
+                (2000, 192), (2000, 256), (2000, 320), (2000, 384), (2560, 96),
+                (2560, 384), (3072, 96), (3584, 96), (3987, 96), (4096, 384),
+                (5120, 96), (8192, 72), (16192, 72),
+            ):
+                for skew in (False, True):
+                    case(n, active, skew, False, p, ws, variants)
+            case(1999, 96, True, True, p, ws, variants)
+            print("SUCCESS", time.monotonic() - start)
+            return
         for n, active in ((2000, 96), (2560, 96), (16192, 72), (15607, 72), (2000, 384)):
             for skew in (False, True):
                 case(n, active, skew, False, p, ws, variants)
