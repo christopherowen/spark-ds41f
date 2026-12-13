@@ -43,3 +43,43 @@ unrolled paths. They cannot establish GPU latency.
 | redux | 6030 | 182 | 0 | 32 | 35 | 256 |
 | pack | 6271 | 222 | 160 | 0 | 32 | 256 |
 | both | 5951 | 222 | 0 | 32 | 32 | 256 |
+
+## Common fused path
+
+At a2ed0039b2a418985caf638c65dfd53d53fb12d8 the common fused
+gate applies the same monotone map to each rounded BF16 magnitude
+before reducing its unsigned exponent. Every lane in the warp
+belongs to that group. The separate activation kernel uses smaller
+subgroups and cannot use this full-warp maximum as written. The
+grouped scale loads remain confined to the comparison script.
+
+The CPU check covered all 65,536 BF16 patterns including infinities,
+both signs of zero and NaNs, a monotonicity check and 133,120
+simulated warps. CUDA compilation for sm_121a produced the following
+static counts. Each row preserved registers, shared bytes, QMMA
+count and zero spills. The 64-row trial used a second width that
+still selects that kernel. [All 16 builds](scales.json) include
+the four packed comparisons and four combined comparisons.
+
+| Rows per tile | Gate width | Instructions before | After | Old SHFL | New REDUX | Registers | Shared bytes |
+|---:|---:|---:|---:|---:|---:|---:|---:|
+| 16 | 1152 | 3086 | 3014 | 40 | 8 | 96 | 58240 |
+| 32 | 1152 | 5027 | 4867 | 80 | 16 | 134 | 64768 |
+| 64 | 1536 | 8053 | 7733 | 160 | 32 | 191 | 77440 |
+| 128 | 1152 | 6350 | 6030 | 160 | 32 | 182 | 68864 |
+
+Reproduce from the checkout on the DGX with the local r21 image.
+The two earlier attempts used the same command at their named revisions.
+Run the comparison script at the revision containing the saved data.
+
+```sh
+E=experiments/2026-12-13-c82-cold-prefill
+image=sha256:38245335b0ba298aec5324a56dca88a0df269ec25e59bc5ad3da206f8016436a
+base=ad55d4d48310b0df4527d9572a35cd31abced8cd
+python3 -B "$E/check_mounts.py" "$image" --base "$base" --profile joint-wave.json --test scale_work.py > "$D/scales-$rev.txt"
+python3 -B "$E/check_scales.py" "$D/scales-$rev.txt"
+```
+
+With no argument `check_scales.py` checks the saved records and
+table offline. These tests use no GPU time and make no serving calls.
+The [coverage check](coverage.md) describes the dispatch constraints.

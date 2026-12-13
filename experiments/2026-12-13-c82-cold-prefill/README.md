@@ -11,6 +11,11 @@ the timings. This record covers model 1017. The release configuration is unchang
 
 ## Current TP4 comparison
 
+The latest [scale reduction](scales.md) and [expert layout changes](coverage.md)
+passed offline checks. They use the actual rows in each call. The
+following server results predate those changes. No timings for the
+new path are available yet.
+
 **The [best fixed 2K run](screen.md) reached 5,213.90 tok/s at
 383.67 ms on the fixed [joint-wave profile](joint-wave.json).**
 This saves 11.48 ms relative to the previous native measurement and
