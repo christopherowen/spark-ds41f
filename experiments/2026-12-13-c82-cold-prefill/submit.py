@@ -18,7 +18,8 @@ def generate(source):
     signature = original[original.index("        @T.prim_func"):original.index("            first_col:")]
     # Use the same destination offsets as band() in MoeExpertsV41Plan.run.
     out = source[:i] + """    elif stripe_width:
-        assert (N, K, block_M, block_N, topk, stripe_width) == (5120, 576, 64, 128, 6, 128)
+        assert (N, K, block_M, block_N, topk, stripe_width) == (5120, 576, 64, 128, 1, 128), (N, K, block_M, block_N, topk, stripe_width)
+        # One down projection per route. The fold still combines six routes.
         width = block = 128
 
         @T.macro
