@@ -15,7 +15,9 @@ import time
 
 
 TAILS = sys.argv[1:] == ["tails"]
-DENSITY = TAILS or sys.argv[1:] == ["density"]
+WHOLE = sys.argv[1:] in (["whole"], ["eager"])
+REPLAY = sys.argv[1:] != ["eager"]
+DENSITY = WHOLE or TAILS or sys.argv[1:] == ["density"]
 WIDTHS = (128,) if DENSITY else (5120, 2560, 1024, 512, 256, 128)
 
 
@@ -88,6 +90,8 @@ def kernels(folder, plan, moe):
     _, args, kwargs = plan.kernels()["prefill_down"]
     results = {}
     choices = [(w, w, 1, None) for w in WIDTHS]
+    if WHOLE:
+        choices = [(128, 128, 1, "evict_first"), (256, 256, 1, "evict_first")]
     if TAILS:
         choices += [(129, 128, 1, "evict_first"), (130, 128, 1, "evict_last"),
                     (32, 128, 2, None), (33, 128, 2, "evict_first"),
@@ -141,7 +145,16 @@ def case(n, active, skew, mask, plan, ws, variants):
     labels = [0, *variants]
     outputs = {k: torch.full_like(x, torch.nan) for k in labels}
 
+    # Rebuild the layout and the activation on every timed iteration of
+    # the complete chain. The buffers have the exact same addresses.
+    pre = moe.carve(storage, specs)[:-3]
+    front = (q.values, q.scales.view(torch.uint32), *moe._present(ws[0]),
+             layout["order"], layout["tile_expert"], layout["layout_weights"], hq, sf)
+
     def launch(k):
+        if WHOLE:
+            dispatch.dispatch(ids, rw, pre)
+            plan.prefill_gate_up(*front)
         if k == 0:
             plan.prefill_down(*args, y)
             dispatch.combine(y, layout, outputs[k], shared=shared)
@@ -162,7 +175,7 @@ def case(n, active, skew, mask, plan, ws, variants):
         launch(k)
     verify()
     graphs = {}
-    if DENSITY:
+    if DENSITY and REPLAY:
         torch.cuda.synchronize()
         for k in labels:
             graphs[k] = torch.cuda.CUDAGraph()
@@ -179,7 +192,7 @@ def case(n, active, skew, mask, plan, ws, variants):
             a = torch.cuda.Event(enable_timing=True)
             b = torch.cuda.Event(enable_timing=True)
             a.record()
-            if DENSITY:
+            if DENSITY and REPLAY:
                 graphs[k].replay()
             else:
                 launch(k)
@@ -206,6 +219,15 @@ def run():
     ws = p.prepare_weights(*weights(2 * I, H), *weights(H, I))
     with tempfile.TemporaryDirectory() as folder:
         variants = kernels(Path(folder), p, moe)
+        if WHOLE:
+            for n, active in ((1536, 96), (1536, 384), (2000, 96), (2000, 192),
+                              (2000, 384), (2560, 96), (2560, 384), (3072, 96),
+                              (3072, 384), (3987, 96), (3987, 384), (16192, 72)):
+                for skew in (False, True):
+                    case(n, active, skew, False, p, ws, variants)
+            case(1999, 96, True, True, p, ws, variants)
+            print("SUCCESS", time.monotonic() - start)
+            return
         if TAILS:
             for n, active in ((1536, 96), (2000, 96), (2000, 192), (2000, 320),
                               (2000, 384), (2560, 96), (2560, 384), (3072, 96),
