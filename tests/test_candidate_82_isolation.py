@@ -6,7 +6,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from spark_ds41f.config import read_cluster
+from spark_ds41f.config import cluster_recipe, read_cluster
 
 CANDIDATE = ROOT / "experiments/2026-10-26-spark-ds41f-candidate/candidate-82"
 
@@ -17,17 +17,27 @@ class ReleaseIsolation(unittest.TestCase):
                     if path.stem.startswith(("tp", "pp")) and not path.stem.endswith("-dev")]
         self.assertGreaterEqual(len(profiles), 16)
         images = set()
-        # Twenty decoder layers, each reaching back 127 positions.
-        replay = str(((1 + 20 * (128 - 1) + 127) // 128) * 128)
+        key = cluster_recipe.PROMPT_REPLAY_ENV
+        window = json.loads((ROOT / "state/config.json").read_text())["text_config"]["sliding_window"]
+        self.assertEqual(window, 128)
+        self.assertEqual(cluster_recipe.CED_REPLAY_WINDOW_MIN, window)
         for path in profiles:
             with self.subTest(profile=path.name):
                 profile = json.loads(path.read_text())
                 base = profile["extends"]
                 inherited = read_cluster(base["config"], base["shape"])
-                self.assertEqual(profile["set"]["environment"], {"VLLM_DS41_CED_REPLAY_WINDOW": replay})
+                self.assertFalse(profile["set"].get("environment"))
                 cluster = read_cluster(str(path.relative_to(ROOT)))
                 images.add(cluster["container"]["image"])
-                self.assertEqual(cluster["environment"]["VLLM_DS41_CED_REPLAY_WINDOW"], replay)
+                # No per-shape copy of the value. Keep loop replay inherited too.
+                self.assertNotIn(key, cluster["environment"])
+                self.assertNotIn(cluster_recipe.LOOP_CED_WINDOW, cluster["environment"])
+                self.assertNotIn("ced_replay_window", cluster["loop"])
+                override = {"environment": {key: str(2 * window)}}
+                sited = cluster_recipe.with_site_settings(cluster, override)
+                self.assertEqual(sited["environment"][key], str(2 * window))
+                dev = read_cluster(str(path.with_stem(path.stem + "-dev").relative_to(ROOT)))
+                self.assertNotIn(key, dev["environment"])
                 self.assertNotIn("VLLM_SERVER_DEV_MODE", cluster["environment"])
                 self.assertEqual(cluster["container"]["mounts"], inherited["container"]["mounts"])
         self.assertEqual(len(images), 1)

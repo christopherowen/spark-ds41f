@@ -20,10 +20,13 @@ The `-dev` profiles enable server development mode for that process.
   waits for every warp to read the selected block count before reusing
   shared memory. Its [regression test](../../../packages/spark_ds41/tests/kernels/attention/test_deepseek_v41_candidate_blocks.py)
   checks the compiled barrier and compares selection with a stable sort.
-- The decoder retains 2,560 tokens of prompt history on prefix hits.
-  `VLLM_DS41_CED_REPLAY_WINDOW` sets the replay length at startup.
-  The physical attention window and graph query limit stay at 128.
-  More history can increase prefill work on a reused prompt.
+- All shapes inherit the runtime's 128-token CED prompt replay default,
+  matching the 1017 sliding window. The decoder and drafter use the same
+  startup policy. Prefix lookup reserves the longer of standard and looping
+  replay before aligning a hit to whole cache blocks. A site override of
+  `VLLM_DS41_CED_REPLAY_WINDOW` leaves the physical attention window and
+  CUDA graph query limit unchanged. At 128, rebuilding a long prompt can
+  give different token scores from continuing the same live history.
 - Prompt scores respect the requested start and chunk boundaries, including
   a single-token prefill batched with speculative decoding.
   [Incomplete native tool arguments](../../../scripts/release_tests/test_native_arguments.py)
