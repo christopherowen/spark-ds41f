@@ -1503,6 +1503,8 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
                         if tail_sp is not None and not getattr(self, "_reported_edge", False):
                             logger.info("CED ring tail rows=%d selected=2560",tail_rows)
                             self._reported_edge = True
+                    if boundary_indices is not None and (retain_partition or tail_sp is not None):
+                        get_forward_context()._ced_reassign_candidates = True
                     if (
                         sp is not None and not retain_partition and tail_sp is None
                         and boundary_indices is not None

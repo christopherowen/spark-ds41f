@@ -139,3 +139,23 @@ def test_ring_tail_exact(monkeypatch):
         for j,f in enumerate(fields):
             actual = torch.cat([got[k][j] for k in range(4)])
             assert torch.equal(actual.view(torch.uint8), f[count-2560:count].view(torch.uint8))
+
+
+@pytest.mark.parametrize("full", [513, 641, 1999, 2000, 2048, 2050, 2559, 2560])
+def test_layer20_candidate_ownership(full):
+    # Nonidentity list contents and varying valid counts expose both fields.
+    source = [(i*47+13, i % 2049) for i in range(full)]
+    local = (full+3)//4
+    shards = [source[i*local:(i+1)*local] for i in range(4)]
+    shared = sum(shards, [])
+    for layer in (24,28,32,36):
+        n = min(full, (40-layer)*128)
+        rank_rows = (n+3)//4
+        missing=0
+        for rank in range(4):
+            for j in range(rank*rank_rows,min((rank+1)*rank_rows,n)):
+                old = full-n+j
+                missing += old//local != rank
+                assert shared[old] == source[-n+j]
+        if (layer, full) == (24,2560):
+            assert missing == 768

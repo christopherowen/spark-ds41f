@@ -2393,6 +2393,19 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
                         self._candidate_lens[local].fill_(-2)
                 select(query, split.start, selected)
                 issue_pending_aux()
+                if owns_candidates and getattr(
+                    get_forward_context(), "_ced_reassign_candidates", False
+                ):
+                    # Reindexing consumes layer 20's candidate lists. A row can
+                    # change rank at any later depth. Share its original list
+                    # and valid count, as well as the selected indices.
+                    candidates, lengths = split.gather_many(
+                        split.local_slice(self._candidates[:rows]),
+                        split.local_slice(self._candidate_lens[:rows]),
+                    )
+                    self._candidates[:rows].copy_(candidates)
+                    self._candidate_lens[:rows].copy_(lengths)
+                    del candidates, lengths
                 if reference is not None:
                     self._check_index_split(
                         split, selected, expected, repeat, expected_candidates
