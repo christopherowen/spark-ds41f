@@ -7,9 +7,9 @@ def plan(cap, width=I, **kw):
 
 
 def check():
-    for cap in (512, 1535, 1536, 2048, 2049, 3072, 8191, 8192, 16384, None):
+    for cap in (512, 1535, 1536, 2048, 2049, 3072, 3073, 3987, 8191, 8192, 16384, None):
         p = plan(cap)
-        joint = "joint" in moe._COLD and (cap is None or cap >= 8192)
+        joint = "joint" in moe._COLD and (cap is None or cap >= 1536)
         assert p._joint == joint
         calls = p.kernels()
         limit = cap or 16384
@@ -32,13 +32,21 @@ def check():
             assert opts["num_stages"] == (2 if joint else 3)
             assert opts.get("threads", 128) == (256 if joint else 128)
             assert opts["eviction_policy"] == "evict_first"
-        assert bool(p.tall_dispatch) == (limit >= 8192)
+        tall_enabled = limit >= 8192 or joint or (moe._STUDY and limit >= 1536)
+        assert bool(p.tall_dispatch) == tall_enabled
         for op in ("gate_up", "down"):
             name = "tall_" + op
-            if limit < 8192:
+            if not tall_enabled:
                 assert name not in calls
                 continue
             fn, args, opts = calls[name]
+            if joint:
+                assert "prefill_" + op not in calls
+                assert all(d.block_M != 64 for d in p._dispatches())
+                assert fn == moe._grouped_fp8_fp4_gemm
+                assert args[-1] == 128 and opts["num_stages"] == 2 and opts["threads"] == 256
+                assert opts.get("fuse_swiglu", False) == (op == "gate_up")
+                continue
             before, small, normal = calls["prefill_" + op]
             assert fn == before and small[-1] == 64 and args == (*small[:-1], 128)
             expected = dict(normal, num_stages=2, threads=256)
@@ -53,7 +61,7 @@ def check():
                       4096, 8191, 8192, 8193, 13810, 16192, 16384):
                 if n > limit:
                     continue
-                tall = n >= 8192 or (joint and 1536 <= n <= 3072)
+                tall = n >= 8192 or (joint and n >= 1536)
                 height = 128 if tall else 64 if n >= 1536 else 32 if n >= 1024 else 16
                 d = p._dispatch_for(n, dtype)
                 assert p.tile_height(n) == d.block_M == height

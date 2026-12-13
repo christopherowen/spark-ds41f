@@ -46,6 +46,10 @@ import os
 
 _COLD = os.getenv("SPARK_COLD_VARIANT", "").split("+")
 _WAVE_ROWS = (2 << 20) // (512 * 2)  # 2 MiB of BF16 in a single TP4 ring slot.
+# Column exchange keeps routed intermediates hot on short prefills. Its
+# measured crossover concerns transport and scratch locality, not GEMM height.
+_SHORT_EXCHANGE_MAX_ROWS = 3072
+_LONG_PREFILL_ROWS = 8192  # Separate long-only control used by earlier studies.
 _STUDY = "study" in _COLD
 _SPAN = _STUDY and "span" in _COLD
 if _STUDY:
@@ -2414,23 +2418,25 @@ class MoeExpertsV41Plan:
             for dtype in self.idx_dtypes
         }
 
-        # TP4 weight reuse study. The 64-row path and its coded scale
-        # storage remain unchanged for the shorter suffixes of a replay.
         self.tall_dispatch = {}
-        # The short trial reuses the already reachable long TP4 kernels.
-        # It also needs the stripe to use the same height as dispatch.
+        # The fixed plan uses one tile height across the prefill tier.
+        # An exchange limit applies only to how results are transported.
         self._joint = False
         self._route_output = False
+        all_prefill = "joint" in _COLD
+        tall_min_routes = (
+            prefill_min_routes if all_prefill or _STUDY else _LONG_PREFILL_ROWS * topk
+        )
         if (
             tp4 and "tall" in _COLD and self.narrow_codes and block_N == 128
-            and (max_rows is None or max_rows >= 8192)
+            and (max_routes is None or max_routes >= tall_min_routes)
         ):
-            self._joint = self._short_bands and "joint" in _COLD
+            self._joint = all_prefill
             self._route_output = "compact" in _COLD and not self._joint
             self.tall_dispatch = {
                 dtype: MoeDispatchV41Plan(
                     num_experts, topk, 128, hidden, dtype, out_dtype,
-                    min_routes=(1536 if self._joint or _STUDY else 8192) * topk, max_routes=max_routes,
+                    min_routes=tall_min_routes, max_routes=max_routes,
                     route_output=self._route_output,
                 )
                 for dtype in self.idx_dtypes
@@ -2475,7 +2481,7 @@ class MoeExpertsV41Plan:
         out = list(self.decode_dispatch.values())
         if self._has_mid_tiles():
             out.extend(self.dispatch.values())
-        if self._has_prefill_tiles():
+        if self._has_prefill_tiles() and not self._joint:
             out.extend(self.prefill_dispatch.values())
         out.extend(self.tall_dispatch.values())
         return tuple(out)
@@ -2562,10 +2568,13 @@ class MoeExpertsV41Plan:
                 kernels["tall_" + name] = prepare.call(
                     fn, *args[:-1], 128, **{**opts, "num_stages": 2, "threads": 256}
                 )
+                if self._joint:
+                    # No 64-row caller remains in the fixed plan.
+                    del kernels["prefill_" + name]
         if (self._short_bands or self._long_bands) and self._has_prefill_tiles():
             for width, active in ((128, self._short_bands), (1280, self._long_bands)):
                 if active:
-                    source = "tall_down" if self._joint and width == 128 else "prefill_down"
+                    source = "tall_down" if self._joint else "prefill_down"
                     _, args, kwargs = kernels[source]
                     opts = {"eviction_policy": "evict_first"} if width == 128 else {}
                     if width == 128 and self._native:
@@ -2611,23 +2620,34 @@ class MoeExpertsV41Plan:
         return kernels
 
     def tile_height(self, rows: int) -> int:
-        """The tile height of a call of ``rows`` tokens: ``prefill_block_M`` once the
-        average expert has a full ``block_M`` tile of routes (``rows * topk >=
-        block_M * num_experts``: 2,048 tokens for V4.1's 384 experts at top-6),
-        ``block_M`` once the average expert has a full ``decode_block_M`` tile
-        (``rows * topk >= decode_block_M * num_experts``: 1,024 tokens), else
-        ``decode_block_M``. Decode steps and their CUDA graphs stay at
-        ``decode_block_M``."""
-        if self.tall_dispatch and (rows >= 8192 or (
-            1536 <= rows <= 3072 and (self._joint or (_STUDY and _screen.screen_policy().tall))
-        )):
-            return 128
+        """Choose the tile from this call's route count, independent of context length.
+
+        The joint TP4 plan uses 128-row tiles throughout prefill. The older
+        long-only and crossover controls still select both prefill heights.
+        The smaller tiers and decode graphs retain their original geometry.
+        """
         routes = rows * self.topk
         if routes >= self.prefill_min_routes:
+            if self.tall_dispatch and (
+                self._joint or rows >= _LONG_PREFILL_ROWS or (
+                    _STUDY and rows <= _SHORT_EXCHANGE_MAX_ROWS and _screen.screen_policy().tall
+                )
+            ):
+                return 128
             return self.prefill_block_M
         if routes >= self.decode_block_M * self.num_experts:
             return self.block_M
         return self.decode_block_M
+
+    def _exchange_width(self, rows: int) -> int:
+        """Routed scratch columns, or zero to project the full output."""
+        if self._short_bands and rows <= _SHORT_EXCHANGE_MAX_ROWS:
+            if rows * self.topk >= self.prefill_min_routes:
+                return 128
+        if self._long_bands and rows >= _LONG_PREFILL_ROWS:
+            if self._joint or self.tile_height(rows) == self.prefill_block_M:
+                return 1280
+        return 0
 
     def _dispatch_for(self, rows: int, idx_dtype):
         """The dispatch plan of a call at its tile height."""
@@ -2797,11 +2817,8 @@ class MoeExpertsV41Plan:
         unchanged until its last call.
         """
         rows = topk_ids.shape[0]
-        if out is None and shared is not None and (
-            self.tile_height(rows) == 64 or ((self._joint or _STUDY) and 1536 <= rows <= 3072)
-        ):
-            width = (128 if self._short_bands and 1536 <= rows <= 3072 else
-                     1280 if self._long_bands and rows >= 8192 else 0)
+        if out is None and shared is not None:
+            width = self._exchange_width(rows)
             if width:
                 assert expert_to_slot is None and wait_w2 is None
                 if self._joint and not getattr(MoeExpertsV41Plan.run, "_joint_seen", False):
