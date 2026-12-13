@@ -11,7 +11,14 @@ the timings. This record covers model 1017. The release configuration is unchang
 
 ## Current TP4 comparison
 
-**Keep native as the working TP4 experiment.** It combines the
+**The [latest 2K screen](screen.md) reached 5,213.90 tok/s at
+383.67 ms on the fixed [joint-wave profile](joint-wave.json).**
+This saves 11.48 ms relative to the previous native measurement and
+leaves 41.40 ms to 1209. Keep joint-wave for short-input tuning.
+It has one fixed boot and one exact cold 2K score check. The table
+below requires two full boots per profile and stays separate.
+
+**Native remains the full-range control.** It combines the
 causal query reduction and the compiled loop for short expert
 outputs. It uses less CPU time for the measured expert chain and
 preserves the speed-focused workspace. Its mean 2K gain over
@@ -69,7 +76,8 @@ model accuracy. The reference uses the 1209 replay policy.
 ## Tuning the 2K case
 
 [The six 2K Sonar traces](short.md) identify where the GPU time went.
-The next combined transfer and submission path has only CPU checks.
+The [single-boot comparison](screen.md) tests the two expert tile
+heights and send widths plus attention exchange scheduling.
 
 Use one reserved window for a queue of prepared changes. Stage the
 published revision once when profiles share a revision. Keep a single
@@ -78,18 +86,18 @@ the loaded model code still needs a coordinated start on all ranks.
 Restore production once when the window closes. Use the saved 1209
 manifest for every comparison.
 
-Screen each new path on one boot. Follow the [reservation, idle and
+Screen compatible paths together on one boot. Follow the [reservation, idle and
 plan checks](service.md#reproduce-the-four-node-measurements) and
 run from the head with the selected profile, unique label and active
-`c82-span` window ID. Use the pinned Sonar client. Keep all samples
+`c82-span` window ID. Send the exact probe first with the pinned client. Keep all samples
 and inspect a comparison failure before continuing.
 
 ```sh
 ref=manifests/benchmarks/2026-12-09-spark-ds41f-1209-tp4.json
+python3 -I -B -u "$W/$E/range_exact.py" --screen-2k "$label" "$window" \
+  > "$R/$label.screen" 2> "$R/$label.screen.err" || exit 1
 bin/spark --cluster-config "$profile" bench --suites prefill --prefill-text filler \
   --prefill-sizes 2048 --prefill-repeats 3 --seed 0 --compare "$ref" --output "$R/$label"
-python3 -I -B -u "$W/$E/range_exact.py" --screen-2k "$label" "$window" \
-  > "$R/$label.screen" 2> "$R/$label.screen.err"
 ```
 
 The single cold score probe checks the same 2,000-row path used by

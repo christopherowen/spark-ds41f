@@ -1,9 +1,10 @@
 # TP4 prefill at nominal 2K
 
-**Status.** The [latest measured configuration](submission.md) averages
+**Starting point.** The [previous measured configuration](submission.md) averages
 395.15 ms against the 342.27 ms recorded for 1209. It still needs
-52.88 ms. The combined [short transfer experiment](native-wave.json)
-has passed offline checks. There is no GPU timing for that combination.
+52.88 ms. The [subsequent 2K screen](screen.md) measured the small-transfer
+combination and the 128-row version. The latter cut that gap to
+41.40 ms in a separate fixed boot.
 
 ## Where the time went
 
