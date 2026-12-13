@@ -1,5 +1,8 @@
 # Context coverage of the fixed expert plan
 
+Follow-up measurements on the [four-node service](coverage_service.md)
+and [isolated GPU](crossover.md) now cover the offline changes below.
+
 Base a2ed0039b2a418985caf638c65dfd53d53fb12d8 on the separate
 performance branch. Make expert tile selection depend on routes
 in this forward. Leave the send policy independent. This removes
@@ -26,8 +29,8 @@ expert one route and all remaining routes to one of them.
 
 This changes the allocated grid and scratch capacity. The dispatch
 prefix sums, route order, BF16 writes and all arithmetic for live
-tiles stay fixed. Only impossible tiles are removed. GPU correctness
-and time still need validation. The first CPU sweep used the
+tiles stay fixed. Only impossible tiles are removed. See the follow-up for GPU correctness
+and timing. The first CPU sweep used the
 no-device fallback of 20 SMs. The second uses the 48-SM GB10 in
 the model's existing late-trigger formula.
 
@@ -82,8 +85,8 @@ no frequency estimate for a real deployment.
   The new peak is 1,595,939,584 bytes, down 4,164,096. The largest
   additional requirement at intermediate widths is 262,337,536
   bytes (250.18 MiB). This fits the existing 16,384-row reservation.
-  Smaller configured caps can see a higher peak. GPU allocator
-  use and elapsed time remain to be measured.
+  Smaller configured caps can see a higher peak. The [follow-up](coverage_service.md)
+  records GPU allocator use and elapsed time.
 * At 1356febcfb1 the compact, native-wave, span and study controls
   all passed. Compact's output floor and peak assertions now use
   the new capacity. The old measurement records stay unchanged.
@@ -136,8 +139,8 @@ different final layouts. The eligibility test checks owners for
 1–16,384 rows. Short contexts, multiple requests, prompt logprobs,
 active loops, full capture, partial prefills, unsupported model
 geometry and recovery retain the general path. These tests cover
-scheduling and mocked tensor transport. The result still requires
-model score checks on the actual ring. The expert sweep above
+scheduling and mocked tensor transport. The [two subsequent boots](coverage_service.md)
+checked model scores on the ring. The expert sweep above
 also passed again at this revision.
 
 ```sh

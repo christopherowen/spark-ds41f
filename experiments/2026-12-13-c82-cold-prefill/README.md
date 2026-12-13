@@ -3,39 +3,36 @@
 Candidate 82 starts at e147362dc33d3732df7cc90fe24e71ed531fc7b6.
 The control ports distributed decoder replay from f116a92753f onto
 r21, keeping the 1209 idle-admission timing and prefix reuse guards.
-The current target is the recorded 1209 TP4 run with the full
-2,560-token numerical reference for the trial. Earlier measurements
-retain their original 1126 comparisons. Every variant inherits the deployment batch
-settings. Require exact token and score parity before considering
+Use the 2,560-token numerical reference for the trial and preserve
+the best earlier performance at each point, including 1209 and 1126.
+Every variant inherits the deployment batch settings. Require exact token and score parity before considering
 the timings. This record covers model 1017. The release configuration is unchanged.
 
 ## Current TP4 comparison
 
-The latest [scale reduction](scales.md) and [expert layout changes](coverage.md)
-passed offline checks. They use the actual rows in each call. The
-following server results predate those changes. No timings for the
-new path are available yet.
+**[Two complete boots](coverage_service.md) averaged 5,232.47 tok/s
+at nominal 2K.** The 382.25 ms client mean saved 12.90 ms against
+native and still needs 39.98 ms to match 1209. Keep the 2,560-token
+replay and batch settings fixed. Both boots beat the prior 32K,
+128K and cold prefix records. The 2K, 64K and warm prefix targets
+remain open. No promotion or change to candidate-82.
 
-**The [best fixed 2K run](screen.md) reached 5,213.90 tok/s at
-383.67 ms on the fixed [joint-wave profile](joint-wave.json).**
-This saves 11.48 ms relative to the previous native measurement and
-leaves 41.40 ms to 1209. Keep joint-wave for short-input tuning.
-It has one fixed boot and one exact cold 2K score check. The table
-below requires two full boots per profile and stays separate.
-The [subsequent 2K comparison](span.md) grouped independent output
-tiles and changed how the four ranks assembled their results. All
-five changes took longer than both control samples. Keep the existing
-128-column projection and separate copies.
+[Track each earlier best](records.md) including 1126, 1209, individual
+boots, pairs and the 31 exact input lengths. Both current boots beat
+the earlier exact 2,048-token record. The nominal 2K filler prompts
+were 2,000 tokens. They still miss both release references. The
+warm target for the paired 2,560-token profiles is 143.5 ms, while
+the earlier 128-token pair recorded 141.5 ms. The current average
+is 150.5 ms. Faster cold requests cannot offset a warm loss.
 
-**Native remains the full-range control.** It combines the
-causal query reduction and the compiled loop for short expert
-outputs. It uses less CPU time for the measured expert chain and
-preserves the speed-focused workspace. Its mean 2K gain over
-wave is only 0.60 tok/s, well inside the two-boot uncertainty.
-It still needs 52.88 ms at 2K to match 1209. At 32K treat native
-and suffix as tied with 1209. Both exceed it at 64K and 128K and
-preserve the faster warm prefix. No single row reaches the recorded
-1209 target at every size. No change to candidate-82 or production.
+The [short comparison](screen.md) favored 128-row expert tiles
+and narrower sends together. The [subsequent study](span.md)
+found no benefit from grouping more output tiles or changing the
+copies. The latest coverage row combines that fixed short plan with
+[scale reduction](scales.md), [expert workspace and decoder changes](coverage.md).
+The [isolated GPU measurements](crossover.md) found mixed results
+for larger tiles at intermediate widths. The earlier native row
+remains the immediate control for this comparison.
 
 Higher prefill rates in tokens/s and lower 32K prefix latencies in
 milliseconds win. Min GiB gives the lowest available host memory
@@ -61,6 +58,7 @@ slower samples. No trial changes batch settings.
 | padded | 5,041.06 | 10,403.08 | 10,784.59 | 10,837.05 | 3,088.00 | 147.50 | 15.05 |
 | suffix | 5,058.72 | 10,438.36 | 10,732.69 | 10,884.60 | 3,061.50 | 149.00 | 14.97 |
 | native | 5,061.45 | 10,418.39 | 10,760.83 | 10,898.20 | 3,061.50 | 147.00 | 14.95 |
+| coverage | 5,232.47 | 10,518.81 | 10,729.16 | 10,957.07 | 3,041.50 | 150.50 | 15.03 |
 
 Run `python3 -B experiments/2026-12-13-c82-cold-prefill/standings.py`
 from the checkout to reproduce the rows and check token and score
@@ -81,6 +79,8 @@ model accuracy. The reference uses the 1209 replay policy.
   write, using the same dependency rule as causal expert pruning.
 * [native](submission.md) retains the suffix optimization and groups
   ten short projections and combines into one host call.
+* [coverage](coverage_service.md) tests the fixed joint-wave plan with
+  the tighter expert workspace on both boots.
 
 ## Tuning the 2K case
 

@@ -1,5 +1,9 @@
 # TP4 expert scale traffic
 
+The [GPU comparison](crossover.md) checks the selected warp maximum
+at all three heights. The [two service boots](coverage_service.md)
+measure it together with the other expert and decoder changes.
+
 Base ad55d4d48310b0df4527d9572a35cd31abced8cd. Use the existing
 joint-wave profile. This is an offline study of the 128-row gate
 on the registered 2,560 replay path. Check two independent changes

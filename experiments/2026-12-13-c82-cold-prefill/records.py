@@ -126,7 +126,7 @@ def table(singles, paired, current):
         elif key in ("cold", "warm"):
             label = key.capitalize() + " prefix ms"
         else:
-            label = f"{key:,} tokens, ms"
+            label = "1 token, ms" if key == 1 else f"{key:,} tokens, ms"
 
         def best(rows):
             values = {name: v[key] for name, v in rows.items() if key in v}
