@@ -42,6 +42,10 @@ results, so a token's output does not depend on the rest of the batch.
 """
 
 import math
+import os
+
+_COLD = os.getenv("SPARK_COLD_VARIANT", "").split("+")
+_TIMING = None
 
 import tilelang
 import tilelang.language as T
@@ -2194,7 +2198,14 @@ class MoeExpertsV41Plan:
             else int(late_rows)
         )
         mid_min_routes = decode_block_M * num_experts
-        prefill_min_routes = block_M * num_experts
+        tp4 = not self.slot_map and (
+            num_experts, topk, hidden, intermediate, decode_block_M, block_M, prefill_block_M
+        ) == (384, 6, 5120, 576, 16, 32, 64)
+        self._fuse_mid = tp4 and "mid" in _COLD
+        self.prefill_min_routes = (
+            24 if tp4 and "wide" in _COLD else block_M
+        ) * num_experts
+        prefill_min_routes = self.prefill_min_routes
         decode_max_routes = (
             mid_min_routes - 1
             if block_M != decode_block_M
@@ -2291,6 +2302,8 @@ class MoeExpertsV41Plan:
         height = self.tile_height(rows)
         if height == self.decode_block_M:
             return rows >= self.late_trigger_rows
+        if height == self.block_M:
+            return self._fuse_mid
         return self._has_prefill_tiles() and height == self.prefill_block_M
 
     def _dispatches(self) -> tuple[MoeDispatchV41Plan, ...]:
@@ -2323,7 +2336,7 @@ class MoeExpertsV41Plan:
         if self.max_rows is None or self.max_rows >= self.late_trigger_rows:
             tiers.append(("late_", self.decode_block_M, True, 0))
         if self._has_mid_tiles():
-            tiers.append(("mid_", self.block_M, True, 0))
+            tiers.append(("mid_", self.block_M, True, 2 if self._fuse_mid else 0))
         if self._has_prefill_tiles():
             tiers.append(
                 ("prefill_", self.prefill_block_M, True, self.prefill_swizzle_panel)
@@ -2339,7 +2352,9 @@ class MoeExpertsV41Plan:
             gemm_config = (
                 {**config, "swizzle_panel": swizzle} if swizzle else config
             )
-            fused = fuse_swiglu and prefix in ("late_", "prefill_")
+            fused = fuse_swiglu and (
+                prefix in ("late_", "prefill_") or (self._fuse_mid and prefix == "mid_")
+            )
             gate_up_config = (
                 {**gemm_config, "fuse_swiglu": True, "swiglu_limit": self.swiglu_limit}
                 if fused
@@ -2383,7 +2398,7 @@ class MoeExpertsV41Plan:
         ``decode_block_M``. Decode steps and their CUDA graphs stay at
         ``decode_block_M``."""
         routes = rows * self.topk
-        if routes >= self.block_M * self.num_experts:
+        if routes >= self.prefill_min_routes:
             return self.prefill_block_M
         if routes >= self.decode_block_M * self.num_experts:
             return self.block_M
@@ -2404,7 +2419,8 @@ class MoeExpertsV41Plan:
         height = self.tile_height(rows)
         if height != self.decode_block_M:
             if height == self.block_M:
-                return self.mid_gate_up, self.mid_swiglu, self.mid_down
+                swiglu = None if self._is_fused_rows(rows) else self.mid_swiglu
+                return self.mid_gate_up, swiglu, self.mid_down
             swiglu = None if self._has_swiglu_fusion() else self.prefill_swiglu
             return self.prefill_gate_up, swiglu, self.prefill_down
         if rows >= self.late_trigger_rows:
@@ -2573,6 +2589,10 @@ class MoeExpertsV41Plan:
         down-projection rows addressed by ``layout["route_pos"]``.
         """
         rows = topk_ids.shape[0]
+        if _TIMING is not None:
+            begin, end = torch.cuda.Event(enable_timing=True), torch.cuda.Event(enable_timing=True)
+            _TIMING.append((rows, self.tile_height(rows), topk_ids.clone(), begin, end))
+            begin.record()
         dispatch = self._dispatch_for(rows, topk_ids.dtype)
         gate_up_kernel, swiglu_kernel, down_kernel = self._kernels_for(rows)
         specs = self.workspace_specs(rows, topk_ids.dtype)
@@ -2620,6 +2640,8 @@ class MoeExpertsV41Plan:
         if wait_w2 is not None:
             wait_w2()
         down_kernel(hq, h_words, *_present(down), order, tile_expert, y)
+        if _TIMING is not None:
+            end.record()
         return dispatch, layout, y
 
 

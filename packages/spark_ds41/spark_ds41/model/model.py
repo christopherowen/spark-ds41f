@@ -74,6 +74,7 @@ if typing.TYPE_CHECKING:
     pass
 
 logger = init_logger(__name__)
+_COLD = os.getenv("SPARK_COLD_VARIANT", "").split("+")
 
 
 def _mhc_accepts_write_bf16(mhc: object) -> bool:
@@ -1391,6 +1392,12 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
         ):
             loop_rt = getattr(self, "loop_runtime", None)
             if loop_rt is None or not loop_rt.step_active:
+                timing = "trace" in _COLD and getattr(self, "_ced_narrow", False)
+                if timing:
+                    from spark_ds41.tilelang import moe as trace_moe
+                    trace_moe._TIMING = []
+                    events = [torch.cuda.Event(enable_timing=True) for _ in range(41)]
+                    events[0].record()
                 layer = None
                 for idx, layer in enumerate(
                     islice(self.layers, self.start_layer, self.end_layer),
@@ -1439,6 +1446,20 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
                             if idx == 21 and not getattr(self, "_reported_narrow", False):
                                 logger.info("CED distributed rows=%d local=%d", width, sp.local_rows if sp else width)
                                 self._reported_narrow = True
+                    if (
+                        "mask" in _COLD and decoder_compacted and getattr(self, "_ced_narrow", False)
+                    ):
+                        # KV was built by attention. Preserve a whole local window of
+                        # outputs at the last layer, plus one window per layer remaining.
+                        width = positions.shape[0]
+                        keep = (self.end_layer - idx) * self.config.sliding_window
+                        ctx = get_forward_context()
+                        ctx._ds41_ced_routing_masks = None
+                        if keep < width:
+                            from spark_ds41.tilelang.router import _ced_routing_mask
+                            valid = _ced_routing_mask(ctx, width, True).clone()
+                            valid[:width-keep].zero_()
+                            ctx._ds41_ced_routing_masks = {width: valid}
                     boundary_indices = ced_indices if idx == self.ced_decoder_start else None
                     boundary_encoder_only = boundary_indices is not None and encoder_only
                     if (
@@ -1622,6 +1643,8 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
                                     aux_hidden_state, ced_indices, full_num_tokens
                                 )
                             aux_hidden_states.append(aux_hidden_state)
+                    if timing:
+                        events[idx+1].record()
                     if ced_boundary_event is not None:
                         if idx == self.ced_decoder_start - 2:
                             ced_boundary_event.record()
@@ -1633,6 +1656,21 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
                             # to hide the remaining host launch latency.
                             with gpu_sync_allowed():
                                 ced_boundary_event.synchronize()
+                if timing:
+                    records = trace_moe._TIMING
+                    trace_moe._TIMING = None
+                    with gpu_sync_allowed():
+                        events[-1].synchronize()
+                        for i, (n, tile, ids, begin, end) in enumerate(records):
+                            data = ids.long().flatten().cpu()
+                            counts = torch.bincount(data[data >= 0], minlength=384)
+                            num = int((counts > 0).sum())
+                            blocks = int(((counts + tile - 1) // tile).sum())
+                            logger.info(
+                                "C82TRACE %d %d %d %d %d %d %.4f %.4f", full_num_tokens,
+                                i, n, tile, num, blocks, begin.elapsed_time(end),
+                                events[i].elapsed_time(events[i+1]) if i < 40 else -1.0,
+                            )
             else:
                 if not self.loop_runtime.weights_bound:
                     self.bind_loop_weights()

@@ -41,3 +41,14 @@ def test_window_identity():
         earliest = 1 + (40-index)*127
         assert n >= earliest
         assert n-128 < earliest
+
+
+@pytest.mark.parametrize("p", [513, 1024, 1535, 1536, 1999, 2047, 2048, 2559, 2560, 2561, 32768])
+def test_last_window_ffn(p):
+    # Reconstruct the causal support of the last window independently.
+    needed = min(128, p)
+    for layer in reversed(range(21, 40)):
+        available = min(p, (40 - layer) * 128)
+        assert needed <= available
+        needed = min(p, needed + 127)
+    assert needed <= min(p, 2560)
