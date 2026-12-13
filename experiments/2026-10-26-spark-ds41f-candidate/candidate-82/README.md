@@ -1,6 +1,6 @@
 # Candidate 82
 
-The standard profiles use `spark-ds41f:candidate-82-r20` with the 1017
+The standard profiles use `spark-ds41f:candidate-82-r21` with the 1017
 checkpoint. Each shape extends the [1209 recipe](../../../releases/spark-ds41f-1209/cluster.json).
 The [lock](upstreams.lock.json) pins CUDA 13.5, vLLM `f07ca06331e1`,
 the [22 integration patches](vllm/series) and the Spark package.
@@ -22,8 +22,13 @@ The `-dev` profiles enable server development mode for that process.
   checks the compiled barrier and compares selection with a stable sort.
 - All shapes inherit the runtime's 128-token CED prompt replay default,
   matching the 1017 sliding window. The decoder and drafter use the same
-  startup policy. Prefix lookup reserves the longer of standard and looping
-  replay before aligning a hit to whole cache blocks. A site override of
+  startup policy. Normally, prefix lookup reserves the longer of standard
+  and looping replay before aligning a hit to whole cache blocks. For
+  repeated local text prompts of the same length, the scheduler may
+  [reuse the completed window](../../../packages/spark_ds41/spark_ds41/model/ced_cache.py)
+  when the encoder and every decoder and draft group match the prefix.
+  Eviction, a changed replay boundary or a missing group restores the
+  usual replay requirement. A site override of
   `VLLM_DS41_CED_REPLAY_WINDOW` leaves the physical attention window and
   CUDA graph query limit unchanged. At 128, rebuilding a long prompt can
   give different token scores from continuing the same live history.
