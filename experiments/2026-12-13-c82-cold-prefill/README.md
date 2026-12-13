@@ -40,6 +40,12 @@ the ring's 2 MiB limit on eligible short calls. Two fresh boots saved
 The remaining gap is 52.93 ms against 1209. The 32K mean also remains
 under target and only one boot cleared the 64K target.
 
+[TP4 workspace measurements](compact.md) show how storing only live
+expert outputs recovers 480 MiB per rank at full size. The [kernel
+trials](storage.md) measured both layouts and the paired gate. The
+serving trial isolates the output layout, retains all quality checks
+and records per-rank memory through the full context sweep.
+
 ## Recorded rates
 
 Values are mean prompt tokens/s for the requested prefill sizes.
