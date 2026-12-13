@@ -75,9 +75,11 @@ class SparkSchedulerMixin:
     _PREFILL_WALL_CLOCK_MIN_S: float = 0.05
 
     def _spark_init_scheduler(self) -> None:
+        from spark_ds41 import install_sparse_grammar_output_wire
         from spark_ds41.model.ced_cache import install_prefix_restore
         from spark_ds41.sampling.sink import SinkConfig
 
+        install_sparse_grammar_output_wire()
         install_prefix_restore(self)
         self.sink_config = SinkConfig.for_model(self.vllm_config)
         self.sink_rejection: bool = bool(

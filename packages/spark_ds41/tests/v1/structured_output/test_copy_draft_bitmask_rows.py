@@ -3,11 +3,14 @@
 
 import importlib.util
 from pathlib import Path
+import pickle
 from unittest.mock import MagicMock
 
+import numpy as np
 import pytest
 import torch
 
+import spark_ds41
 from vllm.config import (
     DeviceConfig,
     SchedulerConfig,
@@ -17,6 +20,7 @@ from vllm.config import (
 from vllm.config.model import ModelConfig
 from vllm.config.speculative import CopyDraftsConfig, SpeculativeConfig
 from vllm.sampling_params import SamplingParams, StructuredOutputsParams
+from vllm.v1.core.sched.output import GrammarOutput
 from vllm.v1.request import Request
 from vllm.v1.structured_output import StructuredOutputManager
 
@@ -193,3 +197,85 @@ def test_runner_decode_width_covers_copy_drafts(
     assert "self.vllm_config.num_verified_draft_positions\n" in Path(
         importlib.util.find_spec("vllm.v1.worker.gpu.model_runner").origin
     ).read_text()
+
+
+def _pickle_roundtrip(obj: GrammarOutput) -> tuple[GrammarOutput, bytes, list[pickle.PickleBuffer], int]:
+    buffers: list[pickle.PickleBuffer] = []
+    blob = pickle.dumps(
+        obj,
+        protocol=pickle.HIGHEST_PROTOCOL,
+        buffer_callback=buffers.append,
+    )
+    total_bytes = len(blob) + sum(len(b.raw()) for b in buffers)
+    restored = pickle.loads(blob, buffers=[b.raw() for b in buffers])
+    return restored, blob, buffers, total_bytes
+
+
+def test_grammar_output_sparse_wire_serialization() -> None:
+    """Unconstrained (-1) rows are omitted on the wire while preserving exact
+    bitmask contents and any extra GrammarOutput fields."""
+    assert spark_ds41.install_sparse_grammar_output_wire()
+    # Idempotent re-installation keeps the reducer active.
+    assert spark_ds41.install_sparse_grammar_output_wire()
+
+    req_ids = ["req-0"]
+    rows_total, cols = 32, 4040  # 32 copy-draft stride rows x 129,280-vocab words
+
+    # 1. Dense all-constraining baseline (32/32 rows constrain).
+    rng = np.random.default_rng(1387)
+    dense_mask = rng.integers(-1000, 1000, size=(rows_total, cols), dtype=np.int32)
+    dense_mask[:, 0] = 0x55555555  # ensure every row != -1
+    dense_out = GrammarOutput(req_ids, dense_mask)
+    dense_fn, _ = dense_out.__reduce__()
+    assert dense_fn is GrammarOutput
+    dense_restored, _, _, dense_bytes = _pickle_roundtrip(dense_out)
+    assert dense_restored.structured_output_request_ids == req_ids
+    assert np.array_equal(dense_restored.grammar_bitmask, dense_mask)
+    assert getattr(dense_restored, "num_invalid_spec_tokens", None) is None
+
+    # 2. Zero constraining rows (0/32 rows constrain: all -1).
+    zero_mask = np.full((rows_total, cols), -1, dtype=np.int32)
+    zero_out = GrammarOutput(req_ids, zero_mask)
+    zero_fn, _ = zero_out.__reduce__()
+    assert zero_fn is spark_ds41._grammar_output_from_wire
+    zero_restored, _, _, zero_bytes = _pickle_roundtrip(zero_out)
+    assert zero_restored.structured_output_request_ids == req_ids
+    assert np.array_equal(zero_restored.grammar_bitmask, zero_mask)
+    assert zero_restored.grammar_bitmask.flags.writeable
+    assert zero_bytes < dense_bytes * 0.05
+
+    # 3. Partial constraining rows (2/32 rows constrain) -> < 25% of dense wire size.
+    partial_mask = np.full((rows_total, cols), -1, dtype=np.int32)
+    partial_mask[3] = dense_mask[3]
+    partial_mask[27] = dense_mask[27]
+    partial_out = GrammarOutput(req_ids, partial_mask)
+    partial_fn, partial_args = partial_out.__reduce__()
+    assert partial_fn is spark_ds41._grammar_output_from_wire
+    assert partial_fn.__module__ == "spark_ds41"
+    assert partial_fn.__qualname__ == "_grammar_output_from_wire"
+    assert np.array_equal(partial_args[3], np.array([3, 27]))
+    partial_restored, _, partial_buffers, partial_bytes = _pickle_roundtrip(partial_out)
+    assert len(partial_buffers) >= 1
+    assert partial_bytes < dense_bytes * 0.25
+    assert partial_restored.structured_output_request_ids == req_ids
+    assert np.array_equal(partial_restored.grammar_bitmask, partial_mask)
+    assert partial_restored.grammar_bitmask.dtype == np.int32
+    assert partial_restored.grammar_bitmask.flags.writeable
+
+    # 4. Extra fields (e.g. num_invalid_spec_tokens) survive sparse and dense round-trips.
+    invalid = {"req-0": 4, "req-1": 1}
+    for mask in (zero_mask, partial_mask, dense_mask):
+        with_extra = GrammarOutput(["req-0", "req-1"], mask)
+        with_extra.num_invalid_spec_tokens = invalid
+        restored, _, _, _ = _pickle_roundtrip(with_extra)
+        assert restored.structured_output_request_ids == ["req-0", "req-1"]
+        assert np.array_equal(restored.grammar_bitmask, mask)
+        assert getattr(restored, "num_invalid_spec_tokens", None) == invalid
+
+    # 5. Non-2D bitmask falls back cleanly without losing fields.
+    flat_mask = np.array([1, -1, 7, -1], dtype=np.int32)
+    flat_out = GrammarOutput(req_ids, flat_mask)
+    flat_out.num_invalid_spec_tokens = {"req-0": 2}
+    flat_restored, _, _, _ = _pickle_roundtrip(flat_out)
+    assert np.array_equal(flat_restored.grammar_bitmask, flat_mask)
+    assert getattr(flat_restored, "num_invalid_spec_tokens", None) == {"req-0": 2}

@@ -6,16 +6,19 @@
   },
   "set": {
     "container": {
-      "image": "spark-ds41f:candidate-82-r21",
+      "image": "spark-ds41f:candidate-82-r22",
       "expected_labels": {
         "local.spark-ds41f.vllm.tree": "21e32c82ef7183ca7ebe380d48c35250b775c71e",
         "local.spark-ds41f.nccl.tree": "bae6b6ad4d6c885814fc36115821dbd5232c4217",
         "local.spark-ds41f.tilelang.tree": "272ad5cae8234df9ceaacb93f93c8fb575510c34",
-        "local.spark-ds41f.sparknet.tree": "c30a397d4977cb7fa29860cfe3d8e8baacf871e9",
-        "local.spark-ds41f.spark_ds41.tree": "7f9e7e963a116f23a5c3a7594811a598a518c7d4657ecc3782658a2554ea035d"
+        "local.spark-ds41f.sparknet.tree": "515b443891a95eed8dad98b58ec87005c45ecd34",
+        "local.spark-ds41f.spark_ds41.tree": "6dafa6fca693603c509f233ce8418246fefe8ae67826662be55b5c42868a58c4"
       }
     },
     "upstreams_config": "experiments/2026-10-26-spark-ds41f-candidate/candidate-82/upstreams.lock.json",
+    "speculative": {
+      "copy_drafts_max_drafts": 30
+    },
     "loop": {
       "served_model_name": "deepseek-v4.1-flash-looping",
       "repo": "JordiHugging/spark-ds41f-loop-adapter",

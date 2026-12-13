@@ -35,6 +35,7 @@ from spark_ds41.tilelang.moe import (  # noqa: E402
     MoeExpertsV41Plan,
     carve,
     grouped_fp8_fp4_gemm,
+    layout_tiles,
     moe_swiglu_cast,
     tile_codes,
     tile_expert_weights,
@@ -541,53 +542,95 @@ def test_moe_swiglu_cast_equals_the_reference(
 
 
 def test_tile_height_follows_routes_per_expert():
-    """A call steps from the 16-row decode tiles to 32-row tiles once the average
-    expert has a full 16-row tile of routes, and to 64-row prefill tiles once it has
-    a full 32-row tile; decode steps (at most 16 streams x 6 rows) and the drafter
-    keep the 16-row decode tiles, and each call's scratch is laid out at its own
-    height."""
+    """A call steps from 16-row decode tiles to 32-row fused mid tiles at 1,024
+    rows, to 64-row prefill tiles at 1,536 rows (covering nominal 2K prompts of
+    ~2,000 tokens), and to 128-row compact-output tall tiles at 8,192 rows;
+    decode steps and bounded drafters keep 16-row decode tiles, and the 8,192+
+    compact workspace stays large enough for 8,191-row 64-tile calls."""
+    assert layout_tiles(0, 6, 16, 384) == 0
+    assert layout_tiles(1, 6, 16, 384) == 6
+    assert layout_tiles(96, 6, 16, 384) == 384 + (96 * 6 - 384) // 16
+
     plan = MoeExpertsV41Plan(384, 6, 5120, 768, swiglu_limit=LIMIT)
     assert plan.tile_height(96) == plan.tile_height(1023) == 16
-    assert plan.tile_height(1024) == plan.tile_height(2047) == 32
-    assert plan.tile_height(2048) == plan.tile_height(24576) == 64
+    assert plan.tile_height(1024) == plan.tile_height(1535) == 32
+    assert (
+        plan.tile_height(1536)
+        == plan.tile_height(2000)
+        == plan.tile_height(8191)
+        == 64
+    )
+    assert plan.tile_height(8192) == plan.tile_height(24576) == 128
+
     drafter = MoeExpertsV41Plan(128, 3, 5120, 768, swiglu_limit=LIMIT)
     assert drafter.tile_height(96) == drafter.tile_height(682) == 16
-    assert drafter.tile_height(683) == drafter.tile_height(1365) == 32
-    assert drafter.tile_height(1366) == 64
+    assert drafter.tile_height(683) == drafter.tile_height(1023) == 32
+    assert drafter.tile_height(1024) == drafter.tile_height(8191) == 64
+    assert drafter.tile_height(8192) == 128
+
+    slot_plan = MoeExpertsV41Plan(
+        384, 6, 5120, 768, num_slots=256, narrow_codes=False, slot_map=True
+    )
+    assert slot_plan.tile_height(2047) == 32
+    assert slot_plan.tile_height(2048) == 64
+    assert not slot_plan.tall_dispatch
+
     calls = plan.kernels()
     assert "swiglu" in calls
     assert calls["swiglu"][2].get("slab_interleaved") is True
     assert calls["gate_up"][2].get("fuse_swiglu") is not True
     assert calls["late_gate_up"][2]["fuse_swiglu"] is True
+    assert "mid_swiglu" not in calls
+    assert calls["mid_gate_up"][2]["fuse_swiglu"] is True
     assert "prefill_swiglu" not in calls
     assert calls["prefill_gate_up"][2]["fuse_swiglu"] is True
+    assert calls["tall_gate_up"][2]["fuse_swiglu"] is True
+    assert calls["tall_gate_up"][2]["threads"] == 256
+    assert calls["tall_gate_up"][2]["num_stages"] == 2
+    assert calls["tall_down"][2]["route_output"] is True
+    assert calls["tall_down"][2]["threads"] == 256
+    assert calls["tall_down"][2]["num_stages"] == 2
+
+    prev_64_rows = layout_tiles(8191, 6, 64, 384) * 64
     for rows, height in (
         (12, 16),
         (16, 16),
         (96, 16),
         (1023, 16),
         (1024, 32),
-        (2047, 32),
-        (2048, 64),
-        (16384, 64),
+        (1535, 32),
+        (1536, 64),
+        (2000, 64),
+        (8191, 64),
+        (8192, 128),
+        (16384, 128),
     ):
         specs = plan.workspace_specs(rows, torch.int32)
         layout_rows = specs[-3][0][0]  # the MXFP8 down-input buffer (hq)
-        tiles = min(rows * 6, -(-rows * 6 // height) + 384)
+        routes = rows * 6
+        active = min(routes, 384)
+        tiles = active + (routes - active) // height
         assert layout_rows == tiles * height, (rows, layout_rows)
-        assert specs[-1] == ((layout_rows, 5120), torch.bfloat16)
+        want_bf16_rows = (
+            max(routes, prev_64_rows) if rows >= 8192 else layout_rows
+        )
+        assert specs[-1] == ((want_bf16_rows, 5120), torch.bfloat16)
         assert (((layout_rows, 2 * 768), torch.bfloat16) not in specs)
+    assert workspace_bytes(
+        plan.workspace_specs(8192, torch.int32)
+    ) >= workspace_bytes(plan.workspace_specs(8191, torch.int32))
+    assert plan.workspace_specs(16384, torch.int32)[-1][0][0] == 16384 * 6
 
 
 @pytest.mark.parametrize("hidden, intermediate", [(512, 256), (384, 576), (384, 768)])
-@pytest.mark.parametrize("rows", [12, 85, 86, 170, 171, 1000])
+@pytest.mark.parametrize("rows", [12, 85, 86, 127, 128, 1000])
 @pytest.mark.parametrize("idx_dtype", [torch.int32, torch.int64])
 def test_prefill_tiles_give_the_decode_tiles_bits(
     rows, idx_dtype, hidden, intermediate, num_experts=32, topk=6
 ):
     """A call's output has the same bits at the 16-row decode, 32-row mid and 64-row
     prefill tile heights: every row's sum over K runs in the same order whatever the
-    tile height (at 32 experts, top-6: 86 rows is the first 32-row call and 171 rows
+    tile height (at 32 experts, top-6: 86 rows is the first 32-row call and 128 rows
     is the first 64-row call)."""
     w13_packed, w13_sf, _ = _experts(num_experts, 2 * intermediate, hidden, 5)
     w2_packed, w2_sf, _ = _experts(num_experts, hidden, intermediate, 6)
@@ -610,7 +653,7 @@ def test_prefill_tiles_give_the_decode_tiles_bits(
         outs[height] = torch.empty_like(x)
         plan.run(tokens, ids, route_weights, weights, outs[height])
     tiered = _plan(num_experts, topk, hidden, intermediate, swiglu_limit=LIMIT)
-    want_height = 64 if rows >= 171 else (32 if rows >= 86 else 16)
+    want_height = 64 if rows >= 128 else (32 if rows >= 86 else 16)
     assert tiered.tile_height(rows) == want_height
     tiered_out = torch.empty_like(x)
     tiered.run(
@@ -856,21 +899,28 @@ def test_narrow_and_wide_codes_give_the_uncoded_gemm_bits(rows, n, k, gather):
 @pytest.mark.parametrize("intermediate", [576, 768])
 @pytest.mark.parametrize("stage", ["gate_up", "down"])
 def test_grouped_gemm_emits_requested_prefill_swizzle(intermediate, stage):
-    """Prefill defaults to panel 4, keeps decode/mid unswizzled, and honors explicit panels."""
+    """Prefill/tall default to panel 4, mid caps at panel 2, decode stays unswizzled,
+    and explicit panels (including 0) are honored."""
     sources = {}
     for panel in (None, 0, 2, 3, 4):
         options = {} if panel is None else {"prefill_swizzle_panel": panel}
         plan = MoeExpertsV41Plan(384, 6, 5120, intermediate, **options)
         calls = plan.kernels()
-        for key in ("gate_up", "down", "late_gate_up", "late_down", "mid_gate_up", "mid_down"):
+        for key in ("gate_up", "down", "late_gate_up", "late_down"):
             _, _, d_kwargs = calls[key]
             assert d_kwargs.get("swizzle_panel", 0) == 0
-        factory, args, kwargs = calls[f"prefill_{stage}"]
-        source = factory(*args, **kwargs).get_kernel_source()
-        assert ("rasterization2DRow<4>" in source) == (panel in (None, 4))
-        assert ("rasterization2DRow<2>" in source) == (panel == 2)
-        assert ("rasterization2DRow<3>" in source) == (panel == 3)
-        sources[panel] = source
+        want_mid = 0 if panel == 0 else 2
+        for key in ("mid_gate_up", "mid_down"):
+            _, _, m_kwargs = calls[key]
+            assert m_kwargs.get("swizzle_panel", 0) == want_mid
+        for prefix in ("prefill_", "tall_"):
+            factory, args, kwargs = calls[f"{prefix}{stage}"]
+            source = factory(*args, **kwargs).get_kernel_source()
+            assert ("rasterization2DRow<4>" in source) == (panel in (None, 4))
+            assert ("rasterization2DRow<2>" in source) == (panel == 2)
+            assert ("rasterization2DRow<3>" in source) == (panel == 3)
+            if prefix == "prefill_":
+                sources[panel] = source
     assert sources[None] == sources[4]
     assert sources[0] != sources[4]
 
@@ -1055,3 +1105,149 @@ def test_late_trigger_rows_scales_with_geometry_and_sms():
         tokens, ids, route_weights, plan_late.prepare_weights(w13_packed, w13_sf, w2_packed, w2_sf), out_late
     )
     assert torch.equal(out_early.view(torch.int16), out_late.view(torch.int16))
+
+
+@pytest.mark.parametrize("intermediate", [256, 576])
+def test_warp0_sfb_barriers_redux_and_compact_tall_route_output_bits(intermediate):
+    """Coded scale expansion synchronizes within Warp 0 via __syncwarp() with a
+    single CTA barrier per K-step, fused SwiGLU reduces UE8M0 exponents with
+    __reduce_max_sync, and 128-row compact route_output=True matches padded
+    64-row output bits across both full-K (256) and K-tail (576) down shapes."""
+    k5120_src = grouped_fp8_fp4_gemm(
+        16,
+        256,
+        5120,
+        6,
+        True,
+        32,
+        128,
+        num_stages=2,
+        coded_scales=True,
+        narrow_codes=True,
+    ).get_kernel_source()
+    # 1 barrier-init sync + 4 unrolled K-steps * 2 CTA barriers/step = 9 total.
+    assert k5120_src.count("__syncthreads()") == 9
+    assert k5120_src.count("__syncwarp()") == 4
+
+    fused_src = grouped_fp8_fp4_gemm(
+        16,
+        2 * intermediate,
+        384,
+        6,
+        True,
+        128,
+        128,
+        num_stages=2,
+        threads=256,
+        coded_scales=True,
+        narrow_codes=True,
+        trigger_after_loop=True,
+        fuse_swiglu=True,
+        swiglu_limit=LIMIT,
+    ).get_kernel_source()
+    assert "__reduce_max_sync(" in fused_src
+    assert "__shfl_xor_sync" not in fused_src
+
+    num_experts, topk, hidden, rows = 16, 6, 384, 120
+    w13_packed, w13_sf, _ = _experts(num_experts, 2 * intermediate, hidden, 101)
+    w2_packed, w2_sf, _ = _experts(num_experts, hidden, intermediate, 102)
+    x = (
+        torch.randn((rows, hidden), generator=_gen(103), device=DEVICE) * 0.5
+    ).bfloat16()
+    ids, route_weights = _routes(rows, num_experts, topk, 104, torch.int32)
+    ids[7] = -1  # verify masked padding tokens under route_output=True
+    tokens = cast_mxfp8(x)
+
+    ref_plan = _plan(
+        num_experts,
+        topk,
+        hidden,
+        intermediate,
+        swiglu_limit=LIMIT,
+        decode_block_M=64,
+        block_M=64,
+        prefill_block_M=64,
+    )
+    weights = ref_plan.prepare_weights(w13_packed, w13_sf, w2_packed, w2_sf)
+    out_ref = torch.empty_like(x)
+    ref_plan.run(tokens, ids, route_weights, weights, out_ref)
+
+    compact_dispatch = MoeDispatchV41Plan(
+        num_experts,
+        topk,
+        128,
+        hidden,
+        torch.int32,
+        torch.bfloat16,
+        min_routes=513,
+        route_output=True,
+    )
+    tall_gate_up = grouped_fp8_fp4_gemm(
+        num_experts,
+        2 * intermediate,
+        hidden,
+        topk,
+        True,
+        128,
+        128,
+        num_stages=2,
+        threads=256,
+        coded_scales=True,
+        narrow_codes=True,
+        trigger_after_loop=True,
+        swizzle_panel=4,
+        fuse_swiglu=True,
+        swiglu_limit=LIMIT,
+    )
+    tall_down = grouped_fp8_fp4_gemm(
+        num_experts,
+        hidden,
+        intermediate,
+        1,
+        False,
+        128,
+        128,
+        num_stages=2,
+        threads=256,
+        coded_scales=True,
+        narrow_codes=True,
+        trigger_after_loop=True,
+        swizzle_panel=4,
+        route_output=True,
+    )
+    prepare.declare(
+        lambda: _calls(compact_dispatch.kernels()), bind=compact_dispatch.bind
+    )
+    d_specs = compact_dispatch.workspace_specs(rows)
+    d_bufs = carve(
+        torch.empty(workspace_bytes(d_specs), dtype=torch.uint8, device=DEVICE),
+        d_specs,
+    )
+    layout = compact_dispatch.dispatch(ids, route_weights, d_bufs)
+    layout_rows = compact_dispatch.tiles(rows) * 128
+    hq, h_sf = _swiglu_outputs(layout_rows, intermediate)
+    y_compact = torch.empty(
+        (rows * topk, hidden), dtype=torch.bfloat16, device=DEVICE
+    )
+    gate_up_w, down_w = weights
+    tall_gate_up(
+        tokens.values,
+        tokens.scales.view(torch.uint32),
+        *(w for w in gate_up_w if w is not None),
+        layout["order"],
+        layout["tile_expert"],
+        layout["layout_weights"],
+        hq,
+        h_sf,
+    )
+    tall_down(
+        hq,
+        h_sf.view(torch.uint32),
+        *(w for w in down_w if w is not None),
+        layout["order"],
+        layout["tile_expert"],
+        y_compact,
+    )
+    out_compact = torch.empty_like(x)
+    compact_dispatch.combine(y_compact, layout, out_compact)
+    assert torch.equal(out_compact.view(torch.int16), out_ref.view(torch.int16))

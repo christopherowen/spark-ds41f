@@ -19,11 +19,14 @@ def _isolate_process_environ():
     import os
 
     saved = os.environ.copy()
+    saved_auto_omp = cpu_affinity._AUTO_OMP_NUM_THREADS
+    cpu_affinity._AUTO_OMP_NUM_THREADS = None
     try:
         yield
     finally:
         os.environ.clear()
         os.environ.update(saved)
+        cpu_affinity._AUTO_OMP_NUM_THREADS = saved_auto_omp
 
 
 def _populate_gb10_sysfs(
@@ -408,7 +411,8 @@ def test_startup_to_serving_lifecycle_torch_threads_and_helpers(
     assert widened == (5, 6, 7, 8, 9, 15, 16, 18)
     assert calls[0] == {5, 6, 7, 8, 9, 15, 16, 18}
 
-    # Phase 4: steady-state serving locks main_tid to {18} and torch threads to 1.
+    # Phase 4: steady-state serving locks main_tid to {18}, torch threads to 1,
+    # OMP_NUM_THREADS to "1", and OMP_WAIT_POLICY to "PASSIVE".
     calls.clear()
     torch_thread_calls.clear()
     cpu_affinity.apply_worker_thread_affinity(
@@ -416,6 +420,8 @@ def test_startup_to_serving_lifecycle_torch_threads_and_helpers(
     )
     assert calls[500] == {18}
     assert torch_thread_calls == [1]
+    assert cpu_affinity.os.environ["OMP_WAIT_POLICY"] == "PASSIVE"
+    assert cpu_affinity.os.environ["OMP_NUM_THREADS"] == "1"
 
     # Roles: engine_core -> {17} (1 thread), api_server -> {6..9} (4 threads),
     # supervisor -> {0..4} (1 thread).
@@ -427,6 +433,7 @@ def test_startup_to_serving_lifecycle_torch_threads_and_helpers(
         == (17,)
     )
     assert torch_thread_calls[-1] == 1
+    assert cpu_affinity.os.environ["OMP_NUM_THREADS"] == "1"
 
     assert (
         cpu_affinity.apply_role_cpu_affinity(
@@ -435,6 +442,7 @@ def test_startup_to_serving_lifecycle_torch_threads_and_helpers(
         == (6, 7, 8, 9)
     )
     assert torch_thread_calls[-1] == 4
+    assert cpu_affinity.os.environ["OMP_NUM_THREADS"] == "4"
 
     assert (
         cpu_affinity.apply_role_cpu_affinity(
@@ -443,6 +451,7 @@ def test_startup_to_serving_lifecycle_torch_threads_and_helpers(
         == (0, 1, 2, 3, 4)
     )
     assert torch_thread_calls[-1] == 1
+    assert cpu_affinity.os.environ["OMP_NUM_THREADS"] == "1"
 
     # Lazy helper threads self-pin off worker_main_cpus.
     assert (
@@ -500,3 +509,88 @@ def test_asymmetric_l3_inverted_clusters_select_largest_l3(
     assert plan_inv.engram_cpus == (15,)
     assert plan_inv.api_server_cpus == (16, 17, 18, 19)
     assert plan_inv.worker_aux_cpus == (10, 11, 12, 13, 14)
+
+
+def test_openmp_wait_policy_and_thread_counts_are_right_sized(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    sysfs = tmp_path / "sysfs_omp"
+    _populate_gb10_sysfs(sysfs, with_l3=True)
+
+    calls: dict[int, set[int]] = {}
+    monkeypatch.setattr(
+        cpu_affinity.os,
+        "sched_getaffinity",
+        lambda pid: {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 15, 16, 17, 18, 19},
+        raising=False,
+    )
+    monkeypatch.setattr(
+        cpu_affinity.os,
+        "sched_setaffinity",
+        lambda pid, cpus: calls.__setitem__(int(pid), set(cpus)),
+        raising=False,
+    )
+    monkeypatch.setenv(cpu_affinity.ENV_SPARKNET_PROXY_CPU, "big")
+    monkeypatch.setenv("NCCL_PROXY_CPUSET", "0-4")
+    monkeypatch.setenv("NCCL_IB_DISABLE", "0")
+
+    # 1. Container inherits OMP_NUM_THREADS=8 and no OMP_WAIT_POLICY:
+    monkeypatch.delenv("OMP_WAIT_POLICY", raising=False)
+    monkeypatch.setenv("OMP_NUM_THREADS", "8")
+
+    plan = cpu_affinity.configure_worker_cpu_affinity(0, sysfs_root=sysfs)
+    assert plan is not None
+    assert cpu_affinity.os.environ["OMP_WAIT_POLICY"] == "PASSIVE"
+
+    cpu_affinity.promote_worker_main_for_startup(plan, sysfs_root=sysfs, main_tid=700)
+    assert cpu_affinity.os.environ["OMP_NUM_THREADS"] == "8"
+
+    # Startup phase keeps OMP_NUM_THREADS=8 for kernel compilation; steady-state
+    # locks OMP_NUM_THREADS to "1" on single-core worker_main_cpus.
+    cpu_affinity.apply_worker_thread_affinity(
+        plan,
+        sysfs_root=sysfs,
+        task_root=tmp_path / "no-task",
+        main_tid=700,
+        startup_phase=True,
+    )
+    assert cpu_affinity.os.environ["OMP_NUM_THREADS"] == "8"
+
+    cpu_affinity.apply_worker_thread_affinity(
+        plan,
+        sysfs_root=sysfs,
+        task_root=tmp_path / "no-task",
+        main_tid=700,
+        startup_phase=False,
+    )
+    assert cpu_affinity.os.environ["OMP_NUM_THREADS"] == "1"
+
+    # 2. Inherited container OMP_NUM_THREADS=8 is clamped down per role so
+    # EngineCore (1 core), APIServer (4 cores), and Supervisor never spawn 8 threads.
+    for role, expected in (("engine_core", "1"), ("api_server", "4"), ("supervisor", "1")):
+        cpu_affinity._AUTO_OMP_NUM_THREADS = None
+        monkeypatch.setenv("OMP_NUM_THREADS", "8")
+        monkeypatch.delenv("OMP_WAIT_POLICY", raising=False)
+        cpu_affinity.apply_role_cpu_affinity(
+            role, sysfs_root=sysfs, task_root=tmp_path / "no-task"
+        )
+        assert cpu_affinity.os.environ["OMP_WAIT_POLICY"] == "PASSIVE"
+        assert cpu_affinity.os.environ["OMP_NUM_THREADS"] == expected
+
+    # 3. Unset OMP_NUM_THREADS is populated with desired_torch_threads, while an
+    # explicit user OMP_WAIT_POLICY or tighter OMP_NUM_THREADS cap is respected.
+    cpu_affinity._AUTO_OMP_NUM_THREADS = None
+    monkeypatch.delenv("OMP_NUM_THREADS", raising=False)
+    monkeypatch.setenv("OMP_WAIT_POLICY", "ACTIVE")
+    cpu_affinity.apply_role_cpu_affinity(
+        "api_server", sysfs_root=sysfs, task_root=tmp_path / "no-task"
+    )
+    assert cpu_affinity.os.environ["OMP_WAIT_POLICY"] == "ACTIVE"
+    assert cpu_affinity.os.environ["OMP_NUM_THREADS"] == "4"
+
+    cpu_affinity._AUTO_OMP_NUM_THREADS = None
+    monkeypatch.setenv("OMP_NUM_THREADS", "2")
+    cpu_affinity.apply_role_cpu_affinity(
+        "api_server", sysfs_root=sysfs, task_root=tmp_path / "no-task"
+    )
+    assert cpu_affinity.os.environ["OMP_NUM_THREADS"] == "2"

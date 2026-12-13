@@ -1361,7 +1361,7 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
         raw_boundary_sync = os.environ.get("VLLM_DS41_CED_BOUNDARY_SYNC", "1").strip()
         if raw_boundary_sync and raw_boundary_sync != "0":
             min_boundary_tokens = (
-                2048
+                8192
                 if raw_boundary_sync.lower() in ("1", "true", "yes", "on")
                 else max(1, int(raw_boundary_sync))
             )

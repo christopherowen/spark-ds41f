@@ -431,7 +431,7 @@ class SinkSampler:
         use_ring = (
             sampled.device == self.device
             and num_reqs <= self._events_ring.shape[1]
-            and (not self.rejection or sampled_width + 1 <= 32)
+            and (not self.rejection or sampled_width + 1 <= 64)
         )
         if use_ring:
             slot = (self._apply_ring_idx + 1) % self._ring_size

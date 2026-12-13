@@ -71,6 +71,8 @@ _CHUNK = 512
 # under multi-layer cold-L2 (8 rows on TP3 target, 11 on TP4, 16 on TP6 / TP3 drafter).
 LATE_TRIGGER_WAVES = 28
 LATE_TRIGGER_ROWS = 16
+TALL_PREFILL_ROWS = 8192
+TALL_BLOCK_M = 128
 
 
 def late_trigger_rows(
@@ -233,6 +235,7 @@ def moe_dispatch_v41(
     idx_dtype=T.int64,
     threads: int = _CHUNK,
     slot_map: bool = False,
+    route_output: bool = False,
 ):
     """Build one dispatch kernel.
 
@@ -240,7 +243,10 @@ def moe_dispatch_v41(
     run ``"count"`` (per-chunk ranks and counts), ``"layout"`` (offsets and the
     tile map) and ``"scatter"`` (positions). With ``slot_map=True``, ``TileExpert``
     stores ``ExpertToSlot[expert]`` so grouped GEMMs index physical expert slots.
+    With ``route_output=True`` on ``"scatter"``, ``RoutePos`` records compact
+    route indices ``r`` while ``Order`` keeps the padded layout for both GEMMs.
     """
+    assert not route_output or (part == "scatter" and not slot_map)
     rows, tiles, chunks = T.dynamic("rows, tiles, chunks")
     warps = threads // 32
     clear_warp_count, rank_routes, layout = _dispatch_macros(num_experts, threads)
@@ -516,7 +522,9 @@ def moe_dispatch_v41(
                     pos = ExpertOffset[expert] + ChunkCount[c, expert] + Rank[r]
                     Order[pos] = r
                     LayoutWeights[pos] = TopkWeights[r // topk, r % topk]
-                    RoutePos[r // topk, r % topk] = pos
+                    # Order still feeds both padded matrix multiplies; only the
+                    # down projection's output destination moves to route order.
+                    RoutePos[r // topk, r % topk] = r if route_output else pos
                 else:
                     RoutePos[r // topk, r % topk] = -1
 
@@ -600,12 +608,14 @@ def moe_combine_v41(
 
 
 def layout_tiles(rows: int, topk: int, block_M: int, num_experts: int) -> int:
-    """Tiles of the contiguous layout.
+    """Tight capacity for any assignment of at most ``rows * topk`` routes.
 
-    Each used tile holds a route, plus at most one partial tile per expert.
+    Each nonempty expert spends one route on its first tile; every additional
+    tile costs ``block_M`` more routes within that expert.
     """
     routes = rows * topk
-    return min(routes, tilelang.cdiv(routes, block_M) + num_experts)
+    active = min(routes, num_experts)
+    return active + (routes - active) // block_M
 
 
 class MoeDispatchV41Plan:
@@ -642,6 +652,7 @@ class MoeDispatchV41Plan:
         max_routes: int | None = None,
         weighted: bool = False,
         slot_map: bool = False,
+        route_output: bool = False,
     ):
         self.num_experts, self.topk, self.block_M, self.hidden = (
             num_experts,
@@ -653,6 +664,8 @@ class MoeDispatchV41Plan:
         self.out_dtype = out_dtype
         self.min_routes = min_routes
         self.max_routes = max_routes
+        self.route_output = route_output
+        assert not route_output or (not slot_map and min_routes > _CHUNK)
         self.weighted = weighted
         self.slot_map = slot_map
 
@@ -692,6 +705,16 @@ class MoeDispatchV41Plan:
             )
             for part in parts
         }
+        if self.route_output:
+            kernels["scatter"] = prepare.call(
+                moe_dispatch_v41,
+                num_experts,
+                topk,
+                block_M,
+                "scatter",
+                tl_idx,
+                route_output=True,
+            )
         weights = (False, True) if self.weighted else (False,)
         kernels["combine_kernels"] = {
             (s, w): prepare.call(moe_combine_v41, hidden, topk, s, w, out_dtype=tl_out)
@@ -871,14 +894,12 @@ __device__ __forceinline__ void __tl_fused_swiglu_epilogue(
     const float act = (val_l / (1.0f + expf(-val_l))) * val_r * Weights[out_row];
     const bfloat16_t x_bf16 = (bfloat16_t)act;
     const float val = (float)x_bf16;
-    float amax = fabsf(val);
-    #pragma unroll
-    for (int shfl_s = 0; shfl_s < 5; ++shfl_s) {
-      amax = fmaxf(amax, __shfl_xor_sync(0xffffffffu, amax, 1 << shfl_s, 32));
-    }
-    const float sf = fmaxf(amax, 0x1.a36e2eb1c432dp-14f) * 0x1.24924ap-9f;
+    // The UE8M0 scale map is monotone on magnitudes, and fmaxf with the
+    // positive floor maps NaN to the minimum code (including an all-NaN warp).
+    const float sf = fmaxf(fabsf(val), 0x1.a36e2eb1c432dp-14f) * 0x1.24924ap-9f;
     const unsigned int bits = __float_as_uint(sf);
-    const unsigned int biased_exp = ((bits - 1u) >> 23) + 1u;
+    const unsigned int biased_exp = __reduce_max_sync(
+        0xffffffffu, ((bits - 1u) >> 23) + 1u);
     if (lane == 0) {
       C_sf[out_row * (int64_t)hsf_width + sf_col] = (unsigned char)biased_exp;
       if (c_col + 32 == inter) {
@@ -918,6 +939,7 @@ def _grouped_fp8_fp4_gemm(
     eviction_policy: str | None = None,
     fuse_swiglu: bool = False,
     swiglu_limit: float | None = None,
+    route_output: bool = False,
 ):
     """``C[r] = (A[row(r)] * SFA) @ (B[e] * SFB[e])^T``, ``e`` the expert of row ``r``.
 
@@ -965,6 +987,8 @@ def _grouped_fp8_fp4_gemm(
     k_full = K // block_K
     assert tail in (0, 64) and k_full >= 1, "K must be a multiple of 64, at least 128"
     assert N % block_N == 0, "N must be a multiple of block_N"
+    assert threads >= 32 and threads % 32 == 0
+    assert not route_output or (not gather and not fuse_swiglu)
     if fuse_swiglu:
         assert gather and trigger_after_loop and block_N == 128
         assert coded_scales and narrow_codes
@@ -980,7 +1004,6 @@ def _grouped_fp8_fp4_gemm(
     a_segments = block_M * row_segments
     a_copies = tilelang.cdiv(a_segments, threads)
     sfa_copies = tilelang.cdiv(block_M, threads)
-    sfb_copies = tilelang.cdiv(block_N, threads)
     tail_groups = tail // 16  # sixteen-element groups of one tail row
     bt_copies = tilelang.cdiv(block_N * tail_groups, threads)
     stages = num_stages
@@ -998,6 +1021,9 @@ def _grouped_fp8_fp4_gemm(
     assert not narrow_codes or (
         coded_scales and block_N % 16 == 0 and code_chunks8 <= threads
     )
+    warp0_coded_sfb = coded_scales and code_chunks <= 32
+    sfb_stride = 32 if warp0_coded_sfb else threads
+    sfb_copies = tilelang.cdiv(block_N, sfb_stride)
 
     @T.macro
     def tma_weight_tile(B, B_shared, loaded, expert, bx, tx, ko, s):
@@ -1223,11 +1249,39 @@ def _grouped_fp8_fp4_gemm(
                     T.ptx_wait_group(k_blocks - 1 - max_ko)
         else:
             T.ptx_wait_group(k_blocks - 1 - max_ko)
-        T.sync_threads()
-        if coded_scales:
-            # Every thread expands its own rows: the stage's barrier waited for
-            # every thread's copies. A narrow expert's row is one byte of four
-            # 2-bit deltas; the expert is one per CTA, so the branch is uniform.
+        if warp0_coded_sfb:
+            # Only Warp 0 issued cp.async into SFC8 / SFC_shared, so a warp
+            # barrier orders those copies before Warp 0 expands SFB_shared, and
+            # one CTA barrier below publishes A_shared, SFA_shared, BT, and
+            # SFB_shared together.
+            if tx < 32:
+                T.sync_warp()
+                for c in T.unroll(sfb_copies):
+                    j = c * 32 + tx
+                    if block_N % 32 == 0 or j < block_N:
+                        if narrow_codes:
+                            if Narrow_flag != 0:
+                                code8 = T.cast(SFC8[s, j], T.uint32)
+                                SFB_shared[s, j, 0] = (
+                                    (code8 & T.uint32(0x3))
+                                    | ((code8 >> 2) & T.uint32(0x3)) << 8
+                                    | ((code8 >> 4) & T.uint32(0x3)) << 16
+                                    | ((code8 >> 6) & T.uint32(0x3)) << 24
+                                ) + base_words[c]
+                            else:
+                                expand_wide_sfb(
+                                    SFC_shared, SFB_shared, base_words[c], s, j
+                                )
+                        else:
+                            expand_wide_sfb(
+                                SFC_shared, SFB_shared, base_words[c], s, j
+                            )
+            if threads == 32:
+                T.sync_warp()
+            else:
+                T.sync_threads()
+        elif coded_scales:
+            T.sync_threads()
             for c in T.unroll(sfb_copies):
                 j = c * threads + tx
                 if j < block_N:
@@ -1248,7 +1302,9 @@ def _grouped_fp8_fp4_gemm(
                         expand_wide_sfb(
                             SFC_shared, SFB_shared, base_words[c], s, j
                         )
-            if block_M == 16 and sfb_copies == 1:
+            T.sync_threads()
+        else:
+            if threads == 32:
                 T.sync_warp()
             else:
                 T.sync_threads()
@@ -1341,40 +1397,35 @@ def _grouped_fp8_fp4_gemm(
                     rows_shared[tx] = T.if_then_else(
                         route_reg >= 0, t * block_M + tx, -1
                     )
-                if coded_scales:
-                    for c in T.unroll(sfb_copies):
-                        j = c * threads + tx
-                        if j < block_N:
-                            base_words[c] = T.cast(
-                                SFBase[expert, bx * block_N + j], T.uint32
-                            ) * T.uint32(0x01010101)
-                    if narrow_codes:
-                        code_base = T.cast(Narrow[expert], T.int32)
-                        Narrow_flag = code_base & 1
-                        code_base = (
-                            (code_base >> 1) * n_blocks
-                            + bx * (2 - Narrow_flag)
-                        ) * k_blocks
             else:
                 for i in T.Parallel(block_M):
                     route = Order[t * block_M + i]
                     rows_shared[i] = T.if_then_else(
                         route >= 0, route // topk if gather else t * block_M + i, -1
                     )
-                if coded_scales:
+            if coded_scales:
+                if warp0_coded_sfb:
+                    if tx < 32:
+                        for c in T.unroll(sfb_copies):
+                            j = c * 32 + tx
+                            if block_N % 32 == 0 or j < block_N:
+                                base_words[c] = T.cast(
+                                    SFBase[expert, bx * block_N + j], T.uint32
+                                ) * T.uint32(0x01010101)
+                else:
                     for c in T.unroll(sfb_copies):
                         j = c * threads + tx
                         if j < block_N:
                             base_words[c] = T.cast(
                                 SFBase[expert, bx * block_N + j], T.uint32
                             ) * T.uint32(0x01010101)
-                    if narrow_codes:
-                        code_base = T.cast(Narrow[expert], T.int32)
-                        Narrow_flag = code_base & 1
-                        code_base = (
-                            (code_base >> 1) * n_blocks
-                            + bx * (2 - Narrow_flag)
-                        ) * k_blocks
+                if narrow_codes:
+                    code_base = T.cast(Narrow[expert], T.int32)
+                    Narrow_flag = code_base & 1
+                    code_base = (
+                        (code_base >> 1) * n_blocks
+                        + bx * (2 - Narrow_flag)
+                    ) * k_blocks
             # Allocating the stage barriers after the TileExpert early return
             # keeps empty CTAs free of barrier initialization and synchronization,
             # while the barrier-init sync publishes rows_shared in one barrier.
@@ -1510,9 +1561,15 @@ def _grouped_fp8_fp4_gemm(
                     # Only real rows are stored; padding rows of the layout stay untouched.
                     for i, j in T.Parallel(block_M, block_N):
                         if rows_shared[i] >= 0:
-                            C[t * block_M + i, bx * block_N + j] = C_local[i, j]
+                            dest = (
+                                Order[t * block_M + i]
+                                if route_output
+                                else t * block_M + i
+                            )
+                            C[dest, bx * block_N + j] = C_local[i, j]
 
 
+    output_rows = T.dynamic("output_rows") if route_output else tiles * block_M
     sfb_spec = (
         T.Tensor((code_rows, block_N // 2), T.uint16)
         if narrow_codes
@@ -1607,7 +1664,7 @@ def _grouped_fp8_fp4_gemm(
             SFBase: base_spec,
             Order: T.Tensor((tiles * block_M,), T.int32),
             TileExpert: T.Tensor((tiles,), T.int32),
-            C: T.Tensor((tiles * block_M, N), out_dtype),
+            C: T.Tensor((output_rows, N), out_dtype),
         ):
             body(A, SFA, B, BT, SFB, SFBase, Order, TileExpert, C, SFB8, Narrow)
 
@@ -1623,7 +1680,7 @@ def _grouped_fp8_fp4_gemm(
             SFBase: base_spec,
             Order: T.Tensor((tiles * block_M,), T.int32),
             TileExpert: T.Tensor((tiles,), T.int32),
-            C: T.Tensor((tiles * block_M, N), out_dtype),
+            C: T.Tensor((output_rows, N), out_dtype),
         ):
             body(A, SFA, B, BT, SFB, SFBase, Order, TileExpert, C)
 
@@ -1640,7 +1697,7 @@ def _grouped_fp8_fp4_gemm(
             SFBase: base_spec,
             Order: T.Tensor((tiles * block_M,), T.int32),
             TileExpert: T.Tensor((tiles,), T.int32),
-            C: T.Tensor((tiles * block_M, N), out_dtype),
+            C: T.Tensor((output_rows, N), out_dtype),
         ):
             body(A, SFA, B, None, SFB, SFBase, Order, TileExpert, C, SFB8, Narrow)
 
@@ -1655,7 +1712,7 @@ def _grouped_fp8_fp4_gemm(
             SFBase: base_spec,
             Order: T.Tensor((tiles * block_M,), T.int32),
             TileExpert: T.Tensor((tiles,), T.int32),
-            C: T.Tensor((tiles * block_M, N), out_dtype),
+            C: T.Tensor((output_rows, N), out_dtype),
         ):
             body(A, SFA, B, None, SFB, SFBase, Order, TileExpert, C)
 
@@ -1670,7 +1727,7 @@ def _grouped_fp8_fp4_gemm(
             SFB: sfb_spec,
             Order: T.Tensor((tiles * block_M,), T.int32),
             TileExpert: T.Tensor((tiles,), T.int32),
-            C: T.Tensor((tiles * block_M, N), out_dtype),
+            C: T.Tensor((output_rows, N), out_dtype),
         ):
             body(A, SFA, B, BT, SFB, None, Order, TileExpert, C)
 
@@ -1684,7 +1741,7 @@ def _grouped_fp8_fp4_gemm(
             SFB: sfb_spec,
             Order: T.Tensor((tiles * block_M,), T.int32),
             TileExpert: T.Tensor((tiles,), T.int32),
-            C: T.Tensor((tiles * block_M, N), out_dtype),
+            C: T.Tensor((output_rows, N), out_dtype),
         ):
             body(A, SFA, B, None, SFB, None, Order, TileExpert, C)
 
@@ -1709,6 +1766,7 @@ def grouped_fp8_fp4_gemm(
     eviction_policy: str | None = None,
     fuse_swiglu: bool = False,
     swiglu_limit: float | None = None,
+    route_output: bool = False,
 ):
     """Compatibility wrapper over ``_grouped_fp8_fp4_gemm`` whose expert count is
     dynamic at runtime, so layers with distinct offload slot budgets share one
@@ -1731,6 +1789,7 @@ def grouped_fp8_fp4_gemm(
         eviction_policy=eviction_policy,
         fuse_swiglu=fuse_swiglu,
         swiglu_limit=swiglu_limit,
+        route_output=route_output,
     )
 
 
@@ -2194,7 +2253,13 @@ class MoeExpertsV41Plan:
             else int(late_rows)
         )
         mid_min_routes = decode_block_M * num_experts
-        prefill_min_routes = block_M * num_experts
+        prefill_routes_per_expert = (
+            max(decode_block_M, block_M * 3 // 4)
+            if (not self.slot_map and prefill_block_M > block_M)
+            else block_M
+        )
+        self.prefill_min_routes = prefill_routes_per_expert * num_experts
+        prefill_min_routes = self.prefill_min_routes
         decode_max_routes = (
             mid_min_routes - 1
             if block_M != decode_block_M
@@ -2217,6 +2282,27 @@ class MoeExpertsV41Plan:
             )
         else:
             max_routes = None
+        tall_min_routes = TALL_PREFILL_ROWS * topk
+        has_tall = (
+            not self.slot_map
+            and self.narrow_codes
+            and self.block_N == 128
+            and self.prefill_block_M == 64
+            and self.prefill_block_M > self.block_M
+            and self._has_prefill_tiles()
+            and self._has_swiglu_fusion()
+            and tall_min_routes > prefill_min_routes
+            and (max_routes is None or max_routes >= tall_min_routes)
+        )
+        prefill_max_routes = (
+            (
+                tall_min_routes - 1
+                if max_routes is None
+                else min(max_routes, tall_min_routes - 1)
+            )
+            if has_tall
+            else max_routes
+        )
         dispatch_kw = {"slot_map": True} if self.slot_map else {}
         self.decode_dispatch = {
             dtype: MoeDispatchV41Plan(
@@ -2254,11 +2340,29 @@ class MoeExpertsV41Plan:
                 dtype,
                 out_dtype,
                 min_routes=prefill_min_routes,
-                max_routes=max_routes,
+                max_routes=prefill_max_routes,
                 **dispatch_kw,
             )
             for dtype in self.idx_dtypes
         }
+        self.tall_dispatch = (
+            {
+                dtype: MoeDispatchV41Plan(
+                    num_experts,
+                    topk,
+                    TALL_BLOCK_M,
+                    hidden,
+                    dtype,
+                    out_dtype,
+                    min_routes=tall_min_routes,
+                    max_routes=max_routes,
+                    route_output=True,
+                )
+                for dtype in self.idx_dtypes
+            }
+            if has_tall
+            else {}
+        )
 
     def _has_mid_tiles(self) -> bool:
         return self.block_M != self.decode_block_M and (
@@ -2269,7 +2373,7 @@ class MoeExpertsV41Plan:
     def _has_prefill_tiles(self) -> bool:
         return self.prefill_block_M != self.block_M and (
             self.max_rows is None
-            or self.tile_height(self.max_rows) == self.prefill_block_M
+            or self.max_rows * self.topk >= self.prefill_min_routes
         )
 
     def _has_swiglu_fusion(self) -> bool:
@@ -2281,6 +2385,7 @@ class MoeExpertsV41Plan:
             and (
                 self.max_rows is None
                 or self.max_rows >= self.late_trigger_rows
+                or self._has_mid_tiles()
                 or self._has_prefill_tiles()
             )
         )
@@ -2291,7 +2396,7 @@ class MoeExpertsV41Plan:
         height = self.tile_height(rows)
         if height == self.decode_block_M:
             return rows >= self.late_trigger_rows
-        return self._has_prefill_tiles() and height == self.prefill_block_M
+        return True
 
     def _dispatches(self) -> tuple[MoeDispatchV41Plan, ...]:
         out = list(self.decode_dispatch.values())
@@ -2299,6 +2404,7 @@ class MoeExpertsV41Plan:
             out.extend(self.dispatch.values())
         if self._has_prefill_tiles():
             out.extend(self.prefill_dispatch.values())
+        out.extend(self.tall_dispatch.values())
         return tuple(out)
 
     def kernels(self) -> dict:
@@ -2306,9 +2412,8 @@ class MoeExpertsV41Plan:
         the calls ``bind`` makes: ``gate_up``, ``down`` and ``swiglu`` at
         ``decode_block_M``; at the same height ``late_gate_up`` and ``late_down``,
         which trigger after their K loop (calls of ``self.late_trigger_rows`` rows or
-        more); with a ``mid_`` prefix at ``block_M`` and a ``prefill_`` prefix at
-        ``prefill_block_M``, whose GEMMs trigger late and optionally swizzle across
-        ``prefill_swizzle_panel`` consecutive M-tiles (default 2; decode/mid keep 0)."""
+        more); with a ``mid_`` prefix at ``block_M``, a ``prefill_`` prefix at
+        ``prefill_block_M``, and a ``tall_`` prefix at 128 rows for long prefills."""
         config = dict(
             block_N=self.block_N,
             coded_scales=True,
@@ -2319,17 +2424,18 @@ class MoeExpertsV41Plan:
             self.hidden,
             self.intermediate,
         )
+        fuse_swiglu = self._has_swiglu_fusion()
+        mid_swizzle = min(self.prefill_swizzle_panel, 2) if fuse_swiglu else 0
         tiers = [("", self.decode_block_M, False, 0)]
         if self.max_rows is None or self.max_rows >= self.late_trigger_rows:
             tiers.append(("late_", self.decode_block_M, True, 0))
         if self._has_mid_tiles():
-            tiers.append(("mid_", self.block_M, True, 0))
+            tiers.append(("mid_", self.block_M, True, mid_swizzle))
         if self._has_prefill_tiles():
             tiers.append(
                 ("prefill_", self.prefill_block_M, True, self.prefill_swizzle_panel)
             )
         kernels = {}
-        fuse_swiglu = self._has_swiglu_fusion()
         for prefix, block_M, late, swizzle in tiers:
             down_stages = (
                 self.down_num_stages
@@ -2339,7 +2445,7 @@ class MoeExpertsV41Plan:
             gemm_config = (
                 {**config, "swizzle_panel": swizzle} if swizzle else config
             )
-            fused = fuse_swiglu and prefix in ("late_", "prefill_")
+            fused = fuse_swiglu and prefix in ("late_", "mid_", "prefill_")
             gate_up_config = (
                 {**gemm_config, "fuse_swiglu": True, "swiglu_limit": self.swiglu_limit}
                 if fused
@@ -2372,18 +2478,29 @@ class MoeExpertsV41Plan:
                 kernels[f"{prefix}swiglu"] = prepare.call(
                     moe_swiglu_cast, inter, block_M, self.swiglu_limit, **swiglu_kwargs
                 )
+        if self.tall_dispatch:
+            for name in ("gate_up", "down"):
+                fn, args, opts = kernels[f"prefill_{name}"]
+                assert args[-1] == self.prefill_block_M
+                tall_opts = {**opts, "num_stages": 2, "threads": 256}
+                if name == "down":
+                    tall_opts["route_output"] = True
+                kernels[f"tall_{name}"] = prepare.call(
+                    fn, *args[:-1], TALL_BLOCK_M, **tall_opts
+                )
         return kernels
 
     def tile_height(self, rows: int) -> int:
-        """The tile height of a call of ``rows`` tokens: ``prefill_block_M`` once the
-        average expert has a full ``block_M`` tile of routes (``rows * topk >=
-        block_M * num_experts``: 2,048 tokens for V4.1's 384 experts at top-6),
-        ``block_M`` once the average expert has a full ``decode_block_M`` tile
-        (``rows * topk >= decode_block_M * num_experts``: 1,024 tokens), else
-        ``decode_block_M``. Decode steps and their CUDA graphs stay at
+        """The tile height of a call of ``rows`` tokens: 128-row ``tall_`` tiles from
+        8,192 rows when enabled, ``prefill_block_M`` once ``rows * topk >=
+        self.prefill_min_routes`` (1,536 tokens for V4.1's 384 experts at top-6),
+        ``block_M`` once ``rows * topk >= decode_block_M * num_experts`` (1,024
+        tokens), else ``decode_block_M``. Decode steps and their CUDA graphs stay at
         ``decode_block_M``."""
         routes = rows * self.topk
-        if routes >= self.block_M * self.num_experts:
+        if routes >= self.prefill_min_routes:
+            if self.tall_dispatch and rows >= TALL_PREFILL_ROWS:
+                return TALL_BLOCK_M
             return self.prefill_block_M
         if routes >= self.decode_block_M * self.num_experts:
             return self.block_M
@@ -2396,6 +2513,8 @@ class MoeExpertsV41Plan:
             return self.decode_dispatch[idx_dtype]
         if height == self.block_M:
             return self.dispatch[idx_dtype]
+        if height == TALL_BLOCK_M and self.tall_dispatch:
+            return self.tall_dispatch[idx_dtype]
         return self.prefill_dispatch[idx_dtype]
 
     def _kernels_for(self, rows: int):
@@ -2404,7 +2523,10 @@ class MoeExpertsV41Plan:
         height = self.tile_height(rows)
         if height != self.decode_block_M:
             if height == self.block_M:
-                return self.mid_gate_up, self.mid_swiglu, self.mid_down
+                swiglu = None if self._has_swiglu_fusion() else self.mid_swiglu
+                return self.mid_gate_up, swiglu, self.mid_down
+            if height == TALL_BLOCK_M and self.tall_dispatch:
+                return self.tall_gate_up, None, self.tall_down
             swiglu = None if self._has_swiglu_fusion() else self.prefill_swiglu
             return self.prefill_gate_up, swiglu, self.prefill_down
         if rows >= self.late_trigger_rows:
@@ -2499,11 +2621,22 @@ class MoeExpertsV41Plan:
         hidden, inter = self.hidden, self.intermediate
         fused = self._is_fused_rows(rows)
         bf16_cols = hidden if fused else max(hidden, 2 * inter)
+        bf16_rows = layout_rows
+        if dispatch.route_output:
+            assert fused
+            # Size the BF16 output buffer to also accommodate 8,191-row padded
+            # 64-row prefill calls when max_num_tokens sits near the 8,192 tier
+            # transition; at >= 12,214 rows this floor vanishes completely.
+            prev_dispatch = self.prefill_dispatch[idx_dtype]
+            prev_64_rows = (
+                prev_dispatch.tiles(TALL_PREFILL_ROWS - 1) * prev_dispatch.block_M
+            )
+            bf16_rows = max(rows * self.topk, prev_64_rows)
         specs = [
             *dispatch.workspace_specs(rows),
             ((layout_rows, inter), torch.float8_e4m3fn),  # down input, MXFP8
             ((layout_rows, 4 * scale_words(inter)), torch.uint8),
-            ((layout_rows, bf16_cols), torch.bfloat16),  # down output (aliases gate/up output)
+            ((bf16_rows, bf16_cols), torch.bfloat16),  # down output (aliases gate/up output)
         ]
         return tuple(specs)
 

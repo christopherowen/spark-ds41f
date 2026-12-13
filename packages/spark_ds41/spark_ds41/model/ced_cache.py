@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import os
 
 from vllm.v1.core.kv_cache_utils import resolve_block_hashes
 from vllm.v1.core.single_type_kv_cache_manager import SlidingWindowManager
@@ -11,6 +12,10 @@ from vllm.v1.kv_cache_interface import ManagerConfig
 from vllm.v1.request import RequestStatus
 
 from spark_ds41.direct_io import loop_endpoint
+
+
+def _prefix_extend_enabled() -> bool:
+    return os.environ.get("VLLM_DS41_CED_PREFIX_EXTEND", "0") == "1"
 
 
 class CEDWindowManager(SlidingWindowManager):
@@ -30,68 +35,123 @@ class CEDWindowManager(SlidingWindowManager):
     # scheduler can reuse it only when every required group covers the same
     # boundary. One tag per physical slot, no references to live requests.
     _sealed: dict[int, tuple[bytes, int]] | None = None
+    _restored_floor: dict[str, int] | None = None
 
     def reset_prefix_cache(self) -> None:
         super().reset_prefix_cache()
         if self._sealed is not None:
             self._sealed.clear()
+        if self._restored_floor is not None:
+            self._restored_floor.clear()
+
+    def pop_blocks_for_free(self, request_id: str):
+        if self._restored_floor is not None:
+            self._restored_floor.pop(request_id, None)
+        return super().pop_blocks_for_free(request_id)
 
     def _range(self, end: int) -> tuple[int, int]:
         first = max(0, end - self.num_retained_tokens) // self.block_size
         return first, end // self.block_size
 
     def cache_blocks_on_free(self, request) -> None:
+        inherited = (
+            self._restored_floor.pop(request.request_id, None)
+            if self._restored_floor is not None
+            else None
+        )
         if self._sealed is None or request.status not in (
             RequestStatus.FINISHED_STOPPED, RequestStatus.FINISHED_LENGTH_CAPPED
         ):
             return
+        if not _eligible(request):
+            return
         length = request.num_prompt_tokens
-        end = (length - 1) // self.scheduler_block_size * self.scheduler_block_size
-        if (
-            end <= max(0, length - self.manager_config.params.replay_tokens)
-            or end % self.block_size
-            or request.num_computed_tokens < end
-            or end > len(request.block_hashes) * self.block_pool.hash_block_size
-            or not _eligible(request)
-        ):
-            return
-        blocks = self.req_to_blocks.get(request.request_id, ())
-        first, stop = self._range(end)
-        if stop > len(blocks):
-            return
-        tail = blocks[first:stop]
-        if not tail or any(b.is_null or b.block_hash is not None for b in tail):
-            return
-        self.block_pool.cache_full_blocks(
-            request, blocks, first, stop, self.block_size, self.kv_cache_group_id
+        replay_tokens = self.manager_config.params.replay_tokens
+        eff_floor = (
+            inherited
+            if inherited is not None
+            else max(0, length - replay_tokens)
         )
-        for block in tail:
-            if block.block_hash is not None:
-                self._sealed[block.block_id] = (block.block_hash, length)
+        hashed_tokens = len(request.block_hashes) * self.block_pool.hash_block_size
+        blocks = self.req_to_blocks.get(request.request_id, ())
 
-    def restore_tail(self, request, end: int):
+        def _seal_at(end: int) -> None:
+            if (
+                end <= eff_floor
+                or end % self.block_size
+                or request.num_computed_tokens < end
+                or end > hashed_tokens
+            ):
+                return
+            first, stop = self._range(end)
+            if stop > len(blocks):
+                return
+            tail = blocks[first:stop]
+            if not tail or any(b.is_null or b.block_hash is not None for b in tail):
+                return
+            self.block_pool.cache_full_blocks(
+                request, blocks, first, stop, self.block_size, self.kv_cache_group_id
+            )
+            for block in tail:
+                if block.block_hash is not None:
+                    self._sealed[block.block_id] = (block.block_hash, eff_floor)
+
+        end_prompt = (
+            (length - 1) // self.scheduler_block_size * self.scheduler_block_size
+        )
+        if _prefix_extend_enabled():
+            end_decoded = (
+                min(request.num_computed_tokens, hashed_tokens)
+                // self.scheduler_block_size
+                * self.scheduler_block_size
+            )
+            for boundary in dict.fromkeys((end_decoded, end_prompt)):
+                _seal_at(boundary)
+        else:
+            _seal_at(end_prompt)
+
+    def restore_tail(
+        self,
+        request,
+        end: int,
+        *,
+        hashes=None,
+        allow_lower_floor: bool = False,
+    ):
         if not self._sealed or end % self.block_size:
             return None
         first, stop = self._range(end)
-        hashes = resolve_block_hashes(
-            request.block_hashes, self.block_pool.hash_block_size, self.block_size
-        )
+        if hashes is None:
+            hashes = resolve_block_hashes(
+                request.block_hashes, self.block_pool.hash_block_size, self.block_size
+            )
         if stop > len(hashes):
             return None
+        req_floor = max(
+            0, request.num_prompt_tokens - self.manager_config.params.replay_tokens
+        )
+        expected_floor: int | None = None
         tail = []
         for i in range(first, stop):
             found = self.block_pool.get_cached_block(hashes[i], [self.kv_cache_group_id])
             if not found:
                 return None
             block = found[0]
-            key, length = self._sealed.get(block.block_id, (None, 0))
+            key, donor_floor = self._sealed.get(block.block_id, (None, -1))
             # An equal digest after eviction is not the same allocation. Even
             # identical prefix tokens can have different reconstruction floors
-            # if one prompt is longer. Reject either change.
-            if (
-                key is None or block.block_hash is not key
-                or request.num_prompt_tokens != length
-            ):
+            # if one prompt is longer. Reject either change unless prefix
+            # extension allows a donor with equal-or-earlier causal history.
+            if key is None or block.block_hash is not key:
+                return None
+            if allow_lower_floor:
+                if donor_floor > req_floor:
+                    return None
+            elif donor_floor != req_floor:
+                return None
+            if expected_floor is None:
+                expected_floor = donor_floor
+            elif donor_floor != expected_floor:
                 return None
             tail.append(block)
         return [self.block_pool.null_block] * first + tail
@@ -135,6 +195,7 @@ def install_prefix_restore(scheduler) -> None:
         return
     for group in groups:
         group._sealed = {}
+        group._restored_floor = {}
     normal = manager.get_computed_blocks
     normal_count = manager.get_num_cached_tokens
     alignment = groups[0].scheduler_block_size
@@ -145,31 +206,100 @@ def install_prefix_restore(scheduler) -> None:
             or request.num_tokens != request.num_prompt_tokens or not _eligible(request)
         ):
             return None
+        extend = _prefix_extend_enabled()
         length = request.num_prompt_tokens
-        end = (length - 1) // alignment * alignment
-        if (
-            end <= max(0, length - coord.prefix_replay_tokens)
-            or end > request.get_max_cache_hit_length(bound)
-        ):
-            return None
-        # Probe one group before walking the encoder. On an ordinary miss the
-        # encoder is still looked up just once, by the original implementation.
-        first = groups[0].restore_tail(request, end)
-        if not first:
-            return None
-        blocks, hit, gap = coord.find_longest_cache_hit(request.block_hashes, end, length)
-        if hit != end:
-            return None
-        combined = list(blocks)
-        for group in groups:
-            tail = first if group is groups[0] else group.restore_tail(request, end)
-            if not tail:
+        floor = max(0, length - coord.prefix_replay_tokens)
+        cap = request.get_max_cache_hit_length(bound)
+        resolved_hashes: dict[tuple[int, int], object] = {}
+
+        def hashes_for(group: CEDWindowManager):
+            hkey = (group.block_pool.hash_block_size, group.block_size)
+            cached = resolved_hashes.get(hkey)
+            if cached is None:
+                cached = resolved_hashes[hkey] = resolve_block_hashes(
+                    request.block_hashes, hkey[0], hkey[1]
+                )
+            return cached
+
+        def restore_at(target_end: int, encoder_hit=None):
+            first = groups[0].restore_tail(
+                request,
+                target_end,
+                hashes=hashes_for(groups[0]),
+                allow_lower_floor=extend,
+            )
+            if not first:
                 return None
-            combined[group.kv_cache_group_id] = tail
-        return manager.create_kv_cache_blocks(tuple(combined)), end, (end + gap if gap else 0)
+            donor_floor = groups[0]._sealed[first[-1].block_id][1]
+            if encoder_hit is None:
+                blocks, hit, gap = coord.find_longest_cache_hit(
+                    request.block_hashes, target_end, length
+                )
+                if hit != target_end:
+                    return None
+            else:
+                blocks, hit, gap = encoder_hit
+            combined = list(blocks)
+            for group in groups:
+                tail = (
+                    first
+                    if group is groups[0]
+                    else group.restore_tail(
+                        request,
+                        target_end,
+                        hashes=hashes_for(group),
+                        allow_lower_floor=extend,
+                    )
+                )
+                if not tail or group._sealed[tail[-1].block_id][1] != donor_floor:
+                    return None
+                combined[group.kv_cache_group_id] = tail
+            return (
+                manager.create_kv_cache_blocks(tuple(combined)),
+                target_end,
+                (target_end + gap if gap else 0),
+                donor_floor,
+            )
+
+        end = (length - 1) // alignment * alignment
+        if floor < end <= cap:
+            # Probe one group before walking the encoder. On an ordinary miss the
+            # encoder is still looked up just once, by the original implementation.
+            exact = restore_at(end)
+            if exact is not None:
+                return exact
+
+        if not extend:
+            return None
+
+        max_hit = min(length - 1, cap) // alignment * alignment
+        if max_hit <= floor:
+            return None
+        blocks, hit, gap = coord.find_longest_cache_hit(
+            request.block_hashes, max_hit, length
+        )
+        hit_aligned = hit // alignment * alignment
+        for candidate in range(hit_aligned, floor, -alignment):
+            if candidate == end and floor < end <= cap:
+                continue
+            enc = (blocks, hit, gap) if candidate == hit else None
+            restored = restore_at(candidate, encoder_hit=enc)
+            if restored is not None:
+                return restored
+        return None
 
     def lookup(request, max_cache_hit_length=None):
-        return probe(request, max_cache_hit_length) or normal(request, max_cache_hit_length)
+        res = probe(request, max_cache_hit_length)
+        if res is not None:
+            kv_blocks, hit, replay_gap, donor_floor = res
+            for group in groups:
+                if group._restored_floor is not None:
+                    group._restored_floor[request.request_id] = donor_floor
+            return kv_blocks, hit, replay_gap
+        for group in groups:
+            if group._restored_floor is not None:
+                group._restored_floor.pop(request.request_id, None)
+        return normal(request, max_cache_hit_length)
 
     def count(request):
         result = probe(request)

@@ -42,6 +42,7 @@ from typing import Any
 
 import torch
 
+from spark_ds41.tilelang import pdl
 from vllm.tilelang_utils import T, tilelang
 
 _PASS = {
@@ -824,6 +825,7 @@ def quarantine_corrupt_requests_kernel(
             aligned: T.int32,
         ):
             with T.Kernel(reqs, threads=_THREADS) as req:
+                pdl.chain()
                 tx = T.get_thread_binding()
                 if init_events and tx == 0:
                     events[req, 0] = 0
@@ -832,18 +834,21 @@ def quarantine_corrupt_requests_kernel(
                     events[req, 3] = -1
                     events[req, 4] = 0
                     events[req, 5] = -1
-                s_bad = T.alloc_shared((_THREADS,), T.int32)
-                s_row = T.alloc_shared((_THREADS,), T.int32)
-                s_mag = T.alloc_shared((_THREADS,), T.float32)
+                s_bad = T.alloc_shared((_WARPS,), T.int32)
+                s_row = T.alloc_shared((_WARPS,), T.int32)
+                s_mag = T.alloc_shared((_WARPS,), T.float32)
                 raw_vec = T.alloc_local((vec,), hidden_dtype)
+                bad = T.alloc_local((1,), T.int32)
+                first_row = T.alloc_local((1,), T.int32)
+                max_mag = T.alloc_local((1,), T.float32)
                 start = T.alloc_var(T.int32, init=cu_num_logits[req])
                 logits_n = T.alloc_var(T.int32, init=cu_num_logits[req + 1] - start)
                 sampled_n = T.alloc_var(
                     T.int32, init=T.max(0, T.min(num_sampled[req], logits_n))
                 )
-                bad = T.alloc_var(T.int32, init=0)
-                first_row = T.alloc_var(T.int32, init=0x7FFFFFFF)
-                max_mag = T.alloc_var(T.float32, init=T.float32(0))
+                bad[0] = 0
+                first_row[0] = 0x7FFFFFFF
+                max_mag[0] = T.float32(0)
                 for r in T.serial(sampled_n):
                     row = start + r
                     if aligned != 0:
@@ -853,48 +858,59 @@ def quarantine_corrupt_requests_kernel(
                             for k in T.unroll(vec):
                                 h = T.cast(raw_vec[k], T.float32)
                                 if not T.isfinite(h):
-                                    bad = 1
-                                    first_row = T.min(first_row, r)
-                                    max_mag = T.max_value(T.float32)
+                                    bad[0] = 1
+                                    first_row[0] = T.min(first_row[0], r)
+                                    max_mag[0] = T.max_value(T.float32)
                     else:
                         for col in T.serial(tx, hidden_size, _THREADS):
                             h = T.cast(hidden[row, col], T.float32)
                             if not T.isfinite(h):
-                                bad = 1
-                                first_row = T.min(first_row, r)
-                                max_mag = T.max_value(T.float32)
+                                bad[0] = 1
+                                first_row[0] = T.min(first_row[0], r)
+                                max_mag[0] = T.max_value(T.float32)
                     if tx < streams:
                         tok = logits_indices[row]
                         c = columns[tok, tx]
                         ac = T.abs(c)
                         if (not T.isfinite(c)) | (ac >= runaway_threshold):
-                            bad = 1
-                            first_row = T.min(first_row, r)
-                            max_mag = T.max(
-                                max_mag,
+                            bad[0] = 1
+                            first_row[0] = T.min(first_row[0], r)
+                            max_mag[0] = T.max(
+                                max_mag[0],
                                 T.if_then_else(
                                     T.isfinite(ac), ac, T.max_value(T.float32)
                                 ),
                             )
-                s_bad[tx] = bad
-                s_row[tx] = first_row
-                s_mag[tx] = max_mag
-                T.sync_threads()
-                for stride in (64, 32, 16, 8, 4, 2, 1):
-                    if tx < stride:
-                        if s_bad[tx + stride] != 0:
-                            s_bad[tx] = 1
-                            s_row[tx] = T.min(s_row[tx], s_row[tx + stride])
-                            s_mag[tx] = T.max(s_mag[tx], s_mag[tx + stride])
-                    T.sync_threads()
-                if (tx == 0) & (s_bad[0] != 0):
-                    events[req, 0] = 4
-                    events[req, 4] = T.if_then_else(
-                        s_mag[0] >= T.float32(2147483647.0),
-                        2147483647,
-                        T.cast(s_mag[0], T.int32),
+                for distance in (16, 8, 4, 2, 1):
+                    other_bad = T.shfl_xor(bad[0], distance)
+                    other_row = T.shfl_xor(first_row[0], distance)
+                    other_mag = T.shfl_xor(max_mag[0], distance)
+                    bad[0] = bad[0] | other_bad
+                    first_row[0] = T.if_then_else(
+                        other_bad != 0, T.min(first_row[0], other_row), first_row[0]
                     )
-                    events[req, 5] = s_row[0]
+                    max_mag[0] = T.if_then_else(
+                        other_bad != 0, T.max(max_mag[0], other_mag), max_mag[0]
+                    )
+                if tx % 32 == 0:
+                    s_bad[tx // 32] = bad[0]
+                    s_row[tx // 32] = first_row[0]
+                    s_mag[tx // 32] = max_mag[0]
+                T.sync_threads()
+                if tx == 0:
+                    for w in T.unroll(1, _WARPS):
+                        if s_bad[w] != 0:
+                            bad[0] = 1
+                            first_row[0] = T.min(first_row[0], s_row[w])
+                            max_mag[0] = T.max(max_mag[0], s_mag[w])
+                    if bad[0] != 0:
+                        events[req, 0] = 4
+                        events[req, 4] = T.if_then_else(
+                            max_mag[0] >= T.float32(2147483647.0),
+                            2147483647,
+                            T.cast(max_mag[0], T.int32),
+                        )
+                        events[req, 5] = first_row[0]
 
         return quarantine_with_cols
 
@@ -909,6 +925,7 @@ def quarantine_corrupt_requests_kernel(
         aligned: T.int32,
     ):
         with T.Kernel(reqs, threads=_THREADS) as req:
+            pdl.chain()
             tx = T.get_thread_binding()
             if init_events and tx == 0:
                 events[req, 0] = 0
@@ -917,16 +934,18 @@ def quarantine_corrupt_requests_kernel(
                 events[req, 3] = -1
                 events[req, 4] = 0
                 events[req, 5] = -1
-            s_bad = T.alloc_shared((_THREADS,), T.int32)
-            s_row = T.alloc_shared((_THREADS,), T.int32)
+            s_bad = T.alloc_shared((_WARPS,), T.int32)
+            s_row = T.alloc_shared((_WARPS,), T.int32)
             raw_vec = T.alloc_local((vec,), hidden_dtype)
+            bad = T.alloc_local((1,), T.int32)
+            first_row = T.alloc_local((1,), T.int32)
             start = T.alloc_var(T.int32, init=cu_num_logits[req])
             logits_n = T.alloc_var(T.int32, init=cu_num_logits[req + 1] - start)
             sampled_n = T.alloc_var(
                 T.int32, init=T.max(0, T.min(num_sampled[req], logits_n))
             )
-            bad = T.alloc_var(T.int32, init=0)
-            first_row = T.alloc_var(T.int32, init=0x7FFFFFFF)
+            bad[0] = 0
+            first_row[0] = 0x7FFFFFFF
             for r in T.serial(sampled_n):
                 row = start + r
                 if aligned != 0:
@@ -936,27 +955,34 @@ def quarantine_corrupt_requests_kernel(
                         for k in T.unroll(vec):
                             h = T.cast(raw_vec[k], T.float32)
                             if not T.isfinite(h):
-                                bad = 1
-                                first_row = T.min(first_row, r)
+                                bad[0] = 1
+                                first_row[0] = T.min(first_row[0], r)
                 else:
                     for col in T.serial(tx, hidden_size, _THREADS):
                         h = T.cast(hidden[row, col], T.float32)
                         if not T.isfinite(h):
-                            bad = 1
-                            first_row = T.min(first_row, r)
-            s_bad[tx] = bad
-            s_row[tx] = first_row
+                            bad[0] = 1
+                            first_row[0] = T.min(first_row[0], r)
+            for distance in (16, 8, 4, 2, 1):
+                other_bad = T.shfl_xor(bad[0], distance)
+                other_row = T.shfl_xor(first_row[0], distance)
+                bad[0] = bad[0] | other_bad
+                first_row[0] = T.if_then_else(
+                    other_bad != 0, T.min(first_row[0], other_row), first_row[0]
+                )
+            if tx % 32 == 0:
+                s_bad[tx // 32] = bad[0]
+                s_row[tx // 32] = first_row[0]
             T.sync_threads()
-            for stride in (64, 32, 16, 8, 4, 2, 1):
-                if tx < stride:
-                    if s_bad[tx + stride] != 0:
-                        s_bad[tx] = 1
-                        s_row[tx] = T.min(s_row[tx], s_row[tx + stride])
-                T.sync_threads()
-            if (tx == 0) & (s_bad[0] != 0):
-                events[req, 0] = 4
-                events[req, 4] = 2147483647
-                events[req, 5] = s_row[0]
+            if tx == 0:
+                for w in T.unroll(1, _WARPS):
+                    if s_bad[w] != 0:
+                        bad[0] = 1
+                        first_row[0] = T.min(first_row[0], s_row[w])
+                if bad[0] != 0:
+                    events[req, 0] = 4
+                    events[req, 4] = 2147483647
+                    events[req, 5] = first_row[0]
 
     return quarantine_no_cols
 

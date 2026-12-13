@@ -64,6 +64,7 @@ _NCCL_THREAD_PREFIXES = ("NCCL Progress", "NCCL Service")
 # Linux truncates `/proc/<pid>/task/<tid>/comm` to TASK_COMM_LEN - 1 (15 bytes),
 # so `"ds41-expert-disk-writer"` appears in procfs as `"ds41-expert-dis"`.
 _EXPERT_WRITER_PREFIX = "ds41-expert-dis"
+_AUTO_OMP_NUM_THREADS: str | None = None
 
 
 @dataclass(frozen=True)
@@ -308,6 +309,35 @@ def _is_pp_p2p_enabled(pp_proxy_spec: str) -> bool:
     if pp_proxy_spec and pp_proxy_spec.lower() != "none":
         return True
     return os.environ.get(ENV_PP_SPARKNET_P2P, "").strip().lower() in _TRUTHY
+
+
+def _configure_omp_environment(
+    num_threads: int | None = None,
+    *,
+    force_threads: bool = False,
+) -> None:
+    """Default ``OMP_WAIT_POLICY=PASSIVE`` and right-size ``OMP_NUM_THREADS`` so
+    non-PyTorch OpenMP pools never inherit 8 busy-spinning threads on narrowed roles."""
+    global _AUTO_OMP_NUM_THREADS
+    if not os.environ.get("OMP_WAIT_POLICY", "").strip():
+        os.environ["OMP_WAIT_POLICY"] = "PASSIVE"
+    if num_threads is None or num_threads < 1:
+        return
+    desired = str(int(num_threads))
+    current = os.environ.get("OMP_NUM_THREADS", "").strip()
+    if force_threads or not current or current == _AUTO_OMP_NUM_THREADS:
+        os.environ["OMP_NUM_THREADS"] = desired
+        _AUTO_OMP_NUM_THREADS = desired
+        return
+    try:
+        cur_val = int(current)
+    except ValueError:
+        os.environ["OMP_NUM_THREADS"] = desired
+        _AUTO_OMP_NUM_THREADS = desired
+        return
+    if cur_val < 1 or cur_val > num_threads:
+        os.environ["OMP_NUM_THREADS"] = desired
+        _AUTO_OMP_NUM_THREADS = desired
 
 
 def _set_torch_threads(num_threads: int) -> None:
@@ -564,6 +594,7 @@ def configure_worker_cpu_affinity(
     if not is_affinity_enabled() or not hasattr(os, "sched_setaffinity"):
         return None
     get_container_cpuset(record_env=True)
+    _configure_omp_environment()
     plan = partition_cpu_affinity(sysfs_root=sysfs_root)
     if not plan.fast_cpus:
         return None
@@ -611,7 +642,9 @@ def promote_worker_main_for_startup(
         main_tid = threading.main_thread().native_id or 0
     with contextlib.suppress(OSError):
         os.sched_setaffinity(main_tid, set(target))
-    _set_torch_threads(min(8, len(target)))
+    startup_threads = min(8, len(target))
+    _configure_omp_environment(startup_threads)
+    _set_torch_threads(startup_threads)
     return target
 
 
@@ -626,8 +659,11 @@ def widen_compile_process_affinity(
     plan = partition_cpu_affinity(sysfs_root=sysfs_root)
     target = plan.compile_cpus or plan.fast_cpus
     if target:
+        _configure_omp_environment(min(8, len(target)))
         with contextlib.suppress(OSError):
             os.sched_setaffinity(0, set(target))
+    else:
+        _configure_omp_environment()
     return target
 
 
@@ -673,6 +709,7 @@ def apply_worker_thread_affinity(
         plan = partition_cpu_affinity(sysfs_root=sysfs_root)
     if not plan.fast_cpus:
         return {}
+    _configure_omp_environment()
 
     if main_tid is None:
         main_tid = threading.main_thread().native_id or os.getpid()
@@ -738,9 +775,11 @@ def apply_worker_thread_affinity(
                 applied[f"worker-main:{main_tid}"] = main_target
 
     if not startup_phase and main_target:
-        # Match PyTorch's intraop thread count to `worker_main_cpus` (1 core) so
-        # single-core CPU tensor ops never fan out across 7 cross-cluster OpenMP
-        # worker threads parked on efficiency cores.
+        # Match PyTorch's intraop thread count and OMP_NUM_THREADS to
+        # `worker_main_cpus` (1 core) so single-core CPU tensor ops and
+        # non-PyTorch OpenMP pools never fan out across 7 cross-cluster worker
+        # threads parked on efficiency cores.
+        _configure_omp_environment(len(main_target), force_threads=True)
         _set_torch_threads(len(main_target))
     return applied
 
@@ -756,6 +795,7 @@ def apply_role_cpu_affinity(
     if not is_affinity_enabled() or not hasattr(os, "sched_setaffinity"):
         return ()
     get_container_cpuset(record_env=True)
+    _configure_omp_environment()
     plan = partition_cpu_affinity(sysfs_root=sysfs_root)
     if role == "engine_core":
         target = plan.engine_core_cpus
@@ -771,6 +811,7 @@ def apply_role_cpu_affinity(
     if not target:
         return ()
 
+    _configure_omp_environment(desired_torch_threads)
     _set_torch_threads(desired_torch_threads)
     target_set = set(target)
     task_dir = Path(task_root)

@@ -666,3 +666,324 @@ def test_tilelang_trace_replay_and_compact_sampling_mask_match_triton(idx_dtype)
     assert masks.tolists().to_nested_list() == SamplingMaskTensors(
         ref_ids, ref_mask, ref_counts, vocab_size
     ).tolists().to_nested_list()
+
+
+# ------------ Shard-local sampling & verification with sink rejection --------
+
+
+def _make_shard_sink_runner(
+    monkeypatch,
+    *,
+    vocab_start: int = 0,
+    shard_vocab: int = VOCAB_SIZE,
+    pad_cols: int = 16,
+    num_spec_steps: int = 3,
+):
+    from types import SimpleNamespace
+    import spark_ds41.runner.mixin as runner_mixin
+    from spark_ds41.runner.mixin import SparkModelRunnerMixin
+    from spark_ds41.sampling.gpu_sink import SinkSampler
+    from spark_ds41.sampling.sink import SinkConfig
+
+    monkeypatch.setattr(
+        runner_mixin, "get_tensor_model_parallel_world_size", lambda: 1
+    )
+
+    class _DummyRunner(SparkModelRunnerMixin):
+        pass
+
+    req_states = RequestState(
+        max_num_reqs=4,
+        max_model_len=64,
+        max_num_batched_tokens=32,
+        num_speculative_steps=num_spec_steps,
+        vocab_size=VOCAB_SIZE,
+        device=DEVICE,
+    )
+    for r in range(3):
+        req_states.add_request(
+            req_id=f"req-{r}",
+            prompt_len=4,
+            all_token_ids=[1, 2, 3, 4, 5],
+            num_computed_tokens=5,
+            max_tokens=32,
+        )
+    req_states.apply_staged_writes()
+
+    def _build_pair():
+        s = Sampler(
+            max_num_reqs=4,
+            vocab_size=VOCAB_SIZE,
+            device=DEVICE,
+            req_states=req_states,
+            vllm_config=SimpleNamespace(
+                model_config=SimpleNamespace(seed=0),
+                reasoning_config=MockReasoningConfig(),
+            ),
+        )
+        sink = SinkSampler(
+            SinkConfig(column=0, threshold=85000.0, rejection=True, max_retries=3),
+            max_num_reqs=4,
+            hidden_size=16,
+            vocab_size=VOCAB_SIZE,
+            num_speculative_steps=num_spec_steps,
+            device=DEVICE,
+            use_fp64_gumbel=False,
+        )
+        s.use_flashinfer = False
+        s.sink = sink
+        rs = RejectionSampler.__new__(RejectionSampler)
+        rs.sampler = s
+        rs.watermark_key = None
+        rs.sink = sink
+        rs.num_speculative_steps = num_spec_steps
+        rs.num_draft_steps = num_spec_steps
+        rs.enable_adaptive_verification = False
+        rs.use_block_verification = True
+        rs.synthetic_conditional_rates = None
+        return s, rs, sink
+
+    shard_sampler, shard_rs, shard_sink = _build_pair()
+    ref_sampler, ref_rs, ref_sink = _build_pair()
+
+    for target in (shard_sampler, ref_sampler):
+        target.add_request(0, 4, SamplingParams(temperature=0.0, seed=101))
+        target.add_request(1, 4, SamplingParams(temperature=0.7, seed=202))
+        target.add_request(2, 4, SamplingParams(temperature=1.3, seed=303))
+        target.apply_staged_writes()
+
+    runner = _DummyRunner()
+    runner.sampler = shard_sampler
+    runner.rejection_sampler = shard_rs
+    runner.sink = shard_sink
+    runner.req_states = req_states
+    runner.speculator = SimpleNamespace(draft_logits=None)
+    runner.batch_sharder = None
+    runner.vocab_size = VOCAB_SIZE
+    runner._sink_decoding = torch.ones(4, dtype=torch.int8, device=DEVICE)
+
+    local_holder: dict[str, torch.Tensor] = {}
+    head = SimpleNamespace(
+        shard_indices=SimpleNamespace(
+            org_vocab_start_index=vocab_start,
+            num_org_elements=shard_vocab,
+        )
+    )
+    processor = SimpleNamespace(scale=1.0, soft_cap=None)
+    runner.model = SimpleNamespace(
+        lm_head=head,
+        logits_processor=processor,
+        compute_logits_local=lambda _hs: local_holder["logits"].clone(),
+    )
+
+    def set_logits(full_logits: torch.Tensor) -> None:
+        local = torch.full(
+            (full_logits.shape[0], shard_vocab + pad_cols),
+            1e30,
+            dtype=full_logits.dtype,
+            device=DEVICE,
+        )
+        local[:, :shard_vocab] = full_logits[:, vocab_start : vocab_start + shard_vocab]
+        local_holder["logits"] = local
+
+    return runner, set_logits, ref_sampler, ref_rs, ref_sink
+
+
+@_SM12X
+@pytest.mark.parametrize("vocab_start", [0, 64])
+def test_shard_sampling_with_sink_rejection_matches_full_sampler(
+    monkeypatch, vocab_start
+):
+    """1-token-per-request shard-local temp>0 sampling stays active under
+    sink.rejection=True, produces exact Gumbel without-replacement alternates,
+    and recovers alternate 0 when the next step rejects draft zero."""
+    from types import SimpleNamespace
+
+    shard_vocab = VOCAB_SIZE - vocab_start
+    runner, set_logits, ref_sampler, _, _ = _make_shard_sink_runner(
+        monkeypatch, vocab_start=vocab_start, shard_vocab=shard_vocab
+    )
+    idx_np = np.array([0, 1, 2], dtype=np.intp)
+    idx = torch.from_numpy(idx_np).to(DEVICE)
+    cu_np = np.array([0, 1, 2, 3], dtype=np.int32)
+    cu = torch.from_numpy(cu_np).to(DEVICE)
+    batch = SimpleNamespace(
+        num_reqs=3,
+        num_draft_tokens=0,
+        num_draft_tokens_per_req=np.zeros(3, dtype=np.int32),
+        idx_mapping=idx,
+        idx_mapping_np=idx_np,
+        expanded_idx_mapping=idx.clone(),
+        expanded_local_pos=torch.zeros(3, dtype=torch.int32, device=DEVICE),
+        cu_num_logits=cu,
+        cu_num_logits_np=cu_np,
+        seq_lens=torch.full((3,), 6, dtype=torch.int32, device=DEVICE),
+        input_ids=torch.tensor([10, 20, 30], dtype=torch.int32, device=DEVICE),
+        positions=torch.tensor([5, 5, 5], dtype=torch.int64, device=DEVICE),
+        logits_indices=torch.arange(3, dtype=torch.int64, device=DEVICE),
+    )
+
+    gen = torch.Generator(device=DEVICE).manual_seed(9001 + vocab_start)
+    full_logits = (
+        torch.randn((3, VOCAB_SIZE), generator=gen, device=DEVICE) * 2.5
+    ).to(torch.bfloat16)
+    if vocab_start > 0:
+        full_logits[:, :vocab_start] = float("-inf")
+    set_logits(full_logits)
+
+    sink_flags = torch.zeros(3, dtype=torch.int8, device=DEVICE)
+    assert runner._samples_from_shards(batch, None, sink_flags)
+
+    hidden = torch.zeros((3, 16), dtype=torch.bfloat16, device=DEVICE)
+    out = runner._sample_from_shards(hidden, batch, sink_flags)
+    ref_out = ref_sampler(full_logits.clone(), batch)
+    torch.accelerator.synchronize()
+
+    assert torch.equal(out.sampled_token_ids, ref_out.sampled_token_ids)
+    assert torch.equal(out.num_sampled, ref_out.num_sampled)
+    assert torch.equal(out.num_rejected, ref_out.num_rejected)
+    assert out.sink_alternates is not None and ref_out.sink_alternates is not None
+    assert torch.equal(out.sink_alternates.tokens, ref_out.sink_alternates.tokens)
+
+    # Apply sink on prefill step (saves alternates into per-slot state), then
+    # trigger a sunk draft-zero flag on request 1's next decode step.
+    runner._sink_decoding.zero_()
+    runner._apply_sink(out, batch, sink_flags)
+    expected_alt0 = int(out.sink_alternates.tokens[1, 0].item())
+    assert int(runner.sink.alternates[1, 0].item()) == expected_alt0
+
+    runner._sink_decoding.fill_(1)
+    next_flags = torch.tensor([0, 1, 0], dtype=torch.int8, device=DEVICE)
+    next_batch = SimpleNamespace(
+        num_reqs=3,
+        cu_num_logits=cu,
+        idx_mapping=idx,
+        input_ids=out.sampled_token_ids[:, 0].to(torch.int32),
+        positions=torch.tensor([6, 6, 6], dtype=torch.int64, device=DEVICE),
+        logits_indices=torch.arange(3, dtype=torch.int64, device=DEVICE),
+    )
+    next_out = runner._sample_from_shards(hidden, batch, next_flags)
+    runner._apply_sink(next_out, next_batch, next_flags)
+    assert int(next_out.sampled_token_ids[1, 0].item()) == expected_alt0
+
+
+@_SM12X
+@pytest.mark.parametrize("vocab_start", [0, 64])
+def test_shard_verification_with_sink_rejection_matches_full_rejection_sampler(
+    monkeypatch, vocab_start
+):
+    """Speculative temp>0 shard-local verification masks sunk drafter rows via
+    sink.cut and computes exact post-verification alternates matching
+    RejectionSampler on full logits."""
+    from types import SimpleNamespace
+
+    shard_vocab = VOCAB_SIZE - vocab_start
+    runner, set_logits, _, ref_rs, _ = _make_shard_sink_runner(
+        monkeypatch, vocab_start=vocab_start, shard_vocab=shard_vocab
+    )
+    idx_np = np.array([0, 1, 2], dtype=np.intp)
+    idx = torch.from_numpy(idx_np).to(DEVICE)
+    cu_np = np.array([0, 4, 8, 12], dtype=np.int32)
+    cu = torch.from_numpy(cu_np).to(DEVICE)
+    drafts = torch.tensor(
+        [
+            vocab_start + 3,
+            vocab_start + 10,
+            vocab_start + 11,
+            vocab_start + 12,
+            vocab_start + 4,
+            vocab_start + 20,
+            vocab_start + 21,
+            5 if vocab_start > 0 else vocab_start + 22,
+            vocab_start + 5,
+            vocab_start + 30,
+            vocab_start + 31,
+            vocab_start + 32,
+        ],
+        dtype=torch.int32,
+        device=DEVICE,
+    )
+    pos = torch.arange(12, dtype=torch.int64, device=DEVICE) + 10
+    batch = SimpleNamespace(
+        num_reqs=3,
+        num_draft_tokens=9,
+        num_draft_tokens_per_req=np.array([3, 3, 3], dtype=np.int32),
+        idx_mapping=idx,
+        idx_mapping_np=idx_np,
+        expanded_idx_mapping=idx.repeat_interleave(4),
+        expanded_local_pos=torch.tensor(
+            [0, 1, 2, 3] * 3, dtype=torch.int32, device=DEVICE
+        ),
+        cu_num_logits=cu,
+        cu_num_logits_np=cu_np,
+        seq_lens=torch.full((3,), 9, dtype=torch.int32, device=DEVICE),
+        input_ids=drafts,
+        positions=pos,
+        logits_indices=torch.arange(12, dtype=torch.int64, device=DEVICE),
+    )
+
+    gen = torch.Generator(device=DEVICE).manual_seed(7744 + vocab_start)
+    full_logits = (
+        torch.randn((12, VOCAB_SIZE), generator=gen, device=DEVICE) * 2.5
+    ).to(torch.bfloat16)
+    if vocab_start > 0:
+        full_logits[:, :vocab_start] = float("-inf")
+    # Boost draft tokens strongly so clean drafts accept and flagged drafts get cut.
+    for req_base in (0, 4, 8):
+        for step in range(3):
+            tok = int(drafts[req_base + step + 1].item())
+            if tok >= vocab_start:
+                full_logits[req_base + step, tok] += 12.0
+    set_logits(full_logits)
+
+    # Flag drafter row 2 of req 0 (cuts step 1) and drafter row 5 of req 1 (cuts step 0);
+    # req 2 accepts all 3 drafts and draws from its bonus row.
+    sink_flags = torch.tensor(
+        [0, 0, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0], dtype=torch.int8, device=DEVICE
+    )
+    assert runner._verifies_from_shards(batch, None, sink_flags)
+
+    hidden = torch.zeros((12, 16), dtype=torch.bfloat16, device=DEVICE)
+    out = runner._verify_from_shards(hidden, batch, sink_flags)
+    ref_out = ref_rs(full_logits.clone(), batch, None, sink_flags=sink_flags)
+    torch.accelerator.synchronize()
+
+    assert torch.equal(out.num_sampled, ref_out.num_sampled)
+    assert torch.equal(out.num_rejected, ref_out.num_rejected)
+    for req in range(3):
+        n = int(ref_out.num_sampled[req].item())
+        assert torch.equal(
+            out.sampled_token_ids[req, :n], ref_out.sampled_token_ids[req, :n]
+        )
+    assert out.sink_alternates is not None and ref_out.sink_alternates is not None
+    assert torch.equal(out.sink_alternates.tokens, ref_out.sink_alternates.tokens)
+
+    runner._apply_sink(out, batch, sink_flags)
+    assert out.sink is not None and out.sink.tokens is not None
+
+    # Verify copy-draft width sampled_width == 32 (31 drafts + bonus -> 33 out cols)
+    # uses the SinkSampler output rings rather than allocating fresh tensors.
+    wide_sampled = torch.zeros((3, 32), dtype=torch.int64, device=DEVICE)
+    wide_num_sampled = torch.ones(3, dtype=torch.int32, device=DEVICE)
+    wide_num_rejected = torch.zeros(3, dtype=torch.int32, device=DEVICE)
+    wide_cu = torch.tensor([0, 32, 64, 96], dtype=torch.int32, device=DEVICE)
+    wide_flags = torch.zeros(96, dtype=torch.int8, device=DEVICE)
+    wide_drafts = torch.zeros(96, dtype=torch.int32, device=DEVICE)
+    wide_out = runner.sink.apply(
+        wide_sampled,
+        wide_num_sampled,
+        wide_num_rejected,
+        wide_cu,
+        idx,
+        runner._sink_decoding[:3],
+        wide_flags,
+        wide_drafts,
+        out.sink_alternates,
+        runner.req_states.total_len.gpu,
+        runner.sampler.penalties_state.output_bin_counts,
+    )
+    assert wide_out.tokens is not None and wide_out.tokens.shape == (3, 33)
+    assert 33 in runner.sink._tokens_rings
+    slot = runner.sink._apply_ring_idx
+    assert wide_out.tokens.data_ptr() == runner.sink._tokens_rings[33][slot].data_ptr()
+    assert wide_out.events.data_ptr() == runner.sink._events_ring[slot].data_ptr()

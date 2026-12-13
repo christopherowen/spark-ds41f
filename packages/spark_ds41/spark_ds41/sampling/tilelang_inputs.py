@@ -41,6 +41,7 @@ warmups. After the kernel cache is frozen, a call that was not declared raises
 # annotations eagerly, and the symbolic shapes must resolve.
 from collections.abc import Callable, Sequence
 from typing import NamedTuple, Any
+import weakref
 
 import torch
 
@@ -427,6 +428,20 @@ def gather_chunks(
     )
 
 
+# Per-destination pointer-table zero-tail watermark:
+# (initialized_rows, prev_dirty_rows, captured_floor).
+_GATHER_DST_STATE: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()
+
+
+def invalidate_gather_block_tables(dst_ptrs: torch.Tensor | None = None) -> None:
+    """Drop cached zero-tail watermark for ``dst_ptrs`` (or all tables if None)
+    after an out-of-band direct write into ``input_block_tables``."""
+    if dst_ptrs is None:
+        _GATHER_DST_STATE.clear()
+    else:
+        _GATHER_DST_STATE.pop(dst_ptrs, None)
+
+
 def gather_block_tables(
     idx_mapping: torch.Tensor,
     src_ptrs: torch.Tensor,
@@ -447,6 +462,33 @@ def gather_block_tables(
     reach are replaced with zero (the null block)."""
     chunk_groups, chunk_firsts = chunks
     if rows == 0 or chunk_groups.shape[0] == 0:
+        return
+    num_reqs = int(idx_mapping.shape[0])
+    capturing = dst_ptrs.is_cuda and torch.cuda.is_current_stream_capturing()
+    state = _GATHER_DST_STATE.get(dst_ptrs)
+    if capturing:
+        launch_rows = rows
+        init_rows = max(rows, state[0]) if state is not None else rows
+        dirty_rows = max(rows, state[1]) if state is not None else rows
+        cap_floor = max(rows, state[2]) if state is not None else rows
+        _GATHER_DST_STATE[dst_ptrs] = (init_rows, dirty_rows, cap_floor)
+    elif state is not None and rows <= state[0]:
+        init_rows, prev_dirty_rows, cap_floor = state
+        launch_rows = min(rows, max(num_reqs, prev_dirty_rows, cap_floor))
+        if launch_rows >= prev_dirty_rows:
+            new_dirty = max(min(num_reqs, launch_rows), cap_floor)
+        else:
+            new_dirty = prev_dirty_rows
+        _GATHER_DST_STATE[dst_ptrs] = (init_rows, new_dirty, cap_floor)
+    else:
+        launch_rows = rows
+        cap_floor = state[2] if state is not None else 0
+        _GATHER_DST_STATE[dst_ptrs] = (
+            rows,
+            max(min(num_reqs, rows), cap_floor),
+            cap_floor,
+        )
+    if launch_rows == 0:
         return
     mask_sw = (
         num_computed_tokens is not None
@@ -471,12 +513,12 @@ def gather_block_tables(
             _as(num_computed_tokens, torch.int32),
             _as(sliding_window_reach, torch.int32),
             _as(block_sizes, torch.int32),
-            rows,
+            launch_rows,
         )
         return
     _kernel(gather_block_tables_kernel, *key)(
         idx_mapping, src_ptrs.view(torch.int64), dst_ptrs.view(torch.int64),
-        widths, num_blocks, chunk_groups, chunk_firsts, rows,
+        widths, num_blocks, chunk_groups, chunk_firsts, launch_rows,
     )  # fmt: skip
 
 
