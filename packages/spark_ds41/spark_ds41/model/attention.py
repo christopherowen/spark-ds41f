@@ -632,7 +632,7 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
         for linear in (self.fused_wqa_wkv, self.wq_b):
             _native_linear(linear)
         # Q-B reads its input's MXFP8 cast from the input's producer: the front's one
-        # kernel at decode sizes (``_front``), TileKernels' cast otherwise.
+        # kernel at decode sizes (``_front``), the per-token cast otherwise.
         self.wq_b.tilelang_mxfp8_input = True
         self.rotary_emb = build_deepseek_v4_rope(
             hf,

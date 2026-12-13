@@ -13,8 +13,8 @@ if not (
     pytest.skip("TileLang V4.1 kernels target SM120/SM121", allow_module_level=True)
 
 pytest.importorskip("tilelang")
-tile_kernels = pytest.importorskip("tile_kernels")
 
+from spark_ds41.tilelang import quant_common  # noqa: E402
 from tests.kernels.deepseek_v41_contracts import (  # noqa: E402
     NAN,
     assert_other_rows_equal,
@@ -111,8 +111,8 @@ def _routes(rows, num_experts, topk, seed, dtype):
 
 
 def _mxfp8_values(x):
-    """TileKernels' MXFP8 cast (a UE8M0 scale per 32 values), dequantized."""
-    xq, sf = tile_kernels.quant.per_token_cast(
+    """The MXFP8 per-token cast (a UE8M0 scale per 32 values), dequantized."""
+    xq, sf = quant_common.per_token_cast(
         x, "e4m3", 32, round_sf=True, use_packed_ue8m0=True
     )
     # Rows of packed exponents are padded to whole words.
@@ -439,7 +439,7 @@ def test_moe_reference_separates_defects(rows):
         assert 4 * kernel < e, f"{d} is within 4x of the kernel: {table}"
 
 
-def _tile_kernels_swiglu(intermediate, num_experts, block_M):
+def _reference_swiglu(intermediate, num_experts, block_M):
     """DeepSeek's ``Expert.forward`` clamped SwiGLU, weighted in FP32 and rounded to
     BF16 before ``per_token_cast`` (byte-identical to ``act_quant``), over the live
     tiles ``:psum[-1]``."""
@@ -453,7 +453,7 @@ def _tile_kernels_swiglu(intermediate, num_experts, block_M):
         gate = hf[:, :intermediate].clamp(max=LIMIT)
         up = hf[:, intermediate:].clamp(-LIMIT, LIMIT)
         act = (gate / (1.0 + torch.exp(-gate)) * up * weights[:n, None]).bfloat16()
-        xq, sf = tile_kernels.quant.per_token_cast(
+        xq, sf = quant_common.per_token_cast(
             act, "e4m3", 32, round_sf=True, use_packed_ue8m0=True
         )
         out[:n].copy_(xq)
@@ -511,17 +511,17 @@ def _swiglu_outputs(layout_rows, intermediate):
 
 @pytest.mark.parametrize("intermediate", [576, 768, 256])
 @pytest.mark.parametrize("rows", [1, 6, 16, 96, 700])
-def test_moe_swiglu_cast_equals_tile_kernels(
+def test_moe_swiglu_cast_equals_the_reference(
     rows, intermediate, num_experts=384, topk=6
 ):
-    """Every live row's E4M3 bytes and UE8M0 scales equal TileKernels' (TP4's 576 and
+    """Every live row's E4M3 bytes and UE8M0 scales equal the reference's (TP4's 576 and
     TP3's 768 columns a rank, decode and prefill sizes), and a NaN gate value reaches
     its row's output in both."""
     layout, h = _swiglu_case(rows, intermediate, num_experts, topk)
     live = _live_layout_mask(layout, 32)
     ours, theirs = (
         moe_swiglu_cast(intermediate, 32, LIMIT),
-        _tile_kernels_swiglu(intermediate, num_experts, 32),
+        _reference_swiglu(intermediate, num_experts, 32),
     )
     for case in ("finite", "nan"):
         if case == "nan":
@@ -664,28 +664,24 @@ def test_prefill_swizzle_panel_matches_unswizzled_bits(
 
 @pytest.mark.parametrize("block_M, rows", [(16, 96), (64, 2048), (64, 4096)])
 @pytest.mark.parametrize("intermediate", [576, 768])
-def test_moe_swiglu_cast_prefill_tiles_equal_tile_kernels(
+def test_moe_swiglu_cast_prefill_tiles_equal_the_reference(
     block_M, rows, intermediate, num_experts=384, topk=6
 ):
     """At the 16-row decode and 64-row prefill tile heights the fused SwiGLU's bytes
-    and scales still equal TileKernels' kernel over the same layout."""
-    try:
-        layout, h = _swiglu_case(rows, intermediate, num_experts, topk, block_M=block_M)
-        live = _live_layout_mask(layout, block_M)
-        ours = moe_swiglu_cast(intermediate, block_M, LIMIT)
-        theirs = _tile_kernels_swiglu(intermediate, num_experts, block_M)
-        a, a_sf = _swiglu_outputs(h.shape[0], intermediate)
-        b, b_sf = _swiglu_outputs(h.shape[0], intermediate)
-        ours(
-            h, a, a_sf, layout["order"], layout["layout_weights"], layout["tile_expert"]
-        )
-        theirs(h, b, b_sf, layout["psum"], layout["layout_weights"], 1.0, None)
-        cols = intermediate // 32
-        assert torch.equal(a[live].view(torch.uint8), b[live].view(torch.uint8))
-        assert torch.equal(a_sf[live, :cols], b_sf[live, :cols])
-    finally:
-        # The plans' mid tiles: TileKernels' alignment is process-wide.
-        tile_kernels.config.set_token_alignment(32)
+    and scales still equal the reference's over the same layout."""
+    layout, h = _swiglu_case(rows, intermediate, num_experts, topk, block_M=block_M)
+    live = _live_layout_mask(layout, block_M)
+    ours = moe_swiglu_cast(intermediate, block_M, LIMIT)
+    theirs = _reference_swiglu(intermediate, num_experts, block_M)
+    a, a_sf = _swiglu_outputs(h.shape[0], intermediate)
+    b, b_sf = _swiglu_outputs(h.shape[0], intermediate)
+    ours(
+        h, a, a_sf, layout["order"], layout["layout_weights"], layout["tile_expert"]
+    )
+    theirs(h, b, b_sf, layout["psum"], layout["layout_weights"], 1.0, None)
+    cols = intermediate // 32
+    assert torch.equal(a[live].view(torch.uint8), b[live].view(torch.uint8))
+    assert torch.equal(a_sf[live, :cols], b_sf[live, :cols])
 
 
 @pytest.mark.parametrize("k", [5120, 576, 768, 256])
@@ -738,7 +734,7 @@ def test_coded_scales_give_the_uncoded_gemm_bits(rows, n, k, gather):
     order, tile_expert = layout["order"], layout["tile_expert"]
     a_rows = rows if gather else order.shape[0]
     x = (torch.randn((a_rows, k), generator=gen, device=DEVICE) * 0.5).bfloat16()
-    xq, sf = tile_kernels.quant.per_token_cast(
+    xq, sf = quant_common.per_token_cast(
         x, "e4m3", 32, round_sf=True, use_packed_ue8m0=True
     )
     x_words = sf.contiguous().view(torch.uint32)
@@ -813,7 +809,7 @@ def test_narrow_and_wide_codes_give_the_uncoded_gemm_bits(rows, n, k, gather):
     assert {0, 1} <= used
     a_rows = rows if gather else order.shape[0]
     x = (torch.randn((a_rows, k), generator=gen, device=DEVICE) * 0.5).bfloat16()
-    xq, sf = tile_kernels.quant.per_token_cast(
+    xq, sf = quant_common.per_token_cast(
         x, "e4m3", 32, round_sf=True, use_packed_ue8m0=True
     )
     x_words = sf.contiguous().view(torch.uint32)

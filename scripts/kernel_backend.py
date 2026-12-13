@@ -1,8 +1,7 @@
 """Kernel backend policy: which library runs the DS4.1 model compute kernels.
 
-TileLang is the only supported compute backend: it selects the TileLang compiler,
-DeepSeek's TileKernels and the DS4.1 TileLang kernels, with sparknet's one-shot
-collectives. Promoted configurations name ``"kernel_backend": "tilelang"``
+TileLang is the only supported compute backend: it selects the TileLang compiler
+and the DS4.1 TileLang kernels, with sparknet's one-shot collectives. Promoted configurations name ``"kernel_backend": "tilelang"``
 explicitly.
 
 A series without the retired kernel-family switch records the ``tilelang-only``
@@ -29,9 +28,12 @@ BACKENDS = {
 }
 ENVIRONMENT = "VLLM_DS41_KERNEL_BACKEND"
 CACHE_ENVIRONMENT = "TILELANG_CACHE_DIR"
-# The TileLang backend needs these optional build sources, this capability in
-# the vLLM source manifest record, and an image built from them.
-SOURCES = ("tilelang", "tile_kernels")
+# The TileLang backend needs this optional build source, this capability in
+# the vLLM source manifest record, and an image built from it.
+SOURCES = ("tilelang",)
+# Sources the build no longer installs. A lock written before their removal may
+# list one: its image carries the source, so the image tree is still checked.
+RETIRED_SOURCES = ("tile_kernels",)
 CAPABILITY = "tilelang-kernels"
 # A vLLM series whose DS4.1 model has no kernel-family switch: TileLang is its only
 # family and VLLM_DS41_KERNEL_BACKEND is gone.
@@ -128,7 +130,8 @@ def source_problems(cluster: dict, upstreams: dict, manifest: dict) -> list[str]
         else "; a profile for a patched image must set its own upstreams_config lock and source_manifest "
              "(then run bin/spark --cluster-config <profile> build prepare --lock)"
     )
-    for name in ("vllm", *SOURCES):
+    retired = [name for name in RETIRED_SOURCES if name in upstreams.get("sources", {})]
+    for name in ("vllm", *SOURCES, *retired):
         tree = manifest.get(name, {}).get("expected_tree")
         actual = source_labels.get(labels, f"{name}.tree")
         if tree is None or actual != tree:

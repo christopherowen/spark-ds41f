@@ -66,9 +66,9 @@ def moe_router_class():
 
 def mhc(config) -> nn.Module:
     """A decoder layer's lagged mHC: pre, post_pre, post and collapse."""
-    from spark_ds41.tilelang.mhc import TileKernelsMHC
+    from spark_ds41.tilelang.mhc import TileLangMHC
 
-    return TileKernelsMHC(config)
+    return TileLangMHC(config)
 
 
 def async_sinkhorn(enabled: bool = True) -> contextlib.AbstractContextManager:

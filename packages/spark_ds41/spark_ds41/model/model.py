@@ -1184,11 +1184,11 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
         collectives, prefill SP's pad-row zeros, the L2 prefetch and the last
         collapse's sink-column variant."""
         from spark_ds41.tilelang import collectives, columns, prepare
-        from spark_ds41.tilelang.mhc import TileKernelsMHC
+        from spark_ds41.tilelang.mhc import TileLangMHC
 
         # The last collapse with the sink detector's column (forward).
         collapse = (
-            TileKernelsMHC.collapse_column_calls(
+            TileLangMHC.collapse_column_calls(
                 self.config.hidden_size, self._sink_column, self.rms_norm_eps
             )
             if self._sink_columns is not None

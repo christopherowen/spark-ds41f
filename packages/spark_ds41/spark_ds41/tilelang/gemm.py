@@ -756,7 +756,7 @@ def splitk_reduce(
     return gemm_splitk_reduce
 
 
-# DeepSeek's act_quant(x, 32, "ue8m0") as TileKernels' per_token_cast computes it
+# DeepSeek's act_quant(x, 32, "ue8m0") as per_token_cast computes it
 # (byte-identical: experiments/2026-10-13-tilelang-wo/check_cast_reference.py).
 _FP8_MAX = 448.0
 _FP8_MAX_INV = 1 / _FP8_MAX

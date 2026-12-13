@@ -616,8 +616,6 @@ def local_doctor(cluster: dict, nodes: dict, upstreams: dict) -> list[str]:
     )
     problems.extend(arm_source_problems(cluster, upstreams, source_manifest))
     listed = [name for name in OPTIONAL_BUILD_PROJECTS if name in upstreams["sources"]]
-    if listed and len(listed) != len(OPTIONAL_BUILD_PROJECTS):
-        problems.append(f"{' and '.join(OPTIONAL_BUILD_PROJECTS)} are built together; the lock lists only {listed[0]}")
     for name in (*listed, *(n for n in INDEPENDENT_BUILD_PROJECTS if n in upstreams["sources"])):
         if not upstreams["sources"][name].get("version"):
             problems.append(f"{name}: package version is not recorded in the lock")

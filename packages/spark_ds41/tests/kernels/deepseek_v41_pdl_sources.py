@@ -12,8 +12,8 @@ first launch and, when the session ends, checks every ``__global__`` function:
   parameters, then ``cudaTriggerProgrammaticLaunchCompletion()``;
 - a warp-specialized GEMM (``WARP_SPECIALIZED``, ``gemm_mxfp8``'s prefill tiles)
   has no PDL: its producer warps' loads would have to follow the wait too;
-- any other kernel that waits (TileKernels' casts, norms and top-k gate, which the
-  deployment launches through ``pdl``'s wrappers with DeepSeek's switch on) waits
+- any other kernel that waits (the casts, norms and top-k gate, which the
+  deployment launches through ``pdl``'s wrappers with their PDL switch on) waits
   before it names a pointer parameter.
 
 A violation fails the session. ``EXEMPT`` names the PDL test's deliberate early

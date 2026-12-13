@@ -1,5 +1,10 @@
 # TileKernels patches
 
+No longer applied: the build stopped installing TileKernels with `candidate-82`
+(the serving code had not imported it since vLLM `0649`). This directory stays
+because the released locks up to `spark-ds41f-1209` name its series. Delete it
+in the promotion that replaces the `1209` lock.
+
 Applied after the pinned deepseek-ai/TileKernels revision (`66258df`, release 2.0.0) when a
 lock sets `tile_kernels.patch_series` to `patches/tile_kernels/series`.
 

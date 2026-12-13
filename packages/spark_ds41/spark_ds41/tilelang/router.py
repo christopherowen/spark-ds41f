@@ -3,7 +3,7 @@
 """DeepSeek V4.1 expert routing with DeepSeek's TileLang top-k gate.
 
 The TileLang kernel family routes both the target's MoE layers (6 of 384
-experts) and the drafter's (3 of 128) with TileKernels'
+experts) and the drafter's (3 of 128) with
 ``moe_topk_gate_forward``, in place of vLLM's Triton ``dsv4_topk`` and its
 CUDA ``topk_hash_softplus_sqrt`` op. It implements DeepSeek's V4.1 reference
 routing:
@@ -22,9 +22,9 @@ on by default, as vLLM's routers do). V4.1 has no hash-routed layers.
 ``TileLangGateRouter`` also owns the gate projection. At decode the gate runs
 as split-K FP32 partials, and ``route_partials`` adds them in shard order,
 which reproduces ``splitk_reduce``'s logits bit for bit. It then routes them
-with TileKernels' arithmetic in the same launch, so the logits never reach
-memory and each MoE layer runs one launch fewer. At prefill the gate runs its
-own GEMM and TileKernels routes the logits.
+with ``moe_topk_gate_forward``'s arithmetic in the same launch, so the logits
+never reach memory and each MoE layer runs one launch fewer. At prefill the gate
+runs its own GEMM and ``moe_topk_gate_forward`` routes the logits.
 """
 
 import contextlib
@@ -53,7 +53,7 @@ _MASK_THREADS = 256
     },
 )
 def routing_masks_kernel(image_ids: str | None, route: bool):
-    """TileKernels' masks of a forward's rows, which torch computed once a forward
+    """The top-k gate's masks of a forward's rows, which torch computed once a forward
     in up to four launches, in one: with ``image_ids`` (the input ids' dtype), the
     image tokens ``lo <= id < lo + count`` (``(input_ids >= lo) & (input_ids < lo +
     count)``, compared in int64); with ``route``, the rows to route,
@@ -850,7 +850,7 @@ def _topk_gate(
 
 @functools.cache
 def _warm_topk_gate(num_topk: int, num_experts: int, image: bool, mask: bool) -> None:
-    """TileKernels' top-k gate of ``num_topk`` of ``num_experts``, run once on a zero
+    """The top-k gate of ``num_topk`` of ``num_experts``, run once on a zero
     row with the inputs the router passes (an image bias and mask, a routing mask),
     so its kernel (keyed by which inputs exist, not by the rows) is compiled before
     the cache freezes."""
@@ -868,8 +868,8 @@ def _warm_topk_gate(num_topk: int, num_experts: int, image: bool, mask: bool) ->
     )
 
 
-class TileKernelsRouter(FusedTopKBiasRouter):
-    """V4.1 routing through TileKernels' TileLang top-k gate."""
+class TileLangRouter(FusedTopKBiasRouter):
+    """V4.1 routing through the TileLang top-k gate."""
 
     indices_dtype = torch.int64
 
@@ -884,7 +884,7 @@ class TileKernelsRouter(FusedTopKBiasRouter):
             raise ValueError("DeepSeek V4.1 routing needs the correction bias")
         if self.num_fused_shared_experts or self.eplb_state is not None:
             raise ValueError(
-                "TileKernels routing covers routed experts without EPLB only"
+                "TileLang routing covers routed experts without EPLB only"
             )
 
     def _compute_routing(
@@ -919,10 +919,10 @@ class TileKernelsRouter(FusedTopKBiasRouter):
             image_bias=image_bias,
             image_token_mask=image_token_mask,
         )
-        # TileKernels writes int64 expert ids; the TileLang dispatch reads them.
+        # The top-k gate writes int64 expert ids; the TileLang dispatch reads them.
         if indices_type not in (None, torch.int64):
             raise ValueError(
-                f"TileKernels routing writes int64 expert ids, not {indices_type}"
+                f"TileLang routing writes int64 expert ids, not {indices_type}"
             )
         return topk_weights, topk_ids
 
@@ -957,14 +957,13 @@ def route_partials(
     forward; with ``padding``, ``route_mask`` is the step's padding mask (a row it
     sets is skipped), which torch negated once a forward.
 
-    The routing is TileKernels' ``moe_topk_gate_forward`` for sqrtsoftplus
+    The routing is ``moe_topk_gate_forward``'s for sqrtsoftplus
     with a correction bias: the same scores, selection order and weights. Its
     inputs are the partials ``P[shards, rows, experts]``, added from shard 0
     as ``splitk_reduce`` adds them. Each round's warp-wide winner takes two
-    integer reductions instead of TileKernels' ten shuffles. Non-finite
-    logits quarantine only that row (expert -1 and weight 0) instead of
-    asserting the device. Rows the routing mask excludes get expert -1 and
-    weight 0, as TileKernels gives them.
+    integer reductions. Non-finite logits quarantine only that row (expert -1
+    and weight 0) instead of asserting the device. Rows the routing mask
+    excludes get expert -1 and weight 0, as ``moe_topk_gate_forward`` gives them.
     """
     assert num_topk <= _WARP and num_experts % _VECTOR == 0
     per_lane = tilelang.cdiv(tilelang.cdiv(num_experts, _WARP), _VECTOR) * _VECTOR
@@ -1141,8 +1140,8 @@ def provided_routes(
     return None
 
 
-class TileLangGateRouter(TileKernelsRouter):
-    """TileKernelsRouter that also runs the gate, fusing its decode reduction.
+class TileLangGateRouter(TileLangRouter):
+    """TileLangRouter that also runs the gate, fusing its decode reduction.
 
     The fused-MoE runner hands it the hidden states in place of router
     logits (the MoE layer gives it the gate instead of the runner).
@@ -1204,7 +1203,7 @@ class TileLangGateRouter(TileKernelsRouter):
         }
 
     def _gates_every_row(self) -> bool:
-        """Whether every forward's rows take TileKernels' gate path: a gate without
+        """Whether every forward's rows take the top-k gate's path: a gate without
         split-K decode rows, or forwards that can have more rows than they."""
         gate = self.gate
         return not (
@@ -1214,7 +1213,7 @@ class TileLangGateRouter(TileKernelsRouter):
         )
 
     def _warm(self) -> None:
-        """TileKernels' top-k gate for rows past the gate's split rows, if a forward
+        """The top-k gate for rows past the gate's split rows, if a forward
         can have them."""
         if not self._gates_every_row():
             return
@@ -1240,7 +1239,7 @@ class TileLangGateRouter(TileKernelsRouter):
 
     def declare_kernels(self) -> None:
         """Declare the router's kernels (its layer calls this when preparing): the
-        decode rows' ``route_partials``, the prefill rows' TileKernels gate and its
+        decode rows' ``route_partials``, the prefill rows' top-k gate and its
         masks. They read the gate's split, set when the gate declares its own
         kernels."""
 

@@ -284,9 +284,11 @@ BUILD_ROOT = ROOT / ".work/build"
 # directories are re-prepared.
 BUILD_LAYOUT = 2
 BUILD_PROJECTS = ("vllm", "nccl")
-# Built only when the lock lists them (the TileLang kernel backend); each adds
-# its own <name>-source context.
-OPTIONAL_BUILD_PROJECTS = ("tilelang", "tile_kernels")
+# Built only when the lock lists it (the TileLang kernel backend); it adds its
+# own <name>-source context. A lock written before TileKernels left the build
+# may still list `tile_kernels`: that entry records what its image contains and
+# is not built (kernel_backend.RETIRED_SOURCES).
+OPTIONAL_BUILD_PROJECTS = ("tilelang",)
 # Built when the lock lists it, independently: sparknet's one-shot RoCE
 # collectives, installed on the TileLang runtime.
 INDEPENDENT_BUILD_PROJECTS = ("sparknet",)
@@ -604,8 +606,7 @@ def smoke_script(upstreams: dict) -> str:
             'assert DeepseekV41ForCausalLM.__module__.startswith("spark_ds41.")\n'
             'assert DSparkDeepseekV4ForCausalLM.__module__.startswith("spark_ds41.")\n'
             'print("GPU import smoke passed")\n'
-            "import tilelang\n"
-            "import tile_kernels  # noqa: F401\n\n"
+            "import tilelang\n\n"
             f'assert importlib.metadata.version("tilelang") == {version!r}, tilelang.__version__\n'
             'print("TileLang", tilelang.__version__)\n'
             'print("TileLang import smoke passed")\n'
@@ -623,8 +624,7 @@ def smoke_script(upstreams: dict) -> str:
     script = SMOKE_SCRIPT
     script += (
         "import importlib.metadata\n\n"
-        "import tilelang\n"
-        "import tile_kernels  # noqa: F401\n\n"
+        "import tilelang\n\n"
         f"assert importlib.metadata.version(\"tilelang\") == {version!r}, tilelang.__version__\n"
         "print(\"TileLang\", tilelang.__version__)\n"
     )
@@ -977,9 +977,6 @@ def build_inputs(upstreams: dict, parts: list[str] | None = None) -> dict:
     """
     manifest = read_json(upstreams["source_manifest"])
     sources = upstreams["sources"]
-    listed = [name for name in OPTIONAL_BUILD_PROJECTS if name in sources]
-    if listed and len(listed) != len(OPTIONAL_BUILD_PROJECTS):
-        raise SystemExit(f"{' and '.join(OPTIONAL_BUILD_PROJECTS)} are built together; the lock lists only {listed[0]}")
     base = sources["vllm_base_image"]
     prebuilt_native = bool(sources["vllm"].get("prebuilt_native"))
     inputs: dict = {

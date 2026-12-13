@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
-"""DeepSeek-V4.1 lagged mHC on TileKernels (``--linear-backend tilelang``).
+"""DeepSeek-V4.1 lagged mHC in TileLang (``--linear-backend tilelang``).
 
 V4.1's hyper-connections keep four residual streams. Each sublayer's ``pre``
 projects the flattened streams through ``fn`` (RMS-normalized), splits the 24
@@ -10,20 +10,18 @@ collapsed with the *incoming* pre-mix, RMS-normalized with the norm weight.
 The new pre-mix is returned for the next sublayer (the lag). ``post`` folds a
 sublayer's output back into the streams.
 
-TileKernels provides DeepSeek's mHC kernels. A standalone ``post`` (where no
-sublayer entry follows to fuse it: Engram layers, GLP steering, the last layer)
-and the stream collapse (the head's input, the drafter's auxiliary states) are
-TileLang ports of TileKernels' ``mhc_post_fwd`` and ``mhc_pre_apply_mix_fwd``
-with their arithmetic to the bit:
+A standalone ``post`` (where no sublayer entry follows to fuse it: Engram
+layers, GLP steering, the last layer) and the stream collapse (the head's input,
+the drafter's auxiliary states) are TileLang kernels with DeepSeek's reference
+arithmetic to the bit:
 
 - ``post_streams``: ``bf16(post[n] * x + sum_m comb[m, n] * streams[m])``;
 - ``collapse_streams``: ``bf16(sum_m mix[m] * streams[m])``.
 
 A sublayer's entry needs more: DeepSeek moved the projection GEMM to DeepGEMM,
-which does not run on SM120/SM121, TileKernels' fused pre step applies the mix
-it has just computed rather than the lagged one, and in prefill the four streams
-are large enough that reading them once matters. Two TileLang kernels make each
-entry:
+which does not run on SM120/SM121, the entry applies the lagged pre-mix rather
+than the one it has just computed, and in prefill the four streams are large
+enough that reading them once matters. Two TileLang kernels make each entry:
 
 - ``project_streams``: per hidden block, the previous sublayer's ``post``
   (writing the updated streams), the projection's split partials on TF32
@@ -34,8 +32,8 @@ entry:
   registers; the GEMM reads the folded streams from shared memory. The split
   is fixed and every token tile accumulates in the same order, so a token's
   results do not depend on the batch.
-- ``finalize``: per token, TileKernels' fused reduce, RMS, mix split and
-  Sinkhorn (``mhc_pre_big_fuse``), emitting the new pre-mix, beside the
+- ``finalize``: per token, the fused reduce, RMS, mix split and Sinkhorn
+  (DeepSeek's reference arithmetic), emitting the new pre-mix, beside the
   collapse's RMSNorm with the sublayer's weight, which it also writes as the
   MXFP8 input of the sublayer's block-32 projections (``linear.MXFP8Rows``,
   ``per_token_cast``'s bytes): the entry returns it, and the projections that read
@@ -238,7 +236,7 @@ def project_streams(
                 load_split_tf32(Fn, n * H + h0, F_shared, F_mid, F_low)
                 if mode == "post_pre":
                     # post[n] * x + sum_m comb[m, n] * streams[m] in FP32, with
-                    # post_streams' (TileKernels') instruction sequence.
+                    # post_streams' instruction sequence.
                     for v in T.unroll(COLS):
                         av[v] = coef[2 * MULT + n] * T.Cast(T.float32, rv[v])
                         av[v] = T.fma(
@@ -440,8 +438,8 @@ def finalize(
     threads: int = 128,
 ):
     """One token per CTA: warp 0 turns the projection partials into the new
-    pre-mix, the post-mix and the Sinkhorn combination (TileKernels'
-    ``mhc_pre_big_fuse``); the other warps RMS-normalize the collapse into ``y``
+    pre-mix, the post-mix and the Sinkhorn combination (DeepSeek's reference
+    arithmetic); the other warps RMS-normalize the collapse into ``y``
     and write its MXFP8 cast for the sublayer's projections, ``per_token_cast``'s
     bytes: E4M3 ``yq`` and a UE8M0 byte per 32 columns in ``ysf``.
 
@@ -730,13 +728,13 @@ def finalize_sinkhorn(
 
 @tilelang.jit(pass_configs=_PASS_CONFIGS)
 def post_streams(hidden_size: int, threads: int = 128, world: int = 1):
-    """A sublayer's output ``x`` folded into the streams, TileKernels' ``mhc_post_fwd``
-    to the bit: ``out[n] = bf16(post[n] * x + sum_m comb[m, n] * residual[m])``.
+    """A sublayer's output ``x`` folded into the streams, DeepSeek's reference mHC
+    post to the bit: ``out[n] = bf16(post[n] * x + sum_m comb[m, n] * residual[m])``.
 
-    Per element, as TileKernels' compiled kernel computes it: the first stream's
+    Per element, as the compiled reference computes it: the first stream's
     product ``comb[0, n] * residual[0]`` rounded to FP32, ``post[n] * x`` added to
     it by a fused multiply-add, then streams 1 to 3 likewise, in order, and one
-    rounding to BF16. That is how nvcc contracts TileKernels'
+    rounding to BF16. That is how nvcc contracts the reference expression
     ``post * x + comb[0] * residual[0] + ...``: of the first addition's two
     products it fuses the left one, so the first stream's product is the one
     rounded (PTX ``mul.f32``, then four ``fma.rn.f32``). Here the ``T.fma`` calls
@@ -745,10 +743,9 @@ def post_streams(hidden_size: int, threads: int = 128, world: int = 1):
 
     Each thread owns eight contiguous columns of one token: it loads them from
     ``x`` and every stream (16-byte loads) and its token's mixes before any
-    arithmetic, so a token costs one memory round trip rather than TileKernels'
-    pipelined loop over 1,024-column blocks. The grid is flat, a token's column
-    blocks adjacent, so any token count launches. No element reads another, so a
-    token's result does not depend on the batch.
+    arithmetic, so a token costs one memory round trip. The grid is flat, a
+    token's column blocks adjacent, so any token count launches. No element reads
+    another, so a token's result does not depend on the batch.
     """
     assert hidden_size % (threads * VEC) == 0
     assert world >= 1
@@ -1161,10 +1158,8 @@ def post_collapse_norm_streams(
 
 # Shared memory each collapse block holds without using it, which caps residency at
 # four blocks an SM. On GB10 the long-prefill collapse reads the four streams faster
-# with fewer blocks resident (TileKernels' kernel is capped by its own shared memory);
-# decode is not limited by residency. Round 4a of the TileLang completion experiment,
-# three passes against TileKernels: -2.2% to -3.0% at 8K and 16K prefill tokens and
-# -4% to -8% at decode.
+# with fewer blocks resident; decode is not limited by residency (round 4a of the
+# TileLang completion experiment).
 _COLLAPSE_RESERVE = 24 * 1024
 
 
@@ -1193,14 +1188,14 @@ def _collapse_rows(state, mix, out, sv, token, col, tx, reserve):
 
 @tilelang.jit(pass_configs=_PASS_CONFIGS)
 def collapse_streams(hidden_size: int, threads: int = 128, column: int = -1):
-    """The streams' weighted sum, TileKernels' ``mhc_pre_apply_mix_fwd`` to the bit:
+    """The streams' weighted sum, DeepSeek's reference mHC collapse to the bit:
     ``out = bf16(sum_m mix[m] * state[m])``.
 
-    Per element, as TileKernels' compiled kernel computes it: from a positive
+    Per element, as the compiled reference computes it: from a positive
     zero, each stream's term added by one fused multiply-add, streams in order,
     and one rounding to BF16. Starting from zero rather than the first product
     matters only in sign: four negative-zero products sum to positive zero, as
-    TileKernels' do. The thread mapping is ``post_streams``'; each block holds
+    the reference's do. The thread mapping is ``post_streams``'; each block holds
     ``_COLLAPSE_RESERVE`` bytes of shared memory.
 
     With ``column`` (the sink detector's), the thread that reads it also writes
@@ -1771,7 +1766,7 @@ def _constant_mixes(
     return first[:tokens], mean[:tokens]
 
 
-class TileKernelsMHC(nn.Module):
+class TileLangMHC(nn.Module):
     """V4.1 lagged mHC for a decoder layer: pre, post_pre, post and collapse."""
 
     supports_fused_aux = True
@@ -2078,7 +2073,7 @@ class TileKernelsMHC(nn.Module):
 
 
 __all__ = [
-    "TileKernelsMHC",
+    "TileLangMHC",
     "async_sinkhorn",
     "wait_sinkhorn",
     "collapse_streams",

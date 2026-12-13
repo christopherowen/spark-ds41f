@@ -106,7 +106,7 @@ class TileLangCoreBuildTest(unittest.TestCase):
 
     def test_inputs_contexts_and_directory_follow_active_projects(self) -> None:
         inputs = spark.build_inputs(self.lock)
-        self.assertEqual(spark.build_projects(inputs), ("vllm", "nccl", "tilelang", "tile_kernels", "sparknet"))
+        self.assertEqual(spark.build_projects(inputs), ("vllm", "nccl", "tilelang", "sparknet"))
         name = spark.build_directory(inputs).name
         self.assertRegex(name, rf"^vllm-{inputs['vllm']['revision'][:12]}-[0-9a-f]{{8}}$")
 

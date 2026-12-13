@@ -8,6 +8,6 @@
 - ``moe``: routed-expert dispatch, grouped FP8 x FP4 GEMMs and combine;
 - ``attention``, ``linear``, ``norm``: the vLLM layers and methods built on them.
 
-Importing a kernel module requires TileLang; the layers also use DeepSeek's
-TileKernels for MXFP8 casts, the fused SwiGLU and RMSNorm.
+Importing a kernel module requires TileLang. The layers' MXFP8 casts, fused
+SwiGLU and RMSNorm are TileLang kernels of this package as well.
 """

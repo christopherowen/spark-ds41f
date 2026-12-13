@@ -222,14 +222,6 @@
     "patch_count": 14,
     "patch_head": "04c7647a40f100074d48f6926c676f8d1e6b58fd"
   },
-  "tile_kernels": {
-    "base_revision": "66258df6175d2f630ffecb04c5ab66bff8a2ae6a",
-    "patch_series": "patches/tile_kernels/series",
-    "patchset_sha256": "3fed91bbd083d38b08de1bd7ebe25dbc7aec9d36f4e2b8f7adbfb497b128c22c",
-    "patch_head": "edfa64d018bc64006fcb07c95c32fa196363c0ae",
-    "expected_tree": "cb2fa41c8af290204c81c547ed678ebf957cca53",
-    "verification": "bin/spark build prepare checks out the pinned revision and applies patches/tile_kernels/series; image label local.spark-ds41f.tile_kernels.tree matches"
-  },
   "sparknet": {
     "base_revision": "b01f350d061a6434c2186df73fa568ab4a9e4aa0",
     "verification": "bin/spark build prepare applies the event-driven futex RoCE proxy patch to sparknet v0.6.0 (b01f350d061a) and checks patch head and tree; image label local.spark-ds41f.sparknet.tree matches",

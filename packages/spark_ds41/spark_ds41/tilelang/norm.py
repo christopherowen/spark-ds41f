@@ -669,7 +669,7 @@ def _warm(hidden: int, eps: float, dtype: torch.dtype) -> None:
 
 @functools.cache
 def _warm_with_cast(hidden: int, eps: float, dtype: torch.dtype) -> None:
-    """TileKernels' fused RMSNorm + MXFP8 per-token cast of one zero row."""
+    """The fused RMSNorm + MXFP8 per-token cast of one zero row."""
     x = torch.zeros((1, hidden), dtype=dtype, device="cuda")
     weight = torch.ones(hidden, dtype=dtype, device="cuda")
     out_bf16 = torch.empty_like(x)
@@ -714,7 +714,7 @@ class TileLangRMSNorm(nn.Module):
         self, x: torch.Tensor, out: torch.Tensor | None = None
     ) -> MXFP8Rows:
         """The normalized rows (written into ``out`` when given) beside their
-        MXFP8 cast, in one TileKernels ``norm_forward_and_per_token_cast`` launch."""
+        MXFP8 cast, in one ``norm_forward_and_per_token_cast`` launch."""
         if x.ndim != 2 or (out is not None and out.ndim != 2):
             raise ValueError("forward_with_cast requires 2D input and output")
         if out is None:

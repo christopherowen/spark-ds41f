@@ -10,7 +10,7 @@ One layer runs, all from the modular kernel's workspace:
    the tokens wrote that cast (the mHC entry, ``linear.MXFP8Rows``) and hands it
    over for the call (``linear.provide_mxfp8``);
 3. SwiGLU with DeepSeek's clamp, the route weight and the MXFP8 cast of the
-   down projection's input, fused (TileKernels' arithmetic);
+   down projection's input, fused (DeepSeek's reference arithmetic);
 4. grouped down GEMM;
 5. combine: each token's expert outputs summed in slot order in FP32.
 
@@ -115,7 +115,7 @@ def _output_dtype() -> torch.dtype:
 
 
 class TileLangExperts(mk.FusedMoEExpertsModular):
-    """MXFP4 experts with MXFP8 activations, in TileLang and TileKernels."""
+    """MXFP4 experts with MXFP8 activations, in TileLang."""
 
     def __init__(
         self,

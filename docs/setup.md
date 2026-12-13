@@ -734,14 +734,14 @@ bin/spark --cluster-config config/cluster.json build image --apply
 ```
 
 `build prepare` fetches the pinned canonical `vllm-project/vllm`, `NCCL`,
-`TileLang` (with its submodules), `TileKernels` and `sparknet` sources, stages
+`TileLang` (with its submodules) and `sparknet` sources, stages
 the in-repository `packages/spark_ds41` runtime package, applies each patch
 series, and checks every result against the recorded trees over the official
 ARM64 `cu135-nightly` base image digest (CUDA `13.5.37`, Python `3.14.10`,
 PyTorch `2.16`). `build image --apply` refuses to run next to a
 live service, sizes its compile jobs to available memory, never overwrites
 an existing tag, and runs a GPU import smoke test. The first build takes
-longer because it builds TileLang and TileKernels. More detail is in
+longer because it builds TileLang. More detail is in
 [docker/README.md](../docker/README.md).
 
 `cluster sync` (step 7) copies the image to the other nodes in your node map and checks that

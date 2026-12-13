@@ -3,7 +3,7 @@
 """DeepSeek-V4.1-Flash MoE dispatch and combine for SM120 / SM121.
 
 V4.1 Flash routes every token to 6 of 384 experts (the drafter: 3 of 128).
-A router, such as TileKernels' ``moe_topk_gate_forward`` or vLLM's
+A router, such as ``router.moe_topk_gate_forward`` or vLLM's
 ``dsv4_topk``, writes the experts as ``topk_idx[rows, topk]`` (``-1`` for
 padding tokens) and their weights as ``topk_weights[rows, topk]``. Each
 (row, slot) pair is a route, numbered ``row * topk + slot``.
@@ -23,8 +23,8 @@ routes are consecutive, in route order, and padded to a multiple of
   the last used tile, so a grouped GEMM with a fixed grid can stop early;
 - ``expert_count[E]``, ``expert_offset[E]``, ``num_tiles[1]``, and
   ``psum[E] = expert_offset + expert_count``, the end of each expert's routes
-  as TileKernels' ``psum_num_tokens_per_expert`` expects (with
-  ``tile_kernels.config.set_token_alignment(block_M)``).
+  as a kernel that reads per-expert prefix sums expects (the layout's token
+  alignment equals ``block_M``).
 
 A route's rank within its expert is its position among that expert's routes
 in route order, computed with warp match masks and per-warp counts. The
@@ -32,8 +32,8 @@ layout is therefore a pure function of ``topk_idx``.
 
 DeepSeek applies each route's weight before the down projection:
 ``moe_swiglu_cast`` reads ``layout_weights`` and fuses the weight, the SwiGLU
-clamp and the MXFP8 cast of the down projection's input, with the arithmetic of
-TileKernels' ``swiglu_forward_and_per_token_cast``, over the live tiles only.
+clamp and the MXFP8 cast of the down projection's input, with DeepSeek's
+reference arithmetic, over the live tiles only.
 ``moe_combine_v41`` then sums each token's expert outputs, read from the
 layout through ``route_pos``, in slot order in FP32, and optionally adds the
 shared expert's output. With ``weighted=True`` it applies the weights itself

@@ -26,7 +26,6 @@ if not (
     pytest.skip("TileLang V4.1 kernels target SM120/SM121", allow_module_level=True)
 
 pytest.importorskip("tilelang")
-pytest.importorskip("tile_kernels")
 
 from tests.kernels.attention.test_deepseek_v41_tilelang import (  # noqa: E402
     _pack_swa,

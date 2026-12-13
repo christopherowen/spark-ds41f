@@ -2,7 +2,7 @@
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
 """TileLang Engram gate for DeepSeek-V4.1.
 
-DeepSeek's signed-sqrt gate (TileKernels ``engram_gate_fwd``, inference form) over
+DeepSeek's signed-sqrt gate (inference form) over
 the multi-stream residual. For each token and stream, with the stream's residual
 ``x``, key ``k``, the token's shared value ``v`` and the stream's fused norm weight
 ``w`` (the product of the query and key RMSNorm weights)::

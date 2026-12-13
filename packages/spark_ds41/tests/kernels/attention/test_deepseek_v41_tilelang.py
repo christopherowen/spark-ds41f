@@ -25,7 +25,6 @@ if not (
     pytest.skip("TileLang V4.1 kernels target SM120/SM121", allow_module_level=True)
 
 tilelang = pytest.importorskip("tilelang")
-pytest.importorskip("tile_kernels")
 
 import tilelang.language as T  # noqa: E402
 
@@ -1309,7 +1308,7 @@ def _wo_input_kernel(heads: int, block_heads: int, threads: int):
 @pytest.mark.parametrize(("block_heads", "threads"), [(16, 128), (32, 256), (1, 128)])
 def test_wo_input_is_the_reference_rotation_and_act_quant(block_heads, threads):
     """The sparse MLA's output store gives WO-A's input bit for bit as the reference
-    prepares it: TileKernels' inverse rotation in BF16, then per_token_cast's values
+    prepares it: the inverse rotation in BF16, then per_token_cast's values
     (byte-identical to act_quant), blocks below the amax floor and a wide range of
     magnitudes included."""
     rows, heads = 37, 64

@@ -76,17 +76,6 @@
       "patchset_sha256": "f43b01d298c3e5d2ab7312c691977ad8dc3262c3cfd960981c114997f1cb0980",
       "patch_head": "04c7647a40f100074d48f6926c676f8d1e6b58fd"
     },
-    "tile_kernels": {
-      "kind": "git",
-      "upstream": "https://github.com/deepseek-ai/TileKernels.git",
-      "contribution_remote": null,
-      "tracking_ref": "refs/heads/main",
-      "revision": "66258df6175d2f630ffecb04c5ab66bff8a2ae6a",
-      "revision_url": "https://github.com/deepseek-ai/TileKernels/commit/66258df6175d2f630ffecb04c5ab66bff8a2ae6a",
-      "version": "2.0.0",
-      "role": "DeepSeek's TileLang kernels (pure Python, release 2.0.0) for the TileLang kernel backend, with patches/tile_kernels (the routed SwiGLU clamp keeps a NaN)",
-      "patch_series": "patches/tile_kernels/series"
-    },
     "sparknet": {
       "kind": "git",
       "upstream": "https://github.com/christopherowen/dgx-spark-networking.git",
@@ -295,7 +284,7 @@
       "url": "https://github.com/deepseek-ai/TileKernels",
       "observed_revision": "66258df6175d2f630ffecb04c5ab66bff8a2ae6a",
       "added_to_watchlist": "2026-09-30",
-      "role": "official DeepSeek TileLang kernels (SM90/SM100); Engram gate, mHC, routing and quantization semantics reference"
+      "role": "official DeepSeek TileLang kernels (SM90/SM100); Engram gate, mHC, routing and quantization semantics reference, not a build source"
     },
     "deepseek_deepselect": {
       "kind": "git-watch",
@@ -401,6 +390,13 @@
       "observed_revision": "fe180a952d576d576e70b4f129c39883b49ff0aa",
       "added_to_watchlist": "2026-10-25",
       "role": "NVIDIA's CuTe DSL MegaMoE (also in FlashInfer moe_ep, NVFP4/MXFP8 expert-parallel MoE with communication fused) and TRT-LLM sparse attention; design reference only"
+    },
+    "local_inference_lab_b12x": {
+      "kind": "git-watch",
+      "url": "https://github.com/local-inference-lab/b12x",
+      "observed_revision": "2cc7f66aaef76a9c7cbb660a1efb865cf3f26c88",
+      "added_to_watchlist": "2026-12-13",
+      "role": "CuTe DSL kernels and RoCE transport this deployment ran until 1120; DS4.1 kernel, collective and memory ideas, not a build source"
     }
   },
   "source_manifest": "experiments/2026-10-26-spark-ds41f-candidate/candidate-82/source.json",

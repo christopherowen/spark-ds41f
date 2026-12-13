@@ -67,8 +67,8 @@ class TileLangKernels(VllmJitKernel[_CallKey]):
     """DeepSeek V4.1's declared TileLang calls in the runner's JIT registry.
 
     A registration is ``(calls, bind, warm)``: ``calls()`` lists the owner's calls
-    when the worker prepares; ``warm()`` runs third-party kernels whose keys their
-    library computes (TileKernels) once on placeholder inputs; ``bind()`` stores
+    when the worker prepares; ``warm()`` runs kernels whose keys the call itself
+    computes (casts, norms, routing) once on placeholder inputs; ``bind()`` stores
     the owner's kernels once the cache is frozen.
     """
 
@@ -116,7 +116,7 @@ def declare(
 
     ``calls()`` lists the calls of the owner's own ``@tilelang.jit`` functions,
     exactly as its call sites make them; they compile in one thread pool.
-    ``warm()`` runs kernels whose compile keys their library computes (TileKernels'
+    ``warm()`` runs kernels whose compile keys the call itself computes (the
     casts, norms, mHC and routing) once, on placeholder inputs of the shapes the
     owner launches, on this rank alone. ``bind()`` stores the owner's kernels.
 

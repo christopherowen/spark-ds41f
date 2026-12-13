@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
 """DeepSeek-V4.1's attention front in one launch (``tilelang/front.py``) against the
-five kernels it replaces, bit for bit: TileKernels' RMSNorm of the q and kv latents,
+five kernels it replaces, bit for bit: the RMSNorm of the q and kv latents,
 ``per_token_cast`` of the normalized q latent, the kv latent's RoPE and its SWA cache
 record."""
 
@@ -16,7 +16,6 @@ if not (
     pytest.skip("TileLang V4.1 kernels target SM120/SM121", allow_module_level=True)
 
 pytest.importorskip("tilelang")
-pytest.importorskip("tile_kernels")
 
 from spark_ds41.tilelang.cache_writer import (  # noqa: E402
     RECORD_BYTES,

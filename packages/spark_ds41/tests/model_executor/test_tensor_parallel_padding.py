@@ -266,7 +266,6 @@ def test_tilelang_routed_experts_partial_and_zero_shard_trimming_bit_exact(
     """Trimmed/zero-skipped TileLangExperts shards must match untrimmed padded execution bit for bit."""
     if not _sm120_ready():
         pytest.skip("Requires SM120/SM121 GPU with TileLang")
-    pytest.importorskip("tile_kernels")
 
     from vllm.model_executor.layers.fused_moe.activation import MoEActivation
     from spark_ds41.tilelang.linear import cast_mxfp8, provide_mxfp8
@@ -508,7 +507,6 @@ def test_shared_experts_trim_padded_moe_bit_exact(
     """Trimmed shared_experts block-32 FP8 projections must match untrimmed padded shards bit for bit."""
     if not _sm120_ready():
         pytest.skip("Requires SM120/SM121 GPU with TileLang")
-    pytest.importorskip("tile_kernels")
 
     from spark_ds41.model import kernels
     from spark_ds41.model.moe import DeepseekV4MLP, DeepseekV4MoE

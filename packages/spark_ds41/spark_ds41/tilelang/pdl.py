@@ -43,10 +43,10 @@ fused gate/up SwiGLU with late trigger wins under multi-layer cold-L2. From
 launches near their end, and the shared expert runs beside the gate/up GEMM's
 tail, as without PDL.
 
-TileKernels' kernels on the chain (``per_token_cast``, ``norm_forward``,
-``moe_topk_gate_forward`` here) use DeepSeek's own PDL switch, set only for the
-call: these place the wait first and the trigger after their stores. The switch
-stays off for every other TileKernels kernel. Some read an input before their
+The cast, norm and routing kernels on the chain (``per_token_cast``,
+``norm_forward``, ``moe_topk_gate_forward`` here) take a ``use_pdl`` switch, set
+only for the call: these place the wait first and the trigger after their stores.
+The switch stays off for every other call of them. Some read an input before their
 wait (RoPE its positions), which is safe only where the kernel launched just
 before them did not write it.
 """

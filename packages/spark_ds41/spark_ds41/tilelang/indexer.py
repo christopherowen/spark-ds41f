@@ -1966,7 +1966,7 @@ def mxfp4_norm_rope_quantize_v41(
     shards: int = 1,
 ):
     """Fused (optional split-K ``shards`` reduction +) 128-column RMSNorm
-    (TileKernels' ``norm_forward`` reduction), trailing 64-column GPT-J RoPE
+    (``norm_forward``'s reduction), trailing 64-column GPT-J RoPE
     (``rope_kernel``) and paged MXFP4 key write (``mxfp4_quantize_v41(paged=True)``)
     in one launch, bit for bit."""
     from .front import ROPE_DIM, _THREADS, _VEC, _row_split

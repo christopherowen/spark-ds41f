@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
-"""DeepSeek-V4.1 TileLang Engram gate against FP64 and TileKernels' engram_gate_fwd."""
+"""DeepSeek-V4.1 TileLang Engram gate against DeepSeek's formula in FP64."""
 
 import pytest
 import torch
@@ -13,7 +13,6 @@ if not (
     pytest.skip("TileLang V4.1 kernels target SM120/SM121", allow_module_level=True)
 
 pytest.importorskip("tilelang")
-tile_kernels = pytest.importorskip("tile_kernels")
 
 from tests.kernels.deepseek_v41_contracts import (  # noqa: E402
     NAN,
@@ -80,17 +79,6 @@ def test_engram_gate(images, ids_dtype):
     ref = _reference(x, kv, weight, image)
     torch.testing.assert_close(full.double(), ref, rtol=1e-2, atol=1e-2)
     assert torch.equal(full[image], x[image]), "image tokens must pass through"
-    # TileKernels' reference kernel: the same formula, its own summation order.
-    expected, *_ = tile_kernels.engram.engram_gate_fwd(
-        x.view(-1, HC, DIM),
-        kv.view(-1, HC + 1, DIM),
-        weight.view(HC, DIM),
-        EPS,
-        CLAMP,
-        save_for_backward=False,
-        image_token_mask=image if images else None,
-    )
-    torch.testing.assert_close(full.view_as(expected), expected, rtol=1e-2, atol=1e-2)
     for rows in ROWS:
         out = torch.full_like(x, float("nan"))
         engram_gate(x[:rows], kv[:rows], weight, ids[:rows], out[:rows], EPS, HC)

@@ -13,8 +13,8 @@ if not (
     pytest.skip("TileLang V4.1 kernels target SM120/SM121", allow_module_level=True)
 
 pytest.importorskip("tilelang")
-tile_kernels = pytest.importorskip("tile_kernels")
 
+from spark_ds41.tilelang import quant_common  # noqa: E402
 from tests.kernels.deepseek_v41_contracts import (  # noqa: E402
     INF,
     NAN,
@@ -73,7 +73,7 @@ def _block32_weight(n, k, seed):
 
 
 def _mxfp8(x):
-    xq, sf = tile_kernels.quant.per_token_cast(
+    xq, sf = quant_common.per_token_cast(
         x, "e4m3", 32, round_sf=True, use_packed_ue8m0=True
     )
     sf = sf.contiguous().view(torch.uint8)

@@ -15,7 +15,7 @@ the launches are programmatic in CUDA graphs and that nothing reads early:
 - one decode layer's chain (``deepseek_v41_pdl_chains``), replayed in a CUDA graph
   with every intermediate buffer poisoned with NaN before each replay, gives its
   eager outputs bit for bit on every replay;
-- TileKernels' cast is chained when called through ``pdl`` and only then.
+- the per-token cast is chained when called through ``pdl`` and only then.
 
 ``deepseek_v41_pdl_sources`` (a pytest plugin) checks the compiled sources of every
 chain kernel that the DS4.1 kernel tests build: the wait comes before any access to
@@ -37,7 +37,6 @@ if not (
     pytest.skip("TileLang V4.1 kernels target SM120/SM121", allow_module_level=True)
 
 tilelang = pytest.importorskip("tilelang")
-pytest.importorskip("tile_kernels")
 
 import tilelang.language as T  # noqa: E402
 
@@ -200,7 +199,7 @@ def _edges(graph: torch.cuda.CUDAGraph) -> list[tuple[str | None, str | None, in
 
 def _chained(kernel: str) -> bool:
     """Whether a compiled kernel of the layer chain begins with ``pdl.chain()`` or is
-    TileKernels' with its PDL switch on."""
+    a cast or norm with its PDL switch on."""
     base = re.sub(r"_kernel(_\d+)?$", "", kernel)
     return (
         base in CHAIN
@@ -209,7 +208,7 @@ def _chained(kernel: str) -> bool:
     )
 
 
-def test_tile_kernels_chained_through_pdl_only():
+def test_cast_chained_through_pdl_only():
     """The native cast is chained when the deployment calls it through ``pdl``
     (a programmatic edge from the torch kernel before it) and not when called
     directly with ``use_pdl=False``."""
@@ -237,32 +236,37 @@ def test_tile_kernels_chained_through_pdl_only():
         assert (edges[0][1] == PROGRAMMATIC) == through_pdl, (through_pdl, edges)
 
 
-def test_native_cast_norm_gate_match_tile_kernels():
-    """Native TileLang per_token_cast, norm_forward, and moe_topk_gate_forward
-    match TileKernels bit for bit."""
-    import tile_kernels
+def test_native_cast_norm_gate_match_the_reference():
+    """The per-token cast gives ``act_quant``'s bytes; the RMSNorm and the top-k gate
+    follow DeepSeek's reference formulas computed in FP64."""
+    from tests.kernels.deepseek_v41_contracts import act_quant_reference
 
     gen = torch.Generator(device=DEVICE).manual_seed(42)
     x = torch.randn((33, 5120), generator=gen, device=DEVICE).bfloat16()
+    x[::7] *= 1e-6  # some blocks fall below the amax floor
     weight = (torch.randn(5120, generator=gen, device=DEVICE) * 0.2 + 1.0).bfloat16()
 
-    xq_ours, sf_ours = pdl.per_token_cast(
-        x, "e4m3", 32, round_sf=True, use_packed_ue8m0=True
-    )
-    xq_ref, sf_ref = tile_kernels.quant.per_token_cast(
-        x, "e4m3", 32, round_sf=True, use_packed_ue8m0=True
-    )
-    assert torch.equal(xq_ours.view(torch.uint8), xq_ref.view(torch.uint8))
-    assert torch.equal(sf_ours, sf_ref)
+    xq, sf = pdl.per_token_cast(x, "e4m3", 32, round_sf=True, use_packed_ue8m0=True)
+    values, codes = act_quant_reference(x)
+    assert torch.equal(xq.double(), values)
+    assert torch.equal(sf.contiguous().view(torch.uint8)[:, : 5120 // 32], codes)
 
-    norm_ours, rstd_ours, _ = pdl.norm_forward(x, weight, 1e-6)
-    norm_ref, rstd_ref, _ = tile_kernels.quant.norm_forward(x, weight, 1e-6)
-    assert torch.equal(norm_ours.view(torch.uint16), norm_ref.view(torch.uint16))
-    assert torch.equal(rstd_ours.view(torch.uint32), rstd_ref.view(torch.uint32))
+    norm, rstd, _ = pdl.norm_forward(x, weight, 1e-6)
+    rstd_ref = torch.rsqrt(x.double().square().mean(-1) + 1e-6)
+    torch.testing.assert_close(
+        rstd.double().flatten(), rstd_ref, rtol=1e-5, atol=0.0
+    )
+    # Within a BF16 ulp of the FP64 product.
+    torch.testing.assert_close(
+        norm.double(),
+        x.double() * rstd_ref[:, None] * weight.double(),
+        rtol=2**-7,
+        atol=1e-30,
+    )
 
     logits = torch.randn((33, 384), generator=gen, device=DEVICE, dtype=torch.float32)
     bias = torch.randn(384, generator=gen, device=DEVICE, dtype=torch.float32) * 0.1
-    ids_ours, w_ours = pdl.moe_topk_gate_forward(
+    ids, weights = pdl.moe_topk_gate_forward(
         logits,
         6,
         use_shared_as_routed=False,
@@ -271,17 +275,19 @@ def test_native_cast_norm_gate_match_tile_kernels():
         ep_rank=0,
         bias=bias,
     )
-    ids_ref, w_ref = tile_kernels.moe.moe_topk_gate_forward(
-        logits,
-        6,
-        use_shared_as_routed=False,
-        num_shared_experts=0,
-        routed_scaling_factor=1.5,
-        ep_rank=0,
-        bias=bias,
+    # sqrt(softplus(logits)); the six best by score plus bias; weights the chosen
+    # scores without bias over their sum, times the routed scaling factor.
+    scores = torch.nn.functional.softplus(logits.double()).sqrt()
+    chosen = (scores + bias.double()).topk(6, dim=-1).indices.sort(-1).values
+    order = ids.sort(-1).indices
+    assert torch.equal(ids.gather(-1, order).long(), chosen)
+    picked = scores.gather(-1, chosen)
+    torch.testing.assert_close(
+        weights.double().gather(-1, order),
+        picked / (picked.sum(-1, keepdim=True) + 1e-20) * 1.5,
+        rtol=1e-5,
+        atol=0.0,
     )
-    assert torch.equal(ids_ours, ids_ref)
-    assert torch.equal(w_ours.view(torch.uint32), w_ref.view(torch.uint32))
 
 
 @pytest.mark.parametrize("launch", ["graph", "eager"])
