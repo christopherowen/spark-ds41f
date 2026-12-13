@@ -2504,7 +2504,9 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
         kwargs = {}
         if main is not None:
             kwargs = dict(
-                indexed_indices=owner.topk_indices_buffer[:rows],
+                indexed_indices=owner.topk_indices_buffer.narrow(
+                    0, getattr(main, "index_row_offset", 0), rows
+                ),
                 indexed_lengths=top_lengths[:rows],
                 indexed_page_table=metadata_buffers[3][:rows],
             )
@@ -2656,7 +2658,9 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
             kwargs = {}
             if main is not None:
                 kwargs = dict(
-                    indexed_indices=owner.topk_indices_buffer[lo:hi],
+                    indexed_indices=owner.topk_indices_buffer.narrow(
+                        0, getattr(main, "index_row_offset", 0)+lo, hi-lo
+                    ),
                     indexed_lengths=top_lengths[lo:hi],
                     indexed_page_table=metadata[3][lo:hi],
                 )

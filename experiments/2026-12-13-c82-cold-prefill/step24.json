@@ -1,0 +1,9 @@
+{
+  "extends": {
+    "config": "experiments/2026-12-13-c82-cold-prefill/masked.json"
+  },
+  "serve_options": {
+    "--max-num-batched-tokens": "24576",
+    "--long-prefill-token-threshold": "24384"
+  }
+}

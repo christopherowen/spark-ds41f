@@ -473,7 +473,7 @@ class CEDState:
         )
 
 
-def narrow_metadata(context, width):
+def narrow_metadata(context, width, new_source=True):
     """View the suffix of one eager prompt, keeping global KV and absolute positions."""
     seen = set()
     for main in context.attn_metadata.values():
@@ -494,5 +494,56 @@ def narrow_metadata(context, width):
             swa_replay_start=start, routing_mask=d.routing_mask[-width:],
         )
         sub.candidate_offset = offset
+        sub.index_row_offset = (
+            0 if new_source else
+            getattr(d, "index_row_offset", 0) + d.num_actual_tokens - width
+        )
         main.decoder = sub
     context._ds41_ced_routing_masks = None
+
+
+def suffix_moves(before, width, world):
+    # Old and new SP partitions, intersected in old logical row order.
+    old, new = (before+world-1)//world, (width+world-1)//world
+    trim = before - width
+    for dst in range(world):
+        start = trim + dst * new
+        for src in range(world):
+            lo = max(start, src * old)
+            hi = min(start + new, (src+1) * old, before)
+            if hi > lo:
+                yield src, dst, lo - src * old, lo - start, hi - lo
+
+
+def transfer_suffix(sp, target, *fields):
+    # Every rank derives the same plan. Keep the existing collective for
+    # non-neighbours and the final handoff to fully replicated rows.
+    from .sp_prefill import _tp_pynccl_comm, materialize
+
+    width = target.num_tokens
+    moves = list(suffix_moves(sp.num_tokens, width, sp.world_size))
+    comm = _tp_pynccl_comm()
+    if comm is None or any(abs(src - dst) > 1 for src, dst, *_ in moves):
+        return tuple(target.local_slice(x[-width:]) for x in sp.gather_many(*fields))
+    inputs = [materialize(x).contiguous() for x in fields]
+    outputs = [x.new_empty((target.local_rows, *x.shape[1:])) for x in inputs]
+    if target.real_rows < target.local_rows:
+        for x in outputs:
+            x[target.real_rows:].zero_()
+    messages = []
+    for src, dst, a, b, count in moves:
+        if sp.rank != src and sp.rank != dst:
+            continue
+        for x, y in zip(inputs, outputs, strict=True):
+            if src == dst:
+                y[b:b+count].copy_(x[a:a+count])
+            elif src == sp.rank:
+                messages.append((comm.send, x[a:a+count], dst))
+            else:
+                messages.append((comm.recv, y[b:b+count], src))
+    if messages:
+        comm.group_start()
+        for issue, buf, peer in messages:
+            issue(buf, peer)
+        comm.group_end()
+    return tuple(outputs)

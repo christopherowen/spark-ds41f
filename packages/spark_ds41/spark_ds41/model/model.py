@@ -379,6 +379,7 @@ class DeepseekV4DecoderLayer(nn.Module):
         layer_idx: int = 0,
         steer_rows: torch.Tensor | None = None,
         encoder_only: bool = False,
+        retain_partition: bool = False,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
         if isinstance(x, list):
             # Pop the caller's carry list in place so nn.Module.__call__'s *args
@@ -474,10 +475,11 @@ class DeepseekV4DecoderLayer(nn.Module):
                 self.attn.prepare_global_kv(positions, x, sp_rows=sp_rows)
                 if residual.is_cuda:
                     kernels.wait_sinkhorn(residual.device)
-                x, residual, post_mix, res_mix, attn_pre = gather_sp_rows(
-                    sp_rows, ced_indices, x, residual, post_mix, res_mix, attn_pre
-                )
-                sp_rows = None
+                if not retain_partition:
+                    x, residual, post_mix, res_mix, attn_pre = gather_sp_rows(
+                        sp_rows, ced_indices, x, residual, post_mix, res_mix, attn_pre
+                    )
+                    sp_rows = None
             else:
                 self.attn.prepare_global_kv(positions, x)
                 if residual.is_cuda:
@@ -1405,24 +1407,24 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
                 ):
                     if (
                         decoder_compacted and getattr(self, "_ced_narrow", False)
-                        and idx in (21, 24, 28, 32, 36)
+                        and ("line" in _COLD or idx in (21, 24, 28, 32, 36))
                     ):
                         # Layer 20 returns replicated rows. Partition once and
                         # only regroup them when an index boundary drops rows.
                         before = positions.shape[0]
-                        width = before if idx == 21 else min(
+                        width = before if idx == 21 and "line" not in _COLD else min(
                             before, (self.end_layer - idx) * self.config.sliding_window
                         )
-                        if idx == 21 or width < before:
+                        if (idx == 21 and sp is None) or width < before:
                             if residual is not None and residual.is_cuda:
                                 kernels.wait_sinkhorn(residual.device)
-                            if sp is not None:
-                                hidden_states, residual, post_mix, res_mix, pre_mix = sp.gather_many(
-                                    hidden_states, residual, post_mix, res_mix, pre_mix
-                                )
+                            old_sp = sp
                             if width < before:
                                 from .ced import narrow_metadata
-                                narrow_metadata(get_forward_context(), width)
+                                narrow_metadata(
+                                    get_forward_context(), width,
+                                    new_source=idx in (24, 28, 32, 36)
+                                )
                                 positions = positions[-width:]
                                 if input_ids is not None:
                                     input_ids = input_ids[-width:]
@@ -1435,9 +1437,16 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
                             )
                             def take_rows(t):
                                 return t[-width:] if sp is None else sp.local_slice(t[-width:])
-                            hidden_states, residual, post_mix, res_mix, pre_mix = (
-                                take_rows(t) for t in (hidden_states, residual, post_mix, res_mix, pre_mix)
-                            )
+                            fields = (hidden_states, residual, post_mix, res_mix, pre_mix)
+                            if "move" in _COLD and old_sp is not None and sp is not None:
+                                from .ced import transfer_suffix
+                                fields = transfer_suffix(old_sp, sp, *fields)
+                            else:
+                                if old_sp is not None:
+                                    fields = old_sp.gather_many(*fields)
+                                fields = tuple(take_rows(t) for t in fields)
+                            hidden_states, residual, post_mix, res_mix, pre_mix = fields
+                            del fields
                             if steer_rows is not None:
                                 steer_rows = take_rows(gather_rows(self.glp.step_rows(full_num_tokens), ced_indices))
                             if pending_aux_out is not None:
@@ -1462,8 +1471,14 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
                             ctx._ds41_ced_routing_masks = {width: valid}
                     boundary_indices = ced_indices if idx == self.ced_decoder_start else None
                     boundary_encoder_only = boundary_indices is not None and encoder_only
+                    retain_partition = (
+                        "stay" in _COLD and getattr(self, "_ced_narrow", False)
+                        and sp is not None and boundary_indices is not None
+                        and not boundary_encoder_only and steer_rows is None
+                        and boundary_indices.numel() == sp.num_tokens
+                    )
                     if (
-                        sp is not None
+                        sp is not None and not retain_partition
                         and boundary_indices is not None
                         and not boundary_encoder_only
                         and not layer.attn.ced_sp_saves_bytes(
@@ -1516,6 +1531,7 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
                         layer_idx=idx,
                         steer_rows=steer_rows,
                         encoder_only=boundary_encoder_only,
+                        retain_partition=retain_partition,
                     )
                     if getattr(layer, "engram", None) is not None:
                         if self._pending_engram_stage is not None:
@@ -1529,7 +1545,7 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
                             prefetch_fn = self._pending_engram_prefetch
                             self._pending_engram_prefetch = None
                             prefetch_fn()
-                    if boundary_indices is not None:
+                    if boundary_indices is not None and not retain_partition:
                         sp = None  # The boundary returns replicated compact decoder rows.
                     if pending_aux_out is not None:
                         aux_hidden_state = pending_aux_out
