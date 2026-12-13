@@ -228,9 +228,12 @@ def _known_routing_mask(
     if not envs.VLLM_MOE_SKIP_PADDING or not is_forward_context_available():
         return None, None
     context = get_forward_context()
-    ced = _ced_routing_mask(context, rows, ced_decoder)
+    # Metadata keys use the global compact row count. The local gate
+    # consumes that rank's slice with any trailing padding cleared.
+    total = sp_rows.num_tokens if sp_rows is not None else rows
+    ced = _ced_routing_mask(context, total, ced_decoder)
     if ced is not None:
-        return ced, None
+        return _local_mask(ced, rows, sp_rows, context=context), None
     is_padding = context.is_padding
     if is_padding is None:
         return None, None
@@ -289,9 +292,12 @@ def _partials_mask(
     if not envs.VLLM_MOE_SKIP_PADDING or not is_forward_context_available():
         return None, False
     context = get_forward_context()
-    ced = _ced_routing_mask(context, rows, ced_decoder)
+    # Metadata keys use the global compact row count. The local gate
+    # consumes that rank's slice with any trailing padding cleared.
+    total = sp_rows.num_tokens if sp_rows is not None else rows
+    ced = _ced_routing_mask(context, total, ced_decoder)
     if ced is not None:
-        return ced, False
+        return _local_mask(ced, rows, sp_rows, context=context), False
     is_padding = context.is_padding
     if is_padding is None:
         return None, False

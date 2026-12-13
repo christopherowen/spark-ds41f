@@ -187,3 +187,11 @@ benchmark exited 1 for prefill regressions of 35.6%, 6.6%, 4.5% and
 candidate. The next comparison changes only row placement after layer
 20. Use the existing sequence parallel policy inside each width and
 regroup the surviving rows between widths.
+
+The first distributed test, distA at 35f6da0c7fd, matched through 384
+tokens and failed with HTTP 500 on the first 513-token request. All
+ranks reported a routing mask shape mismatch. The API container exited
+with status zero. The test looked up a rank's local count of 129 in
+metadata keyed by 513. Use the global count to look up that mask, then
+the ordinary padded rank slice for both local gate paths. No benchmark
+completed on this revision.
