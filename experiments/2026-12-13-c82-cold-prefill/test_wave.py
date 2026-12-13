@@ -18,7 +18,7 @@ def check(n, rank, wave):
     if native:
         assert "stripe_128" not in calls and "fold_128" not in calls
         fn, args, opts = calls["submit_band"]
-        assert args == (5120, 576, 1, False, 64)
+        assert args == (5120, 576, 1, False, 128 if p._joint else 64)
         assert opts["stripe_width"] == 128 and opts["submit_columns"] == 1280
     else:
         assert "submit_band" not in calls

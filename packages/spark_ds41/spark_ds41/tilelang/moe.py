@@ -2342,8 +2342,8 @@ class MoeExpertsV41Plan:
         self._long_bands = tp4 and "longbands" in _COLD
         self._wave = self._short_bands and "wave" in _COLD
         self._native = self._short_bands and "native" in _COLD
-        if self._native and "joint" in _COLD:
-            raise ValueError("Native stripe submission requires 64-row tiles")
+        if _STUDY and "joint" in _COLD:
+            raise ValueError("Choose either the fixed 128-row path or the diagnostic schedule")
         self.prefill_min_routes = (
             24 if tp4 and "wide" in _COLD else block_M
         ) * num_experts
