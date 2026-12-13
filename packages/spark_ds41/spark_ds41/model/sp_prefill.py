@@ -102,6 +102,7 @@ rank's block straight into its slot, the other ranks' first, and the exchange of
 each slice runs under the combine of this rank's block and of the next slice.
 """
 
+import os
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -130,6 +131,8 @@ class Screen:
     wave: bool = False
     tall: bool = False
     remote: bool = False
+    stripe: int = 128
+    direct: bool = False
 
 
 _SCREENS = (
@@ -140,6 +143,15 @@ _SCREENS = (
     Screen("tall-wave-remote", wave=True, tall=True, remote=True),
     Screen("remote", remote=True),
 )
+if "span" in os.getenv("SPARK_COLD_VARIANT", "").split("+"):
+    _SCREENS = (
+        Screen("base", wave=True, tall=True),
+        Screen("pair", wave=True, tall=True, stripe=256),
+        Screen("full", wave=True, tall=True, stripe=512),
+        Screen("direct-full", wave=True, tall=True, stripe=512, direct=True),
+        Screen("direct-pair", wave=True, tall=True, stripe=256, direct=True),
+        Screen("direct", wave=True, tall=True, direct=True),
+    )
 _SCREEN: ContextVar[tuple[Screen, dict] | None] = ContextVar("screen", default=None)
 _screen_step = 0
 
@@ -184,9 +196,12 @@ def screen(rows):
     finally:
         _SCREEN.reset(token)
         logger.info(
-            "TP4SCREEN step=%d arm=%s rows=%d setup_us=%d s64=%d s128=%d wave=%d remote=%d",
+            "TP4SCREEN step=%d arm=%s rows=%d setup_us=%d s64=%d s128=%d wave=%d remote=%d "
+            "c128=%d c256=%d c512=%d direct=%d",
             step, arm.name, rows, setup, counts.get("s64", 0), counts.get("s128", 0),
             counts.get("wave", 0), counts.get("remote", 0),
+            counts.get("c128", 0), counts.get("c256", 0), counts.get("c512", 0),
+            counts.get("direct", 0),
         )
 
 
@@ -929,12 +944,19 @@ def _exchange_bands(sp, project, hidden, dtype, device, then):
     main, side = torch.cuda.current_stream(device), _side_stream(device)
     shape = (sp.world_size, sp.local_rows, width)
     parts = torch.empty((*shape[:2], hidden), dtype=dtype, device=device)
-    # Keep every send/receive alive on its allocating stream through the last wait.
+    # The direct kernel consumes the receive slot on the same side stream
+    # as the next transfer. Sends live until the final join on the main stream.
+    place = getattr(project, "place", None)
+    if place is not None:
+        assert width == 512
+        observed("direct")
+    recv = None
     buffers = []
     try:
         for first in range(0, hidden, width):
             send = torch.empty(shape, dtype=dtype, device=device)
-            recv = torch.empty_like(send)
+            if place is None or recv is None:
+                recv = torch.empty_like(send)
             buffers.append((send, recv))
             rows = send.view(-1, width)
             project(first, rows[:sp.num_tokens])
@@ -943,8 +965,11 @@ def _exchange_bands(sp, project, hidden, dtype, device, then):
             side.wait_stream(main)
             with torch.cuda.stream(side):
                 sp.exchange_into(send, recv)
-                recv[sp.rank].copy_(send[sp.rank])
-                parts[:, :, first:first+width].copy_(recv)
+                if place is None:
+                    recv[sp.rank].copy_(send[sp.rank])
+                    parts[:, :, first:first+width].copy_(recv)
+                else:
+                    place(send, recv, parts, first, sp.rank)
         if then is not None:
             then()
     finally:

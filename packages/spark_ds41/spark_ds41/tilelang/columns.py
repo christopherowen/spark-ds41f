@@ -155,6 +155,43 @@ def copy_columns_kernel(width: int, dtype: str):
 
 
 @tilelang.jit(pass_configs=_PASS)
+def place_tp4_band():
+    """Place a completed 512-column exchange directly into rank-major mHC input.
+
+    The transport writes only the three remote slots. Read our own slot
+    from the send tensor. One CTA copies a row, with no arithmetic on BF16.
+    """
+    rows = T.dynamic("rows")
+
+    @T.prim_func
+    def place_columns(
+        send: T.Tensor((4, rows, 512), T.bfloat16),
+        recv: T.Tensor((4, rows, 512), T.bfloat16),
+        parts: T.Tensor((4, rows, 5120), T.bfloat16),
+        first: T.int32,
+        rank: T.int32,
+    ):
+        with T.Kernel(rows, 4, threads=64) as (row, peer):
+            pdl.chain()
+            T.import_source(_HEADER)
+            col = T.get_thread_binding() * 8
+            if peer == rank:
+                T.call_extern(
+                    "handle", "vllm_columns_b128",
+                    T.address_of(parts[peer, row, first + col]),
+                    T.address_of(send[peer, row, col]),
+                )
+            else:
+                T.call_extern(
+                    "handle", "vllm_columns_b128",
+                    T.address_of(parts[peer, row, first + col]),
+                    T.address_of(recv[peer, row, col]),
+                )
+
+    return place_columns
+
+
+@tilelang.jit(pass_configs=_PASS)
 def zero_packs_kernel():
     """Zero bits into the first ``packs`` 16-byte packs of ``out``, any dtype (viewed
     as int32 words, four a pack)."""

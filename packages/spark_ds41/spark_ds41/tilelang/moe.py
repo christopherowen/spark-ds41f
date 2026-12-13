@@ -47,6 +47,7 @@ import os
 _COLD = os.getenv("SPARK_COLD_VARIANT", "").split("+")
 _WAVE_ROWS = (2 << 20) // (512 * 2)  # 2 MiB of BF16 in a single TP4 ring slot.
 _STUDY = "study" in _COLD
+_SPAN = _STUDY and "span" in _COLD
 if _STUDY:
     from spark_ds41.model import sp_prefill as _screen
 _TIMING = None
@@ -1679,11 +1680,12 @@ def _grouped_fp8_fp4_gemm(
             )
 
     elif submit_columns:
-        # Keep a single 128-column scratch stripe. Lower the loop to
-        # the host, retaining both device launches in stream order.
-        assert (N, K, block_N, topk, stripe_width) == (5120, 576, 128, 1, 128)
+        # Reuse one scratch stripe for each projection and its ordered fold.
+        # The device grid can cover multiple independent 128-column tiles.
+        assert (N, K, block_N, topk) == (5120, 576, 128, 1)
         assert block_M in (64, 128)
         assert submit_columns in (512, 1280)
+        assert stripe_width in (128, 256, 512) and submit_columns % stripe_width == 0
 
         @T.prim_func
         def moe_grouped_fp8_fp4_gemm(
@@ -1708,7 +1710,7 @@ def _grouped_fp8_fp4_gemm(
                      None, None, first_col + step * stripe_width)
                 _reduce_stripe(
                     C, Pos, Shared, Send, first_col + step * stripe_width, step * stripe_width,
-                    tokens, stripe_width, stripe_width,
+                    tokens, stripe_width, block_N,
                 )
 
     elif stripe_width:
@@ -2582,6 +2584,15 @@ class MoeExpertsV41Plan:
                                     _grouped_fp8_fp4_gemm, *tf, **tk,
                                     stripe_width=width, submit_columns=columns, **opts
                                 )
+                            if _SPAN and self._wave:
+                                from spark_ds41.tilelang.columns import place_tp4_band
+
+                                kernels["place_band"] = prepare.call(place_tp4_band)
+                                for stripe in (256, 512):
+                                    kernels[f"tall_wave_{stripe}"] = prepare.call(
+                                        _grouped_fp8_fp4_gemm, *tf, **tk,
+                                        stripe_width=stripe, submit_columns=512, **opts
+                                    )
                         if _STUDY or not self._wave or self.max_rows is None or self.max_rows > _WAVE_ROWS:
                             kernels["submit_band"] = prepare.call(
                                 _grouped_fp8_fp4_gemm, *args, **kwargs,
@@ -2798,15 +2809,20 @@ class MoeExpertsV41Plan:
                     from vllm.logger import init_logger
                     init_logger(__name__).info("CED joint expert tiles active rows=%d", rows)
                     MoeExpertsV41Plan.run._joint_seen = True
-                _, layout, args = self.run_routed(
-                    x, topk_ids, topk_weights, weights, workspace=workspace, band_width=width
-                )
-                addend = shared() if callable(shared) else shared
                 # TP4 ring has a 2 MiB limit on the complete send tensor.
                 # 2048 padded BF16 rows of 512 columns fit in one slot.
                 wave = self._wave and width == 128 and rows <= _WAVE_ROWS
+                stripe = width
+                direct = False
                 if _STUDY:
-                    wave = wave and _screen.screen_policy().wave
+                    policy = _screen.screen_policy()
+                    wave = wave and policy.wave
+                    if _SPAN and wave and self._native and self.tile_height(rows) == 128:
+                        stripe, direct = policy.stripe, policy.direct
+                _, layout, args = self.run_routed(
+                    x, topk_ids, topk_weights, weights, workspace=workspace, band_width=stripe
+                )
+                addend = shared() if callable(shared) else shared
                 columns = 512 if wave else 1280
                 if width == 128 and self._native:
                     launch = self.submit_wave if wave else self.submit_band
@@ -2814,6 +2830,10 @@ class MoeExpertsV41Plan:
                         height = self.tile_height(rows)
                         if height == 128:
                             launch = self.tall_wave if wave else self.tall_band
+                            if _SPAN and wave:
+                                if stripe != 128:
+                                    launch = getattr(self, f"tall_wave_{stripe}")
+                                _screen.observed(f"c{stripe}")
                         _screen.observed("s128" if height == 128 else "s64")
                         if wave:
                             _screen.observed("wave")
@@ -2826,6 +2846,8 @@ class MoeExpertsV41Plan:
                         init_logger(__name__).info("CED native submit rows=%d columns=%d", rows, columns)
                         MoeExpertsV41Plan.run._native_seen = True
                     submit.columns = columns
+                    if direct:
+                        submit.place = self.place_band
                     return submit
                 stripe = getattr(self, f"stripe_{width}")
                 fold = self.fold_wave if wave else getattr(self, f"fold_{width}")
