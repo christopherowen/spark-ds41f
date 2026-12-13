@@ -1,6 +1,7 @@
 """Preserve all four-chunk folds and try overlapping loads and the two GEMMs."""
 import json
 from pathlib import Path
+import sys
 import tempfile
 
 import mla
@@ -79,12 +80,12 @@ def substitute(block, j):
     return re.sub(r"\bchunk\b", f"(seg * G + pair * 2 + {j})", block)
 
 
-def run():
+def run(native=False):
     torch.manual_seed(1017)
     src = Path(mla.ref.__file__).read_text()
     with tempfile.TemporaryDirectory() as folder:
         mods = {"base": mla.ref}
-        for name in ("two", "ahead", "pair"):
+        for name in (("two", "ahead") if native else ("two", "ahead", "pair")):
             mods[name] = mla.variant(Path(folder), name, specialize(src, name))
         for page in (128, 256):
             kernels = {}
@@ -97,12 +98,18 @@ def run():
                     if name == "base":
                         raise
             assert len(kernels) > 1
-            for n, extent, partial, holes in (
+            cases = (
                 (128, 512, True, True), (1024, 4096, True, True), (2000, 2048, True, False),
                 (2560, 32768, False, False), (16192, 16384, False, False),
                 (2000, 131072, False, False), (512, 262144, False, True),
                 (512, 524288, False, False), (512, 1048576, False, True),
-            ):
+            )
+            if native:
+                cases = [(2560 if e < 16384 else 16192, e, False, False)
+                         for e in (2048, 4096, 8192, 16384, 32768, 65536, 131072, 262144, 524288)]
+                if page == 256:
+                    cases.append((16192, 1048576, False, False))
+            for n, extent, partial, holes in cases:
                 args = mla.case(n, extent, page, partial, holes)
                 out = {k: torch.empty_like(args[0]) for k in kernels}
 
@@ -122,4 +129,4 @@ def run():
 
 
 if __name__ == "__main__":
-    run()
+    run(sys.argv[1:] == ["native"])

@@ -99,19 +99,26 @@ def trial(modules, rows, width, page, publish, lives):
         print("median", width, page, publish, live, med)
 
 
-def run():
+def run(native=False):
     torch.manual_seed(1017)
     with tempfile.TemporaryDirectory() as folder:
         modules = {"base": reference, "fine": finer(Path(folder))}
-        for page, width in [(128, 32768), (128, 65536), (128, 131072), (128, 262144),
-                            (256, 262144), (128, 524288), (128, 1048576)]:
+        shapes = [(128, 32768), (128, 65536), (128, 131072), (128, 262144),
+                  (256, 262144), (128, 524288), (128, 1048576)]
+        if native:
+            # Cache pages contain 256 input tokens. Layers 2..19 store
+            # one record per two inputs, layers 20..39 one per input.
+            shapes = [(128, 524288), (256, 1048576)]
+        for page, width in shapes:
             lives = [width]
             if width == 262144:
                 lives = [512, 2047, 8192, 16384, 32765, 65531, 131071, width]
+            if native:
+                lives = [512, 2047, 8192, 16384, 16385, 32765, 65531, 131071, 262144, 524287, width]
             for publish in (False, True):
                 trial(modules, 256, width, page, publish, lives)
     print("SUCCESS")
 
 
 if __name__ == "__main__":
-    run()
+    run(sys.argv[1:] == ["native"])
