@@ -43,7 +43,9 @@ def check_bench(row, revision=REV, *, bands=None):
         bands = Path(row["profile"]).stem in ("bands", "longbands", "stack")
     assert len(row["fired"]) == 4
     for hit in row["fired"]:
-        if bands:
+        if callable(bands):
+            bands(hit)
+        elif bands:
             assert len(hit) == 1 and hit[0].endswith(" columns=1280")
         else:
             assert not hit

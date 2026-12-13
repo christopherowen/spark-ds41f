@@ -34,6 +34,12 @@ short-column exchange. The median fell by 2.4 ms and the mean rose
 by 6.38 ms. See [the actual prompt lengths](joint.md#prompt-lengths-and-observed-latency)
 for all twelve boots and the 1209 reference.
 
+[Smaller TP4 transfers](wave.md) put 512 columns at a time through
+the ring's 2 MiB limit on eligible short calls. Two fresh boots saved
+3.15 ms on average at nominal 2K against the previous 64-row control.
+The remaining gap is 52.93 ms against 1209. The 32K mean also remains
+under target and only one boot cleared the 64K target.
+
 ## Recorded rates
 
 Values are mean prompt tokens/s for the requested prefill sizes.
