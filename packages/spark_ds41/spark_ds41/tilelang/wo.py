@@ -218,6 +218,13 @@ class _GroupedBF16:
                     **cfg,
                 )
             )
+        # Test the measured wide BF16 tile on large TP4 projections only.
+        # Keep the original kernel and all of its buckets for small inputs.
+        if (groups, n, k) == (2, 2048, 4096):
+            kernels["wide"] = prepare.call(
+                fp8w_bf16_gemm_cast, 1024, 4096, 2, shards=_WO_A_SHARDS,
+                block_M=64, block_N=128, block_K=64, num_stages=2,
+            )
         return {
             "kernels": kernels,
             "reduce": prepare.call(splitk_reduce_cast, n, _WO_A_SHARDS),
@@ -288,6 +295,11 @@ class _GroupedBF16:
         ``sf`` (UE8M0 bytes); ``partials`` from ``partial_specs`` on the split path."""
         bucket = self.bucket(x.shape[0])
         if not self._tiles[bucket]["split"]:
+            if x.shape[0] >= 2560 and "wide" in self.kernels:
+                bucket = "wide"
+                if not getattr(_GroupedBF16, "_reported_wide", False):
+                    print(f"C82 WO-A 64x128x64 active rows={x.shape[0]}", flush=True)
+                    _GroupedBF16._reported_wide = True
             self.kernels[bucket](x, self.weight, self.tilelang_weight_sf, xq, sf)
             return
         self.kernels[bucket](x, self.weight, self.tilelang_weight_sf, partials)
