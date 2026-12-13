@@ -88,6 +88,18 @@ def run(mode):
                         d8=plan(tuning={"down": {"swizzle_panel": 8}}))
         heights = (64,) * len(variants)
         sizes_to_try = (2000, 2560, 16192, 14317, 8908, 1536)
+    elif mode == "resident":
+        # Explicit test of cache policy and raster order under concentrated
+        # routing. Hold tile height and problem dimensions fixed.
+        def policy(hint, panel=4):
+            return plan(panel=panel,tuning={name:{"eviction_policy":hint}
+                                           for name in ("gate_up","down")})
+        variants=dict(base=base,p2=plan(panel=2),p8=plan(panel=8),p16=plan(panel=16),
+                      p32=plan(panel=32),p64=plan(panel=64),
+                      early=policy("evict_first"),late=policy("evict_last"),
+                      early16=policy("evict_first",16),late16=policy("evict_last",16))
+        heights=(64,)*len(variants)
+        sizes_to_try=(2000,2560,16192,14317,8908,1536)
     else:
         raise ValueError(mode)
     print("prepared variants", time.monotonic() - t0)
@@ -106,7 +118,14 @@ def run(mode):
             raw = torch.rand((n, E), device="cuda").clamp_min_(1e-8).log_().neg_().log_().neg_()
             if skew:
                 raw -= torch.arange(1, E+1, device="cuda").float().log_() * 0.65
+            if mode == "resident":
+                # Approximate the observed number of active experts, not their
+                # actual identities or routing history. Spread across all slots.
+                limit = 72 if n >= 8192 else 96
+                raw[:,limit:] = -torch.inf
             scores, ids = raw.topk(TOP)
+            if mode == "resident":
+                ids = (ids * 137 + 11) % E
             ids = ids.int().contiguous()
             rw = torch.softmax(scores, -1)
             x = (torch.randn((n,H), device="cuda") * 0.25).bfloat16()
@@ -142,7 +161,7 @@ def run(mode):
             counts = torch.bincount(ids.flatten().cpu().long(),minlength=E)
             capacity = {h:int(((counts+h-1)//h*h).sum()) for h in (16,32,64)}
             print("record",json.dumps(dict(rows=n,skew=skew,exact=exact,us=us,med=med,
-                 capacity=capacity,workspace=sizes,peak=torch.cuda.max_memory_allocated())))
+                 active=int((counts>0).sum()),capacity=capacity,workspace=sizes,peak=torch.cuda.max_memory_allocated())))
             print("median",n,skew,med)
             del storage,outs
     print("SUCCESS",time.monotonic()-t0)
