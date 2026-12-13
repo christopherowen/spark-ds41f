@@ -14,11 +14,12 @@ import tempfile
 import time
 
 
-DENSITY = sys.argv[1:] == ["density"]
+TAILS = sys.argv[1:] == ["tails"]
+DENSITY = TAILS or sys.argv[1:] == ["density"]
 WIDTHS = (128,) if DENSITY else (5120, 2560, 1024, 512, 256, 128)
 
 
-def specialize(source, width):
+def specialize(source, width, factor=1):
     assert width in WIDTHS and 5120 % width == 0 and width % 128 == 0
 
     def change(old, new, count=1):
@@ -53,6 +54,32 @@ def specialize(source, width):
         with T.Kernel({width} // block_D, rows, threads=threads) as (bd, row):""")
     change("Shared[row, bd * block_D + d]", "Shared[row, first_col + bd * block_D + d]")
     change("Out[row, bd * block_D + d]", "Out[row, first_col + bd * block_D + d]", 2)
+    if factor != 1:
+        # Keep the original dispatch and gate/up tiles. Each down-projection
+        # CTA consumes one contiguous subrange, and returns if it is empty.
+        assert factor in (2, 4)
+        change("a_rows = tokens if gather else tiles * block_M",
+               f"a_rows = tokens if gather else tiles * {factor} * block_M")
+        change(f"T.Kernel({width} // block_N, tiles, threads=threads)",
+               f"T.Kernel({width} // block_N, tiles * {factor}, threads=threads)")
+        change("""            expert = TileExpert[t]
+            if expert < 0:
+                T.thread_return()
+            if not gather:""",
+               f"""            expert = TileExpert[t // {factor}]
+            if expert < 0:
+                T.thread_return()
+            if Order[t * block_M] < 0:
+                T.thread_return()
+            if not gather:""")
+        change(f"""            Order: T.Tensor((tiles * block_M,), T.int32),
+            TileExpert: T.Tensor((tiles,), T.int32),
+            C: T.Tensor((tiles * block_M, {width}), out_dtype),
+            first_col: T.int32,""",
+               f"""            Order: T.Tensor((tiles * {factor} * block_M,), T.int32),
+            TileExpert: T.Tensor((tiles,), T.int32),
+            C: T.Tensor((tiles * {factor} * block_M, {width}), out_dtype),
+            first_col: T.int32,""")
     ast.parse(source)
     return source
 
@@ -60,18 +87,26 @@ def specialize(source, width):
 def kernels(folder, plan, moe):
     _, args, kwargs = plan.kernels()["prefill_down"]
     results = {}
-    for width in WIDTHS:
-        path = folder / f"stripe_{width}.py"
-        path.write_text(specialize(Path(moe.__file__).read_text(), width))
+    choices = [(w, w, 1, None) for w in WIDTHS]
+    if TAILS:
+        choices += [(129, 128, 1, "evict_first"), (130, 128, 1, "evict_last"),
+                    (32, 128, 2, None), (33, 128, 2, "evict_first"),
+                    (16, 128, 4, None)]
+    for label, width, factor, policy in choices:
+        path = folder / f"stripe_{label}.py"
+        path.write_text(specialize(Path(moe.__file__).read_text(), width, factor))
         spec = importlib.util.spec_from_file_location(moe.__package__ + "." + path.stem, path)
         mod = importlib.util.module_from_spec(spec)
         sys.modules[spec.name] = mod
         spec.loader.exec_module(mod)
-        down = mod._grouped_fp8_fp4_gemm(*args, **kwargs)
+        params = list(args)
+        assert params[4] == 64
+        params[4] //= factor
+        down = mod._grouped_fp8_fp4_gemm(*params, **{**kwargs, "eviction_policy": policy})
         block = min(1024, width & -width)
         combine = mod.moe_combine_v41(5120, 6, shared=True, block_D=block)
-        results[width] = down, combine
-        print("compiled", width)
+        results[label] = down, combine, width
+        print("compiled", label)
     return results
 
 
@@ -102,7 +137,7 @@ def case(n, active, skew, mask, plan, ws, variants):
     args = (hq, sf.view(torch.uint32), *moe._present(ws[1]), layout["order"], layout["tile_expert"])
     pos = layout["route_pos"]
     weights = layout["layout_weights"][:n * TOP].view(n, TOP)
-    views = {k: y.view(-1)[:y.size(0) * k].view(-1, k) for k in variants}
+    views = {k: y.view(-1)[:y.size(0) * w].view(-1, w) for k, (_, _, w) in variants.items()}
     labels = [0, *variants]
     outputs = {k: torch.full_like(x, torch.nan) for k in labels}
 
@@ -111,9 +146,9 @@ def case(n, active, skew, mask, plan, ws, variants):
             plan.prefill_down(*args, y)
             dispatch.combine(y, layout, outputs[k], shared=shared)
             return
-        down, combine = variants[k]
+        down, combine, width = variants[k]
         buf = views[k]
-        for offset in range(0, H, k):
+        for offset in range(0, H, width):
             down(*args, buf, offset)
             combine(buf, pos, weights, shared, outputs[k], offset)
 
@@ -171,6 +206,15 @@ def run():
     ws = p.prepare_weights(*weights(2 * I, H), *weights(H, I))
     with tempfile.TemporaryDirectory() as folder:
         variants = kernels(Path(folder), p, moe)
+        if TAILS:
+            for n, active in ((1536, 96), (2000, 96), (2000, 192), (2000, 320),
+                              (2000, 384), (2560, 96), (2560, 384), (3072, 96),
+                              (3072, 384), (3987, 96), (16192, 72)):
+                for skew in (False, True):
+                    case(n, active, skew, False, p, ws, variants)
+            case(1999, 96, True, True, p, ws, variants)
+            print("SUCCESS", time.monotonic() - start)
+            return
         if DENSITY:
             for n, active in (
                 (1536, 96), (2000, 72), (2000, 96), (2000, 128), (2000, 160),
@@ -196,6 +240,8 @@ if __name__ == "__main__":
                "packages/spark_ds41/spark_ds41/tilelang/moe.py").read_text()
         for width in WIDTHS:
             specialize(src, width)
+        for factor in (2, 4):
+            specialize(src, 128, factor)
         print("All stripe widths generated and parsed.")
     else:
         run()
