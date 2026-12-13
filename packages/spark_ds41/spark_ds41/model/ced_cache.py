@@ -4,18 +4,14 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-import os
 
 from vllm.v1.core.kv_cache_utils import resolve_block_hashes
 from vllm.v1.core.single_type_kv_cache_manager import SlidingWindowManager
 from vllm.v1.kv_cache_interface import ManagerConfig
 from vllm.v1.request import RequestStatus
 
+from spark_ds41.cluster_features import ced_prefix_extend_enabled
 from spark_ds41.direct_io import loop_endpoint
-
-
-def _prefix_extend_enabled() -> bool:
-    return os.environ.get("VLLM_DS41_CED_PREFIX_EXTEND", "0") == "1"
 
 
 class CEDWindowManager(SlidingWindowManager):
@@ -36,6 +32,7 @@ class CEDWindowManager(SlidingWindowManager):
     # boundary. One tag per physical slot, no references to live requests.
     _sealed: dict[int, tuple[bytes, int]] | None = None
     _restored_floor: dict[str, int] | None = None
+    _prefix_extend: bool = False
 
     def reset_prefix_cache(self) -> None:
         super().reset_prefix_cache()
@@ -99,7 +96,7 @@ class CEDWindowManager(SlidingWindowManager):
         end_prompt = (
             (length - 1) // self.scheduler_block_size * self.scheduler_block_size
         )
-        if _prefix_extend_enabled():
+        if self._prefix_extend:
             end_decoded = (
                 min(request.num_computed_tokens, hashed_tokens)
                 // self.scheduler_block_size
@@ -173,7 +170,11 @@ def _eligible(request) -> bool:
     )
 
 
-def install_prefix_restore(scheduler) -> None:
+def install_prefix_restore(
+    scheduler,
+    *,
+    prefix_extend: bool | None = None,
+) -> None:
     """Extend just this scheduler's two local lookups. Leave allocation,
     eviction, external KV, event reporting and miss handling with vLLM.
     """
@@ -193,9 +194,15 @@ def install_prefix_restore(scheduler) -> None:
         )
     ):
         return
+    resolved_extend = (
+        ced_prefix_extend_enabled(getattr(scheduler, "vllm_config", None))
+        if prefix_extend is None
+        else bool(prefix_extend)
+    )
     for group in groups:
         group._sealed = {}
         group._restored_floor = {}
+        group._prefix_extend = resolved_extend
     normal = manager.get_computed_blocks
     normal_count = manager.get_num_cached_tokens
     alignment = groups[0].scheduler_block_size
@@ -206,7 +213,7 @@ def install_prefix_restore(scheduler) -> None:
             or request.num_tokens != request.num_prompt_tokens or not _eligible(request)
         ):
             return None
-        extend = _prefix_extend_enabled()
+        extend = groups[0]._prefix_extend
         length = request.num_prompt_tokens
         floor = max(0, length - coord.prefix_replay_tokens)
         cap = request.get_max_cache_hit_length(bound)

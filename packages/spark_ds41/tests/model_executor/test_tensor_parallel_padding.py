@@ -792,8 +792,8 @@ def test_water_filling_shard_placement_balances_weights_and_preserves_monotonic_
     """Per-layer water-filling shard placement must be a bijection per layer, identity on
     even TP, shared across draft attention layers, monotonic across equal-cost shards,
     and flatten peak per-rank weight RAM across TP3, TP5, TP6, TP7, and TP8."""
+    from spark_ds41.model import placement as placement_mod
     from spark_ds41.model.placement import (
-        ENV_BALANCED_SHARD_PLACEMENT,
         attention_layer_permutation,
         compute_cluster_shard_plan,
         moe_layer_permutation,
@@ -866,8 +866,10 @@ def test_water_filling_shard_placement_balances_weights_and_preserves_monotonic_
         # Sum of weights across all cluster ranks is invariant:
         assert abs(sum(mib_static) - sum(mib_balanced)) < 1e-6
 
-    # Environment toggle cleanly restores identity placement:
-    monkeypatch.setenv(ENV_BALANCED_SHARD_PLACEMENT, "0")
+    # Explicit disable (arg or predicate patch) cleanly restores identity placement:
+    assert attention_layer_permutation(hf, 5, 7, balanced=False) == tuple(range(7))
+    assert moe_layer_permutation(hf, 5, 7, balanced=False) == tuple(range(7))
+    monkeypatch.setattr(placement_mod, "is_balanced_placement_enabled", lambda: False)
     assert attention_layer_permutation(hf, 5, 7) == tuple(range(7))
     assert moe_layer_permutation(hf, 5, 7) == tuple(range(7))
 

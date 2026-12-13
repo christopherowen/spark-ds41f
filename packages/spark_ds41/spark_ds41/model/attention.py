@@ -3,7 +3,6 @@
 """V4.1 Full/Reindex/Reuse topology: caches, metadata and ownership. The TileLang
 layer (``tilelang/attention.py``) runs the indexer and sparse MLA kernels."""
 
-import os
 from typing import cast
 
 import regex as re
@@ -62,7 +61,7 @@ logger = init_logger(__name__)
 
 # Validation only: under a sequence-parallel indexer split, every rank also runs
 # the full-row indexer twice and compares its own rows with the split result.
-_INDEX_SPLIT_CHECK = os.environ.get("SPARK_DS41F_INDEXER_SPLIT_CHECK") == "1"
+_INDEX_SPLIT_CHECK = False
 
 
 def _source(prefix, layer):
@@ -165,7 +164,7 @@ class _Cache(nn.Module, AttentionLayerBase):
                 sliding_window=self.window,
                 extra_retained_tokens=int(self.draft),
                 bounded_replay=True,
-                replay_tokens=ced.PROMPT_REPLAY.prefix_reserve,
+                replay_tokens=ced.PromptReplay.from_vllm_config(config).prefix_reserve,
             )
         return FullAttentionManager.layer_config(MLAAttentionSpec(**common))
 

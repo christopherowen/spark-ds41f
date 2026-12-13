@@ -456,7 +456,7 @@ def test_loop_config_checkpoint_validation_and_cli(tmp_path, monkeypatch):
     monkeypatch.setenv("VLLM_DS41_LOOP_DIR", str(ac71_dir))
     monkeypatch.setenv("VLLM_DS41_LOOP_DEPTH", "2")
     monkeypatch.setenv("VLLM_DS41_LOOP_ANCHOR_ONLY", "1")
-    monkeypatch.setenv("VLLM_DS41_LOOP_1PASS_ANCHOR", "1")
+    monkeypatch.setenv("VLLM_DS41_LOOP_ANCHOR_1PASS", "1")
     monkeypatch.setenv("VLLM_DS41_LOOP_CD_OMEGA", "0.0")
     rt_1p = loop_mod.create_loop_runtime(128, 4, max_tokens=64)
     assert rt_1p is not None
@@ -464,7 +464,7 @@ def test_loop_config_checkpoint_validation_and_cli(tmp_path, monkeypatch):
     assert rt_1p.step_active is False
     assert rt_1p.step_all_loop is False
 
-    monkeypatch.setenv("VLLM_DS41_LOOP_1PASS_ANCHOR", "0")
+    monkeypatch.setenv("VLLM_DS41_LOOP_ANCHOR_1PASS", "0")
     rt_2p = loop_mod.create_loop_runtime(128, 4, max_tokens=64)
     assert rt_2p is not None
     assert rt_2p.is_1pass_anchor is False

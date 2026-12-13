@@ -1494,12 +1494,12 @@ class RouterLookaheadPredictor:
 
     @torch.no_grad()
     def predict_experts(self, hidden_states: torch.Tensor) -> list[int]:
-        if os.getenv("VLLM_DS41_EXPERT_FAST_LOOKAHEAD", "0") == "1":
+        """Predict unique routed expert IDs for the next layer on decode/verify steps."""
+        if getattr(self, "_fast_lookahead", False):
             tk = self.predict_topk_gpu(hidden_states)
             if tk is None:
                 return []
             return [int(e) for e in np.unique(tk.cpu().numpy()) if e >= 0]
-        """Predict unique routed expert IDs for the next layer on decode/verify steps."""
         x = hidden_states.reshape(-1, hidden_states.shape[-1])
         if x.shape[0] == 0 or x.shape[0] > self.max_rows:
             return []
@@ -1541,7 +1541,7 @@ class ExpertSlotCache:
         self.static_slots = static_slots
         self.dynamic_slots = num_slots - static_slots
         self.prefill_protect_rows = prefill_protect_rows
-        self._fast_lookahead = os.getenv("VLLM_DS41_EXPERT_FAST_LOOKAHEAD", "0") == "1"
+        self._fast_lookahead = False
         self.device = torch.device("cuda" if device is None else device)
         self._disk_ready_event = disk_ready_event
 
@@ -1631,14 +1631,8 @@ class ExpertSlotCache:
             torch.bool,
             device=self.device,
         )
-        self._expert_centric_prefill = (
-            os.getenv("VLLM_DS41_EXPERT_PREFILL_MODE", "expert").strip().lower()
-            != "token"
-        )
-        self._resident_first_decode = (
-            os.getenv("VLLM_DS41_EXPERT_RESIDENT_FIRST", "1").strip().lower()
-            not in ("0", "false", "no", "off")
-        )
+        self._expert_centric_prefill = True
+        self._resident_first_decode = True
 
         meta_stride = meta.w13_meta_aligned_bytes + meta.w2_meta_aligned_bytes
         meta_staging_bytes = max(1, self.dynamic_slots * meta_stride)
@@ -3289,6 +3283,8 @@ class GlobalExpertSlotPool:
         allocate_on_init: bool = True,
         defer_allocation: bool = False,
         meta_staging_slots: int = 256,
+        lookahead_cap: int | None = None,
+        lru_window_frac: float | None = None,
     ) -> None:
         if total_slots <= 0:
             raise ValueError(f"total_slots ({total_slots}) must be >= 1")
@@ -3339,27 +3335,22 @@ class GlobalExpertSlotPool:
         self._decay_counter: int = 0
         self._w2_pending: bool = False
         self._y_all_decode_buf: torch.Tensor | None = None
+        from spark_ds41.cluster_features import get_expert_offload_config
+
+        eo = get_expert_offload_config()
         self.lookahead_cap: int = max(
-            1, int(os.getenv("VLLM_DS41_EXPERT_LOOKAHEAD_CAP", "2") or 2)
+            1, int(eo.lookahead_cap if lookahead_cap is None else lookahead_cap)
         )
         self.lru_window_frac: float = float(
-            os.getenv("VLLM_DS41_EXPERT_LRU_WINDOW_FRAC", "0.50") or 0.50
+            eo.lru_window_frac if lru_window_frac is None else lru_window_frac
         )
-        self.max_score: float = max(
-            1.0, float(os.getenv("VLLM_DS41_EXPERT_MAX_SCORE", "32.0") or 32.0)
-        )
+        self.max_score: float = 32.0
         self.has_nowait_views: bool = False
         self._pending_nowait_live_rows: int = 0
         self._n_target_views: int = 0
-        self.fast_host_route: bool = os.getenv(
-            "VLLM_DS41_EXPERT_FAST_HOST_ROUTE", "1"
-        ).strip().lower() not in ("0", "false", "no", "off")
-        self.priority_io: bool = os.getenv(
-            "VLLM_DS41_EXPERT_PRIORITY_IO", "1"
-        ).strip().lower() not in ("0", "false", "no", "off")
-        self._log_timing_steps: int = max(
-            0, int(os.getenv("VLLM_DS41_EXPERT_LOG_TIMING_STEPS", "0") or 0)
-        )
+        self.fast_host_route: bool = True
+        self.priority_io: bool = True
+        self._log_timing_steps: int = 0
         self.decode_steps: int = 0
         self.host_sync_ns: int = 0
         self.host_route_evict_ns: int = 0

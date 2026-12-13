@@ -6,7 +6,6 @@ from __future__ import annotations
 import dataclasses
 from functools import cache
 import logging
-import os
 from typing import Any
 
 
@@ -27,11 +26,7 @@ def is_sm120_family() -> bool:
 
 def use_tilelang_runner_kernels() -> bool:
     """Return True when SM120-family TileLang runner/sampling kernels are enabled."""
-    return (
-        os.environ.get("VLLM_TILELANG_RUNNER_KERNELS", "1")
-        not in ("0", "false", "False")
-        and is_sm120_family()
-    )
+    return is_sm120_family()
 
 
 def _configure_logging() -> None:

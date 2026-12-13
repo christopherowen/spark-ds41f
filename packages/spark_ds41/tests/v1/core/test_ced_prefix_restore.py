@@ -40,7 +40,7 @@ def request(n=4101):
     )
 
 
-def setup_pages(window=128, *, install=True):
+def setup_pages(window=128, *, install=True, prefix_extend=False):
     pool = Pool()
     groups = []
     for i in (0, 1):
@@ -60,7 +60,10 @@ def setup_pages(window=128, *, install=True):
                  get_num_cached_tokens=lambda r: 0,
                  get_computed_blocks=lambda r, bound=None: (None, 0, 0))
     if install:
-        install_prefix_restore(NS(kv_cache_manager=manager, connector=None))
+        vllm_cfg = NS(additional_config={"ced": {"prefix_extend": prefix_extend}})
+        install_prefix_restore(
+            NS(kv_cache_manager=manager, connector=None, vllm_config=vllm_cfg)
+        )
     return groups, manager
 
 
@@ -230,9 +233,8 @@ def test_probe_hoists_resolve_block_hashes(monkeypatch):
     assert calls == [(128, 128)]
 
 
-def test_multiturn_post_decode_prefix_extension(monkeypatch):
-    monkeypatch.setenv("VLLM_DS41_CED_PREFIX_EXTEND", "1")
-    groups, manager = setup_pages(window=2560)
+def test_multiturn_post_decode_prefix_extension():
+    groups, manager = setup_pages(window=2560, prefix_extend=True)
 
     # Simulate realistic encoder prefix lookup capped at what prior turns cached.
     cached_encoder_end = [0]
@@ -305,7 +307,7 @@ def test_multiturn_post_decode_prefix_extension(monkeypatch):
 
     # Safety: a donor with higher floor (prompt 3000 -> floor 440, sealed at 2816)
     # cannot be reused by a shorter request requiring deeper causal history (prompt 2900 -> floor 340).
-    groups_hi, manager_hi = setup_pages(window=2560)
+    groups_hi, manager_hi = setup_pages(window=2560, prefix_extend=True)
     manager_hi.coordinator.find_longest_cache_hit = lambda hashes, max_end, n: (
         ([], [], ["encoder"]),
         min(max_end, 2816),

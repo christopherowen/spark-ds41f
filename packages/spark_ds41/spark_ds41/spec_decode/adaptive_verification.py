@@ -2,10 +2,9 @@
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
 """Adaptive verification for DSpark speculative decoding."""
 
-import os
 import time
 from collections.abc import Callable, Iterable
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import torch
@@ -24,6 +23,11 @@ from vllm.v1.worker.gpu.attn_utils import (
     get_query_lens_mismatch_unsupported_backend,
 )
 from vllm.v1.worker.gpu.spec_decode.adaptive_verification import AdmittedDraftCounts
+from spark_ds41.cluster_features import (
+    get_additional_config,
+    get_dead_rows_tau,
+    get_expert_offload_config,
+)
 from spark_ds41.sampling.tilelang_inputs import DeadRows
 
 logger = init_logger(__name__)
@@ -32,12 +36,31 @@ logger = init_logger(__name__)
 # as padding, so routed MoE skips them, and the request commits at most one
 # token past its last live row. Decided on device, inside the draft combine,
 # from the current drafts' confidences; the batch shape is unchanged. 0 = off.
-_DEAD_ROWS_TAU = float(os.environ.get("SPARK_DS41F_DSPARK_DEAD_ROWS_TAU", "0"))
+_DEAD_ROWS_TAU = get_dead_rows_tau()
+_CONFIGURED_FROM_VLLM_CONFIG = False
 
 
-def dead_rows_enabled() -> bool:
+def configure_from_vllm_config(vllm_config: Any = None) -> float:
+    """Update module ``_DEAD_ROWS_TAU`` from ``vllm_config.additional_config``."""
+    global _DEAD_ROWS_TAU, _CONFIGURED_FROM_VLLM_CONFIG
+    add_cfg = get_additional_config(vllm_config)
+    if "dead_rows_tau" in add_cfg and add_cfg["dead_rows_tau"] is not None:
+        _DEAD_ROWS_TAU = float(add_cfg["dead_rows_tau"])
+        _CONFIGURED_FROM_VLLM_CONFIG = True
+    elif _CONFIGURED_FROM_VLLM_CONFIG:
+        _DEAD_ROWS_TAU = get_dead_rows_tau(vllm_config)
+        _CONFIGURED_FROM_VLLM_CONFIG = False
+    return _DEAD_ROWS_TAU
+
+
+def dead_rows_enabled(vllm_config: Any = None) -> bool:
     """Whether an adaptive verification manager marks dead verification rows."""
-    return _DEAD_ROWS_TAU > 0
+    if vllm_config is not None:
+        return get_dead_rows_tau(vllm_config) > 0.0
+    add_cfg = get_additional_config()
+    if "dead_rows_tau" in add_cfg and add_cfg["dead_rows_tau"] is not None:
+        return float(add_cfg["dead_rows_tau"]) > 0.0
+    return _DEAD_ROWS_TAU > 0.0 or get_dead_rows_tau() > 0.0
 
 
 if TYPE_CHECKING:
@@ -62,10 +85,7 @@ SINGLE_REQ_TILE_SPILL_SCALE = 2.0
 # distinct experts per live draft row (~+2.5-4.1 ms/row) without cross-request
 # coalescing; scale the calibrated c1 row cost accordingly while leaving
 # multi-request concurrency (c2..c16) and long copy-draft proposals untouched.
-SINGLE_REQ_CALIBRATED_ROW_COST_SCALE = float(
-    os.environ.get("SPARK_DS41F_C1_ROW_COST_SCALE", "2.5")
-)
-_PP_USE_ENGINE_REQS = os.environ.get("SPARK_DS41F_PP_USE_ENGINE_REQS", "0") == "1"
+SINGLE_REQ_CALIBRATED_ROW_COST_SCALE = 2.5
 WIDE_ROW_COST_KNEE = 32
 CALIBRATED_HIGH_ROW_COST_SCALE = 0.65
 CALIBRATED_WIDE_ROW_COST_SCALE = 0.50
@@ -74,8 +94,6 @@ SMALL_BATCH_COALESCE_REQS = 8
 CALIBRATED_TILE_COST_SHARE = 0.30
 CALIBRATED_STEP_TAU_CAP = 0.25
 CALIBRATED_STALE_FIRST_DRAFT_SHRINK = 0.25
-_ONLINE_ROW_COST_ENV = os.environ.get("SPARK_DS41F_ONLINE_ROW_COST", "").strip()
-_UTILITY_DEAD_ROWS_ENV = os.environ.get("SPARK_DS41F_UTILITY_DEAD_ROWS", "").strip()
 _ONLINE_COST_DECAY = 0.97
 _ONLINE_COST_MIN_RC = 0.02
 _ONLINE_COST_MAX_RC = 0.50
@@ -235,6 +253,8 @@ class AdaptiveVerificationManager:
         utility_dead_rows: bool = False,
         max_cudagraph_tokens: int = 0,
         copy_admitted_drafts_to_host: bool = False,
+        pp_size: int = 1,
+        dead_rows_tau: float | None = None,
     ):
         self.req_states = req_states
         self.num_speculative_steps = req_states.num_speculative_steps
@@ -273,7 +293,10 @@ class AdaptiveVerificationManager:
         self.utility_dead_rows = bool(utility_dead_rows)
         self._pending_c1_obs: tuple[int, int, int, float, bool] | None = None
         self.max_cudagraph_tokens = int(max_cudagraph_tokens)
-        self.dead_rows_tau = _DEAD_ROWS_TAU
+        self.pp_size = int(pp_size)
+        self.dead_rows_tau = float(
+            _DEAD_ROWS_TAU if dead_rows_tau is None else dead_rows_tau
+        )
         self._has_admitted_drafts = False
         self._step_dead_rows_tau: float | None = None
         self._step_dead_rows_rc: float | None = None
@@ -832,7 +855,7 @@ class AdaptiveVerificationManager:
         verifying_mask = eligible_drafts > 0
         num_verification_reqs = int(np.count_nonzero(verifying_mask))
         eff_reqs = num_verification_reqs if num_verification_reqs > 0 else num_reqs
-        if _PP_USE_ENGINE_REQS:
+        if getattr(self, "pp_size", 1) > 1:
             eff_reqs = max(eff_reqs, len(self.req_states.req_id_to_index))
         tau = self.effective_dead_rows_tau(num_reqs=eff_reqs)
         idle = getattr(self, "_steps_without_drafts", 0)
@@ -1394,20 +1417,10 @@ def maybe_create_adaptive_verification_manager(
     parallel_cfg = getattr(vllm_config, "parallel_config", None)
     tp_size = int(getattr(parallel_cfg, "tensor_parallel_size", 1) or 1)
     pp_size = int(getattr(parallel_cfg, "pipeline_parallel_size", 1) or 1)
-    expert_slots = int(os.environ.get("VLLM_DS41_EXPERT_SLOTS", "0") or 0)
-    if _ONLINE_ROW_COST_ENV == "1":
-        online_row_cost = tp_size == 1 and pp_size == 1
-    elif _ONLINE_ROW_COST_ENV == "0":
-        online_row_cost = False
-    else:
-        online_row_cost = expert_slots > 0 and tp_size == 1 and pp_size == 1
-
-    if _UTILITY_DEAD_ROWS_ENV == "1":
-        utility_dead_rows = True
-    elif _UTILITY_DEAD_ROWS_ENV == "0":
-        utility_dead_rows = False
-    else:
-        utility_dead_rows = expert_slots != 0
+    expert_slots = get_expert_offload_config(vllm_config).slots
+    online_row_cost = expert_slots > 0 and tp_size == 1 and pp_size == 1
+    utility_dead_rows = expert_slots != 0
+    tau = configure_from_vllm_config(vllm_config)
 
     return AdaptiveVerificationManager(
         req_states,
@@ -1446,4 +1459,6 @@ def maybe_create_adaptive_verification_manager(
             or 0
         ),
         copy_admitted_drafts_to_host=copy_admitted_drafts_to_host,
+        pp_size=pp_size,
+        dead_rows_tau=tau,
     )

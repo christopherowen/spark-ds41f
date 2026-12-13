@@ -29,9 +29,7 @@ from spark_ds41.tilelang import loop as tilelang_loop
 
 FORMAT_SUSHI_V1 = "sushi-dsv41-loop-v1"
 ENTRY_EPS: float = tilelang_loop.ENTRY_EPS
-LOOP_CD_MAX_GAIN: float = float(
-    os.environ.get("VLLM_DS41_LOOP_CD_MAX_GAIN", str(tilelang_loop.LOOP_CD_MAX_GAIN))
-)
+LOOP_CD_MAX_GAIN: float = float(tilelang_loop.LOOP_CD_MAX_GAIN)
 
 _ACTIVE_LOOP_RUNTIME: LoopRuntime | None = None
 
@@ -45,26 +43,20 @@ def set_active_loop_runtime(runtime: LoopRuntime | None) -> None:
     _ACTIVE_LOOP_RUNTIME = runtime
 
 
-def _env_get(primary: str, fallback: str, default: str = "") -> str:
-    val = os.environ.get(primary)
-    if val is not None and val.strip() != "":
-        return val.strip()
-    val = os.environ.get(fallback)
+def _env_get(name: str, default: str = "") -> str:
+    val = os.environ.get(name)
     if val is not None and val.strip() != "":
         return val.strip()
     return default
 
 
-def _env_has(primary: str, fallback: str) -> bool:
-    for name in (primary, fallback):
-        val = os.environ.get(name)
-        if val is not None and val.strip() != "":
-            return True
-    return False
+def _env_has(name: str) -> bool:
+    val = os.environ.get(name)
+    return val is not None and val.strip() != ""
 
 
-def _env_bool(primary: str, fallback: str, default: str = "0") -> bool:
-    return _env_get(primary, fallback, default).lower() in ("1", "true", "yes", "on")
+def _env_bool(name: str, default: str = "0") -> bool:
+    return _env_get(name, default).lower() in ("1", "true", "yes", "on")
 
 
 def _file_sha256(path: Path) -> str:
@@ -92,23 +84,19 @@ class LoopConfig:
 
     @classmethod
     def from_env(cls) -> LoopConfig | None:
-        loop_dir = _env_get("VLLM_DS41_LOOP_DIR", "DSV41_LOOP_DIR", "")
+        loop_dir = _env_get("VLLM_DS41_LOOP_DIR", "")
         served_loop_model = loop_endpoint.loop_model()
-        want_anchor_1pass = _env_bool(
-            "VLLM_DS41_LOOP_ANCHOR_1PASS", "DSV41_LOOP_ANCHOR_1PASS"
-        ) or _env_bool(
-            "VLLM_DS41_LOOP_1PASS_ANCHOR", "DSV41_LOOP_1PASS_ANCHOR"
-        )
+        want_anchor_1pass = _env_bool("VLLM_DS41_LOOP_ANCHOR_1PASS")
         default_depth = (
             "2"
             if (
-                not _env_has("VLLM_DS41_LOOP_DEPTH", "DSV41_LOOP_DEPTH")
+                not _env_has("VLLM_DS41_LOOP_DEPTH")
                 and bool(loop_dir)
                 and (served_loop_model is not None or want_anchor_1pass)
             )
             else "1"
         )
-        depth_raw = _env_get("VLLM_DS41_LOOP_DEPTH", "DSV41_LOOP_DEPTH", default_depth)
+        depth_raw = _env_get("VLLM_DS41_LOOP_DEPTH", default_depth)
         try:
             depth = int(depth_raw)
         except ValueError as exc:
@@ -132,44 +120,31 @@ class LoopConfig:
                 )
             return None
 
-        zero = _env_bool("VLLM_DS41_LOOP_ZERO", "DSV41_LOOP_ZERO")
         try:
-            cd_omega = float(
-                _env_get("VLLM_DS41_LOOP_CD_OMEGA", "DSV41_LOOP_CD_OMEGA", "0.0")
-            )
+            cd_omega = float(_env_get("VLLM_DS41_LOOP_CD_OMEGA", "0.0"))
         except ValueError as exc:
             raise ValueError("VLLM_DS41_LOOP_CD_OMEGA must be a finite float") from exc
         if not math.isfinite(cd_omega):
             raise ValueError(
                 f"VLLM_DS41_LOOP_CD_OMEGA must be finite, got {cd_omega!r}"
             )
-        cd_ref = _env_get(
-            "VLLM_DS41_LOOP_CD_REF", "DSV41_LOOP_CD_REF", "prev"
-        ).lower()
-        if cd_ref not in ("prev", "first"):
-            raise ValueError(
-                f"VLLM_DS41_LOOP_CD_REF must be 'prev' or 'first', got {cd_ref!r}"
-            )
-        anchor_only = _env_bool(
-            "VLLM_DS41_LOOP_ANCHOR_ONLY", "DSV41_LOOP_ANCHOR_ONLY"
-        ) or bool(want_anchor_1pass and cd_omega == 0.0)
+        anchor_only = _env_bool("VLLM_DS41_LOOP_ANCHOR_ONLY") or bool(
+            want_anchor_1pass and cd_omega == 0.0
+        )
         anchor_1pass = bool(
             anchor_only and want_anchor_1pass and cd_omega == 0.0 and depth >= 1
         )
         if anchor_1pass and depth < 2:
             depth = 2
-        reuse_topk = _env_bool(
-            "VLLM_DS41_LOOP_REUSE_TOPK", "DSV41_LOOP_REUSE_TOPK"
-        )
         return cls(
             loop_dir=loop_dir,
             depth=depth,
-            zero=zero,
+            zero=False,
             cd_omega=cd_omega,
-            cd_ref=cd_ref,
+            cd_ref="prev",
             anchor_only=anchor_only,
             anchor_1pass=anchor_1pass,
-            reuse_topk=reuse_topk,
+            reuse_topk=False,
         )
 
 
@@ -1558,7 +1533,6 @@ def loop_tp_signature(
         return ("inert",)
     cfg = runtime.cfg
     bundle = runtime.bundle
-    mtp_env = _env_get("VLLM_DS41_LOOP_MTP_DELTA", "DSV41_LOOP_MTP_DELTA", "")
     return (
         stage_role,
         cfg.depth,
@@ -1576,7 +1550,6 @@ def loop_tp_signature(
         round(bundle.lora_scale, 6),
         bundle.control,
         *runtime.adapter_signature,
-        mtp_env,
     )
 
 
@@ -1801,25 +1774,15 @@ def resolve_optional_mtp_folded_path(
     control = _read_loop_control_flag(Path(cfg.loop_dir)) if cfg.depth == 1 else False
     if cfg.depth == 1 and not control and not cfg.anchor_1pass:
         return None
-    explicit = _env_get("VLLM_DS41_LOOP_MTP_DELTA", "DSV41_LOOP_MTP_DELTA", "")
-    if explicit.lower() in ("0", "false", "no", "off", "none"):
-        return None
     base = Path(cfg.loop_dir)
     candidates: list[Path] = []
-    if explicit:
-        cand = Path(explicit)
-        if not cand.is_file() and not cand.is_absolute():
-            cand = base / cand
-        if cand.is_file():
-            candidates.append(cand)
-    else:
-        if cfg.cd_omega != 0.0:
-            candidates.append(
-                base / f"mtp_main_proj_folded_fp8_t{cfg.depth}_cd.safetensors"
-            )
-        candidates.append(base / f"mtp_main_proj_folded_fp8_t{cfg.depth}.safetensors")
-        candidates.append(base / "mtp_main_proj_folded_fp8_t2.safetensors")
-        candidates.append(base / "mtp_main_proj_folded_fp8.safetensors")
+    if cfg.cd_omega != 0.0:
+        candidates.append(
+            base / f"mtp_main_proj_folded_fp8_t{cfg.depth}_cd.safetensors"
+        )
+    candidates.append(base / f"mtp_main_proj_folded_fp8_t{cfg.depth}.safetensors")
+    candidates.append(base / "mtp_main_proj_folded_fp8_t2.safetensors")
+    candidates.append(base / "mtp_main_proj_folded_fp8.safetensors")
     return next((c for c in candidates if c.is_file()), None)
 
 

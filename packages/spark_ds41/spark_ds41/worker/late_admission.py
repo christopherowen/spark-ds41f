@@ -20,10 +20,14 @@ cannot change.
 
 from __future__ import annotations
 
+from typing import Any
+
 import torch
 from torch import nn
 
 from vllm.v1.outputs import AsyncModelRunnerOutput
+
+from spark_ds41.cluster_features import get_late_admission_layer
 
 
 class StepReachedLayer(AsyncModelRunnerOutput):
@@ -100,6 +104,18 @@ class LayerProgress:
             if loop_rt is None or getattr(loop_rt, "step_active", False):
                 return
         self.event.record()
+
+    @classmethod
+    def from_vllm_config(
+        cls,
+        model: nn.Module,
+        vllm_config: Any,
+        event_factory=None,
+    ) -> LayerProgress | None:
+        layer = get_late_admission_layer(vllm_config)
+        if layer < 0:
+            return None
+        return cls(model, layer, event_factory=event_factory)
 
     def reply(self) -> StepReachedLayer:
         """The ``execute_model`` reply of a step whose forward was launched."""

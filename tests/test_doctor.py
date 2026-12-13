@@ -1726,6 +1726,54 @@ class QualifiedRecipeProblemsTest(unittest.TestCase):
         self.assertEqual(len(warnings), 1)
         self.assertIn("serve_args differ from qualified profile", warnings[0])
 
+    def test_typed_l2_prefetch_and_display_carveout_weights_checks(self) -> None:
+        import copy
+
+        c82_lock = spark.read_json("experiments/2026-10-26-spark-ds41f-candidate/candidate-82/upstreams.lock.json")
+        tp4 = spark.read_cluster("experiments/2026-10-26-spark-ds41f-candidate/candidate-82/tp4.json")
+        tp3 = spark.read_cluster("experiments/2026-10-26-spark-ds41f-candidate/candidate-82/tp3.json")
+        self.assertFalse(spark.carveout_weights_enabled(tp4))
+        self.assertTrue(spark.carveout_weights_enabled(tp3))
+
+        self.assertEqual(spark.qualified_recipe_problems(tp4, self._nodes("tp4-ring"), c82_lock), [])
+        self.assertEqual(spark.qualified_recipe_problems(tp3, self._nodes("tp3-triangle"), c82_lock), [])
+
+        # Site CED override updates --additional-config without causing qualified config drift.
+        sited_tp4 = spark.cluster_recipe.with_site_settings(
+            tp4, {"ced": {"replay_window": 256, "prefix_extend": True}}
+        )
+        self.assertEqual(spark.qualified_recipe_problems(sited_tp4, self._nodes("tp4-ring"), c82_lock), [])
+
+        bad_l2 = spark.cluster_recipe.overlay(
+            {"extends": {}, "set": {"l2_prefetch": {"wo_mb": 20, "wo_bands": "17-32=12"}}},
+            tp4,
+        )
+        warnings = spark.qualified_recipe_problems(bad_l2, self._nodes("tp4-ring"), c82_lock)
+        self.assertEqual(len(warnings), 2)
+        self.assertTrue(any("l2_prefetch.wo_mb=20, expected qualified 15" in w for w in warnings))
+        self.assertTrue(any("l2_prefetch.wo_bands='17-32=12', expected qualified '17-32=10'" in w for w in warnings))
+
+        bad_host = copy.deepcopy(tp4)
+        bad_host["host"]["display_carveout_weights"] = "0"
+        bad_host["host"]["roce_aux_efficiency_cores"] = "1"
+        bad_host["distributed"]["master_addr"] = self._nodes("tp4-ring")["nodes"][0]["management_ip"]
+        with mock.patch.object(spark, "tracked_secret_problems", return_value=[]):
+            problems = spark.local_doctor(bad_host, self._nodes("tp4-ring"), c82_lock)
+        self.assertIn("host.display_carveout_weights must be a boolean", problems)
+        self.assertIn("host.roce_aux_efficiency_cores must be a boolean", problems)
+
+        # Ring profiles that omit VLLM_ENABLE_PCIE_ALLREDUCE (vLLM default 0) pass local_doctor,
+        # while an explicit non-zero override is still rejected.
+        ring_tp4 = copy.deepcopy(tp4)
+        ring_tp4["distributed"]["master_addr"] = self._nodes("tp4-ring")["nodes"][0]["management_ip"]
+        with mock.patch.object(spark, "tracked_secret_problems", return_value=[]):
+            ring_errors = [p for p in spark.local_doctor(ring_tp4, self._nodes("tp4-ring"), c82_lock) if not isinstance(p, spark.Warn)]
+        self.assertEqual(ring_errors, [])
+        ring_tp4["environment"]["VLLM_ENABLE_PCIE_ALLREDUCE"] = "1"
+        with mock.patch.object(spark, "tracked_secret_problems", return_value=[]):
+            bad_pcie = spark.local_doctor(ring_tp4, self._nodes("tp4-ring"), c82_lock)
+        self.assertIn("oneshot-ring4 requires VLLM_ENABLE_PCIE_ALLREDUCE=0", bad_pcie)
+
 
 class LoopDoctorAndDownloadTest(unittest.TestCase):
     NODES = {

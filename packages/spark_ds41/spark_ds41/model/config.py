@@ -5,9 +5,10 @@ from __future__ import annotations
 import os
 from typing import TYPE_CHECKING, Any
 
-import vllm.envs as envs
 from vllm.logger import init_logger
 from vllm.utils.math_utils import round_up
+
+from spark_ds41.cluster_features import configure_cluster_features
 
 if TYPE_CHECKING:
     from vllm.config import ModelConfig, ParallelConfig, VllmConfig
@@ -50,10 +51,9 @@ def update_deepseek_v41_model_config(
     if not (_is_sm120() if known_v41 else _is_deepseek_v41_sm120(model_config)):
         return
     # DeepSeek's reference head computes FP32 logits; a BF16 head rounds
-    # them to steps of up to 1/8. An explicit head_dtype override wins;
-    # VLLM_DS41_HEAD_DTYPE sets the default for the target and its drafter.
+    # them to steps of up to 1/8. An explicit head_dtype override wins.
     if getattr(model_config.hf_config, "head_dtype", None) is None:
-        model_config.hf_config.head_dtype = envs.VLLM_DS41_HEAD_DTYPE
+        model_config.hf_config.head_dtype = "float32"
 
 
 def _pad_for_tp(model_config: ModelConfig, tp_size: int) -> None:
@@ -176,6 +176,7 @@ def update_deepseek_v41_vllm_config(
             "DeepSeek V4.1 no longer accepts these retired settings: "
             + ", ".join(supplied)
         )
+    configure_cluster_features(vllm_config)
 
     from vllm.v1.attention.backends.registry import AttentionBackendEnum
 

@@ -236,7 +236,6 @@ def test_deepseek_v41_rejects_retired_env_options_and_sets_fp32_head_dtype(
     monkeypatch, retired_var
 ):
     monkeypatch.setattr(ds41_config, "_is_sm120", lambda: True)
-    monkeypatch.setattr(envs, "VLLM_DS41_HEAD_DTYPE", "float32")
 
     hf_cfg = SimpleNamespace(head_dtype=None)
     model_cfg = SimpleNamespace(
@@ -246,6 +245,15 @@ def test_deepseek_v41_rejects_retired_env_options_and_sets_fp32_head_dtype(
     )
     ds41_config.update_deepseek_v41_model_config(model_cfg)
     assert hf_cfg.head_dtype == "float32"
+
+    explicit_hf_cfg = SimpleNamespace(head_dtype="bfloat16")
+    explicit_model_cfg = SimpleNamespace(
+        architecture="DeepseekV41ForCausalLM",
+        hf_config=explicit_hf_cfg,
+        hf_text_config=explicit_hf_cfg,
+    )
+    ds41_config.update_deepseek_v41_model_config(explicit_model_cfg)
+    assert explicit_hf_cfg.head_dtype == "bfloat16"
 
     vllm_cfg = SimpleNamespace(
         model_config=model_cfg,

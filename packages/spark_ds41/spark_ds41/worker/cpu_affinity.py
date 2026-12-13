@@ -297,17 +297,45 @@ def discover_cpu_topology(
     return tuple(fast), tuple(efficiency)
 
 
-def _is_aux_efficiency_enabled() -> bool:
-    """Default `VLLM_ROCE_AUX_EFFICIENCY_CORES` to enabled unless explicitly set falsy."""
+def configure_from_vllm_config(vllm_config: object = None) -> None:
+    """Propagate ``roce_aux_efficiency_cores`` and ``pipeline_parallel.sparknet_p2p``
+    from ``vllm_config.additional_config`` before worker CPU affinity and P2P init."""
+    from spark_ds41.cluster_features import (
+        get_pp_sparknet_p2p,
+        get_roce_aux_efficiency_cores,
+    )
+
+    aux = get_roce_aux_efficiency_cores(vllm_config)
+    if aux is not None:
+        os.environ[ENV_ROCE_AUX_EFFICIENCY] = "1" if aux else "0"
+    pp_p2p = get_pp_sparknet_p2p(vllm_config)
+    if pp_p2p is not None:
+        os.environ[ENV_PP_SPARKNET_P2P] = "1" if pp_p2p else "0"
+
+
+def _is_aux_efficiency_enabled(vllm_config: object = None) -> bool:
+    """Default ``roce_aux_efficiency_cores`` to enabled unless explicitly set falsy."""
+    if vllm_config is not None:
+        from spark_ds41.cluster_features import get_roce_aux_efficiency_cores
+
+        explicit = get_roce_aux_efficiency_cores(vllm_config)
+        if explicit is not None:
+            return explicit
     raw = os.environ.get(ENV_ROCE_AUX_EFFICIENCY, "").strip().lower()
     if not raw:
         return True
     return raw not in _FALSY
 
 
-def _is_pp_p2p_enabled(pp_proxy_spec: str) -> bool:
+def _is_pp_p2p_enabled(pp_proxy_spec: str, vllm_config: object = None) -> bool:
     if pp_proxy_spec and pp_proxy_spec.lower() != "none":
         return True
+    if vllm_config is not None:
+        from spark_ds41.cluster_features import get_pp_sparknet_p2p
+
+        explicit = get_pp_sparknet_p2p(vllm_config)
+        if explicit is not None:
+            return explicit
     return os.environ.get(ENV_PP_SPARKNET_P2P, "").strip().lower() in _TRUTHY
 
 
@@ -356,6 +384,7 @@ def partition_cpu_affinity(
     sysfs_root: str | os.PathLike[str] = "/sys/devices/system/cpu",
     proxy_cpu_spec: str | None = None,
     pp_proxy_cpu_spec: str | None = None,
+    vllm_config: object = None,
 ) -> CpuAffinityPlan:
     """Compute a deterministic, non-overlapping CPU core partition across roles."""
     allowed_set = (
@@ -382,7 +411,7 @@ def partition_cpu_affinity(
         pp_spec = os.environ.get(ENV_SPARKNET_PP_PROXY_CPU, "").strip()
     else:
         pp_spec = pp_proxy_cpu_spec.strip()
-    pp_enabled = _is_pp_p2p_enabled(pp_spec)
+    pp_enabled = _is_pp_p2p_enabled(pp_spec, vllm_config=vllm_config)
 
     # Single-node local mode (`tp1`: `NCCL_IB_DISABLE=1` and `SPARKNET_ROCE_PROXY_CPU`
     # stripped, or explicit `SPARKNET_ROCE_PROXY_CPU=none`): no RoCE proxy exists,
@@ -446,7 +475,7 @@ def partition_cpu_affinity(
         or efficiency_cpus
     )
 
-    use_eff_aux = _is_aux_efficiency_enabled()
+    use_eff_aux = _is_aux_efficiency_enabled(vllm_config=vllm_config)
     cluster0_fast_cpus: tuple[int, ...] = ()
     pp_proxy_cpus: tuple[int, ...] = ()
     engram_cpus: tuple[int, ...] = ()
@@ -587,15 +616,18 @@ def is_affinity_enabled() -> bool:
 def configure_worker_cpu_affinity(
     local_rank: int = 0,
     sysfs_root: str | os.PathLike[str] = "/sys/devices/system/cpu",
+    vllm_config: object = None,
 ) -> CpuAffinityPlan | None:
     """Prepare worker CPU environment variables and temporary background-thread
     affinity mask right before distributed/communicator initialization."""
     del local_rank
+    if vllm_config is not None:
+        configure_from_vllm_config(vllm_config)
     if not is_affinity_enabled() or not hasattr(os, "sched_setaffinity"):
         return None
     get_container_cpuset(record_env=True)
     _configure_omp_environment()
-    plan = partition_cpu_affinity(sysfs_root=sysfs_root)
+    plan = partition_cpu_affinity(sysfs_root=sysfs_root, vllm_config=vllm_config)
     if not plan.fast_cpus:
         return None
 

@@ -6,11 +6,13 @@ from __future__ import annotations
 
 import os
 from bisect import bisect_left
+from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any
 
 import torch
 
+from spark_ds41.cluster_features import get_additional_config
 from spark_ds41.tilelang import ced as ced_kernels
 from spark_ds41.tilelang import columns, prepare
 
@@ -36,31 +38,102 @@ class PromptReplay:
         # Prefix lookup has one cap for all requests, including drafts.
         return max(self.standard_tokens, self.loop_tokens)
 
+    @staticmethod
+    def _parse_token_count(
+        name: str, raw_val: Any, default: int, *, optional: bool = False
+    ) -> int:
+        if raw_val is None:
+            return default
+        if isinstance(raw_val, int) and not isinstance(raw_val, bool):
+            if raw_val < 0:
+                raise ValueError(f"{name}={raw_val!r} must be a decimal token count")
+            return raw_val
+        raw = str(raw_val).strip()
+        if optional and not raw:
+            return default
+        try:
+            value = int(raw)
+        except ValueError:
+            value = -1
+        if not raw.isascii() or not raw.isdecimal() or value < 0:
+            raise ValueError(f"{name}={raw!r} must be a decimal token count")
+        return value
+
     @classmethod
     def from_environment(cls) -> PromptReplay:
-        def tokens(name: str, default: int, *, optional: bool = False) -> int:
-            raw = os.environ.get(name, str(default)).strip()
-            if optional and not raw:
-                return default
-            try:
-                value = int(raw)
-            except ValueError:
-                value = -1
-            if not raw.isascii() or not raw.isdecimal() or value < 0:
-                raise ValueError(f"{name}={raw!r} must be a decimal token count")
-            return value
-
-        standard = tokens("VLLM_DS41_CED_REPLAY_WINDOW", MIN_PROMPT_REPLAY_TOKENS)
+        standard = cls._parse_token_count(
+            "VLLM_DS41_CED_REPLAY_WINDOW",
+            os.environ.get(
+                "VLLM_DS41_CED_REPLAY_WINDOW", str(MIN_PROMPT_REPLAY_TOKENS)
+            ),
+            MIN_PROMPT_REPLAY_TOKENS,
+        )
         if standard < MIN_PROMPT_REPLAY_TOKENS:
             raise ValueError(
                 f"VLLM_DS41_CED_REPLAY_WINDOW={standard} leaves too little "
                 f"prompt history, expected at least {MIN_PROMPT_REPLAY_TOKENS} tokens"
             )
-        loop = tokens("VLLM_DS41_LOOP_CED_REPLAY_WINDOW", standard, optional=True)
+        loop = cls._parse_token_count(
+            "VLLM_DS41_LOOP_CED_REPLAY_WINDOW",
+            os.environ.get("VLLM_DS41_LOOP_CED_REPLAY_WINDOW", ""),
+            standard,
+            optional=True,
+        )
         return cls(standard, max(standard, loop))
 
+    @classmethod
+    def from_vllm_config(cls, vllm_config: Any = None) -> PromptReplay:
+        add_cfg = get_additional_config(vllm_config)
+        ced_cfg = add_cfg.get("ced")
+        if isinstance(ced_cfg, Mapping) and ced_cfg.get("replay_window") is not None:
+            standard = cls._parse_token_count(
+                "ced.replay_window",
+                ced_cfg["replay_window"],
+                MIN_PROMPT_REPLAY_TOKENS,
+            )
+            if standard < MIN_PROMPT_REPLAY_TOKENS:
+                raise ValueError(
+                    f"ced.replay_window={standard} leaves too little "
+                    f"prompt history, expected at least {MIN_PROMPT_REPLAY_TOKENS} tokens"
+                )
+            loop_raw = ced_cfg.get("loop_replay_window")
+            if loop_raw is None:
+                loop_cfg = add_cfg.get("loop")
+                if isinstance(loop_cfg, Mapping):
+                    loop_raw = loop_cfg.get("ced_replay_window")
+            if loop_raw is not None:
+                loop = cls._parse_token_count(
+                    "ced.loop_replay_window", loop_raw, standard, optional=True
+                )
+            else:
+                loop = cls._parse_token_count(
+                    "VLLM_DS41_LOOP_CED_REPLAY_WINDOW",
+                    os.environ.get("VLLM_DS41_LOOP_CED_REPLAY_WINDOW", ""),
+                    standard,
+                    optional=True,
+                )
+            return cls(standard, max(standard, loop))
+        if PROMPT_REPLAY is not _INITIAL_PROMPT_REPLAY:
+            return PROMPT_REPLAY
+        return cls.from_environment()
 
-PROMPT_REPLAY = PromptReplay.from_environment()
+
+_INITIAL_PROMPT_REPLAY = PROMPT_REPLAY = PromptReplay.from_environment()
+_CONFIGURED_FROM_VLLM_CONFIG: bool = False
+
+
+def configure_from_vllm_config(vllm_config: Any) -> PromptReplay:
+    """Update ``PROMPT_REPLAY`` when ``vllm_config.additional_config`` specifies ``ced``."""
+    global PROMPT_REPLAY, _INITIAL_PROMPT_REPLAY, _CONFIGURED_FROM_VLLM_CONFIG
+    add_cfg = get_additional_config(vllm_config)
+    ced_cfg = add_cfg.get("ced")
+    if isinstance(ced_cfg, Mapping) and ced_cfg.get("replay_window") is not None:
+        PROMPT_REPLAY = PromptReplay.from_vllm_config(vllm_config)
+        _CONFIGURED_FROM_VLLM_CONFIG = True
+    elif _CONFIGURED_FROM_VLLM_CONFIG:
+        _INITIAL_PROMPT_REPLAY = PROMPT_REPLAY = PromptReplay.from_environment()
+        _CONFIGURED_FROM_VLLM_CONFIG = False
+    return PROMPT_REPLAY
 
 
 # The kept-row limit of a request that keeps every row (prompt logprobs, capture).

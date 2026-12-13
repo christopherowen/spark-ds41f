@@ -128,7 +128,7 @@ class RejectionSampler:
         )
         if dead_rows and self.use_block_verification and triton_only:
             raise ValueError(
-                "Adaptive verification's dead rows (SPARK_DS41F_DSPARK_DEAD_ROWS_TAU) "
+                "Adaptive verification's dead rows (dead_rows_tau) "
                 "need block verification's TileLang kernels, which end each block at "
                 "its cut: one-hot drafts (draft_sample_method greedy), FP32 draws and "
                 "no watermark. Set the threshold to 0 or use standard verification."

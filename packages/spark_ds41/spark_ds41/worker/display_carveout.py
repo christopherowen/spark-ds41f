@@ -26,7 +26,7 @@ single-pass decode-only weights such as the 8-bit vocab screening matrix W_q
 and DSpark routed-expert slabs (saving ~39 us on lm_head_greedy(M=6) vs.
 caching W_q).
 
-With SPARK_DS41F_DISPLAY_CARVEOUT_WEIGHTS=1 mandatory vocabulary tables are
+With display_carveout_weights=true mandatory vocabulary tables are
 created in the carve-out when the model is built (allocate), so the
 checkpoint streams straight into it and they never occupy ordinary memory: on
 GB10, memory freed after loading stays charged to the process, so copying them
@@ -44,9 +44,8 @@ and keeping the imported allocation private to the worker process (reclaimed by
 the kernel on close() or process exit). The scanout heap never hands out a
 range already in use, and _MAX_TOTAL_BYTES keeps at least 64 MiB free for a
 node's 8 MiB /dev/fb0 text console. A driver fault or GPU reset could still
-leave a stale mapping, so SPARK_DS41F_DISPLAY_CARVEOUT_CHECK_SECONDS above
-0 turns on periodic side-stream checksum verification; production leaves it
-unset for zero runtime overhead.
+leave a stale mapping, so _CHECK_SECONDS above 0 turns on periodic side-stream
+checksum verification; production leaves it at 0 for zero runtime overhead.
 """
 
 from __future__ import annotations
@@ -61,17 +60,36 @@ import signal
 import threading
 import time
 
+from typing import Any
+
 import torch
 
 from vllm.logger import init_logger
 from vllm.model_executor.layers.vocab_parallel_embedding import VocabParallelEmbedding
 
+from spark_ds41.cluster_features import get_display_carveout_weights
+
 logger = init_logger(__name__)
 
 _REQUIRED = os.environ.get("SPARK_DS41F_DISPLAY_CARVEOUT_WEIGHTS", "0") == "1"
-_CHECK_SECONDS = float(
-    os.environ.get("SPARK_DS41F_DISPLAY_CARVEOUT_CHECK_SECONDS", "0")
-)
+_CONFIGURED_FROM_VLLM_CONFIG = False
+_CHECK_SECONDS = 0.0
+
+
+def configure_from_vllm_config(vllm_config: Any = None) -> bool:
+    """Configure display carve-out weight requirement from ``vllm_config.additional_config``."""
+    global _REQUIRED, _CONFIGURED_FROM_VLLM_CONFIG
+    explicit = get_display_carveout_weights(vllm_config)
+    if explicit is not None:
+        _REQUIRED = bool(explicit)
+        _CONFIGURED_FROM_VLLM_CONFIG = True
+    elif _CONFIGURED_FROM_VLLM_CONFIG:
+        _REQUIRED = os.environ.get("SPARK_DS41F_DISPLAY_CARVEOUT_WEIGHTS", "0") == "1"
+        _CONFIGURED_FROM_VLLM_CONFIG = False
+    return _REQUIRED
+
+
+configure_from_vllm_config()
 # 16 MiB of 32-bit words per partial checksum (a 32 MiB int64 transient).
 _CHECK_CHUNK_WORDS = 1 << 22
 _RM_NODE = "/dev/nvidiactl"

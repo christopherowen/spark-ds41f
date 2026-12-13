@@ -27,6 +27,11 @@ import time
 from collections.abc import Callable
 from typing import Any
 
+from spark_ds41.cluster_features import get_scheduler_features
+
+_CONFIGURED_COALESCE_S: float | None = None
+_CONFIGURED_QUIET_S: float | None = None
+
 
 def _env_ms_to_s(name: str) -> float:
     raw = os.environ.get(name, "0").strip()
@@ -39,13 +44,49 @@ def _env_ms_to_s(name: str) -> float:
     return max(0.0, ms) / 1000.0
 
 
-def idle_burst_coalesce_s() -> float:
+def configure_from_vllm_config(vllm_config: Any) -> None:
+    """Configure idle burst coalescing from ``vllm_config.additional_config``."""
+    global _CONFIGURED_COALESCE_S, _CONFIGURED_QUIET_S
+    sched = get_scheduler_features(vllm_config)
+    _CONFIGURED_COALESCE_S = (
+        max(0.0, sched.idle_burst_coalesce_ms) / 1000.0
+        if sched.idle_burst_coalesce_ms is not None
+        else None
+    )
+    _CONFIGURED_QUIET_S = (
+        max(0.0, sched.idle_burst_quiet_ms) / 1000.0
+        if sched.idle_burst_quiet_ms is not None
+        else None
+    )
+
+
+def idle_burst_coalesce_s(vllm_config: Any = None) -> float:
     """Return configured idle burst coalesce cap in seconds (0.0 = disabled)."""
+    if vllm_config is not None:
+        sched = get_scheduler_features(vllm_config)
+        if sched.idle_burst_coalesce_ms is not None:
+            return max(0.0, sched.idle_burst_coalesce_ms) / 1000.0
+    elif _CONFIGURED_COALESCE_S is not None:
+        return _CONFIGURED_COALESCE_S
+    else:
+        sched = get_scheduler_features()
+        if sched.idle_burst_coalesce_ms is not None:
+            return max(0.0, sched.idle_burst_coalesce_ms) / 1000.0
     return _env_ms_to_s("VLLM_IDLE_BURST_COALESCE_MS")
 
 
-def idle_burst_quiet_s() -> float:
+def idle_burst_quiet_s(vllm_config: Any = None) -> float:
     """Return configured idle burst quiet-gap hold in seconds (0.0 = disabled)."""
+    if vllm_config is not None:
+        sched = get_scheduler_features(vllm_config)
+        if sched.idle_burst_quiet_ms is not None:
+            return max(0.0, sched.idle_burst_quiet_ms) / 1000.0
+    elif _CONFIGURED_QUIET_S is not None:
+        return _CONFIGURED_QUIET_S
+    else:
+        sched = get_scheduler_features()
+        if sched.idle_burst_quiet_ms is not None:
+            return max(0.0, sched.idle_burst_quiet_ms) / 1000.0
     return _env_ms_to_s("VLLM_IDLE_BURST_QUIET_MS")
 
 

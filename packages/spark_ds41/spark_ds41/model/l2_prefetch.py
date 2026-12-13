@@ -49,23 +49,26 @@ TP4 on four GB10s, 24 and 32 rows (the 32-row decode tile tier) were 2.4-2.7% an
 (experiments/2026-11-13-l2-prefetch-row-bands in spark-ds41f). The forward issues the
 plan its row count selects, so a captured graph holds its own row count's plan.
 
-Environment:
-  VLLM_DS41_L2_PREFETCH=0/1           default on for SM121 (GB10)
-  VLLM_DS41_L2_PREFETCH_{WO,FFN,NEXT}_MB   per-window fill budgets
-  VLLM_DS41_L2_PREFETCH_WO_BANDS      WO and COMP budgets by row count, as
-                                      first-last=megabytes[,...]: "17-32=10"
-  VLLM_L2_PREFETCH_PERSIST_MB         persisting-L2 set-aside in MiB, "max",
-                                      or 0 (default: 12 MiB on SM121)
+Configuration (``vllm_config.additional_config["l2_prefetch"]``):
+  enabled     enable L2 prefetch on SM121 (GB10)
+  wo_mb       WO / COMP window budget in MB (default: 15)
+  ffn_mb      FFN window budget in MB (default: 12)
+  next_mb     NEXT / ENGRAM window budget in MB (default: 12)
+  grid        issuing TileLang CTA count (default: 1 on SM121)
+  wo_bands    WO and COMP budgets by row count, e.g. "17-32=10"
 """
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 import contextlib
 import os
+from typing import Any
 
 import torch
 
 from vllm.logger import init_logger
+from spark_ds41.cluster_features import _parse_bool, get_additional_config
 from spark_ds41.tilelang import l2_prefetch_base as _l2pf
 
 logger = init_logger(__name__)
@@ -92,7 +95,6 @@ def _persisting_l2_env() -> str | None:
     for name in (
         "VLLM_L2_PREFETCH_PERSIST_MB",
         "VLLM_DS41_L2_PREFETCH_PERSIST_MB",
-        "VLLM_GLM53_L2_PREFETCH_PERSIST_MB",
     ):
         raw = os.getenv(name)
         if raw is not None:
@@ -295,6 +297,56 @@ def parse_row_bands(raw: str | None) -> tuple[tuple[int, int, int], ...]:
 # A malformed value stops the worker at import: a band that silently did not apply
 # would look like a budget that does nothing.
 WO_BANDS = parse_row_bands(os.getenv("VLLM_DS41_L2_PREFETCH_WO_BANDS"))
+_CONFIGURED_FROM_VLLM_CONFIG: bool = False
+
+
+def configure_from_vllm_config(vllm_config: Any = None) -> None:
+    """Apply ``additional_config['l2_prefetch']`` when present, falling back to env."""
+    global ENABLED, BUDGET_WO, BUDGET_FFN, BUDGET_NEXT, WO_BANDS
+    global _CONFIGURED_FROM_VLLM_CONFIG
+    cfg = get_additional_config(vllm_config).get("l2_prefetch")
+    if isinstance(cfg, Mapping):
+        if "enabled" in cfg and cfg["enabled"] is not None:
+            ENABLED = _parse_bool(cfg["enabled"], True) and torch.cuda.is_available()
+        else:
+            ENABLED = _enabled()
+        _l2pf.ENABLED = ENABLED
+        BUDGET_WO = (
+            int(float(cfg["wo_mb"]) * 1e6)
+            if cfg.get("wo_mb") is not None
+            else _l2pf._mb("VLLM_DS41_L2_PREFETCH_WO_MB", "15")
+        )
+        BUDGET_FFN = (
+            int(float(cfg["ffn_mb"]) * 1e6)
+            if cfg.get("ffn_mb") is not None
+            else _l2pf._mb("VLLM_DS41_L2_PREFETCH_FFN_MB", "12")
+        )
+        BUDGET_NEXT = (
+            int(float(cfg["next_mb"]) * 1e6)
+            if cfg.get("next_mb") is not None
+            else _l2pf._mb("VLLM_DS41_L2_PREFETCH_NEXT_MB", "12")
+        )
+        if cfg.get("grid") is not None:
+            _l2pf.set_grid(int(cfg["grid"]))
+        else:
+            _l2pf.set_grid(_l2pf._default_grid())
+        if "wo_bands" in cfg:
+            WO_BANDS = parse_row_bands(cfg.get("wo_bands"))
+        else:
+            WO_BANDS = parse_row_bands(os.getenv("VLLM_DS41_L2_PREFETCH_WO_BANDS"))
+        _CONFIGURED_FROM_VLLM_CONFIG = True
+    elif _CONFIGURED_FROM_VLLM_CONFIG:
+        ENABLED = _enabled()
+        _l2pf.ENABLED = ENABLED
+        BUDGET_WO = _l2pf._mb("VLLM_DS41_L2_PREFETCH_WO_MB", "15")
+        BUDGET_FFN = _l2pf._mb("VLLM_DS41_L2_PREFETCH_FFN_MB", "12")
+        BUDGET_NEXT = _l2pf._mb("VLLM_DS41_L2_PREFETCH_NEXT_MB", "12")
+        _l2pf.set_grid(_l2pf._default_grid())
+        WO_BANDS = parse_row_bands(os.getenv("VLLM_DS41_L2_PREFETCH_WO_BANDS"))
+        _CONFIGURED_FROM_VLLM_CONFIG = False
+
+
+configure_from_vllm_config()
 
 
 class RowBandPlans:
@@ -389,9 +441,8 @@ def warmup() -> bool:
 
 
 def kernel_calls() -> list:
-    """The TileLang prefetch kernel's call, as ``warmup`` makes it, when the windows
-    prefetch through it (``VLLM_L2_PREFETCH_KERNELS=tilelang``)."""
-    if not ENABLED or _l2pf._KERNELS != "tilelang":
+    """The TileLang prefetch kernel's call, as ``warmup`` makes it."""
+    if not ENABLED:
         return []
     from spark_ds41.tilelang import prepare
     from spark_ds41.tilelang.l2_prefetch_kernel import l2_prefetch_kernel

@@ -76,9 +76,11 @@ class SparkSchedulerMixin:
 
     def _spark_init_scheduler(self) -> None:
         from spark_ds41 import install_sparse_grammar_output_wire
+        from spark_ds41.cluster_features import configure_cluster_features
         from spark_ds41.model.ced_cache import install_prefix_restore
         from spark_ds41.sampling.sink import SinkConfig
 
+        configure_cluster_features(getattr(self, "vllm_config", None))
         install_sparse_grammar_output_wire()
         install_prefix_restore(self)
         self.sink_config = SinkConfig.for_model(self.vllm_config)

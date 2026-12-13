@@ -66,8 +66,9 @@ class DeepseekV41ModelState(DefaultModelState):
         self._ced_recovery_prompt_end: dict[str, int] = {}
         self._ced_batch: InputBatch | None = None
         self.max_cudagraph_query_len: int | None = None
+        self._prompt_replay = ced.configure_from_vllm_config(vllm_config)
         if ced_decoder_start(self.model_config.hf_config) is not None:
-            replay = ced.PROMPT_REPLAY
+            replay = self._prompt_replay
             self.max_cudagraph_query_len = CED_CUDAGRAPH_QUERY_LEN
             logger.info(
                 "CED prompt replay tokens=%d, loop tokens=%d, prefix reserve=%d, "
@@ -301,7 +302,8 @@ class DeepseekV41ModelState(DefaultModelState):
             and sampling is not None
             and getattr(new_req_data, "replay_start", 0) == prefix_start
             and not getattr(new_req_data, "is_streaming_input", False)
-            and new_req_data.prompt_len - ced.PROMPT_REPLAY.prefix_reserve
+            and new_req_data.prompt_len
+            - (getattr(self, "_prompt_replay", None) or ced.PROMPT_REPLAY).prefix_reserve
             < prefix_start < new_req_data.prompt_len
         ):
             window = int(self.model_config.hf_config.sliding_window)
@@ -378,7 +380,7 @@ class DeepseekV41ModelState(DefaultModelState):
         return None if self.ced_state is None else self.ced_state.get_indices()
 
     def _ced_req_windows(self, req_ids) -> list[int] | None:
-        replay = ced.PROMPT_REPLAY
+        replay = getattr(self, "_prompt_replay", None) or ced.PROMPT_REPLAY
         loop_ids = getattr(self, "_loop_req_ids", None)
         if (
             replay.loop_tokens == replay.standard_tokens

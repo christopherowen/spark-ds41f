@@ -360,19 +360,33 @@ def _qualified_reference(cluster: dict, shape: str, stem: str) -> dict | None:
     return None
 
 
-def _comparable_serve_args(args: list) -> list[str]:
+def _comparable_serve_args(args: list, *, checked_l2_keys: frozenset[str] = frozenset()) -> list[str]:
     out: list[str] = []
-    skip_next = False
-    for item in args:
-        if skip_next:
-            skip_next = False
-            continue
+    i = 0
+    while i < len(args):
+        item = args[i]
         if item in _DIAGNOSTIC_SERVE_OPTIONS:
-            skip_next = True
+            i += 2
             continue
         if item in _REPORTING_SERVE_ARGS:
+            i += 1
             continue
+        if item == "--additional-config" and i + 1 < len(args):
+            try:
+                payload = json.loads(str(args[i + 1]))
+            except ValueError:
+                payload = None
+            if isinstance(payload, dict):
+                payload.pop("ced", None)
+                l2pf = payload.get("l2_prefetch")
+                if checked_l2_keys and isinstance(l2pf, dict) and l2pf.get("enabled", True) is not False:
+                    payload["l2_prefetch"] = {k: v for k, v in l2pf.items() if k not in checked_l2_keys}
+                if payload:
+                    out.extend(["--additional-config", json.dumps(payload, separators=(",", ":"), sort_keys=True)])
+                i += 2
+                continue
         out.append(str(item))
+        i += 1
     return out
 
 
@@ -386,6 +400,7 @@ def qualified_recipe_problems(cluster: dict, nodes: dict, upstreams: dict) -> li
     stem = _SHAPE_TO_PROFILE_STEM.get(shape_str, shape_str) if shape_str else None
     env = cluster.get("environment", {})
     checked_keys: set[str] = set()
+    checked_l2_keys: set[str] = set()
 
     vllm_patches = _series_patch_names(upstreams, "vllm")
     sparknet_patches = _series_patch_names(upstreams, "sparknet")
@@ -394,31 +409,65 @@ def qualified_recipe_problems(cluster: dict, nodes: dict, upstreams: dict) -> li
     has_roce_cutoff = any(name.startswith("0002-") for name in sparknet_patches)
     l2pf_enabled = str(env.get("VLLM_DS41_L2_PREFETCH", "1")) != "0"
 
-    if has_l2pf and l2pf_enabled:
-        overlay_sane = _overlay_has_sane_l2_defaults(cluster)
-        for key, expected in _L2_PREFETCH_DEFAULT_MB:
-            checked_keys.add(key)
-            if key not in env:
-                if not overlay_sane:
+    if "l2_prefetch" in cluster:
+        l2pf = cluster["l2_prefetch"]
+        if isinstance(l2pf, bool):
+            typed_l2pf_enabled = l2pf
+            l2pf_dict: dict = {}
+        elif isinstance(l2pf, dict):
+            typed_l2pf_enabled = l2pf.get("enabled", True) is not False
+            l2pf_dict = l2pf
+        else:
+            typed_l2pf_enabled = False
+            l2pf_dict = {}
+        if typed_l2pf_enabled:
+            overlay_sane = _overlay_has_sane_l2_defaults(cluster)
+            for field, expected in (("wo_mb", 15), ("ffn_mb", 12), ("next_mb", 12)):
+                checked_l2_keys.add(field)
+                if field not in l2pf_dict:
+                    if not overlay_sane:
+                        warnings.append(Warn(
+                            f"l2_prefetch.{field} is unset; expected qualified {expected}"
+                        ))
+                elif isinstance(l2pf_dict[field], bool) or l2pf_dict[field] != expected:
                     warnings.append(Warn(
-                        f"{key} is unset without a 15/12/12 l2_prefetch.py overlay; "
-                        f"expected qualified {expected!r}"
+                        f"l2_prefetch.{field}={l2pf_dict[field]!r}, expected qualified {expected}"
                     ))
-            elif str(env[key]) != expected:
-                warnings.append(Warn(
-                    f"{key}={str(env[key])!r}, expected qualified {expected!r}"
-                ))
+            expected_band = _expected_wo_band(shape_str)
+            if expected_band is not None:
+                checked_l2_keys.add("wo_bands")
+                actual_band = l2pf_dict.get("wo_bands")
+                if actual_band != expected_band:
+                    warnings.append(Warn(
+                        f"l2_prefetch.wo_bands={actual_band!r}, "
+                        f"expected qualified {expected_band!r} for {shape_str}"
+                    ))
+    else:
+        if has_l2pf and l2pf_enabled:
+            overlay_sane = _overlay_has_sane_l2_defaults(cluster)
+            for key, expected in _L2_PREFETCH_DEFAULT_MB:
+                checked_keys.add(key)
+                if key not in env:
+                    if not overlay_sane:
+                        warnings.append(Warn(
+                            f"{key} is unset without a 15/12/12 l2_prefetch.py overlay; "
+                            f"expected qualified {expected!r}"
+                        ))
+                elif str(env[key]) != expected:
+                    warnings.append(Warn(
+                        f"{key}={str(env[key])!r}, expected qualified {expected!r}"
+                    ))
 
-    if has_wo_bands and l2pf_enabled:
-        expected_band = _expected_wo_band(shape_str)
-        if expected_band is not None:
-            checked_keys.add("VLLM_DS41_L2_PREFETCH_WO_BANDS")
-            actual_band = env.get("VLLM_DS41_L2_PREFETCH_WO_BANDS")
-            if actual_band != expected_band:
-                warnings.append(Warn(
-                    f"VLLM_DS41_L2_PREFETCH_WO_BANDS={actual_band!r}, "
-                    f"expected qualified {expected_band!r} for {shape_str}"
-                ))
+        if has_wo_bands and l2pf_enabled:
+            expected_band = _expected_wo_band(shape_str)
+            if expected_band is not None:
+                checked_keys.add("VLLM_DS41_L2_PREFETCH_WO_BANDS")
+                actual_band = env.get("VLLM_DS41_L2_PREFETCH_WO_BANDS")
+                if actual_band != expected_band:
+                    warnings.append(Warn(
+                        f"VLLM_DS41_L2_PREFETCH_WO_BANDS={actual_band!r}, "
+                        f"expected qualified {expected_band!r} for {shape_str}"
+                    ))
 
     if has_roce_cutoff and shape_str in _ROCE_MAX_COLLECTIVE_BY_SHAPE:
         checked_keys.add("SPARKNET_ROCE_MAX_COLLECTIVE_BYTES")
@@ -457,7 +506,11 @@ def qualified_recipe_problems(cluster: dict, nodes: dict, upstreams: dict) -> li
                         f"qualified config drift for {shape_str}: environment[{key!r}]="
                         f"{actual_env.get(key)!r}, expected {ref_env.get(key)!r}"
                     ))
-            if _comparable_serve_args(cluster.get("serve_args", [])) != _comparable_serve_args(ref.get("serve_args", [])):
+            checked_l2 = frozenset(checked_l2_keys)
+            if (
+                _comparable_serve_args(cluster.get("serve_args", []), checked_l2_keys=checked_l2)
+                != _comparable_serve_args(ref.get("serve_args", []), checked_l2_keys=checked_l2)
+            ):
                 warnings.append(Warn(
                     f"qualified config drift for {shape_str}: serve_args differ from qualified profile"
                 ))
@@ -501,7 +554,13 @@ def site_environment_problems(cluster: dict, nodes: dict, settings: dict) -> lis
 
 
 def local_doctor(cluster: dict, nodes: dict, upstreams: dict) -> list[str]:
-    problems: list[str] = topology.problems(cluster, nodes)
+    env = cluster.get("environment", {})
+    topo_cluster = (
+        cluster
+        if "VLLM_ENABLE_PCIE_ALLREDUCE" in env
+        else {**cluster, "environment": {**env, "VLLM_ENABLE_PCIE_ALLREDUCE": "0"}}
+    )
+    problems: list[str] = topology.problems(topo_cluster, nodes)
     if not problems:
         problems.extend(site_environment_problems(cluster, nodes, cluster_recipe.site_settings(ROOT)))
     problems.extend(kernel_backend.problems(cluster))
@@ -542,6 +601,10 @@ def local_doctor(cluster: dict, nodes: dict, upstreams: dict) -> list[str]:
         problems.append("host.fan_control must be a boolean")
     if not isinstance(host.get("defragment_before_start", True), bool):
         problems.append("host.defragment_before_start must be a boolean")
+    if "display_carveout_weights" in host and not isinstance(host["display_carveout_weights"], bool):
+        problems.append("host.display_carveout_weights must be a boolean")
+    if "roce_aux_efficiency_cores" in host and not isinstance(host["roce_aux_efficiency_cores"], bool):
+        problems.append("host.roce_aux_efficiency_cores must be a boolean")
     for key in ("memguard_interval_seconds", "startup_memguard_interval_seconds"):
         value = host.get(key)
         if (
@@ -836,6 +899,9 @@ def host_facts(output: str) -> dict[str, str]:
 
 
 def carveout_weights_enabled(cluster: dict) -> bool:
+    flag = cluster.get("host", {}).get("display_carveout_weights")
+    if isinstance(flag, bool):
+        return flag
     return cluster.get("environment", {}).get("SPARK_DS41F_DISPLAY_CARVEOUT_WEIGHTS", "1") != "0"
 
 

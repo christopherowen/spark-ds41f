@@ -7,7 +7,6 @@ from __future__ import annotations
 import gc
 import inspect
 import math
-import os
 import time
 from collections.abc import Callable
 from typing import Any
@@ -1255,8 +1254,7 @@ class SparkModelRunnerMixin:
             processor = getattr(language_model, "logits_processor", None)
             head = getattr(language_model, "lm_head", None)
             self._greedy_verification = bool(
-                os.environ.get("VLLM_GREEDY_VERIFICATION", "1") == "1"
-                and type(self.rejection_sampler)
+                type(self.rejection_sampler)
                 in (RejectionSampler, SparkRejectionSampler)
                 and self.rejection_sampler.watermark_key is None
                 and self.rejection_sampler.synthetic_conditional_rates is None
@@ -1282,7 +1280,6 @@ class SparkModelRunnerMixin:
         if self._sampled_verification is None:
             self._sampled_verification = bool(
                 self._greedy_verification_available()
-                and os.environ.get("VLLM_SAMPLED_VERIFICATION", "1") == "1"
                 and self.rejection_sampler is not None
                 and self.rejection_sampler.use_block_verification
                 and getattr(self.speculator, "draft_logits", None) is None
@@ -2641,8 +2638,6 @@ class SparkModelRunnerMixin:
             input_batch.num_reqs,
             getattr(self, "_dead_row_cut", None),
         )
-        if envs.VLLM_SINK_DETECTOR_CHECK_RANKS:
-            self._check_sink_flags_across_ranks(flags)
         return flags
 
     @staticmethod

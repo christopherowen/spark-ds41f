@@ -54,10 +54,11 @@ SITE_SETTINGS = {
     "distributed": ("master_addr",),
     "host": ("home", "fan_control"),
     "deployment": ("path", "repository", "branch"),
+    "ced": ("replay_window", "prefix_extend"),
     "environment": SITE_ENVIRONMENT_KEYS,
 }
-# The site settings that are true or false; the others are non-empty strings.
-SITE_SWITCHES = {("host", "fan_control")}
+# The site settings that are true or false; ced.replay_window is an int >= 128; the others are non-empty strings.
+SITE_SWITCHES = {("host", "fan_control"), ("ced", "prefix_extend")}
 
 
 def ced_replay_window_problem(value: object) -> str | None:
@@ -127,10 +128,11 @@ DEFAULT_LOOP_ADAPTER = {
 }
 SIZING_KEYS = ("max_model_len", "max_num_seqs", "max_num_batched_tokens", "kv_cache_memory_bytes",
                "prefix_cache_retention_interval")
+TYPED_FEATURE_KEYS = ("ced", "scheduler", "l2_prefetch", "expert_offload", "pipeline_parallel")
 # Keys a shape may set beside its sizing; anything else belongs to every shape.
 SHAPE_KEYS = {"extends", "nodes", "pipeline_parallel_size", "nodes_config", "fabric", "sizing",
               "cudagraph_mode", "speculative", "environment", "host", "engram_on_disk",
-              "benchmark_reference", "notes"}
+              *TYPED_FEATURE_KEYS, "benchmark_reference", "notes"}
 SWITCHED_STRIP_RING_KEYS = (
     "NCCL_SWITCHLESS_BIDIRECTIONAL", "NCCL_MIN_TRAFFIC_PER_CHANNEL",
     "NCCL_THREAD_THRESHOLDS", "NCCL_ALGO", "NCCL_MIN_NCHANNELS",
@@ -594,33 +596,367 @@ def _with_engram_on_disk(cluster: dict, on_disk: bool) -> None:
     cluster["serve_args"] = args
 
 
-def _with_speculative(cluster: dict, shape: dict) -> None:
-    """Apply per-shape ``--speculative-config`` overrides (None removes a key; False strips the flag)."""
+_KEEP_TAU = object()
+CED_KEYS = frozenset({"replay_window", "prefix_extend"})
+SCHEDULER_KEYS = frozenset({"idle_burst_coalesce_ms", "idle_burst_quiet_ms", "late_admission_layer"})
+L2_PREFETCH_KEYS = frozenset({"enabled", "wo_mb", "ffn_mb", "next_mb", "grid", "wo_bands"})
+EXPERT_OFFLOAD_KEYS = frozenset({
+    "slots",
+    "global_pool",
+    "global_slots",
+    "static_slots",
+    "cache_dir",
+    "half_life",
+    "hotlist",
+    "hotlist_mode",
+    "lookahead",
+    "lookahead_cap",
+    "lookahead_topk",
+    "lru_window_frac",
+    "prefill_protect_rows",
+    "offload_dspark",
+    "dspark_slots",
+})
+PIPELINE_PARALLEL_KEYS = frozenset({"sparknet_p2p"})
+
+
+def _is_int(value: object) -> bool:
+    return not isinstance(value, bool) and isinstance(value, int)
+
+
+def _is_finite_number(value: object) -> bool:
+    return not isinstance(value, bool) and isinstance(value, (int, float)) and math.isfinite(value)
+
+
+def _validate_dead_rows_tau(tau: object) -> float | None:
+    if tau is None:
+        return None
+    if not _is_finite_number(tau) or tau < 0:
+        raise SystemExit(f"speculative.dead_rows_tau must be a finite number >= 0 or null, got {tau!r}")
+    val = float(tau)
+    return None if val == 0.0 else val
+
+
+def _existing_dead_rows_tau(args: list[str]) -> float | None:
+    raw = _argument(args, "--additional-config")
+    if not raw:
+        return None
+    try:
+        payload = json.loads(raw)
+    except ValueError:
+        return None
+    if isinstance(payload, dict) and "dead_rows_tau" in payload:
+        return _validate_dead_rows_tau(payload["dead_rows_tau"])
+    return None
+
+
+def _has_typed_features(cluster: dict) -> bool:
+    if any(key in cluster for key in TYPED_FEATURE_KEYS):
+        return True
+    host = cluster.get("host")
+    return isinstance(host, dict) and (
+        "display_carveout_weights" in host or "roce_aux_efficiency_cores" in host
+    )
+
+
+def _validate_ced(ced: object) -> dict[str, object]:
+    if not isinstance(ced, dict):
+        raise SystemExit("ced must be an object")
+    unknown = sorted(set(ced) - CED_KEYS)
+    if unknown:
+        raise SystemExit(f"ced has unsupported keys: {', '.join(unknown)}")
+    replay_window = ced.get("replay_window", CED_REPLAY_WINDOW_MIN)
+    if not _is_int(replay_window) or replay_window < CED_REPLAY_WINDOW_MIN:
+        raise SystemExit(
+            f"ced.replay_window must be an integer >= {CED_REPLAY_WINDOW_MIN}, got {replay_window!r}"
+        )
+    prefix_extend = ced.get("prefix_extend", False)
+    if not isinstance(prefix_extend, bool):
+        raise SystemExit(f"ced.prefix_extend must be true or false, got {prefix_extend!r}")
+    return {"replay_window": replay_window, "prefix_extend": prefix_extend}
+
+
+def _validate_scheduler(scheduler: object) -> dict[str, object]:
+    if not isinstance(scheduler, dict):
+        raise SystemExit("scheduler must be an object")
+    unknown = sorted(set(scheduler) - SCHEDULER_KEYS)
+    if unknown:
+        raise SystemExit(f"scheduler has unsupported keys: {', '.join(unknown)}")
+    out: dict[str, object] = {}
+    for key in ("idle_burst_coalesce_ms", "idle_burst_quiet_ms"):
+        if key in scheduler:
+            val = scheduler[key]
+            if not _is_finite_number(val) or val < 0:
+                raise SystemExit(f"scheduler.{key} must be a finite number >= 0, got {val!r}")
+            out[key] = val
+    if "late_admission_layer" in scheduler:
+        layer = scheduler["late_admission_layer"]
+        if layer is not None:
+            if not _is_int(layer) or layer < 0:
+                raise SystemExit(
+                    f"scheduler.late_admission_layer must be an integer >= 0 or null, got {layer!r}"
+                )
+            out["late_admission_layer"] = layer
+    return out
+
+
+def _validate_l2_prefetch(l2: object) -> dict[str, object]:
+    if isinstance(l2, bool):
+        return {"enabled": l2}
+    if not isinstance(l2, dict):
+        raise SystemExit("l2_prefetch must be a boolean or an object")
+    unknown = sorted(set(l2) - L2_PREFETCH_KEYS)
+    if unknown:
+        raise SystemExit(f"l2_prefetch has unsupported keys: {', '.join(unknown)}")
+    enabled = l2.get("enabled", True)
+    if not isinstance(enabled, bool):
+        raise SystemExit(f"l2_prefetch.enabled must be true or false, got {enabled!r}")
+    out: dict[str, object] = {"enabled": enabled}
+    for key in ("wo_mb", "ffn_mb", "next_mb"):
+        if key in l2:
+            val = l2[key]
+            if not _is_finite_number(val) or val <= 0:
+                raise SystemExit(f"l2_prefetch.{key} must be a positive finite number, got {val!r}")
+            out[key] = val
+    if "grid" in l2:
+        grid = l2["grid"]
+        if not _is_int(grid) or grid < 1:
+            raise SystemExit(f"l2_prefetch.grid must be an integer >= 1, got {grid!r}")
+        out["grid"] = grid
+    if "wo_bands" in l2:
+        bands = l2["wo_bands"]
+        if bands is not None:
+            if not isinstance(bands, str) or not bands.strip():
+                raise SystemExit(f"l2_prefetch.wo_bands must be a non-empty string or null, got {bands!r}")
+            out["wo_bands"] = bands
+    return out
+
+
+def _validate_expert_offload(offload: object) -> dict[str, object] | None:
+    if offload is False or offload is None:
+        return None
+    if offload is True or not isinstance(offload, dict):
+        raise SystemExit("expert_offload must be an object, false, or null")
+    unknown = sorted(set(offload) - EXPERT_OFFLOAD_KEYS)
+    if unknown:
+        raise SystemExit(f"expert_offload has unsupported keys: {', '.join(unknown)}")
+    out: dict[str, object] = {}
+    for key in ("slots", "global_slots", "lookahead_cap", "prefill_protect_rows", "dspark_slots"):
+        if key in offload:
+            val = offload[key]
+            if not _is_int(val) or val < 0:
+                raise SystemExit(f"expert_offload.{key} must be an integer >= 0, got {val!r}")
+            out[key] = val
+    if "static_slots" in offload:
+        val = offload["static_slots"]
+        if not _is_int(val) or val < -1:
+            raise SystemExit(f"expert_offload.static_slots must be an integer >= -1, got {val!r}")
+        out["static_slots"] = val
+    if "lookahead_topk" in offload:
+        val = offload["lookahead_topk"]
+        if not _is_int(val) or val < 1:
+            raise SystemExit(f"expert_offload.lookahead_topk must be an integer >= 1, got {val!r}")
+        out["lookahead_topk"] = val
+    for key in ("global_pool", "lookahead", "offload_dspark"):
+        if key in offload:
+            val = offload[key]
+            if not isinstance(val, bool):
+                raise SystemExit(f"expert_offload.{key} must be true or false, got {val!r}")
+            out[key] = val
+    for key in ("cache_dir", "hotlist_mode"):
+        if key in offload:
+            val = offload[key]
+            if not isinstance(val, str) or not val.strip():
+                raise SystemExit(f"expert_offload.{key} must be a non-empty string, got {val!r}")
+            out[key] = val
+    if "hotlist" in offload:
+        val = offload["hotlist"]
+        if val is not None:
+            if not isinstance(val, str) or not val.strip():
+                raise SystemExit(f"expert_offload.hotlist must be a non-empty string or null, got {val!r}")
+            out["hotlist"] = val
+    if "half_life" in offload:
+        val = offload["half_life"]
+        if not _is_finite_number(val) or val <= 0:
+            raise SystemExit(f"expert_offload.half_life must be a positive finite number, got {val!r}")
+        out["half_life"] = val
+    if "lru_window_frac" in offload:
+        val = offload["lru_window_frac"]
+        if not _is_finite_number(val) or not (0 < val <= 1):
+            raise SystemExit(f"expert_offload.lru_window_frac must be in (0, 1], got {val!r}")
+        out["lru_window_frac"] = val
+    return out
+
+
+def _validate_pipeline_parallel(pp_cfg: object) -> dict[str, object]:
+    if not isinstance(pp_cfg, dict):
+        raise SystemExit("pipeline_parallel must be an object")
+    unknown = sorted(set(pp_cfg) - PIPELINE_PARALLEL_KEYS)
+    if unknown:
+        raise SystemExit(f"pipeline_parallel has unsupported keys: {', '.join(unknown)}")
+    out: dict[str, object] = {}
+    if "sparknet_p2p" in pp_cfg:
+        val = pp_cfg["sparknet_p2p"]
+        if not isinstance(val, bool):
+            raise SystemExit(f"pipeline_parallel.sparknet_p2p must be true or false, got {val!r}")
+        out["sparknet_p2p"] = val
+    return out
+
+
+def _with_additional_config(
+    cluster: dict,
+    *,
+    dead_rows_tau: object = _KEEP_TAU,
+    had_managed_additional: bool = False,
+) -> None:
+    """Validate typed cluster feature blocks and render ``--additional-config`` in ``serve_args``."""
+    additional: dict[str, object] = {}
+    forbidden_env: set[str] = set()
+    forbid_expert_prefix = False
+
+    if "ced" in cluster:
+        additional["ced"] = _validate_ced(cluster["ced"])
+        forbidden_env.update(("VLLM_DS41_CED_REPLAY_WINDOW", "VLLM_DS41_CED_PREFIX_EXTEND"))
+    if "scheduler" in cluster:
+        sched = _validate_scheduler(cluster["scheduler"])
+        if sched:
+            additional["scheduler"] = sched
+        forbidden_env.update((
+            "VLLM_IDLE_BURST_COALESCE_MS",
+            "VLLM_IDLE_BURST_QUIET_MS",
+            "VLLM_LATE_ADMISSION_LAYER",
+        ))
+    if "l2_prefetch" in cluster:
+        additional["l2_prefetch"] = _validate_l2_prefetch(cluster["l2_prefetch"])
+        forbidden_env.update((
+            "VLLM_DS41_L2_PREFETCH",
+            "VLLM_DS41_L2_PREFETCH_WO_MB",
+            "VLLM_DS41_L2_PREFETCH_FFN_MB",
+            "VLLM_DS41_L2_PREFETCH_NEXT_MB",
+            "VLLM_DS41_L2_PREFETCH_WO_BANDS",
+            "VLLM_L2_PREFETCH_GRID",
+            "VLLM_L2_PREFETCH_KERNELS",
+        ))
+    if "expert_offload" in cluster:
+        offload = _validate_expert_offload(cluster["expert_offload"])
+        if offload is not None:
+            additional["expert_offload"] = offload
+        forbidden_env.update(("VLLM_DS41_OFFLOAD_DSPARK", "VLLM_DS41_DSPARK_SLOTS"))
+        forbid_expert_prefix = True
+    if "pipeline_parallel" in cluster:
+        pp_cfg = _validate_pipeline_parallel(cluster["pipeline_parallel"])
+        if pp_cfg:
+            additional["pipeline_parallel"] = pp_cfg
+        forbidden_env.update((
+            "VLLM_PP_SPARKNET_P2P",
+            "VLLM_SINK_REJECTION",
+            "SPARK_DS41F_PP_USE_ENGINE_REQS",
+        ))
+
+    host = cluster.get("host")
+    if isinstance(host, dict):
+        if "display_carveout_weights" in host:
+            val = host["display_carveout_weights"]
+            if not isinstance(val, bool):
+                raise SystemExit(f"host.display_carveout_weights must be true or false, got {val!r}")
+            additional["display_carveout_weights"] = val
+            forbidden_env.add("SPARK_DS41F_DISPLAY_CARVEOUT_WEIGHTS")
+        if "roce_aux_efficiency_cores" in host:
+            val = host["roce_aux_efficiency_cores"]
+            if not isinstance(val, bool):
+                raise SystemExit(f"host.roce_aux_efficiency_cores must be true or false, got {val!r}")
+            additional["roce_aux_efficiency_cores"] = val
+            forbidden_env.add("VLLM_ROCE_AUX_EFFICIENCY_CORES")
+
+    args = list(cluster.get("serve_args", []))
+    tau = _existing_dead_rows_tau(args) if dead_rows_tau is _KEEP_TAU else dead_rows_tau
+    if "--speculative-config" not in args and dead_rows_tau is _KEEP_TAU:
+        tau = None
+    if tau is not None:
+        additional["dead_rows_tau"] = float(tau)
+        forbidden_env.add("SPARK_DS41F_DSPARK_DEAD_ROWS_TAU")
+    elif dead_rows_tau is not _KEEP_TAU:
+        forbidden_env.add("SPARK_DS41F_DSPARK_DEAD_ROWS_TAU")
+
+    env = cluster.get("environment")
+    if isinstance(env, dict) and (forbidden_env or forbid_expert_prefix):
+        conflicts = sorted(
+            key for key in env
+            if key in forbidden_env or (forbid_expert_prefix and key.startswith("VLLM_DS41_EXPERT_"))
+        )
+        if conflicts:
+            raise SystemExit(
+                f"typed feature config conflicts with legacy environment variables: {', '.join(conflicts)}"
+            )
+
+    if additional:
+        payload = json.dumps(additional, separators=(",", ":"), sort_keys=True)
+        if "--additional-config" in args:
+            at = args.index("--additional-config")
+            if at + 1 >= len(args) or args[at + 1].startswith("--"):
+                raise SystemExit("--additional-config in serve_args lacks a JSON value")
+            args[at + 1] = payload
+        else:
+            args.extend(["--additional-config", payload])
+        cluster["serve_args"] = args
+    elif had_managed_additional and "--additional-config" in args:
+        at = args.index("--additional-config")
+        del args[at : at + 2]
+        cluster["serve_args"] = args
+
+
+def _pp_shape_sets_late_admission(recipe: dict, name: str) -> bool:
+    shapes = recipe["shapes"]
+    cur: str | None = name
+    seen: set[str] = set()
+    while cur and cur not in seen:
+        seen.add(cur)
+        entry = shapes[cur]
+        if int(shape_entry(recipe, cur).get("pipeline_parallel_size", 1)) <= 1:
+            break
+        sched = entry.get("scheduler")
+        if isinstance(sched, dict) and "late_admission_layer" in sched:
+            return _is_int(sched["late_admission_layer"])
+        cur = entry.get("extends")
+    return False
+
+
+def _with_speculative(cluster: dict, shape: dict) -> object:
+    """Apply per-shape ``--speculative-config`` overrides (None removes a key; False strips the flag).
+
+    Extracts ``dead_rows_tau`` (which vLLM's ``SpeculativeConfig`` rejects) and returns the
+    validated float, ``None`` to clear it, or ``_KEEP_TAU`` when untouched.
+    """
     overrides = shape.get("speculative")
     if overrides is None:
-        return
+        return _KEEP_TAU
     args = list(cluster["serve_args"])
     if overrides is False:
         if "--speculative-config" in args:
             at = args.index("--speculative-config")
             del args[at : at + 2]
         cluster["serve_args"] = args
-        return
-    if not overrides:
-        return
+        return _KEEP_TAU
     if not isinstance(overrides, dict):
         raise SystemExit("shape.speculative must be an object or false")
-    if "--speculative-config" in args:
+    if not overrides:
+        return _KEEP_TAU
+    spec_overrides = dict(overrides)
+    tau_update: object = _KEEP_TAU
+    if "dead_rows_tau" in spec_overrides:
+        tau_update = _validate_dead_rows_tau(spec_overrides.pop("dead_rows_tau"))
+    if spec_overrides and "--speculative-config" in args:
         at = args.index("--speculative-config") + 1
         if at < len(args):
             speculative = json.loads(args[at])
-            for key, value in overrides.items():
+            for key, value in spec_overrides.items():
                 if value is None:
                     speculative.pop(key, None)
                 else:
                     speculative[key] = value
             args[at] = json.dumps(speculative, separators=(",", ":"))
-    cluster["serve_args"] = args
+            cluster["serve_args"] = args
+    return tau_update
 
 
 def _with_pipeline_parallel(cluster: dict, pp: int, nodes: int) -> None:
@@ -681,7 +1017,7 @@ def resolve(recipe: dict, name: str) -> dict:
     """The concrete cluster configuration of shape ``name``."""
     shape = shape_entry(recipe, name)
     cluster = {key: copy.deepcopy(value) for key, value in recipe.items()
-               if key not in ("shapes", "drafts", "engram_on_disk", "default_shape")}
+               if key not in ("shapes", "drafts", "engram_on_disk", "default_shape", "speculative")}
     cluster["schema_version"] = 1
     cluster["shape"] = name
     fill = values(recipe, shape)
@@ -689,9 +1025,22 @@ def resolve(recipe: dict, name: str) -> dict:
         cluster["serve_args"] = [string.Template(arg).substitute(fill) for arg in recipe["serve_args"]]
     except KeyError as error:
         raise SystemExit(f"serve_args names ${{{error.args[0]}}}, which no shape value defines") from error
-    _with_pipeline_parallel(cluster, int(fill["pipeline_parallel_size"]), int(fill["nnodes"]))
+    pp_size = int(fill["pipeline_parallel_size"])
+    _with_pipeline_parallel(cluster, pp_size, int(fill["nnodes"]))
     _with_engram_on_disk(cluster, engram_on_disk(recipe, shape))
-    _with_speculative(cluster, shape)
+    recipe_tau = _with_speculative(cluster, recipe)
+    shape_tau = _with_speculative(cluster, shape)
+    effective_tau = recipe_tau if shape_tau is _KEEP_TAU else shape_tau
+    for feature_key in TYPED_FEATURE_KEYS:
+        if feature_key in shape:
+            shape_val = shape[feature_key]
+            base_val = cluster.get(feature_key)
+            if feature_key == "l2_prefetch" and base_val is True and isinstance(shape_val, dict):
+                base_val = {"enabled": True}
+            if isinstance(shape_val, dict) and isinstance(base_val, dict):
+                cluster[feature_key] = _merge(base_val, shape_val)
+            else:
+                cluster[feature_key] = copy.deepcopy(shape_val)
     shape_env = shape.get("environment", {})
     overlap = set(recipe["environment"]) & set(shape_env)
     if overlap:
@@ -699,8 +1048,10 @@ def resolve(recipe: dict, name: str) -> dict:
     cluster["environment"] = {
         k: v for k, v in {**recipe["environment"], **shape_env}.items() if v is not None
     }
-    if int(fill["pipeline_parallel_size"]) > 1:
+    if pp_size > 1:
         cluster["environment"].pop("VLLM_LATE_ADMISSION_LAYER", None)
+        if isinstance(cluster.get("scheduler"), dict) and not _pp_shape_sets_late_admission(recipe, name):
+            cluster["scheduler"].pop("late_admission_layer", None)
     cluster["fabric"] = shape["fabric"]
     memory_gib = shape["sizing"].get("memory_gib")
     if memory_gib is not None:
@@ -735,6 +1086,7 @@ def resolve(recipe: dict, name: str) -> dict:
         _with_glp(cluster)
     if "loop" in recipe:
         _with_loop(cluster)
+    _with_additional_config(cluster, dead_rows_tau=effective_tau)
     return cluster
 
 
@@ -759,6 +1111,8 @@ def overlay(arm: dict, base: dict) -> dict:
     if unknown:
         raise SystemExit("an arm overlay holds extends, set, serve_options, add_serve_options, unset and notes; not "
                          + ", ".join(sorted(unknown)))
+    base_tau = _existing_dead_rows_tau(base.get("serve_args", []))
+    had_managed_additional = _has_typed_features(base) or base_tau is not None
     cluster = _merge(base, arm.get("set", {}))
     for flag, value in arm.get("serve_options", {}).items():
         args = cluster["serve_args"]
@@ -806,10 +1160,17 @@ def overlay(arm: dict, base: dict) -> dict:
         _with_pipeline_parallel(cluster, pp, nodes)
         if pp > 1 and "VLLM_LATE_ADMISSION_LAYER" not in sets.get("environment", {}):
             cluster.get("environment", {}).pop("VLLM_LATE_ADMISSION_LAYER", None)
+        sched_set = sets.get("scheduler")
+        arm_sets_late = isinstance(sched_set, dict) and _is_int(sched_set.get("late_admission_layer"))
+        if pp > 1 and not arm_sets_late and isinstance(cluster.get("scheduler"), dict):
+            cluster["scheduler"].pop("late_admission_layer", None)
         if "--speculative-config" in cluster["serve_args"]:
             _with_speculative(cluster, {"speculative": {"draft_tensor_parallel_size": tp}})
+    overlay_tau: object = _KEEP_TAU
     if "speculative" in sets:
-        _with_speculative(cluster, {"speculative": cluster.pop("speculative")})
+        overlay_tau = _with_speculative(cluster, {"speculative": cluster.pop("speculative")})
+    elif "serve_args" in sets and base_tau is not None and "--speculative-config" in cluster.get("serve_args", []):
+        overlay_tau = base_tau
     for dotted in arm.get("unset", []):
         parts = dotted.split(".")
         node = cluster
@@ -853,6 +1214,12 @@ def overlay(arm: dict, base: dict) -> dict:
         _with_glp(cluster, previous=base.get("glp"))
     if base.get("loop") or cluster.get("loop"):
         _with_loop(cluster, previous=base.get("loop"))
+    if had_managed_additional or _has_typed_features(cluster) or overlay_tau is not _KEEP_TAU:
+        _with_additional_config(
+            cluster,
+            dead_rows_tau=overlay_tau,
+            had_managed_additional=had_managed_additional,
+        )
     return cluster
 
 
@@ -885,12 +1252,22 @@ def site_file(root: Path) -> dict:
             if (section, key) in SITE_SWITCHES:
                 if not isinstance(value, bool):
                     raise SystemExit(f"{SITE_FILE}: set.{section}.{key} must be true or false")
+            elif section == "ced" and key == "replay_window":
+                if not _is_int(value) or value < CED_REPLAY_WINDOW_MIN:
+                    raise SystemExit(
+                        f"{SITE_FILE}: set.ced.replay_window must be an integer >= {CED_REPLAY_WINDOW_MIN} "
+                        f"(got {value!r})"
+                    )
             elif not isinstance(value, str) or not value:
                 raise SystemExit(f"{SITE_FILE}: set.{section}.{key} must be a non-empty string")
             if section == "environment" and key == PROMPT_REPLAY_ENV:
                 problem = ced_replay_window_problem(value)
                 if problem:
                     raise SystemExit(f"{SITE_FILE}: set.{problem}")
+    if "ced" in settings and PROMPT_REPLAY_ENV in settings.get("environment", {}):
+        raise SystemExit(
+            f"{SITE_FILE}: set.ced conflicts with legacy set.environment.{PROMPT_REPLAY_ENV}; set ced only"
+        )
     return site
 
 
@@ -908,7 +1285,12 @@ def with_site_settings(cluster: dict, settings: dict) -> dict:
     """``cluster`` with the site's own values in place of the recipe's. They name the
     site, including the management interfaces, serving paths, fan control and
     the optional prompt replay override."""
-    return _merge(cluster, settings) if settings else cluster
+    if not settings:
+        return cluster
+    merged = _merge(cluster, settings)
+    if "ced" in settings or "ced" in merged or _has_typed_features(merged):
+        _with_additional_config(merged)
+    return merged
 
 
 def chosen_shape(recipe: dict, root: Path, override: str | None = None) -> str | None:

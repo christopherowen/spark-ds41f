@@ -2,7 +2,6 @@
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
 """DeepSeek V4.1 checkpoint quantization configuration."""
 
-import os
 import torch
 
 from vllm.model_executor.layers.linear import LinearBase, LinearMethodBase
@@ -110,7 +109,7 @@ class DeepseekV41FP8Config(Fp8Config):
 class SparkMxfp4MoEMethod:
     @staticmethod
     def create(moe_config):
-        from vllm import envs
+        from spark_ds41.cluster_features import get_expert_offload_config
         from vllm.model_executor.layers.quantization.mxfp4 import Mxfp4MoEMethod
         from vllm.model_executor.utils import set_weight_attrs
 
@@ -124,7 +123,8 @@ class SparkMxfp4MoEMethod:
                 params_dtype,
                 **extra_weight_attrs,
             ):
-                slot_target = envs.VLLM_DS41_EXPERT_SLOTS
+                eo = get_expert_offload_config()
+                slot_target = eo.slots
                 prefix = getattr(layer, "prefix", None) or getattr(layer, "layer_name", "") or ""
                 is_draft_layer = "dspark" in prefix or "mtp" in prefix
                 if not is_draft_layer and "layers." in prefix:
@@ -133,9 +133,7 @@ class SparkMxfp4MoEMethod:
                         is_draft_layer = extract_layer_index(prefix) >= 40
                     except ValueError:
                         pass
-                offload_dspark = os.environ.get(
-                    "VLLM_DS41_OFFLOAD_DSPARK", "0"
-                ).strip().lower() in ("1", "true", "yes", "on")
+                offload_dspark = eo.offload_dspark
                 use_slot_meta = (
                     slot_target != 0
                     and (not is_draft_layer or offload_dspark)

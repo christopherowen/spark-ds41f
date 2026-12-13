@@ -1039,11 +1039,202 @@ class LoopRecipeTest(unittest.TestCase):
         dup["served_model_name"] = "deepseek-v4.1-flash-weightless"
         with self.assertRaisesRegex(SystemExit, "duplicates an existing served model name"):
             recipe.overlay({"extends": {}, "set": {"loop": dup}}, base)
-            self.assertEqual(cluster["environment"]["WEIGHTLESS_STEER_MODEL"], self.STEERED)
-            self.assertIn(
-                [recipe.glp_file(cluster), "/glp/vector.gguf", "ro"],
-                cluster["container"]["mounts"],
-            )
+
+
+class TypedFeaturesRecipeTest(unittest.TestCase):
+    """Typed cluster feature sections validate and render into --additional-config."""
+
+    CANDIDATE_82 = "experiments/2026-10-26-spark-ds41f-candidate/candidate-82/cluster.json"
+
+    def _additional(self, cluster: dict) -> dict:
+        return json.loads(argument(cluster, "--additional-config"))
+
+    def test_typed_recipe_resolves_and_merges_across_shapes(self):
+        c82 = load(self.CANDIDATE_82)
+
+        tp4 = recipe.resolve(c82, "tp4-ring")
+        add_tp4 = self._additional(tp4)
+        self.assertEqual(add_tp4["ced"], {"replay_window": 128, "prefix_extend": False})
+        self.assertEqual(
+            add_tp4["scheduler"],
+            {"idle_burst_coalesce_ms": 20, "idle_burst_quiet_ms": 0.4, "late_admission_layer": 30},
+        )
+        self.assertEqual(
+            add_tp4["l2_prefetch"],
+            {"enabled": True, "wo_mb": 15, "ffn_mb": 12, "next_mb": 12, "grid": 2, "wo_bands": "17-32=10"},
+        )
+        self.assertIs(add_tp4["display_carveout_weights"], False)
+        self.assertEqual(add_tp4["dead_rows_tau"], 0.2)
+        self.assertNotIn("dead_rows_tau", json.loads(argument(tp4, "--speculative-config")))
+        self.assertNotIn("expert_offload", add_tp4)
+
+        tp2_direct = recipe.resolve(c82, "tp2-direct")
+        tp2_switched = recipe.resolve(c82, "tp2-switched")
+        self.assertEqual(self._additional(tp2_direct)["expert_offload"]["global_slots"], 10120)
+        self.assertEqual(self._additional(tp2_switched)["expert_offload"]["global_slots"], 9600)
+        self.assertEqual(self._additional(tp2_switched)["expert_offload"]["slots"], 240)
+        self.assertEqual(self._additional(tp2_switched)["dead_rows_tau"], 0.3)
+
+        tp1 = recipe.resolve(c82, "tp1")
+        self.assertEqual(self._additional(tp1)["expert_offload"]["offload_dspark"], True)
+        self.assertEqual(self._additional(tp1)["expert_offload"]["dspark_slots"], 96)
+        self.assertEqual(self._additional(tp1)["dead_rows_tau"], 0.45)
+
+        pp2 = recipe.resolve(c82, "pp2-tp2-ring")
+        add_pp2 = self._additional(pp2)
+        self.assertEqual(add_pp2["scheduler"], {"idle_burst_coalesce_ms": 20, "idle_burst_quiet_ms": 0.4})
+        self.assertEqual(add_pp2["pipeline_parallel"], {"sparknet_p2p": True})
+        self.assertNotIn("dead_rows_tau", add_pp2)
+
+    def test_pp_shape_or_overlay_strips_late_admission_unless_explicit(self):
+        c82 = load(self.CANDIDATE_82)
+        explicit_pp = json.loads(json.dumps(c82))
+        explicit_pp["shapes"]["pp2-tp2-ring"]["scheduler"] = {"late_admission_layer": 18}
+        resolved_pp = recipe.resolve(explicit_pp, "pp2-tp2-ring")
+        self.assertEqual(self._additional(resolved_pp)["scheduler"]["late_admission_layer"], 18)
+
+        tp4 = recipe.resolve(c82, "tp4-ring")
+        pp_overlay = recipe.overlay(
+            {"extends": {}, "set": {"pipeline_parallel_size": 2, "nodes": 4}},
+            tp4,
+        )
+        self.assertNotIn("late_admission_layer", self._additional(pp_overlay)["scheduler"])
+
+        pp_overlay_explicit = recipe.overlay(
+            {
+                "extends": {},
+                "set": {
+                    "pipeline_parallel_size": 2,
+                    "nodes": 4,
+                    "scheduler": {"late_admission_layer": 22},
+                },
+            },
+            tp4,
+        )
+        self.assertEqual(self._additional(pp_overlay_explicit)["scheduler"]["late_admission_layer"], 22)
+
+    def test_overlay_and_unset_update_additional_config_cleanly(self):
+        c82 = load(self.CANDIDATE_82)
+        tp2 = recipe.resolve(c82, "tp2-direct")
+
+        updated = recipe.overlay(
+            {
+                "extends": {},
+                "set": {
+                    "ced": {"replay_window": 256, "prefix_extend": True},
+                    "host": {"roce_aux_efficiency_cores": True, "display_carveout_weights": False},
+                    "l2_prefetch": False,
+                    "expert_offload": False,
+                    "speculative": {"dead_rows_tau": 0.35},
+                },
+            },
+            tp2,
+        )
+        add_updated = self._additional(updated)
+        self.assertEqual(add_updated["ced"], {"replay_window": 256, "prefix_extend": True})
+        self.assertEqual(add_updated["l2_prefetch"], {"enabled": False})
+        self.assertNotIn("expert_offload", add_updated)
+        self.assertIs(add_updated["roce_aux_efficiency_cores"], True)
+        self.assertIs(add_updated["display_carveout_weights"], False)
+        self.assertEqual(add_updated["dead_rows_tau"], 0.35)
+        self.assertNotIn("dead_rows_tau", json.loads(argument(updated, "--speculative-config")))
+
+        cleared_tau = recipe.overlay({"extends": {}, "set": {"speculative": {"dead_rows_tau": 0.0}}}, updated)
+        self.assertNotIn("dead_rows_tau", self._additional(cleared_tau))
+
+        no_spec = recipe.overlay({"extends": {}, "set": {"speculative": False}}, tp2)
+        self.assertNotIn("--speculative-config", no_spec["serve_args"])
+        self.assertNotIn("dead_rows_tau", self._additional(no_spec))
+
+        stripped_all = recipe.overlay(
+            {
+                "extends": {},
+                "set": {"speculative": {"dead_rows_tau": None}},
+                "unset": [
+                    "ced",
+                    "scheduler",
+                    "l2_prefetch",
+                    "expert_offload",
+                    "host.display_carveout_weights",
+                ],
+            },
+            tp2,
+        )
+        self.assertNotIn("--additional-config", stripped_all["serve_args"])
+
+    def test_typed_feature_validation_and_legacy_env_conflicts(self):
+        base = recipe.resolve(load(self.CANDIDATE_82), "tp4-ring")
+        invalid_overlays = (
+            {"ced": "bad"},
+            {"ced": {"replay_window": 64}},
+            {"ced": {"replay_window": True}},
+            {"ced": {"prefix_extend": "true"}},
+            {"ced": {"unknown": 1}},
+            {"scheduler": {"idle_burst_coalesce_ms": -1}},
+            {"scheduler": {"idle_burst_quiet_ms": True}},
+            {"scheduler": {"late_admission_layer": -1}},
+            {"scheduler": {"late_admission_layer": False}},
+            {"scheduler": {"extra": 1}},
+            {"l2_prefetch": "yes"},
+            {"l2_prefetch": {"enabled": 1}},
+            {"l2_prefetch": {"wo_mb": 0}},
+            {"l2_prefetch": {"grid": 0}},
+            {"l2_prefetch": {"wo_bands": ""}},
+            {"l2_prefetch": {"extra": 1}},
+            {"expert_offload": True},
+            {"expert_offload": {"slots": -1}},
+            {"expert_offload": {"static_slots": -2}},
+            {"expert_offload": {"lookahead_topk": 0}},
+            {"expert_offload": {"lru_window_frac": 0.0}},
+            {"expert_offload": {"lru_window_frac": 1.5}},
+            {"expert_offload": {"half_life": 0}},
+            {"expert_offload": {"cache_dir": ""}},
+            {"expert_offload": {"extra": 1}},
+            {"pipeline_parallel": {"sparknet_p2p": 1}},
+            {"pipeline_parallel": {"extra": True}},
+            {"host": {"display_carveout_weights": "0"}},
+            {"host": {"roce_aux_efficiency_cores": 1}},
+            {"speculative": {"dead_rows_tau": -0.1}},
+            {"speculative": {"dead_rows_tau": True}},
+            {"environment": {"VLLM_DS41_CED_REPLAY_WINDOW": "256"}},
+            {"environment": {"VLLM_IDLE_BURST_COALESCE_MS": "20"}},
+            {"environment": {"VLLM_DS41_L2_PREFETCH_WO_MB": "15"}},
+            {"environment": {"SPARK_DS41F_DISPLAY_CARVEOUT_WEIGHTS": "0"}},
+            {"environment": {"SPARK_DS41F_DSPARK_DEAD_ROWS_TAU": "0.2"}},
+        )
+        for bad_set in invalid_overlays:
+            with self.subTest(bad_set=bad_set), self.assertRaises(SystemExit):
+                recipe.overlay({"extends": {}, "set": bad_set}, base)
+
+    def test_site_file_allows_and_validates_typed_ced(self):
+        settings = {"ced": {"replay_window": 256, "prefix_extend": True}}
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "config").mkdir()
+            (root / recipe.SITE_FILE).write_text(json.dumps({"shape": "tp4-ring", "set": settings}))
+            self.assertEqual(recipe.site_settings(root), settings)
+
+        c82_tp4 = recipe.resolve(load(self.CANDIDATE_82), "tp4-ring")
+        sited = recipe.with_site_settings(c82_tp4, settings)
+        self.assertEqual(sited["ced"], settings["ced"])
+        self.assertEqual(self._additional(sited)["ced"], settings["ced"])
+        self.assertEqual(self._additional(sited)["dead_rows_tau"], 0.2)
+
+        bad_sites = (
+            {"ced": {"replay_window": "256"}},
+            {"ced": {"replay_window": 64}},
+            {"ced": {"replay_window": True}},
+            {"ced": {"prefix_extend": "true"}},
+            {"ced": {"unknown": 1}},
+            {"ced": {"replay_window": 256}, "environment": {"VLLM_DS41_CED_REPLAY_WINDOW": "256"}},
+        )
+        for bad in bad_sites:
+            with self.subTest(bad=bad), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                (root / "config").mkdir()
+                (root / recipe.SITE_FILE).write_text(json.dumps({"shape": "tp4-ring", "set": bad}))
+                with self.assertRaises(SystemExit):
+                    recipe.site_settings(root)
 
 
 if __name__ == "__main__":

@@ -419,7 +419,22 @@ class SparkWorkerMixin:
     _contiguous_pool_range: tuple[int, int] = (0, 0)
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
+        vllm_cfg = kwargs.get("vllm_config", args[0] if args else None)
+        if vllm_cfg is not None:
+            from spark_ds41.cluster_features import configure_cluster_features
+            from spark_ds41.worker import display_carveout
+
+            configure_cluster_features(vllm_cfg)
+            display_carveout.configure_from_vllm_config(vllm_cfg)
         super().__init__(*args, **kwargs)
+        if vllm_cfg is None:
+            vllm_cfg = getattr(self, "vllm_config", None)
+            if vllm_cfg is not None:
+                from spark_ds41.cluster_features import configure_cluster_features
+                from spark_ds41.worker import display_carveout
+
+                configure_cluster_features(vllm_cfg)
+                display_carveout.configure_from_vllm_config(vllm_cfg)
         if "vllm_config" in kwargs or args:
             self._configure_allocator_before_cuda_init()
 
@@ -962,18 +977,14 @@ class SparkWorkerMixin:
     def _compute_desired_pool_bytes(
         self, total_model_bytes: int, max_moe_bytes: int
     ) -> int:
+        from spark_ds41.cluster_features import get_expert_offload_config
+
         block_bytes = 512 * 1024 * 1024
         spec_cfg = getattr(self, "speculative_config", None)
-        offload_dspark = os.environ.get(
-            "VLLM_DS41_OFFLOAD_DSPARK", "0"
-        ).strip().lower() in ("1", "true", "yes", "on")
-        expert_slots_raw = os.environ.get("VLLM_DS41_EXPERT_SLOTS", "0").strip().lower()
-        has_expert_offload = expert_slots_raw == "auto" or (
-            expert_slots_raw.lstrip("-").isdigit() and int(expert_slots_raw) > 0
-        )
-        use_global_pool = os.environ.get(
-            "VLLM_DS41_EXPERT_GLOBAL_POOL", "1"
-        ).strip().lower() not in ("0", "false", "no", "off")
+        eo = get_expert_offload_config(getattr(self, "vllm_config", None))
+        offload_dspark = eo.offload_dspark
+        has_expert_offload = eo.enabled
+        use_global_pool = eo.global_pool
         if has_expert_offload and use_global_pool:
             repack_floor = int(1.05 * 1024**3)
         elif has_expert_offload:

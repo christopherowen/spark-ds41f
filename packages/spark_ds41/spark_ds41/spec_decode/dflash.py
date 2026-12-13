@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
 import copy
-import os
 from collections.abc import Mapping, Sequence
 from typing import Any, NamedTuple
 
@@ -9,7 +8,6 @@ import numpy as np
 import torch
 import torch.nn as nn
 
-import vllm.envs as envs
 from vllm.config import VllmConfig, replace
 from vllm.config.compilation import CUDAGraphMode
 from vllm.forward_context import BatchDescriptor, set_forward_context
@@ -25,6 +23,7 @@ from vllm.v1.worker.gpu.cudagraph_utils import BatchExecutionDescriptor
 from vllm.v1.worker.gpu.dp_utils import DPSyncState, dispatch_cg_and_sync_dp
 from vllm.v1.worker.gpu.input_batch import InputBatch, InputBuffers
 from vllm.v1.worker.gpu.model_states.interface import ModelState
+from spark_ds41.cluster_features import get_expert_offload_config
 from spark_ds41.spec_decode.dflash_cudagraph import DFlashCudaGraphManager
 from vllm.v1.worker.gpu.spec_decode.dflash.utils import load_dflash_model
 from vllm.v1.worker.gpu.spec_decode.speculator import DraftModelSpeculator
@@ -187,8 +186,7 @@ class DFlashSpeculator(DraftModelSpeculator):
             not wants_full
             and not getattr(self.vllm_config.model_config, "enforce_eager", False)
             and self._initial_cudagraph_mode not in (None, CUDAGraphMode.NONE)
-            and int(os.environ.get("VLLM_DS41_EXPERT_SLOTS", "0") or 0) != 0
-            and os.environ.get("VLLM_DS41_DRAFT_CUDAGRAPH", "1") != "0"
+            and get_expert_offload_config(self.vllm_config).enabled
             and not self._has_offloaded_draft_experts()
         ):
             # Target expert-slot offload downgrades PIECEWISE to NONE when the
@@ -227,7 +225,7 @@ class DFlashSpeculator(DraftModelSpeculator):
             return False
         if self._initial_cudagraph_mode in (None, CUDAGraphMode.NONE):
             return False
-        return os.environ.get("VLLM_DS41_DRAFT_CUDAGRAPH", "1") != "0"
+        return True
 
     def capture(self) -> None:
         logger.info("Capturing model for %s speculator...", self._speculator_name)

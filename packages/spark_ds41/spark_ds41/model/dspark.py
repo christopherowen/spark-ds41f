@@ -12,7 +12,6 @@ include the future query tokens in the top-k indices for each query token.
 
 import copy
 import json
-import os
 from collections.abc import Iterable
 from pathlib import Path
 
@@ -437,6 +436,7 @@ class DSparkDeepseekV4Model(nn.Module):
             self.main_norm.with_cast = True
 
         current_vllm_config = get_current_vllm_config()
+        l2_prefetch.configure_from_vllm_config(vllm_config)
         self._l2pf_ready = False
         self.layers = nn.ModuleList(
             [
@@ -468,19 +468,15 @@ class DSparkDeepseekV4Model(nn.Module):
             if routed is not None:
                 routed._router_max_rows = draft_max_rows
 
-        if os.environ.get("VLLM_DS41_OFFLOAD_DSPARK", "0").strip().lower() in (
-            "1",
-            "true",
-            "yes",
-            "on",
-        ):
+        from spark_ds41.cluster_features import get_expert_offload_config
+
+        eo = get_expert_offload_config(vllm_config)
+        if eo.offload_dspark:
             from spark_ds41.expert_slots import GlobalExpertSlotPool
 
             pool = GlobalExpertSlotPool.get_active_pool()
             if pool is not None and pool.cache_dir is not None:
-                dspark_slots = max(
-                    8, int(os.environ.get("VLLM_DS41_DSPARK_SLOTS", "48") or 48)
-                )
+                dspark_slots = eo.dspark_slots
                 model_path_str = str(
                     getattr(vllm_config.model_config, "model", "") or ""
                 )

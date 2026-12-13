@@ -667,6 +667,12 @@ def _prepare_index_provenance(cache_namespace: str) -> str:
                 continue
             h.update(f"{key}={os.environ[key]}\0".encode("utf-8"))
 
+    from spark_ds41.cluster_features import provenance_fingerprint
+
+    fp = provenance_fingerprint()
+    if fp:
+        h.update(f"additional_config={fp}\0".encode("utf-8"))
+
     # Hash every .py file under spark_ds41/ using package-relative paths so
     # wheel installs and editable checkouts share warm indexes.
     pkg_root = Path(__file__).resolve().parents[1]

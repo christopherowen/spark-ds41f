@@ -1,0 +1,155 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Host-runnable unit tests for structured ``vllm_config.additional_config`` feature wiring."""
+
+from __future__ import annotations
+
+import os
+from types import SimpleNamespace as NS
+
+import pytest
+
+from spark_ds41 import cluster_features
+from spark_ds41.scheduler import burst
+from spark_ds41.worker import cpu_affinity
+
+
+@pytest.fixture(autouse=True)
+def _reset_cluster_features(monkeypatch: pytest.MonkeyPatch):
+    saved_env = os.environ.copy()
+    yield
+    os.environ.clear()
+    os.environ.update(saved_env)
+    cluster_features.configure_cluster_features(NS(additional_config={}))
+
+
+def test_full_additional_config_schema_resolution(monkeypatch: pytest.MonkeyPatch) -> None:
+    cfg = NS(
+        additional_config={
+            "ced": {
+                "replay_window": 2560,
+                "prefix_extend": True,
+            },
+            "dead_rows_tau": 0.2,
+            "display_carveout_weights": False,
+            "roce_aux_efficiency_cores": True,
+            "l2_prefetch": {
+                "enabled": True,
+                "wo_mb": 15,
+                "ffn_mb": 12,
+                "next_mb": 12,
+                "grid": 2,
+                "wo_bands": "17-32=10",
+            },
+            "scheduler": {
+                "idle_burst_coalesce_ms": 20,
+                "idle_burst_quiet_ms": 0.4,
+                "late_admission_layer": 30,
+            },
+            "expert_offload": {
+                "slots": 240,
+                "global_pool": True,
+                "global_slots": 10120,
+                "static_slots": 0,
+                "cache_dir": "/cache/ds41_expert_slots",
+                "half_life": 32,
+                "hotlist": "multidomain",
+                "hotlist_mode": "pure",
+                "lookahead": True,
+                "lookahead_cap": 2,
+                "lookahead_topk": 6,
+                "lru_window_frac": 0.5,
+                "prefill_protect_rows": 24,
+                "offload_dspark": False,
+                "dspark_slots": 0,
+            },
+            "pipeline_parallel": {
+                "sparknet_p2p": True,
+            },
+        }
+    )
+
+    # Env vars must NOT override structured additional_config.
+    monkeypatch.setenv("SPARK_DS41F_DSPARK_DEAD_ROWS_TAU", "0.0")
+    monkeypatch.setenv("VLLM_IDLE_BURST_COALESCE_MS", "0")
+    monkeypatch.setenv("VLLM_IDLE_BURST_QUIET_MS", "0")
+
+    cluster_features.configure_cluster_features(cfg)
+
+    assert cluster_features.ced_prefix_extend_enabled(cfg) is True
+    assert cluster_features.ced_prefix_extend_enabled(NS(additional_config={})) is False
+    assert cluster_features.get_dead_rows_tau(cfg) == pytest.approx(0.2)
+    assert cluster_features.get_display_carveout_weights(cfg) is False
+    assert cluster_features.get_roce_aux_efficiency_cores(cfg) is True
+    assert cluster_features.get_pp_sparknet_p2p(cfg) is True
+    assert os.environ[cpu_affinity.ENV_PP_SPARKNET_P2P] == "1"
+    assert os.environ["VLLM_LATE_ADMISSION_LAYER"] == "30"
+    assert os.environ["VLLM_DS41_EXPERT_SLOTS"] == "240"
+
+    assert burst.idle_burst_coalesce_s() == pytest.approx(0.020)
+    assert burst.idle_burst_quiet_s() == pytest.approx(0.0004)
+    assert cluster_features.get_late_admission_layer(cfg) == 30
+
+    eo = cluster_features.get_expert_offload_config(cfg)
+    assert eo.enabled is True
+    assert eo.slots == 240
+    assert eo.global_pool is True
+    assert eo.global_slots == 10120
+    assert eo.static_slots == 0
+    assert eo.cache_dir == "/cache/ds41_expert_slots"
+    assert eo.half_life == pytest.approx(32.0)
+    assert eo.hotlist == "multidomain"
+    assert eo.hotlist_mode == "pure"
+    assert eo.lookahead is True
+    assert eo.lookahead_cap == 2
+    assert eo.lookahead_topk == 6
+    assert eo.lru_window_frac == pytest.approx(0.5)
+    assert eo.prefill_protect_rows == 24
+    assert eo.offload_dspark is False
+    assert eo.dspark_slots == 48  # 0 resolves to default minimum reserve 48 when unused
+
+    fp = cluster_features.provenance_fingerprint(cfg)
+    assert '"dead_rows_tau":0.2' in fp
+    assert '"replay_window":2560' in fp
+
+
+def test_ced_prefix_extend_defaults_false_without_additional_config() -> None:
+    assert cluster_features.ced_prefix_extend_enabled(NS(additional_config={})) is False
+    assert cluster_features.ced_prefix_extend_enabled(None) is False
+    assert (
+        cluster_features.ced_prefix_extend_enabled(
+            NS(additional_config={"ced": {"prefix_extend": True}})
+        )
+        is True
+    )
+
+
+def test_expert_offload_tp1_and_legacy_env_fallback(monkeypatch: pytest.MonkeyPatch) -> None:
+    tp1_cfg = NS(
+        additional_config={
+            "expert_offload": {
+                "slots": "auto",
+                "global_pool": True,
+                "global_slots": 5120,
+                "static_slots": 0,
+                "offload_dspark": True,
+                "dspark_slots": 96,
+            }
+        }
+    )
+    eo_tp1 = cluster_features.configure_expert_offload(tp1_cfg)
+    assert eo_tp1.slots == -1
+    assert eo_tp1.enabled is True
+    assert eo_tp1.offload_dspark is True
+    assert eo_tp1.dspark_slots == 96
+    assert os.environ["VLLM_DS41_EXPERT_SLOTS"] == "-1"
+
+    # Empty additional_config falls back to legacy env for 1209 compatibility / tests.
+    empty_cfg = NS(additional_config={})
+    cluster_features.configure_expert_offload(empty_cfg)
+    monkeypatch.setenv("VLLM_DS41_EXPERT_SLOTS", "108")
+    monkeypatch.setenv("VLLM_DS41_OFFLOAD_DSPARK", "1")
+    monkeypatch.setenv("VLLM_DS41_DSPARK_SLOTS", "64")
+    eo_env = cluster_features.get_expert_offload_config(empty_cfg)
+    assert eo_env.slots == 108
+    assert eo_env.offload_dspark is True
+    assert eo_env.dspark_slots == 64

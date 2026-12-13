@@ -23,15 +23,11 @@ and attention on TP8) automatically resolve to the identity permutation.
 from __future__ import annotations
 
 import functools
-import os
 from typing import Any
-
-ENV_BALANCED_SHARD_PLACEMENT = "VLLM_DS41_BALANCED_SHARD_PLACEMENT"
 
 
 def is_balanced_placement_enabled() -> bool:
-    raw = os.environ.get(ENV_BALANCED_SHARD_PLACEMENT, "1").strip().lower()
-    return raw not in ("0", "false", "no", "off")
+    return True
 
 
 def _assign_layer(
@@ -169,9 +165,14 @@ def _extract_geometry(hf_config: Any) -> tuple[int, int, int, int]:
 
 
 def attention_layer_permutation(
-    hf_config: Any, layer_id: int, tp_size: int
+    hf_config: Any,
+    layer_id: int,
+    tp_size: int,
+    *,
+    balanced: bool | None = None,
 ) -> tuple[int, ...]:
-    if tp_size <= 1 or not is_balanced_placement_enabled():
+    enabled = is_balanced_placement_enabled() if balanced is None else bool(balanced)
+    if tp_size <= 1 or not enabled:
         return tuple(range(max(1, tp_size)))
     num_target, num_draft, orig_groups, orig_moe = _extract_geometry(hf_config)
     attn_perms, _ = compute_cluster_shard_plan(
@@ -183,9 +184,14 @@ def attention_layer_permutation(
 
 
 def moe_layer_permutation(
-    hf_config: Any, layer_id: int, tp_size: int
+    hf_config: Any,
+    layer_id: int,
+    tp_size: int,
+    *,
+    balanced: bool | None = None,
 ) -> tuple[int, ...]:
-    if tp_size <= 1 or not is_balanced_placement_enabled():
+    enabled = is_balanced_placement_enabled() if balanced is None else bool(balanced)
+    if tp_size <= 1 or not enabled:
         return tuple(range(max(1, tp_size)))
     num_target, num_draft, orig_groups, orig_moe = _extract_geometry(hf_config)
     _, moe_perms = compute_cluster_shard_plan(
@@ -215,7 +221,6 @@ def resolve_moe_shard_rank(
 
 
 __all__ = [
-    "ENV_BALANCED_SHARD_PLACEMENT",
     "attention_layer_permutation",
     "compute_cluster_shard_plan",
     "is_balanced_placement_enabled",
