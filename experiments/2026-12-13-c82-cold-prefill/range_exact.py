@@ -57,16 +57,19 @@ def check_screen(label, seed_digest, score):
                            f"token/score hashes {refs[0]}, observed {(seed_digest, score)}")
 
 
-def run(label, window, *, screen_2k=False):
+def run(label, window, *, screen_2k=False, holder="spark-lab: c82-span"):
     behaviour, matrix = clients()
     from spark_ds41f import lab
 
     def lease():
         h = lab.read_hold()
-        assert h and h.get("holder")=="spark-lab: c82-span" and h.get("window")==window
-        assert h.get("production_config")=="config/cluster.json"
+        if (not h or h.get("holder") != holder or h.get("window") != window
+                or h.get("production_config") != "config/cluster.json"):
+            raise RuntimeError(f"Exact probe requires {holder} in {window} restoring config/cluster.json")
         lab.beat(f"Exact CED lengths {label}",expected_window=window)
-        assert lab.window_should_close(h) is None
+        stop = lab.window_should_close(h)
+        if stop is not None:
+            raise RuntimeError(f"Exact probe stopped for {window}: {stop}")
 
     lease()
     tokenized = behaviour._post(URL+"/tokenize",dict(model=MODEL,
@@ -139,6 +142,8 @@ if __name__=="__main__":
         assert all(f"vllm:{n}_sum" in matrix.METRICS for n in FIELDS)
         assert "vllm:request_success_total" in matrix.METRICS
         print("Client and length checks passed",len(SIZES))
+    elif sys.argv[1:2] == ["--columns-2k"]:
+        run(*sys.argv[2:], screen_2k=True, holder="spark-lab: c82-columns")
     elif sys.argv[1:2] == ["--screen-2k"]:
         run(*sys.argv[2:], screen_2k=True)
     else:
