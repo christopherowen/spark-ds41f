@@ -16,12 +16,18 @@ The [exact-length comparison](lengths.md) covers one prompt token
 through the full context limit. It records why the optimized 2,560-row
 path now skips routed work that its next layer would discard.
 
-[The latest eight boots against 1209](service.md) measure short and
+[The first eight boots against 1209](service.md) measure short and
 long expert output exchanges, sparse attention and their interaction.
 The [kernel record](pipeline.md) includes the mixed-height, loopback,
 attention and exact index selection screens. The 1209 reference now
 defines the cold target. Older comparisons below retain the original
 1126 reference for reproducibility.
+
+[Reusing expert weights on larger tiles](tall.md) tests the combination
+of short columns and long expert tiles on two additional boots.
+Both clear the recorded 64K and 128K targets. The mean is still
+0.28% below 1209 at 32K and 14.09% below at 2K. The separate 2K
+kernel comparison covers both changes in one layer.
 
 ## Recorded rates
 

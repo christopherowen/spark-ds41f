@@ -18,8 +18,10 @@ def rates(row):
     return [row["points"][str(n)]["prefill_tps"]["mean"] for n in LENGTHS]
 
 
-def check_bench(row):
-    assert row["commit"] == REV and row["fail"]
+def check_bench(row, revision=REV, *, bands=None):
+    assert row["commit"] == revision
+    if revision == REV:
+        assert row["fail"]
     assert row["quality"] == 5 and not row["disc"]
     assert row["thermal_ms"] == [0] * 4
     assert len(row["memory"]) == 4 and all(
@@ -37,7 +39,8 @@ def check_bench(row):
     assert all(r["ok"] and r["warm_hit_rate"] > 0.99 for r in prefix["runs"])
     warms = [v for r in prefix["runs"] for v in r["warm_ttft_s"]]
     assert len(warms) == 6 and abs(mean(warms) - prefix["warm_ttft_s"]["mean"]) < 0.00055
-    bands = Path(row["profile"]).stem in ("bands", "longbands", "stack")
+    if bands is None:
+        bands = Path(row["profile"]).stem in ("bands", "longbands", "stack")
     assert len(row["fired"]) == 4
     for hit in row["fired"]:
         if bands:
@@ -46,8 +49,8 @@ def check_bench(row):
             assert not hit
 
 
-def check_range(run, reference):
-    assert run["commit"] == REV
+def check_range(run, reference, revision=REV):
+    assert run["commit"] == revision
     for name in ("sizes", "seed_digest", "seed_length"):
         assert run[name] == reference[name]
     assert len(run["requests"]) == 33 and len(run["memory_kib"]) == 4
