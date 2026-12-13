@@ -10,12 +10,13 @@ from spark_ds41.model import sp_prefill as sp
 def check(n, rank, wave):
     p = plan(16384)
     calls = p.kernels()
-    assert ("fold_wave" in calls) == wave
-    if wave:
-        assert calls["fold_wave"][1] == (128, 512, H, 128)
     native = "native" in moe._COLD
+    assert ("submit_wave" in calls) == (wave and native)
+    assert ("fold_wave" in calls) == (wave and not native)
+    if wave and not native:
+        assert calls["fold_wave"][1] == (128, 512, H, 128)
     if native:
-        assert not wave and "stripe_128" not in calls and "fold_128" not in calls
+        assert "stripe_128" not in calls and "fold_128" not in calls
         fn, args, opts = calls["submit_band"]
         assert args == (5120, 576, 1, False, 64)
         assert opts["stripe_width"] == 128 and opts["submit_columns"] == 1280
@@ -62,7 +63,11 @@ def check(n, rank, wave):
             fold(None, positions, shared, send, first + dest, dest)
 
     if native:
-        p.submit_band = submit
+        # Bind only the correct kernel so a stride/dispatch mismatch fails.
+        if wave and n <= 2048:
+            p.submit_wave = submit
+        else:
+            p.submit_band = submit
     else:
         p.stripe_128 = stripe
         p.fold_wave = p.fold_128 = fold
@@ -78,7 +83,7 @@ def check(n, rank, wave):
             work, n, padded, (H,), torch.bfloat16, src.device, then=lambda: finished.append(len(seen))
         )
     assert finished == [H // columns] and offsets == list(range(0, H, 128))
-    assert submits == (list(range(0, H, 1280)) if native else [])
+    assert submits == (list(range(0, H, columns)) if native else [])
     assert torch.equal(out.view(torch.int16), expected)
 
 
@@ -89,6 +94,6 @@ if __name__ == "__main__":
         check(n, i % 4, wave)
     assert "fold_wave" not in plan(1535).kernels()
     assert "fold_wave" not in plan(16384, 768).kernels()
-    assert "submit_band" not in plan(1535).kernels()
-    assert "submit_band" not in plan(16384, 768).kernels()
+    for disabled in (plan(1535), plan(16384, 768), plan(16384, slot_map=True, num_slots=96)):
+        assert not {"submit_wave", "submit_band"}.intersection(disabled.kernels())
     print("TP4 transfer widths, stripe order, local and remote data, tail padding passed", wave)

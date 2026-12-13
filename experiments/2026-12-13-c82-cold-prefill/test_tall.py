@@ -7,7 +7,7 @@ def plan(cap, width=I, **kw):
 
 
 def check():
-    for cap in (512, 1535, 1536, 3072, 8191, 8192, 16384, None):
+    for cap in (512, 1535, 1536, 2048, 2049, 3072, 8191, 8192, 16384, None):
         p = plan(cap)
         joint = "joint" in moe._COLD and (cap is None or cap >= 8192)
         assert p._joint == joint
@@ -16,11 +16,18 @@ def check():
         native = "native" in moe._COLD
         assert ("stripe_128" in calls) == (limit >= 1536 and not native)
         assert ("fold_128" in calls) == (limit >= 1536 and not native)
-        assert ("submit_band" in calls) == (limit >= 1536 and native)
+        wave = native and "wave" in moe._COLD
+        assert ("submit_wave" in calls) == (limit >= 1536 and wave)
+        assert ("submit_band" in calls) == (limit >= 1536 and native and (not wave or limit > 2048))
+        if "submit_wave" in calls:
+            assert calls["submit_wave"][2]["submit_columns"] == 512
+            assert calls["submit_wave"][2]["stripe_width"] == 128
         assert "stripe_1280" not in calls
         if limit >= 1536:
-            _, args, opts = calls["submit_band" if native else "stripe_128"]
-            assert opts.get("submit_columns", 0) == (1280 if native else 0)
+            key = "submit_wave" if wave and limit <= 2048 else "submit_band"
+            _, args, opts = calls[key if native else "stripe_128"]
+            expect = 512 if wave and limit <= 2048 else 1280
+            assert opts.get("submit_columns", 0) == (expect if native else 0)
             assert args[-1] == (128 if joint else 64)
             assert opts["num_stages"] == (2 if joint else 3)
             assert opts.get("threads", 128) == (256 if joint else 128)

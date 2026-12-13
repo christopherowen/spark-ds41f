@@ -45,6 +45,7 @@ import math
 import os
 
 _COLD = os.getenv("SPARK_COLD_VARIANT", "").split("+")
+_WAVE_ROWS = (2 << 20) // (512 * 2)  # 2 MiB of BF16 in a single TP4 ring slot.
 _TIMING = None
 _PHASE = None
 
@@ -1678,7 +1679,7 @@ def _grouped_fp8_fp4_gemm(
         # Keep a single 128-column scratch stripe. Lower the loop to
         # the host, retaining both device launches in stream order.
         assert (N, K, block_M, block_N, topk, stripe_width) == (5120, 576, 64, 128, 1, 128)
-        assert submit_columns == 1280
+        assert submit_columns in (512, 1280)
 
         @T.prim_func
         def moe_grouped_fp8_fp4_gemm(
@@ -2337,8 +2338,8 @@ class MoeExpertsV41Plan:
         self._long_bands = tp4 and "longbands" in _COLD
         self._wave = self._short_bands and "wave" in _COLD
         self._native = self._short_bands and "native" in _COLD
-        if self._native and (self._wave or "joint" in _COLD):
-            raise ValueError("Native stripe submission requires 64 rows and 1280 columns")
+        if self._native and "joint" in _COLD:
+            raise ValueError("Native stripe submission requires 64-row tiles")
         self.prefill_min_routes = (
             24 if tp4 and "wide" in _COLD else block_M
         ) * num_experts
@@ -2563,10 +2564,18 @@ class MoeExpertsV41Plan:
                     _, args, kwargs = kernels[source]
                     opts = {"eviction_policy": "evict_first"} if width == 128 else {}
                     if width == 128 and self._native:
-                        kernels["submit_band"] = prepare.call(
-                            _grouped_fp8_fp4_gemm, *args, **kwargs,
-                            stripe_width=width, submit_columns=1280, **opts
-                        )
+                        # Each host loop has a fixed send stride. Only prepare
+                        # widths that the configured plan can actually reach.
+                        if self._wave:
+                            kernels["submit_wave"] = prepare.call(
+                                _grouped_fp8_fp4_gemm, *args, **kwargs,
+                                stripe_width=width, submit_columns=512, **opts
+                            )
+                        if not self._wave or self.max_rows is None or self.max_rows > _WAVE_ROWS:
+                            kernels["submit_band"] = prepare.call(
+                                _grouped_fp8_fp4_gemm, *args, **kwargs,
+                                stripe_width=width, submit_columns=1280, **opts
+                            )
                         continue
                     kernels[f"stripe_{width}"] = prepare.call(
                         _grouped_fp8_fp4_gemm, *args, **kwargs, stripe_width=width, **opts
@@ -2780,21 +2789,23 @@ class MoeExpertsV41Plan:
                     x, topk_ids, topk_weights, weights, workspace=workspace, band_width=width
                 )
                 addend = shared() if callable(shared) else shared
+                # TP4 ring has a 2 MiB limit on the complete send tensor.
+                # 2048 padded BF16 rows of 512 columns fit in one slot.
+                wave = self._wave and width == 128 and rows <= _WAVE_ROWS
+                columns = 512 if wave else 1280
                 if width == 128 and self._native:
+                    launch = self.submit_wave if wave else self.submit_band
+
                     def submit(first, send):
-                        self.submit_band(*args, layout["route_pos"], addend, send, first)
+                        launch(*args, layout["route_pos"], addend, send, first)
 
                     if not getattr(MoeExpertsV41Plan.run, "_native_seen", False):
                         from vllm.logger import init_logger
-                        init_logger(__name__).info("CED native submit rows=%d columns=1280", rows)
+                        init_logger(__name__).info("CED native submit rows=%d columns=%d", rows, columns)
                         MoeExpertsV41Plan.run._native_seen = True
-                    submit.columns = 1280
+                    submit.columns = columns
                     return submit
                 stripe = getattr(self, f"stripe_{width}")
-                # TP4 ring has a 2 MiB limit on the complete send tensor.
-                # 2048 padded BF16 rows of 512 columns fit in one slot.
-                wave = self._wave and width == 128 and rows <= 2048
-                columns = 512 if wave else 1280
                 fold = self.fold_wave if wave else getattr(self, f"fold_{width}")
 
                 def band(first, send):
