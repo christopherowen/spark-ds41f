@@ -155,6 +155,9 @@ class DeepseekV41ModelState(DefaultModelState):
             if isinstance(module, DeepseekV4Model)
             and module.ced_decoder_start is not None
         )
+        self._ced_last_group_rows = ced.last_group_rows(
+            self.model_config.hf_config, self.ced_models, ced.PROMPT_REPLAY.standard_tokens
+        )
         # Disk Engram: each live request's prefill tokens (prompt, and on resumption
         # the outputs it recomputes), for the host's hash of its prefill chunks.
         self._prefill_tokens: dict[str, np.ndarray] = {}
@@ -433,17 +436,12 @@ class DeepseekV41ModelState(DefaultModelState):
         # The decoder can retain the original eager path in every other case.
         narrow = (
             not force_full and nr == 1 and not keep_full[0]
-            and int(input_batch.num_scheduled_tokens[0]) > 512
+            and getattr(self, "_ced_last_group_rows", None) is not None
+            and int(input_batch.num_scheduled_tokens[0]) > self._ced_last_group_rows
             and int(input_batch.num_computed_prefill_tokens_np[0])
                 + int(input_batch.num_scheduled_tokens[0]) == int(input_batch.prefill_len_np[0])
             and not getattr(self, "_ced_recovery_prompt_end", None)
-            and getattr(self, "ced_models", ())
             and not self.requires_eager_execution(input_batch)
-            and ced.PROMPT_REPLAY.standard_tokens == 2560
-            and self.model_config.hf_config.num_hidden_layers == 40
-            and self.model_config.hf_config.sliding_window == 128
-            and all(m.start_layer == 0 and m.end_layer == 40 and m.ced_decoder_start == 20
-                    for m in getattr(self, "ced_models", ()))
         )
         state.stage(
             input_batch.query_start_loc,

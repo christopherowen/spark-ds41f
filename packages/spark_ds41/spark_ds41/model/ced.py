@@ -473,6 +473,41 @@ class CEDState:
         )
 
 
+def last_group_rows(config, models, replay_tokens):
+    """Minimum live suffix at the final index source of a full decoder.
+
+    Only narrow the qualified 1017 model with full history. A smaller
+    final chunk cannot drop any rows before the last index group.
+    Resolve this once per worker, outside scheduling and graph replay.
+    """
+    if not models:
+        return None
+    start = models[0].ced_decoder_start
+    end = config.num_hidden_layers
+    window = config.sliding_window
+    if (start, end, window) != (20, 40, 128):
+        return None
+    if replay_tokens != (end - start) * window or any(
+        m.start_layer != 0 or m.end_layer != end or m.ced_decoder_start != start
+        for m in models
+    ):
+        return None
+    last = max((i for i in config.index_source_layer_ids if start <= i < end), default=start)
+    return (end - last) * window
+
+
+def can_ring_tail(sp, total, selected):
+    """A contiguous, unpadded suffix owned entirely by the last TP4 rank.
+
+    The opposite shard travels in two equal halves via the neighbours.
+    An incomplete shard or a split source needs the general gather.
+    """
+    return (
+        sp.world_size == 4 and selected > 0 and selected % (2 * sp.world_size) == 0
+        and (sp.world_size - 1) * sp.local_rows + selected <= total <= sp.num_tokens
+    )
+
+
 def replay_width(available: int, layers_left: int, window: int) -> int:
     """Input rows retained for the remaining local attention layers.
 
@@ -568,7 +603,7 @@ def ring_tail(sp, target, total, *fields):
     half = n // 2
     start = total - target.num_tokens - sp.local_rows * 3
     assert comm is not None and sp.world_size == 4 and start >= 0
-    assert start + 4*n <= sp.local_rows and n%2 == 0
+    assert target.num_tokens == 4 * n and start + 4 * n <= sp.local_rows and n % 2 == 0
     outputs = [x.new_empty((n, *x.shape[1:])) for x in fields]
     # Each edge carries the local shard followed by half of the antipodal
     # shard. Use one contiguous message per field on each edge.

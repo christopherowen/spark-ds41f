@@ -18,7 +18,8 @@ def function(file, name, env):
     return env[name]
 
 
-@pytest.mark.parametrize("rows,skip", [(2000,80), (640,128), (513,1), (1024,0)])
+@pytest.mark.parametrize("rows,skip", [(2000,80), (640,128), (513,1), (1024,0),
+                                        (512,128), (385,129), (256,128)])
 @pytest.mark.parametrize("deferred", [True, False])
 @pytest.mark.parametrize("indexed,offset", [(False,0), (True,0), (True,384)])
 def test_query_views(rows, skip, deferred, indexed, offset):
@@ -99,7 +100,7 @@ def test_next_input_is_identical_for_all_final_chunk_sizes():
         for layer in range(21,40):
             before = width(n, 40-layer, 128)
             after = width(before, 39-layer, 128)
-            if after == before or after < 512:
+            if after == before:
                 continue
             assert after == width(n, 39-layer, 128)
             old, new = (before+3)//4, (after+3)//4
@@ -111,3 +112,63 @@ def test_next_input_is_identical_for_all_final_chunk_sizes():
                 assert first + count <= after
                 covered += count
             assert covered == after
+
+
+def test_last_group_and_replay_selection():
+    threshold = function("ced.py", "last_group_rows", {})
+    model = NS(start_layer=0, end_layer=40, ced_decoder_start=20)
+    cfg = NS(num_hidden_layers=40, sliding_window=128,
+             index_source_layer_ids=[0, 4, 8, 12, 16, 20, 24, 28, 32, 36])
+    assert threshold(cfg, [model], 2560) == 512
+    assert threshold(cfg, (), 2560) is None
+    for replay in (128, 512, 2559, 2561):
+        assert threshold(cfg, [model], replay) is None
+    cfg.index_source_layer_ids[-1] = 37
+    assert threshold(cfg, [model], 2560) == 384
+    partial = NS(start_layer=20, end_layer=40, ced_decoder_start=20)
+    assert threshold(cfg, [model, partial], 2560) is None
+    cfg.sliding_window = 256
+    assert threshold(cfg, [model], 5120) is None
+
+
+def test_single_final_prefill_only():
+    stage = function("model_state.py", "_stage_ced", dict(InputBatch=NS))
+    calls = []
+    m = NS()
+    state = NS(ced_state=NS(stage=lambda *a, **k: calls.append(k["pack_single"])),
+               _ced_last_group_rows=512, ced_models=(m,), _ced_recovery_prompt_end={})
+    for n, rows, left, expected in ((1, 512, 0, False), (1, 513, 0, True),
+                                    (1, 1999, 1, False), (1, 2001, 0, True),
+                                    (1, 16192, 0, True), (2, 2000, 0, False)):
+        batch = NS(num_reqs=n, num_scheduled_tokens=[rows]*n,
+                   num_computed_prefill_tokens_np=[16192]*n, query_start_loc=None,
+                   seq_lens=None, prefill_len_np=[16192 + rows + left]*n)
+        for reason in ("normal", "full", "logprobs", "loop", "recovery", "unsupported"):
+            state._ced_last_group_rows = None if reason == "unsupported" else 512
+            state._ced_recovery_prompt_end = {"a": 20} if reason == "recovery" else {}
+            state.requires_eager_execution = lambda b: reason == "loop"
+            state._ced_rows = lambda b: ([reason == "logprobs"] * n, [0] * n, None, None)
+            stage(state, batch, force_full=reason == "full")
+            active = expected and reason == "normal"
+            assert calls[-1] == m._ced_narrow == active
+            assert m._ced_final_rows == (rows if active else 0)
+
+
+def test_ring_ownership():
+    accept = function("ced.py", "can_ring_tail", {})
+    for actual in range(1, 16385):
+        local = (actual + 3) // 4
+        sp = NS(world_size=4, local_rows=local, num_tokens=actual)
+        last = actual - 3 * local
+        for selected in (0, 1, 7, 8, 511, 512, 1999, 2000, 2559, 2560,
+                         last - 1, last, last + 1):
+            # All ranks must have identical even shards and both ends of
+            # the selected interval must belong to physical rank three.
+            fits = (selected > 0 and selected % 8 == 0
+                    and (actual - selected) // local == (actual - 1) // local == 3)
+            assert accept(sp, actual, selected) == fits
+    for world in (1, 2, 3, 6):
+        assert not accept(NS(world_size=world, local_rows=4096, num_tokens=16384), 16384, 2560)
+    padded = NS(world_size=4, local_rows=4096, num_tokens=16384)
+    assert accept(padded, 16381, 2560)
+    assert not accept(padded, 16385, 2560)

@@ -97,7 +97,8 @@ def test_per_layer_index_alignment(p):
         assert rows >= min(p, 1 + (40-layer)*127)
 
 
-def test_ring_tail_exact(monkeypatch):
+@pytest.mark.parametrize("selected", [8, 504, 512, 640, 1024, 1536, 2000, 2048, 2552, 2560])
+def test_ring_tail_exact(selected):
     # Simulate the real two-hop code in source-first order, with padded
     # and incomplete input lengths, without starting a distributed engine.
     import ast
@@ -125,8 +126,8 @@ def test_ring_tail_exact(monkeypatch):
     fn, = (x for x in tree.body if getattr(x,"name","") == "ring_tail")
     fn.body = [x for x in fn.body if not isinstance(x,ast.ImportFrom)]
     exec(compile(ast.Module(body=[fn], type_ignores=[]), str(path), "exec"),scope)
-    t = SimpleNamespace(num_tokens=2560,local_rows=640)
-    for count,pad in [(10240,0), (13810,2), (15607,0), (16191,1)]:
+    t = SimpleNamespace(num_tokens=selected, local_rows=selected // 4)
+    for count,pad in [(4 * selected,0), (13810,2), (15607,0), (16191,1)]:
         n = (count + pad + 3)//4
         x = torch.arange(4*n*9,dtype=torch.int32)
         fields = [x.view(torch.float32).reshape(4*n,3,3),
@@ -138,7 +139,7 @@ def test_ring_tail_exact(monkeypatch):
         assert all(not q for q in queues.values())
         for j,f in enumerate(fields):
             actual = torch.cat([got[k][j] for k in range(4)])
-            assert torch.equal(actual.view(torch.uint8), f[count-2560:count].view(torch.uint8))
+            assert torch.equal(actual.view(torch.uint8), f[count-selected:count].view(torch.uint8))
 
 
 @pytest.mark.parametrize("full", [513, 641, 1999, 2000, 2048, 2050, 2559, 2560])

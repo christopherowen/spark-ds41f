@@ -67,7 +67,8 @@ from spark_ds41.model import kernels, l2_prefetch, loop as loop_mod, sp_prefill
 from spark_ds41.tilelang import loop as tilelang_loop
 from spark_ds41.model.attention import DeepseekV4Attention
 from spark_ds41.model.ced import (
-    ced_decoder_start, gather_rows, gather_sp_rows, replay_width, scatter_rows,
+    PROMPT_REPLAY, can_ring_tail, ced_decoder_start, gather_rows, gather_sp_rows,
+    replay_width, scatter_rows,
 )
 from spark_ds41.model.engram import Engram, EngramLayout, NgramHashState
 from spark_ds41.engram_rows import host_hash
@@ -1441,7 +1442,8 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
             if loop_rt is None or not loop_rt.step_active:
                 count_routes = (
                     ("count" in _COLD or "count_all" in _COLD) and getattr(self, "_ced_narrow", False)
-                    and self._ced_final_rows == 2560 and not getattr(self, "_routes_counted", False)
+                    and self._ced_final_rows == PROMPT_REPLAY.standard_tokens
+                    and not getattr(self, "_routes_counted", False)
                 )
                 if count_routes:
                     self._routes_counted = True
@@ -1472,15 +1474,17 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
                 ):
                     if (
                         decoder_compacted and getattr(self, "_ced_narrow", False)
-                        and ("line" in _COLD or idx in (21, 24, 28, 32, 36))
+                        and ("line" in _COLD or idx == self.ced_decoder_start + 1
+                             or idx in self.config.index_source_layer_ids)
                     ):
-                        # Layer 20 returns replicated rows. Partition once and
-                        # only regroup them when an index boundary drops rows.
+                        # Partition once after the boundary. Regroup only
+                        # when the next layer needs a shorter suffix.
+                        first = idx == self.ced_decoder_start + 1
                         before = positions.shape[0]
-                        width = before if idx == 21 and "line" not in _COLD else replay_width(
+                        width = before if first and "line" not in _COLD else replay_width(
                             before, self.end_layer - idx, self.config.sliding_window
                         )
-                        if (idx == 21 and sp is None) or width < before:
+                        if (first and sp is None) or width < before:
                             if residual is not None and residual.is_cuda:
                                 kernels.wait_sinkhorn(residual.device)
                             old_sp = sp
@@ -1488,7 +1492,7 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
                                 from .ced import narrow_metadata
                                 narrow_metadata(
                                     get_forward_context(), width,
-                                    new_source=idx in (24, 28, 32, 36)
+                                    new_source=idx in self.config.index_source_layer_ids
                                 )
                                 positions = positions[-width:]
                                 if input_ids is not None:
@@ -1517,7 +1521,7 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
                             if pending_aux_out is not None:
                                 n_out = width if sp is None else sp.local_rows
                                 pending_aux_out = pending_aux_out.new_empty((n_out, self.config.hidden_size))
-                            if idx == 21 and not getattr(self, "_reported_narrow", False):
+                            if first and not getattr(self, "_reported_narrow", False):
                                 logger.info("CED distributed rows=%d local=%d", width, sp.local_rows if sp else width)
                                 self._reported_narrow = True
                     query_sp = None
@@ -1548,7 +1552,7 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
                                 "suffix" in _COLD and "line" in _COLD
                                 and sp is not None and sp.world_size == 4 and sp.unreduced
                                 and pending_aux_out is None
-                                and keep >= 512 and not layer.attn._dsv41_lora_active
+                                and not layer.attn._dsv41_lora_active
                                 and not getattr(getattr(self, "loop_runtime", None), "step_active", False)
                                 and layer.attn._tilelang().mla.kernel_for(keep) == "extend"
                             ):
@@ -1579,18 +1583,17 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
                     if (
                         "edge" in _COLD and boundary_indices is not None
                         and not boundary_encoder_only and getattr(self, "_ced_narrow", False)
-                        and sp is not None and sp.world_size == 4 and pending_aux_out is None
-                        and boundary_indices.numel() == 2560
-                        and sp.local_rows * 3 + 2560 <= self._ced_final_rows <= sp.num_tokens
+                        and sp is not None and pending_aux_out is None
+                        and can_ring_tail(sp, self._ced_final_rows, boundary_indices.numel())
                         and sp_prefill._tp_pynccl_comm() is not None
                     ):
                         tail_rows = self._ced_final_rows
                         tail_sp = sp_prefill.plan_rows(
-                            2560, self.prefill_sp_min_rows, 4, sp.rank,
+                            boundary_indices.numel(), self.prefill_sp_min_rows, sp.world_size, sp.rank,
                             unreduced=self.prefill_sp_unreduced,
                         )
                         if tail_sp is not None and not getattr(self, "_reported_edge", False):
-                            logger.info("CED ring tail rows=%d selected=2560",tail_rows)
+                            logger.info("CED ring tail rows=%d selected=%d", tail_rows, tail_sp.num_tokens)
                             self._reported_edge = True
                     if boundary_indices is not None and (retain_partition or tail_sp is not None):
                         get_forward_context()._ced_reassign_candidates = True
@@ -1668,7 +1671,7 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
                         sp = query_sp
                         width = sp.num_tokens
                         narrow_metadata(
-                            get_forward_context(), width, new_source=idx + 1 in (24, 28, 32, 36)
+                            get_forward_context(), width, new_source=idx + 1 in self.config.index_source_layer_ids
                         )
                         positions = positions[-width:]
                         ced_indices = ced_indices[-width:]
