@@ -9,7 +9,7 @@ from check_service import ROOT, LENGTHS, check_range
 SOURCE = ROOT.parents[1] / "manifests/benchmarks/2026-12-09-spark-ds41f-1209-tp4.json"
 FILES = (
     "service_comparison", "reuse_service", "joint_service", "wave_service",
-    "compact_service", "suffix_service", "native_service",
+    "compact_service", "suffix_service", "native_service", "coverage_results",
 )
 LABELS = (*[f"{n // 1024}K" for n in LENGTHS], "Cold ms", "Warm ms")
 
