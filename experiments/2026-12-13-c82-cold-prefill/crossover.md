@@ -17,6 +17,10 @@ is no change to the serving sources.
    256-column send where the message would fit the TP4 slot. Compare
    every BF16 output bit including rank padding against full projection.
 
+3. At 3,073–8,191, also measure the former 64-row full projection
+   against the new 128-row one with identical scale math, dispatch
+   bound, working allocation, inputs, outputs and placement.
+
 Use ten CUDA event samples per variant in alternating order. Project
 every real row. Local copies of three other slots model the placement
 work on a single device. They omit all interconnect cost and the

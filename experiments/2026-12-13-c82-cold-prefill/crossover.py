@@ -5,11 +5,18 @@ from pathlib import Path
 import sys
 import tempfile
 from types import SimpleNamespace
+from unittest.mock import patch
 
 from mixed import inputs, time_calls
 from scale_work import stage, replace_once
 from tiles import E, H, I, moe, plan, torch, weights
 from spark_ds41.model import sp_prefill as sp
+
+
+def control(make_plan):
+    # Same fused scale and tight dispatch bound, earlier 64-row prefill tier.
+    with patch.object(moe, "_COLD", [flag for flag in moe._COLD if flag != "joint"]):
+        return make_plan()
 
 
 def variants(n):
@@ -67,6 +74,7 @@ def check(folder):
     import tilelang
     from tilelang import tvm
     p = make_plan(16384, late_rows=25)
+    old = control(lambda: make_plan(16384, late_rows=25))
     target = tvm.target.Target({"kind": "cuda", "arch": "sm_121a"})
     for key, fn, args, opts in configs(folder, p):
         with target, tvm.transform.PassContext(opt_level=3, config=fn.pass_configs):
@@ -81,6 +89,12 @@ def check(folder):
     for n, active, skew, mask in rows:
         assert p._is_fused_rows(n)
         assert p.tile_height(n) == (128 if variants(n) else 32 if n >= 1024 else 16)
+        if 3073 <= n < 8192:
+            assert old.tile_height(n) == 64 and not old._exchange_width(n)
+            for x in (p, old):
+                assert x._is_fused_rows(n)
+            assert moe.workspace_bytes(old.workspace_specs(n, torch.int32)) <= moe.workspace_bytes(
+                p.workspace_specs(n, torch.int32))
         for width in variants(n)[1:]:
             w = int(width)
             assert H % w == w % 128 == 0
@@ -88,7 +102,7 @@ def check(folder):
     print("checked", len(rows), "cases")
 
 
-def compare(n, active, skew, mask, p, w, kernels):
+def compare(n, active, skew, mask, p, old, w, kernels):
     ids, rw, shared, _, layout, _, _, expected, _, front, q = inputs(
         n, active, skew, mask, p, w)
     height = p.tile_height(n)
@@ -136,8 +150,9 @@ def compare(n, active, skew, mask, p, w, kernels):
                           dtype=torch.uint8, device="cuda")
 
     def launch(key):
-        if key == "full":
-            d, table, full = p.run_routed(q, ids, rw, w, workspace=scratch)
+        if key in ("full", "full64"):
+            current = old if key == "full64" else p
+            d, table, full = current.run_routed(q, ids, rw, w, workspace=scratch)
             def combine(start, stop, out):
                 d.combine(full, table, out, shared=shared, start=start, stop=stop)
             outputs[key] = sp.SPRows._project_exchange(group, combine, (H,), shared.dtype,
@@ -156,6 +171,9 @@ def compare(n, active, skew, mask, p, w, kernels):
         assert not torch.count_nonzero(actual[n:]), (key, n, "padding")
 
     keys = variants(n)
+    if 3073 <= n < 8192:
+        assert old.tile_height(n) == 64
+        keys.append("full64")
     for key in keys:
         scratch.fill_(255)
         launch(key)
@@ -169,12 +187,13 @@ def compare(n, active, skew, mask, p, w, kernels):
 def run(folder):
     torch.manual_seed(1017)
     p = plan()
+    old = control(plan)
     assert p._joint and p._native and p._wave
     assert p.late_trigger_rows <= 25
     kernels = {key:fn(*args, **opts) for key, fn, args, opts in configs(folder, p)}
     w = p.prepare_weights(*weights(2*I, H), *weights(H, I))
     for options in cases():
-        compare(*options, p, w, kernels)
+        compare(*options, p, old, w, kernels)
     print("SUCCESS")
 
 
