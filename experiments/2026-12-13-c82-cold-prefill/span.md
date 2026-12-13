@@ -180,7 +180,11 @@ production restart.
 To catch a missing overlay before reserving TP4, the follow-up
 [CPU runner](check_mounts.py) resolves inherited settings and
 can compare both import paths with the actual package changes since
-a named base. Use the base of the trial to avoid including unrelated
+a named base. The first attempt to resolve inherited mounts also tried
+to format an unrelated home-directory placeholder and stopped on CPU
+with `KeyError: home`. Restrict this check to the two package paths.
+Model data and writable caches stay outside the test container.
+Use the base of the trial to avoid including unrelated
 source changes. The first command checks the omission using the older
 profile. It must report missing `tilelang/columns.py` before Docker
 starts. The second runs the corrected profile.

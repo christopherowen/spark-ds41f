@@ -22,8 +22,12 @@ def mounts(profile, base):
     args = []
     actual = {}
     for source, dest, mode in config["container"]["mounts"]:
-        if (source, dest, mode) == ("{checkout}/cache", "/cache", "rw"):
-            continue  # Isolate test caches inside this disposable container.
+        # Resolve inherited code overlays without exposing model storage,
+        # site directories or writable caches to the test container.
+        if not dest.startswith(TARGETS):
+            continue
+        if not source.startswith("{checkout}/" + str(PACKAGE) + "/"):
+            raise ValueError(f"{profile} requires a checkout source for {dest}")
         path = Path(source.format(checkout=ROOT)).resolve()
         if mode != "ro" or not path.is_file() or ROOT not in path.parents or dest in actual:
             raise ValueError(f"{profile} has an unexpected mount {source} -> {dest} ({mode})")
