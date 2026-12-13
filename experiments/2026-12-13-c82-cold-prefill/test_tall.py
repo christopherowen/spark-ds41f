@@ -1,0 +1,50 @@
+"""CPU-only dispatch check using the experiment's package and pinned image."""
+from tiles import E, H, I, TOP, moe, torch
+
+
+def plan(cap, width=I, **kw):
+    return moe.MoeExpertsV41Plan(E, TOP, H, width, swiglu_limit=10., max_rows=cap, **kw)
+
+
+def check():
+    for cap in (512, 1535, 1536, 3072, 8191, 8192, 16384, None):
+        p = plan(cap)
+        calls = p.kernels()
+        limit = cap or 16384
+        assert ("stripe_128" in calls) == (limit >= 1536)
+        assert "stripe_1280" not in calls
+        assert bool(p.tall_dispatch) == (limit >= 8192)
+        for op in ("gate_up", "down"):
+            name = "tall_" + op
+            if limit < 8192:
+                assert name not in calls
+                continue
+            fn, args, opts = calls[name]
+            before, small, normal = calls["prefill_" + op]
+            assert fn == before and small[-1] == 64 and args == (*small[:-1], 128)
+            assert opts == dict(normal, num_stages=2, threads=256)
+        for name in calls:
+            setattr(p, name, name)
+        for dtype in (torch.int32, torch.int64):
+            size = moe.workspace_bytes(p.workspace_specs(limit, dtype))
+            for n in (1, 512, 1023, 1024, 1535, 1536, 2000, 2560, 3072, 3073,
+                      4096, 8191, 8192, 8193, 13810, 16192, 16384):
+                if n > limit:
+                    continue
+                height = 128 if n >= 8192 else 64 if n >= 1536 else 32 if n >= 1024 else 16
+                d = p._dispatch_for(n, dtype)
+                assert p.tile_height(n) == d.block_M == height
+                assert d in p._dispatches() and d.idx_dtype == dtype
+                assert moe.workspace_bytes(p.workspace_specs(n, dtype)) <= size
+                if height >= 64:
+                    prefix = "tall_" if n >= 8192 else "prefill_"
+                    assert p._kernels_for(n) == (prefix+"gate_up", None, prefix+"down")
+                    assert p._is_fused_rows(n)
+    for p in (plan(16384, 768), plan(16384, narrow_codes=False),
+              plan(16384, slot_map=True, num_slots=96)):
+        assert not p.tall_dispatch and p.tile_height(8192) == 64
+    print("TP4 row thresholds, workspace sizes, fusion and exclusions passed")
+
+
+if __name__ == "__main__":
+    check()

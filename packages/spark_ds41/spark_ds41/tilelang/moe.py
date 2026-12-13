@@ -2344,6 +2344,21 @@ class MoeExpertsV41Plan:
             for dtype in self.idx_dtypes
         }
 
+        # TP4 weight reuse study. The 64-row path and its coded scale
+        # storage remain unchanged for the shorter suffixes of a replay.
+        self.tall_dispatch = {}
+        if (
+            tp4 and "tall" in _COLD and self.narrow_codes and block_N == 128
+            and (max_rows is None or max_rows >= 8192)
+        ):
+            self.tall_dispatch = {
+                dtype: MoeDispatchV41Plan(
+                    num_experts, topk, 128, hidden, dtype, out_dtype,
+                    min_routes=8192 * topk, max_routes=max_routes,
+                )
+                for dtype in self.idx_dtypes
+            }
+
     def _has_mid_tiles(self) -> bool:
         return self.block_M != self.decode_block_M and (
             self.max_rows is None
@@ -2353,7 +2368,7 @@ class MoeExpertsV41Plan:
     def _has_prefill_tiles(self) -> bool:
         return self.prefill_block_M != self.block_M and (
             self.max_rows is None
-            or self.tile_height(self.max_rows) == self.prefill_block_M
+            or self.max_rows * self.topk >= self.prefill_min_routes
         )
 
     def _has_swiglu_fusion(self) -> bool:
@@ -2377,7 +2392,7 @@ class MoeExpertsV41Plan:
             return rows >= self.late_trigger_rows
         if height == self.block_M:
             return self._fuse_mid
-        return self._has_prefill_tiles() and height == self.prefill_block_M
+        return self._has_prefill_tiles() and (height == self.prefill_block_M or height == 128)
 
     def _dispatches(self) -> tuple[MoeDispatchV41Plan, ...]:
         out = list(self.decode_dispatch.values())
@@ -2385,6 +2400,7 @@ class MoeExpertsV41Plan:
             out.extend(self.dispatch.values())
         if self._has_prefill_tiles():
             out.extend(self.prefill_dispatch.values())
+        out.extend(self.tall_dispatch.values())
         return tuple(out)
 
     def kernels(self) -> dict:
@@ -2460,6 +2476,13 @@ class MoeExpertsV41Plan:
                 kernels[f"{prefix}swiglu"] = prepare.call(
                     moe_swiglu_cast, inter, block_M, self.swiglu_limit, **swiglu_kwargs
                 )
+        if self.tall_dispatch:
+            for name in ("gate_up", "down"):
+                fn, args, opts = kernels["prefill_" + name]
+                assert args[-1] == 64
+                kernels["tall_" + name] = prepare.call(
+                    fn, *args[:-1], 128, **{**opts, "num_stages": 2, "threads": 256}
+                )
         if (self._short_bands or self._long_bands) and self._has_prefill_tiles():
             _, args, kwargs = kernels["prefill_down"]
             for width, active in ((128, self._short_bands), (1280, self._long_bands)):
@@ -2481,6 +2504,8 @@ class MoeExpertsV41Plan:
         (``rows * topk >= decode_block_M * num_experts``: 1,024 tokens), else
         ``decode_block_M``. Decode steps and their CUDA graphs stay at
         ``decode_block_M``."""
+        if rows >= 8192 and self.tall_dispatch:
+            return 128
         routes = rows * self.topk
         if routes >= self.prefill_min_routes:
             return self.prefill_block_M
@@ -2495,6 +2520,8 @@ class MoeExpertsV41Plan:
             return self.decode_dispatch[idx_dtype]
         if height == self.block_M:
             return self.dispatch[idx_dtype]
+        if height == 128 and self.tall_dispatch:
+            return self.tall_dispatch[idx_dtype]
         return self.prefill_dispatch[idx_dtype]
 
     def _kernels_for(self, rows: int):
@@ -2505,6 +2532,12 @@ class MoeExpertsV41Plan:
             if height == self.block_M:
                 swiglu = None if self._is_fused_rows(rows) else self.mid_swiglu
                 return self.mid_gate_up, swiglu, self.mid_down
+            if height == 128 and self.tall_dispatch:
+                if not getattr(MoeExpertsV41Plan._kernels_for, "_reported", False):
+                    from vllm.logger import init_logger
+                    init_logger(__name__).info("CED tall expert tiles active rows=%d", rows)
+                    MoeExpertsV41Plan._kernels_for._reported = True
+                return self.tall_gate_up, None, self.tall_down
             swiglu = None if self._has_swiglu_fusion() else self.prefill_swiglu
             return self.prefill_gate_up, swiglu, self.prefill_down
         if rows >= self.late_trigger_rows:
