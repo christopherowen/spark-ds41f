@@ -11,7 +11,7 @@ import textwrap
 from pathlib import Path
 
 
-def generate(source, paired):
+def generate(source, paired, *, first_eight=False):
     start = source.index("def _grouped_fp8_fp4_gemm(")
     end = source.index("def grouped_fp8_fp4_gemm(", start)
     code = source[start:end]
@@ -23,7 +23,7 @@ def generate(source, paired):
 
     change("    cols = stripe_width or N", """    assert (N, K, block_M, block_N, topk) == (1152, 5120, 64, 128, 6)
     assert fuse_swiglu and gather and narrow_codes and not stripe_width
-    cols = """ + ("512" if paired else "128"))
+    cols = """ + ("512" if paired else "1024" if first_eight else "128"))
     change("bx = col + first_column // block_N", "bx = 2 * col" if paired else "bx = 8 + col")
     if paired:
         # Keep the original N address stride for the packed weights. Only the
@@ -67,10 +67,10 @@ def generate(source, paired):
     return result
 
 
-def stage(folder, moe, paired):
-    name = "pair8" if paired else "single9"
+def stage(folder, moe, paired, *, first_eight=False):
+    name = "pair8" if paired else "singles8" if first_eight else "single9"
     path = folder / (name + ".py")
-    path.write_text(generate(Path(moe.__file__).read_text(), paired))
+    path.write_text(generate(Path(moe.__file__).read_text(), paired, first_eight=first_eight))
     spec = importlib.util.spec_from_file_location(moe.__package__ + "." + name, path)
     module = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = module
@@ -83,6 +83,7 @@ def check():
               "packages/spark_ds41/spark_ds41/tilelang/moe.py").read_text()
     for paired in (True, False):
         generate(source, paired)
+    generate(source, False, first_eight=True)
     blocks = 40
     # Compare every 16-byte source interval in both packed scale layouts.
     for units in (1, 2):
@@ -107,6 +108,8 @@ def lower():
     with tempfile.TemporaryDirectory() as d:
         for name, impl, extra in (
             ("single", stage(Path(d), moe, False), {}),
+            ("singles", stage(Path(d), moe, False, first_eight=True), dict(num_stages=2, threads=256)),
+            ("pair128", stage(Path(d), moe, True), dict(num_stages=2, threads=128)),
             ("pair", stage(Path(d), moe, True), dict(num_stages=2, threads=256)),
         ):
             with target, tvm.transform.PassContext(opt_level=3, config=fn.pass_configs):
@@ -117,7 +120,13 @@ def lower():
             for line in src.splitlines():
                 if "extern __shared__" in line or "swiglu_epilogue<" in line:
                     print(line[:200])
-            print(str(result.host_mod)[-1500:])
+            call, = [line for line in str(result.host_mod).splitlines()
+                     if 'T.call_packed("moe_grouped' in line]
+            print(call.strip())
+            if name == "pair":
+                for line in src.splitlines():
+                    if "tma_load" in line or "expect_tx" in line or "mma_" in line:
+                        print(line.strip()[:200])
 
 
 if __name__ == "__main__":
