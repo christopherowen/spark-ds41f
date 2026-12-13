@@ -473,6 +473,15 @@ class CEDState:
         )
 
 
+def replay_width(available: int, layers_left: int, window: int) -> int:
+    """Input rows retained for the remaining local attention layers.
+
+    A read reaches back at most window - 1 rows. Keep a full window
+    even at the last output and cap every suffix at the available input.
+    """
+    return min(available, max(1, layers_left) * window)
+
+
 def narrow_metadata(context, width, new_source=True):
     """View the suffix of one eager prompt, keeping global KV and absolute positions."""
     seen = set()

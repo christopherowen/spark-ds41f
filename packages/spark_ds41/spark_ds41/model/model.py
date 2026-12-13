@@ -65,7 +65,9 @@ from vllm.v1.worker.ubatching import dbo_current_ubatch_id
 from spark_ds41.model import kernels, l2_prefetch, loop as loop_mod, sp_prefill
 from spark_ds41.tilelang import loop as tilelang_loop
 from spark_ds41.model.attention import DeepseekV4Attention
-from spark_ds41.model.ced import ced_decoder_start, gather_rows, gather_sp_rows, scatter_rows
+from spark_ds41.model.ced import (
+    ced_decoder_start, gather_rows, gather_sp_rows, replay_width, scatter_rows,
+)
 from spark_ds41.model.engram import Engram, EngramLayout, NgramHashState
 from spark_ds41.engram_rows import host_hash
 from spark_ds41.model.glp import glp_steering
@@ -1416,7 +1418,7 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
             loop_rt = getattr(self, "loop_runtime", None)
             if loop_rt is None or not loop_rt.step_active:
                 count_routes = (
-                    "count" in _COLD and getattr(self, "_ced_narrow", False)
+                    ("count" in _COLD or "count_all" in _COLD) and getattr(self, "_ced_narrow", False)
                     and self._ced_final_rows == 2560 and not getattr(self, "_routes_counted", False)
                 )
                 if count_routes:
@@ -1451,8 +1453,8 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
                         # Layer 20 returns replicated rows. Partition once and
                         # only regroup them when an index boundary drops rows.
                         before = positions.shape[0]
-                        width = before if idx == 21 and "line" not in _COLD else min(
-                            before, (self.end_layer - idx) * self.config.sliding_window
+                        width = before if idx == 21 and "line" not in _COLD else replay_width(
+                            before, self.end_layer - idx, self.config.sliding_window
                         )
                         if (idx == 21 and sp is None) or width < before:
                             if residual is not None and residual.is_cuda:
@@ -1495,17 +1497,23 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
                                 logger.info("CED distributed rows=%d local=%d", width, sp.local_rows if sp else width)
                                 self._reported_narrow = True
                     if (
-                        "mask" in _COLD and decoder_compacted and getattr(self, "_ced_narrow", False)
+                        decoder_compacted and getattr(self, "_ced_narrow", False)
+                        and ("line" in _COLD or "mask" in _COLD)
                     ):
-                        # KV was built by attention. Preserve a whole local window of
-                        # outputs at the last layer, plus one window per layer remaining.
+                        # Attention still writes this layer's full KV. On the
+                        # per-layer plan, route precisely the suffix that survives
+                        # the next trim, retaining every auxiliary output row.
                         width = positions.shape[0]
-                        window = self.config.sliding_window
-                        keep = (self.end_layer - idx) * window
-                        if "live" in _COLD and "line" in _COLD and idx + 1 not in self.aux_hidden_state_layers:
-                            # This layer's KV still uses the entire input. Only
-                            # omit FFN routes that the next repartition drops.
-                            keep = max(window, keep - window)
+                        next_layer = idx
+                        if (
+                            "line" in _COLD
+                            and idx + 1 not in self.aux_hidden_state_layers
+                            and "count_all" not in _COLD  # Unpruned diagnostic control.
+                        ):
+                            next_layer += 1
+                        keep = replay_width(
+                            width, self.end_layer - next_layer, self.config.sliding_window
+                        )
                         ctx = get_forward_context()
                         ctx._ds41_ced_routing_masks = None
                         if keep < width:
