@@ -18,7 +18,7 @@ TAILS = sys.argv[1:] == ["tails"]
 WHOLE = sys.argv[1:] in (["whole"], ["eager"])
 REPLAY = sys.argv[1:] != ["eager"]
 DENSITY = WHOLE or TAILS or sys.argv[1:] == ["density"]
-WIDTHS = (128,) if DENSITY else (5120, 2560, 1024, 512, 256, 128)
+WIDTHS = (5120, 2560, 1024, 512, 256, 128)
 
 
 def specialize(source, width, factor=1):
@@ -89,7 +89,7 @@ def specialize(source, width, factor=1):
 def kernels(folder, plan, moe):
     _, args, kwargs = plan.kernels()["prefill_down"]
     results = {}
-    choices = [(w, w, 1, None) for w in WIDTHS]
+    choices = [(w, w, 1, None) for w in ((128,) if DENSITY else WIDTHS)]
     if WHOLE:
         choices = [(128, 128, 1, "evict_first"), (256, 256, 1, "evict_first")]
     if TAILS:
