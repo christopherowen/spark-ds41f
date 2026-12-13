@@ -30,7 +30,10 @@ def check():
             fn, args, opts = calls[name]
             before, small, normal = calls["prefill_" + op]
             assert fn == before and small[-1] == 64 and args == (*small[:-1], 128)
-            assert opts == dict(normal, num_stages=2, threads=256)
+            expected = dict(normal, num_stages=2, threads=256)
+            if op == "down" and "compact" in moe._COLD and not joint:
+                expected["route_output"] = True
+            assert opts == expected
         for name in calls:
             setattr(p, name, name)
         for dtype in (torch.int32, torch.int64):
