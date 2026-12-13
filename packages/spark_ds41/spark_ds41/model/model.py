@@ -1406,10 +1406,10 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
                         if width < before:
                             from .ced import narrow_metadata
                             narrow_metadata(get_forward_context(), width)
-                            hidden_states, residual, post_mix, res_mix, pre_mix, positions, input_ids, steer_rows, ced_indices = (
+                            hidden_states, residual, post_mix, res_mix, pre_mix, positions, input_ids, steer_rows, ced_indices, pending_aux_out = (
                                 None if t is None else t[-width:]
                                 for t in (hidden_states, residual, post_mix, res_mix, pre_mix,
-                                          positions, input_ids, steer_rows, ced_indices)
+                                          positions, input_ids, steer_rows, ced_indices, pending_aux_out)
                             )
                             if not getattr(self, "_reported_narrow", False):
                                 logger.info("CED narrow layer=%d from %d to %d", idx, before, width)

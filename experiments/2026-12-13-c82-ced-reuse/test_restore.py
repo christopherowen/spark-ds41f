@@ -37,18 +37,19 @@ def request(n=4101):
     )
 
 
-def setup_pages():
+def setup_pages(window=128):
     pool = Pool()
     groups = []
     for i in (0, 1):
         m = object.__new__(CEDWindowManager)
         m.scheduler_block_size, m.block_size = 256, 128
-        m.manager_config = NS(params=NS(sliding_window=128, extra_retained_tokens=i, replay_tokens=2560))
+        m.num_retained_tokens = 127 + i
+        m.manager_config = NS(params=NS(sliding_window=128, extra_retained_tokens=i, replay_tokens=window))
         m.kv_cache_group_id = i
         m.block_pool = pool
         m.req_to_blocks = {"donor": [NS(is_null=False, block_id=j, block_hash=None) for j in range(33)]}
         groups.append(m)
-    coord = NS(single_type_managers=groups, prefix_replay_tokens=2560,
+    coord = NS(single_type_managers=groups, prefix_replay_tokens=window,
                find_longest_cache_hit=lambda hashes, end, n: (([], [], ["encoder"]), end, 0))
     manager = NS(coordinator=coord, enable_caching=True, enable_kv_cache_events=False,
                  prefix_cache_lookup_enabled=lambda r: True,
@@ -59,8 +60,9 @@ def setup_pages():
     return groups, manager
 
 
-def test_restore():
-    groups, manager = setup_pages()
+@pytest.mark.parametrize("window", [128, 2560])
+def test_restore(window):
+    groups, manager = setup_pages(window)
     q = request()
     for g in groups:
         g.cache_blocks_on_free(q)
@@ -69,14 +71,14 @@ def test_restore():
     for i, g in enumerate(groups):
         assert blocks[i][-1] is g.req_to_blocks[q.request_id][31]
         assert all(b is g.block_pool.null_block for b in blocks[i][:-1])
-    assert manager.get_num_cached_tokens(request(4150)) == end
+    assert manager.get_num_cached_tokens(request(4150)) == 0
     assert manager.get_num_cached_tokens(request(4100)) == 0
     assert manager.get_computed_blocks(q, 2000)[1] == 0
 
 
 @pytest.mark.parametrize("reason", [
     "lost", "incomplete", "corrupt", "preempted", "recycled", "unhashed",
-    "partial", "diverge", "stream", "logprobs", "loop", "encoder", "no_read",
+    "partial", "diverge", "stream", "logprobs", "loop", "encoder", "no_read", "score", "lora", "resume", "embed", "short",
 ])
 def test_miss(reason):
     groups, manager = setup_pages()
@@ -93,7 +95,7 @@ def test_miss(reason):
         g.cache_blocks_on_free(q)
     q = request()
     if reason == "lost":
-        groups[-1]._ced_valid.clear()
+        groups[-1]._sealed.clear()
     if reason == "preempted":
         q.num_preemptions += 1
     if reason == "recycled":
@@ -106,6 +108,16 @@ def test_miss(reason):
         q.sampling_params.prompt_logprobs = 1
     if reason == "loop":
         q.sampling_params.extra_args = {loop_endpoint.EXTRA_ARGS_KEY: True}
+    if reason == "score":
+        q.sampling_params.prompt_logprob_token_ids = [7]
+    if reason == "lora":
+        q.lora_request = object()
+    if reason == "resume":
+        q.resumable = True
+    if reason == "embed":
+        q.prompt_embeds = object()
+    if reason == "short":
+        q = request(4096)
     if reason == "encoder":
         manager.coordinator.find_longest_cache_hit = lambda *a: (([], [], []), 1024, 0)
     if reason == "no_read":
