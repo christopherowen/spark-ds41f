@@ -18,8 +18,11 @@ def check():
         assert len(launches) == (2 if p._native else 1), launches
         if p._native:
             assert host.count("range(10)") == 1
-            assert host.count("__tvm_tensormap_create_tiled") == 1
-            assert host.index("__tvm_tensormap_create_tiled") < host.index("range(10)")
+            descriptors = [line.strip() for line in host.splitlines()
+                           if 'T.call_packed("__tvm_tensormap_create_tiled"' in line]
+            print(key, "descriptor setup", descriptors)
+            assert len(descriptors) == 1, [line for line in host.splitlines() if "tensormap" in line]
+            assert host.index(descriptors[0]) < host.index("range(10)")
             assert "TileExpert" in launches[0] and "Pos" in launches[1]
         print(key, launches)
 
