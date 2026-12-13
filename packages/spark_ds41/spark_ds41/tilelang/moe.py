@@ -604,6 +604,49 @@ def moe_combine_v41(
     return moe_combine
 
 
+@tilelang.jit(
+    pass_configs={
+        tilelang.PassConfigKey.TL_DISABLE_WARP_SPECIALIZED: True,
+        tilelang.PassConfigKey.TL_DISABLE_THREAD_STORAGE_SYNC: True,
+        tilelang.PassConfigKey.TL_DISABLE_SAFE_MEMORY_ACCESS: True,
+    },
+)
+def moe_combine_band(width: int, band: int, hidden: int, block: int):
+    """Fold the same six BF16 values in FP32 slot order into a contiguous peer band."""
+    rows, capacity = T.dynamic("rows, capacity")
+    assert hidden % band == band % width == width % block == 0
+
+    @T.prim_func
+    def combine_band(
+        Y: T.Tensor((capacity, width), T.bfloat16),
+        Pos: T.Tensor((rows, 6), T.int32),
+        Shared: T.Tensor((rows, hidden), T.bfloat16),
+        Send: T.Tensor((rows, band), T.bfloat16),
+        first: T.int32,
+        dest: T.int32,
+    ):
+        with T.Kernel(width // block, rows, threads=128) as (bd, row):
+            acc = T.alloc_fragment([block], T.float32)
+            pos = T.alloc_local([6], T.int32)
+            shared_row = T.alloc_fragment([block], T.bfloat16)
+            T.clear(acc)
+            for k in T.unroll(6):
+                pos[k] = Pos[row, k]
+            pdl.chain()
+            for j in T.Parallel(block):
+                shared_row[j] = Shared[row, first + bd * block + j]
+            for k in T.unroll(6):
+                if pos[k] >= 0:
+                    for j in T.Parallel(block):
+                        acc[j] = acc[j] + T.cast(Y[pos[k], bd * block + j], T.float32)
+            for j in T.Parallel(block):
+                Send[row, dest + bd * block + j] = T.cast(
+                    acc[j] + T.cast(shared_row[j], T.float32), T.bfloat16
+                )
+
+    return combine_band
+
+
 def layout_tiles(rows: int, topk: int, block_M: int, num_experts: int) -> int:
     """Tiles of the contiguous layout.
 
@@ -923,6 +966,7 @@ def _grouped_fp8_fp4_gemm(
     eviction_policy: str | None = None,
     fuse_swiglu: bool = False,
     swiglu_limit: float | None = None,
+    stripe_width: int = 0,
 ):
     """``C[r] = (A[row(r)] * SFA) @ (B[e] * SFB[e])^T``, ``e`` the expert of row ``r``.
 
@@ -979,6 +1023,10 @@ def _grouped_fp8_fp4_gemm(
     k_blocks = k_full + (tail > 0)
     tokens, tiles, num_experts = T.dynamic("tokens, tiles, num_experts")
     a_rows = tokens if gather else tiles * block_M
+    if stripe_width:
+        assert not gather and tail and coded_scales and narrow_codes and not fuse_swiglu
+        assert stripe_width % block_N == 0 and N % stripe_width == 0
+    cols = stripe_width or N
     accum_dtype = T.float32
     sf_words = scale_words(K)
     row_segments = block_K // 16  # 16-byte cp.async copies of one A row
@@ -1295,8 +1343,10 @@ def _grouped_fp8_fp4_gemm(
         Narrow=None,
         C_sf=None,
         Weights=None,
+        first_column=0,
     ):
-        with T.Kernel(T.ceildiv(N, block_N), tiles, threads=threads) as (bx, t):
+        with T.Kernel(T.ceildiv(cols, block_N), tiles, threads=threads) as (col, t):
+            bx = col + first_column // block_N
             if fuse_swiglu:
                 T.import_source(_FUSED_SWIGLU_EPILOGUE_HEADER)
             if swizzle_panel > 0:
@@ -1515,7 +1565,7 @@ def _grouped_fp8_fp4_gemm(
                     # Only real rows are stored; padding rows of the layout stay untouched.
                     for i, j in T.Parallel(block_M, block_N):
                         if rows_shared[i] >= 0:
-                            C[t * block_M + i, bx * block_N + j] = C_local[i, j]
+                            C[t * block_M + i, col * block_N + j] = C_local[i, j]
 
 
     sfb_spec = (
@@ -1597,6 +1647,26 @@ def _grouped_fp8_fp4_gemm(
                 C_sf,
                 Weights,
             )
+
+    elif stripe_width:
+
+        @T.prim_func
+        def moe_grouped_fp8_fp4_gemm(
+            A: T.Tensor((a_rows, K), T.float8_e4m3fn),
+            SFA: T.Tensor((a_rows, sf_words), T.uint32),
+            B: T.Tensor(b_shape, T.float4_e2m1fn),
+            BT: T.Tensor(bt_shape, T.uint8),
+            SFB: sfb_spec,
+            SFB8: sfb8_spec,
+            Narrow: narrow_spec,
+            SFBase: base_spec,
+            Order: T.Tensor((tiles * block_M,), T.int32),
+            TileExpert: T.Tensor((tiles,), T.int32),
+            C: T.Tensor((tiles * block_M, cols), out_dtype),
+            first_col: T.int32,
+        ):
+            body(A, SFA, B, BT, SFB, SFBase, Order, TileExpert, C, SFB8, Narrow,
+                 None, None, first_col)
 
     elif tail and coded_scales and narrow_codes:
 
@@ -2203,6 +2273,8 @@ class MoeExpertsV41Plan:
             num_experts, topk, hidden, intermediate, decode_block_M, block_M, prefill_block_M
         ) == (384, 6, 5120, 576, 16, 32, 64)
         self._fuse_mid = tp4 and "mid" in _COLD
+        self._short_bands = tp4 and "bands" in _COLD
+        self._long_bands = tp4 and "longbands" in _COLD
         self.prefill_min_routes = (
             24 if tp4 and "wide" in _COLD else block_M
         ) * num_experts
@@ -2388,6 +2460,17 @@ class MoeExpertsV41Plan:
                 kernels[f"{prefix}swiglu"] = prepare.call(
                     moe_swiglu_cast, inter, block_M, self.swiglu_limit, **swiglu_kwargs
                 )
+        if (self._short_bands or self._long_bands) and self._has_prefill_tiles():
+            _, args, kwargs = kernels["prefill_down"]
+            for width, active in ((128, self._short_bands), (1280, self._long_bands)):
+                if active:
+                    opts = {"eviction_policy": "evict_first"} if width == 128 else {}
+                    kernels[f"stripe_{width}"] = prepare.call(
+                        _grouped_fp8_fp4_gemm, *args, **kwargs, stripe_width=width, **opts
+                    )
+                    kernels[f"fold_{width}"] = prepare.call(
+                        moe_combine_band, width, 1280, self.hidden, min(width, 256)
+                    )
         return kernels
 
     def tile_height(self, rows: int) -> int:
@@ -2554,6 +2637,25 @@ class MoeExpertsV41Plan:
         and ``shared`` (a callable one is still called here), which must stay
         unchanged until its last call.
         """
+        rows = topk_ids.shape[0]
+        if out is None and shared is not None and self.tile_height(rows) == 64:
+            width = (128 if self._short_bands and 1536 <= rows <= 3072 else
+                     1280 if self._long_bands and rows >= 8192 else 0)
+            if width:
+                assert expert_to_slot is None and wait_w2 is None
+                _, layout, args = self.run_routed(
+                    x, topk_ids, topk_weights, weights, workspace=workspace, band_width=width
+                )
+                addend = shared() if callable(shared) else shared
+                stripe = getattr(self, f"stripe_{width}")
+                fold = getattr(self, f"fold_{width}")
+                def band(first, send):
+                    for dest in range(0, 1280, width):
+                        stripe(*args, first + dest)
+                        fold(args[-1], layout["route_pos"], addend, send, first + dest, dest)
+
+                band.columns = 1280
+                return band
         dispatch, layout, y = self.run_routed(
             x,
             topk_ids,
@@ -2583,6 +2685,7 @@ class MoeExpertsV41Plan:
         *,
         expert_to_slot=None,
         wait_w2=None,
+        band_width=0,
     ):
         """Run dispatch, gate_up/swiglu, and down without combining routes.
 
@@ -2646,6 +2749,10 @@ class MoeExpertsV41Plan:
             wait_w2()
         if _PHASE is not None:
             _PHASE("gate")
+        if band_width:
+            # The next band can reuse the same storage once combine has read it.
+            buf = y.view(-1)[:y.size(0) * band_width].view(y.size(0), band_width)
+            return dispatch, layout, (hq, h_words, *_present(down), order, tile_expert, buf)
         down_kernel(hq, h_words, *_present(down), order, tile_expert, y)
         if _PHASE is not None:
             _PHASE("down")

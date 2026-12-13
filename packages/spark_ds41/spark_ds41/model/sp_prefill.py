@@ -813,6 +813,39 @@ def unreduced_parts(x: torch.Tensor):
     return RankOrderParts(x)
 
 
+def _exchange_bands(sp, project, hidden, dtype, device, then):
+    """Exchange each completed column range under the next down projection."""
+    width = project.columns
+    assert sp.unreduced and sp.world_size == 4 and hidden == 5120 and dtype == torch.bfloat16
+    main, side = torch.cuda.current_stream(device), _side_stream(device)
+    shape = (sp.world_size, sp.local_rows, width)
+    parts = torch.empty((*shape[:2], hidden), dtype=dtype, device=device)
+    # Keep every send/receive alive on its allocating stream through the last wait.
+    buffers = []
+    try:
+        for first in range(0, hidden, width):
+            send = torch.empty(shape, dtype=dtype, device=device)
+            recv = torch.empty_like(send)
+            buffers.append((send, recv))
+            rows = send.view(-1, width)
+            project(first, rows[:sp.num_tokens])
+            if sp.num_tokens < sp.padded_rows:
+                rows[sp.num_tokens:].zero_()
+            side.wait_stream(main)
+            with torch.cuda.stream(side):
+                sp.exchange_into(send, recv)
+                recv[sp.rank].copy_(send[sp.rank])
+                parts[:, :, first:first+width].copy_(recv)
+        if then is not None:
+            then()
+    finally:
+        main.wait_stream(side)
+    if not getattr(_exchange_bands, "_reported", False):
+        logger.info("CED column exchange active rows=%d columns=%d", sp.num_tokens, width)
+        _exchange_bands._reported = True
+    return parts
+
+
 def project_reduce_scatter_current(
     project, rows, padded_rows, row_shape, dtype, device, then=None
 ) -> torch.Tensor:
@@ -826,6 +859,8 @@ def project_reduce_scatter_current(
             f"SP reduce-scatter of {rows} rows ({padded_rows} padded) outside its "
             f"forward ({sp})"
         )
+    if getattr(project, "columns", 0):
+        return _exchange_bands(sp, project, row_shape[0], dtype, device, then)
     return sp.project_reduce_scatter(
         project,
         row_shape,

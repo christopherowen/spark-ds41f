@@ -14,9 +14,9 @@ def special(source, parent, height):
     begin = source.index("def _grouped_fp8_fp4_gemm(")
     end = source.index("def grouped_fp8_fp4_gemm(", begin)
     kernel = source[begin:end]
-    old = "as (bx, t):"
+    old = "as (bx, t):" if "as (bx, t):" in kernel else "as (col, t):"
     assert kernel.count(old) == 1
-    kernel = kernel.replace(old, "as (bx, tile):")
+    kernel = kernel.replace(old, old.replace(", t)", ", tile)"))
     anchor = "            expert = TileExpert[t]\n            if expert < 0:\n                T.thread_return()\n"
     assert kernel.count(anchor) == 1
     branch = anchor.replace("TileExpert[t]", "TileExpert[tile]")
@@ -138,12 +138,12 @@ def inputs(n, active, skew, mask, p, ws):
     args = (hq, sf.view(torch.uint32), *moe._present(ws[1]), layout["order"], layout["tile_expert"])
     front = (q.values, q.scales.view(torch.uint32), *moe._present(ws[0]),
              layout["order"], layout["tile_expert"], layout["layout_weights"], hq, sf)
-    return ids, rw, shared, dispatch, layout, y, pre, original, args, front
+    return ids, rw, shared, dispatch, layout, y, pre, original, args, front, q
 
 
 def case(n, active, skew, mask, p, ws, kernels, graph):
     from tiles import torch
-    ids, rw, shared, dispatch, layout, y, pre, original, args, front = inputs(
+    ids, rw, shared, dispatch, layout, y, pre, original, args, front, q = inputs(
         n, active, skew, mask, p, ws)
     gate, _, down = p._kernels_for(n)
     labels = ["base", "gate", "down", "both"]
