@@ -1415,7 +1415,13 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
         ):
             loop_rt = getattr(self, "loop_runtime", None)
             if loop_rt is None or not loop_rt.step_active:
-                timing = "trace" in _COLD and getattr(self, "_ced_narrow", False)
+                count_routes = (
+                    "count" in _COLD and getattr(self, "_ced_narrow", False)
+                    and self._ced_final_rows == 2560 and not getattr(self, "_routes_counted", False)
+                )
+                if count_routes:
+                    self._routes_counted = True
+                timing = count_routes or ("trace" in _COLD and getattr(self, "_ced_narrow", False))
                 detailed = "stages" in _COLD and getattr(self, "_ced_narrow", False)
                 if detailed:
                     from time import perf_counter_ns
@@ -1764,6 +1770,9 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
                             counts = torch.bincount(data[data >= 0], minlength=384)
                             num = int((counts > 0).sum())
                             blocks = int(((counts + tile - 1) // tile).sum())
+                            if count_routes:
+                                logger.info("C82ROUTES %d %d %d %d %d %d", i, n, tile,
+                                            int(counts.sum()), blocks, num)
                             logger.info(
                                 "C82TRACE %d %d %d %d %d %d %.4f %.4f", full_num_tokens,
                                 i, n, tile, num, blocks, begin.elapsed_time(end),
