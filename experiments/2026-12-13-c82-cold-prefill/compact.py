@@ -90,11 +90,18 @@ def run():
         dense = variant(root,"baseline_v16", source)
         compact = variant(root,"compact_v16", producer(source))
         packed = variant(root,"compact_wo", consumer(Path(gemm.__file__).read_text()))
-        def project(mod, width):
-            return mod.fp8w_bf16_gemm_cast(1024,4096,2,block_M=96,block_N=width,
+        def project(mod, width, height=96):
+            return mod.fp8w_bf16_gemm_cast(1024,4096,2,block_M=height,block_N=width,
                                           block_K=64,shards=4,num_stages=2)
         wo = {"base":project(gemm,64), "compact":project(packed,64)}
-        print("compiled WO-A")
+        # Reuse each expanded input twice as much. Include a matching
+        # BF16 control so any tile gain can be separated from compression.
+        for key,mod in [("base128",gemm), ("compact128",packed)]:
+            try:
+                wo[key] = project(mod,128,64)
+            except Exception as exc:
+                print("compile-failed", key, type(exc).__name__, str(exc)[:780])
+        print("compiled WO-A",list(wo))
         weights = (torch.randn((2048,4096),device="cuda")*16).to(torch.float8_e4m3fn)
         codes = torch.randint(113,119,(64,128),device="cuda",dtype=torch.uint8)
         for page in [128,256]:
@@ -118,10 +125,11 @@ def run():
                           torch.empty((n,64),device="cuda",dtype=sf.dtype)) for k in wo}
 
                 def launch(k, ev=None):
-                    attention[k](*args, *((x,) if k=="base" else (q,sf)))
+                    plain = k.startswith("base")
+                    attention["base" if plain else "compact"](*args, *((x,) if plain else (q,sf)))
                     if ev is not None:
                         ev.record()
-                    activation = (x.view(n,-1),) if k=="base" else (q.view(n,-1),sf.view(n,-1))
+                    activation = (x.view(n,-1),) if plain else (q.view(n,-1),sf.view(n,-1))
                     wo[k](*activation,weights,codes,*out[k])
 
                 def verify():
@@ -131,9 +139,12 @@ def run():
                         re = (q[s].float().view(-1,16,16,32)*scale.unsqueeze(-1)).bfloat16()
                         assert torch.isfinite(x[s]).all().item()
                         assert torch.equal(x[s].view(torch.int16), re.view_as(x[s]).view(torch.int16)), (n,page,offset)
-                    for i,(base,test) in enumerate(zip(out["base"],out["compact"])):
-                        diff = int((base.view(torch.uint8)!=test.view(torch.uint8)).sum().item())
-                        assert diff==0,(n,page,i,diff)
+                    for tag in wo:
+                        if tag=="base":
+                            continue
+                        for i,(base,test) in enumerate(zip(out["base"],out[tag])):
+                            diff = int((base.view(torch.uint8)!=test.view(torch.uint8)).sum().item())
+                            assert diff==0,(n,page,tag,i,diff)
 
                 for k in wo:
                     launch(k)
