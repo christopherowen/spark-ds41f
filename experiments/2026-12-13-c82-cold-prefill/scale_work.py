@@ -157,11 +157,21 @@ def compile_gate(folder, name, src):
             print(run.stderr[-680:])
             raise RuntimeError(f"{name} missing {key}")
         summary[key] = int(found[1])
-    sass = subprocess.check_output(["cuobjdump", "-sass", str(obj)], text=True)
+    # The lean image has the disassembler beside Triton's compiler.
+    import triton
+    reader = Path(triton.__file__).parent / "backends/nvidia/bin/nvdisasm"
+    dis = subprocess.run([str(reader), "-c", str(obj)], text=True, capture_output=True)
+    if dis.returncode:
+        print(dis.stderr[:460])
+        raise RuntimeError(f"{name} instruction listing exit {dis.returncode}")
+    sass = dis.stdout
     ops = re.findall(r"/\*[0-9a-f]+\*/\s+(?:@!?[UP]+\d+\s+)?([A-Z][A-Z0-9_.]*)", sass)
     assert ops, sass[:500]
     summary["instructions"] = len(ops)
     for k in ("REDUX", "SHFL", "LDGSTS", "BAR", "HMMA", "QMMA", "MMA", "IMMA", "MUFU"):
+        summary[k] = sum(x.split(".")[0] == k for x in ops)
+    families = {k.split(".")[0] for k in ops if "MMA" in k or "REDUX" in k}
+    for k in sorted(families):
         summary[k] = sum(x.split(".")[0] == k for x in ops)
     return summary
 
