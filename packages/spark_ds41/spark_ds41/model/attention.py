@@ -2335,9 +2335,10 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
                         source = self._context[
                             _source(self.prefix, self.candidate_source_layer)
                         ]
+                        offset_rows = getattr(im, "candidate_offset", 0)
                         candidate_args = dict(
-                            candidate_indices=source._candidates[row:row_end],
-                            candidate_lengths=source._candidate_lens[row:row_end],
+                            candidate_indices=source._candidates[row + offset_rows:row_end + offset_rows],
+                            candidate_lengths=source._candidate_lens[row + offset_rows:row_end + offset_rows],
                         )
                     issue_pending_aux()
                     self._index_chunk(

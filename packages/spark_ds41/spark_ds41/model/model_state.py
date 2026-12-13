@@ -423,6 +423,22 @@ class DeepseekV41ModelState(DefaultModelState):
             keep_full, floors, limits, req_windows = [True] * nr, [0] * nr, None, None
         else:
             keep_full, floors, limits, req_windows = self._ced_rows(input_batch)
+        # Grouped trimming is valid only for a complete single final prefill.
+        # The decoder can retain the original eager path in every other case.
+        narrow = (
+            not force_full and nr == 1 and not keep_full[0]
+            and int(input_batch.num_scheduled_tokens[0]) > 512
+            and int(input_batch.num_computed_prefill_tokens_np[0])
+                + int(input_batch.num_scheduled_tokens[0]) == int(input_batch.prefill_len_np[0])
+            and not getattr(self, "_ced_recovery_prompt_end", None)
+            and getattr(self, "ced_models", ())
+            and not self.requires_eager_execution(input_batch)
+            and ced.PROMPT_REPLAY.standard_tokens == 2560
+            and self.model_config.hf_config.num_hidden_layers == 40
+            and self.model_config.hf_config.sliding_window == 128
+            and all(m.start_layer == 0 and m.end_layer == 40 and m.ced_decoder_start == 20
+                    for m in getattr(self, "ced_models", ()))
+        )
         state.stage(
             input_batch.query_start_loc,
             input_batch.seq_lens,
@@ -431,6 +447,7 @@ class DeepseekV41ModelState(DefaultModelState):
             floors,
             limits,
             req_windows=req_windows,
+            pack_single=narrow,
         )
         encoder_only = (
             not force_full
@@ -448,6 +465,7 @@ class DeepseekV41ModelState(DefaultModelState):
         state.encoder_only = encoder_only
         for m in getattr(self, "ced_models", ()):
             m._ced_encoder_only = encoder_only
+            m._ced_narrow = narrow
         self._ced_batch = input_batch
 
     def stage_full_cudagraph_attn(self, input_batch: InputBatch) -> None:
@@ -804,6 +822,7 @@ class DeepseekV41ModelState(DefaultModelState):
             self.ced_state.encoder_only = False
             for m in getattr(self, "ced_models", ()):
                 m._ced_encoder_only = False
+                m._ced_narrow = False
             self.ced_state.replay_start.zero_()
             self._ced_batch = None
             model_inputs["ced_indices"] = None

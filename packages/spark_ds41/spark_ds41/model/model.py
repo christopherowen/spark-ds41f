@@ -1396,6 +1396,24 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
                     islice(self.layers, self.start_layer, self.end_layer),
                     start=self.start_layer,
                 ):
+                    if (decoder_compacted and getattr(self, "_ced_narrow", False)
+                            and idx in (24, 28, 32, 36)):
+                        # Four layers expand the local dependency by 4 * 127 rows.
+                        # Round up at each index-source boundary, retaining 512
+                        # inputs for the last four layers (509 required).
+                        width = (self.end_layer - idx) * self.config.sliding_window
+                        before = positions.shape[0]
+                        if width < before:
+                            from .ced import narrow_metadata
+                            narrow_metadata(get_forward_context(), width)
+                            hidden_states, residual, post_mix, res_mix, pre_mix, positions, input_ids, steer_rows, ced_indices = (
+                                None if t is None else t[-width:]
+                                for t in (hidden_states, residual, post_mix, res_mix, pre_mix,
+                                          positions, input_ids, steer_rows, ced_indices)
+                            )
+                            if not getattr(self, "_reported_narrow", False):
+                                logger.info("CED narrow layer=%d from %d to %d", idx, before, width)
+                                self._reported_narrow = True
                     boundary_indices = ced_indices if idx == self.ced_decoder_start else None
                     boundary_encoder_only = boundary_indices is not None and encoder_only
                     if (

@@ -18,3 +18,16 @@ r20. Include the 128 and 2,560 boundaries, block boundaries, the 32K
 prefix workload and long contexts. Reject any numerical difference.
 Keep unqualified code out of the candidate. Keep results and errors
 from failed attempts.
+
+## Depth experiment
+
+Relative to 9908cb59262, vary only the number of rows evaluated by later
+layers of an ordinary single final prefill. Keep layer 20 global KV and
+candidate storage intact. At each subsequent index-source group, use
+trailing views of the original request's metadata and carries. Compute
+2,560, 2,048, 1,536, 1,024 and 512 rows at most. Each group consumes
+four 127-row lookbacks. The last group must have at least 509 inputs to
+preserve the last output and 128 live KV inputs. Keep streaming, scoring,
+recovery, pipelined, looping and mixed paths on their original geometry.
+Reject a change in exact reported scores on any retained input. Compare
+against both 1126 and the prior boot with prefix restoration alone.
