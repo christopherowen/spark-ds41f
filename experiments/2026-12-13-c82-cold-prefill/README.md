@@ -11,12 +11,16 @@ the timings. This record covers model 1017. The release configuration is unchang
 
 ## Current TP4 comparison
 
-**The [latest 2K screen](screen.md) reached 5,213.90 tok/s at
+**The [best fixed 2K run](screen.md) reached 5,213.90 tok/s at
 383.67 ms on the fixed [joint-wave profile](joint-wave.json).**
 This saves 11.48 ms relative to the previous native measurement and
 leaves 41.40 ms to 1209. Keep joint-wave for short-input tuning.
 It has one fixed boot and one exact cold 2K score check. The table
 below requires two full boots per profile and stays separate.
+The [subsequent 2K comparison](span.md) grouped independent output
+tiles and changed how the four ranks assembled their results. All
+five changes took longer than both control samples. Keep the existing
+128-column projection and separate copies.
 
 **Native remains the full-range control.** It combines the
 causal query reduction and the compiled loop for short expert

@@ -1,4 +1,5 @@
 """Check samples, exact score hashes and on-device path markers without a cluster."""
+import argparse
 import json
 from pathlib import Path
 from statistics import mean
@@ -10,23 +11,30 @@ REV = "b43721b2dff09140456bbc7fc06ef61f462fab2e"
 FIXED = "5a5d1010d92e90795fa3a562835135ef3fe77b1f"
 ARMS = ("native", "wave", "tall", "tall-wave", "tall-wave-remote", "remote", "confirm")
 
+SPAN_REV = "b6401a93436559e89fefc1f59fe95d5129b0fd20"
+SPAN_ARMS = ("base", "pair", "full", "direct-full", "direct-pair", "direct", "base-end")
 
-def check():
-    runs = json.loads((ROOT / "screen_results.json").read_text())
+
+def check(span=False):
+    runs = json.loads((ROOT / ("span_results.json" if span else "screen_results.json")).read_text())
     target = ROOT.parents[1] / "manifests/benchmarks/2026-12-09-spark-ds41f-1209-tp4.json"
     baseline = json.loads(target.read_text())
     rate = baseline["suites"]["prefill"]["points"]["2048"]["prefill_tps"]["mean"]
-    assert [r["arm"] for r in runs] == list(ARMS)
-    assert len({r["profile_hash"] for r in runs[:-1]}) == 1
-    assert runs[-1]["profile_hash"] != runs[0]["profile_hash"]
+    assert [r["arm"] for r in runs] == list(SPAN_ARMS if span else ARMS)
+    assert len({r["profile_hash"] for r in (runs if span else runs[:-1])}) == 1
+    if not span:
+        assert runs[-1]["profile_hash"] != runs[0]["profile_hash"]
     assert all(a["stop"] <= b["start"] for a,b in zip(runs, runs[1:]))
     print("| Policy | 2K tok/s | TTFT ms | Δ control ms | Δ 1209 rate | Min GiB |")
     print("|---|---:|---:|---:|---:|---:|")
     for pos, r in enumerate(runs):
         label = r["arm"]
         fixed = label == "confirm"
-        assert r["commit"] == (FIXED if fixed else REV)
-        assert Path(r["config"]).name == ("joint-wave.json" if fixed else "study.json")
+        if span:
+            assert r["commit"] == SPAN_REV and Path(r["config"]).name == "span.json"
+        else:
+            assert r["commit"] == (FIXED if fixed else REV)
+            assert Path(r["config"]).name == ("joint-wave.json" if fixed else "study.json")
         assert r["sonar"] == baseline["identity"]["sonar"]["revision"]
         assert r["work"] == dict(suites=["prefill"], seed=0, prefill_text="filler",
                                  prefill_sizes=[2048], prefill_repeats=3)
@@ -58,15 +66,23 @@ def check():
                 continue
             assert len(markers) == 4
             for i, v in enumerate(markers):
-                assert v["step"] == 4*pos+i and v["arm"] == label
+                arm = "base" if label == "base-end" else label
+                assert v["step"] == 4*pos+i and v["arm"] == arm
                 assert v["rows"] == (2000, 2000, 2001, 2000)[i]
                 assert v["s64"] + v["s128"] == 28 and v["setup_us"] > 0
-                assert v["s128"] == (28 if "tall" in label else 0)
-                assert v["wave"] == (28 if "wave" in label else 0)
+                assert v["s128"] == (28 if span or "tall" in label else 0)
+                assert v["wave"] == (28 if span or "wave" in label else 0)
+                if span:
+                    width = 512 if "full" in label else 256 if "pair" in label else 128
+                    for cols in (128, 256, 512):
+                        assert v[f"c{cols}"] == (28 if width == cols else 0)
+                    assert v["direct"] == (28 if "direct" in label else 0)
                 assert v["remote"] == (12 if "remote" in label else 0)
         diff = "—" if fixed else f"{ms-control:+.2f}"
         print(f"| {label} | {avg:,.2f} | {ms:.2f} | {diff} | {(avg/rate-1)*100:+.2f}% | {low:.2f} |")
 
 
 if __name__ == "__main__":
-    check()
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--span", action="store_true", help="check the 2K tile and assembly study")
+    check(parser.parse_args().span)
