@@ -547,3 +547,47 @@ def transfer_suffix(sp, target, *fields):
             issue(buf, peer)
         comm.group_end()
     return tuple(outputs)
+
+
+def ring_tail(sp, target, total, *fields):
+    # The final single-request prefill occupies [0,total). Every selected
+    # row is on rank 3. Deliver rank 1's half-shards through its two peers.
+    from .sp_prefill import _tp_pynccl_comm
+    comm = _tp_pynccl_comm()
+    rank = sp.rank
+    n = target.local_rows
+    half = n // 2
+    start = total - target.num_tokens - sp.local_rows * 3
+    assert comm is not None and sp.world_size == 4 and start >= 0
+    assert start + 4*n <= sp.local_rows and n%2 == 0
+    outputs = [x.new_empty((n, *x.shape[1:])) for x in fields]
+    # Each edge carries the local shard followed by half of the antipodal
+    # shard. Use one contiguous message per field on each edge.
+    if rank == 3:
+        source = [x[start:start+4*n].contiguous() for x in fields]
+        for x,y in zip(source,outputs,strict=True):
+            y.copy_(x[n*3:])
+        comm.group_start()
+        for x in source:
+            comm.send(x[:n+half], 0)
+            comm.send(x[n+half:3*n], 2)
+        comm.group_end()
+    elif rank in (0,2):
+        via = [x.new_empty((n+half,*x.shape[1:])) for x in fields]
+        comm.group_start()
+        for x in via:
+            comm.recv(x,3)
+        comm.group_end()
+        for x,y in zip(via,outputs,strict=True):
+            y.copy_(x[:n] if rank==0 else x[half:])
+        comm.group_start()
+        for x in via:
+            comm.send(x[n:] if rank==0 else x[:half],1)
+        comm.group_end()
+    else:
+        comm.group_start()
+        for y in outputs:
+            comm.recv(y[:half],0)
+            comm.recv(y[half:],2)
+        comm.group_end()
+    return tuple(outputs)

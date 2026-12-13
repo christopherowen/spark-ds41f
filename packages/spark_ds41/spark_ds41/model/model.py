@@ -380,6 +380,8 @@ class DeepseekV4DecoderLayer(nn.Module):
         steer_rows: torch.Tensor | None = None,
         encoder_only: bool = False,
         retain_partition: bool = False,
+        tail_sp=None,
+        tail_rows: int = 0,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
         if isinstance(x, list):
             # Pop the caller's carry list in place so nn.Module.__call__'s *args
@@ -475,7 +477,13 @@ class DeepseekV4DecoderLayer(nn.Module):
                 self.attn.prepare_global_kv(positions, x, sp_rows=sp_rows)
                 if residual.is_cuda:
                     kernels.wait_sinkhorn(residual.device)
-                if not retain_partition:
+                if tail_sp is not None:
+                    from .ced import ring_tail
+                    x, residual, post_mix, res_mix, attn_pre = ring_tail(
+                        sp_rows, tail_sp, tail_rows, x, residual, post_mix, res_mix, attn_pre
+                    )
+                    sp_rows = tail_sp
+                elif not retain_partition:
                     x, residual, post_mix, res_mix, attn_pre = gather_sp_rows(
                         sp_rows, ced_indices, x, residual, post_mix, res_mix, attn_pre
                     )
@@ -1477,8 +1485,26 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
                         and not boundary_encoder_only and steer_rows is None
                         and boundary_indices.numel() == sp.num_tokens
                     )
+                    tail_sp = None
+                    tail_rows = 0
                     if (
-                        sp is not None and not retain_partition
+                        "edge" in _COLD and boundary_indices is not None
+                        and not boundary_encoder_only and getattr(self, "_ced_narrow", False)
+                        and sp is not None and sp.world_size == 4 and pending_aux_out is None
+                        and boundary_indices.numel() == 2560
+                        and sp.local_rows * 3 + 2560 <= self._ced_final_rows <= sp.num_tokens
+                        and sp_prefill._tp_pynccl_comm() is not None
+                    ):
+                        tail_rows = self._ced_final_rows
+                        tail_sp = sp_prefill.plan_rows(
+                            2560, self.prefill_sp_min_rows, 4, sp.rank,
+                            unreduced=self.prefill_sp_unreduced,
+                        )
+                        if tail_sp is not None and not getattr(self, "_reported_edge", False):
+                            logger.info("CED ring tail rows=%d selected=2560",tail_rows)
+                            self._reported_edge = True
+                    if (
+                        sp is not None and not retain_partition and tail_sp is None
                         and boundary_indices is not None
                         and not boundary_encoder_only
                         and not layer.attn.ced_sp_saves_bytes(
@@ -1510,6 +1536,8 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
                         steer_rows = gather_rows(
                             self.glp.step_rows(full_num_tokens), boundary_indices
                         )
+                        if tail_sp is not None:
+                            steer_rows = tail_sp.local_slice(steer_rows)
                     carry = [residual, res_mix, post_mix, pre_mix, hidden_states]
                     hidden_states = pre_mix = post_mix = res_mix = residual = None
                     hidden_states, residual, post_mix, res_mix, pre_mix = layer(
@@ -1532,6 +1560,8 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
                         steer_rows=steer_rows,
                         encoder_only=boundary_encoder_only,
                         retain_partition=retain_partition,
+                        tail_sp=tail_sp,
+                        tail_rows=tail_rows,
                     )
                     if getattr(layer, "engram", None) is not None:
                         if self._pending_engram_stage is not None:
@@ -1546,7 +1576,7 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
                             self._pending_engram_prefetch = None
                             prefetch_fn()
                     if boundary_indices is not None and not retain_partition:
-                        sp = None  # The boundary returns replicated compact decoder rows.
+                        sp = tail_sp
                     if pending_aux_out is not None:
                         aux_hidden_state = pending_aux_out
                         pending_aux_out = None

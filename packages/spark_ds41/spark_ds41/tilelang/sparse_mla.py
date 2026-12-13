@@ -437,9 +437,21 @@ def sparse_mla_fwd_v41(
 
     @T.macro
     def dequant_idx(staged_idx_fp8, staged_idx_fp4, KV_shared):
-        for i, d in T.Parallel(BI, D):
-            scale = T.cast(staged_idx_fp8[i, D // 2 + d // IDX_GROUP], dtype)
-            KV_shared[i, d] = T.cast(staged_idx_fp4[i, d], dtype) * scale
+        # TP4 prefill. Each indexed group has one scale for sixteen
+        # packed E2M1 coordinates. Keep that scale live for all of them.
+        if schedule == "extend" and heads == 16 and block_H == 16 and BI == 32 and threads == 128:
+            for tx in T.thread_binding(threads, thread="threadIdx.x"):
+                for k in T.unroll(BI * D // (threads * 16)):
+                    pos = (k * threads + tx) * 16
+                    i = pos // D
+                    d = pos % D
+                    scale = T.cast(staged_idx_fp8[i, D // 2 + d // IDX_GROUP], dtype)
+                    for j in T.vectorized(16):
+                        KV_shared[i, d+j] = T.cast(staged_idx_fp4[i, d+j], dtype) * scale
+        else:
+            for i, d in T.Parallel(BI, D):
+                scale = T.cast(staged_idx_fp8[i, D // 2 + d // IDX_GROUP], dtype)
+                KV_shared[i, d] = T.cast(staged_idx_fp4[i, d], dtype) * scale
 
     @T.macro
     def dequant_chunk(

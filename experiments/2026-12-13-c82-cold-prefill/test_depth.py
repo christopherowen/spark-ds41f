@@ -95,3 +95,47 @@ def test_per_layer_index_alignment(p):
         # The last token and all the stored KV required by the next step
         # are inside the part of the window with complete upstream context.
         assert rows >= min(p, 1 + (40-layer)*127)
+
+
+def test_ring_tail_exact(monkeypatch):
+    # Simulate the real two-hop code in source-first order, with padded
+    # and incomplete input lengths, without starting a distributed engine.
+    import ast
+    from collections import defaultdict, deque
+    from pathlib import Path
+    from types import SimpleNamespace
+    import torch
+
+    queues = defaultdict(deque)
+    def send(x, peer):
+        assert x.is_contiguous()
+        assert abs(rank-peer) in (1, 3)
+        queues[rank, peer].append(x.clone())
+    def recv(y, peer):
+        assert y.is_contiguous()
+        x = queues[peer, rank].popleft()
+        assert y.shape == x.shape and x.dtype == y.dtype
+        y.copy_(x)
+    comm = SimpleNamespace(group_start=lambda: None, group_end=lambda:None,
+                           send=send, recv=recv)
+    scope = {"_tp_pynccl_comm":lambda:comm}
+    root = Path(__file__).resolve().parents[2]
+    path = root / "packages/spark_ds41/spark_ds41/model/ced.py"
+    tree = ast.parse(path.read_text())
+    fn, = (x for x in tree.body if getattr(x,"name","") == "ring_tail")
+    fn.body = [x for x in fn.body if not isinstance(x,ast.ImportFrom)]
+    exec(compile(ast.Module(body=[fn], type_ignores=[]), str(path), "exec"),scope)
+    t = SimpleNamespace(num_tokens=2560,local_rows=640)
+    for count,pad in [(10240,0), (13810,2), (15607,0), (16191,1)]:
+        n = (count + pad + 3)//4
+        x = torch.arange(4*n*9,dtype=torch.int32)
+        fields = [x.view(torch.float32).reshape(4*n,3,3),
+                  x.view(torch.bfloat16).reshape(4*n,18)]
+        got = {}
+        for rank in [3,0,2,1]:
+            sp = SimpleNamespace(world_size=4,rank=rank,local_rows=n)
+            got[rank] = scope["ring_tail"](sp,t,count,*[f[rank*n:(rank+1)*n] for f in fields])
+        assert all(not q for q in queues.values())
+        for j,f in enumerate(fields):
+            actual = torch.cat([got[k][j] for k in range(4)])
+            assert torch.equal(actual.view(torch.uint8), f[count-2560:count].view(torch.uint8))

@@ -472,6 +472,7 @@ class DeepseekV41ModelState(DefaultModelState):
         for m in getattr(self, "ced_models", ()):
             m._ced_encoder_only = encoder_only
             m._ced_narrow = narrow
+            m._ced_final_rows = int(input_batch.num_scheduled_tokens[0]) if narrow else 0
         self._ced_batch = input_batch
 
     def stage_full_cudagraph_attn(self, input_batch: InputBatch) -> None:
