@@ -855,9 +855,14 @@ def _exchange_bands(sp, project, hidden, dtype, device, then):
         main.wait_stream(side)
         if _wait_tick is not None:
             _wait_tick("moe_band_join")
-    if not getattr(_exchange_bands, "_reported", False):
-        logger.info("CED column exchange active rows=%d columns=%d", sp.num_tokens, width)
-        _exchange_bands._reported = True
+    if not getattr(_exchange_bands, f"_reported_{width}", False):
+        roce = _tp_roce_comm()
+        eligible = roce is not None and _roce_should_exchange(roce, send, recv)
+        logger.info(
+            "CED column exchange active rows=%d columns=%d bytes=%d one_shot_eligible=%s",
+            sp.num_tokens, width, send.numel() * send.element_size(), eligible,
+        )
+        setattr(_exchange_bands, f"_reported_{width}", True)
     return parts
 
 

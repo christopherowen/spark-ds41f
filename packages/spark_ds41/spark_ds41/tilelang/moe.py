@@ -2275,6 +2275,7 @@ class MoeExpertsV41Plan:
         self._fuse_mid = tp4 and "mid" in _COLD
         self._short_bands = tp4 and "bands" in _COLD
         self._long_bands = tp4 and "longbands" in _COLD
+        self._wave = self._short_bands and "wave" in _COLD
         self.prefill_min_routes = (
             24 if tp4 and "wide" in _COLD else block_M
         ) * num_experts
@@ -2499,6 +2500,10 @@ class MoeExpertsV41Plan:
                     kernels[f"fold_{width}"] = prepare.call(
                         moe_combine_band, width, 1280, self.hidden, min(width, 256)
                     )
+                    if self._wave and width == 128:
+                        kernels["fold_wave"] = prepare.call(
+                            moe_combine_band, width, 512, self.hidden, 128
+                        )
         return kernels
 
     def tile_height(self, rows: int) -> int:
@@ -2692,13 +2697,18 @@ class MoeExpertsV41Plan:
                 )
                 addend = shared() if callable(shared) else shared
                 stripe = getattr(self, f"stripe_{width}")
-                fold = getattr(self, f"fold_{width}")
+                # TP4 ring has a 2 MiB limit on the complete send tensor.
+                # 2048 padded BF16 rows of 512 columns fit in one slot.
+                wave = self._wave and width == 128 and rows <= 2048
+                columns = 512 if wave else 1280
+                fold = self.fold_wave if wave else getattr(self, f"fold_{width}")
+
                 def band(first, send):
-                    for dest in range(0, 1280, width):
+                    for dest in range(0, columns, width):
                         stripe(*args, first + dest)
                         fold(args[-1], layout["route_pos"], addend, send, first + dest, dest)
 
-                band.columns = 1280
+                band.columns = columns
                 return band
         dispatch, layout, y = self.run_routed(
             x,
