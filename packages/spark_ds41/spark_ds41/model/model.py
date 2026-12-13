@@ -1396,23 +1396,48 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
                     islice(self.layers, self.start_layer, self.end_layer),
                     start=self.start_layer,
                 ):
-                    if (decoder_compacted and getattr(self, "_ced_narrow", False)
-                            and idx in (24, 28, 32, 36)):
-                        # Four layers expand the local dependency by 4 * 127 rows.
-                        # Round up at each index-source boundary, retaining 512
-                        # inputs for the last four layers (509 required).
-                        width = (self.end_layer - idx) * self.config.sliding_window
+                    if (
+                        decoder_compacted and getattr(self, "_ced_narrow", False)
+                        and idx in (21, 24, 28, 32, 36)
+                    ):
+                        # Layer 20 returns replicated rows. Partition once and
+                        # only regroup them when an index boundary drops rows.
                         before = positions.shape[0]
-                        if width < before:
-                            from .ced import narrow_metadata
-                            narrow_metadata(get_forward_context(), width)
-                            hidden_states, residual, post_mix, res_mix, pre_mix, positions, input_ids, steer_rows, ced_indices, pending_aux_out = (
-                                None if t is None else t[-width:]
-                                for t in (hidden_states, residual, post_mix, res_mix, pre_mix,
-                                          positions, input_ids, steer_rows, ced_indices, pending_aux_out)
+                        width = before if idx == 21 else min(
+                            before, (self.end_layer - idx) * self.config.sliding_window
+                        )
+                        if idx == 21 or width < before:
+                            if residual is not None and residual.is_cuda:
+                                kernels.wait_sinkhorn(residual.device)
+                            if sp is not None:
+                                hidden_states, residual, post_mix, res_mix, pre_mix = sp.gather_many(
+                                    hidden_states, residual, post_mix, res_mix, pre_mix
+                                )
+                            if width < before:
+                                from .ced import narrow_metadata
+                                narrow_metadata(get_forward_context(), width)
+                                positions = positions[-width:]
+                                if input_ids is not None:
+                                    input_ids = input_ids[-width:]
+                                ced_indices = ced_indices[-width:]
+                            sp = sp_prefill.plan_rows(
+                                width, self.prefill_sp_min_rows,
+                                get_tensor_model_parallel_world_size(),
+                                get_tensor_model_parallel_rank(),
+                                unreduced=self.prefill_sp_unreduced,
                             )
-                            if not getattr(self, "_reported_narrow", False):
-                                logger.info("CED narrow layer=%d from %d to %d", idx, before, width)
+                            def take_rows(t):
+                                return t[-width:] if sp is None else sp.local_slice(t[-width:])
+                            hidden_states, residual, post_mix, res_mix, pre_mix = (
+                                take_rows(t) for t in (hidden_states, residual, post_mix, res_mix, pre_mix)
+                            )
+                            if steer_rows is not None:
+                                steer_rows = take_rows(gather_rows(self.glp.step_rows(full_num_tokens), ced_indices))
+                            if pending_aux_out is not None:
+                                n_out = width if sp is None else sp.local_rows
+                                pending_aux_out = pending_aux_out.new_empty((n_out, self.config.hidden_size))
+                            if idx == 21 and not getattr(self, "_reported_narrow", False):
+                                logger.info("CED distributed rows=%d local=%d", width, sp.local_rows if sp else width)
                                 self._reported_narrow = True
                     boundary_indices = ced_indices if idx == self.ced_decoder_start else None
                     boundary_encoder_only = boundary_indices is not None and encoder_only
