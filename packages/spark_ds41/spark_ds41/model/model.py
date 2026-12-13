@@ -384,6 +384,7 @@ class DeepseekV4DecoderLayer(nn.Module):
         retain_partition: bool = False,
         tail_sp=None,
         tail_rows: int = 0,
+        query_sp=None,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
         if isinstance(x, list):
             # Pop the caller's carry list in place so nn.Module.__call__'s *args
@@ -522,7 +523,22 @@ class DeepseekV4DecoderLayer(nn.Module):
         else:
             # SP: attention gathers every row and reduce-scatters its output.
             with sp_prefill.activate(sp_rows), kernels.mxfp8_inputs(x_q):
-                x = self.attn(positions, x, None)
+                if query_sp is None:
+                    x = self.attn(positions, x, None)
+                else:
+                    x = self.attn(positions, x, None, query_sp=query_sp)
+            if query_sp is not None:
+                # The keys and values were written on the original partition.
+                # WO has already exchanged the live suffix. Move only the
+                # residual streams and mixes once, ahead of the FFN.
+                from .ced import transfer_suffix
+                kernels.wait_sinkhorn(residual.device)
+                residual, post_mix, res_mix, attn_pre = transfer_suffix(
+                    sp_rows, query_sp, residual, post_mix, res_mix, attn_pre
+                )
+                sp_rows = query_sp
+                if input_ids is not None:
+                    input_ids = input_ids[-sp_rows.num_tokens:]
             if sp_rows.unreduced:
                 x = sp_prefill.unreduced_parts(x)
         del x_q
@@ -1498,6 +1514,7 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
                             if idx == 21 and not getattr(self, "_reported_narrow", False):
                                 logger.info("CED distributed rows=%d local=%d", width, sp.local_rows if sp else width)
                                 self._reported_narrow = True
+                    query_sp = None
                     if (
                         decoder_compacted and getattr(self, "_ced_narrow", False)
                         and ("line" in _COLD or "mask" in _COLD)
@@ -1520,9 +1537,29 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
                         ctx._ds41_ced_routing_masks = None
                         if keep < width:
                             from spark_ds41.tilelang.router import _ced_routing_mask
-                            valid = _ced_routing_mask(ctx, width, True).clone()
-                            valid[:width-keep].zero_()
-                            ctx._ds41_ced_routing_masks = {width: valid}
+                            valid = _ced_routing_mask(ctx, width, True)
+                            if (
+                                "suffix" in _COLD and "line" in _COLD
+                                and sp is not None and sp.world_size == 4 and sp.unreduced
+                                and pending_aux_out is None
+                                and keep >= 512 and not layer.attn._dsv41_lora_active
+                                and not getattr(getattr(self, "loop_runtime", None), "step_active", False)
+                                and layer.attn._tilelang().mla.kernel_for(keep) == "extend"
+                            ):
+                                query_sp = sp_prefill.plan_rows(
+                                    keep, self.prefill_sp_min_rows, sp.world_size, sp.rank,
+                                    unreduced=sp.unreduced,
+                                )
+                            if query_sp is not None:
+                                ctx._ds41_ced_routing_masks = {keep: valid[-keep:]}
+                                if steer_rows is not None:
+                                    steer_rows = query_sp.local_slice(gather_rows(
+                                        self.glp.step_rows(full_num_tokens), ced_indices[-keep:]
+                                    ))
+                            else:
+                                valid = valid.clone()
+                                valid[:width-keep].zero_()
+                                ctx._ds41_ced_routing_masks = {width: valid}
                     boundary_indices = ced_indices if idx == self.ced_decoder_start else None
                     boundary_encoder_only = boundary_indices is not None and encoder_only
                     retain_partition = (
@@ -1615,7 +1652,25 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
                         retain_partition=retain_partition,
                         tail_sp=tail_sp,
                         tail_rows=tail_rows,
+                        query_sp=query_sp,
                     )
+                    if query_sp is not None:
+                        # Commit exactly the metadata change the next iteration
+                        # would make. Never advance the index source twice.
+                        from .ced import narrow_metadata
+                        assert pending_aux_out is None and boundary_indices is None
+                        sp = query_sp
+                        width = sp.num_tokens
+                        narrow_metadata(
+                            get_forward_context(), width, new_source=idx + 1 in (24, 28, 32, 36)
+                        )
+                        positions = positions[-width:]
+                        ced_indices = ced_indices[-width:]
+                        if input_ids is not None:
+                            input_ids = input_ids[-width:]
+                        if not getattr(self, "_reported_query_suffix", False):
+                            logger.info("CED query suffix layer=%d rows=%d kept=%d", idx, valid.numel(), width)
+                            self._reported_query_suffix = True
                     if getattr(layer, "engram", None) is not None:
                         if self._pending_engram_stage is not None:
                             stage_fn = self._pending_engram_stage
