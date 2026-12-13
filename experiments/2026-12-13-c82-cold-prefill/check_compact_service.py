@@ -127,7 +127,7 @@ def check_pair(name, runs, control, target, reference):
             check_rate(b["prompt_lengths"][n], b["samples"][n], b["points"][n]["prefill_tps"]["mean"])
         assert b["exact"] == control["nominal"][i]["exact"]
         check_range(r, control["range"][i], REV)
-        print(r["boot"], b["prompt_lengths"]["2048"], rates(b), b["fail"])
+        print(name + str(i+1), "sweep", r["boot"], b["prompt_lengths"]["2048"], rates(b), b["fail"])
     for n, values, prev in zip(LENGTHS, zip(*(rates(b) for b in boots)),
                                zip(*(rates(b) for b in control["nominal"])), strict=True):
         expected = reference[str(n)]["prefill_tps"]["mean"]

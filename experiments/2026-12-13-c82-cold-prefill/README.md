@@ -3,10 +3,101 @@
 Candidate 82 starts at e147362dc33d3732df7cc90fe24e71ed531fc7b6.
 The control ports distributed decoder replay from f116a92753f onto
 r21, keeping the 1209 idle-admission timing and prefix reuse guards.
-The target is the saved 1126 performance with the full 2,560-token
-numerical reference. Every variant inherits the deployment batch
+The current target is the recorded 1209 TP4 run with the full
+2,560-token numerical reference for the trial. Earlier measurements
+retain their original 1126 comparisons. Every variant inherits the deployment batch
 settings. Require exact token and score parity before considering
 the timings. This record covers model 1017. The release configuration is unchanged.
+
+## Current TP4 comparison
+
+**Keep native as the working TP4 experiment.** It combines the
+causal query reduction and the compiled loop for short expert
+outputs. It uses less CPU time for the measured expert chain and
+preserves the speed-focused workspace. Its mean 2K gain over
+wave is only 0.60 tok/s, well inside the two-boot uncertainty.
+It still needs 52.88 ms at 2K to match 1209. At 32K treat native
+and suffix as tied with 1209. Both exceed it at 64K and 128K and
+preserve the faster warm prefix. No single row reaches the recorded
+1209 target at every size. No change to candidate-82 or production.
+
+Higher prefill rates in tokens/s and lower 32K prefix latencies in
+milliseconds win. Min GiB gives the lowest available host memory
+reported in the three Sonar suites across four nodes and two boots.
+Each row keeps one profile and one revision. Scores are means of the
+two boot means. Comparisons with 1209 use its published run. The same
+Sonar seed and nominal sizes produce [slightly different actual token
+counts](joint.md#prompt-lengths-and-observed-latency). Avoid inferring
+a win from tiny differences. The linked records include intervals and
+slower samples. No trial changes batch settings.
+
+| Run | 2K | 32K | 64K | 128K | Cold ms | Warm ms | Min GiB |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 1209 | 5,844.37 | 10,431.55 | 10,589.95 | 10,630.93 | 3,059.00 | 213.00 | — |
+| band | 5,036.16 | 10,023.57 | 10,383.41 | 10,508.53 | 3,174.50 | 143.50 | 15.08 |
+| long | 4,686.99 | 9,863.01 | 10,219.22 | 10,298.19 | 3,247.00 | 146.50 | 14.71 |
+| ahead | 4,667.52 | 10,055.69 | 10,383.96 | 10,562.86 | 3,170.50 | 148.00 | 15.32 |
+| stack | 4,996.90 | 10,023.76 | 10,315.55 | 10,449.10 | 3,188.00 | 147.50 | 14.64 |
+| reuse | 5,020.75 | 10,402.53 | 10,696.68 | 10,852.85 | 3,067.50 | 150.00 | 14.90 |
+| joint | 4,953.76 | 10,370.72 | 10,715.29 | 10,855.93 | 3,075.00 | 151.00 | 15.03 |
+| wave | 5,060.86 | 10,357.55 | 10,642.68 | 10,829.42 | 3,069.50 | 150.50 | 14.90 |
+| compact | 5,010.12 | 10,318.33 | 10,740.49 | 10,822.82 | 3,095.50 | 149.50 | 15.16 |
+| padded | 5,041.06 | 10,403.08 | 10,784.59 | 10,837.05 | 3,088.00 | 147.50 | 15.05 |
+| suffix | 5,058.72 | 10,438.36 | 10,732.69 | 10,884.60 | 3,061.50 | 149.00 | 14.97 |
+| native | 5,061.45 | 10,418.39 | 10,760.83 | 10,898.20 | 3,061.50 | 147.00 | 14.95 |
+
+Run `python3 -B experiments/2026-12-13-c82-cold-prefill/standings.py`
+from the checkout to reproduce the rows and check token and score
+agreement across the measured revisions. Baseline memory is available
+in its original manifest. All paired trial rows use CED 2,560.
+A match on these cold and cached probes does not guarantee general
+model accuracy. The reference uses the 1209 replay policy.
+
+* [band, long, ahead and stack](service.md) test expert exchanges,
+  attention lookahead and their interaction.
+* [reuse](tall.md) combines short transfers and taller long tiles.
+  [joint](joint.md) also uses taller tiles inside short transfers.
+  [wave](wave.md) changes the transfer width.
+* [compact and padded](compact.md) compare expert storage layouts.
+  Padded repeats the reuse profile at the layout trial revision.
+  Its second cold length sweep required a separate replacement boot.
+* [suffix](suffix.md) avoids work after a decoder row's last cache
+  write, using the same dependency rule as causal expert pruning.
+* [native](submission.md) retains the suffix optimization and groups
+  ten short projections and combines into one host call.
+
+## Tuning the 2K case
+
+Use one reserved window for a queue of prepared changes. Stage the
+published revision once when profiles share a revision. Keep a single
+unchanged service running for all checks of that profile. A change to
+the loaded model code still needs a coordinated start on all ranks.
+Restore production once when the window closes. Use the saved 1209
+manifest for every comparison.
+
+Screen each new path on one boot. Follow the [reservation, idle and
+plan checks](service.md#reproduce-the-four-node-measurements) and
+run from the head with the selected profile, unique label and active
+`c82-span` window ID. Use the pinned Sonar client. Keep all samples
+and inspect a comparison failure before continuing.
+
+```sh
+ref=manifests/benchmarks/2026-12-09-spark-ds41f-1209-tp4.json
+bin/spark --cluster-config "$profile" bench --suites prefill --prefill-text filler \
+  --prefill-sizes 2048 --prefill-repeats 3 --seed 0 --compare "$ref" --output "$R/$label"
+python3 -I -B -u "$W/$E/range_exact.py" --screen-2k "$label" "$window" \
+  > "$R/$label.screen" 2> "$R/$label.screen.err"
+```
+
+The single cold score probe checks the same 2,000-row path used by
+most of the nominal 2K requests. An exact 2,048-row probe can take
+[a different projection path](delays.md). Check the prompt seed and
+the generated token, chosen score and top-five map against all six
+saved 2,000-row probes across two boots. A screen is preliminary.
+Compare actual token counts and end-to-end times. Reserve a repeat
+boot for a promising result. Only a finalist needs full qualification.
+
+## Earlier measurements
 
 The [follow-up measurements](flow.md) cover the causal routing
 mask, decoder exchange, packed attention handoff, rank-by-rank stage

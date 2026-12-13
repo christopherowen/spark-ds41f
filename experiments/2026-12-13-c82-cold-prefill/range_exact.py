@@ -36,7 +36,28 @@ def clients():
     return behaviour, matrix
 
 
-def run(label,window):
+# Nominal Sonar 2K usually enters the 2,000-row direct WO path. At
+# exactly 2,048 rows several layers use the split exchange instead.
+SCREEN_ROWS = 2000
+
+
+def check_screen(label, seed_digest, score):
+    runs = json.loads(Path(__file__).with_name("delay_runs.json").read_text())
+    refs = []
+    for run in runs:
+        header, *probes = run["boundary"]
+        expected = [p for p in probes if p["kind"] == "range" and p["prompt"] == SCREEN_ROWS]
+        if len(expected) != 3:
+            raise ValueError(f"{label}: missing {SCREEN_ROWS}-row controls in {header['boot']}")
+        refs.extend((header["seed_digest"], p["score"]) for p in expected)
+    if len(runs) != 2 or len(set(refs)) != 1:
+        raise ValueError(f"{label}: inconsistent 2K controls across {len(runs)} boots")
+    if (seed_digest, score) != refs[0]:
+        raise RuntimeError(f"{label}: cold {SCREEN_ROWS}-row mismatch, expected seed and "
+                           f"token/score hashes {refs[0]}, observed {(seed_digest, score)}")
+
+
+def run(label, window, *, screen_2k=False):
     behaviour, matrix = clients()
     from spark_ds41f import lab
 
@@ -52,10 +73,12 @@ def run(label,window):
                           prompt=matrix.filler(4096,1017),add_special_tokens=False),30)
     tokens = tokenized["tokens"]
     assert tokens and all(isinstance(t,int) for t in tokens)
-    full = (tokens*((MAX+len(tokens)-1)//len(tokens)))[:MAX]
+    sizes = (SCREEN_ROWS,) if screen_2k else SIZES
+    limit = SCREEN_ROWS if screen_2k else MAX
+    full = (tokens*((limit+len(tokens)-1)//len(tokens)))[:limit]
     print(json.dumps(dict(boot=label,commit=subprocess.check_output(
         ["git","rev-parse","HEAD"],text=True).strip(),seed_digest=digest(tokens),
-        seed_length=len(tokens),sizes=SIZES)),flush=True)
+        seed_length=len(tokens),sizes=sizes)),flush=True)
 
     def stats():
         metrics = matrix.scrape_metrics(URL)
@@ -96,10 +119,16 @@ def run(label,window):
         ms = {name:round(1000*delta[name+"_sum"]/count,5) for name in FIELDS}
         print(json.dumps(dict(kind=kind,prompt=n,count=count,elapsed=round(elapsed,6),
                  mean_ms=ms,score=scores[0],variants=len(set(scores)),sequence=digest(scores))),flush=True)
+        return scores[0]
 
+    if screen_2k:
+        check_screen(label, digest(tokens), sample("range", SCREEN_ROWS, 1))
+        print(f"{label}: {SCREEN_ROWS}-row token and scores matched both controls",
+              file=sys.stderr, flush=True)
+        return
     sample("warmup",2560,1)
     sample("warmup",2048,1)
-    for n in SIZES:
+    for n in sizes:
         sample("range",n,1)
 
 
@@ -110,5 +139,7 @@ if __name__=="__main__":
         assert all(f"vllm:{n}_sum" in matrix.METRICS for n in FIELDS)
         assert "vllm:request_success_total" in matrix.METRICS
         print("Client and length checks passed",len(SIZES))
+    elif sys.argv[1:2] == ["--screen-2k"]:
+        run(*sys.argv[2:], screen_2k=True)
     else:
         run(*sys.argv[1:])
