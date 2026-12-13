@@ -154,6 +154,22 @@ Open after `1120`:
    clear of it. Run the two-request ten-image repro and the TP8 triggers on
    `1120` (`tp4-ring` or `tp4-switched`, and `tp8-switched`), record the
    outcome under `experiments/`, and answer the issue.
+   Two leads to check with it (added 2026-12-13, neither reproduced here):
+   - **Graph support of the sparse prefill path.** Upstream vLLM `v0.34.0`
+     ([vllm#59986](https://github.com/vllm-project/vllm/pull/59986)) took the
+     DS4.1 sparse prefill metadata out of full CUDA graphs after mixed batches
+     under adaptive verification read illegal memory. The canonical pin has
+     it since `1209`, but the metadata builders that serve are the
+     `spark_ds41` package's own: read what they declare. The recipe already sets `VLLM_USE_BREAKABLE_CUDAGRAPH=0` and the
+     site's repro also dies with `--enforce-eager`, so this alone does not
+     explain it.
+   - **Copies between the GPU and pageable host memory.** Unverified on our
+     stack: on GB10 a synchronous copy from device memory into pageable host
+     memory, and a `cudaMemcpy` whose source is file-mapped pages on the
+     64 KiB kernel, are reported to fault or hang where a pinned or heap
+     bounce buffer does not. List every such copy on the load, vision and
+     Engram paths (the ten-image repro and the TP8 Engram gather both cross
+     host memory), and rerun the repro with them staged through pinned memory.
 2. **`tp3-triangle`'s decode grid reads `worse` in the `1120` reference**
    ([release table](manifests/suites/2026-11-20-spark-ds41f-1120-tp3/release-table.txt)):
    geometric mean `+20.20%` (`21.27 -> 25.52 ms`). The six one-request shapes
@@ -366,6 +382,25 @@ Report one and eight streams for every decode change, and sixteen on TP4.
   - Judge `c8` and `c1` on the distinct-prompt suites.
 
   `docs/methodology.md` does not say this yet.
+- **A run's conditions do not record the GPU clock.** `conditions.json` keeps
+  each node's peak temperature and power, `thermal_slowdown_ms` and
+  `power_cap_ms`, and `doctor --live` fails a serving clock under 1,000 MHz,
+  but nothing records the clock a run was measured at. A clock held below a
+  node's usual load clock with no slowdown event (a limit another tool left
+  set, or one node's firmware behaving differently) would read as a slower
+  build. Record each node's minimum and median clock per step beside the
+  thermal fields, from the same sampler, and have the comparison flag two runs
+  whose median clocks differ by more than a few percent. Host-side only: a
+  bench and Sonar change, not an image.
+- **Size a host-side change from GPU idle time in a real step** (noted
+  2026-12-13). Host time spent while the GPU is busy is not recoverable by
+  making the host faster. The engine grid's gap between forward and drafter
+  (about 1 ms) is the dummy run's own host time: one record shows 2.5 ms idle
+  in a grid step and 0.11 to 0.16 ms in a real one-stream step
+  (`experiments/2026-11-17-indexer-decode-share`, `candidate-60`,
+  `tp4-switched`). Take the idle figure on the build the change targets. A
+  suite run does not record it; that experiment's `busy_time.py` reads it from
+  a profiled trace.
 
 ## Attempt ledger and idle-time runs
 
@@ -726,6 +761,12 @@ committed token, step time and serving tok/s alongside the kernel timings.
     `1120` at the one-row and six-row sizes on `tp4-switched` and `tp4-ring`,
     split into wire, proxy and GPU-side signalling, and measure rank arrival
     skew, before sizing any change to how shares and flags reach the peers.
+    Count the GPU-side wait in that split: how many CTAs poll the peers' flags
+    while weight loads are in flight, and how much state the timed guard holds
+    in registers. Two forms to screen if the wait is material, both with
+    unchanged outputs: one polling CTA that republishes arrival on a local
+    word, and a guard whose deadline state stays out of the per-lane
+    registers.
 12. **A RoCE one-shot broadcast for adaptive verification.** Adaptive
     verification broadcasts rank 0's confidence snapshot every decode step
     through NCCL (`adaptive_verification.py`). Bound its share of the step from
@@ -763,7 +804,10 @@ committed token, step time and serving tok/s alongside the kernel timings.
     own. Profile it on `1120` at one stream: its time per layer, its achieved
     read rate, and whether the gate is replicated or sharded across ranks.
     Only if it is material, screen one launch for projection, scoring and
-    selection with the same order and tie rule.
+    selection with the same order and tie rule. Size two more things with the
+    profile: the same launch writing the routed input's MXFP8 cast and the
+    route record, and releasing its dependents once its weight loads are
+    issued.
 16. **A narrower `WO-A` reduction for wide steps only.** `c61-r21` set
     `_WO_A_TILES[16]` to `block_K=64, num_stages=2` for every step and was
     reverted whole: the one-request shapes slowed by `+0.111..+0.238 ms/step`
@@ -791,6 +835,13 @@ committed token, step time and serving tok/s alongside the kernel timings.
     - count the NCCL communicators serving already makes at load (vLLM's
       groups, the prefill path's). If one beyond the step's own is made before
       capture, moving it after capture is a lever to screen. This is unmeasured.
+    - a candidate cause, untested: NCCL's graph-mixing support
+      (`NCCL_GRAPH_MIXING_SUPPORT`, on by default) adds bookkeeping to
+      collectives that run inside captured graphs. Time the grid with the
+      variable set to `0` on a boot that makes no eager NCCL call on a
+      captured communicator (turning it off is unsafe otherwise). If the 1%
+      goes, the fix is the ordering above or a communicator used only outside
+      graphs.
 18. **Requests that set a sampling control (`top_k`, `top_p`, `min_p`, a
     penalty, `logit_bias`).** Unmeasured. Every sampled point of
     `config/suites/sampled.json` and `c32.json` sends `temperature` with
@@ -854,6 +905,10 @@ committed token, step time and serving tok/s alongside the kernel timings.
     - **First:** confirm what the pinned TileLang can emit (a cache-policy
       operand on `tl::tma_load`, an eviction priority on a global load) and what
       CUDA `13.5.37`'s PTX accepts on SM121; a lowering patch if it cannot.
+      Disassemble the result before timing it: a CUDA 13.0 `ptxas` is reported
+      to emit an illegal instruction for evict-first hinted copies on
+      `sm_121a`. Check the SASS that `13.5.37` emits and keep that check in the
+      kernel's test.
     - **Screen:** Cold-L2 on `wo_b` (`48.90 us` at `M=3`), shared-up
       (`34.94 us/L` at `M=6`), `fused_wqa_wkv`, routed MoE at `M=1..6` and the
       Markov calls between them, bit-identical throughout; then the lean screen
@@ -924,7 +979,11 @@ committed token, step time and serving tok/s alongside the kernel timings.
       Reopen it only if item 11's split puts the relay's share of the live
       `41.9 us` call well above that, and then for payloads up to 60 KiB
       with the relay kept above, 8192-entry queues, and the RoCE loss
-      counters at zero across a release suite.
+      counters at zero across a release suite. A hairpin queue cannot pause
+      the sender, which fits the retransmits those probes counted at large
+      payloads: bound each forwarded lane's unacknowledged bytes below the
+      queue's size, and check that the deeper queue setting survives a reboot
+      on our firmware.
     - **Checks:** the fabric bit-for-bit comparison of that record against
       today's one-shot at 1 to 204 rows, timeout and poison behaviour with a
       rank stalled between the steps, rank arrival skew, then the lean screen
@@ -1150,6 +1209,14 @@ committed token, step time and serving tok/s alongside the kernel timings.
       of the held slots, so one long prompt cannot empty the pool for the
       layers after it. Compare with `candidate-80-r20`'s current-chunk
       protection on the 32K repeat that showed slot ping-pong.
+    - **A fixed probation region as the simpler arm.** In the same replay,
+      hold a small slice of the pool (try 2.5%, 5% and 10% of the slots) for
+      the experts a prefill's misses bring in. They cycle first-in first-out
+      inside the slice and move to the main pool only when a decode step
+      selects them, so a prefill cannot evict what decode holds, and there are
+      no rates or weights to tune. Judge it on the 32K repeat and on decode
+      misses in the first 64 steps after a 32K and a 131K prefill, against
+      prompt seeding and `candidate-80-r20`'s protection.
     - **A bound with limited foresight.** Extend the Belady simulation to
       `j = 0..5` steps of known future routes with the ranking above past
       `j`. The misses per token at each `j` say how much any predictor with
@@ -1182,6 +1249,94 @@ committed token, step time and serving tok/s alongside the kernel timings.
     they agree, the row cost is: fit it from each engine's own step times,
     reads included and recent steps weighted more, in place of the per-shape
     constant.
+29. **Layer 0's routed-expert reads have no lead (`TP1`/`TP2`).** Unsized. The
+    layer-ahead router predicts layer `L+1` from layer `L`, so layer 0 is the
+    one layer whose misses are always demand reads, and no record gives its
+    share of a step's blocked time. Item 24's per-layer split gives it. Stop
+    if layer 0's share of the `w13` and `w2` wait is no more than one layer's
+    in forty.
+    - **The lever:** a table built once at load from each token id to layer
+      0's routes for that token's embedding alone (the embedding through layer
+      0's FFN norm and router: 129,280 rows of six expert ids and weights, a
+      few MiB of host memory). A step's row tokens, the pending token and the
+      drafts, are known when the drafter returns, before the target's
+      embedding, Engram lookup and layer-0 attention run. The table's experts
+      that are not resident go to the background queue then, summed over the
+      step's rows and cut at a minimum weight.
+    - **It is a prediction.** Layer 0's FFN input also carries its attention
+      output and the stream mix. First measure on the recorded route traces
+      how many of layer 0's selected experts the table names, by rank, as item
+      25 did for the layer-ahead router. Stop if the first two ranks fall
+      below that router's precision (89.4% and 75.4%).
+    - **Exactness:** reads only. Routing, the slots' contents and the combine
+      order do not change.
+    - **Measure:** item 25's counts for every predicted read (selected and
+      landed, selected and still reading, dropped, read in full without being
+      selected) on `tp1` and `tp2-direct`, two boots.
+30. **Idle-state exit latency on the cores the engine sleeps on.** Unmeasured.
+    Nothing in this repository reads or sets the CPU idle states, and no
+    record says which states the nodes' cores enter or what leaving them
+    costs. The engine's polling threads never idle, so the exposure is in the
+    threads that block:
+    - a request arriving at an idle engine (the wake-up path `#1072`'s spin
+      anchor shortened), which is the TTFT of single-user traffic;
+    - on `TP1`/`TP2`, a step that blocks on NVMe completions many times (the
+      `w13` and `w2` waits of item 24);
+    - the cores that take the NVMe's and the ConnectX functions' interrupts,
+      which idle between completions.
+
+    Count first, with no host change. Across one suite on the shape in
+    service, record on every node the deltas of
+    `/sys/devices/system/cpu/cpu*/cpuidle/state*/usage` and `time`, with each
+    state's `latency` and `residency`, split into the engine's cpuset, the
+    cores those interrupts land on, and the rest. Stop if no core in the first
+    two groups enters a state deeper than WFI during the suite. Otherwise one
+    arm with the deeper states disabled on those cores for the window (the
+    owner's decision; `cpuidle/state*/disable`, restored after), judged
+    against a boot at the defaults in the same window on TTFT from idle,
+    inter-token p99 and, on `TP1`/`TP2`, read wait per step. Record idle power
+    and each node's idle temperature in both arms: cores that never sleep move
+    the 55 °C baseline every benchmark starts from.
+    A lighter arm than disabling states: the engine holds
+    `/dev/cpu_dma_latency` at a small value for the window, which bounds exit
+    latency on every core without touching `cpuidle` and ends when the file
+    closes.
+31. **The decode-time spin of the proxy threads.** Unmeasured (added
+    2026-12-13). Idle is done: since `1209` the `sparknet` proxy parks on a
+    futex after 50 ms without work (`SPARKNET_ROCE_HOST_WAKE=1`, zero idle
+    wake-ups), and long prefill chunks poll at 200 µs. What still spins is
+    decode: every proxy thread holds a full core for the whole step. One form
+    to screen: wait on the published word with aarch64 `WFET` between polls,
+    where the cores have it. Record per node the power and temperature during
+    decode and the cores freed. The gate is late wake-ups: inter-token p99 on
+    the lean screen over two boots, with no timed-wait failure in the
+    collectives.
+32. **Two-shot all-reduce for wide steps.** Unsized (added 2026-12-13). The
+    one-shot all-reduce sends every rank's full share to every peer, so its
+    bytes grow with rows times ranks. The two-shot form exists and is tested
+    (`all_reduce_rank_order` in `tilelang/collectives.py`: a rank-order
+    reduce-scatter, then an all-gather, with the one-shot's bits), but no
+    serving path calls it. For wide steps (about 18 rows and up: wide verify
+    steps and the 128-row CED tail) it sends half the bytes at TP4 and two
+    thirds at TP3. `experiments/2026-10-25-fusion-survey` listed it as worth a
+    probe.
+    - **First:** from item 11's timing, the one-shot's time against rows at 16
+      to 128 rows. Screen only if the wire share grows with rows.
+    - **Where:** the switched and triangle shapes. On `tp4-ring` the opposite
+      pair still relays (item 21).
+    - **Checks:** the fabric bit-for-bit comparison, then the wide points of
+      the grid and `c16` on two boots.
+33. **A PDL consumer after a stream join.** A correctness audit, not a speed
+    lever (added 2026-12-13). Under graph capture, a kernel launched with
+    programmatic dependent launch after a side stream joins has only a
+    programmatic edge to the joined stream's last kernel, so it can read that
+    kernel's output before it lands unless it waits first. `0799` fixed one
+    case of this class (the MoE combine read shared rows before its wait).
+    Check that the PDL checker in the release tests
+    (`tests/kernels/deepseek_v41_pdl_chains.py`, which replays the shared-expert
+    join) treats a join as a programmatic edge, and add a stale-read replay for every aux-stream join
+    whose consumer is a PDL kernel, starting with the `async_sinkhorn` join
+    (`0833`), which was added after `0799`.
 
 ## Speculative decoding
 
@@ -1244,6 +1399,24 @@ Open levers:
   tokens mostly reuse already-resident experts, a lower `c1` marginal row cost
   or `DEAD_ROWS_TAU` (or a concurrency-aware offload row-cost schedule) should
   raise `code-c1` committed tokens/step without regressing `prose-c1` or `c4`.
+- **The `prediction` request field as copy-draft input.** Unmeasured (added
+  2026-12-13). The predicted-outputs field carries text the client expects in
+  the reply, such as the file being edited. Feed it to the CopyDrafter as a
+  second match source beside the prompt history. Verification is unchanged, so
+  the reply is the same with or without the field. Count first how often
+  agent clients send it.
+- **A token table for the drafter's first stage.** Unsized (added 2026-12-13).
+  If DSpark's first draft stage reads nothing but the token id, its query and
+  KV rows can be gathered from a table built at load. Confirm that dependence
+  in the source first, then weigh the table's bytes against `dgx1`'s headroom
+  and time the stage it replaces.
+- **A guard for any keyed-noise sampler (with the next item).** A uniform that
+  reaches the end of its interval makes Gumbel noise infinite, and a draw of
+  plus infinity picks an arbitrary token. The serving sampler is guarded at
+  that end (`tl_rand32(includes_zero=False)` and the `_TL_RAND_MIN` clamp in
+  `sampling/tilelang_sampling.py`). A new noise path, such as (1) below, must
+  keep the same clamp. Greedy tests cannot see a miss, so add a
+  sampled-distribution test before screening it.
 - **Coupled `(seed, pos, vocab_id)` Gumbel-Max sampling and block-wise prefix
   verification for `temp > 0`.** When DSpark drafts greedily ($q(x_t) = 1$) and
   `tilelang_rejection.py` verifies at `temp = 1.0`, exact rejection sampling
@@ -1263,6 +1436,14 @@ Open levers:
      $q(x_t) < 1$ into cumulative prefix importance-ratio verification
      ($h_i = w_i / (w_i + 1 - w_{i-1})$), paired with a two-level Gumbel-Max
      residual/target draw over 64-token vocabulary quads.
+  3. *The draft's temperature as a free parameter under (1):* with shared
+     noise the draft need not sample at the target's temperature. Today's
+     greedy draft is one end (a multiplier of 0) and the target's own
+     temperature the other. Before any serving arm, screen multipliers from
+     0.5 to 1.0 offline on target and draft logits captured from the `sampled`
+     suite's prompts, by the probability that the two argmaxes agree under the
+     same noise. Only which drafts are proposed changes; every emitted token
+     is still the target's keyed sample.
 - **Grouped 3-layer DSpark context-KV projection.** Concatenate
   `mtp.{0,1,2}.attn.wkv` so all three DSpark layers' context-KV projections and
   RoPE execute in a single grouped launch over the tapped hidden states from
@@ -1489,6 +1670,11 @@ Open levers:
   short requests beside one; none times the second turn of a conversation whose
   prefix is cached (256-token blocks). Time a follow-up turn on a 4K and a 900K
   conversation on `1120` and record it beside the release references.
+  Measure reuse of the previous reply with it: whether the next turn's prompt
+  encodes the assistant turn to the tokens the engine generated when the
+  client re-serializes tool-call arguments (sorted keys), when thinking is
+  dropped or toggled, and after a stream the client stopped. A mismatch
+  prefills again from the reply onward.
 - **Restore an evicted prefix's KV from NVMe instead of prefilling it again.**
   Unmeasured. A conversation whose prefix has left the cache is prefilled from
   the start: at the `1126` references that is about 140 s for 1M tokens on
@@ -1518,6 +1704,23 @@ Open levers:
   module imports before engine spawn.
 - **Per-rank pre-processed weight image:** largest boot lever, if needed; must
   preserve MLA absorbed views and `e_score_correction_bias`.
+- **Graph capture before ready is untimed.** Unsized: no record splits the
+  warm boot (`+82.2 s` on `candidate-73`, `tp4-ring`) into load, post-load
+  preparation, kernel preparation and CUDA graph capture, and every size in
+  `cudagraph_capture_sizes` (up to 192 rows on `TP4..TP8`) is captured before
+  the service is ready.
+  - **Time first:** per-phase timestamps from one warm boot's log on
+    `tp4-ring` and on `tp3-triangle`. Stop if capture is a few seconds.
+  - **The lever, if it is material:** capture the sizes one request uses
+    (1 to 6 rows) before ready and the rest when the engine is first idle. Set
+    the later graphs' memory aside when the KV pool is sized, so the pool and
+    the startup KV line do not change. Until its graph exists, a step of that
+    size runs without one, as sizes above `max_cudagraph_capture_size` do
+    today.
+  - **Checks:** `token_determinism.py --wide` on a size served before and
+    after its capture; minimum `MemAvailable` at startup unchanged; no capture
+    inside a measured window, so a suite waits for the engine's last capture
+    before its warm-up.
 - **Pitfalls:** warming the host page cache consumes `MemFree` that the GB10
   unified memory allocator needs; keep startup caches bounded.
 
@@ -1527,6 +1730,26 @@ Open levers:
   (`num_key_value_heads: 1`), so under TP3/TP4 every rank stores a full copy of
   the KV cache. Sharding KV tokens across ranks would multiply KV capacity by
   the TP degree at the cost of a per-layer exchange of attention partials.
+- **`tp1` and `tp2` stop at 262,144 tokens and no record says what binds.**
+  Unsized. Both shapes hold an 8 GiB KV pool, 34 full 256K contexts, which is
+  already eight contexts of 1M tokens. The stated reason for the shorter
+  context is that routed experts are read from disk, and that was about speed:
+  `tp2-direct` prefilled at 259 tok/s on `1120` (32K). On `candidate-81-r11`
+  it prefills at 4,630–4,907 tok/s (32K–131K), about three and a half minutes
+  for 1M tokens, and `tp1` at 2,396–2,735 tok/s.
+  - **Find the bound first, from the recipe and the memory profile:** list
+    what grows with `max_model_len` on these shapes besides KV (the
+    long-prefill workspace and staging buffers, the indexer's score blocks,
+    the copy history) and what was measured: the `tp2-direct` prefill
+    transient that dipped to 3.76 GiB `MemAvailable` at 131K with 252 slots a
+    layer (`candidate-71`).
+  - **Then one boot** of `tp2-direct` at 1,048,576 with the slot pool
+    unchanged: prefill at 262K, 524K and 1M with minimum `MemAvailable`, and
+    the decode step and misses per step at 1M against 4K.
+  - **If memory binds,** the trade is expert slots against context, and item
+    27's offline curve prices each slot given up.
+  - A longer context on a shape is a recipe change and needs its own
+    qualification.
 
 ## dgx1 headroom
 
@@ -1582,6 +1805,13 @@ Open levers:
     payload + completion flags, `dmb st` only orders store-before-store—enforce
     a full `dmb sy` on the CPU paired with `cuda::thread_scope_system` (`.sys`
     acquire/release) on the GPU.
+- **Firmware display reservation.** Unverified (added 2026-12-13). A newer
+  firmware is reported to offer a smaller display reservation (0.5 GB), with
+  no version named. Our carve-out places 842.5 MiB per rank in the 2,032 MiB
+  reservation, so a node set to the smaller size cannot hold it. Find the
+  firmware version and the setting, decide it against the carve-out (the
+  owner's decision, all nodes or none), and have `bin/spark doctor` check
+  that the reservation is the size the profile expects.
 - **Uneven head split instead of TP3 padding.** TP3 pads DS4.1's 64 heads and 8
   output groups to 72 and 9 with zero weights (24 heads in 3 groups per rank).
   `experiments/2026-10-03-tp3-tp4-comparison/padding.md` documents all TP3
@@ -1645,6 +1875,35 @@ Open levers:
   - only a larger budget moves recall: dense ×4 reaches 98.1–99.3% mean.
 
   `0828`'s summaries were not in that study.
+- **Logprobs after a prefix-cache hit under bounded replay** (added
+  2026-12-13). Upstream vLLM has an open report of decode logprobs drifting
+  after a prefix-cache hit when only the last sliding-window rows are replayed
+  ([vllm#64584](https://github.com/vllm-project/vllm/issues/64584), with a
+  fix proposed in [vllm#71845](https://github.com/vllm-project/vllm/pull/71845);
+  both open on 2026-12-13, so the pin has no fix). Ours replays a bounded
+  window on the drafter and the CED decoder layers (`model/attention.py`).
+  Compare the top-20 logprobs
+  of one request cold and after a cache hit, with the hit boundary inside and
+  outside the window, on two boots. The greedy-token checks would not show a
+  drift this small.
+- **Sparse-attention accumulation order against batch shape** (added
+  2026-12-13). If the indexer returns a row's exact top-k set in an order that
+  depends on the batch shape, and sparse attention accumulates in index order,
+  outputs differ by batch shape in the last bits. `token_determinism.py
+  --wide` covers the symptom on its shapes. Read the fused indexer and sparse
+  MLA for the mechanism and record the order they guarantee.
+- **Encoder parity with the 1017 chat template of 2026-11-10.** The model
+  repository's template changed after our snapshot `1bae0e10` (`08c8657f`, no
+  weights). Its reported changes: `none` turns thinking off unless set
+  explicitly, `thinking` and `enable_thinking` are aliases, a user message
+  holding only tool results does not start a turn, and tool-call arguments
+  must be dicts. Run our Python encoder against the new template on those
+  cases and record token parity.
+- **Vision-tower reference arithmetic.** DeepSeek's reference runtime changed
+  on 2026-12-01 where its fused ViT path applies the bias relative to BF16
+  output rounding. Ours adds the BF16 bias in FP32 before the one
+  rounding to BF16 (`tilelang/vision.py`). Check that form against the
+  unfused reference.
 - **BF16 sparse attention** (patch `0023`, off in configuration): measure its
   fidelity with a teacher-forced comparison against
   `VLLM_DS41_ATTENTION_COMPUTE=reference` on long agent transcripts before
@@ -1667,6 +1926,20 @@ Open levers:
   small decode/prefill transfers and NCCL Ring (4 channels on TP4, 6 channels on
   TP3 in `1107`) for large sequence-parallel collectives, with no silent fallback
   to PyTorch process-group collectives.
+- **A per-hop rate check before serving** (added 2026-12-13; not in
+  `bin/spark doctor`). A link can stay up at 200G with zero error counters
+  while one direction carries a small fraction of its rate, until the driver
+  is reloaded or the node rebooted. Prefill slows and nothing reports it. Add
+  a short RDMA write test on every directed hop to the `cluster start`
+  preflight, with a floor below which the plan refuses, and record the
+  measured rates with the boot.
+- **RC retry budget against the collective deadline** (added 2026-12-13).
+  `sparknet` `0.6.0` sets each queue pair to timeout exponent 14 (about 67 ms
+  a try) with 7 retries, about half a second before the pair errors, and takes
+  its path MTU from the port's active MTU (the smaller of the two ends).
+  Compare that half second with the collective timeout the host sets: the
+  retries should ride out a short link blip inside the deadline, and last no
+  longer than it.
 
 ## TileLang kernel family
 
@@ -1690,6 +1963,26 @@ Remaining kernel-level investigations:
   round-to-nearest TF32 for `mhc.project_streams` moved `reference_sha256` in
   `c61-r2` and was reverted, so that part needs the owner's decision; the rest
   of both has not been screened in a candidate.
+- **TileLang `main` since `v0.1.16`: two things for the next refresh** (noted
+  2026-12-13). `candidate-77` moved the pin to `v0.1.16` (`640fdcae3cd9`) and
+  dropped the compiler-keyed cache patch, which upstream took. Both changes
+  below merged after the pin and are in no release yet.
+  - tile-ai/tilelang#5279 (merged 2026-12-05) changes `_scale_word_k` in the
+    SM120 block-scaled emitter from an absolute word index to one relative to
+    the K tile. `0001`, `0002` and `0005` (the MX scale-byte selectors) build
+    on the absolute form. Before refreshing, list every block-scaled GEMM
+    caller's `k_start` convention: a full-K scale buffer with an absolute
+    `k_start`, or a per-tile slice with `k_start=0`. A caller of the first
+    kind reads other scales after the change.
+  - tile-ai/tilelang#5274 (merged 2026-12-04) removes a `_CallFormCache` race
+    that could return the wrong kernel. Check whether our prepare path can
+    reach it on the pin.
+- **`tl::mbarrier_wait` carries no `"memory"` clobber** at the pin
+  (`v0.1.16`) and on upstream `main` (noted 2026-12-13), so the compiler may
+  move a shared-memory load above the wait in a warp group that only reads the
+  buffer. `0009` adds consumer fences. Confirm from the PTX of every serving kernel that no load
+  of a barrier-guarded buffer precedes its wait, and add the clobber to the
+  series.
 - **Stream rate by load instruction.** Unsized: no record compares the cold stream rate of
   `cp.async`, plain global loads and TMA on GB10. The recorded `251–257 GB/s` sequential
   figure is the display carve-out's. Bulk weight tiles load through TMA; `0029` copies the
@@ -1720,7 +2013,32 @@ Remaining kernel-level investigations:
   default without requiring environment opt-ins or disabling guards.
 - The one-read `fill_defaults` fix (`0019`) is still needed on PyTorch main.
 - The NCCL IB send-path fence patch should be dropped once upstream releases the
-  fix.
+  fix. Upstream released it in `v2.32.6-1` (2026-11-09: "a missing load
+  ordering on the NET/IB CTS FIFO"), with a fix for a NET/IB hang when the
+  request counter wraps at `UINT32_MAX`, which a long-lived engine can reach.
+  `1209` and `candidate-82` pin `v2.32.3-1`, the base image's NCCL, and still
+  carry the fence as `0001`; `v2.32.7-1` is the newest tag. Moving the pin to
+  it drops `0001` and gets the wrap fix; `0002..0004` need a rebase.
+- **TileKernels leaves the build and the tests** (owner, 2026-12-13; #1401,
+  branch `drop-b12x-tile-kernels`, based on `candidate-82`). No serving module had
+  imported it since vLLM `0649`. The branch drops the source from the
+  candidate lock, the Dockerfile and the host build code, and the kernel tests
+  compare against DeepSeek's reference arithmetic written in torch
+  (`act_quant`, the RoPE rotation, the mHC post and collapse). TileKernels and
+  B12X stay on the watchlist only. Left to do:
+  - run the reworked kernel tests on GB10 (17 test files; the torch references
+    have not met the kernels yet), then build the next `candidate-82` image
+    from the branch and record its trees and tag in the lock and profiles;
+  - delete `patches/tile_kernels` in the promotion that replaces the `1209`
+    lock, which still names its series.
+- **Our smallest chained kernels with PDL on and off.** The casts, norms and
+  top-k gate chain through PDL (`tilelang/pdl.py`). Unmeasured here whether
+  PDL pays on kernels this small: time each with `use_pdl` on and off in the
+  same pass (noted 2026-12-13).
+- **Anthropic inline system messages in the `deepseek_v41` tokenizer** (noted
+  2026-12-13). The change that keeps them in place was on
+  `integration/karmic-kraken-beta`, which the build left for canonical `main`
+  at `1209`. Check that the pin has it.
 - **Records of incorporated pull requests live only on their branches.** 58
   experiment folders (`experiments/2026-11-06-*` to `2026-11-12-*`, most of
   them the records of pull requests closed as incorporated into
@@ -1754,6 +2072,29 @@ Remaining kernel-level investigations:
 
   The baseline is immutable, so correct its attribution in the next release's
   notes. Fix the README, and write the two outcomes from their receipts.
+- **A release-test file that ran nothing counts as passed** (noted
+  2026-12-13). `scripts/release_tests/release_test_runner.py` marks a file `ok`
+  when every test in it skipped, does not count a file with no collected tests
+  as broken, and exits 0 on `no tests ran`. `results.jsonl` keeps skip counts
+  without reasons (311 in the 2026-11-09 record, 356 in `candidate-62`'s), and
+  the verdict does not compare them with the reference. No `ok` file in
+  `experiments/2026-11-09-deepseek-test-models` has zero passes, so this is a
+  gap, not a known miss. The case it would hide: a module dropped from the
+  image turns every file gated on `pytest.importorskip` into skips, and the run
+  still passes. Fail a selected file in which no test executed, write each
+  skip's reason to `results.jsonl`, and have the verdict list the tests that
+  passed in the reference record and skip now. Host-side only.
+- **Nine environment names that nothing sets, tests or documents** (counted
+  at `candidate-82`, 2026-12-13). The `spark_ds41` package reads about 65
+  `VLLM_DS41_*` and `SPARK_DS41_*` names. These nine appear in no profile, no
+  test and no document: `SPARK_DS41_ROW_PLAN_H`,
+  `VLLM_DS41_BALANCED_SHARD_PLACEMENT`, `VLLM_DS41_DRAFT_CUDAGRAPH`,
+  `VLLM_DS41_EXPERT_LOOKAHEAD_NORM_RATIO`, `VLLM_DS41_EXPERT_MAX_SCORE`,
+  `VLLM_DS41_EXPERT_RESIDENT_FIRST`, `VLLM_DS41_L2_PREFETCH_PERSIST_MB`,
+  `VLLM_DS41_LOOP_CD_MAX_GAIN` and `VLLM_DS41_LOOP_MTP_DELTA`. Each is a
+  constant in practice, and where one selects a path, the other path runs in
+  no gate. For each, fold the value in and delete the read, or name the
+  experiment that still needs it.
 
 ## Tried and not adopted
 
@@ -1888,3 +2229,15 @@ Don't repeat these without a new reason:
 - **Drivers:** R610 and CUDA 13.3 libraries
   (`experiments/2026-10-02-driver-cuda-refresh`): no consistent gain, and stock
   R610 faults on large copies with 64 KiB pages.
+- **Sampling and verification inside the decode graph:** sized from a record,
+  not built (noted 2026-12-13). Verification, sampling and acceptance run as
+  eager kernels after the target's graph (`sample_tokens`), and the drafter
+  has its own graph. A real one-stream step leaves the GPU idle for 0.11 to
+  0.16 ms of 30 at 1,508 launches
+  (`experiments/2026-11-17-indexer-decode-share`, `candidate-60`,
+  `tp4-switched`), so the GPU does not wait for the host and capturing them
+  would recover at most 0.5%. The engine grid's 1 ms between forward and
+  drafter is the dummy run's own host time (2.5 ms idle in the same record).
+  Not profiled since the move to the canonical runner at `1209`: rerun that
+  profile once on a current build, and reopen this only if the idle time has
+  grown.
