@@ -68,6 +68,9 @@ model accuracy. The reference uses the 1209 replay policy.
 
 ## Tuning the 2K case
 
+[The six 2K Sonar traces](short.md) identify where the GPU time went.
+The next combined transfer and submission path has only CPU checks.
+
 Use one reserved window for a queue of prepared changes. Stage the
 published revision once when profiles share a revision. Keep a single
 unchanged service running for all checks of that profile. A change to
