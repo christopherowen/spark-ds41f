@@ -347,6 +347,7 @@ class CEDState:
         floors,
         limits=None,
         req_windows=None,
+        pack_single=False,
     ) -> None:
         """``floors``: each request's replay floor; ``limits``: optional per-request
         kept-row limits (both from ``replay_rows``)."""
@@ -354,6 +355,12 @@ class CEDState:
         self.plan = plan_ced(
             query_lengths, keep_full, self.capacities, limits, req_windows=req_windows
         )
+        if pack_single and self.plan is None:
+            count = int(query_lengths[0])
+            self.plan = CEDPlan(
+                self.capacities[bisect_left(self.capacities, count)],
+                count, count, (False,),
+            )
         # Rotate through preallocated pinned host buffers so async H2D transfers
         # never allocate per-step pinned host tensors or race the previous step.
         # A request keeps at most its limit of rows: all of them, the window, or
@@ -464,3 +471,28 @@ class CEDState:
             decoder=None,
             swa_replay_start=self.replay_start,
         )
+
+
+def narrow_metadata(context, width):
+    """View the suffix of one eager prompt, keeping global KV and absolute positions."""
+    seen = set()
+    for main in context.attn_metadata.values():
+        d = getattr(main, "decoder", None)
+        if d is None or id(main) in seen:
+            continue
+        seen.add(id(main))
+        if d.num_reqs != 1 or d.routing_mask is None or d.num_actual_tokens <= width:
+            raise RuntimeError(f"Invalid CED narrowing geometry {d.num_reqs=} {d.num_actual_tokens=} {width=}")
+        # Each layer has its own SWA. Earlier rows were not evaluated at this
+        # depth. Keep the shared source's candidate arrays in layer-20 order.
+        start = d.positions[-width:1-width]
+        offset = getattr(d, "candidate_offset", 0) + d.num_actual_tokens - width
+        sub = replace(
+            d, num_actual_tokens=width, max_query_len=width,
+            positions=d.positions[-width:], req_id_per_token=d.req_id_per_token[-width:],
+            slot_mapping=d.slot_mapping[-width:], cache_lengths=d.cache_lengths[-width:],
+            swa_replay_start=start, routing_mask=d.routing_mask[-width:],
+        )
+        sub.candidate_offset = offset
+        main.decoder = sub
+    context._ds41_ced_routing_masks = None

@@ -1,0 +1,79 @@
+{
+  "extends": {
+    "config": "experiments/2026-10-26-spark-ds41f-candidate/candidate-82/tp4-dev.json"
+  },
+  "set": {
+    "container": {
+      "mounts": [
+        [
+          "{checkout}/cache",
+          "/cache",
+          "rw"
+        ],
+        [
+          "{checkout}/packages/spark_ds41/spark_ds41/model/model_state.py",
+          "/usr/local/lib/python3.14/dist-packages/spark_ds41/model/model_state.py",
+          "ro"
+        ],
+        [
+          "{checkout}/packages/spark_ds41/spark_ds41/model/model_state.py",
+          "/opt/spark-ds41f/candidate/spark_ds41/spark_ds41/model/model_state.py",
+          "ro"
+        ],
+        [
+          "{checkout}/packages/spark_ds41/spark_ds41/model/ced.py",
+          "/usr/local/lib/python3.14/dist-packages/spark_ds41/model/ced.py",
+          "ro"
+        ],
+        [
+          "{checkout}/packages/spark_ds41/spark_ds41/model/ced.py",
+          "/opt/spark-ds41f/candidate/spark_ds41/spark_ds41/model/ced.py",
+          "ro"
+        ],
+        [
+          "{checkout}/packages/spark_ds41/spark_ds41/model/model.py",
+          "/usr/local/lib/python3.14/dist-packages/spark_ds41/model/model.py",
+          "ro"
+        ],
+        [
+          "{checkout}/packages/spark_ds41/spark_ds41/model/model.py",
+          "/opt/spark-ds41f/candidate/spark_ds41/spark_ds41/model/model.py",
+          "ro"
+        ],
+        [
+          "{checkout}/packages/spark_ds41/spark_ds41/model/attention.py",
+          "/usr/local/lib/python3.14/dist-packages/spark_ds41/model/attention.py",
+          "ro"
+        ],
+        [
+          "{checkout}/packages/spark_ds41/spark_ds41/model/attention.py",
+          "/opt/spark-ds41f/candidate/spark_ds41/spark_ds41/model/attention.py",
+          "ro"
+        ],
+        [
+          "{checkout}/packages/spark_ds41/spark_ds41/tilelang/router.py",
+          "/usr/local/lib/python3.14/dist-packages/spark_ds41/tilelang/router.py",
+          "ro"
+        ],
+        [
+          "{checkout}/packages/spark_ds41/spark_ds41/tilelang/router.py",
+          "/opt/spark-ds41f/candidate/spark_ds41/spark_ds41/tilelang/router.py",
+          "ro"
+        ],
+        [
+          "{checkout}/packages/spark_ds41/spark_ds41/tilelang/moe.py",
+          "/usr/local/lib/python3.14/dist-packages/spark_ds41/tilelang/moe.py",
+          "ro"
+        ],
+        [
+          "{checkout}/packages/spark_ds41/spark_ds41/tilelang/moe.py",
+          "/opt/spark-ds41f/candidate/spark_ds41/spark_ds41/tilelang/moe.py",
+          "ro"
+        ]
+      ]
+    },
+    "environment": {
+      "VLLM_DS41_CED_REPLAY_WINDOW": "2560"
+    }
+  }
+}
