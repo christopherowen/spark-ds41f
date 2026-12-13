@@ -220,7 +220,10 @@ class _GroupedBF16:
             )
         # Test the measured wide BF16 tile on large TP4 projections only.
         # Keep the original kernel and all of its buckets for small inputs.
-        if (groups, n, k) == (2, 2048, 4096):
+        import os
+        if (groups, n, k) == (2, 2048, 4096) and "waits" not in os.getenv(
+            "SPARK_COLD_VARIANT", ""
+        ).split("+"):
             kernels["wide"] = prepare.call(
                 fp8w_bf16_gemm_cast, 1024, 4096, 2, shards=_WO_A_SHARDS,
                 block_M=64, block_N=128, block_K=64, num_stages=2,
@@ -593,7 +596,11 @@ class TileLangWOProjection:
             self._project_sp_shard(
                 rank, xq_send[rank], sf_send[rank], parts[rank], real, local
             )
+            if getattr(sp_prefill, "_wait_tick", None) is not None:
+                sp_prefill._wait_tick("wo_local")
             main.wait_stream(side)
+            if getattr(sp_prefill, "_wait_tick", None) is not None:
+                sp_prefill._wait_tick("wo_encoder_join")
         else:
             sp_rows.exchange_many_into((xq_send, xq_recv), (sf_send, sf_recv))
             self._project_sp_shard(

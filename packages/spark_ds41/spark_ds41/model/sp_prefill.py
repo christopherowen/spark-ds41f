@@ -650,7 +650,11 @@ class SPRows:
             parts[self.rank].copy_(send[self.rank])
             if then is not None:
                 then()
+            if _wait_tick is not None:
+                _wait_tick("wo_local")
             self.exchange_into(send, parts)
+            if _wait_tick is not None:
+                _wait_tick("wo_direct")
             return parts
 
         def write(owner, lo, hi):
@@ -679,7 +683,11 @@ class SPRows:
                 then()
         finally:
             # send and parts are freed only after this wait, on this stream.
+            if _wait_tick is not None:
+                _wait_tick("moe_local" if per_block else "wo_local")
             main.wait_stream(side)
+            if _wait_tick is not None:
+                _wait_tick("moe_join" if per_block else "wo_join")
         return parts
 
     def exchange_into(self, send: torch.Tensor, recv) -> None:
@@ -813,6 +821,9 @@ def unreduced_parts(x: torch.Tensor):
     return RankOrderParts(x)
 
 
+_wait_tick = None
+
+
 def _exchange_bands(sp, project, hidden, dtype, device, then):
     """Exchange each completed column range under the next down projection."""
     width = project.columns
@@ -839,7 +850,11 @@ def _exchange_bands(sp, project, hidden, dtype, device, then):
         if then is not None:
             then()
     finally:
+        if _wait_tick is not None:
+            _wait_tick("moe_band_local")
         main.wait_stream(side)
+        if _wait_tick is not None:
+            _wait_tick("moe_band_join")
     if not getattr(_exchange_bands, "_reported", False):
         logger.info("CED column exchange active rows=%d columns=%d", sp.num_tokens, width)
         _exchange_bands._reported = True

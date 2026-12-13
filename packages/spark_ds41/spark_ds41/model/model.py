@@ -1436,6 +1436,8 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
                     idx = -1
                     stamp("begin")
                     trace_moe._PHASE = stamp
+                    if "waits" in _COLD:
+                        sp_prefill._wait_tick = stamp
                 if timing:
                     from spark_ds41.tilelang import moe as trace_moe
                     trace_moe._TIMING = []
@@ -1758,6 +1760,8 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
                                 ced_boundary_event.synchronize()
                 if detailed:
                     trace_moe._PHASE = None
+                    if "waits" in _COLD:
+                        sp_prefill._wait_tick = None
                     with gpu_sync_allowed():
                         stamps[-1][2].synchronize()
                         lines = [[] for _ in range(40)]
