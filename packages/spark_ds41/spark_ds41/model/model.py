@@ -1482,7 +1482,7 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
                     retain_partition = (
                         "stay" in _COLD and getattr(self, "_ced_narrow", False)
                         and sp is not None and boundary_indices is not None
-                        and not boundary_encoder_only and steer_rows is None
+                        and not boundary_encoder_only and pending_aux_out is None
                         and boundary_indices.numel() == sp.num_tokens
                     )
                     tail_sp = None
@@ -1540,6 +1540,8 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
                         )
                         if tail_sp is not None:
                             steer_rows = tail_sp.local_slice(steer_rows)
+                        elif retain_partition:
+                            steer_rows = sp.local_slice(steer_rows)
                     carry = [residual, res_mix, post_mix, pre_mix, hidden_states]
                     hidden_states = pre_mix = post_mix = res_mix = residual = None
                     hidden_states, residual, post_mix, res_mix, pre_mix = layer(
