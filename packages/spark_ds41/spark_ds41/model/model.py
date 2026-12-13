@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
+from contextlib import nullcontext
 import copy
 import inspect
 import json
@@ -1430,6 +1431,11 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
         with (
             kernels.async_sinkhorn(use_async_sinkhorn),
             l2_prefetch.suppress_for_step(suppress_l2pf),
+            (
+                sp_prefill.screen(self._ced_final_rows)
+                if "study" in _COLD and getattr(self, "_ced_narrow", False)
+                else nullcontext()
+            ),
         ):
             loop_rt = getattr(self, "loop_runtime", None)
             if loop_rt is None or not loop_rt.step_active:

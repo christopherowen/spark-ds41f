@@ -121,6 +121,75 @@ from vllm.logger import init_logger
 logger = init_logger(__name__)
 
 
+# Experiment-only crossover. Group four complete, single prefill
+# forwards per policy. The runner sends one exact probe then three
+# Sonar requests. No choice depends on prompt contents or scores.
+@dataclass(frozen=True)
+class Screen:
+    name: str
+    wave: bool = False
+    tall: bool = False
+    remote: bool = False
+
+
+_SCREENS = (
+    Screen("native"),
+    Screen("wave", wave=True),
+    Screen("tall", tall=True),
+    Screen("tall-wave", wave=True, tall=True),
+    Screen("tall-wave-remote", wave=True, tall=True, remote=True),
+    Screen("remote", remote=True),
+)
+_SCREEN: ContextVar[tuple[Screen, dict] | None] = ContextVar("screen", default=None)
+_screen_step = 0
+
+
+def screen_step(step):
+    return _SCREENS[(step // 4) % len(_SCREENS)]
+
+
+def screen_policy():
+    current = _SCREEN.get()
+    return current[0] if current is not None else _SCREENS[0]
+
+
+def observed(kind):
+    current = _SCREEN.get()
+    if current is not None:
+        counts = current[1]
+        counts[kind] = counts.get(kind, 0) + 1
+
+
+@contextmanager
+def screen(rows):
+    import time
+    global _screen_step
+    start = time.perf_counter_ns()
+    group = get_tp_group()
+    if group.world_size != 4 or group.cpu_group is None or torch.cuda.is_current_stream_capturing():
+        raise RuntimeError("TP4 crossover requires four eager ranks and a CPU group")
+    step = _screen_step
+    check = torch.tensor([step, -step, rows, -rows], dtype=torch.int64, device="cpu")
+    torch.distributed.all_reduce(check, op=torch.distributed.ReduceOp.MAX, group=group.cpu_group)
+    seen = check.tolist()
+    if seen != [step, -step, rows, -rows]:
+        raise RuntimeError(f"TP4 crossover disagreement at {step=} {rows=}, bounds {seen}")
+    _screen_step += 1
+    arm = screen_step(step)
+    setup = (time.perf_counter_ns() - start) // 1000
+    counts = {}
+    token = _SCREEN.set((arm, counts))
+    try:
+        yield
+    finally:
+        _SCREEN.reset(token)
+        logger.info(
+            "TP4SCREEN step=%d arm=%s rows=%d setup_us=%d s64=%d s128=%d wave=%d remote=%d",
+            step, arm.name, rows, setup, counts.get("s64", 0), counts.get("s128", 0),
+            counts.get("wave", 0), counts.get("remote", 0),
+        )
+
+
 def _prefill_sp_capacity_bytes() -> int:
     """Registered RoCE capacity used as the conservative SP floor; 0 if none."""
     if not model_parallel_is_initialized():
@@ -643,6 +712,35 @@ class SPRows:
         send = torch.empty((world, local, *row_shape), dtype=dtype, device=device)
         parts = torch.empty_like(send)
         slices = max(slices, 1)
+        # Project the two contiguous ranges on either side of the
+        # local rows first. Start their exchange while the owner computes
+        # its own block. The exchange must never read or write that slot.
+        if (
+            slices == 1 and not per_block and world == 4 and local >= 256
+            and screen_policy().remote
+        ):
+            observed("remote")
+            flat = send.view(world * local, *row_shape)
+            lo, hi = self.rank * local, (self.rank + 1) * local
+            if lo:
+                project(0, lo, flat[:lo])
+            if hi < tokens:
+                project(hi, tokens, flat[hi:tokens])
+                columns.zero_(flat[tokens:])
+            main = torch.cuda.current_stream(device)
+            side = _side_stream(device)
+            try:
+                side.wait_stream(main)
+                with torch.cuda.stream(side):
+                    self.exchange_into(send, parts)
+                real_end = min(hi, tokens)
+                project(lo, real_end, parts[self.rank, :real_end-lo])
+                columns.zero_(parts[self.rank, real_end-lo:])
+                if then is not None:
+                    then()
+            finally:
+                main.wait_stream(side)
+            return parts
         if slices == 1 and not per_block:
             flat = send.view(world * local, *row_shape)
             project(0, tokens, flat[:tokens])

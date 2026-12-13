@@ -46,6 +46,9 @@ import os
 
 _COLD = os.getenv("SPARK_COLD_VARIANT", "").split("+")
 _WAVE_ROWS = (2 << 20) // (512 * 2)  # 2 MiB of BF16 in a single TP4 ring slot.
+_STUDY = "study" in _COLD
+if _STUDY:
+    from spark_ds41.model import sp_prefill as _screen
 _TIMING = None
 _PHASE = None
 
@@ -1678,7 +1681,8 @@ def _grouped_fp8_fp4_gemm(
     elif submit_columns:
         # Keep a single 128-column scratch stripe. Lower the loop to
         # the host, retaining both device launches in stream order.
-        assert (N, K, block_M, block_N, topk, stripe_width) == (5120, 576, 64, 128, 1, 128)
+        assert (N, K, block_N, topk, stripe_width) == (5120, 576, 128, 1, 128)
+        assert block_M in (64, 128)
         assert submit_columns in (512, 1280)
 
         @T.prim_func
@@ -2425,7 +2429,7 @@ class MoeExpertsV41Plan:
             self.tall_dispatch = {
                 dtype: MoeDispatchV41Plan(
                     num_experts, topk, 128, hidden, dtype, out_dtype,
-                    min_routes=(1536 if self._joint else 8192) * topk, max_routes=max_routes,
+                    min_routes=(1536 if self._joint or _STUDY else 8192) * topk, max_routes=max_routes,
                     route_output=self._route_output,
                 )
                 for dtype in self.idx_dtypes
@@ -2571,7 +2575,14 @@ class MoeExpertsV41Plan:
                                 _grouped_fp8_fp4_gemm, *args, **kwargs,
                                 stripe_width=width, submit_columns=512, **opts
                             )
-                        if not self._wave or self.max_rows is None or self.max_rows > _WAVE_ROWS:
+                        if _STUDY and self.tall_dispatch:
+                            _, tf, tk = kernels["tall_down"]
+                            for key, columns in (("tall_wave", 512), ("tall_band", 1280)):
+                                kernels[key] = prepare.call(
+                                    _grouped_fp8_fp4_gemm, *tf, **tk,
+                                    stripe_width=width, submit_columns=columns, **opts
+                                )
+                        if _STUDY or not self._wave or self.max_rows is None or self.max_rows > _WAVE_ROWS:
                             kernels["submit_band"] = prepare.call(
                                 _grouped_fp8_fp4_gemm, *args, **kwargs,
                                 stripe_width=width, submit_columns=1280, **opts
@@ -2597,7 +2608,9 @@ class MoeExpertsV41Plan:
         (``rows * topk >= decode_block_M * num_experts``: 1,024 tokens), else
         ``decode_block_M``. Decode steps and their CUDA graphs stay at
         ``decode_block_M``."""
-        if self.tall_dispatch and (rows >= 8192 or (self._joint and 1536 <= rows <= 3072)):
+        if self.tall_dispatch and (rows >= 8192 or (
+            1536 <= rows <= 3072 and (self._joint or (_STUDY and _screen.screen_policy().tall))
+        )):
             return 128
         routes = rows * self.topk
         if routes >= self.prefill_min_routes:
@@ -2775,7 +2788,7 @@ class MoeExpertsV41Plan:
         """
         rows = topk_ids.shape[0]
         if out is None and shared is not None and (
-            self.tile_height(rows) == 64 or (self._joint and 1536 <= rows <= 3072)
+            self.tile_height(rows) == 64 or ((self._joint or _STUDY) and 1536 <= rows <= 3072)
         ):
             width = (128 if self._short_bands and 1536 <= rows <= 3072 else
                      1280 if self._long_bands and rows >= 8192 else 0)
@@ -2792,9 +2805,18 @@ class MoeExpertsV41Plan:
                 # TP4 ring has a 2 MiB limit on the complete send tensor.
                 # 2048 padded BF16 rows of 512 columns fit in one slot.
                 wave = self._wave and width == 128 and rows <= _WAVE_ROWS
+                if _STUDY:
+                    wave = wave and _screen.screen_policy().wave
                 columns = 512 if wave else 1280
                 if width == 128 and self._native:
                     launch = self.submit_wave if wave else self.submit_band
+                    if _STUDY:
+                        height = self.tile_height(rows)
+                        if height == 128:
+                            launch = self.tall_wave if wave else self.tall_band
+                        _screen.observed("s128" if height == 128 else "s64")
+                        if wave:
+                            _screen.observed("wave")
 
                     def submit(first, send):
                         launch(*args, layout["route_pos"], addend, send, first)
