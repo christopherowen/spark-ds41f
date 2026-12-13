@@ -128,6 +128,9 @@ class SinkSampler:
             (max_num_reqs, num_state), dtype=torch.int64, device=device
         )
         self.tries = torch.zeros(max_num_reqs, dtype=torch.int32, device=device)
+        # Normalize string / indexless devices ("cuda") to the allocated tensor's
+        # concrete torch.device so ring device-equality checks never miss.
+        self.device = self.tries.device
         # Rows this rank flagged since startup, per SinkRow.
         self.counts = torch.zeros(len(SinkRow), dtype=torch.int64, device=device)
         self._counts_host = torch.zeros(

@@ -1125,9 +1125,9 @@ def test_warp0_sfb_barriers_redux_and_compact_tall_route_output_bits(intermediat
         coded_scales=True,
         narrow_codes=True,
     ).get_kernel_source()
-    # 1 barrier-init sync + 4 unrolled K-steps * 2 CTA barriers/step = 9 total.
-    assert k5120_src.count("__syncthreads()") == 9
-    assert k5120_src.count("__syncwarp()") == 4
+    # 1 barrier-init sync + 1 prologue sync + 1 loop-body CTA barrier (plus 1 Warp-0 __syncwarp()).
+    assert k5120_src.count("__syncthreads()") == 3
+    assert k5120_src.count("__syncwarp()") == 1
 
     fused_src = grouped_fp8_fp4_gemm(
         16,

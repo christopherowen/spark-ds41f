@@ -262,11 +262,21 @@ def test_grammar_output_sparse_wire_serialization() -> None:
     assert partial_restored.grammar_bitmask.dtype == np.int32
     assert partial_restored.grammar_bitmask.flags.writeable
 
-    # 4. Extra fields (e.g. num_invalid_spec_tokens) survive sparse and dense round-trips.
+    # 4. Extra dataclass fields (e.g. num_invalid_spec_tokens on subclasses / future fields)
+    # survive sparse and dense round-trips even when GrammarOutput uses slots=True.
+    global _ExtendedGrammarOutput
+    from dataclasses import dataclass
+
+    @dataclass
+    class _ExtendedGrammarOutput(GrammarOutput):
+        num_invalid_spec_tokens: dict[str, int] | None = None
+
+    _ExtendedGrammarOutput.__module__ = __name__
+    globals()["_ExtendedGrammarOutput"] = _ExtendedGrammarOutput
+
     invalid = {"req-0": 4, "req-1": 1}
     for mask in (zero_mask, partial_mask, dense_mask):
-        with_extra = GrammarOutput(["req-0", "req-1"], mask)
-        with_extra.num_invalid_spec_tokens = invalid
+        with_extra = _ExtendedGrammarOutput(["req-0", "req-1"], mask, invalid)
         restored, _, _, _ = _pickle_roundtrip(with_extra)
         assert restored.structured_output_request_ids == ["req-0", "req-1"]
         assert np.array_equal(restored.grammar_bitmask, mask)
@@ -274,8 +284,7 @@ def test_grammar_output_sparse_wire_serialization() -> None:
 
     # 5. Non-2D bitmask falls back cleanly without losing fields.
     flat_mask = np.array([1, -1, 7, -1], dtype=np.int32)
-    flat_out = GrammarOutput(req_ids, flat_mask)
-    flat_out.num_invalid_spec_tokens = {"req-0": 2}
+    flat_out = _ExtendedGrammarOutput(req_ids, flat_mask, {"req-0": 2})
     flat_restored, _, _, _ = _pickle_roundtrip(flat_out)
     assert np.array_equal(flat_restored.grammar_bitmask, flat_mask)
     assert getattr(flat_restored, "num_invalid_spec_tokens", None) == {"req-0": 2}
