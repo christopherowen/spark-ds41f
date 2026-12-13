@@ -87,6 +87,9 @@ measurement variation and the runs were not interleaved by boot.
 The WO exchange averaged −1.32% at 32K with a 5.2% interval for
 exchange1. Both warm results were slower than the routed pair.
 Neither experiment clears the 1126 target. Leave both out of release.
+A later [full context comparison](lengths.md) verifies the skipped
+expert tiles. Retain the routing change in the optimized per-layer
+experiment. Reproduce the original controls at the revisions above.
 
 ## Packed attention to WO-A
 
@@ -230,8 +233,8 @@ private text. No external API requests were used.
 
 ## Decision and restoration
 
-Retain the evidence on the experiment branch. No serving changes
-are justified by these trials. The 2K gap is larger than the entire
+Retain the evidence on the experiment branch. These trials alone
+do not qualify a release change. The 2K gap is larger than the entire
 decoder WO and repartition intervals together. In future expert work,
 measure the down projection, combine and exchange together and
 charge all redundant tiles, address generation and synchronization.

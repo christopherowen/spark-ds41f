@@ -12,6 +12,9 @@ The [follow-up measurements](flow.md) cover the causal routing
 mask, decoder exchange, packed attention handoff, rank-by-rank stage
 timing and large BF16 projection tiles. The two-dimensional routed
 expert test is [below](#two-dimensional-expert-output-tiles).
+The [exact-length comparison](lengths.md) covers one prompt token
+through the full context limit. It records why the optimized 2,560-row
+path now skips routed work that its next layer would discard.
 
 ## Recorded rates
 
