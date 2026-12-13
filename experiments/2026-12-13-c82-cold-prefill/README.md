@@ -16,6 +16,13 @@ The [exact-length comparison](lengths.md) covers one prompt token
 through the full context limit. It records why the optimized 2,560-row
 path now skips routed work that its next layer would discard.
 
+[The latest eight boots against 1209](service.md) measure short and
+long expert output exchanges, sparse attention and their interaction.
+The [kernel record](pipeline.md) includes the mixed-height, loopback,
+attention and exact index selection screens. The 1209 reference now
+defines the cold target. Older comparisons below retain the original
+1126 reference for reproducibility.
+
 ## Recorded rates
 
 Values are mean prompt tokens/s for the requested prefill sizes.
