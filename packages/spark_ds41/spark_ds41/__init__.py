@@ -121,7 +121,7 @@ def install_sparse_grammar_output_wire(target_cls: type[Any] | None = None) -> b
         return False
 
     _GRAMMAR_OUTPUT_CLS = cls
-    if getattr(cls, "_spark_sparse_wire_installed", False):
+    if "_spark_sparse_wire_installed" in cls.__dict__:
         return True
 
     fields = dataclasses.fields(cls)
