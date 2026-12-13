@@ -2347,14 +2347,18 @@ class MoeExpertsV41Plan:
         # TP4 weight reuse study. The 64-row path and its coded scale
         # storage remain unchanged for the shorter suffixes of a replay.
         self.tall_dispatch = {}
+        # The short trial reuses the already reachable long TP4 kernels.
+        # It also needs the stripe to use the same height as dispatch.
+        self._joint = False
         if (
             tp4 and "tall" in _COLD and self.narrow_codes and block_N == 128
             and (max_rows is None or max_rows >= 8192)
         ):
+            self._joint = self._short_bands and "joint" in _COLD
             self.tall_dispatch = {
                 dtype: MoeDispatchV41Plan(
                     num_experts, topk, 128, hidden, dtype, out_dtype,
-                    min_routes=8192 * topk, max_routes=max_routes,
+                    min_routes=(1536 if self._joint else 8192) * topk, max_routes=max_routes,
                 )
                 for dtype in self.idx_dtypes
             }
@@ -2484,9 +2488,10 @@ class MoeExpertsV41Plan:
                     fn, *args[:-1], 128, **{**opts, "num_stages": 2, "threads": 256}
                 )
         if (self._short_bands or self._long_bands) and self._has_prefill_tiles():
-            _, args, kwargs = kernels["prefill_down"]
             for width, active in ((128, self._short_bands), (1280, self._long_bands)):
                 if active:
+                    source = "tall_down" if self._joint and width == 128 else "prefill_down"
+                    _, args, kwargs = kernels[source]
                     opts = {"eviction_policy": "evict_first"} if width == 128 else {}
                     kernels[f"stripe_{width}"] = prepare.call(
                         _grouped_fp8_fp4_gemm, *args, **kwargs, stripe_width=width, **opts
@@ -2504,7 +2509,7 @@ class MoeExpertsV41Plan:
         (``rows * topk >= decode_block_M * num_experts``: 1,024 tokens), else
         ``decode_block_M``. Decode steps and their CUDA graphs stay at
         ``decode_block_M``."""
-        if rows >= 8192 and self.tall_dispatch:
+        if self.tall_dispatch and (rows >= 8192 or (self._joint and 1536 <= rows <= 3072)):
             return 128
         routes = rows * self.topk
         if routes >= self.prefill_min_routes:
@@ -2671,11 +2676,17 @@ class MoeExpertsV41Plan:
         unchanged until its last call.
         """
         rows = topk_ids.shape[0]
-        if out is None and shared is not None and self.tile_height(rows) == 64:
+        if out is None and shared is not None and (
+            self.tile_height(rows) == 64 or (self._joint and 1536 <= rows <= 3072)
+        ):
             width = (128 if self._short_bands and 1536 <= rows <= 3072 else
                      1280 if self._long_bands and rows >= 8192 else 0)
             if width:
                 assert expert_to_slot is None and wait_w2 is None
+                if self._joint and not getattr(MoeExpertsV41Plan.run, "_joint_seen", False):
+                    from vllm.logger import init_logger
+                    init_logger(__name__).info("CED joint expert tiles active rows=%d", rows)
+                    MoeExpertsV41Plan.run._joint_seen = True
                 _, layout, args = self.run_routed(
                     x, topk_ids, topk_weights, weights, workspace=workspace, band_width=width
                 )

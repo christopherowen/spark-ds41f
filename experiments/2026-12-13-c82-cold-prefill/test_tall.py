@@ -9,10 +9,18 @@ def plan(cap, width=I, **kw):
 def check():
     for cap in (512, 1535, 1536, 3072, 8191, 8192, 16384, None):
         p = plan(cap)
+        joint = "joint" in moe._COLD and (cap is None or cap >= 8192)
+        assert p._joint == joint
         calls = p.kernels()
         limit = cap or 16384
         assert ("stripe_128" in calls) == (limit >= 1536)
         assert "stripe_1280" not in calls
+        if limit >= 1536:
+            _, args, opts = calls["stripe_128"]
+            assert args[-1] == (128 if joint else 64)
+            assert opts["num_stages"] == (2 if joint else 3)
+            assert opts.get("threads", 128) == (256 if joint else 128)
+            assert opts["eviction_policy"] == "evict_first"
         assert bool(p.tall_dispatch) == (limit >= 8192)
         for op in ("gate_up", "down"):
             name = "tall_" + op
@@ -31,13 +39,14 @@ def check():
                       4096, 8191, 8192, 8193, 13810, 16192, 16384):
                 if n > limit:
                     continue
-                height = 128 if n >= 8192 else 64 if n >= 1536 else 32 if n >= 1024 else 16
+                tall = n >= 8192 or (joint and 1536 <= n <= 3072)
+                height = 128 if tall else 64 if n >= 1536 else 32 if n >= 1024 else 16
                 d = p._dispatch_for(n, dtype)
                 assert p.tile_height(n) == d.block_M == height
                 assert d in p._dispatches() and d.idx_dtype == dtype
                 assert moe.workspace_bytes(p.workspace_specs(n, dtype)) <= size
                 if height >= 64:
-                    prefix = "tall_" if n >= 8192 else "prefill_"
+                    prefix = "tall_" if tall else "prefill_"
                     assert p._kernels_for(n) == (prefix+"gate_up", None, prefix+"down")
                     assert p._is_fused_rows(n)
     for p in (plan(16384, 768), plan(16384, narrow_codes=False),
