@@ -83,3 +83,15 @@ python3 -B "$E/check_scales.py" "$D/scales-$rev.txt"
 With no argument `check_scales.py` checks the saved records and
 table offline. These tests use no GPU time and make no serving calls.
 The [coverage check](coverage.md) describes the dispatch constraints.
+
+### Reproduction check
+
+At c1e21d7a44d the 16 fresh builds matched the stored results.
+The packed-load controls emitted eight TileLang warnings about
+`sfa_row` being read before initialization. With one group per
+thread the experiment read element zero while the producer used
+an unrolled index. At 0898af32c15 the control uses the same index
+domain as its producer. The identical command above, capturing
+stderr as well, gave zero such warnings. All fields in all 16
+compilation records still matched, including the packed controls.
+The serving implementation does not include that packing trial.

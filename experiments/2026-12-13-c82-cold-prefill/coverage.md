@@ -107,3 +107,48 @@ for pair in compact:compact native-wave:tall span:span study:study; do
     python3 -B "$E/check_mounts.py" "$image" --base "$base" --profile "$profile.json" --test "test_$name.py" > "$D/$name-$rev-control.txt" 2>&1
 done
 ```
+
+## Decoder eligibility
+
+Base c1e21d7a44d53118c93ab07b7f74a01b866e24c1, trial
+31f5aabf4752a9dd914998e28457c0e947990f97. Replace the repeated
+length constants in replay eligibility with the model's source
+layers, window and actual partition. At startup check the complete
+1017 decoder and that its replay covers all 20 × 128 rows. The
+pinned text configuration has index sources at 2, 8, 14, 20, 24,
+28, 32 and 36. The last group needs (40 − 36) × 128 = 512 rows.
+The experiment still requires more rows than that to start grouped
+trimming. A smaller final chunk has no rows to drop before that
+last group. The query projection itself can now use any shorter
+suffix supported by the actual sequence partition and extend
+kernel, preserving the auxiliary layers, LoRA and loop exclusions.
+
+For the TP4 two-hop handoff the complete selected suffix must
+reside on rank 3 and split into four unpadded equal shards, each
+divisible by two. The width comes from the actual selected rows.
+This accommodates a shorter suffix when the layout permits it.
+Split ownership and non-divisible shards use the general gather.
+No new replay setting or branch on the original prompt length.
+
+The CPU suite passed all 104 checks. The simulated handoff moves
+actual tensor bytes for ten widths from 8 through 2,560 and four
+different final layouts. The eligibility test checks owners for
+1–16,384 rows. Short contexts, multiple requests, prompt logprobs,
+active loops, full capture, partial prefills, unsupported model
+geometry and recovery retain the general path. These tests cover
+scheduling and mocked tensor transport. The result still requires
+model score checks on the actual ring. The expert sweep above
+also passed again at this revision.
+
+```sh
+M=packages/spark_ds41/spark_ds41
+docker run --rm --pull=never --network none --cpus=2 --memory=8g -v "$PWD/$E:/trial/$E:ro" \
+  -v "$PWD/$M/model:/trial/$M/model:ro" --entrypoint python3 "$image" \
+  -B -m pytest -p no:cacheprovider -q --tb=short "/trial/$E/test_depth.py" "/trial/$E/test_suffix.py"
+```
+
+At 0898af32c15 the test fixture also uses the exact encoder source
+list of the pinned 1017 text configuration. All 104 tests and both
+index sweeps passed again. The earlier saved Sonar tables and exact
+score records through 1,048,575 inputs reproduced offline. No
+additional release measurements or server restarts were made.
