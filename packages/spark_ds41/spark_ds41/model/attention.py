@@ -1964,6 +1964,8 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
                         finish_front()
                     self.forward_mqa(q, kv, positions, output, index_query=index_query)
                 del q, kv, index_query, deferred_q
+        if getattr(self, "_stage_event", None) is not None:
+            self._stage_event("mla")
         return self._o_proj(output, sp_rows=sp_rows)
 
     def _issue_wo_prefetch(self, rows, *, after):
@@ -2460,6 +2462,8 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
             if output is None:
                 output = torch.empty_like(q)
             pad_kw = {"is_padding": pad_mask} if pad_mask is not None else {}
+            if getattr(self, "_stage_event", None) is not None:
+                self._stage_event("front")
             self._attend_split(
                 q, output, positions, swa, main, owner, rows, decode_rows,
                 **pad_kw,
@@ -2525,6 +2529,8 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
             )
         # Keep the borrowed arena, not aliases of the transient query storage.
         retain_cuda_graph_capture_resource(arena)
+        if getattr(self, "_stage_event", None) is not None:
+            self._stage_event("front")
         self._attend(
             mode,
             q,
@@ -2844,7 +2850,10 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
         if (
             tp_size <= 1
             or getattr(self, "is_draft", False)
-            or getattr(self, "is_ced_decoder", False)
+            or (
+                getattr(self, "is_ced_decoder", False)
+                and not (tp_size == 4 and "wo" in os.getenv("SPARK_COLD_VARIANT", "").split("+"))
+            )
         ):
             return ()
         n_groups = getattr(

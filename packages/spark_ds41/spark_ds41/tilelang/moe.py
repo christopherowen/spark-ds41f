@@ -46,6 +46,7 @@ import os
 
 _COLD = os.getenv("SPARK_COLD_VARIANT", "").split("+")
 _TIMING = None
+_PHASE = None
 
 import tilelang
 import tilelang.language as T
@@ -2593,6 +2594,8 @@ class MoeExpertsV41Plan:
             begin, end = torch.cuda.Event(enable_timing=True), torch.cuda.Event(enable_timing=True)
             _TIMING.append((rows, self.tile_height(rows), topk_ids.clone(), begin, end))
             begin.record()
+        if _PHASE is not None:
+            _PHASE("shared")
         dispatch = self._dispatch_for(rows, topk_ids.dtype)
         gate_up_kernel, swiglu_kernel, down_kernel = self._kernels_for(rows)
         specs = self.workspace_specs(rows, topk_ids.dtype)
@@ -2610,6 +2613,8 @@ class MoeExpertsV41Plan:
             if self.slot_map
             else dispatch.dispatch(topk_ids, topk_weights, buffers[:count])
         )
+        if _PHASE is not None:
+            _PHASE("dispatch")
         order, tile_expert = layout["order"], layout["tile_expert"]
         # The gather reads the live rows only; padding rows past them are not read.
         x_words = x.scales.view(torch.uint32)
@@ -2639,7 +2644,11 @@ class MoeExpertsV41Plan:
             swiglu_kernel(h, hq, h_sf, order, layout["layout_weights"], tile_expert)
         if wait_w2 is not None:
             wait_w2()
+        if _PHASE is not None:
+            _PHASE("gate")
         down_kernel(hq, h_words, *_present(down), order, tile_expert, y)
+        if _PHASE is not None:
+            _PHASE("down")
         if _TIMING is not None:
             end.record()
         return dispatch, layout, y

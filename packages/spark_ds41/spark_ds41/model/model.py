@@ -394,6 +394,7 @@ class DeepseekV4DecoderLayer(nn.Module):
                 x.pop(),
                 x.pop(),
             )
+        tick = getattr(self.attn, "_stage_event", None)
         previous_output = x if residual is not None else None
         apply_engram = self.engram is not None and engram_hashes is not None
         if residual is None:
@@ -462,6 +463,8 @@ class DeepseekV4DecoderLayer(nn.Module):
             previous_comb=res_mix if previous_output is not None else None,
             **pre_kwargs,
         )
+        if tick is not None:
+            tick("pre")
         del previous_output, pre_mix
         if ced_indices is not None:
             # Decoder global KV needs every encoder row, but decoder queries,
@@ -509,6 +512,8 @@ class DeepseekV4DecoderLayer(nn.Module):
                     if ced_input_ids is None
                     else ced_input_ids
                 )
+        if tick is not None:
+            tick("global")
         if sp_rows is None:
             with kernels.mxfp8_inputs(x_q):
                 x = self.attn(positions, x, None)
@@ -519,6 +524,8 @@ class DeepseekV4DecoderLayer(nn.Module):
             if sp_rows.unreduced:
                 x = sp_prefill.unreduced_parts(x)
         del x_q
+        if tick is not None:
+            tick("wo")
         if glp is not None:
             glp.steer_attn(layer_idx, x, steer_rows)
         residual, post_mix, res_mix, x, ffn_pre, x_q = self.mhc.post_pre(
@@ -532,6 +539,8 @@ class DeepseekV4DecoderLayer(nn.Module):
             self.ffn_norm.weight,
             attn_pre,
         )
+        if tick is not None:
+            tick("post")
         del attn_pre
         if sp_rows is None:
             with kernels.mxfp8_inputs(x_q):
@@ -545,6 +554,8 @@ class DeepseekV4DecoderLayer(nn.Module):
                     sp_rows, x, x_q, self.ffn, input_ids
                 ) as rows,
             ):
+                if tick is not None:
+                    tick("inputs")
                 del x, x_q
                 x = self.ffn(
                     rows,
@@ -554,6 +565,8 @@ class DeepseekV4DecoderLayer(nn.Module):
             del rows
             if sp_rows.unreduced:
                 x = sp_prefill.unreduced_parts(x)
+        if tick is not None:
+            tick("combine")
         return x, residual, post_mix, res_mix, ffn_pre
 
 
@@ -1403,6 +1416,18 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
             loop_rt = getattr(self, "loop_runtime", None)
             if loop_rt is None or not loop_rt.step_active:
                 timing = "trace" in _COLD and getattr(self, "_ced_narrow", False)
+                detailed = "stages" in _COLD and getattr(self, "_ced_narrow", False)
+                if detailed:
+                    from time import perf_counter_ns
+                    from spark_ds41.tilelang import moe as trace_moe
+                    stamps = []
+                    def stamp(label):
+                        event = torch.cuda.Event(enable_timing=True)
+                        event.record()
+                        stamps.append((idx, label, event, perf_counter_ns()))
+                    idx = -1
+                    stamp("begin")
+                    trace_moe._PHASE = stamp
                 if timing:
                     from spark_ds41.tilelang import moe as trace_moe
                     trace_moe._TIMING = []
@@ -1469,7 +1494,12 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
                         # KV was built by attention. Preserve a whole local window of
                         # outputs at the last layer, plus one window per layer remaining.
                         width = positions.shape[0]
-                        keep = (self.end_layer - idx) * self.config.sliding_window
+                        window = self.config.sliding_window
+                        keep = (self.end_layer - idx) * window
+                        if "live" in _COLD and "line" in _COLD and idx + 1 not in self.aux_hidden_state_layers:
+                            # This layer's KV still uses the entire input. Only
+                            # omit FFN routes that the next repartition drops.
+                            keep = max(window, keep - window)
                         ctx = get_forward_context()
                         ctx._ds41_ced_routing_masks = None
                         if keep < width:
@@ -1542,6 +1572,9 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
                             steer_rows = tail_sp.local_slice(steer_rows)
                         elif retain_partition:
                             steer_rows = sp.local_slice(steer_rows)
+                    if detailed:
+                        layer.attn._stage_event = stamp
+                        stamp("move")
                     carry = [residual, res_mix, post_mix, pre_mix, hidden_states]
                     hidden_states = pre_mix = post_mix = res_mix = residual = None
                     hidden_states, residual, post_mix, res_mix, pre_mix = layer(
@@ -1693,6 +1726,9 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
                                     aux_hidden_state, ced_indices, full_num_tokens
                                 )
                             aux_hidden_states.append(aux_hidden_state)
+                    if detailed:
+                        stamp("tail")
+                        del layer.attn._stage_event
                     if timing:
                         events[idx+1].record()
                     if ced_boundary_event is not None:
@@ -1706,6 +1742,18 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
                             # to hide the remaining host launch latency.
                             with gpu_sync_allowed():
                                 ced_boundary_event.synchronize()
+                if detailed:
+                    trace_moe._PHASE = None
+                    with gpu_sync_allowed():
+                        stamps[-1][2].synchronize()
+                        lines = [[] for _ in range(40)]
+                        for prev, cur in zip(stamps, stamps[1:]):
+                            i, label, event, cpu = cur
+                            gpu_us = prev[2].elapsed_time(event) * 1000
+                            lines[i].append(f"{label}={gpu_us:.2f},{(cpu-prev[3])/1000:.2f}")
+                        for i, line in enumerate(lines):
+                            logger.info("C82STAGE %d %d %d %s", full_num_tokens,
+                                        get_tensor_model_parallel_rank(), i, " ".join(line))
                 if timing:
                     records = trace_moe._TIMING
                     trace_moe._TIMING = None

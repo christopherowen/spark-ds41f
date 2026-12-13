@@ -159,3 +159,31 @@ def test_layer20_candidate_ownership(full):
                 assert shared[old] == source[-n+j]
         if (layer, full) == (24,2560):
             assert missing == 768
+
+
+def test_routed_suffix_is_live_through_the_next_trim():
+    """The following layer consumes the exact same input, including its slack."""
+    import ast
+    from pathlib import Path
+    root = Path(__file__).resolve().parents[2]
+    text = (root / "packages/spark_ds41/spark_ds41/model/model.py").read_text()
+    start = text.index("                        window = self.config.sliding_window\n                        keep = ")
+    body = text[start:text.index("                        ctx = get_forward_context()", start)]
+    from textwrap import dedent
+    from types import SimpleNamespace
+    plan = compile(ast.parse(dedent(body)), "<routed suffix>", "exec")
+    model = SimpleNamespace(config=SimpleNamespace(sliding_window=128),
+                            end_layer=40, aux_hidden_state_layers=(27,35))
+    for variants in [("live","line"),("line",),("live",)]:
+        for i in range(21,40):
+            opt = dict(idx=i, self=model, _COLD=variants)
+            exec(plan, opt)
+            for n in range(513,2561):
+                old = min(n,(40-i)*128)
+                downstream = min(old,max(128, (39-i)*128))
+                used = min(old,opt["keep"])
+                if i+1 in model.aux_hidden_state_layers or len(variants)<2:
+                    assert used == old
+                else:
+                    assert used == downstream
+                assert used >= downstream

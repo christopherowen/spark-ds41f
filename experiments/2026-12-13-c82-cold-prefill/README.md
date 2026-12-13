@@ -528,3 +528,30 @@ was ready in 70.0 s. The controller released the hold at 10:10 UTC.
 All four original revisions and image IDs matched, `/health` returned
 HTTP 200 and `/v1/models` listed stock and Weightless at 1,048,576.
 The same fragmentation advisory remained.
+
+## Two-dimensional expert output tiles
+
+Window c82-pan used revision 0071092de3a and the same isolated GPU
+command as above with `python3 -B -u /trial/panels.py` (pan1), then
+`python3 -B -u /trial/panels.py graph` (pan2). Use the same window
+commands as c82-stripe with 15 minutes. [Samples](panels.json) include
+each of ten alternating event samples in microseconds per variant.
+The two tests used identical routing seeds. All 24 cases passed output
+bit comparison with the original operation and per-route tile coverage.
+Peak PyTorch allocation reached 5,569,112,064 bytes.
+
+Keep dispatch and gate/up intact. Generate fixed-capacity lists of
+64-row tiles on device. For each panel, compute one stripe of the
+listed tiles and combine six slots in order. The test charges for list
+generation, repeated tiles, projection, shared addition and combine.
+It excludes the actual shared projection and TP exchange.
+
+At 16,192 rows and 72 eligible experts the best of six alternatives
+(2048 × 128) increased time by 6.2–9.1% eager and 5.4–6.7% captured.
+The uniform case computes 2,048 tiles instead of 1,553. At 384
+experts even the best (4096 × 128) cost an extra 89.6–95.6%.
+At 2,560 rows the 3072 × 128 case is a single stripe panel, reproducing
+the earlier gain. Reject the large-row change. The controller restored
+1209 on all four nodes in 68.8 s, closed the window at 10:32 UTC and
+verified both public models and HTTP 200 on health. The fragmentation
+advisory persisted on dgx2 and dgx3.
