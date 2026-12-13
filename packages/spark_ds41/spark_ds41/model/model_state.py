@@ -294,6 +294,15 @@ class DeepseekV41ModelState(DefaultModelState):
         pending = self._ced_streaming_prefix_start
         streaming = pending is not None and pending[0] == new_req_data.req_id
         prefix_start = pending[1] if streaming else new_req_data.num_computed_tokens
+        # Only the local, all-group lookup can cross the reconstruction floor.
+        # The new suffix can read the prior window already held in its pages.
+        if (
+            prefix_start > 0 and not streaming and not looped
+            and not getattr(new_req_data, "is_streaming_input", False)
+            and prefix_start > new_req_data.prompt_len - ced.PROMPT_REPLAY.prefix_reserve
+        ):
+            window = int(self.model_config.hf_config.sliding_window)
+            prefix_start = max(0, prefix_start - window)
         self._ced_streaming_prefix_start = None
         self._ced_prefix_start[new_req_data.req_id] = prefix_start
         prefill_ids = new_req_data.prefill_token_ids
