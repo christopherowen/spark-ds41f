@@ -62,9 +62,11 @@ The 95% intervals in [the samples](serving.json) are per boot. With
 only two boots, avoid inferring significance for small differences.
 
 Keep cdf2a54f585 as an experimental result. The cold target remains
-open. For the next measurement isolate attention, communication waits
-and the rest of each decoder layer at 2K. The measured routed interval
-alone leaves too little room for a cache-policy change to close the gap.
+open. The [column-stripe experiment](#reusing-the-expert-output-buffer)
+cut the isolated routed chain's time by 11–19% at 2,560 rows. It
+also showed regressions outside that range. Account separately for
+attention, communication waits and the rest of each decoder layer at
+2K before attributing the remaining gap to expert weight bandwidth.
 
 ## Method
 
@@ -204,10 +206,10 @@ not be added together.
 
 | Requested | Final rows | Encoder ms | Decoder ms | Routed ms inside both | Decoder rows before mask |
 |---:|---:|---:|---:|---:|---:|
-| 2,048 | 2,000 | 228.44 | 199.30 | 139.64 | 28,288 |
+| 2,048 | 2,000 | 228.44 | 199.30 | 139.65 | 28,288 |
 | 4,096 | 3,987 | 408.33 | 221.93 | 183.49 | 30,720 |
 | 32,768 | 15,607 | 1,418.12 | 244.99 | 441.98 | 30,720 |
-| 131,072 | 13,810 | 1,277.50 | 269.84 | 396.29 | 30,720 |
+| 131,072 | 13,810 | 1,277.50 | 269.84 | 396.28 | 30,720 |
 
 At 2K there were 3,877 active expert-layer pairs. A single read of
 three 5,120 by 576 packed four-bit matrices each is 17.15 GB per rank.
@@ -238,11 +240,11 @@ The last two columns count logical bytes per rank. Each route writes
 5,120 BF16 outputs and combine reads them once in slot order. No
 hardware counter distinguishes cache hits from DRAM access here.
 The 32K final chunk has **41.66 GB** of this intermediate traffic per
-rank. Reducing the tile height cannot remove those bytes. The next
-candidate for a kernel test is to produce and combine one stripe of
-hidden columns at a time so that those values can stay in cache.
-It must keep the down projection's BF16 rounding and original FP32
-slot order. Extra reads of the projection inputs and additional
+rank. Reducing the tile height cannot remove those bytes. The
+[follow-up test](#reusing-the-expert-output-buffer) produces and
+combines one stripe of hidden columns at a time so those values can
+stay in cache. It keeps the down projection’s BF16 rounding and
+original FP32 slot order. Extra reads of the projection inputs and additional
 launches count against the saving. Even removing all 8.03 GB at 2K
 would represent only 29.4 ms at 273 GB/s, so this alone is unlikely
 to close the 96 ms short-prompt gap.
@@ -416,9 +418,92 @@ require an exact word in the exact position.
 | 13 | 98831 | 681 | 253 | 3 |
 | 16 | 104367 | 750 | 230 | 26 |
 
+## Reusing the expert output buffer
+
+A second, time-limited, idle-guarded TP4 window used the same
+production controller. Only the test container on the reserved last
+rank ran work. The group stayed at its original 1209 Git revision.
+The commands use the same r21 image and kernel container options as
+the first sweep. Replace the `tiles.py` command with the command in
+the last column.
+
+| Log | Revision | Test | Command |
+|---|---|---|---|
+| str1 | ea4295556de | Width sweep | `python3 -B -u /trial/stripe.py` |
+| str2 | 455a0a04bee | Expert density, captured | `python3 -B -u /trial/stripe.py density` |
+| str3 | 564411fdbd4 | Tile height and eviction, captured | `python3 -B -u /trial/stripe.py tails` |
+| str4 | dd1cd24bc3f | Validation failure before timing | `python3 -B -u /trial/stripe.py eager` |
+| str4b | eec7971e8c9 | Routed chain, eager | `python3 -B -u /trial/stripe.py eager` |
+| str5 | eec7971e8c9 | Routed chain, captured | `python3 -B -u /trial/stripe.py whole` |
+
+The first eager attempt checked 256 against a list limited to the
+128 columns of the earlier density study. It stopped before collecting
+data. The corrected test validates the widths against all supported
+divisors separately from selecting the current sweep.
+
+[Raw timings and medians](stripes.json) use microseconds. The test
+keeps one full weight layout and reuses a contiguous prefix of the
+original scratch tensor. For each output stripe, compute **all** six
+routed down projections, round each output to BF16, add in FP32 slot
+order, fold the shared BF16 row and write the final BF16 columns.
+Only the weight column offset and the intermediate row stride change.
+The experiment never cuts a dot product or changes a scheduler limit.
+For 2,560 fully routed rows the live BF16 intermediate shrinks from
+150 MiB to 3.75 MiB at width 128. This is a working set change. The
+original allocation stays in place. Peak PyTorch allocation reached
+5,570,966,016 bytes across the tests. The test does not measure DRAM
+transactions.
+
+Key `0` is the unmodified wide path. The other keys are
+widths in columns, except in str3 where all alternatives use 128
+columns. Keys 128, 129 and 130 in str3 keep 64-row tiles with default,
+early and late weight eviction, respectively. Keys 32 and 33 use
+32-row subtiles with default and early eviction, and key 16 uses
+16-row subtiles. Subtiles skip empty ranges in the original order.
+The active field is the number of eligible expert IDs. Input rows
+use uniform and skewed routing, plus a separate 1,999-row case with
+masked routes. Captured runs replay only the operation under test.
+Each case alternates kernel order for ten samples and checks the final
+output bits against the unmodified path before and after timing.
+All 121 cases passed those checks.
+
+The first three studies isolate down projection and combine. In str1,
+at 2,560 rows and 96 eligible experts, 128 columns saved 32.3–32.8%.
+With 384 eligible experts at 2,560 the same plan cost 6.6–11.2% in
+str2. The combination of 128 columns and early eviction in str3
+saved 18.7–20.5% at 384 experts. This is an interaction. The previous
+eviction experiment with a full-width intermediate lost time.
+
+The last two runs include dispatch, the fused gate and activation,
+down projection, and combine. The shared input is supplied to the
+combine. Both widths now use early weight eviction. The table shows
+the range of time changes for 128 columns over the tested routing
+patterns at each size. Negative means faster.
+
+| Rows | Eager | Graph replay |
+|---:|---:|---:|
+| 1,536 | −16.3% to −7.0% | −17.2% to −7.2% |
+| 2,000 | −17.3% to −9.1% | −16.7% to +11.2% |
+| 2,560 | −18.6% to −11.1% | −18.4% to −11.6% |
+| 3,072 | −18.1% to −10.7% | −18.3% to −9.8% |
+| 3,987 | −8.6% to +11.9% | −16.9% to −1.2% |
+| 16,192 | +26.8% to +28.1% | +26.7% to +26.9% |
+
+In the captured 2,000-row uniform case with 96 eligible experts, the
+median rose from 4,610.7 to 5,128.9 µs. The individual 128-column
+samples ranged from 4,049.82 to 6,776.93 µs. Keep this regression.
+At 2,560 rows the eager saving ranged from 0.84 to 1.07 ms per
+invocation. The 16,192-row regression rules out blanket substitution.
+
+This test omits the live shared expert calculation, communication,
+and interleaving of per-rank combine output with the exchange. A
+serving implementation must respect the lifetime of those outputs.
+It would need a separate cold and warm comparison with exact replay
+checks. None of the serving results above include this kernel.
+
 ## Restoration
 
-After the last isolated run the controller checked the original sync
+After the first group of tests the controller checked the original sync
 and start plans and restored the four nodes together.
 
 ```sh
@@ -434,3 +519,12 @@ matched the original 1209 revision with running image
 The memory guards were active and the health and models endpoints
 responded. The live check retained its advisory on fragmented weight
 shards on ranks 1 and 2. Weight files were unchanged.
+
+The second window used `python3 scripts/lab.py window open
+--production-config config/cluster.json --minutes 12 --note c82-stripe`
+and the same planned stop and close procedures, without a deployment
+sync. No serving file changed. Its original 1209 service
+was ready in 70.0 s. The controller released the hold at 10:10 UTC.
+All four original revisions and image IDs matched, `/health` returned
+HTTP 200 and `/v1/models` listed stock and Weightless at 1,048,576.
+The same fragmentation advisory remained.
