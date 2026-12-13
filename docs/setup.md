@@ -649,13 +649,25 @@ the branch can drop it.
 
 ## 5. Model
 
-On every node, download the pinned revision of the recipe's model,
-DeepSeek-V4.1-Flash-1017 (476 GiB), into the Hugging Face cache the profile
-mounts:
+Every node needs the pinned revision of the recipe's model,
+DeepSeek-V4.1-Flash-1017 (476 GiB), in the Hugging Face cache the profile
+mounts. Download it once, on one node:
 
 ```sh
 hf download deepseek-ai/DeepSeek-V4.1-Flash-1017 \
   --revision 1bae0e1088993b9b82de08f59de5be5a34e42170
+```
+
+Then copy it from that node to each of the others over the cluster's internal
+network, not from the Hub again. Use the peer's address on a ConnectX-7 link
+([stage 3](#3-fabric-cabling-and-addressing)); a single Spark has no peers and
+skips this:
+
+```sh
+rsync -a --mkpath --info=progress2 \
+  ~/.cache/huggingface/hub/blobs \
+  ~/.cache/huggingface/hub/models--deepseek-ai--DeepSeek-V4.1-Flash-1017 \
+  <peer-address>:.cache/huggingface/hub/
 ```
 
 `bin/spark doctor --live` and `cluster start` check the snapshot on every node:
@@ -666,8 +678,8 @@ here, with the `hf download` command, rather than at the first start.
 
 The profile (`models.v41-flash-1017` in [config/cluster.json](../config/cluster.json))
 mounts the whole hub cache, because recent `hf` versions link a repository's blobs
-into a shared store under `hub/blobs`. To copy the checkpoint between nodes, copy
-both `hub/blobs` and the repository's folder. The original checkpoint
+into a shared store under `hub/blobs`. That is why the copy above takes both
+`hub/blobs` and the repository's folder. The original checkpoint
 (`deepseek-ai/DeepSeek-V4.1-Flash`, revision
 `dba1be0a40aa45a94ad051997016db3960a90277`) still serves with `"model": "v41-flash"`;
 its config, tokenizer and tensor layout are the same, and every weight shard differs.
