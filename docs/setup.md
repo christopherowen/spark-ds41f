@@ -78,7 +78,7 @@ Each node needs:
 | --- | --- | --- | --- | --- |
 | [Host recovery policy](#host-recovery-policy) (watchdog, SSH/Tailscale protection, text console) | recommended | recommended | `scripts/host-recovery check`, `doctor --live` | [remove the drop-ins](#revert-the-host-baseline) |
 | [Headless boot](#headless-boot-the-trade-off) (no desktop, idle services off) | required by `doctor --live` | same | `doctor --live` | `sudo systemctl set-default graphical.target`, re-enable the services |
-| [Kernel mode setting](#kernel-mode-setting) (`nvidia-drm modeset=Y`) | required (TP3); recommended (TP4) | required (TP3); recommended (TP4) | `doctor --live` | reinstall `nvidia-drm-options-modeset0` |
+| [Kernel mode setting](#kernel-mode-setting) (`nvidia-drm modeset=Y`) | required only for a legacy pre-1120 profile; recommended otherwise | same | `doctor --live` | reinstall `nvidia-drm-options-modeset0` |
 | [`vm.watermark_boost_factor=0`](#memory-accounting) | recommended | recommended | — | delete the sysctl file |
 | [NVMe interrupt coalescing off](#nvme-interrupt-coalescing) | optional | optional | `doctor --live` (warn) | unmask the service |
 | [NVMe sleeps only when idle](#nvme-power-states-apst) (APST timeouts 2 s / 60 s) | recommended | recommended | `doctor --live` (warn) | delete the modprobe file |
@@ -476,10 +476,11 @@ launch preflight check both.
 The index can move. The kernel files a re-added address in the next free slot,
 and a slot that running RDMA resources still reference is not free: when a node
 reboots under its neighbours' ranks, their ports facing it come back with the GID
-at index 4 and index 3 empty. NCCL with `NCCL_IB_GID_INDEX` unset and sparknet
-0.5.0 find the GID by address (sparknet in each HCA's cable subnet, which
-`roce_subnets` gives it), so a configuration that pins no slot starts again as
-it is. A configuration that pins one needs the slot back: stop the cluster, then
+at index 4 and index 3 empty. NCCL with `NCCL_IB_GID_INDEX` unset, and sparknet
+0.5.0 and later, find the GID by address (sparknet in each HCA's cable
+subnet, which `roce_subnets` gives it), so a configuration that pins no slot
+starts again as it is. A configuration that pins one needs the slot back:
+stop the cluster, then
 `sudo nmcli connection up <connection>` for each moved port.
 
 Revert: remove (or restore) the netplan file and `sudo netplan apply`.

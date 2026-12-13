@@ -120,11 +120,11 @@ pytest-style summary for the lab's exit verdict.
 
 Tests are split cleanly across two trees without modifying `vllm/tests/` in the seam patch series:
 
-- **`packages/spark_ds41/tests/`**: owned in this repository (`135` files). Covers all GB10
+- **`packages/spark_ds41/tests/`**: owned in this repository (`139` test files). Covers all GB10
   TileLang kernels, `spark_ds41` runtime modules, and every DS4.1/Spark contract carried by the
   nine `vllm` integration seam patches. Merged, rewritten, or retired in lockstep with the code.
 - **Canonical `vllm/tests/`**: owned by `vllm-project/vllm` and never patched locally. Stack and
-  seam-mirror files that run in the serving image are **gated** (`75` files); individual assertions
+  seam-mirror files that run in the serving image are **gated** (`74` files); individual assertions
   where DS4.1 intentionally diverges from upstream's generic contract are listed in `deselect` with
   their reason; upstream files for unserved models or absent test-only dependencies are **excluded**
   with their reason.

@@ -64,9 +64,9 @@ For each node:
 - `roce_subnets` records the IPv4 `/24` network for each local HCA. Each
   cable/stripe has its own subnet, present at exactly its two endpoints.
   Two PCIe-root interfaces on one cable use two separate subnets.
-- No GID slot is needed. NCCL with `NCCL_IB_GID_INDEX` unset and sparknet
-  0.5.0 take each HCA's one IPv4 RoCE v2 GID in its `roce_subnets` network,
-  wherever the kernel filed it (`cluster start` renders the subnets as
+- No GID slot is needed. NCCL with `NCCL_IB_GID_INDEX` unset, and sparknet
+  0.5.0 and later, take each HCA's one IPv4 RoCE v2 GID in its `roce_subnets`
+  network, wherever the kernel filed it (`cluster start` renders the subnets as
   `SPARKNET_ROCE_SUBNETS`). A configuration that pins a slot may move one
   node's slot with `roce_gid_index`; elsewhere the field is refused.
 
