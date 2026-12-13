@@ -2825,18 +2825,19 @@ class MoeExpertsV41Plan:
                 addend = shared() if callable(shared) else shared
                 columns = 512 if wave else 1280
                 if width == 128 and self._native:
-                    launch = self.submit_wave if wave else self.submit_band
-                    if _STUDY:
-                        height = self.tile_height(rows)
-                        if height == 128:
+                    if _STUDY and self.tile_height(rows) == 128:
+                        if wave and stripe != 128:
+                            launch = getattr(self, f"tall_wave_{stripe}")
+                        else:
                             launch = self.tall_wave if wave else self.tall_band
-                            if _SPAN and wave:
-                                if stripe != 128:
-                                    launch = getattr(self, f"tall_wave_{stripe}")
-                                _screen.observed(f"c{stripe}")
-                        _screen.observed("s128" if height == 128 else "s64")
+                    else:
+                        launch = self.submit_wave if wave else self.submit_band
+                    if _STUDY:
+                        _screen.observed("s128" if self.tile_height(rows) == 128 else "s64")
                         if wave:
                             _screen.observed("wave")
+                            if _SPAN:
+                                _screen.observed(f"c{stripe}")
 
                     def submit(first, send):
                         launch(*args, layout["route_pos"], addend, send, first)
