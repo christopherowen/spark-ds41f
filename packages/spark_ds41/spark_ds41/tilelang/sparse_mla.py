@@ -66,6 +66,7 @@ entries, instead of the 64x64 SM90 tiles in
 ``examples/deepseek_v4/sparse_attn_fwd_sm90.py``.
 """
 
+import os
 from types import SimpleNamespace
 
 import tilelang
@@ -139,6 +140,7 @@ def sparse_mla_fwd_v41(
     threads: int = 256,
     segment_chunks: int = SEGMENT_CHUNKS,
     skip_inactive: bool = True,
+    lookahead: bool = False,
 ):
     """Build one schedule of the sparse MLA kernel.
 
@@ -206,9 +208,13 @@ def sparse_mla_fwd_v41(
     idx_rows = swa_rows * SWA_RECORD_BYTES // IDX_RECORD_BYTES
     # Q, the dequantized KV block and P in BF16, the raw record staging rows,
     # the slots, and reduction scratch.
+    pipeline = (
+        lookahead and schedule == "extend" and heads == block_H == 16 and BI == 32
+        and threads == 128 and G == 4 and swa_width == 128 and idx_width == 512
+    )
     smem_bytes = (
         2 * (block_H * D + BI * D + block_H * BI)
-        + swa_rows * SWA_RECORD_BYTES
+        + (2 if pipeline else 1) * swa_rows * SWA_RECORD_BYTES
         + 4 * slot_count
         + 2048
     )
@@ -531,6 +537,26 @@ def sparse_mla_fwd_v41(
         T.gemm(P_shared, KV_shared, acc_g, policy=T.GemmWarpPolicy.FullRow)
 
     @T.macro
+    def advance_pair_tile(
+        chunk, active_end, SwaRecords, IdxRecords, slots, copy_slot,
+        raw, swa_fp8, idx, idx_fp8, idx_fp4,
+        Q_shared, KV_shared, P_shared, acc_s, acc_g, m_g, l_g, m_prev, alpha, row_sum,
+    ):
+        # The second raw buffer still has a copy in flight except at the tail.
+        if chunk + 1 < active_end:
+            T.ptx_wait_group(1)
+        else:
+            T.ptx_wait_group(0)
+        T.sync_threads()
+        dequant_chunk(chunk, raw, swa_fp8, idx_fp8, idx_fp4, KV_shared)
+        T.sync_threads()
+        if chunk + 2 < active_end:
+            stage_chunk(SwaRecords, IdxRecords, chunk + 2, slots, (chunk + 2) * BI,
+                        raw, idx, copy_slot)
+        chunk_update(Q_shared, KV_shared, slots, chunk * BI, P_shared, acc_s, acc_g,
+                     m_g, l_g, m_prev, alpha, row_sum)
+
+    @T.macro
     def clear_segment(acc_g, m_g, l_g):
         T.fill(acc_g, 0)
         T.fill(l_g, 0)
@@ -657,48 +683,74 @@ def sparse_mla_fwd_v41(
                 else:
                     active_segs = segments
                     active_end = chunks
+                if pipeline:
+                    next_swa = T.alloc_shared([swa_rows, SWA_RECORD_BYTES], T.uint8)
+                    next_swa_fp8 = T.view(next_swa, dtype=T.float8_e4m3fn)
+                    next_idx = T.view(next_swa, [idx_rows, IDX_RECORD_BYTES], T.uint8)
+                    next_idx_fp8 = T.view(
+                        next_swa, [idx_rows, IDX_RECORD_BYTES], T.float8_e4m3fn
+                    )
+                    next_idx_fp4 = T.view(
+                        next_swa, [idx_rows, IDX_RECORD_BYTES * 2], T.float4_e2m1fn
+                    )
+                    stage_chunk(SwaRecords, IdxRecords, 1, slots, BI, next_swa, next_idx, copy_slot)
                 for seg in T.serial(active_segs):
                     clear_segment(acc_g, m_g, l_g)
-                    for c in T.serial(G):
-                        chunk = seg * G + c
-                        if chunk < chunks:
-                            T.ptx_wait_group(0)
-                            T.sync_threads()
-                            dequant_chunk(
-                                chunk,
-                                staged_swa,
-                                staged_swa_fp8,
-                                staged_idx_fp8,
-                                staged_idx_fp4,
-                                KV_shared,
+                    if pipeline:
+                        # Two raw buffers, one dequantized KV tile. Every active segment
+                        # is complete, including masked positions in its final chunk.
+                        for pair in T.serial(G // 2):
+                            advance_pair_tile(
+                                seg * G + pair * 2, active_end, SwaRecords, IdxRecords, slots, copy_slot,
+                                staged_swa, staged_swa_fp8, staged_idx, staged_idx_fp8, staged_idx_fp4,
+                                Q_shared, KV_shared, P_shared, acc_s, acc_g, m_g, l_g, m_prev, alpha, row_sum,
                             )
-                            T.sync_threads()
-                            # The next chunk's records load while this chunk computes.
-                            if chunk + 1 < active_end:
-                                stage_chunk(
-                                    SwaRecords,
-                                    IdxRecords,
-                                    chunk + 1,
-                                    slots,
-                                    (chunk + 1) * BI,
+                            advance_pair_tile(
+                                seg * G + pair * 2 + 1, active_end, SwaRecords, IdxRecords, slots, copy_slot,
+                                next_swa, next_swa_fp8, next_idx, next_idx_fp8, next_idx_fp4,
+                                Q_shared, KV_shared, P_shared, acc_s, acc_g, m_g, l_g, m_prev, alpha, row_sum,
+                            )
+                    else:
+                        for c in T.serial(G):
+                            chunk = seg * G + c
+                            if chunk < chunks:
+                                T.ptx_wait_group(0)
+                                T.sync_threads()
+                                dequant_chunk(
+                                    chunk,
                                     staged_swa,
-                                    staged_idx,
-                                    copy_slot,
+                                    staged_swa_fp8,
+                                    staged_idx_fp8,
+                                    staged_idx_fp4,
+                                    KV_shared,
                                 )
-                            chunk_update(
-                                Q_shared,
-                                KV_shared,
-                                slots,
-                                chunk * BI,
-                                P_shared,
-                                acc_s,
-                                acc_g,
-                                m_g,
-                                l_g,
-                                m_prev,
-                                alpha,
-                                row_sum,
-                            )
+                                T.sync_threads()
+                                # The next chunk's records load while this chunk computes.
+                                if chunk + 1 < active_end:
+                                    stage_chunk(
+                                        SwaRecords,
+                                        IdxRecords,
+                                        chunk + 1,
+                                        slots,
+                                        (chunk + 1) * BI,
+                                        staged_swa,
+                                        staged_idx,
+                                        copy_slot,
+                                    )
+                                chunk_update(
+                                    Q_shared,
+                                    KV_shared,
+                                    slots,
+                                    chunk * BI,
+                                    P_shared,
+                                    acc_s,
+                                    acc_g,
+                                    m_g,
+                                    l_g,
+                                    m_prev,
+                                    alpha,
+                                    row_sum,
+                                )
                     # Fold the segment into the running state, as the decode merge does,
                     # in the form no constant can change (see FOLD below).
                     for h in T.Parallel(block_H):
@@ -1218,6 +1270,7 @@ class SparseMlaV41Plan:
                 sparse_mla_fwd_v41,
                 *shape,
                 "extend",
+                lookahead="ahead" in os.getenv("SPARK_COLD_VARIANT", "").split("+"),
                 block_H=block_H,
                 threads=threads,
                 **config,

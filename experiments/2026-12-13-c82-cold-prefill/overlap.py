@@ -85,14 +85,19 @@ def run(native=False):
     src = Path(mla.ref.__file__).read_text()
     with tempfile.TemporaryDirectory() as folder:
         mods = {"base": mla.ref}
-        for name in (("two", "ahead") if native else ("two", "ahead", "pair")):
-            mods[name] = mla.variant(Path(folder), name, specialize(src, name))
+        installed = "lookahead: bool" in src
+        if installed:
+            mods["ahead"] = mla.ref
+        else:
+            for name in (("two", "ahead") if native else ("two", "ahead", "pair")):
+                mods[name] = mla.variant(Path(folder), name, specialize(src, name))
         for page in (128, 256):
             kernels = {}
             for name, mod in mods.items():
                 try:
                     kernels[name] = mod.sparse_mla_fwd_v41(
-                        16, 128, 512, page, "extend", swa_page_size=128, block_H=16, threads=128)
+                        16, 128, 512, page, "extend", swa_page_size=128, block_H=16, threads=128,
+                        **({"lookahead": name == "ahead"} if installed else {}))
                 except Exception as exc:
                     print("compile-failed", page, name, type(exc).__name__, str(exc)[-640:])
                     if name == "base":
@@ -109,6 +114,9 @@ def run(native=False):
                          for e in (2048, 4096, 8192, 16384, 32768, 65536, 131072, 262144, 524288)]
                 if page == 256:
                     cases.append((16192, 1048576, False, False))
+            if installed and native:
+                cases.extend([(128, 512, True, True), (1024, 4096, True, True),
+                              (2000, 2048, True, False), (512, 262144, False, True)])
             for n, extent, partial, holes in cases:
                 args = mla.case(n, extent, page, partial, holes)
                 out = {k: torch.empty_like(args[0]) for k in kernels}
