@@ -40,9 +40,10 @@ exact outputs. A CLI tolerance pass alone cannot establish that.
 
 The target's pinned Sonar client is d430736ed3af6821bf131b711add441b155a8d68.
 Both use filler, seed 0, three repetitions, one request at a time and
-a 32,768-token prefix test. Their actual token counts at the four
-nominal sizes are 2,001 / 31,797 / 63,583 / 127,152 for 1209 and
-2,000 / 31,798 / 63,584 / 127,154 here. Use the recorded prompt
+a 32,768-token prefix test. The first samples at the four
+nominal sizes used 2,001 / 31,797 / 63,583 / 127,152 tokens for 1209
+and 2,000 / 31,798 / 63,584 / 127,154 here. Individual repetitions
+differ by up to two tokens. See [all per-request lengths](joint.md#prompt-lengths-and-observed-latency). Use the recorded prompt
 tokens/s. The additional exact-length series uses token IDs and server
 counters, so compare those timings only with the earlier exact series.
 No released image was rerun for comparison. The previous replay value

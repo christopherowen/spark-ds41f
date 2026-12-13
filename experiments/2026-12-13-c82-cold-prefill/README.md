@@ -29,6 +29,11 @@ Both clear the recorded 64K and 128K targets. The mean is still
 0.28% below 1209 at 32K and 14.09% below at 2K. The separate 2K
 kernel comparison covers both changes in one layer.
 
+[Two more boots at 2K](joint.md) put the larger tile inside the
+short-column exchange. The median fell by 2.4 ms and the mean rose
+by 6.38 ms. See [the actual prompt lengths](joint.md#prompt-lengths-and-observed-latency)
+for all twelve boots and the 1209 reference.
+
 ## Recorded rates
 
 Values are mean prompt tokens/s for the requested prefill sizes.
