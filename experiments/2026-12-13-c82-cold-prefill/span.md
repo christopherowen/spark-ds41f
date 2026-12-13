@@ -196,3 +196,13 @@ python3 -B "$E/check_mounts.py" "$image" --base "$base"
 python3 -B "$E/check_screen.py"
 python3 -B "$E/check_screen.py" --span
 ~~~
+
+At 4544ade76cf the negative test stopped before Docker and named
+both missing columns mounts. The corrected file list passed all 192
+cases. Both 2K tables and the prior full-range evidence reproduced
+from saved data on CPU. `bin/spark doctor` and `git diff --check`
+passed. `bin/spark build check` and
+`bin/spark --cluster-config "$E/span.json" build check` reported
+unprepared build directories in the separate checkout. The trial
+used the pinned existing image and read-only mounts. No upstream
+source, patch series or image was rebuilt.

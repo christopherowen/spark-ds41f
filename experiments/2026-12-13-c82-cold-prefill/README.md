@@ -83,6 +83,21 @@ model accuracy. The reference uses the 1209 replay policy.
 The [single-boot comparison](screen.md) tests the two expert tile
 heights and send widths plus attention exchange scheduling.
 
+Before taking the group, check the exact overlay against the same
+local image on a separate DGX checkout. The [mount check](check_mounts.py)
+resolves inherited mounts, checks both installation paths for each
+package file changed since the trial base, and runs its CPU test with
+the actual source overlays. Set `base` to the published parent of
+the changes under test. Choose the matching profile and test. For
+the [tile and copy study](span.md) use the following command.
+
+```sh
+E=experiments/2026-12-13-c82-cold-prefill
+image=sha256:38245335b0ba298aec5324a56dca88a0df269ec25e59bc5ad3da206f8016436a
+base=9b7c348ffdf2d91a83309650e3da1ad81522028e
+python3 -B "$E/check_mounts.py" "$image" --base "$base" --profile span.json --test test_span.py
+```
+
 Use one reserved window for a queue of prepared changes. Stage the
 published revision once when profiles share a revision. Keep a single
 unchanged service running for all checks of that profile. A change to
@@ -93,7 +108,9 @@ manifest for every comparison.
 Screen compatible paths together on one boot. Follow the [reservation, idle and
 plan checks](service.md#reproduce-the-four-node-measurements) and
 run from the head with the selected profile, unique label and active
-`c82-span` window ID. Send the exact probe first with the pinned client. Keep all samples
+`c82-span` window ID. For the tile and copy study, use the matching
+`c82-columns` reservation with `--columns-2k` instead.
+Send the exact probe first with the pinned client. Keep all samples
 and inspect a comparison failure before continuing.
 
 ```sh
