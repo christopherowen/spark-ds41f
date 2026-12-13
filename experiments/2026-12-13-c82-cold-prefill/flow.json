@@ -1,0 +1,788 @@
+{
+  "routed1": {
+    "commit": "8075d44ac9e8be3628d301aa8d5276fddfe7cbfb",
+    "quality": 5,
+    "profile": "experiments/2026-12-13-c82-cold-prefill/live.json",
+    "samples": {
+      "2048": [
+        [
+          2001,
+          0.4335
+        ],
+        [
+          2001,
+          0.4318
+        ],
+        [
+          2000,
+          0.4306
+        ]
+      ],
+      "32768": [
+        [
+          31798,
+          3.1738
+        ],
+        [
+          31798,
+          3.1631
+        ],
+        [
+          31798,
+          3.1736
+        ]
+      ]
+    },
+    "prefill": {
+      "2048": 4631.563,
+      "32768": 10030.412
+    },
+    "ci95_pct": {
+      "2048": 0.78,
+      "32768": 0.48
+    },
+    "prefix": {
+      "cold_ttft_s": 3.211,
+      "warm_ttft_s": 0.144,
+      "warm_hit_rate": 0.998
+    },
+    "prefix_samples": [
+      {
+        "cold_ttft_s": 3.2203,
+        "warm_ttft_s": [
+          0.1459,
+          0.1451
+        ],
+        "warm_hit_rate": 0.9983,
+        "ok": true
+      },
+      {
+        "cold_ttft_s": 3.1721,
+        "warm_ttft_s": [
+          0.1468,
+          0.143
+        ],
+        "warm_hit_rate": 0.9983,
+        "ok": true
+      },
+      {
+        "cold_ttft_s": 3.2404,
+        "warm_ttft_s": [
+          0.1417,
+          0.1442
+        ],
+        "warm_hit_rate": 0.9983,
+        "ok": true
+      }
+    ],
+    "min_gib": 15.31,
+    "swap": 0,
+    "slowdown": 0,
+    "discarded": 0,
+    "start": "20261213T104113Z",
+    "end": "20261213T104231Z",
+    "regressions": [
+      "FAIL: regression: 2048 tokens prefill tok/s -21.9%"
+    ],
+    "exact": "advanced hits 18 errors 0"
+  },
+  "routed2": {
+    "commit": "8075d44ac9e8be3628d301aa8d5276fddfe7cbfb",
+    "quality": 5,
+    "profile": "experiments/2026-12-13-c82-cold-prefill/live.json",
+    "samples": {
+      "2048": [
+        [
+          2001,
+          0.428
+        ],
+        [
+          2001,
+          0.4291
+        ],
+        [
+          2000,
+          0.4271
+        ]
+      ],
+      "32768": [
+        [
+          31798,
+          3.1759
+        ],
+        [
+          31798,
+          3.1665
+        ],
+        [
+          31798,
+          3.1644
+        ]
+      ]
+    },
+    "prefill": {
+      "2048": 4673.742,
+      "32768": 10034.316
+    },
+    "ci95_pct": {
+      "2048": 0.52,
+      "32768": 0.48
+    },
+    "prefix": {
+      "cold_ttft_s": 3.181,
+      "warm_ttft_s": 0.144,
+      "warm_hit_rate": 0.998
+    },
+    "prefix_samples": [
+      {
+        "cold_ttft_s": 3.1688,
+        "warm_ttft_s": [
+          0.1456,
+          0.1446
+        ],
+        "warm_hit_rate": 0.9983,
+        "ok": true
+      },
+      {
+        "cold_ttft_s": 3.1911,
+        "warm_ttft_s": [
+          0.1451,
+          0.1444
+        ],
+        "warm_hit_rate": 0.9983,
+        "ok": true
+      },
+      {
+        "cold_ttft_s": 3.183,
+        "warm_ttft_s": [
+          0.1437,
+          0.1424
+        ],
+        "warm_hit_rate": 0.9983,
+        "ok": true
+      }
+    ],
+    "min_gib": 15.33,
+    "swap": 0,
+    "slowdown": 0,
+    "discarded": 0,
+    "start": "20261213T104612Z",
+    "end": "20261213T104729Z",
+    "regressions": [
+      "FAIL: regression: 2048 tokens prefill tok/s -21.2%"
+    ]
+  },
+  "exchange1": {
+    "commit": "8075d44ac9e8be3628d301aa8d5276fddfe7cbfb",
+    "quality": 5,
+    "profile": "experiments/2026-12-13-c82-cold-prefill/wo.json",
+    "samples": {
+      "2048": [
+        [
+          2001,
+          0.4312
+        ],
+        [
+          2001,
+          0.4296
+        ],
+        [
+          2000,
+          0.4302
+        ]
+      ],
+      "32768": [
+        [
+          31798,
+          3.3038
+        ],
+        [
+          31798,
+          3.1845
+        ],
+        [
+          31798,
+          3.2982
+        ]
+      ]
+    },
+    "prefill": {
+      "2048": 4649.12,
+      "32768": 9750.311
+    },
+    "ci95_pct": {
+      "2048": 0.46,
+      "32768": 5.19
+    },
+    "prefix": {
+      "cold_ttft_s": 3.192,
+      "warm_ttft_s": 0.151,
+      "warm_hit_rate": 0.998
+    },
+    "prefix_samples": [
+      {
+        "cold_ttft_s": 3.181,
+        "warm_ttft_s": [
+          0.1515,
+          0.1516
+        ],
+        "warm_hit_rate": 0.9983,
+        "ok": true
+      },
+      {
+        "cold_ttft_s": 3.195,
+        "warm_ttft_s": [
+          0.1523,
+          0.1513
+        ],
+        "warm_hit_rate": 0.9983,
+        "ok": true
+      },
+      {
+        "cold_ttft_s": 3.2014,
+        "warm_ttft_s": [
+          0.15,
+          0.1498
+        ],
+        "warm_hit_rate": 0.9983,
+        "ok": true
+      }
+    ],
+    "min_gib": 14.64,
+    "swap": 0,
+    "slowdown": 0,
+    "discarded": 0,
+    "start": "20261213T105015Z",
+    "end": "20261213T105133Z",
+    "regressions": [
+      "FAIL: regression: 2048 tokens prefill tok/s -21.6%"
+    ],
+    "exact": "advanced hits 18 errors 0"
+  },
+  "exchange2": {
+    "commit": "8075d44ac9e8be3628d301aa8d5276fddfe7cbfb",
+    "quality": 5,
+    "profile": "experiments/2026-12-13-c82-cold-prefill/wo.json",
+    "samples": {
+      "2048": [
+        [
+          2001,
+          0.4317
+        ],
+        [
+          2001,
+          0.4316
+        ],
+        [
+          2000,
+          0.4324
+        ]
+      ],
+      "32768": [
+        [
+          31798,
+          3.1872
+        ],
+        [
+          31798,
+          3.2145
+        ],
+        [
+          31798,
+          3.1976
+        ]
+      ]
+    },
+    "prefill": {
+      "2048": 4632.249,
+      "32768": 9937.722
+    },
+    "ci95_pct": {
+      "2048": 0.32,
+      "32768": 1.07
+    },
+    "prefix": {
+      "cold_ttft_s": 3.209,
+      "warm_ttft_s": 0.152,
+      "warm_hit_rate": 0.998
+    },
+    "prefix_samples": [
+      {
+        "cold_ttft_s": 3.2245,
+        "warm_ttft_s": [
+          0.1529,
+          0.151
+        ],
+        "warm_hit_rate": 0.9983,
+        "ok": true
+      },
+      {
+        "cold_ttft_s": 3.2042,
+        "warm_ttft_s": [
+          0.1531,
+          0.1522
+        ],
+        "warm_hit_rate": 0.9983,
+        "ok": true
+      },
+      {
+        "cold_ttft_s": 3.1979,
+        "warm_ttft_s": [
+          0.1508,
+          0.1495
+        ],
+        "warm_hit_rate": 0.9983,
+        "ok": true
+      }
+    ],
+    "min_gib": 14.8,
+    "swap": 0,
+    "slowdown": 0,
+    "discarded": 0,
+    "start": "20261213T105454Z",
+    "end": "20261213T105617Z",
+    "regressions": [
+      "FAIL: regression: 2048 tokens prefill tok/s -21.9%"
+    ]
+  },
+  "parts1": {
+    "commit": "8075d44ac9e8be3628d301aa8d5276fddfe7cbfb",
+    "quality": null,
+    "profile": "experiments/2026-12-13-c82-cold-prefill/stages.json",
+    "samples": {
+      "2048": [
+        [
+          2000,
+          0.4299
+        ]
+      ],
+      "4096": [
+        [
+          3987,
+          0.633
+        ]
+      ],
+      "32768": [
+        [
+          31799,
+          3.1933
+        ]
+      ],
+      "131072": [
+        [
+          127154,
+          12.1552
+        ]
+      ]
+    },
+    "prefill": {
+      "2048": 4652.245,
+      "4096": 6298.578,
+      "32768": 9958.037,
+      "131072": 10460.873
+    },
+    "ci95_pct": {
+      "2048": null,
+      "4096": null,
+      "32768": null,
+      "131072": null
+    },
+    "prefix": {},
+    "prefix_samples": [],
+    "min_gib": 15.46,
+    "swap": 0,
+    "slowdown": 0,
+    "discarded": 0,
+    "start": "20261213T110107Z",
+    "end": "20261213T110153Z",
+    "regressions": [
+      "FAIL: regression: 2048 tokens prefill tok/s -21.5%"
+    ]
+  },
+  "parts2": {
+    "commit": "8075d44ac9e8be3628d301aa8d5276fddfe7cbfb",
+    "quality": null,
+    "profile": "experiments/2026-12-13-c82-cold-prefill/stages.json",
+    "samples": {
+      "2048": [
+        [
+          2000,
+          0.4287
+        ]
+      ],
+      "4096": [
+        [
+          3987,
+          0.6385
+        ]
+      ],
+      "32768": [
+        [
+          31799,
+          3.1727
+        ]
+      ],
+      "131072": [
+        [
+          127154,
+          12.1099
+        ]
+      ]
+    },
+    "prefill": {
+      "2048": 4665.267,
+      "4096": 6244.323,
+      "32768": 10022.694,
+      "131072": 10500.004
+    },
+    "ci95_pct": {
+      "2048": null,
+      "4096": null,
+      "32768": null,
+      "131072": null
+    },
+    "prefix": {},
+    "prefix_samples": [],
+    "min_gib": 15.38,
+    "swap": 0,
+    "slowdown": 0,
+    "discarded": 0,
+    "start": "20261213T110453Z",
+    "end": "20261213T110540Z",
+    "regressions": [
+      "FAIL: regression: 2048 tokens prefill tok/s -21.3%"
+    ]
+  },
+  "bfproj1": {
+    "commit": "49cbb59afa4e07f76f15b257929360cafe8ddafd",
+    "quality": 5,
+    "profile": "experiments/2026-12-13-c82-cold-prefill/wo128.json",
+    "samples": {
+      "2048": [
+        [
+          2000,
+          0.4414
+        ],
+        [
+          2000,
+          0.4351
+        ],
+        [
+          2000,
+          0.4385
+        ]
+      ],
+      "32768": [
+        [
+          31798,
+          3.1822
+        ],
+        [
+          31799,
+          3.1705
+        ],
+        [
+          31797,
+          3.1826
+        ]
+      ],
+      "65536": [
+        [
+          63584,
+          6.1212
+        ],
+        [
+          63583,
+          6.1315
+        ],
+        [
+          63583,
+          6.1949
+        ]
+      ],
+      "131072": [
+        [
+          127154,
+          12.2038
+        ],
+        [
+          127154,
+          12.104
+        ],
+        [
+          127154,
+          12.1323
+        ]
+      ]
+    },
+    "prefill": {
+      "2048": 4562.895,
+      "32768": 10004.331,
+      "65536": 10340.388,
+      "131072": 10468.318
+    },
+    "ci95_pct": {
+      "2048": 1.79,
+      "32768": 0.54,
+      "65536": 1.61,
+      "131072": 1.05
+    },
+    "prefix": {
+      "cold_ttft_s": 3.208,
+      "warm_ttft_s": 0.151,
+      "warm_hit_rate": 0.998
+    },
+    "prefix_samples": [
+      {
+        "cold_ttft_s": 3.2293,
+        "warm_ttft_s": [
+          0.1505,
+          0.1502
+        ],
+        "warm_hit_rate": 0.9983,
+        "ok": true
+      },
+      {
+        "cold_ttft_s": 3.2023,
+        "warm_ttft_s": [
+          0.1571,
+          0.1488
+        ],
+        "warm_hit_rate": 0.9983,
+        "ok": true
+      },
+      {
+        "cold_ttft_s": 3.1933,
+        "warm_ttft_s": [
+          0.1516,
+          0.1504
+        ],
+        "warm_hit_rate": 0.9983,
+        "ok": true
+      }
+    ],
+    "min_gib": 15.19,
+    "swap": 0,
+    "slowdown": 0,
+    "discarded": 0,
+    "start": "20261213T110940Z",
+    "end": "20261213T111250Z",
+    "regressions": [
+      "FAIL: regression: 2048 tokens prefill tok/s -23.0%"
+    ],
+    "exact": "advanced hits 18 errors 0"
+  },
+  "bfproj2": {
+    "commit": "49cbb59afa4e07f76f15b257929360cafe8ddafd",
+    "quality": 5,
+    "profile": "experiments/2026-12-13-c82-cold-prefill/wo128.json",
+    "samples": {
+      "2048": [
+        [
+          2000,
+          0.4327
+        ],
+        [
+          2000,
+          0.4325
+        ],
+        [
+          2000,
+          0.4328
+        ]
+      ],
+      "32768": [
+        [
+          31798,
+          3.1929
+        ],
+        [
+          31799,
+          3.1673
+        ],
+        [
+          31797,
+          3.1898
+        ]
+      ],
+      "65536": [
+        [
+          63584,
+          6.1177
+        ],
+        [
+          63583,
+          6.1878
+        ],
+        [
+          63583,
+          6.1203
+        ]
+      ],
+      "131072": [
+        [
+          127154,
+          12.2473
+        ],
+        [
+          127154,
+          12.2217
+        ],
+        [
+          127154,
+          12.1175
+        ]
+      ]
+    },
+    "prefill": {
+      "2048": 4622.497,
+      "32768": 9989.03,
+      "65536": 10352.62,
+      "131072": 10426.526
+    },
+    "ci95_pct": {
+      "2048": 0.09,
+      "32768": 1.1,
+      "65536": 1.6,
+      "131072": 1.4
+    },
+    "prefix": {
+      "cold_ttft_s": 3.221,
+      "warm_ttft_s": 0.151,
+      "warm_hit_rate": 0.998
+    },
+    "prefix_samples": [
+      {
+        "cold_ttft_s": 3.1805,
+        "warm_ttft_s": [
+          0.1527,
+          0.1507
+        ],
+        "warm_hit_rate": 0.9983,
+        "ok": true
+      },
+      {
+        "cold_ttft_s": 3.198,
+        "warm_ttft_s": [
+          0.1518,
+          0.149
+        ],
+        "warm_hit_rate": 0.9983,
+        "ok": true
+      },
+      {
+        "cold_ttft_s": 3.2847,
+        "warm_ttft_s": [
+          0.1534,
+          0.1504
+        ],
+        "warm_hit_rate": 0.9983,
+        "ok": true
+      }
+    ],
+    "min_gib": 15.36,
+    "swap": 0,
+    "slowdown": 0,
+    "discarded": 0,
+    "start": "20261213T111609Z",
+    "end": "20261213T111919Z",
+    "regressions": [
+      "FAIL: regression: 2048 tokens prefill tok/s -22.0%"
+    ],
+    "exact": "advanced hits 18 errors 0",
+    "ripal": {
+      "summary": {
+        "passed": [
+          "1",
+          "9"
+        ],
+        "fixed": [],
+        "broken": [],
+        "edits": [
+          0,
+          3,
+          9,
+          0,
+          9,
+          3,
+          26
+        ],
+        "malformed": [],
+        "changed_ids": [],
+        "changed_scores": []
+      },
+      "tasks": {
+        "ced-1": {
+          "tokens": [
+            686,
+            686
+          ],
+          "shared": 686,
+          "first_difference": null,
+          "max_shared_delta": 0,
+          "identical_scores": true
+        },
+        "ced-4": {
+          "tokens": [
+            779,
+            779
+          ],
+          "shared": 779,
+          "first_difference": null,
+          "max_shared_delta": 0,
+          "identical_scores": true
+        },
+        "ced-8": {
+          "tokens": [
+            759,
+            759
+          ],
+          "shared": 759,
+          "first_difference": null,
+          "max_shared_delta": 0,
+          "identical_scores": true
+        },
+        "ced-9": {
+          "tokens": [
+            683,
+            683
+          ],
+          "shared": 683,
+          "first_difference": null,
+          "max_shared_delta": 0,
+          "identical_scores": true
+        },
+        "ced-12": {
+          "tokens": [
+            777,
+            777
+          ],
+          "shared": 777,
+          "first_difference": null,
+          "max_shared_delta": 0,
+          "identical_scores": true
+        },
+        "ced-13": {
+          "tokens": [
+            681,
+            681
+          ],
+          "shared": 681,
+          "first_difference": null,
+          "max_shared_delta": 0,
+          "identical_scores": true
+        },
+        "ced-16": {
+          "tokens": [
+            750,
+            750
+          ],
+          "shared": 750,
+          "first_difference": null,
+          "max_shared_delta": 0,
+          "identical_scores": true
+        }
+      }
+    }
+  }
+}
