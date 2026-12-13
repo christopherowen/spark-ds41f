@@ -13,10 +13,14 @@ def check():
         assert p._joint == joint
         calls = p.kernels()
         limit = cap or 16384
-        assert ("stripe_128" in calls) == (limit >= 1536)
+        native = "native" in moe._COLD
+        assert ("stripe_128" in calls) == (limit >= 1536 and not native)
+        assert ("fold_128" in calls) == (limit >= 1536 and not native)
+        assert ("submit_band" in calls) == (limit >= 1536 and native)
         assert "stripe_1280" not in calls
         if limit >= 1536:
-            _, args, opts = calls["stripe_128"]
+            _, args, opts = calls["submit_band" if native else "stripe_128"]
+            assert opts.get("submit_columns", 0) == (1280 if native else 0)
             assert args[-1] == (128 if joint else 64)
             assert opts["num_stages"] == (2 if joint else 3)
             assert opts.get("threads", 128) == (256 if joint else 128)
