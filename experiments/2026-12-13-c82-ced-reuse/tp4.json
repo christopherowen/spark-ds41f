@@ -1,0 +1,46 @@
+{
+  "extends": {
+    "config": "experiments/2026-10-26-spark-ds41f-candidate/candidate-82/tp4-dev.json"
+  },
+  "set": {
+    "container": {
+      "mounts": [
+        [
+          "{checkout}/cache",
+          "/cache",
+          "rw"
+        ],
+        [
+          "{checkout}/packages/spark_ds41/spark_ds41/model/ced_cache.py",
+          "/usr/local/lib/python3.14/dist-packages/spark_ds41/model/ced_cache.py",
+          "ro"
+        ],
+        [
+          "{checkout}/packages/spark_ds41/spark_ds41/model/ced_cache.py",
+          "/opt/spark-ds41f/candidate/spark_ds41/spark_ds41/model/ced_cache.py",
+          "ro"
+        ],
+        [
+          "{checkout}/packages/spark_ds41/spark_ds41/scheduler/mixin.py",
+          "/usr/local/lib/python3.14/dist-packages/spark_ds41/scheduler/mixin.py",
+          "ro"
+        ],
+        [
+          "{checkout}/packages/spark_ds41/spark_ds41/scheduler/mixin.py",
+          "/opt/spark-ds41f/candidate/spark_ds41/spark_ds41/scheduler/mixin.py",
+          "ro"
+        ],
+        [
+          "{checkout}/packages/spark_ds41/spark_ds41/model/model_state.py",
+          "/usr/local/lib/python3.14/dist-packages/spark_ds41/model/model_state.py",
+          "ro"
+        ],
+        [
+          "{checkout}/packages/spark_ds41/spark_ds41/model/model_state.py",
+          "/opt/spark-ds41f/candidate/spark_ds41/spark_ds41/model/model_state.py",
+          "ro"
+        ]
+      ]
+    }
+  }
+}
