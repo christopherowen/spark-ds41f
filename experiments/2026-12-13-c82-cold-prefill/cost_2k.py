@@ -10,7 +10,8 @@ STAGES = {
     "Expert exchange waits": ("moe_band_join", "moe_join"),
     "Sparse attention": ("mla",),
     "Attention output projection": ("wo_local", "wo"),
-    "Attention output exchange and waits": ("wo_encoder_join", "wo_direct", "wo_join"),
+    # At 2,000 and 2,001 rows decoder WO takes the direct exchange.
+    "Attention output exchange and waits": ("wo_encoder_join", "wo_direct"),
     "Attention input": ("front",),
     "Shared expert": ("shared",),
     "Row moves": ("move",),
