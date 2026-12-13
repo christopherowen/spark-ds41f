@@ -1,6 +1,7 @@
 """Interleaved TP4 routed expert plans, same storage, weights and ordered inputs."""
 import json
 import statistics
+import sys
 import time
 
 import torch
@@ -17,6 +18,7 @@ class Trial(moe.MoeExpertsV41Plan):
     height = None
     fuse_mid = False
     mid_panel = 0
+    tuning = None
 
     def tile_height(self, rows):
         return self.height or super().tile_height(rows)
@@ -32,6 +34,9 @@ class Trial(moe.MoeExpertsV41Plan):
             for name in ("mid_gate_up", "mid_down"):
                 fn, args, kw = calls[name]
                 calls[name] = prepare.call(fn, *args, **kw, swizzle_panel=self.mid_panel)
+        for name, changes in (self.tuning or {}).items():
+            fn, args, kw = calls["prefill_" + name]
+            calls["prefill_" + name] = prepare.call(fn, *args, **{**kw, **changes})
         return calls
 
     def _kernels_for(self, rows):
@@ -45,11 +50,12 @@ class Trial(moe.MoeExpertsV41Plan):
         return super()._is_fused_rows(rows)
 
 
-def plan(fused=False, mp=0, panel=4):
+def plan(fused=False, mp=0, panel=4, tuning=None):
     p = Trial(E, TOP, H, I, swiglu_limit=10., idx_dtypes=(torch.int32,),
               prefill_swizzle_panel=panel)
     p.fuse_mid = fused
     p.mid_panel = mp
+    p.tuning = tuning
     p.declare_kernels()
     return p
 
@@ -62,25 +68,40 @@ def weights(n, k):
     return codes, scales
 
 
-def run():
+def run(mode):
     t0 = time.monotonic()
     torch.manual_seed(1017)
     base = plan()
     w = base.prepare_weights(*weights(2 * I, H), *weights(H, I))
     print("prepared base", time.monotonic() - t0)
-    variants = dict(base=base, f32=plan(True), f32p2=plan(True, 2),
-                    f64=plan(), f64p2=plan(panel=2), f16=plan())
+    if mode == "tiles":
+        variants = dict(base=base, f32=plan(True), f32p2=plan(True, 2),
+                        f64=plan(), f64p2=plan(panel=2), f16=plan())
+        heights = (None, 32, 32, 64, 64, 16)
+        sizes_to_try = (2000, 2560, 1536, 1024, 512, 2048, 16192, 128, 1999, 2002, 2047, 2049)
+    elif mode == "panels":
+        variants = dict(base=base, p0=plan(panel=0), p1=plan(panel=1), p2=plan(panel=2),
+                        p8=plan(panel=8), p16=plan(panel=16), p32=plan(panel=32),
+                        g2=plan(tuning={"gate_up": {"num_stages": 2}}),
+                        d2=plan(tuning={"down": {"num_stages": 2}}),
+                        g8=plan(tuning={"gate_up": {"swizzle_panel": 8}}),
+                        d8=plan(tuning={"down": {"swizzle_panel": 8}}))
+        heights = (64,) * len(variants)
+        sizes_to_try = (2000, 2560, 16192, 14317, 8908, 1536)
+    else:
+        raise ValueError(mode)
     print("prepared variants", time.monotonic() - t0)
-    for name, height in zip(variants, (None, 32, 32, 64, 64, 16)):
+    for name, height in zip(variants, heights, strict=True):
         variants[name].height = height
-    for n in (2000, 2560, 1536, 1024, 512, 2048, 16192, 128, 1999, 2002, 2047, 2049):
+    for n in sizes_to_try:
         arms = dict(variants)
-        if n >= 2048:
-            del arms["f64"]
-        if n >= 4096:
-            arms = {k:v for k,v in arms.items() if k in ("base","f64p2")}
-        if n < 1024:
-            del arms["f16"]
+        if mode == "tiles":
+            if n >= 2048:
+                del arms["f64"]
+            if n >= 4096:
+                arms = {k:v for k,v in arms.items() if k in ("base","f64p2")}
+            if n < 1024:
+                del arms["f16"]
         for skew in (False, True):
             raw = torch.rand((n, E), device="cuda").clamp_min_(1e-8).log_().neg_().log_().neg_()
             if skew:
@@ -128,4 +149,4 @@ def run():
 
 
 if __name__ == "__main__":
-    run()
+    run(sys.argv[1] if len(sys.argv)>1 else "tiles")
