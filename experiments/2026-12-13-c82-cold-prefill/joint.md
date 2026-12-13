@@ -26,6 +26,10 @@ growth or thermal slowdown. First use of the joint tile and the
 column exchange was recorded on all four ranks at 1,744 rows on both
 boots. These are warmup markers.
 
+A separate [timing study](delays.md) measures foreground waits at
+2,000 and 2,048 rows. It is excluded from all uninstrumented means
+in this report.
+
 ## Why the short-input gap matters
 
 The nominal 2K filler is 2,000 prompt tokens in this run. 1209 used
