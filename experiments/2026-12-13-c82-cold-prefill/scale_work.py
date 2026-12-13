@@ -1,4 +1,4 @@
-"""Offline scale reduction and SFA traffic study for the fixed 128 by 128 TP4 gate."""
+"""Offline scale reduction and scale-load comparison for each fused gate height."""
 import importlib.util
 import json
 from pathlib import Path
@@ -94,13 +94,15 @@ def change_gate(source, *, redux, pack):
         left = source.index("        # One scale word per row covers")
         right = source.index("        # Commit this stage's", left)
         source = source[:left] + """        # Load the next four K blocks into the unused slot each period.
-        if ko % 4 == 0:
-            if tx < block_M:
+        # Use the same row index domain as the producer of sfa_row.
+        for c in T.unroll(sfa_copies):
+            i = c * threads + tx
+            if ko % 4 == 0 and i < block_M:
                 T.ptx_cp_async(
-                    T.access_ptr(scale_pack[(ko // 4) % 2, tx, 0], "w", 4),
-                    T.access_ptr(SFA[T.max(sfa_row[0], 0), ko], "r", 4),
+                    T.access_ptr(scale_pack[(ko // 4) % 2, i, 0], "w", 4),
+                    T.access_ptr(SFA[T.max(sfa_row[c], 0), ko], "r", 4),
                     4,
-                    sfa_row[0] >= 0,
+                    sfa_row[c] >= 0,
                 )
 """ + source[right:]
         source = replace_once(source, "        if coded_scales:\n            # Every thread expands",

@@ -118,7 +118,7 @@ def test_last_group_and_replay_selection():
     threshold = function("ced.py", "last_group_rows", {})
     model = NS(start_layer=0, end_layer=40, ced_decoder_start=20)
     cfg = NS(num_hidden_layers=40, sliding_window=128,
-             index_source_layer_ids=[0, 4, 8, 12, 16, 20, 24, 28, 32, 36])
+             index_source_layer_ids=[2, 8, 14, 20, 24, 28, 32, 36])
     assert threshold(cfg, [model], 2560) == 512
     assert threshold(cfg, (), 2560) is None
     for replay in (128, 512, 2559, 2561):
