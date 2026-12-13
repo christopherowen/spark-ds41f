@@ -8,6 +8,11 @@ numerical reference. Every variant inherits the deployment batch
 settings. Require exact token and score parity before considering
 the timings. This record covers model 1017. The release configuration is unchanged.
 
+The [follow-up measurements](flow.md) cover the causal routing
+mask, decoder exchange, packed attention handoff, rank-by-rank stage
+timing and large BF16 projection tiles. The two-dimensional routed
+expert test is [below](#two-dimensional-expert-output-tiles).
+
 ## Recorded rates
 
 Values are mean prompt tokens/s for the requested prefill sizes.
