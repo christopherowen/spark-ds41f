@@ -38,6 +38,10 @@ class ReleaseIsolation(unittest.TestCase):
                 self.assertEqual(sited["environment"][key], str(2 * window))
                 dev = read_cluster(str(path.with_stem(path.stem + "-dev").relative_to(ROOT)))
                 self.assertNotIn(key, dev["environment"])
+                # Concurrent arrivals should inherit the release's idle admission policy.
+                for name in ("VLLM_IDLE_BURST_COALESCE_MS", "VLLM_IDLE_BURST_QUIET_MS"):
+                    for resolved in (cluster, dev):
+                        self.assertEqual(resolved["environment"][name], inherited["environment"][name])
                 self.assertNotIn("VLLM_SERVER_DEV_MODE", cluster["environment"])
                 self.assertEqual(cluster["container"]["mounts"], inherited["container"]["mounts"])
         self.assertEqual(len(images), 1)

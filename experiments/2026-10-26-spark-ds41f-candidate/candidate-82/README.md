@@ -52,9 +52,10 @@ The `-dev` profiles enable server development mode for that process.
 - Use the configured GLP strength of 2.0 for automatic tool calling.
   A thinking budget reserves space for the answer. Treat a repetition
   finish with an empty answer as incomplete.
-- CPU placement keeps the Engram reader off the proxy cores. A lone
-  arrival bypasses idle burst buffering. With prefill yield enabled,
-  late admission also runs on continuing prefill chunks.
+- CPU placement keeps the Engram reader off the proxy cores. An idle
+  engine inherits the 1209 quiet gap (0.4 ms) so simultaneous arrivals
+  can share the first prefill. Busy engines skip that wait. With prefill
+  yield enabled, late admission also runs on continuing prefill chunks.
 - [Doctor](../../../docs/doctor.md) is read-only by default. Its
   `--download` option checks disk space and fetches missing model and
   adapter files. Ring image distribution uses the head's verified copy
