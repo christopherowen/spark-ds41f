@@ -30,6 +30,8 @@ delivered asynchronously on the output copy stream; ``propose`` writes the
 proposals after DSpark on the model stream.
 """
 
+import logging
+import os
 from typing import Any
 
 import torch
@@ -40,6 +42,8 @@ from vllm.v1.utils import CpuGpuBuffer
 from spark_ds41.sampling import tilelang_inputs
 from spark_ds41.sampling import tilelang_copy
 from vllm.v1.worker.gpu.states import RequestState
+
+logger = logging.getLogger(__name__)
 
 
 class CopyDrafter:
@@ -122,6 +126,49 @@ class CopyDrafter:
         # an indexed slot instead of zeroing its 512 KiB hash_table row.
         self._slot_indexed: list[bool] = [False] * max_reqs
         self._slot_gen: list[int] = [1] * max_reqs
+        self._hybrid = None
+        if os.environ.get("SPARK_DS41F_HYBRID_COPY", "0") == "1":
+            self._init_hybrid(max_reqs, device)
+
+    def _init_hybrid(self, max_reqs: int, device: torch.device) -> None:
+        from spark_ds41.sampling.tilelang_hybrid_copy import (
+            HybridCopyExtension,
+            build_dsml_rules_from_tokenizer,
+        )
+
+        shared_corpus = os.environ.get("SPARK_DS41F_HYBRID_SHARED_CORPUS", "0") == "1"
+        rules = []
+        tok_path = os.environ.get("SPARK_DS41F_TOKENIZER_PATH")
+        if tok_path:
+            try:
+                from transformers import AutoTokenizer
+
+                tok = AutoTokenizer.from_pretrained(tok_path, local_files_only=True)
+                rules = build_dsml_rules_from_tokenizer(tok)
+            except Exception as exc:
+                logger.warning(
+                    "[hybrid_copy] failed to load DSML rules from %s: %s",
+                    tok_path,
+                    exc,
+                )
+        self._hybrid = HybridCopyExtension(
+            max_reqs=max_reqs,
+            max_seq=int(self.req_states.all_token_ids.gpu.shape[1]),
+            lookahead=self.lookahead,
+            dspark_steps=self.num_draft_steps,
+            min_full_match=self.min_match,
+            shared_corpus=shared_corpus,
+            dsml_rules=rules,
+            device=device,
+        )
+        logger.info(
+            "[hybrid_copy] enabled HybridCopyExtension (lookahead=%d, dspark=%d, "
+            "shared_corpus=%s, dsml_rules=%d)",
+            self.lookahead,
+            self.num_draft_steps,
+            shared_corpus,
+            len(rules),
+        )
 
     def register_warmups(self) -> None:
         """Declare the copy kernels and the copy state's reset."""
@@ -148,6 +195,8 @@ class CopyDrafter:
             rows = async_tensor_h2d(self._new_rows, dtype=torch.int64, device=device)
             tilelang_inputs.fill_rows(rows, self.int_state, 0)
             tilelang_inputs.fill_rows(rows, self.float_state, 0.0)
+            if self._hybrid is not None:
+                self._hybrid.reset_slots(rows)
             wrap_rows: list[int] = []
             idx_state_rows: list[list[int]] = []
             for r in self._new_rows:
@@ -294,6 +343,20 @@ class CopyDrafter:
             self.initial,
             indexed_upto=self.indexed_upto,
         )
+        if self._hybrid is not None:
+            self._hybrid.update_corpus(
+                match_idx,
+                self.req_states.all_token_ids.gpu,
+                total_len,
+            )
+            h_alloc = self._hybrid.prepare_alloc(
+                match_idx,
+                self.req_states.all_token_ids.gpu,
+                total_len,
+                self.alloc[:num_reqs],
+                num_sampled=num_sampled,
+            )
+            self.alloc[:num_reqs].copy_(h_alloc)
 
     def attach_async_output(
         self,
@@ -343,4 +406,18 @@ class CopyDrafter:
             confidences,
             planned,
         )
+        if self._hybrid is not None:
+            h_drafts, h_conf, _ = self._hybrid.propose(
+                idx_mapping,
+                self.req_states.all_token_ids.gpu,
+                self.req_states.total_len.gpu,
+                self.chosen[:num_reqs],
+                drafts,
+                confidences,
+                dspark_drafts[:num_reqs],
+                dspark_confidences[:num_reqs, : self.num_draft_steps],
+            )
+            drafts.copy_(h_drafts)
+            confidences.copy_(h_conf)
+            torch.maximum(planned, h_conf, out=planned)
         return drafts, confidences, planned
