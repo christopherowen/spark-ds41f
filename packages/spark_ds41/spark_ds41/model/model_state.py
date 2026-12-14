@@ -172,6 +172,16 @@ class DeepseekV41ModelState(DefaultModelState):
             ),
             None,
         )
+        self._steering_has_local_layers: bool = bool(
+            self.steering is not None
+            and any(
+                module.start_layer <= layer < module.end_layer
+                for module in model.modules()
+                if isinstance(module, DeepseekV4Model)
+                and module.glp is not None
+                for layer in module.glp.layers
+            )
+        )
         self.steered_requests: UvaBackedTensor | None = None
         self._steered_req_ids: set[str] = set()
         self._steering_rows_dirty_len: int = 0
@@ -802,6 +812,56 @@ class DeepseekV41ModelState(DefaultModelState):
 
         return _prefetch
 
+    _STEERED_SECONDARY_TOKENS = frozenset(
+        (1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64, 96, 128, 160, 192)
+    )
+
+    @property
+    def cudagraph_capture_cases(self) -> list[int]:
+        """Capture unsteered (0) and steered (1) CUDA graphs when GLP covers
+        layers on this pipeline stage."""
+        if self.steering is not None and getattr(
+            self, "_steering_has_local_layers", True
+        ):
+            return [0, 1]
+        return [0]
+
+    def filter_secondary_cudagraph_sizes(
+        self, sizes: list[int], case_id: int
+    ) -> list[int]:
+        """Keep all exact sizes for unsteered stock graphs (case 0) and a
+        compact geometric ladder covering ``1..max(sizes)`` for steered graphs
+        (case 1)."""
+        if case_id <= 0 or len(sizes) <= 2:
+            return sizes
+        allowed = self._STEERED_SECONDARY_TOKENS
+        first, last = sizes[0], sizes[-1]
+        return [s for s in sizes if s in allowed or s == first or s == last]
+
+    def cudagraph_capture_hook(
+        self, case_id: int, num_reqs: int, num_tokens: int
+    ) -> None:
+        del num_reqs, num_tokens
+        if self.steering is not None:
+            self.steering.capture_enabled = bool(case_id > 0)
+
+    def reset_cudagraph_capture_hook(self) -> None:
+        if self.steering is not None:
+            self.steering.capture_enabled = None
+
+    def cudagraph_dispatch_case(self, batch_req_state: Any) -> int:
+        if (
+            self.steering is None
+            or not getattr(self, "_steering_has_local_layers", True)
+            or batch_req_state is None
+        ):
+            return 0
+        steered_ids = getattr(self, "_steered_req_ids", None)
+        if not steered_ids:
+            return 0
+        req_ids = getattr(batch_req_state, "req_ids", ())
+        return int(not steered_ids.isdisjoint(req_ids))
+
     def prepare_dummy_inputs(self, num_reqs: int, num_tokens: int) -> dict[str, Any]:
         model_inputs = super().prepare_dummy_inputs(num_reqs, num_tokens)
         if self.ced_state is not None:
@@ -818,7 +878,8 @@ class DeepseekV41ModelState(DefaultModelState):
         if self.steering is not None:
             # Captured unmarked; a replay reads the step's marks in place.
             self.steering.rows.zero_()
-            self.steering.step_active = True
+            cap = self.steering.capture_enabled
+            self.steering.step_active = True if cap is None else bool(cap)
             self._steering_rows_dirty_len = 0
         loop_rt = getattr(self, "loop_runtime", None)
         if loop_rt is not None:

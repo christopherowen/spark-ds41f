@@ -335,6 +335,58 @@ class SinkSampler:
             self.num_candidates,
         )
 
+    def alternates_of_sampled_shards(
+        self,
+        local_logits: torch.Tensor,
+        cu_num_logits: torch.Tensor,
+        num_sampled: torch.Tensor,
+        sampled: torch.Tensor,
+        drafts: torch.Tensor | None,
+        idx_mapping: torch.Tensor,
+        temperature: torch.Tensor,
+        seeds: torch.Tensor,
+        pos: torch.Tensor,
+        vocab_start: int,
+        vocab_cols: int,
+        tp_size: int,
+        apply_temperature: bool,
+        mask_rejected_draft: bool,
+        dead_cut: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        """``alternates_of`` for a sampled/mixed step verified from vocabulary
+        shards: each rank's top ``num_candidates`` Gumbel/greedy candidates of
+        the last sampled row, gathered in one 16-byte-aligned collective and
+        merged identically on every rank."""
+        from spark_ds41.sampling import tilelang_sampling
+
+        packed = tilelang_sampling.sink_shard_candidates(
+            local_logits=local_logits,
+            vocab_cols=vocab_cols,
+            vocab_start=vocab_start,
+            cu_num_logits=cu_num_logits,
+            num_sampled=num_sampled,
+            sampled=sampled,
+            drafts=drafts,
+            idx_mapping=idx_mapping,
+            temperature=temperature,
+            seeds=seeds,
+            pos=pos,
+            num_candidates=self.num_candidates,
+            mask_rejected_draft=mask_rejected_draft,
+            apply_temperature=apply_temperature,
+            dead_cut=dead_cut,
+        )
+        if tp_size > 1:
+            packed = tensor_model_parallel_all_gather(packed, dim=-1)
+        return tilelang_sampling.sink_merge(
+            packed,
+            None,
+            sampled,
+            num_sampled,
+            self.num_alternates,
+            self.num_candidates,
+        )
+
     def alternates_of_greedy_top_candidates(
         self,
         row_topk: torch.Tensor,

@@ -397,6 +397,139 @@ def test_greedy_shards_match_the_full_logits():
     assert torch.equal(shard, full)
 
 
+@pytest.mark.parametrize("tp_size", [1, 4])
+@pytest.mark.parametrize("dead", [False, True])
+def test_sampled_shards_match_the_full_logits(monkeypatch, tp_size, dead):
+    """Sampled/mixed verification from vocabulary shards matches alternates_of
+    bit for bit across temperature=1.0, temperature=0.7, and temperature=0.0
+    with rejected drafts and optional dead-row cuts."""
+    import spark_ds41.sampling.gpu_sink as sink_mod
+
+    vocab, k = 6000, 2
+    shard_cols = vocab // tp_size
+    sink = _sink(vocab=vocab, k=k)
+    counts = [3, 3, 2, 3]
+    cu = _cu(counts)
+    num_reqs, num_logits = len(counts), sum(counts)
+    raw_logits = _random_logits(num_logits, vocab, seed=19).to(torch.bfloat16)
+    idx = torch.tensor([2, 0, 5, 1], dtype=torch.int32, device=DEVICE)
+    temp = torch.ones(8, dtype=torch.float32, device=DEVICE)
+    temp[2] = 1.0
+    temp[0] = 0.7
+    temp[5] = 0.0
+    temp[1] = 0.85
+    seeds = torch.arange(8, dtype=torch.int64, device=DEVICE) * 104729 + 17
+    pos = torch.arange(num_logits, dtype=torch.int64, device=DEVICE) + 50
+    drafts = torch.randint(0, vocab, (num_logits,), dtype=torch.int32, device=DEVICE)
+    num_sampled = torch.tensor([2, 1, 2, 3], dtype=torch.int32, device=DEVICE)
+    dead_cut = (
+        torch.tensor([1, 2, 1, 2], dtype=torch.int32, device=DEVICE) if dead else None
+    )
+
+    scaled = raw_logits.float().clone()
+    for req in range(num_reqs):
+        t_val = float(temp[int(idx[req].item())].item())
+        if t_val not in (0.0, 1.0):
+            s, e = int(cu[req].item()), int(cu[req + 1].item())
+            scaled[s:e] = scaled[s:e] / t_val
+
+    sampled = torch.zeros((num_reqs, k + 1), dtype=torch.int64, device=DEVICE)
+    for req in range(num_reqs):
+        last_local = int(num_sampled[req].item()) - 1
+        row = int(cu[req].item()) + last_local
+        req_slot = idx[req : req + 1].to(torch.int64)
+        sampled[req, last_local] = gumbel_sample(
+            scaled[row : row + 1],
+            req_slot,
+            temp,
+            seeds,
+            pos[row : row + 1],
+            apply_temperature=False,
+            is_drafting=False,
+        )[0]
+
+    full = sink.alternates_of(
+        scaled,
+        cu,
+        num_sampled,
+        sampled,
+        drafts,
+        idx,
+        temp,
+        seeds,
+        pos,
+        mask_rejected_draft=True,
+        dead_cut=dead_cut,
+    )
+
+    if tp_size == 1:
+        got = sink.alternates_of_sampled_shards(
+            local_logits=raw_logits,
+            cu_num_logits=cu,
+            num_sampled=num_sampled,
+            sampled=sampled,
+            drafts=drafts,
+            idx_mapping=idx,
+            temperature=temp,
+            seeds=seeds,
+            pos=pos,
+            vocab_start=0,
+            vocab_cols=vocab,
+            tp_size=1,
+            apply_temperature=True,
+            mask_rejected_draft=True,
+            dead_cut=dead_cut,
+        )
+        assert torch.equal(got, full)
+    else:
+        from spark_ds41.sampling import tilelang_sampling
+
+        rank_packets = [
+            tilelang_sampling.sink_shard_candidates(
+                local_logits=raw_logits[:, r * shard_cols : (r + 1) * shard_cols].contiguous(),
+                vocab_cols=shard_cols,
+                vocab_start=r * shard_cols,
+                cu_num_logits=cu,
+                num_sampled=num_sampled,
+                sampled=sampled,
+                drafts=drafts,
+                idx_mapping=idx,
+                temperature=temp,
+                seeds=seeds,
+                pos=pos,
+                num_candidates=sink.num_candidates,
+                mask_rejected_draft=True,
+                apply_temperature=True,
+                dead_cut=dead_cut,
+            )
+            for r in range(tp_size)
+        ]
+        monkeypatch.setattr(
+            sink_mod,
+            "tensor_model_parallel_all_gather",
+            lambda _t, dim=-1: torch.cat(rank_packets, dim=dim),
+        )
+        for r in range(tp_size):
+            got = sink.alternates_of_sampled_shards(
+                local_logits=raw_logits[:, r * shard_cols : (r + 1) * shard_cols].contiguous(),
+                cu_num_logits=cu,
+                num_sampled=num_sampled,
+                sampled=sampled,
+                drafts=drafts,
+                idx_mapping=idx,
+                temperature=temp,
+                seeds=seeds,
+                pos=pos,
+                vocab_start=r * shard_cols,
+                vocab_cols=shard_cols,
+                tp_size=tp_size,
+                apply_temperature=True,
+                mask_rejected_draft=True,
+                dead_cut=dead_cut,
+            )
+            assert torch.equal(got, full)
+
+
 @dataclass
 class PolicyCase:
     """One step of three requests for the policy kernel."""

@@ -1705,11 +1705,11 @@ class SparkWorkerMixin:
     def _roce_step_busy_mode(self, scheduler_output: Any) -> str:
         """Select RoCE proxy busy mode for this step from runtime configuration.
 
-        Returns ``"none"`` for empty steps, ``"poll"`` for eager prefill steps
-        above 128 tokens (or non-graph steps above ``max(256, max_cg)``) when
-        ``SPARKNET_ROCE_PREFILL_POLL_BUSY=1`` is set in the shape's
-        configuration, and ``"spin"`` otherwise (including all decode CUDA-graph
-        steps).
+        Returns ``"none"`` for empty steps, ``"poll"`` for large eager prefill
+        chunks (>= 4,096 tokens) when ``SPARKNET_ROCE_PREFILL_POLL_BUSY=1`` is
+        set in the shape's configuration, and ``"spin"`` otherwise (keeping all
+        decode CUDA-graph steps and sub-4K prompt prefills free of futex
+        polling latency).
         """
         n_tok = int(getattr(scheduler_output, "total_num_scheduled_tokens", 0) or 0)
         if n_tok <= 0:
@@ -1717,11 +1717,7 @@ class SparkWorkerMixin:
         if os.environ.get("SPARKNET_ROCE_PREFILL_POLL_BUSY", "0") == "1":
             comp_cfg = getattr(self, "compilation_config", None)
             max_cg = int(getattr(comp_cfg, "max_cudagraph_capture_size", 0) or 0)
-            if n_tok > max(256, max_cg):
-                return "poll"
-            if n_tok > 128 and self._roce_step_has_eager_prefill(
-                scheduler_output, n_tok, max_cg
-            ):
+            if n_tok >= max(4096, max_cg + 1):
                 return "poll"
         return "spin"
 

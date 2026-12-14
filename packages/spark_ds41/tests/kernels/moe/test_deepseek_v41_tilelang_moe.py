@@ -927,16 +927,21 @@ def test_grouped_gemm_emits_requested_prefill_swizzle(intermediate, stage):
 
 def test_grouped_fp8_fp4_gemm_defers_barrier_init_and_down_stages():
     """Empty CTAs return before barrier initialization; decode down GEMMs use
-    three stages whenever K spans at least three blocks and two stages on
-    two-block shapes."""
+    two stages on K-tail or two-block shapes (2 CTAs/SM) and three stages when
+    K spans at least three full TMA blocks without a tail."""
     plan = MoeExpertsV41Plan(384, 6, 5120, 576, swiglu_limit=LIMIT)
     calls = plan.kernels()
     assert calls["gate_up"][2]["num_stages"] == 3
     assert calls["late_gate_up"][2]["num_stages"] == 3
     assert calls["prefill_gate_up"][2]["num_stages"] == 3
-    assert calls["down"][2]["num_stages"] == 3
-    assert calls["late_down"][2]["num_stages"] == 3
+    assert calls["down"][2]["num_stages"] == 2
+    assert calls["late_down"][2]["num_stages"] == 2
     assert calls["prefill_down"][2]["num_stages"] == 3
+
+    full_plan = MoeExpertsV41Plan(384, 6, 5120, 768, swiglu_limit=LIMIT)
+    full_calls = full_plan.kernels()
+    assert full_calls["down"][2]["num_stages"] == 3
+    assert full_calls["late_down"][2]["num_stages"] == 3
 
     short_plan = MoeExpertsV41Plan(384, 6, 5120, 256, swiglu_limit=LIMIT)
     short_calls = short_plan.kernels()

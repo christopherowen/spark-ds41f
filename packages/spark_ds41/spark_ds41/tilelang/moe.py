@@ -2238,7 +2238,14 @@ class MoeExpertsV41Plan:
         self.prefill_swizzle_panel = prefill_swizzle_panel
         self.num_stages = num_stages
         self.down_num_stages = (
-            (3 if tilelang.cdiv(intermediate, FP4_TMA_K) >= 3 else 2)
+            (
+                3
+                if (
+                    intermediate % FP4_TMA_K == 0
+                    and intermediate // FP4_TMA_K >= 3
+                )
+                else 2
+            )
             if down_num_stages is None
             else down_num_stages
         )

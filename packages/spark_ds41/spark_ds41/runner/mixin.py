@@ -1827,10 +1827,9 @@ class SparkModelRunnerMixin:
         dead_row_cut: torch.Tensor | None = None,
     ) -> SinkAlternates:
         """Compute each request's ``num_alternates`` Gumbel/greedy without-replacement
-        alternates from the last sampled row of its vocabulary shard, matching
-        ``SinkSampler.alternates_of`` without gathering full-vocabulary logits."""
-        from spark_ds41.sampling.tilelang_rejection import resample_from_shards
-
+        alternates from the last sampled row of its vocabulary shard in a single
+        collective round-trip, matching ``SinkSampler.alternates_of`` bit for bit."""
+        del expanded_idx_mapping
         assert self.sink is not None and self.sampler is not None
         device = local_logits.device
         num_reqs = int(idx_mapping.shape[0])
@@ -1841,130 +1840,25 @@ class SparkModelRunnerMixin:
                     (num_reqs, num_alternates), dtype=torch.int64, device=device
                 )
             )
-
         sampled_2d = sampled.view(num_reqs, -1)
-        local_idx = (num_sampled[:num_reqs].to(torch.int64) - 1).clamp_(min=0)
-        starts = cu_num_logits[:num_reqs].to(torch.int64)
-        ends = cu_num_logits[1 : num_reqs + 1].to(torch.int64)
-        last_rows = starts + local_idx
-
-        # Copy only the num_reqs drawing rows, keeping local_logits' row stride
-        # so resample_from_shards hits the pre-declared shard kernel keys.
-        draw_logits = local_logits.index_select(0, last_rows)
-        shard_draw_logits = draw_logits[:, :vocab]
-
-        def _mask_global_tokens(
-            tokens: torch.Tensor, active: torch.Tensor | None = None
-        ) -> None:
-            if vocab <= 0:
-                return
-            local_col = tokens.to(torch.int64) - vocab_start
-            in_shard = (local_col >= 0) & (local_col < vocab)
-            if active is not None:
-                in_shard = in_shard & active
-            safe_col = local_col.clamp(0, vocab - 1).unsqueeze(1)
-            cur = shard_draw_logits.gather(1, safe_col)
-            shard_draw_logits.scatter_(
-                1, safe_col, cur.masked_fill(in_shard.unsqueeze(1), float("-inf"))
-            )
-
-        emitted = sampled_2d.gather(1, local_idx.unsqueeze(1)).squeeze(1)
-        _mask_global_tokens(emitted)
-
-        if (
-            mask_rejected_draft
-            and draft_sampled is not None
-            and draft_sampled.shape[0] > 0
-        ):
-            next_rows = (last_rows + 1).clamp(max=draft_sampled.shape[0] - 1)
-            draft_tok = draft_sampled.index_select(0, next_rows).to(torch.int64)
-            live = last_rows != (ends - 1)
-            if dead_row_cut is not None:
-                live = live & (local_idx < dead_row_cut[:num_reqs].to(torch.int64))
-            temps = self.sampler.sampling_states.temperature.gpu.index_select(
-                0, idx_mapping[:num_reqs].to(torch.int64)
-            )
-            rejected_mask = (
-                live & (draft_tok >= 0) & (draft_tok != emitted) & (temps != 0.0)
-            )
-            _mask_global_tokens(draft_tok, rejected_mask)
-
-        draw_cu = torch.arange(num_reqs + 1, dtype=torch.int32, device=device)
-        draw_pos = pos.index_select(0, last_rows)
-        draw_exp_idx = expanded_idx_mapping.index_select(0, last_rows)
-        dummy_drafts = torch.full((num_reqs,), -1, dtype=torch.int32, device=device)
-
-        alternates = torch.empty(
-            (num_reqs, num_alternates), dtype=torch.int64, device=device
+        alternates = self.sink.alternates_of_sampled_shards(
+            local_logits=local_logits,
+            cu_num_logits=cu_num_logits,
+            num_sampled=num_sampled,
+            sampled=sampled_2d,
+            drafts=draft_sampled,
+            idx_mapping=idx_mapping,
+            temperature=self.sampler.sampling_states.temperature.gpu,
+            seeds=self.sampler.sampling_states.seeds.gpu,
+            pos=pos,
+            vocab_start=vocab_start,
+            vocab_cols=vocab,
+            tp_size=tp_size,
+            apply_temperature=apply_temperature,
+            mask_rejected_draft=mask_rejected_draft,
+            dead_cut=dead_row_cut,
         )
-        local_pairs = torch.empty((num_reqs, 4), dtype=torch.float32, device=device)
-        step_sampled = torch.empty((num_reqs, 1), dtype=torch.int64, device=device)
-        step_num_sampled = torch.zeros(num_reqs, dtype=torch.int32, device=device)
-        gathered_max: list[torch.Tensor] = []
-
-        def _all_gather_pairs(t: torch.Tensor) -> torch.Tensor:
-            g = tensor_model_parallel_all_gather(t, dim=-1)
-            gathered_max.append(g[:, 0::4].amax(dim=-1))
-            return g
-
-        gather_fn = _all_gather_pairs if tp_size > 1 else None
-        for alt_idx in range(num_alternates):
-            gathered_max.clear()
-            resample_from_shards(
-                target_logits=shard_draw_logits,
-                draft_sampled=dummy_drafts,
-                cu_num_logits=draw_cu,
-                pos=draw_pos,
-                expanded_idx_mapping=draw_exp_idx,
-                temperature=self.sampler.sampling_states.temperature.gpu,
-                seed=self.sampler.sampling_states.seeds.gpu,
-                vocab_start=vocab_start,
-                tp_size=tp_size,
-                all_gather_fn=gather_fn,
-                apply_temperature=apply_temperature,
-                local_pairs=local_pairs,
-                sampled=step_sampled,
-                num_sampled=step_num_sampled,
-            )
-            best_max = gathered_max[0] if tp_size > 1 else local_pairs[:, 0]
-            chosen = torch.where(
-                best_max == float("-inf"),
-                torch.full_like(step_sampled[:, 0], -1),
-                step_sampled[:, 0],
-            )
-            alternates[:, alt_idx] = chosen
-            if alt_idx + 1 < num_alternates:
-                _mask_global_tokens(chosen, chosen >= 0)
         return SinkAlternates(alternates)
-
-    def _sink_rejection_prefers_full_logits_gather(
-        self, num_logits_rows: int
-    ) -> bool:
-        """When TP > 1 and sink rejection is active, a small step whose local
-        FP32 logits fit within the cluster's one-shot RoCE all-gather limit
-        (capped at 2 MiB per rank) runs faster through one one-shot logits
-        all-gather + fused TileLang SinkSampler than five serial collective
-        round-trips in ``_sink_alternates_from_shards``."""
-        if num_logits_rows <= 0 or not model_parallel_is_initialized():
-            return False
-        if get_tensor_model_parallel_world_size() <= 1:
-            return False
-        dev_comm = getattr(get_tp_group(), "device_communicator", None)
-        roce_comm = getattr(dev_comm, "roce_ar_comm", None)
-        if roce_comm is None or getattr(roce_comm, "disabled", True):
-            return False
-        gather_cap = int(getattr(roce_comm, "all_gather_max_bytes", 2_097_152) or 0)
-        crossover = min(gather_cap, 2_097_152)
-        if crossover <= 0:
-            return False
-        lang_fn = getattr(self, "_language_model", None)
-        lang_model = lang_fn() if callable(lang_fn) else None
-        head = getattr(lang_model, "lm_head", None)
-        shard = getattr(head, "shard_indices", None)
-        shard_vocab = int(getattr(shard, "num_org_elements", 0) or 0)
-        if shard_vocab <= 0:
-            return False
-        return num_logits_rows * shard_vocab * 4 <= crossover
 
     def _batch_verifies_from_shards(
         self,
@@ -1974,15 +1868,12 @@ class SparkModelRunnerMixin:
         has_structured_output: bool,
         has_sink_rejection: bool = False,
     ) -> bool:
+        del has_sink_rejection
         if (
             has_structured_output
             or num_reqs == 0
             or num_draft_tokens == 0
             or not self._sampled_verification_available()
-        ):
-            return False
-        if has_sink_rejection and self._sink_rejection_prefers_full_logits_gather(
-            num_reqs + num_draft_tokens
         ):
             return False
         assert self.sampler is not None
@@ -2125,20 +2016,12 @@ class SparkModelRunnerMixin:
         """A 1-token-per-request step (e.g. prefill bonus token or non-draft
         step) with at least one sampled stream and no non-temperature logits
         processing or logprobs."""
-        has_sink_rejection = (
-            sink_flags is not None
-            and self.sink is not None
-            and self.sink.rejection
-        )
+        del sink_flags
         if (
             grammar_output is not None
             or input_batch.num_reqs == 0
             or input_batch.num_draft_tokens != 0
             or not self._sampled_verification_available()
-        ):
-            return False
-        if has_sink_rejection and self._sink_rejection_prefers_full_logits_gather(
-            input_batch.num_reqs
         ):
             return False
         assert self.sampler is not None

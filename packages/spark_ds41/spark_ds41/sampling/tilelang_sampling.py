@@ -1927,6 +1927,314 @@ def sink_candidates(
     return values, indices
 
 
+@tilelang.jit(pass_configs=_PASS)
+def sink_shard_candidates_kernel(
+    logits_dtype: str,
+    idx_dtype: str,
+    num_candidates: int,
+    mask_rejected_draft: bool,
+    run: int,
+    pos_dtype: str = "int64",
+    dead_rows: bool = False,
+):
+    """Shard-local ``sink_candidates_kernel`` on un-scaled ``local_logits`` with
+    global vocabulary Philox offsets and optional in-register ``1 / temp``
+    scaling, matching ``SinkSampler.alternates_of`` bit for bit without
+    all-gathering full-vocabulary logits."""
+    reqs, rows, vocab, candidates = T.dynamic("reqs, rows, vocab, candidates")
+    cu_len, num_len, sampled_rows, sampled_width = T.dynamic(
+        "cu_len, num_len, sampled_rows, sampled_width"
+    )
+    drafts_len, idx_len, temp_len, seed_len, pos_len, cut_len = T.dynamic(
+        "drafts_len, idx_len, temp_len, seed_len, pos_len, cut_len"
+    )
+    logits_stride, candidates_stride, sampled_stride = T.dynamic(
+        "logits_stride, candidates_stride, sampled_stride", "int64"
+    )
+
+    @T.macro
+    def passes(
+        raw,
+        scores,
+        rejected,
+        verified,
+        word_seed,
+        temp,
+        apply_temperature,
+        vocab_start,
+        blk,
+        tx,
+        noisy,
+    ):
+        for r in T.unroll(_PASSES // run):
+            col0 = blk * SINK_CANDIDATE_BLOCK + r * (_THREADS * run) + run * tx
+            for k in T.unroll(run):
+                index = col0 + k
+                global_index = vocab_start + index
+                if noisy:
+                    word = T.alloc_var(
+                        T.uint32,
+                        init=T.call_extern(
+                            "uint32", "vllm_randint32", word_seed[0], global_index
+                        ),
+                    )
+                scores[r * run + k] = -T.infinity(T.float32)
+                if index < vocab:
+                    scores[r * run + k] = T.cast(raw[r * run + k], T.float32)
+                    if noisy:
+                        if (apply_temperature != 0) & (temp[0] != T.float32(1)):
+                            scores[r * run + k] = T.call_extern(
+                                "float32",
+                                "vllm_div_full",
+                                scores[r * run + k],
+                                temp[0],
+                            )
+                    if (rejected[0] != 0) & (global_index == verified[0]):
+                        scores[r * run + k] = -T.infinity(T.float32)
+                    if noisy:
+                        scores[r * run + k] = T.call_extern(
+                            "float32", "vllm_gumbel_score", scores[r * run + k], word
+                        )
+
+    @T.prim_func
+    def sink_shard_candidates(
+        values: T.StridedTensor((reqs, candidates), (candidates_stride, 1), T.float32),
+        indices: T.StridedTensor((reqs, candidates), (candidates_stride, 1), T.int64),
+        logits: T.StridedTensor((rows, vocab), (logits_stride, 1), logits_dtype),
+        cu_num_logits: T.Tensor((cu_len,), T.int32),
+        num_sampled: T.Tensor((num_len,), T.int32),
+        sampled: T.StridedTensor(
+            (sampled_rows, sampled_width), (sampled_stride, 1), T.int64
+        ),
+        drafts: T.Tensor((drafts_len,), T.int32),
+        idx_mapping: T.Tensor((idx_len,), idx_dtype),
+        temperature: T.Tensor((temp_len,), T.float32),
+        seeds: T.Tensor((seed_len,), T.int64),
+        pos: T.Tensor((pos_len,), pos_dtype),
+        dead_cut: T.Tensor((cut_len,), T.int32),
+        apply_temperature: T.int32,
+        vocab_start: T.int32,
+    ):
+        with T.Kernel(
+            reqs, T.ceildiv(vocab, SINK_CANDIDATE_BLOCK), threads=_THREADS
+        ) as (req, blk):
+            T.import_source(_HEADER)
+            tx = T.get_thread_binding()
+            row = T.alloc_local((1,), T.int64)
+            local = T.alloc_local((1,), T.int32)
+            state = T.alloc_local((1,), T.int64)
+            temp = T.alloc_local((1,), T.float32)
+            rejected = T.alloc_local((1,), T.int32)
+            verified = T.alloc_local((1,), T.int32)
+            word_seed = T.alloc_local((1,), T.uint32)
+            raw = T.alloc_local((_PASSES,), logits_dtype)
+            scores = T.alloc_local((_PASSES,), T.float32)
+            best = T.alloc_local((1,), T.float32)
+            best_index = T.alloc_local((1,), T.int32)
+            other = T.alloc_local((1,), T.float32)
+            other_index = T.alloc_local((1,), T.int32)
+            partial = T.alloc_shared((_WARPS,), T.float32)
+            partial_index = T.alloc_shared((_WARPS,), T.int32)
+            chosen = T.alloc_shared((1,), T.int32)
+            if run > 1:
+                T.assume(logits_stride % 16 == 0)
+
+            local[0] = T.max(num_sampled[req] - 1, 0)
+            row[0] = T.cast(cu_num_logits[req] + local[0], T.int64)
+            end = T.alloc_var(T.int64, init=T.cast(cu_num_logits[req + 1], T.int64))
+            state[0] = T.cast(idx_mapping[req], T.int64)
+            temp[0] = temperature[state[0]]
+            seed = T.alloc_var(T.int64, init=seeds[state[0]])
+            position = T.alloc_var(pos_dtype, init=pos[row[0]])
+            for r in T.unroll(_PASSES // run):
+                col0 = blk * SINK_CANDIDATE_BLOCK + r * (_THREADS * run) + run * tx
+                _load_run_at(logits, raw, r * run, row[0], col0, vocab, run)
+            rejected[0] = 0
+            verified[0] = -1
+            if mask_rejected_draft:
+                draft = T.alloc_var(
+                    T.int32,
+                    init=drafts[T.min(row[0] + 1, T.cast(drafts_len - 1, T.int64))],
+                )
+                emitted = T.alloc_var(T.int64, init=sampled[req, local[0]])
+                live = _drafted_row(
+                    row[0] != end - 1, local[0], dead_cut, req, dead_rows
+                )
+                verified[0] = T.if_then_else(live, draft, -1)
+                rejected[0] = T.if_then_else(
+                    live
+                    & (draft >= 0)
+                    & (T.cast(draft, T.int64) != emitted)
+                    & (temp[0] != T.float32(0)),
+                    1,
+                    0,
+                )
+            word_seed[0] = _randint_at(seed, position, pos_dtype, False)
+            if temp[0] != T.float32(0):
+                passes(
+                    raw,
+                    scores,
+                    rejected,
+                    verified,
+                    word_seed,
+                    temp,
+                    apply_temperature,
+                    vocab_start,
+                    blk,
+                    tx,
+                    True,
+                )
+            else:
+                passes(
+                    raw,
+                    scores,
+                    rejected,
+                    verified,
+                    word_seed,
+                    temp,
+                    apply_temperature,
+                    vocab_start,
+                    blk,
+                    tx,
+                    False,
+                )
+            for i in T.unroll(num_candidates):
+                best[0] = scores[0]
+                best_index[0] = _element(0, tx, run)
+                for j in T.unroll(1, _PASSES):
+                    _keep_or_take(best, best_index, scores[j], _element(j, tx, run))
+                _block_argmax(
+                    best, best_index, other, other_index, partial, partial_index, tx
+                )
+                if tx == 0:
+                    values[req, blk * num_candidates + i] = best[0]
+                    indices[req, blk * num_candidates + i] = T.cast(
+                        vocab_start + blk * SINK_CANDIDATE_BLOCK + best_index[0],
+                        T.int64,
+                    )
+                    chosen[0] = best_index[0]
+                T.sync_threads()
+                for j in T.unroll(_PASSES):
+                    if _element(j, tx, run) == chosen[0]:
+                        scores[j] = -T.infinity(T.float32)
+
+    return sink_shard_candidates
+
+
+@tilelang.jit(pass_configs=_PASS)
+def sink_pack_candidates_kernel(k: int):
+    """Reduce each rank's ``(values, indices)`` block candidates into one packed
+    ``[num_reqs, 2 * k]`` FP32 row (``k`` values then ``k`` global indices as
+    FP32) for single-shot RoCE all-gather + ``sink_merge``."""
+    num_reqs, candidates = T.dynamic("num_reqs, candidates")
+    threads = _SINK_MERGE_THREADS
+
+    @T.prim_func
+    def sink_pack_candidates(
+        values: T.Tensor((num_reqs, candidates), T.float32),
+        indices: T.Tensor((num_reqs, candidates), T.int64),
+        packed: T.Tensor((num_reqs, 2 * k), T.float32),
+    ):
+        with T.Kernel(num_reqs, threads=threads) as req:
+            tx = T.get_thread_binding()
+            take = T.alloc_local((1,), T.bool)
+            best = T.alloc_local((1,), T.float32)
+            best_index = T.alloc_local((1,), T.int32)
+            partial = T.alloc_shared((threads // 32,), T.float32)
+            partial_index = T.alloc_shared((threads // 32,), T.int32)
+            picked = T.alloc_shared((k,), T.int32)
+            for rank in T.unroll(k):
+                best[0] = -T.infinity(T.float32)
+                best_index[0] = _NO_INDEX
+                for step in T.serial(T.ceildiv(candidates, threads)):
+                    j = step * threads + tx
+                    if j < candidates:
+                        value = values[req, j]
+                        free = T.alloc_var(T.int32, init=1)
+                        for r in T.serial(rank):
+                            free = free & T.cast(picked[r] != j, T.int32)
+                        score = T.if_then_else(
+                            T.isnan(value), -T.infinity(T.float32), value
+                        )
+                        if free != 0:
+                            _ranks_above(best[0], best_index[0], score, j, take)
+                            if take[0]:
+                                best[0] = score
+                                best_index[0] = j
+                _block_best(best, best_index, take, partial, partial_index, tx, threads)
+                if tx == 0:
+                    picked[rank] = best_index[0]
+                    chosen = T.if_then_else(
+                        best_index[0] >= 0,
+                        indices[req, T.max(best_index[0], 0)],
+                        T.int64(0),
+                    )
+                    packed[req, rank] = best[0]
+                    packed[req, k + rank] = T.cast(chosen, T.float32)
+                T.sync_threads()
+
+    return sink_pack_candidates
+
+
+def sink_shard_candidates(
+    local_logits: torch.Tensor,
+    vocab_cols: int,
+    vocab_start: int,
+    cu_num_logits: torch.Tensor,
+    num_sampled: torch.Tensor,
+    sampled: torch.Tensor,
+    drafts: torch.Tensor | None,
+    idx_mapping: torch.Tensor,
+    temperature: torch.Tensor,
+    seeds: torch.Tensor,
+    pos: torch.Tensor,
+    num_candidates: int,
+    mask_rejected_draft: bool,
+    apply_temperature: bool,
+    dead_cut: torch.Tensor | None = None,
+) -> torch.Tensor:
+    """Each rank's top ``num_candidates`` Gumbel/greedy candidates of the last
+    sampled row, packed as ``[num_reqs, 2 * num_candidates]`` FP32."""
+    num_reqs = idx_mapping.shape[0]
+    packed = local_logits.new_empty((num_reqs, 2 * num_candidates), dtype=torch.float32)
+    if num_reqs > 0:
+        shard_logits = local_logits[:, :vocab_cols]
+        num_blocks = -(-vocab_cols // SINK_CANDIDATE_BLOCK)
+        width = num_blocks * num_candidates
+        values = local_logits.new_empty((num_reqs, width), dtype=torch.float32)
+        indices = local_logits.new_empty((num_reqs, width), dtype=torch.int64)
+        cand_kernel = _kernel(
+            sink_shard_candidates_kernel,
+            *sink_candidates_key(
+                shard_logits.dtype,
+                idx_mapping.dtype,
+                num_candidates,
+                mask_rejected_draft,
+                _triton_run(shard_logits),
+                pos.dtype,
+                dead_cut is not None,
+            ),
+        )
+        cand_kernel(
+            values,
+            indices,
+            shard_logits,
+            cu_num_logits,
+            num_sampled,
+            sampled,
+            cu_num_logits if drafts is None else drafts,
+            idx_mapping,
+            temperature,
+            seeds,
+            pos,
+            num_sampled if dead_cut is None else dead_cut,
+            int(apply_temperature),
+            int(vocab_start),
+        )
+        _kernel(sink_pack_candidates_kernel, num_candidates)(values, indices, packed)
+    return packed
+
+
 def _next_power_of_2(value: int) -> int:
     return 1 << max(value - 1, 0).bit_length()
 
@@ -4565,6 +4873,7 @@ def sink_calls(
         calls += [
             _call(sink_merge_kernel, True, num_alternates + 1, num_alternates),
             _call(sink_merge_kernel, False, 0, num_alternates),
+            _call(sink_pack_candidates_kernel, num_alternates + 1),
         ]
         if num_alternates:
             calls += [
@@ -4606,6 +4915,24 @@ def sink_calls(
             for run in _runs(dtype, strides_by_dtype.get(dtype))
             for width in sampled_widths
             for dead_rows in ((False, True) if width > 1 else (False,))
+        ]
+        shard_dtypes = dict.fromkeys([*logits_dtypes, torch.float32])
+        calls += [
+            _call(
+                sink_shard_candidates_kernel,
+                *sink_candidates_key(
+                    dtype,
+                    RUNNER_IDX_DTYPE,
+                    num_alternates + 1,
+                    mask_draft,
+                    run,
+                    dead_rows=dead_rows,
+                ),
+            )
+            for dtype in shard_dtypes
+            for run in dict.fromkeys((1, 16 // dtype.itemsize))
+            for mask_draft in (False, True)
+            for dead_rows in ((False, True) if mask_draft else (False,))
         ]
     return _unique(calls)
 
