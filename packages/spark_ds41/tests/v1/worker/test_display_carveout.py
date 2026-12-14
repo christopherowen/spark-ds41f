@@ -475,6 +475,9 @@ def test_deferred_lm_head_promotes_after_compaction_and_fails_loud_on_broken_rm(
     tp2-sized tables stay uncompacted-direct and broken RM still fails loud."""
     from types import SimpleNamespace
 
+    from types import SimpleNamespace
+    import sys
+
     from spark_ds41.worker.packed_bf16 import PackedBf16LmHeadMethod
 
     # Scaled pool: limit=240 MiB, embed=128->96 MiB, lm_head=128->96 MiB,
@@ -653,6 +656,9 @@ def test_tp1_cap_overflow_fills_remaining_carveout_and_confirms(tables, monkeypa
     remaining display carve-out budget (as on TP=1), lm_head stays in regular
     CUDA memory, smaller tensors fill the remaining carve-out, and
     confirm_streamed_weights passes only for true cap-overflow weights."""
+    from types import SimpleNamespace
+    import sys
+
     from spark_ds41.worker.packed_bf16 import PackedBf16LmHeadMethod
 
     class _FakeCarveout:
