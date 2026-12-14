@@ -45,10 +45,17 @@ jobs:
         run: |
           python3 scripts/render_docs.py --check
           python3 scripts/render_docs.py --site-dir _site
-      - name: Render the link-preview image from the page
-        # _site already holds the committed docs/og.png; a failed render keeps it.
+      - name: Render the link-preview images from the page
+        # _site already holds the committed docs/og.png, and a copy of it as each shape's
+        # og/<shape>.png; a failed render keeps the copy.
         continue-on-error: true
-        run: scripts/render-og _site/index.html _site/og.png
+        run: |
+          status=0
+          scripts/render-og _site/index.html _site/og.png || status=1
+          for card in _site/og/*.png; do
+            scripts/render-og _site/index.html "$card" "$(basename "$card" .png)" || status=1
+          done
+          exit "$status"
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@v3
         with:

@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <!-- One shape's own address. A link-preview crawler runs no script and reads the card below, which
+       shows this shape; a browser goes on to the site with the shape selected.
+       Rendered once per shape by scripts/render_docs.py. -->
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>__SHAPE_TITLE__</title>
+  <meta name="description" content="__SHAPE_DESCRIPTION__">
+  <meta property="og:title" content="__SHAPE_TITLE__">
+  <meta property="og:description" content="__SHAPE_DESCRIPTION__">
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="https://switchle.ss/__SHAPE_NAME__/">
+  <meta property="og:site_name" content="switchless">
+  <meta property="og:image" content="https://switchle.ss/og/__SHAPE_NAME__.png?v=__SITE_VERSION__">
+  <meta property="og:image:type" content="image/png">
+  <meta property="og:image:width" content="2400">
+  <meta property="og:image:height" content="1260">
+  <meta property="og:image:alt" content="__SHAPE_IMAGE_ALT__">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="__SHAPE_TITLE__">
+  <meta name="twitter:description" content="__SHAPE_DESCRIPTION__">
+  <meta name="twitter:image" content="https://switchle.ss/og/__SHAPE_NAME__.png?v=__SITE_VERSION__">
+  <meta name="theme-color" content="#0f0d0b">
+  <link rel="icon" type="image/png" href="../logo.png">
+  <script>location.replace("../?shape=__SHAPE_NAME__" + location.hash);</script>
+  <style>
+    html { background: #0f0d0b; color: #cfc6b8; font: 16px/1.5 system-ui, sans-serif; }
+    body { margin: 18vh auto 0; max-width: 34em; padding: 0 1.5em; }
+    a { color: inherit; }
+  </style>
+</head>
+<body>
+  <p><a href="../?shape=__SHAPE_NAME__">switchless* · __SHAPE_NAME__</a></p>
+</body>
+</html>

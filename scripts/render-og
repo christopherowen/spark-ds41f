@@ -1,23 +1,35 @@
 #!/usr/bin/env bash
 # Render the site's link-preview image: a 2400x1260 photograph of the page's card view.
 #
-# Usage: scripts/render-og <index.html> <og.png>
+# Usage: scripts/render-og <index.html> <og.png> [<shape>]
 #
 # The page (site/index.html, rendered by scripts/render_docs.py) shows only its 1200x630
 # preview card when opened with ?card. This opens it in a headless Chrome and saves the
-# screenshot, so the image carries the same manifest numbers as the page. The output is
-# replaced only when the render succeeds; on any failure the existing file is kept.
+# screenshot, so the image carries the same manifest numbers as the page. With <shape>, the
+# card is that shape's (?card&shape=<shape>), for the shape's own address; without it, the
+# default shape's. The output is replaced only when the render succeeds; on any failure the
+# existing file is kept.
 #
 # CHROME names the browser binary; otherwise the first of google-chrome, chromium,
 # chromium-browser and chrome on PATH is used.
 set -euo pipefail
 
-if [ "$#" -ne 2 ]; then
-  echo "usage: $0 <index.html> <og.png>" >&2
+if [ "$#" -lt 2 ] || [ "$#" -gt 3 ]; then
+  echo "usage: $0 <index.html> <og.png> [<shape>]" >&2
   exit 2
 fi
 page=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
 out=$2
+query="card"
+if [ "$#" -eq 3 ]; then
+  case $3 in
+    "" | *[!a-z0-9-]*)
+      echo "render-og: '$3' is not a shape name" >&2
+      exit 2
+      ;;
+  esac
+  query="card&shape=$3"
+fi
 
 chrome=${CHROME:-}
 if [ -z "$chrome" ]; then
@@ -42,7 +54,7 @@ trap 'rm -rf "$work" 2>/dev/null || true' EXIT
   --user-data-dir="$work/profile" \
   --window-size=1200,630 --force-device-scale-factor=2 \
   --virtual-time-budget=8000 \
-  --screenshot="$work/og.png" "file://$page?card" >"$work/log" 2>&1 &
+  --screenshot="$work/og.png" "file://$page?$query" >"$work/log" 2>&1 &
 pid=$!
 ( sleep 90; kill -9 "$pid" ) >/dev/null 2>&1 &
 watchdog=$!

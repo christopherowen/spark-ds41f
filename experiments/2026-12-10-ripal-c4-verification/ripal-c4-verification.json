@@ -1,0 +1,96 @@
+{
+  "experiment": "experiments/2026-12-10-ripal-c4-verification",
+  "run": "ripal-c4-verification",
+  "jobs": [
+    {
+      "kind": "sync"
+    },
+    {
+      "kind": "measure",
+      "bench": false,
+      "bracket": false,
+      "extras": [
+        [
+          "ripal_arm.py",
+          [
+            "--ripal",
+            "~/spark-lab/inputs/realmark-bf2ea3a/ripal.py",
+            "--out-dir",
+            "results/private/realmark/{run}",
+            "--label",
+            "{label}-1",
+            "--lanes",
+            "4",
+            "--task-schedule",
+            "4:4"
+          ],
+          "c4-1"
+        ],
+        [
+          "ripal_arm.py",
+          [
+            "--ripal",
+            "~/spark-lab/inputs/realmark-bf2ea3a/ripal.py",
+            "--out-dir",
+            "results/private/realmark/{run}",
+            "--label",
+            "{label}-2",
+            "--lanes",
+            "4",
+            "--task-schedule",
+            "4:4"
+          ],
+          "c4-2"
+        ],
+        [
+          "ripal_arm.py",
+          [
+            "--ripal",
+            "~/spark-lab/inputs/realmark-bf2ea3a/ripal.py",
+            "--out-dir",
+            "results/private/realmark/{run}",
+            "--label",
+            "{label}-3",
+            "--lanes",
+            "4",
+            "--task-schedule",
+            "4:4"
+          ],
+          "c4-3"
+        ],
+        [
+          "ripal_arm.py",
+          [
+            "--ripal",
+            "~/spark-lab/inputs/realmark-bf2ea3a/ripal.py",
+            "--out-dir",
+            "results/private/realmark/{run}",
+            "--label",
+            "{label}",
+            "--lanes",
+            "4",
+            "--task-schedule",
+            "4:4",
+            "--temperature",
+            "0"
+          ],
+          "c4-t0"
+        ]
+      ],
+      "arms": [
+        {
+          "config": "tp4-1209.json",
+          "label": "released"
+        },
+        {
+          "config": "tp4-1209-standard-rejection.json",
+          "label": "standard"
+        },
+        {
+          "config": "tp4-1209-no-spec.json",
+          "label": "no-spec"
+        }
+      ]
+    }
+  ]
+}

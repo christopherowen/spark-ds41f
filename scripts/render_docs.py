@@ -21,6 +21,11 @@ and renders:
    (plus ``docs/.nojekyll``, and ``<site-dir>/index.html`` + ``<site-dir>/data.json``
    + the ``docs/logo.png`` favicon and the ``docs/og.png`` link-preview image when
    ``--site-dir`` is given; ``scripts/render-og`` renders that image from the page).
+3. With ``--site-dir``, one address per shape the page can select:
+   ``<site-dir>/<shape>/index.html`` (``site/shape.html``) carries that shape's link-preview
+   card and sends a browser on to the page with the shape selected; its image is
+   ``<site-dir>/og/<shape>.png``, a copy of ``docs/og.png`` until ``scripts/render-og``
+   renders the shape's own.
 """
 
 from __future__ import annotations
@@ -50,6 +55,7 @@ sb_prompts = sonar.module("prompts")
 sb_stats = sonar.module("stats")
 
 SITE_TEMPLATE = ROOT / "site/index.html"
+SITE_SHAPE_TEMPLATE = ROOT / "site/shape.html"
 SITE_DATA_MARKER = "__MANIFEST_DATA__"
 SITE_VERSION_MARKER = "__SITE_VERSION__"
 SITE_RANGE_MARKER = "__SPARK_RANGE__"
@@ -1216,6 +1222,75 @@ def _replace_markers(text: str, blocks: dict[str, str], path_label: str) -> str:
 
 
 def render_site_html(data: dict[str, Any]) -> str:
+    return _render_site(data)[0]
+
+
+def _spark_count(n: int) -> str:
+    return _NUMBER_WORDS[n] if n < len(_NUMBER_WORDS) else str(n)
+
+
+def _shape_fabric(shape: dict[str, Any]) -> str:
+    # The page's fabricOf(): a shape is switched when its transport, or failing that its name, says so.
+    return "switched" if "switched" in (shape.get("transport") or shape["name"] or "") else "switchless"
+
+
+def site_link_shapes(data: dict[str, Any]) -> list[dict[str, Any]]:
+    """The shapes the page's diagram can select, which are the shapes that get their own address.
+
+    As on the page, the first shape listed for a (fabric, Sparks, pipeline stages) wins; a later
+    variant of the same layout appears in the shapes table only.
+    """
+    chosen: dict[tuple[str, int, int], dict[str, Any]] = {}
+    for shape in data["shapes"]:
+        key = (_shape_fabric(shape), int(shape["nodes"]), int(shape.get("pipeline_parallel_size") or 1))
+        chosen.setdefault(key, shape)
+    return list(chosen.values())
+
+
+def render_shape_page(shape: dict[str, Any], version: str) -> str:
+    """One shape's own address: its link-preview card, then on to the page with the shape selected."""
+    name = shape["name"]
+    # The name becomes a path, a query value and a script string.
+    if not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", name):
+        raise ValueError(f"shape name {name!r} cannot be used as a site address")
+    nodes = int(shape["nodes"])
+    stages = int(shape.get("pipeline_parallel_size") or 1)
+    sparks = f"{_spark_count(nodes)} DGX Spark{'' if nodes == 1 else 's'}"
+    if _shape_fabric(shape) == "switched":
+        cabled = "through a switch"
+    else:
+        cabled = {1: "on its own", 2: "with one cable between them", 3: "cabled in a triangle"}.get(
+            nodes, "cabled in a ring"
+        )
+    if stages > 1:
+        cabled += f", as {_spark_count(stages)} pipeline stages"
+    context = int(shape["max_model_len"])
+    context_label = f"{context // 1_000_000}M" if context >= 1_000_000 else f"{round(context / 1024)}K"
+    sessions = int(shape["max_num_seqs"])
+    lead = f"{sparks[0].upper()}{sparks[1:]} {cabled}"
+    fields = {
+        "__SHAPE_TITLE__": f"switchless* · {name}: DeepSeek V4.1 Flash on {sparks}",
+        "__SHAPE_DESCRIPTION__": (
+            f"{lead}: a {context_label}-token context and {sessions} sessions at once. "
+            "Native weights, correctness first, then speed."
+        ),
+        "__SHAPE_IMAGE_ALT__": (
+            f"DeepSeek V4.1 Flash on DGX Sparks. {lead}, with the current release's context, "
+            "sessions and decode speed."
+        ),
+        "__SHAPE_NAME__": name,
+        SITE_VERSION_MARKER: version,
+    }
+    page = SITE_SHAPE_TEMPLATE.read_text()
+    for marker, value in fields.items():
+        if marker not in page:
+            raise ValueError(f"{SITE_SHAPE_TEMPLATE.relative_to(ROOT)} must contain {marker}")
+        page = page.replace(marker, html.escape(value, quote=True))
+    return page
+
+
+def _render_site(data: dict[str, Any]) -> tuple[str, str]:
+    """The page, and the digest its link-preview image addresses carry."""
     # Build a compact, deterministic JSON payload for the interactive page.
     payload = {
         "promoted_baseline": data["promoted_baseline"],
@@ -1249,17 +1324,16 @@ def render_site_html(data: dict[str, Any]) -> str:
         raise ValueError(f"{SITE_TEMPLATE.relative_to(ROOT)} must contain {SITE_DATA_MARKER} exactly once")
     # The link-preview image's URL carries a digest of the page, so a crawler that cached the
     # previous image fetches the new one whenever the page or its numbers change.
-    version = hashlib.sha256((template + embedded_json).encode()).hexdigest()[:10]
+    version = hashlib.sha256((template + SITE_SHAPE_TEMPLATE.read_text() + embedded_json).encode()).hexdigest()[:10]
     # The page description names the node counts the recipe's shapes cover; a crawler runs no script.
     counts = [int(shape["nodes"]) for shape in data["shapes"]]
-    spark_range = " to ".join(
-        _NUMBER_WORDS[n] if n < len(_NUMBER_WORDS) else str(n) for n in sorted({min(counts), max(counts)})
-    )
-    return (
+    spark_range = " to ".join(_spark_count(n) for n in sorted({min(counts), max(counts)}))
+    page = (
         template.replace(SITE_VERSION_MARKER, version)
         .replace(SITE_RANGE_MARKER, spark_range)
         .replace(SITE_DATA_MARKER, embedded_json)
     )
+    return page, version
 
 
 def render_targets(data: dict[str, Any]) -> dict[Path, str]:
@@ -1313,7 +1387,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--site-dir",
         type=Path,
-        help="also write index.html, data.json, and .nojekyll into this directory for GitHub Pages deployment",
+        help="also write index.html, data.json, .nojekyll and each shape's own address into this directory "
+        "for GitHub Pages deployment",
     )
     args = parser.parse_args(argv)
 
@@ -1358,6 +1433,14 @@ def main(argv: list[str] | None = None) -> int:
         shutil.copyfile(ROOT / "docs/logo.png", out_dir / "logo.png")
         # The committed link-preview image; the Pages workflow replaces it with a fresh render.
         shutil.copyfile(ROOT / "docs/og.png", out_dir / "og.png")
+        # Each shape's own address, and its image: the page's until the workflow renders the shape's own.
+        version = _render_site(data)[1]
+        (out_dir / "og").mkdir(exist_ok=True)
+        for shape in site_link_shapes(data):
+            shape_dir = out_dir / shape["name"]
+            shape_dir.mkdir(exist_ok=True)
+            (shape_dir / "index.html").write_text(render_shape_page(shape, version))
+            shutil.copyfile(ROOT / "docs/og.png", out_dir / "og" / f"{shape['name']}.png")
         payload = {
             k: v for k, v in data.items() if k != "suites_by_path"
         }

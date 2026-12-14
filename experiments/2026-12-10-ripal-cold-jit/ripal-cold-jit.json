@@ -1,0 +1,50 @@
+{
+  "experiment": "experiments/2026-12-10-ripal-cold-jit",
+  "run": "ripal-cold-jit",
+  "jobs": [
+    {
+      "kind": "sync"
+    },
+    {
+      "kind": "measure",
+      "bench": false,
+      "bracket": false,
+      "extras": [
+        [
+          "ripal_arm.py",
+          [
+            "--ripal",
+            "~/spark-lab/inputs/realmark-bf2ea3a/ripal.py",
+            "--out-dir",
+            "results/private/realmark/{run}",
+            "--label",
+            "{label}-1"
+          ],
+          "ripal-1"
+        ],
+        [
+          "ripal_arm.py",
+          [
+            "--ripal",
+            "~/spark-lab/inputs/realmark-bf2ea3a/ripal.py",
+            "--out-dir",
+            "results/private/realmark/{run}",
+            "--label",
+            "{label}-2"
+          ],
+          "ripal-2"
+        ]
+      ],
+      "arms": [
+        {
+          "config": "tp4-1209-cold-jit.json",
+          "label": "cold"
+        },
+        {
+          "config": "tp4-1209-cold-jit.json",
+          "label": "cold-again"
+        }
+      ]
+    }
+  ]
+}
