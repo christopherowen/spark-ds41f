@@ -1,5 +1,5 @@
 {
-  "notes": "tp2-direct code + config optimization (B2+B3+B4 + global_slots=10640 + tuned row_cost=0.10/scale=1.25/tau=0.25 + lookahead_topk=4 + copy_drafts=23) on spark-ds41f:tp1-tp2-opt-r2.",
+  "notes": "tp2-direct code + config optimization (B2+B3+B4 + global_slots=10480 + tuned row_cost=0.10/scale=1.25/tau=0.25 + lookahead_topk=4 + copy_drafts=23) on spark-ds41f:tp1-tp2-opt-r7.",
   "extends": {
     "config": "config/cluster.json",
     "shape": "tp2-direct"
@@ -23,7 +23,7 @@
       "dead_rows_tau": 0.25
     },
     "expert_offload": {
-      "global_slots": 10640,
+      "global_slots": 10480,
       "lookahead_topk": 4
     }
   }
