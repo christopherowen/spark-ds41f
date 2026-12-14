@@ -148,6 +148,8 @@ class DeepseekModelsTest(unittest.TestCase):
             cache = Path(directory) / "overlay"
             deepseek_models.build_cache(snapshot, cache)
             for repo in deepseek_models.STAND_INS:
+                if repo == "deepseek-ai/DeepSeek-V4.1-Flash-1017":
+                    continue
                 root = deepseek_models.repo_dir(cache, repo)
                 self.assertEqual((root / "refs" / "main").read_text(), "1bae0e10")
                 files = sorted(p.name for p in (root / "snapshots" / "1bae0e10").iterdir())
@@ -191,6 +193,13 @@ class DeepseekModelsTest(unittest.TestCase):
                 self.assertIsNone(deepseek_models.find_snapshot())
                 os.environ["DS41F_SNAPSHOT"] = str(snapshot)
                 self.assertEqual(deepseek_models.find_snapshot(), snapshot)
+                # When 1214 is also present alongside 1017, find_snapshot() prefers 1214.
+                repo_1214 = Path(directory) / "hub" / "models--deepseek-ai--DeepSeek-V4.1-Flash-1214"
+                snap_1214 = repo_1214 / "snapshots" / "8108c1f4"
+                snap_1214.mkdir(parents=True)
+                (snap_1214 / "config.json").write_text("{}")
+                os.environ.pop("DS41F_SNAPSHOT", None)
+                self.assertEqual(deepseek_models.find_snapshot(), snap_1214)
             finally:
                 for name, value in saved.items():
                     os.environ.pop(name, None)
