@@ -5429,9 +5429,9 @@ class PooledLayerSlotView:
         prefill_wave = max(
             1,
             min(
-                64,
+                96,
                 p.total_slots,
-                max(1, fair_share // 2) if fair_share >= 32 else fair_share,
+                fair_share,
             ),
         )
 
