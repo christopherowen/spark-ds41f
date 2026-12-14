@@ -659,31 +659,30 @@ def test_tp1_cap_overflow_fills_remaining_carveout_and_confirms(tables, monkeypa
         def __init__(self, nbytes: int, *, device_index: int, cacheable: bool):
             self.nbytes = nbytes
             self.cacheable = cacheable
-            self.buf = torch.empty(nbytes, dtype=torch.uint8, device="cuda:0")
-            self.base = self.buf.data_ptr()
-            self.end = self.base + nbytes
+            self.device_index = device_index
+            self._closed = False
+            self._buf = torch.empty(
+                (nbytes,), dtype=torch.uint8, device=f"cuda:{device_index}"
+            )
+            self.pointer = ctypes.c_ulonglong(self._buf.data_ptr())
 
-        def view(self, shape, dtype):
-            need = math.prod(shape) * dtype.itemsize
-            return self.buf[:need].view(dtype).view(shape)
+        def close(self) -> None:
+            if not self._closed:
+                self._closed = True
+                self._buf = None
 
-        def close(self):
-            self.buf = None
-            self.base = self.end = 0
+        @property
+        def __cuda_array_interface__(self):
+            return {
+                "shape": (self.nbytes,),
+                "typestr": "|i1",
+                "data": (self.pointer.value, False),
+                "version": 3,
+                "strides": None,
+            }
 
     class _VocabModule(torch.nn.Module):
         pass
-
-    class _FakePacked:
-        def __init__(self, values: torch.Tensor):
-            self.values = values
-            self.exponent_base = 112
-            self.exceptions = 0
-            self.exception_rows = torch.empty(0, dtype=torch.int32, device=values.device)
-            self.exception_entries = torch.empty(0, dtype=torch.int32, device=values.device)
-            self.row_offsets = torch.zeros(
-                values.shape[0] + 1, dtype=torch.int32, device=values.device
-            )
 
     def _fake_pack_bf16(weight: torch.Tensor, *, in_place: bool = True):
         rows, cols = int(weight.shape[0]), int(weight.shape[1])
@@ -691,7 +690,16 @@ def test_tp1_cap_overflow_fills_remaining_carveout_and_confirms(tables, monkeypa
         values = weight.view(torch.uint8).reshape(-1)[: rows * packed_cols].view(
             rows, packed_cols
         )
-        return _FakePacked(values)
+        return SimpleNamespace(
+            values=values,
+            exponent_base=112,
+            exceptions=0,
+            exception_rows=torch.empty(0, dtype=torch.int32, device=values.device),
+            exception_entries=torch.empty(0, dtype=torch.int32, device=values.device),
+            row_offsets=torch.zeros(
+                values.shape[0] + 1, dtype=torch.int32, device=values.device
+            ),
+        )
 
     monkeypatch.setattr(display_carveout, "_REQUIRED", True)
     monkeypatch.setattr(display_carveout, "_MAX_TOTAL_BYTES", 200 << 20)
@@ -699,8 +707,10 @@ def test_tp1_cap_overflow_fills_remaining_carveout_and_confirms(tables, monkeypa
     monkeypatch.setattr(display_carveout, "_has_over_reserved_carveout", lambda _i: True)
     monkeypatch.setattr(display_carveout, "_Carveout", _FakeCarveout)
     monkeypatch.setattr(display_carveout, "VocabParallelEmbedding", _VocabModule)
-    monkeypatch.setattr(
-        "spark_ds41.tilelang.vocab.pack_bf16_weight", _fake_pack_bf16
+    monkeypatch.setitem(
+        sys.modules,
+        "spark_ds41.tilelang.vocab",
+        SimpleNamespace(pack_bf16_weight=_fake_pack_bf16),
     )
 
     method = object.__new__(PackedBf16LmHeadMethod)
