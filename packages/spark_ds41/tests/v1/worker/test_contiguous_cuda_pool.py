@@ -193,9 +193,34 @@ def test_preallocate_skips_on_discrete_gpu_64k_host(monkeypatch):
 
 
 def test_preallocate_skips_when_order13_low(monkeypatch):
+    monkeypatch.setenv("PYTORCH_CUDA_ALLOC_CONF", "garbage_collection_threshold:0.6")
     worker = _make_worker()
+    worker.vllm_config = SimpleNamespace()
     _patch_uma_64k(monkeypatch, o13_count=20, avail_gib=118.0, o12_unmov=4)
+    monkeypatch.setattr(worker, "_is_uvm_memory_saver_loaded", lambda: True)
+    assert worker._configure_allocator_before_cuda_init() is False
     assert worker._preallocate_contiguous_cuda_pool() == 0
+    assert (
+        torch.cuda.is_available() is False
+        or "expandable_segments" not in __import__("os").environ["PYTORCH_CUDA_ALLOC_CONF"]
+    )
+
+
+def test_allocator_fallback_engages_only_without_uvm_memory_saver(monkeypatch):
+    import os
+
+    monkeypatch.setenv("PYTORCH_CUDA_ALLOC_CONF", "garbage_collection_threshold:0.6")
+    worker = _make_worker()
+    worker.vllm_config = SimpleNamespace()
+    _patch_uma_64k(monkeypatch, o13_count=0, avail_gib=118.0, o12_unmov=4)
+    monkeypatch.setattr(worker, "_is_uvm_memory_saver_loaded", lambda: True)
+    assert worker._configure_allocator_before_cuda_init() is False
+    assert worker._preallocate_contiguous_cuda_pool() == 0
+    assert os.environ["PYTORCH_CUDA_ALLOC_CONF"] == "garbage_collection_threshold:0.6"
+
+    monkeypatch.setattr(worker, "_is_uvm_memory_saver_loaded", lambda: False)
+    assert worker._configure_allocator_before_cuda_init() is True
+    assert os.environ["PYTORCH_CUDA_ALLOC_CONF"].startswith("expandable_segments:True,")
 
 
 def test_preallocate_excludes_kv_and_soaks_unmovable_sub_o13(monkeypatch):

@@ -518,11 +518,10 @@ class SparkWorkerMixin:
         return True
 
     def _configure_allocator_before_cuda_init(self) -> bool:
-        """Inspect host page size, loaded ``nvidia_uvm`` memory-saver state, and
-        Order-13 free blocks during ``Worker.__init__`` (before ``init_device``
-        initializes PyTorch's CUDA caching allocator) so hosts where the Order-13
-        contiguous pool cannot engage automatically start with
-        ``expandable_segments:True``."""
+        """Inspect host page size and loaded ``nvidia_uvm`` memory-saver state
+        during ``Worker.__init__`` (before ``init_device`` initializes PyTorch's
+        CUDA caching allocator) so hosts lacking UVM leaf packing or supported
+        UMA page sizes automatically start with ``expandable_segments:True``."""
         try:
             if not current_platform.is_cuda():
                 return False
@@ -561,12 +560,6 @@ class SparkWorkerMixin:
                 return self._enable_expandable_segments_fallback(
                     "64 KiB kernel without memory-saver UVM leaf packing"
                 )
-            if Path("/proc/buddyinfo").is_file():
-                o13_bytes, _, _ = self._read_proc_uma_memory_state(page_bytes)
-                if o13_bytes < 32 * 1024**3:
-                    return self._enable_expandable_segments_fallback(
-                        f"insufficient order-13 free memory ({o13_bytes / (1024**3):.1f} GiB < 32.0 GiB)"
-                    )
             return False
         if page_bytes > 0:
             return self._enable_expandable_segments_fallback(
@@ -1280,11 +1273,11 @@ class SparkWorkerMixin:
             self._contiguous_pool_finalized = True
         else:
             # Auto-activate only when enough 512 MiB blocks exist to benefit;
-            # on an already-fragmented host, let direct_loader's buddy sponge run.
+            # on an already-fragmented host with memory-saver loaded, keep native
+            # cudaMalloc and let direct_loader's buddy sponge allocate one single
+            # contiguous virtual weight arena rather than 20 MiB VMM segments.
             if o13_bytes < 32 * 1024**3:
-                return _fallback_zero(
-                    f"insufficient order-13 free memory ({o13_bytes / (1024**3):.1f} GiB < 32.0 GiB)"
-                )
+                return 0
             # Exclude explicit kv_cache_memory_bytes from the upper-bound weight
             # pool so weights + draft + workspace fit in Segment #1 and KV cache
             # takes one clean contiguous Segment #2 with zero slack spill.
@@ -1300,9 +1293,7 @@ class SparkWorkerMixin:
             )
             ceiling_bytes = (min(req_bytes, cap_bytes) // block_bytes) * block_bytes
             if ceiling_bytes < 4 * 1024**3:
-                return _fallback_zero(
-                    f"contiguous pool ceiling {ceiling_bytes / (1024**3):.1f} GiB < 4.0 GiB"
-                )
+                return 0
             # Pre-allocate one fixed 4.0 GiB (8 x 512 MiB Order-13) soaked
             # bootstrap segment so early runner buffers and <16 MiB non-deferred
             # model tensors stay inside a single cudaMalloc instead of scattering
