@@ -51,7 +51,7 @@ repository. Every one is an error unless marked **warn**.
 
 | Area | Fails when |
 | --- | --- |
-| Node map | not 3 or 4 nodes; ranks or names repeat; not exactly one API head, at rank 0; `distributed.master_addr` is not the head's `management_ip` |
+| Node map | a node count the transport rejects (`local`: exactly 1; switched: 2–8; switchless: 2–4); ranks or names repeat; not exactly one API head, at rank 0; `distributed.master_addr` is not the head's `management_ip` |
 | Site file | `config/site.json` names a socket interface (`set.environment`) that a node would not be started with: its node map entry's `management_interface` sets the three for that node, and the site value differs |
 | Fabric | `fabric.transport` is missing (configurations recorded before r6 ran retired `rocenante-direct`) or unknown; the node map or the environment fails sparknet's checks at the lock's revision (`sparknet.topology`: the transport does not fit the node count, routes do not name the right peers in cable order or are not reciprocal, two peers share a local HCA, a subnet is not its cable's /24 or does not join exactly the two cable ends, the ring's NCCL policy is changed, and from the release after 0.5.0, a fabric setting the renderer owns is written into the environment) |
 | Serving arguments | `--tensor-parallel-size`, `--nnodes` or the drafter's TP differ from the node count; the transport's required settings are missing; `nccl-ring` carries sparknet's `SPARKNET_ROCE_*` settings; the CUDA-graph capture sizes do not end at `--max-cudagraph-capture-size`, which vLLM refuses at startup (the finding names `sizing.max_num_seqs`, from which the recipe derives both); **warn** when the largest capture size is below `--max-num-seqs` x (1 + drafts), so full decode steps run without a CUDA graph |
@@ -144,8 +144,9 @@ fault while every node runs it.
 The kernel files a re-added address in the next free slot, so a link flap while
 RDMA resources still hold the old entry moves the IPv4 RoCE v2 GID (from 3 to 4
 on dgx2 and dgx4 when dgx1 rebooted under a starting service). NCCL with
-`NCCL_IB_GID_INDEX` unset and sparknet 0.5.0 find the GID by address; a library
-fixed to the old slot fails (NCCL with an unhandled system error).
+`NCCL_IB_GID_INDEX` unset, and sparknet 0.5.0 and later, find the GID by
+address; a library fixed to the old slot fails (NCCL with an unhandled system
+error).
 
 ### Service
 
@@ -309,11 +310,12 @@ fix: bin/spark --cluster-config <profile> cluster sync --apply gives every node 
 A profile that no commit carries (an ignored `*.local.json`) reaches no other
 node: commit and publish it.
 
-Then it arms a 5 GiB startup memory guard on every node before any container
-starts, starts the ranks, waits for the API, and switches to the 3 GiB steady
-guard. A node whose available memory falls below the guard has its container
-killed on the first sample below the line, which protects SSH and the host
-rather than an unready service. The kill is logged to the journal (tag
+Then it arms a 5 GiB startup memory guard on every node (`3 GiB` on `tp1` and
+`tp2-*`) before any container starts, starts the ranks, waits for the API, and
+switches to the 3 GiB steady guard (`2 GiB` on `tp1` and `tp2-*`). A node whose
+available memory falls below the guard has its container killed on the first
+sample below the line, which protects SSH and the host rather than an unready
+service. The kill is logged to the journal (tag
 `spark-memguard`) with the sample, the line and the shortfall, and with the
 previous sample, how long before it was taken and how far MemAvailable fell
 since.
