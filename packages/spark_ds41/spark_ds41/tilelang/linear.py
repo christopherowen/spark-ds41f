@@ -2,7 +2,7 @@
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
 """TileLang linear methods for DeepSeek-V4.1 (``--linear-backend tilelang``).
 
-Block-32 FP8 projections quantize activations to MXFP8 with TileKernels'
+Block-32 FP8 projections quantize activations to MXFP8 with the
 per-token cast (DeepSeek's E4M3, one UE8M0 scale per 32 elements) and run
 ``mxfp8_gemm``; decode rows go through whole 16-, 32- or 64-row activation
 tiles from the padded workspace. Unquantized projections run ``bf16_gemm``;
@@ -78,7 +78,7 @@ _TORCH_TO_TL = {torch.bfloat16: "bfloat16", torch.float32: "float32"}
 def _activation_specs(rows: int, k: int, decode_rows: int = DECODE_ROWS):
     """MXFP8 activations and packed scales; decode rows fill whole tiles.
 
-    TileKernels pads each row's packed UE8M0 exponents to whole words. Rows
+    The cast pads each row's packed UE8M0 exponents to whole words. Rows
     past ``rows`` in a decode tile are never stored by the GEMM. A layer whose
     decode tiles serve more than DECODE_ROWS rows pads to whole DECODE_ROWS tiles.
     """
@@ -133,7 +133,7 @@ def empty_mxfp8(rows: torch.Tensor) -> MXFP8Rows:
 
 
 def cast_mxfp8(rows: torch.Tensor) -> MXFP8Rows:
-    """``rows``' MXFP8 cast by TileKernels' ``per_token_cast``: the producer of rows
+    """``rows``' MXFP8 cast by ``per_token_cast``: the producer of rows
     regrouped after the kernel that wrote their cast (a CED boundary's compact rows,
     prefill SP's gathered rows). ``_warm_casts`` of their width declares it."""
     out = empty_mxfp8(rows)
@@ -686,7 +686,7 @@ def _max_rows() -> int:
 
 @functools.cache
 def _warm_cast(k: int, rows: int) -> None:
-    """TileKernels' MXFP8 per-token cast of ``rows`` x ``k`` BF16 activations, run once
+    """The MXFP8 per-token cast of ``rows`` x ``k`` BF16 activations, run once
     on zeros, so its kernel (keyed by K, the row stride and the small-batch bucket)
     is compiled before the cache freezes."""
     x = torch.zeros((rows, k), dtype=torch.bfloat16, device="cuda")
@@ -704,13 +704,13 @@ def _warm_cast(k: int, rows: int) -> None:
     )
 
 
-# TileKernels' per-token cast compiles a small-batch kernel for calls of at most this
-# many rows (SMALL_BATCH_THRESHOLD, a local of per_token_cast_impl; a test reads it).
+# The per-token cast compiles a small-batch kernel for calls of at most this
+# many rows (``quant_common.SMALL_BATCH_THRESHOLD``).
 CAST_SMALL_BATCH_ROWS = 4096
 
 
 def _warm_casts(k: int) -> None:
-    """Each of TileKernels' cast buckets the projection can launch: small batches
+    """Each of the cast's buckets the projection can launch: small batches
     always, large ones when a forward can exceed the small-batch rows."""
     _warm_cast(k, 1)
     if _max_rows() > CAST_SMALL_BATCH_ROWS:

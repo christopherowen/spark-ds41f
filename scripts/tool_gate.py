@@ -612,7 +612,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--models",
         default="deepseek-v4.1-flash,deepseek-v4.1-flash-weightless",
-        help="Comma-separated served model names to test (default: stock + weightless)",
+        help="Comma-separated served model names to test (e.g. deepseek-v4.1-flash,deepseek-v4.1-flash-weightless)",
     )
     parser.add_argument(
         "--temperatures",

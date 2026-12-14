@@ -7,8 +7,10 @@ selected `upstreams.lock.json` and patch series:
   from `docker.io/vllm/vllm-openai:cu135-nightly` (native CUDA 13.5, PyTorch 2.16,
   Python 3.14, FlashInfer), overlays canonical `vllm-project/vllm` with thin seam
   patches, installs the in-repo `packages/spark_ds41` wheel, rebuilds NCCL
-  `v2.32.3-1` with switchless-ring patches, and layers TileLang `v0.1.16`,
-  DeepSeek's TileKernels, and `sparknet` (`runtime-tilelang-sparknet`).
+  `v2.32.3-1` with switchless-ring patches, and layers TileLang `v0.1.16` and
+  `sparknet` (`runtime-tilelang-sparknet`). Images up to `candidate-82-r21` and
+  `spark-ds41f-1209` also installed DeepSeek's TileKernels, which no serving
+  module imported.
 - **Historical release builds (`spark-ds41f-1126` and earlier):** start from the
   `af1c0149` nightly base image (`runtime-core` / `runtime-core-cuda-13-5`),
   rebuild vLLM's `_C_stable_libtorch` and `_moe_C_stable_libtorch` extensions for
@@ -32,7 +34,7 @@ bin/spark build smoke          # rerun the GPU import smoke
 `upstreams.lock.json` and the source manifest it names determine every build
 input:
 
-- the vLLM and NCCL revisions, plus TileLang, TileKernels, and `sparknet`;
+- the vLLM and NCCL revisions, plus TileLang and `sparknet`;
 - the patch-series fingerprints, recorded patch heads, and trees;
 - the CUTLASS revision;
 - the CuTe DSL wheel lock;
@@ -56,9 +58,8 @@ A hash of those inputs names the directory:
   images/<image id>.json # receipt for each image built from it
 ```
 
-A lock that lists the optional `tilelang` and `tile_kernels` sources adds
-`src/tilelang` (with its submodules), `src/tile_kernels` and their
-`*-source` contexts; see [TileLang kernel backend](#tilelang-kernel-backend).
+A lock that lists the optional `tilelang` source adds `src/tilelang` (with its
+submodules) and its `*-source` context; see [TileLang kernel backend](#tilelang-kernel-backend).
 
 The same lock always yields the same directory with the same contents.
 
@@ -87,7 +88,7 @@ umask and are identical on every host. The earlier recipe copied whole
 checkouts, which put about 100 MB of `.git` history into the image and
 changed the build cache key on every fresh clone.
 
-**CI:** CI runs `bin/spark build prepare --only vllm,tilelang,tile_kernels` to
+**CI:** CI runs `bin/spark build prepare --only vllm,tilelang` to
 check that the series still apply and reproduce the recorded trees.
 
 **Missing patches:** a series entry whose patch file does not exist yet stops
@@ -96,19 +97,22 @@ prepares the other parts.
 
 ## TileLang kernel backend
 
-For a lock that lists `tilelang` and `tile_kernels`
+For a lock that lists `tilelang`
 ([scripts/kernel_backend.py](../scripts/kernel_backend.py)), `prepare` checks out
 TileLang's submodules recursively at the commits the patched tree records and
 refuses commits that differ from the source manifest. `build image` passes
-their contexts, `TILELANG_*` and `TILE_KERNELS_*` arguments (revision, patch
-head, tree and version), the compile jobs as `TILELANG_COMPILE_JOBS`, and
+its context, the `TILELANG_*` arguments (revision, patch head, tree and
+version), the compile jobs as `TILELANG_COMPILE_JOBS`, and
 `RUNTIME_STAGE=runtime-tilelang`. That stage starts from `TILELANG_BASE_STAGE`
 (`runtime-core-canonical` or `runtime-core`),
-builds wheels of both, replaces the base image's `tilelang` 0.1.12,
-installs TileKernels without dependencies, and checks the installed files,
-versions and every shared `apache-tvm-ffi` and `tilelang` requirement. The
-image gains `local.spark-ds41f.tilelang.*` and `local.spark-ds41f.tile_kernels.*`
-labels, and the GPU smoke imports both packages.
+builds its wheel, replaces the base image's `tilelang` 0.1.12, removes any
+`tile_kernels` package, and checks the installed files, the version and every
+shared `apache-tvm-ffi` and `tilelang` requirement. The image gains
+`local.spark-ds41f.tilelang.*` labels, and the GPU smoke imports the package.
+
+A lock written before TileKernels left the build may still list `tile_kernels`.
+The build ignores that entry; `doctor` still checks the image tree its profile
+records, because that image carries the package.
 
 Without those sources the command has no new argument, BuildKit skips the
 TileLang stages and their contexts, and the image is the unchanged `runtime`

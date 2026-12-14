@@ -25,6 +25,7 @@ from spark_ds41.sampling import gumbel  # noqa: E402
 from spark_ds41.sampling import tilelang_sampling as tls  # noqa: E402
 from spark_ds41.sampling import greedy_verification  # noqa: E402
 from spark_ds41.spec_decode import dspark_greedy as greedy  # noqa: E402
+from tests import _triton_refs as trefs  # noqa: E402
 
 pytestmark = pytest.mark.skipif(
     not torch.cuda.is_available(), reason="requires a CUDA device"
@@ -259,7 +260,7 @@ def _gumbel_both(
                 argmax.view(-1) if col is None else col.view(-1),
             )
         else:
-            gumbel._gumbel_sample_kernel[(tokens, blocks)](
+            trefs._gumbel_sample_kernel[(tokens, blocks)](
                 argmax,
                 argmax.stride(0),
                 best,
@@ -504,7 +505,7 @@ def test_temperature(vocab, stride, case, tokens):
     mapping[1] = 4  # Triton reads the temperature without a validity check
     ours, theirs = logits.clone(), logits.clone()
     tls.apply_temperature(ours, mapping, temperature)
-    gumbel._temperature_kernel[(tokens, triton.cdiv(vocab, 8192))](
+    trefs._temperature_kernel[(tokens, triton.cdiv(vocab, 8192))](
         theirs, theirs.stride(0), mapping, temperature, vocab, BLOCK_SIZE=8192
     )
     _assert_same(ours, theirs, "tempered logits")
@@ -621,7 +622,7 @@ def _check_sink_candidates(
     blocks = triton.cdiv(vocab, sink._CANDIDATE_BLOCK_SIZE)
     values = torch.empty_like(ours[0])
     indices = torch.empty_like(ours[1])
-    sink._sink_candidates_kernel[(len(counts), blocks)](
+    trefs._sink_candidates_kernel[(len(counts), blocks)](
         values,
         indices,
         blocks * num_candidates,
@@ -760,7 +761,7 @@ def test_sink_policy(rejection, logprobs, width, alternate_major):
         if ours:
             tls.sink_policy(*args, s["counts"], alternates, rejection, logprobs, fields)
         else:
-            sink._sink_policy_kernel[(reqs,)](
+            trefs._sink_policy_kernel[(reqs,)](
                 *args,
                 s["bin_counts"].stride(0),
                 s["counts"],
@@ -786,7 +787,7 @@ def test_sink_policy(rejection, logprobs, width, alternate_major):
 def _triton_markov_pair(base, bias, vocab_start, pairs, values, indices):
     rows, vocab = base.shape
     parts = triton.cdiv(vocab, greedy._BLOCK)
-    greedy._partial_argmax[(rows, parts)](
+    trefs._partial_argmax[(rows, parts)](
         base,
         bias,
         values,
@@ -797,7 +798,7 @@ def _triton_markov_pair(base, bias, vocab_start, pairs, values, indices):
         parts,
         greedy._BLOCK,
     )
-    greedy._finish_argmax_pair[(rows,)](
+    trefs._finish_argmax_pair[(rows,)](
         values, indices, pairs, vocab_start, parts, triton.next_power_of_2(parts)
     )
 
@@ -805,10 +806,10 @@ def _triton_markov_pair(base, bias, vocab_start, pairs, values, indices):
 def _triton_shard_pair(logits, vocab, vocab_start, pairs, values, indices):
     rows = logits.shape[0]
     parts = triton.cdiv(vocab, greedy._BLOCK)
-    greedy._partial_argmax_logits[(rows, parts)](
+    trefs._partial_argmax_logits[(rows, parts)](
         logits, values, indices, logits.stride(0), vocab, parts, greedy._BLOCK
     )
-    greedy._finish_argmax_pair[(rows,)](
+    trefs._finish_argmax_pair[(rows,)](
         values, indices, pairs, vocab_start, parts, triton.next_power_of_2(parts)
     )
 
@@ -816,7 +817,7 @@ def _triton_shard_pair(logits, vocab, vocab_start, pairs, values, indices):
 def _triton_select(pairs, output):
     rows, width = pairs.shape
     ranks = width // 2
-    greedy._select_first_argmax[(rows,)](
+    trefs._select_first_argmax[(rows,)](
         pairs, output, output.stride(0), ranks, triton.next_power_of_2(ranks)
     )
 
@@ -824,7 +825,7 @@ def _triton_select(pairs, output):
 def _triton_markov(base, bias, output, values, indices):
     rows, vocab = base.shape
     parts = triton.cdiv(vocab, greedy._BLOCK)
-    greedy._partial_argmax[(rows, parts)](
+    trefs._partial_argmax[(rows, parts)](
         base,
         bias,
         values,
@@ -835,7 +836,7 @@ def _triton_markov(base, bias, output, values, indices):
         parts,
         greedy._BLOCK,
     )
-    greedy._finish_argmax[(rows,)](
+    trefs._finish_argmax[(rows,)](
         values, indices, output, output.stride(0), parts, triton.next_power_of_2(parts)
     )
 
@@ -844,7 +845,7 @@ def _triton_greedy_rejection(target, drafts, cu, steps):
     reqs = cu.shape[0] - 1
     sampled = drafts.new_empty(reqs, steps + 1, dtype=torch.int64)
     num_sampled = sampled.new_empty(reqs, dtype=torch.int32)
-    greedy_verification._greedy_rejection_kernel[(reqs,)](
+    trefs._greedy_rejection_kernel[(reqs,)](
         sampled, sampled.stride(0), num_sampled, target, drafts, cu, num_warps=1
     )
     return sampled, num_sampled

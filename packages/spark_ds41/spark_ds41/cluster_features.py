@@ -1,0 +1,497 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Structured per-cluster feature resolution from ``vllm_config.additional_config``.
+
+Per-shape and per-cluster features are passed into vLLM via ``--additional-config``
+(``vllm_config.additional_config``). Components query typed accessors here first,
+falling back to legacy environment variables only when ``additional_config`` does
+not specify the corresponding block (except ``ced.prefix_extend``, which is
+configured solely through ``additional_config``).
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from dataclasses import dataclass
+import json
+import os
+import sys
+from typing import Any
+
+_TRUTHY = frozenset({"1", "true", "yes", "on"})
+_FALSY = frozenset({"0", "false", "no", "off"})
+
+_ACTIVE_ADDITIONAL_CONFIG: dict[str, Any] | None = None
+_CONFIGURED_EXPERT_OFFLOAD: ExpertOffloadConfig | None = None
+
+
+def _parse_bool(value: Any, default: bool = False) -> bool:
+    if value is None:
+        return default
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return bool(value)
+    raw = str(value).strip().lower()
+    if raw in _TRUTHY:
+        return True
+    if raw in _FALSY:
+        return False
+    return default
+
+
+def _parse_slots(value: Any, default: int = 0) -> int:
+    if value is None:
+        return default
+    if isinstance(value, bool):
+        return int(value)
+    if isinstance(value, int):
+        return value
+    raw = str(value).strip().lower()
+    if not raw:
+        return default
+    if raw == "auto":
+        return -1
+    return int(raw)
+
+
+def _current_vllm_config_or_none() -> Any:
+    try:
+        from vllm.config import get_current_vllm_config_or_none
+
+        return get_current_vllm_config_or_none()
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def get_additional_config(vllm_config: Any = None) -> dict[str, Any]:
+    """Return ``additional_config`` mapping for ``vllm_config`` (or active config)."""
+    if vllm_config is not None:
+        raw = getattr(vllm_config, "additional_config", None)
+        return dict(raw) if isinstance(raw, Mapping) else {}
+    cur = _current_vllm_config_or_none()
+    if cur is not None:
+        raw = getattr(cur, "additional_config", None)
+        if isinstance(raw, Mapping):
+            return dict(raw)
+    if _ACTIVE_ADDITIONAL_CONFIG is not None:
+        return dict(_ACTIVE_ADDITIONAL_CONFIG)
+    return {}
+
+
+def ced_prefix_extend_enabled(vllm_config: Any = None) -> bool:
+    """Return ``ced.prefix_extend`` from ``additional_config`` (never ``os.environ``)."""
+    ced_cfg = get_additional_config(vllm_config).get("ced")
+    if isinstance(ced_cfg, Mapping) and "prefix_extend" in ced_cfg:
+        return _parse_bool(ced_cfg.get("prefix_extend"), False)
+    return False
+
+
+def get_dead_rows_tau(vllm_config: Any = None) -> float:
+    """Return ``dead_rows_tau`` from ``additional_config``, or legacy env fallback."""
+    add_cfg = get_additional_config(vllm_config)
+    if "dead_rows_tau" in add_cfg and add_cfg["dead_rows_tau"] is not None:
+        return float(add_cfg["dead_rows_tau"])
+    if "SPARK_DS41F_DSPARK_DEAD_ROWS_TAU" in os.environ:
+        return float(os.environ.get("SPARK_DS41F_DSPARK_DEAD_ROWS_TAU", "0") or 0.0)
+    try:
+        import vllm.envs as envs
+
+        val = getattr(envs, "SPARK_DS41F_DSPARK_DEAD_ROWS_TAU", 0.0)
+        return float(val or 0.0)
+    except Exception:  # noqa: BLE001
+        return 0.0
+
+
+def get_display_carveout_weights(vllm_config: Any = None) -> bool | None:
+    """Return explicit ``display_carveout_weights`` from ``additional_config``, or ``None``."""
+    add_cfg = get_additional_config(vllm_config)
+    if (
+        "display_carveout_weights" in add_cfg
+        and add_cfg["display_carveout_weights"] is not None
+    ):
+        return _parse_bool(add_cfg["display_carveout_weights"], False)
+    return None
+
+
+def get_roce_aux_efficiency_cores(vllm_config: Any = None) -> bool | None:
+    """Return explicit ``roce_aux_efficiency_cores`` from ``additional_config``, or ``None``."""
+    add_cfg = get_additional_config(vllm_config)
+    if (
+        "roce_aux_efficiency_cores" in add_cfg
+        and add_cfg["roce_aux_efficiency_cores"] is not None
+    ):
+        return _parse_bool(add_cfg["roce_aux_efficiency_cores"], True)
+    return None
+
+
+def get_pp_sparknet_p2p(vllm_config: Any = None) -> bool | None:
+    """Return explicit ``pipeline_parallel.sparknet_p2p`` from ``additional_config``, or ``None``."""
+    pp_cfg = get_additional_config(vllm_config).get("pipeline_parallel")
+    if (
+        isinstance(pp_cfg, Mapping)
+        and "sparknet_p2p" in pp_cfg
+        and pp_cfg["sparknet_p2p"] is not None
+    ):
+        return _parse_bool(pp_cfg["sparknet_p2p"], False)
+    return None
+
+
+@dataclass(frozen=True, slots=True)
+class SchedulerFeatureConfig:
+    idle_burst_coalesce_ms: float | None = None
+    idle_burst_quiet_ms: float | None = None
+    late_admission_layer: int | None = None
+
+
+def get_scheduler_features(vllm_config: Any = None) -> SchedulerFeatureConfig:
+    """Extract ``additional_config['scheduler']`` overrides when present."""
+    sched_cfg = get_additional_config(vllm_config).get("scheduler")
+    if not isinstance(sched_cfg, Mapping):
+        return SchedulerFeatureConfig()
+    coalesce = (
+        float(sched_cfg["idle_burst_coalesce_ms"])
+        if "idle_burst_coalesce_ms" in sched_cfg
+        and sched_cfg["idle_burst_coalesce_ms"] is not None
+        else None
+    )
+    quiet = (
+        float(sched_cfg["idle_burst_quiet_ms"])
+        if "idle_burst_quiet_ms" in sched_cfg
+        and sched_cfg["idle_burst_quiet_ms"] is not None
+        else None
+    )
+    late_layer = (
+        int(sched_cfg["late_admission_layer"])
+        if "late_admission_layer" in sched_cfg
+        and sched_cfg["late_admission_layer"] is not None
+        else None
+    )
+    return SchedulerFeatureConfig(
+        idle_burst_coalesce_ms=coalesce,
+        idle_burst_quiet_ms=quiet,
+        late_admission_layer=late_layer,
+    )
+
+
+def get_late_admission_layer(vllm_config: Any = None) -> int:
+    """Return configured late-admission decoder layer (``< 0`` when disabled)."""
+    sched = get_scheduler_features(vllm_config)
+    if sched.late_admission_layer is not None:
+        return sched.late_admission_layer
+    if "VLLM_LATE_ADMISSION_LAYER" in os.environ:
+        return int(os.environ.get("VLLM_LATE_ADMISSION_LAYER", "-1") or -1)
+    try:
+        import vllm.envs as envs
+
+        return int(getattr(envs, "VLLM_LATE_ADMISSION_LAYER", -1))
+    except Exception:  # noqa: BLE001
+        return -1
+
+
+@dataclass(frozen=True, slots=True)
+class SinkFeatureConfig:
+    enabled: bool | None = None
+    rejection: bool | None = None
+    column: int | None = None
+    threshold: float | None = None
+    max_retries: int | None = None
+
+
+def get_sink_feature_config(vllm_config: Any = None) -> SinkFeatureConfig:
+    """Extract ``additional_config['sink']`` overrides when present."""
+    sink_cfg = get_additional_config(vllm_config).get("sink")
+    if not isinstance(sink_cfg, Mapping):
+        return SinkFeatureConfig()
+    enabled = (
+        _parse_bool(sink_cfg["enabled"])
+        if "enabled" in sink_cfg and sink_cfg["enabled"] is not None
+        else None
+    )
+    rejection = (
+        _parse_bool(sink_cfg["rejection"])
+        if "rejection" in sink_cfg and sink_cfg["rejection"] is not None
+        else None
+    )
+    column = (
+        int(sink_cfg["column"])
+        if "column" in sink_cfg and sink_cfg["column"] is not None
+        else None
+    )
+    threshold = (
+        float(sink_cfg["threshold"])
+        if "threshold" in sink_cfg and sink_cfg["threshold"] is not None
+        else None
+    )
+    max_retries = (
+        int(sink_cfg["max_retries"])
+        if "max_retries" in sink_cfg and sink_cfg["max_retries"] is not None
+        else None
+    )
+    return SinkFeatureConfig(
+        enabled=enabled,
+        rejection=rejection,
+        column=column,
+        threshold=threshold,
+        max_retries=max_retries,
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class ExpertOffloadConfig:
+    slots: int = 0
+    global_pool: bool = True
+    global_slots: int = 0
+    static_slots: int = -1
+    cache_dir: str | None = None
+    half_life: float = 64.0
+    hotlist: str = ""
+    hotlist_mode: str = "pure"
+    lookahead: bool = False
+    lookahead_cap: int = 2
+    lookahead_topk: int = 6
+    lru_window_frac: float = 0.5
+    prefill_protect_rows: int = 24
+    offload_dspark: bool = False
+    dspark_slots: int = 48
+
+    @property
+    def enabled(self) -> bool:
+        return self.slots != 0
+
+
+def _expert_offload_from_mapping(cfg: Mapping[str, Any]) -> ExpertOffloadConfig:
+    slots = _parse_slots(cfg.get("slots"), 0)
+    global_pool = _parse_bool(cfg.get("global_pool"), True)
+    global_slots = int(cfg.get("global_slots", 0) or 0)
+    static_raw = cfg.get("static_slots", -1)
+    static_slots = -1 if static_raw is None else int(static_raw)
+    cache_dir_raw = cfg.get("cache_dir")
+    cache_dir = str(cache_dir_raw).strip() if cache_dir_raw else None
+    half_life = float(cfg.get("half_life", 64.0) or 64.0)
+    hotlist = str(cfg.get("hotlist", "") or "").strip()
+    hotlist_mode = str(cfg.get("hotlist_mode", "pure") or "pure").strip().lower()
+    lookahead = _parse_bool(cfg.get("lookahead"), False)
+    lookahead_cap = max(1, int(cfg.get("lookahead_cap", 2) or 2))
+    lookahead_topk = max(1, min(8, int(cfg.get("lookahead_topk", 6) or 6)))
+    lru_window_frac = float(
+        0.5 if cfg.get("lru_window_frac") is None else cfg.get("lru_window_frac")
+    )
+    prefill_protect_rows = int(
+        24
+        if cfg.get("prefill_protect_rows") is None
+        else cfg.get("prefill_protect_rows")
+    )
+    offload_dspark = _parse_bool(cfg.get("offload_dspark"), False)
+    raw_dspark_slots = int(cfg.get("dspark_slots", 0) or 0)
+    dspark_slots = max(8, raw_dspark_slots) if raw_dspark_slots > 0 else 48
+    return ExpertOffloadConfig(
+        slots=slots,
+        global_pool=global_pool,
+        global_slots=global_slots,
+        static_slots=static_slots,
+        cache_dir=cache_dir,
+        half_life=half_life,
+        hotlist=hotlist,
+        hotlist_mode=hotlist_mode,
+        lookahead=lookahead,
+        lookahead_cap=lookahead_cap,
+        lookahead_topk=lookahead_topk,
+        lru_window_frac=lru_window_frac,
+        prefill_protect_rows=prefill_protect_rows,
+        offload_dspark=offload_dspark,
+        dspark_slots=dspark_slots,
+    )
+
+
+def _expert_offload_from_legacy_env() -> ExpertOffloadConfig:
+    envs_mod: Any = None
+    try:
+        import vllm.envs as envs_mod
+    except Exception:  # noqa: BLE001
+        envs_mod = None
+
+    if "VLLM_DS41_EXPERT_SLOTS" in os.environ:
+        slots = _parse_slots(os.environ.get("VLLM_DS41_EXPERT_SLOTS"), 0)
+    elif envs_mod is not None and hasattr(envs_mod, "VLLM_DS41_EXPERT_SLOTS"):
+        slots = _parse_slots(getattr(envs_mod, "VLLM_DS41_EXPERT_SLOTS"), 0)
+    else:
+        slots = 0
+
+    global_pool = _parse_bool(os.environ.get("VLLM_DS41_EXPERT_GLOBAL_POOL"), True)
+    global_slots = int(os.environ.get("VLLM_DS41_EXPERT_GLOBAL_SLOTS", "0") or 0)
+
+    if "VLLM_DS41_EXPERT_STATIC_SLOTS" in os.environ:
+        static_slots = int(os.environ["VLLM_DS41_EXPERT_STATIC_SLOTS"])
+    elif envs_mod is not None and hasattr(envs_mod, "VLLM_DS41_EXPERT_STATIC_SLOTS"):
+        static_slots = int(getattr(envs_mod, "VLLM_DS41_EXPERT_STATIC_SLOTS"))
+    else:
+        static_slots = -1
+
+    raw_cache_dir = os.environ.get("VLLM_DS41_EXPERT_CACHE_DIR")
+    if not raw_cache_dir and envs_mod is not None:
+        raw_cache_dir = getattr(envs_mod, "VLLM_DS41_EXPERT_CACHE_DIR", None)
+    cache_dir = str(raw_cache_dir).strip() if raw_cache_dir else None
+
+    if "VLLM_DS41_EXPERT_HALF_LIFE" in os.environ:
+        half_life = float(os.environ["VLLM_DS41_EXPERT_HALF_LIFE"])
+    elif envs_mod is not None and hasattr(envs_mod, "VLLM_DS41_EXPERT_HALF_LIFE"):
+        half_life = float(getattr(envs_mod, "VLLM_DS41_EXPERT_HALF_LIFE"))
+    else:
+        half_life = 64.0
+
+    if "VLLM_DS41_EXPERT_PREFILL_PROTECT_ROWS" in os.environ:
+        protect_rows = int(os.environ["VLLM_DS41_EXPERT_PREFILL_PROTECT_ROWS"])
+    elif envs_mod is not None and hasattr(
+        envs_mod, "VLLM_DS41_EXPERT_PREFILL_PROTECT_ROWS"
+    ):
+        protect_rows = int(getattr(envs_mod, "VLLM_DS41_EXPERT_PREFILL_PROTECT_ROWS"))
+    else:
+        protect_rows = 24
+
+    hotlist = os.environ.get("VLLM_DS41_EXPERT_HOTLIST", "").strip()
+    hotlist_mode = (
+        os.environ.get("VLLM_DS41_EXPERT_HOTLIST_MODE", "pure").strip().lower()
+    )
+    lookahead = _parse_bool(os.environ.get("VLLM_DS41_EXPERT_LOOKAHEAD"), False)
+    lookahead_cap = max(
+        1, int(os.environ.get("VLLM_DS41_EXPERT_LOOKAHEAD_CAP", "2") or 2)
+    )
+    lookahead_topk = max(
+        1, min(8, int(os.environ.get("VLLM_DS41_EXPERT_LOOKAHEAD_TOPK", "6") or 6))
+    )
+    lru_window_frac = float(
+        os.environ.get("VLLM_DS41_EXPERT_LRU_WINDOW_FRAC", "0.50") or 0.50
+    )
+    offload_dspark = _parse_bool(os.environ.get("VLLM_DS41_OFFLOAD_DSPARK"), False)
+    dspark_slots = max(8, int(os.environ.get("VLLM_DS41_DSPARK_SLOTS", "48") or 48))
+
+    return ExpertOffloadConfig(
+        slots=slots,
+        global_pool=global_pool,
+        global_slots=global_slots,
+        static_slots=static_slots,
+        cache_dir=cache_dir,
+        half_life=half_life,
+        hotlist=hotlist,
+        hotlist_mode=hotlist_mode,
+        lookahead=lookahead,
+        lookahead_cap=lookahead_cap,
+        lookahead_topk=lookahead_topk,
+        lru_window_frac=lru_window_frac,
+        prefill_protect_rows=protect_rows,
+        offload_dspark=offload_dspark,
+        dspark_slots=dspark_slots,
+    )
+
+
+def get_expert_offload_config(vllm_config: Any = None) -> ExpertOffloadConfig:
+    """Resolve expert-offload parameters from ``additional_config`` or legacy env."""
+    add_cfg = get_additional_config(vllm_config)
+    eo_raw = add_cfg.get("expert_offload")
+    if isinstance(eo_raw, Mapping):
+        return _expert_offload_from_mapping(eo_raw)
+    if (
+        vllm_config is None
+        and _CONFIGURED_EXPERT_OFFLOAD is not None
+        and "VLLM_DS41_EXPERT_SLOTS" not in os.environ
+    ):
+        return _CONFIGURED_EXPERT_OFFLOAD
+    return _expert_offload_from_legacy_env()
+
+
+def configure_expert_offload(vllm_config: Any) -> ExpertOffloadConfig:
+    """Configure active expert-offload state (and vLLM's ``Mxfp4MoEMethod`` seam)."""
+    global _CONFIGURED_EXPERT_OFFLOAD
+    add_cfg = get_additional_config(vllm_config)
+    eo_raw = add_cfg.get("expert_offload")
+    if isinstance(eo_raw, Mapping):
+        cfg = _expert_offload_from_mapping(eo_raw)
+        _CONFIGURED_EXPERT_OFFLOAD = cfg
+        # Synchronize vLLM's 0004 Mxfp4MoEMethod.create_weights seam.
+        os.environ["VLLM_DS41_EXPERT_SLOTS"] = str(cfg.slots)
+        return cfg
+    _CONFIGURED_EXPERT_OFFLOAD = None
+    return _expert_offload_from_legacy_env()
+
+
+def configure_cluster_features(vllm_config: Any) -> None:
+    """Apply all structured ``vllm_config.additional_config`` settings for this process."""
+    global _ACTIVE_ADDITIONAL_CONFIG
+    if vllm_config is None:
+        return
+    raw = getattr(vllm_config, "additional_config", None)
+    add_cfg = dict(raw) if isinstance(raw, Mapping) else {}
+    _ACTIVE_ADDITIONAL_CONFIG = add_cfg
+
+    # 1. Scheduler (idle burst coalescing + late admission seam for EngineCore/GPUModelRunner)
+    sched = get_scheduler_features(vllm_config)
+    if sched.late_admission_layer is not None:
+        os.environ["VLLM_LATE_ADMISSION_LAYER"] = str(sched.late_admission_layer)
+    from spark_ds41.scheduler import burst as burst_mod
+
+    burst_mod.configure_from_vllm_config(vllm_config)
+
+    # 2. RoCE auxiliary efficiency cores & pipeline_parallel.sparknet_p2p (0006/0007 seams)
+    from spark_ds41.worker import cpu_affinity as cpu_affinity_mod
+
+    cpu_affinity_mod.configure_from_vllm_config(vllm_config)
+
+    # 3. Display carve-out weights (avoid importing torch/worker modules before fork
+    # unless already loaded; display_carveout also reads cluster_features on import
+    # and during SparkWorkerMixin.__init__).
+    display_carveout_mod = sys.modules.get("spark_ds41.worker.display_carveout")
+    if display_carveout_mod is not None:
+        display_carveout_mod.configure_from_vllm_config(vllm_config)
+
+    # 4. Expert offload
+    configure_expert_offload(vllm_config)
+
+    # 5. Dead verification rows threshold
+    av_mod = sys.modules.get("spark_ds41.spec_decode.adaptive_verification")
+    if av_mod is not None:
+        av_mod.configure_from_vllm_config(vllm_config)
+
+    # 6. CED prompt replay window
+    ced_mod = sys.modules.get("spark_ds41.model.ced")
+    if ced_mod is not None:
+        ced_mod.configure_from_vllm_config(vllm_config)
+
+    # 7. L2 weight prefetch
+    l2pf_mod = sys.modules.get("spark_ds41.model.l2_prefetch")
+    if l2pf_mod is not None:
+        l2pf_mod.configure_from_vllm_config(vllm_config)
+
+
+def provenance_fingerprint(vllm_config: Any = None) -> str:
+    """Deterministic JSON digest of codegen-affecting ``additional_config`` entries."""
+    add_cfg = get_additional_config(vllm_config)
+    if not add_cfg:
+        return ""
+    relevant = {
+        k: add_cfg[k]
+        for k in ("ced", "dead_rows_tau", "l2_prefetch", "expert_offload", "sink")
+        if k in add_cfg
+    }
+    if not relevant:
+        return ""
+    return json.dumps(relevant, sort_keys=True, separators=(",", ":"), default=str)
+
+
+__all__ = [
+    "ExpertOffloadConfig",
+    "SchedulerFeatureConfig",
+    "SinkFeatureConfig",
+    "ced_prefix_extend_enabled",
+    "configure_cluster_features",
+    "configure_expert_offload",
+    "get_additional_config",
+    "get_dead_rows_tau",
+    "get_display_carveout_weights",
+    "get_expert_offload_config",
+    "get_late_admission_layer",
+    "get_pp_sparknet_p2p",
+    "get_roce_aux_efficiency_cores",
+    "get_scheduler_features",
+    "get_sink_feature_config",
+    "provenance_fingerprint",
+]

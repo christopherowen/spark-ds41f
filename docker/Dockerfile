@@ -171,21 +171,17 @@ RUN set -eux; \
     cp -L /workspace/nccl/build/lib/libnccl.so.2 /opt/nccl/libnccl.so.2; \
     sha256sum /opt/nccl/libnccl.so.2 | cut -d" " -f1 > /opt/nccl/libnccl.so.2.sha256
 
-# TileLang 0.1.15 from tile-ai/tilelang with patches/tilelang and its pinned
-# submodules, and DeepSeek's TileKernels, as wheels for the TileLang kernel
-# backend. TileLang's CUDA stubs leave kernel compilation to run time, so no
-# GPU architecture is fixed here. The isolated build environment is held to
-# the base image's z3-solver, which TileLang links and loads at run time.
-# TileKernels takes its version from setuptools-scm, which an export without
-# Git metadata cannot supply.
+# TileLang from tile-ai/tilelang with the lock's patch series and its pinned
+# submodules, as a wheel for the TileLang kernel backend. TileLang's CUDA
+# stubs leave kernel compilation to run time, so no GPU architecture is fixed
+# here. The isolated build environment is held to the base image's z3-solver,
+# which TileLang links and loads at run time.
 FROM ${CUDA_STAGE} AS tilelang-builder
 
 USER root
 
 COPY --from=tilelang-source . /workspace/tilelang/
-COPY --from=tile_kernels-source . /workspace/tile_kernels/
 ARG TILELANG_COMPILE_JOBS=4
-ARG TILE_KERNELS_VERSION=unrecorded
 RUN set -eux; \
     z3=$(python3 -c 'import importlib.metadata as m; print(m.version("z3-solver"))'); \
     printf 'z3-solver==%s\n' "$z3" > /tmp/tilelang-build-constraints.txt; \
@@ -196,10 +192,7 @@ RUN set -eux; \
     NO_VERSION_LABEL=1 \
       python3 -m pip wheel --no-cache-dir --no-deps --wheel-dir /opt/tilelang \
         /workspace/tilelang; \
-    SETUPTOOLS_SCM_PRETEND_VERSION_FOR_TILE_KERNELS=${TILE_KERNELS_VERSION} \
-      python3 -m pip wheel --no-cache-dir --no-deps --wheel-dir /opt/tilelang \
-        /workspace/tile_kernels; \
-    ls /opt/tilelang/tilelang-*.whl /opt/tilelang/tile_kernels-*.whl
+    ls /opt/tilelang/tilelang-*.whl
 
 # sparknet (christopherowen/dgx-spark-networking): one-shot RoCE collectives,
 # PP P2P transport, and event-driven C proxy for DGX Spark.
@@ -591,8 +584,8 @@ for pattern in ("b12x*", "flashinfer/experimental/b12x*"):
 PY
 
 # The TileLang kernel backend: the patched TileLang replaces the base image's
-# tilelang 0.1.12 (vLLM's pin), and TileKernels is added, both without
-# dependencies. Every requirement must already hold; no shared package moves
+# tilelang 0.1.12 (vLLM's pin), without dependencies. The kernels themselves
+# are spark_ds41's. Every requirement must already hold; no shared package moves
 # back to suit one consumer (docs/upstreams.md). It builds on `TILELANG_BASE_STAGE`,
 # set by `bin/spark build image`.
 FROM ${TILELANG_BASE_STAGE} AS runtime-tilelang
@@ -603,36 +596,27 @@ ARG TILELANG_REVISION=unrecorded
 ARG TILELANG_PATCH_HEAD=unrecorded
 ARG TILELANG_TREE=unrecorded
 ARG TILELANG_VERSION=unrecorded
-ARG TILE_KERNELS_UPSTREAM=unrecorded
-ARG TILE_KERNELS_REF=unrecorded
-ARG TILE_KERNELS_REVISION=unrecorded
-ARG TILE_KERNELS_PATCH_HEAD=unrecorded
-ARG TILE_KERNELS_TREE=unrecorded
-ARG TILE_KERNELS_VERSION=unrecorded
 
 LABEL local.spark-ds41f.tilelang.upstream="${TILELANG_UPSTREAM}" \
       local.spark-ds41f.tilelang.ref="${TILELANG_REF}" \
       local.spark-ds41f.tilelang.revision="${TILELANG_REVISION}" \
       local.spark-ds41f.tilelang.patch-head="${TILELANG_PATCH_HEAD}" \
-      local.spark-ds41f.tilelang.tree="${TILELANG_TREE}" \
-      local.spark-ds41f.tile_kernels.upstream="${TILE_KERNELS_UPSTREAM}" \
-      local.spark-ds41f.tile_kernels.ref="${TILE_KERNELS_REF}" \
-      local.spark-ds41f.tile_kernels.revision="${TILE_KERNELS_REVISION}" \
-      local.spark-ds41f.tile_kernels.patch-head="${TILE_KERNELS_PATCH_HEAD}" \
-      local.spark-ds41f.tile_kernels.tree="${TILE_KERNELS_TREE}"
+      local.spark-ds41f.tilelang.tree="${TILELANG_TREE}"
 
 ENV TORCH_DISABLE_NATIVE_JIT=1
 
 RUN --mount=type=bind,from=tilelang-builder,source=/opt/tilelang,target=/tmp/tilelang-wheels \
     python3 -m pip install --no-cache-dir --no-deps --force-reinstall \
-      /tmp/tilelang-wheels/tilelang-*.whl /tmp/tilelang-wheels/tile_kernels-*.whl
+      /tmp/tilelang-wheels/tilelang-*.whl && \
+    python3 -m pip uninstall --yes tile_kernels
 RUN --mount=type=bind,from=tilelang-builder,source=/opt/tilelang,target=/tmp/tilelang-wheels \
-    TILELANG_VERSION=${TILELANG_VERSION} TILE_KERNELS_VERSION=${TILE_KERNELS_VERSION} \
+    TILELANG_VERSION=${TILELANG_VERSION} \
     python3 - <<'PY'
 import base64
 import csv
 import hashlib
 import importlib.metadata as metadata
+import importlib.util
 import io
 import os
 import zipfile
@@ -643,8 +627,9 @@ from packaging.utils import canonicalize_name
 
 built = {
     "tilelang": os.environ["TILELANG_VERSION"],
-    "tile_kernels": os.environ["TILE_KERNELS_VERSION"],
 }
+# The kernels are spark_ds41's: TileKernels is not part of the image.
+assert importlib.util.find_spec("tile_kernels") is None, "tile_kernels is installed"
 for name, version in built.items():
     installed = metadata.version(name)
     assert installed == version, f"{name} {installed} is installed, expected {version}"
@@ -684,10 +669,9 @@ for name in built:
     for raw in metadata.requires(name) or ():
         check(name, raw)
 
-# TileLang and CuTe DSL share apache-tvm-ffi, and TileKernels
-# needs TileLang: every consumer must accept the installed versions. The
-# serving vLLM is the candidate source, so its requirements/cuda.txt pins
-# apply rather than the base image's vLLM metadata.
+# TileLang and CuTe DSL share apache-tvm-ffi: every consumer must accept the
+# installed versions. The serving vLLM is the candidate source, so its
+# requirements/cuda.txt pins apply rather than the base image's vLLM metadata.
 SHARED = {"apache-tvm-ffi", "tilelang"}
 for dist in metadata.distributions():
     consumer = canonicalize_name(dist.metadata["Name"] or "")

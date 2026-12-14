@@ -42,6 +42,7 @@ from typing import Any
 
 import torch
 
+from spark_ds41.tilelang import pdl
 from vllm.tilelang_utils import T, tilelang
 
 _PASS = {
@@ -788,6 +789,18 @@ def sink_flags(
     return flags, values
 
 
+_QUARANTINE_LDG128_HEADER = r"""
+#ifndef VLLM_DS41_QUARANTINE_LDG128_H_
+#define VLLM_DS41_QUARANTINE_LDG128_H_
+__device__ __forceinline__ void dsv41_quarantine_ldg128(
+    void* dst,
+    const void* src) {
+  *reinterpret_cast<uint4*>(dst) = *reinterpret_cast<const uint4*>(src);
+}
+#endif
+"""
+
+
 @tilelang.jit(pass_configs=_PASS)
 def quarantine_corrupt_requests_kernel(
     hidden_dtype: str,
@@ -824,6 +837,8 @@ def quarantine_corrupt_requests_kernel(
             aligned: T.int32,
         ):
             with T.Kernel(reqs, threads=_THREADS) as req:
+                pdl.chain()
+                T.import_source(_QUARANTINE_LDG128_HEADER)
                 tx = T.get_thread_binding()
                 if init_events and tx == 0:
                     events[req, 0] = 0
@@ -832,69 +847,87 @@ def quarantine_corrupt_requests_kernel(
                     events[req, 3] = -1
                     events[req, 4] = 0
                     events[req, 5] = -1
-                s_bad = T.alloc_shared((_THREADS,), T.int32)
-                s_row = T.alloc_shared((_THREADS,), T.int32)
-                s_mag = T.alloc_shared((_THREADS,), T.float32)
+                s_bad = T.alloc_shared((_WARPS,), T.int32)
+                s_row = T.alloc_shared((_WARPS,), T.int32)
+                s_mag = T.alloc_shared((_WARPS,), T.float32)
                 raw_vec = T.alloc_local((vec,), hidden_dtype)
+                bad = T.alloc_local((1,), T.int32)
+                first_row = T.alloc_local((1,), T.int32)
+                max_mag = T.alloc_local((1,), T.float32)
                 start = T.alloc_var(T.int32, init=cu_num_logits[req])
                 logits_n = T.alloc_var(T.int32, init=cu_num_logits[req + 1] - start)
                 sampled_n = T.alloc_var(
                     T.int32, init=T.max(0, T.min(num_sampled[req], logits_n))
                 )
-                bad = T.alloc_var(T.int32, init=0)
-                first_row = T.alloc_var(T.int32, init=0x7FFFFFFF)
-                max_mag = T.alloc_var(T.float32, init=T.float32(0))
+                bad[0] = 0
+                first_row[0] = 0x7FFFFFFF
+                max_mag[0] = T.float32(0)
                 for r in T.serial(sampled_n):
                     row = start + r
                     if aligned != 0:
                         for col0 in T.serial(tx * vec, hidden_size, _THREADS * vec):
-                            for k in T.vectorized(vec):
-                                raw_vec[k] = hidden[row, col0 + k]
+                            T.call_extern(
+                                "handle",
+                                "dsv41_quarantine_ldg128",
+                                T.address_of(raw_vec[0]),
+                                T.address_of(hidden[row, col0]),
+                            )
                             for k in T.unroll(vec):
                                 h = T.cast(raw_vec[k], T.float32)
                                 if not T.isfinite(h):
-                                    bad = 1
-                                    first_row = T.min(first_row, r)
-                                    max_mag = T.max_value(T.float32)
+                                    bad[0] = 1
+                                    first_row[0] = T.min(first_row[0], r)
+                                    max_mag[0] = T.max_value(T.float32)
                     else:
                         for col in T.serial(tx, hidden_size, _THREADS):
                             h = T.cast(hidden[row, col], T.float32)
                             if not T.isfinite(h):
-                                bad = 1
-                                first_row = T.min(first_row, r)
-                                max_mag = T.max_value(T.float32)
+                                bad[0] = 1
+                                first_row[0] = T.min(first_row[0], r)
+                                max_mag[0] = T.max_value(T.float32)
                     if tx < streams:
                         tok = logits_indices[row]
                         c = columns[tok, tx]
                         ac = T.abs(c)
                         if (not T.isfinite(c)) | (ac >= runaway_threshold):
-                            bad = 1
-                            first_row = T.min(first_row, r)
-                            max_mag = T.max(
-                                max_mag,
+                            bad[0] = 1
+                            first_row[0] = T.min(first_row[0], r)
+                            max_mag[0] = T.max(
+                                max_mag[0],
                                 T.if_then_else(
                                     T.isfinite(ac), ac, T.max_value(T.float32)
                                 ),
                             )
-                s_bad[tx] = bad
-                s_row[tx] = first_row
-                s_mag[tx] = max_mag
-                T.sync_threads()
-                for stride in (64, 32, 16, 8, 4, 2, 1):
-                    if tx < stride:
-                        if s_bad[tx + stride] != 0:
-                            s_bad[tx] = 1
-                            s_row[tx] = T.min(s_row[tx], s_row[tx + stride])
-                            s_mag[tx] = T.max(s_mag[tx], s_mag[tx + stride])
-                    T.sync_threads()
-                if (tx == 0) & (s_bad[0] != 0):
-                    events[req, 0] = 4
-                    events[req, 4] = T.if_then_else(
-                        s_mag[0] >= T.float32(2147483647.0),
-                        2147483647,
-                        T.cast(s_mag[0], T.int32),
+                for distance in (16, 8, 4, 2, 1):
+                    other_bad = T.shfl_xor(bad[0], distance)
+                    other_row = T.shfl_xor(first_row[0], distance)
+                    other_mag = T.shfl_xor(max_mag[0], distance)
+                    bad[0] = bad[0] | other_bad
+                    first_row[0] = T.if_then_else(
+                        other_bad != 0, T.min(first_row[0], other_row), first_row[0]
                     )
-                    events[req, 5] = s_row[0]
+                    max_mag[0] = T.if_then_else(
+                        other_bad != 0, T.max(max_mag[0], other_mag), max_mag[0]
+                    )
+                if tx % 32 == 0:
+                    s_bad[tx // 32] = bad[0]
+                    s_row[tx // 32] = first_row[0]
+                    s_mag[tx // 32] = max_mag[0]
+                T.sync_threads()
+                if tx == 0:
+                    for w in T.unroll(1, _WARPS):
+                        if s_bad[w] != 0:
+                            bad[0] = 1
+                            first_row[0] = T.min(first_row[0], s_row[w])
+                            max_mag[0] = T.max(max_mag[0], s_mag[w])
+                    if bad[0] != 0:
+                        events[req, 0] = 4
+                        events[req, 4] = T.if_then_else(
+                            max_mag[0] >= T.float32(2147483647.0),
+                            2147483647,
+                            T.cast(max_mag[0], T.int32),
+                        )
+                        events[req, 5] = first_row[0]
 
         return quarantine_with_cols
 
@@ -909,6 +942,8 @@ def quarantine_corrupt_requests_kernel(
         aligned: T.int32,
     ):
         with T.Kernel(reqs, threads=_THREADS) as req:
+            pdl.chain()
+            T.import_source(_QUARANTINE_LDG128_HEADER)
             tx = T.get_thread_binding()
             if init_events and tx == 0:
                 events[req, 0] = 0
@@ -917,46 +952,59 @@ def quarantine_corrupt_requests_kernel(
                 events[req, 3] = -1
                 events[req, 4] = 0
                 events[req, 5] = -1
-            s_bad = T.alloc_shared((_THREADS,), T.int32)
-            s_row = T.alloc_shared((_THREADS,), T.int32)
+            s_bad = T.alloc_shared((_WARPS,), T.int32)
+            s_row = T.alloc_shared((_WARPS,), T.int32)
             raw_vec = T.alloc_local((vec,), hidden_dtype)
+            bad = T.alloc_local((1,), T.int32)
+            first_row = T.alloc_local((1,), T.int32)
             start = T.alloc_var(T.int32, init=cu_num_logits[req])
             logits_n = T.alloc_var(T.int32, init=cu_num_logits[req + 1] - start)
             sampled_n = T.alloc_var(
                 T.int32, init=T.max(0, T.min(num_sampled[req], logits_n))
             )
-            bad = T.alloc_var(T.int32, init=0)
-            first_row = T.alloc_var(T.int32, init=0x7FFFFFFF)
+            bad[0] = 0
+            first_row[0] = 0x7FFFFFFF
             for r in T.serial(sampled_n):
                 row = start + r
                 if aligned != 0:
                     for col0 in T.serial(tx * vec, hidden_size, _THREADS * vec):
-                        for k in T.vectorized(vec):
-                            raw_vec[k] = hidden[row, col0 + k]
+                        T.call_extern(
+                            "handle",
+                            "dsv41_quarantine_ldg128",
+                            T.address_of(raw_vec[0]),
+                            T.address_of(hidden[row, col0]),
+                        )
                         for k in T.unroll(vec):
                             h = T.cast(raw_vec[k], T.float32)
                             if not T.isfinite(h):
-                                bad = 1
-                                first_row = T.min(first_row, r)
+                                bad[0] = 1
+                                first_row[0] = T.min(first_row[0], r)
                 else:
                     for col in T.serial(tx, hidden_size, _THREADS):
                         h = T.cast(hidden[row, col], T.float32)
                         if not T.isfinite(h):
-                            bad = 1
-                            first_row = T.min(first_row, r)
-            s_bad[tx] = bad
-            s_row[tx] = first_row
+                            bad[0] = 1
+                            first_row[0] = T.min(first_row[0], r)
+            for distance in (16, 8, 4, 2, 1):
+                other_bad = T.shfl_xor(bad[0], distance)
+                other_row = T.shfl_xor(first_row[0], distance)
+                bad[0] = bad[0] | other_bad
+                first_row[0] = T.if_then_else(
+                    other_bad != 0, T.min(first_row[0], other_row), first_row[0]
+                )
+            if tx % 32 == 0:
+                s_bad[tx // 32] = bad[0]
+                s_row[tx // 32] = first_row[0]
             T.sync_threads()
-            for stride in (64, 32, 16, 8, 4, 2, 1):
-                if tx < stride:
-                    if s_bad[tx + stride] != 0:
-                        s_bad[tx] = 1
-                        s_row[tx] = T.min(s_row[tx], s_row[tx + stride])
-                T.sync_threads()
-            if (tx == 0) & (s_bad[0] != 0):
-                events[req, 0] = 4
-                events[req, 4] = 2147483647
-                events[req, 5] = s_row[0]
+            if tx == 0:
+                for w in T.unroll(1, _WARPS):
+                    if s_bad[w] != 0:
+                        bad[0] = 1
+                        first_row[0] = T.min(first_row[0], s_row[w])
+                if bad[0] != 0:
+                    events[req, 0] = 4
+                    events[req, 4] = 2147483647
+                    events[req, 5] = first_row[0]
 
     return quarantine_no_cols
 
@@ -1520,6 +1568,122 @@ def sink_merge(
     return alternates
 
 
+@tilelang.jit(pass_configs=_PASS)
+def sink_select_sampled_and_alternates_kernel(k: int, num_alternates: int):
+    """Select each request's winning sampled token and its ``num_alternates``
+    without-replacement alternates from gathered packed rows of ``k`` candidates
+    per tensor-parallel rank in a single launch."""
+    num_reqs, width, sampled_width = T.dynamic("num_reqs, width, sampled_width")
+    alt_rows, alt_cols = T.dynamic("alt_rows, alt_cols")
+    values_stride, sampled_stride, alt_stride = T.dynamic(
+        "values_stride, sampled_stride, alt_stride", "int64"
+    )
+    threads = _SINK_MERGE_THREADS
+    candidates = width // 2
+
+    @T.prim_func
+    def sink_select_sampled_and_alternates(
+        values: T.StridedTensor((num_reqs, width), (values_stride, 1), T.float32),
+        sampled: T.StridedTensor(
+            (num_reqs, sampled_width), (sampled_stride, 1), T.int64
+        ),
+        alternates: T.StridedTensor((alt_rows, alt_cols), (alt_stride, 1), T.int64),
+    ):
+        with T.Kernel(num_reqs, threads=threads) as req:
+            tx = T.get_thread_binding()
+            take = T.alloc_local((1,), T.bool)
+            best = T.alloc_local((1,), T.float32)
+            best_index = T.alloc_local((1,), T.int32)
+            partial = T.alloc_shared((threads // 32,), T.float32)
+            partial_index = T.alloc_shared((threads // 32,), T.int32)
+            picked = T.alloc_shared((num_alternates + 1,), T.int32)
+            sampled_tok = T.alloc_shared((1,), T.int64)
+            for sel in T.unroll(num_alternates + 1):
+                best[0] = -T.infinity(T.float32)
+                best_index[0] = _NO_INDEX
+                for step in T.serial(T.ceildiv(candidates, threads)):
+                    j = step * threads + tx
+                    if j < candidates:
+                        value = values[req, (j // k) * 2 * k + j % k]
+                        index = T.cast(
+                            values[req, (j // k) * 2 * k + k + j % k], T.int64
+                        )
+                        free = T.alloc_var(T.int32, init=1)
+                        for r in T.serial(sel):
+                            free = free & T.cast(picked[r] != j, T.int32)
+                        excluded = (index == sampled_tok[0]) if sel > 0 else T.bool(False)
+                        score = T.if_then_else(
+                            excluded | T.isnan(value),
+                            -T.infinity(T.float32),
+                            value,
+                        )
+                        if free != 0:
+                            _ranks_above(best[0], best_index[0], score, j, take)
+                            if take[0]:
+                                best[0] = score
+                                best_index[0] = j
+                _block_best(best, best_index, take, partial, partial_index, tx, threads)
+                if tx == 0:
+                    picked[sel] = best_index[0]
+                    safe_j = T.max(best_index[0], 0)
+                    chosen = T.if_then_else(
+                        best_index[0] >= 0,
+                        T.cast(
+                            values[req, (safe_j // k) * 2 * k + k + safe_j % k],
+                            T.int64,
+                        ),
+                        T.int64(0),
+                    )
+                    if sel == 0:
+                        winner = T.if_then_else(
+                            best[0] == -T.infinity(T.float32), T.int64(0), chosen
+                        )
+                        sampled[req, 0] = winner
+                        sampled_tok[0] = winner
+                    else:
+                        alternates[req, sel - 1] = T.if_then_else(
+                            best[0] == -T.infinity(T.float32), T.int64(-1), chosen
+                        )
+                if sel < num_alternates:
+                    T.sync_threads()
+
+    return sink_select_sampled_and_alternates
+
+
+def sink_select_sampled_and_alternates(
+    packed_values: torch.Tensor,
+    num_alternates: int,
+    k: int,
+    *,
+    out_sampled: torch.Tensor | None = None,
+    out_alternates: torch.Tensor | None = None,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Select each request's winning sampled token ``[num_reqs, 1]`` and its
+    ``[num_reqs, num_alternates]`` alternates from gathered packed rows."""
+    num_reqs = packed_values.shape[0]
+    sampled = (
+        torch.empty((num_reqs, 1), dtype=torch.int64, device=packed_values.device)
+        if out_sampled is None
+        else out_sampled
+    )
+    alternates = (
+        torch.empty(
+            (num_reqs, num_alternates),
+            dtype=torch.int64,
+            device=packed_values.device,
+        )
+        if out_alternates is None
+        else out_alternates
+    )
+    if num_reqs > 0:
+        _kernel(sink_select_sampled_and_alternates_kernel, k, num_alternates)(
+            packed_values,
+            sampled,
+            alternates if num_alternates > 0 else sampled,
+        )
+    return sampled, alternates
+
+
 # The alternates' rows: threads a block, and columns a thread copies.
 _SINK_ROWS_THREADS = 256
 _SINK_ROWS_PER_THREAD = 8
@@ -1877,6 +2041,330 @@ def sink_candidates(
             num_sampled if dead_cut is None else dead_cut,
         )
     return values, indices
+
+
+@tilelang.jit(pass_configs=_PASS)
+def sink_shard_candidates_kernel(
+    logits_dtype: str,
+    idx_dtype: str,
+    num_candidates: int,
+    mask_rejected_draft: bool,
+    run: int,
+    pos_dtype: str = "int64",
+    dead_rows: bool = False,
+):
+    """Shard-local ``sink_candidates_kernel`` on un-scaled ``local_logits`` with
+    global vocabulary Philox offsets and optional in-register ``1 / temp``
+    scaling, matching ``SinkSampler.alternates_of`` bit for bit without
+    all-gathering full-vocabulary logits."""
+    reqs, rows, vocab, candidates = T.dynamic("reqs, rows, vocab, candidates")
+    cu_len, num_len, sampled_rows, sampled_width = T.dynamic(
+        "cu_len, num_len, sampled_rows, sampled_width"
+    )
+    drafts_len, idx_len, temp_len, seed_len, pos_len, cut_len = T.dynamic(
+        "drafts_len, idx_len, temp_len, seed_len, pos_len, cut_len"
+    )
+    logits_stride, candidates_stride, sampled_stride = T.dynamic(
+        "logits_stride, candidates_stride, sampled_stride", "int64"
+    )
+
+    @T.macro
+    def passes(
+        raw,
+        scores,
+        rejected,
+        verified,
+        word_seed,
+        temp,
+        apply_temperature,
+        vocab_start,
+        blk,
+        tx,
+        noisy,
+    ):
+        for r in T.unroll(_PASSES // run):
+            col0 = blk * SINK_CANDIDATE_BLOCK + r * (_THREADS * run) + run * tx
+            for k in T.unroll(run):
+                index = col0 + k
+                global_index = vocab_start + index
+                if noisy:
+                    word = T.alloc_var(
+                        T.uint32,
+                        init=T.call_extern(
+                            "uint32", "vllm_randint32", word_seed[0], global_index
+                        ),
+                    )
+                scores[r * run + k] = -T.infinity(T.float32)
+                if index < vocab:
+                    scores[r * run + k] = T.cast(raw[r * run + k], T.float32)
+                    if noisy:
+                        if (apply_temperature != 0) & (temp[0] != T.float32(1)):
+                            scores[r * run + k] = T.call_extern(
+                                "float32",
+                                "vllm_div_full",
+                                scores[r * run + k],
+                                temp[0],
+                            )
+                    if (rejected[0] != 0) & (global_index == verified[0]):
+                        scores[r * run + k] = -T.infinity(T.float32)
+                    if noisy:
+                        scores[r * run + k] = T.call_extern(
+                            "float32", "vllm_gumbel_score", scores[r * run + k], word
+                        )
+
+    @T.prim_func
+    def sink_shard_candidates(
+        values: T.StridedTensor((reqs, candidates), (candidates_stride, 1), T.float32),
+        indices: T.StridedTensor((reqs, candidates), (candidates_stride, 1), T.int64),
+        logits: T.StridedTensor((rows, vocab), (logits_stride, 1), logits_dtype),
+        cu_num_logits: T.Tensor((cu_len,), T.int32),
+        num_sampled: T.Tensor((num_len,), T.int32),
+        sampled: T.StridedTensor(
+            (sampled_rows, sampled_width), (sampled_stride, 1), T.int64
+        ),
+        drafts: T.Tensor((drafts_len,), T.int32),
+        idx_mapping: T.Tensor((idx_len,), idx_dtype),
+        temperature: T.Tensor((temp_len,), T.float32),
+        seeds: T.Tensor((seed_len,), T.int64),
+        pos: T.Tensor((pos_len,), pos_dtype),
+        dead_cut: T.Tensor((cut_len,), T.int32),
+        apply_temperature: T.int32,
+        vocab_start: T.int32,
+    ):
+        with T.Kernel(
+            reqs, T.ceildiv(vocab, SINK_CANDIDATE_BLOCK), threads=_THREADS
+        ) as (req, blk):
+            T.import_source(_HEADER)
+            tx = T.get_thread_binding()
+            row = T.alloc_local((1,), T.int64)
+            local = T.alloc_local((1,), T.int32)
+            state = T.alloc_local((1,), T.int64)
+            temp = T.alloc_local((1,), T.float32)
+            rejected = T.alloc_local((1,), T.int32)
+            verified = T.alloc_local((1,), T.int32)
+            word_seed = T.alloc_local((1,), T.uint32)
+            raw = T.alloc_local((_PASSES,), logits_dtype)
+            scores = T.alloc_local((_PASSES,), T.float32)
+            best = T.alloc_local((1,), T.float32)
+            best_index = T.alloc_local((1,), T.int32)
+            other = T.alloc_local((1,), T.float32)
+            other_index = T.alloc_local((1,), T.int32)
+            partial = T.alloc_shared((_WARPS,), T.float32)
+            partial_index = T.alloc_shared((_WARPS,), T.int32)
+            chosen = T.alloc_shared((1,), T.int32)
+            if run > 1:
+                T.assume(logits_stride % 16 == 0)
+
+            local[0] = T.max(num_sampled[req] - 1, 0)
+            row[0] = T.cast(cu_num_logits[req] + local[0], T.int64)
+            end = T.alloc_var(T.int64, init=T.cast(cu_num_logits[req + 1], T.int64))
+            state[0] = T.cast(idx_mapping[req], T.int64)
+            temp[0] = temperature[state[0]]
+            seed = T.alloc_var(T.int64, init=seeds[state[0]])
+            position = T.alloc_var(pos_dtype, init=pos[row[0]])
+            for r in T.unroll(_PASSES // run):
+                col0 = blk * SINK_CANDIDATE_BLOCK + r * (_THREADS * run) + run * tx
+                _load_run_at(logits, raw, r * run, row[0], col0, vocab, run)
+            rejected[0] = 0
+            verified[0] = -1
+            if mask_rejected_draft:
+                draft = T.alloc_var(
+                    T.int32,
+                    init=drafts[T.min(row[0] + 1, T.cast(drafts_len - 1, T.int64))],
+                )
+                emitted = T.alloc_var(T.int64, init=sampled[req, local[0]])
+                live = _drafted_row(
+                    row[0] != end - 1, local[0], dead_cut, req, dead_rows
+                )
+                verified[0] = T.if_then_else(live, draft, -1)
+                rejected[0] = T.if_then_else(
+                    live
+                    & (draft >= 0)
+                    & (T.cast(draft, T.int64) != emitted)
+                    & (temp[0] != T.float32(0)),
+                    1,
+                    0,
+                )
+            word_seed[0] = _randint_at(seed, position, pos_dtype, False)
+            if temp[0] != T.float32(0):
+                passes(
+                    raw,
+                    scores,
+                    rejected,
+                    verified,
+                    word_seed,
+                    temp,
+                    apply_temperature,
+                    vocab_start,
+                    blk,
+                    tx,
+                    True,
+                )
+            else:
+                passes(
+                    raw,
+                    scores,
+                    rejected,
+                    verified,
+                    word_seed,
+                    temp,
+                    apply_temperature,
+                    vocab_start,
+                    blk,
+                    tx,
+                    False,
+                )
+            for i in T.unroll(num_candidates):
+                best[0] = scores[0]
+                best_index[0] = _element(0, tx, run)
+                for j in T.unroll(1, _PASSES):
+                    _keep_or_take(best, best_index, scores[j], _element(j, tx, run))
+                _block_argmax(
+                    best, best_index, other, other_index, partial, partial_index, tx
+                )
+                if tx == 0:
+                    values[req, blk * num_candidates + i] = best[0]
+                    indices[req, blk * num_candidates + i] = T.cast(
+                        vocab_start + blk * SINK_CANDIDATE_BLOCK + best_index[0],
+                        T.int64,
+                    )
+                    chosen[0] = best_index[0]
+                T.sync_threads()
+                for j in T.unroll(_PASSES):
+                    if _element(j, tx, run) == chosen[0]:
+                        scores[j] = -T.infinity(T.float32)
+
+    return sink_shard_candidates
+
+
+@tilelang.jit(pass_configs=_PASS)
+def sink_pack_candidates_kernel(k: int):
+    """Reduce each rank's ``(values, indices)`` block candidates into one packed
+    ``[num_reqs, 2 * k]`` FP32 row (``k`` values then ``k`` global indices as
+    FP32) for single-shot RoCE all-gather + ``sink_merge``."""
+    num_reqs, candidates = T.dynamic("num_reqs, candidates")
+    threads = _SINK_MERGE_THREADS
+
+    @T.prim_func
+    def sink_pack_candidates(
+        values: T.Tensor((num_reqs, candidates), T.float32),
+        indices: T.Tensor((num_reqs, candidates), T.int64),
+        packed: T.Tensor((num_reqs, 2 * k), T.float32),
+    ):
+        with T.Kernel(num_reqs, threads=threads) as req:
+            tx = T.get_thread_binding()
+            take = T.alloc_local((1,), T.bool)
+            best = T.alloc_local((1,), T.float32)
+            best_index = T.alloc_local((1,), T.int32)
+            partial = T.alloc_shared((threads // 32,), T.float32)
+            partial_index = T.alloc_shared((threads // 32,), T.int32)
+            picked = T.alloc_shared((k,), T.int32)
+            for rank in T.unroll(k):
+                best[0] = -T.infinity(T.float32)
+                best_index[0] = _NO_INDEX
+                for step in T.serial(T.ceildiv(candidates, threads)):
+                    j = step * threads + tx
+                    if j < candidates:
+                        value = values[req, j]
+                        free = T.alloc_var(T.int32, init=1)
+                        for r in T.serial(rank):
+                            free = free & T.cast(picked[r] != j, T.int32)
+                        score = T.if_then_else(
+                            T.isnan(value), -T.infinity(T.float32), value
+                        )
+                        if free != 0:
+                            _ranks_above(best[0], best_index[0], score, j, take)
+                            if take[0]:
+                                best[0] = score
+                                best_index[0] = j
+                _block_best(best, best_index, take, partial, partial_index, tx, threads)
+                if tx == 0:
+                    picked[rank] = best_index[0]
+                    chosen = T.if_then_else(
+                        best_index[0] >= 0,
+                        indices[req, T.max(best_index[0], 0)],
+                        T.int64(0),
+                    )
+                    packed[req, rank] = best[0]
+                    packed[req, k + rank] = T.cast(chosen, T.float32)
+                T.sync_threads()
+
+    return sink_pack_candidates
+
+
+def sink_shard_candidates(
+    local_logits: torch.Tensor,
+    vocab_cols: int,
+    vocab_start: int,
+    cu_num_logits: torch.Tensor,
+    num_sampled: torch.Tensor,
+    sampled: torch.Tensor,
+    drafts: torch.Tensor | None,
+    idx_mapping: torch.Tensor,
+    temperature: torch.Tensor,
+    seeds: torch.Tensor,
+    pos: torch.Tensor,
+    num_candidates: int,
+    mask_rejected_draft: bool,
+    apply_temperature: bool,
+    dead_cut: torch.Tensor | None = None,
+    *,
+    out_packed: torch.Tensor | None = None,
+    scratch_values: torch.Tensor | None = None,
+    scratch_indices: torch.Tensor | None = None,
+) -> torch.Tensor:
+    """Each rank's top ``num_candidates`` Gumbel/greedy candidates of the last
+    sampled row, packed as ``[num_reqs, 2 * num_candidates]`` FP32."""
+    num_reqs = idx_mapping.shape[0]
+    packed = (
+        local_logits.new_empty((num_reqs, 2 * num_candidates), dtype=torch.float32)
+        if out_packed is None
+        else out_packed
+    )
+    if num_reqs > 0:
+        shard_logits = local_logits[:, :vocab_cols]
+        num_blocks = -(-vocab_cols // SINK_CANDIDATE_BLOCK)
+        width = num_blocks * num_candidates
+        values = (
+            local_logits.new_empty((num_reqs, width), dtype=torch.float32)
+            if scratch_values is None
+            else scratch_values
+        )
+        indices = (
+            local_logits.new_empty((num_reqs, width), dtype=torch.int64)
+            if scratch_indices is None
+            else scratch_indices
+        )
+        cand_kernel = _kernel(
+            sink_shard_candidates_kernel,
+            *sink_candidates_key(
+                shard_logits.dtype,
+                idx_mapping.dtype,
+                num_candidates,
+                mask_rejected_draft,
+                _triton_run(shard_logits),
+                pos.dtype,
+                dead_cut is not None,
+            ),
+        )
+        cand_kernel(
+            values,
+            indices,
+            shard_logits,
+            cu_num_logits,
+            num_sampled,
+            sampled,
+            cu_num_logits if drafts is None else drafts,
+            idx_mapping,
+            temperature,
+            seeds,
+            pos,
+            num_sampled if dead_cut is None else dead_cut,
+            int(apply_temperature),
+            int(vocab_start),
+        )
+        _kernel(sink_pack_candidates_kernel, num_candidates)(values, indices, packed)
+    return packed
 
 
 def _next_power_of_2(value: int) -> int:
@@ -4461,6 +4949,21 @@ def _unique(calls: list) -> list:
     return unique
 
 
+def quarantine_calls(num_event_fields: int = 6) -> list:
+    return [
+        _call(
+            quarantine_corrupt_requests_kernel,
+            dtype_name,
+            has_cols,
+            init_ev,
+            num_event_fields,
+        )
+        for dtype_name in ("bfloat16", "float16", "float32")
+        for has_cols in (False, True)
+        for init_ev in (False, True)
+    ]
+
+
 def sink_calls(
     *,
     logits_dtypes: Sequence[torch.dtype],
@@ -4483,18 +4986,7 @@ def sink_calls(
             strides_by_dtype.setdefault(dtype, []).append(stride)
     calls = [
         _call(sink_flags_kernel, dead_rows) for dead_rows in (False, True)
-    ] + [
-        _call(
-            quarantine_corrupt_requests_kernel,
-            dtype_name,
-            has_cols,
-            init_ev,
-            num_event_fields,
-        )
-        for dtype_name in ("bfloat16", "float16", "float32")
-        for has_cols in (False, True)
-        for init_ev in (False, True)
-    ]
+    ] + quarantine_calls(num_event_fields)
     if rejection:
         # The cut and its restore, on raw and processed logits and on a rank's
         # vocabulary shard (FP32), with the runner's int32 input ids as drafts; a
@@ -4517,6 +5009,12 @@ def sink_calls(
         calls += [
             _call(sink_merge_kernel, True, num_alternates + 1, num_alternates),
             _call(sink_merge_kernel, False, 0, num_alternates),
+            _call(sink_pack_candidates_kernel, num_alternates + 1),
+            _call(
+                sink_select_sampled_and_alternates_kernel,
+                num_alternates + 1,
+                num_alternates,
+            ),
         ]
         if num_alternates:
             calls += [
@@ -4558,6 +5056,24 @@ def sink_calls(
             for run in _runs(dtype, strides_by_dtype.get(dtype))
             for width in sampled_widths
             for dead_rows in ((False, True) if width > 1 else (False,))
+        ]
+        shard_dtypes = dict.fromkeys([*logits_dtypes, torch.float32])
+        calls += [
+            _call(
+                sink_shard_candidates_kernel,
+                *sink_candidates_key(
+                    dtype,
+                    RUNNER_IDX_DTYPE,
+                    num_alternates + 1,
+                    mask_draft,
+                    run,
+                    dead_rows=dead_rows,
+                ),
+            )
+            for dtype in shard_dtypes
+            for run in dict.fromkeys((1, 16 // dtype.itemsize))
+            for mask_draft in (False, True)
+            for dead_rows in ((False, True) if mask_draft else (False,))
         ]
     return _unique(calls)
 

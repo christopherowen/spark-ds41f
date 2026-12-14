@@ -128,6 +128,9 @@ class SinkSampler:
             (max_num_reqs, num_state), dtype=torch.int64, device=device
         )
         self.tries = torch.zeros(max_num_reqs, dtype=torch.int32, device=device)
+        # Normalize string / indexless devices ("cuda") to the allocated tensor's
+        # concrete torch.device so ring device-equality checks never miss.
+        self.device = self.tries.device
         # Rows this rank flagged since startup, per SinkRow.
         self.counts = torch.zeros(len(SinkRow), dtype=torch.int64, device=device)
         self._counts_host = torch.zeros(
@@ -332,6 +335,58 @@ class SinkSampler:
             self.num_candidates,
         )
 
+    def alternates_of_sampled_shards(
+        self,
+        local_logits: torch.Tensor,
+        cu_num_logits: torch.Tensor,
+        num_sampled: torch.Tensor,
+        sampled: torch.Tensor,
+        drafts: torch.Tensor | None,
+        idx_mapping: torch.Tensor,
+        temperature: torch.Tensor,
+        seeds: torch.Tensor,
+        pos: torch.Tensor,
+        vocab_start: int,
+        vocab_cols: int,
+        tp_size: int,
+        apply_temperature: bool,
+        mask_rejected_draft: bool,
+        dead_cut: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        """``alternates_of`` for a sampled/mixed step verified from vocabulary
+        shards: each rank's top ``num_candidates`` Gumbel/greedy candidates of
+        the last sampled row, gathered in one 16-byte-aligned collective and
+        merged identically on every rank."""
+        from spark_ds41.sampling import tilelang_sampling
+
+        packed = tilelang_sampling.sink_shard_candidates(
+            local_logits=local_logits,
+            vocab_cols=vocab_cols,
+            vocab_start=vocab_start,
+            cu_num_logits=cu_num_logits,
+            num_sampled=num_sampled,
+            sampled=sampled,
+            drafts=drafts,
+            idx_mapping=idx_mapping,
+            temperature=temperature,
+            seeds=seeds,
+            pos=pos,
+            num_candidates=self.num_candidates,
+            mask_rejected_draft=mask_rejected_draft,
+            apply_temperature=apply_temperature,
+            dead_cut=dead_cut,
+        )
+        if tp_size > 1:
+            packed = tensor_model_parallel_all_gather(packed, dim=-1)
+        return tilelang_sampling.sink_merge(
+            packed,
+            None,
+            sampled,
+            num_sampled,
+            self.num_alternates,
+            self.num_candidates,
+        )
+
     def alternates_of_greedy_top_candidates(
         self,
         row_topk: torch.Tensor,
@@ -431,7 +486,7 @@ class SinkSampler:
         use_ring = (
             sampled.device == self.device
             and num_reqs <= self._events_ring.shape[1]
-            and (not self.rejection or sampled_width + 1 <= 32)
+            and (not self.rejection or sampled_width + 1 <= 64)
         )
         if use_ring:
             slot = (self._apply_ring_idx + 1) % self._ring_size
@@ -589,13 +644,3 @@ class SinkSampler:
                 logits_strides=logits_strides,
             )
         )
-
-_TRITON_REFS = frozenset(('_sink_candidates_kernel', '_sink_policy_kernel'))
-
-
-def __getattr__(name: str):
-    if name in _TRITON_REFS:
-        from spark_ds41.sampling import _triton_refs
-
-        return getattr(_triton_refs, name)
-    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

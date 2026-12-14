@@ -2,7 +2,7 @@
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
 """TileLang RoPE for DeepSeek-V4.1, in place on the last ``rope_dim`` columns.
 
-TileKernels' ``apply_rotary`` arithmetic (GPT-J interleaved pairs, FP32 with
+DeepSeek's reference rotary arithmetic (GPT-J interleaved pairs, FP32 with
 ``ieee_fmaf``, cos and sin halves of one FP32 table row), with what V4.1 adds:
 compressed rows floor their position to a multiple of the compression ratio, and
 the rotation can run inverse. Only the rotated columns are read and written; the

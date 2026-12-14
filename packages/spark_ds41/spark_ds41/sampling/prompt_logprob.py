@@ -83,7 +83,9 @@ class PromptLogprobsWorker(_BasePromptLogprobsWorker):
         # NOTE(woosuk): If the request was resumed after preemption, its prompt
         # logprobs must have been computed before preemption. Skip.
         resumed_after_prompt = prompt_lens < input_batch.prefill_len_np
-        needs_prompt_logprobs &= includes_prompt & ~resumed_after_prompt
+        # The API already supplies the first token's null score. A one-token
+        # prompt has nothing to score, even if its query includes draft rows.
+        needs_prompt_logprobs &= includes_prompt & ~resumed_after_prompt & (prompt_lens > 1)
         if not np.any(needs_prompt_logprobs):
             return {}
 
@@ -129,8 +131,15 @@ class PromptLogprobsWorker(_BasePromptLogprobsWorker):
             assert start_idx < end_idx, (
                 f"start_idx ({start_idx}) >= end_idx ({end_idx})"
             )
-            if not req_is_prompt_chunked:
-                end_idx -= 1
+            # Row p scores token p+1. The last prompt row predicts the first
+            # sampled token and can be followed by speculative rows. Neither
+            # belongs to prompt scores. A final chunk with no scores must
+            # still flush the preceding chunks.
+            done = int(computed_prefill[i])
+            end_idx = min(end_idx, start_idx + int(prompt_lens[i]) - 1 - done)
+            # The engine already pads the requested prefix.
+            first = int(self.prompt_logprob_start[idx_mapping_np[i]])
+            start_idx += max(first - done, 0)
 
             width = (
                 prompt_logprobs.shape[1]
@@ -227,13 +236,3 @@ def compute_prompt_logprobs_with_chunking(
             torch.cuda.empty_cache()
 
     return token_ids, scores, ranks
-
-_TRITON_REFS = frozenset(('_prompt_logprobs_token_ids_kernel',))
-
-
-def __getattr__(name: str):
-    if name in _TRITON_REFS:
-        from spark_ds41.sampling import _triton_refs
-
-        return getattr(_triton_refs, name)
-    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

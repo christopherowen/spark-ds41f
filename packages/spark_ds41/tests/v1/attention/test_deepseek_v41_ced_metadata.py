@@ -8,8 +8,8 @@ import numpy as np
 import pytest
 import torch
 
+from spark_ds41.model import ced
 from spark_ds41.model.ced import (
-    CED_WINDOW,
     KEEP_ALL,
     CEDState,
     ced_decoder_start,
@@ -21,6 +21,15 @@ from spark_ds41.model.ced import (
 from spark_ds41.model.sparse_mla import DeepseekV41Metadata
 
 cuda = pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
+
+
+ATTENTION_WINDOW = 128
+REPLAY_TOKENS = 128
+
+
+@pytest.fixture(autouse=True)
+def short_replay(monkeypatch):
+    monkeypatch.setattr(ced, "PROMPT_REPLAY", ced.PromptReplay(REPLAY_TOKENS))
 
 
 @cuda
@@ -156,7 +165,7 @@ def test_replay_rows_anchor_at_the_prompt_end():
     # A resumed request's prefill length holds the outputs it recomputes.
     assert replay_rows([4096], [4096], [8200], [4096], [False]) == ([8072], [120])
     # Decode rows keep the window from the prefix start; prompt logprobs every row.
-    assert replay_rows([6], [5000], [5000], [256], [False]) == ([256], [CED_WINDOW])
+    assert replay_rows([6], [5000], [5000], [256], [False]) == ([256], [REPLAY_TOKENS])
     assert replay_rows([4096], [0], [8192], [64], [True]) == ([64], [KEEP_ALL])
 
 
@@ -168,7 +177,7 @@ def test_recovery_keeps_all_rows_from_original_prompt_floor(generated, chunk_siz
     # even when recovery's prefill is much longer than its sliding window.
     prompt_end, prefix = 1024, 768
     total = prompt_end + generated
-    required = set(range(prompt_end - CED_WINDOW, total))
+    required = set(range(prompt_end - REPLAY_TOKENS, total))
     written = set()
     for start in range(prefix, total, chunk_size):
         rows = min(chunk_size, total - start)
@@ -181,7 +190,7 @@ def test_recovery_keeps_all_rows_from_original_prompt_floor(generated, chunk_siz
         floor = min(floors[0], first)
         for position in range(first, start + rows):
             if position in required:
-                assert floor == prompt_end - CED_WINDOW
+                assert floor == prompt_end - REPLAY_TOKENS
                 # Earlier required state is either in this step or was written
                 # by a prior step, independently of the chosen chunk size.
                 visible = set(range(max(position - 127, floor), position))
@@ -229,14 +238,14 @@ def _replay_windows(chunks, prompt_end, prefix=0):
     windows = {}
     for start, rows in chunks:
         floors, limits = replay_rows([rows], [start], [prompt_end], [prefix], [False])
-        kept = min(rows, CED_WINDOW, limits[0])
+        kept = min(rows, REPLAY_TOKENS, limits[0])
         plan = plan_ced([rows], [False], (1 << 31,), limits)
         assert (plan is None) == (kept == rows)
         end = start + rows
         replay = min(floors[0], end - kept)
         for position in range(end - kept, end):
-            windows[position] = max(position + 1 - CED_WINDOW, replay)
-        draft = range(max(end - CED_WINDOW, replay), end)
+            windows[position] = max(position + 1 - ATTENTION_WINDOW, replay)
+        draft = range(max(end - ATTENTION_WINDOW, replay), end)
         assert all(row in windows for row in draft), (start, rows, prompt_end)
     return windows
 
@@ -244,11 +253,11 @@ def _replay_windows(chunks, prompt_end, prefix=0):
 @pytest.mark.parametrize("threshold", [300, 4048, 8144, 16288])
 def test_anchored_replay_does_not_depend_on_chunking(threshold):
     """However the scheduler chunks a prompt, from its start or from a prefix hit, the
-    decoder replays its last CED_WINDOW rows: every row from the floor on is kept and
+    decoder replays its last REPLAY_TOKENS rows: every row from the floor on is kept and
     sees ``[max(position - 127, floor), position]``, so the drafter's first window
     after the prompt is kept too; an earlier kept row is one chunk's last and sees only
     itself."""
-    window = CED_WINDOW
+    window = REPLAY_TOKENS
     boundaries = (k * threshold + r for k in (1, 2) for r in range(-2, 2 * window + 3))
     for prompt_end in sorted({*range(1, 3 * window), *boundaries}):
         hits = (threshold - 96, threshold - 32, threshold + 32, 2 * threshold - 32)
@@ -259,7 +268,7 @@ def test_anchored_replay_does_not_depend_on_chunking(threshold):
             )
             case = (threshold, prompt_end, prefix)
             replayed = {p: first for p, first in windows.items() if p >= floor}
-            expected = {p: max(p + 1 - window, floor) for p in range(floor, prompt_end)}
+            expected = {p: max(p + 1 - ATTENTION_WINDOW, floor) for p in range(floor, prompt_end)}
             assert replayed == expected, case
             earlier = [p for p, first in windows.items() if p < floor and first != p]
             assert not earlier, case
@@ -267,18 +276,18 @@ def test_anchored_replay_does_not_depend_on_chunking(threshold):
 
 @pytest.mark.parametrize("threshold", [300, 4048, 16288])
 def test_final_chunks_over_the_window_replay_as_before(threshold):
-    """A prompt whose final chunk has more than CED_WINDOW rows, or that is a single
+    """A prompt whose final chunk has more than REPLAY_TOKENS rows, or that is a single
     chunk, keeps its final chunk's rows and replay start: the per-chunk anchor
     already replayed it from the prompt end."""
-    for prompt_end in range(1, 3 * threshold + 2 * CED_WINDOW, 7):
+    for prompt_end in range(1, 3 * threshold + 2 * REPLAY_TOKENS, 7):
         chunks = _aligned_chunks(threshold, 0, prompt_end)
         start, rows = chunks[-1]
-        if len(chunks) > 1 and rows <= CED_WINDOW:
+        if len(chunks) > 1 and rows <= REPLAY_TOKENS:
             continue
         floors, limits = replay_rows([rows], [start], [prompt_end], [0], [False])
-        kept = min(rows, CED_WINDOW, limits[0])
+        kept = min(rows, REPLAY_TOKENS, limits[0])
         anchored = (kept, min(floors[0], prompt_end - kept))
-        before = min(rows, CED_WINDOW)
+        before = min(rows, REPLAY_TOKENS)
         per_chunk = (before, prompt_end - before if rows > before else 0)
         assert anchored == per_chunk, prompt_end
 
@@ -910,7 +919,7 @@ def test_streaming_update_preserves_private_decoder_history(monkeypatch):
     state._stage_ced(batch)
     # The live request's decoder rows from 256 on remain: it replays from the
     # prompt end less the window.
-    assert state.ced_state.replay_start[0].item() == 1025 - CED_WINDOW
+    assert state.ced_state.replay_start[0].item() == 1025 - REPLAY_TOKENS
     # A genuinely new incarnation must not retain that older history bound.
     state.remove_request("stream")
     state.add_request(0, updated)

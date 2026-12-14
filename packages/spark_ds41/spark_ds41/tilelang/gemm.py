@@ -117,6 +117,39 @@ def pick_block_K(K: int, widest: int = 192) -> int:
     raise ValueError(f"K={K} must be a multiple of 64")
 
 
+_SINGLE_TILE_EVICT_MIN_ELEMS = 16 * 1024 * 1024
+
+_EVICT_FIRST_16B_HEADER = r"""
+#ifndef VLLM_DS41_CP_ASYNC_EVICT_FIRST_H_
+#define VLLM_DS41_CP_ASYNC_EVICT_FIRST_H_
+namespace tl {
+template <int N_BYTES>
+__device__ __forceinline__ void dsv41_cp_async_evict_first(
+    void const* const smem_addr,
+    void const* global_ptr) {
+  if constexpr (N_BYTES == 16) {
+    unsigned int addr = smem_ptr_to_uint(smem_addr);
+    asm volatile(
+        "{\n"
+        "  .reg .b64 p;\n"
+        "  createpolicy.fractional.L2::evict_first.b64 p, 1.0;\n"
+#if TL_ENABLE_L2_PREFETCH
+        "  cp.async.cg.shared.global.L2::cache_hint.L2::128B [%0], [%1], 16, p;\n"
+#else
+        "  cp.async.cg.shared.global.L2::cache_hint [%0], [%1], 16, p;\n"
+#endif
+        "}\n"
+        :: "r"(addr), "l"(global_ptr));
+  } else {
+    cp_async_gs<N_BYTES>(smem_addr, global_ptr);
+  }
+}
+}  // namespace tl
+#define cp_async_gs dsv41_cp_async_evict_first
+#endif
+"""
+
+
 def _mxfp8_gemm(
     N: int,
     K: int,
@@ -212,6 +245,8 @@ def _mxfp8_gemm(
                 T.use_swizzle(panel_size=swizzle_panel)
             if pdl_chain:
                 pdl.chain()
+            if pdl_chain and block_M == 16 and total_N * K >= _SINGLE_TILE_EVICT_MIN_ELEMS:
+                T.import_source(_EVICT_FIRST_16B_HEADER)
             # The group's activation columns and scale words.
             group = bx * block_N // N
             a_k = group * K if groups > 1 else 0
@@ -309,11 +344,11 @@ def _mxfp8_gemm(
 
 
 # Prefill tiles use TileLang's warp-specialized pipeline (TMA producer warps,
-# up to 17% faster there). Decode tiles do not: with warp specialization the
-# cp.async scale staging races on SM121 at decode tile shapes (16-row tiles
-# returned wrong results in up to every run; 64-row tiles were not seen to),
-# while the unspecialized pipeline is race-free and as fast for decode. Both
-# run the same arithmetic, so their bits agree.
+# up to 18% faster there) with TL_ENABLE_ASYNC_COPY=False so 1-word/thread
+# scale staging writes synchronously instead of mixing cp.async arrivals onto
+# TMA mbarriers across phase wraparounds. Decode tiles disable warp
+# specialization entirely: the unspecialized pipeline is race-free and as fast
+# for decode. Both run the same arithmetic, so their bits agree.
 def _mxfp8_gemm_partials(
     N: int,
     K: int,
@@ -426,7 +461,9 @@ def _mxfp8_gemm_decode(
     )
 
 
-mxfp8_gemm = tilelang.jit(_mxfp8_gemm)
+mxfp8_gemm = tilelang.jit(
+    pass_configs={tilelang.PassConfigKey.TL_ENABLE_ASYNC_COPY: False}
+)(_mxfp8_gemm)
 mxfp8_gemm_decode = tilelang.jit(
     pass_configs={tilelang.PassConfigKey.TL_DISABLE_WARP_SPECIALIZED: True}
 )(_mxfp8_gemm_decode)
@@ -754,7 +791,7 @@ def splitk_reduce(
     return gemm_splitk_reduce
 
 
-# DeepSeek's act_quant(x, 32, "ue8m0") as TileKernels' per_token_cast computes it
+# DeepSeek's act_quant(x, 32, "ue8m0") as per_token_cast computes it
 # (byte-identical: experiments/2026-10-13-tilelang-wo/check_cast_reference.py).
 _FP8_MAX = 448.0
 _FP8_MAX_INV = 1 / _FP8_MAX
@@ -1862,7 +1899,7 @@ def _packed_bf16_gemm(
             exc_e = T.alloc_local((iters,), T.int32)
             tx = T.get_thread_binding()
             first = bx * block_N
-            for step in T.serial(iters):
+            for step in T.unroll(iters):
                 item = step * threads + tx
                 if items % threads == 0 or item < items:
                     j = item // slices
@@ -1915,7 +1952,7 @@ def _packed_bf16_gemm(
                     T.copy(A[by * block_M, kg * _PACKED_GROUP], A_shared)
                 T.copy(W[bx * block_N, kg * _PACKED_GROUP], low_shared)
                 T.copy(W[bx * block_N, K + kg * _PACKED_HALF], code_shared)
-                for step in T.serial(iters):
+                for step in T.unroll(iters):
                     item = step * threads + tx
                     if items % threads == 0 or item < items:
                         j = item // slices
@@ -1956,7 +1993,7 @@ def _packed_bf16_gemm(
                     for i, j in T.Parallel(block_M, block_N):
                         C_local[i, j] += C_block[i, j]
                     if single_b:
-                        for step in T.serial(iters):
+                        for step in T.unroll(iters):
                             item = step * threads + tx
                             if items % threads == 0 or item < items:
                                 j = item // slices
@@ -2068,7 +2105,7 @@ def packed_bf16_gemm_two(
             exc_e = T.alloc_local((iters,), T.int32)
             tx = T.get_thread_binding()
             first = bx * block_N
-            for step in T.serial(iters):
+            for step in T.unroll(iters):
                 item = step * threads + tx
                 if items % threads == 0 or item < items:
                     j = item // slices
@@ -2121,7 +2158,7 @@ def packed_bf16_gemm_two(
                     T.copy(A[by * block_M, kg * _PACKED_GROUP], A_shared)
                 T.copy(W[bx * block_N, kg * _PACKED_GROUP], low_shared)
                 T.copy(W[bx * block_N, K + kg * _PACKED_HALF], code_shared)
-                for step in T.serial(iters):
+                for step in T.unroll(iters):
                     item = step * threads + tx
                     if items % threads == 0 or item < items:
                         j = item // slices
@@ -2162,7 +2199,7 @@ def packed_bf16_gemm_two(
                     for i, j in T.Parallel(block_M, block_N):
                         C_local[i, j] += C_block[i, j]
                     if single_b:
-                        for step in T.serial(iters):
+                        for step in T.unroll(iters):
                             item = step * threads + tx
                             if items % threads == 0 or item < items:
                                 j = item // slices
@@ -2266,7 +2303,7 @@ def packed_bf16_gemm_partials(
             exc_e = T.alloc_local((iters,), T.int32)
             tx = T.get_thread_binding()
             first = bx * block_N
-            for step in T.serial(iters):
+            for step in T.unroll(iters):
                 item = step * threads + tx
                 if items % threads == 0 or item < items:
                     j = item // slices
@@ -2307,7 +2344,7 @@ def packed_bf16_gemm_partials(
                     T.copy(A[by * block_M, kg * _PACKED_GROUP], A_shared)
                 T.copy(W[bx * block_N, kg * _PACKED_GROUP], low_shared)
                 T.copy(W[bx * block_N, K + kg * _PACKED_HALF], code_shared)
-                for step in T.serial(iters):
+                for step in T.unroll(iters):
                     item = step * threads + tx
                     if items % threads == 0 or item < items:
                         j = item // slices
@@ -2348,7 +2385,7 @@ def packed_bf16_gemm_partials(
                     for i, j in T.Parallel(block_M, block_N):
                         C_local[i, j] += C_block[i, j]
                     if single_b:
-                        for step in T.serial(iters):
+                        for step in T.unroll(iters):
                             item = step * threads + tx
                             if items % threads == 0 or item < items:
                                 j = item // slices
@@ -2446,7 +2483,7 @@ def packed_bf16_gemm_splitk(
             exc_e = T.alloc_local((iters,), T.int32)
             last_cta = T.alloc_shared((1,), T.int32)
             first = bx * block_N
-            for step in T.serial(iters):
+            for step in T.unroll(iters):
                 item = step * threads + tx
                 if items % threads == 0 or item < items:
                     j = item // slices
@@ -2487,7 +2524,7 @@ def packed_bf16_gemm_splitk(
                     T.copy(A[by * block_M, kg * _PACKED_GROUP], A_shared)
                 T.copy(W[bx * block_N, kg * _PACKED_GROUP], low_shared)
                 T.copy(W[bx * block_N, K + kg * _PACKED_HALF], code_shared)
-                for step in T.serial(iters):
+                for step in T.unroll(iters):
                     item = step * threads + tx
                     if items % threads == 0 or item < items:
                         j = item // slices
@@ -2528,7 +2565,7 @@ def packed_bf16_gemm_splitk(
                     for i, j in T.Parallel(block_M, block_N):
                         C_local[i, j] += C_block[i, j]
                     if single_b:
-                        for step in T.serial(iters):
+                        for step in T.unroll(iters):
                             item = step * threads + tx
                             if items % threads == 0 or item < items:
                                 j = item // slices

@@ -15,8 +15,8 @@ if not (
     pytest.skip("TileLang V4.1 kernels target SM120/SM121", allow_module_level=True)
 
 pytest.importorskip("tilelang")
-tile_kernels = pytest.importorskip("tile_kernels")
 
+from spark_ds41.tilelang import quant_common  # noqa: E402
 from tests.kernels.deepseek_v41_contracts import (  # noqa: E402
     NAN,
     assert_other_rows_equal,
@@ -241,7 +241,7 @@ def test_wo_a_casts_as_per_token_cast():
     x[::5] *= 1e-7  # some rows' outputs fall below the amax floor
     for rows in (1, 7, 16, 17, 33, 64, 65, 96, 97, 100, 128, 129, 200, 300):
         a = _wo_a_bf16(layer, x[:rows])
-        ref_q, ref_sf = tile_kernels.quant.per_token_cast(
+        ref_q, ref_sf = quant_common.per_token_cast(
             a, "e4m3", 32, round_sf=True, use_packed_ue8m0=True
         )
         xq = torch.empty(

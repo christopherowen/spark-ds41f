@@ -22,7 +22,6 @@ import spark_ds41f as spark
 kernel_backend = spark.kernel_backend
 source_labels = spark.source_labels
 
-CANDIDATE = "experiments/2026-10-26-spark-ds41f-candidate/candidate-55"
 FLAGS = ("--attention-backend", "--linear-backend", "--moe-backend")
 
 
@@ -34,9 +33,9 @@ class KernelBackendTest(unittest.TestCase):
     def setUp(self):
         self.nodes = spark.read_json("config/nodes.example.json")
         head = self.nodes["nodes"][0]["management_ip"]
-        self.candidate = spark.read_cluster(f"{CANDIDATE}/tp3.json")
+        self.candidate = spark.read_cluster("config/cluster.json", "tp3-triangle")
         self.candidate["distributed"]["master_addr"] = head
-        self.candidate_lock = spark.read_json(f"{CANDIDATE}/upstreams.lock.json")
+        self.candidate_lock = spark.read_json("upstreams.lock.json")
 
     def ready(self):
         """The candidate, with a copy of its source manifest that the test may edit."""
@@ -119,7 +118,7 @@ class KernelBackendTest(unittest.TestCase):
             with self.assertRaises(SystemExit) as raised:
                 spark.build_inputs(lock)
             self.assertIn("missing patch", str(raised.exception))
-            inputs = spark.build_inputs(lock, ["tilelang", "tile_kernels"])
+            inputs = spark.build_inputs(lock, ["tilelang"])
             self.assertIn("missing_patches", inputs["vllm"])
 
     def test_a_series_without_the_switch_refuses_its_variable(self):
@@ -188,9 +187,28 @@ class KernelBackendTest(unittest.TestCase):
         errors = kernel_backend.source_problems(cluster, stripped_lock, manifest)
         for name in kernel_backend.SOURCES:
             self.assertTrue(any(f"source {name}" in e for e in errors))
-        partial_lock = copy.deepcopy(lock)
-        partial_lock["sources"].pop("tile_kernels")
-        self.assertTrue(any("built together" in e for e in spark.local_doctor(cluster, self.nodes, partial_lock)))
+
+    def test_tile_kernels_is_not_built_and_its_recorded_tree_is_still_checked(self):
+        """A lock written before TileKernels left the build may still list it: the
+        build ignores the entry, and the image tree its profile records is checked."""
+        cluster, lock, manifest, _ = self.ready()
+        retired_lock = copy.deepcopy(lock)
+        retired_lock["sources"].setdefault("tile_kernels", {"kind": "git", "version": "2.0.0"})
+        self.assertNotIn("tile_kernels", spark.build_projects(retired_lock["sources"]))
+        label = source_labels.key(cluster["container"]["expected_labels"], "tile_kernels.tree")
+        manifest["tile_kernels"] = {"expected_tree": "1" * 40}
+        cluster["container"]["expected_labels"][label] = "2" * 40
+        errors = kernel_backend.source_problems(cluster, retired_lock, manifest)
+        self.assertTrue(any(".tile_kernels.tree" in e for e in errors), errors)
+        cluster["container"]["expected_labels"][label] = "1" * 40
+        errors = kernel_backend.source_problems(cluster, retired_lock, manifest)
+        self.assertFalse(any(".tile_kernels.tree" in e for e in errors), errors)
+        # A lock without the entry asks for no such label.
+        current_lock = copy.deepcopy(lock)
+        current_lock["sources"].pop("tile_kernels", None)
+        cluster["container"]["expected_labels"].pop(label)
+        errors = kernel_backend.source_problems(cluster, current_lock, manifest)
+        self.assertFalse(any("tile_kernels" in e for e in errors), errors)
 
     def test_serve_arguments_must_match_the_backend(self):
         for flag in FLAGS:
@@ -238,7 +256,7 @@ class KernelBackendTest(unittest.TestCase):
         self.assertEqual(spark.build_projects(inputs),
                          (*spark.BUILD_PROJECTS, *kernel_backend.SOURCES, "sparknet"))
         self.assertIn("tilelang-source", spark.build_contexts(inputs))
-        self.assertIn("tile_kernels-source", spark.build_contexts(inputs))
+        self.assertNotIn("tile_kernels-source", spark.build_contexts(inputs))
         self.assertIn("sparknet-source", spark.build_contexts(inputs))
 
     def test_sparknet_builds_on_the_tilelang_runtime(self):
@@ -286,12 +304,20 @@ class KernelBackendTest(unittest.TestCase):
         with patch:
             script = spark.smoke_script(lock)
             compile(script, "smoke", "exec")
-            self.assertTrue(script.startswith(spark.SMOKE_SCRIPT))
-            for expected in ("import tilelang\n", "import tile_kernels",
-                             "import vllm.models.deepseek_v4_1.tilelang"):
+            for expected in ("import spark_ds41\n", "import spark_ds41.tilelang",
+                             "import tilelang\n"):
                 self.assertIn(expected, script)
+            self.assertNotIn("tile_kernels", script)
+            legacy_lock = copy.deepcopy(lock)
+            legacy_lock["sources"].pop("spark_ds41", None)
+            legacy_script = spark.smoke_script(legacy_lock)
+            compile(legacy_script, "smoke", "exec")
+            self.assertTrue(legacy_script.startswith(spark.SMOKE_SCRIPT))
+            for expected in ("import tilelang\n", "import vllm.models.deepseek_v4_1.tilelang"):
+                self.assertIn(expected, legacy_script)
+            self.assertNotIn("tile_kernels", legacy_script)
             manifest["vllm"]["capabilities"] = []
-            self.assertNotIn("deepseek_v4_1.tilelang", spark.smoke_script(lock))
+            self.assertNotIn("deepseek_v4_1.tilelang", spark.smoke_script(legacy_lock))
 
     def test_expected_labels_mismatch_names_manifest_and_upstreams_config_hint(self):
         cluster, lock, manifest, _ = self.ready()

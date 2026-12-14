@@ -1219,10 +1219,10 @@ class KernelLabTest(unittest.TestCase):
         for command in (plain, carveout):
             self.assertIn("--gpus", command)
             self.assertFalse([arg for arg in command if "dri" in arg or "226" in arg])
-        serving_1120 = lab.spark.read_cluster("config/cluster.json", "tp3-triangle")
-        self.assertEqual(serving_1120["environment"].get("SPARK_DS41F_DISPLAY_CARVEOUT_WEIGHTS"), "1")
-        self.assertIn("--gpus=all", serving_1120["container"]["docker_run_args"])
-        self.assertFalse([arg for arg in serving_1120["container"]["docker_run_args"] if "dri" in arg or "226" in arg])
+        serving_tp3 = lab.spark.read_cluster("config/cluster.json", "tp3-triangle")
+        self.assertTrue(lab.spark.carveout_weights_enabled(serving_tp3))
+        self.assertIn("--gpus=all", serving_tp3["container"]["docker_run_args"])
+        self.assertFalse([arg for arg in serving_tp3["container"]["docker_run_args"] if "dri" in arg or "226" in arg])
 
     def test_io_uring_bundles_get_the_serving_io_uring_allowance(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

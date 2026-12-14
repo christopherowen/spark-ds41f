@@ -25,7 +25,6 @@ docker.io/vllm/vllm-openai:cu135-nightly (canonical ARM64 CUDA 13.5 / PyTorch 2.
 tile-ai/tilelang v0.1.16
         + patches (SM120/SM121 block-scaled MMA: MXFP8, FP8 x FP4, MXFP4,
           warp-specialized mbarrier fix, frozen kernel cache / prepare)
-deepseek-ai/TileKernels main (2.0.0) + patches/tile_kernels
 christopherowen/dgx-spark-networking (sparknet v0.6.0 + event-driven futex proxy:
         one-shot RoCE collectives, one-shot PP P2P, proxy ABI 10)
                      ---- spark-ds41f:<release>
@@ -57,7 +56,7 @@ earlier) remain reproducible from their frozen `releases/` manifests.
 | `vllm_base_image` | `docker.io/vllm/vllm-openai` | not applicable | official PyTorch/CUDA runtime foundation |
 | `cuda_toolkit` | NVIDIA's Ubuntu 24.04 SBSA CUDA apt repository *(historical `1120`–`1126` locks)* | not applicable | SHA-256-locked CUDA `13.5.37` `.deb` layer over `13.0.2` for historical locks; native in `cu135-nightly` |
 | `tilelang` | `tile-ai/tilelang` (`v0.1.16` / `main`) | `christopherowen/tilelang` | the kernel compiler, with SM120/SM121 patches |
-| `tile_kernels` | `deepseek-ai/TileKernels` (`main`) | not created yet | DeepSeek's TileLang kernels (`2.0.0`): MoE gate, casts, mHC |
+| `tile_kernels` | `deepseek-ai/TileKernels` (`2.0.0`, locks up to `1209` only) | not applicable | installed in those images and imported by no serving module; not built since `candidate-82` |
 | `sparknet` | `christopherowen/dgx-spark-networking` (`v0.6.0` / `main`) | not applicable | one-shot RoCE collectives, one-shot PP P2P, and event-driven proxy (ABI 10) |
 | `nccl` | `NVIDIA/nccl` (`v2.32.3-1`; `v2.30.7-1` on `<= 1126`) | not created yet | rebuilt for SM121 with switchless-ring patches |
 | `cutlass` | `NVIDIA/cutlass` (`v4.7.1`, historical locks only) | not created yet | SM121 stable-extension headers for historical `runtime-core` builds |

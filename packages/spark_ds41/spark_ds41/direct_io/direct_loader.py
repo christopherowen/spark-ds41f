@@ -580,8 +580,9 @@ def _pending_offload_pool_bytes() -> int:
 
 
 def _is_expert_offload_active() -> bool:
-    raw = os.environ.get("VLLM_DS41_EXPERT_SLOTS", "0").strip().lower()
-    if raw == "auto" or (raw.lstrip("-").isdigit() and int(raw) > 0):
+    from spark_ds41.cluster_features import get_expert_offload_config
+
+    if get_expert_offload_config().enabled:
         return True
     try:
         from spark_ds41.expert_slots.cache import GlobalExpertSlotPool

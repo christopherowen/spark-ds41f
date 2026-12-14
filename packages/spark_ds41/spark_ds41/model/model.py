@@ -3,7 +3,6 @@
 import copy
 import inspect
 import json
-import os
 import typing
 from collections.abc import Callable, Iterable
 from itertools import islice
@@ -14,7 +13,6 @@ import regex as re
 import torch
 import torch.nn as nn
 
-import vllm.envs as envs
 from vllm.model_executor.models.utils import maybe_prefix
 from vllm.config import VllmConfig
 from vllm.distributed import (
@@ -630,11 +628,21 @@ def _load_checkpoint_router_biases(
     ]
 
 
+CED_BOUNDARY_SYNC_MIN_TOKENS = 8192
+EXPERT_DYNAMIC_SLOTS = 48
+
+
 class DeepseekV4Model(nn.Module, EagleModelMixin):
     supports_aux_hidden_states_over_pp: typing.ClassVar[bool] = True
+    _ced_boundary_sync_min_tokens: int = CED_BOUNDARY_SYNC_MIN_TOKENS
 
     def __init__(self, *, vllm_config: VllmConfig, prefix: str = ""):
         super().__init__()
+        from spark_ds41.cluster_features import configure_cluster_features
+
+        self._vllm_config = vllm_config
+        configure_cluster_features(vllm_config)
+        l2_prefetch.configure_from_vllm_config(vllm_config)
 
         config = vllm_config.model_config.hf_config
         quant_config = vllm_config.quant_config
@@ -772,6 +780,7 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
             )
         self._ced_encoder_only: bool = False
         self._ced_boundary_event: torch.cuda.Event | None = None
+        self._ced_boundary_sync_min_tokens: int = CED_BOUNDARY_SYNC_MIN_TOKENS
         self._pending_engram_stage = None
         self._pending_engram_prefetch = None
         self._encoder_only_zeros: torch.Tensor | None = None
@@ -971,11 +980,11 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
         collectives, prefill SP's pad-row zeros, the L2 prefetch and the last
         collapse's sink-column variant."""
         from spark_ds41.tilelang import collectives, columns, prepare
-        from spark_ds41.tilelang.mhc import TileKernelsMHC
+        from spark_ds41.tilelang.mhc import TileLangMHC
 
         # The last collapse with the sink detector's column (forward).
         collapse = (
-            TileKernelsMHC.collapse_column_calls(
+            TileLangMHC.collapse_column_calls(
                 self.config.hidden_size, self._sink_column, self.rms_norm_eps
             )
             if self._sink_columns is not None
@@ -1145,26 +1154,27 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
             )
         )
         ced_boundary_event = None
-        raw_boundary_sync = os.environ.get("VLLM_DS41_CED_BOUNDARY_SYNC", "1").strip()
-        if raw_boundary_sync and raw_boundary_sync != "0":
-            min_boundary_tokens = (
-                2048
-                if raw_boundary_sync.lower() in ("1", "true", "yes", "on")
-                else max(1, int(raw_boundary_sync))
+        min_boundary_tokens = int(
+            getattr(
+                self,
+                "_ced_boundary_sync_min_tokens",
+                CED_BOUNDARY_SYNC_MIN_TOKENS,
             )
-            if (
-                full_num_tokens >= min_boundary_tokens
-                and not encoder_only
-                and positions.is_cuda
-                and self.ced_decoder_start is not None
-                and self.start_layer <= self.ced_decoder_start - 2
-                and self.ced_decoder_start < self.end_layer
-                and not torch.cuda.is_current_stream_capturing()
-            ):
-                ced_boundary_event = getattr(self, "_ced_boundary_event", None)
-                if ced_boundary_event is None:
-                    ced_boundary_event = torch.cuda.Event(blocking=True)
-                    self._ced_boundary_event = ced_boundary_event
+        )
+        if (
+            min_boundary_tokens > 0
+            and full_num_tokens >= min_boundary_tokens
+            and not encoder_only
+            and positions.is_cuda
+            and self.ced_decoder_start is not None
+            and self.start_layer <= self.ced_decoder_start - 2
+            and self.ced_decoder_start < self.end_layer
+            and not torch.cuda.is_current_stream_capturing()
+        ):
+            ced_boundary_event = getattr(self, "_ced_boundary_event", None)
+            if ced_boundary_event is None:
+                ced_boundary_event = torch.cuda.Event(blocking=True)
+                self._ced_boundary_event = ced_boundary_event
         suppress_l2pf = (
             l2_prefetch.ENABLED
             and full_num_tokens > l2_prefetch._l2pf._MAX_TOKENS
@@ -1176,6 +1186,7 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
             kernels.async_sinkhorn(use_async_sinkhorn),
             l2_prefetch.suppress_for_step(suppress_l2pf),
         ):
+            layer = None
             for idx, layer in enumerate(
                 islice(self.layers, self.start_layer, self.end_layer),
                 start=self.start_layer,
@@ -1665,7 +1676,10 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
                 yield layer_idx, layer, routed, qm
 
     def _configure_expert_slot_cache(self, vllm_config: VllmConfig):
-        slot_target = int(envs.VLLM_DS41_EXPERT_SLOTS)
+        from spark_ds41.cluster_features import configure_expert_offload
+
+        eo = configure_expert_offload(vllm_config)
+        slot_target = eo.slots
         if slot_target == 0:
             return None
         moe_entries = list(self._iter_slot_cached_moe_layers())
@@ -1725,8 +1739,8 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
             )
             total_slot_budget = avg_slots * len(moe_entries)
 
-        dynamic_req = max(0, int(envs.VLLM_DS41_EXPERT_DYNAMIC_SLOTS))
-        static_override = int(envs.VLLM_DS41_EXPERT_STATIC_SLOTS)
+        dynamic_req = EXPERT_DYNAMIC_SLOTS
+        static_override = eo.static_slots
         budgets = plan_layer_slot_budgets(
             layer_biases,
             total_slot_budget,
@@ -1745,18 +1759,18 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
         )
         revision = str(getattr(vllm_config.model_config, "revision", None) or "local")
         cache_root = (
-            Path(envs.VLLM_DS41_EXPERT_CACHE_DIR)
-            if envs.VLLM_DS41_EXPERT_CACHE_DIR
+            Path(eo.cache_dir)
+            if eo.cache_dir
             else (Path.home() / ".cache" / "vllm" / "ds41_expert_slots")
         )
         cache_dir = cache_root / model_tag / f"tp{tp_size}-rank{tp_rank}"
         disk_cache = ExpertDiskCache(cache_dir)
 
-        half_life = float(envs.VLLM_DS41_EXPERT_HALF_LIFE)
-        protect_rows = int(envs.VLLM_DS41_EXPERT_PREFILL_PROTECT_ROWS)
+        half_life = eo.half_life
+        protect_rows = eo.prefill_protect_rows
 
-        hotlist_spec = os.getenv("VLLM_DS41_EXPERT_HOTLIST", "").strip()
-        hotlist_mode = os.getenv("VLLM_DS41_EXPERT_HOTLIST_MODE", "pure").strip().lower()
+        hotlist_spec = eo.hotlist
+        hotlist_mode = eo.hotlist_mode
         hotlist_by_layer = (
             load_expert_hotlist(hotlist_spec, num_experts) if hotlist_spec else {}
         )
@@ -1769,24 +1783,16 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
                 hotlist_mode,
             )
 
-        use_global_pool = os.getenv(
-            "VLLM_DS41_EXPERT_GLOBAL_POOL", "1"
-        ).strip().lower() not in ("0", "false", "no", "off")
-        global_slots_override = int(
-            os.getenv("VLLM_DS41_EXPERT_GLOBAL_SLOTS", "0") or 0
-        )
-        offload_dspark = os.getenv(
-            "VLLM_DS41_OFFLOAD_DSPARK", "0"
-        ).strip().lower() in ("1", "true", "yes", "on")
+        use_global_pool = eo.global_pool
+        global_slots_override = eo.global_slots
+        offload_dspark = eo.offload_dspark
 
         pool = None
         if use_global_pool:
             pool_total_slots = (
                 global_slots_override if global_slots_override > 0 else total_slot_budget
             )
-            dspark_slots = max(
-                8, int(os.getenv("VLLM_DS41_DSPARK_SLOTS", "48") or 48)
-            )
+            dspark_slots = eo.dspark_slots
             dspark_reserve = (
                 min(pool_total_slots // 6, 3 * dspark_slots) if offload_dspark else 0
             )
@@ -1811,6 +1817,8 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
                 tp_rank=tp_rank,
                 allocate_on_init=False,
                 defer_allocation=True,
+                lookahead_cap=eo.lookahead_cap,
+                lru_window_frac=eo.lru_window_frac,
             )
             GlobalExpertSlotPool.set_active_pool(pool)
         else:
@@ -1825,7 +1833,6 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
         def _install_deferred_slot_cache_shared(se) -> None:
             if getattr(se, "_slot_cache_deferred_installed", False):
                 return
-            orig_forward = se.forward
             se._slot_cache_deferred_installed = True
             se._deferred_input = None
 
@@ -1846,10 +1853,6 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
             se.run_deferred_now = _run_deferred_now
 
             def _lazy_forward(shared_experts_input: torch.Tensor, order):
-                if os.environ.get(
-                    "VLLM_DS41_EXPERT_DEFER_SHARED_PASS0", "1"
-                ).strip().lower() in ("0", "false", "no", "off"):
-                    return orig_forward(shared_experts_input, order)
                 experts_order = se._determine_shared_experts_order(shared_experts_input)
                 if order != experts_order:
                     return None
@@ -1933,7 +1936,10 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
         if pool is not None and not is_weight_transfer_active():
             pool.finalize_allocation()
 
-        if os.getenv("VLLM_DS41_EXPERT_LOOKAHEAD", "0") != "1":
+        from spark_ds41.cluster_features import get_expert_offload_config
+
+        eo = get_expert_offload_config(getattr(self, "_vllm_config", None))
+        if not eo.lookahead:
             return
 
         moe_entries = list(self._iter_slot_cached_moe_layers())
@@ -1942,11 +1948,7 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
 
         from spark_ds41.expert_slots import RouterLookaheadPredictor
 
-        protect_rows = int(envs.VLLM_DS41_EXPERT_PREFILL_PROTECT_ROWS)
-        use_norm_ratio = (
-            os.getenv("VLLM_DS41_EXPERT_LOOKAHEAD_NORM_RATIO", "1").strip().lower()
-            not in ("0", "false", "no", "off")
-        )
+        protect_rows = eo.prefill_protect_rows
         linked = 0
         for (_, prev_layer, prev_routed, prev_qm), (
             _,
@@ -1977,8 +1979,7 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
             prev_nw = getattr(getattr(prev_layer, "ffn_norm", None), "weight", None)
             next_nw = getattr(getattr(next_layer, "ffn_norm", None), "weight", None)
             if (
-                use_norm_ratio
-                and prev_nw is not None
+                prev_nw is not None
                 and next_nw is not None
                 and not prev_nw.is_meta
                 and not next_nw.is_meta
@@ -1993,10 +1994,7 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
                 gate_w = (
                     gate_w.detach().to(torch.float32) * ratio.unsqueeze(0)
                 ).to(gate_w.dtype)
-            default_la_topk = int(
-                os.getenv("VLLM_DS41_EXPERT_LOOKAHEAD_TOPK", "6") or 6
-            )
-            top_k = max(1, min(8, default_la_topk))
+            top_k = max(1, min(8, eo.lookahead_topk))
             bias = getattr(next_gate, "e_score_correction_bias", None)
             predictor = RouterLookaheadPredictor(
                 gate_w,
@@ -2052,13 +2050,27 @@ class DeepseekV41LLMForCausalLM(UpstreamDeepseekV41LLMForCausalLM):
             vllm_config=vllm_config, prefix=maybe_prefix(prefix, "model")
         )
         if get_pp_group().is_last_rank:
+            from spark_ds41.worker.packed_bf16 import packed_bf16_supported
+
+            params_dtype = getattr(
+                getattr(vllm_config, "model_config", None),
+                "dtype",
+                torch.get_default_dtype(),
+            )
+            use_packed_lm_head = (
+                getattr(
+                    getattr(vllm_config, "kernel_config", None),
+                    "linear_backend",
+                    None,
+                )
+                == "tilelang"
+                and packed_bf16_supported(config.hidden_size, params_dtype)
+            )
             self.lm_head = ParallelLMHead(
                 config.vocab_size,
                 config.hidden_size,
                 prefix=maybe_prefix(prefix, "lm_head"),
-                lm_head_quantization=(
-                    "packed_bf16" if envs.VLLM_DS41_PACKED_BF16_LM_HEAD else None
-                ),
+                lm_head_quantization="packed_bf16" if use_packed_lm_head else None,
             )
         else:
             self.lm_head = PPMissingLayer()

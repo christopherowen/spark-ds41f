@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
-"""DeepSeek-V4.1 TileLang RoPE against TileKernels' apply_rotary and FP64."""
+"""DeepSeek-V4.1 TileLang RoPE against the reference rotation and FP64."""
 
 import pytest
 import torch
@@ -13,7 +13,6 @@ if not (
     pytest.skip("TileLang V4.1 kernels target SM120/SM121", allow_module_level=True)
 
 pytest.importorskip("tilelang")
-tile_kernels = pytest.importorskip("tile_kernels")
 
 from tests.kernels.deepseek_v41_contracts import (  # noqa: E402
     INF,
@@ -21,6 +20,7 @@ from tests.kernels.deepseek_v41_contracts import (  # noqa: E402
     assert_finite_equal,
     assert_other_rows_equal,
     assert_same_nonfinite,
+    rotary_reference,
 )
 from spark_ds41.tilelang.rope import rope_  # noqa: E402
 
@@ -50,14 +50,8 @@ def test_rope(heads, dim, ratio, inverse, rows=97):
     assert torch.equal(out[..., :-ROPE], x[..., :-ROPE]), "leading columns moved"
     floored = positions // ratio * ratio
     expected = x.clone()
-    tile_kernels.transform.apply_rotary(
-        expected[..., -ROPE:],
-        table,
-        positions=floored,
-        interleaved=True,
-        conjugate=inverse,
-    )
-    assert torch.equal(out, expected), "differs from TileKernels' apply_rotary"
+    expected[..., -ROPE:] = rotary_reference(x[..., -ROPE:], table, floored, inverse)
+    assert torch.equal(out, expected), "differs from the reference rotation's bits"
     # FP64: interleaved pairs (x0, x1) -> (x0 cos - x1 sin, x0 sin + x1 cos).
     cos, sin = table.double()[floored].chunk(2, dim=-1)
     sin = -sin if inverse else sin

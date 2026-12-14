@@ -23,6 +23,7 @@ from __future__ import annotations
 import threading
 import weakref
 from collections.abc import Callable, Iterable
+from dataclasses import dataclass, replace
 from typing import Any
 
 from vllm.model_executor.warmup.jit_warmup import JitWarmupRegistry, VllmJitKernel
@@ -66,8 +67,8 @@ class TileLangKernels(VllmJitKernel[_CallKey]):
     """DeepSeek V4.1's declared TileLang calls in the runner's JIT registry.
 
     A registration is ``(calls, bind, warm)``: ``calls()`` lists the owner's calls
-    when the worker prepares; ``warm()`` runs third-party kernels whose keys their
-    library computes (TileKernels) once on placeholder inputs; ``bind()`` stores
+    when the worker prepares; ``warm()`` runs kernels whose keys the call itself
+    computes (casts, norms, routing) once on placeholder inputs; ``bind()`` stores
     the owner's kernels once the cache is frozen.
     """
 
@@ -115,7 +116,7 @@ def declare(
 
     ``calls()`` lists the calls of the owner's own ``@tilelang.jit`` functions,
     exactly as its call sites make them; they compile in one thread pool.
-    ``warm()`` runs kernels whose compile keys their library computes (TileKernels'
+    ``warm()`` runs kernels whose compile keys the call itself computes (the
     casts, norms, mHC and routing) once, on placeholder inputs of the shapes the
     owner launches, on this rank alone. ``bind()`` stores the owner's kernels.
 
@@ -317,11 +318,62 @@ def _fast_load_workers(
     return max(1, min(count, cpus, cap))
 
 
+@dataclass(frozen=True)
+class _GroupedGemmSource:
+    """Rebuild FP4 buffer types in the process that lowers the GEMM (#1395)."""
+
+    args: tuple[Any, ...]
+    kwargs: dict[str, Any]
+    digest: bytes
+
+    @staticmethod
+    def fingerprint(func: Any) -> bytes:
+        # Match the TIR input to TileLang's disk cache key.
+        from hashlib import sha256
+
+        return sha256(func.script(show_meta=True).encode()).digest()
+
+    def rebuild(self, target: Any) -> Any:
+        from copy import copy
+
+        from spark_ds41.tilelang.moe import _grouped_fp8_fp4_gemm
+
+        impl = copy(_grouped_fp8_fp4_gemm)
+        impl.target = target
+        func = impl.get_tir(*self.args, **self.kwargs)
+        if self.fingerprint(func) != self.digest:
+            raise RuntimeError("grouped GEMM TIR changed in the compile worker")
+        return func
+
+
+def _process_task(task: Any, call: TileLangCall) -> Any:
+    # Keep the parent's original PrimFunc for load_published_entry. Only the
+    # grouped FP4 GEMM needs a different wire representation under spawn.
+    import sys
+
+    impl, args, kwargs = call
+    moe = sys.modules.get("spark_ds41.tilelang.moe")
+    if impl is not getattr(moe, "_grouped_fp8_fp4_gemm", None):
+        return task
+    kw = dict(kwargs)
+    kw.update(kw.pop("__tune_params", {}))
+    source = _GroupedGemmSource(args, kw, _GroupedGemmSource.fingerprint(task.func))
+    return replace(task, func=source)
+
+
 def _prepare_compile_in_process(item: tuple[Any, Any]) -> str:
     """Top-level worker entry point for single-pool ``spawn`` compilation (#3903)."""
+    import contextlib
+
+    with contextlib.suppress(Exception):
+        from spark_ds41.worker.cpu_affinity import widen_compile_process_affinity
+
+        widen_compile_process_affinity()
     from tilelang.jit import _compile_in_process
 
     config, task = item
+    if isinstance(task.func, _GroupedGemmSource):
+        task = replace(task, func=task.func.rebuild(config.target))
     return _compile_in_process(config, task)
 
 
@@ -505,7 +557,10 @@ def _prepare_misses_in_processes(
                 pool = concurrent.futures.ProcessPoolExecutor(pool_workers, **pool_kw)
                 try:
                     future_to_job = {
-                        pool.submit(_prepare_compile_in_process, (cfg, task)): (
+                        pool.submit(
+                            _prepare_compile_in_process,
+                            (cfg, _process_task(task, wave_calls[waiters[0]])),
+                        ): (
                             cache,
                             bc,
                             resolved_verbose,
@@ -518,7 +573,23 @@ def _prepare_misses_in_processes(
                         cache, bc, resolved_verbose, task, waiters = future_to_job[
                             future
                         ]
-                        cache_path = future.result()
+                        try:
+                            cache_path = future.result()
+                        except Exception:
+                            # The outer fallback retries with threads. Preserve
+                            # the exact failing specialization for bug reports.
+                            impl = wave_calls[waiters[0]][0]
+                            logger.warning(
+                                "TileLang process compilation failed for %s "
+                                "(key=%s target=%s call=%d/%d workers=%d)",
+                                getattr(impl, "__name__", type(impl).__name__),
+                                task.key,
+                                bc.target,
+                                offset + waiters[0] + 1,
+                                total,
+                                pool_workers,
+                            )
+                            raise
                         kernel = cache.load_published_entry(
                             task.key,
                             cache_path,
@@ -595,6 +666,12 @@ def _prepare_index_provenance(cache_namespace: str) -> str:
             ):
                 continue
             h.update(f"{key}={os.environ[key]}\0".encode("utf-8"))
+
+    from spark_ds41.cluster_features import provenance_fingerprint
+
+    fp = provenance_fingerprint()
+    if fp:
+        h.update(f"additional_config={fp}\0".encode("utf-8"))
 
     # Hash every .py file under spark_ds41/ using package-relative paths so
     # wheel installs and editable checkouts share warm indexes.

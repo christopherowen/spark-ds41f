@@ -41,6 +41,7 @@ warmups. After the kernel cache is frozen, a call that was not declared raises
 # annotations eagerly, and the symbolic shapes must resolve.
 from collections.abc import Callable, Sequence
 from typing import NamedTuple, Any
+import weakref
 
 import torch
 
@@ -129,20 +130,127 @@ def _local_slot(position, block_id, block_size, cp_rank, cp_size, cp_interleave)
 
 
 @tilelang.jit(pass_configs=_PASS)
-def gather_block_tables_kernel(idx_dtype: str):
+def gather_block_tables_kernel(idx_dtype: str, mask_sliding_window: bool = False):
     """Each batch row of every KV cache group's block table: the request's row
-    copied up to its block count and zeroed to the row's end; rows from the batch's
-    requests up to ``rows`` (the padded count) are zeroed. A block covers 1024
-    columns of one row of one group: ``chunk_groups`` and ``chunk_firsts`` list
-    each group's 1024-column chunks (``gather_chunks``), so no block is launched
-    past a narrow group's end. Groups whose width is a multiple of four and whose
-    tables are 16-byte aligned move four columns a thread in 16-byte loads and
-    stores; the others a column at a time, block-strided."""
+    copied up to its block count (with leading blocks wholly below a sliding-window
+    group's ``sliding_window_reach`` nulled when ``mask_sliding_window`` is set) and
+    zeroed to the row's end; rows from the batch's requests up to ``rows`` (the
+    padded count) are zeroed. A block covers 1024 columns of one row of one group:
+    ``chunk_groups`` and ``chunk_firsts`` list each group's 1024-column chunks
+    (``gather_chunks``), so no block is launched past a narrow group's end. Groups
+    whose width is a multiple of four and whose tables are 16-byte aligned move four
+    columns a thread in 16-byte loads and stores; the others a column at a time,
+    block-strided."""
     num_reqs = T.dynamic("num_reqs")
     groups = T.dynamic("groups")
     counts_reqs = T.dynamic("counts_reqs")
     counts_stride = T.dynamic("counts_stride")
     chunk_count = T.dynamic("chunk_count")
+
+    @T.macro
+    def _copy_chunk(
+        c,
+        row,
+        idx_mapping,
+        src_ptrs,
+        dst_ptrs,
+        widths,
+        num_blocks,
+        chunk_groups,
+        chunk_firsts,
+        num_computed_tokens,
+        sliding_window_reach,
+        block_sizes,
+    ):
+        tx = T.get_thread_binding()
+        g = chunk_groups[c]
+        first = chunk_firsts[c]
+        src = T.make_tensor(src_ptrs[g], (_SPAN,), T.int32)
+        dst = T.make_tensor(dst_ptrs[g], (_SPAN,), T.int32)
+        width = widths[g]
+        live = row < num_reqs
+        raw_req = T.if_then_else(live, T.cast(idx_mapping[row], T.int64), T.int64(-1))
+        real = raw_req >= T.int64(0)
+        req = T.if_then_else(real, raw_req, T.int64(0))
+        count = T.if_then_else(
+            real, T.cast(num_blocks[g, req], T.int64), T.int64(0)
+        )
+        num_null = T.alloc_var(T.int64, init=T.int64(0))
+        if mask_sliding_window:
+            reach = sliding_window_reach[g]
+            first_pos = T.if_then_else(real, num_computed_tokens[req], T.int32(0))
+            bsize = block_sizes[g]
+            if real and reach > 0:
+                num_null = T.cast(
+                    T.truncdiv(T.max(first_pos - reach, 0), bsize), T.int64
+                )
+        src_row = req * width
+        dst_row = T.cast(row, T.int64) * width
+        if (
+            T.truncmod(width, 4) == 0
+            and T.truncmod(src_ptrs[g], 16) == 0
+            and T.truncmod(dst_ptrs[g], 16) == 0
+        ):
+            col = first + tx * _PER_THREAD
+            if col < width:
+                live_quad = (col >= num_null) and (col + _PER_THREAD <= count)
+                zero_quad = (col + _PER_THREAD <= num_null) or (col >= count)
+                if live_quad or zero_quad:
+                    # Live columns, or zeros: a predicated-off load reads
+                    # zero bits and touches no memory.
+                    piece = T.ldg128(src[src_row + col], pred=live_quad)
+                    T.stg128(dst[dst_row + col], piece)
+                else:
+                    for k in T.unroll(_PER_THREAD):
+                        dst[dst_row + col + k] = T.if_then_else(
+                            (col + k >= num_null) and (col + k < count),
+                            src[src_row + col + k],
+                            0,
+                        )
+        else:
+            for k in T.unroll(_PER_THREAD):
+                col = first + k * _THREADS + tx
+                if col < width:
+                    dst[dst_row + col] = T.if_then_else(
+                        (col >= num_null) and (col < count), src[src_row + col], 0
+                    )
+
+    if mask_sliding_window:
+        computed_reqs = T.dynamic("computed_reqs")
+
+        @T.prim_func
+        def gather_block_tables(
+            idx_mapping: T.Tensor((num_reqs,), idx_dtype),
+            src_ptrs: T.Tensor((groups,), T.ptr),
+            dst_ptrs: T.Tensor((groups,), T.ptr),
+            widths: T.Tensor((groups,), T.int64),
+            num_blocks: T.StridedTensor(
+                (groups, counts_reqs), (counts_stride, 1), T.int32
+            ),
+            chunk_groups: T.Tensor((chunk_count,), T.int32),
+            chunk_firsts: T.Tensor((chunk_count,), T.int64),
+            num_computed_tokens: T.Tensor((computed_reqs,), T.int32),
+            sliding_window_reach: T.Tensor((groups,), T.int32),
+            block_sizes: T.Tensor((groups,), T.int32),
+            rows: T.int32,
+        ):
+            with T.Kernel(chunk_count, rows, threads=_THREADS) as (c, row):
+                _copy_chunk(
+                    c,
+                    row,
+                    idx_mapping,
+                    src_ptrs,
+                    dst_ptrs,
+                    widths,
+                    num_blocks,
+                    chunk_groups,
+                    chunk_firsts,
+                    num_computed_tokens,
+                    sliding_window_reach,
+                    block_sizes,
+                )
+
+        return gather_block_tables
 
     @T.prim_func
     def gather_block_tables(
@@ -156,47 +264,20 @@ def gather_block_tables_kernel(idx_dtype: str):
         rows: T.int32,
     ):
         with T.Kernel(chunk_count, rows, threads=_THREADS) as (c, row):
-            tx = T.get_thread_binding()
-            g = chunk_groups[c]
-            first = chunk_firsts[c]
-            src = T.make_tensor(src_ptrs[g], (_SPAN,), T.int32)
-            dst = T.make_tensor(dst_ptrs[g], (_SPAN,), T.int32)
-            width = widths[g]
-            live = row < num_reqs
-            raw_req = T.if_then_else(live, T.cast(idx_mapping[row], T.int64), T.int64(-1))
-            real = raw_req >= T.int64(0)
-            req = T.if_then_else(real, raw_req, T.int64(0))
-            count = T.if_then_else(
-                real, T.cast(num_blocks[g, req], T.int64), T.int64(0)
+            _copy_chunk(
+                c,
+                row,
+                idx_mapping,
+                src_ptrs,
+                dst_ptrs,
+                widths,
+                num_blocks,
+                chunk_groups,
+                chunk_firsts,
+                None,
+                None,
+                None,
             )
-            src_row = req * width
-            dst_row = T.cast(row, T.int64) * width
-            if (
-                T.truncmod(width, 4) == 0
-                and T.truncmod(src_ptrs[g], 16) == 0
-                and T.truncmod(dst_ptrs[g], 16) == 0
-            ):
-                col = first + tx * _PER_THREAD
-                if col < width:
-                    if col + _PER_THREAD <= count or col >= count:
-                        # Live columns, or zeros: a predicated-off load reads
-                        # zero bits and touches no memory.
-                        piece = T.ldg128(
-                            src[src_row + col], pred=col + _PER_THREAD <= count
-                        )
-                        T.stg128(dst[dst_row + col], piece)
-                    else:
-                        for k in T.unroll(_PER_THREAD):
-                            dst[dst_row + col + k] = T.if_then_else(
-                                col + k < count, src[src_row + col + k], 0
-                            )
-            else:
-                for k in T.unroll(_PER_THREAD):
-                    col = first + k * _THREADS + tx
-                    if col < width:
-                        dst[dst_row + col] = T.if_then_else(
-                            col < count, src[src_row + col], 0
-                        )
 
     return gather_block_tables
 
@@ -321,8 +402,10 @@ def compute_slot_mappings_kernel(cp_size: int, cp_interleave: int, idx_dtype: st
     return compute_slot_mappings
 
 
-def gather_block_tables_key(idx_dtype: str) -> tuple:
-    return (idx_dtype,)
+def gather_block_tables_key(
+    idx_dtype: str, mask_sliding_window: bool = False
+) -> tuple:
+    return (idx_dtype, bool(mask_sliding_window))
 
 
 def compute_slot_mappings_key(
@@ -345,6 +428,54 @@ def gather_chunks(
     )
 
 
+# Per-destination pointer-table zero-tail watermark keyed by id(dst_ptrs):
+# id(dst_ptrs) -> (data_ptr, (initialized_rows, prev_dirty_rows, captured_floor)).
+# Never use WeakKeyDictionary on multi-element Tensors: CPython weakref_richcompare
+# invokes Tensor.__eq__ without pointer-identity short-circuiting.
+_GATHER_DST_STATE: dict[int, tuple[int, tuple[int, int, int]]] = {}
+_GATHER_DST_FINALIZERS: dict[int, weakref.finalize] = {}
+
+
+def _drop_gather_dst_state(dst_id: int) -> None:
+    _GATHER_DST_STATE.pop(dst_id, None)
+    _GATHER_DST_FINALIZERS.pop(dst_id, None)
+
+
+def _get_gather_dst_state(dst_ptrs: torch.Tensor) -> tuple[int, int, int] | None:
+    entry = _GATHER_DST_STATE.get(id(dst_ptrs))
+    if entry is None:
+        return None
+    ptr, state = entry
+    return state if ptr == int(dst_ptrs.data_ptr()) else None
+
+
+def _set_gather_dst_state(
+    dst_ptrs: torch.Tensor, state: tuple[int, int, int]
+) -> None:
+    dst_id = id(dst_ptrs)
+    if dst_id not in _GATHER_DST_FINALIZERS:
+        _GATHER_DST_FINALIZERS[dst_id] = weakref.finalize(
+            dst_ptrs, _drop_gather_dst_state, dst_id
+        )
+    _GATHER_DST_STATE[dst_id] = (int(dst_ptrs.data_ptr()), state)
+
+
+def invalidate_gather_block_tables(dst_ptrs: torch.Tensor | None = None) -> None:
+    """Drop cached zero-tail watermark for ``dst_ptrs`` (or all tables if None)
+    after an out-of-band direct write into ``input_block_tables``."""
+    if dst_ptrs is None:
+        for fin in list(_GATHER_DST_FINALIZERS.values()):
+            fin.detach()
+        _GATHER_DST_FINALIZERS.clear()
+        _GATHER_DST_STATE.clear()
+    else:
+        dst_id = id(dst_ptrs)
+        fin = _GATHER_DST_FINALIZERS.pop(dst_id, None)
+        if fin is not None:
+            fin.detach()
+        _GATHER_DST_STATE.pop(dst_id, None)
+
+
 def gather_block_tables(
     idx_mapping: torch.Tensor,
     src_ptrs: torch.Tensor,
@@ -353,16 +484,78 @@ def gather_block_tables(
     num_blocks: torch.Tensor,
     chunks: tuple[torch.Tensor, torch.Tensor],
     rows: int,
+    *,
+    num_computed_tokens: torch.Tensor | None = None,
+    sliding_window_reach: torch.Tensor | None = None,
+    block_sizes: torch.Tensor | None = None,
 ) -> None:
     """``BlockTables.gather_block_tables``' launch: pointer tables as int64, and
-    ``chunks`` from ``gather_chunks`` of the groups' widths."""
+    ``chunks`` from ``gather_chunks`` of the groups' widths. When
+    ``num_computed_tokens`` is supplied alongside ``sliding_window_reach`` and
+    ``block_sizes``, leading blocks wholly below each group's sliding-window
+    reach are replaced with zero (the null block)."""
     chunk_groups, chunk_firsts = chunks
     if rows == 0 or chunk_groups.shape[0] == 0:
         return
-    key = gather_block_tables_key(_DTYPES[idx_mapping.dtype])
+    num_reqs = int(idx_mapping.shape[0])
+    capturing = dst_ptrs.is_cuda and torch.cuda.is_current_stream_capturing()
+    state = _get_gather_dst_state(dst_ptrs)
+    if capturing:
+        launch_rows = rows
+        init_rows = max(rows, state[0]) if state is not None else rows
+        dirty_rows = max(rows, state[1]) if state is not None else rows
+        cap_floor = max(rows, state[2]) if state is not None else rows
+        _set_gather_dst_state(dst_ptrs, (init_rows, dirty_rows, cap_floor))
+    elif state is not None and rows <= state[0]:
+        init_rows, prev_dirty_rows, cap_floor = state
+        launch_rows = min(rows, max(num_reqs, prev_dirty_rows, cap_floor))
+        if launch_rows >= prev_dirty_rows:
+            new_dirty = max(min(num_reqs, launch_rows), cap_floor)
+        else:
+            new_dirty = prev_dirty_rows
+        _set_gather_dst_state(dst_ptrs, (init_rows, new_dirty, cap_floor))
+    else:
+        launch_rows = rows
+        cap_floor = state[2] if state is not None else 0
+        _set_gather_dst_state(
+            dst_ptrs,
+            (
+                rows,
+                max(min(num_reqs, rows), cap_floor),
+                cap_floor,
+            ),
+        )
+    if launch_rows == 0:
+        return
+    mask_sw = (
+        num_computed_tokens is not None
+        and sliding_window_reach is not None
+        and block_sizes is not None
+    )
+    key = gather_block_tables_key(_DTYPES[idx_mapping.dtype], mask_sw)
+    if mask_sw:
+        assert (
+            num_computed_tokens is not None
+            and sliding_window_reach is not None
+            and block_sizes is not None
+        )
+        _kernel(gather_block_tables_kernel, *key)(
+            idx_mapping,
+            src_ptrs.view(torch.int64),
+            dst_ptrs.view(torch.int64),
+            widths,
+            num_blocks,
+            chunk_groups,
+            chunk_firsts,
+            _as(num_computed_tokens, torch.int32),
+            _as(sliding_window_reach, torch.int32),
+            _as(block_sizes, torch.int32),
+            launch_rows,
+        )
+        return
     _kernel(gather_block_tables_kernel, *key)(
         idx_mapping, src_ptrs.view(torch.int64), dst_ptrs.view(torch.int64),
-        widths, num_blocks, chunk_groups, chunk_firsts, rows,
+        widths, num_blocks, chunk_groups, chunk_firsts, launch_rows,
     )  # fmt: skip
 
 
@@ -3130,9 +3323,17 @@ def _call(factory: Any, *key: Any) -> tuple:
 
 
 def block_table_calls(cp_size: int, cp_interleave: int) -> list:
-    """``BlockTables``' gather and slot mappings for the runner's index."""
+    """``BlockTables``' gather (with and without sliding-window masking) and
+    slot mappings for the runner's index."""
     return [
-        _call(gather_block_tables_kernel, *gather_block_tables_key(RUNNER_IDX_DTYPE)),
+        _call(
+            gather_block_tables_kernel,
+            *gather_block_tables_key(RUNNER_IDX_DTYPE, False),
+        ),
+        _call(
+            gather_block_tables_kernel,
+            *gather_block_tables_key(RUNNER_IDX_DTYPE, True),
+        ),
         _call(
             compute_slot_mappings_kernel,
             *compute_slot_mappings_key(cp_size, cp_interleave, RUNNER_IDX_DTYPE),
@@ -3195,15 +3396,13 @@ def input_batch_calls(
                     ),
                 )
             )
-    if num_speculative_steps > 0:
-        calls.append(
-            _call(
-                expand_idx_mapping_kernel,
-                *expand_idx_mapping_key(
-                    num_speculative_steps + num_new_sampled_tokens, RUNNER_IDX_DTYPE
-                ),
-            )
-        )
+    expand_keys = dict.fromkeys(
+        expand_idx_mapping_key(steps + num_new_sampled_tokens, RUNNER_IDX_DTYPE)
+        for steps in (draft_widths or (num_speculative_steps,))
+        if steps > 0
+    )
+    for key in expand_keys:
+        calls.append(_call(expand_idx_mapping_kernel, *key))
     for width in dict.fromkeys(sampled_widths):
         for bin_counts, has_query, boundary in dict.fromkeys(commits):
             calls.append(

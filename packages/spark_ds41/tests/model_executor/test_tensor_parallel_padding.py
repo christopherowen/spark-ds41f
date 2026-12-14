@@ -266,7 +266,6 @@ def test_tilelang_routed_experts_partial_and_zero_shard_trimming_bit_exact(
     """Trimmed/zero-skipped TileLangExperts shards must match untrimmed padded execution bit for bit."""
     if not _sm120_ready():
         pytest.skip("Requires SM120/SM121 GPU with TileLang")
-    pytest.importorskip("tile_kernels")
 
     from vllm.model_executor.layers.fused_moe.activation import MoEActivation
     from spark_ds41.tilelang.linear import cast_mxfp8, provide_mxfp8
@@ -508,7 +507,6 @@ def test_shared_experts_trim_padded_moe_bit_exact(
     """Trimmed shared_experts block-32 FP8 projections must match untrimmed padded shards bit for bit."""
     if not _sm120_ready():
         pytest.skip("Requires SM120/SM121 GPU with TileLang")
-    pytest.importorskip("tile_kernels")
 
     from spark_ds41.model import kernels
     from spark_ds41.model.moe import DeepseekV4MLP, DeepseekV4MoE
@@ -794,8 +792,8 @@ def test_water_filling_shard_placement_balances_weights_and_preserves_monotonic_
     """Per-layer water-filling shard placement must be a bijection per layer, identity on
     even TP, shared across draft attention layers, monotonic across equal-cost shards,
     and flatten peak per-rank weight RAM across TP3, TP5, TP6, TP7, and TP8."""
+    from spark_ds41.model import placement as placement_mod
     from spark_ds41.model.placement import (
-        ENV_BALANCED_SHARD_PLACEMENT,
         attention_layer_permutation,
         compute_cluster_shard_plan,
         moe_layer_permutation,
@@ -868,8 +866,10 @@ def test_water_filling_shard_placement_balances_weights_and_preserves_monotonic_
         # Sum of weights across all cluster ranks is invariant:
         assert abs(sum(mib_static) - sum(mib_balanced)) < 1e-6
 
-    # Environment toggle cleanly restores identity placement:
-    monkeypatch.setenv(ENV_BALANCED_SHARD_PLACEMENT, "0")
+    # Explicit disable (arg or predicate patch) cleanly restores identity placement:
+    assert attention_layer_permutation(hf, 5, 7, balanced=False) == tuple(range(7))
+    assert moe_layer_permutation(hf, 5, 7, balanced=False) == tuple(range(7))
+    monkeypatch.setattr(placement_mod, "is_balanced_placement_enabled", lambda: False)
     assert attention_layer_permutation(hf, 5, 7) == tuple(range(7))
     assert moe_layer_permutation(hf, 5, 7) == tuple(range(7))
 

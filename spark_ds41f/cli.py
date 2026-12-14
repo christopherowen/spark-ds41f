@@ -98,6 +98,11 @@ def parser() -> argparse.ArgumentParser:
         "--fragmentation-commands", action="store_true",
         help="check remote checkpoint fragmentation and print correction commands only; never execute them",
     )
+    doctor.add_argument(
+        "--download", action="store_true",
+        help="download and verify the configured model snapshot and optional GLP steering vector "
+             "into each configured node's Hugging Face hub cache",
+    )
     doctor.set_defaults(func=command_doctor)
     fabric = commands.add_parser("topology", help="prepare a three- or four-node switchless configuration")
     fabric_commands = fabric.add_subparsers(dest="topology_command", required=True)
@@ -159,6 +164,50 @@ def parser() -> argparse.ArgumentParser:
         "--parallel", action="store_true", help="stop the nodes concurrently instead of in turn"
     )
     cluster_stop.set_defaults(func=command_cluster_stop)
+    cluster_reboot = cluster_commands.add_parser(
+        "reboot",
+        help="cool every node, wait for fans to settle into the low automatic state, and reboot workers then head",
+    )
+    cluster_reboot.add_argument(
+        "--stop",
+        action="store_true",
+        help="stop the profile's serving container and memguard on every node before cooling and rebooting",
+    )
+    cluster_reboot.add_argument(
+        "--remove",
+        action="store_true",
+        help="with --stop: remove stopped serving containers before rebooting",
+    )
+    cluster_reboot.add_argument(
+        "--cool-below",
+        type=float,
+        default=COOL_BELOW_C,
+        help=f"require every node's hottest thermal zone below this many C before rebooting (default {COOL_BELOW_C:g})",
+    )
+    cluster_reboot.add_argument(
+        "--cool-dwell",
+        type=float,
+        default=REBOOT_MIN_COOL_S,
+        help=f"minimum pre-reboot cooldown dwell in seconds so board heat soak and EC fan hysteresis settle "
+        f"(default {REBOOT_MIN_COOL_S:g})",
+    )
+    cluster_reboot.add_argument(
+        "--cool-timeout",
+        type=float,
+        default=COOL_TIMEOUT_S,
+        help=f"seconds a node may take to cool and settle fans before reboot is refused (default {COOL_TIMEOUT_S:g})",
+    )
+    cluster_reboot.add_argument(
+        "--boot-timeout",
+        type=float,
+        default=REBOOT_BOOT_TIMEOUT_S,
+        help=f"seconds to wait for every node to report a new boot_id, Docker and GPU readiness "
+        f"(default {REBOOT_BOOT_TIMEOUT_S:g})",
+    )
+    cluster_reboot.add_argument(
+        "--apply", action="store_true", help="perform the planned pre-reboot cooldown and coordinated reboot"
+    )
+    cluster_reboot.set_defaults(func=command_cluster_reboot)
     cache = commands.add_parser(
         "cache", help="inspect or clear the JIT caches the profile names on every node"
     )
@@ -298,6 +347,18 @@ def parser() -> argparse.ArgumentParser:
         default=COOL_TIMEOUT_S,
         help=f"seconds a node may take to cool before the bench aborts (default {COOL_TIMEOUT_S:g})",
     )
+    bench.add_argument(
+        "--cool-for-reboot",
+        action="store_true",
+        help="after measuring (and stopping the fan curve), cool every node below --cool-below, wait at least "
+        "--cool-dwell seconds, and verify fans have spun down into the low automatic state before exiting",
+    )
+    bench.add_argument(
+        "--cool-dwell",
+        type=float,
+        default=REBOOT_MIN_COOL_S,
+        help=f"with --cool-for-reboot: minimum post-benchmark cooldown dwell in seconds (default {REBOOT_MIN_COOL_S:g})",
+    )
     bench.add_argument("--min-samples", type=int, help="default 3, or 6 with --full")
     bench.add_argument("--max-samples", type=int, help="default 4, or 40 with --full")
     bench.add_argument(
@@ -384,6 +445,15 @@ def parser() -> argparse.ArgumentParser:
     return root
 
 
+def _report_failure(arguments, code, error=None):
+    try:
+        from .failure_report import report
+        report(arguments, code, error)
+    except (Exception, SystemExit):
+        # A broken checkout or closed stderr must not replace the original error.
+        pass
+
+
 def main(argv: list[str] | None = None) -> int:
     arguments = parser().parse_args(argv)
     # A plan goes to stdout and its refusal to stderr. Redirected to one file, a
@@ -391,4 +461,15 @@ def main(argv: list[str] | None = None) -> int:
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(line_buffering=True)
-    return int(arguments.func(arguments) or 0)
+    try:
+        code = int(arguments.func(arguments) or 0)
+    except SystemExit as error:
+        if error.code is not None and error.code != 0:
+            _report_failure(arguments, error.code if isinstance(error.code, int) else 1, error)
+        raise
+    except Exception as error:
+        _report_failure(arguments, 1, error)
+        raise
+    if code:
+        _report_failure(arguments, code)
+    return code

@@ -3,15 +3,14 @@
 """DeepSeek-V4.1's attention front after the fused Q-A/KV projection, in one launch.
 
 Without fusion the projection's two latents went through five small kernels:
-TileKernels' RMSNorm of each (``norm_forward``), ``per_token_cast`` of the
+the RMSNorm of each (``norm_forward``), ``per_token_cast`` of the
 normalized q latent for Q-B, and the kv latent's RoPE and SWA cache record
 (``rope_kernel``, ``cache_writer_kernel``). ``attention_front`` is one kernel that
 does all of it, each row's arithmetic theirs to the bit:
 
-- q CTAs: TileKernels' ``norm_forward_and_per_token_cast`` (a TileLang port of its
-  CUDA kernel: the same row split, fragment layouts, reducers and cast helpers)
-  writes the normalized q latent in BF16 and its MXFP8 cast, which equals
-  ``per_token_cast`` of that BF16 row;
+- q CTAs: ``norm_forward_and_per_token_cast``'s body (the same row split, fragment
+  layouts, reducers and cast helpers) writes the normalized q latent in BF16 and
+  its MXFP8 cast, which equals ``per_token_cast`` of that BF16 row;
 - kv CTAs: the same norm of the kv latent, then, in registers, ``rope_kernel``'s
   rotation of its last 64 columns and ``cache_writer_kernel``'s SWA record of the
   rotated row. The rotated row is written too (``kv``), as the in-place RoPE left
@@ -42,7 +41,7 @@ _VEC = 8  # BF16 values per 16-byte vector
 
 
 def _row_split(hidden: int) -> dict:
-    """TileKernels' split of a BF16 row of ``hidden`` columns over 128 threads
+    """The norm kernel's split of a BF16 row of ``hidden`` columns over 128 threads
     (``get_norm_forward_and_per_token_cast_kernel_cuda``) and its fragment layouts."""
     vec_size = math.gcd(16 // 2, hidden)
     assert vec_size == _VEC
@@ -86,7 +85,7 @@ def _row_split(hidden: int) -> dict:
 
 
 def _make_norm(split, M):
-    """TileKernels' RMSNorm of ``split``'s rows from ``column`` of ``qa_kv``: the
+    """``norm_forward``'s RMSNorm of ``split``'s rows from ``column`` of ``qa_kv``: the
     sum of squares reduced over each row's threads (``sum_fragment``), in its
     order."""
     hidden, row_threads = split["hidden"], split["row_threads"]
@@ -286,7 +285,7 @@ def attention_front_kernel(eps: float, page_size: int, slot_dtype: str = "int64"
             pdl.chain()
 
             if bx < T.ceildiv(M, qb):
-                # The q latent: TileKernels' norm with its cast, and a BF16 copy.
+                # The q latent: the norm with its cast, and a BF16 copy.
                 q_norm(
                     qa_kv,
                     0,
@@ -350,7 +349,7 @@ def attention_front_kernel(eps: float, page_size: int, slot_dtype: str = "int64"
                             )
                             q_scales[sf_row, sf_column] = sf_local[vi]
             else:
-                # The kv latent: TileKernels' norm, then the RoPE and the SWA record
+                # The kv latent: the norm, then the RoPE and the SWA record
                 # from registers.
                 pid = bx - T.ceildiv(M, qb)
                 kv_norm(
@@ -654,7 +653,7 @@ def _context_kv_front_body(
 @tilelang.jit(pass_configs={tilelang.PassConfigKey.TL_DISABLE_WARP_SPECIALIZED: True})
 def context_kv_front_kernel(eps: float, page_size: int, slot_dtype: str = "int64"):
     """The KV CTA body of ``attention_front_kernel`` on standalone ``[M, 512]`` BF16
-    ``kv_raw`` rows (DSpark's context KV projections): TileKernels' ``norm_forward``,
+    ``kv_raw`` rows (DSpark's context KV projections): ``norm_forward``,
     trailing 64-column ``rope_kernel`` rotation in registers, and ``cache_writer``'s
     528-byte SWA record write in one launch, without writing the rotated BF16 row."""
     k = _row_split(KV_LATENT)

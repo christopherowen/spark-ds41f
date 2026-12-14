@@ -128,7 +128,7 @@ class RejectionSampler:
         )
         if dead_rows and self.use_block_verification and triton_only:
             raise ValueError(
-                "Adaptive verification's dead rows (SPARK_DS41F_DSPARK_DEAD_ROWS_TAU) "
+                "Adaptive verification's dead rows (dead_rows_tau) "
                 "need block verification's TileLang kernels, which end each block at "
                 "its cut: one-hot drafts (draft_sample_method greedy), FP32 draws and "
                 "no watermark. Set the threshold to 0 or use standard verification."
@@ -502,14 +502,3 @@ class RejectionSampler:
             num_rejected=num_rejected,
             sink_alternates=alternates,
         )
-
-
-_TRITON_REFS = frozenset(("_flatten_sampled_kernel",))
-
-
-def __getattr__(name: str):
-    if name in _TRITON_REFS:
-        from spark_ds41.sampling import _triton_refs
-
-        return getattr(_triton_refs, name)
-    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

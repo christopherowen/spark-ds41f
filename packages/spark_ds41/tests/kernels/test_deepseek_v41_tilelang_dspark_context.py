@@ -95,7 +95,7 @@ def test_context_graph_norm_writes_the_context_buffer(monkeypatch, capacity):
     """The context graph's combine writes main_x straight into the speculator's
     context buffer (the norm's ``out``), which the context KV projections then read:
     no copy between the norm and their per-token casts, the buffer's bits the
-    combine's own (TileKernels' norm of a stand-in projection of the joined
+    combine's own (the RMSNorm of a stand-in projection of the joined
     sources), the rows past the capacity untouched."""
     from types import SimpleNamespace
 

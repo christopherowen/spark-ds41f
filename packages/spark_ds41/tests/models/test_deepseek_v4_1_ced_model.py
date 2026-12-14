@@ -515,6 +515,7 @@ def test_ced_boundary_sync_records_and_synchronizes_before_decoder_layers(monkey
             _sink_columns=None,
             _ced_encoder_only=encoder_only,
             _ced_boundary_event=None,
+            _ced_boundary_sync_min_tokens=8,
             _max_num_batched_tokens=8,
             _graph_out=lambda index, rows: None,
             glp=None,
@@ -523,30 +524,33 @@ def test_ced_boundary_sync_records_and_synchronizes_before_decoder_layers(monkey
         )
 
     # Active when full_num_tokens >= threshold and not encoder_only.
-    monkeypatch.setenv("VLLM_DS41_CED_BOUNDARY_SYNC", "8")
     events_log.clear()
     target = _make_target(encoder_only=False)
+    target._ced_boundary_sync_min_tokens = 8
     native.DeepseekV4Model.forward(target, ids, positions, None)
     assert events_log == [("record", 0), ("sync", 1)]
     assert target._ced_boundary_event.blocking is True
 
     # Skipped when full_num_tokens < threshold.
-    monkeypatch.setenv("VLLM_DS41_CED_BOUNDARY_SYNC", "16")
     events_log.clear()
-    native.DeepseekV4Model.forward(_make_target(encoder_only=False), ids, positions, None)
+    target_high = _make_target(encoder_only=False)
+    target_high._ced_boundary_sync_min_tokens = 16
+    native.DeepseekV4Model.forward(target_high, ids, positions, None)
     assert events_log == []
 
-    # Skipped when disabled via env.
-    monkeypatch.setenv("VLLM_DS41_CED_BOUNDARY_SYNC", "0")
+    # Skipped when disabled (<= 0).
     events_log.clear()
-    native.DeepseekV4Model.forward(_make_target(encoder_only=False), ids, positions, None)
+    target_off = _make_target(encoder_only=False)
+    target_off._ced_boundary_sync_min_tokens = 0
+    native.DeepseekV4Model.forward(target_off, ids, positions, None)
     assert events_log == []
 
     # Skipped on encoder-only chunks.
-    monkeypatch.setenv("VLLM_DS41_CED_BOUNDARY_SYNC", "8")
     events_log.clear()
+    target_enc = _make_target(encoder_only=True)
+    target_enc._ced_boundary_sync_min_tokens = 8
     native.DeepseekV4Model.forward(
-        _make_target(encoder_only=True),
+        target_enc,
         ids,
         positions,
         None,

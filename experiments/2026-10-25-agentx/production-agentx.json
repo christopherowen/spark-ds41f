@@ -6,10 +6,9 @@
   },
   "set": {
     "serve_args": [
-      "/hub/models--deepseek-ai--DeepSeek-V4.1-Flash-1017/snapshots/1bae0e1088993b9b82de08f59de5be5a34e42170",
+      "/hub/models--deepseek-ai--DeepSeek-V4.1-Flash-1214/snapshots/8108c1f477ea07125394e8be834696f6f9b13cfe",
       "--served-model-name",
       "deepseek-v4.1-flash",
-      "deepseek-v4.1-flash-weightless",
       "--host",
       "0.0.0.0",
       "--port",
@@ -55,7 +54,7 @@
       "--moe-backend",
       "tilelang",
       "--speculative-config",
-      "{\"method\":\"dspark\",\"num_speculative_tokens\":5,\"draft_tensor_parallel_size\":4,\"attention_backend\":\"TILELANG\",\"draft_sample_method\":\"greedy\",\"rejection_sample_method\":\"block\",\"enable_adaptive_verification\":true,\"adaptive_verification_row_cost\":0.035,\"copy_drafts_max_drafts\":31,\"adaptive_verification_c1_concave\":true}",
+      "{\"method\":\"dspark\",\"num_speculative_tokens\":5,\"draft_tensor_parallel_size\":4,\"attention_backend\":\"TILELANG\",\"draft_sample_method\":\"greedy\",\"rejection_sample_method\":\"block\",\"enable_adaptive_verification\":true,\"adaptive_verification_row_cost\":0.035,\"copy_drafts_max_drafts\":30,\"adaptive_verification_c1_concave\":true}",
       "--jit-monitor-mode",
       "off",
       "--compilation-config",
@@ -85,7 +84,9 @@
       "--prefill-yield-limit-s",
       "10",
       "--renderer-num-workers",
-      "8"
+      "8",
+      "--additional-config",
+      "{\"ced\":{\"prefix_extend\":false,\"replay_window\":128},\"dead_rows_tau\":0.2,\"display_carveout_weights\":false,\"l2_prefetch\":{\"enabled\":true,\"ffn_mb\":12,\"grid\":2,\"next_mb\":12,\"wo_bands\":\"17-32=10\",\"wo_mb\":15},\"scheduler\":{\"idle_burst_coalesce_ms\":20,\"idle_burst_quiet_ms\":0.4,\"late_admission_layer\":30},\"sink\":{\"enabled\":true}}"
     ],
     "deployment": {
       "ready_url": "http://127.0.0.1:8001/v1/models"

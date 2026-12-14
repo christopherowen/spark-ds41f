@@ -51,6 +51,15 @@ to each checkout alongside the default site file. All cluster operations, render
 live checks and benchmarks resolve the same selected node map. No separate
 node-map command-line option needs forwarding to remote helpers.
 
+The optional `transfer_host` is a bulk-copy address on a link from the
+head. On a ring the opposite worker may have no such link or host alias.
+When building on a mapped worker, `cluster sync` and `build distribute`
+stage the image on the head first if a destination uses that head link
+and is outside the builder's peer map. The plan names the relay. The
+head's layers and runtime configuration must match the builder's before
+forwarding, and the receiving rank is checked after loading. Existing
+direct links and ordinary host names keep their current paths.
+
 Start with `config/examples/nodes-ring4.json`. Its management addresses are
 documentation addresses; replace them, the SSH user and interface names with
 the site's actual values. The private fabric subnets are examples too.
@@ -64,9 +73,9 @@ For each node:
 - `roce_subnets` records the IPv4 `/24` network for each local HCA. Each
   cable/stripe has its own subnet, present at exactly its two endpoints.
   Two PCIe-root interfaces on one cable use two separate subnets.
-- No GID slot is needed. NCCL with `NCCL_IB_GID_INDEX` unset and sparknet
-  0.5.0 take each HCA's one IPv4 RoCE v2 GID in its `roce_subnets` network,
-  wherever the kernel filed it (`cluster start` renders the subnets as
+- No GID slot is needed. NCCL with `NCCL_IB_GID_INDEX` unset, and sparknet
+  0.5.0 and later, take each HCA's one IPv4 RoCE v2 GID in its `roce_subnets`
+  network, wherever the kernel filed it (`cluster start` renders the subnets as
   `SPARKNET_ROCE_SUBNETS`). A configuration that pins a slot may move one
   node's slot with `roce_gid_index`; elsewhere the field is refused.
 

@@ -37,12 +37,13 @@ def test_vl_model_first_import_has_no_circular_import_and_parser_imports() -> No
     subprocess.run([sys.executable, "-c", code], check=True)
 
 
-def test_tilelang_runner_gate_respects_env_override(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_tilelang_runner_gate_matches_sm120_family(monkeypatch: pytest.MonkeyPatch) -> None:
     import spark_ds41
 
-    monkeypatch.delenv("VLLM_TILELANG_RUNNER_KERNELS", raising=False)
     assert spark_ds41.use_tilelang_runner_kernels() == spark_ds41.is_sm120_family()
-    monkeypatch.setenv("VLLM_TILELANG_RUNNER_KERNELS", "0")
+    monkeypatch.setattr(spark_ds41, "is_sm120_family", lambda: True)
+    assert spark_ds41.use_tilelang_runner_kernels() is True
+    monkeypatch.setattr(spark_ds41, "is_sm120_family", lambda: False)
     assert spark_ds41.use_tilelang_runner_kernels() is False
 
 

@@ -360,8 +360,6 @@ class RecipeTest(unittest.TestCase):
         allowed = {key for key in different if key.startswith("NCCL_")} | {
             "SPARKNET_ROCE_ALLGATHER_MAX_BYTES",
             "SPARKNET_ROCE_MAX_COLLECTIVE_BYTES",
-            "SPARK_DS41F_DISPLAY_CARVEOUT_WEIGHTS",
-            "VLLM_DS41_L2_PREFETCH_WO_BANDS",
         }
         self.assertEqual(different, allowed)
         for name, entry in self.recipe["shapes"].items():
@@ -632,7 +630,8 @@ class RecipeTest(unittest.TestCase):
             self.assertEqual(recipe.site_settings(root), settings)
         base = recipe.resolve(self.recipe, "tp4-ring")
         sited = recipe.with_site_settings(base, settings)
-        self.assertEqual(sited["environment"]["VLLM_DS41_CED_REPLAY_WINDOW"], "256")
+        self.assertEqual(sited["ced"]["replay_window"], 256)
+        self.assertNotIn("VLLM_DS41_CED_REPLAY_WINDOW", sited["environment"])
         for bad in ("0", "64", "127", "-128", "abc", "", 256):
             with tempfile.TemporaryDirectory() as directory:
                 root = Path(directory)
@@ -696,8 +695,12 @@ class RecipeTest(unittest.TestCase):
             )
         self.assertEqual(
             self.recipe["shapes"]["tp2-switched"].get("environment"),
-            {**switched_base_env, "VLLM_DS41_EXPERT_GLOBAL_SLOTS": "9600"},
+            switched_base_env,
             "tp2-switched",
+        )
+        self.assertEqual(
+            self.recipe["shapes"]["tp2-switched"]["expert_offload"]["global_slots"],
+            9600,
         )
         switched_shapes = (
             "tp2-switched",
@@ -727,28 +730,22 @@ class RecipeTest(unittest.TestCase):
                 else:
                     self.assertNotIn(key, env, (name, key))
         tp4_env = resolved_envs["tp4-switched"]
-        self.assertEqual(resolved_envs["tp5-switched"], tp4_env, "tp5-switched")
-        for name in ("tp6-switched", "tp7-switched"):
-            self.assertEqual(
-                resolved_envs[name],
-                {**tp4_env, "VLLM_ROCE_AUX_EFFICIENCY_CORES": "1"},
-                name,
-            )
+        for name in ("tp5-switched", "tp6-switched", "tp7-switched"):
+            self.assertEqual(resolved_envs[name], tp4_env, name)
         self.assertEqual(
             resolved_envs["tp8-switched"],
             {
                 **tp4_env,
-                "VLLM_ROCE_AUX_EFFICIENCY_CORES": "1",
                 "SPARKNET_ROCE_ALLREDUCE_DISPATCH_MAX_BYTES": "1048576",
             },
             "tp8-switched",
         )
-        tp3_diff = {"SPARK_DS41F_DISPLAY_CARVEOUT_WEIGHTS", "VLLM_DS41_L2_PREFETCH_WO_BANDS"}
-        self.assertEqual(
-            {k: v for k, v in resolved_envs["tp3-switched"].items() if k not in tp3_diff},
-            {k: v for k, v in tp4_env.items() if k not in tp3_diff},
+        self.assertEqual(resolved_envs["tp3-switched"], tp4_env)
+        tp2_resolved = recipe.resolve(self.recipe, "tp2-switched")
+        tp2_additional = json.loads(
+            tp2_resolved["serve_args"][tp2_resolved["serve_args"].index("--additional-config") + 1]
         )
-        self.assertEqual(resolved_envs["tp2-switched"]["SPARK_DS41F_DSPARK_DEAD_ROWS_TAU"], "0.30")
+        self.assertAlmostEqual(tp2_additional["dead_rows_tau"], 0.30)
         self.assertEqual(resolved_envs["tp2-switched"]["VLLM_USE_BREAKABLE_CUDAGRAPH"], "1")
         tp2_diff = {"SPARK_DS41F_DSPARK_DEAD_ROWS_TAU", "VLLM_USE_BREAKABLE_CUDAGRAPH"}
         self.assertEqual(
@@ -948,11 +945,275 @@ class GLPTest(unittest.TestCase):
                 "24e97d41a9a4f77adad78ff4cb888cb4e339eb62151dbf37a7fcd3ea30eb442e",
             )
             self.assertEqual(cluster["environment"]["WEIGHTLESS_STEER_PATH"], "/glp/vector.gguf")
-            self.assertEqual(cluster["environment"]["WEIGHTLESS_STEER_MODEL"], self.STEERED)
-            self.assertIn(
-                [recipe.glp_file(cluster), "/glp/vector.gguf", "ro"],
-                cluster["container"]["mounts"],
-            )
+
+
+class TypedFeaturesRecipeTest(unittest.TestCase):
+    """Typed cluster feature sections validate and render into --additional-config."""
+
+    CANDIDATE_82 = "experiments/2026-10-26-spark-ds41f-candidate/candidate-82/cluster.json"
+
+    def _additional(self, cluster: dict) -> dict:
+        return json.loads(argument(cluster, "--additional-config"))
+
+    def test_typed_recipe_resolves_and_merges_across_shapes(self):
+        c82 = load(self.CANDIDATE_82)
+
+        tp4 = recipe.resolve(c82, "tp4-ring")
+        add_tp4 = self._additional(tp4)
+        self.assertEqual(add_tp4["ced"], {"replay_window": 128, "prefix_extend": False})
+        self.assertEqual(
+            add_tp4["scheduler"],
+            {"idle_burst_coalesce_ms": 20, "idle_burst_quiet_ms": 0.4, "late_admission_layer": 30},
+        )
+        self.assertEqual(
+            add_tp4["l2_prefetch"],
+            {"enabled": True, "wo_mb": 15, "ffn_mb": 12, "next_mb": 12, "grid": 2, "wo_bands": "17-32=10"},
+        )
+        self.assertIs(add_tp4["display_carveout_weights"], False)
+        self.assertEqual(add_tp4["dead_rows_tau"], 0.2)
+        self.assertNotIn("dead_rows_tau", json.loads(argument(tp4, "--speculative-config")))
+        self.assertNotIn("expert_offload", add_tp4)
+
+        tp2_direct = recipe.resolve(c82, "tp2-direct")
+        tp2_switched = recipe.resolve(c82, "tp2-switched")
+        self.assertEqual(self._additional(tp2_direct)["expert_offload"]["global_slots"], 10120)
+        self.assertEqual(self._additional(tp2_switched)["expert_offload"]["global_slots"], 9600)
+        self.assertEqual(self._additional(tp2_switched)["expert_offload"]["slots"], 240)
+        self.assertEqual(self._additional(tp2_switched)["dead_rows_tau"], 0.3)
+
+        tp1 = recipe.resolve(c82, "tp1")
+        self.assertEqual(self._additional(tp1)["expert_offload"]["offload_dspark"], True)
+        self.assertEqual(self._additional(tp1)["expert_offload"]["dspark_slots"], 96)
+        self.assertEqual(self._additional(tp1)["dead_rows_tau"], 0.45)
+
+        pp2 = recipe.resolve(c82, "pp2-tp2-ring")
+        add_pp2 = self._additional(pp2)
+        self.assertEqual(add_pp2["scheduler"], {"idle_burst_coalesce_ms": 20, "idle_burst_quiet_ms": 0.4})
+        self.assertEqual(add_pp2["pipeline_parallel"], {"sparknet_p2p": True})
+        self.assertNotIn("dead_rows_tau", add_pp2)
+
+    def test_pp_shape_or_overlay_strips_late_admission_unless_explicit(self):
+        c82 = load(self.CANDIDATE_82)
+        explicit_pp = json.loads(json.dumps(c82))
+        explicit_pp["shapes"]["pp2-tp2-ring"]["scheduler"] = {"late_admission_layer": 18}
+        resolved_pp = recipe.resolve(explicit_pp, "pp2-tp2-ring")
+        self.assertEqual(self._additional(resolved_pp)["scheduler"]["late_admission_layer"], 18)
+
+        tp4 = recipe.resolve(c82, "tp4-ring")
+        pp_overlay = recipe.overlay(
+            {"extends": {}, "set": {"pipeline_parallel_size": 2, "nodes": 4}},
+            tp4,
+        )
+        self.assertNotIn("late_admission_layer", self._additional(pp_overlay)["scheduler"])
+
+        pp_overlay_explicit = recipe.overlay(
+            {
+                "extends": {},
+                "set": {
+                    "pipeline_parallel_size": 2,
+                    "nodes": 4,
+                    "scheduler": {"late_admission_layer": 22},
+                },
+            },
+            tp4,
+        )
+        self.assertEqual(self._additional(pp_overlay_explicit)["scheduler"]["late_admission_layer"], 22)
+
+    def test_overlay_and_unset_update_additional_config_cleanly(self):
+        c82 = load(self.CANDIDATE_82)
+        tp2 = recipe.resolve(c82, "tp2-direct")
+
+        updated = recipe.overlay(
+            {
+                "extends": {},
+                "set": {
+                    "ced": {"replay_window": 256, "prefix_extend": True},
+                    "host": {"roce_aux_efficiency_cores": True, "display_carveout_weights": False},
+                    "l2_prefetch": False,
+                    "expert_offload": False,
+                    "speculative": {"dead_rows_tau": 0.35},
+                },
+            },
+            tp2,
+        )
+        add_updated = self._additional(updated)
+        self.assertEqual(add_updated["ced"], {"replay_window": 256, "prefix_extend": True})
+        self.assertEqual(add_updated["l2_prefetch"], {"enabled": False})
+        self.assertNotIn("expert_offload", add_updated)
+        self.assertIs(add_updated["roce_aux_efficiency_cores"], True)
+        self.assertIs(add_updated["display_carveout_weights"], False)
+        self.assertEqual(add_updated["dead_rows_tau"], 0.35)
+        self.assertNotIn("dead_rows_tau", json.loads(argument(updated, "--speculative-config")))
+
+        cleared_tau = recipe.overlay({"extends": {}, "set": {"speculative": {"dead_rows_tau": 0.0}}}, updated)
+        self.assertNotIn("dead_rows_tau", self._additional(cleared_tau))
+
+        no_spec = recipe.overlay({"extends": {}, "set": {"speculative": False}}, tp2)
+        self.assertNotIn("--speculative-config", no_spec["serve_args"])
+        self.assertNotIn("dead_rows_tau", self._additional(no_spec))
+
+        stripped_all = recipe.overlay(
+            {
+                "extends": {},
+                "set": {"speculative": {"dead_rows_tau": None}},
+                "unset": [
+                    "ced",
+                    "scheduler",
+                    "l2_prefetch",
+                    "expert_offload",
+                    "host.display_carveout_weights",
+                ],
+            },
+            tp2,
+        )
+        self.assertNotIn("--additional-config", stripped_all["serve_args"])
+
+    def test_typed_feature_validation_and_legacy_env_conflicts(self):
+        base = recipe.resolve(load(self.CANDIDATE_82), "tp4-ring")
+        invalid_overlays = (
+            {"ced": "bad"},
+            {"ced": {"replay_window": 64}},
+            {"ced": {"replay_window": True}},
+            {"ced": {"prefix_extend": "true"}},
+            {"ced": {"unknown": 1}},
+            {"scheduler": {"idle_burst_coalesce_ms": -1}},
+            {"scheduler": {"idle_burst_quiet_ms": True}},
+            {"scheduler": {"late_admission_layer": -1}},
+            {"scheduler": {"late_admission_layer": False}},
+            {"scheduler": {"extra": 1}},
+            {"l2_prefetch": "yes"},
+            {"l2_prefetch": {"enabled": 1}},
+            {"l2_prefetch": {"wo_mb": 0}},
+            {"l2_prefetch": {"grid": 0}},
+            {"l2_prefetch": {"wo_bands": ""}},
+            {"l2_prefetch": {"extra": 1}},
+            {"expert_offload": True},
+            {"expert_offload": {"slots": -1}},
+            {"expert_offload": {"static_slots": -2}},
+            {"expert_offload": {"lookahead_topk": 0}},
+            {"expert_offload": {"lru_window_frac": 0.0}},
+            {"expert_offload": {"lru_window_frac": 1.5}},
+            {"expert_offload": {"half_life": 0}},
+            {"expert_offload": {"cache_dir": ""}},
+            {"expert_offload": {"extra": 1}},
+            {"pipeline_parallel": {"sparknet_p2p": 1}},
+            {"pipeline_parallel": {"extra": True}},
+            {"sink": "bad"},
+            {"sink": False},
+            {"sink": {"unknown": 1}},
+            {"sink": {"enabled": 1}},
+            {"sink": {"rejection": "true"}},
+            {"sink": {"column": -1}},
+            {"sink": {"column": True}},
+            {"sink": {"threshold": 0}},
+            {"sink": {"threshold": -0.5}},
+            {"sink": {"threshold": True}},
+            {"sink": {"max_retries": -1}},
+            {"sink": {"max_retries": False}},
+            {"sink": {"enabled": False, "rejection": True}},
+            {"host": {"display_carveout_weights": "0"}},
+            {"host": {"roce_aux_efficiency_cores": 1}},
+            {"speculative": {"dead_rows_tau": -0.1}},
+            {"speculative": {"dead_rows_tau": True}},
+            {"environment": {"VLLM_DS41_CED_REPLAY_WINDOW": "256"}},
+            {"environment": {"VLLM_IDLE_BURST_COALESCE_MS": "20"}},
+            {"environment": {"VLLM_DS41_L2_PREFETCH_WO_MB": "15"}},
+            {"environment": {"SPARK_DS41F_DISPLAY_CARVEOUT_WEIGHTS": "0"}},
+            {"environment": {"SPARK_DS41F_DSPARK_DEAD_ROWS_TAU": "0.2"}},
+        )
+        for bad_set in invalid_overlays:
+            with self.subTest(bad_set=bad_set), self.assertRaises(SystemExit):
+                recipe.overlay({"extends": {}, "set": bad_set}, base)
+
+    def test_site_file_allows_and_validates_typed_ced(self):
+        settings = {"ced": {"replay_window": 256, "prefix_extend": True}}
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "config").mkdir()
+            (root / recipe.SITE_FILE).write_text(json.dumps({"shape": "tp4-ring", "set": settings}))
+            self.assertEqual(recipe.site_settings(root), settings)
+
+        c82_tp4 = recipe.resolve(load(self.CANDIDATE_82), "tp4-ring")
+        sited = recipe.with_site_settings(c82_tp4, settings)
+        self.assertEqual(sited["ced"], settings["ced"])
+        self.assertEqual(self._additional(sited)["ced"], settings["ced"])
+        self.assertEqual(self._additional(sited)["dead_rows_tau"], 0.2)
+
+        bad_sites = (
+            {"ced": {"replay_window": "256"}},
+            {"ced": {"replay_window": 64}},
+            {"ced": {"replay_window": True}},
+            {"ced": {"prefix_extend": "true"}},
+            {"ced": {"unknown": 1}},
+            {"ced": {"replay_window": 256}, "environment": {"VLLM_DS41_CED_REPLAY_WINDOW": "256"}},
+        )
+        for bad in bad_sites:
+            with self.subTest(bad=bad), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                (root / "config").mkdir()
+                (root / recipe.SITE_FILE).write_text(json.dumps({"shape": "tp4-ring", "set": bad}))
+                with self.assertRaises(SystemExit):
+                    recipe.site_settings(root)
+
+    def test_sink_resolves_across_shapes_overrides_and_rejects_legacy_env(self):
+        c82 = json.loads(json.dumps(load(self.CANDIDATE_82)))
+        c82["sink"] = {"enabled": False}
+
+        for shape in ("tp4-ring", "tp3-triangle", "tp1", "pp2-tp2-ring"):
+            with self.subTest(shape=shape):
+                resolved = recipe.resolve(c82, shape)
+                raw_add = argument(resolved, "--additional-config")
+                self.assertIn('"sink":{"enabled":false}', raw_add)
+                self.assertEqual(self._additional(resolved)["sink"], {"enabled": False})
+
+        with_shape_override = json.loads(json.dumps(c82))
+        with_shape_override["shapes"]["tp3-triangle"]["sink"] = {
+            "enabled": True,
+            "rejection": True,
+            "column": 4,
+            "threshold": 0.35,
+            "max_retries": 2,
+        }
+        with_shape_override["shapes"]["tp1"]["sink"] = None
+        tp4_default = recipe.resolve(with_shape_override, "tp4-ring")
+        tp3_overridden = recipe.resolve(with_shape_override, "tp3-triangle")
+        tp1_unset = recipe.resolve(with_shape_override, "tp1")
+        self.assertEqual(self._additional(tp4_default)["sink"], {"enabled": False})
+        self.assertEqual(
+            self._additional(tp3_overridden)["sink"],
+            {"enabled": True, "rejection": True, "column": 4, "threshold": 0.35, "max_retries": 2},
+        )
+        self.assertNotIn("sink", self._additional(tp1_unset))
+
+        arm_override = recipe.overlay(
+            {"extends": {}, "set": {"sink": {"enabled": True, "max_retries": 2}}},
+            tp4_default,
+        )
+        self.assertEqual(self._additional(arm_override)["sink"], {"enabled": True, "max_retries": 2})
+
+        arm_unset = recipe.overlay({"extends": {}, "set": {"sink": None}}, arm_override)
+        self.assertNotIn("sink", self._additional(arm_unset))
+
+        for env_key in (
+            "VLLM_SINK_REJECTION",
+            "VLLM_SINK_DETECTOR_COLUMN",
+            "VLLM_SINK_DETECTOR_THRESHOLD",
+            "VLLM_SINK_REJECTION_MAX_RETRIES",
+        ):
+            with self.subTest(env_key=env_key), self.assertRaisesRegex(
+                SystemExit, "typed feature config conflicts with legacy environment variables"
+            ):
+                recipe.overlay(
+                    {"extends": {}, "set": {"environment": {env_key: "0"}}},
+                    tp4_default,
+                )
+
+        bad_recipe = json.loads(json.dumps(c82))
+        bad_recipe["environment"]["VLLM_SINK_REJECTION"] = "0"
+        with self.assertRaisesRegex(
+            SystemExit, "typed feature config conflicts with legacy environment variables: VLLM_SINK_REJECTION"
+        ):
+            recipe.resolve(bad_recipe, "tp4-ring")
 
 
 if __name__ == "__main__":

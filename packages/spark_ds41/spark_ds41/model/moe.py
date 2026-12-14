@@ -165,6 +165,7 @@ class DeepseekV4MLP(nn.Module):
         x, _ = self.down_proj(x)
         return x
 
+
 def make_deepseek_v4_expert_params_mapping(
     num_experts: int,
 ) -> list[tuple[str, str, int, str]]:
@@ -960,7 +961,6 @@ class DeepseekV4MoE(nn.Module):
         # megakernel has no shared-expert fusion, so it keeps the serial path.
         fuse_shared_experts = bool(
             self.shared_experts is not None
-            and not envs.VLLM_DISABLE_DSV4_MEGAMOE_SHARED_EXPERT_FUSION
             and (self.use_sequence_parallel or self.tp_size == 1)
             and not self.use_fi_mega_moe
         )

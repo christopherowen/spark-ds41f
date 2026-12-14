@@ -284,9 +284,11 @@ BUILD_ROOT = ROOT / ".work/build"
 # directories are re-prepared.
 BUILD_LAYOUT = 2
 BUILD_PROJECTS = ("vllm", "nccl")
-# Built only when the lock lists them (the TileLang kernel backend); each adds
-# its own <name>-source context.
-OPTIONAL_BUILD_PROJECTS = ("tilelang", "tile_kernels")
+# Built only when the lock lists it (the TileLang kernel backend); it adds its
+# own <name>-source context. A lock written before TileKernels left the build
+# may still list `tile_kernels`: that entry records what its image contains and
+# is not built (kernel_backend.RETIRED_SOURCES).
+OPTIONAL_BUILD_PROJECTS = ("tilelang",)
 # Built when the lock lists it, independently: sparknet's one-shot RoCE
 # collectives, installed on the TileLang runtime.
 INDEPENDENT_BUILD_PROJECTS = ("sparknet",)
@@ -604,8 +606,7 @@ def smoke_script(upstreams: dict) -> str:
             'assert DeepseekV41ForCausalLM.__module__.startswith("spark_ds41.")\n'
             'assert DSparkDeepseekV4ForCausalLM.__module__.startswith("spark_ds41.")\n'
             'print("GPU import smoke passed")\n'
-            "import tilelang\n"
-            "import tile_kernels  # noqa: F401\n\n"
+            "import tilelang\n\n"
             f'assert importlib.metadata.version("tilelang") == {version!r}, tilelang.__version__\n'
             'print("TileLang", tilelang.__version__)\n'
             'print("TileLang import smoke passed")\n'
@@ -623,8 +624,7 @@ def smoke_script(upstreams: dict) -> str:
     script = SMOKE_SCRIPT
     script += (
         "import importlib.metadata\n\n"
-        "import tilelang\n"
-        "import tile_kernels  # noqa: F401\n\n"
+        "import tilelang\n\n"
         f"assert importlib.metadata.version(\"tilelang\") == {version!r}, tilelang.__version__\n"
         "print(\"TileLang\", tilelang.__version__)\n"
     )
@@ -977,9 +977,6 @@ def build_inputs(upstreams: dict, parts: list[str] | None = None) -> dict:
     """
     manifest = read_json(upstreams["source_manifest"])
     sources = upstreams["sources"]
-    listed = [name for name in OPTIONAL_BUILD_PROJECTS if name in sources]
-    if listed and len(listed) != len(OPTIONAL_BUILD_PROJECTS):
-        raise SystemExit(f"{' and '.join(OPTIONAL_BUILD_PROJECTS)} are built together; the lock lists only {listed[0]}")
     base = sources["vllm_base_image"]
     prebuilt_native = bool(sources["vllm"].get("prebuilt_native"))
     inputs: dict = {
@@ -1789,22 +1786,27 @@ def command_build_distribute(args: argparse.Namespace) -> int:
     cluster, nodes, _ = configuration(args)
     tag = getattr(args, "tag", None) or cluster["container"]["image"]
     if not args.apply:
-        for node in nodes["nodes"]:
-            if not node.get("head"):
-                target = transfer_target(nodes, node)
-                print(f"docker save {shlex.quote(tag)} | ssh {shlex.quote(target)} docker load")
+        aliases = local_host_aliases()
+        for node in image_transfer_order(nodes, nodes["nodes"]):
+            if node["name"].lower() in aliases:
+                continue
+            relay = image_relay(nodes, node)
+            source = f"on {relay['name']} after image verification: " if relay else ""
+            target = transfer_target(nodes, node)
+            print(f"{source}docker save {shlex.quote(tag)} | ssh {shlex.quote(target)} docker load")
         print("plan only; pass --apply to distribute the image")
         return 0
     _, config_relative = cluster_config_path(args)
     identity, problem, differ = image_copies(cluster, nodes, config_relative, tag)
     if problem:
         raise SystemExit(problem)
-    for node in nodes["nodes"]:
+    for node in image_transfer_order(nodes, nodes["nodes"]):
         if node not in differ:
             print(f"{node['name']}: {tag} is already present", flush=True)
             continue
         failure = load_image(nodes, node, tag, identity)
         if failure:
+            record_operation_failure(args, "image transfer", failure, node)
             raise SystemExit(failure)
         print(f"{node['name']}: loaded {tag}", flush=True)
     return 0

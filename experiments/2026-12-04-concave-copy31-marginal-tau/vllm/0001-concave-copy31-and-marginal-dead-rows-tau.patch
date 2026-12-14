@@ -1,0 +1,112 @@
+diff --git a/vllm/config/speculative.py b/vllm/config/speculative.py
+index b99baaa..2efe240 100644
+--- a/vllm/config/speculative.py
++++ b/vllm/config/speculative.py
+@@ -1836,10 +1836,16 @@ class SpeculativeConfig:
+             # verifies; copy drafts are one-hot proposals, as greedy DSpark
+             # drafts are, so no draft logits exist for them. The lookahead is at
+             # least DSpark's block.
++            import os as _os
++
++            _c_min = int(_os.environ.get("SPARK_DS41F_COPY_MIN_MATCH", "16"))
++            _c_max = int(_os.environ.get("SPARK_DS41F_COPY_MAX_DRAFTS", "16"))
++            _c_init = int(_os.environ.get("SPARK_DS41F_COPY_INITIAL_DRAFTS", "8"))
++            _eff_max = max(_c_max, self.num_speculative_tokens)
+             self.copy_drafts = CopyDraftsConfig(
+-                max_drafts=max(
+-                    CopyDraftsConfig().max_drafts, self.num_speculative_tokens
+-                )
++                min_match=_c_min,
++                max_drafts=_eff_max,
++                initial_drafts=min(_c_init, _eff_max),
+             )
+ 
+         if (
+diff --git a/vllm/v1/worker/gpu/spec_decode/adaptive_verification.py b/vllm/v1/worker/gpu/spec_decode/adaptive_verification.py
+index f084c3e..3a950b0 100644
+--- a/vllm/v1/worker/gpu/spec_decode/adaptive_verification.py
++++ b/vllm/v1/worker/gpu/spec_decode/adaptive_verification.py
+@@ -64,6 +64,12 @@ SINGLE_REQ_CALIBRATED_ROW_COST_SCALE = float(
+     os.environ.get("SPARK_DS41F_C1_ROW_COST_SCALE", "2.5")
+ )
+ _PP_USE_ENGINE_REQS = os.environ.get("SPARK_DS41F_PP_USE_ENGINE_REQS", "0") == "1"
++_C1_CONCAVE_COPY = os.environ.get("SPARK_DS41F_C1_CONCAVE_COPY", "0") == "1"
++_UNCLAMP_DEAD_ROWS_TAU = (
++    os.environ.get("SPARK_DS41F_UNCLAMP_DEAD_ROWS_TAU", "0") == "1"
++)
++_MARGINAL_TAU = os.environ.get("SPARK_DS41F_MARGINAL_TAU", "0") == "1"
++_MARGINAL_TAU_CAP = float(os.environ.get("SPARK_DS41F_MARGINAL_TAU_CAP", "0.25"))
+ WIDE_ROW_COST_KNEE = 32
+ CALIBRATED_HIGH_ROW_COST_SCALE = 0.65
+ CALIBRATED_WIDE_ROW_COST_SCALE = 0.50
+@@ -501,6 +507,32 @@ class AdaptiveVerificationManager:
+                     )
+                 )
+                 r1 = np.minimum(rows, base_block)
++                if _C1_CONCAVE_COPY:
++                    hi_s = float(
++                        getattr(
++                            self,
++                            "calibrated_high_row_cost_scale",
++                            CALIBRATED_HIGH_ROW_COST_SCALE,
++                        )
++                    )
++                    w_knee = int(getattr(self, "wide_row_cost_knee", WIDE_ROW_COST_KNEE))
++                    w_s = float(
++                        getattr(
++                            self,
++                            "calibrated_wide_row_cost_scale",
++                            CALIBRATED_WIDE_ROW_COST_SCALE,
++                        )
++                    )
++                    r2 = np.maximum(np.minimum(rows, knee) - base_block, 0)
++                    r3 = np.maximum(np.minimum(rows, w_knee) - knee, 0)
++                    r4 = np.maximum(rows - w_knee, 0)
++                    return (
++                        1.0
++                        + c1_rc * r1
++                        + self.row_cost * r2
++                        + (self.row_cost * hi_s) * r3
++                        + (self.row_cost * w_s) * r4
++                    )
+                 if knee > base_block:
+                     r2 = np.maximum(np.minimum(rows, knee) - base_block, 0)
+                     r3 = np.maximum(rows - knee, 0)
+@@ -575,6 +607,8 @@ class AdaptiveVerificationManager:
+         if tau <= 0.0:
+             return 0.0
+         if self._is_calibrated() and self.row_cost > 0.0:
++            if _UNCLAMP_DEAD_ROWS_TAU:
++                return tau
+             eff_row_cost = self._calibrated_row_cost(num_reqs=num_reqs)
+             return min(tau, 2.0 * eff_row_cost / (1.0 + 3.0 * eff_row_cost))
+         return tau
+@@ -726,7 +760,10 @@ class AdaptiveVerificationManager:
+             utilities = expected_tokens / costs
+             draft_budget = int(np.argmax(utilities))
+             if (
+-                0 < num_verification_reqs < num_reqs
++                (
++                    (0 < num_verification_reqs < num_reqs)
++                    or (_MARGINAL_TAU and num_verification_reqs >= 2)
++                )
+                 and self._is_calibrated()
+                 and tau > 0.0
+                 and draft_budget > 0
+@@ -738,8 +775,14 @@ class AdaptiveVerificationManager:
+                     * (costs[k_ref + 1] - costs[k_ref])
+                     / costs[k_ref]
+                 )
+-                step_cap = float(
+-                    getattr(self, "calibrated_step_tau_cap", CALIBRATED_STEP_TAU_CAP)
++                step_cap = (
++                    _MARGINAL_TAU_CAP
++                    if _MARGINAL_TAU
++                    else float(
++                        getattr(
++                            self, "calibrated_step_tau_cap", CALIBRATED_STEP_TAU_CAP
++                        )
++                    )
+                 )
+                 self._step_dead_rows_tau = max(tau, min(step_cap, marginal_s))
+             else:

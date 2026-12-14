@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
 import copy
-import os
 from collections.abc import Mapping, Sequence
 from typing import Any, NamedTuple
 
@@ -9,7 +8,6 @@ import numpy as np
 import torch
 import torch.nn as nn
 
-import vllm.envs as envs
 from vllm.config import VllmConfig, replace
 from vllm.config.compilation import CUDAGraphMode
 from vllm.forward_context import BatchDescriptor, set_forward_context
@@ -25,6 +23,7 @@ from vllm.v1.worker.gpu.cudagraph_utils import BatchExecutionDescriptor
 from vllm.v1.worker.gpu.dp_utils import DPSyncState, dispatch_cg_and_sync_dp
 from vllm.v1.worker.gpu.input_batch import InputBatch, InputBuffers
 from vllm.v1.worker.gpu.model_states.interface import ModelState
+from spark_ds41.cluster_features import get_expert_offload_config
 from spark_ds41.spec_decode.dflash_cudagraph import DFlashCudaGraphManager
 from vllm.v1.worker.gpu.spec_decode.dflash.utils import load_dflash_model
 from vllm.v1.worker.gpu.spec_decode.speculator import DraftModelSpeculator
@@ -187,8 +186,7 @@ class DFlashSpeculator(DraftModelSpeculator):
             not wants_full
             and not getattr(self.vllm_config.model_config, "enforce_eager", False)
             and self._initial_cudagraph_mode not in (None, CUDAGraphMode.NONE)
-            and int(os.environ.get("VLLM_DS41_EXPERT_SLOTS", "0") or 0) != 0
-            and os.environ.get("VLLM_DS41_DRAFT_CUDAGRAPH", "1") != "0"
+            and get_expert_offload_config(self.vllm_config).enabled
             and not self._has_offloaded_draft_experts()
         ):
             # Target expert-slot offload downgrades PIECEWISE to NONE when the
@@ -227,7 +225,7 @@ class DFlashSpeculator(DraftModelSpeculator):
             return False
         if self._initial_cudagraph_mode in (None, CUDAGraphMode.NONE):
             return False
-        return os.environ.get("VLLM_DS41_DRAFT_CUDAGRAPH", "1") != "0"
+        return True
 
     def capture(self) -> None:
         logger.info("Capturing model for %s speculator...", self._speculator_name)
@@ -286,7 +284,6 @@ class DFlashSpeculator(DraftModelSpeculator):
         bind_auxiliary_stream = getattr(model, "bind_target_auxiliary_stream", None)
         if callable(bind_auxiliary_stream):
             bind_auxiliary_stream(target_model, self.hidden_states)
-        self._setup_vocab_parallel_drafting(model)
         return model
 
     def register_warmups(
@@ -312,104 +309,6 @@ class DFlashSpeculator(DraftModelSpeculator):
                 needs_logits=not getattr(self, "use_confidence_head", False),
                 logits_dtypes=tuple(dict.fromkeys((self.dtype, torch.float32))),
             )
-
-    def _setup_vocab_parallel_drafting(self, model: nn.Module) -> None:
-        """Keep draft logits vocab-sharded (VLLM_DFLASH_VOCAB_PARALLEL_DRAFT=1).
-
-        Probabilistic drafts are Gumbel-sampled per vocab shard and combined
-        from per-rank winners (spec_decode.vocab_parallel), so the [rows, vocab]
-        logits all-gather disappears; the cache holds this rank's shard.  Any
-        layout the sampler does not cover keeps the full-vocab path.
-        """
-        from vllm.distributed import get_tensor_model_parallel_world_size
-
-        self._vocab_parallel = None
-        if not envs.VLLM_DFLASH_VOCAB_PARALLEL_DRAFT or self.draft_logits is None:
-            return
-        head = getattr(model, "lm_head", None)
-        si = getattr(head, "shard_indices", None)
-        tp = get_tensor_model_parallel_world_size()
-        if (
-            tp == 1
-            or si is None
-            or not hasattr(model, "compute_local_logits")
-            or getattr(model, "draft_id_to_target_id", None) is not None
-            or self.draft_watermarker is not None
-            or self.speculative_config.rejection_sample_method != "standard"
-            or si.num_org_vocab_padding != 0
-            or si.num_added_elements != 0
-            or si.num_org_elements * tp != self.vocab_size
-        ):
-            logger.info_once(
-                "DFlash vocab-parallel drafting not applicable; "
-                "keeping the full-vocab draft path"
-            )
-            return
-        from spark_ds41.spec_decode.vocab_parallel import VPDraftCache
-
-        dtype, fill = self.draft_logits_spec(self.vllm_config)
-        self.draft_logits = torch.full(
-            (self.max_num_reqs, self.num_speculative_steps, si.num_org_elements),
-            fill,
-            dtype=dtype,
-            device=self.device,
-        )
-        self._vocab_parallel = VPDraftCache(
-            self.draft_logits, si.org_vocab_start_index, self.vocab_size, None
-        )
-        logger.info_once(
-            "DFlash vocab-parallel drafting: shard [%d, %d) of %d, no draft-logits "
-            "all-gather",
-            si.org_vocab_start_index,
-            si.org_vocab_end_index,
-            self.vocab_size,
-        )
-
-    def sample_draft(
-        self,
-        hidden_states: torch.Tensor,
-        sample_src_positions: torch.Tensor,
-        idx_mapping: torch.Tensor,
-        temperature: torch.Tensor,
-        seeds: torch.Tensor,
-        draft_step: torch.Tensor,
-        draft_logits: torch.Tensor | None,
-    ) -> torch.Tensor:
-        vp = getattr(self, "_vocab_parallel", None)
-        if vp is None or draft_logits is None or draft_logits is not vp.logits:
-            return super().sample_draft(
-                hidden_states,
-                sample_src_positions,
-                idx_mapping,
-                temperature,
-                seeds,
-                draft_step,
-                draft_logits,
-            )
-        from spark_ds41.spec_decode import vocab_parallel as vp_sampling
-
-        local = self.model.compute_local_logits(hidden_states)
-        col = draft_step if draft_step.dim() > 0 else draft_step.expand(local.shape[0])
-        tokens, maxes, sums = vp_sampling.draft_sample(
-            local,
-            idx_mapping,
-            temperature,
-            seeds,
-            sample_src_positions,
-            col,
-            vp,
-            use_fp64=self.use_fp64_gumbel,
-        )
-        est = self.acceptance_estimator
-        if est is not None:
-            est.predict_from_stats(
-                maxes,
-                sums,
-                idx_mapping,
-                draft_step,
-                self.draft_token_confidence_probs,
-            )
-        return tokens
 
     def set_attn(
         self,
@@ -1229,13 +1128,3 @@ def prepare_dflash_inputs_multi_group(
         num_reqs,
         max_tokens_per_req,
     )
-
-_TRITON_REFS = frozenset(('_prepare_dflash_inputs_kernel',))
-
-
-def __getattr__(name: str):
-    if name in _TRITON_REFS:
-        from spark_ds41.sampling import _triton_refs
-
-        return getattr(_triton_refs, name)
-    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

@@ -119,5 +119,71 @@ class ImageDistributionTest(unittest.TestCase):
         inspect.assert_not_called()
 
 
+class RingTransferTest(unittest.TestCase):
+    def setUp(self):
+        self.nodes = {"ssh_user": "user", "nodes": [
+            {"name": f"n{i}", "rank": i, "head": i == 0,
+             "roce_peer_hcas": {str((i + d) % 4): ["port"] for d in (-1, 1)}}
+            for i in range(4)
+        ]}
+        self.head, self.dest, self.direct, self.builder = self.nodes["nodes"]
+        self.dest["transfer_host"] = "n1-internal"
+        self.builder["transfer_host"] = "n3-internal"
+        host = mock.patch.object(spark, "local_host_aliases", return_value={"n3"})
+        self.aliases = host.start()
+        self.addCleanup(host.stop)
+
+    def test_only_the_opposite_link_uses_a_relay_and_the_head_goes_first(self):
+        missing = [self.dest, self.head, self.direct]
+        self.assertEqual(spark.image_transfer_order(self.nodes, missing),
+                         [self.head, self.dest, self.direct])
+        self.assertIn("n0, n1 via n0, n2", spark.image_plan("img", None, missing, self.nodes))
+        self.assertIsNone(spark.image_relay(self.nodes, self.builder))
+        self.assertIsNone(spark.image_relay(self.nodes, self.direct))
+        for aliases in ({"n0"}, {"n2"}, {"external"}):
+            self.aliases.return_value = aliases
+            self.assertIsNone(spark.image_relay(self.nodes, self.dest))
+
+    def test_direct_and_switched_copies_do_not_require_the_head(self):
+        del self.dest["transfer_host"]
+        self.assertIsNone(spark.image_relay(self.nodes, self.dest))
+        self.dest["transfer_host"] = "n1-internal"
+        del self.builder["roce_peer_hcas"]
+        self.assertIsNone(spark.image_relay(self.nodes, self.dest))
+
+    def test_relay_must_have_the_verified_content(self):
+        for stale in (None, {"content": "other"}):
+            with mock.patch.object(spark, "image_identity", return_value=stale), \
+                    mock.patch.object(spark, "run_ssh") as send:
+                failure = spark.load_image(self.nodes, self.dest, "img", {"content": "wanted"})
+            self.assertIn("head image content", failure)
+            send.assert_not_called()
+
+    def test_transfer_executes_on_the_head_and_checks_the_destination(self):
+        expected = {"content": "wanted"}
+        for after in (expected, {"content": "different"}):
+            with mock.patch.object(spark, "image_identity", side_effect=[expected, after]) as check, \
+                    mock.patch.object(spark, "run_ssh", return_value=subprocess.CompletedProcess(
+                        [], 0, "loaded", "")) as send:
+                failure = spark.load_image(self.nodes, self.dest, "img", expected)
+            self.assertEqual(failure is None, after == expected)
+            self.assertEqual(check.call_args_list, [mock.call(self.nodes, n, "img")
+                                                    for n in (self.head, self.dest)])
+            args = send.call_args.args
+            self.assertEqual(args[:6], (self.nodes, self.head, "bash", "-o", "pipefail", "-c"))
+            self.assertIn("docker save img | ssh", args[6])
+            self.assertIn("user@n1-internal docker load", args[6])
+
+    def test_relay_failure_names_both_ends_and_does_not_retry_over_management(self):
+        result = subprocess.CompletedProcess([], 255, "", "Could not resolve hostname")
+        with mock.patch.object(spark, "image_identity", return_value={}) as check, \
+                mock.patch.object(spark, "run_ssh", return_value=result) as send:
+            error = spark.load_image(self.nodes, self.dest, "img", {})
+        self.assertIn("n1: failed to load img via n0", error)
+        self.assertIn("transfer_host from n0", error)
+        self.assertEqual(send.call_count, 1)
+        check.assert_called_once_with(self.nodes, self.head, "img")
+
+
 if __name__ == "__main__":
     unittest.main()

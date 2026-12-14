@@ -229,7 +229,6 @@ def test_moe_combine_writes_the_exchange_slots(
     if not current_platform.is_device_capability_family(120):
         pytest.skip("TileLang V4.1 kernels target SM120/SM121")
     pytest.importorskip("tilelang")
-    pytest.importorskip("tile_kernels")
     from spark_ds41.tilelang.linear import cast_mxfp8
 
     world, hidden = 4, 384

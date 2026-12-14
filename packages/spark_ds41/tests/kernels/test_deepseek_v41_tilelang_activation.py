@@ -99,7 +99,7 @@ def test_swiglu_clamp_cast_matches_separate_cast(rows, n):
     assert torch.equal(
         got.values[:rows].view(torch.uint8), want.values[:rows].view(torch.uint8)
     )
-    assert torch.equal(got.scales[:rows, : n // 32], want.scales[:rows, : n // 32])
+    assert torch.equal(got.scales[:rows], want.scales[:rows])
 
 
 def test_swiglu_clamp_cast_feeds_block32_down_proj():

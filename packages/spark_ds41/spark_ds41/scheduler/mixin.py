@@ -75,8 +75,14 @@ class SparkSchedulerMixin:
     _PREFILL_WALL_CLOCK_MIN_S: float = 0.05
 
     def _spark_init_scheduler(self) -> None:
+        from spark_ds41 import install_sparse_grammar_output_wire
+        from spark_ds41.cluster_features import configure_cluster_features
+        from spark_ds41.model.ced_cache import install_prefix_restore
         from spark_ds41.sampling.sink import SinkConfig
 
+        configure_cluster_features(getattr(self, "vllm_config", None))
+        install_sparse_grammar_output_wire()
+        install_prefix_restore(self)
         self.sink_config = SinkConfig.for_model(self.vllm_config)
         self.sink_rejection: bool = bool(
             self.sink_config is not None and self.sink_config.rejection
@@ -112,6 +118,13 @@ class SparkSchedulerMixin:
         self._last_prefill_output_id: int | None = None
         self._prefill_stall_accum_s: float = 0.0
         self._prefill_decode_interleave_remaining: int = 0
+
+    @property
+    def late_admission_on_continuing_prefill(self) -> bool:
+        """When prefill_yield is active, wait for VLLM_LATE_ADMISSION_LAYER on
+        continuing prompt chunks too so newly arrived short prompts preempt the
+        next chunk instead of sitting behind two locked-in chunks."""
+        return bool(getattr(self, "prefill_yield", False))
 
     def continues_prefill(self, scheduler_output: SchedulerOutput) -> bool:
         """Whether a scheduled step carries a prompt chunk that is not its
@@ -616,7 +629,11 @@ class SparkSchedulerMixin:
         if not corrupted_ids:
             return
 
+        from uuid import uuid4
+
+        from vllm.outputs import RequestError
         from vllm.v1.core.sched import scheduler as _sched_mod
+        from spark_ds41.sampling.sink import SinkRow
 
         req_indices = {
             req_id: idx
@@ -626,6 +643,7 @@ class SparkSchedulerMixin:
         }
         sampled_copied = False
         events_copied = False
+        quarantined: set[str] = set()
         for req_id in corrupted_ids:
             ev = sink_events[req_id]
             if not events_copied:
@@ -652,19 +670,58 @@ class SparkSchedulerMixin:
                     sampled_copied = True
                 sampled[req_idx] = []
 
+            # A fault on the final prefill step suppresses the first token.
+            # The scheduler must see no partial prompt scores for that step.
+            quarantined.add(req_id)
+            request.sink_prompt_logprobs = None
+            request.sink_prompt_token_id_logprobs = None
             self._drop_sink_provisional(request)
+            # Generate correlation data only for a live fault. Never embed a
+            # caller-supplied request ID, a prompt or a token in the response.
+            incident = uuid4().hex[:16]
+            row0 = getattr(ev, "row0", None)
+            phase = (
+                "prefill" if row0 == SinkRow.PROMPT
+                else "decode" if row0 == SinkRow.DRAFT_ZERO
+                else "generation"
+            )
+            position = request.num_output_tokens
+            scheduled = scheduler_output.num_scheduled_tokens[req_id]
             _sched_mod.logger.error(
                 "Sink: request %s, next output position %d: numerical corruption "
-                "(NaN/Inf or runaway residual %g at row %d); terminating request "
-                "to contain blast radius",
+                "(NaN/Inf or runaway residual %g at row %d); terminating request. "
+                "incident=%s phase=%s row0=%s scheduled_tokens=%d "
+                "prompt_tokens=%s batch_requests=%d",
                 request.request_id,
-                request.num_output_tokens,
+                position,
                 ev.value,
                 ev.value_row,
+                incident,
+                phase,
+                getattr(row0, "label", row0),
+                scheduled,
+                getattr(request, "num_prompt_tokens", None),
+                len(req_indices),
             )
-            self.grammar_compile_error_reqs[req_id] = (
-                f"Numerical corruption (NaN/Inf or runaway residual {ev.value:g} "
-                f"at row {ev.value_row}) detected during generation."
+            # The scheduler sends these as EngineCoreOutput.error, typed
+            # RequestError: a plain string fails the API server's decoder and
+            # takes every request down with it.
+            self.grammar_compile_error_reqs[req_id] = RequestError(
+                code="numerical_corruption",
+                message=(
+                    f"Numerical corruption (NaN/Inf or runaway residual {ev.value:g} "
+                    f"at row {ev.value_row}) during {phase}. This request was stopped "
+                    f"at output position {position} (zero-based). "
+                    f"Include incident={incident} and scheduled_tokens={scheduled} "
+                    "in the error report."
+                ),
             )
+        for field in ("prompt_logprobs_dict", "prompt_token_id_logprobs_dict"):
+            scores = getattr(model_runner_output, field, None)
+            if scores and not quarantined.isdisjoint(scores):
+                # The worker may still own the original dictionaries.
+                setattr(model_runner_output, field, {
+                    key: value for key, value in scores.items() if key not in quarantined
+                })
         if events_copied and not model_runner_output.sink_events:
             model_runner_output.sink_events = None

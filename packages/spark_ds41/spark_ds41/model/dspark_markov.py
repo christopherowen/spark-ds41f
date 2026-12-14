@@ -7,7 +7,6 @@ from typing import Literal
 import torch
 import torch.nn as nn
 
-from vllm import envs
 from vllm.logger import init_logger
 from vllm.model_executor.layers.linear import ReplicatedLinear
 from vllm.model_executor.layers.logits_processor import LogitsProcessor
@@ -51,8 +50,8 @@ class DSparkMarkovHead(nn.Module):
         vocab_parallel: bool = False,
     ) -> None:
         super().__init__()
-        self.shard_across_tp = envs.VLLM_DSPARK_SHARD_MARKOV_HEAD
-        self.replicate_w1 = envs.VLLM_DSPARK_REPLICATE_MARKOV_W1
+        self.shard_across_tp = False
+        self.replicate_w1 = False
         if self.replicate_w1 and not self.shard_across_tp:
             raise ValueError("Replicated Markov W1 requires a TP-sharded Markov head")
         if self.shard_across_tp and retain_weight_for_gather:

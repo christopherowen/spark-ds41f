@@ -761,7 +761,11 @@ def collect_manifest_data() -> dict[str, Any]:
         "model_revision": src_id.get("model_revision", "")[:8],
         "served_models": [
             "deepseek-v4.1-flash",
-            cluster.get("glp", {}).get("served_model_name", "deepseek-v4.1-flash-weightless"),
+            *(
+                [cluster["glp"]["served_model_name"]]
+                if isinstance(cluster.get("glp"), dict) and cluster["glp"].get("served_model_name")
+                else []
+            ),
         ],
         "glp": cluster.get("glp"),
         "max_request_images": json.loads(
@@ -927,7 +931,14 @@ def render_current_state_active_settings(data: dict[str, Any]) -> str:
     up_map = {u["name"]: u for u in data["upstreams"]}
     vllm_u = up_map["vllm"]
     tl_u = up_map["tilelang"]
-    tk_u = up_map["tile_kernels"]
+    # A lock written before TileKernels left the build still lists it.
+    tk_u = up_map.get("tile_kernels")
+    tk_backend = f", DeepSeek TileKernels {tk_u['version']} (`{tk_u['tree'][:8]}`)" if tk_u else ""
+    tk_sources = (
+        f", TileKernels {tk_u['version']} ({tk_u['patch_count'] or 0} "
+        f"{'patch' if (tk_u['patch_count'] or 0) == 1 else 'patches'})"
+        if tk_u else ""
+    )
     sn_u = up_map["sparknet"]
     nccl_u = up_map["nccl"]
     cuda_u = up_map.get("cuda_toolkit")
@@ -971,11 +982,15 @@ def render_current_state_active_settings(data: dict[str, Any]) -> str:
         ),
         (
             "Served models",
-            f"`{data['served_models'][0]}` (`{data['model_repo']}`, revision `{data['model_revision']}`) and per-request GLP-steered `{data['served_models'][1]}` (`{data['glp']['repo']}`, revision `{data['glp']['revision'][:8]}`)",
+            (
+                f"`{data['served_models'][0]}` (`{data['model_repo']}`, revision `{data['model_revision']}`) and per-request GLP-steered `{data['served_models'][1]}` (`{data['glp']['repo']}`, revision `{data['glp']['revision'][:8]}`)"
+                if data.get("glp") and len(data["served_models"]) > 1
+                else f"`{data['served_models'][0]}` (`{data['model_repo']}`, revision `{data['model_revision']}`; GLP steering disabled until a matching steering vector is qualified)"
+            ),
         ),
         (
             "Kernel backend",
-            f"TileLang only (`kernel_backend: {data['kernel_backend']}`, vLLM 0493-0496): TileLang {tl_u['version']} (`{tl_u['tree'][:8]}`), DeepSeek TileKernels {tk_u['version']} (`{tk_u['tree'][:8]}`), sparknet {sn_u['version']} (`{sn_u['tree'][:8]}`) one-shot RoCE collectives; every serving kernel is TileLang including the vision tower, CED row selection, RoPE, compressor, KV writers, Engram gate/hash/gather, sparse MLA, WO projection, drafter context-KV, sampling and block verification",
+            f"TileLang only (`kernel_backend: {data['kernel_backend']}`, vLLM 0493-0496): TileLang {tl_u['version']} (`{tl_u['tree'][:8]}`){tk_backend}, sparknet {sn_u['version']} (`{sn_u['tree'][:8]}`) one-shot RoCE collectives; every serving kernel is TileLang including the vision tower, CED row selection, RoPE, compressor, KV writers, Engram gate/hash/gather, sparse MLA, WO projection, drafter context-KV, sampling and block verification",
         ),
         (
             "Sources",
@@ -985,7 +1000,7 @@ def render_current_state_active_settings(data: dict[str, Any]) -> str:
                     if "vllm-project/vllm" in (vllm_u.get("upstream") or "")
                     else f"Local Inference Lab `integration/karmic-kraken-beta` vLLM `{vllm_u['revision'][:8]}` + `{vllm_u['patch_series']}` ({vllm_u['patch_count']} patches, patch head `{vllm_u['patch_head'][:8]}`, tree `{vllm_u['tree'][:8]}`)"
                 )
-                + f", TileLang {tl_u['version']} ({tl_u['patch_count'] or 0} {'patch' if (tl_u['patch_count'] or 0) == 1 else 'patches'}), TileKernels {tk_u['version']} ({tk_u['patch_count'] or 0} {'patch' if (tk_u['patch_count'] or 0) == 1 else 'patches'}), sparknet {sn_u['version']} ({sn_u['patch_count'] or 0} {'patch' if (sn_u['patch_count'] or 0) == 1 else 'patches'}), NCCL {nccl_u.get('version') or '2.30.7'} ({nccl_u['patch_count'] or 0} {'patch' if (nccl_u['patch_count'] or 0) == 1 else 'patches'}, tree `{nccl_u['tree'][:8]}`){cuda_note}; direct checkpoint loader (`--load-format direct`, `VLLM_PLUGINS` empty)"
+                + f", TileLang {tl_u['version']} ({tl_u['patch_count'] or 0} {'patch' if (tl_u['patch_count'] or 0) == 1 else 'patches'}){tk_sources}, sparknet {sn_u['version']} ({sn_u['patch_count'] or 0} {'patch' if (sn_u['patch_count'] or 0) == 1 else 'patches'}), NCCL {nccl_u.get('version') or '2.30.7'} ({nccl_u['patch_count'] or 0} {'patch' if (nccl_u['patch_count'] or 0) == 1 else 'patches'}, tree `{nccl_u['tree'][:8]}`){cuda_note}; direct checkpoint loader (`--load-format direct`, `VLLM_PLUGINS` empty)"
             ),
         ),
         (

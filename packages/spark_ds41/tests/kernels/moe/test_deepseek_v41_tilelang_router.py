@@ -1,12 +1,11 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
-"""DeepSeek V4.1 routing through TileKernels' TileLang top-k gate."""
+"""DeepSeek V4.1 routing through the TileLang top-k gate."""
 
 import pytest
 import torch
 import torch.nn.functional as F
 
-pytest.importorskip("tile_kernels")
 if not torch.cuda.is_available():
     pytest.skip("needs CUDA", allow_module_level=True)
 
@@ -31,7 +30,7 @@ def _reference(logits, bias, topk, image=None, bias_vl=None):
 
 
 def _router(experts, topk, bias, bias_vl=None, lo=0):
-    return tilelang_router.TileKernelsRouter(
+    return tilelang_router.TileLangRouter(
         top_k=topk,
         global_num_experts=experts,
         e_score_correction_bias=bias,
@@ -104,7 +103,7 @@ def test_refuses_what_v41_routing_does_not_have():
     bias = torch.zeros(384, device="cuda")
     table = torch.zeros(1000, 6, dtype=torch.int32, device="cuda")
     with pytest.raises(ValueError, match="no hash-routed layers"):
-        tilelang_router.TileKernelsRouter(
+        tilelang_router.TileLangRouter(
             top_k=6,
             global_num_experts=384,
             e_score_correction_bias=bias,
@@ -184,7 +183,7 @@ def test_gate_router_matches_the_gate_then_the_router(
     fused.declare_kernels()
     weights, ids = fused._compute_routing(None, x, None)
     logits, _ = gate(x)
-    expected = tilelang_router.TileKernelsRouter(**kwargs)._compute_routing(
+    expected = tilelang_router.TileLangRouter(**kwargs)._compute_routing(
         None, logits, None
     )
     assert torch.equal(ids, expected[1])
@@ -216,7 +215,7 @@ def test_gate_router_routes_image_tokens(plain_scratch):
     fused.declare_kernels()
     weights, ids = fused._compute_routing(None, x, None, input_ids=input_ids)
     logits, _ = gate(x)
-    expected = tilelang_router.TileKernelsRouter(**kwargs)._compute_routing(
+    expected = tilelang_router.TileLangRouter(**kwargs)._compute_routing(
         None, logits, None, input_ids=input_ids
     )
     assert torch.equal(ids, expected[1])
@@ -261,7 +260,7 @@ def test_padding_rows_are_not_routed(plain_scratch, padded_step, gate_router):
         router.declare_kernels()
         weights, ids = router._compute_routing(None, x, None)
     else:
-        weights, ids = tilelang_router.TileKernelsRouter(**kwargs)._compute_routing(
+        weights, ids = tilelang_router.TileLangRouter(**kwargs)._compute_routing(
             None, logits, None
         )
     assert (ids[is_padding] == -1).all() and (weights[is_padding] == 0).all()
@@ -271,7 +270,7 @@ def test_padding_rows_are_not_routed(plain_scratch, padded_step, gate_router):
         weights[~is_padding], expected_weights, rtol=2e-6, atol=0
     )
     if gate_router:
-        unfused = tilelang_router.TileKernelsRouter(**kwargs)._compute_routing(
+        unfused = tilelang_router.TileLangRouter(**kwargs)._compute_routing(
             None, logits, None
         )
         assert torch.equal(ids, unfused[1])
@@ -329,7 +328,7 @@ def test_ced_decoder_routes_its_gathered_rows(ced_step):
 def test_ced_decoder_skips_nan_padding_rows(ced_step):
     _, _, expected = ced_step
     bias = torch.zeros(384, device="cuda")
-    router = tilelang_router.TileKernelsRouter(
+    router = tilelang_router.TileLangRouter(
         top_k=6,
         global_num_experts=384,
         e_score_correction_bias=bias,
@@ -370,7 +369,7 @@ def test_gate_router_reads_the_padding_and_ced_masks_itself(plain_scratch, ced_s
         router.declare_kernels()
         weights, ids = router._compute_routing(None, x, None)
         logits, _ = gate(x)
-        unfused = tilelang_router.TileKernelsRouter(**kwargs)
+        unfused = tilelang_router.TileLangRouter(**kwargs)
         unfused._ds41_is_ced_decoder = ced
         expected = unfused._compute_routing(None, logits, None)
         assert (ids[skipped] == -1).all()

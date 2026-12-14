@@ -14,7 +14,6 @@ projection, which reads the packed bytes directly.
 """
 
 import importlib.util
-import os
 
 import torch
 from torch.nn import Parameter
@@ -117,10 +116,7 @@ class PackedBf16LmHeadMethod(QuantizeMethodBase):
         if self.tilelang:
             from spark_ds41.tilelang.vocab import _ensure_screen_weights
 
-            if (
-                getattr(layer, "_carveout_screen_wq", None) is None
-                and os.getenv("VLLM_DS41_CARVEOUT_SCREEN_WQ", "1") != "0"
-            ):
+            if getattr(layer, "_carveout_screen_wq", None) is None:
                 wq = display_carveout.allocate(
                     (int(values.shape[0]), in_features),
                     torch.uint8,

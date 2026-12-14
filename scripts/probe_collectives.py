@@ -120,7 +120,6 @@ def main() -> None:
     from vllm.config import VllmConfig, set_current_vllm_config
     from vllm.distributed.parallel_state import (
         destroy_distributed_environment,
-        destroy_model_parallel,
         get_tp_group,
         graph_capture,
         init_distributed_environment,
@@ -148,7 +147,7 @@ def main() -> None:
         initialize_model_parallel(tensor_model_parallel_size=args.world_size)
     group = get_tp_group()
     communicator = group.device_communicator
-    adapter = getattr(communicator, "sparknet_ar_comm", None)
+    adapter = getattr(communicator, "roce_ar_comm", None)
     if not roce_enabled and adapter is not None:
         raise RuntimeError("nccl-ring probe unexpectedly initialized a one-shot communicator")
     if roce_enabled and (adapter is None or adapter.disabled):
@@ -158,6 +157,16 @@ def main() -> None:
     nccl = communicator.pynccl_comm
     if nccl is None or nccl.disabled:
         raise RuntimeError("PyNCCL communicator is unavailable")
+
+    def wake_transport() -> None:
+        if roce_enabled:
+            from sparknet.oneshot import wake_proxies
+
+            wake_proxies()
+
+    def synchronize() -> None:
+        wake_transport()
+        torch.cuda.synchronize()
 
     dispatch_setting = os.environ.get('SPARKNET_ROCE_ALLREDUCE_DISPATCH_MAX_BYTES')
     if dispatch_setting is not None and (adapter is None or
@@ -194,7 +203,7 @@ def main() -> None:
 
             def verify(outputs, increment=0):
                 ar, ag, rs = outputs
-                torch.cuda.synchronize()
+                synchronize()
                 torch.testing.assert_close(ar, pattern * args.world_size + total + increment * args.world_size,
                                            rtol=0, atol=0)
                 torch.testing.assert_close(ag, torch.cat([pattern + peer + 1 + increment
@@ -241,7 +250,7 @@ def main() -> None:
                 local = inputs[args.rank].to(device).repeat((length+63)//64)[:length].contiguous().reshape(
                     packed_shape(length, dtype.itemsize))
                 output = group.all_reduce(local)
-                torch.cuda.synchronize()
+                synchronize()
                 observed = output.flatten()[:64].cpu()
                 row = {'dtype':str(dtype), 'elements_per_rank':length,
                        'prefix_sha256':hashlib.sha256(observed.view(torch.uint8).numpy().tobytes()).hexdigest(),
@@ -268,13 +277,13 @@ def main() -> None:
                 }
                 for name, operation in operations.items():
                     operation()
-                    torch.cuda.synchronize()
+                    synchronize()
                     graph = torch.cuda.CUDAGraph()
                     with graph_capture(device=device) as context:
                         with torch.cuda.graph(graph, stream=context.stream):
                             outputs = [operation() for _ in range(16)]
                     for _ in range(4): graph.replay()
-                    torch.cuda.synchronize()
+                    synchronize()
                     if args.counter_samples or args.port_samples:
                         dist.barrier(group=group.cpu_group)
                     counters_before = rdma_error_counters() if args.counter_samples else None
@@ -285,9 +294,12 @@ def main() -> None:
                         dist.barrier(group=group.cpu_group)
                         start = torch.cuda.Event(enable_timing=True)
                         end = torch.cuda.Event(enable_timing=True)
+                        wake_transport()
                         start.record()
                         for _ in range(16): graph.replay()
-                        end.record(); end.synchronize()
+                        end.record()
+                        wake_transport()
+                        end.synchronize()
                         samples.append(start.elapsed_time(end) * 1000 / 256)
                     expected = (torch.full_like(local, total) if name == 'all_reduce'
                                 else torch.cat([torch.full_like(local, p + 1) for p in range(args.world_size)])
@@ -340,19 +352,21 @@ def main() -> None:
         if idle:
             raise RuntimeError(f'the oneshot proxy never posted payload on {idle}; '
                                'every HCA in the switched pair must carry traffic')
-    if adapter:
+    if adapter is not None:
         adapter.check_health()
         if adapter._runtime.stats()["ops_posted"] <= before:
             raise RuntimeError("no probe payload used the oneshot proxy")
         proxy_stats = adapter._runtime.stats()
     else:
         proxy_stats = None
+    dist.barrier(group=group.cpu_group)
+    if adapter is not None:
+        adapter.close()
+    destroy_distributed_environment()
     print(json.dumps({"rank": args.rank, "world_size": args.world_size,
                       "transport": deployment_transport,
                       "proxy": proxy_stats,
                       "passed": True, "checks": checks, "numerical_checks": numerical_checks, "timings": timings}), flush=True)
-    destroy_model_parallel()
-    destroy_distributed_environment()
 
 
 if __name__ == "__main__":

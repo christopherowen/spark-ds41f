@@ -1,9 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
-"""DeepSeek-V4.1 lagged mHC on TileKernels against the FP32 reference, with
-results independent of the batch; the standalone post and the stream collapse bit
-for bit against TileKernels' CUDA kernels they replace (``mhc_post_fwd``,
-``mhc_pre_apply_mix_fwd``)."""
+"""DeepSeek-V4.1 lagged mHC in TileLang against the FP32 reference, with results
+independent of the batch; the standalone post and the stream collapse bit for bit
+against the reference arithmetic, written out in torch."""
 
 import functools
 from types import SimpleNamespace
@@ -20,7 +19,6 @@ if not (
     pytest.skip("TileLang V4.1 kernels target SM120/SM121", allow_module_level=True)
 
 pytest.importorskip("tilelang")
-tile_kernels = pytest.importorskip("tile_kernels")
 
 from tests.kernels.deepseek_v41_contracts import (  # noqa: E402
     INF,
@@ -28,10 +26,11 @@ from tests.kernels.deepseek_v41_contracts import (  # noqa: E402
     assert_other_rows_equal,
     assert_rows_nan,
     assert_same_nonfinite,
+    fma32,
 )
 from vllm.model_executor.warmup.jit_warmup import JitWarmupRegistry  # noqa: E402
 from spark_ds41.tilelang import mhc as mhc_module  # noqa: E402
-from spark_ds41.tilelang import prepare  # noqa: E402
+from spark_ds41.tilelang import prepare, quant_common  # noqa: E402
 from spark_ds41.tilelang.collectives import (  # noqa: E402
     RankOrderParts,
 )
@@ -41,7 +40,7 @@ from spark_ds41.tilelang.mhc import (  # noqa: E402
     BLOCK_H,
     BLOCK_M,
     MIXES,
-    TileKernelsMHC,
+    TileLangMHC,
     collapse_streams,
     finalize,
     post_collapse_norm_streams,
@@ -105,7 +104,7 @@ def mhc():
     from vllm.v1.worker.workspace import init_workspace_manager
 
     init_workspace_manager(torch.device(DEVICE))
-    return TileKernelsMHC(CONFIG)
+    return TileLangMHC(CONFIG)
 
 
 def _close_bf16(actual, expected, ulps=1):
@@ -117,14 +116,14 @@ def _close_bf16(actual, expected, ulps=1):
 
 
 def _per_token_cast(y):
-    """TileKernels' MXFP8 cast of BF16 rows, as the projections cast their input
+    """The MXFP8 per-token cast of BF16 rows, as the projections cast their input
     before the entry wrote it: E4M3 bytes and packed UE8M0 bytes, whole words a row."""
     rows, hidden = y.shape
     values = torch.empty((rows, hidden), dtype=torch.float8_e4m3fn, device=DEVICE)
     scales = torch.empty(
         (rows, 4 * scale_words(hidden)), dtype=torch.uint8, device=DEVICE
     )
-    tile_kernels.quant.per_token_cast(
+    quant_common.per_token_cast(
         y, "e4m3", 32, round_sf=True, use_packed_ue8m0=True, out=(values, scales)
     )
     return values, scales
@@ -284,7 +283,7 @@ def test_pre_nan_token(mhc):
         assert_other_rows_equal(got, before, [t], f"{name}: ")
 
 
-# The entries' MXFP8 cast of y, for the sublayer's block-32 projections: TileKernels'
+# The entries' MXFP8 cast of y, for the sublayer's block-32 projections:
 # per_token_cast's bytes (E4M3 and packed UE8M0), which the projections no longer write.
 
 
@@ -380,8 +379,8 @@ def test_post_and_collapse(mhc):
     _close_bf16(mhc.collapse(residual), mean)
 
 
-# The standalone post and the stream collapse: TileLang ports of TileKernels'
-# CUDA kernels, held to their bits (BF16 bit patterns, so signed zeros count).
+# The standalone post and the stream collapse, held to the reference arithmetic's
+# bits (BF16 bit patterns, so signed zeros count).
 
 SERVING_TOKENS = [1, 6, 96, 384, 2048, 16384]
 
@@ -401,35 +400,55 @@ def _assert_bits_equal(actual, expected, what=""):
         )
 
 
-def _tk_post(x, residual, post, comb):
-    """TileKernels' ``mhc_post_fwd`` (``mhc_post_fwd_cuda_kernel``), as the forward
-    called it before the port."""
-    tokens, hidden = x.shape
+_REFERENCE_TOKENS = 1024  # tokens a reference step holds in FP64
+
+
+def _reference_post(x, residual, post, comb):
+    """The reference post per element, in torch: ``p = comb[0, n] * residual[0]``
+    rounded to FP32, ``p = fma(post[n], x, p)``, then ``p = fma(comb[m, n],
+    residual[m], p)`` for m = 1..3, and one rounding to BF16."""
     out = torch.empty_like(residual)
-    tile_kernels.mhc.mhc_post_fwd(
-        x.view(1, tokens, hidden),
-        residual.view(1, tokens, 4, hidden),
-        post.view(1, tokens, 4, 1),
-        comb.view(1, tokens, 4, 4),
-        out=out.view(1, tokens, 4, hidden),
-    )
+    for start in range(0, x.shape[0], _REFERENCE_TOKENS):
+        t = slice(start, start + _REFERENCE_TOKENS)
+        xs, streams = x[t].float(), residual[t].float()
+        for n in range(4):
+            acc = comb[t, 0, n, None] * streams[:, 0]
+            acc = fma32(post[t, n, None], xs, acc)
+            for m in range(1, 4):
+                acc = fma32(comb[t, m, n, None], streams[:, m], acc)
+            out[t, n] = acc.bfloat16()
     return out
 
 
-def _tk_collapse(state, mix):
-    """TileKernels' ``mhc_pre_apply_mix_fwd`` (``mhc_pre_apply_mix_fwd_cuda_kernel``),
-    as the forward called it before the port."""
+def _reference_collapse(state, mix):
+    """The reference collapse per element, in torch: ``s = +0``, then ``s =
+    fma(mix[m], state[m], s)`` for m = 0..3, and one rounding to BF16."""
     out = torch.empty(
         (state.shape[0], state.shape[-1]), dtype=state.dtype, device=state.device
     )
-    tile_kernels.mhc.mhc_pre_apply_mix_fwd(state, mix, out)
+    for start in range(0, state.shape[0], _REFERENCE_TOKENS):
+        t = slice(start, start + _REFERENCE_TOKENS)
+        streams = state[t].float()
+        acc = torch.zeros_like(streams[:, 0])
+        for m in range(4):
+            acc = fma32(mix[t, m, None], streams[:, m], acc)
+        out[t] = acc.bfloat16()
     return out
+
+
+def _assert_bits_equal_but_nan(actual, expected, what=""):
+    """Equal bits wherever the reference is not NaN (a NaN's payload is the
+    device's); the NaN positions are compared by ``assert_same_nonfinite``."""
+    nan = expected.isnan()
+    _assert_bits_equal(
+        actual.masked_fill(nan, 0.0), expected.masked_fill(nan, 0.0), what
+    )
 
 
 def _post_inputs(tokens, seed):
     """A post's operands at serving magnitudes: the sublayer's BF16 output and
     streams, the post-mix in (0, 2), combination rows summing to one; the first
-    eight columns are negative zeros (TileKernels keeps the sign)."""
+    eight columns are negative zeros (the reference keeps the sign)."""
     g = torch.Generator(device=DEVICE).manual_seed(seed)
     x = torch.randn(tokens, HIDDEN, generator=g, device=DEVICE, dtype=torch.bfloat16)
     residual = torch.randn(
@@ -449,22 +468,22 @@ def _pre_mix(tokens, seed):
 
 
 @pytest.mark.parametrize("tokens", SERVING_TOKENS)
-def test_post_bits_match_tile_kernels(mhc, tokens):
+def test_post_bits_match_the_reference(mhc, tokens):
     x, residual, post, comb = _post_inputs(tokens, seed=500 + tokens)
     _assert_bits_equal(
-        mhc.post(x, residual, post, comb), _tk_post(x, residual, post, comb)
+        mhc.post(x, residual, post, comb), _reference_post(x, residual, post, comb)
     )
 
 
 @pytest.mark.parametrize("tokens", SERVING_TOKENS)
-def test_collapse_bits_match_tile_kernels(mhc, tokens):
+def test_collapse_bits_match_the_reference(mhc, tokens):
     """The weighted collapse and the mean; columns whose streams are all negative
-    zeros collapse to positive zero, as TileKernels' do."""
+    zeros collapse to positive zero, as the reference's do."""
     _, state, _, _ = _post_inputs(tokens, seed=600 + tokens)
     mix = _pre_mix(tokens, seed=700 + tokens)
-    _assert_bits_equal(mhc.collapse(state, mix), _tk_collapse(state, mix), "mix: ")
+    _assert_bits_equal(mhc.collapse(state, mix), _reference_collapse(state, mix), "mix: ")
     quarter = torch.full((tokens, 4), 0.25, device=DEVICE)
-    _assert_bits_equal(mhc.collapse(state), _tk_collapse(state, quarter), "mean: ")
+    _assert_bits_equal(mhc.collapse(state), _reference_collapse(state, quarter), "mean: ")
     assert (_bits(mhc.collapse(state, mix)[:, :8]) == 0).all()
 
 
@@ -485,9 +504,9 @@ def test_collapse_writes_the_sink_column(mhc, tokens, column):
 
 @pytest.mark.parametrize("world", [2, 3, 4, 5, 6, 7, 8])
 @pytest.mark.parametrize("tokens", [1, 6, 96, 2048])
-def test_post_of_rank_order_parts_matches_tile_kernels(mhc, world, tokens):
+def test_post_of_rank_order_parts_matches_the_reference(mhc, world, tokens):
     """The ranks' unreduced partials are summed in rank order first (RankOrderParts),
-    then folded: TileKernels' post of that sum, bit for bit."""
+    then folded: the reference post of that sum, bit for bit."""
     _, residual, post, comb = _post_inputs(tokens, seed=800 + tokens)
     g = torch.Generator(device=DEVICE).manual_seed(world * 1000 + tokens)
     parts = torch.randn(
@@ -497,7 +516,7 @@ def test_post_of_rank_order_parts_matches_tile_kernels(mhc, world, tokens):
     summed = RankOrderParts(parts).sum()
     _assert_bits_equal(
         mhc.post(RankOrderParts(parts), residual, post, comb),
-        _tk_post(summed, residual, post, comb),
+        _reference_post(summed, residual, post, comb),
     )
 
 
@@ -507,11 +526,11 @@ def _bf16(values, shape):
 
 def test_post_order_of_operations(mhc):
     """Inputs on which another order of the terms, another fused product or another
-    starting value gives other bits. TileKernels' arithmetic per element (nvcc's
+    starting value gives other bits. The reference arithmetic per element (nvcc's
     contraction of ``post * x + comb[0] * residual[0] + ...``):
     ``p = comb[0, n] * residual[0]`` rounded to FP32, ``p = fma(post[n], x, p)``,
     then ``p = fma(comb[m, n], residual[m], p)`` for m = 1..3, then one rounding to
-    BF16. The port gives those bits."""
+    BF16. The kernel gives those bits."""
     big, eps, u = 2.0**127, 2.0**-23, 2.0**-7
     x = torch.zeros(3, HIDDEN, dtype=torch.bfloat16, device=DEVICE)
     residual = torch.zeros(3, 4, HIDDEN, dtype=torch.bfloat16, device=DEVICE)
@@ -537,12 +556,12 @@ def test_post_order_of_operations(mhc):
     expected[1, 1] = -eps * (1 + u)
     expected[2] = -0.0
     ours = mhc.post(x, residual, post, comb)
-    _assert_bits_equal(ours, _tk_post(x, residual, post, comb), "TileKernels: ")
+    _assert_bits_equal(ours, _reference_post(x, residual, post, comb), "reference: ")
     _assert_bits_equal(ours, expected, "expected: ")
 
 
 def test_collapse_order_of_operations(mhc):
-    """TileKernels' collapse per element: ``s = +0``, then ``s = fma(mix[m],
+    """The reference collapse per element: ``s = +0``, then ``s = fma(mix[m],
     state[m], s)`` for m = 0..3, then one rounding to BF16."""
     big, eps = 2.0**127, 2.0**-23
     state = torch.zeros(3, 4, HIDDEN, dtype=torch.bfloat16, device=DEVICE)
@@ -560,7 +579,7 @@ def test_collapse_order_of_operations(mhc):
     expected[0] = INF
     expected[1] = eps * (1 + 2.0**-7)
     ours = mhc.collapse(state, mix)
-    _assert_bits_equal(ours, _tk_collapse(state, mix), "TileKernels: ")
+    _assert_bits_equal(ours, _reference_collapse(state, mix), "reference: ")
     _assert_bits_equal(ours, expected, "expected: ")
 
 
@@ -602,8 +621,8 @@ def test_post_and_collapse_repeatable(mhc):
         _assert_bits_equal(mhc.collapse(residual, mix), first_collapse)
 
 
-def test_post_nonfinite_like_tile_kernels(mhc):
-    """NaNs and infinities in any operand reach exactly TileKernels' outputs, with
+def test_post_nonfinite_like_the_reference(mhc):
+    """NaNs and infinities in any operand reach exactly the reference's outputs, with
     its bits; no other token moves."""
     tokens = 33
     x, residual, post, comb = _post_inputs(tokens, seed=51)
@@ -617,13 +636,13 @@ def test_post_nonfinite_like_tile_kernels(mhc):
     x[25, 4500] = -INF
     poisoned = [2, 5, 9, 12, 17, 20, 25]
     ours = mhc.post(x, residual, post, comb)
-    theirs = _tk_post(x, residual, post, comb)
+    theirs = _reference_post(x, residual, post, comb)
     assert_same_nonfinite(ours, theirs)
-    _assert_bits_equal(ours, theirs)
+    _assert_bits_equal_but_nan(ours, theirs)
     assert_other_rows_equal(ours, clean, poisoned)
 
 
-def test_collapse_nonfinite_like_tile_kernels(mhc):
+def test_collapse_nonfinite_like_the_reference(mhc):
     tokens = 33
     _, state, _, _ = _post_inputs(tokens, seed=61)
     mix = _pre_mix(tokens, seed=62)
@@ -636,9 +655,9 @@ def test_collapse_nonfinite_like_tile_kernels(mhc):
     mix[29, 0] = INF
     poisoned = [3, 8, 14, 19, 23, 29]
     ours = mhc.collapse(state, mix)
-    theirs = _tk_collapse(state, mix)
+    theirs = _reference_collapse(state, mix)
     assert_same_nonfinite(ours, theirs)
-    _assert_bits_equal(ours, theirs)
+    _assert_bits_equal_but_nan(ours, theirs)
     assert_other_rows_equal(ours, clean, poisoned)
     assert_rows_nan(ours, [19])
 
@@ -652,15 +671,15 @@ def test_no_tokens_launch_nothing(mhc):
 
 @pytest.mark.parametrize("tokens", SERVING_TOKENS)
 def test_post_collapse_bits_match_post_then_collapse(mhc, tokens):
-    """Fused ``post_collapse`` matches ``collapse(post(...))`` and TileKernels'
-    ``mhc_pre_apply_mix_fwd(mhc_post_fwd(...))`` bit for bit, both for weighted
+    """Fused ``post_collapse`` matches ``collapse(post(...))`` and the reference
+    collapse of the reference post bit for bit, both for weighted
     ``pre`` and for the default mean mix."""
     x, residual, post, comb = _post_inputs(tokens, seed=1100 + tokens)
     mix = _pre_mix(tokens, seed=1200 + tokens)
-    tk_streams = _tk_post(x, residual, post, comb)
-    expected_mix = _tk_collapse(tk_streams, mix)
+    reference_streams = _reference_post(x, residual, post, comb)
+    expected_mix = _reference_collapse(reference_streams, mix)
     quarter = torch.full((tokens, 4), 0.25, device=DEVICE)
-    expected_mean = _tk_collapse(tk_streams, quarter)
+    expected_mean = _reference_collapse(reference_streams, quarter)
     _assert_bits_equal(
         mhc.post_collapse(x, residual, post, comb, mix), expected_mix, "mix: "
     )
@@ -672,8 +691,7 @@ def test_post_collapse_bits_match_post_then_collapse(mhc, tokens):
 
 def test_declared_calls_are_the_forwards(mhc, monkeypatch):
     """The post, the collapse and the fused post_collapse / post_collapse_norm are
-    declared exactly as the forward launches them, and nothing is left to warm:
-    TileKernels' kernels no longer run."""
+    declared exactly as the forward launches them, and nothing is left to warm."""
     monkeypatch.setattr(mhc_module.sp_prefill, "unreduced_enabled", lambda: True)
     monkeypatch.setattr(mhc_module, "get_tensor_model_parallel_world_size", lambda: 2)
     registry = JitWarmupRegistry(vllm_config=None)

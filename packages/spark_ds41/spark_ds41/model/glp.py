@@ -377,9 +377,19 @@ class GLPSteering(nn.Module):
             "rows", torch.zeros(max_tokens, dtype=torch.int32), persistent=False
         )
         # True when the current step schedules at least one steered request (or
-        # during CUDA-graph capture); eager steps with no steered request skip the
-        # per-layer glp_steer launches.
+        # during standalone CUDA-graph capture); eager steps and unsteered
+        # specialized CUDA graphs skip the per-layer glp_steer launches.
         self.step_active: bool = True
+        self.capture_enabled: bool | None = None
+
+    def _should_launch(self) -> bool:
+        if self.capture_enabled is not None:
+            return self.capture_enabled
+        if self.step_active:
+            return True
+        return bool(
+            torch.cuda.is_available() and torch.cuda.is_current_stream_capturing()
+        )
 
     def declare_kernels(self) -> None:
         """The steering of the model's streams, for a layer's write and, when
@@ -437,9 +447,7 @@ class GLPSteering(nn.Module):
                 f"BF16 writes with a mark per row, not write {list(parts.shape)} "
                 f"{parts.dtype} and marks {list(rows.shape)}"
             )
-        if not self.step_active and not (
-            torch.cuda.is_available() and torch.cuda.is_current_stream_capturing()
-        ):
+        if not self._should_launch():
             return
         tilelang_glp.glp_steer_write(
             parts,
@@ -484,9 +492,7 @@ class GLPSteering(nn.Module):
                 f"{list(residual.shape)} {residual.dtype}, write {list(parts.shape)} "
                 f"and marks {list(rows.shape)}"
             )
-        if not self.step_active and not (
-            torch.cuda.is_available() and torch.cuda.is_current_stream_capturing()
-        ):
+        if not self._should_launch():
             return
         if self.mean_streams:
             tilelang_glp.glp_steer(

@@ -2,7 +2,7 @@
 
 **DeepSeek V4.1 Flash on DGX Sparks. No switch required.\***
 
-A reproducible deployment of DeepSeek-V4.1-Flash-1017 across one to eight DGX Sparks:
+A reproducible deployment of DeepSeek-V4.1-Flash-1214 across one to eight DGX Sparks:
 the Docker/vLLM build, the tuning, and every benchmark behind it. The site,
 [switchle.ss](https://switchle.ss), is rendered from this repository's manifests.
 
@@ -20,28 +20,30 @@ the Docker/vLLM build, the tuning, and every benchmark behind it. The site,
 | Sessions | 32 at once on 4–8 Sparks (`192`-row CUDA graphs), 16 on 3 Sparks (`8` on 4 KiB TP3), 4 on 1–2 Sparks |
 | Prompt cache | up to 27 full 1M contexts on `tp8-switched` (`25.5 GiB`/rank), 26 on `pp2-tp2-*` (`24.0 GiB`/rank), 25 on `tp5-switched` & `pp2-tp3-switched` (`24.0 GiB`/rank), 17 on `tp4-*` (`16.5 GiB`/rank), 5 on `tp3-*`, 11 full 256K contexts on `tp1`/`tp2-*` (`3.0 GiB`/rank); every response reports its cache hits |
 | Fabrics | single-node (`tp1`), switchless direct (`tp2-direct`), triangle (`tp3-triangle`, `-4k`), ring (`tp4-ring`, `pp2-tp2-ring`), and switched\* (`tp2-switched` to `tp8-switched`, `pp2-tp2..4-switched`) |
-| Speed | DSpark and CopyDrafter speculative decoding, CED row skip, prefill yield, CUDA `13.5.37`, pure-TileLang kernels (`TileLang v0.1.16`), `sparknet v0.6.0` event-driven futex RoCE collectives and PP P2P, unified `GlobalExpertSlotPool` + graphed DSpark offload (`TP1`/`TP2`), and uneven-TP water-filling shard placement (`TP5..TP8`); current numbers in [Performance](#performance) |
-| Steering | [weightless](https://weightle.ss): a second served name, `deepseek-v4.1-flash-weightless`, steered per request by `GLP-27 alpha=2.0` (`0.3 / 0.95` defaults), with the stock name bit-identical beside it |
+| Speed | DSpark and CopyDrafter speculative decoding, CED row skip, prefill yield, CUDA `13.5.79`, pure-TileLang kernels (`TileLang v0.1.16`), `sparknet v0.6.0` event-driven futex RoCE collectives and PP P2P, unified `GlobalExpertSlotPool` + graphed DSpark offload (`TP1`/`TP2`), and uneven-TP water-filling shard placement (`TP5..TP8`); latest measured numbers in [Performance](#performance) |
+| Steering | Optional per-request [weightless](https://weightle.ss) (`glp` block) — omitted from the default `1214` recipe until a `1214` GLP vector is published and qualified (last enabled by default in `spark-ds41f-1209` for `1017`) |
 | API | OpenAI-compatible, with the DeepSeek API's effort aliases and `thinking` switch, plus OpenResponses / `CustomTool` support |
 
 \* We do support switches: `tp2-switched` to `tp8-switched` and `pp2-tp2..3-switched` (qualified in
 `spark-ds41f-1209`, plus configured 8-node `pp2-tp4-switched`; [docs/switched-fabric.md](docs/switched-fabric.md)). We just never needed one.
 
-Production is **spark-ds41f-1209**, serving DeepSeek-V4.1-Flash-1017 across sixteen hardware
-shapes (`15` freshly qualified on one image, `spark-ds41f:1209`;
-[release record](experiments/2026-10-26-spark-ds41f-candidate/candidate-81/README.md),
+Production is **spark-ds41f-1214**, serving DeepSeek-V4.1-Flash-1214 (`8108c1f4`) across
+sixteen hardware shapes on one image (`spark-ds41f:1214`;
 [release notes](experiments/2026-10-26-spark-ds41f-candidate/release-notes.md), frozen in
-[releases/spark-ds41f-1209](releases/spark-ds41f-1209/)). It runs on canonical
-`vllm-project/vllm` `main` (`19` thin seam patches) plus the standalone
+[releases/spark-ds41f-1214](releases/spark-ds41f-1214/)). It advances `spark-ds41f-1209` onto
+canonical `vllm-project/vllm` `0.35` (`f07ca06331e1`, `24` thin seam patches) plus the standalone
 [packages/spark_ds41](packages/spark_ds41/) runtime wheel on the official ARM64 `cu135-nightly`
-base (CUDA `13.5.37`, Python `3.14.10`, PyTorch `2.16`), with **TileLang** (`v0.1.16`) as the
-only serving kernel family alongside DeepSeek's TileKernels (`2.0.0`), rebuilt `NCCL v2.32.3-1`,
-and [sparknet](https://github.com/christopherowen/dgx-spark-networking) (`v0.6.0`) one-shot RoCE
+base (CUDA `13.5.79`, Python `3.14.10`, PyTorch `2.16`), with **TileLang** (`v0.1.16`) as the
+only serving kernel family, rebuilt `NCCL v2.32.3-1`, and
+[sparknet](https://github.com/christopherowen/dgx-spark-networking) (`v0.6.0`) one-shot RoCE
 collectives, PP P2P, and event-driven futex proxy parking (`0.0` idle wakeups/s). Checkpoints
-load directly (`--load-format direct`, `VLLM_PLUGINS` empty), keeping temperature-0 outputs and
-logprobs bit-identical to `1120` and `1126`. [docs/fundamentals.md](docs/fundamentals.md)
-explains the model itself: GEMM shapes, number formats, attention, mHC, Engram, DSpark, and how
-the ranks split the layers.
+load directly (`--load-format direct`, `VLLM_PLUGINS` empty) with checkpoint-fingerprinted
+disk-Engram table caching (`#1407`), `1214` assistant grounding-token parity, and typed runtime
+feature configuration (`--additional-config`). Full multi-shape release-suite benchmarks have not
+been re-run on `1214` yet; each shape retains its recorded `spark-ds41f-1209` reference until a
+fresh qualification round lands. [docs/fundamentals.md](docs/fundamentals.md) explains the model
+itself: GEMM shapes, number formats, attention, mHC, Engram, DSpark, and how the ranks split the
+layers.
 
 One recipe, [config/cluster.json](config/cluster.json), serves all sixteen shapes on one image:
 single-node (`tp1`), two nodes direct or switched (`tp2-direct`, `tp2-switched`), three nodes in
@@ -116,21 +118,21 @@ shape's card and opens the site, at its own address, with that shape selected.
 <!-- BEGIN GENERATED: current-baseline-summary -->
 | Shape | Ranks & transport | Context | Sequences | Batch budget | KV pool / rank | Min free RAM (head / workers) | Full contexts held (startup line) | Qualified reference |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |
-| `tp4-ring` **(default)** | TP4 `oneshot-ring4` (64 KiB) | 1,048,576 | 32 (up to 579,840 tok each) | 16,384 | 16.5 GiB | 12.56 / 15.61 GiB | 17 (17.86x; startup `18,711,942` / `17.85x`) | [`spark-ds41f-1209`](manifests/suites/2026-12-09-spark-ds41f-1209-tp4/) |
-| `tp4-switched` | TP4 `oneshot-switched` (64 KiB) | 1,048,576 | 32 (up to 579,840 tok each) | 16,384 | 16.5 GiB | 9.72 / 11.14 GiB | 17 (17.86x; startup `18,711,942` / `17.85x`) | [`spark-ds41f-1209`](manifests/suites/2026-12-09-spark-ds41f-1209-tp4-switched/) |
-| `tp5-switched` | TP5 `oneshot-switched` (64 KiB) | 1,048,576 | 32 (up to 831,744 tok each) | 32,768 | 24.0 GiB | 11.34 / 12.27 GiB | 25 (25.46x; startup `26,687,154` / `25.45x`) | [`spark-ds41f-1209`](manifests/benchmarks/2026-12-09-spark-ds41f-1209-switched5.json) |
-| `tp6-switched` | TP6 `oneshot-switched` (64 KiB) | 1,048,576 | 32 (up to 300,544 tok each) | 24,576 | 9.5 GiB | 4.45 / 6.46 GiB | 9 (9.43x; startup `9,875,037` / `9.42x`) | [`spark-ds41f-1209`](manifests/benchmarks/2026-12-09-spark-ds41f-1209-switched6.json) |
-| `tp7-switched` | TP7 `oneshot-switched` (64 KiB) | 1,048,576 | 32 (up to 530,176 tok each) | 32,768 | 16.0 GiB | 8.46 / 8.44 GiB | 16 (16.36x; startup `17,143,479` / `16.35x`) | [`spark-ds41f-1209`](manifests/benchmarks/2026-12-09-spark-ds41f-1209-switched7.json) |
-| `tp8-switched` | TP8 `oneshot-switched` (64 KiB) | 1,048,576 | 32 (up to 888,320 tok each) | 32,768 | 25.5 GiB | 9.23 / 9.37 GiB | 27 (27.17x; startup `28,476,609` / `27.16x`) | [`spark-ds41f-1209`](manifests/suites/2026-12-09-spark-ds41f-1209-tp8-switched/) |
-| `tp3-triangle` | TP3 `oneshot-direct` (64 KiB) | 1,048,576 | 16 (up to 335,360 tok each) | 6,144 | 4.9062 GiB | 6.64 / 8.25 GiB | 5 (5.24x; startup `5,488,353` / `5.23x`) | [`spark-ds41f-1209`](manifests/suites/2026-12-09-spark-ds41f-1209-tp3/) |
-| `tp3-switched` | TP3 `oneshot-switched` (64 KiB) | 1,048,576 | 16 (up to 335,360 tok each) | 6,144 | 4.9062 GiB | 5.13 / 6.82 GiB | 5 (5.24x; startup `5,488,353` / `5.23x`) | [`spark-ds41f-1209`](manifests/benchmarks/2026-12-09-spark-ds41f-1209-switched3.json) |
-| `tp3-triangle-4k` | TP3 `oneshot-direct` (4 KiB) | 262,144 | 8 (up to 262,144 tok each) | 4,096 | 2.2 GiB | 8.35 / 9.84 GiB | 8 (8.80x; startup `2,304,107` / `8.79x`) | [`spark-ds41f-1209`](manifests/benchmarks/2026-12-09-spark-ds41f-1209-tp34k.json) |
-| `tp2-direct` | TP2 `oneshot-direct` (64 KiB) | 262,144 | 4 (up to 262,144 tok each) | 8,192 | 3.0 GiB | 4.17 / 6.13 GiB | 11 (11.43x; startup `2,992,620` / `11.42x`) | [`spark-ds41f-1209`](manifests/benchmarks/2026-12-09-spark-ds41f-1209-direct2.json) |
-| `tp2-switched` | TP2 `oneshot-switched` (64 KiB) | 262,144 | 4 (up to 262,144 tok each) | 8,192 | 3.0 GiB | 4.94 / 6.42 GiB | 11 (11.43x; startup `2,992,620` / `11.42x`) | [`spark-ds41f-1209`](manifests/benchmarks/2026-12-09-spark-ds41f-1209-switched2.json) |
-| `tp1` | TP1 `local` (64 KiB) | 262,144 | 4 (up to 262,144 tok each) | 8,192 | 3.0 GiB | 4.01 / 4.01 GiB | 11 (11.43x; startup `2,992,620` / `11.42x`) | [`spark-ds41f-1209`](manifests/benchmarks/2026-12-09-spark-ds41f-1209-tp1.json) |
-| `pp2-tp2-ring` | TP4 `oneshot-pp2-ring4` (64 KiB) | 1,048,576 | 32 (up to 862,464 tok each) | 16,384 | 24.0 GiB | 10.39 / 9.56 GiB | 26 (26.39x; startup `27,659,217` / `26.38x`) | [`spark-ds41f-1209`](manifests/benchmarks/2026-12-09-spark-ds41f-1209-pp2tp2ring.json) |
-| `pp2-tp2-switched` | TP4 `oneshot-switched` (64 KiB) | 1,048,576 | 32 (up to 862,464 tok each) | 16,384 | 24.0 GiB | 9.10 / 8.03 GiB | 26 (26.39x; startup `27,659,217` / `26.38x`) | [`spark-ds41f-1209`](manifests/benchmarks/2026-12-09-spark-ds41f-1209-pp2tp2switched.json) |
-| `pp2-tp3-switched` | TP6 `oneshot-switched` (64 KiB) | 1,048,576 | 32 (up to 847,104 tok each) | 24,576 | 24.0 GiB | 29.22 / 29.21 GiB | 25 (25.93x; startup `27,173,186` / `25.91x`) | [`spark-ds41f-1209`](manifests/benchmarks/2026-12-09-spark-ds41f-1209-pp2tp3switched.json) |
+| `tp4-ring` **(default)** | TP4 `oneshot-ring4` (64 KiB) | 1,048,576 | 32 (up to 579,840 tok each) | 16,384 | 16.5 GiB | 12.56 / 15.61 GiB | 17 (17.86x; startup `10,234,243` / `9.76x`) | [`spark-ds41f-1209`](manifests/suites/2026-12-09-spark-ds41f-1209-tp4/) |
+| `tp4-switched` | TP4 `oneshot-switched` (64 KiB) | 1,048,576 | 32 (up to 579,840 tok each) | 16,384 | 16.5 GiB | 9.72 / 11.14 GiB | 17 (17.86x; startup `10,234,243` / `9.76x`) | [`spark-ds41f-1209`](manifests/suites/2026-12-09-spark-ds41f-1209-tp4-switched/) |
+| `tp5-switched` | TP5 `oneshot-switched` (64 KiB) | 1,048,576 | 32 (up to 831,744 tok each) | 32,768 | 24.0 GiB | 11.34 / 12.27 GiB | 25 (25.46x; startup `10,044,731` / `9.58x`) | [`spark-ds41f-1209`](manifests/benchmarks/2026-12-09-spark-ds41f-1209-switched5.json) |
+| `tp6-switched` | TP6 `oneshot-switched` (64 KiB) | 1,048,576 | 32 (up to 300,544 tok each) | 24,576 | 9.5 GiB | 4.45 / 6.46 GiB | 9 (9.43x; startup `4,748,128` / `4.53x`) | [`spark-ds41f-1209`](manifests/benchmarks/2026-12-09-spark-ds41f-1209-switched6.json) |
+| `tp7-switched` | TP7 `oneshot-switched` (64 KiB) | 1,048,576 | 32 (up to 530,176 tok each) | 32,768 | 16.0 GiB | 8.46 / 8.44 GiB | 16 (16.36x; startup `6,696,516` / `6.39x`) | [`spark-ds41f-1209`](manifests/benchmarks/2026-12-09-spark-ds41f-1209-switched7.json) |
+| `tp8-switched` | TP8 `oneshot-switched` (64 KiB) | 1,048,576 | 32 (up to 888,320 tok each) | 32,768 | 25.5 GiB | 9.23 / 9.37 GiB | 27 (27.17x; startup `10,672,526` / `10.18x`) | [`spark-ds41f-1209`](manifests/suites/2026-12-09-spark-ds41f-1209-tp8-switched/) |
+| `tp3-triangle` | TP3 `oneshot-direct` (64 KiB) | 1,048,576 | 16 (up to 335,360 tok each) | 6,144 | 4.9062 GiB | 6.64 / 8.25 GiB | 5 (5.24x; startup `4,354,971` / `4.15x`) | [`spark-ds41f-1209`](manifests/suites/2026-12-09-spark-ds41f-1209-tp3/) |
+| `tp3-switched` | TP3 `oneshot-switched` (64 KiB) | 1,048,576 | 16 (up to 335,360 tok each) | 6,144 | 4.9062 GiB | 5.13 / 6.82 GiB | 5 (5.24x; startup `4,354,971` / `4.15x`) | [`spark-ds41f-1209`](manifests/benchmarks/2026-12-09-spark-ds41f-1209-switched3.json) |
+| `tp3-triangle-4k` | TP3 `oneshot-direct` (4 KiB) | 262,144 | 8 (up to 262,144 tok each) | 4,096 | 2.2 GiB | 8.35 / 9.84 GiB | 8 (8.80x; startup `1,348,708` / `5.14x`) | [`spark-ds41f-1209`](manifests/benchmarks/2026-12-09-spark-ds41f-1209-tp34k.json) |
+| `tp2-direct` | TP2 `oneshot-direct` (64 KiB) | 262,144 | 4 (up to 262,144 tok each) | 8,192 | 3.0 GiB | 4.17 / 6.13 GiB | 11 (11.43x; startup `1,245,778` / `4.75x`) | [`spark-ds41f-1209`](manifests/benchmarks/2026-12-09-spark-ds41f-1209-direct2.json) |
+| `tp2-switched` | TP2 `oneshot-switched` (64 KiB) | 262,144 | 4 (up to 262,144 tok each) | 8,192 | 3.0 GiB | 4.94 / 6.42 GiB | 11 (11.43x; startup `1,245,778` / `4.75x`) | [`spark-ds41f-1209`](manifests/benchmarks/2026-12-09-spark-ds41f-1209-switched2.json) |
+| `tp1` | TP1 `local` (64 KiB) | 262,144 | 4 (up to 262,144 tok each) | 8,192 | 3.0 GiB | 4.01 / 4.01 GiB | 11 (11.43x; startup `1,245,778` / `4.75x`) | [`spark-ds41f-1209`](manifests/benchmarks/2026-12-09-spark-ds41f-1209-tp1.json) |
+| `pp2-tp2-ring` | TP4 `oneshot-pp2-ring4` (64 KiB) | 1,048,576 | 32 (up to 862,464 tok each) | 16,384 | 24.0 GiB | 10.39 / 9.56 GiB | 26 (26.39x; startup `14,886,172` / `14.20x`) | [`spark-ds41f-1209`](manifests/benchmarks/2026-12-09-spark-ds41f-1209-pp2tp2ring.json) |
+| `pp2-tp2-switched` | TP4 `oneshot-switched` (64 KiB) | 1,048,576 | 32 (up to 862,464 tok each) | 16,384 | 24.0 GiB | 9.10 / 8.03 GiB | 26 (26.39x; startup `14,886,172` / `14.20x`) | [`spark-ds41f-1209`](manifests/benchmarks/2026-12-09-spark-ds41f-1209-pp2tp2switched.json) |
+| `pp2-tp3-switched` | TP6 `oneshot-switched` (64 KiB) | 1,048,576 | 32 (up to 847,104 tok each) | 24,576 | 24.0 GiB | 29.22 / 29.21 GiB | 25 (25.93x; startup `11,995,361` / `11.44x`) | [`spark-ds41f-1209`](manifests/benchmarks/2026-12-09-spark-ds41f-1209-pp2tp3switched.json) |
 | `pp2-tp4-switched` | TP8 `oneshot-switched` (64 KiB) | 1,048,576 | 32 (up to 1,048,576 tok each) | 32,768 | 36.0 GiB | — | 39 (39.12x; startup `15,067,185` / `14.37x`) | unqualified (`--unqualified-shape`) |
 <!-- END GENERATED: current-baseline-summary -->
 

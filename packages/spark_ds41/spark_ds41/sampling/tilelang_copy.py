@@ -35,8 +35,12 @@ contains an 8-aligned 8-gram ending at ``a = (e // 8) * 8`` with
 ways in parallel recovers matches anywhere in the request's history up to 1M
 tokens while keeping the hash table strictly per-slot (zero cross-request
 sharing). ``copy_index`` inserts only new 8-aligned positions beyond each
-slot's ``indexed_upto`` cursor using deterministic ``atomic_max``, and
-``copy_match`` advances ``indexed_upto`` once the index pass completes.
+slot's ``indexed_upto`` cursor, each through an ``atomicMax`` cascade down the
+bucket's four ways (a way keeps the larger of its entry and the carry and passes
+the smaller on), so a bucket holds its four largest entries, the latest positions
+of the current generation, whatever order the threads insert in: every TP rank
+indexes a request identically and proposes the same copy. ``copy_match`` advances
+``indexed_upto`` once the index pass completes.
 
 - ``copy_alloc``: a warp a request, before the drafter's proposal is needed.
   First the copy state of the request's last proposal is updated from this
@@ -172,7 +176,7 @@ def copy_index_kernel(idx_dtype: str):
             tx = T.get_thread_binding()
             slot = T.alloc_var(T.int64, init=T.cast(idx_mapping[r], T.int64))
             bucket = T.alloc_local((1,), T.int32)
-            placed = T.alloc_local((1,), T.int32)
+            carry = T.alloc_local((1,), T.int32)
             if slot >= 0:
                 length = total_len[slot]
                 if length > _DENSE_SCAN_LIMIT:
@@ -198,28 +202,26 @@ def copy_index_kernel(idx_dtype: str):
                             history[slot, a - 1],
                             bucket,
                         )
-                        entry = (gen << _HASH_POS_BITS) | (a >> 3)
+                        # Max cascade: each way keeps the larger of its entry and
+                        # the carry and passes the smaller on, so a bucket ends
+                        # holding its four largest entries in descending order
+                        # whatever order the threads insert in: every TP rank
+                        # builds the same table, and so proposes the same copy.
+                        # The current generation outranks every stale entry.
+                        carry[0] = (gen << _HASH_POS_BITS) | (a >> 3)
                         base = bucket[0] * HASH_WAYS
-                        way0 = ((a >> 3) ^ (a >> 7)) & (HASH_WAYS - 1)
-                        placed[0] = 0
-                        for k in T.unroll(HASH_WAYS):
-                            if placed[0] == 0:
-                                w = (way0 + k) & (HASH_WAYS - 1)
-                                cur = hash_table[slot, base + w]
-                                if cur == entry:
-                                    placed[0] = 1
-                                elif (cur >> _HASH_POS_BITS) != gen:
-                                    old = T.call_extern(
-                                        "int32",
-                                        "atomicCAS",
-                                        T.address_of(hash_table[slot, base + w]),
-                                        cur,
-                                        entry,
-                                    )
-                                    if old == cur or old == entry:
-                                        placed[0] = 1
-                        if placed[0] == 0:
-                            T.atomic_max(hash_table[slot, base + way0], entry)
+                        for w in T.unroll(HASH_WAYS):
+                            if carry[0] > 0:
+                                old = T.call_extern(
+                                    "int32",
+                                    "atomicMax",
+                                    T.address_of(hash_table[slot, base + w]),
+                                    carry[0],
+                                )
+                                if old == carry[0]:
+                                    carry[0] = 0
+                                else:
+                                    carry[0] = T.min(old, carry[0])
                         a += grid_threads * INDEX_STRIDE
 
     return copy_index

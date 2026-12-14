@@ -1966,7 +1966,7 @@ def mxfp4_norm_rope_quantize_v41(
     shards: int = 1,
 ):
     """Fused (optional split-K ``shards`` reduction +) 128-column RMSNorm
-    (TileKernels' ``norm_forward`` reduction), trailing 64-column GPT-J RoPE
+    (``norm_forward``'s reduction), trailing 64-column GPT-J RoPE
     (``rope_kernel``) and paged MXFP4 key write (``mxfp4_quantize_v41(paged=True)``)
     in one launch, bit for bit."""
     from .front import ROPE_DIM, _THREADS, _VEC, _row_split
@@ -3350,6 +3350,9 @@ def indexer_topk_gather32_v41(
                             Indices[row, s] = -1
                             Values[row, s] = -T.infinity(T.bfloat16)
                 if Counts is not None:
+                    # All warps must finish reading the selected count in the last
+                    # scan slot before an idle warp can overwrite it with zero.
+                    T.sync_threads()
                     scan[tx] = pos_cnt
                     T.sync_threads()
                     for s_off in (256, 128, 64, 32, 16, 8, 4, 2, 1):

@@ -125,6 +125,12 @@ class _RoceBusyLeaseController:
         t.start()
 
     def _watch_loop(self) -> None:
+        with contextlib.suppress(Exception):
+            from spark_ds41.worker.cpu_affinity import (
+                pin_current_thread_for_worker_helper,
+            )
+
+            pin_current_thread_for_worker_helper("roce-lease-watcher")
         while True:
             self._wake.wait()
             time.sleep(_ROCE_WATCH_POLL_S)
@@ -141,6 +147,7 @@ class _RoceBusyLeaseController:
                 if stream is not None:
                     try:
                         if not stream.query():
+                            self._last_activity_ns = time.monotonic_ns()
                             continue
                     except Exception:
                         pass
@@ -411,6 +418,154 @@ class SparkWorkerMixin:
     _contiguous_pool_max_bytes: int = 0
     _contiguous_pool_override: bool = False
     _contiguous_pool_range: tuple[int, int] = (0, 0)
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        vllm_cfg = kwargs.get("vllm_config", args[0] if args else None)
+        if vllm_cfg is not None:
+            from spark_ds41.cluster_features import configure_cluster_features
+            from spark_ds41.worker import display_carveout
+
+            configure_cluster_features(vllm_cfg)
+            display_carveout.configure_from_vllm_config(vllm_cfg)
+        super().__init__(*args, **kwargs)
+        if vllm_cfg is None:
+            vllm_cfg = getattr(self, "vllm_config", None)
+            if vllm_cfg is not None:
+                from spark_ds41.cluster_features import configure_cluster_features
+                from spark_ds41.worker import display_carveout
+
+                configure_cluster_features(vllm_cfg)
+                display_carveout.configure_from_vllm_config(vllm_cfg)
+        if "vllm_config" in kwargs or args:
+            self._configure_allocator_before_cuda_init()
+
+    @staticmethod
+    def _is_uvm_memory_saver_loaded(
+        uvm_module_dir: Path = Path("/sys/module/nvidia_uvm"),
+    ) -> bool | None:
+        """Return ``True`` when loaded ``nvidia_uvm`` enables ``uvm_pack_sysmem_leaf_tables``,
+        ``False`` when ``nvidia_uvm`` is loaded without memory-saver packing, and ``None``
+        when ``/sys/module/nvidia_uvm`` is absent (e.g. non-Linux or pre-modprobe)."""
+        try:
+            if not uvm_module_dir.exists():
+                return None
+            param = uvm_module_dir / "parameters" / "uvm_pack_sysmem_leaf_tables"
+            if not param.is_file():
+                return False
+            return param.read_text(encoding="utf-8").strip().upper() in (
+                "Y",
+                "1",
+                "TRUE",
+            )
+        except OSError:
+            return None
+
+    @staticmethod
+    def _enable_expandable_segments_fallback(reason: str) -> bool:
+        """Enable ``expandable_segments:True`` when the O13 contiguous CUDA pool
+        is unavailable and ``PYTORCH_CUDA_ALLOC_CONF`` does not already configure
+        ``expandable_segments`` or ``cudaMallocAsync``."""
+        cuda_conf = os.environ.get("PYTORCH_CUDA_ALLOC_CONF", "").strip()
+        alloc_conf = os.environ.get("PYTORCH_ALLOC_CONF", "").strip()
+        active_conf = ""
+        try:
+            if torch.cuda.is_initialized() and hasattr(
+                torch._C, "_accelerator_getAllocatorSettings"
+            ):
+                active_conf = str(torch._C._accelerator_getAllocatorSettings() or "")
+        except Exception:
+            active_conf = ""
+        for raw in (cuda_conf, alloc_conf, active_conf):
+            if re.search(
+                r"(?:^|,)\s*(?:expandable_segments\s*:|backend\s*:\s*cudaMallocAsync\b)",
+                raw,
+                re.IGNORECASE,
+            ):
+                return False
+        new_conf = (
+            f"expandable_segments:True,{cuda_conf}"
+            if cuda_conf
+            else "expandable_segments:True"
+        )
+        os.environ["PYTORCH_CUDA_ALLOC_CONF"] = new_conf
+        if "PYTORCH_ALLOC_CONF" in os.environ:
+            os.environ["PYTORCH_ALLOC_CONF"] = (
+                f"expandable_segments:True,{alloc_conf}"
+                if alloc_conf
+                else "expandable_segments:True"
+            )
+        applied_live = False
+        try:
+            if torch.cuda.is_initialized():
+                set_settings = getattr(
+                    getattr(torch.cuda, "memory", None),
+                    "_set_allocator_settings",
+                    None,
+                )
+                if callable(set_settings):
+                    set_settings(new_conf)
+                    applied_live = True
+        except Exception as exc:
+            logger.debug(
+                "Deferred live _set_allocator_settings(%r) (%s)", new_conf, exc
+            )
+        logger.info(
+            "Enabled PYTORCH_CUDA_ALLOC_CONF=%s (%s; live_allocator=%s)",
+            new_conf,
+            reason,
+            applied_live,
+        )
+        return True
+
+    def _configure_allocator_before_cuda_init(self) -> bool:
+        """Inspect host page size and loaded ``nvidia_uvm`` memory-saver state
+        during ``Worker.__init__`` (before ``init_device`` initializes PyTorch's
+        CUDA caching allocator) so hosts lacking UVM leaf packing or supported
+        UMA page sizes automatically start with ``expandable_segments:True``."""
+        try:
+            if not current_platform.is_cuda():
+                return False
+        except Exception:
+            return False
+
+        raw_override = os.environ.get("VLLM_CUDA_PREALLOC_POOL_MIB", "").strip()
+        if raw_override.lower() in ("0", "false", "off", "no"):
+            return self._enable_expandable_segments_fallback(
+                "VLLM_CUDA_PREALLOC_POOL_MIB disabled contiguous pool"
+            )
+        if raw_override:
+            try:
+                if int(raw_override) > 0:
+                    return False
+            except ValueError:
+                pass
+            return self._enable_expandable_segments_fallback(
+                f"non-positive VLLM_CUDA_PREALLOC_POOL_MIB={raw_override!r}"
+            )
+
+        try:
+            page_bytes = os.sysconf("SC_PAGE_SIZE")
+        except (AttributeError, OSError, ValueError):
+            page_bytes = 0
+
+        saver_loaded = self._is_uvm_memory_saver_loaded()
+        if page_bytes == 4096:
+            if saver_loaded is not True:
+                return self._enable_expandable_segments_fallback(
+                    "4 KiB page kernel without memory-saver"
+                )
+            return False
+        if page_bytes >= 65536:
+            if saver_loaded is False:
+                return self._enable_expandable_segments_fallback(
+                    "64 KiB kernel without memory-saver UVM leaf packing"
+                )
+            return False
+        if page_bytes > 0:
+            return self._enable_expandable_segments_fallback(
+                f"page size {page_bytes} B unsupported by Order-13 contiguous pool"
+            )
+        return False
 
     @staticmethod
     def _parse_unmovable_sub_order13_bytes(
@@ -816,18 +971,14 @@ class SparkWorkerMixin:
     def _compute_desired_pool_bytes(
         self, total_model_bytes: int, max_moe_bytes: int
     ) -> int:
+        from spark_ds41.cluster_features import get_expert_offload_config
+
         block_bytes = 512 * 1024 * 1024
         spec_cfg = getattr(self, "speculative_config", None)
-        offload_dspark = os.environ.get(
-            "VLLM_DS41_OFFLOAD_DSPARK", "0"
-        ).strip().lower() in ("1", "true", "yes", "on")
-        expert_slots_raw = os.environ.get("VLLM_DS41_EXPERT_SLOTS", "0").strip().lower()
-        has_expert_offload = expert_slots_raw == "auto" or (
-            expert_slots_raw.lstrip("-").isdigit() and int(expert_slots_raw) > 0
-        )
-        use_global_pool = os.environ.get(
-            "VLLM_DS41_EXPERT_GLOBAL_POOL", "1"
-        ).strip().lower() not in ("0", "false", "no", "off")
+        eo = get_expert_offload_config(getattr(self, "vllm_config", None))
+        offload_dspark = eo.offload_dspark
+        has_expert_offload = eo.enabled
+        use_global_pool = eo.global_pool
         if has_expert_offload and use_global_pool:
             repack_floor = int(1.05 * 1024**3)
         elif has_expert_offload:
@@ -1052,9 +1203,16 @@ class SparkWorkerMixin:
 
         set_preallocated_cuda_pool_bytes(0)
 
+        auto_fallback = getattr(self, "vllm_config", None) is not None
+
+        def _fallback_zero(reason: str) -> int:
+            if auto_fallback:
+                self._enable_expandable_segments_fallback(reason)
+            return 0
+
         raw_override = os.environ.get("VLLM_CUDA_PREALLOC_POOL_MIB", "").strip()
         if raw_override.lower() in ("0", "false", "off", "no"):
-            return 0
+            return _fallback_zero("VLLM_CUDA_PREALLOC_POOL_MIB disabled contiguous pool")
         if not current_platform.is_cuda():
             return 0
         conf = torch._C._accelerator_getAllocatorSettings()
@@ -1072,9 +1230,13 @@ class SparkWorkerMixin:
                 logger.warning(
                     "Ignoring invalid VLLM_CUDA_PREALLOC_POOL_MIB=%r", raw_override
                 )
-                return 0
+                return _fallback_zero(
+                    f"invalid VLLM_CUDA_PREALLOC_POOL_MIB={raw_override!r}"
+                )
             if override_mib <= 0:
-                return 0
+                return _fallback_zero(
+                    f"non-positive VLLM_CUDA_PREALLOC_POOL_MIB={raw_override!r}"
+                )
 
         try:
             page_bytes = os.sysconf("SC_PAGE_SIZE")
@@ -1082,7 +1244,9 @@ class SparkWorkerMixin:
             page_bytes = 0
         if override_mib is None:
             if page_bytes not in (4096, 65536):
-                return 0
+                return _fallback_zero(
+                    f"page size {page_bytes} B unsupported by contiguous pool"
+                )
             try:
                 props = torch.cuda.get_device_properties(self.device)
                 is_integrated = bool(getattr(props, "is_integrated", False))
@@ -1090,6 +1254,10 @@ class SparkWorkerMixin:
                 is_integrated = False
             if not is_integrated:
                 return 0
+            if auto_fallback and self._is_uvm_memory_saver_loaded() is False:
+                return _fallback_zero(
+                    "loaded nvidia_uvm lacks memory-saver leaf packing"
+                )
         elif page_bytes <= 0:
             page_bytes = 65536
 
@@ -1105,7 +1273,9 @@ class SparkWorkerMixin:
             self._contiguous_pool_finalized = True
         else:
             # Auto-activate only when enough 512 MiB blocks exist to benefit;
-            # on an already-fragmented host, let direct_loader's buddy sponge run.
+            # on an already-fragmented host with memory-saver loaded, keep native
+            # cudaMalloc and let direct_loader's buddy sponge allocate one single
+            # contiguous virtual weight arena rather than 20 MiB VMM segments.
             if o13_bytes < 32 * 1024**3:
                 return 0
             # Exclude explicit kv_cache_memory_bytes from the upper-bound weight
@@ -1146,7 +1316,7 @@ class SparkWorkerMixin:
                 pool_bytes / (1024**3),
                 exc,
             )
-            return 0
+            return _fallback_zero("contiguous CUDA pool pre-allocation failed")
 
         set_preallocated_cuda_pool_bytes(
             pool_bytes,
@@ -1306,6 +1476,10 @@ class SparkWorkerMixin:
                     mode=self.observability_config.jit_monitor_mode,
                     verbose=self.observability_config.jit_monitor_verbose,
                 )
+        with contextlib.suppress(Exception):
+            from spark_ds41.worker.cpu_affinity import apply_worker_thread_affinity
+
+            apply_worker_thread_affinity(getattr(self, "_cpu_affinity_plan", None))
         logger.info(
             "Prepared %d TileLang calls and the registry's other kernels in %.1f s.",
             tilelang_calls,
@@ -1470,12 +1644,72 @@ class SparkWorkerMixin:
             if pending_api is not None:
                 _roce_busy_exit_on_stream(pending_api)
 
+    def _roce_step_has_eager_prefill(
+        self, scheduler_output: Any, n_tok: int, max_cg: int
+    ) -> bool:
+        """Return ``True`` when ``scheduler_output`` carries prefill work that
+        executes eagerly rather than inside a captured CUDA graph."""
+        has_prefill = bool(
+            getattr(scheduler_output, "has_prefill", False)
+            or getattr(scheduler_output, "scheduled_new_reqs", None)
+            or getattr(scheduler_output, "scheduled_encoder_inputs", None)
+        )
+        per_req = getattr(scheduler_output, "num_scheduled_tokens", None)
+        max_req_tok = 0
+        if isinstance(per_req, dict) and per_req:
+            spec_map = getattr(scheduler_output, "scheduled_spec_decode_tokens", None)
+            runner = getattr(self, "model_runner", None)
+            model_state = getattr(runner, "model_state", None)
+            bonus = int(
+                getattr(model_state, "num_new_sampled_tokens_per_step", 1) or 1
+            )
+            decode_q = int(getattr(runner, "decode_query_len", 0) or 32)
+            for req_id, raw_toks in per_req.items():
+                toks = int(raw_toks or 0)
+                if toks > max_req_tok:
+                    max_req_tok = toks
+                if not has_prefill:
+                    if isinstance(spec_map, dict):
+                        spec_toks = spec_map.get(req_id)
+                        if toks > bonus + (len(spec_toks) if spec_toks else 0):
+                            has_prefill = True
+                    elif toks > decode_q:
+                        has_prefill = True
+        if not has_prefill:
+            return False
+
+        if max_cg > 0 and n_tok <= max_cg:
+            runner = getattr(self, "model_runner", None)
+            cg_mgr = getattr(runner, "cudagraph_manager", None)
+            cg_mode = getattr(cg_mgr, "cudagraph_mode", None)
+            mixed_fn = getattr(cg_mode, "mixed_mode", None)
+            mixed_mode = mixed_fn() if callable(mixed_fn) else None
+            if mixed_mode is not None and getattr(mixed_mode, "name", "NONE") != "NONE":
+                model_state = getattr(runner, "model_state", None)
+                single_prefill_cg = int(
+                    getattr(model_state, "single_request_prefill_cudagraph_tokens", 0)
+                    or 0
+                )
+                if (
+                    getattr(cg_mgr, "use_breakable_cg", False)
+                    and isinstance(per_req, dict)
+                    and len(per_req) == 1
+                    and n_tok == single_prefill_cg
+                ):
+                    return False
+                max_cg_q = getattr(model_state, "max_cudagraph_query_len", None)
+                if not isinstance(max_cg_q, int) or (0 < max_req_tok <= max_cg_q):
+                    return False
+        return True
+
     def _roce_step_busy_mode(self, scheduler_output: Any) -> str:
         """Select RoCE proxy busy mode for this step from runtime configuration.
 
         Returns ``"none"`` for empty steps, ``"poll"`` for large eager prefill
-        chunks when ``SPARKNET_ROCE_PREFILL_POLL_BUSY=1`` is set in the shape's
-        configuration, and ``"spin"`` otherwise.
+        chunks (>= 4,096 tokens) when ``SPARKNET_ROCE_PREFILL_POLL_BUSY=1`` is
+        set in the shape's configuration, and ``"spin"`` otherwise (keeping all
+        decode CUDA-graph steps and sub-4K prompt prefills free of futex
+        polling latency).
         """
         n_tok = int(getattr(scheduler_output, "total_num_scheduled_tokens", 0) or 0)
         if n_tok <= 0:
@@ -1483,7 +1717,7 @@ class SparkWorkerMixin:
         if os.environ.get("SPARKNET_ROCE_PREFILL_POLL_BUSY", "0") == "1":
             comp_cfg = getattr(self, "compilation_config", None)
             max_cg = int(getattr(comp_cfg, "max_cudagraph_capture_size", 0) or 0)
-            if n_tok > max(256, max_cg):
+            if n_tok >= max(4096, max_cg + 1):
                 return "poll"
         return "spin"
 

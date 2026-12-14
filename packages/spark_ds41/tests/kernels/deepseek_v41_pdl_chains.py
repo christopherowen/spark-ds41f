@@ -32,12 +32,7 @@ import torch
 
 from spark_ds41.tilelang import linear, mhc
 
-try:  # a build with PDL casts the activations as its projections do, chained
-    from spark_ds41.tilelang.pdl import per_token_cast
-except ImportError:  # the build before PDL
-    import tile_kernels
-
-    per_token_cast = tile_kernels.quant.per_token_cast
+from spark_ds41.tilelang.pdl import per_token_cast
 from spark_ds41.tilelang.activation import swiglu_clamp_kernel
 from spark_ds41.tilelang.moe import MoeExpertsV41Plan, workspace_bytes
 from spark_ds41.tilelang.norm import TileLangRMSNorm
@@ -256,7 +251,7 @@ class LayerChain:
         self.aux = torch.cuda.Stream()
 
     def _project(self, name: str, layer: _Projection, x, out) -> None:
-        """A block-32 projection: TileKernels' MXFP8 cast, then the decode GEMM."""
+        """A block-32 projection: the MXFP8 per-token cast, then the decode GEMM."""
         xq, sf = self.casts[name]
         per_token_cast(
             x,

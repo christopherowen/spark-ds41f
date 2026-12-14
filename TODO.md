@@ -134,7 +134,7 @@ before tuning anything on this basis.
 ## Next release
 
 <!-- BEGIN GENERATED: next-release-status -->
-Production is **spark-ds41f-1209** (`manifests/baselines/2026-12-09-spark-ds41f-1209.json`, image `spark-ds41f:1209`), promoted 2026-12-09 across all 16 shapes: `tp4-ring` ([suite reference](manifests/suites/2026-12-09-spark-ds41f-1209-tp4/)), `tp3-triangle` ([suite reference](manifests/suites/2026-12-09-spark-ds41f-1209-tp3/)), `tp3-triangle-4k`, `tp2-direct`, `tp1`, and `tp2-switched`..`tp8-switched` ([release record](experiments/2026-10-26-spark-ds41f-candidate/README.md)).
+Production is **spark-ds41f-1214** (`manifests/baselines/2026-12-14-spark-ds41f-1214.json`, image `spark-ds41f:1214`), promoted 2026-12-14 on `tp4-ring` ([release record](experiments/2026-10-26-spark-ds41f-candidate/README.md), [suite reference](manifests/suites/2026-12-09-spark-ds41f-1209-tp4/)). `tp3-triangle`'s current qualified reference is **spark-ds41f-1209** ([suite reference](manifests/suites/2026-12-09-spark-ds41f-1209-tp3/)); qualifying `spark-ds41f-1214`'s image on the triangle at its 6,144-token prefill budget is queued once the three-node triangle is cabled (#668).
 <!-- END GENERATED: next-release-status -->
 
 Open after `1120`:
@@ -314,7 +314,7 @@ After the two profiler fixes, prioritize the [eight-session replay](#mixed-prefi
 ## Current reference
 
 <!-- BEGIN GENERATED: current-reference -->
-Active baseline manifest: [`manifests/baselines/2026-12-09-spark-ds41f-1209.json`](manifests/baselines/2026-12-09-spark-ds41f-1209.json) (`spark-ds41f-1209`). Releases are judged by the release, single-stream and sampled suites, measured with Sonar (`docs/release-benchmark.md`, `scripts/sonar_table.py`). Current benchmark references are [`manifests/suites/2026-12-09-spark-ds41f-1209-tp4`](manifests/suites/2026-12-09-spark-ds41f-1209-tp4/) for `tp4-ring` and [`manifests/suites/2026-12-09-spark-ds41f-1209-tp3`](manifests/suites/2026-12-09-spark-ds41f-1209-tp3/) for `tp3-triangle`:
+Active baseline manifest: [`manifests/baselines/2026-12-14-spark-ds41f-1214.json`](manifests/baselines/2026-12-14-spark-ds41f-1214.json) (`spark-ds41f-1214`). Releases are judged by the release, single-stream and sampled suites, measured with Sonar (`docs/release-benchmark.md`, `scripts/sonar_table.py`). Current benchmark references are [`manifests/suites/2026-12-09-spark-ds41f-1209-tp4`](manifests/suites/2026-12-09-spark-ds41f-1209-tp4/) for `tp4-ring` and [`manifests/suites/2026-12-09-spark-ds41f-1209-tp3`](manifests/suites/2026-12-09-spark-ds41f-1209-tp3/) for `tp3-triangle`:
 
 | Measure | `tp4-ring` (`spark-ds41f-1209`, 1M, 32 seqs, 16K batch) | `tp3-triangle` (`spark-ds41f-1209`, 1M, 16 seqs, 6K batch) |
 | --- | ---: | ---: |

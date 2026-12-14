@@ -78,7 +78,7 @@ Each node needs:
 | --- | --- | --- | --- | --- |
 | [Host recovery policy](#host-recovery-policy) (watchdog, SSH/Tailscale protection, text console) | recommended | recommended | `scripts/host-recovery check`, `doctor --live` | [remove the drop-ins](#revert-the-host-baseline) |
 | [Headless boot](#headless-boot-the-trade-off) (no desktop, idle services off) | required by `doctor --live` | same | `doctor --live` | `sudo systemctl set-default graphical.target`, re-enable the services |
-| [Kernel mode setting](#kernel-mode-setting) (`nvidia-drm modeset=Y`) | required (TP3); recommended (TP4) | required (TP3); recommended (TP4) | `doctor --live` | reinstall `nvidia-drm-options-modeset0` |
+| [Kernel mode setting](#kernel-mode-setting) (`nvidia-drm modeset=Y`) | required only for a legacy pre-1120 profile; recommended otherwise | same | `doctor --live` | reinstall `nvidia-drm-options-modeset0` |
 | [`vm.watermark_boost_factor=0`](#memory-accounting) | recommended | recommended | — | delete the sysctl file |
 | [NVMe interrupt coalescing off](#nvme-interrupt-coalescing) | optional | optional | `doctor --live` (warn) | unmask the service |
 | [NVMe sleeps only when idle](#nvme-power-states-apst) (APST timeouts 2 s / 60 s) | recommended | recommended | `doctor --live` (warn) | delete the modprobe file |
@@ -476,10 +476,11 @@ launch preflight check both.
 The index can move. The kernel files a re-added address in the next free slot,
 and a slot that running RDMA resources still reference is not free: when a node
 reboots under its neighbours' ranks, their ports facing it come back with the GID
-at index 4 and index 3 empty. NCCL with `NCCL_IB_GID_INDEX` unset and sparknet
-0.5.0 find the GID by address (sparknet in each HCA's cable subnet, which
-`roce_subnets` gives it), so a configuration that pins no slot starts again as
-it is. A configuration that pins one needs the slot back: stop the cluster, then
+at index 4 and index 3 empty. NCCL with `NCCL_IB_GID_INDEX` unset, and sparknet
+0.5.0 and later, find the GID by address (sparknet in each HCA's cable
+subnet, which `roce_subnets` gives it), so a configuration that pins no slot
+starts again as it is. A configuration that pins one needs the slot back:
+stop the cluster, then
 `sudo nmcli connection up <connection>` for each moved port.
 
 Revert: remove (or restore) the netplan file and `sudo netplan apply`.
@@ -650,12 +651,12 @@ the branch can drop it.
 ## 5. Model
 
 Every node needs the pinned revision of the recipe's model,
-DeepSeek-V4.1-Flash-1017 (476 GiB), in the Hugging Face cache the profile
+DeepSeek-V4.1-Flash-1214 (476 GiB), in the Hugging Face cache the profile
 mounts. Download it once, on one node:
 
 ```sh
-hf download deepseek-ai/DeepSeek-V4.1-Flash-1017 \
-  --revision 1bae0e1088993b9b82de08f59de5be5a34e42170
+hf download deepseek-ai/DeepSeek-V4.1-Flash-1214 \
+  --revision 8108c1f477ea07125394e8be834696f6f9b13cfe
 ```
 
 Then copy it from that node to each of the others over the cluster's internal
@@ -666,9 +667,11 @@ skips this:
 ```sh
 rsync -a --mkpath --info=progress2 \
   ~/.cache/huggingface/hub/blobs \
-  ~/.cache/huggingface/hub/models--deepseek-ai--DeepSeek-V4.1-Flash-1017 \
+  ~/.cache/huggingface/hub/models--deepseek-ai--DeepSeek-V4.1-Flash-1214 \
   <peer-address>:.cache/huggingface/hub/
 ```
+
+(Or use `bin/spark doctor --download` to fetch and verify the pinned snapshot directly.)
 
 `bin/spark doctor --live` and `cluster start` check the snapshot on every node:
 that the pinned revision is there, with its `config.json` and every weight shard
@@ -676,27 +679,27 @@ its index lists, and no link to a file the cache lacks. The check reads names an
 sizes and hashes nothing, so a download cut short or an earlier revision shows
 here, with the `hf download` command, rather than at the first start.
 
-The profile (`models.v41-flash-1017` in [config/cluster.json](../config/cluster.json))
+The profile (`models.v41-flash-1214` in [config/cluster.json](../config/cluster.json))
 mounts the whole hub cache, because recent `hf` versions link a repository's blobs
 into a shared store under `hub/blobs`. That is why the copy above takes both
-`hub/blobs` and the repository's folder. The original checkpoint
-(`deepseek-ai/DeepSeek-V4.1-Flash`, revision
-`dba1be0a40aa45a94ad051997016db3960a90277`) still serves with `"model": "v41-flash"`;
-its config, tokenizer and tensor layout are the same, and every weight shard differs.
+`hub/blobs` and the repository's folder. Earlier checkpoints
+(`v41-flash-1017` at `1bae0e1088993b9b82de08f59de5be5a34e42170`, or `v41-flash` at
+`dba1be0a40aa45a94ad051997016db3960a90277`) remain listed in `config/cluster.json`.
 
 ### GLP steering file
 
 A profile with a `glp` block also serves a steered variant of the model under a second
 name, `deepseek-v4.1-flash-weightless` (the
 [GLP dual-serving candidate](../experiments/2026-10-28-glp-dual-serving/README.md)).
-The block names the GLP file it steers with: a Hugging Face `repo`, its pinned
-`revision`, the `file` and its `sha256`. The recipe renders the second served name, vLLM's
-`WEIGHTLESS_STEER_PATH` and `WEIGHTLESS_STEER_MODEL`, and a read-only mount of the file
-from the node's hub cache; a profile does not set those itself. The file is optional: when
-a node lacks it, `cluster start` warns, leaves the block out on every rank and serves
-`deepseek-v4.1-flash` alone. To serve the steered name too (`GLP-27` Spec v3, 27 layers
-`L11–37`, served at `alpha=2.0` with `temperature=0.3, top_p=0.95` defaults), every node
-needs the file (544 KiB) from its public
+The `spark-ds41f-1214` default recipe omits `glp` until a `1214` GLP vector is published
+and qualified (do not steer `1214` with a `1017` vector). When `glp` is configured on a
+compatible checkpoint (such as `releases/spark-ds41f-1209/cluster.json`), the block names
+a Hugging Face `repo`, its pinned `revision`, the `file` and its `sha256`, and the recipe
+renders the second served name, vLLM's `WEIGHTLESS_STEER_PATH` and `WEIGHTLESS_STEER_MODEL`,
+and a read-only mount of the file from the node's hub cache; a profile does not set those
+itself. The file is optional: when a node lacks it, `cluster start` warns, leaves the block
+out on every rank and serves `deepseek-v4.1-flash` alone. For `1017` (`spark-ds41f-1209`),
+every node needs the `GLP-27` file (544 KiB) from its public
 [repository page](https://huggingface.co/msuiche/DeepSeek-V4.1-Flash-1017-abliterated-cyber-GLP-27-L11-37-a3.5):
 
 ```sh
@@ -722,14 +725,14 @@ bin/spark --cluster-config config/cluster.json build image --apply
 ```
 
 `build prepare` fetches the pinned canonical `vllm-project/vllm`, `NCCL`,
-`TileLang` (with its submodules), `TileKernels` and `sparknet` sources, stages
+`TileLang` (with its submodules) and `sparknet` sources, stages
 the in-repository `packages/spark_ds41` runtime package, applies each patch
 series, and checks every result against the recorded trees over the official
-ARM64 `cu135-nightly` base image digest (CUDA `13.5.37`, Python `3.14.10`,
+ARM64 `cu135-nightly` base image digest (CUDA `13.5.79`, Python `3.14.10`,
 PyTorch `2.16`). `build image --apply` refuses to run next to a
 live service, sizes its compile jobs to available memory, never overwrites
 an existing tag, and runs a GPU import smoke test. The first build takes
-longer because it builds TileLang and TileKernels. More detail is in
+longer because it builds TileLang. More detail is in
 [docker/README.md](../docker/README.md).
 
 `cluster sync` (step 7) copies the image to the other nodes in your node map and checks that
@@ -839,31 +842,32 @@ section.
 
 ## 9. Upgrading an existing site
 
-To upgrade an existing deployment (for example `spark-ds41f-1126` or `spark-ds41f-1120`) to
-`spark-ds41f-1209`:
+To upgrade an existing deployment (for example `spark-ds41f-1209` or `spark-ds41f-1126`) to
+`spark-ds41f-1214`:
 
 1. **Stop the running release** using the frozen recipe it started from (for example
-   `releases/spark-ds41f-1126/cluster.json`), then pull `main` (or check out tag
-   `spark-ds41f-1209`) on the head node:
+   `releases/spark-ds41f-1209/cluster.json`), then pull `main` (or check out tag
+   `spark-ds41f-1214`) on the head node:
 
    ```sh
-   bin/spark --cluster-config releases/spark-ds41f-1126/cluster.json cluster stop --apply
+   bin/spark --cluster-config releases/spark-ds41f-1209/cluster.json cluster stop --apply
    git fetch --tags origin
    git pull --ff-only origin main
    ```
 
-2. **Update git-ignored node maps (`roce_gid_index` removed).** `spark-ds41f-1209` selects each
-   HCA's IPv4 RoCEv2 GID by cable subnet address (`roce_subnets`) rather than pinning
-   `NCCL_IB_GID_INDEX=3`, so a port whose GID shifted slots across a reboot still connects. If
-   your site's `config/nodes.json` or `config/nodes-*.local.json` still carries
-   `"roce_gid_index": 3` from an earlier release, delete `"roce_gid_index"` from every node
-   entry (keeping `roce_subnets`, which `sparknet topology discover` and
-   `scripts/sync_node_map.py` already write). Verify with `bin/spark doctor` (`configuration OK`).
-3. **Optional GLP steering vector (`<= 1120` upgrades).** Sites upgrading from `spark-ds41f-1120`
-   or earlier that serve `deepseek-v4.1-flash-weightless` should download the public
-   `GLP-27-L11-37-a3.5` vector ([stage 5](#glp-steering-file)) on every node; `1126` sites
-   already have it.
-4. **Build, sync, and start `spark-ds41f:1209`:**
+2. **Download `DeepSeek-V4.1-Flash-1214` (`8108c1f4`)** onto every node (or download on one
+   node and copy `models--deepseek-ai--DeepSeek-V4.1-Flash-1214` plus `hub/blobs` to the
+   others):
+
+   ```sh
+   bin/spark doctor --download
+   ```
+
+   If your site upgrades from `spark-ds41f-1126` or earlier and its git-ignored
+   `config/nodes.json` or `config/nodes-*.local.json` still carries `"roce_gid_index": 3`,
+   delete `"roce_gid_index"` from every node entry (keeping `roce_subnets`). Verify with
+   `bin/spark doctor` (`configuration OK`).
+3. **Build, sync, and start `spark-ds41f:1214`:**
 
    ```sh
    bin/spark build prepare
@@ -874,14 +878,22 @@ To upgrade an existing deployment (for example `spark-ds41f-1126` or `spark-ds41
    bin/spark --cluster-config config/cluster.json doctor --live
    ```
 
-   `TileLang` (`0.1.16+snapshot...`) and `vLLM` (Python `3.14` / canonical `vllm`) namespace their
-   JIT cache entries automatically, and `tp1`/`tp2-*` spot-verify `cache/ds41_expert_slots` on
-   startup, so clearing caches before starting is not required. To reclaim disk space from older
-   builds' JIT caches while the engine is stopped, run
-   `bin/spark --cluster-config config/cluster.json cache clear --apply` (the first boot after a
-   clear recompiles the kernels).
+   On first boot with `1214`, `spark_ds41` fingerprints each Engram shard and automatically
+   repacks `cache/ds41_engram/engram-layer{1,14}-tp*-rank*-<digest>.packed` for `1214`,
+   removing legacy untagged or prior-checkpoint `.packed` files for that layer/rank so `1017`
+   Engram tables are never reused (`#1407`). `tp1`/`tp2-*` expert-slot packs also key on the
+   checkpoint revision and rebuild automatically. `TileLang` and `vLLM` namespace their JIT
+   cache entries automatically; to reclaim disk space from older builds' JIT caches while the
+   engine is stopped, run `bin/spark --cluster-config config/cluster.json cache clear --apply`
+   (the first boot after a clear recompiles the kernels).
 
 ## When something fails
+
+Keep the first error and the lines beginning with `spark report ` on
+stderr. Include those report lines, what you expected, what happened,
+and how often it happens. Redact the first error before sharing it.
+See [reporting a failure](model-watch.md#reporting-a-failure) for API
+incidents, stopped ranks and private logs.
 
 - [doctor.md](doctor.md) lists every check, what a failure means and its fix.
 - [recovery.md](recovery.md) covers host incidents: a node that stops

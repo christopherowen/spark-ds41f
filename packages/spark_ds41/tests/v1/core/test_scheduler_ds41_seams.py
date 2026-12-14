@@ -18,11 +18,14 @@ from vllm.v1.request import RequestStatus
 
 
 def create_scheduler(*args, **kwargs):
-    if "model" not in kwargs and "long_prefill_token_threshold" not in kwargs:
-        kwargs["long_prefill_token_threshold"] = kwargs.get(
-            "max_num_batched_tokens", 8192
-        )
-    return _raw_create_scheduler(*args, **kwargs)
+    default_model = "model" not in kwargs
+    if default_model and "long_prefill_token_threshold" not in kwargs:
+        budget = kwargs.get("max_num_batched_tokens", 8192)
+        kwargs["long_prefill_token_threshold"] = max(64, (budget // 2) & ~63)
+    scheduler = _raw_create_scheduler(*args, **kwargs)
+    if default_model:
+        scheduler.sink_rejection = False
+    return scheduler
 
 
 class _RecordingGrammar:

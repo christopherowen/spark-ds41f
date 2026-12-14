@@ -41,7 +41,7 @@ import tilelang  # noqa: E402
 import tilelang.language as T  # noqa: E402
 from vllm.triton_utils import tl  # noqa: E402
 from spark_ds41.sampling import tilelang_sampling as tls  # noqa: E402
-from spark_ds41.sampling.gumbel import spec_step_seed, tl_rand32  # noqa: E402
+from tests._triton_refs import spec_step_seed, tl_rand32  # noqa: E402
 from vllm.v1.worker.gpu.spec_decode import rejection_sampler_utils as rs  # noqa: E402
 from spark_ds41.sampling import tilelang_rejection as tlr  # noqa: E402
 from tests.v1.spec_decode import _rejection_triton_ref as rtr  # noqa: E402

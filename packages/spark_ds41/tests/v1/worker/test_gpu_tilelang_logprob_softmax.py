@@ -191,9 +191,11 @@ def _ids(values: torch.Tensor, topk: int, seed: int) -> torch.Tensor:
 
 def _triton(logits: torch.Tensor, ids: torch.Tensor) -> torch.Tensor:
     """Today's arithmetic."""
+    from tests._triton_refs import _topk_log_softmax_kernel
+
     rows, vocab = logits.shape
     out = torch.full((rows, ids.shape[1]), SENTINEL, device=DEVICE)
-    logprob._topk_log_softmax_kernel[(rows,)](
+    _topk_log_softmax_kernel[(rows,)](
         out,
         logits,
         logits.stride(0),
@@ -446,10 +448,7 @@ def test_compute_token_logprobs_launches_tilelang(dtype, monkeypatch):
         calls.append(args)
         launch(*args)
 
-    # A launch of the Triton kernel would fail. Patch the dictionary so
-    # teardown removes the poison without resolving and retaining a lazy ref.
     with monkeypatch.context() as patch:
-        patch.setitem(logprob.__dict__, "_topk_log_softmax_kernel", None)
         patch.setattr(tilelang_logprob, "topk_log_softmax", spy)
         _assert_same(logprob.compute_token_logprobs(logits, ids), expected, "logprobs")
         # int32 ids are consumed directly, with the same scores.
@@ -463,8 +462,7 @@ def test_compute_token_logprobs_launches_tilelang(dtype, monkeypatch):
         none = logprob.compute_token_logprobs(logits[:0], ids[:0])
         assert none.shape == (0, 21)
 
-    # The routing probe must leave the normal lazy-reference contract intact.
-    assert "_topk_log_softmax_kernel" not in logprob.__dict__
+    assert not hasattr(logprob, "_topk_log_softmax_kernel")
 
 
 @pytest.mark.parametrize("num_logprobs", [0, 5, 20])

@@ -111,7 +111,7 @@ def test_the_worker_sends_the_reply_once_the_event_completes():
     worker.enqueue_output(StepReachedLayer(event))
     assert event.synchronized == 1
     worker.worker_response_mq.enqueue.assert_called_once_with(
-        (WorkerProc.ResponseStatus.SUCCESS, None)
+        (0, WorkerProc.ResponseStatus.SUCCESS, None)
     )
 
 

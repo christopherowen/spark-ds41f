@@ -404,9 +404,11 @@ def test_greedy_verification_only_without_logprobs(neighbour, greedy):
 
 
 def test_tilelang_worker_modules_hold_no_live_triton_reference_kernels():
-    """Spark's GB10 runtime worker, sampling, and spec-decode modules must not
-    import Triton or keep live @triton.jit kernels."""
+    """Spark's GB10 runtime package must not import Triton or ship @triton.jit
+    reference kernels anywhere under spark_ds41."""
     import importlib
+    from pathlib import Path
+    import spark_ds41
 
     triton_free_modules = (
         "spark_ds41.worker.mixin",
@@ -432,3 +434,10 @@ def test_tilelang_worker_modules_hold_no_live_triton_reference_kernels():
         assert "tl" not in mod.__dict__, mod_name
         assert "cutlass" not in mod.__dict__, mod_name
         assert "cute" not in mod.__dict__, mod_name
+
+    pkg_root = Path(spark_ds41.__file__).resolve().parent
+    for py_file in sorted(pkg_root.rglob("*.py")):
+        src = py_file.read_text()
+        assert "@triton.jit" not in src, str(py_file)
+        assert "from vllm.triton_utils" not in src, str(py_file)
+        assert "import triton" not in src, str(py_file)

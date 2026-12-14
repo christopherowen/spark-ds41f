@@ -26,14 +26,14 @@ if not (
     pytest.skip("TileLang V4.1 kernels target SM120/SM121", allow_module_level=True)
 
 pytest.importorskip("tilelang")
-pytest.importorskip("tile_kernels")
 
 from tests.kernels.attention.test_deepseek_v41_tilelang import (  # noqa: E402
     _pack_swa,
     _paged,
 )
 from tests.kernels.deepseek_v41_contracts import rope_table  # noqa: E402
-from spark_ds41.model.ced import CED_WINDOW, CEDState  # noqa: E402
+from spark_ds41.model import ced  # noqa: E402
+from spark_ds41.model.ced import CEDState  # noqa: E402
 from spark_ds41.tilelang import ced as ced_kernels  # noqa: E402
 from spark_ds41.tilelang import metadata as tl_metadata  # noqa: E402
 from spark_ds41.tilelang.sparse_mla import (  # noqa: E402
@@ -46,7 +46,15 @@ PAGE = 64
 HEADS = 16
 LAYERS = 3
 RECORD = 528
-RECOVERY_ROWS = LAYERS * (CED_WINDOW - 1) + 1
+ATTENTION_WINDOW = 128
+REPLAY_TOKENS = 128
+RECOVERY_ROWS = LAYERS * (ATTENTION_WINDOW - 1) + 1
+
+
+@pytest.fixture(autouse=True)
+def short_replay(monkeypatch):
+    # These synthetic recovery cases deliberately start with a short replay.
+    monkeypatch.setattr(ced, "PROMPT_REPLAY", ced.PromptReplay(REPLAY_TOKENS))
 
 
 @dataclass
@@ -139,7 +147,7 @@ def finite_cone_stager(prefix, original_prompt_end, prefill_end, horizon):
     This deliberately does not change production policy or fake prompt lengths
     passed to the real request-admission hook.
     """
-    floor = max(0, original_prompt_end - CED_WINDOW, prefill_end - horizon)
+    floor = max(0, original_prompt_end - REPLAY_TOKENS, prefill_end - horizon)
     assert prefix <= floor
     state = CEDState(4, 8192, (128, 256, 384, 512, 8192), DEVICE)
 
@@ -186,10 +194,10 @@ def decoder_stack(
         torch.full(((pages + 1) * PAGE, RECORD), 0xFF, dtype=torch.uint8, device=DEVICE)
         for _ in range(LAYERS)
     ]
-    tail_start = prompt_end - CED_WINDOW
+    tail_start = prompt_end - ATTENTION_WINDOW
     inputs = (
         [
-            torch.full((CED_WINDOW, HEAD_DIM), float("nan"), device=DEVICE)
+            torch.full((ATTENTION_WINDOW, HEAD_DIM), float("nan"), device=DEVICE)
             for _ in range(LAYERS)
         ]
         if capture_state
@@ -198,7 +206,7 @@ def decoder_stack(
     assert query_mode in ("self", "edge_marker")
     rope = rope_table(prompt_end + 1)
     plan = SparseMlaV41Plan(
-        HEADS, CED_WINDOW, 0, 128, swa_page_size=PAGE,
+        HEADS, ATTENTION_WINDOW, 0, 128, swa_page_size=PAGE,
         max_rows=512, decode_max_rows=256, split_max_rows=512,
     )  # fmt: skip
     outputs = {}
@@ -219,13 +227,13 @@ def decoder_stack(
                 (step + 1).int(),
             )[0]
         n = positions.numel()
-        swa = torch.empty((n, CED_WINDOW), dtype=torch.int32, device=DEVICE)
+        swa = torch.empty((n, ATTENTION_WINDOW), dtype=torch.int32, device=DEVICE)
         lengths = torch.empty(n, dtype=torch.int32, device=DEVICE)
         top = torch.empty_like(lengths)
         tl_metadata.chunk(
             positions, torch.zeros(n, dtype=torch.int32, device=DEVICE), table, swa,
             lengths, top, (positions + 1).int(), state.starts, state.request_positions,
-            0, n, page=PAGE, window=CED_WINDOW, draft=False,
+            0, n, page=PAGE, window=ATTENTION_WINDOW, draft=False,
             replay_start=state.replay_start,
         )  # fmt: skip
         x = encoder[positions]
@@ -277,7 +285,7 @@ def test_chunkings_give_the_same_decoder_rows(final_rows):
     chunking's rows from the floor (the prompt end less the window) on are the single
     chunk's, bit for bit, and finite."""
     prompt_end = 1024 + final_rows
-    floor = prompt_end - CED_WINDOW
+    floor = prompt_end - REPLAY_TOKENS
     whole = decoder_stack(prompt_end, [(0, prompt_end)], model_state_stager(0))
     reference = replayed(whole, floor, prompt_end)
     assert torch.isfinite(reference).all()
@@ -326,7 +334,7 @@ def test_preempted_decode_rebuilds_original_decoder_history(
     # Last legal 256-token encoder hit before the ORIGINAL prompt replay floor.
     # This deliberately provides enough encoder history to reconstruct the exact
     # continuation; changing only the cache-hit cap cannot make this test pass.
-    hit = (original_end - CED_WINDOW) // 256 * 256
+    hit = (original_end - REPLAY_TOKENS) // 256 * 256
     resumed = decoder_stack(
         total,
         aligned_chunks(resumed_chunk, hit, total),
@@ -406,7 +414,7 @@ def test_finite_cone_reconstructs_final_live_state(
     original_end, total, encoder, expected = finite_cone_reference(
         generated_rows, query_mode
     )
-    original_hit = (original_end - CED_WINDOW) // 256 * 256
+    original_hit = (original_end - REPLAY_TOKENS) // 256 * 256
     full_recovery = decoder_stack(
         total,
         aligned_chunks(resumed_chunk, original_hit, total),
@@ -419,7 +427,7 @@ def test_finite_cone_reconstructs_final_live_state(
     )
     assert_same_final_state(full_recovery, expected, total)
 
-    floor = max(original_end - CED_WINDOW, total - RECOVERY_ROWS)
+    floor = max(original_end - REPLAY_TOKENS, total - RECOVERY_ROWS)
     hit = floor // 256 * 256
     bounded = decoder_stack(
         total,
@@ -442,7 +450,7 @@ def test_shorter_recovery_loses_outermost_dependency(
     original_end, total, encoder, expected = finite_cone_reference(
         generated_rows, "edge_marker"
     )
-    floor = max(original_end - CED_WINDOW, total - horizon)
+    floor = max(original_end - REPLAY_TOKENS, total - horizon)
     hit = floor // 256 * 256
     actual = decoder_stack(
         total,

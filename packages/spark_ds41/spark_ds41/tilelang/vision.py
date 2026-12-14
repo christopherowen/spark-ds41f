@@ -64,7 +64,7 @@ the compiler cannot contract or reorder it:
   through shared memory into one warp's lanes 0-7 (zeros elsewhere) and the same
   butterfly; ``rsqrt(sum / width + eps)`` (``rsqrtf``); each output
   ``bf16((x * inverse) * (0 + weight))``.
-  TileKernels' RMSNorm (``tilelang/norm.py``) sums in another order (128 threads,
+  The RMSNorm of ``tilelang/norm.py`` sums in another order (128 threads,
   even/odd accumulators over 16-byte vectors), so it is not used here. Without
   ``add`` the kernel normalizes its input (the first block's first norm).
 - ``spatial_merge``: the aligner's channel-major ``unfold`` of each

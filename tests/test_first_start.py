@@ -78,8 +78,8 @@ class ModelSnapshotTests(unittest.TestCase):
     def test_a_missing_snapshot_names_the_download(self):
         (problem,) = self.problems({"missing": "x"})
         self.assertIn("dgx2: the model snapshot is missing: /home/u/.cache/huggingface/hub/", problem)
-        self.assertIn("hf download deepseek-ai/DeepSeek-V4.1-Flash-1017 --revision "
-                      "1bae0e1088993b9b82de08f59de5be5a34e42170", problem)
+        self.assertIn("hf download deepseek-ai/DeepSeek-V4.1-Flash-1214 --revision "
+                      "8108c1f477ea07125394e8be834696f6f9b13cfe", problem)
 
     def test_an_interrupted_download_is_named(self):
         problems = self.problems({"config": True, "shards": 3, "dangling": ["a", "b", "c", "d", "e"],
@@ -222,7 +222,7 @@ class SteeredEngineTests(unittest.TestCase):
         self.assertFalse(self.steered({"dgx1": stopped, "dgx2": "true not-json\n"}))
 
     def test_the_warning_says_the_engine_is_sound_and_what_the_next_start_serves(self):
-        cluster = spark.read_cluster("config/cluster.json", "tp4-ring")
+        cluster = spark.read_cluster("releases/spark-ds41f-1209/cluster.json", "tp4-ring")
         warning = spark.steered_without_file(cluster, "/home/u/hub/vector.gguf", ["dgx3"])
         self.assertIsInstance(warning, spark.Warn)
         self.assertIn("no longer on dgx3 (/home/u/hub/vector.gguf)", warning)
@@ -270,11 +270,11 @@ class MissingVectorLiveTests(unittest.TestCase):
              "fbdev_problems", "drm_card_problems", "drm_master_problems", "console_mode_problems",
              "splash_problems", "idle_service_warnings", "nvme_coalescing_warnings", "nvme_apst_warnings",
              "wireless_warnings", "lldpd_warnings", "fan_control_problems", "roce_gid_findings",
-             "node_model_problems", "node_drafter_problems", "clock_latch_problems",
+             "node_model_problems", "clock_latch_problems",
              "memory_block_warnings", "running_image_problems", "cpuset_problems")
 
     def setUp(self):
-        self.profile = spark.read_cluster("config/cluster.json", "tp4-ring")
+        self.profile = spark.read_cluster("releases/spark-ds41f-1209/cluster.json", "tp4-ring")
         self.profile["host"]["home"] = "/home/u"
         self.nodes = spark.read_json("config/examples/nodes-ring4.json")
         self.stock = spark.cluster_recipe.without_glp(self.profile)

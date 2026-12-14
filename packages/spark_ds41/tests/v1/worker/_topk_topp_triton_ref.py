@@ -16,8 +16,13 @@ import torch
 from vllm.model_executor.warmup.jit_warmup import (
     WarmupChoices,
     WarmupIntRange,
-    _when,
 )
+
+try:
+    from vllm.model_executor.warmup.jit_warmup import _when
+except ImportError:
+    def _when(_cond: Any) -> None:
+        return None
 from vllm.model_executor.warmup.jit_warmup_triton_helper import (
     DispatchSpec,
     TritonWarmupTensor,

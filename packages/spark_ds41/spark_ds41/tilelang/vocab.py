@@ -781,6 +781,45 @@ def _decode(low, code, base_minus_one):
 
 
 
+_SINGLE_TILE_EVICT_MIN_ELEMS = 16 * 1024 * 1024
+
+_EVICT_FIRST_16B_HEADER = r"""
+#ifndef VLLM_DS41_CP_ASYNC_EVICT_FIRST_H_
+#define VLLM_DS41_CP_ASYNC_EVICT_FIRST_H_
+namespace tl {
+template <int N_BYTES>
+__device__ __forceinline__ void dsv41_cp_async_evict_first(
+    void const* const smem_addr,
+    void const* global_ptr) {
+  if constexpr (N_BYTES == 16) {
+    unsigned int addr = smem_ptr_to_uint(smem_addr);
+    asm volatile(
+        "{\n"
+        "  .reg .b64 p;\n"
+        "  createpolicy.fractional.L2::evict_first.b64 p, 1.0;\n"
+#if TL_ENABLE_L2_PREFETCH
+        "  cp.async.cg.shared.global.L2::cache_hint.L2::128B [%0], [%1], 16, p;\n"
+#else
+        "  cp.async.cg.shared.global.L2::cache_hint [%0], [%1], 16, p;\n"
+#endif
+        "}\n"
+        :: "r"(addr), "l"(global_ptr));
+  } else {
+    cp_async_gs<N_BYTES>(smem_addr, global_ptr);
+  }
+}
+
+template <int N_BYTES>
+__device__ __forceinline__ void dsv41_cp_async_evict_first(
+    bfloat16_t const* const smem_addr,
+    bfloat16_t const* global_ptr) {
+  cp_async_gs<N_BYTES>(smem_addr, global_ptr);
+}
+}  // namespace tl
+#define cp_async_gs dsv41_cp_async_evict_first
+#endif
+"""
+
 _GREEDY_HEADER = r"""
 #include <math_constants.h>
 
@@ -2027,7 +2066,7 @@ __device__ __forceinline__ void vllm_vocab_row_thresholds(
   }
 }
 
-template <int GRID_BLOCKS, int THREADS, int BN>
+template <int GRID_BLOCKS, int THREADS, int BN, int MAX_ROWS>
 __device__ __forceinline__ void vllm_vocab_compact_tiles(
     const float* __restrict__ row_thresh,
     const float* __restrict__ tile_max_u,
@@ -2036,10 +2075,16 @@ __device__ __forceinline__ void vllm_vocab_compact_tiles(
     int* __restrict__ active_count,
     float* __restrict__ T_smem,
     int M, int N, int vocab, int num_tiles, int block_idx, int tx) {
-  for (int m = tx; m < M; m += THREADS) {
-    T_smem[m] = row_thresh[m];
+  // M counts all verification rows, including drafts. The shared cache
+  // is optional. Every thread in the block takes the same branch.
+  const float* thresholds = row_thresh;
+  if (M <= MAX_ROWS) {
+    for (int m = tx; m < M; m += THREADS) {
+      T_smem[m] = row_thresh[m];
+    }
+    __syncthreads();
+    thresholds = T_smem;
   }
-  __syncthreads();
 
   constexpr int WARPS_PER_BLOCK = THREADS >> 5;
   constexpr int TOTAL_WARPS = GRID_BLOCKS * WARPS_PER_BLOCK;
@@ -2050,7 +2095,7 @@ __device__ __forceinline__ void vllm_vocab_compact_tiles(
     bool tile_alive = false;
     for (int m = lane; m < M; m += 32) {
       const float tu = tile_max_u[m * num_tiles + bx];
-      const float tm = T_smem[m];
+      const float tm = thresholds[m];
       if (!(tu < tm)) {
         tile_alive = true;
       }
@@ -2061,7 +2106,7 @@ __device__ __forceinline__ void vllm_vocab_compact_tiles(
       if (lane < BN && col < vocab) {
         for (int m = 0; m < M; ++m) {
           const float u = u_buf[(size_t)m * N + col];
-          const float tm = T_smem[m];
+          const float tm = thresholds[m];
           if (!(u < tm)) {
             col_alive = true;
             break;
@@ -2303,7 +2348,14 @@ def packed_vocab_projection(
         with T.Kernel(
             T.ceildiv(M, block_M), T.ceildiv(N, block_N), threads=threads
         ) as (by, bx):
-            T.import_source(_GREEDY_HEADER)
+            T.import_source(
+                _GREEDY_HEADER
+                + (
+                    _EVICT_FIRST_16B_HEADER
+                    if (block_M == 16 and N * K > _SINGLE_TILE_EVICT_MIN_ELEMS)
+                    else ""
+                )
+            )
             A_shared = T.alloc_shared((block_M, STEP), T.bfloat16)
             low_shared = T.alloc_shared((block_N, STEP), T.uint8)
             code_shared = T.alloc_shared((block_N, STEP // 2), T.uint8)
@@ -2433,7 +2485,14 @@ def packed_vocab_greedy_partials(
         with T.Kernel(
             T.ceildiv(M, block_M), T.ceildiv(N, block_N), threads=threads
         ) as (by, bx):
-            T.import_source(_GREEDY_HEADER)
+            T.import_source(
+                _GREEDY_HEADER
+                + (
+                    _EVICT_FIRST_16B_HEADER
+                    if (block_M == 16 and N * K > _SINGLE_TILE_EVICT_MIN_ELEMS)
+                    else ""
+                )
+            )
             A_shared = T.alloc_shared((block_M, STEP), T.bfloat16)
             low_shared = T.alloc_shared((block_N, STEP), T.uint8)
             code_shared = T.alloc_shared((block_N, STEP // 2), T.uint8)
@@ -2836,7 +2895,14 @@ def packed_vocab_markov_screen_partials(
             T.ceildiv(N, block_N), T.ceildiv(M, block_M), threads=threads
         ) as (bx, by):
             pdl.chain()
-            T.import_source(_GREEDY_HEADER)
+            T.import_source(
+                _GREEDY_HEADER
+                + (
+                    _EVICT_FIRST_16B_HEADER
+                    if (block_M == 16 and N * K > _SINGLE_TILE_EVICT_MIN_ELEMS)
+                    else ""
+                )
+            )
             A_shared = T.alloc_shared((block_M, STEP), T.bfloat16)
             low_shared = T.alloc_shared((block_N, STEP), T.uint8)
             code_shared = T.alloc_shared((block_N, STEP // 2), T.uint8)
@@ -2986,7 +3052,14 @@ def bf16_vocab_markov_screen_partials(
             T.ceildiv(N, block_N), T.ceildiv(M, block_M), threads=threads
         ) as (bx, by):
             pdl.chain()
-            T.import_source(_GREEDY_HEADER)
+            T.import_source(
+                _GREEDY_HEADER
+                + (
+                    _EVICT_FIRST_16B_HEADER
+                    if (block_M == 16 and N * K > _SINGLE_TILE_EVICT_MIN_ELEMS)
+                    else ""
+                )
+            )
             A_shared = T.alloc_shared((block_M, block_K), T.bfloat16)
             B_shared = T.alloc_shared((block_N, block_K), T.bfloat16)
             smem_v = T.alloc_shared((block_M * warps_n,), T.float32)
@@ -3465,7 +3538,14 @@ def screen_vocab_greedy_partials(
             T.ceildiv(N, block_N), T.ceildiv(M, block_M), threads=threads
         ) as (bx, by):
             pdl.chain()
-            T.import_source(_GREEDY_HEADER)
+            T.import_source(
+                _GREEDY_HEADER
+                + (
+                    _EVICT_FIRST_16B_HEADER
+                    if (block_M == 16 and N * K > _SINGLE_TILE_EVICT_MIN_ELEMS)
+                    else ""
+                )
+            )
             A_shared = T.alloc_shared((block_M, STEP), T.bfloat16)
             q_shared = T.alloc_shared((block_N, STEP), T.uint8)
             B_shared = T.alloc_shared((block_N, STEP), T.bfloat16)
@@ -3703,7 +3783,7 @@ def compact_tiles_kernel(
             tx = T.get_thread_binding()
             T.call_extern(
                 "handle",
-                f"vllm_vocab_compact_tiles<{grid_blocks}, {threads}, {block_N}>",
+                f"vllm_vocab_compact_tiles<{grid_blocks}, {threads}, {block_N}, {max_rows}>",
                 T.address_of(row_thresh[0]),
                 T.address_of(tile_max_u[0, 0]),
                 T.address_of(u_buf[0, 0]),

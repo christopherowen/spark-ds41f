@@ -8,6 +8,7 @@ from typing import Any, cast
 
 import torch
 
+from spark_ds41.cluster_features import get_dead_rows_tau
 from spark_ds41.sampling import tilelang_inputs, tilelang_sampling, tilelang_token_counts
 from vllm import envs
 from vllm.config import VllmConfig, get_layers_from_vllm_config
@@ -26,8 +27,8 @@ def iter_layer_specs(kv_cache_spec: Any) -> Collection[KVCacheSpec]:
     return (kv_cache_spec,)
 
 
-def dead_rows_enabled() -> bool:
-    return float(getattr(envs, "SPARK_DS41F_DSPARK_DEAD_ROWS_TAU", 0.0) or 0.0) > 0.0
+def dead_rows_enabled(vllm_config: Any = None) -> bool:
+    return get_dead_rows_tau(vllm_config) > 0.0
 
 
 def declare_block_table_kernels(*, cp_size: int, cp_interleave: int) -> None:

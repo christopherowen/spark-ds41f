@@ -52,12 +52,20 @@ class LogitBiasState:
 
         # Using any of the above.
         self.use_logit_bias = np.zeros(max_num_reqs, dtype=bool)
+        # Non-min_tokens bias controls requiring full-vocabulary processing
+        # (allowed_token_ids, sparse logit_bias, or structured-output all-masked
+        # stop restoration). Pure min_tokens stop masking can be applied in-place
+        # per TP vocabulary shard before shard-local verification or sampling.
+        self.use_non_min_tokens_bias = np.zeros(max_num_reqs, dtype=bool)
+        self.has_min_tokens_stops = np.zeros(max_num_reqs, dtype=bool)
 
     def add_request(
         self, req_idx: int, prompt_len: int, sampling_params: SamplingParams
     ) -> None:
         # Using any logit bias.
         use_logit_bias = False
+        use_non_min_tokens_bias = False
+        has_min_tokens_stops = False
 
         # Allowed token IDs.
         allowed_token_ids = sampling_params.allowed_token_ids
@@ -71,6 +79,7 @@ class LogitBiasState:
             self.num_allowed_token_ids.np[req_idx] = num_allowed_token_ids
             self.allowed_token_ids.stage_write(req_idx, 0, allowed_token_ids)
             use_logit_bias = True
+            use_non_min_tokens_bias = True
         else:
             self.num_allowed_token_ids.np[req_idx] = 0
 
@@ -87,6 +96,7 @@ class LogitBiasState:
             self.logit_bias_token_ids.stage_write(req_idx, 0, logit_bias.keys())
             self.logit_bias.stage_write(req_idx, 0, logit_bias.values())
             use_logit_bias = True
+            use_non_min_tokens_bias = True
         else:
             self.num_logit_bias.np[req_idx] = 0
 
@@ -104,15 +114,20 @@ class LogitBiasState:
                 )
             self.num_stop_token_ids.np[req_idx] = num_stop_token_ids
             self.stop_token_ids.stage_write(req_idx, 0, stop_token_ids)
-            self.restore_when_all_masked.np[req_idx] = int(
-                sampling_params.structured_outputs is not None
-            )
+            restore_all_masked = int(sampling_params.structured_outputs is not None)
+            self.restore_when_all_masked.np[req_idx] = restore_all_masked
             use_logit_bias = True
+            if restore_all_masked:
+                use_non_min_tokens_bias = True
+            else:
+                has_min_tokens_stops = True
         else:
             self.num_stop_token_ids.np[req_idx] = 0
             self.restore_when_all_masked.np[req_idx] = 0
 
         self.use_logit_bias[req_idx] = use_logit_bias
+        self.use_non_min_tokens_bias[req_idx] = use_non_min_tokens_bias
+        self.has_min_tokens_stops[req_idx] = has_min_tokens_stops
 
     def apply_staged_writes(self) -> None:
         self.num_allowed_token_ids.copy_to_uva()
@@ -154,7 +169,33 @@ class LogitBiasState:
                     self.stop_token_ids.gpu.shape[-1],
                 )
             ),
+            stop_width=next_power_of_2(self.stop_token_ids.gpu.shape[-1]),
         )
+
+    def apply_shard_min_tokens_mask(
+        self,
+        local_logits: torch.Tensor,
+        expanded_idx_mapping: torch.Tensor,
+        idx_mapping_np: np.ndarray,
+        pos: torch.Tensor,
+        vocab_start: int,
+        vocab_cols: int,
+    ) -> bool:
+        """Mask ``min_tokens`` stop-token IDs belonging to ``[vocab_start,
+        vocab_start + vocab_cols)`` to ``-inf`` in place on ``local_logits``."""
+        if not np.any(self.has_min_tokens_stops[idx_mapping_np]):
+            return False
+        tilelang_bias.apply_shard_min_tokens_mask(
+            local_logits,
+            expanded_idx_mapping,
+            pos,
+            self.min_lens.gpu,
+            self.num_stop_token_ids.gpu,
+            self.stop_token_ids.gpu,
+            vocab_start,
+            vocab_cols,
+        )
+        return True
 
     def apply_logit_bias(
         self,
@@ -218,13 +259,3 @@ def apply_logit_bias(
         stop_token_ids,
         check_all_masked_rows,
     )
-
-_TRITON_REFS = frozenset(('_bias_kernel',))
-
-
-def __getattr__(name: str):
-    if name in _TRITON_REFS:
-        from spark_ds41.sampling import _triton_refs
-
-        return getattr(_triton_refs, name)
-    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

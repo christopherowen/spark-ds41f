@@ -3,7 +3,6 @@
 """V4.1 Full/Reindex/Reuse topology: caches, metadata and ownership. The TileLang
 layer (``tilelang/attention.py``) runs the indexer and sparse MLA kernels."""
 
-import os
 from typing import cast
 
 import regex as re
@@ -36,8 +35,7 @@ from vllm.model_executor.layers.linear import (
 from vllm.model_executor.parameter import BlockQuantScaleParameter
 from vllm.model_executor.utils import set_weight_attrs
 from spark_ds41.direct_io.weight_transfer import copy_weight
-from spark_ds41.model import kernels, l2_prefetch, sp_prefill
-from spark_ds41.model.ced import ced_decoder_start
+from spark_ds41.model import ced, kernels, l2_prefetch, sp_prefill
 from spark_ds41.model.compressor import DeepseekCompressor
 from spark_ds41.model.quant_config import Block32FP8LinearMethod
 from spark_ds41.model.sparse_mla import (
@@ -63,7 +61,7 @@ logger = init_logger(__name__)
 
 # Validation only: under a sequence-parallel indexer split, every rank also runs
 # the full-row indexer twice and compares its own rows with the split result.
-_INDEX_SPLIT_CHECK = os.environ.get("SPARK_DS41F_INDEXER_SPLIT_CHECK") == "1"
+_INDEX_SPLIT_CHECK = False
 
 
 def _source(prefix, layer):
@@ -147,16 +145,26 @@ class _Cache(nn.Module, AttentionLayerBase):
             uses_only_written_slots=True,
         )
         if self.kind == "swa":
-            boundary = ced_decoder_start(config.model_config.hf_config)
+            boundary = ced.ced_decoder_start(config.model_config.hf_config)
             layer_id = int(re.search(r"layers\.(\d+)", self.prefix).group(1))
             bounded_replay = self.draft or (
                 boundary is not None and layer_id >= boundary
             )
-            return SlidingWindowManager.layer_config(
-                MLAAttentionSpec(**common),
+            spec = MLAAttentionSpec(**common)
+            if not bounded_replay:
+                return SlidingWindowManager.layer_config(
+                    spec, sliding_window=self.window
+                )
+            from spark_ds41.model.ced_cache import CEDWindowManager
+
+            # The scheduler shares a single prefix limit across decoder and
+            # draft groups. Leave enough prompt for the longest replay.
+            return CEDWindowManager.layer_config(
+                spec,
                 sliding_window=self.window,
                 extra_retained_tokens=int(self.draft),
-                bounded_replay=bounded_replay,
+                bounded_replay=True,
+                replay_tokens=ced.PromptReplay.from_vllm_config(config).prefix_reserve,
             )
         return FullAttentionManager.layer_config(MLAAttentionSpec(**common))
 
@@ -494,7 +502,7 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
             and spec is not None
             and spec.use_dspark()
         )
-        boundary = ced_decoder_start(hf)
+        boundary = ced.ced_decoder_start(hf)
         self.is_ced_decoder = (
             not self.is_draft and boundary is not None and self.layer_id >= boundary
         )
@@ -623,7 +631,7 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
         for linear in (self.fused_wqa_wkv, self.wq_b):
             _native_linear(linear)
         # Q-B reads its input's MXFP8 cast from the input's producer: the front's one
-        # kernel at decode sizes (``_front``), TileKernels' cast otherwise.
+        # kernel at decode sizes (``_front``), the per-token cast otherwise.
         self.wq_b.tilelang_mxfp8_input = True
         self.rotary_emb = build_deepseek_v4_rope(
             hf,

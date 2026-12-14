@@ -604,12 +604,27 @@ def test_an_inactive_step_skips_eager_steer_launches_but_still_checks_shapes(
         module.steer_attn(5, x.float(), rows)
     with pytest.raises(ValueError, match="BF16 streams"):
         module.steer(5, x, residual.float(), post_mix, res_mix, rows)
-    # While a CUDA graph captures, the launch is recorded even if step_active is False.
+    # While a standalone CUDA graph captures, the launch is recorded even if step_active is False.
     monkeypatch.setattr(torch.cuda, "is_current_stream_capturing", lambda: True)
     module.steer_attn(5, x, rows)
     module.steer(5, x, residual, post_mix, res_mix, rows)
     assert len(write_calls) == 1
     assert len(launches) == 1
+
+    # Specialized unsteered CUDA-graph capture (case 0) omits both GLP launches,
+    # while steered capture (case 1) records them.
+    module.capture_enabled = False
+    module.steer_attn(5, x, rows)
+    module.steer(5, x, residual, post_mix, res_mix, rows)
+    assert len(write_calls) == 1
+    assert len(launches) == 1
+
+    module.capture_enabled = True
+    module.steer_attn(5, x, rows)
+    module.steer(5, x, residual, post_mix, res_mix, rows)
+    assert len(write_calls) == 2
+    assert len(launches) == 2
+    module.capture_enabled = None
 
 
 def test_model_state_skips_mark_rows_when_no_steered_request_is_scheduled(monkeypatch):

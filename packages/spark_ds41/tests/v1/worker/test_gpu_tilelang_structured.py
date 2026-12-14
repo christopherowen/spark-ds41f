@@ -10,7 +10,7 @@ if not torch.cuda.is_available():
     pytest.skip("CUDA required", allow_module_level=True)
 
 from spark_ds41.sampling import tilelang_structured
-from spark_ds41.sampling._triton_refs import _apply_grammar_bitmask_kernel
+from tests._triton_refs import _apply_grammar_bitmask_kernel
 
 DEVICE = torch.device("cuda")
 MASK_STRIDE = 8

@@ -23,7 +23,7 @@ from spark_ds41f import config as spark_config  # noqa: E402
 
 class GlpAlphaRecipeAndReaderTest(unittest.TestCase):
     def setUp(self):
-        self.recipe = json.loads((ROOT / "config/cluster.json").read_text(encoding="utf-8"))
+        self.recipe = json.loads((ROOT / "releases/spark-ds41f-1209/cluster.json").read_text(encoding="utf-8"))
 
     def _resolved(self, mutate=None) -> dict:
         candidate = copy.deepcopy(self.recipe)
@@ -109,7 +109,7 @@ class GlpAlphaRecipeAndReaderTest(unittest.TestCase):
 
 class BenchIdentityGlpTest(unittest.TestCase):
     def test_bench_identity_records_glp_config_and_boot_lines(self):
-        cluster = spark_config.read_cluster("config/cluster.json", "tp4-ring")
+        cluster = spark_config.read_cluster("releases/spark-ds41f-1209/cluster.json", "tp4-ring")
         cluster["glp"]["alpha"] = 2.0
         nodes = json.loads((ROOT / "config/examples/nodes-ring4.json").read_text(encoding="utf-8"))
         boot_line = (

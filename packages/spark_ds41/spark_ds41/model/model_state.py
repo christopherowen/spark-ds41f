@@ -11,9 +11,9 @@ from vllm.compilation.breakable_cudagraph import is_breakable_cudagraph_enabled
 from vllm.config import VllmConfig, get_layers_from_vllm_config
 from vllm.config.compilation import CUDAGraphMode
 from vllm.logger import init_logger
+from spark_ds41.model import ced
 from spark_ds41.model.ced import (
     CED_CUDAGRAPH_QUERY_LEN,
-    CED_WINDOW,
     CEDState,
     ced_decoder_start,
     replay_rows,
@@ -66,43 +66,32 @@ class DeepseekV41ModelState(DefaultModelState):
         self._ced_recovery_prompt_end: dict[str, int] = {}
         self._ced_batch: InputBatch | None = None
         self.max_cudagraph_query_len: int | None = None
+        self._prompt_replay = ced.configure_from_vllm_config(vllm_config)
         if ced_decoder_start(self.model_config.hf_config) is not None:
-            cg_compact_max = min(
-                self.max_num_tokens, self.max_num_reqs * CED_CUDAGRAPH_QUERY_LEN
-            )
-            compact_max = min(self.max_num_tokens, self.max_num_reqs * CED_WINDOW)
-            # Compaction changes the model's optional-input branch; FULL graphs
-            # remain valid for every short/varlen decode split, never long chunks
-            # or a short chunk that compacts (compacts_short_queries).
+            replay = self._prompt_replay
             self.max_cudagraph_query_len = CED_CUDAGRAPH_QUERY_LEN
             logger.info(
-                "CED replay window=%d, max_cudagraph_query_len=%d",
-                CED_WINDOW,
+                "CED prompt replay tokens=%d, prefix reserve=%d, "
+                "max_cudagraph_query_len=%d",
+                replay.standard_tokens,
+                replay.prefix_reserve,
                 self.max_cudagraph_query_len,
             )
-            capacities = tuple(
-                sorted(
-                    {
-                        self.max_num_tokens,
-                        cg_compact_max,
-                        compact_max,
-                        *range(
-                            CED_CUDAGRAPH_QUERY_LEN,
-                            cg_compact_max + 1,
-                            CED_CUDAGRAPH_QUERY_LEN,
-                        ),
-                        *range(CED_WINDOW, compact_max + 1, CED_WINDOW),
-                        *(
-                            size
-                            for size in (
-                                vllm_config.compilation_config.cudagraph_capture_sizes
-                                or ()
-                            )
-                            if 0 < size <= self.max_num_tokens
-                        ),
-                    }
-                )
+            # Every graph and prompt mode needs a capacity for each request
+            # count, capped at the scheduler's total token budget.
+            sizes = {self.max_num_tokens}
+            for rows in {
+                self.max_cudagraph_query_len,
+                replay.standard_tokens,
+            }:
+                upper = min(self.max_num_tokens, self.max_num_reqs * rows)
+                sizes.add(upper)
+                sizes.update(range(rows, upper + 1, rows))
+            sizes.update(
+                n for n in (vllm_config.compilation_config.cudagraph_capture_sizes or ())
+                if 0 < n <= self.max_num_tokens
             )
+            capacities = tuple(sorted(sizes))
             self.ced_state = CEDState(
                 self.max_num_reqs, self.max_num_tokens, capacities, device
             )
@@ -180,6 +169,16 @@ class DeepseekV41ModelState(DefaultModelState):
                 and module.glp is not None
             ),
             None,
+        )
+        self._steering_has_local_layers: bool = bool(
+            self.steering is not None
+            and any(
+                module.start_layer <= layer < module.end_layer
+                for module in model.modules()
+                if isinstance(module, DeepseekV4Model)
+                and module.glp is not None
+                for layer in module.glp.layers
+            )
         )
         self.steered_requests: UvaBackedTensor | None = None
         self._steered_req_ids: set[str] = set()
@@ -278,6 +277,19 @@ class DeepseekV41ModelState(DefaultModelState):
         pending = self._ced_streaming_prefix_start
         streaming = pending is not None and pending[0] == new_req_data.req_id
         prefix_start = pending[1] if streaming else new_req_data.num_computed_tokens
+        # Only the local, all-group lookup can cross the reconstruction floor.
+        # The new suffix can read the prior window already held in its pages.
+        if (
+            prefix_start > 0 and not streaming
+            and sampling is not None
+            and getattr(new_req_data, "replay_start", 0) == prefix_start
+            and not getattr(new_req_data, "is_streaming_input", False)
+            and new_req_data.prompt_len
+            - (getattr(self, "_prompt_replay", None) or ced.PROMPT_REPLAY).prefix_reserve
+            < prefix_start < new_req_data.prompt_len
+        ):
+            window = int(self.model_config.hf_config.sliding_window)
+            prefix_start = max(0, prefix_start - window)
         self._ced_streaming_prefix_start = None
         self._ced_prefix_start[new_req_data.req_id] = prefix_start
         prefill_ids = new_req_data.prefill_token_ids
@@ -305,7 +317,7 @@ class DeepseekV41ModelState(DefaultModelState):
 
     def compacts_short_queries(self, batch) -> bool:
         """Whether CED compacts a request whose chunk fits the graphs' query bound
-        (``max_cudagraph_query_len``): a prefill chunk of at most ``CED_WINDOW`` rows
+        (``max_cudagraph_query_len``): a prefill chunk of at most that many rows
         that keeps fewer, such as the first chunk after a prefix hit just before a
         chunk boundary. A compacted step runs eagerly; ``batch`` is the runner's
         request state before dispatch."""
@@ -336,9 +348,8 @@ class DeepseekV41ModelState(DefaultModelState):
         return None if self.ced_state is None else self.ced_state.get_indices()
 
     def _ced_rows(self, batch) -> tuple[list[bool], list[int], list[int]]:
-        """``keep_full`` and ``replay_rows``' floors and limits of a batch's requests:
-        an ``InputBatch``, or the runner's request state before dispatch (the same
-        fields)."""
+        """Full-row flags, replay floors and row limits for an ``InputBatch``, or the
+        runner's request state before dispatch (the same fields)."""
         req_ids = batch.req_ids
         nr = len(req_ids)
         keep_full = [req_id in self._ced_prompt_logprobs for req_id in req_ids]
@@ -492,18 +503,12 @@ class DeepseekV41ModelState(DefaultModelState):
         if self.steering is not None:
             num_reqs = input_batch.num_reqs
             num_tokens_padded = input_batch.num_tokens_after_padding
-            steered_ids = getattr(self, "_steered_req_ids", None)
-            if steered_ids:
-                has_steered = any(
-                    req_id in steered_ids for req_id in input_batch.req_ids
-                )
-            else:
-                idx_np = getattr(input_batch, "idx_mapping_np", None)
-                has_steered = bool(
-                    idx_np is not None
-                    and self.steered_requests is not None
-                    and self.steered_requests.np[idx_np[:num_reqs]].any()
-                )
+            # Membership follows add/remove, unlike the per-slot marks which
+            # can outlive a removed request until its slot is reused.
+            steered_ids = self._steered_req_ids
+            has_steered = bool(steered_ids) and not steered_ids.isdisjoint(
+                input_batch.req_ids
+            )
             self.steering.step_active = has_steered
             if has_steered:
                 from spark_ds41.tilelang.glp_rows import mark_rows
@@ -713,6 +718,56 @@ class DeepseekV41ModelState(DefaultModelState):
 
         return _prefetch
 
+    _STEERED_SECONDARY_TOKENS = frozenset(
+        (1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64, 96, 128, 160, 192)
+    )
+
+    @property
+    def cudagraph_capture_cases(self) -> list[int]:
+        """Capture unsteered (0) and steered (1) CUDA graphs when GLP covers
+        layers on this pipeline stage."""
+        if self.steering is not None and getattr(
+            self, "_steering_has_local_layers", True
+        ):
+            return [0, 1]
+        return [0]
+
+    def filter_secondary_cudagraph_sizes(
+        self, sizes: list[int], case_id: int
+    ) -> list[int]:
+        """Keep all exact sizes for unsteered stock graphs (case 0) and a
+        compact geometric ladder covering ``1..max(sizes)`` for steered graphs
+        (case 1)."""
+        if case_id <= 0 or len(sizes) <= 2:
+            return sizes
+        allowed = self._STEERED_SECONDARY_TOKENS
+        first, last = sizes[0], sizes[-1]
+        return [s for s in sizes if s in allowed or s == first or s == last]
+
+    def cudagraph_capture_hook(
+        self, case_id: int, num_reqs: int, num_tokens: int
+    ) -> None:
+        del num_reqs, num_tokens
+        if self.steering is not None:
+            self.steering.capture_enabled = bool(case_id > 0)
+
+    def reset_cudagraph_capture_hook(self) -> None:
+        if self.steering is not None:
+            self.steering.capture_enabled = None
+
+    def cudagraph_dispatch_case(self, batch_req_state: Any) -> int:
+        if (
+            self.steering is None
+            or not getattr(self, "_steering_has_local_layers", True)
+            or batch_req_state is None
+        ):
+            return 0
+        steered_ids = getattr(self, "_steered_req_ids", None)
+        if not steered_ids:
+            return 0
+        req_ids = getattr(batch_req_state, "req_ids", ())
+        return int(not steered_ids.isdisjoint(req_ids))
+
     def prepare_dummy_inputs(self, num_reqs: int, num_tokens: int) -> dict[str, Any]:
         model_inputs = super().prepare_dummy_inputs(num_reqs, num_tokens)
         if self.ced_state is not None:
@@ -729,7 +784,8 @@ class DeepseekV41ModelState(DefaultModelState):
         if self.steering is not None:
             # Captured unmarked; a replay reads the step's marks in place.
             self.steering.rows.zero_()
-            self.steering.step_active = True
+            cap = self.steering.capture_enabled
+            self.steering.step_active = True if cap is None else bool(cap)
             self._steering_rows_dirty_len = 0
         if self.lookback_token_ids is not None:
             # The captured graph reads this buffer; replays refill it in place.
