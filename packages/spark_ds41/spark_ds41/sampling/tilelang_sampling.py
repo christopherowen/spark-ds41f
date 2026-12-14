@@ -1573,17 +1573,17 @@ def sink_select_sampled_and_alternates_kernel(k: int, num_alternates: int):
     """Select each request's winning sampled token and its ``num_alternates``
     without-replacement alternates from gathered packed rows of ``k`` candidates
     per tensor-parallel rank in a single launch."""
-    num_reqs, width, sampled_width, sampled_stride = T.dynamic(
-        "num_reqs, width, sampled_width, sampled_stride"
+    num_reqs, width, sampled_width = T.dynamic("num_reqs, width, sampled_width")
+    alt_rows, alt_cols = T.dynamic("alt_rows, alt_cols")
+    values_stride, sampled_stride, alt_stride = T.dynamic(
+        "values_stride, sampled_stride, alt_stride", "int64"
     )
-    alt_cols = max(num_alternates, 1)
-    alt_rows, alt_stride = T.dynamic("alt_rows, alt_stride")
     threads = _SINK_MERGE_THREADS
     candidates = width // 2
 
     @T.prim_func
     def sink_select_sampled_and_alternates(
-        values: T.Tensor((num_reqs, width), T.float32),
+        values: T.StridedTensor((num_reqs, width), (values_stride, 1), T.float32),
         sampled: T.StridedTensor(
             (num_reqs, sampled_width), (sampled_stride, 1), T.int64
         ),

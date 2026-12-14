@@ -1504,3 +1504,27 @@ def test_single_collective_multirank_shard_verification_and_sampling(
             assert torch.equal(out1.sampled_token_ids, ref1.sampled_token_ids)
             assert out1.sink_alternates is not None and ref1.sink_alternates is not None
             assert torch.equal(out1.sink_alternates.tokens, ref1.sink_alternates.tokens)
+
+        # 3. Direct num_alternates=0 path with num_speculative_steps=15 > kernel_steps=3
+        # (matching _spark_dummy_sampler_run's wide sampled[:, :steps + 1] view).
+        wide_s, wide_n = gv_mod.sampled_rejection_sample_from_shards(
+            local_logits=full_logits[:, :shard_vocab].contiguous(),
+            draft_sampled=drafts,
+            cu_num_logits=cu4,
+            pos=pos4,
+            idx_mapping=idx,
+            expanded_idx_mapping=batch4.expanded_idx_mapping,
+            expanded_local_pos=batch4.expanded_local_pos,
+            temperature=s_tmp.sampling_states.temperature.gpu,
+            seed=s_tmp.sampling_states.seeds.gpu,
+            num_speculative_steps=15,
+            vocab=shard_vocab,
+            vocab_start=0,
+            vocab_size=shard_vocab,
+            tp_size=1,
+            kernel_steps=3,
+            apply_temperature=True,
+        )
+        torch.accelerator.synchronize()
+        assert wide_s.shape == (3, 16)
+        assert wide_n.shape == (3,)

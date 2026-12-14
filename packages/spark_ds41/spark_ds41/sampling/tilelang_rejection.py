@@ -2605,12 +2605,14 @@ def prepare_shard_packet(
         local_packet,
         logits,
         draft_sampled.contiguous(),
-        cu_num_logits,
+        cu_num_logits.contiguous(),
         expanded_idx_mapping.contiguous(),
         temperature,
         seed,
         pos.contiguous(),
-        cu_num_logits if dead_row_cut is None else dead_row_cut,
+        cu_num_logits.contiguous()
+        if dead_row_cut is None
+        else dead_row_cut.contiguous(),
         int(num_speculative_steps),
         int(apply_temperature),
         int(vocab_start),
@@ -2632,7 +2634,6 @@ def verify_and_finish_shard_kernel(
     steps = width - 1
     num_candidates = num_alternates + 1
     block_stride = _packet_block_stride(num_candidates)
-    alt_cols = max(num_alternates, 1)
     if not 1 <= lanes <= _MAX_LANES:
         raise ValueError(f"{lanes} vocabulary blocks: a row's blocks take one warp")
     verify_threads = max(32, -(-max(steps, 1) * lanes // 32) * 32)
@@ -2642,12 +2643,12 @@ def verify_and_finish_shard_kernel(
         raise ValueError(f"{threads} threads exceed a CUDA thread block")
     groups = threads // lanes
     reqs, num_logits, blocks = T.dynamic("reqs, num_logits, blocks")
-    alt_rows, alt_stride = T.dynamic("alt_rows, alt_stride")
+    alt_rows, alt_cols = T.dynamic("alt_rows, alt_cols")
     drafts_len, idx_len, temp_len, seed_len, pos_len, cut_len = T.dynamic(
         "drafts_len, idx_len, temp_len, seed_len, pos_len, cut_len"
     )
-    sampled_stride, packet_stride = T.dynamic(
-        "sampled_stride, packet_stride", "int64"
+    sampled_stride, alt_stride, packet_stride = T.dynamic(
+        "sampled_stride, alt_stride, packet_stride", "int64"
     )
 
     @T.prim_func
@@ -3222,15 +3223,17 @@ def _run_verify_and_resample_from_shards(
         finish_fn(
             sampled[:, : steps + 1],
             num_sampled,
-            alternates if (num_alternates > 0 and alternates is not None) else sampled,
+            alternates
+            if (num_alternates > 0 and alternates is not None)
+            else sampled[:, :1],
             gathered_packet,
             draft_sampled.contiguous(),
-            cu_num_logits,
+            cu_num_logits.contiguous(),
             idx_mapping.contiguous(),
             temperature,
             seed,
             pos.contiguous(),
-            num_sampled if dead_row_cut is None else dead_row_cut,
+            num_sampled if dead_row_cut is None else dead_row_cut.contiguous(),
             int(vocab_size),
         )
     return sampled, num_sampled, alternates
@@ -3396,14 +3399,14 @@ def sample_and_alternates_from_shards(
         local_logits=local_logits,
         vocab_cols=vocab_cols,
         vocab_start=vocab_start,
-        cu_num_logits=cu_num_logits,
+        cu_num_logits=cu_num_logits.contiguous(),
         num_sampled=zero_counts,
         sampled=sampled,
         drafts=None,
-        idx_mapping=idx_mapping,
+        idx_mapping=idx_mapping.contiguous(),
         temperature=temperature,
         seeds=seed,
-        pos=pos,
+        pos=pos.contiguous(),
         num_candidates=num_candidates,
         mask_rejected_draft=False,
         apply_temperature=apply_temperature,
