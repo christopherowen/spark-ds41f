@@ -1,5 +1,5 @@
 {
-  "notes": "tp1 code + config optimization (B1 display carve-out + B2+B3+B4+B5 + A3+A4) on spark-ds41f:tp1-tp2-opt-r1.",
+  "notes": "tp1 code + config optimization (B1 display carve-out + B2+B3+B4+B5 + global_slots=5400 + lookahead_topk=4) on spark-ds41f:tp1-tp2-opt-r3.",
   "extends": {
     "config": "config/cluster.json",
     "shape": "tp1"
@@ -20,7 +20,7 @@
       "display_carveout_weights": true
     },
     "expert_offload": {
-      "global_slots": 5240,
+      "global_slots": 5400,
       "lookahead_topk": 4
     }
   }
