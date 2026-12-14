@@ -646,3 +646,105 @@ def test_allow_deferred_respects_required_flag_and_fails_loud_on_broken_rm(
             "cuda:0",
             allow_deferred=True,
         )
+
+
+def test_tp1_cap_overflow_fills_remaining_carveout_and_confirms(tables, monkeypatch):
+    """When embed_tokens stays BF16 and compacted lm_head still exceeds the
+    remaining display carve-out budget (as on TP=1), lm_head stays in regular
+    CUDA memory, smaller tensors fill the remaining carve-out, and
+    confirm_streamed_weights passes only for true cap-overflow weights."""
+    from spark_ds41.worker.packed_bf16 import PackedBf16LmHeadMethod
+
+    class _FakeCarveout:
+        def __init__(self, nbytes: int, *, device_index: int, cacheable: bool):
+            self.nbytes = nbytes
+            self.cacheable = cacheable
+            self.buf = torch.empty(nbytes, dtype=torch.uint8, device="cuda:0")
+            self.base = self.buf.data_ptr()
+            self.end = self.base + nbytes
+
+        def view(self, shape, dtype):
+            need = math.prod(shape) * dtype.itemsize
+            return self.buf[:need].view(dtype).view(shape)
+
+        def close(self):
+            self.buf = None
+            self.base = self.end = 0
+
+    class _VocabModule(torch.nn.Module):
+        pass
+
+    class _FakePacked:
+        def __init__(self, values: torch.Tensor):
+            self.values = values
+            self.exponent_base = 112
+            self.exceptions = 0
+            self.exception_rows = torch.empty(0, dtype=torch.int32, device=values.device)
+            self.exception_entries = torch.empty(0, dtype=torch.int32, device=values.device)
+            self.row_offsets = torch.zeros(
+                values.shape[0] + 1, dtype=torch.int32, device=values.device
+            )
+
+    def _fake_pack_bf16(weight: torch.Tensor, *, in_place: bool = True):
+        rows, cols = int(weight.shape[0]), int(weight.shape[1])
+        packed_cols = (cols * 3) // 2
+        values = weight.view(torch.uint8).reshape(-1)[: rows * packed_cols].view(
+            rows, packed_cols
+        )
+        return _FakePacked(values)
+
+    monkeypatch.setattr(display_carveout, "_REQUIRED", True)
+    monkeypatch.setattr(display_carveout, "_MAX_TOTAL_BYTES", 200 << 20)
+    monkeypatch.setattr(display_carveout, "_MIN_WEIGHT_BYTES", 8 << 20)
+    monkeypatch.setattr(display_carveout, "_has_over_reserved_carveout", lambda _i: True)
+    monkeypatch.setattr(display_carveout, "_Carveout", _FakeCarveout)
+    monkeypatch.setattr(display_carveout, "ParallelLMHead", _VocabModule)
+    monkeypatch.setattr(display_carveout, "VocabParallelEmbedding", _VocabModule)
+    monkeypatch.setattr(
+        "spark_ds41.tilelang.vocab.pack_bf16_weight", _fake_pack_bf16
+    )
+
+    method = object.__new__(PackedBf16LmHeadMethod)
+    method.tilelang = False
+
+    model = torch.nn.Module()
+    model.embed_tokens = _VocabModule()
+    # 128 MiB BF16 embed_tokens leaves 72 MiB in the 200 MiB cap.
+    embed_data = display_carveout.allocate((16384, 4096), torch.bfloat16, "cuda:0")
+    assert embed_data is not None
+    model.embed_tokens.weight = torch.nn.Parameter(embed_data, requires_grad=False)
+
+    # 128 MiB lm_head compacts to 96 MiB > 72 MiB remaining -> stays in CUDA RAM.
+    model.lm_head = _VocabModule()
+    with torch.device("cuda:0"):
+        method.create_weights(
+            model.lm_head,
+            input_size_per_partition=4096,
+            output_partition_sizes=[16384],
+            input_size=4096,
+            output_size=16384,
+            params_dtype=torch.bfloat16,
+        )
+    method.process_weights_after_loading(model.lm_head)
+    assert not display_carveout.holds(model.lm_head.weight)
+
+    # A 64 MiB screen buffer fits into the remaining 72 MiB -> 192 / 200 MiB used.
+    wq = display_carveout.allocate(
+        (16384, 4096), torch.uint8, "cuda:0", optional=True, cacheable=False
+    )
+    assert wq is not None
+    model.lm_head._carveout_screen_wq = wq
+    assert display_carveout.total_bytes() == 192 << 20
+
+    # Confirmation passes: lm_head (96 MiB) legitimately exceeds 8 MiB remaining.
+    display_carveout.confirm_streamed_weights(model, torch.device("cuda:0"))
+
+    # A smaller vocab weight (4 MiB <= 8 MiB remaining) left outside still fails.
+    model.extra_small = _VocabModule()
+    model.extra_small.weight = torch.nn.Parameter(
+        torch.empty((2048, 1024), dtype=torch.bfloat16, device="cuda:0"),
+        requires_grad=False,
+    )
+    monkeypatch.setattr(display_carveout, "_MIN_WEIGHT_BYTES", 2 << 20)
+    with pytest.raises(RuntimeError, match="extra_small.weight"):
+        display_carveout.confirm_streamed_weights(model, torch.device("cuda:0"))

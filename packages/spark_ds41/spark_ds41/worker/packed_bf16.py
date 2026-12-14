@@ -122,6 +122,7 @@ class PackedBf16LmHeadMethod(QuantizeMethodBase):
                 tuple(values.shape),
                 values.dtype,
                 values.device,
+                optional=True,
                 cacheable=True,
             )
             if carveout_values is not None:

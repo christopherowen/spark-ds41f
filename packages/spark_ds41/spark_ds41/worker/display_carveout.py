@@ -1036,11 +1036,19 @@ def confirm_streamed_weights(
         )
     if _reserve_over_reserved is False and not _carveouts:
         return
-    outside = [
-        name
-        for name, weight in weights
-        if not any(_holds(carveout, weight.data) for carveout in _carveouts)
-    ]
+    remaining = max(0, _MAX_TOTAL_BYTES - total_bytes())
+    held_weights: list[tuple[str, torch.nn.Parameter]] = []
+    overflow_names: list[str] = []
+    outside: list[str] = []
+    for name, weight in weights:
+        if any(_holds(carveout, weight.data) for carveout in _carveouts):
+            held_weights.append((name, weight))
+        else:
+            rounded = -(-_nbytes(weight) // _GRANULE) * _GRANULE
+            if _carveouts and rounded > remaining:
+                overflow_names.append(name)
+            else:
+                outside.append(name)
     if outside:
         raise RuntimeError(
             "SPARK_DS41F_DISPLAY_CARVEOUT_WEIGHTS=1 but these vocabulary-sized weights "
@@ -1049,7 +1057,7 @@ def confirm_streamed_weights(
     orphaned = [
         carveout
         for carveout in _carveouts
-        if not any(_holds(carveout, weight.data) for _, weight in weights)
+        if not any(_holds(carveout, weight.data) for _, weight in held_weights)
     ]
     if orphaned:
         # A vocabulary-sized layer built and then dropped would hold carve-out
@@ -1063,15 +1071,21 @@ def confirm_streamed_weights(
     checking = _CHECK_SECONDS > 0
     if checking:
         global _integrity
-        held = [(name, weight.data) for name, weight in weights]
+        held = [(name, weight.data) for name, weight in held_weights]
         torch.cuda.synchronize(device)
         expected = [int(_checksum(weight)) for _, weight in held]
         _integrity = _IntegrityCheck(held, expected, device, _CHECK_SECONDS)
+    overflow_note = (
+        f"; overflowed {_MAX_TOTAL_BYTES >> 20} MiB cap ({', '.join(overflow_names)})"
+        if overflow_names
+        else ""
+    )
     logger.info(
         "Display carve-out holds %.1f MiB of streamed weights in %d buffers, "
-        "loaded in place (%s); debug integrity check %s",
-        sum(_nbytes(weight) for _, weight in weights) / (1 << 20),
+        "loaded in place (%s)%s; debug integrity check %s",
+        sum(_nbytes(weight) for _, weight in held_weights) / (1 << 20),
         len(_carveouts),
-        ", ".join(name for name, _ in weights),
+        ", ".join(name for name, _ in held_weights),
+        overflow_note,
         f"every {_CHECK_SECONDS:g} s" if checking else "off",
     )
