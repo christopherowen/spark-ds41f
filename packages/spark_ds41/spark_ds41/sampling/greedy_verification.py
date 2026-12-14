@@ -225,6 +225,60 @@ def sampled_rejection_sample_from_shards(
     )
 
 
+def sampled_rejection_sample_and_alternates_from_shards(
+    local_logits: torch.Tensor,
+    draft_sampled: torch.Tensor,
+    cu_num_logits: torch.Tensor,
+    pos: torch.Tensor,
+    idx_mapping: torch.Tensor,
+    expanded_idx_mapping: torch.Tensor,
+    expanded_local_pos: torch.Tensor,
+    temperature: torch.Tensor,
+    seed: torch.Tensor,
+    num_speculative_steps: int,
+    vocab: int,
+    vocab_start: int,
+    vocab_size: int,
+    tp_size: int,
+    num_alternates: int,
+    dead_row_cut: torch.Tensor | None = None,
+    kernel_steps: int | None = None,
+    apply_temperature: bool = False,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Single-collective shard-local block verification, resampling, and
+    without-replacement sink alternates."""
+    from spark_ds41.sampling.tilelang_rejection import (
+        verify_resample_and_alternates_from_shards,
+    )
+
+    shard_logits = local_logits[:, :vocab]
+    all_gather_fn = (
+        (lambda t: tensor_model_parallel_all_gather(t, dim=-1))
+        if tp_size > 1
+        else None
+    )
+    return verify_resample_and_alternates_from_shards(
+        target_logits=shard_logits,
+        draft_sampled=draft_sampled,
+        cu_num_logits=cu_num_logits,
+        pos=pos,
+        idx_mapping=idx_mapping,
+        expanded_idx_mapping=expanded_idx_mapping,
+        expanded_local_pos=expanded_local_pos,
+        temperature=temperature,
+        seed=seed,
+        num_speculative_steps=num_speculative_steps,
+        vocab_start=vocab_start,
+        vocab_size=vocab_size,
+        tp_size=tp_size,
+        num_alternates=num_alternates,
+        all_gather_fn=all_gather_fn,
+        dead_row_cut=dead_row_cut,
+        kernel_steps=kernel_steps,
+        apply_temperature=apply_temperature,
+    )
+
+
 def sample_tokens_from_shards(
     local_logits: torch.Tensor,
     cu_num_logits: torch.Tensor,
@@ -244,10 +298,6 @@ def sample_tokens_from_shards(
     )
 
     shard_logits = local_logits[:, :vocab]
-    num_logits = shard_logits.shape[0]
-    dummy_drafts = torch.full(
-        (max(num_logits, 1),), -1, dtype=torch.int32, device=local_logits.device
-    )
     all_gather_fn = (
         (lambda t: tensor_model_parallel_all_gather(t, dim=-1))
         if tp_size > 1
@@ -255,7 +305,7 @@ def sample_tokens_from_shards(
     )
     sampled, _ = resample_from_shards(
         target_logits=shard_logits,
-        draft_sampled=dummy_drafts,
+        draft_sampled=None,
         cu_num_logits=cu_num_logits,
         pos=pos,
         expanded_idx_mapping=expanded_idx_mapping,
@@ -269,6 +319,46 @@ def sample_tokens_from_shards(
     return sampled
 
 
+def sample_tokens_and_alternates_from_shards(
+    local_logits: torch.Tensor,
+    cu_num_logits: torch.Tensor,
+    pos: torch.Tensor,
+    idx_mapping: torch.Tensor,
+    temperature: torch.Tensor,
+    seed: torch.Tensor,
+    vocab: int,
+    vocab_start: int,
+    tp_size: int,
+    num_alternates: int,
+    apply_temperature: bool = True,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Single-collective 1-token-per-request shard-local Gumbel/greedy token
+    sampling and without-replacement sink alternates."""
+    from spark_ds41.sampling.tilelang_rejection import (
+        sample_and_alternates_from_shards,
+    )
+
+    all_gather_fn = (
+        (lambda t: tensor_model_parallel_all_gather(t, dim=-1))
+        if tp_size > 1
+        else None
+    )
+    return sample_and_alternates_from_shards(
+        local_logits=local_logits,
+        vocab_cols=vocab,
+        vocab_start=vocab_start,
+        cu_num_logits=cu_num_logits,
+        pos=pos,
+        idx_mapping=idx_mapping,
+        temperature=temperature,
+        seed=seed,
+        tp_size=tp_size,
+        num_alternates=num_alternates,
+        all_gather_fn=all_gather_fn,
+        apply_temperature=apply_temperature,
+    )
+
+
 def register_sampled_verification_warmups(
     *,
     logits_dtype: torch.dtype,
@@ -277,6 +367,7 @@ def register_sampled_verification_warmups(
     num_speculative_steps: int,
     step_widths: tuple[int, ...] = (),
     dead_rows: bool = False,
+    num_alternates: int = 0,
 ) -> None:
     """Declare the shard-local sampled verification and resampling kernels."""
     from spark_ds41.sampling.tilelang_rejection import (
@@ -290,4 +381,5 @@ def register_sampled_verification_warmups(
         num_speculative_steps=num_speculative_steps,
         step_widths=step_widths,
         dead_rows=dead_rows,
+        num_alternates=num_alternates,
     )

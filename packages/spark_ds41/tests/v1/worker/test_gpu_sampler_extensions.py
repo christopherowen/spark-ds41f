@@ -1156,3 +1156,351 @@ def test_shard_min_tokens_mask_matches_full_sampler_and_rejection_sampler(
     assert torch.equal(out_g.sampled_token_ids[0, :ng], ref_g.sampled_token_ids[0, :ng])
     assert out_g.sink_alternates is not None and ref_g.sink_alternates is not None
     assert torch.equal(out_g.sink_alternates.tokens, ref_g.sink_alternates.tokens)
+
+
+@_SM12X
+@pytest.mark.parametrize("use_dead_cut", [False, True])
+def test_single_collective_multirank_shard_verification_and_sampling(
+    monkeypatch, use_dead_cut
+):
+    """Multi-rank TP=4 shard-local verification (with sink cut + alternates +
+    optional dead-row cut) and 1-token sampling each execute in a single
+    collective all-gather per step and match full-vocabulary reference outputs
+    bit-for-bit across multiple 8192-column STATS_BLOCKs per rank."""
+    from types import SimpleNamespace
+    import spark_ds41.runner.mixin as runner_mixin
+    import spark_ds41.sampling.greedy_verification as gv_mod
+    from spark_ds41.runner.mixin import SparkModelRunnerMixin
+    from spark_ds41.sampling import tilelang_rejection as tr_mod
+    from spark_ds41.sampling import tilelang_sampling as ts_mod
+    from spark_ds41.sampling.gpu_sink import SinkSampler
+    from spark_ds41.sampling.sink import SinkConfig
+
+    tp_size = 4
+    shard_vocab = 10000  # 2 x 8192-col STATS_BLOCKs per rank -> 8 total blocks
+    full_vocab = tp_size * shard_vocab
+    num_spec_steps = 3
+
+    req_states = RequestState(
+        max_num_reqs=4,
+        max_model_len=64,
+        max_num_batched_tokens=32,
+        num_speculative_steps=num_spec_steps,
+        vocab_size=full_vocab,
+        device=DEVICE,
+    )
+    for r in range(3):
+        req_states.add_request(
+            req_id=f"req-{r}",
+            prompt_len=4,
+            all_token_ids=[1, 2, 3, 4, 5],
+            num_computed_tokens=5,
+            max_tokens=32,
+        )
+    req_states.apply_staged_writes()
+
+    def _make_stack():
+        s = Sampler(
+            max_num_reqs=4,
+            vocab_size=full_vocab,
+            device=DEVICE,
+            req_states=req_states,
+            vllm_config=SimpleNamespace(
+                model_config=SimpleNamespace(seed=0),
+                reasoning_config=MockReasoningConfig(),
+            ),
+        )
+        sink = SinkSampler(
+            SinkConfig(column=0, threshold=85000.0, rejection=True, max_retries=3),
+            max_num_reqs=4,
+            hidden_size=16,
+            vocab_size=full_vocab,
+            num_speculative_steps=num_spec_steps,
+            device=DEVICE,
+            use_fp64_gumbel=False,
+        )
+        s.use_flashinfer = False
+        s.sink = sink
+        rs = RejectionSampler.__new__(RejectionSampler)
+        rs.sampler = s
+        rs.watermark_key = None
+        rs.sink = sink
+        rs.num_speculative_steps = num_spec_steps
+        rs.num_draft_steps = num_spec_steps
+        rs.enable_adaptive_verification = False
+        rs.use_block_verification = True
+        rs.synthetic_conditional_rates = None
+        s.add_request(0, 4, SamplingParams(temperature=0.0, seed=101))
+        s.add_request(1, 4, SamplingParams(temperature=0.7, seed=202))
+        s.add_request(2, 4, SamplingParams(temperature=1.0, seed=303))
+        s.apply_staged_writes()
+        return s, rs, sink
+
+    ref_sampler, ref_rs, _ = _make_stack()
+    monkeypatch.setattr(
+        runner_mixin, "get_tensor_model_parallel_world_size", lambda: tp_size
+    )
+
+    class _DummyRunner(SparkModelRunnerMixin):
+        pass
+
+    idx_np = np.array([0, 1, 2], dtype=np.intp)
+    idx = torch.from_numpy(idx_np).to(DEVICE)
+
+    # 1. Speculative verification across TP=4 shards:
+    # - req 0 (greedy): draft rejected on step 1 where rejected draft is 2nd-best logit
+    #   (verifying greedy alternates do not mask rejected drafts);
+    # - req 1 (temp=0.7): draft cut on step 0 by sink_flags across shard boundaries;
+    # - req 2 (temp=1.0): all live drafts accepted (stops at bonus row or dead_row_cut).
+    cu4_np = np.array([0, 4, 8, 12], dtype=np.int32)
+    cu4 = torch.from_numpy(cu4_np).to(DEVICE)
+    drafts = torch.tensor(
+        [
+            10,
+            1500,
+            22500,
+            31000,
+            20,
+            14000,
+            27000,
+            35000,
+            30,
+            9000,
+            19000,
+            29000,
+        ],
+        dtype=torch.int32,
+        device=DEVICE,
+    )
+    pos4 = torch.arange(12, dtype=torch.int64, device=DEVICE) + 12
+    dead_cut = (
+        torch.tensor([2, 2, 2], dtype=torch.int32, device=DEVICE)
+        if use_dead_cut
+        else None
+    )
+    batch4 = SimpleNamespace(
+        num_reqs=3,
+        num_draft_tokens=9,
+        num_draft_tokens_per_req=np.array([3, 3, 3], dtype=np.int32),
+        idx_mapping=idx,
+        idx_mapping_np=idx_np,
+        expanded_idx_mapping=idx.repeat_interleave(4),
+        expanded_local_pos=torch.tensor(
+            [0, 1, 2, 3] * 3, dtype=torch.int32, device=DEVICE
+        ),
+        cu_num_logits=cu4,
+        cu_num_logits_np=cu4_np,
+        seq_lens=torch.full((3,), 9, dtype=torch.int32, device=DEVICE),
+        input_ids=drafts,
+        positions=pos4,
+        logits_indices=torch.arange(12, dtype=torch.int64, device=DEVICE),
+    )
+    gen = torch.Generator(device=DEVICE).manual_seed(20261214 + int(use_dead_cut))
+    full_logits = (
+        torch.randn((12, full_vocab), generator=gen, device=DEVICE) * 2.0
+    ).to(torch.bfloat16)
+    # Boost req 0 step 0 draft so it accepts; on step 1 make draft 2nd-best (20.0)
+    # behind winner 33333 (25.0) on another rank so greedy alternate #0 == 22500.
+    full_logits[0, int(drafts[1].item())] = 30.0
+    full_logits[1, 33333] = 25.0
+    full_logits[1, int(drafts[2].item())] = 20.0
+    # Boost req 1 & req 2 drafts strongly.
+    for r_base in (4, 8):
+        for s_idx in range(3):
+            full_logits[r_base + s_idx, int(drafts[r_base + s_idx + 1].item())] = 30.0
+    sink_flags = torch.tensor(
+        [0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0], dtype=torch.int8, device=DEVICE
+    )
+
+    ref_out = ref_rs(
+        full_logits.clone(), batch4, None, sink_flags=sink_flags, dead_row_cut=dead_cut
+    )
+    torch.accelerator.synchronize()
+
+    # Precompute each rank's single verification packet (with sink.cut applied).
+    num_cands = 4
+    local_blocks = -(-shard_vocab // tr_mod.STATS_BLOCK)
+    pkt_width = local_blocks * tr_mod._packet_block_stride(num_cands)
+    rank_verify_packets = []
+    for r in range(tp_size):
+        v_start = r * shard_vocab
+        shard_l = full_logits[:, v_start : v_start + shard_vocab].contiguous().clone()
+        s_tmp, _, sink_tmp = _make_stack()
+        sink_tmp.cut(shard_l, sink_flags, drafts, cu4, 3, v_start, shard_vocab)
+        pkt = torch.empty((12, pkt_width), dtype=torch.float32, device=DEVICE)
+        tr_mod.prepare_shard_packet(
+            local_packet=pkt,
+            logits=shard_l,
+            draft_sampled=drafts,
+            cu_num_logits=cu4,
+            expanded_idx_mapping=batch4.expanded_idx_mapping,
+            temperature=s_tmp.sampling_states.temperature.gpu,
+            seed=s_tmp.sampling_states.seeds.gpu,
+            pos=pos4,
+            num_speculative_steps=num_spec_steps,
+            vocab_start=v_start,
+            num_candidates=num_cands,
+            dead_row_cut=dead_cut,
+            apply_temperature=True,
+        )
+        rank_verify_packets.append(pkt)
+    gathered_verify = torch.cat(rank_verify_packets, dim=-1)
+
+    for r in range(tp_size):
+        v_start = r * shard_vocab
+        s_r, rs_r, sink_r = _make_stack()
+        runner = _DummyRunner()
+        runner.sampler = s_r
+        runner.rejection_sampler = rs_r
+        runner.sink = sink_r
+        runner.req_states = req_states
+        runner.speculator = SimpleNamespace(draft_logits=None)
+        runner.batch_sharder = None
+        runner.vocab_size = full_vocab
+        runner._dead_row_cut = dead_cut
+        padded_shard = torch.full(
+            (12, shard_vocab + 16), 1e30, dtype=torch.bfloat16, device=DEVICE
+        )
+        padded_shard[:, :shard_vocab] = full_logits[:, v_start : v_start + shard_vocab]
+        runner.model = SimpleNamespace(
+            lm_head=SimpleNamespace(
+                shard_indices=SimpleNamespace(
+                    org_vocab_start_index=v_start,
+                    num_org_elements=shard_vocab,
+                )
+            ),
+            logits_processor=SimpleNamespace(scale=1.0, soft_cap=None),
+            compute_logits_local=lambda _hs, _s=padded_shard: _s.clone(),
+        )
+        calls = {"count": 0}
+
+        def _fake_verify_ag(tensor, dim=-1, _r=r, _calls=calls):
+            assert dim == -1
+            assert tensor.is_contiguous()
+            assert torch.equal(tensor, rank_verify_packets[_r])
+            _calls["count"] += 1
+            return gathered_verify
+
+        monkeypatch.setattr(gv_mod, "tensor_model_parallel_all_gather", _fake_verify_ag)
+        out = runner._verify_from_shards(
+            torch.zeros((12, 16), dtype=torch.bfloat16, device=DEVICE),
+            batch4,
+            sink_flags,
+        )
+        torch.accelerator.synchronize()
+        assert calls["count"] == 1, (
+            f"expected exactly 1 collective in _verify_from_shards, got {calls['count']}"
+        )
+        assert torch.equal(out.num_sampled, ref_out.num_sampled)
+        assert torch.equal(out.num_rejected, ref_out.num_rejected)
+        for req_i in range(3):
+            n = int(ref_out.num_sampled[req_i].item())
+            assert torch.equal(
+                out.sampled_token_ids[req_i, :n],
+                ref_out.sampled_token_ids[req_i, :n],
+            )
+        assert out.sink_alternates is not None and ref_out.sink_alternates is not None
+        assert torch.equal(out.sink_alternates.tokens, ref_out.sink_alternates.tokens)
+        assert int(out.sink_alternates.tokens[0, 0].item()) == 22500
+
+    # 2. 1-token sampling across TP=4 shards: single collective + exact parity.
+    if not use_dead_cut:
+        cu1_np = np.array([0, 1, 2, 3], dtype=np.int32)
+        cu1 = torch.from_numpy(cu1_np).to(DEVICE)
+        pos1 = torch.tensor([5, 6, 7], dtype=torch.int64, device=DEVICE)
+        batch1 = SimpleNamespace(
+            num_reqs=3,
+            num_draft_tokens=0,
+            num_draft_tokens_per_req=np.zeros(3, dtype=np.int32),
+            idx_mapping=idx,
+            idx_mapping_np=idx_np,
+            expanded_idx_mapping=idx.clone(),
+            expanded_local_pos=torch.zeros(3, dtype=torch.int32, device=DEVICE),
+            cu_num_logits=cu1,
+            cu_num_logits_np=cu1_np,
+            seq_lens=torch.full((3,), 6, dtype=torch.int32, device=DEVICE),
+            input_ids=torch.tensor([10, 20, 30], dtype=torch.int32, device=DEVICE),
+            positions=pos1,
+            logits_indices=torch.arange(3, dtype=torch.int64, device=DEVICE),
+        )
+        logits1 = (
+            torch.randn((3, full_vocab), generator=gen, device=DEVICE) * 2.5
+        ).to(torch.bfloat16)
+        flags1 = torch.zeros(3, dtype=torch.int8, device=DEVICE)
+        ref1 = ref_sampler(logits1.clone(), batch1)
+
+        s_tmp, _, _ = _make_stack()
+        zero_c = torch.zeros(3, dtype=torch.int32, device=DEVICE)
+        dummy_s = torch.zeros((3, 1), dtype=torch.int64, device=DEVICE)
+        rank_sample_packets = [
+            ts_mod.sink_shard_candidates(
+                local_logits=logits1[
+                    :, r * shard_vocab : (r + 1) * shard_vocab
+                ].contiguous(),
+                vocab_cols=shard_vocab,
+                vocab_start=r * shard_vocab,
+                cu_num_logits=cu1,
+                num_sampled=zero_c,
+                sampled=dummy_s,
+                drafts=None,
+                idx_mapping=idx,
+                temperature=s_tmp.sampling_states.temperature.gpu,
+                seeds=s_tmp.sampling_states.seeds.gpu,
+                pos=pos1,
+                num_candidates=num_cands,
+                mask_rejected_draft=False,
+                apply_temperature=True,
+            )
+            for r in range(tp_size)
+        ]
+        gathered_sample = torch.cat(rank_sample_packets, dim=-1)
+
+        for r in range(tp_size):
+            v_start = r * shard_vocab
+            s_r, rs_r, sink_r = _make_stack()
+            runner = _DummyRunner()
+            runner.sampler = s_r
+            runner.rejection_sampler = rs_r
+            runner.sink = sink_r
+            runner.req_states = req_states
+            runner.speculator = SimpleNamespace(draft_logits=None)
+            runner.batch_sharder = None
+            runner.vocab_size = full_vocab
+            padded_shard1 = torch.full(
+                (3, shard_vocab + 16), 1e30, dtype=torch.bfloat16, device=DEVICE
+            )
+            padded_shard1[:, :shard_vocab] = logits1[:, v_start : v_start + shard_vocab]
+            runner.model = SimpleNamespace(
+                lm_head=SimpleNamespace(
+                    shard_indices=SimpleNamespace(
+                        org_vocab_start_index=v_start,
+                        num_org_elements=shard_vocab,
+                    )
+                ),
+                logits_processor=SimpleNamespace(scale=1.0, soft_cap=None),
+                compute_logits_local=lambda _hs, _s=padded_shard1: _s.clone(),
+            )
+            calls1 = {"count": 0}
+
+            def _fake_sample_ag(tensor, dim=-1, _r=r, _calls=calls1):
+                assert dim == -1
+                assert tensor.is_contiguous()
+                assert torch.equal(tensor, rank_sample_packets[_r])
+                _calls["count"] += 1
+                return gathered_sample
+
+            monkeypatch.setattr(
+                gv_mod, "tensor_model_parallel_all_gather", _fake_sample_ag
+            )
+            out1 = runner._sample_from_shards(
+                torch.zeros((3, 16), dtype=torch.bfloat16, device=DEVICE),
+                batch1,
+                flags1,
+            )
+            torch.accelerator.synchronize()
+            assert calls1["count"] == 1, (
+                f"expected exactly 1 collective in _sample_from_shards, got {calls1['count']}"
+            )
+            assert torch.equal(out1.sampled_token_ids, ref1.sampled_token_ids)
+            assert out1.sink_alternates is not None and ref1.sink_alternates is not None
+            assert torch.equal(out1.sink_alternates.tokens, ref1.sink_alternates.tokens)

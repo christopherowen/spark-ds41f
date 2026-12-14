@@ -1568,6 +1568,122 @@ def sink_merge(
     return alternates
 
 
+@tilelang.jit(pass_configs=_PASS)
+def sink_select_sampled_and_alternates_kernel(k: int, num_alternates: int):
+    """Select each request's winning sampled token and its ``num_alternates``
+    without-replacement alternates from gathered packed rows of ``k`` candidates
+    per tensor-parallel rank in a single launch."""
+    num_reqs, width, sampled_width, sampled_stride = T.dynamic(
+        "num_reqs, width, sampled_width, sampled_stride"
+    )
+    alt_cols = max(num_alternates, 1)
+    alt_rows, alt_stride = T.dynamic("alt_rows, alt_stride")
+    threads = _SINK_MERGE_THREADS
+    candidates = width // 2
+
+    @T.prim_func
+    def sink_select_sampled_and_alternates(
+        values: T.Tensor((num_reqs, width), T.float32),
+        sampled: T.StridedTensor(
+            (num_reqs, sampled_width), (sampled_stride, 1), T.int64
+        ),
+        alternates: T.StridedTensor((alt_rows, alt_cols), (alt_stride, 1), T.int64),
+    ):
+        with T.Kernel(num_reqs, threads=threads) as req:
+            tx = T.get_thread_binding()
+            take = T.alloc_local((1,), T.bool)
+            best = T.alloc_local((1,), T.float32)
+            best_index = T.alloc_local((1,), T.int32)
+            partial = T.alloc_shared((threads // 32,), T.float32)
+            partial_index = T.alloc_shared((threads // 32,), T.int32)
+            picked = T.alloc_shared((num_alternates + 1,), T.int32)
+            sampled_tok = T.alloc_shared((1,), T.int64)
+            for sel in T.unroll(num_alternates + 1):
+                best[0] = -T.infinity(T.float32)
+                best_index[0] = _NO_INDEX
+                for step in T.serial(T.ceildiv(candidates, threads)):
+                    j = step * threads + tx
+                    if j < candidates:
+                        value = values[req, (j // k) * 2 * k + j % k]
+                        index = T.cast(
+                            values[req, (j // k) * 2 * k + k + j % k], T.int64
+                        )
+                        free = T.alloc_var(T.int32, init=1)
+                        for r in T.serial(sel):
+                            free = free & T.cast(picked[r] != j, T.int32)
+                        excluded = (index == sampled_tok[0]) if sel > 0 else T.bool(False)
+                        score = T.if_then_else(
+                            excluded | T.isnan(value),
+                            -T.infinity(T.float32),
+                            value,
+                        )
+                        if free != 0:
+                            _ranks_above(best[0], best_index[0], score, j, take)
+                            if take[0]:
+                                best[0] = score
+                                best_index[0] = j
+                _block_best(best, best_index, take, partial, partial_index, tx, threads)
+                if tx == 0:
+                    picked[sel] = best_index[0]
+                    safe_j = T.max(best_index[0], 0)
+                    chosen = T.if_then_else(
+                        best_index[0] >= 0,
+                        T.cast(
+                            values[req, (safe_j // k) * 2 * k + k + safe_j % k],
+                            T.int64,
+                        ),
+                        T.int64(0),
+                    )
+                    if sel == 0:
+                        winner = T.if_then_else(
+                            best[0] == -T.infinity(T.float32), T.int64(0), chosen
+                        )
+                        sampled[req, 0] = winner
+                        sampled_tok[0] = winner
+                    else:
+                        alternates[req, sel - 1] = T.if_then_else(
+                            best[0] == -T.infinity(T.float32), T.int64(-1), chosen
+                        )
+                if sel < num_alternates:
+                    T.sync_threads()
+
+    return sink_select_sampled_and_alternates
+
+
+def sink_select_sampled_and_alternates(
+    packed_values: torch.Tensor,
+    num_alternates: int,
+    k: int,
+    *,
+    out_sampled: torch.Tensor | None = None,
+    out_alternates: torch.Tensor | None = None,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Select each request's winning sampled token ``[num_reqs, 1]`` and its
+    ``[num_reqs, num_alternates]`` alternates from gathered packed rows."""
+    num_reqs = packed_values.shape[0]
+    sampled = (
+        torch.empty((num_reqs, 1), dtype=torch.int64, device=packed_values.device)
+        if out_sampled is None
+        else out_sampled
+    )
+    alternates = (
+        torch.empty(
+            (num_reqs, num_alternates),
+            dtype=torch.int64,
+            device=packed_values.device,
+        )
+        if out_alternates is None
+        else out_alternates
+    )
+    if num_reqs > 0:
+        _kernel(sink_select_sampled_and_alternates_kernel, k, num_alternates)(
+            packed_values,
+            sampled,
+            alternates if num_alternates > 0 else sampled,
+        )
+    return sampled, alternates
+
+
 # The alternates' rows: threads a block, and columns a thread copies.
 _SINK_ROWS_THREADS = 256
 _SINK_ROWS_PER_THREAD = 8
@@ -2192,17 +2308,33 @@ def sink_shard_candidates(
     mask_rejected_draft: bool,
     apply_temperature: bool,
     dead_cut: torch.Tensor | None = None,
+    *,
+    out_packed: torch.Tensor | None = None,
+    scratch_values: torch.Tensor | None = None,
+    scratch_indices: torch.Tensor | None = None,
 ) -> torch.Tensor:
     """Each rank's top ``num_candidates`` Gumbel/greedy candidates of the last
     sampled row, packed as ``[num_reqs, 2 * num_candidates]`` FP32."""
     num_reqs = idx_mapping.shape[0]
-    packed = local_logits.new_empty((num_reqs, 2 * num_candidates), dtype=torch.float32)
+    packed = (
+        local_logits.new_empty((num_reqs, 2 * num_candidates), dtype=torch.float32)
+        if out_packed is None
+        else out_packed
+    )
     if num_reqs > 0:
         shard_logits = local_logits[:, :vocab_cols]
         num_blocks = -(-vocab_cols // SINK_CANDIDATE_BLOCK)
         width = num_blocks * num_candidates
-        values = local_logits.new_empty((num_reqs, width), dtype=torch.float32)
-        indices = local_logits.new_empty((num_reqs, width), dtype=torch.int64)
+        values = (
+            local_logits.new_empty((num_reqs, width), dtype=torch.float32)
+            if scratch_values is None
+            else scratch_values
+        )
+        indices = (
+            local_logits.new_empty((num_reqs, width), dtype=torch.int64)
+            if scratch_indices is None
+            else scratch_indices
+        )
         cand_kernel = _kernel(
             sink_shard_candidates_kernel,
             *sink_candidates_key(
@@ -4874,6 +5006,11 @@ def sink_calls(
             _call(sink_merge_kernel, True, num_alternates + 1, num_alternates),
             _call(sink_merge_kernel, False, 0, num_alternates),
             _call(sink_pack_candidates_kernel, num_alternates + 1),
+            _call(
+                sink_select_sampled_and_alternates_kernel,
+                num_alternates + 1,
+                num_alternates,
+            ),
         ]
         if num_alternates:
             calls += [
