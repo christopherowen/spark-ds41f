@@ -1,5 +1,5 @@
 {
-  "notes": "tp2-direct code + config optimization (B2+B3+B4 + A1+A3+A4) on spark-ds41f:tp1-tp2-opt-r1.",
+  "notes": "tp2-direct code + config optimization (B2+B3+B4 + global_slots=10640 + tuned row_cost=0.10/scale=1.25/tau=0.25 + lookahead_topk=4 + copy_drafts=23) on spark-ds41f:tp1-tp2-opt-r2.",
   "extends": {
     "config": "config/cluster.json",
     "shape": "tp2-direct"
@@ -17,13 +17,13 @@
       }
     },
     "speculative": {
-      "adaptive_verification_row_cost": 0.075,
-      "adaptive_verification_single_req_row_cost_scale": 1.45,
+      "adaptive_verification_row_cost": 0.1,
+      "adaptive_verification_single_req_row_cost_scale": 1.25,
       "copy_drafts_max_drafts": 23,
-      "dead_rows_tau": 0.2
+      "dead_rows_tau": 0.25
     },
     "expert_offload": {
-      "global_slots": 10240,
+      "global_slots": 10640,
       "lookahead_topk": 4
     }
   }
