@@ -4460,7 +4460,9 @@ class PooledLayerSlotView:
         self._batch_mask_host = self._prefill_masks_host[0]
         self._batch_mask_gpu = self._prefill_masks_gpu[0]
         self._prefill_events: tuple[torch.cuda.Event, torch.cuda.Event] | None = None
-        self._miss_free_graphs: dict[tuple, torch.cuda.CUDAGraph | None] = {}
+        self._miss_free_graphs: dict[
+            tuple, tuple[torch.cuda.CUDAGraph, torch.Tensor | None] | None
+        ] = {}
         self._miss_free_warmup_seen: set[tuple] = set()
         self.miss_free_graph_captures: int = 0
         self.miss_free_graph_replays: int = 0
@@ -5357,9 +5359,12 @@ class PooledLayerSlotView:
                     expert_to_slot=self.expert_to_slot_gpu,
                     wait_w2=None,
                 )
+            g, captured_se_out = cached
             if deferred_se is not None:
                 deferred_se._deferred_input = None
-            cached.replay()
+                if captured_se_out is not None:
+                    deferred_se._output[deferred_se._output_idx] = captured_se_out
+            g.replay()
             self.miss_free_graph_replays += 1
             return out
 
@@ -5388,6 +5393,7 @@ class PooledLayerSlotView:
         saved_inp = deferred_se._deferred_input if deferred_se is not None else None
         try:
             g = torch.cuda.CUDAGraph()
+            captured_se_out: torch.Tensor | None = None
             with torch.cuda.graph(g, pool=p._miss_free_graph_pool):
                 plan.run(
                     x,
@@ -5400,9 +5406,9 @@ class PooledLayerSlotView:
                     expert_to_slot=self.expert_to_slot_gpu,
                     wait_w2=None,
                 )
-                if deferred_se is not None:
-                    deferred_se._output[deferred_se._output_idx] = None
-            self._miss_free_graphs[key] = g
+            if deferred_se is not None:
+                captured_se_out = deferred_se._output[deferred_se._output_idx]
+            self._miss_free_graphs[key] = (g, captured_se_out)
             g.replay()
             self.miss_free_graph_captures += 1
             self.miss_free_graph_replays += 1

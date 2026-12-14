@@ -419,6 +419,37 @@ def test_miss_free_cudagraph_replay_bit_exact_and_pointer_safe(tmp_path: Path):
             assert fake_se._deferred_input is None
             assert fake_se._output[0] is None
         assert v0.miss_free_graph_captures == 2
+
+        # Also verify direct eager v0.run() with deferred_se (moe_runner._apply_quant_method
+        # path, e.g. warmup/eager decode): se._output[0] MUST remain populated for
+        # moe_runner's SharedExperts.output consumer on warmup, capture, AND replay.
+        fake_se_eager = _FakeDeferredShared(0.25)
+        for step_idx in range(3):
+            x_buf.copy_(torch.randn(rows, hidden, dtype=torch.bfloat16, device="cuda"))
+            x_q_new = linear.cast_mxfp8(x_buf)
+            x_q.rows.copy_(x_q_new.rows)
+            x_q.values.copy_(x_q_new.values)
+            x_q.scales.copy_(x_q_new.scales)
+            out_ref4 = torch.empty(rows, hidden, dtype=torch.bfloat16, device="cuda")
+            ref_plan.run(x_q, ids_buf, tw_buf, ref_w0, out_ref4, shared=x_buf * 0.25)
+            fake_se_eager._deferred_input = x_buf
+            v0.run(
+                pool_plan,
+                x_q,
+                ids_buf,
+                tw_buf,
+                out_buf,
+                ws_buf,
+                shared=fake_se_eager.run_deferred_now,
+            )
+            torch.cuda.synchronize()
+            assert torch.equal(out_ref4[live], out_buf[live])
+            assert fake_se_eager._deferred_input is None
+            se_out = fake_se_eager._output[0]
+            assert se_out is not None
+            assert torch.equal(se_out, x_buf * 0.25)
+            fake_se_eager._output[0] = None
+        assert v0.miss_free_graph_captures == 3
     finally:
         pool.close()
 
