@@ -2,6 +2,8 @@
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
 """Allowed-token, sparse-bias and minimum-length candidate."""
 
+import torch
+
 from vllm.tilelang_utils import T, tilelang
 from spark_ds41.sampling.tilelang_controls import (
     _DTYPES,
@@ -9,6 +11,13 @@ from spark_ds41.sampling.tilelang_controls import (
     _PASS,
     _declare,
 )
+from spark_ds41.tilelang import pdl
+
+_LOGITS_DTYPES = {
+    torch.bfloat16: "bfloat16",
+    torch.float16: "float16",
+    torch.float32: "float32",
+}
 
 
 def register_bias(
@@ -20,6 +29,7 @@ def register_bias(
     bias_stride,
     stop_stride,
     width,
+    stop_width=None,
 ):
     _declare(
         bias_kernel,
@@ -39,6 +49,18 @@ def register_bias(
             )
             for stride in logits_strides
             for restore in (False, True)
+        ],
+    )
+    shard_stop_width = (
+        1 << (max(int(stop_stride), 1) - 1).bit_length()
+        if stop_width is None
+        else int(stop_width)
+    )
+    _declare(
+        shard_min_tokens_mask_kernel,
+        [
+            (logits_dtype, stop_stride, shard_stop_width, "int64", "int64")
+            for logits_dtype in ("bfloat16", "float16", "float32")
         ],
     )
 
@@ -340,4 +362,81 @@ def apply_logit_bias(
             num_stops,
             restore_row,
             stops,
+        )
+
+
+@tilelang.jit(pass_configs=_PASS)
+def shard_min_tokens_mask_kernel(
+    logits_dtype: str,
+    stop_stride: int,
+    stop_width: int,
+    index_dtype: str,
+    position_dtype: str,
+):
+    """Mask ``stops[req, :num_stops[req]]`` to ``-inf`` in place on a TP rank's
+    ``[rows, vocab]`` vocabulary shard ``[vocab_start, vocab_start + limit)``
+    whenever ``positions[row] + 1 < min_lens[req]``."""
+    rows, vocab, logits_stride, states, stop_cols = T.dynamic(
+        "rows, vocab, logits_stride, states, stop_cols"
+    )
+    per = max(stop_width // _THREADS, 1)
+
+    @T.prim_func
+    def shard_min_tokens_mask(
+        logits: T.StridedTensor((rows, vocab), (logits_stride, 1), logits_dtype),
+        mapping: T.Tensor((rows,), index_dtype),
+        positions: T.Tensor((rows,), position_dtype),
+        min_lens: T.Tensor((states,), "int32"),
+        num_stops: T.Tensor((states,), "int32"),
+        stops: T.StridedTensor((states, stop_cols), (stop_stride, 1), "int32"),
+        vocab_start: T.int64,
+        limit: T.int64,
+    ):
+        with T.Kernel(rows, threads=_THREADS) as block:
+            pdl.chain()
+            tx = T.get_thread_binding()
+            row = T.cast(block, "int64")
+            req = T.alloc_var(T.int64, init=T.cast(mapping[block], "int64"))
+            if req >= 0:
+                n_stops = T.alloc_var(T.int32, init=num_stops[req])
+                min_len = T.alloc_var(T.int32, init=min_lens[req])
+                position = T.alloc_var(position_dtype, init=positions[block])
+                if (n_stops > 0) & (position + 1 < min_len):
+                    for k in T.unroll(per):
+                        idx = k * _THREADS + tx
+                        if idx < n_stops:
+                            col = T.cast(stops[req, idx], T.int64) - vocab_start
+                            if (col >= 0) & (col < limit):
+                                logits[row, col] = -T.infinity(logits_dtype)
+
+    return shard_min_tokens_mask
+
+
+def apply_shard_min_tokens_mask(
+    logits: torch.Tensor,
+    mapping: torch.Tensor,
+    positions: torch.Tensor,
+    min_lens: torch.Tensor,
+    num_stops: torch.Tensor,
+    stops: torch.Tensor,
+    vocab_start: int,
+    vocab_cols: int,
+) -> None:
+    if logits.shape[0] and vocab_cols > 0:
+        stop_width = 1 << (max(stops.shape[1], 1) - 1).bit_length()
+        shard_min_tokens_mask_kernel(
+            _LOGITS_DTYPES[logits.dtype],
+            stops.stride(0),
+            stop_width,
+            _DTYPES[mapping.dtype],
+            _DTYPES[positions.dtype],
+        )(
+            logits,
+            mapping,
+            positions,
+            min_lens,
+            num_stops,
+            stops,
+            int(vocab_start),
+            min(int(vocab_cols), int(logits.shape[1])),
         )

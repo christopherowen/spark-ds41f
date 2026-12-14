@@ -93,6 +93,7 @@ class Sampler:
         self.needs_non_temperature_logits_processing = np.zeros(
             max_num_reqs, dtype=bool
         )
+        self.needs_full_vocab_logits_processing = np.zeros(max_num_reqs, dtype=bool)
         self.num_speculative_tokens = num_speculative_tokens
         self.return_sampling_mask = return_sampling_mask
         self.use_flashinfer = (
@@ -127,9 +128,8 @@ class Sampler:
     def _update_needs_logits_processing(self, req_idx: int) -> None:
         states = self.sampling_states
         temperature = states.temperature.np[req_idx]
-        non_temperature = (
-            self.logit_bias_state.use_logit_bias[req_idx]
-            or self.penalties_state.use_penalty[req_idx]
+        other_controls = (
+            self.penalties_state.use_penalty[req_idx]
             or self.bad_words_state.num_bad_words.np[req_idx] > 0
             or (
                 self.thinking_budget_state.enabled
@@ -139,7 +139,11 @@ class Sampler:
             or states.top_k.np[req_idx] != states.vocab_size
             or states.top_p.np[req_idx] != 1.0
         )
+        non_temperature = self.logit_bias_state.use_logit_bias[req_idx] or other_controls
         self.needs_non_temperature_logits_processing[req_idx] = non_temperature
+        self.needs_full_vocab_logits_processing[req_idx] = (
+            self.logit_bias_state.use_non_min_tokens_bias[req_idx] or other_controls
+        )
         self.needs_logits_processing[req_idx] = non_temperature or (
             temperature != 0.0 and temperature != 1.0
         )
@@ -164,6 +168,50 @@ class Sampler:
             self.needs_logits_processing,
         )
         return bool(np.any(flags[idx_mapping_np]))
+
+    def any_full_vocab_logits_processing(self, idx_mapping_np: np.ndarray) -> bool:
+        flags = getattr(
+            self,
+            "needs_full_vocab_logits_processing",
+            getattr(
+                self,
+                "needs_non_temperature_logits_processing",
+                self.needs_logits_processing,
+            ),
+        )
+        return bool(np.any(flags[idx_mapping_np]))
+
+    def any_shard_temperature(self, idx_mapping_np: np.ndarray) -> bool:
+        temps = self.sampling_states.temperature.np[idx_mapping_np]
+        return bool(np.any((temps != 0.0) & (temps != 1.0)))
+
+    def any_shard_min_tokens_mask(self, idx_mapping_np: np.ndarray) -> bool:
+        lbs = getattr(self, "logit_bias_state", None)
+        if lbs is None:
+            return False
+        flags = getattr(lbs, "has_min_tokens_stops", None)
+        return bool(flags is not None and np.any(flags[idx_mapping_np]))
+
+    def apply_shard_min_tokens_mask(
+        self,
+        local_logits: torch.Tensor,
+        expanded_idx_mapping: torch.Tensor,
+        idx_mapping_np: np.ndarray,
+        pos: torch.Tensor,
+        vocab_start: int,
+        vocab_cols: int,
+    ) -> bool:
+        lbs = getattr(self, "logit_bias_state", None)
+        if lbs is None:
+            return False
+        return lbs.apply_shard_min_tokens_mask(
+            local_logits,
+            expanded_idx_mapping,
+            idx_mapping_np,
+            pos,
+            vocab_start,
+            vocab_cols,
+        )
 
     def set_forced_thinking_end(self, req_indices: set[int]) -> set[int]:
         changed, newly_forced = self.thinking_budget_state.set_forced_end_requests(

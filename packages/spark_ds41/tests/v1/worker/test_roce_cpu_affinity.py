@@ -145,6 +145,7 @@ def test_partition_gb10_multi_node_default_isolates_cluster1_l3(
     assert plan.proxy_cpus == (19,)
     assert plan.worker_main_cpus == (18,)
     assert plan.engine_core_cpus == (17,)
+    assert plan.ipc_cpus == (15,)
     assert plan.pp_proxy_cpus == ()
     assert plan.engram_cpus == (5,)
     assert plan.api_server_cpus == (6, 7, 8, 9)
@@ -156,6 +157,7 @@ def test_partition_gb10_multi_node_default_isolates_cluster1_l3(
         set(plan.proxy_cpus),
         set(plan.worker_main_cpus),
         set(plan.engine_core_cpus),
+        set(plan.ipc_cpus),
         set(plan.engram_cpus),
         set(plan.api_server_cpus),
         set(plan.worker_aux_cpus),
@@ -390,6 +392,9 @@ def test_startup_to_serving_lifecycle_torch_threads_and_helpers(
         (502, "engram-reader"),
         (503, "ds41-expert-dis"),  # 15-byte Linux TASK_COMM_LEN truncation
         (504, "gloo_tcp_loop"),
+        (505, "WorkerAsyncOutp"),
+        (506, "ZMQbg/IO/0"),
+        (507, "ZMQbg/Reaper"),
     ]:
         td = task_dir / str(tid)
         td.mkdir(parents=True)
@@ -404,6 +409,9 @@ def test_startup_to_serving_lifecycle_torch_threads_and_helpers(
     assert calls[502] == {5}
     assert calls[503] == {6}
     assert calls[504] == {0, 1, 2, 3, 4}
+    assert calls[505] == {15}
+    assert calls[506] == {15}
+    assert calls[507] == {0, 1, 2, 3, 4}
 
     # Spawned TileLang compiler worker widens back to compile_cpus.
     calls.clear()
@@ -423,15 +431,25 @@ def test_startup_to_serving_lifecycle_torch_threads_and_helpers(
     assert cpu_affinity.os.environ["OMP_WAIT_POLICY"] == "PASSIVE"
     assert cpu_affinity.os.environ["OMP_NUM_THREADS"] == "1"
 
-    # Roles: engine_core -> {17} (1 thread), api_server -> {6..9} (4 threads),
-    # supervisor -> {0..4} (1 thread).
+    # Roles: engine_core -> {17} (1 thread, with ZMQbg/IO on {15}),
+    # api_server -> {6..9} (4 threads), supervisor -> {0..4} (1 thread).
+    ec_task_dir = tmp_path / "ec_tasks"
+    for tid, comm in [(600, "VLLM::EngineCor"), (601, "ZMQbg/IO/0"), (602, "ZMQbg/Reaper")]:
+        td = ec_task_dir / str(tid)
+        td.mkdir(parents=True)
+        (td / "comm").write_text(f"{comm}\n", encoding="utf-8")
+    calls.clear()
     torch_thread_calls.clear()
     assert (
         cpu_affinity.apply_role_cpu_affinity(
-            "engine_core", sysfs_root=sysfs, task_root=tmp_path / "no-task"
+            "engine_core", sysfs_root=sysfs, task_root=ec_task_dir
         )
         == (17,)
     )
+    assert calls[600] == {17}
+    assert calls[601] == {15}
+    assert calls[602] == {17}
+    assert calls[0] == {17}
     assert torch_thread_calls[-1] == 1
     assert cpu_affinity.os.environ["OMP_NUM_THREADS"] == "1"
 

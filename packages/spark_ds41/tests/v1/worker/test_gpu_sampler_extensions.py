@@ -987,3 +987,172 @@ def test_shard_verification_with_sink_rejection_matches_full_rejection_sampler(
     slot = runner.sink._apply_ring_idx
     assert wide_out.tokens.data_ptr() == runner.sink._tokens_rings[33][slot].data_ptr()
     assert wide_out.events.data_ptr() == runner.sink._events_ring[slot].data_ptr()
+
+
+@_SM12X
+@pytest.mark.parametrize("vocab_start", [0, 64])
+def test_shard_min_tokens_mask_matches_full_sampler_and_rejection_sampler(
+    monkeypatch, vocab_start
+):
+    """Requests with min_tokens > 0 (including fixed-length ignore_eos=True)
+    stay on the shard-local sampling, block verification, and greedy verification
+    paths and match full-vocabulary logit-bias masking bit-for-bit."""
+    from types import SimpleNamespace
+
+    shard_vocab = VOCAB_SIZE - vocab_start
+    runner, set_logits, ref_sampler, ref_rs, _ = _make_shard_sink_runner(
+        monkeypatch, vocab_start=vocab_start, shard_vocab=shard_vocab
+    )
+    eos_in_shard = vocab_start + 7
+    eos_outside_shard = 3 if vocab_start > 0 else VOCAB_SIZE - 5
+
+    sp0 = SamplingParams(temperature=0.0, min_tokens=16, ignore_eos=True, seed=11)
+    sp0.update_from_generation_config({}, eos_token_id=eos_in_shard)
+    sp1 = SamplingParams(
+        temperature=1.0,
+        min_tokens=16,
+        ignore_eos=True,
+        stop_token_ids=[eos_outside_shard],
+        seed=22,
+    )
+    sp1.update_from_generation_config({}, eos_token_id=eos_in_shard)
+    sp2 = SamplingParams(temperature=0.7, min_tokens=2, ignore_eos=False, seed=33)
+    sp2.update_from_generation_config({}, eos_token_id=eos_in_shard)
+
+    for target in (runner.sampler, ref_sampler):
+        target.add_request(0, 4, sp0)
+        target.add_request(1, 4, sp1)
+        target.add_request(2, 4, sp2)
+        target.apply_staged_writes()
+
+    # Pure min_tokens requests keep full-vocab fallback flags for Sampler()
+    # while remaining eligible for shard-local sampling and verification.
+    assert runner.sampler.needs_logits_processing[0]
+    assert runner.sampler.needs_non_temperature_logits_processing[1]
+    assert not runner.sampler.needs_full_vocab_logits_processing[0]
+    assert not runner.sampler.needs_full_vocab_logits_processing[1]
+    assert not runner.sampler.needs_full_vocab_logits_processing[2]
+
+    idx_np = np.array([0, 1, 2], dtype=np.intp)
+    idx = torch.from_numpy(idx_np).to(DEVICE)
+    hidden_1 = torch.zeros((3, 16), dtype=torch.bfloat16, device=DEVICE)
+    sink_flags_1 = torch.zeros(3, dtype=torch.int8, device=DEVICE)
+
+    # 1. 1-token shard-local sampling: req 0 & 1 are below min_len (pos=5 < 20),
+    # while req 2 has already reached min_len (pos=7 >= 6) so eos_in_shard is allowed.
+    cu1_np = np.array([0, 1, 2, 3], dtype=np.int32)
+    cu1 = torch.from_numpy(cu1_np).to(DEVICE)
+    batch1 = SimpleNamespace(
+        num_reqs=3,
+        num_draft_tokens=0,
+        num_draft_tokens_per_req=np.zeros(3, dtype=np.int32),
+        idx_mapping=idx,
+        idx_mapping_np=idx_np,
+        expanded_idx_mapping=idx.clone(),
+        expanded_local_pos=torch.zeros(3, dtype=torch.int32, device=DEVICE),
+        cu_num_logits=cu1,
+        cu_num_logits_np=cu1_np,
+        seq_lens=torch.tensor([6, 6, 8], dtype=torch.int32, device=DEVICE),
+        input_ids=torch.tensor([10, 20, 30], dtype=torch.int32, device=DEVICE),
+        positions=torch.tensor([5, 5, 7], dtype=torch.int64, device=DEVICE),
+        logits_indices=torch.arange(3, dtype=torch.int64, device=DEVICE),
+    )
+    gen = torch.Generator(device=DEVICE).manual_seed(4242 + vocab_start)
+    logits1 = (torch.randn((3, VOCAB_SIZE), generator=gen, device=DEVICE) * 2.0).to(
+        torch.bfloat16
+    )
+    if vocab_start > 0:
+        logits1[:, :vocab_start] = float("-inf")
+    logits1[:, eos_in_shard] = 50.0
+    set_logits(logits1)
+
+    assert runner._samples_from_shards(batch1, None, sink_flags_1)
+    out1 = runner._sample_from_shards(hidden_1, batch1, sink_flags_1)
+    ref1 = ref_sampler(logits1.clone(), batch1)
+    torch.accelerator.synchronize()
+    assert int(out1.sampled_token_ids[0, 0].item()) != eos_in_shard
+    assert int(out1.sampled_token_ids[1, 0].item()) != eos_in_shard
+    assert int(out1.sampled_token_ids[2, 0].item()) == eos_in_shard
+    assert torch.equal(out1.sampled_token_ids, ref1.sampled_token_ids)
+    assert out1.sink_alternates is not None and ref1.sink_alternates is not None
+    assert torch.equal(out1.sink_alternates.tokens, ref1.sink_alternates.tokens)
+
+    # 2. Speculative shard-local block verification when draft proposes eos_in_shard.
+    cu4_np = np.array([0, 4, 8, 12], dtype=np.int32)
+    cu4 = torch.from_numpy(cu4_np).to(DEVICE)
+    drafts = torch.full((12,), vocab_start + 9, dtype=torch.int32, device=DEVICE)
+    drafts[1] = eos_in_shard
+    drafts[5] = eos_in_shard
+    drafts[9] = eos_in_shard
+    pos4 = torch.tensor(
+        [5, 6, 7, 8, 5, 6, 7, 8, 5, 6, 7, 8], dtype=torch.int64, device=DEVICE
+    )
+    batch4 = SimpleNamespace(
+        num_reqs=3,
+        num_draft_tokens=9,
+        num_draft_tokens_per_req=np.array([3, 3, 3], dtype=np.int32),
+        idx_mapping=idx,
+        idx_mapping_np=idx_np,
+        expanded_idx_mapping=idx.repeat_interleave(4),
+        expanded_local_pos=torch.tensor(
+            [0, 1, 2, 3] * 3, dtype=torch.int32, device=DEVICE
+        ),
+        cu_num_logits=cu4,
+        cu_num_logits_np=cu4_np,
+        seq_lens=torch.full((3,), 9, dtype=torch.int32, device=DEVICE),
+        input_ids=drafts,
+        positions=pos4,
+        logits_indices=torch.arange(12, dtype=torch.int64, device=DEVICE),
+    )
+    logits4 = (torch.randn((12, VOCAB_SIZE), generator=gen, device=DEVICE) * 2.0).to(
+        torch.bfloat16
+    )
+    if vocab_start > 0:
+        logits4[:, :vocab_start] = float("-inf")
+    logits4[:, eos_in_shard] = 50.0
+    set_logits(logits4)
+    sink_flags_4 = torch.zeros(12, dtype=torch.int8, device=DEVICE)
+    hidden_4 = torch.zeros((12, 16), dtype=torch.bfloat16, device=DEVICE)
+
+    assert runner._verifies_from_shards(batch4, None, sink_flags_4)
+    out4 = runner._verify_from_shards(hidden_4, batch4, sink_flags_4)
+    ref4 = ref_rs(logits4.clone(), batch4, None, sink_flags=sink_flags_4)
+    torch.accelerator.synchronize()
+    assert torch.equal(out4.num_sampled, ref4.num_sampled)
+    assert torch.equal(out4.num_rejected, ref4.num_rejected)
+    for req in range(3):
+        n = int(ref4.num_sampled[req].item())
+        assert torch.equal(out4.sampled_token_ids[req, :n], ref4.sampled_token_ids[req, :n])
+    assert out4.sink_alternates is not None and ref4.sink_alternates is not None
+    assert torch.equal(out4.sink_alternates.tokens, ref4.sink_alternates.tokens)
+
+    # 3. All-greedy batch with min_tokens > 0 verifies via local_logits shard mask.
+    greedy_idx_np = np.array([0], dtype=np.intp)
+    greedy_idx = torch.from_numpy(greedy_idx_np).to(DEVICE)
+    greedy_cu_np = np.array([0, 4], dtype=np.int32)
+    greedy_cu = torch.from_numpy(greedy_cu_np).to(DEVICE)
+    greedy_batch = SimpleNamespace(
+        num_reqs=1,
+        num_draft_tokens=3,
+        num_draft_tokens_per_req=np.array([3], dtype=np.int32),
+        idx_mapping=greedy_idx,
+        idx_mapping_np=greedy_idx_np,
+        expanded_idx_mapping=greedy_idx.repeat_interleave(4),
+        expanded_local_pos=torch.tensor([0, 1, 2, 3], dtype=torch.int32, device=DEVICE),
+        cu_num_logits=greedy_cu,
+        cu_num_logits_np=greedy_cu_np,
+        seq_lens=torch.tensor([9], dtype=torch.int32, device=DEVICE),
+        input_ids=drafts[:4],
+        positions=pos4[:4],
+        logits_indices=torch.arange(4, dtype=torch.int64, device=DEVICE),
+    )
+    set_logits(logits4[:4])
+    runner._greedy_verification = True
+    assert runner._verifies_greedily(greedy_batch, None)
+    out_g = runner._verify_greedily(hidden_4[:4], greedy_batch, sink_flags_4[:4])
+    ref_g = ref_rs(logits4[:4].clone(), greedy_batch, None, sink_flags=sink_flags_4[:4])
+    torch.accelerator.synchronize()
+    ng = int(ref_g.num_sampled[0].item())
+    assert torch.equal(out_g.sampled_token_ids[0, :ng], ref_g.sampled_token_ids[0, :ng])
+    assert out_g.sink_alternates is not None and ref_g.sink_alternates is not None
+    assert torch.equal(out_g.sink_alternates.tokens, ref_g.sink_alternates.tokens)

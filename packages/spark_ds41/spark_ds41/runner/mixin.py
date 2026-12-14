@@ -1661,10 +1661,18 @@ class SparkModelRunnerMixin:
             return False
         assert self.sampler is not None
         states = self.sampler.sampling_states
+        any_full_vocab = getattr(
+            self.sampler, "any_full_vocab_logits_processing", None
+        )
+        needs_full_vocab = (
+            any_full_vocab(idx_mapping_np)
+            if callable(any_full_vocab)
+            else bool(np.any(self.sampler.needs_logits_processing[idx_mapping_np]))
+        )
         # No logprobs: neither top logprobs nor logprob_token_ids.
         return bool(
             np.all(states.temperature.np[idx_mapping_np] == 0.0)
-            and not np.any(self.sampler.needs_logits_processing[idx_mapping_np])
+            and not needs_full_vocab
             and self.sampler.get_logprobs_dims(idx_mapping_np) is None
         )
 
@@ -1691,15 +1699,23 @@ class SparkModelRunnerMixin:
         head = self._language_model().lm_head
         shard = head.shard_indices
         tp_size = get_tensor_model_parallel_world_size()
-        drafts = logits_rows(input_batch)[0]
+        drafts, pos = logits_rows(input_batch)
         rejection = self.sink is not None and self.sink.rejection
+        any_min_tokens = getattr(self.sampler, "any_shard_min_tokens_mask", None)
+        has_min_tokens = bool(
+            callable(any_min_tokens) and any_min_tokens(input_batch.idx_mapping_np)
+        )
         local_logits: torch.Tensor | None = None
         row_topk: torch.Tensor | None = None
-        if hasattr(head, "tilelang_vocab_greedy") and (
-            not rejection
-            or (
-                hasattr(head, "packed_bf16_exponent_base")
-                and self.sink.num_candidates <= 16
+        if (
+            not has_min_tokens
+            and hasattr(head, "tilelang_vocab_greedy")
+            and (
+                not rejection
+                or (
+                    hasattr(head, "packed_bf16_exponent_base")
+                    and self.sink.num_candidates <= 16
+                )
             )
         ):
             if rejection:
@@ -1735,6 +1751,17 @@ class SparkModelRunnerMixin:
                 )
         else:
             local_logits = self.model.compute_logits_local(sample_hidden_states)
+            if has_min_tokens:
+                if hasattr(input_batch, "ensure_expanded_idx_mapping"):
+                    input_batch.ensure_expanded_idx_mapping(self.input_buffers)
+                self.sampler.apply_shard_min_tokens_mask(
+                    local_logits,
+                    input_batch.expanded_idx_mapping,
+                    input_batch.idx_mapping_np,
+                    pos,
+                    shard.org_vocab_start_index,
+                    shard.num_org_elements,
+                )
             if rejection:
                 assert self.sink is not None and sink_flags is not None
                 # The rank that holds a sunk draft's column masks it.
@@ -1878,7 +1905,7 @@ class SparkModelRunnerMixin:
             return False
         assert self.sampler is not None
         return bool(
-            not self.sampler.any_non_temperature_logits_processing(idx_mapping_np)
+            not self.sampler.any_full_vocab_logits_processing(idx_mapping_np)
             and self.sampler.get_logprobs_dims(idx_mapping_np) is None
         )
 
@@ -1917,6 +1944,14 @@ class SparkModelRunnerMixin:
         tp_size = get_tensor_model_parallel_world_size()
         draft_sampled, pos = logits_rows(input_batch)
         local_logits = self.model.compute_logits_local(sample_hidden_states)
+        self.sampler.apply_shard_min_tokens_mask(
+            local_logits,
+            input_batch.expanded_idx_mapping,
+            input_batch.idx_mapping_np,
+            pos,
+            shard.org_vocab_start_index,
+            shard.num_org_elements,
+        )
         rejection = (
             sink_flags is not None
             and self.sink is not None
@@ -1949,8 +1984,8 @@ class SparkModelRunnerMixin:
             <= step_draft_steps
         ):
             kernel_steps = step_draft_steps
-        apply_temperature = bool(
-            np.any(self.sampler.needs_logits_processing[input_batch.idx_mapping_np])
+        apply_temperature = self.sampler.any_shard_temperature(
+            input_batch.idx_mapping_np
         )
         dead_row_cut = getattr(self, "_dead_row_cut", None)
         sampled, num_sampled = sampled_rejection_sample_from_shards(
@@ -2026,10 +2061,8 @@ class SparkModelRunnerMixin:
             return False
         assert self.sampler is not None
         idx_mapping_np = input_batch.idx_mapping_np
-        states = self.sampler.sampling_states
         return bool(
-            np.any(states.temperature.np[idx_mapping_np] != 0.0)
-            and not self.sampler.any_non_temperature_logits_processing(idx_mapping_np)
+            not self.sampler.any_full_vocab_logits_processing(idx_mapping_np)
             and self.sampler.get_logprobs_dims(idx_mapping_np) is None
         )
 
@@ -2047,8 +2080,16 @@ class SparkModelRunnerMixin:
         tp_size = get_tensor_model_parallel_world_size()
         _, pos = logits_rows(input_batch)
         local_logits = self.model.compute_logits_local(sample_hidden_states)
-        apply_temperature = bool(
-            np.any(self.sampler.needs_logits_processing[input_batch.idx_mapping_np])
+        self.sampler.apply_shard_min_tokens_mask(
+            local_logits,
+            input_batch.expanded_idx_mapping,
+            input_batch.idx_mapping_np,
+            pos,
+            shard.org_vocab_start_index,
+            shard.num_org_elements,
+        )
+        apply_temperature = self.sampler.any_shard_temperature(
+            input_batch.idx_mapping_np
         )
         sampled = sample_tokens_from_shards(
             local_logits=local_logits,
@@ -2137,7 +2178,12 @@ class SparkModelRunnerMixin:
             processor = getattr(self._language_model(), "logits_processor", None)
             if processor is None or not getattr(processor, "use_all_gather", False):
                 return False
-        ctrl_mask = self.sampler.needs_non_temperature_logits_processing[idx_mapping_np]
+        ctrl_flags = getattr(
+            self.sampler,
+            "needs_full_vocab_logits_processing",
+            self.sampler.needs_non_temperature_logits_processing,
+        )
+        ctrl_mask = ctrl_flags[idx_mapping_np]
         return bool(ctrl_mask.any() and not ctrl_mask.all())
 
     def _sample_split_from_shards(
@@ -2159,7 +2205,12 @@ class SparkModelRunnerMixin:
         tp_size = get_tensor_model_parallel_world_size()
 
         idx_mapping_np = input_batch.idx_mapping_np
-        ctrl_mask = self.sampler.needs_non_temperature_logits_processing[idx_mapping_np]
+        ctrl_flags = getattr(
+            self.sampler,
+            "needs_full_vocab_logits_processing",
+            self.sampler.needs_non_temperature_logits_processing,
+        )
+        ctrl_mask = ctrl_flags[idx_mapping_np]
         counts = np.diff(input_batch.cu_num_logits_np)
 
         fast_req_np = np.flatnonzero(~ctrl_mask)
@@ -2191,9 +2242,15 @@ class SparkModelRunnerMixin:
         fast_exp_lpos = input_batch.expanded_local_pos.index_select(0, fast_row_idx)
         fast_seq_lens = input_batch.seq_lens.index_select(0, fast_req_idx)
         fast_pos = pos.index_select(0, fast_row_idx)
-        fast_apply_temp = bool(
-            np.any(self.sampler.needs_logits_processing[fast_idx_mapping_np])
+        self.sampler.apply_shard_min_tokens_mask(
+            fast_local,
+            fast_exp_idx,
+            fast_idx_mapping_np,
+            fast_pos,
+            shard.org_vocab_start_index,
+            shard.num_org_elements,
         )
+        fast_apply_temp = self.sampler.any_shard_temperature(fast_idx_mapping_np)
         dead_row_cut = getattr(self, "_dead_row_cut", None)
         prefill_len = self.sampler.req_states.prefill_len.gpu
 
@@ -2694,6 +2751,20 @@ class SparkModelRunnerMixin:
             local_logits = self.model.compute_logits_local(hidden_states)
             dummy_input_batch.ensure_expanded_idx_mapping(self.input_buffers)
             draft_sampled, pos = logits_rows(dummy_input_batch)
+            lbs = getattr(self.sampler, "logit_bias_state", None)
+            if lbs is not None and hasattr(lbs, "stop_token_ids"):
+                from spark_ds41.sampling import tilelang_bias
+
+                tilelang_bias.apply_shard_min_tokens_mask(
+                    local_logits,
+                    dummy_input_batch.expanded_idx_mapping,
+                    pos,
+                    lbs.min_lens.gpu,
+                    lbs.num_stop_token_ids.gpu,
+                    lbs.stop_token_ids.gpu,
+                    shard.org_vocab_start_index,
+                    shard.num_org_elements,
+                )
             num_draft_steps = getattr(
                 self, "num_draft_steps", self.rejection_sampler.num_speculative_steps
             )

@@ -20,6 +20,9 @@ and L3 cache domain with zero overlap on critical serving cores:
   `VLLM::Worker_TP*`, with `torch.set_num_threads(1)` once steady-state serving starts.
 - `engine_core_cpus`: dedicated Cluster-1 Cortex-X925 (CPU 17 on Rank 0; parked in
   C-state on headless worker nodes) for `VLLM::EngineCore`, with `torch.set_num_threads(1)`.
+- `ipc_cpus`: dedicated Cluster-1 Cortex-X925 (CPU 15 on GB10, sharing the 16 MiB L3
+  with `worker_main_cpus` and `engine_core_cpus`) for per-step critical-path IPC threads
+  (`WorkerAsyncOutputCopy` and `ZMQbg/IO/*`).
 - `engram_cpus`: dedicated Cluster-0 Cortex-X925 (CPU 5, 2 MiB private L2) for
   `engram-reader`.
 - `api_server_cpus`: dedicated Cluster-0 Cortex-X925 cores (CPUs 6..9 on Rank 0;
@@ -62,7 +65,9 @@ _TRUTHY = {"1", "true", "yes", "on"}
 _FALSY = {"0", "false", "no", "off", "none"}
 _NCCL_THREAD_PREFIXES = ("NCCL Progress", "NCCL Service")
 # Linux truncates `/proc/<pid>/task/<tid>/comm` to TASK_COMM_LEN - 1 (15 bytes),
-# so `"ds41-expert-disk-writer"` appears in procfs as `"ds41-expert-dis"`.
+# so `"WorkerAsyncOutputCopy"` appears as `"WorkerAsyncOutp"` and
+# `"ds41-expert-disk-writer"` appears as `"ds41-expert-dis"`.
+_IPC_THREAD_PREFIXES = ("WorkerAsyncOut", "ZMQbg/IO")
 _EXPERT_WRITER_PREFIX = "ds41-expert-dis"
 _AUTO_OMP_NUM_THREADS: str | None = None
 
@@ -83,6 +88,7 @@ class CpuAffinityPlan:
     nccl_proxy_cpus: tuple[int, ...] = ()
     engram_cpus: tuple[int, ...] = ()
     compile_cpus: tuple[int, ...] = ()
+    ipc_cpus: tuple[int, ...] = ()
 
 
 def parse_cpu_list(spec: str) -> list[int]:
@@ -479,6 +485,7 @@ def partition_cpu_affinity(
     cluster0_fast_cpus: tuple[int, ...] = ()
     pp_proxy_cpus: tuple[int, ...] = ()
     engram_cpus: tuple[int, ...] = ()
+    ipc_cpus: tuple[int, ...] = ()
 
     n_rem = len(remaining_fast)
     if n_rem >= 5:
@@ -527,27 +534,33 @@ def partition_cpu_affinity(
 
         if use_eff_aux and aux_eff_cpus:
             # Multi-node GB10 (`--cpuset-cpus=0-9,15-19` or `0-19`):
+            # - ipc_cpus -> dedicated Cluster-1 X925 (15,), sharing the 16 MiB L3
+            #   with Worker_TP* (18) and EngineCore (17) for WorkerAsyncOutp & ZMQbg/IO
             # - worker_aux_cpus -> Cluster-0 A725 efficiency cores (0..4)
             # - engram_cpus -> dedicated Cluster-0 X925 (5,)
             # - api_server_cpus -> dedicated Cluster-0 X925 (6..9), keeping all 4
             #   threads on 3.9 GHz P-cores and completely outside Cluster 1's 16 MiB L3!
             worker_aux_cpus = tuple(aux_eff_cpus)
             engram_cpus = cluster0_fast_cpus[:1]
-            api_server_cpus = (
-                cluster0_fast_cpus[1:]
-                if len(cluster0_fast_cpus) >= 2
-                else (cluster1_extra or cluster0_fast_cpus)
-            )
+            if len(cluster0_fast_cpus) >= 2:
+                api_server_cpus = cluster0_fast_cpus[1:]
+                if cluster1_extra:
+                    ipc_cpus = (cluster1_extra[0],)
+            else:
+                api_server_cpus = cluster1_extra or cluster0_fast_cpus
         elif use_eff_aux and not aux_eff_cpus and len(cluster0_fast_cpus) >= 3:
             # Fast-only container (`tp1` or `--cpuset-cpus=5-9,15-19`):
             # Keep Cluster 1's 16 MiB L3 isolated for serving (`worker_main`,
-            # `engine_core`, `proxy`) and partition Cluster-0 X925 (5..9) cleanly into:
+            # `engine_core`, `proxy`, and `ipc_cpus` on spare Cluster-1 core 15) and
+            # partition Cluster-0 X925 (5..9) cleanly into:
             # - engram_cpus = (5,)
             # - worker_aux_cpus = (6,)
             # - api_server_cpus = (7, 8, 9)
             engram_cpus = (cluster0_fast_cpus[0],)
             worker_aux_cpus = (cluster0_fast_cpus[1],)
             api_server_cpus = cluster0_fast_cpus[2:]
+            if cluster1_extra:
+                ipc_cpus = (cluster1_extra[0],)
         else:
             # Explicit `VLLM_ROCE_AUX_EFFICIENCY_CORES=0` legacy layout:
             worker_aux_cpus = cluster0_fast_cpus
@@ -606,6 +619,7 @@ def partition_cpu_affinity(
         nccl_proxy_cpus=nccl_proxy_cpus,
         engram_cpus=engram_cpus,
         compile_cpus=compile_cpus,
+        ipc_cpus=ipc_cpus,
     )
 
 
@@ -753,6 +767,7 @@ def apply_worker_thread_affinity(
     )
     engram_target = plan.engram_cpus or plan.cluster0_fast_cpus or plan.worker_aux_cpus
     aux_target = plan.worker_aux_cpus
+    ipc_target = plan.ipc_cpus or aux_target
     nccl_target = plan.nccl_proxy_cpus or aux_target
     pp_proxy_target = plan.pp_proxy_cpus or plan.proxy_cpus or aux_target
     expert_writer_target = (
@@ -789,6 +804,9 @@ def apply_worker_thread_affinity(
                 key = f"engram-reader:{tid}"
             elif comm.startswith(_NCCL_THREAD_PREFIXES):
                 target = nccl_target
+                key = f"{comm}:{tid}"
+            elif comm.startswith(_IPC_THREAD_PREFIXES):
+                target = ipc_target
                 key = f"{comm}:{tid}"
             elif comm.startswith(_EXPERT_WRITER_PREFIX):
                 target = expert_writer_target
@@ -846,12 +864,21 @@ def apply_role_cpu_affinity(
     _configure_omp_environment(desired_torch_threads)
     _set_torch_threads(desired_torch_threads)
     target_set = set(target)
+    ipc_set = set(plan.ipc_cpus) if (role == "engine_core" and plan.ipc_cpus) else None
     task_dir = Path(task_root)
     if task_dir.is_dir():
         for entry in task_dir.iterdir():
             if entry.name.isdigit():
+                tid = int(entry.name)
+                entry_target = target_set
+                if ipc_set is not None:
+                    comm = ""
+                    with contextlib.suppress(OSError):
+                        comm = (entry / "comm").read_text(encoding="utf-8").strip()
+                    if comm.startswith(_IPC_THREAD_PREFIXES):
+                        entry_target = ipc_set
                 with contextlib.suppress(OSError):
-                    os.sched_setaffinity(int(entry.name), target_set)
+                    os.sched_setaffinity(tid, entry_target)
     with contextlib.suppress(OSError):
         os.sched_setaffinity(0, target_set)
     logger.debug(
