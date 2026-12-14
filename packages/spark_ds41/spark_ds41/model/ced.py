@@ -31,12 +31,11 @@ class PromptReplay:
     """Prompt tokens the decoder needs to rebuild before generation."""
 
     standard_tokens: int
-    loop_tokens: int
 
     @property
     def prefix_reserve(self) -> int:
         # Prefix lookup has one cap for all requests, including drafts.
-        return max(self.standard_tokens, self.loop_tokens)
+        return self.standard_tokens
 
     @staticmethod
     def _parse_token_count(
@@ -73,13 +72,7 @@ class PromptReplay:
                 f"VLLM_DS41_CED_REPLAY_WINDOW={standard} leaves too little "
                 f"prompt history, expected at least {MIN_PROMPT_REPLAY_TOKENS} tokens"
             )
-        loop = cls._parse_token_count(
-            "VLLM_DS41_LOOP_CED_REPLAY_WINDOW",
-            os.environ.get("VLLM_DS41_LOOP_CED_REPLAY_WINDOW", ""),
-            standard,
-            optional=True,
-        )
-        return cls(standard, max(standard, loop))
+        return cls(standard)
 
     @classmethod
     def from_vllm_config(cls, vllm_config: Any = None) -> PromptReplay:
@@ -96,23 +89,7 @@ class PromptReplay:
                     f"ced.replay_window={standard} leaves too little "
                     f"prompt history, expected at least {MIN_PROMPT_REPLAY_TOKENS} tokens"
                 )
-            loop_raw = ced_cfg.get("loop_replay_window")
-            if loop_raw is None:
-                loop_cfg = add_cfg.get("loop")
-                if isinstance(loop_cfg, Mapping):
-                    loop_raw = loop_cfg.get("ced_replay_window")
-            if loop_raw is not None:
-                loop = cls._parse_token_count(
-                    "ced.loop_replay_window", loop_raw, standard, optional=True
-                )
-            else:
-                loop = cls._parse_token_count(
-                    "VLLM_DS41_LOOP_CED_REPLAY_WINDOW",
-                    os.environ.get("VLLM_DS41_LOOP_CED_REPLAY_WINDOW", ""),
-                    standard,
-                    optional=True,
-                )
-            return cls(standard, max(standard, loop))
+            return cls(standard)
         if PROMPT_REPLAY is not _INITIAL_PROMPT_REPLAY:
             return PROMPT_REPLAY
         return cls.from_environment()
@@ -216,21 +193,20 @@ def plan_ced(
     keep_full,
     capacities: tuple[int, ...],
     limits=None,
-    req_windows=None,
 ) -> CEDPlan | None:
     """The CPU bounds of a step's decoder rows: each request's last replay window of
-    rows (or its per-request ``req_windows[i]``), or every row where ``keep_full``.
-    ``limits`` (``replay_rows``) lowers a request's kept rows further, or expands
-    them while recovering accepted outputs after preemption. None when every
-    request keeps all its rows; ``max_query_len`` keeps at least the window bound,
-    so short limited chunks retain their original decoder mode."""
+    rows, or every row where ``keep_full``. ``limits`` (``replay_rows``) lowers a
+    request's kept rows further, or expands them while recovering accepted outputs
+    after preemption. None when every request keeps all its rows; ``max_query_len``
+    keeps at least the window bound, so short limited chunks retain their original
+    decoder mode."""
     bounds = tuple(
         int(q)
         if full
         else min(
             int(q),
             max(
-                PROMPT_REPLAY.standard_tokens if req_windows is None else int(req_windows[i]),
+                PROMPT_REPLAY.standard_tokens,
                 int(limits[i]) if limits is not None else 0,
             ),
         )
@@ -259,7 +235,6 @@ def replay_rows(
     prefix_start,
     keep_full,
     prompt_lens=None,
-    req_windows=None,
 ) -> tuple[list[int], list[int]]:
     """Each request's replay floor and kept-row limit, anchored at its prompt end.
 
@@ -287,7 +262,7 @@ def replay_rows(
     ):
         start, total, prefix = int(start), int(total), int(prefix)
         prompt_end = total if prompt_lens is None else int(prompt_lens[i])
-        win = PROMPT_REPLAY.standard_tokens if req_windows is None else int(req_windows[i])
+        win = PROMPT_REPLAY.standard_tokens
         if full:
             floors.append(prefix)
             limits.append(KEEP_ALL)
@@ -419,14 +394,11 @@ class CEDState:
         keep_full,
         floors,
         limits=None,
-        req_windows=None,
     ) -> None:
         """``floors``: each request's replay floor; ``limits``: optional per-request
         kept-row limits (both from ``replay_rows``)."""
         nr = len(query_lengths)
-        self.plan = plan_ced(
-            query_lengths, keep_full, self.capacities, limits, req_windows=req_windows
-        )
+        self.plan = plan_ced(query_lengths, keep_full, self.capacities, limits)
         # Rotate through preallocated pinned host buffers so async H2D transfers
         # never allocate per-step pinned host tensors or race the previous step.
         # A request keeps at most its limit of rows: all of them, the window, or
@@ -439,11 +411,7 @@ class CEDState:
             self._limits_host_np[ring_slot][:nr] = [
                 KEEP_ALL
                 if full
-                else (
-                    (PROMPT_REPLAY.standard_tokens if req_windows is None else int(req_windows[i]))
-                    if limits is None
-                    else limits[i]
-                )
+                else (PROMPT_REPLAY.standard_tokens if limits is None else limits[i])
                 for i, full in enumerate(keep_full)
             ]
             floors_list = [int(f) for f in floors[:nr]]

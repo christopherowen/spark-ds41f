@@ -29,7 +29,7 @@ REPLAY_TOKENS = 128
 
 @pytest.fixture(autouse=True)
 def short_replay(monkeypatch):
-    monkeypatch.setattr(ced, "PROMPT_REPLAY", ced.PromptReplay(REPLAY_TOKENS, REPLAY_TOKENS))
+    monkeypatch.setattr(ced, "PROMPT_REPLAY", ced.PromptReplay(REPLAY_TOKENS))
 
 
 @cuda
@@ -1138,8 +1138,7 @@ def test_original_prompt_recovery_excludes_input_stream_sessions(is_streaming_in
         num_computed_prefill_tokens_np=[768],
         prefill_len_np=[1281],
     )
-    full, floors, limits, windows = state._ced_rows(batch)
-    assert windows is None
+    full, floors, limits = state._ced_rows(batch)
     assert full == [False]
     assert floors == ([1153] if is_streaming_input else [896])
     assert limits == ([127] if is_streaming_input else [384])

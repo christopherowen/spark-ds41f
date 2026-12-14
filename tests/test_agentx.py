@@ -33,13 +33,39 @@ from spark_ds41f import lab
 SITE_NODES = mock.patch.object(
     lab.spark, "site_nodes", side_effect=lambda: lab.spark.read_json("config/nodes.example.json")
 )
+_REAL_CONFIGURATION = lab.spark.configuration
+
+
+def _host_independent_configuration(args=None):
+    try:
+        return _REAL_CONFIGURATION(args)
+    except (FileNotFoundError, SystemExit):
+        ring = lab.spark.read_json("config/examples/nodes-ring4.json")
+        head_ip = lab.spark.read_json("config/cluster.json")["distributed"]["master_addr"]
+        next(node for node in ring["nodes"] if node.get("head"))["management_ip"] = head_ip
+        ring_text = json.dumps(ring)
+        real_read_text = Path.read_text
+        with mock.patch.object(
+            Path,
+            "read_text",
+            autospec=True,
+            side_effect=lambda self, *a, **kw: (
+                ring_text if self == ROOT / "config/nodes-ring4.local.json" else real_read_text(self, *a, **kw)
+            ),
+        ):
+            return _REAL_CONFIGURATION(args)
+
+
+SITE_CONFIGURATION = mock.patch.object(lab.spark, "configuration", side_effect=_host_independent_configuration)
 
 
 def setUpModule() -> None:
     SITE_NODES.start()
+    SITE_CONFIGURATION.start()
 
 
 def tearDownModule() -> None:
+    SITE_CONFIGURATION.stop()
     SITE_NODES.stop()
 
 

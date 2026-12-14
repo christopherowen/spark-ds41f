@@ -189,6 +189,54 @@ def get_late_admission_layer(vllm_config: Any = None) -> int:
 
 
 @dataclass(frozen=True, slots=True)
+class SinkFeatureConfig:
+    enabled: bool | None = None
+    rejection: bool | None = None
+    column: int | None = None
+    threshold: float | None = None
+    max_retries: int | None = None
+
+
+def get_sink_feature_config(vllm_config: Any = None) -> SinkFeatureConfig:
+    """Extract ``additional_config['sink']`` overrides when present."""
+    sink_cfg = get_additional_config(vllm_config).get("sink")
+    if not isinstance(sink_cfg, Mapping):
+        return SinkFeatureConfig()
+    enabled = (
+        _parse_bool(sink_cfg["enabled"])
+        if "enabled" in sink_cfg and sink_cfg["enabled"] is not None
+        else None
+    )
+    rejection = (
+        _parse_bool(sink_cfg["rejection"])
+        if "rejection" in sink_cfg and sink_cfg["rejection"] is not None
+        else None
+    )
+    column = (
+        int(sink_cfg["column"])
+        if "column" in sink_cfg and sink_cfg["column"] is not None
+        else None
+    )
+    threshold = (
+        float(sink_cfg["threshold"])
+        if "threshold" in sink_cfg and sink_cfg["threshold"] is not None
+        else None
+    )
+    max_retries = (
+        int(sink_cfg["max_retries"])
+        if "max_retries" in sink_cfg and sink_cfg["max_retries"] is not None
+        else None
+    )
+    return SinkFeatureConfig(
+        enabled=enabled,
+        rejection=rejection,
+        column=column,
+        threshold=threshold,
+        max_retries=max_retries,
+    )
+
+
+@dataclass(frozen=True, slots=True)
 class ExpertOffloadConfig:
     slots: int = 0
     global_pool: bool = True
@@ -421,7 +469,7 @@ def provenance_fingerprint(vllm_config: Any = None) -> str:
         return ""
     relevant = {
         k: add_cfg[k]
-        for k in ("ced", "dead_rows_tau", "l2_prefetch", "expert_offload")
+        for k in ("ced", "dead_rows_tau", "l2_prefetch", "expert_offload", "sink")
         if k in add_cfg
     }
     if not relevant:
@@ -432,6 +480,7 @@ def provenance_fingerprint(vllm_config: Any = None) -> str:
 __all__ = [
     "ExpertOffloadConfig",
     "SchedulerFeatureConfig",
+    "SinkFeatureConfig",
     "ced_prefix_extend_enabled",
     "configure_cluster_features",
     "configure_expert_offload",
@@ -443,5 +492,6 @@ __all__ = [
     "get_pp_sparknet_p2p",
     "get_roce_aux_efficiency_cores",
     "get_scheduler_features",
+    "get_sink_feature_config",
     "provenance_fingerprint",
 ]

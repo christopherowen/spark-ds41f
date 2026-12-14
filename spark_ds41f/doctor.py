@@ -156,75 +156,6 @@ def glp_line(profile: dict, missing: list[str], verified: list[str], total: int)
     return f"GLP: {name} with the pinned sha256 on {where}"
 
 
-def without_missing_loop(cluster: dict, nodes: dict) -> tuple[dict, list[str]]:
-    """The profile as it can be served here, and a warning when that is without the loop adapter."""
-    path, missing = loop_missing(cluster, nodes)
-    if not missing:
-        return cluster, []
-    return cluster_recipe.without_loop(cluster), [loop_not_installed(cluster, path, missing)]
-
-
-def loop_not_installed(cluster: dict, path: str, missing: list[str]) -> str:
-    looped = cluster["loop"]["served_model_name"]
-    others = ", ".join(name for name in served_model_names(cluster) if name != looped)
-    return Warn(
-        f"Loop adapter is not installed on {', '.join(missing)} ({path}): the cluster serves "
-        f"{others} only, and a request for {looped} is refused as an unknown model. To serve it "
-        f"too, run `bin/spark doctor --download` or on each of those nodes run "
-        f"{cluster_recipe.loop_download(cluster)} (docs/setup.md, section 5), then start again"
-    )
-
-
-def loop_missing(cluster: dict, nodes: dict) -> tuple[str, list[str]]:
-    """The ``loop`` adapter directory on a node and the nodes that lack it; none without the block."""
-    source = cluster_recipe.loop_dir(cluster)
-    if source is None or not nodes.get("nodes"):
-        return "", []
-    path = host_path(cluster, source)
-    with concurrent.futures.ThreadPoolExecutor(max_workers=len(nodes["nodes"])) as pool:
-        results = list(pool.map(lambda node: run_ssh(nodes, node, "test", "-d", path), nodes["nodes"]))
-    return path, [node["name"] for node, result in zip(nodes["nodes"], results) if result.returncode == 1]
-
-
-def engine_looped(cluster: dict, nodes: dict) -> bool:
-    """Whether every running serving container carries VLLM_DS41_LOOP_DIR."""
-    def looped(node: dict) -> bool | None:
-        result = run_ssh(nodes, node, "docker", "inspect", "--format",
-                         "{{.State.Running}} {{json .Config.Env}}", cluster["container"]["name"])
-        running, _, environment = result.stdout.strip().partition(" ")
-        if result.returncode or running != "true":
-            return None
-        try:
-            variables = json.loads(environment) or []
-        except ValueError:
-            return None
-        return any(str(variable).startswith(cluster_recipe.LOOP_DIR + "=") for variable in variables)
-
-    found = [answer for answer in map(looped, nodes["nodes"]) if answer is not None]
-    return bool(found) and all(found)
-
-
-def looped_without_dir(cluster: dict, path: str, missing: list[str]) -> str:
-    looped = cluster["loop"]["served_model_name"]
-    others = ", ".join(name for name in served_model_names(cluster) if name != looped)
-    return Warn(
-        f"Loop adapter directory is no longer on {', '.join(missing)} ({path}), and the running engine "
-        f"was started with it: the adapter is loaded and {looped} is still served beside {others}, "
-        f"so nothing is wrong with the engine. The next start would serve {others} only. To keep "
-        f"{looped}, run `bin/spark doctor --download` or on each of those nodes run "
-        f"{cluster_recipe.loop_download(cluster)} (docs/setup.md, section 5) before that start"
-    )
-
-
-def loop_line(profile: dict, missing: list[str], verified: list[str], total: int) -> str | None:
-    if not profile.get("loop") or missing or not verified:
-        return None
-    subdir = profile["loop"]["subdir"]
-    count = len(profile["loop"].get("files") or ())
-    where = f"all {total} nodes" if len(verified) == total else ", ".join(verified)
-    return f"loop: {subdir} ({count} files) with the pinned sha256 on {where}"
-
-
 def fan_control_enabled(cluster: dict) -> bool:
     """Whether the site runs the fan-floor control (host.fan_control, default true).
 
@@ -485,8 +416,6 @@ def qualified_recipe_problems(cluster: dict, nodes: dict, upstreams: dict) -> li
             # A site without the GLP file serves the stock name alone (without_missing_glp
             # says so once); the steered name and its variables are then not drift.
             ref = cluster_recipe.without_glp(ref)
-        if ref is not None and ref.get("loop") and not cluster.get("loop"):
-            ref = cluster_recipe.without_loop(ref)
         if ref is not None:
             # The socket interface names are the site's own (config/site.json), not drift.
             ignored = _RENDERED_ENV_KEYS | checked_keys | set(cluster_recipe.SITE_ENVIRONMENT_KEYS)
@@ -719,7 +648,6 @@ def local_doctor(cluster: dict, nodes: dict, upstreams: dict) -> list[str]:
         elif sha256(candidate) != wanted:
             problems.append(f"deployment artifact differs from manifest: {relative}")
     problems.extend(glp_problems(cluster))
-    problems.extend(loop_problems(cluster))
     problems.extend(tracked_secret_problems())
     return problems
 
@@ -1841,12 +1769,10 @@ def live_doctor(cluster: dict, nodes: dict, notes: list[str] | None = None) -> l
         return site_problems
     profile = cluster
     path, missing = glp_missing(profile, nodes)
-    loop_path, missing_loop = loop_missing(profile, nodes)
     # A node without the steering file serves the stock model alone, and so does every
     # rank. An engine that was started with the file and then lost it is still the
     # steered one: it is compared with the profile it was started from, under one warning.
     steered = bool(missing) and engine_steered(profile, nodes)
-    looped = bool(missing_loop) and engine_looped(profile, nodes)
     problems: list[str] = []
     serving = profile
     if missing:
@@ -1854,14 +1780,8 @@ def live_doctor(cluster: dict, nodes: dict, notes: list[str] | None = None) -> l
         if not steered:
             serving = cluster_recipe.without_glp(serving)
         problems.append((steered_without_file if steered else glp_not_installed)(profile, path, missing))
-    if missing_loop:
-        cluster = cluster_recipe.without_loop(cluster)
-        if not looped:
-            serving = cluster_recipe.without_loop(serving)
-        problems.append((looped_without_dir if looped else loop_not_installed)(profile, loop_path, missing_loop))
     kernels: dict[str, tuple[str, int | None]] = {}
     glp_verified: list[str] = []
-    loop_verified: list[str] = []
     running_images = {}
     trial_path = kernel_policy_path(cluster)
     trial = json.loads(trial_path.read_text()) if trial_path.exists() else None
@@ -1921,10 +1841,6 @@ def live_doctor(cluster: dict, nodes: dict, notes: list[str] | None = None) -> l
         problems.extend(glp_problems_here)
         if not glp_problems_here and not missing:
             glp_verified.append(node["name"])
-        loop_problems_here = node_loop_problems(cluster, nodes, node)
-        problems.extend(loop_problems_here)
-        if not loop_problems_here and not missing_loop:
-            loop_verified.append(node["name"])
         result = run_ssh(nodes, node, "docker", "inspect", name)
         if result.returncode:
             detail = docker_error_detail(node["name"], result.stderr)
@@ -1999,9 +1915,6 @@ def live_doctor(cluster: dict, nodes: dict, notes: list[str] | None = None) -> l
         line = glp_line(profile, missing, glp_verified, len(nodes["nodes"]))
         if line:
             notes.append(line)
-        l_line = loop_line(profile, missing_loop, loop_verified, len(nodes["nodes"]))
-        if l_line:
-            notes.append(l_line)
     return problems
 
 
@@ -2292,15 +2205,14 @@ def _run_node_hf_download(
 
 
 def download_pinned_artifacts(cluster: dict, nodes: dict) -> list[str]:
-    """Ensure the pinned 1209 model snapshot, GLP steering vector, and AC7.1 loop adapter
-    are downloaded and sha256-verified on every configured node."""
+    """Ensure the configured model snapshot and optional GLP steering vector
+    are downloaded and verified on every configured node."""
     site_problems = site_node_problems(cluster, nodes)
     if site_problems:
         return site_problems
     problems: list[str] = []
-    effective_loop = cluster.get("loop") or cluster_recipe.DEFAULT_LOOP_ADAPTER
     for node in nodes["nodes"]:
-        # 1. Pinned 1209 model snapshot (e.g. DeepSeek-V4.1-Flash-1017 @ 1bae0e10...)
+        # 1. Configured model snapshot
         if "models" in cluster:
             m_probs = node_model_problems(cluster, nodes, node)
             if any("cannot check the model snapshot" in p for p in m_probs):
@@ -2322,7 +2234,7 @@ def download_pinned_artifacts(cluster: dict, nodes: dict) -> list[str]:
             if not any(p.startswith(f"{node['name']}:") for p in problems):
                 print(f"{node['name']}: model snapshot verified ({cluster_recipe.model_snapshot(cluster)})")
 
-        # 2. Pinned 1209 GLP steering vector (GLP-27)
+        # 2. Optional GLP steering vector
         if cluster.get("glp"):
             glp = cluster["glp"]
             g_probs = node_glp_problems(cluster, nodes, node)
@@ -2339,26 +2251,6 @@ def download_pinned_artifacts(cluster: dict, nodes: dict) -> list[str]:
             problems.extend(g_probs)
             if not g_probs:
                 print(f"{node['name']}: GLP verified ({glp['file']}, sha256 {glp['sha256'][:12]}...)")
-
-        # 3. Pinned AC7.1 loop adapter (JordiHugging/spark-ds41f-loop-adapter @ 59d1f9ef...)
-        l_probs = node_loop_problems(cluster, nodes, node, loop_override=effective_loop)
-        has_mismatch = any("has sha256" in p for p in l_probs)
-        if l_probs and not has_mismatch:
-            err = _run_node_hf_download(
-                cluster, nodes, node,
-                cluster_recipe.loop_download_argv({"loop": effective_loop}),
-                min_free_gib=1.0,
-                label=f"AC7.1 loop adapter ({effective_loop['repo']} {effective_loop['subdir']})",
-            )
-            if err:
-                problems.append(err)
-            l_probs = node_loop_problems(cluster, nodes, node, loop_override=effective_loop)
-        problems.extend(l_probs)
-        if not l_probs:
-            print(
-                f"{node['name']}: loop adapter verified ({effective_loop['subdir']}, "
-                f"{len(effective_loop['files'])} files)"
-            )
     return problems
 
 

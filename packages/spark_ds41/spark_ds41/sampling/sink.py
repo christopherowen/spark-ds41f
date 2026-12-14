@@ -7,9 +7,9 @@ channel of its residual (DeepSeek V4.1 Flash: its BOS sink channel) runs away by
 orders of magnitude and the row's next-token distribution turns into
 document-start noise. The forward pass is the model's own, so the remedy is a
 decoding policy. The detector reads that column of the pre-norm residual at
-every sampled row (spark_ds41.sampling.gpu_sink). It is on by default for the
-models in SINK_CHANNELS and off for every other; ``VLLM_SINK_REJECTION=0`` turns
-it off.
+every sampled row (spark_ds41.sampling.gpu_sink). Attention-sink detection and
+draft-zero rejection are off by default; they can be enabled per cluster via
+``additional_config["sink"]`` or ``VLLM_SINK_REJECTION=1``.
 
 With rejection on, the last token a step samples is not committed when it is
 sampled: it is the request's provisional token, and the scheduler schedules it
@@ -29,6 +29,8 @@ from enum import IntEnum
 from typing import TYPE_CHECKING
 
 import vllm.envs as envs
+
+from spark_ds41.cluster_features import get_sink_feature_config
 
 if TYPE_CHECKING:
     from vllm.config import VllmConfig
@@ -87,10 +89,10 @@ class SinkChannel:
     threshold: float
 
 
-# The models the detector and rejection are on for by default, by
-# architecture. Every other model has no entry and runs without them. This
-# table is the only place the numbers live: the code here exists for these
-# checkpoints, and a model without the behaviour drops its entry.
+# Calibrated sink channels by architecture. Attention-sink detection and
+# draft-zero rejection are off by default; when explicitly enabled via
+# ``additional_config["sink"]`` or ``VLLM_SINK_REJECTION=1``, models in this
+# table supply their calibrated column and threshold unless overridden.
 SINK_CHANNELS: dict[str, SinkChannel] = {
     # DeepSeek V4.1 Flash (measured on the 1017 checkpoint): column 2455 is its
     # BOS sink channel. Sunk rows carry 108,032 to 125,440 there on DeepSeek's
@@ -119,23 +121,39 @@ class SinkConfig:
     def for_model(cls, vllm_config: VllmConfig) -> SinkConfig | None:
         """The settings for the served model, or None when the detector is off.
 
-        On (detector and rejection) for the architectures in SINK_CHANNELS, off
-        for every other model; ``VLLM_SINK_REJECTION`` overrides the default.
-        ``VLLM_SINK_DETECTOR_COLUMN`` and ``_THRESHOLD`` replace the model's
-        numbers; with rejection off, an explicit column runs the detector alone.
+        Off by default for all models. Enable per cluster through
+        ``vllm_config.additional_config["sink"]`` (``{"enabled": True, ...}``)
+        or ``VLLM_SINK_REJECTION=1``, using calibrated numbers from
+        ``SINK_CHANNELS`` unless ``column`` / ``threshold`` (or
+        ``VLLM_SINK_DETECTOR_COLUMN`` / ``_THRESHOLD``) override them; with
+        rejection off, an explicit column or ``{"enabled": True, "rejection": False}``
+        runs the detector alone. ``{"enabled": False}`` forces the detector off.
 
         Raises:
-            ValueError: rejection on without a column (a model with no entry),
-                or no threshold for the column.
+            ValueError: enabled/rejection on without a column (a model with no
+                entry), or no threshold for the column.
         """
+        sink_feat = get_sink_feature_config(vllm_config)
+        if sink_feat.enabled is False:
+            return None
         architecture = vllm_config.model_config.architecture
         channel = SINK_CHANNELS.get(architecture)
-        rejection = envs.VLLM_SINK_REJECTION
-        if rejection is None:
-            rejection = channel is not None
-        column = envs.VLLM_SINK_DETECTOR_COLUMN
+        if sink_feat.rejection is not None:
+            rejection = sink_feat.rejection
+        elif sink_feat.enabled is True:
+            rejection = True
+        elif envs.VLLM_SINK_REJECTION is not None:
+            rejection = bool(envs.VLLM_SINK_REJECTION)
+        else:
+            rejection = False
+
+        column = (
+            sink_feat.column
+            if sink_feat.column is not None
+            else envs.VLLM_SINK_DETECTOR_COLUMN
+        )
         if column is None:
-            if not rejection:
+            if not rejection and sink_feat.enabled is not True:
                 return None
             if channel is None:
                 raise ValueError(
@@ -146,7 +164,12 @@ class SinkConfig:
             column = channel.column
         if column < 0:
             raise ValueError("VLLM_SINK_DETECTOR_COLUMN must not be negative.")
-        threshold = envs.VLLM_SINK_DETECTOR_THRESHOLD
+
+        threshold = (
+            sink_feat.threshold
+            if sink_feat.threshold is not None
+            else envs.VLLM_SINK_DETECTOR_THRESHOLD
+        )
         if threshold is None:
             if channel is None:
                 raise ValueError(
@@ -156,7 +179,12 @@ class SinkConfig:
             threshold = channel.threshold
         if threshold <= 0:
             raise ValueError("VLLM_SINK_DETECTOR_THRESHOLD must be positive.")
-        max_retries = envs.VLLM_SINK_REJECTION_MAX_RETRIES
+
+        max_retries = (
+            sink_feat.max_retries
+            if sink_feat.max_retries is not None
+            else envs.VLLM_SINK_REJECTION_MAX_RETRIES
+        )
         if rejection and max_retries < 1:
             raise ValueError("VLLM_SINK_REJECTION_MAX_RETRIES must be at least 1.")
         return cls(

@@ -1267,10 +1267,13 @@ def test_usage_reports_zero_flags_with_the_detector_on():
     assert run.finished["a"].sink_metrics == RequestSinkMetrics()
 
 
-def _served(architecture: str):
+def _served(architecture: str, additional_config: dict | None = None):
     from types import SimpleNamespace
 
-    return SimpleNamespace(model_config=SimpleNamespace(architecture=architecture))
+    return SimpleNamespace(
+        model_config=SimpleNamespace(architecture=architecture),
+        additional_config=additional_config or {},
+    )
 
 
 @pytest.fixture
@@ -1284,7 +1287,43 @@ def unset_sink_env(monkeypatch: pytest.MonkeyPatch) -> pytest.MonkeyPatch:
     return monkeypatch
 
 
-def test_sink_config_on_by_default_for_deepseek_v41(unset_sink_env):
+def test_sink_config_off_by_default_for_deepseek_v41(unset_sink_env):
+    assert SinkConfig.for_model(_served("DeepseekV41ForCausalLM")) is None
+
+
+def test_sink_config_enabled_via_additional_config(unset_sink_env):
+    config = SinkConfig.for_model(
+        _served("DeepseekV41ForCausalLM", {"sink": {"enabled": True}})
+    )
+    assert config == SinkConfig(
+        column=2455, threshold=85000.0, rejection=True, max_retries=3
+    )
+    assert config.num_alternates == 3
+
+    detector_only = SinkConfig.for_model(
+        _served(
+            "DeepseekV41ForCausalLM",
+            {"sink": {"enabled": True, "rejection": False}},
+        )
+    )
+    assert detector_only == SinkConfig(
+        column=2455, threshold=85000.0, rejection=False, max_retries=3
+    )
+    assert detector_only.num_alternates == 0
+
+
+def test_sink_config_disabled_in_additional_config_overrides_env(unset_sink_env):
+    unset_sink_env.setenv("VLLM_SINK_REJECTION", "1")
+    assert (
+        SinkConfig.for_model(
+            _served("DeepseekV41ForCausalLM", {"sink": {"enabled": False}})
+        )
+        is None
+    )
+
+
+def test_sink_config_enabled_via_env_fallback(unset_sink_env):
+    unset_sink_env.setenv("VLLM_SINK_REJECTION", "1")
     config = SinkConfig.for_model(_served("DeepseekV41ForCausalLM"))
     assert config == SinkConfig(
         column=2455, threshold=85000.0, rejection=True, max_retries=3

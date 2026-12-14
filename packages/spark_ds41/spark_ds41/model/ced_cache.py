@@ -11,7 +11,6 @@ from vllm.v1.kv_cache_interface import ManagerConfig
 from vllm.v1.request import RequestStatus
 
 from spark_ds41.cluster_features import ced_prefix_extend_enabled
-from spark_ds41.direct_io import loop_endpoint
 
 
 class CEDWindowManager(SlidingWindowManager):
@@ -166,7 +165,6 @@ def _eligible(request) -> bool:
         and getattr(request, "prompt_embeds", None) is None
         and getattr(request, "lora_request", None) is None
         and not getattr(request, "mm_features", None)
-        and not loop_endpoint.is_marked(params)
     )
 
 

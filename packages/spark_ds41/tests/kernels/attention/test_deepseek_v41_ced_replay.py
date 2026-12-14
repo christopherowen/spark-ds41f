@@ -54,7 +54,7 @@ RECOVERY_ROWS = LAYERS * (ATTENTION_WINDOW - 1) + 1
 @pytest.fixture(autouse=True)
 def short_replay(monkeypatch):
     # These synthetic recovery cases deliberately start with a short replay.
-    monkeypatch.setattr(ced, "PROMPT_REPLAY", ced.PromptReplay(REPLAY_TOKENS, REPLAY_TOKENS))
+    monkeypatch.setattr(ced, "PROMPT_REPLAY", ced.PromptReplay(REPLAY_TOKENS))
 
 
 @dataclass

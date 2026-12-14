@@ -4949,6 +4949,21 @@ def _unique(calls: list) -> list:
     return unique
 
 
+def quarantine_calls(num_event_fields: int = 6) -> list:
+    return [
+        _call(
+            quarantine_corrupt_requests_kernel,
+            dtype_name,
+            has_cols,
+            init_ev,
+            num_event_fields,
+        )
+        for dtype_name in ("bfloat16", "float16", "float32")
+        for has_cols in (False, True)
+        for init_ev in (False, True)
+    ]
+
+
 def sink_calls(
     *,
     logits_dtypes: Sequence[torch.dtype],
@@ -4971,18 +4986,7 @@ def sink_calls(
             strides_by_dtype.setdefault(dtype, []).append(stride)
     calls = [
         _call(sink_flags_kernel, dead_rows) for dead_rows in (False, True)
-    ] + [
-        _call(
-            quarantine_corrupt_requests_kernel,
-            dtype_name,
-            has_cols,
-            init_ev,
-            num_event_fields,
-        )
-        for dtype_name in ("bfloat16", "float16", "float32")
-        for has_cols in (False, True)
-        for init_ev in (False, True)
-    ]
+    ] + quarantine_calls(num_event_fields)
     if rejection:
         # The cut and its restore, on raw and processed logits and on a rank's
         # vocabulary shard (FP32), with the runner's int32 input ids as drafts; a

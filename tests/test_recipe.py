@@ -950,97 +950,6 @@ class GLPTest(unittest.TestCase):
             self.assertEqual(cluster["environment"]["WEIGHTLESS_STEER_PATH"], "/glp/vector.gguf")
 
 
-class LoopRecipeTest(unittest.TestCase):
-    """``loop`` renders the third served model name, VLLM_DS41_LOOP_* variables and /loop mount."""
-
-    def base_cluster(self) -> dict:
-        return recipe.resolve(load("config/cluster.json"), "tp4-ring")
-
-    def test_loop_overlay_renders_beside_stock_and_glp(self):
-        import copy
-
-        base = self.base_cluster()
-        arm = {"extends": {}, "set": {"loop": copy.deepcopy(recipe.DEFAULT_LOOP_ADAPTER)}}
-        cluster = recipe.overlay(arm, base)
-        args = cluster["serve_args"]
-        at = args.index("--served-model-name")
-        self.assertEqual(
-            args[at + 1 : at + 5],
-            [
-                "deepseek-v4.1-flash",
-                "deepseek-v4.1-flash-weightless",
-                "deepseek-v4.1-flash-looping",
-                "--host",
-            ],
-        )
-        env = cluster["environment"]
-        expected_rel = (
-            "models--JordiHugging--spark-ds41f-loop-adapter"
-            "/snapshots/59d1f9efeefef075a6047a90985b0b0ae3624ce0/checkpoints/adapter-candidate-7.1"
-        )
-        self.assertEqual(env["VLLM_DS41_LOOP_DIR"], f"/hub/{expected_rel}")
-        self.assertEqual(env["VLLM_DS41_LOOP_MODEL"], "deepseek-v4.1-flash-looping")
-        self.assertEqual(env["VLLM_DS41_LOOP_DEPTH"], "2")
-        self.assertEqual(env["VLLM_DS41_LOOP_ANCHOR_ONLY"], "1")
-        self.assertEqual(env["VLLM_DS41_LOOP_ANCHOR_1PASS"], "1")
-        self.assertEqual(env["VLLM_DS41_LOOP_CD_OMEGA"], "0.0")
-        self.assertEqual(
-            [m for m in cluster["container"]["mounts"] if m[1] in ("/hub", "/loop-hub")],
-            [["{home}/.cache/huggingface/hub", "/hub", "ro"]],
-        )
-        self.assertEqual(
-            recipe.loop_dir(cluster),
-            f"{{home}}/.cache/huggingface/hub/{expected_rel}",
-        )
-        self.assertIn(
-            "JordiHugging/spark-ds41f-loop-adapter",
-            recipe.loop_download(cluster),
-        )
-        self.assertIn(
-            "checkpoints/adapter-candidate-7.1/mtp_main_proj_folded_fp8_t2.safetensors",
-            recipe.loop_download(cluster),
-        )
-        stripped = recipe.without_loop(cluster)
-        self.assertNotIn("loop", stripped)
-        self.assertNotIn("VLLM_DS41_LOOP_DIR", stripped["environment"])
-        self.assertNotIn("VLLM_DS41_LOOP_MODEL", stripped["environment"])
-        self.assertEqual(stripped["serve_args"], base["serve_args"])
-
-        no_hub_base = copy.deepcopy(base)
-        no_hub_base["container"]["mounts"] = [["{checkout}/cache", "/cache", "rw"]]
-        no_hub_cluster = recipe.overlay(arm, no_hub_base)
-        self.assertEqual(
-            no_hub_cluster["environment"]["VLLM_DS41_LOOP_DIR"],
-            f"/loop-hub/{expected_rel}",
-        )
-        self.assertIn(
-            ["{home}/.cache/huggingface/hub", "/loop-hub", "ro"],
-            no_hub_cluster["container"]["mounts"],
-        )
-        no_hub_stripped = recipe.without_loop(no_hub_cluster)
-        self.assertNotIn("/loop-hub", [m[1] for m in no_hub_stripped["container"]["mounts"]])
-
-    def test_loop_env_written_by_hand_or_duplicate_name_is_refused(self):
-        import copy
-
-        base = self.base_cluster()
-        with self.assertRaisesRegex(SystemExit, "does not set them itself"):
-            recipe.overlay(
-                {
-                    "extends": {},
-                    "set": {
-                        "loop": copy.deepcopy(recipe.DEFAULT_LOOP_ADAPTER),
-                        "environment": {"VLLM_DS41_LOOP_DIR": "/loop"},
-                    },
-                },
-                base,
-            )
-        dup = copy.deepcopy(recipe.DEFAULT_LOOP_ADAPTER)
-        dup["served_model_name"] = "deepseek-v4.1-flash-weightless"
-        with self.assertRaisesRegex(SystemExit, "duplicates an existing served model name"):
-            recipe.overlay({"extends": {}, "set": {"loop": dup}}, base)
-
-
 class TypedFeaturesRecipeTest(unittest.TestCase):
     """Typed cluster feature sections validate and render into --additional-config."""
 
@@ -1192,6 +1101,19 @@ class TypedFeaturesRecipeTest(unittest.TestCase):
             {"expert_offload": {"extra": 1}},
             {"pipeline_parallel": {"sparknet_p2p": 1}},
             {"pipeline_parallel": {"extra": True}},
+            {"sink": "bad"},
+            {"sink": False},
+            {"sink": {"unknown": 1}},
+            {"sink": {"enabled": 1}},
+            {"sink": {"rejection": "true"}},
+            {"sink": {"column": -1}},
+            {"sink": {"column": True}},
+            {"sink": {"threshold": 0}},
+            {"sink": {"threshold": -0.5}},
+            {"sink": {"threshold": True}},
+            {"sink": {"max_retries": -1}},
+            {"sink": {"max_retries": False}},
+            {"sink": {"enabled": False, "rejection": True}},
             {"host": {"display_carveout_weights": "0"}},
             {"host": {"roce_aux_efficiency_cores": 1}},
             {"speculative": {"dead_rows_tau": -0.1}},
@@ -1235,6 +1157,66 @@ class TypedFeaturesRecipeTest(unittest.TestCase):
                 (root / recipe.SITE_FILE).write_text(json.dumps({"shape": "tp4-ring", "set": bad}))
                 with self.assertRaises(SystemExit):
                     recipe.site_settings(root)
+
+    def test_sink_resolves_across_shapes_overrides_and_rejects_legacy_env(self):
+        c82 = json.loads(json.dumps(load(self.CANDIDATE_82)))
+        c82["sink"] = {"enabled": False}
+
+        for shape in ("tp4-ring", "tp3-triangle", "tp1", "pp2-tp2-ring"):
+            with self.subTest(shape=shape):
+                resolved = recipe.resolve(c82, shape)
+                raw_add = argument(resolved, "--additional-config")
+                self.assertIn('"sink":{"enabled":false}', raw_add)
+                self.assertEqual(self._additional(resolved)["sink"], {"enabled": False})
+
+        with_shape_override = json.loads(json.dumps(c82))
+        with_shape_override["shapes"]["tp3-triangle"]["sink"] = {
+            "enabled": True,
+            "rejection": True,
+            "column": 4,
+            "threshold": 0.35,
+            "max_retries": 2,
+        }
+        with_shape_override["shapes"]["tp1"]["sink"] = None
+        tp4_default = recipe.resolve(with_shape_override, "tp4-ring")
+        tp3_overridden = recipe.resolve(with_shape_override, "tp3-triangle")
+        tp1_unset = recipe.resolve(with_shape_override, "tp1")
+        self.assertEqual(self._additional(tp4_default)["sink"], {"enabled": False})
+        self.assertEqual(
+            self._additional(tp3_overridden)["sink"],
+            {"enabled": True, "rejection": True, "column": 4, "threshold": 0.35, "max_retries": 2},
+        )
+        self.assertNotIn("sink", self._additional(tp1_unset))
+
+        arm_override = recipe.overlay(
+            {"extends": {}, "set": {"sink": {"enabled": True, "max_retries": 2}}},
+            tp4_default,
+        )
+        self.assertEqual(self._additional(arm_override)["sink"], {"enabled": True, "max_retries": 2})
+
+        arm_unset = recipe.overlay({"extends": {}, "set": {"sink": None}}, arm_override)
+        self.assertNotIn("sink", self._additional(arm_unset))
+
+        for env_key in (
+            "VLLM_SINK_REJECTION",
+            "VLLM_SINK_DETECTOR_COLUMN",
+            "VLLM_SINK_DETECTOR_THRESHOLD",
+            "VLLM_SINK_REJECTION_MAX_RETRIES",
+        ):
+            with self.subTest(env_key=env_key), self.assertRaisesRegex(
+                SystemExit, "typed feature config conflicts with legacy environment variables"
+            ):
+                recipe.overlay(
+                    {"extends": {}, "set": {"environment": {env_key: "0"}}},
+                    tp4_default,
+                )
+
+        bad_recipe = json.loads(json.dumps(c82))
+        bad_recipe["environment"]["VLLM_SINK_REJECTION"] = "0"
+        with self.assertRaisesRegex(
+            SystemExit, "typed feature config conflicts with legacy environment variables: VLLM_SINK_REJECTION"
+        ):
+            recipe.resolve(bad_recipe, "tp4-ring")
 
 
 if __name__ == "__main__":

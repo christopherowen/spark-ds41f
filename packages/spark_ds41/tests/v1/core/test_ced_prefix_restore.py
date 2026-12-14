@@ -6,7 +6,6 @@ import pytest
 
 from vllm.v1.request import RequestStatus
 
-from spark_ds41.direct_io import loop_endpoint
 from spark_ds41.model.ced_cache import CEDWindowManager, install_prefix_restore
 
 
@@ -85,7 +84,7 @@ def test_restore(window):
 
 @pytest.mark.parametrize("reason", [
     "lost", "incomplete", "corrupt", "preempted", "recycled", "unhashed",
-    "partial", "diverge", "stream", "logprobs", "loop", "encoder", "no_read", "score", "lora", "resume", "embed", "short",
+    "partial", "diverge", "stream", "logprobs", "encoder", "no_read", "score", "lora", "resume", "embed", "short",
 ])
 def test_miss(reason):
     groups, manager = setup_pages()
@@ -113,8 +112,6 @@ def test_miss(reason):
         q.streaming_queue = []
     if reason == "logprobs":
         q.sampling_params.prompt_logprobs = 1
-    if reason == "loop":
-        q.sampling_params.extra_args = {loop_endpoint.EXTRA_ARGS_KEY: True}
     if reason == "score":
         q.sampling_params.prompt_logprob_token_ids = [7]
     if reason == "lora":

@@ -100,7 +100,7 @@ def parser() -> argparse.ArgumentParser:
     )
     doctor.add_argument(
         "--download", action="store_true",
-        help="download and verify missing pinned 1209 model, GLP steering vector, and AC7.1 loop adapter "
+        help="download and verify the configured model snapshot and optional GLP steering vector "
              "into each configured node's Hugging Face hub cache",
     )
     doctor.set_defaults(func=command_doctor)

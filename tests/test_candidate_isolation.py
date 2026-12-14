@@ -8,8 +8,18 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from spark_ds41f.config import cluster_recipe, read_cluster
 
-CANDIDATE = ROOT / "experiments/2026-10-26-spark-ds41f-candidate/candidate-82"
-CANDIDATE_RECIPE = "experiments/2026-10-26-spark-ds41f-candidate/candidate-82/cluster.json"
+import re
+
+CANDIDATE_ROOT = ROOT / "experiments/2026-10-26-spark-ds41f-candidate"
+CANDIDATE = max(
+    (
+        path
+        for path in CANDIDATE_ROOT.glob("candidate-*")
+        if path.is_dir() and re.fullmatch(r"candidate-\d+", path.name) and (path / "cluster.json").is_file()
+    ),
+    key=lambda path: int(path.name.split("-")[1]),
+)
+CANDIDATE_RECIPE = str((CANDIDATE / "cluster.json").relative_to(ROOT))
 FORBIDDEN_ENV_PREFIXES = (
     "SPARK_DS41F_",
     "VLLM_IDLE_BURST_",
@@ -37,7 +47,6 @@ class ReleaseIsolation(unittest.TestCase):
         window = json.loads((ROOT / "state/config.json").read_text())["text_config"]["sliding_window"]
         self.assertEqual(window, 128)
         self.assertEqual(cluster_recipe.CED_REPLAY_WINDOW_MIN, window)
-        loop_env_keys = frozenset(cluster_recipe.LOOP_ENV_KEYS)
 
         for path in profiles:
             with self.subTest(profile=path.name):
@@ -55,13 +64,10 @@ class ReleaseIsolation(unittest.TestCase):
                     env = resolved["environment"]
                     leaked = sorted(
                         key for key in env
-                        if (key.startswith("VLLM_DS41_") and key not in loop_env_keys)
-                        or key.startswith(FORBIDDEN_ENV_PREFIXES)
+                        if key.startswith("VLLM_DS41_") or key.startswith(FORBIDDEN_ENV_PREFIXES)
                     )
                     self.assertEqual(leaked, [])
                     self.assertNotIn(cluster_recipe.PROMPT_REPLAY_ENV, env)
-                    self.assertNotIn(cluster_recipe.LOOP_CED_WINDOW, env)
-                    self.assertNotIn("ced_replay_window", resolved["loop"])
 
                     spec_cfg = json.loads(
                         resolved["serve_args"][resolved["serve_args"].index("--speculative-config") + 1]
@@ -85,6 +91,9 @@ class ReleaseIsolation(unittest.TestCase):
                     self.assertEqual(add_cfg["l2_prefetch"]["ffn_mb"], 12)
                     self.assertEqual(add_cfg["l2_prefetch"]["next_mb"], 12)
                     self.assertIsInstance(add_cfg["display_carveout_weights"], bool)
+                    self.assertEqual(add_cfg["sink"], {"enabled": False})
+                    self.assertNotIn("loop", resolved)
+                    self.assertNotIn("glp", resolved)
 
                 override = {"ced": {"replay_window": 2 * window, "prefix_extend": True}}
                 sited = cluster_recipe.with_site_settings(cluster, override)

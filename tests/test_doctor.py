@@ -1637,12 +1637,10 @@ class QualifiedRecipeProblemsTest(unittest.TestCase):
                 )
                 self.assertEqual(spark.qualified_recipe_problems(dev, nodes, prod_lock), [])
 
-        # A site without the GLP or loop files serves stock names without config-drift warnings.
+        # A site without the GLP file serves stock names without config-drift warnings.
         for shape in ("tp4-ring", "tp3-triangle"):
-            with self.subTest(config="production without optional steering/loop files", shape=shape):
-                cluster = spark.cluster_recipe.without_loop(
-                    spark.cluster_recipe.without_glp(spark.read_cluster("config/cluster.json", shape))
-                )
+            with self.subTest(config="production without optional steering file", shape=shape):
+                cluster = spark.cluster_recipe.without_glp(spark.read_cluster("config/cluster.json", shape))
                 self.assertEqual(spark.qualified_recipe_problems(cluster, self._nodes(shape), prod_lock), [])
 
     def test_unset_or_wrong_l2_prefetch_budgets_warn_without_15_12_12_overlay(self) -> None:
@@ -1775,70 +1773,20 @@ class QualifiedRecipeProblemsTest(unittest.TestCase):
         self.assertIn("oneshot-ring4 requires VLLM_ENABLE_PCIE_ALLREDUCE=0", bad_pcie)
 
 
-class LoopDoctorAndDownloadTest(unittest.TestCase):
-    NODES = {
-        "ssh_user": "swank",
-        "nodes": [
-            {"name": "dgx1", "rank": 0, "head": True},
-            {"name": "dgx2", "rank": 1, "head": False},
-        ],
-    }
-
-    def cluster_with_loop(self) -> dict:
-        import copy
-
-        base = spark.cluster_recipe.resolve(spark.read_json("config/cluster.json"), "tp4-ring")
-        return spark.cluster_recipe.overlay(
-            {"extends": {}, "set": {"loop": copy.deepcopy(spark.cluster_recipe.DEFAULT_LOOP_ADAPTER)}},
-            base,
-        )
-
-    def test_loop_problems_and_without_missing_loop(self) -> None:
-        import subprocess
-        from unittest import mock
-
-        cluster = self.cluster_with_loop()
-        self.assertEqual(spark.loop_problems(cluster), [])
-
-        def fake_ssh(_nodes, node, *cmd):
-            assert cmd[:2] == ("test", "-d")
-            rc = 1 if node["name"] == "dgx2" else 0
-            return subprocess.CompletedProcess(cmd, rc, "", "")
-
-        with mock.patch.object(spark, "run_ssh", side_effect=fake_ssh):
-            degraded, warnings = spark.without_missing_loop(cluster, self.NODES)
-        self.assertNotIn("loop", degraded)
-        self.assertEqual(len(warnings), 1)
-        self.assertIn("dgx2", warnings[0])
-        self.assertIn("bin/spark doctor --download", warnings[0])
-        self.assertEqual(
-            spark.served_model_names(degraded),
-            ["deepseek-v4.1-flash", "deepseek-v4.1-flash-weightless"],
-        )
-        self.assertIsNone(spark.loop_line(cluster, ["dgx2"], ["dgx1"], 2))
-        self.assertEqual(
-            spark.loop_line(cluster, [], ["dgx1", "dgx2"], 2),
-            "loop: checkpoints/adapter-candidate-7.1 (7 files) with the pinned sha256 on all 2 nodes",
-        )
-
-    def test_download_pinned_artifacts_downloads_missing_1209_glp_and_ac71(self) -> None:
+class ArtifactDownloadTest(unittest.TestCase):
+    def test_download_pinned_artifacts(self) -> None:
         import subprocess
         from unittest import mock
 
         base = spark.cluster_recipe.resolve(spark.read_json("config/cluster.json"), "tp4-ring")
         downloaded: list[tuple[str, list[str]]] = []
-        state = {"model_ok": False, "glp_ok": False, "loop_ok": False}
+        state = {"model_ok": False, "glp_ok": False}
 
         def fake_model_probs(_c, _n, node):
             return [] if state["model_ok"] else [f"{node['name']}: the model snapshot is missing: /m"]
 
         def fake_glp_probs(_c, _n, node):
             return [] if state["glp_ok"] else [f"{node['name']}: GLP steering file is missing"]
-
-        def fake_loop_probs(_c, _n, node, loop_override=None):
-            assert loop_override is not None
-            assert loop_override["repo"] == "JordiHugging/spark-ds41f-loop-adapter"
-            return [] if state["loop_ok"] else [f"{node['name']}: loop adapter directory is missing"]
 
         def fake_ssh(_nodes, _node, *cmd):
             if cmd[:2] == ("test", "-f"):
@@ -1852,8 +1800,6 @@ class LoopDoctorAndDownloadTest(unittest.TestCase):
                 state["glp_ok"] = True
             elif "DeepSeek-V4.1-Flash-1017" in joined:
                 state["model_ok"] = True
-            elif "JordiHugging/spark-ds41f-loop-adapter" in joined:
-                state["loop_ok"] = True
             return None
 
         single_node = {"ssh_user": "swank", "nodes": [{"name": "dgx1", "rank": 0, "head": True}]}
@@ -1861,16 +1807,32 @@ class LoopDoctorAndDownloadTest(unittest.TestCase):
             mock.patch.object(spark, "site_node_problems", return_value=[]),
             mock.patch.object(spark, "node_model_problems", side_effect=fake_model_probs),
             mock.patch.object(spark, "node_glp_problems", side_effect=fake_glp_probs),
-            mock.patch.object(spark, "node_loop_problems", side_effect=fake_loop_probs),
             mock.patch.object(spark, "run_ssh", side_effect=fake_ssh),
             mock.patch.object(spark, "_run_node_hf_download", side_effect=fake_dl),
         ):
             problems = spark.download_pinned_artifacts(base, single_node)
         self.assertEqual(problems, [])
-        self.assertEqual(len(downloaded), 3)
+        self.assertEqual(len(downloaded), 2)
         self.assertIn("deepseek-ai/DeepSeek-V4.1-Flash-1017", downloaded[0][1])
         self.assertIn("msuiche/DeepSeek-V4.1-Flash-1017-abliterated-cyber-GLP-27-L11-37-a3.5", downloaded[1][1])
-        self.assertIn("JordiHugging/spark-ds41f-loop-adapter", downloaded[2][1])
+
+        # Without a ``glp`` block, only the configured model snapshot is downloaded/verified.
+        no_glp = spark.cluster_recipe.without_glp(base)
+        self.assertNotIn("glp", no_glp)
+        downloaded.clear()
+        state["model_ok"] = False
+        state["glp_ok"] = False
+        with (
+            mock.patch.object(spark, "site_node_problems", return_value=[]),
+            mock.patch.object(spark, "node_model_problems", side_effect=fake_model_probs),
+            mock.patch.object(spark, "node_glp_problems", side_effect=fake_glp_probs),
+            mock.patch.object(spark, "run_ssh", side_effect=fake_ssh),
+            mock.patch.object(spark, "_run_node_hf_download", side_effect=fake_dl),
+        ):
+            problems = spark.download_pinned_artifacts(no_glp, single_node)
+        self.assertEqual(problems, [])
+        self.assertEqual(len(downloaded), 1)
+        self.assertIn("deepseek-ai/DeepSeek-V4.1-Flash-1017", downloaded[0][1])
 
     def test_run_node_hf_download_container_fallback_sets_hf_entrypoint(self) -> None:
         import subprocess
@@ -1892,14 +1854,14 @@ class LoopDoctorAndDownloadTest(unittest.TestCase):
                 cluster,
                 nodes,
                 nodes["nodes"][0],
-                ["hf", "download", "JordiHugging/spark-ds41f-loop-adapter", "--revision", "59d1f9ef"],
-                min_free_gib=1.0,
-                label="AC7.1 loop adapter",
+                ["hf", "download", "deepseek-ai/DeepSeek-V4.1-Flash-1214", "--revision", "deadbeef"],
+                min_free_gib=220.0,
+                label="model (v41-flash-1214)",
             )
         self.assertIsNone(err)
         self.assertEqual(len(captured_scripts), 1)
         self.assertIn(
-            "--entrypoint hf spark-ds41f:candidate-82 download JordiHugging/spark-ds41f-loop-adapter --revision 59d1f9ef",
+            "--entrypoint hf spark-ds41f:candidate-82 download deepseek-ai/DeepSeek-V4.1-Flash-1214 --revision deadbeef",
             captured_scripts[0],
         )
         self.assertNotIn("spark-ds41f:candidate-82 hf download", captured_scripts[0])

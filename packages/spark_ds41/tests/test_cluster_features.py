@@ -65,6 +65,13 @@ def test_full_additional_config_schema_resolution(monkeypatch: pytest.MonkeyPatc
             "pipeline_parallel": {
                 "sparknet_p2p": True,
             },
+            "sink": {
+                "enabled": True,
+                "rejection": True,
+                "column": 2455,
+                "threshold": 85000.0,
+                "max_retries": 4,
+            },
         }
     )
 
@@ -110,6 +117,19 @@ def test_full_additional_config_schema_resolution(monkeypatch: pytest.MonkeyPatc
     fp = cluster_features.provenance_fingerprint(cfg)
     assert '"dead_rows_tau":0.2' in fp
     assert '"replay_window":2560' in fp
+    assert '"sink":' in fp
+
+    sink_feat = cluster_features.get_sink_feature_config(cfg)
+    assert sink_feat == cluster_features.SinkFeatureConfig(
+        enabled=True,
+        rejection=True,
+        column=2455,
+        threshold=85000.0,
+        max_retries=4,
+    )
+    assert cluster_features.get_sink_feature_config(
+        NS(additional_config={})
+    ) == cluster_features.SinkFeatureConfig()
 
 
 def test_ced_prefix_extend_defaults_false_without_additional_config() -> None:

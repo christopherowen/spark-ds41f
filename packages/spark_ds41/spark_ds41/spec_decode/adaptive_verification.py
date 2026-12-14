@@ -288,8 +288,6 @@ class AdaptiveVerificationManager:
         self._online_cost: OnlineStepCostModel | None = (
             OnlineStepCostModel(row_cost) if online_row_cost and row_cost > 0.0 else None
         )
-        self.loop_runtime: Any = None
-        self._last_loop_steps = 0
         self.utility_dead_rows = bool(utility_dead_rows)
         self._pending_c1_obs: tuple[int, int, int, float, bool] | None = None
         self.max_cudagraph_tokens = int(max_cudagraph_tokens)
@@ -1021,19 +1019,6 @@ class AdaptiveVerificationManager:
         total_out_tokens = sum(num_non_draft_tokens_per_req.values()) + draft_budget
         online = getattr(self, "_online_cost", None)
         if online is not None:
-            loop_rt = getattr(self, "loop_runtime", None)
-            if loop_rt is None:
-                from spark_ds41.model import loop as loop_mod
-
-                loop_rt = loop_mod.get_active_loop_runtime()
-            # get_num_tokens runs before prepare_inputs, and only on steps
-            # with drafts. Reject the entire timing interval if any intervening
-            # step ran a loop, even if a later draft-free step cleared its mask.
-            loop_steps = getattr(loop_rt, "loop_steps", 0)
-            if loop_steps != getattr(self, "_last_loop_steps", 0):
-                self._pending_c1_obs = None
-                online._last_pure_decode = False
-                self._last_loop_steps = loop_steps
             pending = getattr(self, "_pending_c1_obs", None)
             if (
                 pending is not None
