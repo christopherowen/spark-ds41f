@@ -58,7 +58,7 @@ index 12c9a9dc0..72afe26ac 100644
              self.scheduler_config.max_num_seqs * self.uniform_decode_query_len
          )
          rows = self.max_decode_rows
-+        one_shot_cap = self._one_shot_collective_max_rows()
++        one_shot_cap = VllmConfig._one_shot_collective_max_rows(self)
 +        if one_shot_cap is not None and rows > one_shot_cap:
 +            rows = max(uniform_rows, one_shot_cap)
          sizes = compilation.cudagraph_capture_sizes

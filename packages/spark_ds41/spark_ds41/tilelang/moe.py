@@ -1021,7 +1021,7 @@ def _grouped_fp8_fp4_gemm(
     assert not narrow_codes or (
         coded_scales and block_N % 16 == 0 and code_chunks8 <= threads
     )
-    warp0_coded_sfb = coded_scales and code_chunks <= 32
+    warp0_coded_sfb = coded_scales and threads == 32 and code_chunks <= 32
     sfb_stride = 32 if warp0_coded_sfb else threads
     sfb_copies = tilelang.cdiv(block_N, sfb_stride)
 

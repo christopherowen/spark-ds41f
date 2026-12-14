@@ -789,6 +789,18 @@ def sink_flags(
     return flags, values
 
 
+_QUARANTINE_LDG128_HEADER = r"""
+#ifndef VLLM_DS41_QUARANTINE_LDG128_H_
+#define VLLM_DS41_QUARANTINE_LDG128_H_
+__device__ __forceinline__ void dsv41_quarantine_ldg128(
+    void* dst,
+    const void* src) {
+  *reinterpret_cast<uint4*>(dst) = *reinterpret_cast<const uint4*>(src);
+}
+#endif
+"""
+
+
 @tilelang.jit(pass_configs=_PASS)
 def quarantine_corrupt_requests_kernel(
     hidden_dtype: str,
@@ -826,6 +838,7 @@ def quarantine_corrupt_requests_kernel(
         ):
             with T.Kernel(reqs, threads=_THREADS) as req:
                 pdl.chain()
+                T.import_source(_QUARANTINE_LDG128_HEADER)
                 tx = T.get_thread_binding()
                 if init_events and tx == 0:
                     events[req, 0] = 0
@@ -853,8 +866,12 @@ def quarantine_corrupt_requests_kernel(
                     row = start + r
                     if aligned != 0:
                         for col0 in T.serial(tx * vec, hidden_size, _THREADS * vec):
-                            for k in T.vectorized(vec):
-                                raw_vec[k] = hidden[row, col0 + k]
+                            T.call_extern(
+                                "handle",
+                                "dsv41_quarantine_ldg128",
+                                T.address_of(raw_vec[0]),
+                                T.address_of(hidden[row, col0]),
+                            )
                             for k in T.unroll(vec):
                                 h = T.cast(raw_vec[k], T.float32)
                                 if not T.isfinite(h):
@@ -926,6 +943,7 @@ def quarantine_corrupt_requests_kernel(
     ):
         with T.Kernel(reqs, threads=_THREADS) as req:
             pdl.chain()
+            T.import_source(_QUARANTINE_LDG128_HEADER)
             tx = T.get_thread_binding()
             if init_events and tx == 0:
                 events[req, 0] = 0
@@ -950,8 +968,12 @@ def quarantine_corrupt_requests_kernel(
                 row = start + r
                 if aligned != 0:
                     for col0 in T.serial(tx * vec, hidden_size, _THREADS * vec):
-                        for k in T.vectorized(vec):
-                            raw_vec[k] = hidden[row, col0 + k]
+                        T.call_extern(
+                            "handle",
+                            "dsv41_quarantine_ldg128",
+                            T.address_of(raw_vec[0]),
+                            T.address_of(hidden[row, col0]),
+                        )
                         for k in T.unroll(vec):
                             h = T.cast(raw_vec[k], T.float32)
                             if not T.isfinite(h):
