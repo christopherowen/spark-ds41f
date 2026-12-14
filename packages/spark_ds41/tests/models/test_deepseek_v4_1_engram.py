@@ -1318,6 +1318,10 @@ def test_disk_rows_pack_and_read_rank_compacted_files(monkeypatch):
     import shutil
     packed_dir = os.path.join(base_dir, f"packed-{os.getpid()}")
     shutil.rmtree(packed_dir, ignore_errors=True)
+    os.makedirs(packed_dir, exist_ok=True)
+    legacy_file = os.path.join(packed_dir, "engram-layer1-tp3-rank1.packed")
+    with open(legacy_file, "wb") as f:
+        f.write(b"\0" * 16)
     if "SPARK_DS41F_ENGRAM_PACKED_DIR" not in os.environ:
         assert engram_mod.ENGRAM_PACKED_DIR == "/cache/spark-ds41f/engram-264-v1"
     monkeypatch.setattr(engram_mod, "ENGRAM_PACKED_DIR", packed_dir)
@@ -1325,10 +1329,13 @@ def test_disk_rows_pack_and_read_rank_compacted_files(monkeypatch):
     embed._disk_sources = [(w_path, 0, False), (s_path, 0, True)]
     embed.open_disk_rows()
     try:
-        packed_file = os.path.join(packed_dir, "engram-layer1-tp3-rank1.packed")
-        assert os.path.exists(packed_file)
         expected_rows = sum(geometry.primes[0][c] for c in range(1, 24, 3))
-        assert os.path.getsize(packed_file) == packed_table_bytes(expected_rows)
+        expected_bytes = packed_table_bytes(expected_rows)
+        tag1 = engram_mod._engram_packed_source_digest(w_path, 0, s_path, 0, expected_bytes)
+        packed_file = os.path.join(packed_dir, f"engram-layer1-tp3-rank1-{tag1}.packed")
+        assert os.path.exists(packed_file)
+        assert not os.path.exists(legacy_file)
+        assert os.path.getsize(packed_file) == expected_bytes
 
         offsets = geometry.offsets[0]
         primes = geometry.primes[0]
@@ -1362,6 +1369,35 @@ def test_disk_rows_pack_and_read_rank_compacted_files(monkeypatch):
         shutil.rmtree(packed_dir, ignore_errors=True)
 
     assert torch.equal(out_packed, out_2p)
+
+    # Replacing weights with equal-sized new weights must invalidate the cache tag
+    # and prune the previous packed table rather than silently reusing stale rows.
+    weight_bytes_v2 = (weight_bytes + 1) % 120
+    with open(w_path, "wb") as f:
+        f.write(weight_bytes_v2.numpy().tobytes())
+    tag2 = engram_mod._engram_packed_source_digest(w_path, 0, s_path, 0, expected_bytes)
+    assert tag2 != tag1
+    monkeypatch.setattr(engram_mod, "ENGRAM_PACKED_DIR", packed_dir)
+    os.makedirs(packed_dir, exist_ok=True)
+    stale_v1 = os.path.join(packed_dir, f"engram-layer1-tp3-rank1-{tag1}.packed")
+    with open(stale_v1, "wb") as f:
+        f.write(b"\0" * expected_bytes)
+    embed_v2 = ParallelEngramEmbedding(caps, geometry, table_memory="disk")
+    embed_v2._disk_sources = [(w_path, 0, False), (s_path, 0, True)]
+    embed_v2.open_disk_rows()
+    try:
+        packed_file_v2 = os.path.join(packed_dir, f"engram-layer1-tp3-rank1-{tag2}.packed")
+        assert os.path.exists(packed_file_v2)
+        assert not os.path.exists(stale_v1)
+        embed_v2.share_hashes(hashes, num_tokens)
+        embed_v2.stage_rows(2, torch.cuda.current_stream(), early=ids.cpu().numpy())
+        out_v2 = torch.empty((2, 8 * 256), dtype=torch.bfloat16, device="cuda")
+        embed_v2.gather_rows(out_v2)
+        torch.cuda.synchronize()
+        assert not torch.equal(out_v2, out_packed)
+    finally:
+        embed_v2.close()
+        shutil.rmtree(packed_dir, ignore_errors=True)
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")

@@ -2,6 +2,7 @@
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
 """Native Engram with readonly accepted history and global ceil-row TP shards."""
 
+import hashlib
 import os
 from contextlib import suppress
 from functools import lru_cache
@@ -508,6 +509,55 @@ def interleaved_sp_rows(local: torch.Tensor, sp_rows) -> torch.Tensor:
     return rows[:, : 24 * 256].contiguous().view(real, 24 * 256)
 
 
+def _engram_packed_source_digest(
+    weight_path: str,
+    weight_offset: int,
+    scale_path: str,
+    scale_offset: int,
+    expected_bytes: int,
+) -> str:
+    """Short deterministic fingerprint of the disk Engram source planes.
+
+    Prevents reusing a packed table across checkpoints that share identical
+    tensor shapes and byte offsets (such as DeepSeek-V4.1-Flash-1017 vs 1214).
+    """
+    h = hashlib.sha256()
+    h.update(f"264-v1:{expected_bytes}:".encode())
+    for label, path, offset in (
+        ("w", weight_path, weight_offset),
+        ("s", scale_path, scale_offset),
+    ):
+        real = os.path.realpath(path)
+        st = os.stat(real)
+        h.update(f"{label}:{os.path.basename(real)}:{offset}:{st.st_size}:".encode())
+        with open(real, "rb") as fh:
+            fh.seek(offset)
+            h.update(fh.read(4096))
+            tail = max(offset, st.st_size - 4096)
+            if tail != offset:
+                fh.seek(tail)
+                h.update(fh.read(4096))
+    return h.hexdigest()[:16]
+
+
+def _prune_stale_packed_tables(packed_dir: str, packed_prefix: str, keep_name: str) -> None:
+    """Remove obsolete packed tables for this (layer, tp_size, tp_rank) after a fresh repack."""
+    legacy_name = f"{packed_prefix}.packed"
+    tagged_prefix = f"{packed_prefix}-"
+    try:
+        entries = os.listdir(packed_dir)
+    except OSError:
+        return
+    for name in entries:
+        if name == keep_name:
+            continue
+        if name == legacy_name or (name.startswith(tagged_prefix) and name.endswith(".packed")):
+            try:
+                os.unlink(os.path.join(packed_dir, name))
+            except OSError:
+                pass
+
+
 class ParallelEngramEmbedding(nn.Module):
     def __init__(self, caps, geometry, table_memory="device"):
         super().__init__()
@@ -755,10 +805,6 @@ class ParallelEngramEmbedding(nn.Module):
         scale_path, scale_offset = next(
             (p, off) for p, off, s in self._disk_sources if s
         )
-        packed_name = (
-            f"engram-layer{self.caps.layer_id}-tp{self.caps.tp_size}"
-            f"-rank{self.caps.tp_rank}.packed"
-        )
         owned_columns = (
             self.columns
             if self.columns is not None
@@ -772,6 +818,14 @@ class ParallelEngramEmbedding(nn.Module):
             )
         )
         expected_bytes = packed_table_bytes(int(owned_rows.sum()))
+        packed_prefix = (
+            f"engram-layer{self.caps.layer_id}-tp{self.caps.tp_size}"
+            f"-rank{self.caps.tp_rank}"
+        )
+        source_tag = _engram_packed_source_digest(
+            weight_path, weight_offset, scale_path, scale_offset, expected_bytes
+        )
+        packed_name = f"{packed_prefix}-{source_tag}.packed"
         prepacked_path = os.path.join(os.path.dirname(weight_path), packed_name)
         if ENGRAM_PACKED_DIR:
             import time
@@ -796,6 +850,7 @@ class ParallelEngramEmbedding(nn.Module):
                     owned_rows,
                 )
                 os.replace(tmp_path, packed_path)
+                _prune_stale_packed_tables(ENGRAM_PACKED_DIR, packed_prefix, packed_name)
                 pack_seconds = time.monotonic() - pack_started
             logger.info(
                 "Engram packed rows layer=%d tp=%d rank=%d layout=264-v1 "
