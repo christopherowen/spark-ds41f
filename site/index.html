@@ -1253,9 +1253,11 @@ __MANIFEST_DATA__
         : `You need ${word(least)} or more DGX Sparks and the cables between them.`;
       $("#model-line").innerHTML = `Served: <code>${esc(DATA.model_repo)}</code> at <code>${esc(DATA.model_revision)}</code>.`;
       $("#m-stock").textContent = DATA.served_models[0];
-      $("#m-glp").textContent = DATA.served_models[1];
+      $("#m-glp").textContent = DATA.served_models[1] || "deepseek-v4.1-flash-weightless";
       if (DATA.glp && DATA.glp.repo) {
         $("#glp-line").innerHTML = `Vector: <a href="https://huggingface.co/${esc(DATA.glp.repo)}" rel="noopener"><code>${esc(DATA.glp.repo.split("/")[0])}</code>'s GLP for this checkpoint</a>, pinned by revision and checksum like every other input.`;
+      } else {
+        $("#glp-line").textContent = "Per-request GLP steering is built in and disabled by default on DeepSeek-V4.1-Flash-1214 until a matching 1214 steering vector is published and qualified.";
       }
       $("#colophon").textContent = `${DATA.promoted_short} · image ${DATA.image_id.slice(0, 19)} · built ${String(DATA.built_utc || "").slice(0, 10)}`;
     })();

@@ -1646,8 +1646,8 @@ class QualifiedRecipeProblemsTest(unittest.TestCase):
     def test_unset_or_wrong_l2_prefetch_budgets_warn_without_15_12_12_overlay(self) -> None:
         import copy
 
-        prod_lock = spark.read_json("upstreams.lock.json")
-        base_tp4 = spark.read_cluster("config/cluster.json", "tp4-ring")
+        prod_lock = spark.read_json("releases/spark-ds41f-1209/upstreams.lock.json")
+        base_tp4 = spark.read_cluster("releases/spark-ds41f-1209/cluster.json", "tp4-ring")
         for k, v in (("VLLM_DS41_L2_PREFETCH_WO_MB", "15"),
                      ("VLLM_DS41_L2_PREFETCH_FFN_MB", "12"),
                      ("VLLM_DS41_L2_PREFETCH_NEXT_MB", "12")):
@@ -1680,19 +1680,19 @@ class QualifiedRecipeProblemsTest(unittest.TestCase):
     def test_missing_or_wrong_wo_bands_and_roce_cutoff_warn(self) -> None:
         import copy
 
-        prod_lock = spark.read_json("upstreams.lock.json")
+        prod_lock = spark.read_json("releases/spark-ds41f-1209/upstreams.lock.json")
 
         def legacy_patches(_upstreams: dict, repo: str) -> list[str]:
             return ["0806-wo-bands.patch"] if repo == "vllm" else (["0002-roce-cutoff.patch"] if repo == "sparknet" else [])
 
         with unittest.mock.patch.object(spark, "_series_patch_names", side_effect=legacy_patches):
-            noband = spark.read_cluster("config/cluster.json", "tp4-ring")
+            noband = spark.read_cluster("releases/spark-ds41f-1209/cluster.json", "tp4-ring")
             noband["environment"].pop("VLLM_DS41_L2_PREFETCH_WO_BANDS", None)
             warnings = spark.qualified_recipe_problems(noband, self._nodes("tp4-ring"), prod_lock)
             self.assertEqual(len(warnings), 1)
             self.assertIn("VLLM_DS41_L2_PREFETCH_WO_BANDS=None, expected qualified '17-32=10'", warnings[0])
 
-            wrong_tp3 = spark.read_cluster("config/cluster.json", "tp3-switched")
+            wrong_tp3 = spark.read_cluster("releases/spark-ds41f-1209/cluster.json", "tp3-switched")
             wrong_tp3["environment"]["VLLM_DS41_L2_PREFETCH_WO_BANDS"] = "17-32=10"
             wrong_tp3["environment"].pop("SPARKNET_ROCE_MAX_COLLECTIVE_BYTES", None)
             warnings = spark.qualified_recipe_problems(wrong_tp3, self._nodes("tp3-switched"), prod_lock)
@@ -1700,10 +1700,11 @@ class QualifiedRecipeProblemsTest(unittest.TestCase):
             self.assertTrue(any("WO_BANDS='17-32=10', expected qualified '17-32=12'" in w for w in warnings))
             self.assertTrue(any("SPARKNET_ROCE_MAX_COLLECTIVE_BYTES=None, expected qualified '4194304'" in w for w in warnings))
 
+            cur_lock = spark.read_json("upstreams.lock.json")
             wrong_tp4 = copy.deepcopy(spark.read_cluster("config/cluster.json", "tp4-ring"))
             wrong_tp4["environment"]["SPARKNET_ROCE_MAX_COLLECTIVE_BYTES"] = "4194304"
             wrong_tp4["serve_args"] = wrong_tp4["serve_args"] + ["--disable-log-requests"]
-            warnings = spark.qualified_recipe_problems(wrong_tp4, self._nodes("tp4-ring"), prod_lock)
+            warnings = spark.qualified_recipe_problems(wrong_tp4, self._nodes("tp4-ring"), cur_lock)
             self.assertEqual(len(warnings), 2)
             self.assertTrue(any("SPARKNET_ROCE_MAX_COLLECTIVE_BYTES='4194304', expected qualified '2097152'" in w for w in warnings))
             self.assertTrue(any("serve_args differ from qualified profile" in w for w in warnings))
@@ -1778,7 +1779,8 @@ class ArtifactDownloadTest(unittest.TestCase):
         import subprocess
         from unittest import mock
 
-        base = spark.cluster_recipe.resolve(spark.read_json("config/cluster.json"), "tp4-ring")
+        base_glp = spark.cluster_recipe.resolve(spark.read_json("releases/spark-ds41f-1209/cluster.json"), "tp4-ring")
+        base_stock = spark.cluster_recipe.resolve(spark.read_json("config/cluster.json"), "tp4-ring")
         downloaded: list[tuple[str, list[str]]] = []
         state = {"model_ok": False, "glp_ok": False}
 
@@ -1798,7 +1800,7 @@ class ArtifactDownloadTest(unittest.TestCase):
             joined = " ".join(hf_args)
             if "GLP-27" in joined:
                 state["glp_ok"] = True
-            elif "DeepSeek-V4.1-Flash-1017" in joined:
+            elif "DeepSeek-V4.1-Flash-" in joined:
                 state["model_ok"] = True
             return None
 
@@ -1810,15 +1812,14 @@ class ArtifactDownloadTest(unittest.TestCase):
             mock.patch.object(spark, "run_ssh", side_effect=fake_ssh),
             mock.patch.object(spark, "_run_node_hf_download", side_effect=fake_dl),
         ):
-            problems = spark.download_pinned_artifacts(base, single_node)
+            problems = spark.download_pinned_artifacts(base_glp, single_node)
         self.assertEqual(problems, [])
         self.assertEqual(len(downloaded), 2)
         self.assertIn("deepseek-ai/DeepSeek-V4.1-Flash-1017", downloaded[0][1])
         self.assertIn("msuiche/DeepSeek-V4.1-Flash-1017-abliterated-cyber-GLP-27-L11-37-a3.5", downloaded[1][1])
 
-        # Without a ``glp`` block, only the configured model snapshot is downloaded/verified.
-        no_glp = spark.cluster_recipe.without_glp(base)
-        self.assertNotIn("glp", no_glp)
+        # Without a ``glp`` block (config/cluster.json), only the configured 1214 snapshot is downloaded/verified.
+        self.assertNotIn("glp", base_stock)
         downloaded.clear()
         state["model_ok"] = False
         state["glp_ok"] = False
@@ -1829,10 +1830,10 @@ class ArtifactDownloadTest(unittest.TestCase):
             mock.patch.object(spark, "run_ssh", side_effect=fake_ssh),
             mock.patch.object(spark, "_run_node_hf_download", side_effect=fake_dl),
         ):
-            problems = spark.download_pinned_artifacts(no_glp, single_node)
+            problems = spark.download_pinned_artifacts(base_stock, single_node)
         self.assertEqual(problems, [])
         self.assertEqual(len(downloaded), 1)
-        self.assertIn("deepseek-ai/DeepSeek-V4.1-Flash-1017", downloaded[0][1])
+        self.assertIn("deepseek-ai/DeepSeek-V4.1-Flash-1214", downloaded[0][1])
 
     def test_run_node_hf_download_container_fallback_sets_hf_entrypoint(self) -> None:
         import subprocess

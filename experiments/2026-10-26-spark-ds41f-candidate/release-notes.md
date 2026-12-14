@@ -1,3 +1,41 @@
+# spark-ds41f-1214: release notes
+
+`spark-ds41f-1214` ([manifests/baselines/2026-12-14-spark-ds41f-1214.json](../../manifests/baselines/2026-12-14-spark-ds41f-1214.json),
+[releases/spark-ds41f-1214/](../../releases/spark-ds41f-1214/)) is `candidate-83`, promoted on 2026-12-14
+as a rapid checkpoint release for **DeepSeek-V4.1-Flash-1214** (`deepseek-ai/DeepSeek-V4.1-Flash-1214` @
+`8108c1f477ea07125394e8be834696f6f9b13cfe`, native weights).
+
+It advances `spark-ds41f-1209` onto canonical `vllm-project/vllm` `0.35` (`f07ca06331e1`, `24` thin
+integration seam patches in [candidate-83/vllm/series](candidate-83/vllm/series); `patch_head` `596a7f5a`,
+`expected_tree` `4b234236`), the standalone [packages/spark_ds41/](../../packages/spark_ds41/) runtime wheel
+(`expected_tree` `7ba33681`) on the official ARM64 `cu135-nightly` base (`sha256:3b2e7471...`: CUDA
+`13.5.79`, Python `3.14.10`, PyTorch `2.16`, FlashInfer `0.7.6.post1`, CuTe DSL `4.8.0`), `TileLang v0.1.16`
+(`640fdcae3cd9`, `14` patches, `expected_tree` `272ad5ca`), `NCCL v2.32.3-1` (`12df1a11afad`, `4` patches,
+`expected_tree` `bae6b6ad`), and `dgx-spark-networking v0.6.0` (`2` patches, `expected_tree` `515b4438`).
+Image `spark-ds41f:1214` (built from commit `ab6c8b2f3dbed8af352b9f5cf2427c6e8071c1c1` as
+`spark-ds41f:candidate-83-r2`; `sha256:a4d0e6fc7abd4cc933cb76ae68a6862e368362fcbdcef3a593e5496da7c7fd7e`),
+distributed identically across `dgx1..dgx4`.
+
+## Highlights (`spark-ds41f-1214` vs `spark-ds41f-1209`)
+
+- **DeepSeek-V4.1-Flash-1214 (`8108c1f4`) checkpoint & prompt encoding parity:**
+  - Switches the default model to `v41-flash-1214` (`deepseek-ai/DeepSeek-V4.1-Flash-1214` @ `8108c1f477ea07125394e8be834696f6f9b13cfe`), retaining `v41-flash-1017` in `config/cluster.json` for reference.
+  - Updates `vllm/tokenizers/deepseek_v41.py` (`0009`) to preserve the 8 visual/GUI grounding control tokens (`<｜polygon｜>`, `<｜/polygon｜>`, `<｜point｜>`, `<｜/point｜>`, `<｜box｜>`, `<｜/box｜>`, `<｜ref｜>`, `<｜/ref｜>`, IDs `129271..129278`) inside assistant content, reasoning, and tool-call arguments, and sets `padding=None` / `truncation=None` on `_plain_text_encoder` for token-ID-for-token-ID parity with `1214`'s shipped `encoding/encoding.py`.
+  - Full 43-layer CPU scale scan (`47,361` expert scale tensors across `layers.0..39` and `mtp.0..2`, `17.41B` scales) confirms `global max_row_delta = 11 <= 15` (`0` outside 4-bit, `99.9901%` 2-bit coverage), matching `1017`'s memory sizing across all 16 shapes.
+  - BOS attention-sink detection (`column=2455`, `threshold=85,000.0`) remains enabled via typed `"sink": {"enabled": true}` after confirming short-prompt sink collapse still reproduces on `1214` when disabled (`2/16` collapse probes, `7/40` short greedy prompts) and causes `0` false positives across `56,896` RealMark RIPAL output tokens when enabled.
+  - Omits `glp` (`deepseek-v4.1-flash-weightless`) from the default `1214` recipe until a `1214` GLP vector is published and qualified; serves `deepseek-v4.1-flash` only.
+- **Checkpoint-fingerprinted disk-Engram cache invalidation (fixes `#1407`):**
+  - `1017` and `1214` share identical Engram tensor shapes and byte sizes (`[384006168, 256]` and `[384016682, 256]`), so the legacy `engram-layer{id}-tp{tp}-rank{rank}.packed` filename + size check silently reused `1017`'s packed Engram tables on `1214`.
+  - `packages/spark_ds41/spark_ds41/model/engram.py` now hashes each layer's packed layout version, expected byte size, resolved shard basename, offsets, file sizes, and head/tail `4 KiB` samples of both weight and scale planes into `engram-layer{id}-tp{tp}-rank{rank}-{16-hex}.packed`, forcing a clean repack on checkpoint switch and automatically pruning stale legacy or prior-checkpoint `.packed` files for that layer/rank.
+- **vLLM `0.35` (`f07ca06331e1`), CUDA `13.5.79`, & typed cluster configuration:**
+  - Rebased onto canonical `vllm-project/vllm` `0.35` (`cu135-nightly`, CUDA `13.5.79`) with UVA zero-copy grammar bitmasks, RPC call-ID tagging, batched sample-logprobs IPC, and draft temperature scaling.
+  - Moves runtime tuning flags (`ced`, `l2_prefetch`, `scheduler`, `sink`, `expert_slots`, `host.display_carveout_weights`, `host.roce_aux_efficiency_cores`) into typed `config/cluster.json` blocks rendered via `--additional-config`, while preserving compatibility with legacy `config/site.json` `VLLM_DS41_CED_REPLAY_WINDOW` overrides on upgrade.
+  - Fixes `bin/spark doctor --download` container fallback (`--entrypoint hf`) on nodes without a host `hf` CLI, `MoERunner.reserve_profile_scratch` missing `logger`, and `expand_idx_mapping_kernel` preparation across all draft widths.
+- **Benchmarks:**
+  - Released rapidly for `DeepSeek-V4.1-Flash-1214` without a new 16-shape release-suite benchmark run; each qualified shape retains its recorded `spark-ds41f-1209` reference until a dedicated `1214` qualification round is measured.
+
+---
+
 # spark-ds41f-1209: release notes
 
 `spark-ds41f-1209` ([manifests/baselines/2026-12-09-spark-ds41f-1209.json](../../manifests/baselines/2026-12-09-spark-ds41f-1209.json),

@@ -77,7 +77,7 @@ lab.LEGACY_REQUEST = Path(_STATE.name) / "spark3-request.json"
 
 EXPERIMENT = "experiments/2026-10-25-agentx"
 ARM = f"{EXPERIMENT}/production-agentx.json"
-REVISION = "1bae0e1088993b9b82de08f59de5be5a34e42170"
+REVISION = "8108c1f477ea07125394e8be834696f6f9b13cfe"
 HEAD = {"nodes": [{"name": "dgx1", "head": True, "management_ip": "10.0.0.1"}]}
 SPEC = {"experiment": EXPERIMENT, "run": "ax",
         "jobs": [{"kind": "agentx", "arm": {"config": "production-agentx.json", "label": "p"}, "points": [8, 16]}]}
@@ -334,7 +334,7 @@ class LabJobTest(unittest.TestCase):
         pairs = dict(zip(inner, inner[1:]))
         self.assertEqual(pairs["--model"], "deepseek-v4.1-flash")
         self.assertEqual((pairs["--tokenizer"], pairs["--tokenizer-revision"]),
-                         ("deepseek-ai/DeepSeek-V4.1-Flash-1017", REVISION))
+                         ("deepseek-ai/DeepSeek-V4.1-Flash-1214", REVISION))
         home = lab.spark.node_home(lab.spark.HOME_VARIABLE, HEAD.get("ssh_user"))
         self.assertEqual(pairs["--hf-hub-cache"], f"{home}/.cache/huggingface/hub")
         self.assertEqual(pairs["--avoid-cpus"], "0-9,15-19")
@@ -358,18 +358,18 @@ class LabJobTest(unittest.TestCase):
                 mock.patch.object(lab.agentx, "HOME", Path(directory)), \
                 mock.patch.object(lab, "nodes_config", return_value=HEAD), \
                 mock.patch.object(lab.spark.cluster_recipe, "model_snapshot", return_value=(
-                    f"{directory}/hub/models--deepseek-ai--DeepSeek-V4.1-Flash-1017/snapshots/{REVISION}")):
+                    f"{directory}/hub/models--deepseek-ai--DeepSeek-V4.1-Flash-1214/snapshots/{REVISION}")):
             problems = lab.agentx_problems(step)
             self.assertEqual([p.split(" ")[:4] for p in problems],
                              [["the", "AgentX", "harness", "is"], ["semianalysis_cc_traces_weka_062126", "is", "not", "fetched"],
-                              ["the", "tokenizer", f"{directory}/hub/models--deepseek-ai--DeepSeek-V4.1-Flash-1017/snapshots/"
+                              ["the", "tokenizer", f"{directory}/hub/models--deepseek-ai--DeepSeek-V4.1-Flash-1214/snapshots/"
                                f"{REVISION}/tokenizer.json", "is"]])
             (Path(directory) / "venv" / "bin").mkdir(parents=True)
             (Path(directory) / "venv" / "bin" / "agentx").write_text("")
             for path in lab.agentx.fetched_paths(step["dataset"], f"{directory}/hub"):
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text("")
-            tokenizer = Path(directory) / "hub" / "models--deepseek-ai--DeepSeek-V4.1-Flash-1017" / "snapshots" / REVISION
+            tokenizer = Path(directory) / "hub" / "models--deepseek-ai--DeepSeek-V4.1-Flash-1214" / "snapshots" / REVISION
             tokenizer.mkdir(parents=True)
             (tokenizer / "tokenizer.json").write_text("{}")
             self.assertEqual(lab.agentx_problems(step), [])

@@ -121,7 +121,7 @@ class MissingGlpTest(unittest.TestCase):
     NODES = {"nodes": [{"name": "dgx1", "head": True}, {"name": "dgx2"}, {"name": "dgx3"}]}
 
     def profile(self) -> dict:
-        cluster = spark.read_cluster("config/cluster.json", "tp3-triangle-4k")
+        cluster = spark.read_cluster("releases/spark-ds41f-1209/cluster.json", "tp3-triangle-4k")
         cluster["host"]["home"] = "/home/u"
         return cluster
 

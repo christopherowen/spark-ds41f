@@ -1,39 +1,40 @@
 {
   "schema_version": 1,
-  "captured_at": "2026-12-09",
-  "generated_from_baseline": "2026-12-09-spark-ds41f-1209",
+  "captured_at": "2026-12-14",
+  "generated_from_baseline": "2026-12-14-spark-ds41f-1214",
   "sources": {
     "vllm": {
       "kind": "git",
       "upstream": "https://github.com/vllm-project/vllm.git",
       "contribution_remote": "https://github.com/christopherowen/vllm.git",
       "tracking_ref": "refs/heads/main",
-      "revision": "de7cf7f8cb5dc47d2e65207e0fabbe2c8f0d73b3",
-      "revision_url": "https://github.com/vllm-project/vllm/commit/de7cf7f8cb5dc47d2e65207e0fabbe2c8f0d73b3",
-      "role": "serving source: canonical vllm-project/vllm with 19 thin integration seam patches; Spark runtime code lives in packages/spark_ds41",
-      "patch_series": "experiments/2026-10-26-spark-ds41f-candidate/candidate-81/vllm/series",
+      "revision": "f07ca06331e194be6b7ef56504f38a0f258535ee",
+      "revision_url": "https://github.com/vllm-project/vllm/commit/f07ca06331e194be6b7ef56504f38a0f258535ee",
+      "role": "serving source: canonical vllm-project/vllm at CUDA 13.5 nightly f07ca06331e1 (v0.35.0 superset) with 24 thin integration seam patches; Spark runtime code lives in packages/spark_ds41",
+      "patch_series": "experiments/2026-10-26-spark-ds41f-candidate/candidate-83/vllm/series",
       "prebuilt_native": true,
-      "patch_count": 19,
-      "patch_head": "ebbddec2e825bbb16a92e1c04425d42d3c0741bc",
-      "expected_tree": "8440162542860fbc756e51821c36ac2505eae4ed",
-      "patchset_sha256": "2d99fe70ab01bb9cbf35f595eca24d941ef0c1f2ee27a87e5fa115d1b1228281"
+      "patch_count": 24,
+      "patch_head": "596a7f5a16e8106e23e978ea86c2fafc021f5857",
+      "expected_tree": "4b234236702cb607293b7613234dc31927a754f3",
+      "patchset_sha256": "e862c22ae7aaa674f041b6a8824a808dd3a7f935778cbac3f8061fc7cee74318"
     },
     "vllm_base_image": {
       "kind": "oci",
       "upstream": "docker.io/vllm/vllm-openai",
-      "tag": "cu135-nightly-de7cf7f8cb5dc47d2e65207e0fabbe2c8f0d73b3",
-      "source_revision": "de7cf7f8cb5dc47d2e65207e0fabbe2c8f0d73b3",
-      "recorded_base_digest": "sha256:9e55ab450cb96488964eff0dbfbe366675e5a93599e54950e408f3209e13005d",
-      "role": "official ARM64 CUDA 13.5.37, Python 3.14.10, PyTorch 2.16, CuTe DSL 4.8, and canonical vLLM runtime base"
+      "tag": "cu135-nightly-f07ca06331e194be6b7ef56504f38a0f258535ee",
+      "source_revision": "f07ca06331e194be6b7ef56504f38a0f258535ee",
+      "recorded_base_digest": "sha256:3b2e7471d4c251342621a6bb03a58854cf66f5a596d04490a759485262d3b816",
+      "role": "official ARM64 CUDA 13.5.37, Python 3.14, PyTorch 2.16, FlashInfer 0.7.6.post1, CuTe DSL 4.8, and canonical vLLM 0.35 runtime base"
     },
     "spark_ds41": {
       "kind": "local",
       "path": "packages/spark_ds41",
       "version": "0.1.0",
-      "expected_tree": "f35e4da7cb03e8f4cd4a380158e8f59683e690ce457749a68bd2821cf79e4910",
+      "expected_tree": "7ba33681207a315e07f04cf5c46897880a66fdd52bc98314350d59d88ac02f7b",
       "role": "standalone Spark DS4.1 runtime wheel (TileLang kernels, DSpark, direct io_uring loader, O13 pool, display carve-out, GLP, scheduler, sampling)",
       "upstream": "https://github.com/christopherowen/spark-ds41f.git",
-      "tree_digest": "d376c5f1d32969757eb2826df0ce15325747f358107a84f5ab4e94c83bb027e1"
+      "tree_digest": "7ba33681207a315e07f04cf5c46897880a66fdd52bc98314350d59d88ac02f7b",
+      "tree": "7ba33681207a315e07f04cf5c46897880a66fdd52bc98314350d59d88ac02f7b"
     },
     "nccl": {
       "kind": "git",
@@ -43,7 +44,7 @@
       "revision": "12df1a11afad322be5a204a2db890161cbf8131d",
       "revision_url": "https://github.com/NVIDIA/nccl/commit/12df1a11afad322be5a204a2db890161cbf8131d",
       "role": "NCCL 2.32.3 (matching the cu135-nightly base), rebuilt for SM121 with IB fence and switchless ring patches",
-      "patch_series": "experiments/2026-10-26-spark-ds41f-candidate/candidate-81/nccl/series",
+      "patch_series": "experiments/2026-10-26-spark-ds41f-candidate/candidate-83/nccl/series",
       "patch_count": 4,
       "patch_head": "cf042e6608b67dde9f22d5893879a54b33639c03",
       "expected_tree": "bae6b6ad4d6c885814fc36115821dbd5232c4217",
@@ -51,14 +52,12 @@
     },
     "model": {
       "kind": "huggingface",
-      "upstream": "https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash",
-      "repository": "deepseek-ai/DeepSeek-V4.1-Flash",
-      "revision": "dba1be0a40aa45a94ad051997016db3960a90277",
+      "upstream": "https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1214",
+      "repository": "deepseek-ai/DeepSeek-V4.1-Flash-1214",
+      "revision": "8108c1f477ea07125394e8be834696f6f9b13cfe",
       "release_note": "https://www.deepseek.com/en/news/deepseek-v4-1-flash/",
       "technical_report": "https://arxiv.org/abs/2609.19969",
-      "technical_report_artifact": "https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash/blob/dba1be0a40aa45a94ad051997016db3960a90277/DeepSeek_V41_Tech_Report.pdf",
-      "technical_report_sha256": "ba68e2e40408125ae6d2f63a9a241b61c73910691c74ec1a2a7023c851eac08d",
-      "role": "unchanged native FP8/FP4 weights and tokenizer"
+      "role": "DeepSeek-V4.1-Flash-1214 native FP8/FP4 weights and tokenizer"
     },
     "tilelang": {
       "kind": "git",
@@ -70,22 +69,11 @@
       "version": "0.1.16+snapshot.b3c346747ec63de0886d906edb2b761e77de68b9",
       "submodules": true,
       "role": "TileLang v0.1.16 (640fdcae3cd9) with 13 local SM120/SM121/prepare/IKET/sync patches (0001..0012 plus 0013 warp-specialized cp.async mbarrier double-arrive fix) and 0014 snapshot VERSION namespace",
-      "patch_series": "experiments/2026-10-26-spark-ds41f-candidate/candidate-81/tilelang/series",
+      "patch_series": "experiments/2026-10-26-spark-ds41f-candidate/candidate-83/tilelang/series",
       "patch_count": 14,
       "expected_tree": "272ad5cae8234df9ceaacb93f93c8fb575510c34",
       "patchset_sha256": "f43b01d298c3e5d2ab7312c691977ad8dc3262c3cfd960981c114997f1cb0980",
       "patch_head": "04c7647a40f100074d48f6926c676f8d1e6b58fd"
-    },
-    "tile_kernels": {
-      "kind": "git",
-      "upstream": "https://github.com/deepseek-ai/TileKernels.git",
-      "contribution_remote": null,
-      "tracking_ref": "refs/heads/main",
-      "revision": "66258df6175d2f630ffecb04c5ab66bff8a2ae6a",
-      "revision_url": "https://github.com/deepseek-ai/TileKernels/commit/66258df6175d2f630ffecb04c5ab66bff8a2ae6a",
-      "version": "2.0.0",
-      "role": "DeepSeek's TileLang kernels (pure Python, release 2.0.0) for the TileLang kernel backend, with patches/tile_kernels (the routed SwiGLU clamp keeps a NaN)",
-      "patch_series": "patches/tile_kernels/series"
     },
     "sparknet": {
       "kind": "git",
@@ -96,11 +84,11 @@
       "revision_url": "https://github.com/christopherowen/dgx-spark-networking/commit/b01f350d061a6434c2186df73fa568ab4a9e4aa0",
       "version": "0.6.0",
       "role": "sparknet 0.6.0 with event-driven futex RoCE proxy parking and host wake-on-work (0.0 idle wakeups/s; active RDMA path untouched)",
-      "patch_series": "experiments/2026-10-26-spark-ds41f-candidate/candidate-81/sparknet/series",
+      "patch_series": "experiments/2026-10-26-spark-ds41f-candidate/candidate-83/sparknet/series",
       "patch_count": 2,
-      "patch_head": "b969994b21348c1326de2d0878e32d564593fbf3",
-      "expected_tree": "c30a397d4977cb7fa29860cfe3d8e8baacf871e9",
-      "patchset_sha256": "65e0e1eb6d3efa01161f3809b88491b63862b7a676327fd1da654bc018caa702"
+      "patch_head": "fb9d648dc2fc0695a71a871a06bcd9b58ea1a825",
+      "expected_tree": "515b443891a95eed8dad98b58ec87005c45ecd34",
+      "patchset_sha256": "f67a9ac840abb93c7ebbac5c1d8bab8850c14a54c35efe928866c0ab0b5da01b"
     }
   },
   "references": {
@@ -295,7 +283,7 @@
       "url": "https://github.com/deepseek-ai/TileKernels",
       "observed_revision": "66258df6175d2f630ffecb04c5ab66bff8a2ae6a",
       "added_to_watchlist": "2026-09-30",
-      "role": "official DeepSeek TileLang kernels (SM90/SM100); Engram gate, mHC, routing and quantization semantics reference"
+      "role": "official DeepSeek TileLang kernels (SM90/SM100); Engram gate, mHC, routing and quantization semantics reference, not a build source"
     },
     "deepseek_deepselect": {
       "kind": "git-watch",
@@ -401,8 +389,15 @@
       "observed_revision": "fe180a952d576d576e70b4f129c39883b49ff0aa",
       "added_to_watchlist": "2026-10-25",
       "role": "NVIDIA's CuTe DSL MegaMoE (also in FlashInfer moe_ep, NVFP4/MXFP8 expert-parallel MoE with communication fused) and TRT-LLM sparse attention; design reference only"
+    },
+    "local_inference_lab_b12x": {
+      "kind": "git-watch",
+      "url": "https://github.com/local-inference-lab/b12x",
+      "observed_revision": "2cc7f66aaef76a9c7cbb660a1efb865cf3f26c88",
+      "added_to_watchlist": "2026-12-13",
+      "role": "CuTe DSL kernels and RoCE transport this deployment ran until 1120; DS4.1 kernel, collective and memory ideas, not a build source"
     }
   },
-  "source_manifest": "manifests/sources/2026-12-09-spark-ds41f-1209-source.json",
-  "updated_at": "2026-12-09"
+  "source_manifest": "manifests/sources/2026-12-14-spark-ds41f-1214-source.json",
+  "updated_at": "2026-12-14"
 }

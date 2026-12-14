@@ -360,8 +360,6 @@ class RecipeTest(unittest.TestCase):
         allowed = {key for key in different if key.startswith("NCCL_")} | {
             "SPARKNET_ROCE_ALLGATHER_MAX_BYTES",
             "SPARKNET_ROCE_MAX_COLLECTIVE_BYTES",
-            "SPARK_DS41F_DISPLAY_CARVEOUT_WEIGHTS",
-            "VLLM_DS41_L2_PREFETCH_WO_BANDS",
         }
         self.assertEqual(different, allowed)
         for name, entry in self.recipe["shapes"].items():
@@ -632,7 +630,8 @@ class RecipeTest(unittest.TestCase):
             self.assertEqual(recipe.site_settings(root), settings)
         base = recipe.resolve(self.recipe, "tp4-ring")
         sited = recipe.with_site_settings(base, settings)
-        self.assertEqual(sited["environment"]["VLLM_DS41_CED_REPLAY_WINDOW"], "256")
+        self.assertEqual(sited["ced"]["replay_window"], 256)
+        self.assertNotIn("VLLM_DS41_CED_REPLAY_WINDOW", sited["environment"])
         for bad in ("0", "64", "127", "-128", "abc", "", 256):
             with tempfile.TemporaryDirectory() as directory:
                 root = Path(directory)
@@ -696,8 +695,12 @@ class RecipeTest(unittest.TestCase):
             )
         self.assertEqual(
             self.recipe["shapes"]["tp2-switched"].get("environment"),
-            {**switched_base_env, "VLLM_DS41_EXPERT_GLOBAL_SLOTS": "9600"},
+            switched_base_env,
             "tp2-switched",
+        )
+        self.assertEqual(
+            self.recipe["shapes"]["tp2-switched"]["expert_offload"]["global_slots"],
+            9600,
         )
         switched_shapes = (
             "tp2-switched",
@@ -727,28 +730,22 @@ class RecipeTest(unittest.TestCase):
                 else:
                     self.assertNotIn(key, env, (name, key))
         tp4_env = resolved_envs["tp4-switched"]
-        self.assertEqual(resolved_envs["tp5-switched"], tp4_env, "tp5-switched")
-        for name in ("tp6-switched", "tp7-switched"):
-            self.assertEqual(
-                resolved_envs[name],
-                {**tp4_env, "VLLM_ROCE_AUX_EFFICIENCY_CORES": "1"},
-                name,
-            )
+        for name in ("tp5-switched", "tp6-switched", "tp7-switched"):
+            self.assertEqual(resolved_envs[name], tp4_env, name)
         self.assertEqual(
             resolved_envs["tp8-switched"],
             {
                 **tp4_env,
-                "VLLM_ROCE_AUX_EFFICIENCY_CORES": "1",
                 "SPARKNET_ROCE_ALLREDUCE_DISPATCH_MAX_BYTES": "1048576",
             },
             "tp8-switched",
         )
-        tp3_diff = {"SPARK_DS41F_DISPLAY_CARVEOUT_WEIGHTS", "VLLM_DS41_L2_PREFETCH_WO_BANDS"}
-        self.assertEqual(
-            {k: v for k, v in resolved_envs["tp3-switched"].items() if k not in tp3_diff},
-            {k: v for k, v in tp4_env.items() if k not in tp3_diff},
+        self.assertEqual(resolved_envs["tp3-switched"], tp4_env)
+        tp2_resolved = recipe.resolve(self.recipe, "tp2-switched")
+        tp2_additional = json.loads(
+            tp2_resolved["serve_args"][tp2_resolved["serve_args"].index("--additional-config") + 1]
         )
-        self.assertEqual(resolved_envs["tp2-switched"]["SPARK_DS41F_DSPARK_DEAD_ROWS_TAU"], "0.30")
+        self.assertAlmostEqual(tp2_additional["dead_rows_tau"], 0.30)
         self.assertEqual(resolved_envs["tp2-switched"]["VLLM_USE_BREAKABLE_CUDAGRAPH"], "1")
         tp2_diff = {"SPARK_DS41F_DSPARK_DEAD_ROWS_TAU", "VLLM_USE_BREAKABLE_CUDAGRAPH"}
         self.assertEqual(

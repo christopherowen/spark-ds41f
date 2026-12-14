@@ -1144,6 +1144,17 @@ def with_site_settings(cluster: dict, settings: dict) -> dict:
     if not settings:
         return cluster
     merged = _merge(cluster, settings)
+    if (
+        "ced" in merged
+        and isinstance(merged.get("environment"), dict)
+        and PROMPT_REPLAY_ENV in merged["environment"]
+        and "ced" not in settings
+    ):
+        raw = merged["environment"].pop(PROMPT_REPLAY_ENV)
+        problem = ced_replay_window_problem(raw)
+        if problem:
+            raise SystemExit(f"{SITE_FILE}: set.{problem}")
+        merged["ced"] = {**merged["ced"], "replay_window": int(raw)}
     if "ced" in settings or "ced" in merged or _has_typed_features(merged):
         _with_additional_config(merged)
     return merged

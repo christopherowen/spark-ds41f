@@ -650,12 +650,18 @@ the branch can drop it.
 ## 5. Model
 
 On every node, download the pinned revision of the recipe's model,
-DeepSeek-V4.1-Flash-1017 (476 GiB), into the Hugging Face cache the profile
+DeepSeek-V4.1-Flash-1214 (476 GiB), into the Hugging Face cache the profile
 mounts:
 
 ```sh
-hf download deepseek-ai/DeepSeek-V4.1-Flash-1017 \
-  --revision 1bae0e1088993b9b82de08f59de5be5a34e42170
+bin/spark doctor --download
+```
+
+Or on each node directly:
+
+```sh
+hf download deepseek-ai/DeepSeek-V4.1-Flash-1214 \
+  --revision 8108c1f477ea07125394e8be834696f6f9b13cfe
 ```
 
 `bin/spark doctor --live` and `cluster start` check the snapshot on every node:
@@ -664,27 +670,27 @@ its index lists, and no link to a file the cache lacks. The check reads names an
 sizes and hashes nothing, so a download cut short or an earlier revision shows
 here, with the `hf download` command, rather than at the first start.
 
-The profile (`models.v41-flash-1017` in [config/cluster.json](../config/cluster.json))
+The profile (`models.v41-flash-1214` in [config/cluster.json](../config/cluster.json))
 mounts the whole hub cache, because recent `hf` versions link a repository's blobs
 into a shared store under `hub/blobs`. To copy the checkpoint between nodes, copy
-both `hub/blobs` and the repository's folder. The original checkpoint
-(`deepseek-ai/DeepSeek-V4.1-Flash`, revision
-`dba1be0a40aa45a94ad051997016db3960a90277`) still serves with `"model": "v41-flash"`;
-its config, tokenizer and tensor layout are the same, and every weight shard differs.
+both `hub/blobs` and the repository's folder. Earlier checkpoints
+(`v41-flash-1017` at `1bae0e1088993b9b82de08f59de5be5a34e42170`, or `v41-flash` at
+`dba1be0a40aa45a94ad051997016db3960a90277`) remain listed in `config/cluster.json`.
 
 ### GLP steering file
 
 A profile with a `glp` block also serves a steered variant of the model under a second
 name, `deepseek-v4.1-flash-weightless` (the
 [GLP dual-serving candidate](../experiments/2026-10-28-glp-dual-serving/README.md)).
-The block names the GLP file it steers with: a Hugging Face `repo`, its pinned
-`revision`, the `file` and its `sha256`. The recipe renders the second served name, vLLM's
-`WEIGHTLESS_STEER_PATH` and `WEIGHTLESS_STEER_MODEL`, and a read-only mount of the file
-from the node's hub cache; a profile does not set those itself. The file is optional: when
-a node lacks it, `cluster start` warns, leaves the block out on every rank and serves
-`deepseek-v4.1-flash` alone. To serve the steered name too (`GLP-27` Spec v3, 27 layers
-`L11–37`, served at `alpha=2.0` with `temperature=0.3, top_p=0.95` defaults), every node
-needs the file (544 KiB) from its public
+The `spark-ds41f-1214` default recipe omits `glp` until a `1214` GLP vector is published
+and qualified (do not steer `1214` with a `1017` vector). When `glp` is configured on a
+compatible checkpoint (such as `releases/spark-ds41f-1209/cluster.json`), the block names
+a Hugging Face `repo`, its pinned `revision`, the `file` and its `sha256`, and the recipe
+renders the second served name, vLLM's `WEIGHTLESS_STEER_PATH` and `WEIGHTLESS_STEER_MODEL`,
+and a read-only mount of the file from the node's hub cache; a profile does not set those
+itself. The file is optional: when a node lacks it, `cluster start` warns, leaves the block
+out on every rank and serves `deepseek-v4.1-flash` alone. For `1017` (`spark-ds41f-1209`),
+every node needs the `GLP-27` file (544 KiB) from its public
 [repository page](https://huggingface.co/msuiche/DeepSeek-V4.1-Flash-1017-abliterated-cyber-GLP-27-L11-37-a3.5):
 
 ```sh
@@ -700,30 +706,6 @@ warn about a node whose file is missing and refuse one whose file differs, with 
 image's own GLP reader on the head's copy, so a vector the image cannot read is
 refused before a boot ([doctor](doctor.md#glp-steering-file)).
 
-### AC7.1 loop adapter (`deepseek-v4.1-flash-looping` endpoint)
-
-A profile with a `loop` block also serves the `AC7.1` recurrent-depth / Anchor-Only adapter under its own served model name (`deepseek-v4.1-flash-looping`) beside `deepseek-v4.1-flash` and `deepseek-v4.1-flash-weightless`, without altering either. The block pins `JordiHugging/spark-ds41f-loop-adapter` at revision `59d1f9efeefef075a6047a90985b0b0ae3624ce0`, subdirectory `checkpoints/adapter-candidate-7.1`, and the sha256 digest of each of its seven runtime files (`loop.json`, `entry.safetensors`, `core/adapter_config.json`, `core/adapter.safetensors`, `coda/adapter_config.json`, `coda/adapter.safetensors`, and `mtp_main_proj_folded_fp8_t2.safetensors`, 311 MiB total). Like `glp`, the adapter is optional: when a node lacks it, `cluster start` warns once and leaves the `loop` block out across every rank so stock and `weightless` still serve.
-
-To download and verify the pinned `1209` model checkpoint, the `GLP-27` steering file, and the `AC7.1` loop adapter across all configured nodes in one step:
-
-```sh
-bin/spark doctor --download
-```
-
-Or on each node directly:
-
-```sh
-hf download JordiHugging/spark-ds41f-loop-adapter \
-  checkpoints/adapter-candidate-7.1/loop.json \
-  checkpoints/adapter-candidate-7.1/entry.safetensors \
-  checkpoints/adapter-candidate-7.1/core/adapter_config.json \
-  checkpoints/adapter-candidate-7.1/core/adapter.safetensors \
-  checkpoints/adapter-candidate-7.1/coda/adapter_config.json \
-  checkpoints/adapter-candidate-7.1/coda/adapter.safetensors \
-  checkpoints/adapter-candidate-7.1/mtp_main_proj_folded_fp8_t2.safetensors \
-  --revision 59d1f9efeefef075a6047a90985b0b0ae3624ce0
-```
-
 ## 6. Image
 
 On one idle node (the build host), from a clean checkout of `main`:
@@ -737,7 +719,7 @@ bin/spark --cluster-config config/cluster.json build image --apply
 `TileLang` (with its submodules) and `sparknet` sources, stages
 the in-repository `packages/spark_ds41` runtime package, applies each patch
 series, and checks every result against the recorded trees over the official
-ARM64 `cu135-nightly` base image digest (CUDA `13.5.37`, Python `3.14.10`,
+ARM64 `cu135-nightly` base image digest (CUDA `13.5.79`, Python `3.14.10`,
 PyTorch `2.16`). `build image --apply` refuses to run next to a
 live service, sizes its compile jobs to available memory, never overwrites
 an existing tag, and runs a GPU import smoke test. The first build takes
@@ -851,31 +833,32 @@ section.
 
 ## 9. Upgrading an existing site
 
-To upgrade an existing deployment (for example `spark-ds41f-1126` or `spark-ds41f-1120`) to
-`spark-ds41f-1209`:
+To upgrade an existing deployment (for example `spark-ds41f-1209` or `spark-ds41f-1126`) to
+`spark-ds41f-1214`:
 
 1. **Stop the running release** using the frozen recipe it started from (for example
-   `releases/spark-ds41f-1126/cluster.json`), then pull `main` (or check out tag
-   `spark-ds41f-1209`) on the head node:
+   `releases/spark-ds41f-1209/cluster.json`), then pull `main` (or check out tag
+   `spark-ds41f-1214`) on the head node:
 
    ```sh
-   bin/spark --cluster-config releases/spark-ds41f-1126/cluster.json cluster stop --apply
+   bin/spark --cluster-config releases/spark-ds41f-1209/cluster.json cluster stop --apply
    git fetch --tags origin
    git pull --ff-only origin main
    ```
 
-2. **Update git-ignored node maps (`roce_gid_index` removed).** `spark-ds41f-1209` selects each
-   HCA's IPv4 RoCEv2 GID by cable subnet address (`roce_subnets`) rather than pinning
-   `NCCL_IB_GID_INDEX=3`, so a port whose GID shifted slots across a reboot still connects. If
-   your site's `config/nodes.json` or `config/nodes-*.local.json` still carries
-   `"roce_gid_index": 3` from an earlier release, delete `"roce_gid_index"` from every node
-   entry (keeping `roce_subnets`, which `sparknet topology discover` and
-   `scripts/sync_node_map.py` already write). Verify with `bin/spark doctor` (`configuration OK`).
-3. **Optional GLP steering vector (`<= 1120` upgrades).** Sites upgrading from `spark-ds41f-1120`
-   or earlier that serve `deepseek-v4.1-flash-weightless` should download the public
-   `GLP-27-L11-37-a3.5` vector ([stage 5](#glp-steering-file)) on every node; `1126` sites
-   already have it.
-4. **Build, sync, and start `spark-ds41f:1209`:**
+2. **Download `DeepSeek-V4.1-Flash-1214` (`8108c1f4`)** onto every node (or download on one
+   node and copy `models--deepseek-ai--DeepSeek-V4.1-Flash-1214` plus `hub/blobs` to the
+   others):
+
+   ```sh
+   bin/spark doctor --download
+   ```
+
+   If your site upgrades from `spark-ds41f-1126` or earlier and its git-ignored
+   `config/nodes.json` or `config/nodes-*.local.json` still carries `"roce_gid_index": 3`,
+   delete `"roce_gid_index"` from every node entry (keeping `roce_subnets`). Verify with
+   `bin/spark doctor` (`configuration OK`).
+3. **Build, sync, and start `spark-ds41f:1214`:**
 
    ```sh
    bin/spark build prepare
@@ -886,12 +869,14 @@ To upgrade an existing deployment (for example `spark-ds41f-1126` or `spark-ds41
    bin/spark --cluster-config config/cluster.json doctor --live
    ```
 
-   `TileLang` (`0.1.16+snapshot...`) and `vLLM` (Python `3.14` / canonical `vllm`) namespace their
-   JIT cache entries automatically, and `tp1`/`tp2-*` spot-verify `cache/ds41_expert_slots` on
-   startup, so clearing caches before starting is not required. To reclaim disk space from older
-   builds' JIT caches while the engine is stopped, run
-   `bin/spark --cluster-config config/cluster.json cache clear --apply` (the first boot after a
-   clear recompiles the kernels).
+   On first boot with `1214`, `spark_ds41` fingerprints each Engram shard and automatically
+   repacks `cache/ds41_engram/engram-layer{1,14}-tp*-rank*-<digest>.packed` for `1214`,
+   removing legacy untagged or prior-checkpoint `.packed` files for that layer/rank so `1017`
+   Engram tables are never reused (`#1407`). `tp1`/`tp2-*` expert-slot packs also key on the
+   checkpoint revision and rebuild automatically. `TileLang` and `vLLM` namespace their JIT
+   cache entries automatically; to reclaim disk space from older builds' JIT caches while the
+   engine is stopped, run `bin/spark --cluster-config config/cluster.json cache clear --apply`
+   (the first boot after a clear recompiles the kernels).
 
 ## When something fails
 

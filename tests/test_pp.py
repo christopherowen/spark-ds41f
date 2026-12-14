@@ -59,7 +59,7 @@ class PipelineParallelRecipeTest(unittest.TestCase):
                         "enable_adaptive_verification": False,
                         "adaptive_verification_row_cost": None,
                     },
-                    "environment": {"VLLM_SINK_REJECTION": "0"},
+                    "sink": {"enabled": False},
                 }
                 resolved = recipe.resolve(custom, name)
                 args = resolved["serve_args"]
@@ -70,7 +70,8 @@ class PipelineParallelRecipeTest(unittest.TestCase):
                 self.assertEqual(spec["draft_tensor_parallel_size"], expected_tp)
                 self.assertIs(spec["enable_adaptive_verification"], False)
                 self.assertNotIn("adaptive_verification_row_cost", spec)
-                self.assertEqual(resolved["environment"]["VLLM_SINK_REJECTION"], "0")
+                additional = json.loads(_arg(args, "--additional-config"))
+                self.assertIs(additional["sink"]["enabled"], False)
                 self.assertNotIn("VLLM_LATE_ADMISSION_LAYER", resolved["environment"])
 
     def test_non_divisible_nodes_and_pp_rejected(self):

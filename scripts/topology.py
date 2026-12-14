@@ -295,7 +295,8 @@ def _pp2_ring4_problems(cluster: dict, nodes: dict) -> list[str]:
     if hasattr(sparknet.render, "base_problems"):
         errors.extend(sparknet.render.base_problems(check_settings))
     for key, value in {**sparknet.render.RING_ENV, **VLLM_RING_ENV}.items():
-        if str(settings.get(key)) != value:
+        actual = settings.get(key, "0") if key == "VLLM_ENABLE_PCIE_ALLREDUCE" else settings.get(key)
+        if str(actual) != value:
             errors.append(f"{PP2_RING4} requires {key}={value}")
     for key in (*sparknet.render.FORBIDDEN_RING_KEYS, "NCCL_SWITCHLESS_BIDIRECTIONAL"):
         if key in settings:
@@ -503,7 +504,8 @@ def problems(cluster: dict, nodes: dict) -> list[str]:
         errors.append("--speculative-config must be a JSON object")
     if neighbour_ring(mode):
         for key, value in VLLM_RING_ENV.items():
-            if str(settings.get(key)) != value:
+            actual = settings.get(key, "0") if key == "VLLM_ENABLE_PCIE_ALLREDUCE" else settings.get(key)
+            if str(actual) != value:
                 errors.append(f"{mode} requires {key}={value}")
         disabled = "--disable-custom-all-reduce" in cluster.get("serve_args", [])
         if mode == "nccl-ring" and not disabled:
