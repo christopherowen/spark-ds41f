@@ -698,7 +698,6 @@ def test_tp1_cap_overflow_fills_remaining_carveout_and_confirms(tables, monkeypa
     monkeypatch.setattr(display_carveout, "_MIN_WEIGHT_BYTES", 8 << 20)
     monkeypatch.setattr(display_carveout, "_has_over_reserved_carveout", lambda _i: True)
     monkeypatch.setattr(display_carveout, "_Carveout", _FakeCarveout)
-    monkeypatch.setattr(display_carveout, "ParallelLMHead", _VocabModule)
     monkeypatch.setattr(display_carveout, "VocabParallelEmbedding", _VocabModule)
     monkeypatch.setattr(
         "spark_ds41.tilelang.vocab.pack_bf16_weight", _fake_pack_bf16
