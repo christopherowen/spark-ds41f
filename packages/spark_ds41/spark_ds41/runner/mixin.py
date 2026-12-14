@@ -53,6 +53,7 @@ from vllm import envs
 from vllm.distributed import (
     get_tensor_model_parallel_world_size,
     get_tp_group,
+    model_parallel_is_initialized,
     tensor_model_parallel_all_gather,
 )
 from vllm.logger import init_logger
@@ -1936,6 +1937,35 @@ class SparkModelRunnerMixin:
                 _mask_global_tokens(chosen, chosen >= 0)
         return SinkAlternates(alternates)
 
+    def _sink_rejection_prefers_full_logits_gather(
+        self, num_logits_rows: int
+    ) -> bool:
+        """When TP > 1 and sink rejection is active, a small step whose local
+        FP32 logits fit within the cluster's one-shot RoCE all-gather limit
+        (capped at 2 MiB per rank) runs faster through one one-shot logits
+        all-gather + fused TileLang SinkSampler than five serial collective
+        round-trips in ``_sink_alternates_from_shards``."""
+        if num_logits_rows <= 0 or not model_parallel_is_initialized():
+            return False
+        if get_tensor_model_parallel_world_size() <= 1:
+            return False
+        dev_comm = getattr(get_tp_group(), "device_communicator", None)
+        roce_comm = getattr(dev_comm, "roce_ar_comm", None)
+        if roce_comm is None or getattr(roce_comm, "disabled", True):
+            return False
+        gather_cap = int(getattr(roce_comm, "all_gather_max_bytes", 2_097_152) or 0)
+        crossover = min(gather_cap, 2_097_152)
+        if crossover <= 0:
+            return False
+        lang_fn = getattr(self, "_language_model", None)
+        lang_model = lang_fn() if callable(lang_fn) else None
+        head = getattr(lang_model, "lm_head", None)
+        shard = getattr(head, "shard_indices", None)
+        shard_vocab = int(getattr(shard, "num_org_elements", 0) or 0)
+        if shard_vocab <= 0:
+            return False
+        return num_logits_rows * shard_vocab * 4 <= crossover
+
     def _batch_verifies_from_shards(
         self,
         idx_mapping_np: np.ndarray,
@@ -1944,12 +1974,15 @@ class SparkModelRunnerMixin:
         has_structured_output: bool,
         has_sink_rejection: bool = False,
     ) -> bool:
-        del has_sink_rejection
         if (
             has_structured_output
             or num_reqs == 0
             or num_draft_tokens == 0
             or not self._sampled_verification_available()
+        ):
+            return False
+        if has_sink_rejection and self._sink_rejection_prefers_full_logits_gather(
+            num_reqs + num_draft_tokens
         ):
             return False
         assert self.sampler is not None
@@ -2092,12 +2125,20 @@ class SparkModelRunnerMixin:
         """A 1-token-per-request step (e.g. prefill bonus token or non-draft
         step) with at least one sampled stream and no non-temperature logits
         processing or logprobs."""
-        del sink_flags
+        has_sink_rejection = (
+            sink_flags is not None
+            and self.sink is not None
+            and self.sink.rejection
+        )
         if (
             grammar_output is not None
             or input_batch.num_reqs == 0
             or input_batch.num_draft_tokens != 0
             or not self._sampled_verification_available()
+        ):
+            return False
+        if has_sink_rejection and self._sink_rejection_prefers_full_logits_gather(
+            input_batch.num_reqs
         ):
             return False
         assert self.sampler is not None

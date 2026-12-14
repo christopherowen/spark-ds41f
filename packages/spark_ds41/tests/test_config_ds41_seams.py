@@ -224,6 +224,58 @@ def test_vllm_config_copy_drafts_widens_batched_tokens_and_cudagraph_sizes():
     assert compilation.cudagraph_capture_sizes == [5, 10, 15, 20, 24, 32]
 
 
+def test_vllm_config_copy_drafts_clamps_cudagraph_widening_to_one_shot_capacity(
+    monkeypatch,
+):
+    import torch
+
+    monkeypatch.delenv("NCCL_IB_DISABLE", raising=False)
+    monkeypatch.setenv("SPARKNET_ROCE_ALLREDUCE_CAPACITY_BYTES", "2097152")
+
+    model = SimpleNamespace(get_hidden_size=lambda: 5120, dtype=torch.bfloat16)
+
+    def _run(tp_size: int, max_seqs: int, max_decode_rows: int) -> CompilationConfig:
+        uniform = max_seqs * 6
+        compilation = CompilationConfig(
+            cudagraph_capture_sizes=[1, 8, 32, 64, 128, uniform],
+            max_cudagraph_capture_size=uniform,
+        )
+        cfg = SimpleNamespace(
+            scheduler_config=SimpleNamespace(max_num_seqs=max_seqs),
+            compilation_config=compilation,
+            parallel_config=SimpleNamespace(tensor_parallel_size=tp_size),
+            model_config=model,
+            uniform_decode_query_len=6,
+            max_decode_rows=max_decode_rows,
+        )
+        cfg._one_shot_collective_max_rows = (
+            lambda: VllmConfig._one_shot_collective_max_rows(cfg)
+        )
+        VllmConfig._fit_copy_capture_sizes(cfg)
+        return compilation
+
+    # TP4 at 2 MiB (204 rows): 192 -> 217 clamps to 204 ([..., 192, 200, 204]).
+    c_tp4 = _run(tp_size=4, max_seqs=32, max_decode_rows=217)
+    assert c_tp4.max_cudagraph_capture_size == 204
+    assert c_tp4.max_decode_cudagraph_capture_tokens == 204
+    assert c_tp4.cudagraph_capture_sizes[-3:] == [192, 200, 204]
+
+    # TP8 at 2 MiB (padded multiple of 8 <= 204 is 200 rows): clamps to 200 without duplicates.
+    c_tp8 = _run(tp_size=8, max_seqs=32, max_decode_rows=217)
+    assert c_tp8.max_cudagraph_capture_size == 200
+    assert c_tp8.cudagraph_capture_sizes[-2:] == [192, 200]
+
+    # TP1 (local, no multi-node one-shot ceiling): widens to full max_decode_rows.
+    c_tp1 = _run(tp_size=1, max_seqs=4, max_decode_rows=39)
+    assert c_tp1.max_cudagraph_capture_size == 39
+
+    # 4 MiB one-shot capacity (408 rows on TP4 >= 217): widens to full 217.
+    monkeypatch.setenv("SPARKNET_ROCE_ALLREDUCE_CAPACITY_BYTES", "4MB")
+    c_4mb = _run(tp_size=4, max_seqs=32, max_decode_rows=217)
+    assert c_4mb.max_cudagraph_capture_size == 217
+    assert c_4mb.cudagraph_capture_sizes[-5:] == [192, 200, 208, 216, 217]
+
+
 @pytest.mark.parametrize(
     "retired_var",
     [
