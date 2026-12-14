@@ -1570,8 +1570,9 @@ def test_sp_wo_local_exchange_matches_native_tilelang_kernels_on_sm12x(monkeypat
             proj.a.kernels = {
                 b: c[0](*c[1], **c[2]) for b, c in proj.a._kernels()["kernels"].items()
             }
-            r_call = proj.a._kernels()["reduce"]
-            proj.a.reduce = r_call[0](*r_call[1], **r_call[2])
+            r_call = proj.a._kernels().get("reduce")
+            if r_call is not None:
+                proj.a.reduce = r_call[0](*r_call[1], **r_call[2])
         p_calls = {
             c: call[0](*call[1], **call[2])
             for c, call in proj._sp_prefill_calls().items()

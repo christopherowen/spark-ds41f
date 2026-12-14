@@ -1103,8 +1103,8 @@ def _mla_ref(case, swa=None):
 
 
 @pytest.mark.parametrize("idx_width", [0, 512])
-# Heads per rank: TP4 (16), TP3 (24 of 72 padded), TP1 (64).
-@pytest.mark.parametrize("heads", [16, 24, 64])
+# Heads per rank: TP8 (8 transposed BI=64), TP4 (16), TP3 (24 of 72 padded), TP1 (64).
+@pytest.mark.parametrize("heads", [8, 16, 24, 64])
 def test_sparse_mla(idx_width, heads, rows=6):
     """Every route's WO-A input, near the reference's: within one E4M3 step (an
     attention output a rounding away from the reference's can land on the next MXFP8
@@ -1138,7 +1138,8 @@ def _poisoned_pool(records, page_size):
 
 
 @pytest.mark.parametrize("idx_width", [0, 512])
-def test_sparse_mla_reads_only_selected_records(idx_width, heads=16, rows=6):
+@pytest.mark.parametrize("heads", [8, 16])
+def test_sparse_mla_reads_only_selected_records(idx_width, heads, rows=6):
     """DeepSeek's ``sparse_attn`` loads zeros for slots it does not select. Here every
     record no row selects is poisoned (``0xFF`` bytes: NaN payloads and the largest
     scale), page 0, the padding and the other layers' pages included, and each list
@@ -1184,7 +1185,7 @@ def test_sparse_mla_reads_only_selected_records(idx_width, heads=16, rows=6):
         assert torch.equal(out, clean[kernel]), f"{kernel} read an unselected record"
 
 
-@pytest.mark.parametrize("heads", [16, 24])
+@pytest.mark.parametrize("heads", [8, 16, 24])
 def test_sparse_mla_reads_only_live_pages(heads, rows=6):
     """The TileLang metadata writes a row's indexed page table only over the pages of
     its visible entries (``tilelang.metadata.decode_metadata``), which hold every
@@ -1487,3 +1488,60 @@ def test_sparse_mla_bf16x2_dequant_exact_and_codegen():
     assert "__tl_cvt_fp4x2_to_bfloat162" in cu
     assert "tl::mul2" in cu
     assert "__tl_cvt_fp4x2_to_float2" not in cu
+
+
+@pytest.mark.parametrize("idx_width", [0, 512])
+@pytest.mark.parametrize("heads", [8, 16])
+def test_sparse_mla_mxfp8_out(idx_width, heads, rows=6):
+    """mxfp8_out=True writes exact (E4M3, UE8M0) values whose dequantized BF16 equals
+    mxfp8_out=False bit-for-bit, and every route (extend/decode/split) agrees."""
+    case = _mla_case(idx_width, heads, rows)
+    bf16_outs = _mla_run(case)
+    plan_q = SparseMlaV41Plan(
+        heads,
+        128,
+        idx_width,
+        case["idx_page"],
+        swa_page_size=case["swa_page"],
+        max_rows=rows,
+        decode_max_rows=rows,
+        split_max_rows=rows,
+        mxfp8_out=True,
+    )
+    indexed = {}
+    if idx_width:
+        indexed = dict(
+            idx_cache=_paged(case["idx"], case["idx_page"]),
+            idx_indices=case["idx_logical"],
+            idx_lengths=case["idx_len"],
+            idx_page_table=case["table"],
+        )
+    swa_pool = _paged(case["swa"], case["swa_page"])
+    q_outs = {}
+    for kernel in plan_q.kernels:
+        vals = torch.empty((rows, heads, HEAD_DIM), dtype=torch.float8_e4m3fn, device=DEVICE)
+        scales = torch.empty((rows, heads, HEAD_DIM // 32), dtype=torch.uint8, device=DEVICE)
+        plan_q.run(
+            case["q"],
+            swa_pool,
+            case["swa_idx"],
+            case["swa_len"],
+            case["sinks"],
+            case["positions"],
+            case["rope"],
+            vals,
+            out_scale=scales,
+            kernel=kernel,
+            **indexed,
+        )
+        q_outs[kernel] = (vals, scales)
+    ext_v, ext_s = q_outs["extend"]
+    deq = (
+        ext_v.float().view(rows, heads, HEAD_DIM // 32, 32)
+        * torch.exp2(ext_s.float() - 127.0).unsqueeze(-1)
+    ).view(rows, heads, HEAD_DIM).bfloat16()
+    assert torch.equal(deq, bf16_outs["extend"])
+    for kernel, (vals, scales) in q_outs.items():
+        assert torch.equal(vals.view(torch.uint8), ext_v.view(torch.uint8)), kernel
+        assert torch.equal(scales, ext_s), kernel
+

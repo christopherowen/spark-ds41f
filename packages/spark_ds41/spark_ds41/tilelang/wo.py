@@ -29,6 +29,8 @@ rows, and then projects each peer rank's WO-B shard on the ``L`` local rows into
 the rank-order FP32 sum identical to the full-row path.
 """
 
+import os
+
 import torch
 from torch import nn
 
@@ -39,7 +41,7 @@ from vllm.distributed import (
 from vllm.v1.worker.workspace import current_preallocated_workspace
 
 from spark_ds41.model import l2_prefetch
-from . import prepare
+from . import prepare, quant_common
 from .gemm import (
     SPLIT_FP8,
     TILE_CONTIGUOUS_FP8,
@@ -48,6 +50,7 @@ from .gemm import (
     fp8w_bf16_gemm_cast,
     fp8w_bf16_gemm_partials,
     mxfp8_gemm,
+    mxfp8_gemm_cast,
     pack_weight_tiles,
     scale_words,
     splitk_reduce_cast,
@@ -255,6 +258,81 @@ class _GroupedBF16:
         self.reduce(partials, xq, sf)
 
 
+_WO_A_MXFP8_TILES = {
+    16: dict(block_M=16, block_N=32, block_K=128, num_stages=2, threads=128),
+    32: dict(block_M=32, block_N=32, block_K=128, num_stages=2, threads=128),
+    64: dict(block_M=64, block_N=32, block_K=128, num_stages=2, threads=128),
+    96: dict(block_M=96, block_N=64, block_K=128, num_stages=2, threads=128),
+    128: dict(block_M=128, block_N=64, block_K=128, num_stages=2, threads=128),
+    None: dict(block_M=128, block_N=128, block_K=128, num_stages=2, threads=256),
+}
+
+
+class _GroupedMXFP8:
+    """Native MXFP8 x MXFP8 WO-A consuming sparse_mla's (E4M3, UE8M0) output directly."""
+
+    def __init__(self, layer: nn.Module, groups: int):
+        self.weight = layer.weight.detach()
+        self.tilelang_weight_sf = layer.weight_scale_inv.detach().view(torch.uint8)
+        self.scale_words = self.tilelang_weight_sf.contiguous().view(torch.uint32)
+        self.columns = self.weight.shape[0]
+        self.groups = groups
+
+    def _kernels(self) -> dict:
+        n, k = self.weight.shape
+        groups = self.groups
+        n_grp = n // groups
+        kernels = {}
+        for bucket, cfg in _WO_A_MXFP8_TILES.items():
+            kernels[bucket] = prepare.call(
+                mxfp8_gemm_cast,
+                n_grp,
+                k,
+                groups=groups,
+                pdl_chain=True,
+                **cfg,
+            )
+        return {"kernels": kernels}
+
+    def declare_kernels(self) -> None:
+        if self.groups == 0 or self.columns == 0:
+            from . import columns
+
+            prepare.declare(lambda: [prepare.call(columns.zero_packs_kernel)])
+            return
+        kernels = self._kernels()
+
+        def bind() -> None:
+            for name, kernel in _launch(kernels).items():
+                setattr(self, name, kernel)
+
+        prepare.declare(lambda: _calls(kernels), bind=bind)
+
+    @staticmethod
+    def bucket(rows: int):
+        return next((b for b in _WO_A_MXFP8_TILES if b is not None and rows <= b), None)
+
+    def partial_specs(self, rows: int):
+        return ()
+
+    def __call__(self, x, xq, sf, partials=None) -> None:
+        rows = x.shape[0]
+        if not isinstance(x, torch.Tensor):
+            a_q = x.values.view(rows, -1)
+            a_sf = x.scales.view(rows, -1).view(torch.uint32)
+        else:
+            a_q, a_sf_u8 = quant_common.per_token_cast(
+                x.view(rows, -1),
+                "e4m3",
+                32,
+                round_sf=True,
+                use_packed_ue8m0=True,
+            )
+            a_sf = a_sf_u8.contiguous().view(torch.uint32)
+        bucket = self.bucket(rows)
+        self.kernels[bucket](a_q, self.weight, a_sf, self.scale_words, xq, sf)
+
+
 class TileLangWOProjection:
     """WO-A and WO-B of one attention layer (built after loading; its layer declares
     the kernels with ``declare_kernels``)."""
@@ -267,7 +345,10 @@ class TileLangWOProjection:
         groups: int,
         rank_width: int | None = None,
     ):
-        self.a = _GroupedBF16(wo_a, groups)
+        self.accepts_mxfp8 = (
+            os.environ.get("SPARK_DS41F_WOA_MXFP8", "1") != "0" and groups > 0
+        )
+        self.a = _GroupedMXFP8(wo_a, groups) if self.accepts_mxfp8 else _GroupedBF16(wo_a, groups)
         self.b = _Weight(wo_b, 1)
         if SPLIT_FP8.get(tuple(self.b.weight.shape)):
             raise ValueError("WO-B takes WO-A's MXFP8 output: no split-K path")
@@ -478,19 +559,6 @@ class TileLangWOProjection:
         )
         xq_flat = xq_send.view(padded, cols_r)
         sf_flat = sf_send.view(padded, sf_bytes_r)
-        if cols_r:
-            if rows:
-                partial_specs = self.a.partial_specs(rows)
-                partials = (
-                    _scratch(partial_specs, current_preallocated_workspace())[0]
-                    if partial_specs
-                    else None
-                )
-                self.a(o.view(rows, -1), xq_flat[:rows], sf_flat[:rows], partials)
-            if rows < padded:
-                columns.zero_(xq_flat[rows:])
-                columns.zero_(sf_flat[rows:])
-
         if len(set(self.sp_rank_groups)) == 1:
             xq_recv: torch.Tensor | list[torch.Tensor] = torch.empty_like(xq_send)
             sf_recv: torch.Tensor | list[torch.Tensor] = torch.empty_like(sf_send)
@@ -519,26 +587,108 @@ class TileLangWOProjection:
         parts = torch.empty(
             (world, local, self.hidden), dtype=torch.bfloat16, device=device
         )
-        if device.type == "cuda":
+
+        wo_sp_overlap = (
+            os.environ.get("SPARK_DS41F_WO_SP_OVERLAP", "1") != "0"
+            and device.type == "cuda"
+            and cols_r > 0
+            and rows >= 512
+            and not self.a.partial_specs(local)
+        )
+        if wo_sp_overlap:
+            def _run_a(a: int, b: int) -> None:
+                if b <= a:
+                    return
+                sub = o[a:b]
+                self.a(
+                    sub if not isinstance(sub, torch.Tensor) else sub.view(b - a, -1),
+                    xq_flat[a:b],
+                    sf_flat[a:b],
+                    None,
+                )
+
+            own_lo = rank * local
+            own_hi = min(own_lo + local, rows)
+            _run_a(0, min(own_lo, rows))
+            _run_a(own_hi, rows)
+            if rows < padded:
+                columns.zero_(xq_flat[rows:])
+                columns.zero_(sf_flat[rows:])
+
             main = torch.cuda.current_stream(device)
             side = sp_prefill._side_stream(device)
             side.wait_stream(main)
-            with torch.cuda.stream(side):
-                sp_rows.exchange_many_into((xq_send, xq_recv), (sf_send, sf_recv))
-            self._project_sp_shard(
-                rank, xq_send[rank], sf_send[rank], parts[rank], real, local
+            ev_p1 = sp_rows.exchange_many_ring4_phased(
+                side, (xq_send, xq_recv), (sf_send, sf_recv)
             )
-            main.wait_stream(side)
-        else:
-            sp_rows.exchange_many_into((xq_send, xq_recv), (sf_send, sf_recv))
-            self._project_sp_shard(
-                rank, xq_send[rank], sf_send[rank], parts[rank], real, local
-            )
-        for peer in range(world):
-            if peer != rank:
+            if ev_p1 is not None:
+                _run_a(own_lo, own_hi)
                 self._project_sp_shard(
-                    peer, xq_recv[peer], sf_recv[peer], parts[peer], real, local
+                    rank, xq_send[rank], sf_send[rank], parts[rank], real, local
                 )
+                main.wait_event(ev_p1)
+                nxt, prv, opp = (rank + 1) % 4, (rank + 3) % 4, (rank + 2) % 4
+                self._project_sp_shard(
+                    nxt, xq_recv[nxt], sf_recv[nxt], parts[nxt], real, local
+                )
+                self._project_sp_shard(
+                    prv, xq_recv[prv], sf_recv[prv], parts[prv], real, local
+                )
+                main.wait_stream(side)
+                self._project_sp_shard(
+                    opp, xq_recv[opp], sf_recv[opp], parts[opp], real, local
+                )
+            else:
+                with torch.cuda.stream(side):
+                    sp_rows.exchange_many_into((xq_send, xq_recv), (sf_send, sf_recv))
+                _run_a(own_lo, own_hi)
+                self._project_sp_shard(
+                    rank, xq_send[rank], sf_send[rank], parts[rank], real, local
+                )
+                main.wait_stream(side)
+                for peer in range(world):
+                    if peer != rank:
+                        self._project_sp_shard(
+                            peer, xq_recv[peer], sf_recv[peer], parts[peer], real, local
+                        )
+        else:
+            if cols_r:
+                if rows:
+                    partial_specs = self.a.partial_specs(rows)
+                    partials = (
+                        _scratch(partial_specs, current_preallocated_workspace())[0]
+                        if partial_specs
+                        else None
+                    )
+                    self.a(
+                        o if not isinstance(o, torch.Tensor) else o.view(rows, -1),
+                        xq_flat[:rows],
+                        sf_flat[:rows],
+                        partials,
+                    )
+                if rows < padded:
+                    columns.zero_(xq_flat[rows:])
+                    columns.zero_(sf_flat[rows:])
+            if device.type == "cuda":
+                main = torch.cuda.current_stream(device)
+                side = sp_prefill._side_stream(device)
+                side.wait_stream(main)
+                with torch.cuda.stream(side):
+                    sp_rows.exchange_many_into((xq_send, xq_recv), (sf_send, sf_recv))
+                self._project_sp_shard(
+                    rank, xq_send[rank], sf_send[rank], parts[rank], real, local
+                )
+                main.wait_stream(side)
+            else:
+                sp_rows.exchange_many_into((xq_send, xq_recv), (sf_send, sf_recv))
+                self._project_sp_shard(
+                    rank, xq_send[rank], sf_send[rank], parts[rank], real, local
+                )
+            for peer in range(world):
+                if peer != rank:
+                    self._project_sp_shard(
+                        peer, xq_recv[peer], sf_recv[peer], parts[peer], real, local
+                    )
         if then is not None:
             then()
         if sp_rows.unreduced:
@@ -569,7 +719,12 @@ class TileLangWOProjection:
         )
         partials = views[0] if partial_specs else None
         xq, sf = views[-2], views[-1]
-        self.a(o.view(rows, -1), xq[:rows], sf[:rows], partials)
+        self.a(
+            o if not isinstance(o, torch.Tensor) else o.view(rows, -1),
+            xq[:rows],
+            sf[:rows],
+            partials,
+        )
         _block32_gemm(self.b, xq, sf, out, rows)
         return out
 
