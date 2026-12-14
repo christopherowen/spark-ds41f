@@ -29,6 +29,12 @@ from spark_ds41.engram_rows import (
     pack_engram_columns,
     packed_table_bytes,
 )
+from spark_ds41.engram_rows.packed_cache import (
+    can_reuse_packed_table,
+    prepare_for_repack,
+    source_stamp,
+    write_source_stamp,
+)
 from spark_ds41.tilelang import engram_hash as native
 from vllm.v1.worker.workspace import retain_cuda_graph_capture_resource
 
@@ -779,13 +785,20 @@ class ParallelEngramEmbedding(nn.Module):
 
             os.makedirs(ENGRAM_PACKED_DIR, exist_ok=True)
             packed_path = os.path.join(ENGRAM_PACKED_DIR, packed_name)
-            reused = (
-                os.path.exists(packed_path)
-                and os.path.getsize(packed_path) == expected_bytes
+            reused = can_reuse_packed_table(
+                packed_path,
+                expected_bytes,
+                weight_path,
+                weight_offset,
+                scale_path,
+                scale_offset,
+                owned_starts,
+                owned_rows,
             )
             pack_seconds = 0.0
             if not reused:
                 pack_started = time.monotonic()
+                prepare_for_repack(packed_path)
                 tmp_path = f"{packed_path}.tmp.{os.getpid()}"
                 pack_engram_columns(
                     weight_path,
@@ -797,6 +810,17 @@ class ParallelEngramEmbedding(nn.Module):
                     owned_rows,
                 )
                 os.replace(tmp_path, packed_path)
+                write_source_stamp(
+                    packed_path,
+                    source_stamp(
+                        weight_path,
+                        weight_offset,
+                        scale_path,
+                        scale_offset,
+                        owned_starts,
+                        owned_rows,
+                    ),
+                )
                 pack_seconds = time.monotonic() - pack_started
             logger.info(
                 "Engram packed rows layer=%d tp=%d rank=%d layout=264-v1 "
@@ -817,9 +841,16 @@ class ParallelEngramEmbedding(nn.Module):
                 col_end=col_end,
                 col_delta=col_delta,
             )
-        elif (
-            os.path.exists(prepacked_path)
-            and os.path.getsize(prepacked_path) == expected_bytes
+        elif can_reuse_packed_table(
+            prepacked_path,
+            expected_bytes,
+            weight_path,
+            weight_offset,
+            scale_path,
+            scale_offset,
+            owned_starts,
+            owned_rows,
+            check_stamp=False,
         ):
             logger.info(
                 "Engram packed rows layer=%d tp=%d rank=%d layout=264-v1 "

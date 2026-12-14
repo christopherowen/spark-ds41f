@@ -1347,6 +1347,27 @@ def test_disk_rows_pack_and_read_rank_compacted_files(monkeypatch):
     finally:
         embed.close()
 
+    # Switching checkpoints at identical table geometry (e.g. 1017 -> 1214) must
+    # invalidate the cached packed file rather than silently reusing stale bytes.
+    new_weight_bytes = torch.randint(0, 120, (rows_total, 256), dtype=torch.uint8)
+    new_scale_bytes = torch.randint(120, 134, (rows_total, 8), dtype=torch.uint8)
+    with open(w_path, "wb") as f:
+        f.write(new_weight_bytes.numpy().tobytes())
+    with open(s_path, "wb") as f:
+        f.write(new_scale_bytes.numpy().tobytes())
+
+    embed_repacked = ParallelEngramEmbedding(caps, geometry, table_memory="disk")
+    embed_repacked._disk_sources = [(w_path, 0, False), (s_path, 0, True)]
+    embed_repacked.open_disk_rows()
+    try:
+        embed_repacked.share_hashes(hashes, num_tokens)
+        embed_repacked.stage_rows(2, torch.cuda.current_stream(), early=ids.cpu().numpy())
+        out_repacked = torch.empty((2, 8 * 256), dtype=torch.bfloat16, device="cuda")
+        embed_repacked.gather_rows(out_repacked)
+        torch.cuda.synchronize()
+    finally:
+        embed_repacked.close()
+
     monkeypatch.setattr(engram_mod, "ENGRAM_PACKED_DIR", "")
     embed_2p = ParallelEngramEmbedding(caps, geometry, table_memory="disk")
     embed_2p._disk_sources = [(w_path, 0, False), (s_path, 0, True)]
@@ -1361,7 +1382,8 @@ def test_disk_rows_pack_and_read_rank_compacted_files(monkeypatch):
         embed_2p.close()
         shutil.rmtree(packed_dir, ignore_errors=True)
 
-    assert torch.equal(out_packed, out_2p)
+    assert not torch.equal(out_packed, out_repacked)
+    assert torch.equal(out_repacked, out_2p)
 
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
