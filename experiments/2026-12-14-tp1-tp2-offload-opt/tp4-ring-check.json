@@ -1,0 +1,20 @@
+{
+  "notes": "tp4-ring non-regression profile on spark-ds41f:tp1-tp2-opt-r1 (identical settings to spark-ds41f-1214).",
+  "extends": {
+    "config": "config/cluster.json",
+    "shape": "tp4-ring"
+  },
+  "set": {
+    "upstreams_config": "experiments/2026-12-14-tp1-tp2-offload-opt/upstreams.lock.json",
+    "container": {
+      "image": "spark-ds41f:tp1-tp2-opt-r1",
+      "expected_labels": {
+        "local.spark-ds41f.vllm.tree": "4b234236702cb607293b7613234dc31927a754f3",
+        "local.spark-ds41f.nccl.tree": "bae6b6ad4d6c885814fc36115821dbd5232c4217",
+        "local.spark-ds41f.tilelang.tree": "272ad5cae8234df9ceaacb93f93c8fb575510c34",
+        "local.spark-ds41f.sparknet.tree": "515b443891a95eed8dad98b58ec87005c45ecd34",
+        "local.spark-ds41f.spark_ds41.tree": "6ef0667de45fdcfce22c07b7631b6f21ace4a2b46d09a104c4b364a4b328ce88"
+      }
+    }
+  }
+}
