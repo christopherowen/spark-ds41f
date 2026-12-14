@@ -2909,7 +2909,7 @@ def verify_and_finish_shard_kernel(
                 best, best_index, take, cand_partial, cand_partial_idx, tx, threads
             )
             if tx == 0:
-                if (temp != T.float32(0)) | (stop_row == end - 1):
+                if (temp != T.float32(0)) | (stop_row == end - 1) | (stop_pos == steps):
                     winner_tok = T.if_then_else(
                         (best_index[0] >= 0) & (best_index[0] < total_cands),
                         cand_tok_s[T.max(T.min(best_index[0], threads - 1), 0)],
