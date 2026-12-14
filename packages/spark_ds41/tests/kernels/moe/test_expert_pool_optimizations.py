@@ -379,17 +379,19 @@ def test_miss_free_cudagraph_replay_bit_exact_and_pointer_safe(tmp_path: Path):
                 self._output_idx = 0
                 self._scale = scale
 
-            def run_deferred_now(self) -> torch.Tensor:
-                inp = self._deferred_input
-                self._deferred_input = None
-                assert inp is not None
-                res = inp * self._scale
-                self._output[self._output_idx] = res
-                return res
+                def _run_deferred_now() -> torch.Tensor:
+                    inp = self._deferred_input
+                    self._deferred_input = None
+                    assert inp is not None
+                    res = inp * self._scale
+                    self._output[self._output_idx] = res
+                    return res
+
+                _run_deferred_now._is_deferred_shared_fn = True  # type: ignore[attr-defined]
+                _run_deferred_now._shared_experts = self  # type: ignore[attr-defined]
+                self.run_deferred_now = _run_deferred_now
 
         fake_se = _FakeDeferredShared(0.5)
-        fake_se.run_deferred_now._is_deferred_shared_fn = True  # type: ignore[attr-defined]
-        fake_se.run_deferred_now._shared_experts = fake_se  # type: ignore[attr-defined]
 
         for step_idx in range(3):
             x_buf.copy_(torch.randn(rows, hidden, dtype=torch.bfloat16, device="cuda"))
