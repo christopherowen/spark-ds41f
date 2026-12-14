@@ -810,31 +810,13 @@ __device__ __forceinline__ void dsv41_cp_async_evict_first(
 }
 
 template <int N_BYTES>
-__device__ __forceinline__ void dsv41_cp_async_cond_evict_first(
-    void const* const smem_addr,
-    void const* global_ptr,
-    bool cond) {
-  if constexpr (N_BYTES == 16) {
-    int bytes = cond ? 16 : 0;
-    unsigned int addr = smem_ptr_to_uint(smem_addr);
-    asm volatile(
-        "{\n"
-        "  .reg .b64 p;\n"
-        "  createpolicy.fractional.L2::evict_first.b64 p, 1.0;\n"
-#if TL_ENABLE_L2_PREFETCH
-        "  cp.async.cg.shared.global.L2::cache_hint.L2::128B [%0], [%1], 16, %2, p;\n"
-#else
-        "  cp.async.cg.shared.global.L2::cache_hint [%0], [%1], 16, %2, p;\n"
-#endif
-        "}\n"
-        :: "r"(addr), "l"(global_ptr), "r"(bytes));
-  } else {
-    cp_async_gs_conditional<N_BYTES>(smem_addr, global_ptr, cond);
-  }
+__device__ __forceinline__ void dsv41_cp_async_evict_first(
+    bfloat16_t const* const smem_addr,
+    bfloat16_t const* global_ptr) {
+  cp_async_gs<N_BYTES>(smem_addr, global_ptr);
 }
 }  // namespace tl
 #define cp_async_gs dsv41_cp_async_evict_first
-#define cp_async_gs_conditional dsv41_cp_async_cond_evict_first
 #endif
 """
 

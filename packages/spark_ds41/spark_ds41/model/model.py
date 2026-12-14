@@ -432,6 +432,11 @@ class DeepseekV4DecoderLayer(nn.Module):
             and not (
                 getattr(self.attn, "_dsv41_lora_active", False)
                 and getattr(self, "_loop_needs_bf16_attn_in", False)
+                and getattr(
+                    getattr(self.attn, "_dsv41_loop_runtime", None),
+                    "step_active",
+                    False,
+                )
             )
             and isinstance(self.attn, DeepseekV4Attention)
             and self.attn.compressor is None

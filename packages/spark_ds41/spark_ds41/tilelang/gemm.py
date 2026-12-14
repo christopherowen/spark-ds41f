@@ -117,6 +117,8 @@ def pick_block_K(K: int, widest: int = 192) -> int:
     raise ValueError(f"K={K} must be a multiple of 64")
 
 
+_SINGLE_TILE_EVICT_MIN_ELEMS = 16 * 1024 * 1024
+
 _EVICT_FIRST_16B_HEADER = r"""
 #ifndef VLLM_DS41_CP_ASYNC_EVICT_FIRST_H_
 #define VLLM_DS41_CP_ASYNC_EVICT_FIRST_H_
@@ -142,33 +144,8 @@ __device__ __forceinline__ void dsv41_cp_async_evict_first(
     cp_async_gs<N_BYTES>(smem_addr, global_ptr);
   }
 }
-
-template <int N_BYTES>
-__device__ __forceinline__ void dsv41_cp_async_cond_evict_first(
-    void const* const smem_addr,
-    void const* global_ptr,
-    bool cond) {
-  if constexpr (N_BYTES == 16) {
-    int bytes = cond ? 16 : 0;
-    unsigned int addr = smem_ptr_to_uint(smem_addr);
-    asm volatile(
-        "{\n"
-        "  .reg .b64 p;\n"
-        "  createpolicy.fractional.L2::evict_first.b64 p, 1.0;\n"
-#if TL_ENABLE_L2_PREFETCH
-        "  cp.async.cg.shared.global.L2::cache_hint.L2::128B [%0], [%1], 16, %2, p;\n"
-#else
-        "  cp.async.cg.shared.global.L2::cache_hint [%0], [%1], 16, %2, p;\n"
-#endif
-        "}\n"
-        :: "r"(addr), "l"(global_ptr), "r"(bytes));
-  } else {
-    cp_async_gs_conditional<N_BYTES>(smem_addr, global_ptr, cond);
-  }
-}
 }  // namespace tl
 #define cp_async_gs dsv41_cp_async_evict_first
-#define cp_async_gs_conditional dsv41_cp_async_cond_evict_first
 #endif
 """
 
@@ -268,7 +245,7 @@ def _mxfp8_gemm(
                 T.use_swizzle(panel_size=swizzle_panel)
             if pdl_chain:
                 pdl.chain()
-            if pdl_chain and block_M == 16:
+            if pdl_chain and block_M == 16 and total_N * K >= _SINGLE_TILE_EVICT_MIN_ELEMS:
                 T.import_source(_EVICT_FIRST_16B_HEADER)
             # The group's activation columns and scale words.
             group = bx * block_N // N
@@ -630,9 +607,7 @@ def _mxfp8_gemm_rope_mxfp4_decode(
         with T.Kernel(
             T.ceildiv(N, block_N), T.ceildiv(M, block_M), threads=threads
         ) as (bx, by):
-            T.import_source(
-                _E2M1_HEADER + (_EVICT_FIRST_16B_HEADER if block_M == 16 else "")
-            )
+            T.import_source(_E2M1_HEADER)
             if swizzle_panel:
                 T.use_swizzle(panel_size=swizzle_panel)
             pdl.chain()
@@ -1290,8 +1265,6 @@ def fp8w_bf16_gemm_partials(
             groups * n_tiles, shards, T.ceildiv(M, block_M), threads=threads
         ) as (bx, s, by):
             pdl.chain()
-            if block_M == 16:
-                T.import_source(_EVICT_FIRST_16B_HEADER)
             g = bx // n_tiles
             n0 = g * N + (bx % n_tiles) * block_N
             A_shared = T.alloc_shared((block_M, block_K), T.bfloat16)

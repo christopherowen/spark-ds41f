@@ -38,8 +38,8 @@ _ROCE_BUSY_CACHE: tuple | None = None
 _ROCE_DONE_STREAM: torch.cuda.Stream | None = None
 _ROCE_DONE_EVENTS: list[torch.cuda.Event] = []
 _ROCE_DONE_EVENT_IDX: int = 0
-_ROCE_IDLE_HOLD_NS: int = 20_000_000  # 20 ms post-step spin hold before stream-drained release
-_ROCE_WATCH_POLL_S: float = 0.01
+_ROCE_IDLE_HOLD_NS: int = 200_000_000  # 200 ms post-step spin hold before stream-drained release
+_ROCE_WATCH_POLL_S: float = 0.05
 
 
 def _get_roce_busy_api():
@@ -147,6 +147,7 @@ class _RoceBusyLeaseController:
                 if stream is not None:
                     try:
                         if not stream.query():
+                            self._last_activity_ns = time.monotonic_ns()
                             continue
                     except Exception:
                         pass
