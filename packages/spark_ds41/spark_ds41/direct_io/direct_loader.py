@@ -873,8 +873,11 @@ def bind_weight_arena(
             shape = tuple(data.shape)
             nbytes = data.numel() * data.element_size()
             ptr = -id(param)
+            is_deferred_carveout = getattr(param, "_display_carveout_deferred", False)
             target = (
-                moe_groups if id(param) in deferred_moe_param_ids else arena_groups
+                moe_groups
+                if (id(param) in deferred_moe_param_ids or is_deferred_carveout)
+                else arena_groups
             )
             target[ptr] = (
                 nbytes,
@@ -898,7 +901,12 @@ def bind_weight_arena(
         if nbytes == 0:
             continue
         ptr = storage.data_ptr()
-        target = moe_groups if ptr in moe_storage_ptrs else arena_groups
+        is_deferred_carveout = getattr(param, "_display_carveout_deferred", False)
+        target = (
+            moe_groups
+            if (ptr in moe_storage_ptrs or is_deferred_carveout)
+            else arena_groups
+        )
         if ptr not in target:
             target[ptr] = (nbytes, [])
         target[ptr][1].append(

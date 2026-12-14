@@ -638,6 +638,7 @@ def allocate(
     *,
     optional: bool = False,
     cacheable: bool = True,
+    allow_deferred: bool = False,
 ) -> torch.Tensor | None:
     """A vocabulary-sized weight created in its own carve-out buffer, or None.
 
@@ -645,6 +646,12 @@ def allocate(
     RM scanout reserve can hold it), the device is CUDA and the weight reaches
     the vocabulary-sized threshold; the caller then allocates ordinary memory as
     usual. Loading writes the checkpoint straight into the returned tensor.
+
+    When ``allow_deferred=True`` (and ``optional=False``), a weight that does
+    not yet fit in the remaining carve-out capacity before 12-bit compaction
+    returns None so the caller can load into ordinary CUDA memory and promote
+    into the carve-out after compaction, while still failing loudly if the
+    carve-out RM path itself is unavailable or broken when required.
     """
     device = torch.device(device)
     nbytes = math.prod(shape) * dtype.itemsize
@@ -655,6 +662,27 @@ def allocate(
     rounded = -(-nbytes // _GRANULE) * _GRANULE
     if total_bytes() + rounded > _MAX_TOTAL_BYTES:
         if optional:
+            return None
+        if allow_deferred:
+            device_index = (
+                device.index
+                if device.index is not None
+                else torch.cuda.current_device()
+            )
+            try:
+                _has_over_reserved_carveout(device_index)
+            except OSError as error:
+                raise RuntimeError(
+                    f"SPARK_DS41F_DISPLAY_CARVEOUT_WEIGHTS=1 but the display carve-out cannot "
+                    f"hold a {nbytes >> 20} MiB weight ({_RM_NODE}: {error})"
+                ) from error
+            logger.info(
+                "Deferring display carve-out placement for %d MiB weight until "
+                "after compaction (%d MiB already reserved of %d MiB limit)",
+                nbytes >> 20,
+                total_bytes() >> 20,
+                _MAX_TOTAL_BYTES >> 20,
+            )
             return None
         raise RuntimeError(
             f"SPARK_DS41F_DISPLAY_CARVEOUT_WEIGHTS=1 but the display carve-out limit "
@@ -669,6 +697,15 @@ def allocate(
         carveout = _Carveout(rounded, device_index=device_index, cacheable=cacheable)
     except OSError as error:
         if optional:
+            return None
+        if allow_deferred and error.errno == errno.ENOMEM:
+            logger.info(
+                "Deferring display carve-out placement for %d MiB weight until "
+                "after compaction (%s: %s)",
+                nbytes >> 20,
+                _RM_NODE,
+                error,
+            )
             return None
         raise RuntimeError(
             f"SPARK_DS41F_DISPLAY_CARVEOUT_WEIGHTS=1 but the display carve-out cannot "
@@ -796,6 +833,11 @@ def move(tensor: torch.Tensor, *, cacheable: bool = False) -> torch.Tensor:
 def _holds(carveout: _Carveout, tensor: torch.Tensor) -> bool:
     start = carveout.pointer.value
     return start <= tensor.data_ptr() < start + carveout.nbytes
+
+
+def holds(tensor: torch.Tensor) -> bool:
+    """Return True if tensor currently resides in an active display carve-out buffer."""
+    return tensor.is_cuda and any(_holds(carveout, tensor) for carveout in _carveouts)
 
 
 def _checksum(tensor: torch.Tensor) -> torch.Tensor:

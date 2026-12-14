@@ -387,12 +387,22 @@ except Exception:  # noqa: BLE001
 
 
 def _prefetch_allowed() -> bool:
-    """Use the prefetch stream only in runtime or regular FULL capture."""
-    if (
-        _BreakableCUDAGraphCapture is not None
-        and _BreakableCUDAGraphCapture.current() is not None
-    ):
-        return False
+    """Use the prefetch stream only in runtime or regular FULL capture.
+
+    Under ``BreakableCUDAGraphCapture``, every ``@eager_break_during_capture``
+    ends the active capture segment via ``capture_end()``. Forking the prefetch
+    side stream without joining before ``capture_end()`` fails with
+    ``cudaErrorStreamCaptureUnjoined``, so breakable capture remains disabled
+    unless ``BreakableCUDAGraphCapture`` explicitly guarantees a pre-break
+    ``join_if_pending()`` (and even then only while the current stream is
+    actively capturing a graph segment, never during an uncaptured eager break).
+    """
+    if _BreakableCUDAGraphCapture is not None:
+        cap = _BreakableCUDAGraphCapture.current()
+        if cap is not None:
+            if not getattr(cap, "_joins_l2_prefetch_before_break", False):
+                return False
+            return torch.cuda.is_current_stream_capturing()
     if _is_cudagraph_capturing_enabled is not None:
         return (
             not _is_cudagraph_capturing_enabled()
@@ -445,6 +455,18 @@ class L2Prefetcher:
         torch.cuda.current_stream(self.device).wait_stream(self.side)
         self.pending = False
 
+    def join_if_pending(self) -> bool:
+        """Rejoin the prefetch side stream if a launch is pending.
+
+        Safe to call unconditionally before a breakable CUDA graph capture
+        segment ends (``capture_end()``). Returns True iff a pending launch
+        was joined.
+        """
+        if not self.pending:
+            return False
+        self.join()
+        return True
+
 
 def issue(plan: L2PrefetchPlan | None, num_tokens: int) -> None:
     if ENABLED and plan is not None and plan.segs is not None:
@@ -459,6 +481,38 @@ def join_all() -> None:
         inst.join()
 
 
+def join_if_pending() -> bool:
+    """Rejoin every pending prefetch side stream; return True if any joined."""
+    joined = False
+    for inst in list(L2Prefetcher._instances.values()):
+        if inst.join_if_pending():
+            joined = True
+    return joined
+
+
+def install_breakable_cudagraph_l2_join() -> bool:
+    """Wrap ``BreakableCUDAGraphCapture._end_segment`` to join pending L2
+    prefetch side streams before ending any captured segment, so L2 weight
+    prefetch runs safely inside breakable CUDA graphs (``tp1``/``tp2-*``)."""
+    cls = _BreakableCUDAGraphCapture
+    if cls is None:
+        return False
+    if getattr(cls, "_joins_l2_prefetch_before_break", False):
+        return True
+    orig_end_segment = getattr(cls, "_end_segment", None)
+    if orig_end_segment is None:
+        return False
+
+    def _end_segment_with_l2_join(self) -> None:
+        if getattr(self, "_capturing", False):
+            join_if_pending()
+        return orig_end_segment(self)
+
+    cls._end_segment = _end_segment_with_l2_join
+    cls._joins_l2_prefetch_before_break = True
+    return True
+
+
 __all__ = [
     "ENABLED",
     "PERSIST_L2",
@@ -470,6 +524,8 @@ __all__ = [
     "make_plan",
     "issue",
     "join_all",
+    "join_if_pending",
+    "install_breakable_cudagraph_l2_join",
     "persisting_l2_request",
     "configure_persisting_l2",
     "set_grid",

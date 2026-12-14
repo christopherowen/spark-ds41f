@@ -6,7 +6,7 @@ CUDA graph, without touching the data it prefetches."""
 import pytest
 import torch
 
-pytestmark = pytest.mark.skipif(
+needs_cuda = pytest.mark.skipif(
     not torch.cuda.is_available(), reason="CUDA device required"
 )
 
@@ -20,6 +20,7 @@ def _plan(*tensors):
     )
 
 
+@needs_cuda
 def test_tilelang_prefetch_leaves_data_unchanged():
     from spark_ds41.tilelang.l2_prefetch_kernel import compile_launcher
 
@@ -39,6 +40,7 @@ def test_tilelang_prefetch_leaves_data_unchanged():
         assert torch.equal(t, ref)
 
 
+@needs_cuda
 def test_tilelang_prefetch_captures_in_a_graph():
     from spark_ds41.tilelang.l2_prefetch_kernel import compile_launcher
 
@@ -58,6 +60,7 @@ def test_tilelang_prefetch_captures_in_a_graph():
     torch.cuda.synchronize()
 
 
+@needs_cuda
 def test_tilelang_prefetch_64k_paced_default():
     from spark_ds41.tilelang import l2_prefetch_base as l2_prefetch
     from spark_ds41.tilelang.l2_prefetch_kernel import compile_launcher
@@ -79,3 +82,57 @@ def test_tilelang_prefetch_64k_paced_default():
     torch.cuda.synchronize()
     for t, ref in zip((a, b), before):
         assert torch.equal(t, ref)
+
+
+def test_breakable_capture_prefetch_gate_and_join_if_pending(monkeypatch):
+    from types import SimpleNamespace
+
+    from spark_ds41.tilelang import l2_prefetch_base as l2pf
+
+    # 1) Default BreakableCUDAGraphCapture without pre-break join stays blocked.
+    fake_cap = SimpleNamespace(_joins_l2_prefetch_before_break=False)
+    monkeypatch.setattr(
+        l2pf,
+        "_BreakableCUDAGraphCapture",
+        SimpleNamespace(current=lambda: fake_cap),
+    )
+    monkeypatch.setattr(l2pf, "_is_cudagraph_capturing_enabled", lambda: True)
+    monkeypatch.setattr(torch.cuda, "is_current_stream_capturing", lambda: True)
+    assert l2pf._prefetch_allowed() is False
+
+    # 2) When BreakableCUDAGraphCapture advertises pre-break join, prefetch is
+    #    allowed ONLY inside an actively capturing segment, never during an
+    #    uncaptured eager break.
+    fake_cap._joins_l2_prefetch_before_break = True
+    assert l2pf._prefetch_allowed() is True
+    monkeypatch.setattr(torch.cuda, "is_current_stream_capturing", lambda: False)
+    assert l2pf._prefetch_allowed() is False
+
+    # 3) Outside breakable capture, runtime & FULL capture behavior is unchanged.
+    monkeypatch.setattr(
+        l2pf,
+        "_BreakableCUDAGraphCapture",
+        SimpleNamespace(current=lambda: None),
+    )
+    monkeypatch.setattr(l2pf, "_is_cudagraph_capturing_enabled", lambda: False)
+    assert l2pf._prefetch_allowed() is True
+
+    # 4) join_if_pending() rejoins pending prefetchers and is a no-op otherwise.
+    waited = []
+    fake_stream = SimpleNamespace(wait_stream=lambda s: waited.append(s))
+    monkeypatch.setattr(torch.cuda, "current_stream", lambda _dev: fake_stream)
+    pf = object.__new__(l2pf.L2Prefetcher)
+    pf.device = torch.device("cpu")
+    pf.side = object()
+    pf.pending = False
+    monkeypatch.setattr(l2pf.L2Prefetcher, "_instances", {0: pf})
+
+    assert pf.join_if_pending() is False
+    assert l2pf.join_if_pending() is False
+    assert waited == []
+
+    pf.pending = True
+    assert l2pf.join_if_pending() is True
+    assert pf.pending is False
+    assert waited == [pf.side]
+    assert l2pf.join_if_pending() is False

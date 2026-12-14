@@ -100,6 +100,7 @@ def _run_breakable_slot_cache(
                 lookahead_hidden=lookahead_hidden,
                 pre_staged_topk=bool(pre_staged_topk),
                 pre_staged_la_rows=int(pre_staged_la_rows),
+                allow_miss_free_graph=not BreakableCUDAGraphCapture.is_active(),
             )
     finally:
         if deferred_se is not None:
@@ -740,7 +741,7 @@ class TileLangExperts(mk.FusedMoEExpertsModular):
                     enq_cap = getattr(next_la[0], "enqueue_captured_gpu", None)
                     if callable(enq_cap):
                         pre_staged_la_rows = int(
-                            enq_cap(hidden_states, max_pred_rows=8)
+                            enq_cap(hidden_states, max_pred_rows=24)
                         )
                 _run_breakable_slot_cache(
                     slot_cache,

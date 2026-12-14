@@ -70,19 +70,31 @@ class PackedBf16LmHeadMethod(QuantizeMethodBase):
         shape = (n, k)
         # In the GB10 display carve-out when it is required: the checkpoint
         # streams straight in and the head is then packed where it lies with
-        # GPU_CACHEABLE_YES so repeat refinement passes keep L2 reuse. The
-        # single-pass 8-bit screening table W_q is allocated separately as
-        # GPU_CACHEABLE_NO once compaction reclaims the packed slack.
+        # GPU_CACHEABLE_YES so repeat refinement passes keep L2 reuse. On TP=1
+        # the uncompacted BF16 table can exceed the remaining scanout limit
+        # before embed_tokens compacts (1010 + 1010 > 1968 MiB); allow_deferred
+        # falls back cleanly to ordinary CUDA memory and process_weights_after_loading
+        # promotes the compacted 75% table into the carve-out once embed_tokens
+        # has reclaimed its slack. The single-pass 8-bit screening table W_q is
+        # allocated separately as GPU_CACHEABLE_NO once compaction reclaims slack.
         data = display_carveout.allocate(
             shape,
             params_dtype,
             torch.get_default_device(),
             cacheable=True,
+            allow_deferred=True,
         )
         weight = Parameter(
             data if data is not None else torch.empty(*shape, dtype=params_dtype),
             requires_grad=False,
         )
+        if (
+            data is None
+            and weight.is_cuda
+            and display_carveout.required()
+            and display_carveout._nbytes(weight) >= display_carveout._MIN_WEIGHT_BYTES
+        ):
+            weight._display_carveout_deferred = True
         set_weight_attrs(weight, {"input_dim": 1, "output_dim": 0})
         layer.register_parameter("weight", weight)
         set_weight_attrs(weight, extra_weight_attrs)
@@ -105,13 +117,27 @@ class PackedBf16LmHeadMethod(QuantizeMethodBase):
         values = packed.values
         if getattr(layer, "_carveout_screen_wq", None) is None:
             values = display_carveout.compact(values)
+        if not display_carveout.holds(values) and display_carveout.required():
+            carveout_values = display_carveout.allocate(
+                tuple(values.shape),
+                values.dtype,
+                values.device,
+                cacheable=True,
+            )
+            if carveout_values is not None:
+                carveout_values.copy_(values)
+                torch.cuda.synchronize(values.device)
+                values = carveout_values
+        exponent_base = packed.exponent_base
+        exceptions = packed.exceptions
         replace_parameter(layer, "weight", values)
         replace_parameter(layer, "weight_exception_rows", packed.exception_rows)
         replace_parameter(layer, "weight_exception_entries", packed.exception_entries)
         replace_parameter(layer, "weight_row_offsets", packed.row_offsets)
+        del packed
         layer.packed_bf16_in_features = in_features
-        layer.packed_bf16_exponent_base = packed.exponent_base
-        layer.packed_bf16_exceptions = packed.exceptions
+        layer.packed_bf16_exponent_base = exponent_base
+        layer.packed_bf16_exceptions = exceptions
         layer._already_called_process_weights_after_loading = True
         if self.tilelang:
             from spark_ds41.tilelang.vocab import _ensure_screen_weights
@@ -137,9 +163,9 @@ class PackedBf16LmHeadMethod(QuantizeMethodBase):
         logger.info_once(
             "Packed the BF16 LM head exactly into 12 bits per weight: "
             "exponents %d..%d, %d out-of-window values kept exactly per shard.",
-            packed.exponent_base,
-            packed.exponent_base + 14,
-            packed.exceptions,
+            exponent_base,
+            exponent_base + 14,
+            exceptions,
         )
 
     def declare_layer_kernels(self, layer: torch.nn.Module) -> None:

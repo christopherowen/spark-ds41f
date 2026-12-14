@@ -1633,6 +1633,47 @@ def test_online_step_cost_model_converges_and_ignores_outliers():
     assert model.row_cost(4) == pytest.approx(0.25)
 
 
+@pytest.mark.parametrize(
+    ("num_reqs", "a_true", "rc_true", "row_pair", "tol"),
+    [
+        (1, 0.10, 0.10, (2, 6), 0.02),
+        (1, 0.12, 0.30, (1, 4), 0.02),
+        (2, 0.20, 0.06, (8, 12), 0.02),
+        (2, 0.18, 0.25, (4, 8), 0.02),
+        (4, 0.15, 0.05, (12, 16), 0.025),
+        (4, 0.25, 0.05, (12, 16), 0.025),
+        (4, 0.15, 0.25, (10, 16), 0.025),
+    ],
+)
+def test_online_step_cost_model_recovers_slope_across_concurrencies(
+    num_reqs, a_true, rc_true, row_pair, tol
+):
+    from spark_ds41.spec_decode.adaptive_verification import OnlineStepCostModel
+
+    model = OnlineStepCostModel(prior_row_cost=0.25)
+    s_true = a_true * rc_true
+    t = 100.0
+    for step in range(40):
+        rows = row_pair[step % len(row_pair)]
+        model.observe(now_s=t, num_reqs=num_reqs, rows=rows, pure_decode=True)
+        t += a_true + s_true * rows
+    # Flush the final step's observation.
+    model.observe(now_s=t, num_reqs=num_reqs, rows=row_pair[0], pure_decode=True)
+
+    fitted = model.row_cost(num_reqs)
+    assert abs(fitted - rc_true) <= tol, (num_reqs, a_true, rc_true, fitted)
+
+
+def test_online_step_cost_model_disabled_on_tp4_ring():
+    confs = np.array([[0.9, 0.8, 0.7], [0.9, 0.8, 0.7]], dtype=np.float32)
+    mgr = make_manager(confs, row_cost=0.02, online_row_cost=False)
+    mgr.calibrated_confidence = True
+    assert mgr._online_cost is None
+    # Multi-request calibrated row cost uses static small-batch formula untouched.
+    expected_c2 = 0.02 * (1.0 + adaptive_module.SMALL_BATCH_L2_ROW_COST_BONUS / 2.0)
+    assert mgr._calibrated_row_cost(num_reqs=2) == pytest.approx(expected_c2)
+
+
 def test_utility_dead_rows_and_zero_lag_online_observation():
     confs = np.array([[0.15, 0.15, 0.15, 0.15, 0.15]], dtype=np.float32)
     mgr = make_manager(

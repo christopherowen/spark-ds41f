@@ -40,7 +40,7 @@
 #include <unistd.h>
 
 #define READER_CAPSULE "vllm.expert_slots.reader"
-#define ABI_VERSION 2
+#define ABI_VERSION 3
 #define RING_DEPTH 1024u
 #define PACK_HEADER_BYTES 4096u
 #define MAX_POOL_FILES 128u
@@ -191,6 +191,11 @@ typedef struct {
     uint64_t contiguous_slot_pairs;
     int64_t *evict_lc_scratch;
     uint8_t *evict_prot_scratch;
+    bool lc_cut_valid;
+    int64_t lc_cut_step;
+    int64_t lc_cut_value;
+    int lc_cut_pool_size;
+    double lc_cut_frac;
 } expert_slot_reader_t;
 
 typedef struct {
@@ -481,6 +486,47 @@ static int consume_cqe(
     return 0;
 }
 
+static int init_io_uring_ring(struct io_uring *ring, unsigned depth) {
+    unsigned primary_flags = 0u;
+    unsigned secondary_flags = 0u;
+#ifdef IORING_SETUP_SINGLE_ISSUER
+    primary_flags |= IORING_SETUP_SINGLE_ISSUER;
+    secondary_flags |= IORING_SETUP_SINGLE_ISSUER;
+#endif
+#ifdef IORING_SETUP_COOP_TASKRUN
+    primary_flags |= IORING_SETUP_COOP_TASKRUN;
+    secondary_flags |= IORING_SETUP_COOP_TASKRUN;
+#endif
+#ifdef IORING_SETUP_TASKRUN_FLAG
+    primary_flags |= IORING_SETUP_TASKRUN_FLAG;
+#endif
+    if (primary_flags != 0u) {
+        struct io_uring_params params;
+        memset(&params, 0, sizeof(params));
+        params.flags = primary_flags;
+        int ret = io_uring_queue_init_params(depth, ring, &params);
+        if (ret == 0) {
+            return 0;
+        }
+        if (ret != -EINVAL) {
+            return ret;
+        }
+    }
+    if (secondary_flags != 0u && secondary_flags != primary_flags) {
+        struct io_uring_params params;
+        memset(&params, 0, sizeof(params));
+        params.flags = secondary_flags;
+        int ret = io_uring_queue_init_params(depth, ring, &params);
+        if (ret == 0) {
+            return 0;
+        }
+        if (ret != -EINVAL) {
+            return ret;
+        }
+    }
+    return io_uring_queue_init(depth, ring, 0u);
+}
+
 static int reap_one_cqe(expert_slot_reader_t *r, char *err_buf, size_t err_cap) {
     struct io_uring_cqe *cqe = NULL;
     int ret = -EAGAIN;
@@ -489,6 +535,12 @@ static int reap_one_cqe(expert_slot_reader_t *r, char *err_buf, size_t err_cap) 
         if (ret == 0 && cqe != NULL) {
             break;
         }
+#ifdef IORING_SQ_TASKRUN
+        if (r->ring.sq.kflags != NULL &&
+            (__atomic_load_n(r->ring.sq.kflags, __ATOMIC_ACQUIRE) & IORING_SQ_TASKRUN)) {
+            break;
+        }
+#endif
         cpu_relax_spin();
     }
     if (ret != 0 || cqe == NULL) {
@@ -588,7 +640,11 @@ static int pump_bg_queue(
     if (!r->is_pool || r->bg_queue_active == 0) {
         return 0;
     }
-    if (!force_for_wait && (r->pending_w13 > 0 || r->pending_w2 > 0)) {
+    if (!force_for_wait && r->pending_w13 > 0) {
+        return 0;
+    }
+    bool w2_tail_only = (!force_for_wait && r->pending_w2 > 0);
+    if (w2_tail_only && r->inflight_bytes >= (r->knee_bytes / 2u)) {
         return 0;
     }
 
@@ -599,10 +655,14 @@ static int pump_bg_queue(
         if (r->pending_w13 + r->pending_w2 + r->pending_bg + 1u >= RING_DEPTH) {
             break;
         }
+        if (w2_tail_only && r->inflight_bytes >= (r->knee_bytes / 2u)) {
+            break;
+        }
         int best_idx = -1;
         for (unsigned i = 0; i < MAX_BG_QUEUE; i++) {
             const bg_req_t *q = &r->bg_queue[i];
             if (!q->active) continue;
+            if (w2_tail_only && q->tier != BG_TIER_PRED) continue;
             /* Check if next piece requires a meta staging slot currently unavailable. */
             if (q->w13_off >= r->w13_tiles_slot_bytes && !q->w13_meta_sent) {
                 if (r->w13_meta_free_top == 0u) continue;
@@ -624,6 +684,23 @@ static int pump_bg_queue(
             : ((best->tier == BG_TIER_PRED) ? r->pred_cap_bytes : r->low_bg_cap_bytes);
         if (r->bg_inflight_bytes >= cap) {
             break;
+        }
+        if (w2_tail_only) {
+            size_t next_bytes = 0;
+            if (best->w13_off < r->w13_tiles_slot_bytes) {
+                next_bytes = r->w13_tiles_slot_bytes - best->w13_off;
+                if (next_bytes > step) next_bytes = step;
+            } else if (!best->w13_meta_sent) {
+                next_bytes = r->w13_meta_aligned_bytes;
+            } else if (best->w2_off < r->w2_tiles_slot_bytes) {
+                next_bytes = r->w2_tiles_slot_bytes - best->w2_off;
+                if (next_bytes > step) next_bytes = step;
+            } else {
+                next_bytes = r->w2_meta_aligned_bytes;
+            }
+            if (r->inflight_bytes + next_bytes > r->knee_bytes) {
+                break;
+            }
         }
 
         unsigned f = best->file_idx;
@@ -985,7 +1062,7 @@ static PyObject *py_open_reader(PyObject *self, PyObject *args) {
         }
     }
 
-    int ret = io_uring_queue_init(RING_DEPTH, &r->ring, 0);
+    int ret = init_io_uring_ring(&r->ring, RING_DEPTH);
     if (ret < 0) {
         close(r->fd);
         free(r);
@@ -1289,6 +1366,11 @@ static PyObject *py_wait_role(PyObject *self, PyObject *args) {
                 r->w13_waits_bg_idle++;
             }
         }
+        if (err == 0 && r->pending_w13 == 0 && r->bg_queue_active > 0) {
+            if (pump_bg_queue(r, true, false, err_buf, sizeof(err_buf)) < 0) {
+                err = -1;
+            }
+        }
     } else if (role == ROLE_W2) {
         while (r->pending_w2 > 0) {
             if (reap_one_cqe(r, err_buf, sizeof(err_buf)) < 0) {
@@ -1517,7 +1599,7 @@ static PyObject *py_open_pool_reader(PyObject *self, PyObject *args) {
         r->w2_meta_free_top = r->meta_staging_slots;
     }
 
-    int ret = io_uring_queue_init(RING_DEPTH, &r->ring, 0);
+    int ret = init_io_uring_ring(&r->ring, RING_DEPTH);
     if (ret < 0) {
         reader_close(r);
         free(r);
@@ -2508,6 +2590,58 @@ static PyObject *py_drain_ready_cqes(PyObject *self, PyObject *args) {
     int err = 0;
     unsigned reaped = 0;
     struct io_uring_cqe *cqe = NULL;
+#ifdef IORING_SQ_TASKRUN
+    if ((r->pending_w13 > 0 || r->pending_w2 > 0 || r->pending_bg > 0) &&
+        r->ring.sq.kflags != NULL &&
+        (__atomic_load_n(r->ring.sq.kflags, __ATOMIC_ACQUIRE) & IORING_SQ_TASKRUN)) {
+        io_uring_get_events(&r->ring);
+    }
+#endif
+    while (io_uring_peek_cqe(&r->ring, &cqe) == 0 && cqe != NULL) {
+        if (consume_cqe(r, cqe, err_buf, sizeof(err_buf)) < 0) {
+            err = -1;
+            break;
+        }
+        reaped++;
+        cqe = NULL;
+    }
+    if (err == 0 && r->bg_queue_active > 0 && r->pending_w13 == 0) {
+        if (pump_bg_queue(r, true, false, err_buf, sizeof(err_buf)) < 0) {
+            err = -1;
+        }
+    }
+    if (reaped > 0) {
+        __atomic_thread_fence(__ATOMIC_SEQ_CST);
+    }
+    if (err < 0) {
+        PyErr_SetString(PyExc_RuntimeError, err_buf);
+        return NULL;
+    }
+    return PyLong_FromUnsignedLong(reaped);
+}
+
+static PyObject *py_pump_dspark_window(PyObject *self, PyObject *args) {
+    (void)self;
+    PyObject *capsule = NULL;
+    unsigned long long low_cap_override = 16ull * 1024ull * 1024ull;
+    if (!PyArg_ParseTuple(args, "O|K", &capsule, &low_cap_override)) {
+        return NULL;
+    }
+    expert_slot_reader_t *r = get_reader(capsule);
+    if (r == NULL) {
+        return NULL;
+    }
+    char err_buf[256] = {0};
+    int err = 0;
+    unsigned reaped = 0;
+    struct io_uring_cqe *cqe = NULL;
+#ifdef IORING_SQ_TASKRUN
+    if ((r->pending_w13 > 0 || r->pending_w2 > 0 || r->pending_bg > 0) &&
+        r->ring.sq.kflags != NULL &&
+        (__atomic_load_n(r->ring.sq.kflags, __ATOMIC_ACQUIRE) & IORING_SQ_TASKRUN)) {
+        io_uring_get_events(&r->ring);
+    }
+#endif
     while (io_uring_peek_cqe(&r->ring, &cqe) == 0 && cqe != NULL) {
         if (consume_cqe(r, cqe, err_buf, sizeof(err_buf)) < 0) {
             err = -1;
@@ -2517,9 +2651,18 @@ static PyObject *py_drain_ready_cqes(PyObject *self, PyObject *args) {
         cqe = NULL;
     }
     if (err == 0 && r->bg_queue_active > 0 && r->pending_w13 == 0 && r->pending_w2 == 0) {
+        size_t saved_low_cap = r->low_bg_cap_bytes;
+        size_t eff_cap = (size_t)low_cap_override;
+        if (eff_cap > r->knee_bytes) {
+            eff_cap = r->knee_bytes;
+        }
+        if (eff_cap > saved_low_cap) {
+            r->low_bg_cap_bytes = eff_cap;
+        }
         if (pump_bg_queue(r, true, false, err_buf, sizeof(err_buf)) < 0) {
             err = -1;
         }
+        r->low_bg_cap_bytes = saved_low_cap;
     }
     if (reaped > 0) {
         __atomic_thread_fence(__ATOMIC_SEQ_CST);
@@ -2733,6 +2876,7 @@ static PyObject *py_decode_split_routes(PyObject *self, PyObject *args) {
     int n_misses = 0;
     int la_promoted = 0;
     int max_live_row = 0;
+    uint64_t live_row_mask = 0ull;
 
     if (is_int64) {
         const int64_t *tk = (const int64_t *)(uintptr_t)topk_ptr;
@@ -2747,8 +2891,12 @@ static PyObject *py_decode_split_routes(PyObject *self, PyObject *args) {
                 continue;
             }
             int exp = (int)exp64;
-            int row1 = (i / topk_cols) + 1;
+            int row = i / topk_cols;
+            int row1 = row + 1;
             if (row1 > max_live_row) max_live_row = row1;
+            if (row >= 0 && row < 64) {
+                live_row_mask |= (1ull << (unsigned)row);
+            }
             combine_pos[i] = (int32_t)i;
             int32_t slot = e2s[exp];
             unsigned w = (unsigned)exp >> 6;
@@ -2790,8 +2938,12 @@ static PyObject *py_decode_split_routes(PyObject *self, PyObject *args) {
                 combine_pos[i] = -1;
                 continue;
             }
-            int row1 = (i / topk_cols) + 1;
+            int row = i / topk_cols;
+            int row1 = row + 1;
             if (row1 > max_live_row) max_live_row = row1;
+            if (row >= 0 && row < 64) {
+                live_row_mask |= (1ull << (unsigned)row);
+            }
             combine_pos[i] = (int32_t)i;
             int32_t slot = e2s[exp];
             unsigned w = (unsigned)exp >> 6;
@@ -2844,7 +2996,16 @@ static PyObject *py_decode_split_routes(PyObject *self, PyObject *args) {
         Py_XDECREF(hit_bytes);
         return NULL;
     }
-    return Py_BuildValue("iiiiNN", n_hits, n_misses, la_promoted, max_live_row, miss_bytes, hit_bytes);
+    return Py_BuildValue(
+        "iiiiNNK",
+        n_hits,
+        n_misses,
+        la_promoted,
+        max_live_row,
+        miss_bytes,
+        hit_bytes,
+        (unsigned long long)live_row_mask
+    );
 }
 
 static PyObject *py_pool_select_victims(PyObject *self, PyObject *args) {
@@ -2864,10 +3025,11 @@ static PyObject *py_pool_select_victims(PyObject *self, PyObject *args) {
     unsigned long long layer_count_ptr = 0;
     unsigned long long layer_floor_ptr = 0;
     int n_layers = 0;
+    long long decode_step = -1;
 
     if (!PyArg_ParseTuple(
             args,
-            "Oiis*iiLdKKKKKKi",
+            "Oiis*iiLdKKKKKKi|L",
             &capsule,
             &rem,
             &exclude_view_id,
@@ -2882,7 +3044,8 @@ static PyObject *py_pool_select_victims(PyObject *self, PyObject *args) {
             &slot_prob_ptr,
             &layer_count_ptr,
             &layer_floor_ptr,
-            &n_layers
+            &n_layers,
+            &decode_step
         )) {
         return NULL;
     }
@@ -2893,7 +3056,7 @@ static PyObject *py_pool_select_victims(PyObject *self, PyObject *args) {
         return NULL;
     }
     int S = (int)r->dynamic_slots;
-    if (rem <= 0 || rem > 64 || S <= 0 || r->slot_ready == NULL ||
+    if (rem <= 0 || rem > 128 || S <= 0 || r->slot_ready == NULL ||
         r->evict_lc_scratch == NULL || r->evict_prot_scratch == NULL) {
         PyBuffer_Release(&prot_buf);
         return PyBytes_FromStringAndSize("", 0);
@@ -2916,65 +3079,85 @@ static PyObject *py_pool_select_victims(PyObject *self, PyObject *args) {
     const uint8_t *prob = (const uint8_t *)(uintptr_t)slot_prob_ptr;
     const int32_t *l_cnt = (const int32_t *)(uintptr_t)layer_count_ptr;
     const int32_t *l_flr = (const int32_t *)(uintptr_t)layer_floor_ptr;
-
-    int n_cand = 0;
-    int n_pool = 0;
     int64_t *lc_scratch = r->evict_lc_scratch;
+
+    bool use_mru_cut = false;
+    bool used_cached_lc = false;
+    int64_t lc_cut = 0;
+    if (is_prefill) {
+        r->lc_cut_valid = false;
+    } else if (lru_window_frac > 0.0 && lru_window_frac < 1.0) {
+        int64_t step_key = (decode_step >= 0)
+            ? (int64_t)decode_step
+            : ((n_target > 0) ? ((int64_t)tick / (int64_t)n_target) : (int64_t)tick);
+        if (r->lc_cut_valid &&
+            r->lc_cut_step == step_key &&
+            r->lc_cut_pool_size == S &&
+            r->lc_cut_frac == lru_window_frac) {
+            lc_cut = r->lc_cut_value;
+            use_mru_cut = true;
+            used_cached_lc = true;
+        } else {
+            int n_pool_global = 0;
+            for (int s = 0; s < S; s++) {
+                if (slot_ready[s] == 0u) continue;
+                int32_t ow = owners[s];
+                if (ow < 0) continue;
+                bool below_fl = (ow < n_layers && l_cnt[ow] <= l_flr[ow]);
+                if (prob[s] == 0u && !below_fl) {
+                    lc_scratch[n_pool_global++] = last_call[s];
+                }
+            }
+            if (n_pool_global > rem) {
+                int win_sz = (int)((double)n_pool_global * lru_window_frac);
+                if (win_sz < rem) win_sz = rem;
+                if (win_sz < n_pool_global) {
+                    nth_element_i64(lc_scratch, n_pool_global, win_sz - 1);
+                    lc_cut = lc_scratch[win_sz - 1];
+                    r->lc_cut_valid = true;
+                    r->lc_cut_step = step_key;
+                    r->lc_cut_value = lc_cut;
+                    r->lc_cut_pool_size = S;
+                    r->lc_cut_frac = lru_window_frac;
+                    use_mru_cut = true;
+                    used_cached_lc = true;
+                } else {
+                    r->lc_cut_valid = false;
+                }
+            } else {
+                r->lc_cut_valid = false;
+            }
+        }
+    }
+
+    slot_prio_t heap[128];
+    int heap_sz = 0;
+    int n_cand = 0;
+    int n_in_lru_or_cheap = 0;
 
     for (int s = 0; s < S; s++) {
         if (slot_ready[s] == 0u || prot_mask[s] != 0u) continue;
         int32_t ow = owners[s];
         if (exclude_view_id >= 0 && ow == exclude_view_id) continue;
         n_cand++;
-        if (!is_prefill && lru_window_frac > 0.0 && lru_window_frac < 1.0) {
-            bool below_fl = (ow >= 0 && ow < n_layers && l_cnt[ow] <= l_flr[ow]);
-            if (prob[s] == 0u && !below_fl) {
-                lc_scratch[n_pool++] = last_call[s];
-            }
-        }
-    }
-
-    int take = (rem < n_cand) ? rem : n_cand;
-    if (take <= 0) {
-        for (int i = 0; i < n_prot; i++) {
-            int32_t ps = prot_slots[i];
-            if (ps >= 0 && ps < S) prot_mask[ps] = 0u;
-        }
-        PyBuffer_Release(&prot_buf);
-        return PyBytes_FromStringAndSize("", 0);
-    }
-
-    bool use_mru_cut = false;
-    int64_t lc_cut = 0;
-    int min_cand_for_lru = (take * 2 > 16) ? (take * 2) : 16;
-    if (!is_prefill && lru_window_frac > 0.0 && lru_window_frac < 1.0 &&
-        n_cand > min_cand_for_lru && n_pool > take) {
-        int win_sz = (int)((double)n_pool * lru_window_frac);
-        if (win_sz < take) win_sz = take;
-        if (win_sz < n_pool) {
-            nth_element_i64(lc_scratch, n_pool, win_sz - 1);
-            lc_cut = lc_scratch[win_sz - 1];
-            use_mru_cut = true;
-        }
-    }
-
-    slot_prio_t heap[64];
-    int heap_sz = 0;
-    for (int s = 0; s < S; s++) {
-        if (slot_ready[s] == 0u || prot_mask[s] != 0u) continue;
-        int32_t ow = owners[s];
-        if (exclude_view_id >= 0 && ow == exclude_view_id) continue;
 
         double prio;
         int64_t lc = last_call[s];
         if (ow < 0) {
             prio = -2e6 + (double)s * 1e-9;
+            n_in_lru_or_cheap++;
         } else if (prob[s] != 0u) {
             prio = -1e6 + (double)lc * 1e-9;
+            n_in_lru_or_cheap++;
         } else {
+            bool below_fl = (ow >= 0 && ow < n_layers && l_cnt[ow] <= l_flr[ow]);
             prio = (double)scores[s] + (double)lc * 1e-12;
-            if (use_mru_cut && lc > lc_cut) {
-                prio += 1e3;
+            if (use_mru_cut) {
+                if (lc > lc_cut) {
+                    prio += 1e3;
+                } else if (!below_fl) {
+                    n_in_lru_or_cheap++;
+                }
             }
             if (is_prefill) {
                 if (lc > 0 && ((int64_t)tick - lc) < (int64_t)n_target) {
@@ -2983,7 +3166,7 @@ static PyObject *py_pool_select_victims(PyObject *self, PyObject *args) {
                     prio += 1e3;
                 }
             }
-            if (ow >= 0 && ow < n_layers && l_cnt[ow] <= l_flr[ow]) {
+            if (below_fl) {
                 prio += 1e4;
             }
         }
@@ -2991,7 +3174,7 @@ static PyObject *py_pool_select_victims(PyObject *self, PyObject *args) {
         slot_prio_t item;
         item.prio = prio;
         item.slot = (int32_t)s;
-        if (heap_sz < take) {
+        if (heap_sz < rem) {
             int idx = heap_sz++;
             heap[idx] = item;
             while (idx > 0) {
@@ -3007,7 +3190,81 @@ static PyObject *py_pool_select_victims(PyObject *self, PyObject *args) {
             }
         } else if (slot_prio_less(item, heap[0])) {
             heap[0] = item;
-            heap_sift_down(heap, take, 0);
+            heap_sift_down(heap, rem, 0);
+        }
+    }
+
+    int min_cand_for_lru = (heap_sz * 2 > 16) ? (heap_sz * 2) : 16;
+    if (used_cached_lc && heap_sz > 0 &&
+        (n_cand <= min_cand_for_lru || n_in_lru_or_cheap < heap_sz)) {
+        /* Edge case: cached global lc_cut left too few eligible slots in the LRU
+         * window (e.g. pinned/excluded/small pool). Fall back to exact 2-pass scan. */
+        r->lc_cut_valid = false;
+        int n_pool = 0;
+        for (int s = 0; s < S; s++) {
+            if (slot_ready[s] == 0u || prot_mask[s] != 0u) continue;
+            int32_t ow = owners[s];
+            if (exclude_view_id >= 0 && ow == exclude_view_id) continue;
+            bool below_fl = (ow >= 0 && ow < n_layers && l_cnt[ow] <= l_flr[ow]);
+            if (prob[s] == 0u && !below_fl) {
+                lc_scratch[n_pool++] = last_call[s];
+            }
+        }
+        bool exact_mru_cut = false;
+        int64_t exact_lc_cut = 0;
+        int take = heap_sz;
+        if (n_cand > min_cand_for_lru && n_pool > take) {
+            int win_sz = (int)((double)n_pool * lru_window_frac);
+            if (win_sz < take) win_sz = take;
+            if (win_sz < n_pool) {
+                nth_element_i64(lc_scratch, n_pool, win_sz - 1);
+                exact_lc_cut = lc_scratch[win_sz - 1];
+                exact_mru_cut = true;
+            }
+        }
+        heap_sz = 0;
+        for (int s = 0; s < S; s++) {
+            if (slot_ready[s] == 0u || prot_mask[s] != 0u) continue;
+            int32_t ow = owners[s];
+            if (exclude_view_id >= 0 && ow == exclude_view_id) continue;
+
+            double prio;
+            int64_t lc = last_call[s];
+            if (ow < 0) {
+                prio = -2e6 + (double)s * 1e-9;
+            } else if (prob[s] != 0u) {
+                prio = -1e6 + (double)lc * 1e-9;
+            } else {
+                prio = (double)scores[s] + (double)lc * 1e-12;
+                if (exact_mru_cut && lc > exact_lc_cut) {
+                    prio += 1e3;
+                }
+                if (ow >= 0 && ow < n_layers && l_cnt[ow] <= l_flr[ow]) {
+                    prio += 1e4;
+                }
+            }
+
+            slot_prio_t item;
+            item.prio = prio;
+            item.slot = (int32_t)s;
+            if (heap_sz < take) {
+                int idx = heap_sz++;
+                heap[idx] = item;
+                while (idx > 0) {
+                    int p = (idx - 1) >> 1;
+                    if (slot_prio_less(heap[p], heap[idx])) {
+                        slot_prio_t tmp = heap[p];
+                        heap[p] = heap[idx];
+                        heap[idx] = tmp;
+                        idx = p;
+                    } else {
+                        break;
+                    }
+                }
+            } else if (slot_prio_less(item, heap[0])) {
+                heap[0] = item;
+                heap_sift_down(heap, take, 0);
+            }
         }
     }
 
@@ -3017,7 +3274,7 @@ static PyObject *py_pool_select_victims(PyObject *self, PyObject *args) {
     }
     PyBuffer_Release(&prot_buf);
 
-    int32_t picked[64];
+    int32_t picked[128];
     for (int i = 0; i < heap_sz; i++) {
         picked[i] = heap[i].slot;
     }
@@ -3050,6 +3307,7 @@ static PyMethodDef methods[] = {
     {"enqueue_pool_bg_reads", py_enqueue_pool_bg_reads, METH_VARARGS, "Enqueue priority-ordered background reads striped in 2 MiB pieces."},
     {"cancel_stale_bg", py_cancel_stale_bg, METH_VARARGS, "Cancel unstarted and abort in-flight stale background predictions."},
     {"drain_ready_cqes", py_drain_ready_cqes, METH_VARARGS, "Non-blockingly reap any completed CQEs on the ring."},
+    {"pump_dspark_window", py_pump_dspark_window, METH_VARARGS, "Reap completed CQEs and pump background queue with a temporary draft-window low-tier cap."},
     {"wait_slot_ready", py_wait_slot_ready, METH_VARARGS, "Wait until an in-flight background slot finishes reading."},
     {"wait_role", py_wait_role, METH_VARARGS, "Wait for w13 (0), w2 (1), or all (2) pending reads."},
     {"decode_split_routes", py_decode_split_routes, METH_VARARGS, "Split decode routes into hit/miss views and touch resident hit slots."},

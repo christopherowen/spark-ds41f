@@ -104,8 +104,11 @@ class OnlineStepCostModel:
     for single-rank expert-offload shapes, where NVMe miss latency dominates marginal
     verification row cost and varies across prompts (e.g. code vs prose).
 
-    A fixed prior of 4 pseudo-passes (two at 2 rows, two at 4 rows) anchored to
-    ``prior_row_cost`` keeps the fit well-conditioned before enough steps arrive.
+    A concurrency-scaled prior of 2 pseudo-passes at ``x_bar +/- num_reqs``
+    passing through the observed mean ``(x_bar, y_bar)`` with relative slope
+    ``min(prior_row_cost, 0.18)`` keeps the fit well-conditioned before 2+
+    distinct row counts arrive without introducing off-center leverage or
+    fixed-intercept distortion at multi-request concurrencies (e.g. c2, c4).
     """
 
     def __init__(
@@ -119,19 +122,10 @@ class OnlineStepCostModel:
     ) -> None:
         self.prior_row_cost = max(min_row_cost, min(max_row_cost, float(prior_row_cost)))
         self.decay = float(decay)
+        self.prior_base_s = float(prior_base_s)
         self.min_row_cost = float(min_row_cost)
         self.max_row_cost = float(max_row_cost)
-        # Fixed prior: 1 pseudo-pass at x=2, 1 at x=4 with y = a0 * (1 + rc_init * x)
-        # so WLS adapts within a few steps on high-acceptance code while staying
-        # well-conditioned before 2+ distinct row counts arrive.
-        a0 = float(prior_base_s)
-        rc_init = min(self.prior_row_cost, 0.18)
-        s0 = a0 * rc_init
-        self._p_w = 2.0
-        self._p_x = 2.0 + 4.0  # 6.0
-        self._p_xx = 4.0 + 16.0  # 20.0
-        self._p_y = (a0 + 2.0 * s0) + (a0 + 4.0 * s0)
-        self._p_xy = 2.0 * (a0 + 2.0 * s0) + 4.0 * (a0 + 4.0 * s0)
+        self._rc_init = min(self.prior_row_cost, 0.18)
         # Per-concurrency running sufficient statistics: [w, wx, wxx, wy, wxy].
         self._stats: dict[int, list[float]] = {}
         self._last_t: float | None = None
@@ -172,19 +166,28 @@ class OnlineStepCostModel:
         self._last_pure_decode = bool(pure_decode)
 
     def row_cost(self, num_reqs: int) -> float:
-        st = self._stats.get(int(num_reqs))
+        n = max(1, int(num_reqs))
+        st = self._stats.get(n)
         if st is None or st[0] < 1.0:
             return self.prior_row_cost
-        w = st[0] + self._p_w
-        x = st[1] + self._p_x
-        xx = st[2] + self._p_xx
-        y = st[3] + self._p_y
-        xy = st[4] + self._p_xy
-        det = w * xx - x * x
-        if det <= 1e-9:
+        w = st[0]
+        x_bar = st[1] / w
+        y_bar = st[3] / w
+        s_xx = max(0.0, st[2] - w * x_bar * x_bar)
+        s_xy = st[4] - w * x_bar * y_bar
+        # Two prior pseudo-passes at x_bar +/- n on y = a0 * (1 + rc_init * x)
+        # passing through (x_bar, y_bar): prior variance p_xx = 2 * n^2 scales
+        # with concurrency so multi-request batches (c2, c4) suffer zero
+        # off-center leverage or fixed-intercept pull.
+        rc_init = self._rc_init
+        a0 = y_bar / (1.0 + rc_init * x_bar) if y_bar > 0.0 else self.prior_base_s
+        s0 = a0 * rc_init
+        p_xx = 2.0 * (float(n) ** 2)
+        denom = s_xx + p_xx
+        if denom <= 1e-9:
             return self.prior_row_cost
-        a = (xx * y - x * xy) / det
-        s = (w * xy - x * y) / det
+        s = (s_xy + p_xx * s0) / denom
+        a = y_bar - s * x_bar
         if a <= 0.005 or s <= 0.0:
             return self.min_row_cost if s <= 0.0 else self.prior_row_cost
         rc = s / a

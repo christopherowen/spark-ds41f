@@ -26,6 +26,11 @@ def register() -> None:
         register_quantization_config("deepseek_v41_fp8")(DeepseekV41FP8Config)
 
     if is_sm120_family():
+        from spark_ds41.tilelang.l2_prefetch_base import (
+            install_breakable_cudagraph_l2_join,
+        )
+
+        install_breakable_cudagraph_l2_join()
         ModelRegistry.register_model(
             "DeepseekV41ForCausalLM",
             "spark_ds41.model.vl_model:DeepseekV41ForCausalLM",
