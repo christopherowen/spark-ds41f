@@ -17,8 +17,11 @@ profiles enable server development mode for that process.
 - Removes looping endpoint and recurrent-depth adapter (`loop`) support.
 - Disables `weightle.ss` GLP steering (`glp` omitted from `cluster.json`), so
   only `deepseek-v4.1-flash` is served.
-- Disables attention-sink detection and draft-zero rejection across all shapes
-  (`"sink": {"enabled": false}`).
+- Keeps attention-sink detection and draft-zero rejection enabled across all
+  shapes (`"sink": {"enabled": true}`, column `2455`, threshold `85,000.0`) via
+  the typed `sink` cluster feature after confirming `DeepSeek-V4.1-Flash-1214`
+  still exhibits BOS-sink collapses (`7/40` short greedy prompts with sink
+  disabled).
 - Aligns V4.1 prompt encoding with `DeepSeek-V4.1-Flash-1214`'s eight vision
   grounding tokens (`<｜ref｜>`, `<｜/ref｜>`, `<｜box｜>`, `<｜/box｜>`,
   `<｜point｜>`, `<｜/point｜>`, `<｜polygon｜>`, `<｜/polygon｜>`), preserving
