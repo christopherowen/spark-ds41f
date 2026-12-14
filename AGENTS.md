@@ -196,6 +196,10 @@ image builds, tests, and bulk downloads on the DGX or Spaceports, using publishe
 Git revisions and task-specific scratch paths. Check remote free space before
 starting and remove unused, regenerable artifacts after the work is preserved.
 
+Download a model checkpoint from the Hub once, onto one node, and copy it from
+there to the other nodes over the cluster's internal network (`docs/setup.md`,
+stage 5). Do not download it again on each node.
+
 Do not accumulate local prepared trees, build contexts, dependency caches, image
 archives, or bulk run outputs. Fetch only the Git refs needed for a task; avoid
 repeated broad fetches into the shared checkout. Clean up only confirmed unused
