@@ -428,18 +428,52 @@ def gather_chunks(
     )
 
 
-# Per-destination pointer-table zero-tail watermark:
-# (initialized_rows, prev_dirty_rows, captured_floor).
-_GATHER_DST_STATE: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()
+# Per-destination pointer-table zero-tail watermark keyed by id(dst_ptrs):
+# id(dst_ptrs) -> (data_ptr, (initialized_rows, prev_dirty_rows, captured_floor)).
+# Never use WeakKeyDictionary on multi-element Tensors: CPython weakref_richcompare
+# invokes Tensor.__eq__ without pointer-identity short-circuiting.
+_GATHER_DST_STATE: dict[int, tuple[int, tuple[int, int, int]]] = {}
+_GATHER_DST_FINALIZERS: dict[int, weakref.finalize] = {}
+
+
+def _drop_gather_dst_state(dst_id: int) -> None:
+    _GATHER_DST_STATE.pop(dst_id, None)
+    _GATHER_DST_FINALIZERS.pop(dst_id, None)
+
+
+def _get_gather_dst_state(dst_ptrs: torch.Tensor) -> tuple[int, int, int] | None:
+    entry = _GATHER_DST_STATE.get(id(dst_ptrs))
+    if entry is None:
+        return None
+    ptr, state = entry
+    return state if ptr == int(dst_ptrs.data_ptr()) else None
+
+
+def _set_gather_dst_state(
+    dst_ptrs: torch.Tensor, state: tuple[int, int, int]
+) -> None:
+    dst_id = id(dst_ptrs)
+    if dst_id not in _GATHER_DST_FINALIZERS:
+        _GATHER_DST_FINALIZERS[dst_id] = weakref.finalize(
+            dst_ptrs, _drop_gather_dst_state, dst_id
+        )
+    _GATHER_DST_STATE[dst_id] = (int(dst_ptrs.data_ptr()), state)
 
 
 def invalidate_gather_block_tables(dst_ptrs: torch.Tensor | None = None) -> None:
     """Drop cached zero-tail watermark for ``dst_ptrs`` (or all tables if None)
     after an out-of-band direct write into ``input_block_tables``."""
     if dst_ptrs is None:
+        for fin in list(_GATHER_DST_FINALIZERS.values()):
+            fin.detach()
+        _GATHER_DST_FINALIZERS.clear()
         _GATHER_DST_STATE.clear()
     else:
-        _GATHER_DST_STATE.pop(dst_ptrs, None)
+        dst_id = id(dst_ptrs)
+        fin = _GATHER_DST_FINALIZERS.pop(dst_id, None)
+        if fin is not None:
+            fin.detach()
+        _GATHER_DST_STATE.pop(dst_id, None)
 
 
 def gather_block_tables(
@@ -465,13 +499,13 @@ def gather_block_tables(
         return
     num_reqs = int(idx_mapping.shape[0])
     capturing = dst_ptrs.is_cuda and torch.cuda.is_current_stream_capturing()
-    state = _GATHER_DST_STATE.get(dst_ptrs)
+    state = _get_gather_dst_state(dst_ptrs)
     if capturing:
         launch_rows = rows
         init_rows = max(rows, state[0]) if state is not None else rows
         dirty_rows = max(rows, state[1]) if state is not None else rows
         cap_floor = max(rows, state[2]) if state is not None else rows
-        _GATHER_DST_STATE[dst_ptrs] = (init_rows, dirty_rows, cap_floor)
+        _set_gather_dst_state(dst_ptrs, (init_rows, dirty_rows, cap_floor))
     elif state is not None and rows <= state[0]:
         init_rows, prev_dirty_rows, cap_floor = state
         launch_rows = min(rows, max(num_reqs, prev_dirty_rows, cap_floor))
@@ -479,14 +513,17 @@ def gather_block_tables(
             new_dirty = max(min(num_reqs, launch_rows), cap_floor)
         else:
             new_dirty = prev_dirty_rows
-        _GATHER_DST_STATE[dst_ptrs] = (init_rows, new_dirty, cap_floor)
+        _set_gather_dst_state(dst_ptrs, (init_rows, new_dirty, cap_floor))
     else:
         launch_rows = rows
         cap_floor = state[2] if state is not None else 0
-        _GATHER_DST_STATE[dst_ptrs] = (
-            rows,
-            max(min(num_reqs, rows), cap_floor),
-            cap_floor,
+        _set_gather_dst_state(
+            dst_ptrs,
+            (
+                rows,
+                max(min(num_reqs, rows), cap_floor),
+                cap_floor,
+            ),
         )
     if launch_rows == 0:
         return

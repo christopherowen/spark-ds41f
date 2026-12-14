@@ -279,3 +279,53 @@ def test_block_tables_apply_staged_writes_applies_writes_staged_on_a_table():
     torch.accelerator.synchronize()
     assert block_tables.block_tables[1].gpu[2, 3:5].tolist() == [7, 8]
     assert not block_tables.block_tables[1]._staged_write_indices
+
+
+def test_gather_block_tables_multi_group_dirty_row_watermark():
+    """Multi-group dst_ptrs (19 KV groups as in DeepSeek-V4.1) must track and clear
+    dirty padded rows across repeated gathers without Tensor.__eq__ ambiguity."""
+    from spark_ds41.sampling import tilelang_inputs
+
+    device = torch.device("cuda")
+    block_sizes = [128] * 7 + [256] + [32] * 3 + [128] * 8
+    max_blocks = [4] * len(block_sizes)
+    block_tables = BlockTables(
+        block_sizes=block_sizes,
+        max_num_reqs=8,
+        max_num_batched_tokens=256,
+        max_num_blocks_per_group=max_blocks,
+        device=device,
+    )
+    for req_idx in range(4):
+        block_tables.append_block_ids(
+            req_index=req_idx,
+            new_block_ids=tuple([req_idx * 10 + g + 1, req_idx * 10 + g + 2] for g in range(len(block_sizes))),
+            overwrite=True,
+        )
+    block_tables.apply_staged_writes()
+
+    # Step 1: 4 live requests padded to 8 rows.
+    idx4 = torch.tensor([0, 1, 2, 3], dtype=torch.int32, device=device)
+    g1 = block_tables.gather_block_tables(idx4, num_reqs_padded=8)
+    torch.accelerator.synchronize()
+    assert len(g1) == 19
+    assert g1[0][3, 0].item() == 31
+    assert (g1[0][4:8] == 0).all()
+
+    # Step 2: shrink to 1 live request padded to 8 rows; rows 1..3 must be zeroed.
+    idx1 = torch.tensor([2], dtype=torch.int32, device=device)
+    g2 = block_tables.gather_block_tables(idx1, num_reqs_padded=8)
+    torch.accelerator.synchronize()
+    assert g2[0][0, 0].item() == 21
+    assert (g2[0][1:8] == 0).all()
+    assert (g2[18][1:8] == 0).all()
+
+    # Step 3: steady 1 live request padded to 8 rows + explicit invalidation.
+    g3 = block_tables.gather_block_tables(idx1, num_reqs_padded=8)
+    torch.accelerator.synchronize()
+    assert g3[0][0, 0].item() == 21
+    assert (g3[0][1:8] == 0).all()
+    tilelang_inputs.invalidate_gather_block_tables(block_tables.input_block_table_ptrs)
+    g4 = block_tables.gather_block_tables(idx1, num_reqs_padded=8)
+    torch.accelerator.synchronize()
+    assert g4[0][0, 0].item() == 21
