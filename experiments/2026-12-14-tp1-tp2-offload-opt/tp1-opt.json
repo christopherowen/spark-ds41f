@@ -1,5 +1,5 @@
 {
-  "notes": "tp1 code + config optimization (B1 display carve-out + B2+B3+B4+B5 + global_slots=5400 + lookahead_topk=4) on spark-ds41f:tp1-tp2-opt-r3.",
+  "notes": "tp1 code + config optimization (B1 display carve-out + B2+B3+B4+B5 + global_slots=5360 + lookahead_topk=4 + tuned row_cost=0.20/tau=0.35) on spark-ds41f:tp1-tp2-opt-r8.",
   "extends": {
     "config": "config/cluster.json",
     "shape": "tp1"
@@ -7,20 +7,24 @@
   "set": {
     "upstreams_config": "experiments/2026-12-14-tp1-tp2-offload-opt/upstreams.lock.json",
     "container": {
-      "image": "spark-ds41f:tp1-tp2-opt-r7",
+      "image": "spark-ds41f:tp1-tp2-opt-r8",
       "expected_labels": {
         "local.spark-ds41f.vllm.tree": "4b234236702cb607293b7613234dc31927a754f3",
         "local.spark-ds41f.nccl.tree": "bae6b6ad4d6c885814fc36115821dbd5232c4217",
         "local.spark-ds41f.tilelang.tree": "272ad5cae8234df9ceaacb93f93c8fb575510c34",
         "local.spark-ds41f.sparknet.tree": "515b443891a95eed8dad98b58ec87005c45ecd34",
-        "local.spark-ds41f.spark_ds41.tree": "3bd1fd025a7b467b74d13e532eaf8fe42a06b47404fd683a28b4b1f45ae014c5"
+        "local.spark-ds41f.spark_ds41.tree": "1457cf8337e9d32582156a3972df7af23ac600764fc0f808398dbe1797b3af41"
       }
     },
     "host": {
       "display_carveout_weights": true
     },
+    "speculative": {
+      "adaptive_verification_row_cost": 0.2,
+      "dead_rows_tau": 0.35
+    },
     "expert_offload": {
-      "global_slots": 5400,
+      "global_slots": 5360,
       "lookahead_topk": 4
     }
   }

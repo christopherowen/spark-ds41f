@@ -100,7 +100,6 @@ def _run_breakable_slot_cache(
                 lookahead_hidden=lookahead_hidden,
                 pre_staged_topk=bool(pre_staged_topk),
                 pre_staged_la_rows=int(pre_staged_la_rows),
-                allow_miss_free_graph=not BreakableCUDAGraphCapture.is_active(),
             )
     finally:
         if deferred_se is not None:

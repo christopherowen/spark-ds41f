@@ -3371,13 +3371,6 @@ class GlobalExpertSlotPool:
         self._n_target_views: int = 0
         self.fast_host_route: bool = True
         self.priority_io: bool = True
-        self.miss_free_cudagraph: bool = (
-            os.environ.get("SPARK_DS41F_MISS_FREE_CUDAGRAPH", "1")
-            .strip()
-            .lower()
-            not in ("0", "false", "no", "off")
-        )
-        self._miss_free_graph_pool = None
         self._log_timing_steps: int = 0
         self.decode_steps: int = 0
         self.host_sync_ns: int = 0
@@ -4392,12 +4385,6 @@ class GlobalExpertSlotPool:
         return exps_final, chosen
 
     def close(self) -> None:
-        for v in getattr(self, "views", ()):
-            if hasattr(v, "_miss_free_graphs"):
-                v._miss_free_graphs.clear()
-            if hasattr(v, "_miss_free_warmup_seen"):
-                v._miss_free_warmup_seen.clear()
-        self._miss_free_graph_pool = None
         if getattr(self, "_reader", None) is not None:
             self._mod.close_reader(self._reader)
             self._reader = None
@@ -4408,9 +4395,6 @@ class GlobalExpertSlotPool:
             mm.close()
         if GlobalExpertSlotPool._active_pool is self:
             GlobalExpertSlotPool._active_pool = None
-
-
-_MISS_FREE_UNSET = object()
 
 
 class PooledLayerSlotView:
@@ -4460,12 +4444,6 @@ class PooledLayerSlotView:
         self._batch_mask_host = self._prefill_masks_host[0]
         self._batch_mask_gpu = self._prefill_masks_gpu[0]
         self._prefill_events: tuple[torch.cuda.Event, torch.cuda.Event] | None = None
-        self._miss_free_graphs: dict[
-            tuple, tuple[torch.cuda.CUDAGraph, torch.Tensor | None] | None
-        ] = {}
-        self._miss_free_warmup_seen: set[tuple] = set()
-        self.miss_free_graph_captures: int = 0
-        self.miss_free_graph_replays: int = 0
         max_fast_elems = 64 * 16
         self._fast_decode_cap = max_fast_elems
         self._arange_pos_np = np.arange(max_fast_elems, dtype=np.int32)
@@ -4787,8 +4765,6 @@ class PooledLayerSlotView:
                 "prefill_windows": self.prefill_windows,
                 "slots_filled_from_disk": self.slots_filled_from_disk,
                 "slots_populated_in_ram": self.slots_populated_in_ram,
-                "miss_free_graph_captures": self.miss_free_graph_captures,
-                "miss_free_graph_replays": self.miss_free_graph_replays,
             }
         )
         return stats
@@ -5224,212 +5200,6 @@ class PooledLayerSlotView:
             )
         return 0
 
-    def _run_miss_free_plan(
-        self,
-        plan,
-        x,
-        topk_ids: torch.Tensor,
-        topk_weights: torch.Tensor,
-        out: torch.Tensor | None,
-        workspace: torch.Tensor | None,
-        shared,
-        *,
-        allow_miss_free_graph: bool = True,
-    ):
-        """Execute a miss-free ``plan.run()`` (+ ``shared()``) segment, using a
-        lightweight pointer-keyed CUDA graph capture/replay when all tensor
-        pointers and shapes are invariant across steady decode steps."""
-        p = self.pool
-        if (
-            not allow_miss_free_graph
-            or not p.miss_free_cudagraph
-            or out is None
-            or workspace is None
-            or self.device.type != "cuda"
-            or not torch.cuda.is_available()
-            or torch.cuda.is_current_stream_capturing()
-            or not topk_ids.is_cuda
-            or not topk_weights.is_cuda
-            or not out.is_cuda
-            or not workspace.is_cuda
-            or not hasattr(x, "rows")
-            or not hasattr(x, "values")
-            or not hasattr(x, "scales")
-            or not isinstance(x.rows, torch.Tensor)
-            or not isinstance(x.values, torch.Tensor)
-            or not isinstance(x.scales, torch.Tensor)
-            or not x.values.is_cuda
-            or not x.scales.is_cuda
-        ):
-            return plan.run(
-                x,
-                topk_ids,
-                topk_weights,
-                self.weights,
-                out,
-                workspace=workspace,
-                shared=shared,
-                expert_to_slot=self.expert_to_slot_gpu,
-                wait_w2=None,
-            )
-
-        deferred_se = None
-        if shared is None:
-            shared_key: tuple | None = ("none",)
-        elif isinstance(shared, torch.Tensor):
-            if shared.is_cuda:
-                shared_key = (
-                    "tensor",
-                    int(shared.data_ptr()),
-                    tuple(shared.shape),
-                    shared.dtype,
-                    tuple(shared.stride()),
-                )
-            else:
-                shared_key = None
-        elif callable(shared) and getattr(shared, "_is_deferred_shared_fn", False):
-            se = getattr(shared, "_shared_experts", None)
-            inp = getattr(se, "_deferred_input", None) if se is not None else None
-            if se is not None and isinstance(inp, torch.Tensor) and inp.is_cuda:
-                deferred_se = se
-                shared_key = (
-                    "deferred_se",
-                    id(se),
-                    int(inp.data_ptr()),
-                    tuple(inp.shape),
-                    inp.dtype,
-                    tuple(inp.stride()),
-                )
-            else:
-                shared_key = None
-        else:
-            shared_key = None
-
-        if shared_key is None:
-            return plan.run(
-                x,
-                topk_ids,
-                topk_weights,
-                self.weights,
-                out,
-                workspace=workspace,
-                shared=shared,
-                expert_to_slot=self.expert_to_slot_gpu,
-                wait_w2=None,
-            )
-
-        key = (
-            id(plan),
-            int(topk_ids.shape[0]),
-            int(topk_ids.shape[1]),
-            int(x.rows.data_ptr()),
-            int(x.values.data_ptr()),
-            int(x.scales.data_ptr()),
-            tuple(x.values.shape),
-            tuple(x.scales.shape),
-            int(topk_ids.data_ptr()),
-            topk_ids.dtype,
-            tuple(topk_ids.stride()),
-            int(topk_weights.data_ptr()),
-            topk_weights.dtype,
-            tuple(topk_weights.stride()),
-            int(out.data_ptr()),
-            tuple(out.shape),
-            out.dtype,
-            tuple(out.stride()),
-            int(workspace.data_ptr()),
-            int(workspace.numel()),
-            int(self.expert_to_slot_gpu.data_ptr()),
-            int(p.w13_tiles.data_ptr()),
-            int(p.w2_tiles.data_ptr()),
-            shared_key,
-        )
-
-        cached = self._miss_free_graphs.get(key, _MISS_FREE_UNSET)
-        if cached is not _MISS_FREE_UNSET:
-            if cached is None:
-                return plan.run(
-                    x,
-                    topk_ids,
-                    topk_weights,
-                    self.weights,
-                    out,
-                    workspace=workspace,
-                    shared=shared,
-                    expert_to_slot=self.expert_to_slot_gpu,
-                    wait_w2=None,
-                )
-            g, captured_se_out = cached
-            if deferred_se is not None:
-                deferred_se._deferred_input = None
-                if captured_se_out is not None:
-                    deferred_se._output[deferred_se._output_idx] = captured_se_out
-            g.replay()
-            self.miss_free_graph_replays += 1
-            return out
-
-        if key not in self._miss_free_warmup_seen:
-            if len(self._miss_free_warmup_seen) >= 32:
-                self._miss_free_warmup_seen.clear()
-            self._miss_free_warmup_seen.add(key)
-            return plan.run(
-                x,
-                topk_ids,
-                topk_weights,
-                self.weights,
-                out,
-                workspace=workspace,
-                shared=shared,
-                expert_to_slot=self.expert_to_slot_gpu,
-                wait_w2=None,
-            )
-
-        if len(self._miss_free_graphs) >= 8:
-            oldest_key = next(iter(self._miss_free_graphs))
-            del self._miss_free_graphs[oldest_key]
-        if p._miss_free_graph_pool is None:
-            p._miss_free_graph_pool = torch.cuda.graph_pool_handle()
-
-        saved_inp = deferred_se._deferred_input if deferred_se is not None else None
-        try:
-            g = torch.cuda.CUDAGraph()
-            captured_se_out: torch.Tensor | None = None
-            with torch.cuda.graph(g, pool=p._miss_free_graph_pool):
-                plan.run(
-                    x,
-                    topk_ids,
-                    topk_weights,
-                    self.weights,
-                    out,
-                    workspace=workspace,
-                    shared=shared,
-                    expert_to_slot=self.expert_to_slot_gpu,
-                    wait_w2=None,
-                )
-            if deferred_se is not None:
-                captured_se_out = deferred_se._output[deferred_se._output_idx]
-            self._miss_free_graphs[key] = (g, captured_se_out)
-            g.replay()
-            self.miss_free_graph_captures += 1
-            self.miss_free_graph_replays += 1
-            return out
-        except Exception:
-            self._miss_free_graphs[key] = None
-            if deferred_se is not None:
-                deferred_se._deferred_input = saved_inp
-                deferred_se._output[deferred_se._output_idx] = None
-            return plan.run(
-                x,
-                topk_ids,
-                topk_weights,
-                self.weights,
-                out,
-                workspace=workspace,
-                shared=shared,
-                expert_to_slot=self.expert_to_slot_gpu,
-                wait_w2=None,
-            )
-
     def run(
         self,
         plan,
@@ -5444,7 +5214,6 @@ class PooledLayerSlotView:
         lookahead_hidden: torch.Tensor | None = None,
         pre_staged_topk: bool = False,
         pre_staged_la_rows: int = 0,
-        allow_miss_free_graph: bool = True,
     ):
         if not self.pool._allocated:
             self.pool.finalize_allocation()
@@ -5503,7 +5272,6 @@ class PooledLayerSlotView:
                 lookahead_hidden=lookahead_hidden,
                 pre_staged_topk=pre_staged_topk,
                 pre_staged_la_rows=pre_staged_la_rows,
-                allow_miss_free_graph=allow_miss_free_graph,
             )
 
         t_sync0 = time.perf_counter_ns()
@@ -5661,9 +5429,9 @@ class PooledLayerSlotView:
         prefill_wave = max(
             1,
             min(
-                96,
+                64,
                 p.total_slots,
-                fair_share,
+                max(1, fair_share // 2) if fair_share >= 32 else fair_share,
             ),
         )
 
@@ -5965,7 +5733,6 @@ class PooledLayerSlotView:
         lookahead_hidden: torch.Tensor | None = None,
         pre_staged_topk: bool = False,
         pre_staged_la_rows: int = 0,
-        allow_miss_free_graph: bool = True,
     ):
         p = self.pool
         rows, topk = topk_ids.shape
@@ -6116,15 +5883,16 @@ class PooledLayerSlotView:
                         live_rows_hint=max_live_row,
                         live_row_mask=int(live_row_mask),
                     )
-            res = self._run_miss_free_plan(
-                plan,
+            res = plan.run(
                 x,
                 topk_ids,
                 topk_weights,
+                self.weights,
                 out,
-                workspace,
-                shared,
-                allow_miss_free_graph=allow_miss_free_graph,
+                workspace=workspace,
+                shared=shared,
+                expert_to_slot=self.expert_to_slot_gpu,
+                wait_w2=None,
             )
             if la_ticket is not None:
                 la_sub = self._finish_coordinated_lookahead_cpu(
