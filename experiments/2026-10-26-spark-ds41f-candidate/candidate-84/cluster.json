@@ -38,7 +38,7 @@
   },
   "container": {
     "name": "spark-ds41f",
-    "image": "spark-ds41f:candidate-84-r2",
+    "image": "spark-ds41f:candidate-84-r3",
     "expected_labels": {
       "local.spark-ds41f.vllm.tree": "931f7dac779be2f6e1c1741a83ebcef10fcc24e7",
       "local.spark-ds41f.nccl.tree": "bae6b6ad4d6c885814fc36115821dbd5232c4217",
@@ -325,6 +325,9 @@
         "NCCL_RUNTIME_CONNECT": "1",
         "SPARKNET_ROCE_ALLGATHER_MAX_BYTES": "4194304",
         "SPARKNET_ROCE_MAX_COLLECTIVE_BYTES": "4194304"
+      },
+      "sp_prefill": {
+        "moe_slice_tokens": 4096
       }
     },
     "tp5-switched": {

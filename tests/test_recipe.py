@@ -1104,6 +1104,19 @@ class TypedFeaturesRecipeTest(unittest.TestCase):
         )
         self.assertNotIn("sp_prefill", self._additional(cleared_block))
 
+    def test_candidate_84_sp_prefill_moe_slice_scoped_to_tp4_ring(self):
+        c84_path = ROOT / "experiments/2026-10-26-spark-ds41f-candidate/candidate-84/cluster.json"
+        c84 = load(c84_path)
+        tp4_ring = recipe.resolve(c84, "tp4-ring")
+        self.assertEqual(self._additional(tp4_ring)["sp_prefill"], {"moe_slice_tokens": 32768})
+        for shape in ("tp4-switched", "tp5-switched", "tp6-switched", "tp8-switched", "pp2-tp4-switched"):
+            resolved = recipe.resolve(c84, shape)
+            self.assertEqual(
+                self._additional(resolved)["sp_prefill"],
+                {"moe_slice_tokens": 4096},
+                msg=f"{shape} should not inherit tp4-ring's 32768 moe_slice_tokens",
+            )
+
     def test_typed_feature_validation_and_legacy_env_conflicts(self):
         base = recipe.resolve(load(self.CANDIDATE_82), "tp4-ring")
         invalid_overlays = (

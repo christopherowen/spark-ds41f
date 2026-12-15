@@ -1,7 +1,7 @@
 # Candidate 84
 
 Branched from `spark-ds41f-1214`, the standard profiles run
-`spark-ds41f:candidate-84-r2` with `DeepSeek-V4.1-Flash-1214`
+`spark-ds41f:candidate-84-r3` with `DeepSeek-V4.1-Flash-1214`
 (`8108c1f477ea07125394e8be834696f6f9b13cfe`). Each shape extends the
 [1214 recipe](../../../releases/spark-ds41f-1214/cluster.json). The
 [lock](upstreams.lock.json) pins CUDA 13.5, vLLM `f07ca06331e1`, the
@@ -32,9 +32,14 @@ profiles enable server development mode for that process.
   requests before the next step stages Engram rows (`#1419`), while keeping
   genuinely hung GPU gathers fail-closed.
 - Adds typed `sp_prefill.moe_slice_tokens` support in
-  [scripts/recipe.py](../../../scripts/recipe.py) and sets
-  `"sp_prefill": {"moe_slice_tokens": 32768}` on `tp4-ring` (and shapes
-  extending it).
+  [scripts/recipe.py](../../../scripts/recipe.py), setting
+  `"sp_prefill": {"moe_slice_tokens": 32768}` on `tp4-ring` and keeping
+  switched topologies (`tp4-switched` and shapes extending it) at `4096`
+  (`#1423`).
+- Streams `string="false"` DSML JSON object and array tool arguments
+  incrementally while they are written (`0030`, `#1425`, unconditional) and
+  bounds silent DSML tool-call parser buffering (`0031`, `#1421`,
+  `8192` structural / `16384` streaming-arg char caps).
 - Applies tuned `tp2-direct` settings (`expert_offload.global_slots=10640`,
   `half_life=128`, `lookahead_topk=4`; `adaptive_verification_row_cost=0.1`,
   `adaptive_verification_single_req_row_cost_scale=1.25`,

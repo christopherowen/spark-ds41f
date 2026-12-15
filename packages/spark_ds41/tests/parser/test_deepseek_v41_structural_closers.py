@@ -113,7 +113,6 @@ UNCHANGED = {
     "K_missing_string_attr",
     "L_omit_invoke_end",
     "M_omit_param_close_before_next_head",
-    "O_truncated_mid_value",
     "T_text_after_block",
     "U_json_body",
 }
@@ -255,18 +254,21 @@ def test_structural_dsml_active_by_default() -> None:
 
 @pytest.mark.parametrize("case_name", sorted(CASES))
 def test_structural_closer_matrix_case(tokenizer, case_name: str) -> None:
+    from vllm.exceptions import GenerationError
+
     text = CASES[case_name]
     ns = _run_nonstream(tokenizer, text)
     for chunk in (1, 3, 7, 10**6):
+        if case_name in TRUNCATION:
+            with pytest.raises(GenerationError, match="incomplete DSML parameter"):
+                _run_stream(tokenizer, text, chunk)
+            continue
         st = _run_stream(tokenizer, text, chunk)
         for call in st["calls"]:
-            if case_name in TRUNCATION:
-                continue
             assert call["json_ok"], f"G1 {case_name} chunk={chunk}: {call['args']!r}"
-        if case_name not in TRUNCATION:
-            assert _calls_of(st) == _calls_of(ns), (
-                f"G2 {case_name} chunk={chunk}: stream {_calls_of(st)} != nonstream {_calls_of(ns)}"
-            )
+        assert _calls_of(st) == _calls_of(ns), (
+            f"G2 {case_name} chunk={chunk}: stream {_calls_of(st)} != nonstream {_calls_of(ns)}"
+        )
     if case_name in FIXED:
         assert _calls_of(ns) == FIXED[case_name]
     if case_name in ("N_omit_param_close_then_invoke_end", "N2_omit_param_close_then_invoke_end_eos"):
