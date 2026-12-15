@@ -1,7 +1,7 @@
 # Candidate 84
 
 Branched from `spark-ds41f-1214`, the standard profiles run
-`spark-ds41f:candidate-84-r1` with `DeepSeek-V4.1-Flash-1214`
+`spark-ds41f:candidate-84-r2` with `DeepSeek-V4.1-Flash-1214`
 (`8108c1f477ea07125394e8be834696f6f9b13cfe`). Each shape extends the
 [1214 recipe](../../../releases/spark-ds41f-1214/cluster.json). The
 [lock](upstreams.lock.json) pins CUDA 13.5, vLLM `f07ca06331e1`, the
@@ -12,6 +12,20 @@ profiles enable server development mode for that process.
 
 ## Changes from `spark-ds41f-1214`
 
+- Integrates protocol-key subtree protection, tool namespace fixes, and the
+  `stop_pos == steps` greedy bonus-token shard guard (`0025`, `#1409`).
+- Adds `chat_template_kwargs.thinking_mode` (`"thinking"` | `"chat"`, rejecting
+  unknown values) (`0026`, `#1414`).
+- Resolves default omitted/empty `model` names cleanly in `BaseServing` for
+  weightless dual-alias serving (`0027`, `#1416`).
+- Adds ZMQ TCP keepalive, ZMTP heartbeats, and disconnect detection so headless
+  worker ranks exit cleanly if rank 0 dies abnormally (`0028`, `#1417`).
+- Integrates universal TileLang and SP-prefill optimizations unconditionally
+  (fused MXFP8 `WO-A`, transposed TP8 `BI=64` Sparse MLA, grouped 2-phase
+  `exchange_many_into_ring4`, async front `wq_b`, high-priority side stream,
+  `block_K=64` 3–4 stage dense MXFP8 prefill tiles, and TP4 register-Q `BI=64`
+  Sparse MLA composed with `mxfp8_out=True`; `#1413`, `#1418`, zero hidden
+  `SPARK_DS41F_*` env flags).
 - Suspends the disk Engram reader's inter-step gather timeout clock around
   multimodal `prepare_inputs_embeds`, synchronizes vision-encoder GPU work
   before Engram staging, and drains the admission step of new multimodal
@@ -32,11 +46,15 @@ profiles enable server development mode for that process.
   ConnectX-7 hardware L2 passthrough (`NCCL_IB_ECE_ENABLE=0`) in
   [docs/switchless-topology.md](../../../docs/switchless-topology.md) (`#1410`).
 - Wires `weightle.ss` (`msuiche/DeepSeek-V4.1-Flash-1214-msuiche-cyber-GLP-L40`,
-  `glp.dsv41-flash-1214-GLP-40-L1-39.gguf`, initial `alpha: 1.0`, hardware alpha
-  tuning sweep pending) into the recipe's top-level `glp` block across all 16
-  shapes.
-- Adds clean non-looping LoRA alias serving (`0029`, declarative opt-in `lora`
-  recipe block, prefix-cache isolation, and `doctor` validation/download support).
+  `glp.dsv41-flash-1214-GLP-40-L1-39.gguf`) pinned at `alpha: 0.75`
+  (`generation_defaults: {"temperature": 0.3, "top_p": 0.95}`) into the recipe's
+  top-level `glp` block across all 16 shapes after a 7-point hardware alpha
+  sweep ([2026-12-15-glp-1214-tuning](../../2026-12-15-glp-1214-tuning/README.md)).
+- Adds clean non-looping TileLang LoRA alias serving (`0029`,
+  `spark_ds41/{tilelang,model}/lora.py`, `direct_io/lora_endpoint.py`,
+  declarative opt-in `lora` recipe block, prefix-cache isolation, FULL CUDA
+  graph capture, and `doctor` validation/download support), verified live in
+  3-endpoint mixed-batch 0-ULP testing on `tp4-ring`.
 
 ## Runtime notes
 
