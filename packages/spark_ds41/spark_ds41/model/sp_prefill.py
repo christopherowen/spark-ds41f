@@ -346,14 +346,18 @@ class SPRows:
         device = inputs[0].device
         side = _side_stream(device)
         ready_ev, done_ev = _next_gather_events(device)
-        outs = self._launch_pynccl_gather(
-            inputs,
-            limits,
-            comm,
-            stream=side,
-            ready_event=ready_ev,
-            done_event=done_ev,
-        )
+        try:
+            outs = self._launch_pynccl_gather(
+                inputs,
+                limits,
+                comm,
+                stream=side,
+                ready_event=ready_ev,
+                done_event=done_ev,
+            )
+        except Exception:
+            torch.cuda.current_stream(device).wait_stream(side)
+            raise
         # Keep both contiguous sources and outputs alive until main waits on done_ev
         # so the caching allocator cannot recycle them on main mid-transfer.
         held: tuple[list[torch.Tensor], tuple[torch.Tensor, ...]] | None = (

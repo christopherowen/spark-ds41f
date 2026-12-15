@@ -657,14 +657,15 @@ def exchange_many_into_ring4(
     assert world == 4
     nxt, prv, opp = (rank + 1) % 4, (rank + 3) % 4, (rank + 2) % 4
     staged = []
-    comm.group_start()
     for idx, (chunks, parts) in enumerate(pairs):
         half = -(-chunks.shape[1] // 2)
         opp_a = chunks[opp, :half]
         opp_b = chunks[opp, half:]
         relay_a = _ring4_relay_buf(opp_a, idx * 2)
         relay_b = _ring4_relay_buf(opp_b, idx * 2 + 1)
-        staged.append((parts, relay_a, relay_b, half))
+        staged.append((chunks, parts, opp_a, opp_b, relay_a, relay_b, half))
+    comm.group_start()
+    for chunks, parts, opp_a, opp_b, relay_a, relay_b, _half in staged:
         _send(comm, chunks[nxt], nxt)
         _send(comm, opp_a, nxt)
         _send(comm, chunks[prv], prv)
@@ -680,7 +681,7 @@ def exchange_many_into_ring4(
         else:
             phase1_event.record()
     comm.group_start()
-    for parts, relay_a, relay_b, half in staged:
+    for _chunks, parts, _opp_a, _opp_b, relay_a, relay_b, half in staged:
         _send(comm, relay_a, nxt)
         _send(comm, relay_b, prv)
         _recv(comm, parts[opp][:half], prv)
