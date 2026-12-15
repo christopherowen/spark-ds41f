@@ -381,8 +381,59 @@ class SparkSchedulerMixin:
             return "interleave"
         return "resume"
 
+    def _spark_has_waiting_short_for_segments(self) -> bool:
+        """Whether a waiting request is strictly shorter than ``min_tokens``
+        (a genuinely short prompt that should run ahead of starting a new
+        layer-segmented long prefill)."""
+        from vllm.v1.request import RequestStatus
+
+        cfg = self._prefill_segments_cfg
+        min_tokens = int(getattr(cfg, "min_tokens", 0) or 0)
+        unpaused = getattr(self._pause_state, "name", "UNPAUSED") == "UNPAUSED"
+        max_active = getattr(self, "max_num_active_reqs", self.max_num_running_reqs)
+        num_active = len(self.running) + getattr(
+            self, "num_waiting_for_streaming_input", 0
+        )
+        if not unpaused or num_active >= max_active:
+            return False
+        lookup = getattr(self, "connector", None) is None and (
+            getattr(
+                getattr(self, "kv_cache_manager", None),
+                "boundary_checkpoints",
+                None,
+            )
+            is None
+        )
+        checked = 0
+        for queue in (
+            getattr(self, "kv_holding_waiting", ()),
+            getattr(self, "skipped_waiting", ()),
+            self.waiting,
+        ):
+            for req in queue:
+                if checked >= 16:
+                    return False
+                checked += 1
+                if req.status not in (
+                    RequestStatus.WAITING,
+                    RequestStatus.PREEMPTED,
+                ):
+                    continue
+                if getattr(req, "num_stale_output_tokens", 0) and not getattr(
+                    req, "drop_stale_output", False
+                ):
+                    continue
+                computed = req.num_computed_tokens
+                if computed == 0 and lookup and hasattr(self, "kv_cache_manager"):
+                    computed = self.kv_cache_manager.get_computed_blocks(req)[1]
+                if 0 < req.num_tokens - computed < min_tokens:
+                    return True
+        return False
+
     def _spark_should_force_start_prefill_segment(self, seg_mode: str) -> bool:
         if seg_mode != "normal":
+            return False
+        if self._spark_has_waiting_short_for_segments():
             return False
         max_interleave = int(
             getattr(self._prefill_segments_cfg, "max_interleave_steps", 0) or 0
@@ -491,7 +542,7 @@ class SparkSchedulerMixin:
             KVConnectorBlockState,
             SchedulerOutput,
         )
-        from vllm.v1.core.sched.utils import make_scheduled_workload
+        from vllm.v1.metrics.iteration_workload import make_scheduled_workload
 
         paused = self._paused_prefill
         assert paused is not None

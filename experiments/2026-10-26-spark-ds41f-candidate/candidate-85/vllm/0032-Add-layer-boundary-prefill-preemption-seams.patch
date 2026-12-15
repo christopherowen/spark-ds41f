@@ -125,13 +125,12 @@ index a1abcd3..c230fd0 100644
          defer_prefills = (
              hold.hold
              if hold is not None
-@@ -870,6 +884,11 @@ class Scheduler(SparkSchedulerMixin, SchedulerInterface):
+@@ -870,6 +884,10 @@ class Scheduler(SparkSchedulerMixin, SchedulerInterface):
          _spark_admitted_short = False
          _spark_prefill_tokens_scheduled = 0
          _spark_step_prefill_token_cap: int | None = None
 +        _spark_seg_force_start = (
-+            not _spark_short_waiting
-+            and not getattr(self, "_spark_first_decode_due_step", False)
++            not getattr(self, "_spark_first_decode_due_step", False)
 +            and self._spark_should_force_start_prefill_segment(_spark_seg_mode)
 +        )
  
