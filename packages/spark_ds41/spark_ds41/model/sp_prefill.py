@@ -722,29 +722,6 @@ class SPRows:
         comm = dev_comm.pynccl_comm
         roce_comm = _tp_roce_comm()
         group_ring4 = os.environ.get("SPARK_DS41F_GROUP_RING4", "1") != "0"
-        all_roce = (
-            roce_comm is not None
-            and all(
-                isinstance(recv, torch.Tensor)
-                and _roce_should_exchange(roce_comm, send, recv)
-                for send, recv in pairs
-            )
-        )
-        if all_roce:
-            for send, recv in pairs:
-                roce_comm.exchange_into(send, recv)
-            return
-        if (
-            group_ring4
-            and self.world_size == 4
-            and collectives.ring4_relay()
-            and hasattr(comm, "group_start")
-            and all(isinstance(recv, torch.Tensor) for _, recv in pairs)
-        ):
-            collectives.exchange_many_into_ring4(
-                comm, pairs, self.rank, self.world_size
-            )
-            return
         nccl_pairs = []
         for send, recv in pairs:
             if (
@@ -756,6 +733,17 @@ class SPRows:
             else:
                 nccl_pairs.append((send, recv))
         if not nccl_pairs:
+            return
+        if (
+            group_ring4
+            and self.world_size == 4
+            and collectives.ring4_relay()
+            and hasattr(comm, "group_start")
+            and all(isinstance(recv, torch.Tensor) for _, recv in nccl_pairs)
+        ):
+            collectives.exchange_many_into_ring4(
+                comm, nccl_pairs, self.rank, self.world_size
+            )
             return
         if (
             len(nccl_pairs) == 1
