@@ -19,12 +19,18 @@ A client that renders streamed tool arguments shows nothing until then.
   (already in the image) in `_structural_dsml_arg_converter` and `_args_from_boundaries`.
 - `DeepSeekV41Parser._safe_arg_prefix` (override) streams the serialised value only up to the part
   that later text can extend and not change: it drops the closers the partial parse added, the last
-  number or literal, and the closing quote of the last string; it drops the whole last string when that
-  string could still become a number or `true`/`false`/`null` under `_fix_arg_types` coercion.
+  number or literal, and the closing quote of the last string. The last string streams only when the
+  tool schema at its path has exactly the `string` type, or no schema there; otherwise the whole string
+  is held back, because `_fix_arg_types` / `coerce_to_schema_type` could still turn it into another
+  value (`"True"`, `" 12 "`, `"[1]"`, ...).
+- **Duplicate members:** while object and array values stream, a duplicate member in such a value
+  keeps its first value (`json.loads(..., object_pairs_hook=...)` in the final conversion). Plain
+  JSON keeps the last one; here a later duplicate would replace text the client already received.
 - The open-value extenders return a forcing extender for such a value: a re-conversion runs on a JSON
   delimiter, `<`, `>`, or after 32 characters, which bounds the cost of re-parsing long arguments.
 - Before parsing, a trailing partial DSML tag, an incomplete `\u` escape and a lone high surrogate
-  are cut, so no text is streamed that the final value does not have.
+  are cut, so no text is streamed that the final value does not have. The escape check is a bounded
+  suffix scan plus one walk over the backslash run (linear; no regex backtracking).
 - Kill switch: `VLLM_DSV41_STREAM_JSON_VALUES=0`.
 
 Joined argument pieces always equal the final arguments; `string="true"` and scalar values behave as
@@ -32,16 +38,19 @@ before.
 
 ## Evidence
 
-Unit tests (in the patch): `tests/parser/engine/test_deepseek_v41_json_values.py`, 96 cases — object
+Unit tests (in the patch): `tests/parser/engine/test_deepseek_v41_json_values.py`, 125 cases — object
 and array values at chunk sizes 1/3/32, an object value followed by more parameters, nested strings
-coerced to integer/boolean by the schema, and 80 random JSON values (escapes, unicode, emoji, indented
+coerced to integer/boolean by the schema (incl. `"True"`, `" FALSE"`, `" 12 "`, `"+7"`, `"1"`), a
+string-typed nested field that must still stream, duplicate members, a 20,000-backslash run, and 80
+random JSON values (escapes, unicode, emoji, indented
 and compact forms), each with and without a DSML atom token. Every case checks that the joined pieces
 parse to the call's arguments; the streaming cases also check the piece count.
 
 | Run (in `spark-ds41f:1214`, `--noconftest` because the image lacks `tblib`) | Result |
 |---|---|
 | New tests, stock `deepseek_v41.py` | 14 failed (piece counts), 82 passed |
-| New tests, patched | 96 passed |
+| New tests, first version of this PR (`ca8fbf9`) | 14 of the 29 review cases fail |
+| New tests, patched | 125 passed |
 | `tests/parser/engine/test_deepseek_v41.py`, `test_deepseek_v4.py`, `test_parser_engine.py`, `tests/tool_parsers/test_deepseekv4_tool_parser.py`, and `packages/spark_ds41/tests/` parser + tool-parser suites, stock vs patched | identical: 431 passed, 7 failed, 248 errors in both (the failures and errors come from the missing conftest, not from this change) |
 
 Live, tp3-triangle on 1214 (`spark-ds41f:1214` + this patch), one streamed call of about 1,000
