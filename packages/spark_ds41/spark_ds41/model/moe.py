@@ -192,16 +192,24 @@ class DeepseekV4MLP(nn.Module):
         rows = x.reshape(-1, x.shape[-1]).shape[0]
         lora_rows = lora_rt.current_rows(rows)
         gate_up, _ = self.gate_up_proj(x)
+        inter_local = gate_up.shape[-1] // 2
+        if lora.w1 is not None or lora.w3 is not None:
+            gate_up_2d = gate_up.reshape(rows, 2 * inter_local)
+            if lora.w1 is not None:
+                g_slice = gate_up_2d[:, :inter_local].contiguous()
+                apply_bf16_lora_inplace(x, lora.w1[0], lora.w1[1], lora_rows, g_slice)
+                gate_up_2d[:, :inter_local].copy_(g_slice)
+            if lora.w3 is not None:
+                u_slice = gate_up_2d[:, inter_local:].contiguous()
+                apply_bf16_lora_inplace(x, lora.w3[0], lora.w3[1], lora_rows, u_slice)
+                gate_up_2d[:, inter_local:].copy_(u_slice)
         forward_mxfp8 = getattr(self.act_fn, "forward_mxfp8", None)
         needs_reduce = bool(
             getattr(self.down_proj, "reduce_results", False)
             and getattr(self.down_proj, "tp_size", 1) > 1
         )
-        if (
-            lora.w1 is None
-            and lora.w3 is None
-            and forward_mxfp8 is not None
-            and getattr(self.down_proj, "tilelang_mxfp8_input", False)
+        if forward_mxfp8 is not None and getattr(
+            self.down_proj, "tilelang_mxfp8_input", False
         ):
             from spark_ds41.tilelang.linear import provide_mxfp8
 
@@ -237,17 +245,6 @@ class DeepseekV4MLP(nn.Module):
                     )
             return out
 
-        inter_local = gate_up.shape[-1] // 2
-        if lora.w1 is not None or lora.w3 is not None:
-            gate_up_2d = gate_up.reshape(rows, 2 * inter_local)
-            if lora.w1 is not None:
-                g_slice = gate_up_2d[:, :inter_local].contiguous()
-                apply_bf16_lora_inplace(x, lora.w1[0], lora.w1[1], lora_rows, g_slice)
-                gate_up_2d[:, :inter_local].copy_(g_slice)
-            if lora.w3 is not None:
-                u_slice = gate_up_2d[:, inter_local:].contiguous()
-                apply_bf16_lora_inplace(x, lora.w3[0], lora.w3[1], lora_rows, u_slice)
-                gate_up_2d[:, inter_local:].copy_(u_slice)
         act = self.act_fn(gate_up)
         if getattr(self.down_proj, "tilelang_mxfp8_input", False):
             from spark_ds41.tilelang.linear import cast_mxfp8, provide_mxfp8

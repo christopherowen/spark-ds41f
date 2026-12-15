@@ -1094,13 +1094,12 @@ class ShardedLayerLoRA:
                 )
             )
 
-        if self.w1 is not None or self.w3 is not None:
-            for p in (self.w1, self.w3, self.w2):
-                if p is not None:
-                    bf16_shapes.add(
-                        (int(p[0].shape[0]), int(p[0].shape[1]), int(p[1].shape[1]))
-                    )
-        elif self.w2 is not None:
+        for p in (self.w1, self.w3):
+            if p is not None:
+                bf16_shapes.add(
+                    (int(p[0].shape[0]), int(p[0].shape[1]), int(p[1].shape[1]))
+                )
+        if self.w2 is not None:
             shapes = mxfp8_shapes if self.shexp_mxfp8 else bf16_shapes
             a, b = self.w2
             shapes.add((int(a.shape[0]), int(a.shape[1]), int(b.shape[1])))

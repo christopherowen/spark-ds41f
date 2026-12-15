@@ -1952,7 +1952,7 @@ class LoRADoctorTest(unittest.TestCase):
                 "docker", "run", "--rm", "--pull=never", "--network=none",
                 "--entrypoint=/usr/bin/timeout",
                 "--volume", f"{expected_path}:/lora:ro",
-                self.IMAGE,
+                cluster["container"]["image"],
                 "--signal=TERM", "--kill-after=10s", "120s",
                 "python3", "-m", "spark_ds41.model.lora", "/lora",
             ],
