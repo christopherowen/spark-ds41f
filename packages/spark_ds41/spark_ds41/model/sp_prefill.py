@@ -408,16 +408,16 @@ class SPRows:
                 f"SP MXFP8 gather expects {local} rows, got {x_q.rows.shape}"
             )
         rows_q = mxfp8_rows(self.num_tokens)
+        rows = torch.empty(
+            (self.num_tokens, *x_q.rows.shape[1:]),
+            dtype=x_q.rows.dtype,
+            device=x_q.rows.device,
+        )
         (values, scales, *rest), wait = self.gather_many_async(
             x_q.values[:local],
             x_q.scales[:local],
             *extra,
             padded_rows=(rows_q, rows_q),
-        )
-        rows = torch.empty(
-            (self.num_tokens, *x_q.rows.shape[1:]),
-            dtype=x_q.rows.dtype,
-            device=x_q.rows.device,
         )
         return (MXFP8Rows(rows, values, scales), *rest), wait
 

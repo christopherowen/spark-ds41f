@@ -1547,10 +1547,13 @@ def test_sparse_mla_mxfp8_out(idx_width, heads, rows=6):
 
 
 @pytest.mark.parametrize("idx_width", [0, 512])
-def test_sparse_mla_tp8_transposed_and_split_preservation(idx_width, rows=6):
+def test_sparse_mla_tp8_transposed_and_split_preservation(
+    idx_width, monkeypatch, rows=6
+):
     """Default 8-head plans (split_max_rows=None) select the transposed BI=64 route
     with bit-identical extend/decode and exact MXFP8 output, while an explicit
     positive split_max_rows preserves the regular plan and its split kernel."""
+    monkeypatch.setenv("SPARK_DS41F_TP8_MLA_TRANSPOSED", "1")
     case = _mla_case(idx_width, 8, rows)
     # Explicit positive split_max_rows keeps the regular plan with "split" registered.
     if idx_width:

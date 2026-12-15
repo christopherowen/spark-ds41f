@@ -626,12 +626,12 @@ class TileLangWOProjection:
             main = torch.cuda.current_stream(device)
             side = sp_prefill._side_stream(device)
             side.wait_stream(main)
-            ev_p1 = sp_rows.exchange_many_ring4_phased(
-                side, (xq_send, xq_recv), (sf_send, sf_recv)
-            )
-            if ev_p1 is not None:
-                joined = False
-                try:
+            joined = False
+            try:
+                ev_p1 = sp_rows.exchange_many_ring4_phased(
+                    side, (xq_send, xq_recv), (sf_send, sf_recv)
+                )
+                if ev_p1 is not None:
                     _run_a(own_lo, own_hi)
                     self._project_sp_shard(
                         rank, xq_send[rank], sf_send[rank], parts[rank], real, local
@@ -649,24 +649,25 @@ class TileLangWOProjection:
                     self._project_sp_shard(
                         opp, xq_recv[opp], sf_recv[opp], parts[opp], real, local
                     )
-                finally:
-                    if not joined:
-                        main.wait_stream(side)
-            else:
-                with torch.cuda.stream(side):
-                    sp_rows.exchange_many_into((xq_send, xq_recv), (sf_send, sf_recv))
-                try:
+                else:
+                    with torch.cuda.stream(side):
+                        sp_rows.exchange_many_into(
+                            (xq_send, xq_recv), (sf_send, sf_recv)
+                        )
                     _run_a(own_lo, own_hi)
                     self._project_sp_shard(
                         rank, xq_send[rank], sf_send[rank], parts[rank], real, local
                     )
-                finally:
                     main.wait_stream(side)
-                for peer in range(world):
-                    if peer != rank:
-                        self._project_sp_shard(
-                            peer, xq_recv[peer], sf_recv[peer], parts[peer], real, local
-                        )
+                    joined = True
+                    for peer in range(world):
+                        if peer != rank:
+                            self._project_sp_shard(
+                                peer, xq_recv[peer], sf_recv[peer], parts[peer], real, local
+                            )
+            finally:
+                if not joined:
+                    main.wait_stream(side)
         else:
             if cols_r:
                 if rows:
