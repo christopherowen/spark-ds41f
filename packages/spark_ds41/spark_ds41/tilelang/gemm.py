@@ -17,6 +17,8 @@ packed grid; the GEMM loads ``SFB[row // 32]``, the word a per-row broadcast
 would have copied to that row. Activation scales stay one word per row.
 """
 
+import os
+
 import tilelang
 import tilelang.language as T
 import torch
@@ -223,9 +225,12 @@ def _mxfp8_gemm(
     total_N = groups * N
     if tile_contiguous:
         assert total_N % TILE_WEIGHT_N == 0 and K % TILE_WEIGHT_K == 0
-        assert TILE_WEIGHT_N % block_N == 0 and block_K % TILE_WEIGHT_K == 0
+        assert TILE_WEIGHT_N % block_N == 0 and (
+            block_K % TILE_WEIGHT_K == 0 or TILE_WEIGHT_K % block_K == 0
+        )
     k_tiles = K // TILE_WEIGHT_K
     sub_tiles_k = block_K // TILE_WEIGHT_K
+    parts_per_tile_k = TILE_WEIGHT_K // block_K if block_K < TILE_WEIGHT_K else 1
     b_shape = (
         (total_N * k_tiles, TILE_WEIGHT_K) if tile_contiguous else (total_N, K)
     )
@@ -273,6 +278,13 @@ def _mxfp8_gemm(
                     T.copy(A[by * block_M, a_k + ko * block_K], A_shared)
                 if not tile_contiguous:
                     T.copy(B[bx * block_N, ko * block_K], B_shared)
+                elif block_K < TILE_WEIGHT_K:
+                    row0 = (
+                        ((bx * block_N // TILE_WEIGHT_N) * k_tiles + ko // parts_per_tile_k)
+                        * TILE_WEIGHT_N
+                        + (bx * block_N % TILE_WEIGHT_N)
+                    )
+                    T.copy(B[row0, (ko % parts_per_tile_k) * block_K], B_shared)
                 elif sub_tiles_k == 1:
                     row0 = (
                         ((bx * block_N // TILE_WEIGHT_N) * k_tiles + ko) * TILE_WEIGHT_N
@@ -581,9 +593,12 @@ def _mxfp8_gemm_rope_mxfp4_decode(
     block_words = block_scale_words(block_K)
     if tile_contiguous:
         assert N % TILE_WEIGHT_N == 0 and K % TILE_WEIGHT_K == 0
-        assert TILE_WEIGHT_N % block_N == 0 and block_K % TILE_WEIGHT_K == 0
+        assert TILE_WEIGHT_N % block_N == 0 and (
+            block_K % TILE_WEIGHT_K == 0 or TILE_WEIGHT_K % block_K == 0
+        )
     k_tiles = K // TILE_WEIGHT_K
     sub_tiles_k = block_K // TILE_WEIGHT_K
+    parts_per_tile_k = TILE_WEIGHT_K // block_K if block_K < TILE_WEIGHT_K else 1
     b_shape = (N * k_tiles, TILE_WEIGHT_K) if tile_contiguous else (N, K)
     half_n = N // 2
     scale_n = N // SF_BLOCK
@@ -630,6 +645,13 @@ def _mxfp8_gemm_rope_mxfp4_decode(
                     T.copy(A[by * block_M, ko * block_K], A_shared)
                 if not tile_contiguous:
                     T.copy(B[bx * block_N, ko * block_K], B_shared)
+                elif block_K < TILE_WEIGHT_K:
+                    row0 = (
+                        ((bx * block_N // TILE_WEIGHT_N) * k_tiles + ko // parts_per_tile_k)
+                        * TILE_WEIGHT_N
+                        + (bx * block_N % TILE_WEIGHT_N)
+                    )
+                    T.copy(B[row0, (ko % parts_per_tile_k) * block_K], B_shared)
                 elif sub_tiles_k == 1:
                     row0 = (
                         ((bx * block_N // TILE_WEIGHT_N) * k_tiles + ko) * TILE_WEIGHT_N
@@ -3121,6 +3143,24 @@ def fp8_decode_config(
     return config
 
 
+# SM121-tuned block_K=64, 3/4-stage, 256-thread prefill tiles for DS4.1-Flash
+# dense MXFP8 projections. On GB10 (98 KiB dynamic SMEM), block_K=128 is capped
+# at 2 stages (3 stages requires 101 KiB), whereas block_K=64 fits 4 stages
+# (64 KiB) with 8 active warps and bit-identical FP32 K-order accumulation
+# (0 bit diffs vs stock block_K=128, num_stages=2, threads=128).
+PREFILL_FP8_CONFIGS: dict[tuple[int, int], dict] = {
+    (1792, 5120): dict(block_M=128, block_N=128, block_K=64, num_stages=4, threads=256, swizzle_panel=4),
+    (8192, 1280): dict(block_M=128, block_N=128, block_K=64, num_stages=4, threads=256, swizzle_panel=0),
+    (4096, 1280): dict(block_M=128, block_N=128, block_K=64, num_stages=4, threads=256, swizzle_panel=4),
+    (5120, 1024): dict(block_M=128, block_N=128, block_K=64, num_stages=4, threads=256, swizzle_panel=0),
+    (1152, 5120): dict(block_M=128, block_N=128, block_K=64, num_stages=4, threads=256, swizzle_panel=0),
+    (640, 5120): dict(block_M=128, block_N=128, block_K=64, num_stages=4, threads=256, swizzle_panel=0),
+    (5120, 576): dict(block_M=128, block_N=128, block_K=64, num_stages=4, threads=256, swizzle_panel=0),
+    (5120, 320): dict(block_M=128, block_N=128, block_K=64, num_stages=3, threads=256, swizzle_panel=0),
+    (5120, 128): dict(block_M=128, block_N=128, block_K=64, num_stages=3, threads=256, swizzle_panel=0),
+}
+
+
 def fp8_prefill_config(N: int, K: int, groups: int = 1) -> dict:
     """Prefill tile of an (N, K) block-32 FP8 projection.
 
@@ -3129,6 +3169,12 @@ def fp8_prefill_config(N: int, K: int, groups: int = 1) -> dict:
     tiles made a 33 MB projection's 4096-row GEMM three times faster. Smaller
     weights stay in L2 either way and run fastest unswizzled.
     """
+    if (
+        groups == 1
+        and os.environ.get("SPARK_DS41F_PREFILL_FP8_K64", "1") != "0"
+        and (N, K) in PREFILL_FP8_CONFIGS
+    ):
+        return dict(PREFILL_FP8_CONFIGS[(N, K)])
     if torch.cuda.is_available():
         device = torch.cuda.current_device()
         l2_bytes = torch.cuda.get_device_properties(device).L2_cache_size

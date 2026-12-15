@@ -1122,6 +1122,23 @@ def test_sparse_mla(idx_width, heads, rows=6):
         assert torch.equal(out, outs["extend"]), f"{kernel} differs from extend"
 
 
+def test_sparse_mla_tp4_qfrag_edge_rows_match_across_routes(monkeypatch):
+    """TP4 register-Q BI=64 extend and decode match bit for bit on empty rows,
+    SWA-only rows (idx_len=0), indexed-only rows (swa_len=0), and full rows."""
+    monkeypatch.setenv("SPARK_DS41F_TP4_MLA_BI64", "1")
+    case = _mla_case(512, 16, 6)
+    case["swa_len"] = torch.tensor([0, 0, 64, 128, 128, 128], dtype=torch.int32, device=DEVICE)
+    case["idx_len"] = torch.tensor([0, 130, 0, 17, 256, 512], dtype=torch.int32, device=DEVICE)
+    outs = _mla_run(case)
+    ref = _mla_ref(case)
+    torch.testing.assert_close(
+        outs["extend"].float(), ref.float(), rtol=0.13, atol=2e-2
+    )
+    assert torch.equal(outs["extend"][0], torch.zeros_like(outs["extend"][0]))
+    for kernel, out in outs.items():
+        assert torch.equal(out, outs["extend"]), f"{kernel} differs from extend"
+
+
 def _selected(slots, lengths):
     """The slots any row selects within its length."""
     keep = torch.arange(slots.shape[1], device=DEVICE) < lengths[:, None].long()
@@ -1330,20 +1347,53 @@ def test_wo_input_is_the_reference_rotation_and_act_quant(block_heads, threads):
 
 
 def test_sparse_mla_plan_routes_right_sizes_head_block_and_decode_waves(monkeypatch):
-    """16-head ranks (TP3 rank 2 and TP4) use a 16-head, 128-thread block in extend
-    and decode instead of padding to 32 heads / 256 threads, and multi-segment layers
-    keep segment-split decode until unsplit extend fills one wave of SMs."""
+    """16-head indexed layers default to the register-Q BI=64 256-thread kernel
+    (with 2-wave decode cutoff and no split route); SWA-only, explicit split, and
+    SPARK_DS41F_TP4_MLA_BI64=0 preserve the 16-head BI=32 128-thread path."""
     from types import SimpleNamespace
+    from spark_ds41.tilelang.sparse_mla import (
+        sparse_mla_fwd_v41,
+        sparse_mla_fwd_v41_tp4_qfrag,
+    )
 
     monkeypatch.setattr(
         torch.cuda,
         "get_device_properties",
         lambda _device: SimpleNamespace(multi_processor_count=48),
     )
+
+    # Default TP4 register-Q BI=64 route for 16-head indexed layers.
+    monkeypatch.setenv("SPARK_DS41F_TP4_MLA_BI64", "1")
+    r16_q = SparseMlaV41Plan.routes(16, 128, 512, 128, swa_page_size=128, max_rows=2048)
+    assert r16_q.segments == 5
+    assert r16_q.split_max_rows == 0
+    assert r16_q.decode_max_rows == 19
+    assert r16_q.kernels["extend"][0] is sparse_mla_fwd_v41_tp4_qfrag
+    assert r16_q.kernels["extend"][2]["block_H"] == 16
+    assert r16_q.kernels["extend"][2]["block_I"] == 64
+    assert r16_q.kernels["extend"][2]["threads"] == 256
+    assert r16_q.kernels["extend"][2]["segment_chunks"] == 2
+    assert r16_q.kernels["decode"][0] is sparse_mla_fwd_v41_tp4_qfrag
+    assert r16_q.kernels["decode"][2]["threads"] == 256
+    assert "split" not in r16_q.kernels
+
+    # SWA-only (idx_width=0) and explicit split_max_rows keep stock BI=32.
+    swa16 = SparseMlaV41Plan.routes(16, 128, 0, 128, swa_page_size=128, max_rows=2048)
+    assert swa16.kernels["extend"][0] is sparse_mla_fwd_v41
+    assert swa16.kernels["extend"][2]["block_I"] == 32
+    r16_split = SparseMlaV41Plan.routes(
+        16, 128, 512, 128, swa_page_size=128, max_rows=2048, split_max_rows=4
+    )
+    assert r16_split.kernels["extend"][0] is sparse_mla_fwd_v41
+    assert r16_split.split_max_rows == 4
+
+    # Env fallback restores the legacy 16-head, 128-thread, 3-route plan.
+    monkeypatch.setenv("SPARK_DS41F_TP4_MLA_BI64", "0")
     r16 = SparseMlaV41Plan.routes(16, 128, 512, 128, swa_page_size=128, max_rows=2048)
     assert r16.segments == 5
     assert r16.split_max_rows == 9
     assert r16.decode_max_rows == 28
+    assert r16.kernels["extend"][0] is sparse_mla_fwd_v41
     assert r16.kernels["extend"][2]["block_H"] == 16
     assert r16.kernels["extend"][2]["threads"] == 128
     assert r16.kernels["decode"][2]["block_H"] == 16
@@ -1386,6 +1436,23 @@ def test_sparse_mla_short_indexed_segments_match_across_routes(heads, rows=6):
     torch.testing.assert_close(
         outs["extend"].float(), ref.float(), rtol=0.13, atol=2e-2
     )
+    for kernel, out in outs.items():
+        assert torch.equal(out, outs["extend"]), f"{kernel} differs from extend"
+
+
+def test_sparse_mla_tp4_qfrag_edge_rows_match_across_routes(monkeypatch):
+    """TP4 register-Q BI=64 extend and decode match bit for bit on empty rows,
+    SWA-only rows (idx_len=0), indexed-only rows (swa_len=0), and full rows."""
+    monkeypatch.setenv("SPARK_DS41F_TP4_MLA_BI64", "1")
+    case = _mla_case(512, 16, 6)
+    case["swa_len"] = torch.tensor([0, 0, 64, 128, 128, 128], dtype=torch.int32, device=DEVICE)
+    case["idx_len"] = torch.tensor([0, 130, 0, 17, 256, 512], dtype=torch.int32, device=DEVICE)
+    outs = _mla_run(case)
+    ref = _mla_ref(case)
+    torch.testing.assert_close(
+        outs["extend"].float(), ref.float(), rtol=0.13, atol=2e-2
+    )
+    assert torch.equal(outs["extend"][0], torch.zeros_like(outs["extend"][0]))
     for kernel, out in outs.items():
         assert torch.equal(out, outs["extend"]), f"{kernel} differs from extend"
 
