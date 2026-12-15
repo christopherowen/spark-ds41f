@@ -24,6 +24,9 @@ from __future__ import annotations
 
 from collections import deque
 from collections.abc import Collection, Sequence
+import functools
+import json
+from typing import Any
 
 # Maximum consecutive verification steps a single request may sustain 100%
 # full-length copy-draft acceptance (every scheduled copy draft accepted at the
@@ -63,6 +66,139 @@ DEEPSEEK_V41_DSML_ATOM_TOKEN_ID: int = 128825
 DEFAULT_TOOL_MARKER_TOKEN_IDS: frozenset[int] = frozenset(
     {DEEPSEEK_V41_DSML_ATOM_TOKEN_ID}
 )
+
+_DSML_ATOM_TEXT = "｜DSML｜"
+_DSML_STRUCTURAL_TAG_STYLES = frozenset({"deepseek_v4_1_xml"})
+_REQUIRED_TOOL_SCHEMA_TOP_KEYS = frozenset(
+    {"type", "minItems", "maxItems", "items", "$defs"}
+)
+
+
+def _format_contains_dsml_tool(node: Any) -> bool:
+    if isinstance(node, dict):
+        if node.get("style") in _DSML_STRUCTURAL_TAG_STYLES:
+            return True
+        for key in ("value", "begin", "end"):
+            val = node.get(key)
+            if isinstance(val, str) and _DSML_ATOM_TEXT in val:
+                return True
+        for val in node.values():
+            if isinstance(val, (dict, list)) and _format_contains_dsml_tool(val):
+                return True
+        return False
+    if isinstance(node, list):
+        return any(_format_contains_dsml_tool(item) for item in node)
+    return False
+
+
+def _is_tool_structural_tag_dict(obj: Any) -> bool:
+    if not isinstance(obj, dict) or obj.get("type") != "structural_tag":
+        return False
+    fmt = obj.get("format")
+    if not isinstance(fmt, dict):
+        return False
+    fmt_type = fmt.get("type")
+    # ``OrFormat`` combines a tool-call branch with an ordinary structured
+    # response branch (tool_choice="auto" + response_format); do not treat it
+    # as unconditionally generating tool arguments (the DSML atom token still
+    # activates the detector if the model actually enters a tool block).
+    if fmt_type == "or":
+        return False
+    if fmt_type not in ("sequence", "tags_with_separator", "triggered_tags", "tag"):
+        return False
+    return _format_contains_dsml_tool(fmt)
+
+
+@functools.lru_cache(maxsize=256)
+def _is_tool_structural_tag_json(raw: str) -> bool:
+    try:
+        obj = json.loads(raw)
+    except (ValueError, TypeError):
+        return False
+    return _is_tool_structural_tag_dict(obj)
+
+
+def _is_required_tool_json_schema_dict(schema: Any) -> bool:
+    """Match vLLM's ``get_json_schema_from_tools("required", ...)`` envelope."""
+    if not isinstance(schema, dict):
+        return False
+    if not set(schema.keys()).issubset(_REQUIRED_TOOL_SCHEMA_TOP_KEYS):
+        return False
+    if schema.get("type") != "array" or schema.get("minItems") != 1:
+        return False
+    items = schema.get("items")
+    if (
+        not isinstance(items, dict)
+        or set(items.keys()) != {"type", "anyOf"}
+        or items.get("type") != "object"
+    ):
+        return False
+    branches = items.get("anyOf")
+    if not isinstance(branches, list) or not branches:
+        return False
+    for branch in branches:
+        if not isinstance(branch, dict):
+            return False
+        if branch.get("required") != ["name", "parameters"]:
+            return False
+        props = branch.get("properties")
+        if not isinstance(props, dict) or set(props.keys()) != {"name", "parameters"}:
+            return False
+        name_schema = props["name"]
+        if not isinstance(name_schema, dict) or name_schema.get("type") != "string":
+            return False
+        enum_vals = name_schema.get("enum")
+        if (
+            not isinstance(enum_vals, list)
+            or len(enum_vals) != 1
+            or not isinstance(enum_vals[0], str)
+        ):
+            return False
+    return True
+
+
+@functools.lru_cache(maxsize=256)
+def _is_required_tool_json_schema_json(raw: str) -> bool:
+    try:
+        obj = json.loads(raw)
+    except (ValueError, TypeError):
+        return False
+    return _is_required_tool_json_schema_dict(obj)
+
+
+def is_structured_tool_output_params(params: Any) -> bool:
+    """Return True only when ``StructuredOutputsParams`` constrains a tool call.
+
+    Ordinary ``response_format`` JSON schemas, ``json_object``, ``regex``,
+    ``choice``, ``grammar``, and ``OrFormat`` auto-tool+schema tags return
+    ``False`` so non-tool structured responses never trip the tool-argument
+    repetition detector.
+    """
+    if params is None:
+        return False
+    structural_tag = getattr(params, "structural_tag", None)
+    if structural_tag is not None:
+        if isinstance(structural_tag, str):
+            return _is_tool_structural_tag_json(structural_tag)
+        return _is_tool_structural_tag_dict(structural_tag)
+    json_schema = getattr(params, "json", None)
+    if json_schema is not None:
+        if isinstance(json_schema, str):
+            return _is_required_tool_json_schema_json(json_schema)
+        return _is_required_tool_json_schema_dict(json_schema)
+    return False
+
+
+def is_structured_tool_output_request(request: Any) -> bool:
+    """Return True only while ``request`` is constrained to tool-call output."""
+    if not getattr(request, "use_structured_output", False):
+        return False
+    structured_req = getattr(request, "structured_output_request", None)
+    if structured_req is None:
+        return False
+    if getattr(structured_req, "reasoning_ended", None) is False:
+        return False
+    return is_structured_tool_output_params(getattr(structured_req, "params", None))
 
 
 class _RequestRunawayState:

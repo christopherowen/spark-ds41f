@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import json
 from types import SimpleNamespace
 
 import pytest
@@ -16,10 +17,13 @@ from spark_ds41.scheduler.runaway_guard import (
     RUNAWAY_TOOL_NGRAM_SIZE,
     RUNAWAY_TOOL_NGRAM_WINDOW_TOKENS,
     RunawayGuard,
+    is_structured_tool_output_request,
 )
+from vllm.sampling_params import StructuredOutputsParams
 from vllm.v1.core.sched.scheduler import Scheduler
 from vllm.v1.engine import FinishReason
 from vllm.v1.request import RequestStatus
+from vllm.v1.structured_output.request import StructuredOutputRequest
 
 pytestmark = pytest.mark.cpu_test
 
@@ -32,12 +36,16 @@ class _FakeRequest:
         request_id: str,
         *,
         use_structured_output: bool = False,
+        structured_output_request: StructuredOutputRequest | None = None,
         num_stale_output_tokens: int = 0,
     ) -> None:
         self.request_id = request_id
         self.status = RequestStatus.RUNNING
         self.output_token_ids: list[int] = []
-        self.use_structured_output = use_structured_output
+        self.structured_output_request = structured_output_request
+        self.use_structured_output = (
+            use_structured_output or structured_output_request is not None
+        )
         self.num_stale_output_tokens = num_stale_output_tokens
 
     @property
@@ -316,31 +324,293 @@ def test_scheduler_mixin_terminates_copy_lock_in_with_length_and_spares_peer():
     assert "healthy" not in sched.freed
 
 
-def test_scheduler_mixin_terminates_structured_tool_ngram_loop_with_length():
-    sched = _HarnessScheduler(copy_drafts=False)
-    req = _FakeRequest("tool-loop", use_structured_output=True)
-    sched.requests["tool-loop"] = req
+def _dsml_tool_structural_tag() -> str:
+    return json.dumps(
+        {
+            "type": "structural_tag",
+            "format": {
+                "type": "sequence",
+                "elements": [
+                    {"type": "const_string", "value": "\n\n<｜DSML｜ calls>\n"},
+                    {
+                        "type": "tag",
+                        "begin": '<｜DSML｜ invoke name="write">\n',
+                        "content": {
+                            "type": "json_schema",
+                            "json_schema": True,
+                            "style": "deepseek_v4_1_xml",
+                        },
+                        "end": "</｜DSML｜ invoke>\n",
+                    },
+                    {"type": "const_string", "value": "</｜DSML｜ calls>"},
+                ],
+            },
+        }
+    )
 
-    pattern = list(range(400, 400 + RUNAWAY_TOOL_NGRAM_SIZE))
+
+def _required_tool_json_schema() -> dict:
+    return {
+        "type": "array",
+        "minItems": 1,
+        "items": {
+            "type": "object",
+            "anyOf": [
+                {
+                    "properties": {
+                        "name": {"type": "string", "enum": ["write"]},
+                        "parameters": {
+                            "type": "object",
+                            "properties": {"content": {"type": "string"}},
+                            "required": ["content"],
+                        },
+                    },
+                    "required": ["name", "parameters"],
+                }
+            ],
+        },
+    }
+
+
+def _run_repeated_pattern(
+    sched: _HarnessScheduler,
+    req: _FakeRequest,
+    pattern: list[int],
+    repeats: int,
+) -> FinishReason | None:
     finish_reason = None
-    for _ in range(RUNAWAY_TOOL_NGRAM_MAX_REPEATS + 2):
+    for _ in range(repeats):
         sched_out = SimpleNamespace(
-            num_scheduled_tokens={"tool-loop": len(pattern)},
+            num_scheduled_tokens={req.request_id: len(pattern)},
             scheduled_spec_decode_tokens={},
             sink_draft_zero_req_ids=set(),
         )
         runner_out = SimpleNamespace(
-            req_ids=["tool-loop"],
+            req_ids=[req.request_id],
             sampled_token_ids=[list(pattern)],
             sink_events=None,
         )
-        finish_reason = sched.update_from_output(sched_out, runner_out)["tool-loop"]
+        finish_reason = sched.update_from_output(sched_out, runner_out)[req.request_id]
         if finish_reason is not None:
             break
+    return finish_reason
 
+
+def test_scheduler_mixin_terminates_structured_tool_ngram_loop_with_length():
+    # Forced/named DSML tool calling (structural_tag) trips the tool-argument
+    # n-gram guard even without a genuine DSML atom token.
+    sched = _HarnessScheduler(copy_drafts=False)
+    so_req = StructuredOutputRequest(
+        params=StructuredOutputsParams(structural_tag=_dsml_tool_structural_tag()),
+        reasoning_ended=True,
+    )
+    req = _FakeRequest("tool-loop", structured_output_request=so_req)
+    sched.requests["tool-loop"] = req
+
+    pattern = list(range(400, 400 + RUNAWAY_TOOL_NGRAM_SIZE))
+    finish_reason = _run_repeated_pattern(
+        sched, req, pattern, RUNAWAY_TOOL_NGRAM_MAX_REPEATS + 2
+    )
     assert finish_reason == FinishReason.LENGTH
     assert req.status == RequestStatus.FINISHED_LENGTH_CAPPED
     assert "tool-loop" in sched.freed
+
+
+def test_scheduler_mixin_terminates_required_tool_json_schema_loop():
+    # tool_choice="required" with VLLM_ENFORCE_STRICT_TOOL_CALLING=0 uses the
+    # vLLM tool-call array schema envelope and still trips the guard.
+    sched = _HarnessScheduler(copy_drafts=False)
+    so_req = StructuredOutputRequest(
+        params=StructuredOutputsParams(json=_required_tool_json_schema()),
+        reasoning_ended=True,
+    )
+    req = _FakeRequest("req-tool-json", structured_output_request=so_req)
+    sched.requests["req-tool-json"] = req
+
+    pattern = list(range(450, 450 + RUNAWAY_TOOL_NGRAM_SIZE))
+    finish_reason = _run_repeated_pattern(
+        sched, req, pattern, RUNAWAY_TOOL_NGRAM_MAX_REPEATS + 2
+    )
+    assert finish_reason == FinishReason.LENGTH
+    assert req.status == RequestStatus.FINISHED_LENGTH_CAPPED
+    assert "req-tool-json" in sched.freed
+
+
+@pytest.mark.parametrize(
+    "label,params",
+    [
+        (
+            "response_format_json_schema",
+            StructuredOutputsParams(
+                json={
+                    "type": "object",
+                    "properties": {
+                        "rows": {
+                            "type": "array",
+                            "items": {
+                                "type": "object",
+                                "properties": {"label": {"type": "string"}},
+                                "required": ["label"],
+                            },
+                        }
+                    },
+                    "required": ["rows"],
+                }
+            ),
+        ),
+        ("response_format_json_object", StructuredOutputsParams(json_object=True)),
+        ("regex_structured_output", StructuredOutputsParams(regex=r"[a-z0-9, ]+")),
+        (
+            "auto_tool_or_response_format",
+            StructuredOutputsParams(
+                structural_tag=json.dumps(
+                    {
+                        "type": "structural_tag",
+                        "format": {
+                            "type": "or",
+                            "elements": [
+                                json.loads(_dsml_tool_structural_tag())["format"],
+                                {"type": "json_schema", "json_schema": {"type": "object"}},
+                            ],
+                        },
+                    }
+                )
+            ),
+        ),
+    ],
+)
+def test_non_tool_structured_output_does_not_trip_tool_ngram_detector(label, params):
+    # Ordinary response_format JSON schemas, json_object, regex, and OrFormat
+    # (tool_choice="auto" + response_format) must NOT trip the tool-argument
+    # n-gram detector when generating repetitive non-tool structured output.
+    sched = _HarnessScheduler(copy_drafts=False)
+    so_req = StructuredOutputRequest(params=params, reasoning_ended=True)
+    req = _FakeRequest(f"non-tool-{label}", structured_output_request=so_req)
+    assert not is_structured_tool_output_request(req)
+    sched.requests[req.request_id] = req
+
+    pattern = list(range(600, 600 + RUNAWAY_TOOL_NGRAM_SIZE))
+    finish_reason = _run_repeated_pattern(
+        sched, req, pattern, RUNAWAY_TOOL_NGRAM_MAX_REPEATS + 10
+    )
+    assert finish_reason is None
+    assert req.status == RequestStatus.RUNNING
+    assert req.request_id not in sched.freed
+
+
+def test_structured_tool_request_in_reasoning_phase_does_not_trip_until_reasoning_ends():
+    # While reasoning_ended is False, a constrained tool-call request is still
+    # inside <think> prose and must not trip the tool-argument n-gram guard.
+    sched = _HarnessScheduler(copy_drafts=False)
+    so_req = StructuredOutputRequest(
+        params=StructuredOutputsParams(structural_tag=_dsml_tool_structural_tag()),
+        reasoning_ended=False,
+    )
+    req = _FakeRequest("thinking-tool", structured_output_request=so_req)
+    sched.requests["thinking-tool"] = req
+
+    pattern = list(range(700, 700 + RUNAWAY_TOOL_NGRAM_SIZE))
+    assert (
+        _run_repeated_pattern(sched, req, pattern, RUNAWAY_TOOL_NGRAM_MAX_REPEATS + 5)
+        is None
+    )
+    assert req.status == RequestStatus.RUNNING
+
+    # Once reasoning finishes, tool-argument repetition is guarded.
+    so_req.reasoning_ended = True
+    finish_reason = _run_repeated_pattern(
+        sched, req, pattern, RUNAWAY_TOOL_NGRAM_MAX_REPEATS + 2
+    )
+    assert finish_reason == FinishReason.LENGTH
+    assert req.status == RequestStatus.FINISHED_LENGTH_CAPPED
+
+
+def test_auto_tool_or_response_format_still_trips_after_dsml_marker():
+    # In tool_choice="auto" + response_format (OrFormat), plain JSON output
+    # does not trip the guard, while an actual DSML tool call (signaled by
+    # DEEPSEEK_V41_DSML_ATOM_TOKEN_ID) still activates n-gram loop detection.
+    sched = _HarnessScheduler(copy_drafts=False)
+    or_tag = json.dumps(
+        {
+            "type": "structural_tag",
+            "format": {
+                "type": "or",
+                "elements": [
+                    json.loads(_dsml_tool_structural_tag())["format"],
+                    {"type": "json_schema", "json_schema": {"type": "object"}},
+                ],
+            },
+        }
+    )
+    so_req = StructuredOutputRequest(
+        params=StructuredOutputsParams(structural_tag=or_tag),
+        reasoning_ended=True,
+    )
+    req = _FakeRequest("auto-or-dsml", structured_output_request=so_req)
+    assert not is_structured_tool_output_request(req)
+    sched.requests[req.request_id] = req
+
+    pattern = list(range(650, 650 + RUNAWAY_TOOL_NGRAM_SIZE))
+    # First emit DSML atom to enter a tool block, then loop.
+    assert (
+        _run_repeated_pattern(sched, req, [DEEPSEEK_V41_DSML_ATOM_TOKEN_ID], 1) is None
+    )
+    finish_reason = _run_repeated_pattern(
+        sched, req, pattern, RUNAWAY_TOOL_NGRAM_MAX_REPEATS + 2
+    )
+    assert finish_reason == FinishReason.LENGTH
+    assert req.status == RequestStatus.FINISHED_LENGTH_CAPPED
+
+
+def test_real_vllm_tool_call_constraints_classify_as_structured_tool_output():
+    from vllm.entrypoints.openai.chat_completion.protocol import (
+        ChatCompletionNamedFunction,
+        ChatCompletionNamedToolChoiceParam,
+        ChatCompletionToolsParam,
+        FunctionDefinition,
+    )
+    from vllm.tool_parsers.structural_tag_registry import get_model_structural_tag
+    from vllm.tool_parsers.utils import get_json_schema_from_tools
+
+    tools = [
+        ChatCompletionToolsParam(
+            type="function",
+            function=FunctionDefinition(
+                name="calc",
+                parameters={
+                    "type": "object",
+                    "properties": {"value": {"type": "integer"}},
+                    "required": ["value"],
+                },
+            ),
+        )
+    ]
+    named = ChatCompletionNamedToolChoiceParam(
+        type="function", function=ChatCompletionNamedFunction(name="calc")
+    )
+    for tc in ("required", named):
+        st = get_model_structural_tag("deepseek_v4_1", tools, tc, reasoning=False)
+        assert st is not None
+        req = _FakeRequest(
+            f"vllm-st-{tc}",
+            structured_output_request=StructuredOutputRequest(
+                params=StructuredOutputsParams(
+                    structural_tag=json.dumps(st.model_dump())
+                ),
+                reasoning_ended=True,
+            ),
+        )
+        assert is_structured_tool_output_request(req)
+
+    req_schema = get_json_schema_from_tools("required", tools)
+    req_json = _FakeRequest(
+        "vllm-req-json",
+        structured_output_request=StructuredOutputRequest(
+            params=StructuredOutputsParams(json=req_schema),
+            reasoning_ended=True,
+        ),
+    )
+    assert is_structured_tool_output_request(req_json)
 
 
 def test_stale_outputs_after_preemption_do_not_trip_runaway_guard():

@@ -554,12 +554,14 @@ class SparkSchedulerMixin:
         guard = getattr(self, "_runaway_guard", None)
         if guard is None:
             return False
+        from spark_ds41.scheduler.runaway_guard import (
+            is_structured_tool_output_request,
+        )
+
         reason = guard.observe_output_tokens(
             request.request_id,
             new_token_ids,
-            in_structured_tool_output=bool(
-                getattr(request, "use_structured_output", False)
-            ),
+            in_structured_tool_output=is_structured_tool_output_request(request),
         )
         if reason is None:
             return False
