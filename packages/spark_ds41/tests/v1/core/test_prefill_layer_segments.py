@@ -87,6 +87,7 @@ def _make_scheduler(
         num_blocks=num_blocks,
         block_size=block_size,
         enable_prefix_caching=enable_prefix_caching,
+        async_scheduling=async_scheduling,
         skip_tokenizer_init=True,
     )
     scheduler.sink_rejection = False
@@ -526,7 +527,12 @@ def test_engine_core_step_with_batch_queue_skips_sampling_for_non_final_segments
             )
             self.last_output = scheduler_output
             fut: Future = Future()
-            fut.set_result(None)
+            if scheduler_output.total_num_scheduled_tokens == 0:
+                from vllm.v1.outputs import EMPTY_MODEL_RUNNER_OUTPUT
+
+                fut.set_result(EMPTY_MODEL_RUNNER_OUTPUT)
+            else:
+                fut.set_result(None)
             return fut
 
         def sample_tokens(self, grammar_output, non_block=False):
