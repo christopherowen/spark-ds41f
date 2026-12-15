@@ -26,6 +26,10 @@ A client that renders streamed tool arguments shows nothing until then.
 - **Duplicate members:** while object and array values stream, a duplicate member in such a value
   keeps its first value (`json.loads(..., object_pairs_hook=...)` in the final conversion). Plain
   JSON keeps the last one; here a later duplicate would replace text the client already received.
+  Partial parsing follows the same policy: once an object repeats a complete key, the value stops
+  streaming (the text already sent agrees with the first member).
+- The last string streams only when the converter produced a JSON string there before coercion; a
+  number under a `string` schema is coerced to text whose digits can still change.
 - The open-value extenders return a forcing extender for such a value: a re-conversion runs on a JSON
   delimiter, `<`, `>`, or after 32 characters, which bounds the cost of re-parsing long arguments.
 - Before parsing, a trailing partial DSML tag, an incomplete `\u` escape and a lone high surrogate
@@ -38,10 +42,10 @@ before.
 
 ## Evidence
 
-Unit tests (in the patch): `tests/parser/engine/test_deepseek_v41_json_values.py`, 125 cases — object
+Unit tests (in the patch): `tests/parser/engine/test_deepseek_v41_json_values.py`, 154 cases — object
 and array values at chunk sizes 1/3/32, an object value followed by more parameters, nested strings
 coerced to integer/boolean by the schema (incl. `"True"`, `" FALSE"`, `" 12 "`, `"+7"`, `"1"`), a
-string-typed nested field that must still stream, duplicate members, a 20,000-backslash run, and 80
+string-typed nested field that must still stream, prefix-related duplicate members (`"he"` then `"hello"`, nested and in arrays), a long number under a string schema, a 20,000-backslash run, and 80
 random JSON values (escapes, unicode, emoji, indented
 and compact forms), each with and without a DSML atom token. Every case checks that the joined pieces
 parse to the call's arguments; the streaming cases also check the piece count.
@@ -49,8 +53,9 @@ parse to the call's arguments; the streaming cases also check the piece count.
 | Run (in `spark-ds41f:1214`, `--noconftest` because the image lacks `tblib`) | Result |
 |---|---|
 | New tests, stock `deepseek_v41.py` | 14 failed (piece counts), 82 passed |
-| New tests, first version of this PR (`ca8fbf9`) | 14 of the 29 review cases fail |
-| New tests, patched | 125 passed |
+| New tests, first version of this PR (`ca8fbf9`) | 14 of the 29 first-round review cases fail |
+| New tests, second version (round-1 fixes) | 18 of the 29 second-round review cases fail |
+| New tests, patched | 154 passed |
 | `tests/parser/engine/test_deepseek_v41.py`, `test_deepseek_v4.py`, `test_parser_engine.py`, `tests/tool_parsers/test_deepseekv4_tool_parser.py`, and `packages/spark_ds41/tests/` parser + tool-parser suites, stock vs patched | identical: 431 passed, 7 failed, 248 errors in both (the failures and errors come from the missing conftest, not from this change) |
 
 Live, tp3-triangle on 1214 (`spark-ds41f:1214` + this patch), one streamed call of about 1,000
