@@ -57,10 +57,39 @@ class SparkSchedulerMixin:
                 self._quarantine_corrupted_sink_outputs(
                     scheduler_output, model_runner_output
                 )
+                self._observe_runaway_copy_drafts(
+                    scheduler_output, model_runner_output
+                )
                 return orig_update(self, scheduler_output, model_runner_output)
 
             _wrapped_update_from_output._spark_corrupt_wrapped = True  # type: ignore[attr-defined]
             cls.update_from_output = _wrapped_update_from_output  # type: ignore[assignment]
+
+        orig_update_req = cls.__dict__.get("_update_request_with_output")
+        if callable(orig_update_req) and not getattr(
+            orig_update_req, "_spark_runaway_wrapped", False
+        ):
+
+            def _wrapped_update_request_with_output(
+                self,
+                request: "Request",
+                new_token_ids: list[int],
+                is_stale: bool = False,
+                count_placeholders: bool = True,
+            ) -> tuple[list[int], bool]:
+                new_token_ids, stopped = orig_update_req(
+                    self,
+                    request,
+                    new_token_ids,
+                    is_stale=is_stale,
+                    count_placeholders=count_placeholders,
+                )
+                if not stopped and not is_stale:
+                    stopped = self._check_runaway_guard(request, new_token_ids)
+                return new_token_ids, stopped
+
+            _wrapped_update_request_with_output._spark_runaway_wrapped = True  # type: ignore[attr-defined]
+            cls._update_request_with_output = _wrapped_update_request_with_output  # type: ignore[assignment]
 
     _DEEP_CONTEXT_THRESHOLD_TOKENS: int = 262144
     _ULTRA_DEEP_CONTEXT_THRESHOLD_TOKENS: int = 524288
@@ -118,6 +147,9 @@ class SparkSchedulerMixin:
         self._last_prefill_output_id: int | None = None
         self._prefill_stall_accum_s: float = 0.0
         self._prefill_decode_interleave_remaining: int = 0
+        from spark_ds41.scheduler.runaway_guard import RunawayGuard
+
+        self._runaway_guard = RunawayGuard()
 
     @property
     def late_admission_on_continuing_prefill(self) -> bool:
@@ -450,6 +482,103 @@ class SparkSchedulerMixin:
             self._prefill_yield_since.pop(request_id, None)
         if hasattr(self, "_first_decode_due"):
             self._first_decode_due.discard(request_id)
+        if hasattr(self, "_runaway_guard"):
+            self._runaway_guard.forget(request_id)
+
+    def _observe_runaway_copy_drafts(
+        self,
+        scheduler_output: "SchedulerOutput",
+        model_runner_output: Any,
+    ) -> None:
+        """Track consecutive full-length copy-draft acceptance per request."""
+        guard = getattr(self, "_runaway_guard", None)
+        if guard is None or not getattr(self, "copy_drafts", False):
+            return
+        full_copy_width = int(getattr(self, "num_verification_tokens", 0) or 0)
+        num_spec_tokens = int(getattr(self, "num_spec_tokens", 0) or 0)
+        if full_copy_width <= num_spec_tokens:
+            return
+
+        req_ids = getattr(model_runner_output, "req_ids", None) or ()
+        sampled_token_ids = getattr(model_runner_output, "sampled_token_ids", None)
+        if not req_ids or not sampled_token_ids:
+            return
+        req_indices = {req_id: idx for idx, req_id in enumerate(req_ids)}
+        scheduled_spec = (
+            getattr(scheduler_output, "scheduled_spec_decode_tokens", None) or {}
+        )
+        sink_rejection = bool(getattr(self, "sink_rejection", False))
+        sink_draft_zero_ids = (
+            getattr(scheduler_output, "sink_draft_zero_req_ids", None) or ()
+        )
+        num_sampled = int(getattr(self, "num_sampled_tokens_per_step", 1))
+
+        for req_id in scheduler_output.num_scheduled_tokens:
+            request = self.requests.get(req_id)
+            if request is None or request.is_finished():
+                continue
+            if getattr(request, "num_stale_output_tokens", 0) > 0:
+                continue
+            req_idx = req_indices.get(req_id)
+            if req_idx is None or req_idx >= len(sampled_token_ids):
+                continue
+            generated = sampled_token_ids[req_idx]
+            if not generated:
+                continue
+            spec_tokens = scheduled_spec.get(req_id)
+            if not spec_tokens:
+                guard.observe_copy_draft_step(
+                    req_id,
+                    num_drafter_tokens=0,
+                    num_accepted_tokens=0,
+                    full_copy_width=full_copy_width,
+                )
+                continue
+            draft_zero = sink_rejection and req_id in sink_draft_zero_ids
+            num_drafter_tokens = len(spec_tokens) - int(draft_zero)
+            num_committed_spec = max(len(generated) - num_sampled, 0)
+            num_accepted = max(num_committed_spec - int(draft_zero), 0)
+            guard.observe_copy_draft_step(
+                req_id,
+                num_drafter_tokens=num_drafter_tokens,
+                num_accepted_tokens=num_accepted,
+                full_copy_width=full_copy_width,
+            )
+
+    def _check_runaway_guard(
+        self,
+        request: "Request",
+        new_token_ids: list[int],
+    ) -> bool:
+        """Terminate a looping request with ``finish_reason="length"``."""
+        guard = getattr(self, "_runaway_guard", None)
+        if guard is None:
+            return False
+        reason = guard.observe_output_tokens(
+            request.request_id,
+            new_token_ids,
+            in_structured_tool_output=bool(
+                getattr(request, "use_structured_output", False)
+            ),
+        )
+        if reason is None:
+            return False
+
+        from vllm.v1.core.sched import scheduler as _sched_mod
+        from vllm.v1.request import RequestStatus
+
+        streak = guard.copy_streak(request.request_id)
+        _sched_mod.logger.warning(
+            "Runaway guard: terminating request %s with finish_reason=length "
+            "(reason=%s, output_tokens=%d, copy_draft_streak=%d)",
+            request.request_id,
+            reason,
+            getattr(request, "num_output_tokens", len(new_token_ids)),
+            streak,
+        )
+        request.status = RequestStatus.FINISHED_LENGTH_CAPPED
+        guard.forget(request.request_id)
+        return True
 
     def _spark_compute_copy_rows_left(self) -> int:
         if not getattr(self, "copy_drafts", False):
