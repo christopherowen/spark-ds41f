@@ -21,7 +21,7 @@ the Python side is.
 import math
 import os
 import sys
-from contextlib import suppress
+from contextlib import contextmanager, suppress
 
 import numpy as np
 import torch
@@ -333,6 +333,25 @@ class EngramDiskRows:
         self.raise_if_failed()
         arr = np.ascontiguousarray(ids, dtype=np.int64).reshape(-1)
         self.native.prefetch(self._reader, arr, 60.0)
+
+    def pause_timeout(self) -> None:
+        """Suspend the reader's GPU-wait liveness clock (nestable)."""
+        if self._reader is not None:
+            self.native.pause_timeout(self._reader)
+
+    def resume_timeout(self) -> None:
+        """Resume the reader's GPU-wait liveness clock after ``pause_timeout``."""
+        if self._reader is not None:
+            self.native.resume_timeout(self._reader)
+
+    @contextmanager
+    def suspend_timeout(self):
+        """Do not count elapsed time inside this block against ``ids_timeout_s``."""
+        self.pause_timeout()
+        try:
+            yield
+        finally:
+            self.resume_timeout()
 
     def gather(self, out: torch.Tensor, ids: torch.Tensor, num_tokens: torch.Tensor) -> None:
         """Wait for the staged step's rows and dequantize the first ``num_tokens``

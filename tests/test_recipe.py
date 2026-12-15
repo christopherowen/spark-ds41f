@@ -152,7 +152,8 @@ class RecipeTest(unittest.TestCase):
 
     def test_the_recipe_keeps_no_old_live_name(self):
         """No old name is left."""
-        text = json.dumps(self.recipe)
+        # Exempt only the exact pinned upstream GLP filename; keep the dsv41- ban everywhere else.
+        text = json.dumps(self.recipe).replace("glp.dsv41-flash-1214-GLP-40-L1-39.gguf", "")
         for old in ("spark3", "SPARK3_", "kkref", "karmic", "dsv41-", "vllm-r5o", "PYTHONPATH"):
             self.assertNotIn(old, text)
         self.assertEqual(self.recipe["container"]["name"], "spark-ds41f")
@@ -1068,6 +1069,41 @@ class TypedFeaturesRecipeTest(unittest.TestCase):
         )
         self.assertNotIn("--additional-config", stripped_all["serve_args"])
 
+    def test_sp_prefill_moe_slice_tokens_renders_and_clears(self):
+        c82 = load(self.CANDIDATE_82)
+        with_sp = json.loads(json.dumps(c82))
+        with_sp["shapes"]["tp4-ring"]["sp_prefill"] = {"moe_slice_tokens": 32768}
+
+        tp4 = recipe.resolve(with_sp, "tp4-ring")
+        self.assertEqual(self._additional(tp4)["sp_prefill"], {"moe_slice_tokens": 32768})
+
+        # Shapes extending tp4-ring inherit sp_prefill unless cleared with null.
+        tp4_sw = recipe.resolve(with_sp, "tp4-switched")
+        self.assertEqual(self._additional(tp4_sw)["sp_prefill"], {"moe_slice_tokens": 32768})
+
+        with_sp["shapes"]["tp4-switched"]["sp_prefill"] = None
+        tp4_sw_cleared = recipe.resolve(with_sp, "tp4-switched")
+        self.assertNotIn("sp_prefill", self._additional(tp4_sw_cleared))
+
+        # Overlay can override or clear sp_prefill.
+        overridden = recipe.overlay(
+            {"extends": {}, "set": {"sp_prefill": {"moe_slice_tokens": 8192}}},
+            tp4,
+        )
+        self.assertEqual(self._additional(overridden)["sp_prefill"], {"moe_slice_tokens": 8192})
+
+        cleared_key = recipe.overlay(
+            {"extends": {}, "set": {"sp_prefill": {"moe_slice_tokens": None}}},
+            tp4,
+        )
+        self.assertNotIn("sp_prefill", self._additional(cleared_key))
+
+        cleared_block = recipe.overlay(
+            {"extends": {}, "set": {"sp_prefill": None}},
+            tp4,
+        )
+        self.assertNotIn("sp_prefill", self._additional(cleared_block))
+
     def test_typed_feature_validation_and_legacy_env_conflicts(self):
         base = recipe.resolve(load(self.CANDIDATE_82), "tp4-ring")
         invalid_overlays = (
@@ -1111,6 +1147,13 @@ class TypedFeaturesRecipeTest(unittest.TestCase):
             {"sink": {"max_retries": -1}},
             {"sink": {"max_retries": False}},
             {"sink": {"enabled": False, "rejection": True}},
+            {"sp_prefill": "bad"},
+            {"sp_prefill": True},
+            {"sp_prefill": {"unknown": 1}},
+            {"sp_prefill": {"moe_slice_tokens": 0}},
+            {"sp_prefill": {"moe_slice_tokens": -1}},
+            {"sp_prefill": {"moe_slice_tokens": True}},
+            {"sp_prefill": {"moe_slice_tokens": 4096.5}},
             {"host": {"display_carveout_weights": "0"}},
             {"host": {"roce_aux_efficiency_cores": 1}},
             {"speculative": {"dead_rows_tau": -0.1}},
@@ -1214,6 +1257,211 @@ class TypedFeaturesRecipeTest(unittest.TestCase):
             SystemExit, "typed feature config conflicts with legacy environment variables: VLLM_SINK_REJECTION"
         ):
             recipe.resolve(bad_recipe, "tp4-ring")
+
+
+class LoRARecipeTest(unittest.TestCase):
+    """Declarative ``lora`` block renders served name, env vars and /lora mount cleanly."""
+
+    CANDIDATE_84 = "experiments/2026-10-26-spark-ds41f-candidate/candidate-84/cluster.json"
+    REV = "a" * 40
+    LOCAL_LORA = {
+        "served_model_name": "deepseek-v4.1-flash-lora",
+        "path": "{home}/adapters/clean-v1",
+        "generation_defaults": {"temperature": 0.6, "top_p": 0.95},
+    }
+    HF_LORA = {
+        "served_model_name": "deepseek-v4.1-flash-hf-lora",
+        "repo": "example-org/ds41-clean-lora",
+        "revision": REV,
+    }
+
+    def test_candidate_84_glp_renders_across_all_16_shapes(self):
+        c84 = load(self.CANDIDATE_84)
+        self.assertEqual(len(c84["shapes"]), 16)
+        self.assertNotIn("lora", c84)
+        for shape in c84["shapes"]:
+            with self.subTest(shape=shape):
+                resolved = recipe.resolve(c84, shape)
+                args = resolved["serve_args"]
+                at = args.index("--served-model-name")
+                self.assertEqual(
+                    args[at + 1 : at + 4],
+                    ["deepseek-v4.1-flash", "deepseek-v4.1-flash-weightless", "--host"],
+                )
+                self.assertEqual(resolved["environment"]["WEIGHTLESS_STEER_PATH"], "/glp/vector.gguf")
+                self.assertEqual(resolved["environment"]["WEIGHTLESS_STEER_MODEL"], "deepseek-v4.1-flash-weightless")
+                self.assertEqual(resolved["environment"]["WEIGHTLESS_STEER_ALPHA"], "1.0")
+                self.assertEqual(
+                    resolved["environment"]["WEIGHTLESS_STEER_GENERATION_DEFAULTS"],
+                    '{"temperature":0.3,"top_p":0.95}',
+                )
+                self.assertIn(
+                    [
+                        "{home}/.cache/huggingface/hub/"
+                        "models--msuiche--DeepSeek-V4.1-Flash-1214-msuiche-cyber-GLP-L40/"
+                        "snapshots/551591433fca0920816fa1b7508518a468fa4f03/"
+                        "glp.dsv41-flash-1214-GLP-40-L1-39.gguf",
+                        "/glp/vector.gguf",
+                        "ro",
+                    ],
+                    resolved["container"]["mounts"],
+                )
+                self.assertNotIn(recipe.LORA_DIR, resolved["environment"])
+
+    def test_local_path_lora_renders_after_stock_and_glp(self):
+        c84 = load(self.CANDIDATE_84)
+        c84["lora"] = dict(self.LOCAL_LORA)
+        resolved = recipe.resolve(c84, "tp4-ring")
+        args = resolved["serve_args"]
+        at = args.index("--served-model-name")
+        self.assertEqual(
+            args[at + 1 : at + 5],
+            [
+                "deepseek-v4.1-flash",
+                "deepseek-v4.1-flash-weightless",
+                "deepseek-v4.1-flash-lora",
+                "--host",
+            ],
+        )
+        self.assertEqual(resolved["environment"][recipe.LORA_DIR], "/lora")
+        self.assertEqual(resolved["environment"][recipe.LORA_MODEL], "deepseek-v4.1-flash-lora")
+        self.assertEqual(
+            resolved["environment"][recipe.LORA_GEN_DEFAULTS],
+            '{"temperature":0.6,"top_p":0.95}',
+        )
+        self.assertIn(["{home}/adapters/clean-v1", "/lora", "ro"], resolved["container"]["mounts"])
+        self.assertEqual(recipe.lora_dir(resolved), "{home}/adapters/clean-v1")
+        self.assertIsNone(recipe.lora_download(resolved))
+
+        stripped = recipe.without_lora(resolved)
+        self.assertNotIn("lora", stripped)
+        self.assertNotIn("deepseek-v4.1-flash-lora", stripped["serve_args"])
+        self.assertNotIn(recipe.LORA_DIR, stripped["environment"])
+        self.assertNotIn(recipe.LORA_MODEL, stripped["environment"])
+        self.assertNotIn(recipe.LORA_GEN_DEFAULTS, stripped["environment"])
+        self.assertNotIn("/lora", [m[1] for m in stripped["container"]["mounts"]])
+        self.assertIn("deepseek-v4.1-flash-weightless", stripped["serve_args"])
+
+    def test_hf_repo_revision_lora_and_per_shape_override(self):
+        base_recipe = load(FIXTURE)
+        base_recipe["shapes"]["tp4-ring"]["lora"] = dict(self.HF_LORA)
+        tp4 = recipe.resolve(base_recipe, "tp4-ring")
+        tp3 = recipe.resolve(base_recipe, "tp3-triangle")
+
+        at = tp4["serve_args"].index("--served-model-name")
+        self.assertEqual(
+            tp4["serve_args"][at + 1 : at + 4],
+            ["deepseek-v4.1-flash", "deepseek-v4.1-flash-hf-lora", "--host"],
+        )
+        expected_dir = f"{{home}}/.cache/huggingface/hub/models--example-org--ds41-clean-lora/snapshots/{self.REV}"
+        self.assertEqual(recipe.lora_dir(tp4), expected_dir)
+        self.assertEqual(
+            recipe.lora_download(tp4),
+            f"hf download example-org/ds41-clean-lora --revision {self.REV}",
+        )
+        self.assertIn([expected_dir, "/lora", "ro"], tp4["container"]["mounts"])
+        self.assertNotIn(recipe.LORA_GEN_DEFAULTS, tp4["environment"])
+        self.assertIsNone(recipe.lora_dir(tp3))
+        self.assertNotIn(recipe.LORA_DIR, tp3["environment"])
+
+    def test_lora_overlay_set_rename_unset_and_null(self):
+        base = recipe.resolve(load(self.CANDIDATE_84), "tp4-ring")
+        added = recipe.overlay({"extends": {}, "set": {"lora": dict(self.LOCAL_LORA)}}, base)
+        self.assertEqual(added["environment"][recipe.LORA_MODEL], "deepseek-v4.1-flash-lora")
+        self.assertEqual(
+            [m[1] for m in added["container"]["mounts"]].count("/lora"),
+            1,
+        )
+
+        renamed = recipe.overlay(
+            {"extends": {}, "set": {"lora": {"served_model_name": "deepseek-v4.1-flash-lora-v2"}}},
+            added,
+        )
+        at = renamed["serve_args"].index("--served-model-name")
+        self.assertEqual(
+            renamed["serve_args"][at + 1 : at + 4],
+            [
+                "deepseek-v4.1-flash",
+                "deepseek-v4.1-flash-weightless",
+                "deepseek-v4.1-flash-lora-v2",
+            ],
+        )
+        self.assertEqual(renamed["environment"][recipe.LORA_MODEL], "deepseek-v4.1-flash-lora-v2")
+
+        # Replacing container.mounts preserves the rendered /lora mount.
+        remounted = recipe.overlay(
+            {"extends": {}, "set": {"container": {"mounts": [["{checkout}/cache", "/cache", "rw"]]}}},
+            renamed,
+        )
+        self.assertIn(["{home}/adapters/clean-v1", "/lora", "ro"], remounted["container"]["mounts"])
+
+        # Switching from path to repo+revision by nulling path.
+        switched = recipe.overlay(
+            {
+                "extends": {},
+                "set": {"lora": {"path": None, "repo": "example-org/ds41-clean-lora", "revision": self.REV}},
+            },
+            renamed,
+        )
+        self.assertEqual(
+            recipe.lora_download(switched),
+            f"hf download example-org/ds41-clean-lora --revision {self.REV}",
+        )
+
+        # Unset or set null clears all lora renderings cleanly.
+        for cleared in (
+            recipe.overlay({"extends": {}, "unset": ["lora"]}, renamed),
+            recipe.overlay({"extends": {}, "set": {"lora": None}}, renamed),
+        ):
+            self.assertNotIn("lora", cleared)
+            self.assertNotIn("deepseek-v4.1-flash-lora-v2", cleared["serve_args"])
+            self.assertNotIn(recipe.LORA_DIR, cleared["environment"])
+            self.assertNotIn(recipe.LORA_MODEL, cleared["environment"])
+            self.assertNotIn(recipe.LORA_GEN_DEFAULTS, cleared["environment"])
+            self.assertNotIn("/lora", [m[1] for m in cleared["container"]["mounts"]])
+
+    def test_lora_rejects_handwritten_env_mounts_collisions_and_bad_fields(self):
+        base = recipe.resolve(load(self.CANDIDATE_84), "tp4-ring")
+
+        # Hand-written env vars or /lora mount rejected in both resolve and overlay.
+        for key in (recipe.LORA_DIR, recipe.LORA_MODEL, recipe.LORA_GEN_DEFAULTS):
+            with self.subTest(env=key), self.assertRaisesRegex(SystemExit, "does not set them itself"):
+                recipe.overlay({"extends": {}, "set": {"environment": {key: "/lora"}}}, base)
+            c = load(self.CANDIDATE_84)
+            c["environment"][key] = "/lora"
+            with self.subTest(resolve_env=key), self.assertRaisesRegex(SystemExit, "does not set them itself"):
+                recipe.resolve(c, "tp4-ring")
+
+        with self.assertRaisesRegex(SystemExit, "does not set them itself"):
+            recipe.overlay(
+                {"extends": {}, "set": {"container": {"mounts": [["/host/a", "/lora", "ro"]]}}},
+                base,
+            )
+
+        # Served name collisions with stock or glp.
+        for colliding in ("deepseek-v4.1-flash", "deepseek-v4.1-flash-weightless"):
+            with self.subTest(colliding=colliding), self.assertRaisesRegex(SystemExit, "collides"):
+                recipe.overlay(
+                    {"extends": {}, "set": {"lora": {**self.LOCAL_LORA, "served_model_name": colliding}}},
+                    base,
+                )
+
+        # Malformed lora blocks.
+        bad_blocks = (
+            {"served_model_name": "", "path": "/a"},
+            {"served_model_name": "a"},
+            {"served_model_name": "a", "path": "/a", "repo": "o/r", "revision": self.REV},
+            {"served_model_name": "a", "repo": "no-slash", "revision": self.REV},
+            {"served_model_name": "a", "repo": "o/r", "revision": "short"},
+            {"served_model_name": "a", "path": "/a", "unknown": 1},
+            {"served_model_name": "a", "path": "/a", "generation_defaults": {"temperature": -0.1}},
+            {"served_model_name": "a", "path": "/a", "generation_defaults": {"top_p": 1.5}},
+            {"served_model_name": "a", "path": "/a", "generation_defaults": {"min_p": -0.1}},
+            {"served_model_name": "a", "path": "/a", "generation_defaults": {"bad_key": 1}},
+        )
+        for bad in bad_blocks:
+            with self.subTest(bad=bad), self.assertRaises(SystemExit):
+                recipe.overlay({"extends": {}, "set": {"lora": bad}}, base)
 
 
 if __name__ == "__main__":

@@ -1,0 +1,11 @@
+{
+  "notes": "candidate-84 build-only profile (DeepSeek-V4.1-Flash-1214 on vLLM 0.35 cu135-nightly + seam patches + packages/spark_ds41); no serving authorization implied by this file",
+  "extends": {
+    "config": "experiments/2026-10-26-spark-ds41f-candidate/candidate-84/tp4.json"
+  },
+  "set": {
+    "deployment": {
+      "launch_enabled": false
+    }
+  }
+}

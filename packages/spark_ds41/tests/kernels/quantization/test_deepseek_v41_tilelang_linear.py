@@ -1092,3 +1092,49 @@ def test_wo_b_wide_decode_128_rows_matches_prefill(default_vllm_config, k):
         out = torch.empty((rows, n), dtype=torch.bfloat16, device=DEVICE)
         kernel(xq_pad, weight, words_pad, weight_sf, out)
         assert torch.equal(out, full_ref[:rows]), f"k={k} rows={rows}"
+
+
+@pytest.mark.parametrize(
+    ("n", "k", "tile_contiguous"),
+    [
+        (1152, 5120, True),
+        (4096, 1280, True),
+        (5120, 1024, True),
+        (5120, 576, False),
+        (5120, 320, False),
+        (5120, 128, False),
+    ],
+)
+def test_mxfp8_prefill_k64_configs_match_stock_bit_for_bit(
+    n, k, tile_contiguous
+):
+    """Tuned block_K=64 3/4-stage 256-thread prefill configs (including sub-tile
+    reads on 128x128 tile-contiguous weights) match the stock prefill kernel bit
+    for bit, and ``allow_k64=False`` restores the stock config."""
+    from spark_ds41.tilelang.gemm import pack_weight_tiles
+
+    tuned_cfg = fp8_prefill_config(n, k)
+    stock_cfg = fp8_prefill_config(n, k, allow_k64=False)
+    assert stock_cfg["num_stages"] == 2
+    assert stock_cfg.get("threads", 128) == 128
+    assert tuned_cfg["block_K"] == 64
+    assert tuned_cfg["threads"] == 256
+    assert tuned_cfg["num_stages"] in (3, 4)
+
+    rows = 256
+    weight, exps, _ = _block32_weight(n, k, 71 + n + k)
+    weight_sf = pack_scale_words(exps)
+    b = pack_weight_tiles(weight) if tile_contiguous else weight
+    x = torch.randn((rows, k), generator=_gen(83 + n + k), device=DEVICE).bfloat16()
+    xq, sf, _ = _mxfp8(x)
+    words = sf.contiguous().view(torch.uint32)
+
+    ref = torch.empty((rows, n), dtype=torch.bfloat16, device=DEVICE)
+    out = torch.empty((rows, n), dtype=torch.bfloat16, device=DEVICE)
+    mxfp8_gemm(n, k, **stock_cfg, tile_contiguous=tile_contiguous)(
+        xq, b, words, weight_sf, ref
+    )
+    mxfp8_gemm(n, k, **tuned_cfg, tile_contiguous=tile_contiguous)(
+        xq, b, words, weight_sf, out
+    )
+    assert torch.equal(out, ref), f"({n}, {k}) tc={tile_contiguous} mismatch"

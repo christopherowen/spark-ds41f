@@ -648,6 +648,7 @@ def local_doctor(cluster: dict, nodes: dict, upstreams: dict) -> list[str]:
         elif sha256(candidate) != wanted:
             problems.append(f"deployment artifact differs from manifest: {relative}")
     problems.extend(glp_problems(cluster))
+    problems.extend(lora_problems(cluster))
     problems.extend(tracked_secret_problems())
     return problems
 
@@ -1841,6 +1842,7 @@ def live_doctor(cluster: dict, nodes: dict, notes: list[str] | None = None) -> l
         problems.extend(glp_problems_here)
         if not glp_problems_here and not missing:
             glp_verified.append(node["name"])
+        problems.extend(node_lora_problems(cluster, nodes, node))
         result = run_ssh(nodes, node, "docker", "inspect", name)
         if result.returncode:
             detail = docker_error_detail(node["name"], result.stderr)
@@ -2251,6 +2253,30 @@ def download_pinned_artifacts(cluster: dict, nodes: dict) -> list[str]:
             problems.extend(g_probs)
             if not g_probs:
                 print(f"{node['name']}: GLP verified ({glp['file']}, sha256 {glp['sha256'][:12]}...)")
+
+        # 3. Optional LoRA adapter (downloaded only when pinned to a Hugging Face repo + revision)
+        if cluster.get("lora"):
+            dl_cmd = cluster_recipe.lora_download(cluster)
+            if dl_cmd:
+                lora = cluster["lora"]
+                l_probs = node_lora_problems(cluster, nodes, node)
+                has_lora_invalid = any("cannot validate the LoRA" in p for p in l_probs)
+                if l_probs and not has_lora_invalid:
+                    err = _run_node_hf_download(
+                        cluster, nodes, node, shlex.split(dl_cmd),
+                        min_free_gib=2.0, label=f"LoRA adapter ({lora['repo']})",
+                    )
+                    if err:
+                        problems.append(err)
+                    l_probs = node_lora_problems(cluster, nodes, node)
+                problems.extend(l_probs)
+                if not l_probs:
+                    print(f"{node['name']}: LoRA verified ({lora['repo']}@{lora['revision'][:12]})")
+            else:
+                l_probs = node_lora_problems(cluster, nodes, node)
+                problems.extend(l_probs)
+                if not l_probs:
+                    print(f"{node['name']}: LoRA verified ({cluster_recipe.lora_dir(cluster)})")
     return problems
 
 

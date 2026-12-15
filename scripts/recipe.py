@@ -82,13 +82,24 @@ STEER_GEN_DEFAULTS = "WEIGHTLESS_STEER_GENERATION_DEFAULTS"
 GLP_GEN_DEFAULT_KEYS = frozenset({"temperature", "top_p", "top_k", "min_p"})
 GLP_HUB = "{home}/.cache/huggingface/hub"
 GLP_KEYS = ("served_model_name", "repo", "revision", "file", "sha256")
+# LoRA adapter serving (``lora``): where the adapter directory is mounted, the variables
+# vLLM reads, and the hub cache on each node that ``hf download`` fills.
+LORA_TARGET = "/lora"
+LORA_DIR = "VLLM_DS41_LORA_DIR"
+LORA_MODEL = "VLLM_DS41_LORA_MODEL"
+LORA_GEN_DEFAULTS = "VLLM_DS41_LORA_GENERATION_DEFAULTS"
+LORA_GEN_DEFAULT_KEYS = GLP_GEN_DEFAULT_KEYS
+LORA_HUB = GLP_HUB
+LORA_ALLOWED_KEYS = frozenset({"served_model_name", "path", "repo", "revision", "generation_defaults", "notes"})
+LORA_REPO_RE = re.compile(r"[\w.-]+/[\w.-]+")
+LORA_REVISION_RE = re.compile(r"[0-9a-f]{40}")
 SIZING_KEYS = ("max_model_len", "max_num_seqs", "max_num_batched_tokens", "kv_cache_memory_bytes",
                "prefix_cache_retention_interval")
-TYPED_FEATURE_KEYS = ("ced", "scheduler", "l2_prefetch", "expert_offload", "pipeline_parallel", "sink")
+TYPED_FEATURE_KEYS = ("ced", "scheduler", "l2_prefetch", "expert_offload", "pipeline_parallel", "sink", "sp_prefill")
 # Keys a shape may set beside its sizing; anything else belongs to every shape.
 SHAPE_KEYS = {"extends", "nodes", "pipeline_parallel_size", "nodes_config", "fabric", "sizing",
               "cudagraph_mode", "speculative", "environment", "host", "engram_on_disk",
-              *TYPED_FEATURE_KEYS, "benchmark_reference", "notes"}
+              *TYPED_FEATURE_KEYS, "lora", "benchmark_reference", "notes"}
 SWITCHED_STRIP_RING_KEYS = (
     "NCCL_SWITCHLESS_BIDIRECTIONAL", "NCCL_MIN_TRAFFIC_PER_CHANNEL",
     "NCCL_THREAD_THRESHOLDS", "NCCL_ALGO", "NCCL_MIN_NCHANNELS",
@@ -292,6 +303,29 @@ def glp_download(cluster: dict) -> str:
     return shlex.join(["hf", "download", glp["repo"], glp["file"], "--revision", glp["revision"]])
 
 
+def generation_defaults_problems(gen_defaults: object, prefix: str) -> list[str]:
+    if not isinstance(gen_defaults, dict):
+        return [f"{prefix} generation_defaults must be an object"]
+    problems: list[str] = []
+    unknown = sorted(set(gen_defaults) - GLP_GEN_DEFAULT_KEYS)
+    if unknown:
+        problems.append(f"{prefix} generation_defaults has unsupported keys: {', '.join(unknown)}")
+    for key, value in gen_defaults.items():
+        if key not in GLP_GEN_DEFAULT_KEYS:
+            continue
+        if (isinstance(value, bool) or not isinstance(value, (int, float))
+                or not math.isfinite(value)):
+            problems.append(f"{prefix} generation_defaults.{key} must be a finite number, got {value!r}")
+            continue
+        if key == "temperature" and value < 0:
+            problems.append(f"{prefix} generation_defaults.temperature must be >= 0, got {value!r}")
+        if key == "top_p" and not (0 < value <= 1):
+            problems.append(f"{prefix} generation_defaults.top_p must be in (0, 1], got {value!r}")
+        if key == "min_p" and not (0 <= value <= 1):
+            problems.append(f"{prefix} generation_defaults.min_p must be in [0, 1], got {value!r}")
+    return problems
+
+
 def _glp_rendering(glp: dict) -> tuple[dict[str, str], list[str]]:
     environment = {STEER_PATH: GLP_TARGET, STEER_MODEL: glp["served_model_name"]}
     alpha = glp.get("alpha")
@@ -302,21 +336,9 @@ def _glp_rendering(glp: dict) -> tuple[dict[str, str], list[str]]:
         environment[STEER_ALPHA] = repr(float(alpha))
     gen_defaults = glp.get("generation_defaults")
     if gen_defaults is not None:
-        if not isinstance(gen_defaults, dict):
-            raise SystemExit("glp generation_defaults must be an object")
-        unknown = sorted(set(gen_defaults) - GLP_GEN_DEFAULT_KEYS)
-        if unknown:
-            raise SystemExit(f"glp generation_defaults has unsupported keys: {', '.join(unknown)}")
-        for key, value in gen_defaults.items():
-            if (isinstance(value, bool) or not isinstance(value, (int, float))
-                    or not math.isfinite(value)):
-                raise SystemExit(f"glp generation_defaults.{key} must be a finite number, got {value!r}")
-            if key == "temperature" and value < 0:
-                raise SystemExit(f"glp generation_defaults.temperature must be >= 0, got {value!r}")
-            if key == "top_p" and not (0 < value <= 1):
-                raise SystemExit(f"glp generation_defaults.top_p must be in (0, 1], got {value!r}")
-            if key == "min_p" and not (0 <= value <= 1):
-                raise SystemExit(f"glp generation_defaults.min_p must be in [0, 1], got {value!r}")
+        problems = generation_defaults_problems(gen_defaults, "glp")
+        if problems:
+            raise SystemExit(problems[0])
         if gen_defaults:
             environment[STEER_GEN_DEFAULTS] = json.dumps(gen_defaults, separators=(",", ":"))
     return environment, [glp_file({"glp": glp}), GLP_TARGET, "ro"]
@@ -365,6 +387,141 @@ def without_glp(cluster: dict) -> dict:
     glp = result.pop("glp", None)
     if glp:
         _with_glp(result, previous=glp)
+    return result
+
+
+def lora_dir(cluster: dict) -> str | None:
+    """The host path (``{home}`` / ``{checkout}`` unexpanded) of the ``lora`` block's
+    adapter directory: either its explicit ``path`` or its pinned Hugging Face snapshot."""
+    lora = cluster.get("lora")
+    if not lora or not isinstance(lora, dict):
+        return None
+    path = lora.get("path")
+    if path is not None:
+        return path
+    repo, revision = lora.get("repo"), lora.get("revision")
+    if repo and revision and "/" in str(repo):
+        owner, name = str(repo).split("/", 1)
+        return f"{LORA_HUB}/models--{owner}--{name}/snapshots/{revision}"
+    return None
+
+
+def lora_download(cluster: dict) -> str | None:
+    """The ``hf download`` command for the ``lora`` block when it pins a Hugging Face
+    ``repo`` and ``revision``, or None for a local ``path`` (or absent block)."""
+    lora = cluster.get("lora")
+    if not lora or not isinstance(lora, dict) or lora.get("path") is not None:
+        return None
+    repo, revision = lora.get("repo"), lora.get("revision")
+    if not repo or not revision:
+        return None
+    return shlex.join(["hf", "download", repo, "--revision", revision])
+
+
+def _forbid_handwritten_lora(environment: dict, mounts: list) -> None:
+    if (LORA_DIR in environment or LORA_MODEL in environment
+            or LORA_GEN_DEFAULTS in environment
+            or any(isinstance(mount, (list, tuple)) and len(mount) >= 2 and mount[1] == LORA_TARGET
+                   for mount in mounts)):
+        raise SystemExit(
+            f"lora renders {LORA_DIR}, {LORA_MODEL}, {LORA_GEN_DEFAULTS} and the "
+            f"{LORA_TARGET} mount; a profile does not set them itself"
+        )
+
+
+def _lora_rendering(lora: dict) -> tuple[dict[str, str], list[str]]:
+    if not isinstance(lora, dict):
+        raise SystemExit("lora must be an object")
+    unknown = sorted(set(lora) - LORA_ALLOWED_KEYS)
+    if unknown:
+        raise SystemExit(f"lora has unsupported keys: {', '.join(unknown)}")
+    name = lora.get("served_model_name")
+    if not isinstance(name, str) or not name.strip():
+        raise SystemExit("lora.served_model_name must be a non-empty string")
+    has_path = lora.get("path") is not None
+    has_repo = lora.get("repo") is not None
+    has_rev = lora.get("revision") is not None
+    if has_path and (has_repo or has_rev):
+        raise SystemExit("lora must set either path or repo+revision, not both")
+    if has_path:
+        path = lora["path"]
+        if not isinstance(path, str) or not path.strip():
+            raise SystemExit(f"lora.path must be a non-empty string, got {path!r}")
+        host_dir = path
+    elif has_repo or has_rev:
+        repo, revision = lora.get("repo"), lora.get("revision")
+        if not isinstance(repo, str) or not LORA_REPO_RE.fullmatch(repo):
+            raise SystemExit(f"lora.repo is {repo!r}; expected owner/name")
+        if not isinstance(revision, str) or not LORA_REVISION_RE.fullmatch(revision):
+            raise SystemExit(f"lora.revision is {revision!r}; expected a 40-hex commit SHA")
+        host_dir = lora_dir({"lora": lora})
+        assert host_dir is not None
+    else:
+        raise SystemExit("lora must set either path or repo and revision")
+    environment = {LORA_DIR: LORA_TARGET, LORA_MODEL: name}
+    gen_defaults = lora.get("generation_defaults")
+    if gen_defaults is not None:
+        problems = generation_defaults_problems(gen_defaults, "lora")
+        if problems:
+            raise SystemExit(problems[0])
+        if gen_defaults:
+            environment[LORA_GEN_DEFAULTS] = json.dumps(gen_defaults, separators=(",", ":"))
+    return environment, [host_dir, LORA_TARGET, "ro"]
+
+
+def _with_lora(cluster: dict, previous: dict | None = None) -> None:
+    """Render ``lora`` (the adapter alias name, host directory or HF snapshot, and optional
+    generation defaults) as an additional ``--served-model-name``, vLLM's ``VLLM_DS41_LORA_*``
+    variables and a read-only mount at ``/lora``, after removing what ``previous`` rendered."""
+    args, environment = cluster["serve_args"], cluster["environment"]
+    mounts = cluster["container"].setdefault("mounts", [])
+    if previous:
+        prev_name = previous.get("served_model_name") if isinstance(previous, dict) else None
+        if prev_name and "--served-model-name" in args:
+            start = args.index("--served-model-name") + 1
+            at = start
+            while at < len(args) and not args[at].startswith("--"):
+                at += 1
+            if prev_name in args[start:at]:
+                args.pop(start + args[start:at].index(prev_name))
+        for key in (LORA_DIR, LORA_MODEL, LORA_GEN_DEFAULTS):
+            environment.pop(key, None)
+        mounts[:] = [mount for mount in mounts if mount[1] != LORA_TARGET]
+    lora = cluster.get("lora")
+    if not lora:
+        _forbid_handwritten_lora(environment, mounts)
+        return
+    _forbid_handwritten_lora(environment, mounts)
+    rendered, mount = _lora_rendering(lora)
+    if "--served-model-name" not in args:
+        raise SystemExit("lora needs --served-model-name in serve_args: the stock name it serves beside")
+    start = args.index("--served-model-name") + 1
+    at = start
+    while at < len(args) and not args[at].startswith("--"):
+        at += 1
+    existing_names = args[start:at]
+    if not existing_names:
+        raise SystemExit("lora needs --served-model-name in serve_args: the stock name it serves beside")
+    name = lora["served_model_name"]
+    glp = cluster.get("glp")
+    glp_name = glp.get("served_model_name") if isinstance(glp, dict) else None
+    if name in existing_names or (glp_name and name == glp_name):
+        raise SystemExit(
+            f"lora.served_model_name {name!r} collides with an already-served model name "
+            f"({', '.join(existing_names)})"
+        )
+    args.insert(at, name)
+    environment.update(rendered)
+    mounts.append(mount)
+
+
+def without_lora(cluster: dict) -> dict:
+    """The profile without its ``lora`` block and without the served name, variables
+    and mount the block renders."""
+    result = copy.deepcopy(cluster)
+    lora = result.pop("lora", None)
+    if lora:
+        _with_lora(result, previous=lora)
     return result
 
 
@@ -434,6 +591,7 @@ EXPERT_OFFLOAD_KEYS = frozenset({
 })
 PIPELINE_PARALLEL_KEYS = frozenset({"sparknet_p2p"})
 SINK_KEYS = frozenset({"enabled", "rejection", "column", "threshold", "max_retries"})
+SP_PREFILL_KEYS = frozenset({"moe_slice_tokens"})
 
 
 def _is_int(value: object) -> bool:
@@ -648,6 +806,24 @@ def _validate_sink(sink_cfg: object) -> dict[str, object]:
     return out
 
 
+def _validate_sp_prefill(sp_cfg: object) -> dict[str, object]:
+    if not isinstance(sp_cfg, dict):
+        raise SystemExit("sp_prefill must be an object")
+    unknown = sorted(set(sp_cfg) - SP_PREFILL_KEYS)
+    if unknown:
+        raise SystemExit(f"sp_prefill has unsupported keys: {', '.join(unknown)}")
+    out: dict[str, object] = {}
+    if "moe_slice_tokens" in sp_cfg:
+        val = sp_cfg["moe_slice_tokens"]
+        if val is not None:
+            if not _is_int(val) or val < 1:
+                raise SystemExit(
+                    f"sp_prefill.moe_slice_tokens must be an integer >= 1 or null, got {val!r}"
+                )
+            out["moe_slice_tokens"] = val
+    return out
+
+
 def _with_additional_config(
     cluster: dict,
     *,
@@ -707,6 +883,10 @@ def _with_additional_config(
             "VLLM_SINK_DETECTOR_THRESHOLD",
             "VLLM_SINK_REJECTION_MAX_RETRIES",
         ))
+    if "sp_prefill" in cluster and cluster["sp_prefill"] is not None:
+        sp_out = _validate_sp_prefill(cluster["sp_prefill"])
+        if sp_out:
+            additional["sp_prefill"] = sp_out
 
     host = cluster.get("host")
     if isinstance(host, dict):
@@ -890,8 +1070,8 @@ def resolve(recipe: dict, name: str) -> dict:
         if feature_key in shape:
             shape_val = shape[feature_key]
             base_val = cluster.get(feature_key)
-            if feature_key == "sink" and shape_val is None:
-                cluster.pop("sink", None)
+            if feature_key in ("sink", "sp_prefill") and shape_val is None:
+                cluster.pop(feature_key, None)
                 continue
             if feature_key == "l2_prefetch" and base_val is True and isinstance(shape_val, dict):
                 base_val = {"enabled": True}
@@ -940,8 +1120,17 @@ def resolve(recipe: dict, name: str) -> dict:
         _with_model_mounts(cluster)
     if "generation_defaults" in recipe:
         _with_generation_defaults(cluster)
+    if "lora" in shape:
+        shape_lora = shape["lora"]
+        if shape_lora is None:
+            cluster.pop("lora", None)
+        elif isinstance(shape_lora, dict) and isinstance(cluster.get("lora"), dict):
+            cluster["lora"] = _merge(cluster["lora"], shape_lora)
+        else:
+            cluster["lora"] = copy.deepcopy(shape_lora)
     if "glp" in recipe:
         _with_glp(cluster)
+    _with_lora(cluster)
     _with_additional_config(cluster, dead_rows_tau=effective_tau)
     return cluster
 
@@ -987,8 +1176,10 @@ def overlay(arm: dict, base: dict) -> dict:
             raise SystemExit(f"the arm adds {flag} to {value!r}: serve_args values are strings")
         args.extend([flag, value])
     sets = arm.get("set", {})
-    if "sink" in sets and sets["sink"] is None:
-        cluster.pop("sink", None)
+    _forbid_handwritten_lora(sets.get("environment", {}), sets.get("container", {}).get("mounts", []))
+    for nullable_key in ("sink", "sp_prefill", "lora"):
+        if nullable_key in sets and sets[nullable_key] is None:
+            cluster.pop(nullable_key, None)
     if "models" in cluster and ("model" in sets or "mounts" in sets.get("container", {})):
         # The arm serves its model (another of the recipe's, or the one it extends)
         # whatever mounts it lists: a mount list replaces the base's, which held the
@@ -1070,6 +1261,8 @@ def overlay(arm: dict, base: dict) -> dict:
         # Rendered again whatever the arm changed: a serve_args or mount list it sets
         # replaces the base's, which held the rendering.
         _with_glp(cluster, previous=base.get("glp"))
+    if base.get("lora") or cluster.get("lora"):
+        _with_lora(cluster, previous=base.get("lora"))
     if had_managed_additional or _has_typed_features(cluster) or overlay_tau is not _KEEP_TAU:
         _with_additional_config(
             cluster,

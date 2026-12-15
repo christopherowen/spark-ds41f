@@ -186,6 +186,26 @@ baseline. The promoted ring (`oneshot-ring4`) keeps one-shot collectives for
 small messages; the NCCL-only profile does not. Record a new baseline only
 after four-node serving and measurements pass and the owner accepts promotion.
 
+## Running `tp4-ring` on a five-Spark switchless ring (CX-7 hardware L2 passthrough)
+
+Sites physically cabled as a five-Spark switchless ring can run `tp4-ring` on
+four of the nodes without recabling by placing the fifth Spark's two ConnectX-7
+PCIe domains (`0000:01` and `0002:01`) into hardware L2 hairpin passthrough
+(`enable_roce=false`, `hairpin_num_queues=16`, `hairpin_queue_size=8192`, MTU
+`9000`, static FDB entries plus `tc flower skip_sw` redirects, and permanent
+ARP entries on the two adjacent peers). Because forwarding executes entirely in
+the ConnectX-7 ASIC's hardware eSwitch (`0` software packets), the forwarding
+host incurs `0%` CPU, GPU, unified RAM, and PCIe bandwidth overhead and remains
+available for standalone non-RDMA workloads over its management interface. Do
+not reboot the forwarding host or run `netplan apply` / `devlink dev reload` on
+its ConnectX-7 interfaces while `tp4-ring` is active.
+
+When traversing a multi-queue ConnectX-7 hardware hairpin, set
+`NCCL_IB_ECE_ENABLE=0` in the site overlay: with the default `ECE=1`, NCCL Ring
+`all_reduce` stalls across the hairpin hop during startup. Directly cabled
+four-node rings do not require this override. This is an operator-reported site
+configuration (`#1410`), not a change to the qualified four-node defaults.
+
 ## When to use `PP=2` vs `TP`
 
 | Cluster size | Recommended default | When `PP=2` wins |

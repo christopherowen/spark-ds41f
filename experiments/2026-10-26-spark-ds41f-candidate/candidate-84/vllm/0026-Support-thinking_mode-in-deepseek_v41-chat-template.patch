@@ -1,0 +1,99 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Christopher Owen <christopherowen@users.noreply.github.com>
+Date: Tue, 15 Dec 2026 09:00:04 +0100
+Subject: [PATCH] Support thinking_mode in deepseek_v41 chat template
+
+Accept chat_template_kwargs.thinking_mode ('thinking' or 'chat') in
+_DeepseekV41Tokenizer.apply_chat_template, matching DeepSeek's shipped
+chat_template.jinja and encoding.py. Reject unknown non-None values
+with ValueError while preserving precedence of explicit thinking,
+enable_thinking, and reasoning_effort='none'.
+
+Upstream base: f07ca06331e194be6b7ef56504f38a0f258535ee
+Rationale: Clients following the DeepSeek-V4.1-Flash model card send
+chat_template_kwargs={'thinking_mode': 'chat'}, which was ignored
+because apply_chat_template only inspected thinking, enable_thinking,
+and reasoning_effort (#1414).
+Quality impact: Requests passing thinking_mode='chat' now disable
+thinking as requested; requests omitting thinking_mode or passing
+explicit thinking/enable_thinking are unchanged.
+Tests: pytest tests/tokenizers_/test_deepseek_v41.py
+Upstream status: Local DeepSeek V4.1 tokenizer patch on top of 0025.
+---
+ tests/tokenizers_/test_deepseek_v41.py | 38 ++++++++++++++++++++++++++
+ vllm/tokenizers/deepseek_v41.py        | 11 +++++++-
+ 2 files changed, 48 insertions(+), 1 deletion(-)
+
+diff --git a/tests/tokenizers_/test_deepseek_v41.py b/tests/tokenizers_/test_deepseek_v41.py
+index fd5c376..37a5634 100644
+--- a/tests/tokenizers_/test_deepseek_v41.py
++++ b/tests/tokenizers_/test_deepseek_v41.py
+@@ -1061,3 +1061,41 @@ def test_tool_namespace_description_and_flat_entry_parity():
+     assert '"name": "fs::pwd"' in prompt
+     assert '"name": "fs::secret"' in prompt
+     assert '"description": "Filesystem tools\\n"' in prompt
++
++
++@pytest.mark.parametrize(
++    "controls",
++    [
++        {"thinking_mode": "chat"},
++        {"thinking_mode": "thinking", "thinking": False},
++        {"thinking_mode": "thinking", "enable_thinking": False},
++        {"thinking_mode": "thinking", "reasoning_effort": "none"},
++    ],
++)
++def test_thinking_mode_chat_and_explicit_overrides(controls):
++    assert render([{"role": "user", "content": "question"}], **controls) == (
++        "<｜begin▁of▁sentence｜><｜User｜>question<｜Assistant｜></think>"
++    )
++
++
++@pytest.mark.parametrize(
++    "controls",
++    [
++        {"thinking_mode": "thinking"},
++        {"thinking_mode": None},
++        {"thinking_mode": "chat", "thinking": True},
++        {"thinking_mode": "chat", "enable_thinking": True},
++    ],
++)
++def test_thinking_mode_thinking_and_explicit_overrides(controls):
++    default_prompt = render([{"role": "user", "content": "question"}])
++    assert render([{"role": "user", "content": "question"}], **controls) == (
++        default_prompt
++    )
++    assert default_prompt.endswith("<｜Assistant｜><think>")
++
++
++@pytest.mark.parametrize("mode", ["fast", "", "CHAT", 1, False, []])
++def test_invalid_thinking_mode_is_a_request_error(mode):
++    with pytest.raises(ValueError, match="thinking_mode"):
++        render([{"role": "user", "content": "question"}], thinking_mode=mode)
+diff --git a/vllm/tokenizers/deepseek_v41.py b/vllm/tokenizers/deepseek_v41.py
+index 933cf3b..aa3b7f8 100644
+--- a/vllm/tokenizers/deepseek_v41.py
++++ b/vllm/tokenizers/deepseek_v41.py
+@@ -1066,9 +1066,18 @@ def get_deepseek_v41_tokenizer(tokenizer: HfTokenizer) -> HfTokenizer:
+             # per argument, so a schema that is itself a list is not unpacked.
+             insert_system_prompt_fields(conversation, tools, response_format)
+ 
++            thinking_mode = kwargs.get("thinking_mode")
++            if thinking_mode is not None and (
++                not isinstance(thinking_mode, str)
++                or thinking_mode not in ("thinking", "chat")
++            ):
++                raise ValueError(
++                    "DeepSeek V4.1 thinking_mode must be 'thinking' or 'chat' in "
++                    "chat_template_kwargs"
++                )
+             thinking = bool(kwargs.get("thinking") or kwargs.get("enable_thinking"))
+             if "thinking" not in kwargs and "enable_thinking" not in kwargs:
+-                thinking = True
++                thinking = thinking_mode != "chat"
+             effort = kwargs.get("reasoning_effort")
+             if effort == "none":
+                 thinking = False
+-- 
+2.54.0 (Apple Git-157)
+

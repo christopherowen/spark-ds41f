@@ -93,7 +93,12 @@ class ReleaseIsolation(unittest.TestCase):
                     self.assertIsInstance(add_cfg["display_carveout_weights"], bool)
                     self.assertEqual(add_cfg["sink"], {"enabled": True})
                     self.assertNotIn("loop", resolved)
-                    self.assertNotIn("glp", resolved)
+                    self.assertNotIn("lora", resolved)
+                    self.assertEqual(resolved.get("glp"), inherited.get("glp"))
+                    self.assertEqual(
+                        resolved["glp"]["served_model_name"],
+                        "deepseek-v4.1-flash-weightless",
+                    )
 
                 override = {"ced": {"replay_window": 2 * window, "prefix_extend": True}}
                 sited = cluster_recipe.with_site_settings(cluster, override)

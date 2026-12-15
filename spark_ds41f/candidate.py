@@ -2061,7 +2061,7 @@ def base_mounts(folder: str, shape: str) -> list:
     names them, and the overlay renders them again."""
     resolved = resolve_profile(Local().reader(None), f"{folder}/{shape}.json")
     return [mount for mount in resolved.get("container", {}).get("mounts", [])
-            if mount[1] not in recipe.MODEL_MOUNTS and mount[1] != recipe.GLP_TARGET]
+            if mount[1] not in recipe.MODEL_MOUNTS and mount[1] not in (recipe.GLP_TARGET, recipe.LORA_TARGET)]
 
 
 def command_overlay(args: argparse.Namespace, ssh: Ssh | None = None) -> int:

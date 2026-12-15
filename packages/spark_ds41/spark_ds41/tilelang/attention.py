@@ -48,10 +48,10 @@ class DeepseekV41TileLangBackend(DeepseekV41Backend):
         return "TILELANG"
 
 
-def _mla_options(heads, swa_width, idx_width, idx_page, swa_page, max_rows, device):
+def _mla_options(heads, swa_width, idx_width, idx_page, swa_page, max_rows, device, mxfp8_out=False):
     """``SparseMlaV41Plan``'s arguments for one layer shape."""
     return (heads, swa_width, idx_width, idx_page), dict(
-        swa_page_size=swa_page, max_rows=max_rows, device=device
+        swa_page_size=swa_page, max_rows=max_rows, device=device, mxfp8_out=mxfp8_out
     )
 
 
@@ -104,6 +104,7 @@ class DeepseekV41TileLangAttention(DeepseekV4Attention):
             self.swa_cache_layer.block_size,
             self.capacity,
             self.rotary_emb.cos_sin_cache.device,
+            bool(getattr(self._wo_projection_weights, "accepts_mxfp8", False)),
         )
         index, chunks = {}, {}
         if self.indexer is not None:
@@ -356,7 +357,8 @@ class DeepseekV41TileLangAttention(DeepseekV4Attention):
             self.attn_sink,
             positions,
             self.rotary_emb.cos_sin_cache,
-            output,
+            output if isinstance(output, torch.Tensor) else output.values,
+            out_scale=None if isinstance(output, torch.Tensor) else output.scales,
             scratch=scratch or None,
             **indexed,
         )

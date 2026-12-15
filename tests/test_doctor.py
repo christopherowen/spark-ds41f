@@ -1868,5 +1868,199 @@ class ArtifactDownloadTest(unittest.TestCase):
         self.assertNotIn("spark-ds41f:candidate-82 hf download", captured_scripts[0])
 
 
+class LoRADoctorTest(unittest.TestCase):
+    """LoRA block validation, container validator command, host checks, and --download."""
+
+    REV = "b" * 40
+    IMAGE = "spark-ds41f:candidate-84-r1"
+
+    def _cluster_with_lora(self, lora_cfg: dict) -> dict:
+        base = spark.cluster_recipe.resolve(
+            spark.read_json("experiments/2026-10-26-spark-ds41f-candidate/candidate-84/cluster.json"),
+            "tp4-ring",
+        )
+        cluster = spark.cluster_recipe.overlay({"extends": {}, "set": {"lora": lora_cfg}}, base)
+        cluster["host"]["home"] = "/home/swank"
+        return cluster
+
+    def test_lora_problems_validates_fields_ordering_and_handwritten_env(self) -> None:
+        local = self._cluster_with_lora(
+            {
+                "served_model_name": "deepseek-v4.1-flash-lora",
+                "path": "{home}/adapters/clean",
+                "generation_defaults": {"temperature": 0.5, "top_p": 0.9},
+            }
+        )
+        self.assertEqual(spark.lora_problems(local), [])
+
+        hf = self._cluster_with_lora(
+            {
+                "served_model_name": "deepseek-v4.1-flash-hf-lora",
+                "repo": "example-org/ds41-lora",
+                "revision": self.REV,
+            }
+        )
+        self.assertEqual(spark.lora_problems(hf), [])
+
+        # Without a lora block, stock profile passes, but hand-written env or /lora mount fails.
+        stock = spark.read_cluster(FIXTURE)
+        self.assertEqual(spark.lora_problems(stock), [])
+        stock["environment"]["VLLM_DS41_LORA_DIR"] = "/lora"
+        self.assertIn("without a lora block", spark.lora_problems(stock)[0])
+        stock["environment"].pop("VLLM_DS41_LORA_DIR")
+        stock["container"]["mounts"].append(["/host/lora", "/lora", "ro"])
+        self.assertIn("without a lora block", spark.lora_problems(stock)[0])
+
+        # Collision with glp served name or wrong ordering is reported.
+        bad_order = self._cluster_with_lora(
+            {"served_model_name": "deepseek-v4.1-flash-lora", "path": "/adapters/a"}
+        )
+        args = bad_order["serve_args"]
+        at = args.index("--served-model-name") + 1
+        args[at : at + 3] = [
+            "deepseek-v4.1-flash",
+            "deepseek-v4.1-flash-lora",
+            "deepseek-v4.1-flash-weightless",
+        ]
+        self.assertIn("must follow glp.served_model_name", spark.lora_problems(bad_order)[0])
+
+        args[at : at + 3] = ["deepseek-v4.1-flash-lora", "deepseek-v4.1-flash", "deepseek-v4.1-flash-weightless"]
+        self.assertIn("after the stock name", spark.lora_problems(bad_order)[0])
+
+        # Malformed repo/revision/both path+repo.
+        bad_fields = self._cluster_with_lora(
+            {"served_model_name": "deepseek-v4.1-flash-lora", "repo": "o/r", "revision": self.REV}
+        )
+        bad_fields["lora"].update(repo="no-slash", revision="not-hex")
+        problems = spark.lora_problems(bad_fields)
+        self.assertTrue(any("lora.repo" in p for p in problems))
+        self.assertTrue(any("lora.revision" in p for p in problems))
+
+    def test_lora_reader_command_and_node_checks(self) -> None:
+        cluster = self._cluster_with_lora(
+            {
+                "served_model_name": "deepseek-v4.1-flash-hf-lora",
+                "repo": "example-org/ds41-lora",
+                "revision": self.REV,
+            }
+        )
+        expected_path = f"/home/swank/.cache/huggingface/hub/models--example-org--ds41-lora/snapshots/{self.REV}"
+        cmd = spark.lora_reader_command(cluster, expected_path)
+        self.assertEqual(
+            cmd,
+            [
+                "docker", "run", "--rm", "--pull=never", "--network=none",
+                "--entrypoint=/usr/bin/timeout",
+                "--volume", f"{expected_path}:/lora:ro",
+                self.IMAGE,
+                "--signal=TERM", "--kill-after=10s", "120s",
+                "python3", "-m", "spark_ds41.model.lora", "/lora",
+            ],
+        )
+
+        # Head node runs test -d and container validator; worker runs test -d only.
+        calls: list[tuple[str, ...]] = []
+
+        def fake_ssh(_nodes, _node, *argv):
+            calls.append(argv)
+            return subprocess.CompletedProcess(argv, 0, "", "")
+
+        with mock.patch.object(spark, "run_ssh", fake_ssh):
+            self.assertEqual(spark.node_lora_problems(cluster, {}, {"name": "dgx1", "head": True}), [])
+            self.assertEqual(calls, [("test", "-d", expected_path), tuple(cmd)])
+            calls.clear()
+            self.assertEqual(spark.node_lora_problems(cluster, {}, {"name": "dgx2", "head": False}), [])
+            self.assertEqual(calls, [("test", "-d", expected_path)])
+
+        # Missing directory names hf download for HF lora, or place guidance for local path.
+        def missing_ssh(_nodes, _node, *argv):
+            return subprocess.CompletedProcess(argv, 1, "", "")
+
+        with mock.patch.object(spark, "run_ssh", missing_ssh):
+            probs = spark.node_lora_problems(cluster, {}, {"name": "dgx2", "head": False})
+            self.assertEqual(len(probs), 1)
+            self.assertIn(f"hf download example-org/ds41-lora --revision {self.REV}", probs[0])
+
+        local_cluster = self._cluster_with_lora(
+            {"served_model_name": "deepseek-v4.1-flash-lora", "path": "{home}/adapters/local"}
+        )
+        with mock.patch.object(spark, "run_ssh", missing_ssh):
+            probs = spark.node_lora_problems(local_cluster, {}, {"name": "dgx2", "head": False})
+            self.assertEqual(len(probs), 1)
+            self.assertIn("place the adapter directory at /home/swank/adapters/local", probs[0])
+            self.assertNotIn("hf download", probs[0])
+
+        # Validator failure on head is reported; missing image is deferred.
+        def failing_validator(_nodes, _node, *argv):
+            if argv[0] == "test":
+                return subprocess.CompletedProcess(argv, 0, "", "")
+            return subprocess.CompletedProcess(argv, 1, "", "ValueError: missing adapter_config.json\n")
+
+        with mock.patch.object(spark, "run_ssh", failing_validator):
+            probs = spark.node_lora_problems(cluster, {}, {"name": "dgx1", "head": True})
+            self.assertEqual(len(probs), 1)
+            self.assertIn("cannot validate the LoRA adapter directory", probs[0])
+            self.assertIn("ValueError: missing adapter_config.json", probs[0])
+
+        def missing_image(_nodes, _node, *argv):
+            if argv[0] == "test":
+                return subprocess.CompletedProcess(argv, 0, "", "")
+            return subprocess.CompletedProcess(argv, 125, "", f"No such image: {self.IMAGE}\n")
+
+        with mock.patch.object(spark, "run_ssh", missing_image):
+            self.assertEqual(spark.node_lora_problems(cluster, {}, {"name": "dgx1", "head": True}), [])
+
+    def test_download_pinned_artifacts_fetches_hf_lora_only_when_configured(self) -> None:
+        single_node = {"ssh_user": "swank", "nodes": [{"name": "dgx1", "rank": 0, "head": True}]}
+        hf_cluster = self._cluster_with_lora(
+            {
+                "served_model_name": "deepseek-v4.1-flash-hf-lora",
+                "repo": "example-org/ds41-lora",
+                "revision": self.REV,
+            }
+        )
+        local_cluster = self._cluster_with_lora(
+            {"served_model_name": "deepseek-v4.1-flash-lora", "path": "{home}/adapters/local"}
+        )
+
+        downloaded: list[list[str]] = []
+        state = {"lora_ok": False}
+
+        def fake_lora_probs(_c, _n, node):
+            return [] if state["lora_ok"] else [f"{node['name']}: LoRA adapter directory is missing"]
+
+        def fake_dl(_c, _n, _node, hf_args, *, min_free_gib, label):
+            downloaded.append(list(hf_args))
+            state["lora_ok"] = True
+            return None
+
+        with (
+            mock.patch.object(spark, "site_node_problems", return_value=[]),
+            mock.patch.object(spark, "node_model_problems", return_value=[]),
+            mock.patch.object(spark, "node_glp_problems", return_value=[]),
+            mock.patch.object(spark, "node_lora_problems", side_effect=fake_lora_probs),
+            mock.patch.object(spark, "_run_node_hf_download", side_effect=fake_dl),
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            probs = spark.download_pinned_artifacts(hf_cluster, single_node)
+        self.assertEqual(probs, [])
+        self.assertEqual(downloaded, [["hf", "download", "example-org/ds41-lora", "--revision", self.REV]])
+
+        # Local path lora never invokes hf download.
+        downloaded.clear()
+        state["lora_ok"] = False
+        with (
+            mock.patch.object(spark, "site_node_problems", return_value=[]),
+            mock.patch.object(spark, "node_model_problems", return_value=[]),
+            mock.patch.object(spark, "node_glp_problems", return_value=[]),
+            mock.patch.object(spark, "node_lora_problems", side_effect=fake_lora_probs),
+            mock.patch.object(spark, "_run_node_hf_download", side_effect=fake_dl),
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            probs = spark.download_pinned_artifacts(local_cluster, single_node)
+        self.assertEqual(downloaded, [])
+        self.assertEqual(probs, ["dgx1: LoRA adapter directory is missing"])
+
+
 if __name__ == "__main__":
     unittest.main()
