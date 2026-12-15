@@ -1113,10 +1113,10 @@ def test_mxfp8_prefill_k64_configs_match_stock_bit_for_bit(
     for bit, and SPARK_DS41F_PREFILL_FP8_K64=0 restores the stock config."""
     from spark_ds41.tilelang.gemm import pack_weight_tiles
 
+    monkeypatch.delenv("SPARK_DS41F_PREFILL_FP8_K64", raising=False)
+    tuned_cfg = fp8_prefill_config(n, k)
     monkeypatch.setenv("SPARK_DS41F_PREFILL_FP8_K64", "0")
     stock_cfg = fp8_prefill_config(n, k)
-    monkeypatch.setenv("SPARK_DS41F_PREFILL_FP8_K64", "1")
-    tuned_cfg = fp8_prefill_config(n, k)
     assert tuned_cfg["block_K"] == 64
     assert tuned_cfg["threads"] == 256
     assert tuned_cfg["num_stages"] in (3, 4)

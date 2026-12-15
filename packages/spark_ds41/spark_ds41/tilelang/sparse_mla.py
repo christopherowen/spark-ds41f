@@ -1944,6 +1944,17 @@ class SparseMlaV41Plan:
         """The plan's segments, route bounds and kernels (``prepare.call``s by
         route name) for one layer shape."""
         shape = (heads, swa_width, idx_width, idx_page_size)
+        # Register-Q extend SMEM budget: KV_shared (64 KiB) + P_shared (2 KiB)
+        # + cs_shared (256 B) + staged_swa (19,008 B) + slots (4 * (swa + idx)).
+        # Keep wide plans that would exceed GB10's 98 KiB dynamic SMEM ceiling
+        # on the stock BI=32 route.
+        qfrag_smem_bytes = (
+            64 * HEAD_DIM * 2
+            + 16 * 64 * 2
+            + ROPE_DIM * 4
+            + 19008
+            + (swa_width + idx_width) * 4
+        )
         use_tp4_qfrag = (
             os.environ.get("SPARK_DS41F_TP4_MLA_BI64", "1") != "0"
             and heads == 16
@@ -1951,6 +1962,7 @@ class SparseMlaV41Plan:
             and idx_width > 0
             and swa_width % 64 == 0
             and idx_width % 64 == 0
+            and qfrag_smem_bytes <= 98 * 1024
             and block_I == 32
             and segment_chunks == SEGMENT_CHUNKS
             and not (split_max_rows is not None and split_max_rows > 0)
