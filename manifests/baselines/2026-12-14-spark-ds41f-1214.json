@@ -262,6 +262,46 @@
     "pp2-tp4-switched": "experiments/2026-10-26-spark-ds41f-candidate/candidate-83/pp2-tp4-switched.json"
   },
   "previous_baseline": "2026-12-09-spark-ds41f-1209",
+  "changed_after_release": [
+    {
+      "why": "msuiche published the GLP spec-3 vector for the 1214 weights (DeepSeek-V4.1-Flash-1214-msuiche-cyber-GLP-L40, revision 551591433fca) after the 1214 release froze; pin it in the release profile the same way 1209 pinned the 1017 vector, restoring the dual stock plus weightless serving the 1214 profile dropped.",
+      "shapes": [
+        "tp4-ring",
+        "tp4-switched",
+        "tp5-switched",
+        "tp6-switched",
+        "tp7-switched",
+        "tp8-switched",
+        "tp3-triangle",
+        "tp3-switched",
+        "tp3-triangle-4k",
+        "tp2-direct",
+        "tp2-switched",
+        "tp1",
+        "pp2-tp2-ring",
+        "pp2-tp2-switched",
+        "pp2-tp3-switched",
+        "pp2-tp4-switched"
+      ],
+      "overlay": {
+        "set": {
+          "glp": {
+            "served_model_name": "deepseek-v4.1-flash-weightless",
+            "alpha": 1.0,
+            "repo": "msuiche/DeepSeek-V4.1-Flash-1214-msuiche-cyber-GLP-L40",
+            "revision": "551591433fca0920816fa1b7508518a468fa4f03",
+            "file": "glp.dsv41-flash-1214-GLP-40-L1-39.gguf",
+            "sha256": "b2864d11bd33bed2eb77109e8fc3cff7c463812d772dea4f22cfbaff618b4113",
+            "notes": "The GLP spec-3 vector for v41-flash-1214 (40 layers L1-39, alpha_default 1.0; public repository). Served at alpha 1.0; stock name beside it is unchanged.",
+            "generation_defaults": {
+              "temperature": 0.3,
+              "top_p": 0.95
+            }
+          }
+        }
+      }
+    }
+  ],
   "hosts": {
     "os": "DGX Spark 26.09.2 (dgx-spark-ota-update-meta)",
     "kernel": "7.0.0-1019-nvidia-64k with kho=off",
