@@ -1,11 +1,10 @@
 {
-  "notes": "Issue #1423 A/B candidate: tp4-ring max_num_batched_tokens=32768 over candidate-84-r3",
+  "notes": "Issue #1423 A/B candidate: tp4-ring max_num_batched_tokens=32768, long_prefill_token_threshold=32576 over candidate-84-r3",
   "extends": {
     "config": "experiments/2026-10-26-spark-ds41f-candidate/candidate-84/tp4.json"
   },
-  "set": {
-    "sizing": {
-      "max_num_batched_tokens": 32768
-    }
+  "serve_options": {
+    "--max-num-batched-tokens": "32768",
+    "--long-prefill-token-threshold": "32576"
   }
 }
