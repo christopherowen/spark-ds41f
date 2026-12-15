@@ -153,8 +153,12 @@ class RecipeTest(unittest.TestCase):
     def test_the_recipe_keeps_no_old_live_name(self):
         """No old name is left."""
         text = json.dumps(self.recipe)
-        for old in ("spark3", "SPARK3_", "kkref", "karmic", "dsv41-", "vllm-r5o", "PYTHONPATH"):
+        for old in ("spark3", "SPARK3_", "kkref", "karmic", "vllm-r5o", "PYTHONPATH"):
             self.assertNotIn(old, text)
+        # The pinned GLP artifact filename on Hugging Face contains "dsv41-";
+        # that is the publisher name for the file, not a live name of this recipe.
+        glp_file = self.recipe.get("glp", {}).get("file", "")
+        self.assertNotIn("dsv41-", text.replace(glp_file, ""))
         self.assertEqual(self.recipe["container"]["name"], "spark-ds41f")
         self.assertTrue(all(key.startswith("local.spark-ds41f.") for key in self.recipe["container"]["expected_labels"]))
 

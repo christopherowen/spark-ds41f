@@ -1798,7 +1798,7 @@ class ArtifactDownloadTest(unittest.TestCase):
         def fake_dl(_c, _n, node, hf_args, *, min_free_gib, label):
             downloaded.append((node["name"], list(hf_args)))
             joined = " ".join(hf_args)
-            if "GLP-27" in joined:
+            if "GLP-" in joined:
                 state["glp_ok"] = True
             elif "DeepSeek-V4.1-Flash-" in joined:
                 state["model_ok"] = True
@@ -1818,8 +1818,8 @@ class ArtifactDownloadTest(unittest.TestCase):
         self.assertIn("deepseek-ai/DeepSeek-V4.1-Flash-1017", downloaded[0][1])
         self.assertIn("msuiche/DeepSeek-V4.1-Flash-1017-abliterated-cyber-GLP-27-L11-37-a3.5", downloaded[1][1])
 
-        # Without a ``glp`` block (config/cluster.json), only the configured 1214 snapshot is downloaded/verified.
-        self.assertNotIn("glp", base_stock)
+        # The production config pins the 1214 GLP as well, so both artifacts download.
+        self.assertIn("glp", base_stock)
         downloaded.clear()
         state["model_ok"] = False
         state["glp_ok"] = False
@@ -1832,8 +1832,9 @@ class ArtifactDownloadTest(unittest.TestCase):
         ):
             problems = spark.download_pinned_artifacts(base_stock, single_node)
         self.assertEqual(problems, [])
-        self.assertEqual(len(downloaded), 1)
+        self.assertEqual(len(downloaded), 2)
         self.assertIn("deepseek-ai/DeepSeek-V4.1-Flash-1214", downloaded[0][1])
+        self.assertIn("msuiche/DeepSeek-V4.1-Flash-1214-msuiche-cyber-GLP-L40", downloaded[1][1])
 
     def test_run_node_hf_download_container_fallback_sets_hf_entrypoint(self) -> None:
         import subprocess

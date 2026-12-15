@@ -19,6 +19,19 @@
       "notes": "DeepSeek-V4.1-Flash-1214, revision 8108c1f477ea07125394e8be834696f6f9b13cfe (2026-12-14): updated weights; config, tokenizer and tensor names unchanged. Its blobs link into the hub's shared store, so the hub is mounted."
     }
   },
+  "glp": {
+    "served_model_name": "deepseek-v4.1-flash-weightless",
+    "alpha": 1.0,
+    "repo": "msuiche/DeepSeek-V4.1-Flash-1214-msuiche-cyber-GLP-L40",
+    "revision": "551591433fca0920816fa1b7508518a468fa4f03",
+    "file": "glp.dsv41-flash-1214-GLP-40-L1-39.gguf",
+    "sha256": "b2864d11bd33bed2eb77109e8fc3cff7c463812d772dea4f22cfbaff618b4113",
+    "notes": "The GLP spec-3 vector for v41-flash-1214 (40 layers L1-39, alpha_default 1.0; public repository). Served at alpha 1.0; stock name beside it is unchanged.",
+    "generation_defaults": {
+      "temperature": 0.3,
+      "top_p": 0.95
+    }
+  },
   "generation_defaults": {
     "temperature": 1.0,
     "top_p": 1.0

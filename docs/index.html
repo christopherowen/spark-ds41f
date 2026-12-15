@@ -10,7 +10,7 @@
   <meta property="og:type" content="website">
   <meta property="og:url" content="https://switchle.ss/">
   <meta property="og:site_name" content="switchless">
-  <meta property="og:image" content="https://switchle.ss/og.png?v=966a268bbf">
+  <meta property="og:image" content="https://switchle.ss/og.png?v=b3dab1d87d">
   <meta property="og:image:type" content="image/png">
   <meta property="og:image:width" content="2400">
   <meta property="og:image:height" content="1260">
@@ -18,7 +18,7 @@
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="switchless* · DeepSeek V4.1 Flash on DGX Spark">
   <meta name="twitter:description" content="Native weights, a million tokens of context, correctness first, then speed. No switch required.*">
-  <meta name="twitter:image" content="https://switchle.ss/og.png?v=966a268bbf">
+  <meta name="twitter:image" content="https://switchle.ss/og.png?v=b3dab1d87d">
   <meta name="theme-color" content="#0f0d0b">
   <link rel="icon" type="image/png" href="logo.png">
   <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -13166,7 +13166,19 @@ bin/spark --cluster-config config/cluster.json \
   "container_name": "spark-ds41f",
   "default_shape": "tp4-ring",
   "drafts": 5,
-  "glp": null,
+  "glp": {
+    "alpha": 1.0,
+    "file": "glp.dsv41-flash-1214-GLP-40-L1-39.gguf",
+    "generation_defaults": {
+      "temperature": 0.3,
+      "top_p": 0.95
+    },
+    "notes": "The GLP spec-3 vector for v41-flash-1214 (40 layers L1-39, alpha_default 1.0; public repository). Served at alpha 1.0; stock name beside it is unchanged.",
+    "repo": "msuiche/DeepSeek-V4.1-Flash-1214-msuiche-cyber-GLP-L40",
+    "revision": "551591433fca0920816fa1b7508518a468fa4f03",
+    "served_model_name": "deepseek-v4.1-flash-weightless",
+    "sha256": "b2864d11bd33bed2eb77109e8fc3cff7c463812d772dea4f22cfbaff618b4113"
+  },
   "hosts": {
     "boot_default": "7.0.0-1019-nvidia-64k; 7.0.0-1019-nvidia retained",
     "boot_target": "multi-user.target (no desktop)",
@@ -13233,7 +13245,8 @@ bin/spark --cluster-config config/cluster.json \
     "vocabulary_head": "exact 12-bit packed BF16 (VLLM_DS41_PACKED_BF16_LM_HEAD=1) with FP32 logits (VLLM_DS41_HEAD_DTYPE=float32) and grid-40 persistent refine"
   },
   "served_models": [
-    "deepseek-v4.1-flash"
+    "deepseek-v4.1-flash",
+    "deepseek-v4.1-flash-weightless"
   ],
   "shapes": [
     {
