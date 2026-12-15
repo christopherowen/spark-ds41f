@@ -779,6 +779,7 @@ class TileLangExperts(mk.FusedMoEExpertsModular):
                 None if self.defer_combine else output,
                 workspace,
                 shared,
+                defer_out=output if self.defer_combine else None,
             )
         if self.defer_combine:
             self.deferred_combine = combine

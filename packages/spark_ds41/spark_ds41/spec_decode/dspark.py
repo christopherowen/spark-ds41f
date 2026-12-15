@@ -226,12 +226,19 @@ class DSparkSpeculator(DFlashSpeculator):
 
         # DSpark consumes mean-pooled target aux hidden states at the target
         # layers, combined to hidden_size via main_proj. Store that combined
-        # main_x (hidden_size wide). DSpark does not use the same pre-allocated buffer
-        # that DeepSeek-V4's MTP uses.
+        # main_x (hidden_size wide). Reuse DFlashSpeculator's buffer when the
+        # draft width matches the target width (e.g. DeepSeek-V4.1-Flash), and
+        # release the base allocation before reallocating when widths differ so
+        # two max_num_tokens buffers never coexist.
         draft_hidden = self.draft_model_config.get_hidden_size()
-        self.hidden_states = torch.zeros(
-            self.max_num_tokens, draft_hidden, dtype=self.dtype, device=device
-        )
+        if (
+            self.hidden_states.shape != (self.max_num_tokens, draft_hidden)
+            or self.hidden_states.dtype != self.dtype
+        ):
+            self.hidden_states = torch.empty(0, dtype=self.dtype, device=device)
+            self.hidden_states = torch.zeros(
+                self.max_num_tokens, draft_hidden, dtype=self.dtype, device=device
+            )
 
         self._step_cols = torch.arange(
             self.num_speculative_steps, dtype=torch.int32, device=device

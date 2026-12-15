@@ -622,8 +622,16 @@ class DeepseekV41ModelState(DefaultModelState):
                     if hasattr(model, "active_segment_engram_layer_indices")
                     else None
                 )
+                active_segment = getattr(model, "_active_prefill_segment", None)
+                seg_is_final = (
+                    True if active_segment is None else bool(active_segment[2])
+                )
                 if seg_engram_layers is not None and not seg_engram_layers:
-                    model._pending_engram_prefetch = None
+                    model._pending_engram_prefetch = (
+                        self._make_engram_prefetch(model, input_batch)
+                        if seg_is_final
+                        else None
+                    )
                     continue
                 carry = getattr(model, "_paused_prefill_carry", None)
                 has_saved_l14 = bool(
@@ -653,7 +661,7 @@ class DeepseekV41ModelState(DefaultModelState):
                     window,
                     early,
                 )
-                if seg_engram_layers is None or 1 in seg_engram_layers:
+                if seg_engram_layers is None or seg_is_final:
                     model._pending_engram_prefetch = self._make_engram_prefetch(
                         model, input_batch
                     )

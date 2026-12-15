@@ -336,11 +336,12 @@ static int ple_register_files(ple_plan_t *plan, void *owner) {
     return error;
 }
 
-/* Read the rows of ``count`` lookups whose IDs are ``ids`` into ``dst_weights`` and
- * ``dst_scales``; an ID outside this rank's shard (or -1, or UNKNOWN_ID) leaves its slot
- * untouched. */
+/* Read the rows of ``count`` lookups whose IDs are ``ids`` into compacted
+ * ``dst_weights`` and ``dst_scales`` (indexed by owned slot); an ID outside this
+ * rank's shard (or -1, or UNKNOWN_ID) leaves its slot untouched. */
 static failure_t read_rows_into(reader_t *reader, const char *ids, uint32_t count,
-                                char *dst_weights, char *dst_scales, bool dst_is_cached) {
+                                bool ids_compact, char *dst_weights, char *dst_scales,
+                                bool dst_is_cached) {
     reader->plan.failure.message[0] = 0;
     reader->plan.lookups = count;
     reader->plan.requested_bytes = reader->plan.read_bytes = reader->plan.read_calls = 0;
@@ -353,7 +354,8 @@ static failure_t read_rows_into(reader_t *reader, const char *ids, uint32_t coun
     reader->active_weights = dst_weights;
     reader->active_scales = dst_scales;
     uint64_t planning = now_ns();
-    bool planned = ple_plan(&reader->plan, ids, count, dst_weights, dst_scales, dst_is_cached);
+    bool planned = ple_plan(&reader->plan, ids, count, ids_compact, dst_weights, dst_scales,
+                            dst_is_cached);
     uint64_t plan_elapsed = now_ns() - planning;
     reader->step_plan_ns += plan_elapsed ? plan_elapsed : 1;
     if (planned && reader->plan.job_count) ple_uring_run(reader);
@@ -365,8 +367,8 @@ static failure_t read_rows_into(reader_t *reader, const char *ids, uint32_t coun
     return reader->plan.failure;
 }
 
-static failure_t read_rows(reader_t *reader, const char *ids, uint32_t count) {
-    return read_rows_into(reader, ids, count, reader->weights, reader->scales, false);
+static failure_t read_rows(reader_t *reader, const char *ids, uint32_t count, bool ids_compact) {
+    return read_rows_into(reader, ids, count, ids_compact, reader->weights, reader->scales, false);
 }
 
 /* --- worker ------------------------------------------------------------------ */
@@ -428,14 +430,28 @@ static bool read_early(reader_t *reader, step_t step, failure_t *failure, double
     uint32_t previous = step.sequence == 1 ? 0xFFFFFFFFu : step.sequence - 1;
     bool early_match = false;
     if (reader->prefetched_count > 0 && reader->prefetched_count <= step.count &&
-        reader->prefetched_early &&
-        memcmp(reader->prefetched_early, step.early,
-               (size_t)reader->prefetched_count * sizeof(*step.early)) == 0) {
+        reader->prefetched_early) {
         early_match = true;
-        for (uint32_t i = reader->prefetched_count; i < step.count; i++) {
-            if (step.early[i] != -1) {
+        unsigned col_cursor = 0;
+        size_t slot = 0;
+        for (uint32_t i = 0; i < reader->prefetched_count; i++) {
+            unsigned c = col_cursor;
+            if (++col_cursor == PLE_COLUMNS) col_cursor = 0;
+            if (reader->plan.col_to_slot[c] < 0) continue;
+            if (reader->prefetched_early[slot++] != step.early[i]) {
                 early_match = false;
                 break;
+            }
+        }
+        if (early_match) {
+            for (uint32_t i = reader->prefetched_count; i < step.count; i++) {
+                unsigned c = col_cursor;
+                if (++col_cursor == PLE_COLUMNS) col_cursor = 0;
+                if (reader->plan.col_to_slot[c] < 0) continue;
+                if (step.early[i] != -1) {
+                    early_match = false;
+                    break;
+                }
             }
         }
     }
@@ -457,18 +473,27 @@ static bool read_early(reader_t *reader, step_t step, failure_t *failure, double
             *consumed_wait = (double)(now_ns() - wait_start) * 1e-9;
         }
         uint64_t copy_start = now_ns();
+        unsigned col_cursor = 0;
+        size_t slot = 0;
         for (uint32_t i = 0; i < copy_count; i++) {
+            unsigned c = col_cursor;
+            if (++col_cursor == PLE_COLUMNS) col_cursor = 0;
+            int8_t col_slot = reader->plan.col_to_slot[c];
             int64_t id = step.early[i];
+            if (col_slot < 0) {
+                if (id != UNKNOWN_ID) (*early_count)++;
+                continue;
+            }
+            size_t dst_slot = slot++;
             if (id == UNKNOWN_ID) continue;
             (*early_count)++;
-            if (id < reader->plan.tp_start || id >= reader->plan.tp_end ||
-                !((reader->plan.columns >> (i % PLE_COLUMNS)) & 1u))
+            if (id < reader->plan.tp_start || id >= reader->plan.tp_end)
                 continue;
             if (reader->plan.cache_sets) reader->plan.cache_hits++;
-            memcpy(reader->weights + (size_t)i * 256u,
-                   reader->early_weights + (size_t)i * 256u, 256u);
-            memcpy(reader->scales + (size_t)i * 8u,
-                   reader->early_scales + (size_t)i * 8u, 8u);
+            memcpy(reader->weights + dst_slot * 256u,
+                   reader->early_weights + dst_slot * 256u, 256u);
+            memcpy(reader->scales + dst_slot * 8u,
+                   reader->early_scales + dst_slot * 8u, 8u);
         }
         *early_read = (double)(now_ns() - copy_start) * 1e-9;
         return true;
@@ -479,7 +504,7 @@ static bool read_early(reader_t *reader, step_t step, failure_t *failure, double
         uint64_t read_start = now_ns();
         pause_for_delay(reader);
         control_store(reader, CTRL_PHASE, PHASE_READING);
-        *failure = read_rows(reader, (const char *)step.early, step.count);
+        *failure = read_rows(reader, (const char *)step.early, step.count, false);
         *early_read = (double)(now_ns() - read_start) * 1e-9;
         for (uint32_t i = 0; i < step.count; i++) *early_count += step.early[i] != UNKNOWN_ID;
         return !failure->message[0];
@@ -488,7 +513,7 @@ static bool read_early(reader_t *reader, step_t step, failure_t *failure, double
     uint64_t read_start = now_ns();
     pause_for_delay(reader);
     control_store(reader, CTRL_PHASE, PHASE_READING);
-    *failure = read_rows_into(reader, (const char *)step.early, step.count,
+    *failure = read_rows_into(reader, (const char *)step.early, step.count, false,
                               reader->early_weights, reader->early_scales, true);
     uint64_t read_done = now_ns();
     if (failure->message[0]) {
@@ -508,26 +533,42 @@ static bool read_early(reader_t *reader, step_t step, failure_t *failure, double
     uint64_t consumed_at = now_ns();
     *consumed_wait = (double)(consumed_at - wait_start) * 1e-9;
 
+    unsigned col_cursor = 0;
+    size_t slot = 0;
     for (uint32_t i = 0; i < step.count; i++) {
+        unsigned c = col_cursor;
+        if (++col_cursor == PLE_COLUMNS) col_cursor = 0;
+        int8_t col_slot = reader->plan.col_to_slot[c];
         int64_t id = step.early[i];
+        if (col_slot < 0) {
+            if (id != UNKNOWN_ID) (*early_count)++;
+            continue;
+        }
+        size_t dst_slot = slot++;
         if (id == UNKNOWN_ID) continue;
         (*early_count)++;
-        if (id < reader->plan.tp_start || id >= reader->plan.tp_end ||
-            !((reader->plan.columns >> (i % PLE_COLUMNS)) & 1u))
+        if (id < reader->plan.tp_start || id >= reader->plan.tp_end)
             continue;
-        memcpy(reader->weights + (size_t)i * 256u,
-               reader->early_weights + (size_t)i * 256u, 256u);
-        memcpy(reader->scales + (size_t)i * 8u,
-               reader->early_scales + (size_t)i * 8u, 8u);
+        memcpy(reader->weights + dst_slot * 256u,
+               reader->early_weights + dst_slot * 256u, 256u);
+        memcpy(reader->scales + dst_slot * 8u,
+               reader->early_scales + dst_slot * 8u, 8u);
     }
     *early_read = (double)((read_done - read_start) + (now_ns() - consumed_at)) * 1e-9;
     return true;
 }
 
-/* The GPU's IDs: check the early ones (debug) and keep only those the host did not know. */
-static bool late_ids(reader_t *reader, step_t step, failure_t *failure) {
+/* The GPU's IDs: check the early ones (debug) and compact owned lookups the host did
+ * not know into reader->late (-1 elsewhere). */
+static bool late_ids(reader_t *reader, step_t step, uint32_t *late_owned_count, failure_t *failure) {
     const int64_t *gpu = (const int64_t *)reader->ids;
+    unsigned col_cursor = 0;
+    uint32_t owned = 0;
     for (uint32_t i = 0; i < step.count; i++) {
+        unsigned c = col_cursor;
+        if (++col_cursor == PLE_COLUMNS) col_cursor = 0;
+        int8_t col_slot = reader->plan.col_to_slot[c];
+        if (!reader->check_early && col_slot < 0) continue;
         int64_t id;
         memcpy(&id, gpu + i, sizeof(id));
         if (step.early && step.early[i] != UNKNOWN_ID) {
@@ -537,11 +578,12 @@ static bool late_ids(reader_t *reader, step_t step, failure_t *failure) {
                          i, (long long)step.early[i], (long long)id);
                 return false;
             }
-            reader->late[i] = -1;
-        } else {
-            reader->late[i] = id;
+            if (col_slot >= 0) reader->late[owned++] = -1;
+        } else if (col_slot >= 0) {
+            reader->late[owned++] = id;
         }
     }
+    *late_owned_count = owned;
     return true;
 }
 
@@ -568,13 +610,19 @@ static void serve(reader_t *reader, step_t step) {
         reader->prefetched_count = 0;
         if (step.early && reader->plan.cache_sets && reader->prefetched_early) {
             reader->plan.is_prefetch = true;
-            failure = read_rows_into(reader, (const char *)step.early, step.count,
+            failure = read_rows_into(reader, (const char *)step.early, step.count, false,
                                      reader->early_weights, reader->early_scales, true);
             reader->plan.is_prefetch = false;
             if (!failure.message[0] && !reader->poisoned) {
                 ple_cache_commit(&reader->plan);
-                memcpy(reader->prefetched_early, step.early,
-                       (size_t)step.count * sizeof(*step.early));
+                unsigned col_cursor = 0;
+                size_t slot = 0;
+                for (uint32_t i = 0; i < step.count; i++) {
+                    unsigned c = col_cursor;
+                    if (++col_cursor == PLE_COLUMNS) col_cursor = 0;
+                    if (reader->plan.col_to_slot[c] < 0) continue;
+                    reader->prefetched_early[slot++] = step.early[i];
+                }
                 reader->prefetched_count = step.count;
             }
             (void)drop_plan_page_cache(reader);
@@ -612,10 +660,11 @@ static void serve(reader_t *reader, step_t step) {
                           "the GPU is blocked before the step's Engram staging");
         ids_at = now_ns();
         if (ok && !step.early) pause_for_delay(reader);
-        if (ok) ok = late_ids(reader, step, &failure);
+        uint32_t late_owned_count = 0;
+        if (ok) ok = late_ids(reader, step, &late_owned_count, &failure);
         if (ok && step.has_unknown) {
             control_store(reader, CTRL_PHASE, PHASE_READING);
-            failure = read_rows(reader, (const char *)reader->late, step.count);
+            failure = read_rows(reader, (const char *)reader->late, late_owned_count, true);
         }
         read_at = now_ns();
     }
@@ -888,10 +937,11 @@ static PyObject *py_reader(PyObject *self, PyObject *args) {
         release(reader);
         return PyErr_NoMemory();
     }
-    reader->late = malloc((size_t)max_lookups * sizeof(*reader->late));
-    reader->early_weights = malloc((size_t)max_lookups * 256);
-    reader->early_scales = malloc((size_t)max_lookups * 8);
-    reader->prefetched_early = malloc((size_t)max_lookups * sizeof(*reader->prefetched_early));
+    size_t max_owned = reader->plan.max_owned_lookups;
+    reader->late = malloc(max_owned * sizeof(*reader->late));
+    reader->early_weights = malloc(max_owned * 256u);
+    reader->early_scales = malloc(max_owned * 8u);
+    reader->prefetched_early = malloc(max_owned * sizeof(*reader->prefetched_early));
     if (!reader->late || !reader->early_weights || !reader->early_scales || !reader->prefetched_early) {
         release(reader);
         return PyErr_NoMemory();

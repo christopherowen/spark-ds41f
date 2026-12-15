@@ -413,11 +413,14 @@ class _SyntheticFFN(nn.Module):
         layer_idx: int,
         exec_log: list,
         scratch: _SharedScratchBuffers,
+        *,
+        use_shared_buffers: bool = True,
     ):
         super().__init__()
         self.layer_idx = layer_idx
         self.exec_log = exec_log
         self.scratch = scratch
+        self.use_shared_buffers = use_shared_buffers
         self.experts = SimpleNamespace(
             router=SimpleNamespace(
                 route_local=lambda x, layout, *, input_ids=None: (
@@ -439,9 +442,15 @@ class _SyntheticFFN(nn.Module):
                 + (self.layer_idx + 1) * 0.01
             ).to(hidden.dtype)
             if sp.unreduced:
-                # Write directly into shared reusable sp_parts_buffer (clobbered by decodes!)
                 world = sp.world_size
-                buf = self.scratch.sp_parts_buffer[:world, : out.shape[0]]
+                if self.use_shared_buffers:
+                    buf = self.scratch.sp_parts_buffer[:world, : out.shape[0]]
+                else:
+                    buf = torch.empty(
+                        (world, out.shape[0], out.shape[1]),
+                        dtype=out.dtype,
+                        device=out.device,
+                    )
                 for r in range(world):
                     buf[r].copy_(
                         (out.float() * ((r + 1) / (world * (world + 1) / 2))).to(
@@ -449,18 +458,22 @@ class _SyntheticFFN(nn.Module):
                         )
                     )
                 return buf
-            view = self.scratch.moe_output_buffer[: out.shape[0]]
-            view.copy_(out)
-            return view
+            if self.use_shared_buffers:
+                view = self.scratch.moe_output_buffer[: out.shape[0]]
+                view.copy_(out)
+                return view
+            return out
         out = (
             hidden.float() * 0.5
             + input_ids[:, None].float() * 0.003
             + (self.layer_idx + 1) * 0.01
         ).to(hidden.dtype)
-        # Return a view of the shared moe_output_buffer so any decode clobbers it!
-        view = self.scratch.moe_output_buffer[: out.shape[0]]
-        view.copy_(out)
-        return view
+        if self.use_shared_buffers:
+            # Return a view of the shared moe_output_buffer so any decode clobbers it!
+            view = self.scratch.moe_output_buffer[: out.shape[0]]
+            view.copy_(out)
+            return view
+        return out
 
 
 class _SyntheticDecoderLayer(nn.Module):
@@ -478,6 +491,7 @@ class _SyntheticDecoderLayer(nn.Module):
         dtype,
         device,
         engram: _SyntheticDiskEngram | None = None,
+        use_shared_ffn_buffers: bool = True,
     ):
         super().__init__()
         self.engram = engram
@@ -486,7 +500,12 @@ class _SyntheticDecoderLayer(nn.Module):
         self.attn = _SyntheticAttention(
             layer_idx, ced_decoder_start, shared_kv, exec_log, scratch
         )
-        self.ffn = _SyntheticFFN(layer_idx, exec_log, scratch)
+        self.ffn = _SyntheticFFN(
+            layer_idx,
+            exec_log,
+            scratch,
+            use_shared_buffers=use_shared_ffn_buffers,
+        )
         for name in (
             "hc_attn_fn_broadcast",
             "hc_attn_fn",
@@ -563,6 +582,7 @@ def _build_synthetic_model(
     sp_world_size: int = 1,
     sp_rank: int = 0,
     sp_unreduced: bool = False,
+    use_shared_ffn_buffers: bool = True,
     dtype=torch.float32,
     device=torch.device("cpu"),
 ):
@@ -598,6 +618,11 @@ def _build_synthetic_model(
         )
 
     scratch = _SharedScratchBuffers(max_tokens, hidden_size, max(sp_world_size, 2), dtype, device)
+    workspace_mgr = SimpleNamespace(
+        _current_workspaces=[scratch.sp_parts_buffer],
+        _moe_output_buffers=[scratch.moe_output_buffer],
+    )
+    monkeypatch.setattr(native, "current_workspace_manager", lambda: workspace_mgr)
     shared_kv: dict = {}
     exec_log: list = []
 
@@ -624,6 +649,7 @@ def _build_synthetic_model(
                 dtype=dtype,
                 device=device,
                 engram=engram,
+                use_shared_ffn_buffers=use_shared_ffn_buffers,
             )
         )
 
@@ -893,11 +919,31 @@ def test_rank_order_parts_unreduced_sp_carry_bit_identity(monkeypatch):
 
 
 # ---------------------------------------------------------------------------
-# 4. encoder_only 5-segment [0, 2)..[20, 21) early exit
+# 4. encoder_only coalesced 4-segment [0, 2)..[14, 21) and 5-segment early exit
 # ---------------------------------------------------------------------------
 
 
-def test_encoder_only_five_segment_early_exit(monkeypatch):
+@pytest.mark.parametrize(
+    "segments",
+    [
+        # Coalesced 4-segment encoder_only path ([20, 21) folded into [14, 21)).
+        [
+            ((0, 2), False),
+            ((2, 8), False),
+            ((8, 14), False),
+            ((14, 21), True),
+        ],
+        # Legacy explicit 5-segment encoder_only path.
+        [
+            ((0, 2), False),
+            ((2, 8), False),
+            ((8, 14), False),
+            ((14, 20), False),
+            ((20, 21), True),
+        ],
+    ],
+)
+def test_encoder_only_segment_early_exit(monkeypatch, segments):
     tokens = 12
     ids = torch.arange(30, 30 + tokens, dtype=torch.int32)
     positions = torch.arange(300, 300 + tokens, dtype=torch.int64)
@@ -912,16 +958,8 @@ def test_encoder_only_five_segment_early_exit(monkeypatch):
     ref_out, ref_aux = ref_h.model(ids, positions, None, ced_indices=ced_indices)
     ref_global_kv = ref_h.shared_kv["global"].clone()
 
-    # 5-segment encoder_only run: [0, 2), [2, 8), [8, 14), [14, 20), [20, 21).
     seg_h = _build_synthetic_model(monkeypatch, with_engram=True, with_sink=False)
     seg_h.model._ced_encoder_only = True
-    segments = [
-        ((0, 2), False),
-        ((2, 8), False),
-        ((8, 14), False),
-        ((14, 20), False),
-        ((20, 21), True),
-    ]
     seg_out = None
     seg_aux = None
     for bounds, is_final in segments:
@@ -943,8 +981,10 @@ def test_encoder_only_five_segment_early_exit(monkeypatch):
         assert torch.equal(actual, expected)
     # Global KV written at L20 must be 0-ULP identical to unsplit!
     assert torch.equal(seg_h.shared_kv["global"], ref_global_kv)
-    # L20 ran prepare_global_kv, NOT L20 attn/ffn, and norm ran only for the 4 decodes.
-    assert seg_h.norm_calls == [4, 4, 4, 4]
+    # L20 ran prepare_global_kv, NOT L20 attn/ffn, and norm ran only for decodes.
+    assert seg_h.norm_calls == [4] * (len(segments) - 1)
+    for e in seg_h.engram_by_layer.values():
+        assert e.fifo == []
 
 
 # ---------------------------------------------------------------------------
@@ -1077,6 +1117,302 @@ def test_engram_deferred_stage_suppressed_and_restored_in_forward(monkeypatch):
     h.model.set_prefill_layer_segment("req-def", (20, 40), is_final=True)
     seg_out, _ = h.model(ids, positions, None)
     assert torch.equal(seg_out, ref_out)
+
+
+# ---------------------------------------------------------------------------
+# 5b. Zero-copy carry vs workspace-backed carry cloning
+# ---------------------------------------------------------------------------
+
+
+def test_clone_if_workspace_backed_and_zero_copy_carry(monkeypatch):
+    ws_buf = torch.arange(128, dtype=torch.float32)
+    moe_buf = torch.arange(64, dtype=torch.float32)
+    static_zeros = torch.zeros((16, 16), dtype=torch.float32)
+    fake_model = SimpleNamespace(_encoder_only_zeros=static_zeros)
+    fake_mgr = SimpleNamespace(
+        _current_workspaces=[None, ws_buf],
+        _moe_output_buffers={"lane0": moe_buf},
+    )
+    monkeypatch.setattr(native, "current_workspace_manager", lambda: fake_mgr)
+
+    # Fresh tensor: zero-copy (exact same reference and data_ptr).
+    fresh = torch.randn(8, 16, dtype=torch.float32)
+    kept = native._clone_if_workspace_backed(fresh, fake_model)
+    assert kept is fresh
+    assert kept.data_ptr() == fresh.data_ptr()
+
+    # Slice inside _current_workspaces (non-zero offset): cloned and isolated.
+    ws_view = ws_buf[16:48].view(4, 8)
+    ws_cloned = native._clone_if_workspace_backed(ws_view, fake_model)
+    assert ws_cloned is not ws_view
+    assert ws_cloned.data_ptr() != ws_view.data_ptr()
+    expected_ws = ws_view.clone()
+    ws_buf.fill_(-1.0)
+    assert torch.equal(ws_cloned, expected_ws)
+
+    # View inside _moe_output_buffers (dict entry): cloned and isolated.
+    moe_view = moe_buf[8:24].view(2, 8)
+    moe_cloned = native._clone_if_workspace_backed(moe_view, fake_model)
+    assert moe_cloned is not moe_view
+    assert moe_cloned.data_ptr() != moe_view.data_ptr()
+    expected_moe = moe_view.clone()
+    moe_buf.fill_(-2.0)
+    assert torch.equal(moe_cloned, expected_moe)
+
+    # View inside model._encoder_only_zeros: cloned and isolated.
+    zero_view = static_zeros[:4]
+    zero_cloned = native._clone_if_workspace_backed(zero_view, fake_model)
+    assert zero_cloned is not zero_view
+    assert zero_cloned.data_ptr() != zero_view.data_ptr()
+
+    # When WorkspaceManager is uninitialized (AssertionError): fresh tensor kept.
+    def _uninit_ws():
+        raise AssertionError("workspace manager not initialized")
+
+    monkeypatch.setattr(native, "current_workspace_manager", _uninit_ws)
+    assert native._clone_if_workspace_backed(fresh, fake_model) is fresh
+
+    # End-to-end segmented forward with freshly allocated FFN / RankOrderParts
+    # tensors keeps carry tensors zero-copy (no clone!) and stays 0-ULP identical.
+    tokens = 12
+    ids = torch.arange(60, 60 + tokens, dtype=torch.int32)
+    positions = torch.arange(600, 600 + tokens, dtype=torch.int64)
+    qsl = torch.tensor([0, tokens], dtype=torch.int32)
+    lb = torch.full((1, 3), -1, dtype=torch.int32)
+
+    ref_h = _build_synthetic_model(
+        monkeypatch,
+        with_engram=True,
+        with_sink=True,
+        sp_min_rows=8,
+        sp_world_size=4,
+        sp_rank=0,
+        sp_unreduced=True,
+        use_shared_ffn_buffers=False,
+    )
+    ref_h.model.prepare_disk_engram(ids, qsl, lb, early=None)
+    ref_out, ref_aux = ref_h.model(ids, positions, None)
+
+    seg_h = _build_synthetic_model(
+        monkeypatch,
+        with_engram=True,
+        with_sink=True,
+        sp_min_rows=8,
+        sp_world_size=4,
+        sp_rank=0,
+        sp_unreduced=True,
+        use_shared_ffn_buffers=False,
+    )
+    # Record the exact tensors returned by the last layer of segment [0, 2).
+    captured_layer1_outputs: dict[str, int] = {}
+    orig_layer1_forward = seg_h.model.layers[1].forward
+
+    def _recording_layer1_forward(*args, **kwargs):
+        out = orig_layer1_forward(*args, **kwargs)
+        if seg_h.model._active_prefill_segment is not None:
+            x_out, res_out, post_out, rmix_out, pre_out = out
+            captured_layer1_outputs["hidden"] = (
+                x_out.packed.data_ptr()
+                if hasattr(x_out, "packed")
+                else x_out.data_ptr()
+            )
+            captured_layer1_outputs["residual"] = res_out.data_ptr()
+            captured_layer1_outputs["post_mix"] = post_out.data_ptr()
+            captured_layer1_outputs["res_mix"] = rmix_out.data_ptr()
+            captured_layer1_outputs["pre_mix"] = pre_out.data_ptr()
+        return out
+
+    monkeypatch.setattr(seg_h.model.layers[1], "forward", _recording_layer1_forward)
+
+    segments = [
+        ((0, 2), False),
+        ((2, 8), False),
+        ((8, 14), False),
+        ((14, 20), False),
+        ((20, 40), True),
+    ]
+    seg_out = None
+    seg_aux = None
+    for idx, (bounds, is_final) in enumerate(segments):
+        seg_h.model.set_prefill_layer_segment("req-zc", bounds, is_final=is_final)
+        seg_h.model.prepare_disk_engram(ids, qsl, lb, early=None)
+        out, aux = seg_h.model(ids, positions, None)
+        if idx == 0:
+            carry = seg_h.model._paused_prefill_carry
+            assert carry is not None
+            assert carry.hidden_states.data_ptr() == captured_layer1_outputs["hidden"]
+            assert carry.residual.data_ptr() == captured_layer1_outputs["residual"]
+            assert carry.post_mix.data_ptr() == captured_layer1_outputs["post_mix"]
+            assert carry.res_mix.data_ptr() == captured_layer1_outputs["res_mix"]
+            assert carry.pre_mix.data_ptr() == captured_layer1_outputs["pre_mix"]
+        if not is_final:
+            _run_intervening_decode(seg_h, decode_tokens=4, clobber_val=-55.5)
+        else:
+            seg_out, seg_aux = out, aux
+
+    assert seg_out is not None and seg_aux is not None
+    assert torch.equal(seg_out, ref_out)
+    for actual, expected in zip(seg_aux, ref_aux, strict=True):
+        assert torch.equal(actual, expected)
+
+
+# ---------------------------------------------------------------------------
+# 5c. L14 background prefetch on segment 0 + next-chunk prefetch on final segment
+# ---------------------------------------------------------------------------
+
+
+def test_l14_background_prefetch_on_segment_0_and_next_chunk_prefetch_on_final_segment(
+    monkeypatch,
+):
+    from spark_ds41.model.model_state import DeepseekV41ModelState
+
+    class _RecordingDiskRows:
+        def __init__(self) -> None:
+            self.prefetch_calls: list = []
+
+        def prefetch(self, ids) -> None:
+            self.prefetch_calls.append(ids.copy())
+
+    tokens = 12
+    ids = torch.arange(70, 70 + tokens, dtype=torch.int32)
+    positions = torch.arange(700, 700 + tokens, dtype=torch.int64)
+    qsl = torch.tensor([0, tokens], dtype=torch.int32)
+    lb = torch.full((1, 3), -1, dtype=torch.int32)
+    ced_indices = torch.tensor([0, 1], dtype=torch.int64)
+
+    early_0 = torch.full((tokens, 24), 11, dtype=torch.int64).numpy()
+    early_1 = torch.full((tokens, 24), 22, dtype=torch.int64).numpy()
+    early_1_calls = [0]
+
+    def _make_early_1():
+        early_1_calls[0] += 1
+        return early_1
+
+    h = _build_synthetic_model(monkeypatch, with_engram=True, with_sink=False)
+    l1 = h.engram_by_layer[1]
+    l14 = h.engram_by_layer[14]
+    l1_disk_rows = _RecordingDiskRows()
+    l14_disk_rows = _RecordingDiskRows()
+    l1.embed_tokens.disk_rows = l1_disk_rows
+    l14.embed_tokens.disk_rows = l14_disk_rows
+
+    # Segment 0 [0, 2): stages L1, runs forward, and issues L14 background prefetch
+    # ONCE while caching materialized early_1 for [14, 21).
+    h.model._ced_encoder_only = True
+    h.model.set_prefill_layer_segment("req-pf", (0, 2), is_final=False)
+    h.model.prepare_disk_engram(ids, qsl, lb, early=(early_0, _make_early_1))
+    assert len(l1.stage_events) == 1
+    assert len(l14.stage_events) == 0
+    assert l14_disk_rows.prefetch_calls == []
+    h.model(ids, positions, None, ced_indices=ced_indices)
+    assert len(l14_disk_rows.prefetch_calls) == 1
+    assert (l14_disk_rows.prefetch_calls[0] == early_1).all()
+    assert early_1_calls == [1]
+    assert h.model._paused_prefill_carry is not None
+    assert not callable(h.model._paused_prefill_carry.saved_engram_early[14])
+
+    # Intervening decodes + middle segments [2, 8) and [8, 14) do NOT re-prefetch L14.
+    for bounds in ((2, 8), (8, 14)):
+        _run_intervening_decode(h, decode_tokens=4)
+        h.model.set_prefill_layer_segment("req-pf", bounds, is_final=False)
+        h.model.prepare_disk_engram(ids, qsl, lb, early=None)
+        h.model(ids, positions, None, ced_indices=ced_indices)
+        assert len(l14_disk_rows.prefetch_calls) == 1
+        assert early_1_calls == [1]
+
+    # Final coalesced encoder_only segment [14, 21): stages L14 from cached ndarray
+    # (no re-hash!), and fires next-chunk _pending_engram_prefetch after L14.
+    _run_intervening_decode(h, decode_tokens=4)
+    next_chunk_prefetched = [0]
+    h.model.set_prefill_layer_segment("req-pf", (14, 21), is_final=True)
+    h.model.prepare_disk_engram(ids, qsl, lb, early=None)
+    assert early_1_calls == [1]
+    assert l14.stage_events[-1][2] is early_1
+    h.model._pending_engram_prefetch = lambda: next_chunk_prefetched.__setitem__(
+        0, next_chunk_prefetched[0] + 1
+    )
+    h.model(ids, positions, None, ced_indices=ced_indices)
+    assert next_chunk_prefetched == [1]
+    assert l1.fifo == [] and l14.fifo == []
+
+    # Verify DeepseekV41ModelState.prepare_inputs disables _pending_engram_prefetch on
+    # non-final segments and re-enables it on final segments — BOTH when L14 is in the
+    # final segment ([14, 21)) AND when no Engram layer is in the final segment ([20, 40)).
+    import sys
+
+    from vllm.v1.worker.gpu.model_states.default import DefaultModelState
+
+    monkeypatch.setitem(
+        sys.modules,
+        "spark_ds41.tilelang.lookback",
+        SimpleNamespace(gather_lookback=lambda *a, **kw: None),
+    )
+    monkeypatch.setattr(
+        DefaultModelState,
+        "prepare_inputs",
+        lambda self, input_batch, req_states: {},
+    )
+
+    state = object.__new__(DeepseekV41ModelState)
+    state.lookback_token_ids = lb
+    state.disk_engram_models = (h.model,)
+    state.ced_state = None
+    state.steering = None
+    state.lora_runtime = None
+    state._mm_admit_drain_before_stage = False
+    state._mm_admit_in_step = False
+    prefetch_sentinel_calls = [0]
+
+    def _sentinel_prefetch():
+        prefetch_sentinel_calls[0] += 1
+
+    monkeypatch.setattr(
+        state, "_early_engram_ids", lambda m, ib, active_layers=None: (early_0, _make_early_1)
+    )
+    monkeypatch.setattr(
+        state, "_make_engram_prefetch", lambda m, ib: _sentinel_prefetch
+    )
+
+    fake_batch = SimpleNamespace(input_ids=ids, query_start_loc=qsl, idx_mapping=None)
+    fake_reqs = SimpleNamespace(
+        num_computed_tokens=SimpleNamespace(gpu=None),
+        all_token_ids=SimpleNamespace(gpu=None),
+    )
+
+    # Non-final segment 0 [0, 2) (contains L1, not final): next-chunk prefetch stays None.
+    h.model.set_prefill_layer_segment("req-ms", (0, 2), is_final=False)
+    state.prepare_inputs(fake_batch, fake_reqs)
+    assert h.model._pending_engram_prefetch is None
+    l1.fifo.clear()
+
+    # Non-final segment [2, 8) (no Engram layer): next-chunk prefetch stays None.
+    h.model.set_prefill_layer_segment("req-ms", (2, 8), is_final=False)
+    state.prepare_inputs(fake_batch, fake_reqs)
+    assert h.model._pending_engram_prefetch is None
+
+    # Non-final segment [14, 20) (contains L14, but not final): stays None.
+    h.model.set_prefill_layer_segment("req-ms", (14, 20), is_final=False)
+    state.prepare_inputs(fake_batch, fake_reqs)
+    assert h.model._pending_engram_prefetch is None
+    l14.fifo.clear()
+
+    # Final segment [14, 21) (contains L14, final): next-chunk prefetch enabled!
+    h.model.set_prefill_layer_segment("req-ms", (14, 21), is_final=True)
+    state.prepare_inputs(fake_batch, fake_reqs)
+    assert h.model._pending_engram_prefetch is _sentinel_prefetch
+    l14.fifo.clear()
+
+    # Final segment [20, 40) (no Engram layer, final): next-chunk prefetch enabled
+    # and executed cleanly by forward()!
+    h.model._ced_encoder_only = False
+    h.model.set_prefill_layer_segment("req-ms", (0, 20), is_final=False)
+    h.model.prepare_disk_engram(ids, qsl, lb, early=None)
+    h.model(ids, positions, None)
+    h.model.set_prefill_layer_segment("req-ms", (20, 40), is_final=True)
+    state.prepare_inputs(fake_batch, fake_reqs)
+    assert h.model._pending_engram_prefetch is _sentinel_prefetch
+    h.model(ids, positions, None)
+    assert prefetch_sentinel_calls == [1]
 
 
 # ---------------------------------------------------------------------------

@@ -162,8 +162,9 @@ def test_solo_long_prefill_steps_through_encoder_only_and_full_segments(
     req.max_tokens = 16
     scheduler.add_request(req)
 
-    # Chunk 1: 1008 tokens (< 2000 - 128) -> encoder_only segments ending at L21.
-    chunk1_expected = [(0, 2), (2, 8), (8, 14), (14, 20), (20, 21)]
+    # Chunk 1: 1008 tokens (< 2000 - 128) -> encoder_only segments ending at L21
+    # (1-layer trailing tail [20, 21) coalesced into [14, 21)).
+    chunk1_expected = [(0, 2), (2, 8), (8, 14), (14, 21)]
     for idx, expected_seg in enumerate(chunk1_expected):
         out = scheduler.schedule()
         is_final = idx == len(chunk1_expected) - 1
@@ -683,3 +684,51 @@ def test_layer_progress_segment_end_and_runner_mixin_hooks():
 
     runner._spark_clear_paused_prefill({"req-1", "req-2"})
     assert model.cleared == [{"req-1", "req-2"}]
+
+
+def test_encoder_only_coalesces_one_layer_trailing_tail(monkeypatch, tmp_path):
+    """Any boundary leaving a 1-layer trailing tail (effective_end - b <= 1) is
+    dropped: encoder_only coalesces [14, 20) + [20, 21) into [14, 21) while
+    prompt-final chunks still split at 20 into [14, 20) + [20, 40)."""
+    seg_cfg = _FakeSegConfig(
+        enabled=True,
+        min_tokens=512,
+        boundaries=(2, 8, 14, 20),
+        max_interleave_steps=2,
+    )
+    utils, scheduler = _make_scheduler(
+        monkeypatch, tmp_path, seg_cfg=seg_cfg, ced_model=True
+    )
+    req = _make_req(utils, "long-coal", 2000, token_offset=50)
+
+    # Non-final encoder_only chunk (final_end=21): boundary 20 dropped -> 4 segments.
+    is_enc, segs_enc = scheduler._compute_prefill_segments(req, 0, THRESHOLD)
+    assert is_enc is True
+    assert segs_enc == ((0, 2), (2, 8), (8, 14), (14, 21))
+
+    # Prompt-final full chunk (final_end=40): boundary 20 kept -> 5 segments.
+    is_enc_final, segs_final = scheduler._compute_prefill_segments(
+        req, THRESHOLD, 2000 - THRESHOLD
+    )
+    assert is_enc_final is False
+    assert segs_final == ((0, 2), (2, 8), (8, 14), (14, 20), (20, 40))
+
+    # Single boundary at 20 on encoder_only -> coalesces away completely (unsegmented).
+    scheduler._prefill_segments_cfg = _FakeSegConfig(
+        enabled=True, min_tokens=512, boundaries=(20,), max_interleave_steps=2
+    )
+    is_enc_single, segs_single = scheduler._compute_prefill_segments(
+        req, 0, THRESHOLD
+    )
+    assert is_enc_single is True
+    assert segs_single == ()
+
+    # Trailing boundary at 39 on a 40-layer full chunk (40 - 39 <= 1) is also dropped.
+    scheduler._prefill_segments_cfg = _FakeSegConfig(
+        enabled=True, min_tokens=512, boundaries=(14, 39), max_interleave_steps=2
+    )
+    is_enc_39, segs_39 = scheduler._compute_prefill_segments(
+        req, THRESHOLD, 2000 - THRESHOLD
+    )
+    assert is_enc_39 is False
+    assert segs_39 == ((0, 14), (14, 40))

@@ -226,8 +226,14 @@ class SparkSchedulerMixin:
             if (is_encoder_only and ced_start is not None)
             else num_layers
         )
+        # Drop any boundary leaving a 1-layer trailing tail (e.g. [20, 21) on
+        # encoder_only chunks, coalescing it into [14, 21)).
         boundaries = sorted(
-            {int(b) for b in getattr(cfg, "boundaries", ()) if 0 < int(b) < final_end}
+            {
+                int(b)
+                for b in getattr(cfg, "boundaries", ())
+                if 0 < int(b) < final_end and (final_end - int(b)) > 1
+            }
         )
         if not boundaries:
             return is_encoder_only, ()

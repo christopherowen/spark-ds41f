@@ -120,6 +120,18 @@ class MappedHostAllocation:
 ALL_COLUMNS = (1 << 24) - 1
 
 
+def owned_lookup_capacity(max_lookups: int, columns: int) -> int:
+    """Compact row buffer capacity for ``max_lookups`` global lookups under ``columns``."""
+    max_lookups = int(max_lookups)
+    columns = int(columns)
+    if max_lookups <= 0:
+        raise ValueError(f"Engram max_lookups must be positive: {max_lookups}")
+    if not 0 < columns <= ALL_COLUMNS:
+        raise ValueError(f"Engram reader columns must be a nonzero 24-bit mask: {columns:#x}")
+    owned_cols = bin(columns).count("1")
+    return ((max_lookups - 1) // 24 + 1) * owned_cols
+
+
 def column_compaction_map(
     offsets,
     table_rows: int,
@@ -213,6 +225,8 @@ class EngramDiskRows:
         if not 0 < self.columns <= ALL_COLUMNS:
             raise ValueError(f"Engram reader columns must be a nonzero 24-bit mask: {columns:#x}")
         self.max_lookups = int(max_lookups)
+        self.owned_cols = bin(self.columns).count("1")
+        self.max_owned_lookups = owned_lookup_capacity(self.max_lookups, self.columns)
         self.check_early = bool(check_early)
         self.timeline_enabled = bool(timeline)
         self.cache_rows = int(cache_rows)
@@ -224,8 +238,8 @@ class EngramDiskRows:
         try:
             self.ids = torch.empty(self.max_lookups, dtype=torch.int64, pin_memory=True)
             self._ids_mlocked = mlock_memory(self.ids.data_ptr(), self.ids.nbytes)
-            self.weights = self._mapped((self.max_lookups, ROW_BYTES), torch.uint8, True)
-            self.scales = self._mapped((self.max_lookups, SCALE_BYTES), torch.uint8, True)
+            self.weights = self._mapped((self.max_owned_lookups, ROW_BYTES), torch.uint8, True)
+            self.scales = self._mapped((self.max_owned_lookups, SCALE_BYTES), torch.uint8, True)
             self.control = self._mapped((self.native.CTRL_WORDS,), torch.int32, False)
             self.control.host.zero_()
             self._control = self.control.host.numpy().view(np.uint32)

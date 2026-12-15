@@ -60,9 +60,12 @@ typedef struct {
 typedef struct {
     int64_t shard_rows, padded_rows, tp_start, tp_end;
     uint32_t columns;
+    uint8_t owned_cols;
+    int8_t col_to_slot[PLE_COLUMNS];
+    uint8_t slot_to_col[PLE_COLUMNS];
     bool packed, has_col_map, has_staged_misses, pin_scales, is_prefetch, miss_is_prefill;
     int64_t col_start[PLE_COLUMNS], col_end[PLE_COLUMNS], col_delta[PLE_COLUMNS];
-    size_t weight_bytes, scale_bytes, max_lookups, capacity;
+    size_t weight_bytes, scale_bytes, max_lookups, max_owned_lookups, capacity;
     ple_fragment_t *fragments;
     ple_job_t *jobs;
     size_t fragment_count, job_count;
@@ -118,24 +121,43 @@ static inline int ple_plan_init(ple_plan_t *reader, int64_t shard_rows,
     if (shard_rows <= 0 || padded_rows <= 0 || tp_start < 0 || tp_end < tp_start ||
         !columns || (columns & ~PLE_ALL_COLUMNS) || cache_rows < 0 ||
         tp_end > padded_rows || weight_bytes <= 0 || scale_bytes < 0 || max_lookups <= 0 ||
-        weight_bytes > PY_SSIZE_T_MAX / max_lookups ||
-        scale_bytes > PY_SSIZE_T_MAX / max_lookups || max_lookups > PY_SSIZE_T_MAX / 8)
+        max_lookups > PY_SSIZE_T_MAX / 8)
+        return EINVAL;
+    memset(reader->slot_to_col, 0, sizeof(reader->slot_to_col));
+    uint8_t owned_cols = 0;
+    for (unsigned c = 0; c < PLE_COLUMNS; c++) {
+        if ((columns >> c) & 1u) {
+            reader->col_to_slot[c] = (int8_t)owned_cols;
+            reader->slot_to_col[owned_cols] = (uint8_t)c;
+            owned_cols++;
+        } else {
+            reader->col_to_slot[c] = -1;
+        }
+    }
+    size_t max_tokens = ((size_t)max_lookups - 1u) / PLE_COLUMNS + 1u;
+    if (max_tokens > SIZE_MAX / owned_cols) return EOVERFLOW;
+    size_t max_owned = max_tokens * (size_t)owned_cols;
+    if ((size_t)weight_bytes > (size_t)PY_SSIZE_T_MAX / max_owned ||
+        (scale_bytes > 0 && (size_t)scale_bytes > (size_t)PY_SSIZE_T_MAX / max_owned) ||
+        max_owned > (size_t)PY_SSIZE_T_MAX / 8u)
         return EINVAL;
     size_t per_row = (size_t)weight_bytes / PLE_BLOCK + 2;
     if (scale_bytes) per_row += (size_t)scale_bytes / PLE_BLOCK + 2;
-    if ((size_t)max_lookups > SIZE_MAX / per_row ||
-        (size_t)max_lookups * per_row > SIZE_MAX / sizeof(ple_fragment_t) ||
-        (size_t)max_lookups * per_row > SIZE_MAX / sizeof(ple_job_t)) return EOVERFLOW;
+    if (max_owned > SIZE_MAX / per_row ||
+        max_owned * per_row > SIZE_MAX / sizeof(ple_fragment_t) ||
+        max_owned * per_row > SIZE_MAX / sizeof(ple_job_t)) return EOVERFLOW;
     reader->shard_rows = shard_rows;
     reader->padded_rows = padded_rows;
     reader->tp_start = tp_start;
     reader->tp_end = tp_end;
     reader->columns = columns;
-    reader->weight_bytes = weight_bytes;
-    reader->scale_bytes = scale_bytes;
-    reader->max_lookups = max_lookups;
+    reader->owned_cols = owned_cols;
+    reader->weight_bytes = (size_t)weight_bytes;
+    reader->scale_bytes = (size_t)scale_bytes;
+    reader->max_lookups = (size_t)max_lookups;
+    reader->max_owned_lookups = max_owned;
     reader->pin_scales = true;
-    reader->capacity = (size_t)max_lookups * per_row;
+    reader->capacity = max_owned * per_row;
     reader->fragments = calloc(reader->capacity, sizeof(*reader->fragments));
     reader->jobs = calloc(reader->capacity, sizeof(*reader->jobs));
     if (!reader->fragments || !reader->jobs) return ENOMEM;
@@ -148,9 +170,7 @@ static inline int ple_plan_init(ple_plan_t *reader, int64_t shard_rows,
         }
         if (sets > SIZE_MAX / (PLE_CACHE_WAYS * 256u)) return EOVERFLOW;
         size_t total_ways = sets * PLE_CACHE_WAYS;
-        size_t miss_cap = (size_t)max_lookups > PLE_CACHE_MAX_LOOKUPS
-                              ? (size_t)max_lookups
-                              : (size_t)PLE_CACHE_MAX_LOOKUPS;
+        size_t miss_cap = max_owned;
         reader->cache_sets = sets;
         reader->cache_set_mask = sets - 1;
         void *tags_ptr = NULL, *weights_ptr = NULL, *miss_w_ptr = NULL;
@@ -596,11 +616,12 @@ static inline void ple_cache_commit(ple_plan_t *reader) {
 }
 
 static inline bool ple_plan(ple_plan_t *reader, const char *ids, size_t count,
-        char *dst_weights, char *dst_scales, bool dst_is_cached) {
+        bool ids_compact, char *dst_weights, char *dst_scales, bool dst_is_cached) {
     reader->fragment_count = reader->job_count = 0;
     reader->miss_count = 0;
     reader->has_staged_misses = false;
-    bool use_cache = reader->cache_sets > 0 && (count <= reader->max_lookups || dst_is_cached);
+    size_t count_limit = ids_compact ? reader->max_owned_lookups : reader->max_lookups;
+    bool use_cache = reader->cache_sets > 0 && (count <= count_limit || dst_is_cached);
     bool check_cache = use_cache && reader->cache_populated > 0;
     bool fill_cache = use_cache;
     reader->miss_src_weights = dst_is_cached ? dst_weights : NULL;
@@ -612,16 +633,28 @@ static inline bool ple_plan(ple_plan_t *reader, const char *ids, size_t count,
                        reader->sources[0].shard == 0 && !reader->sources[0].scale &&
                        (planes == 1 || (reader->sources[1].shard == 0 && reader->sources[1].scale));
     size_t live_col_lookups = 0;
+    unsigned col_cursor = 0;
+    size_t slot_cursor = 0;
     for (size_t i = 0; i < count; i++) {
+        unsigned col;
+        size_t slot;
+        if (ids_compact) {
+            col = reader->slot_to_col[col_cursor];
+            if (++col_cursor == reader->owned_cols) col_cursor = 0;
+            slot = i;
+        } else {
+            col = col_cursor;
+            if (++col_cursor == PLE_COLUMNS) col_cursor = 0;
+            if (reader->col_to_slot[col] < 0) continue;
+            slot = slot_cursor++;
+        }
         int64_t id;
         memcpy(&id, ids + i * sizeof(id), sizeof(id));
-        unsigned col = (unsigned)(i % PLE_COLUMNS);
-        if (id >= 0 && ((reader->columns >> col) & 1u))
+        if (id >= 0)
             live_col_lookups++;
         /* Another rank's row (or a dead lookup): its slot is not read; the gather writes
          * zeros for it without loading the slot. */
-        if (id < reader->tp_start || id >= reader->tp_end ||
-            !((reader->columns >> col) & 1u))
+        if (id < reader->tp_start || id >= reader->tp_end)
             continue;
         int64_t phys_id = id;
         if (reader->has_col_map) {
@@ -650,8 +683,8 @@ static inline bool ple_plan(ple_plan_t *reader, const char *ids, size_t count,
                     uint8_t *usage = reader->cache_usage[set_idx];
                     if (usage[hit_way] < PLE_CACHE_MAX_USAGE) usage[hit_way]++;
                     size_t way_idx = set_idx * PLE_CACHE_WAYS + (size_t)hit_way;
-                    memcpy(dst_weights + i * 256u, reader->cache_weights + way_idx * 256u, 256u);
-                    memcpy(dst_scales + i * 8u, reader->cache_scales + way_idx * 8u, 8u);
+                    memcpy(dst_weights + slot * 256u, reader->cache_weights + way_idx * 256u, 256u);
+                    memcpy(dst_scales + slot * 8u, reader->cache_scales + way_idx * 8u, 8u);
                     reader->cache_hits++;
                     continue;
                 }
@@ -662,7 +695,7 @@ static inline bool ple_plan(ple_plan_t *reader, const char *ids, size_t count,
                 if (step_seen_id[dedup_slot] != id) {
                     step_seen_id[dedup_slot] = id;
                     size_t m = reader->miss_count++;
-                    reader->miss_lookups[m] = (uint32_t)i;
+                    reader->miss_lookups[m] = (uint32_t)slot;
                     reader->miss_ids[m] = id;
                     if (!dst_is_cached) frag_miss = (uint32_t)m;
                 }
@@ -691,7 +724,7 @@ static inline bool ple_plan(ple_plan_t *reader, const char *ids, size_t count,
             size_t bytes = plane ? reader->scale_bytes : reader->weight_bytes;
             if (plane && source->pinned_scales) {
                 const char *scale_src = source->pinned_scales + (size_t)rel_row * bytes;
-                memcpy(dst_scales + i * bytes, scale_src, bytes);
+                memcpy(dst_scales + slot * bytes, scale_src, bytes);
                 if (fill_cache && frag_miss != PLE_NO_MISS && !dst_is_cached) {
                     memcpy(reader->miss_scales + (size_t)frag_miss * 8u, scale_src, bytes);
                 }
@@ -707,7 +740,7 @@ static inline bool ple_plan(ple_plan_t *reader, const char *ids, size_t count,
                 unsigned length = PLE_BLOCK - (uint64_t)offset % PLE_BLOCK;
                 if (bytes < length) length = (unsigned)bytes;
                 reader->fragments[reader->fragment_count++] =
-                    (ple_fragment_t){source->file, offset, length, (uint32_t)i, frag_miss, in_row, (uint8_t)(plane != 0)};
+                    (ple_fragment_t){source->file, offset, length, (uint32_t)slot, frag_miss, in_row, (uint8_t)(plane != 0)};
                 offset += length;
                 in_row = (uint16_t)(in_row + length);
                 bytes -= length;
@@ -715,7 +748,7 @@ static inline bool ple_plan(ple_plan_t *reader, const char *ids, size_t count,
         }
     }
     size_t max_decode_owned =
-        (size_t)PLE_CACHE_MAX_TOKENS * (size_t)__builtin_popcount(reader->columns);
+        (size_t)PLE_CACHE_MAX_TOKENS * (size_t)reader->owned_cols;
     reader->miss_is_prefill =
         !reader->is_prefetch && (live_col_lookups > max_decode_owned);
     ple_sort(reader);

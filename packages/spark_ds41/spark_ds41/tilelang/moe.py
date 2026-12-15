@@ -73,6 +73,23 @@ LATE_TRIGGER_WAVES = 28
 LATE_TRIGGER_ROWS = 16
 TALL_PREFILL_ROWS = 8192
 TALL_BLOCK_M = 128
+# Hidden-column strip count for prefill/tall down-projection + combine.
+# Streaming down + combine across disjoint hidden-column strips shrinks
+# down_output by this factor with zero extra weight reads and 0-ULP identical bits.
+DEFAULT_COLUMN_STRIPS = 4
+
+
+def _column_strip_width(
+    hidden: int, block_N: int, strips: int = DEFAULT_COLUMN_STRIPS
+) -> int | None:
+    """Per-strip column width when ``hidden`` divides cleanly into ``strips``
+    ``block_N``-aligned strips (each a multiple of 8 for combine), else None."""
+    if strips <= 1 or hidden % (strips * block_N) != 0:
+        return None
+    width = hidden // strips
+    if width < block_N or width % 8 != 0:
+        return None
+    return width
 
 
 def late_trigger_rows(
@@ -546,27 +563,35 @@ def moe_combine_v41(
     block_D: int = 1024,
     threads: int = 128,
     out_dtype: T.dtype = T.bfloat16,
+    strip_hidden: int | None = None,
 ):
     """``Out[t] = sum_k [Weights[t, k] *] Y[RoutePos[t, k]] (+ Shared[t])``.
 
     FP32 in slot order; ``out_dtype`` out (FP32 keeps the routes' sum unrounded
     until the rank's partial, shared expert included, rounds once).
+
+    With ``strip_hidden`` set (strictly dividing ``hidden``), ``Y`` holds one
+    ``strip_hidden``-wide column strip of the down output and the kernel takes
+    a trailing ``col_offset: T.int32`` argument, writing
+    ``Out[t, col_offset : col_offset + strip_hidden]`` (and reading
+    ``Shared[t, col_offset : col_offset + strip_hidden]`` when ``shared=True``).
     """
     rows, layout_rows = T.dynamic("rows, layout_rows")
     shared_rows = T.dynamic("shared_rows")  # rows with a shared input; any otherwise
-    while hidden % block_D:
+    if strip_hidden is not None:
+        assert 0 < strip_hidden < hidden and hidden % strip_hidden == 0, (
+            f"strip_hidden={strip_hidden} must strictly divide hidden={hidden}"
+        )
+        width = strip_hidden
+    else:
+        width = hidden
+    while width % block_D:
         block_D //= 2
-    assert block_D >= 8, f"hidden={hidden} must be a multiple of 8"
+    assert block_D >= 8, f"width={width} must be a multiple of 8"
 
-    @T.prim_func
-    def moe_combine(
-        Y: T.Tensor([layout_rows, hidden], T.bfloat16),
-        RoutePos: T.Tensor([rows, topk], T.int32),
-        Weights: T.Tensor([rows, topk], T.float32),
-        Shared: T.Tensor([shared_rows, hidden], T.bfloat16),
-        Out: T.Tensor([rows, hidden], out_dtype),
-    ):
-        with T.Kernel(hidden // block_D, rows, threads=threads) as (bd, row):
+    @T.macro
+    def combine_body(Y, RoutePos, Weights, Shared, Out, col_offset):
+        with T.Kernel(width // block_D, rows, threads=threads) as (bd, row):
             acc = T.alloc_fragment([block_D], T.float32)
             pos = T.alloc_local([topk], T.int32)
             w = T.alloc_local([topk], T.float32) if weighted else None
@@ -582,7 +607,7 @@ def moe_combine_v41(
                 # expert's stores on the aux stream, and before the routes' loads;
                 # added after their sum: the shared row's latency stays hidden.
                 for d in T.Parallel(block_D):
-                    sv[d] = Shared[row, bd * block_D + d]
+                    sv[d] = Shared[row, col_offset + bd * block_D + d]
             for k in T.unroll(topk):
                 if pos[k] >= 0:
                     for d in T.Parallel(block_D):
@@ -598,11 +623,37 @@ def moe_combine_v41(
                             )
             for d in T.Parallel(block_D):
                 if shared:
-                    Out[row, bd * block_D + d] = T.cast(
+                    Out[row, col_offset + bd * block_D + d] = T.cast(
                         acc[d] + T.cast(sv[d], T.float32), out_dtype
                     )
                 else:
-                    Out[row, bd * block_D + d] = T.cast(acc[d], out_dtype)
+                    Out[row, col_offset + bd * block_D + d] = T.cast(acc[d], out_dtype)
+
+    if strip_hidden is None:
+
+        @T.prim_func
+        def moe_combine(
+            Y: T.Tensor([layout_rows, hidden], T.bfloat16),
+            RoutePos: T.Tensor([rows, topk], T.int32),
+            Weights: T.Tensor([rows, topk], T.float32),
+            Shared: T.Tensor([shared_rows, hidden], T.bfloat16),
+            Out: T.Tensor([rows, hidden], out_dtype),
+        ):
+            combine_body(Y, RoutePos, Weights, Shared, Out, 0)
+
+    else:
+        shared_cols = hidden if shared else strip_hidden
+
+        @T.prim_func
+        def moe_combine(
+            Y: T.Tensor([layout_rows, strip_hidden], T.bfloat16),
+            RoutePos: T.Tensor([rows, topk], T.int32),
+            Weights: T.Tensor([rows, topk], T.float32),
+            Shared: T.Tensor([shared_rows, shared_cols], T.bfloat16),
+            Out: T.Tensor([rows, hidden], out_dtype),
+            col_offset: T.int32,
+        ):
+            combine_body(Y, RoutePos, Weights, Shared, Out, col_offset)
 
     return moe_combine
 
@@ -653,6 +704,7 @@ class MoeDispatchV41Plan:
         weighted: bool = False,
         slot_map: bool = False,
         route_output: bool = False,
+        strip_hidden: int | None = None,
     ):
         self.num_experts, self.topk, self.block_M, self.hidden = (
             num_experts,
@@ -668,6 +720,7 @@ class MoeDispatchV41Plan:
         assert not route_output or (not slot_map and min_routes > _CHUNK)
         self.weighted = weighted
         self.slot_map = slot_map
+        self.strip_hidden = strip_hidden
 
     def kernels(self) -> dict:
         """Every kernel of the plan, as the calls ``bind`` makes."""
@@ -715,9 +768,16 @@ class MoeDispatchV41Plan:
                 tl_idx,
                 route_output=True,
             )
+        combine_kw = (
+            {"strip_hidden": self.strip_hidden}
+            if self.strip_hidden is not None
+            else {}
+        )
         weights = (False, True) if self.weighted else (False,)
         kernels["combine_kernels"] = {
-            (s, w): prepare.call(moe_combine_v41, hidden, topk, s, w, out_dtype=tl_out)
+            (s, w): prepare.call(
+                moe_combine_v41, hidden, topk, s, w, out_dtype=tl_out, **combine_kw
+            )
             for s in (False, True)
             for w in weights
         }
@@ -728,7 +788,13 @@ class MoeDispatchV41Plan:
             if self.out_dtype == torch.bfloat16
             else {
                 w: prepare.call(
-                    moe_combine_v41, hidden, topk, True, w, out_dtype=T.bfloat16
+                    moe_combine_v41,
+                    hidden,
+                    topk,
+                    True,
+                    w,
+                    out_dtype=T.bfloat16,
+                    **combine_kw,
                 )
                 for w in weights
             }
@@ -807,7 +873,15 @@ class MoeDispatchV41Plan:
         return layout
 
     def combine(
-        self, y, layout, out, topk_weights=None, shared=None, start=0, stop=None
+        self,
+        y,
+        layout,
+        out,
+        topk_weights=None,
+        shared=None,
+        start=0,
+        stop=None,
+        col_offset: int = 0,
     ):
         """Sum each token's expert outputs into ``out``: tokens ``start:stop`` (every
         token by default) into ``out``'s rows.
@@ -835,12 +909,14 @@ class MoeDispatchV41Plan:
                 (shared is not None, topk_weights is not None)
             ]
         # Without a shared input the kernel never reads it: any BF16 rows do.
+        strip_args = (col_offset,) if self.strip_hidden is not None else ()
         kernel(
             y,
             route_pos[start:stop],
             weights[start:stop],
             y if shared is None else shared[start:stop],
             out,
+            *strip_args,
         )
         return out
 
@@ -940,6 +1016,7 @@ def _grouped_fp8_fp4_gemm(
     fuse_swiglu: bool = False,
     swiglu_limit: float | None = None,
     route_output: bool = False,
+    strip_N: int | None = None,
 ):
     """``C[r] = (A[row(r)] * SFA) @ (B[e] * SFB[e])^T``, ``e`` the expert of row ``r``.
 
@@ -989,6 +1066,15 @@ def _grouped_fp8_fp4_gemm(
     assert N % block_N == 0, "N must be a multiple of block_N"
     assert threads >= 32 and threads % 32 == 0
     assert not route_output or (not gather and not fuse_swiglu)
+    if strip_N is not None:
+        assert not gather and not fuse_swiglu, (
+            "strip_N is only supported for down GEMMs"
+        )
+        assert 0 < strip_N < N and strip_N % block_N == 0 and N % strip_N == 0, (
+            f"strip_N={strip_N} must strictly divide N={N} and be a multiple of block_N={block_N}"
+        )
+    out_N = N if strip_N is None else strip_N
+    out_n_blocks = out_N // block_N
     if fuse_swiglu:
         assert gather and trigger_after_loop and block_N == 128
         assert coded_scales and narrow_codes
@@ -1346,12 +1432,14 @@ def _grouped_fp8_fp4_gemm(
         Narrow=None,
         C_sf=None,
         Weights=None,
+        n_block_offset=0,
     ):
-        with T.Kernel(T.ceildiv(N, block_N), tiles, threads=threads) as (bx, t):
+        with T.Kernel(out_n_blocks, tiles, threads=threads) as (bx, t):
             if fuse_swiglu:
                 T.import_source(_FUSED_SWIGLU_EPILOGUE_HEADER)
             if swizzle_panel > 0:
                 T.use_swizzle(panel_size=swizzle_panel)
+            w_bx = bx if strip_N is None else bx + n_block_offset
             if gather:
                 if trigger_after_loop:
                     pdl.wait()
@@ -1410,21 +1498,21 @@ def _grouped_fp8_fp4_gemm(
                             j = c * 32 + tx
                             if block_N % 32 == 0 or j < block_N:
                                 base_words[c] = T.cast(
-                                    SFBase[expert, bx * block_N + j], T.uint32
+                                    SFBase[expert, w_bx * block_N + j], T.uint32
                                 ) * T.uint32(0x01010101)
                 else:
                     for c in T.unroll(sfb_copies):
                         j = c * threads + tx
                         if j < block_N:
                             base_words[c] = T.cast(
-                                SFBase[expert, bx * block_N + j], T.uint32
+                                SFBase[expert, w_bx * block_N + j], T.uint32
                             ) * T.uint32(0x01010101)
                 if narrow_codes:
                     code_base = T.cast(Narrow[expert], T.int32)
                     Narrow_flag = code_base & 1
                     code_base = (
                         (code_base >> 1) * n_blocks
-                        + bx * (2 - Narrow_flag)
+                        + w_bx * (2 - Narrow_flag)
                     ) * k_blocks
             # Allocating the stage barriers after the TileExpert early return
             # keeps empty CTAs free of barrier initialization and synchronization,
@@ -1445,18 +1533,18 @@ def _grouped_fp8_fp4_gemm(
                                 if narrow_codes:
                                     load_weight_tile(
                                         B, BT, SFB, B_shared, sf_dest, loaded,
-                                        expert, bx, tx, p, p, SFB8, SFC8,
+                                        expert, w_bx, tx, p, p, SFB8, SFC8,
                                         Narrow_flag, code_base, p,
                                     )
                                 else:
                                     load_weight_tile(
                                         B, BT, SFB, B_shared, sf_dest, loaded,
-                                        expert, bx, tx, p, p, SFB, SFB_shared,
+                                        expert, w_bx, tx, p, p, SFB, SFB_shared,
                                         max_ko=p,
                                     )
                             elif p < k_full:
                                 tma_weight_tile(
-                                    B, B_shared, loaded, expert, bx, tx, p, p
+                                    B, B_shared, loaded, expert, w_bx, tx, p, p
                                 )
                     if trigger_after_loop:
                         pdl.wait()
@@ -1473,13 +1561,13 @@ def _grouped_fp8_fp4_gemm(
                             if p > 0:
                                 if narrow_codes:
                                     load_weight_cp_async(
-                                        BT, SFB, B_shared, sf_dest, expert, bx,
+                                        BT, SFB, B_shared, sf_dest, expert, w_bx,
                                         tx, p, p, SFB8, SFC8, Narrow_flag,
                                         code_base, p,
                                     )
                                 else:
                                     load_weight_cp_async(
-                                        BT, SFB, B_shared, sf_dest, expert, bx,
+                                        BT, SFB, B_shared, sf_dest, expert, w_bx,
                                         tx, p, p, SFB, SFB_shared, max_ko=p,
                                     )
                             load_act_tile(
@@ -1498,7 +1586,7 @@ def _grouped_fp8_fp4_gemm(
                             load_k_tile(
                                 A, SFA, B, BT, SFB, SFB8, SFC8, A_shared, B_shared,
                                 SFA_shared, SFB_shared, sf_dest, a_row, sfa_row,
-                                loaded, expert, bx, tx, p, p, Narrow_flag,
+                                loaded, expert, w_bx, tx, p, p, Narrow_flag,
                                 code_base, p,
                             )
 
@@ -1516,7 +1604,7 @@ def _grouped_fp8_fp4_gemm(
                                 A, SFA, B, BT, SFB, SFB8, SFC8, SFC_shared,
                                 A_shared, B_shared, SFA_shared, SFB_shared,
                                 sf_dest, base_words, a_row, sfa_row, loaded,
-                                expert, bx, tx, C_local, Narrow_flag, code_base,
+                                expert, w_bx, tx, C_local, Narrow_flag, code_base,
                                 ko, ko_inner % stages, ko_inner // stages,
                                 (ko_inner + stages - 1) % stages, True, max_ko,
                             )
@@ -1525,7 +1613,7 @@ def _grouped_fp8_fp4_gemm(
                     k_step(
                         A, SFA, B, BT, SFB, SFB8, SFC8, SFC_shared, A_shared,
                         B_shared, SFA_shared, SFB_shared, sf_dest, base_words,
-                        a_row, sfa_row, loaded, expert, bx, tx, C_local,
+                        a_row, sfa_row, loaded, expert, w_bx, tx, C_local,
                         Narrow_flag, code_base, ko, ko % stages,
                         (ko // stages) % 2, (ko + stages - 1) % stages,
                         ko + stages - 1 < k_blocks, ko,
@@ -1650,6 +1738,125 @@ def _grouped_fp8_fp4_gemm(
                 Weights,
             )
 
+    elif strip_N is not None and tail and coded_scales and narrow_codes:
+
+        @T.prim_func
+        def moe_grouped_fp8_fp4_gemm(
+            A: T.Tensor((a_rows, K), T.float8_e4m3fn),
+            SFA: T.Tensor((a_rows, sf_words), T.uint32),
+            B: T.Tensor(b_shape, T.float4_e2m1fn),
+            BT: T.Tensor(bt_shape, T.uint8),
+            SFB: sfb_spec,
+            SFB8: sfb8_spec,
+            Narrow: narrow_spec,
+            SFBase: base_spec,
+            Order: T.Tensor((tiles * block_M,), T.int32),
+            TileExpert: T.Tensor((tiles,), T.int32),
+            C: T.Tensor((output_rows, out_N), out_dtype),
+            n_block_offset: T.int32,
+        ):
+            body(
+                A, SFA, B, BT, SFB, SFBase, Order, TileExpert, C,
+                SFB8, Narrow, n_block_offset=n_block_offset,
+            )
+
+    elif strip_N is not None and tail and coded_scales:
+
+        @T.prim_func
+        def moe_grouped_fp8_fp4_gemm(
+            A: T.Tensor((a_rows, K), T.float8_e4m3fn),
+            SFA: T.Tensor((a_rows, sf_words), T.uint32),
+            B: T.Tensor(b_shape, T.float4_e2m1fn),
+            BT: T.Tensor(bt_shape, T.uint8),
+            SFB: sfb_spec,
+            SFBase: base_spec,
+            Order: T.Tensor((tiles * block_M,), T.int32),
+            TileExpert: T.Tensor((tiles,), T.int32),
+            C: T.Tensor((output_rows, out_N), out_dtype),
+            n_block_offset: T.int32,
+        ):
+            body(
+                A, SFA, B, BT, SFB, SFBase, Order, TileExpert, C,
+                n_block_offset=n_block_offset,
+            )
+
+    elif strip_N is not None and coded_scales and narrow_codes:
+
+        @T.prim_func
+        def moe_grouped_fp8_fp4_gemm(
+            A: T.Tensor((a_rows, K), T.float8_e4m3fn),
+            SFA: T.Tensor((a_rows, sf_words), T.uint32),
+            B: T.Tensor(b_shape, T.float4_e2m1fn),
+            SFB: sfb_spec,
+            SFB8: sfb8_spec,
+            Narrow: narrow_spec,
+            SFBase: base_spec,
+            Order: T.Tensor((tiles * block_M,), T.int32),
+            TileExpert: T.Tensor((tiles,), T.int32),
+            C: T.Tensor((output_rows, out_N), out_dtype),
+            n_block_offset: T.int32,
+        ):
+            body(
+                A, SFA, B, None, SFB, SFBase, Order, TileExpert, C,
+                SFB8, Narrow, n_block_offset=n_block_offset,
+            )
+
+    elif strip_N is not None and coded_scales:
+
+        @T.prim_func
+        def moe_grouped_fp8_fp4_gemm(
+            A: T.Tensor((a_rows, K), T.float8_e4m3fn),
+            SFA: T.Tensor((a_rows, sf_words), T.uint32),
+            B: T.Tensor(b_shape, T.float4_e2m1fn),
+            SFB: sfb_spec,
+            SFBase: base_spec,
+            Order: T.Tensor((tiles * block_M,), T.int32),
+            TileExpert: T.Tensor((tiles,), T.int32),
+            C: T.Tensor((output_rows, out_N), out_dtype),
+            n_block_offset: T.int32,
+        ):
+            body(
+                A, SFA, B, None, SFB, SFBase, Order, TileExpert, C,
+                n_block_offset=n_block_offset,
+            )
+
+    elif strip_N is not None and tail:
+
+        @T.prim_func
+        def moe_grouped_fp8_fp4_gemm(
+            A: T.Tensor((a_rows, K), T.float8_e4m3fn),
+            SFA: T.Tensor((a_rows, sf_words), T.uint32),
+            B: T.Tensor(b_shape, T.float4_e2m1fn),
+            BT: T.Tensor(bt_shape, T.uint8),
+            SFB: sfb_spec,
+            Order: T.Tensor((tiles * block_M,), T.int32),
+            TileExpert: T.Tensor((tiles,), T.int32),
+            C: T.Tensor((output_rows, out_N), out_dtype),
+            n_block_offset: T.int32,
+        ):
+            body(
+                A, SFA, B, BT, SFB, None, Order, TileExpert, C,
+                n_block_offset=n_block_offset,
+            )
+
+    elif strip_N is not None:
+
+        @T.prim_func
+        def moe_grouped_fp8_fp4_gemm(
+            A: T.Tensor((a_rows, K), T.float8_e4m3fn),
+            SFA: T.Tensor((a_rows, sf_words), T.uint32),
+            B: T.Tensor(b_shape, T.float4_e2m1fn),
+            SFB: sfb_spec,
+            Order: T.Tensor((tiles * block_M,), T.int32),
+            TileExpert: T.Tensor((tiles,), T.int32),
+            C: T.Tensor((output_rows, out_N), out_dtype),
+            n_block_offset: T.int32,
+        ):
+            body(
+                A, SFA, B, None, SFB, None, Order, TileExpert, C,
+                n_block_offset=n_block_offset,
+            )
+
     elif tail and coded_scales and narrow_codes:
 
         @T.prim_func
@@ -1767,6 +1974,7 @@ def grouped_fp8_fp4_gemm(
     fuse_swiglu: bool = False,
     swiglu_limit: float | None = None,
     route_output: bool = False,
+    strip_N: int | None = None,
 ):
     """Compatibility wrapper over ``_grouped_fp8_fp4_gemm`` whose expert count is
     dynamic at runtime, so layers with distinct offload slot budgets share one
@@ -1790,6 +1998,7 @@ def grouped_fp8_fp4_gemm(
         fuse_swiglu=fuse_swiglu,
         swiglu_limit=swiglu_limit,
         route_output=route_output,
+        strip_N=strip_N,
     )
 
 
@@ -2206,6 +2415,7 @@ class MoeExpertsV41Plan:
         narrow_codes: bool | None = None,
         slot_map: bool | None = None,
         late_rows: int | None = None,
+        column_strips: int | None = None,
     ):
         self.num_experts, self.topk, self.hidden, self.intermediate = (
             num_experts,
@@ -2310,6 +2520,35 @@ class MoeExpertsV41Plan:
             if has_tall
             else max_routes
         )
+        # Stream prefill/tall down-projection + combine across disjoint hidden-column
+        # strips when SwiGLU is fused (so gate_up/down BF16 slabs do not alias) and
+        # hidden divides evenly into block_N-aligned strips. Decode and mid tiers stay
+        # unstripped with zero extra launches or CUDA-graph overhead.
+        if column_strips is not None:
+            req_strips = int(column_strips)
+            if req_strips < 1:
+                raise ValueError(f"column_strips ({req_strips}) must be >= 1")
+        else:
+            req_strips = DEFAULT_COLUMN_STRIPS
+        can_strip = (
+            req_strips > 1
+            and not self.slot_map
+            and self._has_swiglu_fusion()
+            and self._has_prefill_tiles()
+        )
+        strip_w = (
+            _column_strip_width(hidden, block_N, req_strips) if can_strip else None
+        )
+        if column_strips is not None and req_strips > 1 and strip_w is None:
+            raise ValueError(
+                f"column_strips={req_strips} requires fused non-slot-map prefill "
+                f"tiles and hidden={hidden} divisible by {req_strips * block_N}"
+            )
+        self.strip_cols = hidden if strip_w is None else strip_w
+        self.num_strips = hidden // self.strip_cols
+        strip_dispatch_kw = (
+            {"strip_hidden": self.strip_cols} if self.num_strips > 1 else {}
+        )
         dispatch_kw = {"slot_map": True} if self.slot_map else {}
         self.decode_dispatch = {
             dtype: MoeDispatchV41Plan(
@@ -2349,6 +2588,7 @@ class MoeExpertsV41Plan:
                 min_routes=prefill_min_routes,
                 max_routes=prefill_max_routes,
                 **dispatch_kw,
+                **strip_dispatch_kw,
             )
             for dtype in self.idx_dtypes
         }
@@ -2364,6 +2604,7 @@ class MoeExpertsV41Plan:
                     min_routes=tall_min_routes,
                     max_routes=max_routes,
                     route_output=True,
+                    **strip_dispatch_kw,
                 )
                 for dtype in self.idx_dtypes
             }
@@ -2404,6 +2645,9 @@ class MoeExpertsV41Plan:
         if height == self.decode_block_M:
             return rows >= self.late_trigger_rows
         return True
+
+    def _uses_column_strips(self, rows: int) -> bool:
+        return self.num_strips > 1 and rows * self.topk >= self.prefill_min_routes
 
     def _dispatches(self) -> tuple[MoeDispatchV41Plan, ...]:
         out = list(self.decode_dispatch.values())
@@ -2469,6 +2713,11 @@ class MoeExpertsV41Plan:
                 **gate_up_config,
                 trigger_after_loop=late,
             )
+            down_config = (
+                {**gemm_config, "strip_N": self.strip_cols}
+                if (prefix == "prefill_" and self.num_strips > 1)
+                else gemm_config
+            )
             kernels[f"{prefix}down"] = prepare.call(
                 _grouped_fp8_fp4_gemm,
                 hidden,
@@ -2477,7 +2726,7 @@ class MoeExpertsV41Plan:
                 False,
                 block_M,
                 num_stages=down_stages,
-                **gemm_config,
+                **down_config,
                 trigger_after_loop=late,
             )
             if prefix != "late_" and not fused:  # the SwiGLU is the same at either trigger
@@ -2622,23 +2871,58 @@ class MoeExpertsV41Plan:
         output ``h`` is consumed completely by ``swiglu`` (writing ``hq, h_sf``)
         before ``down`` writes its BF16 output ``y``, so ``h`` and ``y`` alias
         one contiguous BF16 slab of width ``max(hidden, 2 * inter)``.
+
+        On column-stripped prefill/tall calls, ``down`` and ``combine`` stream
+        one ``self.strip_cols``-wide strip at a time so ``down_output`` shrinks
+        by ``self.num_strips`` (with a floor covering the peak unstripped mid/decode
+        tier so ``workspace_bytes`` stays monotone for ``reserve_profile_scratch``).
         """
         dispatch = self._dispatch_for(rows, idx_dtype)
         layout_rows = dispatch.tiles(rows) * dispatch.block_M
         hidden, inter = self.hidden, self.intermediate
         fused = self._is_fused_rows(rows)
-        bf16_cols = hidden if fused else max(hidden, 2 * inter)
-        bf16_rows = layout_rows
-        if dispatch.route_output:
+        stripped = self._uses_column_strips(rows)
+        if stripped:
             assert fused
-            # Size the BF16 output buffer to also accommodate 8,191-row padded
-            # 64-row prefill calls when max_num_tokens sits near the 8,192 tier
-            # transition; at >= 12,214 rows this floor vanishes completely.
-            prev_dispatch = self.prefill_dispatch[idx_dtype]
-            prev_64_rows = (
-                prev_dispatch.tiles(TALL_PREFILL_ROWS - 1) * prev_dispatch.block_M
-            )
-            bf16_rows = max(rows * self.topk, prev_64_rows)
+            bf16_cols = self.strip_cols
+            prev_unstripped_rows = (self.prefill_min_routes - 1) // self.topk
+            if prev_unstripped_rows > 0:
+                prev_u_dispatch = self._dispatch_for(prev_unstripped_rows, idx_dtype)
+                prev_u_layout = (
+                    prev_u_dispatch.tiles(prev_unstripped_rows)
+                    * prev_u_dispatch.block_M
+                )
+                prev_u_cols = (
+                    hidden
+                    if self._is_fused_rows(prev_unstripped_rows)
+                    else max(hidden, 2 * inter)
+                )
+                prev_unstripped_equiv = math.ceil(
+                    prev_u_layout * prev_u_cols / bf16_cols
+                )
+            else:
+                prev_unstripped_equiv = 0
+            if dispatch.route_output:
+                prev_dispatch = self.prefill_dispatch[idx_dtype]
+                prev_64_rows = (
+                    prev_dispatch.tiles(TALL_PREFILL_ROWS - 1) * prev_dispatch.block_M
+                )
+                bf16_rows = max(rows * self.topk, prev_64_rows, prev_unstripped_equiv)
+            else:
+                bf16_rows = max(layout_rows, prev_unstripped_equiv)
+        else:
+            bf16_cols = hidden if fused else max(hidden, 2 * inter)
+            bf16_rows = layout_rows
+            if dispatch.route_output:
+                assert fused
+                # Size the BF16 output buffer to also accommodate 8,191-row padded
+                # 64-row prefill calls when max_num_tokens sits near the 8,192 tier
+                # transition; at >= 12,214 rows this floor vanishes completely.
+                prev_dispatch = self.prefill_dispatch[idx_dtype]
+                prev_64_rows = (
+                    prev_dispatch.tiles(TALL_PREFILL_ROWS - 1) * prev_dispatch.block_M
+                )
+                bf16_rows = max(rows * self.topk, prev_64_rows)
         specs = [
             *dispatch.workspace_specs(rows),
             ((layout_rows, inter), torch.float8_e4m3fn),  # down input, MXFP8
@@ -2659,6 +2943,7 @@ class MoeExpertsV41Plan:
         *,
         expert_to_slot=None,
         wait_w2=None,
+        defer_out=None,
     ):
         """``out[t] = sum_k w[t, k] * down_e(swiglu(gate_up_e(x[t]))) (+ shared[t])``.
 
@@ -2670,13 +2955,30 @@ class MoeExpertsV41Plan:
         ``shared`` is called just before the combine launch (it may wait for
         another stream) and returns those rows.
 
-        With ``out`` None the combine is not launched: the result is
-        ``combine(start, stop, rows_out)``, which writes the output's rows
-        ``start:stop`` into ``rows_out`` (in the dtype ``out`` would have) with one
-        launch, the same bits however the rows are split. It reads ``workspace``
-        and ``shared`` (a callable one is still called here), which must stay
-        unchanged until its last call.
+        With ``out`` None the combine is not launched on unstripped calls: the
+        result is ``combine(start, stop, rows_out)``, which writes the output's
+        rows ``start:stop`` into ``rows_out`` (in the dtype ``out`` would have)
+        with the same bits however the rows are split. On column-stripped calls,
+        strips stream ``down`` + ``combine`` into ``defer_out`` (when supplied,
+        e.g. the caller's already-allocated ``fused_out``) or a staged output
+        buffer, and ``combine(start, stop, rows_out)`` copies ``start:stop`` from
+        it. ``workspace`` and ``shared`` (a callable one is still called once by
+        ``run``) must stay unchanged until the last ``combine`` call.
         """
+        rows = topk_ids.shape[0]
+        if self._uses_column_strips(rows):
+            return self._run_stripped(
+                x,
+                topk_ids,
+                topk_weights,
+                weights,
+                out,
+                workspace=workspace,
+                shared=shared,
+                expert_to_slot=expert_to_slot,
+                wait_w2=wait_w2,
+                defer_out=defer_out,
+            )
         dispatch, layout, y = self.run_routed(
             x,
             topk_ids,
@@ -2693,6 +2995,100 @@ class MoeExpertsV41Plan:
 
         def combine(start, stop, rows_out):
             dispatch.combine(y, layout, rows_out, shared=shared, start=start, stop=stop)
+
+        return combine
+
+    def _run_stripped(
+        self,
+        x: MXFP8Rows,
+        topk_ids,
+        topk_weights,
+        weights,
+        out,
+        workspace=None,
+        shared=None,
+        *,
+        expert_to_slot=None,
+        wait_w2=None,
+        defer_out=None,
+    ):
+        """Run dispatch + fused gate_up/SwiGLU once, then stream down + combine
+        across ``self.num_strips`` disjoint hidden-column strips of width
+        ``self.strip_cols``."""
+        rows = topk_ids.shape[0]
+        dispatch = self._dispatch_for(rows, topk_ids.dtype)
+        gate_up_kernel, swiglu_kernel, down_kernel = self._kernels_for(rows)
+        assert swiglu_kernel is None, "column stripping requires fused SwiGLU"
+        specs = self.workspace_specs(rows, topk_ids.dtype)
+        if workspace is None:
+            workspace = torch.empty(
+                workspace_bytes(specs), dtype=torch.uint8, device=x.values.device
+            )
+        buffers = carve(workspace, specs)
+        count = len(dispatch.workspace_specs(rows))
+        gate_up, down = weights
+        layout = (
+            dispatch.dispatch(
+                topk_ids, topk_weights, buffers[:count], expert_to_slot=expert_to_slot
+            )
+            if self.slot_map
+            else dispatch.dispatch(topk_ids, topk_weights, buffers[:count])
+        )
+        order, tile_expert = layout["order"], layout["tile_expert"]
+        x_words = x.scales.view(torch.uint32)
+        hq, h_sf, y_buf = buffers[count:]
+        layout_rows = hq.shape[0]
+        h_words = h_sf.view(torch.uint32)
+        gate_up_kernel(
+            x.values,
+            x_words,
+            *_present(gate_up),
+            order,
+            tile_expert,
+            layout["layout_weights"],
+            hq,
+            h_sf,
+        )
+        if wait_w2 is not None:
+            wait_w2()
+        y_rows = rows * self.topk if dispatch.route_output else layout_rows
+        y = y_buf[:y_rows]
+        down_args = _present(down)
+        if out is not None:
+            target = out
+        elif defer_out is not None:
+            target = defer_out
+        else:
+            target = torch.empty(
+                (rows, self.hidden), dtype=self.out_dtype, device=x.values.device
+            )
+        strip_n_blocks = self.strip_cols // self.block_N
+        for strip_idx in range(self.num_strips):
+            col_offset = strip_idx * self.strip_cols
+            n_block_offset = strip_idx * strip_n_blocks
+            down_kernel(
+                hq,
+                h_words,
+                *down_args,
+                order,
+                tile_expert,
+                y,
+                n_block_offset,
+            )
+            if strip_idx == 0 and callable(shared):
+                shared = shared()
+            dispatch.combine(
+                y,
+                layout,
+                target,
+                shared=shared,
+                col_offset=col_offset,
+            )
+        if out is not None:
+            return out
+
+        def combine(start, stop, rows_out):
+            rows_out.copy_(target[start:stop])
 
         return combine
 
@@ -2713,6 +3109,11 @@ class MoeExpertsV41Plan:
         down-projection rows addressed by ``layout["route_pos"]``.
         """
         rows = topk_ids.shape[0]
+        if self._uses_column_strips(rows):
+            raise ValueError(
+                "column-stripped prefill calls stream down+combine per strip; "
+                "use plan.run() instead of plan.run_routed()"
+            )
         dispatch = self._dispatch_for(rows, topk_ids.dtype)
         gate_up_kernel, swiglu_kernel, down_kernel = self._kernels_for(rows)
         specs = self.workspace_specs(rows, topk_ids.dtype)
