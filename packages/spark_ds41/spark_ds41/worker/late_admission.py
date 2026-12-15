@@ -82,11 +82,19 @@ class LayerProgress:
             if event_factory is not None
             else torch.cuda.Event(blocking=True, external=True)
         )
+        self._suppress_hook: bool = False
         self._handle = layers[layer].register_forward_pre_hook(self._record)
 
     def _record(self, module: nn.Module, args) -> None:
-        if getattr(module, "_skip_late_admission_record", False):
+        if self._suppress_hook or getattr(
+            module, "_skip_late_admission_record", False
+        ):
             return
+        self.event.record()
+
+    def record_segment_end(self) -> None:
+        """Record the admission event at the end of a prefill layer segment
+        that did not reach ``self.layer`` (or on any non-final segment)."""
         self.event.record()
 
     @classmethod

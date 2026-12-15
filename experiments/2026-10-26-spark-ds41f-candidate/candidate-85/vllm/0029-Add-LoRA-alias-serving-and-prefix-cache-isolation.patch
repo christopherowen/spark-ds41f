@@ -1,0 +1,138 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Christopher Owen <christopherowen@users.noreply.github.com>
+Date: Tue, 15 Dec 2026 09:30:00 +0100
+Subject: [PATCH] Add LoRA alias serving and prefix cache isolation
+
+Route requests addressed to the configured LoRA served model alias
+(VLLM_DS41_LORA_MODEL) through the BaseServing endpoint guard,
+per-model sampling defaults, request marking, served-model reporting,
+and KV prefix-cache block hash isolation alongside GLP steering.
+
+Upstream base: f07ca06331e194be6b7ef56504f38a0f258535ee
+Rationale: Serving a clean non-looping LoRA adapter alias beside the
+stock model (and optional GLP steered alias) requires endpoint-level
+model recognition, per-alias sampling defaults, request marking in
+sampling_params.extra_args, and an isolated prefix-cache block hash key
+so stock, GLP-steered, and LoRA KV blocks never alias one another.
+Quality impact: Exact prefix-cache isolation and per-alias sampling
+defaults for LoRA alias requests; zero change for stock or GLP requests.
+Tests: packages/spark_ds41/tests/test_lora.py
+Upstream status: Local integration with patches 0006, 0009, and 0027.
+---
+ vllm/entrypoints/serve/engine/serving.py | 35 ++++++++++++++++++++----
+ vllm/v1/core/kv_cache_utils.py           |  8 +++++-
+ 2 files changed, 36 insertions(+), 7 deletions(-)
+
+diff --git a/vllm/entrypoints/serve/engine/serving.py b/vllm/entrypoints/serve/engine/serving.py
+index 5cde637..d3d7a4a 100644
+--- a/vllm/entrypoints/serve/engine/serving.py
++++ b/vllm/entrypoints/serve/engine/serving.py
+@@ -4,7 +4,7 @@ from collections.abc import Mapping
+ from http import HTTPStatus
+ from typing import Any, ClassVar
+ 
+-from spark_ds41.direct_io import weightless
++from spark_ds41.direct_io import lora_endpoint, weightless
+ 
+ from fastapi import Request
+ 
+@@ -59,7 +59,10 @@ class BaseServing:
+ 
+         error_response = None
+         effective_model = self._requested_model_name(request)
+-        if weightless.is_steered_model(effective_model) and (
++        if (
++            weightless.is_steered_model(effective_model)
++            or lora_endpoint.is_lora_model(effective_model)
++        ) and (
+             not self.serves_steered_model or getattr(request, "use_beam_search", False)
+         ):
+             return self.create_error_response(
+@@ -109,22 +112,31 @@ class BaseServing:
+ 
+     def _default_sampling_params_for(self, request: AnyRequest) -> dict[str, Any]:
+         model_name = self._requested_model_name(request)
++        if lora_endpoint.is_lora_model(model_name):
++            return lora_endpoint.sampling_defaults(
++                model_name, self.default_sampling_params
++            )
+         return weightless.sampling_defaults(model_name, self.default_sampling_params)
+ 
+     def _mark_steering(
+         self, request: AnyRequest, sampling_params: SamplingParams | BeamSearchParams
+     ) -> None:
+-        """Mark a request to a steered model alias in its sampling
++        """Mark a request to a steered or LoRA model alias in its sampling
+         parameters, and clear any caller-supplied marks."""
+         if not isinstance(sampling_params, SamplingParams):
+             return
+         model_name = self._requested_model_name(request)
+-        is_steered = weightless.is_steered_model(model_name)
++        is_lora = lora_endpoint.is_lora_model(model_name)
++        is_steered = not is_lora and weightless.is_steered_model(model_name)
+         extra_args = sampling_params.extra_args
+         if is_steered or (
+             extra_args is not None and weightless.EXTRA_ARGS_KEY in extra_args
+         ):
+             extra_args = weightless.mark(extra_args, is_steered)
++        if is_lora or (
++            extra_args is not None and lora_endpoint.EXTRA_ARGS_KEY in extra_args
++        ):
++            extra_args = lora_endpoint.mark(extra_args, is_lora)
+         sampling_params.extra_args = extra_args
+ 
+     def _served_model_name(
+@@ -132,12 +144,19 @@ class BaseServing:
+     ) -> str:
+         effective_model = self._requested_model_name(request)
+         if lora_request is None:
+-            if weightless.is_steered_model(effective_model):
++            if (
++                weightless.is_steered_model(effective_model)
++                or lora_endpoint.is_lora_model(effective_model)
++            ):
+                 return effective_model
+             req_model = getattr(request, "model", None)
++            default_model = self.models.model_name(None)
+             if (
+                 req_model
+-                and weightless.is_steered_model(self.models.model_name(None))
++                and (
++                    weightless.is_steered_model(default_model)
++                    or lora_endpoint.is_lora_model(default_model)
++                )
+                 and self.models.is_base_model(req_model)
+             ):
+                 return req_model
+diff --git a/vllm/v1/core/kv_cache_utils.py b/vllm/v1/core/kv_cache_utils.py
+index 7972e3c0..0aa4387 100644
+--- a/vllm/v1/core/kv_cache_utils.py
++++ b/vllm/v1/core/kv_cache_utils.py
+@@ -20,7 +20,7 @@ from typing import (
+     overload,
+ )
+ 
+-from spark_ds41.direct_io import weightless
++from spark_ds41.direct_io import lora_endpoint, weightless
+ from vllm import envs
+ from vllm.config import VllmConfig
+ from vllm.logger import init_logger
+@@ -711,12 +711,18 @@ def generate_block_hash_extra_keys(
+         if start_token_idx == 0 and weightless.is_marked(request.sampling_params)
+         else []
+     )
++    lora_alias_keys: list[Any] = (
++        [lora_endpoint.BLOCK_HASH_KEY]
++        if start_token_idx == 0 and lora_endpoint.is_marked(request.sampling_params)
++        else []
++    )
+     extra_keys: list[Any] = (
+         lora_extra_keys
+         + mm_extra_keys
+         + cache_salt_keys
+         + prompt_embeds_keys
+         + steering_keys
++        + lora_alias_keys
+     )
+ 
+     if not extra_keys:

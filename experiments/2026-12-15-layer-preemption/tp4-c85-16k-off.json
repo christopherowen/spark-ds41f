@@ -1,0 +1,13 @@
+{
+  "notes": "Layer-boundary prefill preemption A/B baseline: candidate-85-r1 on tp4-ring at 16K batched tokens with scheduler.prefill_layer_segments.enabled=false",
+  "extends": {
+    "config": "experiments/2026-10-26-spark-ds41f-candidate/candidate-85/tp4.json"
+  },
+  "set": {
+    "scheduler": {
+      "prefill_layer_segments": {
+        "enabled": false
+      }
+    }
+  }
+}

@@ -5,6 +5,7 @@ placeholder widening, and attention-sink provisional draft-zero helpers."""
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 import time
 from typing import TYPE_CHECKING, Any
 
@@ -15,6 +16,17 @@ if TYPE_CHECKING:
     from vllm.v1.metrics.stats import SinkStats
     from vllm.v1.outputs import LogprobsLists
     from vllm.v1.request import Request
+
+
+@dataclass(slots=True)
+class _PausedPrefill:
+    req_id: str
+    chunk_tokens: int
+    num_computed_at_start: int
+    is_encoder_only: bool
+    segments: tuple[tuple[int, int], ...]
+    next_segment_idx: int = 1
+    interleaved_steps: int = 0
 
 
 def concat_logprobs(first: "LogprobsLists", second: "LogprobsLists") -> "LogprobsLists":
@@ -73,6 +85,9 @@ class SparkSchedulerMixin:
     _PREFILL_STEP_MARGINAL_S_PER_TOK: float = 1.969e-4
     _PREFILL_STEP_ATTN_S_PER_TOK2: float = 2.044e-9
     _PREFILL_WALL_CLOCK_MIN_S: float = 0.05
+    _prefill_segments_cfg: Any = None
+    _paused_prefill: _PausedPrefill | None = None
+    _prefill_segment_defer_steps: int = 0
 
     def _spark_init_scheduler(self) -> None:
         from spark_ds41 import install_sparse_grammar_output_wire
@@ -118,13 +133,502 @@ class SparkSchedulerMixin:
         self._last_prefill_output_id: int | None = None
         self._prefill_stall_accum_s: float = 0.0
         self._prefill_decode_interleave_remaining: int = 0
+        try:
+            from spark_ds41.cluster_features import (
+                get_prefill_layer_segments_config,
+            )
+
+            self._prefill_segments_cfg: Any = get_prefill_layer_segments_config(
+                getattr(self, "vllm_config", None)
+            )
+        except ImportError:
+            self._prefill_segments_cfg = None
+        self._paused_prefill: _PausedPrefill | None = None
+        self._prefill_segment_defer_steps: int = 0
+
+    def _prefill_segments_enabled(self) -> bool:
+        cfg = getattr(self, "_prefill_segments_cfg", None)
+        if cfg is None or not getattr(cfg, "enabled", False):
+            return False
+        if getattr(self, "is_encoder_decoder", False) or getattr(
+            self, "is_mm_encoder_only", False
+        ):
+            return False
+        par_cfg = getattr(self, "parallel_config", None) or getattr(
+            getattr(self, "vllm_config", None), "parallel_config", None
+        )
+        if int(getattr(par_cfg, "pipeline_parallel_size", 1) or 1) > 1:
+            return False
+        return True
+
+    def _prefill_segment_layer_info(self) -> tuple[int, int | None]:
+        """Return ``(num_hidden_layers, ced_decoder_start)`` for the model."""
+        model_cfg = getattr(self, "model_config", None) or getattr(
+            getattr(self, "vllm_config", None), "model_config", None
+        )
+        if model_cfg is None:
+            return 0, None
+        hf_cfg = getattr(model_cfg, "hf_config", None)
+        text_cfg = (
+            getattr(model_cfg, "hf_text_config", None)
+            or (getattr(hf_cfg, "text_config", None) if hf_cfg is not None else None)
+            or hf_cfg
+        )
+        if text_cfg is None:
+            return 0, None
+        num_layers = int(getattr(text_cfg, "num_hidden_layers", 0) or 0)
+        from spark_ds41.model.ced import ced_decoder_start
+
+        ced_start = ced_decoder_start(text_cfg)
+        if ced_start is None and hf_cfg is not None and hf_cfg is not text_cfg:
+            ced_start = ced_decoder_start(hf_cfg)
+        return num_layers, ced_start
+
+    def _compute_prefill_segments(
+        self,
+        request: "Request",
+        num_computed_at_start: int,
+        chunk_tokens: int,
+    ) -> tuple[bool, tuple[tuple[int, int], ...]]:
+        """Build half-open layer segments ``((0, b0), ..., (b_last, final_end))``."""
+        cfg = getattr(self, "_prefill_segments_cfg", None)
+        num_layers, ced_start = self._prefill_segment_layer_info()
+        if num_layers <= 0 or cfg is None:
+            return False, ()
+
+        is_encoder_only = False
+        if (
+            ced_start is not None
+            and num_computed_at_start + chunk_tokens < request.num_prompt_tokens
+        ):
+            has_prompt_logprobs = (
+                getattr(
+                    getattr(request, "sampling_params", None),
+                    "prompt_logprobs",
+                    None,
+                )
+                is not None
+            )
+            if not has_prompt_logprobs:
+                from spark_ds41.model.ced import PromptReplay
+
+                replay_win = PromptReplay.from_vllm_config(
+                    getattr(self, "vllm_config", None)
+                ).standard_tokens
+                if (
+                    num_computed_at_start + chunk_tokens
+                    <= request.num_prompt_tokens - replay_win
+                ):
+                    is_encoder_only = True
+
+        final_end = (
+            ced_start + 1
+            if (is_encoder_only and ced_start is not None)
+            else num_layers
+        )
+        boundaries = sorted(
+            {int(b) for b in getattr(cfg, "boundaries", ()) if 0 < int(b) < final_end}
+        )
+        if not boundaries:
+            return is_encoder_only, ()
+        points = [0, *boundaries, final_end]
+        segments = tuple(
+            (points[i], points[i + 1]) for i in range(len(points) - 1)
+        )
+        return is_encoder_only, segments
+
+    def _spark_has_runnable_non_paused(self, paused: _PausedPrefill) -> bool:
+        """Whether a decode or short (``< min_tokens``) prefill can run while
+        ``paused`` stays parked on GPU."""
+        from vllm.v1.request import RequestStatus
+
+        cfg = self._prefill_segments_cfg
+        min_tokens = int(getattr(cfg, "min_tokens", 0) or 0)
+        for req in self.running:
+            if req.request_id == paused.req_id:
+                continue
+            if self._needs_no_more_steps(req):
+                continue
+            if self.current_step < getattr(req, "next_decode_eligible_step", 0):
+                continue
+            if self._ec_transfer_pending(
+                req, req.num_computed_tokens - req.num_output_placeholders
+            ):
+                continue
+            if not req.is_prefill_chunk:
+                return True
+            remaining = req.num_tokens - req.num_computed_tokens
+            if 0 < remaining < min_tokens:
+                return True
+
+        unpaused = getattr(self._pause_state, "name", "UNPAUSED") == "UNPAUSED"
+        max_active = getattr(self, "max_num_active_reqs", self.max_num_running_reqs)
+        num_active = len(self.running) + getattr(
+            self, "num_waiting_for_streaming_input", 0
+        )
+        if not unpaused or num_active >= max_active:
+            return False
+
+        lookup = getattr(self, "connector", None) is None and (
+            getattr(
+                getattr(self, "kv_cache_manager", None),
+                "boundary_checkpoints",
+                None,
+            )
+            is None
+        )
+        checked = 0
+        queues = (
+            getattr(self, "kv_holding_waiting", ()),
+            getattr(self, "skipped_waiting", ()),
+            self.waiting,
+        )
+        for queue in queues:
+            for req in queue:
+                if checked >= 16:
+                    return False
+                checked += 1
+                if req.status not in (
+                    RequestStatus.WAITING,
+                    RequestStatus.PREEMPTED,
+                ):
+                    continue
+                if getattr(req, "num_stale_output_tokens", 0) and not getattr(
+                    req, "drop_stale_output", False
+                ):
+                    continue
+                computed = req.num_computed_tokens
+                if computed == 0 and lookup and hasattr(self, "kv_cache_manager"):
+                    computed = self.kv_cache_manager.get_computed_blocks(req)[1]
+                remaining = req.num_tokens - computed
+                if 0 < remaining < min_tokens:
+                    return True
+        return False
+
+    def _spark_has_long_prefill_candidate(self) -> bool:
+        """Whether a running or waiting request has a long prefill chunk
+        (``>= min_tokens``) ready to start segment 0."""
+        from vllm.v1.request import RequestStatus
+
+        cfg = self._prefill_segments_cfg
+        min_tokens = int(getattr(cfg, "min_tokens", 0) or 0)
+        for req in self.running:
+            if not req.is_prefill_chunk:
+                continue
+            if self._needs_no_more_steps(req):
+                continue
+            if req.num_tokens - req.num_computed_tokens >= min_tokens:
+                return True
+        unpaused = getattr(self._pause_state, "name", "UNPAUSED") == "UNPAUSED"
+        max_active = getattr(self, "max_num_active_reqs", self.max_num_running_reqs)
+        num_active = len(self.running) + getattr(
+            self, "num_waiting_for_streaming_input", 0
+        )
+        if not unpaused or num_active >= max_active:
+            return False
+        lookup = getattr(self, "connector", None) is None and (
+            getattr(
+                getattr(self, "kv_cache_manager", None),
+                "boundary_checkpoints",
+                None,
+            )
+            is None
+        )
+        checked = 0
+        for queue in (
+            getattr(self, "kv_holding_waiting", ()),
+            getattr(self, "skipped_waiting", ()),
+            self.waiting,
+        ):
+            for req in queue:
+                if checked >= 16:
+                    return False
+                checked += 1
+                if req.status not in (
+                    RequestStatus.WAITING,
+                    RequestStatus.PREEMPTED,
+                ):
+                    continue
+                if getattr(req, "num_stale_output_tokens", 0) and not getattr(
+                    req, "drop_stale_output", False
+                ):
+                    continue
+                computed = req.num_computed_tokens
+                if computed == 0 and lookup and hasattr(self, "kv_cache_manager"):
+                    computed = self.kv_cache_manager.get_computed_blocks(req)[1]
+                if req.num_tokens - computed >= min_tokens:
+                    return True
+        return False
+
+    def _spark_begin_prefill_segment_step(self, token_budget: int) -> str:
+        """Decide layer-boundary prefill preemption mode for this step."""
+        if not self._prefill_segments_enabled() or token_budget <= 0:
+            return "disabled"
+        paused = getattr(self, "_paused_prefill", None)
+        if paused is None:
+            return "normal"
+        req = self.requests.get(paused.req_id)
+        if req is None or req not in self.running:
+            self._paused_prefill = None
+            return "normal"
+        max_interleave = int(
+            getattr(self._prefill_segments_cfg, "max_interleave_steps", 0) or 0
+        )
+        if (
+            paused.interleaved_steps < max_interleave
+            and self._spark_has_runnable_non_paused(paused)
+        ):
+            return "interleave"
+        return "resume"
+
+    def _spark_should_force_start_prefill_segment(self, seg_mode: str) -> bool:
+        if seg_mode != "normal":
+            return False
+        max_interleave = int(
+            getattr(self._prefill_segments_cfg, "max_interleave_steps", 0) or 0
+        )
+        return (
+            self._prefill_segment_defer_steps >= max_interleave
+            and self._spark_has_long_prefill_candidate()
+        )
+
+    def _spark_plan_prefill_segment(
+        self,
+        request: "Request",
+        num_computed_tokens: int,
+        num_new_tokens: int,
+        *,
+        is_prefill: bool,
+        has_other_scheduled: bool,
+        num_runnable_decodes: int,
+        force_start: bool,
+        seg_mode: str,
+    ) -> tuple[str, bool, tuple[tuple[int, int], ...]]:
+        """Decide whether a candidate prefill chunk runs normally, defers to
+        keep a decode step pure, or starts segment 0 of a segmented prefill."""
+        if seg_mode == "disabled" or not is_prefill:
+            return "normal", False, ()
+        cfg = self._prefill_segments_cfg
+        min_tokens = int(getattr(cfg, "min_tokens", 0) or 0)
+        if num_new_tokens < min_tokens:
+            return "normal", False, ()
+        is_encoder_only, segments = self._compute_prefill_segments(
+            request, num_computed_tokens, num_new_tokens
+        )
+        if len(segments) < 2:
+            return "normal", False, ()
+        if seg_mode == "interleave":
+            return "defer", is_encoder_only, segments
+        max_interleave = int(getattr(cfg, "max_interleave_steps", 0) or 0)
+        if has_other_scheduled or (
+            not force_start
+            and num_runnable_decodes > 0
+            and self._prefill_segment_defer_steps < max_interleave
+        ):
+            return "defer", is_encoder_only, segments
+        return "start", is_encoder_only, segments
+
+    def _spark_start_paused_prefill(
+        self,
+        request: "Request",
+        num_computed_at_start: int,
+        chunk_tokens: int,
+        is_encoder_only: bool,
+        segments: tuple[tuple[int, int], ...],
+    ) -> tuple[int, int]:
+        """Record a newly started layer-segmented prefill and return segment 0."""
+        self._paused_prefill = _PausedPrefill(
+            req_id=request.request_id,
+            chunk_tokens=chunk_tokens,
+            num_computed_at_start=num_computed_at_start,
+            is_encoder_only=is_encoder_only,
+            segments=segments,
+            next_segment_idx=1,
+            interleaved_steps=0,
+        )
+        self._prefill_segment_defer_steps = 0
+        request.is_prefill_chunk = True
+        self._inflight_prefills.add(request)
+        return segments[0]
+
+    def _spark_select_preemption_victim(self, current_request: "Request") -> "Request":
+        """Pick the preemption victim, preferring non-paused requests over
+        ``self._paused_prefill`` to preserve its GPU carry when possible."""
+        from vllm.v1.core.sched.request_queue import SchedulingPolicy
+
+        paused = getattr(self, "_paused_prefill", None)
+        if paused is not None:
+            paused_id = paused.req_id
+            non_paused_others = [
+                r
+                for r in self.running
+                if r.request_id != paused_id and r is not current_request
+            ]
+            if non_paused_others:
+                if self.policy == SchedulingPolicy.PRIORITY:
+                    return max(
+                        non_paused_others,
+                        key=lambda r: (r.priority, r.arrival_time),
+                    )
+                return non_paused_others[-1]
+            for r in self.running:
+                if r.request_id == paused_id and r is not current_request:
+                    return r
+        if self.policy == SchedulingPolicy.PRIORITY:
+            return max(
+                self.running,
+                key=lambda r: (r.priority, r.arrival_time),
+            )
+        return self.running[-1]
+
+    def _spark_schedule_paused_prefill_segment(
+        self,
+        iteration_details: Any,
+        hold: Any,
+    ) -> "SchedulerOutput":
+        """Emit the next (or final) layer segment for ``self._paused_prefill``."""
+        from vllm.v1.core.sched.output import (
+            KVConnectorBlockState,
+            SchedulerOutput,
+        )
+        from vllm.v1.core.sched.utils import make_scheduled_workload
+
+        paused = self._paused_prefill
+        assert paused is not None
+        req = self.requests[paused.req_id]
+        req_id = paused.req_id
+        seg = paused.segments[paused.next_segment_idx]
+        is_final = paused.next_segment_idx == len(paused.segments) - 1
+        paused.interleaved_steps = 0
+
+        num_scheduled_tokens = {req_id: paused.chunk_tokens}
+        total_num_scheduled_tokens = paused.chunk_tokens
+        req_to_new_blocks = {req_id: self.kv_cache_manager.empty_kv_cache_blocks}
+
+        cached_reqs_data = self._make_cached_request_data(
+            [req],
+            num_scheduled_tokens,
+            {},
+            req_to_new_blocks,
+            iteration_details=iteration_details,
+        )
+        if iteration_details is not None:
+            iteration_details.num_prefill_requests = (
+                len(num_scheduled_tokens) - iteration_details.num_decode_requests
+            )
+            iteration_details.num_prefill_tokens = (
+                total_num_scheduled_tokens - iteration_details.num_decode_tokens
+            )
+            if self.observability_config.enable_logging_iteration_details:
+                iteration_details.scheduled_workload = make_scheduled_workload(
+                    [], [req], num_scheduled_tokens
+                )
+
+        boundary_state_offloads = (
+            self.kv_cache_manager.take_boundary_state_offloads()
+        )
+        kv_connector_block_state = None
+        if self.connector is not None and is_final:
+            block_state_req_ids = set(num_scheduled_tokens)
+            block_state_req_ids.update(
+                rid for rid in boundary_state_offloads if rid in self.requests
+            )
+            kv_connector_block_state = KVConnectorBlockState(
+                req_ids=block_state_req_ids,
+                resolve_block_ids=self.kv_cache_manager.get_block_ids,
+                boundary_state_offloads=boundary_state_offloads,
+            )
+
+        kv_cache_block_copies, cow_retained_blocks = (
+            self.kv_cache_manager.take_kv_cache_block_copies()
+        )
+        mamba_prefill_checkpoints, checkpoint_retained_blocks = (
+            self.kv_cache_manager.take_mamba_prefill_checkpoints()
+        )
+        step_retained_blocks = cow_retained_blocks + checkpoint_retained_blocks
+        if step_retained_blocks:
+            self._free_cow_retained_blocks(
+                step_retained_blocks, self.sched_step_seq + 1
+            )
+
+        num_spec_tokens_to_schedule = self.num_spec_tokens
+        if self.dynamic_sd_lookup is not None:
+            num_spec_tokens_to_schedule = self.dynamic_sd_lookup[1]
+
+        drafts_needed = is_final and (
+            not self.can_skip_drafts
+            or not self._drafts_unused(
+                req, paused.num_computed_at_start, paused.chunk_tokens
+            )
+        )
+
+        if is_final:
+            self.kv_cache_manager.cache_allocated_blocks(
+                req, paused.num_computed_at_start + paused.chunk_tokens
+            )
+            self._paused_prefill = None
+        else:
+            paused.next_segment_idx += 1
+
+        scheduler_output = SchedulerOutput(
+            scheduled_new_reqs=[],
+            scheduled_cached_reqs=cached_reqs_data,
+            num_scheduled_tokens=num_scheduled_tokens,
+            total_num_scheduled_tokens=total_num_scheduled_tokens,
+            scheduled_spec_decode_tokens={},
+            scheduled_encoder_inputs={},
+            iteration_details=iteration_details,
+            preempted_req_ids=self.reset_preempted_req_ids,
+            finished_req_ids=self.finished_req_ids,
+            free_encoder_mm_hashes=self.encoder_cache_manager.get_freed_mm_hashes(),
+            encoder_cache_events=self.encoder_cache_manager.take_events() or None,
+            encoder_cache_epoch=self._encoder_cache_epoch,
+            encoder_input_updates={},
+            new_block_ids_to_zero=self._get_new_block_ids_to_zero(),
+            has_sync_kv_loads=False,
+            has_pending_kv_transfers=bool(self._kv_transfer_req_ids),
+            kv_cache_block_copies=kv_cache_block_copies or None,
+            mamba_prefill_checkpoints=mamba_prefill_checkpoints or None,
+            kv_connector_block_state=kv_connector_block_state,
+            num_spec_tokens_to_schedule=num_spec_tokens_to_schedule,
+            skip_drafts=not drafts_needed,
+            sink_draft_zero_req_ids=set() if self.sink_rejection else None,
+            prefill_layer_segment=seg,
+            prefill_segment_final=is_final,
+        )
+
+        if self.connector is not None and is_final:
+            meta = self._build_kv_connector_meta(self.connector, scheduler_output)
+            scheduler_output.kv_connector_metadata = meta
+        if self.aux_output_connector is not None and is_final:
+            scheduler_output.aux_output_connector_metadata = (
+                self.aux_output_connector.build_connector_meta(
+                    scheduler_output, self.requests
+                )
+            )
+        if self.ec_connector is not None and is_final:
+            scheduler_output.ec_connector_metadata = (
+                self.ec_connector.build_connector_meta(scheduler_output)
+            )
+        scheduler_output.kv_connector_block_state = None
+
+        if self.defer_block_free and is_final:
+            self.sched_step_seq += 1
+        if hold is not None and is_final:
+            hold.on_scheduled(scheduler_output, self.requests)
+        self._update_after_schedule(scheduler_output)
+        return scheduler_output
 
     @property
     def late_admission_on_continuing_prefill(self) -> bool:
-        """When prefill_yield is active, wait for VLLM_LATE_ADMISSION_LAYER on
-        continuing prompt chunks too so newly arrived short prompts preempt the
-        next chunk instead of sitting behind two locked-in chunks."""
-        return bool(getattr(self, "prefill_yield", False))
+        """When prefill_yield or layer-segmented prefill is active, wait for
+        VLLM_LATE_ADMISSION_LAYER on continuing prompt chunks too so newly
+        arrived short prompts preempt the next chunk instead of sitting behind
+        two locked-in chunks."""
+        return bool(
+            getattr(self, "prefill_yield", False)
+            or self._prefill_segments_enabled()
+        )
 
     def continues_prefill(self, scheduler_output: SchedulerOutput) -> bool:
         """Whether a scheduled step carries a prompt chunk that is not its
@@ -450,6 +954,11 @@ class SparkSchedulerMixin:
             self._prefill_yield_since.pop(request_id, None)
         if hasattr(self, "_first_decode_due"):
             self._first_decode_due.discard(request_id)
+        paused = getattr(self, "_paused_prefill", None)
+        if paused is not None and paused.req_id == request_id:
+            self._paused_prefill = None
+            if hasattr(self, "finished_req_ids"):
+                self.finished_req_ids.add(request_id)
 
     def _spark_compute_copy_rows_left(self) -> int:
         if not getattr(self, "copy_drafts", False):

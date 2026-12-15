@@ -1117,6 +1117,158 @@ class TypedFeaturesRecipeTest(unittest.TestCase):
                 msg=f"{shape} should not inherit tp4-ring's 32768 moe_slice_tokens",
             )
 
+    def test_prefill_layer_segments_renders_across_candidate_85_shapes(self):
+        c85 = load("experiments/2026-10-26-spark-ds41f-candidate/candidate-85/cluster.json")
+        expected_tp = {
+            "enabled": True,
+            "min_tokens": 4096,
+            "boundaries": [2, 8, 14, 20],
+            "max_interleave_steps": 4,
+        }
+        pp_shapes = {"pp2-tp2-ring", "pp2-tp2-switched", "pp2-tp3-switched", "pp2-tp4-switched"}
+        self.assertTrue(pp_shapes.issubset(c85["shapes"]))
+        for shape in c85["shapes"]:
+            with self.subTest(shape=shape):
+                resolved = recipe.resolve(c85, shape)
+                sched = self._additional(resolved)["scheduler"]
+                if shape in pp_shapes:
+                    self.assertIs(sched["prefill_layer_segments"]["enabled"], False)
+                    self.assertNotIn("late_admission_layer", sched)
+                else:
+                    self.assertEqual(sched["prefill_layer_segments"], expected_tp)
+                    self.assertEqual(sched["late_admission_layer"], 30)
+
+    def test_prefill_layer_segments_overlay_override_disable_clear_and_ab_arms(self):
+        c85 = load("experiments/2026-10-26-spark-ds41f-candidate/candidate-85/cluster.json")
+        tp4 = recipe.resolve(c85, "tp4-ring")
+
+        # Disable preserves the other segment fields while flipping enabled=false.
+        disabled = recipe.overlay(
+            {"extends": {}, "set": {"scheduler": {"prefill_layer_segments": {"enabled": False}}}},
+            tp4,
+        )
+        self.assertIs(self._additional(disabled)["scheduler"]["prefill_layer_segments"]["enabled"], False)
+        self.assertEqual(self._additional(disabled)["scheduler"]["prefill_layer_segments"]["boundaries"], [2, 8, 14, 20])
+
+        # Override fields including max_interleave_steps=0 (non-negative boundary).
+        tuned = recipe.overlay(
+            {
+                "extends": {},
+                "set": {
+                    "scheduler": {
+                        "prefill_layer_segments": {
+                            "min_tokens": 8192,
+                            "boundaries": [4, 12, 20],
+                            "max_interleave_steps": 0,
+                        }
+                    }
+                },
+            },
+            tp4,
+        )
+        self.assertEqual(
+            self._additional(tuned)["scheduler"]["prefill_layer_segments"],
+            {"enabled": True, "min_tokens": 8192, "boundaries": [4, 12, 20], "max_interleave_steps": 0},
+        )
+
+        # Clear with null or unset removes prefill_layer_segments from --additional-config.
+        cleared_null = recipe.overlay(
+            {"extends": {}, "set": {"scheduler": {"prefill_layer_segments": None}}},
+            tp4,
+        )
+        self.assertNotIn("prefill_layer_segments", self._additional(cleared_null)["scheduler"])
+
+        cleared_unset = recipe.overlay(
+            {"extends": {}, "unset": ["scheduler.prefill_layer_segments"]},
+            tp4,
+        )
+        self.assertNotIn("prefill_layer_segments", self._additional(cleared_unset)["scheduler"])
+
+        # Omitting enabled on a base without prefill_layer_segments defaults enabled=True; {} is a no-op.
+        c82_tp4 = recipe.resolve(load(self.CANDIDATE_82), "tp4-ring")
+        default_enabled = recipe.overlay(
+            {"extends": {}, "set": {"scheduler": {"prefill_layer_segments": {"min_tokens": 4096}}}},
+            c82_tp4,
+        )
+        self.assertEqual(
+            self._additional(default_enabled)["scheduler"]["prefill_layer_segments"],
+            {"enabled": True, "min_tokens": 4096},
+        )
+        empty_block = recipe.overlay(
+            {"extends": {}, "set": {"scheduler": {"prefill_layer_segments": {}}}},
+            c82_tp4,
+        )
+        self.assertNotIn("prefill_layer_segments", self._additional(empty_block)["scheduler"])
+
+        # Verify the three A/B overlays in experiments/2026-12-15-layer-preemption/.
+        spark = load_spark()
+        off_arm = spark.read_cluster("experiments/2026-12-15-layer-preemption/tp4-c85-16k-off.json")
+        on_arm = spark.read_cluster("experiments/2026-12-15-layer-preemption/tp4-c85-16k-on.json")
+        arm_32k = spark.read_cluster("experiments/2026-12-15-layer-preemption/tp4-c85-32k-on.json")
+
+        for arm in (off_arm, on_arm, arm_32k):
+            self.assertEqual(arm["container"]["image"], "spark-ds41f:candidate-85-r1")
+
+        self.assertIs(self._additional(off_arm)["scheduler"]["prefill_layer_segments"]["enabled"], False)
+        self.assertEqual(argument(off_arm, "--max-num-batched-tokens"), "16384")
+        self.assertEqual(argument(off_arm, "--long-prefill-token-threshold"), "16192")
+        self.assertEqual(self._additional(off_arm)["sp_prefill"], {"moe_slice_tokens": 32768})
+
+        self.assertEqual(
+            self._additional(on_arm)["scheduler"]["prefill_layer_segments"],
+            {"enabled": True, "min_tokens": 4096, "boundaries": [2, 8, 14, 20], "max_interleave_steps": 4},
+        )
+        self.assertEqual(argument(on_arm, "--max-num-batched-tokens"), "16384")
+        self.assertEqual(argument(on_arm, "--long-prefill-token-threshold"), "16192")
+        self.assertEqual(self._additional(on_arm)["sp_prefill"], {"moe_slice_tokens": 32768})
+
+        self.assertEqual(
+            self._additional(arm_32k)["scheduler"]["prefill_layer_segments"],
+            {"enabled": True, "min_tokens": 4096, "boundaries": [2, 8, 14, 20], "max_interleave_steps": 4},
+        )
+        self.assertEqual(argument(arm_32k, "--max-num-batched-tokens"), "32768")
+        self.assertEqual(argument(arm_32k, "--long-prefill-token-threshold"), "32576")
+        self.assertEqual(self._additional(arm_32k)["sp_prefill"], {"moe_slice_tokens": 16384})
+
+    def test_prefill_layer_segments_rejects_invalid_values(self):
+        base = recipe.resolve(load(self.CANDIDATE_82), "tp4-ring")
+        invalid_configs = (
+            True,
+            "yes",
+            [2, 8],
+            42,
+            {"unknown": 1},
+            {"enabled": True, "extra": 2},
+            {"enabled": 1},
+            {"enabled": "true"},
+            {"enabled": None},
+            {"min_tokens": 0},
+            {"min_tokens": -1},
+            {"min_tokens": True},
+            {"min_tokens": False},
+            {"min_tokens": 4096.5},
+            {"min_tokens": "4096"},
+            {"min_tokens": None},
+            {"boundaries": []},
+            {"boundaries": [0, 8]},
+            {"boundaries": [-2, 8]},
+            {"boundaries": [2, 2, 8]},
+            {"boundaries": [8, 2]},
+            {"boundaries": [True, 8]},
+            {"boundaries": [2.5, 8]},
+            {"boundaries": "2,8"},
+            {"boundaries": None},
+            {"max_interleave_steps": -1},
+            {"max_interleave_steps": True},
+            {"max_interleave_steps": False},
+            {"max_interleave_steps": 1.5},
+            {"max_interleave_steps": "4"},
+            {"max_interleave_steps": None},
+        )
+        for bad in invalid_configs:
+            with self.subTest(bad=bad), self.assertRaises(SystemExit):
+                recipe.overlay({"extends": {}, "set": {"scheduler": {"prefill_layer_segments": bad}}}, base)
+
     def test_typed_feature_validation_and_legacy_env_conflicts(self):
         base = recipe.resolve(load(self.CANDIDATE_82), "tp4-ring")
         invalid_overlays = (

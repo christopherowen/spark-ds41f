@@ -155,6 +155,40 @@ class SparkModelRunnerMixin:
         )
         bind_routed_experts_capturer(self.model, self.routed_experts_capturer)
 
+    def _spark_clear_paused_prefill(self, req_ids: Any) -> None:
+        """Drop any GPU carry held for finished or preempted paused prefills."""
+        if not req_ids:
+            return
+        clear_fn = getattr(self.model, "clear_paused_prefill", None)
+        if callable(clear_fn):
+            clear_fn(req_ids)
+
+    def _spark_begin_prefill_layer_segment(
+        self, scheduler_output: SchedulerOutput
+    ) -> bool:
+        """Configure the model's active half-open layer slice before forward."""
+        seg = getattr(scheduler_output, "prefill_layer_segment", None)
+        if seg is None:
+            return False
+        req_ids = list(scheduler_output.num_scheduled_tokens.keys())
+        if len(req_ids) != 1:
+            raise ValueError(
+                "prefill_layer_segment requires a single scheduled prefill "
+                f"request, got {len(req_ids)}: {req_ids}"
+            )
+        set_seg = getattr(self.model, "set_prefill_layer_segment", None)
+        if not callable(set_seg):
+            raise RuntimeError(
+                f"Model {type(self.model).__name__} does not implement "
+                "set_prefill_layer_segment"
+            )
+        set_seg(
+            req_ids[0],
+            seg,
+            is_final=bool(getattr(scheduler_output, "prefill_segment_final", True)),
+        )
+        return True
+
 
     # get_kv_cache_spec is provided by canonical GPUModelRunner
 
