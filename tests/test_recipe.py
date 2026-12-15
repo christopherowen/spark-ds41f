@@ -1290,7 +1290,10 @@ class LoRARecipeTest(unittest.TestCase):
                 )
                 self.assertEqual(resolved["environment"]["WEIGHTLESS_STEER_PATH"], "/glp/vector.gguf")
                 self.assertEqual(resolved["environment"]["WEIGHTLESS_STEER_MODEL"], "deepseek-v4.1-flash-weightless")
-                self.assertEqual(resolved["environment"]["WEIGHTLESS_STEER_ALPHA"], "1.0")
+                self.assertEqual(
+                    resolved["environment"]["WEIGHTLESS_STEER_ALPHA"],
+                    repr(float(c84["glp"]["alpha"])),
+                )
                 self.assertEqual(
                     resolved["environment"]["WEIGHTLESS_STEER_GENERATION_DEFAULTS"],
                     '{"temperature":0.3,"top_p":0.95}',
