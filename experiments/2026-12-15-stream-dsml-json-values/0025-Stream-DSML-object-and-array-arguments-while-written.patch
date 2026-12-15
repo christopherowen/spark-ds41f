@@ -23,25 +23,27 @@ backslash run. Second round: partial parsing stops streaming a value
 once an object repeats a complete key (same first-member policy), and a
 trailing string streams only when the converter produced a JSON string
 there before coercion (a number under a string schema can still change).
+Third round: no structure streams when coercion made a container out of
+a string leaf ("{}" under an object schema can still become "{}garbage").
 Quality: joined pieces equal the final arguments; stock behaviour for
 string and scalar parameters is unchanged. Kill switch:
 VLLM_DSV41_STREAM_JSON_VALUES=0.
-Tests: tests/parser/engine/test_deepseek_v41_json_values.py (154 cases,
+Tests: tests/parser/engine/test_deepseek_v41_json_values.py (178 cases,
 14 fail without this change; the review cases fail on the earlier versions); the DeepSeek V4/V4.1 parser suites give
 the same results before and after.
 Upstream status: local site patch (Origami Spark), not submitted.
 ---
- .../engine/test_deepseek_v41_json_values.py   | 299 +++++++++++++++++
- vllm/parser/deepseek_v41.py                   | 302 +++++++++++++++++-
- 2 files changed, 595 insertions(+), 6 deletions(-)
+ .../engine/test_deepseek_v41_json_values.py   | 320 +++++++++++++++++
+ vllm/parser/deepseek_v41.py                   | 329 +++++++++++++++++-
+ 2 files changed, 643 insertions(+), 6 deletions(-)
  create mode 100644 tests/parser/engine/test_deepseek_v41_json_values.py
 
 diff --git a/tests/parser/engine/test_deepseek_v41_json_values.py b/tests/parser/engine/test_deepseek_v41_json_values.py
 new file mode 100644
-index 000000000..867a0224e
+index 000000000..0429e4d83
 --- /dev/null
 +++ b/tests/parser/engine/test_deepseek_v41_json_values.py
-@@ -0,0 +1,299 @@
+@@ -0,0 +1,320 @@
 +# SPDX-License-Identifier: Apache-2.0
 +# SPDX-FileCopyrightText: Copyright contributors to the vLLM project
 +"""string="false" object and array arguments stream while they are written.
@@ -341,8 +343,29 @@ index 000000000..867a0224e
 +    assert _has_duplicate_member('[{"a":1},{"a":2}]') is False
 +    assert _has_duplicate_member('{"s":"a\\":","a":1,"s":2') is True
 +    assert _has_duplicate_member('{"t":"{\\"a\\":1,\\"a\\":2}"}') is False  # inside a string
++
++
++# Third review round on PR #1425: a container made by coercion never streams.
++
++
++@pytest.mark.parametrize("atom_token", [False, True])
++@pytest.mark.parametrize("chunk", [1, 2, 4])
++@pytest.mark.parametrize(
++    "raw,expected",
++    [
++        ('{"x":"{}garbage"}', {"x": "{}garbage"}),
++        ('{"x":"[1]tail"}', {"x": "[1]tail"}),
++        ('{"x":"{}"}', {"x": {}}),
++        ('{"x":{"y":1}}', {"x": {"y": 1}}),
++    ],
++)
++def test_string_coerced_to_a_container_never_streams_its_opener(raw, expected, chunk, atom_token):
++    schema = {"type": "object", "properties": {"x": {"type": "object"}}}
++    text = call_text([("payload", "false", raw)])
++    pieces = streamed_pieces(text, tool({"payload": schema}), chunk, atom_token)
++    assert json.loads("".join(pieces)) == {"payload": expected}
 diff --git a/vllm/parser/deepseek_v41.py b/vllm/parser/deepseek_v41.py
-index 53727c9a2..ef264f0ca 100644
+index 53727c9a2..5416ecda0 100644
 --- a/vllm/parser/deepseek_v41.py
 +++ b/vllm/parser/deepseek_v41.py
 @@ -66,8 +66,11 @@ from vllm.parser.engine.streaming_parser_engine import _TokenOriginEvent
@@ -640,7 +663,7 @@ index 53727c9a2..ef264f0ca 100644
          return None
      if allow_variants:
          return _v41_open_value_extender(raw_args)
-@@ -1074,6 +1304,66 @@ class DeepSeekV41Parser(DeepSeekV4Parser):
+@@ -1074,6 +1304,93 @@ class DeepSeekV41Parser(DeepSeekV4Parser):
              result, self._tools, slot.name if slot is not None else None
          )
  
@@ -652,6 +675,8 @@ index 53727c9a2..ef264f0ca 100644
 +        start = _trailing_value_start(json_str)
 +        if start is None or json_str[start : start + 1] not in _JSON_CONTAINER_START:
 +            return safe, streams
++        if not self._trailing_path_is_raw_json(json_str):
++            return safe, streams
 +        stable = _stable_json_prefix(json_str, self._trailing_string_streams(json_str))
 +        if len(stable) > len(safe):
 +            return stable, False
@@ -662,6 +687,31 @@ index 53727c9a2..ef264f0ca 100644
 +        converted = super()._convert_slot_args(idx, slot, partial=partial)
 +        self._v41_raw_converted = converted
 +        return converted
++
++    def _trailing_path_is_raw_json(self, json_str: str) -> bool:
++        """True when every container on the path to the last value of json_str
++        was written by the model. Coercion can turn a string leaf such as "{}"
++        into an object; text the model adds later can turn it back."""
++        try:
++            node = json.loads(json_str)
++            raw = json.loads(getattr(self, "_v41_raw_converted", "") or "null")
++        except (json.JSONDecodeError, ValueError):
++            return False
++        while isinstance(node, (dict, list)):
++            if type(raw) is not type(node):
++                return False
++            if not node:
++                return True
++            if isinstance(node, dict):
++                key = next(reversed(node))
++                if not raw or next(reversed(raw)) != key:
++                    return False
++                node, raw = node[key], raw[key]
++            else:
++                if len(raw) != len(node):
++                    return False
++                node, raw = node[-1], raw[-1]
++        return True
 +
 +    def _trailing_string_streams(self, json_str: str) -> bool:
 +        """True when coercion leaves the last string of json_str unchanged.

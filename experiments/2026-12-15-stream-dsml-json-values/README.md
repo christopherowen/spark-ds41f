@@ -30,6 +30,9 @@ A client that renders streamed tool arguments shows nothing until then.
   streaming (the text already sent agrees with the first member).
 - The last string streams only when the converter produced a JSON string there before coercion; a
   number under a `string` schema is coerced to text whose digits can still change.
+- No structure streams when a container on the path to the last value was made by coercion (a string
+  leaf such as `"{}"` under an `object` schema can still become `"{}garbage"`): every container on
+  that path must exist in the converter's output before `_fix_arg_types`.
 - The open-value extenders return a forcing extender for such a value: a re-conversion runs on a JSON
   delimiter, `<`, `>`, or after 32 characters, which bounds the cost of re-parsing long arguments.
 - Before parsing, a trailing partial DSML tag, an incomplete `\u` escape and a lone high surrogate
@@ -42,7 +45,7 @@ before.
 
 ## Evidence
 
-Unit tests (in the patch): `tests/parser/engine/test_deepseek_v41_json_values.py`, 154 cases — object
+Unit tests (in the patch): `tests/parser/engine/test_deepseek_v41_json_values.py`, 178 cases — object
 and array values at chunk sizes 1/3/32, an object value followed by more parameters, nested strings
 coerced to integer/boolean by the schema (incl. `"True"`, `" FALSE"`, `" 12 "`, `"+7"`, `"1"`), a
 string-typed nested field that must still stream, prefix-related duplicate members (`"he"` then `"hello"`, nested and in arrays), a long number under a string schema, a 20,000-backslash run, and 80
@@ -55,7 +58,8 @@ parse to the call's arguments; the streaming cases also check the piece count.
 | New tests, stock `deepseek_v41.py` | 14 failed (piece counts), 82 passed |
 | New tests, first version of this PR (`ca8fbf9`) | 14 of the 29 first-round review cases fail |
 | New tests, second version (round-1 fixes) | 18 of the 29 second-round review cases fail |
-| New tests, patched | 154 passed |
+| New tests, third version (round-2 fixes) | 7 of the 24 third-round review cases fail |
+| New tests, patched | 178 passed |
 | `tests/parser/engine/test_deepseek_v41.py`, `test_deepseek_v4.py`, `test_parser_engine.py`, `tests/tool_parsers/test_deepseekv4_tool_parser.py`, and `packages/spark_ds41/tests/` parser + tool-parser suites, stock vs patched | identical: 431 passed, 7 failed, 248 errors in both (the failures and errors come from the missing conftest, not from this change) |
 
 Live, tp3-triangle on 1214 (`spark-ds41f:1214` + this patch), one streamed call of about 1,000
