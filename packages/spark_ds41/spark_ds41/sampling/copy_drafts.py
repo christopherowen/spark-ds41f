@@ -127,6 +127,7 @@ class CopyDrafter:
         self._slot_indexed: list[bool] = [False] * max_reqs
         self._slot_gen: list[int] = [1] * max_reqs
         self._hybrid = None
+        self._hybrid_match_idx: torch.Tensor | None = None
         if os.environ.get("SPARK_DS41F_HYBRID_COPY", "0") == "1":
             self._init_hybrid(max_reqs, device)
 
@@ -160,6 +161,9 @@ class CopyDrafter:
             shared_corpus=shared_corpus,
             dsml_rules=rules,
             device=device,
+        )
+        self._hybrid_match_idx = torch.full(
+            (max_reqs,), -1, dtype=torch.int64, device=device
         )
         logger.info(
             "[hybrid_copy] enabled HybridCopyExtension (lookahead=%d, dspark=%d, "
@@ -344,6 +348,8 @@ class CopyDrafter:
             indexed_upto=self.indexed_upto,
         )
         if self._hybrid is not None:
+            assert self._hybrid_match_idx is not None
+            self._hybrid_match_idx[:num_reqs].copy_(match_idx)
             self._hybrid.update_corpus(
                 match_idx,
                 self.req_states.all_token_ids.gpu,
@@ -407,8 +413,9 @@ class CopyDrafter:
             planned,
         )
         if self._hybrid is not None:
-            h_drafts, h_conf, _ = self._hybrid.propose(
-                idx_mapping,
+            assert self._hybrid_match_idx is not None
+            h_drafts, h_conf, h_src = self._hybrid.propose(
+                self._hybrid_match_idx[:num_reqs],
                 self.req_states.all_token_ids.gpu,
                 self.req_states.total_len.gpu,
                 self.chosen[:num_reqs],
@@ -419,5 +426,6 @@ class CopyDrafter:
             )
             drafts.copy_(h_drafts)
             confidences.copy_(h_conf)
-            torch.maximum(planned, h_conf, out=planned)
+            hybrid_mask = (h_src >= 2).unsqueeze(1)
+            torch.where(hybrid_mask, h_conf, planned, out=planned)
         return drafts, confidences, planned

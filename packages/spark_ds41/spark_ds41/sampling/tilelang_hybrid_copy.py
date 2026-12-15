@@ -66,15 +66,17 @@ DEFAULT_DSML_TEXT_RULES: list[tuple[str, str, float]] = [
 _HYBRID_COPY_CUDA_HEADER = r"""
 #include <stdint.h>
 
-static constexpr int RING_SIZE_C = 262144;
-static constexpr int RING_MASK_C = 262143;
-static constexpr int HT_MASK_C   = 524287;
-static constexpr int MAX_PAT_C   = 8;
-static constexpr int MAX_CONT_C  = 26;
-static constexpr int FLUSH_MIN_C = 32;
-static constexpr int FLUSH_OVL_C = 32;
-static constexpr int FLUSH_MAX_C = 2048;
-static constexpr int SELF_SCAN_C = 4096;
+static constexpr int RING_SIZE_C     = 262144;
+static constexpr int RING_MASK_C     = 262143;
+static constexpr int RING_RESET_HI_C = 0x70000000;
+static constexpr int HT_SIZE_C       = 524288;
+static constexpr int HT_MASK_C       = 524287;
+static constexpr int MAX_PAT_C       = 8;
+static constexpr int MAX_CONT_C      = 26;
+static constexpr int FLUSH_MIN_C     = 32;
+static constexpr int FLUSH_OVL_C     = 32;
+static constexpr int FLUSH_MAX_C     = 2048;
+static constexpr int SELF_SCAN_C     = 4096;
 
 __device__ __forceinline__ uint32_t hc_mix32(uint32_t h, uint32_t x) {
     h ^= x + 0x9e3779b9u + (h << 6) + (h >> 2);
@@ -131,8 +133,27 @@ __device__ __forceinline__ void hc_corpus_append_dev(
     int tid
 ) {
     int nreq = num_reqs < 255 ? num_reqs : 255;
+    // Prevent signed 32-bit cursor overflow in long-lived workers by resetting
+    // ring + hash tables deterministically across all TP ranks before INT32_MAX.
+    if (ring_head[0] >= RING_RESET_HI_C) {
+        for (int i = tid; i < RING_SIZE_C; i += 128) {
+            ring_tokens[i] = -1;
+        }
+        for (int i = tid; i < HT_SIZE_C; i += 128) {
+            ht8[i] = -1;
+            ht6[i] = -1;
+        }
+        __syncthreads();
+        if (tid == 0) {
+            ring_head[0] = 0;
+        }
+        __syncthreads();
+    }
+
     if (tid == 0) {
         int32_t cur = ring_head[0];
+        int32_t launch_budget = RING_SIZE_C - 64;
+        int32_t launch_used = 0;
         for (int r = 0; r < nreq; ++r) {
             int64_t slot = idx_mapping[r];
             int32_t base_p = cur;
@@ -148,10 +169,17 @@ __device__ __forceinline__ void hc_corpus_append_dev(
                     int32_t take = delta > FLUSH_MAX_C ? FLUSH_MAX_C : delta;
                     int32_t fresh_start = tlen - take;
                     int32_t ovl = fresh_start >= FLUSH_OVL_C ? FLUSH_OVL_C : fresh_start;
-                    st = fresh_start - ovl;
-                    clen = tlen - st;
-                    slot_upto[slot] = tlen;
-                    cur += clen + 1;
+                    int32_t cand_st = fresh_start - ovl;
+                    int32_t cand_clen = tlen - cand_st;
+                    // Never allow two rows in the same launch to wrap and race on
+                    // the same physical ring slot; defer remaining rows to next step.
+                    if (launch_used + cand_clen + 1 <= launch_budget) {
+                        st = cand_st;
+                        clen = cand_clen;
+                        slot_upto[slot] = tlen;
+                        cur += clen + 1;
+                        launch_used += clen + 1;
+                    }
                 }
             }
             s_meta[r * 3 + 0] = base_p;
@@ -387,6 +415,8 @@ __device__ __forceinline__ void hc_prepare_warp_dev(
     cand_out[r * 4 + 2] = best_len;
     cand_out[r * 4 + 3] = is_self;
 
+    // max_safe bounds hybrid widening increases (never shrinking a stock copy_alloc
+    // decision, which AdaptiveVerification trims separately when needed).
     int32_t max_safe = lookahead;
     if (num_reqs >= 6) {
         int32_t per_req = (192 / num_reqs) - 1;
@@ -398,9 +428,13 @@ __device__ __forceinline__ void hc_prepare_warp_dev(
     if (mode == 1) {
         want = (streak >= 1) ? max_safe : (15 < max_safe ? 15 : max_safe);
     } else if (mode == 3) {
-        want = 13 < max_safe ? 13 : max_safe;
-    } else if (mode == 2 && (best_len >= 10 || streak >= 1)) {
-        want = 15 < max_safe ? 15 : max_safe;
+        want = (streak >= 1 && num_reqs <= 2) ? max_safe : (13 < max_safe ? 13 : max_safe);
+    } else if (mode == 2) {
+        if (streak >= 1 && num_reqs <= 2) {
+            want = max_safe;
+        } else if (best_len >= 10 || streak >= 1) {
+            want = 15 < max_safe ? 15 : max_safe;
+        }
     }
     if (alloc_v < want) alloc_v = want;
     out_alloc[r] = alloc_v;
@@ -442,11 +476,13 @@ __device__ __forceinline__ void hc_propose_warp_dev(
     int64_t slot = idx_mapping[r];
     int64_t* od = out_drafts + r * lookahead;
     float*   oc = out_conf   + r * lookahead;
+    const int64_t* bd = base_drafts + r * lookahead;
+    const float*   bc = base_conf   + r * lookahead;
 
-    int32_t base_off = (slot >= 0) ? base_chosen[r * 3 + 1] : 0;
-    if (slot < 0 || base_off > dspark_steps) {
-        const int64_t* bd = base_drafts + r * lookahead;
-        const float*   bc = base_conf   + r * lookahead;
+    // Detect whether stock copy_apply actually selected a copy continuation past
+    // dspark_steps (copy_apply pads unused positions with -1 when DSpark wins).
+    bool stock_won = (slot >= 0) && (lookahead > dspark_steps) && (bd[dspark_steps] >= 0);
+    if (slot < 0 || stock_won) {
         for (int j = lane; j < lookahead; j += 32) {
             od[j] = bd[j];
             oc[j] = bc[j];
@@ -501,21 +537,22 @@ __device__ __forceinline__ void hc_propose_warp_dev(
     if (use_shared_corpus != 0 && cand_mode == 1 && cand_self == 0) {
         int32_t head = ring_head[0];
         if (hc_ring_valid(cand_pos, head, lookahead)) {
-            int filled = 0;
-            float c = 0.94f;
-            for (int j = 0; j < lookahead; ++j) {
-                int32_t tok = ring_tokens[(cand_pos + 1 + j) & RING_MASK_C];
-                if (tok < 0) break;
-                od[j] = static_cast<int64_t>(tok);
-                oc[j] = c;
-                c *= corpus_decay;
-                ++filled;
+            int avail = 0;
+            while (avail < lookahead && ring_tokens[(cand_pos + 1 + avail) & RING_MASK_C] >= 0) {
+                ++avail;
             }
-            for (int j = filled; j < lookahead; ++j) {
-                od[j] = 0;
-                oc[j] = 0.0f;
-            }
-            if (filled > dspark_steps) {
+            if (avail > dspark_steps) {
+                float c = 0.94f;
+                for (int j = 0; j < avail; ++j) {
+                    int32_t tok = ring_tokens[(cand_pos + 1 + j) & RING_MASK_C];
+                    od[j] = static_cast<int64_t>(tok);
+                    oc[j] = c;
+                    c *= corpus_decay;
+                }
+                for (int j = avail; j < lookahead; ++j) {
+                    od[j] = -1;
+                    oc[j] = 0.0f;
+                }
                 out_source[r] = 2;
                 slot_source[slot] = 2;
                 return;
@@ -523,7 +560,7 @@ __device__ __forceinline__ void hc_propose_warp_dev(
         }
     }
 
-    // Keep DSpark's [0..dspark_steps-1] intact
+    // Default fallback: preserve base_drafts / base_conf verbatim with -1 tail padding.
     int32_t ds[8];
     float   dc_arr[8];
     float   last_ds_conf = 0.0f;
@@ -532,13 +569,11 @@ __device__ __forceinline__ void hc_propose_warp_dev(
         float   dc = dspark_conf[r * dspark_steps + j];
         ds[j] = static_cast<int32_t>(dt);
         dc_arr[j] = dc;
-        od[j] = dt;
-        oc[j] = dc;
         last_ds_conf = dc;
     }
-    for (int j = dspark_steps; j < lookahead; ++j) {
-        od[j] = 0;
-        oc[j] = 0.0f;
+    for (int j = 0; j < lookahead; ++j) {
+        od[j] = (j < dspark_steps) ? bd[j] : -1;
+        oc[j] = (j < dspark_steps) ? bc[j] : 0.0f;
     }
     out_source[r] = 0;
     slot_source[slot] = 0;
@@ -548,7 +583,11 @@ __device__ __forceinline__ void hc_propose_warp_dev(
     }
 
     // 2a-self) Hybrid Spark Probe A in request's own history
-    if (self_best_p >= 7 && (self_best_p + 1) < tlen) {
+    if (self_best_p >= 7 && (self_best_p + 1) < tlen && hybrid_cap > dspark_steps) {
+        for (int j = 0; j < dspark_steps; ++j) {
+            od[j] = static_cast<int64_t>(ds[j]);
+            oc[j] = dc_arr[j];
+        }
         float c = last_ds_conf * hybrid_decay;
         int filled = 0;
         for (int j = dspark_steps; j < hybrid_cap; ++j) {
@@ -567,7 +606,7 @@ __device__ __forceinline__ void hc_propose_warp_dev(
     }
 
     // 2a-corpus) Opt-in shared corpus Probe A ([hist[-3:], dspark[0..4]])
-    if (use_shared_corpus != 0 && tlen >= 3) {
+    if (use_shared_corpus != 0 && tlen >= 3 && hybrid_cap > dspark_steps) {
         int32_t head = ring_head[0];
         int32_t g0 = row[tlen - 3], g1 = row[tlen - 2], g2 = row[tlen - 1];
         int32_t g3 = ds[0], g4 = ds[1], g5 = ds[2], g6 = ds[3], g7 = ds[4];
@@ -583,6 +622,10 @@ __device__ __forceinline__ void hc_propose_warp_dev(
                 }
             }
             if (ok && ring_tokens[(pos + 1) & RING_MASK_C] >= 0) {
+                for (int j = 0; j < dspark_steps; ++j) {
+                    od[j] = static_cast<int64_t>(ds[j]);
+                    oc[j] = dc_arr[j];
+                }
                 float c = last_ds_conf * hybrid_decay;
                 int filled = 0;
                 for (int j = dspark_steps; j < hybrid_cap; ++j) {
@@ -602,8 +645,10 @@ __device__ __forceinline__ void hc_propose_warp_dev(
         }
     }
 
-    // 2b) Hybrid Spark Probe B: 6..15-token match (in-slot OR opt-in shared corpus) confirmed by DSpark
-    if (cand_mode == 2 && cand_pos >= 0) {
+    // 2b) Hybrid Spark Probe B: 6..15-token match (in-slot OR opt-in shared corpus) confirmed by DSpark.
+    // Validate total continuation length > dspark_steps BEFORE mutating od/oc so short candidates
+    // never overwrite DSpark's drafts.
+    if (cand_mode == 2 && cand_pos >= 0 && hybrid_cap > dspark_steps) {
         if (cand_self == 1) {
             int agree = 0;
             for (int k = 0; k < dspark_steps; ++k) {
@@ -612,22 +657,22 @@ __device__ __forceinline__ void hc_propose_warp_dev(
                 ++agree;
             }
             int need_agree = (cand_len >= 10) ? 2 : 3;
-            if (agree >= need_agree) {
+            int avail = tlen - (cand_pos + 1);
+            if (avail > hybrid_cap) avail = hybrid_cap;
+            if (agree >= need_agree && avail > dspark_steps) {
+                for (int j = 0; j < agree; ++j) {
+                    od[j] = static_cast<int64_t>(ds[j]);
+                    oc[j] = dc_arr[j];
+                }
                 float c = dc_arr[agree - 1] * hybrid_decay;
-                int filled = 0;
-                for (int j = agree; j < hybrid_cap; ++j) {
-                    int32_t idx = cand_pos + 1 + j;
-                    if (idx >= tlen) break;
-                    od[j] = static_cast<int64_t>(row[idx]);
+                for (int j = agree; j < avail; ++j) {
+                    od[j] = static_cast<int64_t>(row[cand_pos + 1 + j]);
                     oc[j] = c;
                     c *= hybrid_decay;
-                    ++filled;
                 }
-                if (agree + filled > dspark_steps) {
-                    out_source[r] = 4;
-                    slot_source[slot] = 4;
-                    return;
-                }
+                out_source[r] = 4;
+                slot_source[slot] = 4;
+                return;
             }
         } else if (use_shared_corpus != 0) {
             int32_t head = ring_head[0];
@@ -640,17 +685,22 @@ __device__ __forceinline__ void hc_propose_warp_dev(
                 }
                 int need_agree = (cand_len >= 10) ? 2 : 3;
                 if (agree >= need_agree) {
-                    float c = dc_arr[agree - 1] * hybrid_decay;
-                    int filled = 0;
-                    for (int j = agree; j < hybrid_cap; ++j) {
-                        int32_t tok = ring_tokens[(cand_pos + 1 + j) & RING_MASK_C];
-                        if (tok < 0) break;
-                        od[j] = static_cast<int64_t>(tok);
-                        oc[j] = c;
-                        c *= hybrid_decay;
-                        ++filled;
+                    int avail = agree;
+                    while (avail < hybrid_cap && ring_tokens[(cand_pos + 1 + avail) & RING_MASK_C] >= 0) {
+                        ++avail;
                     }
-                    if (agree + filled > dspark_steps) {
+                    if (avail > dspark_steps) {
+                        for (int j = 0; j < agree; ++j) {
+                            od[j] = static_cast<int64_t>(ds[j]);
+                            oc[j] = dc_arr[j];
+                        }
+                        float c = dc_arr[agree - 1] * hybrid_decay;
+                        for (int j = agree; j < avail; ++j) {
+                            int32_t tok = ring_tokens[(cand_pos + 1 + j) & RING_MASK_C];
+                            od[j] = static_cast<int64_t>(tok);
+                            oc[j] = c;
+                            c *= hybrid_decay;
+                        }
                         out_source[r] = 4;
                         slot_source[slot] = 4;
                         return;
@@ -661,47 +711,53 @@ __device__ __forceinline__ void hc_propose_warp_dev(
     }
 
     // 2c) Static DSML tool-call continuation on tail of [history, dspark[0..4]]
-    int32_t win[13];
-    int htake = tlen < 8 ? tlen : 8;
-    for (int i = 0; i < htake; ++i) {
-        win[i] = row[tlen - htake + i];
-    }
-    for (int i = 0; i < dspark_steps; ++i) {
-        win[htake + i] = ds[i];
-    }
-    int wlen = htake + dspark_steps;
+    if (num_dsml_rules > 0 && hybrid_cap > dspark_steps) {
+        int32_t win[13];
+        int htake = tlen < 8 ? tlen : 8;
+        for (int i = 0; i < htake; ++i) {
+            win[i] = row[tlen - htake + i];
+        }
+        for (int i = 0; i < dspark_steps; ++i) {
+            win[htake + i] = ds[i];
+        }
+        int wlen = htake + dspark_steps;
 
-    int best_rule = -1;
-    int best_plen = 0;
-    for (int k = 0; k < num_dsml_rules; ++k) {
-        int plen = dsml_pat_len[k];
-        if (plen <= best_plen || plen > wlen) continue;
-        bool ok = true;
-        for (int j = 0; j < plen; ++j) {
-            if (win[wlen - plen + j] != dsml_pat[k * MAX_PAT_C + j]) {
-                ok = false;
-                break;
+        int best_rule = -1;
+        int best_plen = 0;
+        for (int k = 0; k < num_dsml_rules; ++k) {
+            int plen = dsml_pat_len[k];
+            if (plen <= best_plen || plen > wlen) continue;
+            bool ok = true;
+            for (int j = 0; j < plen; ++j) {
+                if (win[wlen - plen + j] != dsml_pat[k * MAX_PAT_C + j]) {
+                    ok = false;
+                    break;
+                }
+            }
+            if (ok) {
+                best_rule = k;
+                best_plen = plen;
             }
         }
-        if (ok) {
-            best_rule = k;
-            best_plen = plen;
-        }
-    }
-    if (best_rule >= 0) {
-        int clen = dsml_cont_len[best_rule];
-        float rc = dsml_conf[best_rule];
-        float c = last_ds_conf * rc;
-        int lim = dspark_steps + clen;
-        if (lim > hybrid_cap) lim = hybrid_cap;
-        for (int j = dspark_steps; j < lim; ++j) {
-            od[j] = static_cast<int64_t>(dsml_cont[best_rule * MAX_CONT_C + (j - dspark_steps)]);
-            oc[j] = c;
-            c *= rc;
-        }
-        if (lim > dspark_steps) {
-            out_source[r] = 5;
-            slot_source[slot] = 5;
+        if (best_rule >= 0) {
+            int clen = dsml_cont_len[best_rule];
+            int lim = dspark_steps + clen;
+            if (lim > hybrid_cap) lim = hybrid_cap;
+            if (lim > dspark_steps) {
+                for (int j = 0; j < dspark_steps; ++j) {
+                    od[j] = static_cast<int64_t>(ds[j]);
+                    oc[j] = dc_arr[j];
+                }
+                float rc = dsml_conf[best_rule];
+                float c = last_ds_conf * rc;
+                for (int j = dspark_steps; j < lim; ++j) {
+                    od[j] = static_cast<int64_t>(dsml_cont[best_rule * MAX_CONT_C + (j - dspark_steps)]);
+                    oc[j] = c;
+                    c *= rc;
+                }
+                out_source[r] = 5;
+                slot_source[slot] = 5;
+            }
         }
     }
 }
@@ -985,6 +1041,12 @@ class HybridCopyExtension:
         dsml_rules: Sequence[DSMLRule] = (),
         device: torch.device | str = "cuda",
     ):
+        if max_reqs < 1 or max_seq < 1:
+            raise ValueError(f"max_reqs ({max_reqs}) and max_seq ({max_seq}) must be >= 1")
+        if dspark_steps < 1 or dspark_steps > 5:
+            raise ValueError(f"dspark_steps must be in [1, 5], got {dspark_steps}")
+        if lookahead < dspark_steps:
+            raise ValueError(f"lookahead ({lookahead}) must be >= dspark_steps ({dspark_steps})")
         self.max_reqs = max_reqs
         self.max_seq = max_seq
         self.lookahead = lookahead
@@ -1017,7 +1079,7 @@ class HybridCopyExtension:
 
         self.cand_buf = torch.zeros((max_reqs, 4), dtype=torch.int32, device=self.device)
         self.out_alloc = torch.full((max_reqs,), dspark_steps, dtype=torch.int32, device=self.device)
-        self.out_drafts = torch.zeros((max_reqs, lookahead), dtype=torch.int64, device=self.device)
+        self.out_drafts = torch.full((max_reqs, lookahead), -1, dtype=torch.int64, device=self.device)
         self.out_conf = torch.zeros((max_reqs, lookahead), dtype=torch.float32, device=self.device)
         self.out_source = torch.zeros((max_reqs,), dtype=torch.int32, device=self.device)
 
