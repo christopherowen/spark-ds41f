@@ -1513,6 +1513,7 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
                 )
             pre_index_query = None
             finish_front = None
+            prefetched_q = None
             if overlap_index:
                 (q_cast, swa_records), wait_front = sp_rows.gather_mxfp8_async(
                     local_q_cast, local_records
@@ -1554,9 +1555,6 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
                     and getattr(self.wq_b, "tilelang_mxfp8_input", False)
                 )
                 if _async_front_wqb:
-                    (q_cast, swa_records), wait_front = sp_rows.gather_mxfp8_async(
-                        local_q_cast, local_records
-                    )
                     comp_gathered = ()
                     T_rows = sp_rows.num_tokens
                     st = sp_rows.start
@@ -1568,11 +1566,23 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
                         dtype=local_qr.dtype,
                         device=local_qr.device,
                     )
-                    write_swa_records(local_records[:real], swa_cache, slots_all[st:en], page_size=pg_sz)
-                    local_sub = kernels.slice_mxfp8(local_q_cast, 0, real)
-                    with kernels.mxfp8_inputs(local_sub):
-                        self.wq_b.quant_method.apply_into(self.wq_b, local_sub.rows, q_pre[st:en])
-                    wait_front()
+                    (q_cast, swa_records), wait_front = sp_rows.gather_mxfp8_async(
+                        local_q_cast, local_records
+                    )
+                    try:
+                        write_swa_records(
+                            local_records[:real],
+                            swa_cache,
+                            slots_all[st:en],
+                            page_size=pg_sz,
+                        )
+                        local_sub = kernels.slice_mxfp8(local_q_cast, 0, real)
+                        with kernels.mxfp8_inputs(local_sub):
+                            self.wq_b.quant_method.apply_into(
+                                self.wq_b, local_sub.rows, q_pre[st:en]
+                            )
+                    finally:
+                        wait_front()
                     if st > 0:
                         write_swa_records(swa_records[:st], swa_cache, slots_all[:st], page_size=pg_sz)
                         sub_lo = kernels.slice_mxfp8(q_cast, 0, st)
@@ -1583,7 +1593,7 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
                         sub_hi = kernels.slice_mxfp8(q_cast, en, T_rows)
                         with kernels.mxfp8_inputs(sub_hi):
                             self.wq_b.quant_method.apply_into(self.wq_b, sub_hi.rows, q_pre[en:T_rows])
-                    self._prefetched_sp_q = q_pre.view(T_rows, self.n_local_heads, 512)
+                    prefetched_q = q_pre.view(T_rows, self.n_local_heads, 512)
                 else:
                     q_cast, swa_records, *comp_gathered_list = sp_rows.gather_mxfp8(
                         local_q_cast, local_records, *comp_locals
@@ -1606,6 +1616,7 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
                 index_weights,
                 pre_index_query,
                 finish_front,
+                prefetched_q,
             )
         if self.indexer is not None:
             index_weights = self.indexer.weights_proj(hidden_states)
@@ -1624,7 +1635,7 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
         else:
             qr, kv = sp_rows.gather_many(qr, kv)
             q_cast = None
-        return None, qr, kv, q_cast, index_weights, None, None
+        return None, qr, kv, q_cast, index_weights, None, None, None
 
     def _front(self, qr_kv, positions, sp_rows=None):
         """The front after the fused projection in one launch (``tilelang.front``):
@@ -1720,6 +1731,7 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
         front = None
         q_cast = None
         local_hidden = None
+        prefetched_q = None
         if sp_rows is not None and (
             self.compressor is None
             or (
@@ -1748,6 +1760,7 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
                     index_weights,
                     pre_index_query,
                     finish_front,
+                    prefetched_q,
                 ) = self._sp_front(sp_rows, hidden_states, qr_kv, positions)
                 del qr_kv
                 hidden_states = None
@@ -1852,10 +1865,9 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
         if defer_q:
             q = None
         elif self.n_local_heads > 0:
-            prefetched_q = getattr(self, "_prefetched_sp_q", None)
             if prefetched_q is not None:
-                self._prefetched_sp_q = None
                 q = prefetched_q
+                prefetched_q = None
             else:
                 with kernels.mxfp8_inputs(q_cast):
                     q = self.wq_b(qr).view(rows, self.n_local_heads, 512)

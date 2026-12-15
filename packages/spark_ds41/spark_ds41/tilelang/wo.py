@@ -588,12 +588,20 @@ class TileLangWOProjection:
             (world, local, self.hidden), dtype=torch.bfloat16, device=device
         )
 
+        def _slice_needs_partials(a: int, b: int) -> bool:
+            return b > a and bool(self.a.partial_specs(b - a))
+
         wo_sp_overlap = (
             os.environ.get("SPARK_DS41F_WO_SP_OVERLAP", "1") != "0"
             and device.type == "cuda"
             and cols_r > 0
             and rows >= 512
-            and not self.a.partial_specs(local)
+            and all(
+                not _slice_needs_partials(0, min(r * local, rows))
+                and not _slice_needs_partials(min(r * local + local, rows), rows)
+                and not _slice_needs_partials(r * local, min(r * local + local, rows))
+                for r in range(world)
+            )
         )
         if wo_sp_overlap:
             def _run_a(a: int, b: int) -> None:
@@ -622,30 +630,38 @@ class TileLangWOProjection:
                 side, (xq_send, xq_recv), (sf_send, sf_recv)
             )
             if ev_p1 is not None:
-                _run_a(own_lo, own_hi)
-                self._project_sp_shard(
-                    rank, xq_send[rank], sf_send[rank], parts[rank], real, local
-                )
-                main.wait_event(ev_p1)
-                nxt, prv, opp = (rank + 1) % 4, (rank + 3) % 4, (rank + 2) % 4
-                self._project_sp_shard(
-                    nxt, xq_recv[nxt], sf_recv[nxt], parts[nxt], real, local
-                )
-                self._project_sp_shard(
-                    prv, xq_recv[prv], sf_recv[prv], parts[prv], real, local
-                )
-                main.wait_stream(side)
-                self._project_sp_shard(
-                    opp, xq_recv[opp], sf_recv[opp], parts[opp], real, local
-                )
+                joined = False
+                try:
+                    _run_a(own_lo, own_hi)
+                    self._project_sp_shard(
+                        rank, xq_send[rank], sf_send[rank], parts[rank], real, local
+                    )
+                    main.wait_event(ev_p1)
+                    nxt, prv, opp = (rank + 1) % 4, (rank + 3) % 4, (rank + 2) % 4
+                    self._project_sp_shard(
+                        nxt, xq_recv[nxt], sf_recv[nxt], parts[nxt], real, local
+                    )
+                    self._project_sp_shard(
+                        prv, xq_recv[prv], sf_recv[prv], parts[prv], real, local
+                    )
+                    main.wait_stream(side)
+                    joined = True
+                    self._project_sp_shard(
+                        opp, xq_recv[opp], sf_recv[opp], parts[opp], real, local
+                    )
+                finally:
+                    if not joined:
+                        main.wait_stream(side)
             else:
                 with torch.cuda.stream(side):
                     sp_rows.exchange_many_into((xq_send, xq_recv), (sf_send, sf_recv))
-                _run_a(own_lo, own_hi)
-                self._project_sp_shard(
-                    rank, xq_send[rank], sf_send[rank], parts[rank], real, local
-                )
-                main.wait_stream(side)
+                try:
+                    _run_a(own_lo, own_hi)
+                    self._project_sp_shard(
+                        rank, xq_send[rank], sf_send[rank], parts[rank], real, local
+                    )
+                finally:
+                    main.wait_stream(side)
                 for peer in range(world):
                     if peer != rank:
                         self._project_sp_shard(

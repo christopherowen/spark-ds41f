@@ -1963,6 +1963,7 @@ class SparseMlaV41Plan:
             and swa_width > 0
             and swa_width % 64 == 0
             and idx_width % 64 == 0
+            and not (split_max_rows is not None and split_max_rows > 0)
         )
         if use_tp8_t:
             t_cfg = dict(

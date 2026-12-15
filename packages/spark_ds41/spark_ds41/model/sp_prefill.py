@@ -789,6 +789,11 @@ class SPRows:
 
         if not collectives.ring4_relay():
             return None
+        roce_comm = _tp_roce_comm()
+        if roce_comm is not None and any(
+            _roce_should_exchange(roce_comm, send, recv) for send, recv in pairs
+        ):
+            return None
         dev_comm = get_tp_group().device_communicator
         comm = dev_comm.pynccl_comm
         if not hasattr(comm, "group_start"):

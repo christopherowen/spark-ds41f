@@ -1545,3 +1545,83 @@ def test_sparse_mla_mxfp8_out(idx_width, heads, rows=6):
         assert torch.equal(vals.view(torch.uint8), ext_v.view(torch.uint8)), kernel
         assert torch.equal(scales, ext_s), kernel
 
+
+@pytest.mark.parametrize("idx_width", [0, 512])
+def test_sparse_mla_tp8_transposed_and_split_preservation(idx_width, rows=6):
+    """Default 8-head plans (split_max_rows=None) select the transposed BI=64 route
+    with bit-identical extend/decode and exact MXFP8 output, while an explicit
+    positive split_max_rows preserves the regular plan and its split kernel."""
+    case = _mla_case(idx_width, 8, rows)
+    # Explicit positive split_max_rows keeps the regular plan with "split" registered.
+    if idx_width:
+        assert "split" in case["plan"].kernels
+    # Default 8-head plan (split_max_rows=None) selects transposed BI=64.
+    plan_t = SparseMlaV41Plan(
+        8,
+        128,
+        idx_width,
+        case["idx_page"],
+        swa_page_size=case["swa_page"],
+        max_rows=rows,
+        decode_max_rows=rows,
+    )
+    plan_tq = SparseMlaV41Plan(
+        8,
+        128,
+        idx_width,
+        case["idx_page"],
+        swa_page_size=case["swa_page"],
+        max_rows=rows,
+        decode_max_rows=rows,
+        mxfp8_out=True,
+    )
+    assert "split" not in plan_t.kernels
+    if idx_width:
+        assert set(plan_t.kernels) == {"extend", "decode"}
+    case_t = {**case, "plan": plan_t}
+    outs = _mla_run(case_t)
+    ref = _mla_ref(case)
+    ext = outs["extend"]
+    diff = (ext.float() - ref.float()).abs()
+    assert diff.mean() < 2e-2 and diff.max() < 2e-1
+    for kernel, out in outs.items():
+        assert torch.equal(out, ext), kernel
+
+    indexed = {}
+    if idx_width:
+        indexed = dict(
+            idx_cache=_paged(case["idx"], case["idx_page"]),
+            idx_indices=case["idx_logical"],
+            idx_lengths=case["idx_len"],
+            idx_page_table=case["table"],
+        )
+    swa_pool = _paged(case["swa"], case["swa_page"])
+    q_outs = {}
+    for kernel in plan_tq.kernels:
+        vals = torch.empty((rows, 8, HEAD_DIM), dtype=torch.float8_e4m3fn, device=DEVICE)
+        scales = torch.empty((rows, 8, HEAD_DIM // 32), dtype=torch.uint8, device=DEVICE)
+        plan_tq.run(
+            case["q"],
+            swa_pool,
+            case["swa_idx"],
+            case["swa_len"],
+            case["sinks"],
+            case["positions"],
+            case["rope"],
+            vals,
+            out_scale=scales,
+            kernel=kernel,
+            **indexed,
+        )
+        q_outs[kernel] = (vals, scales)
+    ext_v, ext_s = q_outs["extend"]
+    deq = (
+        ext_v.float().view(rows, 8, HEAD_DIM // 32, 32)
+        * torch.exp2(ext_s.float() - 127.0).unsqueeze(-1)
+    ).view(rows, 8, HEAD_DIM).bfloat16()
+    assert torch.equal(deq, ext)
+    for kernel, (vals, scales) in q_outs.items():
+        assert torch.equal(vals.view(torch.uint8), ext_v.view(torch.uint8)), kernel
+        assert torch.equal(scales, ext_s), kernel
+
+
