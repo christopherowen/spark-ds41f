@@ -1,19 +1,9 @@
 {
-  "notes": "Issue #1423 A/B baseline: tp4-ring max_num_batched_tokens=16384 over candidate-84-r2",
+  "notes": "Issue #1423 A/B baseline: tp4-ring max_num_batched_tokens=16384 over candidate-84-r3",
   "extends": {
     "config": "experiments/2026-10-26-spark-ds41f-candidate/candidate-84/tp4.json"
   },
   "set": {
-    "container": {
-      "image": "spark-ds41f:candidate-84-r2",
-      "expected_labels": {
-        "local.spark-ds41f.vllm.tree": "931f7dac779be2f6e1c1741a83ebcef10fcc24e7",
-        "local.spark-ds41f.nccl.tree": "bae6b6ad4d6c885814fc36115821dbd5232c4217",
-        "local.spark-ds41f.tilelang.tree": "272ad5cae8234df9ceaacb93f93c8fb575510c34",
-        "local.spark-ds41f.sparknet.tree": "515b443891a95eed8dad98b58ec87005c45ecd34",
-        "local.spark-ds41f.spark_ds41.tree": "2c0c74890b5fd3d0731751f3d15511c5fc7e2d67dba7c218610f1b476c3ea8ec"
-      }
-    },
     "sizing": {
       "max_num_batched_tokens": 16384
     }
