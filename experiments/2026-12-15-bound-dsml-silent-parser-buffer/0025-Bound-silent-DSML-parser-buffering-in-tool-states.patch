@@ -1,0 +1,355 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: TysAIs <137817957+TysAIs@users.noreply.github.com>
+Date: Tue, 15 Dec 2026 08:09:08 -0700
+Subject: [PATCH] Bound silent DSML parser buffering in tool-call states
+
+Upstream base: f07ca06331e194be6b7ef56504f38a0f258535ee
+Rationale: during the 2026-12-14 live incident, two looping requests ran at
+400-430 tok/s for 900 seconds (~360k tokens each) while the DeepSeek V4.1 DSML
+streaming parser buffered inside unclosed tool-call states and emitted zero SSE
+chunks until the client stale-stream timeout cut the socket. Cap silent
+buffering across TOOL_NAME, TOOL_PREAMBLE, TOOL_BETWEEN, unclosed PARAM_HEAD,
+held-closer lookahead whitespace, headless parameter recovery
+(MAX_SILENT_TOOL_BUFFER_CHARS = 8192), and unstreamed TOOL_ARGS deltas
+(MAX_SILENT_TOOL_ARGS_CHARS = 16384), raising GenerationError on overflow
+without leaking raw model output.
+Quality impact: terminates only malformed/unclosed silent tool-call streams;
+legitimate large string="true" tool calls actively stream SSE deltas and are
+unaffected.
+Tests: packages/spark_ds41/tests/parser/engine/test_deepseek_v41_silent_buffer_bounds.py,
+packages/spark_ds41/tests/parser/engine/test_deepseek_v41_dsml_provenance.py,
+tests/parser/engine/test_deepseek_v41.py, tests/parser/engine/test_deepseek_v4.py
+Upstream status: local integration with the structural DSML parser in 0009 and
+incomplete-argument guard in 0022.
+---
+ vllm/parser/deepseek_v41.py | 227 +++++++++++++++++++++++++++++++++++-
+ 1 file changed, 221 insertions(+), 6 deletions(-)
+
+diff --git a/vllm/parser/deepseek_v41.py b/vllm/parser/deepseek_v41.py
+index 53727c9..1f87633 100644
+--- a/vllm/parser/deepseek_v41.py
++++ b/vllm/parser/deepseek_v41.py
+@@ -151,6 +151,40 @@ _PARAM_HEAD_RE = re.compile(
+ 
+ OVERLAY_ID = "dsv41-structural-dsml-v1"
+ 
++# Maximum characters silently buffered inside a DSML tool-call structural state
++# (TOOL_NAME, TOOL_PREAMBLE, TOOL_BETWEEN, unclosed PARAM_HEAD, held-closer
++# lookahead whitespace, or headless parameter recovery) before aborting with
++# GenerationError instead of swallowing tokens with zero SSE deltas.
++MAX_SILENT_TOOL_BUFFER_CHARS = 8192
++
++# Maximum characters silently buffered inside TOOL_ARGS during streaming without
++# emitting any SSE delta (for example an unclosed bare or string="false"
++# parameter or text preceding any valid parameter head) before aborting with
++# GenerationError. Streaming string="true" parameters emit deltas on every chunk
++# and are not affected by this cap.
++MAX_SILENT_TOOL_ARGS_CHARS = 16384
++
++
++def _raise_silent_buffer_overflow(
++    state_name: str,
++    buffered_chars: int,
++    limit: int,
++) -> None:
++    from vllm.exceptions import GenerationError
++
++    logger.warning(
++        "%s: silent tool-call buffer overflow in %s (%d chars > %d)",
++        OVERLAY_ID,
++        state_name,
++        buffered_chars,
++        limit,
++    )
++    raise GenerationError(
++        f"DSML parser silent buffer limit exceeded in {state_name} "
++        f"({buffered_chars} chars > {limit} chars without a closing delimiter). "
++        "Discard the incomplete tool call and retry the request."
++    )
++
+ # ── structural closers ──────────────────────────────────────
+ 
+ _NEXT_HEAD_RE = re.compile(rf'{_PARAM_START_PAT}\s+name="')
+@@ -524,6 +558,7 @@ try:
+     _REQUIRED = (
+         "_on_terminal",
+         "_emit_for_state",
++        "_apply_transition",
+         "finish",
+         "reset",
+         "_process_scanner_items",
+@@ -562,6 +597,10 @@ try:
+         _v41_headless_resolver = None
+         _v41_headless_suppressed = None
+         _v41_forced_tool_choice = False
++        _v41_tool_name_chars = 0
++        _v41_preamble_chars = 0
++        _v41_between_silent_chars = 0
++        _v41_param_head_chars: int | None = None
+ 
+         def __init__(self, *args, **kwargs) -> None:
+             super().__init__(*args, **kwargs)
+@@ -577,17 +616,39 @@ try:
+ 
+             self._lexer._accept_match = _accept_match
+ 
+-        def reset(self, initial_state=None) -> None:
+-            super().reset(initial_state)
+-            self._v41_args = ""
+-            self._v41_held = None
+-            self._v41_held_ws = ""
++        def _v41_reset_silent_counters(self) -> None:
++            self._v41_tool_name_chars = 0
++            self._v41_preamble_chars = 0
++            self._v41_between_silent_chars = 0
++            self._v41_param_head_chars = None
++
++        def _v41_clear_headless(self) -> None:
+             self._v41_headless_active = False
+             self._v41_headless_raw = ""
+             self._v41_headless_spans = []
+             self._v41_headless_held = None
+             self._v41_headless_held_ws = ""
+ 
++        def reset(self, initial_state=None) -> None:
++            super().reset(initial_state)
++            self._v41_args = ""
++            self._v41_held = None
++            self._v41_held_ws = ""
++            self._v41_clear_headless()
++            self._v41_reset_silent_counters()
++
++        def _apply_transition(
++            self,
++            transition: Transition,
++            value: str,
++            token_count: int = 0,
++        ) -> list[SemanticEvent]:
++            before = self.state
++            events = super()._apply_transition(transition, value, token_count)
++            if before != self.state:
++                self._v41_reset_silent_counters()
++            return events
++
+         def _v41_token_origin(self) -> bool:
+             if self._v41_forced_tool_choice:
+                 return False
+@@ -628,6 +689,16 @@ try:
+                 )
+             )
+ 
++        def _v41_check_headless_limit(self) -> None:
++            buffered = len(self._v41_headless_raw) + len(self._v41_headless_held_ws)
++            if buffered > MAX_SILENT_TOOL_BUFFER_CHARS:
++                self._v41_clear_headless()
++                self._v41_reset_silent_counters()
++                self.state = ParserState.CONTENT
++                _raise_silent_buffer_overflow(
++                    "headless_parameter", buffered, MAX_SILENT_TOOL_BUFFER_CHARS
++                )
++
+         def _v41_append_headless(self, text: str, token_id_spans=()) -> None:
+             if not text:
+                 return
+@@ -637,6 +708,7 @@ try:
+                     (start + base, end + base) for start, end in token_id_spans
+                 )
+             self._v41_headless_raw += text
++            self._v41_check_headless_limit()
+ 
+         def _v41_start_headless(self, value: str, token_id_spans=()) -> None:
+             self._v41_headless_active = True
+@@ -726,18 +798,87 @@ try:
+                 if self._v41_headless_held is not None:
+                     if not text.strip():
+                         self._v41_headless_held_ws += text
++                        self._v41_check_headless_limit()
+                         return []
+                     self._v41_release_headless_literal()
+                 self._v41_append_headless(text, token_id_spans)
+                 return []
+             if self.state != ParserState.TOOL_ARGS:
+-                return super()._emit_for_state(text, token_count, token_id_spans)
++                state_before = self.state
++                events = super()._emit_for_state(text, token_count, token_id_spans)
++                if state_before == ParserState.TOOL_NAME and self.state == ParserState.TOOL_NAME:
++                    self._v41_tool_name_chars += len(text)
++                    if self._v41_tool_name_chars > MAX_SILENT_TOOL_BUFFER_CHARS:
++                        buffered = self._v41_tool_name_chars
++                        self._v41_reset_silent_counters()
++                        self.state = ParserState.CONTENT
++                        _raise_silent_buffer_overflow(
++                            "TOOL_NAME", buffered, MAX_SILENT_TOOL_BUFFER_CHARS
++                        )
++                elif (
++                    state_before == ParserState.TOOL_PREAMBLE
++                    and self.state == ParserState.TOOL_PREAMBLE
++                    and not events
++                ):
++                    self._v41_preamble_chars += len(text)
++                    if self._v41_preamble_chars > MAX_SILENT_TOOL_BUFFER_CHARS:
++                        buffered = self._v41_preamble_chars
++                        self._v41_reset_silent_counters()
++                        self.state = ParserState.CONTENT
++                        _raise_silent_buffer_overflow(
++                            "TOOL_PREAMBLE", buffered, MAX_SILENT_TOOL_BUFFER_CHARS
++                        )
++                elif (
++                    state_before == ParserState.TOOL_BETWEEN
++                    and self.state == ParserState.TOOL_BETWEEN
++                ):
++                    if events:
++                        self._v41_between_silent_chars = 0
++                    else:
++                        self._v41_between_silent_chars += len(text)
++                        if self._v41_between_silent_chars > MAX_SILENT_TOOL_BUFFER_CHARS:
++                            buffered = self._v41_between_silent_chars
++                            self._v41_reset_silent_counters()
++                            self.state = ParserState.CONTENT
++                            _raise_silent_buffer_overflow(
++                                "TOOL_BETWEEN", buffered, MAX_SILENT_TOOL_BUFFER_CHARS
++                            )
++                return events
+             events = []
+             if self._v41_held is not None:
+                 if not text.strip():
+                     self._v41_held_ws += text
++                    if len(self._v41_held_ws) > MAX_SILENT_TOOL_BUFFER_CHARS:
++                        buffered = len(self._v41_held_ws)
++                        self._v41_held = None
++                        self._v41_held_ws = ""
++                        self._v41_reset_silent_counters()
++                        self.state = ParserState.CONTENT
++                        _raise_silent_buffer_overflow(
++                            "TOOL_ARGS_HELD", buffered, MAX_SILENT_TOOL_BUFFER_CHARS
++                        )
+                     return events
+                 events.extend(self._v41_release_literal())
++            if self._v41_param_head_chars is not None:
++                gt_idx = text.find(">")
++                if gt_idx >= 0:
++                    head_len = self._v41_param_head_chars + gt_idx + 1
++                    self._v41_param_head_chars = None
++                    if head_len > MAX_SILENT_TOOL_BUFFER_CHARS:
++                        self._v41_reset_silent_counters()
++                        self.state = ParserState.CONTENT
++                        _raise_silent_buffer_overflow(
++                            "PARAM_HEAD", head_len, MAX_SILENT_TOOL_BUFFER_CHARS
++                        )
++                else:
++                    self._v41_param_head_chars += len(text)
++                    if self._v41_param_head_chars > MAX_SILENT_TOOL_BUFFER_CHARS:
++                        buffered = self._v41_param_head_chars
++                        self._v41_reset_silent_counters()
++                        self.state = ParserState.CONTENT
++                        _raise_silent_buffer_overflow(
++                            "PARAM_HEAD", buffered, MAX_SILENT_TOOL_BUFFER_CHARS
++                        )
+             self._v41_args += text
+             events.extend(
+                 super()._emit_for_state(text, token_count, token_id_spans)
+@@ -868,6 +1009,8 @@ try:
+                     self._v41_held = (terminal, value, token_count, token_id_spans)
+                     self._v41_held_ws = ""
+                     return events
++                if terminal == "PARAM_START" and self._v41_param_head_chars is None:
++                    self._v41_param_head_chars = 0
+                 events.extend(
+                     self._v41_on_terminal_tracked(
+                         terminal, value, token_count, token_id_spans
+@@ -885,6 +1028,8 @@ try:
+             events = super()._on_terminal(
+                 terminal, value, token_count, token_id_spans
+             )
++            if before != self.state:
++                self._v41_reset_silent_counters()
+             if before != ParserState.TOOL_ARGS and self.state == ParserState.TOOL_ARGS:
+                 self._v41_args = ""
+                 self._v41_held = None
+@@ -1005,6 +1150,7 @@ class DeepSeekV41Parser(DeepSeekV4Parser):
+         super().__init__(tokenizer, tools, **kwargs)
+         self._arg_value_extender = self._extend_open_value
+         self._v41_forced_tool_choice = False
++        self._v41_silent_tool_stream_chars = 0
+         if _STRUCTURAL_ACTIVE:
+             self._engine = _V41Engine(
+                 self.parser_engine_config, tokenizer, vocab=self.vocab
+@@ -1014,6 +1160,75 @@ class DeepSeekV41Parser(DeepSeekV4Parser):
+                 self._suppress_tool_calls
+             )
+ 
++    def _reset(self, initial_state: ParserState | None = None) -> None:
++        super()._reset(initial_state=initial_state)
++        self._v41_silent_tool_stream_chars = 0
++
++    def _track_silent_tool_stream(self, delta_text: str, delta, *, finished: bool = False):
++        if (
++            finished
++            or delta is not None
++            or self.skip_tool_parsing
++            or self._suppress_tool_calls
++        ):
++            self._v41_silent_tool_stream_chars = 0
++            return delta
++        in_headless = bool(getattr(self._engine, "_v41_headless_active", False))
++        tool_states = getattr(self._engine, "_TOOL_STATES", ())
++        if not in_headless and self._engine.state not in tool_states:
++            self._v41_silent_tool_stream_chars = 0
++            return delta
++        self._v41_silent_tool_stream_chars += len(delta_text)
++        if self._v41_silent_tool_stream_chars > MAX_SILENT_TOOL_ARGS_CHARS:
++            buffered = self._v41_silent_tool_stream_chars
++            self._v41_silent_tool_stream_chars = 0
++            state_name = (
++                "headless_parameter" if in_headless else self._engine.state.name
++            )
++            _raise_silent_buffer_overflow(
++                state_name, buffered, MAX_SILENT_TOOL_ARGS_CHARS
++            )
++        return delta
++
++    def parse_delta(
++        self,
++        delta_text,
++        delta_token_ids,
++        request,
++        prompt_token_ids=None,
++        *,
++        finished,
++    ):
++        delta = super().parse_delta(
++            delta_text,
++            delta_token_ids,
++            request,
++            prompt_token_ids=prompt_token_ids,
++            finished=finished,
++        )
++        return self._track_silent_tool_stream(delta_text, delta, finished=finished)
++
++    def extract_tool_calls_streaming(
++        self,
++        previous_text,
++        current_text,
++        delta_text,
++        previous_token_ids,
++        current_token_ids,
++        delta_token_ids,
++        request,
++    ):
++        delta = super().extract_tool_calls_streaming(
++            previous_text,
++            current_text,
++            delta_text,
++            previous_token_ids,
++            current_token_ids,
++            delta_token_ids,
++            request,
++        )
++        return self._track_silent_tool_stream(delta_text, delta, finished=False)
++
+     def _check_skip_tool_parsing(self, request) -> None:
+         super()._check_skip_tool_parsing(request)
+         tool_choice = getattr(request, "tool_choice", None)
+-- 
+2.56.1
+
