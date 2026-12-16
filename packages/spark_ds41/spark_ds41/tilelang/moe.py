@@ -2604,7 +2604,6 @@ class MoeExpertsV41Plan:
             req_strips = DEFAULT_COLUMN_STRIPS
         can_strip = (
             req_strips > 1
-            and self._has_swiglu_fusion()
             and self._has_prefill_tiles()
         )
         strip_w = (
@@ -2612,7 +2611,7 @@ class MoeExpertsV41Plan:
         )
         if column_strips is not None and req_strips > 1 and strip_w is None:
             raise ValueError(
-                f"column_strips={req_strips} requires fused prefill "
+                f"column_strips={req_strips} requires prefill "
                 f"tiles and hidden={hidden} divisible by {req_strips * block_N}"
             )
         self.strip_cols = hidden if strip_w is None else strip_w
@@ -2954,8 +2953,7 @@ class MoeExpertsV41Plan:
         fused = self._is_fused_rows(rows)
         stripped = self._uses_column_strips(rows)
         if stripped:
-            assert fused
-            bf16_cols = self.strip_cols
+            bf16_cols = self.strip_cols if fused else max(self.strip_cols, 2 * inter)
             prev_unstripped_rows = (self.prefill_min_routes - 1) // self.topk
             if prev_unstripped_rows > 0:
                 prev_u_dispatch = self._dispatch_for(prev_unstripped_rows, idx_dtype)
@@ -3089,7 +3087,6 @@ class MoeExpertsV41Plan:
         rows = topk_ids.shape[0]
         dispatch = self._dispatch_for(rows, topk_ids.dtype)
         gate_up_kernel, swiglu_kernel, down_kernel = self._kernels_for(rows)
-        assert swiglu_kernel is None, "column stripping requires fused SwiGLU"
         specs = self.workspace_specs(rows, topk_ids.dtype)
         if workspace is None:
             workspace = torch.empty(
@@ -3110,20 +3107,31 @@ class MoeExpertsV41Plan:
         hq, h_sf, y_buf = buffers[count:]
         layout_rows = hq.shape[0]
         h_words = h_sf.view(torch.uint32)
-        gate_up_kernel(
-            x.values,
-            x_words,
-            *_present(gate_up),
-            order,
-            tile_expert,
-            layout["layout_weights"],
-            hq,
-            h_sf,
-        )
+        y_rows = rows * self.topk if dispatch.route_output else layout_rows
+        if swiglu_kernel is None:
+            gate_up_kernel(
+                x.values,
+                x_words,
+                *_present(gate_up),
+                order,
+                tile_expert,
+                layout["layout_weights"],
+                hq,
+                h_sf,
+            )
+            y = y_buf[:y_rows]
+        else:
+            flat_hy = y_buf.view(-1)
+            h = flat_hy[: layout_rows * (2 * self.intermediate)].view(
+                layout_rows, 2 * self.intermediate
+            )
+            y = flat_hy[: y_rows * self.strip_cols].view(y_rows, self.strip_cols)
+            gate_up_kernel(
+                x.values, x_words, *_present(gate_up), order, tile_expert, h
+            )
+            swiglu_kernel(h, hq, h_sf, order, layout["layout_weights"], tile_expert)
         if wait_w2 is not None:
             wait_w2()
-        y_rows = rows * self.topk if dispatch.route_output else layout_rows
-        y = y_buf[:y_rows]
         down_args = _present(down)
         if out is not None:
             target = out
@@ -3186,7 +3194,6 @@ class MoeExpertsV41Plan:
             )
         dispatch = self._dispatch_for(rows, topk_ids.dtype)
         gate_up_kernel, swiglu_kernel, down_kernel = self._kernels_for(rows)
-        assert swiglu_kernel is None, "column stripping requires fused SwiGLU"
         specs = self.workspace_specs(rows, topk_ids.dtype)
         if workspace is None:
             workspace = torch.empty(
@@ -3207,20 +3214,31 @@ class MoeExpertsV41Plan:
         hq, h_sf, y_buf = buffers[count:]
         layout_rows = hq.shape[0]
         h_words = h_sf.view(torch.uint32)
-        gate_up_kernel(
-            x.values,
-            x_words,
-            *_present(gate_up),
-            order,
-            tile_expert,
-            layout["layout_weights"],
-            hq,
-            h_sf,
-        )
+        y_rows = rows * self.topk if dispatch.route_output else layout_rows
+        if swiglu_kernel is None:
+            gate_up_kernel(
+                x.values,
+                x_words,
+                *_present(gate_up),
+                order,
+                tile_expert,
+                layout["layout_weights"],
+                hq,
+                h_sf,
+            )
+            y = y_buf[:y_rows]
+        else:
+            flat_hy = y_buf.view(-1)
+            h = flat_hy[: layout_rows * (2 * self.intermediate)].view(
+                layout_rows, 2 * self.intermediate
+            )
+            y = flat_hy[: y_rows * self.strip_cols].view(y_rows, self.strip_cols)
+            gate_up_kernel(
+                x.values, x_words, *_present(gate_up), order, tile_expert, h
+            )
+            swiglu_kernel(h, hq, h_sf, order, layout["layout_weights"], tile_expert)
         if wait_w2 is not None:
             wait_w2()
-        y_rows = rows * self.topk if dispatch.route_output else layout_rows
-        y = y_buf[:y_rows]
         down_args = _present(down)
         strip_n_blocks = self.strip_cols // self.block_N
         for strip_idx in range(self.num_strips):
