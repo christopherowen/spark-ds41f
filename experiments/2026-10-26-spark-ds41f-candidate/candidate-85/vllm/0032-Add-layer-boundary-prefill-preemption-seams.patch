@@ -136,7 +136,7 @@ index a1abcd3..c230fd0 100644
  
          copy_rows_left = self._spark_compute_copy_rows_left()
  
-@@ -892,12 +911,23 @@ class Scheduler(SparkSchedulerMixin, SchedulerInterface):
+@@ -892,12 +910,23 @@ class Scheduler(SparkSchedulerMixin, SchedulerInterface):
              nonlocal has_sync_kv_loads, copy_rows_left
              nonlocal _spark_prefill_tokens_scheduled, _spark_step_prefill_token_cap
              nonlocal scheduled_decode_running
@@ -160,7 +160,7 @@ index a1abcd3..c230fd0 100644
                  if (
                      input_budget <= draft_slots
                      or draft_input_budget < separate_draft_input_tokens
-@@ -936,6 +966,7 @@ class Scheduler(SparkSchedulerMixin, SchedulerInterface):
+@@ -936,6 +965,7 @@ class Scheduler(SparkSchedulerMixin, SchedulerInterface):
  
                  if (
                      _spark_yield_long
@@ -168,7 +168,7 @@ index a1abcd3..c230fd0 100644
                      and request.is_prefill_chunk
                      and request not in _spark_deferred_long
                      and (
-@@ -1083,14 +1114,40 @@ class Scheduler(SparkSchedulerMixin, SchedulerInterface):
+@@ -1083,14 +1113,40 @@ class Scheduler(SparkSchedulerMixin, SchedulerInterface):
                      req_index += 1
                      continue
  
@@ -214,7 +214,7 @@ index a1abcd3..c230fd0 100644
  
                          if new_blocks is not None:
                              # The request can be scheduled.
-@@ -1106,19 +1163,18 @@ class Scheduler(SparkSchedulerMixin, SchedulerInterface):
+@@ -1106,19 +1162,18 @@ class Scheduler(SparkSchedulerMixin, SchedulerInterface):
  
                          # The request cannot be scheduled.
                          # Preempt the lowest-priority request.
@@ -241,7 +241,7 @@ index a1abcd3..c230fd0 100644
                              preempted_encoder_inputs = scheduled_encoder_inputs.get(
                                  preempted_req.request_id
                              )
-@@ -1253,6 +1309,18 @@ class Scheduler(SparkSchedulerMixin, SchedulerInterface):
+@@ -1253,6 +1308,18 @@ class Scheduler(SparkSchedulerMixin, SchedulerInterface):
                          duplicate_encoder_inputs,
                          evictions,
                      )
@@ -260,7 +260,7 @@ index a1abcd3..c230fd0 100644
  
          _schedule_running_requests(allow_preemption=True)
          # Record the LoRAs of all running requests, including those not
-@@ -1268,7 +1336,11 @@ class Scheduler(SparkSchedulerMixin, SchedulerInterface):
+@@ -1268,7 +1335,11 @@ class Scheduler(SparkSchedulerMixin, SchedulerInterface):
  
          # Next, schedule the WAITING requests.
          stopped_on_kv = bool(preempted_reqs)
@@ -273,7 +273,7 @@ index a1abcd3..c230fd0 100644
              if self.cache_aware_window and not defer_prefills:
                  self._reorder_waiting_by_cached_prefix()
  
-@@ -1602,6 +1674,7 @@ class Scheduler(SparkSchedulerMixin, SchedulerInterface):
+@@ -1602,6 +1673,7 @@ class Scheduler(SparkSchedulerMixin, SchedulerInterface):
                          )
                          if (
                              _spark_interleave_decode_due
@@ -281,7 +281,7 @@ index a1abcd3..c230fd0 100644
                              and not (_is_short_wait and _spark_short_waiting)
                          ):
                              skip_request(request_queue)
-@@ -1615,6 +1688,7 @@ class Scheduler(SparkSchedulerMixin, SchedulerInterface):
+@@ -1615,6 +1687,7 @@ class Scheduler(SparkSchedulerMixin, SchedulerInterface):
                              continue
                          if (
                              _spark_yield_long
@@ -289,7 +289,7 @@ index a1abcd3..c230fd0 100644
                              and not _is_short_wait
                              and (
                                  _spark_interleave_decode_due
-@@ -1818,6 +1892,34 @@ class Scheduler(SparkSchedulerMixin, SchedulerInterface):
+@@ -1818,6 +1891,34 @@ class Scheduler(SparkSchedulerMixin, SchedulerInterface):
                          + self._spec_decode_step_blocks
                      )
  
@@ -324,7 +324,7 @@ index a1abcd3..c230fd0 100644
                  # Replayed tokens are already counted in the adopted hit; a
                  # chunk that ends inside the replayed range needs no new slots.
                  num_tokens_past_hit = max(num_new_tokens - num_replay_tokens, 0)
-@@ -1829,6 +1931,7 @@ class Scheduler(SparkSchedulerMixin, SchedulerInterface):
+@@ -1829,6 +1930,7 @@ class Scheduler(SparkSchedulerMixin, SchedulerInterface):
                      num_lookahead_tokens=effective_lookahead_tokens,
                      num_external_computed_tokens=num_external_computed_tokens,
                      delay_cache_blocks=load_kv_async,
@@ -332,7 +332,7 @@ index a1abcd3..c230fd0 100644
                      skip_zeroing_group_ids=(
                          self.connector.get_loaded_kv_cache_group_ids(request)
                          if load_kv_async and self.connector is not None
-@@ -2001,6 +2104,18 @@ class Scheduler(SparkSchedulerMixin, SchedulerInterface):
+@@ -2001,6 +2103,18 @@ class Scheduler(SparkSchedulerMixin, SchedulerInterface):
                          duplicate_encoder_inputs,
                          evictions,
                      )
@@ -351,7 +351,7 @@ index a1abcd3..c230fd0 100644
  
              # re-queue requests skipped in this pass ahead of older skipped items.
              if step_skipped_kv_holding:
-@@ -2030,8 +2145,19 @@ class Scheduler(SparkSchedulerMixin, SchedulerInterface):
+@@ -2030,8 +2144,19 @@ class Scheduler(SparkSchedulerMixin, SchedulerInterface):
              }
          )
  
@@ -371,7 +371,7 @@ index a1abcd3..c230fd0 100644
              and not getattr(self, "_spark_first_decode_due_step", False)
              and not _spark_interleave_decode_due
              and not _spark_admitted_short
-@@ -2042,6 +2168,19 @@ class Scheduler(SparkSchedulerMixin, SchedulerInterface):
+@@ -2042,6 +2167,19 @@ class Scheduler(SparkSchedulerMixin, SchedulerInterface):
  
          # Check if the scheduling constraints are satisfied.
          total_num_scheduled_tokens = sum(num_scheduled_tokens.values())
@@ -391,7 +391,7 @@ index a1abcd3..c230fd0 100644
          assert total_num_scheduled_tokens <= self.max_num_scheduled_tokens
  
          assert token_budget >= 0
-@@ -2177,6 +2316,8 @@ class Scheduler(SparkSchedulerMixin, SchedulerInterface):
+@@ -2177,6 +2315,8 @@ class Scheduler(SparkSchedulerMixin, SchedulerInterface):
              num_spec_tokens_to_schedule=num_spec_tokens_to_schedule,
              skip_drafts=not drafts_needed,
              sink_draft_zero_req_ids=sink_draft_zero_req_ids,
@@ -400,7 +400,7 @@ index a1abcd3..c230fd0 100644
          )
  
          # NOTE(Kuntai): this function is designed for multiple purposes:
-@@ -2212,7 +2353,11 @@ class Scheduler(SparkSchedulerMixin, SchedulerInterface):
+@@ -2212,7 +2352,11 @@ class Scheduler(SparkSchedulerMixin, SchedulerInterface):
  
          # Advance the fence only for non-empty steps (those that actually
          # write KV and have their output processed later in update_from_output).
@@ -413,7 +413,7 @@ index a1abcd3..c230fd0 100644
              self.sched_step_seq += 1
  
          if hold is not None:
-@@ -2292,6 +2437,10 @@ class Scheduler(SparkSchedulerMixin, SchedulerInterface):
+@@ -2292,6 +2436,10 @@ class Scheduler(SparkSchedulerMixin, SchedulerInterface):
          self.reset_preempted_req_ids.add(request.request_id)
  
      def _update_after_schedule(self, scheduler_output: SchedulerOutput) -> None:
@@ -741,7 +741,7 @@ index 98f32e1..7e2c876 100644
              assert self.ubatch_runner is not None
              assert block_tables is not None and slot_mappings is not None
              ubatch_state = self.ubatch_runner.prepare(
-@@ -2715,10 +2761,27 @@ class GPUModelRunner(SparkModelRunnerMixin, LoRAModelRunnerMixin):
+@@ -2715,10 +2759,27 @@ class GPUModelRunner(SparkModelRunnerMixin, LoRAModelRunnerMixin):
                      # indices from the previous real batch.
                      for_capture=dummy_run and batch_desc.cg_mode == CUDAGraphMode.FULL,
                  )
@@ -782,7 +782,7 @@ index 98f32e1..7e2c876 100644
          model_inputs = {
              "input_ids": input_ids,
              "positions": input_batch.positions,
-@@ -2812,60 +2878,129 @@ class GPUModelRunner(SparkModelRunnerMixin, LoRAModelRunnerMixin):
+@@ -2812,79 +2878,129 @@ class GPUModelRunner(SparkModelRunnerMixin, LoRAModelRunnerMixin):
                      and max_query_len > self.decode_query_len
                  )
              )
@@ -826,12 +826,8 @@ index 98f32e1..7e2c876 100644
 -                    else None
 -                ),
 -                num_active_loras=batch_desc.num_active_loras,
-+        if prefill_segment_final:
-+            self.step_timing.record_batch(
-+                input_batch, batch_desc.cg_mode == CUDAGraphMode.FULL
-             )
-+            self.step_timing.forward_start()
- 
+-            )
+-
 -            with set_forward_context(
 -                attn_metadata,
 -                self.vllm_config,
@@ -846,6 +842,31 @@ index 98f32e1..7e2c876 100644
 -                skip_compiled=skip_compiled,
 -                is_padding=input_batch.is_padding,
 -            ):
+-                self.kv_connector.pre_forward(
+-                    scheduler_output, input_batch, attn_metadata=attn_metadata
+-                )
+-                if ubatch_state is not None:
+-                    assert self.ubatch_runner is not None
+-                    model_output = self.ubatch_runner.run(
+-                        self.model, model_inputs, ubatch_state
+-                    )
+-                elif batch_desc.cg_mode == CUDAGraphMode.PIECEWISE:
+-                    # Run the PIECEWISE graph (compiled PW cudagraph or breakable
+-                    # cudagraph, chosen inside run_pw_graph). cg_mode is only
+-                    # PIECEWISE after the cudagraph manager exists.
+-                    assert self.cudagraph_manager is not None
+-                    model_output = self.cudagraph_manager.run_pw_graph(
+-                        self.model, model_inputs
+-                    )
+-                else:
+-                    # Eager (NONE): call the raw model directly.
+-                    model_output = self.model(**model_inputs)
++        if prefill_segment_final:
++            self.step_timing.record_batch(
++                input_batch, batch_desc.cg_mode == CUDAGraphMode.FULL
++            )
++            self.step_timing.forward_start()
++
 +        record_segment_end = (
 +            self.layer_progress is not None
 +            and not dummy_run
