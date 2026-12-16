@@ -740,7 +740,10 @@ class TestAttentionPrefillMemoryDecoupling(unittest.TestCase):
                 gathered_extras = tuple(
                     t.repeat(world, 1)[: self.num_tokens].contiguous() for t in extras
                 )
-                return (SimpleNamespace(rows=qr_full, values=None, scales=None), *gathered_extras)
+                return (
+                    SimpleNamespace(rows=qr_full, values=qr_full, scales=qr_full),
+                    *gathered_extras,
+                )
 
             def project_reduce_scatter(
                 self, project, row_shape, dtype, device, slices=1, then=None, per_block=False
