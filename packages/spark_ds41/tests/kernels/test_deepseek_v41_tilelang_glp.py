@@ -102,6 +102,61 @@ def _fp64_mean(streams, direction, alpha: float) -> torch.Tensor:
     return h - (alpha * dot).unsqueeze(-1) * d
 
 
+def _fp64_clamped(streams, direction, alpha: float, tau: float) -> torch.Tensor:
+    h, d = streams.double(), direction.double()
+    coef = (h @ d - tau).clamp_min(0)
+    return h - (alpha * coef).unsqueeze(-1) * d
+
+
+def _fp64_mean_clamped(
+    streams, direction, alpha: float, tau: float
+) -> torch.Tensor:
+    h, d = streams.double(), direction.double()
+    dot = (h.mean(dim=-2, keepdim=True) @ d - tau).clamp_min(0)
+    return h - (alpha * dot).unsqueeze(-1) * d
+
+
+def _steer_clamped(
+    parts,
+    residual,
+    post,
+    comb,
+    rows,
+    direction,
+    alpha: float,
+    tau: float,
+    *,
+    mean_streams: bool = False,
+):
+    residual, post, comb = residual.clone(), post.clone(), comb.clone()
+    glp.glp_steer(
+        parts,
+        residual,
+        post,
+        comb,
+        rows,
+        direction,
+        torch.tensor([alpha], device="cuda"),
+        mean_streams,
+        tau=torch.tensor([tau], device="cuda"),
+        clamp=True,
+    )
+    return residual, post, comb
+
+
+def _steer_write_clamped(parts, rows, direction, alpha: float, tau: float):
+    parts = parts.clone()
+    glp.glp_steer_write(
+        parts,
+        rows,
+        direction,
+        torch.tensor([alpha], device="cuda"),
+        tau=torch.tensor([tau], device="cuda"),
+        clamp=True,
+    )
+    return parts
+
+
 def _ulp(x: torch.Tensor) -> torch.Tensor:
     """BF16's spacing at ``|x|`` (eight significant bits)."""
     _, exponent = torch.frexp(x.abs().clamp_min(2.0**-126))
@@ -265,6 +320,41 @@ def test_unreduced_write_sums_in_rank_order_and_zeroes_other_parts(world):
         )
     kept = ~marked
     assert torch.equal(_bits(steered[:, kept]), _bits(parts[:, kept]))
+
+
+@pytest.mark.parametrize("tokens", [1, 7, 96, 384])
+@pytest.mark.parametrize("alpha,tau", [(0.75, 0.0), (1.0, 0.25), (2.0, 0.5)])
+def test_a_clamped_marked_row_matches_fp64(tokens, alpha, tau):
+    parts, residual, post, comb, direction = _inputs(tokens, seed=tokens + 400)
+    rows = torch.ones(tokens, dtype=torch.int32, device="cuda")
+    steered, _, _ = _steer_clamped(
+        parts, residual, post, comb, rows, direction, alpha, tau
+    )
+    exact = _fp64_clamped(_fold(parts, residual, post, comb), direction, alpha, tau)
+    assert ((steered.double() - exact).abs() <= _ulp(exact) + 2.0**-24).all()
+
+
+@pytest.mark.parametrize("tokens", [7, 96])
+def test_a_clamped_marked_write_matches_fp64(tokens):
+    parts, _, _, _, direction = _inputs(tokens, seed=tokens + 600)
+    rows = torch.ones(tokens, dtype=torch.int32, device="cuda")
+    steered = _steer_write_clamped(parts, rows, direction, 1.0, 0.25)
+    exact = _fp64_clamped(_write(parts), direction, 1.0, 0.25)
+    assert ((steered[0].double() - exact).abs() <= _ulp(exact) + 2.0**-24).all()
+
+
+@pytest.mark.parametrize("tokens", [7, 96])
+def test_a_clamped_mean_row_matches_fp64(tokens):
+    parts, residual, post, comb, direction = _inputs(tokens, seed=tokens + 700)
+    rows = torch.ones(tokens, dtype=torch.int32, device="cuda")
+    steered, _, _ = _steer_clamped(
+        parts, residual, post, comb, rows, direction, 1.0, 0.25,
+        mean_streams=True,
+    )
+    exact = _fp64_mean_clamped(
+        _fold(parts, residual, post, comb), direction, 1.0, 0.25
+    )
+    assert ((steered.double() - exact).abs() <= _ulp(exact) + 2.0**-24).all()
 
 
 def test_declared_as_the_forward_calls_it():

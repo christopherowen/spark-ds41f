@@ -234,6 +234,23 @@ def _read_glp(
     alpha = metadata.get("glp.alpha_default")
     if alpha is not None and not (isinstance(alpha, float) and math.isfinite(alpha)):
         raise ValueError(f"{path}: glp.alpha_default is {alpha!r}")
+    clamp = metadata.get("glp.clamp")
+    if clamp is not None and clamp != "relu":
+        raise ValueError(
+            f"{path}: glp.clamp is {clamp!r}; this reader implements the "
+            "spec v4 half-space clamp relu only, and refuses a clamp it "
+            "does not implement rather than silently applying the file "
+            "unclamped"
+        )
+    clamp_tau = metadata.get("glp.clamp_tau", 0.0)
+    if clamp is None and "glp.clamp_tau" in metadata:
+        raise ValueError(
+            f"{path}: glp.clamp_tau is set but glp.clamp is absent; a tau "
+            "with no clamp would be silently ignored"
+        )
+    if not (isinstance(clamp_tau, (int, float)) and math.isfinite(clamp_tau)):
+        raise ValueError(f"{path}: glp.clamp_tau is {clamp_tau!r}")
+    clamp_tau = float(clamp_tau) if clamp is not None else None
 
     directions: dict[int, np.ndarray] = {}
     for name, values in tensors.items():
@@ -279,6 +296,8 @@ def _read_glp(
             )
     file_sha256 = _file_sha256(path)
     info = {
+        "clamp": clamp,
+        "clamp_tau": clamp_tau,
         "file_sha256": file_sha256,
         "content_sha256": content_sha256.lower() if isinstance(content_sha256, str) else None,
         "spec_version": version,
@@ -356,6 +375,7 @@ class GLPSteering(nn.Module):
         max_tokens: int,
         *,
         hook_point: str = HOOK_POINT,
+        clamp_tau: float | None = None,
     ):
         super().__init__()
         if hook_point not in HOOK_VERSIONS:
@@ -369,6 +389,19 @@ class GLPSteering(nn.Module):
         # A tensor, not a Python float, which would be a graph constant.
         self.register_buffer(
             "alpha", torch.tensor([alpha], dtype=torch.float32), persistent=False
+        )
+        # The spec v4 half-space clamp threshold, same reasoning as alpha:
+        # a tensor the captured graph reads, not a baked constant. tau is
+        # only read by the clamped kernel variants; an unclamped file keeps
+        # the legacy kernels and this buffer is zeros.
+        self.clamp = clamp_tau is not None
+        self.register_buffer(
+            "tau",
+            torch.tensor(
+                [clamp_tau if clamp_tau is not None else 0.0],
+                dtype=torch.float32,
+            ),
+            persistent=False,
         )
         # The step's row marks (int32, 0 or 1): the model state marks the rows of
         # requests made to the steered model name, in place before every step, so
@@ -407,10 +440,14 @@ class GLPSteering(nn.Module):
                 self.directions.shape[1],
                 tuple(worlds),
                 mean_streams=True,
+                clamp=self.clamp,
             )
         else:
             tilelang_glp.declare(
-                self.hc_mult, self.directions.shape[1], tuple(worlds)
+                self.hc_mult,
+                self.directions.shape[1],
+                tuple(worlds),
+                clamp=self.clamp,
             )
 
     def step_rows(self, num_tokens: int) -> torch.Tensor:
@@ -454,6 +491,8 @@ class GLPSteering(nn.Module):
             rows,
             self.directions[layer],
             self.alpha,
+            tau=self.tau,
+            clamp=self.clamp,
         )
 
     def steer(
@@ -504,6 +543,8 @@ class GLPSteering(nn.Module):
                 self.directions[layer],
                 self.alpha,
                 True,
+                tau=self.tau,
+                clamp=self.clamp,
             )
         else:
             tilelang_glp.glp_steer(
@@ -514,6 +555,8 @@ class GLPSteering(nn.Module):
                 rows,
                 self.directions[layer],
                 self.alpha,
+                tau=self.tau,
+                clamp=self.clamp,
             )
 
 
@@ -542,19 +585,32 @@ def glp_steering(
         stack[layer] = torch.from_numpy(directions[layer])
     logger.info(
         "GLP steering on (%s, spec_version=%d): alpha=%s (alpha_default=%s, source=%s), "
-        "layers=%d %s, file_sha256=%s, content_sha256=%s, requests to %r",
+        "clamp=%s, layers=%d %s, file_sha256=%s, content_sha256=%s, requests to %r",
         hook,
         info["spec_version"],
         alpha,
         alpha_default,
         "override" if override is not None else "file",
+        (
+            f"relu tau={info[clamp_tau]}"
+            if info["clamp"] is not None
+            else "none"
+        ),
         len(layers),
         layers,
         info["file_sha256"][:16],
         info["content_sha256"][:16] if info["content_sha256"] else "none",
         model,
     )
-    return GLPSteering(stack, alpha, hc_mult, layers, max_tokens, hook_point=hook)
+    return GLPSteering(
+        stack,
+        alpha,
+        hc_mult,
+        layers,
+        max_tokens,
+        hook_point=hook,
+        clamp_tau=info["clamp_tau"],
+    )
 
 
 def main() -> None:

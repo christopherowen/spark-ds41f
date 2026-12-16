@@ -46,6 +46,7 @@ def glp_steer_kernel(
     hidden: int,
     world: int,
     mean_streams: bool = False,
+    clamp: bool = False,
     threads: int = 320,
     vec: int = 8,
 ):
@@ -65,6 +66,7 @@ def glp_steer_kernel(
         rows: T.Tensor((tokens,), T.int32),
         direction: T.Tensor((hidden,), T.float32),
         alpha: T.Tensor((1,), T.float32),
+        tau: T.Tensor((1,), T.float32),
     ):
         with T.Kernel(tokens, threads=threads) as t:
             pdl.chain()
@@ -133,7 +135,12 @@ def glp_steer_kernel(
                     total = T.float32(0)
                     for w in T.serial(warps):
                         total += partial[0, w]
-                    scale[tx] = alpha[0] * total
+                    if clamp:
+                        scale[tx] = alpha[0] * T.max(
+                            total - tau[0], T.float32(0)
+                        )
+                    else:
+                        scale[tx] = alpha[0] * total
             else:
                 for n in T.unroll(hc_mult):
                     for i in T.serial(span):
@@ -146,7 +153,12 @@ def glp_steer_kernel(
                     total = T.float32(0)
                     for w in T.serial(warps):
                         total += partial[tx, w]
-                    scale[tx] = alpha[0] * total
+                    if clamp:
+                        scale[tx] = alpha[0] * T.max(
+                            total - tau[0], T.float32(0)
+                        )
+                    else:
+                        scale[tx] = alpha[0] * total
             T.sync_threads()
             for c in T.serial(chunks):
                 for n in T.unroll(hc_mult):
@@ -182,6 +194,7 @@ def glp_steer_write_kernel(
         rows: T.Tensor((tokens,), T.int32),
         direction: T.Tensor((hidden,), T.float32),
         alpha: T.Tensor((1,), T.float32),
+        tau: T.Tensor((1,), T.float32),
     ):
         with T.Kernel(tokens, threads=threads) as t:
             pdl.chain()
@@ -221,7 +234,10 @@ def glp_steer_write_kernel(
                 total = T.float32(0)
                 for w in T.serial(warps):
                     total += partial[w]
-                scale[0] = alpha[0] * total
+                if clamp:
+                    scale[0] = alpha[0] * T.max(total - tau[0], T.float32(0))
+                else:
+                    scale[0] = alpha[0] * total
             T.sync_threads()
             for c in T.serial(chunks):
                 for v in T.vectorized(vec):
@@ -237,13 +253,19 @@ def glp_steer_write_kernel(
 
 
 @cache
-def _kernel(hc_mult: int, hidden: int, world: int, mean_streams: bool = False):
-    return glp_steer_kernel(hc_mult, hidden, world, mean_streams)
+def _kernel(
+    hc_mult: int,
+    hidden: int,
+    world: int,
+    mean_streams: bool = False,
+    clamp: bool = False,
+):
+    return glp_steer_kernel(hc_mult, hidden, world, mean_streams, clamp)
 
 
 @cache
-def _write_kernel(hidden: int, world: int):
-    return glp_steer_write_kernel(hidden, world)
+def _write_kernel(hidden: int, world: int, clamp: bool = False):
+    return glp_steer_write_kernel(hidden, world, clamp)
 
 
 def glp_steer(
@@ -255,6 +277,8 @@ def glp_steer(
     direction: torch.Tensor,
     alpha: torch.Tensor,
     mean_streams: bool = False,
+    tau: torch.Tensor | None = None,
+    clamp: bool = False,
 ) -> None:
     """Steer the rows ``rows`` (int32, [T]) marks: fold ``parts`` ([world, T, H],
     BF16, the layer's write or the ranks' unreduced parts of it) into ``residual``
@@ -267,8 +291,10 @@ def glp_steer(
     world, tokens, hidden = parts.shape
     if tokens == 0:
         return
-    _kernel(residual.shape[1], hidden, world, mean_streams)(
-        parts, residual, post, comb, rows, direction, alpha
+    if tau is None:
+        tau = torch.zeros(1, dtype=torch.float32, device=direction.device)
+    _kernel(residual.shape[1], hidden, world, mean_streams, clamp)(
+        parts, residual, post, comb, rows, direction, alpha, tau
     )
 
 
@@ -277,6 +303,8 @@ def glp_steer_write(
     rows: torch.Tensor,
     direction: torch.Tensor,
     alpha: torch.Tensor,
+    tau: torch.Tensor | None = None,
+    clamp: bool = False,
 ) -> None:
     """Steer a sublayer write ``parts`` ([world, T, H], BF16) in the rows ``rows``
     (int32, [T]) marks: sum the parts in rank order, project ``direction`` scaled
@@ -285,7 +313,9 @@ def glp_steer_write(
     world, tokens, hidden = parts.shape
     if tokens == 0:
         return
-    _write_kernel(hidden, world)(parts, rows, direction, alpha)
+    if tau is None:
+        tau = torch.zeros(1, dtype=torch.float32, device=direction.device)
+    _write_kernel(hidden, world, clamp)(parts, rows, direction, alpha, tau)
 
 
 def declare(

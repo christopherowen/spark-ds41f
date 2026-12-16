@@ -286,6 +286,67 @@ def test_an_alpha_override_that_is_not_a_positive_number_is_refused(
         glp.glp_steering(NUM_LAYERS, HIDDEN, STREAMS, MAX_TOKENS)
 
 
+def test_reader_reads_the_clamp_and_tau(tmp_path, monkeypatch):
+    path = glp_file(
+        tmp_path, metadata={"glp.clamp": "relu", "glp.clamp_tau": 0.25}
+    )
+    _, _, _, info = glp._read_glp(path, NUM_LAYERS, HIDDEN)
+    assert info["clamp"] == "relu"
+    assert info["clamp_tau"] == 0.25
+    steer(monkeypatch, path)
+    module = glp.glp_steering(NUM_LAYERS, HIDDEN, STREAMS, MAX_TOKENS)
+    assert module.clamp is True
+    assert module.tau.item() == pytest.approx(0.25)
+
+
+def test_reader_defaults_tau_to_zero_under_clamp(tmp_path):
+    path = glp_file(tmp_path, metadata={"glp.clamp": "relu"})
+    _, _, _, info = glp._read_glp(path, NUM_LAYERS, HIDDEN)
+    assert info["clamp_tau"] == 0.0
+
+
+def test_an_unclamped_file_reads_no_clamp(tmp_path):
+    _, _, _, info = glp._read_glp(glp_file(tmp_path), NUM_LAYERS, HIDDEN)
+    assert info["clamp"] is None
+    assert info["clamp_tau"] is None
+
+
+def test_reader_refuses_a_clamp_it_does_not_implement(tmp_path):
+    path = glp_file(tmp_path, metadata={"glp.clamp": "hard"})
+    with pytest.raises(ValueError, match="glp.clamp"):
+        glp._read_glp(path, NUM_LAYERS, HIDDEN)
+
+
+def test_reader_refuses_tau_without_clamp(tmp_path):
+    path = glp_file(tmp_path, metadata={"glp.clamp_tau": 0.5})
+    with pytest.raises(ValueError, match="glp.clamp_tau"):
+        glp._read_glp(path, NUM_LAYERS, HIDDEN)
+
+
+def test_reader_refuses_a_nonfinite_tau(tmp_path):
+    path = glp_file(
+        tmp_path, metadata={"glp.clamp": "relu", "glp.clamp_tau": float("inf")}
+    )
+    with pytest.raises(ValueError, match="glp.clamp_tau"):
+        glp._read_glp(path, NUM_LAYERS, HIDDEN)
+
+
+def test_a_clamped_module_hands_tau_and_clamp_to_the_kernels(launches):
+    directions = torch.zeros(NUM_LAYERS, WIDE)
+    for layer in LAYERS:
+        directions[layer] = torch.from_numpy(unit(layer, WIDE))
+    module = glp.GLPSteering(
+        directions, 0.75, STREAMS, list(LAYERS), MAX_TOKENS, clamp_tau=0.5
+    )
+    assert module.clamp is True
+    x, residual, post_mix, res_mix = _layer_outputs()
+    rows = torch.tensor([0, 1, 0], dtype=torch.int32)
+    module.steer(5, x, residual, post_mix, res_mix, rows)
+    (kwargs,) = launches.kwargs
+    assert kwargs == {"tau": module.tau, "clamp": True}
+    assert module.tau.item() == pytest.approx(0.5)
+
+
 def test_a_missing_file_is_refused(tmp_path, monkeypatch):
     steer(monkeypatch, str(tmp_path / "missing.gguf"))
     with pytest.raises(FileNotFoundError):
@@ -356,7 +417,13 @@ def _layer_outputs(tokens: int = 3):
 @pytest.fixture
 def launches(monkeypatch):
     calls = []
-    monkeypatch.setattr(glp.tilelang_glp, "glp_steer", lambda *args: calls.append(args))
+    calls.kwargs = []
+
+    def record(*args, **kwargs):
+        calls.append(args)
+        calls.kwargs.append(kwargs)
+
+    monkeypatch.setattr(glp.tilelang_glp, "glp_steer", record)
     return calls
 
 
@@ -421,14 +488,16 @@ def test_the_steering_is_declared_for_the_writes_it_takes(
 
     declared = []
     monkeypatch.setattr(
-        glp.tilelang_glp, "declare", lambda *shape: declared.append(shape)
+        glp.tilelang_glp,
+        "declare",
+        lambda *shape, **kwargs: declared.append((shape, kwargs)),
     )
     monkeypatch.setattr(glp.sp_prefill, "unreduced_enabled", lambda: unreduced)
     monkeypatch.setattr(
         vllm.distributed, "get_tensor_model_parallel_world_size", lambda: 4
     )
     steering().declare_kernels()
-    assert declared == [(STREAMS, WIDE, worlds)]
+    assert declared == [((STREAMS, WIDE, worlds), {"clamp": False})]
 
     declared_fold = []
     monkeypatch.setattr(
@@ -437,7 +506,9 @@ def test_the_steering_is_declared_for_the_writes_it_takes(
         lambda *shape, **kwargs: declared_fold.append((shape, kwargs)),
     )
     steering(hook_point=glp.FOLD_HOOK_POINT).declare_kernels()
-    assert declared_fold == [((STREAMS, WIDE, worlds), {"mean_streams": True})]
+    assert declared_fold == [
+        ((STREAMS, WIDE, worlds), {"mean_streams": True, "clamp": False})
+    ]
 
 
 def test_fold_hook_steers_both_attention_write_and_stream_mean_fold(
@@ -446,9 +517,13 @@ def test_fold_hook_steers_both_attention_write_and_stream_mean_fold(
     from spark_ds41.tilelang.collectives import RankOrderParts
 
     write_calls = []
-    monkeypatch.setattr(
-        glp.tilelang_glp, "glp_steer_write", lambda *args: write_calls.append(args)
-    )
+    write_kwargs = []
+
+    def record_write(*args, **kwargs):
+        write_calls.append(args)
+        write_kwargs.append(kwargs)
+
+    monkeypatch.setattr(glp.tilelang_glp, "glp_steer_write", record_write)
     x, residual, post_mix, res_mix = _layer_outputs()
     rows = torch.tensor([0, 1, 0], dtype=torch.int32)
 
@@ -468,6 +543,8 @@ def test_fold_hook_steers_both_attention_write_and_stream_mean_fold(
     assert attn_rows is rows
     assert torch.equal(attn_dir, fold_module.directions[5])
     assert attn_alpha is fold_module.alpha
+    (attn_kwargs,) = write_kwargs
+    assert attn_kwargs == {"tau": fold_module.tau, "clamp": False}
 
     packed = torch.stack([x, x, x])
     fold_module.steer_attn(1, RankOrderParts(packed), rows)
@@ -479,9 +556,13 @@ def test_fold_hook_steers_both_attention_write_and_stream_mean_fold(
 
 def test_steer_attn_validates_write_and_row_shapes(monkeypatch):
     write_calls = []
-    monkeypatch.setattr(
-        glp.tilelang_glp, "glp_steer_write", lambda *args: write_calls.append(args)
-    )
+    write_kwargs = []
+
+    def record_write(*args, **kwargs):
+        write_calls.append(args)
+        write_kwargs.append(kwargs)
+
+    monkeypatch.setattr(glp.tilelang_glp, "glp_steer_write", record_write)
     fold_module = steering(hook_point=glp.FOLD_HOOK_POINT)
     x, _, _, _ = _layer_outputs()
     rows = torch.ones(3, dtype=torch.int32)
@@ -587,9 +668,13 @@ def test_an_inactive_step_skips_eager_steer_launches_but_still_checks_shapes(
     launches, monkeypatch
 ):
     write_calls = []
-    monkeypatch.setattr(
-        glp.tilelang_glp, "glp_steer_write", lambda *args: write_calls.append(args)
-    )
+    write_kwargs = []
+
+    def record_write(*args, **kwargs):
+        write_calls.append(args)
+        write_kwargs.append(kwargs)
+
+    monkeypatch.setattr(glp.tilelang_glp, "glp_steer_write", record_write)
     module = steering(hook_point=glp.FOLD_HOOK_POINT)
     module.step_active = False
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
