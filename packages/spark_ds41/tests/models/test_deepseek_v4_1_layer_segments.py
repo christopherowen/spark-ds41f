@@ -1743,13 +1743,13 @@ def test_mid_group_cut_preserves_topk_indices_across_intervening_clobber(monkeyp
 
     # Segment [0, 2): SWA only -> no topk carry saved.
     h.model.set_prefill_layer_segment("req-topk", (0, 2), is_final=False)
-    h.model.forward(ids, pos)
+    h.model.forward(ids, pos, None)
     assert h.model._paused_prefill_carry is not None
     assert h.model._paused_prefill_carry.saved_topk_indices is None
 
     # Segment [2, 4): layer 2 populates topk_indices_buffer -> saved at cut 4.
     h.model.set_prefill_layer_segment("req-topk", (2, 4), is_final=False)
-    h.model.forward(ids, pos)
+    h.model.forward(ids, pos, None)
     carry_at_4 = h.model._paused_prefill_carry
     assert carry_at_4 is not None
     assert carry_at_4.saved_topk_source_layer == 2
@@ -1762,7 +1762,7 @@ def test_mid_group_cut_preserves_topk_indices_across_intervening_clobber(monkeyp
 
     # Segment [4, 6): restores topk_indices_buffer for layer 4 and reuses saved clone at cut 6.
     h.model.set_prefill_layer_segment("req-topk", (4, 6), is_final=False)
-    h.model.forward(ids, pos)
+    h.model.forward(ids, pos, None)
     assert torch.equal(observed[4], expected_topk)
     carry_at_6 = h.model._paused_prefill_carry
     assert carry_at_6 is not None
@@ -1775,7 +1775,7 @@ def test_mid_group_cut_preserves_topk_indices_across_intervening_clobber(monkeyp
 
     # Segment [6, 8): restores for layer 6, then crosses into layer 8 (fresh source) -> releases carry.
     h.model.set_prefill_layer_segment("req-topk", (6, 8), is_final=False)
-    h.model.forward(ids, pos)
+    h.model.forward(ids, pos, None)
     assert torch.equal(observed[6], expected_topk)
     carry_at_8 = h.model._paused_prefill_carry
     assert carry_at_8 is not None
