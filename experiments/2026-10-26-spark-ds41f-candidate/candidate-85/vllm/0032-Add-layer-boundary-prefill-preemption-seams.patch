@@ -585,14 +585,14 @@ diff --git a/vllm/v1/worker/gpu/model_runner.py b/vllm/v1/worker/gpu/model_runne
 index 98f32e1..7e2c876 100644
 --- a/vllm/v1/worker/gpu/model_runner.py
 +++ b/vllm/v1/worker/gpu/model_runner.py
-@@ -20,6 +20,6 @@ import weakref
- from collections import defaultdict
- from collections.abc import Callable, Iterator
+@@ -20,6 +20,6 @@ import gc
+ import time
+ from collections.abc import Iterable, Iterator
 -from contextlib import AbstractContextManager, contextmanager
 +from contextlib import AbstractContextManager, contextmanager, nullcontext
- from copy import copy
- from dataclasses import dataclass
- from typing import TYPE_CHECKING, Any, cast
+ from copy import deepcopy
+ from dataclasses import replace
+ from typing import Any, NamedTuple
 @@ -90,6 +90,7 @@ from vllm.v1.conf_compute_utils import install as install_conf_compute_copy_patc
  from vllm.v1.core.sched.output import GrammarOutput, SchedulerOutput
  from vllm.v1.kv_cache_interface import KVCacheConfig, MambaSpec
@@ -649,7 +649,9 @@ index 98f32e1..7e2c876 100644
              ),
              num_active_loras=num_active_loras,
              parallel_config=self.parallel_config,
-@@ -2506,28 +2522,53 @@ class GPUModelRunner(SparkModelRunnerMixin, LoRAModelRunnerMixin):
+@@ -2505,30 +2521,55 @@ class GPUModelRunner(SparkModelRunnerMixin, LoRAModelRunnerMixin):
+             return self._merge_ec_connector_no_forward(scheduler_output, empty_output)
+ 
          cudagraph_stats = None
 +        reused_segment_prep = (
 +            self._spark_try_reuse_segment_prep(
@@ -722,7 +724,10 @@ index 98f32e1..7e2c876 100644
 +                )
  
              if self.lora_config:
-@@ -2647,7 +2689,10 @@ class GPUModelRunner(SparkModelRunnerMixin, LoRAModelRunnerMixin):
+@@ -2645,10 +2686,13 @@ class GPUModelRunner(SparkModelRunnerMixin, LoRAModelRunnerMixin):
+                 num_reqs_padded=input_batch.num_reqs_after_padding,
+             )
+ 
 -        attn_metadata = None
 -        slot_mappings_by_layer = None
 +        if reused_segment_prep is None:
@@ -777,7 +782,10 @@ index 98f32e1..7e2c876 100644
          model_inputs = {
              "input_ids": input_ids,
              "positions": input_batch.positions,
-@@ -2814,57 +2880,126 @@ class GPUModelRunner(SparkModelRunnerMixin, LoRAModelRunnerMixin):
+@@ -2812,60 +2878,129 @@ class GPUModelRunner(SparkModelRunnerMixin, LoRAModelRunnerMixin):
+                     and max_query_len > self.decode_query_len
+                 )
+             )
 -            if batch_desc.cg_mode == CUDAGraphMode.NONE and (
 +            if (
 +                prefill_segment_final
