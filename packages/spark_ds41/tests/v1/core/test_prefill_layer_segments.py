@@ -710,12 +710,15 @@ def test_layer_progress_segment_end_and_runner_mixin_hooks():
     finally:
         lp._suppress_hook = False
     assert lp.event.records == 0
+    assert lp._segment_event.records == 0
     lp.record_segment_end()
-    assert lp.event.records == 1
-    reply = lp.reply()
+    assert lp.event.records == 0
+    assert lp._segment_event.records == 1
+    reply = lp.segment_reply()
     assert isinstance(reply, StepReachedLayer)
     assert reply.get_output() is None
-    assert lp.event.synced == 1
+    assert lp._segment_event.synced == 1
+    assert lp.event.synced == 0
 
     # Verify SparkModelRunnerMixin helpers forward cleanly to model methods.
     runner = object.__new__(SparkModelRunnerMixin)
