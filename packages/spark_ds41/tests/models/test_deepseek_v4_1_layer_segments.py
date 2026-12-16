@@ -1638,7 +1638,7 @@ def test_skip_gather_lookback_on_non_engram_segments_and_segment_prep_cache(
     runner.model = SimpleNamespace(clear_paused_prefill=lambda req_ids=None: True)
     runner.req_states = SimpleNamespace(
         req_id_to_index={"req-1": 0},
-        num_computed_tokens=SimpleNamespace(np=np.array([16384], dtype=np.int32)),
+        num_computed_tokens_np=np.array([16384], dtype=np.int32),
     )
     bdesc = SimpleNamespace(num_ubatches=1, num_tokens=32768)
 
