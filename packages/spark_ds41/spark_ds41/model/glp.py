@@ -236,9 +236,19 @@ def _read_glp(
                 "be a comma-separated list of L:m margins"
             )
         for entry in recorded.split(","):
-            _, _, margin = entry.rpartition(":")
+            parts = entry.strip().split(":")
+            layer_ok = (
+                len(parts) == 2
+                and parts[0] != ""
+                and all(piece.isdigit() for piece in parts[0].split("."))
+            )
+            if not layer_ok:
+                raise ValueError(
+                    f"{path}: glp.orientation_margin entry {entry!r} is "
+                    "not an L:m or L.j:m entry with an integer layer"
+                )
             try:
-                value = float(margin)
+                value = float(parts[1])
             except ValueError:
                 raise ValueError(
                     f"{path}: glp.orientation_margin entry {entry!r} has "

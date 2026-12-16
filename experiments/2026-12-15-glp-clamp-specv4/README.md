@@ -102,3 +102,10 @@ findings verified against the spec checklist before fixing):
   a glp.* key, so the probe.* prefix refusal did not catch it.
 
 Local harness coverage is now 18 checks, all passing.
+
+Fix round 5 (follow-up review of the fourth head): the orientation
+margin parser now validates the whole entry, exactly one separator
+and an integer or rank dotted layer identifier, so misshapen entries
+(garbage:0.1, 1:2:0.1, a bare 0.1) refuse instead of passing on the
+margin alone. Rank form entries (3.1:0.31) are accepted. Local
+harness coverage is now 20 checks, all passing.

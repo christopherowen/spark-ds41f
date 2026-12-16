@@ -453,6 +453,33 @@ def test_reader_refuses_a_malformed_orientation_margin(tmp_path):
         glp._read_glp(path, NUM_LAYERS, HIDDEN)
 
 
+def test_reader_refuses_misshapen_orientation_margin_entries(tmp_path):
+    for recorded in ("garbage:0.1", "1:2:0.1", "0.1", ":0.1", "1:"):
+        path = glp_file(
+            tmp_path,
+            metadata={
+                "glp.spec_version": 4,
+                "glp.clamp": "relu",
+                "glp.orientation_margin": recorded,
+            },
+        )
+        with pytest.raises(ValueError, match="orientation_margin"):
+            glp._read_glp(path, NUM_LAYERS, HIDDEN)
+
+
+def test_reader_accepts_a_rank_form_orientation_margin(tmp_path):
+    path = glp_file(
+        tmp_path,
+        metadata={
+            "glp.spec_version": 4,
+            "glp.clamp": "relu",
+            "glp.orientation_margin": "3.0:0.25,3.1:0.31",
+        },
+    )
+    _, _, _, info = glp._read_glp(path, NUM_LAYERS, HIDDEN)
+    assert info["clamp"] == "relu"
+
+
 def test_reader_refuses_an_orphan_probe_sha256(tmp_path):
     path = glp_file(
         tmp_path,
