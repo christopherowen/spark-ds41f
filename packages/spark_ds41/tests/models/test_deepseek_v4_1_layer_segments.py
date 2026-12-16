@@ -1693,7 +1693,7 @@ def test_mid_group_cut_preserves_topk_indices_across_intervening_clobber(monkeyp
         with_engram=False,
         with_sink=False,
     )
-    device = h.device
+    device = torch.device("cpu")
     num_tokens = 12
     h.model.topk_indices_buffer = torch.zeros((32, 4), dtype=torch.int32, device=device)
     # Assign indexer groups: layers 0..1 SWA (None), layers 2..7 source=2, layers 8..9 source=8.
