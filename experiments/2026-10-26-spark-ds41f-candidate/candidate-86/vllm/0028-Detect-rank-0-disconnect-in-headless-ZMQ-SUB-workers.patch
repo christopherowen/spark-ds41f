@@ -1,0 +1,533 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Christopher Owen <christopherowen@users.noreply.github.com>
+Date: Tue, 15 Dec 2026 09:01:27 +0100
+Subject: [PATCH] Detect rank-0 disconnect in headless ZMQ SUB workers
+
+Enable TCP keepalive (idle=15s, intvl=5s, cnt=3) and ZMTP heartbeats
+(ivl=5s, timeout=30s, ttl=30s) on remote MessageQueue XPUB and SUB
+sockets, and monitor ZMQ socket lifecycle events (EVENT_CONNECTED,
+EVENT_HANDSHAKE_SUCCEEDED, EVENT_DISCONNECTED) alongside a per-reader
+inproc cancel socket in remote dequeue() and readable().
+
+When a previously connected remote writer closes or stops answering
+heartbeats and does not reconnect within the 5s grace window, remote
+dequeue()/readable() raises ConnectionError so headless workers exit
+and release GPU memory, /dev/shm, and RoCE QPs instead of hanging
+indefinitely. Healthy idle servers remain parked on zmq.Poller with
+zero CPU spin and zero spurious exits.
+
+Upstream base: f07ca06331e194be6b7ef56504f38a0f258535ee
+Rationale: Multi-node --headless workers wait indefinitely in
+rpc_broadcast_mq.dequeue(indefinite=True) over TCP SUB; when rank 0
+exits abnormally or loses its host, ZMQ SUB silently attempts background
+reconnect forever, leaving orphaned workers holding ~115 GiB RAM and
+RoCE QPs (#1417).
+Quality impact: No change on healthy clusters; bounded ~5-35s fail-stop
+for orphaned remote headless workers after abnormal rank-0 loss.
+Tests: pytest tests/distributed/test_shm_broadcast.py
+Upstream status: Local multi-node liveness patch on top of 0002/0006.
+---
+ tests/distributed/test_shm_broadcast.py       | 188 ++++++++++++++++
+ .../device_communicators/shm_broadcast.py     | 204 +++++++++++++++++-
+ 2 files changed, 387 insertions(+), 5 deletions(-)
+
+diff --git a/tests/distributed/test_shm_broadcast.py b/tests/distributed/test_shm_broadcast.py
+index 019d694..6ebb968 100644
+--- a/tests/distributed/test_shm_broadcast.py
++++ b/tests/distributed/test_shm_broadcast.py
+@@ -1509,3 +1509,191 @@ def test_arena_broadcast():
+         timeout=180,
+         mp_context=mp.get_context("spawn"),
+     )
++
++
++def test_remote_tcp_socket_sets_keepalive_and_heartbeat_options():
++    import zmq
++
++    writer = MessageQueue(
++        n_reader=1,
++        n_local_reader=0,
++        local_reader_ranks=[],
++        connect_ip="127.0.0.1",
++    )
++    reader = MessageQueue.create_from_handle(writer.export_handle(), rank=1)
++    try:
++        for sock in (writer.remote_socket, reader.remote_socket):
++            assert sock.getsockopt(zmq.TCP_KEEPALIVE) == shm_broadcast.REMOTE_TCP_KEEPALIVE
++            assert (
++                sock.getsockopt(zmq.TCP_KEEPALIVE_IDLE)
++                == shm_broadcast.REMOTE_TCP_KEEPALIVE_IDLE_S
++            )
++            assert (
++                sock.getsockopt(zmq.TCP_KEEPALIVE_INTVL)
++                == shm_broadcast.REMOTE_TCP_KEEPALIVE_INTVL_S
++            )
++            assert (
++                sock.getsockopt(zmq.TCP_KEEPALIVE_CNT)
++                == shm_broadcast.REMOTE_TCP_KEEPALIVE_CNT
++            )
++            assert (
++                sock.getsockopt(zmq.HEARTBEAT_IVL)
++                == shm_broadcast.REMOTE_HEARTBEAT_IVL_MS
++            )
++            assert (
++                sock.getsockopt(zmq.HEARTBEAT_TIMEOUT)
++                == shm_broadcast.REMOTE_HEARTBEAT_TIMEOUT_MS
++            )
++            assert (
++                sock.getsockopt(zmq.HEARTBEAT_TTL)
++                == shm_broadcast.REMOTE_HEARTBEAT_TTL_MS
++            )
++    finally:
++        reader.shutdown()
++        writer.shutdown()
++
++    # Verify reference-cycle GC with monitor + cancel sockets does not hang.
++    reader.cycle = reader  # type: ignore[attr-defined]
++    reader_ref = weakref.ref(reader)
++    del reader, writer
++    collector = threading.Thread(target=gc.collect, daemon=True)
++    collector.start()
++    collector.join(timeout=5.0)
++    assert not collector.is_alive()
++    assert reader_ref() is None
++
++
++def test_remote_reader_detects_writer_disconnect_on_indefinite_dequeue(monkeypatch):
++    monkeypatch.setattr(shm_broadcast, "REMOTE_DISCONNECT_GRACE_S", 0.2)
++    writer = MessageQueue(
++        n_reader=1,
++        n_local_reader=0,
++        local_reader_ranks=[],
++        connect_ip="127.0.0.1",
++    )
++    reader = MessageQueue.create_from_handle(writer.export_handle(), rank=1)
++    writer.wait_until_ready()
++    reader.wait_until_ready()
++
++    writer.enqueue("hello")
++    assert reader.dequeue(indefinite=True) == "hello"
++
++    exc: list[BaseException] = []
++
++    def _wait():
++        try:
++            reader.dequeue(indefinite=True)
++        except BaseException as e:
++            exc.append(e)
++
++    t = threading.Thread(target=_wait, daemon=True)
++    t.start()
++    time.sleep(0.1)
++
++    # Simulate abnormal rank-0 exit closing the XPUB TCP endpoint.
++    del writer
++    gc.collect()
++
++    t.join(timeout=3.0)
++    assert not t.is_alive(), "remote reader stayed blocked after writer disconnect"
++    assert len(exc) == 1 and isinstance(exc[0], ConnectionError)
++
++
++def test_remote_reader_healthy_idle_survives_multiple_heartbeat_intervals(monkeypatch):
++    monkeypatch.setattr(shm_broadcast, "REMOTE_HEARTBEAT_IVL_MS", 100)
++    monkeypatch.setattr(shm_broadcast, "REMOTE_HEARTBEAT_TIMEOUT_MS", 500)
++    monkeypatch.setattr(shm_broadcast, "REMOTE_HEARTBEAT_TTL_MS", 500)
++    monkeypatch.setattr(shm_broadcast, "REMOTE_DISCONNECT_GRACE_S", 0.2)
++
++    writer = MessageQueue(
++        n_reader=1,
++        n_local_reader=0,
++        local_reader_ranks=[],
++        connect_ip="127.0.0.1",
++    )
++    reader = MessageQueue.create_from_handle(writer.export_handle(), rank=1)
++    try:
++        writer.wait_until_ready()
++        reader.wait_until_ready()
++
++        result: list[Any] = []
++        exc: list[BaseException] = []
++
++        def _wait():
++            try:
++                result.append(reader.dequeue(indefinite=True))
++            except BaseException as e:
++                exc.append(e)
++
++        t = threading.Thread(target=_wait, daemon=True)
++        t.start()
++        # Stay idle well past multiple heartbeat intervals and timeouts.
++        time.sleep(1.2)
++        assert t.is_alive() and not exc
++        writer.enqueue("still-alive")
++        t.join(timeout=3.0)
++        assert not t.is_alive()
++        assert not exc
++        assert result == ["still-alive"]
++    finally:
++        reader.shutdown()
++        writer.shutdown()
++
++
++def test_remote_reader_delivers_buffered_message_before_disconnect_error(monkeypatch):
++    monkeypatch.setattr(shm_broadcast, "REMOTE_DISCONNECT_GRACE_S", 0.1)
++    writer = MessageQueue(
++        n_reader=1,
++        n_local_reader=0,
++        local_reader_ranks=[],
++        connect_ip="127.0.0.1",
++    )
++    reader = MessageQueue.create_from_handle(writer.export_handle(), rank=1)
++    writer.wait_until_ready()
++    reader.wait_until_ready()
++
++    writer.enqueue("last-message")
++    # Allow the TCP frame to arrive in the reader's receive buffer before closing.
++    deadline = time.monotonic() + 2.0
++    while not reader.remote_socket.poll(timeout=10) and time.monotonic() < deadline:
++        pass
++    assert reader.remote_socket.poll(timeout=0)
++
++    del writer
++    gc.collect()
++
++    assert reader.dequeue(timeout=2.0) == "last-message"
++    with pytest.raises(ConnectionError):
++        reader.dequeue(indefinite=True)
++
++
++def test_remote_reader_shutdown_wakes_blocked_dequeue():
++    writer = MessageQueue(
++        n_reader=1,
++        n_local_reader=0,
++        local_reader_ranks=[],
++        connect_ip="127.0.0.1",
++    )
++    reader = MessageQueue.create_from_handle(writer.export_handle(), rank=1)
++    try:
++        writer.wait_until_ready()
++        reader.wait_until_ready()
++
++        exc: list[BaseException] = []
++
++        def _wait():
++            try:
++                reader.dequeue(indefinite=True)
++            except BaseException as e:
++                exc.append(e)
++
++        t = threading.Thread(target=_wait, daemon=True)
++        t.start()
++        time.sleep(0.1)
++        reader.shutdown()
++        t.join(timeout=2.0)
++        assert not t.is_alive()
++        assert len(exc) == 1 and isinstance(exc[0], RuntimeError)
++        assert "cancelled" in str(exc[0])
++    finally:
++        writer.shutdown()
+diff --git a/vllm/distributed/device_communicators/shm_broadcast.py b/vllm/distributed/device_communicators/shm_broadcast.py
+index a429004..03763c4 100644
+--- a/vllm/distributed/device_communicators/shm_broadcast.py
++++ b/vllm/distributed/device_communicators/shm_broadcast.py
+@@ -31,6 +31,7 @@ from zmq import (
+     XPUB_VERBOSE,
+     Context,
+ )
++from zmq.utils.monitor import parse_monitor_message
+ 
+ import vllm.envs as envs
+ from vllm.distributed.utils import StatelessProcessGroup, sched_yield
+@@ -59,6 +60,20 @@ if envs.VLLM_USE_SPINLOOP_EXT:
+ SPINLOOP_TIMEOUT_SECONDS = 0.1
+ # How long MessageQueue.spin_until_readable() sleeps on a remote reader's socket.
+ REMOTE_POLL_WAIT_MS = 1
++# Remote TCP XPUB/SUB keepalive and ZMTP heartbeat defaults.
++# Heartbeats are serviced by libzmq's background I/O thread, so a healthy idle
++# server stays connected indefinitely with zero CPU spin while abnormal rank-0
++# exit or host loss triggers EVENT_DISCONNECTED within ~5-30s.
++REMOTE_TCP_KEEPALIVE = 1
++REMOTE_TCP_KEEPALIVE_IDLE_S = 15
++REMOTE_TCP_KEEPALIVE_INTVL_S = 5
++REMOTE_TCP_KEEPALIVE_CNT = 3
++REMOTE_HEARTBEAT_IVL_MS = 5000
++REMOTE_HEARTBEAT_TIMEOUT_MS = 30000
++REMOTE_HEARTBEAT_TTL_MS = 30000
++# Grace window after EVENT_DISCONNECTED before a remote reader aborts, allowing
++# brief transient reconnects without spurious exits on healthy clusters.
++REMOTE_DISCONNECT_GRACE_S = 5.0
+ 
+ if TYPE_CHECKING:
+     from _typeshed import SizedBuffer
+@@ -547,7 +562,35 @@ class Handle:
+     tensor_arena_handle: tuple[int, int, int, str] | None = None
+ 
+ 
+-def _close_zmq(context: zmq.Context, sockets: list[zmq.Socket]) -> None:
++def _configure_remote_tcp_socket(socket: zmq.Socket) -> None:
++    """Enable TCP keepalive and ZMTP heartbeats on a remote TCP socket."""
++    opts = (
++        (getattr(zmq, "TCP_KEEPALIVE", None), REMOTE_TCP_KEEPALIVE),
++        (getattr(zmq, "TCP_KEEPALIVE_IDLE", None), REMOTE_TCP_KEEPALIVE_IDLE_S),
++        (getattr(zmq, "TCP_KEEPALIVE_INTVL", None), REMOTE_TCP_KEEPALIVE_INTVL_S),
++        (getattr(zmq, "TCP_KEEPALIVE_CNT", None), REMOTE_TCP_KEEPALIVE_CNT),
++        (getattr(zmq, "HEARTBEAT_IVL", None), REMOTE_HEARTBEAT_IVL_MS),
++        (getattr(zmq, "HEARTBEAT_TIMEOUT", None), REMOTE_HEARTBEAT_TIMEOUT_MS),
++        (getattr(zmq, "HEARTBEAT_TTL", None), REMOTE_HEARTBEAT_TTL_MS),
++    )
++    for opt, val in opts:
++        if opt is not None and val is not None:
++            try:
++                socket.setsockopt(opt, val)
++            except zmq.ZMQError as e:
++                logger.debug("Skipping ZMQ socket option %s=%s: %s", opt, val, e)
++
++
++def _close_zmq(
++    context: zmq.Context,
++    sockets: list[zmq.Socket],
++    monitored_sockets: list[zmq.Socket] | None = None,
++) -> None:
++    for socket in monitored_sockets or ():
++        try:
++            socket.disable_monitor()
++        except zmq.ZMQError:
++            pass
+     for socket in sockets:
+         socket.close(linger=0)
+     context.term()
+@@ -627,6 +670,7 @@ class MessageQueue:
+                 connect_ip = get_ip()
+             self.remote_socket = context.socket(XPUB)
+             self.remote_socket.setsockopt(XPUB_VERBOSE, True)
++            _configure_remote_tcp_socket(self.remote_socket)
+             if is_valid_ipv6_address(connect_ip):
+                 self.remote_socket.setsockopt(IPV6, 1)
+                 remote_addr_ipv6 = True
+@@ -639,6 +683,14 @@ class MessageQueue:
+             remote_subscribe_addr = None
+             self.remote_socket = None
+ 
++        self._remote_monitor_socket: zmq.Socket | None = None
++        self._remote_cancel_writer: zmq.Socket | None = None
++        self._remote_cancel_reader: zmq.Socket | None = None
++        self._remote_poller: zmq.Poller | None = None
++        self._remote_ever_connected = False
++        self._remote_connected = False
++        self._remote_disconnected_at: float | None = None
++
+         self._is_writer = True
+         self._is_local_reader = False
+         self.local_reader_rank = -1
+@@ -665,15 +717,31 @@ class MessageQueue:
+         # pyzmq's Context.__del__ can block forever in term() when the context
+         # and its sockets are collected in the same GC cycle, so the finalizer
+         # keeps them alive and closes the sockets before terminating.
+-        sockets = [self.local_socket, self.remote_socket]
++        sockets = [
++            self.local_socket,
++            self.remote_socket,
++            self._remote_monitor_socket,
++            self._remote_cancel_reader,
++            self._remote_cancel_writer,
++        ]
+         if self._spin_condition is not None:
+             sockets += [
+                 self._spin_condition.local_notify_socket,
+                 self._spin_condition.read_cancel_socket,
+                 self._spin_condition.write_cancel_socket,
+             ]
++        monitored_sockets = (
++            [self.remote_socket]
++            if self._remote_monitor_socket is not None
++            and self.remote_socket is not None
++            else None
++        )
+         finalizer = weakref.finalize(
+-            self, _close_zmq, context, [s for s in sockets if s is not None]
++            self,
++            _close_zmq,
++            context,
++            [s for s in sockets if s is not None],
++            monitored_sockets,
+         )
+         finalizer.atexit = False  # type: ignore[misc]
+ 
+@@ -689,6 +757,13 @@ class MessageQueue:
+         context = Context()
+ 
+         self.tensor_arena = None
++        self._remote_monitor_socket = None
++        self._remote_cancel_writer = None
++        self._remote_cancel_reader = None
++        self._remote_poller = None
++        self._remote_ever_connected = False
++        self._remote_connected = False
++        self._remote_disconnected_at = None
+         if rank in handle.local_reader_ranks:
+             assert handle.buffer_handle is not None
+             self.buffer = ShmRingBuffer(*handle.buffer_handle)
+@@ -741,8 +816,26 @@ class MessageQueue:
+ 
+             self.remote_socket = context.socket(SUB)
+             self.remote_socket.setsockopt_string(SUBSCRIBE, "")
++            _configure_remote_tcp_socket(self.remote_socket)
+             if handle.remote_addr_ipv6:
+                 self.remote_socket.setsockopt(IPV6, 1)
++            monitor_events = (
++                zmq.EVENT_CONNECTED
++                | zmq.EVENT_HANDSHAKE_SUCCEEDED
++                | zmq.EVENT_DISCONNECTED
++            )
++            self._remote_monitor_socket = self.remote_socket.get_monitor_socket(
++                events=monitor_events
++            )
++            cancel_path = get_open_zmq_inproc_path()
++            self._remote_cancel_writer = context.socket(zmq.PAIR)
++            self._remote_cancel_writer.bind(cancel_path)
++            self._remote_cancel_reader = context.socket(zmq.PAIR)
++            self._remote_cancel_reader.connect(cancel_path)
++            self._remote_poller = zmq.Poller()
++            self._remote_poller.register(self.remote_socket, zmq.POLLIN)
++            self._remote_poller.register(self._remote_monitor_socket, zmq.POLLIN)
++            self._remote_poller.register(self._remote_cancel_reader, zmq.POLLIN)
+             socket_addr = handle.remote_subscribe_addr
+             logger.debug("Connecting to %s", socket_addr)
+             self.remote_socket.connect(socket_addr)
+@@ -785,6 +878,9 @@ class MessageQueue:
+             # wait for the writer to send a message
+             recv = self.remote_socket.recv()
+             assert recv == b"READY"
++            self._remote_ever_connected = True
++            self._remote_connected = True
++            self._drain_remote_monitor_events()
+ 
+     def shutdown(self):
+         """If this is an idle reader, wakes it up so it can clean up and shut
+@@ -792,6 +888,99 @@ class MessageQueue:
+         self.shutting_down = True
+         if self._spin_condition is not None:
+             self._spin_condition.cancel()
++        cancel_writer = getattr(self, "_remote_cancel_writer", None)
++        if cancel_writer is not None:
++            try:
++                cancel_writer.send(b"\x00", flags=zmq.NOBLOCK)
++            except zmq.ZMQError:
++                pass
++
++    def _drain_remote_monitor_events(self) -> None:
++        monitor = getattr(self, "_remote_monitor_socket", None)
++        if not isinstance(monitor, zmq.Socket):
++            return
++        now = time.monotonic()
++        while True:
++            try:
++                msg = monitor.recv_multipart(flags=zmq.NOBLOCK)
++            except zmq.Again:
++                break
++            except zmq.ZMQError:
++                break
++            event = parse_monitor_message(msg)
++            event_id = event["event"]
++            if event_id in (zmq.EVENT_CONNECTED, zmq.EVENT_HANDSHAKE_SUCCEEDED):
++                self._remote_ever_connected = True
++                self._remote_connected = True
++                self._remote_disconnected_at = None
++            elif event_id == zmq.EVENT_DISCONNECTED:
++                self._remote_connected = False
++                if (
++                    self._remote_ever_connected
++                    and self._remote_disconnected_at is None
++                ):
++                    self._remote_disconnected_at = now
++                    logger.warning(
++                        "Remote MessageQueue peer disconnected (%s); "
++                        "waiting up to %.1fs for reconnect.",
++                        self.handle.remote_subscribe_addr,
++                        REMOTE_DISCONNECT_GRACE_S,
++                    )
++
++    def _remote_disconnect_grace_remaining(self, now: float) -> float | None:
++        disconnected_at = getattr(self, "_remote_disconnected_at", None)
++        if disconnected_at is None:
++            return None
++        remaining = disconnected_at + REMOTE_DISCONNECT_GRACE_S - now
++        if remaining <= 0:
++            raise ConnectionError(
++                "Remote MessageQueue writer disconnected "
++                f"({self.handle.remote_subscribe_addr}) and did not "
++                f"reconnect within {REMOTE_DISCONNECT_GRACE_S:.1f}s"
++            )
++        return remaining
++
++    def _recv_remote(self, timeout: float | None) -> Any:
++        if self.shutting_down:
++            raise RuntimeError("cancelled")
++        poller = getattr(self, "_remote_poller", None)
++        if poller is None:
++            return MessageQueue.recv(self.remote_socket, timeout)
++        deadline = None if timeout is None else time.monotonic() + max(0.0, timeout)
++        while True:
++            if self.shutting_down:
++                raise RuntimeError("cancelled")
++            if self.remote_socket.poll(timeout=0):
++                self._remote_ever_connected = True
++                recv, *recv_oob = self.remote_socket.recv_multipart(copy=False)
++                return pickle.loads(recv, buffers=recv_oob)
++            self._drain_remote_monitor_events()
++            now = time.monotonic()
++            wait_s = self._remote_disconnect_grace_remaining(now)
++            if deadline is not None:
++                timeout_remaining = deadline - now
++                if timeout_remaining <= 0:
++                    raise TimeoutError
++                wait_s = (
++                    timeout_remaining
++                    if wait_s is None
++                    else min(wait_s, timeout_remaining)
++                )
++            wait_ms = None if wait_s is None else max(1, int(wait_s * 1000))
++            events = dict(poller.poll(timeout=wait_ms))
++            if self.shutting_down or self._remote_cancel_reader in events:
++                if self._remote_cancel_reader in events:
++                    try:
++                        self._remote_cancel_reader.recv(flags=zmq.NOBLOCK)
++                    except zmq.ZMQError:
++                        pass
++                raise RuntimeError("cancelled")
++            if self.remote_socket in events:
++                self._remote_ever_connected = True
++                recv, *recv_oob = self.remote_socket.recv_multipart(copy=False)
++                return pickle.loads(recv, buffers=recv_oob)
++            if self._remote_monitor_socket in events:
++                self._drain_remote_monitor_events()
+ 
+     @contextmanager
+     def acquire_write(self, timeout: float | None = None):
+@@ -963,7 +1152,12 @@ class MessageQueue:
+             with self.buffer.get_metadata(self.current_idx) as metadata_buffer:
+                 return self._is_readable(metadata_buffer)
+         if self._is_remote_reader:
+-            return bool(self.remote_socket.poll(timeout=0))
++            if self.remote_socket.poll(timeout=0):
++                return True
++            if isinstance(getattr(self, "_remote_monitor_socket", None), zmq.Socket):
++                self._drain_remote_monitor_events()
++                self._remote_disconnect_grace_remaining(time.monotonic())
++            return False
+         raise RuntimeError("Only readers can check readability")
+ 
+     def spin_until_readable(self, pending: Sized, deadline: float) -> None:
+@@ -1119,7 +1313,7 @@ class MessageQueue:
+                 obj = MessageQueue.recv(self.local_socket, timeout)
+                 self._pending_overflow = False
+         elif self._is_remote_reader:
+-            obj = MessageQueue.recv(self.remote_socket, timeout)
++            obj = self._recv_remote(timeout)
+         else:
+             raise RuntimeError("Only readers can dequeue")
+         return obj
+-- 
+2.54.0 (Apple Git-157)
+

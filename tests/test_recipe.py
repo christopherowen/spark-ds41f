@@ -1648,6 +1648,85 @@ class LoRARecipeTest(unittest.TestCase):
             with self.subTest(bad=bad), self.assertRaises(SystemExit):
                 recipe.overlay({"extends": {}, "set": {"lora": bad}}, base)
 
+    def test_renderer_num_workers_auto_explicit_default_and_invalid(self):
+        # Frozen 1214 release keeps its exact resolved worker counts (omitted -> 8, explicit -> preserved).
+        frozen_1214 = load("releases/spark-ds41f-1214/cluster.json")
+        for shape, expected in (
+            ("tp1", "2"),
+            ("tp2-direct", "2"),
+            ("tp3-triangle", "8"),
+            ("tp3-triangle-4k", "8"),
+            ("tp4-ring", "8"),
+        ):
+            resolved = recipe.resolve(frozen_1214, shape)
+            self.assertEqual(argument(resolved, "--renderer-num-workers"), expected)
+
+        # candidate-86 uses "auto" on every root shape: min(8, max(1, max_num_seqs // 4)).
+        c86_path = "experiments/2026-10-26-spark-ds41f-candidate/candidate-86/cluster.json"
+        c86 = load(c86_path)
+        expected_workers = {
+            "tp1": "1",
+            "tp2-direct": "1",
+            "tp2-switched": "1",
+            "tp3-triangle-4k": "2",
+            "tp3-triangle": "4",
+            "tp3-switched": "4",
+            "tp4-ring": "8",
+            "tp4-switched": "8",
+            "tp5-switched": "8",
+            "tp6-switched": "8",
+            "tp7-switched": "8",
+            "tp8-switched": "8",
+            "pp2-tp2-ring": "8",
+            "pp2-tp2-switched": "8",
+            "pp2-tp3-switched": "8",
+            "pp2-tp4-switched": "8",
+        }
+        self.assertEqual(set(c86["shapes"]), set(expected_workers))
+        for shape, expected in expected_workers.items():
+            with self.subTest(shape=shape):
+                resolved = recipe.resolve(c86, shape)
+                self.assertEqual(resolved["container"]["image"], "spark-ds41f:candidate-86-r1")
+                self.assertEqual(argument(resolved, "--renderer-num-workers"), expected)
+                additional = json.loads(argument(resolved, "--additional-config"))
+                self.assertEqual(
+                    additional["sink"],
+                    {
+                        "enabled": True,
+                        "threshold": 70000.0,
+                        "low_threshold": 40000.0,
+                        "bos_cos_threshold": 0.7,
+                    },
+                )
+
+        # Explicit positive integer overrides "auto".
+        custom = load(c86_path)
+        custom["shapes"]["tp4-ring"]["sizing"]["renderer_num_workers"] = 6
+        self.assertEqual(
+            argument(recipe.resolve(custom, "tp4-ring"), "--renderer-num-workers"),
+            "6",
+        )
+
+        # Clamps below 1 (max_num_seqs=2 -> 1) and above 8 (max_num_seqs=64 -> 8).
+        clamped = load(c86_path)
+        clamped["shapes"]["tp1"]["sizing"]["max_num_seqs"] = 2
+        self.assertEqual(
+            argument(recipe.resolve(clamped, "tp1"), "--renderer-num-workers"),
+            "1",
+        )
+        clamped["shapes"]["tp4-ring"]["sizing"]["max_num_seqs"] = 64
+        self.assertEqual(
+            argument(recipe.resolve(clamped, "tp4-ring"), "--renderer-num-workers"),
+            "8",
+        )
+
+        # Rejects invalid values loudly.
+        for bad in (0, -1, True, False, 1.5, "manual", None):
+            broken = load(c86_path)
+            broken["shapes"]["tp4-ring"]["sizing"]["renderer_num_workers"] = bad
+            with self.subTest(bad=bad), self.assertRaises(SystemExit):
+                recipe.resolve(broken, "tp4-ring")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1111,6 +1111,17 @@ def _with_pipeline_parallel(cluster: dict, pp: int, nodes: int) -> None:
     cluster["serve_args"] = args
 
 
+def _renderer_num_workers(sizing: dict) -> int:
+    raw = sizing.get("renderer_num_workers", 8)
+    if raw == "auto":
+        return min(8, max(1, int(sizing["max_num_seqs"]) // 4))
+    if isinstance(raw, bool) or not isinstance(raw, int) or raw < 1:
+        raise SystemExit(
+            f"sizing.renderer_num_workers must be a positive integer or 'auto', got {raw!r}"
+        )
+    return raw
+
+
 def values(recipe: dict, shape: dict) -> dict[str, str]:
     """The placeholders of ``serve_args`` for one shape."""
     sizing = shape["sizing"]
@@ -1138,7 +1149,7 @@ def values(recipe: dict, shape: dict) -> dict[str, str]:
         "drafts": drafts,
         "engram_on_disk": str(on_disk).lower(),
         "engram_table_memory": "disk" if on_disk else "device",
-        "renderer_num_workers": sizing.get("renderer_num_workers", 8),
+        "renderer_num_workers": _renderer_num_workers(sizing),
     }
     return {key: str(value) for key, value in {**sizing, **derived}.items()}
 

@@ -1,0 +1,224 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Christopher Owen <3221756+christopherowen@users.noreply.github.com>
+Date: Mon, 14 Dec 2026 05:15:00 +0000
+Subject: [PATCH] Specialize unsteered and steered CUDA graphs via ModelState
+ hooks
+
+Allow ModelState to expose cudagraph_capture_cases, filter_secondary_cudagraph_sizes, cudagraph_capture_hook, reset_cudagraph_capture_hook, and cudagraph_dispatch_case when LoRA is not configured. Stock unsteered batches replay exact case-0 graphs with zero GLP steering launches (-166 us/step across 54 sublayers), while steered or mixed batches dispatch to compact case-1 graphs sharing the same global graph memory pool.
+
+Upstream base: f07ca06331e194be6b7ef56504f38a0f258535ee
+Rationale: Model-agnostic V2 ModelState CUDA-graph case specialization avoiding per-layer steering barrier kernels on unsteered batches while preserving full CUDA-graph execution for steered batches.
+Quality impact: None; unsteered and steered outputs are 0-ULP bit-identical.
+Tests: pytest packages/spark_ds41/tests/models/test_deepseek_v4_1_glp.py
+Upstream status: Local V2 ModelState CUDA-graph specialization seam.
+---
+ vllm/v1/worker/gpu/cudagraph_utils.py | 58 +++++++++++++++++++++++----
+ vllm/v1/worker/gpu/model_runner.py    | 31 ++++++++++++--
+ 2 files changed, 79 insertions(+), 10 deletions(-)
+
+diff --git a/vllm/v1/worker/gpu/cudagraph_utils.py b/vllm/v1/worker/gpu/cudagraph_utils.py
+index 8ac8f8b3a..ad9459315 100644
+--- a/vllm/v1/worker/gpu/cudagraph_utils.py
++++ b/vllm/v1/worker/gpu/cudagraph_utils.py
+@@ -231,11 +231,13 @@ class CudaGraphManager:
+         single_request_prefill_tokens: int = 0,
+         *,
+         decode_query_len: int | None = None,
++        secondary_case_size_filter: Callable[[list[int], int], list[int]] | None = None,
+     ):
+         self.vllm_config = vllm_config
+         self.decode_request_sizes = decode_request_sizes
+         self.specialize_full_decode = specialize_full_decode
+         self.single_request_prefill_tokens = single_request_prefill_tokens
++        self._secondary_case_size_filter = secondary_case_size_filter
+         self.device = device
+         self.max_num_reqs = vllm_config.scheduler_config.max_num_seqs
+         self.compilation_config = vllm_config.compilation_config
+@@ -321,6 +323,12 @@ class CudaGraphManager:
+             dispatch_map[n] = captured_with_lora[case_idx]
+         return dispatch_map, captured_with_lora[-1]
+ 
++    def _filter_case_sizes(self, sizes: Sequence[int], case_id: int) -> list[int]:
++        out = list(sizes)
++        if case_id > 0 and self._secondary_case_size_filter is not None and out:
++            return list(self._secondary_case_size_filter(out, case_id))
++        return out
++
+     def _resolve_effective_loras(self, num_active_loras: int) -> int:
+         """Map an actual active-LoRA count to its captured graph case."""
+         if num_active_loras <= 0 or not self._lora_dispatch_map:
+@@ -409,15 +417,23 @@ class CudaGraphManager:
+                 or compilation_config.max_cudagraph_capture_size
+                 or 0
+             )
++            dense_shapes = dense_varlen_decode_shapes(
++                self.max_num_reqs,
++                self.decode_query_len,
++                max_cg_capture_size,
++                getattr(self.vllm_config, "uniform_decode_query_len", None),
++            )
++            dense_tokens = [t for _, t in dense_shapes]
++            allowed_dense_by_case = {
++                case_id: set(self._filter_case_sizes(dense_tokens, case_id))
++                for case_id in self.lora_capture_cases
++            }
+             for num_active_loras, (dense_num_reqs, num_tokens) in product(
+                 self.lora_capture_cases,
+-                dense_varlen_decode_shapes(
+-                    self.max_num_reqs,
+-                    self.decode_query_len,
+-                    max_cg_capture_size,
+-                    getattr(self.vllm_config, "uniform_decode_query_len", None),
+-                ),
++                dense_shapes,
+             ):
++                if num_tokens not in allowed_dense_by_case[num_active_loras]:
++                    continue
+                 desc = BatchExecutionDescriptor(
+                     cg_mode=decode_mode,
+                     num_tokens=num_tokens,
+@@ -440,9 +456,15 @@ class CudaGraphManager:
+                 varlen_sizes = self.vllm_config.get_varlen_decode_cudagraph_token_sizes(
+                     self.decode_query_len
+                 )
++            allowed_varlen_by_case = {
++                case_id: set(self._filter_case_sizes(varlen_sizes, case_id))
++                for case_id in self.lora_capture_cases
++            }
+             for num_tokens, num_active_loras in product(
+                 varlen_sizes, self.lora_capture_cases
+             ):
++                if num_tokens not in allowed_varlen_by_case[num_active_loras]:
++                    continue
+                 desc = BatchExecutionDescriptor(
+                     cg_mode=decode_mode,
+                     num_tokens=num_tokens,
+@@ -466,9 +488,18 @@ class CudaGraphManager:
+                 self.decode_max_reqs,
+                 decode_max_tokens,
+             )
++            allowed_decode_by_case: dict[tuple[int, int], set[int]] = {}
++            for q in {shape_q for _, shape_q in decode_shapes}:
++                q_reqs = [n for n, shape_q in decode_shapes if shape_q == q]
++                for case_id in self.lora_capture_cases:
++                    allowed_decode_by_case[(q, case_id)] = set(
++                        self._filter_case_sizes(q_reqs, case_id)
++                    )
+             for (n, q), num_active_loras in product(
+                 decode_shapes, self.lora_capture_cases
+             ):
++                if n not in allowed_decode_by_case[(q, num_active_loras)]:
++                    continue
+                 desc = BatchExecutionDescriptor(
+                     cg_mode=decode_mode,
+                     num_tokens=n * q,
+@@ -481,9 +512,15 @@ class CudaGraphManager:
+                 if ubatch_desc is not None:
+                     decode_descs.append(ubatch_desc)
+ 
++        allowed_prefill_by_case = {
++            case_id: set(self._filter_case_sizes(prefill_sizes, case_id))
++            for case_id in self.lora_capture_cases
++        }
+         for num_tokens, num_active_loras in product(
+             prefill_sizes, self.lora_capture_cases
+         ):
++            if num_tokens not in allowed_prefill_by_case[num_active_loras]:
++                continue
+             if mixed_mode:
+                 # for PIECEWISE graphs there is no limit on requests when replaying
+                 # i.e. no request padding is needed, so we leave it as None.
+@@ -851,6 +888,7 @@ class ModelCudaGraphManager(CudaGraphManager):
+         single_request_prefill_tokens: int = 0,
+         *,
+         decode_query_len: int | None = None,
++        secondary_case_size_filter: Callable[[list[int], int], list[int]] | None = None,
+     ):
+         super().__init__(
+             vllm_config,
+@@ -863,6 +901,7 @@ class ModelCudaGraphManager(CudaGraphManager):
+             specialize_full_decode=specialize_full_decode,
+             single_request_prefill_tokens=single_request_prefill_tokens,
+             decode_query_len=decode_query_len,
++            secondary_case_size_filter=secondary_case_size_filter,
+         )
+         self.hidden_states: torch.Tensor | None = None
+         self.aux_hidden_states: list[torch.Tensor] = []
+@@ -1178,7 +1217,12 @@ class ModelCudaGraphManager(CudaGraphManager):
+ 
+             return forward_fn
+ 
+-        super().capture(create_forward_fn, progress_bar_desc)
++        try:
++            super().capture(create_forward_fn, progress_bar_desc)
++        finally:
++            reset_hook = getattr(model_state, "reset_cudagraph_capture_hook", None)
++            if callable(reset_hook):
++                reset_hook()
+ 
+     def run_fullgraph(
+         self, desc: BatchExecutionDescriptor
+diff --git a/vllm/v1/worker/gpu/model_runner.py b/vllm/v1/worker/gpu/model_runner.py
+index 983605cd2..98f32e1bb 100644
+--- a/vllm/v1/worker/gpu/model_runner.py
++++ b/vllm/v1/worker/gpu/model_runner.py
+@@ -1002,13 +1002,28 @@ class GPUModelRunner(SparkModelRunnerMixin, LoRAModelRunnerMixin):
+             decode_query_lens=self.vllm_config.get_decode_cudagraph_query_lens(
+                 self.decode_query_len
+             ),
+-            lora_capture_cases=self.lora_capture_cases,
++            lora_capture_cases=(
++                self.lora_capture_cases
++                if self.lora_config
++                else getattr(
++                    self.model_state,
++                    "cudagraph_capture_cases",
++                    self.lora_capture_cases,
++                )
++            ),
+             varlen_decode=self.adaptive_verification is not None,
+             ubatch_runner=self.ubatch_runner,
+             specialize_full_decode=self.model_state.specialize_full_decode_graphs,
+             single_request_prefill_tokens=(
+                 self.model_state.single_request_prefill_cudagraph_tokens
+             ),
++            secondary_case_size_filter=(
++                None
++                if self.lora_config
++                else getattr(
++                    self.model_state, "filter_secondary_cudagraph_sizes", None
++                )
++            ),
+         )
+         if self.cache_config.kv_sharing_fast_prefill and self.pcp_manager is None:
+             self.fast_prefill = FastPrefillHelper(
+@@ -1440,8 +1455,12 @@ class GPUModelRunner(SparkModelRunnerMixin, LoRAModelRunnerMixin):
+                         self.kv_cache_config,
+                         pcp_manager=self.pcp_manager,
+                         use_aux_hidden_state_outputs=self.use_aux_hidden_state_outputs,
+-                        lora_capture_hook=create_lora_capture_hook(
+-                            self.lora_config, self
++                        lora_capture_hook=(
++                            create_lora_capture_hook(self.lora_config, self)
++                            if self.lora_config
++                            else getattr(
++                                self.model_state, "cudagraph_capture_hook", None
++                            )
+                         ),
+                         pp_handler=self.pp_handler,
+                     )
+@@ -2407,6 +2426,12 @@ class GPUModelRunner(SparkModelRunnerMixin, LoRAModelRunnerMixin):
+             num_active_loras = get_num_active_loras_for_dispatch(
+                 self.lora_config, self.lora_state, req_ids, dummy_run
+             )
++        elif not dummy_run and self.model_state is not None:
++            dispatch_case = getattr(
++                self.model_state, "cudagraph_dispatch_case", None
++            )
++            if callable(dispatch_case):
++                num_active_loras = dispatch_case(batch_req_state)
+ 
+         skip_compiled = False
+         if self.is_encoder_decoder and scheduler_output.scheduled_encoder_inputs:
+-- 
+2.43.0

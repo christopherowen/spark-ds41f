@@ -91,7 +91,15 @@ class ReleaseIsolation(unittest.TestCase):
                     self.assertEqual(add_cfg["l2_prefetch"]["ffn_mb"], 12)
                     self.assertEqual(add_cfg["l2_prefetch"]["next_mb"], 12)
                     self.assertIsInstance(add_cfg["display_carveout_weights"], bool)
-                    self.assertEqual(add_cfg["sink"], {"enabled": True})
+                    self.assertEqual(
+                        add_cfg["sink"],
+                        {
+                            "enabled": True,
+                            "threshold": 70000.0,
+                            "low_threshold": 40000.0,
+                            "bos_cos_threshold": 0.7,
+                        },
+                    )
                     self.assertNotIn("loop", resolved)
                     self.assertNotIn("lora", resolved)
                     self.assertEqual(resolved.get("glp"), inherited.get("glp"))
