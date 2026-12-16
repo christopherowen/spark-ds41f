@@ -414,6 +414,58 @@ def test_a_v4_fold_file_with_clamp_reads(tmp_path):
     assert info["clamp_tau"] == 0.1
 
 
+def test_reader_refuses_a_nonpositive_orientation_margin(tmp_path):
+    path = glp_file(
+        tmp_path,
+        metadata={
+            "glp.spec_version": 4,
+            "glp.clamp": "relu",
+            "glp.orientation_margin": "1:0.42,2:0.0,5:0.31",
+        },
+    )
+    with pytest.raises(ValueError, match="orientation_margin"):
+        glp._read_glp(path, NUM_LAYERS, HIDDEN)
+
+
+def test_reader_accepts_positive_orientation_margins(tmp_path):
+    path = glp_file(
+        tmp_path,
+        metadata={
+            "glp.spec_version": 4,
+            "glp.clamp": "relu",
+            "glp.orientation_margin": "1:0.42,2:0.17,5:0.31",
+        },
+    )
+    _, _, _, info = glp._read_glp(path, NUM_LAYERS, HIDDEN)
+    assert info["clamp"] == "relu"
+
+
+def test_reader_refuses_a_malformed_orientation_margin(tmp_path):
+    path = glp_file(
+        tmp_path,
+        metadata={
+            "glp.spec_version": 4,
+            "glp.clamp": "relu",
+            "glp.orientation_margin": "1:wide,2:0.17",
+        },
+    )
+    with pytest.raises(ValueError, match="orientation_margin"):
+        glp._read_glp(path, NUM_LAYERS, HIDDEN)
+
+
+def test_reader_refuses_an_orphan_probe_sha256(tmp_path):
+    path = glp_file(
+        tmp_path,
+        metadata={
+            "glp.spec_version": 4,
+            "glp.clamp": "relu",
+            "glp.probe_sha256": "ab" * 32,
+        },
+    )
+    with pytest.raises(ValueError, match="probe_sha256"):
+        glp._read_glp(path, NUM_LAYERS, HIDDEN)
+
+
 def test_a_clamped_module_hands_tau_and_clamp_to_the_kernels(launches):
     directions = torch.zeros(NUM_LAYERS, WIDE)
     for layer in LAYERS:

@@ -222,6 +222,36 @@ def _read_glp(
             "implement the spec v4 oblique projection and refuses the file "
             "rather than guess at it"
         )
+    if "glp.probe_sha256" in metadata:
+        raise ValueError(
+            f"{path}: glp.probe_sha256 is present without probe support; "
+            "an orphan probe digest must fail closed (spec reader "
+            "checklist item 14)"
+        )
+    if "glp.orientation_margin" in metadata:
+        recorded = metadata["glp.orientation_margin"]
+        if not isinstance(recorded, str) or not recorded.strip():
+            raise ValueError(
+                f"{path}: glp.orientation_margin is {recorded!r}; it must "
+                "be a comma-separated list of L:m margins"
+            )
+        for entry in recorded.split(","):
+            _, _, margin = entry.rpartition(":")
+            try:
+                value = float(margin)
+            except ValueError:
+                raise ValueError(
+                    f"{path}: glp.orientation_margin entry {entry!r} has "
+                    "no numeric margin"
+                ) from None
+            if not math.isfinite(value) or value <= 0:
+                raise ValueError(
+                    f"{path}: glp.orientation_margin entry {entry!r} is "
+                    "not strictly positive; a non-positive margin means "
+                    "the recorded row orientation is wrong and the clamp "
+                    "would suppress the wrong half-space (spec reader "
+                    "checklist item 13)"
+                )
     rank = metadata.get("glp.rank", 1)
     if type(rank) is not int or rank != 1:
         raise ValueError(f"{path}: glp.rank is {rank!r}; this reader applies rank 1")
@@ -259,6 +289,13 @@ def _read_glp(
             f"{path}: glp.clamp requires glp.spec_version "
             f"{CLAMP_SPEC_VERSION}, not {version!r} (spec reader checklist "
             "item 11)"
+        )
+    if clamp == "relu" and "glp.orientation_margin" not in metadata:
+        logger.warning(
+            "%s: glp.clamp is relu with no glp.orientation_margin; row "
+            "orientation is unattested and cannot be proved from tensors "
+            "alone (spec reader checklist item 13)",
+            path,
         )
     if clamp == "none":
         clamp = None

@@ -90,3 +90,15 @@ text in msuiche/weightless docs/spec/GLP.md):
   tests cover each refusal above plus a version 4 fold file.
 
 Local harness coverage is now 15 checks, all passing.
+
+Fix round 4 (follow-up automated review of the third head, both
+findings verified against the spec checklist before fixing):
+
+- glp.orientation_margin is now verified when present (item 13):
+  every recorded margin must be strictly positive, malformed entries
+  refuse, and a relu file without the key loads with a warning that
+  row orientation is unattested.
+- An orphan glp.probe_sha256 is refused (item 14): the digest key is
+  a glp.* key, so the probe.* prefix refusal did not catch it.
+
+Local harness coverage is now 18 checks, all passing.
