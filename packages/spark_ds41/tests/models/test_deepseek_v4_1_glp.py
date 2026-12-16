@@ -414,9 +414,13 @@ def _layer_outputs(tokens: int = 3):
     return x, residual, post_mix, res_mix
 
 
+class _Calls(list):
+    """A list of positional call tuples that also carries the kwargs."""
+
+
 @pytest.fixture
 def launches(monkeypatch):
-    calls = []
+    calls = _Calls()
     calls.kwargs = []
 
     def record(*args, **kwargs):

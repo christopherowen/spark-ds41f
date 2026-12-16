@@ -45,3 +45,23 @@ Runs:
 Not in this change: the spec v4 runtime gate (probe before steer) and
 the LEACE oblique projection. Both are separate reader features and
 belong in their own pull requests.
+
+Fix round (same night, after automated review of the first head):
+
+- declare() in tilelang/glp.py now takes clamp and forwards it in both
+  branches; the first head passed clamp from declare_kernels into a
+  declare() whose signature had not been updated.
+- glp_steer_write_kernel takes clamp before threads; the first head
+  passed it positionally into the threads slot via _write_kernel.
+- The boot log line quotes the info clamp_tau key; the first head had
+  the key unquoted and would have raised NameError on a clamped file.
+- The model test fixture records calls in a list subclass; a plain
+  list rejects attribute assignment.
+- glp.clamp_tau validation also rejects magnitudes past the float32
+  maximum: a GGUF float64 metadata value of 1e300 passes isfinite and
+  would have become inf in the float32 tau buffer.
+
+Re-verification: the local harness grew to 11 checks, adding the full
+glp_steering path with a clamped file (exercises the boot log line),
+declare_kernels forwarding on both hook points, and the float64 tau
+overflow refusal. 11 of 11 passed.

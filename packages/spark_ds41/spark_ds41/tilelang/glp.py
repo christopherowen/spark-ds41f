@@ -179,7 +179,7 @@ def glp_steer_kernel(
 
 @tilelang.jit(pass_configs={tilelang.PassConfigKey.TL_DISABLE_WARP_SPECIALIZED: True})
 def glp_steer_write_kernel(
-    hidden: int, world: int, threads: int = 320, vec: int = 8
+    hidden: int, world: int, clamp: bool = False, threads: int = 320, vec: int = 8
 ):
     assert hidden % (threads * vec) == 0 and threads % 32 == 0
     assert 1 <= world <= MAX_RANK_ORDER_WORLD
@@ -324,27 +324,34 @@ def declare(
     worlds: tuple[int, ...],
     *,
     mean_streams: bool = False,
+    clamp: bool = False,
 ) -> None:
     """Declare the steering of ``hc_mult`` streams of ``hidden`` for a write of
     each of ``worlds`` parts (and, for ``hc_fold_pre_engram``, the companion
     attention-write projection), and keep them."""
     if not mean_streams:
         prepare.declare(
-            lambda: [prepare.call(glp_steer_kernel, hc_mult, hidden, w) for w in worlds],
-            bind=lambda: [_kernel(hc_mult, hidden, w) for w in worlds],
+            lambda: [
+                prepare.call(glp_steer_kernel, hc_mult, hidden, w, False, clamp)
+                for w in worlds
+            ],
+            bind=lambda: [_kernel(hc_mult, hidden, w, False, clamp) for w in worlds],
         )
         return
     prepare.declare(
         lambda: [
             *(
-                prepare.call(glp_steer_kernel, hc_mult, hidden, w, True)
+                prepare.call(glp_steer_kernel, hc_mult, hidden, w, True, clamp)
                 for w in worlds
             ),
-            *(prepare.call(glp_steer_write_kernel, hidden, w) for w in worlds),
+            *(
+                prepare.call(glp_steer_write_kernel, hidden, w, clamp)
+                for w in worlds
+            ),
         ],
         bind=lambda: [
-            *(_kernel(hc_mult, hidden, w, True) for w in worlds),
-            *(_write_kernel(hidden, w) for w in worlds),
+            *(_kernel(hc_mult, hidden, w, True, clamp) for w in worlds),
+            *(_write_kernel(hidden, w, clamp) for w in worlds),
         ],
     )
 

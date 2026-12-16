@@ -248,8 +248,15 @@ def _read_glp(
             f"{path}: glp.clamp_tau is set but glp.clamp is absent; a tau "
             "with no clamp would be silently ignored"
         )
-    if not (isinstance(clamp_tau, (int, float)) and math.isfinite(clamp_tau)):
-        raise ValueError(f"{path}: glp.clamp_tau is {clamp_tau!r}")
+    if not (
+        isinstance(clamp_tau, (int, float))
+        and math.isfinite(clamp_tau)
+        and abs(clamp_tau) <= 3.4028235e38
+    ):
+        raise ValueError(
+            f"{path}: glp.clamp_tau is {clamp_tau!r}; it must be a finite "
+            "float32-range number"
+        )
     clamp_tau = float(clamp_tau) if clamp is not None else None
 
     directions: dict[int, np.ndarray] = {}
@@ -592,7 +599,7 @@ def glp_steering(
         alpha_default,
         "override" if override is not None else "file",
         (
-            f"relu tau={info[clamp_tau]}"
+            f"relu tau={info['clamp_tau']}"
             if info["clamp"] is not None
             else "none"
         ),
