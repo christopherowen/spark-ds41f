@@ -1678,3 +1678,93 @@ def test_skip_gather_lookback_on_non_engram_segments_and_segment_prep_cache(
     runner._spark_store_segment_prep(s0, bdesc, 0, prep_tuple)
     runner._spark_clear_paused_prefill(["req-1"])
     assert runner._spark_try_reuse_segment_prep(s1, bdesc, 0) is None
+
+
+def test_mid_group_cut_preserves_topk_indices_across_intervening_clobber():
+    """Cutting inside an indexer group (index_source_layer_id < seg_end)
+    saves topk_indices_buffer on pause, restores it on resume after an
+    intervening step clobbers topk_indices_buffer, reuses the saved clone
+    across consecutive mid-group cuts, and releases it at the next source."""
+    h = _make_harness(num_layers=10, device="cpu")
+    num_tokens = 12
+    h.model.topk_indices_buffer = torch.zeros((32, 4), dtype=torch.int32)
+    # Assign indexer groups: layers 0..1 SWA (None), layers 2..7 source=2, layers 8..9 source=8.
+    for idx, layer in enumerate(h.model.layers):
+        if idx < 2:
+            src = None
+        elif idx < 8:
+            src = 2
+        else:
+            src = 8
+        layer.attn = SimpleNamespace(index_source_layer_id=src)
+
+    assert h.model._segment_topk_source_layer(1) is None
+    assert h.model._segment_topk_source_layer(2) is None
+    assert h.model._segment_topk_source_layer(4) == 2
+    assert h.model._segment_topk_source_layer(6) == 2
+    assert h.model._segment_topk_source_layer(8) is None
+    assert h.model._segment_topk_source_layer(9) == 8
+
+    # Hook layer 2 to populate topk_indices_buffer and layers 4/6 to record what they observe.
+    expected_topk = torch.arange(num_tokens * 4, dtype=torch.int32).view(num_tokens, 4) + 100
+    observed: dict[int, torch.Tensor] = {}
+    orig_forwards = {}
+    for idx in (2, 4, 6):
+        layer = h.model.layers[idx]
+        orig_forwards[idx] = layer.forward
+
+        def _make_wrapped(layer_idx, fn):
+            def _wrapped(*args, **kwargs):
+                if layer_idx == 2:
+                    h.model.topk_indices_buffer[:num_tokens].copy_(expected_topk)
+                else:
+                    observed[layer_idx] = h.model.topk_indices_buffer[:num_tokens].clone()
+                return fn(*args, **kwargs)
+
+            return _wrapped
+
+        layer.forward = _make_wrapped(idx, orig_forwards[idx])
+
+    ids = torch.arange(1, num_tokens + 1, dtype=torch.long)
+    pos = torch.arange(num_tokens, dtype=torch.long)
+
+    # Segment [0, 2): SWA only -> no topk carry saved.
+    h.model.set_prefill_layer_segment("req-topk", (0, 2), is_final=False)
+    h.model.forward(ids, pos)
+    assert h.model._paused_prefill_carry is not None
+    assert h.model._paused_prefill_carry.saved_topk_indices is None
+
+    # Segment [2, 4): layer 2 populates topk_indices_buffer -> saved at cut 4.
+    h.model.set_prefill_layer_segment("req-topk", (2, 4), is_final=False)
+    h.model.forward(ids, pos)
+    carry_at_4 = h.model._paused_prefill_carry
+    assert carry_at_4 is not None
+    assert carry_at_4.saved_topk_source_layer == 2
+    assert carry_at_4.saved_topk_indices is not None
+    assert torch.equal(carry_at_4.saved_topk_indices, expected_topk)
+    saved_ptr = carry_at_4.saved_topk_indices.data_ptr()
+
+    # Intervening decode clobbers topk_indices_buffer!
+    h.model.topk_indices_buffer.fill_(-999)
+
+    # Segment [4, 6): restores topk_indices_buffer for layer 4 and reuses saved clone at cut 6.
+    h.model.set_prefill_layer_segment("req-topk", (4, 6), is_final=False)
+    h.model.forward(ids, pos)
+    assert torch.equal(observed[4], expected_topk)
+    carry_at_6 = h.model._paused_prefill_carry
+    assert carry_at_6 is not None
+    assert carry_at_6.saved_topk_source_layer == 2
+    assert carry_at_6.saved_topk_indices is not None
+    assert carry_at_6.saved_topk_indices.data_ptr() == saved_ptr
+
+    # Intervening decode clobbers topk_indices_buffer again!
+    h.model.topk_indices_buffer.fill_(-888)
+
+    # Segment [6, 8): restores for layer 6, then crosses into layer 8 (fresh source) -> releases carry.
+    h.model.set_prefill_layer_segment("req-topk", (6, 8), is_final=False)
+    h.model.forward(ids, pos)
+    assert torch.equal(observed[6], expected_topk)
+    carry_at_8 = h.model._paused_prefill_carry
+    assert carry_at_8 is not None
+    assert carry_at_8.saved_topk_indices is None
+    assert carry_at_8.saved_topk_source_layer is None

@@ -675,6 +675,8 @@ class PausedPrefillCarry:
     glp_full_rows: torch.Tensor | None = None
     lora_step_active: bool = False
     lora_full_rows: torch.Tensor | None = None
+    saved_topk_indices: torch.Tensor | None = None
+    saved_topk_source_layer: int | None = None
 
 
 def _is_rank_order_parts(x: object) -> bool:
@@ -1238,6 +1240,21 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
             if loop_start <= idx < loop_end
         )
 
+    def _segment_topk_source_layer(self, next_layer: int) -> int | None:
+        """Return the index-source layer whose ``topk_indices_buffer`` entries
+        must survive across a segment cut at ``next_layer``, or ``None`` when
+        ``next_layer`` starts a fresh indexer group (or has no indexer)."""
+        if getattr(self, "topk_indices_buffer", None) is None:
+            return None
+        if not (self.start_layer <= next_layer < self.end_layer):
+            return None
+        layer = self.layers[next_layer]
+        attn = getattr(layer, "attn", None)
+        src = getattr(attn, "index_source_layer_id", None)
+        if src is None or src >= next_layer:
+            return None
+        return int(src)
+
     def prepare_disk_engram(
         self, input_ids, query_start_loc, lookback_token_ids, early=None
     ):
@@ -1555,6 +1572,8 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
             full_steer_rows: torch.Tensor | None = None
             full_lora_rows: torch.Tensor | None = None
             final_aux_recon: torch.Tensor | None = None  # avoid duplicate mhc_post call
+            carried_topk_indices: torch.Tensor | None = None
+            carried_topk_source_layer: int | None = None
 
             if is_resume:
                 carry = getattr(self, "_paused_prefill_carry", None)
@@ -1579,6 +1598,20 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
                         f"{carry.full_num_tokens}, got {full_num_tokens}"
                     )
                 self._paused_prefill_carry = None
+                if (
+                    carry.saved_topk_indices is not None
+                    and getattr(self, "topk_indices_buffer", None) is not None
+                ):
+                    self.topk_indices_buffer[:full_num_tokens].copy_(
+                        carry.saved_topk_indices
+                    )
+                    if (
+                        is_non_final_exit
+                        and self._segment_topk_source_layer(loop_end)
+                        == carry.saved_topk_source_layer
+                    ):
+                        carried_topk_indices = carry.saved_topk_indices
+                        carried_topk_source_layer = carry.saved_topk_source_layer
                 residual = carry.residual
                 if carry.is_unreduced_parts:
                     hidden_states = (
@@ -2267,6 +2300,21 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
                     if lora_step_active and full_lora_rows is not None
                     else None
                 )
+                next_topk_src = self._segment_topk_source_layer(loop_end)
+                if next_topk_src is not None:
+                    if (
+                        carried_topk_indices is not None
+                        and carried_topk_source_layer == next_topk_src
+                    ):
+                        saved_topk_indices = carried_topk_indices
+                    else:
+                        saved_topk_indices = self.topk_indices_buffer[
+                            :full_num_tokens
+                        ].clone()
+                    saved_topk_source_layer: int | None = next_topk_src
+                else:
+                    saved_topk_indices = None
+                    saved_topk_source_layer = None
                 self._paused_prefill_carry = PausedPrefillCarry(
                     req_id=seg_req_id,
                     next_layer=loop_end,
@@ -2289,6 +2337,8 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
                     glp_full_rows=saved_glp_rows,
                     lora_step_active=lora_step_active,
                     lora_full_rows=saved_lora_rows,
+                    saved_topk_indices=saved_topk_indices,
+                    saved_topk_source_layer=saved_topk_source_layer,
                 )
                 return _dummy_segment_output(
                     self,

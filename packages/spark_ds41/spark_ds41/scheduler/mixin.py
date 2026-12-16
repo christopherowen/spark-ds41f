@@ -385,6 +385,12 @@ class SparkSchedulerMixin:
             and self._spark_has_runnable_non_paused(paused)
         ):
             return "interleave"
+        if (
+            max_interleave > 0
+            and paused.interleaved_steps == max_interleave
+            and self._spark_has_waiting_short_for_segments()
+        ):
+            return "interleave"
         return "resume"
 
     def _spark_has_waiting_short_for_segments(self) -> bool:
@@ -449,6 +455,41 @@ class SparkSchedulerMixin:
             and self._spark_has_long_prefill_candidate()
         )
 
+    def _spark_has_concurrent_work_for_segments(
+        self,
+        request: "Request",
+        *,
+        has_other_scheduled: bool,
+        num_runnable_decodes: int,
+    ) -> bool:
+        """Whether any request other than ``request`` is running or waiting,
+        so layer-boundary segmentation can interleave useful work."""
+        from vllm.v1.request import RequestStatus
+
+        if has_other_scheduled or num_runnable_decodes > 0:
+            return True
+        req_id = request.request_id
+        for other in self.running:
+            if other.request_id == req_id:
+                continue
+            if self._needs_no_more_steps(other):
+                continue
+            return True
+        for queue in (
+            getattr(self, "kv_holding_waiting", ()),
+            getattr(self, "skipped_waiting", ()),
+            self.waiting,
+        ):
+            for other in queue:
+                if other.request_id == req_id:
+                    continue
+                if other.status in (
+                    RequestStatus.WAITING,
+                    RequestStatus.PREEMPTED,
+                ):
+                    return True
+        return False
+
     def _spark_plan_prefill_segment(
         self,
         request: "Request",
@@ -468,6 +509,12 @@ class SparkSchedulerMixin:
         cfg = self._prefill_segments_cfg
         min_tokens = int(getattr(cfg, "min_tokens", 0) or 0)
         if num_new_tokens < min_tokens:
+            return "normal", False, ()
+        if seg_mode == "normal" and not self._spark_has_concurrent_work_for_segments(
+            request,
+            has_other_scheduled=has_other_scheduled,
+            num_runnable_decodes=num_runnable_decodes,
+        ):
             return "normal", False, ()
         is_encoder_only, segments = self._compute_prefill_segments(
             request, num_computed_tokens, num_new_tokens

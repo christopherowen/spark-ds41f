@@ -142,7 +142,7 @@ def _complete_step(scheduler, output, sampled_token: int = 5):
     )
 
 
-def test_solo_long_prefill_steps_through_encoder_only_and_full_segments(
+def test_solo_long_prefill_runs_unsegmented_and_concurrent_steps_through_segments(
     monkeypatch, tmp_path
 ):
     seg_cfg = _FakeSegConfig(
@@ -158,9 +158,30 @@ def test_solo_long_prefill_steps_through_encoder_only_and_full_segments(
         async_scheduling=True,
         ced_model=True,
     )
+    # Truly solo request: zero concurrent work -> runs unsegmented (0 cuts).
+    solo = _make_req(utils, "solo", 2000, token_offset=10)
+    solo.max_tokens = 1
+    scheduler.add_request(solo)
+    s1 = scheduler.schedule()
+    assert dict(s1.num_scheduled_tokens) == {"solo": THRESHOLD}
+    assert s1.prefill_layer_segment is None
+    assert s1.prefill_segment_final is True
+    _complete_step(scheduler, s1)
+    s2 = scheduler.schedule()
+    assert dict(s2.num_scheduled_tokens) == {"solo": 2000 - THRESHOLD}
+    assert s2.prefill_layer_segment is None
+    assert s2.prefill_segment_final is True
+    _complete_step(scheduler, s2)
+    assert solo.is_finished()
+
+    # With another request waiting, long prefill steps through encoder_only
+    # and prompt-final full segments with deferred prefix-cache sealing.
     req = _make_req(utils, "long", 2000, token_offset=100)
     req.max_tokens = 16
+    waiting_peer = _make_req(utils, "peer", 2000, token_offset=5000)
+    waiting_peer.max_tokens = 16
     scheduler.add_request(req)
+    scheduler.add_request(waiting_peer)
 
     # Chunk 1: 1008 tokens (< 2000 - 128) -> encoder_only segments ending at L21
     # (1-layer trailing tail [20, 21) coalesced into [14, 21)).
@@ -299,46 +320,64 @@ def test_newly_arrived_short_prompt_preempts_before_next_segment(
     seg_cfg = _FakeSegConfig(
         enabled=True,
         min_tokens=512,
-        boundaries=(2, 8, 14, 20),
-        max_interleave_steps=2,
+        boundaries=(2, 5, 8, 11, 14, 17, 20),
+        max_interleave_steps=1,
     )
     utils, scheduler = _make_scheduler(monkeypatch, tmp_path, seg_cfg=seg_cfg)
+    dec = _make_req(utils, "dec", 32, token_offset=10)
+    dec.max_tokens = 50
+    scheduler.add_request(dec)
+    _complete_step(scheduler, scheduler.schedule())
+
     long_req = _make_req(utils, "long", 800, token_offset=300)
     long_req.max_tokens = 8
     scheduler.add_request(long_req)
 
-    # Segment 0 runs immediately (solo prefill).
+    # First step defers long to let active decode run (max_interleave_steps=1).
+    dec_first = scheduler.schedule()
+    assert dict(dec_first.num_scheduled_tokens) == {"dec": 1}
+    assert dec_first.prefill_layer_segment is None
+    _complete_step(scheduler, dec_first)
+
+    # Next step starts segment 0 of `long`.
     seg0 = scheduler.schedule()
     assert dict(seg0.num_scheduled_tokens) == {"long": 800}
     assert seg0.prefill_layer_segment == (0, 2)
     assert seg0.prefill_segment_final is False
 
-    # A short prompt (< min_tokens) arrives before segment 1!
+    # Active decode uses the 1 normal interleave slot (interleaved_steps -> 1).
+    inter_dec = scheduler.schedule()
+    assert dict(inter_dec.num_scheduled_tokens) == {"dec": 1}
+    assert inter_dec.prefill_layer_segment is None
+    _complete_step(scheduler, inter_dec)
+    assert scheduler._paused_prefill is not None
+    assert scheduler._paused_prefill.interleaved_steps == 1
+
+    # Now a short prompt (< min_tokens) arrives AFTER the decode slot was used:
+    # short-probe priority grants 1 extra interleave step instead of making it
+    # wait behind segment [2, 5).
     short_req = _make_req(utils, "short", 64, token_offset=400)
     short_req.max_tokens = 1
     scheduler.add_request(short_req)
 
     short_step = scheduler.schedule()
-    assert dict(short_step.num_scheduled_tokens) == {"short": 64}
+    assert short_step.num_scheduled_tokens.get("short") == 64
+    assert "long" not in short_step.num_scheduled_tokens
     assert short_step.prefill_layer_segment is None
     assert short_step.prefill_segment_final is True
     _complete_step(scheduler, short_step)
     assert short_req.is_finished()
+    assert scheduler._paused_prefill.interleaved_steps == 2
 
-    # Now `long` resumes cleanly at segment 1 through the final segment.
-    remaining_segs = []
-    for _ in range(4):
-        step = scheduler.schedule()
-        assert dict(step.num_scheduled_tokens) == {"long": 800}
-        remaining_segs.append((step.prefill_layer_segment, step.prefill_segment_final))
-        if step.prefill_segment_final:
-            _complete_step(scheduler, step)
-    assert remaining_segs == [
-        ((2, 8), False),
-        ((8, 14), False),
-        ((14, 20), False),
-        ((20, 40), True),
-    ]
+    # Next step MUST resume `long` at segment [2, 5) (bounded, zero starvation),
+    # even if another short prompt arrives immediately.
+    short_req2 = _make_req(utils, "short2", 64, token_offset=464)
+    short_req2.max_tokens = 1
+    scheduler.add_request(short_req2)
+    seg1 = scheduler.schedule()
+    assert dict(seg1.num_scheduled_tokens) == {"long": 800}
+    assert seg1.prefill_layer_segment == (2, 5)
+    assert seg1.prefill_segment_final is False
 
 
 def test_abort_of_paused_prefill_clears_state_and_avoids_cache_pollution(
@@ -354,7 +393,9 @@ def test_abort_of_paused_prefill_clears_state_and_avoids_cache_pollution(
     )
     utils, scheduler = _make_scheduler(monkeypatch, tmp_path, seg_cfg=seg_cfg)
     long_req = _make_req(utils, "long", 800, token_offset=500)
+    peer_req = _make_req(utils, "peer_long", 800, token_offset=1500)
     scheduler.add_request(long_req)
+    scheduler.add_request(peer_req)
 
     seg0 = scheduler.schedule()
     assert seg0.prefill_layer_segment == (0, 2)
