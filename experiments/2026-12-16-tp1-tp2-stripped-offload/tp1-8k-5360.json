@@ -1,0 +1,11 @@
+{
+  "notes": "candidate-85-r9 tp1 at 8K with 2-strip zero-skip slot-cache prefill, global_slots=5360 (+80 slots over r9, 34.9% resident, >= 3.0 GiB floor), and fine3 layer preemption",
+  "extends": {
+    "config": "experiments/2026-10-26-spark-ds41f-candidate/candidate-85/tp1.json"
+  },
+  "set": {
+    "expert_offload": {
+      "global_slots": 5360
+    }
+  }
+}
