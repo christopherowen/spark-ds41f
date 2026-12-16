@@ -3,12 +3,16 @@
     "config": "experiments/2026-10-26-spark-ds41f-candidate/candidate-85/cluster.json",
     "shape": "tp2-direct"
   },
-  "notes": "Candidate-85 r10 on tp2-direct: 10,880 global slots + slimmed NCCL buffers (NCCL_BUFFSIZE=2MiB, 4 channels, NCCL_CUMEM_ENABLE=1) to reclaim /dev/shm/nccl-* per rank.",
+  "notes": "Candidate-85 r11 on tp2-direct: 10,880 global slots + slimmed NCCL buffers (NCCL_BUFFSIZE=2MiB, 4 channels, NCCL_CUMEM_ENABLE=1) to reclaim /dev/shm/nccl-* per rank.",
   "set": {
-    "expert_offload.global_slots": 10880,
-    "environment.NCCL_BUFFSIZE": "2097152",
-    "environment.NCCL_MIN_NCHANNELS": "4",
-    "environment.NCCL_MAX_NCHANNELS": "4",
-    "environment.NCCL_CUMEM_ENABLE": "1"
+    "expert_offload": {
+      "global_slots": 10880
+    },
+    "environment": {
+      "NCCL_BUFFSIZE": "2097152",
+      "NCCL_MIN_NCHANNELS": "4",
+      "NCCL_MAX_NCHANNELS": "4",
+      "NCCL_CUMEM_ENABLE": "1"
+    }
   }
 }
