@@ -736,14 +736,14 @@ class TestAttentionPrefillMemoryDecoupling(unittest.TestCase):
                 return x_full
 
             def gather_mxfp8(self, x_q, *extras):
+                from spark_ds41.tilelang.linear import empty_mxfp8
+
                 qr_full = x_q.rows.repeat(world, 1)[: self.num_tokens].contiguous()
+                q_cast_full = empty_mxfp8(qr_full)
                 gathered_extras = tuple(
                     t.repeat(world, 1)[: self.num_tokens].contiguous() for t in extras
                 )
-                return (
-                    SimpleNamespace(rows=qr_full, values=qr_full, scales=qr_full),
-                    *gathered_extras,
-                )
+                return (q_cast_full, *gathered_extras)
 
             def project_reduce_scatter(
                 self, project, row_shape, dtype, device, slices=1, then=None, per_block=False
