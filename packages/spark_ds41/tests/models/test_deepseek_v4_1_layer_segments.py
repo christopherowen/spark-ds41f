@@ -1704,7 +1704,7 @@ def test_mid_group_cut_preserves_topk_indices_across_intervening_clobber(monkeyp
             src = 2
         else:
             src = 8
-        layer.attn = SimpleNamespace(index_source_layer_id=src)
+        layer.attn.index_source_layer_id = src
 
     assert h.model._segment_topk_source_layer(1) is None
     assert h.model._segment_topk_source_layer(2) is None
