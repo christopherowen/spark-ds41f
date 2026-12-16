@@ -173,3 +173,22 @@ def test_expert_offload_tp1_and_legacy_env_fallback(monkeypatch: pytest.MonkeyPa
     assert eo_env.slots == 108
     assert eo_env.offload_dspark is True
     assert eo_env.dspark_slots == 64
+
+
+def test_sink_secondary_gate_feature_config() -> None:
+    cfg = NS(
+        additional_config={
+            "sink": {
+                "enabled": True,
+                "threshold": 70000.0,
+                "low_threshold": 40000.0,
+                "bos_cos_threshold": 0.75,
+            }
+        }
+    )
+    assert cluster_features.get_sink_feature_config(cfg) == cluster_features.SinkFeatureConfig(
+        enabled=True,
+        threshold=70000.0,
+        low_threshold=40000.0,
+        bos_cos_threshold=0.75,
+    )

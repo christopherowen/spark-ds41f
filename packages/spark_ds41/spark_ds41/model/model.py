@@ -1010,12 +1010,21 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
         sink_config = SinkConfig.for_model(vllm_config)
         self._sink_column = sink_config.column if sink_config is not None else -1
         self._sink_columns: torch.Tensor | None = None
+        self._sink_bos_hidden: torch.Tensor | None = None
+        self._sink_bos_captured: bool = True
+        self._sink_bos_token_id: int = int(getattr(config, "bos_token_id", 0) or 0)
         if get_pp_group().is_last_rank and sink_config is not None:
             self._sink_columns = torch.zeros(
                 vllm_config.scheduler_config.max_num_batched_tokens,
                 self.hc_mult,
                 dtype=torch.float32,
             )
+            if sink_config.has_secondary_gate:
+                self._sink_bos_hidden = torch.zeros(
+                    config.hidden_size,
+                    dtype=torch.float32,
+                )
+                self._sink_bos_captured = False
         self._ced_encoder_only: bool = False
         self._ced_boundary_event: torch.cuda.Event | None = None
         self._ced_boundary_sync_min_tokens: int = CED_BOUNDARY_SYNC_MIN_TOKENS
@@ -2463,6 +2472,23 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
                 hidden_states = scatter_rows(
                     hidden_states, ced_indices, full_num_tokens
                 )
+            if (
+                not self._sink_bos_captured
+                and self._sink_bos_hidden is not None
+                and last_rank
+                and input_ids is not None
+                and positions is not None
+                and positions.shape[0] > 0
+                and hidden_states.shape[0] > 0
+                and not torch.cuda.is_current_stream_capturing()
+            ):
+                if (
+                    int(input_ids[0].item()) == self._sink_bos_token_id
+                    and int(positions[0].item()) == 0
+                ):
+                    h0 = hidden_states[0].float()
+                    self._sink_bos_hidden.copy_(h0 / h0.norm().clamp_min(1e-12))
+                    self._sink_bos_captured = True
             if not get_pp_group().is_first_rank:
                 remote_aux = self.collect_remote_aux_hidden_states(
                     intermediate_tensors
@@ -3103,6 +3129,16 @@ class DeepseekV41LLMForCausalLM(UpstreamDeepseekV41LLMForCausalLM):
         stream, (max_num_batched_tokens, hc_mult) float32, for every token of
         the last forward; None without the detector (spark_ds41.sampling.sink)."""
         return self.model._sink_columns
+
+    def get_sink_bos_hidden(self) -> torch.Tensor | None:
+        """Unit-normalized post-final-RMSNorm hidden vector of position-0 BOS,
+        captured once during eager warmup for the secondary BOS-cosine sink gate."""
+        if (
+            self.model._sink_bos_hidden is not None
+            and self.model._sink_bos_captured
+        ):
+            return self.model._sink_bos_hidden
+        return None
 
     def get_graph_output_buffers(
         self,

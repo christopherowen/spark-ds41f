@@ -319,6 +319,11 @@ class DeepseekV41ForCausalLM(UpstreamDeepseekV41ForCausalLM):
         """The attention-sink detector's residual column per stream."""
         return self.language_model.get_sink_residual_columns()
 
+    def get_sink_bos_hidden(self) -> torch.Tensor | None:
+        """Unit-normalized post-final-RMSNorm position-0 BOS vector."""
+        get_bos = getattr(self.language_model, "get_sink_bos_hidden", None)
+        return get_bos() if callable(get_bos) else None
+
     def get_graph_output_buffers(
         self,
     ) -> tuple[torch.Tensor, list[torch.Tensor]] | None:

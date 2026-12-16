@@ -135,6 +135,82 @@ def test_flags_match_the_torch_reference(dead: bool):
     assert torch.equal(sink.row_values.view(torch.int32), ref_values.view(torch.int32))
 
 
+@pytest.mark.parametrize("dead", [False, True])
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float32])
+def test_secondary_bos_cosine_gate_matches_torch_reference(dead: bool, dtype):
+    """Two-tier sink gate: unconditional above threshold, BOS-cosine gated in
+    (low_threshold, threshold], untouched at or below low_threshold or on dead rows."""
+    hidden_size = 5120
+    gen = torch.Generator(device=DEVICE).manual_seed(41)
+    bos_raw = torch.randn(hidden_size, generator=gen, device=DEVICE, dtype=torch.float32)
+    bos_unit = bos_raw / bos_raw.norm()
+
+    # 8 rows across 2 requests (4 rows each):
+    # 0: above high threshold, orthogonal hidden -> flagged (Tier 1)
+    # 1: in secondary band, aligned with BOS (cos ~0.95) -> flagged (Tier 2)
+    # 2: in secondary band, orthogonal (number token, cos ~0.0) -> NOT flagged
+    # 3: below low_threshold, aligned with BOS (cos 1.0) -> NOT flagged
+    # 4: in secondary band, aligned with BOS, live row 0 of req 1 -> flagged
+    # 5: in secondary band, aligned with BOS, dead row when dead_cut=[2, 0] -> NOT flagged if dead
+    # 6: above high threshold, dead row -> NOT flagged if dead
+    # 7: in secondary band, negative alignment (cos ~-0.95) -> NOT flagged
+    ortho = torch.randn(hidden_size, generator=gen, device=DEVICE, dtype=torch.float32)
+    ortho = ortho - (ortho @ bos_unit) * bos_unit
+    ortho = ortho / ortho.norm()
+
+    h_rows = torch.stack(
+        [
+            ortho,
+            0.95 * bos_unit + 0.31 * ortho,
+            ortho,
+            bos_unit,
+            0.90 * bos_unit + 0.43 * ortho,
+            0.98 * bos_unit + 0.20 * ortho,
+            ortho,
+            -0.95 * bos_unit + 0.31 * ortho,
+        ],
+        dim=0,
+    ).to(dtype)
+
+    col_vals = [75000.0, 55000.0, 64256.0, 35000.0, 48000.0, 60000.0, 90000.0, 58000.0]
+    columns = torch.zeros((8, 4), dtype=torch.float32, device=DEVICE)
+    for r, v in enumerate(col_vals):
+        columns[r, r % 4] = v
+
+    cfg = SinkConfig(
+        column=2455,
+        threshold=70000.0,
+        rejection=True,
+        max_retries=3,
+        low_threshold=40000.0,
+        bos_cos_threshold=0.75,
+    )
+    sink = _sink(cfg)
+    cu = _cu([4, 4])
+    cut = torch.tensor([2, 0], dtype=torch.int32, device=DEVICE) if dead else None
+    flags = sink.flags(
+        columns,
+        torch.arange(8, device=DEVICE),
+        cu,
+        2,
+        cut,
+        sample_hidden_states=h_rows,
+        bos_hidden=bos_unit,
+    )
+    expected = [1, 1, 0, 0, 1, 0 if dead else 1, 0 if dead else 1, 0]
+    assert flags.tolist() == expected
+    assert sink.row_cos is not None
+    # Check cosine values against PyTorch FP32 reference for active secondary-band rows.
+    for r in range(8):
+        live = (not dead) or ((r < 4 and r <= 2) or (r >= 4 and r - 4 <= 0))
+        if col_vals[r] > 40000.0 and live:
+            hf = h_rows[r].float()
+            ref_cos = float((hf @ bos_unit) / torch.sqrt((hf * hf).sum() + 1e-12))
+            assert sink.row_cos[r].item() == pytest.approx(ref_cos, abs=1e-4)
+        else:
+            assert sink.row_cos[r].item() == 0.0
+
+
 def _random_logits(rows: int, vocab: int, seed: int = 0) -> torch.Tensor:
     gen = torch.Generator(device=DEVICE).manual_seed(seed)
     return torch.randn(rows, vocab, generator=gen, device=DEVICE) * 2.0

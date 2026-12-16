@@ -2784,15 +2784,27 @@ class SparkModelRunnerMixin:
         first_zero = int(np.argmin(decoding)) if not decoding.all() else num_reqs
         self._sink_decoding_ones_prefix = first_zero
 
-    def _sink_flags(self, input_batch: InputBatch) -> torch.Tensor:
+    def _sink_flags(
+        self,
+        input_batch: InputBatch,
+        sample_hidden_states: torch.Tensor | None = None,
+    ) -> torch.Tensor:
         assert self.sink is not None
         columns = self.model.get_sink_residual_columns()
+        get_bos = getattr(self.model, "get_sink_bos_hidden", None)
+        bos_hidden = (
+            get_bos()
+            if self.sink.config.has_secondary_gate and callable(get_bos)
+            else None
+        )
         flags = self.sink.flags(
             columns,
             input_batch.logits_indices,
             input_batch.cu_num_logits,
             input_batch.num_reqs,
             getattr(self, "_dead_row_cut", None),
+            sample_hidden_states=sample_hidden_states,
+            bos_hidden=bos_hidden,
         )
         return flags
 
@@ -3124,7 +3136,11 @@ class SparkModelRunnerMixin:
             sample_hidden_states = tilelang_inputs.gather_hidden_rows(
                 hidden_states, input_batch.logits_indices
             )
-        sink_flags = self._sink_flags(input_batch) if self.sink is not None else None
+        sink_flags = (
+            self._sink_flags(input_batch, sample_hidden_states)
+            if self.sink is not None
+            else None
+        )
         if self._verifies_greedily(input_batch, grammar_output):
             output = self._verify_greedily(
                 sample_hidden_states, input_batch, sink_flags

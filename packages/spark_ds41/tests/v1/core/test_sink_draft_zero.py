@@ -1310,6 +1310,66 @@ def test_sink_config_enabled_via_additional_config(unset_sink_env):
         column=2455, threshold=85000.0, rejection=False, max_retries=3
     )
     assert detector_only.num_alternates == 0
+    assert detector_only.has_secondary_gate is False
+
+    two_tier = SinkConfig.for_model(
+        _served(
+            "DeepseekV41ForCausalLM",
+            {
+                "sink": {
+                    "enabled": True,
+                    "threshold": 70000.0,
+                    "low_threshold": 40000.0,
+                    "bos_cos_threshold": 0.75,
+                }
+            },
+        )
+    )
+    assert two_tier == SinkConfig(
+        column=2455,
+        threshold=70000.0,
+        rejection=True,
+        max_retries=3,
+        low_threshold=40000.0,
+        bos_cos_threshold=0.75,
+    )
+    assert two_tier.has_secondary_gate is True
+
+    with pytest.raises(ValueError, match="set together"):
+        SinkConfig.for_model(
+            _served(
+                "DeepseekV41ForCausalLM",
+                {"sink": {"enabled": True, "low_threshold": 40000.0}},
+            )
+        )
+    with pytest.raises(ValueError, match="low_threshold"):
+        SinkConfig.for_model(
+            _served(
+                "DeepseekV41ForCausalLM",
+                {
+                    "sink": {
+                        "enabled": True,
+                        "threshold": 70000.0,
+                        "low_threshold": 70000.0,
+                        "bos_cos_threshold": 0.75,
+                    }
+                },
+            )
+        )
+    with pytest.raises(ValueError, match="bos_cos_threshold"):
+        SinkConfig.for_model(
+            _served(
+                "DeepseekV41ForCausalLM",
+                {
+                    "sink": {
+                        "enabled": True,
+                        "threshold": 70000.0,
+                        "low_threshold": 40000.0,
+                        "bos_cos_threshold": 1.5,
+                    }
+                },
+            )
+        )
 
 
 def test_sink_config_disabled_in_additional_config_overrides_env(unset_sink_env):

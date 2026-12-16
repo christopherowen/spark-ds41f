@@ -789,6 +789,115 @@ def sink_flags(
     return flags, values
 
 
+@tilelang.jit(pass_configs=_PASS)
+def sink_secondary_flags_kernel(dead_rows: bool, hidden_dtype: str):
+    """Secondary BOS-cosine sink gate: one threadblock per logits row.
+
+    Rows with ``values[row] <= low_threshold`` (or dead verification rows when
+    ``dead_rows=True``) exit immediately after two scalar loads. Only live rows
+    with ``values[row] > low_threshold`` compute the FP32 cosine similarity
+    between ``hidden[row]`` and the unit-norm position-0 BOS hidden vector
+    ``bos_unit``; if ``cos >= bos_cos_threshold``, ``flags[row]`` is set to 1.
+    """
+    num_logits, hidden_size, hidden_stride, cu_len, cut_len = T.dynamic(
+        "num_logits, hidden_size, hidden_stride, cu_len, cut_len"
+    )
+
+    @T.prim_func
+    def sink_secondary_flags(
+        hidden: T.StridedTensor(
+            (num_logits, hidden_size), (hidden_stride, 1), hidden_dtype
+        ),
+        bos_unit: T.Tensor((hidden_size,), T.float32),
+        values: T.Tensor((num_logits,), T.float32),
+        cu_num_logits: T.Tensor((cu_len,), T.int32),
+        dead_cut: T.Tensor((cut_len,), T.int32),
+        flags: T.Tensor((num_logits,), T.int8),
+        cos_out: T.Tensor((num_logits,), T.float32),
+        low_threshold: T.float32,
+        bos_cos_threshold: T.float32,
+        num_reqs: T.int32,
+    ):
+        with T.Kernel(num_logits, threads=_THREADS) as row:
+            tx = T.get_thread_binding()
+            val = T.alloc_var(T.float32, init=values[row])
+            live = T.alloc_var(T.int32, init=1)
+            if dead_rows:
+                req = T.alloc_var(T.int32, init=0)
+                for k in T.serial(num_reqs):
+                    req = req + T.cast(cu_num_logits[k + 1] <= row, T.int32)
+                live = T.cast(row - cu_num_logits[req] <= dead_cut[req], T.int32)
+            s_dot = T.alloc_shared((_THREADS,), T.float32)
+            s_norm = T.alloc_shared((_THREADS,), T.float32)
+            if val > low_threshold and live != 0:
+                acc_dot = T.alloc_var(T.float32, init=0.0)
+                acc_norm = T.alloc_var(T.float32, init=0.0)
+                iters = T.ceildiv(hidden_size, _THREADS)
+                for it in T.serial(iters):
+                    col = it * _THREADS + tx
+                    if col < hidden_size:
+                        h_val = T.cast(hidden[row, col], T.float32)
+                        acc_dot = acc_dot + h_val * bos_unit[col]
+                        acc_norm = acc_norm + h_val * h_val
+                s_dot[tx] = acc_dot
+                s_norm[tx] = acc_norm
+                T.sync_threads()
+                for shift in T.unroll(7):
+                    stride = _THREADS >> (shift + 1)
+                    if tx < stride:
+                        s_dot[tx] = s_dot[tx] + s_dot[tx + stride]
+                        s_norm[tx] = s_norm[tx] + s_norm[tx + stride]
+                    T.sync_threads()
+                if tx == 0:
+                    denom = T.sqrt(s_norm[0] + T.float32(1e-12))
+                    cos = s_dot[0] / denom
+                    cos_out[row] = cos
+                    if cos >= bos_cos_threshold:
+                        flags[row] = T.int8(1)
+            else:
+                if tx == 0:
+                    cos_out[row] = T.float32(0.0)
+
+    return sink_secondary_flags
+
+
+def sink_secondary_flags(
+    hidden: torch.Tensor,
+    bos_unit: torch.Tensor,
+    values: torch.Tensor,
+    cu_num_logits: torch.Tensor,
+    num_reqs: int,
+    dead_cut: torch.Tensor | None,
+    flags: torch.Tensor,
+    low_threshold: float,
+    bos_cos_threshold: float,
+    *,
+    out_cos: torch.Tensor | None = None,
+) -> torch.Tensor:
+    """Run the secondary BOS-cosine sink gate in place on ``flags`` and return
+    per-row cosine similarities (0.0 for rows at or below ``low_threshold``)."""
+    num_logits = int(values.shape[0])
+    cos_out = (
+        out_cos
+        if out_cos is not None
+        else torch.empty(num_logits, dtype=torch.float32, device=hidden.device)
+    )
+    if num_logits:
+        _kernel(sink_secondary_flags_kernel, dead_cut is not None, _DTYPES[hidden.dtype])(
+            hidden,
+            bos_unit,
+            values,
+            cu_num_logits,
+            cu_num_logits if dead_cut is None else dead_cut,
+            flags,
+            cos_out,
+            float(low_threshold),
+            float(bos_cos_threshold),
+            num_reqs,
+        )
+    return cos_out
+
+
 _QUARANTINE_LDG128_HEADER = r"""
 #ifndef VLLM_DS41_QUARANTINE_LDG128_H_
 #define VLLM_DS41_QUARANTINE_LDG128_H_
@@ -4984,9 +5093,15 @@ def sink_calls(
     if logits_strides is not None:
         for dtype, stride in logits_strides:
             strides_by_dtype.setdefault(dtype, []).append(stride)
-    calls = [
-        _call(sink_flags_kernel, dead_rows) for dead_rows in (False, True)
-    ] + quarantine_calls(num_event_fields)
+    calls = (
+        [_call(sink_flags_kernel, dead_rows) for dead_rows in (False, True)]
+        + [
+            _call(sink_secondary_flags_kernel, dead_rows, dtype_name)
+            for dead_rows in (False, True)
+            for dtype_name in ("bfloat16", "float16", "float32")
+        ]
+        + quarantine_calls(num_event_fields)
+    )
     if rejection:
         # The cut and its restore, on raw and processed logits and on a rank's
         # vocabulary shard (FP32), with the runner's int32 input ids as drafts; a

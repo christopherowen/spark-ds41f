@@ -142,6 +142,8 @@ class SinkSampler:
         self.warming = False
         # Each logits row's largest |column| of the last flags() call.
         self.row_values: torch.Tensor | None = None
+        # Secondary-gate BOS cosine similarity for rows above low_threshold.
+        self.row_cos: torch.Tensor | None = None
         self._ring_size = 8
         self._flags_ring_idx = 0
         self._apply_ring_idx = 0
@@ -150,6 +152,9 @@ class SinkSampler:
             (self._ring_size, max_logits), dtype=torch.int8, device=device
         )
         self._values_ring = torch.empty(
+            (self._ring_size, max_logits), dtype=torch.float32, device=device
+        )
+        self._cos_ring = torch.empty(
             (self._ring_size, max_logits), dtype=torch.float32, device=device
         )
         self._events_ring = torch.empty(
@@ -180,16 +185,20 @@ class SinkSampler:
         cu_num_logits: torch.Tensor,
         num_reqs: int,
         dead_cut: torch.Tensor | None,
+        *,
+        sample_hidden_states: torch.Tensor | None = None,
+        bos_hidden: torch.Tensor | None = None,
     ) -> torch.Tensor:
         """One int8 flag per logits row: some residual stream has
-        ``|residual[token, column]| > threshold``. ``columns`` is the model's
-        watched column of every token's pre-norm residual streams,
-        ``[tokens, streams]`` float32. Rows past a request's live drafts
-        (``dead_cut``) are never flagged: they skipped routed MoE."""
+        ``|residual[token, column]| > threshold``, or (when the secondary BOS
+        cosine gate is configured) ``low_threshold < |residual| <= threshold``
+        and ``cos(sample_hidden_states[row], bos_hidden) >= bos_cos_threshold``.
+        Rows past a request's live drafts (``dead_cut``) are never flagged."""
         from spark_ds41.sampling import tilelang_sampling
 
         num_logits = int(logits_indices.shape[0])
         out_pair: tuple[torch.Tensor, torch.Tensor] | None = None
+        out_cos: torch.Tensor | None = None
         if num_logits <= self._flags_ring.shape[1] and columns.device == self.device:
             slot = (self._flags_ring_idx + 1) % self._ring_size
             self._flags_ring_idx = slot
@@ -197,6 +206,7 @@ class SinkSampler:
                 self._flags_ring[slot, :num_logits],
                 self._values_ring[slot, :num_logits],
             )
+            out_cos = self._cos_ring[slot, :num_logits]
         flags, self.row_values = tilelang_sampling.sink_flags(
             columns,
             logits_indices,
@@ -206,6 +216,27 @@ class SinkSampler:
             self.config.threshold,
             out=out_pair,
         )
+        if (
+            self.config.has_secondary_gate
+            and sample_hidden_states is not None
+            and bos_hidden is not None
+        ):
+            assert self.config.low_threshold is not None
+            assert self.config.bos_cos_threshold is not None
+            self.row_cos = tilelang_sampling.sink_secondary_flags(
+                sample_hidden_states,
+                bos_hidden,
+                self.row_values,
+                cu_num_logits,
+                num_reqs,
+                dead_cut,
+                flags,
+                self.config.low_threshold,
+                self.config.bos_cos_threshold,
+                out_cos=out_cos,
+            )
+        else:
+            self.row_cos = None
         return flags
 
     def cut(

@@ -1207,7 +1207,7 @@ class TypedFeaturesRecipeTest(unittest.TestCase):
         arm_32k = spark.read_cluster("experiments/2026-12-15-layer-preemption/tp4-c85-32k-on.json")
 
         for arm in (off_arm, on_arm, arm_32k):
-            self.assertEqual(arm["container"]["image"], "spark-ds41f:candidate-85-r11")
+            self.assertEqual(arm["container"]["image"], "spark-ds41f:candidate-85-r12")
 
         self.assertIs(self._additional(off_arm)["scheduler"]["prefill_layer_segments"]["enabled"], False)
         self.assertEqual(argument(off_arm, "--max-num-batched-tokens"), "16384")
@@ -1312,6 +1312,13 @@ class TypedFeaturesRecipeTest(unittest.TestCase):
             {"sink": {"max_retries": -1}},
             {"sink": {"max_retries": False}},
             {"sink": {"enabled": False, "rejection": True}},
+            {"sink": {"low_threshold": 0, "bos_cos_threshold": 0.7}},
+            {"sink": {"low_threshold": 40000}},
+            {"sink": {"bos_cos_threshold": 0.7}},
+            {"sink": {"low_threshold": 40000, "bos_cos_threshold": 0.0}},
+            {"sink": {"low_threshold": 40000, "bos_cos_threshold": 1.1}},
+            {"sink": {"threshold": 70000, "low_threshold": 70000, "bos_cos_threshold": 0.7}},
+            {"sink": {"threshold": 70000, "low_threshold": 80000, "bos_cos_threshold": 0.7}},
             {"sp_prefill": "bad"},
             {"sp_prefill": True},
             {"sp_prefill": {"unknown": 1}},
@@ -1380,6 +1387,8 @@ class TypedFeaturesRecipeTest(unittest.TestCase):
             "rejection": True,
             "column": 4,
             "threshold": 0.35,
+            "low_threshold": 0.2,
+            "bos_cos_threshold": 0.75,
             "max_retries": 2,
         }
         with_shape_override["shapes"]["tp1"]["sink"] = None
@@ -1389,7 +1398,15 @@ class TypedFeaturesRecipeTest(unittest.TestCase):
         self.assertEqual(self._additional(tp4_default)["sink"], {"enabled": False})
         self.assertEqual(
             self._additional(tp3_overridden)["sink"],
-            {"enabled": True, "rejection": True, "column": 4, "threshold": 0.35, "max_retries": 2},
+            {
+                "enabled": True,
+                "rejection": True,
+                "column": 4,
+                "threshold": 0.35,
+                "low_threshold": 0.2,
+                "bos_cos_threshold": 0.75,
+                "max_retries": 2,
+            },
         )
         self.assertNotIn("sink", self._additional(tp1_unset))
 
