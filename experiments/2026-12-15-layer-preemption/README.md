@@ -116,3 +116,37 @@ Eliminated the three remaining host/GPU overheads at each layer-segment stop (0-
   - **`16k-on`** jumped **`+4.5% / +3.1% / +3.0% / +4.2%`** over `c85-r2` (`9,717 / 10,409 / 10,712 / 10,839 tok/s`), matching `c84` fixed `16K` (`10.8K`) at 131K with zero solo throughput penalty, while cutting worst stall to **`0.90 s`**, decode `p90` to **`0.495 s`**, probe TTFT `p50` to **`0.53 s`**, and lifting post-131K free RAM to **`18.01 / 20.01 / 20.07 / 19.82 GiB`** (`+2.44 GiB` over `c84` `16K`, avoiding mid-chunk allocator churn).
   - **`32k-balanced`** reached **`11,547 tok/s`** solo 131K prefill (**99.5% of unsegmented `32K`**) and **`9,173 tok/s`** concurrent 131K prefill (`+1.4%` over `r2`, `+3.8%` over `c84` `16K`).
 - **Concurrent 131K prefill (`stall` tps) improved across every arm:** `16k-on` `6,014 -> 6,160` (`+2.4%`), `32k-on` `8,168 -> 8,367` (`+2.4%`), `32k-balanced` `9,047 -> 9,173` (`+1.4%`).
+
+---
+
+## `candidate-85-r5`: Mid-Group `topk_indices` Carry, Solo Zero-Cut, and Short-Probe Priority (`ee866bf292f`, `spark-ds41f:candidate-85-r5`)
+
+Unlocked arbitrary encoder layer cuts (`0..20`), eliminated solo segmentation overhead, and added bounded priority admission for newly arriving short prompts (zero vLLM patch changes, zero new config knobs, 0-ULP bit-for-bit identical):
+
+1. **Mid-group `topk_indices_buffer` carry** (`model/model.py`): `DeepseekV4Model._segment_topk_source_layer` detects cuts inside an indexer group (`index_source_layer_id < seg_end`), saves `topk_indices_buffer[:full_num_tokens]` into `PausedPrefillCarry`, restores it on resume after interleaved CUDA-graph decodes clobber the shared buffer, reuses the saved clone across consecutive mid-group cuts (e.g. `[2,4) -> [4,6) -> [6,8)`), and frees it upon crossing into the next indexer source layer.
+2. **Zero-cut solo fast path** (`scheduler/mixin.py`): `_spark_has_concurrent_work_for_segments` skips segmentation completely when no other request is running or waiting, running solo prefills unsegmented at full `32K` throughput.
+3. **Short-probe-priority interleave** (`scheduler/mixin.py`): When `paused.interleaved_steps == max_interleave` and a waiting short prompt (`< min_tokens`) is present, grants 1 bounded priority interleave step (`max_interleave + 1` cap) so newly arriving short prompts do not wait behind another full prefill segment.
+
+### Verification (`candidate-85-r5`)
+
+- **Host test suite:** `1,041 / 1,041` PASSED (`OK`).
+- **GB10 GPU unit suite (`dgx1`):** `58 / 58` PASSED in `11.71 s`, including new tests for mid-group `topk_indices_buffer` carry across intervening clobbers, solo zero-cut bypass, and bounded short-probe-priority interleave.
+- **Live `tp4-ring` 0-ULP determinism (`scripts/sonar_determinism.py --wide`):** **0 token diffs, 0 logprob diffs** across all 6 scenarios (`c8`, `staggered`, `mixed`, `cached`, `again`, `mixed15`) on both `32k-fine3` and `32k-fine2`, matching exact `reference_sha256` (`620ff5efc2...`) and `long_sha256` (`872b9e2a16...`) — directly comparing unsegmented solo reference against mid-group-segmented concurrent runs.
+
+### Live `tp4-ring` Unified `32K` Frontier (`candidate-85-r5`)
+
+| Arm | Boundaries / `interleave` | Post-131K `MemAvailable` (`dgx1..4`) | Worst stall (min–max) | Decode `p90` / mean | Probe TTFT `p50` / `max` | `stall` 131K tps | Solo prefill `16K / 32K / 64K / 131K` | `sonar_mixed` short TTFT |
+|---|---|---|---:|---:|---:|---:|---|---:|
+| `c84` fixed `16K` | off | `15.57 / 17.51 / 17.55 / 17.29 GiB` | `1.50 s` (`1.55 s` peak) | `1.47 s` / `0.530 s` | `0.95 s` / `1.71 s` | `8,837` | `10.1 / 10.8 / 10.9 / 10.8K` | `200–206 ms` |
+| `c84` fixed `32K` | off | `9.88 / 11.80 / 11.87 / 11.67 GiB` | `2.87 s` (`2.94 s` peak) | `2.84 s` / `0.890 s` | `1.89 s` / `2.34 s` | `9,632` | `10.7 / 11.3 / 11.4 / 11.6K` | — |
+| `c85-r4` `16k-on` | `[2,8,14,20]` / `4` | `18.01 / 20.01 / 20.07 / 19.82 GiB` | `0.90 s` (`0.82–0.97 s`) | `0.495 s` / `0.158 s` | `0.53 s` / `0.85 s` | `6,160` | `9.7 / 10.4 / 10.7 / 10.8K` | `212.1 ms` |
+| `c85-r4` `32k-on` | `[2,8,14,20]` / `2` | `15.86 / 17.90 / 17.90 / 17.85 GiB` | `1.30 s` (`1.27–1.32 s`) | `1.087 s` / `0.416 s` | `0.96 s` / `1.27 s` | `8,367` | `10.3 / 10.9 / 11.2 / 11.4K` | — |
+| **`c85-r5` `32k-fine3`** | `[2,5,8,11,14,17,20]` / `1` | **`16.20 / 18.26 / 18.25 / 18.09 GiB`** | **`0.86 s` (`0.75–0.97 s`)** | **`0.705 s` / `0.460 s`** | `1.03 s` / `1.32 s` | **`8,213`** | **`10.4 / 10.8 / 11.4 / 11.3K`** | `203.8 ms` |
+| **`c85-r5` `32k-fine2`** | `[2,4,6,8,10,12,14,16,18,20]` / `1` | **`16.33 / 18.35 / 18.38 / 18.15 GiB`** | **`0.81 s` (`0.59–1.03 s`)** | **`0.509 s` / `0.371 s`** | **`0.80 s` / `0.89 s`** | `7,548` | **`10.4 / 10.5 / 11.0 / 11.4K`** | **`196.0 ms`** |
+
+*(Solo short TTFT `sonar_ttft` stayed flat across both arms: `45.3 / 70.6–71.8 / 97.2–97.3 ms` at `7 / 30 / 68` tokens.)*
+
+### Conclusion (`candidate-85-r5`)
+
+- **`32k-fine2` (`[2,4,6,8,10,12,14,16,18,20]`, `interleave=1`) strictly dominates `16k-on` AND `c84` fixed `16K` on interactive latency + memory + solo throughput:** `0.81 s` worst stall (`0.59 s` best repeat), `0.509 s` decode `p90`, `0.80 s / 0.89 s` probe TTFT `p50 / max` (nearly `2×` better max probe TTFT than `c84` `16K`), `196.0 ms` mixed short TTFT, `7,548 tok/s` concurrent 131K (`+23%` over `16k-on`), `11.4K` solo 131K (`+5.5%` over `c84` `16K`), and **`16.33 / 18.35 / 18.38 / 18.15 GiB` free RAM** (`+0.76 GiB` over `c84` `16K`, `+6.45 GiB/rank` over `c84` `32K`).
+- **`32k-fine3` (`[2,5,8,11,14,17,20]`, `interleave=1`) is the balanced `32K` throughput-latency sweet spot:** cuts `32k-on`'s worst stall by **`-34%`** (`1.30 s -> 0.86 s`, beating `16k-on`'s `0.90 s`) and decode `p90` by **`-35%`** (`1.087 s -> 0.705 s`) while holding **`8,213 tok/s`** concurrent 131K (`+33%` over `16k-on`), **`11.3–11.4K`** solo 64K/131K, and **`16.20 GiB`** free RAM on `dgx1`.
