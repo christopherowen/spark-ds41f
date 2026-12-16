@@ -38,7 +38,7 @@
   },
   "container": {
     "name": "spark-ds41f",
-    "image": "spark-ds41f:candidate-85-r9",
+    "image": "spark-ds41f:candidate-85-r10",
     "expected_labels": {
       "local.spark-ds41f.vllm.tree": "4db063b7567d806910c064c38ef129596d9e4ebb",
       "local.spark-ds41f.nccl.tree": "bae6b6ad4d6c885814fc36115821dbd5232c4217",
@@ -516,7 +516,7 @@
         "kv_cache_memory_bytes": 3221225472,
         "prefix_cache_retention_interval": 8192,
         "memory_gib": 118,
-        "renderer_num_workers": 2
+        "renderer_num_workers": 1
       },
       "cudagraph_mode": "PIECEWISE",
       "speculative": {
@@ -627,7 +627,7 @@
         "kv_cache_memory_bytes": 3221225472,
         "prefix_cache_retention_interval": 8192,
         "memory_gib": 118,
-        "renderer_num_workers": 2
+        "renderer_num_workers": 1
       },
       "cudagraph_mode": "PIECEWISE",
       "speculative": {

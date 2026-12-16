@@ -1207,7 +1207,7 @@ class TypedFeaturesRecipeTest(unittest.TestCase):
         arm_32k = spark.read_cluster("experiments/2026-12-15-layer-preemption/tp4-c85-32k-on.json")
 
         for arm in (off_arm, on_arm, arm_32k):
-            self.assertEqual(arm["container"]["image"], "spark-ds41f:candidate-85-r9")
+            self.assertEqual(arm["container"]["image"], "spark-ds41f:candidate-85-r10")
 
         self.assertIs(self._additional(off_arm)["scheduler"]["prefill_layer_segments"]["enabled"], False)
         self.assertEqual(argument(off_arm, "--max-num-batched-tokens"), "16384")

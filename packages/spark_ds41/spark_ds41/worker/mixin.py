@@ -1467,6 +1467,12 @@ class SparkWorkerMixin:
             prepare.freeze("every declared kernel was prepared before memory profiling")
             with set_current_vllm_config(self.vllm_config):
                 prepare.bind_declared(registry)
+            stripped = prepare.purge_compile_state(registry)
+            if stripped:
+                logger.info(
+                    "Purged post-bind TileLang compile state from %d kernels.",
+                    stripped,
+                )
             # Nothing compiles from here on: the JIT monitor reports (or, in error
             # mode, refuses) any other compile, Triton's included, from profiling on.
             from vllm.utils.jit_monitor import activate as activate_jit_monitor
