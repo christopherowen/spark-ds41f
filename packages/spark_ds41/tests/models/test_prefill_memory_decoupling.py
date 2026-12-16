@@ -735,6 +735,13 @@ class TestAttentionPrefillMemoryDecoupling(unittest.TestCase):
             def gather(self, local_x):
                 return x_full
 
+            def gather_mxfp8(self, x_q, *extras):
+                qr_full = x_q.rows.repeat(world, 1)[: self.num_tokens].contiguous()
+                gathered_extras = tuple(
+                    t.repeat(world, 1)[: self.num_tokens].contiguous() for t in extras
+                )
+                return (SimpleNamespace(rows=qr_full, values=None, scales=None), *gathered_extras)
+
             def project_reduce_scatter(
                 self, project, row_shape, dtype, device, slices=1, then=None, per_block=False
             ):
@@ -762,7 +769,11 @@ class TestAttentionPrefillMemoryDecoupling(unittest.TestCase):
             patch.object(attn_mod, "get_tensor_model_parallel_world_size", lambda: world),
             patch.object(sp_prefill, "current", lambda: sp),
             patch.object(ws_mod, "dbo_current_ubatch_id", lambda: 0),
-            patch.object(attn_mod.kernels, "cast_mxfp8", lambda t: None),
+            patch.object(
+                attn_mod.kernels,
+                "cast_mxfp8",
+                lambda t: SimpleNamespace(rows=t, values=None, scales=None),
+            ),
         ):
             with patch.object(attn_mod, "current_workspace_manager", lambda: mgr_sp_ref):
                 ref_sp = ref_layer._forward(positions, local_x)
