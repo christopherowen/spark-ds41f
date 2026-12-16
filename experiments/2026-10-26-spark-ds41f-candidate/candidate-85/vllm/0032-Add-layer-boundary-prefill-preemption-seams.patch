@@ -460,7 +460,7 @@ index 234752b..f367cd1 100644
          if scheduler_output.total_num_scheduled_tokens > 0:
              self.num_executed_steps += 1
          future = self.model_executor.execute_model(scheduler_output, non_block=True)
-@@ -892,6 +903,17 @@ class EngineCore:
+@@ -892,70 +903,95 @@ class EngineCore:
          batch_queue = self.batch_queue
          assert batch_queue is not None
  
@@ -478,7 +478,50 @@ index 234752b..f367cd1 100644
          # Try to schedule a new batch if the batch queue is not full, but
          # the scheduler may return an empty batch if all requests are scheduled.
          # Note that this is not blocking.
-@@ -920,42 +942,47 @@ class EngineCore:
+         assert len(batch_queue) < self.batch_queue_size
+ 
+         model_executed = False
+         # Workers need a deferred step's sample_tokens() before the next step.
+         if self.deferred_step is None and self.scheduler.should_schedule():
+-            if (
+-                self.late_admission
+-                and batch_queue
+-                and (
+-                    getattr(self.scheduler, "late_admission_on_continuing_prefill", False)
+-                    or not (
+-                        hasattr(self.scheduler, "continues_prefill")
+-                        and self.scheduler.continues_prefill(batch_queue[0][1])
+-                    )
+-                )
+-            ):
+-                batch_queue[0][2].result()
+-                self._admit_arrivals()
++            if self.late_admission and batch_queue:
++                skip_late_for_resume = False
++                if hasattr(
++                    self.scheduler, "_spark_ready_to_resume_paused_prefill"
++                ):
++                    self._admit_arrivals()
++                    skip_late_for_resume = (
++                        self.scheduler._spark_ready_to_resume_paused_prefill()
++                    )
++                if not skip_late_for_resume and (
++                    getattr(
++                        self.scheduler,
++                        "late_admission_on_continuing_prefill",
++                        False,
++                    )
++                    or not (
++                        hasattr(self.scheduler, "continues_prefill")
++                        and self.scheduler.continues_prefill(batch_queue[0][1])
++                    )
++                ):
++                    batch_queue[0][2].result()
++                    self._admit_arrivals()
+             scheduler_output = self.scheduler.schedule(self._should_throttle_prefills())
+             with self.log_error_detail(scheduler_output):
+                 exec_future = self.model_executor.execute_model(
+                     scheduler_output, non_block=True
                  )
              if not self.is_mm_encoder_only:
                  model_executed = scheduler_output.total_num_scheduled_tokens > 0
@@ -560,7 +603,7 @@ index 234752b..f367cd1 100644
  
          elif not batch_queue:
              # Queue is empty. We should not reach here since this method should
-@@ -1217,7 +1244,11 @@ class EngineCore:
+@@ -1217,7 +1253,11 @@ class EngineCore:
              # Pending connector stores still read the KV cache that a sleep
              # discards. Step until they finish, as EngineCoreProc does before
              # it completes a pause.
@@ -573,7 +616,7 @@ index 234752b..f367cd1 100644
                  _, model_executed = self.step_fn()
                  self.post_step(model_executed)
                  if not model_executed:
-@@ -2036,6 +2067,7 @@ class EngineCoreProc(EngineCore):
+@@ -2036,6 +2076,7 @@ class EngineCoreProc(EngineCore):
              self.engines_running
              or self.scheduler.has_requests()
              or bool(self.batch_queue)
@@ -782,7 +825,7 @@ index 98f32e1..7e2c876 100644
          model_inputs = {
              "input_ids": input_ids,
              "positions": input_batch.positions,
-@@ -2812,79 +2878,129 @@ class GPUModelRunner(SparkModelRunnerMixin, LoRAModelRunnerMixin):
+@@ -2812,79 +2878,135 @@ class GPUModelRunner(SparkModelRunnerMixin, LoRAModelRunnerMixin):
                      and max_query_len > self.decode_query_len
                  )
              )
@@ -871,14 +914,6 @@ index 98f32e1..7e2c876 100644
 +            self.layer_progress is not None
 +            and not dummy_run
 +            and prefill_segment is not None
-+            and (
-+                not prefill_segment_final
-+                or not (
-+                    prefill_segment[0]
-+                    <= self.layer_progress.layer
-+                    < prefill_segment[1]
-+                )
-+            )
 +        )
 +        use_segment_wakeup = (
 +            record_segment_end
@@ -886,7 +921,17 @@ index 98f32e1..7e2c876 100644
 +            and hasattr(self.layer_progress, "segment_wakeup")
 +        )
 +        if use_segment_wakeup and self.layer_progress is not None:
-+            segment_ctx = self.layer_progress.segment_wakeup(prefill_segment[1] - 1)
++            wake_layer = (
++                self.layer_progress.layer
++                if (
++                    prefill_segment_final
++                    and prefill_segment[0]
++                    <= self.layer_progress.layer
++                    < prefill_segment[1]
++                )
++                else prefill_segment[1] - 1
++            )
++            segment_ctx = self.layer_progress.segment_wakeup(wake_layer)
 +        else:
 +            segment_ctx = nullcontext()
 +            if record_segment_end and self.layer_progress is not None:
@@ -969,9 +1014,23 @@ index 98f32e1..7e2c876 100644
 +            self.layer_progress.record_segment_end()
 +        if not prefill_segment_final:
 +            if self.layer_progress is not None:
++                if record_segment_end and hasattr(
++                    self.layer_progress, "segment_reply"
++                ):
++                    return self.layer_progress.segment_reply()
 +                return self.layer_progress.reply()
 +            return EMPTY_MODEL_RUNNER_OUTPUT
 +
          if self.is_last_pp_rank:
              if self.use_aux_hidden_state_outputs:
                  if self.pp_handler is not None:
+@@ -2955,5 +3077,9 @@ class GPUModelRunner(SparkModelRunnerMixin, LoRAModelRunnerMixin):
+                 reclaim_uma_memory(getattr(self, "device", None), synchronize=False)
+             return relayed
+         if self.layer_progress is not None and not dummy_run:
++            if record_segment_end and hasattr(
++                self.layer_progress, "segment_reply"
++            ):
++                return self.layer_progress.segment_reply()
+             return self.layer_progress.reply()
+         return None

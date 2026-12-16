@@ -393,6 +393,35 @@ class SparkSchedulerMixin:
             return "interleave"
         return "resume"
 
+    def _spark_ready_to_resume_paused_prefill(self) -> bool:
+        """Whether the next scheduled step will immediately resume a paused
+        prefill segment (no further decode or waiting-short interleave due), so
+        EngineCore can dispatch the resumed segment immediately behind the
+        in-flight interleaved decode without waiting for late admission."""
+        if not self._prefill_segments_enabled():
+            return False
+        paused = getattr(self, "_paused_prefill", None)
+        if paused is None:
+            return False
+        req = self.requests.get(paused.req_id)
+        if req is None or req not in self.running:
+            return False
+        max_interleave = int(
+            getattr(self._prefill_segments_cfg, "max_interleave_steps", 0) or 0
+        )
+        if (
+            paused.interleaved_steps < max_interleave
+            and self._spark_has_runnable_non_paused(paused)
+        ):
+            return False
+        if (
+            max_interleave > 0
+            and paused.interleaved_steps == max_interleave
+            and self._spark_has_waiting_short_for_segments()
+        ):
+            return False
+        return True
+
     def _spark_has_waiting_short_for_segments(self) -> bool:
         """Whether a waiting request is strictly shorter than ``min_tokens``
         (a genuinely short prompt that should run ahead of starting a new
