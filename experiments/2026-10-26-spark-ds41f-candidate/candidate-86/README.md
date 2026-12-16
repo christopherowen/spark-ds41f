@@ -35,6 +35,14 @@ profiles enable server development mode for that process.
 - **Head-node startup memory trimming (`0033`):** Defers cold startup imports,
   runs `freeze_gc_heap()` after boot, and purges compile-only state to cut
   rank-0 resident memory across all shapes.
+- **No trapped contiguous CUDA pool slack under expert offload:** Skips the
+  monolithic upfront contiguous CUDA pool pre-allocation when
+  `expert_offload` is enabled (`tp1`, `tp2-direct`, `tp2-switched`), while
+  keeping native `cudaMalloc` (without falling back to
+  `expandable_segments:True`) so `direct_loader`'s buddy hugepage sponge places
+  target and draft weights into exact-fit contiguous blocks across all ranks
+  with zero unreturnable pool slack. Non-offloaded shapes (`tp3..tp8`, `pp2-*`)
+  and explicit `VLLM_CUDA_PREALLOC_POOL_MIB` overrides are unchanged.
 - **Auto renderer worker scaling (`"renderer_num_workers": "auto"`):** Adds
   `"auto"` resolution in [scripts/recipe.py](../../../scripts/recipe.py)
   (`min(8, max(1, max_num_seqs // 4))`, keeping `8` when omitted so frozen

@@ -1243,6 +1243,16 @@ class SparkWorkerMixin:
         except (AttributeError, OSError, ValueError):
             page_bytes = 0
         if override_mib is None:
+            from spark_ds41.cluster_features import get_expert_offload_config
+
+            if get_expert_offload_config(getattr(self, "vllm_config", None)).enabled:
+                logger.info(
+                    "Skipping contiguous CUDA pool pre-allocation under expert offload "
+                    "(routed MoE weights live in host-pinned slot cache; direct_loader "
+                    "buddy hugepage sponge places target and draft weights without "
+                    "pinning unused pool slack)"
+                )
+                return 0
             if page_bytes not in (4096, 65536):
                 return _fallback_zero(
                     f"page size {page_bytes} B unsupported by contiguous pool"
