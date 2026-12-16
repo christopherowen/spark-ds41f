@@ -1,0 +1,18 @@
+{
+  "extends": {
+    "config": "experiments/2026-10-26-spark-ds41f-candidate/candidate-85/cluster.json",
+    "shape": "tp2-direct"
+  },
+  "notes": "Candidate-85 r11 on tp2-direct: 10,840 global slots (+200 over r9, 70.6% resident) + slimmed NCCL buffers (NCCL_BUFFSIZE=2MiB, 4 channels, NCCL_CUMEM_ENABLE=1), safe >3.0 GiB bench floor on dgx1.",
+  "set": {
+    "expert_offload": {
+      "global_slots": 10840
+    },
+    "environment": {
+      "NCCL_BUFFSIZE": "2097152",
+      "NCCL_MIN_NCHANNELS": "4",
+      "NCCL_MAX_NCHANNELS": "4",
+      "NCCL_CUMEM_ENABLE": "1"
+    }
+  }
+}
