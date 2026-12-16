@@ -73,21 +73,23 @@ profiles enable server development mode for that process.
     `lora` recipe block, prefix-cache isolation, FULL CUDA graph capture).
   - ConnectX-7 five-Spark switchless ring passthrough docs (`#1410`).
 
-### Hardware-qualified shape profiles
+### Hardware-qualified and updated shape profiles
 
 - **`tp4-ring`:** `32K` batched tokens, `sp_prefill.moe_slice_tokens: 16384`,
   `fine3` layer preemption, `16.50 GiB` KV pool, `32` concurrent streams,
   `8` renderer workers. Verified zero decode regression across `c1–c32` vs
   `candidate-84` and `1214`.
-- **`tp2-direct`:** `10,840` global expert slots/rank (`half_life=128`,
+- **`tp2-direct`:** `11,240` global expert slots/rank (`73.2%`, `+400` slots
+  from eliminating trapped contiguous-pool slack; `half_life=128`,
   `lookahead_topk=4`), slimmed NCCL (`2 MiB`, `4` channels, `CUMEM=1`), `8K`
   batched tokens, `3.00 GiB` KV pool, `display_carveout_weights=true`,
   `memguard_gib=2` (`startup_memguard_gib=3`), `1` renderer worker (`auto`),
   calibrated adaptive verification (`row_cost=0.1`, `single_req_scale=1.25`,
   `copy_drafts_max_drafts=23`, `dead_rows_tau=0.25`).
-- **`tp1`:** `5,360` global expert slots + `96` graphed DSpark offload slots
-  (`half_life=32`, `lookahead_topk=4`), `8K` batched tokens, `3.00 GiB` KV
-  pool, `display_carveout_weights=true`, `memguard_gib=2`
+- **`tp1`:** `5,480` global expert slots (`35.7%`, `+120` slots from
+  eliminating trapped contiguous-pool slack) + `96` graphed DSpark offload
+  slots (`half_life=32`, `lookahead_topk=4`), `8K` batched tokens, `3.00 GiB`
+  KV pool, `display_carveout_weights=true`, `memguard_gib=2`
   (`startup_memguard_gib=3`), `1` renderer worker (`auto`), calibrated adaptive
   verification (`row_cost=0.2`, `dead_rows_tau=0.35`).
 
@@ -101,9 +103,10 @@ profiles enable server development mode for that process.
   3-node cluster (where KV pool and `max_num_batched_tokens` can likely step
   up).
 - **`tp2-switched`:** Inherits `tp2-direct`'s `8K` batch, `half_life=128`,
-  `memguard_gib=2`, and `1` renderer worker, while staying at `9,600` expert
-  slots until switched-fabric (`8`-channel `CUMEM=0`) memory headroom is
-  measured on a 2-node switched rig.
+  `memguard_gib=2`, `1` renderer worker, and pool-slack fix, bumped to
+  `10,800` expert slots (`70.3%`, keeping a `~3.7 GiB` margin below
+  `tp2-direct` for 8-channel switched NCCL until measured on a 2-node switched
+  rig).
 
 ## Runtime notes
 

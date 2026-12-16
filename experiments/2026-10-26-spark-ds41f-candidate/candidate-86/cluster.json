@@ -507,7 +507,7 @@
       }
     },
     "tp2-direct": {
-      "notes": "Two directly cabled nodes over ConnectX-7 (oneshot-direct); 256K ctx, 4 streams, breakable PIECEWISE graphs to 24 rows, 3.00 GiB KV, 8K batched, GlobalExpertSlotPool (10,840 target slots/rank + resident DSpark experts), slimmed NCCL buffers (2 MiB, 4 channels, CUMEM=1), 1 renderer worker, LRU-windowed decayed-LFU eviction, and overlapped router lookahead.",
+      "notes": "Two directly cabled nodes over ConnectX-7 (oneshot-direct); 256K ctx, 4 streams, breakable PIECEWISE graphs to 24 rows, 3.00 GiB KV, 8K batched, GlobalExpertSlotPool (11,240 target slots/rank + resident DSpark experts), slimmed NCCL buffers (2 MiB, 4 channels, CUMEM=1), auto renderer worker (1), LRU-windowed decayed-LFU eviction, and overlapped router lookahead.",
       "nodes": 2,
       "engram_on_disk": true,
       "nodes_config": "config/nodes-direct2.local.json",
@@ -578,7 +578,7 @@
       "expert_offload": {
         "slots": 240,
         "global_pool": true,
-        "global_slots": 10840,
+        "global_slots": 11240,
         "static_slots": 0,
         "cache_dir": "/cache/ds41_expert_slots",
         "half_life": 128,
@@ -592,7 +592,7 @@
       }
     },
     "tp2-switched": {
-      "notes": "Two nodes on a switched fabric (oneshot-switched); 256K ctx, 4 streams, breakable PIECEWISE graphs to 24 rows, 3.00 GiB KV, 8K batched, GlobalExpertSlotPool (9,600 target slots/rank + resident DSpark experts), LRU-windowed decayed-LFU eviction, and overlapped router lookahead.",
+      "notes": "Two nodes on a switched fabric (oneshot-switched); 256K ctx, 4 streams, breakable PIECEWISE graphs to 24 rows, 3.00 GiB KV, 8K batched, GlobalExpertSlotPool (10,800 target slots/rank + resident DSpark experts), LRU-windowed decayed-LFU eviction, and overlapped router lookahead.",
       "extends": "tp2-direct",
       "engram_on_disk": true,
       "nodes_config": "config/nodes-switched2.local.json",
@@ -614,11 +614,11 @@
         "SPARKNET_ROCE_MAX_COLLECTIVE_BYTES": "4194304"
       },
       "expert_offload": {
-        "global_slots": 9600
+        "global_slots": 10800
       }
     },
     "tp1": {
-      "notes": "Single DGX Spark (local uni executor, no RoCE); 256K ctx, 4 streams, breakable PIECEWISE graphs to 24 rows + graphed DSpark offload (96 slots), 3.00 GiB KV, 8K batched, 1 renderer worker, GlobalExpertSlotPool (5,360 target slots), LRU-windowed decayed-LFU eviction, and overlapped router lookahead.",
+      "notes": "Single DGX Spark (local uni executor, no RoCE); 256K ctx, 4 streams, breakable PIECEWISE graphs to 24 rows + graphed DSpark offload (96 slots), 3.00 GiB KV, 8K batched, auto renderer worker (1), GlobalExpertSlotPool (5,480 target slots), LRU-windowed decayed-LFU eviction, and overlapped router lookahead.",
       "nodes": 1,
       "engram_on_disk": true,
       "nodes_config": "config/nodes-tp1.local.json",
@@ -663,7 +663,7 @@
       "expert_offload": {
         "slots": 108,
         "global_pool": true,
-        "global_slots": 5360,
+        "global_slots": 5480,
         "static_slots": 0,
         "cache_dir": "/cache/ds41_expert_slots",
         "half_life": 32,
