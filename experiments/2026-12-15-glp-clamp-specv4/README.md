@@ -65,3 +65,7 @@ Re-verification: the local harness grew to 11 checks, adding the full
 glp_steering path with a clamped file (exercises the boot log line),
 declare_kernels forwarding on both hook points, and the float64 tau
 overflow refusal. 11 of 11 passed.
+
+Fix round 2: the kernel declaration test expectations now include the
+explicit mean-stream and clamp positional arguments that declare()
+forwards (plain, mean-stream, and write declarations).

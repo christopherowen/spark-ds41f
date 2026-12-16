@@ -363,8 +363,8 @@ def test_declared_as_the_forward_calls_it():
         glp.declare(STREAMS, HIDDEN, (1, 4))
     calls = list(prepare.declared_calls(registry))
     assert calls == [
-        (glp.glp_steer_kernel, (STREAMS, HIDDEN, 1), {}),
-        (glp.glp_steer_kernel, (STREAMS, HIDDEN, 4), {}),
+        (glp.glp_steer_kernel, (STREAMS, HIDDEN, 1, False, False), {}),
+        (glp.glp_steer_kernel, (STREAMS, HIDDEN, 4, False, False), {}),
     ]
 
     fold_registry = JitWarmupRegistry(vllm_config=None)
@@ -372,10 +372,10 @@ def test_declared_as_the_forward_calls_it():
         glp.declare(STREAMS, HIDDEN, (1, 4), mean_streams=True)
     fold_calls = list(prepare.declared_calls(fold_registry))
     assert fold_calls == [
-        (glp.glp_steer_kernel, (STREAMS, HIDDEN, 1, True), {}),
-        (glp.glp_steer_kernel, (STREAMS, HIDDEN, 4, True), {}),
-        (glp.glp_steer_write_kernel, (HIDDEN, 1), {}),
-        (glp.glp_steer_write_kernel, (HIDDEN, 4), {}),
+        (glp.glp_steer_kernel, (STREAMS, HIDDEN, 1, True, False), {}),
+        (glp.glp_steer_kernel, (STREAMS, HIDDEN, 4, True, False), {}),
+        (glp.glp_steer_write_kernel, (HIDDEN, 1, False), {}),
+        (glp.glp_steer_write_kernel, (HIDDEN, 4, False), {}),
     ]
 
 
