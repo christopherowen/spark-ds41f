@@ -69,3 +69,24 @@ overflow refusal. 11 of 11 passed.
 Fix round 2: the kernel declaration test expectations now include the
 explicit mean-stream and clamp positional arguments that declare()
 forwards (plain, mean-stream, and write declarations).
+
+Fix round 3 (independent review of the second head, against the spec
+text in msuiche/weightless docs/spec/GLP.md):
+
+- A negative glp.clamp_tau is now refused: the spec states a negative
+  tau must fail closed, since it would steer the negative half-space
+  the clamp exists to leave alone.
+- glp.spec_version 4 is accepted when the only v4 feature present is
+  the clamp: the spec assigns version 4 to files carrying glp.clamp,
+  so a conformant file could never load before. Version 4 files
+  carrying glp.stream_convention, glp.layer_biases, or probe.* keys
+  are refused, since this reader does not implement those features.
+  A glp.clamp key below version 4 is refused (checklist item 11).
+- glp.clamp = "none" is accepted as the spec value it is (the
+  symmetric default) and reads as unclamped.
+- A boolean glp.clamp_tau is refused; the check is now a strict type
+  test, matching how the reader treats spec_version and rank.
+- The clamped reader tests now write spec_version 4 files, and new
+  tests cover each refusal above plus a version 4 fold file.
+
+Local harness coverage is now 15 checks, all passing.

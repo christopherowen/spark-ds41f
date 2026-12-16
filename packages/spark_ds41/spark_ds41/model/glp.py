@@ -61,6 +61,7 @@ HOOK_POINT = "residual_stream_post_layer"
 FOLD_HOOK_POINT = "hc_fold_pre_engram"
 SPEC_VERSION = 1
 FOLD_SPEC_VERSION = 3
+CLAMP_SPEC_VERSION = 4
 HOOK_VERSIONS = {
     HOOK_POINT: SPEC_VERSION,
     FOLD_HOOK_POINT: FOLD_SPEC_VERSION,
@@ -197,11 +198,29 @@ def _read_glp(
             "and never adds a control vector (an absent mode means 'add')"
         )
     version = metadata.get("glp.spec_version")
-    if type(version) is not int or version not in (SPEC_VERSION, FOLD_SPEC_VERSION):
+    if type(version) is not int or version not in (
+        SPEC_VERSION,
+        FOLD_SPEC_VERSION,
+        CLAMP_SPEC_VERSION,
+    ):
         raise ValueError(
             f"{path}: glp.spec_version is {version!r}; this reader implements "
-            f"versions {SPEC_VERSION} and {FOLD_SPEC_VERSION} (rank 1, no alpha "
-            "scaling keys)"
+            f"versions {SPEC_VERSION}, {FOLD_SPEC_VERSION} and "
+            f"{CLAMP_SPEC_VERSION} (rank 1, no alpha scaling keys; version "
+            f"{CLAMP_SPEC_VERSION} only for the half-space clamp)"
+        )
+    for feature_key in ("glp.stream_convention", "glp.layer_biases"):
+        if feature_key in metadata:
+            raise ValueError(
+                f"{path}: {feature_key} is not supported; this reader does "
+                "not implement that spec v4 feature and refuses the file "
+                "rather than guess at it"
+            )
+    if any(key.startswith("probe.") for key in metadata):
+        raise ValueError(
+            f"{path}: probe.* keys are not supported; this reader does not "
+            "implement the spec v4 oblique projection and refuses the file "
+            "rather than guess at it"
         )
     rank = metadata.get("glp.rank", 1)
     if type(rank) is not int or rank != 1:
@@ -218,7 +237,7 @@ def _read_glp(
             f"{path}: glp.hook_point is {hook!r}; this runtime applies at "
             f"{HOOK_POINT} or {FOLD_HOOK_POINT} only"
         )
-    if HOOK_VERSIONS[hook] != version:
+    if version != HOOK_VERSIONS[hook] and version != CLAMP_SPEC_VERSION:
         raise ValueError(
             f"{path}: glp.hook_point {hook!r} requires glp.spec_version "
             f"{HOOK_VERSIONS[hook]}, not {version!r}"
@@ -235,6 +254,14 @@ def _read_glp(
     if alpha is not None and not (isinstance(alpha, float) and math.isfinite(alpha)):
         raise ValueError(f"{path}: glp.alpha_default is {alpha!r}")
     clamp = metadata.get("glp.clamp")
+    if "glp.clamp" in metadata and version < CLAMP_SPEC_VERSION:
+        raise ValueError(
+            f"{path}: glp.clamp requires glp.spec_version "
+            f"{CLAMP_SPEC_VERSION}, not {version!r} (spec reader checklist "
+            "item 11)"
+        )
+    if clamp == "none":
+        clamp = None
     if clamp is not None and clamp != "relu":
         raise ValueError(
             f"{path}: glp.clamp is {clamp!r}; this reader implements the "
@@ -248,14 +275,20 @@ def _read_glp(
             f"{path}: glp.clamp_tau is set but glp.clamp is absent; a tau "
             "with no clamp would be silently ignored"
         )
-    if not (
-        isinstance(clamp_tau, (int, float))
-        and math.isfinite(clamp_tau)
-        and abs(clamp_tau) <= 3.4028235e38
+    if (
+        type(clamp_tau) not in (int, float)
+        or not math.isfinite(clamp_tau)
+        or abs(clamp_tau) > 3.4028235e38
     ):
         raise ValueError(
             f"{path}: glp.clamp_tau is {clamp_tau!r}; it must be a finite "
             "float32-range number"
+        )
+    if clamp_tau < 0:
+        raise ValueError(
+            f"{path}: glp.clamp_tau is {clamp_tau!r}; a negative tau must "
+            "fail closed (spec, Half-space clamping): it would steer the "
+            "tokens the clamp exists to leave alone"
         )
     clamp_tau = float(clamp_tau) if clamp is not None else None
 

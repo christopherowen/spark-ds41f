@@ -288,7 +288,12 @@ def test_an_alpha_override_that_is_not_a_positive_number_is_refused(
 
 def test_reader_reads_the_clamp_and_tau(tmp_path, monkeypatch):
     path = glp_file(
-        tmp_path, metadata={"glp.clamp": "relu", "glp.clamp_tau": 0.25}
+        tmp_path,
+        metadata={
+            "glp.spec_version": 4,
+            "glp.clamp": "relu",
+            "glp.clamp_tau": 0.25,
+        },
     )
     _, _, _, info = glp._read_glp(path, NUM_LAYERS, HIDDEN)
     assert info["clamp"] == "relu"
@@ -300,7 +305,9 @@ def test_reader_reads_the_clamp_and_tau(tmp_path, monkeypatch):
 
 
 def test_reader_defaults_tau_to_zero_under_clamp(tmp_path):
-    path = glp_file(tmp_path, metadata={"glp.clamp": "relu"})
+    path = glp_file(
+        tmp_path, metadata={"glp.spec_version": 4, "glp.clamp": "relu"}
+    )
     _, _, _, info = glp._read_glp(path, NUM_LAYERS, HIDDEN)
     assert info["clamp_tau"] == 0.0
 
@@ -312,7 +319,9 @@ def test_an_unclamped_file_reads_no_clamp(tmp_path):
 
 
 def test_reader_refuses_a_clamp_it_does_not_implement(tmp_path):
-    path = glp_file(tmp_path, metadata={"glp.clamp": "hard"})
+    path = glp_file(
+        tmp_path, metadata={"glp.spec_version": 4, "glp.clamp": "hard"}
+    )
     with pytest.raises(ValueError, match="glp.clamp"):
         glp._read_glp(path, NUM_LAYERS, HIDDEN)
 
@@ -325,10 +334,84 @@ def test_reader_refuses_tau_without_clamp(tmp_path):
 
 def test_reader_refuses_a_nonfinite_tau(tmp_path):
     path = glp_file(
-        tmp_path, metadata={"glp.clamp": "relu", "glp.clamp_tau": float("inf")}
+        tmp_path,
+        metadata={
+            "glp.spec_version": 4,
+            "glp.clamp": "relu",
+            "glp.clamp_tau": float("inf"),
+        },
     )
     with pytest.raises(ValueError, match="glp.clamp_tau"):
         glp._read_glp(path, NUM_LAYERS, HIDDEN)
+
+
+def test_reader_refuses_a_negative_tau(tmp_path):
+    path = glp_file(
+        tmp_path,
+        metadata={
+            "glp.spec_version": 4,
+            "glp.clamp": "relu",
+            "glp.clamp_tau": -0.5,
+        },
+    )
+    with pytest.raises(ValueError, match="negative tau"):
+        glp._read_glp(path, NUM_LAYERS, HIDDEN)
+
+
+def test_reader_refuses_clamp_below_spec_v4(tmp_path):
+    path = glp_file(tmp_path, metadata={"glp.clamp": "relu"})
+    with pytest.raises(ValueError, match="glp.clamp requires"):
+        glp._read_glp(path, NUM_LAYERS, HIDDEN)
+
+
+def test_clamp_none_reads_as_unclamped(tmp_path):
+    path = glp_file(
+        tmp_path, metadata={"glp.spec_version": 4, "glp.clamp": "none"}
+    )
+    _, _, _, info = glp._read_glp(path, NUM_LAYERS, HIDDEN)
+    assert info["clamp"] is None
+    assert info["clamp_tau"] is None
+
+
+def test_reader_refuses_a_bool_tau(tmp_path):
+    path = glp_file(
+        tmp_path,
+        metadata={
+            "glp.spec_version": 4,
+            "glp.clamp": "relu",
+            "glp.clamp_tau": True,
+        },
+    )
+    with pytest.raises(ValueError, match="glp.clamp_tau"):
+        glp._read_glp(path, NUM_LAYERS, HIDDEN)
+
+
+def test_reader_refuses_an_unimplemented_v4_feature(tmp_path):
+    path = glp_file(
+        tmp_path,
+        metadata={
+            "glp.spec_version": 4,
+            "glp.clamp": "relu",
+            "glp.stream_convention": "mean",
+        },
+    )
+    with pytest.raises(ValueError, match="glp.stream_convention"):
+        glp._read_glp(path, NUM_LAYERS, HIDDEN)
+
+
+def test_a_v4_fold_file_with_clamp_reads(tmp_path):
+    path = glp_file(
+        tmp_path,
+        metadata={
+            "glp.spec_version": 4,
+            "glp.hook_point": glp.FOLD_HOOK_POINT,
+            "glp.clamp": "relu",
+            "glp.clamp_tau": 0.1,
+        },
+    )
+    _, _, _, info = glp._read_glp(path, NUM_LAYERS, HIDDEN)
+    assert info["clamp"] == "relu"
+    assert info["clamp_tau"] == 0.1
 
 
 def test_a_clamped_module_hands_tau_and_clamp_to_the_kernels(launches):
