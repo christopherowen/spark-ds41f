@@ -73,3 +73,46 @@ Decoupled the allocations that previously scaled unnecessarily with `max_num_bat
 - **Memory decoupling succeeded completely:** **`32K` (`15.81–15.91 GiB` free on `dgx1`, `17.71–17.96 GiB` on `dgx2..dgx4`) now leaves MORE free RAM after a 131K prefill than `16K` previously had (`15.57 GiB`) — recovering `+5.93 to +6.03 GiB` per rank (`+24 GiB` cluster-wide!)**, while **`16K` climbs to `17.54 / 19.62 / 19.64 / 19.42 GiB`** (`+1.97 to +2.14 GiB` per rank, with only `0.03 GiB` drift from boot through a 131K prefill).
 - **`32k-on` (`[2,8,14,20]`, `interleave=2`) is now strictly better than `c84` fixed `16K` on memory (`15.81` vs `15.57 GiB`), worst stall (`1.27 s` vs `1.50 s`), decode `p90` (`1.14 s` vs `1.47 s`), decode mean (`0.441 s` vs `0.53 s`), probe TTFT `p50` (`0.68 s` vs `0.95 s`), and matches 64K/131K solo prefill (`11.0 / 10.8K` vs `10.9 / 10.8K`) — with 0-ULP determinism.**
 - **`32k-balanced` (`[8,14]`, `interleave=1`) beats `c84` fixed `16K` on memory (`15.91` vs `15.57 GiB`), worst stall (`1.40 s` vs `1.50 s`), concurrent 131K prefill (`9,047` vs `8,837 tok/s`), AND solo 131K prefill (`11.1K` vs `10.8K`).**
+
+---
+
+## `candidate-85-r4`: Per-Stop Overhead Reduction (`2e00527e21e`, `spark-ds41f:candidate-85-r4`)
+
+Eliminated the three remaining host/GPU overheads at each layer-segment stop (0-ULP bit-for-bit identical, zero decode/CUDA-graph changes):
+
+1. **Early segment wakeup at `seg_end - 1`** (`worker/late_admission.py`, vLLM `0032` `model_runner.py`): Added `LayerProgress.segment_wakeup(prefill_segment[1] - 1)` to record the `StepReachedLayer` CUDA event via a temporary forward pre-hook at the start of the segment's last layer (with `finally:` fallback for early exits like `encoder_only`), overlapping `EngineCore` scheduling and worker prep for the next step behind the segment's final layer instead of draining the GPU stream at the segment boundary.
+2. **Gate post-prefill UMA cache flush on `prefill_segment_final`** (vLLM `0032` `model_runner.py`): Stopped setting `_pending_post_prefill_cache_flush = True` on non-final segments, eliminating redundant `reclaim_uma_memory()` allocator flushes on interleaved decode steps mid-chunk.
+3. **Skip redundant prep on resumed segments** (`model/model_state.py`, `runner/mixin.py`, vLLM `0032` `model_runner.py`): Skipped `gather_lookback` on segments containing no Engram layer (`[2,8)`, `[8,14)`, `[20,40)`), and cached `(input_batch, block_tables, slot_mappings, slot_mappings_by_layer, attn_metadata)` across consecutive resumed segments of the same chunk when no intervening step mutated request state.
+
+### Verification (`candidate-85-r4`)
+
+- **Host test suite:** `1,041 / 1,041` PASSED (`OK`).
+- **GB10 GPU unit suite (`dgx1`):** `57 / 57` PASSED in `11.74 s` (`test_late_admission.py`, `test_deepseek_v4_1_layer_segments.py`, `test_prefill_layer_segments.py`, `test_prefill_memory_decoupling.py`), including new tests for `segment_wakeup` ordering/cleanup/early-exit fallback, `gather_lookback` skipping on non-Engram segments, and the `SparkModelRunnerMixin` segment prep cache contract.
+- **Live `tp4-ring` 0-ULP determinism (`scripts/sonar_determinism.py --wide`):** **0 token diffs, 0 logprob diffs** across all 6 scenarios (`c8`, `staggered`, `mixed`, `cached`, `again`, `mixed15`) on both `32k-on` and `16k-on`, matching exact `reference_sha256` (`620ff5efc2...`) and `long_sha256` (`872b9e2a16...`).
+
+### Live `tp4-ring` Performance & Memory Comparison (`c84` vs `c85-r2` vs `c85-r4`)
+
+| Arm | Post-131K `MemAvailable` (`dgx1 / dgx2 / dgx3 / dgx4`) | Worst stall (min–max) | Decode `p90` / mean | Probe TTFT `p50` / `max` | `stall` 131K tps | Solo prefill `16K / 32K / 64K / 131K` |
+|---|---|---:|---:|---:|---:|---|
+| `c84` fixed `16K` (A/A mean) | `15.57 / 17.51 / 17.55 / 17.29 GiB` | `1.50 s` (`1.55 s` peak) | `1.47 s` / `0.530 s` | `0.95 s` / `1.71 s` | `8,837` | `10.1 / 10.8 / 10.9 / 10.8K` |
+| `c84` fixed `32K` (#1423) | `9.88 / 11.80 / 11.87 / 11.67 GiB` | `2.87 s` (`2.94 s` peak) | `2.84 s` / `0.890 s` | `1.89 s` / `2.34 s` | `9,632` | `10.7 / 11.3 / 11.4 / 11.6K` |
+| `c85-r2` `16k-on` | `17.54 / 19.62 / 19.64 / 19.42 GiB` | `0.95 s` (`0.84–1.07 s`) | `0.52 s` / `0.161 s` | `0.57 s` / — | `6,014` | `9.3 / 10.1 / 10.4 / 10.4K` |
+| **`c85-r4` `16k-on`** | **`18.01 / 20.01 / 20.07 / 19.82 GiB`** | **`0.90 s` (`0.82–0.97 s`)** | **`0.495 s` / `0.158 s`** | **`0.53 s` / `0.85 s`** | **`6,160`** | **`9.7 / 10.4 / 10.7 / 10.8K`** |
+| `c85-r2` `32k-on` | `15.81 / 17.88 / 17.94 / 17.75 GiB` | `1.27 s` (`1.24–1.31 s`) | `1.14 s` / `0.441 s` | `0.68 s` / — | `8,168` | `9.3 / 10.4 / 11.0 / 10.8K` |
+| **`c85-r4` `32k-on`** | **`15.86 / 17.90 / 17.90 / 17.85 GiB`** | **`1.30 s` (`1.27–1.32 s`)** | **`1.087 s` / `0.416 s`** | **`0.96 s` / `1.27 s`** | **`8,367`** | **`10.3 / 10.9 / 11.2 / 11.4K`** |
+| `c85-r2` `32k-balanced` | `15.91 / 17.87 / 17.96 / 17.71 GiB` | `1.40 s` (`1.40 s`) | `1.40 s` / `0.848 s` | `1.54 s` / — | `9,047` | `10.2 / 10.6 / 10.9 / 11.1K` |
+| **`c85-r4` `32k-balanced`** | **`15.91 / 17.75 / 17.92 / 17.77 GiB`** | `1.89 s` (`1.39–2.38 s`)\* | **`1.383 s` / `0.879 s`** | `1.81 s` / `2.15 s` | **`9,173`** | `8.5\*\* / 10.9 / 10.6 / `**`11.5K`** |
+
+*\*On `c85-r4` `32k-balanced`, repeat 1/2 had worst stall `1.39 s` (matching `r2`), while repeat 2/2 recorded one `2.38 s` spike when a probe landed during the final `[14, 40)` segment (`p90` stayed `1.37–1.39 s` on both repeats).*
+
+*\*\*`32k-balanced` ran `prefill` directly after boot without a preceding determinism warmup, depressing the cold first `16K` sample (`8,472 tok/s`).*
+
+*(On `c85-r4` `16k-on`, `sonar_ttft` remained flat at `44.9 / 71.0 / 97.6 ms` for `7 / 30 / 68` tokens, and `sonar_mixed` short TTFT was `212.1 ms` median.)*
+
+### Conclusion (`candidate-85-r4`)
+
+- **Solo prefill overhead nearly eliminated across all arms:**
+  - **`32k-on`** jumped **`+11.3% / +4.4% / +2.2% / +5.2%`** over `c85-r2` (`10,349 / 10,854 / 11,245 / 11,364 tok/s`), beating `c84` fixed `16K` at **every** prompt size (`+2.4%` at 16K to `+5.2%` at 131K) and reaching **98% of unsegmented `c84` fixed `32K`** (`11.4K` vs `11.6K` at 131K) while keeping `15.86 GiB` free RAM (`+6.0 GiB/rank` vs `c84` `32K`) and `2.2×` lower decode stall.
+  - **`16k-on`** jumped **`+4.5% / +3.1% / +3.0% / +4.2%`** over `c85-r2` (`9,717 / 10,409 / 10,712 / 10,839 tok/s`), matching `c84` fixed `16K` (`10.8K`) at 131K with zero solo throughput penalty, while cutting worst stall to **`0.90 s`**, decode `p90` to **`0.495 s`**, probe TTFT `p50` to **`0.53 s`**, and lifting post-131K free RAM to **`18.01 / 20.01 / 20.07 / 19.82 GiB`** (`+2.44 GiB` over `c84` `16K`, avoiding mid-chunk allocator churn).
+  - **`32k-balanced`** reached **`11,547 tok/s`** solo 131K prefill (**99.5% of unsegmented `32K`**) and **`9,173 tok/s`** concurrent 131K prefill (`+1.4%` over `r2`, `+3.8%` over `c84` `16K`).
+- **Concurrent 131K prefill (`stall` tps) improved across every arm:** `16k-on` `6,014 -> 6,160` (`+2.4%`), `32k-on` `8,168 -> 8,367` (`+2.4%`), `32k-balanced` `9,047 -> 9,173` (`+1.4%`).
