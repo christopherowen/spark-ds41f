@@ -150,3 +150,26 @@ Unlocked arbitrary encoder layer cuts (`0..20`), eliminated solo segmentation ov
 
 - **`32k-fine2` (`[2,4,6,8,10,12,14,16,18,20]`, `interleave=1`) strictly dominates `16k-on` AND `c84` fixed `16K` on interactive latency + memory + solo throughput:** `0.81 s` worst stall (`0.59 s` best repeat), `0.509 s` decode `p90`, `0.80 s / 0.89 s` probe TTFT `p50 / max` (nearly `2×` better max probe TTFT than `c84` `16K`), `196.0 ms` mixed short TTFT, `7,548 tok/s` concurrent 131K (`+23%` over `16k-on`), `11.4K` solo 131K (`+5.5%` over `c84` `16K`), and **`16.33 / 18.35 / 18.38 / 18.15 GiB` free RAM** (`+0.76 GiB` over `c84` `16K`, `+6.45 GiB/rank` over `c84` `32K`).
 - **`32k-fine3` (`[2,5,8,11,14,17,20]`, `interleave=1`) is the balanced `32K` throughput-latency sweet spot:** cuts `32k-on`'s worst stall by **`-34%`** (`1.30 s -> 0.86 s`, beating `16k-on`'s `0.90 s`) and decode `p90` by **`-35%`** (`1.087 s -> 0.705 s`) while holding **`8,213 tok/s`** concurrent 131K (`+33%` over `16k-on`), **`11.3–11.4K`** solo 64K/131K, and **`16.20 GiB`** free RAM on `dgx1`.
+
+---
+
+## `candidate-85-r6`: Skip `late_admission` Wait on Decode-to-Prefill Return (Negative Throughput A/B; `58738ec679c`, `spark-ds41f:candidate-85-r6`)
+
+Tested skipping `EngineCore`'s `late_admission` wait (`batch_queue[0][2].result()`) when an interleaved decode step is in flight and `_spark_ready_to_resume_paused_prefill()` is `True`, paired with a dedicated `LayerProgress._segment_event` so overlapped segments never collide with an in-flight decode's CUDA-graph event.
+
+### Verification & Live `tp4-ring` A/B (`c85-r5` vs `c85-r6`)
+
+- **Tests & Determinism:** `59 / 59` GB10 GPU tests PASSED; live `--wide` 0-ULP determinism PASSED (`0` token diffs, `0` logprob diffs on both `32k-fine3` and `32k-fine2`).
+
+| Arm | Post-131K `MemAvailable` (`dgx1..4`) | Worst stall (min–max) | Decode `p90` / mean | Probe TTFT `p50` / `max` | `stall` 131K tps | Solo prefill `16K / 32K / 64K / 131K` | `sonar_mixed` short TTFT |
+|---|---|---:|---:|---:|---:|---|---:|
+| `c85-r5` `32k-fine3` | `16.20 / 18.26 / 18.25 / 18.09 GiB` | `0.86 s` (`0.75–0.97 s`) | `0.705 s` / `0.460 s` | **`1.03 s` / `1.32 s`** | `8,213` | `10.4 / 10.8 / 11.4 / 11.3K` | `203.8 ms` |
+| `c85-r6` `32k-fine3` | `16.20 / 18.25 / 18.32 / 18.08 GiB` | `0.87 s` (`0.75–0.99 s`) | `0.713 s` / `0.478 s` | `1.20 s` / `1.47 s` | `8,225` (`+0.1%`) | `9.8 / 10.8 / 11.2 / 11.5K` | `209.4 ms` |
+| `c85-r5` `32k-fine2` | `16.33 / 18.35 / 18.38 / 18.15 GiB` | `0.81 s` (`0.59–1.03 s`) | **`0.509 s`** / `0.371 s` | **`0.80 s` / `0.89 s`** | `7,548` | `10.4 / 10.5 / 11.0 / 11.4K` | `196.0 ms` |
+| `c85-r6` `32k-fine2` | `16.26 / 18.35 / 18.37 / 18.16 GiB` | `0.81 s` (`0.62–1.00 s`) | `0.572 s` / `0.381 s` | `0.94 s` / `1.10 s` | `7,578` (`+0.4%`) | `10.3 / 10.7 / 10.8 / 11.3K` | `196.3 ms` |
+
+### Conclusion (`candidate-85-r6`)
+
+- **Measured dead end for `skip_late_for_resume`:** Throughput was flat within noise (`+0.1%` on `fine3`, `+0.4%` on `fine2`), proving there was **no host/EngineCore decode→prefill launch bubble** in `c85-r5` — the `~15–20 ms` decode tail after layer 30 already completely hid resumed-segment worker prep.
+- **Probe TTFT regressed `+140–210 ms`:** Skipping `late_admission` locked newly arriving short prompts behind the already-dispatched resumed segment (`0.80/0.89 s -> 0.94/1.10 s` on `fine2`; `1.03/1.32 s -> 1.20/1.47 s` on `fine3`).
+- **Verdict:** **Reject the `skip_late_for_resume` branch** (revert to `c85-r5`'s `late_admission` behavior); keep the clean `_segment_event` isolation if desired, and recognize that `fine2`'s `~7,550 tok/s` vs `fine3`'s `~8,215 tok/s` is true GPU-side work (more interleaved decode steps + L2/carry cost across 36 vs 24 cuts), not a host scheduling bubble.
