@@ -467,7 +467,8 @@ def test_purge_compile_state_strips_dead_ir_and_preserves_bound_callable(monkeyp
     stripped = prepare.purge_compile_state()
     assert stripped == 1
     assert released == [True]
-    assert fake_kc._memory_cache == {}
+    assert fake_kc._memory_cache["k1"] is kernel
+    assert fake_kc._memory_cache["k2"] is unbound_kernel
     assert kernel.prim_func is None
     assert adapter.ir_module is None
     assert adapter.wrapped_source is None

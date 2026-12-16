@@ -1121,16 +1121,14 @@ def purge_compile_state(registry: JitWarmupRegistry | None = None) -> int:
                 if lock is not None:
                     with lock:
                         kernels = list(mem.values())
-                        mem.clear()
                 else:
                     kernels = list(mem.values())
-                    mem.clear()
                 for kernel in kernels:
                     _strip_kernel(kernel)
     except Exception:
         pass
 
-    if registry is not None:
+    if registry is not None and hasattr(registry, "registrations"):
         seen_impls: set[int] = set()
         for entry in declared_calls(registry):
             fn = entry[0]
@@ -1143,9 +1141,6 @@ def purge_compile_state(registry: JitWarmupRegistry | None = None) -> int:
                 if isinstance(kcache, dict):
                     for kernel in list(kcache.values()):
                         _strip_kernel(kernel)
-                prep_cache = getattr(candidate, "_prepared_kernel_cache", None)
-                if isinstance(prep_cache, dict):
-                    prep_cache.clear()
                 cf_cache = getattr(candidate, "_call_form_cache", None)
                 if isinstance(cf_cache, dict):
                     cf_cache.clear()
