@@ -1680,14 +1680,22 @@ def test_skip_gather_lookback_on_non_engram_segments_and_segment_prep_cache(
     assert runner._spark_try_reuse_segment_prep(s1, bdesc, 0) is None
 
 
-def test_mid_group_cut_preserves_topk_indices_across_intervening_clobber():
+def test_mid_group_cut_preserves_topk_indices_across_intervening_clobber(monkeypatch):
     """Cutting inside an indexer group (index_source_layer_id < seg_end)
     saves topk_indices_buffer on pause, restores it on resume after an
     intervening step clobbers topk_indices_buffer, reuses the saved clone
     across consecutive mid-group cuts, and releases it at the next source."""
-    h = _make_harness(num_layers=10, device="cpu")
+    h = _build_synthetic_model(
+        monkeypatch,
+        num_layers=10,
+        ced_decoder_start=9,
+        aux_layers=(),
+        with_engram=False,
+        with_sink=False,
+    )
+    device = h.device
     num_tokens = 12
-    h.model.topk_indices_buffer = torch.zeros((32, 4), dtype=torch.int32)
+    h.model.topk_indices_buffer = torch.zeros((32, 4), dtype=torch.int32, device=device)
     # Assign indexer groups: layers 0..1 SWA (None), layers 2..7 source=2, layers 8..9 source=8.
     for idx, layer in enumerate(h.model.layers):
         if idx < 2:
@@ -1706,7 +1714,12 @@ def test_mid_group_cut_preserves_topk_indices_across_intervening_clobber():
     assert h.model._segment_topk_source_layer(9) == 8
 
     # Hook layer 2 to populate topk_indices_buffer and layers 4/6 to record what they observe.
-    expected_topk = torch.arange(num_tokens * 4, dtype=torch.int32).view(num_tokens, 4) + 100
+    expected_topk = (
+        torch.arange(num_tokens * 4, dtype=torch.int32, device=device).view(
+            num_tokens, 4
+        )
+        + 100
+    )
     observed: dict[int, torch.Tensor] = {}
     orig_forwards = {}
     for idx in (2, 4, 6):
@@ -1725,8 +1738,8 @@ def test_mid_group_cut_preserves_topk_indices_across_intervening_clobber():
 
         layer.forward = _make_wrapped(idx, orig_forwards[idx])
 
-    ids = torch.arange(1, num_tokens + 1, dtype=torch.long)
-    pos = torch.arange(num_tokens, dtype=torch.long)
+    ids = torch.arange(1, num_tokens + 1, dtype=torch.long, device=device)
+    pos = torch.arange(num_tokens, dtype=torch.long, device=device)
 
     # Segment [0, 2): SWA only -> no topk carry saved.
     h.model.set_prefill_layer_segment("req-topk", (0, 2), is_final=False)

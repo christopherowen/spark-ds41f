@@ -402,7 +402,7 @@ def test_abort_of_paused_prefill_clears_state_and_avoids_cache_pollution(
     assert seg0.prefill_segment_final is False
     assert scheduler._paused_prefill is not None
 
-    scheduler.finish_requests(["long"], RequestStatus.FINISHED_ABORTED)
+    scheduler.finish_requests(["long", "peer_long"], RequestStatus.FINISHED_ABORTED)
     assert scheduler._paused_prefill is None
 
     cleanup = scheduler.schedule()
@@ -623,6 +623,11 @@ def test_engine_core_step_with_batch_queue_skips_sampling_for_non_final_segments
     long_req = _make_req(utils, "long", 800, token_offset=800)
     long_req.max_tokens = 1
     scheduler.add_request(long_req)
+    monkeypatch.setattr(
+        scheduler,
+        "_spark_has_concurrent_work_for_segments",
+        lambda *a, **kw: True,
+    )
 
     # Step 1: launches segment (0, 2), stores _pending_segment_exec, no sample!
     outputs, executed = engine.step_with_batch_queue()
