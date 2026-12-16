@@ -606,42 +606,60 @@ def moe_combine_v41(
             pos = T.alloc_local([topk], T.int32)
             w = T.alloc_local([topk], T.float32) if weighted else None
             sv = T.alloc_fragment([block_D], T.bfloat16) if shared else None
-            if not accumulate:
-                T.clear(acc)
-            for k in T.unroll(topk):
-                pos[k] = RoutePos[row, k]
-                if weighted:
-                    w[k] = Weights[row, k]
-            pdl.chain()
             if accumulate:
-                for d in T.Parallel(block_D):
-                    acc[d] = Out[row, col_offset + bd * block_D + d]
-            if shared:
-                # Requested after the wait, which orders it after the shared
-                # expert's stores on the aux stream, and before the routes' loads;
-                # added after their sum: the shared row's latency stays hidden.
-                for d in T.Parallel(block_D):
-                    sv[d] = Shared[row, col_offset + bd * block_D + d]
-            for k in T.unroll(topk):
-                if pos[k] >= 0:
+                has_any = T.alloc_local([1], T.int32)
+                has_any[0] = 0
+                for k in T.unroll(topk):
+                    pos[k] = RoutePos[row, k]
+                    if pos[k] >= 0:
+                        has_any[0] = 1
+                pdl.chain()
+                if has_any[0] != 0:
                     for d in T.Parallel(block_D):
-                        if weighted:
-                            acc[d] = T.fma(
-                                w[k],
-                                T.cast(Y[pos[k], bd * block_D + d], T.float32),
-                                acc[d],
-                            )
-                        else:
-                            acc[d] = acc[d] + T.cast(
-                                Y[pos[k], bd * block_D + d], T.float32
-                            )
-            for d in T.Parallel(block_D):
+                        acc[d] = Out[row, col_offset + bd * block_D + d]
+                    for k in T.unroll(topk):
+                        if pos[k] >= 0:
+                            for d in T.Parallel(block_D):
+                                acc[d] = acc[d] + T.cast(
+                                    Y[pos[k], bd * block_D + d], T.float32
+                                )
+                    for d in T.Parallel(block_D):
+                        Out[row, col_offset + bd * block_D + d] = acc[d]
+            else:
+                T.clear(acc)
+                for k in T.unroll(topk):
+                    pos[k] = RoutePos[row, k]
+                    if weighted:
+                        w[k] = Weights[row, k]
+                pdl.chain()
                 if shared:
-                    Out[row, col_offset + bd * block_D + d] = T.cast(
-                        acc[d] + T.cast(sv[d], T.float32), out_dtype
-                    )
-                else:
-                    Out[row, col_offset + bd * block_D + d] = T.cast(acc[d], out_dtype)
+                    # Requested after the wait, which orders it after the shared
+                    # expert's stores on the aux stream, and before the routes' loads;
+                    # added after their sum: the shared row's latency stays hidden.
+                    for d in T.Parallel(block_D):
+                        sv[d] = Shared[row, col_offset + bd * block_D + d]
+                for k in T.unroll(topk):
+                    if pos[k] >= 0:
+                        for d in T.Parallel(block_D):
+                            if weighted:
+                                acc[d] = T.fma(
+                                    w[k],
+                                    T.cast(Y[pos[k], bd * block_D + d], T.float32),
+                                    acc[d],
+                                )
+                            else:
+                                acc[d] = acc[d] + T.cast(
+                                    Y[pos[k], bd * block_D + d], T.float32
+                                )
+                for d in T.Parallel(block_D):
+                    if shared:
+                        Out[row, col_offset + bd * block_D + d] = T.cast(
+                            acc[d] + T.cast(sv[d], T.float32), out_dtype
+                        )
+                    else:
+                        Out[row, col_offset + bd * block_D + d] = T.cast(
+                            acc[d], out_dtype
+                        )
 
     if strip_hidden is None:
 
@@ -2601,7 +2619,11 @@ class MoeExpertsV41Plan:
             if req_strips < 1:
                 raise ValueError(f"column_strips ({req_strips}) must be >= 1")
         else:
-            req_strips = DEFAULT_COLUMN_STRIPS
+            # Slot-mapped unfused plans (TP1/TP2) alias h (2*inter) and stripped
+            # down output: 2 strips (2560 cols) halves hq re-reads and wave
+            # kernel launches while preserving 100% of TP1's RAM win and ~85% of
+            # TP2's.
+            req_strips = 2 if self.slot_map else DEFAULT_COLUMN_STRIPS
         can_strip = (
             req_strips > 1
             and self._has_prefill_tiles()

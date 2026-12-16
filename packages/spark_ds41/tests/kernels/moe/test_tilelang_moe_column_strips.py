@@ -229,8 +229,8 @@ def test_column_strip_kernel_declarations_and_guards():
     assert drafter.num_strips == 1
     assert drafter.strip_cols == 5120
 
-    # Slot-cache plans (TP1/TP2 expert offload) also strip prefill down+combine
-    # and declare FP32 wave-accumulation kernels for multi-wave prefills.
+    # Slot-cache plans (TP1/TP2 expert offload) strip prefill down+combine into
+    # 2 strips (2560 cols) and declare FP32 wave-accumulation kernels.
     slot_plan = MoeExpertsV41Plan(
         384,
         6,
@@ -242,16 +242,16 @@ def test_column_strip_kernel_declarations_and_guards():
         slot_map=True,
         late_rows=16,
     )
-    assert slot_plan.num_strips == DEFAULT_COLUMN_STRIPS == 4
-    assert slot_plan.strip_cols == 1280
-    assert slot_plan.kernels()["prefill_down"][2]["strip_N"] == 1280
+    assert slot_plan.num_strips == 2
+    assert slot_plan.strip_cols == 2560
+    assert slot_plan.kernels()["prefill_down"][2]["strip_N"] == 2560
     for d in slot_plan.prefill_dispatch.values():
-        assert d.strip_hidden == 1280
+        assert d.strip_hidden == 2560
         dk = d.kernels()
         assert set(dk["accum_kernels"].keys()) == {False, True}
         assert dk["accum_kernels"][False][2]["accumulate"] is False
         assert dk["accum_kernels"][True][2]["accumulate"] is True
-        assert dk["accum_kernels"][True][2]["strip_hidden"] == 1280
+        assert dk["accum_kernels"][True][2]["strip_hidden"] == 2560
     for d in (*slot_plan.decode_dispatch.values(), *slot_plan.dispatch.values()):
         assert d.strip_hidden is None
         assert d.kernels()["accum_kernels"] == {}
@@ -619,7 +619,7 @@ def test_column_strip_pdl_source_compliance():
     "intermediate, min_save_8k, min_save_16k, max_8k_mib, max_16k_mib",
     [
         (1536, 580.0, 1080.0, 760.0, 1280.0),
-        (768, 780.0, 1450.0, 500.0, 820.0),
+        (768, 650.0, 1200.0, 620.0, 1050.0),
     ],
 )
 def test_slot_map_stripped_workspace_reduction_and_monotonicity(
@@ -740,8 +740,8 @@ def test_slot_map_stripped_wave_accumulate_parity(
     )
     assert plan._uses_column_strips(rows)
 
-    weights = plan.prepare_weights((w13_packed, w13_sf), (w2_packed, w2_sf))
-    ref_weights = ref_plan.prepare_weights((w13_packed, w13_sf), (w2_packed, w2_sf))
+    weights = plan.prepare_weights(w13_packed, w13_sf, w2_packed, w2_sf)
+    ref_weights = ref_plan.prepare_weights(w13_packed, w13_sf, w2_packed, w2_sf)
 
     # 1) Single-pass stripped must be 0-ULP bit-identical to unstripped.
     out_single = torch.empty((rows, hidden), dtype=out_dtype, device="cuda")
