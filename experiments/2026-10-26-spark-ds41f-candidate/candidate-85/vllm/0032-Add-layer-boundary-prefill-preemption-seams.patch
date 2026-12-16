@@ -585,6 +585,14 @@ diff --git a/vllm/v1/worker/gpu/model_runner.py b/vllm/v1/worker/gpu/model_runne
 index 98f32e1..7e2c876 100644
 --- a/vllm/v1/worker/gpu/model_runner.py
 +++ b/vllm/v1/worker/gpu/model_runner.py
+@@ -20,6 +20,6 @@ import weakref
+ from collections import defaultdict
+ from collections.abc import Callable, Iterator
+-from contextlib import AbstractContextManager, contextmanager
++from contextlib import AbstractContextManager, contextmanager, nullcontext
+ from copy import copy
+ from dataclasses import dataclass
+ from typing import TYPE_CHECKING, Any, cast
 @@ -90,6 +90,7 @@ from vllm.v1.conf_compute_utils import install as install_conf_compute_copy_patc
  from vllm.v1.core.sched.output import GrammarOutput, SchedulerOutput
  from vllm.v1.kv_cache_interface import KVCacheConfig, MambaSpec
@@ -641,36 +649,147 @@ index 98f32e1..7e2c876 100644
              ),
              num_active_loras=num_active_loras,
              parallel_config=self.parallel_config,
-@@ -2513,11 +2529,12 @@ class GPUModelRunner(SparkModelRunnerMixin, LoRAModelRunnerMixin):
-             input_batch = self.prepare_inputs(
-                 scheduler_output, batch_req_state, batch_desc, num_active_loras
-             )
+@@ -2506,28 +2522,53 @@ class GPUModelRunner(SparkModelRunnerMixin, LoRAModelRunnerMixin):
+         cudagraph_stats = None
++        reused_segment_prep = (
++            self._spark_try_reuse_segment_prep(
++                scheduler_output, batch_desc, num_active_loras
++            )
++            if not dummy_run
++            else None
++        )
++        if reused_segment_prep is None:
++            self._spark_invalidate_segment_prep_cache()
+         if not dummy_run:
+             # Common case.
+             # Prepare all the inputs and copy to the input buffers.
+             if self.observability_config.cudagraph_metrics:
+                 cudagraph_stats = make_cudagraph_stats(batch_desc, num_toks)
+             assert batch_req_state is not None
+-            input_batch = self.prepare_inputs(
+-                scheduler_output, batch_req_state, batch_desc, num_active_loras
+-            )
 -            set_consumed = getattr(
 -                self.draft_tokens_handler, "set_consumed_draft_tokens", None
 -            )
 -            if callable(set_consumed):
 -                set_consumed(input_batch, self.req_states.draft_tokens)
-+            if prefill_segment_final:
-+                set_consumed = getattr(
-+                    self.draft_tokens_handler, "set_consumed_draft_tokens", None
+-            block_tables, slot_mappings = self.prepare_attn(input_batch)
+-            # Mamba prefix-cache pre-copy: migrate recurrent state across block
+-            # boundaries before the forward. Runs only on real batches, and
+-            # before model_state.prepare_attn gathers num_accepted_tokens so the
+-            # boundary reset is visible to the attention metadata.
+-            self.model_state.preprocess_state(
+-                input_batch,
+-                block_tables,
+-                self.kv_cache_config,
+-                self.req_states.num_computed_tokens.gpu,
+-            )
++            if reused_segment_prep is not None:
++                (
++                    input_batch,
++                    block_tables,
++                    slot_mappings,
++                    slot_mappings_by_layer,
++                    attn_metadata,
++                ) = reused_segment_prep
++                if prefill_segment_final:
++                    set_consumed = getattr(
++                        self.draft_tokens_handler, "set_consumed_draft_tokens", None
++                    )
++                    if callable(set_consumed):
++                        set_consumed(input_batch, self.req_states.draft_tokens)
++            else:
++                input_batch = self.prepare_inputs(
++                    scheduler_output, batch_req_state, batch_desc, num_active_loras
 +                )
-+                if callable(set_consumed):
-+                    set_consumed(input_batch, self.req_states.draft_tokens)
-             block_tables, slot_mappings = self.prepare_attn(input_batch)
-             # Mamba prefix-cache pre-copy: migrate recurrent state across block
-             # boundaries before the forward. Runs only on real batches, and
-@@ -2749,6 +2766,9 @@ class GPUModelRunner(SparkModelRunnerMixin, LoRAModelRunnerMixin):
++                if prefill_segment_final:
++                    set_consumed = getattr(
++                        self.draft_tokens_handler, "set_consumed_draft_tokens", None
++                    )
++                    if callable(set_consumed):
++                        set_consumed(input_batch, self.req_states.draft_tokens)
++                block_tables, slot_mappings = self.prepare_attn(input_batch)
++                # Mamba prefix-cache pre-copy: migrate recurrent state across block
++                # boundaries before the forward. Runs only on real batches, and
++                # before model_state.prepare_attn gathers num_accepted_tokens so the
++                # boundary reset is visible to the attention metadata.
++                self.model_state.preprocess_state(
++                    input_batch,
++                    block_tables,
++                    self.kv_cache_config,
++                    self.req_states.num_computed_tokens.gpu,
++                )
+ 
+             if self.lora_config:
+@@ -2647,7 +2689,10 @@ class GPUModelRunner(SparkModelRunnerMixin, LoRAModelRunnerMixin):
+-        attn_metadata = None
+-        slot_mappings_by_layer = None
++        if reused_segment_prep is None:
++            attn_metadata = None
++            slot_mappings_by_layer = None
+         ubatch_state: UBatchState | None = None
+-        if batch_desc.num_ubatches > 1:
++        if reused_segment_prep is not None:
++            pass
++        elif batch_desc.num_ubatches > 1:
+             assert self.ubatch_runner is not None
+             assert block_tables is not None and slot_mappings is not None
+             ubatch_state = self.ubatch_runner.prepare(
+@@ -2715,10 +2761,27 @@ class GPUModelRunner(SparkModelRunnerMixin, LoRAModelRunnerMixin):
+                     # indices from the previous real batch.
+                     for_capture=dummy_run and batch_desc.cg_mode == CUDAGraphMode.FULL,
+                 )
++                if not dummy_run and prefill_segment is not None:
++                    self._spark_store_segment_prep(
++                        scheduler_output,
++                        batch_desc,
++                        num_active_loras,
++                        (
++                            input_batch,
++                            block_tables,
++                            slot_mappings,
++                            slot_mappings_by_layer,
++                            attn_metadata,
++                        ),
++                    )
+ 
+         input_ids = input_batch.input_ids
+         inputs_embeds = None
+         ec_connector_output = None
+-        if self.uses_inputs_embeds and self.is_first_pp_rank:
++        if (
++            self.uses_inputs_embeds
++            and self.is_first_pp_rank
++            and reused_segment_prep is None
++        ):
+             # Prepare inputs_embeds (MM encoder outputs and/or prompt_embeds
+             # overlay). Only first PP rank prepares them.
+@@ -2749,6 +2810,11 @@ class GPUModelRunner(SparkModelRunnerMixin, LoRAModelRunnerMixin):
              if inputs_embeds is not None and not requires_raw_input_tokens(self.model):
                  input_ids = None
  
 +        if prefill_segment is not None:
 +            self._spark_begin_prefill_layer_segment(scheduler_output)
++            if prefill_segment_final:
++                self._spark_invalidate_segment_prep_cache()
 +
          model_inputs = {
              "input_ids": input_ids,
              "positions": input_batch.positions,
-@@ -2822,70 +2842,97 @@ class GPUModelRunner(SparkModelRunnerMixin, LoRAModelRunnerMixin):
-             ):
+@@ -2814,57 +2880,126 @@ class GPUModelRunner(SparkModelRunnerMixin, LoRAModelRunnerMixin):
+-            if batch_desc.cg_mode == CUDAGraphMode.NONE and (
++            if (
++                prefill_segment_final
++                and batch_desc.cg_mode == CUDAGraphMode.NONE
++                and (
+                 (
+                     has_prefill
+                     and input_batch.num_tokens_after_padding > max_cg_tokens
+                 )
+                 or bool(scheduler_output.scheduled_encoder_inputs)
+-            ):
++            )):
                  self._pending_post_prefill_cache_flush = True
  
 -        self.step_timing.record_batch(
@@ -732,87 +851,92 @@ index 98f32e1..7e2c876 100644
 +                )
 +            )
 +        )
-+        if record_segment_end and self.layer_progress is not None:
-+            self.layer_progress._suppress_hook = True
++        use_segment_wakeup = (
++            record_segment_end
++            and self.layer_progress is not None
++            and hasattr(self.layer_progress, "segment_wakeup")
++        )
++        if use_segment_wakeup and self.layer_progress is not None:
++            segment_ctx = self.layer_progress.segment_wakeup(prefill_segment[1] - 1)
++        else:
++            segment_ctx = nullcontext()
++            if record_segment_end and self.layer_progress is not None:
++                self.layer_progress._suppress_hook = True
 +        try:
-+            # Run model.
-+            if batch_desc.cg_mode == CUDAGraphMode.FULL:
-+                # Use explicit cudagraph replay for FULL mode.
-+                # NOTE(woosuk): Here, we don't need to pass the input tensors,
-+                # because they are already copied to the CUDA graph input buffers.
-+                assert self.cudagraph_manager is not None
-                 self.kv_connector.pre_forward(
-                     scheduler_output, input_batch, attn_metadata=attn_metadata
-                 )
--                if ubatch_state is not None:
--                    assert self.ubatch_runner is not None
--                    model_output = self.ubatch_runner.run(
--                        self.model, model_inputs, ubatch_state
--                    )
--                elif batch_desc.cg_mode == CUDAGraphMode.PIECEWISE:
--                    # Run the PIECEWISE graph (compiled PW cudagraph or breakable
--                    # cudagraph, chosen inside run_pw_graph). cg_mode is only
--                    # PIECEWISE after the cudagraph manager exists.
--                    assert self.cudagraph_manager is not None
--                    model_output = self.cudagraph_manager.run_pw_graph(
--                        self.model, model_inputs
-+                model_output = self.cudagraph_manager.run_fullgraph(batch_desc)
-+            else:
-+                # For piecewise and eager mode, just call model().
-+                batch_descriptor = BatchDescriptor(
-+                    num_tokens=input_batch.num_tokens_after_padding,
-+                    num_reqs=(
-+                        batch_desc.num_reqs
-+                        if batch_desc.num_tokens
-+                        == self.model_state.single_request_prefill_cudagraph_tokens
-+                        else None
-+                    ),
-+                    num_active_loras=batch_desc.num_active_loras,
-+                )
-+
-+                with set_forward_context(
-+                    attn_metadata,
-+                    self.vllm_config,
-+                    num_tokens=input_batch.num_tokens_after_padding,
-+                    cudagraph_runtime_mode=batch_desc.cg_mode,
-+                    num_tokens_across_dp=dp_sync_state
-+                    and dp_sync_state.num_tokens_across_dp,
-+                    batch_descriptor=batch_descriptor,
-+                    ubatch_slices=ubatch_slices,
-+                    moe_prefill_metadata=self._build_moe_prefill_metadata(input_batch),
-+                    slot_mapping=slot_mappings_by_layer,
-+                    skip_compiled=skip_compiled,
-+                    is_padding=input_batch.is_padding,
-+                ):
++            with segment_ctx:
++                # Run model.
++                if batch_desc.cg_mode == CUDAGraphMode.FULL:
++                    # Use explicit cudagraph replay for FULL mode.
++                    # NOTE(woosuk): Here, we don't need to pass the input tensors,
++                    # because they are already copied to the CUDA graph input buffers.
++                    assert self.cudagraph_manager is not None
 +                    self.kv_connector.pre_forward(
 +                        scheduler_output, input_batch, attn_metadata=attn_metadata
-                     )
--                else:
--                    # Eager (NONE): call the raw model directly.
--                    model_output = self.model(**model_inputs)
-+                    if ubatch_state is not None:
-+                        assert self.ubatch_runner is not None
-+                        model_output = self.ubatch_runner.run(
-+                            self.model, model_inputs, ubatch_state
++                    )
++                    model_output = self.cudagraph_manager.run_fullgraph(batch_desc)
++                else:
++                    # For piecewise and eager mode, just call model().
++                    batch_descriptor = BatchDescriptor(
++                        num_tokens=input_batch.num_tokens_after_padding,
++                        num_reqs=(
++                            batch_desc.num_reqs
++                            if batch_desc.num_tokens
++                            == self.model_state.single_request_prefill_cudagraph_tokens
++                            else None
++                        ),
++                        num_active_loras=batch_desc.num_active_loras,
++                    )
++
++                    with set_forward_context(
++                        attn_metadata,
++                        self.vllm_config,
++                        num_tokens=input_batch.num_tokens_after_padding,
++                        cudagraph_runtime_mode=batch_desc.cg_mode,
++                        num_tokens_across_dp=dp_sync_state
++                        and dp_sync_state.num_tokens_across_dp,
++                        batch_descriptor=batch_descriptor,
++                        ubatch_slices=ubatch_slices,
++                        moe_prefill_metadata=self._build_moe_prefill_metadata(
++                            input_batch
++                        ),
++                        slot_mapping=slot_mappings_by_layer,
++                        skip_compiled=skip_compiled,
++                        is_padding=input_batch.is_padding,
++                    ):
++                        self.kv_connector.pre_forward(
++                            scheduler_output, input_batch, attn_metadata=attn_metadata
 +                        )
-+                    elif batch_desc.cg_mode == CUDAGraphMode.PIECEWISE:
-+                        # Run the PIECEWISE graph (compiled PW cudagraph or breakable
-+                        # cudagraph, chosen inside run_pw_graph). cg_mode is only
-+                        # PIECEWISE after the cudagraph manager exists.
-+                        assert self.cudagraph_manager is not None
-+                        model_output = self.cudagraph_manager.run_pw_graph(
-+                            self.model, model_inputs
-+                        )
-+                    else:
-+                        # Eager (NONE): call the raw model directly.
-+                        model_output = self.model(**model_inputs)
++                        if ubatch_state is not None:
++                            assert self.ubatch_runner is not None
++                            model_output = self.ubatch_runner.run(
++                                self.model, model_inputs, ubatch_state
++                            )
++                        elif batch_desc.cg_mode == CUDAGraphMode.PIECEWISE:
++                            # Run the PIECEWISE graph (compiled PW cudagraph or breakable
++                            # cudagraph, chosen inside run_pw_graph). cg_mode is only
++                            # PIECEWISE after the cudagraph manager exists.
++                            assert self.cudagraph_manager is not None
++                            model_output = self.cudagraph_manager.run_pw_graph(
++                                self.model, model_inputs
++                            )
++                        else:
++                            # Eager (NONE): call the raw model directly.
++                            model_output = self.model(**model_inputs)
 +        finally:
-+            if record_segment_end and self.layer_progress is not None:
++            if (
++                not use_segment_wakeup
++                and record_segment_end
++                and self.layer_progress is not None
++            ):
 +                self.layer_progress._suppress_hook = False
  
          self.kv_connector.finish_forward()
  
-+        if record_segment_end and self.layer_progress is not None:
++        if (
++            record_segment_end
++            and not use_segment_wakeup
++            and self.layer_progress is not None
++        ):
 +            self.layer_progress.record_segment_end()
 +        if not prefill_segment_final:
 +            if self.layer_progress is not None:

@@ -1560,3 +1560,121 @@ def test_five_segment_cuda_bit_identity_and_sinkhorn_sync(monkeypatch):
     assert torch.equal(seg_out, ref_out)
     for actual, expected in zip(seg_aux, ref_aux, strict=True):
         assert torch.equal(actual, expected)
+
+
+def test_skip_gather_lookback_on_non_engram_segments_and_segment_prep_cache(
+    monkeypatch,
+):
+    """Non-Engram segments ([2, 8), [8, 14), [20, 40)) skip gather_lookback,
+    and SparkModelRunnerMixin caches/reuses segment prep across consecutive
+    segments while invalidating on intervening steps, state changes, or final
+    segments."""
+    import sys
+
+    import numpy as np
+    from vllm.v1.worker.gpu.model_states.default import DefaultModelState
+
+    from spark_ds41.model.model_state import DeepseekV41ModelState
+    from spark_ds41.runner.mixin import SparkModelRunnerMixin
+
+    tokens = 12
+    ids = torch.arange(1, 1 + tokens, dtype=torch.int32)
+    qsl = torch.tensor([0, tokens], dtype=torch.int32)
+    lb = torch.zeros((1, 3), dtype=torch.int32)
+    h = _build_synthetic_model(monkeypatch, with_engram=True, with_sink=False)
+
+    lookback_calls: list[int] = []
+    monkeypatch.setitem(
+        sys.modules,
+        "spark_ds41.tilelang.lookback",
+        SimpleNamespace(gather_lookback=lambda *a, **kw: lookback_calls.append(1)),
+    )
+    monkeypatch.setattr(
+        DefaultModelState,
+        "prepare_inputs",
+        lambda self, input_batch, req_states: {},
+    )
+
+    state = object.__new__(DeepseekV41ModelState)
+    state.lookback_token_ids = lb
+    state.disk_engram_models = (h.model,)
+    state.ced_state = None
+    state.steering = None
+    state.lora_runtime = None
+    state._mm_admit_drain_before_stage = False
+    state._mm_admit_in_step = False
+    monkeypatch.setattr(
+        state, "_early_engram_ids", lambda m, ib, active_layers=None: None
+    )
+    monkeypatch.setattr(state, "_make_engram_prefetch", lambda m, ib: (lambda: None))
+
+    fake_batch = SimpleNamespace(input_ids=ids, query_start_loc=qsl, idx_mapping=None)
+    fake_reqs = SimpleNamespace(
+        num_computed_tokens=SimpleNamespace(gpu=None),
+        all_token_ids=SimpleNamespace(gpu=None),
+    )
+
+    # [0, 2) has L1 -> runs gather_lookback.
+    h.model.set_prefill_layer_segment("req-lb", (0, 2), is_final=False)
+    state.prepare_inputs(fake_batch, fake_reqs)
+    assert len(lookback_calls) == 1
+
+    # [2, 8), [8, 14), [20, 40) have NO Engram layer -> skip gather_lookback.
+    for bounds, is_final in (((2, 8), False), ((8, 14), False), ((20, 40), True)):
+        h.model.set_prefill_layer_segment("req-lb", bounds, is_final=is_final)
+        state.prepare_inputs(fake_batch, fake_reqs)
+    assert len(lookback_calls) == 1
+
+    # [14, 21) has L14 -> runs gather_lookback again.
+    h.model.set_prefill_layer_segment("req-lb", (14, 21), is_final=True)
+    state.prepare_inputs(fake_batch, fake_reqs)
+    assert len(lookback_calls) == 2
+
+    # SparkModelRunnerMixin segment prep cache contract.
+    runner = object.__new__(SparkModelRunnerMixin)
+    runner.dcp_size = 1
+    runner.pcp_manager = None
+    runner.lora_config = None
+    runner.model = SimpleNamespace(clear_paused_prefill=lambda req_ids=None: True)
+    runner.req_states = SimpleNamespace(
+        req_id_to_index={"req-1": 0},
+        num_computed_tokens=SimpleNamespace(np=np.array([16384], dtype=np.int32)),
+    )
+    bdesc = SimpleNamespace(num_ubatches=1, num_tokens=32768)
+
+    def _sched(seg, final, *, finished=(), new=(), enc=()):
+        return SimpleNamespace(
+            prefill_layer_segment=seg,
+            prefill_segment_final=final,
+            num_scheduled_tokens={"req-1": 32768},
+            finished_req_ids=set(finished),
+            preempted_req_ids=set(),
+            scheduled_new_reqs=list(new),
+            scheduled_encoder_inputs=dict(enc),
+            encoder_input_updates={},
+        )
+
+    prep_tuple = ("ib", "bt", "sm", "sm_by_layer", "attn_meta")
+    s0 = _sched((0, 2), False)
+    assert runner._spark_try_reuse_segment_prep(s0, bdesc, 0) is None
+    runner._spark_store_segment_prep(s0, bdesc, 0, prep_tuple)
+
+    # Consecutive resumed segment [2, 8) reuses cached prep.
+    s1 = _sched((2, 8), False)
+    assert runner._spark_try_reuse_segment_prep(s1, bdesc, 0) is prep_tuple
+
+    # Final segment [14, 21) can reuse cached prep, and storing/invalidating clears it.
+    s_final = _sched((14, 21), True)
+    assert runner._spark_try_reuse_segment_prep(s_final, bdesc, 0) is prep_tuple
+    runner._spark_store_segment_prep(s_final, bdesc, 0, prep_tuple)
+    assert runner._spark_try_reuse_segment_prep(s1, bdesc, 0) is None
+
+    # Intervening finished/new request invalidates cached prep.
+    runner._spark_store_segment_prep(s0, bdesc, 0, prep_tuple)
+    assert runner._spark_try_reuse_segment_prep(_sched((2, 8), False, new=["x"]), bdesc, 0) is None
+    assert runner._spark_try_reuse_segment_prep(s1, bdesc, 0) is None
+
+    # clear_paused_prefill also invalidates cached prep.
+    runner._spark_store_segment_prep(s0, bdesc, 0, prep_tuple)
+    runner._spark_clear_paused_prefill(["req-1"])
+    assert runner._spark_try_reuse_segment_prep(s1, bdesc, 0) is None

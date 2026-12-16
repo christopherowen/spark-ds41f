@@ -609,13 +609,11 @@ class DeepseekV41ModelState(DefaultModelState):
                 self._mm_admit_drain_before_stage = True
 
             # Queue disk Engram reads before super().prepare_inputs so NVMe I/O
-            # overlaps host input prep and Layer 0.
-            gather_lookback(
-                window,
-                input_batch.idx_mapping,
-                req_states.num_computed_tokens.gpu,
-                req_states.all_token_ids.gpu,
-            )
+            # overlaps host input prep and Layer 0. On segmented prefill steps
+            # whose layer slice contains no Engram layer (e.g. [2, 8), [8, 14),
+            # [20, 40)), skip the GPU lookback gather completely.
+            per_model_seg_layers: list[tuple[Any, tuple[int, ...] | None, bool]] = []
+            needs_engram_lookback = False
             for model in self.disk_engram_models:
                 seg_engram_layers = (
                     model.active_segment_engram_layer_indices()
@@ -626,6 +624,17 @@ class DeepseekV41ModelState(DefaultModelState):
                 seg_is_final = (
                     True if active_segment is None else bool(active_segment[2])
                 )
+                per_model_seg_layers.append((model, seg_engram_layers, seg_is_final))
+                if seg_engram_layers is None or seg_engram_layers:
+                    needs_engram_lookback = True
+            if needs_engram_lookback:
+                gather_lookback(
+                    window,
+                    input_batch.idx_mapping,
+                    req_states.num_computed_tokens.gpu,
+                    req_states.all_token_ids.gpu,
+                )
+            for model, seg_engram_layers, seg_is_final in per_model_seg_layers:
                 if seg_engram_layers is not None and not seg_engram_layers:
                     model._pending_engram_prefetch = (
                         self._make_engram_prefetch(model, input_batch)

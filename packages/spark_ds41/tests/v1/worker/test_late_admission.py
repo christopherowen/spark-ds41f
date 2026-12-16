@@ -150,3 +150,46 @@ def test_a_captured_graph_records_the_event_at_the_layer_on_every_replay():
         assert still_running
         # Layer 1 starts a quarter of the way through four equal layers.
         assert 0.1 * total < reached < 0.5 * total
+
+
+def test_segment_wakeup_records_at_wake_layer_and_falls_back_on_early_exit():
+    """LayerProgress.segment_wakeup records at the start of wake_layer (seg_end - 1)
+    instead of after the segment completes, removes its temporary hook cleanly,
+    restores _suppress_hook, and falls back to recording on exit if wake_layer
+    was not reached."""
+    log: list[str] = []
+
+    class LoggedEvent(FakeEvent):
+        def record(self):
+            super().record()
+            log.append("record")
+
+    model = CausalLM(log)
+    # Permanent late admission hook at layer 3; segment [0, 2) wakes at layer 1.
+    progress = LayerProgress(model, 3, event_factory=LoggedEvent)
+
+    with progress.segment_wakeup(1):
+        model.model.layers[0](torch.zeros(1))
+        model.model.layers[1](torch.zeros(1))
+
+    assert log == ["layer0", "record", "layer1"]
+    assert progress.event.recorded == 1
+    assert progress._suppress_hook is False
+    # Temporary hook must be removed: running layer 1 again must not record.
+    log.clear()
+    model.model.layers[1](torch.zeros(1))
+    assert log == ["layer1"]
+    assert progress.event.recorded == 1
+
+    # Early exit before wake_layer still records once in finally (no hang).
+    log.clear()
+    with progress.segment_wakeup(2):
+        model.model.layers[0](torch.zeros(1))
+    assert log == ["layer0", "record"]
+    assert progress.event.recorded == 2
+
+    # Permanent hook at layer 3 still works normally after segment_wakeup.
+    log.clear()
+    model(torch.zeros(1))
+    assert log == ["layer0", "layer1", "layer2", "record", "layer3"]
+    assert progress.event.recorded == 3

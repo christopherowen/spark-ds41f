@@ -20,6 +20,7 @@ cannot change.
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 from typing import Any
 
 import torch
@@ -77,6 +78,7 @@ class LayerProgress:
                 f"{len(layers)} decoder layers"
             )
         self.layer = layer
+        self._layers = layers
         self.event = (
             event_factory()
             if event_factory is not None
@@ -96,6 +98,36 @@ class LayerProgress:
         """Record the admission event at the end of a prefill layer segment
         that did not reach ``self.layer`` (or on any non-final segment)."""
         self.event.record()
+
+    @contextmanager
+    def segment_wakeup(self, wake_layer: int):
+        """Record the admission event at the start of ``wake_layer`` (typically
+        ``seg_end - 1``) so the engine core prepares the next step while the
+        segment's last layer executes on GPU. Falls back to recording on exit
+        if ``wake_layer`` was not reached (e.g. early exit)."""
+        prev_suppress = self._suppress_hook
+        self._suppress_hook = True
+        recorded = False
+        handle = None
+        if 0 <= wake_layer < len(self._layers):
+
+            def _record_once(module: nn.Module, args) -> None:
+                nonlocal recorded
+                if not recorded and not getattr(
+                    module, "_skip_late_admission_record", False
+                ):
+                    recorded = True
+                    self.event.record()
+
+            handle = self._layers[wake_layer].register_forward_pre_hook(_record_once)
+        try:
+            yield
+        finally:
+            if handle is not None:
+                handle.remove()
+            self._suppress_hook = prev_suppress
+            if not recorded:
+                self.event.record()
 
     @classmethod
     def from_vllm_config(
