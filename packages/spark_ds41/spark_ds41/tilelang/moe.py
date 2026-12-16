@@ -1671,41 +1671,42 @@ def _grouped_fp8_fp4_gemm(
     sfb8_spec = T.Tensor((code_rows, block_N), T.uint8)
     narrow_spec = T.Tensor((num_experts,), T.uint16)
 
-    if fuse_swiglu and tail:
+    if fuse_swiglu:
+        if tail:
 
-        @T.prim_func
-        def moe_grouped_fp8_fp4_gemm(
-            A: T.Tensor((a_rows, K), T.float8_e4m3fn),
-            SFA: T.Tensor((a_rows, sf_words), T.uint32),
-            B: T.Tensor(b_shape, T.float4_e2m1fn),
-            BT: T.Tensor(bt_shape, T.uint8),
-            SFB: sfb_spec,
-            SFB8: sfb8_spec,
-            Narrow: narrow_spec,
-            SFBase: base_spec,
-            Order: T.Tensor((tiles * block_M,), T.int32),
-            TileExpert: T.Tensor((tiles,), T.int32),
-            Weights: T.Tensor((tiles * block_M,), T.float32),
-            C: T.Tensor((tiles * block_M, inter), T.float8_e4m3fn),
-            C_sf: T.Tensor((tiles * block_M, hsf_width), T.uint8),
-        ):
-            body(
-                A,
-                SFA,
-                B,
-                BT,
-                SFB,
-                SFBase,
-                Order,
-                TileExpert,
-                C,
-                SFB8,
-                Narrow,
-                C_sf,
-                Weights,
-            )
+            @T.prim_func
+            def moe_grouped_fp8_fp4_gemm(
+                A: T.Tensor((a_rows, K), T.float8_e4m3fn),
+                SFA: T.Tensor((a_rows, sf_words), T.uint32),
+                B: T.Tensor(b_shape, T.float4_e2m1fn),
+                BT: T.Tensor(bt_shape, T.uint8),
+                SFB: sfb_spec,
+                SFB8: sfb8_spec,
+                Narrow: narrow_spec,
+                SFBase: base_spec,
+                Order: T.Tensor((tiles * block_M,), T.int32),
+                TileExpert: T.Tensor((tiles,), T.int32),
+                Weights: T.Tensor((tiles * block_M,), T.float32),
+                C: T.Tensor((tiles * block_M, inter), T.float8_e4m3fn),
+                C_sf: T.Tensor((tiles * block_M, hsf_width), T.uint8),
+            ):
+                body(
+                    A,
+                    SFA,
+                    B,
+                    BT,
+                    SFB,
+                    SFBase,
+                    Order,
+                    TileExpert,
+                    C,
+                    SFB8,
+                    Narrow,
+                    C_sf,
+                    Weights,
+                )
 
-    elif fuse_swiglu:
+            return moe_grouped_fp8_fp4_gemm
 
         @T.prim_func
         def moe_grouped_fp8_fp4_gemm(
@@ -1738,108 +1739,119 @@ def _grouped_fp8_fp4_gemm(
                 Weights,
             )
 
-    elif strip_N is not None and tail and coded_scales and narrow_codes:
+        return moe_grouped_fp8_fp4_gemm
 
-        @T.prim_func
-        def moe_grouped_fp8_fp4_gemm(
-            A: T.Tensor((a_rows, K), T.float8_e4m3fn),
-            SFA: T.Tensor((a_rows, sf_words), T.uint32),
-            B: T.Tensor(b_shape, T.float4_e2m1fn),
-            BT: T.Tensor(bt_shape, T.uint8),
-            SFB: sfb_spec,
-            SFB8: sfb8_spec,
-            Narrow: narrow_spec,
-            SFBase: base_spec,
-            Order: T.Tensor((tiles * block_M,), T.int32),
-            TileExpert: T.Tensor((tiles,), T.int32),
-            C: T.Tensor((output_rows, out_N), out_dtype),
-            n_block_offset: T.int32,
-        ):
-            body(
-                A, SFA, B, BT, SFB, SFBase, Order, TileExpert, C,
-                SFB8, Narrow, n_block_offset=n_block_offset,
-            )
+    if strip_N is not None:
+        if tail and coded_scales and narrow_codes:
 
-    elif strip_N is not None and tail and coded_scales:
+            @T.prim_func
+            def moe_grouped_fp8_fp4_gemm(
+                A: T.Tensor((a_rows, K), T.float8_e4m3fn),
+                SFA: T.Tensor((a_rows, sf_words), T.uint32),
+                B: T.Tensor(b_shape, T.float4_e2m1fn),
+                BT: T.Tensor(bt_shape, T.uint8),
+                SFB: sfb_spec,
+                SFB8: sfb8_spec,
+                Narrow: narrow_spec,
+                SFBase: base_spec,
+                Order: T.Tensor((tiles * block_M,), T.int32),
+                TileExpert: T.Tensor((tiles,), T.int32),
+                C: T.Tensor((output_rows, out_N), out_dtype),
+                n_block_offset: T.int32,
+            ):
+                body(
+                    A, SFA, B, BT, SFB, SFBase, Order, TileExpert, C,
+                    SFB8, Narrow, n_block_offset=n_block_offset,
+                )
 
-        @T.prim_func
-        def moe_grouped_fp8_fp4_gemm(
-            A: T.Tensor((a_rows, K), T.float8_e4m3fn),
-            SFA: T.Tensor((a_rows, sf_words), T.uint32),
-            B: T.Tensor(b_shape, T.float4_e2m1fn),
-            BT: T.Tensor(bt_shape, T.uint8),
-            SFB: sfb_spec,
-            SFBase: base_spec,
-            Order: T.Tensor((tiles * block_M,), T.int32),
-            TileExpert: T.Tensor((tiles,), T.int32),
-            C: T.Tensor((output_rows, out_N), out_dtype),
-            n_block_offset: T.int32,
-        ):
-            body(
-                A, SFA, B, BT, SFB, SFBase, Order, TileExpert, C,
-                n_block_offset=n_block_offset,
-            )
+            return moe_grouped_fp8_fp4_gemm
 
-    elif strip_N is not None and coded_scales and narrow_codes:
+        if tail and coded_scales:
 
-        @T.prim_func
-        def moe_grouped_fp8_fp4_gemm(
-            A: T.Tensor((a_rows, K), T.float8_e4m3fn),
-            SFA: T.Tensor((a_rows, sf_words), T.uint32),
-            B: T.Tensor(b_shape, T.float4_e2m1fn),
-            SFB: sfb_spec,
-            SFB8: sfb8_spec,
-            Narrow: narrow_spec,
-            SFBase: base_spec,
-            Order: T.Tensor((tiles * block_M,), T.int32),
-            TileExpert: T.Tensor((tiles,), T.int32),
-            C: T.Tensor((output_rows, out_N), out_dtype),
-            n_block_offset: T.int32,
-        ):
-            body(
-                A, SFA, B, None, SFB, SFBase, Order, TileExpert, C,
-                SFB8, Narrow, n_block_offset=n_block_offset,
-            )
+            @T.prim_func
+            def moe_grouped_fp8_fp4_gemm(
+                A: T.Tensor((a_rows, K), T.float8_e4m3fn),
+                SFA: T.Tensor((a_rows, sf_words), T.uint32),
+                B: T.Tensor(b_shape, T.float4_e2m1fn),
+                BT: T.Tensor(bt_shape, T.uint8),
+                SFB: sfb_spec,
+                SFBase: base_spec,
+                Order: T.Tensor((tiles * block_M,), T.int32),
+                TileExpert: T.Tensor((tiles,), T.int32),
+                C: T.Tensor((output_rows, out_N), out_dtype),
+                n_block_offset: T.int32,
+            ):
+                body(
+                    A, SFA, B, BT, SFB, SFBase, Order, TileExpert, C,
+                    n_block_offset=n_block_offset,
+                )
 
-    elif strip_N is not None and coded_scales:
+            return moe_grouped_fp8_fp4_gemm
 
-        @T.prim_func
-        def moe_grouped_fp8_fp4_gemm(
-            A: T.Tensor((a_rows, K), T.float8_e4m3fn),
-            SFA: T.Tensor((a_rows, sf_words), T.uint32),
-            B: T.Tensor(b_shape, T.float4_e2m1fn),
-            SFB: sfb_spec,
-            SFBase: base_spec,
-            Order: T.Tensor((tiles * block_M,), T.int32),
-            TileExpert: T.Tensor((tiles,), T.int32),
-            C: T.Tensor((output_rows, out_N), out_dtype),
-            n_block_offset: T.int32,
-        ):
-            body(
-                A, SFA, B, None, SFB, SFBase, Order, TileExpert, C,
-                n_block_offset=n_block_offset,
-            )
+        if coded_scales and narrow_codes:
 
-    elif strip_N is not None and tail:
+            @T.prim_func
+            def moe_grouped_fp8_fp4_gemm(
+                A: T.Tensor((a_rows, K), T.float8_e4m3fn),
+                SFA: T.Tensor((a_rows, sf_words), T.uint32),
+                B: T.Tensor(b_shape, T.float4_e2m1fn),
+                SFB: sfb_spec,
+                SFB8: sfb8_spec,
+                Narrow: narrow_spec,
+                SFBase: base_spec,
+                Order: T.Tensor((tiles * block_M,), T.int32),
+                TileExpert: T.Tensor((tiles,), T.int32),
+                C: T.Tensor((output_rows, out_N), out_dtype),
+                n_block_offset: T.int32,
+            ):
+                body(
+                    A, SFA, B, None, SFB, SFBase, Order, TileExpert, C,
+                    SFB8, Narrow, n_block_offset=n_block_offset,
+                )
 
-        @T.prim_func
-        def moe_grouped_fp8_fp4_gemm(
-            A: T.Tensor((a_rows, K), T.float8_e4m3fn),
-            SFA: T.Tensor((a_rows, sf_words), T.uint32),
-            B: T.Tensor(b_shape, T.float4_e2m1fn),
-            BT: T.Tensor(bt_shape, T.uint8),
-            SFB: sfb_spec,
-            Order: T.Tensor((tiles * block_M,), T.int32),
-            TileExpert: T.Tensor((tiles,), T.int32),
-            C: T.Tensor((output_rows, out_N), out_dtype),
-            n_block_offset: T.int32,
-        ):
-            body(
-                A, SFA, B, BT, SFB, None, Order, TileExpert, C,
-                n_block_offset=n_block_offset,
-            )
+            return moe_grouped_fp8_fp4_gemm
 
-    elif strip_N is not None:
+        if coded_scales:
+
+            @T.prim_func
+            def moe_grouped_fp8_fp4_gemm(
+                A: T.Tensor((a_rows, K), T.float8_e4m3fn),
+                SFA: T.Tensor((a_rows, sf_words), T.uint32),
+                B: T.Tensor(b_shape, T.float4_e2m1fn),
+                SFB: sfb_spec,
+                SFBase: base_spec,
+                Order: T.Tensor((tiles * block_M,), T.int32),
+                TileExpert: T.Tensor((tiles,), T.int32),
+                C: T.Tensor((output_rows, out_N), out_dtype),
+                n_block_offset: T.int32,
+            ):
+                body(
+                    A, SFA, B, None, SFB, SFBase, Order, TileExpert, C,
+                    n_block_offset=n_block_offset,
+                )
+
+            return moe_grouped_fp8_fp4_gemm
+
+        if tail:
+
+            @T.prim_func
+            def moe_grouped_fp8_fp4_gemm(
+                A: T.Tensor((a_rows, K), T.float8_e4m3fn),
+                SFA: T.Tensor((a_rows, sf_words), T.uint32),
+                B: T.Tensor(b_shape, T.float4_e2m1fn),
+                BT: T.Tensor(bt_shape, T.uint8),
+                SFB: sfb_spec,
+                Order: T.Tensor((tiles * block_M,), T.int32),
+                TileExpert: T.Tensor((tiles,), T.int32),
+                C: T.Tensor((output_rows, out_N), out_dtype),
+                n_block_offset: T.int32,
+            ):
+                body(
+                    A, SFA, B, BT, SFB, None, Order, TileExpert, C,
+                    n_block_offset=n_block_offset,
+                )
+
+            return moe_grouped_fp8_fp4_gemm
 
         @T.prim_func
         def moe_grouped_fp8_fp4_gemm(
@@ -1857,7 +1869,9 @@ def _grouped_fp8_fp4_gemm(
                 n_block_offset=n_block_offset,
             )
 
-    elif tail and coded_scales and narrow_codes:
+        return moe_grouped_fp8_fp4_gemm
+
+    if tail and coded_scales and narrow_codes:
 
         @T.prim_func
         def moe_grouped_fp8_fp4_gemm(
@@ -1875,7 +1889,9 @@ def _grouped_fp8_fp4_gemm(
         ):
             body(A, SFA, B, BT, SFB, SFBase, Order, TileExpert, C, SFB8, Narrow)
 
-    elif tail and coded_scales:
+        return moe_grouped_fp8_fp4_gemm
+
+    if tail and coded_scales:
 
         @T.prim_func
         def moe_grouped_fp8_fp4_gemm(
@@ -1891,7 +1907,9 @@ def _grouped_fp8_fp4_gemm(
         ):
             body(A, SFA, B, BT, SFB, SFBase, Order, TileExpert, C)
 
-    elif coded_scales and narrow_codes:
+        return moe_grouped_fp8_fp4_gemm
+
+    if coded_scales and narrow_codes:
 
         @T.prim_func
         def moe_grouped_fp8_fp4_gemm(
@@ -1908,7 +1926,9 @@ def _grouped_fp8_fp4_gemm(
         ):
             body(A, SFA, B, None, SFB, SFBase, Order, TileExpert, C, SFB8, Narrow)
 
-    elif coded_scales:
+        return moe_grouped_fp8_fp4_gemm
+
+    if coded_scales:
 
         @T.prim_func
         def moe_grouped_fp8_fp4_gemm(
@@ -1923,7 +1943,9 @@ def _grouped_fp8_fp4_gemm(
         ):
             body(A, SFA, B, None, SFB, SFBase, Order, TileExpert, C)
 
-    elif tail:
+        return moe_grouped_fp8_fp4_gemm
+
+    if tail:
 
         @T.prim_func
         def moe_grouped_fp8_fp4_gemm(
@@ -1938,19 +1960,19 @@ def _grouped_fp8_fp4_gemm(
         ):
             body(A, SFA, B, BT, SFB, None, Order, TileExpert, C)
 
-    else:
+        return moe_grouped_fp8_fp4_gemm
 
-        @T.prim_func
-        def moe_grouped_fp8_fp4_gemm(
-            A: T.Tensor((a_rows, K), T.float8_e4m3fn),
-            SFA: T.Tensor((a_rows, sf_words), T.uint32),
-            B: T.Tensor(b_shape, T.float4_e2m1fn),
-            SFB: sfb_spec,
-            Order: T.Tensor((tiles * block_M,), T.int32),
-            TileExpert: T.Tensor((tiles,), T.int32),
-            C: T.Tensor((output_rows, N), out_dtype),
-        ):
-            body(A, SFA, B, None, SFB, None, Order, TileExpert, C)
+    @T.prim_func
+    def moe_grouped_fp8_fp4_gemm(
+        A: T.Tensor((a_rows, K), T.float8_e4m3fn),
+        SFA: T.Tensor((a_rows, sf_words), T.uint32),
+        B: T.Tensor(b_shape, T.float4_e2m1fn),
+        SFB: sfb_spec,
+        Order: T.Tensor((tiles * block_M,), T.int32),
+        TileExpert: T.Tensor((tiles,), T.int32),
+        C: T.Tensor((output_rows, N), out_dtype),
+    ):
+        body(A, SFA, B, None, SFB, None, Order, TileExpert, C)
 
     return moe_grouped_fp8_fp4_gemm
 

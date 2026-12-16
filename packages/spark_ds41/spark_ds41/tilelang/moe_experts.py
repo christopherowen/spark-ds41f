@@ -771,6 +771,11 @@ class TileLangExperts(mk.FusedMoEExpertsModular):
                     lookahead_hidden=hidden_states,
                 )
         else:
+            run_kwargs = (
+                {"defer_out": output}
+                if self.defer_combine and getattr(self._plan, "num_strips", 1) > 1
+                else {}
+            )
             combine = self._plan.run(
                 _provided_mxfp8(hidden_states),
                 topk_ids,
@@ -779,7 +784,7 @@ class TileLangExperts(mk.FusedMoEExpertsModular):
                 None if self.defer_combine else output,
                 workspace,
                 shared,
-                defer_out=output if self.defer_combine else None,
+                **run_kwargs,
             )
         if self.defer_combine:
             self.deferred_combine = combine

@@ -653,6 +653,8 @@ class TestAttentionPrefillMemoryDecoupling(unittest.TestCase):
                 return out
 
             layer._wo_projection_weights = wo_fn
+            layer._l2pf_ffn = None
+            layer._l2pf_wo = None
             return layer
 
         # Helper context manager for forward_context & workspace manager.

@@ -1400,6 +1400,7 @@ def test_l14_background_prefetch_on_segment_0_and_next_chunk_prefetch_on_final_s
     h.model.set_prefill_layer_segment("req-ms", (14, 21), is_final=True)
     state.prepare_inputs(fake_batch, fake_reqs)
     assert h.model._pending_engram_prefetch is _sentinel_prefetch
+    h.model._pending_engram_prefetch = None
     l14.fifo.clear()
 
     # Final segment [20, 40) (no Engram layer, final): next-chunk prefetch enabled
