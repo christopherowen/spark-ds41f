@@ -460,7 +460,7 @@ index 234752b..f367cd1 100644
          if scheduler_output.total_num_scheduled_tokens > 0:
              self.num_executed_steps += 1
          future = self.model_executor.execute_model(scheduler_output, non_block=True)
-@@ -892,70 +903,95 @@ class EngineCore:
+@@ -892,6 +903,17 @@ class EngineCore:
          batch_queue = self.batch_queue
          assert batch_queue is not None
  
@@ -478,50 +478,7 @@ index 234752b..f367cd1 100644
          # Try to schedule a new batch if the batch queue is not full, but
          # the scheduler may return an empty batch if all requests are scheduled.
          # Note that this is not blocking.
-         assert len(batch_queue) < self.batch_queue_size
- 
-         model_executed = False
-         # Workers need a deferred step's sample_tokens() before the next step.
-         if self.deferred_step is None and self.scheduler.should_schedule():
--            if (
--                self.late_admission
--                and batch_queue
--                and (
--                    getattr(self.scheduler, "late_admission_on_continuing_prefill", False)
--                    or not (
--                        hasattr(self.scheduler, "continues_prefill")
--                        and self.scheduler.continues_prefill(batch_queue[0][1])
--                    )
--                )
--            ):
--                batch_queue[0][2].result()
--                self._admit_arrivals()
-+            if self.late_admission and batch_queue:
-+                skip_late_for_resume = False
-+                if hasattr(
-+                    self.scheduler, "_spark_ready_to_resume_paused_prefill"
-+                ):
-+                    self._admit_arrivals()
-+                    skip_late_for_resume = (
-+                        self.scheduler._spark_ready_to_resume_paused_prefill()
-+                    )
-+                if not skip_late_for_resume and (
-+                    getattr(
-+                        self.scheduler,
-+                        "late_admission_on_continuing_prefill",
-+                        False,
-+                    )
-+                    or not (
-+                        hasattr(self.scheduler, "continues_prefill")
-+                        and self.scheduler.continues_prefill(batch_queue[0][1])
-+                    )
-+                ):
-+                    batch_queue[0][2].result()
-+                    self._admit_arrivals()
-             scheduler_output = self.scheduler.schedule(self._should_throttle_prefills())
-             with self.log_error_detail(scheduler_output):
-                 exec_future = self.model_executor.execute_model(
-                     scheduler_output, non_block=True
+@@ -920,42 +942,47 @@ class EngineCore:
                  )
              if not self.is_mm_encoder_only:
                  model_executed = scheduler_output.total_num_scheduled_tokens > 0
@@ -603,7 +560,7 @@ index 234752b..f367cd1 100644
  
          elif not batch_queue:
              # Queue is empty. We should not reach here since this method should
-@@ -1217,7 +1253,11 @@ class EngineCore:
+@@ -1217,7 +1244,11 @@ class EngineCore:
              # Pending connector stores still read the KV cache that a sleep
              # discards. Step until they finish, as EngineCoreProc does before
              # it completes a pause.
@@ -616,7 +573,7 @@ index 234752b..f367cd1 100644
                  _, model_executed = self.step_fn()
                  self.post_step(model_executed)
                  if not model_executed:
-@@ -2036,6 +2076,7 @@ class EngineCoreProc(EngineCore):
+@@ -2036,6 +2067,7 @@ class EngineCoreProc(EngineCore):
              self.engines_running
              or self.scheduler.has_requests()
              or bool(self.batch_queue)

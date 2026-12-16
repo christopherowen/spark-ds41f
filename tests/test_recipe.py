@@ -1122,8 +1122,8 @@ class TypedFeaturesRecipeTest(unittest.TestCase):
         expected_tp = {
             "enabled": True,
             "min_tokens": 4096,
-            "boundaries": [2, 8, 14, 20],
-            "max_interleave_steps": 4,
+            "boundaries": [2, 5, 8, 11, 14, 17, 20],
+            "max_interleave_steps": 1,
         }
         pp_shapes = {"pp2-tp2-ring", "pp2-tp2-switched", "pp2-tp3-switched", "pp2-tp4-switched"}
         self.assertTrue(pp_shapes.issubset(c85["shapes"]))
@@ -1148,7 +1148,7 @@ class TypedFeaturesRecipeTest(unittest.TestCase):
             tp4,
         )
         self.assertIs(self._additional(disabled)["scheduler"]["prefill_layer_segments"]["enabled"], False)
-        self.assertEqual(self._additional(disabled)["scheduler"]["prefill_layer_segments"]["boundaries"], [2, 8, 14, 20])
+        self.assertEqual(self._additional(disabled)["scheduler"]["prefill_layer_segments"]["boundaries"], [2, 5, 8, 11, 14, 17, 20])
 
         # Override fields including max_interleave_steps=0 (non-negative boundary).
         tuned = recipe.overlay(
@@ -1207,7 +1207,7 @@ class TypedFeaturesRecipeTest(unittest.TestCase):
         arm_32k = spark.read_cluster("experiments/2026-12-15-layer-preemption/tp4-c85-32k-on.json")
 
         for arm in (off_arm, on_arm, arm_32k):
-            self.assertEqual(arm["container"]["image"], "spark-ds41f:candidate-85-r6")
+            self.assertEqual(arm["container"]["image"], "spark-ds41f:candidate-85-r7")
 
         self.assertIs(self._additional(off_arm)["scheduler"]["prefill_layer_segments"]["enabled"], False)
         self.assertEqual(argument(off_arm, "--max-num-batched-tokens"), "16384")

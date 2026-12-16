@@ -1,0 +1,15 @@
+{
+  "notes": "candidate-85-r7 tp1 at 16K batched tokens with stripped slot-cache prefill, global_slots=5360 (+80 slots, 34.9% resident), and fine3 layer preemption",
+  "extends": {
+    "config": "experiments/2026-10-26-spark-ds41f-candidate/candidate-85/tp1.json"
+  },
+  "serve_options": {
+    "--max-num-batched-tokens": "16384",
+    "--long-prefill-token-threshold": "16192"
+  },
+  "set": {
+    "expert_offload": {
+      "global_slots": 5360
+    }
+  }
+}

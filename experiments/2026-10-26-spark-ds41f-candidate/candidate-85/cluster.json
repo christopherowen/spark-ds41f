@@ -38,7 +38,7 @@
   },
   "container": {
     "name": "spark-ds41f",
-    "image": "spark-ds41f:candidate-85-r6",
+    "image": "spark-ds41f:candidate-85-r7",
     "expected_labels": {
       "local.spark-ds41f.vllm.tree": "5868779fc7b6a07e3b90dcc4a570d95d6d786290",
       "local.spark-ds41f.nccl.tree": "bae6b6ad4d6c885814fc36115821dbd5232c4217",
@@ -97,11 +97,14 @@
       "min_tokens": 4096,
       "boundaries": [
         2,
+        5,
         8,
+        11,
         14,
+        17,
         20
       ],
-      "max_interleave_steps": 4
+      "max_interleave_steps": 1
     }
   },
   "l2_prefetch": {
@@ -256,7 +259,7 @@
       "sizing": {
         "max_model_len": 1048576,
         "max_num_seqs": 32,
-        "max_num_batched_tokens": 16384,
+        "max_num_batched_tokens": 32768,
         "kv_cache_memory_bytes": 17716740096,
         "prefix_cache_retention_interval": 8192
       },
@@ -312,7 +315,7 @@
         "wo_bands": "17-32=10"
       },
       "sp_prefill": {
-        "moe_slice_tokens": 32768
+        "moe_slice_tokens": 16384
       }
     },
     "tp4-switched": {

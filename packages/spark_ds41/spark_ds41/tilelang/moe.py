@@ -564,6 +564,7 @@ def moe_combine_v41(
     threads: int = 128,
     out_dtype: T.dtype = T.bfloat16,
     strip_hidden: int | None = None,
+    accumulate: bool = False,
 ):
     """``Out[t] = sum_k [Weights[t, k] *] Y[RoutePos[t, k]] (+ Shared[t])``.
 
@@ -575,7 +576,16 @@ def moe_combine_v41(
     a trailing ``col_offset: T.int32`` argument, writing
     ``Out[t, col_offset : col_offset + strip_hidden]`` (and reading
     ``Shared[t, col_offset : col_offset + strip_hidden]`` when ``shared=True``).
+
+    With ``accumulate=True`` (FP32 ``out_dtype`` and ``shared=False``), initializes
+    the accumulator from ``Out[t, col_offset : col_offset + width]`` so multi-wave
+    offloaded prefills can sum disjoint expert waves directly into one FP32 buffer
+    without staging all ``(rows * topk, hidden)`` route outputs.
     """
+    if accumulate:
+        assert out_dtype == T.float32 and not shared, (
+            "accumulate=True requires FP32 out_dtype and shared=False"
+        )
     rows, layout_rows = T.dynamic("rows, layout_rows")
     shared_rows = T.dynamic("shared_rows")  # rows with a shared input; any otherwise
     if strip_hidden is not None:
@@ -596,12 +606,16 @@ def moe_combine_v41(
             pos = T.alloc_local([topk], T.int32)
             w = T.alloc_local([topk], T.float32) if weighted else None
             sv = T.alloc_fragment([block_D], T.bfloat16) if shared else None
-            T.clear(acc)
+            if not accumulate:
+                T.clear(acc)
             for k in T.unroll(topk):
                 pos[k] = RoutePos[row, k]
                 if weighted:
                     w[k] = Weights[row, k]
             pdl.chain()
+            if accumulate:
+                for d in T.Parallel(block_D):
+                    acc[d] = Out[row, col_offset + bd * block_D + d]
             if shared:
                 # Requested after the wait, which orders it after the shared
                 # expert's stores on the aux stream, and before the routes' loads;
@@ -799,6 +813,25 @@ class MoeDispatchV41Plan:
                 for w in weights
             }
         )
+        # Slot-mapped stripped prefill plans stream multi-wave expert batches
+        # directly into an FP32 (rows, hidden) accumulator per column strip.
+        kernels["accum_kernels"] = (
+            {
+                acc: prepare.call(
+                    moe_combine_v41,
+                    hidden,
+                    topk,
+                    False,
+                    False,
+                    out_dtype=T.float32,
+                    strip_hidden=self.strip_hidden,
+                    accumulate=acc,
+                )
+                for acc in (False, True)
+            }
+            if (self.slot_map and self.strip_hidden is not None)
+            else {}
+        )
         return kernels
 
     def bind(self) -> None:
@@ -919,6 +952,23 @@ class MoeDispatchV41Plan:
             *strip_args,
         )
         return out
+
+    def combine_accumulate(
+        self,
+        y,
+        layout,
+        accum_out,
+        *,
+        accumulate: bool = False,
+        col_offset: int = 0,
+    ):
+        """Write or add one column strip's routes in FP32 into ``accum_out``."""
+        route_pos = layout["route_pos"]
+        rows = route_pos.shape[0]
+        weights = layout["layout_weights"][: rows * self.topk].view(rows, self.topk)
+        kernel = self.accum_kernels[bool(accumulate)]
+        kernel(y, route_pos, weights, y, accum_out, col_offset)
+        return accum_out
 
 
 # TMA unpacks E2M1 for the MMA (CU_TENSOR_MAP_DATA_TYPE_16U4_ALIGN16B) only in
@@ -2554,7 +2604,6 @@ class MoeExpertsV41Plan:
             req_strips = DEFAULT_COLUMN_STRIPS
         can_strip = (
             req_strips > 1
-            and not self.slot_map
             and self._has_swiglu_fusion()
             and self._has_prefill_tiles()
         )
@@ -2563,7 +2612,7 @@ class MoeExpertsV41Plan:
         )
         if column_strips is not None and req_strips > 1 and strip_w is None:
             raise ValueError(
-                f"column_strips={req_strips} requires fused non-slot-map prefill "
+                f"column_strips={req_strips} requires fused prefill "
                 f"tiles and hidden={hidden} divisible by {req_strips * block_N}"
             )
         self.strip_cols = hidden if strip_w is None else strip_w
@@ -3113,6 +3162,87 @@ class MoeExpertsV41Plan:
             rows_out.copy_(target[start:stop])
 
         return combine
+
+    def run_stripped_accumulate(
+        self,
+        x: MXFP8Rows,
+        topk_ids,
+        topk_weights,
+        weights,
+        accum_out,
+        *,
+        accumulate: bool = False,
+        workspace=None,
+        expert_to_slot=None,
+        wait_w2=None,
+    ):
+        """Run one wave of a column-stripped slot-mapped prefill, streaming
+        ``down`` + FP32 ``combine_accumulate`` across ``self.num_strips`` strips
+        into ``accum_out`` (shape ``(rows, hidden)``, FP32)."""
+        rows = topk_ids.shape[0]
+        if not self._uses_column_strips(rows):
+            raise ValueError(
+                "run_stripped_accumulate requires a column-stripped prefill row count"
+            )
+        dispatch = self._dispatch_for(rows, topk_ids.dtype)
+        gate_up_kernel, swiglu_kernel, down_kernel = self._kernels_for(rows)
+        assert swiglu_kernel is None, "column stripping requires fused SwiGLU"
+        specs = self.workspace_specs(rows, topk_ids.dtype)
+        if workspace is None:
+            workspace = torch.empty(
+                workspace_bytes(specs), dtype=torch.uint8, device=x.values.device
+            )
+        buffers = carve(workspace, specs)
+        count = len(dispatch.workspace_specs(rows))
+        gate_up, down = weights
+        layout = (
+            dispatch.dispatch(
+                topk_ids, topk_weights, buffers[:count], expert_to_slot=expert_to_slot
+            )
+            if self.slot_map
+            else dispatch.dispatch(topk_ids, topk_weights, buffers[:count])
+        )
+        order, tile_expert = layout["order"], layout["tile_expert"]
+        x_words = x.scales.view(torch.uint32)
+        hq, h_sf, y_buf = buffers[count:]
+        layout_rows = hq.shape[0]
+        h_words = h_sf.view(torch.uint32)
+        gate_up_kernel(
+            x.values,
+            x_words,
+            *_present(gate_up),
+            order,
+            tile_expert,
+            layout["layout_weights"],
+            hq,
+            h_sf,
+        )
+        if wait_w2 is not None:
+            wait_w2()
+        y_rows = rows * self.topk if dispatch.route_output else layout_rows
+        y = y_buf[:y_rows]
+        down_args = _present(down)
+        strip_n_blocks = self.strip_cols // self.block_N
+        for strip_idx in range(self.num_strips):
+            col_offset = strip_idx * self.strip_cols
+            n_block_offset = strip_idx * strip_n_blocks
+            down_kernel(
+                hq,
+                h_words,
+                *down_args,
+                order,
+                tile_expert,
+                y,
+                n_block_offset,
+            )
+            dispatch.combine_accumulate(
+                y,
+                layout,
+                accum_out,
+                accumulate=accumulate,
+                col_offset=col_offset,
+            )
+        return dispatch, layout
 
     def run_routed(
         self,

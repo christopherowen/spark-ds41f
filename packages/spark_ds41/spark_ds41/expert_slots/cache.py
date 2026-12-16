@@ -109,16 +109,30 @@ def _split_prefill_workspace(
     idx_dtype: torch.dtype,
     workspace: torch.Tensor | None,
 ) -> tuple[torch.Tensor | None, torch.Tensor | None]:
-    """Carve ``(plan_ws, y_all_view)`` out of ``workspace`` when sized with
-    trailing ``(rows * topk, hidden)`` BF16 staging space."""
+    """Carve ``(plan_ws, stage_view)`` out of ``workspace`` when sized with
+    trailing prefill staging space: ``(rows, hidden)`` FP32 accumulator on
+    column-stripped calls, or ``(rows * topk, hidden)`` BF16 ``y_all`` on
+    unstripped calls."""
     if workspace is None:
         return None, None
     from spark_ds41.tilelang.moe import workspace_bytes
 
     plan_nbytes = workspace_bytes(plan.workspace_specs(rows, idx_dtype))
     aligned_off = (plan_nbytes + 255) // 256 * 256
-    y_all_bytes = rows * topk * plan.hidden * torch.bfloat16.itemsize
     total_ws_bytes = workspace.numel() * workspace.element_size()
+    if plan._uses_column_strips(rows):
+        accum_bytes = rows * plan.hidden * torch.float32.itemsize
+        if total_ws_bytes >= aligned_off + accum_bytes:
+            ws_u8 = workspace.view(-1).view(torch.uint8)
+            plan_ws = ws_u8[:plan_nbytes]
+            accum = (
+                ws_u8[aligned_off : aligned_off + accum_bytes]
+                .view(torch.float32)
+                .view(rows, plan.hidden)
+            )
+            return plan_ws, accum
+        return workspace, None
+    y_all_bytes = rows * topk * plan.hidden * torch.bfloat16.itemsize
     if total_ws_bytes >= aligned_off + y_all_bytes:
         ws_u8 = workspace.view(-1).view(torch.uint8)
         plan_ws = ws_u8[:plan_nbytes]
@@ -2227,26 +2241,40 @@ class ExpertSlotCache:
 
         safe_ids = topk_ids.clamp(min=0)
         valid_ids = topk_ids >= 0
-        # Materialize combine_route_pos upfront so it finishes well before
-        # moe_combine_v41's pre-PDL-barrier preamble reads RoutePos.
-        combine_route_pos = torch.where(
-            valid_ids,
-            self._arange_routes(rows * topk).view(rows, topk),
-            -1,
-        )
-        plan_ws, ws_y_all = _split_prefill_workspace(
+        use_stripped = plan._uses_column_strips(rows)
+        plan_ws, ws_stage = _split_prefill_workspace(
             plan, rows, topk, topk_ids.dtype, workspace
         )
-        # Stage per-route BF16 down-projection outputs in (token, k) order so
-        # the final TileLang combine reduces routes in exact k=0..topk-1 order,
-        # bit-identical to ref_plan.run regardless of cache state or wave split.
-        y_all = (
-            ws_y_all
-            if ws_y_all is not None
-            else torch.empty(
-                (rows * topk, plan.hidden), dtype=torch.bfloat16, device=self.device
+        accum: torch.Tensor | None = None
+        accum_initialized = False
+        combine_route_pos = None
+        y_all = None
+        if use_stripped:
+            accum = (
+                ws_stage
+                if ws_stage is not None
+                else torch.empty(
+                    (rows, plan.hidden), dtype=torch.float32, device=self.device
+                )
             )
-        )
+        else:
+            # Materialize combine_route_pos upfront so it finishes well before
+            # moe_combine_v41's pre-PDL-barrier preamble reads RoutePos.
+            combine_route_pos = torch.where(
+                valid_ids,
+                self._arange_routes(rows * topk).view(rows, topk),
+                -1,
+            )
+            # Stage per-route BF16 down-projection outputs in (token, k) order so
+            # the final TileLang combine reduces routes in exact k=0..topk-1 order,
+            # bit-identical to ref_plan.run regardless of cache state or wave split.
+            y_all = (
+                ws_stage
+                if ws_stage is not None
+                else torch.empty(
+                    (rows * topk, plan.hidden), dtype=torch.bfloat16, device=self.device
+                )
+            )
         mask_np = self._batch_mask_host.numpy()
         last_dispatch = None
         last_layout = None
@@ -2259,18 +2287,33 @@ class ExpertSlotCache:
             masked_ids = torch.where(
                 valid_ids & self._batch_mask_gpu[safe_ids], topk_ids, -1
             )
-            last_dispatch, last_layout, y = plan.run_routed(
-                x,
-                masked_ids,
-                topk_weights,
-                self.weights,
-                workspace=plan_ws,
-                expert_to_slot=self.expert_to_slot_gpu,
-                wait_w2=None,
-            )
-            _scatter_valid_routes_bf16(
-                y, last_layout["route_pos"], y_all, plan.hidden
-            )
+            if use_stripped:
+                assert accum is not None
+                last_dispatch, last_layout = plan.run_stripped_accumulate(
+                    x,
+                    masked_ids,
+                    topk_weights,
+                    self.weights,
+                    accum,
+                    accumulate=accum_initialized,
+                    workspace=plan_ws,
+                    expert_to_slot=self.expert_to_slot_gpu,
+                    wait_w2=None,
+                )
+                accum_initialized = True
+            else:
+                last_dispatch, last_layout, y = plan.run_routed(
+                    x,
+                    masked_ids,
+                    topk_weights,
+                    self.weights,
+                    workspace=plan_ws,
+                    expert_to_slot=self.expert_to_slot_gpu,
+                    wait_w2=None,
+                )
+                _scatter_valid_routes_bf16(
+                    y, last_layout["route_pos"], y_all, plan.hidden
+                )
             if cold_exps.size > 0:
                 torch.cuda.current_stream(self.device).synchronize()
 
@@ -2290,30 +2333,60 @@ class ExpertSlotCache:
             masked_ids = torch.where(
                 valid_ids & self._batch_mask_gpu[safe_ids], topk_ids, -1
             )
-            last_dispatch, last_layout, y = plan.run_routed(
-                x,
-                masked_ids,
-                topk_weights,
-                self.weights,
-                workspace=plan_ws,
-                expert_to_slot=self.expert_to_slot_gpu,
-                wait_w2=wait_w2,
-            )
-            _scatter_valid_routes_bf16(
-                y, last_layout["route_pos"], y_all, plan.hidden
-            )
+            if use_stripped:
+                assert accum is not None
+                last_dispatch, last_layout = plan.run_stripped_accumulate(
+                    x,
+                    masked_ids,
+                    topk_weights,
+                    self.weights,
+                    accum,
+                    accumulate=accum_initialized,
+                    workspace=plan_ws,
+                    expert_to_slot=self.expert_to_slot_gpu,
+                    wait_w2=wait_w2,
+                )
+                accum_initialized = True
+            else:
+                last_dispatch, last_layout, y = plan.run_routed(
+                    x,
+                    masked_ids,
+                    topk_weights,
+                    self.weights,
+                    workspace=plan_ws,
+                    expert_to_slot=self.expert_to_slot_gpu,
+                    wait_w2=wait_w2,
+                )
+                _scatter_valid_routes_bf16(
+                    y, last_layout["route_pos"], y_all, plan.hidden
+                )
             if wait_w2 is not None:
                 wait_w2()
             if batch_start + batch_size < total_cold:
                 torch.cuda.current_stream(self.device).synchronize()
 
         assert last_dispatch is not None and last_layout is not None
+        if callable(shared):
+            shared = shared()
+        if use_stripped:
+            assert accum is not None
+            if shared is not None:
+                accum.add_(shared)
+            if out is not None:
+                out.copy_(accum)
+                return out
+
+            def combine_stripped(
+                start: int, stop: int, rows_out: torch.Tensor
+            ) -> None:
+                rows_out.copy_(accum[start:stop])
+
+            return combine_stripped
+
         combine_layout = {
             "route_pos": combine_route_pos,
             "layout_weights": last_layout["layout_weights"],
         }
-        if callable(shared):
-            shared = shared()
         if out is not None:
             return last_dispatch.combine(y_all, combine_layout, out, shared=shared)
 
@@ -5392,7 +5465,7 @@ class PooledLayerSlotView:
         slots = self.expert_to_slot_np[uniq]
         resident_exps = uniq[slots >= 0]
         cold_exps = uniq[slots < 0]
-        plan_ws, ws_y_all = _split_prefill_workspace(
+        plan_ws, ws_stage = _split_prefill_workspace(
             plan, rows, topk, topk_ids.dtype, workspace
         )
 
@@ -5461,20 +5534,34 @@ class PooledLayerSlotView:
 
         safe_ids = topk_ids.clamp(min=0)
         valid_ids = topk_ids >= 0
-        # Materialize combine_route_pos upfront before routed GEMM passes so
-        # moe_combine_v41's pre-PDL-barrier preamble never overlaps torch.where.
-        combine_route_pos = torch.where(
-            valid_ids,
-            p.arange_routes(rows * topk).view(rows, topk),
-            -1,
-        )
-        y_all = (
-            ws_y_all
-            if ws_y_all is not None
-            else torch.empty(
-                (rows * topk, plan.hidden), dtype=torch.bfloat16, device=self.device
+        use_stripped = plan._uses_column_strips(rows)
+        accum: torch.Tensor | None = None
+        accum_initialized = False
+        combine_route_pos = None
+        y_all = None
+        if use_stripped:
+            accum = (
+                ws_stage
+                if ws_stage is not None
+                else torch.empty(
+                    (rows, plan.hidden), dtype=torch.float32, device=self.device
+                )
             )
-        )
+        else:
+            # Materialize combine_route_pos upfront before routed GEMM passes so
+            # moe_combine_v41's pre-PDL-barrier preamble never overlaps torch.where.
+            combine_route_pos = torch.where(
+                valid_ids,
+                p.arange_routes(rows * topk).view(rows, topk),
+                -1,
+            )
+            y_all = (
+                ws_stage
+                if ws_stage is not None
+                else torch.empty(
+                    (rows * topk, plan.hidden), dtype=torch.bfloat16, device=self.device
+                )
+            )
         if (
             self._prefill_events is None
             and self.device.type == "cuda"
@@ -5553,18 +5640,33 @@ class PooledLayerSlotView:
             masked_ids = torch.where(
                 valid_ids & self._prefill_masks_gpu[ping][safe_ids], topk_ids, -1
             )
-            last_dispatch, last_layout, y = plan.run_routed(
-                x,
-                masked_ids,
-                topk_weights,
-                self.weights,
-                workspace=plan_ws,
-                expert_to_slot=self.expert_to_slot_gpu,
-                wait_w2=None,
-            )
-            _scatter_valid_routes_bf16(
-                y, last_layout["route_pos"], y_all, plan.hidden
-            )
+            if use_stripped:
+                assert accum is not None
+                last_dispatch, last_layout = plan.run_stripped_accumulate(
+                    x,
+                    masked_ids,
+                    topk_weights,
+                    self.weights,
+                    accum,
+                    accumulate=accum_initialized,
+                    workspace=plan_ws,
+                    expert_to_slot=self.expert_to_slot_gpu,
+                    wait_w2=None,
+                )
+                accum_initialized = True
+            else:
+                last_dispatch, last_layout, y = plan.run_routed(
+                    x,
+                    masked_ids,
+                    topk_weights,
+                    self.weights,
+                    workspace=plan_ws,
+                    expert_to_slot=self.expert_to_slot_gpu,
+                    wait_w2=None,
+                )
+                _scatter_valid_routes_bf16(
+                    y, last_layout["route_pos"], y_all, plan.hidden
+                )
             if callable(shared):
                 shared = shared()
             if self._prefill_events is not None:
@@ -5675,18 +5777,33 @@ class PooledLayerSlotView:
             masked_ids = torch.where(
                 valid_ids & self._prefill_masks_gpu[ping][safe_ids], topk_ids, -1
             )
-            last_dispatch, last_layout, y = plan.run_routed(
-                x,
-                masked_ids,
-                topk_weights,
-                self.weights,
-                workspace=plan_ws,
-                expert_to_slot=self.expert_to_slot_gpu,
-                wait_w2=_wait_w2_and_prefetch_next,
-            )
-            _scatter_valid_routes_bf16(
-                y, last_layout["route_pos"], y_all, plan.hidden
-            )
+            if use_stripped:
+                assert accum is not None
+                last_dispatch, last_layout = plan.run_stripped_accumulate(
+                    x,
+                    masked_ids,
+                    topk_weights,
+                    self.weights,
+                    accum,
+                    accumulate=accum_initialized,
+                    workspace=plan_ws,
+                    expert_to_slot=self.expert_to_slot_gpu,
+                    wait_w2=_wait_w2_and_prefetch_next,
+                )
+                accum_initialized = True
+            else:
+                last_dispatch, last_layout, y = plan.run_routed(
+                    x,
+                    masked_ids,
+                    topk_weights,
+                    self.weights,
+                    workspace=plan_ws,
+                    expert_to_slot=self.expert_to_slot_gpu,
+                    wait_w2=_wait_w2_and_prefetch_next,
+                )
+                _scatter_valid_routes_bf16(
+                    y, last_layout["route_pos"], y_all, plan.hidden
+                )
             _wait_w2_and_prefetch_next()
             _demote_excess_wave_slots(
                 cur_wave_slots, int(resident_exps.size) + batch_start
@@ -5702,12 +5819,27 @@ class PooledLayerSlotView:
             batch_start = next_start
 
         assert last_dispatch is not None and last_layout is not None
+        if callable(shared):
+            shared = shared()
+        if use_stripped:
+            assert accum is not None
+            if shared is not None:
+                accum.add_(shared)
+            if out is not None:
+                out.copy_(accum)
+                return out
+
+            def combine_stripped(
+                start: int, stop: int, rows_out: torch.Tensor
+            ) -> None:
+                rows_out.copy_(accum[start:stop])
+
+            return combine_stripped
+
         combine_layout = {
             "route_pos": combine_route_pos,
             "layout_weights": last_layout["layout_weights"],
         }
-        if callable(shared):
-            shared = shared()
         if out is not None:
             return last_dispatch.combine(y_all, combine_layout, out, shared=shared)
 

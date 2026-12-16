@@ -229,7 +229,8 @@ def test_column_strip_kernel_declarations_and_guards():
     assert drafter.num_strips == 1
     assert drafter.strip_cols == 5120
 
-    # Slot-cache plans (TP1/TP2 expert offload) stay unstripped so run_routed works.
+    # Slot-cache plans (TP1/TP2 expert offload) also strip prefill down+combine
+    # and declare FP32 wave-accumulation kernels for multi-wave prefills.
     slot_plan = MoeExpertsV41Plan(
         384,
         6,
@@ -241,9 +242,19 @@ def test_column_strip_kernel_declarations_and_guards():
         slot_map=True,
         late_rows=16,
     )
-    assert slot_plan.num_strips == 1
-    assert slot_plan.strip_cols == 5120
-    assert "strip_N" not in slot_plan.kernels()["prefill_down"][2]
+    assert slot_plan.num_strips == DEFAULT_COLUMN_STRIPS == 4
+    assert slot_plan.strip_cols == 1280
+    assert slot_plan.kernels()["prefill_down"][2]["strip_N"] == 1280
+    for d in slot_plan.prefill_dispatch.values():
+        assert d.strip_hidden == 1280
+        dk = d.kernels()
+        assert set(dk["accum_kernels"].keys()) == {False, True}
+        assert dk["accum_kernels"][False][2]["accumulate"] is False
+        assert dk["accum_kernels"][True][2]["accumulate"] is True
+        assert dk["accum_kernels"][True][2]["strip_hidden"] == 1280
+    for d in (*slot_plan.decode_dispatch.values(), *slot_plan.dispatch.values()):
+        assert d.strip_hidden is None
+        assert d.kernels()["accum_kernels"] == {}
 
     # Invalid explicit column_strips raises clearly.
     with pytest.raises(ValueError):
@@ -591,3 +602,187 @@ def test_column_strip_pdl_source_compliance():
         5120, 6, shared=True, weighted=False, out_dtype=T.bfloat16, strip_hidden=1280
     ).get_kernel_source()
     assert violations(comb_src, warp_specialized=False) == []
+
+    accum_src = moe_combine_v41(
+        5120,
+        6,
+        shared=False,
+        weighted=False,
+        out_dtype=T.float32,
+        strip_hidden=1280,
+        accumulate=True,
+    ).get_kernel_source()
+    assert violations(accum_src, warp_specialized=False) == []
+
+
+@pytest.mark.parametrize("intermediate, max_8k_mib, max_16k_mib", [(1536, 560.0, 920.0), (768, 490.0, 790.0)])
+def test_slot_map_stripped_workspace_reduction_and_monotonicity(
+    intermediate: int, max_8k_mib: float, max_16k_mib: float
+):
+    """Slot-map (TP1/TP2) stripped prefill + FP32 wave accumulator shrinks total
+    workspace by >= 780 MiB at 8K and >= 1.48 GiB at 16K while staying monotone."""
+    hidden = 5120
+    topk = 6
+    stripped = MoeExpertsV41Plan(
+        384,
+        topk,
+        hidden,
+        intermediate,
+        swiglu_limit=LIMIT,
+        num_slots=256,
+        narrow_codes=False,
+        slot_map=True,
+        late_rows=16,
+    )
+    unstripped = MoeExpertsV41Plan(
+        384,
+        topk,
+        hidden,
+        intermediate,
+        swiglu_limit=LIMIT,
+        num_slots=256,
+        narrow_codes=False,
+        slot_map=True,
+        late_rows=16,
+        column_strips=1,
+    )
+
+    def _slot_total(plan: MoeExpertsV41Plan, M: int) -> int:
+        nbytes = workspace_bytes(plan.workspace_specs(M, torch.int32))
+        if M > 24:
+            aligned_off = (nbytes + 255) // 256 * 256
+            if plan._uses_column_strips(M):
+                accum_b = M * hidden * 4
+                prev_r = min(M, (plan.prefill_min_routes - 1) // topk)
+                unstripped_y = prev_r * topk * hidden * 2
+                nbytes = aligned_off + max(accum_b, unstripped_y)
+            else:
+                nbytes = aligned_off + M * topk * hidden * 2
+        return nbytes
+
+    prev = 0
+    for r in (1, 16, 24, 25, 192, 1024, 2047, 2048, 4096, 8192, 16384):
+        cur = _slot_total(stripped, r)
+        assert cur >= prev, f"slot workspace shrunk from {prev} to {cur} at rows={r}"
+        prev = cur
+
+    s8, u8 = _slot_total(stripped, 8192), _slot_total(unstripped, 8192)
+    s16, u16 = _slot_total(stripped, 16384), _slot_total(unstripped, 16384)
+    assert (u8 - s8) / MIB >= 780.0
+    assert (u16 - s16) / MIB >= 1480.0
+    assert s8 / MIB <= max_8k_mib
+    assert s16 / MIB <= max_16k_mib
+    # 16K stripped uses substantially less RAM than 8K unstripped!
+    assert s16 < u8
+
+
+@pytest.mark.parametrize("out_dtype, use_shared", [(torch.bfloat16, True), (torch.float32, False)])
+def test_slot_map_stripped_wave_accumulate_parity(
+    out_dtype: torch.dtype, use_shared: bool
+):
+    """Multi-wave stripped FP32 accumulation on a slot-mapped plan matches
+    single-pass unstripped output accurately across BF16/FP32 and shared folding."""
+    _require_sm120()
+    num_experts, topk, hidden, intermediate, rows = 32, 6, 512, 256, 200
+    w13_packed, w13_sf = _experts(num_experts, 2 * intermediate, hidden, 31)
+    w2_packed, w2_sf = _experts(num_experts, hidden, intermediate, 32)
+    x = (
+        torch.randn((rows, hidden), generator=torch.Generator("cuda").manual_seed(33), device="cuda")
+        * 0.5
+    ).bfloat16()
+    shared = (
+        torch.randn((rows, hidden), generator=torch.Generator("cuda").manual_seed(34), device="cuda")
+        .bfloat16()
+        if use_shared
+        else None
+    )
+    ids, route_weights = _routes(rows, num_experts, topk, 35, torch.int32)
+    ids[7] = -1  # masked padding row
+    tokens = cast_mxfp8(x)
+    expert_to_slot = torch.arange(num_experts, dtype=torch.int32, device="cuda")
+
+    plan = _bound_plan(
+        num_experts,
+        topk,
+        hidden,
+        intermediate,
+        swiglu_limit=LIMIT,
+        out_dtype=out_dtype,
+        idx_dtypes=(torch.int32,),
+        num_slots=num_experts,
+        narrow_codes=False,
+        slot_map=True,
+        late_rows=16,
+    )
+    ref_plan = _bound_plan(
+        num_experts,
+        topk,
+        hidden,
+        intermediate,
+        swiglu_limit=LIMIT,
+        out_dtype=out_dtype,
+        idx_dtypes=(torch.int32,),
+        num_slots=num_experts,
+        narrow_codes=False,
+        slot_map=True,
+        late_rows=16,
+        column_strips=1,
+    )
+    assert plan._uses_column_strips(rows)
+
+    weights = plan.prepare_weights((w13_packed, w13_sf), (w2_packed, w2_sf))
+    ref_weights = ref_plan.prepare_weights((w13_packed, w13_sf), (w2_packed, w2_sf))
+
+    # 1) Single-pass stripped must be 0-ULP bit-identical to unstripped.
+    out_single = torch.empty((rows, hidden), dtype=out_dtype, device="cuda")
+    out_ref = torch.empty((rows, hidden), dtype=out_dtype, device="cuda")
+    plan.run(
+        tokens,
+        ids,
+        route_weights,
+        weights,
+        out_single,
+        shared=shared,
+        expert_to_slot=expert_to_slot,
+    )
+    ref_plan.run(
+        tokens,
+        ids,
+        route_weights,
+        ref_weights,
+        out_ref,
+        shared=shared,
+        expert_to_slot=expert_to_slot,
+    )
+    view_dt = torch.int16 if out_dtype == torch.bfloat16 else torch.int32
+    assert torch.equal(out_single.view(view_dt), out_ref.view(view_dt))
+
+    # 2) Multi-wave (3 disjoint expert waves) stripped FP32 accumulation.
+    ws_bytes = workspace_bytes(plan.workspace_specs(rows, torch.int32))
+    ws = torch.empty(ws_bytes, dtype=torch.uint8, device="cuda")
+    accum = torch.empty((rows, hidden), dtype=torch.float32, device="cuda")
+    waves = (
+        (ids >= 0) & (ids < 10),
+        (ids >= 10) & (ids < 22),
+        (ids >= 22),
+    )
+    for w_idx, w_mask in enumerate(waves):
+        wave_ids = torch.where(w_mask, ids, -1)
+        plan.run_stripped_accumulate(
+            tokens,
+            wave_ids,
+            route_weights,
+            weights,
+            accum,
+            accumulate=(w_idx > 0),
+            workspace=ws,
+            expert_to_slot=expert_to_slot,
+        )
+    if shared is not None:
+        accum.add_(shared)
+    out_wave = torch.empty((rows, hidden), dtype=out_dtype, device="cuda")
+    out_wave.copy_(accum)
+    if out_dtype == torch.bfloat16:
+        assert torch.equal(out_wave.view(torch.int16), out_ref.view(torch.int16))
+    else:
+        torch.testing.assert_close(out_wave, out_ref, rtol=1e-6, atol=1e-6)
