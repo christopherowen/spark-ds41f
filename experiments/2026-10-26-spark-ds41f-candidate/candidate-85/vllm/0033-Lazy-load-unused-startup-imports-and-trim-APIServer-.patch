@@ -425,7 +425,7 @@ new file mode 100644
 index 000000000..1ca93c884
 --- /dev/null
 +++ b/vllm/v1/attention/backends/_triton_kernels.py
-@@ -0,0 +1,86 @@
+@@ -0,0 +1,85 @@
 +# SPDX-License-Identifier: Apache-2.0
 +# SPDX-FileCopyrightText: Copyright contributors to the vLLM project
 +
@@ -511,7 +511,6 @@ index 000000000..1ca93c884
 +    # `out` is freshly allocated by the caller and therefore contiguous, so its
 +    # row stride is exactly n_out.
 +    tl.store(out_ptr + req_idx * n_out + offs, vals, mask=mask)
-+
 diff --git a/vllm/v1/attention/backends/utils.py b/vllm/v1/attention/backends/utils.py
 index cb5169ca5..213b38a50 100644
 --- a/vllm/v1/attention/backends/utils.py
