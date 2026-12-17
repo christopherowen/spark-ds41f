@@ -1,0 +1,16 @@
+{
+  "notes": "Complete-local SP shared_experts on encoder layers (L0..L19) overlapped with async AllGather(x_q), unshared BF16 peer combine, and prefill async mHC Sinkhorn with write_bf16=False on compressor/indexer-free SP attention entries.",
+  "extends": {
+    "config": "config/cluster.json",
+    "shape": "tp4-ring"
+  },
+  "set": {
+    "upstreams_config": "experiments/2026-12-17-prefill-sp-full-heads/upstreams.lock.json",
+    "container": {
+      "image": "spark-ds41f:exp-prefill-sp-local-ffn-r4",
+      "expected_labels": {
+        "local.spark-ds41f.spark_ds41.tree": "b751043ee706807677b5a07b3d2cc3c262f6910da0d9d5481c8efd77f7136f89"
+      }
+    }
+  }
+}

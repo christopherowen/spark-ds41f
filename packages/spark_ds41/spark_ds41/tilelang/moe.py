@@ -41,6 +41,7 @@ with explicit ``T.fma``. Neither kernel uses atomics on
 results, so a token's output does not depend on the rest of the batch.
 """
 
+from functools import cache
 import math
 
 import tilelang
@@ -607,6 +608,11 @@ def moe_combine_v41(
     return moe_combine
 
 
+@cache
+def _bf16_unshared_combine(hidden: int, topk: int, weighted: bool):
+    return moe_combine_v41(hidden, topk, False, weighted, out_dtype=T.bfloat16)
+
+
 def layout_tiles(rows: int, topk: int, block_M: int, num_experts: int) -> int:
     """Tight capacity for any assignment of at most ``rows * topk`` routes.
 
@@ -807,15 +813,28 @@ class MoeDispatchV41Plan:
         return layout
 
     def combine(
-        self, y, layout, out, topk_weights=None, shared=None, start=0, stop=None
+        self,
+        y,
+        layout,
+        out,
+        topk_weights=None,
+        shared=None,
+        start=0,
+        stop=None,
+        *,
+        shared_offset: int | None = None,
+        allow_unshared_fold: bool = False,
     ):
         """Sum each token's expert outputs into ``out``: tokens ``start:stop`` (every
         token by default) into ``out``'s rows.
 
         Pass ``topk_weights`` only if the experts did not apply them. A BF16 ``out``
         of a plan with a wider output dtype takes ``shared``: the routes' FP32 sum
-        plus the shared output, rounded once. A token's sum reads only its own
-        routes, so its row has the same bits however the tokens are split.
+        plus the shared output, rounded once. With ``allow_unshared_fold=True`` and
+        ``shared=None``, rounds the routed FP32 sum directly to BF16 without reading
+        a shared buffer (used for peer blocks when the owning rank folds the full
+        local shared expert output). A token's sum reads only its own routes, so
+        its row has the same bits however the tokens are split.
         """
         route_pos = layout["route_pos"]
         rows = route_pos.shape[0]
@@ -826,20 +845,31 @@ class MoeDispatchV41Plan:
             else topk_weights
         )
         if out.dtype != self.out_dtype:
-            assert out.dtype == torch.bfloat16 and shared is not None, (
-                "only a shared input folds a wider combine into BF16"
-            )
-            kernel = self.fold_kernels[topk_weights is not None]
+            assert out.dtype == torch.bfloat16 and (
+                shared is not None or allow_unshared_fold
+            ), "only a shared input folds a wider combine into BF16"
+            if shared is None:
+                kernel = _bf16_unshared_combine(
+                    self.hidden, self.topk, topk_weights is not None
+                )
+            else:
+                kernel = self.fold_kernels[topk_weights is not None]
         else:
             kernel = self.combine_kernels[
                 (shared is not None, topk_weights is not None)
             ]
         # Without a shared input the kernel never reads it: any BF16 rows do.
+        if shared is None:
+            shared_slice = y
+        else:
+            s_start = start if shared_offset is None else shared_offset
+            s_stop = s_start + (stop - start)
+            shared_slice = shared[s_start:s_stop]
         kernel(
             y,
             route_pos[start:stop],
             weights[start:stop],
-            y if shared is None else shared[start:stop],
+            shared_slice,
             out,
         )
         return out
@@ -2659,6 +2689,7 @@ class MoeExpertsV41Plan:
         *,
         expert_to_slot=None,
         wait_w2=None,
+        shared_span: tuple[int, int] | None = None,
     ):
         """``out[t] = sum_k w[t, k] * down_e(swiglu(gate_up_e(x[t]))) (+ shared[t])``.
 
@@ -2673,9 +2704,11 @@ class MoeExpertsV41Plan:
         With ``out`` None the combine is not launched: the result is
         ``combine(start, stop, rows_out)``, which writes the output's rows
         ``start:stop`` into ``rows_out`` (in the dtype ``out`` would have) with one
-        launch, the same bits however the rows are split. It reads ``workspace``
-        and ``shared`` (a callable one is still called here), which must stay
-        unchanged until its last call.
+        launch, the same bits however the rows are split. When ``shared_span``
+        ``(loc_start, loc_stop)`` is given, ``shared`` covers only those local rows
+        and peer slices outside ``shared_span`` skip reading ``shared``. It reads
+        ``workspace`` and ``shared`` (a callable one is still called here), which
+        must stay unchanged until its last call.
         """
         dispatch, layout, y = self.run_routed(
             x,
@@ -2690,6 +2723,42 @@ class MoeExpertsV41Plan:
             shared = shared()
         if out is not None:
             return dispatch.combine(y, layout, out, shared=shared)
+
+        if shared_span is None and isinstance(shared, torch.Tensor):
+            from spark_ds41.model.moe import provided_local_sp_shared_span
+
+            shared_span = provided_local_sp_shared_span(shared)
+
+        if shared_span is not None:
+            loc_start, loc_stop = shared_span
+
+            def combine(start, stop, rows_out):
+                if shared is not None and start >= loc_start and stop <= loc_stop:
+                    dispatch.combine(
+                        y,
+                        layout,
+                        rows_out,
+                        shared=shared,
+                        start=start,
+                        stop=stop,
+                        shared_offset=start - loc_start,
+                    )
+                else:
+                    assert stop <= loc_start or start >= loc_stop, (
+                        f"combine slice [{start}, {stop}) partially overlaps "
+                        f"local shared span [{loc_start}, {loc_stop})"
+                    )
+                    dispatch.combine(
+                        y,
+                        layout,
+                        rows_out,
+                        shared=None,
+                        start=start,
+                        stop=stop,
+                        allow_unshared_fold=True,
+                    )
+
+            return combine
 
         def combine(start, stop, rows_out):
             dispatch.combine(y, layout, rows_out, shared=shared, start=start, stop=stop)

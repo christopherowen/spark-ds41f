@@ -422,8 +422,11 @@ class DeepseekV4DecoderLayer(nn.Module):
             pre_kwargs["aux_out"] = aux_out
         if (
             ced_indices is None
-            and sp_rows is None
             and isinstance(self.attn, DeepseekV4Attention)
+            and (
+                sp_rows is None
+                or getattr(self.attn.fused_wqa_wkv, "replicated_sp_prefill", False)
+            )
             and self.attn.compressor is None
             and self.attn.indexer is None
             and getattr(self.attn.fused_wqa_wkv, "tilelang_mxfp8_input", False)
@@ -718,11 +721,27 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
             bool(self.prefill_sp_min_rows) and sp_prefill.unreduced_enabled()
         )
         if self.prefill_sp_unreduced:
-            for layer in islice(self.layers, self.start_layer, self.end_layer):
+            sp_shared_layers = 0
+            for idx, layer in enumerate(
+                islice(self.layers, self.start_layer, self.end_layer),
+                start=self.start_layer,
+            ):
                 object.__setattr__(
                     layer.ffn.experts,
                     "_sp_project_reduce_scatter_hook",
                     sp_prefill.project_reduce_scatter_current,
+                )
+                if (
+                    self.ced_decoder_start is not None
+                    and idx < self.ced_decoder_start
+                    and isinstance(layer.ffn, DeepseekV4MoE)
+                    and layer.ffn.enable_sp_local_shared()
+                ):
+                    sp_shared_layers += 1
+            if sp_shared_layers:
+                logger.info(
+                    "DeepSeek V4.1 SP local shared_experts enabled on %d encoder layers",
+                    sp_shared_layers,
                 )
         # Under SP prefill an Engram layer gates this rank's rows (its blocked gate).
         for layer in islice(self.layers, self.start_layer, self.end_layer):
@@ -2170,6 +2189,7 @@ class DeepseekV41LLMForCausalLM(UpstreamDeepseekV41LLMForCausalLM):
                 module.setup_wo_projection()
             if isinstance(module, DeepseekV4MoE):
                 module.trim_padded_moe()
+                module.gather_sp_shared_weights()
             if isinstance(module, Engram):
                 module.process_weights_after_loading()
         self.model.finalize_expert_slot_cache()

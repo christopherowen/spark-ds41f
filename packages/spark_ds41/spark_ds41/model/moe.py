@@ -1,9 +1,12 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
+import contextlib
+import functools
 import typing
 from collections.abc import Callable, Iterable
 from inspect import signature
 from itertools import islice
+from typing import NamedTuple
 
 import regex as re
 import torch
@@ -94,6 +97,74 @@ def validate_fi_moe_ep_config(x): return None
 IMAGE_SENTINEL_BASE_ID = 128800
 logger = init_logger(__name__)
 
+_SP_SHARED_GU_SWIZZLE = 12
+
+
+class _LocalSPShared(NamedTuple):
+    module: nn.Module
+    tensor: torch.Tensor
+    start: int
+    stop: int
+
+
+_LOCAL_SP_SHARED: list[_LocalSPShared] = []
+
+
+@contextlib.contextmanager
+def provide_local_sp_shared(
+    module: nn.Module, tensor: torch.Tensor, start: int, stop: int
+):
+    """Hand a precomputed local SP shared-expert output to ``module`` and combine."""
+    _LOCAL_SP_SHARED.append(_LocalSPShared(module, tensor, start, stop))
+    try:
+        yield
+    finally:
+        _LOCAL_SP_SHARED.pop()
+
+
+def provided_local_sp_shared(module: nn.Module) -> _LocalSPShared | None:
+    for entry in reversed(_LOCAL_SP_SHARED):
+        if entry.module is module:
+            return entry
+    return None
+
+
+def provided_local_sp_shared_span(tensor: torch.Tensor) -> tuple[int, int] | None:
+    for entry in reversed(_LOCAL_SP_SHARED):
+        if entry.tensor is tensor:
+            return (entry.start, entry.stop)
+    return None
+
+
+@functools.cache
+def _sp_shared_gu_kernel(n: int, k: int):
+    from spark_ds41.tilelang.gemm import mxfp8_gemm
+
+    return mxfp8_gemm(
+        n,
+        k,
+        block_M=128,
+        block_N=128,
+        block_K=128,
+        num_stages=2,
+        swizzle_panel=_SP_SHARED_GU_SWIZZLE,
+    )
+
+
+@functools.cache
+def _sp_shared_dn_kernel(n: int, k: int):
+    from spark_ds41.tilelang.gemm import mxfp8_gemm
+
+    return mxfp8_gemm(
+        n,
+        k,
+        block_M=128,
+        block_N=128,
+        block_K=128,
+        num_stages=2,
+        swizzle_panel=0,
+    )
+
 
 
 class DeepseekV4MLP(nn.Module):
@@ -148,8 +219,108 @@ class DeepseekV4MLP(nn.Module):
             self.act_fn = SiluAndMulWithClamp(swiglu_limit)
         else:
             self.act_fn = SiluAndMul()
+        self._sp_local_spec: tuple[int, int, float, int] | None = None
+        self._sp_local_weights: tuple[
+            torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor
+        ] | None = None
+        self._sp_local_act: nn.Module | None = None
+
+    @property
+    def has_sp_local_weights(self) -> bool:
+        return self._sp_local_weights is not None and self._sp_local_spec is not None
+
+    def declare_kernels(self) -> None:
+        if self._sp_local_spec is None:
+            return
+        from spark_ds41.tilelang import moe as tl_moe, prepare
+        from spark_ds41.tilelang.activation import (
+            _cast_kernel,
+            swiglu_clamp_cast_kernel,
+        )
+        from spark_ds41.tilelang.gemm import mxfp8_gemm
+
+        hidden, full_inter, limit, topk = self._sp_local_spec
+
+        def calls() -> list[prepare.TileLangCall]:
+            return [
+                prepare.call(
+                    mxfp8_gemm,
+                    2 * full_inter,
+                    hidden,
+                    block_M=128,
+                    block_N=128,
+                    block_K=128,
+                    num_stages=2,
+                    swizzle_panel=_SP_SHARED_GU_SWIZZLE,
+                ),
+                prepare.call(
+                    mxfp8_gemm,
+                    hidden,
+                    full_inter,
+                    block_M=128,
+                    block_N=128,
+                    block_K=128,
+                    num_stages=2,
+                    swizzle_panel=0,
+                ),
+                prepare.call(swiglu_clamp_cast_kernel, full_inter, limit),
+                prepare.call(
+                    tl_moe.moe_combine_v41,
+                    hidden,
+                    topk,
+                    False,
+                    False,
+                    out_dtype=tl_moe.T.bfloat16,
+                ),
+            ]
+
+        def bind() -> None:
+            _sp_shared_gu_kernel(2 * full_inter, hidden)
+            _sp_shared_dn_kernel(hidden, full_inter)
+            _cast_kernel(full_inter, limit)
+            tl_moe._bf16_unshared_combine(hidden, topk, False)
+
+        prepare.declare(calls, bind=bind)
+
+    def forward_sp_local(self, x_q, real_rows: int) -> torch.Tensor:
+        """Project this rank's ``real_rows`` local MXFP8 rows through the replicated
+        full-width shared expert so it overlaps the TP all-gather of ``x_q``."""
+        assert self._sp_local_spec is not None and self._sp_local_weights is not None
+        assert self._sp_local_act is not None
+        hidden, full_inter, _, _ = self._sp_local_spec
+        if real_rows == 0:
+            return torch.empty(
+                (0, hidden), dtype=x_q.rows.dtype, device=x_q.rows.device
+            )
+        w_gu, sf_gu, w_dn, sf_dn = self._sp_local_weights
+        gate_up = torch.empty(
+            (real_rows, 2 * full_inter), dtype=x_q.rows.dtype, device=x_q.rows.device
+        )
+        _sp_shared_gu_kernel(2 * full_inter, hidden)(
+            x_q.values[:real_rows],
+            w_gu,
+            x_q.scales[:real_rows].view(torch.uint32),
+            sf_gu,
+            gate_up,
+        )
+        act_q = self._sp_local_act.forward_mxfp8(gate_up)
+        del gate_up
+        out = torch.empty(
+            (real_rows, hidden), dtype=x_q.rows.dtype, device=x_q.rows.device
+        )
+        _sp_shared_dn_kernel(hidden, full_inter)(
+            act_q.values[:real_rows],
+            w_dn,
+            act_q.scales[:real_rows].view(torch.uint32),
+            sf_dn,
+            out,
+        )
+        return out
 
     def forward(self, x):
+        local = provided_local_sp_shared(self)
+        if local is not None:
+            return local.tensor
         gate_up, _ = self.gate_up_proj(x)
         forward_mxfp8 = getattr(self.act_fn, "forward_mxfp8", None)
         if forward_mxfp8 is not None and getattr(
@@ -1302,6 +1473,152 @@ class DeepseekV4MoE(nn.Module):
             shared.act_fn.width = real_shared
         if gu.weight.is_cuda and torch.cuda.is_available():
             torch.cuda.empty_cache()
+
+    def can_use_sp_local_shared(self) -> bool:
+        """Whether this MoE layer can replicate its shared expert for SP prefill."""
+        if (
+            self.use_mega_moe
+            or self.use_sequence_parallel
+            or self.tp_size < 4
+            or self.shared_experts is None
+            or self.n_shared_experts <= 0
+            or getattr(self, "_zero_ffn_shard", False)
+            or getattr(self, "swiglu_limit", None) is None
+        ):
+            return False
+        if getattr(self, "_moe_shard_rank", self.tp_rank) != self.tp_rank:
+            return False
+        padded = getattr(self, "padded_intermediate_per_rank", 0)
+        real = getattr(self, "real_intermediate_per_rank", 0)
+        if padded <= 0 or real != padded:
+            return False
+        full_inter = padded * self.tp_size * self.n_shared_experts
+        if full_inter % 128 != 0 or self.hidden_size % 128 != 0:
+            return False
+        from spark_ds41.tilelang.linear import TileLangFP8LinearMethod
+
+        shared = self.shared_experts
+        return isinstance(
+            getattr(shared.gate_up_proj, "quant_method", None), TileLangFP8LinearMethod
+        ) and isinstance(
+            getattr(shared.down_proj, "quant_method", None), TileLangFP8LinearMethod
+        )
+
+    def enable_sp_local_shared(self) -> bool:
+        """Configure full-width local SP shared-expert kernels for declaration."""
+        if not self.can_use_sp_local_shared():
+            return False
+        from spark_ds41.tilelang.activation import SiluAndMulClampFP32
+
+        shared = self.shared_experts
+        assert shared is not None
+        full_inter = (
+            self.padded_intermediate_per_rank * self.tp_size * self.n_shared_experts
+        )
+        shared._sp_local_spec = (
+            self.hidden_size,
+            full_inter,
+            float(self.swiglu_limit),
+            self.n_activated_experts,
+        )
+        shared._sp_local_act = SiluAndMulClampFP32(
+            float(self.swiglu_limit), full_inter, mxfp8_output=True
+        )
+        return True
+
+    def gather_sp_shared_weights(self) -> None:
+        """Gather replicated full-width FP8 shared-expert weights across TP ranks."""
+        from vllm.distributed import (
+            model_parallel_is_initialized,
+            tensor_model_parallel_all_gather,
+        )
+
+        shared = self.shared_experts
+        if (
+            shared is None
+            or shared._sp_local_spec is None
+            or not model_parallel_is_initialized()
+        ):
+            return
+        from spark_ds41.tilelang.gemm import pack_scale_words, unpack_weight_tiles
+
+        gu, dn = shared.gate_up_proj, shared.down_proj
+        if gu.weight.is_meta or dn.weight.is_meta:
+            return
+        hidden, full_inter, _, _ = shared._sp_local_spec
+        local_inter = full_inter // self.tp_size
+
+        w_gu = (
+            unpack_weight_tiles(gu.tilelang_weight, *gu.weight.shape)
+            if getattr(gu, "tilelang_weight_packed", False)
+            else gu.weight
+        )
+        sf_gu = gu.weight_scale_inv
+        all_w_gu = (
+            tensor_model_parallel_all_gather(
+                w_gu.contiguous().view(torch.uint8).unsqueeze(0), dim=0
+            )
+            .view(w_gu.dtype)
+            .view(self.tp_size, 2, local_inter, hidden)
+        )
+        w_gu_full = torch.cat(
+            (
+                all_w_gu[:, 0].reshape(full_inter, hidden),
+                all_w_gu[:, 1].reshape(full_inter, hidden),
+            ),
+            dim=0,
+        ).contiguous()
+        del all_w_gu
+
+        all_sf_gu = (
+            tensor_model_parallel_all_gather(
+                sf_gu.contiguous().view(torch.uint8).unsqueeze(0), dim=0
+            )
+            .view(sf_gu.dtype)
+            .view(self.tp_size, 2, local_inter // 32, hidden // 32)
+        )
+        sf_gu_raw = torch.cat(
+            (
+                all_sf_gu[:, 0].reshape(full_inter // 32, hidden // 32),
+                all_sf_gu[:, 1].reshape(full_inter // 32, hidden // 32),
+            ),
+            dim=0,
+        ).contiguous()
+        sf_gu_full = pack_scale_words(sf_gu_raw.view(torch.uint8))
+        del all_sf_gu, sf_gu_raw
+
+        w_dn = (
+            unpack_weight_tiles(dn.tilelang_weight, *dn.weight.shape)
+            if getattr(dn, "tilelang_weight_packed", False)
+            else dn.weight
+        )
+        sf_dn = dn.weight_scale_inv
+        all_w_dn = (
+            tensor_model_parallel_all_gather(
+                w_dn.contiguous().view(torch.uint8).unsqueeze(0), dim=0
+            )
+            .view(w_dn.dtype)
+            .view(self.tp_size, hidden, local_inter)
+        )
+        w_dn_full = all_w_dn.permute(1, 0, 2).reshape(hidden, full_inter).contiguous()
+        del all_w_dn
+
+        all_sf_dn = (
+            tensor_model_parallel_all_gather(
+                sf_dn.contiguous().view(torch.uint8).unsqueeze(0), dim=0
+            )
+            .view(sf_dn.dtype)
+            .view(self.tp_size, hidden // 32, local_inter // 32)
+        )
+        sf_dn_raw = (
+            all_sf_dn.permute(1, 0, 2)
+            .reshape(hidden // 32, full_inter // 32)
+            .contiguous()
+        )
+        sf_dn_full = pack_scale_words(sf_dn_raw.view(torch.uint8))
+        del all_sf_dn, sf_dn_raw
+
+        shared._sp_local_weights = (w_gu_full, sf_gu_full, w_dn_full, sf_dn_full)
 
     def _forward_fused_moe(
         self,

@@ -143,10 +143,18 @@ def sp_moe_inputs(
     if not callable(route_local):
         raise ValueError("DS4.1 SP MoE requires a router with route_local")
 
-    from . import sp_prefill
+    from . import moe as moe_mod
     from spark_ds41.tilelang.linear import provide_mxfp8
     from spark_ds41.tilelang.router import provide_routes
 
+    shared_mod = getattr(ffn, "shared_experts", None)
+    use_local_shared = bool(
+        getattr(sp_rows, "unreduced", False)
+        and shared_mod is not None
+        and getattr(shared_mod, "has_sp_local_weights", False)
+        and not getattr(ffn, "_zero_ffn_shard", False)
+    )
+    local_shared = None
     can_async = hasattr(
         sp_rows, "can_gather_mxfp8_async"
     ) and sp_rows.can_gather_mxfp8_async(x_q.rows.device)
@@ -154,16 +162,31 @@ def sp_moe_inputs(
         (gathered_q,), wait_xq = sp_rows.gather_mxfp8_async(x_q)
         weights, ids = route_local(x, sp_rows, input_ids=input_ids)
         # Enqueue route gather before waiting for x_q so all_gather(weights, ids)
-        # runs on _side_stream while shared_experts runs on the compute stream.
+        # runs on _side_stream while local shared_experts runs on the compute stream.
         (weights, ids), wait_routes = sp_rows.gather_many_async(weights, ids)
+        if use_local_shared:
+            local_shared = shared_mod.forward_sp_local(x_q, sp_rows.real_rows)
         wait_xq()
     else:
         weights, ids = route_local(x, sp_rows, input_ids=input_ids)
         gathered_q, weights, ids = sp_rows.gather_mxfp8(x_q, weights, ids)
         wait_routes = None
+        if use_local_shared:
+            local_shared = shared_mod.forward_sp_local(x_q, sp_rows.real_rows)
+    shared_ctx = (
+        moe_mod.provide_local_sp_shared(
+            shared_mod,
+            local_shared,
+            sp_rows.start,
+            sp_rows.start + sp_rows.real_rows,
+        )
+        if use_local_shared and local_shared is not None
+        else contextlib.nullcontext()
+    )
     with (
         provide_mxfp8(gathered_q),
         provide_routes(gathered_q.rows, weights, ids, wait=wait_routes),
+        shared_ctx,
     ):
         yield gathered_q.rows
 

@@ -2213,3 +2213,216 @@ def test_exchange_into_passes_send_and_recv_to_should_exchange(monkeypatch):
         ("exchange_into", True, True),
     ]
     assert torch.equal(recv, send)
+
+
+def test_sp_moe_inputs_overlaps_local_shared_and_provides_span():
+    """With replicated local SP shared weights, ``sp_moe_inputs`` runs
+    ``forward_sp_local`` between ``gather_mxfp8_async`` and ``wait_xq`` and
+    exposes the precomputed local rows + span to ``DeepseekV4MLP`` and combine."""
+    from spark_ds41.model import kernels, moe as moe_mod
+    from spark_ds41.tilelang.linear import MXFP8Rows
+
+    events: list[str] = []
+    local_rows, total_rows, hidden = 4, 15, 8
+    x = torch.randn((local_rows, hidden), dtype=torch.bfloat16)
+    x_q = MXFP8Rows(
+        x,
+        torch.zeros((local_rows, hidden), dtype=torch.float8_e4m3fn),
+        torch.zeros((local_rows, 4), dtype=torch.uint8),
+    )
+    gathered_q = MXFP8Rows(
+        torch.empty((total_rows, hidden), dtype=torch.bfloat16),
+        torch.zeros((total_rows, hidden), dtype=torch.float8_e4m3fn),
+        torch.zeros((total_rows, 4), dtype=torch.uint8),
+    )
+
+    class _FakeSPRows:
+        num_tokens = total_rows
+        world_size = 4
+        rank = 3
+        unreduced = True
+        local_rows = 4
+        start = 12
+        real_rows = 3
+
+        def can_gather_mxfp8_async(self, device):
+            return True
+
+        def gather_mxfp8_async(self, q):
+            events.append("gather_xq_start")
+
+            def _wait():
+                events.append("gather_xq_wait")
+
+            return (gathered_q,), _wait
+
+        def gather_many_async(self, *tensors):
+            events.append("gather_routes_start")
+            return tuple(tensors), (lambda: events.append("gather_routes_wait"))
+
+    local_out = torch.ones((3, hidden), dtype=torch.bfloat16)
+
+    class _FakeShared(torch.nn.Module):
+        has_sp_local_weights = True
+
+        def forward_sp_local(self, q, real_rows):
+            events.append(f"local_shared:{real_rows}")
+            assert q is x_q
+            return local_out
+
+    class _FakeRouter:
+        def route_local(self, x_in, sp_rows, input_ids=None):
+            events.append("route_local")
+            return (
+                torch.ones((local_rows, 2), dtype=torch.float32),
+                torch.zeros((local_rows, 2), dtype=torch.int32),
+            )
+
+    shared_mod = _FakeShared()
+    ffn = SimpleNamespace(
+        shared_experts=shared_mod,
+        experts=SimpleNamespace(router=_FakeRouter()),
+        _zero_ffn_shard=False,
+    )
+    with kernels.sp_moe_inputs(_FakeSPRows(), x, x_q, ffn, None) as rows:
+        assert rows is gathered_q.rows
+        entry = moe_mod.provided_local_sp_shared(shared_mod)
+        assert entry is not None and entry.tensor is local_out
+        assert (entry.start, entry.stop) == (12, 15)
+        assert moe_mod.provided_local_sp_shared_span(local_out) == (12, 15)
+    assert moe_mod.provided_local_sp_shared(shared_mod) is None
+    assert moe_mod.provided_local_sp_shared_span(local_out) is None
+    assert events == [
+        "gather_xq_start",
+        "route_local",
+        "gather_routes_start",
+        "local_shared:3",
+        "gather_xq_wait",
+        "gather_routes_wait",
+    ]
+
+
+@pytest.mark.skipif(
+    not torch.cuda.is_available()
+    or torch.cuda.get_device_capability()[0] < 12,
+    reason="requires SM12x CUDA device",
+)
+def test_mhc_async_sinkhorn_prefill_rows_exact_bit_match():
+    """Async Sinkhorn split matches synchronous ``_finalize`` bit-for-bit at
+    prefill row counts (``M = 512``) for both ``write_bf16=True`` and ``False``."""
+    from spark_ds41.tilelang import linear, mhc
+    from vllm.v1.worker.workspace import init_workspace_manager
+
+    device = torch.device("cuda")
+    init_workspace_manager(device)
+    torch.manual_seed(7)
+    tokens, hidden = 512, 5120
+    residual = torch.randn((tokens, mhc.MULT, hidden), dtype=torch.bfloat16, device=device)
+    fn = torch.randn((mhc.MIXES, mhc.MULT * hidden), dtype=torch.float32, device=device)
+    scale = torch.tensor([0.1, 0.2, 0.3], dtype=torch.float32, device=device)
+    base = torch.randn((mhc.MIXES,), dtype=torch.float32, device=device) * 0.1
+    norm = torch.randn((hidden,), dtype=torch.bfloat16, device=device)
+    pre_in = torch.full((tokens, mhc.MULT), 0.25, dtype=torch.float32, device=device)
+
+    def _run(use_async: bool, write_bf16: bool):
+        y = torch.zeros((tokens, hidden), dtype=torch.bfloat16, device=device)
+        yq = linear.empty_mxfp8(y)
+        post = torch.empty((tokens, mhc.MULT), dtype=torch.float32, device=device)
+        comb = torch.empty((tokens, mhc.MULT, mhc.MULT), dtype=torch.float32, device=device)
+        pre_out = torch.empty((tokens, mhc.MULT), dtype=torch.float32, device=device)
+        with mhc.async_sinkhorn(use_async):
+            mhc._mhc_pre(
+                residual,
+                fn,
+                scale,
+                base,
+                norm,
+                pre_in,
+                None,
+                y,
+                yq.values,
+                yq.scales,
+                post,
+                comb,
+                pre_out,
+                1e-6,
+                1e-6,
+                20,
+                write_bf16=write_bf16,
+            )
+            mhc.wait_sinkhorn(device)
+        return y, yq.values, yq.scales, post, comb, pre_out
+
+    ref = _run(False, True)
+    async_t = _run(True, True)
+    async_f = _run(True, False)
+    for a, b in zip(ref, async_t):
+        assert torch.equal(a.view(torch.uint8), b.view(torch.uint8))
+    for a, b in zip(ref[1:], async_f[1:]):
+        assert torch.equal(a.view(torch.uint8), b.view(torch.uint8))
+    assert torch.count_nonzero(async_f[0]) == 0
+
+
+@pytest.mark.skipif(
+    not torch.cuda.is_available()
+    or torch.cuda.get_device_capability()[0] < 12,
+    reason="requires SM12x CUDA device",
+)
+def test_sp_local_shared_combine_skips_peer_shared_and_matches_reference():
+    """Deferred combine with ``shared_span`` folds local shared output on the
+    owning rank's block and rounds peer blocks directly to BF16 without reading
+    ``shared``, matching exact per-rank FP32 combine arithmetic."""
+    from spark_ds41.tilelang import moe as tl_moe
+
+    device = torch.device("cuda")
+    torch.manual_seed(11)
+    rows, hidden, topk = 19, 5120, 6
+    plan = tl_moe.MoeDispatchV41Plan(
+        num_experts=16,
+        topk=topk,
+        block_M=16,
+        hidden=hidden,
+        idx_dtype=torch.int32,
+        out_dtype=torch.float32,
+    )
+    plan.bind()
+    topk_ids = torch.randint(0, 16, (rows, topk), dtype=torch.int32, device=device)
+    topk_weights = torch.ones((rows, topk), dtype=torch.float32, device=device)
+    specs = plan.workspace_specs(rows)
+    ws = torch.empty(tl_moe.workspace_bytes(specs), dtype=torch.uint8, device=device)
+    layout = plan.dispatch(topk_ids, topk_weights, tl_moe.carve(ws, specs))
+    layout_rows = int(layout["order"].shape[0])
+    y = torch.randn((layout_rows, hidden), dtype=torch.bfloat16, device=device) * 0.2
+    local_start, local_stop = 5, 10
+    local_shared = (
+        torch.randn((local_stop - local_start, hidden), dtype=torch.bfloat16, device=device)
+        * 0.2
+    )
+
+    out_local = torch.empty((local_stop - local_start, hidden), dtype=torch.bfloat16, device=device)
+    plan.combine(
+        y,
+        layout,
+        out_local,
+        shared=local_shared,
+        start=local_start,
+        stop=local_stop,
+        shared_offset=0,
+    )
+    out_peer = torch.empty((5, hidden), dtype=torch.bfloat16, device=device)
+    plan.combine(
+        y,
+        layout,
+        out_peer,
+        shared=None,
+        start=0,
+        stop=5,
+        allow_unshared_fold=True,
+    )
+
+    full_fp32 = torch.empty((rows, hidden), dtype=torch.float32, device=device)
+    plan.combine(y, layout, full_fp32)
+    ref_local = (full_fp32[local_start:local_stop] + local_shared.float()).to(torch.bfloat16)
+    ref_peer = full_fp32[0:5].to(torch.bfloat16)
+    assert torch.equal(out_local.view(torch.int16), ref_local.view(torch.int16))
+    assert torch.equal(out_peer.view(torch.int16), ref_peer.view(torch.int16))
