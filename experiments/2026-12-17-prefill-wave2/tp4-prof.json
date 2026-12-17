@@ -1,0 +1,9 @@
+{
+  "notes": "Arm 1 (sp_full_heads) profiling overlay on tp4-ring to capture an exact 16K prefill Chrome trace.",
+  "extends": {
+    "config": "experiments/2026-12-17-prefill-sp-full-heads/tp4.json"
+  },
+  "add_serve_options": {
+    "--profiler-config": "{\"profiler\":\"torch\",\"torch_profiler_dir\":\"/cache/prof_r3\",\"torch_profiler_with_stack\":false}"
+  }
+}
