@@ -503,7 +503,14 @@ def problems(cluster: dict, nodes: dict) -> list[str]:
     except (ValueError, AttributeError):
         errors.append("--speculative-config must be a JSON object")
     if neighbour_ring(mode):
+        direct_mesh_mb = str(settings.get("SPARKNET_ROCE_DIRECT_MESH_MB", "0")).strip()
+        roce_only = is_sparknet(mode) and (
+            str(settings.get("SPARKNET_ROCE_ONLY", "0")).strip().lower() in ("1", "true", "yes", "on")
+            or (direct_mesh_mb.isdigit() and int(direct_mesh_mb) > 0)
+        )
         for key, value in VLLM_RING_ENV.items():
+            if key == "VLLM_DISABLE_PYNCCL" and roce_only:
+                continue
             actual = settings.get(key, "0") if key == "VLLM_ENABLE_PCIE_ALLREDUCE" else settings.get(key)
             if str(actual) != value:
                 errors.append(f"{mode} requires {key}={value}")
