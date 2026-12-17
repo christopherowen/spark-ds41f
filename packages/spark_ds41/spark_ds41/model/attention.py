@@ -1621,6 +1621,13 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
 
                 def finish_front() -> None:
                     wait_front()
+                    engram_pf = sp_prefill.pop_engram_prefetch()
+                    if engram_pf is not None:
+                        dev = swa_records.device
+                        engram_pf(
+                            torch.cuda.current_stream(dev),
+                            sp_prefill._side_stream(dev),
+                        )
                     if getattr(self, "n_local_heads", 1) > 0:
                         write_swa_records(
                             swa_records,
@@ -1861,6 +1868,12 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
         self._issue_wo_prefetch(real, after="q-b")
         if wait_front is not None:
             wait_front()
+        engram_pf = sp_prefill.pop_engram_prefetch()
+        if engram_pf is not None:
+            engram_pf(
+                torch.cuda.current_stream(device),
+                sp_prefill._side_stream(device),
+            )
         write_swa_records(
             swa_records,
             self.swa_cache_layer.kv_cache,

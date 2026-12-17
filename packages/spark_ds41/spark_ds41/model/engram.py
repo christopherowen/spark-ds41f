@@ -184,7 +184,27 @@ ENGRAM_CHECK_EARLY_IDS = False
 ENGRAM_TIMELINE = os.environ.get("SPARK_DS41F_ENGRAM_TIMELINE", "0") == "1"
 ENGRAM_TIMELINE_DIR = "/cache/spark-ds41f/engram-timeline"
 ENGRAM_PACKED_DIR = os.environ.get("SPARK_DS41F_ENGRAM_PACKED_DIR", "/cache/spark-ds41f/engram-264-v1")
-ENGRAM_ROW_CACHE_ROWS: int = 262144
+ENGRAM_ROW_CACHE_ROWS: int = int(
+    os.environ.get("SPARK_DS41F_ENGRAM_CACHE_ROWS", "262144")
+)
+# Per-layer Engram RAM cache overrides (L1 only has Layer 0 to hide NVMe latency;
+# L14 has L0..L13).
+ENGRAM_ROW_CACHE_ROWS_L1: int = int(
+    os.environ.get("SPARK_DS41F_ENGRAM_CACHE_ROWS_L1", str(ENGRAM_ROW_CACHE_ROWS))
+)
+ENGRAM_ROW_CACHE_ROWS_L14: int = int(
+    os.environ.get("SPARK_DS41F_ENGRAM_CACHE_ROWS_L14", str(ENGRAM_ROW_CACHE_ROWS))
+)
+
+
+def _engram_cache_rows_for_layer(layer_id: int, layer_index: int) -> int:
+    if layer_id == 1 or layer_index == 0:
+        return ENGRAM_ROW_CACHE_ROWS_L1
+    if layer_id == 14 or layer_index == 1:
+        return ENGRAM_ROW_CACHE_ROWS_L14
+    return ENGRAM_ROW_CACHE_ROWS
+
+
 _timeline_tables: list = []
 
 
@@ -797,7 +817,17 @@ class ParallelEngramEmbedding(nn.Module):
             delay_s=ENGRAM_READ_DELAY_S,
             check_early=ENGRAM_CHECK_EARLY_IDS,
             timeline=ENGRAM_TIMELINE,
-            cache_rows=ENGRAM_ROW_CACHE_ROWS,
+            cache_rows=_engram_cache_rows_for_layer(
+                self.caps.layer_id, self.layer_index
+            ),
+        )
+        logger.info(
+            "Engram row cache layer=%d tp=%d rank=%d cache_rows=%d (~%.1f MiB)",
+            self.caps.layer_id,
+            self.caps.tp_size,
+            self.caps.tp_rank,
+            rows.cache_rows,
+            rows.cache_rows * 273.0 / (1024.0 * 1024.0),
         )
         weight_path, weight_offset = next(
             (p, off) for p, off, s in self._disk_sources if not s
@@ -1165,6 +1195,41 @@ class Engram(nn.Module):
         self._disk_prepared_tokens = num_tokens
         self._disk_prepared = True
 
+    def prefetch_sp_rows_async(
+        self, sp_rows, num_tokens: int, main_stream, side_stream
+    ) -> None:
+        """Overlap Engram disk gather + RoCE all-to-all + shard interleave on
+        ``side_stream`` behind the preceding layer's sparse attention + WO."""
+        self._prefetched_sp_rows = None
+        if (
+            self.embed_tokens.table_memory != "disk"
+            or not self._disk_prepared
+            or self._disk_prepared_tokens < num_tokens
+            or self.embed_tokens.columns is None
+            or getattr(self.wkv, "sp_shards", None) is None
+            or not isinstance(self.wkv, _PaddedColumnParallelLinear)
+            or sp_rows is None
+            or sp_rows.world_size < 2
+            or torch.cuda.is_current_stream_capturing()
+        ):
+            return
+        dev = self.staged_rows.device
+        ev_in = getattr(self, "_pf_ev_in", None)
+        ev_done = getattr(self, "_pf_ev_done", None)
+        if ev_in is None:
+            with torch.cuda.device(dev):
+                ev_in = torch.cuda.Event()
+                ev_done = torch.cuda.Event()
+            self._pf_ev_in = ev_in
+            self._pf_ev_done = ev_done
+        ev_in.record(main_stream)
+        side_stream.wait_event(ev_in)
+        with torch.cuda.stream(side_stream):
+            self.embed_tokens.gather_rows(self.staged_rows[:num_tokens])
+            rows = interleaved_sp_rows(self.staged_rows[:num_tokens], sp_rows)
+            ev_done.record(side_stream)
+        self._prefetched_sp_rows = (num_tokens, rows, ev_done)
+
     def forward(
         self,
         hidden_states,
@@ -1192,12 +1257,20 @@ class Engram(nn.Module):
         exchanging ``wkv``'s column blocks all-to-all).
         """
         num_tokens = hash_ids.shape[0]
-        if self.embed_tokens.table_memory == "disk" and (
-            not self._disk_prepared or self._disk_prepared_tokens < num_tokens
-        ):
-            raise RuntimeError("Disk Engram output is not prepared")
-        if self.embed_tokens.table_memory == "disk":
-            self.embed_tokens.gather_rows(self.staged_rows[:num_tokens])
+        prefetched = getattr(self, "_prefetched_sp_rows", None)
+        self._prefetched_sp_rows = None
+        used_prefetch = False
+        if prefetched is not None and prefetched[0] == num_tokens and sp_rows is not None:
+            _, rows, ev_done = prefetched
+            torch.cuda.current_stream(rows.device).wait_event(ev_done)
+            used_prefetch = True
+        else:
+            if self.embed_tokens.table_memory == "disk" and (
+                not self._disk_prepared or self._disk_prepared_tokens < num_tokens
+            ):
+                raise RuntimeError("Disk Engram output is not prepared")
+            if self.embed_tokens.table_memory == "disk":
+                self.embed_tokens.gather_rows(self.staged_rows[:num_tokens])
         # With a column-parallel projection, kv is every rank's column block of
         # the rows, [N, L, C]: the gate reads the rank-major blocks in place.
         tp_blocked_wkv = (
@@ -1215,17 +1288,18 @@ class Engram(nn.Module):
             and self.embed_tokens.columns is not None
             and getattr(self.wkv, "sp_shards", None) is not None
         )
-        if sp_local_wkv:
-            # Each rank exchanges its hash columns by row block and interleaves
-            # only its own sequence-parallel rows before projecting locally.
-            rows = interleaved_sp_rows(self.staged_rows[:num_tokens], sp_rows)
-        elif self.embed_tokens.columns is not None:
-            # This rank's gathered rows are its hash columns, every tp-th.
-            rows = interleaved_rows(self.staged_rows[:num_tokens])
-        else:
-            rows = tensor_model_parallel_all_reduce(
-                self.staged_rows[:num_tokens]
-            )
+        if not used_prefetch:
+            if sp_local_wkv:
+                # Each rank exchanges its hash columns by row block and interleaves
+                # only its own sequence-parallel rows before projecting locally.
+                rows = interleaved_sp_rows(self.staged_rows[:num_tokens], sp_rows)
+            elif self.embed_tokens.columns is not None:
+                # This rank's gathered rows are its hash columns, every tp-th.
+                rows = interleaved_rows(self.staged_rows[:num_tokens])
+            else:
+                rows = tensor_model_parallel_all_reduce(
+                    self.staged_rows[:num_tokens]
+                )
         state = (
             hidden_states if previous_output is not None else hidden_states.flatten(1)
         )
@@ -1268,6 +1342,8 @@ class Engram(nn.Module):
 
         if sp_local_wkv:
             kv = self.wkv.local_sp_product(rows, sp_rows.local_rows)
+            if used_prefetch:
+                rows.record_stream(torch.cuda.current_stream(rows.device))
             del rows
             if self.l2_prefetch_after_projection is not None:
                 self.l2_prefetch_after_projection(num_tokens)

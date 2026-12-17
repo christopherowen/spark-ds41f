@@ -1027,6 +1027,19 @@ def plan_rows(
 
 
 _ROWS: ContextVar[SPRows | None] = ContextVar("ds41_prefill_sp_rows", default=None)
+_PENDING_ENGRAM_PREFETCH: list[object | None] = [None]
+
+
+def set_engram_prefetch(fn) -> None:
+    """Register a one-shot Engram SP gather+A2A prefetch callback for the active layer's attn."""
+    _PENDING_ENGRAM_PREFETCH[0] = fn
+
+
+def pop_engram_prefetch():
+    """Pop and return any pending one-shot Engram prefetch callback."""
+    fn = _PENDING_ENGRAM_PREFETCH[0]
+    _PENDING_ENGRAM_PREFETCH[0] = None
+    return fn
 
 
 def current() -> SPRows | None:

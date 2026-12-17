@@ -1246,26 +1246,48 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
                     )
                 carry = [residual, res_mix, post_mix, pre_mix, hidden_states]
                 hidden_states = pre_mix = post_mix = res_mix = residual = None
-                hidden_states, residual, post_mix, res_mix, pre_mix = layer(
-                    carry,
-                    positions,
-                    input_ids,
-                    None,
-                    None,
-                    None,
-                    None,
-                    engram_hashes,
-                    engram_mask,
-                    ced_indices=boundary_indices,
-                    sp_rows=sp,
-                    ced_positions=ced_positions,
-                    ced_input_ids=ced_input_ids,
-                    aux_out=pending_aux_out,
-                    glp=self.glp,
-                    layer_idx=idx,
-                    steer_rows=steer_rows,
-                    encoder_only=boundary_encoder_only,
+                _nxt_engram = (
+                    getattr(self.layers[idx + 1], "engram", None)
+                    if (
+                        sp is not None
+                        and sp.world_size >= 2
+                        and engram_hashes is not None
+                        and idx + 1 < self.end_layer
+                        and not torch.cuda.is_current_stream_capturing()
+                    )
+                    else None
                 )
+                if _nxt_engram is not None:
+                    _pf_toks = engram_hashes.shape[0]
+                    sp_prefill.set_engram_prefetch(
+                        lambda _ms, _ss, _e=_nxt_engram, _sp=sp, _nt=_pf_toks: _e.prefetch_sp_rows_async(
+                            _sp, _nt, _ms, _ss
+                        )
+                    )
+                try:
+                    hidden_states, residual, post_mix, res_mix, pre_mix = layer(
+                        carry,
+                        positions,
+                        input_ids,
+                        None,
+                        None,
+                        None,
+                        None,
+                        engram_hashes,
+                        engram_mask,
+                        ced_indices=boundary_indices,
+                        sp_rows=sp,
+                        ced_positions=ced_positions,
+                        ced_input_ids=ced_input_ids,
+                        aux_out=pending_aux_out,
+                        glp=self.glp,
+                        layer_idx=idx,
+                        steer_rows=steer_rows,
+                        encoder_only=boundary_encoder_only,
+                    )
+                finally:
+                    if _nxt_engram is not None:
+                        sp_prefill.pop_engram_prefetch()
                 if getattr(layer, "engram", None) is not None:
                     if self._pending_engram_stage is not None:
                         stage_fn = self._pending_engram_stage
