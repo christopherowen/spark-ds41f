@@ -129,7 +129,6 @@ def project_streams(
     assert splits % bands == 0
     band_splits = splits // bands
     band_H = hidden_size // bands
-    x_shape = (bands, world, M, band_H) if bands > 1 else (world, M, H)
     streams = 1 if mode == "broadcast" else MULT
     K = streams * hidden_size
     N = 32  # the 24 mixes, padded
@@ -138,6 +137,7 @@ def project_streams(
     threads = block_M * LANES
     H = hidden_size
     M = T.dynamic("M")
+    x_shape = (bands, world, M, band_H) if bands > 1 else (world, M, H)
 
     @T.macro
     def load_split_tf32(Fn, k0, F_shared, F_mid, F_low):

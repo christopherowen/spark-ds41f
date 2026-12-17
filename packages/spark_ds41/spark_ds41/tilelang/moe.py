@@ -1934,8 +1934,6 @@ def tile_expert_weights(b_packed, block_N, *, interleave_gate_up: bool = False):
     if interleave_gate_up and block_N % 2 == 0 and N % block_N == 0:
         slab = block_N // 2
         n_blocks = N // block_N
-    band_blocks = n_blocks // n_bands
-    band_N = N // n_bands
         b = b_packed.view(E, 2, n_blocks, slab, half_k)
         full = b[..., : k_full * FP4_TMA_K // 2]
         if slab_bytes % 8 == 0 and full.is_contiguous():
