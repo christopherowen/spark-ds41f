@@ -1,0 +1,17 @@
+{
+  "notes": "Wave 3B: native sm_121a prefill kernels compiled into spark_ds41 (64H shared-KV sparse MLA -> MXFP8, group-outer MXFP8 WO-A, 96x384 3D-TMA W1/W3, 48-SM 128x256 L2-ticket ordered-combine W2 scattering directly into Zero-SM DirectMesh) on top of Wave 2+3A.",
+  "extends": {
+    "config": "experiments/2026-12-17-prefill-wave1c/tp4-switched.json"
+  },
+  "set": {
+    "upstreams_config": "experiments/2026-12-17-prefill-wave3b/upstreams.lock.json",
+    "container": {
+      "image": "spark-ds41f:exp-prefill-wave3b-r1",
+      "expected_labels": {
+        "local.spark-ds41f.spark_ds41.tree": "ba6c07d33a76d2b2c922e06bc85f0be69d747679eb98418f6df1f78917cc277b",
+        "local.spark-ds41f.sparknet.tree": "b7214752d18d43774907f81f4c7742eec2d21df7",
+        "local.spark-ds41f.vllm.tree": "36c486d4e117492986c9157cd31748ac1ae7d94e"
+      }
+    }
+  }
+}

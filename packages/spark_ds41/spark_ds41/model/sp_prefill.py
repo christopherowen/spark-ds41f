@@ -760,6 +760,34 @@ class SPRows:
             mesh.can_banded_exchange(bands, self.local_rows, (hidden // bands,), dtype)
         )
 
+    def project_exchange_banded_direct(
+        self,
+        run_band_direct,
+        bands: int,
+        hidden: int,
+        dtype: torch.dtype,
+        device: torch.device,
+        then=None,
+    ) -> torch.Tensor:
+        """Overlap direct-scattering banded W2 + L2 combine with Zero-SM DirectMesh."""
+        from . import kernels as _ds41_kernels
+
+        ab_remap, wait_sh_b = _ds41_kernels.current_ab_ffn_state()
+        mesh = _tp_direct_mesh()
+        assert mesh is not None
+        local, world = self.local_rows, self.world_size
+        session = mesh.banded_exchange(bands, local, (hidden // bands,), dtype)
+        for b in range(bands):
+            if b == 0 and wait_sh_b is not None:
+                wait_sh_b()
+            send_buf = session.send_buf(b)
+            recv_self = session.recv_self_buf(b)
+            run_band_direct(b, send_buf, recv_self, local, self.rank, world, ab_remap)
+            session.launch(b)
+        if then is not None:
+            then()
+        return session.finish()
+
     def project_exchange_banded(
         self,
         run_band,
@@ -975,6 +1003,13 @@ def project_reduce_scatter_current(
         raise RuntimeError(
             f"SP reduce-scatter of {rows} rows ({padded_rows} padded) outside its "
             f"forward ({sp})"
+        )
+    direct_band_run = getattr(project, "_sp_banded_direct", None)
+    if direct_band_run is not None:
+        bands = int(getattr(project, "_sp_banded_count", 4))
+        assert len(row_shape) == 1
+        return sp.project_exchange_banded_direct(
+            direct_band_run, bands, int(row_shape[0]), dtype, device, then=then
         )
     banded_run = getattr(project, "_sp_banded_run", None)
     if banded_run is not None:

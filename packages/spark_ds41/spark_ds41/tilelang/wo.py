@@ -552,32 +552,49 @@ class TileLangWOProjection:
             )
         local = sp_rows.local_rows
         real = sp_rows.real_rows
-        if o_local.shape[0] != real:
+        is_mxfp8 = isinstance(o_local, tuple)
+        o_rows = o_local[0].shape[0] if is_mxfp8 else o_local.shape[0]
+        device = o_local[0].device if is_mxfp8 else o_local.device
+        if o_rows != real:
             raise ValueError(
-                f"V4.1 SP full-head WO expects {real} local rows, got {o_local.shape[0]}"
+                f"V4.1 SP full-head WO expects {real} local rows, got {o_rows}"
             )
         out = torch.empty(
-            (local, self.hidden), dtype=torch.bfloat16, device=o_local.device
+            (local, self.hidden), dtype=torch.bfloat16, device=device
         )
         if real:
             full_cols = self.sp_full_groups * self.rank_width
             xq = torch.empty(
                 (real, full_cols),
                 dtype=torch.float8_e4m3fn,
-                device=o_local.device,
+                device=device,
             )
             sf = torch.empty(
                 (real, 4 * scale_words(full_cols)),
                 dtype=torch.uint8,
-                device=o_local.device,
+                device=device,
             )
-            self.sp_full_a_kernel(
-                o_local.view(real, -1),
-                self.sp_full_a_weight,
-                self.sp_full_a_sf,
-                xq,
-                sf,
-            )
+            if is_mxfp8:
+                from . import prefill_sm121
+
+                o_q, o_s = o_local
+                prefill_sm121.woa_mxfp8_rowmajor(
+                    o_q,
+                    o_s,
+                    self.sp_full_a_weight,
+                    self.sp_full_a_sf,
+                    xq,
+                    sf,
+                    groups=self.sp_full_groups,
+                )
+            else:
+                self.sp_full_a_kernel(
+                    o_local.view(real, -1),
+                    self.sp_full_a_weight,
+                    self.sp_full_a_sf,
+                    xq,
+                    sf,
+                )
             defer_slot = _DEFERRED_WOB_SLOT.get()
             if (
                 defer_slot is not None

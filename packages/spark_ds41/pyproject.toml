@@ -15,4 +15,4 @@ spark_ds41 = "spark_ds41.plugin:register"
 include = ["spark_ds41*"]
 
 [tool.setuptools.package-data]
-spark_ds41 = ["**/*.c", "**/*.h"]
+spark_ds41 = ["**/*.c", "**/*.h", "**/*.cu", "**/*.cuh", "*.so"]

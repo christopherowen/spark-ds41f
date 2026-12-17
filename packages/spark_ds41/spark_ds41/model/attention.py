@@ -1863,7 +1863,15 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
             index_query = (*query, sp_rows, None)
         q = self._project_sp_full_q(local_q_cast, real, dtype, device)
         del local_qr, local_q_cast
-        if real > 0:
+        from spark_ds41.tilelang import prefill_sm121
+
+        use_sm121_attn = (
+            q.shape[1] == 64
+            and q.shape[2] == 512
+            and self.swa_width <= 128
+            and prefill_sm121.is_available(device)
+        )
+        if real > 0 and not use_sm121_attn:
             q = self._rope(q, positions[start : start + real], "q")
         self._issue_wo_prefetch(real, after="q-b")
         if wait_front is not None:
@@ -1890,7 +1898,13 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
         ):
             self.compressor._prefetched_sp_gathered = None
         del hidden_states
-        output = torch.empty_like(q)
+        if use_sm121_attn:
+            output = (
+                torch.empty((real, 64 * 512), dtype=torch.float8_e4m3fn, device=device),
+                torch.empty((real, 64 * 16), dtype=torch.uint8, device=device),
+            )
+        else:
+            output = torch.empty_like(q)
         self.forward_mqa(
             q,
             None,
@@ -2427,7 +2441,7 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
             rows = sp_full_heads_rows.num_tokens
             local_start = sp_full_heads_rows.start
             local_real = sp_full_heads_rows.real_rows
-            device = output.device
+            device = output[0].device if isinstance(output, tuple) else output.device
             self._check_attention_rows(mode, local_real, sp_full_heads=True)
         else:
             if output is not None:

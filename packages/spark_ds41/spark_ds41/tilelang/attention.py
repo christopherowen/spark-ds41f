@@ -392,6 +392,29 @@ class DeepseekV41TileLangAttention(DeepseekV4Attention):
         sp_full_heads: bool = False,
         **indices,
     ):
+        if sp_full_heads and isinstance(output, tuple):
+            from . import prefill_sm121
+
+            o_q, o_s = output
+            prefill_sm121.sparse_attn_p64_fp8(
+                q,
+                self.swa_cache_layer.kv_cache,
+                self.swa_cache_layer.block_size,
+                indices["swa_indices"],
+                indices["swa_lengths"],
+                self._sp_attn_sink,
+                positions,
+                self.rotary_emb.cos_sin_cache,
+                o_q,
+                o_s,
+                idx_cache=self._owner().kv_cache if "indexed_indices" in indices else None,
+                idx_page_size=self._main_page if "indexed_indices" in indices else 0,
+                idx_indices=indices.get("indexed_indices"),
+                idx_lengths=indices.get("indexed_lengths"),
+                idx_page_table=indices.get("indexed_page_table"),
+                apply_q_rope=True,
+            )
+            return
         indexed = {}
         if "indexed_indices" in indices:
             indexed = dict(

@@ -786,24 +786,101 @@ class TileLangExperts(mk.FusedMoEExpertsModular):
                     getattr(self._plan, "can_run_banded", lambda *_: False)(rows, 4)
                 )
             if use_banded:
-                run_band = self._plan.run_banded(
-                    _provided_mxfp8(hidden_states),
-                    topk_ids,
-                    topk_weights,
-                    weights,
-                    workspace,
-                    bands=4,
-                    shared=None if separate else shared,
-                )
+                from spark_ds41.tilelang import prefill_sm121
 
-                def _banded_combine(start, stop, rows_out):
-                    raise RuntimeError(
-                        "banded deferred combine must run through project_exchange_banded"
+                if not separate and prefill_sm121.can_run_moe(
+                    rows,
+                    self._plan,
+                    hidden=hidden,
+                    intermediate=int(self._plan.intermediate),
+                    topk=int(self._plan.topk),
+                    num_experts=int(self._plan.num_experts),
+                    bands=4,
+                    device=output.device,
+                ):
+                    xm = _provided_mxfp8(hidden_states)
+                    meta, hq, hs = prefill_sm121.moe_prep_and_w1w3(
+                        xm.values,
+                        xm.scales,
+                        topk_ids,
+                        topk_weights,
+                        w1,
+                        byte13,
+                        narrow13,
+                        base13,
+                        num_experts=int(self._plan.num_experts),
+                        swiglu_limit=float(
+                            self._plan.swiglu_limit
+                            if self._plan.swiglu_limit is not None
+                            else 0.0
+                        ),
+                        n_bands=4,
+                    )
+                    shared_ref = [shared]
+
+                    def _run_band_direct(
+                        band_idx: int,
+                        send_buf: torch.Tensor,
+                        recv_self: torch.Tensor,
+                        local: int,
+                        rank: int,
+                        world: int,
+                        ab_remap: bool,
+                    ) -> None:
+                        sh = shared_ref[0]
+                        if callable(sh):
+                            sh = sh()
+                            shared_ref[0] = sh
+                        prefill_sm121.moe_w2_band_direct(
+                            meta,
+                            hq,
+                            hs,
+                            w2,
+                            tail2,
+                            byte2,
+                            narrow2,
+                            base2,
+                            sh,
+                            send_buf,
+                            recv_self,
+                            M=rows,
+                            num_experts=int(self._plan.num_experts),
+                            local=local,
+                            rank=rank,
+                            world=world,
+                            band_idx=band_idx,
+                            cb256_0=band_idx * 5,
+                            ncb256=5,
+                            ab_remap=ab_remap,
+                        )
+
+                    def _banded_combine(start, stop, rows_out):
+                        raise RuntimeError(
+                            "banded deferred combine must run through project_exchange_banded"
+                        )
+
+                    _banded_combine._sp_banded_direct = _run_band_direct
+                    _banded_combine._sp_banded_count = 4
+                    combine = _banded_combine
+                else:
+                    run_band = self._plan.run_banded(
+                        _provided_mxfp8(hidden_states),
+                        topk_ids,
+                        topk_weights,
+                        weights,
+                        workspace,
+                        bands=4,
+                        shared=None if separate else shared,
                     )
 
-                _banded_combine._sp_banded_run = run_band
-                _banded_combine._sp_banded_count = 4
-                combine = _banded_combine
+                    def _banded_combine(start, stop, rows_out):
+                        raise RuntimeError(
+                            "banded deferred combine must run through project_exchange_banded"
+                        )
+
+                    _banded_combine._sp_banded_run = run_band
+                    _banded_combine._sp_banded_count = 4
+                    combine = _banded_combine
             elif separate:
                 combine = self._plan.run(
                     _provided_mxfp8(hidden_states),
