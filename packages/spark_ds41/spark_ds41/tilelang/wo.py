@@ -331,7 +331,8 @@ class TileLangWOProjection:
             full_groups,
             shards=_WO_A_SHARDS,
             block_M=128,
-            swizzle_panel=wo_a_swizzle,
+            swizzle_panel=0,
+            group_outer=True,
             **_WO_A_COMMON,
         )
         wo_b_call = prepare.call(

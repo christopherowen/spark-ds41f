@@ -1150,10 +1150,16 @@ def fp8w_bf16_gemm_cast(
     threads: int = 128,
     shards: int = 1,
     swizzle_panel: int = 0,
+    group_outer: bool = False,
 ):
     """``fp8w_bf16_gemm`` whose epilogue rounds each output tile to BF16 and applies
     the reference's activation cast (``_reference_cast``): E4M3 ``Q`` and UE8M0 bytes
-    ``S``, the bytes ``per_token_cast`` gives the BF16 output, without writing it."""
+    ``S``, the bytes ``per_token_cast`` gives the BF16 output, without writing it.
+
+    With ``group_outer=True`` (for multi-group prefill WO-A), puts ``groups`` on
+    the outer grid z-dimension so only one group's weight matrix is live in L2 at
+    a time while keeping the exact same arithmetic and 0-ULP output.
+    """
     assert K % block_K == 0 and block_K % 32 == 0 and N % block_N == 0
     assert block_N % 32 == 0
     k_blocks = K // block_K
@@ -1162,6 +1168,61 @@ def fp8w_bf16_gemm_cast(
     M = T.dynamic("M")
     n_tiles = N // block_N
     blocks = block_N // 32
+
+    if group_outer:
+        @T.prim_func
+        def gemm_fp8w_bf16_cast_group_outer(
+            A: T.Tensor((M, groups * K), T.bfloat16),
+            W: T.Tensor((groups * N, K), T.float8_e4m3fn),
+            E: T.Tensor((groups * N // 32, K // 32), T.uint8),
+            Q: T.Tensor((M, groups * N), T.float8_e4m3fn),
+            S: T.Tensor((M, groups * N // 32), T.uint8),
+        ):
+            with T.Kernel(n_tiles, T.ceildiv(M, block_M), groups, threads=threads) as (
+                bx,
+                by,
+                g,
+            ):
+                pdl.chain()
+                n0 = g * N + bx * block_N
+                A_shared = T.alloc_shared((block_M, block_K), T.bfloat16)
+                W_shared = T.alloc_shared((block_N, block_K), T.float8_e4m3fn)
+                S_shared = T.alloc_shared((block_N // 32, block_K // 32), T.float32)
+                B_shared = T.alloc_shared((block_N, block_K), T.bfloat16)
+                C_shared = T.alloc_shared((block_M, block_N), T.bfloat16)
+                C_local = T.alloc_fragment((block_M, block_N), T.float32)
+                C_total = T.alloc_fragment(
+                    (block_M, block_N) if shards > 1 else (1, 1), T.float32
+                )
+                X = T.alloc_fragment((block_M * blocks, 32), T.float32)
+                amax = T.alloc_fragment((block_M * blocks,), T.float32)
+                inv = T.alloc_fragment((block_M * blocks,), T.float32)
+                T.clear(C_local)
+                if shards > 1:
+                    T.clear(C_total)
+                for ko in T.Pipelined(k_blocks, num_stages=num_stages):
+                    _w8a16_step(A, W, E, A_shared, W_shared, S_shared, B_shared, C_local,
+                                by, g, n0, ko, K, block_M, block_N, block_K)  # fmt: skip
+                    if shards > 1:  # noqa: SIM102
+                        if (ko + 1) % shard_blocks == 0:
+                            for i, j in T.Parallel(block_M, block_N):
+                                C_total[i, j] = T.if_then_else(
+                                    ko + 1 == shard_blocks,
+                                    C_local[i, j],
+                                    C_total[i, j] + C_local[i, j],
+                                )
+                            T.clear(C_local)
+                if shards > 1:
+                    T.copy(C_total, C_shared)
+                else:
+                    T.copy(C_local, C_shared)
+                for r, e in T.Parallel(block_M * blocks, 32):
+                    X[r, e] = T.Cast(
+                        T.float32, C_shared[r // blocks, (r % blocks) * 32 + e]
+                    )
+                _reference_cast(X, amax, inv, Q, S, by * block_M, n0, block_M, blocks, M)
+
+        return gemm_fp8w_bf16_cast_group_outer
 
     @T.prim_func
     def gemm_fp8w_bf16_cast(
