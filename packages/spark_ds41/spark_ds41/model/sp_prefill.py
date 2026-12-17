@@ -456,24 +456,6 @@ class SPRows:
             raise ValueError(
                 f"SP row exchange expects {self.num_tokens} rows, got {local.shape}"
             )
-        mesh = _tp_direct_mesh()
-        if (
-            mesh is not None
-            and local.is_cuda
-            and not torch.cuda.is_current_stream_capturing()
-        ):
-            send = torch.empty(
-                (self.world_size, self.local_rows, *local.shape[1:]),
-                dtype=local.dtype,
-                device=local.device,
-            )
-            flat = send.view(self.padded_rows, *local.shape[1:])
-            flat[: self.num_tokens].copy_(local)
-            if self.num_tokens < self.padded_rows:
-                flat[self.num_tokens :].zero_()
-            recv = torch.empty_like(send)
-            mesh.exchange_into(send, recv, copy_self=True)
-            return recv
         return tensor_model_parallel_all_to_all_rows(local, self.local_rows)
 
     def project_exchange_rows(
@@ -733,14 +715,9 @@ class SPRows:
         mesh = _tp_direct_mesh()
         if mesh is None:
             return False
-        band_h = hidden // bands
-        peer_bytes = self.local_rows * band_h * dtype.itemsize
-        if peer_bytes == 0:
-            return False
-        band_bytes = self.world_size * peer_bytes
-        send_stride = (band_bytes + 4095) & ~4095
-        total_need = 2 * send_stride + bands * band_bytes
-        return total_need <= mesh.exchange_arena_bytes
+        return bool(
+            mesh.can_banded_exchange(bands, self.local_rows, (hidden // bands,), dtype)
+        )
 
     def project_exchange_banded(
         self,
@@ -759,25 +736,10 @@ class SPRows:
         mesh = _tp_direct_mesh()
         assert mesh is not None
         local, world, tokens = self.local_rows, self.world_size, self.num_tokens
-        band_h = hidden // bands
-        peer_bytes = local * band_h * dtype.itemsize
-        band_bytes = world * peer_bytes
-        send_stride = (band_bytes + 4095) & ~4095
-        ex_base = mesh.exchange_arena_base
-        send_offs = (ex_base, ex_base + send_stride)
-        recv_base = ex_base + 2 * send_stride
-        send_bufs = (
-            mesh.view(send_offs[0], (world, local, band_h), dtype),
-            mesh.view(send_offs[1], (world, local, band_h), dtype),
-        )
-        recv_buf = mesh.view(recv_base, (bands, world, local, band_h), dtype)
-        wait_bands: list = []
+        session = mesh.banded_exchange(bands, local, (hidden // bands,), dtype)
         for b in range(bands):
             combine_band = run_band(b)
-            if b >= 2:
-                # Release send_bufs[b & 1] right before peer combine writes it.
-                wait_bands[b - 2]()
-            send_buf = send_bufs[b & 1]
+            send_buf = session.send_buf(b)
             for owner in range(world):
                 if owner != self.rank:
                     start = owner * local
@@ -786,25 +748,17 @@ class SPRows:
                         combine_band(start, start + real, send_buf[owner, :real])
                     if real < local:
                         columns.zero_(send_buf[owner, real:])
-            wait_bands.append(
-                mesh.exchange_async(
-                    send_offs[b & 1],
-                    recv_base + b * band_bytes,
-                    peer_bytes,
-                    peer_bytes,
-                )
-            )
+            session.launch(b)
+            recv_self = session.recv_self_buf(b)
             start = self.rank * local
             real = max(0, min(start + local, tokens) - start)
             if real:
-                combine_band(start, start + real, recv_buf[b, self.rank, :real])
+                combine_band(start, start + real, recv_self[:real])
             if real < local:
-                columns.zero_(recv_buf[b, self.rank, real:])
+                columns.zero_(recv_self[real:])
         if then is not None:
             then()
-        for wait in wait_bands[-2:]:
-            wait()
-        return recv_buf
+        return session.finish()
 
     def exchange_into(self, send: torch.Tensor, recv) -> None:
         """Exchange ``send[peer]`` into ``recv[peer]`` for every peer ``!= rank``."""
