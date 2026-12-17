@@ -775,7 +775,7 @@ class TileLangExperts(mk.FusedMoEExpertsModular):
         else:
             separate = bool(getattr(self, "separate_shared_reduce", False))
             use_banded = False
-            if self.defer_combine and separate:
+            if self.defer_combine:
                 from spark_ds41.model import sp_prefill
 
                 rows = int(topk_ids.shape[0])
@@ -793,6 +793,7 @@ class TileLangExperts(mk.FusedMoEExpertsModular):
                     weights,
                     workspace,
                     bands=4,
+                    shared=None if separate else shared,
                 )
 
                 def _banded_combine(start, stop, rows_out):

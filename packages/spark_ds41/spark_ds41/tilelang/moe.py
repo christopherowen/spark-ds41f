@@ -547,17 +547,66 @@ def moe_combine_v41(
     block_D: int = 1024,
     threads: int = 128,
     out_dtype: T.dtype = T.bfloat16,
+    n_bands: int = 1,
 ):
     """``Out[t] = sum_k [Weights[t, k] *] Y[RoutePos[t, k]] (+ Shared[t])``.
 
     FP32 in slot order; ``out_dtype`` out (FP32 keeps the routes' sum unrounded
     until the rank's partial, shared expert included, rounds once).
+    When ``n_bands > 1`` and ``shared`` is True, ``Shared`` has width
+    ``n_bands * hidden`` and ``band_idx`` selects column band ``band_idx * hidden``.
     """
     rows, layout_rows = T.dynamic("rows, layout_rows")
     shared_rows = T.dynamic("shared_rows")  # rows with a shared input; any otherwise
+    assert n_bands >= 1 and (n_bands == 1 or shared)
     while hidden % block_D:
         block_D //= 2
     assert block_D >= 8, f"hidden={hidden} must be a multiple of 8"
+
+    if n_bands > 1:
+
+        @T.prim_func
+        def moe_combine_banded(
+            Y: T.Tensor([layout_rows, hidden], T.bfloat16),
+            RoutePos: T.Tensor([rows, topk], T.int32),
+            Weights: T.Tensor([rows, topk], T.float32),
+            Shared: T.Tensor([shared_rows, n_bands * hidden], T.bfloat16),
+            Out: T.Tensor([rows, hidden], out_dtype),
+            band_idx: T.int32,
+        ):
+            with T.Kernel(hidden // block_D, rows, threads=threads) as (bd, row):
+                acc = T.alloc_fragment([block_D], T.float32)
+                pos = T.alloc_local([topk], T.int32)
+                w = T.alloc_local([topk], T.float32) if weighted else None
+                sv = T.alloc_fragment([block_D], T.bfloat16)
+                T.clear(acc)
+                for k in T.unroll(topk):
+                    pos[k] = RoutePos[row, k]
+                    if weighted:
+                        w[k] = Weights[row, k]
+                pdl.chain()
+                band_base = band_idx * hidden
+                for d in T.Parallel(block_D):
+                    sv[d] = Shared[row, band_base + bd * block_D + d]
+                for k in T.unroll(topk):
+                    if pos[k] >= 0:
+                        for d in T.Parallel(block_D):
+                            if weighted:
+                                acc[d] = T.fma(
+                                    w[k],
+                                    T.cast(Y[pos[k], bd * block_D + d], T.float32),
+                                    acc[d],
+                                )
+                            else:
+                                acc[d] = acc[d] + T.cast(
+                                    Y[pos[k], bd * block_D + d], T.float32
+                                )
+                for d in T.Parallel(block_D):
+                    Out[row, bd * block_D + d] = T.cast(
+                        acc[d] + T.cast(sv[d], T.float32), out_dtype
+                    )
+
+        return moe_combine_banded
 
     @T.prim_func
     def moe_combine(
@@ -2636,6 +2685,15 @@ class MoeExpertsV41Plan:
                 False,
                 out_dtype=T.bfloat16,
             )
+            kernels["banded_combine_shared"] = prepare.call(
+                moe_combine_v41,
+                hidden // 4,
+                topk,
+                True,
+                False,
+                out_dtype=T.bfloat16,
+                n_bands=4,
+            )
         return kernels
 
     def tile_height(self, rows: int) -> int:
@@ -2970,10 +3028,12 @@ class MoeExpertsV41Plan:
         bands: int = 4,
         expert_to_slot=None,
         wait_w2=None,
+        shared=None,
     ):
         """Run dispatch and gate_up/swiglu once, then return ``run_band(band_idx)``
         which runs W2 for column band ``band_idx`` (width ``hidden // bands``) and
-        returns ``combine_band(start, stop, rows_out)`` writing unshared BF16."""
+        returns ``combine_band(start, stop, rows_out)`` writing BF16 (folding
+        ``shared[:, band_idx*band_h:(band_idx+1)*band_h]`` in FP32 when given)."""
         assert bands == 4 and self.can_run_banded(int(topk_ids.shape[0]), bands)
         rows = topk_ids.shape[0]
         dispatch = self._dispatch_for(rows, topk_ids.dtype)
@@ -2985,6 +3045,7 @@ class MoeExpertsV41Plan:
             else self.prefill_down_banded
         )
         combine_kernel = self.banded_combine
+        combine_shared_kernel = getattr(self, "banded_combine_shared", None)
         specs = self.workspace_specs(rows, topk_ids.dtype)
         if workspace is None:
             workspace = torch.empty(
@@ -3028,6 +3089,8 @@ class MoeExpertsV41Plan:
             swiglu_kernel(h, hq, h_sf, order, layout["layout_weights"], tile_expert)
         if wait_w2 is not None:
             wait_w2()
+        if callable(shared):
+            shared = shared()
         band_h = self.hidden // bands
         y_band = y.view(-1)[: y.shape[0] * band_h].view(y.shape[0], band_h)
         down_args = _present(down)
@@ -3042,13 +3105,24 @@ class MoeExpertsV41Plan:
             )
 
             def combine_band(start: int, stop: int, rows_out: torch.Tensor) -> None:
-                combine_kernel(
-                    y_band,
-                    route_pos[start:stop],
-                    weights_view[start:stop],
-                    y_band,
-                    rows_out,
-                )
+                if shared is not None:
+                    assert combine_shared_kernel is not None
+                    combine_shared_kernel(
+                        y_band,
+                        route_pos[start:stop],
+                        weights_view[start:stop],
+                        shared[start:stop],
+                        rows_out,
+                        int(band_idx),
+                    )
+                else:
+                    combine_kernel(
+                        y_band,
+                        route_pos[start:stop],
+                        weights_view[start:stop],
+                        y_band,
+                        rows_out,
+                    )
 
             return combine_band
 
