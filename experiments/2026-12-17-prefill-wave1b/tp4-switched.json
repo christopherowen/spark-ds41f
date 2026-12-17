@@ -1,0 +1,16 @@
+{
+  "notes": "Wave 1B: text-only embed_tokens ReduceScatter + overlapped Engram SP prefetch + L2-resident group-outer 64H SP WO-A on top of Lever C r5 (16,384 chunking, zero PyNCCL).",
+  "extends": {
+    "config": "experiments/2026-12-17-sparknet-no-pynccl/tp4-switched.json"
+  },
+  "set": {
+    "container": {
+      "image": "spark-ds41f:exp-prefill-wave1b",
+      "expected_labels": {
+        "local.spark-ds41f.spark_ds41.tree": "a81042894c0da304b40dd685cda7bee1b7a0ff71fac1d189735235afc8087467",
+        "local.spark-ds41f.sparknet.tree": "6cafe6e6184b4f009799ffc692eb3958ae8b1c8a",
+        "local.spark-ds41f.vllm.tree": "36c486d4e117492986c9157cd31748ac1ae7d94e"
+      }
+    }
+  }
+}
