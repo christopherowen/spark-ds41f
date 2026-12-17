@@ -1092,3 +1092,49 @@ def test_wo_b_wide_decode_128_rows_matches_prefill(default_vllm_config, k):
         out = torch.empty((rows, n), dtype=torch.bfloat16, device=DEVICE)
         kernel(xq_pad, weight, words_pad, weight_sf, out)
         assert torch.equal(out, full_ref[:rows]), f"k={k} rows={rows}"
+
+
+def test_tp3_shared_expert_down_decode_tiles_match_k64(default_vllm_config):
+    """TP3 shared-expert down (5120, 768) tuned decode tiles (including WIDE_DECODE
+    96 and 128 row paths) match the stock K=64 schedule bit for bit."""
+    from spark_ds41.tilelang.gemm import WIDE_DECODE, decode_tile_rows
+
+    n, k = 5120, 768
+    assert WIDE_DECODE[(n, k)] == {96: 32, 128: 64}
+    assert fp8_decode_config(n, k, 16) == dict(
+        block_M=16, block_N=64, block_K=256, num_stages=2, threads=128
+    )
+    assert fp8_decode_config(n, k, 32) == dict(
+        block_M=32, block_N=64, block_K=128, num_stages=3, threads=128
+    )
+    assert fp8_decode_config(n, k, 48) == dict(
+        block_M=48, block_N=64, block_K=256, num_stages=3, threads=128
+    )
+    assert fp8_decode_config(n, k, 64) == dict(
+        block_M=64, block_N=64, block_K=128, num_stages=3, threads=128
+    )
+
+    weight, exps, _ = _block32_weight(n, k, 71)
+    weight_sf = pack_scale_words(exps)
+    stock_cfgs = {
+        16: dict(block_N=128, block_K=64, num_stages=2, threads=64),
+        32: dict(block_N=128, block_K=64, num_stages=2, threads=128),
+        48: dict(block_N=128, block_K=64, num_stages=2, threads=128),
+        64: dict(block_N=64, block_K=64, num_stages=2, threads=128),
+    }
+
+    for rows in (16, 32, 48, 64, 96, 128):
+        bM = decode_tile_rows(rows, WIDE_DECODE[(n, k)])
+        x = torch.randn((rows, k), generator=_gen(73 + rows), device=DEVICE).bfloat16()
+        xq, sf, _ = _mxfp8(x)
+        words = sf.contiguous().view(torch.uint32)
+        out_tuned = torch.empty((rows, n), dtype=torch.bfloat16, device=DEVICE)
+        out_stock = torch.empty_like(out_tuned)
+        mxfp8_gemm_decode(n, k, **fp8_decode_config(n, k, bM), padded_rows=True)(
+            xq, weight, words, weight_sf, out_tuned
+        )
+        mxfp8_gemm_decode(
+            n, k, block_M=bM, **stock_cfgs[bM], padded_rows=True
+        )(xq, weight, words, weight_sf, out_stock)
+        assert torch.equal(out_tuned, out_stock), f"rows={rows} bM={bM}"
+

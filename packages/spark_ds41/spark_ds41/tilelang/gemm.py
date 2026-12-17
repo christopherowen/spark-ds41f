@@ -2818,10 +2818,10 @@ DECODE_FP8_CONFIGS: dict[tuple[int, ...], dict[int, dict]] = {
     },
     # Shared expert down (TP3, TP4, TP5, TP6/TP7, TP8).
     (5120, 768): {
-        16: dict(block_N=128, block_K=64, num_stages=2, threads=64),
-        32: dict(block_N=128, block_K=64, num_stages=2),
-        48: dict(block_N=128, block_K=64, num_stages=2),
-        64: dict(block_N=64, block_K=64, num_stages=2),
+        16: dict(block_N=64, block_K=256, num_stages=2, threads=128),
+        32: dict(block_N=64, block_K=128, num_stages=3, threads=128),
+        48: dict(block_N=64, block_K=256, num_stages=3, threads=128),
+        64: dict(block_N=64, block_K=128, num_stages=3, threads=128),
     },
     (5120, 576): {
         16: dict(block_N=32, block_K=192, num_stages=4, threads=128),
