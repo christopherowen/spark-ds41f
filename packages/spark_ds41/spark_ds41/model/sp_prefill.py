@@ -774,6 +774,10 @@ class SPRows:
         ):
             roce_comm.exchange_into(send, recv)
             return
+        if comm is None or getattr(comm, "disabled", False):
+            raise RuntimeError(
+                f"SparkNet RoCE-only policy cannot exchange {tuple(send.shape)} {send.dtype}"
+            )
         exchange_into(comm, send, recv, self.rank, self.world_size)
 
     def exchange_many_into(self, *pairs) -> None:
@@ -806,6 +810,10 @@ class SPRows:
                 nccl_pairs.append((send, recv))
         if not nccl_pairs:
             return
+        if comm is None or getattr(comm, "disabled", False):
+            raise RuntimeError(
+                f"SparkNet RoCE-only policy cannot exchange {len(nccl_pairs)} pair(s) without PyNCCL"
+            )
         if (
             len(nccl_pairs) == 1
             or (self.world_size == 4 and collectives.ring4_relay())
