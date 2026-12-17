@@ -7,15 +7,15 @@
   "set": {
     "upstreams_config": "experiments/2026-12-17-sparknet-no-pynccl/upstreams.lock.json",
     "environment": {
-      "SPARKNET_ROCE_DIRECT_MESH_MB": "512",
+      "SPARKNET_ROCE_DIRECT_MESH_MB": "768",
       "VLLM_DISABLE_PYNCCL": "1",
       "SPARKNET_ROCE_ALLGATHER_MAX_BYTES": "4194304",
       "SPARKNET_ROCE_MAX_COLLECTIVE_BYTES": "16777216"
     },
     "container": {
-      "image": "spark-ds41f:exp-sparknet-no-pynccl-r2",
+      "image": "spark-ds41f:exp-sparknet-no-pynccl-r3",
       "expected_labels": {
-        "local.spark-ds41f.spark_ds41.tree": "fd4ef58ee0a7142a6b1a61146495b5f21f8074db30ec9515c375f8151269d6c5",
+        "local.spark-ds41f.spark_ds41.tree": "708c3ca74e000aa2bbed82a6e8caef1ea57f484b66542f1c86c42e6c12592eee",
         "local.spark-ds41f.sparknet.tree": "6cafe6e6184b4f009799ffc692eb3958ae8b1c8a",
         "local.spark-ds41f.vllm.tree": "36c486d4e117492986c9157cd31748ac1ae7d94e"
       }
