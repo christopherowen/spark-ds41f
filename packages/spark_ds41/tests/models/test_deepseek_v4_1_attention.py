@@ -2357,8 +2357,12 @@ def test_sp_full_heads_wo_matches_native_tilelang_project_sp_on_sm12x(monkeypatc
             c: call[0](*call[1], **call[2])
             for c, call in proj._sp_prefill_calls().items()
         }
+        from spark_ds41.tilelang.gemm import TILE_CONTIGUOUS_FP8, pack_weight_tiles
+
+        if (hidden, cols) in TILE_CONTIGUOUS_FP8:
+            proj.b.tilelang_weight = pack_weight_tiles(proj.b.weight)
         proj.b.tilelang_prefill = p_calls[cols]
-        proj.b.tilelang_decode_rows = 128
+        proj.b.tilelang_decode_rows = 0
         projections.append(proj)
 
     full_calls = projections[0]._sp_full_head_calls()
