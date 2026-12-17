@@ -8,7 +8,9 @@
     "upstreams_config": "experiments/2026-12-17-sparknet-no-pynccl/upstreams.lock.json",
     "environment": {
       "SPARKNET_ROCE_DIRECT_MESH_MB": "512",
-      "VLLM_DISABLE_PYNCCL": "1"
+      "VLLM_DISABLE_PYNCCL": "1",
+      "SPARKNET_ROCE_ALLGATHER_MAX_BYTES": "4194304",
+      "SPARKNET_ROCE_MAX_COLLECTIVE_BYTES": "16777216"
     },
     "container": {
       "image": "spark-ds41f:exp-sparknet-no-pynccl-r2",
