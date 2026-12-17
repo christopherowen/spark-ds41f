@@ -497,9 +497,27 @@ class DeepseekV4DecoderLayer(nn.Module):
                     if ced_input_ids is None
                     else ced_input_ids
                 )
+        ab_enabled = (
+            sp_rows is not None
+            and glp is None
+            and kernels.can_ab_ffn_sp(sp_rows, self.mhc, self.ffn, residual)
+        )
+        deferred_wob = None
         if sp_rows is None:
             with kernels.mxfp8_inputs(x_q):
                 x = self.attn(positions, x, None)
+        elif ab_enabled:
+            from spark_ds41.tilelang.wo import defer_sp_full_wob_half
+
+            with (
+                sp_prefill.activate(sp_rows),
+                kernels.mxfp8_inputs(x_q),
+                defer_sp_full_wob_half() as _dwob,
+            ):
+                x = self.attn(positions, x, None)
+            deferred_wob = _dwob[0] if _dwob else None
+            if sp_rows.unreduced and x.ndim == 3:
+                x = sp_prefill.unreduced_parts(x)
         else:
             # SP: attention gathers every row and reduce-scatters its output.
             with sp_prefill.activate(sp_rows), kernels.mxfp8_inputs(x_q):
@@ -509,6 +527,27 @@ class DeepseekV4DecoderLayer(nn.Module):
         del x_q
         if glp is not None:
             glp.steer_attn(layer_idx, x, steer_rows)
+        if ab_enabled and isinstance(x, torch.Tensor) and x.ndim == 2:
+            x, residual, post_mix, res_mix, ffn_pre = kernels.run_ab_ffn_sp(
+                sp_rows,
+                x,
+                residual,
+                post_mix,
+                res_mix,
+                attn_pre,
+                self.mhc,
+                self.hc_ffn_fn,
+                self.hc_ffn_scale,
+                self.hc_ffn_base,
+                self.ffn_norm.weight,
+                self.ffn,
+                input_ids,
+                run_wob_half_b=deferred_wob,
+            )
+            del attn_pre
+            return x, residual, post_mix, res_mix, ffn_pre
+        if deferred_wob is not None:
+            deferred_wob()
         residual, post_mix, res_mix, x, ffn_pre, x_q = self.mhc.post_pre(
             x,
             residual,

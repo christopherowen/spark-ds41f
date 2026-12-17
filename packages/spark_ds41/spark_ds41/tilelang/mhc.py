@@ -1998,6 +1998,7 @@ class TileLangMHC(nn.Module):
         previous_comb=None,
         aux_out: torch.Tensor | None = None,
         write_bf16: bool = True,
+        out_buffers: tuple | None = None,
     ):
         """A sublayer entry: ``(streams, post-mix, combination, y, new pre-mix,
         y_mxfp8)``. ``y`` is the sublayer's normalized input and ``y_mxfp8`` its MXFP8
@@ -2013,18 +2014,23 @@ class TileLangMHC(nn.Module):
         if pre is None:
             pre = _constant_mixes(tokens, device)[0]
         unchanged = previous_output is None and residual.ndim == 3
-        residual_out = (
-            None
-            if unchanged
-            else torch.empty(
-                (tokens, MULT, self.hidden_size), dtype=residual.dtype, device=device
+        if out_buffers is not None:
+            residual_out, post, comb, y, pre_out, y_mxfp8 = out_buffers
+        else:
+            residual_out = (
+                None
+                if unchanged
+                else torch.empty(
+                    (tokens, MULT, self.hidden_size), dtype=residual.dtype, device=device
+                )
             )
-        )
-        y = torch.empty((tokens, self.hidden_size), dtype=residual.dtype, device=device)
-        y_mxfp8 = empty_mxfp8(y)
-        post = torch.empty((tokens, MULT), dtype=torch.float32, device=device)
-        comb = torch.empty((tokens, MULT, MULT), dtype=torch.float32, device=device)
-        pre_out = torch.empty((tokens, MULT), dtype=torch.float32, device=device)
+            y = torch.empty(
+                (tokens, self.hidden_size), dtype=residual.dtype, device=device
+            )
+            y_mxfp8 = empty_mxfp8(y)
+            post = torch.empty((tokens, MULT), dtype=torch.float32, device=device)
+            comb = torch.empty((tokens, MULT, MULT), dtype=torch.float32, device=device)
+            pre_out = torch.empty((tokens, MULT), dtype=torch.float32, device=device)
         _mhc_pre(
             residual,
             fn,
@@ -2065,6 +2071,7 @@ class TileLangMHC(nn.Module):
         *,
         aux_out: torch.Tensor | None = None,
         write_bf16: bool = True,
+        out_buffers: tuple | None = None,
     ):
         return self.pre(
             residual,
@@ -2078,6 +2085,7 @@ class TileLangMHC(nn.Module):
             previous_comb=comb,
             aux_out=aux_out,
             write_bf16=write_bf16,
+            out_buffers=out_buffers,
         )
 
     def post(self, x, residual, post, comb):

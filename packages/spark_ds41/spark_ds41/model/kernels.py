@@ -8,9 +8,391 @@ this module for the implementation of each component instead of naming it.
 """
 
 import contextlib
+from contextvars import ContextVar
+import os
 
 import torch
 from torch import nn
+
+_AB_FFN_STATE: ContextVar[tuple[bool, object | None]] = ContextVar(
+    "spark_ds41_ab_ffn_state", default=(False, None)
+)
+_AB_SCRATCH: dict[int, dict[str, torch.Tensor | int]] = {}
+_AB_EVENTS: dict[int, torch.cuda.Event] = {}
+
+
+def current_ab_ffn_state() -> tuple[bool, object | None]:
+    """Return ``(ab_remap, wait_sh_b)`` for the active AB_FFN layer, else ``(False, None)``."""
+    return _AB_FFN_STATE.get()
+
+
+def _get_ab_scratch(
+    device: torch.device,
+    M: int,
+    Qh: int,
+    hidden: int,
+    top_k: int,
+    dtype: torch.dtype,
+) -> dict[str, torch.Tensor | int]:
+    idx = device.index or 0
+    entry = _AB_SCRATCH.get(idx)
+    if (
+        entry is None
+        or int(entry["cap_M"]) < M
+        or int(entry["cap_Qh"]) < Qh
+        or int(entry["hidden"]) != hidden
+        or int(entry["top_k"]) != top_k
+        or entry["dtype"] != dtype
+    ):
+        cap_M = max(M, int(entry["cap_M"]) if entry is not None else 0)
+        cap_Qh = max(Qh, int(entry["cap_Qh"]) if entry is not None else 0)
+        entry = {
+            "cap_M": cap_M,
+            "cap_Qh": cap_Qh,
+            "hidden": hidden,
+            "top_k": top_k,
+            "dtype": dtype,
+            "y_half": torch.empty((cap_Qh, hidden), dtype=dtype, device=device),
+            "val_half": torch.empty(
+                (cap_Qh, hidden), dtype=torch.float8_e4m3fn, device=device
+            ),
+            "sf_half": torch.empty(
+                (cap_Qh, hidden // 32), dtype=torch.uint8, device=device
+            ),
+            "val_all": torch.empty(
+                (cap_M, hidden), dtype=torch.float8_e4m3fn, device=device
+            ),
+            "sf_all": torch.empty(
+                (cap_M, hidden // 32), dtype=torch.uint8, device=device
+            ),
+            "rwts_all": torch.empty((cap_M, top_k), dtype=torch.float32, device=device),
+            "ridx_all": torch.empty((cap_M, top_k), dtype=torch.int64, device=device),
+            "shared_out": torch.empty((cap_M, hidden), dtype=dtype, device=device),
+            "rows_stub": torch.empty((cap_M, hidden), dtype=dtype, device=device),
+        }
+        _AB_SCRATCH[idx] = entry
+    return entry
+
+
+def _get_ab_shb_event(device: torch.device) -> torch.cuda.Event:
+    idx = device.index or 0
+    ev = _AB_EVENTS.get(idx)
+    if ev is None:
+        with torch.cuda.device(device):
+            ev = torch.cuda.Event()
+        _AB_EVENTS[idx] = ev
+    return ev
+
+
+class _HalfSPRows:
+    """View of half (A or B) of a rank's local SP rows for ``router.route_local``."""
+
+    __slots__ = (
+        "num_tokens",
+        "world_size",
+        "rank",
+        "local_rows",
+        "padded_rows",
+        "start",
+        "real_rows",
+    )
+
+    def __init__(self, num_tokens: int, world_size: int, rank_half: int, qh: int) -> None:
+        self.num_tokens = num_tokens
+        self.world_size = world_size * 2
+        self.rank = rank_half
+        self.local_rows = qh
+        self.padded_rows = num_tokens
+        self.start = rank_half * qh
+        self.real_rows = qh
+
+
+def can_ab_ffn_sp(sp_rows, mhc_mod, ffn: nn.Module, residual: torch.Tensor) -> bool:
+    """Whether this SP layer can run Half-A / Half-B overlapped FFN + DirectMesh AG."""
+    if os.environ.get("SPARK_DS41F_AB_FFN", "1") in ("0", "false", "False", "off", "no"):
+        return False
+    if (
+        sp_rows is None
+        or sp_rows.world_size < 2
+        or sp_rows.num_tokens != sp_rows.padded_rows
+        or sp_rows.local_rows < 512
+        or (sp_rows.local_rows % 256) != 0
+    ):
+        return False
+    if (
+        not residual.is_cuda
+        or residual.dtype != torch.bfloat16
+        or residual.ndim != 3
+        or torch.cuda.is_current_stream_capturing()
+    ):
+        return False
+    if getattr(ffn, "_zero_ffn_shard", False) or getattr(ffn, "use_mega_moe", False):
+        return False
+    if getattr(ffn, "_sp_local_shared_enabled", False):
+        return False
+    from . import sp_prefill
+
+    mesh = sp_prefill._tp_direct_mesh()
+    if mesh is None:
+        return False
+    experts = getattr(ffn, "experts", None)
+    router = getattr(experts, "router", None)
+    if not callable(getattr(router, "route_local", None)):
+        return False
+    se = getattr(experts, "_shared_experts", None)
+    se_layer = getattr(se, "_layer", None) if se is not None else None
+    if (
+        se is None
+        or se_layer is None
+        or getattr(se, "_deferred_input", None) is not None
+        or getattr(se, "_output", [None])[getattr(se, "_output_idx", 0)] is not None
+        or not hasattr(se_layer, "gate_up_proj")
+        or not hasattr(se_layer, "down_proj")
+        or getattr(se_layer.down_proj, "reduce_results", True)
+    ):
+        return False
+    down = se_layer.down_proj
+    if not (
+        callable(getattr(getattr(down, "quant_method", None), "apply_into", None))
+        and callable(getattr(se_layer.act_fn, "forward_mxfp8", None))
+        and getattr(down, "tilelang_mxfp8_input", False)
+    ):
+        return False
+    hidden = int(residual.shape[-1])
+    qh = sp_rows.local_rows // 2
+    mh = sp_rows.world_size * qh
+    top_k = int(router.top_k)
+    # Verify one Half AllGather fits the DirectMesh cyclic AG arena cleanly.
+    ag_bytes = (
+        ((mh * hidden + 4095) & ~4095)
+        + ((mh * (hidden // 32) + 4095) & ~4095)
+        + ((mh * top_k * 4 + 4095) & ~4095)
+        + ((mh * top_k * 8 + 4095) & ~4095)
+    )
+    if ag_bytes > mesh._ag_end // 2:
+        return False
+    return True
+
+
+def run_ab_ffn_sp(
+    sp_rows,
+    x: torch.Tensor,
+    residual: torch.Tensor,
+    post_mix: torch.Tensor,
+    res_mix: torch.Tensor,
+    attn_pre: torch.Tensor,
+    mhc_mod,
+    hc_ffn_fn: torch.Tensor,
+    hc_ffn_scale: torch.Tensor,
+    hc_ffn_base: torch.Tensor,
+    ffn_norm_w: torch.Tensor,
+    ffn: nn.Module,
+    input_ids: torch.Tensor | None,
+    *,
+    run_wob_half_b=None,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Overlapped Half-A / Half-B FFN pipeline in pure TileLang + Zero-SM DirectMesh:
+      1. Half A: mHC.post_pre -> route -> launch Zero-SM DirectMesh AG(A)
+      2. Half B: [deferred WO-B(B)] -> mHC.post_pre -> route on main (hides AG(A)!)
+      3. Enqueue Zero-SM DirectMesh AG(B) -> await AG(A) -> shared_experts(A) on main (hides AG(B)!)
+      4. Await AG(B) -> launch shared_experts(B) on side overlapped with full-M TileLang
+         MoE dispatch + W1/W3 + W2 -> await shared_experts(B) -> AB-remapped combine + RS.
+    """
+    from . import sp_prefill
+    from spark_ds41.tilelang.linear import MXFP8Rows, provide_mxfp8
+    from spark_ds41.tilelang.mhc import MULT
+    from spark_ds41.tilelang.router import provide_routes
+    from vllm.model_executor.layers.fused_moe.runner.shared_experts import (
+        SharedExpertsOrder,
+    )
+
+    device = residual.device
+    mesh = sp_prefill._tp_direct_mesh()
+    assert mesh is not None
+    M = sp_rows.num_tokens
+    local = sp_rows.local_rows
+    world = sp_rows.world_size
+    rank = sp_rows.rank
+    Qh = local >> 1
+    Mh = world * Qh
+    hidden = int(residual.shape[-1])
+    dtype = residual.dtype
+
+    experts = ffn.experts
+    router = experts.router
+    se = experts._shared_experts
+    se_layer = se._layer
+    down = se_layer.down_proj
+    down_apply_into = down.quant_method.apply_into
+    forward_mxfp8 = se_layer.act_fn.forward_mxfp8
+    top_k = int(router.top_k)
+
+    residual_out = torch.empty((local, MULT, hidden), dtype=dtype, device=device)
+    post_out = torch.empty((local, MULT), dtype=torch.float32, device=device)
+    comb_out = torch.empty((local, MULT, MULT), dtype=torch.float32, device=device)
+    ffn_pre = torch.empty((local, MULT), dtype=torch.float32, device=device)
+
+    sc = _get_ab_scratch(device, M, Qh, hidden, top_k, dtype)
+    y_half = sc["y_half"][:Qh]
+    val_half = sc["val_half"][:Qh]
+    sf_half = sc["sf_half"][:Qh]
+    val_all = sc["val_all"][:M]
+    sf_all = sc["sf_all"][:M]
+    rwts_all = sc["rwts_all"][:M]
+    ridx_all = sc["ridx_all"][:M]
+    shared_out = sc["shared_out"][:M]
+    rows_stub = sc["rows_stub"][:M]
+
+    main = torch.cuda.current_stream(device)
+    side = sp_prefill._side_stream(device)
+    ev_shb = _get_ab_shb_event(device)
+    xq_half = MXFP8Rows(y_half, val_half, sf_half)
+
+    # 1. Half A: TileLang mHC.post_pre + route -> launch Zero-SM DirectMesh AG(A)
+    mhc_mod.post_pre(
+        x[:Qh],
+        residual[:Qh],
+        post_mix[:Qh],
+        res_mix[:Qh],
+        hc_ffn_fn,
+        hc_ffn_scale,
+        hc_ffn_base,
+        ffn_norm_w,
+        None if attn_pre is None else attn_pre[:Qh],
+        out_buffers=(
+            residual_out[:Qh],
+            post_out[:Qh],
+            comb_out[:Qh],
+            y_half,
+            ffn_pre[:Qh],
+            xq_half,
+        ),
+    )
+    w_a, i_a = router.route_local(
+        y_half, _HalfSPRows(M, world, rank * 2, Qh), input_ids=input_ids
+    )
+    outs_a, wait_ag_a = mesh.allgather_many_async(
+        (val_half, sf_half, w_a, i_a), out_rows=(Mh, Mh, Mh, Mh), stream=main
+    )
+
+    # 2. Half B: [deferred WO-B(B)] + TileLang mHC.post_pre + route on main (hides AG(A)!)
+    if run_wob_half_b is not None:
+        run_wob_half_b()
+    mhc_mod.post_pre(
+        x[Qh:local],
+        residual[Qh:local],
+        post_mix[Qh:local],
+        res_mix[Qh:local],
+        hc_ffn_fn,
+        hc_ffn_scale,
+        hc_ffn_base,
+        ffn_norm_w,
+        None if attn_pre is None else attn_pre[Qh:local],
+        out_buffers=(
+            residual_out[Qh:local],
+            post_out[Qh:local],
+            comb_out[Qh:local],
+            y_half,
+            ffn_pre[Qh:local],
+            xq_half,
+        ),
+    )
+    w_b, i_b = router.route_local(
+        y_half, _HalfSPRows(M, world, rank * 2 + 1, Qh), input_ids=input_ids
+    )
+    # Enqueue AG(B) right behind AG(A) before awaiting AG(A) so sparknet-mesh has 0 gap!
+    outs_b, wait_ag_b = mesh.allgather_many_async(
+        (val_half, sf_half, w_b, i_b), out_rows=(Mh, Mh, Mh, Mh), stream=main
+    )
+
+    # 3. Await AG(A) -> copy to contiguous AB buffer -> shared_experts(Half A) on main (hides AG(B)!)
+    wait_ag_a(main)
+    val_all[:Mh].copy_(outs_a[0], non_blocking=True)
+    sf_all[:Mh].copy_(outs_a[1], non_blocking=True)
+    rwts_all[:Mh].copy_(outs_a[2], non_blocking=True)
+    ridx_all[:Mh].copy_(outs_a[3], non_blocking=True)
+    del outs_a, w_a, i_a
+
+    sub_q_a = MXFP8Rows(rows_stub[:Mh], val_all[:Mh], sf_all[:Mh])
+    with provide_mxfp8(sub_q_a):
+        gate_up_a, _ = se_layer.gate_up_proj(sub_q_a.rows)
+        act_q_a = forward_mxfp8(gate_up_a)
+        del gate_up_a
+        with provide_mxfp8(act_q_a):
+            down_apply_into(down, act_q_a.rows, shared_out[:Mh])
+        del act_q_a
+    del sub_q_a
+
+    # 4. Await AG(B) -> copy to AB buffer -> shared_experts(Half B) on side overlapped with full-M MoE!
+    wait_ag_b(main)
+    val_all[Mh:M].copy_(outs_b[0], non_blocking=True)
+    sf_all[Mh:M].copy_(outs_b[1], non_blocking=True)
+    rwts_all[Mh:M].copy_(outs_b[2], non_blocking=True)
+    ridx_all[Mh:M].copy_(outs_b[3], non_blocking=True)
+    del outs_b, w_b, i_b
+
+    side.wait_stream(main)
+    held_sh_b: list = []
+    with torch.cuda.stream(side):
+        sub_q_b = MXFP8Rows(rows_stub[Mh:M], val_all[Mh:M], sf_all[Mh:M])
+        with provide_mxfp8(sub_q_b):
+            gate_up_b, _ = se_layer.gate_up_proj(sub_q_b.rows)
+            act_q_b = forward_mxfp8(gate_up_b)
+            with provide_mxfp8(act_q_b):
+                down_apply_into(down, act_q_b.rows, shared_out[Mh:M])
+        held_sh_b.extend((gate_up_b, act_q_b, sub_q_b))
+        ev_shb.record(side)
+
+    sh_b_waited = False
+
+    def _wait_sh_b() -> None:
+        nonlocal sh_b_waited
+        if not sh_b_waited:
+            sh_b_waited = True
+            main.wait_event(ev_shb)
+            held_sh_b.clear()
+
+    gathered_q = MXFP8Rows(rows_stub, val_all, sf_all)
+    orig_se_forward = se.forward
+    orig_se_order = se._determine_shared_experts_order
+
+    def _precomputed_se_order(hidden_states_in: torch.Tensor):
+        if hidden_states_in is rows_stub:
+            return SharedExpertsOrder.NO_OVERLAP
+        return orig_se_order(hidden_states_in)
+
+    def _precomputed_se_forward(shared_experts_input: torch.Tensor, order):
+        if (
+            shared_experts_input is rows_stub
+            and order == SharedExpertsOrder.NO_OVERLAP
+        ):
+            se._output[se._output_idx] = shared_out
+            return None
+        return orig_se_forward(shared_experts_input, order)
+
+    se._determine_shared_experts_order = _precomputed_se_order
+    se.forward = _precomputed_se_forward
+    ab_tok = _AB_FFN_STATE.set((True, _wait_sh_b))
+    try:
+        with (
+            sp_prefill.activate(sp_rows),
+            provide_mxfp8(gathered_q),
+            provide_routes(rows_stub, rwts_all, ridx_all),
+        ):
+            x_out = ffn(
+                rows_stub,
+                input_ids,
+                reduce_scatter_rows=sp_rows.padded_rows,
+            )
+    finally:
+        _AB_FFN_STATE.reset(ab_tok)
+        _wait_sh_b()
+        se.forward = orig_se_forward
+        se._determine_shared_experts_order = orig_se_order
+
+    if sp_rows.unreduced and x_out.ndim in (3, 4):
+        x_out = sp_prefill.unreduced_parts(x_out)
+    return x_out, residual_out, post_out, comb_out, ffn_pre
 
 
 def linear_method():

@@ -1,0 +1,16 @@
+{
+  "notes": "Wave 1C: pure-TileLang AB_FFN Half-A/Half-B compute/comm overlap + deferred WO-B Half-B over Zero-SM DirectMesh on top of Wave 1B (16,384 chunking, zero PyNCCL).",
+  "extends": {
+    "config": "experiments/2026-12-17-prefill-wave1b/tp4-switched.json"
+  },
+  "set": {
+    "container": {
+      "image": "spark-ds41f:exp-prefill-wave1c",
+      "expected_labels": {
+        "local.spark-ds41f.spark_ds41.tree": "4b33c430bbe8b971cb4ab22e205845f93995fd360c4811c5260b6f47b098882c",
+        "local.spark-ds41f.sparknet.tree": "6cafe6e6184b4f009799ffc692eb3958ae8b1c8a",
+        "local.spark-ds41f.vllm.tree": "36c486d4e117492986c9157cd31748ac1ae7d94e"
+      }
+    }
+  }
+}

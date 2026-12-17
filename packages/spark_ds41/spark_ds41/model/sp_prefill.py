@@ -602,11 +602,23 @@ class SPRows:
         writes every row and this rank's block is copied into its slot (a
         projection reads its weights once).
         """
+        from . import kernels as _ds41_kernels
+
+        ab_remap, wait_sh_b = _ds41_kernels.current_ab_ffn_state()
+        if wait_sh_b is not None:
+            wait_sh_b()
         if self.unreduced:
             return self._project_exchange(
-                project, row_shape, dtype, device, slices, then, per_block
+                project,
+                row_shape,
+                dtype,
+                device,
+                slices,
+                then,
+                per_block,
+                ab_remap=ab_remap,
             )
-        if slices <= 1:
+        if slices <= 1 and not ab_remap:
             padded = self.empty_padded(row_shape, dtype, device)
             project(0, self.num_tokens, padded[: self.num_tokens])
             if then is not None:
@@ -614,12 +626,18 @@ class SPRows:
             return self.reduce_scatter(padded)
         local, world, tokens = self.local_rows, self.world_size, self.num_tokens
         out = torch.empty((local, *row_shape), dtype=dtype, device=device)
-        bounds = [local * i // slices for i in range(slices + 1)]
+        qh = local // 2
+        mh = world * qh
+        bounds = (
+            [0, qh, local]
+            if ab_remap
+            else [local * i // slices for i in range(slices + 1)]
+        )
         main = torch.cuda.current_stream(device)
         side = _side_stream(device)
         pieces: list[torch.Tensor] = []
         try:
-            for lo, hi in zip(bounds, bounds[1:]):
+            for s_idx, (lo, hi) in enumerate(zip(bounds, bounds[1:])):
                 if hi == lo:
                     continue
                 piece = torch.empty(
@@ -627,7 +645,11 @@ class SPRows:
                 )
                 pieces.append(piece)
                 for owner in range(world):
-                    start, stop = owner * local + lo, owner * local + hi
+                    if ab_remap:
+                        start = s_idx * mh + owner * qh
+                        stop = start + (hi - lo)
+                    else:
+                        start, stop = owner * local + lo, owner * local + hi
                     real = max(0, min(stop, tokens) - start)
                     if real:
                         project(start, start + real, piece[owner, :real])
@@ -646,7 +668,15 @@ class SPRows:
         return out
 
     def _project_exchange(
-        self, project, row_shape, dtype, device, slices, then, per_block=False
+        self,
+        project,
+        row_shape,
+        dtype,
+        device,
+        slices,
+        then,
+        per_block=False,
+        ab_remap: bool = False,
     ):
         """``project_reduce_scatter`` without the sum: each rank's block goes into
         its slot of one send buffer, this rank's own straight into its slot of
@@ -661,7 +691,7 @@ class SPRows:
         send = torch.empty((world, local, *row_shape), dtype=dtype, device=device)
         parts = torch.empty_like(send)
         slices = max(slices, 1)
-        if slices == 1 and not per_block:
+        if slices == 1 and not per_block and not ab_remap:
             flat = send.view(world * local, *row_shape)
             project(0, tokens, flat[:tokens])
             columns.zero_(flat[tokens:])
@@ -671,28 +701,39 @@ class SPRows:
             self.exchange_into(send, parts)
             return parts
 
-        def write(owner, lo, hi):
+        qh = local // 2
+        mh = world * qh
+
+        def write(owner, lo, hi, s_idx=0):
             dest = parts if owner == self.rank else send
-            start, stop = owner * local + lo, owner * local + hi
+            if ab_remap:
+                start = s_idx * mh + owner * qh
+                stop = start + (hi - lo)
+            else:
+                start, stop = owner * local + lo, owner * local + hi
             real = max(0, min(stop, tokens) - start)
             if real:
                 project(start, start + real, dest[owner, lo : lo + real])
             columns.zero_(dest[owner, lo + real : hi])
 
-        bounds = [local * i // slices for i in range(slices + 1)]
+        bounds = (
+            [0, qh, local]
+            if ab_remap
+            else [local * i // slices for i in range(slices + 1)]
+        )
         main = torch.cuda.current_stream(device)
         side = _side_stream(device)
         try:
-            for lo, hi in zip(bounds, bounds[1:]):
+            for s_idx, (lo, hi) in enumerate(zip(bounds, bounds[1:])):
                 if hi == lo:
                     continue
                 for owner in range(world):
                     if owner != self.rank:
-                        write(owner, lo, hi)
+                        write(owner, lo, hi, s_idx)
                 side.wait_stream(main)
                 with torch.cuda.stream(side):
                     self.exchange_into(send[:, lo:hi], parts[:, lo:hi])
-                write(self.rank, lo, hi)
+                write(self.rank, lo, hi, s_idx)
             if then is not None:
                 then()
         finally:

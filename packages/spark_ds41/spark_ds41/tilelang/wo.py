@@ -29,8 +29,26 @@ rows, and then projects each peer rank's WO-B shard on the ``L`` local rows into
 the rank-order FP32 sum identical to the full-row path.
 """
 
+import contextlib
+from contextvars import ContextVar
+
 import torch
 from torch import nn
+
+_DEFERRED_WOB_SLOT: ContextVar[list | None] = ContextVar(
+    "spark_ds41_deferred_wob_slot", default=None
+)
+
+
+@contextlib.contextmanager
+def defer_sp_full_wob_half():
+    """Allow ``project_sp_full_heads`` to defer Half B of WO-B for AB_FFN overlap."""
+    slot: list = []
+    token = _DEFERRED_WOB_SLOT.set(slot)
+    try:
+        yield slot
+    finally:
+        _DEFERRED_WOB_SLOT.reset(token)
 
 from vllm.distributed import (
     get_tensor_model_parallel_rank,
@@ -560,6 +578,40 @@ class TileLangWOProjection:
                 xq,
                 sf,
             )
+            defer_slot = _DEFERRED_WOB_SLOT.get()
+            if (
+                defer_slot is not None
+                and real == local
+                and local >= 512
+                and (local % 256) == 0
+            ):
+                qh = local // 2
+                self.sp_full_b_kernel(
+                    xq[:qh],
+                    self.sp_full_b_weight,
+                    sf[:qh].view(torch.uint32),
+                    self.sp_full_b_sf,
+                    out[:qh],
+                )
+                held = [xq, sf, out, then]
+
+                def _run_wob_half_b() -> None:
+                    xq_h, sf_h, out_h, then_cb = held
+                    if xq_h is None:
+                        return
+                    self.sp_full_b_kernel(
+                        xq_h[qh:real],
+                        self.sp_full_b_weight,
+                        sf_h[qh:real].view(torch.uint32),
+                        self.sp_full_b_sf,
+                        out_h[qh:real],
+                    )
+                    held[:] = [None, None, None, None]
+                    if then_cb is not None:
+                        then_cb()
+
+                defer_slot.append(_run_wob_half_b)
+                return out
             self.sp_full_b_kernel(
                 xq,
                 self.sp_full_b_weight,
