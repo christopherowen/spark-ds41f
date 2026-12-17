@@ -456,6 +456,24 @@ class SPRows:
             raise ValueError(
                 f"SP row exchange expects {self.num_tokens} rows, got {local.shape}"
             )
+        mesh = _tp_direct_mesh()
+        if (
+            mesh is not None
+            and local.is_cuda
+            and not torch.cuda.is_current_stream_capturing()
+        ):
+            send = torch.empty(
+                (self.world_size, self.local_rows, *local.shape[1:]),
+                dtype=local.dtype,
+                device=local.device,
+            )
+            flat = send.view(self.padded_rows, *local.shape[1:])
+            flat[: self.num_tokens].copy_(local)
+            if self.num_tokens < self.padded_rows:
+                flat[self.num_tokens :].zero_()
+            recv = torch.empty_like(send)
+            mesh.exchange_into(send, recv, copy_self=True)
+            return recv
         return tensor_model_parallel_all_to_all_rows(local, self.local_rows)
 
     def project_exchange_rows(
