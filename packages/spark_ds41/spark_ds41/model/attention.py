@@ -493,6 +493,7 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
         self.hidden_size, self.head_dim = hf.hidden_size, hf.head_dim
         self.rope_head_dim = hf.qk_rope_head_dim
         tp = get_tensor_model_parallel_world_size()
+        self.n_heads = hf.num_attention_heads
         self.n_local_heads = hf.num_attention_heads // tp
         self.n_local_groups = hf.o_groups // tp
         self.n_groups, self.o_lora_rank = hf.o_groups, hf.o_lora_rank
@@ -827,7 +828,12 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
         padded or permuted shapes keep sharded-head SP.
         """
         fused = getattr(self, "fused_wqa_wkv", None)
-        if fused is None or not hasattr(self, "n_heads") or not hasattr(self, "config"):
+        if fused is None or not hasattr(self, "config"):
+            return 0
+        hf = getattr(getattr(self.config, "model_config", None), "hf_config", None)
+        total_heads = getattr(self, "n_heads", getattr(hf, "num_attention_heads", 0))
+        orig_heads = getattr(hf, "original_num_attention_heads", total_heads)
+        if total_heads <= 0 or orig_heads != total_heads:
             return 0
         if not (
             getattr(fused, "tp_size", 1) == 1
@@ -846,7 +852,7 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
         world = len(rank_groups)
         if world < 4 or len(set(rank_groups)) != 1 or rank_groups[0] <= 0:
             return 0
-        if self.n_local_heads <= 0 or self.n_local_heads * world != self.n_heads:
+        if self.n_local_heads <= 0 or self.n_local_heads * world != total_heads:
             return 0
         if (
             getattr(self, "layer_id", -1) >= 0
@@ -857,7 +863,7 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
             self._attn_shard_rank != get_tensor_model_parallel_rank()
         ):
             return 0
-        return self.n_heads
+        return total_heads
 
     def declare_kernels(self) -> None:
         """Declare every TileLang kernel this layer can launch, its WO projection's
@@ -913,6 +919,13 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
                     self.attn_sink.detach().contiguous(), dim=0
                 ).contiguous()
                 self._sp_wq_b_gemm = prepare.launch(sp_q_call)
+                if getattr(self, "layer_id", -1) in (0, 2, 19):
+                    logger.info(
+                        "[sp_full_heads] layer %d bound: heads=%d, wq_b=%s",
+                        self.layer_id,
+                        sp_heads,
+                        tuple(self._sp_wq_b_weight.shape),
+                    )
 
             prepare.declare(lambda: [sp_q_call], bind=bind_sp_full_heads)
         declare_wo = getattr(self._wo_projection_weights, "declare_kernels", None)
