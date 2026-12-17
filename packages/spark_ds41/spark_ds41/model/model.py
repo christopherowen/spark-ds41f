@@ -493,7 +493,7 @@ class DeepseekV4DecoderLayer(nn.Module):
             # SP: attention gathers every row and reduce-scatters its output.
             with sp_prefill.activate(sp_rows), kernels.mxfp8_inputs(x_q):
                 x = self.attn(positions, x, None)
-            if sp_rows.unreduced:
+            if sp_rows.unreduced and x.ndim == 3:
                 x = sp_prefill.unreduced_parts(x)
         del x_q
         if glp is not None:
@@ -529,7 +529,7 @@ class DeepseekV4DecoderLayer(nn.Module):
                     reduce_scatter_rows=sp_rows.padded_rows,
                 )
             del rows
-            if sp_rows.unreduced:
+            if sp_rows.unreduced and x.ndim == 3:
                 x = sp_prefill.unreduced_parts(x)
         return x, residual, post_mix, res_mix, ffn_pre
 

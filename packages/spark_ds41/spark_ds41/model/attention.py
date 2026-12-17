@@ -19,6 +19,7 @@ from vllm.distributed import (
     get_tensor_model_parallel_world_size,
     get_tp_group,
     model_parallel_is_initialized,
+    tensor_model_parallel_all_gather,
 )
 import vllm.envs as envs
 from vllm.forward_context import get_forward_context, is_forward_context_available
@@ -628,6 +629,10 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
         self._l2pf_wo = None
         self._l2pf_ffn = None
         self._l2pf_comp = None
+        self._sp_wq_b_weight = None
+        self._sp_wq_b_sf = None
+        self._sp_wq_b_gemm = None
+        self._sp_attn_sink = None
         for linear in (self.fused_wqa_wkv, self.wq_b):
             _native_linear(linear)
         # Q-B reads its input's MXFP8 cast from the input's producer: the front's one
@@ -814,6 +819,46 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
             specs.append(("_short_index_pages", self._short_index_shape, torch.int32))
         self._staging_specs = tuple(specs)
 
+    def _sp_full_heads_count(self) -> int:
+        """Full head count for complete-query local SP prefill, or 0 when disabled.
+
+        Enabled on even-sharded encoder layers at TP>=4 where ``fused_wqa_wkv`` is
+        replicated (and any compressor projects SP rows locally). TP2/TP3 and
+        padded or permuted shapes keep sharded-head SP.
+        """
+        fused = getattr(self, "fused_wqa_wkv", None)
+        if fused is None or not hasattr(self, "n_heads") or not hasattr(self, "config"):
+            return 0
+        if not (
+            getattr(fused, "tp_size", 1) == 1
+            or getattr(fused, "replicated_sp_prefill", False)
+        ):
+            return 0
+        if self.compressor is not None and not getattr(
+            self.compressor, "_sp_enabled", False
+        ):
+            return 0
+        wq_b = getattr(self, "wq_b", None)
+        wq_w = getattr(wq_b, "weight", None)
+        if not isinstance(wq_w, torch.Tensor) or wq_w.dtype != torch.float8_e4m3fn:
+            return 0
+        rank_groups = self._sp_wo_rank_groups()
+        world = len(rank_groups)
+        if world < 4 or len(set(rank_groups)) != 1 or rank_groups[0] <= 0:
+            return 0
+        if self.n_local_heads <= 0 or self.n_local_heads * world != self.n_heads:
+            return 0
+        if (
+            getattr(self, "layer_id", -1) >= 0
+            and self.layer_id == getattr(self, "candidate_source_layer", -1)
+        ):
+            return 0
+        if getattr(self, "_attn_shard_rank", None) is not None and (
+            self._attn_shard_rank != get_tensor_model_parallel_rank()
+        ):
+            return 0
+        return self.n_heads
+
     def declare_kernels(self) -> None:
         """Declare every TileLang kernel this layer can launch, its WO projection's
         included (the worker calls this after loading, before any distributed
@@ -825,6 +870,51 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
         q_lora_rank = self.q_lora_rank
         # Q-B's input cast where the front's one kernel does not write it.
         prepare.declare(lambda: calls, warm=lambda: _warm_casts(q_lora_rank))
+        sp_heads = self._sp_full_heads_count()
+        if sp_heads > 0:
+            from spark_ds41.tilelang.gemm import (
+                fp8_prefill_config,
+                mxfp8_gemm,
+                unpack_weight_tiles,
+            )
+            from spark_ds41.tilelang.linear import _block32_scale_words
+
+            full_q_rows = sp_heads * self.head_dim
+            sp_q_call = prepare.call(
+                mxfp8_gemm,
+                full_q_rows,
+                self.q_lora_rank,
+                **fp8_prefill_config(full_q_rows, self.q_lora_rank, 1),
+                groups=1,
+            )
+
+            def bind_sp_full_heads() -> None:
+                w = self.wq_b.weight
+                if getattr(self.wq_b, "tilelang_weight_packed", False):
+                    w = unpack_weight_tiles(
+                        self.wq_b.tilelang_weight, *self.wq_b.weight.shape
+                    )
+                sf = getattr(self.wq_b, "tilelang_weight_sf", None)
+                if sf is None:
+                    _block32_scale_words(self.wq_b)
+                    sf = self.wq_b.tilelang_weight_sf
+                if (
+                    torch.distributed.is_initialized()
+                    and model_parallel_is_initialized()
+                ):
+                    torch.distributed.barrier(group=get_tp_group().cpu_group)
+                self._sp_wq_b_weight = tensor_model_parallel_all_gather(
+                    w.contiguous(), dim=0
+                ).contiguous()
+                self._sp_wq_b_sf = tensor_model_parallel_all_gather(
+                    sf.contiguous(), dim=0
+                ).contiguous()
+                self._sp_attn_sink = tensor_model_parallel_all_gather(
+                    self.attn_sink.detach().contiguous(), dim=0
+                ).contiguous()
+                self._sp_wq_b_gemm = prepare.launch(sp_q_call)
+
+            prepare.declare(lambda: [sp_q_call], bind=bind_sp_full_heads)
         declare_wo = getattr(self._wo_projection_weights, "declare_kernels", None)
         if declare_wo is not None:
             declare_wo()
@@ -916,6 +1006,9 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
         roles = [(1, 512, 1, False)]  # kv
         if self.n_local_heads > 0:
             roles.insert(0, (self.n_local_heads, self.head_dim, 1, False))  # q
+        sp_heads = self._sp_full_heads_count()
+        if sp_heads > 0 and sp_heads != self.n_local_heads:
+            roles.insert(0, (sp_heads, self.head_dim, 1, False))  # sp full-head q
         calls.extend(
             rope_call(heads, dim, table_width, ratio, inverse)
             for heads, dim, ratio, inverse in roles
@@ -1618,10 +1711,191 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
             )
         )
 
+    def _can_use_sp_full_heads(self, sp_rows, swa) -> bool:
+        """Whether this forward step can run complete-query local SP attention."""
+        if (
+            sp_rows is None
+            or swa is None
+            or swa.is_decode
+            or min(getattr(swa, "num_decode_tokens", 0), sp_rows.num_tokens) != 0
+            or _INDEX_SPLIT_CHECK
+            or is_breakable_cudagraph_enabled()
+        ):
+            return False
+        if (
+            self.__dict__.get("_sp_wq_b_weight") is None
+            or self.__dict__.get("_sp_wq_b_sf") is None
+            or self.__dict__.get("_sp_wq_b_gemm") is None
+            or self.__dict__.get("_sp_attn_sink") is None
+        ):
+            return False
+        if self.compressor is not None and not (
+            type(self.compressor) is DeepseekCompressor
+            and getattr(self.compressor, "_sp_kernel", None) is not None
+            and self.compressor.compress_ratio in (1, 2)
+        ):
+            return False
+        swa_cache = getattr(self.swa_cache_layer, "kv_cache", None)
+        if (
+            swa_cache is None
+            or swa_cache.numel() == 0
+            or getattr(swa, "slot_mapping", None) is None
+        ):
+            return False
+        wo = getattr(self, "_wo_projection_weights", None)
+        can_wo = getattr(wo, "can_project_sp_full_heads", None)
+        return bool(can_wo is not None and can_wo(sp_rows))
+
+    def _project_sp_full_q(
+        self, local_q_cast, real: int, dtype: torch.dtype, device: torch.device
+    ) -> torch.Tensor:
+        full_heads = self._sp_full_heads_count()
+        q = torch.empty((real, full_heads, self.head_dim), dtype=dtype, device=device)
+        if real > 0:
+            self._sp_wq_b_gemm(
+                local_q_cast.values[:real],
+                self._sp_wq_b_weight,
+                local_q_cast.scales[:real].view(torch.uint32),
+                self._sp_wq_b_sf,
+                q.view(real, full_heads * self.head_dim),
+            )
+        return q
+
+    def _forward_sp_full_heads(
+        self, sp_rows, positions, hidden_states, swa, original_swa, metadata
+    ):
+        """Complete-query sequence-parallel prefill on an encoder layer.
+
+        Each rank computes full-head ``q``, local indexing, full-head sparse MLA,
+        and full WO-A/WO-B locally on its own ``real`` rows while asynchronously
+        all-gathering only the compact 528 B/row SWA records (and compressor
+        projections on KV-source layers) behind local ``q`` projection and RoPE.
+        """
+        from spark_ds41.tilelang.cache_writer import RECORD_BYTES, write_swa_records
+        from spark_ds41.tilelang.front import sp_attention_front
+        from spark_ds41.tilelang.linear import empty_mxfp8
+
+        local_rows = sp_rows.local_rows
+        real = sp_rows.real_rows
+        start = sp_rows.start
+        num_tokens = sp_rows.num_tokens
+        qr_kv, _ = self.fused_wqa_wkv(hidden_states)
+        local_qr = torch.empty(
+            (local_rows, self.q_lora_rank), dtype=qr_kv.dtype, device=qr_kv.device
+        )
+        local_q_cast = empty_mxfp8(local_qr)
+        local_records = torch.empty(
+            (local_rows, RECORD_BYTES["swa"]), dtype=torch.uint8, device=qr_kv.device
+        )
+        comp_locals: tuple[torch.Tensor, ...] = ()
+        if self.compressor is not None:
+            self.compressor._prefetched_sp_gathered = None
+            comp_locals = self.compressor.project_sp_local(hidden_states, sp_rows)
+        if real > 0:
+            sp_attention_front(
+                qr_kv[:real],
+                self.q_norm.weight,
+                self.kv_norm.weight,
+                self.q_norm.variance_epsilon,
+                positions[start : start + real],
+                self.rotary_emb.cos_sin_cache,
+                local_q_cast.values[:real],
+                local_q_cast.scales[:real],
+                local_records[:real],
+            )
+        dtype = qr_kv.dtype
+        device = qr_kv.device
+        del qr_kv
+        if hasattr(sp_rows, "can_gather_async") and sp_rows.can_gather_async(device):
+            gathered, wait_front = sp_rows.gather_many_async(
+                local_records, *comp_locals
+            )
+        else:
+            gathered = sp_rows.gather_many(local_records, *comp_locals)
+            wait_front = None
+        swa_records = gathered[0]
+        comp_gathered = tuple(gathered[1:])
+        index_query = None
+        if self.indexer is not None:
+            index_weights = self.indexer.weights_proj(hidden_states)[:real]
+            if real > 0:
+                query = self._index_query(
+                    local_qr,
+                    positions[start : start + real],
+                    hidden_states,
+                    index_weights,
+                    0,
+                    real,
+                    swa,
+                    local_q_cast,
+                )
+            else:
+                h = self.indexer.heads
+                query = (
+                    torch.empty((0, h, 64), dtype=torch.uint8, device=device),
+                    torch.empty((0, h, 4), dtype=torch.uint8, device=device),
+                    index_weights[:0],
+                )
+            del index_weights
+            index_query = (*query, sp_rows, None)
+        q = self._project_sp_full_q(local_q_cast, real, dtype, device)
+        del local_qr, local_q_cast
+        if real > 0:
+            q = self._rope(q, positions[start : start + real], "q")
+        self._issue_wo_prefetch(real, after="q-b")
+        if wait_front is not None:
+            wait_front()
+        write_swa_records(
+            swa_records,
+            self.swa_cache_layer.kv_cache,
+            swa.slot_mapping[:num_tokens],
+            page_size=self.swa_cache_layer.block_size,
+        )
+        del swa_records
+        if comp_gathered:
+            self.compressor._prefetched_sp_gathered = comp_gathered
+        if self.compressor is not None and swa is original_swa:
+            self._prepare_global_kv(positions, hidden_states, sp_rows=sp_rows)
+        if self.compressor is not None and hasattr(
+            self.compressor, "_prefetched_sp_gathered"
+        ):
+            self.compressor._prefetched_sp_gathered = None
+        del hidden_states
+        output = torch.empty_like(q)
+        self.forward_mqa(
+            q,
+            None,
+            positions,
+            output,
+            index_query=index_query,
+            sp_full_heads_rows=sp_rows,
+        )
+        del q, index_query
+        then = lambda: l2_prefetch.issue(self._l2pf_ffn, num_tokens)
+        return self._wo_projection_weights.project_sp_full_heads(
+            output, sp_rows, then=then
+        )
+
     def _forward(self, positions, hidden_states):
         if not self._ready:
             raise RuntimeError("V4.1 attention metadata is not prepared")
         sp_rows = sp_prefill.current()
+        if sp_rows is not None:
+            metadata = get_forward_context().attn_metadata
+            original_swa = (
+                metadata[self.swa_cache_layer.prefix]
+                if isinstance(metadata, dict)
+                else None
+            )
+            swa = (
+                self._query_metadata(original_swa)
+                if original_swa is not None
+                else None
+            )
+            if self._can_use_sp_full_heads(sp_rows, swa):
+                return self._forward_sp_full_heads(
+                    sp_rows, positions, hidden_states, swa, original_swa, metadata
+                )
         if (
             sp_rows is None
             and getattr(self, "n_local_heads", 1) == 0
@@ -2105,6 +2379,7 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
         index_query=None,
         deferred_q=None,
         finish_front=None,
+        sp_full_heads_rows=None,
     ):
         pending_aux = self.__dict__.pop("_pending_decode_aux", None)
         if (
@@ -2118,14 +2393,24 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
         metadata = get_forward_context().attn_metadata
         swa = self._query_metadata(metadata[self.swa_cache_layer.prefix])
         mode = "decode" if swa.is_decode else "extend"
-        if output is not None:
-            rows = output.shape[0]
+        sp_full = sp_full_heads_rows is not None
+        if sp_full:
+            rows = sp_full_heads_rows.num_tokens
+            local_start = sp_full_heads_rows.start
+            local_real = sp_full_heads_rows.real_rows
             device = output.device
+            self._check_attention_rows(mode, local_real, sp_full_heads=True)
         else:
-            assert deferred_q is not None
-            rows = deferred_q[0].shape[0]
-            device = deferred_q[0].device
-        self._check_attention_rows(mode, rows)
+            if output is not None:
+                rows = output.shape[0]
+                device = output.device
+            else:
+                assert deferred_q is not None
+                rows = deferred_q[0].shape[0]
+                device = deferred_q[0].device
+            local_start = 0
+            local_real = rows
+            self._check_attention_rows(mode, rows)
         gathered_selected = None
         wait_selected = None
         # A mixed step's decode requests, its leading rows (the batch is reordered
@@ -2293,6 +2578,16 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
                 if pending_aux is not None:
                     torch.cuda.current_stream(device).wait_stream(pending_aux)
                     pending_aux = None
+            elif sp_full:
+                # Encoder SP full-head steps keep top-k strictly rank-local:
+                # downstream encoder layers sharing this index source read only
+                # their own [local_start, local_start + local_real) rows.
+                select(
+                    query,
+                    local_start,
+                    self.topk_indices_buffer[local_start : local_start + local_real],
+                )
+                issue_pending_aux()
             else:
                 real = split.real_rows
                 local = slice(split.start, split.start + real)
@@ -2396,28 +2691,35 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
             del qr, q_cast
             self._issue_wo_prefetch(rows, after="q-b")
             q = self._rope(q, positions, "q")
+        if sp_full and local_real == 0:
+            return output
         if output is None:
             output = torch.empty_like(q)
         # Reuse the shared arena only after indexing completes. Keep full-batch
         # metadata beside, not overlapping, the native attention scratch.
         metadata_specs = self._attention_workspace_specs[mode]
-        scratch_specs = self._attention_scratch_specs(mode, rows)
+        scratch_specs = (
+            self._attention_scratch_specs(mode, local_real, sp_full_heads=True)
+            if sp_full
+            else self._attention_scratch_specs(mode, rows)
+        )
         pad_kw = {"is_padding": pad_mask} if pad_mask is not None else {}
+        offset_kw = {"offset": local_start} if local_start else {}
         # Layers sharing cache groups map identical pages, so the first layer of
         # each group keeps its metadata for the rest of the forward on decode and
         # decode-sized extend steps. Every replay rewrites it before use, so it
         # is an ordinary graph-pool activation: retaining it would pin one copy
         # per captured graph.
-        if mode == "decode" or rows <= self._decode_capacity:
+        if mode == "decode" or local_real <= self._decode_capacity:
             shared_specs = (
                 metadata_specs
-                if mode == "decode"
+                if (mode == "decode" and not sp_full)
                 else tuple(
-                    ((rows, *shape[1:]), dtype) for shape, dtype in metadata_specs
+                    ((local_real, *shape[1:]), dtype) for shape, dtype in metadata_specs
                 )
             )
             metadata_buffers = self._shared_decode_metadata(
-                swa, main, rows, shared_specs, device, **pad_kw
+                swa, main, local_real, shared_specs, device, **offset_kw, **pad_kw
             )
             arena = current_workspace_manager().get_simultaneous(*scratch_specs)
             scratch = list(arena)
@@ -2426,7 +2728,9 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
                 *metadata_specs, *scratch_specs
             )
             metadata_count = len(metadata_specs)
-            self._write_decode_metadata(arena, swa, main, rows, **pad_kw)
+            self._write_decode_metadata(
+                arena, swa, main, local_real, **offset_kw, **pad_kw
+            )
             metadata_buffers = arena[:metadata_count]
             scratch = arena[metadata_count:]
         if wait_selected is not None:
@@ -2437,20 +2741,29 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
         kwargs = {}
         if main is not None:
             kwargs = dict(
-                indexed_indices=owner.topk_indices_buffer[:rows],
-                indexed_lengths=top_lengths[:rows],
-                indexed_page_table=metadata_buffers[3][:rows],
+                indexed_indices=owner.topk_indices_buffer[
+                    local_start : local_start + local_real
+                ],
+                indexed_lengths=top_lengths[:local_real],
+                indexed_page_table=metadata_buffers[3][:local_real],
             )
         # Keep the borrowed arena, not aliases of the transient query storage.
         retain_cuda_graph_capture_resource(arena)
+        attend_kw = {"sp_full_heads": True} if sp_full else {}
+        pos_slice = (
+            positions[local_start : local_start + local_real]
+            if sp_full
+            else positions
+        )
         self._attend(
             mode,
             q,
             output,
             scratch=scratch,
-            positions=positions,
-            swa_indices=swa_indices[:rows],
-            swa_lengths=swa_lengths[:rows],
+            positions=pos_slice,
+            swa_indices=swa_indices[:local_real],
+            swa_lengths=swa_lengths[:local_real],
+            **attend_kw,
             **kwargs,
         )
         return output
@@ -2491,7 +2804,7 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
         return masked
 
     def _shared_decode_metadata(
-        self, swa, main, rows, specs, device, *, is_padding=None
+        self, swa, main, rows, specs, device, *, offset=0, is_padding=None
     ):
         replay = self._replay_start(swa)
         is_draft = getattr(self, "is_draft", False)
@@ -2502,6 +2815,7 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
             id(replay),
             is_draft,
             is_ced_decoder,
+            offset,
             rows,
             specs,
             id(is_padding) if is_padding is not None else None,
@@ -2520,11 +2834,19 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
                 torch.empty(shape, dtype=dtype, device=device)
                 for shape, dtype in specs
             )
+            offset_kw = {"offset": offset} if offset else {}
             if is_padding is None:
-                self._write_decode_metadata(metadata_buffers, swa, main, rows)
+                self._write_decode_metadata(
+                    metadata_buffers, swa, main, rows, **offset_kw
+                )
             else:
                 self._write_decode_metadata(
-                    metadata_buffers, swa, main, rows, is_padding=is_padding
+                    metadata_buffers,
+                    swa,
+                    main,
+                    rows,
+                    is_padding=is_padding,
+                    **offset_kw,
                 )
             entry = shared[key] = (swa, main, replay, is_padding, metadata_buffers)
         return entry[4]
@@ -2619,7 +2941,9 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
             return self._draft_replay_start
         return None
 
-    def _write_decode_metadata(self, buffers, swa, main, rows, *, is_padding=None):
+    def _write_decode_metadata(
+        self, buffers, swa, main, rows, *, offset=0, is_padding=None
+    ):
         from spark_ds41.tilelang import metadata as tl_metadata
 
         swa_indices, swa_lengths, top_lengths = buffers[:3]
@@ -2642,7 +2966,7 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
             swa.request_positions,
         )
         if main is None:
-            tl_metadata.chunk(*common, 0, rows, is_padding=is_padding, **window)
+            tl_metadata.chunk(*common, offset, rows, is_padding=is_padding, **window)
         else:
             # The window metadata and the main page table in one launch.
             tl_metadata.decode_metadata(
@@ -2650,7 +2974,7 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
                 main.req_id_per_token,
                 main.block_table,
                 buffers[3],
-                0,
+                offset,
                 rows,
                 main.block_table.shape[1],
                 main_page=self._main_page,
@@ -2826,7 +3150,10 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
         )
         enable_sp = getattr(self._wo_projection_weights, "enable_sp", None)
         if enable_sp is not None:
-            enable_sp(self._sp_wo_rank_groups())
+            enable_sp(
+                self._sp_wo_rank_groups(),
+                full_heads=self._sp_full_heads_count() > 0,
+            )
 
     def _o_proj(self, o, sp_rows=None):
         """The TileLang WO projection of WO-A's input ``o``, which the attention

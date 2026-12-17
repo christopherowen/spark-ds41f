@@ -165,6 +165,7 @@ def _mxfp8_gemm(
     shards: int = 1,
     pdl_chain: bool = False,
     tile_contiguous: bool = False,
+    round_shards: bool = False,
 ):
     """``C[M, N] = (A * SFA) @ (B * SFB)^T`` for MXFP8 ``A[M, K]``, ``B[N, K]``.
 
@@ -197,7 +198,9 @@ def _mxfp8_gemm(
     With ``shards`` > 1 each of the ``shards`` equal K ranges is summed from
     zero and the shards are added in order: the arithmetic of
     ``mxfp8_gemm_partials`` plus ``splitk_reduce``, so a narrow projection's
-    split-K decode rows give its prefill rows' bits.
+    split-K decode rows give its prefill rows' bits. With ``round_shards``, each
+    shard is rounded to ``out_dtype`` before widening back to FP32 and adding in
+    shard order, matching rank-sharded outputs summed by ``rank_order_sum``.
 
     ``pdl_chain`` starts the kernel with ``pdl.chain()``: the decode tiles
     (``mxfp8_gemm_decode``), which compile without warp specialization, do; the
@@ -213,6 +216,7 @@ def _mxfp8_gemm(
     assert shards == 1 or (groups == 1 and (K // block_K) % shards == 0), (
         "shards must split K into whole blocks"
     )
+    assert not round_shards or shards > 1, "round_shards requires shards > 1"
     k_blocks = K // block_K
     M = T.dynamic("M")
     Mp = T.dynamic("Mp") if padded_rows else M
@@ -329,10 +333,15 @@ def _mxfp8_gemm(
                 if shards > 1:  # noqa: SIM102
                     if (ko + 1) % (k_blocks // shards) == 0:
                         for i, j in T.Parallel(block_M, block_N):
+                            shard_val = (
+                                T.Cast(accum_dtype, T.Cast(out_dtype, C_local[i, j]))
+                                if round_shards
+                                else C_local[i, j]
+                            )
                             C_total[i, j] = T.if_then_else(
                                 ko + 1 == k_blocks // shards,
-                                C_local[i, j],
-                                C_total[i, j] + C_local[i, j],
+                                shard_val,
+                                C_total[i, j] + shard_val,
                             )
                         T.clear(C_local)
             if shards > 1:
@@ -441,6 +450,7 @@ def _mxfp8_gemm_decode(
     groups: int = 1,
     shards: int = 1,
     tile_contiguous: bool = False,
+    round_shards: bool = False,
 ):
     """``_mxfp8_gemm``'s decode tiles: no warp specialization, on the PDL chain."""
     return _mxfp8_gemm(
@@ -458,6 +468,7 @@ def _mxfp8_gemm_decode(
         shards,
         pdl_chain=True,
         tile_contiguous=tile_contiguous,
+        round_shards=round_shards,
     )
 
 

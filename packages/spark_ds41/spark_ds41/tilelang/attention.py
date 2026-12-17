@@ -48,10 +48,24 @@ class DeepseekV41TileLangBackend(DeepseekV41Backend):
         return "TILELANG"
 
 
-def _mla_options(heads, swa_width, idx_width, idx_page, swa_page, max_rows, device):
+def _mla_options(
+    heads,
+    swa_width,
+    idx_width,
+    idx_page,
+    swa_page,
+    max_rows,
+    device,
+    decode_max_rows=None,
+    split_max_rows=None,
+):
     """``SparseMlaV41Plan``'s arguments for one layer shape."""
     return (heads, swa_width, idx_width, idx_page), dict(
-        swa_page_size=swa_page, max_rows=max_rows, device=device
+        swa_page_size=swa_page,
+        max_rows=max_rows,
+        device=device,
+        decode_max_rows=decode_max_rows,
+        split_max_rows=split_max_rows,
     )
 
 
@@ -132,6 +146,23 @@ class DeepseekV41TileLangAttention(DeepseekV4Attention):
                 chunks["prefill_short"] = rows
         return mla, index, chunks
 
+    def _sp_mla_plan_args(self) -> tuple | None:
+        """Extend-only ``_mla_plan`` arguments for complete-query SP prefill."""
+        sp_heads = self._sp_full_heads_count()
+        if sp_heads <= 0:
+            return None
+        return (
+            sp_heads,
+            self.swa_width,
+            512 if self.compress_ratio else 0,
+            self._main_page,
+            self.swa_cache_layer.block_size,
+            self.capacity,
+            self.rotary_emb.cos_sin_cache.device,
+            0,
+            0,
+        )
+
     def _plan_calls(self) -> list:
         """The kernels this layer's plans make (``_build_tilelang_plans``) and its
         MXFP4 quantizers launch, as ``prepare.call``s."""
@@ -139,6 +170,9 @@ class DeepseekV41TileLangAttention(DeepseekV4Attention):
         calls = (
             _mla_calls(*mla) if getattr(self, "n_local_heads", 1) > 0 else []
         )
+        sp_mla = self._sp_mla_plan_args()
+        if sp_mla is not None:
+            calls.extend(_mla_calls(*sp_mla))
         # Decode and prefill share one plan.
         for args in dict.fromkeys(index.values()):
             calls.extend(_index_calls(*args))
@@ -230,6 +264,8 @@ class DeepseekV41TileLangAttention(DeepseekV4Attention):
             if getattr(self, "n_local_heads", 1) > 0
             else None
         )
+        sp_mla_args = self._sp_mla_plan_args()
+        sp_mla = _mla_plan(*sp_mla_args) if sp_mla_args is not None else None
         index = {mode: _index_plan(*args) for mode, args in index_args.items()}
 
         # The largest scratch each phase borrows: indexing, then the attention
@@ -250,7 +286,7 @@ class DeepseekV41TileLangAttention(DeepseekV4Attention):
             *((overlap_specs,) if overlap_specs else ()),
             *mla_reservations,
         )
-        return SimpleNamespace(mla=mla, index=index)
+        return SimpleNamespace(mla=mla, sp_mla=sp_mla, index=index)
 
     def reserve_profile_scratch(self) -> None:
         """Reserve this layer's largest borrows (``_build_tilelang_plans``) in the
@@ -261,14 +297,20 @@ class DeepseekV41TileLangAttention(DeepseekV4Attention):
         for specs in self.__dict__.get("_scratch_reservations", ()):
             workspace.get_simultaneous(*specs)
 
-    def _check_attention_rows(self, mode: str, rows: int) -> None:
-        mla = self._tilelang().mla
+    def _check_attention_rows(
+        self, mode: str, rows: int, *, sp_full_heads: bool = False
+    ) -> None:
+        plans = self._tilelang()
+        mla = plans.sp_mla if sp_full_heads else plans.mla
         capacity = mla.max_rows if mla is not None else self.capacity
         if rows > capacity:
             raise ValueError(f"V4.1 {mode} rows {rows} exceed capacity {capacity}")
 
-    def _attention_scratch_specs(self, mode: str, rows: int):
-        mla = self._tilelang().mla
+    def _attention_scratch_specs(
+        self, mode: str, rows: int, *, sp_full_heads: bool = False
+    ):
+        plans = self._tilelang()
+        mla = plans.sp_mla if sp_full_heads else plans.mla
         return () if mla is None else mla.scratch_specs(rows)
 
     def _quantize_index_query(
@@ -339,7 +381,17 @@ class DeepseekV41TileLangAttention(DeepseekV4Attention):
             scratch=scratch,
         )
 
-    def _attend(self, mode: str, q, output, *, scratch, positions, **indices):
+    def _attend(
+        self,
+        mode: str,
+        q,
+        output,
+        *,
+        scratch,
+        positions,
+        sp_full_heads: bool = False,
+        **indices,
+    ):
         indexed = {}
         if "indexed_indices" in indices:
             indexed = dict(
@@ -348,12 +400,15 @@ class DeepseekV41TileLangAttention(DeepseekV4Attention):
                 idx_lengths=indices["indexed_lengths"],
                 idx_page_table=indices["indexed_page_table"],
             )
-        self._tilelang().mla.run(
+        plans = self._tilelang()
+        plan = plans.sp_mla if sp_full_heads else plans.mla
+        sinks = self._sp_attn_sink if sp_full_heads else self.attn_sink
+        plan.run(
             q,
             self.swa_cache_layer.kv_cache,
             indices["swa_indices"],
             indices["swa_lengths"],
-            self.attn_sink,
+            sinks,
             positions,
             self.rotary_emb.cos_sin_cache,
             output,

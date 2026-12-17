@@ -1,0 +1,16 @@
+{
+  "notes": "Complete-query SP prefill on encoder layers (L0..L19) at tp4-ring: replicated wq_b/wo_a/wo_b/attn_sink, async 528 B/row SWA record gather overlapped with local 64-head Q-B+RoPE, rank-local encoder top-k, 64-head block_H=32 sparse MLA, and single-pass round_shards WO-B.",
+  "extends": {
+    "config": "config/cluster.json",
+    "shape": "tp4-ring"
+  },
+  "set": {
+    "upstreams_config": "experiments/2026-12-17-prefill-sp-full-heads/upstreams.lock.json",
+    "container": {
+      "image": "spark-ds41f:exp-prefill-sp-full-heads",
+      "expected_labels": {
+        "local.spark-ds41f.spark_ds41.tree": "7bb4753a81f1fa0f7843df96c74fbbe7fca67ae9b99dc6cfa47d4d55e574361c"
+      }
+    }
+  }
+}

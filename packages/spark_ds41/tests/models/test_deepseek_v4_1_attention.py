@@ -2274,3 +2274,417 @@ def test_sp_front_without_swa_keeps_uniform_collective_on_zero_head_ranks(
         ("gather_mxfp8", (4, 1280), 1),
         ("o_proj", (20, n_local_heads, 512)),
     ]
+
+
+def test_sp_full_heads_wo_matches_native_tilelang_project_sp_on_sm12x(monkeypatch):
+    """Single-pass ``project_sp_full_heads`` (full WO-A + ``round_shards=True``
+    WO-B) must be bit-for-bit identical to rank-sharded WO-A/WO-B summed in rank
+    order across all four TP ranks, including trailing pad rows and ``real == 0``."""
+    if not torch.cuda.is_available() or torch.cuda.get_device_capability()[0] != 12:
+        pytest.skip("DeepSeek-V4.1 TileLang WO kernels require SM12x")
+    pytest.importorskip("tilelang")
+    from torch import nn
+
+    from spark_ds41.model import sp_prefill
+    from spark_ds41.tilelang import collectives
+    from spark_ds41.tilelang import wo as tl_wo
+
+    world_size = 4
+    groups_by_rank = (2, 2, 2, 2)
+    rank_width = 1024
+    head_dim = 512
+    hidden = 5120
+    gen = torch.Generator(device="cuda").manual_seed(4317)
+
+    projections = []
+    for _rank, groups in enumerate(groups_by_rank):
+        cols = groups * rank_width
+        wo_a = nn.Module()
+        wo_a.weight = nn.Parameter(
+            torch.randint(
+                0,
+                120,
+                (cols, 8 * head_dim),
+                generator=gen,
+                device="cuda",
+                dtype=torch.uint8,
+            ).view(torch.float8_e4m3fn),
+            requires_grad=False,
+        )
+        wo_a.weight_scale_inv = nn.Parameter(
+            torch.randint(
+                118,
+                124,
+                (cols // 32, 8 * head_dim // 32),
+                generator=gen,
+                device="cuda",
+                dtype=torch.uint8,
+            ),
+            requires_grad=False,
+        )
+        wo_b = nn.Module()
+        wo_b.weight = nn.Parameter(
+            torch.randint(
+                0,
+                120,
+                (hidden, cols),
+                generator=gen,
+                device="cuda",
+                dtype=torch.uint8,
+            ).view(torch.float8_e4m3fn),
+            requires_grad=False,
+        )
+        wo_b.weight_scale_inv = nn.Parameter(
+            torch.randint(
+                118,
+                124,
+                (hidden // 32, cols // 32),
+                generator=gen,
+                device="cuda",
+                dtype=torch.uint8,
+            ),
+            requires_grad=False,
+        )
+        proj = tl_wo.TileLangWOProjection(wo_a, wo_b, groups=groups)
+        proj.enable_sp(groups_by_rank, full_heads=True)
+        assert proj.sp_full_heads
+        proj.a.kernels = {
+            b: c[0](*c[1], **c[2]) for b, c in proj.a._kernels()["kernels"].items()
+        }
+        r_call = proj.a._kernels()["reduce"]
+        proj.a.reduce = r_call[0](*r_call[1], **r_call[2])
+        p_calls = {
+            c: call[0](*call[1], **call[2])
+            for c, call in proj._sp_prefill_calls().items()
+        }
+        proj.b.tilelang_prefill = p_calls[cols]
+        proj.b.tilelang_decode_rows = 128
+        projections.append(proj)
+
+    full_calls = projections[0]._sp_full_head_calls()
+    assert full_calls is not None
+    full_a_kernel = full_calls[0][0](*full_calls[0][1], **full_calls[0][2])
+    full_b_kernel = full_calls[1][0](*full_calls[1][1], **full_calls[1][2])
+    full_a_w = torch.cat([p.a.weight for p in projections], dim=0).contiguous()
+    full_a_sf = torch.cat(
+        [p.a.tilelang_weight_sf for p in projections], dim=0
+    ).contiguous()
+    full_b_w = torch.cat([p.b.weight for p in projections], dim=1).contiguous()
+    full_b_sf = torch.cat(
+        [p.b.tilelang_weight_sf for p in projections], dim=1
+    ).contiguous()
+    for proj in projections:
+        proj.sp_full_a_weight = full_a_w
+        proj.sp_full_a_sf = full_a_sf
+        proj.sp_full_a_kernel = full_a_kernel
+        proj.sp_full_b_weight = full_b_w
+        proj.sp_full_b_sf = full_b_sf
+        proj.sp_full_b_kernel = full_b_kernel
+
+    ws = torch.empty(128 * 1024 * 1024, dtype=torch.uint8, device="cuda")
+    monkeypatch.setattr(tl_wo, "current_preallocated_workspace", lambda: ws)
+
+    for tokens in (2, 205, 206, 207, 2048):
+        padded = sp_prefill.SPRows(tokens, world_size, 0).padded_rows
+        local = padded // world_size
+        o_full = (
+            torch.randn((tokens, 64, head_dim), generator=gen, device="cuda") * 0.25
+        ).bfloat16()
+        if tokens >= 4:
+            o_full[0, 0, 0] = -0.0
+            o_full[1, 16, 1] = float("nan")
+            o_full[2, 32, 2] = float("inf")
+            o_full[3, 48, 3] = -float("inf")
+
+        ref_blocks = []
+        for rank, proj in enumerate(projections):
+            o_shard = o_full[:, rank * 16 : (rank + 1) * 16].contiguous()
+            full_out = torch.zeros((padded, hidden), dtype=torch.bfloat16, device="cuda")
+            proj(o_shard, full_out[:tokens])
+            ref_blocks.append(full_out.view(world_size, local, hidden))
+
+        for rank, proj in enumerate(projections):
+            sp = sp_prefill.SPRows(tokens, world_size, rank, unreduced=True)
+            o_local = o_full[sp.start : sp.start + sp.real_rows].contiguous()
+            actual = proj.project_sp_full_heads(o_local, sp)
+            expected_parts = torch.stack(
+                [ref_blocks[peer][rank] for peer in range(world_size)], dim=0
+            )
+            expected_sum = collectives.RankOrderParts(expected_parts).sum()
+            assert actual.shape == (local, hidden)
+            assert torch.equal(
+                actual.view(torch.int16), expected_sum.view(torch.int16)
+            ), (tokens, rank)
+
+
+@pytest.mark.parametrize(
+    ("tokens", "rank", "expect_real"),
+    [(10, 1, 3), (2, 3, 0)],
+)
+def test_sp_full_heads_forward_gathers_only_swa_records_and_handles_edge_cases(
+    monkeypatch, tokens, rank, expect_real
+):
+    """Complete-query SP prefill gathers only 528 B/row SWA records (no q_cast
+    or top-k gather), writes local top-k directly, offsets metadata, and handles
+    trailing ``real == 0`` ranks without launching local Q/attention/WO kernels."""
+    from spark_ds41.model import attention, sp_prefill
+    from spark_ds41.tilelang import cache_writer, front
+
+    monkeypatch.setattr(attention, "get_tensor_model_parallel_world_size", lambda: 4)
+    monkeypatch.setattr(attention, "get_tensor_model_parallel_rank", lambda: rank)
+
+    module = _tilelang_layer(layer_id=2)
+    module._ready = True
+    module.q_lora_rank = 1280
+    module.head_dim = 512
+    module.hidden_size = 64
+    module.n_heads = 64
+    module.n_local_heads = 16
+    module.n_groups = 8
+    module.n_local_groups = 2
+    module.is_draft = False
+    module.is_ced_decoder = False
+    module.candidate_source_layer = 20
+    module.index_source_layer_id = 2
+    module.kv_source_layer_id = 2
+    module.compress_ratio = 2
+    module._main_page = 64
+    module._index_page = 64
+    module._index_width = 4
+    module._short_index_shape = None
+    module.INDEX_CHUNK = 16
+    module.DECODE_CHUNK = 16
+    module._decode_capacity = 16
+    module.capacity = 32
+    module.swa_width = 8
+    module._attention_workspace_specs = {
+        "extend": (
+            ((32, 8), torch.int32),
+            ((32,), torch.int32),
+            ((32,), torch.int32),
+            ((32, 4), torch.int32),
+        )
+    }
+    module._index_pages = torch.zeros((16, 4), dtype=torch.int32)
+    module.topk_indices_buffer = torch.full((32, 512), -2, dtype=torch.int32)
+    module._context = {"layers.2.attn": module}
+    module.prefix = "layers.2.attn"
+    module.compressor = None
+    module._l2pf_wo = None
+    module._l2pf_comp = None
+    module._l2pf_ffn = None
+    module.rotary_emb = SimpleNamespace(cos_sin_cache=torch.zeros((32, 64)))
+    module.q_norm = SimpleNamespace(
+        weight=torch.ones(1280, dtype=torch.bfloat16), variance_epsilon=1e-6
+    )
+    module.kv_norm = SimpleNamespace(
+        weight=torch.ones(512, dtype=torch.bfloat16), variance_epsilon=1e-6
+    )
+    module.swa_cache_layer = SimpleNamespace(
+        prefix="swa",
+        kv_cache=torch.zeros((4, 64 * 528), dtype=torch.uint8),
+        block_size=64,
+    )
+    module.kv_cache = torch.zeros((4, 64 * 288), dtype=torch.uint8)
+    module.wq_b = SimpleNamespace(
+        weight=torch.zeros((16 * 512, 1280), dtype=torch.uint8).view(
+            torch.float8_e4m3fn
+        )
+    )
+    module._sp_wq_b_weight = torch.zeros((64 * 512, 1280), dtype=torch.uint8).view(
+        torch.float8_e4m3fn
+    )
+    module._sp_wq_b_sf = torch.zeros((64 * 512 // 32, 10), dtype=torch.uint32)
+    module._sp_attn_sink = torch.zeros((64,), dtype=torch.float32)
+
+    events = []
+    module._sp_wq_b_gemm = lambda xq, w, sfa, sfb, out: (
+        events.append(("sp_wq_b", tuple(out.shape))),
+        out.fill_(1.0),
+    )
+
+    def rep_wqa_wkv(h):
+        return torch.ones((h.shape[0], 1280 + 512), dtype=torch.bfloat16), None
+
+    rep_wqa_wkv.tp_size = 4
+    rep_wqa_wkv.replicated_sp_prefill = True
+    module.fused_wqa_wkv = rep_wqa_wkv
+    module.indexer = SimpleNamespace(
+        heads=8,
+        k_cache=SimpleNamespace(prefix="idx"),
+        weights_proj=lambda h: torch.ones((h.shape[0], 8), dtype=torch.float32),
+    )
+
+    class _FakeWO:
+        def can_project_sp_full_heads(self, sp_rows):
+            return True
+
+        def project_sp_full_heads(self, o_local, sp_rows, *, then=None):
+            events.append(("project_sp_full_heads", tuple(o_local.shape)))
+            if then is not None:
+                then()
+            return torch.zeros((sp_rows.local_rows, 64), dtype=torch.bfloat16)
+
+    module._wo_projection_weights = _FakeWO()
+    assert module._sp_full_heads_count() == 64
+
+    # TP3 must disable complete-query SP prefill.
+    monkeypatch.setattr(attention, "get_tensor_model_parallel_world_size", lambda: 3)
+    assert module._sp_full_heads_count() == 0
+    monkeypatch.setattr(attention, "get_tensor_model_parallel_world_size", lambda: 4)
+
+    swa_meta = SimpleNamespace(
+        is_decode=False,
+        num_decode_tokens=0,
+        slot_mapping=torch.arange(tokens, dtype=torch.int64),
+        positions=torch.arange(tokens, dtype=torch.int64),
+        req_id_per_token=torch.zeros(tokens, dtype=torch.int32),
+        block_table=torch.ones((1, 4), dtype=torch.int32),
+        cache_lengths=torch.full((tokens,), tokens, dtype=torch.int32),
+        query_start_loc=torch.tensor([0, tokens], dtype=torch.int32),
+        request_positions=torch.zeros(1, dtype=torch.int64),
+    )
+    # Mixed step and decode step must fall back to sharded-head SP.
+    sp = sp_prefill.SPRows(tokens, 4, rank, unreduced=True)
+    assert sp.real_rows == expect_real
+    assert module._can_use_sp_full_heads(sp, swa_meta)
+    assert not module._can_use_sp_full_heads(
+        sp, SimpleNamespace(**{**swa_meta.__dict__, "is_decode": True})
+    )
+    assert not module._can_use_sp_full_heads(
+        sp, SimpleNamespace(**{**swa_meta.__dict__, "num_decode_tokens": 1})
+    )
+
+    idx_meta = SimpleNamespace(
+        req_id_per_token=torch.zeros(tokens, dtype=torch.int32),
+        block_table=torch.ones((1, 4), dtype=torch.int32),
+        cache_lengths=torch.full((tokens,), tokens, dtype=torch.int32),
+        max_seq_len=tokens,
+    )
+    fwd_ctx = SimpleNamespace(
+        attn_metadata={
+            "swa": swa_meta,
+            "layers.2.attn": swa_meta,
+            "idx": idx_meta,
+        }
+    )
+    monkeypatch.setattr(attention, "get_forward_context", lambda: fwd_ctx)
+    monkeypatch.setattr(
+        attention,
+        "current_workspace_manager",
+        lambda: SimpleNamespace(get_simultaneous=lambda *specs: ()),
+    )
+    monkeypatch.setattr(attention, "retain_cuda_graph_capture_resource", lambda *_: None)
+    monkeypatch.setattr(
+        front,
+        "sp_attention_front",
+        lambda qr_kv, *args: events.append(("sp_front", qr_kv.shape[0])),
+    )
+    monkeypatch.setattr(
+        cache_writer,
+        "write_swa_records",
+        lambda recs, *args, **kw: events.append(("write_swa", tuple(recs.shape))),
+    )
+    monkeypatch.setattr(
+        module,
+        "_index_query",
+        lambda qr, pos, h, w, lo, hi, s, qc=None: (
+            events.append(("index_query", hi - lo)),
+            (
+                torch.zeros((hi - lo, 8, 64), dtype=torch.uint8),
+                torch.zeros((hi - lo, 8, 4), dtype=torch.uint8),
+                torch.ones((hi - lo, 8), dtype=torch.float32),
+            ),
+        )[1],
+    )
+    monkeypatch.setattr(
+        module,
+        "_index_chunk",
+        lambda mode, count, *, output_indices, **kw: (
+            events.append(("index_chunk", count)),
+            output_indices.fill_(7),
+        ),
+    )
+    monkeypatch.setattr(
+        "spark_ds41.tilelang.metadata.pages",
+        lambda *args, **kw: None,
+    )
+    monkeypatch.setattr(
+        module,
+        "_rope",
+        lambda x, pos, role: (events.append(("rope", tuple(x.shape))), x)[1],
+    )
+    monkeypatch.setattr(
+        module,
+        "_check_attention_rows",
+        lambda mode, rows, *, sp_full_heads=False: events.append(
+            ("check_rows", rows, sp_full_heads)
+        ),
+    )
+    monkeypatch.setattr(
+        module,
+        "_attention_scratch_specs",
+        lambda mode, rows, *, sp_full_heads=False: (),
+    )
+    monkeypatch.setattr(
+        module,
+        "_write_decode_metadata",
+        lambda bufs, swa, main, rows, *, offset=0, is_padding=None: events.append(
+            ("meta", offset, rows)
+        ),
+    )
+    monkeypatch.setattr(
+        module,
+        "_attend",
+        lambda mode, q, out, *, scratch, positions, sp_full_heads=False, **kw: events.append(
+            ("attend", tuple(q.shape), sp_full_heads, tuple(kw["indexed_indices"].shape))
+        ),
+    )
+    monkeypatch.setattr(
+        sp_prefill.SPRows,
+        "gather_many",
+        lambda self, *tensors: (
+            events.append(("gather_many", [tuple(t.shape) for t in tensors])),
+            tuple(
+                torch.zeros((self.num_tokens, *t.shape[1:]), dtype=t.dtype)
+                for t in tensors
+            ),
+        )[1],
+    )
+    monkeypatch.setattr(
+        sp_prefill.SPRows,
+        "gather_mxfp8",
+        lambda *a, **kw: (_ for _ in ()).throw(
+            AssertionError("sp_full_heads must not gather q_cast")
+        ),
+    )
+    monkeypatch.setattr(
+        sp_prefill.SPRows,
+        "gather",
+        lambda *a, **kw: (_ for _ in ()).throw(
+            AssertionError("sp_full_heads must not gather top-k")
+        ),
+    )
+    monkeypatch.setattr(sp_prefill, "current", lambda: sp)
+
+    out = module._forward(
+        torch.arange(tokens, dtype=torch.int64),
+        torch.ones((sp.local_rows, 64), dtype=torch.bfloat16),
+    )
+    assert out.shape == (sp.local_rows, 64)
+    if expect_real > 0:
+        assert ("gather_many", [(sp.local_rows, 528)]) in events
+        assert ("sp_wq_b", (expect_real, 64 * 512)) in events
+        assert ("rope", (expect_real, 64, 512)) in events
+        assert ("meta", sp.start, expect_real) in events
+        assert ("attend", (expect_real, 64, 512), True, (expect_real, 512)) in events
+        assert ("project_sp_full_heads", (expect_real, 64, 512)) in events
+        assert torch.all(
+            module.topk_indices_buffer[sp.start : sp.start + expect_real] == 7
+        )
+        assert torch.all(module.topk_indices_buffer[: sp.start] == -2)
+    else:
+        assert ("gather_many", [(sp.local_rows, 528)]) in events
+        assert ("write_swa", (tokens, 528)) in events
+        assert not any(e[0] in ("sp_front", "sp_wq_b", "rope", "meta", "attend") for e in events)
+        assert ("project_sp_full_heads", (0, 64, 512)) in events

@@ -283,10 +283,68 @@ class TileLangWOProjection:
         )
         self.sp_rank_groups: tuple[int, ...] = ()
         self.sp_shards: tuple[_Weight | _PeerWeight, ...] | None = None
+        self.sp_full_heads: bool = False
+        self.sp_full_groups: int = 0
+        self.sp_full_a_weight: torch.Tensor | None = None
+        self.sp_full_a_sf: torch.Tensor | None = None
+        self.sp_full_a_kernel = None
+        self.sp_full_b_weight: torch.Tensor | None = None
+        self.sp_full_b_sf: torch.Tensor | None = None
+        self.sp_full_b_kernel = None
 
-    def enable_sp(self, rank_groups: tuple[int, ...]) -> None:
+    def enable_sp(
+        self, rank_groups: tuple[int, ...], *, full_heads: bool = False
+    ) -> None:
         """Record every TP rank's trimmed WO group count for SP local projection."""
         self.sp_rank_groups = tuple(int(g) for g in rank_groups)
+        world = len(self.sp_rank_groups)
+        full_groups = sum(self.sp_rank_groups)
+        full_cols = full_groups * self.rank_width
+        group_width = int(self.a.weight.shape[1])
+        self.sp_full_heads = bool(
+            full_heads
+            and world >= 2
+            and len(set(self.sp_rank_groups)) == 1
+            and self.sp_rank_groups[0] > 0
+            and full_cols % (128 * world) == 0
+            and group_width % (64 * _WO_A_SHARDS) == 0
+        )
+        self.sp_full_groups = full_groups if self.sp_full_heads else 0
+
+    def _sp_full_head_calls(
+        self,
+    ) -> tuple[prepare.TileLangCall, prepare.TileLangCall] | None:
+        if not self.sp_full_heads:
+            return None
+        world = len(self.sp_rank_groups)
+        full_groups = self.sp_full_groups
+        full_cols = full_groups * self.rank_width
+        group_width = int(self.a.weight.shape[1])
+        swizzle = fp8_prefill_config(self.hidden, full_cols, 1)["swizzle_panel"]
+        wo_a_call = prepare.call(
+            fp8w_bf16_gemm_cast,
+            self.rank_width,
+            group_width,
+            full_groups,
+            shards=_WO_A_SHARDS,
+            block_M=96,
+            **_WO_A_COMMON,
+        )
+        wo_b_call = prepare.call(
+            mxfp8_gemm,
+            self.hidden,
+            full_cols,
+            block_M=128,
+            block_N=64,
+            block_K=128,
+            num_stages=2,
+            threads=128,
+            swizzle_panel=swizzle,
+            groups=1,
+            shards=world,
+            round_shards=True,
+        )
+        return wo_a_call, wo_b_call
 
     def _sp_prefill_calls(self) -> dict[int, prepare.TileLangCall]:
         if not self.sp_rank_groups:
@@ -321,9 +379,11 @@ class TileLangWOProjection:
         from . import collectives, columns
 
         sp_calls = self._sp_prefill_calls()
+        full_calls = self._sp_full_head_calls()
         world = len(self.sp_rank_groups)
         extra_calls = [
             *sp_calls.values(),
+            *(full_calls if full_calls is not None else ()),
             prepare.call(columns.zero_packs_kernel),
             prepare.call(collectives.rank_order_sum_kernel, world),
         ]
@@ -401,6 +461,29 @@ class TileLangWOProjection:
                         )
                     )
             self.sp_shards = tuple(shards)
+            if full_calls is not None:
+                cols = self.sp_rank_groups[0] * rank_width
+                sf_words = scale_words(cols)
+                self.sp_full_b_weight = (
+                    gathered_w[:, :, :cols]
+                    .permute(1, 0, 2)
+                    .reshape(self.hidden, world * cols)
+                    .contiguous()
+                )
+                self.sp_full_b_sf = (
+                    gathered_sf[:, :, :sf_words]
+                    .permute(1, 0, 2)
+                    .reshape(self.hidden // 32, world * sf_words)
+                    .contiguous()
+                )
+                self.sp_full_a_weight = tensor_model_parallel_all_gather(
+                    self.a.weight.contiguous(), dim=0
+                ).contiguous()
+                self.sp_full_a_sf = tensor_model_parallel_all_gather(
+                    self.a.tilelang_weight_sf.contiguous(), dim=0
+                ).contiguous()
+                self.sp_full_a_kernel = prepare.launch(full_calls[0])
+                self.sp_full_b_kernel = prepare.launch(full_calls[1])
 
         prepare.declare(lambda: extra_calls, bind=bind)
 
@@ -417,6 +500,73 @@ class TileLangWOProjection:
             and len(self.sp_shards) == sp_rows.world_size
             and 0 <= sp_rows.rank < sp_rows.world_size
         )
+
+    def can_project_sp_full_heads(self, sp_rows) -> bool:
+        """Whether full-head local SP WO-A/WO-B weights and kernels are bound."""
+        return (
+            self.sp_full_heads
+            and self.sp_full_a_weight is not None
+            and self.sp_full_a_sf is not None
+            and self.sp_full_a_kernel is not None
+            and self.sp_full_b_weight is not None
+            and self.sp_full_b_sf is not None
+            and self.sp_full_b_kernel is not None
+            and len(self.sp_rank_groups) == sp_rows.world_size
+            and 0 <= sp_rows.rank < sp_rows.world_size
+        )
+
+    def project_sp_full_heads(
+        self, o_local: torch.Tensor, sp_rows, *, then=None
+    ) -> torch.Tensor:
+        """Project local full-head attention output ``o_local`` (``[real, full_heads,
+        head_dim]`` BF16) through full WO-A and single-pass rank-order-rounded WO-B
+        without any collective exchange, returning ``[local, hidden]`` BF16."""
+        from . import columns
+
+        if not self.can_project_sp_full_heads(sp_rows):
+            raise RuntimeError(
+                "SP full-head WO weights must be bound before project_sp_full_heads"
+            )
+        local = sp_rows.local_rows
+        real = sp_rows.real_rows
+        if o_local.shape[0] != real:
+            raise ValueError(
+                f"V4.1 SP full-head WO expects {real} local rows, got {o_local.shape[0]}"
+            )
+        out = torch.empty(
+            (local, self.hidden), dtype=torch.bfloat16, device=o_local.device
+        )
+        if real:
+            full_cols = self.sp_full_groups * self.rank_width
+            xq = torch.empty(
+                (real, full_cols),
+                dtype=torch.float8_e4m3fn,
+                device=o_local.device,
+            )
+            sf = torch.empty(
+                (real, 4 * scale_words(full_cols)),
+                dtype=torch.uint8,
+                device=o_local.device,
+            )
+            self.sp_full_a_kernel(
+                o_local.view(real, -1),
+                self.sp_full_a_weight,
+                self.sp_full_a_sf,
+                xq,
+                sf,
+            )
+            self.sp_full_b_kernel(
+                xq,
+                self.sp_full_b_weight,
+                sf.view(torch.uint32),
+                self.sp_full_b_sf,
+                out[:real],
+            )
+        if real < local:
+            columns.zero_(out[real:local])
+        if then is not None:
+            then()
+        return out
 
     def _project_sp_shard(
         self,
