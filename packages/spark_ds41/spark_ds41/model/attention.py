@@ -886,11 +886,14 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
             from spark_ds41.tilelang.linear import _block32_scale_words
 
             full_q_rows = sp_heads * self.head_dim
+            sp_q_cfg = fp8_prefill_config(full_q_rows, self.q_lora_rank, 1)
+            if sp_q_cfg.get("swizzle_panel"):
+                sp_q_cfg["swizzle_panel"] = 4
             sp_q_call = prepare.call(
                 mxfp8_gemm,
                 full_q_rows,
                 self.q_lora_rank,
-                **fp8_prefill_config(full_q_rows, self.q_lora_rank, 1),
+                **sp_q_cfg,
                 groups=1,
             )
 

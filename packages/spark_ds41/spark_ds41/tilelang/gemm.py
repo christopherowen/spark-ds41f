@@ -1067,6 +1067,7 @@ def fp8w_bf16_gemm(
     num_stages: int = 2,
     threads: int = 128,
     shards: int = 1,
+    swizzle_panel: int = 0,
 ):
     """``C[:, g*N:(g+1)*N] = A[:, g*K:(g+1)*K] @ W_g^T`` for every group ``g`` in one
     launch: BF16 activations ``A[M, groups*K]`` against block-32 FP8 weights
@@ -1101,6 +1102,8 @@ def fp8w_bf16_gemm(
             bx,
             by,
         ):
+            if swizzle_panel:
+                T.use_swizzle(panel_size=swizzle_panel)
             pdl.chain()
             g = bx // n_tiles
             n0 = g * N + (bx % n_tiles) * block_N
@@ -1146,6 +1149,7 @@ def fp8w_bf16_gemm_cast(
     num_stages: int = 2,
     threads: int = 128,
     shards: int = 1,
+    swizzle_panel: int = 0,
 ):
     """``fp8w_bf16_gemm`` whose epilogue rounds each output tile to BF16 and applies
     the reference's activation cast (``_reference_cast``): E4M3 ``Q`` and UE8M0 bytes
@@ -1171,6 +1175,8 @@ def fp8w_bf16_gemm_cast(
             bx,
             by,
         ):
+            if swizzle_panel:
+                T.use_swizzle(panel_size=swizzle_panel)
             pdl.chain()
             g = bx // n_tiles
             n0 = g * N + (bx % n_tiles) * block_N

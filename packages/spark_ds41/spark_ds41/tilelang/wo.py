@@ -321,13 +321,17 @@ class TileLangWOProjection:
         full_cols = full_groups * self.rank_width
         group_width = int(self.a.weight.shape[1])
         swizzle = fp8_prefill_config(self.hidden, full_cols, 1)["swizzle_panel"]
+        wo_a_swizzle = fp8_prefill_config(
+            self.rank_width, group_width, full_groups
+        )["swizzle_panel"]
         wo_a_call = prepare.call(
             fp8w_bf16_gemm_cast,
             self.rank_width,
             group_width,
             full_groups,
             shards=_WO_A_SHARDS,
-            block_M=96,
+            block_M=128,
+            swizzle_panel=wo_a_swizzle,
             **_WO_A_COMMON,
         )
         wo_b_call = prepare.call(
@@ -335,10 +339,10 @@ class TileLangWOProjection:
             self.hidden,
             full_cols,
             block_M=128,
-            block_N=64,
+            block_N=128,
             block_K=128,
             num_stages=2,
-            threads=128,
+            threads=256,
             swizzle_panel=swizzle,
             groups=1,
             shards=world,
