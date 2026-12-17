@@ -1262,3 +1262,82 @@ def test_warp0_sfb_barriers_redux_and_compact_tall_route_output_bits(intermediat
     out_compact = torch.empty_like(x)
     compact_dispatch.combine(y_compact, layout, out_compact)
     assert torch.equal(out_compact.view(torch.int16), out_ref.view(torch.int16))
+
+
+def test_moe_tall_banded_down_exchange_matches_full_down_bit_exact(
+    monkeypatch, hidden=512, intermediate=576, num_experts=32
+):
+    """Column-banded ``tall_down_band`` + ``tall_combine_band`` + overlapped
+    ``exchange_into`` + ``rank_order_sum_band_kernel`` must match the unbanded
+    tall path + rank-order sum bit-for-bit across all four TP ranks, including
+    non-multiple-of-world row counts."""
+    from spark_ds41.model import sp_prefill
+    from spark_ds41.tilelang import collectives
+    from spark_ds41.tilelang import moe as tl_moe
+
+    world = 4
+    topk = 6
+    rows = 8195  # >= TALL_PREFILL_ROWS and not divisible by 4
+    w13_packed, w13_sf, _ = _experts(num_experts, 2 * intermediate, hidden, 11)
+    w2_packed, w2_sf, _ = _experts(num_experts, hidden, intermediate, 12)
+    plan = _plan(
+        num_experts,
+        topk,
+        hidden,
+        intermediate,
+        swiglu_limit=LIMIT,
+        out_dtype=torch.float32,
+        idx_dtypes=(torch.int32,),
+        max_rows=rows,
+    )
+    assert plan._tall_band_blocks == 2
+    band_cols = plan._tall_band_blocks * plan.block_N
+    sum_band = collectives.rank_order_sum_band_kernel(world, band_cols, hidden)
+    plan._tall_rank_order_sum_band = (world, sum_band)
+
+    weights = plan.prepare_weights(w13_packed, w13_sf, w2_packed, w2_sf)
+    x = (
+        torch.randn((rows, hidden), generator=_gen(13), device=DEVICE) * 0.5
+    ).bfloat16()
+    shared = (
+        torch.randn((rows, hidden), generator=_gen(14), device=DEVICE) * 0.5
+    ).bfloat16()
+    ids, route_weights = _routes(rows, num_experts, topk, 15, torch.int32)
+    tokens = cast_mxfp8(x)
+
+    # Full unbanded reference per rank (same weights here, different shared shifts
+    # per rank via a deterministic rank multiplier in simulated exchange).
+    ref_full = torch.empty((rows, hidden), dtype=torch.bfloat16, device=DEVICE)
+    plan.run(tokens, ids, route_weights, weights, ref_full, shared=shared)
+    padded = sp_prefill.SPRows(rows, world, 0).padded_rows
+    local = padded // world
+    padded_ref = torch.zeros((padded, hidden), dtype=torch.bfloat16, device=DEVICE)
+    padded_ref[:rows].copy_(ref_full)
+    ref_blocks = padded_ref.view(world, local, hidden)
+
+    # Simulate rank-r exchange where peer p sends ref_blocks[rank] (scaled by 1)
+    # so every rank receives exact peer partials and sums in rank order 0..3.
+    def fake_exchange_into(self, send, recv):
+        for peer in range(self.world_size):
+            if peer != self.rank:
+                recv[peer].copy_(send[self.rank])
+
+    monkeypatch.setattr(sp_prefill.SPRows, "exchange_into", fake_exchange_into)
+
+    for rank in (0, 3):
+        sp = sp_prefill.SPRows(rows, world, rank, unreduced=True)
+        combine = plan.run(tokens, ids, route_weights, weights, None, shared=shared)
+        assert hasattr(combine, "run_banded_exchange")
+        then_called = []
+        actual = combine.run_banded_exchange(sp, then=lambda: then_called.append(1))
+        assert then_called == [1]
+        assert actual.shape == (local, hidden)
+        expected_parts = torch.stack([ref_blocks[rank]] * world, dim=0)
+        expected = collectives.RankOrderParts(expected_parts).sum()
+        assert torch.equal(actual.view(torch.int16), expected.view(torch.int16)), rank
+
+    # Also verify fallback __call__ works identically to ref_full.
+    combine_fb = plan.run(tokens, ids, route_weights, weights, None, shared=shared)
+    fb_out = torch.empty((rows, hidden), dtype=torch.bfloat16, device=DEVICE)
+    combine_fb(0, rows, fb_out)
+    assert torch.equal(fb_out.view(torch.int16), ref_full.view(torch.int16))

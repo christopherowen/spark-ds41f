@@ -167,6 +167,47 @@ def rank_order_sum_kernel(world: int, threads: int = 256):
     return collectives_rank_order_sum
 
 
+@tilelang.jit(pass_configs={tilelang.PassConfigKey.TL_DISABLE_WARP_SPECIALIZED: True})
+def rank_order_sum_band_kernel(
+    world: int, band_cols: int, hidden: int, threads: int = 256
+):
+    """``out[:, col_offset : col_offset + band_cols] = bf16(sum_r parts[r])`` in
+    rank order ``0, 1, ..., world - 1`` with FP32 accumulation and one final
+    BF16 round (identical bits to ``rank_order_sum_kernel``)."""
+    assert 2 <= world <= MAX_RANK_ORDER_WORLD
+    assert band_cols % _VEC == 0 and hidden % _VEC == 0 and band_cols <= hidden
+    rows = T.dynamic("rows")
+    cols_vec = band_cols // _VEC
+
+    @T.prim_func
+    def collectives_rank_order_sum_band(
+        parts: T.Tensor((world, rows, band_cols), T.bfloat16),
+        out: T.Tensor((rows, hidden), T.bfloat16),
+        col_offset: T.int32,
+    ):
+        with T.Kernel(T.ceildiv(rows * cols_vec, threads), threads=threads) as bx:
+            idx = bx * threads + T.get_thread_binding()
+            xs = T.alloc_local((_VEC,), T.bfloat16)
+            total = T.alloc_local((_VEC,), T.float32)
+            if idx < rows * cols_vec:
+                row = idx // cols_vec
+                c0 = (idx % cols_vec) * _VEC
+                for r in T.unroll(world):
+                    for i in T.vectorized(_VEC):
+                        xs[i] = parts[r, row, c0 + i]
+                    for i in T.unroll(_VEC):
+                        if r == 0:
+                            total[i] = T.cast(xs[i], T.float32)
+                        else:
+                            total[i] = total[i] + T.cast(xs[i], T.float32)
+                for i in T.unroll(_VEC):
+                    xs[i] = T.cast(total[i], T.bfloat16)
+                for i in T.vectorized(_VEC):
+                    out[row, col_offset + c0 + i] = xs[i]
+
+    return collectives_rank_order_sum_band
+
+
 _RANK_DIMS = 8  # One preparation key covers every model tensor rank.
 _RANK_DTYPES = {
     torch.bfloat16: "bfloat16",

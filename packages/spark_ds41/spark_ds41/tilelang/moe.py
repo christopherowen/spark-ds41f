@@ -546,26 +546,24 @@ def moe_combine_v41(
     block_D: int = 1024,
     threads: int = 128,
     out_dtype: T.dtype = T.bfloat16,
+    shared_hidden: int = 0,
 ):
     """``Out[t] = sum_k [Weights[t, k] *] Y[RoutePos[t, k]] (+ Shared[t])``.
 
     FP32 in slot order; ``out_dtype`` out (FP32 keeps the routes' sum unrounded
-    until the rank's partial, shared expert included, rounds once).
+    until the rank's partial, shared expert included, rounds once). With
+    ``shared_hidden > 0``, ``Shared`` has full width ``shared_hidden`` and the
+    band reads columns ``[col_offset, col_offset + hidden)`` from it.
     """
     rows, layout_rows = T.dynamic("rows, layout_rows")
     shared_rows = T.dynamic("shared_rows")  # rows with a shared input; any otherwise
     while hidden % block_D:
         block_D //= 2
     assert block_D >= 8, f"hidden={hidden} must be a multiple of 8"
+    assert shared_hidden == 0 or (shared and shared_hidden >= hidden)
 
-    @T.prim_func
-    def moe_combine(
-        Y: T.Tensor([layout_rows, hidden], T.bfloat16),
-        RoutePos: T.Tensor([rows, topk], T.int32),
-        Weights: T.Tensor([rows, topk], T.float32),
-        Shared: T.Tensor([shared_rows, hidden], T.bfloat16),
-        Out: T.Tensor([rows, hidden], out_dtype),
-    ):
+    @T.macro
+    def combine_body(Y, RoutePos, Weights, Shared, Out, col_offset):
         with T.Kernel(hidden // block_D, rows, threads=threads) as (bd, row):
             acc = T.alloc_fragment([block_D], T.float32)
             pos = T.alloc_local([topk], T.int32)
@@ -582,7 +580,7 @@ def moe_combine_v41(
                 # expert's stores on the aux stream, and before the routes' loads;
                 # added after their sum: the shared row's latency stays hidden.
                 for d in T.Parallel(block_D):
-                    sv[d] = Shared[row, bd * block_D + d]
+                    sv[d] = Shared[row, col_offset + bd * block_D + d]
             for k in T.unroll(topk):
                 if pos[k] >= 0:
                     for d in T.Parallel(block_D):
@@ -603,6 +601,31 @@ def moe_combine_v41(
                     )
                 else:
                     Out[row, bd * block_D + d] = T.cast(acc[d], out_dtype)
+
+    if shared_hidden > 0:
+
+        @T.prim_func
+        def moe_combine(
+            Y: T.Tensor([layout_rows, hidden], T.bfloat16),
+            RoutePos: T.Tensor([rows, topk], T.int32),
+            Weights: T.Tensor([rows, topk], T.float32),
+            Shared: T.Tensor([shared_rows, shared_hidden], T.bfloat16),
+            Out: T.Tensor([rows, hidden], out_dtype),
+            col_offset: T.int32,
+        ):
+            combine_body(Y, RoutePos, Weights, Shared, Out, col_offset)
+
+        return moe_combine
+
+    @T.prim_func
+    def moe_combine(
+        Y: T.Tensor([layout_rows, hidden], T.bfloat16),
+        RoutePos: T.Tensor([rows, topk], T.int32),
+        Weights: T.Tensor([rows, topk], T.float32),
+        Shared: T.Tensor([shared_rows, hidden], T.bfloat16),
+        Out: T.Tensor([rows, hidden], out_dtype),
+    ):
+        combine_body(Y, RoutePos, Weights, Shared, Out, 0)
 
     return moe_combine
 
@@ -940,6 +963,7 @@ def _grouped_fp8_fp4_gemm(
     fuse_swiglu: bool = False,
     swiglu_limit: float | None = None,
     route_output: bool = False,
+    band_blocks: int = 0,
 ):
     """``C[r] = (A[row(r)] * SFA) @ (B[e] * SFB[e])^T``, ``e`` the expert of row ``r``.
 
@@ -1009,6 +1033,11 @@ def _grouped_fp8_fp4_gemm(
     stages = num_stages
     assert stages >= 2
     n_blocks = N // block_N
+    assert band_blocks == 0 or (
+        not gather and not fuse_swiglu and n_blocks % band_blocks == 0
+    )
+    grid_n = band_blocks if band_blocks > 0 else T.ceildiv(N, block_N)
+    out_cols = band_blocks * block_N if band_blocks > 0 else N
     code_rows = (
         T.dynamic("code_rows") if narrow_codes else num_experts * n_blocks * k_blocks
     )
@@ -1346,8 +1375,10 @@ def _grouped_fp8_fp4_gemm(
         Narrow=None,
         C_sf=None,
         Weights=None,
+        bx_offset=0,
     ):
-        with T.Kernel(T.ceildiv(N, block_N), tiles, threads=threads) as (bx, t):
+        with T.Kernel(grid_n, tiles, threads=threads) as (bx_local, t):
+            bx = bx_offset + bx_local if band_blocks > 0 else bx_local
             if fuse_swiglu:
                 T.import_source(_FUSED_SWIGLU_EPILOGUE_HEADER)
             if swizzle_panel > 0:
@@ -1566,7 +1597,7 @@ def _grouped_fp8_fp4_gemm(
                                 if route_output
                                 else t * block_M + i
                             )
-                            C[dest, bx * block_N + j] = C_local[i, j]
+                            C[dest, bx_local * block_N + j] = C_local[i, j]
 
 
     output_rows = T.dynamic("output_rows") if route_output else tiles * block_M
@@ -1648,6 +1679,69 @@ def _grouped_fp8_fp4_gemm(
                 Narrow,
                 C_sf,
                 Weights,
+            )
+
+    elif band_blocks > 0 and tail and coded_scales and narrow_codes:
+
+        @T.prim_func
+        def moe_grouped_fp8_fp4_gemm(
+            A: T.Tensor((a_rows, K), T.float8_e4m3fn),
+            SFA: T.Tensor((a_rows, sf_words), T.uint32),
+            B: T.Tensor(b_shape, T.float4_e2m1fn),
+            BT: T.Tensor(bt_shape, T.uint8),
+            SFB: sfb_spec,
+            SFB8: sfb8_spec,
+            Narrow: narrow_spec,
+            SFBase: base_spec,
+            Order: T.Tensor((tiles * block_M,), T.int32),
+            TileExpert: T.Tensor((tiles,), T.int32),
+            C: T.Tensor((output_rows, out_cols), out_dtype),
+            bx_offset: T.int32,
+        ):
+            body(
+                A,
+                SFA,
+                B,
+                BT,
+                SFB,
+                SFBase,
+                Order,
+                TileExpert,
+                C,
+                SFB8,
+                Narrow,
+                bx_offset=bx_offset,
+            )
+
+    elif band_blocks > 0 and coded_scales and narrow_codes:
+
+        @T.prim_func
+        def moe_grouped_fp8_fp4_gemm(
+            A: T.Tensor((a_rows, K), T.float8_e4m3fn),
+            SFA: T.Tensor((a_rows, sf_words), T.uint32),
+            B: T.Tensor(b_shape, T.float4_e2m1fn),
+            SFB: sfb_spec,
+            SFB8: sfb8_spec,
+            Narrow: narrow_spec,
+            SFBase: base_spec,
+            Order: T.Tensor((tiles * block_M,), T.int32),
+            TileExpert: T.Tensor((tiles,), T.int32),
+            C: T.Tensor((output_rows, out_cols), out_dtype),
+            bx_offset: T.int32,
+        ):
+            body(
+                A,
+                SFA,
+                B,
+                None,
+                SFB,
+                SFBase,
+                Order,
+                TileExpert,
+                C,
+                SFB8,
+                Narrow,
+                bx_offset=bx_offset,
             )
 
     elif tail and coded_scales and narrow_codes:
@@ -1767,6 +1861,7 @@ def grouped_fp8_fp4_gemm(
     fuse_swiglu: bool = False,
     swiglu_limit: float | None = None,
     route_output: bool = False,
+    band_blocks: int = 0,
 ):
     """Compatibility wrapper over ``_grouped_fp8_fp4_gemm`` whose expert count is
     dynamic at runtime, so layers with distinct offload slot budgets share one
@@ -2370,6 +2465,12 @@ class MoeExpertsV41Plan:
             if has_tall
             else {}
         )
+        self._tall_band_blocks = (
+            _banded_down_blocks(hidden, self.block_N)
+            if has_tall and self.narrow_codes and not self.slot_map
+            else 0
+        )
+        self._tall_rank_order_sum_band = None
 
     def _has_mid_tiles(self) -> bool:
         return self.block_M != self.decode_block_M and (
@@ -2495,6 +2596,23 @@ class MoeExpertsV41Plan:
                 kernels[f"tall_{name}"] = prepare.call(
                     fn, *args[:-1], TALL_BLOCK_M, **tall_opts
                 )
+                if name == "down" and self._tall_band_blocks > 0:
+                    band_cols = self._tall_band_blocks * self.block_N
+                    kernels["tall_down_band"] = prepare.call(
+                        fn,
+                        *args[:-1],
+                        TALL_BLOCK_M,
+                        **{**tall_opts, "band_blocks": self._tall_band_blocks},
+                    )
+                    kernels["tall_combine_band"] = prepare.call(
+                        moe_combine_v41,
+                        band_cols,
+                        topk,
+                        True,
+                        False,
+                        out_dtype=T.bfloat16,
+                        shared_hidden=hidden,
+                    )
         return kernels
 
     def tile_height(self, rows: int) -> int:
@@ -2544,6 +2662,28 @@ class MoeExpertsV41Plan:
     def declare_kernels(self) -> None:
         """Declare the grouped GEMMs, the fused SwiGLU and each reachable dispatch
         plan's kernels, stored on the plans once prepared."""
+        sum_band_spec = None
+        if self._tall_band_blocks > 0:
+            from vllm.distributed import (
+                get_tensor_model_parallel_world_size,
+                model_parallel_is_initialized,
+            )
+            from spark_ds41.tilelang import collectives, columns
+
+            if model_parallel_is_initialized():
+                world = get_tensor_model_parallel_world_size()
+                if 2 <= world <= collectives.MAX_RANK_ORDER_WORLD:
+                    band_cols = self._tall_band_blocks * self.block_N
+                    sum_band_spec = (
+                        world,
+                        prepare.call(
+                            collectives.rank_order_sum_band_kernel,
+                            world,
+                            band_cols,
+                            self.hidden,
+                        ),
+                        prepare.call(columns.zero_packs_kernel),
+                    )
 
         def calls() -> list[prepare.TileLangCall]:
             from spark_ds41.tilelang.expert_offload import expert_offload_calls
@@ -2551,6 +2691,8 @@ class MoeExpertsV41Plan:
             out = _calls(self.kernels())
             for dispatch in self._dispatches():
                 out.extend(_calls(dispatch.kernels()))
+            if sum_band_spec is not None:
+                out.extend((sum_band_spec[1], sum_band_spec[2]))
             out.extend(expert_offload_calls())
             return out
 
@@ -2559,6 +2701,11 @@ class MoeExpertsV41Plan:
                 setattr(self, name, kernel)
             for dispatch in self._dispatches():
                 dispatch.bind()
+            if sum_band_spec is not None:
+                self._tall_rank_order_sum_band = (
+                    sum_band_spec[0],
+                    prepare.launch(sum_band_spec[1]),
+                )
 
         prepare.declare(calls, bind=bind)
 
@@ -2677,6 +2824,31 @@ class MoeExpertsV41Plan:
         and ``shared`` (a callable one is still called here), which must stay
         unchanged until its last call.
         """
+        rows = topk_ids.shape[0]
+        if (
+            out is None
+            and rows >= TALL_PREFILL_ROWS
+            and self._tall_band_blocks > 0
+            and shared is not None
+            and not self.slot_map
+            and wait_w2 is None
+            and getattr(self, "tall_down_band", None) is not None
+            and getattr(self, "tall_combine_band", None) is not None
+            and self._tall_rank_order_sum_band is not None
+        ):
+            dispatch, layout, hq, h_words, down, y = self._run_tall_gate_up(
+                x,
+                topk_ids,
+                topk_weights,
+                weights,
+                workspace=workspace,
+                expert_to_slot=expert_to_slot,
+            )
+            if callable(shared):
+                shared = shared()
+            return _BandedDownCombine(
+                self, dispatch, layout, hq, h_words, down, y, shared, rows
+            )
         dispatch, layout, y = self.run_routed(
             x,
             topk_ids,
@@ -2695,6 +2867,52 @@ class MoeExpertsV41Plan:
             dispatch.combine(y, layout, rows_out, shared=shared, start=start, stop=stop)
 
         return combine
+
+    def _run_tall_gate_up(
+        self,
+        x: MXFP8Rows,
+        topk_ids,
+        topk_weights,
+        weights,
+        workspace=None,
+        *,
+        expert_to_slot=None,
+    ):
+        """Run dispatch and tall fused gate_up/SwiGLU without launching down."""
+        rows = topk_ids.shape[0]
+        dispatch = self._dispatch_for(rows, topk_ids.dtype)
+        gate_up_kernel, swiglu_kernel, _ = self._kernels_for(rows)
+        assert swiglu_kernel is None
+        specs = self.workspace_specs(rows, topk_ids.dtype)
+        if workspace is None:
+            workspace = torch.empty(
+                workspace_bytes(specs), dtype=torch.uint8, device=x.values.device
+            )
+        buffers = carve(workspace, specs)
+        count = len(dispatch.workspace_specs(rows))
+        gate_up, down = weights
+        layout = (
+            dispatch.dispatch(
+                topk_ids, topk_weights, buffers[:count], expert_to_slot=expert_to_slot
+            )
+            if self.slot_map
+            else dispatch.dispatch(topk_ids, topk_weights, buffers[:count])
+        )
+        order, tile_expert = layout["order"], layout["tile_expert"]
+        x_words = x.scales.view(torch.uint32)
+        hq, h_sf, y = buffers[count:]
+        h_words = h_sf.view(torch.uint32)
+        gate_up_kernel(
+            x.values,
+            x_words,
+            *_present(gate_up),
+            order,
+            tile_expert,
+            layout["layout_weights"],
+            hq,
+            h_sf,
+        )
+        return dispatch, layout, hq, h_words, down, y
 
     def run_routed(
         self,
@@ -2761,6 +2979,153 @@ class MoeExpertsV41Plan:
             wait_w2()
         down_kernel(hq, h_words, *_present(down), order, tile_expert, y)
         return dispatch, layout, y
+
+
+def _banded_down_blocks(hidden: int, block_N: int) -> int:
+    """Column-band width (in ``block_N`` tiles) for pipelined tall down+exchange."""
+    if block_N <= 0 or hidden % block_N != 0:
+        return 0
+    n_blocks = hidden // block_N
+    for band in (8, 5, 4, 2):
+        if n_blocks > band and n_blocks % band == 0:
+            return band
+    return 0
+
+
+class _BandedDownCombine:
+    """Deferred tall-prefill down projection + combine that overlaps column-band
+    ``tall_down_band`` + ``tall_combine_band`` with async TP ``exchange_into`` and
+    rank-order summation directly into a 2D ``[local_rows, hidden]`` BF16 output."""
+
+    def __init__(
+        self, plan, dispatch, layout, hq, h_words, down, y, shared, rows: int
+    ) -> None:
+        self.plan = plan
+        self.dispatch = dispatch
+        self.layout = layout
+        self.hq = hq
+        self.h_words = h_words
+        self.down = down
+        self.y = y
+        self.shared = shared
+        self.rows = rows
+        self._full_done = False
+
+    def run_banded_exchange(self, sp_rows, *, then=None) -> torch.Tensor:
+        from spark_ds41.model import sp_prefill
+        from spark_ds41.tilelang import columns
+
+        world = sp_rows.world_size
+        sum_world, sum_band = self.plan._tall_rank_order_sum_band
+        if world != sum_world:
+            return sp_rows.project_reduce_scatter(
+                self,
+                (self.plan.hidden,),
+                torch.bfloat16,
+                self.y.device,
+                slices=sp_prefill.moe_slices(self.rows),
+                then=then,
+                per_block=True,
+            )
+        rank = sp_rows.rank
+        local = sp_rows.local_rows
+        padded = sp_rows.padded_rows
+        rows = self.rows
+        device = self.y.device
+        band_blocks = self.plan._tall_band_blocks
+        band_cols = band_blocks * self.plan.block_N
+        num_bands = self.plan.hidden // band_cols
+        routes = rows * self.plan.topk
+        band_elems = routes * band_cols
+        y_flat = self.y.view(-1)
+
+        order = self.layout["order"]
+        tile_expert = self.layout["tile_expert"]
+        route_pos = self.layout["route_pos"]
+        route_weights = self.layout["layout_weights"][:routes].view(
+            rows, self.plan.topk
+        )
+        down_args = _present(self.down)
+
+        send = [
+            torch.empty(
+                (world, local, band_cols), dtype=torch.bfloat16, device=device
+            )
+            for _ in range(2)
+        ]
+        recv = [torch.empty_like(send[0]), torch.empty_like(send[1])]
+        out = torch.empty(
+            (local, self.plan.hidden), dtype=torch.bfloat16, device=device
+        )
+        main = torch.cuda.current_stream(device)
+        side = sp_prefill._side_stream(device)
+        ready_ev = [torch.cuda.Event(), torch.cuda.Event()]
+        done_ev = [torch.cuda.Event(), torch.cuda.Event()]
+
+        try:
+            for b in range(num_bands):
+                buf = b & 1
+                bx0 = b * band_blocks
+                col0 = b * band_cols
+                # Disjoint slice of y per band guarantees zero PDL/reuse hazard.
+                y_band = y_flat[b * band_elems : (b + 1) * band_elems].view(
+                    routes, band_cols
+                )
+                self.plan.tall_down_band(
+                    self.hq,
+                    self.h_words,
+                    *down_args,
+                    order,
+                    tile_expert,
+                    y_band,
+                    bx0,
+                )
+                send_flat = send[buf].view(padded, band_cols)
+                self.plan.tall_combine_band(
+                    y_band,
+                    route_pos,
+                    route_weights,
+                    self.shared,
+                    send_flat[:rows],
+                    col0,
+                )
+                if rows < padded:
+                    columns.zero_(send_flat[rows:])
+                recv[buf][rank].copy_(send[buf][rank])
+                if b > 0:
+                    prev_buf = (b - 1) & 1
+                    prev_col0 = (b - 1) * band_cols
+                    main.wait_event(done_ev[prev_buf])
+                    sum_band(recv[prev_buf], out, prev_col0)
+                ready_ev[buf].record(main)
+                side.wait_event(ready_ev[buf])
+                with torch.cuda.stream(side):
+                    sp_rows.exchange_into(send[buf], recv[buf])
+                    done_ev[buf].record(side)
+            if then is not None:
+                then()
+            last_buf = (num_bands - 1) & 1
+            last_col0 = (num_bands - 1) * band_cols
+            main.wait_event(done_ev[last_buf])
+            sum_band(recv[last_buf], out, last_col0)
+        finally:
+            main.wait_stream(side)
+        return out
+
+    def __call__(self, start: int, stop: int, rows_out: torch.Tensor) -> None:
+        if not self._full_done:
+            self.plan.tall_down(
+                self.hq,
+                self.h_words,
+                *_present(self.down),
+                self.layout["order"],
+                self.layout["tile_expert"],
+                self.y,
+            )
+            self._full_done = True
+        self.dispatch.combine(
+            self.y, self.layout, rows_out, shared=self.shared, start=start, stop=stop
+        )
 
 
 def _present(weights):

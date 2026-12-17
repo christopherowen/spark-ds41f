@@ -1,0 +1,11 @@
+{
+  "notes": "Arm 2 banded MoE W2 at tp4-ring with VLLM_SERVER_DEV_MODE=1.",
+  "extends": {
+    "config": "experiments/2026-12-17-prefill-moe-banded-w2/tp4.json"
+  },
+  "set": {
+    "environment": {
+      "VLLM_SERVER_DEV_MODE": "1"
+    }
+  }
+}

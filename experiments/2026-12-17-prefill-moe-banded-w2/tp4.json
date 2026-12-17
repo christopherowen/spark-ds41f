@@ -1,0 +1,16 @@
+{
+  "notes": "Column-banded MoE W2 + combine + overlapped TP exchange + rank-order reduction into 2D output (stacked on Arm 1 sp_full_heads) at tp4-ring.",
+  "extends": {
+    "config": "config/cluster.json",
+    "shape": "tp4-ring"
+  },
+  "set": {
+    "upstreams_config": "experiments/2026-12-17-prefill-moe-banded-w2/upstreams.lock.json",
+    "container": {
+      "image": "spark-ds41f:exp-prefill-moe-banded-w2",
+      "expected_labels": {
+        "local.spark-ds41f.spark_ds41.tree": "4cd378ee45abf8374d85ed73ccc5de9b54117afd1fea2ec5534bd05f597ffecc"
+      }
+    }
+  }
+}

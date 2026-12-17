@@ -826,6 +826,14 @@ def project_reduce_scatter_current(
             f"SP reduce-scatter of {rows} rows ({padded_rows} padded) outside its "
             f"forward ({sp})"
         )
+    run_banded = getattr(project, "run_banded_exchange", None)
+    if (
+        run_banded is not None
+        and sp.unreduced
+        and device.type == "cuda"
+        and sp.world_size >= 2
+    ):
+        return run_banded(sp, then=then)
     return sp.project_reduce_scatter(
         project,
         row_shape,
