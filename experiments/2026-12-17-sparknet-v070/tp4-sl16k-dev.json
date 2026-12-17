@@ -1,0 +1,11 @@
+{
+  "notes": "sparknet v0.7.0 at tp4-ring (SINGLE_LANE_MAX_BYTES=16384) with VLLM_SERVER_DEV_MODE=1 for engine grid.",
+  "extends": {
+    "config": "experiments/2026-12-17-sparknet-v070/tp4-sl16k.json"
+  },
+  "set": {
+    "environment": {
+      "VLLM_SERVER_DEV_MODE": "1"
+    }
+  }
+}

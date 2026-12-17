@@ -1709,6 +1709,16 @@ class QualifiedRecipeProblemsTest(unittest.TestCase):
             self.assertTrue(any("SPARKNET_ROCE_MAX_COLLECTIVE_BYTES='4194304', expected qualified '2097152'" in w for w in warnings))
             self.assertTrue(any("serve_args differ from qualified profile" in w for w in warnings))
 
+        # sparknet >= 0.7.0 upstreams the poll-busy cutoff with 0 local patches.
+        v070_lock = copy.deepcopy(spark.read_json("upstreams.lock.json"))
+        v070_lock["sources"]["sparknet"]["version"] = "0.7.0"
+        v070_lock["sources"]["sparknet"]["patch_series"] = None
+        v070_lock["sources"]["sparknet"]["patch_count"] = 0
+        wrong_tp4_v070 = copy.deepcopy(spark.read_cluster("config/cluster.json", "tp4-ring"))
+        wrong_tp4_v070["environment"]["SPARKNET_ROCE_MAX_COLLECTIVE_BYTES"] = "4194304"
+        warnings = spark.qualified_recipe_problems(wrong_tp4_v070, self._nodes("tp4-ring"), v070_lock)
+        self.assertTrue(any("SPARKNET_ROCE_MAX_COLLECTIVE_BYTES='4194304', expected qualified '2097152'" in w for w in warnings))
+
     def test_profiler_arm_is_not_serve_args_drift(self) -> None:
         import copy
 

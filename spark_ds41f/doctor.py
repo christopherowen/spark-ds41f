@@ -335,9 +335,16 @@ def qualified_recipe_problems(cluster: dict, nodes: dict, upstreams: dict) -> li
 
     vllm_patches = _series_patch_names(upstreams, "vllm")
     sparknet_patches = _series_patch_names(upstreams, "sparknet")
+    sparknet_version = (upstreams.get("sources", {}).get("sparknet") or {}).get("version") or "0"
+    try:
+        sparknet_ver_tuple = tuple(int(p) for p in sparknet_version.split("."))
+    except ValueError:
+        sparknet_ver_tuple = (0,)
     has_l2pf = any(name.startswith("0781-") for name in vllm_patches)
     has_wo_bands = any(name.startswith("0806-") for name in vllm_patches)
-    has_roce_cutoff = any(name.startswith("0002-") for name in sparknet_patches)
+    has_roce_cutoff = sparknet_ver_tuple >= (0, 7, 0) or any(
+        name.startswith("0002-") for name in sparknet_patches
+    )
     l2pf_enabled = str(env.get("VLLM_DS41_L2_PREFETCH", "1")) != "0"
 
     if "l2_prefetch" in cluster:
