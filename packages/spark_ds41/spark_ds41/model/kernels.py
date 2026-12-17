@@ -9,7 +9,6 @@ this module for the implementation of each component instead of naming it.
 
 import contextlib
 from contextvars import ContextVar
-import os
 
 import torch
 from torch import nn
@@ -19,6 +18,7 @@ _AB_FFN_STATE: ContextVar[tuple[bool, object | None]] = ContextVar(
 )
 _AB_SCRATCH: dict[int, dict[str, torch.Tensor | int]] = {}
 _AB_EVENTS: dict[int, torch.cuda.Event] = {}
+_AB_FFN_LOGGED: list[bool] = []
 
 
 def current_ab_ffn_state() -> tuple[bool, object | None]:
@@ -109,14 +109,12 @@ class _HalfSPRows:
 
 def can_ab_ffn_sp(sp_rows, mhc_mod, ffn: nn.Module, residual: torch.Tensor) -> bool:
     """Whether this SP layer can run Half-A / Half-B overlapped FFN + DirectMesh AG."""
-    if os.environ.get("SPARK_DS41F_AB_FFN", "1") in ("0", "false", "False", "off", "no"):
-        return False
     if (
         sp_rows is None
         or sp_rows.world_size < 2
         or sp_rows.num_tokens != sp_rows.padded_rows
         or sp_rows.local_rows < 512
-        or (sp_rows.local_rows % 256) != 0
+        or (sp_rows.local_rows % 16) != 0
     ):
         return False
     if (
@@ -243,6 +241,20 @@ def run_ab_ffn_sp(
     shared_out = sc["shared_out"][:M]
     rows_stub = sc["rows_stub"][:M]
 
+    def _run_log_once() -> None:
+        if not _AB_FFN_LOGGED:
+            _AB_FFN_LOGGED.append(True)
+            from vllm.logger import init_logger
+
+            init_logger(__name__).info(
+                "[ab_ffn] active on SP prefill M=%d local=%d Qh=%d defer_wob=%s",
+                M,
+                local,
+                Qh,
+                run_wob_half_b is not None,
+            )
+
+    _run_log_once()
     main = torch.cuda.current_stream(device)
     side = sp_prefill._side_stream(device)
     ev_shb = _get_ab_shb_event(device)

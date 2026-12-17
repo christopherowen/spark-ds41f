@@ -167,8 +167,15 @@ def _dispatch_macros(num_experts, threads):
         NumTiles,
         tiles,
         ExpertToSlot=None,
+        sort_descending: bool = False,
     ):
-        """From per-expert route counts: padded offsets, tile map and padding rows."""
+        """From per-expert route counts: padded offsets, tile map and padding rows.
+
+        With ``sort_descending=True`` (large prefill layouts), orders experts by
+        descending route count (tie-breaking by ascending expert id) so heavy
+        experts schedule first and small experts fill the tail SM wave, keeping
+        0-ULP identical arithmetic.
+        """
         padded = T.alloc_var(T.int32)
         val = T.alloc_var(T.int32)
         prior = T.alloc_var(T.int32)
@@ -177,10 +184,32 @@ def _dispatch_macros(num_experts, threads):
         offset = T.alloc_var(T.int32)
         used_tiles = T.alloc_var(T.int32)
         slot = T.alloc_var(T.int32)
+        exp_id = T.alloc_var(T.int32)
+        exp_cnt = T.alloc_var(T.int32)
         lane = tx % 32
         warp = tx // 32
+        if sort_descending:
+            counts_s = T.alloc_shared([num_experts], T.int32)
+            ord_s = T.alloc_shared([num_experts], T.int32)
+            if tx < num_experts:
+                counts_s[tx] = count
+            T.sync_threads()
+            if tx < num_experts:
+                rank_pos = T.alloc_var(T.int32)
+                rank_pos = 0
+                for j in T.serial(num_experts):
+                    cj = counts_s[j]
+                    if (cj > count) | ((cj == count) & (j < tx)):
+                        rank_pos += 1
+                ord_s[rank_pos] = tx
+            T.sync_threads()
+            exp_id = T.if_then_else(tx < num_experts, ord_s[T.min(tx, num_experts - 1)], 0)
+            exp_cnt = T.if_then_else(tx < num_experts, counts_s[exp_id], 0)
+        else:
+            exp_id = tx
+            exp_cnt = count
         padded = T.if_then_else(
-            tx < num_experts, T.ceildiv(count, block_M) * block_M, 0
+            tx < num_experts, T.ceildiv(exp_cnt, block_M) * block_M, 0
         )
         # scan may share storage with buffers the caller read last.
         T.sync_threads()
@@ -203,13 +232,13 @@ def _dispatch_macros(num_experts, threads):
         offset = warp_base + val - padded
         used_tiles = T.shfl_sync(w_val, warps - 1) // block_M
         if tx < num_experts:
-            ExpertCount[tx] = count
-            ExpertOffset[tx] = offset
-            Psum[tx] = offset + count
-            for i in T.serial(padded - count):
-                Order[offset + count + i] = -1
-                LayoutWeights[offset + count + i] = 0
-            slot = ExpertToSlot[tx] if ExpertToSlot is not None else tx
+            ExpertCount[exp_id] = exp_cnt
+            ExpertOffset[exp_id] = offset
+            Psum[exp_id] = offset + exp_cnt
+            for i in T.serial(padded - exp_cnt):
+                Order[offset + exp_cnt + i] = -1
+                LayoutWeights[offset + exp_cnt + i] = 0
+            slot = ExpertToSlot[exp_id] if ExpertToSlot is not None else exp_id
             for t in T.serial(padded // block_M):
                 TileExpert[offset // block_M + t] = slot
         if tx == 0:
@@ -445,6 +474,7 @@ def moe_dispatch_v41(
                     NumTiles,
                     tiles,
                     ExpertToSlot,
+                    sort_descending=True,
                 )
 
         if slot_map:

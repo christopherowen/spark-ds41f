@@ -1,0 +1,17 @@
+{
+  "notes": "Wave 2+3A: sparknet v0.9.4 (wave-pipelined ring4 DirectMesh AllGather, re-pin guard, 150 ms spin) + descending MoE tile layout + zero knobs on top of Wave 1C (AB_FFN, embed RS, Engram prefetch, group-outer WO-A, zero PyNCCL).",
+  "extends": {
+    "config": "experiments/2026-12-17-prefill-wave1c/tp4.json"
+  },
+  "set": {
+    "upstreams_config": "experiments/2026-12-17-prefill-wave2-3/upstreams.lock.json",
+    "container": {
+      "image": "spark-ds41f:exp-prefill-wave2-3",
+      "expected_labels": {
+        "local.spark-ds41f.spark_ds41.tree": "a48a93b7921231ecaf0b6a2babd04dcf48a9146615d2178ee59d52c465cf44fe",
+        "local.spark-ds41f.sparknet.tree": "3fe3a24a9cc66d3eaabb2bb36a0cd6e072875ee8",
+        "local.spark-ds41f.vllm.tree": "36c486d4e117492986c9157cd31748ac1ae7d94e"
+      }
+    }
+  }
+}

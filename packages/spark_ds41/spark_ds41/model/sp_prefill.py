@@ -773,30 +773,46 @@ class SPRows:
         all-to-all exchange, returning a zero-copy ``(bands, world, L, H // bands)``
         view in the UMA slab for mHC's banded ``project_streams``."""
         from spark_ds41.tilelang import columns
+        from . import kernels as _ds41_kernels
 
+        ab_remap, wait_sh_b = _ds41_kernels.current_ab_ffn_state()
         mesh = _tp_direct_mesh()
         assert mesh is not None
         local, world, tokens = self.local_rows, self.world_size, self.num_tokens
+        qh = local // 2
+        mh = world * qh
         session = mesh.banded_exchange(bands, local, (hidden // bands,), dtype)
+
+        def _combine_owner(combine_band, owner: int, dst: torch.Tensor) -> None:
+            if ab_remap:
+                # Half A owns global rows [owner * local, owner * local + qh), stored at
+                # [owner * qh, (owner + 1) * qh); Half B owns [owner * local + qh,
+                # (owner + 1) * local), stored at [mh + owner * qh, mh + (owner + 1) * qh).
+                start_a = owner * qh
+                combine_band(start_a, start_a + qh, dst[:qh])
+                start_b = mh + owner * qh
+                combine_band(start_b, start_b + qh, dst[qh:local])
+            else:
+                start = owner * local
+                real = max(0, min(start + local, tokens) - start)
+                if real:
+                    combine_band(start, start + real, dst[:real])
+                if real < local:
+                    columns.zero_(dst[real:])
+
         for b in range(bands):
             combine_band = run_band(b)
+            # shared_experts(Half B) overlaps dispatch + W1/W3 + W2(band 0) on the side
+            # stream; synchronize right before the first banded combine reads shared_out.
+            if b == 0 and wait_sh_b is not None:
+                wait_sh_b()
             send_buf = session.send_buf(b)
             for owner in range(world):
                 if owner != self.rank:
-                    start = owner * local
-                    real = max(0, min(start + local, tokens) - start)
-                    if real:
-                        combine_band(start, start + real, send_buf[owner, :real])
-                    if real < local:
-                        columns.zero_(send_buf[owner, real:])
+                    _combine_owner(combine_band, owner, send_buf[owner])
             session.launch(b)
             recv_self = session.recv_self_buf(b)
-            start = self.rank * local
-            real = max(0, min(start + local, tokens) - start)
-            if real:
-                combine_band(start, start + real, recv_self[:real])
-            if real < local:
-                columns.zero_(recv_self[real:])
+            _combine_owner(combine_band, self.rank, recv_self)
         if then is not None:
             then()
         return session.finish()

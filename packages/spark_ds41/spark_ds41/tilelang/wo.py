@@ -583,7 +583,7 @@ class TileLangWOProjection:
                 defer_slot is not None
                 and real == local
                 and local >= 512
-                and (local % 256) == 0
+                and (local % 16) == 0
             ):
                 qh = local // 2
                 self.sp_full_b_kernel(

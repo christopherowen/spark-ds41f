@@ -184,27 +184,7 @@ ENGRAM_CHECK_EARLY_IDS = False
 ENGRAM_TIMELINE = os.environ.get("SPARK_DS41F_ENGRAM_TIMELINE", "0") == "1"
 ENGRAM_TIMELINE_DIR = "/cache/spark-ds41f/engram-timeline"
 ENGRAM_PACKED_DIR = os.environ.get("SPARK_DS41F_ENGRAM_PACKED_DIR", "/cache/spark-ds41f/engram-264-v1")
-ENGRAM_ROW_CACHE_ROWS: int = int(
-    os.environ.get("SPARK_DS41F_ENGRAM_CACHE_ROWS", "262144")
-)
-# Per-layer Engram RAM cache overrides (L1 only has Layer 0 to hide NVMe latency;
-# L14 has L0..L13).
-ENGRAM_ROW_CACHE_ROWS_L1: int = int(
-    os.environ.get("SPARK_DS41F_ENGRAM_CACHE_ROWS_L1", str(ENGRAM_ROW_CACHE_ROWS))
-)
-ENGRAM_ROW_CACHE_ROWS_L14: int = int(
-    os.environ.get("SPARK_DS41F_ENGRAM_CACHE_ROWS_L14", str(ENGRAM_ROW_CACHE_ROWS))
-)
-
-
-def _engram_cache_rows_for_layer(layer_id: int, layer_index: int) -> int:
-    if layer_id == 1 or layer_index == 0:
-        return ENGRAM_ROW_CACHE_ROWS_L1
-    if layer_id == 14 or layer_index == 1:
-        return ENGRAM_ROW_CACHE_ROWS_L14
-    return ENGRAM_ROW_CACHE_ROWS
-
-
+ENGRAM_ROW_CACHE_ROWS: int = 262144
 _timeline_tables: list = []
 
 
@@ -817,17 +797,7 @@ class ParallelEngramEmbedding(nn.Module):
             delay_s=ENGRAM_READ_DELAY_S,
             check_early=ENGRAM_CHECK_EARLY_IDS,
             timeline=ENGRAM_TIMELINE,
-            cache_rows=_engram_cache_rows_for_layer(
-                self.caps.layer_id, self.layer_index
-            ),
-        )
-        logger.info(
-            "Engram row cache layer=%d tp=%d rank=%d cache_rows=%d (~%.1f MiB)",
-            self.caps.layer_id,
-            self.caps.tp_size,
-            self.caps.tp_rank,
-            rows.cache_rows,
-            rows.cache_rows * 273.0 / (1024.0 * 1024.0),
+            cache_rows=ENGRAM_ROW_CACHE_ROWS,
         )
         weight_path, weight_offset = next(
             (p, off) for p, off, s in self._disk_sources if not s
