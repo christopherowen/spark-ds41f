@@ -2238,19 +2238,38 @@ def download_pinned_artifacts(cluster: dict, nodes: dict) -> list[str]:
         if cluster.get("glp"):
             glp = cluster["glp"]
             g_probs = node_glp_problems(cluster, nodes, node)
-            has_glp_mismatch = any("has sha256" in p or "cannot read the GLP" in p for p in g_probs)
-            if g_probs and not has_glp_mismatch:
+            is_glp_missing = bool(g_probs) and all("GLP steering file is missing" in p for p in g_probs)
+            if not g_probs:
+                print(f"{node['name']}: GLP verified ({glp['file']}, sha256 {glp['sha256'][:12]}...)")
+            elif not is_glp_missing:
+                problems.extend(g_probs)
+            else:
                 err = _run_node_hf_download(
                     cluster, nodes, node,
                     ["hf", "download", glp["repo"], glp["file"], "--revision", glp["revision"]],
                     min_free_gib=1.0, label=f"GLP vector ({glp['file']})",
                 )
-                if err:
-                    problems.append(err)
                 g_probs = node_glp_problems(cluster, nodes, node)
-            problems.extend(g_probs)
-            if not g_probs:
-                print(f"{node['name']}: GLP verified ({glp['file']}, sha256 {glp['sha256'][:12]}...)")
+                still_missing = bool(g_probs) and all("GLP steering file is missing" in p for p in g_probs)
+                if not g_probs:
+                    if err:
+                        problems.append(Warn(err))
+                    else:
+                        print(f"{node['name']}: GLP verified ({glp['file']}, sha256 {glp['sha256'][:12]}...)")
+                elif still_missing:
+                    if err:
+                        problems.append(
+                            Warn(
+                                f"{err}; GLP steering is optional (the cluster still serves stock weights, "
+                                'or set "unset": ["glp"] in a site overlay)'
+                            )
+                        )
+                    else:
+                        problems.extend(Warn(p) for p in g_probs)
+                else:
+                    if err:
+                        problems.append(err)
+                    problems.extend(g_probs)
     return problems
 
 

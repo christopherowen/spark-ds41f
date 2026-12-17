@@ -1867,6 +1867,131 @@ class ArtifactDownloadTest(unittest.TestCase):
         )
         self.assertNotIn("spark-ds41f:candidate-82 hf download", captured_scripts[0])
 
+    def test_download_pinned_artifacts_warns_when_optional_glp_download_fails(self) -> None:
+        from unittest import mock
+
+        base_glp = spark.cluster_recipe.resolve(spark.read_json("releases/spark-ds41f-1209/cluster.json"), "tp3-triangle")
+        tp3_nodes = {
+            "ssh_user": "swank",
+            "nodes": [
+                {"name": "dgx1", "rank": 0, "head": True},
+                {"name": "dgx2", "rank": 1},
+                {"name": "dgx3", "rank": 2},
+            ],
+        }
+        model_ok: set[str] = set()
+
+        def fake_dl(_c, _n, node, _hf_args, *, min_free_gib, label):
+            if label.startswith("model"):
+                model_ok.add(node["name"])
+                return None
+            return f"{node['name']}: failed to download {label}: 403 Access denied. This repository requires approval"
+
+        with (
+            mock.patch.object(spark, "site_node_problems", return_value=[]),
+            mock.patch.object(
+                spark,
+                "node_model_problems",
+                side_effect=lambda _c, _n, node: [] if node["name"] in model_ok else [f"{node['name']}: missing model"],
+            ),
+            mock.patch.object(
+                spark,
+                "node_glp_problems",
+                side_effect=lambda _c, _n, node: [f"{node['name']}: GLP steering file is missing or unreadable: /glp"],
+            ),
+            mock.patch.object(spark, "_run_node_hf_download", side_effect=fake_dl),
+        ):
+            findings = spark.download_pinned_artifacts(base_glp, tp3_nodes)
+        self.assertEqual(model_ok, {"dgx1", "dgx2", "dgx3"})
+        errors, warnings = spark.split_findings(findings)
+        self.assertEqual(errors, [])
+        self.assertEqual(len(warnings), 3)
+        for warning in warnings:
+            self.assertIn("GLP steering is optional", warning)
+        self.assertEqual(spark.report_doctor(errors, warnings, live=False), 0)
+
+    def test_download_pinned_artifacts_errors_on_glp_sha256_mismatch(self) -> None:
+        from unittest import mock
+
+        base_glp = spark.cluster_recipe.resolve(spark.read_json("releases/spark-ds41f-1209/cluster.json"), "tp4-ring")
+        single_node = {"ssh_user": "swank", "nodes": [{"name": "dgx1", "rank": 0, "head": True}]}
+        downloaded: list[list[str]] = []
+
+        def fake_dl(_c, _n, _node, hf_args, *, min_free_gib, label):
+            downloaded.append(list(hf_args))
+            return None
+
+        with (
+            mock.patch.object(spark, "site_node_problems", return_value=[]),
+            mock.patch.object(spark, "node_model_problems", return_value=[]),
+            mock.patch.object(
+                spark,
+                "node_glp_problems",
+                return_value=["dgx1: /glp has sha256 deadbeef, expected 24e97d41"],
+            ),
+            mock.patch.object(spark, "_run_node_hf_download", side_effect=fake_dl),
+        ):
+            findings = spark.download_pinned_artifacts(base_glp, single_node)
+        self.assertEqual(downloaded, [])
+        errors, warnings = spark.split_findings(findings)
+        self.assertEqual(len(errors), 1)
+        self.assertEqual(warnings, [])
+        self.assertEqual(spark.report_doctor(errors, warnings, live=False), 1)
+
+    def test_download_pinned_artifacts_errors_on_glp_ssh_and_reader_failures(self) -> None:
+        from unittest import mock
+
+        base_glp = spark.cluster_recipe.resolve(spark.read_json("releases/spark-ds41f-1209/cluster.json"), "tp4-ring")
+        single_node = {"ssh_user": "swank", "nodes": [{"name": "dgx1", "rank": 0, "head": True}]}
+        for finding in (
+            "dgx1: cannot check the GLP steering file: ssh timeout",
+            "dgx1: img cannot read the GLP steering file /glp: bad header",
+        ):
+            downloaded: list[list[str]] = []
+            with (
+                mock.patch.object(spark, "site_node_problems", return_value=[]),
+                mock.patch.object(spark, "node_model_problems", return_value=[]),
+                mock.patch.object(spark, "node_glp_problems", return_value=[finding]),
+                mock.patch.object(
+                    spark,
+                    "_run_node_hf_download",
+                    side_effect=lambda *_a, **_kw: downloaded.append(["called"]) or None,
+                ),
+            ):
+                findings = spark.download_pinned_artifacts(base_glp, single_node)
+            self.assertEqual(downloaded, [])
+            errors, warnings = spark.split_findings(findings)
+            self.assertEqual(errors, [finding])
+            self.assertEqual(warnings, [])
+
+    def test_download_pinned_artifacts_errors_when_downloaded_glp_is_corrupt(self) -> None:
+        from unittest import mock
+
+        base_glp = spark.cluster_recipe.resolve(spark.read_json("releases/spark-ds41f-1209/cluster.json"), "tp4-ring")
+        single_node = {"ssh_user": "swank", "nodes": [{"name": "dgx1", "rank": 0, "head": True}]}
+        state = {"downloaded": False}
+
+        def fake_dl(_c, _n, _node, _hf_args, *, min_free_gib, label):
+            state["downloaded"] = True
+            return None
+
+        def fake_glp_probs(_c, _n, _node):
+            if not state["downloaded"]:
+                return ["dgx1: GLP steering file is missing or unreadable: /glp; run hf"]
+            return ["dgx1: GLP steering file /glp has sha256 deadbeef, not glp.sha256 24e97d41"]
+
+        with (
+            mock.patch.object(spark, "site_node_problems", return_value=[]),
+            mock.patch.object(spark, "node_model_problems", return_value=[]),
+            mock.patch.object(spark, "node_glp_problems", side_effect=fake_glp_probs),
+            mock.patch.object(spark, "_run_node_hf_download", side_effect=fake_dl),
+        ):
+            findings = spark.download_pinned_artifacts(base_glp, single_node)
+        errors, warnings = spark.split_findings(findings)
+        self.assertEqual(len(errors), 1)
+        self.assertIn("has sha256 deadbeef", errors[0])
+        self.assertEqual(warnings, [])
+
 
 if __name__ == "__main__":
     unittest.main()
