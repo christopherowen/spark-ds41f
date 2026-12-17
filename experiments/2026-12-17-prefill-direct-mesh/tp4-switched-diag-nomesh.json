@@ -1,0 +1,22 @@
+{
+  "notes": "Zero-SM DirectMesh (sparknet v0.9.3 L2-cached mmap+cudaHostRegister 512 MiB slab) for SP AllGather and B=4 column-banded W2 + unshared combine overlap via BandedExchange feeding banded mHC post_pre directly.",
+  "extends": {
+    "config": "config/cluster.json",
+    "shape": "tp4-switched"
+  },
+  "set": {
+    "upstreams_config": "experiments/2026-12-17-prefill-direct-mesh/upstreams.lock.json",
+    "environment": {
+      "SPARKNET_ROCE_DIRECT_MESH_MB": "512",
+      "SPARKNET_ROCE_ALLGATHER_MAX_BYTES": "4194304",
+      "SPARKNET_ROCE_MAX_COLLECTIVE_BYTES": "16777216"
+    },
+    "container": {
+      "image": "spark-ds41f:exp-prefill-direct-mesh-r8",
+      "expected_labels": {
+        "local.spark-ds41f.spark_ds41.tree": "9b9c46a32c99c4018fc123a38a115a31342bffa77f68278dd69940b61f4acd71",
+        "local.spark-ds41f.sparknet.tree": "6cafe6e6184b4f009799ffc692eb3958ae8b1c8a"
+      }
+    }
+  }
+}
