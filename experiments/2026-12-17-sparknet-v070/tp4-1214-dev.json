@@ -1,0 +1,12 @@
+{
+  "notes": "spark-ds41f:1214 (sparknet v0.6.0 + 2 patches) at tp4-ring with VLLM_SERVER_DEV_MODE=1 for apples-to-apples engine grid baseline (1214 has no recorded Sonar suite).",
+  "extends": {
+    "config": "config/cluster.json",
+    "shape": "tp4-ring"
+  },
+  "set": {
+    "environment": {
+      "VLLM_SERVER_DEV_MODE": "1"
+    }
+  }
+}
