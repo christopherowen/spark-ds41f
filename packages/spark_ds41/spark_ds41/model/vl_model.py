@@ -258,9 +258,63 @@ class DeepseekV41ForCausalLM(UpstreamDeepseekV41ForCausalLM):
         by CED's TileLang row copy, a span at a time. The mask is host data (the
         runner's pinned mask), so the slots are found without a device sync
         (torch's index_put of the flattened spans before)."""
+        lm = self.get_language_model()
+        text_only_step = (
+            (multimodal_embeddings is None or len(multimodal_embeddings) == 0)
+            and (
+                is_multimodal is None
+                or (not is_multimodal.is_cuda and not bool(is_multimodal.any()))
+            )
+        )
+
+        def _embed_text(text_ids: torch.Tensor) -> torch.Tensor:
+            if (
+                text_only_step
+                and text_ids.ndim == 1
+                and text_ids.is_cuda
+                and not torch.cuda.is_current_stream_capturing()
+            ):
+                inner = getattr(lm, "model", None)
+                embed_mod = getattr(inner, "embed_tokens", None)
+                sp_min = int(getattr(inner, "prefill_sp_min_rows", 0))
+                rows = int(text_ids.shape[0])
+                tp_size = int(getattr(embed_mod, "tp_size", 1))
+                if (
+                    embed_mod is not None
+                    and tp_size > 1
+                    and sp_min > 0
+                    and rows >= sp_min
+                    and getattr(inner, "start_layer", 0) == 0
+                    and callable(getattr(embed_mod, "forward_reduce_scatter", None))
+                ):
+                    from vllm.distributed import (
+                        get_pp_group,
+                        get_tensor_model_parallel_rank,
+                    )
+
+                    if get_pp_group().is_first_rank:
+                        # Text-only SP prefill immediately slices inputs_embeds
+                        # to this rank's local quarter: reduce-scatter directly
+                        # and skip the wasted full-sequence AllGather.
+                        padded = -(-rows // tp_size) * tp_size
+                        local = padded // tp_size
+                        local_emb = embed_mod.forward_reduce_scatter(text_ids, padded)
+                        buf = torch.empty(
+                            (rows, local_emb.shape[-1]),
+                            dtype=local_emb.dtype,
+                            device=local_emb.device,
+                        )
+                        rank = int(get_tensor_model_parallel_rank())
+                        start = rank * local
+                        real = max(0, min(local, rows - start))
+                        if real > 0:
+                            buf[start : start + real].copy_(local_emb[:real])
+                        return buf
+            return lm.embed_input_ids(text_ids)
+
         inputs_embeds = self._embed_text_input_ids(
             input_ids,
-            self.get_language_model().embed_input_ids,
+            _embed_text,
             is_multimodal=is_multimodal,
         )
         if multimodal_embeddings is None or len(multimodal_embeddings) == 0:
