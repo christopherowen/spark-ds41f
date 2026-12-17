@@ -1561,12 +1561,6 @@ class DeepseekV4MoE(nn.Module):
             float(self.swiglu_limit), full_inter, mxfp8_output=True
         )
         self._sp_local_shared_enabled = True
-        routed_experts = getattr(self.experts, "routed_experts", None)
-        if routed_experts is not None and hasattr(
-            routed_experts, "separate_shared_reduce"
-        ):
-            routed_experts.separate_shared_reduce = True
-            self.experts.moe_config.skip_final_all_reduce = True
         return True
 
     def gather_sp_shared_weights(self) -> None:
@@ -1661,6 +1655,18 @@ class DeepseekV4MoE(nn.Module):
         sf_dn_full = pack_scale_words(sf_dn_raw.view(torch.uint8))
         del all_sf_dn, sf_dn_raw
 
+        fused = (
+            self.experts._spark_fused_experts()
+            if hasattr(self.experts, "_spark_fused_experts")
+            else None
+        )
+        if fused is None or not hasattr(fused, "separate_shared_reduce"):
+            logger.warning(
+                "DeepSeek V4.1 SP local shared_experts could not bind separate_shared_reduce; disabling"
+            )
+            shared._sp_local_weights = None
+            return
+        fused.separate_shared_reduce = True
         shared._sp_local_weights = (w_gu_full, sf_gu_full, w_dn_full, sf_dn_full)
 
     def _forward_fused_moe(
@@ -1725,23 +1731,32 @@ class DeepseekV4MoE(nn.Module):
                 input_ids=input_ids,
                 reduce_scatter_rows=reduce_scatter_rows,
             ).to(hidden_states.dtype)
-        final_hidden_states = self.experts(
-            hidden_states=hidden_states,
-            router_logits=hidden_states,
-            input_ids=input_ids,
+        fused_experts = (
+            self.experts._spark_fused_experts()
+            if hasattr(self.experts, "_spark_fused_experts")
+            else None
         )
-        if getattr(self, "_sp_local_shared_enabled", False):
+        separate_reduce = bool(
+            fused_experts is not None
+            and getattr(fused_experts, "separate_shared_reduce", False)
+        )
+        if separate_reduce:
+            self.experts.moe_config.skip_final_all_reduce = True
+        try:
+            final_hidden_states = self.experts(
+                hidden_states=hidden_states,
+                router_logits=hidden_states,
+                input_ids=input_ids,
+            )
+        finally:
+            if separate_reduce:
+                self.experts.moe_config.skip_final_all_reduce = False
+        if separate_reduce:
             from vllm.distributed import tensor_model_parallel_all_reduce
             from spark_ds41.model import sp_prefill
 
-            routed_experts = getattr(self.experts, "routed_experts", None)
-            shared_out = (
-                getattr(routed_experts, "_last_shared_out", None)
-                if routed_experts is not None
-                else None
-            )
-            if routed_experts is not None:
-                routed_experts._last_shared_out = None
+            shared_out = getattr(fused_experts, "_last_shared_out", None)
+            fused_experts._last_shared_out = None
             routed = final_hidden_states.to(hidden_states.dtype)
             if self.tp_size > 1:
                 if shared_out is not None:

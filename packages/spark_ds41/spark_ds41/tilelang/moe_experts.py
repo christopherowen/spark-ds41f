@@ -773,17 +773,29 @@ class TileLangExperts(mk.FusedMoEExpertsModular):
                     lookahead_hidden=hidden_states,
                 )
         else:
-            combine = self._plan.run(
-                _provided_mxfp8(hidden_states),
-                topk_ids,
-                topk_weights,
-                weights,
-                None if self.defer_combine else output,
-                workspace,
-                None if self.separate_shared_reduce else shared,
-                skip_shared=self.separate_shared_reduce,
-            )
-        if self.separate_shared_reduce and not self.defer_combine:
+            separate = bool(getattr(self, "separate_shared_reduce", False))
+            if separate:
+                combine = self._plan.run(
+                    _provided_mxfp8(hidden_states),
+                    topk_ids,
+                    topk_weights,
+                    weights,
+                    None if self.defer_combine else output,
+                    workspace,
+                    None,
+                    skip_shared=True,
+                )
+            else:
+                combine = self._plan.run(
+                    _provided_mxfp8(hidden_states),
+                    topk_ids,
+                    topk_weights,
+                    weights,
+                    None if self.defer_combine else output,
+                    workspace,
+                    shared,
+                )
+        if getattr(self, "separate_shared_reduce", False) and not self.defer_combine:
             self._last_shared_out = shared() if callable(shared) else shared
         if self.defer_combine:
             self.deferred_combine = combine

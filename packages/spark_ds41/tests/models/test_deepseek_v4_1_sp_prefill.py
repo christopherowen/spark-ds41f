@@ -2265,7 +2265,7 @@ def test_sp_moe_inputs_overlaps_local_shared_and_provides_span():
     class _FakeShared(torch.nn.Module):
         has_sp_local_weights = True
 
-        def forward_sp_local(self, q, real_rows):
+        def forward_sp_local(self, q, real_rows, local_rows=None):
             events.append(f"local_shared:{real_rows}")
             assert q is x_q
             return local_out
@@ -2506,7 +2506,15 @@ def test_mhc_post_pre_rank_order_parts_with_addend_matches_decode():
     init_workspace_manager(device)
     torch.manual_seed(23)
     tokens, hidden, world = 64, 5120, 4
-    layer_mhc = mhc.TileLangMHC(hidden, 1e-6, 1e-6, 20)
+    layer_mhc = mhc.TileLangMHC(
+        SimpleNamespace(
+            hc_mult=mhc.MULT,
+            hidden_size=hidden,
+            rms_norm_eps=1e-6,
+            hc_eps=1e-6,
+            hc_sinkhorn_iters=20,
+        )
+    )
 
     packed = torch.randn((world, tokens, hidden), dtype=torch.bfloat16, device=device) * 0.2
     addend = torch.randn((tokens, hidden), dtype=torch.bfloat16, device=device) * 0.2
