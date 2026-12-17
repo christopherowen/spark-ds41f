@@ -806,11 +806,11 @@ def materialize(x):
     return x.sum() if isinstance(x, RankOrderParts) else x
 
 
-def unreduced_parts(x: torch.Tensor):
+def unreduced_parts(x: torch.Tensor, addend: torch.Tensor | None = None):
     """A packed ``(N, L, ...)`` result of an unreduced step as ``RankOrderParts``."""
     from spark_ds41.tilelang.collectives import RankOrderParts
 
-    return RankOrderParts(x)
+    return RankOrderParts(x, addend=addend)
 
 
 def project_reduce_scatter_current(

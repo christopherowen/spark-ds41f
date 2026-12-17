@@ -2690,6 +2690,7 @@ class MoeExpertsV41Plan:
         expert_to_slot=None,
         wait_w2=None,
         shared_span: tuple[int, int] | None = None,
+        skip_shared: bool = False,
     ):
         """``out[t] = sum_k w[t, k] * down_e(swiglu(gate_up_e(x[t]))) (+ shared[t])``.
 
@@ -2704,11 +2705,9 @@ class MoeExpertsV41Plan:
         With ``out`` None the combine is not launched: the result is
         ``combine(start, stop, rows_out)``, which writes the output's rows
         ``start:stop`` into ``rows_out`` (in the dtype ``out`` would have) with one
-        launch, the same bits however the rows are split. When ``shared_span``
-        ``(loc_start, loc_stop)`` is given, ``shared`` covers only those local rows
-        and peer slices outside ``shared_span`` skip reading ``shared``. It reads
-        ``workspace`` and ``shared`` (a callable one is still called here), which
-        must stay unchanged until its last call.
+        launch, the same bits however the rows are split. When ``skip_shared`` is
+        True, the combine skips adding ``shared`` and rounds routed outputs straight
+        to BF16 so routed and shared partials reduce symmetrically.
         """
         dispatch, layout, y = self.run_routed(
             x,
@@ -2719,6 +2718,24 @@ class MoeExpertsV41Plan:
             expert_to_slot=expert_to_slot,
             wait_w2=wait_w2,
         )
+        if skip_shared:
+            if out is not None:
+                return dispatch.combine(
+                    y, layout, out, shared=None, allow_unshared_fold=True
+                )
+
+            def combine(start, stop, rows_out):
+                dispatch.combine(
+                    y,
+                    layout,
+                    rows_out,
+                    shared=None,
+                    start=start,
+                    stop=stop,
+                    allow_unshared_fold=True,
+                )
+
+            return combine
         if callable(shared):
             shared = shared()
         if out is not None:

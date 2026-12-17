@@ -165,14 +165,20 @@ def sp_moe_inputs(
         # runs on _side_stream while local shared_experts runs on the compute stream.
         (weights, ids), wait_routes = sp_rows.gather_many_async(weights, ids)
         if use_local_shared:
-            local_shared = shared_mod.forward_sp_local(x_q, sp_rows.real_rows)
+            local_shared = shared_mod.forward_sp_local(
+                x_q, sp_rows.real_rows, sp_rows.local_rows
+            )
         wait_xq()
     else:
         weights, ids = route_local(x, sp_rows, input_ids=input_ids)
         gathered_q, weights, ids = sp_rows.gather_mxfp8(x_q, weights, ids)
         wait_routes = None
         if use_local_shared:
-            local_shared = shared_mod.forward_sp_local(x_q, sp_rows.real_rows)
+            local_shared = shared_mod.forward_sp_local(
+                x_q, sp_rows.real_rows, sp_rows.local_rows
+            )
+    if use_local_shared and local_shared is not None:
+        shared_mod._pending_sp_addend = local_shared
     shared_ctx = (
         moe_mod.provide_local_sp_shared(
             shared_mod,
@@ -183,12 +189,17 @@ def sp_moe_inputs(
         if use_local_shared and local_shared is not None
         else contextlib.nullcontext()
     )
-    with (
-        provide_mxfp8(gathered_q),
-        provide_routes(gathered_q.rows, weights, ids, wait=wait_routes),
-        shared_ctx,
-    ):
-        yield gathered_q.rows
+    try:
+        with (
+            provide_mxfp8(gathered_q),
+            provide_routes(gathered_q.rows, weights, ids, wait=wait_routes),
+            shared_ctx,
+        ):
+            yield gathered_q.rows
+    except BaseException:
+        if use_local_shared and shared_mod is not None:
+            shared_mod._pending_sp_addend = None
+        raise
 
 
 

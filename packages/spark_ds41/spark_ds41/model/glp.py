@@ -432,11 +432,14 @@ class GLPSteering(nn.Module):
         is ``hc_fold_pre_engram``."""
         if not self.mean_streams or layer not in self.layers or rows is None:
             return
-        parts = (
-            hidden_states.packed
-            if isinstance(hidden_states, RankOrderParts)
-            else hidden_states.unsqueeze(0)
-        )
+        if isinstance(hidden_states, RankOrderParts):
+            parts = (
+                hidden_states.sum().unsqueeze(0)
+                if hidden_states.addend is not None
+                else hidden_states.packed
+            )
+        else:
+            parts = hidden_states.unsqueeze(0)
         tokens = rows.shape[0]
         if (
             parts.dtype != torch.bfloat16
@@ -474,11 +477,14 @@ class GLPSteering(nn.Module):
         """
         if layer not in self.layers:
             return
-        parts = (
-            hidden_states.packed
-            if isinstance(hidden_states, RankOrderParts)
-            else hidden_states.unsqueeze(0)
-        )
+        if isinstance(hidden_states, RankOrderParts):
+            parts = (
+                hidden_states.sum().unsqueeze(0)
+                if hidden_states.addend is not None
+                else hidden_states.packed
+            )
+        else:
+            parts = hidden_states.unsqueeze(0)
         tokens = residual.shape[0]
         if (
             residual.dtype != torch.bfloat16

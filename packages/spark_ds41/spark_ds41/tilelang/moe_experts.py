@@ -228,6 +228,8 @@ class TileLangExperts(mk.FusedMoEExpertsModular):
     # output's rows ``start:stop`` into ``out`` (the exchange's blocks).
     defer_combine: bool = False
     deferred_combine: Callable[[int, int, torch.Tensor], None] | None = None
+    separate_shared_reduce: bool = False
+    _last_shared_out: torch.Tensor | None = None
     _is_zero_shard: bool = False
     _slot_cache = None
     _next_lookahead = None
@@ -778,8 +780,11 @@ class TileLangExperts(mk.FusedMoEExpertsModular):
                 weights,
                 None if self.defer_combine else output,
                 workspace,
-                shared,
+                None if self.separate_shared_reduce else shared,
+                skip_shared=self.separate_shared_reduce,
             )
+        if self.separate_shared_reduce and not self.defer_combine:
+            self._last_shared_out = shared() if callable(shared) else shared
         if self.defer_combine:
             self.deferred_combine = combine
 

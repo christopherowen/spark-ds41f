@@ -681,6 +681,7 @@ class RankOrderParts:
     rank-order reduce-scatter's result, the same bits."""
 
     packed: torch.Tensor
+    addend: torch.Tensor | None = None
 
     @property
     def world(self) -> int:
@@ -699,7 +700,13 @@ class RankOrderParts:
         return self.packed.dtype
 
     def sum(self, out: torch.Tensor | None = None) -> torch.Tensor:
-        return rank_order_sum(list(self.packed.unbind(0)), out)
+        reduced = rank_order_sum(list(self.packed.unbind(0)), out)
+        if self.addend is not None:
+            reduced = reduced + self.addend
+            if out is not None and out.data_ptr() != reduced.data_ptr():
+                out.copy_(reduced)
+                return out
+        return reduced
 
 
 def reduce_scatter_rank_order(

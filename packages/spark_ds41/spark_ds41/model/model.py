@@ -532,8 +532,15 @@ class DeepseekV4DecoderLayer(nn.Module):
                     reduce_scatter_rows=sp_rows.padded_rows,
                 )
             del rows
+            from . import moe as moe_mod
+
+            addend = moe_mod.take_local_sp_shared(
+                getattr(self.ffn, "shared_experts", None)
+            )
             if sp_rows.unreduced and x.ndim == 3:
-                x = sp_prefill.unreduced_parts(x)
+                x = sp_prefill.unreduced_parts(x, addend=addend)
+            elif addend is not None:
+                x = x + addend
         return x, residual, post_mix, res_mix, ffn_pre
 
 

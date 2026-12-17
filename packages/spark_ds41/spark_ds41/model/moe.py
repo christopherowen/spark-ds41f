@@ -136,6 +136,16 @@ def provided_local_sp_shared_span(tensor: torch.Tensor) -> tuple[int, int] | Non
     return None
 
 
+def take_local_sp_shared(module: nn.Module | None) -> torch.Tensor | None:
+    """Consume the pending local SP shared-expert addend staged for ``module``."""
+    if module is None:
+        return None
+    addend = getattr(module, "_pending_sp_addend", None)
+    if addend is not None:
+        module._pending_sp_addend = None
+    return addend
+
+
 @functools.cache
 def _sp_shared_gu_kernel(n: int, k: int):
     from spark_ds41.tilelang.gemm import mxfp8_gemm
@@ -152,7 +162,7 @@ def _sp_shared_gu_kernel(n: int, k: int):
 
 
 @functools.cache
-def _sp_shared_dn_kernel(n: int, k: int):
+def _sp_shared_dn_kernel(n: int, k: int, tp_size: int):
     from spark_ds41.tilelang.gemm import mxfp8_gemm
 
     return mxfp8_gemm(
@@ -160,9 +170,11 @@ def _sp_shared_dn_kernel(n: int, k: int):
         k,
         block_M=128,
         block_N=128,
-        block_K=128,
+        block_K=64,
         num_stages=2,
         swizzle_panel=0,
+        shards=tp_size,
+        round_shards=True,
     )
 
 
@@ -219,11 +231,12 @@ class DeepseekV4MLP(nn.Module):
             self.act_fn = SiluAndMulWithClamp(swiglu_limit)
         else:
             self.act_fn = SiluAndMul()
-        self._sp_local_spec: tuple[int, int, float, int] | None = None
+        self._sp_local_spec: tuple[int, int, float, int, int] | None = None
         self._sp_local_weights: tuple[
             torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor
         ] | None = None
         self._sp_local_act: nn.Module | None = None
+        self._pending_sp_addend: torch.Tensor | None = None
 
     @property
     def has_sp_local_weights(self) -> bool:
@@ -239,7 +252,7 @@ class DeepseekV4MLP(nn.Module):
         )
         from spark_ds41.tilelang.gemm import mxfp8_gemm
 
-        hidden, full_inter, limit, topk = self._sp_local_spec
+        hidden, full_inter, limit, topk, tp_size = self._sp_local_spec
 
         def calls() -> list[prepare.TileLangCall]:
             return [
@@ -259,9 +272,11 @@ class DeepseekV4MLP(nn.Module):
                     full_inter,
                     block_M=128,
                     block_N=128,
-                    block_K=128,
+                    block_K=64,
                     num_stages=2,
                     swizzle_panel=0,
+                    shards=tp_size,
+                    round_shards=True,
                 ),
                 prepare.call(swiglu_clamp_cast_kernel, full_inter, limit),
                 prepare.call(
@@ -276,22 +291,34 @@ class DeepseekV4MLP(nn.Module):
 
         def bind() -> None:
             _sp_shared_gu_kernel(2 * full_inter, hidden)
-            _sp_shared_dn_kernel(hidden, full_inter)
+            _sp_shared_dn_kernel(hidden, full_inter, tp_size)
             _cast_kernel(full_inter, limit)
             tl_moe._bf16_unshared_combine(hidden, topk, False)
 
         prepare.declare(calls, bind=bind)
 
-    def forward_sp_local(self, x_q, real_rows: int) -> torch.Tensor:
+    def forward_sp_local(
+        self, x_q, real_rows: int, local_rows: int | None = None
+    ) -> torch.Tensor:
         """Project this rank's ``real_rows`` local MXFP8 rows through the replicated
-        full-width shared expert so it overlaps the TP all-gather of ``x_q``."""
+        full-width shared expert so it overlaps the TP all-gather of ``x_q``, using
+        rank-sharded BF16 reduction to match TP-sharded decode bit-for-bit."""
         assert self._sp_local_spec is not None and self._sp_local_weights is not None
         assert self._sp_local_act is not None
-        hidden, full_inter, _, _ = self._sp_local_spec
+        hidden, full_inter, _, _, tp_size = self._sp_local_spec
+        out_rows = real_rows if local_rows is None else local_rows
         if real_rows == 0:
-            return torch.empty(
-                (0, hidden), dtype=x_q.rows.dtype, device=x_q.rows.device
+            if out_rows == 0:
+                return torch.empty(
+                    (0, hidden), dtype=x_q.rows.dtype, device=x_q.rows.device
+                )
+            from spark_ds41.tilelang import columns
+
+            out = torch.empty(
+                (out_rows, hidden), dtype=x_q.rows.dtype, device=x_q.rows.device
             )
+            columns.zero_(out)
+            return out
         w_gu, sf_gu, w_dn, sf_dn = self._sp_local_weights
         gate_up = torch.empty(
             (real_rows, 2 * full_inter), dtype=x_q.rows.dtype, device=x_q.rows.device
@@ -306,15 +333,19 @@ class DeepseekV4MLP(nn.Module):
         act_q = self._sp_local_act.forward_mxfp8(gate_up)
         del gate_up
         out = torch.empty(
-            (real_rows, hidden), dtype=x_q.rows.dtype, device=x_q.rows.device
+            (out_rows, hidden), dtype=x_q.rows.dtype, device=x_q.rows.device
         )
-        _sp_shared_dn_kernel(hidden, full_inter)(
+        _sp_shared_dn_kernel(hidden, full_inter, tp_size)(
             act_q.values[:real_rows],
             w_dn,
             act_q.scales[:real_rows].view(torch.uint32),
             sf_dn,
-            out,
+            out[:real_rows],
         )
+        if out_rows > real_rows:
+            from spark_ds41.tilelang import columns
+
+            columns.zero_(out[real_rows:])
         return out
 
     def forward(self, x):
@@ -1493,7 +1524,11 @@ class DeepseekV4MoE(nn.Module):
         if padded <= 0 or real != padded:
             return False
         full_inter = padded * self.tp_size * self.n_shared_experts
-        if full_inter % 128 != 0 or self.hidden_size % 128 != 0:
+        if (
+            full_inter % 128 != 0
+            or (full_inter // 64) % self.tp_size != 0
+            or self.hidden_size % 128 != 0
+        ):
             return False
         from spark_ds41.tilelang.linear import TileLangFP8LinearMethod
 
@@ -1520,10 +1555,18 @@ class DeepseekV4MoE(nn.Module):
             full_inter,
             float(self.swiglu_limit),
             self.n_activated_experts,
+            self.tp_size,
         )
         shared._sp_local_act = SiluAndMulClampFP32(
             float(self.swiglu_limit), full_inter, mxfp8_output=True
         )
+        self._sp_local_shared_enabled = True
+        routed_experts = getattr(self.experts, "routed_experts", None)
+        if routed_experts is not None and hasattr(
+            routed_experts, "separate_shared_reduce"
+        ):
+            routed_experts.separate_shared_reduce = True
+            self.experts.moe_config.skip_final_all_reduce = True
         return True
 
     def gather_sp_shared_weights(self) -> None:
@@ -1545,7 +1588,7 @@ class DeepseekV4MoE(nn.Module):
         gu, dn = shared.gate_up_proj, shared.down_proj
         if gu.weight.is_meta or dn.weight.is_meta:
             return
-        hidden, full_inter, _, _ = shared._sp_local_spec
+        hidden, full_inter, _, _, _ = shared._sp_local_spec
         local_inter = full_inter // self.tp_size
 
         w_gu = (
@@ -1687,6 +1730,36 @@ class DeepseekV4MoE(nn.Module):
             router_logits=hidden_states,
             input_ids=input_ids,
         )
+        if getattr(self, "_sp_local_shared_enabled", False):
+            from vllm.distributed import tensor_model_parallel_all_reduce
+            from spark_ds41.model import sp_prefill
+
+            routed_experts = getattr(self.experts, "routed_experts", None)
+            shared_out = (
+                getattr(routed_experts, "_last_shared_out", None)
+                if routed_experts is not None
+                else None
+            )
+            if routed_experts is not None:
+                routed_experts._last_shared_out = None
+            routed = final_hidden_states.to(hidden_states.dtype)
+            if self.tp_size > 1:
+                if shared_out is not None:
+                    shared_bf16 = shared_out.to(hidden_states.dtype)
+                    cap = sp_prefill._prefill_sp_capacity_bytes()
+                    if cap == 0 or 2 * routed.numel() * routed.element_size() <= cap:
+                        reduced = tensor_model_parallel_all_reduce(
+                            torch.stack((routed, shared_bf16), dim=0)
+                        )
+                        final_hidden_states = reduced[0] + reduced[1]
+                    else:
+                        final_hidden_states = tensor_model_parallel_all_reduce(
+                            routed
+                        ) + tensor_model_parallel_all_reduce(shared_bf16)
+                else:
+                    final_hidden_states = tensor_model_parallel_all_reduce(routed)
+            elif shared_out is not None:
+                final_hidden_states = routed + shared_out.to(hidden_states.dtype)
 
         return final_hidden_states.to(hidden_states.dtype).view(org_shape)
 
