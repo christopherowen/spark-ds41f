@@ -387,6 +387,14 @@ class DeepseekV4DecoderLayer(nn.Module):
         if residual is None:
             residual = x
         if apply_engram:
+            if previous_output is not None and sp_rows is not None:
+                from spark_ds41.tilelang.collectives import RankOrderParts
+
+                if (
+                    isinstance(previous_output, RankOrderParts)
+                    and previous_output.packed.ndim == 4
+                ):
+                    previous_output = previous_output.sum()
             fuse_engram_post = (
                 previous_output is not None
                 and residual.ndim == 3
@@ -537,7 +545,7 @@ class DeepseekV4DecoderLayer(nn.Module):
             addend = moe_mod.take_local_sp_shared(
                 getattr(self.ffn, "shared_experts", None)
             )
-            if sp_rows.unreduced and x.ndim == 3:
+            if sp_rows.unreduced and x.ndim in (3, 4):
                 x = sp_prefill.unreduced_parts(x, addend=addend)
             elif addend is not None:
                 x = x + addend

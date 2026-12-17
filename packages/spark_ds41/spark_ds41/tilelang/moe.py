@@ -970,6 +970,7 @@ def _grouped_fp8_fp4_gemm(
     fuse_swiglu: bool = False,
     swiglu_limit: float | None = None,
     route_output: bool = False,
+    n_bands: int = 1,
 ):
     """``C[r] = (A[row(r)] * SFA) @ (B[e] * SFB[e])^T``, ``e`` the expert of row ``r``.
 
@@ -1019,6 +1020,10 @@ def _grouped_fp8_fp4_gemm(
     assert N % block_N == 0, "N must be a multiple of block_N"
     assert threads >= 32 and threads % 32 == 0
     assert not route_output or (not gather and not fuse_swiglu)
+    assert n_bands >= 1 and (N // block_N) % n_bands == 0
+    assert n_bands == 1 or (
+        not fuse_swiglu and not gather and coded_scales and narrow_codes
+    )
     if fuse_swiglu:
         assert gather and trigger_after_loop and block_N == 128
         assert coded_scales and narrow_codes
@@ -1039,6 +1044,8 @@ def _grouped_fp8_fp4_gemm(
     stages = num_stages
     assert stages >= 2
     n_blocks = N // block_N
+    band_blocks = n_blocks // n_bands
+    band_N = N // n_bands
     code_rows = (
         T.dynamic("code_rows") if narrow_codes else num_experts * n_blocks * k_blocks
     )
@@ -1376,8 +1383,10 @@ def _grouped_fp8_fp4_gemm(
         Narrow=None,
         C_sf=None,
         Weights=None,
+        band_idx=0,
     ):
-        with T.Kernel(T.ceildiv(N, block_N), tiles, threads=threads) as (bx, t):
+        with T.Kernel(band_blocks, tiles, threads=threads) as (bx_local, t):
+            bx = bx_local + band_idx * band_blocks if n_bands > 1 else bx_local
             if fuse_swiglu:
                 T.import_source(_FUSED_SWIGLU_EPILOGUE_HEADER)
             if swizzle_panel > 0:
@@ -1596,7 +1605,7 @@ def _grouped_fp8_fp4_gemm(
                                 if route_output
                                 else t * block_M + i
                             )
-                            C[dest, bx * block_N + j] = C_local[i, j]
+                            C[dest, bx_local * block_N + j] = C_local[i, j]
 
 
     output_rows = T.dynamic("output_rows") if route_output else tiles * block_M
@@ -1678,6 +1687,69 @@ def _grouped_fp8_fp4_gemm(
                 Narrow,
                 C_sf,
                 Weights,
+            )
+
+    elif n_bands > 1 and tail:
+
+        @T.prim_func
+        def moe_grouped_fp8_fp4_gemm(
+            A: T.Tensor((a_rows, K), T.float8_e4m3fn),
+            SFA: T.Tensor((a_rows, sf_words), T.uint32),
+            B: T.Tensor(b_shape, T.float4_e2m1fn),
+            BT: T.Tensor(bt_shape, T.uint8),
+            SFB: sfb_spec,
+            SFB8: sfb8_spec,
+            Narrow: narrow_spec,
+            SFBase: base_spec,
+            Order: T.Tensor((tiles * block_M,), T.int32),
+            TileExpert: T.Tensor((tiles,), T.int32),
+            C: T.Tensor((output_rows, band_N), out_dtype),
+            band_idx: T.int32,
+        ):
+            body(
+                A,
+                SFA,
+                B,
+                BT,
+                SFB,
+                SFBase,
+                Order,
+                TileExpert,
+                C,
+                SFB8,
+                Narrow,
+                band_idx=band_idx,
+            )
+
+    elif n_bands > 1:
+
+        @T.prim_func
+        def moe_grouped_fp8_fp4_gemm(
+            A: T.Tensor((a_rows, K), T.float8_e4m3fn),
+            SFA: T.Tensor((a_rows, sf_words), T.uint32),
+            B: T.Tensor(b_shape, T.float4_e2m1fn),
+            SFB: sfb_spec,
+            SFB8: sfb8_spec,
+            Narrow: narrow_spec,
+            SFBase: base_spec,
+            Order: T.Tensor((tiles * block_M,), T.int32),
+            TileExpert: T.Tensor((tiles,), T.int32),
+            C: T.Tensor((output_rows, band_N), out_dtype),
+            band_idx: T.int32,
+        ):
+            body(
+                A,
+                SFA,
+                B,
+                None,
+                SFB,
+                SFBase,
+                Order,
+                TileExpert,
+                C,
+                SFB8,
+                Narrow,
+                band_idx=band_idx,
             )
 
     elif tail and coded_scales and narrow_codes:
@@ -1797,6 +1869,7 @@ def grouped_fp8_fp4_gemm(
     fuse_swiglu: bool = False,
     swiglu_limit: float | None = None,
     route_output: bool = False,
+    n_bands: int = 1,
 ):
     """Compatibility wrapper over ``_grouped_fp8_fp4_gemm`` whose expert count is
     dynamic at runtime, so layers with distinct offload slot budgets share one
@@ -1861,6 +1934,8 @@ def tile_expert_weights(b_packed, block_N, *, interleave_gate_up: bool = False):
     if interleave_gate_up and block_N % 2 == 0 and N % block_N == 0:
         slab = block_N // 2
         n_blocks = N // block_N
+    band_blocks = n_blocks // n_bands
+    band_N = N // n_bands
         b = b_packed.view(E, 2, n_blocks, slab, half_k)
         full = b[..., : k_full * FP4_TMA_K // 2]
         if slab_bytes % 8 == 0 and full.is_contiguous():
@@ -2435,6 +2510,25 @@ class MoeExpertsV41Plan:
             return rows >= self.late_trigger_rows
         return True
 
+    def _has_banded_down(self, bands: int = 4) -> bool:
+        return (
+            bands >= 2
+            and self.narrow_codes
+            and not self.slot_map
+            and self.hidden % (bands * self.block_N) == 0
+            and (self._has_prefill_tiles() or bool(self.tall_dispatch))
+        )
+
+    def can_run_banded(self, rows: int, bands: int = 4) -> bool:
+        if not self._has_banded_down(bands):
+            return False
+        height = self.tile_height(rows)
+        if height == TALL_BLOCK_M and self.tall_dispatch:
+            return hasattr(self, "tall_down_banded")
+        if height == self.prefill_block_M and self._has_prefill_tiles():
+            return hasattr(self, "prefill_down_banded")
+        return False
+
     def _dispatches(self) -> tuple[MoeDispatchV41Plan, ...]:
         out = list(self.decode_dispatch.values())
         if self._has_mid_tiles():
@@ -2525,6 +2619,25 @@ class MoeExpertsV41Plan:
                 kernels[f"tall_{name}"] = prepare.call(
                     fn, *args[:-1], TALL_BLOCK_M, **tall_opts
                 )
+        if self._has_banded_down(4):
+            if self._has_prefill_tiles():
+                fn, args, opts = kernels["prefill_down"]
+                kernels["prefill_down_banded"] = prepare.call(
+                    fn, *args, **{**opts, "n_bands": 4}
+                )
+            if self.tall_dispatch:
+                fn, args, opts = kernels["tall_down"]
+                kernels["tall_down_banded"] = prepare.call(
+                    fn, *args, **{**opts, "n_bands": 4}
+                )
+            kernels["banded_combine"] = prepare.call(
+                moe_combine_v41,
+                hidden // 4,
+                topk,
+                False,
+                False,
+                out_dtype=T.bfloat16,
+            )
         return kernels
 
     def tile_height(self, rows: int) -> int:
@@ -2847,6 +2960,101 @@ class MoeExpertsV41Plan:
             wait_w2()
         down_kernel(hq, h_words, *_present(down), order, tile_expert, y)
         return dispatch, layout, y
+
+    def run_banded(
+        self,
+        x: MXFP8Rows,
+        topk_ids,
+        topk_weights,
+        weights,
+        workspace=None,
+        *,
+        bands: int = 4,
+        expert_to_slot=None,
+        wait_w2=None,
+    ):
+        """Run dispatch and gate_up/swiglu once, then return ``run_band(band_idx)``
+        which runs W2 for column band ``band_idx`` (width ``hidden // bands``) and
+        returns ``combine_band(start, stop, rows_out)`` writing unshared BF16."""
+        assert bands == 4 and self.can_run_banded(int(topk_ids.shape[0]), bands)
+        rows = topk_ids.shape[0]
+        dispatch = self._dispatch_for(rows, topk_ids.dtype)
+        height = self.tile_height(rows)
+        gate_up_kernel, swiglu_kernel, _ = self._kernels_for(rows)
+        down_banded = (
+            self.tall_down_banded
+            if height == TALL_BLOCK_M and self.tall_dispatch
+            else self.prefill_down_banded
+        )
+        combine_kernel = self.banded_combine
+        specs = self.workspace_specs(rows, topk_ids.dtype)
+        if workspace is None:
+            workspace = torch.empty(
+                workspace_bytes(specs), dtype=torch.uint8, device=x.values.device
+            )
+        buffers = carve(workspace, specs)
+        count = len(dispatch.workspace_specs(rows))
+        gate_up, down = weights
+        layout = (
+            dispatch.dispatch(
+                topk_ids, topk_weights, buffers[:count], expert_to_slot=expert_to_slot
+            )
+            if self.slot_map
+            else dispatch.dispatch(topk_ids, topk_weights, buffers[:count])
+        )
+        order, tile_expert = layout["order"], layout["tile_expert"]
+        x_words = x.scales.view(torch.uint32)
+        if swiglu_kernel is None:
+            hq, h_sf, y = buffers[count:]
+            h_words = h_sf.view(torch.uint32)
+            gate_up_kernel(
+                x.values,
+                x_words,
+                *_present(gate_up),
+                order,
+                tile_expert,
+                layout["layout_weights"],
+                hq,
+                h_sf,
+            )
+        else:
+            hq, h_sf, hy = buffers[count:]
+            layout_rows = hy.shape[0]
+            flat_hy = hy.view(-1)
+            h = flat_hy[: layout_rows * (2 * self.intermediate)].view(
+                layout_rows, 2 * self.intermediate
+            )
+            y = flat_hy[: layout_rows * self.hidden].view(layout_rows, self.hidden)
+            h_words = h_sf.view(torch.uint32)
+            gate_up_kernel(x.values, x_words, *_present(gate_up), order, tile_expert, h)
+            swiglu_kernel(h, hq, h_sf, order, layout["layout_weights"], tile_expert)
+        if wait_w2 is not None:
+            wait_w2()
+        band_h = self.hidden // bands
+        y_band = y.view(-1)[: y.shape[0] * band_h].view(y.shape[0], band_h)
+        down_args = _present(down)
+        route_pos = layout["route_pos"]
+        weights_view = layout["layout_weights"][: rows * self.topk].view(
+            rows, self.topk
+        )
+
+        def run_band(band_idx: int):
+            down_banded(
+                hq, h_words, *down_args, order, tile_expert, y_band, int(band_idx)
+            )
+
+            def combine_band(start: int, stop: int, rows_out: torch.Tensor) -> None:
+                combine_kernel(
+                    y_band,
+                    route_pos[start:stop],
+                    weights_view[start:stop],
+                    y_band,
+                    rows_out,
+                )
+
+            return combine_band
+
+        return run_band
 
 
 def _present(weights):

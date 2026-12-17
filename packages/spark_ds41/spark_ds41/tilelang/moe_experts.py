@@ -773,17 +773,58 @@ class TileLangExperts(mk.FusedMoEExpertsModular):
                     lookahead_hidden=hidden_states,
                 )
         else:
-            combine = self._plan.run(
-                _provided_mxfp8(hidden_states),
-                topk_ids,
-                topk_weights,
-                weights,
-                None if self.defer_combine else output,
-                workspace,
-                None if self.separate_shared_reduce else shared,
-                skip_shared=self.separate_shared_reduce,
-            )
-        if self.separate_shared_reduce and not self.defer_combine:
+            separate = bool(getattr(self, "separate_shared_reduce", False))
+            use_banded = False
+            if self.defer_combine and separate:
+                from spark_ds41.model import sp_prefill
+
+                rows = int(topk_ids.shape[0])
+                hidden = int(output.shape[-1])
+                use_banded = sp_prefill.can_project_exchange_banded_current(
+                    4, hidden, output.dtype
+                ) and bool(
+                    getattr(self._plan, "can_run_banded", lambda *_: False)(rows, 4)
+                )
+            if use_banded:
+                run_band = self._plan.run_banded(
+                    _provided_mxfp8(hidden_states),
+                    topk_ids,
+                    topk_weights,
+                    weights,
+                    workspace,
+                    bands=4,
+                )
+
+                def _banded_combine(start, stop, rows_out):
+                    raise RuntimeError(
+                        "banded deferred combine must run through project_exchange_banded"
+                    )
+
+                _banded_combine._sp_banded_run = run_band
+                _banded_combine._sp_banded_count = 4
+                combine = _banded_combine
+            elif separate:
+                combine = self._plan.run(
+                    _provided_mxfp8(hidden_states),
+                    topk_ids,
+                    topk_weights,
+                    weights,
+                    None if self.defer_combine else output,
+                    workspace,
+                    None,
+                    skip_shared=True,
+                )
+            else:
+                combine = self._plan.run(
+                    _provided_mxfp8(hidden_states),
+                    topk_ids,
+                    topk_weights,
+                    weights,
+                    None if self.defer_combine else output,
+                    workspace,
+                    shared,
+                )
+        if getattr(self, "separate_shared_reduce", False) and not self.defer_combine:
             self._last_shared_out = shared() if callable(shared) else shared
         if self.defer_combine:
             self.deferred_combine = combine

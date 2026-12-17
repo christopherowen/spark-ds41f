@@ -436,6 +436,7 @@ class GLPSteering(nn.Module):
             parts = (
                 hidden_states.sum().unsqueeze(0)
                 if hidden_states.addend is not None
+                or hidden_states.packed.ndim != 3
                 else hidden_states.packed
             )
         else:
@@ -481,6 +482,7 @@ class GLPSteering(nn.Module):
             parts = (
                 hidden_states.sum().unsqueeze(0)
                 if hidden_states.addend is not None
+                or hidden_states.packed.ndim != 3
                 else hidden_states.packed
             )
         else:

@@ -92,6 +92,7 @@ def project_streams(
     world: int = 1,
     with_aux: bool = False,
     with_addend: bool = False,
+    bands: int = 1,
 ):
     """The streams' projection partials and their collapse, for one hidden block.
 
@@ -123,7 +124,12 @@ def project_streams(
     assert 1 <= world <= MAX_RANK_ORDER_WORLD and (world == 1 or mode == "post_pre")
     assert not with_aux or mode == "post_pre"
     assert not with_addend or mode == "post_pre"
+    assert bands >= 1 and (bands == 1 or (mode == "post_pre" and world > 1))
     splits = hidden_size // block_H
+    assert splits % bands == 0
+    band_splits = splits // bands
+    band_H = hidden_size // bands
+    x_shape = (bands, world, M, band_H) if bands > 1 else (world, M, H)
     streams = 1 if mode == "broadcast" else MULT
     K = streams * hidden_size
     N = 32  # the 24 mixes, padded
@@ -200,9 +206,16 @@ def project_streams(
                 xv[v] = X[0, src, h0 + c0 + v]
         if world > 1:
             # The first part as is (signed zeros survive), then the others.
-            for r in T.unroll(world):
-                for v in T.vectorized(COLS):
-                    xp[r * COLS + v] = X[r, src, h0 + c0 + v]
+            if bands > 1:
+                band = sp // band_splits
+                bh0 = (sp % band_splits) * block_H
+                for r in T.unroll(world):
+                    for v in T.vectorized(COLS):
+                        xp[r * COLS + v] = X[band, r, src, bh0 + c0 + v]
+            else:
+                for r in T.unroll(world):
+                    for v in T.vectorized(COLS):
+                        xp[r * COLS + v] = X[r, src, h0 + c0 + v]
             for r in T.unroll(world):
                 for v in T.unroll(COLS):
                     if r == 0:
@@ -316,7 +329,7 @@ def project_streams(
 
         @T.prim_func
         def mhc_project_streams(
-            X: T.Tensor((world, M, H), T.bfloat16),
+            X: T.Tensor(x_shape, T.bfloat16),
             R: T.Tensor((M, MULT * H), T.bfloat16),
             post: T.Tensor((M, MULT), T.float32),
             comb: T.Tensor((M, MULT, MULT), T.float32),
@@ -339,7 +352,7 @@ def project_streams(
 
         @T.prim_func
         def mhc_project_streams(
-            X: T.Tensor((world, M, H), T.bfloat16),
+            X: T.Tensor(x_shape, T.bfloat16),
             R: T.Tensor((M, MULT * H), T.bfloat16),
             post: T.Tensor((M, MULT), T.float32),
             comb: T.Tensor((M, MULT, MULT), T.float32),
@@ -363,7 +376,7 @@ def project_streams(
 
         @T.prim_func
         def mhc_project_streams(
-            X: T.Tensor((world, M, H), T.bfloat16),
+            X: T.Tensor(x_shape, T.bfloat16),
             R: T.Tensor((M, MULT * H), T.bfloat16),
             post: T.Tensor((M, MULT), T.float32),
             comb: T.Tensor((M, MULT, MULT), T.float32),
@@ -385,7 +398,7 @@ def project_streams(
 
     @T.prim_func
     def mhc_project_streams(
-        X: T.Tensor((world, M, H), T.bfloat16),
+        X: T.Tensor(x_shape, T.bfloat16),
         R: T.Tensor((M, MULT * H), T.bfloat16),
         post: T.Tensor((M, MULT), T.float32),
         comb: T.Tensor((M, MULT, MULT), T.float32),
@@ -1337,6 +1350,7 @@ def _project_call(
     world: int,
     with_aux: bool = False,
     with_addend: bool = False,
+    bands: int = 1,
 ) -> prepare.TileLangCall:
     """The ``project_streams`` call of a sublayer entry."""
     kwargs: dict = {"block_M": BLOCK_M, "world": world}
@@ -1344,6 +1358,8 @@ def _project_call(
         kwargs["with_aux"] = True
     if with_addend:
         kwargs["with_addend"] = True
+    if bands > 1:
+        kwargs["bands"] = bands
     return prepare.call(project_streams, hidden, mode, **kwargs)
 
 
@@ -1401,8 +1417,9 @@ def _project(
     world: int,
     with_aux: bool = False,
     with_addend: bool = False,
+    bands: int = 1,
 ):
-    return _make(_project_call(hidden, mode, world, with_aux, with_addend))
+    return _make(_project_call(hidden, mode, world, with_aux, with_addend, bands))
 
 
 def _finalize_norm_call(
@@ -1609,12 +1626,16 @@ def _mhc_pre(
         wait_sinkhorn(residual.device)
     streams = MULT * hidden
     world = 1
+    bands = 1
     with_aux = aux_out is not None
     with_addend = previous_addend is not None
     # Unused operands of a mode take a buffer of the right shape; none is read.
     if previous_output is not None:
-        # (T, H), or the ranks' unreduced partials of it, (world, T, H).
-        if previous_output.ndim == 3:
+        # (T, H), (world, T, H), or column-banded (bands, world, T, H // bands).
+        if previous_output.ndim == 4:
+            bands = int(previous_output.shape[0])
+            world = int(previous_output.shape[1])
+        elif previous_output.ndim == 3:
             world = int(previous_output.shape[0])
         mode, x, k = "post_pre", previous_output, streams
         source, updated = residual.view(tokens, streams), residual_out
@@ -1655,8 +1676,8 @@ def _mhc_pre(
         extra_args.append(aux_out.view(tokens, hidden))
     if with_addend:
         extra_args.append(previous_addend.view(tokens, hidden))
-    _project(hidden, mode, world, with_aux, with_addend)(
-        x if x.ndim == 3 else x.unsqueeze(0),
+    _project(hidden, mode, world, with_aux, with_addend, bands)(
+        x if x.ndim in (3, 4) else x.unsqueeze(0),
         source,
         mix_post,
         mix_comb,
@@ -1905,6 +1926,17 @@ class TileLangMHC(nn.Module):
                     for mode, world in entries
                     if mode == "post_pre" and world >= 4
                 ),
+                *(
+                    _project_call(
+                        hidden, mode, world, with_aux=aux, with_addend=add, bands=4
+                    )
+                    for mode, world in entries
+                    if mode == "post_pre"
+                    and world >= 2
+                    and (hidden // BLOCK_H) % 4 == 0
+                    for aux in (False, True)
+                    for add in (False, True)
+                ),
                 *(_finalize_call(hidden, k, *mix) for k in widths),
                 _finalize_norm_call(hidden, self.rms_eps),
                 _finalize_norm_call(hidden, self.rms_eps, write_bf16=False),
@@ -1927,6 +1959,10 @@ class TileLangMHC(nn.Module):
                     if world >= 4:
                         _project(hidden, mode, world, False, True)
                         _project(hidden, mode, world, True, True)
+                    if world >= 2 and (hidden // BLOCK_H) % 4 == 0:
+                        for aux in (False, True):
+                            for add in (False, True):
+                                _project(hidden, mode, world, aux, add, 4)
             for k in widths:
                 _finalize(hidden, k, *mix)
                 _finalize_sinkhorn(hidden, k, *mix)
@@ -2047,7 +2083,11 @@ class TileLangMHC(nn.Module):
 
     def post(self, x, residual, post, comb):
         if isinstance(x, RankOrderParts):
-            x = x.sum() if x.addend is not None else x.packed
+            x = (
+                x.sum()
+                if x.addend is not None or x.packed.ndim != 3
+                else x.packed
+            )
         out = torch.empty_like(residual)
         _mhc_post(x, residual, post, comb, out)
         return out
@@ -2065,7 +2105,11 @@ class TileLangMHC(nn.Module):
         streams' mean when ``pre`` is None), into ``out`` when given, in one launch
         without materializing the ``[tokens, MULT, hidden]`` stream buffer."""
         if isinstance(x, RankOrderParts):
-            x = x.sum() if x.addend is not None else x.packed
+            x = (
+                x.sum()
+                if x.addend is not None or x.packed.ndim != 3
+                else x.packed
+            )
         tokens, device = int(residual.shape[0]), residual.device
         if pre is None:
             pre = _constant_mixes(tokens, device)[1]
@@ -2095,7 +2139,11 @@ class TileLangMHC(nn.Module):
         """The standalone ``post`` followed by ``collapse`` (with optional sink
         detector ``column`` extraction) and ``RMSNorm`` with ``weight`` in one launch."""
         if isinstance(x, RankOrderParts):
-            x = x.sum() if x.addend is not None else x.packed
+            x = (
+                x.sum()
+                if x.addend is not None or x.packed.ndim != 3
+                else x.packed
+            )
         tokens, device = int(residual.shape[0]), residual.device
         if pre is None:
             pre = _constant_mixes(tokens, device)[1]

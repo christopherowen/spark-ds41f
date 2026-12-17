@@ -676,19 +676,32 @@ def exchange_rank_order(
 @dataclass(frozen=True)
 class RankOrderParts:
     """This rank's rows of a sum over ranks, not yet added: ``packed[r]`` is rank
-    ``r``'s partial, ``(world, L, ...)`` contiguous. A consumer that reads every
-    part can add them itself (TileLang mHC's ``post_pre``); ``sum()`` gives the
+    ``r``'s partial, ``(world, L, ...)`` contiguous, or ``(bands, world, L, band_H)``
+    when column-banded across ``bands`` bands. A consumer that reads every part
+    can add them itself (TileLang mHC's ``post_pre``); ``sum()`` gives the
     rank-order reduce-scatter's result, the same bits."""
 
     packed: torch.Tensor
     addend: torch.Tensor | None = None
 
     @property
+    def bands(self) -> int:
+        return int(self.packed.shape[0]) if self.packed.ndim == 4 else 1
+
+    @property
     def world(self) -> int:
-        return int(self.packed.shape[0])
+        return (
+            int(self.packed.shape[1])
+            if self.packed.ndim == 4
+            else int(self.packed.shape[0])
+        )
 
     @property
     def shape(self) -> torch.Size:
+        if self.packed.ndim == 4:
+            return torch.Size(
+                (self.packed.shape[2], self.packed.shape[0] * self.packed.shape[3])
+            )
         return self.packed.shape[1:]
 
     @property
@@ -700,6 +713,20 @@ class RankOrderParts:
         return self.packed.dtype
 
     def sum(self, out: torch.Tensor | None = None) -> torch.Tensor:
+        if self.packed.ndim == 4:
+            bands, world, rows, band_h = self.packed.shape
+            reduced_bands = rank_order_sum([self.packed[:, r] for r in range(world)])
+            reduced = (
+                reduced_bands.permute(1, 0, 2)
+                .reshape(rows, bands * band_h)
+                .contiguous()
+            )
+            if self.addend is not None:
+                reduced = reduced + self.addend
+            if out is not None and out.data_ptr() != reduced.data_ptr():
+                out.copy_(reduced)
+                return out
+            return reduced
         reduced = rank_order_sum(list(self.packed.unbind(0)), out)
         if self.addend is not None:
             reduced = reduced + self.addend

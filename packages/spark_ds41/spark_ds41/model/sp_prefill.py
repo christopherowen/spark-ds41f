@@ -236,8 +236,10 @@ class SPRows:
         return tensor_model_parallel_all_gather(x, dim=0)[: self.num_tokens]
 
     def can_gather_async(self, device: torch.device | None = None) -> bool:
-        """Whether ``gather_many_async`` can run a grouped PyNCCL gather on ``_side_stream``."""
-        if not model_parallel_is_initialized() or _tp_pynccl_comm() is None:
+        """Whether ``gather_many_async`` can run asynchronously (DirectMesh or PyNCCL)."""
+        if not model_parallel_is_initialized():
+            return False
+        if _tp_direct_mesh() is None and _tp_pynccl_comm() is None:
             return False
         if not torch.cuda.is_available() or torch.cuda.is_current_stream_capturing():
             return False
@@ -315,10 +317,19 @@ class SPRows:
         self, *tensors: torch.Tensor, padded_rows: tuple[int, ...] = ()
     ) -> tuple[torch.Tensor, ...]:
         """All-gather several L-row tensors into their first T rows (or ``padded_rows``
-        when given for a tensor) in one grouped PyNCCL collective when available."""
+        when given for a tensor) in one grouped collective when available."""
         inputs, limits, comm = self._prepare_gather_many(
             *tensors, padded_rows=padded_rows
         )
+        mesh = _tp_direct_mesh() if inputs else None
+        if (
+            mesh is not None
+            and not torch.cuda.is_current_stream_capturing()
+            and mesh.can_allgather_many(inputs, padded_rows=limits)
+        ):
+            outs, wait = mesh.allgather_many_async(inputs, out_rows=limits)
+            wait()
+            return tuple(o.clone() for o in outs)
         if comm is None:
             outs = []
             for x, rows in zip(inputs, limits):
@@ -335,11 +346,18 @@ class SPRows:
     def gather_many_async(
         self, *tensors: torch.Tensor, padded_rows: tuple[int, ...] = ()
     ) -> tuple[tuple[torch.Tensor, ...], Callable[[], None]]:
-        """Start a grouped PyNCCL all-gather on ``_side_stream`` and return ``(outs, wait_fn)``."""
+        """Start an async grouped all-gather (Zero-SM DirectMesh when available,
+        else PyNCCL on ``_side_stream``) and return ``(outs, wait_fn)``."""
         inputs, limits, comm = self._prepare_gather_many(
             *tensors, padded_rows=padded_rows
         )
-        if not inputs or comm is None or not self.can_gather_async(inputs[0].device):
+        if not inputs or not self.can_gather_async(inputs[0].device):
+            return self.gather_many(*tensors, padded_rows=padded_rows), (lambda: None)
+        mesh = _tp_direct_mesh()
+        if mesh is not None and mesh.can_allgather_many(inputs, padded_rows=limits):
+            outs, mesh_wait = mesh.allgather_many_async(inputs, out_rows=limits)
+            return outs, lambda: mesh_wait()
+        if comm is None:
             return self.gather_many(*tensors, padded_rows=padded_rows), (lambda: None)
         inputs = [x.contiguous() for x in inputs]
         device = inputs[0].device
@@ -653,6 +671,94 @@ class SPRows:
             self.exchange_into(send, parts)
             return parts
 
+    def can_project_exchange_banded(
+        self, bands: int, hidden: int, dtype: torch.dtype
+    ) -> bool:
+        """Whether column-banded ``W2`` + Zero-SM DirectMesh exchange fits the slab."""
+        if (
+            not self.unreduced
+            or bands < 2
+            or hidden % bands != 0
+            or not torch.cuda.is_available()
+            or torch.cuda.is_current_stream_capturing()
+        ):
+            return False
+        mesh = _tp_direct_mesh()
+        if mesh is None:
+            return False
+        band_h = hidden // bands
+        peer_bytes = self.local_rows * band_h * dtype.itemsize
+        if peer_bytes == 0:
+            return False
+        band_bytes = self.world_size * peer_bytes
+        send_stride = (band_bytes + 4095) & ~4095
+        total_need = 2 * send_stride + bands * band_bytes
+        return total_need <= mesh.exchange_arena_bytes
+
+    def project_exchange_banded(
+        self,
+        run_band,
+        bands: int,
+        hidden: int,
+        dtype: torch.dtype,
+        device: torch.device,
+        then=None,
+    ) -> torch.Tensor:
+        """Overlap column-banded W2 + unshared combine with Zero-SM DirectMesh
+        all-to-all exchange, returning a zero-copy ``(bands, world, L, H // bands)``
+        view in the UMA slab for mHC's banded ``project_streams``."""
+        from spark_ds41.tilelang import columns
+
+        mesh = _tp_direct_mesh()
+        assert mesh is not None
+        local, world, tokens = self.local_rows, self.world_size, self.num_tokens
+        band_h = hidden // bands
+        peer_bytes = local * band_h * dtype.itemsize
+        band_bytes = world * peer_bytes
+        send_stride = (band_bytes + 4095) & ~4095
+        ex_base = mesh.exchange_arena_base
+        send_offs = (ex_base, ex_base + send_stride)
+        recv_base = ex_base + 2 * send_stride
+        send_bufs = (
+            mesh.view(send_offs[0], (world, local, band_h), dtype),
+            mesh.view(send_offs[1], (world, local, band_h), dtype),
+        )
+        recv_buf = mesh.view(recv_base, (bands, world, local, band_h), dtype)
+        wait_bands: list = []
+        for b in range(bands):
+            combine_band = run_band(b)
+            if b >= 2:
+                # Release send_bufs[b & 1] right before peer combine writes it.
+                wait_bands[b - 2]()
+            send_buf = send_bufs[b & 1]
+            for owner in range(world):
+                if owner != self.rank:
+                    start = owner * local
+                    real = max(0, min(start + local, tokens) - start)
+                    if real:
+                        combine_band(start, start + real, send_buf[owner, :real])
+                    if real < local:
+                        columns.zero_(send_buf[owner, real:])
+            wait_bands.append(
+                mesh.exchange_async(
+                    send_offs[b & 1],
+                    recv_base + b * band_bytes,
+                    peer_bytes,
+                    peer_bytes,
+                )
+            )
+            start = self.rank * local
+            real = max(0, min(start + local, tokens) - start)
+            if real:
+                combine_band(start, start + real, recv_buf[b, self.rank, :real])
+            if real < local:
+                columns.zero_(recv_buf[b, self.rank, real:])
+        if then is not None:
+            then()
+        for wait in wait_bands[-2:]:
+            wait()
+        return recv_buf
+
         def write(owner, lo, hi):
             dest = parts if owner == self.rank else send
             start, stop = owner * local + lo, owner * local + hi
@@ -681,6 +787,94 @@ class SPRows:
             # send and parts are freed only after this wait, on this stream.
             main.wait_stream(side)
         return parts
+
+    def can_project_exchange_banded(
+        self, bands: int, hidden: int, dtype: torch.dtype
+    ) -> bool:
+        """Whether column-banded ``W2`` + Zero-SM DirectMesh exchange fits the slab."""
+        if (
+            not self.unreduced
+            or bands < 2
+            or hidden % bands != 0
+            or not torch.cuda.is_available()
+            or torch.cuda.is_current_stream_capturing()
+        ):
+            return False
+        mesh = _tp_direct_mesh()
+        if mesh is None:
+            return False
+        band_h = hidden // bands
+        peer_bytes = self.local_rows * band_h * dtype.itemsize
+        if peer_bytes == 0:
+            return False
+        band_bytes = self.world_size * peer_bytes
+        send_stride = (band_bytes + 4095) & ~4095
+        total_need = 2 * send_stride + bands * band_bytes
+        return total_need <= mesh.exchange_arena_bytes
+
+    def project_exchange_banded(
+        self,
+        run_band,
+        bands: int,
+        hidden: int,
+        dtype: torch.dtype,
+        device: torch.device,
+        then=None,
+    ) -> torch.Tensor:
+        """Overlap column-banded W2 + unshared combine with Zero-SM DirectMesh
+        all-to-all exchange, returning a zero-copy ``(bands, world, L, H // bands)``
+        view in the UMA slab for mHC's banded ``project_streams``."""
+        from spark_ds41.tilelang import columns
+
+        mesh = _tp_direct_mesh()
+        assert mesh is not None
+        local, world, tokens = self.local_rows, self.world_size, self.num_tokens
+        band_h = hidden // bands
+        peer_bytes = local * band_h * dtype.itemsize
+        band_bytes = world * peer_bytes
+        send_stride = (band_bytes + 4095) & ~4095
+        ex_base = mesh.exchange_arena_base
+        send_offs = (ex_base, ex_base + send_stride)
+        recv_base = ex_base + 2 * send_stride
+        send_bufs = (
+            mesh.view(send_offs[0], (world, local, band_h), dtype),
+            mesh.view(send_offs[1], (world, local, band_h), dtype),
+        )
+        recv_buf = mesh.view(recv_base, (bands, world, local, band_h), dtype)
+        wait_bands: list = []
+        for b in range(bands):
+            combine_band = run_band(b)
+            if b >= 2:
+                # Release send_bufs[b & 1] right before peer combine writes it.
+                wait_bands[b - 2]()
+            send_buf = send_bufs[b & 1]
+            for owner in range(world):
+                if owner != self.rank:
+                    start = owner * local
+                    real = max(0, min(start + local, tokens) - start)
+                    if real:
+                        combine_band(start, start + real, send_buf[owner, :real])
+                    if real < local:
+                        columns.zero_(send_buf[owner, real:])
+            wait_bands.append(
+                mesh.exchange_async(
+                    send_offs[b & 1],
+                    recv_base + b * band_bytes,
+                    peer_bytes,
+                    peer_bytes,
+                )
+            )
+            start = self.rank * local
+            real = max(0, min(start + local, tokens) - start)
+            if real:
+                combine_band(start, start + real, recv_buf[b, self.rank, :real])
+            if real < local:
+                columns.zero_(recv_buf[b, self.rank, real:])
+        if then is not None:
+            then()
+        for wait in wait_bands[-2:]:
+            wait()
+        return recv_buf
 
     def exchange_into(self, send: torch.Tensor, recv) -> None:
         """Exchange ``send[peer]`` into ``recv[peer]`` for every peer ``!= rank``."""
@@ -813,6 +1007,13 @@ def unreduced_parts(x: torch.Tensor, addend: torch.Tensor | None = None):
     return RankOrderParts(x, addend=addend)
 
 
+def can_project_exchange_banded_current(
+    bands: int, hidden: int, dtype: torch.dtype
+) -> bool:
+    sp = current()
+    return sp is not None and sp.can_project_exchange_banded(bands, hidden, dtype)
+
+
 def project_reduce_scatter_current(
     project, rows, padded_rows, row_shape, dtype, device, then=None
 ) -> torch.Tensor:
@@ -825,6 +1026,13 @@ def project_reduce_scatter_current(
         raise RuntimeError(
             f"SP reduce-scatter of {rows} rows ({padded_rows} padded) outside its "
             f"forward ({sp})"
+        )
+    banded_run = getattr(project, "_sp_banded_run", None)
+    if banded_run is not None:
+        bands = int(getattr(project, "_sp_banded_count", 4))
+        assert len(row_shape) == 1
+        return sp.project_exchange_banded(
+            banded_run, bands, int(row_shape[0]), dtype, device, then=then
         )
     return sp.project_reduce_scatter(
         project,
@@ -867,6 +1075,17 @@ def _tp_roce_comm():
     if roce_comm is None or getattr(roce_comm, "disabled", False):
         return None
     return roce_comm
+
+
+def _tp_direct_mesh():
+    """The TP group's Zero-SM DirectMesh runtime when active, else None."""
+    roce_comm = _tp_roce_comm()
+    if roce_comm is None:
+        return None
+    mesh = getattr(roce_comm, "direct_mesh", None)
+    if mesh is None or getattr(mesh, "failed", False):
+        return None
+    return mesh
 
 
 def _tp_pynccl_comm():

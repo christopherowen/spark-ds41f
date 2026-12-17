@@ -2265,7 +2265,7 @@ def test_sp_moe_inputs_overlaps_local_shared_and_provides_span():
     class _FakeShared(torch.nn.Module):
         has_sp_local_weights = True
 
-        def forward_sp_local(self, q, real_rows):
+        def forward_sp_local(self, q, real_rows, local_rows=None):
             events.append(f"local_shared:{real_rows}")
             assert q is x_q
             return local_out
@@ -2506,7 +2506,15 @@ def test_mhc_post_pre_rank_order_parts_with_addend_matches_decode():
     init_workspace_manager(device)
     torch.manual_seed(23)
     tokens, hidden, world = 64, 5120, 4
-    layer_mhc = mhc.TileLangMHC(hidden, 1e-6, 1e-6, 20)
+    layer_mhc = mhc.TileLangMHC(
+        SimpleNamespace(
+            hc_mult=mhc.MULT,
+            hidden_size=hidden,
+            rms_norm_eps=1e-6,
+            hc_eps=1e-6,
+            hc_sinkhorn_iters=20,
+        )
+    )
 
     packed = torch.randn((world, tokens, hidden), dtype=torch.bfloat16, device=device) * 0.2
     addend = torch.randn((tokens, hidden), dtype=torch.bfloat16, device=device) * 0.2
@@ -2545,3 +2553,139 @@ def test_mhc_post_pre_rank_order_parts_with_addend_matches_decode():
     pc_a = layer_mhc.post_collapse(parts, residual, post_mix, res_mix, pre_in)
     pc_b = layer_mhc.post_collapse(expected_x, residual, post_mix, res_mix, pre_in)
     assert torch.equal(pc_a.view(torch.int16), pc_b.view(torch.int16))
+
+
+@pytest.mark.skipif(
+    not torch.cuda.is_available()
+    or torch.cuda.get_device_capability()[0] < 12,
+    reason="requires SM12x CUDA device",
+)
+def test_mhc_post_pre_banded_rank_order_parts_matches_unbanded():
+    """4D column-banded ``RankOrderParts`` ``(4, world, T, H // 4)`` matches 3D
+    ``RankOrderParts`` ``(world, T, H)`` bit-for-bit in ``post_pre`` (with and
+    without ``addend`` and ``aux_out``) and in ``sum()``."""
+    from spark_ds41.tilelang import collectives, mhc
+    from vllm.v1.worker.workspace import init_workspace_manager
+
+    device = torch.device("cuda")
+    init_workspace_manager(device)
+    torch.manual_seed(29)
+    tokens, hidden, world, bands = 64, 5120, 4, 4
+    band_h = hidden // bands
+    layer_mhc = mhc.TileLangMHC(
+        SimpleNamespace(
+            hc_mult=mhc.MULT,
+            hidden_size=hidden,
+            rms_norm_eps=1e-6,
+            hc_eps=1e-6,
+            hc_sinkhorn_iters=20,
+        )
+    )
+    packed_3d = (
+        torch.randn((world, tokens, hidden), dtype=torch.bfloat16, device=device) * 0.2
+    )
+    packed_4d = (
+        packed_3d.view(world, tokens, bands, band_h)
+        .permute(2, 0, 1, 3)
+        .contiguous()
+    )
+    addend = torch.randn((tokens, hidden), dtype=torch.bfloat16, device=device) * 0.2
+    residual = torch.randn(
+        (tokens, mhc.MULT, hidden), dtype=torch.bfloat16, device=device
+    )
+    post_mix = torch.randn((tokens, mhc.MULT), dtype=torch.float32, device=device) * 0.2
+    res_mix = (
+        torch.randn((tokens, mhc.MULT, mhc.MULT), dtype=torch.float32, device=device)
+        * 0.2
+    )
+    pre_in = torch.full((tokens, mhc.MULT), 0.25, dtype=torch.float32, device=device)
+    fn = torch.randn((mhc.MIXES, mhc.MULT * hidden), dtype=torch.float32, device=device)
+    scale = torch.tensor([0.1, 0.2, 0.3], dtype=torch.float32, device=device)
+    base = torch.randn((mhc.MIXES,), dtype=torch.float32, device=device) * 0.1
+    norm = torch.randn((hidden,), dtype=torch.bfloat16, device=device)
+
+    for use_add in (False, True):
+        add = addend if use_add else None
+        p3 = collectives.RankOrderParts(packed_3d, addend=add)
+        p4 = collectives.RankOrderParts(packed_4d, addend=add)
+        assert p4.bands == bands and p4.world == world and p4.shape == (tokens, hidden)
+        assert torch.equal(p4.sum().view(torch.int16), p3.sum().view(torch.int16))
+        for use_aux in (False, True):
+            aux3 = (
+                torch.empty((tokens, hidden), dtype=torch.bfloat16, device=device)
+                if use_aux
+                else None
+            )
+            aux4 = (
+                torch.empty((tokens, hidden), dtype=torch.bfloat16, device=device)
+                if use_aux
+                else None
+            )
+            r3 = layer_mhc.post_pre(
+                p3, residual, post_mix, res_mix, fn, scale, base, norm, pre_in, aux_out=aux3
+            )
+            r4 = layer_mhc.post_pre(
+                p4, residual, post_mix, res_mix, fn, scale, base, norm, pre_in, aux_out=aux4
+            )
+            for a, b in zip(r3[:5], r4[:5]):
+                assert torch.equal(a.view(torch.uint8), b.view(torch.uint8))
+            assert torch.equal(r3[5].values.view(torch.uint8), r4[5].values.view(torch.uint8))
+            assert torch.equal(r3[5].scales.view(torch.uint8), r4[5].scales.view(torch.uint8))
+            if use_aux:
+                assert torch.equal(aux3.view(torch.int16), aux4.view(torch.int16))
+
+
+@pytest.mark.skipif(
+    not torch.cuda.is_available()
+    or torch.cuda.get_device_capability()[0] < 12,
+    reason="requires SM12x CUDA device",
+)
+def test_banded_moe_down_and_combine_matches_full_width():
+    """4-band column-banded ``W2`` + unshared BF16 combine produces bit-exact
+    outputs matching full-width ``W2`` + unshared combine."""
+    from spark_ds41.tilelang import linear, moe as tl_moe
+
+    device = torch.device("cuda")
+    torch.manual_seed(31)
+    num_experts, hidden, inter, topk = 8, 5120, 576, 6
+    rows = 2048  # hits prefill_block_M=64 tier
+    plan = tl_moe.MoeExpertsV41Plan(
+        num_experts=num_experts,
+        hidden=hidden,
+        intermediate=inter,
+        topk=topk,
+        idx_dtypes=(torch.int32,),
+        out_dtype=torch.float32,
+        narrow_codes=True,
+        swiglu_limit=7.0,
+    )
+    for name, call in plan.kernels().items():
+        fn, args, kwargs = call
+        setattr(plan, name, fn(*args, **kwargs))
+    for dispatch in plan._dispatches():
+        dispatch.bind()
+
+    assert plan.can_run_banded(rows, 4)
+    x = torch.randn((rows, hidden), dtype=torch.bfloat16, device=device) * 0.2
+    x_q = linear.cast_mxfp8(x)
+    topk_ids = torch.randint(0, num_experts, (rows, topk), dtype=torch.int32, device=device)
+    topk_weights = torch.rand((rows, topk), dtype=torch.float32, device=device)
+    w13 = torch.randint(-128, 127, (num_experts, 2 * inter, hidden // 2), dtype=torch.int8, device=device)
+    w13_sf = torch.randint(120, 132, (num_experts, 2 * inter, hidden // 32), dtype=torch.uint8, device=device)
+    w2 = torch.randint(-128, 127, (num_experts, hidden, inter // 2), dtype=torch.int8, device=device)
+    w2_sf = torch.randint(120, 132, (num_experts, hidden, inter // 32), dtype=torch.uint8, device=device)
+    weights = plan.prepare_weights(w13, w13_sf, w2, w2_sf)
+
+    ref = torch.empty((rows, hidden), dtype=torch.bfloat16, device=device)
+    plan.run(x_q, topk_ids, topk_weights, weights, ref, skip_shared=True)
+
+    run_band = plan.run_banded(x_q, topk_ids, topk_weights, weights, bands=4)
+    band_h = hidden // 4
+    banded_out = torch.empty((rows, hidden), dtype=torch.bfloat16, device=device)
+    for b in range(4):
+        cb = run_band(b)
+        part = torch.empty((rows, band_h), dtype=torch.bfloat16, device=device)
+        cb(0, rows, part)
+        banded_out[:, b * band_h : (b + 1) * band_h].copy_(part)
+
+    assert torch.equal(banded_out.view(torch.int16), ref.view(torch.int16))
