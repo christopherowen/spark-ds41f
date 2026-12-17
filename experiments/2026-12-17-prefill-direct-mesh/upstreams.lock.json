@@ -84,7 +84,10 @@
       "revision_url": "https://github.com/christopherowen/dgx-spark-networking/commit/6a7ccc90add114b6efb1c175e65d321c3875ab9a",
       "version": "0.9.0",
       "role": "sparknet 0.9.0 with Zero-SM DirectMesh (TP2-TP8, 3-hop 4-lane ring AllGather, interleaved dual-rail AllToAll) and futex-parked host-wake RoCE proxy",
-      "expected_tree": "0fba5a338bb8b9e64f5a016f0a076c6aeec019e3"
+      "expected_tree": "0fba5a338bb8b9e64f5a016f0a076c6aeec019e3",
+      "patch_head": "6a7ccc90add114b6efb1c175e65d321c3875ab9a",
+      "patch_count": 0,
+      "patchset_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
     }
   },
   "references": {
@@ -394,6 +397,6 @@
       "role": "CuTe DSL kernels and RoCE transport this deployment ran until 1120; DS4.1 kernel, collective and memory ideas, not a build source"
     }
   },
-  "source_manifest": "manifests/sources/2026-12-14-spark-ds41f-1214-source.json",
+  "source_manifest": "experiments/2026-12-17-prefill-direct-mesh/source-manifest.json",
   "updated_at": "2026-12-17"
 }
