@@ -1239,7 +1239,12 @@ class Engram(nn.Module):
                 )
 
                 if isinstance(previous_output, RankOrderParts):
-                    previous_output = previous_output.packed
+                    previous_output = (
+                        previous_output.sum()
+                        if previous_output.addend is not None
+                        or previous_output.packed.ndim != 3
+                        else previous_output.packed
+                    )
             out = torch.empty_like(state)
             if sp_rows is not None:
                 real = sp_rows.real_rows
