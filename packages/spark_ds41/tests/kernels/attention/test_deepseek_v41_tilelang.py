@@ -1353,23 +1353,99 @@ def test_sparse_mla_plan_routes_right_sizes_head_block_and_decode_waves(monkeypa
     assert r16.kernels["split"][2]["threads"] == 128
     assert r16.kernels["split"][2].get("skip_inactive", True) is True
 
+    from spark_ds41.tilelang.sparse_mla import (
+        sparse_mla_fwd_v41,
+        sparse_mla_fwd_v41_tp3_qfrag,
+    )
+
     r24 = SparseMlaV41Plan.routes(24, 128, 512, 128, swa_page_size=128, max_rows=2048)
     assert r24.segments == 5
-    assert r24.split_max_rows == 4
+    assert r24.split_max_rows == 0
     assert r24.decode_max_rows == 28
-    assert r24.kernels["extend"][2]["block_H"] == 32
-    assert r24.kernels["extend"][2]["threads"] == 256
-    assert r24.kernels["decode"][2]["block_H"] == 32
-    assert r24.kernels["decode"][2]["threads"] == 256
-    assert r24.kernels["split"][2]["block_H"] == 16
-    assert r24.kernels["split"][2]["threads"] == 128
-    assert r24.kernels["split"][2].get("skip_inactive", True) is True
+    assert r24.kernels["extend"][0] is sparse_mla_fwd_v41_tp3_qfrag
+    assert r24.kernels["extend"][2]["block_H"] == 24
+    assert r24.kernels["extend"][2]["block_I"] == 64
+    assert r24.kernels["extend"][2]["threads"] == 192
+    assert r24.kernels["extend"][2]["segment_chunks"] == 2
+    assert r24.kernels["decode"][0] is sparse_mla_fwd_v41_tp3_qfrag
+    assert r24.kernels["decode"][2]["threads"] == 192
+    assert "split" not in r24.kernels
+
+    r24_noq = SparseMlaV41Plan.routes(
+        24, 128, 512, 128, swa_page_size=128, max_rows=2048, use_qfrag=False
+    )
+    assert r24_noq.segments == 5
+    assert r24_noq.split_max_rows == 4
+    assert r24_noq.decode_max_rows == 28
+    assert r24_noq.kernels["extend"][0] is sparse_mla_fwd_v41
+    assert r24_noq.kernels["extend"][2]["block_H"] == 32
+    assert r24_noq.kernels["extend"][2]["threads"] == 256
+    assert r24_noq.kernels["decode"][2]["block_H"] == 32
+    assert r24_noq.kernels["decode"][2]["threads"] == 256
+    assert r24_noq.kernels["split"][2]["block_H"] == 16
+    assert r24_noq.kernels["split"][2]["threads"] == 128
+    assert r24_noq.kernels["split"][2].get("skip_inactive", True) is True
+
+    wide24 = SparseMlaV41Plan.routes(
+        24, 128, 4096, 128, swa_page_size=128, max_rows=2048, decode_max_rows=0
+    )
+    assert wide24.kernels["extend"][0] is sparse_mla_fwd_v41
+    assert wide24.kernels["extend"][2]["block_I"] == 32
+
+    r24_split = SparseMlaV41Plan.routes(
+        24, 128, 512, 128, swa_page_size=128, max_rows=2048, split_max_rows=4
+    )
+    assert r24_split.kernels["extend"][0] is sparse_mla_fwd_v41
+    assert r24_split.split_max_rows == 4
 
     swa24 = SparseMlaV41Plan.routes(24, 128, 0, 128, swa_page_size=128, max_rows=2048)
     assert swa24.segments == 1
     assert swa24.split_max_rows == 0
     assert swa24.decode_max_rows == 0
+    assert swa24.kernels["extend"][0] is sparse_mla_fwd_v41
     assert list(swa24.kernels) == ["extend"]
+
+
+def test_sparse_mla_tp3_qfrag_edge_rows_match_across_routes():
+    """TP3 register-Q transposed BI=64 extend and decode match bit for bit on
+    empty rows, SWA-only rows (idx_len=0), indexed-only rows (swa_len=0), and
+    full rows."""
+    from spark_ds41.tilelang.sparse_mla import sparse_mla_fwd_v41_tp3_qfrag
+
+    routes = SparseMlaV41Plan.routes(
+        24, 128, 512, 128, swa_page_size=128, max_rows=6, decode_max_rows=6, split_max_rows=0
+    )
+    assert routes.kernels["extend"][0] is sparse_mla_fwd_v41_tp3_qfrag
+    assert routes.kernels["decode"][0] is sparse_mla_fwd_v41_tp3_qfrag
+
+    case = _mla_case(512, 24, 6)
+    case["plan"] = SparseMlaV41Plan(
+        24, 128, 512, case["idx_page"], swa_page_size=case["swa_page"],
+        max_rows=6, decode_max_rows=6, split_max_rows=0,
+    )
+    swa_len = torch.tensor([0, 0, 64, 128, 128, 128], dtype=torch.int32, device=DEVICE)
+    idx_len = torch.tensor([0, 130, 0, 17, 256, 512], dtype=torch.int32, device=DEVICE)
+    case["swa_len"] = swa_len
+    case["idx_len"] = idx_len
+    case["swa_idx"] = torch.where(
+        torch.arange(128, device=DEVICE) < swa_len[:, None],
+        case["swa_idx"].clamp_min(0),
+        -1,
+    ).to(torch.int32)
+    case["idx_logical"] = torch.where(
+        torch.arange(512, device=DEVICE) < idx_len[:, None],
+        case["idx_logical"].clamp_min(0),
+        -1,
+    ).to(torch.int32)
+
+    outs = _mla_run(case)
+    assert set(outs) == {"extend", "decode"}
+    ref = _mla_ref(case)
+    torch.testing.assert_close(
+        outs["extend"].float(), ref.float(), rtol=0.13, atol=2e-2
+    )
+    assert torch.equal(outs["extend"][0], torch.zeros_like(outs["extend"][0]))
+    assert torch.equal(outs["decode"], outs["extend"])
 
 
 @pytest.mark.parametrize("heads", [16, 24])
