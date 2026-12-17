@@ -2237,11 +2237,18 @@ def download_pinned_artifacts(cluster: dict, nodes: dict) -> list[str]:
         # 2. Optional GLP steering vector
         if cluster.get("glp"):
             glp = cluster["glp"]
+            glp_source = cluster_recipe.glp_file(cluster)
+            glp_path = host_path(cluster, glp_source) if glp_source else None
+
+            def glp_absent() -> bool:
+                return bool(glp_path) and run_ssh(nodes, node, "test", "-e", glp_path).returncode == 1
+
             g_probs = node_glp_problems(cluster, nodes, node)
             is_glp_missing = bool(g_probs) and all("GLP steering file is missing" in p for p in g_probs)
             if not g_probs:
                 print(f"{node['name']}: GLP verified ({glp['file']}, sha256 {glp['sha256'][:12]}...)")
-            elif not is_glp_missing:
+            elif not is_glp_missing or not glp_absent():
+                # Non-missing failure, existing unreadable path, or SSH failure: fail closed to match launch preflight.
                 problems.extend(g_probs)
             else:
                 err = _run_node_hf_download(
@@ -2256,7 +2263,7 @@ def download_pinned_artifacts(cluster: dict, nodes: dict) -> list[str]:
                         problems.append(Warn(err))
                     else:
                         print(f"{node['name']}: GLP verified ({glp['file']}, sha256 {glp['sha256'][:12]}...)")
-                elif still_missing:
+                elif still_missing and glp_absent():
                     if err:
                         problems.append(
                             Warn(

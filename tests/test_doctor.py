@@ -1791,7 +1791,7 @@ class ArtifactDownloadTest(unittest.TestCase):
             return [] if state["glp_ok"] else [f"{node['name']}: GLP steering file is missing"]
 
         def fake_ssh(_nodes, _node, *cmd):
-            if cmd[:2] == ("test", "-f"):
+            if cmd[:2] in (("test", "-f"), ("test", "-e")):
                 return subprocess.CompletedProcess(cmd, 0 if state["glp_ok"] else 1, "", "")
             return subprocess.CompletedProcess(cmd, 0, "", "")
 
@@ -1868,6 +1868,7 @@ class ArtifactDownloadTest(unittest.TestCase):
         self.assertNotIn("spark-ds41f:candidate-82 hf download", captured_scripts[0])
 
     def test_download_pinned_artifacts_warns_when_optional_glp_download_fails(self) -> None:
+        import subprocess
         from unittest import mock
 
         base_glp = spark.cluster_recipe.resolve(spark.read_json("releases/spark-ds41f-1209/cluster.json"), "tp3-triangle")
@@ -1898,6 +1899,11 @@ class ArtifactDownloadTest(unittest.TestCase):
                 spark,
                 "node_glp_problems",
                 side_effect=lambda _c, _n, node: [f"{node['name']}: GLP steering file is missing or unreadable: /glp"],
+            ),
+            mock.patch.object(
+                spark,
+                "run_ssh",
+                side_effect=lambda _n, _node, *cmd: subprocess.CompletedProcess(cmd, 1, "", ""),
             ),
             mock.patch.object(spark, "_run_node_hf_download", side_effect=fake_dl),
         ):
@@ -1965,6 +1971,7 @@ class ArtifactDownloadTest(unittest.TestCase):
             self.assertEqual(warnings, [])
 
     def test_download_pinned_artifacts_errors_when_downloaded_glp_is_corrupt(self) -> None:
+        import subprocess
         from unittest import mock
 
         base_glp = spark.cluster_recipe.resolve(spark.read_json("releases/spark-ds41f-1209/cluster.json"), "tp4-ring")
@@ -1984,6 +1991,11 @@ class ArtifactDownloadTest(unittest.TestCase):
             mock.patch.object(spark, "site_node_problems", return_value=[]),
             mock.patch.object(spark, "node_model_problems", return_value=[]),
             mock.patch.object(spark, "node_glp_problems", side_effect=fake_glp_probs),
+            mock.patch.object(
+                spark,
+                "run_ssh",
+                side_effect=lambda _n, _node, *cmd: subprocess.CompletedProcess(cmd, 1, "", ""),
+            ),
             mock.patch.object(spark, "_run_node_hf_download", side_effect=fake_dl),
         ):
             findings = spark.download_pinned_artifacts(base_glp, single_node)
@@ -1991,6 +2003,40 @@ class ArtifactDownloadTest(unittest.TestCase):
         self.assertEqual(len(errors), 1)
         self.assertIn("has sha256 deadbeef", errors[0])
         self.assertEqual(warnings, [])
+
+    def test_download_pinned_artifacts_errors_on_existing_unreadable_glp(self) -> None:
+        import subprocess
+        from unittest import mock
+
+        base_glp = spark.cluster_recipe.resolve(spark.read_json("releases/spark-ds41f-1209/cluster.json"), "tp4-ring")
+        single_node = {"ssh_user": "swank", "nodes": [{"name": "dgx1", "rank": 0, "head": True}]}
+        downloaded: list[list[str]] = []
+
+        with (
+            mock.patch.object(spark, "site_node_problems", return_value=[]),
+            mock.patch.object(spark, "node_model_problems", return_value=[]),
+            mock.patch.object(
+                spark,
+                "node_glp_problems",
+                return_value=["dgx1: GLP steering file is missing or unreadable: /glp"],
+            ),
+            mock.patch.object(
+                spark,
+                "run_ssh",
+                side_effect=lambda _n, _node, *cmd: subprocess.CompletedProcess(cmd, 0, "", ""),
+            ),
+            mock.patch.object(
+                spark,
+                "_run_node_hf_download",
+                side_effect=lambda *_a, **_kw: downloaded.append(["called"]) or None,
+            ),
+        ):
+            findings = spark.download_pinned_artifacts(base_glp, single_node)
+        self.assertEqual(downloaded, [])
+        errors, warnings = spark.split_findings(findings)
+        self.assertEqual(len(errors), 1)
+        self.assertEqual(warnings, [])
+        self.assertEqual(spark.report_doctor(errors, warnings, live=False), 1)
 
 
 if __name__ == "__main__":
