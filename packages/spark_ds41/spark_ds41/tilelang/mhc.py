@@ -1457,14 +1457,12 @@ def _finalize_sinkhorn(
     return _make(_finalize_sinkhorn_call(hidden, k, rms_eps, hc_eps, iterations))
 
 
-_ASYNC_SINKHORN_CAPTURE_ROWS = 128
-_ASYNC_SINKHORN_MAX_ROWS = 8192
+_ASYNC_SINKHORN_MAX_ROWS = 128
 _SINKHORN_STREAMS: dict[torch.device, torch.cuda.Stream] = {}
 _SINKHORN_FORK_EVENTS: dict[torch.device, torch.cuda.Event] = {}
 _SINKHORN_DONE_EVENTS: dict[torch.device, torch.cuda.Event] = {}
 _SINKHORN_PENDING: dict[torch.device, bool] = {}
 _SINKHORN_SCRATCH: dict[torch.device, dict[int, tuple[torch.Tensor, torch.Tensor]]] = {}
-_SINKHORN_EAGER_SCRATCH: dict[torch.device, dict[int, tuple[torch.Tensor, torch.Tensor]]] = {}
 _sinkhorn_state = threading.local()
 
 
@@ -1497,31 +1495,12 @@ def _sinkhorn_stream(device: torch.device) -> torch.cuda.Stream:
 
 def _sinkhorn_scratch(splits: int, tokens: int, device: torch.device) -> tuple[torch.Tensor, torch.Tensor]:
     device = _normalize_device(device)
-    need_p = splits * tokens * MIXES
-    need_s = splits * tokens
-    # Keep the CUDA-graph-captured scratch table immutable: prefill rows above
-    # _ASYNC_SINKHORN_CAPTURE_ROWS must never replace or free the captured pair.
-    if tokens > _ASYNC_SINKHORN_CAPTURE_ROWS:
-        if torch.cuda.is_current_stream_capturing():
-            raise RuntimeError(
-                f"mHC async Sinkhorn buffers for {tokens} rows must be pre-allocated before capture"
-            )
-        by_splits = _SINKHORN_EAGER_SCRATCH.setdefault(device, {})
-        pair = by_splits.get(splits)
-        if pair is None or pair[0].numel() < need_p or pair[1].numel() < need_s:
-            pair = (
-                torch.empty((need_p,), dtype=torch.float32, device=device),
-                torch.empty((need_s,), dtype=torch.float32, device=device),
-            )
-            by_splits[splits] = pair
-        return (
-            pair[0][:need_p].view(splits, tokens, 1, MIXES),
-            pair[1][:need_s].view(splits, tokens, 1),
-        )
     by_splits = _SINKHORN_SCRATCH.setdefault(device, {})
     pair = by_splits.get(splits)
+    need_p = splits * tokens * MIXES
+    need_s = splits * tokens
     if pair is None or pair[0].numel() < need_p or pair[1].numel() < need_s:
-        cap = max(tokens, _ASYNC_SINKHORN_CAPTURE_ROWS)
+        cap = max(tokens, _ASYNC_SINKHORN_MAX_ROWS)
         if torch.cuda.is_current_stream_capturing():
             raise RuntimeError(
                 f"mHC async Sinkhorn buffers for {tokens} rows must be pre-allocated before capture"
@@ -2001,7 +1980,7 @@ class TileLangMHC(nn.Module):
             )
             _sinkhorn_stream(device)
             _sinkhorn_events(device)
-            _sinkhorn_scratch(hidden // BLOCK_H, _ASYNC_SINKHORN_CAPTURE_ROWS, device)
+            _sinkhorn_scratch(hidden // BLOCK_H, _ASYNC_SINKHORN_MAX_ROWS, device)
 
         prepare.declare(calls, bind=bind)
 

@@ -1,5 +1,5 @@
 {
-  "notes": "Zero-SM DirectMesh (sparknet v0.9.3 L2-cached mmap+cudaHostRegister 768 MiB slab) for SP AllGather and all-58-layer B=4 column-banded W2 + folded shared_experts overlap via BandedExchange feeding banded mHC post_pre directly (zero decode-path changes).",
+  "notes": "Zero-SM DirectMesh (sparknet v0.9.3 L2-cached mmap+cudaHostRegister 512 MiB slab) for SP AllGather and row AllToAll exchange (zero decode-path changes).",
   "extends": {
     "config": "config/cluster.json",
     "shape": "tp4-switched"
@@ -7,14 +7,14 @@
   "set": {
     "upstreams_config": "experiments/2026-12-17-prefill-direct-mesh/upstreams.lock.json",
     "environment": {
-      "SPARKNET_ROCE_DIRECT_MESH_MB": "768",
+      "SPARKNET_ROCE_DIRECT_MESH_MB": "512",
       "SPARKNET_ROCE_ALLGATHER_MAX_BYTES": "4194304",
       "SPARKNET_ROCE_MAX_COLLECTIVE_BYTES": "16777216"
     },
     "container": {
-      "image": "spark-ds41f:exp-prefill-direct-mesh-r10",
+      "image": "spark-ds41f:exp-prefill-direct-mesh-r11",
       "expected_labels": {
-        "local.spark-ds41f.spark_ds41.tree": "c63575afc0e0072ae9cb0a82b0dd05fa6c74d0c32b2edeb19722bd60cccdc3c7",
+        "local.spark-ds41f.spark_ds41.tree": "c87eadddcfe5f7aabce96296434a3febd46ff6a4890724cfe6bfb1aee2c1d54b",
         "local.spark-ds41f.sparknet.tree": "6cafe6e6184b4f009799ffc692eb3958ae8b1c8a"
       }
     }
