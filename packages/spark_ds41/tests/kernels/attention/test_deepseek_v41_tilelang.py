@@ -1355,15 +1355,30 @@ def test_sparse_mla_plan_routes_right_sizes_head_block_and_decode_waves(monkeypa
 
     r24 = SparseMlaV41Plan.routes(24, 128, 512, 128, swa_page_size=128, max_rows=2048)
     assert r24.segments == 5
-    assert r24.split_max_rows == 4
-    assert r24.decode_max_rows == 28
+    assert r24.split_max_rows == 0
+    assert r24.decode_max_rows == 19
+    assert "split" not in r24.kernels
     assert r24.kernels["extend"][2]["block_H"] == 32
     assert r24.kernels["extend"][2]["threads"] == 256
     assert r24.kernels["decode"][2]["block_H"] == 32
     assert r24.kernels["decode"][2]["threads"] == 256
-    assert r24.kernels["split"][2]["block_H"] == 16
-    assert r24.kernels["split"][2]["threads"] == 128
-    assert r24.kernels["split"][2].get("skip_inactive", True) is True
+    assert r24.kernels["decode"][2].get("skip_inactive", True) is True
+
+    r24_explicit = SparseMlaV41Plan.routes(
+        24,
+        128,
+        512,
+        128,
+        swa_page_size=128,
+        max_rows=2048,
+        decode_max_rows=28,
+        split_max_rows=4,
+    )
+    assert r24_explicit.split_max_rows == 4
+    assert r24_explicit.decode_max_rows == 28
+    assert r24_explicit.kernels["split"][2]["block_H"] == 16
+    assert r24_explicit.kernels["split"][2]["threads"] == 128
+    assert r24_explicit.kernels["split"][2].get("skip_inactive", True) is True
 
     swa24 = SparseMlaV41Plan.routes(24, 128, 0, 128, swa_page_size=128, max_rows=2048)
     assert swa24.segments == 1
@@ -1388,6 +1403,65 @@ def test_sparse_mla_short_indexed_segments_match_across_routes(heads, rows=6):
     )
     for kernel, out in outs.items():
         assert torch.equal(out, outs["extend"]), f"{kernel} differs from extend"
+
+
+def test_sparse_mla_tp3_default_cutoff_matches_forced_routes():
+    """Default 24-head TP3 plan caps decode at 2 waves without split, and matches
+    forced extend bit-for-bit on both sides of the decode_max_rows cutoff."""
+    sms = torch.cuda.get_device_properties(DEVICE).multi_processor_count
+    expected_cutoff = 2 * sms // 5
+    if expected_cutoff < 1:
+        pytest.skip(f"needs at least 3 SMs, got {sms}")
+
+    rows_ext = expected_cutoff + 1
+    rows_dec = min(6, expected_cutoff)
+    plan = SparseMlaV41Plan(24, 128, 512, 128, swa_page_size=128, max_rows=rows_ext + 3)
+    assert plan.split_max_rows == 0
+    assert plan.decode_max_rows == expected_cutoff
+    assert "split" not in plan.kernels
+    assert plan.kernel_for(expected_cutoff) == "decode"
+    assert plan.kernel_for(rows_ext) == "extend"
+
+    case = _mla_case(512, 24, rows_ext)
+    case["idx_len"][0] = 0
+    swa_pool = _paged(case["swa"], case["swa_page"])
+    idx_pool = _paged(case["idx"], case["idx_page"])
+
+    out_auto_ext = torch.empty((rows_ext, 24, HEAD_DIM), dtype=torch.bfloat16, device=DEVICE)
+    out_forced_ext = torch.empty_like(out_auto_ext)
+    ext_kwargs = dict(
+        idx_cache=idx_pool,
+        idx_indices=case["idx_logical"],
+        idx_lengths=case["idx_len"],
+        idx_page_table=case["table"],
+    )
+    plan.run(
+        case["q"], swa_pool, case["swa_idx"], case["swa_len"],
+        case["sinks"], case["positions"], case["rope"], out_auto_ext, **ext_kwargs,
+    )
+    plan.run(
+        case["q"], swa_pool, case["swa_idx"], case["swa_len"],
+        case["sinks"], case["positions"], case["rope"], out_forced_ext, kernel="extend", **ext_kwargs,
+    )
+    assert torch.equal(out_auto_ext, out_forced_ext)
+
+    out_auto_dec = torch.empty((rows_dec, 24, HEAD_DIM), dtype=torch.bfloat16, device=DEVICE)
+    out_dec_ext = torch.empty_like(out_auto_dec)
+    dec_kwargs = dict(
+        idx_cache=idx_pool,
+        idx_indices=case["idx_logical"][:rows_dec],
+        idx_lengths=case["idx_len"][:rows_dec],
+        idx_page_table=case["table"][:rows_dec],
+    )
+    plan.run(
+        case["q"][:rows_dec], swa_pool, case["swa_idx"][:rows_dec], case["swa_len"][:rows_dec],
+        case["sinks"], case["positions"][:rows_dec], case["rope"], out_auto_dec, **dec_kwargs,
+    )
+    plan.run(
+        case["q"][:rows_dec], swa_pool, case["swa_idx"][:rows_dec], case["swa_len"][:rows_dec],
+        case["sinks"], case["positions"][:rows_dec], case["rope"], out_dec_ext, kernel="extend", **dec_kwargs,
+    )
+    assert torch.equal(out_auto_dec, out_dec_ext)
 
 
 def test_indexer_score_vectorizes_kpool_loads_and_coschedules_dense_rows():

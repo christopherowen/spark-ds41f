@@ -1201,21 +1201,27 @@ class SparseMlaV41Plan:
         chunks = tilelang.cdiv(swa_width, block_I) + tilelang.cdiv(idx_width, block_I)
         segments = tilelang.cdiv(chunks, segment_chunks)
         sms = torch.cuda.get_device_properties(device).multi_processor_count
+        head_blocks = tilelang.cdiv(heads, block_H)
+        # 24-head TP3 ranks (single 32-head block) pay 50% more Partial DRAM
+        # and merge work per row than 16-head ranks: a 2-wave decode cap
+        # (rows <= 19 on 48-SM GB10) balances mixed-length ragged batches while
+        # letting rows >= 20 use single-kernel extend, and 2-block split
+        # (block_H=16) doubles KV reads without beating decode.
+        tp3_single_block = heads == 24 and head_blocks == 1
         if decode_max_rows is None:
             # Single-segment layers (e.g. SWA-only) have no K/V segments to split:
             # decode/split would write FP32 Partial to DRAM and launch a merge kernel
             # for one segment, which is strictly slower than single-kernel extend.
+            decode_waves = 2 if tp3_single_block else DECODE_MAX_WAVES
             decode_max_rows = (
                 0
                 if segments <= 1
-                else DECODE_MAX_WAVES
-                * sms
-                // (segments * tilelang.cdiv(heads, block_H))
+                else decode_waves * sms // (segments * head_blocks)
             )
         if split_max_rows is None:
             split_max_rows = (
                 0
-                if segments <= 1 or not split_block_H
+                if segments <= 1 or not split_block_H or tp3_single_block
                 else sms // (segments * tilelang.cdiv(heads, split_block_H))
             )
         decode_max_rows = min(decode_max_rows, max_rows)
