@@ -1,0 +1,9 @@
+{
+  "notes": "Temporary profiling overlay for sp1..sp4 (r4 C64 16K) with torch profiler enabled for 40-layer prefill kernel breakdown.",
+  "extends": {
+    "config": "experiments/2026-12-18-tilelang-prefill/tp4-switched-c64.json"
+  },
+  "serve_options": {
+    "--profiler-config": "{\"profiler\":\"torch\",\"torch_profiler_dir\":\"/tmp/vllm_prof\"}"
+  }
+}
