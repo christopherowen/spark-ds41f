@@ -1398,6 +1398,18 @@ def test_sparse_mla_plan_routes_right_sizes_head_block_and_decode_waves(monkeypa
     assert r24_split.kernels["extend"][0] is sparse_mla_fwd_v41
     assert r24_split.split_max_rows == 4
 
+    r24_custom_h = SparseMlaV41Plan.routes(
+        24, 128, 512, 128, swa_page_size=128, max_rows=2048, block_H=16
+    )
+    assert r24_custom_h.kernels["extend"][0] is sparse_mla_fwd_v41
+    assert r24_custom_h.kernels["extend"][2]["block_H"] == 16
+
+    r24_custom_t = SparseMlaV41Plan.routes(
+        24, 128, 512, 128, swa_page_size=128, max_rows=2048, threads=128
+    )
+    assert r24_custom_t.kernels["extend"][0] is sparse_mla_fwd_v41
+    assert r24_custom_t.kernels["extend"][2]["threads"] == 128
+
     swa24 = SparseMlaV41Plan.routes(24, 128, 0, 128, swa_page_size=128, max_rows=2048)
     assert swa24.segments == 1
     assert swa24.split_max_rows == 0
@@ -1446,6 +1458,99 @@ def test_sparse_mla_tp3_qfrag_edge_rows_match_across_routes():
     )
     assert torch.equal(outs["extend"][0], torch.zeros_like(outs["extend"][0]))
     assert torch.equal(outs["decode"], outs["extend"])
+
+    swa_pool = _paged(case["swa"], case["swa_page"])
+    idx_pool = _paged(case["idx"], case["idx_page"])
+    bad_out = torch.empty((6, 24, HEAD_DIM), dtype=torch.bfloat16, device=DEVICE)
+    with pytest.raises(ValueError, match="use_qfrag=False"):
+        case["plan"].run(
+            case["q"],
+            swa_pool,
+            case["swa_idx"],
+            case["swa_len"],
+            case["sinks"],
+            case["positions"],
+            case["rope"],
+            bad_out,
+            idx_cache=idx_pool,
+            idx_indices=case["idx_logical"],
+            idx_lengths=case["idx_len"],
+            idx_page_table=case["table"],
+            kernel="split",
+        )
+
+
+def test_sparse_mla_tp3_qfrag_mxfp8_out_matches_bf16():
+    """TP3 register-Q BI=64 ``mxfp8_out=True`` matches BF16 ``extend`` after
+    dequantization, writes ``127`` scales on empty rows, and keeps ``extend`` and
+    ``decode`` bit-identical on both E4M3 values and UE8M0 scales."""
+    from spark_ds41.tilelang.sparse_mla import sparse_mla_fwd_v41_tp3_qfrag
+
+    case = _mla_case(512, 24, 6)
+    case["plan"] = SparseMlaV41Plan(
+        24, 128, 512, case["idx_page"], swa_page_size=case["swa_page"],
+        max_rows=6, decode_max_rows=6, split_max_rows=0,
+    )
+    swa_len = torch.tensor([0, 0, 64, 128, 128, 128], dtype=torch.int32, device=DEVICE)
+    idx_len = torch.tensor([0, 130, 0, 17, 256, 512], dtype=torch.int32, device=DEVICE)
+    case["swa_len"] = swa_len
+    case["idx_len"] = idx_len
+    case["swa_idx"] = torch.where(
+        torch.arange(128, device=DEVICE) < swa_len[:, None],
+        case["swa_idx"].clamp_min(0),
+        -1,
+    ).to(torch.int32)
+    case["idx_logical"] = torch.where(
+        torch.arange(512, device=DEVICE) < idx_len[:, None],
+        case["idx_logical"].clamp_min(0),
+        -1,
+    ).to(torch.int32)
+
+    bf16_outs = _mla_run(case)
+    swa_pool = _paged(case["swa"], case["swa_page"])
+    idx_pool = _paged(case["idx"], case["idx_page"])
+    args = (
+        case["q"],
+        swa_pool[:, : case["plan"].swa_bytes],
+        case["swa_idx"],
+        case["swa_len"],
+        idx_pool[:, : case["plan"].idx_bytes],
+        case["idx_logical"],
+        case["idx_len"],
+        case["table"],
+        case["sinks"],
+        case["positions"],
+        case["rope"],
+    )
+
+    ext_k = sparse_mla_fwd_v41_tp3_qfrag(
+        24, 128, 512, case["idx_page"], schedule="extend", swa_page_size=case["swa_page"],
+        mxfp8_out=True,
+    )
+    dec_k = sparse_mla_fwd_v41_tp3_qfrag(
+        24, 128, 512, case["idx_page"], schedule="decode", swa_page_size=case["swa_page"],
+        mxfp8_out=True,
+    )
+    ext_v = torch.empty((6, 24, HEAD_DIM), dtype=torch.float8_e4m3fn, device=DEVICE)
+    ext_s = torch.empty((6, 24, HEAD_DIM // 32), dtype=torch.uint8, device=DEVICE)
+    ext_k(*args, ext_v, ext_s)
+
+    dec_v = torch.empty_like(ext_v)
+    dec_s = torch.empty_like(ext_s)
+    scratch = [
+        torch.empty(shape, dtype=dtype, device=DEVICE)
+        for shape, dtype in case["plan"].scratch_specs(6, "decode")
+    ]
+    dec_k(*args, *scratch, dec_v, dec_s)
+
+    deq = (
+        ext_v.float().view(6, 24, HEAD_DIM // 32, 32)
+        * torch.exp2(ext_s.float() - 127.0).unsqueeze(-1)
+    ).view(6, 24, HEAD_DIM).bfloat16()
+    assert torch.equal(deq, bf16_outs["extend"])
+    assert torch.equal(ext_s[0], torch.full_like(ext_s[0], 127))
+    assert torch.equal(dec_v.view(torch.uint8), ext_v.view(torch.uint8))
+    assert torch.equal(dec_s, ext_s)
 
 
 @pytest.mark.parametrize("heads", [16, 24])

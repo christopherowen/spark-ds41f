@@ -1156,6 +1156,7 @@ def sparse_mla_fwd_v41_tp3_qfrag(
     segment_chunks: int = 2,
     skip_inactive: bool = True,
     swa_page_size: int = 1,
+    mxfp8_out: bool = False,
 ):
     """Register-resident-Q transposed Sparse MLA for 24-head indexed layers (TP3).
 
@@ -1410,6 +1411,7 @@ def sparse_mla_fwd_v41_tp3_qfrag(
         Positions,
         CosSin,
         Output,
+        OutScale=None,
     ):
         with T.Kernel(rows, threads=threads) as row:
             KV_shared = T.alloc_shared([BI, D], dtype)
@@ -1595,19 +1597,31 @@ def sparse_mla_fwd_v41_tp3_qfrag(
                         scale[r] = T.reinterpret(
                             T.Cast(T.uint32, 127 + exponent) << 23, T.float32
                         )
+                        if mxfp8_out:
+                            OutScale[
+                                row, h_base + r // blocks_per_head, r % blocks_per_head
+                            ] = T.Cast(T.uint8, biased)
                     for r, e in T.Parallel(h_chunk * blocks_per_head, 32):
                         hh = h_base + r // blocks_per_head
                         dd = (r % blocks_per_head) * 32 + e
-                        Output[row, hh, dd] = T.Cast(
-                            T.bfloat16,
-                            T.Cast(
-                                T.float32, T.Cast(T.float8_e4m3fn, X[r, e] * inv[r])
+                        if mxfp8_out:
+                            Output[row, hh, dd] = T.Cast(
+                                T.float8_e4m3fn, X[r, e] * inv[r]
                             )
-                            * scale[r],
-                        )
+                        else:
+                            Output[row, hh, dd] = T.Cast(
+                                T.bfloat16,
+                                T.Cast(
+                                    T.float32, T.Cast(T.float8_e4m3fn, X[r, e] * inv[r])
+                                )
+                                * scale[r],
+                            )
             else:
                 for h, d in T.Parallel(BH, D):
                     Output[row, h, d] = 0
+                if mxfp8_out:
+                    for h, b_i in T.Parallel(BH, blocks_per_head):
+                        OutScale[row, h, b_i] = T.Cast(T.uint8, 127)
 
     @T.macro
     def decode_body(
@@ -1625,6 +1639,7 @@ def sparse_mla_fwd_v41_tp3_qfrag(
         Partial,
         PartialStats,
         Output,
+        OutScale=None,
     ):
         with T.Kernel(segments, rows, threads=threads) as (seg, row):
             pdl.chain()
@@ -1816,19 +1831,69 @@ def sparse_mla_fwd_v41_tp3_qfrag(
                     scale[b_i] = T.reinterpret(
                         T.Cast(T.uint32, 127 + exponent) << 23, T.float32
                     )
+                    if mxfp8_out:
+                        OutScale[rc, hc, b_i] = T.Cast(T.uint8, biased)
                 for b_i, e in T.Parallel(D // 32, 32):
-                    Output[rc, hc, b_i * 32 + e] = T.Cast(
-                        T.bfloat16,
-                        T.Cast(
-                            T.float32, T.Cast(T.float8_e4m3fn, X[b_i, e] * inv[b_i])
+                    if mxfp8_out:
+                        Output[rc, hc, b_i * 32 + e] = T.Cast(
+                            T.float8_e4m3fn, X[b_i, e] * inv[b_i]
                         )
-                        * scale[b_i],
-                    )
+                    else:
+                        Output[rc, hc, b_i * 32 + e] = T.Cast(
+                            T.bfloat16,
+                            T.Cast(
+                                T.float32,
+                                T.Cast(T.float8_e4m3fn, X[b_i, e] * inv[b_i]),
+                            )
+                            * scale[b_i],
+                        )
             else:
                 for d in T.Parallel(D):
                     Output[rc, hc, d] = 0
+                if mxfp8_out:
+                    for b_i in T.Parallel(D // 32):
+                        OutScale[rc, hc, b_i] = T.Cast(T.uint8, 127)
 
     if schedule == "extend":
+        if mxfp8_out:
+
+            @T.prim_func
+            def sparse_mla(
+                Q: T.Tensor([rows, heads, D], dtype),
+                SwaRecords: T.StridedTensor(
+                    [swa_pool, swa_bytes], [swa_stride, 1], T.uint8
+                ),
+                SwaIndices: T.Tensor([rows, swa_width], T.int32),
+                SwaLengths: T.Tensor([rows], T.int32),
+                IdxRecords: T.StridedTensor(
+                    [idx_pool, idx_bytes], [idx_stride, 1], T.uint8
+                ),
+                IdxIndices: T.Tensor([rows, idx_width], T.int32),
+                IdxLengths: T.Tensor([rows], T.int32),
+                IdxPageTable: T.Tensor([rows, idx_pages], T.int32),
+                Sinks: T.Tensor([heads], accum_dtype),
+                Positions: T.Tensor([rows], T.int64),
+                CosSin: T.Tensor([positions_max, ROPE_DIM], accum_dtype),
+                Output: T.Tensor([rows, heads, D], T.float8_e4m3fn),
+                OutScale: T.Tensor([rows, heads, D // 32], T.uint8),
+            ):
+                extend_body(
+                    Q,
+                    SwaRecords,
+                    SwaIndices,
+                    SwaLengths,
+                    IdxRecords,
+                    IdxIndices,
+                    IdxLengths,
+                    IdxPageTable,
+                    Sinks,
+                    Positions,
+                    CosSin,
+                    Output,
+                    OutScale,
+                )
+
+            return sparse_mla
 
         @T.prim_func
         def sparse_mla(
@@ -1858,6 +1923,46 @@ def sparse_mla_fwd_v41_tp3_qfrag(
                 Positions,
                 CosSin,
                 Output,
+            )
+
+        return sparse_mla
+
+    if mxfp8_out:
+
+        @T.prim_func
+        def sparse_mla(
+            Q: T.Tensor([rows, heads, D], dtype),
+            SwaRecords: T.StridedTensor([swa_pool, swa_bytes], [swa_stride, 1], T.uint8),
+            SwaIndices: T.Tensor([rows, swa_width], T.int32),
+            SwaLengths: T.Tensor([rows], T.int32),
+            IdxRecords: T.StridedTensor([idx_pool, idx_bytes], [idx_stride, 1], T.uint8),
+            IdxIndices: T.Tensor([rows, idx_width], T.int32),
+            IdxLengths: T.Tensor([rows], T.int32),
+            IdxPageTable: T.Tensor([rows, idx_pages], T.int32),
+            Sinks: T.Tensor([heads], accum_dtype),
+            Positions: T.Tensor([rows], T.int64),
+            CosSin: T.Tensor([positions_max, ROPE_DIM], accum_dtype),
+            Partial: T.Tensor([rows, segments, heads, D], accum_dtype),
+            PartialStats: T.Tensor([rows, segments, heads, 2], accum_dtype),
+            Output: T.Tensor([rows, heads, D], T.float8_e4m3fn),
+            OutScale: T.Tensor([rows, heads, D // 32], T.uint8),
+        ):
+            decode_body(
+                Q,
+                SwaRecords,
+                SwaIndices,
+                SwaLengths,
+                IdxRecords,
+                IdxIndices,
+                IdxLengths,
+                IdxPageTable,
+                Sinks,
+                Positions,
+                CosSin,
+                Partial,
+                PartialStats,
+                Output,
+                OutScale,
             )
 
         return sparse_mla
@@ -1972,7 +2077,9 @@ class SparseMlaV41Plan:
             and swa_width % 64 == 0
             and idx_width % 64 == 0
             and tp3_qfrag_smem_bytes <= 98 * 1024
+            and block_H == 32
             and block_I == 32
+            and threads == 256
             and segment_chunks == SEGMENT_CHUNKS
             and not (split_max_rows is not None and split_max_rows > 0)
         ):
@@ -2128,11 +2235,18 @@ class SparseMlaV41Plan:
         page buffers may have any row stride.
 
         The indexed tensors are required when ``idx_width > 0`` and absent
-        otherwise. ``kernel`` forces ``"split"``, ``"decode"`` or ``"extend"``.
+        otherwise. ``kernel`` forces ``"split"``, ``"decode"`` or ``"extend"``;
+        forcing ``"split"`` on 24-head indexed layers requires building the plan
+        with ``use_qfrag=False``.
         """
         rows = q.shape[0]
         assert rows <= self.max_rows, f"{rows} rows exceed the plan ({self.max_rows})"
         kernel = kernel or self.kernel_for(rows)
+        if kernel not in self.kernels:
+            raise ValueError(
+                f"kernel route {kernel!r} is not available in this plan "
+                f"(available: {sorted(self.kernels)}; pass use_qfrag=False to force 'split')"
+            )
         indexed = (idx_cache, idx_indices, idx_lengths, idx_page_table)
         assert all(t is not None for t in indexed) == bool(self.idx_width), (
             "indexed tensors must match idx_width"
