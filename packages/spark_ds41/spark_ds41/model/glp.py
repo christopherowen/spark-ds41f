@@ -61,6 +61,7 @@ HOOK_POINT = "residual_stream_post_layer"
 FOLD_HOOK_POINT = "hc_fold_pre_engram"
 SPEC_VERSION = 1
 FOLD_SPEC_VERSION = 3
+CLAMP_SPEC_VERSION = 4
 HOOK_VERSIONS = {
     HOOK_POINT: SPEC_VERSION,
     FOLD_HOOK_POINT: FOLD_SPEC_VERSION,
@@ -197,12 +198,70 @@ def _read_glp(
             "and never adds a control vector (an absent mode means 'add')"
         )
     version = metadata.get("glp.spec_version")
-    if type(version) is not int or version not in (SPEC_VERSION, FOLD_SPEC_VERSION):
+    if type(version) is not int or version not in (
+        SPEC_VERSION,
+        FOLD_SPEC_VERSION,
+        CLAMP_SPEC_VERSION,
+    ):
         raise ValueError(
             f"{path}: glp.spec_version is {version!r}; this reader implements "
-            f"versions {SPEC_VERSION} and {FOLD_SPEC_VERSION} (rank 1, no alpha "
-            "scaling keys)"
+            f"versions {SPEC_VERSION}, {FOLD_SPEC_VERSION} and "
+            f"{CLAMP_SPEC_VERSION} (rank 1, no alpha scaling keys; version "
+            f"{CLAMP_SPEC_VERSION} only for the half-space clamp)"
         )
+    for feature_key in ("glp.stream_convention", "glp.layer_biases"):
+        if feature_key in metadata:
+            raise ValueError(
+                f"{path}: {feature_key} is not supported; this reader does "
+                "not implement that spec v4 feature and refuses the file "
+                "rather than guess at it"
+            )
+    if any(key.startswith("probe.") for key in metadata):
+        raise ValueError(
+            f"{path}: probe.* keys are not supported; this reader does not "
+            "implement the spec v4 oblique projection and refuses the file "
+            "rather than guess at it"
+        )
+    if "glp.probe_sha256" in metadata:
+        raise ValueError(
+            f"{path}: glp.probe_sha256 is present without probe support; "
+            "an orphan probe digest must fail closed (spec reader "
+            "checklist item 14)"
+        )
+    if "glp.orientation_margin" in metadata:
+        recorded = metadata["glp.orientation_margin"]
+        if not isinstance(recorded, str) or not recorded.strip():
+            raise ValueError(
+                f"{path}: glp.orientation_margin is {recorded!r}; it must "
+                "be a comma-separated list of L:m margins"
+            )
+        for entry in recorded.split(","):
+            parts = entry.strip().split(":")
+            layer_ok = (
+                len(parts) == 2
+                and parts[0] != ""
+                and all(piece.isdigit() for piece in parts[0].split("."))
+            )
+            if not layer_ok:
+                raise ValueError(
+                    f"{path}: glp.orientation_margin entry {entry!r} is "
+                    "not an L:m or L.j:m entry with an integer layer"
+                )
+            try:
+                value = float(parts[1])
+            except ValueError:
+                raise ValueError(
+                    f"{path}: glp.orientation_margin entry {entry!r} has "
+                    "no numeric margin"
+                ) from None
+            if not math.isfinite(value) or value <= 0:
+                raise ValueError(
+                    f"{path}: glp.orientation_margin entry {entry!r} is "
+                    "not strictly positive; a non-positive margin means "
+                    "the recorded row orientation is wrong and the clamp "
+                    "would suppress the wrong half-space (spec reader "
+                    "checklist item 13)"
+                )
     rank = metadata.get("glp.rank", 1)
     if type(rank) is not int or rank != 1:
         raise ValueError(f"{path}: glp.rank is {rank!r}; this reader applies rank 1")
@@ -218,7 +277,7 @@ def _read_glp(
             f"{path}: glp.hook_point is {hook!r}; this runtime applies at "
             f"{HOOK_POINT} or {FOLD_HOOK_POINT} only"
         )
-    if HOOK_VERSIONS[hook] != version:
+    if version != HOOK_VERSIONS[hook] and version != CLAMP_SPEC_VERSION:
         raise ValueError(
             f"{path}: glp.hook_point {hook!r} requires glp.spec_version "
             f"{HOOK_VERSIONS[hook]}, not {version!r}"
@@ -234,6 +293,51 @@ def _read_glp(
     alpha = metadata.get("glp.alpha_default")
     if alpha is not None and not (isinstance(alpha, float) and math.isfinite(alpha)):
         raise ValueError(f"{path}: glp.alpha_default is {alpha!r}")
+    clamp = metadata.get("glp.clamp")
+    if "glp.clamp" in metadata and version < CLAMP_SPEC_VERSION:
+        raise ValueError(
+            f"{path}: glp.clamp requires glp.spec_version "
+            f"{CLAMP_SPEC_VERSION}, not {version!r} (spec reader checklist "
+            "item 11)"
+        )
+    if clamp == "relu" and "glp.orientation_margin" not in metadata:
+        logger.warning(
+            "%s: glp.clamp is relu with no glp.orientation_margin; row "
+            "orientation is unattested and cannot be proved from tensors "
+            "alone (spec reader checklist item 13)",
+            path,
+        )
+    if clamp == "none":
+        clamp = None
+    if clamp is not None and clamp != "relu":
+        raise ValueError(
+            f"{path}: glp.clamp is {clamp!r}; this reader implements the "
+            "spec v4 half-space clamp relu only, and refuses a clamp it "
+            "does not implement rather than silently applying the file "
+            "unclamped"
+        )
+    clamp_tau = metadata.get("glp.clamp_tau", 0.0)
+    if clamp is None and "glp.clamp_tau" in metadata:
+        raise ValueError(
+            f"{path}: glp.clamp_tau is set but glp.clamp is absent; a tau "
+            "with no clamp would be silently ignored"
+        )
+    if (
+        type(clamp_tau) not in (int, float)
+        or not math.isfinite(clamp_tau)
+        or abs(clamp_tau) > 3.4028235e38
+    ):
+        raise ValueError(
+            f"{path}: glp.clamp_tau is {clamp_tau!r}; it must be a finite "
+            "float32-range number"
+        )
+    if clamp_tau < 0:
+        raise ValueError(
+            f"{path}: glp.clamp_tau is {clamp_tau!r}; a negative tau must "
+            "fail closed (spec, Half-space clamping): it would steer the "
+            "tokens the clamp exists to leave alone"
+        )
+    clamp_tau = float(clamp_tau) if clamp is not None else None
 
     directions: dict[int, np.ndarray] = {}
     for name, values in tensors.items():
@@ -279,6 +383,8 @@ def _read_glp(
             )
     file_sha256 = _file_sha256(path)
     info = {
+        "clamp": clamp,
+        "clamp_tau": clamp_tau,
         "file_sha256": file_sha256,
         "content_sha256": content_sha256.lower() if isinstance(content_sha256, str) else None,
         "spec_version": version,
@@ -356,6 +462,7 @@ class GLPSteering(nn.Module):
         max_tokens: int,
         *,
         hook_point: str = HOOK_POINT,
+        clamp_tau: float | None = None,
     ):
         super().__init__()
         if hook_point not in HOOK_VERSIONS:
@@ -369,6 +476,19 @@ class GLPSteering(nn.Module):
         # A tensor, not a Python float, which would be a graph constant.
         self.register_buffer(
             "alpha", torch.tensor([alpha], dtype=torch.float32), persistent=False
+        )
+        # The spec v4 half-space clamp threshold, same reasoning as alpha:
+        # a tensor the captured graph reads, not a baked constant. tau is
+        # only read by the clamped kernel variants; an unclamped file keeps
+        # the legacy kernels and this buffer is zeros.
+        self.clamp = clamp_tau is not None
+        self.register_buffer(
+            "tau",
+            torch.tensor(
+                [clamp_tau if clamp_tau is not None else 0.0],
+                dtype=torch.float32,
+            ),
+            persistent=False,
         )
         # The step's row marks (int32, 0 or 1): the model state marks the rows of
         # requests made to the steered model name, in place before every step, so
@@ -407,10 +527,14 @@ class GLPSteering(nn.Module):
                 self.directions.shape[1],
                 tuple(worlds),
                 mean_streams=True,
+                clamp=self.clamp,
             )
         else:
             tilelang_glp.declare(
-                self.hc_mult, self.directions.shape[1], tuple(worlds)
+                self.hc_mult,
+                self.directions.shape[1],
+                tuple(worlds),
+                clamp=self.clamp,
             )
 
     def step_rows(self, num_tokens: int) -> torch.Tensor:
@@ -454,6 +578,8 @@ class GLPSteering(nn.Module):
             rows,
             self.directions[layer],
             self.alpha,
+            tau=self.tau,
+            clamp=self.clamp,
         )
 
     def steer(
@@ -504,6 +630,8 @@ class GLPSteering(nn.Module):
                 self.directions[layer],
                 self.alpha,
                 True,
+                tau=self.tau,
+                clamp=self.clamp,
             )
         else:
             tilelang_glp.glp_steer(
@@ -514,6 +642,8 @@ class GLPSteering(nn.Module):
                 rows,
                 self.directions[layer],
                 self.alpha,
+                tau=self.tau,
+                clamp=self.clamp,
             )
 
 
@@ -542,19 +672,32 @@ def glp_steering(
         stack[layer] = torch.from_numpy(directions[layer])
     logger.info(
         "GLP steering on (%s, spec_version=%d): alpha=%s (alpha_default=%s, source=%s), "
-        "layers=%d %s, file_sha256=%s, content_sha256=%s, requests to %r",
+        "clamp=%s, layers=%d %s, file_sha256=%s, content_sha256=%s, requests to %r",
         hook,
         info["spec_version"],
         alpha,
         alpha_default,
         "override" if override is not None else "file",
+        (
+            f"relu tau={info['clamp_tau']}"
+            if info["clamp"] is not None
+            else "none"
+        ),
         len(layers),
         layers,
         info["file_sha256"][:16],
         info["content_sha256"][:16] if info["content_sha256"] else "none",
         model,
     )
-    return GLPSteering(stack, alpha, hc_mult, layers, max_tokens, hook_point=hook)
+    return GLPSteering(
+        stack,
+        alpha,
+        hc_mult,
+        layers,
+        max_tokens,
+        hook_point=hook,
+        clamp_tau=info["clamp_tau"],
+    )
 
 
 def main() -> None:
