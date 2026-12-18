@@ -30,6 +30,8 @@ logger = init_logger(__name__)
 # Vocabulary block of the candidates kernel; each block contributes
 # max_retries + 1 candidates to the merge.
 _CANDIDATE_BLOCK_SIZE = 1024
+# Poll rank-local sink counters on host every N steps instead of every step.
+_COUNTS_LOG_INTERVAL = 64
 
 
 @dataclass
@@ -137,6 +139,8 @@ class SinkSampler:
             len(SinkRow), dtype=torch.int64, pin_memory=True
         )
         self._counts_event: torch.cuda.Event | None = None
+        self._counts_step = 0
+        self._counts_pending = False
         self._logged_counts = (0,) * len(SinkRow)
         # Set during the startup warmup (end_warmup clears it).
         self.warming = False
@@ -151,6 +155,9 @@ class SinkSampler:
         )
         self._values_ring = torch.empty(
             (self._ring_size, max_logits), dtype=torch.float32, device=device
+        )
+        self._cut_cols_ring = torch.empty(
+            (self._ring_size, max_logits), dtype=torch.int32, device=device
         )
         self._events_ring = torch.empty(
             (self._ring_size, max(1, max_num_reqs), NUM_SINK_EVENT_FIELDS),
@@ -207,6 +214,45 @@ class SinkSampler:
             out=out_pair,
         )
         return flags
+
+    def flags_and_cut_cols(
+        self,
+        columns: torch.Tensor,
+        logits_indices: torch.Tensor,
+        drafts: torch.Tensor,
+        cu_num_logits: torch.Tensor,
+        num_reqs: int,
+        dead_cut: torch.Tensor | None,
+        vocab_start: int = 0,
+        vocab_cols: int | None = None,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """Fused ``flags()`` + ``cut_cols()`` in one TileLang launch."""
+        from spark_ds41.sampling import tilelang_sampling
+
+        num_logits = int(logits_indices.shape[0])
+        out_triple: tuple[torch.Tensor, torch.Tensor, torch.Tensor] | None = None
+        if num_logits <= self._flags_ring.shape[1] and columns.device == self.device:
+            slot = (self._flags_ring_idx + 1) % self._ring_size
+            self._flags_ring_idx = slot
+            out_triple = (
+                self._flags_ring[slot, :num_logits],
+                self._values_ring[slot, :num_logits],
+                self._cut_cols_ring[slot, :num_logits],
+            )
+        limit = self.vocab_size if vocab_cols is None else vocab_cols
+        flags, self.row_values, cut_cols = tilelang_sampling.sink_flags_and_cut_cols(
+            columns,
+            logits_indices,
+            drafts,
+            cu_num_logits,
+            num_reqs,
+            dead_cut,
+            self.config.threshold,
+            vocab_start,
+            limit,
+            out=out_triple,
+        )
+        return flags, cut_cols
 
     def cut(
         self,
@@ -396,9 +442,20 @@ class SinkSampler:
         tp_size: int,
     ) -> torch.Tensor:
         """``alternates_of_greedy_shards`` from per-row top-``num_candidates``
-        shard projections (``[num_logits, 2 * num_candidates]`` FP32)."""
+        shard projections (``[num_logits, 2 * num_candidates * tp_size]`` FP32
+        already gathered in Collective #1, or legacy ungathered
+        ``[num_logits, 2 * num_candidates]`` FP32)."""
         from spark_ds41.sampling import tilelang_sampling
 
+        if row_topk.shape[-1] == 2 * self.num_candidates * tp_size:
+            return tilelang_sampling.sink_merge_rows(
+                row_topk,
+                cu_num_logits,
+                sampled,
+                num_sampled,
+                self.num_alternates,
+                self.num_candidates,
+            )
         packed = tilelang_sampling.sink_select_top_rows(
             row_topk,
             cu_num_logits,
@@ -459,6 +516,8 @@ class SinkSampler:
                 token_ranks(rows, tokens_by_alt[i], ranks[i])
         return SinkAlternates(alternates, logprobs, ranks.t())
 
+    supports_fused_quarantine = True
+
     def apply(
         self,
         sampled: torch.Tensor,
@@ -473,6 +532,11 @@ class SinkSampler:
         total_len: torch.Tensor,
         bin_counts: torch.Tensor,
         values: torch.Tensor | None = None,
+        *,
+        sample_hidden_states: torch.Tensor | None = None,
+        columns: torch.Tensor | None = None,
+        logits_indices: torch.Tensor | None = None,
+        runaway_threshold: float = 1.0e8,
     ) -> SinkStepOutput:
         """The draft-zero policy, the alternates' bookkeeping and the step's
         events. With rejection on, updates ``sampled``, ``num_sampled`` and
@@ -531,6 +595,42 @@ class SinkSampler:
         new_tokens = alternates.tokens if alternates is not None else self.alternates
         from spark_ds41.sampling import tilelang_sampling
 
+        if sample_hidden_states is not None:
+            tilelang_sampling.sink_policy_with_quarantine(
+                sampled,
+                num_sampled,
+                num_rejected,
+                out.tokens if out.tokens is not None else sampled,
+                out.num_tokens if out.num_tokens is not None else num_sampled,
+                events,
+                out.recovered_logprobs if logprobs else self.alternate_logprobs,
+                out.recovered_ranks if logprobs else self.alternate_ranks,
+                cu_num_logits,
+                idx_mapping,
+                decoding,
+                flags,
+                values,
+                drafts,
+                new_tokens,
+                alternates.logprobs if logprobs else self.alternate_logprobs,
+                alternates.ranks if logprobs else self.alternate_ranks,
+                self.alternates,
+                self.alternate_logprobs,
+                self.alternate_ranks,
+                self.tries,
+                total_len,
+                bin_counts,
+                self.counts,
+                self.num_alternates,
+                self.rejection,
+                logprobs,
+                NUM_SINK_EVENT_FIELDS,
+                sample_hidden_states,
+                columns,
+                logits_indices,
+                runaway_threshold=runaway_threshold,
+            )
+            return out
         tilelang_sampling.sink_policy(
             sampled,
             num_sampled,
@@ -570,17 +670,20 @@ class SinkSampler:
         self.warming = False
         self.counts.zero_()
         self._counts_event = None
+        self._counts_step = 0
+        self._counts_pending = False
         self._logged_counts = (0,) * len(SinkRow)
 
     def log_counts(self, rank: int) -> None:
         """Logs this rank's flagged-row counts when they changed, except during
-        the startup warmup. The counts come from the previous step's copy, read
-        only once it completed: no synchronization. Then queues this step's
-        copy."""
+        the startup warmup. Throttled to every ``_COUNTS_LOG_INTERVAL`` steps
+        so steady-state decode incurs zero CUDA event/D2H overhead on the
+        non-sampling steps."""
         if self.warming:
             return
         event = self._counts_event
-        if event is not None and event.query():
+        if self._counts_pending and event is not None and event.query():
+            self._counts_pending = False
             counts = tuple(int(c) for c in self._counts_host.tolist())
             if counts != self._logged_counts:
                 self._logged_counts = counts
@@ -592,12 +695,15 @@ class SinkSampler:
                     sum(counts),
                     *counts,
                 )
+        step = self._counts_step
+        self._counts_step = step + 1
+        if self._counts_pending or (step % _COUNTS_LOG_INTERVAL) != 0:
+            return
         if event is None:
             event = self._counts_event = torch.cuda.Event()
-        elif not event.query():
-            return
         self._counts_host.copy_(self.counts, non_blocking=True)
         event.record()
+        self._counts_pending = True
 
     def register_warmups(
         self,

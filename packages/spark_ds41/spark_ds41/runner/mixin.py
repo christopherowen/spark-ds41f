@@ -35,6 +35,7 @@ from spark_ds41.sampling import (
 from spark_ds41.sampling.gpu_sink import SinkAlternates, SinkSampler, SinkStepOutput
 from spark_ds41.sampling.greedy_verification import (
     greedy_rejection_sample,
+    greedy_rejection_sample_fused,
     register_greedy_verification_warmups,
     register_sampled_verification_warmups,
     sample_tokens_and_alternates_from_shards,
@@ -43,6 +44,7 @@ from spark_ds41.sampling.greedy_verification import (
     sampled_rejection_sample_from_shards,
     vocab_parallel_pairs,
     vocab_parallel_pairs_from_head,
+    vocab_parallel_topk_from_head,
 )
 from spark_ds41.sampling.sink import (
     NUM_SINK_EVENT_FIELDS,
@@ -1204,9 +1206,24 @@ class SparkModelRunnerMixin:
             return super().capture_model(profile_only=profile_only)
         return self._capture_speculator_only(profile_only=profile_only)
 
+    def _bind_dynamic_draft_depth_provider(self) -> None:
+        av = getattr(self, "adaptive_verification", None)
+        spec = getattr(self, "speculator", None)
+        if (
+            av is None
+            or spec is None
+            or getattr(av, "_draft_depth_provider", None) is not None
+        ):
+            return
+        supports = getattr(spec, "_supports_dynamic_draft_depth", None)
+        provider = getattr(spec, "get_slot_draft_depths", None)
+        if callable(supports) and supports() and callable(provider):
+            av._draft_depth_provider = provider
+
     def profile_adaptive_verification(self) -> None:
         if self.adaptive_verification is None:
             return
+        self._bind_dynamic_draft_depth_provider()
         if hasattr(self.adaptive_verification, "warm_tail_shapes"):
             assert self.cudagraph_manager is not None
             self.adaptive_verification.warm_tail_shapes(
@@ -1403,6 +1420,7 @@ class SparkModelRunnerMixin:
                 + tilelang_inputs.scatter_rows_calls(
                     torch.int64, torch.float32, gather=False
                 )
+                + tilelang_inputs.scatter_rows_pair_calls(torch.int64, torch.float32)
                 # The new requests' confidences (apply_staged_writes).
                 + tilelang_inputs.fill_rows_calls(torch.int64, torch.float32)
             )
@@ -1512,6 +1530,12 @@ class SparkModelRunnerMixin:
         if self.rejection_sampler is not None and self._greedy_verification_available():
             assert head is not None and processor is not None
             shard = head.shard_indices
+            sink_obj = getattr(self, "sink", None)
+            greedy_num_alts = (
+                int(sink_obj.num_alternates)
+                if sink_obj is not None and getattr(sink_obj, "rejection", False)
+                else 0
+            )
             register_greedy_verification_warmups(
                 logits_dtype=(processor.head_dtype or head.weight.dtype),
                 logits_stride=head.num_embeddings_per_partition,
@@ -1529,6 +1553,7 @@ class SparkModelRunnerMixin:
                         else (self.rejection_sampler.num_speculative_steps,)
                     )
                 ),
+                num_alternates=greedy_num_alts,
             )
         if (
             self.rejection_sampler is not None
@@ -1688,6 +1713,8 @@ class SparkModelRunnerMixin:
         sample_hidden_states: torch.Tensor,
         input_batch: InputBatch,
         sink_flags: torch.Tensor | None = None,
+        *,
+        cut_cols: torch.Tensor | None = None,
     ) -> SamplerOutput:
         """The rejection sampler's output for an all-greedy step, without the
         logits all-gather: the same committed tokens, bit for bit."""
@@ -1703,6 +1730,7 @@ class SparkModelRunnerMixin:
         )
         local_logits: torch.Tensor | None = None
         row_topk: torch.Tensor | None = None
+        pairs: torch.Tensor | None = None
         if (
             not has_min_tokens
             and hasattr(head, "tilelang_vocab_greedy")
@@ -1720,15 +1748,16 @@ class SparkModelRunnerMixin:
                     "Using certified W_q screened greedy verification under sink rejection (top_k=%d)",
                     self.sink.num_candidates,
                 )
-                cut_cols = self.sink.cut_cols(
-                    sink_flags,
-                    drafts,
-                    input_batch.cu_num_logits,
-                    input_batch.num_reqs,
-                    shard.org_vocab_start_index,
-                    shard.num_org_elements,
-                )
-                pairs, row_topk = vocab_parallel_pairs_from_head(
+                if cut_cols is None:
+                    cut_cols = self.sink.cut_cols(
+                        sink_flags,
+                        drafts,
+                        input_batch.cu_num_logits,
+                        input_batch.num_reqs,
+                        shard.org_vocab_start_index,
+                        shard.num_org_elements,
+                    )
+                row_topk = vocab_parallel_topk_from_head(
                     head,
                     sample_hidden_states,
                     shard.num_org_elements,
@@ -1784,20 +1813,38 @@ class SparkModelRunnerMixin:
             ),
             self.rejection_sampler.num_speculative_steps,
         )
-        sampled, num_sampled = greedy_rejection_sample(
-            pairs,
-            drafts,
-            input_batch.cu_num_logits,
-            greedy_steps,
-        )
-        num_sampled, num_rejected = get_num_sampled_and_rejected(
-            num_sampled,
-            input_batch.seq_lens,
-            input_batch.cu_num_logits,
-            input_batch.idx_mapping,
-            self.sampler.req_states.prefill_len.gpu,
-            dead_row_cut=getattr(self, "_dead_row_cut", None),
-        )
+        dead_row_cut = getattr(self, "_dead_row_cut", None)
+        fused_alts: torch.Tensor | None = None
+        if row_topk is not None:
+            assert self.sink is not None
+            sampled, num_sampled, num_rejected, fused_alts = (
+                greedy_rejection_sample_fused(
+                    row_topk,
+                    drafts,
+                    input_batch.cu_num_logits,
+                    greedy_steps,
+                    input_batch.seq_lens,
+                    input_batch.idx_mapping,
+                    self.sampler.req_states.prefill_len.gpu,
+                    dead_row_cut=dead_row_cut,
+                    pair_width=2 * self.sink.num_candidates,
+                    idx_offset=self.sink.num_candidates,
+                    k=self.sink.num_candidates,
+                    num_alternates=self.sink.num_alternates,
+                )
+            )
+        else:
+            assert pairs is not None
+            sampled, num_sampled, num_rejected, _ = greedy_rejection_sample_fused(
+                pairs,
+                drafts,
+                input_batch.cu_num_logits,
+                greedy_steps,
+                input_batch.seq_lens,
+                input_batch.idx_mapping,
+                self.sampler.req_states.prefill_len.gpu,
+                dead_row_cut=dead_row_cut,
+            )
         output = SamplerOutput(
             sampled_token_ids=sampled,
             logprobs_tensors=None,
@@ -1807,7 +1854,9 @@ class SparkModelRunnerMixin:
         )
         if rejection:
             assert self.sink is not None
-            if row_topk is not None:
+            if fused_alts is not None:
+                output.sink_alternates = SinkAlternates(fused_alts)
+            elif row_topk is not None:
                 output.sink_alternates = SinkAlternates(
                     self.sink.alternates_of_greedy_top_candidates(
                         row_topk,
@@ -2644,6 +2693,23 @@ class SparkModelRunnerMixin:
         )
         return flags
 
+    def _sink_flags_and_cut_cols(
+        self, input_batch: InputBatch, vocab_start: int, vocab_cols: int
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        assert self.sink is not None
+        columns = self.model.get_sink_residual_columns()
+        drafts, _ = logits_rows(input_batch)
+        return self.sink.flags_and_cut_cols(
+            columns,
+            input_batch.logits_indices,
+            drafts,
+            input_batch.cu_num_logits,
+            input_batch.num_reqs,
+            getattr(self, "_dead_row_cut", None),
+            vocab_start=vocab_start,
+            vocab_cols=vocab_cols,
+        )
+
     @staticmethod
     def _check_sink_flags_across_ranks(flags: torch.Tensor) -> None:
         """Lab check: every tensor-parallel rank flagged the same rows."""
@@ -2661,12 +2727,42 @@ class SparkModelRunnerMixin:
         sampler_output: SamplerOutput,
         input_batch: InputBatch,
         sink_flags: torch.Tensor,
-    ) -> None:
-        """The draft-zero policy and the step's sink events, on the device."""
+        *,
+        sample_hidden_states: torch.Tensor | None = None,
+        columns: torch.Tensor | None = None,
+        logits_indices: torch.Tensor | None = None,
+        runaway_threshold: float = RUNAWAY_RESIDUAL_THRESHOLD,
+    ) -> bool:
+        """The draft-zero policy and the step's sink events, on the device.
+        Returns True when numerical fault quarantine was fused into the same
+        kernel launch."""
         assert self.sink is not None and self.sampler is not None
         assert sampler_output.num_sampled is not None
         assert sampler_output.num_rejected is not None
         num_reqs = input_batch.num_reqs
+        fused_quarantine = (
+            sample_hidden_states is not None
+            and getattr(self.sink, "supports_fused_quarantine", False)
+        )
+        if fused_quarantine:
+            sampler_output.sink = self.sink.apply(
+                sampler_output.sampled_token_ids,
+                sampler_output.num_sampled,
+                sampler_output.num_rejected,
+                input_batch.cu_num_logits,
+                input_batch.idx_mapping,
+                self._sink_decoding[:num_reqs],
+                sink_flags,
+                logits_rows(input_batch)[0],
+                sampler_output.sink_alternates,
+                self.req_states.total_len.gpu,
+                self.sampler.penalties_state.output_bin_counts,
+                sample_hidden_states=sample_hidden_states,
+                columns=columns,
+                logits_indices=logits_indices,
+                runaway_threshold=runaway_threshold,
+            )
+            return True
         sampler_output.sink = self.sink.apply(
             sampler_output.sampled_token_ids,
             sampler_output.num_sampled,
@@ -2680,6 +2776,7 @@ class SparkModelRunnerMixin:
             self.req_states.total_len.gpu,
             self.sampler.penalties_state.output_bin_counts,
         )
+        return False
 
 
     @property
@@ -2730,7 +2827,7 @@ class SparkModelRunnerMixin:
                         shard.org_vocab_start_index,
                         shard.num_org_elements,
                     )
-                    pairs, dummy_topk = vocab_parallel_pairs_from_head(
+                    dummy_topk = vocab_parallel_topk_from_head(
                         head,
                         hidden_states,
                         shard.num_org_elements,
@@ -2739,19 +2836,20 @@ class SparkModelRunnerMixin:
                         cut_cols=cut_cols,
                         top_k=self.sink.num_candidates,
                     )
-                    dummy_sampled, dummy_num_sampled = greedy_rejection_sample(
-                        pairs,
-                        dummy_drafts,
-                        dummy_input_batch.cu_num_logits,
-                        self.rejection_sampler.num_speculative_steps,
-                    )
-                    self.sink.alternates_of_greedy_top_candidates(
-                        dummy_topk,
-                        dummy_input_batch.cu_num_logits,
-                        dummy_num_sampled,
-                        dummy_sampled,
-                        tp_size,
-                    )
+                    if self.sampler is not None:
+                        greedy_rejection_sample_fused(
+                            dummy_topk,
+                            dummy_drafts,
+                            dummy_input_batch.cu_num_logits,
+                            self.rejection_sampler.num_speculative_steps,
+                            dummy_input_batch.seq_lens,
+                            dummy_input_batch.idx_mapping,
+                            self.sampler.req_states.prefill_len.gpu,
+                            pair_width=2 * self.sink.num_candidates,
+                            idx_offset=self.sink.num_candidates,
+                            k=self.sink.num_candidates,
+                            num_alternates=self.sink.num_alternates,
+                        )
             num_draft_steps = getattr(
                 self, "num_draft_steps", self.rejection_sampler.num_speculative_steps
             )
@@ -2766,6 +2864,16 @@ class SparkModelRunnerMixin:
                     dummy_input_batch.cu_num_logits,
                     steps,
                 )
+                if self.sampler is not None:
+                    greedy_rejection_sample_fused(
+                        pairs,
+                        self.input_buffers.input_ids[:num_reqs],
+                        dummy_input_batch.cu_num_logits,
+                        steps,
+                        dummy_input_batch.seq_lens,
+                        dummy_input_batch.idx_mapping,
+                        self.sampler.req_states.prefill_len.gpu,
+                    )
         if self._sampled_verification_available():
             assert self.rejection_sampler is not None and self.sampler is not None
             head = self._language_model().lm_head
@@ -2913,13 +3021,24 @@ class SparkModelRunnerMixin:
         input_batch: InputBatch,
         sink_flags: torch.Tensor | None,
     ) -> tuple[SamplerOutput, torch.Tensor, torch.Tensor]:
+        get_columns = getattr(self.model, "get_sink_residual_columns", None)
+        columns = get_columns() if callable(get_columns) else None
         if sink_flags is not None:
-            self._apply_sink(output, input_batch, sink_flags)
+            fused = self._apply_sink(
+                output,
+                input_batch,
+                sink_flags,
+                sample_hidden_states=sample_hidden_states,
+                columns=columns,
+                logits_indices=input_batch.logits_indices,
+                runaway_threshold=RUNAWAY_RESIDUAL_THRESHOLD,
+            )
+            assert output.num_sampled is not None and output.num_rejected is not None
+            if fused:
+                return output, output.num_sampled, output.num_rejected
         assert output.num_sampled is not None and output.num_rejected is not None
         from spark_ds41.sampling import tilelang_sampling
 
-        get_columns = getattr(self.model, "get_sink_residual_columns", None)
-        columns = get_columns() if callable(get_columns) else None
         existing_events = output.sink.events if output.sink is not None else None
         out_events: torch.Tensor | None = None
         if existing_events is None and sample_hidden_states.is_cuda:
@@ -2956,6 +3075,27 @@ class SparkModelRunnerMixin:
             output.sink = SinkStepOutput(events)
         return output, output.num_sampled, output.num_rejected
 
+    def prepare_inputs(self, *args: Any, **kwargs: Any) -> InputBatch:
+        input_batch = super().prepare_inputs(*args, **kwargs)
+        # Under adaptive verification, pure-decode steps (bonus=1, no prefill,
+        # no PCP, total_num_logits == num_tokens) have cu_num_logits ==
+        # query_start_loc for every request, so logits_indices[i] == i and we
+        # can skip gather_hidden_rows + tilelang_inputs.logits_rows cleanly.
+        if (
+            not getattr(input_batch, "_logits_rows_contiguous", False)
+            and getattr(self, "pcp_manager", None) is None
+            and getattr(
+                getattr(self, "model_state", None),
+                "num_new_sampled_tokens_per_step",
+                1,
+            )
+            == 1
+            and not getattr(input_batch, "has_prefill", True)
+            and input_batch.logits_indices.shape[0] == input_batch.num_tokens
+        ):
+            input_batch._logits_rows_contiguous = True
+        return input_batch
+
     def _spark_try_sample(
         self,
         hidden_states: torch.Tensor,
@@ -2972,14 +3112,41 @@ class SparkModelRunnerMixin:
             sample_hidden_states = tilelang_inputs.gather_hidden_rows(
                 hidden_states, input_batch.logits_indices
             )
-        sink_flags = self._sink_flags(input_batch) if self.sink is not None else None
         if self._verifies_greedily(input_batch, grammar_output):
+            sink_flags: torch.Tensor | None = None
+            cut_cols: torch.Tensor | None = None
+            if self.sink is not None:
+                head = self._language_model().lm_head
+                any_min_tokens = getattr(
+                    self.sampler, "any_shard_min_tokens_mask", None
+                )
+                has_min_tokens = bool(
+                    callable(any_min_tokens)
+                    and any_min_tokens(input_batch.idx_mapping_np)
+                )
+                if (
+                    self.sink.rejection
+                    and not has_min_tokens
+                    and hasattr(head, "tilelang_vocab_greedy")
+                    and hasattr(head, "packed_bf16_exponent_base")
+                    and self.sink.num_candidates <= 16
+                    and hasattr(self.sink, "flags_and_cut_cols")
+                ):
+                    shard = head.shard_indices
+                    sink_flags, cut_cols = self._sink_flags_and_cut_cols(
+                        input_batch,
+                        shard.org_vocab_start_index,
+                        shard.num_org_elements,
+                    )
+                else:
+                    sink_flags = self._sink_flags(input_batch)
             output = self._verify_greedily(
-                sample_hidden_states, input_batch, sink_flags
+                sample_hidden_states, input_batch, sink_flags, cut_cols=cut_cols
             )
             return self._finalize_spark_sample(
                 output, sample_hidden_states, input_batch, sink_flags
             )
+        sink_flags = self._sink_flags(input_batch) if self.sink is not None else None
         if hasattr(input_batch, "ensure_expanded_idx_mapping"):
             input_batch.ensure_expanded_idx_mapping(self.input_buffers)
         if self._verifies_from_shards(input_batch, grammar_output, sink_flags):
@@ -3031,6 +3198,7 @@ class SparkModelRunnerMixin:
         )
 
     def sample_tokens(self, grammar_output: GrammarOutput | None):
+        self._bind_dynamic_draft_depth_provider()
         state = getattr(self, "execute_model_state", None)
         started_context = False
         if (

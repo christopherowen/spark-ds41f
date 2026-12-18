@@ -88,6 +88,7 @@ class DFlashCudaGraphManager(CudaGraphManager):
         progress_bar_desc: str = "Capturing CUDA graphs",
         *,
         capture_attn_metadata: bool = False,
+        query_len_to_spec_steps: Callable[[int], int] | None = None,
     ) -> None:
         def create_forward_fn(
             desc: BatchExecutionDescriptor,
@@ -137,17 +138,35 @@ class DFlashCudaGraphManager(CudaGraphManager):
                                 )
                             )
 
+            spec_steps = (
+                query_len_to_spec_steps(desc.uniform_token_count)
+                if query_len_to_spec_steps is not None
+                and desc.uniform_token_count is not None
+                else None
+            )
+
             def forward(cg_mode: CUDAGraphMode) -> None:
                 for update in metadata_updates:
                     update()
-                forward_fn(
-                    num_reqs,
-                    num_tokens,
-                    attn_metadata,
-                    slot_mappings,
-                    num_tokens_across_dp,
-                    cg_mode,
-                )
+                if spec_steps is not None:
+                    forward_fn(
+                        num_reqs,
+                        num_tokens,
+                        attn_metadata,
+                        slot_mappings,
+                        num_tokens_across_dp,
+                        cg_mode,
+                        num_speculative_tokens=spec_steps,
+                    )
+                else:
+                    forward_fn(
+                        num_reqs,
+                        num_tokens,
+                        attn_metadata,
+                        slot_mappings,
+                        num_tokens_across_dp,
+                        cg_mode,
+                    )
 
             return forward
 

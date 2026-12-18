@@ -752,3 +752,565 @@ def test_dflash_propose_uses_eager_for_partial_adaptive_spec_cap(monkeypatch):
         num_speculative_tokens=5,
     )
     assert recorded == [("dispatch", False), ("gen", 5)]
+
+
+def test_dspark_dynamic_5_to_7_switching_policy_and_graph_dispatch(monkeypatch):
+    """DSpark configured with 7 speculative steps defaults to q=5 across all batches,
+    switches to q=7 only for small batches (num_reqs <= 4) after an all-5-accepted
+    streak, drops back to q=5 on miss or high concurrency, and replays native FULL
+    graphs for both q=5 and q=7 without eager fallback."""
+    from types import MethodType
+
+    import numpy as np
+
+    from spark_ds41.sampling import tilelang_inputs
+    from spark_ds41.spec_decode import dflash as dflash_mod
+    from spark_ds41.spec_decode.dspark import DSparkSpeculator
+
+    dispatched = []
+    prepared = []
+
+    def fake_dispatch(
+        cg_manager, num_reqs, num_tokens, *, uniform_token_count, need_eager, **kwargs
+    ):
+        dispatched.append((num_reqs, num_tokens, uniform_token_count, need_eager))
+        return (
+            SimpleNamespace(
+                num_tokens=num_tokens,
+                num_reqs=num_reqs,
+                uniform_token_count=uniform_token_count,
+                cg_mode=dflash_mod.CUDAGraphMode.FULL,
+            ),
+            None,
+        )
+
+    def fake_prepare(*args):
+        # args[22]=num_query_per_req, args[23]=num_speculative_steps
+        prepared.append((args[22], args[23]))
+
+    monkeypatch.setattr(dflash_mod, "dispatch_cg_and_sync_dp", fake_dispatch)
+    monkeypatch.setattr(dflash_mod, "prepare_dflash_inputs", fake_prepare)
+    monkeypatch.setattr(
+        tilelang_inputs, "padding_rows", lambda *args, **kwargs: None
+    )
+
+    spec = object.__new__(DSparkSpeculator)
+    spec.__dict__.update(
+        num_speculative_steps=7,
+        num_query_per_req=7,
+        max_num_tokens=128,
+        max_num_reqs=8,
+        max_model_len=128,
+        dp_size=1,
+        dp_rank=0,
+        sample_from_anchor=True,
+        parallel_drafting_token_id=0,
+        draft_logits=None,
+        acceptance_estimator=SimpleNamespace(),
+        use_confidence_head=True,
+        draft_cp_rank=0,
+        draft_cp_size=1,
+        draft_cp_interleave=0,
+        draft_kv_cache_group_id=0,
+        draft_kv_cache_group_ids=[0],
+        kv_cache_config=None,
+        pcp_manager=None,
+        model_state=None,
+        _context_preparer=None,
+        _layer_group_idx=None,
+        _group_causal=False,
+        _padding_live=None,
+        _full_cg_needs_attn_metadata_build=False,
+        vllm_config=SimpleNamespace(
+            scheduler_config=SimpleNamespace(max_num_seqs=8)
+        ),
+        draft_tokens=torch.zeros((8, 7), dtype=torch.int64),
+        hidden_states=torch.zeros((128, 8)),
+        context_positions=torch.zeros((128,), dtype=torch.int32),
+        _context_slot_mappings=[torch.zeros((128,), dtype=torch.int64)],
+        _is_padding=torch.zeros((128,), dtype=torch.bool),
+        sample_indices=torch.zeros((56,), dtype=torch.int32),
+        sample_pos=torch.zeros((56,), dtype=torch.int32),
+        sample_idx_mapping=torch.zeros((56,), dtype=torch.int32),
+        temperature=torch.zeros((8,)),
+        seeds=torch.zeros((8,), dtype=torch.int64),
+        input_buffers=SimpleNamespace(
+            input_ids=torch.zeros((128,), dtype=torch.int32),
+            positions=torch.zeros((128,), dtype=torch.int32),
+            query_start_loc=torch.zeros((9,), dtype=torch.int32),
+            seq_lens=torch.zeros((8,), dtype=torch.int32),
+        ),
+        block_tables=SimpleNamespace(
+            slot_mappings=torch.zeros((1, 128), dtype=torch.int64),
+            input_block_tables=[torch.zeros((8, 8), dtype=torch.int32)],
+            block_sizes=[16],
+        ),
+        model=SimpleNamespace(
+            precompute_and_store_context_kv=lambda *args, **kwargs: None,
+            combine_hidden_states=lambda x: x,
+        ),
+        _prepare_eplb_forward=lambda n: None,
+    )
+    spec._init_dynamic_draft_depth_state(torch.device("cpu"))
+    assert spec._cudagraph_decode_query_lens() == {5: 8, 7: 4}
+    replayed = []
+    spec.query_cudagraph_manager = SimpleNamespace(
+        decode_max_reqs=spec._cudagraph_decode_query_lens(),
+        run_fullgraph=lambda desc: replayed.append(
+            (desc.num_reqs, desc.num_tokens, desc.uniform_token_count)
+        ),
+    )
+
+    def run_step(slots, num_sampled_vals, *, prefilling=None):
+        n = len(slots)
+        slots_np = np.asarray(slots, dtype=np.intp)
+        ib = SimpleNamespace(
+            num_reqs=n,
+            num_tokens=n,
+            num_scheduled_tokens=torch.ones((n,), dtype=torch.int32),
+            positions=torch.zeros((n,), dtype=torch.int32),
+            query_start_loc=torch.arange(n + 1, dtype=torch.int32),
+            idx_mapping=torch.tensor(slots, dtype=torch.int32),
+            idx_mapping_np=slots_np,
+            is_prefilling_np=(
+                np.zeros(n, dtype=bool)
+                if prefilling is None
+                else np.asarray(prefilling, dtype=bool)
+            ),
+            seq_lens_cpu_upper_bound=torch.full((n,), 16, dtype=torch.int32),
+        )
+        ns = torch.tensor(num_sampled_vals, dtype=torch.int32)
+        nr = torch.zeros((n,), dtype=torch.int32)
+        spec._observe_dynamic_draft_streak(ib, ns)
+        spec.propose(
+            ib,
+            {},
+            {},
+            torch.zeros((n, 8)),
+            None,
+            ns,
+            nr,
+            torch.zeros((8,), dtype=torch.int32),
+            torch.zeros((8,), dtype=torch.int32),
+            torch.zeros((8,)),
+            torch.zeros((8,), dtype=torch.int64),
+            num_speculative_tokens=7,
+        )
+
+    # 1. Partial acceptance (3 drafts accepted -> num_sampled=4): stays at q=5, FULL CG.
+    run_step([0], [4])
+    assert dispatched[-1] == (1, 5, 5, False)
+    assert prepared[-1] == (5, 5)
+    assert replayed[-1] == (1, 5, 5)
+    assert spec.get_slot_draft_depths(np.array([0])).tolist() == [5]
+
+    # 2. All-5 accepted (num_sampled=6): widens immediately to q=7, FULL CG.
+    run_step([0], [6])
+    assert dispatched[-1] == (1, 7, 7, False)
+    assert prepared[-1] == (7, 7)
+    assert replayed[-1] == (1, 7, 7)
+    assert spec.get_slot_draft_depths(np.array([0])).tolist() == [7]
+
+    # 3. High concurrency (num_reqs=5 > 4) with all slots streaking: forced to q=5!
+    run_step([0, 1, 2, 3, 4], [6, 6, 6, 6, 6])
+    assert dispatched[-1] == (5, 25, 5, False)
+    assert prepared[-1] == (5, 5)
+    assert replayed[-1] == (5, 25, 5)
+    assert spec.get_slot_draft_depths(np.array([0, 1, 2, 3, 4])).tolist() == [5] * 5
+
+    # 4. Small batch (num_reqs=4 <= 4) with streak active: widens to q=7!
+    run_step([0, 1, 2, 3], [6, 2, 2, 2])
+    assert dispatched[-1] == (4, 28, 7, False)
+    assert prepared[-1] == (7, 7)
+    assert replayed[-1] == (4, 28, 7)
+
+    # 5. Miss on all slots drops back to q=5; slot reuse clears streak.
+    run_step([0], [3])
+    assert dispatched[-1] == (1, 5, 5, False)
+    assert spec.get_slot_draft_depths(np.array([0])).tolist() == [5]
+
+    # Prefill-only batch stays at q=5 even if slot had prior streak flag.
+    spec._slot_wide_draft[0] = True
+    run_step([0], [6], prefilling=[True])
+    assert dispatched[-1] == (1, 5, 5, False)
+
+    # Slot reset clears streak.
+    spec._slot_wide_draft[2] = True
+    spec.reset_state()
+    assert not spec._slot_wide_draft.any()
+    assert (spec._slot_draft_depth == 5).all()
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+@pytest.mark.parametrize("with_margins", [False, True])
+def test_tilelang_confidence_calibrate_active_steps_gpu(with_margins):
+    """dspark_confidence_calibrate writes exact calibrated probabilities for
+    active_steps=5 and active_steps=7 inside a steps=7 output buffer and leaves
+    tail columns 5..6 untouched when active_steps=5."""
+    pytest.importorskip("tilelang")
+    from spark_ds41.tilelang.confidence import MARGIN_GAIN, dspark_confidence_calibrate
+
+    torch.manual_seed(42)
+    device = torch.device("cuda")
+    num_reqs, max_steps, hidden, rank = 4, 7, 256, 64
+    weight = torch.randn(hidden + rank, dtype=torch.float32, device=device) * 0.05
+    slope = torch.tensor([0.85], dtype=torch.float32, device=device)
+    intercepts = torch.linspace(-0.2, -1.4, max_steps, dtype=torch.float32, device=device)
+    req_slots = torch.tensor([2, 0, 3, 1], dtype=torch.int32, device=device)
+
+    for active_steps in (5, 7):
+        h = torch.randn(num_reqs * active_steps, hidden, dtype=torch.bfloat16, device=device)
+        m = torch.randn(num_reqs * active_steps, rank, dtype=torch.bfloat16, device=device)
+        idx_map = req_slots.repeat_interleave(active_steps)
+        margins = (
+            torch.rand(num_reqs * active_steps, dtype=torch.float32, device=device) * 4.0
+            if with_margins
+            else None
+        )
+        prob_out = torch.full((num_reqs * max_steps,), -9.0, dtype=torch.float32, device=device)
+        feat_out = torch.full((num_reqs, max_steps), -9.0, dtype=torch.float32, device=device)
+        pred_out = torch.full((num_reqs, max_steps), -9.0, dtype=torch.float32, device=device)
+
+        dspark_confidence_calibrate(
+            h,
+            m,
+            weight,
+            prob_out,
+            slope,
+            intercepts,
+            idx_map,
+            feat_out,
+            pred_out,
+            margins,
+            active_steps=active_steps,
+        )
+        torch.cuda.synchronize()
+
+        raw_dot = (
+            h.float() @ weight[:hidden] + m.float() @ weight[hidden:]
+        ).view(num_reqs, active_steps)
+        raw_prob = torch.sigmoid(raw_dot).clamp(1e-6, 1.0 - 1e-6)
+        head_feat = torch.log(raw_prob / (1.0 - raw_prob)).clamp(-40.0, 40.0)
+        if with_margins:
+            assert margins is not None
+            ref_feat = (
+                head_feat + MARGIN_GAIN * torch.log1p(margins.view(num_reqs, active_steps))
+            ).clamp(-40.0, 40.0)
+        else:
+            ref_feat = head_feat
+        ref_prob = torch.sigmoid(slope * ref_feat + intercepts[:active_steps])
+
+        prob_2d = prob_out.view(num_reqs, max_steps)
+        torch.testing.assert_close(prob_2d[:, :active_steps], ref_prob, atol=2e-3, rtol=2e-3)
+        for r in range(num_reqs):
+            s = int(req_slots[r].item())
+            torch.testing.assert_close(feat_out[s, :active_steps], ref_feat[r], atol=2e-2, rtol=2e-2)
+            torch.testing.assert_close(pred_out[s, :active_steps], ref_prob[r], atol=2e-3, rtol=2e-3)
+        if active_steps < max_steps:
+            assert torch.all(prob_2d[:, active_steps:] == -9.0)
+            assert torch.all(pred_out[:, active_steps:] == -9.0)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+def test_dspark_cudagraph_capture_and_replay_5_and_7_gpu(monkeypatch):
+    """Capture and replay real CUDA graphs for DSparkSpeculator._generate_draft at
+    both active_steps=5 and active_steps=7, verifying 0-ULP parity vs eager,
+    sentinel tail padding (-1 / 0.0) on q=5, and alternating q=5 -> q=7 -> q=5."""
+    pytest.importorskip("tilelang")
+    from spark_ds41.model.dspark import DSparkDeepseekV4ForCausalLM
+    from spark_ds41.spec_decode import dspark as dspark_mod
+    from spark_ds41.spec_decode.dspark import DSparkSpeculator
+    from spark_ds41.tilelang.confidence import TileLangConfidenceHead
+    from vllm.config.compilation import CUDAGraphMode
+
+    torch.manual_seed(7)
+    device = torch.device("cuda")
+    max_reqs, n_spec, hidden, rank, vocab = 4, 7, 128, 64, 256
+
+    monkeypatch.setattr(dspark_mod, "get_tensor_model_parallel_world_size", lambda: 1)
+    monkeypatch.setattr(
+        dspark_mod, "tensor_model_parallel_all_gather", lambda x, dim=-1: x
+    )
+
+    lm_head_w = torch.randn(vocab, hidden, dtype=torch.bfloat16, device=device) * 0.1
+    markov_embed_w = torch.randn(vocab, rank, dtype=torch.bfloat16, device=device) * 0.1
+    markov_bias_w = torch.randn(vocab, rank, dtype=torch.bfloat16, device=device) * 0.1
+    conf_head = object.__new__(TileLangConfidenceHead)
+    conf_head.hidden_size = hidden
+    conf_head.markov_rank = rank
+    conf_head.proj = SimpleNamespace(
+        weight=torch.randn(1, hidden + rank, dtype=torch.float32, device=device) * 0.05
+    )
+
+    class _FakeModel:
+        draft_id_to_target_id = None
+        draft_vocab_shard = (0, vocab)
+        vocab_parallel_greedy = True
+        fuses_screened_markov_greedy = False
+        confidence_takes_margin = True
+
+        def __init__(self):
+            self.model = SimpleNamespace(
+                markov_head=SimpleNamespace(
+                    embed=SimpleNamespace(weight=markov_embed_w)
+                ),
+                confidence_head=conf_head,
+            )
+
+        def supports_local_draft_argmax(self):
+            return False
+
+        def markov_embed_table(self):
+            return markov_embed_w
+
+        def compute_draft_logits_local(self, sample_hidden):
+            return torch.matmul(sample_hidden, lm_head_w.t())
+
+        def markov_greedy_pairs_local(self, markov_embed, base_logits, pairs, top2=False):
+            logits = base_logits.float() + torch.matmul(
+                markov_embed, markov_bias_w.t()
+            ).float()
+            top2_vals, top2_idx = logits.topk(2, dim=-1)
+            pairs[:, 0] = top2_vals[:, 0]
+            pairs[:, 1] = top2_idx[:, 0].to(torch.int32).view(torch.float32)
+            pairs[:, 2] = top2_vals[:, 1]
+            pairs[:, 3] = top2_idx[:, 1].to(torch.int32).view(torch.float32)
+
+        def compute_and_calibrate_confidence(
+            self,
+            h,
+            m,
+            out,
+            estimator,
+            idx_mapping,
+            *,
+            margins=None,
+            active_steps=None,
+        ):
+            return DSparkDeepseekV4ForCausalLM.compute_and_calibrate_confidence(
+                self,
+                h,
+                m,
+                out,
+                estimator,
+                idx_mapping,
+                margins=margins,
+                active_steps=active_steps,
+            )
+
+    spec = object.__new__(DSparkSpeculator)
+    backbone_buf = torch.zeros(max_reqs * n_spec, hidden, dtype=torch.bfloat16, device=device)
+    input_ids_buf = torch.zeros(max_reqs * n_spec, dtype=torch.int32, device=device)
+    sample_idx_map_buf = torch.zeros(max_reqs * n_spec, dtype=torch.int32, device=device)
+    sample_pos_buf = torch.zeros(max_reqs * n_spec, dtype=torch.int32, device=device)
+    sample_indices_buf = torch.arange(max_reqs * n_spec, dtype=torch.int32, device=device)
+
+    estimator = SimpleNamespace(
+        slope=torch.tensor([0.9], dtype=torch.float32, device=device),
+        intercepts=torch.linspace(-0.1, -1.0, n_spec, dtype=torch.float32, device=device),
+        features=torch.zeros(max_reqs, n_spec, dtype=torch.float32, device=device),
+        predictions=torch.zeros(max_reqs, n_spec, dtype=torch.float32, device=device),
+    )
+
+    spec.__dict__.update(
+        num_speculative_steps=n_spec,
+        num_query_per_req=n_spec,
+        max_num_reqs=max_reqs,
+        sample_from_anchor=True,
+        _draft_topk=None,
+        model=_FakeModel(),
+        sample_indices=sample_indices_buf,
+        sample_idx_mapping=sample_idx_map_buf,
+        sample_pos=sample_pos_buf,
+        use_confidence_head=True,
+        _confidence_margin=True,
+        _enable_top2_branch=True,
+        _markov_conf_weight=torch.zeros(rank, dtype=torch.float32, device=device),
+        _top2_branch_margin=0.0,
+        _top2_branch_weight=1.0,
+        input_buffers=SimpleNamespace(input_ids=input_ids_buf),
+        _anchor_idx=torch.arange(max_reqs, dtype=torch.int64, device=device) * n_spec,
+        _anchor_idx_by_q={
+            5: torch.arange(max_reqs, dtype=torch.int64, device=device) * 5,
+            7: torch.arange(max_reqs, dtype=torch.int64, device=device) * 7,
+        },
+        draft_tokens=torch.full((max_reqs, n_spec), -1, dtype=torch.int64, device=device),
+        draft_runner_up_tokens=torch.full(
+            (max_reqs, n_spec), -1, dtype=torch.int64, device=device
+        ),
+        draft_top2_margins=torch.zeros(max_reqs, n_spec, dtype=torch.float32, device=device),
+        _draft_top2_margins_flat=torch.zeros(
+            max_reqs * n_spec, dtype=torch.float32, device=device
+        ),
+        draft_logits=None,
+        draft_token_confidence_probs=torch.zeros(
+            max_reqs, n_spec, dtype=torch.float32, device=device
+        ),
+        acceptance_estimator=estimator,
+        _greedy_shard_pairs=torch.empty(max_reqs, 4, dtype=torch.float32, device=device),
+        _markov_step_embed=torch.empty(max_reqs, rank, dtype=torch.bfloat16, device=device),
+        _markov_confidence_embeds=torch.empty(
+            max_reqs, n_spec, rank, dtype=torch.bfloat16, device=device
+        ),
+        _markov_confidence_embeds_flat=torch.empty(
+            max_reqs * n_spec, rank, dtype=torch.bfloat16, device=device
+        ),
+        _run_model=lambda n_tok, *args, **kwargs: backbone_buf[:n_tok],
+    )
+
+    # Capture real CUDA graphs for (num_reqs, active_steps) in {(1,5),(2,5),(4,5),(1,7),(2,7)}.
+    graphs: dict[tuple[int, int], torch.cuda.CUDAGraph] = {}
+    configs = [(1, 5), (2, 5), (4, 5), (1, 7), (2, 7)]
+    for nr, q in configs:
+        sample_idx_map_buf[: nr * q].copy_(
+            torch.arange(nr, dtype=torch.int32, device=device).repeat_interleave(q)
+        )
+        spec._generate_draft(
+            nr, nr * q, None, None, None, CUDAGraphMode.NONE, num_speculative_tokens=q
+        )
+    torch.cuda.synchronize()
+
+    for nr, q in configs:
+        sample_idx_map_buf[: nr * q].copy_(
+            torch.arange(nr, dtype=torch.int32, device=device).repeat_interleave(q)
+        )
+        g = torch.cuda.CUDAGraph()
+        with torch.cuda.graph(g):
+            spec._generate_draft(
+                nr,
+                nr * q,
+                None,
+                None,
+                None,
+                CUDAGraphMode.FULL,
+                num_speculative_tokens=q,
+            )
+        graphs[(nr, q)] = g
+    torch.cuda.synchronize()
+
+    # Replay alternating q=5 -> q=7 -> q=5 with fresh randomized inputs and verify 0-ULP vs eager.
+    sequence = [(1, 5), (1, 7), (2, 5), (2, 7), (4, 5), (1, 5)]
+    for step_idx, (nr, q) in enumerate(sequence):
+        torch.manual_seed(100 + step_idx)
+        backbone_buf[: nr * q].copy_(
+            torch.randn(nr * q, hidden, dtype=torch.bfloat16, device=device)
+        )
+        input_ids_buf[: nr * q].copy_(
+            torch.randint(0, vocab, (nr * q,), dtype=torch.int32, device=device)
+        )
+        slots = torch.randperm(max_reqs, dtype=torch.int32, device=device)[:nr]
+        sample_idx_map_buf[: nr * q].copy_(slots.repeat_interleave(q))
+
+        spec.draft_tokens.fill_(999)
+        spec.draft_token_confidence_probs.fill_(0.99)
+        graphs[(nr, q)].replay()
+        torch.cuda.synchronize()
+        cg_tokens = spec.draft_tokens[:nr].clone()
+        cg_probs = spec.draft_token_confidence_probs[:nr].clone()
+
+        spec.draft_tokens.fill_(999)
+        spec.draft_token_confidence_probs.fill_(0.99)
+        spec._generate_draft(
+            nr, nr * q, None, None, None, CUDAGraphMode.NONE, num_speculative_tokens=q
+        )
+        torch.cuda.synchronize()
+        eager_tokens = spec.draft_tokens[:nr].clone()
+        eager_probs = spec.draft_token_confidence_probs[:nr].clone()
+
+        assert torch.equal(cg_tokens, eager_tokens), f"step {step_idx} ({nr},{q}) token mismatch"
+        assert torch.equal(cg_probs, eager_probs), f"step {step_idx} ({nr},{q}) prob mismatch"
+        assert torch.all(cg_tokens[:, :q] >= 0)
+        assert torch.all(cg_tokens[:, :q] < vocab)
+        assert torch.all((cg_probs[:, :q] >= 0.0) & (cg_probs[:, :q] <= 1.0))
+        if q < n_spec:
+            assert torch.all(cg_tokens[:, q:] == -1)
+            assert torch.all(cg_probs[:, q:] == 0.0)
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+def test_dspark_dynamic_streak_async_d2h_ring_cuda():
+    """CUDA 2-slot async pinned D2H ring tracks per-slot all-5-accepted streaks
+    with 1-step pipelining (zero current-step GPU stall) across ring wrap."""
+    import numpy as np
+    from spark_ds41.spec_decode.dspark import DSparkSpeculator
+
+    device = torch.device("cuda")
+    spec = object.__new__(DSparkSpeculator)
+    spec.num_speculative_steps = 7
+    spec.max_num_reqs = 8
+    spec.sample_from_anchor = True
+    spec.draft_logits = None
+    spec.acceptance_estimator = SimpleNamespace()
+    spec.use_confidence_head = True
+    spec._init_dynamic_draft_depth_state(device)
+
+    # 1-step pipelined async ring: observation from step t takes effect on step t+1.
+    expected = [
+        ([0], [6], 5),  # step 0 queues all-5 hit -> step 0 stays at 5 (no sync stall)
+        ([0], [8], 7),  # drains step 0's 6 -> widens to 7; queues 8
+        ([0], [5], 7),  # drains step 1's 8 -> stays 7; queues 5 (miss)
+        ([0], [4], 5),  # drains step 2's 5 -> drops back to 5; queues 4
+        ([0, 1], [6, 2], 5),  # drains step 3's 4 -> stays 5; queues slot 0 hit
+        ([0, 1], [2, 2], 7),  # drains step 4's slot 0 hit -> n=2<=4 widens to 7
+        ([0, 1, 2, 3, 4], [6, 6, 6, 6, 6], 5),  # n=5 > 4 -> forced to 5
+        ([0], [2], 7),  # drains step 6's slot 0 hit -> n=1<=4 widens to 7
+    ]
+    for slots, sampled_vals, want_depth in expected:
+        ib = SimpleNamespace(
+            num_reqs=len(slots),
+            idx_mapping_np=np.asarray(slots, dtype=np.intp),
+            is_prefilling_np=np.zeros(len(slots), dtype=bool),
+        )
+        ns = torch.tensor(sampled_vals, dtype=torch.int32, device=device)
+        spec._observe_dynamic_draft_streak(ib, ns)
+        got = spec._resolve_propose_spec_steps(ib, 7, dummy_run=False)
+        assert got == want_depth, f"slots={slots} sampled={sampled_vals}: got {got}, want {want_depth}"
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="requires CUDA")
+def test_tilelang_copy_apply_block7_respects_5_draft_sentinel_gpu():
+    """When block=7 and a dynamic 5-draft step leaves dspark_drafts[:, 5:7] = -1,
+    tilelang_copy.copy_apply caps short-suffix splicing to the 5 valid drafts
+    and never emits -1 inside the spliced continuation."""
+    pytest.importorskip("tilelang")
+    from spark_ds41.sampling import tilelang_copy as tlc
+
+    device = torch.device("cuda")
+    block, lookahead = 7, 16
+    # History at source=10 agrees on first 2 drafts [11, 12], then continues [501..505].
+    history = torch.zeros((2, 64), dtype=torch.int32, device=device)
+    history[0, 10:17] = torch.tensor([11, 12, 501, 502, 503, 504, 505], dtype=torch.int32)
+    idx_mapping = torch.tensor([0], dtype=torch.int64, device=device)
+    # chosen: [source=10, offered=-7 (short-suffix splice up to 7), after=7]
+    chosen = torch.tensor([[10, -7, 7]], dtype=torch.int32, device=device)
+    estimates = torch.tensor([0.9], dtype=torch.float32, device=device)
+    int_state = torch.zeros((2, tlc.STATE_COLUMNS), dtype=torch.int32, device=device)
+    # Dynamic 5-draft step inside a block=7 buffer: cols 5..6 are -1 / 0.0; col 2 has low conf.
+    dspark_drafts = torch.tensor(
+        [[11, 12, 13, 14, 15, -1, -1]], dtype=torch.int64, device=device
+    )
+    dspark_conf = torch.tensor(
+        [[0.8, 0.7, 0.1, 0.5, 0.4, 0.0, 0.0]], dtype=torch.float32, device=device
+    )
+    out_drafts = torch.full((1, lookahead), -99, dtype=torch.int64, device=device)
+    out_conf = torch.full((1, lookahead), -9.0, dtype=torch.float32, device=device)
+    out_planned = torch.full((1, lookahead), -9.0, dtype=torch.float32, device=device)
+
+    tlc.copy_apply(
+        idx_mapping,
+        history,
+        chosen,
+        estimates,
+        int_state,
+        dspark_drafts,
+        dspark_conf,
+        out_drafts,
+        out_conf,
+        out_planned,
+    )
+    torch.cuda.synchronize()
+
+    # Splice capped at dspark_valid=5: [11, 12, 501, 502, 503], cols 5..15 are -1 / 0.0.
+    assert out_drafts[0, :5].tolist() == [11, 12, 501, 502, 503]
+    assert torch.all(out_drafts[0, 5:] == -1)
+    assert torch.all(out_conf[0, 5:] == 0.0)

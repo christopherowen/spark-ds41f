@@ -331,3 +331,153 @@ def encode_expert_scale_codes(
     compact_bytes[wide_units + 1] = nibbles_tiled[:, 1]
     flat_bytes = compact_bytes.view(-1, block_N)
     return flat_bytes.view(torch.uint16), flat_bytes, offsets, base
+
+
+def encode_scale_codes_1bit(
+    exponents: torch.Tensor, block_N: int = 128
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Lossless optimal-base 1-bit + compact CSR exception encoding of ``[E, N, K // 32]`` UE8M0 scales.
+
+    Returns ``(sfb1, exc_ptr, exc_data, base)``:
+      - ``base``: ``uint8 [E, N]`` optimal per-row base ``b`` maximizing ``{b, b + 1}`` coverage
+      - ``sfb1``: ``uint8 [E * (N // block_N) * k_blocks, block_N // 2]`` packed 4-bit nibbles
+        (byte ``r`` holds row ``2 * r`` in low nibble and ``2 * r + 1`` in high nibble; bit ``k``
+        indicates ``scale == base + 1``)
+      - ``exc_ptr``: ``int32 [E * (N // block_N) * k_blocks + 1]`` CSR offsets per K-tile
+      - ``exc_data``: ``uint32 [num_exc]`` packed ``(row << 10) | (sub_k << 8) | scale_u8``
+    """
+    e = exponents.view(torch.uint8).contiguous()
+    if e.ndim != 3:
+        raise ValueError("scale exponents must be [experts, rows, K / 32]")
+    experts, n, ks = e.shape
+    if n % block_N or block_N != 128:
+        raise ValueError(f"N={n} must be a multiple of block_N=128 (got {block_N})")
+    device = e.device
+
+    nonzero = e > 0
+    row_max = e.amax(dim=-1)
+    min_nz = torch.where(nonzero, e, torch.full_like(e, 255)).amin(dim=-1)
+    row_min = torch.where(row_max > 0, min_nz, torch.zeros_like(min_nz))
+
+    max_span = int((row_max.to(torch.int32) - row_min.to(torch.int32)).max().item()) if e.numel() else 0
+    best_cov = torch.full((experts, n), -1, dtype=torch.int32, device=device)
+    base = row_min.clone()
+    e_i = e.to(torch.int16)
+    rmin_i = row_min.to(torch.int16)
+    for off in range(max_span + 1):
+        cand = rmin_i + off
+        c_exp = cand.unsqueeze(-1)
+        cov = (((e_i == c_exp) | (e_i == c_exp + 1)) & nonzero).sum(
+            dim=-1, dtype=torch.int32
+        )
+        better = cov > best_cov
+        best_cov = torch.where(better, cov, best_cov)
+        base = torch.where(better, cand.clamp(0, 255).to(torch.uint8), base)
+
+    pad = (-ks) % 4
+    if pad:
+        e_p = torch.nn.functional.pad(e, (0, pad), value=0)
+        nz_p = torch.nn.functional.pad(nonzero, (0, pad), value=False)
+    else:
+        e_p = e
+        nz_p = nonzero
+    k_blocks = e_p.shape[-1] // 4
+    n_slabs = n // block_N
+
+    e_t = (
+        e_p.view(experts, n_slabs, block_N, k_blocks, 4)
+        .permute(0, 1, 3, 2, 4)
+        .reshape(-1, block_N, 4)
+    )
+    nz_t = (
+        nz_p.view(experts, n_slabs, block_N, k_blocks, 4)
+        .permute(0, 1, 3, 2, 4)
+        .reshape(-1, block_N, 4)
+    )
+    base_t = (
+        base.view(experts, n_slabs, 1, block_N, 1)
+        .expand(experts, n_slabs, k_blocks, block_N, 1)
+        .reshape(-1, block_N, 1)
+    )
+
+    b16 = base_t.to(torch.int16)
+    e16 = e_t.to(torch.int16)
+    is_b1 = (e16 == (b16 + 1)) & nz_t
+    is_exc = (e16 != b16) & (e16 != (b16 + 1)) & nz_t
+
+    bits = is_b1.to(torch.uint8)
+    nib = bits[..., 0] | (bits[..., 1] << 1) | (bits[..., 2] << 2) | (bits[..., 3] << 3)
+    sfb1 = (nib[:, 0::2] | (nib[:, 1::2] << 4)).contiguous()
+
+    t_cnt = e_t.shape[0]
+    counts = is_exc.sum(dim=(1, 2), dtype=torch.int32)
+    exc_ptr = torch.zeros(t_cnt + 1, dtype=torch.int32, device=device)
+    torch.cumsum(counts, dim=0, out=exc_ptr[1:])
+
+    nz_idx = torch.nonzero(is_exc, as_tuple=False)
+    if nz_idx.shape[0] > 0:
+        t_i = nz_idx[:, 0]
+        r_i = nz_idx[:, 1].to(torch.int64)
+        sk_i = nz_idx[:, 2].to(torch.int64)
+        val_i = e_t[t_i, r_i, sk_i].to(torch.int64)
+        packed = (
+            ((r_i << 10) | (sk_i << 8) | val_i)
+            .to(torch.int32)
+            .view(torch.uint32)
+            .contiguous()
+        )
+    else:
+        packed = torch.empty((0,), dtype=torch.uint32, device=device)
+
+    return sfb1, exc_ptr, packed, base.contiguous()
+
+
+def expand_scale_codes_1bit(
+    sfb1: torch.Tensor,
+    exc_ptr: torch.Tensor,
+    exc_data: torch.Tensor,
+    base: torch.Tensor,
+    experts: int,
+    n: int,
+    k_blocks: int,
+    block_N: int = 128,
+) -> torch.Tensor:
+    """Inverse of ``encode_scale_codes_1bit``: restore ``[E, N, k_blocks]`` uint32 scale words."""
+    n_slabs = n // block_N
+    t_cnt = experts * n_slabs * k_blocks
+    lo = (sfb1 & 0xF).to(torch.int64)
+    hi = ((sfb1 >> 4) & 0xF).to(torch.int64)
+    nib = torch.stack([lo, hi], dim=-1).reshape(t_cnt, block_N)
+    spread = (nib * 0x00204081) & 0x01010101
+    base_t = (
+        base.view(experts, n_slabs, 1, block_N)
+        .expand(experts, n_slabs, k_blocks, block_N)
+        .reshape(t_cnt, block_N)
+        .to(torch.int64)
+    )
+    words = (
+        (spread + base_t * 0x01010101)
+        .to(torch.int32)
+        .view(torch.uint8)
+        .reshape(t_cnt, block_N, 4)
+        .clone()
+    )
+
+    if exc_data.numel() > 0:
+        counts = (exc_ptr[1:] - exc_ptr[:-1]).to(torch.int64)
+        tile_ids = torch.repeat_interleave(
+            torch.arange(t_cnt, device=sfb1.device), counts
+        )
+        rec = exc_data.view(torch.int32).to(torch.int64) & 0xFFFFFFFF
+        r_i = (rec >> 10) & 0x7F
+        sk_i = (rec >> 8) & 0x3
+        v_i = (rec & 0xFF).to(torch.uint8)
+        words[tile_ids, r_i, sk_i] = v_i
+
+    return (
+        words.reshape(experts, n_slabs, k_blocks, block_N, 4)
+        .permute(0, 1, 3, 2, 4)
+        .contiguous()
+        .view(torch.uint32)
+        .reshape(experts, n, k_blocks)
+    )

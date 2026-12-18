@@ -718,7 +718,7 @@ TILE_CONFIGS = {
 }
 
 SCREEN_TILE_CONFIGS = {
-    16: dict(block_N=32, threads=128, step_groups=2, num_stages=4),
+    16: dict(block_N=32, threads=128, step_groups=4, num_stages=3, act_stages=1),
     32: dict(block_N=32, threads=128, step_groups=2, num_stages=4, act_stages=2),
     64: dict(block_N=32, threads=256, step_groups=1, num_stages=4),
     128: dict(block_N=32, threads=256, step_groups=1, num_stages=2),
@@ -753,8 +753,8 @@ def screen_tile_config(block_M: int, k: int) -> dict:
     if k <= 2 * GROUP:
         return dict(block_N=32, threads=128, step_groups=1, num_stages=1)
     config = dict(SCREEN_TILE_CONFIGS[block_M])
-    if k % (GROUP * config["step_groups"]):
-        config["step_groups"] = 1
+    while config["step_groups"] > 1 and k % (GROUP * config["step_groups"]):
+        config["step_groups"] //= 2
     if k // (GROUP * config["step_groups"]) < config["num_stages"]:
         config["num_stages"] = max(1, k // (GROUP * config["step_groups"]))
         if config.get("act_stages") is not None:
@@ -1509,7 +1509,7 @@ __device__ __forceinline__ void vllm_vocab_finish_active_argmax(
                                             : (float)(1 << 30);
         }
         if constexpr (!TOP2_PAIRS) {
-          row_topk[topk_base + r] = (best_v != best_v) ? -CUDART_INF_F : best_v;
+          row_topk[topk_base + r] = (r == 0) ? best_v : ((best_v != best_v) ? -CUDART_INF_F : best_v);
           row_topk[topk_base + top_k + r] = (float)((long long)best_i + (long long)vocab_start);
         }
       }
@@ -4362,22 +4362,79 @@ def _head_row_tiles(layer: nn.Module) -> tuple[int, ...]:
     )
 
 
-def _packed_head_kernels(layer: nn.Module, out_dtype: torch.dtype) -> dict:
-    """A packed head's projection for every token tile, as calls (its exponent base
-    comes from the packed weights)."""
+def _packed_head_wide_kernels(layer: nn.Module, out_dtype: torch.dtype) -> dict:
+    """Single-read 256-row and 384-row TMA packed BF16 projection kernels for
+    wide verification/prefill batches (``M > 128``, ``K >= 512``)."""
     n, k = int(layer.weight.shape[0]), layer.packed_bf16_in_features
+    max_rows = getattr(layer, "tilelang_max_rows", None)
+    if k < 512 or k % GROUP != 0 or (max_rows is not None and max_rows <= 128):
+        return {}
+    base = layer.packed_bf16_exponent_base
+    tl_out = _OUT[out_dtype]
     return {
-        block_M: prepare.call(
-            packed_vocab_projection,
+        256: prepare.call(
+            packed_vocab_projection_tma_pp,
             n,
             k,
-            layer.packed_bf16_exponent_base,
-            block_M=block_M,
-            out_dtype=_OUT[out_dtype],
-            **tile_config(block_M, k),
-        )
-        for block_M in _head_row_tiles(layer)
+            base,
+            num_sub=4,
+            block_N=64,
+            stages_w=3,
+            threads=256,
+            out_dtype=tl_out,
+            evict_first_w=True,
+        ),
+        384: prepare.call(
+            packed_vocab_projection_tma_pp,
+            n,
+            k,
+            base,
+            num_sub=6,
+            block_N=64,
+            stages_w=3,
+            threads=512,
+            out_dtype=tl_out,
+            evict_first_w=True,
+        ),
     }
+
+
+def _packed_head_kernels(layer: nn.Module, out_dtype: torch.dtype) -> dict:
+    """A packed head's projection for every token tile in ``ROW_TILES``.
+
+    For ``K >= 512``, ``block_M = 128`` uses the 2-CTA/SM half-N TMA kernel
+    (strictly 0-ULP bit-identical to ``packed_vocab_projection``).
+    """
+    n, k = int(layer.weight.shape[0]), layer.packed_bf16_in_features
+    base = layer.packed_bf16_exponent_base
+    tl_out = _OUT[out_dtype]
+    use_tma_large = k >= 512 and k % GROUP == 0
+    kernels: dict[int, object] = {}
+    for block_M in _head_row_tiles(layer):
+        if use_tma_large and block_M == 128:
+            kernels[128] = prepare.call(
+                packed_vocab_projection_tma_hn,
+                n,
+                k,
+                base,
+                block_M=64,
+                block_N=64,
+                stages_w=2,
+                threads=128,
+                out_dtype=tl_out,
+                evict_first_w=True,
+            )
+        else:
+            kernels[block_M] = prepare.call(
+                packed_vocab_projection,
+                n,
+                k,
+                base,
+                block_M=block_M,
+                out_dtype=tl_out,
+                **tile_config(block_M, k),
+            )
+    return kernels
 
 
 def _refine_tile_config(n: int, k: int, block_M: int, fallback: dict) -> tuple[int, int, int]:
@@ -4649,7 +4706,13 @@ def _declare_markov_greedy(layer: nn.Module, kernels: dict) -> None:
     prepare.declare(lambda: calls, bind=bind_all)
 
 
-def _declare_head(layer: nn.Module, kernels: dict, out_dtype: torch.dtype) -> None:
+def _declare_head(
+    layer: nn.Module,
+    kernels: dict,
+    out_dtype: torch.dtype,
+    *,
+    wide_kernels: dict | None = None,
+) -> None:
     layer.tilelang_vocab_dtype = out_dtype
 
     def bind() -> None:
@@ -4657,8 +4720,16 @@ def _declare_head(layer: nn.Module, kernels: dict, out_dtype: torch.dtype) -> No
             block_M: function(*args, **kwargs)
             for block_M, (function, args, kwargs) in kernels.items()
         }
+        if wide_kernels:
+            layer.tilelang_vocab_wide = {
+                block_M: function(*args, **kwargs)
+                for block_M, (function, args, kwargs) in wide_kernels.items()
+            }
 
-    prepare.declare(lambda: list(kernels.values()), bind=bind)
+    all_calls = list(kernels.values()) + (
+        list(wide_kernels.values()) if wide_kernels else []
+    )
+    prepare.declare(lambda: all_calls, bind=bind)
 
 
 def prepare_packed_head(
@@ -4669,7 +4740,12 @@ def prepare_packed_head(
     reference head computes them). The head must be packed: the kernels depend on
     its exponent base."""
     _ensure_screen_weights(layer)
-    _declare_head(layer, _packed_head_kernels(layer, out_dtype), out_dtype)
+    _declare_head(
+        layer,
+        _packed_head_kernels(layer, out_dtype),
+        out_dtype,
+        wide_kernels=_packed_head_wide_kernels(layer, out_dtype),
+    )
     greedy = _packed_head_greedy_kernels(layer, out_dtype)
     xnorm_call = greedy["xnorm"]
     thresh_call = greedy["thresh"]
@@ -4795,7 +4871,16 @@ def project_head(
             dtype=getattr(layer, "tilelang_vocab_dtype", torch.bfloat16),
             device=x.device,
         )
-    kernel = layer.tilelang_vocab[row_tile(rows)]
+    wide = getattr(layer, "tilelang_vocab_wide", None)
+    if rows > 128 and wide and 256 in wide and 384 in wide:
+        if rows <= 256:
+            kernel = wide[256]
+        elif (rows + 383) // 384 < (rows + 255) // 256:
+            kernel = wide[384]
+        else:
+            kernel = wide[256]
+    else:
+        kernel = layer.tilelang_vocab[row_tile(rows)]
     if hasattr(layer, "packed_bf16_exponent_base"):
         kernel(
             x,
@@ -5525,6 +5610,1772 @@ def project_head_screened_markov_greedy_pairs(
     return pairs
 
 
+# ---------------------------------------------------------------------------
+# Track 3: Single-Read 128/256/384-Row TMA Packed BF16 LM Head (Strictly 0-ULP)
+# ---------------------------------------------------------------------------
+_TMA_PACKED_EXC_HEADER = (
+    _GREEDY_HEADER
+    + r"""
+template <int BM, int BN, int THREADS, int WARPS_M_ARG, int N_ROWS, int K_COLS>
+__device__ __forceinline__ void vllm_vocab_apply_row_exceptions_w(
+    float* __restrict__ c_frag,
+    const void* __restrict__ a_ptr,
+    const int* __restrict__ exception_rows,
+    const int* __restrict__ exception_entries,
+    const int* __restrict__ row_offsets,
+    int row_base, int col_base, int M, int num_exceptions, int tx) {
+  (void)exception_rows;
+  if (num_exceptions <= 0) return;
+  const uint16_t* __restrict__ A = reinterpret_cast<const uint16_t*>(a_ptr);
+  constexpr int WARPS = THREADS >> 5;
+  constexpr int WARPS_M = WARPS_M_ARG;
+  constexpr int WARPS_N = WARPS / WARPS_M;
+  constexpr int MMA_M = BM / (WARPS_M * 16);
+  constexpr int MMA_N = BN / (WARPS_N * 8);
+  const int warp_id = tx >> 5;
+  const int lane = tx & 31;
+  const int warp_m = warp_id % WARPS_M;
+  const int warp_n = warp_id / WARPS_M;
+  const int lane_row = lane >> 2;
+  const int lane_col = (lane & 3) * 2;
+  const int base_col = col_base + warp_n * (MMA_N * 8) + lane_col;
+
+  #pragma unroll
+  for (int n_tile = 0; n_tile < MMA_N; ++n_tile) {
+    const int col0 = base_col + n_tile * 8;
+    const int col1 = col0 + 1;
+    const int s0 = (col0 < N_ROWS) ? __ldg(&row_offsets[col0]) : 0;
+    const int e0 = (col0 < N_ROWS) ? __ldg(&row_offsets[col0 + 1]) : 0;
+    const int e1 = (col1 < N_ROWS) ? __ldg(&row_offsets[col1 + 1]) : e0;
+    for (int idx = s0; idx < e0; ++idx) {
+      const unsigned int entry = (unsigned int)__ldg(&exception_entries[idx]);
+      const int k_col = (int)(entry >> 16);
+      const unsigned int v_bits = (entry & 0xFFFFu) << 16;
+      const float val = __uint_as_float(v_bits);
+      #pragma unroll
+      for (int m_tile = 0; m_tile < MMA_M; ++m_tile) {
+        #pragma unroll
+        for (int r_half = 0; r_half < 2; ++r_half) {
+          const int r = warp_m * (MMA_M * 16) + m_tile * 16 + r_half * 8 + lane_row;
+          const int tok = (row_base + r < M) ? (row_base + r) : (M - 1);
+          const unsigned int a_bits = ((unsigned int)A[(long long)tok * K_COLS + k_col]) << 16;
+          const float a_val = __uint_as_float(a_bits);
+          const int frag_idx = ((m_tile * MMA_N + n_tile) * 2 + r_half) * 2;
+          c_frag[frag_idx] += val * a_val;
+        }
+      }
+    }
+    for (int idx = e0; idx < e1; ++idx) {
+      const unsigned int entry = (unsigned int)__ldg(&exception_entries[idx]);
+      const int k_col = (int)(entry >> 16);
+      const unsigned int v_bits = (entry & 0xFFFFu) << 16;
+      const float val = __uint_as_float(v_bits);
+      #pragma unroll
+      for (int m_tile = 0; m_tile < MMA_M; ++m_tile) {
+        #pragma unroll
+        for (int r_half = 0; r_half < 2; ++r_half) {
+          const int r = warp_m * (MMA_M * 16) + m_tile * 16 + r_half * 8 + lane_row;
+          const int tok = (row_base + r < M) ? (row_base + r) : (M - 1);
+          const unsigned int a_bits = ((unsigned int)A[(long long)tok * K_COLS + k_col]) << 16;
+          const float a_val = __uint_as_float(a_bits);
+          const int frag_idx = ((m_tile * MMA_N + n_tile) * 2 + r_half) * 2 + 1;
+          c_frag[frag_idx] += val * a_val;
+        }
+      }
+    }
+  }
+}
+"""
+    + "\n".join(
+        f"#define vllm_vocab_tma_exc_c{k}(BM, BN, TH, WM, NR, KC, A, er, ee, ro, rb, cb, M, E, tx) "
+        f"vllm_vocab_apply_row_exceptions_w<BM, BN, TH, WM, NR, KC>(C_{k}, A, er, ee, ro, rb, cb, M, E, tx)"
+        for k in range(6)
+    )
+)
+
+
+@tilelang.jit(
+    pass_configs={
+        tilelang.PassConfigKey.TL_DISABLE_WARP_SPECIALIZED: True,
+        tilelang.PassConfigKey.TL_DISABLE_THREAD_STORAGE_SYNC: True,
+    }
+)
+def packed_vocab_projection_tma_pp(
+    N: int,
+    K: int,
+    exponent_base: int,
+    num_sub: int = 4,
+    block_N: int = 64,
+    stages_w: int = 3,
+    threads: int = 256,
+    out_dtype: T.dtype = T.bfloat16,
+    evict_first_w: bool = True,
+):
+    """Single-read 256-row (4x64) / 384-row (6x64) TMA packed BF16 projection.
+
+    Uses 2-buffer ping-pong TMA activation loads (32 KiB) + 3-stage ``evict_first``
+    TMA packed-weight ring buffer (36 KiB) + decoded BF16 tile (16 KiB) = 84 KiB SMEM
+    (<= 99 KiB on GB10), 0 register spills, and strictly 0-ULP bit-identical outputs
+    to ``packed_vocab_projection``.
+    """
+    assert num_sub in (4, 6)
+    assert K % GROUP == 0
+    sub_M = 64
+    block_M = sub_M * num_sub
+    steps = K // GROUP
+    stages_w = min(stages_w, steps)
+    row_bytes = K + K // 2
+    base_minus_one = exponent_base - 1
+    slices = HALF // VEC
+    items = block_N * slices
+    warps_m = 4 if threads == 512 else 2
+    ev_pol = "evict_first" if evict_first_w else "evict_normal"
+    M = T.dynamic("M")
+    E = T.dynamic("E")
+
+    @T.prim_func
+    def vocab_packed_projection_tma_pp(
+        A: T.Tensor((M, K), T.bfloat16),
+        W: T.Tensor((N, row_bytes), T.uint8),
+        exception_rows: T.Tensor((E,), T.int32),
+        exception_entries: T.Tensor((E,), T.int32),
+        row_offsets: T.Tensor((N + 1,), T.int32),
+        C: T.Tensor((M, N), out_dtype),
+    ):
+        with T.Kernel(
+            T.ceildiv(M, block_M), T.ceildiv(N, block_N), threads=threads
+        ) as (by, bx):
+            pdl.chain()
+            T.import_source(_TMA_PACKED_EXC_HEADER)
+            A_sh = T.alloc_shared((2, sub_M, GROUP), T.bfloat16)
+            low_sh = T.alloc_shared((stages_w, block_N, GROUP), T.uint8)
+            code_sh = T.alloc_shared((stages_w, block_N, HALF), T.uint8)
+            B_sh = T.alloc_shared((block_N, GROUP), T.bfloat16)
+            C_0 = T.alloc_fragment((sub_M, block_N), T.float32)
+            C_1 = T.alloc_fragment((sub_M, block_N), T.float32)
+            C_2 = T.alloc_fragment((sub_M, block_N), T.float32)
+            C_3 = T.alloc_fragment((sub_M, block_N), T.float32)
+            C_4 = T.alloc_fragment(
+                (sub_M, block_N) if num_sub >= 6 else (1, 1), T.float32
+            )
+            C_5 = T.alloc_fragment(
+                (sub_M, block_N) if num_sub >= 6 else (1, 1), T.float32
+            )
+            low_a = T.alloc_local((VEC,), T.uint8)
+            low_b = T.alloc_local((VEC,), T.uint8)
+            codes = T.alloc_local((VEC,), T.uint8)
+            out_a = T.alloc_local((VEC,), T.bfloat16)
+            out_b = T.alloc_local((VEC,), T.bfloat16)
+            w_bar = T.alloc_barrier([32] * stages_w)
+            a_bar = T.alloc_barrier([32, 32])
+            tx = T.get_thread_binding()
+            T.clear(C_0)
+            T.clear(C_1)
+            T.clear(C_2)
+            T.clear(C_3)
+            if num_sub >= 6:
+                T.clear(C_4)
+                T.clear(C_5)
+
+            for p in T.unroll(stages_w - 1):
+                T.tma_copy(
+                    W[bx * block_N : (bx + 1) * block_N, p * GROUP : (p + 1) * GROUP],
+                    low_sh[p, :, :],
+                    barrier=w_bar[p],
+                    eviction_policy=ev_pol,
+                )
+                T.tma_copy(
+                    W[
+                        bx * block_N : (bx + 1) * block_N,
+                        K + p * HALF : K + (p + 1) * HALF,
+                    ],
+                    code_sh[p, :, :],
+                    barrier=w_bar[p],
+                    eviction_policy=ev_pol,
+                )
+                if tx < 32:
+                    T.barrier_arrive(w_bar[p])
+
+            half_sub = num_sub // 2
+            for s in T.serial(steps):
+                ws = s % stages_w
+                w_phase = (s // stages_w) & 1
+                T.tma_copy(
+                    A[
+                        by * block_M : by * block_M + sub_M,
+                        s * GROUP : (s + 1) * GROUP,
+                    ],
+                    A_sh[0, :, :],
+                    barrier=a_bar[0],
+                )
+                if tx < 32:
+                    T.barrier_arrive(a_bar[0])
+                nxt = s + stages_w - 1
+                if nxt < steps:
+                    nws = nxt % stages_w
+                    T.tma_copy(
+                        W[
+                            bx * block_N : (bx + 1) * block_N,
+                            nxt * GROUP : (nxt + 1) * GROUP,
+                        ],
+                        low_sh[nws, :, :],
+                        barrier=w_bar[nws],
+                        eviction_policy=ev_pol,
+                    )
+                    T.tma_copy(
+                        W[
+                            bx * block_N : (bx + 1) * block_N,
+                            K + nxt * HALF : K + (nxt + 1) * HALF,
+                        ],
+                        code_sh[nws, :, :],
+                        barrier=w_bar[nws],
+                        eviction_policy=ev_pol,
+                    )
+                    if tx < 32:
+                        T.barrier_arrive(w_bar[nws])
+
+                T.barrier_wait(w_bar[ws], w_phase)
+                for step in T.serial(T.ceildiv(items, threads)):
+                    item = step * threads + tx
+                    if items % threads == 0 or item < items:
+                        j = item // slices
+                        c = (item % slices) * VEC
+                        for v in T.vectorized(VEC):
+                            low_a[v] = low_sh[ws, j, c + v]
+                        for v in T.vectorized(VEC):
+                            low_b[v] = low_sh[ws, j, HALF + c + v]
+                        for v in T.vectorized(VEC):
+                            codes[v] = code_sh[ws, j, c + v]
+                        T.call_extern(
+                            "handle",
+                            f"vllm_vocab_decode_vec16<{base_minus_one}>",
+                            T.address_of(low_a[0]),
+                            T.address_of(low_b[0]),
+                            T.address_of(codes[0]),
+                            T.address_of(out_a[0]),
+                            T.address_of(out_b[0]),
+                        )
+                        for v in T.vectorized(VEC):
+                            B_sh[j, c + v] = out_a[v]
+                        for v in T.vectorized(VEC):
+                            B_sh[j, HALF + c + v] = out_b[v]
+
+                p0 = (s * half_sub + 0) & 1
+                T.tma_copy(
+                    A[
+                        by * block_M + sub_M : by * block_M + 2 * sub_M,
+                        s * GROUP : (s + 1) * GROUP,
+                    ],
+                    A_sh[1, :, :],
+                    barrier=a_bar[1],
+                )
+                if tx < 32:
+                    T.barrier_arrive(a_bar[1])
+                T.barrier_wait(a_bar[0], p0)
+                T.sync_threads()
+                T.gemm(A_sh[0, :, :], B_sh, C_0, transpose_B=True)
+                T.sync_threads()
+
+                T.tma_copy(
+                    A[
+                        by * block_M + 2 * sub_M : by * block_M + 3 * sub_M,
+                        s * GROUP : (s + 1) * GROUP,
+                    ],
+                    A_sh[0, :, :],
+                    barrier=a_bar[0],
+                )
+                if tx < 32:
+                    T.barrier_arrive(a_bar[0])
+                T.barrier_wait(a_bar[1], p0)
+                T.sync_threads()
+                if by * block_M + sub_M < M:
+                    T.gemm(A_sh[1, :, :], B_sh, C_1, transpose_B=True)
+                T.sync_threads()
+
+                p1 = (s * half_sub + 1) & 1
+                T.tma_copy(
+                    A[
+                        by * block_M + 3 * sub_M : by * block_M + 4 * sub_M,
+                        s * GROUP : (s + 1) * GROUP,
+                    ],
+                    A_sh[1, :, :],
+                    barrier=a_bar[1],
+                )
+                if tx < 32:
+                    T.barrier_arrive(a_bar[1])
+                T.barrier_wait(a_bar[0], p1)
+                T.sync_threads()
+                if by * block_M + 2 * sub_M < M:
+                    T.gemm(A_sh[0, :, :], B_sh, C_2, transpose_B=True)
+                T.sync_threads()
+
+                if num_sub == 4:
+                    T.barrier_wait(a_bar[1], p1)
+                    T.sync_threads()
+                    if by * block_M + 3 * sub_M < M:
+                        T.gemm(A_sh[1, :, :], B_sh, C_3, transpose_B=True)
+                    T.sync_threads()
+                else:
+                    T.tma_copy(
+                        A[
+                            by * block_M + 4 * sub_M : by * block_M + 5 * sub_M,
+                            s * GROUP : (s + 1) * GROUP,
+                        ],
+                        A_sh[0, :, :],
+                        barrier=a_bar[0],
+                    )
+                    if tx < 32:
+                        T.barrier_arrive(a_bar[0])
+                    T.barrier_wait(a_bar[1], p1)
+                    T.sync_threads()
+                    if by * block_M + 3 * sub_M < M:
+                        T.gemm(A_sh[1, :, :], B_sh, C_3, transpose_B=True)
+                    T.sync_threads()
+
+                    p2 = (s * half_sub + 2) & 1
+                    T.tma_copy(
+                        A[
+                            by * block_M + 5 * sub_M : by * block_M + 6 * sub_M,
+                            s * GROUP : (s + 1) * GROUP,
+                        ],
+                        A_sh[1, :, :],
+                        barrier=a_bar[1],
+                    )
+                    if tx < 32:
+                        T.barrier_arrive(a_bar[1])
+                    T.barrier_wait(a_bar[0], p2)
+                    T.sync_threads()
+                    if by * block_M + 4 * sub_M < M:
+                        T.gemm(A_sh[0, :, :], B_sh, C_4, transpose_B=True)
+                    T.sync_threads()
+
+                    T.barrier_wait(a_bar[1], p2)
+                    T.sync_threads()
+                    if by * block_M + 5 * sub_M < M:
+                        T.gemm(A_sh[1, :, :], B_sh, C_5, transpose_B=True)
+                    T.sync_threads()
+
+            T.call_extern(
+                "handle",
+                "vllm_vocab_tma_exc_c0",
+                sub_M, block_N, threads, warps_m, N, K,
+                T.address_of(A[0, 0]), T.address_of(exception_rows[0]),
+                T.address_of(exception_entries[0]), T.address_of(row_offsets[0]),
+                by * block_M, bx * block_N, M, E, tx,
+            )
+            T.copy(C_0, C[by * block_M, bx * block_N])
+            if by * block_M + sub_M < M:
+                T.call_extern(
+                    "handle",
+                    "vllm_vocab_tma_exc_c1",
+                    sub_M, block_N, threads, warps_m, N, K,
+                    T.address_of(A[0, 0]), T.address_of(exception_rows[0]),
+                    T.address_of(exception_entries[0]), T.address_of(row_offsets[0]),
+                    by * block_M + sub_M, bx * block_N, M, E, tx,
+                )
+                T.copy(C_1, C[by * block_M + sub_M, bx * block_N])
+            if by * block_M + 2 * sub_M < M:
+                T.call_extern(
+                    "handle",
+                    "vllm_vocab_tma_exc_c2",
+                    sub_M, block_N, threads, warps_m, N, K,
+                    T.address_of(A[0, 0]), T.address_of(exception_rows[0]),
+                    T.address_of(exception_entries[0]), T.address_of(row_offsets[0]),
+                    by * block_M + 2 * sub_M, bx * block_N, M, E, tx,
+                )
+                T.copy(C_2, C[by * block_M + 2 * sub_M, bx * block_N])
+            if by * block_M + 3 * sub_M < M:
+                T.call_extern(
+                    "handle",
+                    "vllm_vocab_tma_exc_c3",
+                    sub_M, block_N, threads, warps_m, N, K,
+                    T.address_of(A[0, 0]), T.address_of(exception_rows[0]),
+                    T.address_of(exception_entries[0]), T.address_of(row_offsets[0]),
+                    by * block_M + 3 * sub_M, bx * block_N, M, E, tx,
+                )
+                T.copy(C_3, C[by * block_M + 3 * sub_M, bx * block_N])
+            if num_sub >= 6:
+                if by * block_M + 4 * sub_M < M:
+                    T.call_extern(
+                        "handle",
+                        "vllm_vocab_tma_exc_c4",
+                        sub_M, block_N, threads, warps_m, N, K,
+                        T.address_of(A[0, 0]), T.address_of(exception_rows[0]),
+                        T.address_of(exception_entries[0]), T.address_of(row_offsets[0]),
+                        by * block_M + 4 * sub_M, bx * block_N, M, E, tx,
+                    )
+                    T.copy(C_4, C[by * block_M + 4 * sub_M, bx * block_N])
+                if by * block_M + 5 * sub_M < M:
+                    T.call_extern(
+                        "handle",
+                        "vllm_vocab_tma_exc_c5",
+                        sub_M, block_N, threads, warps_m, N, K,
+                        T.address_of(A[0, 0]), T.address_of(exception_rows[0]),
+                        T.address_of(exception_entries[0]), T.address_of(row_offsets[0]),
+                        by * block_M + 5 * sub_M, bx * block_N, M, E, tx,
+                    )
+                    T.copy(C_5, C[by * block_M + 5 * sub_M, bx * block_N])
+
+    return vocab_packed_projection_tma_pp
+
+
+@tilelang.jit(
+    pass_configs={
+        tilelang.PassConfigKey.TL_DISABLE_WARP_SPECIALIZED: True,
+        tilelang.PassConfigKey.TL_DISABLE_THREAD_STORAGE_SYNC: True,
+    }
+)
+def packed_vocab_projection_tma_hn(
+    N: int,
+    K: int,
+    exponent_base: int,
+    block_M: int = 64,
+    block_N: int = 64,
+    stages_w: int = 2,
+    threads: int = 128,
+    out_dtype: T.dtype = T.bfloat16,
+    evict_first_w: bool = True,
+):
+    """2-CTA/SM (48 KiB SMEM) half-N TMA packed BF16 projection for M=65..128.
+
+    Strictly 0-ULP bit-identical to ``packed_vocab_projection``, 0 spills.
+    """
+    assert K % GROUP == 0
+    half_N = block_N // 2
+    steps = K // GROUP
+    stages_w = min(stages_w, steps)
+    row_bytes = K + K // 2
+    base_minus_one = exponent_base - 1
+    slices = HALF // VEC
+    items = half_N * slices
+    warps_m = 4 if threads == 512 else 2
+    ev_pol = "evict_first" if evict_first_w else "evict_normal"
+    M = T.dynamic("M")
+    E = T.dynamic("E")
+
+    @T.prim_func
+    def vocab_packed_projection_tma_hn(
+        A: T.Tensor((M, K), T.bfloat16),
+        W: T.Tensor((N, row_bytes), T.uint8),
+        exception_rows: T.Tensor((E,), T.int32),
+        exception_entries: T.Tensor((E,), T.int32),
+        row_offsets: T.Tensor((N + 1,), T.int32),
+        C: T.Tensor((M, N), out_dtype),
+    ):
+        with T.Kernel(
+            T.ceildiv(M, block_M), T.ceildiv(N, block_N), threads=threads
+        ) as (by, bx):
+            pdl.chain()
+            T.import_source(_TMA_PACKED_EXC_HEADER)
+            A_sh = T.alloc_shared((block_M, GROUP), T.bfloat16)
+            low_sh = T.alloc_shared((stages_w, block_N, GROUP), T.uint8)
+            code_sh = T.alloc_shared((stages_w, block_N, HALF), T.uint8)
+            B_sh = T.alloc_shared((half_N, GROUP), T.bfloat16)
+            C_0 = T.alloc_fragment((block_M, half_N), T.float32)
+            C_1 = T.alloc_fragment((block_M, half_N), T.float32)
+            low_a = T.alloc_local((VEC,), T.uint8)
+            low_b = T.alloc_local((VEC,), T.uint8)
+            codes = T.alloc_local((VEC,), T.uint8)
+            out_a = T.alloc_local((VEC,), T.bfloat16)
+            out_b = T.alloc_local((VEC,), T.bfloat16)
+            w_bar = T.alloc_barrier([32] * stages_w)
+            a_bar = T.alloc_barrier([32])
+            tx = T.get_thread_binding()
+            T.clear(C_0)
+            T.clear(C_1)
+
+            for p in T.unroll(stages_w - 1):
+                T.tma_copy(
+                    W[bx * block_N : (bx + 1) * block_N, p * GROUP : (p + 1) * GROUP],
+                    low_sh[p, :, :],
+                    barrier=w_bar[p],
+                    eviction_policy=ev_pol,
+                )
+                T.tma_copy(
+                    W[
+                        bx * block_N : (bx + 1) * block_N,
+                        K + p * HALF : K + (p + 1) * HALF,
+                    ],
+                    code_sh[p, :, :],
+                    barrier=w_bar[p],
+                    eviction_policy=ev_pol,
+                )
+                if tx < 32:
+                    T.barrier_arrive(w_bar[p])
+
+            for s in T.serial(steps):
+                ws = s % stages_w
+                w_phase = (s // stages_w) & 1
+                a_phase = s & 1
+                T.tma_copy(
+                    A[by * block_M : (by + 1) * block_M, s * GROUP : (s + 1) * GROUP],
+                    A_sh,
+                    barrier=a_bar[0],
+                )
+                if tx < 32:
+                    T.barrier_arrive(a_bar[0])
+                nxt = s + stages_w - 1
+                if nxt < steps:
+                    nws = nxt % stages_w
+                    T.tma_copy(
+                        W[
+                            bx * block_N : (bx + 1) * block_N,
+                            nxt * GROUP : (nxt + 1) * GROUP,
+                        ],
+                        low_sh[nws, :, :],
+                        barrier=w_bar[nws],
+                        eviction_policy=ev_pol,
+                    )
+                    T.tma_copy(
+                        W[
+                            bx * block_N : (bx + 1) * block_N,
+                            K + nxt * HALF : K + (nxt + 1) * HALF,
+                        ],
+                        code_sh[nws, :, :],
+                        barrier=w_bar[nws],
+                        eviction_policy=ev_pol,
+                    )
+                    if tx < 32:
+                        T.barrier_arrive(w_bar[nws])
+
+                T.barrier_wait(w_bar[ws], w_phase)
+                for step in T.serial(T.ceildiv(items, threads)):
+                    item = step * threads + tx
+                    if items % threads == 0 or item < items:
+                        j = item // slices
+                        c = (item % slices) * VEC
+                        for v in T.vectorized(VEC):
+                            low_a[v] = low_sh[ws, j, c + v]
+                        for v in T.vectorized(VEC):
+                            low_b[v] = low_sh[ws, j, HALF + c + v]
+                        for v in T.vectorized(VEC):
+                            codes[v] = code_sh[ws, j, c + v]
+                        T.call_extern(
+                            "handle",
+                            f"vllm_vocab_decode_vec16<{base_minus_one}>",
+                            T.address_of(low_a[0]),
+                            T.address_of(low_b[0]),
+                            T.address_of(codes[0]),
+                            T.address_of(out_a[0]),
+                            T.address_of(out_b[0]),
+                        )
+                        for v in T.vectorized(VEC):
+                            B_sh[j, c + v] = out_a[v]
+                        for v in T.vectorized(VEC):
+                            B_sh[j, HALF + c + v] = out_b[v]
+                T.barrier_wait(a_bar[0], a_phase)
+                T.sync_threads()
+                T.gemm(A_sh, B_sh, C_0, transpose_B=True)
+                T.sync_threads()
+                for step in T.serial(T.ceildiv(items, threads)):
+                    item = step * threads + tx
+                    if items % threads == 0 or item < items:
+                        j = item // slices
+                        c = (item % slices) * VEC
+                        for v in T.vectorized(VEC):
+                            low_a[v] = low_sh[ws, half_N + j, c + v]
+                        for v in T.vectorized(VEC):
+                            low_b[v] = low_sh[ws, half_N + j, HALF + c + v]
+                        for v in T.vectorized(VEC):
+                            codes[v] = code_sh[ws, half_N + j, c + v]
+                        T.call_extern(
+                            "handle",
+                            f"vllm_vocab_decode_vec16<{base_minus_one}>",
+                            T.address_of(low_a[0]),
+                            T.address_of(low_b[0]),
+                            T.address_of(codes[0]),
+                            T.address_of(out_a[0]),
+                            T.address_of(out_b[0]),
+                        )
+                        for v in T.vectorized(VEC):
+                            B_sh[j, c + v] = out_a[v]
+                        for v in T.vectorized(VEC):
+                            B_sh[j, HALF + c + v] = out_b[v]
+                T.sync_threads()
+                T.gemm(A_sh, B_sh, C_1, transpose_B=True)
+                T.sync_threads()
+
+            T.call_extern(
+                "handle",
+                "vllm_vocab_tma_exc_c0",
+                block_M, half_N, threads, warps_m, N, K,
+                T.address_of(A[0, 0]), T.address_of(exception_rows[0]),
+                T.address_of(exception_entries[0]), T.address_of(row_offsets[0]),
+                by * block_M, bx * block_N, M, E, tx,
+            )
+            T.copy(C_0, C[by * block_M, bx * block_N])
+            if bx * block_N + half_N < N:
+                T.call_extern(
+                    "handle",
+                    "vllm_vocab_tma_exc_c1",
+                    block_M, half_N, threads, warps_m, N, K,
+                    T.address_of(A[0, 0]), T.address_of(exception_rows[0]),
+                    T.address_of(exception_entries[0]), T.address_of(row_offsets[0]),
+                    by * block_M, bx * block_N + half_N, M, E, tx,
+                )
+                T.copy(C_1, C[by * block_M, bx * block_N + half_N])
+
+    return vocab_packed_projection_tma_hn
+
+
+# ---------------------------------------------------------------------------
+# Track 2: Drafter-Only Accelerated MXFP4 LM Head + MXFP8 Markov W2
+#          + Dual-Exact Top-16 Packed-BF16 Rescore (0-ULP Target Preserved!)
+# ---------------------------------------------------------------------------
+_DRAFTER_SF_BLOCK = 32
+
+_DRAFTER_PACKED_TO_MX_HEADER = r"""
+#include <cuda_bf16.h>
+#include <cuda_fp8.h>
+#include <math.h>
+#include <stdint.h>
+
+template <int BASE_MINUS_ONE>
+__device__ __forceinline__ float vllm_drafter_decode_12b(unsigned char low, int code) {
+  const int exp = (code == 0) ? 0 : (code + BASE_MINUS_ONE);
+  const unsigned short bits =
+      (unsigned short)(((low & 0x80) << 8) | (exp << 7) | (low & 0x7F));
+  __nv_bfloat16 bf;
+  *reinterpret_cast<unsigned short*>(&bf) = bits;
+  return __bfloat162float(bf);
+}
+
+__device__ __forceinline__ int vllm_drafter_ue8m0_ceil(float scale_f) {
+  if (!(scale_f > 0.0f)) return 0;
+  unsigned int bits = __float_as_uint(scale_f);
+  int e = (int)((bits >> 23) & 0xFF);
+  if ((bits & 0x7FFFFFu) != 0u) e += 1;
+  if (e < 1) e = 1;
+  if (e > 254) e = 254;
+  return e;
+}
+
+__device__ __forceinline__ uint8_t vllm_drafter_float_to_e2m1(float x) {
+  uint8_t sign = (x < 0.0f) ? 8u : 0u;
+  float ax = fabsf(x);
+  uint8_t code;
+  if (ax <= 0.25f) code = 0u;
+  else if (ax < 0.75f) code = 1u;
+  else if (ax <= 1.25f) code = 2u;
+  else if (ax < 1.75f) code = 3u;
+  else if (ax <= 2.5f) code = 4u;
+  else if (ax < 3.5f) code = 5u;
+  else if (ax <= 5.0f) code = 6u;
+  else code = 7u;
+  return sign | code;
+}
+
+template <int BASE_MINUS_ONE>
+__device__ __forceinline__ void vllm_drafter_packed_bf16_to_mxfp4_row(
+    const unsigned char* __restrict__ W_packed,
+    const int* __restrict__ exc_entries,
+    const int* __restrict__ row_offsets,
+    unsigned char* __restrict__ W_q,
+    unsigned char* __restrict__ W_sf,
+    int row, int N, int K, int tx,
+    float* __restrict__ s_row) {
+  const int row_bytes = K + (K >> 1);
+  if (row >= N) {
+    for (int i = tx; i < (K >> 1); i += 128) W_q[(long long)row * (K >> 1) + i] = 0;
+    for (int i = tx; i < (K >> 5); i += 128) W_sf[(long long)row * (K >> 5) + i] = 127;
+    return;
+  }
+  const unsigned char* src = W_packed + (long long)row * row_bytes;
+  const int num_groups = K >> 7;
+  for (int g = 0; g < num_groups; ++g) {
+    if (tx < 64) {
+      const int col_a = g * 128 + tx;
+      const int col_b = col_a + 64;
+      const unsigned char code = src[K + g * 64 + tx];
+      s_row[col_a] = vllm_drafter_decode_12b<BASE_MINUS_ONE>(src[col_a], code & 0xF);
+      s_row[col_b] = vllm_drafter_decode_12b<BASE_MINUS_ONE>(src[col_b], (code >> 4) & 0xF);
+    }
+  }
+  __syncthreads();
+  const int start = row_offsets[row];
+  const int end = row_offsets[row + 1];
+  for (int e = start + tx; e < end; e += 128) {
+    const int entry = exc_entries[e];
+    const int col = (entry >> 16) & 0xFFFF;
+    const unsigned short bits = (unsigned short)(entry & 0xFFFF);
+    __nv_bfloat16 bf;
+    *reinterpret_cast<unsigned short*>(&bf) = bits;
+    s_row[col] = __bfloat162float(bf);
+  }
+  __syncthreads();
+  const int num_blocks = K >> 5;
+  const int warp = tx >> 5;
+  const int lane = tx & 31;
+  unsigned char* q_out = W_q + (long long)row * (K >> 1);
+  unsigned char* sf_out = W_sf + (long long)row * num_blocks;
+  for (int b = warp; b < num_blocks; b += 4) {
+    const float v = s_row[b * 32 + lane];
+    float amax = fabsf(v);
+    for (int off = 16; off > 0; off >>= 1) {
+      amax = fmaxf(amax, __shfl_xor_sync(0xffffffffu, amax, off));
+    }
+    int exp_u8 = vllm_drafter_ue8m0_ceil(amax / 6.0f);
+    float inv_scale = (exp_u8 == 0) ? 0.0f : __uint_as_float((unsigned int)(254 - exp_u8) << 23);
+    uint8_t q4 = vllm_drafter_float_to_e2m1(v * inv_scale);
+    uint8_t q4_hi = __shfl_down_sync(0xffffffffu, q4, 1);
+    if ((lane & 1) == 0) {
+      q_out[b * 16 + (lane >> 1)] = (uint8_t)(q4 | (q4_hi << 4));
+    }
+    if (lane == 0) {
+      sf_out[b] = (uint8_t)exp_u8;
+    }
+  }
+}
+
+template <int BASE_MINUS_ONE>
+__device__ __forceinline__ void vllm_drafter_packed_bf16_to_mxfp8_row(
+    const unsigned char* __restrict__ W_packed,
+    const int* __restrict__ exc_entries,
+    const int* __restrict__ row_offsets,
+    void* __restrict__ W_q_raw,
+    unsigned char* __restrict__ W_sf,
+    int row, int N, int K, int tx,
+    float* __restrict__ s_row) {
+  __nv_fp8_e4m3* __restrict__ W_q = reinterpret_cast<__nv_fp8_e4m3*>(W_q_raw);
+  const int row_bytes = K + (K >> 1);
+  if (row >= N) {
+    for (int i = tx; i < K; i += 128) W_q[(long long)row * K + i] = __nv_fp8_e4m3(0.0f);
+    for (int i = tx; i < (K >> 5); i += 128) W_sf[(long long)row * (K >> 5) + i] = 127;
+    return;
+  }
+  const unsigned char* src = W_packed + (long long)row * row_bytes;
+  const int num_groups = K >> 7;
+  for (int g = 0; g < num_groups; ++g) {
+    if (tx < 64) {
+      const int col_a = g * 128 + tx;
+      const int col_b = col_a + 64;
+      const unsigned char code = src[K + g * 64 + tx];
+      s_row[col_a] = vllm_drafter_decode_12b<BASE_MINUS_ONE>(src[col_a], code & 0xF);
+      s_row[col_b] = vllm_drafter_decode_12b<BASE_MINUS_ONE>(src[col_b], (code >> 4) & 0xF);
+    }
+  }
+  __syncthreads();
+  const int start = row_offsets[row];
+  const int end = row_offsets[row + 1];
+  for (int e = start + tx; e < end; e += 128) {
+    const int entry = exc_entries[e];
+    const int col = (entry >> 16) & 0xFFFF;
+    const unsigned short bits = (unsigned short)(entry & 0xFFFF);
+    __nv_bfloat16 bf;
+    *reinterpret_cast<unsigned short*>(&bf) = bits;
+    s_row[col] = __bfloat162float(bf);
+  }
+  __syncthreads();
+  const int num_blocks = K >> 5;
+  const int warp = tx >> 5;
+  const int lane = tx & 31;
+  __nv_fp8_e4m3* q_out = W_q + (long long)row * K;
+  unsigned char* sf_out = W_sf + (long long)row * num_blocks;
+  for (int b = warp; b < num_blocks; b += 4) {
+    const float v = s_row[b * 32 + lane];
+    float amax = fabsf(v);
+    for (int off = 16; off > 0; off >>= 1) {
+      amax = fmaxf(amax, __shfl_xor_sync(0xffffffffu, amax, off));
+    }
+    int exp_u8 = vllm_drafter_ue8m0_ceil(amax / 448.0f);
+    float inv_scale = (exp_u8 == 0) ? 0.0f : __uint_as_float((unsigned int)(254 - exp_u8) << 23);
+    q_out[b * 32 + lane] = __nv_fp8_e4m3(v * inv_scale);
+    if (lane == 0) {
+      sf_out[b] = (uint8_t)exp_u8;
+    }
+  }
+}
+"""
+
+_DRAFTER_IN_CTA_CAST_HEADER = r"""
+#include <cuda_bf16.h>
+#include <cuda_fp8.h>
+#include <math.h>
+#include <stdint.h>
+
+template <int BM, int K, int THREADS>
+__device__ __forceinline__ void vllm_drafter_cast_bf16_to_mxfp8_lin(
+    const void* __restrict__ A_gmem_raw,
+    void* __restrict__ A_lin_raw,
+    unsigned int* __restrict__ A_sf_sh,
+    int row_start, int M, int tx) {
+  const __nv_bfloat16* __restrict__ A_gmem = reinterpret_cast<const __nv_bfloat16*>(A_gmem_raw);
+  __nv_fp8_e4m3* __restrict__ A_lin = reinterpret_cast<__nv_fp8_e4m3*>(A_lin_raw);
+  constexpr int NB = K / 32;
+  constexpr int TOTAL_BLOCKS = BM * NB;
+  constexpr int WARPS = THREADS / 32;
+  unsigned char* sf_bytes = reinterpret_cast<unsigned char*>(A_sf_sh);
+  const int warp = tx >> 5;
+  const int lane = tx & 31;
+  for (int blk = warp; blk < TOTAL_BLOCKS; blk += WARPS) {
+    const int r_loc = blk / NB;
+    const int b = blk % NB;
+    const int r_glb = row_start + r_loc;
+    float v = 0.0f;
+    if (r_glb < M) {
+      v = __bfloat162float(A_gmem[(long long)r_glb * K + b * 32 + lane]);
+    }
+    float amax = fabsf(v);
+    for (int off = 16; off > 0; off >>= 1) {
+      amax = fmaxf(amax, __shfl_xor_sync(0xffffffffu, amax, off));
+    }
+    float scale_f = amax / 448.0f;
+    int exp_u8 = 0;
+    if (scale_f > 0.0f) {
+      unsigned int bits = __float_as_uint(scale_f);
+      int e = (int)((bits >> 23) & 0xFF);
+      if ((bits & 0x7FFFFFu) != 0u) e += 1;
+      if (e < 1) e = 1;
+      if (e > 254) e = 254;
+      exp_u8 = e;
+    }
+    float inv_scale = (exp_u8 == 0) ? 0.0f : __uint_as_float((unsigned int)(254 - exp_u8) << 23);
+    A_lin[r_loc * K + b * 32 + lane] = __nv_fp8_e4m3(v * inv_scale);
+    if (lane == 0) {
+      sf_bytes[r_loc * NB + b] = (unsigned char)exp_u8;
+    }
+  }
+}
+"""
+
+_DRAFTER_DUAL_EXACT_RESCORE_HEADER = r"""
+#include <cuda_bf16.h>
+#include <math.h>
+#include <stdint.h>
+
+template <int BASE_MINUS_ONE>
+__device__ __forceinline__ float vllm_drafter_dec12_rescore(unsigned char low, int code) {
+  const int exp = (code == 0) ? 0 : (code + BASE_MINUS_ONE);
+  const unsigned short bits =
+      (unsigned short)(((low & 0x80) << 8) | (exp << 7) | (low & 0x7F));
+  __nv_bfloat16 bf;
+  *reinterpret_cast<unsigned short*>(&bf) = bits;
+  return __bfloat162float(bf);
+}
+
+template <int K, int BASE_MINUS_ONE>
+__device__ __forceinline__ float vllm_drafter_warp_dot_12b(
+    const __nv_bfloat16* __restrict__ s_vec,
+    const unsigned char* __restrict__ W_packed,
+    const int* __restrict__ exc_entries,
+    const int* __restrict__ row_offsets,
+    int col, int lane) {
+  const long long row_bytes = (long long)K + (K >> 1);
+  const unsigned char* w_ptr = W_packed + (long long)col * row_bytes;
+  const unsigned char* c_ptr = w_ptr + K;
+  float acc = 0.0f;
+  const int num_groups = K >> 7;
+  for (int g = 0; g < num_groups; ++g) {
+    const int base_a = g * 128 + lane * 2;
+    const int base_b = base_a + 64;
+    const int c_off = g * 64 + lane * 2;
+    const uint16_t la = *reinterpret_cast<const uint16_t*>(w_ptr + base_a);
+    const uint16_t lb = *reinterpret_cast<const uint16_t*>(w_ptr + base_b);
+    const uint16_t cd = *reinterpret_cast<const uint16_t*>(c_ptr + c_off);
+    const __nv_bfloat162 xa = *reinterpret_cast<const __nv_bfloat162*>(s_vec + base_a);
+    const __nv_bfloat162 xb = *reinterpret_cast<const __nv_bfloat162*>(s_vec + base_b);
+    const float2 xaf = __bfloat1622float2(xa);
+    const float2 xbf = __bfloat1622float2(xb);
+    const unsigned char cd0 = (unsigned char)(cd & 0xFF);
+    const unsigned char cd1 = (unsigned char)((cd >> 8) & 0xFF);
+    acc += vllm_drafter_dec12_rescore<BASE_MINUS_ONE>((unsigned char)(la & 0xFF), cd0 & 0xF) * xaf.x;
+    acc += vllm_drafter_dec12_rescore<BASE_MINUS_ONE>((unsigned char)((la >> 8) & 0xFF), cd1 & 0xF) * xaf.y;
+    acc += vllm_drafter_dec12_rescore<BASE_MINUS_ONE>((unsigned char)(lb & 0xFF), (cd0 >> 4) & 0xF) * xbf.x;
+    acc += vllm_drafter_dec12_rescore<BASE_MINUS_ONE>((unsigned char)((lb >> 8) & 0xFF), (cd1 >> 4) & 0xF) * xbf.y;
+  }
+  const int start = row_offsets[col];
+  const int end = row_offsets[col + 1];
+  for (int e = start + lane; e < end; e += 32) {
+    const int entry = exc_entries[e];
+    const int ecol = (entry >> 16) & 0xFFFF;
+    const unsigned short bits = (unsigned short)(entry & 0xFFFF);
+    __nv_bfloat16 bf;
+    *reinterpret_cast<unsigned short*>(&bf) = bits;
+    acc += __bfloat162float(bf) * __bfloat162float(s_vec[ecol]);
+  }
+  for (int off = 16; off > 0; off >>= 1) {
+    acc += __shfl_down_sync(0xffffffffu, acc, off);
+  }
+  return acc;
+}
+
+template <int K_LM, int K_MW, int TOPK, int BASE_LM_M1, int BASE_MW_M1>
+__device__ __forceinline__ void vllm_drafter_dual_exact_rescore(
+    const void* __restrict__ X_step_raw,
+    long long x_stride,
+    const void* __restrict__ M_emb_raw,
+    const unsigned char* __restrict__ W_lm,
+    const int* __restrict__ exc_lm,
+    const int* __restrict__ off_lm,
+    const unsigned char* __restrict__ W_mw,
+    const int* __restrict__ exc_mw,
+    const int* __restrict__ off_mw,
+    const float* __restrict__ part_val,
+    const int* __restrict__ part_idx,
+    float* __restrict__ pairs,
+    int row, int S, int vocab_start, long long pair_stride, int write_top2, int tx,
+    void* __restrict__ s_x_raw,
+    void* __restrict__ s_m_raw,
+    float* __restrict__ s_pool_v,
+    int* __restrict__ s_pool_i,
+    int* __restrict__ s_cand_idx,
+    float* __restrict__ s_exact_score) {
+  const __nv_bfloat16* __restrict__ X_step = reinterpret_cast<const __nv_bfloat16*>(X_step_raw);
+  const __nv_bfloat16* __restrict__ M_emb = reinterpret_cast<const __nv_bfloat16*>(M_emb_raw);
+  __nv_bfloat16* __restrict__ s_x = reinterpret_cast<__nv_bfloat16*>(s_x_raw);
+  __nv_bfloat16* __restrict__ s_m = reinterpret_cast<__nv_bfloat16*>(s_m_raw);
+
+  constexpr int WARPS = TOPK;
+  constexpr int THREADS = WARPS * 32;
+  const int warp = tx >> 5;
+  const int lane = tx & 31;
+
+  const __nv_bfloat16* x_ptr = X_step + (long long)row * x_stride;
+  for (int i = tx; i < K_LM; i += THREADS) s_x[i] = x_ptr[i];
+  const __nv_bfloat16* m_ptr = M_emb + (long long)row * K_MW;
+  for (int i = tx; i < K_MW; i += THREADS) s_m[i] = m_ptr[i];
+
+  const long long p_off = (long long)row * S;
+  if (S <= 2 * WARPS) {
+    if (tx < 2 * WARPS) {
+      const int ci = (tx < S) ? part_idx[p_off + tx] : -1;
+      const bool valid = (ci >= 0 && ci < 2147483647);
+      s_pool_v[tx] = valid ? part_val[p_off + tx] : -INFINITY;
+      s_pool_i[tx] = valid ? ci : -1;
+    }
+  } else {
+    float v1 = -INFINITY, v2 = -INFINITY;
+    int i1 = -1, i2 = -1;
+    for (int idx = warp + lane * WARPS; idx < S; idx += THREADS) {
+      const float v = part_val[p_off + idx];
+      const int ci = part_idx[p_off + idx];
+      if (ci >= 0 && ci < 2147483647) {
+        if (v > v1 || (v == v1 && (i1 < 0 || ci < i1))) {
+          v2 = v1; i2 = i1; v1 = v; i1 = ci;
+        } else if (v > v2 || (v == v2 && (i2 < 0 || ci < i2))) {
+          v2 = v; i2 = ci;
+        }
+      }
+    }
+    for (int off = 16; off > 0; off >>= 1) {
+      float ov1 = __shfl_down_sync(0xffffffffu, v1, off);
+      int   oi1 = __shfl_down_sync(0xffffffffu, i1, off);
+      float ov2 = __shfl_down_sync(0xffffffffu, v2, off);
+      int   oi2 = __shfl_down_sync(0xffffffffu, i2, off);
+      if (oi1 >= 0) {
+        if (ov1 > v1 || (ov1 == v1 && (i1 < 0 || oi1 < i1))) {
+          v2 = v1; i2 = i1; v1 = ov1; i1 = oi1;
+        } else if (ov1 > v2 || (ov1 == v2 && (i2 < 0 || oi1 < i2))) {
+          v2 = ov1; i2 = oi1;
+        }
+      }
+      if (oi2 >= 0) {
+        if (ov2 > v2 || (ov2 == v2 && (i2 < 0 || oi2 < i2))) {
+          v2 = ov2; i2 = oi2;
+        }
+      }
+    }
+    if (lane == 0) {
+      s_pool_v[warp * 2] = v1;
+      s_pool_i[warp * 2] = i1;
+      s_pool_v[warp * 2 + 1] = v2;
+      s_pool_i[warp * 2 + 1] = i2;
+    }
+  }
+  __syncthreads();
+
+  if (warp == 0) {
+    constexpr int POOL = 2 * WARPS;
+    float my_v = (lane < POOL) ? s_pool_v[lane] : -INFINITY;
+    int   my_i = (lane < POOL) ? s_pool_i[lane] : -1;
+    for (int k = 0; k < TOPK; ++k) {
+      float bv = my_v;
+      int   bi = my_i;
+      int   bl = lane;
+      for (int off = 16; off > 0; off >>= 1) {
+        float ov = __shfl_xor_sync(0xffffffffu, bv, off);
+        int   oi = __shfl_xor_sync(0xffffffffu, bi, off);
+        int   ol = __shfl_xor_sync(0xffffffffu, bl, off);
+        if (ov > bv || (ov == bv && oi >= 0 && (bi < 0 || oi < bi))) {
+          bv = ov; bi = oi; bl = ol;
+        }
+      }
+      if (lane == bl) { my_v = -INFINITY; my_i = -1; }
+      if (lane == 0) s_cand_idx[k] = bi;
+    }
+  }
+  __syncthreads();
+
+  const int col = s_cand_idx[warp];
+  if (col >= 0) {
+    float lm_acc = vllm_drafter_warp_dot_12b<K_LM, BASE_LM_M1>(s_x, W_lm, exc_lm, off_lm, col, lane);
+    float mw_acc = vllm_drafter_warp_dot_12b<K_MW, BASE_MW_M1>(s_m, W_mw, exc_mw, off_mw, col, lane);
+    if (lane == 0) {
+      float base_bf16 = __bfloat162float(__float2bfloat16(lm_acc));
+      float bias_bf16 = __bfloat162float(__float2bfloat16(mw_acc));
+      s_exact_score[warp] = __bfloat162float(__float2bfloat16(base_bf16 + bias_bf16));
+    }
+  } else if (lane == 0) {
+    s_exact_score[warp] = -INFINITY;
+  }
+  __syncthreads();
+
+  if (warp == 0 && lane == 0) {
+    float b1 = -INFINITY, b2 = -INFINITY;
+    int idx1 = -1, idx2 = -1;
+    for (int k = 0; k < TOPK; ++k) {
+      const int ci = s_cand_idx[k];
+      if (ci < 0) continue;
+      const float v = s_exact_score[k];
+      if (v > b1 || (v == b1 && (idx1 < 0 || ci < idx1))) {
+        b2 = b1; idx2 = idx1; b1 = v; idx1 = ci;
+      } else if (v > b2 || (v == b2 && (idx2 < 0 || ci < idx2))) {
+        b2 = v; idx2 = ci;
+      }
+    }
+    float* out_row = pairs + (long long)row * pair_stride;
+    out_row[0] = b1;
+    out_row[1] = __int_as_float((idx1 >= 0) ? (vocab_start + idx1) : -1);
+    if (write_top2 != 0) {
+      out_row[2] = b2;
+      out_row[3] = __int_as_float((idx2 >= 0) ? (vocab_start + idx2) : -1);
+    }
+  }
+}
+"""
+
+
+@tilelang.jit(pass_configs={tilelang.PassConfigKey.TL_DISABLE_WARP_SPECIALIZED: True})
+def packed_bf16_to_mxfp4_kernel(N: int, N_pad: int, K: int, exponent_base: int):
+    row_bytes = K + K // 2
+    base_minus_one = exponent_base - 1
+    E = T.dynamic("E")
+
+    @T.prim_func
+    def vocab_packed_bf16_to_mxfp4(
+        W_packed: T.Tensor((N, row_bytes), T.uint8),
+        exc_entries: T.Tensor((E,), T.int32),
+        row_offsets: T.Tensor((N + 1,), T.int32),
+        W_q: T.Tensor((N_pad, K // 2), T.uint8),
+        W_sf: T.Tensor((N_pad, K // _DRAFTER_SF_BLOCK), T.uint8),
+    ):
+        with T.Kernel(N_pad, threads=128) as row:
+            T.import_source(_DRAFTER_PACKED_TO_MX_HEADER)
+            s_row = T.alloc_shared((K,), T.float32)
+            tx = T.get_thread_binding()
+            T.call_extern(
+                "handle",
+                f"vllm_drafter_packed_bf16_to_mxfp4_row<{base_minus_one}>",
+                T.address_of(W_packed[0, 0]),
+                T.address_of(exc_entries[0]),
+                T.address_of(row_offsets[0]),
+                T.address_of(W_q[0, 0]),
+                T.address_of(W_sf[0, 0]),
+                row, N, K, tx,
+                T.address_of(s_row[0]),
+            )
+
+    return vocab_packed_bf16_to_mxfp4
+
+
+@tilelang.jit(pass_configs={tilelang.PassConfigKey.TL_DISABLE_WARP_SPECIALIZED: True})
+def packed_bf16_to_mxfp8_kernel(N: int, N_pad: int, K: int, exponent_base: int):
+    row_bytes = K + K // 2
+    base_minus_one = exponent_base - 1
+    E = T.dynamic("E")
+
+    @T.prim_func
+    def vocab_packed_bf16_to_mxfp8(
+        W_packed: T.Tensor((N, row_bytes), T.uint8),
+        exc_entries: T.Tensor((E,), T.int32),
+        row_offsets: T.Tensor((N + 1,), T.int32),
+        W_q: T.Tensor((N_pad, K), T.float8_e4m3fn),
+        W_sf: T.Tensor((N_pad, K // _DRAFTER_SF_BLOCK), T.uint8),
+    ):
+        with T.Kernel(N_pad, threads=128) as row:
+            T.import_source(_DRAFTER_PACKED_TO_MX_HEADER)
+            s_row = T.alloc_shared((K,), T.float32)
+            tx = T.get_thread_binding()
+            T.call_extern(
+                "handle",
+                f"vllm_drafter_packed_bf16_to_mxfp8_row<{base_minus_one}>",
+                T.address_of(W_packed[0, 0]),
+                T.address_of(exc_entries[0]),
+                T.address_of(row_offsets[0]),
+                T.address_of(W_q[0, 0]),
+                T.address_of(W_sf[0, 0]),
+                row, N, K, tx,
+                T.address_of(s_row[0]),
+            )
+
+    return vocab_packed_bf16_to_mxfp8
+
+
+@tilelang.jit(
+    pass_configs={
+        tilelang.PassConfigKey.TL_DISABLE_WARP_SPECIALIZED: True,
+        tilelang.PassConfigKey.TL_DISABLE_THREAD_STORAGE_SYNC: True,
+        tilelang.PassConfigKey.TL_ENABLE_FAST_MATH: True,
+    }
+)
+def drafter_mxfp4_lm_head_kernel(
+    N_pad: int,
+    K: int,
+    block_M: int = 16,
+    block_N: int = 64,
+    block_K: int = 128,
+    stages: int = 3,
+    threads: int = 128,
+):
+    assert N_pad % block_N == 0 and K % block_K == 0 and block_K == 128
+    k_blocks = K // block_K
+    stages = min(stages, k_blocks)
+    sf_words = K // 128
+    num_tiles = N_pad // block_N
+    a_segments = block_M * (block_K // 16)
+    a_copies = (a_segments + threads - 1) // threads
+    sfa_copies = (block_M + threads - 1) // threads
+    sfb_copies = (block_N + threads - 1) // threads
+    M = T.dynamic("M")
+    N_out = T.dynamic("N_out")
+
+    @T.macro
+    def load_stage(A, SFA, B, SFB, A_sh, B_sh, SFA_sh, SFB_sh, loaded, bx, by, tx, ko, s):
+        T.tma_copy(
+            B[bx * block_N : (bx + 1) * block_N, ko * block_K : (ko + 1) * block_K],
+            B_sh[s, :, :],
+            barrier=loaded[s],
+            eviction_policy="evict_first",
+        )
+        if tx < 32:
+            T.barrier_arrive(loaded[s])
+        for c in T.unroll(a_copies):
+            e = c * threads + tx
+            if e < a_segments:
+                r = e // (block_K // 16)
+                g = e % (block_K // 16)
+                T.ptx_cp_async(
+                    T.access_ptr(A_sh[s, r, g * 16], "w", 16),
+                    T.access_ptr(
+                        A[T.min(by * block_M + r, M - 1), ko * block_K + g * 16],
+                        "r",
+                        16,
+                    ),
+                    16,
+                )
+        for c in T.unroll(sfa_copies):
+            i = c * threads + tx
+            if i < block_M:
+                T.ptx_cp_async(
+                    T.access_ptr(SFA_sh[s, i, 0], "w", 1),
+                    T.access_ptr(SFA[T.min(by * block_M + i, M - 1), ko], "r", 1),
+                    1,
+                )
+        for c in T.unroll(sfb_copies):
+            j = c * threads + tx
+            if j < block_N:
+                T.ptx_cp_async(
+                    T.access_ptr(SFB_sh[s, j, 0], "w", 1),
+                    T.access_ptr(SFB[bx * block_N + j, ko], "r", 1),
+                    1,
+                )
+        T.ptx_commit_group()
+
+    @T.prim_func
+    def vocab_drafter_mxfp4_lm_head(
+        A: T.Tensor((M, K), T.float8_e4m3fn),
+        SFA: T.Tensor((M, sf_words), T.uint32),
+        B: T.Tensor((N_pad, K), T.float4_e2m1fn),
+        SFB: T.Tensor((N_pad, sf_words), T.uint32),
+        C: T.Tensor((M, N_out), T.bfloat16),
+    ):
+        with T.Kernel(num_tiles, T.ceildiv(M, block_M), threads=threads) as (bx, by):
+            pdl.chain()
+            tx = T.get_thread_binding()
+            A_sh = T.alloc_shared((stages, block_M, block_K), T.float8_e4m3fn)
+            B_sh = T.alloc_shared((stages, block_N, block_K), T.float4_e2m1_unpacked)
+            SFA_sh = T.alloc_shared((stages, block_M, 1), T.uint32)
+            SFB_sh = T.alloc_shared((stages, block_N, 1), T.uint32)
+            C_local = T.alloc_fragment((block_M, block_N), T.float32)
+            loaded = T.alloc_barrier([32] * stages)
+            T.clear(C_local)
+
+            prefill = stages - 1 if stages < k_blocks else k_blocks
+            for ko in T.unroll(prefill):
+                load_stage(
+                    A, SFA, B, SFB, A_sh, B_sh, SFA_sh, SFB_sh, loaded, bx, by, tx, ko, ko
+                )
+
+            for ko in T.serial(k_blocks):
+                s = ko % stages
+                phase = (ko // stages) & 1
+                nxt = ko + stages - 1
+                if stages < k_blocks and nxt < k_blocks:
+                    load_stage(
+                        A, SFA, B, SFB, A_sh, B_sh, SFA_sh, SFB_sh, loaded,
+                        bx, by, tx, nxt, nxt % stages,
+                    )
+                    T.barrier_wait(loaded[s], phase)
+                    T.ptx_wait_group(stages - 1)
+                else:
+                    T.barrier_wait(loaded[s], phase)
+                    T.ptx_wait_group(0)
+                T.sync_threads()
+                T.mma_gemm_blockscaled(
+                    A_sh[s, :, :], B_sh[s, :, :], C_local,
+                    SFA_sh[s, :, :], SFB_sh[s, :, :],
+                    transpose_B=True, k_start=0,
+                    sf_a_granularity_k=_DRAFTER_SF_BLOCK,
+                    sf_b_granularity_k=_DRAFTER_SF_BLOCK,
+                )
+                T.sync_threads()
+
+            for i, j in T.Parallel(block_M, block_N):
+                r = by * block_M + i
+                c = bx * block_N + j
+                if r < M and c < N_out:
+                    C[r, c] = T.Cast(T.bfloat16, C_local[i, j])
+
+    return vocab_drafter_mxfp4_lm_head
+
+
+@tilelang.jit(
+    pass_configs={
+        tilelang.PassConfigKey.TL_DISABLE_WARP_SPECIALIZED: True,
+        tilelang.PassConfigKey.TL_DISABLE_THREAD_STORAGE_SYNC: True,
+        tilelang.PassConfigKey.TL_ENABLE_FAST_MATH: True,
+    }
+)
+def drafter_mxfp4_lm_head_pp256_kernel(
+    N_pad: int,
+    K: int,
+    block_N: int = 64,
+    block_K: int = 128,
+    threads: int = 256,
+):
+    assert N_pad % block_N == 0 and K % block_K == 0 and block_K == 128
+    sub_M = 64
+    block_M = 256
+    k_blocks = K // block_K
+    sf_words = K // 128
+    num_tiles = N_pad // block_N
+    a_segments = sub_M * (block_K // 16)
+    a_copies = (a_segments + threads - 1) // threads
+    M = T.dynamic("M")
+    N_out = T.dynamic("N_out")
+
+    @T.macro
+    def load_a(A, SFA, A_sh, SFA_sh, row0, ko, buf, tx):
+        for c in T.unroll(a_copies):
+            e = c * threads + tx
+            if e < a_segments:
+                r = e // (block_K // 16)
+                g = e % (block_K // 16)
+                T.ptx_cp_async(
+                    T.access_ptr(A_sh[buf, r, g * 16], "w", 16),
+                    T.access_ptr(A[T.min(row0 + r, M - 1), ko * block_K + g * 16], "r", 16),
+                    16,
+                )
+        if tx < sub_M:
+            T.ptx_cp_async(
+                T.access_ptr(SFA_sh[buf, tx, 0], "w", 1),
+                T.access_ptr(SFA[T.min(row0 + tx, M - 1), ko], "r", 1),
+                1,
+            )
+        T.ptx_commit_group()
+
+    @T.prim_func
+    def vocab_drafter_mxfp4_lm_pp256(
+        A: T.Tensor((M, K), T.float8_e4m3fn),
+        SFA: T.Tensor((M, sf_words), T.uint32),
+        B: T.Tensor((N_pad, K), T.float4_e2m1fn),
+        SFB: T.Tensor((N_pad, sf_words), T.uint32),
+        C: T.Tensor((M, N_out), T.bfloat16),
+    ):
+        with T.Kernel(num_tiles, T.ceildiv(M, block_M), threads=threads) as (bx, by):
+            pdl.chain()
+            tx = T.get_thread_binding()
+            A_sh = T.alloc_shared((2, sub_M, block_K), T.float8_e4m3fn)
+            B_sh = T.alloc_shared((2, block_N, block_K), T.float4_e2m1_unpacked)
+            SFA_sh = T.alloc_shared((2, sub_M, 1), T.uint32)
+            SFB_sh = T.alloc_shared((2, block_N, 1), T.uint32)
+            C0 = T.alloc_fragment((sub_M, block_N), T.float32)
+            C1 = T.alloc_fragment((sub_M, block_N), T.float32)
+            C2 = T.alloc_fragment((sub_M, block_N), T.float32)
+            C3 = T.alloc_fragment((sub_M, block_N), T.float32)
+            loaded = T.alloc_barrier([32, 32])
+            T.clear(C0)
+            T.clear(C1)
+            T.clear(C2)
+            T.clear(C3)
+
+            base_r = by * block_M
+            T.tma_copy(
+                B[bx * block_N : (bx + 1) * block_N, 0:block_K],
+                B_sh[0, :, :],
+                barrier=loaded[0],
+                eviction_policy="evict_first",
+            )
+            if tx < 32:
+                T.barrier_arrive(loaded[0])
+            if tx < block_N:
+                T.ptx_cp_async(
+                    T.access_ptr(SFB_sh[0, tx, 0], "w", 1),
+                    T.access_ptr(SFB[bx * block_N + tx, 0], "r", 1),
+                    1,
+                )
+            T.ptx_commit_group()
+            load_a(A, SFA, A_sh, SFA_sh, base_r, 0, 0, tx)
+
+            for ko in T.serial(k_blocks):
+                bs = ko & 1
+                bphase = (ko >> 1) & 1
+                nbs = bs ^ 1
+                if ko + 1 < k_blocks:
+                    T.tma_copy(
+                        B[
+                            bx * block_N : (bx + 1) * block_N,
+                            (ko + 1) * block_K : (ko + 2) * block_K,
+                        ],
+                        B_sh[nbs, :, :],
+                        barrier=loaded[nbs],
+                        eviction_policy="evict_first",
+                    )
+                    if tx < 32:
+                        T.barrier_arrive(loaded[nbs])
+                    if tx < block_N:
+                        T.ptx_cp_async(
+                            T.access_ptr(SFB_sh[nbs, tx, 0], "w", 1),
+                            T.access_ptr(SFB[bx * block_N + tx, ko + 1], "r", 1),
+                            1,
+                        )
+                    T.ptx_commit_group()
+
+                T.barrier_wait(loaded[bs], bphase)
+                load_a(A, SFA, A_sh, SFA_sh, base_r + sub_M, ko, 1, tx)
+                T.ptx_wait_group(1)
+                T.sync_threads()
+                T.mma_gemm_blockscaled(
+                    A_sh[0, :, :], B_sh[bs, :, :], C0,
+                    SFA_sh[0, :, :], SFB_sh[bs, :, :],
+                    transpose_B=True, k_start=0,
+                    sf_a_granularity_k=_DRAFTER_SF_BLOCK,
+                    sf_b_granularity_k=_DRAFTER_SF_BLOCK,
+                )
+
+                T.sync_threads()
+                load_a(A, SFA, A_sh, SFA_sh, base_r + 2 * sub_M, ko, 0, tx)
+                T.ptx_wait_group(1)
+                T.sync_threads()
+                T.mma_gemm_blockscaled(
+                    A_sh[1, :, :], B_sh[bs, :, :], C1,
+                    SFA_sh[1, :, :], SFB_sh[bs, :, :],
+                    transpose_B=True, k_start=0,
+                    sf_a_granularity_k=_DRAFTER_SF_BLOCK,
+                    sf_b_granularity_k=_DRAFTER_SF_BLOCK,
+                )
+
+                T.sync_threads()
+                load_a(A, SFA, A_sh, SFA_sh, base_r + 3 * sub_M, ko, 1, tx)
+                T.ptx_wait_group(1)
+                T.sync_threads()
+                T.mma_gemm_blockscaled(
+                    A_sh[0, :, :], B_sh[bs, :, :], C2,
+                    SFA_sh[0, :, :], SFB_sh[bs, :, :],
+                    transpose_B=True, k_start=0,
+                    sf_a_granularity_k=_DRAFTER_SF_BLOCK,
+                    sf_b_granularity_k=_DRAFTER_SF_BLOCK,
+                )
+
+                T.sync_threads()
+                if ko + 1 < k_blocks:
+                    load_a(A, SFA, A_sh, SFA_sh, base_r, ko + 1, 0, tx)
+                    T.ptx_wait_group(1)
+                else:
+                    T.ptx_wait_group(0)
+                T.sync_threads()
+                T.mma_gemm_blockscaled(
+                    A_sh[1, :, :], B_sh[bs, :, :], C3,
+                    SFA_sh[1, :, :], SFB_sh[bs, :, :],
+                    transpose_B=True, k_start=0,
+                    sf_a_granularity_k=_DRAFTER_SF_BLOCK,
+                    sf_b_granularity_k=_DRAFTER_SF_BLOCK,
+                )
+                T.sync_threads()
+
+            for i, j in T.Parallel(sub_M, block_N):
+                c = bx * block_N + j
+                if c < N_out:
+                    if base_r + i < M:
+                        C[base_r + i, c] = T.Cast(T.bfloat16, C0[i, j])
+                    if base_r + sub_M + i < M:
+                        C[base_r + sub_M + i, c] = T.Cast(T.bfloat16, C1[i, j])
+                    if base_r + 2 * sub_M + i < M:
+                        C[base_r + 2 * sub_M + i, c] = T.Cast(T.bfloat16, C2[i, j])
+                    if base_r + 3 * sub_M + i < M:
+                        C[base_r + 3 * sub_M + i, c] = T.Cast(T.bfloat16, C3[i, j])
+
+    return vocab_drafter_mxfp4_lm_pp256
+
+
+@tilelang.jit(
+    pass_configs={
+        tilelang.PassConfigKey.TL_DISABLE_WARP_SPECIALIZED: True,
+        tilelang.PassConfigKey.TL_ENABLE_FAST_MATH: True,
+    }
+)
+def drafter_mxfp8_markov_partials_kernel(
+    N_pad: int,
+    K: int = 256,
+    block_M: int = 16,
+    block_N: int = 64,
+    block_K: int = 128,
+    threads: int = 128,
+):
+    """Fused in-CTA BF16->MXFP8 cast + MXFP8 Markov W2 GEMM + approx-base add +
+    register tile-argmax partials with L2 ping-pong traversal (0 spills)."""
+    assert K == 256 and block_K == 128 and N_pad % block_N == 0
+    k_blocks = K // block_K
+    sf_words = K // 128
+    num_tiles = N_pad // block_N
+    warps_n = (threads // 32) // (1 if block_M == 16 else 2)
+    M = T.dynamic("M")
+    N_base = T.dynamic("N_base")
+    base_stride = T.dynamic("base_stride", "int64")
+
+    @T.prim_func
+    def vocab_drafter_mxfp8_markov_partials(
+        A_bf16: T.Tensor((M, K), T.bfloat16),
+        B: T.Tensor((N_pad, K), T.float8_e4m3fn),
+        SFB: T.Tensor((N_pad, sf_words), T.uint32),
+        Base: T.StridedTensor((M, N_base), (base_stride, 1), T.bfloat16),
+        partial_vals: T.Tensor((M, num_tiles), T.float32),
+        partial_idxs: T.Tensor((M, num_tiles), T.int32),
+        vocab: T.int32,
+        reverse: T.int32,
+    ):
+        with T.Kernel(num_tiles, T.ceildiv(M, block_M), threads=threads) as (bx_raw, by):
+            pdl.chain()
+            bx = T.if_then_else(reverse != 0, num_tiles - 1 - bx_raw, bx_raw)
+            T.import_source(_GREEDY_HEADER + "\n" + _DRAFTER_IN_CTA_CAST_HEADER)
+            A_lin = T.alloc_shared((block_M, K), T.float8_e4m3fn)
+            SFA_all = T.alloc_shared((block_M, sf_words), T.uint32)
+            A_shared = T.alloc_shared((block_M, block_K), T.float8_e4m3fn)
+            B_shared = T.alloc_shared((block_N, block_K), T.float8_e4m3fn)
+            SFA_shared = T.alloc_shared((block_M, 1), T.uint32)
+            SFB_shared = T.alloc_shared((block_N, 1), T.uint32)
+            smem_v = T.alloc_shared((block_M * warps_n,), T.float32)
+            smem_i = T.alloc_shared((block_M * warps_n,), T.int32)
+            C_local = T.alloc_fragment((block_M, block_N), T.float32)
+            tx = T.get_thread_binding()
+
+            T.call_extern(
+                "handle",
+                f"vllm_drafter_cast_bf16_to_mxfp8_lin<{block_M}, {K}, {threads}>",
+                T.address_of(A_bf16[0, 0]),
+                T.address_of(A_lin[0, 0]),
+                T.address_of(SFA_all[0, 0]),
+                by * block_M, M, tx,
+            )
+            T.clear(C_local)
+            T.sync_threads()
+
+            for ko in T.Pipelined(k_blocks, num_stages=2):
+                T.copy(A_lin[:, ko * block_K : (ko + 1) * block_K], A_shared)
+                T.copy(B[bx * block_N, ko * block_K], B_shared)
+                for i in T.Parallel(block_M):
+                    SFA_shared[i, 0] = SFA_all[i, ko]
+                for j in T.Parallel(block_N):
+                    SFB_shared[j, 0] = SFB[bx * block_N + j, ko]
+                T.mma_gemm_blockscaled(
+                    A_shared, B_shared, C_local, SFA_shared, SFB_shared,
+                    transpose_B=True, k_start=0,
+                    sf_a_granularity_k=_DRAFTER_SF_BLOCK,
+                    sf_b_granularity_k=_DRAFTER_SF_BLOCK,
+                )
+
+            for i, j in T.Parallel(block_M, block_N):
+                row = T.min(by * block_M + i, M - 1)
+                col = T.min(bx * block_N + j, N_base - 1)
+                C_local[i, j] = T.Cast(T.float32, Base[row, col]) + C_local[i, j]
+
+            T.call_extern(
+                "handle",
+                "vllm_vocab_tile_argmax_clocal",
+                block_M, block_N, threads,
+                T.address_of(smem_v[0]), T.address_of(smem_i[0]),
+                T.address_of(partial_vals[0, 0]), T.address_of(partial_idxs[0, 0]),
+                by, bx, M, vocab, num_tiles, tx,
+            )
+
+    return vocab_drafter_mxfp8_markov_partials
+
+
+@tilelang.jit(pass_configs={tilelang.PassConfigKey.TL_DISABLE_WARP_SPECIALIZED: True})
+def drafter_dual_exact_rescore_finish_kernel(
+    N: int,
+    K_lm: int,
+    K_mw: int,
+    S: int,
+    base_lm: int,
+    base_mw: int,
+    topk: int = 16,
+):
+    """Select top-16 candidate columns per request and rescore both ``lm_head``
+    and ``markov_w2`` against their exact 12-bit packed BF16 weights (0 spills)."""
+    assert topk == 16
+    M = T.dynamic("M")
+    E_lm = T.dynamic("E_lm")
+    E_mw = T.dynamic("E_mw")
+    x_stride = T.dynamic("x_stride", "int64")
+    pair_width = T.dynamic("pair_width")
+    pair_stride = T.dynamic("pair_stride", "int64")
+    lm_bytes = K_lm + K_lm // 2
+    mw_bytes = K_mw + K_mw // 2
+    threads = topk * 32
+
+    @T.prim_func
+    def vocab_drafter_dual_exact_rescore(
+        X_step: T.StridedTensor((M, K_lm), (x_stride, 1), T.bfloat16),
+        M_emb: T.Tensor((M, K_mw), T.bfloat16),
+        W_lm: T.Tensor((N, lm_bytes), T.uint8),
+        exc_lm: T.Tensor((E_lm,), T.int32),
+        off_lm: T.Tensor((N + 1,), T.int32),
+        W_mw: T.Tensor((N, mw_bytes), T.uint8),
+        exc_mw: T.Tensor((E_mw,), T.int32),
+        off_mw: T.Tensor((N + 1,), T.int32),
+        part_val: T.Tensor((M, S), T.float32),
+        part_idx: T.Tensor((M, S), T.int32),
+        pairs: T.StridedTensor((M, pair_width), (pair_stride, 1), T.float32),
+        vocab_start: T.int32,
+        write_top2: T.int32,
+    ):
+        with T.Kernel(M, threads=threads) as row:
+            pdl.chain()
+            T.import_source(_DRAFTER_DUAL_EXACT_RESCORE_HEADER)
+            s_x = T.alloc_shared((K_lm,), T.bfloat16)
+            s_m = T.alloc_shared((K_mw,), T.bfloat16)
+            s_pool_v = T.alloc_shared((2 * topk,), T.float32)
+            s_pool_i = T.alloc_shared((2 * topk,), T.int32)
+            s_cand_idx = T.alloc_shared((topk,), T.int32)
+            s_exact_score = T.alloc_shared((topk,), T.float32)
+            tx = T.get_thread_binding()
+            T.call_extern(
+                "handle",
+                f"vllm_drafter_dual_exact_rescore<{K_lm}, {K_mw}, {topk}, {base_lm - 1}, {base_mw - 1}>",
+                T.address_of(X_step[0, 0]), x_stride,
+                T.address_of(M_emb[0, 0]),
+                T.address_of(W_lm[0, 0]), T.address_of(exc_lm[0]), T.address_of(off_lm[0]),
+                T.address_of(W_mw[0, 0]), T.address_of(exc_mw[0]), T.address_of(off_mw[0]),
+                T.address_of(part_val[0, 0]), T.address_of(part_idx[0, 0]),
+                T.address_of(pairs[0, 0]),
+                row, S, vocab_start, pair_stride, write_top2, tx,
+                T.address_of(s_x[0]), T.address_of(s_m[0]),
+                T.address_of(s_pool_v[0]), T.address_of(s_pool_i[0]),
+                T.address_of(s_cand_idx[0]), T.address_of(s_exact_score[0]),
+            )
+
+    return vocab_drafter_dual_exact_rescore
+
+
+def _nonempty_exc_entries(layer: nn.Module) -> torch.Tensor:
+    entries = layer.weight_exception_entries
+    if entries.numel() > 0:
+        return entries
+    dummy = getattr(layer, "_tilelang_empty_exc_i32", None)
+    if dummy is None or dummy.device != layer.weight.device:
+        dummy = torch.zeros(1, dtype=torch.int32, device=layer.weight.device)
+        layer._tilelang_empty_exc_i32 = dummy
+    return dummy
+
+
+def prepare_drafter_accelerated_heads(
+    lm_head: nn.Module,
+    markov_w2: nn.Module,
+) -> bool:
+    """Prepare drafter-only MXFP4 ``lm_head`` + MXFP8 ``markov_w2`` screening
+    weights and pure-TileLang Dual-Exact Top-16 rescore kernels.
+
+    Target ``lm_head`` weights and kernels are never mutated; all drafter-only
+    quantized weights and compiled kernels are stored on ``markov_w2``.
+    """
+    if hasattr(markov_w2, "tilelang_drafter_mxfp4_lm"):
+        return True
+    if not (
+        hasattr(lm_head, "packed_bf16_exponent_base")
+        and hasattr(markov_w2, "packed_bf16_exponent_base")
+        and lm_head.weight.is_cuda
+        and markov_w2.weight.is_cuda
+        and getattr(lm_head, "tilelang_vocab_dtype", torch.bfloat16) == torch.bfloat16
+        and getattr(markov_w2, "tilelang_vocab_dtype", torch.bfloat16) == torch.bfloat16
+    ):
+        return False
+    n = int(lm_head.weight.shape[0])
+    k_lm = int(lm_head.packed_bf16_in_features)
+    k_mw = int(markov_w2.packed_bf16_in_features)
+    if (
+        int(markov_w2.weight.shape[0]) != n
+        or n < 64
+        or k_lm < 256
+        or k_lm % 128 != 0
+        or k_mw != 256
+    ):
+        return False
+    n_pad = ((n + 63) // 64) * 64
+    num_tiles = n_pad // 64
+    base_lm = int(lm_head.packed_bf16_exponent_base)
+    base_mw = int(markov_w2.packed_bf16_exponent_base)
+
+    conv_lm_call = prepare.call(packed_bf16_to_mxfp4_kernel, n, n_pad, k_lm, base_lm)
+    conv_mw_call = prepare.call(packed_bf16_to_mxfp8_kernel, n, n_pad, k_mw, base_mw)
+    lm_calls = {
+        16: prepare.call(drafter_mxfp4_lm_head_kernel, n_pad, k_lm, block_M=16, block_N=64, block_K=128, stages=3, threads=128),
+        32: prepare.call(drafter_mxfp4_lm_head_kernel, n_pad, k_lm, block_M=32, block_N=64, block_K=128, stages=3, threads=128),
+        64: prepare.call(drafter_mxfp4_lm_head_kernel, n_pad, k_lm, block_M=64, block_N=64, block_K=128, stages=3, threads=128),
+        128: prepare.call(drafter_mxfp4_lm_head_kernel, n_pad, k_lm, block_M=128, block_N=64, block_K=128, stages=2, threads=256),
+        256: prepare.call(drafter_mxfp4_lm_head_pp256_kernel, n_pad, k_lm, block_N=64, block_K=128, threads=256),
+    }
+    mw_calls = {
+        16: prepare.call(drafter_mxfp8_markov_partials_kernel, n_pad, k_mw, block_M=16, block_N=64, block_K=128, threads=128),
+        32: prepare.call(drafter_mxfp8_markov_partials_kernel, n_pad, k_mw, block_M=32, block_N=64, block_K=128, threads=128),
+    }
+    rescore_call = prepare.call(
+        drafter_dual_exact_rescore_finish_kernel, n, k_lm, k_mw, num_tiles, base_lm, base_mw, topk=16
+    )
+
+    def bind() -> None:
+        device = lm_head.weight.device
+        conv_lm = conv_lm_call[0](*conv_lm_call[1], **conv_lm_call[2])
+        conv_mw = conv_mw_call[0](*conv_mw_call[1], **conv_mw_call[2])
+        w_lm_q = torch.empty((n_pad, k_lm // 2), dtype=torch.uint8, device=device)
+        w_lm_sf_u8 = torch.empty(
+            (n_pad, k_lm // _DRAFTER_SF_BLOCK), dtype=torch.uint8, device=device
+        )
+        conv_lm(
+            lm_head.weight,
+            _nonempty_exc_entries(lm_head),
+            lm_head.weight_row_offsets,
+            w_lm_q,
+            w_lm_sf_u8,
+        )
+        w_lm_sf = w_lm_sf_u8.view(torch.uint32).contiguous()
+
+        w_mw_q = torch.empty((n_pad, k_mw), dtype=torch.float8_e4m3fn, device=device)
+        w_mw_sf_u8 = torch.empty(
+            (n_pad, k_mw // _DRAFTER_SF_BLOCK), dtype=torch.uint8, device=device
+        )
+        conv_mw(
+            markov_w2.weight,
+            _nonempty_exc_entries(markov_w2),
+            markov_w2.weight_row_offsets,
+            w_mw_q,
+            w_mw_sf_u8,
+        )
+        w_mw_sf = w_mw_sf_u8.view(torch.uint32).contiguous()
+
+        markov_w2._drafter_mxfp4_lm_weights = (w_lm_q, w_lm_sf, n, k_lm)
+        markov_w2._drafter_mxfp8_mw_weights = (w_mw_q, w_mw_sf, num_tiles)
+        markov_w2.tilelang_drafter_mxfp4_lm = {
+            bm: fn(*a, **kw) for bm, (fn, a, kw) in lm_calls.items()
+        }
+        markov_w2.tilelang_drafter_mxfp8_mw = {
+            bm: fn(*a, **kw) for bm, (fn, a, kw) in mw_calls.items()
+        }
+        markov_w2.tilelang_drafter_rescore = rescore_call[0](
+            *rescore_call[1], **rescore_call[2]
+        )
+
+    all_calls = [conv_lm_call, conv_mw_call, rescore_call] + list(lm_calls.values()) + list(mw_calls.values())
+    prepare.declare(lambda: all_calls, bind=bind)
+    return True
+
+
+def drafter_mxfp4_project_base(
+    markov_w2: nn.Module,
+    x_normed: torch.Tensor,
+    *,
+    out: torch.Tensor | None = None,
+) -> torch.Tensor:
+    """Drafter-only approximate base logits via TMA MXFP4 ``lm_head``."""
+    if not x_normed.is_contiguous():
+        x_normed = x_normed.contiguous()
+    w_lm_q, w_lm_sf, n, k_lm = markov_w2._drafter_mxfp4_lm_weights
+    rows = x_normed.shape[0]
+    device = x_normed.device
+    x_q = torch.empty((rows, k_lm), dtype=torch.float8_e4m3fn, device=device)
+    x_sf = torch.empty((rows, k_lm // 128), dtype=torch.uint32, device=device)
+    pdl.per_token_cast(
+        x_normed, "e4m3", _DRAFTER_SF_BLOCK, round_sf=True, use_packed_ue8m0=True,
+        out=(x_q, x_sf),
+    )
+    if out is None:
+        out = torch.empty((rows, n), dtype=torch.bfloat16, device=device)
+    bm = 16 if rows <= 16 else (32 if rows <= 32 else (64 if rows <= 64 else (128 if rows <= 128 else 256)))
+    markov_w2.tilelang_drafter_mxfp4_lm[bm](x_q, x_sf, w_lm_q, w_lm_sf, out)
+    return out
+
+
+def drafter_mxfp8_markov_rescore_greedy_pairs(
+    lm_head: nn.Module,
+    markov_w2: nn.Module,
+    markov_embed: torch.Tensor,
+    x_step: torch.Tensor,
+    approx_base_step: torch.Tensor,
+    *,
+    vocab: int,
+    vocab_start: int,
+    out: torch.Tensor | None = None,
+    top2: bool = False,
+    reverse: bool = False,
+) -> torch.Tensor:
+    """Drafter-only MXFP8 Markov screening + Dual-Exact Top-16 packed-BF16
+    rescore into ``pairs`` ``(top1_val, global_top1_idx[, top2_val, global_top2_idx])``."""
+    if not markov_embed.is_contiguous():
+        markov_embed = markov_embed.contiguous()
+    if x_step.stride(-1) != 1:
+        x_step = x_step.contiguous()
+    if approx_base_step.stride(-1) != 1:
+        approx_base_step = approx_base_step.contiguous()
+    w_mw_q, w_mw_sf, num_tiles = markov_w2._drafter_mxfp8_mw_weights
+    rows = markov_embed.shape[0]
+    pair_width = 4 if top2 else 2
+    partial_vals, partial_idxs, pairs = _vocab_greedy_buffers(
+        markov_w2,
+        rows,
+        num_tiles,
+        pair_width,
+        markov_embed.device,
+        out=out,
+    )
+    bm_mw = 16 if rows <= 16 else 32
+    markov_w2.tilelang_drafter_mxfp8_mw[bm_mw](
+        markov_embed,
+        w_mw_q,
+        w_mw_sf,
+        approx_base_step,
+        partial_vals,
+        partial_idxs,
+        int(vocab),
+        1 if reverse else 0,
+    )
+    markov_w2.tilelang_drafter_rescore(
+        x_step,
+        markov_embed,
+        lm_head.weight,
+        _nonempty_exc_entries(lm_head),
+        lm_head.weight_row_offsets,
+        markov_w2.weight,
+        _nonempty_exc_entries(markov_w2),
+        markov_w2.weight_row_offsets,
+        partial_vals,
+        partial_idxs,
+        pairs,
+        int(vocab_start),
+        1 if top2 else 0,
+    )
+    return pairs
+
+
 __all__ = [
     "BF16_HEAD_CONFIGS",
     "GREEDY_PART",
@@ -5535,16 +7386,27 @@ __all__ = [
     "TILE_CONFIGS",
     "WINDOW",
     "bf16_vocab_markov_greedy_partials",
+    "drafter_dual_exact_rescore_finish_kernel",
+    "drafter_mxfp4_lm_head_kernel",
+    "drafter_mxfp4_lm_head_pp256_kernel",
+    "drafter_mxfp4_project_base",
+    "drafter_mxfp8_markov_partials_kernel",
+    "drafter_mxfp8_markov_rescore_greedy_pairs",
     "finish_vocab_greedy_pairs",
     "pack",
     "pack_bf16_weight",
     "packed_bf16_exception_count",
     "packed_bf16_histogram",
     "packed_bf16_pack_rows",
+    "packed_bf16_to_mxfp4_kernel",
+    "packed_bf16_to_mxfp8_kernel",
     "packed_vocab_greedy_partials",
     "packed_vocab_markov_greedy_partials",
     "packed_vocab_projection",
+    "packed_vocab_projection_tma_hn",
+    "packed_vocab_projection_tma_pp",
     "prepare_bf16_head",
+    "prepare_drafter_accelerated_heads",
     "prepare_packed_head",
     "project_head",
     "project_head_greedy_pairs",

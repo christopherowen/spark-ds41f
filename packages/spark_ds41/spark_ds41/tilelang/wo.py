@@ -59,13 +59,18 @@ from vllm.v1.worker.workspace import current_preallocated_workspace
 from spark_ds41.model import l2_prefetch
 from . import pdl, prepare
 from .gemm import (
+    DECODE_TILE_ROWS,
     SF_BLOCK,
     SPLIT_FP8,
     TILE_CONTIGUOUS_FP8,
     TILE_WEIGHT_K,
     TILE_WEIGHT_N,
+    WIDE_DECODE,
+    decode_tile_rows,
+    fp8_decode_config,
     fp8_prefill_config,
     mxfp8_gemm,
+    mxfp8_gemm_decode_roce,
     mxfp8_grouped_cast,
     mxfp8_grouped_cast_decode,
     mxfp8_grouped_cast_tall,
@@ -75,6 +80,11 @@ from .gemm import (
     scale_words,
     splitk_reduce_cast,
     unpack_weight_tiles,
+)
+from .roce_direct import (
+    DIRECT_ROCE_MAX_ROWS,
+    direct_spec_from_handle,
+    tp_direct_handle,
 )
 from .linear import (
     _activation_specs,
@@ -129,6 +139,59 @@ class _Weight:
         # Verification steps stay on decode tiles to 128 rows: one 96-row tile to 96
         # and one 128-row tile for 97..128 rows (WIDE_DECODE).
         self.tilelang_decode_rows = 128
+        self.tilelang_decode_roce: dict[tuple, object] = {}
+        handle = tp_direct_handle()
+        n, k = self.weight.shape
+        if handle is not None and n > 0 and k > 0 and self.groups == 1:
+            spec = direct_spec_from_handle(handle)
+            wide = WIDE_DECODE.get((n, k), {})
+            heights = sorted({*DECODE_TILE_ROWS, *wide.values()})
+            tile_kw = (
+                {"tile_contiguous": True} if (n, k) in TILE_CONTIGUOUS_FP8 else {}
+            )
+            roce_calls = {
+                block_M: prepare.call(
+                    mxfp8_gemm_decode_roce,
+                    n,
+                    k,
+                    spec,
+                    **fp8_decode_config(n, k, block_M, 1),
+                    padded_rows=True,
+                    **tile_kw,
+                )
+                for block_M in heights
+            }
+
+            def bind_roce() -> None:
+                for block_M, call in roce_calls.items():
+                    self.tilelang_decode_roce[(spec, block_M)] = prepare.launch(call)
+
+            prepare.declare(lambda: list(roce_calls.values()), bind=bind_roce)
+
+    def _roce_decode_kernel(self, handle, rows: int):
+        n, k = self.weight.shape
+        block_M = decode_tile_rows(rows, self.tilelang_wide)
+        spec = direct_spec_from_handle(handle)
+        cache = getattr(self, "tilelang_decode_roce", None)
+        if cache is None:
+            cache = {}
+            self.tilelang_decode_roce = cache
+        key = (spec, block_M)
+        kernel = cache.get(key)
+        if kernel is None:
+            tile_kw = (
+                {"tile_contiguous": True} if (n, k) in TILE_CONTIGUOUS_FP8 else {}
+            )
+            kernel = mxfp8_gemm_decode_roce(
+                n,
+                k,
+                spec,
+                **fp8_decode_config(n, k, block_M, 1),
+                padded_rows=True,
+                **tile_kw,
+            )
+            cache[key] = kernel
+        return kernel
 
 
 class _PeerWeight:
@@ -810,13 +873,16 @@ class TileLangWOProjection:
             return parts
         return collectives.rank_order_sum(list(parts.unbind(0)))
 
-    def __call__(self, o, out: torch.Tensor) -> torch.Tensor:
+    def __call__(self, o, out: torch.Tensor | None, *, direct_roce=None) -> torch.Tensor | None:
         """Project WO-A's input ``o`` (``(o_q, o_sf)`` MXFP8 tuple or ``[T, heads, head_dim]``
-        BF16) into ``out`` ([T, hidden] BF16)."""
+        BF16) into ``out`` ([T, hidden] BF16), or directly into SparkNet's pinned
+        send slot + doorbell when ``direct_roce`` is a ``SparknetDirectHandle``."""
         rows = o[0].shape[0] if isinstance(o, tuple) else o.shape[0]
         if not rows:
             return out
         if self.a.columns == 0:
+            if direct_roce is not None:
+                raise RuntimeError("direct_roce requires non-empty WO-A shard")
             from . import columns
 
             columns.zero_(out[:rows])
@@ -835,6 +901,28 @@ class TileLangWOProjection:
         partials = views[0] if partial_specs else None
         xq, sf = views[-2], views[-1]
         self.a(o, xq[:rows], sf[:rows], partials)
+        if (
+            direct_roce is not None
+            and rows <= DIRECT_ROCE_MAX_ROWS
+            and rows <= self.b.tilelang_decode_rows
+        ):
+            weight = getattr(self.b, "tilelang_weight", self.b.weight)
+            kernel = self.b._roce_decode_kernel(direct_roce, rows)
+            kernel(
+                xq,
+                weight,
+                sf.view(torch.uint32),
+                self.b.tilelang_weight_sf,
+                direct_roce.counters,
+                int(rows),
+                int(direct_roce.region_base),
+                int(direct_roce.send_off),
+                int(direct_roce.ctrl_off),
+                int(direct_roce.slot_bytes),
+                int(direct_roce.stage_idx),
+                int(direct_roce.rung_idx),
+            )
+            return None
         _block32_gemm(self.b, xq, sf, out, rows)
         return out
 

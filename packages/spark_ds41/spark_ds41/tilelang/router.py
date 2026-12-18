@@ -944,7 +944,7 @@ def route_partials(
     shards: int,
     image_mask: bool,
     routing_mask: bool,
-    warps: int = 2,
+    warps: int = 1,
     image_ids: str | None = None,
     image_lo: int = 0,
     image_count: int = 0,
@@ -1288,10 +1288,16 @@ class TileLangGateRouter(TileLangRouter):
         input_ids: torch.Tensor | None = None,
         sp_rows=None,
     ) -> tuple[torch.Tensor, torch.Tensor]:
-        from .linear import _partial_specs, _scratch, partials_kernel
+        from .linear import (
+            _bf16_shape,
+            _nonempty_exc,
+            _partial_specs,
+            _scratch,
+            partials_kernel,
+        )
 
         gate = self.gate
-        x = router_logits.reshape(-1, gate.weight.shape[1])
+        x = router_logits.reshape(-1, _bf16_shape(gate)[1])
         post_gate = getattr(self, "_post_gate_hook", None)
         if post_gate is not None:
             self._post_gate_hook = None
@@ -1321,7 +1327,16 @@ class TileLangGateRouter(TileLangRouter):
                 f"TileLang routing writes int64 expert ids, not {indices_type}"
             )
         (partials,) = _scratch(specs, None)
-        partials_kernel(gate, x.shape[0])(x, gate.weight, partials)
+        if hasattr(gate, "packed_bf16_exponent_base"):
+            partials_kernel(gate, x.shape[0])(
+                x,
+                gate.weight,
+                _nonempty_exc(gate),
+                gate.weight_row_offsets,
+                partials,
+            )
+        else:
+            partials_kernel(gate, x.shape[0])(x, gate.weight, partials)
         if post_gate is not None:
             post_gate()
         image = self.bias_vl is not None and self.image_sentinel_lo > 0

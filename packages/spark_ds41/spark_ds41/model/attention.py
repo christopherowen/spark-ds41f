@@ -605,7 +605,7 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
             bias=False,
             gather_output=True,
             quant_config=vllm_config.quant_config,
-            disable_tp=self.is_draft,
+            disable_tp=False,
             prefix=f"{prefix}.fused_wqa_wkv",
         )
         self.q_norm = kernels.rms_norm(hf.q_lora_rank, hf.rms_norm_eps)
@@ -662,6 +662,7 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
         self._sp_wq_b_weight = None
         self._sp_wq_b_sf = None
         self._sp_wq_b_gemm = None
+        self._sp_wq_b_gemm_small = None
         self._sp_attn_sink = None
         for linear in (self.fused_wqa_wkv, self.wq_b):
             _native_linear(linear)
@@ -919,6 +920,17 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
                 full_q_rows,
                 self.q_lora_rank,
             )
+            sp_q_small_call = prepare.call(
+                mxfp8_gemm_prefill_wide,
+                full_q_rows,
+                self.q_lora_rank,
+                block_M=128,
+                block_N=128,
+                block_K=128,
+                num_stages=2,
+                threads=256,
+                m_tiles_per_cta=1,
+            )
 
             def bind_sp_full_heads() -> None:
                 w = self.wq_b.weight
@@ -945,6 +957,7 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
                     self.attn_sink.detach().contiguous(), dim=0
                 ).contiguous()
                 self._sp_wq_b_gemm = prepare.launch(sp_q_call)
+                self._sp_wq_b_gemm_small = prepare.launch(sp_q_small_call)
                 if getattr(self, "layer_id", -1) in (0, 2, 19):
                     logger.info(
                         "[sp_full_heads] layer %d bound: heads=%d, wq_b=%s",
@@ -953,7 +966,7 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
                         tuple(self._sp_wq_b_weight.shape),
                     )
 
-            prepare.declare(lambda: [sp_q_call], bind=bind_sp_full_heads)
+            prepare.declare(lambda: [sp_q_call, sp_q_small_call], bind=bind_sp_full_heads)
         declare_wo = getattr(self._wo_projection_weights, "declare_kernels", None)
         if declare_wo is not None:
             declare_wo()
@@ -1877,7 +1890,9 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
         full_heads = self._sp_full_heads_count()
         q = torch.empty((real, full_heads, self.head_dim), dtype=dtype, device=device)
         if real > 0:
-            self._sp_wq_b_gemm(
+            small_gemm = getattr(self, "_sp_wq_b_gemm_small", None)
+            gemm = small_gemm if (real <= 512 and small_gemm is not None) else self._sp_wq_b_gemm
+            gemm(
                 local_q_cast.values[:real],
                 self._sp_wq_b_weight,
                 local_q_cast.scales[:real].view(torch.uint32),
@@ -3414,6 +3429,31 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
                 slices=sp_prefill.wo_slices(rows),
                 then=then,
             )
+        if (
+            rows > 0
+            and get_tensor_model_parallel_world_size() > 1
+            and self._wo_projection_weights.a.columns > 0
+        ):
+            from spark_ds41.tilelang import roce_direct
+
+            if (
+                roce_direct.is_direct_roce_allowed()
+                and rows <= roce_direct.DIRECT_ROCE_MAX_ROWS
+                and rows <= self._wo_projection_weights.b.tilelang_decode_rows
+            ):
+                comm, handle = roce_direct.prepare_direct_roce(rows * hidden * 2)
+                if handle is not None:
+                    self._wo_projection_weights(o, None, direct_roce=handle)
+                    l2_prefetch.issue(self._l2pf_ffn, rows)
+                    return roce_direct.DirectRocePending(
+                        handle=handle,
+                        rows=rows,
+                        hidden=hidden,
+                        device=o_first.device,
+                        dtype=torch.bfloat16,
+                        comm=comm,
+                        shape=(rows, hidden),
+                    )
         local = torch.empty((rows, hidden), dtype=torch.bfloat16, device=o_first.device)
         self._wo_projection_weights(o, local)
         l2_prefetch.issue(self._l2pf_ffn, rows)

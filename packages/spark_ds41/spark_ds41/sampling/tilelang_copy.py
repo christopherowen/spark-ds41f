@@ -854,10 +854,18 @@ def copy_apply_kernel(lookahead: int, block: int, idx_dtype: str):
                 int_state[slot, 1] = 0
             # Short-suffix confidence-gated tail splice (offered < 0, avail = -offered <= block):
             # boost agreeing prefix confidences and splice history tokens past the first
-            # low-confidence divergence point without expanding the batch beyond block.
+            # low-confidence divergence point without expanding the batch beyond active DSpark drafts.
+            dspark_valid = T.alloc_var(T.int32, init=0)
+            for j in T.unroll(block):
+                if dspark_drafts[r, j] >= T.int64(0) and dspark_valid == j:
+                    dspark_valid = j + 1
             splice_avail = T.alloc_var(
                 T.int32,
-                init=T.if_then_else(slot >= 0 and start >= 0 and offered < 0, -offered, 0),
+                init=T.if_then_else(
+                    slot >= 0 and start >= 0 and offered < 0,
+                    T.min(-offered, dspark_valid),
+                    0,
+                ),
             )
             agree = T.alloc_var(T.int32, init=0)
             do_splice = T.alloc_var(T.int32, init=0)

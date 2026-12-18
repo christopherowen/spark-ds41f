@@ -662,3 +662,314 @@ def test_pre_staged_topk_zero_event_sync_lookahead_and_prefill_workspace(
         assert ws2 == (expected_el,)
     finally:
         pool.close()
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
+def test_phase_aware_circular_layer_distance_eviction_c_and_python_match(
+    tmp_path: Path,
+):
+    """Verify phase-aware circular-layer-distance eviction (d/L + 1/p) evicts
+    just-executed layers (cur-1, d=L-1) before imminent layers (cur+1, d=1)
+    while still protecting genuinely hotter slots, and matches identically
+    between C pool_select_victims and the Python fallback."""
+    hidden = 256
+    intermediate = 128
+    topk = 2
+    num_experts = 8
+    total_slots = 12
+
+    pool_plan = MoeExpertsV41Plan(
+        num_experts,
+        topk,
+        hidden,
+        intermediate,
+        swiglu_limit=7.0,
+        out_dtype=torch.bfloat16,
+        num_slots=total_slots,
+        narrow_codes=False,
+        slot_map=True,
+    )
+    pool_plan.declare_kernels()
+    meta = ExpertPackMeta.from_plan(pool_plan)
+
+    packs = []
+    for i in range(4):
+        w = _make_random_weights(num_experts, hidden, intermediate, seed=9100 + i)
+        packs.append(
+            pack_layer_experts(
+                tmp_path / f"phase_l{i}.bin", meta, *pool_plan.prepare_weights(*w)
+            )
+        )
+
+    def _run_choice(fast_host: bool) -> tuple[list[int], list[int]]:
+        pool = GlobalExpertSlotPool(
+            meta, total_slots=total_slots, lru_window_frac=0.0
+        )
+        try:
+            pool.fast_host_route = fast_host
+            views = [pool.register_layer(meta=meta, pack_path=p) for p in packs]
+            for v in views:
+                v.preload_experts_from_disk([0, 1, 2])
+            pool.slot_score[:] = 2.0
+            pool.slot_last_call[:] = 100
+            pool.slot_probationary[:] = False
+            pool.layer_min_floor[:] = 0
+            _, victims_eq = pool.allocate_slots(
+                1, [5, 6], exclude_view_id=1, stream_synced=True, tick=101
+            )
+            for s in range(total_slots):
+                if pool.slot_owner_layer[s] == 0:
+                    pool.slot_score[s] = 20.0
+                elif pool.slot_owner_layer[s] == 2:
+                    pool.slot_score[s] = 1.0
+                elif pool.slot_owner_layer[s] == 3:
+                    pool.slot_score[s] = 10.0
+            _, victims_hot = pool.allocate_slots(
+                1, [7], exclude_view_id=1, stream_synced=True, tick=102
+            )
+            return victims_eq, victims_hot
+        finally:
+            pool.close()
+
+    c_eq, c_hot = _run_choice(True)
+    py_eq, py_hot = _run_choice(False)
+    assert sorted(c_eq) == sorted(py_eq)
+    assert c_hot == py_hot
+
+    pool = GlobalExpertSlotPool(meta, total_slots=total_slots, lru_window_frac=0.0)
+    try:
+        views = [pool.register_layer(meta=meta, pack_path=p) for p in packs]
+        for v in views:
+            v.preload_experts_from_disk([0, 1, 2])
+        pool.slot_score[:] = 2.0
+        pool.slot_last_call[:] = 100
+        pool.slot_probationary[:] = False
+        pool.layer_min_floor[:] = 0
+        pre_owners = pool.slot_owner_layer.copy()
+        _, vic = pool.allocate_slots(
+            1, [5, 6], exclude_view_id=1, stream_synced=True, tick=101
+        )
+        assert all(int(pre_owners[s]) == 0 for s in vic)
+
+        for s in range(total_slots):
+            if pool.slot_owner_layer[s] == 0:
+                pool.slot_score[s] = 20.0
+            elif pool.slot_owner_layer[s] == 2:
+                pool.slot_score[s] = 1.0
+            elif pool.slot_owner_layer[s] == 3:
+                pool.slot_score[s] = 10.0
+        pre_owners2 = pool.slot_owner_layer.copy()
+        _, vic2 = pool.allocate_slots(
+            1, [7], exclude_view_id=1, stream_synced=True, tick=102
+        )
+        assert int(pre_owners2[vic2[0]]) == 2
+    finally:
+        pool.close()
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
+def test_runner_up_shadow_heat_and_rejected_draft_rollback(tmp_path: Path):
+    """Verify (1) runner-up shadow heat gives decaying credit without loading
+    cold experts or touching slot_last_call, and (2) rollback_rejected_draft_heat
+    reverts frequency/MRU credit on experts exclusive to rejected draft rows and
+    demotes rejected-only cold misses to probationary."""
+    hidden = 256
+    intermediate = 128
+    topk = 2
+    num_experts = 12
+    total_slots = 10
+
+    w0 = _make_random_weights(num_experts, hidden, intermediate, seed=9201)
+    pool_plan = MoeExpertsV41Plan(
+        num_experts,
+        topk,
+        hidden,
+        intermediate,
+        swiglu_limit=7.0,
+        out_dtype=torch.bfloat16,
+        num_slots=total_slots,
+        narrow_codes=False,
+        slot_map=True,
+    )
+    pool_plan.declare_kernels()
+    meta = ExpertPackMeta.from_plan(pool_plan)
+    p0 = pack_layer_experts(
+        tmp_path / "ru_l0.bin", meta, *pool_plan.prepare_weights(*w0)
+    )
+
+    pool = GlobalExpertSlotPool(meta, total_slots=total_slots, prefill_protect_rows=8)
+    try:
+        v0 = pool.register_layer(meta=meta, pack_path=p0)
+        v0.preload_experts_from_disk([0, 1, 2, 3])
+        s2 = int(v0.expert_to_slot_np[2])
+        assert s2 >= 0
+        pool.slot_last_call[s2] = 77
+        v0.expert_scores[2] = 1.0
+        pool.slot_score[s2] = 1.0
+        misses_before = v0.misses
+
+        credited = v0.record_runner_up_shadow_heat([2, 9], credit=0.25)
+        assert credited == 2
+        assert v0.misses == misses_before
+        assert int(v0.expert_to_slot_np[9]) == -1
+        assert pytest.approx(float(v0.expert_scores[9]), abs=1e-5) == 0.25
+        assert pytest.approx(float(v0.expert_scores[2]), abs=1e-5) == 1.25
+        assert pytest.approx(float(pool.slot_score[s2]), abs=1e-5) == 1.25
+        assert int(pool.slot_last_call[s2]) == 77
+
+        s0 = int(v0.expert_to_slot_np[0])
+        s3 = int(v0.expert_to_slot_np[3])
+        v0.expert_scores[0] = 2.0
+        pool.slot_score[s0] = 2.0
+        pool.slot_last_call[s0] = 50
+        v0.expert_scores[3] = 2.0
+        pool.slot_score[s3] = 2.0
+        pool.slot_last_call[s3] = 50
+        pool.call_counter = 100
+
+        rows = 3
+        x_bf16 = torch.randn(rows, hidden, dtype=torch.bfloat16, device="cuda")
+        x_q = linear.cast_mxfp8(x_bf16)
+        ids = torch.tensor([[0, 1], [1, 2], [3, 7]], dtype=torch.int32, device="cuda")
+        tw = torch.softmax(
+            torch.randn(rows, topk, dtype=torch.float32, device="cuda"), dim=-1
+        )
+        out = torch.empty(rows, hidden, dtype=torch.bfloat16, device="cuda")
+        v0.run(pool_plan, x_q, ids, tw, out)
+        torch.cuda.synchronize()
+
+        decayed_2 = 2.0 * float(pool._decay)
+        assert float(v0.expert_scores[3]) == pytest.approx(decayed_2 + 1.0, abs=1e-4)
+        assert int(pool.slot_last_call[s3]) > 50
+        s7 = int(v0.expert_to_slot_np[7])
+        assert s7 >= 0
+        assert bool(pool.slot_probationary[s7]) is False
+
+        n_rb = pool.rollback_rejected_draft_heat(num_accepted=1, total_rows=3)
+        assert n_rb == 2
+
+        assert float(v0.expert_scores[0]) == pytest.approx(decayed_2 + 1.0, abs=1e-4)
+        assert int(pool.slot_last_call[s0]) > 50
+
+        assert float(v0.expert_scores[3]) == pytest.approx(decayed_2, abs=1e-4)
+        assert float(pool.slot_score[s3]) == pytest.approx(decayed_2, abs=1e-4)
+        assert int(pool.slot_last_call[s3]) == 50
+
+        assert float(v0.expert_scores[7]) == pytest.approx(0.0, abs=1e-5)
+        assert float(pool.slot_score[s7]) == pytest.approx(0.0, abs=1e-5)
+        assert bool(pool.slot_probationary[s7]) is True
+    finally:
+        pool.close()
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
+def test_prefill_tail64_retention_lookahead_24rows_and_page_cache_drop(
+    tmp_path: Path,
+):
+    """Verify (1) prefill retains experts routed by the final 64 prompt tokens
+    resident & non-probationary for decode step 0, (2) RouterLookaheadPredictor
+    + scaled_lookahead_budget cover all 24 rows (c=4), (3) default
+    meta_staging_slots == 64, and (4) drop_checkpoint_page_cache advises
+    both explicit paths and read-only mapped .safetensors files cleanly."""
+    import mmap as _mmap
+
+    from spark_ds41.expert_slots.cache import (
+        RouterLookaheadPredictor,
+        drop_checkpoint_page_cache,
+    )
+
+    hidden = 256
+    intermediate = 128
+    topk = 2
+    num_experts = 48
+    total_slots = 24
+
+    w0 = _make_random_weights(num_experts, hidden, intermediate, seed=9301)
+    ref_plan = MoeExpertsV41Plan(
+        num_experts, topk, hidden, intermediate, swiglu_limit=7.0, out_dtype=torch.bfloat16
+    )
+    pool_plan = MoeExpertsV41Plan(
+        num_experts,
+        topk,
+        hidden,
+        intermediate,
+        swiglu_limit=7.0,
+        out_dtype=torch.bfloat16,
+        num_slots=total_slots,
+        narrow_codes=False,
+        slot_map=True,
+    )
+    ref_plan.declare_kernels()
+    pool_plan.declare_kernels()
+    ref_w0 = ref_plan.prepare_weights(*w0)
+    meta = ExpertPackMeta.from_plan(pool_plan)
+    p0 = pack_layer_experts(
+        tmp_path / "tail_l0.bin", meta, *pool_plan.prepare_weights(*w0)
+    )
+
+    pool = GlobalExpertSlotPool(meta, total_slots=total_slots, prefill_protect_rows=8)
+    try:
+        assert pool._requested_meta_staging_slots == 64
+        v0 = pool.register_layer(meta=meta, pack_path=p0)
+        v0.preload_experts_from_disk([0, 1, 2, 3])
+
+        rows = 128
+        ids_list = []
+        for r in range(64):
+            e_a = 4 + (r * 2) % 36
+            e_b = 4 + (r * 2 + 1) % 36
+            ids_list.append([e_a, e_b])
+        for r in range(64):
+            e_a = 40 + (r * 2) % 8
+            e_b = 40 + (r * 2 + 1) % 8
+            ids_list.append([e_a, e_b])
+        ids = torch.tensor(ids_list, dtype=torch.int32, device="cuda")
+        x_bf16 = torch.randn(rows, hidden, dtype=torch.bfloat16, device="cuda")
+        x_q = linear.cast_mxfp8(x_bf16)
+        tw = torch.softmax(
+            torch.randn(rows, topk, dtype=torch.float32, device="cuda"), dim=-1
+        )
+        out_ref = torch.empty(rows, hidden, dtype=torch.bfloat16, device="cuda")
+        out_got = torch.empty(rows, hidden, dtype=torch.bfloat16, device="cuda")
+
+        ref_plan.run(x_q, ids, tw, ref_w0, out_ref)
+        v0.run(pool_plan, x_q, ids, tw, out_got)
+        torch.cuda.synchronize()
+        assert torch.equal(out_ref, out_got)
+
+        for te in range(40, 48):
+            ts = int(v0.expert_to_slot_np[te])
+            assert ts >= 0, f"tail expert {te} was not retained after prefill"
+            assert bool(pool.slot_probationary[ts]) is False
+            assert float(pool.slot_score[ts]) >= 1.0
+
+        gate_w = torch.randn(num_experts, hidden, dtype=torch.bfloat16, device="cuda")
+        bias = torch.zeros(num_experts, dtype=torch.float32, device="cuda")
+        pred = RouterLookaheadPredictor(gate_w, bias, top_k=6, max_rows=32)
+        x24 = torch.randn(24, hidden, dtype=torch.bfloat16, device="cuda")
+        n_q = pred.enqueue_captured_gpu(x24)
+        assert n_q == 24
+        torch.cuda.synchronize()
+        ranked, grid = pred.collect_pre_synced_ranked_with_col_cpu(24)
+        assert grid is not None and grid.shape == (24, 6)
+        assert len(ranked) > 0
+        runner_ups = pred.collect_pre_synced_runner_ups_cpu(24)
+        assert len(runner_ups) > 0
+        cap_c1, _ = pool.scaled_lookahead_budget(2, behind_demand=False)
+        cap_c4, inf_c4 = pool.scaled_lookahead_budget(24, behind_demand=False)
+        assert cap_c4 > cap_c1
+        assert inf_c4 >= 10
+
+        sf_path = tmp_path / "dummy_shard.safetensors"
+        sf_path.write_bytes(b"\x5a" * (64 * 1024))
+        with open(sf_path, "rb") as f:
+            mm = _mmap.mmap(f.fileno(), 0, access=_mmap.ACCESS_READ)
+            try:
+                _ = mm[0]
+                n_fadv, n_madv = drop_checkpoint_page_cache([sf_path])
+                assert n_fadv >= 1
+                assert n_madv >= 1
+            finally:
+                mm.close()
+    finally:
+        pool.close()

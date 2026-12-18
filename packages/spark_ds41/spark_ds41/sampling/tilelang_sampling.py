@@ -1299,6 +1299,156 @@ def sink_cut_cols(
 
 
 @tilelang.jit(pass_configs=_PASS)
+def sink_flags_and_cut_cols_kernel(dead_rows: bool, drafts_dtype: str):
+    """Fused ``sink_flags`` + ``sink_cut_cols`` in one launch: computes each
+    logits row's sink flag and largest ``|column|``, then derives each row's
+    masked local vocabulary column from ``flags[row + 1]`` via block shared
+    memory (with boundary recomputation on the last thread of a block)."""
+    tokens, streams, num_logits, cu_len, cut_len = T.dynamic(
+        "tokens, streams, num_logits, cu_len, cut_len"
+    )
+
+    @T.prim_func
+    def sink_flags_and_cut_cols(
+        columns: T.Tensor((tokens, streams), T.float32),
+        logits_indices: T.Tensor((num_logits,), T.int64),
+        drafts: T.Tensor((num_logits,), drafts_dtype),
+        cu_num_logits: T.Tensor((cu_len,), T.int32),
+        dead_cut: T.Tensor((cut_len,), T.int32),
+        flags: T.Tensor((num_logits,), T.int8),
+        values: T.Tensor((num_logits,), T.float32),
+        cut_cols: T.Tensor((num_logits,), T.int32),
+        threshold: T.float32,
+        num_reqs: T.int32,
+        vocab_start: T.int64,
+        limit: T.int64,
+    ):
+        with T.Kernel(T.ceildiv(num_logits, _THREADS), threads=_THREADS) as bx:
+            tx = T.get_thread_binding()
+            row = bx * _THREADS + tx
+            s_flags = T.alloc_shared((_THREADS,), T.int8)
+            if row < num_logits:
+                token = T.alloc_var(T.int64, init=logits_indices[row])
+                largest = T.alloc_var(T.float32, init=0)
+                nan = T.alloc_var(T.int32, init=0)
+                above = T.alloc_var(T.int32, init=0)
+                for s in T.serial(streams):
+                    magnitude = T.abs(columns[token, s])
+                    nan = nan | T.cast(T.isnan(magnitude), T.int32)
+                    above = above | T.cast(magnitude > threshold, T.int32)
+                    largest = T.max(largest, magnitude)
+                if dead_rows:
+                    req = T.alloc_var(T.int32, init=0)
+                    for k in T.serial(num_reqs):
+                        req = req + T.cast(cu_num_logits[k + 1] <= row, T.int32)
+                    above = above & T.cast(
+                        row - cu_num_logits[req] <= dead_cut[req], T.int32
+                    )
+                flag_r = T.cast(above, T.int8)
+                flags[row] = flag_r
+                s_flags[tx] = flag_r
+                values[row] = T.if_then_else(
+                    nan != 0,
+                    T.float32(0),
+                    T.if_then_else(
+                        largest == T.infinity(T.float32),
+                        T.max_value(T.float32),
+                        largest,
+                    ),
+                )
+            else:
+                s_flags[tx] = T.int8(0)
+            T.sync_threads()
+            if row < num_logits:
+                masked = T.alloc_var(T.int32, init=-1)
+                if row + 1 < num_logits:
+                    next_flag = T.alloc_var(T.int32, init=0)
+                    if tx + 1 < _THREADS:
+                        next_flag = T.cast(s_flags[tx + 1], T.int32)
+                    else:
+                        next_row = row + 1
+                        next_tok = T.alloc_var(T.int64, init=logits_indices[next_row])
+                        next_above = T.alloc_var(T.int32, init=0)
+                        for s in T.serial(streams):
+                            mag = T.abs(columns[next_tok, s])
+                            next_above = next_above | T.cast(mag > threshold, T.int32)
+                        if dead_rows:
+                            nreq = T.alloc_var(T.int32, init=0)
+                            for k in T.serial(num_reqs):
+                                nreq = nreq + T.cast(
+                                    cu_num_logits[k + 1] <= next_row, T.int32
+                                )
+                            next_above = next_above & T.cast(
+                                next_row - cu_num_logits[nreq] <= dead_cut[nreq],
+                                T.int32,
+                            )
+                        next_flag = next_above
+                    starts = T.alloc_var(T.int32, init=0)
+                    for b in T.serial(num_reqs):
+                        starts = starts | T.cast(
+                            cu_num_logits[b] == row + 1, T.int32
+                        )
+                    col = T.alloc_var(
+                        T.int64,
+                        init=T.cast(drafts[row + 1], T.int64) - vocab_start,
+                    )
+                    cut = (
+                        (next_flag != 0)
+                        & (starts == 0)
+                        & (col >= 0)
+                        & (col < limit)
+                    )
+                    masked = T.if_then_else(cut, T.cast(col, T.int32), -1)
+                cut_cols[row] = masked
+
+    return sink_flags_and_cut_cols
+
+
+def sink_flags_and_cut_cols(
+    columns: torch.Tensor,
+    logits_indices: torch.Tensor,
+    drafts: torch.Tensor,
+    cu_num_logits: torch.Tensor,
+    num_reqs: int,
+    dead_cut: torch.Tensor | None,
+    threshold: float,
+    vocab_start: int,
+    limit: int,
+    *,
+    out: tuple[torch.Tensor, torch.Tensor, torch.Tensor] | None = None,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Fused ``sink_flags`` + ``sink_cut_cols`` launch returning
+    ``(flags, values, cut_cols)``."""
+    num_logits = logits_indices.shape[0]
+    if out is not None:
+        flags, values, cut_cols = out
+    else:
+        flags = torch.empty(num_logits, dtype=torch.int8, device=columns.device)
+        values = torch.empty(num_logits, dtype=torch.float32, device=columns.device)
+        cut_cols = torch.empty(num_logits, dtype=torch.int32, device=columns.device)
+    if num_logits:
+        _kernel(
+            sink_flags_and_cut_cols_kernel,
+            dead_cut is not None,
+            _DTYPES[drafts.dtype],
+        )(
+            columns,
+            logits_indices,
+            drafts,
+            cu_num_logits,
+            cu_num_logits if dead_cut is None else dead_cut,
+            flags,
+            values,
+            cut_cols,
+            threshold,
+            num_reqs,
+            vocab_start,
+            limit,
+        )
+    return flags, values, cut_cols
+
+
+@tilelang.jit(pass_configs=_PASS)
 def sink_select_top_rows_kernel(k: int):
     """Select each request's bonus row from per-row ``row_topk[num_logits, 2*k]``
     into ``packed[num_reqs, 2*k]`` for ``sink_merge``."""
@@ -1431,21 +1581,95 @@ def sink_shard_top_kernel(logits_dtype: str, k: int):
 
 
 @tilelang.jit(pass_configs=_PASS)
-def sink_merge_kernel(packed: bool, k: int, num_alternates: int):
+def sink_merge_kernel(
+    packed: bool, k: int, num_alternates: int, row_indexed: bool = False
+):
     """``SinkSampler._merge``, a block a request: the candidates (``packed``: the
     ranks' gathered rows of ``k`` values then ``k`` indices; else values and indices
     tensors) with the request's last sampled token and NaN scores excluded, the
     ``num_alternates`` best in a stable descending sort of the values (equal values in
-    candidate order), and -1 where the value is -inf."""
-    num_reqs, width, sampled_width, sampled_stride = T.dynamic(
-        "num_reqs, width, sampled_width, sampled_stride"
+    candidate order), and -1 where the value is -inf. When ``row_indexed`` is True
+    (with ``packed``), ``values`` has shape ``[num_logits, width]`` and each request
+    indexes its bonus row ``cu_num_logits[req] + max(num_sampled[req] - 1, 0)``
+    directly without ``sink_select_top_rows``."""
+    val_rows, num_reqs, width, sampled_width, sampled_stride = T.dynamic(
+        "val_rows, num_reqs, width, sampled_width, sampled_stride"
     )
     index_rows, index_width, index_stride = T.dynamic(
         "index_rows, index_width, index_stride"
     )
+    cu_len = T.dynamic("cu_len")
     threads = _SINK_MERGE_THREADS
     # A packed row holds each rank's k values, then its k indices.
     candidates = width // 2 if packed else width
+
+    if row_indexed:
+
+        @T.prim_func
+        def sink_merge_rows_fn(
+            values: T.Tensor((val_rows, width), T.float32),
+            cu_num_logits: T.Tensor((cu_len,), T.int32),
+            sampled: T.StridedTensor(
+                (num_reqs, sampled_width), (sampled_stride, 1), T.int64
+            ),
+            num_sampled: T.Tensor((num_reqs,), T.int32),
+            alternates: T.Tensor((num_reqs, num_alternates), T.int64),
+        ):
+            with T.Kernel(num_reqs, threads=threads) as req:
+                tx = T.get_thread_binding()
+                take = T.alloc_local((1,), T.bool)
+                best = T.alloc_local((1,), T.float32)
+                best_index = T.alloc_local((1,), T.int32)
+                partial = T.alloc_shared((threads // 32,), T.float32)
+                partial_index = T.alloc_shared((threads // 32,), T.int32)
+                picked = T.alloc_shared((num_alternates,), T.int32)
+                last_pos = T.alloc_var(T.int32, init=T.max(num_sampled[req] - 1, 0))
+                src_row = T.alloc_var(T.int32, init=cu_num_logits[req] + last_pos)
+                last = T.alloc_var(T.int64, init=sampled[req, last_pos])
+                for rank in T.unroll(num_alternates):
+                    best[0] = -T.infinity(T.float32)
+                    best_index[0] = _NO_INDEX
+                    for step in T.serial(T.ceildiv(candidates, threads)):
+                        j = step * threads + tx
+                        if j < candidates:
+                            value = values[src_row, (j // k) * 2 * k + j % k]
+                            index = T.cast(
+                                values[src_row, (j // k) * 2 * k + k + j % k], T.int64
+                            )
+                            free = T.alloc_var(T.int32, init=1)
+                            for r in T.serial(rank):
+                                free = free & T.cast(picked[r] != j, T.int32)
+                            score = T.if_then_else(
+                                (index == last) | T.isnan(value),
+                                -T.infinity(T.float32),
+                                value,
+                            )
+                            if free != 0:
+                                _ranks_above(best[0], best_index[0], score, j, take)
+                                if take[0]:
+                                    best[0] = score
+                                    best_index[0] = j
+                    _block_best(
+                        best, best_index, take, partial, partial_index, tx, threads
+                    )
+                    if tx == 0:
+                        picked[rank] = best_index[0]
+                        if best[0] == -T.infinity(T.float32):
+                            alternates[req, rank] = T.int64(-1)
+                        else:
+                            chosen = T.cast(
+                                values[
+                                    src_row,
+                                    (best_index[0] // k) * 2 * k
+                                    + k
+                                    + best_index[0] % k,
+                                ],
+                                T.int64,
+                            )
+                            alternates[req, rank] = chosen
+                    T.sync_threads()
+
+        return sink_merge_rows_fn
 
     @T.prim_func
     def sink_merge(
@@ -1561,6 +1785,32 @@ def sink_merge(
         _kernel(sink_merge_kernel, packed, k if packed else 0, num_alternates)(
             values,
             sampled if packed else indices,
+            sampled,
+            num_sampled,
+            alternates,
+        )
+    return alternates
+
+
+def sink_merge_rows(
+    row_topk: torch.Tensor,
+    cu_num_logits: torch.Tensor,
+    sampled: torch.Tensor,
+    num_sampled: torch.Tensor,
+    num_alternates: int,
+    k: int,
+) -> torch.Tensor:
+    """``sink_merge`` reading each request's bonus row directly from gathered
+    per-row ``row_topk[num_logits, 2 * k * tp_size]`` without
+    ``sink_select_top_rows``."""
+    num_reqs = num_sampled.shape[0]
+    alternates = torch.empty(
+        (num_reqs, num_alternates), dtype=torch.int64, device=row_topk.device
+    )
+    if num_reqs and num_alternates:
+        _kernel(sink_merge_kernel, True, k, num_alternates, True)(
+            row_topk,
+            cu_num_logits,
             sampled,
             num_sampled,
             alternates,
@@ -2598,6 +2848,8 @@ def sink_policy_kernel(
                         cut_row[0] = -1
                     # The largest flagged value among the rows the step judged
                     # (up to the first rejected draft) and its row.
+                    best[0] = T.float32(-1)
+                    best_row[0] = 0
                     for r in T.serial(padded):
                         value[0] = T.float32(-1)
                         if (r < logits_n[0]) & (r <= sampled_n[0]):  # noqa: SIM102
@@ -2737,6 +2989,501 @@ def sink_policy_key(
         logprobs and rejection,
         sampled_width,
         num_event_fields,
+    )
+
+
+@tilelang.jit(pass_configs=_PASS)
+def sink_policy_with_quarantine_kernel(
+    idx_dtype: str,
+    num_alternates: int,
+    rejection: bool,
+    logprobs: bool,
+    sampled_width: int,
+    num_event_fields: int,
+    hidden_dtype: str,
+    has_columns: bool,
+):
+    """Fused ``sink_policy`` + ``quarantine_corrupt_requests`` in one launch:
+    thread 0 applies the draft-zero sink policy and writes ``events`` plus the
+    post-policy ``sampled_n`` to shared memory; after ``T.sync_threads()``, all
+    128 threads scan active rows of ``sample_hidden_states`` (and ``columns``
+    when ``has_columns``) for non-finite / runaway overflow and mark faulting
+    requests ``SinkOutcome.CORRUPTED`` (4)."""
+    alts = num_alternates
+    width = sampled_width
+    padded = _next_power_of_2(width + 1)
+    vec = 8 if hidden_dtype in ("bfloat16", "float16") else 4
+    reqs, cu_len, flags_len, values_len, drafts_len = T.dynamic(
+        "reqs, cu_len, flags_len, values_len, drafts_len"
+    )
+    num_len, rejected_len, decoding_len = T.dynamic(
+        "num_len, rejected_len, decoding_len"
+    )
+    out_len, num_out_len, lp_len, rank_len = T.dynamic(
+        "out_len, num_out_len, lp_len, rank_len"
+    )
+    new_len, new_lp_len, new_rank_len = T.dynamic("new_len, new_lp_len, new_rank_len")
+    state_len, state_lp_len, state_rank_len = T.dynamic(
+        "state_len, state_lp_len, state_rank_len"
+    )
+    idx_len, tries_len, total_len_len, count_rows, count_cols = T.dynamic(
+        "idx_len, tries_len, total_len_len, count_rows, count_cols"
+    )
+    count_stride = T.dynamic("count_stride", "int64")
+    hidden_rows, hidden_size, hidden_stride = T.dynamic(
+        "hidden_rows, hidden_size, hidden_stride"
+    )
+    col_tokens, col_streams, logits_idx_len = T.dynamic(
+        "col_tokens, col_streams, logits_idx_len"
+    )
+
+    @T.prim_func
+    def sink_policy_with_quarantine(
+        sampled: T.Tensor((reqs, width), T.int64),
+        num_sampled: T.Tensor((num_len,), T.int32),
+        num_rejected: T.Tensor((rejected_len,), T.int32),
+        out_tokens: T.Tensor((out_len,), T.int64),
+        num_out: T.Tensor((num_out_len,), T.int32),
+        events: T.Tensor((reqs, num_event_fields), T.int32),
+        recovered_logprobs: T.Tensor((lp_len,), T.float32),
+        recovered_ranks: T.Tensor((rank_len,), T.int64),
+        cu_num_logits: T.Tensor((cu_len,), T.int32),
+        idx_mapping: T.Tensor((idx_len,), idx_dtype),
+        decoding: T.Tensor((decoding_len,), T.int8),
+        flags: T.Tensor((flags_len,), T.int8),
+        row_values: T.Tensor((values_len,), T.float32),
+        drafts: T.Tensor((drafts_len,), T.int32),
+        new_alternates: T.Tensor((new_len,), T.int64),
+        new_alternate_logprobs: T.Tensor((new_lp_len,), T.float32),
+        new_alternate_ranks: T.Tensor((new_rank_len,), T.int64),
+        alternates: T.Tensor((state_len,), T.int64),
+        alternate_logprobs: T.Tensor((state_lp_len,), T.float32),
+        alternate_ranks: T.Tensor((state_rank_len,), T.int64),
+        tries: T.Tensor((tries_len,), T.int32),
+        total_len: T.Tensor((total_len_len,), T.int32),
+        bin_counts: T.StridedTensor(
+            (count_rows, count_cols), (count_stride, 1), T.int32
+        ),
+        counts: T.Tensor((3,), T.int64),
+        new_lp_req_stride: T.int64,
+        new_lp_alt_stride: T.int64,
+        new_rank_req_stride: T.int64,
+        new_rank_alt_stride: T.int64,
+        hidden: T.StridedTensor(
+            (hidden_rows, hidden_size), (hidden_stride, 1), hidden_dtype
+        ),
+        columns: T.Tensor((col_tokens, col_streams), T.float32),
+        logits_indices: T.Tensor((logits_idx_len,), T.int64),
+        runaway_threshold: T.float32,
+        aligned: T.int32,
+    ):
+        with T.Kernel(reqs, threads=_THREADS) as req:
+            pdl.chain()
+            T.import_source(_QUARANTINE_LDG128_HEADER)
+            tx = T.get_thread_binding()
+            s_sampled_n = T.alloc_shared((1,), T.int32)
+            s_bad = T.alloc_shared((_WARPS,), T.int32)
+            s_row = T.alloc_shared((_WARPS,), T.int32)
+            s_mag = T.alloc_shared((_WARPS,), T.float32)
+
+            if tx == 0:
+                start = T.alloc_local((1,), T.int32)
+                logits_n = T.alloc_local((1,), T.int32)
+                sampled_n = T.alloc_local((1,), T.int32)
+                state = T.alloc_local((1,), T.int64)
+                is_decoding = T.alloc_local((1,), T.int32)
+                row0_flag = T.alloc_local((1,), T.int32)
+                accepted_flags = T.alloc_local((1,), T.int32)
+                cut = T.alloc_local((1,), T.int32)
+                draft_zero_flag = T.alloc_local((1,), T.int32)
+                outcome = T.alloc_local((1,), T.int32)
+                drafter_flags = T.alloc_local((1,), T.int32)
+                cut_row = T.alloc_local((1,), T.int32)
+                attempts = T.alloc_local((1,), T.int32)
+                slot = T.alloc_local((1,), T.int64)
+                alternate = T.alloc_local((1,), T.int64)
+                rejected = T.alloc_local((1,), T.int32)
+                draft_zero = T.alloc_local((1,), T.int64)
+                shift = T.alloc_local((1,), T.int32)
+                value = T.alloc_local((1,), T.float32)
+                best = T.alloc_local((1,), T.float32)
+                best_row = T.alloc_local((1,), T.int32)
+                flagged = T.alloc_local((1,), T.int32)
+
+                start[0] = cu_num_logits[req]
+                logits_n[0] = cu_num_logits[req + 1] - start[0]
+                sampled_n[0] = num_sampled[req]
+                if sampled_n[0] == 0:
+                    if logprobs:
+                        recovered_logprobs[req] = T.float32(0)
+                        recovered_ranks[req] = T.int64(0)
+                    num_out[req] = 0
+                    events[req, 0] = 0
+                    events[req, 1] = 2
+                    events[req, 2] = 0
+                    events[req, 3] = -1
+                    events[req, 4] = 0
+                    events[req, 5] = -1
+                    s_sampled_n[0] = 0
+                else:
+                    state[0] = T.cast(idx_mapping[req], T.int64)
+                    is_decoding[0] = T.if_then_else(decoding[req] != T.int8(0), 1, 0)
+                    row0_flag[0] = T.if_then_else(flags[start[0]] != T.int8(0), 1, 0)
+                    accepted_flags[0] = 0
+                    cut[0] = 0
+                    for r in T.serial(1, padded):
+                        if r < logits_n[0]:  # noqa: SIM102
+                            if flags[start[0] + r] != T.int8(0):
+                                if r < sampled_n[0]:
+                                    accepted_flags[0] = accepted_flags[0] + 1
+                                if r == sampled_n[0]:
+                                    cut[0] = 1
+                    if sampled_n[0] >= logits_n[0]:
+                        cut[0] = 0
+                    draft_zero_flag[0] = is_decoding[0] & row0_flag[0]
+                    outcome[0] = T.if_then_else(
+                        (is_decoding[0] == 0) & (row0_flag[0] != 0), 1, 0
+                    )
+                    rejected[0] = 0
+                    if rejection:
+                        attempts[0] = tries[state[0]]
+                        slot[0] = state[0] * alts + T.cast(
+                            T.min(attempts[0], alts - 1), T.int64
+                        )
+                        alternate[0] = alternates[slot[0]]
+                        rejected[0] = T.if_then_else(
+                            (draft_zero_flag[0] != 0)
+                            & (attempts[0] < alts)
+                            & (alternate[0] >= 0),
+                            1,
+                            0,
+                        )
+                        outcome[0] = T.if_then_else(
+                            rejected[0] != 0,
+                            2,
+                            T.if_then_else(draft_zero_flag[0] != 0, 3, outcome[0]),
+                        )
+                        drafter_flags[0] = T.if_then_else(
+                            rejected[0] != 0, 0, accepted_flags[0] + cut[0]
+                        )
+                        cut_row[0] = T.if_then_else(
+                            (cut[0] != 0) & (rejected[0] == 0), sampled_n[0], -1
+                        )
+                        if rejected[0] != 0:
+                            draft_zero[0] = T.cast(drafts[start[0]], T.int64)
+                            sampled[req, 0] = alternate[0]
+                            num_sampled[req] = 1
+                            num_rejected[req] = logits_n[0]
+                            tries[state[0]] = attempts[0] + 1
+                            if logprobs:
+                                recovered_logprobs[req] = alternate_logprobs[slot[0]]
+                                recovered_ranks[req] = alternate_ranks[slot[0]]
+                            total_len[state[0]] = total_len[state[0]] - 1
+                            bin_counts[state[0], draft_zero[0]] = (
+                                bin_counts[state[0], draft_zero[0]] - 1
+                            )
+                            out_tokens[T.cast(req, T.int64) * (width + 1)] = alternate[
+                                0
+                            ]
+                            num_out[req] = 1
+                        else:
+                            if logprobs:
+                                recovered_logprobs[req] = T.float32(0)
+                                recovered_ranks[req] = T.int64(0)
+                            for a in T.serial(alts):
+                                alternates[state[0] * alts + a] = new_alternates[
+                                    T.cast(req, T.int64) * alts + a
+                                ]
+                                if logprobs:
+                                    alternate_logprobs[state[0] * alts + a] = (
+                                        new_alternate_logprobs[
+                                            T.cast(req, T.int64) * new_lp_req_stride
+                                            + a * new_lp_alt_stride
+                                        ]
+                                    )
+                                    alternate_ranks[state[0] * alts + a] = (
+                                        new_alternate_ranks[
+                                            T.cast(req, T.int64) * new_rank_req_stride
+                                            + a * new_rank_alt_stride
+                                        ]
+                                    )
+                            tries[state[0]] = 0
+                            shift[0] = is_decoding[0]
+                            for r in T.serial(width):
+                                if r < sampled_n[0]:
+                                    out_tokens[
+                                        T.cast(req, T.int64) * (width + 1)
+                                        + shift[0]
+                                        + r
+                                    ] = sampled[req, r]
+                            if is_decoding[0] != 0:
+                                out_tokens[T.cast(req, T.int64) * (width + 1)] = T.cast(
+                                    drafts[start[0]], T.int64
+                                )
+                            num_out[req] = sampled_n[0] + shift[0]
+                    else:
+                        outcome[0] = T.if_then_else(
+                            draft_zero_flag[0] != 0, 1, outcome[0]
+                        )
+                        drafter_flags[0] = accepted_flags[0]
+                        cut_row[0] = -1
+                    best[0] = T.float32(-1)
+                    best_row[0] = 0
+                    for r in T.serial(padded):
+                        value[0] = T.float32(-1)
+                        if (r < logits_n[0]) & (r <= sampled_n[0]):  # noqa: SIM102
+                            if flags[start[0] + r] != T.int8(0):
+                                value[0] = row_values[start[0] + r]
+                        if (r == 0) | (value[0] > best[0]):
+                            best[0] = value[0]
+                            best_row[0] = r
+                    flagged[0] = T.if_then_else(best[0] >= T.float32(0), 1, 0)
+                    events[req, 0] = outcome[0]
+                    events[req, 1] = T.if_then_else(is_decoding[0] != 0, 0, 2)
+                    events[req, 2] = drafter_flags[0]
+                    events[req, 3] = cut_row[0]
+                    events[req, 4] = T.if_then_else(
+                        flagged[0] != 0, T.cast(best[0], T.int32), 0
+                    )
+                    events[req, 5] = T.if_then_else(flagged[0] != 0, best_row[0], -1)
+                    T.atomic_add(counts[0], T.cast(draft_zero_flag[0], T.int64))
+                    T.atomic_add(counts[1], T.cast(drafter_flags[0], T.int64))
+                    T.atomic_add(
+                        counts[2],
+                        T.cast((is_decoding[0] == 0) & (row0_flag[0] != 0), T.int64),
+                    )
+                    s_sampled_n[0] = T.if_then_else(rejected[0] != 0, 1, sampled_n[0])
+
+            T.sync_threads()
+
+            # Phase 2: quarantine_corrupt_requests over post-policy active rows.
+            raw_vec = T.alloc_local((vec,), hidden_dtype)
+            bad = T.alloc_local((1,), T.int32)
+            first_row = T.alloc_local((1,), T.int32)
+            max_mag = T.alloc_local((1,), T.float32)
+            start_q = T.alloc_var(T.int32, init=cu_num_logits[req])
+            logits_n_q = T.alloc_var(T.int32, init=cu_num_logits[req + 1] - start_q)
+            sampled_n_q = T.alloc_var(
+                T.int32,
+                init=T.if_then_else(
+                    hidden_rows > 0,
+                    T.max(0, T.min(s_sampled_n[0], logits_n_q)),
+                    0,
+                ),
+            )
+            bad[0] = 0
+            first_row[0] = 0x7FFFFFFF
+            max_mag[0] = T.float32(0)
+            for r in T.serial(sampled_n_q):
+                row = start_q + r
+                if aligned != 0:
+                    for col0 in T.serial(tx * vec, hidden_size, _THREADS * vec):
+                        T.call_extern(
+                            "handle",
+                            "dsv41_quarantine_ldg128",
+                            T.address_of(raw_vec[0]),
+                            T.address_of(hidden[row, col0]),
+                        )
+                        for k in T.unroll(vec):
+                            h = T.cast(raw_vec[k], T.float32)
+                            if not T.isfinite(h):
+                                bad[0] = 1
+                                first_row[0] = T.min(first_row[0], r)
+                                max_mag[0] = T.max_value(T.float32)
+                else:
+                    for col in T.serial(tx, hidden_size, _THREADS):
+                        h = T.cast(hidden[row, col], T.float32)
+                        if not T.isfinite(h):
+                            bad[0] = 1
+                            first_row[0] = T.min(first_row[0], r)
+                            max_mag[0] = T.max_value(T.float32)
+                if has_columns:
+                    if tx < col_streams:
+                        tok = logits_indices[row]
+                        c = columns[tok, tx]
+                        ac = T.abs(c)
+                        if (not T.isfinite(c)) | (ac >= runaway_threshold):
+                            bad[0] = 1
+                            first_row[0] = T.min(first_row[0], r)
+                            max_mag[0] = T.max(
+                                max_mag[0],
+                                T.if_then_else(
+                                    T.isfinite(ac), ac, T.max_value(T.float32)
+                                ),
+                            )
+            for distance in (16, 8, 4, 2, 1):
+                other_bad = T.shfl_xor(bad[0], distance)
+                other_row = T.shfl_xor(first_row[0], distance)
+                other_mag = T.shfl_xor(max_mag[0], distance)
+                bad[0] = bad[0] | other_bad
+                first_row[0] = T.if_then_else(
+                    other_bad != 0, T.min(first_row[0], other_row), first_row[0]
+                )
+                if has_columns:
+                    max_mag[0] = T.if_then_else(
+                        other_bad != 0, T.max(max_mag[0], other_mag), max_mag[0]
+                    )
+            if tx % 32 == 0:
+                s_bad[tx // 32] = bad[0]
+                s_row[tx // 32] = first_row[0]
+                if has_columns:
+                    s_mag[tx // 32] = max_mag[0]
+            T.sync_threads()
+            if tx == 0:
+                for w in T.unroll(1, _WARPS):
+                    if s_bad[w] != 0:
+                        bad[0] = 1
+                        first_row[0] = T.min(first_row[0], s_row[w])
+                        if has_columns:
+                            max_mag[0] = T.max(max_mag[0], s_mag[w])
+                if bad[0] != 0:
+                    events[req, 0] = 4
+                    if has_columns:
+                        events[req, 4] = T.if_then_else(
+                            max_mag[0] >= T.float32(2147483647.0),
+                            2147483647,
+                            T.cast(max_mag[0], T.int32),
+                        )
+                    else:
+                        events[req, 4] = 2147483647
+                    events[req, 5] = first_row[0]
+
+    return sink_policy_with_quarantine
+
+
+def sink_policy_with_quarantine_key(
+    idx_dtype: torch.dtype,
+    num_alternates: int,
+    rejection: bool,
+    logprobs: bool,
+    sampled_width: int,
+    num_event_fields: int,
+    hidden_dtype: torch.dtype,
+    has_columns: bool,
+) -> tuple:
+    return (
+        _DTYPES[idx_dtype],
+        max(num_alternates, 1),
+        rejection,
+        logprobs and rejection,
+        sampled_width,
+        num_event_fields,
+        _DTYPES[hidden_dtype],
+        bool(has_columns),
+    )
+
+
+def sink_policy_with_quarantine(
+    sampled: torch.Tensor,
+    num_sampled: torch.Tensor,
+    num_rejected: torch.Tensor,
+    out_tokens: torch.Tensor,
+    num_out: torch.Tensor,
+    events: torch.Tensor,
+    recovered_logprobs: torch.Tensor,
+    recovered_ranks: torch.Tensor,
+    cu_num_logits: torch.Tensor,
+    idx_mapping: torch.Tensor,
+    decoding: torch.Tensor,
+    flags: torch.Tensor,
+    row_values: torch.Tensor,
+    drafts: torch.Tensor,
+    new_alternates: torch.Tensor,
+    new_alternate_logprobs: torch.Tensor,
+    new_alternate_ranks: torch.Tensor,
+    alternates: torch.Tensor,
+    alternate_logprobs: torch.Tensor,
+    alternate_ranks: torch.Tensor,
+    tries: torch.Tensor,
+    total_len: torch.Tensor,
+    bin_counts: torch.Tensor,
+    counts: torch.Tensor,
+    num_alternates: int,
+    rejection: bool,
+    logprobs: bool,
+    num_event_fields: int,
+    sample_hidden_states: torch.Tensor,
+    columns: torch.Tensor | None,
+    logits_indices: torch.Tensor | None,
+    runaway_threshold: float = 1.0e8,
+) -> None:
+    """Fused launch of ``sink_policy`` + ``quarantine_corrupt_requests``."""
+    num_reqs, sampled_width = sampled.shape
+    if num_reqs == 0:
+        return
+    if sample_hidden_states.stride(1) != 1:
+        sample_hidden_states = sample_hidden_states.contiguous()
+    vec = 16 // sample_hidden_states.element_size()
+    aligned = (
+        1
+        if (
+            sample_hidden_states.shape[1] % vec == 0
+            and sample_hidden_states.data_ptr() % 16 == 0
+            and (
+                sample_hidden_states.stride(0) * sample_hidden_states.element_size()
+            )
+            % 16
+            == 0
+        )
+        else 0
+    )
+    has_cols = columns is not None and logits_indices is not None
+    if has_cols:
+        assert columns is not None and logits_indices is not None
+        if not columns.is_contiguous():
+            columns = columns.contiguous()
+        col_arg = columns
+        idx_arg = logits_indices
+    else:
+        col_arg = row_values.view(-1, 1)
+        idx_arg = sampled.view(-1)
+    new_lp, new_lp_strides = _alternate_columns(new_alternate_logprobs)
+    new_ranks, new_rank_strides = _alternate_columns(new_alternate_ranks)
+    kernel = _kernel(
+        sink_policy_with_quarantine_kernel,
+        *sink_policy_with_quarantine_key(
+            idx_mapping.dtype,
+            num_alternates,
+            rejection,
+            logprobs,
+            sampled_width,
+            num_event_fields,
+            sample_hidden_states.dtype,
+            has_cols,
+        ),
+    )
+    kernel(
+        sampled,
+        num_sampled,
+        num_rejected,
+        out_tokens.view(-1),
+        num_out.view(-1),
+        events,
+        recovered_logprobs.view(-1),
+        recovered_ranks.view(-1),
+        cu_num_logits,
+        idx_mapping,
+        decoding,
+        flags,
+        row_values,
+        drafts,
+        new_alternates.view(-1),
+        new_lp,
+        new_ranks,
+        alternates.view(-1),
+        alternate_logprobs.view(-1),
+        alternate_ranks.view(-1),
+        tries,
+        total_len,
+        bin_counts,
+        counts,
+        *new_lp_strides,
+        *new_rank_strides,
+        sample_hidden_states,
+        col_arg,
+        idx_arg,
+        float(runaway_threshold),
+        aligned,
     )
 
 
@@ -4001,6 +4748,255 @@ def greedy_rejection_sample(
     return sampled, num_sampled
 
 
+@tilelang.jit(pass_configs=_PASS)
+def greedy_rejection_fused_kernel(
+    width: int,
+    drafts_dtype: str,
+    ranks: int,
+    pair_width: int,
+    idx_offset: int,
+    idx_dtype: str,
+    dead_rows: bool,
+    k: int,
+    num_alternates: int,
+):
+    """Fused greedy verification + ``count_tokens`` + (when ``num_alternates > 0``)
+    ``sink_merge`` directly over gathered per-row ``pairs`` / ``row_topk`` in a
+    single 32-thread warp-per-request launch."""
+    if not 1 <= width <= 65:
+        raise ValueError(f"{width} sampled tokens a request: at most 64 drafts")
+    if not 1 <= ranks <= 32 or pair_width < 2:
+        raise ValueError(f"{ranks} ranks of {pair_width}-column pairs")
+    span = 1 << max(ranks - 1, 0).bit_length()
+    passes = -(-width // 32)
+    with_alts = num_alternates > 0 and k > 0
+    alt_cols = num_alternates if with_alts else 1
+    candidates = ranks * k if with_alts else 1
+    reqs, cu_len, drafts_len, rows, cols = T.dynamic(
+        "reqs, cu_len, drafts_len, rows, cols"
+    )
+    seq_len, state_len, cut_len = T.dynamic("seq_len, state_len, cut_len")
+    pairs_stride = T.dynamic("pairs_stride", "int64")
+
+    @T.prim_func
+    def greedy_rejection_fused(
+        sampled: T.Tensor((reqs, width), T.int64),
+        num_sampled: T.Tensor((reqs,), T.int32),
+        num_rejected: T.Tensor((reqs,), T.int32),
+        alternates: T.Tensor((reqs, alt_cols), T.int64),
+        pairs: T.StridedTensor((rows, cols), (pairs_stride, 1), T.float32),
+        draft_sampled: T.Tensor((drafts_len,), drafts_dtype),
+        cu_num_logits: T.Tensor((cu_len,), T.int32),
+        seq_lens: T.Tensor((seq_len,), T.int32),
+        idx_mapping: T.Tensor((reqs,), idx_dtype),
+        prefill_len: T.Tensor((state_len,), T.int32),
+        dead_cut: T.Tensor((cut_len,), T.int32),
+    ):
+        with T.Kernel(reqs, threads=32) as req:
+            T.import_source(_HEADER)
+            tx = T.get_thread_binding()
+            values = T.alloc_local((ranks,), T.float32)
+            indices = T.alloc_local((ranks,), T.int32)
+            best = T.alloc_local((1,), T.float32)
+            best_index = T.alloc_local((1,), T.int32)
+            targets = T.alloc_shared((width,), T.int64)
+            drafts = T.alloc_shared((width,), T.int64)
+            s_bonus_row = T.alloc_shared((1,), T.int32)
+            s_last = T.alloc_shared((1,), T.int64)
+            accepted = T.alloc_local((1,), T.int64)
+            verifying = T.alloc_local((1,), T.int32)
+            start = T.alloc_var(T.int64, init=T.cast(cu_num_logits[req], T.int64))
+            num_drafts = T.alloc_var(
+                T.int64, init=T.cast(cu_num_logits[req + 1], T.int64) - start - 1
+            )
+            for p in T.unroll(passes):
+                pos = p * 32 + tx
+                if (pos < width) & (T.cast(pos, T.int64) <= num_drafts):
+                    for r in tuple(range(ranks)):
+                        values[r] = pairs[start + pos, pair_width * r]
+                        indices[r] = T.cast(
+                            pairs[start + pos, pair_width * r + idx_offset], T.int32
+                        )
+                    best[0] = values[0]
+                    best_index[0] = indices[0]
+                    for r in tuple(range(1, ranks)):
+                        _first_keep_or_take(best, best_index, values[r], indices[r])
+                    if span > ranks:
+                        _first_keep_or_take(
+                            best, best_index, -T.infinity(T.float32), _MASKED_INDEX
+                        )
+                    targets[pos] = T.cast(best_index[0], T.int64)
+                    if T.cast(pos, T.int64) < num_drafts:
+                        drafts[pos] = T.cast(draft_sampled[start + pos + 1], T.int64)
+            T.sync_threads()
+            if tx == 0:
+                accepted[0] = 0
+                verifying[0] = 1
+                for i in tuple(range(width - 1)):
+                    if (num_drafts > i) & (verifying[0] != 0):
+                        if (targets[i] == drafts[i]) & (drafts[i] >= 0):
+                            sampled[req, i] = drafts[i]
+                            accepted[0] = accepted[0] + 1
+                        else:
+                            sampled[req, i] = targets[i]
+                            verifying[0] = 0
+                if accepted[0] == num_drafts:
+                    sampled[req, num_drafts] = targets[num_drafts]
+                state_slot = idx_mapping[req]
+                active = T.cast(seq_lens[req] >= prefill_len[state_slot], T.int32)
+                count = T.alloc_var(T.int32, init=T.cast(accepted[0] + 1, T.int32))
+                if dead_rows:
+                    count = T.min(count, dead_cut[req] + 1)
+                final_sampled = active * count
+                num_sampled[req] = final_sampled
+                num_rejected[req] = active * (T.cast(num_drafts + 1, T.int32) - count)
+                if with_alts:
+                    last_pos = T.max(final_sampled - 1, 0)
+                    s_bonus_row[0] = T.cast(start, T.int32) + last_pos
+                    s_last[0] = sampled[req, last_pos]
+            if with_alts:
+                T.sync_threads()
+                picked = T.alloc_shared((alt_cols,), T.int32)
+                take = T.alloc_local((1,), T.bool)
+                bonus_row = T.alloc_var(T.int32, init=s_bonus_row[0])
+                last = T.alloc_var(T.int64, init=s_last[0])
+                for rank in T.unroll(num_alternates):
+                    best[0] = -T.infinity(T.float32)
+                    best_index[0] = _NO_INDEX
+                    for step in T.serial(T.ceildiv(candidates, 32)):
+                        j = step * 32 + tx
+                        if j < candidates:
+                            val = pairs[bonus_row, (j // k) * 2 * k + j % k]
+                            idx = T.cast(
+                                pairs[bonus_row, (j // k) * 2 * k + k + j % k], T.int64
+                            )
+                            free = T.alloc_var(T.int32, init=1)
+                            for r in T.serial(rank):
+                                free = free & T.cast(picked[r] != j, T.int32)
+                            score = T.if_then_else(
+                                (idx == last) | T.isnan(val),
+                                -T.infinity(T.float32),
+                                val,
+                            )
+                            if free != 0:
+                                _ranks_above(best[0], best_index[0], score, j, take)
+                                if take[0]:
+                                    best[0] = score
+                                    best_index[0] = j
+                    _exchange_best(best, best_index, take, 16)
+                    _exchange_best(best, best_index, take, 8)
+                    _exchange_best(best, best_index, take, 4)
+                    _exchange_best(best, best_index, take, 2)
+                    _exchange_best(best, best_index, take, 1)
+                    if tx == 0:
+                        picked[rank] = best_index[0]
+                        if best[0] == -T.infinity(T.float32):
+                            alternates[req, rank] = T.int64(-1)
+                        else:
+                            chosen = T.cast(
+                                pairs[
+                                    bonus_row,
+                                    (best_index[0] // k) * 2 * k
+                                    + k
+                                    + best_index[0] % k,
+                                ],
+                                T.int64,
+                            )
+                            alternates[req, rank] = chosen
+                    T.sync_threads()
+
+    return greedy_rejection_fused
+
+
+def greedy_rejection_fused_key(
+    width: int,
+    drafts_dtype: torch.dtype,
+    ranks: int,
+    pair_width: int,
+    idx_offset: int,
+    idx_dtype: torch.dtype,
+    dead_rows: bool,
+    k: int,
+    num_alternates: int,
+) -> tuple:
+    return (
+        width,
+        _DTYPES[drafts_dtype],
+        ranks,
+        pair_width,
+        idx_offset,
+        _DTYPES[idx_dtype],
+        bool(dead_rows),
+        k if num_alternates > 0 else 0,
+        num_alternates if k > 0 else 0,
+    )
+
+
+def greedy_rejection_sample_fused(
+    pairs: torch.Tensor,
+    draft_sampled: torch.Tensor,
+    cu_num_logits: torch.Tensor,
+    num_speculative_steps: int,
+    seq_lens: torch.Tensor,
+    idx_mapping: torch.Tensor,
+    prefill_len: torch.Tensor,
+    *,
+    dead_row_cut: torch.Tensor | None = None,
+    pair_width: int = 4,
+    idx_offset: int = 1,
+    k: int = 0,
+    num_alternates: int = 0,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor | None]:
+    """Fused greedy verification + ``count_tokens`` + optional ``sink_merge``."""
+    num_reqs = cu_num_logits.shape[0] - 1
+    sampled = draft_sampled.new_empty(
+        num_reqs, num_speculative_steps + 1, dtype=torch.int64
+    )
+    num_sampled = sampled.new_empty(num_reqs, dtype=torch.int32)
+    num_rejected = sampled.new_empty(num_reqs, dtype=torch.int32)
+    with_alts = num_alternates > 0 and k > 0
+    alternates = (
+        sampled.new_empty(num_reqs, num_alternates, dtype=torch.int64)
+        if with_alts
+        else None
+    )
+    if num_reqs > 0:
+        if pairs.shape[1] % pair_width:
+            raise ValueError(
+                f"{pairs.shape[1]} pair columns are not whole {pair_width}-column pairs"
+            )
+        kernel = _kernel(
+            greedy_rejection_fused_kernel,
+            *greedy_rejection_fused_key(
+                num_speculative_steps + 1,
+                draft_sampled.dtype,
+                pairs.shape[1] // pair_width,
+                pair_width,
+                idx_offset,
+                idx_mapping.dtype,
+                dead_row_cut is not None,
+                k,
+                num_alternates,
+            ),
+        )
+        kernel(
+            sampled,
+            num_sampled,
+            num_rejected,
+            alternates
+            if alternates is not None
+            else sampled.view(-1)[:num_reqs].view(num_reqs, 1),
+            pairs,
+            draft_sampled,
+            cu_num_logits,
+            seq_lens,
+            idx_mapping,
+            prefill_len,
+            dead_row_cut if dead_row_cut is not None else num_sampled,
+        )
+    return sampled, num_sampled, num_rejected, alternates
+
+
 # --- Temperature --------------------------------------------------------------
 
 
@@ -5005,9 +6001,14 @@ def sink_calls(
         calls += [
             _call(sink_cut_cols_kernel, "int32"),
             _call(sink_select_top_rows_kernel, num_alternates + 1),
+            *(
+                _call(sink_flags_and_cut_cols_kernel, dead_rows, "int32")
+                for dead_rows in (False, True)
+            ),
         ]
         calls += [
             _call(sink_merge_kernel, True, num_alternates + 1, num_alternates),
+            _call(sink_merge_kernel, True, num_alternates + 1, num_alternates, True),
             _call(sink_merge_kernel, False, 0, num_alternates),
             _call(sink_pack_candidates_kernel, num_alternates + 1),
             _call(
@@ -5038,6 +6039,26 @@ def sink_calls(
         )
         for logprobs in (False, True)
         for width in sampled_widths
+    ]
+    hidden_dtypes = tuple(dict.fromkeys((*logits_dtypes, torch.bfloat16)))
+    calls += [
+        _call(
+            sink_policy_with_quarantine_kernel,
+            *sink_policy_with_quarantine_key(
+                RUNNER_IDX_DTYPE,
+                num_alternates,
+                rejection,
+                logprobs,
+                width,
+                num_event_fields,
+                hidden_dtype,
+                has_cols,
+            ),
+        )
+        for logprobs in (False, True)
+        for width in sampled_widths
+        for hidden_dtype in hidden_dtypes
+        for has_cols in (False, True)
     ]
     if rejection:
         calls += [
@@ -5088,6 +6109,7 @@ def greedy_calls(
     finish_outputs: Sequence[torch.dtype] = (),
     rejection: Sequence[tuple[int, int, int]] = (),
     top2: bool = False,
+    num_alternates: int = 0,
 ) -> list:
     """The greedy reductions' calls: ``greedy_markov_shard_pair`` /
     ``sample_greedy_markov`` for each ``(base, bias)`` dtype pair, and
@@ -5162,6 +6184,46 @@ def greedy_calls(
         for width, ranks, pairs in rejection
         for dtype in (torch.int32, torch.int64)
     ]
+    calls += [
+        _call(
+            greedy_rejection_fused_kernel,
+            *greedy_rejection_fused_key(
+                width,
+                dtype,
+                ranks,
+                pairs,
+                1,
+                RUNNER_IDX_DTYPE,
+                dead_rows,
+                0,
+                0,
+            ),
+        )
+        for width, ranks, pairs in rejection
+        for dtype in (torch.int32, torch.int64)
+        for dead_rows in (False, True)
+    ]
+    if num_alternates > 0:
+        k_cand = num_alternates + 1
+        calls += [
+            _call(
+                greedy_rejection_fused_kernel,
+                *greedy_rejection_fused_key(
+                    width,
+                    dtype,
+                    ranks,
+                    2 * k_cand,
+                    k_cand,
+                    RUNNER_IDX_DTYPE,
+                    dead_rows,
+                    k_cand,
+                    num_alternates,
+                ),
+            )
+            for width, ranks, _ in rejection
+            for dtype in (torch.int32, torch.int64)
+            for dead_rows in (False, True)
+        ]
     if rejection:
         calls += [
             _call(

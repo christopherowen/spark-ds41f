@@ -902,7 +902,12 @@ def test_calibrated_confidence_matches_dead_rows_tau_to_c1_survival():
     manager._dead_row_cut = torch.empty((1,), dtype=torch.int32)
     dead = manager.dead_row_args(torch.zeros(6, dtype=torch.bool), 1)
     assert dead is not None
-    assert np.isclose(dead.log_tau, float(np.log(c1_tau)))
+    rc_dk = min(
+        adaptive_module.C1_DINKELBACH_RC_CAP,
+        adaptive_module.C1_DINKELBACH_RC_SCALE * 0.035,
+    )
+    tau_floor = min(c1_tau, 2.0 * rc_dk / (1.0 + 3.0 * rc_dk))
+    assert tau_floor - 1e-6 <= float(np.exp(dead.log_tau)) <= c1_tau + 1e-6
 
     # Low 1-step-stale confidences must not drop current-step c1 DSpark slots on host.
     low = np.array([[0.45, 0.40, 0.30, 0.30, 0.30]], dtype=np.float32)
@@ -1333,7 +1338,9 @@ def test_calibrated_row_cost_configs_parameterize_budgets():
         )
         assert dead is not None
         expected_tau = mgr_tp3.effective_dead_rows_tau(num_reqs=concurrency)
-        assert np.isclose(np.exp(dead.log_tau), expected_tau)
+        assert expected_tau - 1e-6 <= float(np.exp(dead.log_tau)) <= (
+            adaptive_module.CALIBRATED_STEP_TAU_CAP + 1e-6
+        )
 
     for cond, expected_c16 in (
         (cond_prose_lo, 16),
@@ -1879,9 +1886,10 @@ def test_dead_rows_estimator_recovers_after_zero_acceptance_burst():
 
     slots = torch.tensor([0], dtype=torch.int32)
     feat = torch.tensor([4.5, 4.0, 3.8, 3.6, 3.5], dtype=torch.float32)
-    tau = mgr.effective_dead_rows_tau(num_reqs=1)
+    last_step_tau = mgr.effective_dead_rows_tau(num_reqs=1)
 
     def run_step(true_acc: int) -> tuple[int, bool]:
+        nonlocal last_step_tau
         est.features[0] = feat
         probs = torch.sigmoid(est.slope[0] * feat + est.intercepts)
         est.predictions[0] = probs
@@ -1892,8 +1900,9 @@ def test_dead_rows_estimator_recovers_after_zero_acceptance_burst():
             cut = 5
             dead_cut = None
         else:
+            last_step_tau = float(np.exp(dead.log_tau))
             surv = torch.cumprod(probs, dim=0)
-            cut = int((surv >= tau).sum().item())
+            cut = int((surv >= last_step_tau).sum().item())
             dead_cut = torch.tensor([cut], dtype=torch.int32)
         n_acc = min(cut, true_acc)
         est.step(
@@ -1904,14 +1913,14 @@ def test_dead_rows_estimator_recovers_after_zero_acceptance_burst():
         )
         return cut, dead is None
 
-    # Phase 1: 800 steps of 0% acceptance drive p_0 below tau (cut drops to 0).
+    # Phase 1: sustained 0% acceptance drives p_0 below tau (cut drops to 0).
     saw_zero_cut = False
-    for _ in range(800):
+    for _ in range(1400):
         cut, explored = run_step(true_acc=0)
         if cut == 0 and not explored:
             saw_zero_cut = True
     assert saw_zero_cut
-    assert float(torch.sigmoid(est.slope[0] * feat[0] + est.intercepts[0])) < tau
+    assert float(torch.sigmoid(est.slope[0] * feat[0] + est.intercepts[0])) < last_step_tau
 
     # Phase 2: healthy traffic (3 drafts accepted) must recover to non-explore cut>=2.
     recovered_step = None
@@ -1924,3 +1933,106 @@ def test_dead_rows_estimator_recovers_after_zero_acceptance_burst():
         f"Estimator failed to recover: slope={est.slope.item():.3f}, "
         f"intercepts={est.intercepts.tolist()}"
     )
+
+
+def test_c1_dinkelbach_tau_never_overprunes_prose_and_preserves_multi_req():
+    """c1 Dinkelbach DeadRows tau stays calibrated around ~0.08-0.11 on tp4-switched
+    (row_cost=0.035) prose survival while preserving multi-request (c8/c32) cuts."""
+    # Real c1 prose conditional survival curve: [0.679, 0.577, 0.537, 0.543, 0.600].
+    prose_cond = np.array([[0.679, 0.577, 0.537, 0.543, 0.600]], dtype=np.float32)
+    mgr = make_manager(prose_cond, row_cost=0.035)
+    mgr.req_states.req_id_to_index = {"r0": 0}
+    mgr.calibrated_confidence = True
+    mgr.dead_rows_tau = 0.20
+    mgr._has_admitted_drafts = True
+    mgr._confidence_probs = torch.from_numpy(prose_cond.copy())
+    mgr._dead_row_cut = torch.zeros(1, dtype=torch.int32)
+
+    taus = []
+    for _ in range(150):
+        assert mgr.get_num_tokens({"r0": 6}, {"r0": [1, 2, 3, 4, 5]}) == 6
+        dead = mgr.dead_row_args(torch.zeros(6, dtype=torch.uint8), 1)
+        assert dead is not None
+        taus.append(float(np.exp(dead.log_tau)))
+
+    # Steady-state prose tau must sit near ~0.08-0.11 (never r9's 0.23-0.32).
+    assert 0.07 <= taus[-1] <= 0.11, f"unexpected prose tau_c1={taus[-1]:.4f}"
+    # Cumulative prose survival [0.679, 0.392, 0.210, 0.114, 0.069]: drafts 0..3 stay live.
+    surv = np.cumprod(prose_cond[0])
+    assert int(np.count_nonzero(surv >= taus[-1])) >= 3
+
+    # High-acceptance 7-draft code stays <= calibrated c1 ceiling (~0.1386).
+    code7 = np.array(
+        [[0.88, 0.82, 0.78, 0.75, 0.72, 0.68, 0.65]], dtype=np.float32
+    )
+    mgr_code = make_manager(code7, row_cost=0.035)
+    mgr_code.req_states.req_id_to_index = {"r0": 0}
+    mgr_code.num_draft_steps = 7
+    mgr_code.calibrated_confidence = True
+    mgr_code.dead_rows_tau = 0.20
+    mgr_code._has_admitted_drafts = True
+    mgr_code._confidence_probs = torch.from_numpy(code7.copy())
+    mgr_code._dead_row_cut = torch.zeros(1, dtype=torch.int32)
+    c1_ceil = mgr_code.effective_dead_rows_tau(num_reqs=1)
+    for _ in range(150):
+        assert mgr_code.get_num_tokens({"r0": 8}, {"r0": list(range(7))}) == 8
+        dead = mgr_code.dead_row_args(torch.zeros(8, dtype=torch.uint8), 1)
+        assert dead is not None
+        tau_code = float(np.exp(dead.log_tau))
+    assert taus[-1] < tau_code <= c1_ceil + 1e-6
+
+    # Multi-request c8/c32 keep r9's marginal break-even DeadRows cut (up to 0.30).
+    for conc, expected_budget in ((8, 16), (32, 64)):
+        mgr_m = make_manager(np.repeat(prose_cond, conc, axis=0), row_cost=0.035)
+        mgr_m.req_states.req_id_to_index = {f"r{i}": i for i in range(conc)}
+        mgr_m.req_states.num_computed_tokens_np = np.ones(conc, dtype=np.int32)
+        mgr_m.req_states.prefill_len = SimpleNamespace(
+            np=np.ones(conc, dtype=np.int32)
+        )
+        mgr_m.calibrated_confidence = True
+        mgr_m.dead_rows_tau = 0.20
+        mgr_m._has_admitted_drafts = True
+        mgr_m._confidence_probs = torch.ones((conc, 5), dtype=torch.float32)
+        mgr_m._dead_row_cut = torch.zeros(conc, dtype=torch.int32)
+        mgr_m.get_num_tokens(
+            {f"r{i}": 6 for i in range(conc)},
+            {f"r{i}": [1, 2, 3, 4, 5] for i in range(conc)},
+        )
+        assert mgr_m._batch_budget[2] == expected_budget
+        dead_m = mgr_m.dead_row_args(
+            torch.zeros(conc + expected_budget, dtype=torch.uint8), conc
+        )
+        assert dead_m is not None
+        assert float(np.exp(dead_m.log_tau)) == pytest.approx(
+            adaptive_module.CALIBRATED_STEP_TAU_CAP
+        )
+
+
+def test_dynamic_draft_depth_provider_caps_base_steps_and_widens_streaks():
+    """With num_draft_steps=7, _draft_depth_provider trims 5-draft steps to 6 target
+    rows, admits 8 rows on 7-draft streaks, and leaves wide CopyDrafter proposals intact."""
+    confs = np.full((2, 16), 0.85, dtype=np.float32)
+    mgr = make_manager(confs, row_cost=0.035)
+    mgr.num_draft_steps = 7
+    mgr.req_states.req_id_to_index = {"r0": 0, "r1": 1}
+    mgr.calibrated_confidence = True
+    mgr.dead_rows_tau = 0.20
+    slot_depths = np.array([5, 5], dtype=np.int32)
+    mgr._draft_depth_provider = lambda slots: slot_depths[slots]
+
+    # Base 5-draft step at c1 under 7 scheduled placeholders -> 6 target rows (1 + 5).
+    total5 = mgr.get_num_tokens({"r0": 8}, {"r0": list(range(7))})
+    assert total5 == 6
+    assert mgr._batch_budget[2] == 5
+
+    # Streak 7-draft step at c1 -> 8 target rows (1 + 7).
+    slot_depths[0] = 7
+    total7 = mgr.get_num_tokens({"r0": 8}, {"r0": list(range(7))})
+    assert total7 == 8
+    assert mgr._batch_budget[2] == 7
+
+    # Wide CopyDrafter (> num_draft_steps=7) must NOT be clipped by slot_depths=5.
+    slot_depths[0] = 5
+    total_copy = mgr.get_num_tokens({"r0": 17}, {"r0": list(range(16))})
+    assert total_copy > 8
+    assert mgr._batch_budget[2] > 7

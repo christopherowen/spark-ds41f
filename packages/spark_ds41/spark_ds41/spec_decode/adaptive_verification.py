@@ -95,12 +95,14 @@ CALIBRATED_TILE_COST_SHARE = 0.30
 CALIBRATED_STEP_TAU_CAP = 0.30
 CALIBRATED_STALE_FIRST_DRAFT_SHRINK = 0.25
 # Deterministic zero-timing Dinkelbach EMA for single-request (c1) DeadRows:
-# tracks expected tokens / expected cost from TP-broadcast stale confidences so
-# tau_c1 = R_ema * rc_dk adapts automatically from ~0.22 (prose) to ~0.32 (code).
+# tracks expected tokens / expected cost from TP-broadcast stale confidences
+# anchored at the single-row routed-MoE marginal cost (C1_DINKELBACH_RC_SCALE *
+# row_cost), so tau_c1 = R_ema * rc_dk adapts gently (~0.08-0.10 on prose,
+# ~0.11-0.13 on code at row_cost=0.035) without over-pruning c1 drafts.
 C1_DINKELBACH_ALPHA = 0.05
-C1_DINKELBACH_RC_SCALE = 4.0
+C1_DINKELBACH_RC_SCALE = 1.15
 C1_DINKELBACH_RC_CAP = 0.25
-C1_DINKELBACH_TAU_MAX = 0.38
+C1_DINKELBACH_TAU_MAX = 0.20
 _ONLINE_COST_DECAY = 0.97
 _ONLINE_COST_MIN_RC = 0.02
 _ONLINE_COST_MAX_RC = 0.50
@@ -306,6 +308,7 @@ class AdaptiveVerificationManager:
         self._step_dead_rows_tau: float | None = None
         self._step_dead_rows_rc: float | None = None
         self._c1_dinkelbach_rate: float | None = None
+        self._draft_depth_provider: Callable[[np.ndarray], np.ndarray] | None = None
         self._dead_row_cut = torch.empty(
             req_states.max_num_reqs, dtype=torch.int32, device=device
         )
@@ -355,7 +358,10 @@ class AdaptiveVerificationManager:
             )
             self._admitted_drafts_event = torch.cuda.Event(blocking=True)
 
-        # Two D2H slots preserve stale inputs for budget selection.
+        # Three D2H slots form a non-blocking ring so record_confidences never
+        # stalls waiting for the previous step's DSpark copy; sync is deferred
+        # to get_num_tokens(), after Step N-1 has already completed on GPU.
+        self._stale_ring_size = 3
         self._stale_confidences = [
             CpuGpuBuffer(
                 max_num_reqs,
@@ -363,17 +369,65 @@ class AdaptiveVerificationManager:
                 dtype=torch.float32,
                 device=device,
             )
-            for _ in range(2)
+            for _ in range(self._stale_ring_size)
         ]
-        self._copy_events = [torch.cuda.Event(blocking=True) for _ in range(2)]
+        self._copy_events = [
+            torch.cuda.Event(blocking=True) for _ in range(self._stale_ring_size)
+        ]
+        self._slot_in_flight = [False] * self._stale_ring_size
+        self._slot_pending_resets: list[list[int]] = [
+            [] for _ in range(self._stale_ring_size)
+        ]
         self._pending_resets: list[int] = []
         # The new requests' confidence rows, set to 1 together (apply_staged_writes).
         self._new_rows: list[int] = []
         self._stale_idx = 0
+        self._last_write_idx: int | None = None
+        self._pending_sync_idx: int | None = None
         self._pp_calibrated_override: bool | None = None
         init_stale = self._initial_stale_values()
         for slot in self._stale_confidences:
             slot.np[:] = init_stale
+
+    def _ring_state(self) -> tuple[int, list[bool], list[list[int]]]:
+        ring_len = len(self._stale_confidences)
+        in_flight = getattr(self, "_slot_in_flight", None)
+        if in_flight is None or len(in_flight) != ring_len:
+            in_flight = [False] * ring_len
+            self._slot_in_flight = in_flight
+        slot_resets = getattr(self, "_slot_pending_resets", None)
+        if slot_resets is None or len(slot_resets) != ring_len:
+            slot_resets = [[] for _ in range(ring_len)]
+            self._slot_pending_resets = slot_resets
+        return ring_len, in_flight, slot_resets
+
+    def _ensure_stale_synced(self) -> None:
+        """Complete any deferred D2H copy for ``self._stale_idx`` before CPU
+        budgeting reads it."""
+        if getattr(self, "_pp_async_copy_pending", False):
+            with gpu_sync_allowed():
+                self._copy_events[self._stale_idx].synchronize()
+            self._pp_async_copy_pending = False
+        sync_idx = getattr(self, "_pending_sync_idx", None)
+        if sync_idx is None:
+            return
+        self._pending_sync_idx = None
+        ring_len, in_flight, slot_resets = self._ring_state()
+        if sync_idx < ring_len:
+            if in_flight[sync_idx]:
+                with gpu_sync_allowed():
+                    self._copy_events[sync_idx].synchronize()
+                in_flight[sync_idx] = False
+            resets = slot_resets[sync_idx]
+            legacy_resets = getattr(self, "_pending_resets", None)
+            if resets or legacy_resets:
+                init_val = self._initial_stale_values()
+                if resets:
+                    self._stale_confidences[sync_idx].np[resets] = init_val
+                    resets.clear()
+                if legacy_resets:
+                    self._stale_confidences[sync_idx].np[legacy_resets] = init_val
+                    legacy_resets.clear()
 
     def _initial_stale_values(self) -> np.ndarray:
         if self._is_calibrated():
@@ -388,9 +442,13 @@ class AdaptiveVerificationManager:
         return np.ones(self.num_speculative_steps, dtype=np.float32)
 
     def add_request(self, req_idx: int) -> None:
-        self._stale_confidences[self._stale_idx].np[req_idx] = (
-            self._initial_stale_values()
-        )
+        ring_len, in_flight, slot_resets = self._ring_state()
+        init_val = self._initial_stale_values()
+        for slot_i in range(ring_len):
+            if in_flight[slot_i]:
+                slot_resets[slot_i].append(req_idx)
+            else:
+                self._stale_confidences[slot_i].np[req_idx] = init_val
         self._pending_resets.append(req_idx)
         self._new_rows.append(req_idx)
 
@@ -455,26 +513,39 @@ class AdaptiveVerificationManager:
         """Publish this step's raw confidences for the ranking kernel and start
         copying them to the CPU, where a later step's budget reads them; with
         copy drafts, ``planned`` holds what that budget reads instead."""
-        ready_idx = self._stale_idx ^ 1
-        with gpu_sync_allowed():
-            self._copy_events[ready_idx].synchronize()
-        if self._pending_resets:
-            self._stale_confidences[ready_idx].np[self._pending_resets] = (
-                self._initial_stale_values()
-            )
-            self._pending_resets.clear()
-        # Last step's copy has landed: budgets read it, this step overwrites the
-        # slot they were reading before.
-        self._stale_idx, write_idx = ready_idx, self._stale_idx
+        ring_len, in_flight, slot_resets = self._ring_state()
+        prev_write = getattr(self, "_last_write_idx", None)
+        if prev_write is not None and prev_write < ring_len:
+            # Promote the previous step's in-flight slot without stalling here;
+            # get_num_tokens() will synchronize it after that step finishes.
+            self._stale_idx = prev_write
+            self._pending_sync_idx = prev_write
+        write_idx = (self._stale_idx + 1) % ring_len
+        if in_flight[write_idx]:
+            # Only triggered if record_confidences() ran ring_len times without
+            # an intervening get_num_tokens() (e.g. warmup or synthetic loops).
+            with gpu_sync_allowed():
+                self._copy_events[write_idx].synchronize()
+            in_flight[write_idx] = False
+        slot_resets[write_idx].clear()
 
-        tilelang_inputs.scatter_rows(
-            input_batch.idx_mapping, confidence_probs, self._confidence_probs
-        )
         assert (planned is not None) == (self._confidence_buffer.shape[0] > 1)
-        if planned is not None:
-            tilelang_inputs.scatter_rows(
-                input_batch.idx_mapping, planned, self._planned_probs
+        if planned is not None and confidence_probs.is_cuda:
+            tilelang_inputs.scatter_rows_pair(
+                input_batch.idx_mapping,
+                confidence_probs,
+                self._confidence_probs,
+                planned,
+                self._planned_probs,
             )
+        else:
+            tilelang_inputs.scatter_rows(
+                input_batch.idx_mapping, confidence_probs, self._confidence_probs
+            )
+            if planned is not None:
+                tilelang_inputs.scatter_rows(
+                    input_batch.idx_mapping, planned, self._planned_probs
+                )
         if getattr(input_batch, "has_prefill", False):
             # Requests still mid-prefill after this step have not reached the
             # end of their prompt; keep their confidences at 1 until their
@@ -488,9 +559,14 @@ class AdaptiveVerificationManager:
                 mid_prefill_slots = input_batch.idx_mapping_np[
                     incomplete_prefill_np
                 ].tolist()
-                self._stale_confidences[self._stale_idx].np[mid_prefill_slots] = (
-                    self._initial_stale_values()
-                )
+                if in_flight[self._stale_idx] and self.req_states.device.type == "cuda":
+                    slot_resets[self._stale_idx].extend(mid_prefill_slots)
+                else:
+                    self._stale_confidences[self._stale_idx].np[mid_prefill_slots] = (
+                        self._initial_stale_values()
+                    )
+                    if in_flight[self._stale_idx]:
+                        slot_resets[self._stale_idx].extend(mid_prefill_slots)
                 self._pending_resets.extend(mid_prefill_slots)
                 self._new_rows.extend(mid_prefill_slots)
                 self.apply_staged_writes()
@@ -511,17 +587,31 @@ class AdaptiveVerificationManager:
         write_slot = self._stale_confidences[write_idx]
         write_cpu = getattr(write_slot, "cpu", None)
         current_stream = torch.cuda.current_stream(self.req_states.device)
+        total_rows = int(self._planned_probs.shape[0])
+        active_slots = getattr(self.req_states, "req_id_to_index", None)
+        idx_np = getattr(input_batch, "idx_mapping_np", None)
+        if active_slots and idx_np is not None and len(idx_np) > 0:
+            copy_rows = min(
+                max(max(active_slots.values()), int(idx_np.max())) + 1,
+                total_rows,
+            )
+        else:
+            copy_rows = total_rows
         if write_cpu is not None:
             self._copy_stream.wait_stream(current_stream)
             with stream(self._copy_stream, current_stream):
-                write_cpu.copy_(self._planned_probs, non_blocking=True)
+                write_cpu[:copy_rows].copy_(
+                    self._planned_probs[:copy_rows], non_blocking=True
+                )
                 self._copy_events[write_idx].record()
         else:
-            write_slot.gpu.copy_(self._planned_probs)
+            write_slot.gpu[:copy_rows].copy_(self._planned_probs[:copy_rows])
             self._copy_stream.wait_stream(current_stream)
             with stream(self._copy_stream, current_stream):
                 write_slot.copy_to_cpu()
                 self._copy_events[write_idx].record()
+        in_flight[write_idx] = True
+        self._last_write_idx = write_idx
 
     def prepare_pp_confidences(
         self,
@@ -785,26 +875,31 @@ class AdaptiveVerificationManager:
         tau = float(getattr(self, "dead_rows_tau", 0.0))
         if tau <= 0.0:
             return 0.0
+        if self._is_calibrated() and self.row_cost > 0.0:
+            eff_row_cost = self._calibrated_row_cost(num_reqs=num_reqs)
+            return min(tau, 2.0 * eff_row_cost / (1.0 + 3.0 * eff_row_cost))
         return tau
 
     def _c1_dinkelbach_tau(self, stale_row: np.ndarray, base_tau: float) -> float:
         """Deterministic TP-invariant Dinkelbach survival cut for c1 DSpark steps.
 
         Computes tau = R_ema * rc_dk using only TP-broadcast stale confidences
-        (zero wall-clock timing, bitwise identical on every TP rank). Adapts
-        automatically across workloads (~0.22 on prose, ~0.32 on code) while
-        staying strictly within [tau_floor, C1_DINKELBACH_TAU_MAX].
+        (zero wall-clock timing, bitwise identical on every TP rank). Anchors
+        ``rc_dk`` to the routed-MoE marginal row cost (not the full-step graph
+        cost) and bounds ``tau_now`` within ``[tau_floor, min(base_tau,
+        C1_DINKELBACH_TAU_MAX)]``, keeping ``tau_c1`` around ~0.08-0.11 at
+        ``row_cost=0.035`` so c1 prose is never over-pruned.
         """
-        eff_rc = self._calibrated_row_cost(num_reqs=1)
         rc_dk = min(
             C1_DINKELBACH_RC_CAP,
-            max(eff_rc, C1_DINKELBACH_RC_SCALE * float(self.row_cost)),
+            C1_DINKELBACH_RC_SCALE * float(self.row_cost),
         )
         rate = getattr(self, "_c1_dinkelbach_rate", None)
         if rate is None:
             rate = 2.0 / (1.0 + 3.0 * rc_dk)
-        tau_floor = base_tau
-        tau_now = min(C1_DINKELBACH_TAU_MAX, max(tau_floor, rate * rc_dk))
+        tau_ceil = min(base_tau, C1_DINKELBACH_TAU_MAX)
+        tau_floor = min(tau_ceil, 2.0 * rc_dk / (1.0 + 3.0 * rc_dk))
+        tau_now = min(tau_ceil, max(tau_floor, rate * rc_dk))
         if stale_row.size > 0:
             surv = np.cumprod(stale_row.astype(np.float64, copy=False))
             live = int(np.count_nonzero(surv >= tau_now))
@@ -849,8 +944,25 @@ class AdaptiveVerificationManager:
         # The scheduler's drafts, not a rank's own view of the latest proposal:
         # the budget reads only what every rank holds alike (these and the
         # confidence snapshot), so every rank lays out the same step (#852).
+        # When dynamic DSpark draft depth (5 <-> 7) is active, every TP rank
+        # proposed the exact same depth on the previous step, so capping
+        # DSpark requests to that TP-identical depth avoids running wider
+        # target graphs on base-depth (5-draft) steps.
         eligible_drafts = scheduled_drafts
         num_draft_steps = getattr(self, "num_draft_steps", self.num_speculative_steps)
+        depth_provider = getattr(self, "_draft_depth_provider", None)
+        if callable(depth_provider) and num_reqs > 0:
+            slot_depths = np.asarray(depth_provider(slots), dtype=np.int32)
+            if slot_depths.shape == (num_reqs,):
+                dspark_sched = (scheduled_drafts > 0) & (
+                    scheduled_drafts <= num_draft_steps
+                )
+                if np.any(dspark_sched):
+                    eligible_drafts = scheduled_drafts.copy()
+                    eligible_drafts[dspark_sched] = np.minimum(
+                        scheduled_drafts[dspark_sched],
+                        np.maximum(slot_depths[dspark_sched], 0),
+                    )
         step_steps = (
             num_draft_steps
             if int(eligible_drafts.max(initial=0)) <= num_draft_steps
@@ -892,10 +1004,7 @@ class AdaptiveVerificationManager:
         tau = self.effective_dead_rows_tau(num_reqs=eff_reqs)
         idle = getattr(self, "_steps_without_drafts", 0)
         dspark_verifying = verifying_mask & (eligible_drafts <= num_draft_steps)
-        if getattr(self, "_pp_async_copy_pending", False):
-            with gpu_sync_allowed():
-                self._copy_events[self._stale_idx].synchronize()
-            self._pp_async_copy_pending = False
+        self._ensure_stale_synced()
         stale_confidences = self._stale_confidences[self._stale_idx].np[
             slots, :step_steps
         ]
@@ -906,7 +1015,7 @@ class AdaptiveVerificationManager:
             and int(eligible_drafts.max(initial=0)) <= num_draft_steps
             and int(num_sampling_requests) > 0
         ):
-            # All <=5 DSpark slots fit in the single 16-row Tensor Core tile;
+            # All <=num_draft_steps DSpark slots fit in the single 16-row Tensor Core tile;
             # let device DeadRows prune on current-step confidences rather than
             # intersecting against 1-step-stale host confidences (p_k^2).
             draft_budget = max_draft_budget

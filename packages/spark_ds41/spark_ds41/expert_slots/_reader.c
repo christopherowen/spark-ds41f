@@ -40,13 +40,13 @@
 #include <unistd.h>
 
 #define READER_CAPSULE "vllm.expert_slots.reader"
-#define ABI_VERSION 2
+#define ABI_VERSION 3
 #define RING_DEPTH 1024u
 #define PACK_HEADER_BYTES 4096u
 #define MAX_POOL_FILES 128u
 #define MAX_BG_QUEUE 512u
 #define POOL_CHUNK_TARGET (384ull * 1024ull * 1024ull)
-#define DEFAULT_PIECE_BYTES (2ull * 1024ull * 1024ull)
+#define DEFAULT_PIECE_BYTES (1ull * 1024ull * 1024ull)
 #define DEFAULT_KNEE_BYTES (24ull * 1024ull * 1024ull)
 #define DEFAULT_PRED_CAP_BYTES (16ull * 1024ull * 1024ull)
 #define DEFAULT_LOW_BG_CAP_BYTES (4ull * 1024ull * 1024ull)
@@ -578,6 +578,23 @@ static inline bool bg_req_better(const bg_req_t *a, const bg_req_t *b) {
     return a->expert < b->expert;
 }
 
+static int init_reader_ring(struct io_uring *ring, unsigned entries) {
+    unsigned flags = 0u;
+#ifdef IORING_SETUP_SINGLE_ISSUER
+    flags |= IORING_SETUP_SINGLE_ISSUER;
+#endif
+#ifdef IORING_SETUP_COOP_TASKRUN
+    flags |= IORING_SETUP_COOP_TASKRUN;
+#endif
+    if (flags != 0u) {
+        int ret = io_uring_queue_init(entries, ring, flags);
+        if (ret == 0) {
+            return 0;
+        }
+    }
+    return io_uring_queue_init(entries, ring, 0u);
+}
+
 static int pump_bg_queue(
     expert_slot_reader_t *r,
     bool do_submit,
@@ -588,7 +605,11 @@ static int pump_bg_queue(
     if (!r->is_pool || r->bg_queue_active == 0) {
         return 0;
     }
-    if (!force_for_wait && (r->pending_w13 > 0 || r->pending_w2 > 0)) {
+    if (!force_for_wait && r->pending_w13 > 0) {
+        return 0;
+    }
+    bool behind_w2 = (!force_for_wait && r->pending_w2 > 0);
+    if (behind_w2 && r->inflight_bytes >= r->knee_bytes) {
         return 0;
     }
 
@@ -603,6 +624,7 @@ static int pump_bg_queue(
         for (unsigned i = 0; i < MAX_BG_QUEUE; i++) {
             const bg_req_t *q = &r->bg_queue[i];
             if (!q->active) continue;
+            if (behind_w2 && q->tier != BG_TIER_PRED) continue;
             /* Check if next piece requires a meta staging slot currently unavailable. */
             if (q->w13_off >= r->w13_tiles_slot_bytes && !q->w13_meta_sent) {
                 if (r->w13_meta_free_top == 0u) continue;
@@ -622,7 +644,7 @@ static int pump_bg_queue(
         size_t cap = force_for_wait
             ? r->knee_bytes
             : ((best->tier == BG_TIER_PRED) ? r->pred_cap_bytes : r->low_bg_cap_bytes);
-        if (r->bg_inflight_bytes >= cap) {
+        if (r->bg_inflight_bytes >= cap || (behind_w2 && r->inflight_bytes >= r->knee_bytes)) {
             break;
         }
 
@@ -985,7 +1007,7 @@ static PyObject *py_open_reader(PyObject *self, PyObject *args) {
         }
     }
 
-    int ret = io_uring_queue_init(RING_DEPTH, &r->ring, 0);
+    int ret = init_reader_ring(&r->ring, RING_DEPTH);
     if (ret < 0) {
         close(r->fd);
         free(r);
@@ -1103,7 +1125,7 @@ static PyObject *py_submit_reads(PyObject *self, PyObject *args) {
         }
     }
 
-    /* Phase 1: submit all w13 reads first in ascending LBA order (striped in 2 MiB pieces). */
+    /* Phase 1: submit all w13 reads first in ascending LBA order (striped in 1 MiB pieces). */
     size_t step_sz = r->piece_bytes > 0 ? r->piece_bytes : DEFAULT_PIECE_BYTES;
     for (unsigned i = 0; i < count && err == 0; i++) {
         unsigned e = (unsigned)reqs[i].expert;
@@ -1287,6 +1309,11 @@ static PyObject *py_wait_role(PyObject *self, PyObject *args) {
             } else {
                 r->w13_wait_bg_idle_ns += dt;
                 r->w13_waits_bg_idle++;
+            }
+        }
+        if (err == 0 && r->pending_w13 == 0) {
+            if (pump_bg_queue(r, true, false, err_buf, sizeof(err_buf)) < 0) {
+                err = -1;
             }
         }
     } else if (role == ROLE_W2) {
@@ -1517,7 +1544,7 @@ static PyObject *py_open_pool_reader(PyObject *self, PyObject *args) {
         r->w2_meta_free_top = r->meta_staging_slots;
     }
 
-    int ret = io_uring_queue_init(RING_DEPTH, &r->ring, 0);
+    int ret = init_reader_ring(&r->ring, RING_DEPTH);
     if (ret < 0) {
         reader_close(r);
         free(r);
@@ -2864,10 +2891,12 @@ static PyObject *py_pool_select_victims(PyObject *self, PyObject *args) {
     unsigned long long layer_count_ptr = 0;
     unsigned long long layer_floor_ptr = 0;
     int n_layers = 0;
+    int cur_view_id = -1;
+    double max_score_d = 32.0;
 
     if (!PyArg_ParseTuple(
             args,
-            "Oiis*iiLdKKKKKKi",
+            "Oiis*iiLdKKKKKKi|id",
             &capsule,
             &rem,
             &exclude_view_id,
@@ -2882,7 +2911,9 @@ static PyObject *py_pool_select_victims(PyObject *self, PyObject *args) {
             &slot_prob_ptr,
             &layer_count_ptr,
             &layer_floor_ptr,
-            &n_layers
+            &n_layers,
+            &cur_view_id,
+            &max_score_d
         )) {
         return NULL;
     }
@@ -2972,7 +3003,23 @@ static PyObject *py_pool_select_victims(PyObject *self, PyObject *args) {
         } else if (prob[s] != 0u) {
             prio = -1e6 + (double)lc * 1e-9;
         } else {
-            prio = (double)scores[s] + (double)lc * 1e-12;
+            double s_val = (double)scores[s];
+            if (s_val < 0.0) s_val = 0.0;
+            double ms = (max_score_d > 1.0) ? max_score_d : 32.0;
+            double p = (s_val + 0.05) / (ms + 0.05);
+            if (p > 1.0) p = 1.0;
+            double d_norm = 0.5;
+            if (n_target > 1 && cur_view_id >= 0 && cur_view_id < n_target &&
+                ow >= 0 && ow < n_target) {
+                int d = (ow - cur_view_id) % n_target;
+                if (d <= 0) d += n_target;
+                d_norm = (double)d / (double)n_target;
+            }
+            /* Phase-aware expected next-use distance (d/L + 1/p, equivalent to
+             * circular-layer distance d + L/p); invert to bounded keep priority
+             * in (0, 100) so MRU (+1e3), prefill (+2e3), and floor (+1e4) bands
+             * stay strictly separated. */
+            prio = 100.0 / (d_norm + (1.0 / p)) + (double)lc * 1e-12;
             if (use_mru_cut && lc > lc_cut) {
                 prio += 1e3;
             }

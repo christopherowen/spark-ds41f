@@ -590,15 +590,22 @@ def gguf_metadata(data: bytes) -> dict[str, object]:
 
 
 def glp_file_fields(nodes: dict, node: dict, path: str) -> str:
-    """The file's ``glp.spec_version`` and ``glp.hook_point``, as a refusal names them."""
+    """The file's ``glp.spec_version`` and ``glp.hook_point`` (plus v2/v4 fields
+    when present), as a refusal names them."""
     result = run_ssh(nodes, node, "sh", "-c",
                      f"head -c {GLP_HEADER_BYTES} {shlex.quote(path)} | base64 -w0")
     try:
         metadata = gguf_metadata(base64.b64decode(result.stdout.strip(), validate=True))
     except ValueError:
         return "its GGUF metadata is unreadable"
-    return ", ".join(f"{key} {metadata[key]!r}" if key in metadata else f"no {key}"
-                     for key in ("glp.spec_version", "glp.hook_point"))
+    fields = [
+        f"{key} {metadata[key]!r}" if key in metadata else f"no {key}"
+        for key in ("glp.spec_version", "glp.hook_point")
+    ]
+    for key in ("glp.rank", "glp.clamp", "glp.stream_convention"):
+        if key in metadata:
+            fields.append(f"{key} {metadata[key]!r}")
+    return ", ".join(fields)
 
 
 def glp_reader_problems(cluster: dict, nodes: dict, node: dict, path: str) -> list[str]:

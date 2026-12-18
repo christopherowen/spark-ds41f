@@ -1432,6 +1432,83 @@ class DSparkDeepseekV4ForCausalLM(nn.Module):
             reverse=reverse,
         )
 
+    def prepare_drafter_accelerated_heads(self) -> bool:
+        """Prepare drafter-only MXFP4 ``lm_head`` + MXFP8 ``markov_w2`` screening
+        weights and Dual-Exact Top-16 rescore kernels on ``markov_w2``.
+
+        Target ``self.lm_head`` remains untouched 12-bit packed BF16 (0-ULP).
+        """
+        if not (
+            self.fuses_markov_greedy
+            and self.vocab_parallel_greedy
+            and self.lm_head is not None
+        ):
+            return False
+        from spark_ds41.tilelang.vocab import prepare_drafter_accelerated_heads
+
+        return prepare_drafter_accelerated_heads(
+            self.lm_head, self.model.markov_head.markov_w2
+        )
+
+    @property
+    def fuses_accelerated_markov_greedy(self) -> bool:
+        """Whether vocabulary-parallel greedy drafts can run the drafter-only
+        MXFP4 base + MXFP8 Markov + Dual-Exact Top-16 packed-BF16 rescore path."""
+        w2 = self.model.markov_head.markov_w2
+        return (
+            self.fuses_markov_greedy
+            and self.lm_head is not None
+            and hasattr(w2, "tilelang_drafter_mxfp4_lm")
+            and hasattr(w2, "tilelang_drafter_mxfp8_mw")
+            and hasattr(w2, "tilelang_drafter_rescore")
+        )
+
+    def accelerated_draft_base_local(
+        self, hidden_states: torch.Tensor
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """Norm ``hidden_states`` and compute drafter-only MXFP4 approximate base
+        logits for all draft positions in one pass."""
+        assert self.lm_head is not None
+        from spark_ds41.tilelang.vocab import drafter_mxfp4_project_base
+
+        normed = self.model.norm(hidden_states)
+        approx_base = drafter_mxfp4_project_base(
+            self.model.markov_head.markov_w2, normed
+        )
+        return normed, approx_base
+
+    def accelerated_markov_greedy_pairs_local(
+        self,
+        markov_embed: torch.Tensor,
+        x_step: torch.Tensor,
+        approx_base_step: torch.Tensor,
+        pairs: torch.Tensor,
+        *,
+        top2: bool = False,
+        reverse: bool = False,
+    ) -> None:
+        """Screen ``approx_base_step + markov_embed @ mxfp8(markov_w2)^T`` and
+        dual-exact rescore top-16 candidates against 12-bit packed BF16
+        ``lm_head`` + ``markov_w2`` into ``pairs``."""
+        assert self.lm_head is not None
+        from spark_ds41.tilelang.vocab import (
+            drafter_mxfp8_markov_rescore_greedy_pairs,
+        )
+
+        vocab_start, shard_vocab = self.draft_vocab_shard
+        drafter_mxfp8_markov_rescore_greedy_pairs(
+            self.lm_head,
+            self.model.markov_head.markov_w2,
+            markov_embed,
+            x_step,
+            approx_base_step,
+            vocab=shard_vocab,
+            vocab_start=vocab_start,
+            out=pairs,
+            top2=top2,
+            reverse=reverse,
+        )
+
     def apply_markov_bias_topk(
         self,
         markov_embed: torch.Tensor,
@@ -1518,6 +1595,8 @@ class DSparkDeepseekV4ForCausalLM(nn.Module):
         estimator: object,
         idx_mapping: torch.Tensor,
         margins: torch.Tensor | None = None,
+        *,
+        active_steps: int | None = None,
     ) -> torch.Tensor:
         """Per-position acceptance probability calibrated online by ``estimator``;
         with ``margins`` (each row's top-2 draft logit margin, which a head that
@@ -1537,6 +1616,10 @@ class DSparkDeepseekV4ForCausalLM(nn.Module):
         ):
             # The margin only to a head that takes one: without it the call is the
             # one every confidence head takes.
+            num_steps = int(estimator.intercepts.shape[0])
+            kwargs = {}
+            if active_steps is not None and active_steps < num_steps:
+                kwargs["active_steps"] = int(active_steps)
             return head.probability_and_calibrate(
                 head_hidden,
                 markov_embed,
@@ -1547,7 +1630,34 @@ class DSparkDeepseekV4ForCausalLM(nn.Module):
                 estimator.features,
                 estimator.predictions,
                 *(() if margins is None else (margins,)),
+                **kwargs,
             )
+        if (
+            estimator is not None
+            and active_steps is not None
+            and active_steps < int(estimator.intercepts.shape[0])
+        ):
+            num_steps = int(estimator.intercepts.shape[0])
+            num_reqs = head_hidden.shape[0] // active_steps
+            active_probs = self.compute_confidence(head_hidden, markov_embed)
+            if margins is not None:
+                from spark_ds41.spec_decode.acceptance_estimator import (
+                    add_margin_to_confidence_probs,
+                )
+
+                add_margin_to_confidence_probs(active_probs, margins)
+            out_2d = out.view(num_reqs, num_steps)
+            out_2d.zero_()
+            out_2d[:, :active_steps].copy_(active_probs.view(num_reqs, active_steps))
+            full_idx = torch.full(
+                (num_reqs, num_steps),
+                -1,
+                dtype=idx_mapping.dtype,
+                device=idx_mapping.device,
+            )
+            full_idx[:, :active_steps].copy_(idx_mapping.view(num_reqs, active_steps))
+            estimator.calibrate_confidence_probs(out_2d, full_idx.reshape(-1))
+            return out
         probs = self.compute_confidence(head_hidden, markov_embed, out=out)
         if margins is not None:
             from spark_ds41.spec_decode.acceptance_estimator import (

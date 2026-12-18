@@ -1746,10 +1746,73 @@ class DeepseekV4MoE(nn.Module):
             if hasattr(self.experts, "_spark_fused_experts")
             else None
         )
+        if fused_experts is None:
+            routed = getattr(self.experts, "routed_experts", None)
+            qm = getattr(routed, "quant_method", None)
+            mk = getattr(qm, "moe_kernel", None)
+            fused_experts = getattr(mk, "fused_experts", None)
         separate_reduce = bool(
             fused_experts is not None
             and getattr(fused_experts, "separate_shared_reduce", False)
         )
+        rows = int(hidden_states.reshape(-1, self.hidden_size).shape[0])
+        direct_comm = None
+        direct_handle = None
+        if (
+            not separate_reduce
+            and self.tp_size > 1
+            and rows > 0
+            and hidden_states.dtype == torch.bfloat16
+            and fused_experts is not None
+            and getattr(fused_experts, "_slot_cache", None) is None
+            and not getattr(fused_experts, "_is_zero_shard", False)
+            and getattr(fused_experts, "folds_shared_output", False)
+            and getattr(self.experts, "routed_output_transform", None) is None
+        ):
+            from spark_ds41.tilelang import roce_direct
+
+            if (
+                roce_direct.is_direct_roce_allowed()
+                and rows <= roce_direct.DIRECT_ROCE_MAX_ROWS
+            ):
+                direct_comm, direct_handle = roce_direct.prepare_direct_roce(
+                    rows * self.hidden_size * 2
+                )
+        if direct_handle is not None:
+            self.experts.moe_config.skip_final_all_reduce = True
+            fused_experts._direct_roce_handle = direct_handle
+            fused_experts._direct_roce_fired = False
+            try:
+                final_hidden_states = self.experts(
+                    hidden_states=hidden_states,
+                    router_logits=hidden_states,
+                    input_ids=input_ids,
+                )
+            finally:
+                self.experts.moe_config.skip_final_all_reduce = False
+                fused_experts._direct_roce_handle = None
+            if fused_experts._direct_roce_fired:
+                fused_experts._direct_roce_fired = False
+                _hook = getattr(self.experts, "_l2_prefetch_pre_reduce_hook", None)
+                if _hook is not None:
+                    _hook(rows)
+                from spark_ds41.tilelang.roce_direct import DirectRocePending
+
+                return DirectRocePending(
+                    handle=direct_handle,
+                    rows=rows,
+                    hidden=self.hidden_size,
+                    device=hidden_states.device,
+                    dtype=hidden_states.dtype,
+                    comm=direct_comm,
+                    shape=tuple(org_shape),
+                )
+            from vllm.distributed import tensor_model_parallel_all_reduce
+
+            final_hidden_states = tensor_model_parallel_all_reduce(
+                final_hidden_states.to(hidden_states.dtype)
+            )
+            return final_hidden_states.view(org_shape)
         if separate_reduce:
             self.experts.moe_config.skip_final_all_reduce = True
         try:

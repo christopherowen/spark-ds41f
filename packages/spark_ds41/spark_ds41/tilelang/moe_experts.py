@@ -230,6 +230,8 @@ class TileLangExperts(mk.FusedMoEExpertsModular):
     deferred_combine: Callable[[int, int, torch.Tensor], None] | None = None
     separate_shared_reduce: bool = False
     _last_shared_out: torch.Tensor | None = None
+    _direct_roce_handle = None
+    _direct_roce_fired: bool = False
     _is_zero_shard: bool = False
     _slot_cache = None
     _next_lookahead = None
@@ -742,7 +744,7 @@ class TileLangExperts(mk.FusedMoEExpertsModular):
                     enq_cap = getattr(next_la[0], "enqueue_captured_gpu", None)
                     if callable(enq_cap):
                         pre_staged_la_rows = int(
-                            enq_cap(hidden_states, max_pred_rows=8)
+                            enq_cap(hidden_states, max_pred_rows=24)
                         )
                 _run_breakable_slot_cache(
                     slot_cache,
@@ -817,15 +819,33 @@ class TileLangExperts(mk.FusedMoEExpertsModular):
                     skip_shared=True,
                 )
             else:
-                combine = self._plan.run(
-                    _provided_mxfp8(hidden_states),
-                    topk_ids,
-                    topk_weights,
-                    weights,
-                    None if self.defer_combine else output,
-                    workspace,
-                    shared,
-                )
+                direct_handle = getattr(self, "_direct_roce_handle", None)
+                if (
+                    direct_handle is not None
+                    and not self.defer_combine
+                    and output.dtype == torch.bfloat16
+                ):
+                    combine = self._plan.run(
+                        _provided_mxfp8(hidden_states),
+                        topk_ids,
+                        topk_weights,
+                        weights,
+                        output,
+                        workspace,
+                        shared,
+                        direct_roce=direct_handle,
+                    )
+                    self._direct_roce_fired = True
+                else:
+                    combine = self._plan.run(
+                        _provided_mxfp8(hidden_states),
+                        topk_ids,
+                        topk_weights,
+                        weights,
+                        None if self.defer_combine else output,
+                        workspace,
+                        shared,
+                    )
         if getattr(self, "separate_shared_reduce", False) and not self.defer_combine:
             self._last_shared_out = shared() if callable(shared) else shared
         if self.defer_combine:

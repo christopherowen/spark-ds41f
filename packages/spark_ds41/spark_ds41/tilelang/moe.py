@@ -57,6 +57,7 @@ from .gemm import (
 from .linear import MXFP8Rows, _calls, _launch
 from .scale_codes import (
     encode_expert_scale_codes,
+    encode_scale_codes_1bit,
     narrow_code_offsets,
     overlay_byte_codes,
     pack_expert_scale_codes,
@@ -718,6 +719,135 @@ def _bf16_unshared_combine(hidden: int, topk: int, weighted: bool):
     return moe_combine_v41(hidden, topk, False, weighted, out_dtype=T.bfloat16)
 
 
+@tilelang.jit(
+    pass_configs={
+        tilelang.PassConfigKey.TL_DISABLE_WARP_SPECIALIZED: True,
+        tilelang.PassConfigKey.TL_DISABLE_THREAD_STORAGE_SYNC: True,
+        tilelang.PassConfigKey.TL_DISABLE_SAFE_MEMORY_ACCESS: True,
+    },
+)
+def moe_combine_v41_roce(
+    hidden: int,
+    topk: int,
+    direct_roce_spec,
+    shared: bool = False,
+    weighted: bool = False,
+    block_D: int = 1024,
+    threads: int = 128,
+):
+    """``moe_combine_v41`` writing BF16 directly into SparkNet's pinned
+    ``send[seq & 1]`` slot and ringing ``roce_doorbell_anygrid``.
+
+    Uses the exact same FP32 slot-order accumulation (+ shared addend in FP32)
+    and single BF16 rounding as ``moe_combine_v41``, preserving 0-ULP parity
+    while eliminating the device output write and the separate all-reduce
+    staging pass.
+    """
+    from .roce_direct import (
+        render_direct_source,
+        roce_read_seq,
+        roce_send_slot_offset,
+        roce_stage_epilogue,
+        roce_stage_pack_from_ptr,
+    )
+
+    rows, layout_rows = T.dynamic("rows, layout_rows")
+    shared_rows, n_counters = T.dynamic("shared_rows, n_counters")
+    while hidden % block_D:
+        block_D //= 2
+    assert block_D >= 8 and block_D % 8 == 0, f"hidden={hidden} must be a multiple of 8"
+    if block_D < threads * 8:
+        threads = block_D // 8
+    assert block_D % (threads * 8) == 0
+    packs_per_thread = block_D // (threads * 8)
+    grid_d = hidden // block_D
+    roce_header = render_direct_source(direct_roce_spec)
+
+    @T.prim_func
+    def moe_combine_roce(
+        Y: T.Tensor([layout_rows, hidden], T.bfloat16),
+        RoutePos: T.Tensor([rows, topk], T.int32),
+        Weights: T.Tensor([rows, topk], T.float32),
+        Shared: T.Tensor([shared_rows, hidden], T.bfloat16),
+        counters: T.Tensor((n_counters,), T.int32),
+        region_base: T.int64,
+        send_off: T.int32,
+        ctrl_off: T.int32,
+        slot_bytes: T.int32,
+        stage_index: T.int32,
+        rung_index: T.int32,
+    ):
+        with T.Kernel(grid_d, rows, threads=threads) as (bd, row):
+            T.import_source(roce_header)
+            tx = T.get_thread_binding()
+            pos = T.alloc_local([topk], T.int32)
+            w = T.alloc_local([topk], T.float32) if weighted else None
+            acc = T.alloc_local([8], T.float32)
+            sv = T.alloc_local([8], T.bfloat16) if shared else None
+            yv = T.alloc_local([8], T.bfloat16)
+            ov = T.alloc_local([8], T.bfloat16)
+            for k in T.unroll(topk):
+                pos[k] = RoutePos[row, k]
+                if weighted:
+                    w[k] = Weights[row, k]
+            pdl.wait()
+            seq = roce_read_seq(counters)
+            send_slot_off = roce_send_slot_offset(send_off, slot_bytes, seq)
+            for p_step in T.unroll(packs_per_thread):
+                col = bd * block_D + (p_step * threads + tx) * 8
+                for v in T.unroll(8):
+                    acc[v] = T.float32(0)
+                if shared:
+                    for v in T.vectorized(8):
+                        sv[v] = Shared[row, col + v]
+                for k in T.unroll(topk):
+                    if pos[k] >= 0:
+                        for v in T.vectorized(8):
+                            yv[v] = Y[pos[k], col + v]
+                        for v in T.unroll(8):
+                            if weighted:
+                                acc[v] = T.fma(
+                                    w[k], T.cast(yv[v], T.float32), acc[v]
+                                )
+                            else:
+                                acc[v] = acc[v] + T.cast(yv[v], T.float32)
+                for v in T.unroll(8):
+                    if shared:
+                        ov[v] = T.cast(
+                            acc[v] + T.cast(sv[v], T.float32), T.bfloat16
+                        )
+                    else:
+                        ov[v] = T.cast(acc[v], T.bfloat16)
+                roce_stage_pack_from_ptr(
+                    T.address_of(ov[0]),
+                    region_base,
+                    send_slot_off,
+                    (T.cast(row, T.int64) * hidden + T.cast(col, T.int64)) * 2,
+                )
+            roce_stage_epilogue(
+                counters,
+                region_base,
+                ctrl_off,
+                stage_index,
+                rung_index,
+                grid_d * rows,
+                rows * hidden * 2,
+                seq,
+                tx,
+            )
+
+    return moe_combine_roce
+
+
+@cache
+def _roce_combine_kernel(
+    hidden: int, topk: int, direct_roce_spec, shared: bool, weighted: bool
+):
+    return moe_combine_v41_roce(
+        hidden, topk, direct_roce_spec, shared=shared, weighted=weighted
+    )
+
+
 def layout_tiles(rows: int, topk: int, block_M: int, num_experts: int) -> int:
     """Tight capacity for any assignment of at most ``rows * topk`` routes.
 
@@ -765,6 +895,7 @@ class MoeDispatchV41Plan:
         slot_map: bool = False,
         route_output: bool = False,
         sort_descending: bool = True,
+        dual_scatter: bool = False,
     ):
         self.num_experts, self.topk, self.block_M, self.hidden = (
             num_experts,
@@ -781,6 +912,7 @@ class MoeDispatchV41Plan:
         self.weighted = weighted
         self.slot_map = slot_map
         self.sort_descending = sort_descending
+        self.dual_scatter = dual_scatter
 
     def kernels(self) -> dict:
         """Every kernel of the plan, as the calls ``bind`` makes."""
@@ -829,17 +961,32 @@ class MoeDispatchV41Plan:
             )
             for part in parts
         }
-        if self.route_output:
-            kernels["scatter"] = prepare.call(
-                moe_dispatch_v41,
-                num_experts,
-                topk,
-                block_M,
-                "scatter",
-                tl_idx,
-                route_output=True,
-                rank_by_expert=not self.sort_descending,
-            )
+        if "scatter" in kernels:
+            if self.dual_scatter:
+                # Decode tier needs slot-ordered Order[pos] for 2K-1bit/Mega-1bit
+                # (including unsorted/dead routes) AND ascending-expert-ranked
+                # Order[pos] for banded L2-ticket prefill (M >= 512).
+                kernels["scatter_rank"] = prepare.call(
+                    moe_dispatch_v41,
+                    num_experts,
+                    topk,
+                    block_M,
+                    "scatter",
+                    tl_idx,
+                    route_output=self.route_output,
+                    rank_by_expert=True,
+                )
+            elif self.route_output or not self.sort_descending:
+                kernels["scatter"] = prepare.call(
+                    moe_dispatch_v41,
+                    num_experts,
+                    topk,
+                    block_M,
+                    "scatter",
+                    tl_idx,
+                    route_output=self.route_output,
+                    rank_by_expert=not self.sort_descending,
+                )
         weights = (False, True) if self.weighted else (False,)
         kernels["combine_kernels"] = {
             (s, w): prepare.call(moe_combine_v41, hidden, topk, s, w, out_dtype=tl_out)
@@ -858,6 +1005,19 @@ class MoeDispatchV41Plan:
                 for w in weights
             }
         )
+        if self.min_routes <= _CHUNK:
+            from .roce_direct import direct_spec_from_handle, tp_direct_handle
+
+            handle = tp_direct_handle()
+            if handle is not None:
+                spec = direct_spec_from_handle(handle)
+                kernels["roce_combine_kernels"] = {
+                    (s, w): prepare.call(
+                        moe_combine_v41_roce, hidden, topk, spec, s, w
+                    )
+                    for s in (False, True)
+                    for w in weights
+                }
         return kernels
 
     def bind(self) -> None:
@@ -888,7 +1048,15 @@ class MoeDispatchV41Plan:
             ]
         return tuple(specs)
 
-    def dispatch(self, topk_idx, topk_weights, workspace, expert_to_slot=None):
+    def dispatch(
+        self,
+        topk_idx,
+        topk_weights,
+        workspace,
+        expert_to_slot=None,
+        *,
+        rank_by_expert: bool = False,
+    ):
         """Lay the routes out by expert in ``workspace`` (from ``workspace_specs``).
 
         Returns the named layout.
@@ -919,7 +1087,12 @@ class MoeDispatchV41Plan:
                 layout["num_tiles"],
                 *slot_args,
             )
-            self.scatter(
+            scatter_fn = (
+                self.scatter_rank
+                if (rank_by_expert and hasattr(self, "scatter_rank"))
+                else self.scatter
+            )
+            scatter_fn(
                 topk_idx,
                 topk_weights,
                 chunk_count,
@@ -943,6 +1116,7 @@ class MoeDispatchV41Plan:
         *,
         shared_offset: int | None = None,
         allow_unshared_fold: bool = False,
+        direct_roce=None,
     ):
         """Sum each token's expert outputs into ``out``: tokens ``start:stop`` (every
         token by default) into ``out``'s rows.
@@ -953,7 +1127,9 @@ class MoeDispatchV41Plan:
         ``shared=None``, rounds the routed FP32 sum directly to BF16 without reading
         a shared buffer (used for peer blocks when the owning rank folds the full
         local shared expert output). A token's sum reads only its own routes, so
-        its row has the same bits however the tokens are split.
+        its row has the same bits however the tokens are split. When ``direct_roce``
+        is a ``SparknetDirectHandle``, writes BF16 directly into SparkNet's pinned
+        send slot and rings ``roce_doorbell_anygrid``.
         """
         route_pos = layout["route_pos"]
         rows = route_pos.shape[0]
@@ -963,6 +1139,33 @@ class MoeDispatchV41Plan:
             if topk_weights is None
             else topk_weights
         )
+        if direct_roce is not None:
+            assert start == 0 and stop == rows
+            from .roce_direct import direct_spec_from_handle
+
+            key = (shared is not None, topk_weights is not None)
+            roce_map = getattr(self, "roce_combine_kernels", None)
+            kernel = roce_map.get(key) if roce_map is not None else None
+            if kernel is None:
+                spec = direct_spec_from_handle(direct_roce)
+                kernel = _roce_combine_kernel(
+                    self.hidden, self.topk, spec, key[0], key[1]
+                )
+            shared_slice = y if shared is None else shared[:rows]
+            kernel(
+                y,
+                route_pos,
+                weights,
+                shared_slice,
+                direct_roce.counters,
+                int(direct_roce.region_base),
+                int(direct_roce.send_off),
+                int(direct_roce.ctrl_off),
+                int(direct_roce.slot_bytes),
+                int(direct_roce.stage_idx),
+                int(direct_roce.rung_idx),
+            )
+            return None
         if out.dtype != self.out_dtype:
             assert out.dtype == torch.bfloat16 and (
                 shared is not None or allow_unshared_fold
@@ -1020,10 +1223,11 @@ __device__ __forceinline__ void __tl_fused_swiglu_epilogue(
   const int64_t row_base = (int64_t)t * (int64_t)BLOCK_M;
   const int64_t c_col = (int64_t)bx * 64 + col64;
   const int64_t sf_col = (int64_t)bx * 2 + g;
+  constexpr int ITERS = (BLOCK_M + ROW_STEP - 1) / ROW_STEP;
   #pragma unroll
-  for (int row_iter = 0; row_iter < BLOCK_M / ROW_STEP; ++row_iter) {
+  for (int row_iter = 0; row_iter < ITERS; ++row_iter) {
     const int ep_i = row_iter * ROW_STEP + w_off;
-    if (rows_shared[ep_i] < 0) {
+    if (ep_i >= BLOCK_M || rows_shared[ep_i] < 0) {
       break;
     }
     const int64_t out_row = row_base + ep_i;
@@ -1083,10 +1287,11 @@ __device__ __forceinline__ void __tl_fused_swiglu_epilogue_smem_w(
   const int64_t row_base = (int64_t)t * (int64_t)BLOCK_M;
   const int64_t c_col = (int64_t)bx * 64 + col64;
   const int64_t sf_col = (int64_t)bx * 2 + g;
+  constexpr int ITERS = (BLOCK_M + ROW_STEP - 1) / ROW_STEP;
   #pragma unroll
-  for (int row_iter = 0; row_iter < BLOCK_M / ROW_STEP; ++row_iter) {
+  for (int row_iter = 0; row_iter < ITERS; ++row_iter) {
     const int ep_i = row_iter * ROW_STEP + w_off;
-    if (rows_shared[ep_i] < 0) {
+    if (ep_i >= BLOCK_M || rows_shared[ep_i] < 0) {
       break;
     }
     const int64_t out_row = row_base + ep_i;
@@ -1152,6 +1357,171 @@ __device__ __forceinline__ void dsv41_cp_async_8b_evict_first(
       :: "r"(addr), "l"(global_ptr), "l"(p));
 }
 }  // namespace tl
+#endif
+"""
+
+
+_ONEBIT_SCALE_DECODE_HEADER = r"""
+#ifndef VLLM_DS41_ONEBIT_SCALE_DECODE_H_
+#define VLLM_DS41_ONEBIT_SCALE_DECODE_H_
+#include <stdint.h>
+
+__device__ __forceinline__ uint32_t tl_load_base4_u32(
+    const uint8_t* __restrict__ sfbase_slab, int lane) {
+  return reinterpret_cast<const uint32_t*>(sfbase_slab)[lane];
+}
+
+__device__ __forceinline__ void tl_decode_1bit_smem_vec(
+    const uint8_t* __restrict__ sfc1_slab,
+    uint32_t* __restrict__ sfb_slab,
+    uint32_t base4,
+    int st, int en,
+    const uint32_t* __restrict__ sm_exc_slab,
+    const uint32_t* __restrict__ exc_data,
+    int lane) {
+  const uint32_t w16 = (uint32_t)reinterpret_cast<const uint16_t*>(sfc1_slab)[lane];
+  uint4 out;
+  out.x = (((w16 & 0xFu) * 0x00204081u) & 0x01010101u) + ((base4 & 0xFFu) * 0x01010101u);
+  out.y = ((((w16 >> 4) & 0xFu) * 0x00204081u) & 0x01010101u) + (((base4 >> 8) & 0xFFu) * 0x01010101u);
+  out.z = ((((w16 >> 8) & 0xFu) * 0x00204081u) & 0x01010101u) + (((base4 >> 16) & 0xFFu) * 0x01010101u);
+  out.w = (((w16 >> 12) * 0x00204081u) & 0x01010101u) + ((base4 >> 24) * 0x01010101u);
+  reinterpret_cast<uint4*>(sfb_slab)[lane] = out;
+  if (st < en) {
+    __syncwarp();
+    uint8_t* sfb_u8 = reinterpret_cast<uint8_t*>(sfb_slab);
+    const int cnt = en - st;
+    if (lane < cnt) {
+      const uint32_t r = sm_exc_slab[lane];
+      const uint32_t row = r >> 10;
+      const uint32_t sk = (r >> 8) & 3u;
+      sfb_u8[row * 4u + sk] = (uint8_t)(r & 0xFFu);
+    }
+    if (cnt > 32) {
+      for (int off = 32 + lane; off < cnt; off += 32) {
+        const uint32_t r = exc_data[st + off];
+        const uint32_t row = r >> 10;
+        const uint32_t sk = (r >> 8) & 3u;
+        sfb_u8[row * 4u + sk] = (uint8_t)(r & 0xFFu);
+      }
+    }
+  }
+}
+
+__device__ __forceinline__ void tl_decode_1bit_ws_lean(
+    const uint8_t* __restrict__ sfb1_slab,
+    uint32_t* __restrict__ sfb_slab,
+    uint32_t base4,
+    const int* __restrict__ exc_ptr_tile,
+    const uint32_t* __restrict__ exc_data,
+    int lane) {
+  const uint32_t w16 = (uint32_t)reinterpret_cast<const uint16_t*>(sfb1_slab)[lane];
+  const int st = exc_ptr_tile[0];
+  const int en = exc_ptr_tile[1];
+  const int cnt = en - st;
+  uint32_t exc0 = 0u;
+  if (lane < cnt) {
+    exc0 = exc_data[st + lane];
+  }
+  uint4 out;
+  out.x = (((w16 & 0xFu) * 0x00204081u) & 0x01010101u) + ((base4 & 0xFFu) * 0x01010101u);
+  out.y = ((((w16 >> 4) & 0xFu) * 0x00204081u) & 0x01010101u) + (((base4 >> 8) & 0xFFu) * 0x01010101u);
+  out.z = ((((w16 >> 8) & 0xFu) * 0x00204081u) & 0x01010101u) + (((base4 >> 16) & 0xFFu) * 0x01010101u);
+  out.w = (((w16 >> 12) * 0x00204081u) & 0x01010101u) + ((base4 >> 24) * 0x01010101u);
+  reinterpret_cast<uint4*>(sfb_slab)[lane] = out;
+  if (cnt > 0) {
+    __syncwarp();
+    uint8_t* sfb_u8 = reinterpret_cast<uint8_t*>(sfb_slab);
+    if (lane < cnt) {
+      const uint32_t row = exc0 >> 10;
+      const uint32_t sk = (exc0 >> 8) & 3u;
+      sfb_u8[row * 4u + sk] = (uint8_t)(exc0 & 0xFFu);
+    }
+    if (cnt > 32) {
+      for (int off = 32 + lane; off < cnt; off += 32) {
+        const uint32_t r = exc_data[st + off];
+        const uint32_t row = r >> 10;
+        const uint32_t sk = (r >> 8) & 3u;
+        sfb_u8[row * 4u + sk] = (uint8_t)(r & 0xFFu);
+      }
+    }
+  }
+}
+
+__device__ __forceinline__ void tl_decode_1bit_w2_par(
+    const uint8_t* __restrict__ sfb1_slab,
+    const uint8_t* __restrict__ sfbase_slab,
+    uint32_t* __restrict__ sfb_slab,
+    int st, int en,
+    const uint32_t* __restrict__ exc_data,
+    int lane) {
+  const uint32_t base4 = reinterpret_cast<const uint32_t*>(sfbase_slab)[lane];
+  const uint32_t w16 = (uint32_t)reinterpret_cast<const uint16_t*>(sfb1_slab)[lane];
+  const int cnt = en - st;
+  uint32_t exc0 = 0u;
+  if (lane < cnt) {
+    exc0 = exc_data[st + lane];
+  }
+  uint4 out;
+  out.x = (((w16 & 0xFu) * 0x00204081u) & 0x01010101u) + ((base4 & 0xFFu) * 0x01010101u);
+  out.y = ((((w16 >> 4) & 0xFu) * 0x00204081u) & 0x01010101u) + (((base4 >> 8) & 0xFFu) * 0x01010101u);
+  out.z = ((((w16 >> 8) & 0xFu) * 0x00204081u) & 0x01010101u) + (((base4 >> 16) & 0xFFu) * 0x01010101u);
+  out.w = (((w16 >> 12) * 0x00204081u) & 0x01010101u) + ((base4 >> 24) * 0x01010101u);
+  reinterpret_cast<uint4*>(sfb_slab)[lane] = out;
+  if (cnt > 0) {
+    __syncwarp();
+    uint8_t* sfb_u8 = reinterpret_cast<uint8_t*>(sfb_slab);
+    if (lane < cnt) {
+      const uint32_t row = exc0 >> 10;
+      const uint32_t sk = (exc0 >> 8) & 3u;
+      sfb_u8[row * 4u + sk] = (uint8_t)(exc0 & 0xFFu);
+    }
+    if (cnt > 32) {
+      for (int off = 32 + lane; off < cnt; off += 32) {
+        const uint32_t r = exc_data[st + off];
+        const uint32_t row = r >> 10;
+        const uint32_t sk = (r >> 8) & 3u;
+        sfb_u8[row * 4u + sk] = (uint8_t)(r & 0xFFu);
+      }
+    }
+  }
+}
+
+__device__ __forceinline__ void tl_decode_1bit_warp0(
+    const uint8_t* __restrict__ sfc1_stage,
+    uint32_t* __restrict__ sfb_stage,
+    uint32_t bw0, uint32_t bw1, uint32_t bw2, uint32_t bw3,
+    int st, int en,
+    uint32_t pref_rec,
+    const uint32_t* __restrict__ exc_data,
+    int tx) {
+  #pragma unroll
+  for (int c = 0; c < 4; ++c) {
+    const int j = c * 32 + tx;
+    const uint32_t b = (uint32_t)sfc1_stage[j >> 1];
+    const uint32_t nib = (b >> ((j & 1) << 2)) & 0xFu;
+    const uint32_t bw = (c == 0) ? bw0 : ((c == 1) ? bw1 : ((c == 2) ? bw2 : bw3));
+    sfb_stage[j] = ((nib * 0x00204081u) & 0x01010101u) + bw;
+  }
+  if (st < en) {
+    __syncwarp();
+    uint8_t* sfb_u8 = reinterpret_cast<uint8_t*>(sfb_stage);
+    const int cnt = en - st;
+    if (tx < cnt) {
+      const uint32_t r = pref_rec;
+      const uint32_t row = r >> 10;
+      const uint32_t sk = (r >> 8) & 3u;
+      sfb_u8[row * 4u + sk] = (uint8_t)(r & 0xFFu);
+    }
+    if (cnt > 32) {
+      for (int off = 32 + tx; off < cnt; off += 32) {
+        const uint32_t r = exc_data[st + off];
+        const uint32_t row = r >> 10;
+        const uint32_t sk = (r >> 8) & 3u;
+        sfb_u8[row * 4u + sk] = (uint8_t)(r & 0xFFu);
+      }
+    }
+  }
+}
 #endif
 """
 
@@ -1270,23 +1640,30 @@ def _grouped_fp8_fp4_gemm(
     n_blocks = N // block_N
     band_blocks = n_blocks // n_bands
     band_N = N // n_bands
-    code_rows = (
-        T.dynamic("code_rows") if narrow_codes else num_experts * n_slabs * k_blocks
-    )
+    total_k_tiles = num_experts * n_slabs * k_blocks
+    num_exc = T.dynamic("num_exc") if narrow_codes else None
+    exc_ptr_elems = slabs * k_blocks + 1
+    exc_ptr_iters = tilelang.cdiv(exc_ptr_elems, threads)
     b_shape = (num_experts * n_slabs * k_full, slab_N, block_K)
     bt_shape = (num_experts * n_slabs, slab_N, tail // 2)
     slab_code_chunks = slab_N * 2 // 16  # 16-byte copies of one slab's 4-bit codes
-    slab_code_chunks8 = slab_N // 16  # 16-byte copies of one slab's 2-bit codes
     code_chunks = slabs * slab_code_chunks
-    # A narrow expert's code is one uint8 a row (four 2-bit deltas), half the bytes.
-    code_chunks8 = slabs * slab_code_chunks8
     assert not coded_scales or (block_N % 8 == 0 and code_chunks <= threads)
     assert not narrow_codes or (
-        coded_scales and block_N % 16 == 0 and code_chunks8 <= threads
+        coded_scales and block_N % 128 == 0 and threads >= slabs * 32
     )
-    warp0_coded_sfb = coded_scales and code_chunks <= 32
+    warp0_coded_sfb = coded_scales and not narrow_codes and code_chunks <= 32
     sfb_stride = 32 if warp0_coded_sfb else threads
     sfb_copies = tilelang.cdiv(block_N, sfb_stride)
+    _hdr_parts = []
+    if narrow_codes:
+        _hdr_parts.append(_ONEBIT_SCALE_DECODE_HEADER)
+    if fuse_swiglu:
+        _hdr_parts.append(_FUSED_SWIGLU_EPILOGUE_HEADER)
+    if tail > 0 and not packed_b and eviction_policy == "evict_first":
+        _hdr_parts.append(_MOE_CP_ASYNC_8B_EF_HEADER)
+    kernel_header = "\n".join(_hdr_parts)
+    has_kernel_header = bool(kernel_header)
 
     @T.macro
     def tma_weight_tile(B, B_shared, loaded, expert, bx, tx, ko, s):
@@ -1313,8 +1690,8 @@ def _grouped_fp8_fp4_gemm(
 
     @T.macro
     def load_weight_cp_async(BT, SFB, B_shared, B_shared_u8, SFB_shared, expert, bx, tx, ko,
-                             s, SFB8, SFC8, Narrow_flag=None, code_base=None,
-                             max_ko=-1):  # fmt: skip
+                             s, SFB8, SFC8, Narrow=None, code_base=None,
+                             max_ko=-1, sm_exc_ptr=None, sm_exc_reg=None):  # fmt: skip
         """Stage s <- K block ko tail weight bytes (if any) and scale words/codes."""
         always_full = (max_ko >= 0) and (max_ko < k_full)
         if not always_full:
@@ -1364,39 +1741,29 @@ def _grouped_fp8_fp4_gemm(
                                         8,
                                     )
         if coded_scales:
-            # SFB_shared is this stage's 4-bit codes; the words are expanded later.
-            # A narrow expert loads half as many bytes: one uint8 a row. The
-            # expert is one per CTA, so the branch is uniform across the block.
             if narrow_codes:
-                if Narrow_flag != 0:
-                    if tx < code_chunks8:
-                        q = tx // slab_code_chunks8
-                        c8 = tx % slab_code_chunks8
+                # 1-bit + CSR scale codes: warp q (< slabs) copies its slab's
+                # 64-byte nibble row and first <=32 CSR exception records via cp.async.
+                wid = tx // 32
+                lane = tx % 32
+                if wid < slabs:
+                    if lane < 4:
                         T.ptx_cp_async(
-                            T.access_ptr(SFC8[s, q * slab_N + c8 * 16], "w", 16),
+                            T.access_ptr(SFC8[s, wid * 64 + lane * 16], "w", 16),
                             T.access_ptr(
-                                SFB8[code_base + q * k_blocks + ko, c8 * 16], "r", 16
-                            ),
-                            16,  # elements: sixteen 1-byte codes
-                        )
-                else:
-                    if tx < code_chunks:
-                        q = tx // slab_code_chunks
-                        c16 = tx % slab_code_chunks
-                        T.ptx_cp_async(
-                            T.access_ptr(SFB_shared[s, q * slab_N + c16 * 8], "w", 8),
-                            T.access_ptr(
-                                SFB[
-                                    code_base
-                                    + q * 2 * k_blocks
-                                    + 2 * ko
-                                    + c16 // slab_code_chunks8,
-                                    (c16 % slab_code_chunks8) * 8,
-                                ],
+                                SFB[code_base + wid * k_blocks + ko, lane * 16],
                                 "r",
-                                8,
+                                16,
                             ),
-                            8,  # elements: eight 2-byte codes, one 16-byte copy
+                            16,
+                        )
+                    st = sm_exc_ptr[wid * k_blocks + ko]
+                    en = sm_exc_ptr[wid * k_blocks + ko + 1]
+                    if st + lane < en:
+                        T.ptx_cp_async(
+                            T.access_ptr(sm_exc_reg[s, wid * 32 + lane], "w", 1),
+                            T.access_ptr(Narrow[st + lane], "r", 1),
+                            1,
                         )
             else:
                 if tx < code_chunks:
@@ -1420,8 +1787,8 @@ def _grouped_fp8_fp4_gemm(
 
     @T.macro
     def load_weight_tile(B, BT, SFB, B_shared, B_shared_u8, SFB_shared, loaded, expert, bx,
-                         tx, ko, s, SFB8, SFC8, Narrow_flag=None, code_base=None,
-                         max_ko=-1):  # fmt: skip
+                         tx, ko, s, SFB8, SFC8, Narrow=None, code_base=None,
+                         max_ko=-1, sm_exc_ptr=None, sm_exc_reg=None):  # fmt: skip
         """Stage s <- K block ko weight tile and expert scale words/codes."""
         always_full = (max_ko >= 0) and (max_ko < k_full)
         if always_full:
@@ -1431,7 +1798,7 @@ def _grouped_fp8_fp4_gemm(
                 tma_weight_tile(B, B_shared, loaded, expert, bx, tx, ko, s)
         load_weight_cp_async(
             BT, SFB, B_shared, B_shared_u8, SFB_shared, expert, bx, tx, ko, s, SFB8, SFC8,
-            Narrow_flag, code_base, max_ko,
+            Narrow, code_base, max_ko, sm_exc_ptr, sm_exc_reg,
         )
 
     @T.macro
@@ -1481,12 +1848,13 @@ def _grouped_fp8_fp4_gemm(
     @T.macro
     def load_k_tile(A, SFA, B, BT, SFB, SFB8, SFC8, A_shared, B_shared, B_shared_u8,
                     SFA_shared, SFB_shared, sf_dest, a_row, sfa_row, loaded,
-                    expert, bx, tx, ko, s, Narrow_flag, code_base, max_ko):  # fmt: skip
-        """Dispatch weight/activation/scale staging for full or narrow-code tiles."""
+                    expert, bx, tx, ko, s, Narrow, code_base, max_ko,
+                    sm_exc_ptr=None, sm_exc_reg=None):  # fmt: skip
+        """Dispatch weight/activation/scale staging for full or 1-bit scale-code tiles."""
         if narrow_codes:
             load_weight_tile(
                 B, BT, SFB, B_shared, B_shared_u8, sf_dest, loaded, expert, bx, tx, ko, s,
-                SFB8, SFC8, Narrow_flag, code_base, max_ko,
+                SFB8, SFC8, Narrow, code_base, max_ko, sm_exc_ptr, sm_exc_reg,
             )
         else:
             load_weight_tile(
@@ -1526,8 +1894,9 @@ def _grouped_fp8_fp4_gemm(
     @T.macro
     def k_step(A, SFA, B, BT, SFB, SFB8, SFC8, SFC_shared, A_shared, B_shared, B_shared_u8,
                SFA_shared, SFB_shared, sf_dest, base_words, a_row, sfa_row,
-               loaded, expert, bx, tx, C_local, Narrow_flag, code_base,
-               ko, s, phase, nxt_s, do_load, max_ko):  # fmt: skip
+               loaded, expert, bx, tx, C_local, Narrow, code_base,
+               ko, s, phase, nxt_s, do_load, max_ko,
+               sm_exc_ptr=None, sm_exc_reg=None):  # fmt: skip
         """Execute one K-loop pipeline step with compile-time stage and phase."""
         # The stage loaded next was last read by iteration ko - 1.
         T.sync_threads()
@@ -1538,15 +1907,16 @@ def _grouped_fp8_fp4_gemm(
                 load_k_tile(
                     A, SFA, B, BT, SFB, SFB8, SFC8, A_shared, B_shared, B_shared_u8,
                     SFA_shared, SFB_shared, sf_dest, a_row, sfa_row, loaded,
-                    expert, bx, tx, nxt, nxt_s, Narrow_flag, code_base, max_nxt,
+                    expert, bx, tx, nxt, nxt_s, Narrow, code_base, max_nxt,
+                    sm_exc_ptr, sm_exc_reg,
                 )
             else:
                 if nxt < k_blocks:
                     load_k_tile(
                         A, SFA, B, BT, SFB, SFB8, SFC8, A_shared, B_shared, B_shared_u8,
                         SFA_shared, SFB_shared, sf_dest, a_row, sfa_row,
-                        loaded, expert, bx, tx, nxt, nxt_s, Narrow_flag,
-                        code_base, max_nxt,
+                        loaded, expert, bx, tx, nxt, nxt_s, Narrow,
+                        code_base, max_nxt, sm_exc_ptr, sm_exc_reg,
                     )
         if max_ko < k_full:
             T.barrier_wait(loaded[s], phase)
@@ -1563,33 +1933,43 @@ def _grouped_fp8_fp4_gemm(
                     T.ptx_wait_group(k_blocks - 1 - max_ko)
         else:
             T.ptx_wait_group(k_blocks - 1 - max_ko)
-        if warp0_coded_sfb:
-            # Only Warp 0 issued cp.async into SFC8 / SFC_shared, so a warp
-            # barrier orders those copies before Warp 0 expands SFB_shared, and
-            # one CTA barrier below publishes A_shared, SFA_shared, BT, and
-            # SFB_shared together.
+        if narrow_codes:
+            # Each warp q < slabs issued cp.async into SFC8[s, q*64..q*64+63]
+            # and sm_exc_reg[s, q*32..q*32+31], so a warp barrier orders those
+            # copies before warp q expands SFB_shared, and one CTA barrier below
+            # publishes A_shared, SFA_shared, BT, and all slabs of SFB_shared.
+            wid = tx // 32
+            lane = tx % 32
+            if wid < slabs:
+                T.sync_warp()
+                T.call_extern(
+                    "handle",
+                    "tl_decode_1bit_smem_vec",
+                    T.address_of(SFC8[s, wid * 64]),
+                    T.address_of(SFB_shared[s, wid * slab_N, 0]),
+                    base_words,
+                    sm_exc_ptr[wid * k_blocks + ko],
+                    sm_exc_ptr[wid * k_blocks + ko + 1],
+                    T.address_of(sm_exc_reg[s, wid * 32]),
+                    T.address_of(Narrow[0]),
+                    lane,
+                )
+            if threads == 32:
+                T.sync_warp()
+            else:
+                T.sync_threads()
+        elif warp0_coded_sfb:
+            # Only Warp 0 issued cp.async into SFC_shared, so a warp barrier
+            # orders those copies before Warp 0 expands SFB_shared, and one CTA
+            # barrier below publishes A_shared, SFA_shared, BT, and SFB_shared.
             if tx < 32:
                 T.sync_warp()
                 for c in T.unroll(sfb_copies):
                     j = c * 32 + tx
                     if block_N % 32 == 0 or j < block_N:
-                        if narrow_codes:
-                            if Narrow_flag != 0:
-                                code8 = T.cast(SFC8[s, j], T.uint32)
-                                SFB_shared[s, j, 0] = (
-                                    (code8 & T.uint32(0x3))
-                                    | ((code8 >> 2) & T.uint32(0x3)) << 8
-                                    | ((code8 >> 4) & T.uint32(0x3)) << 16
-                                    | ((code8 >> 6) & T.uint32(0x3)) << 24
-                                ) + base_words[c]
-                            else:
-                                expand_wide_sfb(
-                                    SFC_shared, SFB_shared, base_words[c], s, j
-                                )
-                        else:
-                            expand_wide_sfb(
-                                SFC_shared, SFB_shared, base_words[c], s, j
-                            )
+                        expand_wide_sfb(
+                            SFC_shared, SFB_shared, base_words[c], s, j
+                        )
             if threads == 32:
                 T.sync_warp()
             else:
@@ -1599,23 +1979,9 @@ def _grouped_fp8_fp4_gemm(
             for c in T.unroll(sfb_copies):
                 j = c * threads + tx
                 if j < block_N:
-                    if narrow_codes:
-                        if Narrow_flag != 0:
-                            code8 = T.cast(SFC8[s, j], T.uint32)
-                            SFB_shared[s, j, 0] = (
-                                (code8 & T.uint32(0x3))
-                                | ((code8 >> 2) & T.uint32(0x3)) << 8
-                                | ((code8 >> 4) & T.uint32(0x3)) << 16
-                                | ((code8 >> 6) & T.uint32(0x3)) << 24
-                            ) + base_words[c]
-                        else:
-                            expand_wide_sfb(
-                                SFC_shared, SFB_shared, base_words[c], s, j
-                            )
-                    else:
-                        expand_wide_sfb(
-                            SFC_shared, SFB_shared, base_words[c], s, j
-                        )
+                    expand_wide_sfb(
+                        SFC_shared, SFB_shared, base_words[c], s, j
+                    )
             T.sync_threads()
         else:
             if threads == 32:
@@ -1664,10 +2030,8 @@ def _grouped_fp8_fp4_gemm(
     ):
         with T.Kernel(band_blocks, tiles, threads=threads) as (bx_local, t):
             bx = bx_local + band_idx * band_blocks if n_bands > 1 else bx_local
-            if fuse_swiglu:
-                T.import_source(_FUSED_SWIGLU_EPILOGUE_HEADER)
-            if tail > 0 and not packed_b and eviction_policy == "evict_first":
-                T.import_source(_MOE_CP_ASYNC_8B_EF_HEADER)
+            if has_kernel_header:
+                T.import_source(kernel_header)
             if swizzle_panel > 0:
                 T.use_swizzle(panel_size=swizzle_panel)
             if gather:
@@ -1690,21 +2054,31 @@ def _grouped_fp8_fp4_gemm(
             )
             SFA_shared = T.alloc_shared((stages, block_M, 1), T.uint32)
             SFB_shared = T.alloc_shared((stages, block_N, 1), T.uint32)
-            # The coded path's codes and per-row base words; the uncoded path
-            # allocates neither.
+            # 4-bit-only coded path (slot_map); unused on 1-bit + CSR or uncoded path.
             SFC_shared = (
-                T.alloc_shared((stages, block_N), T.uint16) if coded_scales else None
+                T.alloc_shared((stages, block_N), T.uint16)
+                if (coded_scales and not narrow_codes)
+                else None
             )
-            # One uint8 a row for a narrow expert's 2-bit codes. Unused when
-            # narrow_codes is off, so that kernel does not allocate it.
+            # 1-bit + CSR coded path: 64 bytes/slab nibble codes + per-CTA CSR
+            # offsets + SMEM exception prefetch buffer (0 extra registers).
             SFC8 = (
-                T.alloc_shared((stages, block_N), T.uint8) if narrow_codes else None
+                T.alloc_shared((stages, slabs * 64), T.uint8) if narrow_codes else None
+            )
+            sm_exc_ptr = (
+                T.alloc_shared((exc_ptr_elems,), T.int32) if narrow_codes else None
+            )
+            sm_exc_reg = (
+                T.alloc_shared((stages, slabs * 32), T.uint32) if narrow_codes else None
             )
             base_words = (
-                T.alloc_local((sfb_copies,), T.uint32) if coded_scales else None
+                T.alloc_var(T.uint32)
+                if narrow_codes
+                else (
+                    T.alloc_local((sfb_copies,), T.uint32) if coded_scales else None
+                )
             )
             code_base = T.alloc_var(T.int32) if narrow_codes else None
-            Narrow_flag = T.alloc_var(T.int32) if narrow_codes else None
             rows_shared = T.alloc_shared((block_M,), T.int32)
             a_row = T.alloc_local((a_copies,), T.int32)
             sfa_row = T.alloc_local((sfa_copies,), T.int32)
@@ -1727,7 +2101,23 @@ def _grouped_fp8_fp4_gemm(
                     rows_shared[i] = T.if_then_else(
                         route >= 0, route // topk if gather else t * block_M + i, -1
                     )
-            if coded_scales:
+            if narrow_codes:
+                base_words = T.uint32(0)
+                wid_init = tx // 32
+                lane_init = tx % 32
+                if wid_init < slabs:
+                    base_words = T.call_extern(
+                        "uint32",
+                        "tl_load_base4_u32",
+                        T.address_of(SFBase[expert, bx * block_N + wid_init * slab_N]),
+                        lane_init,
+                    )
+                code_base = (expert * n_slabs + bx * slabs) * k_blocks
+                for c in T.unroll(exc_ptr_iters):
+                    idx = c * threads + tx
+                    if idx < exc_ptr_elems:
+                        sm_exc_ptr[idx] = SFB8[code_base + idx]
+            elif coded_scales:
                 if warp0_coded_sfb:
                     if tx < 32:
                         for c in T.unroll(sfb_copies):
@@ -1743,19 +2133,14 @@ def _grouped_fp8_fp4_gemm(
                             base_words[c] = T.cast(
                                 SFBase[expert, bx * block_N + j], T.uint32
                             ) * T.uint32(0x01010101)
-                if narrow_codes:
-                    code_base = T.cast(Narrow[expert], T.int32)
-                    Narrow_flag = code_base & 1
-                    code_base = (
-                        (code_base >> 1) * n_slabs
-                        + (bx * slabs) * (2 - Narrow_flag)
-                    ) * k_blocks
             # Allocating the stage barriers after the TileExpert early return
             # keeps empty CTAs free of barrier initialization and synchronization,
-            # while the barrier-init sync publishes rows_shared in one barrier.
+            # while the barrier-init sync publishes rows_shared and sm_exc_ptr in one barrier.
             with T.sblock("gemm"):
                 loaded = T.alloc_barrier([32] * stages)
-                sf_dest = SFC_shared if coded_scales else SFB_shared
+                sf_dest = (
+                    SFC_shared if (coded_scales and not narrow_codes) else SFB_shared
+                )
 
                 T.clear(C_local)
                 if not gather:
@@ -1770,7 +2155,7 @@ def _grouped_fp8_fp4_gemm(
                                     load_weight_tile(
                                         B, BT, SFB, B_shared, B_shared_u8, sf_dest, loaded,
                                         expert, bx, tx, p, p, SFB8, SFC8,
-                                        Narrow_flag, code_base, p,
+                                        Narrow, code_base, p, sm_exc_ptr, sm_exc_reg,
                                     )
                                 else:
                                     load_weight_tile(
@@ -1798,8 +2183,8 @@ def _grouped_fp8_fp4_gemm(
                                 if narrow_codes:
                                     load_weight_cp_async(
                                         BT, SFB, B_shared, B_shared_u8, sf_dest, expert, bx,
-                                        tx, p, p, SFB8, SFC8, Narrow_flag,
-                                        code_base, p,
+                                        tx, p, p, SFB8, SFC8, Narrow,
+                                        code_base, p, sm_exc_ptr, sm_exc_reg,
                                     )
                                 else:
                                     load_weight_cp_async(
@@ -1822,8 +2207,8 @@ def _grouped_fp8_fp4_gemm(
                             load_k_tile(
                                 A, SFA, B, BT, SFB, SFB8, SFC8, A_shared, B_shared, B_shared_u8,
                                 SFA_shared, SFB_shared, sf_dest, a_row, sfa_row,
-                                loaded, expert, bx, tx, p, p, Narrow_flag,
-                                code_base, p,
+                                loaded, expert, bx, tx, p, p, Narrow,
+                                code_base, p, sm_exc_ptr, sm_exc_reg,
                             )
 
                 # Unroll by 2 * stages so stage indices and barrier parity phases
@@ -1840,9 +2225,10 @@ def _grouped_fp8_fp4_gemm(
                                 A, SFA, B, BT, SFB, SFB8, SFC8, SFC_shared,
                                 A_shared, B_shared, B_shared_u8, SFA_shared, SFB_shared,
                                 sf_dest, base_words, a_row, sfa_row, loaded,
-                                expert, bx, tx, C_local, Narrow_flag, code_base,
+                                expert, bx, tx, C_local, Narrow, code_base,
                                 ko, ko_inner % stages, ko_inner // stages,
                                 (ko_inner + stages - 1) % stages, True, max_ko,
+                                sm_exc_ptr, sm_exc_reg,
                             )
                 for ko_inner in T.unroll(rem):
                     ko = full_groups * period + ko_inner
@@ -1850,9 +2236,10 @@ def _grouped_fp8_fp4_gemm(
                         A, SFA, B, BT, SFB, SFB8, SFC8, SFC_shared, A_shared,
                         B_shared, B_shared_u8, SFA_shared, SFB_shared, sf_dest, base_words,
                         a_row, sfa_row, loaded, expert, bx, tx, C_local,
-                        Narrow_flag, code_base, ko, ko % stages,
+                        Narrow, code_base, ko, ko % stages,
                         (ko // stages) % 2, (ko + stages - 1) % stages,
                         ko + stages - 1 < k_blocks, ko,
+                        sm_exc_ptr, sm_exc_reg,
                     )
                 if trigger_after_loop:
                     pdl.trigger()
@@ -1902,17 +2289,16 @@ def _grouped_fp8_fp4_gemm(
 
     output_rows = T.dynamic("output_rows") if route_output else tiles * block_M
     sfb_spec = (
-        T.Tensor((code_rows, slab_N // 2), T.uint16)
+        T.Tensor((total_k_tiles, slab_N // 2), T.uint8)
         if narrow_codes
         else T.Tensor((num_experts * n_slabs * k_blocks, slab_N), T.uint16)
         if coded_scales
         else T.Tensor((num_experts, N, sf_words), T.uint32)
     )
     base_spec = T.Tensor((num_experts, N), T.uint8)
-    # SFB's bytes (``overlay_byte_codes``): a narrow expert takes one [k_blocks,
-    # slab_N]-byte unit a tile; a wide expert takes two.
-    sfb8_spec = T.Tensor((code_rows, slab_N), T.uint8)
-    narrow_spec = T.Tensor((num_experts,), T.uint16)
+    # 1-bit + CSR path: SFB8 slot holds ExcPtr (int32), Narrow slot holds ExcData (uint32).
+    sfb8_spec = T.Tensor((total_k_tiles + 1,), T.int32)
+    narrow_spec = T.Tensor((num_exc,), T.uint32) if narrow_codes else None
 
     if fuse_swiglu and tail:
 
@@ -2382,6 +2768,16 @@ __device__ __forceinline__ void tl_w2_l2_ticket_combine_direct(
 """
 
 
+def _ws_gate_up_block_n(two_inter: int) -> int:
+    """Largest warp-specialized W1/W3 ``block_N`` in ``{384, 256, 128}`` dividing
+    ``2 * intermediate`` (384 for TP4/TP3, 256 for TP8 trimmed I=128, 128 for TP8
+    I=320), or 0 when none divides."""
+    for bn in (384, 256, 128):
+        if two_inter % bn == 0:
+            return bn
+    return 0
+
+
 @tilelang.jit(
     pass_configs={
         tilelang.PassConfigKey.TL_DISABLE_WARP_SPECIALIZED: True,
@@ -2399,12 +2795,19 @@ def moe_ws_gate_up_fused_96(
     swizzle_panel: int = 16,
     swiglu_limit: float | None = None,
 ):
-    """Warp-specialized 384-thread (256 consumer + 128 producer) 96x384 packed-FP4
-    SMEM W1/W3 GEMM with all-384-thread fused SwiGLU MXFP8 epilogue (0 register
-    spills, 0-ULP bit-exact with ``_grouped_fp8_fp4_gemm``)."""
+    """Warp-specialized 384-thread (256 consumer + 128 producer) packed-FP4
+    SMEM W1/W3 GEMM for ``block_M`` in ``{32, 48, 64, 96}`` and ``block_N`` in
+    ``{128, 256, 384}`` with lossless 1-bit + CSR scale decode and all-384-thread
+    fused SwiGLU MXFP8 epilogue (0 register spills, 0-ULP bit-exact with
+    ``_grouped_fp8_fp4_gemm``)."""
     block_K, slab_N = FP4_TMA_K, 128
-    assert block_M == 96 and block_N == 384 and K % block_K == 0 and N % block_N == 0
-    slabs = block_N // slab_N  # 3
+    assert (
+        block_M in (32, 48, 64, 96)
+        and block_N in (128, 256, 384)
+        and K % block_K == 0
+        and N % block_N == 0
+    )
+    slabs = block_N // slab_N
     n_slabs = N // slab_N
     n_blocks = N // block_N
     k_blocks = K // block_K
@@ -2414,25 +2817,34 @@ def moe_ws_gate_up_fused_96(
     has_limit = "true" if swiglu_limit is not None else "false"
     stages = num_stages
     assert stages >= 2
-    # 256*216 + 128*64 = 63,488 <= 65,536 regs/SM -> 0 stack frame, 0 spills on SM120/SM121.
-    cons_regs = 216
-    prod_regs = 64
-    c_rows = 48
-    c_chunks = block_M // c_rows  # 2
+    a_copies = (block_M * (block_K // 16)) // 128  # 16-byte A segments per producer thread
+    # Every 384-thread WS kernel executes explicit warpgroup setmaxnreg on
+    # SM120/SM121 (128*prod_regs + 256*cons_regs = 63,488 <= 65,536). Without
+    # setmaxnreg, SM120/SM121 exhibits non-deterministic stale-accum drops on
+    # consumer warps 4..7 under cold-L2 tile scheduling. Tiles whose FP32
+    # accumulator exceeds 168 regs/consumer (96x384: 144 accum regs) shift
+    # budget to 64/216; smaller tiles use 160/168 for 0 stack frame and 0 spills.
+    if (block_M * block_N) > (256 * 112):
+        prod_regs, cons_regs = 64, 216
+    else:
+        prod_regs, cons_regs = 160, 168
+    c_rows = 48 if block_M == 96 else (32 if block_M == 64 else block_M)
+    c_chunks = block_M // c_rows
     row_step = 6  # all 384 threads (12 warps) run fused SwiGLU epilogue
-    a_rows, tiles, num_experts, code_rows = T.dynamic(
-        "a_rows, tiles, num_experts, code_rows"
+    a_rows, tiles, num_experts, num_exc = T.dynamic(
+        "a_rows, tiles, num_experts, num_exc"
     )
     b_shape = (num_experts * n_slabs * k_blocks, slab_N, block_K)
+    total_k_tiles = num_experts * n_slabs * k_blocks
 
     @T.prim_func
     def ws_gate_up_96(
         A: T.Tensor((a_rows, K), T.float8_e4m3fn),
         SFA: T.Tensor((a_rows, sf_words), T.uint32),
         B: T.Tensor(b_shape, T.float4_e2m1fn),
-        SFB: T.Tensor((code_rows, slab_N // 2), T.uint16),
-        SFB8: T.Tensor((code_rows, slab_N), T.uint8),
-        Narrow: T.Tensor((num_experts,), T.uint16),
+        SFB1: T.Tensor((total_k_tiles, slab_N // 2), T.uint8),
+        ExcPtr: T.Tensor((total_k_tiles + 1,), T.int32),
+        ExcData: T.Tensor((num_exc,), T.uint32),
         SFBase: T.Tensor((num_experts, N), T.uint8),
         Order: T.Tensor((tiles * block_M,), T.int32),
         TileExpert: T.Tensor((tiles,), T.int32),
@@ -2441,7 +2853,9 @@ def moe_ws_gate_up_fused_96(
         C_sf: T.Tensor((tiles * block_M, hsf_width), T.uint8),
     ):
         with T.Kernel(n_blocks, tiles, threads=384) as (bx, t):
-            T.import_source(_FUSED_SWIGLU_EPILOGUE_HEADER)
+            T.import_source(
+                _FUSED_SWIGLU_EPILOGUE_HEADER + "\n" + _ONEBIT_SCALE_DECODE_HEADER
+            )
             if swizzle_panel > 0:
                 T.use_swizzle(panel_size=swizzle_panel)
             A_shared = T.alloc_shared((stages, block_M, block_K), T.float8_e4m3fn)
@@ -2473,139 +2887,89 @@ def moe_ws_gate_up_fused_96(
                 if tx >= 256:
                     T.set_max_nreg(prod_regs, 0)
                     ptx = tx - 256
-                    a_row = T.alloc_local((6,), T.int32)
+                    pwid = ptx // 32
+                    plane = ptx % 32
+                    a_row = T.alloc_local((a_copies,), T.int32)
                     sfa_r = T.alloc_var(T.int32)
-                    for c in T.unroll(6):
+                    for c in T.unroll(a_copies):
                         seg = c * 128 + ptx
                         a_row[c] = rows_shared[seg // 8]
                     sfa_r = rows_shared[T.min(ptx, block_M - 1)]
 
-                    base_words = T.alloc_local((slabs,), T.uint32)
-                    for q in T.unroll(slabs):
-                        j = q * slab_N + ptx
-                        base_words[q] = T.cast(
-                            SFBase[expert, bx * block_N + j], T.uint32
-                        ) * T.uint32(0x01010101)
-                    code_raw = T.cast(Narrow[expert], T.int32)
-                    narrow_flag = code_raw & 1
-                    code_base = (
-                        (code_raw >> 1) * n_slabs + (bx * slabs) * (2 - narrow_flag)
-                    ) * k_blocks
+                    # Producer warps 1..slabs decode slabs 0..slabs-1 in parallel;
+                    # warp 0 stays dedicated to TMA weight copies.
+                    base4 = T.alloc_var(T.uint32)
+                    slab_tile_base = T.alloc_var(T.int32)
+                    base4 = T.uint32(0)
+                    slab_tile_base = 0
+                    if (pwid >= 1) & (pwid <= slabs):
+                        q_own = pwid - 1
+                        base4 = T.call_extern(
+                            "uint32",
+                            "tl_load_base4_u32",
+                            T.address_of(
+                                SFBase[expert, bx * block_N + q_own * slab_N]
+                            ),
+                            plane,
+                        )
+                        slab_tile_base = (
+                            expert * n_slabs + bx * slabs + q_own
+                        ) * k_blocks
 
-                    if narrow_flag == 1:
-                        for ko in T.serial(k_blocks):
-                            s = ko % stages
-                            ep = ((ko // stages) & 1) ^ 1
-                            if ko >= stages:
-                                T.barrier_wait(empty[s], ep)
-                            if ptx < 32:
-                                for q in T.unroll(slabs):
-                                    tile_b = (
-                                        expert * n_slabs + bx * slabs + q
-                                    ) * k_blocks + ko
-                                    T.tma_copy(
-                                        B[tile_b : tile_b + 1, 0:slab_N, 0:block_K],
-                                        B_shared[
-                                            s : s + 1,
-                                            q * slab_N : (q + 1) * slab_N,
-                                            0:block_K,
-                                        ],
-                                        barrier=full[s],
-                                        eviction_policy="evict_first",
-                                    )
-                            for c in T.unroll(6):
-                                seg = c * 128 + ptx
-                                row_a = seg // 8
-                                col_a = (seg % 8) * 16
-                                src_r = a_row[c]
-                                T.ptx_cp_async(
-                                    T.access_ptr(A_shared[s, row_a, col_a], "w", 16),
-                                    T.access_ptr(
-                                        A[T.max(src_r, 0), ko * block_K + col_a],
-                                        "r",
-                                        16,
-                                    ),
-                                    16,
-                                    T.if_then_else(src_r >= 0, 16, 0),
-                                )
-                            T.ptx_commit_group()
-                            if ptx < block_M:
-                                SFA_shared[s, ptx, 0] = T.if_then_else(
-                                    sfa_r >= 0, SFA[T.max(sfa_r, 0), ko], T.uint32(0)
-                                )
+                    for ko in T.serial(k_blocks):
+                        s = ko % stages
+                        ep = ((ko // stages) & 1) ^ 1
+                        if ko >= stages:
+                            T.barrier_wait(empty[s], ep)
+                        if ptx < 32:
                             for q in T.unroll(slabs):
-                                j = q * slab_N + ptx
-                                c8 = T.cast(
-                                    SFB8[code_base + q * k_blocks + ko, ptx], T.uint32
-                                )
-                                SFB_shared[s, j, 0] = (
-                                    (c8 & T.uint32(3))
-                                    | ((c8 >> 2) & T.uint32(3)) << 8
-                                    | ((c8 >> 4) & T.uint32(3)) << 16
-                                    | ((c8 >> 6) & T.uint32(3)) << 24
-                                ) + base_words[q]
-                            T.ptx_wait_group(0)
-                            T.barrier_arrive(full[s])
-                    else:
-                        for ko in T.serial(k_blocks):
-                            s = ko % stages
-                            ep = ((ko // stages) & 1) ^ 1
-                            if ko >= stages:
-                                T.barrier_wait(empty[s], ep)
-                            if ptx < 32:
-                                for q in T.unroll(slabs):
-                                    tile_b = (
-                                        expert * n_slabs + bx * slabs + q
-                                    ) * k_blocks + ko
-                                    T.tma_copy(
-                                        B[tile_b : tile_b + 1, 0:slab_N, 0:block_K],
-                                        B_shared[
-                                            s : s + 1,
-                                            q * slab_N : (q + 1) * slab_N,
-                                            0:block_K,
-                                        ],
-                                        barrier=full[s],
-                                        eviction_policy="evict_first",
-                                    )
-                            for c in T.unroll(6):
-                                seg = c * 128 + ptx
-                                row_a = seg // 8
-                                col_a = (seg % 8) * 16
-                                src_r = a_row[c]
-                                T.ptx_cp_async(
-                                    T.access_ptr(A_shared[s, row_a, col_a], "w", 16),
-                                    T.access_ptr(
-                                        A[T.max(src_r, 0), ko * block_K + col_a],
-                                        "r",
-                                        16,
-                                    ),
-                                    16,
-                                    T.if_then_else(src_r >= 0, 16, 0),
-                                )
-                            T.ptx_commit_group()
-                            if ptx < block_M:
-                                SFA_shared[s, ptx, 0] = T.if_then_else(
-                                    sfa_r >= 0, SFA[T.max(sfa_r, 0), ko], T.uint32(0)
-                                )
-                            for q in T.unroll(slabs):
-                                j = q * slab_N + ptx
-                                c16 = T.cast(
-                                    SFB[
-                                        code_base
-                                        + (q * 2 * k_blocks + ko * 2)
-                                        + (ptx // (slab_N // 2)),
-                                        ptx % (slab_N // 2),
+                                tile_b = (
+                                    expert * n_slabs + bx * slabs + q
+                                ) * k_blocks + ko
+                                T.tma_copy(
+                                    B[tile_b : tile_b + 1, 0:slab_N, 0:block_K],
+                                    B_shared[
+                                        s : s + 1,
+                                        q * slab_N : (q + 1) * slab_N,
+                                        0:block_K,
                                     ],
-                                    T.uint32,
+                                    barrier=full[s],
+                                    eviction_policy="evict_first",
                                 )
-                                SFB_shared[s, j, 0] = (
-                                    (c16 & T.uint32(0xF))
-                                    | ((c16 >> 4) & T.uint32(0xF)) << 8
-                                    | ((c16 >> 8) & T.uint32(0xF)) << 16
-                                    | ((c16 >> 12) & T.uint32(0xF)) << 24
-                                ) + base_words[q]
-                            T.ptx_wait_group(0)
-                            T.barrier_arrive(full[s])
+                        for c in T.unroll(a_copies):
+                            seg = c * 128 + ptx
+                            row_a = seg // 8
+                            col_a = (seg % 8) * 16
+                            src_r = a_row[c]
+                            T.ptx_cp_async(
+                                T.access_ptr(A_shared[s, row_a, col_a], "w", 16),
+                                T.access_ptr(
+                                    A[T.max(src_r, 0), ko * block_K + col_a],
+                                    "r",
+                                    16,
+                                ),
+                                16,
+                                T.if_then_else(src_r >= 0, 16, 0),
+                            )
+                        T.ptx_commit_group()
+                        if ptx < block_M:
+                            SFA_shared[s, ptx, 0] = T.if_then_else(
+                                sfa_r >= 0, SFA[T.max(sfa_r, 0), ko], T.uint32(0)
+                            )
+                        if (pwid >= 1) & (pwid <= slabs):
+                            q_own = pwid - 1
+                            T.call_extern(
+                                "handle",
+                                "tl_decode_1bit_ws_lean",
+                                T.address_of(SFB1[slab_tile_base + ko, 0]),
+                                T.address_of(SFB_shared[s, q_own * slab_N, 0]),
+                                base4,
+                                T.address_of(ExcPtr[slab_tile_base + ko]),
+                                T.address_of(ExcData[0]),
+                                plane,
+                            )
+                        T.ptx_wait_group(0)
+                        T.barrier_arrive(full[s])
                     # Producer warps join epilogue (all 384 threads / 12 warps).
                     for q in T.unroll(slabs):
                         for ch in T.unroll(c_chunks):
@@ -2678,6 +3042,9 @@ def moe_ws_gate_up_fused_96(
     return ws_gate_up_96
 
 
+moe_ws_gate_up_fused_96.__name__ = "moe_ws_gate_up_fused_96"
+
+
 @tilelang.jit(
     pass_configs={
         tilelang.PassConfigKey.TL_DISABLE_WARP_SPECIALIZED: True,
@@ -2692,14 +3059,18 @@ def moe_w2_l2_ticket_band(
     n_bands: int = 4,
     num_sms: int = 48,
     block_M: int = TALL_BLOCK_M,
+    a_evict: str | None = "evict_first",
 ):
     """Persistent 512-thread packed-FP4 SMEM W2 GEMM fused with L2-resident
     FP32 ticket-ordered combine, shared-expert add, and branchless DirectMesh
     band scatter (0-ULP bit-exact with ascending-expert-id combine)."""
     block_N, block_K, slab_N, stages, threads = 256, 128, 128, 2, 512
-    c_rows = 48 if block_M % 48 == 0 else 32
+    c_rows = 48 if block_M % 48 == 0 else (32 if block_M % 32 == 0 else 16)
     assert block_M % c_rows == 0 and block_M <= 128
     c_chunks = block_M // c_rows
+    a_tma_kw = {"eviction_policy": a_evict} if a_evict is not None else {}
+    sfa_total = block_M * (K // block_K + (K % block_K > 0))
+    sfa_copies = tilelang.cdiv(sfa_total, threads)
     slabs = block_N // slab_N  # 2
     tail = K % block_K
     k_full = K // block_K
@@ -2710,14 +3081,17 @@ def moe_w2_l2_ticket_band(
     sub_bands = band_N // block_N
     n_slabs = N // slab_N
     sf_words = scale_words(K)
-    sfb_copies = 1
     c_stride = 264  # +8 bf16 padding -> zero SMEM bank conflicts
+    num_warps = threads // 32  # 16
+    sfb_tile_count = slabs * k_blocks
+    sfb_warp_iters = tilelang.cdiv(sfb_tile_count, num_warps)
 
-    M, tiles, num_experts, code_rows, world_d, local_d = T.dynamic(
-        "M, tiles, num_experts, code_rows, world_d, local_d"
+    M, tiles, num_experts, num_exc, world_d, local_d = T.dynamic(
+        "M, tiles, num_experts, num_exc, world_d, local_d"
     )
     b_shape = (num_experts * n_slabs * k_full, slab_N, block_K)
     bt_shape = (num_experts * n_slabs, slab_N, tail // 2) if tail > 0 else None
+    total_k_tiles = num_experts * n_slabs * k_blocks
 
     @T.macro
     def body(
@@ -2725,9 +3099,9 @@ def moe_w2_l2_ticket_band(
         SFA,
         B,
         BT,
-        SFB,
-        SFB8,
-        Narrow,
+        SFB1,
+        ExcPtr,
+        ExcData,
         SFBase,
         Order,
         TileExpert,
@@ -2746,7 +3120,9 @@ def moe_w2_l2_ticket_band(
         ab_remap,
     ):
         with T.Kernel(num_sms, threads=threads) as (sm_id,):
-            T.import_source(_W2_L2_TICKET_HEADER)
+            T.import_source(
+                _W2_L2_TICKET_HEADER + "\n" + _ONEBIT_SCALE_DECODE_HEADER
+            )
             A_shared = T.alloc_shared((stages, block_M, block_K), T.float8_e4m3fn)
             B_shared = T.alloc_shared((stages, block_N, block_K), T.float4_e2m1fn)
             B_shared_u8 = (
@@ -2760,10 +3136,12 @@ def moe_w2_l2_ticket_band(
             sm_tok = T.alloc_shared((block_M,), T.int32)
             sm_slot = T.alloc_shared((block_M,), T.uint8)
             tile_s = T.alloc_shared((1,), T.int32)
-            base_words = T.alloc_local((sfb_copies,), T.uint32)
             C_local = T.alloc_fragment((block_M, block_N), T.float32)
             loaded = T.alloc_barrier([32] * stages)
+            flip_phase = (k_full // 2) % 2 == 1
             tx = T.get_thread_binding()
+            wid = tx // 32
+            lane = tx % 32
             num_tiles = NumTiles[0]
 
             for sb in T.serial(sub_bands):
@@ -2794,7 +3172,7 @@ def moe_w2_l2_ticket_band(
                                 A[t * block_M : (t + 1) * block_M, 0:block_K],
                                 A_shared[0, 0:block_M, 0:block_K],
                                 barrier=loaded[0],
-                                eviction_policy="evict_first",
+                                **a_tma_kw,
                             )
                             for q in T.unroll(slabs):
                                 tile0 = (expert * n_slabs + bx * slabs + q) * k_full
@@ -2820,56 +3198,43 @@ def moe_w2_l2_ticket_band(
                                     sm_tok[tx] = -1
                                     sm_slot[tx] = T.uint8(0)
                             # Coalesced multi-thread SFA_all preload.
-                            if tx < block_M * k_blocks:
-                                r_s = tx // k_blocks
-                                k_s = tx % k_blocks
-                                SFA_all[k_s, r_s, 0] = T.if_then_else(
-                                    Order[t * block_M + r_s] >= 0,
-                                    SFA[t * block_M + r_s, k_s],
-                                    T.uint32(0),
-                                )
-                            # Preload all K-blocks of SFB_all once (zero SFB loads in K-loop).
-                            if tx < block_N:
-                                base_words[0] = T.cast(
-                                    SFBase[expert, bx * block_N + tx], T.uint32
-                                ) * T.uint32(0x01010101)
-                                code_base = T.cast(Narrow[expert], T.int32)
-                                narrow_flag = code_base & 1
-                                code_base = (
-                                    (code_base >> 1) * n_slabs
-                                    + (bx * slabs) * (2 - narrow_flag)
-                                ) * k_blocks
-                                q_i = tx // slab_N
-                                col_i = tx % slab_N
-                                for kk in T.unroll(k_blocks):
-                                    if narrow_flag != 0:
-                                        code8 = T.cast(
-                                            SFB8[code_base + q_i * k_blocks + kk, col_i],
-                                            T.uint32,
-                                        )
-                                        SFB_all[kk, tx, 0] = (
-                                            (code8 & T.uint32(0x3))
-                                            | ((code8 >> 2) & T.uint32(0x3)) << 8
-                                            | ((code8 >> 4) & T.uint32(0x3)) << 16
-                                            | ((code8 >> 6) & T.uint32(0x3)) << 24
-                                        ) + base_words[0]
-                                    else:
-                                        code16 = T.cast(
-                                            SFB[
-                                                code_base
-                                                + q_i * 2 * k_blocks
-                                                + 2 * kk
-                                                + (col_i // (slab_N // 2)),
-                                                col_i % (slab_N // 2),
-                                            ],
-                                            T.uint32,
-                                        )
-                                        SFB_all[kk, tx, 0] = (
-                                            (code16 & T.uint32(0xF))
-                                            | ((code16 >> 4) & T.uint32(0xF)) << 8
-                                            | ((code16 >> 8) & T.uint32(0xF)) << 16
-                                            | ((code16 >> 12) & T.uint32(0xF)) << 24
-                                        ) + base_words[0]
+                            for sc in T.unroll(sfa_copies):
+                                sidx = sc * threads + tx
+                                if sidx < sfa_total:
+                                    r_s = sidx // k_blocks
+                                    k_s = sidx % k_blocks
+                                    SFA_all[k_s, r_s, 0] = T.if_then_else(
+                                        Order[t * block_M + r_s] >= 0,
+                                        SFA[t * block_M + r_s, k_s],
+                                        T.uint32(0),
+                                    )
+                            # Warp-parallel 1-bit + CSR decode of all (q, kk) SFB_all slabs
+                            # (zero SFB loads in K-loop; overlaps with stage 0 TMA).
+                            for it in T.unroll(sfb_warp_iters):
+                                tidx = it * num_warps + wid
+                                if tidx < sfb_tile_count:
+                                    q_i = tidx // k_blocks
+                                    kk_i = tidx % k_blocks
+                                    gtile = (
+                                        expert * n_slabs + bx * slabs + q_i
+                                    ) * k_blocks + kk_i
+                                    T.call_extern(
+                                        "handle",
+                                        "tl_decode_1bit_w2_par",
+                                        T.address_of(SFB1[gtile, 0]),
+                                        T.address_of(
+                                            SFBase[
+                                                expert, bx * block_N + q_i * slab_N
+                                            ]
+                                        ),
+                                        T.address_of(
+                                            SFB_all[kk_i, q_i * slab_N, 0]
+                                        ),
+                                        ExcPtr[gtile],
+                                        ExcPtr[gtile + 1],
+                                        T.address_of(ExcData[0]),
+                                        lane,
+                                    )
                             T.clear(C_local)
 
                             for ko in T.unroll(k_blocks):
@@ -2888,7 +3253,7 @@ def moe_w2_l2_ticket_band(
                                             ],
                                             A_shared[nxt_s, 0:block_M, 0:block_K],
                                             barrier=loaded[nxt_s],
-                                            eviction_policy="evict_first",
+                                            **a_tma_kw,
                                         )
                                         for q in T.unroll(slabs):
                                             tilen = (
@@ -2989,6 +3354,9 @@ def moe_w2_l2_ticket_band(
                                             C_local[i, j], T.bfloat16
                                         )
                                 T.sync_threads()
+                                if flip_phase and ch == 0 and tx < 32:
+                                    T.barrier_arrive(loaded[0])
+                                    T.barrier_arrive(loaded[1])
                                 T.call_extern(
                                     "handle",
                                     f"tl_w2_l2_ticket_combine_direct<{c_rows}, {c_stride}, 16, {topk}>",
@@ -3024,9 +3392,9 @@ def moe_w2_l2_ticket_band(
             SFA: T.Tensor((tiles * block_M, sf_words), T.uint32),
             B: T.Tensor(b_shape, T.float4_e2m1fn),
             BT: T.Tensor(bt_shape, T.uint8),
-            SFB: T.Tensor((code_rows, slab_N // 2), T.uint16),
-            SFB8: T.Tensor((code_rows, slab_N), T.uint8),
-            Narrow: T.Tensor((num_experts,), T.uint16),
+            SFB1: T.Tensor((total_k_tiles, slab_N // 2), T.uint8),
+            ExcPtr: T.Tensor((total_k_tiles + 1,), T.int32),
+            ExcData: T.Tensor((num_exc,), T.uint32),
             SFBase: T.Tensor((num_experts, N), T.uint8),
             Order: T.Tensor((tiles * block_M,), T.int32),
             TileExpert: T.Tensor((tiles,), T.int32),
@@ -3049,9 +3417,9 @@ def moe_w2_l2_ticket_band(
                 SFA,
                 B,
                 BT,
-                SFB,
-                SFB8,
-                Narrow,
+                SFB1,
+                ExcPtr,
+                ExcData,
                 SFBase,
                 Order,
                 TileExpert,
@@ -3077,9 +3445,9 @@ def moe_w2_l2_ticket_band(
             A: T.Tensor((tiles * block_M, K), T.float8_e4m3fn),
             SFA: T.Tensor((tiles * block_M, sf_words), T.uint32),
             B: T.Tensor(b_shape, T.float4_e2m1fn),
-            SFB: T.Tensor((code_rows, slab_N // 2), T.uint16),
-            SFB8: T.Tensor((code_rows, slab_N), T.uint8),
-            Narrow: T.Tensor((num_experts,), T.uint16),
+            SFB1: T.Tensor((total_k_tiles, slab_N // 2), T.uint8),
+            ExcPtr: T.Tensor((total_k_tiles + 1,), T.int32),
+            ExcData: T.Tensor((num_exc,), T.uint32),
             SFBase: T.Tensor((num_experts, N), T.uint8),
             Order: T.Tensor((tiles * block_M,), T.int32),
             TileExpert: T.Tensor((tiles,), T.int32),
@@ -3102,9 +3470,9 @@ def moe_w2_l2_ticket_band(
                 SFA,
                 B,
                 None,
-                SFB,
-                SFB8,
-                Narrow,
+                SFB1,
+                ExcPtr,
+                ExcData,
                 SFBase,
                 Order,
                 TileExpert,
@@ -3124,6 +3492,2805 @@ def moe_w2_l2_ticket_band(
             )
 
     return w2_l2_ticket_band
+
+
+_W2_FUSED_COMBINE_HEADER = r"""
+#include <cuda_bf16.h>
+#include <stdint.h>
+
+__device__ __forceinline__ uint32_t tl_atomic_add_acq_rel_u32(uint32_t* p, uint32_t v) {
+  uint32_t old;
+  asm volatile("atom.acq_rel.gpu.global.add.u32 %0, [%1], %2;" : "=r"(old) : "l"(p), "r"(v) : "memory");
+  return old;
+}
+
+template <int TOPK>
+__device__ __forceinline__ void tl_w2_write_dead_rows(
+    const int* __restrict__ route_pos,
+    const void* __restrict__ shared_bf16,
+    void* __restrict__ out_bf16,
+    void* __restrict__ scratch_smem,
+    int M,
+    int bx,
+    int hidden,
+    int has_shared) {
+  const int tx = (int)threadIdx.x;
+  const int col = bx * 128 + tx;
+  const uint16_t* sh = reinterpret_cast<const uint16_t*>(shared_bf16);
+  uint16_t* out = reinterpret_cast<uint16_t*>(out_bf16);
+  // Reuse C_smem (>= 4096 bytes) for dead token indices: sm_buf[0] = count, sm_buf[1..128] = toks.
+  int* sm_buf = reinterpret_cast<int*>(scratch_smem);
+  for (int base = 0; base < M; base += 128) {
+    __syncthreads();
+    if (tx == 0) sm_buf[0] = 0;
+    __syncthreads();
+    const int tok = base + tx;
+    if (tok < M) {
+      int any_live = 0;
+      #pragma unroll
+      for (int k = 0; k < TOPK; ++k) {
+        if (route_pos[(size_t)tok * TOPK + k] >= 0) any_live = 1;
+      }
+      if (!any_live) {
+        const int idx = atomicAdd(&sm_buf[0], 1);
+        sm_buf[1 + idx] = tok;
+      }
+    }
+    __syncthreads();
+    const int n_dead = sm_buf[0];
+    for (int i = 0; i < n_dead; ++i) {
+      const int dtok = sm_buf[1 + i];
+      if (has_shared) {
+        const uint16_t sbits = sh[(size_t)dtok * hidden + col];
+        const float sf = __fadd_rn(
+            0.0f, __bfloat162float(*reinterpret_cast<const __nv_bfloat16*>(&sbits)));
+        const __nv_bfloat16 ob = __float2bfloat16_rn(sf);
+        out[(size_t)dtok * hidden + col] = *reinterpret_cast<const uint16_t*>(&ob);
+      } else {
+        out[(size_t)dtok * hidden + col] = 0u;
+      }
+    }
+  }
+}
+
+template <int TOPK, int BLOCK_M>
+__device__ __forceinline__ void tl_w2_fused_combine_epilogue(
+    const void* __restrict__ c_smem_bf16,
+    const int* __restrict__ sm_tok,
+    const int* __restrict__ sm_slot,
+    const int* __restrict__ route_pos,
+    void* __restrict__ scratch_bf16,
+    uint32_t* __restrict__ done_cnt,
+    const void* __restrict__ shared_bf16,
+    void* __restrict__ out_bf16,
+    int bx,
+    int n_slabs,
+    int hidden,
+    int has_shared) {
+  const int tx = (int)threadIdx.x;
+  const uint16_t* c_sm = reinterpret_cast<const uint16_t*>(c_smem_bf16);
+  uint16_t* scr = reinterpret_cast<uint16_t*>(scratch_bf16);
+  const uint16_t* sh = reinterpret_cast<const uint16_t*>(shared_bf16);
+  uint16_t* out = reinterpret_cast<uint16_t*>(out_bf16);
+  const int col = bx * 128 + tx;
+
+  __shared__ int sm_last_mask[BLOCK_M];
+
+  int n_valid = 0;
+  #pragma unroll
+  for (int r = 0; r < BLOCK_M; ++r) {
+    if (sm_tok[r] < 0) break;
+    ++n_valid;
+  }
+  if (n_valid == 0) return;
+
+  uint64_t pol_el;
+  asm volatile("createpolicy.fractional.L2::evict_last.b64 %0, 1.0;" : "=l"(pol_el));
+  for (int r = 0; r < n_valid; ++r) {
+    const int tok = sm_tok[r];
+    const int slot = sm_slot[r];
+    const uint16_t val = c_sm[r * 128 + tx];
+    uint16_t* dst = scr + ((size_t)tok * TOPK + slot) * hidden + col;
+    asm volatile("st.global.cg.L2::cache_hint.u16 [%0], %1, %2;" :: "l"(dst), "h"(val), "l"(pol_el) : "memory");
+  }
+
+  asm volatile("fence.acq_rel.gpu;" ::: "memory");
+  __syncthreads();
+
+  if (tx < n_valid) {
+    const int tok = sm_tok[tx];
+    int live_cnt = 0;
+    int mask = 0;
+    #pragma unroll
+    for (int k = 0; k < TOPK; ++k) {
+      if (route_pos[(size_t)tok * TOPK + k] >= 0) {
+        ++live_cnt;
+        mask |= (1 << k);
+      }
+    }
+    uint32_t* ctr = done_cnt + (size_t)tok * n_slabs + bx;
+    const uint32_t old = tl_atomic_add_acq_rel_u32(ctr, 1u);
+    if (old == (uint32_t)(live_cnt - 1)) {
+      *ctr = 0u;
+      sm_last_mask[tx] = mask;
+    } else {
+      sm_last_mask[tx] = 0;
+    }
+  }
+  __syncthreads();
+
+  uint64_t pol_ef;
+  asm volatile("createpolicy.fractional.L2::evict_first.b64 %0, 1.0;" : "=l"(pol_ef));
+  for (int r = 0; r < n_valid; ++r) {
+    const int mask = sm_last_mask[r];
+    if (mask == 0) continue;
+    const int tok = sm_tok[r];
+    const int my_slot = sm_slot[r];
+    float acc = 0.0f;
+    #pragma unroll
+    for (int k = 0; k < TOPK; ++k) {
+      if ((mask & (1 << k)) == 0) continue;
+      uint16_t bits;
+      if (k == my_slot) {
+        bits = c_sm[r * 128 + tx];
+      } else {
+        const uint16_t* src = scr + ((size_t)tok * TOPK + k) * hidden + col;
+        asm volatile("ld.global.cg.L2::cache_hint.u16 %0, [%1], %2;" : "=h"(bits) : "l"(src), "l"(pol_ef));
+      }
+      const float vf = __bfloat162float(*reinterpret_cast<const __nv_bfloat16*>(&bits));
+      acc = __fadd_rn(acc, vf);
+    }
+    if (has_shared) {
+      const uint16_t sbits = sh[(size_t)tok * hidden + col];
+      const float sf = __bfloat162float(*reinterpret_cast<const __nv_bfloat16*>(&sbits));
+      acc = __fadd_rn(acc, sf);
+    }
+    const __nv_bfloat16 ob = __float2bfloat16_rn(acc);
+    out[(size_t)tok * hidden + col] = *reinterpret_cast<const uint16_t*>(&ob);
+  }
+}
+"""
+
+_MEGA_DECODE_HELPER_HEADER = r"""
+__device__ __forceinline__ uint32_t tl_m_ld_acq_u32(const uint32_t* p) {
+  uint32_t v;
+  asm volatile("ld.acquire.gpu.global.u32 %0, [%1];" : "=r"(v) : "l"(p));
+  return v;
+}
+
+__device__ __forceinline__ void tl_m_st_rel_u32(uint32_t* p, uint32_t v) {
+  asm volatile("st.release.gpu.global.u32 [%0], %1;" :: "l"(p), "r"(v) : "memory");
+}
+
+__device__ __forceinline__ uint32_t tl_m_ld_cg_u32(const uint32_t* p) {
+  uint32_t v;
+  asm volatile("ld.global.cg.u32 %0, [%1];" : "=r"(v) : "l"(p));
+  return v;
+}
+
+__device__ __forceinline__ int tl_m_wait_ready(const uint32_t* ready_q, int pos) {
+  uint32_t v = tl_m_ld_acq_u32(ready_q + pos);
+  int spins = 0;
+  while (v == 0u) {
+    if (++spins > 4) __nanosleep(32u);
+    v = tl_m_ld_acq_u32(ready_q + pos);
+  }
+  return (int)(v - 1u);
+}
+
+template <int BLOCK_M, int ROW_STEP, bool HAS_LIMIT>
+__device__ __forceinline__ void tl_m_swiglu_cg_and_signal(
+    const bfloat16_t* __restrict__ C_shared,
+    const int* __restrict__ rows_shared,
+    const float* __restrict__ Weights,
+    fp8_e4_t* __restrict__ C,
+    unsigned char* __restrict__ C_sf,
+    uint32_t* __restrict__ exp_done,
+    uint32_t* __restrict__ ready_tail,
+    uint32_t* __restrict__ ready_q,
+    int t,
+    int bx,
+    int n_slabs_w13,
+    int inter,
+    int hsf_width,
+    float limit_f) {
+  const int tx = (int)threadIdx.x;
+  const int warp = tx >> 5;
+  const int lane = tx & 31;
+  const int w_off = warp >> 1;
+  const int g = warp & 1;
+  const int col64 = (g << 5) | lane;
+  const int64_t row_base = (int64_t)t * (int64_t)BLOCK_M;
+  const int64_t c_col = (int64_t)bx * 64 + col64;
+  const int64_t sf_col = (int64_t)bx * 2 + g;
+  uint64_t pol_el;
+  asm volatile("createpolicy.fractional.L2::evict_last.b64 %0, 1.0;" : "=l"(pol_el));
+  #pragma unroll
+  for (int row_iter = 0; row_iter < BLOCK_M / ROW_STEP; ++row_iter) {
+    const int ep_i = row_iter * ROW_STEP + w_off;
+    if (rows_shared[ep_i] < 0) break;
+    const int64_t out_row = row_base + ep_i;
+    float val_l = (float)C_shared[ep_i * 128 + col64];
+    float val_r = (float)C_shared[ep_i * 128 + 64 + col64];
+    if constexpr (HAS_LIMIT) {
+      if (val_l > limit_f) val_l = limit_f;
+      if (val_r > limit_f) val_r = limit_f;
+      if (val_r < -limit_f) val_r = -limit_f;
+    }
+    const float act = (val_l / (1.0f + expf(-val_l))) * val_r * Weights[out_row];
+    const bfloat16_t x_bf16 = (bfloat16_t)act;
+    const float val = (float)x_bf16;
+    const float sf = fmaxf(fabsf(val), 0x1.a36e2eb1c432dp-14f) * 0x1.24924ap-9f;
+    const unsigned int bits = __float_as_uint(sf);
+    const unsigned int biased_exp = __reduce_max_sync(0xffffffffu, ((bits - 1u) >> 23) + 1u);
+    if (lane == 0) {
+      unsigned char* sfp = C_sf + out_row * (int64_t)hsf_width + sf_col;
+      unsigned short be16 = (unsigned short)biased_exp;
+      asm volatile("st.global.cg.L2::cache_hint.u8 [%0], %1, %2;" :: "l"(sfp), "h"(be16), "l"(pol_el) : "memory");
+      if (c_col + 32 == inter) {
+        for (int pad_s = sf_col + 1; pad_s < hsf_width; ++pad_s) {
+          unsigned char* pp = C_sf + out_row * (int64_t)hsf_width + pad_s;
+          unsigned short z16 = 0;
+          asm volatile("st.global.cg.L2::cache_hint.u8 [%0], %1, %2;" :: "l"(pp), "h"(z16), "l"(pol_el) : "memory");
+        }
+      }
+    }
+    const float sf_inv = __uint_as_float((254u - biased_exp) << 23);
+    fp8_e4_t fq = (fp8_e4_t)(val * sf_inv);
+    unsigned short fq16 = (unsigned short)(*reinterpret_cast<unsigned char*>(&fq));
+    unsigned char* cp = reinterpret_cast<unsigned char*>(C) + out_row * (int64_t)inter + c_col;
+    asm volatile("st.global.cg.L2::cache_hint.u8 [%0], %1, %2;" :: "l"(cp), "h"(fq16), "l"(pol_el) : "memory");
+  }
+  asm volatile("fence.acq_rel.gpu;" ::: "memory");
+  __syncthreads();
+  if (tx == 0) {
+    uint32_t old = tl_atomic_add_acq_rel_u32(exp_done + t, 1u);
+    if (old == (uint32_t)(n_slabs_w13 - 1)) {
+      uint32_t q_idx = tl_atomic_add_acq_rel_u32(ready_tail, 1u);
+      tl_m_st_rel_u32(ready_q + q_idx, (uint32_t)(t + 1));
+    }
+  }
+}
+
+__device__ __forceinline__ void tl_m_cleanup_if_last(
+    uint32_t* ctrl,
+    uint32_t* exp_done,
+    uint32_t* ready_q,
+    int num_tiles,
+    int grid_size) {
+  __syncthreads();
+  __shared__ int is_last;
+  const int tx = (int)threadIdx.x;
+  if (tx == 0) {
+    uint32_t old = tl_atomic_add_acq_rel_u32(ctrl + 3, 1u);
+    is_last = (old == (uint32_t)(grid_size - 1)) ? 1 : 0;
+  }
+  __syncthreads();
+  if (is_last) {
+    if (tx < 4) ctrl[tx] = 0u;
+    for (int i = tx; i < num_tiles; i += 128) {
+      exp_done[i] = 0u;
+      ready_q[i] = 0u;
+    }
+  }
+}
+"""
+
+_ROCE_MOE_1BIT_HELPER_HEADER = r"""
+__device__ __forceinline__ uint32_t tl_roce_doorbell_weighted(
+    int* stage_counter,
+    uint32_t target,
+    uint32_t weight,
+    roce_byte* ctrl,
+    uint32_t nbytes,
+    uint32_t seq,
+    int* rung) {
+  if (weight == 0u) return 0u;
+  roce_fence_acq_rel_sys();
+  uint32_t prior = tl_atomic_add_acq_rel_u32(
+      reinterpret_cast<uint32_t*>(stage_counter), weight);
+  if (prior + weight != target) return 0u;
+  *reinterpret_cast<volatile uint32_t*>(stage_counter) = 0u;
+  return roce_doorbell_anygrid(stage_counter, 1u, ctrl, nbytes, seq, rung);
+}
+
+__device__ __forceinline__ void tl_m_cleanup_and_roce_doorbell(
+    uint32_t* ctrl,
+    uint32_t* exp_done,
+    uint32_t* ready_q,
+    int num_tiles,
+    int grid_size,
+    int* stage_counter,
+    roce_byte* roce_ctrl,
+    uint32_t nbytes,
+    uint32_t seq,
+    int* rung) {
+  __syncthreads();
+  __shared__ int is_last;
+  const int tx = (int)threadIdx.x;
+  if (tx == 0) {
+    roce_fence_acq_rel_sys();
+    uint32_t old = tl_atomic_add_acq_rel_u32(ctrl + 3, 1u);
+    is_last = (old == (uint32_t)(grid_size - 1)) ? 1 : 0;
+    if (is_last) {
+      roce_doorbell_anygrid(stage_counter, 1u, roce_ctrl, nbytes, seq, rung);
+    }
+  }
+  __syncthreads();
+  if (is_last) {
+    if (tx < 4) ctrl[tx] = 0u;
+    for (int i = tx; i < num_tiles; i += 128) {
+      exp_done[i] = 0u;
+      ready_q[i] = 0u;
+    }
+  }
+}
+"""
+
+_COMBINED_2K_W13_1BIT_HEADER = (
+    _ONEBIT_SCALE_DECODE_HEADER + "\n" + _FUSED_SWIGLU_EPILOGUE_HEADER
+)
+_COMBINED_2K_W2_1BIT_HEADER = (
+    _ONEBIT_SCALE_DECODE_HEADER + "\n" + _W2_FUSED_COMBINE_HEADER
+)
+_COMBINED_MEGA_1BIT_HEADER = (
+    _ONEBIT_SCALE_DECODE_HEADER
+    + "\n"
+    + _W2_FUSED_COMBINE_HEADER
+    + "\n"
+    + _MEGA_DECODE_HELPER_HEADER
+)
+
+
+@tilelang.jit(
+    pass_configs={
+        tilelang.PassConfigKey.TL_DISABLE_WARP_SPECIALIZED: True,
+        tilelang.PassConfigKey.TL_DISABLE_THREAD_STORAGE_SYNC: True,
+        tilelang.PassConfigKey.TL_DISABLE_SAFE_MEMORY_ACCESS: True,
+    },
+)
+def w13_fused_swiglu_1bit(
+    N: int,
+    K: int,
+    topk: int = 6,
+    block_M: int = 16,
+    block_N: int = 128,
+    num_stages: int = 3,
+    threads: int = 128,
+    swiglu_limit: float | None = 10.0,
+):
+    """Decode W13 + fused SwiGLU MXFP8 epilogue (early PDL) with lossless 1-bit + CSR scale codes."""
+    block_K = FP4_TMA_K
+    slab_N = 128
+    assert block_N == 128 and threads == 128 and K % block_K == 0 and N % slab_N == 0
+    k_blocks = K // block_K
+    assert k_blocks >= 1
+    n_slabs = N // slab_N
+    inter = N // 2
+    hsf_width = 4 * scale_words(inter)
+    sf_words = scale_words(K)
+    stages = num_stages
+    row_segments = block_K // 16
+    a_segments = block_M * row_segments
+    a_copies = tilelang.cdiv(a_segments, threads)
+    sfa_copies = tilelang.cdiv(block_M, threads)
+    sfb_copies = 4
+    ep_copies = tilelang.cdiv(k_blocks + 1, threads)
+    has_limit = "true" if swiglu_limit is not None else "false"
+    row_step = threads // 64
+
+    tokens, tiles, num_experts, num_exc = T.dynamic(
+        "tokens, tiles, num_experts, num_exc"
+    )
+    b_shape = (num_experts * n_slabs * k_blocks, slab_N, block_K)
+    total_k_tiles = num_experts * n_slabs * k_blocks
+
+    @T.macro
+    def load_stage(
+        A,
+        SFA,
+        B,
+        SFB1,
+        ExcData,
+        A_shared,
+        B_shared,
+        SFA_shared,
+        SFC1,
+        sm_exc_ptr,
+        exc_reg,
+        loaded,
+        a_row,
+        sfa_row,
+        expert,
+        bx,
+        cta_tile_base,
+        tx,
+        ko,
+        s,
+    ):
+        tile = (expert * n_slabs + bx) * k_blocks + ko
+        T.tma_copy(
+            B[tile : tile + 1, 0:slab_N, 0:block_K],
+            B_shared[s : s + 1, :, :],
+            barrier=loaded[s],
+            eviction_policy="evict_first",
+        )
+        if tx < 32:
+            T.barrier_arrive(loaded[s])
+            st = sm_exc_ptr[ko]
+            en = sm_exc_ptr[ko + 1]
+            if st + tx < en:
+                exc_reg[s] = ExcData[st + tx]
+        if tx < 4:
+            T.ptx_cp_async(
+                T.access_ptr(SFC1[s, tx * 16], "w", 16),
+                T.access_ptr(SFB1[cta_tile_base + ko, tx * 16], "r", 16),
+                16,
+            )
+        for c in T.unroll(a_copies):
+            e = c * threads + tx
+            if e < a_segments:
+                T.ptx_cp_async(
+                    T.access_ptr(
+                        A_shared[s, e // row_segments, (e % row_segments) * 16],
+                        "w",
+                        16,
+                    ),
+                    T.access_ptr(
+                        A[T.max(a_row[c], 0), ko * block_K + (e % row_segments) * 16],
+                        "r",
+                        16,
+                    ),
+                    16,
+                    a_row[c] >= 0,
+                )
+        for c in T.unroll(sfa_copies):
+            i = c * threads + tx
+            if i < block_M:
+                T.ptx_cp_async(
+                    T.access_ptr(SFA_shared[s, i, 0], "w", 1),
+                    T.access_ptr(SFA[T.max(sfa_row[c], 0), ko], "r", 1),
+                    1,
+                    sfa_row[c] >= 0,
+                )
+        T.ptx_commit_group()
+
+    @T.prim_func
+    def moe_w13_fused_swiglu_1bit(
+        A: T.Tensor((tokens, K), T.float8_e4m3fn),
+        SFA: T.Tensor((tokens, sf_words), T.uint32),
+        B: T.Tensor(b_shape, T.float4_e2m1fn),
+        SFB1: T.Tensor((total_k_tiles, slab_N // 2), T.uint8),
+        ExcPtr: T.Tensor((total_k_tiles + 1,), T.int32),
+        ExcData: T.Tensor((num_exc,), T.uint32),
+        SFBase: T.Tensor((num_experts, N), T.uint8),
+        Order: T.Tensor((tiles * block_M,), T.int32),
+        TileExpert: T.Tensor((tiles,), T.int32),
+        Weights: T.Tensor((tiles * block_M,), T.float32),
+        C: T.Tensor((tiles * block_M, inter), T.float8_e4m3fn),
+        C_sf: T.Tensor((tiles * block_M, hsf_width), T.uint8),
+    ):
+        with T.Kernel(n_slabs, tiles, threads=threads) as (bx, t):
+            T.import_source(_COMBINED_2K_W13_1BIT_HEADER)
+            pdl.chain()
+            A_shared = T.alloc_shared((stages, block_M, block_K), T.float8_e4m3fn)
+            B_shared = T.alloc_shared(
+                (stages, block_N, block_K), T.float4_e2m1_unpacked
+            )
+            C_shared = T.alloc_shared((block_M, slab_N), T.bfloat16)
+            SFA_shared = T.alloc_shared((stages, block_M, 1), T.uint32)
+            SFB_shared = T.alloc_shared((stages, block_N, 1), T.uint32)
+            SFC1 = T.alloc_shared((stages, block_N // 2), T.uint8)
+            sm_exc_ptr = T.alloc_shared((k_blocks + 1,), T.int32)
+            rows_shared = T.alloc_shared((block_M,), T.int32)
+            base_words = T.alloc_local((sfb_copies,), T.uint32)
+            exc_reg = T.alloc_local((stages,), T.uint32)
+            a_row = T.alloc_local((a_copies,), T.int32)
+            sfa_row = T.alloc_local((sfa_copies,), T.int32)
+            C_local = T.alloc_fragment((block_M, block_N), T.float32)
+            tx = T.get_thread_binding()
+
+            expert = TileExpert[t]
+            if expert < 0:
+                T.thread_return()
+            if tx < block_M:
+                route = Order[t * block_M + tx]
+                rows_shared[tx] = T.if_then_else(route >= 0, route // topk, -1)
+            if tx < 32:
+                for c in T.unroll(sfb_copies):
+                    j = c * 32 + tx
+                    base_words[c] = T.cast(
+                        SFBase[expert, bx * block_N + j], T.uint32
+                    ) * T.uint32(0x01010101)
+            cta_tile_base = (expert * n_slabs + bx) * k_blocks
+            for c in T.unroll(ep_copies):
+                idx = c * threads + tx
+                if idx <= k_blocks:
+                    sm_exc_ptr[idx] = ExcPtr[cta_tile_base + idx]
+
+            with T.sblock("gemm"):
+                loaded = T.alloc_barrier([32] * stages)
+                T.clear(C_local)
+                for p in T.unroll(stages):
+                    exc_reg[p] = T.uint32(0)
+                for c in T.unroll(a_copies):
+                    a_row[c] = rows_shared[
+                        T.min((c * threads + tx) // row_segments, block_M - 1)
+                    ]
+                for c in T.unroll(sfa_copies):
+                    sfa_row[c] = rows_shared[T.min(c * threads + tx, block_M - 1)]
+                for p in T.unroll(stages - 1):
+                    if p < k_blocks:
+                        load_stage(
+                            A,
+                            SFA,
+                            B,
+                            SFB1,
+                            ExcData,
+                            A_shared,
+                            B_shared,
+                            SFA_shared,
+                            SFC1,
+                            sm_exc_ptr,
+                            exc_reg,
+                            loaded,
+                            a_row,
+                            sfa_row,
+                            expert,
+                            bx,
+                            cta_tile_base,
+                            tx,
+                            p,
+                            p,
+                        )
+
+                period = 2 * stages
+                full_groups = max(0, (k_blocks - (stages - 1)) // period)
+                rem = k_blocks - full_groups * period
+                if full_groups > 0:
+                    for ko_outer in T.serial(full_groups):
+                        for ko_inner in T.unroll(period):
+                            ko = ko_outer * period + ko_inner
+                            s = ko_inner % stages
+                            phase = ko_inner // stages
+                            nxt_s = (ko_inner + stages - 1) % stages
+                            nxt = ko + stages - 1
+                            T.sync_threads()
+                            load_stage(
+                                A,
+                                SFA,
+                                B,
+                                SFB1,
+                                ExcData,
+                                A_shared,
+                                B_shared,
+                                SFA_shared,
+                                SFC1,
+                                sm_exc_ptr,
+                                exc_reg,
+                                loaded,
+                                a_row,
+                                sfa_row,
+                                expert,
+                                bx,
+                                cta_tile_base,
+                                tx,
+                                nxt,
+                                nxt_s,
+                            )
+                            T.barrier_wait(loaded[s], phase)
+                            T.ptx_wait_group(stages - 1)
+                            if tx < 32:
+                                T.sync_warp()
+                                T.call_extern(
+                                    "handle",
+                                    "tl_decode_1bit_warp0",
+                                    T.address_of(SFC1[s, 0]),
+                                    T.address_of(SFB_shared[s, 0, 0]),
+                                    base_words[0],
+                                    base_words[1],
+                                    base_words[2],
+                                    base_words[3],
+                                    sm_exc_ptr[ko],
+                                    sm_exc_ptr[ko + 1],
+                                    exc_reg[s],
+                                    T.address_of(ExcData[0]),
+                                    tx,
+                                )
+                            T.sync_threads()
+                            T.mma_gemm_blockscaled(
+                                A_shared[s, :, :],
+                                B_shared[s, :, :],
+                                C_local,
+                                SFA_shared[s, :, :],
+                                SFB_shared[s, :, :],
+                                transpose_B=True,
+                                k_start=0,
+                                sf_a_granularity_k=SF_BLOCK,
+                                sf_b_granularity_k=SF_BLOCK,
+                            )
+                for ko_inner in T.unroll(rem):
+                    ko = full_groups * period + ko_inner
+                    s = ko % stages
+                    phase = (ko // stages) % 2
+                    nxt_s = (ko + stages - 1) % stages
+                    nxt = ko + stages - 1
+                    T.sync_threads()
+                    if nxt < k_blocks:
+                        load_stage(
+                            A,
+                            SFA,
+                            B,
+                            SFB1,
+                            ExcData,
+                            A_shared,
+                            B_shared,
+                            SFA_shared,
+                            SFC1,
+                            sm_exc_ptr,
+                            exc_reg,
+                            loaded,
+                            a_row,
+                            sfa_row,
+                            expert,
+                            bx,
+                            cta_tile_base,
+                            tx,
+                            nxt,
+                            nxt_s,
+                        )
+                    T.barrier_wait(loaded[s], phase)
+                    if nxt < k_blocks:
+                        T.ptx_wait_group(stages - 1)
+                    else:
+                        T.ptx_wait_group(k_blocks - 1 - ko)
+                    if tx < 32:
+                        T.sync_warp()
+                        T.call_extern(
+                            "handle",
+                            "tl_decode_1bit_warp0",
+                            T.address_of(SFC1[s, 0]),
+                            T.address_of(SFB_shared[s, 0, 0]),
+                            base_words[0],
+                            base_words[1],
+                            base_words[2],
+                            base_words[3],
+                            sm_exc_ptr[ko],
+                            sm_exc_ptr[ko + 1],
+                            exc_reg[s],
+                            T.address_of(ExcData[0]),
+                            tx,
+                        )
+                    T.sync_threads()
+                    T.mma_gemm_blockscaled(
+                        A_shared[s, :, :],
+                        B_shared[s, :, :],
+                        C_local,
+                        SFA_shared[s, :, :],
+                        SFB_shared[s, :, :],
+                        transpose_B=True,
+                        k_start=0,
+                        sf_a_granularity_k=SF_BLOCK,
+                        sf_b_granularity_k=SF_BLOCK,
+                    )
+
+                limit_arg = T.float32(swiglu_limit if swiglu_limit is not None else 0.0)
+                T.sync_threads()
+                for i, j in T.Parallel(block_M, block_N):
+                    if rows_shared[i] >= 0:
+                        C_shared[i, j] = T.cast(C_local[i, j], T.bfloat16)
+                T.sync_threads()
+                T.call_extern(
+                    "handle",
+                    f"__tl_fused_swiglu_epilogue<{block_M}, {row_step}, {has_limit}>",
+                    T.address_of(C_shared[0, 0]),
+                    T.address_of(rows_shared[0]),
+                    T.address_of(Weights[0]),
+                    T.address_of(C[0, 0]),
+                    T.address_of(C_sf[0, 0]),
+                    t,
+                    bx,
+                    inter,
+                    hsf_width,
+                    limit_arg,
+                )
+
+    return moe_w13_fused_swiglu_1bit
+
+
+def _w2_fused_combine_1bit_impl(
+    N: int,
+    K: int,
+    topk: int = 6,
+    block_M: int = 16,
+    block_N: int = 128,
+    num_stages: int = 2,
+    threads: int = 128,
+    direct_roce_spec=None,
+):
+    """Shared implementation for ``w2_fused_combine_1bit`` and ``w2_fused_combine_1bit_roce``."""
+    block_K = FP4_TMA_K
+    slab_N = 128
+    assert block_N == 128 and threads == 128 and N % slab_N == 0
+    tail = K % block_K
+    k_full = K // block_K
+    assert tail in (0, 64) and k_full >= 1
+    k_blocks = k_full + (tail > 0)
+    n_slabs = N // slab_N
+    sf_words = scale_words(K)
+    stages = num_stages
+    row_segments = block_K // 16
+    a_segments = block_M * row_segments
+    a_copies = tilelang.cdiv(a_segments, threads)
+    sfa_copies = tilelang.cdiv(block_M, threads)
+    tail_groups = tail // 16
+    bt_copies = tilelang.cdiv(block_N * tail_groups, threads) if tail > 0 else 0
+    sfb_copies = 4
+    ep_copies = tilelang.cdiv(k_blocks + 1, threads)
+    use_roce = direct_roce_spec is not None
+    if use_roce:
+        from .roce_direct import (
+            render_direct_source,
+            roce_read_seq,
+            roce_send_slot_offset,
+        )
+
+        header = (
+            _COMBINED_2K_W2_1BIT_HEADER
+            + "\n"
+            + render_direct_source(direct_roce_spec)
+            + "\n"
+            + _ROCE_MOE_1BIT_HELPER_HEADER
+        )
+    else:
+        header = _COMBINED_2K_W2_1BIT_HEADER
+
+    M, tiles, num_experts, num_exc = T.dynamic("M, tiles, num_experts, num_exc")
+    n_counters = T.dynamic("n_counters") if use_roce else None
+    b_shape = (num_experts * n_slabs * k_full, slab_N, block_K)
+    bt_shape = (num_experts * n_slabs, slab_N, tail // 2)
+    total_k_tiles = num_experts * n_slabs * k_blocks
+
+    @T.macro
+    def body(
+        A,
+        SFA,
+        B,
+        BT,
+        SFB1,
+        ExcPtr,
+        ExcData,
+        SFBase,
+        Order,
+        TileExpert,
+        RoutePos,
+        Scratch,
+        DoneCnt,
+        Shared,
+        Out,
+        has_shared,
+        counters,
+        region_base,
+        send_off,
+        ctrl_off,
+        slot_bytes,
+        stage_index,
+        rung_index,
+    ):
+        with T.Kernel(n_slabs, tiles, threads=threads) as (bx, t):
+            T.import_source(header)
+            A_shared = T.alloc_shared((stages, block_M, block_K), T.float8_e4m3fn)
+            B_shared = T.alloc_shared(
+                (stages, block_N, block_K), T.float4_e2m1_unpacked
+            )
+            SFA_shared = T.alloc_shared((stages, block_M, 1), T.uint32)
+            SFB_shared = T.alloc_shared((stages, block_N, 1), T.uint32)
+            SFC1 = T.alloc_shared((stages, block_N // 2), T.uint8)
+            sm_exc_ptr = T.alloc_shared((k_blocks + 1,), T.int32)
+            C_smem = T.alloc_shared((block_M, block_N), T.bfloat16)
+            rows_shared = T.alloc_shared((block_M,), T.int32)
+            sm_tok = T.alloc_shared((block_M,), T.int32)
+            sm_slot = T.alloc_shared((block_M,), T.int32)
+            base_words = T.alloc_local((sfb_copies,), T.uint32)
+            exc_reg = T.alloc_local((stages,), T.uint32)
+            a_row = T.alloc_local((a_copies,), T.int32)
+            sfa_row = T.alloc_local((sfa_copies,), T.int32)
+            C_local = T.alloc_fragment((block_M, block_N), T.float32)
+            tx = T.get_thread_binding()
+
+            expert = TileExpert[t]
+            if (expert < 0) & (t > 0):
+                T.thread_return()
+            cta_tile_base = (T.max(expert, 0) * n_slabs + bx) * k_blocks
+            if expert >= 0:
+                if tx < block_M:
+                    route_reg = Order[t * block_M + tx]
+                    rows_shared[tx] = T.if_then_else(
+                        route_reg >= 0, t * block_M + tx, -1
+                    )
+                    sm_tok[tx] = T.if_then_else(route_reg >= 0, route_reg // topk, -1)
+                    sm_slot[tx] = T.if_then_else(route_reg >= 0, route_reg % topk, 0)
+                if tx < 32:
+                    for c in T.unroll(sfb_copies):
+                        j = c * 32 + tx
+                        base_words[c] = T.cast(
+                            SFBase[expert, bx * block_N + j], T.uint32
+                        ) * T.uint32(0x01010101)
+                for c in T.unroll(ep_copies):
+                    idx = c * threads + tx
+                    if idx <= k_blocks:
+                        sm_exc_ptr[idx] = ExcPtr[cta_tile_base + idx]
+
+            with T.sblock("gemm"):
+                loaded = T.alloc_barrier([32] * stages)
+                T.clear(C_local)
+                for p in T.unroll(stages):
+                    exc_reg[p] = T.uint32(0)
+                # Preload stage 0 TMA weights + 1-bit scales before PDL wait.
+                if expert >= 0:
+                    tile0 = (expert * n_slabs + bx) * k_full
+                    T.tma_copy(
+                        B[tile0 : tile0 + 1, 0:slab_N, 0:block_K],
+                        B_shared[0:1, :, :],
+                        barrier=loaded[0],
+                        eviction_policy="evict_first",
+                    )
+                    if tx < 32:
+                        T.barrier_arrive(loaded[0])
+                        st0 = sm_exc_ptr[0]
+                        en0 = sm_exc_ptr[1]
+                        if st0 + tx < en0:
+                            exc_reg[0] = ExcData[st0 + tx]
+                    if tx < 4:
+                        T.ptx_cp_async(
+                            T.access_ptr(SFC1[0, tx * 16], "w", 16),
+                            T.access_ptr(SFB1[cta_tile_base, tx * 16], "r", 16),
+                            16,
+                        )
+                if use_roce:
+                    pdl.wait()
+                else:
+                    pdl.chain()
+                if expert < 0:
+                    if use_roce:
+                        seq_d = roce_read_seq(counters)
+                        send_slot_d = roce_send_slot_offset(
+                            send_off, slot_bytes, seq_d
+                        )
+                        n_dead_d = T.call_extern(
+                            "int32",
+                            f"tl_w2_write_dead_rows<{topk}>",
+                            T.address_of(RoutePos[0, 0]),
+                            T.address_of(Shared[0, 0]),
+                            T.call_extern(
+                                "roce_ptr",
+                                region_base + send_slot_d,
+                                dtype="handle",
+                            ),
+                            T.address_of(C_smem[0, 0]),
+                            M,
+                            bx,
+                            N,
+                            has_shared,
+                        )
+                        if n_dead_d > 0:
+                            T.sync_threads()
+                            if tx == 0:
+                                T.call_extern(
+                                    "uint32",
+                                    "tl_roce_doorbell_weighted",
+                                    T.address_of(counters[stage_index]),
+                                    T.cast(M * n_slabs, T.uint32),
+                                    T.cast(n_dead_d, T.uint32),
+                                    T.call_extern(
+                                        "roce_ptr",
+                                        region_base + T.cast(ctrl_off, T.int64),
+                                        dtype="handle",
+                                    ),
+                                    T.cast(M * N * 2, T.uint32),
+                                    seq_d,
+                                    T.address_of(counters[rung_index]),
+                                )
+                        pdl.trigger()
+                    else:
+                        T.call_extern(
+                            "handle",
+                            f"tl_w2_write_dead_rows<{topk}>",
+                            T.address_of(RoutePos[0, 0]),
+                            T.address_of(Shared[0, 0]),
+                            T.address_of(Out[0, 0]),
+                            T.address_of(C_smem[0, 0]),
+                            M,
+                            bx,
+                            N,
+                            has_shared,
+                        )
+                    T.thread_return()
+                for c in T.unroll(a_copies):
+                    a_row[c] = rows_shared[
+                        T.min((c * threads + tx) // row_segments, block_M - 1)
+                    ]
+                for c in T.unroll(sfa_copies):
+                    sfa_row[c] = rows_shared[T.min(c * threads + tx, block_M - 1)]
+                for c in T.unroll(a_copies):
+                    e = c * threads + tx
+                    if e < a_segments:
+                        T.ptx_cp_async(
+                            T.access_ptr(
+                                A_shared[0, e // row_segments, (e % row_segments) * 16],
+                                "w",
+                                16,
+                            ),
+                            T.access_ptr(
+                                A[T.max(a_row[c], 0), (e % row_segments) * 16],
+                                "r",
+                                16,
+                            ),
+                            16,
+                            a_row[c] >= 0,
+                        )
+                for c in T.unroll(sfa_copies):
+                    i = c * threads + tx
+                    if i < block_M:
+                        T.ptx_cp_async(
+                            T.access_ptr(SFA_shared[0, i, 0], "w", 1),
+                            T.access_ptr(SFA[T.max(sfa_row[c], 0), 0], "r", 1),
+                            1,
+                            sfa_row[c] >= 0,
+                        )
+                T.ptx_commit_group()
+
+                for ko in T.unroll(k_blocks):
+                    s = ko % stages
+                    phase = (ko // stages) % 2
+                    nxt = ko + 1
+                    nxt_s = nxt % stages
+                    T.sync_threads()
+                    if nxt < k_blocks:
+                        if nxt < k_full:
+                            tilen = (expert * n_slabs + bx) * k_full + nxt
+                            T.tma_copy(
+                                B[tilen : tilen + 1, 0:slab_N, 0:block_K],
+                                B_shared[nxt_s : nxt_s + 1, :, :],
+                                barrier=loaded[nxt_s],
+                                eviction_policy="evict_first",
+                            )
+                            if tx < 32:
+                                T.barrier_arrive(loaded[nxt_s])
+                        elif BT is not None:
+                            for c in T.unroll(bt_copies):
+                                e = c * threads + tx
+                                if e < block_N * tail_groups:
+                                    n = e // tail_groups
+                                    g = e % tail_groups
+                                    T.ptx_cp_async(
+                                        T.access_ptr(
+                                            B_shared[nxt_s, n, g * 16], "w", 8
+                                        ),
+                                        T.access_ptr(
+                                            BT[expert * n_slabs + bx, n, g * 8],
+                                            "r",
+                                            8,
+                                        ),
+                                        8,
+                                    )
+                        if tx < 4:
+                            T.ptx_cp_async(
+                                T.access_ptr(SFC1[nxt_s, tx * 16], "w", 16),
+                                T.access_ptr(
+                                    SFB1[cta_tile_base + nxt, tx * 16], "r", 16
+                                ),
+                                16,
+                            )
+                        if tx < 32:
+                            stn = sm_exc_ptr[nxt]
+                            enn = sm_exc_ptr[nxt + 1]
+                            if stn + tx < enn:
+                                exc_reg[nxt_s] = ExcData[stn + tx]
+                        cols = row_segments if nxt < k_full else tail_groups
+                        for c in T.unroll(a_copies):
+                            e = c * threads + tx
+                            if e < a_segments and (e % row_segments) < cols:
+                                T.ptx_cp_async(
+                                    T.access_ptr(
+                                        A_shared[
+                                            nxt_s,
+                                            e // row_segments,
+                                            (e % row_segments) * 16,
+                                        ],
+                                        "w",
+                                        16,
+                                    ),
+                                    T.access_ptr(
+                                        A[
+                                            T.max(a_row[c], 0),
+                                            nxt * block_K + (e % row_segments) * 16,
+                                        ],
+                                        "r",
+                                        16,
+                                    ),
+                                    16,
+                                    a_row[c] >= 0,
+                                )
+                        for c in T.unroll(sfa_copies):
+                            i = c * threads + tx
+                            if i < block_M:
+                                T.ptx_cp_async(
+                                    T.access_ptr(SFA_shared[nxt_s, i, 0], "w", 1),
+                                    T.access_ptr(
+                                        SFA[T.max(sfa_row[c], 0), nxt], "r", 1
+                                    ),
+                                    1,
+                                    sfa_row[c] >= 0,
+                                )
+                        T.ptx_commit_group()
+                    if ko < k_full:
+                        T.barrier_wait(loaded[s], phase)
+                    if nxt < k_blocks:
+                        T.ptx_wait_group(1)
+                    else:
+                        T.ptx_wait_group(0)
+                    if tx < 32:
+                        T.sync_warp()
+                        T.call_extern(
+                            "handle",
+                            "tl_decode_1bit_warp0",
+                            T.address_of(SFC1[s, 0]),
+                            T.address_of(SFB_shared[s, 0, 0]),
+                            base_words[0],
+                            base_words[1],
+                            base_words[2],
+                            base_words[3],
+                            sm_exc_ptr[ko],
+                            sm_exc_ptr[ko + 1],
+                            exc_reg[s],
+                            T.address_of(ExcData[0]),
+                            tx,
+                        )
+                    T.sync_threads()
+                    if ko < k_full:
+                        T.mma_gemm_blockscaled(
+                            A_shared[s, :, :],
+                            B_shared[s, :, :],
+                            C_local,
+                            SFA_shared[s, :, :],
+                            SFB_shared[s, :, :],
+                            transpose_B=True,
+                            k_start=0,
+                            sf_a_granularity_k=SF_BLOCK,
+                            sf_b_granularity_k=SF_BLOCK,
+                        )
+                    elif tail > 0:
+                        T.mma_gemm_blockscaled(
+                            A_shared[s, :, 0:tail],
+                            B_shared[s, :, 0:tail],
+                            C_local,
+                            SFA_shared[s, :, :],
+                            SFB_shared[s, :, :],
+                            transpose_B=True,
+                            k_start=0,
+                            sf_a_granularity_k=SF_BLOCK,
+                            sf_b_granularity_k=SF_BLOCK,
+                        )
+
+                T.sync_threads()
+                for i, j in T.Parallel(block_M, block_N):
+                    if rows_shared[i] >= 0:
+                        C_smem[i, j] = T.cast(C_local[i, j], T.bfloat16)
+                T.sync_threads()
+                if use_roce:
+                    seq = roce_read_seq(counters)
+                    send_slot_off = roce_send_slot_offset(send_off, slot_bytes, seq)
+                    w_tot = T.alloc_var(T.int32)
+                    w_tot = T.call_extern(
+                        "int32",
+                        f"tl_w2_fused_combine_epilogue<{topk}, {block_M}>",
+                        T.address_of(C_smem[0, 0]),
+                        T.address_of(sm_tok[0]),
+                        T.address_of(sm_slot[0]),
+                        T.address_of(RoutePos[0, 0]),
+                        T.address_of(Scratch[0, 0, 0]),
+                        T.address_of(DoneCnt[0, 0]),
+                        T.address_of(Shared[0, 0]),
+                        T.call_extern(
+                            "roce_ptr",
+                            region_base + send_slot_off,
+                            dtype="handle",
+                        ),
+                        bx,
+                        n_slabs,
+                        N,
+                        has_shared,
+                    )
+                    if t == 0:
+                        w_tot = w_tot + T.call_extern(
+                            "int32",
+                            f"tl_w2_write_dead_rows<{topk}>",
+                            T.address_of(RoutePos[0, 0]),
+                            T.address_of(Shared[0, 0]),
+                            T.call_extern(
+                                "roce_ptr",
+                                region_base + send_slot_off,
+                                dtype="handle",
+                            ),
+                            T.address_of(C_smem[0, 0]),
+                            M,
+                            bx,
+                            N,
+                            has_shared,
+                        )
+                    if w_tot > 0:
+                        T.sync_threads()
+                        if tx == 0:
+                            T.call_extern(
+                                "uint32",
+                                "tl_roce_doorbell_weighted",
+                                T.address_of(counters[stage_index]),
+                                T.cast(M * n_slabs, T.uint32),
+                                T.cast(w_tot, T.uint32),
+                                T.call_extern(
+                                    "roce_ptr",
+                                    region_base + T.cast(ctrl_off, T.int64),
+                                    dtype="handle",
+                                ),
+                                T.cast(M * N * 2, T.uint32),
+                                seq,
+                                T.address_of(counters[rung_index]),
+                            )
+                    pdl.trigger()
+                else:
+                    T.call_extern(
+                        "handle",
+                        f"tl_w2_fused_combine_epilogue<{topk}, {block_M}>",
+                        T.address_of(C_smem[0, 0]),
+                        T.address_of(sm_tok[0]),
+                        T.address_of(sm_slot[0]),
+                        T.address_of(RoutePos[0, 0]),
+                        T.address_of(Scratch[0, 0, 0]),
+                        T.address_of(DoneCnt[0, 0]),
+                        T.address_of(Shared[0, 0]),
+                        T.address_of(Out[0, 0]),
+                        bx,
+                        n_slabs,
+                        N,
+                        has_shared,
+                    )
+                    if t == 0:
+                        T.call_extern(
+                            "handle",
+                            f"tl_w2_write_dead_rows<{topk}>",
+                            T.address_of(RoutePos[0, 0]),
+                            T.address_of(Shared[0, 0]),
+                            T.address_of(Out[0, 0]),
+                            T.address_of(C_smem[0, 0]),
+                            M,
+                            bx,
+                            N,
+                            has_shared,
+                        )
+
+    if use_roce:
+        if tail > 0:
+
+            @T.prim_func
+            def moe_w2_fused_combine_1bit_roce(
+                A: T.Tensor((tiles * block_M, K), T.float8_e4m3fn),
+                SFA: T.Tensor((tiles * block_M, sf_words), T.uint32),
+                B: T.Tensor(b_shape, T.float4_e2m1fn),
+                BT: T.Tensor(bt_shape, T.uint8),
+                SFB1: T.Tensor((total_k_tiles, slab_N // 2), T.uint8),
+                ExcPtr: T.Tensor((total_k_tiles + 1,), T.int32),
+                ExcData: T.Tensor((num_exc,), T.uint32),
+                SFBase: T.Tensor((num_experts, N), T.uint8),
+                Order: T.Tensor((tiles * block_M,), T.int32),
+                TileExpert: T.Tensor((tiles,), T.int32),
+                RoutePos: T.Tensor((M, topk), T.int32),
+                Scratch: T.Tensor((M, topk, N), T.bfloat16),
+                DoneCnt: T.Tensor((M, n_slabs), T.uint32),
+                Shared: T.Tensor((M, N), T.bfloat16),
+                has_shared: T.int32,
+                counters: T.Tensor((n_counters,), T.int32),
+                region_base: T.int64,
+                send_off: T.int32,
+                ctrl_off: T.int32,
+                slot_bytes: T.int32,
+                stage_index: T.int32,
+                rung_index: T.int32,
+            ):
+                body(
+                    A,
+                    SFA,
+                    B,
+                    BT,
+                    SFB1,
+                    ExcPtr,
+                    ExcData,
+                    SFBase,
+                    Order,
+                    TileExpert,
+                    RoutePos,
+                    Scratch,
+                    DoneCnt,
+                    Shared,
+                    None,
+                    has_shared,
+                    counters,
+                    region_base,
+                    send_off,
+                    ctrl_off,
+                    slot_bytes,
+                    stage_index,
+                    rung_index,
+                )
+
+        else:
+
+            @T.prim_func
+            def moe_w2_fused_combine_1bit_roce(
+                A: T.Tensor((tiles * block_M, K), T.float8_e4m3fn),
+                SFA: T.Tensor((tiles * block_M, sf_words), T.uint32),
+                B: T.Tensor(b_shape, T.float4_e2m1fn),
+                SFB1: T.Tensor((total_k_tiles, slab_N // 2), T.uint8),
+                ExcPtr: T.Tensor((total_k_tiles + 1,), T.int32),
+                ExcData: T.Tensor((num_exc,), T.uint32),
+                SFBase: T.Tensor((num_experts, N), T.uint8),
+                Order: T.Tensor((tiles * block_M,), T.int32),
+                TileExpert: T.Tensor((tiles,), T.int32),
+                RoutePos: T.Tensor((M, topk), T.int32),
+                Scratch: T.Tensor((M, topk, N), T.bfloat16),
+                DoneCnt: T.Tensor((M, n_slabs), T.uint32),
+                Shared: T.Tensor((M, N), T.bfloat16),
+                has_shared: T.int32,
+                counters: T.Tensor((n_counters,), T.int32),
+                region_base: T.int64,
+                send_off: T.int32,
+                ctrl_off: T.int32,
+                slot_bytes: T.int32,
+                stage_index: T.int32,
+                rung_index: T.int32,
+            ):
+                body(
+                    A,
+                    SFA,
+                    B,
+                    None,
+                    SFB1,
+                    ExcPtr,
+                    ExcData,
+                    SFBase,
+                    Order,
+                    TileExpert,
+                    RoutePos,
+                    Scratch,
+                    DoneCnt,
+                    Shared,
+                    None,
+                    has_shared,
+                    counters,
+                    region_base,
+                    send_off,
+                    ctrl_off,
+                    slot_bytes,
+                    stage_index,
+                    rung_index,
+                )
+
+        return moe_w2_fused_combine_1bit_roce
+
+    if tail > 0:
+
+        @T.prim_func
+        def moe_w2_fused_combine_1bit(
+            A: T.Tensor((tiles * block_M, K), T.float8_e4m3fn),
+            SFA: T.Tensor((tiles * block_M, sf_words), T.uint32),
+            B: T.Tensor(b_shape, T.float4_e2m1fn),
+            BT: T.Tensor(bt_shape, T.uint8),
+            SFB1: T.Tensor((total_k_tiles, slab_N // 2), T.uint8),
+            ExcPtr: T.Tensor((total_k_tiles + 1,), T.int32),
+            ExcData: T.Tensor((num_exc,), T.uint32),
+            SFBase: T.Tensor((num_experts, N), T.uint8),
+            Order: T.Tensor((tiles * block_M,), T.int32),
+            TileExpert: T.Tensor((tiles,), T.int32),
+            RoutePos: T.Tensor((M, topk), T.int32),
+            Scratch: T.Tensor((M, topk, N), T.bfloat16),
+            DoneCnt: T.Tensor((M, n_slabs), T.uint32),
+            Shared: T.Tensor((M, N), T.bfloat16),
+            Out: T.Tensor((M, N), T.bfloat16),
+            has_shared: T.int32,
+        ):
+            body(
+                A,
+                SFA,
+                B,
+                BT,
+                SFB1,
+                ExcPtr,
+                ExcData,
+                SFBase,
+                Order,
+                TileExpert,
+                RoutePos,
+                Scratch,
+                DoneCnt,
+                Shared,
+                Out,
+                has_shared,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+            )
+
+    else:
+
+        @T.prim_func
+        def moe_w2_fused_combine_1bit(
+            A: T.Tensor((tiles * block_M, K), T.float8_e4m3fn),
+            SFA: T.Tensor((tiles * block_M, sf_words), T.uint32),
+            B: T.Tensor(b_shape, T.float4_e2m1fn),
+            SFB1: T.Tensor((total_k_tiles, slab_N // 2), T.uint8),
+            ExcPtr: T.Tensor((total_k_tiles + 1,), T.int32),
+            ExcData: T.Tensor((num_exc,), T.uint32),
+            SFBase: T.Tensor((num_experts, N), T.uint8),
+            Order: T.Tensor((tiles * block_M,), T.int32),
+            TileExpert: T.Tensor((tiles,), T.int32),
+            RoutePos: T.Tensor((M, topk), T.int32),
+            Scratch: T.Tensor((M, topk, N), T.bfloat16),
+            DoneCnt: T.Tensor((M, n_slabs), T.uint32),
+            Shared: T.Tensor((M, N), T.bfloat16),
+            Out: T.Tensor((M, N), T.bfloat16),
+            has_shared: T.int32,
+        ):
+            body(
+                A,
+                SFA,
+                B,
+                None,
+                SFB1,
+                ExcPtr,
+                ExcData,
+                SFBase,
+                Order,
+                TileExpert,
+                RoutePos,
+                Scratch,
+                DoneCnt,
+                Shared,
+                Out,
+                has_shared,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+            )
+
+    return moe_w2_fused_combine_1bit
+
+
+@tilelang.jit(
+    pass_configs={
+        tilelang.PassConfigKey.TL_DISABLE_WARP_SPECIALIZED: True,
+        tilelang.PassConfigKey.TL_DISABLE_THREAD_STORAGE_SYNC: True,
+        tilelang.PassConfigKey.TL_DISABLE_SAFE_MEMORY_ACCESS: True,
+    },
+)
+def w2_fused_combine_1bit(
+    N: int,
+    K: int,
+    topk: int = 6,
+    block_M: int = 16,
+    block_N: int = 128,
+    num_stages: int = 2,
+    threads: int = 128,
+):
+    """Decode W2 + deterministic 0-ULP fused combine + lossless 1-bit & CSR scale codes (2 CTAs/SM)."""
+    return _w2_fused_combine_1bit_impl(
+        N, K, topk, block_M, block_N, num_stages, threads, direct_roce_spec=None
+    )
+
+
+@tilelang.jit(
+    pass_configs={
+        tilelang.PassConfigKey.TL_DISABLE_WARP_SPECIALIZED: True,
+        tilelang.PassConfigKey.TL_DISABLE_THREAD_STORAGE_SYNC: True,
+        tilelang.PassConfigKey.TL_DISABLE_SAFE_MEMORY_ACCESS: True,
+    },
+)
+def w2_fused_combine_1bit_roce(
+    N: int,
+    K: int,
+    direct_roce_spec,
+    topk: int = 6,
+    block_M: int = 16,
+    block_N: int = 128,
+    num_stages: int = 2,
+    threads: int = 128,
+):
+    """Decode W2 + deterministic 0-ULP fused combine writing directly to SparkNet's send[seq & 1] slot + doorbell."""
+    return _w2_fused_combine_1bit_impl(
+        N,
+        K,
+        topk,
+        block_M,
+        block_N,
+        num_stages,
+        threads,
+        direct_roce_spec=direct_roce_spec,
+    )
+
+
+def _mega_decode_moe_1bit_impl(
+    H: int = 5120,
+    I: int = 576,
+    topk: int = 6,
+    num_sms: int = 48,
+    w2_slabs_per_task: int = 2,
+    swiglu_limit: float | None = 10.0,
+    direct_roce_spec=None,
+):
+    """Shared implementation for ``mega_decode_moe_1bit`` and ``mega_decode_moe_1bit_roce``."""
+    block_M = 16
+    block_N = 128
+    block_K = FP4_TMA_K
+    slab_N = 128
+    threads = 128
+    stages = 3
+    assert H % block_K == 0 and (2 * I) % slab_N == 0
+    n_slabs_13 = (2 * I) // slab_N
+    n_slabs_2 = H // slab_N
+    assert n_slabs_2 % w2_slabs_per_task == 0
+    w2_tasks_per_exp = n_slabs_2 // w2_slabs_per_task
+    k_blocks_13 = H // block_K
+    k_full_2 = I // block_K
+    tail_2 = I % block_K
+    assert k_blocks_13 >= 2 and k_full_2 >= 2 and tail_2 in (0, 64)
+    k_blocks_2 = k_full_2 + (tail_2 > 0)
+    sf_words_13 = scale_words(H)
+    sf_words_2 = scale_words(I)
+    hsf_width = 4 * sf_words_2
+    row_segments = block_K // 16
+    tail_groups = tail_2 // 16
+    bt_copies = tilelang.cdiv(block_N * tail_groups, threads) if tail_2 > 0 else 0
+    sfb_copies = 4
+    w13_ep_len = k_blocks_13 + 1
+    w2_ep_len = w2_slabs_per_task * k_blocks_2 + 1
+    exc_ptr_smem_len = max(w13_ep_len, w2_ep_len)
+    w13_ep_copies = tilelang.cdiv(w13_ep_len, threads)
+    w2_ep_copies = tilelang.cdiv(w2_ep_len, threads)
+    has_lim_str = "true" if swiglu_limit is not None else "false"
+    limit_val = float(swiglu_limit) if swiglu_limit is not None else 0.0
+    full_groups_13 = max(0, (k_blocks_13 - 2) // 6)
+    rem_13 = k_blocks_13 - full_groups_13 * 6
+    flip_13_0 = ((k_blocks_13 + 2) // 3) % 2
+    flip_13_1 = ((k_blocks_13 + 1) // 3) % 2
+    flip_13_2 = (k_blocks_13 // 3) % 2
+    flip_2_0 = ((k_full_2 + 2) // 3) % 2
+    flip_2_1 = ((k_full_2 + 1) // 3) % 2
+    flip_2_2 = (k_full_2 // 3) % 2
+    use_roce = direct_roce_spec is not None
+    if use_roce:
+        from .roce_direct import (
+            render_direct_source,
+            roce_read_seq,
+            roce_send_slot_offset,
+        )
+
+        header = (
+            _COMBINED_MEGA_1BIT_HEADER
+            + "\n"
+            + render_direct_source(direct_roce_spec)
+            + "\n"
+            + _ROCE_MOE_1BIT_HELPER_HEADER
+        )
+    else:
+        header = _COMBINED_MEGA_1BIT_HEADER
+
+    M, tiles, num_experts, num_exc_13, num_exc_2 = T.dynamic(
+        "M, tiles, num_experts, num_exc_13, num_exc_2"
+    )
+    n_counters = T.dynamic("n_counters") if use_roce else None
+    b13_shape = (num_experts * n_slabs_13 * k_blocks_13, slab_N, block_K)
+    b2_shape = (num_experts * n_slabs_2 * k_full_2, slab_N, block_K)
+    bt2_shape = (num_experts * n_slabs_2, slab_N, tail_2 // 2)
+    tot_kt_13 = num_experts * n_slabs_13 * k_blocks_13
+    tot_kt_2 = num_experts * n_slabs_2 * k_blocks_2
+
+    @T.macro
+    def body(
+        A,
+        SFA,
+        B13,
+        SFB13_1,
+        ExcPtr13,
+        ExcData13,
+        SFBase13,
+        B2,
+        BT2,
+        SFB2_1,
+        ExcPtr2,
+        ExcData2,
+        SFBase2,
+        Order,
+        TileExpert,
+        RoutePos,
+        Weights,
+        NumTiles,
+        HQ,
+        HQ_SF,
+        HQ_SF32,
+        Scratch,
+        DoneCnt,
+        Ctrl,
+        ExpDone,
+        ReadyQ,
+        Shared,
+        Out,
+        has_shared,
+        counters,
+        region_base,
+        send_off,
+        ctrl_off,
+        slot_bytes,
+        stage_index,
+        rung_index,
+    ):
+        with T.Kernel(num_sms, threads=threads) as (sm_id,):
+            T.import_source(header)
+            if use_roce:
+                pdl.wait()
+            else:
+                pdl.chain()
+            A_shared = T.alloc_shared((stages, block_M, block_K), T.float8_e4m3fn)
+            B_shared = T.alloc_shared(
+                (stages, block_N, block_K), T.float4_e2m1_unpacked
+            )
+            SFA_shared = T.alloc_shared((stages, block_M, 1), T.uint32)
+            SFA_w2 = T.alloc_shared((k_blocks_2, block_M, 1), T.uint32)
+            SFB_shared = T.alloc_shared((stages, block_N, 1), T.uint32)
+            SFC1 = T.alloc_shared((stages, block_N // 2), T.uint8)
+            sm_exc_ptr = T.alloc_shared((exc_ptr_smem_len,), T.int32)
+            C_smem = T.alloc_shared((block_M, block_N), T.bfloat16)
+            rows_shared = T.alloc_shared((block_M,), T.int32)
+            sm_tok = T.alloc_shared((block_M,), T.int32)
+            sm_slot = T.alloc_shared((block_M,), T.int32)
+            task_s = T.alloc_shared((1,), T.int32)
+            t_ready_s = T.alloc_shared((1,), T.int32)
+            if use_roce:
+                s_seq = T.alloc_shared((1,), T.uint32)
+            base_words = T.alloc_local((sfb_copies,), T.uint32)
+            exc_reg0 = T.alloc_var(T.uint32)
+            exc_reg1 = T.alloc_var(T.uint32)
+            exc_reg2 = T.alloc_var(T.uint32)
+            C_local = T.alloc_fragment((block_M, block_N), T.float32)
+            tx = T.get_thread_binding()
+
+            if use_roce:
+                if tx == 0:
+                    s_seq[0] = roce_read_seq(counters)
+                T.sync_threads()
+
+            num_tiles = NumTiles[0]
+            total_w13 = num_tiles * n_slabs_13
+            total_w2 = num_tiles * w2_tasks_per_exp
+
+            # Scalar mbarrier parity registers (0 local stack frame, 0 spills).
+            ph0 = T.alloc_var(T.int32)
+            ph1 = T.alloc_var(T.int32)
+            ph2 = T.alloc_var(T.int32)
+            ph0 = 0
+            ph1 = 0
+            ph2 = 0
+
+            with T.sblock("mega"):
+                loaded = T.alloc_barrier([32] * stages)
+                exc_reg0 = T.uint32(0)
+                exc_reg1 = T.uint32(0)
+                exc_reg2 = T.uint32(0)
+
+                # Phase 1: W13 + FusedSwiGLU -> lock-free ReadyQ
+                done1 = T.alloc_var(T.int32)
+                done1 = 0
+                while done1 == 0:
+                    T.sync_threads()
+                    if tx == 0:
+                        task_s[0] = T.cast(
+                            T.call_extern(
+                                "uint32",
+                                "tl_atomic_add_acq_rel_u32",
+                                T.address_of(Ctrl[0]),
+                                T.uint32(1),
+                            ),
+                            T.int32,
+                        )
+                    T.sync_threads()
+                    task = task_s[0]
+                    if task >= total_w13:
+                        done1 = 1
+                    else:
+                        t = task // n_slabs_13
+                        bx = task % n_slabs_13
+                        expert = TileExpert[t]
+                        if tx < block_M:
+                            route = Order[t * block_M + tx]
+                            rows_shared[tx] = T.if_then_else(
+                                route >= 0, route // topk, -1
+                            )
+                        if tx < 32:
+                            for c in T.unroll(sfb_copies):
+                                j = c * 32 + tx
+                                base_words[c] = T.cast(
+                                    SFBase13[expert, bx * block_N + j], T.uint32
+                                ) * T.uint32(0x01010101)
+                        cta_tb = (expert * n_slabs_13 + bx) * k_blocks_13
+                        for c in T.unroll(w13_ep_copies):
+                            idx = c * threads + tx
+                            if idx < w13_ep_len:
+                                sm_exc_ptr[idx] = ExcPtr13[cta_tb + idx]
+                        T.sync_threads()
+                        a_row = rows_shared[tx // row_segments]
+                        sfa_row = rows_shared[T.min(tx, block_M - 1)]
+                        T.clear(C_local)
+
+                        for p in T.unroll(2):
+                            tile_b = (expert * n_slabs_13 + bx) * k_blocks_13 + p
+                            T.tma_copy(
+                                B13[tile_b : tile_b + 1, 0:slab_N, 0:block_K],
+                                B_shared[p : p + 1, :, :],
+                                barrier=loaded[p],
+                                eviction_policy="evict_first",
+                            )
+                            if tx < 32:
+                                T.barrier_arrive(loaded[p])
+                                stp = sm_exc_ptr[p]
+                                enp = sm_exc_ptr[p + 1]
+                                if stp + tx < enp:
+                                    if p == 0:
+                                        exc_reg0 = ExcData13[stp + tx]
+                                    else:
+                                        exc_reg1 = ExcData13[stp + tx]
+                            if tx < 4:
+                                T.ptx_cp_async(
+                                    T.access_ptr(SFC1[p, tx * 16], "w", 16),
+                                    T.access_ptr(
+                                        SFB13_1[cta_tb + p, tx * 16], "r", 16
+                                    ),
+                                    16,
+                                )
+                            T.ptx_cp_async(
+                                T.access_ptr(
+                                    A_shared[
+                                        p,
+                                        tx // row_segments,
+                                        (tx % row_segments) * 16,
+                                    ],
+                                    "w",
+                                    16,
+                                ),
+                                T.access_ptr(
+                                    A[
+                                        T.max(a_row, 0),
+                                        p * block_K + (tx % row_segments) * 16,
+                                    ],
+                                    "r",
+                                    16,
+                                ),
+                                16,
+                                a_row >= 0,
+                            )
+                            if tx < block_M:
+                                T.ptx_cp_async(
+                                    T.access_ptr(SFA_shared[p, tx, 0], "w", 1),
+                                    T.access_ptr(SFA[T.max(sfa_row, 0), p], "r", 1),
+                                    1,
+                                    sfa_row >= 0,
+                                )
+                            T.ptx_commit_group()
+
+                        if full_groups_13 > 0:
+                            for ko_outer in T.serial(full_groups_13):
+                                for ko_inner in T.unroll(6):
+                                    ko = ko_outer * 6 + ko_inner
+                                    s = ko_inner % 3
+                                    nxt_s = (ko_inner + 2) % 3
+                                    nxt = ko + 2
+                                    flip = ko_inner // 3
+                                    T.sync_threads()
+                                    tile_b = (
+                                        expert * n_slabs_13 + bx
+                                    ) * k_blocks_13 + nxt
+                                    T.tma_copy(
+                                        B13[tile_b : tile_b + 1, 0:slab_N, 0:block_K],
+                                        B_shared[nxt_s : nxt_s + 1, :, :],
+                                        barrier=loaded[nxt_s],
+                                        eviction_policy="evict_first",
+                                    )
+                                    if tx < 32:
+                                        T.barrier_arrive(loaded[nxt_s])
+                                        stn = sm_exc_ptr[nxt]
+                                        enn = sm_exc_ptr[nxt + 1]
+                                        if stn + tx < enn:
+                                            if nxt_s == 0:
+                                                exc_reg0 = ExcData13[stn + tx]
+                                            elif nxt_s == 1:
+                                                exc_reg1 = ExcData13[stn + tx]
+                                            else:
+                                                exc_reg2 = ExcData13[stn + tx]
+                                    if tx < 4:
+                                        T.ptx_cp_async(
+                                            T.access_ptr(SFC1[nxt_s, tx * 16], "w", 16),
+                                            T.access_ptr(
+                                                SFB13_1[cta_tb + nxt, tx * 16], "r", 16
+                                            ),
+                                            16,
+                                        )
+                                    T.ptx_cp_async(
+                                        T.access_ptr(
+                                            A_shared[
+                                                nxt_s,
+                                                tx // row_segments,
+                                                (tx % row_segments) * 16,
+                                            ],
+                                            "w",
+                                            16,
+                                        ),
+                                        T.access_ptr(
+                                            A[
+                                                T.max(a_row, 0),
+                                                nxt * block_K
+                                                + (tx % row_segments) * 16,
+                                            ],
+                                            "r",
+                                            16,
+                                        ),
+                                        16,
+                                        a_row >= 0,
+                                    )
+                                    if tx < block_M:
+                                        T.ptx_cp_async(
+                                            T.access_ptr(
+                                                SFA_shared[nxt_s, tx, 0], "w", 1
+                                            ),
+                                            T.access_ptr(
+                                                SFA[T.max(sfa_row, 0), nxt], "r", 1
+                                            ),
+                                            1,
+                                            sfa_row >= 0,
+                                        )
+                                    T.ptx_commit_group()
+                                    if s == 0:
+                                        T.barrier_wait(loaded[0], ph0 ^ flip)
+                                    elif s == 1:
+                                        T.barrier_wait(loaded[1], ph1 ^ flip)
+                                    else:
+                                        T.barrier_wait(loaded[2], ph2 ^ flip)
+                                    T.ptx_wait_group(2)
+                                    if tx < 32:
+                                        T.sync_warp()
+                                        er = (
+                                            exc_reg0
+                                            if s == 0
+                                            else (exc_reg1 if s == 1 else exc_reg2)
+                                        )
+                                        T.call_extern(
+                                            "handle",
+                                            "tl_decode_1bit_warp0",
+                                            T.address_of(SFC1[s, 0]),
+                                            T.address_of(SFB_shared[s, 0, 0]),
+                                            base_words[0],
+                                            base_words[1],
+                                            base_words[2],
+                                            base_words[3],
+                                            sm_exc_ptr[ko],
+                                            sm_exc_ptr[ko + 1],
+                                            er,
+                                            T.address_of(ExcData13[0]),
+                                            tx,
+                                        )
+                                    T.sync_threads()
+                                    T.mma_gemm_blockscaled(
+                                        A_shared[s, :, :],
+                                        B_shared[s, :, :],
+                                        C_local,
+                                        SFA_shared[s, :, :],
+                                        SFB_shared[s, :, :],
+                                        transpose_B=True,
+                                        k_start=0,
+                                        sf_a_granularity_k=SF_BLOCK,
+                                        sf_b_granularity_k=SF_BLOCK,
+                                    )
+
+                        for ko_inner in T.unroll(rem_13):
+                            ko = full_groups_13 * 6 + ko_inner
+                            s = ko_inner % 3
+                            nxt_s = (ko_inner + 2) % 3
+                            nxt = ko + 2
+                            flip = (ko_inner // 3) % 2
+                            T.sync_threads()
+                            if nxt < k_blocks_13:
+                                tile_b = (expert * n_slabs_13 + bx) * k_blocks_13 + nxt
+                                T.tma_copy(
+                                    B13[tile_b : tile_b + 1, 0:slab_N, 0:block_K],
+                                    B_shared[nxt_s : nxt_s + 1, :, :],
+                                    barrier=loaded[nxt_s],
+                                    eviction_policy="evict_first",
+                                )
+                                if tx < 32:
+                                    T.barrier_arrive(loaded[nxt_s])
+                                    stn = sm_exc_ptr[nxt]
+                                    enn = sm_exc_ptr[nxt + 1]
+                                    if stn + tx < enn:
+                                        if nxt_s == 0:
+                                            exc_reg0 = ExcData13[stn + tx]
+                                        elif nxt_s == 1:
+                                            exc_reg1 = ExcData13[stn + tx]
+                                        else:
+                                            exc_reg2 = ExcData13[stn + tx]
+                                if tx < 4:
+                                    T.ptx_cp_async(
+                                        T.access_ptr(SFC1[nxt_s, tx * 16], "w", 16),
+                                        T.access_ptr(
+                                            SFB13_1[cta_tb + nxt, tx * 16], "r", 16
+                                        ),
+                                        16,
+                                    )
+                                T.ptx_cp_async(
+                                    T.access_ptr(
+                                        A_shared[
+                                            nxt_s,
+                                            tx // row_segments,
+                                            (tx % row_segments) * 16,
+                                        ],
+                                        "w",
+                                        16,
+                                    ),
+                                    T.access_ptr(
+                                        A[
+                                            T.max(a_row, 0),
+                                            nxt * block_K + (tx % row_segments) * 16,
+                                        ],
+                                        "r",
+                                        16,
+                                    ),
+                                    16,
+                                    a_row >= 0,
+                                )
+                                if tx < block_M:
+                                    T.ptx_cp_async(
+                                        T.access_ptr(SFA_shared[nxt_s, tx, 0], "w", 1),
+                                        T.access_ptr(
+                                            SFA[T.max(sfa_row, 0), nxt], "r", 1
+                                        ),
+                                        1,
+                                        sfa_row >= 0,
+                                    )
+                                T.ptx_commit_group()
+                            if s == 0:
+                                T.barrier_wait(loaded[0], ph0 ^ flip)
+                            elif s == 1:
+                                T.barrier_wait(loaded[1], ph1 ^ flip)
+                            else:
+                                T.barrier_wait(loaded[2], ph2 ^ flip)
+                            if nxt < k_blocks_13:
+                                T.ptx_wait_group(2)
+                            else:
+                                T.ptx_wait_group(k_blocks_13 - 1 - ko)
+                            if tx < 32:
+                                T.sync_warp()
+                                er = (
+                                    exc_reg0
+                                    if s == 0
+                                    else (exc_reg1 if s == 1 else exc_reg2)
+                                )
+                                T.call_extern(
+                                    "handle",
+                                    "tl_decode_1bit_warp0",
+                                    T.address_of(SFC1[s, 0]),
+                                    T.address_of(SFB_shared[s, 0, 0]),
+                                    base_words[0],
+                                    base_words[1],
+                                    base_words[2],
+                                    base_words[3],
+                                    sm_exc_ptr[ko],
+                                    sm_exc_ptr[ko + 1],
+                                    er,
+                                    T.address_of(ExcData13[0]),
+                                    tx,
+                                )
+                            T.sync_threads()
+                            T.mma_gemm_blockscaled(
+                                A_shared[s, :, :],
+                                B_shared[s, :, :],
+                                C_local,
+                                SFA_shared[s, :, :],
+                                SFB_shared[s, :, :],
+                                transpose_B=True,
+                                k_start=0,
+                                sf_a_granularity_k=SF_BLOCK,
+                                sf_b_granularity_k=SF_BLOCK,
+                            )
+
+                        if flip_13_0:
+                            ph0 = ph0 ^ 1
+                        if flip_13_1:
+                            ph1 = ph1 ^ 1
+                        if flip_13_2:
+                            ph2 = ph2 ^ 1
+
+                        T.sync_threads()
+                        for i, j in T.Parallel(block_M, block_N):
+                            if rows_shared[i] >= 0:
+                                C_smem[i, j] = T.cast(C_local[i, j], T.bfloat16)
+                        T.sync_threads()
+                        T.call_extern(
+                            "handle",
+                            f"tl_m_swiglu_cg_and_signal<{block_M}, 2, {has_lim_str}>",
+                            T.address_of(C_smem[0, 0]),
+                            T.address_of(rows_shared[0]),
+                            T.address_of(Weights[0]),
+                            T.address_of(HQ[0, 0]),
+                            T.address_of(HQ_SF[0, 0]),
+                            T.address_of(ExpDone[0]),
+                            T.address_of(Ctrl[2]),
+                            T.address_of(ReadyQ[0]),
+                            t,
+                            bx,
+                            n_slabs_13,
+                            I,
+                            hsf_width,
+                            T.float32(limit_val),
+                        )
+
+                # Phase 2: W2 + FusedCombine (multi-slab overlapped)
+                done2 = T.alloc_var(T.int32)
+                done2 = 0
+                while done2 == 0:
+                    T.sync_threads()
+                    if tx == 0:
+                        task_s[0] = T.cast(
+                            T.call_extern(
+                                "uint32",
+                                "tl_atomic_add_acq_rel_u32",
+                                T.address_of(Ctrl[1]),
+                                T.uint32(1),
+                            ),
+                            T.int32,
+                        )
+                    T.sync_threads()
+                    task2 = task_s[0]
+                    if task2 >= total_w2:
+                        done2 = 1
+                    else:
+                        ready_pos = task2 // w2_tasks_per_exp
+                        bx_base = (task2 % w2_tasks_per_exp) * w2_slabs_per_task
+                        if tx == 0:
+                            t_ready_s[0] = T.call_extern(
+                                "int32",
+                                "tl_m_wait_ready",
+                                T.address_of(ReadyQ[0]),
+                                ready_pos,
+                            )
+                        T.sync_threads()
+                        t = t_ready_s[0]
+                        expert = TileExpert[t]
+                        if tx < block_M:
+                            route_reg = Order[t * block_M + tx]
+                            rows_shared[tx] = T.if_then_else(
+                                route_reg >= 0, t * block_M + tx, -1
+                            )
+                            sm_tok[tx] = T.if_then_else(
+                                route_reg >= 0, route_reg // topk, -1
+                            )
+                            sm_slot[tx] = T.if_then_else(
+                                route_reg >= 0, route_reg % topk, 0
+                            )
+                            if route_reg >= 0:
+                                for kk in T.unroll(k_blocks_2):
+                                    SFA_w2[kk, tx, 0] = T.call_extern(
+                                        "uint32",
+                                        "tl_m_ld_cg_u32",
+                                        T.address_of(HQ_SF32[t * block_M + tx, kk]),
+                                    )
+                            else:
+                                for kk in T.unroll(k_blocks_2):
+                                    SFA_w2[kk, tx, 0] = T.uint32(0)
+                        cta_tb_base = (expert * n_slabs_2 + bx_base) * k_blocks_2
+                        for c in T.unroll(w2_ep_copies):
+                            idx = c * threads + tx
+                            if idx < w2_ep_len:
+                                sm_exc_ptr[idx] = ExcPtr2[cta_tb_base + idx]
+                        T.sync_threads()
+                        a_row = rows_shared[tx // row_segments]
+
+                        for p in T.unroll(2):
+                            tile_b = (expert * n_slabs_2 + bx_base) * k_full_2 + p
+                            T.tma_copy(
+                                B2[tile_b : tile_b + 1, 0:slab_N, 0:block_K],
+                                B_shared[p : p + 1, :, :],
+                                barrier=loaded[p],
+                                eviction_policy="evict_first",
+                            )
+                            if tx < 32:
+                                T.barrier_arrive(loaded[p])
+                                stp = sm_exc_ptr[p]
+                                enp = sm_exc_ptr[p + 1]
+                                if stp + tx < enp:
+                                    if p == 0:
+                                        exc_reg0 = ExcData2[stp + tx]
+                                    else:
+                                        exc_reg1 = ExcData2[stp + tx]
+                            if tx < 4:
+                                T.ptx_cp_async(
+                                    T.access_ptr(SFC1[p, tx * 16], "w", 16),
+                                    T.access_ptr(
+                                        SFB2_1[cta_tb_base + p, tx * 16], "r", 16
+                                    ),
+                                    16,
+                                )
+                            T.ptx_cp_async(
+                                T.access_ptr(
+                                    A_shared[
+                                        p,
+                                        tx // row_segments,
+                                        (tx % row_segments) * 16,
+                                    ],
+                                    "w",
+                                    16,
+                                ),
+                                T.access_ptr(
+                                    HQ[
+                                        T.max(a_row, 0),
+                                        p * block_K + (tx % row_segments) * 16,
+                                    ],
+                                    "r",
+                                    16,
+                                ),
+                                16,
+                                a_row >= 0,
+                            )
+                            T.ptx_commit_group()
+
+                        for sl in T.unroll(w2_slabs_per_task):
+                            bx = bx_base + sl
+                            cta_tb = cta_tb_base + sl * k_blocks_2
+                            ep_off = sl * k_blocks_2
+                            if tx < 32:
+                                for c in T.unroll(sfb_copies):
+                                    j = c * 32 + tx
+                                    base_words[c] = T.cast(
+                                        SFBase2[expert, bx * block_N + j], T.uint32
+                                    ) * T.uint32(0x01010101)
+                            T.clear(C_local)
+
+                            for ko in T.unroll(k_blocks_2):
+                                s = ko % 3
+                                nxt_s = (ko + 2) % 3
+                                nxt = ko + 2
+                                flip = (ko // 3) % 2
+                                T.sync_threads()
+                                if nxt < k_blocks_2:
+                                    if nxt < k_full_2:
+                                        tile_b = (
+                                            expert * n_slabs_2 + bx
+                                        ) * k_full_2 + nxt
+                                        T.tma_copy(
+                                            B2[
+                                                tile_b : tile_b + 1,
+                                                0:slab_N,
+                                                0:block_K,
+                                            ],
+                                            B_shared[nxt_s : nxt_s + 1, :, :],
+                                            barrier=loaded[nxt_s],
+                                            eviction_policy="evict_first",
+                                        )
+                                        if tx < 32:
+                                            T.barrier_arrive(loaded[nxt_s])
+                                    elif BT2 is not None:
+                                        for c in T.unroll(bt_copies):
+                                            e = c * threads + tx
+                                            if e < block_N * tail_groups:
+                                                n = e // tail_groups
+                                                g = e % tail_groups
+                                                T.ptx_cp_async(
+                                                    T.access_ptr(
+                                                        B_shared[nxt_s, n, g * 16],
+                                                        "w",
+                                                        8,
+                                                    ),
+                                                    T.access_ptr(
+                                                        BT2[
+                                                            expert * n_slabs_2 + bx,
+                                                            n,
+                                                            g * 8,
+                                                        ],
+                                                        "r",
+                                                        8,
+                                                    ),
+                                                    8,
+                                                )
+                                    if tx < 32:
+                                        stn = sm_exc_ptr[ep_off + nxt]
+                                        enn = sm_exc_ptr[ep_off + nxt + 1]
+                                        if stn + tx < enn:
+                                            if nxt_s == 0:
+                                                exc_reg0 = ExcData2[stn + tx]
+                                            elif nxt_s == 1:
+                                                exc_reg1 = ExcData2[stn + tx]
+                                            else:
+                                                exc_reg2 = ExcData2[stn + tx]
+                                    if tx < 4:
+                                        T.ptx_cp_async(
+                                            T.access_ptr(SFC1[nxt_s, tx * 16], "w", 16),
+                                            T.access_ptr(
+                                                SFB2_1[cta_tb + nxt, tx * 16], "r", 16
+                                            ),
+                                            16,
+                                        )
+                                    cols = row_segments if nxt < k_full_2 else tail_groups
+                                    if (tx % row_segments) < cols:
+                                        T.ptx_cp_async(
+                                            T.access_ptr(
+                                                A_shared[
+                                                    nxt_s,
+                                                    tx // row_segments,
+                                                    (tx % row_segments) * 16,
+                                                ],
+                                                "w",
+                                                16,
+                                            ),
+                                            T.access_ptr(
+                                                HQ[
+                                                    T.max(a_row, 0),
+                                                    nxt * block_K
+                                                    + (tx % row_segments) * 16,
+                                                ],
+                                                "r",
+                                                16,
+                                            ),
+                                            16,
+                                            a_row >= 0,
+                                        )
+                                    T.ptx_commit_group()
+                                if ko < k_full_2:
+                                    if s == 0:
+                                        T.barrier_wait(loaded[0], ph0 ^ flip)
+                                    elif s == 1:
+                                        T.barrier_wait(loaded[1], ph1 ^ flip)
+                                    else:
+                                        T.barrier_wait(loaded[2], ph2 ^ flip)
+                                if nxt < k_blocks_2:
+                                    T.ptx_wait_group(2)
+                                else:
+                                    T.ptx_wait_group(k_blocks_2 - 1 - ko)
+                                if tx < 32:
+                                    T.sync_warp()
+                                    er = (
+                                        exc_reg0
+                                        if s == 0
+                                        else (exc_reg1 if s == 1 else exc_reg2)
+                                    )
+                                    T.call_extern(
+                                        "handle",
+                                        "tl_decode_1bit_warp0",
+                                        T.address_of(SFC1[s, 0]),
+                                        T.address_of(SFB_shared[s, 0, 0]),
+                                        base_words[0],
+                                        base_words[1],
+                                        base_words[2],
+                                        base_words[3],
+                                        sm_exc_ptr[ep_off + ko],
+                                        sm_exc_ptr[ep_off + ko + 1],
+                                        er,
+                                        T.address_of(ExcData2[0]),
+                                        tx,
+                                    )
+                                T.sync_threads()
+                                if ko < k_full_2:
+                                    T.mma_gemm_blockscaled(
+                                        A_shared[s, :, :],
+                                        B_shared[s, :, :],
+                                        C_local,
+                                        SFA_w2[ko, :, :],
+                                        SFB_shared[s, :, :],
+                                        transpose_B=True,
+                                        k_start=0,
+                                        sf_a_granularity_k=SF_BLOCK,
+                                        sf_b_granularity_k=SF_BLOCK,
+                                    )
+                                elif tail_2 > 0:
+                                    T.mma_gemm_blockscaled(
+                                        A_shared[s, :, 0:tail_2],
+                                        B_shared[s, :, 0:tail_2],
+                                        C_local,
+                                        SFA_w2[ko, :, :],
+                                        SFB_shared[s, :, :],
+                                        transpose_B=True,
+                                        k_start=0,
+                                        sf_a_granularity_k=SF_BLOCK,
+                                        sf_b_granularity_k=SF_BLOCK,
+                                    )
+
+                            if flip_2_0:
+                                ph0 = ph0 ^ 1
+                            if flip_2_1:
+                                ph1 = ph1 ^ 1
+                            if flip_2_2:
+                                ph2 = ph2 ^ 1
+
+                            T.sync_threads()
+                            if sl + 1 < w2_slabs_per_task:
+                                bx_n = bx + 1
+                                cta_tb_n = cta_tb + k_blocks_2
+                                ep_off_n = ep_off + k_blocks_2
+                                for p in T.unroll(2):
+                                    tile_b = (expert * n_slabs_2 + bx_n) * k_full_2 + p
+                                    T.tma_copy(
+                                        B2[tile_b : tile_b + 1, 0:slab_N, 0:block_K],
+                                        B_shared[p : p + 1, :, :],
+                                        barrier=loaded[p],
+                                        eviction_policy="evict_first",
+                                    )
+                                    if tx < 32:
+                                        T.barrier_arrive(loaded[p])
+                                        stp = sm_exc_ptr[ep_off_n + p]
+                                        enp = sm_exc_ptr[ep_off_n + p + 1]
+                                        if stp + tx < enp:
+                                            if p == 0:
+                                                exc_reg0 = ExcData2[stp + tx]
+                                            else:
+                                                exc_reg1 = ExcData2[stp + tx]
+                                    if tx < 4:
+                                        T.ptx_cp_async(
+                                            T.access_ptr(SFC1[p, tx * 16], "w", 16),
+                                            T.access_ptr(
+                                                SFB2_1[cta_tb_n + p, tx * 16], "r", 16
+                                            ),
+                                            16,
+                                        )
+                                    T.ptx_cp_async(
+                                        T.access_ptr(
+                                            A_shared[
+                                                p,
+                                                tx // row_segments,
+                                                (tx % row_segments) * 16,
+                                            ],
+                                            "w",
+                                            16,
+                                        ),
+                                        T.access_ptr(
+                                            HQ[
+                                                T.max(a_row, 0),
+                                                p * block_K + (tx % row_segments) * 16,
+                                            ],
+                                            "r",
+                                            16,
+                                        ),
+                                        16,
+                                        a_row >= 0,
+                                    )
+                                    T.ptx_commit_group()
+
+                            for i, j in T.Parallel(block_M, block_N):
+                                if rows_shared[i] >= 0:
+                                    C_smem[i, j] = T.cast(C_local[i, j], T.bfloat16)
+                            T.sync_threads()
+                            if use_roce:
+                                send_slot_off = roce_send_slot_offset(
+                                    send_off, slot_bytes, s_seq[0]
+                                )
+                                T.call_extern(
+                                    "handle",
+                                    f"tl_w2_fused_combine_epilogue<{topk}, {block_M}>",
+                                    T.address_of(C_smem[0, 0]),
+                                    T.address_of(sm_tok[0]),
+                                    T.address_of(sm_slot[0]),
+                                    T.address_of(RoutePos[0, 0]),
+                                    T.address_of(Scratch[0, 0, 0]),
+                                    T.address_of(DoneCnt[0, 0]),
+                                    T.address_of(Shared[0, 0]),
+                                    T.call_extern(
+                                        "roce_ptr",
+                                        region_base + send_slot_off,
+                                        dtype="handle",
+                                    ),
+                                    bx,
+                                    n_slabs_2,
+                                    H,
+                                    has_shared,
+                                )
+                            else:
+                                T.call_extern(
+                                    "handle",
+                                    f"tl_w2_fused_combine_epilogue<{topk}, {block_M}>",
+                                    T.address_of(C_smem[0, 0]),
+                                    T.address_of(sm_tok[0]),
+                                    T.address_of(sm_slot[0]),
+                                    T.address_of(RoutePos[0, 0]),
+                                    T.address_of(Scratch[0, 0, 0]),
+                                    T.address_of(DoneCnt[0, 0]),
+                                    T.address_of(Shared[0, 0]),
+                                    T.address_of(Out[0, 0]),
+                                    bx,
+                                    n_slabs_2,
+                                    H,
+                                    has_shared,
+                                )
+
+                # Write any dead rows (all topk_ids == -1) across all H slabs.
+                for bx_step in T.serial(T.ceildiv(n_slabs_2, num_sms)):
+                    bx_d = bx_step * num_sms + sm_id
+                    if bx_d < n_slabs_2:
+                        if use_roce:
+                            send_slot_d = roce_send_slot_offset(
+                                send_off, slot_bytes, s_seq[0]
+                            )
+                            T.call_extern(
+                                "handle",
+                                f"tl_w2_write_dead_rows<{topk}>",
+                                T.address_of(RoutePos[0, 0]),
+                                T.address_of(Shared[0, 0]),
+                                T.call_extern(
+                                    "roce_ptr",
+                                    region_base + send_slot_d,
+                                    dtype="handle",
+                                ),
+                                T.address_of(C_smem[0, 0]),
+                                M,
+                                bx_d,
+                                H,
+                                has_shared,
+                            )
+                        else:
+                            T.call_extern(
+                                "handle",
+                                f"tl_w2_write_dead_rows<{topk}>",
+                                T.address_of(RoutePos[0, 0]),
+                                T.address_of(Shared[0, 0]),
+                                T.address_of(Out[0, 0]),
+                                T.address_of(C_smem[0, 0]),
+                                M,
+                                bx_d,
+                                H,
+                                has_shared,
+                            )
+
+                # Last exiting CTA fires RDMA doorbell immediately, then resets Ctrl, ExpDone, ReadyQ.
+                if use_roce:
+                    T.call_extern(
+                        "handle",
+                        "tl_m_cleanup_and_roce_doorbell",
+                        T.address_of(Ctrl[0]),
+                        T.address_of(ExpDone[0]),
+                        T.address_of(ReadyQ[0]),
+                        num_tiles,
+                        num_sms,
+                        T.address_of(counters[stage_index]),
+                        T.call_extern(
+                            "roce_ptr",
+                            region_base + T.cast(ctrl_off, T.int64),
+                            dtype="handle",
+                        ),
+                        T.cast(M * H * 2, T.uint32),
+                        s_seq[0],
+                        T.address_of(counters[rung_index]),
+                    )
+                    pdl.trigger()
+                else:
+                    T.call_extern(
+                        "handle",
+                        "tl_m_cleanup_if_last",
+                        T.address_of(Ctrl[0]),
+                        T.address_of(ExpDone[0]),
+                        T.address_of(ReadyQ[0]),
+                        num_tiles,
+                        num_sms,
+                    )
+
+    if use_roce:
+        if tail_2 > 0:
+
+            @T.prim_func
+            def moe_mega_decode_1bit_roce(
+                A: T.Tensor((M, H), T.float8_e4m3fn),
+                SFA: T.Tensor((M, sf_words_13), T.uint32),
+                B13: T.Tensor(b13_shape, T.float4_e2m1fn),
+                SFB13_1: T.Tensor((tot_kt_13, slab_N // 2), T.uint8),
+                ExcPtr13: T.Tensor((tot_kt_13 + 1,), T.int32),
+                ExcData13: T.Tensor((num_exc_13,), T.uint32),
+                SFBase13: T.Tensor((num_experts, 2 * I), T.uint8),
+                B2: T.Tensor(b2_shape, T.float4_e2m1fn),
+                BT2: T.Tensor(bt2_shape, T.uint8),
+                SFB2_1: T.Tensor((tot_kt_2, slab_N // 2), T.uint8),
+                ExcPtr2: T.Tensor((tot_kt_2 + 1,), T.int32),
+                ExcData2: T.Tensor((num_exc_2,), T.uint32),
+                SFBase2: T.Tensor((num_experts, H), T.uint8),
+                Order: T.Tensor((tiles * block_M,), T.int32),
+                TileExpert: T.Tensor((tiles,), T.int32),
+                RoutePos: T.Tensor((M, topk), T.int32),
+                Weights: T.Tensor((tiles * block_M,), T.float32),
+                NumTiles: T.Tensor((1,), T.int32),
+                HQ: T.Tensor((tiles * block_M, I), T.float8_e4m3fn),
+                HQ_SF: T.Tensor((tiles * block_M, hsf_width), T.uint8),
+                HQ_SF32: T.Tensor((tiles * block_M, sf_words_2), T.uint32),
+                Scratch: T.Tensor((M, topk, H), T.bfloat16),
+                DoneCnt: T.Tensor((M, n_slabs_2), T.uint32),
+                Ctrl: T.Tensor((4,), T.uint32),
+                ExpDone: T.Tensor((tiles,), T.uint32),
+                ReadyQ: T.Tensor((tiles,), T.uint32),
+                Shared: T.Tensor((M, H), T.bfloat16),
+                has_shared: T.int32,
+                counters: T.Tensor((n_counters,), T.int32),
+                region_base: T.int64,
+                send_off: T.int32,
+                ctrl_off: T.int32,
+                slot_bytes: T.int32,
+                stage_index: T.int32,
+                rung_index: T.int32,
+            ):
+                body(
+                    A,
+                    SFA,
+                    B13,
+                    SFB13_1,
+                    ExcPtr13,
+                    ExcData13,
+                    SFBase13,
+                    B2,
+                    BT2,
+                    SFB2_1,
+                    ExcPtr2,
+                    ExcData2,
+                    SFBase2,
+                    Order,
+                    TileExpert,
+                    RoutePos,
+                    Weights,
+                    NumTiles,
+                    HQ,
+                    HQ_SF,
+                    HQ_SF32,
+                    Scratch,
+                    DoneCnt,
+                    Ctrl,
+                    ExpDone,
+                    ReadyQ,
+                    Shared,
+                    None,
+                    has_shared,
+                    counters,
+                    region_base,
+                    send_off,
+                    ctrl_off,
+                    slot_bytes,
+                    stage_index,
+                    rung_index,
+                )
+
+        else:
+
+            @T.prim_func
+            def moe_mega_decode_1bit_roce(
+                A: T.Tensor((M, H), T.float8_e4m3fn),
+                SFA: T.Tensor((M, sf_words_13), T.uint32),
+                B13: T.Tensor(b13_shape, T.float4_e2m1fn),
+                SFB13_1: T.Tensor((tot_kt_13, slab_N // 2), T.uint8),
+                ExcPtr13: T.Tensor((tot_kt_13 + 1,), T.int32),
+                ExcData13: T.Tensor((num_exc_13,), T.uint32),
+                SFBase13: T.Tensor((num_experts, 2 * I), T.uint8),
+                B2: T.Tensor(b2_shape, T.float4_e2m1fn),
+                SFB2_1: T.Tensor((tot_kt_2, slab_N // 2), T.uint8),
+                ExcPtr2: T.Tensor((tot_kt_2 + 1,), T.int32),
+                ExcData2: T.Tensor((num_exc_2,), T.uint32),
+                SFBase2: T.Tensor((num_experts, H), T.uint8),
+                Order: T.Tensor((tiles * block_M,), T.int32),
+                TileExpert: T.Tensor((tiles,), T.int32),
+                RoutePos: T.Tensor((M, topk), T.int32),
+                Weights: T.Tensor((tiles * block_M,), T.float32),
+                NumTiles: T.Tensor((1,), T.int32),
+                HQ: T.Tensor((tiles * block_M, I), T.float8_e4m3fn),
+                HQ_SF: T.Tensor((tiles * block_M, hsf_width), T.uint8),
+                HQ_SF32: T.Tensor((tiles * block_M, sf_words_2), T.uint32),
+                Scratch: T.Tensor((M, topk, H), T.bfloat16),
+                DoneCnt: T.Tensor((M, n_slabs_2), T.uint32),
+                Ctrl: T.Tensor((4,), T.uint32),
+                ExpDone: T.Tensor((tiles,), T.uint32),
+                ReadyQ: T.Tensor((tiles,), T.uint32),
+                Shared: T.Tensor((M, H), T.bfloat16),
+                has_shared: T.int32,
+                counters: T.Tensor((n_counters,), T.int32),
+                region_base: T.int64,
+                send_off: T.int32,
+                ctrl_off: T.int32,
+                slot_bytes: T.int32,
+                stage_index: T.int32,
+                rung_index: T.int32,
+            ):
+                body(
+                    A,
+                    SFA,
+                    B13,
+                    SFB13_1,
+                    ExcPtr13,
+                    ExcData13,
+                    SFBase13,
+                    B2,
+                    None,
+                    SFB2_1,
+                    ExcPtr2,
+                    ExcData2,
+                    SFBase2,
+                    Order,
+                    TileExpert,
+                    RoutePos,
+                    Weights,
+                    NumTiles,
+                    HQ,
+                    HQ_SF,
+                    HQ_SF32,
+                    Scratch,
+                    DoneCnt,
+                    Ctrl,
+                    ExpDone,
+                    ReadyQ,
+                    Shared,
+                    None,
+                    has_shared,
+                    counters,
+                    region_base,
+                    send_off,
+                    ctrl_off,
+                    slot_bytes,
+                    stage_index,
+                    rung_index,
+                )
+
+        return moe_mega_decode_1bit_roce
+
+    if tail_2 > 0:
+
+        @T.prim_func
+        def moe_mega_decode_1bit(
+            A: T.Tensor((M, H), T.float8_e4m3fn),
+            SFA: T.Tensor((M, sf_words_13), T.uint32),
+            B13: T.Tensor(b13_shape, T.float4_e2m1fn),
+            SFB13_1: T.Tensor((tot_kt_13, slab_N // 2), T.uint8),
+            ExcPtr13: T.Tensor((tot_kt_13 + 1,), T.int32),
+            ExcData13: T.Tensor((num_exc_13,), T.uint32),
+            SFBase13: T.Tensor((num_experts, 2 * I), T.uint8),
+            B2: T.Tensor(b2_shape, T.float4_e2m1fn),
+            BT2: T.Tensor(bt2_shape, T.uint8),
+            SFB2_1: T.Tensor((tot_kt_2, slab_N // 2), T.uint8),
+            ExcPtr2: T.Tensor((tot_kt_2 + 1,), T.int32),
+            ExcData2: T.Tensor((num_exc_2,), T.uint32),
+            SFBase2: T.Tensor((num_experts, H), T.uint8),
+            Order: T.Tensor((tiles * block_M,), T.int32),
+            TileExpert: T.Tensor((tiles,), T.int32),
+            RoutePos: T.Tensor((M, topk), T.int32),
+            Weights: T.Tensor((tiles * block_M,), T.float32),
+            NumTiles: T.Tensor((1,), T.int32),
+            HQ: T.Tensor((tiles * block_M, I), T.float8_e4m3fn),
+            HQ_SF: T.Tensor((tiles * block_M, hsf_width), T.uint8),
+            HQ_SF32: T.Tensor((tiles * block_M, sf_words_2), T.uint32),
+            Scratch: T.Tensor((M, topk, H), T.bfloat16),
+            DoneCnt: T.Tensor((M, n_slabs_2), T.uint32),
+            Ctrl: T.Tensor((4,), T.uint32),
+            ExpDone: T.Tensor((tiles,), T.uint32),
+            ReadyQ: T.Tensor((tiles,), T.uint32),
+            Shared: T.Tensor((M, H), T.bfloat16),
+            Out: T.Tensor((M, H), T.bfloat16),
+            has_shared: T.int32,
+        ):
+            body(
+                A,
+                SFA,
+                B13,
+                SFB13_1,
+                ExcPtr13,
+                ExcData13,
+                SFBase13,
+                B2,
+                BT2,
+                SFB2_1,
+                ExcPtr2,
+                ExcData2,
+                SFBase2,
+                Order,
+                TileExpert,
+                RoutePos,
+                Weights,
+                NumTiles,
+                HQ,
+                HQ_SF,
+                HQ_SF32,
+                Scratch,
+                DoneCnt,
+                Ctrl,
+                ExpDone,
+                ReadyQ,
+                Shared,
+                Out,
+                has_shared,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+            )
+
+    else:
+
+        @T.prim_func
+        def moe_mega_decode_1bit(
+            A: T.Tensor((M, H), T.float8_e4m3fn),
+            SFA: T.Tensor((M, sf_words_13), T.uint32),
+            B13: T.Tensor(b13_shape, T.float4_e2m1fn),
+            SFB13_1: T.Tensor((tot_kt_13, slab_N // 2), T.uint8),
+            ExcPtr13: T.Tensor((tot_kt_13 + 1,), T.int32),
+            ExcData13: T.Tensor((num_exc_13,), T.uint32),
+            SFBase13: T.Tensor((num_experts, 2 * I), T.uint8),
+            B2: T.Tensor(b2_shape, T.float4_e2m1fn),
+            SFB2_1: T.Tensor((tot_kt_2, slab_N // 2), T.uint8),
+            ExcPtr2: T.Tensor((tot_kt_2 + 1,), T.int32),
+            ExcData2: T.Tensor((num_exc_2,), T.uint32),
+            SFBase2: T.Tensor((num_experts, H), T.uint8),
+            Order: T.Tensor((tiles * block_M,), T.int32),
+            TileExpert: T.Tensor((tiles,), T.int32),
+            RoutePos: T.Tensor((M, topk), T.int32),
+            Weights: T.Tensor((tiles * block_M,), T.float32),
+            NumTiles: T.Tensor((1,), T.int32),
+            HQ: T.Tensor((tiles * block_M, I), T.float8_e4m3fn),
+            HQ_SF: T.Tensor((tiles * block_M, hsf_width), T.uint8),
+            HQ_SF32: T.Tensor((tiles * block_M, sf_words_2), T.uint32),
+            Scratch: T.Tensor((M, topk, H), T.bfloat16),
+            DoneCnt: T.Tensor((M, n_slabs_2), T.uint32),
+            Ctrl: T.Tensor((4,), T.uint32),
+            ExpDone: T.Tensor((tiles,), T.uint32),
+            ReadyQ: T.Tensor((tiles,), T.uint32),
+            Shared: T.Tensor((M, H), T.bfloat16),
+            Out: T.Tensor((M, H), T.bfloat16),
+            has_shared: T.int32,
+        ):
+            body(
+                A,
+                SFA,
+                B13,
+                SFB13_1,
+                ExcPtr13,
+                ExcData13,
+                SFBase13,
+                B2,
+                None,
+                SFB2_1,
+                ExcPtr2,
+                ExcData2,
+                SFBase2,
+                Order,
+                TileExpert,
+                RoutePos,
+                Weights,
+                NumTiles,
+                HQ,
+                HQ_SF,
+                HQ_SF32,
+                Scratch,
+                DoneCnt,
+                Ctrl,
+                ExpDone,
+                ReadyQ,
+                Shared,
+                Out,
+                has_shared,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+            )
+
+    return moe_mega_decode_1bit
+
+
+@tilelang.jit(
+    pass_configs={
+        tilelang.PassConfigKey.TL_DISABLE_WARP_SPECIALIZED: True,
+        tilelang.PassConfigKey.TL_DISABLE_THREAD_STORAGE_SYNC: True,
+        tilelang.PassConfigKey.TL_DISABLE_SAFE_MEMORY_ACCESS: True,
+    },
+)
+def mega_decode_moe_1bit(
+    H: int = 5120,
+    I: int = 576,
+    topk: int = 6,
+    num_sms: int = 48,
+    w2_slabs_per_task: int = 2,
+    swiglu_limit: float | None = 10.0,
+):
+    """Single-launch persistent decode MoE fusing W13+SwiGLU -> ready queue -> W2+Combine
+    with lossless 1-bit + CSR scale codes, dynamic compile-time mbarrier phase parities,
+    multi-slab W2 overlap, and self-resetting CUDA-graph state."""
+    return _mega_decode_moe_1bit_impl(
+        H, I, topk, num_sms, w2_slabs_per_task, swiglu_limit, direct_roce_spec=None
+    )
+
+
+@tilelang.jit(
+    pass_configs={
+        tilelang.PassConfigKey.TL_DISABLE_WARP_SPECIALIZED: True,
+        tilelang.PassConfigKey.TL_DISABLE_THREAD_STORAGE_SYNC: True,
+        tilelang.PassConfigKey.TL_DISABLE_SAFE_MEMORY_ACCESS: True,
+    },
+)
+def mega_decode_moe_1bit_roce(
+    H: int,
+    I: int,
+    direct_roce_spec,
+    topk: int = 6,
+    num_sms: int = 48,
+    w2_slabs_per_task: int = 2,
+    swiglu_limit: float | None = 10.0,
+):
+    """Persistent decode MoE (W13+SwiGLU -> W2+Combine) writing directly to SparkNet's send[seq & 1] slot + doorbell."""
+    return _mega_decode_moe_1bit_impl(
+        H,
+        I,
+        topk,
+        num_sms,
+        w2_slabs_per_task,
+        swiglu_limit,
+        direct_roce_spec=direct_roce_spec,
+    )
+
+
+@cache
+def _roce_w2_1bit_kernel(
+    hidden: int,
+    inter: int,
+    direct_roce_spec,
+    topk: int,
+    block_M: int,
+    block_N: int,
+):
+    return w2_fused_combine_1bit_roce(
+        hidden,
+        inter,
+        direct_roce_spec,
+        topk=topk,
+        block_M=block_M,
+        block_N=block_N,
+        num_stages=2,
+    )
+
+
+@cache
+def _roce_mega_1bit_kernel(
+    hidden: int,
+    inter: int,
+    direct_roce_spec,
+    topk: int,
+    num_sms: int,
+    w2_slabs_per_task: int,
+    swiglu_limit: float | None,
+):
+    return mega_decode_moe_1bit_roce(
+        hidden,
+        inter,
+        direct_roce_spec,
+        topk=topk,
+        num_sms=num_sms,
+        w2_slabs_per_task=w2_slabs_per_task,
+        swiglu_limit=swiglu_limit,
+    )
+
+
 
 
 def grouped_fp8_fp4_gemm(
@@ -3689,7 +6856,24 @@ class MoeExpertsV41Plan:
             if has_tall
             else max_routes
         )
+        self._default_bands = default_moe_bands(hidden)
+        has_l2_ticket = (
+            not self.slot_map
+            and self.narrow_codes
+            and self.block_N == 128
+            and self._has_swiglu_fusion()
+            and self._default_bands >= 2
+            and hidden % (self._default_bands * 256) == 0
+            and (intermediate // FP4_TMA_K) >= 2
+            and (intermediate // FP4_TMA_K) % 2 == 0
+            and (intermediate % FP4_TMA_K) in (0, 64)
+        )
+        self._has_l2_ticket_w2 = has_l2_ticket
         dispatch_kw = {"slot_map": True} if self.slot_map else {}
+        asc_kw = {"sort_descending": False} if has_l2_ticket else {}
+        decode_asc_kw = (
+            {"sort_descending": False, "dual_scatter": True} if has_l2_ticket else {}
+        )
         self.decode_dispatch = {
             dtype: MoeDispatchV41Plan(
                 num_experts,
@@ -3700,6 +6884,7 @@ class MoeExpertsV41Plan:
                 out_dtype,
                 max_routes=decode_max_routes,
                 **dispatch_kw,
+                **decode_asc_kw,
             )
             for dtype in self.idx_dtypes
         }
@@ -3714,6 +6899,7 @@ class MoeExpertsV41Plan:
                 min_routes=mid_min_routes,
                 max_routes=mid_max_routes,
                 **dispatch_kw,
+                **asc_kw,
             )
             for dtype in self.idx_dtypes
         }
@@ -3728,21 +6914,42 @@ class MoeExpertsV41Plan:
                 min_routes=prefill_min_routes,
                 max_routes=prefill_max_routes,
                 **dispatch_kw,
+                **asc_kw,
             )
             for dtype in self.idx_dtypes
         }
         self._l2_band_fp32: torch.Tensor | None = None
         self._l2_tickets: torch.Tensor | None = None
         self._l2_work_ctrs: torch.Tensor | None = None
-        self._default_bands = default_moe_bands(hidden)
-        has_l2_ticket = (
-            has_tall
-            and hidden % (self._default_bands * 256) == 0
-            and (intermediate // FP4_TMA_K) >= 2
-            and (intermediate // FP4_TMA_K) % 2 == 0
-            and (intermediate % FP4_TMA_K) in (0, 64)
+        self._decode_done_cnt: torch.Tensor | None = None
+        self._decode_ctrl: torch.Tensor | None = None
+        self._decode_exp_done: torch.Tensor | None = None
+        self._decode_ready_q: torch.Tensor | None = None
+        self._decode_dummy_exc: torch.Tensor | None = None
+        self._decode_num_sms = (
+            torch.cuda.get_device_properties(
+                torch.cuda.current_device()
+            ).multi_processor_count
+            if torch.cuda.is_available()
+            else 48
         )
-        self._has_l2_ticket_w2 = has_l2_ticket
+        self.has_decode_1bit = (
+            self.narrow_codes
+            and not self.slot_map
+            and self.decode_block_M == 16
+            and self.block_N == 128
+            and self.hidden % FP4_TMA_K == 0
+            and self.hidden // FP4_TMA_K >= 1
+            and self.intermediate >= FP4_TMA_K
+            and self.intermediate % 64 == 0
+            and (self.intermediate % FP4_TMA_K) in (0, 64)
+            and self._has_swiglu_fusion()
+        )
+        self.has_mega_decode_1bit = (
+            self.has_decode_1bit
+            and (self.hidden // FP4_TMA_K) >= 2
+            and (self.intermediate // FP4_TMA_K) >= 2
+        )
         self.tall_dispatch = (
             {
                 dtype: MoeDispatchV41Plan(
@@ -3805,7 +7012,11 @@ class MoeExpertsV41Plan:
             and self.narrow_codes
             and not self.slot_map
             and self.hidden % (bands * self.block_N) == 0
-            and (self._has_prefill_tiles() or bool(self.tall_dispatch))
+            and (
+                self._has_prefill_tiles()
+                or bool(self.tall_dispatch)
+                or self._has_l2_ticket_w2
+            )
         )
 
     def can_run_banded(self, rows: int, bands: int | None = None) -> bool:
@@ -3818,6 +7029,10 @@ class MoeExpertsV41Plan:
             return hasattr(self, "tall_down_banded")
         if height == self.prefill_block_M and self._has_prefill_tiles():
             return hasattr(self, "prefill_down_banded")
+        if height == self.block_M and self._has_mid_tiles():
+            return hasattr(self, "mid_down_banded")
+        if height == self.decode_block_M and rows * self.topk > _CHUNK:
+            return hasattr(self, "decode_down_banded")
         return False
 
     def _dispatches(self) -> tuple[MoeDispatchV41Plan, ...]:
@@ -3857,6 +7072,11 @@ class MoeExpertsV41Plan:
             tiers.append(
                 ("prefill_", self.prefill_block_M, True, self.prefill_swizzle_panel)
             )
+        ws_bn = (
+            _ws_gate_up_block_n(2 * inter)
+            if (fuse_swiglu and hidden % FP4_TMA_K == 0)
+            else 0
+        )
         kernels = {}
         for prefix, block_M, late, swizzle in tiers:
             down_stages = (
@@ -3873,17 +7093,34 @@ class MoeExpertsV41Plan:
                 if fused
                 else gemm_config
             )
-            kernels[f"{prefix}gate_up"] = prepare.call(
-                _grouped_fp8_fp4_gemm,
-                2 * inter,
-                hidden,
-                topk,
-                True,
-                block_M,
-                num_stages=self.num_stages,
-                **gate_up_config,
-                trigger_after_loop=late,
-            )
+            if (
+                prefix in ("mid_", "prefill_")
+                and ws_bn > 0
+                and block_M in (32, 48, 64, 96)
+            ):
+                kernels[f"{prefix}gate_up"] = prepare.call(
+                    moe_ws_gate_up_fused_96,
+                    2 * inter,
+                    hidden,
+                    topk=topk,
+                    block_M=block_M,
+                    block_N=ws_bn,
+                    num_stages=2,
+                    swizzle_panel=swizzle,
+                    swiglu_limit=self.swiglu_limit,
+                )
+            else:
+                kernels[f"{prefix}gate_up"] = prepare.call(
+                    _grouped_fp8_fp4_gemm,
+                    2 * inter,
+                    hidden,
+                    topk,
+                    True,
+                    block_M,
+                    num_stages=self.num_stages,
+                    **gate_up_config,
+                    trigger_after_loop=late,
+                )
             kernels[f"{prefix}down"] = prepare.call(
                 _grouped_fp8_fp4_gemm,
                 hidden,
@@ -3901,63 +7138,139 @@ class MoeExpertsV41Plan:
                     moe_swiglu_cast, inter, block_M, self.swiglu_limit, **swiglu_kwargs
                 )
         if self.tall_dispatch:
-            for name in ("gate_up", "down"):
-                fn, args, opts = kernels[f"prefill_{name}"]
-                assert args[-1] == self.prefill_block_M
-                if (
-                    name == "gate_up"
-                    and TALL_BLOCK_M == 96
-                    and (2 * inter) % 384 == 0
-                    and hidden % FP4_TMA_K == 0
-                    and fuse_swiglu
-                ):
-                    kernels["tall_gate_up"] = prepare.call(
-                        moe_ws_gate_up_fused_96,
-                        2 * inter,
-                        hidden,
-                        topk=topk,
-                        block_M=TALL_BLOCK_M,
-                        block_N=384,
-                        num_stages=2,
-                        swizzle_panel=8,
-                        swiglu_limit=self.swiglu_limit,
-                    )
-                    continue
-                tall_opts = {**opts, "num_stages": 2, "threads": 256}
-                if name == "gate_up" and (2 * inter) % 384 == 0:
-                    tall_opts["block_N"] = 384
-                    tall_opts["swizzle_panel"] = 4
-                    tall_opts["eviction_policy"] = "evict_first"
-                elif name == "down":
-                    tall_opts["route_output"] = True
-                    bands = self._default_bands
-                    band_w = hidden // bands if self._has_banded_down(bands) else hidden
-                    if band_w % 256 == 0:
-                        tall_opts["block_N"] = 256
-                        tall_opts["eviction_policy"] = "evict_first"
-                kernels[f"tall_{name}"] = prepare.call(
-                    fn, *args[:-1], TALL_BLOCK_M, **tall_opts
+            if TALL_BLOCK_M in (32, 48, 64, 96) and ws_bn > 0:
+                kernels["tall_gate_up"] = prepare.call(
+                    moe_ws_gate_up_fused_96,
+                    2 * inter,
+                    hidden,
+                    topk=topk,
+                    block_M=TALL_BLOCK_M,
+                    block_N=ws_bn,
+                    num_stages=2,
+                    swizzle_panel=8,
+                    swiglu_limit=self.swiglu_limit,
                 )
+            else:
+                tall_gu_opts = {
+                    **config,
+                    "swizzle_panel": (
+                        4 if (2 * inter) % 384 == 0 else self.prefill_swizzle_panel
+                    ),
+                    "fuse_swiglu": True,
+                    "swiglu_limit": self.swiglu_limit,
+                    "num_stages": 2,
+                    "threads": 256,
+                    "trigger_after_loop": True,
+                }
+                if (2 * inter) % 384 == 0:
+                    tall_gu_opts["block_N"] = 384
+                    tall_gu_opts["eviction_policy"] = "evict_first"
+                kernels["tall_gate_up"] = prepare.call(
+                    _grouped_fp8_fp4_gemm,
+                    2 * inter,
+                    hidden,
+                    topk,
+                    True,
+                    TALL_BLOCK_M,
+                    **tall_gu_opts,
+                )
+            fn, args, opts = kernels["prefill_down"]
+            assert args[-1] == self.prefill_block_M
+            tall_down_opts = {
+                **opts,
+                "num_stages": 2,
+                "threads": 256,
+                "route_output": True,
+            }
+            bands = self._default_bands
+            band_w = hidden // bands if self._has_banded_down(bands) else hidden
+            if band_w % 256 == 0:
+                tall_down_opts["block_N"] = 256
+                tall_down_opts["eviction_policy"] = "evict_first"
+            kernels["tall_down"] = prepare.call(
+                fn, *args[:-1], TALL_BLOCK_M, **tall_down_opts
+            )
         bands = self._default_bands
         if self._has_banded_down(bands):
+            num_sms = (
+                torch.cuda.get_device_properties(
+                    torch.cuda.current_device()
+                ).multi_processor_count
+                if torch.cuda.is_available()
+                else 48
+            )
+            if self._has_l2_ticket_w2:
+                if self.decode_block_M in (16, 32, 48, 64, 96) and (
+                    self.max_rows is None or self.max_rows * self.topk > _CHUNK
+                ):
+                    down_key = "late_down" if "late_down" in kernels else "down"
+                    fn, args, opts = kernels[down_key]
+                    kernels["decode_down_banded"] = prepare.call(
+                        fn, *args, **{**opts, "n_bands": bands}
+                    )
+                    kernels["decode_down_l2_ticket"] = prepare.call(
+                        moe_w2_l2_ticket_band,
+                        hidden,
+                        inter,
+                        topk=topk,
+                        n_bands=bands,
+                        num_sms=num_sms,
+                        block_M=self.decode_block_M,
+                        a_evict=None,
+                    )
+                if self._has_mid_tiles() and self.block_M in (16, 32, 48, 64, 96):
+                    fn, args, opts = kernels["mid_down"]
+                    kernels["mid_down_banded"] = prepare.call(
+                        fn, *args, **{**opts, "n_bands": bands}
+                    )
+                    kernels["mid_down_l2_ticket"] = prepare.call(
+                        moe_w2_l2_ticket_band,
+                        hidden,
+                        inter,
+                        topk=topk,
+                        n_bands=bands,
+                        num_sms=num_sms,
+                        block_M=self.block_M,
+                        a_evict=None,
+                    )
             if self._has_prefill_tiles():
                 fn, args, opts = kernels["prefill_down"]
                 kernels["prefill_down_banded"] = prepare.call(
                     fn, *args, **{**opts, "n_bands": bands}
                 )
+                if self._has_l2_ticket_w2 and self.prefill_block_M in (
+                    16,
+                    32,
+                    48,
+                    64,
+                    96,
+                ):
+                    kernels["prefill_down_l2_ticket_l2"] = prepare.call(
+                        moe_w2_l2_ticket_band,
+                        hidden,
+                        inter,
+                        topk=topk,
+                        n_bands=bands,
+                        num_sms=num_sms,
+                        block_M=self.prefill_block_M,
+                        a_evict=None,
+                    )
+                    kernels["prefill_down_l2_ticket"] = prepare.call(
+                        moe_w2_l2_ticket_band,
+                        hidden,
+                        inter,
+                        topk=topk,
+                        n_bands=bands,
+                        num_sms=num_sms,
+                        block_M=self.prefill_block_M,
+                        a_evict="evict_first",
+                    )
             if self.tall_dispatch:
                 fn, args, opts = kernels["tall_down"]
                 kernels["tall_down_banded"] = prepare.call(
                     fn, *args, **{**opts, "n_bands": bands}
                 )
                 if self._has_l2_ticket_w2:
-                    num_sms = (
-                        torch.cuda.get_device_properties(
-                            torch.cuda.current_device()
-                        ).multi_processor_count
-                        if torch.cuda.is_available()
-                        else 48
-                    )
                     kernels["tall_down_l2_ticket"] = prepare.call(
                         moe_w2_l2_ticket_band,
                         hidden,
@@ -3966,6 +7279,7 @@ class MoeExpertsV41Plan:
                         n_bands=bands,
                         num_sms=num_sms,
                         block_M=TALL_BLOCK_M,
+                        a_evict="evict_first",
                     )
             kernels["banded_combine"] = prepare.call(
                 moe_combine_v41,
@@ -3984,6 +7298,92 @@ class MoeExpertsV41Plan:
                 out_dtype=T.bfloat16,
                 n_bands=bands,
             )
+        if self.has_decode_1bit:
+            kernels["decode_w13_1bit"] = prepare.call(
+                w13_fused_swiglu_1bit,
+                2 * inter,
+                hidden,
+                topk=topk,
+                block_M=self.decode_block_M,
+                block_N=self.block_N,
+                num_stages=self.num_stages,
+                swiglu_limit=self.swiglu_limit,
+            )
+            kernels["decode_w2_1bit"] = prepare.call(
+                w2_fused_combine_1bit,
+                hidden,
+                inter,
+                topk=topk,
+                block_M=self.decode_block_M,
+                block_N=self.block_N,
+                num_stages=2,
+            )
+            num_sms = self._decode_num_sms
+            n_slabs_2 = hidden // self.block_N
+            mega_slabs = 2 if n_slabs_2 % 2 == 0 else 1
+            if self.has_mega_decode_1bit:
+                kernels["decode_mega_1bit_m1"] = prepare.call(
+                    mega_decode_moe_1bit,
+                    hidden,
+                    inter,
+                    topk=topk,
+                    num_sms=num_sms,
+                    w2_slabs_per_task=1,
+                    swiglu_limit=self.swiglu_limit,
+                )
+                kernels["decode_mega_1bit"] = (
+                    prepare.call(
+                        mega_decode_moe_1bit,
+                        hidden,
+                        inter,
+                        topk=topk,
+                        num_sms=num_sms,
+                        w2_slabs_per_task=mega_slabs,
+                        swiglu_limit=self.swiglu_limit,
+                    )
+                    if mega_slabs != 1
+                    else kernels["decode_mega_1bit_m1"]
+                )
+            from .roce_direct import direct_spec_from_handle, tp_direct_handle
+
+            roce_handle = tp_direct_handle()
+            if roce_handle is not None:
+                spec = direct_spec_from_handle(roce_handle)
+                kernels["decode_w2_1bit_roce"] = prepare.call(
+                    w2_fused_combine_1bit_roce,
+                    hidden,
+                    inter,
+                    spec,
+                    topk=topk,
+                    block_M=self.decode_block_M,
+                    block_N=self.block_N,
+                    num_stages=2,
+                )
+                if self.has_mega_decode_1bit:
+                    kernels["decode_mega_1bit_m1_roce"] = prepare.call(
+                        mega_decode_moe_1bit_roce,
+                        hidden,
+                        inter,
+                        spec,
+                        topk=topk,
+                        num_sms=num_sms,
+                        w2_slabs_per_task=1,
+                        swiglu_limit=self.swiglu_limit,
+                    )
+                    kernels["decode_mega_1bit_roce"] = (
+                        prepare.call(
+                            mega_decode_moe_1bit_roce,
+                            hidden,
+                            inter,
+                            spec,
+                            topk=topk,
+                            num_sms=num_sms,
+                            w2_slabs_per_task=mega_slabs,
+                            swiglu_limit=self.swiglu_limit,
+                        )
+                        if mega_slabs != 1
+                        else kernels["decode_mega_1bit_m1_roce"]
+                    )
         return kernels
 
     def tile_height(self, rows: int) -> int:
@@ -4044,12 +7444,69 @@ class MoeExpertsV41Plan:
             return out
 
         def bind() -> None:
+            from .roce_direct import direct_spec_from_handle, tp_direct_handle
+
+            roce_handle = tp_direct_handle()
+            self._decode_roce_spec = (
+                direct_spec_from_handle(roce_handle) if roce_handle is not None else None
+            )
             for name, kernel in _launch(self.kernels()).items():
                 setattr(self, name, kernel)
             for dispatch in self._dispatches():
                 dispatch.bind()
+            if self.has_decode_1bit and torch.cuda.is_available():
+                dev = torch.device("cuda", torch.cuda.current_device())
+                self._ensure_decode_1bit_buffers(
+                    self._default_decode_rows_cap(),
+                    layout_tiles(3, self.topk, self.decode_block_M, self.num_experts),
+                    dev,
+                )
 
         prepare.declare(calls, bind=bind)
+
+    def _default_decode_rows_cap(self) -> int:
+        if self.block_M != self.decode_block_M:
+            cap = max(1, (self.decode_block_M * self.num_experts - 1) // self.topk)
+        else:
+            cap = 1024
+        if self.max_rows is not None:
+            cap = min(cap, max(1, self.max_rows))
+        return max(cap, 64)
+
+    def _ensure_decode_1bit_buffers(
+        self, rows: int, tiles: int, device: torch.device
+    ) -> None:
+        n_slabs = self.hidden // self.block_N
+        if (
+            self._decode_done_cnt is None
+            or self._decode_done_cnt.device != device
+            or self._decode_done_cnt.shape[0] < rows
+        ):
+            cap = max(rows, self._default_decode_rows_cap())
+            self._decode_done_cnt = torch.zeros(
+                (cap, n_slabs), dtype=torch.uint32, device=device
+            )
+        if self._decode_ctrl is None or self._decode_ctrl.device != device:
+            self._decode_ctrl = torch.zeros((4,), dtype=torch.uint32, device=device)
+        if self._decode_dummy_exc is None or self._decode_dummy_exc.device != device:
+            self._decode_dummy_exc = torch.zeros(
+                (1,), dtype=torch.uint32, device=device
+            )
+        if self.has_mega_decode_1bit and (
+            self._decode_exp_done is None
+            or self._decode_exp_done.device != device
+            or self._decode_exp_done.shape[0] < tiles
+        ):
+            tcap = max(
+                tiles,
+                layout_tiles(3, self.topk, self.decode_block_M, self.num_experts),
+            )
+            self._decode_exp_done = torch.zeros(
+                (tcap,), dtype=torch.uint32, device=device
+            )
+            self._decode_ready_q = torch.zeros(
+                (tcap,), dtype=torch.uint32, device=device
+            )
 
     def prepare_weight(
         self,
@@ -4070,8 +7527,8 @@ class MoeExpertsV41Plan:
         if fuse_interleave:
             scale = _interleave_gate_up_slabs(scale)
         if self.narrow_codes:
-            codes, codes_2bit, narrow_offsets, base = encode_expert_scale_codes(
-                scale, self.block_N
+            codes, codes_2bit, narrow_offsets, base = encode_scale_codes_1bit(
+                scale, 128
             )
         else:
             packed = pack_expert_scale_codes(scale)
@@ -4150,6 +7607,8 @@ class MoeExpertsV41Plan:
         wait_w2=None,
         shared_span: tuple[int, int] | None = None,
         skip_shared: bool = False,
+        direct_roce=None,
+        scale_codes_1bit=None,
     ):
         """``out[t] = sum_k w[t, k] * down_e(swiglu(gate_up_e(x[t]))) (+ shared[t])``.
 
@@ -4168,6 +7627,49 @@ class MoeExpertsV41Plan:
         True, the combine skips adding ``shared`` and rounds routed outputs straight
         to BF16 so routed and shared partials reduce symmetrically.
         """
+        if scale_codes_1bit is not None:
+            sc13, sc2 = scale_codes_1bit
+        else:
+            sc13 = getattr(weights[0], "scale_codes_1bit", None)
+            sc2 = getattr(weights[1], "scale_codes_1bit", None)
+            if sc13 is None and sc2 is None and self.narrow_codes:
+                _, _, c13, c13_2, n13, b13 = weights[0]
+                _, _, c2, c2_2, n2, b2 = weights[1]
+                if (
+                    c13_2 is not None
+                    and n13 is not None
+                    and c2_2 is not None
+                    and n2 is not None
+                ):
+                    sc13 = (c13, c13_2, n13, b13)
+                    sc2 = (c2, c2_2, n2, b2)
+        rows = topk_ids.shape[0]
+        if (
+            self.has_decode_1bit
+            and out is not None
+            and out.dtype == torch.bfloat16
+            and expert_to_slot is None
+            and wait_w2 is None
+            and sc13 is not None
+            and sc2 is not None
+            and self.tile_height(rows) == self.decode_block_M
+            and hasattr(self, "decode_w13_1bit")
+        ):
+            if not skip_shared and shared is None and out.dtype != self.out_dtype:
+                raise AssertionError(
+                    "only a shared input folds a wider combine into BF16"
+                )
+            return self._run_decode_1bit(
+                x,
+                topk_ids,
+                topk_weights,
+                weights,
+                (sc13, sc2),
+                out,
+                workspace=workspace,
+                shared=None if skip_shared else shared,
+                direct_roce=None if skip_shared else direct_roce,
+            )
         dispatch, layout, y = self.run_routed(
             x,
             topk_ids,
@@ -4197,6 +7699,10 @@ class MoeExpertsV41Plan:
             return combine
         if callable(shared):
             shared = shared()
+        if direct_roce is not None and out is not None:
+            return dispatch.combine(
+                y, layout, out, shared=shared, direct_roce=direct_roce
+            )
         if out is not None:
             return dispatch.combine(y, layout, out, shared=shared)
 
@@ -4240,6 +7746,249 @@ class MoeExpertsV41Plan:
             dispatch.combine(y, layout, rows_out, shared=shared, start=start, stop=stop)
 
         return combine
+
+    def _run_decode_1bit(
+        self,
+        x: MXFP8Rows,
+        topk_ids,
+        topk_weights,
+        weights,
+        scale_codes_1bit,
+        out,
+        *,
+        workspace=None,
+        shared=None,
+        direct_roce=None,
+    ):
+        rows = topk_ids.shape[0]
+        if rows == 0:
+            if callable(shared):
+                shared()
+            return out
+        dispatch = self.decode_dispatch[topk_ids.dtype]
+        specs = self.workspace_specs(rows, topk_ids.dtype)
+        dev = x.values.device
+        if workspace is None:
+            workspace = torch.empty(
+                workspace_bytes(specs), dtype=torch.uint8, device=dev
+            )
+        buffers = carve(workspace, specs)
+        count = len(dispatch.workspace_specs(rows))
+        layout = dispatch.dispatch(topk_ids, topk_weights, buffers[:count])
+        order = layout["order"]
+        tile_expert = layout["tile_expert"]
+        route_pos = layout["route_pos"]
+        layout_weights = layout["layout_weights"]
+        hq, h_sf, hy = buffers[count:]
+        h_words = h_sf.view(torch.uint32)
+        x_vals = x.values[:rows]
+        x_words = x.scales[:rows].view(torch.uint32)
+        scratch = hy.view(-1)[: rows * self.topk * self.hidden].view(
+            rows, self.topk, self.hidden
+        )
+        tiles = tile_expert.shape[0]
+        self._ensure_decode_1bit_buffers(rows, tiles, dev)
+        done_cnt = self._decode_done_cnt[:rows]
+        dummy_exc = self._decode_dummy_exc
+
+        gate_up, down = weights
+        b13 = gate_up[0]
+        b2, bt2 = down[0], down[1]
+        sfb13_1, exc_ptr13, exc_data13, base13_1 = scale_codes_1bit[0]
+        sfb2_1, exc_ptr2, exc_data2, base2_1 = scale_codes_1bit[1]
+        if exc_data13.numel() == 0:
+            exc_data13 = dummy_exc
+        if exc_data2.numel() == 0:
+            exc_data2 = dummy_exc
+
+        if (
+            rows <= 3
+            and self.has_mega_decode_1bit
+            and hasattr(self, "decode_mega_1bit")
+        ):
+            if callable(shared):
+                shared = shared()
+            has_sh = 1 if shared is not None else 0
+            sh_buf = shared[:rows] if shared is not None else out[:rows]
+            w2_tail_args = (bt2,) if bt2 is not None else ()
+            if direct_roce is not None:
+                from .roce_direct import direct_spec_from_handle
+
+                spec = direct_spec_from_handle(direct_roce)
+                n_slabs_2 = self.hidden // self.block_N
+                mega_slabs = 1 if rows == 1 else (2 if n_slabs_2 % 2 == 0 else 1)
+                bound_spec = getattr(self, "_decode_roce_spec", None)
+                if bound_spec == spec and hasattr(self, "decode_mega_1bit_roce"):
+                    mega_kernel = (
+                        self.decode_mega_1bit_m1_roce
+                        if rows == 1 and hasattr(self, "decode_mega_1bit_m1_roce")
+                        else self.decode_mega_1bit_roce
+                    )
+                else:
+                    mega_kernel = _roce_mega_1bit_kernel(
+                        self.hidden,
+                        self.intermediate,
+                        spec,
+                        self.topk,
+                        self._decode_num_sms,
+                        mega_slabs,
+                        self.swiglu_limit,
+                    )
+                mega_kernel(
+                    x_vals,
+                    x_words,
+                    b13,
+                    sfb13_1,
+                    exc_ptr13,
+                    exc_data13,
+                    base13_1,
+                    b2,
+                    *w2_tail_args,
+                    sfb2_1,
+                    exc_ptr2,
+                    exc_data2,
+                    base2_1,
+                    order,
+                    tile_expert,
+                    route_pos,
+                    layout_weights,
+                    layout["num_tiles"],
+                    hq,
+                    h_sf,
+                    h_words,
+                    scratch,
+                    done_cnt,
+                    self._decode_ctrl,
+                    self._decode_exp_done[:tiles],
+                    self._decode_ready_q[:tiles],
+                    sh_buf,
+                    has_sh,
+                    direct_roce.counters,
+                    int(direct_roce.region_base),
+                    int(direct_roce.send_off),
+                    int(direct_roce.ctrl_off),
+                    int(direct_roce.slot_bytes),
+                    int(direct_roce.stage_idx),
+                    int(direct_roce.rung_idx),
+                )
+                return out
+            mega_kernel = (
+                self.decode_mega_1bit_m1
+                if rows == 1 and hasattr(self, "decode_mega_1bit_m1")
+                else self.decode_mega_1bit
+            )
+            mega_kernel(
+                x_vals,
+                x_words,
+                b13,
+                sfb13_1,
+                exc_ptr13,
+                exc_data13,
+                base13_1,
+                b2,
+                *w2_tail_args,
+                sfb2_1,
+                exc_ptr2,
+                exc_data2,
+                base2_1,
+                order,
+                tile_expert,
+                route_pos,
+                layout_weights,
+                layout["num_tiles"],
+                hq,
+                h_sf,
+                h_words,
+                scratch,
+                done_cnt,
+                self._decode_ctrl,
+                self._decode_exp_done[:tiles],
+                self._decode_ready_q[:tiles],
+                sh_buf,
+                out,
+                has_sh,
+            )
+            return out
+
+        self.decode_w13_1bit(
+            x_vals,
+            x_words,
+            b13,
+            sfb13_1,
+            exc_ptr13,
+            exc_data13,
+            base13_1,
+            order,
+            tile_expert,
+            layout_weights,
+            hq,
+            h_sf,
+        )
+        if callable(shared):
+            shared = shared()
+        has_sh = 1 if shared is not None else 0
+        sh_buf = shared[:rows] if shared is not None else out[:rows]
+        w2_tail_args = (bt2,) if bt2 is not None else ()
+        if direct_roce is not None:
+            from .roce_direct import direct_spec_from_handle
+
+            spec = direct_spec_from_handle(direct_roce)
+            bound_spec = getattr(self, "_decode_roce_spec", None)
+            if bound_spec == spec and hasattr(self, "decode_w2_1bit_roce"):
+                w2_kernel = self.decode_w2_1bit_roce
+            else:
+                w2_kernel = _roce_w2_1bit_kernel(
+                    self.hidden,
+                    self.intermediate,
+                    spec,
+                    self.topk,
+                    self.decode_block_M,
+                    self.block_N,
+                )
+            w2_kernel(
+                hq,
+                h_words,
+                b2,
+                *w2_tail_args,
+                sfb2_1,
+                exc_ptr2,
+                exc_data2,
+                base2_1,
+                order,
+                tile_expert,
+                route_pos,
+                scratch,
+                done_cnt,
+                sh_buf,
+                has_sh,
+                direct_roce.counters,
+                int(direct_roce.region_base),
+                int(direct_roce.send_off),
+                int(direct_roce.ctrl_off),
+                int(direct_roce.slot_bytes),
+                int(direct_roce.stage_idx),
+                int(direct_roce.rung_idx),
+            )
+            return out
+        self.decode_w2_1bit(
+            hq,
+            h_words,
+            b2,
+            *w2_tail_args,
+            sfb2_1,
+            exc_ptr2,
+            exc_data2,
+            base2_1,
+            order,
+            tile_expert,
+            route_pos,
+            scratch,
+            done_cnt,
+            sh_buf,
+            out,
+            has_sh,
+        )
+        return out
 
     def run_routed(
         self,
@@ -4333,11 +8082,14 @@ class MoeExpertsV41Plan:
         dispatch = self._dispatch_for(rows, topk_ids.dtype)
         height = self.tile_height(rows)
         gate_up_kernel, swiglu_kernel, _ = self._kernels_for(rows)
-        down_banded = (
-            self.tall_down_banded
-            if height == TALL_BLOCK_M and self.tall_dispatch
-            else self.prefill_down_banded
-        )
+        if height == TALL_BLOCK_M and self.tall_dispatch:
+            down_banded = self.tall_down_banded
+        elif height == self.prefill_block_M and self._has_prefill_tiles():
+            down_banded = self.prefill_down_banded
+        elif height == self.block_M and self._has_mid_tiles():
+            down_banded = self.mid_down_banded
+        else:
+            down_banded = self.decode_down_banded
         combine_kernel = self.banded_combine
         combine_shared_kernel = getattr(self, "banded_combine_shared", None)
         specs = self.workspace_specs(rows, topk_ids.dtype)
@@ -4353,7 +8105,12 @@ class MoeExpertsV41Plan:
                 topk_ids, topk_weights, buffers[:count], expert_to_slot=expert_to_slot
             )
             if self.slot_map
-            else dispatch.dispatch(topk_ids, topk_weights, buffers[:count])
+            else dispatch.dispatch(
+                topk_ids,
+                topk_weights,
+                buffers[:count],
+                rank_by_expert=(height == self.decode_block_M and self._has_l2_ticket_w2),
+            )
         )
         order, tile_expert = layout["order"], layout["tile_expert"]
         x_words = x.scales.view(torch.uint32)
@@ -4420,11 +8177,25 @@ class MoeExpertsV41Plan:
 
             return combine_band
 
-        l2_ticket_kernel = (
-            getattr(self, "tall_down_l2_ticket", None)
-            if (height == TALL_BLOCK_M and self._has_l2_ticket_w2)
-            else None
-        )
+        l2_ticket_kernel = None
+        if self._has_l2_ticket_w2:
+            if height == TALL_BLOCK_M and self.tall_dispatch:
+                l2_ticket_kernel = getattr(self, "tall_down_l2_ticket", None)
+            elif height == self.prefill_block_M and self._has_prefill_tiles():
+                # Keep A (hq) L2-resident while expected A + BandFP32 fits GB10's 24 MiB L2
+                # (rows <= 3072 on TP4); switch to evict_first above to protect BandFP32.
+                kname = (
+                    "prefill_down_l2_ticket_l2"
+                    if rows <= 3072
+                    else "prefill_down_l2_ticket"
+                )
+                l2_ticket_kernel = getattr(
+                    self, kname, getattr(self, "prefill_down_l2_ticket", None)
+                )
+            elif height == self.block_M and self._has_mid_tiles():
+                l2_ticket_kernel = getattr(self, "mid_down_l2_ticket", None)
+            elif height == self.decode_block_M and rows * self.topk > _CHUNK:
+                l2_ticket_kernel = getattr(self, "decode_down_l2_ticket", None)
         if l2_ticket_kernel is not None:
             dev = x.values.device
             sub_bands = band_h // 256

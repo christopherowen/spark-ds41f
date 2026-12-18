@@ -1940,6 +1940,21 @@ Open levers:
   Compare that half second with the collective timeout the host sets: the
   retries should ride out a short link blip inside the deadline, and last no
   longer than it.
+- **ConnectX-7 PCIe `MaxReadReq` (`512 B -> 4096 B`) and `10BitTagReq`** (added 2026-12-18; unmeasured).
+  On both `dgx1` and `sp1`, all four ConnectX-7 functions (`0000:01:00.0/.1`,
+  `0002:01:00.0/.1`, PCIe Gen5 ×4, `32 GT/s`) run with `MaxPayload 512 bytes`,
+  `MaxReadReq 512 bytes`, `ExtTag+` (256 tags), and `10BitTagReq-` (even though
+  both the CX7s and GB10 root ports advertise `10BitTagComp+`, and the CX7s
+  advertise `10BitTagReq+`). `/proc/cmdline` boots with `pci=pcie_bus_safe`,
+  which leaves `MaxReadReq` at `512 B`, and Secure Boot (`lockdown: [integrity]`)
+  blocks runtime `setpci` config-space writes (`Operation not permitted`).
+  While 256 × 512 B = 128 KiB already exceeds a ~2 µs Gen5 ×4 BDP (~31.5 KiB),
+  `512 B` `MaxReadReq` issues 8× more PCIe MRd TLPs per 4 KiB RDMA read than
+  `4096 B`. Qualify `pci=pcie_bus_perf` (and check whether the GB10 root
+  complex tolerates 4096 B MRRS and 10-bit tag requests cleanly) on a single
+  spare node first with a cooldown reboot, then A/B test sustained prefill
+  collectives (`AllGather`, `AllToAll`, `W2` ReduceScatter) and decode latency
+  on a full cluster.
 
 ## TileLang kernel family
 

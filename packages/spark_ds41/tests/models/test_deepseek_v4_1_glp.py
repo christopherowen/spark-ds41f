@@ -153,12 +153,20 @@ def test_directions_land_on_their_own_layer_numbers(tmp_path):
         ({"glp.mode": None}, None, "absent mode means 'add'"),
         ({"glp.mode": "add"}, None, "never adds"),
         ({"glp.spec_version": None}, None, "spec_version"),
-        ({"glp.spec_version": 2}, None, "spec_version"),
-        ({"glp.spec_version": 1, "glp.hook_point": glp.FOLD_HOOK_POINT}, None, "requires glp.spec_version 3"),
-        ({"glp.spec_version": 3, "glp.hook_point": glp.HOOK_POINT}, None, "requires glp.spec_version 1"),
-        ({"glp.rank": 2}, None, "rank"),
-        ({"glp.dir_scales": 1.0}, None, "dir_scales"),
-        ({"glp.layer_scales": 1.0}, None, "layer_scales"),
+        ({"glp.spec_version": 5}, None, "spec_version"),
+        ({"glp.spec_version": True}, None, "spec_version"),
+        ({"glp.spec_version": 1, "glp.hook_point": glp.FOLD_HOOK_POINT}, None, "requires glp.spec_version >= 3"),
+        ({"glp.spec_version": 2, "glp.hook_point": glp.FOLD_HOOK_POINT}, None, "requires glp.spec_version >= 3"),
+        ({"glp.rank": 2}, None, "spec_version >= 2"),
+        ({"glp.dir_scales": "1.0"}, None, "spec_version >= 2"),
+        ({"glp.layer_scales": "1:1.0"}, None, "spec_version >= 2"),
+        ({"glp.clamp": "relu"}, None, "spec_version >= 4"),
+        ({"glp.stream_convention": "mean"}, None, "spec_version >= 4"),
+        ({"glp.layer_biases": "1:0.1"}, None, "spec_version >= 4"),
+        ({"glp.orientation_margin": "1:0.5"}, None, "spec_version >= 4"),
+        ({"glp.probe_sha256": "a" * 64}, None, "spec_version >= 4"),
+        ({"glp.clamp_tau": 0.1}, None, "spec_version >= 4"),
+        ({"glp.layer_taus": "1:0.1"}, None, "spec_version >= 4"),
         ({"glp.hook_point": None}, None, "hook_point"),
         ({"glp.hook_point": "ffn_out_pre_residual"}, None, "hook_point"),
         ({"glp.alpha_default": math.nan}, None, "alpha_default"),
@@ -167,11 +175,13 @@ def test_directions_land_on_their_own_layer_numbers(tmp_path):
         ({"glp.content_sha256": "0" * 64}, None, "content_sha256"),
         ({"glp.content_sha256": ""}, None, "content_sha256"),
         ({}, {"direction.0": unit(0)}, "direction.0"),
+        ({"glp.spec_version": 4, "glp.hook_point": glp.FOLD_HOOK_POINT}, {"direction.0": unit(0)}, "direction.0"),
         ({}, {f"direction.{NUM_LAYERS}": unit(9)}, "outside layers"),
         ({}, {"direction.1": unit(1, HIDDEN + 1)}, "width"),
         ({}, {"direction.1": np.full(HIDDEN, np.nan)}, "not finite"),
         ({}, {"direction.1": 2 * unit(1)}, "norm"),
         ({}, {"bias.1": unit(1)}, "not a direction"),
+        ({}, {"direction.1": unit(1), "probe.1": unit(1)}, "spec_version >= 4"),
         ({}, {}, "no direction tensors"),
     ],
 )
@@ -819,3 +829,536 @@ def test_base_serving_default_sampling_params_for(monkeypatch):
     assert BaseServing._default_sampling_params_for(
         dummy, SimpleNamespace(model="deepseek-v4.1-flash-weightless")
     ) == {"temperature": 0.3, "top_p": 0.95}
+
+
+# GLP v2 (rank-k, dir_scales, layer_scales) and GLP v4 (clamp, stream_convention,
+# orientation_margin, oblique probe.*, layer_biases, grouped content_sha256,
+# probe_sha256, layer-0 opt-in, alpha=0 no-op, prefix_cache_salt).
+
+
+def _orthonormal_basis(seed: int, rank: int = 2, width: int = HIDDEN) -> np.ndarray:
+    rng = np.random.default_rng(seed)
+    raw = rng.standard_normal((width, rank))
+    q, _ = np.linalg.qr(raw, mode="reduced")
+    return q.T.astype(np.float32)  # [rank, width]
+
+
+def _oblique_probes(v: np.ndarray, seed: int, gain: float = 0.5) -> np.ndarray:
+    rank, width = v.shape
+    v64 = v.astype(np.float64)
+    rng = np.random.default_rng(seed)
+    perp = rng.standard_normal((rank, width))
+    perp -= (perp @ v64.T) @ v64
+    perp /= np.linalg.norm(perp, axis=1, keepdims=True)
+    return (v64 + gain * perp).astype(np.float32)
+
+
+def _rank_tensors(
+    layers: tuple[int, ...],
+    rank: int = 2,
+    width: int = HIDDEN,
+    *,
+    with_probes: bool = False,
+    probe_gain: float = 0.5,
+) -> dict[str, np.ndarray]:
+    out: dict[str, np.ndarray] = {}
+    for layer in layers:
+        basis = _orthonormal_basis(layer + 10, rank=rank, width=width)
+        for j in range(rank):
+            name = f"direction.{layer}" if j == 0 else f"direction.{layer}.{j}"
+            out[name] = basis[j]
+        if with_probes:
+            probes = _oblique_probes(basis, seed=layer + 100, gain=probe_gain)
+            for j in range(rank):
+                pname = f"probe.{layer}" if j == 0 else f"probe.{layer}.{j}"
+                out[pname] = probes[j]
+    return out
+
+
+def _grouped_sha256(tensors: dict[str, np.ndarray], layers, rank: int) -> tuple[str, str]:
+    c_digest = hashlib.sha256()
+    p_digest = hashlib.sha256()
+    for layer in sorted(layers):
+        for j in range(rank):
+            name = f"direction.{layer}" if j == 0 else f"direction.{layer}.{j}"
+            c_digest.update(tensors[name].astype("<f4").tobytes())
+    has_probes = any(k.startswith("probe.") for k in tensors)
+    if has_probes:
+        for layer in sorted(layers):
+            for j in range(rank):
+                pname = f"probe.{layer}" if j == 0 else f"probe.{layer}.{j}"
+                raw = tensors[pname].astype("<f4").tobytes()
+                c_digest.update(raw)
+                p_digest.update(raw)
+    return c_digest.hexdigest(), p_digest.hexdigest()
+
+
+def test_v2_rank_k_and_alpha_scales_load_and_compose(tmp_path, monkeypatch):
+    tensors = _rank_tensors(LAYERS, rank=2, width=HIDDEN)
+    content_sha, _ = _grouped_sha256(tensors, LAYERS, rank=2)
+    path = glp_file(
+        tmp_path,
+        metadata={
+            "glp.spec_version": 2,
+            "glp.rank": 2,
+            "glp.orthonormal": True,
+            "glp.dir_scales": "1.0,0.5",
+            "glp.layer_scales": "1:2.0,5:0.25",
+            "glp.alpha_default": 1.5,
+            "glp.content_sha256": content_sha,
+        },
+        tensors=tensors,
+    )
+    directions, alpha = glp.read_glp(path, NUM_LAYERS, HIDDEN)
+    assert alpha == pytest.approx(1.5)
+    assert sorted(directions) == list(LAYERS)
+    for layer in LAYERS:
+        assert directions[layer].shape == (2, HIDDEN)
+
+    steer(monkeypatch, path)
+    module = glp.glp_steering(NUM_LAYERS, HIDDEN, STREAMS, MAX_TOKENS)
+    assert module.rank == 2
+    assert module.directions.shape == (NUM_LAYERS, 2, HIDDEN)
+    assert module.layer_alphas[1].tolist() == pytest.approx([3.0, 1.5])
+    assert module.layer_alphas[2].tolist() == pytest.approx([1.5, 0.75])
+    assert module.layer_alphas[5].tolist() == pytest.approx([0.375, 0.1875])
+    assert module.layer_alphas[3].tolist() == pytest.approx([0.0, 0.0])
+
+
+def test_v2_rank_k_validation_gates_refuse_invalid_files(tmp_path):
+    good = _rank_tensors((1, 2), rank=2, width=HIDDEN)
+    base_meta = {
+        "glp.spec_version": 2,
+        "glp.rank": 2,
+        "glp.orthonormal": True,
+        "glp.layer_ids_zero_based": "1,2",
+    }
+    # Missing glp.orthonormal
+    with pytest.raises(ValueError, match="orthonormal"):
+        glp.read_glp(
+            glp_file(tmp_path, metadata={**base_meta, "glp.orthonormal": None}, tensors=good),
+            NUM_LAYERS,
+            HIDDEN,
+        )
+    # Non-orthonormal basis
+    non_orth = dict(good)
+    non_orth["direction.1.1"] = non_orth["direction.1"].copy()
+    with pytest.raises(ValueError, match="not orthonormal"):
+        glp.read_glp(
+            glp_file(tmp_path, metadata=base_meta, tensors=non_orth),
+            NUM_LAYERS,
+            HIDDEN,
+        )
+    # Partial subspace (missing direction.2.1)
+    partial = {k: v for k, v in good.items() if k != "direction.2.1"}
+    with pytest.raises(ValueError, match="direction indices"):
+        glp.read_glp(
+            glp_file(tmp_path, metadata=base_meta, tensors=partial),
+            NUM_LAYERS,
+            HIDDEN,
+        )
+    # Wrong dir_scales length
+    with pytest.raises(ValueError, match="dir_scales"):
+        glp.read_glp(
+            glp_file(tmp_path, metadata={**base_meta, "glp.dir_scales": "1.0"}, tensors=good),
+            NUM_LAYERS,
+            HIDDEN,
+        )
+    # Unknown layer in layer_scales
+    with pytest.raises(ValueError, match="layer_scales"):
+        glp.read_glp(
+            glp_file(tmp_path, metadata={**base_meta, "glp.layer_scales": "7:0.5"}, tensors=good),
+            NUM_LAYERS,
+            HIDDEN,
+        )
+    # direction.1.0 is refused (must omit .0)
+    bad_zero = {"direction.1.0": unit(1), "direction.1.1": _orthonormal_basis(1)[1]}
+    with pytest.raises(ValueError, match="omit '.0'"):
+        glp.read_glp(
+            glp_file(tmp_path, metadata={**base_meta, "glp.layer_ids_zero_based": "1"}, tensors=bad_zero),
+            NUM_LAYERS,
+            HIDDEN,
+        )
+
+
+def test_v4_oblique_relu_concat_rank2_loads_validates_and_wires(tmp_path, monkeypatch):
+    width = STREAMS * HIDDEN
+    tensors = _rank_tensors(LAYERS, rank=2, width=width, with_probes=True, probe_gain=0.6)
+    content_sha, probe_sha = _grouped_sha256(tensors, LAYERS, rank=2)
+    path = glp_file(
+        tmp_path,
+        metadata={
+            "glp.spec_version": 4,
+            "glp.hook_point": glp.HOOK_POINT,
+            "glp.rank": 2,
+            "glp.orthonormal": True,
+            "glp.alpha_default": 1.35,
+            "glp.dir_scales": "1.0,0.8",
+            "glp.layer_scales": "1:1.0,2:0.9,5:1.1",
+            "glp.clamp": "relu",
+            "glp.stream_convention": "concat",
+            "glp.layer_biases": "1.0:0.15,1.1:-0.25,5.0:0.4,5.1:0.05",
+            "glp.orientation_margin": "1.0:0.5,1.1:0.3,2.0:0.4,2.1:0.2,5.0:0.6,5.1:0.1",
+            "glp.content_sha256": content_sha,
+            "glp.probe_sha256": probe_sha,
+        },
+        tensors=tensors,
+    )
+    spec = glp.load_glp(path, NUM_LAYERS, HIDDEN, STREAMS)
+    assert spec.spec_version == 4
+    assert spec.rank == 2
+    assert spec.width == width
+    assert spec.clamp == "relu"
+    assert spec.stream_convention == "concat"
+    assert spec.oblique is True
+    assert spec.has_biases is True
+    assert spec.content_sha256 == content_sha
+    assert spec.probe_sha256 == probe_sha
+    assert spec.biases[1].tolist() == pytest.approx([0.15, -0.25])
+    assert spec.biases[2].tolist() == pytest.approx([0.0, 0.0])
+    assert spec.biases[5].tolist() == pytest.approx([0.4, 0.05])
+
+    steer(monkeypatch, path)
+    module = glp.glp_steering(NUM_LAYERS, HIDDEN, STREAMS, MAX_TOKENS)
+    assert module.hidden_size == HIDDEN
+    assert module.dir_width == width
+    assert module.stream_convention == "concat"
+    assert module.clamp_relu is True
+    assert module.oblique is True
+    assert module.steer_attn_enabled is False
+    assert module.probes is not None and module.probes.shape == (NUM_LAYERS, 2, width)
+    assert module.read_biases[1].tolist() == pytest.approx([0.15, -0.25])
+    assert dict(module.named_parameters()) == {}
+    assert module.state_dict() == {}
+
+
+def test_v4_fold_hook_supports_oblique_relu_and_wires_both_sites(tmp_path, monkeypatch):
+    tensors = _rank_tensors(LAYERS, rank=2, width=HIDDEN, with_probes=True)
+    content_sha, _ = _grouped_sha256(tensors, LAYERS, rank=2)
+    path = glp_file(
+        tmp_path,
+        metadata={
+            "glp.spec_version": 4,
+            "glp.hook_point": glp.FOLD_HOOK_POINT,
+            "glp.rank": 2,
+            "glp.orthonormal": True,
+            "glp.alpha_default": 1.35,
+            "glp.clamp": "relu",
+            "glp.stream_convention": "mean",
+            "glp.layer_biases": "1.0:0.1,1.1:0.2",
+            "glp.orientation_margin": "1.0:0.3,1.1:0.2",
+            "glp.content_sha256": content_sha,
+        },
+        tensors=tensors,
+    )
+    steer(monkeypatch, path)
+    module = glp.glp_steering(NUM_LAYERS, HIDDEN, STREAMS, MAX_TOKENS)
+    assert module.steer_attn_enabled is True
+    assert module.stream_convention == "mean"
+    assert module.clamp_relu is True
+
+    steer_calls = []
+    write_calls = []
+    monkeypatch.setattr(
+        glp.tilelang_glp, "glp_steer", lambda *a, **kw: steer_calls.append((a, kw))
+    )
+    monkeypatch.setattr(
+        glp.tilelang_glp, "glp_steer_write", lambda *a, **kw: write_calls.append((a, kw))
+    )
+    x = torch.randn(3, HIDDEN).bfloat16()
+    residual = torch.randn(3, STREAMS, HIDDEN).bfloat16()
+    post_mix = torch.rand(3, STREAMS)
+    res_mix = torch.rand(3, STREAMS, STREAMS)
+    rows = torch.tensor([1, 0, 1], dtype=torch.int32)
+    module.steer_attn(1, x, rows)
+    module.steer(1, x, residual, post_mix, res_mix, rows)
+    assert len(write_calls) == 1
+    assert write_calls[0][1]["clamp_relu"] is True
+    assert torch.equal(write_calls[0][1]["probe"], module.probes[1])
+    assert torch.equal(write_calls[0][1]["bias"], module.read_biases[1])
+    assert len(steer_calls) == 1
+    assert steer_calls[0][1]["stream_convention"] == "mean"
+    assert steer_calls[0][1]["clamp_relu"] is True
+    assert torch.equal(steer_calls[0][1]["probe"], module.probes[1])
+
+
+def test_v4_residual_hook_with_mean_stream_convention_never_steers_attn(
+    tmp_path, monkeypatch
+):
+    path = glp_file(
+        tmp_path,
+        metadata={
+            "glp.spec_version": 4,
+            "glp.hook_point": glp.HOOK_POINT,
+            "glp.stream_convention": "mean",
+            "glp.clamp": "none",
+        },
+    )
+    steer(monkeypatch, path)
+    module = glp.glp_steering(NUM_LAYERS, HIDDEN, STREAMS, MAX_TOKENS)
+    assert module.mean_streams is True
+    assert module.steer_attn_enabled is False
+    write_calls = []
+    monkeypatch.setattr(
+        glp.tilelang_glp, "glp_steer_write", lambda *a, **kw: write_calls.append((a, kw))
+    )
+    module.steer_attn(1, torch.randn(3, HIDDEN).bfloat16(), torch.ones(3, dtype=torch.int32))
+    assert write_calls == []
+
+
+def test_v4_fail_closed_gates(tmp_path, caplog):
+    base_v4 = {
+        "glp.spec_version": 4,
+        "glp.hook_point": glp.HOOK_POINT,
+        "glp.layer_ids_zero_based": "1,2",
+    }
+    t_orth = {"direction.1": unit(1), "direction.2": unit(2)}
+
+    # Unrecognised clamp
+    with pytest.raises(ValueError, match="glp.clamp"):
+        glp.load_glp(
+            glp_file(tmp_path, metadata={**base_v4, "glp.clamp": "softplus"}, tensors=t_orth),
+            NUM_LAYERS,
+            HIDDEN,
+        )
+    # Unrecognised stream_convention
+    with pytest.raises(ValueError, match="stream_convention"):
+        glp.load_glp(
+            glp_file(tmp_path, metadata={**base_v4, "glp.stream_convention": "sum"}, tensors=t_orth),
+            NUM_LAYERS,
+            HIDDEN,
+        )
+    # Width S*H without stream_convention='concat' fails closed
+    t_wide = {"direction.1": unit(1, STREAMS * HIDDEN), "direction.2": unit(2, STREAMS * HIDDEN)}
+    with pytest.raises(ValueError, match="stream_convention is required"):
+        glp.load_glp(
+            glp_file(tmp_path, metadata=base_v4, tensors=t_wide),
+            NUM_LAYERS,
+            HIDDEN,
+            STREAMS,
+        )
+    # hc_fold_pre_engram + concat fails closed
+    with pytest.raises(ValueError, match="incompatible"):
+        glp.load_glp(
+            glp_file(
+                tmp_path,
+                metadata={
+                    **base_v4,
+                    "glp.hook_point": glp.FOLD_HOOK_POINT,
+                    "glp.stream_convention": "concat",
+                },
+                tensors=t_wide,
+            ),
+            NUM_LAYERS,
+            HIDDEN,
+            STREAMS,
+        )
+    # Non-positive orientation_margin fails closed
+    for bad_margin in ("1:0.0", "1:-0.1"):
+        with pytest.raises(ValueError, match="orientation_margin"):
+            glp.load_glp(
+                glp_file(
+                    tmp_path,
+                    metadata={**base_v4, "glp.clamp": "relu", "glp.orientation_margin": bad_margin},
+                    tensors=t_orth,
+                ),
+                NUM_LAYERS,
+                HIDDEN,
+            )
+    # clamp='relu' without orientation_margin warns
+    with caplog.at_level("WARNING", logger=glp.logger.name):
+        glp.load_glp(
+            glp_file(tmp_path, metadata={**base_v4, "glp.clamp": "relu"}, tensors=t_orth),
+            NUM_LAYERS,
+            HIDDEN,
+        )
+    assert any("orientation_margin" in rec.message for rec in caplog.records)
+
+    # Negative tau or tau with clamp='none' fails closed
+    with pytest.raises(ValueError, match="clamp_tau"):
+        glp.load_glp(
+            glp_file(
+                tmp_path,
+                metadata={**base_v4, "glp.clamp": "relu", "glp.clamp_tau": -0.05},
+                tensors=t_orth,
+            ),
+            NUM_LAYERS,
+            HIDDEN,
+        )
+    with pytest.raises(ValueError, match="layer_taus"):
+        glp.load_glp(
+            glp_file(
+                tmp_path,
+                metadata={**base_v4, "glp.clamp": "relu", "glp.layer_taus": "1:-0.01"},
+                tensors=t_orth,
+            ),
+            NUM_LAYERS,
+            HIDDEN,
+        )
+    with pytest.raises(ValueError, match="require glp.clamp='relu'"):
+        glp.load_glp(
+            glp_file(
+                tmp_path,
+                metadata={**base_v4, "glp.clamp": "none", "glp.clamp_tau": 0.1},
+                tensors=t_orth,
+            ),
+            NUM_LAYERS,
+            HIDDEN,
+        )
+
+    # Mixed orthogonal / oblique file (probe missing for layer 2) fails closed
+    t_mixed = dict(t_orth)
+    t_mixed["probe.1"] = t_orth["direction.1"].copy()
+    with pytest.raises(ValueError, match="mixed orthogonal/oblique"):
+        glp.load_glp(
+            glp_file(tmp_path, metadata=base_v4, tensors=t_mixed),
+            NUM_LAYERS,
+            HIDDEN,
+        )
+    # Non-biorthogonal probe fails closed (max |W V^T - I| > 1e-3)
+    t_bad_biorth = dict(t_orth)
+    t_bad_biorth["probe.1"] = 1.01 * t_orth["direction.1"]
+    t_bad_biorth["probe.2"] = t_orth["direction.2"].copy()
+    with pytest.raises(ValueError, match="not biorthogonal"):
+        glp.load_glp(
+            glp_file(tmp_path, metadata=base_v4, tensors=t_bad_biorth),
+            NUM_LAYERS,
+            HIDDEN,
+        )
+    # Zero probe fails closed
+    t_zero_probe = dict(t_orth)
+    t_zero_probe["probe.1"] = np.zeros(HIDDEN, dtype=np.float32)
+    t_zero_probe["probe.2"] = t_orth["direction.2"].copy()
+    with pytest.raises(ValueError, match="all-zero"):
+        glp.load_glp(
+            glp_file(tmp_path, metadata=base_v4, tensors=t_zero_probe),
+            NUM_LAYERS,
+            HIDDEN,
+        )
+    # Large probe norm (> 4.0) warns but still loads
+    caplog.clear()
+    t_large = _rank_tensors((1, 2), rank=1, width=HIDDEN, with_probes=True, probe_gain=5.0)
+    with caplog.at_level("WARNING", logger=glp.logger.name):
+        glp.load_glp(
+            glp_file(tmp_path, metadata=base_v4, tensors=t_large),
+            NUM_LAYERS,
+            HIDDEN,
+        )
+    assert any("large probe norm" in rec.message for rec in caplog.records)
+
+    # Orphan glp.probe_sha256 without probe.* fails closed
+    with pytest.raises(ValueError, match="without any probe"):
+        glp.load_glp(
+            glp_file(tmp_path, metadata={**base_v4, "glp.probe_sha256": "a" * 64}, tensors=t_orth),
+            NUM_LAYERS,
+            HIDDEN,
+        )
+    # Wrong glp.probe_sha256 fails closed
+    t_oblique = _rank_tensors((1, 2), rank=1, width=HIDDEN, with_probes=True)
+    with pytest.raises(ValueError, match="probe_sha256"):
+        glp.load_glp(
+            glp_file(tmp_path, metadata={**base_v4, "glp.probe_sha256": "0" * 64}, tensors=t_oblique),
+            NUM_LAYERS,
+            HIDDEN,
+        )
+    # Rank-2 layer_biases missing direction 1 fails closed
+    t_r2 = _rank_tensors((1, 2), rank=2, width=HIDDEN)
+    with pytest.raises(ValueError, match="must cover all 0..1"):
+        glp.load_glp(
+            glp_file(
+                tmp_path,
+                metadata={
+                    **base_v4,
+                    "glp.rank": 2,
+                    "glp.orthonormal": True,
+                    "glp.layer_biases": "1.0:0.1",
+                },
+                tensors=t_r2,
+            ),
+            NUM_LAYERS,
+            HIDDEN,
+        )
+    # Affine orthogonal (layer_biases without probe.*) is valid
+    spec_aff = glp.load_glp(
+        glp_file(
+            tmp_path,
+            metadata={**base_v4, "glp.layer_biases": "1:0.25"},
+            tensors=t_orth,
+        ),
+        NUM_LAYERS,
+        HIDDEN,
+    )
+    assert spec_aff.oblique is False
+    assert spec_aff.has_biases is True
+    assert spec_aff.biases[1].tolist() == pytest.approx([0.25])
+    assert spec_aff.biases[2].tolist() == pytest.approx([0.0])
+
+
+def test_v4_direction_zero_allowed_for_residual_stream_post_layer(tmp_path):
+    path = glp_file(
+        tmp_path,
+        metadata={
+            "glp.spec_version": 4,
+            "glp.hook_point": glp.HOOK_POINT,
+            "glp.layer_ids_zero_based": "0,1",
+        },
+        tensors={"direction.0": unit(0), "direction.1": unit(1)},
+    )
+    spec = glp.load_glp(path, NUM_LAYERS, HIDDEN)
+    assert sorted(spec.directions) == [0, 1]
+
+
+def test_alpha_zero_is_strict_noop_contract(tmp_path, monkeypatch, launches):
+    path = glp_file(tmp_path, metadata={"glp.alpha_default": 0.0})
+    steer(monkeypatch, path)
+    module = glp.glp_steering(NUM_LAYERS, HIDDEN, STREAMS, MAX_TOKENS)
+    assert module.layers == frozenset()
+    x = torch.randn(3, HIDDEN).bfloat16()
+    residual = torch.randn(3, STREAMS, HIDDEN).bfloat16()
+    post_mix = torch.rand(3, STREAMS)
+    res_mix = torch.rand(3, STREAMS, STREAMS)
+    module.steer(1, x, residual, post_mix, res_mix, torch.ones(3, dtype=torch.int32))
+    assert launches == []
+
+
+def test_v4_prefix_cache_salt_depends_on_all_behavioural_fields(tmp_path):
+    tensors_a = _rank_tensors((1, 2), rank=2, width=HIDDEN, with_probes=True, probe_gain=0.4)
+    tensors_b = dict(tensors_a)
+    # Change only probe.1 (keep biorthogonal)
+    basis_1 = np.stack([tensors_a["direction.1"], tensors_a["direction.1.1"]], axis=0)
+    new_probes = _oblique_probes(basis_1, seed=999, gain=0.7)
+    tensors_b["probe.1"] = new_probes[0]
+    tensors_b["probe.1.1"] = new_probes[1]
+
+    base = {
+        "glp.spec_version": 4,
+        "glp.hook_point": glp.HOOK_POINT,
+        "glp.rank": 2,
+        "glp.orthonormal": True,
+        "glp.alpha_default": 1.0,
+        "glp.dir_scales": "1.0,0.5",
+        "glp.layer_scales": "1:1.0,2:1.0",
+        "glp.layer_biases": "1.0:0.1,1.1:0.2",
+        "glp.clamp": "relu",
+        "glp.clamp_tau": 0.0,
+        "glp.stream_convention": "mean",
+        "glp.layer_ids_zero_based": "1,2",
+        "glp.orientation_margin": "1.0:0.5,1.1:0.5",
+    }
+
+    def salt(meta_delta=None, tensors=tensors_a):
+        meta = dict(base)
+        if meta_delta:
+            meta.update(meta_delta)
+        p = glp_file(tmp_path, metadata=meta, tensors=tensors)
+        return glp.load_glp(p, NUM_LAYERS, HIDDEN, STREAMS).prefix_cache_salt
+
+    ref = salt()
+    assert salt(tensors=tensors_b) != ref
+    assert salt({"glp.alpha_default": 1.35}) != ref
+    assert salt({"glp.dir_scales": "1.0,0.75"}) != ref
+    assert salt({"glp.layer_scales": "1:1.0,2:0.5"}) != ref
+    assert salt({"glp.layer_biases": "1.0:0.1,1.1:0.3"}) != ref
+    assert salt({"glp.clamp": "none", "glp.clamp_tau": None}) != ref
+    assert salt({"glp.clamp_tau": 0.05}) != ref
+    assert salt({"glp.stream_convention": "per_stream"}) != ref

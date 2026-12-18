@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
+import contextlib
 import copy
 import inspect
 import json
@@ -61,6 +62,11 @@ from spark_ds41.sampling.sink import SinkConfig
 from vllm.v1.worker.ubatching import dbo_current_ubatch_id
 
 from spark_ds41.model import kernels, l2_prefetch, sp_prefill
+from spark_ds41.tilelang.roce_direct import (
+    DIRECT_ROCE_MAX_ROWS,
+    DirectRocePending,
+    allow_direct_roce,
+)
 from spark_ds41.model.attention import DeepseekV4Attention
 from spark_ds41.model.ced import ced_decoder_start, gather_rows, gather_sp_rows, scatter_rows
 from spark_ds41.model.engram import Engram, EngramLayout, NgramHashState
@@ -370,6 +376,7 @@ class DeepseekV4DecoderLayer(nn.Module):
         layer_idx: int = 0,
         steer_rows: torch.Tensor | None = None,
         encoder_only: bool = False,
+        direct_roce_ffn: bool = False,
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
         if isinstance(x, list):
             # Pop the caller's carry list in place so nn.Module.__call__'s *args
@@ -387,6 +394,8 @@ class DeepseekV4DecoderLayer(nn.Module):
         if residual is None:
             residual = x
         if apply_engram:
+            if isinstance(previous_output, DirectRocePending):
+                previous_output = previous_output.materialize()
             if previous_output is not None and sp_rows is not None:
                 from spark_ds41.tilelang.collectives import RankOrderParts
 
@@ -504,7 +513,13 @@ class DeepseekV4DecoderLayer(nn.Module):
         )
         deferred_wob = None
         if sp_rows is None:
-            with kernels.mxfp8_inputs(x_q):
+            allow_attn_direct = (
+                not encoder_only
+                and getattr(self.mhc, "supports_direct_roce", False)
+                and not (glp is not None and getattr(glp, "step_active", True))
+                and int(residual.shape[0]) <= DIRECT_ROCE_MAX_ROWS
+            )
+            with kernels.mxfp8_inputs(x_q), allow_direct_roce(allow_attn_direct):
                 x = self.attn(positions, x, None)
         elif ab_enabled:
             from spark_ds41.tilelang.wo import defer_sp_full_wob_half
@@ -526,6 +541,10 @@ class DeepseekV4DecoderLayer(nn.Module):
                 x = sp_prefill.unreduced_parts(x)
         del x_q
         if glp is not None:
+            if isinstance(x, DirectRocePending) and (
+                steer_rows is not None or getattr(glp, "step_active", True)
+            ):
+                x = x.materialize()
             glp.steer_attn(layer_idx, x, steer_rows)
         if ab_enabled and isinstance(x, torch.Tensor) and x.ndim == 2:
             x, residual, post_mix, res_mix, ffn_pre = kernels.run_ab_ffn_sp(
@@ -561,7 +580,12 @@ class DeepseekV4DecoderLayer(nn.Module):
         )
         del attn_pre
         if sp_rows is None:
-            with kernels.mxfp8_inputs(x_q):
+            allow_ffn_direct = (
+                direct_roce_ffn
+                and not (glp is not None and getattr(glp, "step_active", True))
+                and int(residual.shape[0]) <= DIRECT_ROCE_MAX_ROWS
+            )
+            with kernels.mxfp8_inputs(x_q), allow_direct_roce(allow_ffn_direct):
                 x = self.ffn(x, input_ids)
             del x_q
         else:
@@ -1243,9 +1267,19 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
         )
         if suppress_l2pf:
             l2_prefetch.maybe_reset_persisting_l2(full_num_tokens)
+        mhc_l2_ctx = contextlib.nullcontext()
+        if (
+            full_num_tokens >= 512
+            and hidden_states.is_cuda
+            and not torch.cuda.is_current_stream_capturing()
+        ):
+            from spark_ds41.tilelang import mhc as tilelang_mhc
+
+            mhc_l2_ctx = tilelang_mhc.l2_persist_scope(hidden_states.device)
         with (
             kernels.async_sinkhorn(use_async_sinkhorn),
             l2_prefetch.suppress_for_step(suppress_l2pf),
+            mhc_l2_ctx,
         ):
             layer = None
             for idx, layer in enumerate(
@@ -1307,6 +1341,36 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
                             _sp, _nt, _ms, _ss
                         )
                     )
+                _next_layer = (
+                    self.layers[idx + 1] if idx + 1 < self.end_layer else None
+                )
+                _glp_active = self.glp is not None and getattr(
+                    self.glp, "step_active", True
+                )
+                _next_is_engram = (
+                    _next_layer is not None
+                    and getattr(_next_layer, "engram", None) is not None
+                    and engram_hashes is not None
+                )
+                _next_is_ced = (
+                    ced_indices is not None and idx + 1 == self.ced_decoder_start
+                )
+                _aux_ok = (idx + 1 not in self.aux_hidden_state_layers) or (
+                    _next_layer is not None
+                    and getattr(_next_layer.mhc, "supports_fused_aux", False)
+                )
+                _direct_roce_ffn = (
+                    sp is None
+                    and not boundary_encoder_only
+                    and _next_layer is not None
+                    and isinstance(_next_layer, DeepseekV4DecoderLayer)
+                    and getattr(_next_layer.mhc, "supports_direct_roce", False)
+                    and not _glp_active
+                    and not _next_is_engram
+                    and not _next_is_ced
+                    and _aux_ok
+                    and full_num_tokens <= DIRECT_ROCE_MAX_ROWS
+                )
                 try:
                     hidden_states, residual, post_mix, res_mix, pre_mix = layer(
                         carry,
@@ -1327,6 +1391,7 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
                         layer_idx=idx,
                         steer_rows=steer_rows,
                         encoder_only=boundary_encoder_only,
+                        direct_roce_ffn=_direct_roce_ffn,
                     )
                 finally:
                     if _nxt_engram is not None:
@@ -1393,6 +1458,8 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
                 if self.glp is not None:
                     glp_layers = getattr(self.glp, "layers", None)
                     if glp_layers is None or idx in glp_layers:
+                        if isinstance(hidden_states, DirectRocePending):
+                            hidden_states = hidden_states.materialize()
                         if residual is not None and residual.is_cuda:
                             kernels.wait_sinkhorn(residual.device)
                         self.glp.steer(

@@ -581,9 +581,13 @@ def test_tile_height_follows_routes_per_expert():
     assert calls["gate_up"][2].get("fuse_swiglu") is not True
     assert calls["late_gate_up"][2]["fuse_swiglu"] is True
     assert "mid_swiglu" not in calls
-    assert calls["mid_gate_up"][2]["fuse_swiglu"] is True
+    assert calls["mid_gate_up"][0].__name__ == "moe_ws_gate_up_fused_96"
+    assert calls["mid_gate_up"][2]["block_M"] == 32
+    assert calls["mid_gate_up"][2]["block_N"] == 384
     assert "prefill_swiglu" not in calls
-    assert calls["prefill_gate_up"][2]["fuse_swiglu"] is True
+    assert calls["prefill_gate_up"][0].__name__ == "moe_ws_gate_up_fused_96"
+    assert calls["prefill_gate_up"][2]["block_M"] == 64
+    assert calls["prefill_gate_up"][2]["block_N"] == 384
     assert calls["tall_gate_up"][0].__name__ == "moe_ws_gate_up_fused_96"
     assert calls["tall_gate_up"][2]["block_M"] == 96
     assert calls["tall_gate_up"][2]["block_N"] == 384
@@ -934,7 +938,7 @@ def test_grouped_fp8_fp4_gemm_defers_barrier_init_and_down_stages():
     calls = plan.kernels()
     assert calls["gate_up"][2]["num_stages"] == 3
     assert calls["late_gate_up"][2]["num_stages"] == 3
-    assert calls["prefill_gate_up"][2]["num_stages"] == 3
+    assert calls["prefill_gate_up"][2]["num_stages"] == 2
     assert calls["down"][2]["num_stages"] == 2
     assert calls["late_down"][2]["num_stages"] == 2
     assert calls["prefill_down"][2]["num_stages"] == 3
@@ -1263,3 +1267,111 @@ def test_warp0_sfb_barriers_redux_and_compact_tall_route_output_bits(intermediat
     out_compact = torch.empty_like(x)
     compact_dispatch.combine(y_compact, layout, out_compact)
     assert torch.equal(out_compact.view(torch.int16), out_ref.view(torch.int16))
+
+
+@pytest.mark.parametrize(
+    "hidden, intermediate",
+    [
+        (5120, 576),  # TP4 (tail=64)
+        (5120, 768),  # TP3 (tail=0)
+        (5120, 320),  # TP8 (tail=64)
+        (5120, 128),  # TP8 small (k_full=1, tail=0 -> 2K-1bit for all decode M)
+    ],
+)
+def test_decode_1bit_parity_deadrows_and_cudagraph_replay(hidden: int, intermediate: int):
+    """1-bit decode MoE (mega for M<=3 when k_full>=2, 2K-1bit otherwise) matches
+    the FP32 fallback bit-for-bit across all cluster shapes, mixed live + DeadRows
+    (including partial -1 and all-dead batches), and 50 CUDA-graph replays with
+    self-resetting DoneCnt/Ctrl/ExpDone/ReadyQ."""
+    num_experts, topk = 32, 6
+    w13_packed, w13_sf, _ = _experts(num_experts, 2 * intermediate, hidden, 211)
+    w2_packed, w2_sf, _ = _experts(num_experts, hidden, intermediate, 212)
+    # Exercise >32 exceptions in a K-tile
+    w13_sf[2, :40, 0] = 112
+    w2_sf[2, :40, 0] = 112
+    plan = _plan(
+        num_experts,
+        topk,
+        hidden,
+        intermediate,
+        swiglu_limit=LIMIT,
+        out_dtype=torch.float32,
+    )
+    assert plan.has_decode_1bit
+    assert plan.has_mega_decode_1bit == (intermediate // 128 >= 2)
+    weights = plan.prepare_weights(w13_packed, w13_sf, w2_packed, w2_sf)
+
+    for rows in (1, 2, 3, 4, 6, 12, 16, 32, 64):
+        x = (
+            torch.randn((rows, hidden), generator=_gen(220 + rows), device=DEVICE) * 0.5
+        ).bfloat16()
+        shared = (
+            torch.randn((rows, hidden), generator=_gen(290 + rows), device=DEVICE) * 0.5
+        ).bfloat16()
+        shared[0, 0] = -0.0
+        ids, route_weights = _routes(rows, num_experts, topk, 360 + rows, torch.int32)
+        tokens = cast_mxfp8(x)
+
+        cases = [ids]
+        if rows >= 2:
+            mixed = ids.clone()
+            mixed[0, :] = -1
+            if rows >= 3:
+                mixed[-1, 2:5] = -1
+            cases.append(mixed)
+        if rows in (1, 4):
+            cases.append(torch.full_like(ids, -1))
+
+        for cur_ids in cases:
+            ref_fp32 = torch.empty((rows, hidden), dtype=torch.float32, device=DEVICE)
+            plan.run(tokens, cur_ids, route_weights, weights, ref_fp32)
+            ref_bf16 = (ref_fp32 + shared.float()).bfloat16()
+
+            out_sh = torch.full(
+                (rows, hidden), float("nan"), dtype=torch.bfloat16, device=DEVICE
+            )
+            plan.run(tokens, cur_ids, route_weights, weights, out_sh, shared=shared)
+            assert torch.equal(out_sh.view(torch.int16), ref_bf16.view(torch.int16))
+            assert int(plan._decode_done_cnt.sum().item()) == 0
+            assert int(plan._decode_ctrl.sum().item()) == 0
+            if plan._decode_exp_done is not None:
+                assert int(plan._decode_exp_done.sum().item()) == 0
+                assert int(plan._decode_ready_q.sum().item()) == 0
+
+    # 50-iteration CUDA-graph replay (mega M=1, mega M=3 mixed dead, 2K-1bit M=12 mixed dead)
+    for rows in (1, 3, 12):
+        x = (
+            torch.randn((rows, hidden), generator=_gen(420 + rows), device=DEVICE) * 0.5
+        ).bfloat16()
+        shared = (
+            torch.randn((rows, hidden), generator=_gen(450 + rows), device=DEVICE) * 0.5
+        ).bfloat16()
+        ids, route_weights = _routes(rows, num_experts, topk, 480 + rows, torch.int32)
+        if rows >= 3:
+            ids[1, :] = -1
+            ids[2, 1:4] = -1
+        tokens = cast_mxfp8(x)
+        ws = torch.empty(
+            workspace_bytes(plan.workspace_specs(rows, ids.dtype)),
+            dtype=torch.uint8,
+            device=DEVICE,
+        )
+        ref_fp32 = torch.empty((rows, hidden), dtype=torch.float32, device=DEVICE)
+        plan.run(tokens, ids, route_weights, weights, ref_fp32, ws)
+        ref_bf16 = (ref_fp32 + shared.float()).bfloat16()
+
+        out_cg = torch.empty((rows, hidden), dtype=torch.bfloat16, device=DEVICE)
+        torch.cuda.synchronize()
+        graph = torch.cuda.CUDAGraph()
+        with torch.cuda.graph(graph):
+            plan.run(tokens, ids, route_weights, weights, out_cg, ws, shared=shared)
+        for _ in range(50):
+            out_cg.fill_(float("nan"))
+            graph.replay()
+            torch.cuda.synchronize()
+            assert torch.equal(out_cg.view(torch.int16), ref_bf16.view(torch.int16))
+        assert int(plan._decode_done_cnt.sum().item()) == 0
+        assert int(plan._decode_ctrl.sum().item()) == 0
+        if plan._decode_exp_done is not None:
+            assert int(plan._decode_exp_done.sum().item()) == 0
+            assert int(plan._decode_ready_q.sum().item()) == 0

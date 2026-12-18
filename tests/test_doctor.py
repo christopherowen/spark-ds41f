@@ -1351,6 +1351,23 @@ class GLPReaderTest(unittest.TestCase):
         self.assertIn("would not start, the stock model name included", problems[0])
         self.assertEqual(calls[2], ("sh", "-c", f"head -c 65536 {self.GLP} | base64 -w0"))
 
+    def test_a_v4_vector_refusal_reports_v4_fields(self) -> None:
+        v4 = {
+            "glp.mode": "project",
+            "glp.spec_version": 4,
+            "glp.hook_point": "hc_fold_pre_engram",
+            "glp.rank": 2,
+            "glp.clamp": "relu",
+            "glp.stream_convention": "mean",
+        }
+        problems, _ = self.head(1, self.REFUSAL, self.gguf(v4))
+        self.assertEqual(len(problems), 1)
+        self.assertIn(
+            "(glp.spec_version 4, glp.hook_point 'hc_fold_pre_engram', "
+            "glp.rank 2, glp.clamp 'relu', glp.stream_convention 'mean')",
+            problems[0],
+        )
+
     def test_a_refusal_without_readable_metadata_still_fails(self) -> None:
         problems, _ = self.head(1, "ValueError: /glp/vector.gguf: not a GGUF file\n", b"\0" * 64)
         self.assertIn("(its GGUF metadata is unreadable): ValueError", problems[0])

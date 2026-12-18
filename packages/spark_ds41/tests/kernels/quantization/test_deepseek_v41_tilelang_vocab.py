@@ -1030,3 +1030,166 @@ def test_refine_vocab_greedy_partials_grid_x_persistent_waves(has_bias, active_c
         assert torch.equal(act_r[:, :1], ref_r[:, :1])
     assert torch.equal(act_pv[:, :check_tiles], ref_pv[:, :check_tiles])
     assert torch.equal(act_pi[:, :check_tiles], ref_pi[:, :check_tiles])
+
+
+@pytest.mark.parametrize("out_dtype", [torch.bfloat16, torch.float32])
+def test_tma_single_read_packed_projection_0ulp(out_dtype):
+    """Single-read TMA 128/256/384 packed BF16 projection is strictly 0-ULP
+    (torch.equal) identical to legacy packed_vocab_projection, including
+    non-divisible N and out-of-window exceptions."""
+    from spark_ds41.tilelang.vocab import packed_vocab_projection, tile_config
+
+    torch.manual_seed(77)
+    n, k = 1000, 512
+    weight = (torch.randn(n, k, device=DEVICE) * 0.15).bfloat16()
+    weight[0, 17] = 1e-12
+    weight[63, 129] = 1e5
+    weight[n - 1, k - 3] = 1e-12
+    layer = _packed_layer(weight)
+    prepare_packed_head(layer, out_dtype)
+    assert set(layer.tilelang_vocab) == set(ROW_TILES)
+    assert set(layer.tilelang_vocab_wide) == {256, 384}
+
+    tl_out = (
+        torch.bfloat16 if out_dtype == torch.bfloat16 else torch.float32
+    )
+    import tilelang.language as T
+
+    ref_kernel = packed_vocab_projection(
+        n,
+        k,
+        layer.packed_bf16_exponent_base,
+        block_M=128,
+        out_dtype=T.bfloat16 if tl_out == torch.bfloat16 else T.float32,
+        **tile_config(128, k),
+    )
+    for rows in (64, 96, 128, 192, 256, 384, 512):
+        x = (torch.randn(rows, k, device=DEVICE) * 0.25).bfloat16()
+        actual = project_head(layer, x)
+        expected = torch.empty((rows, n), dtype=out_dtype, device=DEVICE)
+        ref_kernel(
+            x,
+            layer.weight,
+            layer.weight_exception_rows,
+            layer.weight_exception_entries,
+            layer.weight_row_offsets,
+            expected,
+        )
+        assert torch.equal(actual, expected), f"0-ULP mismatch at rows={rows}, dtype={out_dtype}"
+
+
+def test_drafter_accelerated_heads_dual_exact_and_cudagraph():
+    """Drafter-only MXFP4 lm_head + MXFP8 markov_w2 + Dual-Exact Top-16 rescore:
+    leaves target lm_head untouched 0-ULP, matches exact top-1/top-2 on
+    non-divisible N, and replays bit-identically under CUDA graphs."""
+    from spark_ds41.tilelang.vocab import (
+        drafter_mxfp4_project_base,
+        drafter_mxfp8_markov_rescore_greedy_pairs,
+        prepare_drafter_accelerated_heads,
+    )
+
+    torch.manual_seed(91)
+    n, k_lm, k_mw = 1000, 512, 256
+    vocab = n - 17
+    vocab_start = 32320
+    w_lm = (torch.randn(n, k_lm, device=DEVICE) * 0.15).bfloat16()
+    w_lm[0, 5] = 1e-12
+    w_lm[vocab - 1, k_lm - 1] = 1e4
+    w_mw = (torch.randn(n, k_mw, device=DEVICE) * 0.35).bfloat16()
+    w_mw[7, 13] = 1e-12
+
+    lm_layer = _packed_layer(w_lm)
+    mw_layer = _packed_layer(w_mw)
+    mw_layer.tilelang_markov_head = True
+    prepare_packed_head(lm_layer, torch.bfloat16)
+    prepare_packed_head(mw_layer, torch.bfloat16)
+
+    # Snapshot target lm_head projection before drafter preparation
+    x_check = (torch.randn(16, k_lm, device=DEVICE) * 0.25).bfloat16()
+    target_before = project_head(lm_layer, x_check).clone()
+
+    assert prepare_drafter_accelerated_heads(lm_layer, mw_layer) is True
+    # Target lm_head must be strictly 0-ULP untouched
+    assert torch.equal(project_head(lm_layer, x_check), target_before)
+    assert not hasattr(lm_layer, "_drafter_mxfp4_lm_weights")
+
+    # Realistic signal so top-1 and runner-up are well separated across tiles
+    r, steps = 4, 5
+    m_tot = r * steps
+    raw = torch.randn(m_tot, k_lm, device=DEVICE)
+    winners = torch.randint(0, vocab, (m_tot,), device=DEVICE)
+    runners = (winners + 128) % vocab
+    raw = raw + 2.0 * w_lm[winners].float() + 1.2 * w_lm[runners].float()
+    x_all = (raw * 0.25).bfloat16().contiguous()
+    m_emb = (torch.randn(r, k_mw, device=DEVICE) * 0.4).bfloat16().contiguous()
+
+    ref_base = project_head(lm_layer, x_all).view(r, steps, n)
+    ref_bias = project_head(mw_layer, m_emb)
+    approx_base = drafter_mxfp4_project_base(mw_layer, x_all).view(r, steps, n)
+    x_3d = x_all.view(r, steps, k_lm)
+
+    for step_i in range(steps):
+        for top2 in (False, True):
+            pairs = torch.empty((r, 4 if top2 else 2), dtype=torch.float32, device=DEVICE)
+            drafter_mxfp8_markov_rescore_greedy_pairs(
+                lm_layer,
+                mw_layer,
+                m_emb,
+                x_3d[:, step_i],
+                approx_base[:, step_i],
+                vocab=vocab,
+                vocab_start=vocab_start,
+                out=pairs,
+                top2=top2,
+                reverse=bool(step_i & 1),
+            )
+            ref_tot = (ref_base[:, step_i, :vocab] + ref_bias[:, :vocab]).float()
+            ref_t2 = torch.topk(ref_tot, 2, dim=-1)
+            got_i1 = pairs[:, 1].view(torch.int32).long() - vocab_start
+            assert torch.equal(got_i1, ref_t2.indices[:, 0])
+            if top2:
+                got_i2 = pairs[:, 3].view(torch.int32).long() - vocab_start
+                # Runner-up is exact best column outside the winning 64-column tile.
+                masked = ref_tot.clone()
+                for row_idx in range(r):
+                    win_tile = int(got_i1[row_idx].item()) // 64
+                    masked[row_idx, win_tile * 64 : min((win_tile + 1) * 64, vocab)] = float("-inf")
+                expected_i2 = masked.argmax(dim=-1)
+                assert torch.equal(got_i2, expected_i2)
+
+    # Verify CUDA graph capture + replay bit-exactness
+    pairs_eager = torch.empty((r, 4), dtype=torch.float32, device=DEVICE)
+    pairs_graph = torch.empty((r, 4), dtype=torch.float32, device=DEVICE)
+    base_graph = torch.empty((m_tot, n), dtype=torch.bfloat16, device=DEVICE)
+    drafter_mxfp4_project_base(mw_layer, x_all, out=base_graph)
+    drafter_mxfp8_markov_rescore_greedy_pairs(
+        lm_layer,
+        mw_layer,
+        m_emb,
+        x_3d[:, 0],
+        base_graph.view(r, steps, n)[:, 0],
+        vocab=vocab,
+        vocab_start=vocab_start,
+        out=pairs_eager,
+        top2=True,
+        reverse=True,
+    )
+    torch.cuda.synchronize()
+    g = torch.cuda.CUDAGraph()
+    with torch.cuda.graph(g):
+        drafter_mxfp4_project_base(mw_layer, x_all, out=base_graph)
+        drafter_mxfp8_markov_rescore_greedy_pairs(
+            lm_layer,
+            mw_layer,
+            m_emb,
+            x_3d[:, 0],
+            base_graph.view(r, steps, n)[:, 0],
+            vocab=vocab,
+            vocab_start=vocab_start,
+            out=pairs_graph,
+            top2=True,
+            reverse=True,
+        )
+    g.replay()
+    torch.cuda.synchronize()
+    assert torch.equal(pairs_graph, pairs_eager)

@@ -1410,11 +1410,13 @@ def test_indexer_score_vectorizes_kpool_loads_and_coschedules_dense_rows():
 
     cand_src = indexer_score_v41(16384, 256, candidates=True).get_kernel_source()
     cand_hdr, cand_body = cand_src.split("__global__", 1)
-    assert "__tl_load_k_shared_candidates(" in cand_hdr
-    assert "__tl_reduce_store_scores_candidates(" in cand_hdr
-    assert "__tl_score_row_candidates_fast(" in cand_body
-    assert "/ rows" in cand_body
-    assert "% rows" in cand_body
+    assert "cp_async_gs_conditional<16>" in cand_body
+    assert "__shfl_xor_sync" in cand_body
+    assert "__shfl_sync" in cand_body
+    assert "__syncthreads()" not in cand_body
+    assert "__tl_load_k_shared_candidates(" not in cand_hdr
+    assert "__tl_reduce_store_scores_candidates(" not in cand_hdr
+    assert "__tl_score_row_candidates_fast(" not in cand_body
     assert "__tl_score_rows_dense_fast<" not in cand_body
 
 

@@ -62,8 +62,39 @@ _KEY_NEG_INF = 0x007F
 # mathematically contains 100% of the exact top-K positions (or 8-token candidate
 # blocks), pruning 93-97% of the global Scores reads with zero approximation.
 _BLOCKMAX_BLOCK = 32
-_BLOCKMAX_CHUNK_SHIFT = 4
+_BLOCKMAX_CHUNK_SHIFT = 5
 _BLOCKMAX_MAX_CTAS = 64
+_BLOCKMAX_SMALL_MAX_ROWS = 256
+_BLOCKMAX_SMALL_ROW_GROUP = 4
+_BLOCKMAX_PREFILL_ROW_GROUP = 6
+_PREFILL_CAND_MAX_CTAS = 8
+_DECODE_CAND_MAX_CTAS = 256
+
+_PURE_SCORE_PASS_CONFIGS = {
+    tilelang.PassConfigKey.TL_DISABLE_WARP_SPECIALIZED: True,
+    tilelang.PassConfigKey.TL_DISABLE_THREAD_STORAGE_SYNC: True,
+    tilelang.PassConfigKey.TL_DISABLE_SAFE_MEMORY_ACCESS: True,
+    tilelang.PassConfigKey.TL_DISABLE_BUFFER_INIT_CHECK: True,
+}
+
+
+def _score_layout_64x64():
+    return T.Fragment(
+        [64, 64],
+        forward_thread_fn=lambda i, j: (i // 16) * 32 + (i % 8) * 4 + (j % 8) // 2,
+        forward_index_fn=lambda i, j: (j // 8) * 4 + ((i % 16) // 8) * 2 + (j % 2),
+    )
+
+
+def _score_layout_32x32_t32():
+    return T.Fragment(
+        [32, 32],
+        forward_thread_fn=lambda i, j: (i % 8) * 4 + (j % 8) // 2,
+        forward_index_fn=lambda i, j: (i // 16) * 16
+        + (j // 8) * 4
+        + ((i % 16) // 8) * 2
+        + (j % 2),
+    )
 
 
 def page_bytes(page_size: int) -> int:
@@ -91,7 +122,13 @@ def _decode_score_max_ctas(width: int) -> int:
 
 def _score_call(width, page_size, candidates):
     if candidates:
-        return prepare.call(indexer_score_v41, width, page_size, True)
+        return prepare.call(
+            indexer_score_v41,
+            width,
+            page_size,
+            True,
+            max_ctas=_PREFILL_CAND_MAX_CTAS,
+        )
     return prepare.call(
         indexer_score_v41,
         width,
@@ -101,7 +138,15 @@ def _score_call(width, page_size, candidates):
     )
 
 
-def _score_decode_call(width, page_size):
+def _score_decode_call(width, page_size, candidates=False):
+    if candidates:
+        return prepare.call(
+            indexer_score_v41,
+            width,
+            page_size,
+            True,
+            max_ctas=_DECODE_CAND_MAX_CTAS,
+        )
     return prepare.call(
         indexer_score_v41,
         width,
@@ -109,6 +154,22 @@ def _score_decode_call(width, page_size):
         False,
         max_ctas=_decode_score_max_ctas(width),
         row_group=_DECODE_SCORE_ROW_GROUP,
+    )
+
+
+def _blockmax_score_call(
+    width,
+    page_size,
+    candidate_blocks,
+    *,
+    row_group: int = _BLOCKMAX_PREFILL_ROW_GROUP,
+):
+    return prepare.call(
+        indexer_score_blockmax_v41,
+        width,
+        page_size,
+        candidate_blocks,
+        row_group=row_group,
     )
 
 
@@ -911,7 +972,7 @@ __device__ __forceinline__ void __tl_score_row_candidates_fast(
 """
 
 
-@tilelang.jit
+@tilelang.jit(pass_configs=_PURE_SCORE_PASS_CONFIGS)
 def indexer_score_v41(
     width: int,
     page_size: int,
@@ -1023,6 +1084,7 @@ def indexer_score_v41(
             for h in T.Parallel(heads):
                 SFQ_shared[h, 0] = QScale[row, h]
                 W_shared[h] = T.cast(Weights[row, h], accum_dtype)
+            T.sync_threads()
             for i in T.serial(
                 T.ceildiv(T.max(T.ceildiv(extent, block_P) - cta, 0), ctas)
             ):
@@ -1114,6 +1176,7 @@ def indexer_score_v41(
                         K_shared,
                         SFK_shared,
                     )
+                T.sync_threads()
                 T.mma_gemm_blockscaled(
                     K_shared,
                     Q_shared,
@@ -1134,6 +1197,7 @@ def indexer_score_v41(
                     contrib[p, h] = T.cast(
                         T.cast(T.fmul(dot, W_shared[h]), T.bfloat16), accum_dtype
                     )
+                T.sync_threads()
                 if use_vec128 and candidates:
                     T.call_extern(
                         "handle",
@@ -1159,6 +1223,7 @@ def indexer_score_v41(
                                 T.cast(total[p], T.bfloat16),
                                 -T.infinity(T.bfloat16),
                             )
+                T.sync_threads()
 
     fast_vec128 = (
         use_vec128 and block_P == 64 and D == 128 and threads == 128 and heads == 32
@@ -1359,15 +1424,307 @@ def indexer_score_v41(
 
         return indexer_score
 
-    if fast_vec128:
+    fast_cand = (
+        fast_vec128
+        and page_size % CANDIDATE_BLOCK == 0
+        and width % 32 == 0
+    )
+    if fast_cand:
+        cand_block_P = 32
+        blocks_per_page = page_size // CANDIDATE_BLOCK
+        total_w_tiles = width // cand_block_P
+        cand_ctas = min(total_w_tiles, max_ctas)
+        chunk_tiles = tilelang.cdiv(total_w_tiles, cand_ctas)
+
+        @T.macro
+        def issue_cand_whole(
+            KPool,
+            KScale,
+            PageTable,
+            Candidates,
+            K_s,
+            SFK_s,
+            blk_valid_s,
+            row,
+            p0,
+            lane,
+            stage,
+        ):
+            my_page = T.alloc_var(T.int32, init=0)
+            my_base = T.alloc_var(T.int32, init=0)
+            my_bv = T.alloc_var(T.int32, init=0)
+            if lane < 4:
+                raw_blk = Candidates[row, (p0 >> 3) + lane]
+                if (raw_blk >= 0) & (table_width >= 1):
+                    lpage = T.min(raw_blk // blocks_per_page, table_width - 1)
+                    raw_pg = PageTable[row, lpage]
+                    my_page = T.min(T.max(raw_pg, 0), pool_pages - 1)
+                    my_base = (raw_blk % blocks_per_page) * CANDIDATE_BLOCK
+                    my_bv = 1
+                blk_valid_s[stage, lane] = my_bv
+            c = lane & 3
+            off = lane >> 2
+            for b_i in (0, 1, 2, 3):
+                pg = T.shfl_sync(my_page, b_i, 32)
+                bs = T.shfl_sync(my_base, b_i, 32)
+                bv = T.shfl_sync(my_bv, b_i, 32)
+                p = b_i * 8 + off
+                vld = (bv != 0) & (pg >= 0) & (pg < pool_pages)
+                T.ptx_cp_async(
+                    T.access_ptr(K_s[stage, p, c * 32], "w", 32),
+                    T.access_ptr(KPool[pg, (bs + off) * D + c * 32], "r", 32),
+                    32,
+                    predicate=vld,
+                )
+                if lane < 2:
+                    sp = b_i * 8 + lane * 4
+                    T.ptx_cp_async(
+                        T.access_ptr(SFK_s[stage, sp, 0], "w", 4),
+                        T.access_ptr(
+                            KScale[pg, scale_word0 + bs + lane * 4], "r", 4
+                        ),
+                        4,
+                        predicate=vld,
+                    )
+            T.ptx_commit_group()
+
+        @T.macro
+        def issue_cand_partial(
+            KPool,
+            KScale,
+            PageTable,
+            Candidates,
+            K_s,
+            SFK_s,
+            blk_valid_s,
+            row,
+            p0,
+            extent,
+            lane,
+            stage,
+        ):
+            my_page = T.alloc_var(T.int32, init=0)
+            my_base = T.alloc_var(T.int32, init=0)
+            my_bv = T.alloc_var(T.int32, init=0)
+            if lane < 4:
+                raw_blk = Candidates[row, (p0 >> 3) + lane]
+                if (raw_blk >= 0) & (table_width >= 1):
+                    lpage = T.min(raw_blk // blocks_per_page, table_width - 1)
+                    raw_pg = PageTable[row, lpage]
+                    my_page = T.min(T.max(raw_pg, 0), pool_pages - 1)
+                    my_base = (raw_blk % blocks_per_page) * CANDIDATE_BLOCK
+                    my_bv = 1
+                blk_valid_s[stage, lane] = my_bv
+            c = lane & 3
+            off = lane >> 2
+            for b_i in (0, 1, 2, 3):
+                pg = T.shfl_sync(my_page, b_i, 32)
+                bs = T.shfl_sync(my_base, b_i, 32)
+                bv = T.shfl_sync(my_bv, b_i, 32)
+                p = b_i * 8 + off
+                vld = (
+                    (bv != 0)
+                    & (pg >= 0)
+                    & (pg < pool_pages)
+                    & (p0 + p < extent)
+                )
+                T.ptx_cp_async(
+                    T.access_ptr(K_s[stage, p, c * 32], "w", 32),
+                    T.access_ptr(KPool[pg, (bs + off) * D + c * 32], "r", 32),
+                    32,
+                    predicate=vld,
+                )
+                if lane < 8:
+                    sp = b_i * 8 + lane
+                    svld = (
+                        (bv != 0)
+                        & (pg >= 0)
+                        & (pg < pool_pages)
+                        & (p0 + sp < extent)
+                    )
+                    T.ptx_cp_async(
+                        T.access_ptr(SFK_s[stage, sp, 0], "w", 1),
+                        T.access_ptr(KScale[pg, scale_word0 + bs + lane], "r", 1),
+                        1,
+                        predicate=svld,
+                    )
+            T.ptx_commit_group()
+
+        @T.macro
+        def epilogue_cand_t32(
+            acc,
+            c_frag,
+            W_s,
+            Scores,
+            row,
+            p0,
+            extent,
+            my_blk_v,
+            lane,
+            gid,
+            t_in_q,
+            b0,
+            b1,
+            src_lane_32,
+            is_whole,
+            check_nan,
+        ):
+            p_q0 = gid
+            p_q1 = 8 + gid
+            p_q2 = 16 + gid
+            p_q3 = 24 + gid
+            nan_bits = T.alloc_var(T.uint32, init=0)
+            if check_nan:
+                for ni_n in (0, 1, 2, 3):
+                    h0_n = ni_n * 8 + t_in_q * 2
+                    a00 = acc[p_q0, h0_n]
+                    a01 = acc[p_q0, h0_n + 1]
+                    a10 = acc[p_q1, h0_n]
+                    a11 = acc[p_q1, h0_n + 1]
+                    a20 = acc[p_q2, h0_n]
+                    a21 = acc[p_q2, h0_n + 1]
+                    a30 = acc[p_q3, h0_n]
+                    a31 = acc[p_q3, h0_n + 1]
+                    if (
+                        (T.reinterpret(a00, T.uint32) & T.uint32(0x7FFFFFFF))
+                        > T.uint32(0x7F800000)
+                    ) | (
+                        (T.reinterpret(a01, T.uint32) & T.uint32(0x7FFFFFFF))
+                        > T.uint32(0x7F800000)
+                    ):
+                        nan_bits = nan_bits | T.uint32(1)
+                    if (
+                        (T.reinterpret(a10, T.uint32) & T.uint32(0x7FFFFFFF))
+                        > T.uint32(0x7F800000)
+                    ) | (
+                        (T.reinterpret(a11, T.uint32) & T.uint32(0x7FFFFFFF))
+                        > T.uint32(0x7F800000)
+                    ):
+                        nan_bits = nan_bits | T.uint32(2)
+                    if (
+                        (T.reinterpret(a20, T.uint32) & T.uint32(0x7FFFFFFF))
+                        > T.uint32(0x7F800000)
+                    ) | (
+                        (T.reinterpret(a21, T.uint32) & T.uint32(0x7FFFFFFF))
+                        > T.uint32(0x7F800000)
+                    ):
+                        nan_bits = nan_bits | T.uint32(4)
+                    if (
+                        (T.reinterpret(a30, T.uint32) & T.uint32(0x7FFFFFFF))
+                        > T.uint32(0x7F800000)
+                    ) | (
+                        (T.reinterpret(a31, T.uint32) & T.uint32(0x7FFFFFFF))
+                        > T.uint32(0x7F800000)
+                    ):
+                        nan_bits = nan_bits | T.uint32(8)
+                nan_bits = nan_bits | T.shfl_xor(nan_bits, 1, 4)
+                nan_bits = nan_bits | T.shfl_xor(nan_bits, 2, 4)
+            for p, h in T.Parallel(32, heads):
+                c_frag[p, h] = (
+                    T.max(T.cast(acc[p, h], T.bfloat16), T.cast(0.0, T.bfloat16))
+                    * W_s[h]
+                )
+            s = T.alloc_var(T.float32, init=0.0)
+            m0 = T.alloc_var(T.uint32)
+            m1 = T.alloc_var(T.uint32)
+            m2 = T.alloc_var(T.uint32)
+            m3 = T.alloc_var(T.uint32)
+            a0 = T.alloc_var(T.uint32)
+            a1 = T.alloc_var(T.uint32)
+            bb0 = T.alloc_var(T.uint32)
+            bb1 = T.alloc_var(T.uint32)
+            loc = T.alloc_var(T.uint32)
+            r1 = T.alloc_var(T.uint32)
+            r2 = T.alloc_var(T.uint32)
+            r3 = T.alloc_var(T.uint32)
+            x0 = T.alloc_var(T.uint32)
+            x1 = T.alloc_var(T.uint32)
+            y0 = T.alloc_var(T.uint32)
+            y1 = T.alloc_var(T.uint32)
+            u0 = T.alloc_var(T.uint32)
+            u1 = T.alloc_var(T.uint32)
+            u2 = T.alloc_var(T.uint32)
+            u3 = T.alloc_var(T.uint32)
+            for ni in (0, 1, 2, 3):
+                h0 = ni * 8 + t_in_q * 2
+                c00 = c_frag[p_q0, h0]
+                c01 = c_frag[p_q0, h0 + 1]
+                c10 = c_frag[p_q1, h0]
+                c11 = c_frag[p_q1, h0 + 1]
+                c20 = c_frag[p_q2, h0]
+                c21 = c_frag[p_q2, h0 + 1]
+                c30 = c_frag[p_q3, h0]
+                c31 = c_frag[p_q3, h0 + 1]
+                m0 = T.cast(T.reinterpret(c00, T.uint16), T.uint32) | (
+                    T.cast(T.reinterpret(c01, T.uint16), T.uint32) << 16
+                )
+                m1 = T.cast(T.reinterpret(c10, T.uint16), T.uint32) | (
+                    T.cast(T.reinterpret(c11, T.uint16), T.uint32) << 16
+                )
+                m2 = T.cast(T.reinterpret(c20, T.uint16), T.uint32) | (
+                    T.cast(T.reinterpret(c21, T.uint16), T.uint32) << 16
+                )
+                m3 = T.cast(T.reinterpret(c30, T.uint16), T.uint32) | (
+                    T.cast(T.reinterpret(c31, T.uint16), T.uint32) << 16
+                )
+                a0 = T.Select(b0 == 0, m0, m1)
+                a1 = T.Select(b0 == 0, m1, m0)
+                bb0 = T.Select(b0 == 0, m2, m3)
+                bb1 = T.Select(b0 == 0, m3, m2)
+                loc = T.Select(b1 == 0, a0, bb0)
+                r1 = T.shfl_xor(T.Select(b1 == 0, a1, bb1), 1, 4)
+                r2 = T.shfl_xor(T.Select(b1 == 0, bb0, a0), 2, 4)
+                r3 = T.shfl_xor(T.Select(b1 == 0, bb1, a1), 3, 4)
+                x0 = T.Select(b0 == 0, loc, r1)
+                x1 = T.Select(b0 == 0, r1, loc)
+                y0 = T.Select(b0 == 0, r2, r3)
+                y1 = T.Select(b0 == 0, r3, r2)
+                u0 = T.Select(b1 == 0, x0, y0)
+                u1 = T.Select(b1 == 0, x1, y1)
+                u2 = T.Select(b1 == 0, y0, x0)
+                u3 = T.Select(b1 == 0, y1, x1)
+                s = s + T.reinterpret(u0 << 16, T.float32)
+                s = s + T.reinterpret(u0 & 0xFFFF0000, T.float32)
+                s = s + T.reinterpret(u1 << 16, T.float32)
+                s = s + T.reinterpret(u1 & 0xFFFF0000, T.float32)
+                s = s + T.reinterpret(u2 << 16, T.float32)
+                s = s + T.reinterpret(u2 & 0xFFFF0000, T.float32)
+                s = s + T.reinterpret(u3 << 16, T.float32)
+                s = s + T.reinterpret(u3 & 0xFFFF0000, T.float32)
+            bs_u16 = T.alloc_var(
+                T.uint32,
+                init=T.cast(T.reinterpret(T.cast(s, T.bfloat16), T.uint16), T.uint32),
+            )
+            if check_nan:
+                if ((nan_bits >> t_in_q) & T.uint32(1)) != T.uint32(0):
+                    bs_u16 = T.uint32(0x7FC0)
+            gathered = T.shfl_sync(bs_u16, src_lane_32, 32)
+            j = p0 + lane
+            if is_whole:
+                Scores[row, j] = T.Select(
+                    my_blk_v != 0,
+                    T.reinterpret(T.cast(gathered, T.uint16), T.bfloat16),
+                    -T.infinity(T.bfloat16),
+                )
+            else:
+                if j < extent:
+                    Scores[row, j] = T.Select(
+                        my_blk_v != 0,
+                        T.reinterpret(T.cast(gathered, T.uint16), T.bfloat16),
+                        -T.infinity(T.bfloat16),
+                    )
 
         @T.prim_func
         def indexer_score(
             Q: T.Tensor([rows, heads, D], fp4),
             QScale: T.Tensor([rows, heads], T.uint32),
             Weights: T.Tensor([rows, heads], T.bfloat16),
-            KPool: T.StridedTensor([pool_pages, page_words * 8], [pool_stride, 1], fp4),
-            KScale: T.StridedTensor([pool_pages, page_words], [scale_stride, 1], T.uint32),
+            KPool: T.StridedTensor(
+                [pool_pages, page_words * 8], [pool_stride, 1], fp4
+            ),
+            KScale: T.StridedTensor(
+                [pool_pages, page_words], [scale_stride, 1], T.uint32
+            ),
             PageTable: T.Tensor([rows, table_width], T.int32),
             Lengths: T.Tensor([rows], T.int32),
             Active: T.Tensor([1], T.int32),
@@ -1375,45 +1732,348 @@ def indexer_score_v41(
             CandidateLengths: T.Tensor([rows], T.int32),
             Scores: T.Tensor([rows, width], T.bfloat16),
         ):
-            with T.Kernel(ctas, rows, threads=threads) as (bx, by):
-                T.import_source(_SCORE_LOAD_HEADER)
+            with T.Kernel(rows, cand_ctas, threads=32) as (row, cta):
+                T.annotate_min_blocks_per_sm(15)
                 pdl.chain()
-                linear_block = by * ctas + bx
-                cta = linear_block // rows
-                row = linear_block % rows
-                K_shared = T.alloc_shared([block_P, D], fp4)
-                SFK_shared = T.alloc_shared([block_P, 1], T.uint32)
-                Q_shared = T.alloc_shared([heads, D], fp4)
-                contrib = T.alloc_shared([block_P, 40], T.float32)
-                T.call_extern(
-                    "handle",
-                    "__tl_score_row_candidates_fast",
-                    T.address_of(Q[0, 0, 0]),
-                    T.address_of(QScale[0, 0]),
-                    T.address_of(Weights[0, 0]),
-                    T.address_of(KPool[0, 0]),
-                    T.address_of(KScale[0, 0]),
-                    T.address_of(PageTable[0, 0]),
-                    T.address_of(Candidates[0, 0]),
-                    T.address_of(CandidateLengths[0]),
-                    T.address_of(Scores[0, 0]),
-                    T.address_of(K_shared[0, 0]),
-                    T.address_of(SFK_shared[0, 0]),
-                    T.address_of(Q_shared[0, 0]),
-                    T.address_of(contrib[0, 0]),
-                    row,
-                    cta,
-                    ctas,
-                    rows,
-                    width,
-                    blocks,
-                    page_size,
-                    table_width,
-                    pool_pages,
-                    pool_stride,
-                    scale_stride,
-                    scale_word0,
+                lane = T.get_thread_binding()
+                t_in_q = lane & 3
+                b0 = lane & 1
+                b1 = (lane >> 1) & 1
+                gid = lane >> 2
+
+                extent = T.alloc_var(
+                    T.int32, init=T.min(T.max(CandidateLengths[row], 0), width)
                 )
+                t_start = T.alloc_var(T.int32, init=cta * chunk_tiles)
+                t_end = T.alloc_var(
+                    T.int32,
+                    init=T.min(
+                        (cta + 1) * chunk_tiles, T.ceildiv(extent, cand_block_P)
+                    ),
+                )
+                n_iters = T.alloc_var(T.int32, init=t_end - t_start)
+
+                if n_iters > 0:
+                    K_s = T.alloc_shared([2, 32, D], fp4)
+                    SFK_s = T.alloc_shared([2, 32, 1], T.uint32)
+                    Q_s = T.alloc_shared([heads, D], fp4)
+                    SFQ_s = T.alloc_shared([heads, 1], T.uint32)
+                    W_s = T.alloc_shared([heads], T.bfloat16)
+                    blk_valid_s = T.alloc_shared([2, 4], T.int32)
+
+                    layout = _score_layout_32x32_t32()
+                    acc = T.alloc_fragment([32, heads], T.float32)
+                    c_frag = T.alloc_fragment([32, heads], T.bfloat16)
+                    T.annotate_layout({acc: layout, c_frag: layout})
+
+                    T.copy(Q[row, :, :], Q_s, disable_tma=True)
+                    qs_u = QScale[row, lane]
+                    SFQ_s[lane, 0] = qs_u
+                    W_s[lane] = Weights[row, lane]
+                    q_nan_lane = (
+                        ((qs_u ^ T.uint32(0xFFFFFFFF)) - T.uint32(0x01010101))
+                        & qs_u
+                        & T.uint32(0x80808080)
+                    )
+                    q_any_nan = T.alloc_var(
+                        T.uint32, init=T.warp_reduce_max(q_nan_lane)
+                    )
+
+                    src_lane_32 = (
+                        ((lane & 7) << 2) | ((lane >> 4) << 1) | ((lane >> 3) & 1)
+                    )
+                    n_whole = T.alloc_var(
+                        T.int32,
+                        init=T.max(T.min(t_end, extent // cand_block_P) - t_start, 0),
+                    )
+                    has_partial = n_whole < n_iters
+
+                    if q_any_nan == T.uint32(0):
+                        if n_whole > 0:
+                            issue_cand_whole(
+                                KPool,
+                                KScale,
+                                PageTable,
+                                Candidates,
+                                K_s,
+                                SFK_s,
+                                blk_valid_s,
+                                row,
+                                t_start * cand_block_P,
+                                lane,
+                                0,
+                            )
+                            if 1 < n_whole:
+                                issue_cand_whole(
+                                    KPool,
+                                    KScale,
+                                    PageTable,
+                                    Candidates,
+                                    K_s,
+                                    SFK_s,
+                                    blk_valid_s,
+                                    row,
+                                    (t_start + 1) * cand_block_P,
+                                    lane,
+                                    1,
+                                )
+                            n_pairs = n_whole >> 1
+                            for it2 in T.serial(n_pairs):
+                                it0 = it2 * 2
+                                T.ptx_wait_group(1)
+                                T.sync_warp()
+                                bv0 = T.alloc_var(
+                                    T.int32, init=blk_valid_s[0, lane >> 3]
+                                )
+                                T.mma_gemm_blockscaled(
+                                    K_s[0, :, :],
+                                    Q_s,
+                                    acc,
+                                    SFK_s[0, :, :],
+                                    SFQ_s,
+                                    transpose_B=True,
+                                    policy=T.GemmWarpPolicy.FullRow,
+                                    clear_accum=True,
+                                    k_start=0,
+                                    sf_a_granularity_k=SF_BLOCK,
+                                    sf_b_granularity_k=SF_BLOCK,
+                                )
+                                if it0 + 2 < n_whole:
+                                    T.sync_warp()
+                                    issue_cand_whole(
+                                        KPool,
+                                        KScale,
+                                        PageTable,
+                                        Candidates,
+                                        K_s,
+                                        SFK_s,
+                                        blk_valid_s,
+                                        row,
+                                        (t_start + it0 + 2) * cand_block_P,
+                                        lane,
+                                        0,
+                                    )
+                                epilogue_cand_t32(
+                                    acc,
+                                    c_frag,
+                                    W_s,
+                                    Scores,
+                                    row,
+                                    (t_start + it0) * cand_block_P,
+                                    extent,
+                                    bv0,
+                                    lane,
+                                    gid,
+                                    t_in_q,
+                                    b0,
+                                    b1,
+                                    src_lane_32,
+                                    True,
+                                    False,
+                                )
+
+                                it1 = it0 + 1
+                                if it1 + 1 < n_whole:
+                                    T.ptx_wait_group(1)
+                                else:
+                                    T.ptx_wait_group(0)
+                                T.sync_warp()
+                                bv1 = T.alloc_var(
+                                    T.int32, init=blk_valid_s[1, lane >> 3]
+                                )
+                                T.mma_gemm_blockscaled(
+                                    K_s[1, :, :],
+                                    Q_s,
+                                    acc,
+                                    SFK_s[1, :, :],
+                                    SFQ_s,
+                                    transpose_B=True,
+                                    policy=T.GemmWarpPolicy.FullRow,
+                                    clear_accum=True,
+                                    k_start=0,
+                                    sf_a_granularity_k=SF_BLOCK,
+                                    sf_b_granularity_k=SF_BLOCK,
+                                )
+                                if it1 + 2 < n_whole:
+                                    T.sync_warp()
+                                    issue_cand_whole(
+                                        KPool,
+                                        KScale,
+                                        PageTable,
+                                        Candidates,
+                                        K_s,
+                                        SFK_s,
+                                        blk_valid_s,
+                                        row,
+                                        (t_start + it1 + 2) * cand_block_P,
+                                        lane,
+                                        1,
+                                    )
+                                epilogue_cand_t32(
+                                    acc,
+                                    c_frag,
+                                    W_s,
+                                    Scores,
+                                    row,
+                                    (t_start + it1) * cand_block_P,
+                                    extent,
+                                    bv1,
+                                    lane,
+                                    gid,
+                                    t_in_q,
+                                    b0,
+                                    b1,
+                                    src_lane_32,
+                                    True,
+                                    False,
+                                )
+
+                            if (n_whole & 1) != 0:
+                                it_last = n_whole - 1
+                                T.ptx_wait_group(0)
+                                T.sync_warp()
+                                bv_l = T.alloc_var(
+                                    T.int32, init=blk_valid_s[0, lane >> 3]
+                                )
+                                T.mma_gemm_blockscaled(
+                                    K_s[0, :, :],
+                                    Q_s,
+                                    acc,
+                                    SFK_s[0, :, :],
+                                    SFQ_s,
+                                    transpose_B=True,
+                                    policy=T.GemmWarpPolicy.FullRow,
+                                    clear_accum=True,
+                                    k_start=0,
+                                    sf_a_granularity_k=SF_BLOCK,
+                                    sf_b_granularity_k=SF_BLOCK,
+                                )
+                                epilogue_cand_t32(
+                                    acc,
+                                    c_frag,
+                                    W_s,
+                                    Scores,
+                                    row,
+                                    (t_start + it_last) * cand_block_P,
+                                    extent,
+                                    bv_l,
+                                    lane,
+                                    gid,
+                                    t_in_q,
+                                    b0,
+                                    b1,
+                                    src_lane_32,
+                                    True,
+                                    False,
+                                )
+
+                        if has_partial:
+                            T.sync_warp()
+                            p0_p = (t_start + n_whole) * cand_block_P
+                            issue_cand_partial(
+                                KPool,
+                                KScale,
+                                PageTable,
+                                Candidates,
+                                K_s,
+                                SFK_s,
+                                blk_valid_s,
+                                row,
+                                p0_p,
+                                extent,
+                                lane,
+                                0,
+                            )
+                            T.ptx_wait_group(0)
+                            T.sync_warp()
+                            bv_p = T.alloc_var(
+                                T.int32, init=blk_valid_s[0, lane >> 3]
+                            )
+                            T.mma_gemm_blockscaled(
+                                K_s[0, :, :],
+                                Q_s,
+                                acc,
+                                SFK_s[0, :, :],
+                                SFQ_s,
+                                transpose_B=True,
+                                policy=T.GemmWarpPolicy.FullRow,
+                                clear_accum=True,
+                                k_start=0,
+                                sf_a_granularity_k=SF_BLOCK,
+                                sf_b_granularity_k=SF_BLOCK,
+                            )
+                            epilogue_cand_t32(
+                                acc,
+                                c_frag,
+                                W_s,
+                                Scores,
+                                row,
+                                p0_p,
+                                extent,
+                                bv_p,
+                                lane,
+                                gid,
+                                t_in_q,
+                                b0,
+                                b1,
+                                src_lane_32,
+                                False,
+                                False,
+                            )
+                    else:
+                        for it_n in T.serial(n_iters):
+                            T.sync_warp()
+                            p0_n = (t_start + it_n) * cand_block_P
+                            issue_cand_partial(
+                                KPool,
+                                KScale,
+                                PageTable,
+                                Candidates,
+                                K_s,
+                                SFK_s,
+                                blk_valid_s,
+                                row,
+                                p0_n,
+                                extent,
+                                lane,
+                                0,
+                            )
+                            T.ptx_wait_group(0)
+                            T.sync_warp()
+                            bv_n = T.alloc_var(
+                                T.int32, init=blk_valid_s[0, lane >> 3]
+                            )
+                            T.mma_gemm_blockscaled(
+                                K_s[0, :, :],
+                                Q_s,
+                                acc,
+                                SFK_s[0, :, :],
+                                SFQ_s,
+                                transpose_B=True,
+                                policy=T.GemmWarpPolicy.FullRow,
+                                clear_accum=True,
+                                k_start=0,
+                                sf_a_granularity_k=SF_BLOCK,
+                                sf_b_granularity_k=SF_BLOCK,
+                            )
+                            epilogue_cand_t32(
+                                acc,
+                                c_frag,
+                                W_s,
+                                Scores,
+                                row,
+                                p0_n,
+                                extent,
+                                bv_n,
+                                lane,
+                                gid,
+                                t_in_q,
+                                b0,
+                                b1,
+                                src_lane_32,
+                                False,
+                                True,
+                            )
 
         return indexer_score
 
@@ -1458,187 +2118,7 @@ def indexer_score_v41(
     return indexer_score
 
 
-def _build_score_blockmax_header() -> str:
-    """Derive ``__tl_score_rows_dense_blockmax`` from ``__tl_score_rows_dense_fast``.
-
-    Keeps the exact same MMA, ReLU, weight multiply, and BF16 score reduction
-    as ``__tl_score_rows_dense_fast``, while striping in ``2**CHUNK_SHIFT``
-    contiguous tiles and emitting one 32-position superblock max per warp via
-    hardware ``__reduce_max_sync`` into a coalesced SMEM flush.
-    """
-    i0 = _SCORE_LOAD_HEADER.index(
-        "template <int R>\n__device__ __forceinline__ void __tl_score_rows_dense_fast("
-    )
-    i1 = _SCORE_LOAD_HEADER.index(
-        "__device__ __forceinline__ void __tl_score_row_candidates_fast("
-    )
-    fn = _SCORE_LOAD_HEADER[i0:i1]
-    fn = (
-        fn.replace(
-            "template <int R>\n__device__ __forceinline__ void __tl_score_rows_dense_fast(",
-            "template <int R, int CHUNK_SHIFT, bool FORCE_LAST>\n"
-            "__device__ __forceinline__ void __tl_score_rows_dense_blockmax(",
-            1,
-        )
-        .replace(
-            "    bfloat16_t* __restrict__ Scores,",
-            "    bfloat16_t* __restrict__ Scores,\n"
-            "    bfloat16_t* __restrict__ BlockMax,",
-            1,
-        )
-        .replace(
-            "    float* __restrict__ contrib,",
-            "    float* __restrict__ contrib,\n"
-            "    uint16_t* __restrict__ bmax_smem,",
-            1,
-        )
-    )
-    old_loop_head = (
-        "    int num_iters = ((max(((max_ext + 63) >> 6) - cta, 0)) + ctas - 1) / ctas;\n"
-        "    int sfk_base = (((tx & 63) >> 5) * 32) + ((tx & 1) * 8) + ((tx & 31) >> 2);\n\n"
-        "    uint4 pre_v[2];\n"
-        "    uint pre_s = 0;\n"
-        "    int pre_p0 = -1;\n"
-        "    for (int i = 0; i < num_iters; ++i) {\n"
-        "        int p0 = (cta + i * ctas) * 64;"
-    )
-    new_loop_head = (
-        "    constexpr int CHUNK_T = 1 << CHUNK_SHIFT;\n"
-        "    constexpr int CHUNK_B = CHUNK_T * 2;\n"
-        "    int total_tiles = (max_ext + 63) >> 6;\n"
-        "    int total_chunks = (total_tiles + CHUNK_T - 1) >> CHUNK_SHIFT;\n"
-        "    int num_chunks = ((max(total_chunks - cta, 0)) + ctas - 1) / ctas;\n"
-        "    int sfk_base = (((tx & 63) >> 5) * 32) + ((tx & 1) * 8) + ((tx & 31) >> 2);\n\n"
-        "    uint4 pre_v[2];\n"
-        "    uint pre_s = 0;\n"
-        "    int pre_p0 = -1;\n"
-        "    for (int ch = 0; ch < num_chunks; ++ch) {\n"
-        "        int t_chunk0 = (cta + ch * ctas) << CHUNK_SHIFT;\n"
-        "        int n_st = min(CHUNK_T, total_tiles - t_chunk0);\n"
-        "        for (int st = 0; st < n_st; ++st) {\n"
-        "            int p0 = (t_chunk0 + st) * 64;"
-    )
-    assert old_loop_head in fn
-    fn = fn.replace(old_loop_head, new_loop_head, 1)
-
-    old_pref = (
-        "            if (i + 1 < num_iters) {\n"
-        "                int p0n = (cta + (i + 1) * ctas) * 64;"
-    )
-    new_pref = (
-        "            int p0n = -1;\n"
-        "            if (st + 1 < n_st) {\n"
-        "                p0n = (t_chunk0 + st + 1) * 64;\n"
-        "            } else if (ch + 1 < num_chunks) {\n"
-        "                p0n = ((cta + (ch + 1) * ctas) << CHUNK_SHIFT) * 64;\n"
-        "            }\n"
-        "            if (p0n >= 0) {"
-    )
-    assert old_pref in fn
-    fn = fn.replace(old_pref, new_pref, 1)
-
-    old_fast = "\n                    Scores[(int64_t)row * width + j] = (bfloat16_t)s;\n"
-    new_fast = (
-        "\n                    bfloat16_t bs = (bfloat16_t)s;\n"
-        "                    Scores[(int64_t)row * width + j] = bs;\n"
-        "                    uint16_t bits = *reinterpret_cast<const uint16_t*>(&bs);\n"
-        "                    uint32_t ok = (bits >= 0x8000u) ? (uint32_t)(bits ^ 0xFFFFu) : (uint32_t)(bits | 0x8000u);\n"
-        "                    uint32_t mx = __reduce_max_sync(0xffffffffu, ok);\n"
-        "                    if ((tx & 31) == 0) {\n"
-        "                        bmax_smem[r * CHUNK_B + st * 2 + ((tx >> 5) & 1)] = (uint16_t)mx;\n"
-        "                    }\n"
-    )
-    assert fn.count(old_fast) == 1
-    fn = fn.replace(old_fast, new_fast, 1)
-
-    old_slow = (
-        "                if (tx < 64) {\n"
-        "                    int j = p0 + tx;\n"
-        "                    if (j < ext && j < width) {\n"
-        '                        asm volatile("" ::: "memory");\n'
-        "                        float s = 0.0f;\n"
-        "                        const bfloat16_t* c_row = reinterpret_cast<const bfloat16_t*>(contrib) + tx * 40;\n"
-        "                        const uint32_t* c_pair = reinterpret_cast<const uint32_t*>(c_row);\n"
-        "                        int pmask = (tx >> 3) & 3;\n"
-        "                        #pragma unroll\n"
-        "                        for (int h2 = 0; h2 < 16; ++h2) {\n"
-        "                            uint32_t two = c_pair[h2 ^ pmask];\n"
-        "                            float2 f = tl::__tl_cvt_bf16x2_to_f32x2(*reinterpret_cast<__nv_bfloat162*>(&two));\n"
-        "                            s += f.x;\n"
-        "                            s += f.y;\n"
-        "                        }\n"
-        "                        Scores[(int64_t)row * width + j] = (bfloat16_t)s;\n"
-        "                    }\n"
-        "                }"
-    )
-    new_slow = (
-        "                if (tx < 64) {\n"
-        "                    int j = p0 + tx;\n"
-        "                    uint32_t ok = 0u;\n"
-        "                    if (j < ext && j < width) {\n"
-        '                        asm volatile("" ::: "memory");\n'
-        "                        float s = 0.0f;\n"
-        "                        const bfloat16_t* c_row = reinterpret_cast<const bfloat16_t*>(contrib) + tx * 40;\n"
-        "                        const uint32_t* c_pair = reinterpret_cast<const uint32_t*>(c_row);\n"
-        "                        int pmask = (tx >> 3) & 3;\n"
-        "                        #pragma unroll\n"
-        "                        for (int h2 = 0; h2 < 16; ++h2) {\n"
-        "                            uint32_t two = c_pair[h2 ^ pmask];\n"
-        "                            float2 f = tl::__tl_cvt_bf16x2_to_f32x2(*reinterpret_cast<__nv_bfloat162*>(&two));\n"
-        "                            s += f.x;\n"
-        "                            s += f.y;\n"
-        "                        }\n"
-        "                        bfloat16_t bs = (bfloat16_t)s;\n"
-        "                        Scores[(int64_t)row * width + j] = bs;\n"
-        "                        uint16_t bits = *reinterpret_cast<const uint16_t*>(&bs);\n"
-        "                        ok = (bits >= 0x8000u) ? (uint32_t)(bits ^ 0xFFFFu) : (uint32_t)(bits | 0x8000u);\n"
-        "                    }\n"
-        "                    uint32_t mx = __reduce_max_sync(0xffffffffu, ok);\n"
-        "                    if ((tx & 31) == 0 && (p0 + tx) < ext && (p0 + tx) < width) {\n"
-        "                        bmax_smem[r * CHUNK_B + st * 2 + ((tx >> 5) & 1)] = (uint16_t)mx;\n"
-        "                    }\n"
-        "                }"
-    )
-    assert old_slow in fn
-    fn = fn.replace(old_slow, new_slow, 1)
-
-    old_end = "        __syncthreads();\n    }\n}"
-    new_end = (
-        "        __syncthreads();\n"
-        "        }\n"
-        "        __syncthreads();\n"
-        "        for (int idx = tx; idx < R * CHUNK_B; idx += 128) {\n"
-        "            int fr = idx / CHUNK_B;\n"
-        "            int fb = idx - fr * CHUNK_B;\n"
-        "            int frow = row0 + fr;\n"
-        "            int blk_id = t_chunk0 * 2 + fb;\n"
-        "            int ext_r = exts[0];\n"
-        "            #pragma unroll\n"
-        "            for (int rr = 1; rr < R; ++rr) {\n"
-        "                if (fr == rr) ext_r = exts[rr];\n"
-        "            }\n"
-        "            if (frow < rows && blk_id < ((ext_r + 31) >> 5)) {\n"
-        "                uint16_t mx = bmax_smem[idx];\n"
-        "                if constexpr (FORCE_LAST) {\n"
-        "                    if (blk_id == ((ext_r - 1) >> 5) && mx < 0xFF80u) mx = 0xFF80u;\n"
-        "                }\n"
-        "                uint16_t mb = (mx >= 0x8000u) ? (uint16_t)(mx ^ 0x8000u) : (uint16_t)(mx ^ 0xFFFFu);\n"
-        "                BlockMax[(int64_t)frow * (width >> 5) + blk_id] = *reinterpret_cast<const bfloat16_t*>(&mb);\n"
-        "            }\n"
-        "        }\n"
-        "        __syncthreads();\n"
-        "    }\n"
-        "}"
-    )
-    assert old_end in fn
-    fn = fn.replace(old_end, new_end, 1)
-    return _SCORE_LOAD_HEADER + "\n" + fn
-
-
-_SCORE_BLOCKMAX_HEADER = _build_score_blockmax_header()
-
-
-@tilelang.jit
+@tilelang.jit(pass_configs=_PURE_SCORE_PASS_CONFIGS)
 def indexer_score_blockmax_v41(
     width: int,
     page_size: int,
@@ -1647,29 +2127,252 @@ def indexer_score_blockmax_v41(
     block_P: int = 64,
     threads: int = 128,
     max_ctas: int = _BLOCKMAX_MAX_CTAS,
+    row_group: int = _BLOCKMAX_PREFILL_ROW_GROUP,
+    chunk_shift: int = _BLOCKMAX_CHUNK_SHIFT,
 ):
     """Dense prefill score kernel emitting both ``Scores`` and 32-position ``BlockMax``.
 
-    Bit-identical to ``indexer_score_v41`` on every live position while writing
-    one exact ``_key16``-ordered maximum per 32-position superblock.
+    Pure TileLang 4x1 FullRow schedule (zero SMEM contrib round-trip, 2-stage
+    ``cp.async`` K-prefetch, warp-shuffle exact head-order reduction, and
+    coalesced 32-position ``BlockMax`` flush). Bit-identical to
+    ``indexer_score_v41`` on every live position.
     """
     assert page_size % block_P == 0, "dense tiles must not straddle a page"
     assert width % _BLOCKMAX_BLOCK == 0, "width must be a multiple of 32"
+    assert block_P == 64 and threads == 128 and heads == INDEX_HEADS
+    assert row_group >= 2 and row_group % 2 == 0
     D = INDEX_DIM
     fp4 = T.float4_e2m1fn
     page_words = page_bytes(page_size) // 4
     scale_word0 = page_size * D // 2 // 4
     ctas = min(tilelang.cdiv(width, block_P), max_ctas)
     n_blocks = width // _BLOCKMAX_BLOCK
-    chunk_b = (1 << _BLOCKMAX_CHUNK_SHIFT) * 2
-    force_lit = "true" if force_last_block else "false"
+    eff_chunk_shift = chunk_shift if width >= 32768 else min(chunk_shift, 4)
+    chunk_t = 1 << eff_chunk_shift
+    chunk_b = chunk_t * 2
+    chunk_w = chunk_t * 4
+    R = row_group
+    min_blocks = 5 if R <= 4 else 4
 
-    rows = T.dynamic("rows")
-    table_width = T.dynamic("table_width")
-    pool_pages = T.dynamic("pool_pages")
-    pool_stride = T.dynamic("pool_stride")
-    scale_stride = T.dynamic("scale_stride")
-    row_blocks = T.ceildiv(rows, 4)
+    rows, table_width, pool_pages, pool_stride, scale_stride = T.dynamic(
+        "rows, table_width, pool_pages, pool_stride, scale_stride"
+    )
+    row_blocks = T.ceildiv(rows, R)
+
+    @T.macro
+    def issue_k_whole(KPool, KScale, PageTable, K_s, SFK_s, row_k, p0, tx, stage):
+        raw_pg = T.alloc_var(T.int32, init=0)
+        if table_width >= 1:
+            lpage = T.min(p0 // page_size, table_width - 1)
+            raw_pg = PageTable[row_k, lpage]
+        page = T.min(T.max(raw_pg, 0), pool_pages - 1)
+        pos_base = p0 % page_size
+        vld_pg = (table_width >= 1) & (page >= 0) & (page < pool_pages)
+        c = tx & 3
+        p_a = tx >> 2
+        p_b = 32 + p_a
+        T.ptx_cp_async(
+            T.access_ptr(K_s[stage, p_a, c * 32], "w", 32),
+            T.access_ptr(KPool[page, (pos_base + p_a) * D + c * 32], "r", 32),
+            32,
+            predicate=vld_pg,
+        )
+        T.ptx_cp_async(
+            T.access_ptr(K_s[stage, p_b, c * 32], "w", 32),
+            T.access_ptr(KPool[page, (pos_base + p_b) * D + c * 32], "r", 32),
+            32,
+            predicate=vld_pg,
+        )
+        if tx < 16:
+            T.ptx_cp_async(
+                T.access_ptr(SFK_s[stage, tx * 4, 0], "w", 4),
+                T.access_ptr(KScale[page, scale_word0 + pos_base + tx * 4], "r", 4),
+                4,
+                predicate=vld_pg,
+            )
+        T.ptx_commit_group()
+
+    @T.macro
+    def issue_k_partial(
+        KPool, KScale, PageTable, K_s, SFK_s, row_k, p0, ext_k, tx, stage
+    ):
+        raw_pg = T.alloc_var(T.int32, init=0)
+        if table_width >= 1:
+            lpage = T.min(p0 // page_size, table_width - 1)
+            raw_pg = PageTable[row_k, lpage]
+        page = T.min(T.max(raw_pg, 0), pool_pages - 1)
+        pos_base = p0 % page_size
+        vld_pg = (table_width >= 1) & (page >= 0) & (page < pool_pages)
+        c = tx & 3
+        p_a = tx >> 2
+        p_b = 32 + p_a
+        T.ptx_cp_async(
+            T.access_ptr(K_s[stage, p_a, c * 32], "w", 32),
+            T.access_ptr(KPool[page, (pos_base + p_a) * D + c * 32], "r", 32),
+            32,
+            predicate=vld_pg & (p0 + p_a < ext_k),
+        )
+        T.ptx_cp_async(
+            T.access_ptr(K_s[stage, p_b, c * 32], "w", 32),
+            T.access_ptr(KPool[page, (pos_base + p_b) * D + c * 32], "r", 32),
+            32,
+            predicate=vld_pg & (p0 + p_b < ext_k),
+        )
+        if tx < 64:
+            T.ptx_cp_async(
+                T.access_ptr(SFK_s[stage, tx, 0], "w", 1),
+                T.access_ptr(KScale[page, scale_word0 + pos_base + tx], "r", 1),
+                1,
+                predicate=vld_pg & (p0 + tx < ext_k),
+            )
+        T.ptx_commit_group()
+
+    @T.macro
+    def run_tile_stage(
+        KPool,
+        KScale,
+        PageTable,
+        K_s,
+        SFK_s,
+        Q_s,
+        SFQ_s,
+        W_s,
+        acc,
+        c_frag,
+        Scores,
+        bmax_smem,
+        row0,
+        p0,
+        st,
+        stage,
+        issue_next,
+        p0_next,
+        tx,
+        lane,
+        warp,
+        gid,
+        t_in_q,
+        b0,
+        b1,
+        src_lane_pair,
+        sub_r,
+        p_in_w,
+    ):
+        p_lo = warp * 16 + gid
+        p_hi = warp * 16 + 8 + gid
+        s = T.alloc_var(T.float32, init=0.0)
+        m0 = T.alloc_var(T.uint32)
+        m1 = T.alloc_var(T.uint32)
+        m2 = T.alloc_var(T.uint32)
+        m3 = T.alloc_var(T.uint32)
+        a0 = T.alloc_var(T.uint32)
+        a1 = T.alloc_var(T.uint32)
+        bb0 = T.alloc_var(T.uint32)
+        bb1 = T.alloc_var(T.uint32)
+        loc = T.alloc_var(T.uint32)
+        r1 = T.alloc_var(T.uint32)
+        r2 = T.alloc_var(T.uint32)
+        r3 = T.alloc_var(T.uint32)
+        x0 = T.alloc_var(T.uint32)
+        x1 = T.alloc_var(T.uint32)
+        y0 = T.alloc_var(T.uint32)
+        y1 = T.alloc_var(T.uint32)
+        u0 = T.alloc_var(T.uint32)
+        u1 = T.alloc_var(T.uint32)
+        u2 = T.alloc_var(T.uint32)
+        u3 = T.alloc_var(T.uint32)
+
+        for rp in range(R // 2):
+            T.mma_gemm_blockscaled(
+                K_s[stage, :, :],
+                Q_s[rp, :, :],
+                acc,
+                SFK_s[stage, :, :],
+                SFQ_s[rp, :, :],
+                transpose_B=True,
+                policy=T.GemmWarpPolicy.FullRow,
+                clear_accum=True,
+                k_start=0,
+                sf_a_granularity_k=SF_BLOCK,
+                sf_b_granularity_k=SF_BLOCK,
+            )
+            if rp == (R // 2) - 1:
+                if issue_next:
+                    T.sync_threads()
+                    issue_k_whole(
+                        KPool, KScale, PageTable, K_s, SFK_s, row0, p0_next, tx, stage
+                    )
+
+            for p, h in T.Parallel(64, 64):
+                c_frag[p, h] = (
+                    T.max(T.cast(acc[p, h], T.bfloat16), T.cast(0.0, T.bfloat16))
+                    * W_s[rp, h]
+                )
+
+            s = 0.0
+            for ni in (0, 1, 2, 3):
+                h0 = ni * 8 + t_in_q * 2
+                c00 = c_frag[p_lo, h0]
+                c01 = c_frag[p_lo, h0 + 1]
+                c10 = c_frag[p_hi, h0]
+                c11 = c_frag[p_hi, h0 + 1]
+                c20 = c_frag[p_lo, 32 + h0]
+                c21 = c_frag[p_lo, 32 + h0 + 1]
+                c30 = c_frag[p_hi, 32 + h0]
+                c31 = c_frag[p_hi, 32 + h0 + 1]
+                m0 = T.cast(T.reinterpret(c00, T.uint16), T.uint32) | (
+                    T.cast(T.reinterpret(c01, T.uint16), T.uint32) << 16
+                )
+                m1 = T.cast(T.reinterpret(c10, T.uint16), T.uint32) | (
+                    T.cast(T.reinterpret(c11, T.uint16), T.uint32) << 16
+                )
+                m2 = T.cast(T.reinterpret(c20, T.uint16), T.uint32) | (
+                    T.cast(T.reinterpret(c21, T.uint16), T.uint32) << 16
+                )
+                m3 = T.cast(T.reinterpret(c30, T.uint16), T.uint32) | (
+                    T.cast(T.reinterpret(c31, T.uint16), T.uint32) << 16
+                )
+                a0 = T.Select(b0 == 0, m0, m1)
+                a1 = T.Select(b0 == 0, m1, m0)
+                bb0 = T.Select(b0 == 0, m2, m3)
+                bb1 = T.Select(b0 == 0, m3, m2)
+                loc = T.Select(b1 == 0, a0, bb0)
+                r1 = T.shfl_xor(T.Select(b1 == 0, a1, bb1), 1, 4)
+                r2 = T.shfl_xor(T.Select(b1 == 0, bb0, a0), 2, 4)
+                r3 = T.shfl_xor(T.Select(b1 == 0, bb1, a1), 3, 4)
+                x0 = T.Select(b0 == 0, loc, r1)
+                x1 = T.Select(b0 == 0, r1, loc)
+                y0 = T.Select(b0 == 0, r2, r3)
+                y1 = T.Select(b0 == 0, r3, r2)
+                u0 = T.Select(b1 == 0, x0, y0)
+                u1 = T.Select(b1 == 0, x1, y1)
+                u2 = T.Select(b1 == 0, y0, x0)
+                u3 = T.Select(b1 == 0, y1, x1)
+                s = s + T.reinterpret(u0 << 16, T.float32)
+                s = s + T.reinterpret(u0 & 0xFFFF0000, T.float32)
+                s = s + T.reinterpret(u1 << 16, T.float32)
+                s = s + T.reinterpret(u1 & 0xFFFF0000, T.float32)
+                s = s + T.reinterpret(u2 << 16, T.float32)
+                s = s + T.reinterpret(u2 & 0xFFFF0000, T.float32)
+                s = s + T.reinterpret(u3 << 16, T.float32)
+                s = s + T.reinterpret(u3 & 0xFFFF0000, T.float32)
+            bs_u16 = T.cast(T.reinterpret(T.cast(s, T.bfloat16), T.uint16), T.uint32)
+            gathered = T.shfl_sync(bs_u16, src_lane_pair, 32)
+            ra = rp * 2
+            Scores[row0 + ra + sub_r, p0 + warp * 16 + p_in_w] = T.reinterpret(
+                T.cast(gathered, T.uint16), T.bfloat16
+            )
+            ok = T.alloc_var(
+                T.uint32,
+                init=T.Select(
+                    gathered >= 0x8000, gathered ^ 0xFFFF, gathered | 0x8000
+                ),
+            )
+            mx_a = T.warp_reduce_max(T.Select(sub_r == 0, ok, T.uint32(0)))
+            mx_b = T.warp_reduce_max(T.Select(sub_r != 0, ok, T.uint32(0)))
+            if lane == 0:
+                bmax_smem[ra, st * 4 + warp] = T.cast(mx_a, T.uint16)
+                bmax_smem[ra + 1, st * 4 + warp] = T.cast(mx_b, T.uint16)
 
     @T.prim_func
     def indexer_score_blockmax(
@@ -1686,48 +2389,553 @@ def indexer_score_blockmax_v41(
         Scores: T.Tensor([rows, width], T.bfloat16),
         BlockMax: T.Tensor([rows, n_blocks], T.bfloat16),
     ):
-        with T.Kernel(ctas, row_blocks, threads=threads) as (bx, by):
-            T.annotate_min_blocks_per_sm(3)
-            T.import_source(_SCORE_BLOCKMAX_HEADER)
+        with T.Kernel(row_blocks, ctas, threads=128) as (rb, cta):
+            T.annotate_min_blocks_per_sm(min_blocks)
             pdl.chain()
-            linear_block = by * ctas + bx
-            cta = linear_block // row_blocks
-            rb = linear_block % row_blocks
-            K_shared = T.alloc_shared([block_P, D], fp4)
-            SFK_shared = T.alloc_shared([block_P, 1], T.uint32)
-            Q_shared = T.alloc_shared([heads, D], fp4)
-            contrib = T.alloc_shared([block_P, 40], T.float32)
-            bmax_smem = T.alloc_shared([4, chunk_b], T.uint16)
-            T.call_extern(
-                "handle",
-                f"__tl_score_rows_dense_blockmax<4, {_BLOCKMAX_CHUNK_SHIFT}, {force_lit}>",
-                T.address_of(Q[0, 0, 0]),
-                T.address_of(QScale[0, 0]),
-                T.address_of(Weights[0, 0]),
-                T.address_of(KPool[0, 0]),
-                T.address_of(KScale[0, 0]),
-                T.address_of(PageTable[0, 0]),
-                T.address_of(Lengths[0]),
-                T.address_of(Active[0]),
-                T.address_of(Scores[0, 0]),
-                T.address_of(BlockMax[0, 0]),
-                T.address_of(K_shared[0, 0]),
-                T.address_of(SFK_shared[0, 0]),
-                T.address_of(Q_shared[0, 0]),
-                T.address_of(contrib[0, 0]),
-                T.address_of(bmax_smem[0, 0]),
-                rb * 4,
-                cta,
-                ctas,
-                rows,
-                width,
-                page_size,
-                table_width,
-                pool_pages,
-                pool_stride,
-                scale_stride,
-                scale_word0,
+            tx = T.get_thread_binding()
+            lane = tx & 31
+            warp = tx >> 5
+            t_in_q = tx & 3
+            b0 = tx & 1
+            b1 = (tx >> 1) & 1
+            gid = lane >> 2
+            row0 = rb * R
+
+            act = T.alloc_var(T.int32, init=T.max(Active[0], 0))
+            exts_s = T.alloc_shared([R], T.int32)
+            max_ext = T.alloc_var(T.int32, init=0)
+            min_ext = T.alloc_var(T.int32, init=width)
+            for r in range(R):
+                rr = row0 + r
+                e = T.alloc_var(T.int32, init=0)
+                if rr < rows:
+                    e = T.min(T.min(T.max(Lengths[rr], 0), act), width)
+                max_ext = T.max(max_ext, e)
+                min_ext = T.min(min_ext, e)
+                if tx == 0:
+                    exts_s[r] = e
+
+            total_tiles = T.alloc_var(T.int32, init=(max_ext + 63) >> 6)
+            total_chunks = T.alloc_var(
+                T.int32, init=(total_tiles + chunk_t - 1) >> eff_chunk_shift
             )
+            num_chunks = T.alloc_var(
+                T.int32, init=T.ceildiv(T.max(total_chunks - cta, 0), ctas)
+            )
+
+            if num_chunks > 0:
+                K_s = T.alloc_shared([2, 64, D], fp4)
+                SFK_s = T.alloc_shared([2, 64, 1], T.uint32)
+                Q_s = T.alloc_shared([R // 2, 64, D], fp4)
+                SFQ_s = T.alloc_shared([R // 2, 64, 1], T.uint32)
+                W_s = T.alloc_shared([R // 2, 64], T.bfloat16)
+                bmax_smem = T.alloc_shared([R, chunk_w], T.uint16)
+                q_nan_s = T.alloc_shared([1], T.uint32)
+
+                acc = T.alloc_fragment([64, 64], T.float32)
+                c_frag = T.alloc_fragment([64, 64], T.bfloat16)
+                T.annotate_layout(
+                    {acc: _score_layout_64x64(), c_frag: _score_layout_64x64()}
+                )
+
+                q_nan_lane = T.alloc_var(T.uint32, init=0)
+                for r in range(R):
+                    rr = row0 + r
+                    rp_l = r >> 1
+                    sub_l = r & 1
+                    if rr < rows:
+                        T.copy(
+                            Q[rr, :, :],
+                            Q_s[rp_l, sub_l * 32 : (sub_l + 1) * 32, :],
+                            disable_tma=True,
+                        )
+                        if tx < heads:
+                            qs_u = QScale[rr, tx]
+                            SFQ_s[rp_l, sub_l * 32 + tx, 0] = qs_u
+                            W_s[rp_l, sub_l * 32 + tx] = Weights[rr, tx]
+                            q_nan_lane = q_nan_lane | (
+                                ((qs_u ^ T.uint32(0xFFFFFFFF)) - T.uint32(0x01010101))
+                                & qs_u
+                                & T.uint32(0x80808080)
+                            )
+                    else:
+                        if tx < heads:
+                            SFQ_s[rp_l, sub_l * 32 + tx, 0] = T.cast(0, T.uint32)
+                            W_s[rp_l, sub_l * 32 + tx] = T.cast(0.0, T.bfloat16)
+                if warp == 0:
+                    q_nan_w = T.warp_reduce_max(q_nan_lane)
+                    if lane == 0:
+                        q_nan_s[0] = q_nan_w
+                T.sync_threads()
+                q_any_nan = T.alloc_var(T.uint32, init=q_nan_s[0])
+
+                src_lane_pair = (
+                    ((lane & 7) << 2) | ((lane >> 4) << 1) | ((lane >> 3) & 1)
+                )
+                sub_r = lane >> 4
+                p_in_w = lane & 15
+                p_lo = warp * 16 + gid
+                p_hi = warp * 16 + 8 + gid
+
+                for ch in T.serial(num_chunks):
+                    t_chunk0 = (cta + ch * ctas) << eff_chunk_shift
+                    n_st = T.alloc_var(
+                        T.int32, init=T.min(chunk_t, total_tiles - t_chunk0)
+                    )
+                    chunk_p_end = (t_chunk0 + n_st) * 64
+                    chunk_same_k = T.alloc_var(T.int32, init=1)
+                    if (
+                        (chunk_p_end > min_ext)
+                        | (row0 + R > rows)
+                        | (q_any_nan != T.uint32(0))
+                    ):
+                        chunk_same_k = 0
+                    if (chunk_same_k != 0) & (table_width >= 1):
+                        for st_c in T.serial(n_st):
+                            lp_c = T.min(
+                                ((t_chunk0 + st_c) * 64) // page_size,
+                                table_width - 1,
+                            )
+                            p_ref = PageTable[row0, lp_c]
+                            for r_c in range(1, R):
+                                if PageTable[row0 + r_c, lp_c] != p_ref:
+                                    chunk_same_k = 0
+
+                    if chunk_same_k != 0:
+                        issue_k_whole(
+                            KPool,
+                            KScale,
+                            PageTable,
+                            K_s,
+                            SFK_s,
+                            row0,
+                            t_chunk0 * 64,
+                            tx,
+                            0,
+                        )
+                        if 1 < n_st:
+                            issue_k_whole(
+                                KPool,
+                                KScale,
+                                PageTable,
+                                K_s,
+                                SFK_s,
+                                row0,
+                                (t_chunk0 + 1) * 64,
+                                tx,
+                                1,
+                            )
+                        n_pairs = n_st >> 1
+                        for st2 in T.serial(n_pairs):
+                            st0 = st2 * 2
+                            T.ptx_wait_group(1)
+                            T.sync_threads()
+                            run_tile_stage(
+                                KPool,
+                                KScale,
+                                PageTable,
+                                K_s,
+                                SFK_s,
+                                Q_s,
+                                SFQ_s,
+                                W_s,
+                                acc,
+                                c_frag,
+                                Scores,
+                                bmax_smem,
+                                row0,
+                                (t_chunk0 + st0) * 64,
+                                st0,
+                                0,
+                                st0 + 2 < n_st,
+                                (t_chunk0 + st0 + 2) * 64,
+                                tx,
+                                lane,
+                                warp,
+                                gid,
+                                t_in_q,
+                                b0,
+                                b1,
+                                src_lane_pair,
+                                sub_r,
+                                p_in_w,
+                            )
+                            st1 = st0 + 1
+                            if st1 + 1 < n_st:
+                                T.ptx_wait_group(1)
+                            else:
+                                T.ptx_wait_group(0)
+                            T.sync_threads()
+                            run_tile_stage(
+                                KPool,
+                                KScale,
+                                PageTable,
+                                K_s,
+                                SFK_s,
+                                Q_s,
+                                SFQ_s,
+                                W_s,
+                                acc,
+                                c_frag,
+                                Scores,
+                                bmax_smem,
+                                row0,
+                                (t_chunk0 + st1) * 64,
+                                st1,
+                                1,
+                                st1 + 2 < n_st,
+                                (t_chunk0 + st1 + 2) * 64,
+                                tx,
+                                lane,
+                                warp,
+                                gid,
+                                t_in_q,
+                                b0,
+                                b1,
+                                src_lane_pair,
+                                sub_r,
+                                p_in_w,
+                            )
+                        if (n_st & 1) != 0:
+                            st_l = n_st - 1
+                            T.ptx_wait_group(0)
+                            T.sync_threads()
+                            run_tile_stage(
+                                KPool,
+                                KScale,
+                                PageTable,
+                                K_s,
+                                SFK_s,
+                                Q_s,
+                                SFQ_s,
+                                W_s,
+                                acc,
+                                c_frag,
+                                Scores,
+                                bmax_smem,
+                                row0,
+                                (t_chunk0 + st_l) * 64,
+                                st_l,
+                                0,
+                                False,
+                                0,
+                                tx,
+                                lane,
+                                warp,
+                                gid,
+                                t_in_q,
+                                b0,
+                                b1,
+                                src_lane_pair,
+                                sub_r,
+                                p_in_w,
+                            )
+                    else:
+                        m0_s = T.alloc_var(T.uint32)
+                        m1_s = T.alloc_var(T.uint32)
+                        m2_s = T.alloc_var(T.uint32)
+                        m3_s = T.alloc_var(T.uint32)
+                        a0_s = T.alloc_var(T.uint32)
+                        a1_s = T.alloc_var(T.uint32)
+                        bb0_s = T.alloc_var(T.uint32)
+                        bb1_s = T.alloc_var(T.uint32)
+                        loc_s = T.alloc_var(T.uint32)
+                        r1_s = T.alloc_var(T.uint32)
+                        r2_s = T.alloc_var(T.uint32)
+                        r3_s = T.alloc_var(T.uint32)
+                        x0_s = T.alloc_var(T.uint32)
+                        x1_s = T.alloc_var(T.uint32)
+                        y0_s = T.alloc_var(T.uint32)
+                        y1_s = T.alloc_var(T.uint32)
+                        u0_s = T.alloc_var(T.uint32)
+                        u1_s = T.alloc_var(T.uint32)
+                        u2_s = T.alloc_var(T.uint32)
+                        u3_s = T.alloc_var(T.uint32)
+                        for st in T.serial(n_st):
+                            p0 = (t_chunk0 + st) * 64
+                            for r in range(R):
+                                rr = row0 + r
+                                ext_r = exts_s[r]
+                                if (rr < rows) & (p0 < ext_r):
+                                    T.sync_threads()
+                                    issue_k_partial(
+                                        KPool,
+                                        KScale,
+                                        PageTable,
+                                        K_s,
+                                        SFK_s,
+                                        rr,
+                                        p0,
+                                        ext_r,
+                                        tx,
+                                        0,
+                                    )
+                                    T.ptx_wait_group(0)
+                                    T.sync_threads()
+                                    rp = r >> 1
+                                    sub_want = r & 1
+                                    ks_p = SFK_s[0, warp * 16 + (lane & 15), 0]
+                                    tile_nan_s = T.alloc_var(
+                                        T.uint32,
+                                        init=q_any_nan
+                                        | T.warp_reduce_max(
+                                            (
+                                                (ks_p ^ T.uint32(0xFFFFFFFF))
+                                                - T.uint32(0x01010101)
+                                            )
+                                            & ks_p
+                                            & T.uint32(0x80808080)
+                                        ),
+                                    )
+                                    T.mma_gemm_blockscaled(
+                                        K_s[0, :, :],
+                                        Q_s[rp, :, :],
+                                        acc,
+                                        SFK_s[0, :, :],
+                                        SFQ_s[rp, :, :],
+                                        transpose_B=True,
+                                        policy=T.GemmWarpPolicy.FullRow,
+                                        clear_accum=True,
+                                        k_start=0,
+                                        sf_a_granularity_k=SF_BLOCK,
+                                        sf_b_granularity_k=SF_BLOCK,
+                                    )
+                                    nan_bits_s = T.alloc_var(T.uint32, init=0)
+                                    if tile_nan_s != T.uint32(0):
+                                        for ni_n in (0, 1, 2, 3):
+                                            h0_n = ni_n * 8 + t_in_q * 2
+                                            a00 = acc[p_lo, h0_n]
+                                            a01 = acc[p_lo, h0_n + 1]
+                                            a10 = acc[p_hi, h0_n]
+                                            a11 = acc[p_hi, h0_n + 1]
+                                            a20 = acc[p_lo, 32 + h0_n]
+                                            a21 = acc[p_lo, 32 + h0_n + 1]
+                                            a30 = acc[p_hi, 32 + h0_n]
+                                            a31 = acc[p_hi, 32 + h0_n + 1]
+                                            if (
+                                                (
+                                                    T.reinterpret(a00, T.uint32)
+                                                    & T.uint32(0x7FFFFFFF)
+                                                )
+                                                > T.uint32(0x7F800000)
+                                            ) | (
+                                                (
+                                                    T.reinterpret(a01, T.uint32)
+                                                    & T.uint32(0x7FFFFFFF)
+                                                )
+                                                > T.uint32(0x7F800000)
+                                            ):
+                                                nan_bits_s = nan_bits_s | T.uint32(1)
+                                            if (
+                                                (
+                                                    T.reinterpret(a10, T.uint32)
+                                                    & T.uint32(0x7FFFFFFF)
+                                                )
+                                                > T.uint32(0x7F800000)
+                                            ) | (
+                                                (
+                                                    T.reinterpret(a11, T.uint32)
+                                                    & T.uint32(0x7FFFFFFF)
+                                                )
+                                                > T.uint32(0x7F800000)
+                                            ):
+                                                nan_bits_s = nan_bits_s | T.uint32(2)
+                                            if (
+                                                (
+                                                    T.reinterpret(a20, T.uint32)
+                                                    & T.uint32(0x7FFFFFFF)
+                                                )
+                                                > T.uint32(0x7F800000)
+                                            ) | (
+                                                (
+                                                    T.reinterpret(a21, T.uint32)
+                                                    & T.uint32(0x7FFFFFFF)
+                                                )
+                                                > T.uint32(0x7F800000)
+                                            ):
+                                                nan_bits_s = nan_bits_s | T.uint32(4)
+                                            if (
+                                                (
+                                                    T.reinterpret(a30, T.uint32)
+                                                    & T.uint32(0x7FFFFFFF)
+                                                )
+                                                > T.uint32(0x7F800000)
+                                            ) | (
+                                                (
+                                                    T.reinterpret(a31, T.uint32)
+                                                    & T.uint32(0x7FFFFFFF)
+                                                )
+                                                > T.uint32(0x7F800000)
+                                            ):
+                                                nan_bits_s = nan_bits_s | T.uint32(8)
+                                        nan_bits_s = nan_bits_s | T.shfl_xor(
+                                            nan_bits_s, 1, 4
+                                        )
+                                        nan_bits_s = nan_bits_s | T.shfl_xor(
+                                            nan_bits_s, 2, 4
+                                        )
+                                    for p, h in T.Parallel(64, 64):
+                                        c_frag[p, h] = (
+                                            T.max(
+                                                T.cast(acc[p, h], T.bfloat16),
+                                                T.cast(0.0, T.bfloat16),
+                                            )
+                                            * W_s[rp, h]
+                                        )
+                                    s_s = T.alloc_var(T.float32, init=0.0)
+                                    for ni in T.serial(4):
+                                        h0 = ni * 8 + t_in_q * 2
+                                        c00 = c_frag[p_lo, h0]
+                                        c01 = c_frag[p_lo, h0 + 1]
+                                        c10 = c_frag[p_hi, h0]
+                                        c11 = c_frag[p_hi, h0 + 1]
+                                        c20 = c_frag[p_lo, 32 + h0]
+                                        c21 = c_frag[p_lo, 32 + h0 + 1]
+                                        c30 = c_frag[p_hi, 32 + h0]
+                                        c31 = c_frag[p_hi, 32 + h0 + 1]
+                                        m0_s = T.cast(
+                                            T.reinterpret(c00, T.uint16), T.uint32
+                                        ) | (
+                                            T.cast(
+                                                T.reinterpret(c01, T.uint16), T.uint32
+                                            )
+                                            << 16
+                                        )
+                                        m1_s = T.cast(
+                                            T.reinterpret(c10, T.uint16), T.uint32
+                                        ) | (
+                                            T.cast(
+                                                T.reinterpret(c11, T.uint16), T.uint32
+                                            )
+                                            << 16
+                                        )
+                                        m2_s = T.cast(
+                                            T.reinterpret(c20, T.uint16), T.uint32
+                                        ) | (
+                                            T.cast(
+                                                T.reinterpret(c21, T.uint16), T.uint32
+                                            )
+                                            << 16
+                                        )
+                                        m3_s = T.cast(
+                                            T.reinterpret(c30, T.uint16), T.uint32
+                                        ) | (
+                                            T.cast(
+                                                T.reinterpret(c31, T.uint16), T.uint32
+                                            )
+                                            << 16
+                                        )
+                                        a0_s = T.Select(b0 == 0, m0_s, m1_s)
+                                        a1_s = T.Select(b0 == 0, m1_s, m0_s)
+                                        bb0_s = T.Select(b0 == 0, m2_s, m3_s)
+                                        bb1_s = T.Select(b0 == 0, m3_s, m2_s)
+                                        loc_s = T.Select(b1 == 0, a0_s, bb0_s)
+                                        r1_s = T.shfl_xor(
+                                            T.Select(b1 == 0, a1_s, bb1_s), 1, 4
+                                        )
+                                        r2_s = T.shfl_xor(
+                                            T.Select(b1 == 0, bb0_s, a0_s), 2, 4
+                                        )
+                                        r3_s = T.shfl_xor(
+                                            T.Select(b1 == 0, bb1_s, a1_s), 3, 4
+                                        )
+                                        x0_s = T.Select(b0 == 0, loc_s, r1_s)
+                                        x1_s = T.Select(b0 == 0, r1_s, loc_s)
+                                        y0_s = T.Select(b0 == 0, r2_s, r3_s)
+                                        y1_s = T.Select(b0 == 0, r3_s, r2_s)
+                                        u0_s = T.Select(b1 == 0, x0_s, y0_s)
+                                        u1_s = T.Select(b1 == 0, x1_s, y1_s)
+                                        u2_s = T.Select(b1 == 0, y0_s, x0_s)
+                                        u3_s = T.Select(b1 == 0, y1_s, x1_s)
+                                        s_s = s_s + T.reinterpret(
+                                            u0_s << 16, T.float32
+                                        )
+                                        s_s = s_s + T.reinterpret(
+                                            u0_s & 0xFFFF0000, T.float32
+                                        )
+                                        s_s = s_s + T.reinterpret(
+                                            u1_s << 16, T.float32
+                                        )
+                                        s_s = s_s + T.reinterpret(
+                                            u1_s & 0xFFFF0000, T.float32
+                                        )
+                                        s_s = s_s + T.reinterpret(
+                                            u2_s << 16, T.float32
+                                        )
+                                        s_s = s_s + T.reinterpret(
+                                            u2_s & 0xFFFF0000, T.float32
+                                        )
+                                        s_s = s_s + T.reinterpret(
+                                            u3_s << 16, T.float32
+                                        )
+                                        s_s = s_s + T.reinterpret(
+                                            u3_s & 0xFFFF0000, T.float32
+                                        )
+                                    bs_u16 = T.alloc_var(
+                                        T.uint32,
+                                        init=T.cast(
+                                            T.reinterpret(
+                                                T.cast(s_s, T.bfloat16), T.uint16
+                                            ),
+                                            T.uint32,
+                                        ),
+                                    )
+                                    if tile_nan_s != T.uint32(0):
+                                        if (
+                                            (nan_bits_s >> t_in_q) & T.uint32(1)
+                                        ) != T.uint32(0):
+                                            bs_u16 = T.uint32(0x7FC0)
+                                    gathered = T.shfl_sync(bs_u16, src_lane_pair, 32)
+                                    ok = T.alloc_var(T.uint32, init=0)
+                                    if sub_r == sub_want:
+                                        j = p0 + warp * 16 + p_in_w
+                                        if (j < ext_r) & (j < width):
+                                            Scores[rr, j] = T.reinterpret(
+                                                T.cast(gathered, T.uint16), T.bfloat16
+                                            )
+                                            ok = T.Select(
+                                                gathered >= 0x8000,
+                                                gathered ^ 0xFFFF,
+                                                gathered | 0x8000,
+                                            )
+                                    mx = T.warp_reduce_max(ok)
+                                    if lane == 0:
+                                        bmax_smem[r, st * 4 + warp] = T.cast(
+                                            mx, T.uint16
+                                        )
+
+                    T.sync_threads()
+                    for it_f in T.serial(T.ceildiv(R * chunk_b, 128)):
+                        idx = it_f * 128 + tx
+                        if idx < R * chunk_b:
+                            fr = idx // chunk_b
+                            fb = idx % chunk_b
+                            frow = row0 + fr
+                            blk_id = t_chunk0 * 2 + fb
+                            ext_r = exts_s[fr]
+                            if (frow < rows) & (blk_id < ((ext_r + 31) >> 5)):
+                                mx = T.alloc_var(
+                                    T.uint32,
+                                    init=T.max(
+                                        T.cast(bmax_smem[fr, fb * 2], T.uint32),
+                                        T.cast(bmax_smem[fr, fb * 2 + 1], T.uint32),
+                                    ),
+                                )
+                                if force_last_block:
+                                    if (blk_id == ((ext_r - 1) >> 5)) & (
+                                        mx < 0xFF80
+                                    ):
+                                        mx = T.uint32(0xFF80)
+                                mb = T.cast(
+                                    T.Select(
+                                        mx >= 0x8000, mx ^ 0x8000, mx ^ 0xFFFF
+                                    ),
+                                    T.uint16,
+                                )
+                                BlockMax[frow, blk_id] = T.reinterpret(
+                                    mb, T.bfloat16
+                                )
+                    T.sync_threads()
 
     return indexer_score_blockmax
 
@@ -3679,9 +4887,7 @@ class IndexerV41Plan:
         self.width, self.page_size, self.topk = width, page_size, topk
         self.candidates, self.candidate_blocks = candidates, candidate_blocks
         self.score = _make(_score_call(width, page_size, candidates))
-        self.score_decode = (
-            None if candidates else _make(_score_decode_call(width, page_size))
-        )
+        self.score_decode = _make(_score_decode_call(width, page_size, candidates))
         gather_scores = self._gather_from_blocks(width, topk, candidate_blocks)
         self.select = IndexerTopK(
             width, topk, 1, candidates, gather_scores=gather_scores
@@ -3699,8 +4905,19 @@ class IndexerV41Plan:
             bm_group = CANDIDATE_BLOCK if candidate_blocks else 1
             self._bm_topk = bm_topk
             self._bm_score = _make(
-                prepare.call(
-                    indexer_score_blockmax_v41, width, page_size, candidate_blocks
+                _blockmax_score_call(
+                    width,
+                    page_size,
+                    candidate_blocks,
+                    row_group=_BLOCKMAX_PREFILL_ROW_GROUP,
+                )
+            )
+            self._bm_score_small = _make(
+                _blockmax_score_call(
+                    width,
+                    page_size,
+                    candidate_blocks,
+                    row_group=_BLOCKMAX_SMALL_ROW_GROUP,
                 )
             )
             self._bm_select = IndexerTopK(
@@ -3717,6 +4934,7 @@ class IndexerV41Plan:
         else:
             self._bm_topk = 0
             self._bm_score = None
+            self._bm_score_small = None
             self._bm_select = None
             self._bm_gather = None
 
@@ -3735,7 +4953,7 @@ class IndexerV41Plan:
         )
         calls = [
             _score_call(width, page_size, candidates),
-            *([] if candidates else [_score_decode_call(width, page_size)]),
+            _score_decode_call(width, page_size, candidates),
             *IndexerTopK.calls(
                 width, topk, 1, candidates, gather_scores=gather_scores
             ),
@@ -3749,11 +4967,17 @@ class IndexerV41Plan:
             bm_group = CANDIDATE_BLOCK if candidate_blocks else 1
             calls.extend(
                 [
-                    prepare.call(
-                        indexer_score_blockmax_v41,
+                    _blockmax_score_call(
                         width,
                         page_size,
                         candidate_blocks,
+                        row_group=_BLOCKMAX_PREFILL_ROW_GROUP,
+                    ),
+                    _blockmax_score_call(
+                        width,
+                        page_size,
+                        candidate_blocks,
+                        row_group=_BLOCKMAX_SMALL_ROW_GROUP,
                     ),
                     *IndexerTopK.calls(
                         width // _BLOCKMAX_BLOCK,
@@ -3840,7 +5064,10 @@ class IndexerV41Plan:
             block_max, super_blocks, super_values = buffers[2:5]
             bm_sel_n = len(self._bm_select.scratch_specs(rows))
             bm_sel_buffers = buffers[5 : 5 + bm_sel_n]
-            self._bm_score(*args, scores, block_max)
+            if rows <= _BLOCKMAX_SMALL_MAX_ROWS:
+                self._bm_score_small(*args, scores, block_max)
+            else:
+                self._bm_score(*args, scores, block_max)
             self._bm_select.run(
                 block_max,
                 lengths,
@@ -3875,7 +5102,10 @@ class IndexerV41Plan:
         select_scratch = len(self.select.scratch_specs(rows))
         select_buffers = buffers[2 : 2 + select_scratch]
         if self.candidates:
-            self.score(*args, candidates, candidate_lengths, scores)
+            if rows <= _DECODE_SCORE_MAX_ROWS:
+                self.score_decode(*args, candidates, candidate_lengths, scores)
+            else:
+                self.score(*args, candidates, candidate_lengths, scores)
             self.select.run(
                 scores,
                 candidate_lengths,

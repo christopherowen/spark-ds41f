@@ -1269,6 +1269,80 @@ def scatter_rows_calls(
 
 
 @tilelang.jit(pass_configs=_PASS)
+def scatter_rows_pair_kernel(idx_dtype: str, dtype: str):
+    """Fused two-table row scatter: ``state_a[idx_mapping] = source_a`` and
+    ``state_b[idx_mapping] = source_b`` in one launch (adaptive verification's
+    current + planned confidence snapshots)."""
+    num_reqs, width = T.dynamic("num_reqs, width")
+    src_a_rows, src_a_stride = T.dynamic("src_a_rows, src_a_stride")
+    src_b_rows, src_b_stride = T.dynamic("src_b_rows, src_b_stride")
+    dst_a_rows, dst_a_cols, dst_a_stride = T.dynamic(
+        "dst_a_rows, dst_a_cols, dst_a_stride"
+    )
+    dst_b_rows, dst_b_cols, dst_b_stride = T.dynamic(
+        "dst_b_rows, dst_b_cols, dst_b_stride"
+    )
+    grid = T.ceildiv(num_reqs * width, _SCATTER_THREADS)
+
+    @T.prim_func
+    def scatter_rows_pair(
+        idx_mapping: T.Tensor((num_reqs,), idx_dtype),
+        source_a: T.StridedTensor((src_a_rows, width), (src_a_stride, 1), dtype),
+        state_a: T.StridedTensor((dst_a_rows, dst_a_cols), (dst_a_stride, 1), dtype),
+        source_b: T.StridedTensor((src_b_rows, width), (src_b_stride, 1), dtype),
+        state_b: T.StridedTensor((dst_b_rows, dst_b_cols), (dst_b_stride, 1), dtype),
+    ):
+        with T.Kernel(grid, threads=_SCATTER_THREADS) as b:
+            e = b * _SCATTER_THREADS + T.get_thread_binding()
+            r = T.min(e // width, num_reqs - 1)
+            j = e % width
+            index = T.alloc_var(T.int64, init=T.cast(idx_mapping[r], T.int64))
+            val_a = T.alloc_var(dtype, init=source_a[r, j])
+            val_b = T.alloc_var(dtype, init=source_b[r, j])
+            if e < num_reqs * width:
+                row_a = T.if_then_else(index < 0, index + dst_a_rows, index)
+                row_b = T.if_then_else(index < 0, index + dst_b_rows, index)
+                state_a[row_a, j] = val_a
+                state_b[row_b, j] = val_b
+
+    return scatter_rows_pair
+
+
+def scatter_rows_pair_key(idx_dtype: torch.dtype, dtype: torch.dtype) -> tuple:
+    return (_DTYPES[idx_dtype], _DTYPES[dtype])
+
+
+def scatter_rows_pair(
+    idx_mapping: torch.Tensor,
+    source_a: torch.Tensor,
+    state_a: torch.Tensor,
+    source_b: torch.Tensor,
+    state_b: torch.Tensor,
+) -> None:
+    """Fused ``state_a[idx_mapping, :w] = source_a[:n]`` and
+    ``state_b[idx_mapping, :w] = source_b[:n]`` in one kernel launch."""
+    num_reqs = idx_mapping.shape[0]
+    source_a = source_a[:num_reqs]
+    source_b = source_b[:num_reqs]
+    if num_reqs == 0 or source_a.shape[1] == 0:
+        return
+    if source_a.shape != source_b.shape or source_a.dtype != source_b.dtype:
+        scatter_rows(idx_mapping, source_a, state_a)
+        scatter_rows(idx_mapping, source_b, state_b)
+        return
+    _kernel(
+        scatter_rows_pair_kernel,
+        *scatter_rows_pair_key(idx_mapping.dtype, source_a.dtype),
+    )(idx_mapping, source_a, state_a, source_b, state_b)
+
+
+def scatter_rows_pair_calls(idx_dtype: torch.dtype, dtype: torch.dtype) -> list:
+    return [
+        _call(scatter_rows_pair_kernel, *scatter_rows_pair_key(idx_dtype, dtype))
+    ]
+
+
+@tilelang.jit(pass_configs=_PASS)
 def gather_rows_kernel(idx_dtype: str, dtype: str):
     """``out = state[idx_mapping, :width]`` for the batch's ``[num_reqs, width]``
     rows, a negative index wrapping as torch's indexing does: the drafts a step's

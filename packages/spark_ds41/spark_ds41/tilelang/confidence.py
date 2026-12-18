@@ -140,16 +140,28 @@ def dspark_confidence_kernel(hidden: int, rank: int, threads: int = 128):
 
 @tilelang.jit(pass_configs={tilelang.PassConfigKey.TL_DISABLE_WARP_SPECIALIZED: True})
 def dspark_confidence_calibrate_kernel(
-    hidden: int, rank: int, steps: int = 5, threads: int = 128
+    hidden: int,
+    rank: int,
+    steps: int = 5,
+    threads: int = 128,
+    active_steps: int | None = None,
 ):
-    """``out[m] = sigmoid(slope * feature + intercepts[m % steps])`` with ``feature =
-    clamp(clamp(logit(clamp(sigmoid(w . [h[m] | e[m]]), eps, 1 - eps)), -40, 40) +
-    MARGIN_GAIN * log(1 + clamp(margins[m], 0, MARGIN_CAP)), -40, 40)``, also recording
-    ``features[slot, m % steps]`` and ``predictions[slot, m % steps]`` when ``slot =
-    idx_mapping[m] >= 0``. A NaN margin counts as 0; a zero margin leaves the head's
-    own log-odds."""
+    """``out[req * steps + step] = sigmoid(slope * feature + intercepts[step])``
+    with ``feature = clamp(clamp(logit(clamp(sigmoid(w . [h[m] | e[m]]), eps,
+    1 - eps)), -40, 40) + MARGIN_GAIN * log(1 + clamp(margins[m], 0,
+    MARGIN_CAP)), -40, 40)``, also recording ``features[slot, step]`` and
+    ``predictions[slot, step]`` when ``slot = idx_mapping[m] >= 0``. When
+    ``active_steps < steps`` (compact dynamic drafting, e.g. 5 active out of 7
+    total), ``rows = num_reqs * active_steps`` and outputs scatter into the
+    leading ``active_steps`` columns of ``out`` (length ``num_reqs * steps``).
+    A NaN margin counts as 0; a zero margin leaves the head's own log-odds."""
+    n_active = steps if active_steps is None else int(active_steps)
     assert (
-        hidden % _VEC == 0 and rank % _VEC == 0 and steps > 0 and threads % 32 == 0
+        hidden % _VEC == 0
+        and rank % _VEC == 0
+        and steps > 0
+        and 0 < n_active <= steps
+        and threads % 32 == 0
     )
     warps = threads // 32
     hidden_pieces = hidden // _VEC
@@ -158,6 +170,7 @@ def dspark_confidence_calibrate_kernel(
     rank_chunks = -(-rank_pieces // threads)
     chunks = hidden_chunks + rank_chunks
     rows = T.dynamic("rows")
+    out_rows = T.dynamic("out_rows")
     slots = T.dynamic("slots")
 
     @T.prim_func
@@ -165,7 +178,7 @@ def dspark_confidence_calibrate_kernel(
         h: T.Tensor((rows, hidden), T.bfloat16),
         e: T.Tensor((rows, rank), T.bfloat16),
         weight: T.Tensor((hidden + rank,), T.float32),
-        out: T.Tensor((rows,), T.float32),
+        out: T.Tensor((out_rows,), T.float32),
         slope: T.Tensor((1,), T.float32),
         intercepts: T.Tensor((steps,), T.float32),
         idx_mapping: T.Tensor((rows,), T.int32),
@@ -249,10 +262,16 @@ def dspark_confidence_calibrate_kernel(
                     ),
                     T.float32(40.0),
                 )
-                step = m % steps
+                if n_active == steps:
+                    step = m % steps
+                    out_idx = m
+                else:
+                    req = T.truncdiv(m, n_active)
+                    step = T.truncmod(m, n_active)
+                    out_idx = req * steps + step
                 cal = slope[0] * feat + intercepts[step]
                 prob = T.float32(1) / (T.float32(1) + T.exp(-cal))
-                out[m] = prob
+                out[out_idx] = prob
                 slot = idx_mapping[m]
                 if slot >= 0:
                     features[slot, step] = feat
@@ -267,20 +286,45 @@ def _kernel(hidden: int, rank: int):
 
 
 @cache
-def _calibrate_kernel(hidden: int, rank: int, steps: int):
-    return dspark_confidence_calibrate_kernel(hidden, rank, steps)
+def _calibrate_kernel(
+    hidden: int, rank: int, steps: int, active_steps: int | None = None
+):
+    if active_steps is None or active_steps == steps:
+        return dspark_confidence_calibrate_kernel(hidden, rank, steps)
+    return dspark_confidence_calibrate_kernel(
+        hidden, rank, steps, active_steps=int(active_steps)
+    )
 
 
 def declare(hidden: int, rank: int, steps: int = 5) -> None:
     """Declare the head over ``hidden``-wide hidden states and ``rank``-wide Markov
     embeddings, and keep it."""
-    prepare.declare(
-        lambda: [
+    base_active = 5 if steps > 5 else None
+
+    def _calls():
+        calls = [
             prepare.call(dspark_confidence_kernel, hidden, rank),
             prepare.call(dspark_confidence_calibrate_kernel, hidden, rank, steps),
-        ],
-        bind=lambda: (_kernel(hidden, rank), _calibrate_kernel(hidden, rank, steps)),
-    )
+        ]
+        if base_active is not None:
+            calls.append(
+                prepare.call(
+                    dspark_confidence_calibrate_kernel,
+                    hidden,
+                    rank,
+                    steps,
+                    active_steps=base_active,
+                )
+            )
+        return calls
+
+    def _bind():
+        _kernel(hidden, rank)
+        _calibrate_kernel(hidden, rank, steps)
+        if base_active is not None:
+            _calibrate_kernel(hidden, rank, steps, base_active)
+
+    prepare.declare(_calls, bind=_bind)
 
 
 def dspark_confidence(
@@ -329,14 +373,19 @@ def dspark_confidence_calibrate(
     features: torch.Tensor,
     predictions: torch.Tensor,
     margins: torch.Tensor | None = None,
+    *,
+    active_steps: int | None = None,
 ) -> None:
     """Fused confidence head projection and online logistic calibration on the head's
     log-odds plus ``MARGIN_GAIN * log(1 + margin)``. ``margins`` (FP32 [M]): each
     row's top-2 draft logit margin; a step that measured none passes ``None``, which
-    is a zero margin."""
+    is a zero margin. When ``active_steps < steps``, ``hidden`` holds ``num_reqs *
+    active_steps`` rows and ``out`` holds ``num_reqs * steps`` entries."""
     rows, width = hidden.shape
     rank = markov_embed.shape[-1]
     steps = intercepts.shape[0]
+    n_active = steps if active_steps is None else int(active_steps)
+    expected_out = (rows // n_active) * steps if n_active > 0 else -1
     if (
         hidden.dtype != torch.bfloat16
         or markov_embed.dtype != torch.bfloat16
@@ -347,15 +396,17 @@ def dspark_confidence_calibrate(
         or idx_mapping.dtype != torch.int32
         or features.dtype != torch.float32
         or predictions.dtype != torch.float32
+        or n_active <= 0
+        or n_active > steps
         or markov_embed.shape != (rows, rank)
         or weight.shape != (width + rank,)
-        or out.shape != (rows,)
+        or rows % n_active != 0
+        or out.shape != (expected_out,)
         or slope.shape != (1,)
         or idx_mapping.shape != (rows,)
         or features.ndim != 2
         or features.shape[1] != steps
         or predictions.shape != features.shape
-        or rows % steps != 0
         or not (hidden.is_contiguous() and markov_embed.is_contiguous())
         or not (weight.is_contiguous() and out.is_contiguous())
         or not (slope.is_contiguous() and intercepts.is_contiguous())
@@ -378,7 +429,7 @@ def dspark_confidence_calibrate(
             "The TileLang DSpark confidence calibration needs a contiguous FP32 [M] "
             f"margin: {tuple(margins.shape)} {margins.dtype}"
         )
-    _calibrate_kernel(width, rank, steps)(
+    _calibrate_kernel(width, rank, steps, None if n_active == steps else n_active)(
         hidden,
         markov_embed,
         weight,
@@ -443,11 +494,16 @@ class TileLangConfidenceHead(DSparkConfidenceHead):
         features: torch.Tensor,
         predictions: torch.Tensor,
         margins: torch.Tensor | None = None,
+        *,
+        active_steps: int | None = None,
     ) -> torch.Tensor:
         """Each row's calibrated acceptance probability in one TileLang launch."""
         if out is None:
+            steps = intercepts.shape[0]
+            n_active = steps if active_steps is None else int(active_steps)
+            out_len = (hidden.shape[0] // n_active) * steps if n_active > 0 else 0
             out = torch.empty(
-                hidden.shape[0], dtype=torch.float32, device=hidden.device
+                out_len, dtype=torch.float32, device=hidden.device
             )
         dspark_confidence_calibrate(
             hidden,
@@ -460,6 +516,7 @@ class TileLangConfidenceHead(DSparkConfidenceHead):
             features,
             predictions,
             margins,
+            active_steps=active_steps,
         )
         return out
 

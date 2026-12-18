@@ -704,3 +704,45 @@ def test_tp_zero_padded_scale_columns_preserve_loaded_exponents_and_narrow_flag(
         raw1[:, loaded_cols:n_exp],
         got.base[1].unsqueeze(1).expand(-1, n_exp - loaded_cols),
     )
+
+
+@pytest.mark.parametrize("k", [128, 320, 576, 768, 5120])
+def test_encode_scale_codes_1bit_lossless_roundtrip(k: int):
+    """1-bit + CSR exception scale codes losslessly round-trip arbitrary UE8M0 spans
+    (including >16 spans, >32 exceptions per tile, zero-exception tiles, all-zero rows,
+    and TP zero-padded trailing columns)."""
+    from spark_ds41.tilelang.scale_codes import (
+        encode_scale_codes_1bit,
+        expand_scale_codes_1bit,
+    )
+
+    experts, n, ks = 4, 256, k // 32
+    k_blocks = (ks + 3) // 4
+    gen = torch.Generator().manual_seed(17 + k)
+    base = torch.randint(110, 125, (experts, n, 1), generator=gen)
+    exps = (base + torch.randint(0, 4, (experts, n, ks), generator=gen)).to(torch.uint8)
+    # Wide span (>16) and >32 exceptions in tile 0 of expert 1
+    exps[1, :48, 0] = 90
+    exps[1, :48, 1] = 150
+    # Zero-exception expert (all values in {b, b+1})
+    exps[2] = (120 + torch.randint(0, 2, (n, ks), generator=gen)).to(torch.uint8)
+    # All-zero row and TP zero-padded trailing column
+    exps[3, 0, :] = 0
+    if ks > 2:
+        exps[3, 1:, -1] = 0
+
+    sfb1, exc_ptr, exc_data, opt_base = encode_scale_codes_1bit(exps, block_N=128)
+    words = expand_scale_codes_1bit(
+        sfb1, exc_ptr, exc_data, opt_base, experts, n, k_blocks, block_N=128
+    )
+    raw = words.view(torch.uint8).reshape(experts, n, k_blocks * 4)
+    nz = exps > 0
+    expected = torch.where(nz, exps, opt_base.unsqueeze(-1).expand_as(exps))
+    assert torch.equal(raw[..., :ks], expected)
+
+    # All-zero-exception case returns empty exc_data and still round-trips cleanly.
+    only_two = (118 + torch.randint(0, 2, (2, 128, ks), generator=gen)).to(torch.uint8)
+    s1, ep, ed, b1 = encode_scale_codes_1bit(only_two, block_N=128)
+    assert ed.numel() == 0
+    w2 = expand_scale_codes_1bit(s1, ep, ed, b1, 2, 128, k_blocks, block_N=128)
+    assert torch.equal(w2.view(torch.uint8).reshape(2, 128, k_blocks * 4)[..., :ks], only_two)

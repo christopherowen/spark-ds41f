@@ -95,8 +95,9 @@ def vocab_parallel_pairs_from_head(
     """Every rank's ``(max, global index)`` pair of each row, all-gathered
     ([rows, PAIR_WIDTH * tp_size] FP32, in rank order), projected and reduced
     directly from a prepared packed vocabulary head without materializing the
-    shard's logits. When ``top_k > 1``, returns ``(pairs, row_topk)`` where
-    ``row_topk`` holds this rank's top-``top_k`` candidates per row."""
+    shard's logits. When ``top_k > 1``, performs a single all-gather of
+    ``row_topk`` (``[rows, 2 * top_k * tp_size]`` FP32) and derives ``pairs``
+    from it without a second collective."""
     from spark_ds41.tilelang.vocab import project_head_greedy_pairs
 
     out = project_head_greedy_pairs(
@@ -111,14 +112,54 @@ def vocab_parallel_pairs_from_head(
     )
     if top_k > 1:
         pairs, row_topk = out
-    else:
-        pairs = out
-        row_topk = None
+        if tp_size > 1:
+            row_topk = tensor_model_parallel_all_gather(row_topk, dim=-1)
+            rows = row_topk.shape[0]
+            rt = row_topk.view(rows, tp_size, 2 * top_k)
+            pairs = torch.empty(
+                (rows, tp_size, PAIR_WIDTH),
+                dtype=torch.float32,
+                device=row_topk.device,
+            )
+            pairs[..., 0] = rt[..., 0]
+            pairs[..., 1] = rt[..., top_k]
+            pairs = pairs.view(rows, tp_size * PAIR_WIDTH)
+        return pairs, row_topk
+    pairs = out
     if tp_size > 1:
         pairs = tensor_model_parallel_all_gather(pairs, dim=-1)
-    if row_topk is not None:
-        return pairs, row_topk
     return pairs
+
+
+def vocab_parallel_topk_from_head(
+    head: torch.nn.Module,
+    hidden_states: torch.Tensor,
+    vocab: int,
+    vocab_start: int,
+    tp_size: int,
+    *,
+    cut_cols: torch.Tensor | None = None,
+    top_k: int = 4,
+) -> torch.Tensor:
+    """Single-collective top-``top_k`` shard candidates for greedy verification
+    under sink rejection: all-gathers ``row_topk`` once
+    (``[rows, 2 * top_k * tp_size]`` FP32) so both greedy verification and sink
+    alternates read from the same gathered tensor without a second collective."""
+    from spark_ds41.tilelang.vocab import project_head_greedy_pairs
+
+    _, row_topk = project_head_greedy_pairs(
+        head,
+        hidden_states,
+        vocab=vocab,
+        vocab_start=vocab_start,
+        pair_width=PAIR_WIDTH,
+        scratch_pairs=True,
+        cut_cols=cut_cols,
+        top_k=top_k,
+    )
+    if tp_size > 1:
+        row_topk = tensor_model_parallel_all_gather(row_topk, dim=-1)
+    return row_topk
 
 
 def register_greedy_verification_warmups(
@@ -130,6 +171,7 @@ def register_greedy_verification_warmups(
     tp_size: int,
     num_speculative_steps: int,
     step_widths: tuple[int, ...] = (),
+    num_alternates: int = 0,
 ) -> None:
     """Declare the kernels ``vocab_parallel_pairs`` and ``greedy_rejection_sample``
     launch: this rank's shard of ``compute_logits_local`` (``logits_dtype``, rows
@@ -147,7 +189,8 @@ def register_greedy_verification_warmups(
     widths = dict.fromkeys(step_widths or (num_speculative_steps,))
     tilelang_sampling.declare(
         lambda: tilelang_sampling.greedy_calls(
-            rejection=[(steps + 1, tp_size, PAIR_WIDTH) for steps in widths]
+            rejection=[(steps + 1, tp_size, PAIR_WIDTH) for steps in widths],
+            num_alternates=num_alternates,
         )
     )
 
@@ -169,6 +212,41 @@ def greedy_rejection_sample(
 
     return tilelang_sampling.greedy_rejection_sample(
         pairs, draft_sampled, cu_num_logits, num_speculative_steps, PAIR_WIDTH
+    )
+
+
+def greedy_rejection_sample_fused(
+    pairs: torch.Tensor,
+    draft_sampled: torch.Tensor,
+    cu_num_logits: torch.Tensor,
+    num_speculative_steps: int,
+    seq_lens: torch.Tensor,
+    idx_mapping: torch.Tensor,
+    prefill_len: torch.Tensor,
+    *,
+    dead_row_cut: torch.Tensor | None = None,
+    pair_width: int = PAIR_WIDTH,
+    idx_offset: int = 1,
+    k: int = 0,
+    num_alternates: int = 0,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor | None]:
+    """Fused greedy verification + ``get_num_sampled_and_rejected`` + optional
+    ``sink_merge`` in one TileLang launch."""
+    from spark_ds41.sampling import tilelang_sampling
+
+    return tilelang_sampling.greedy_rejection_sample_fused(
+        pairs,
+        draft_sampled,
+        cu_num_logits,
+        num_speculative_steps,
+        seq_lens,
+        idx_mapping,
+        prefill_len,
+        dead_row_cut=dead_row_cut,
+        pair_width=pair_width,
+        idx_offset=idx_offset,
+        k=k,
+        num_alternates=num_alternates,
     )
 
 
