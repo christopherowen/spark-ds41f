@@ -1125,9 +1125,9 @@ def _grouped_fp8_fp4_gemm(
     assert block_N % slab_N == 0, "block_N must be a multiple of the 128-row weight slab"
     slabs = block_N // slab_N
     # Keep FP4 weights packed in SMEM (via TileLang SM120 packed-FP4 TMA) for
-    # multi-slab tiles and 16x128 decode gate/up tiles (halves weight SMEM so
-    # 4 stages stay at 2 CTAs/SM).
-    packed_b = (slabs > 1) or (block_M == 16 and gather and block_N == 128)
+    # multi-slab tiles and 16x128 decode gate/up + down tiles (halves weight
+    # SMEM, cuts registers 100->86, and fits 4 pipeline stages at 2 CTAs/SM).
+    packed_b = (slabs > 1) or (block_M == 16 and block_N == 128)
     inter = N // 2
     hsf_width = 4 * scale_words(inter)
     k_blocks = k_full + (tail > 0)
@@ -3464,9 +3464,13 @@ class MoeExpertsV41Plan:
         kernels = {}
         for prefix, block_M, late, swizzle in tiers:
             down_stages = (
-                self.down_num_stages
-                if block_M in (self.decode_block_M, self.block_M)
-                else self.num_stages
+                4
+                if (block_M == 16 and self.block_N == 128 and inter >= 512)
+                else (
+                    self.down_num_stages
+                    if block_M in (self.decode_block_M, self.block_M)
+                    else self.num_stages
+                )
             )
             gemm_config = (
                 {**config, "swizzle_panel": swizzle} if swizzle else config
