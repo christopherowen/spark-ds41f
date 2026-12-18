@@ -1,0 +1,9 @@
+{
+  "extends": {"config": "config/cluster.json", "shape": "tp8-switched"},
+  "notes": "Test the TP8 RoCE all-reduce dispatch boundary with the release image and unchanged model, GPU memory, batch and prefill settings.",
+  "set": {
+    "environment": {
+      "SPARKNET_ROCE_ALLREDUCE_DISPATCH_MAX_BYTES": "163840"
+    }
+  }
+}
