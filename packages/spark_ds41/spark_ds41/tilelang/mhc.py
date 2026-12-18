@@ -325,6 +325,149 @@ def project_streams(
             if by * block_M + i < M:
                 P[sp, by * block_M + i, 0, j] = C_local[i, j]
 
+    if bands > 1:
+        if not with_aux and not with_addend:
+
+            @T.prim_func
+            def mhc_project_streams(
+                X: T.Tensor(x_shape, T.bfloat16),
+                R: T.Tensor((M, MULT * H), T.bfloat16),
+                post: T.Tensor((M, MULT), T.float32),
+                comb: T.Tensor((M, MULT, MULT), T.float32),
+                pre_in: T.Tensor((M, MULT), T.float32),
+                Fn: T.Tensor((MIXES, K), T.float32),
+                R_out: T.Tensor((M, MULT * H), T.bfloat16),
+                P: T.Tensor((splits, M, 1, MIXES), T.float32),
+                S: T.Tensor((splits, M, 1), T.float32),
+                C: T.Tensor((M, H), T.bfloat16),
+                Q: T.Tensor((splits, M), T.float32),
+                band_start: T.int32,
+                band_count: T.int32,
+            ):
+                with T.Kernel(
+                    band_count * band_splits, T.ceildiv(M, block_M), threads=threads
+                ) as (sp_local, by):
+                    sp = band_start * band_splits + sp_local
+                    _project_body(
+                        X, R, post, comb, pre_in, Fn, R_out, P, S, C, Q, C, C, sp, by
+                    )
+
+            return mhc_project_streams
+
+        if with_aux and not with_addend:
+
+            @T.prim_func
+            def mhc_project_streams(
+                X: T.Tensor(x_shape, T.bfloat16),
+                R: T.Tensor((M, MULT * H), T.bfloat16),
+                post: T.Tensor((M, MULT), T.float32),
+                comb: T.Tensor((M, MULT, MULT), T.float32),
+                pre_in: T.Tensor((M, MULT), T.float32),
+                Fn: T.Tensor((MIXES, K), T.float32),
+                R_out: T.Tensor((M, MULT * H), T.bfloat16),
+                P: T.Tensor((splits, M, 1, MIXES), T.float32),
+                S: T.Tensor((splits, M, 1), T.float32),
+                C: T.Tensor((M, H), T.bfloat16),
+                Q: T.Tensor((splits, M), T.float32),
+                Aux: T.Tensor((M, H), T.bfloat16),
+                band_start: T.int32,
+                band_count: T.int32,
+            ):
+                with T.Kernel(
+                    band_count * band_splits, T.ceildiv(M, block_M), threads=threads
+                ) as (sp_local, by):
+                    sp = band_start * band_splits + sp_local
+                    _project_body(
+                        X, R, post, comb, pre_in, Fn, R_out, P, S, C, Q, Aux, C, sp, by
+                    )
+
+            return mhc_project_streams
+
+        if not with_aux and with_addend:
+
+            @T.prim_func
+            def mhc_project_streams(
+                X: T.Tensor(x_shape, T.bfloat16),
+                R: T.Tensor((M, MULT * H), T.bfloat16),
+                post: T.Tensor((M, MULT), T.float32),
+                comb: T.Tensor((M, MULT, MULT), T.float32),
+                pre_in: T.Tensor((M, MULT), T.float32),
+                Fn: T.Tensor((MIXES, K), T.float32),
+                R_out: T.Tensor((M, MULT * H), T.bfloat16),
+                P: T.Tensor((splits, M, 1, MIXES), T.float32),
+                S: T.Tensor((splits, M, 1), T.float32),
+                C: T.Tensor((M, H), T.bfloat16),
+                Q: T.Tensor((splits, M), T.float32),
+                Addend: T.Tensor((M, H), T.bfloat16),
+                band_start: T.int32,
+                band_count: T.int32,
+            ):
+                with T.Kernel(
+                    band_count * band_splits, T.ceildiv(M, block_M), threads=threads
+                ) as (sp_local, by):
+                    sp = band_start * band_splits + sp_local
+                    _project_body(
+                        X,
+                        R,
+                        post,
+                        comb,
+                        pre_in,
+                        Fn,
+                        R_out,
+                        P,
+                        S,
+                        C,
+                        Q,
+                        C,
+                        Addend,
+                        sp,
+                        by,
+                    )
+
+            return mhc_project_streams
+
+        @T.prim_func
+        def mhc_project_streams(
+            X: T.Tensor(x_shape, T.bfloat16),
+            R: T.Tensor((M, MULT * H), T.bfloat16),
+            post: T.Tensor((M, MULT), T.float32),
+            comb: T.Tensor((M, MULT, MULT), T.float32),
+            pre_in: T.Tensor((M, MULT), T.float32),
+            Fn: T.Tensor((MIXES, K), T.float32),
+            R_out: T.Tensor((M, MULT * H), T.bfloat16),
+            P: T.Tensor((splits, M, 1, MIXES), T.float32),
+            S: T.Tensor((splits, M, 1), T.float32),
+            C: T.Tensor((M, H), T.bfloat16),
+            Q: T.Tensor((splits, M), T.float32),
+            Aux: T.Tensor((M, H), T.bfloat16),
+            Addend: T.Tensor((M, H), T.bfloat16),
+            band_start: T.int32,
+            band_count: T.int32,
+        ):
+            with T.Kernel(
+                band_count * band_splits, T.ceildiv(M, block_M), threads=threads
+            ) as (sp_local, by):
+                sp = band_start * band_splits + sp_local
+                _project_body(
+                    X,
+                    R,
+                    post,
+                    comb,
+                    pre_in,
+                    Fn,
+                    R_out,
+                    P,
+                    S,
+                    C,
+                    Q,
+                    Aux,
+                    Addend,
+                    sp,
+                    by,
+                )
+
+        return mhc_project_streams
+
     if not with_aux and not with_addend:
 
         @T.prim_func
@@ -1617,6 +1760,8 @@ def _mhc_pre(
     aux_out: torch.Tensor | None = None,
     write_bf16: bool = True,
     previous_addend: torch.Tensor | None = None,
+    ready_bands: int = 0,
+    finish_tail=None,
 ) -> None:
     tokens, hidden = int(residual.shape[0]), int(residual.shape[-1])
     if tokens == 0:
@@ -1675,20 +1820,83 @@ def _mhc_pre(
         extra_args.append(aux_out.view(tokens, hidden))
     if with_addend:
         extra_args.append(previous_addend.view(tokens, hidden))
-    _project(hidden, mode, world, with_aux, with_addend, bands)(
-        x if x.ndim in (3, 4) else x.unsqueeze(0),
-        source,
-        mix_post,
-        mix_comb,
-        pre,
-        fn,
-        updated.view(tokens, streams),
-        P,
-        S,
-        C,
-        Q,
-        *extra_args,
-    )
+    proj = _project(hidden, mode, world, with_aux, with_addend, bands)
+    x_in = x if x.ndim in (3, 4) else x.unsqueeze(0)
+    r_out_2d = updated.view(tokens, streams)
+    if bands > 1:
+        if finish_tail is not None and 0 < ready_bands < bands:
+            # Overlap the first ready_bands of mHC projection with the final
+            # band's in-flight DirectMesh RDMA exchange, then await the tail
+            # band and finish its splits (bit-exact with a single launch).
+            proj(
+                x_in,
+                source,
+                mix_post,
+                mix_comb,
+                pre,
+                fn,
+                r_out_2d,
+                P,
+                S,
+                C,
+                Q,
+                *extra_args,
+                0,
+                int(ready_bands),
+            )
+            finish_tail()
+            proj(
+                x_in,
+                source,
+                mix_post,
+                mix_comb,
+                pre,
+                fn,
+                r_out_2d,
+                P,
+                S,
+                C,
+                Q,
+                *extra_args,
+                int(ready_bands),
+                int(bands - ready_bands),
+            )
+        else:
+            if finish_tail is not None:
+                finish_tail()
+            proj(
+                x_in,
+                source,
+                mix_post,
+                mix_comb,
+                pre,
+                fn,
+                r_out_2d,
+                P,
+                S,
+                C,
+                Q,
+                *extra_args,
+                0,
+                int(bands),
+            )
+    else:
+        if finish_tail is not None:
+            finish_tail()
+        proj(
+            x_in,
+            source,
+            mix_post,
+            mix_comb,
+            pre,
+            fn,
+            r_out_2d,
+            P,
+            S,
+            C,
+            Q,
+            *extra_args,
+        )
     if use_async:
         if not torch.cuda.is_current_stream_capturing():
             logger.info_once(
@@ -2013,9 +2221,13 @@ class TileLangMHC(nn.Module):
         while preserving ``y``'s address on ``y_mxfp8`` for ``provided_mxfp8``."""
         tokens, device = int(residual.shape[0]), residual.device
         previous_addend = None
+        ready_bands = 0
+        finish_tail = None
         if isinstance(previous_output, RankOrderParts):
             # Added inside the projection kernel, in rank order.
             previous_addend = previous_output.addend
+            ready_bands = previous_output.ready_bands
+            finish_tail = previous_output.finish_tail
             previous_output = previous_output.packed
         if pre is None:
             pre = _constant_mixes(tokens, device)[0]
@@ -2060,6 +2272,8 @@ class TileLangMHC(nn.Module):
             aux_out,
             write_bf16=write_bf16,
             previous_addend=previous_addend,
+            ready_bands=ready_bands,
+            finish_tail=finish_tail,
         )
         return residual if unchanged else residual_out, post, comb, y, pre_out, y_mxfp8
 
@@ -2096,6 +2310,7 @@ class TileLangMHC(nn.Module):
 
     def post(self, x, residual, post, comb):
         if isinstance(x, RankOrderParts):
+            x.finish()
             x = (
                 x.sum()
                 if x.addend is not None or x.packed.ndim != 3
@@ -2118,6 +2333,7 @@ class TileLangMHC(nn.Module):
         streams' mean when ``pre`` is None), into ``out`` when given, in one launch
         without materializing the ``[tokens, MULT, hidden]`` stream buffer."""
         if isinstance(x, RankOrderParts):
+            x.finish()
             x = (
                 x.sum()
                 if x.addend is not None or x.packed.ndim != 3
@@ -2152,6 +2368,7 @@ class TileLangMHC(nn.Module):
         """The standalone ``post`` followed by ``collapse`` (with optional sink
         detector ``column`` extraction) and ``RMSNorm`` with ``weight`` in one launch."""
         if isinstance(x, RankOrderParts):
+            x.finish()
             x = (
                 x.sum()
                 if x.addend is not None or x.packed.ndim != 3

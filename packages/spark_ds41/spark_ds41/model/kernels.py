@@ -197,7 +197,8 @@ def run_ab_ffn_sp(
          MoE dispatch + W1/W3 + W2 -> await shared_experts(B) -> AB-remapped combine + RS.
     """
     from . import sp_prefill
-    from spark_ds41.tilelang.linear import MXFP8Rows, provide_mxfp8
+    from spark_ds41.tilelang.gemm import scale_words
+    from spark_ds41.tilelang.linear import MXFP8Rows, mxfp8_rows, provide_mxfp8
     from spark_ds41.tilelang.mhc import MULT
     from spark_ds41.tilelang.router import provide_routes
     from vllm.model_executor.layers.fused_moe.runner.shared_experts import (
@@ -232,14 +233,29 @@ def run_ab_ffn_sp(
 
     sc = _get_ab_scratch(device, M, Qh, hidden, top_k, dtype)
     y_half = sc["y_half"][:Qh]
-    val_half = sc["val_half"][:Qh]
-    sf_half = sc["sf_half"][:Qh]
-    val_all = sc["val_all"][:M]
-    sf_all = sc["sf_all"][:M]
-    rwts_all = sc["rwts_all"][:M]
-    ridx_all = sc["ridx_all"][:M]
     shared_out = sc["shared_out"][:M]
     rows_stub = sc["rows_stub"][:M]
+
+    # Zero-copy DirectMesh AB_FFN AllGather: allocate one contiguous (M, ...)
+    # region inside DirectMesh's cyclic L2-cached UMA AG arena so mHC writes
+    # directly into this rank's send slice (0 Memcpy DtoH for x_fp8/x_sf) and
+    # Half A/B AllGather populates val_all/sf_all/rwts_all/ridx_all in place
+    # (0 Memcpy HtoD before shared_experts and full-M MoE).
+    sf_cols = 4 * scale_words(hidden)
+    val_half_bytes = Mh * hidden
+    sf_half_bytes = Mh * sf_cols
+    rw_half_bytes = Mh * top_k * 4
+    ri_half_bytes = Mh * top_k * 4
+    val_alloc = (2 * val_half_bytes + 4095) & ~4095
+    sf_alloc = (2 * sf_half_bytes + 4095) & ~4095
+    rw_alloc = (2 * rw_half_bytes + 4095) & ~4095
+    ri_alloc = (2 * ri_half_bytes + 4095) & ~4095
+    total_zc_bytes = val_alloc + sf_alloc + rw_alloc + ri_alloc
+    use_zero_copy_ag = (
+        Qh > 0
+        and mxfp8_rows(Qh) == Qh
+        and total_zc_bytes <= mesh.allgather_arena_bytes // 2
+    )
 
     def _run_log_once() -> None:
         if not _AB_FFN_LOGGED:
@@ -247,101 +263,219 @@ def run_ab_ffn_sp(
             from vllm.logger import init_logger
 
             init_logger(__name__).info(
-                "[ab_ffn] active on SP prefill M=%d local=%d Qh=%d defer_wob=%s",
+                "[ab_ffn] active on SP prefill M=%d local=%d Qh=%d defer_wob=%s zero_copy_ag=%s",
                 M,
                 local,
                 Qh,
                 run_wob_half_b is not None,
+                use_zero_copy_ag,
             )
 
     _run_log_once()
     main = torch.cuda.current_stream(device)
     side = sp_prefill._side_stream(device)
     ev_shb = _get_ab_shb_event(device)
-    xq_half = MXFP8Rows(y_half, val_half, sf_half)
 
-    # 1. Half A: TileLang mHC.post_pre + route -> launch Zero-SM DirectMesh AG(A)
-    mhc_mod.post_pre(
-        x[:Qh],
-        residual[:Qh],
-        post_mix[:Qh],
-        res_mix[:Qh],
-        hc_ffn_fn,
-        hc_ffn_scale,
-        hc_ffn_base,
-        ffn_norm_w,
-        None if attn_pre is None else attn_pre[:Qh],
-        out_buffers=(
-            residual_out[:Qh],
-            post_out[:Qh],
-            comb_out[:Qh],
-            y_half,
-            ffn_pre[:Qh],
-            xq_half,
-        ),
-    )
-    w_a, i_a = router.route_local(
-        y_half, _HalfSPRows(M, world, rank * 2, Qh), input_ids=input_ids
-    )
-    outs_a, wait_ag_a = mesh.allgather_many_async(
-        (val_half, sf_half, w_a, i_a), out_rows=(Mh, Mh, Mh, Mh), stream=main
-    )
+    if use_zero_copy_ag:
+        base_off = mesh._alloc_ag_block(total_zc_bytes)
+        off_val = base_off
+        off_sf = off_val + val_alloc
+        off_rw = off_sf + sf_alloc
+        off_ri = off_rw + rw_alloc
+        val_all = mesh.view(off_val, (M, hidden), torch.float8_e4m3fn)
+        sf_all = mesh.view(off_sf, (M, sf_cols), torch.uint8)
+        rwts_all = mesh.view(off_rw, (M, top_k), torch.float32)
+        ridx_all = mesh.view(off_ri, (M, top_k), torch.int32)
 
-    # 2. Half B: [deferred WO-B(B)] + TileLang mHC.post_pre + route on main (hides AG(A)!)
-    if run_wob_half_b is not None:
-        run_wob_half_b()
-    mhc_mod.post_pre(
-        x[Qh:local],
-        residual[Qh:local],
-        post_mix[Qh:local],
-        res_mix[Qh:local],
-        hc_ffn_fn,
-        hc_ffn_scale,
-        hc_ffn_base,
-        ffn_norm_w,
-        None if attn_pre is None else attn_pre[Qh:local],
-        out_buffers=(
-            residual_out[Qh:local],
-            post_out[Qh:local],
-            comb_out[Qh:local],
-            y_half,
-            ffn_pre[Qh:local],
-            xq_half,
-        ),
-    )
-    w_b, i_b = router.route_local(
-        y_half, _HalfSPRows(M, world, rank * 2 + 1, Qh), input_ids=input_ids
-    )
-    # Enqueue AG(B) right behind AG(A) before awaiting AG(A) so sparknet-mesh has 0 gap!
-    outs_b, wait_ag_b = mesh.allgather_many_async(
-        (val_half, sf_half, w_b, i_b), out_rows=(Mh, Mh, Mh, Mh), stream=main
-    )
+        r0 = rank * Qh
+        r1 = r0 + Qh
+        val_lb = Qh * hidden
+        sf_lb = Qh * sf_cols
+        rw_lb = Qh * top_k * 4
+        ri_lb = Qh * top_k * 4
 
-    # 3. Await AG(A) -> copy to contiguous AB buffer -> shared_experts(Half A) on main (hides AG(B)!)
-    wait_ag_a(main)
-    val_all[:Mh].copy_(outs_a[0], non_blocking=True)
-    sf_all[:Mh].copy_(outs_a[1], non_blocking=True)
-    rwts_all[:Mh].copy_(outs_a[2], non_blocking=True)
-    ridx_all[:Mh].copy_(outs_a[3], non_blocking=True)
-    del outs_a, w_a, i_a
+        # 1. Half A: mHC writes directly into val_all[r0:r1], sf_all[r0:r1] -> in-place AG(A)
+        xq_a = MXFP8Rows(y_half, val_all[r0:r1], sf_all[r0:r1])
+        mhc_mod.post_pre(
+            x[:Qh],
+            residual[:Qh],
+            post_mix[:Qh],
+            res_mix[:Qh],
+            hc_ffn_fn,
+            hc_ffn_scale,
+            hc_ffn_base,
+            ffn_norm_w,
+            None if attn_pre is None else attn_pre[:Qh],
+            out_buffers=(
+                residual_out[:Qh],
+                post_out[:Qh],
+                comb_out[:Qh],
+                y_half,
+                ffn_pre[:Qh],
+                xq_a,
+            ),
+        )
+        w_a, i_a = router.route_local(
+            y_half, _HalfSPRows(M, world, rank * 2, Qh), input_ids=input_ids
+        )
+        rwts_all[r0:r1].copy_(w_a, non_blocking=True)
+        ridx_all[r0:r1].copy_(i_a, non_blocking=True)
+        del w_a, i_a
+        wait_ag_a = mesh.allgather_async(
+            (
+                (off_val, off_val, val_lb, val_lb),
+                (off_sf, off_sf, sf_lb, sf_lb),
+                (off_rw, off_rw, rw_lb, rw_lb),
+                (off_ri, off_ri, ri_lb, ri_lb),
+            ),
+            stream=main,
+        )
 
-    sub_q_a = MXFP8Rows(rows_stub[:Mh], val_all[:Mh], sf_all[:Mh])
-    with provide_mxfp8(sub_q_a):
-        gate_up_a, _ = se_layer.gate_up_proj(sub_q_a.rows)
-        act_q_a = forward_mxfp8(gate_up_a)
-        del gate_up_a
-        with provide_mxfp8(act_q_a):
-            down_apply_into(down, act_q_a.rows, shared_out[:Mh])
-        del act_q_a
-    del sub_q_a
+        # 2. Half B: [deferred WO-B(B)] + mHC direct into val_all[Mh+r0:Mh+r1] + route -> in-place AG(B)
+        if run_wob_half_b is not None:
+            run_wob_half_b()
+        rb0 = Mh + r0
+        rb1 = Mh + r1
+        xq_b = MXFP8Rows(y_half, val_all[rb0:rb1], sf_all[rb0:rb1])
+        mhc_mod.post_pre(
+            x[Qh:local],
+            residual[Qh:local],
+            post_mix[Qh:local],
+            res_mix[Qh:local],
+            hc_ffn_fn,
+            hc_ffn_scale,
+            hc_ffn_base,
+            ffn_norm_w,
+            None if attn_pre is None else attn_pre[Qh:local],
+            out_buffers=(
+                residual_out[Qh:local],
+                post_out[Qh:local],
+                comb_out[Qh:local],
+                y_half,
+                ffn_pre[Qh:local],
+                xq_b,
+            ),
+        )
+        w_b, i_b = router.route_local(
+            y_half, _HalfSPRows(M, world, rank * 2 + 1, Qh), input_ids=input_ids
+        )
+        rwts_all[rb0:rb1].copy_(w_b, non_blocking=True)
+        ridx_all[rb0:rb1].copy_(i_b, non_blocking=True)
+        del w_b, i_b
+        wait_ag_b = mesh.allgather_async(
+            (
+                (off_val + val_half_bytes, off_val + val_half_bytes, val_lb, val_lb),
+                (off_sf + sf_half_bytes, off_sf + sf_half_bytes, sf_lb, sf_lb),
+                (off_rw + rw_half_bytes, off_rw + rw_half_bytes, rw_lb, rw_lb),
+                (off_ri + ri_half_bytes, off_ri + ri_half_bytes, ri_lb, ri_lb),
+            ),
+            stream=main,
+        )
 
-    # 4. Await AG(B) -> copy to AB buffer -> shared_experts(Half B) on side overlapped with full-M MoE!
-    wait_ag_b(main)
-    val_all[Mh:M].copy_(outs_b[0], non_blocking=True)
-    sf_all[Mh:M].copy_(outs_b[1], non_blocking=True)
-    rwts_all[Mh:M].copy_(outs_b[2], non_blocking=True)
-    ridx_all[Mh:M].copy_(outs_b[3], non_blocking=True)
-    del outs_b, w_b, i_b
+        # 3. Await AG(A) -> zero-copy shared_experts(Half A) on main (hides AG(B)!)
+        wait_ag_a(main)
+        sub_q_a = MXFP8Rows(rows_stub[:Mh], val_all[:Mh], sf_all[:Mh])
+        with provide_mxfp8(sub_q_a):
+            gate_up_a, _ = se_layer.gate_up_proj(sub_q_a.rows)
+            act_q_a = forward_mxfp8(gate_up_a)
+            del gate_up_a
+            with provide_mxfp8(act_q_a):
+                down_apply_into(down, act_q_a.rows, shared_out[:Mh])
+            del act_q_a
+        del sub_q_a
+
+        # 4. Await AG(B) -> zero-copy shared_experts(Half B) on side overlapped with full-M MoE!
+        wait_ag_b(main)
+    else:
+        val_half = sc["val_half"][:Qh]
+        sf_half = sc["sf_half"][:Qh]
+        val_all = sc["val_all"][:M]
+        sf_all = sc["sf_all"][:M]
+        rwts_all = sc["rwts_all"][:M]
+        ridx_all = sc["ridx_all"][:M]
+        xq_half = MXFP8Rows(y_half, val_half, sf_half)
+
+        # 1. Half A: TileLang mHC.post_pre + route -> launch Zero-SM DirectMesh AG(A)
+        mhc_mod.post_pre(
+            x[:Qh],
+            residual[:Qh],
+            post_mix[:Qh],
+            res_mix[:Qh],
+            hc_ffn_fn,
+            hc_ffn_scale,
+            hc_ffn_base,
+            ffn_norm_w,
+            None if attn_pre is None else attn_pre[:Qh],
+            out_buffers=(
+                residual_out[:Qh],
+                post_out[:Qh],
+                comb_out[:Qh],
+                y_half,
+                ffn_pre[:Qh],
+                xq_half,
+            ),
+        )
+        w_a, i_a = router.route_local(
+            y_half, _HalfSPRows(M, world, rank * 2, Qh), input_ids=input_ids
+        )
+        outs_a, wait_ag_a = mesh.allgather_many_async(
+            (val_half, sf_half, w_a, i_a), out_rows=(Mh, Mh, Mh, Mh), stream=main
+        )
+
+        # 2. Half B: [deferred WO-B(B)] + TileLang mHC.post_pre + route on main (hides AG(A)!)
+        if run_wob_half_b is not None:
+            run_wob_half_b()
+        mhc_mod.post_pre(
+            x[Qh:local],
+            residual[Qh:local],
+            post_mix[Qh:local],
+            res_mix[Qh:local],
+            hc_ffn_fn,
+            hc_ffn_scale,
+            hc_ffn_base,
+            ffn_norm_w,
+            None if attn_pre is None else attn_pre[Qh:local],
+            out_buffers=(
+                residual_out[Qh:local],
+                post_out[Qh:local],
+                comb_out[Qh:local],
+                y_half,
+                ffn_pre[Qh:local],
+                xq_half,
+            ),
+        )
+        w_b, i_b = router.route_local(
+            y_half, _HalfSPRows(M, world, rank * 2 + 1, Qh), input_ids=input_ids
+        )
+        outs_b, wait_ag_b = mesh.allgather_many_async(
+            (val_half, sf_half, w_b, i_b), out_rows=(Mh, Mh, Mh, Mh), stream=main
+        )
+
+        # 3. Await AG(A) -> copy to contiguous AB buffer -> shared_experts(Half A) on main (hides AG(B)!)
+        wait_ag_a(main)
+        val_all[:Mh].copy_(outs_a[0], non_blocking=True)
+        sf_all[:Mh].copy_(outs_a[1], non_blocking=True)
+        rwts_all[:Mh].copy_(outs_a[2], non_blocking=True)
+        ridx_all[:Mh].copy_(outs_a[3], non_blocking=True)
+        del outs_a, w_a, i_a
+
+        sub_q_a = MXFP8Rows(rows_stub[:Mh], val_all[:Mh], sf_all[:Mh])
+        with provide_mxfp8(sub_q_a):
+            gate_up_a, _ = se_layer.gate_up_proj(sub_q_a.rows)
+            act_q_a = forward_mxfp8(gate_up_a)
+            del gate_up_a
+            with provide_mxfp8(act_q_a):
+                down_apply_into(down, act_q_a.rows, shared_out[:Mh])
+            del act_q_a
+        del sub_q_a
+
+        # 4. Await AG(B) -> copy to AB buffer -> shared_experts(Half B) on side overlapped with full-M MoE!
+        wait_ag_b(main)
+        val_all[Mh:M].copy_(outs_b[0], non_blocking=True)
+        sf_all[Mh:M].copy_(outs_b[1], non_blocking=True)
+        rwts_all[Mh:M].copy_(outs_b[2], non_blocking=True)
+        ridx_all[Mh:M].copy_(outs_b[3], non_blocking=True)
+        del outs_b, w_b, i_b
 
     side.wait_stream(main)
     held_sh_b: list = []

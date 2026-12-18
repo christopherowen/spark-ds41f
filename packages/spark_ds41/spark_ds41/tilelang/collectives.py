@@ -683,6 +683,13 @@ class RankOrderParts:
 
     packed: torch.Tensor
     addend: torch.Tensor | None = None
+    ready_bands: int = 0
+    finish_tail: object | None = None
+
+    def finish(self) -> None:
+        """Await any deferred tail band exchange before reading the full tensor."""
+        if self.finish_tail is not None:
+            self.finish_tail()
 
     @property
     def bands(self) -> int:
@@ -713,6 +720,7 @@ class RankOrderParts:
         return self.packed.dtype
 
     def sum(self, out: torch.Tensor | None = None) -> torch.Tensor:
+        self.finish()
         if self.packed.ndim == 4:
             bands, world, rows, band_h = self.packed.shape
             reduced_bands = rank_order_sum([self.packed[:, r] for r in range(world)])

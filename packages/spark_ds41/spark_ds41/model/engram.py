@@ -1283,6 +1283,7 @@ class Engram(nn.Module):
                 )
 
                 if isinstance(previous_output, RankOrderParts):
+                    previous_output.finish()
                     previous_output = (
                         previous_output.sum()
                         if previous_output.addend is not None

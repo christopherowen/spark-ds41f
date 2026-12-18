@@ -843,6 +843,29 @@ class SPRows:
                 _combine_owner(combine_band, self.rank, recv_self)
         if then is not None:
             then()
+        if self.unreduced and bands >= 2:
+            # Await band (bands - 2) (already complete behind the final band's
+            # W2 compute), leaving only the final band in flight so the next
+            # layer's mHC projection can compute bands 0..bands-2 immediately.
+            cur_st = torch.cuda.current_stream(device)
+            waits = getattr(session, "_waits", None)
+            if isinstance(waits, list) and len(waits) == bands:
+                for b_done in range(bands - 1):
+                    w = waits[b_done]
+                    if w is not None:
+                        w(cur_st)
+                        waits[b_done] = None
+                done_flag = [False]
+
+                def _finish_tail_once() -> None:
+                    if not done_flag[0]:
+                        done_flag[0] = True
+                        session.finish(torch.cuda.current_stream(device))
+
+                _set_pending_banded_tail(
+                    session.recv_buf.data_ptr(), bands - 1, _finish_tail_once
+                )
+                return session.recv_buf
         return session.finish()
 
     def exchange_into(self, send: torch.Tensor, recv) -> None:
@@ -977,11 +1000,37 @@ def materialize(x):
     return x.sum() if isinstance(x, RankOrderParts) else x
 
 
+_PENDING_BANDED_TAIL: tuple[int, int, object] | None = None
+
+
+def _set_pending_banded_tail(ptr: int, ready_bands: int, finish_tail) -> None:
+    global _PENDING_BANDED_TAIL
+    if _PENDING_BANDED_TAIL is not None:
+        _, _, prev_finish = _PENDING_BANDED_TAIL
+        _PENDING_BANDED_TAIL = None
+        prev_finish()
+    _PENDING_BANDED_TAIL = (ptr, ready_bands, finish_tail)
+
+
 def unreduced_parts(x: torch.Tensor, addend: torch.Tensor | None = None):
     """A packed ``(N, L, ...)`` result of an unreduced step as ``RankOrderParts``."""
+    global _PENDING_BANDED_TAIL
     from spark_ds41.tilelang.collectives import RankOrderParts
 
-    return RankOrderParts(x, addend=addend)
+    ready_bands = 0
+    finish_tail = None
+    if _PENDING_BANDED_TAIL is not None:
+        ptr, rb, ft = _PENDING_BANDED_TAIL
+        if x.data_ptr() == ptr:
+            _PENDING_BANDED_TAIL = None
+            ready_bands = rb
+            finish_tail = ft
+        else:
+            _PENDING_BANDED_TAIL = None
+            ft()
+    return RankOrderParts(
+        x, addend=addend, ready_bands=ready_bands, finish_tail=finish_tail
+    )
 
 
 def can_project_exchange_banded_current(

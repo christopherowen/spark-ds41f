@@ -1,14 +1,14 @@
 {
-  "notes": "Pure-TileLang prefill stack r4: generic SM120 packed-FP4 SMEM in TileLang (0014) + 5-band zero-spill direct-SFB W2 L2-ticket (band_N=1024) + 128x384 W1/W3 + native MXFP8 WO-A + direct MXFP8 SparseMLA with fused Q-RoPE + tiled SP full WO-A/WO-B weights on top of DirectMesh.",
+  "notes": "Pure-TileLang prefill stack r5: r4 + zero-copy DirectMesh AB_FFN AllGather + split-band mHC projection overlapping Band 4 RDMA tail.",
   "extends": {
     "config": "experiments/2026-12-17-prefill-wave1c/tp4.json"
   },
   "set": {
     "upstreams_config": "experiments/2026-12-18-tilelang-prefill/upstreams.lock.json",
     "container": {
-      "image": "spark-ds41f:exp-tilelang-prefill-r4",
+      "image": "spark-ds41f:exp-tilelang-prefill-r5",
       "expected_labels": {
-        "local.spark-ds41f.spark_ds41.tree": "fdd62f32d82be222cb90e57a88ae47a55b99a501367590f5cb7728a148fb367c",
+        "local.spark-ds41f.spark_ds41.tree": "eb105a02e97e6b5ca8b0f1e462cdc870acd535b58a9f6207bced93c29bec2261",
         "local.spark-ds41f.sparknet.tree": "b7214752d18d43774907f81f4c7742eec2d21df7",
         "local.spark-ds41f.tilelang.tree": "ddfac685ccca9f0982d9c6223ffdd7f929fe4199",
         "local.spark-ds41f.vllm.tree": "36c486d4e117492986c9157cd31748ac1ae7d94e"
