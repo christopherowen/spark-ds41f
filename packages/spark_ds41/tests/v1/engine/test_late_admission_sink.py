@@ -242,3 +242,48 @@ def test_deferred_structured_step_back_fills_draft_zero(late_admission):
     assert CAN not in grammar.accepted
     assert result.emitted["b"] == expected_reply(scripts["b"], 8)
     assert result.finished["a"].sink_metrics.num_draft_zero_rejections == 1
+
+
+@pytest.mark.parametrize("late_admission", [True, False])
+def test_structured_step_with_empty_batch_queue_samples_immediately(late_admission):
+    """When a structured-output decode step with sink_rejection runs after
+    batch_queue has drained empty (no prior step in flight), the engine core
+    must backfill draft tokens and sample immediately rather than deferring
+    and popping an empty batch_queue."""
+    vocab_size = 1024
+    scheduler = _scheduler(True, 2)
+    grammar = ScriptedGrammar([set(c) for c in SAY_HI], vocab_size)
+    scheduler.structured_output_manager.backend = ScriptedGrammarBackend(vocab_size)
+    request = _make_request("a", max_tokens=10, structured=True)
+    assert request.structured_output_request is not None
+    request.structured_output_request.grammar = grammar
+    scheduler.add_request(request)
+
+    scripts = {"a": SAY_HI}
+    worker = ScriptedWorker(scheduler, scripts, 2, draft_errors={("a", 1): 999})
+    executor = ScriptedExecutor(worker)
+    engine = engine_core(scheduler, executor, late_admission, lambda: None)
+    engine.check_for_draft_tokens = True
+    # batch_queue_size=1 drains batch_queue to empty after every step, so each
+    # structured decode step with cur_num_spec_tokens > 0 enters
+    # step_with_batch_queue with an empty batch_queue.
+    engine.batch_queue_size = 1
+
+    emitted: list[int] = []
+    finished = None
+    calls = 0
+    while scheduler.has_requests() or engine.batch_queue:
+        calls += 1
+        assert calls <= 200
+        outputs, _ = engine.step_with_batch_queue()
+        for eco in (outputs or {}).values():
+            for out in eco.outputs:
+                emitted.extend(out.new_token_ids)
+                if out.finish_reason is not None:
+                    finished = out
+
+    assert emitted == expected_reply(SAY_HI, 10)
+    assert grammar.accepted == emitted
+    assert CAN not in grammar.accepted
+    assert finished is not None
+    assert finished.sink_metrics.num_draft_zero_rejections == 1

@@ -1,0 +1,44 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Christo Mitov <christomitov@users.noreply.github.com>
+Date: Fri, 18 Dec 2026 15:39:21 -0500
+Subject: [PATCH] Fix empty batch_queue crash on structured outputs with sink
+ rejection
+
+Upstream base: f07ca06331e194be6b7ef56504f38a0f258535ee
+Rationale: Under sink_rejection, AsyncScheduler._update_after_schedule
+(patch 0008) sets pending_structured_output_tokens whenever
+self.sink_rejection and cur_num_spec_tokens > 0 because a prefill step
+holds its sampled token as provisional without incrementing
+num_output_placeholders. When batch_queue is already empty, no prior
+step is in flight; deferring sampling into self.deferred_step without
+appending to batch_queue falls through to batch_queue.pop() and kills
+EngineCore with IndexError: pop from an empty deque. Sampling
+immediately when batch_queue is empty preserves sink_rejection grammar
+ordering when a prior batch is queued and eliminates the crash.
+Quality impact: Exact grammar bitmasking and sink_rejection semantics
+preserved; fixes fatal EngineCore crash on structured-output requests.
+Tests: packages/spark_ds41/tests/v1/engine/test_late_admission_sink.py
+Upstream status: Local integration with patch 0008 sink_rejection async scheduling.
+---
+ vllm/v1/engine/core.py | 5 ++++-
+ 1 file changed, 4 insertions(+), 1 deletion(-)
+
+diff --git a/vllm/v1/engine/core.py b/vllm/v1/engine/core.py
+index 234752b..feccc15 100644
+--- a/vllm/v1/engine/core.py
++++ b/vllm/v1/engine/core.py
+@@ -927,7 +927,10 @@ class EngineCore:
+                 # No sampling required (no requests scheduled).
+                 future = cast(Future[ModelRunnerOutput], exec_future)
+             else:
+-                if not scheduler_output.pending_structured_output_tokens:
++                if (
++                    not scheduler_output.pending_structured_output_tokens
++                    or not batch_queue
++                ):
+                     if scheduler_output.has_structured_output_spec_decode:
+                         draft_token_ids = self.model_executor.take_draft_token_ids()
+                         if draft_token_ids is not None:
+-- 
+2.54.0 (Apple Git-157)
+
