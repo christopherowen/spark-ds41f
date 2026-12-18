@@ -125,6 +125,65 @@ def wo_input(O_shared, heads, position, CosSin, X, amax, inv, scale):
     _reference_roundtrip(O_shared, O_shared, X, amax, inv, scale, heads, HEAD_DIM)
 
 
+def _patch_tilelang_fp_headers() -> None:
+    """Ensure SM12x native cvt.rn.bf16x2.e2m1x2 / fast fp8->bf16 template patches are applied."""
+    from contextlib import suppress
+    from pathlib import Path
+
+    tl_cuda_dir = Path(tilelang.__file__).resolve().parent / "src/tl_templates/cuda"
+    with suppress(OSError):
+        fp4_h = tl_cuda_dir / "cuda_fp4.h"
+        if fp4_h.is_file():
+            fp4_txt = fp4_h.read_text()
+            old_fp4 = (
+                "TL_DEVICE __nv_bfloat162\n"
+                "__tl_cvt_fp4x2_to_bfloat162(const __nv_fp4x2_storage_t src) {\n"
+                "  float2 tmp = __tl_cvt_fp4x2_to_float2(src);\n"
+                "  return __floats2bfloat162_rn(tmp.x, tmp.y);\n"
+                "}"
+            )
+            if "cvt.rn.bf16x2.e2m1x2" not in fp4_txt and old_fp4 in fp4_txt:
+                fp4_h.write_text(
+                    fp4_txt.replace(
+                        old_fp4,
+                        "TL_DEVICE __nv_bfloat162\n"
+                        "__tl_cvt_fp4x2_to_bfloat162(const __nv_fp4x2_storage_t src) {\n"
+                        "#if (__CUDACC_VER_MAJOR__ > 13 ||                                              \\\n"
+                        "     (__CUDACC_VER_MAJOR__ == 13 && __CUDACC_VER_MINOR__ >= 2)) &&             \\\n"
+                        "    defined(__CUDA_ARCH__) && (__CUDA_ARCH__ >= 1000)\n"
+                        "  uint16_t in_u16 = static_cast<uint16_t>(src);\n"
+                        "  unsigned int out;\n"
+                        "  asm volatile(\"{\\n\"\n"
+                        "               \".reg .b8 byte0;\\n\"\n"
+                        "               \"mov.b16 {byte0, _}, %1;\\n\"\n"
+                        "               \"cvt.rn.bf16x2.e2m1x2 %0, byte0;\\n\"\n"
+                        "               \"}\\n\"\n"
+                        "               : \"=r\"(out)\n"
+                        "               : \"h\"(in_u16));\n"
+                        "  return *reinterpret_cast<__nv_bfloat162 *>(&out);\n"
+                        "#else\n"
+                        "  float2 tmp = __tl_cvt_fp4x2_to_float2(src);\n"
+                        "  return __floats2bfloat162_rn(tmp.x, tmp.y);\n"
+                        "#endif\n"
+                        "}",
+                    )
+                )
+        fp8_h = tl_cuda_dir / "cuda_fp8.h"
+        if fp8_h.is_file():
+            fp8_txt = fp8_h.read_text()
+            old_fp8_elif = (
+                "#elif defined(__CUDA_ARCH__) && (__CUDA_ARCH__ >= 900)\n"
+                "  // fp8 -> half2, then two exact cvt.bf16.f16 (no fp32 detour).\n"
+                "  __half2_raw h = __nv_cvt_fp8x2_to_halfraw2(x, __NV_E4M3);\n"
+                "  __nv_bfloat162_raw b;\n"
+                "  asm(\"cvt.rn.bf16.f16 %0, %1;\" : \"=h\"(b.x) : \"h\"(h.x));\n"
+                "  asm(\"cvt.rn.bf16.f16 %0, %1;\" : \"=h\"(b.y) : \"h\"(h.y));\n"
+                "  return *reinterpret_cast<__nv_bfloat162 *>(&b);\n"
+            )
+            if old_fp8_elif in fp8_txt:
+                fp8_h.write_text(fp8_txt.replace(old_fp8_elif, ""))
+
+
 @tilelang.jit(pass_configs={tilelang.PassConfigKey.TL_ENABLE_FAST_MATH: True})
 def sparse_mla_fwd_v41(
     heads: int,
@@ -358,61 +417,7 @@ def sparse_mla_fwd_v41(
             SwaRecords, IdxRecords, chunk, staged_swa, staged_idx, copy_slot
         )
 
-    from contextlib import suppress
-    from pathlib import Path
-
-    tl_cuda_dir = Path(tilelang.__file__).resolve().parent / "src/tl_templates/cuda"
-    with suppress(OSError):
-        fp4_h = tl_cuda_dir / "cuda_fp4.h"
-        if fp4_h.is_file():
-            fp4_txt = fp4_h.read_text()
-            old_fp4 = (
-                "TL_DEVICE __nv_bfloat162\n"
-                "__tl_cvt_fp4x2_to_bfloat162(const __nv_fp4x2_storage_t src) {\n"
-                "  float2 tmp = __tl_cvt_fp4x2_to_float2(src);\n"
-                "  return __floats2bfloat162_rn(tmp.x, tmp.y);\n"
-                "}"
-            )
-            if "cvt.rn.bf16x2.e2m1x2" not in fp4_txt and old_fp4 in fp4_txt:
-                fp4_h.write_text(
-                    fp4_txt.replace(
-                        old_fp4,
-                        "TL_DEVICE __nv_bfloat162\n"
-                        "__tl_cvt_fp4x2_to_bfloat162(const __nv_fp4x2_storage_t src) {\n"
-                        "#if (__CUDACC_VER_MAJOR__ > 13 ||                                              \\\n"
-                        "     (__CUDACC_VER_MAJOR__ == 13 && __CUDACC_VER_MINOR__ >= 2)) &&             \\\n"
-                        "    defined(__CUDA_ARCH__) && (__CUDA_ARCH__ >= 1000)\n"
-                        "  uint16_t in_u16 = static_cast<uint16_t>(src);\n"
-                        "  unsigned int out;\n"
-                        "  asm volatile(\"{\\n\"\n"
-                        "               \".reg .b8 byte0;\\n\"\n"
-                        "               \"mov.b16 {byte0, _}, %1;\\n\"\n"
-                        "               \"cvt.rn.bf16x2.e2m1x2 %0, byte0;\\n\"\n"
-                        "               \"}\\n\"\n"
-                        "               : \"=r\"(out)\n"
-                        "               : \"h\"(in_u16));\n"
-                        "  return *reinterpret_cast<__nv_bfloat162 *>(&out);\n"
-                        "#else\n"
-                        "  float2 tmp = __tl_cvt_fp4x2_to_float2(src);\n"
-                        "  return __floats2bfloat162_rn(tmp.x, tmp.y);\n"
-                        "#endif\n"
-                        "}",
-                    )
-                )
-        fp8_h = tl_cuda_dir / "cuda_fp8.h"
-        if fp8_h.is_file():
-            fp8_txt = fp8_h.read_text()
-            old_fp8_elif = (
-                "#elif defined(__CUDA_ARCH__) && (__CUDA_ARCH__ >= 900)\n"
-                "  // fp8 -> half2, then two exact cvt.bf16.f16 (no fp32 detour).\n"
-                "  __half2_raw h = __nv_cvt_fp8x2_to_halfraw2(x, __NV_E4M3);\n"
-                "  __nv_bfloat162_raw b;\n"
-                "  asm(\"cvt.rn.bf16.f16 %0, %1;\" : \"=h\"(b.x) : \"h\"(h.x));\n"
-                "  asm(\"cvt.rn.bf16.f16 %0, %1;\" : \"=h\"(b.y) : \"h\"(h.y));\n"
-                "  return *reinterpret_cast<__nv_bfloat162 *>(&b);\n"
-            )
-            if old_fp8_elif in fp8_txt:
-                fp8_h.write_text(fp8_txt.replace(old_fp8_elif, ""))
+    _patch_tilelang_fp_headers()
 
     @T.macro
     def dequant_swa(staged_swa, staged_swa_fp8, KV_shared):
@@ -1133,6 +1138,872 @@ def sparse_mla_fwd_v41(
     return sparse_mla
 
 
+@tilelang.jit(
+    pass_configs={
+        tilelang.PassConfigKey.TL_ENABLE_FAST_MATH: True,
+    },
+)
+def sparse_mla_fwd_v41_tp3_qfrag(
+    heads: int,
+    swa_width: int,
+    idx_width: int,
+    idx_page_size: int = 64,
+    schedule: str = "extend",
+    sm_scale: float = HEAD_DIM**-0.5,
+    block_H: int = 24,
+    block_I: int = 64,
+    threads: int = 192,
+    segment_chunks: int = 2,
+    skip_inactive: bool = True,
+    swa_page_size: int = 1,
+    mxfp8_out: bool = False,
+):
+    """Register-resident-Q transposed Sparse MLA for 24-head indexed layers (TP3).
+
+    Keeps all 24 query heads in a register fragment (``T.alloc_fragment([24, 512], bf16)``)
+    with ``BI=64, G=2, threads=192`` and transposed ``K @ Q^T`` / ``V^T @ P^T`` tensor-core
+    GEMMs (zero head padding, 2x fewer chunks, ~88.3 KiB SMEM <= 98 KiB GB10 limit), while
+    preserving exact 128-key segment boundaries (``G * BI = 128``) across ``extend`` and
+    ``decode`` for bit-exact route parity.
+    """
+    assert heads == 24 and block_H == 24 and block_I == 64 and threads == 192
+    assert schedule in ("extend", "decode"), schedule
+    assert swa_width > 0 and idx_width > 0 and swa_width % 64 == 0 and idx_width % 64 == 0
+
+    rows, swa_pool, swa_stride, idx_pool, idx_stride, idx_pages = T.dynamic(
+        "rows, swa_pool, swa_stride, idx_pool, idx_stride, idx_pages"
+    )
+    positions_max = T.dynamic("positions_max")
+    swa_bytes = swa_page_size * SWA_RECORD_BYTES
+    idx_bytes = idx_page_size * IDX_RECORD_BYTES
+
+    D = HEAD_DIM
+    BI = 64
+    BH = 24
+    G = segment_chunks
+    dtype = T.bfloat16
+    accum_dtype = T.float32
+    scale_log2 = sm_scale * LOG2E
+    blocks_per_head = D // 32
+    half_rope = ROPE_DIM // 2
+    h_chunk = 8
+
+    swa_blocks = swa_width // BI
+    idx_blocks = idx_width // BI
+    chunks = swa_blocks + idx_blocks
+    segments = tilelang.cdiv(chunks, G)
+    slot_count = chunks * BI if schedule == "extend" else G * BI
+
+    swa_segs = SWA_RECORD_BYTES // 16  # 33
+    idx_segs = IDX_RECORD_BYTES // 16  # 18
+    staged_bytes = 19008
+    swa_rows = staged_bytes // SWA_RECORD_BYTES  # 36
+    idx_rows = staged_bytes // IDX_RECORD_BYTES  # 66
+    swa_half_copies = tilelang.cdiv(32 * swa_segs, threads)  # 6
+    idx_copies = tilelang.cdiv(64 * idx_segs, threads)  # 6
+    copies = max(swa_half_copies, idx_copies)
+    swa_dequant_steps = tilelang.cdiv(32 * D, threads * 8)  # 11
+    idx_dequant_steps = tilelang.cdiv(BI * D, threads * 16)  # 11
+
+    _patch_tilelang_fp_headers()
+
+    @T.macro
+    def gather_swa(SwaIndices, SwaLengths, row, first, count, slots, base):
+        for i in T.Parallel(count):
+            pos = first + i
+            slot = SwaIndices[row, T.min(pos, swa_width - 1)]
+            slots[base + i] = T.if_then_else(
+                (pos < swa_width) & (pos < SwaLengths[row]) & (slot >= 0), slot, -1
+            )
+
+    @T.macro
+    def gather_idx(IdxIndices, IdxLengths, IdxPageTable, row, first, count, slots, base):
+        for i in T.Parallel(count):
+            pos = first + i
+            logical = IdxIndices[row, T.min(pos, idx_width - 1)]
+            page = IdxPageTable[
+                row, T.min(T.max(logical, 0) // idx_page_size, idx_pages - 1)
+            ]
+            slots[base + i] = T.if_then_else(
+                (pos < idx_width) & (pos < IdxLengths[row]) & (logical >= 0),
+                page * idx_page_size + logical % idx_page_size,
+                -1,
+            )
+
+    @T.macro
+    def stage_swa_half(SwaRecords, slots, base, staged_swa, copy_slot):
+        tx = T.get_thread_binding()
+        for k in T.unroll(swa_half_copies):
+            e = k * threads + tx
+            copy_slot[k] = T.if_then_else(
+                e < 32 * swa_segs, slots[base + e // swa_segs], -1
+            )
+        for k in T.unroll(swa_half_copies):
+            e = k * threads + tx
+            if e < 32 * swa_segs:
+                slot = copy_slot[k]
+                valid = slot >= 0
+                i = e // swa_segs
+                s = e % swa_segs
+                page = slot // swa_page_size
+                off = (slot % swa_page_size) * SWA_RECORD_BYTES + s * 16
+                T.ptx_cp_async(
+                    T.access_ptr(staged_swa[i, s * 16], "w", 16),
+                    T.access_ptr(
+                        SwaRecords[
+                            T.if_then_else(valid, page, 0),
+                            T.if_then_else(valid, off, 0),
+                        ],
+                        "r",
+                        16,
+                    ),
+                    16,
+                    valid,
+                )
+        T.ptx_commit_group()
+
+    @T.macro
+    def stage_idx_full(IdxRecords, slots, base, staged_idx, copy_slot):
+        tx = T.get_thread_binding()
+        for k in T.unroll(idx_copies):
+            e = k * threads + tx
+            copy_slot[k] = T.if_then_else(
+                e < 64 * idx_segs, slots[base + e // idx_segs], -1
+            )
+        for k in T.unroll(idx_copies):
+            e = k * threads + tx
+            if e < 64 * idx_segs:
+                slot = copy_slot[k]
+                valid = slot >= 0
+                i = e // idx_segs
+                s = e % idx_segs
+                page = slot // idx_page_size
+                off = (slot % idx_page_size) * IDX_RECORD_BYTES + s * 16
+                T.ptx_cp_async(
+                    T.access_ptr(staged_idx[i, s * 16], "w", 16),
+                    T.access_ptr(
+                        IdxRecords[
+                            T.if_then_else(valid, page, 0),
+                            T.if_then_else(valid, off, 0),
+                        ],
+                        "r",
+                        16,
+                    ),
+                    16,
+                    valid,
+                )
+        T.ptx_commit_group()
+
+    @T.macro
+    def stage_chunk_start(
+        SwaRecords, IdxRecords, chunk, slots, base, staged_swa, staged_idx, copy_slot
+    ):
+        if chunk < swa_blocks:
+            stage_swa_half(SwaRecords, slots, base, staged_swa, copy_slot)
+        else:
+            stage_idx_full(IdxRecords, slots, base, staged_idx, copy_slot)
+
+    @T.macro
+    def dequant_swa_half(staged_swa, staged_swa_fp8, KV_shared, dst_row):
+        tx = T.get_thread_binding()
+        for step in T.unroll(swa_dequant_steps):
+            flat = (step * threads + tx) * 8
+            if flat < 32 * D:
+                i = flat // D
+                d0 = flat % D
+                sc = T.reinterpret(
+                    T.shift_left(
+                        T.cast(staged_swa[i, D + d0 // SWA_GROUP], T.uint16),
+                        T.uint16(7),
+                    ),
+                    dtype,
+                )
+                for v in T.vectorized(8):
+                    KV_shared[dst_row + i, d0 + v] = (
+                        T.cast(staged_swa_fp8[i, d0 + v], dtype) * sc
+                    )
+
+    @T.macro
+    def dequant_idx_full(staged_idx_fp8, staged_idx_fp4, KV_shared):
+        tx = T.get_thread_binding()
+        for k in T.unroll(idx_dequant_steps):
+            pos = (k * threads + tx) * 16
+            if pos < BI * D:
+                i = pos // D
+                d0 = pos % D
+                sc = T.cast(staged_idx_fp8[i, D // 2 + d0 // IDX_GROUP], dtype)
+                for j in T.vectorized(16):
+                    KV_shared[i, d0 + j] = (
+                        T.cast(staged_idx_fp4[i, d0 + j], dtype) * sc
+                    )
+
+    @T.macro
+    def chunk_update_tq(
+        Q_buf,
+        KV_shared,
+        slots,
+        base,
+        P_T,
+        acc_s,
+        acc_g,
+        m_g,
+        l_g,
+        m_prev,
+        alpha,
+        row_sum,
+    ):
+        T.clear(acc_s)
+        T.gemm(KV_shared, Q_buf, acc_s, transpose_B=True)
+        for i, h in T.Parallel(BI, BH):
+            acc_s[i, h] = T.if_then_else(
+                slots[base + i] >= 0,
+                T.fmul(acc_s[i, h], scale_log2),
+                -T.infinity(accum_dtype),
+            )
+        T.copy(m_g, m_prev)
+        T.reduce_max(acc_s, m_g, dim=0, clear=True)
+        for h in T.Parallel(BH):
+            m_g[h] = T.max(m_g[h], m_prev[h])
+            alpha[h] = T.if_then_else(
+                m_prev[h] == -T.infinity(accum_dtype), 0, T.exp2(m_prev[h] - m_g[h])
+            )
+        for i, h in T.Parallel(BI, BH):
+            acc_s[i, h] = T.if_then_else(
+                acc_s[i, h] != -T.infinity(accum_dtype),
+                T.exp2(acc_s[i, h] - m_g[h]),
+                0,
+            )
+        T.reduce_sum(acc_s, row_sum, dim=0)
+        for h in T.Parallel(BH):
+            l_g[h] = T.fma(l_g[h], alpha[h], row_sum[h])
+        for d, h in T.Parallel(D, BH):
+            acc_g[d, h] = T.fmul(acc_g[d, h], alpha[h])
+        for i, h in T.Parallel(BI, BH):
+            P_T[i, h] = T.Cast(dtype, acc_s[i, h])
+        T.sync_threads()
+        T.gemm(KV_shared, P_T, acc_g, transpose_A=True)
+
+    @T.macro
+    def row_active(SwaLengths, IdxLengths, row):
+        return (SwaLengths[row] > 0) | (IdxLengths[row] > 0)
+
+    @T.macro
+    def seg_active(seg, SwaLengths, IdxLengths, row):
+        swa_active = (seg * G < swa_blocks) & (seg * G * BI < SwaLengths[row])
+        idx_first = T.max(seg * G - swa_blocks, 0) * BI
+        return swa_active | (
+            (seg * G + G > swa_blocks)
+            & (seg * G < chunks)
+            & (idx_first < IdxLengths[row])
+        )
+
+    @T.macro
+    def extend_body(
+        Q,
+        SwaRecords,
+        SwaIndices,
+        SwaLengths,
+        IdxRecords,
+        IdxIndices,
+        IdxLengths,
+        IdxPageTable,
+        Sinks,
+        Positions,
+        CosSin,
+        Output,
+        OutScale=None,
+    ):
+        with T.Kernel(rows, threads=threads) as row:
+            KV_shared = T.alloc_shared([BI, D], dtype)
+            P_T = T.alloc_shared([BI, BH], dtype)
+            cs_shared = T.alloc_shared([ROPE_DIM], accum_dtype)
+            staged_swa = T.alloc_shared([swa_rows, SWA_RECORD_BYTES], T.uint8)
+            staged_swa_fp8 = T.view(staged_swa, dtype=T.float8_e4m3fn)
+            staged_idx = T.view(staged_swa, [idx_rows, IDX_RECORD_BYTES], T.uint8)
+            staged_idx_fp8 = T.view(
+                staged_swa, [idx_rows, IDX_RECORD_BYTES], T.float8_e4m3fn
+            )
+            staged_idx_fp4 = T.view(
+                staged_swa, [idx_rows, IDX_RECORD_BYTES * 2], T.float4_e2m1fn
+            )
+            slots = T.alloc_shared([slot_count], T.int32)
+            copy_slot = T.alloc_local([copies], T.int32)
+            Q_buf = T.alloc_fragment([BH, D], dtype)
+
+            acc_s = T.alloc_fragment([BI, BH], accum_dtype)
+            acc_g = T.alloc_fragment([D, BH], accum_dtype)
+            acc_o = T.alloc_fragment([D, BH], accum_dtype)
+            m_g = T.alloc_fragment([BH], accum_dtype)
+            l_g = T.alloc_fragment([BH], accum_dtype)
+            m_prev = T.alloc_fragment([BH], accum_dtype)
+            alpha = T.alloc_fragment([BH], accum_dtype)
+            row_sum = T.alloc_fragment([BH], accum_dtype)
+            M = T.alloc_fragment([BH], accum_dtype)
+            L = T.alloc_fragment([BH], accum_dtype)
+            a = T.alloc_fragment([BH], accum_dtype)
+            b = T.alloc_fragment([BH], accum_dtype)
+            X = T.alloc_fragment([h_chunk * blocks_per_head, 32], accum_dtype)
+            amax = T.alloc_fragment([h_chunk * blocks_per_head], accum_dtype)
+            inv = T.alloc_fragment([h_chunk * blocks_per_head], accum_dtype)
+            scale = T.alloc_fragment([h_chunk * blocks_per_head], accum_dtype)
+
+            for h in T.Parallel(BH):
+                M[h] = T.fmul(Sinks[h], LOG2E)
+            pos_ext = Positions[row]
+            for i in T.Parallel(ROPE_DIM):
+                cs_shared[i] = CosSin[pos_ext, i]
+            pdl.chain()
+
+            if not skip_inactive or row_active(SwaLengths, IdxLengths, row):
+                gather_swa(SwaIndices, SwaLengths, row, 0, swa_blocks * BI, slots, 0)
+                gather_idx(
+                    IdxIndices,
+                    IdxLengths,
+                    IdxPageTable,
+                    row,
+                    0,
+                    idx_blocks * BI,
+                    slots,
+                    swa_blocks * BI,
+                )
+                T.sync_threads()
+                stage_chunk_start(
+                    SwaRecords, IdxRecords, 0, slots, 0, staged_swa, staged_idx, copy_slot
+                )
+                T.copy(Q[row, :, :], Q_buf)
+                T.fill(acc_o, 0)
+                T.fill(L, 1)
+
+                active_segs = T.alloc_var(T.int32)
+                active_end = T.alloc_var(T.int32)
+                if skip_inactive and swa_blocks % G == 0:
+                    active_segs = (swa_blocks // G) + T.min(
+                        tilelang.cdiv(T.max(IdxLengths[row], 0), G * BI),
+                        segments - (swa_blocks // G),
+                    )
+                    active_end = T.min(active_segs * G, chunks)
+                else:
+                    active_segs = segments
+                    active_end = chunks
+
+                for seg in T.serial(active_segs):
+                    T.fill(acc_g, 0)
+                    T.fill(l_g, 0)
+                    T.fill(m_g, -T.infinity(accum_dtype))
+                    for c in T.serial(G):
+                        chunk = seg * G + c
+                        if chunk < chunks:
+                            if chunk < swa_blocks:
+                                T.ptx_wait_group(0)
+                                T.sync_threads()
+                                dequant_swa_half(
+                                    staged_swa, staged_swa_fp8, KV_shared, 0
+                                )
+                                T.sync_threads()
+                                stage_swa_half(
+                                    SwaRecords,
+                                    slots,
+                                    chunk * BI + 32,
+                                    staged_swa,
+                                    copy_slot,
+                                )
+                                T.ptx_wait_group(0)
+                                T.sync_threads()
+                                dequant_swa_half(
+                                    staged_swa, staged_swa_fp8, KV_shared, 32
+                                )
+                            else:
+                                T.ptx_wait_group(0)
+                                T.sync_threads()
+                                dequant_idx_full(
+                                    staged_idx_fp8, staged_idx_fp4, KV_shared
+                                )
+                            T.sync_threads()
+                            if chunk + 1 < active_end:
+                                stage_chunk_start(
+                                    SwaRecords,
+                                    IdxRecords,
+                                    chunk + 1,
+                                    slots,
+                                    (chunk + 1) * BI,
+                                    staged_swa,
+                                    staged_idx,
+                                    copy_slot,
+                                )
+                            chunk_update_tq(
+                                Q_buf,
+                                KV_shared,
+                                slots,
+                                chunk * BI,
+                                P_T,
+                                acc_s,
+                                acc_g,
+                                m_g,
+                                l_g,
+                                m_prev,
+                                alpha,
+                                row_sum,
+                            )
+                    for h in T.Parallel(BH):
+                        m_new = T.max(M[h], m_g[h])
+                        a[h] = T.exp2(M[h] - m_new)
+                        b[h] = T.exp2(m_g[h] - m_new)
+                        L[h] = T.fma(l_g[h], b[h], T.fmul(L[h], a[h]))
+                        M[h] = m_new
+                    for d, h in T.Parallel(D, BH):
+                        acc_o[d, h] = T.fma(
+                            acc_g[d, h], b[h], T.fmul(acc_o[d, h], a[h])
+                        )
+
+                for h in T.Parallel(BH):
+                    L[h] = 1.0 / L[h]
+                T.sync_threads()
+                for d, h in T.Parallel(D, BH):
+                    KV_shared[h, d] = T.fmul(acc_o[d, h], L[h])
+                T.sync_threads()
+                for h, i in T.Parallel(BH, half_rope):
+                    first = T.Cast(T.float32, KV_shared[h, NOPE_DIM + 2 * i])
+                    second = T.Cast(T.float32, KV_shared[h, NOPE_DIM + 2 * i + 1])
+                    cosine = cs_shared[i]
+                    sine = cs_shared[half_rope + i]
+                    KV_shared[h, NOPE_DIM + 2 * i] = T.Cast(
+                        T.bfloat16, T.ieee_fmaf(first, cosine, second * sine)
+                    )
+                    KV_shared[h, NOPE_DIM + 2 * i + 1] = T.Cast(
+                        T.bfloat16, T.ieee_fmaf(first, -sine, second * cosine)
+                    )
+                T.sync_threads()
+                for h_step in T.serial(BH // h_chunk):
+                    h_base = h_step * h_chunk
+                    for r, e in T.Parallel(h_chunk * blocks_per_head, 32):
+                        X[r, e] = T.Cast(
+                            T.float32,
+                            KV_shared[
+                                h_base + r // blocks_per_head,
+                                (r % blocks_per_head) * 32 + e,
+                            ],
+                        )
+                    T.reduce_absmax(X, amax, dim=1)
+                    for r in T.Parallel(h_chunk * blocks_per_head):
+                        floored = T.max(amax[r], T.float32(_AMAX_FLOOR))
+                        bits = T.reinterpret(
+                            floored * T.float32(_FP8_MAX_INV), T.uint32
+                        )
+                        biased = ((bits - T.uint32(1)) >> 23) + T.uint32(1)
+                        exponent = T.Cast(T.int32, biased) - 127
+                        inv[r] = T.reinterpret(
+                            T.Cast(T.uint32, 127 - exponent) << 23, T.float32
+                        )
+                        scale[r] = T.reinterpret(
+                            T.Cast(T.uint32, 127 + exponent) << 23, T.float32
+                        )
+                        if mxfp8_out:
+                            OutScale[
+                                row, h_base + r // blocks_per_head, r % blocks_per_head
+                            ] = T.Cast(T.uint8, biased)
+                    for r, e in T.Parallel(h_chunk * blocks_per_head, 32):
+                        hh = h_base + r // blocks_per_head
+                        dd = (r % blocks_per_head) * 32 + e
+                        if mxfp8_out:
+                            Output[row, hh, dd] = T.Cast(
+                                T.float8_e4m3fn, X[r, e] * inv[r]
+                            )
+                        else:
+                            Output[row, hh, dd] = T.Cast(
+                                T.bfloat16,
+                                T.Cast(
+                                    T.float32, T.Cast(T.float8_e4m3fn, X[r, e] * inv[r])
+                                )
+                                * scale[r],
+                            )
+            else:
+                for h, d in T.Parallel(BH, D):
+                    Output[row, h, d] = 0
+                if mxfp8_out:
+                    for h, b_i in T.Parallel(BH, blocks_per_head):
+                        OutScale[row, h, b_i] = T.Cast(T.uint8, 127)
+
+    @T.macro
+    def decode_body(
+        Q,
+        SwaRecords,
+        SwaIndices,
+        SwaLengths,
+        IdxRecords,
+        IdxIndices,
+        IdxLengths,
+        IdxPageTable,
+        Sinks,
+        Positions,
+        CosSin,
+        Partial,
+        PartialStats,
+        Output,
+        OutScale=None,
+    ):
+        with T.Kernel(segments, rows, threads=threads) as (seg, row):
+            pdl.chain()
+            KV_shared = T.alloc_shared([BI, D], dtype)
+            P_T = T.alloc_shared([BI, BH], dtype)
+            staged_swa = T.alloc_shared([swa_rows, SWA_RECORD_BYTES], T.uint8)
+            staged_swa_fp8 = T.view(staged_swa, dtype=T.float8_e4m3fn)
+            staged_idx = T.view(staged_swa, [idx_rows, IDX_RECORD_BYTES], T.uint8)
+            staged_idx_fp8 = T.view(
+                staged_swa, [idx_rows, IDX_RECORD_BYTES], T.float8_e4m3fn
+            )
+            staged_idx_fp4 = T.view(
+                staged_swa, [idx_rows, IDX_RECORD_BYTES * 2], T.float4_e2m1fn
+            )
+            slots = T.alloc_shared([slot_count], T.int32)
+            copy_slot = T.alloc_local([copies], T.int32)
+            Q_buf = T.alloc_fragment([BH, D], dtype)
+
+            acc_s = T.alloc_fragment([BI, BH], accum_dtype)
+            acc_g = T.alloc_fragment([D, BH], accum_dtype)
+            m_g = T.alloc_fragment([BH], accum_dtype)
+            l_g = T.alloc_fragment([BH], accum_dtype)
+            m_prev = T.alloc_fragment([BH], accum_dtype)
+            alpha = T.alloc_fragment([BH], accum_dtype)
+            row_sum = T.alloc_fragment([BH], accum_dtype)
+
+            if not skip_inactive or seg_active(seg, SwaLengths, IdxLengths, row):
+                if swa_blocks % G == 0:
+                    if seg * G < swa_blocks:
+                        gather_swa(
+                            SwaIndices, SwaLengths, row, seg * G * BI, G * BI, slots, 0
+                        )
+                    else:
+                        gather_idx(
+                            IdxIndices,
+                            IdxLengths,
+                            IdxPageTable,
+                            row,
+                            (seg * G - swa_blocks) * BI,
+                            G * BI,
+                            slots,
+                            0,
+                        )
+                else:
+                    for c in T.serial(G):
+                        chunk = seg * G + c
+                        if chunk < swa_blocks:
+                            gather_swa(
+                                SwaIndices, SwaLengths, row, chunk * BI, BI, slots, c * BI
+                            )
+                        elif chunk < chunks:
+                            gather_idx(
+                                IdxIndices,
+                                IdxLengths,
+                                IdxPageTable,
+                                row,
+                                (chunk - swa_blocks) * BI,
+                                BI,
+                                slots,
+                                c * BI,
+                            )
+                T.sync_threads()
+                stage_chunk_start(
+                    SwaRecords,
+                    IdxRecords,
+                    seg * G,
+                    slots,
+                    0,
+                    staged_swa,
+                    staged_idx,
+                    copy_slot,
+                )
+                T.copy(Q[row, :, :], Q_buf)
+                T.fill(acc_g, 0)
+                T.fill(l_g, 0)
+                T.fill(m_g, -T.infinity(accum_dtype))
+                for c in T.serial(G):
+                    chunk = seg * G + c
+                    if chunk < chunks:
+                        if chunk < swa_blocks:
+                            T.ptx_wait_group(0)
+                            T.sync_threads()
+                            dequant_swa_half(staged_swa, staged_swa_fp8, KV_shared, 0)
+                            T.sync_threads()
+                            stage_swa_half(
+                                SwaRecords, slots, c * BI + 32, staged_swa, copy_slot
+                            )
+                            T.ptx_wait_group(0)
+                            T.sync_threads()
+                            dequant_swa_half(staged_swa, staged_swa_fp8, KV_shared, 32)
+                        else:
+                            T.ptx_wait_group(0)
+                            T.sync_threads()
+                            dequant_idx_full(staged_idx_fp8, staged_idx_fp4, KV_shared)
+                        T.sync_threads()
+                        if (c + 1 < G) & (chunk + 1 < chunks):
+                            stage_chunk_start(
+                                SwaRecords,
+                                IdxRecords,
+                                chunk + 1,
+                                slots,
+                                (c + 1) * BI,
+                                staged_swa,
+                                staged_idx,
+                                copy_slot,
+                            )
+                        chunk_update_tq(
+                            Q_buf,
+                            KV_shared,
+                            slots,
+                            c * BI,
+                            P_T,
+                            acc_s,
+                            acc_g,
+                            m_g,
+                            l_g,
+                            m_prev,
+                            alpha,
+                            row_sum,
+                        )
+                for d, h in T.Parallel(D, BH):
+                    Partial[row, seg, h, d] = acc_g[d, h]
+                for h in T.Parallel(BH):
+                    PartialStats[row, seg, h, 0] = m_g[h]
+                    PartialStats[row, seg, h, 1] = l_g[h]
+            else:
+                for h in T.Parallel(BH):
+                    PartialStats[row, seg, h, 0] = -T.infinity(accum_dtype)
+                    PartialStats[row, seg, h, 1] = T.Cast(accum_dtype, 0)
+
+        with T.Kernel(heads, rows, threads=128) as (hc, rc):
+            o = T.alloc_fragment([D], accum_dtype)
+            O_shared = T.alloc_shared([1, D], dtype)
+            cs_shared = T.alloc_shared([ROPE_DIM], accum_dtype)
+            X = T.alloc_fragment([D // 32, 32], accum_dtype)
+            amax = T.alloc_fragment([D // 32], accum_dtype)
+            inv = T.alloc_fragment([D // 32], accum_dtype)
+            scale = T.alloc_fragment([D // 32], accum_dtype)
+            M = T.alloc_var(accum_dtype)
+            L = T.alloc_var(accum_dtype)
+            a = T.alloc_var(accum_dtype)
+            b = T.alloc_var(accum_dtype)
+            m_new = T.alloc_var(accum_dtype)
+
+            M = T.fmul(Sinks[hc], LOG2E)
+            pos_dec = Positions[rc]
+            for i in T.Parallel(ROPE_DIM):
+                cs_shared[i] = CosSin[pos_dec, i]
+            L = 1.0
+            T.clear(o)
+            pdl.chain()
+            if not skip_inactive or row_active(SwaLengths, IdxLengths, rc):
+                for c in T.unroll(segments):
+                    m_new = T.max(M, PartialStats[rc, c, hc, 0])
+                    a = T.exp2(M - m_new)
+                    b = T.exp2(PartialStats[rc, c, hc, 0] - m_new)
+                    L = T.fma(PartialStats[rc, c, hc, 1], b, T.fmul(L, a))
+                    M = m_new
+                    if not skip_inactive or PartialStats[rc, c, hc, 1] > 0:
+                        for d in T.Parallel(D):
+                            o[d] = T.fma(Partial[rc, c, hc, d], b, T.fmul(o[d], a))
+                L = 1.0 / L
+                for d in T.Parallel(D):
+                    O_shared[0, d] = T.fmul(o[d], L)
+                T.sync_threads()
+                for i in T.Parallel(half_rope):
+                    first = T.Cast(T.float32, O_shared[0, NOPE_DIM + 2 * i])
+                    second = T.Cast(T.float32, O_shared[0, NOPE_DIM + 2 * i + 1])
+                    cosine = cs_shared[i]
+                    sine = cs_shared[half_rope + i]
+                    O_shared[0, NOPE_DIM + 2 * i] = T.Cast(
+                        T.bfloat16, T.ieee_fmaf(first, cosine, second * sine)
+                    )
+                    O_shared[0, NOPE_DIM + 2 * i + 1] = T.Cast(
+                        T.bfloat16, T.ieee_fmaf(first, -sine, second * cosine)
+                    )
+                T.sync_threads()
+                for b_i, e in T.Parallel(D // 32, 32):
+                    X[b_i, e] = T.Cast(T.float32, O_shared[0, b_i * 32 + e])
+                T.reduce_absmax(X, amax, dim=1)
+                for b_i in T.Parallel(D // 32):
+                    floored = T.max(amax[b_i], T.float32(_AMAX_FLOOR))
+                    bits = T.reinterpret(floored * T.float32(_FP8_MAX_INV), T.uint32)
+                    biased = ((bits - T.uint32(1)) >> 23) + T.uint32(1)
+                    exponent = T.Cast(T.int32, biased) - 127
+                    inv[b_i] = T.reinterpret(
+                        T.Cast(T.uint32, 127 - exponent) << 23, T.float32
+                    )
+                    scale[b_i] = T.reinterpret(
+                        T.Cast(T.uint32, 127 + exponent) << 23, T.float32
+                    )
+                    if mxfp8_out:
+                        OutScale[rc, hc, b_i] = T.Cast(T.uint8, biased)
+                for b_i, e in T.Parallel(D // 32, 32):
+                    if mxfp8_out:
+                        Output[rc, hc, b_i * 32 + e] = T.Cast(
+                            T.float8_e4m3fn, X[b_i, e] * inv[b_i]
+                        )
+                    else:
+                        Output[rc, hc, b_i * 32 + e] = T.Cast(
+                            T.bfloat16,
+                            T.Cast(
+                                T.float32,
+                                T.Cast(T.float8_e4m3fn, X[b_i, e] * inv[b_i]),
+                            )
+                            * scale[b_i],
+                        )
+            else:
+                for d in T.Parallel(D):
+                    Output[rc, hc, d] = 0
+                if mxfp8_out:
+                    for b_i in T.Parallel(D // 32):
+                        OutScale[rc, hc, b_i] = T.Cast(T.uint8, 127)
+
+    if schedule == "extend":
+        if mxfp8_out:
+
+            @T.prim_func
+            def sparse_mla(
+                Q: T.Tensor([rows, heads, D], dtype),
+                SwaRecords: T.StridedTensor(
+                    [swa_pool, swa_bytes], [swa_stride, 1], T.uint8
+                ),
+                SwaIndices: T.Tensor([rows, swa_width], T.int32),
+                SwaLengths: T.Tensor([rows], T.int32),
+                IdxRecords: T.StridedTensor(
+                    [idx_pool, idx_bytes], [idx_stride, 1], T.uint8
+                ),
+                IdxIndices: T.Tensor([rows, idx_width], T.int32),
+                IdxLengths: T.Tensor([rows], T.int32),
+                IdxPageTable: T.Tensor([rows, idx_pages], T.int32),
+                Sinks: T.Tensor([heads], accum_dtype),
+                Positions: T.Tensor([rows], T.int64),
+                CosSin: T.Tensor([positions_max, ROPE_DIM], accum_dtype),
+                Output: T.Tensor([rows, heads, D], T.float8_e4m3fn),
+                OutScale: T.Tensor([rows, heads, D // 32], T.uint8),
+            ):
+                extend_body(
+                    Q,
+                    SwaRecords,
+                    SwaIndices,
+                    SwaLengths,
+                    IdxRecords,
+                    IdxIndices,
+                    IdxLengths,
+                    IdxPageTable,
+                    Sinks,
+                    Positions,
+                    CosSin,
+                    Output,
+                    OutScale,
+                )
+
+            return sparse_mla
+
+        @T.prim_func
+        def sparse_mla(
+            Q: T.Tensor([rows, heads, D], dtype),
+            SwaRecords: T.StridedTensor([swa_pool, swa_bytes], [swa_stride, 1], T.uint8),
+            SwaIndices: T.Tensor([rows, swa_width], T.int32),
+            SwaLengths: T.Tensor([rows], T.int32),
+            IdxRecords: T.StridedTensor([idx_pool, idx_bytes], [idx_stride, 1], T.uint8),
+            IdxIndices: T.Tensor([rows, idx_width], T.int32),
+            IdxLengths: T.Tensor([rows], T.int32),
+            IdxPageTable: T.Tensor([rows, idx_pages], T.int32),
+            Sinks: T.Tensor([heads], accum_dtype),
+            Positions: T.Tensor([rows], T.int64),
+            CosSin: T.Tensor([positions_max, ROPE_DIM], accum_dtype),
+            Output: T.Tensor([rows, heads, D], dtype),
+        ):
+            extend_body(
+                Q,
+                SwaRecords,
+                SwaIndices,
+                SwaLengths,
+                IdxRecords,
+                IdxIndices,
+                IdxLengths,
+                IdxPageTable,
+                Sinks,
+                Positions,
+                CosSin,
+                Output,
+            )
+
+        return sparse_mla
+
+    if mxfp8_out:
+
+        @T.prim_func
+        def sparse_mla(
+            Q: T.Tensor([rows, heads, D], dtype),
+            SwaRecords: T.StridedTensor([swa_pool, swa_bytes], [swa_stride, 1], T.uint8),
+            SwaIndices: T.Tensor([rows, swa_width], T.int32),
+            SwaLengths: T.Tensor([rows], T.int32),
+            IdxRecords: T.StridedTensor([idx_pool, idx_bytes], [idx_stride, 1], T.uint8),
+            IdxIndices: T.Tensor([rows, idx_width], T.int32),
+            IdxLengths: T.Tensor([rows], T.int32),
+            IdxPageTable: T.Tensor([rows, idx_pages], T.int32),
+            Sinks: T.Tensor([heads], accum_dtype),
+            Positions: T.Tensor([rows], T.int64),
+            CosSin: T.Tensor([positions_max, ROPE_DIM], accum_dtype),
+            Partial: T.Tensor([rows, segments, heads, D], accum_dtype),
+            PartialStats: T.Tensor([rows, segments, heads, 2], accum_dtype),
+            Output: T.Tensor([rows, heads, D], T.float8_e4m3fn),
+            OutScale: T.Tensor([rows, heads, D // 32], T.uint8),
+        ):
+            decode_body(
+                Q,
+                SwaRecords,
+                SwaIndices,
+                SwaLengths,
+                IdxRecords,
+                IdxIndices,
+                IdxLengths,
+                IdxPageTable,
+                Sinks,
+                Positions,
+                CosSin,
+                Partial,
+                PartialStats,
+                Output,
+                OutScale,
+            )
+
+        return sparse_mla
+
+    @T.prim_func
+    def sparse_mla(
+        Q: T.Tensor([rows, heads, D], dtype),
+        SwaRecords: T.StridedTensor([swa_pool, swa_bytes], [swa_stride, 1], T.uint8),
+        SwaIndices: T.Tensor([rows, swa_width], T.int32),
+        SwaLengths: T.Tensor([rows], T.int32),
+        IdxRecords: T.StridedTensor([idx_pool, idx_bytes], [idx_stride, 1], T.uint8),
+        IdxIndices: T.Tensor([rows, idx_width], T.int32),
+        IdxLengths: T.Tensor([rows], T.int32),
+        IdxPageTable: T.Tensor([rows, idx_pages], T.int32),
+        Sinks: T.Tensor([heads], accum_dtype),
+        Positions: T.Tensor([rows], T.int64),
+        CosSin: T.Tensor([positions_max, ROPE_DIM], accum_dtype),
+        Partial: T.Tensor([rows, segments, heads, D], accum_dtype),
+        PartialStats: T.Tensor([rows, segments, heads, 2], accum_dtype),
+        Output: T.Tensor([rows, heads, D], dtype),
+    ):
+        decode_body(
+            Q,
+            SwaRecords,
+            SwaIndices,
+            SwaLengths,
+            IdxRecords,
+            IdxIndices,
+            IdxLengths,
+            IdxPageTable,
+            Sinks,
+            Positions,
+            CosSin,
+            Partial,
+            PartialStats,
+            Output,
+        )
+
+    return sparse_mla
+
+
 class SparseMlaV41Plan:
     """The kernels for one layer shape.
 
@@ -1186,10 +2057,67 @@ class SparseMlaV41Plan:
         block_I=32,
         threads=256,
         device="cuda",
+        use_qfrag: bool | None = None,
     ) -> SimpleNamespace:
         """The plan's segments, route bounds and kernels (``prepare.call``s by
         route name) for one layer shape."""
         shape = (heads, swa_width, idx_width, idx_page_size)
+        tp3_qfrag_smem_bytes = (
+            64 * HEAD_DIM * 2
+            + 24 * 64 * 2
+            + ROPE_DIM * 4
+            + 19008
+            + (swa_width + idx_width) * 4
+        )
+        if (
+            use_qfrag is not False
+            and heads == 24
+            and swa_width > 0
+            and idx_width > 0
+            and swa_width % 64 == 0
+            and idx_width % 64 == 0
+            and tp3_qfrag_smem_bytes <= 98 * 1024
+            and block_H == 32
+            and block_I == 32
+            and threads == 256
+            and segment_chunks == SEGMENT_CHUNKS
+            and not (split_max_rows is not None and split_max_rows > 0)
+        ):
+            q3_cfg = dict(
+                sm_scale=sm_scale,
+                block_H=24,
+                block_I=64,
+                threads=192,
+                segment_chunks=2,
+                swa_page_size=swa_page_size,
+            )
+            chunks = (swa_width // 64) + (idx_width // 64)
+            segments = tilelang.cdiv(chunks, 2)
+            sms = torch.cuda.get_device_properties(device).multi_processor_count
+            if decode_max_rows is None:
+                decode_max_rows = 0 if segments <= 1 else DECODE_MAX_WAVES * sms // segments
+            decode_max_rows = min(decode_max_rows, max_rows)
+            split_max_rows = 0
+            kernels = {
+                "extend": prepare.call(
+                    sparse_mla_fwd_v41_tp3_qfrag, *shape, "extend", **q3_cfg
+                )
+            }
+            if decode_max_rows:
+                kernels["decode"] = prepare.call(
+                    sparse_mla_fwd_v41_tp3_qfrag, *shape, "decode", **q3_cfg
+                )
+            return SimpleNamespace(
+                heads=heads,
+                max_rows=max_rows,
+                idx_width=idx_width,
+                swa_bytes=swa_page_size * SWA_RECORD_BYTES,
+                idx_bytes=idx_page_size * IDX_RECORD_BYTES,
+                segments=segments,
+                decode_max_rows=decode_max_rows,
+                split_max_rows=split_max_rows,
+                kernels=kernels,
+            )
         config = dict(
             sm_scale=sm_scale,
             block_I=block_I,
@@ -1307,11 +2235,18 @@ class SparseMlaV41Plan:
         page buffers may have any row stride.
 
         The indexed tensors are required when ``idx_width > 0`` and absent
-        otherwise. ``kernel`` forces ``"split"``, ``"decode"`` or ``"extend"``.
+        otherwise. ``kernel`` forces ``"split"``, ``"decode"`` or ``"extend"``;
+        forcing ``"split"`` on 24-head indexed layers requires building the plan
+        with ``use_qfrag=False``.
         """
         rows = q.shape[0]
         assert rows <= self.max_rows, f"{rows} rows exceed the plan ({self.max_rows})"
         kernel = kernel or self.kernel_for(rows)
+        if kernel not in self.kernels:
+            raise ValueError(
+                f"kernel route {kernel!r} is not available in this plan "
+                f"(available: {sorted(self.kernels)}; pass use_qfrag=False to force 'split')"
+            )
         indexed = (idx_cache, idx_indices, idx_lengths, idx_page_table)
         assert all(t is not None for t in indexed) == bool(self.idx_width), (
             "indexed tensors must match idx_width"
