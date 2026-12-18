@@ -36,6 +36,13 @@
       "top_p": 0.95
     }
   },
+  "lora": {
+    "served_model_name": "deepseek-v4.1-flash-ultra",
+    "repo": "JordiHugging/DeepSeek-V4.1-Flash-1214-TinyERC1",
+    "revision": "90d5ec3fccc37538a81ef84ca7a8e293e1696e21",
+    "sha256": "799ae05da3b626ad55a54be191968a31d9652f2a49daaa9d89803d37bde334f3",
+    "notes": "TinyERC1 (17.10M active LoRA params, r=32, lora_alpha=64.0, layers 30-37 across wq_a, wkv, wq_b, wo_b, shexp_w2) for v41-flash-1214. Per-request row-masked TileLang LoRA served beside 0-ULP stock and GLP."
+  },
   "container": {
     "name": "spark-ds41f",
     "image": "spark-ds41f:candidate-86-r1",

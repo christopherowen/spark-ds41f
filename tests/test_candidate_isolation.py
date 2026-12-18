@@ -62,9 +62,15 @@ class ReleaseIsolation(unittest.TestCase):
 
                 for resolved in (cluster, dev):
                     env = resolved["environment"]
+                    allowed_lora_env = (
+                        {cluster_recipe.LORA_DIR, cluster_recipe.LORA_MODEL}
+                        if resolved.get("lora")
+                        else set()
+                    )
                     leaked = sorted(
                         key for key in env
-                        if key.startswith("VLLM_DS41_") or key.startswith(FORBIDDEN_ENV_PREFIXES)
+                        if (key.startswith("VLLM_DS41_") and key not in allowed_lora_env)
+                        or key.startswith(FORBIDDEN_ENV_PREFIXES)
                     )
                     self.assertEqual(leaked, [])
                     self.assertNotIn(cluster_recipe.PROMPT_REPLAY_ENV, env)
@@ -101,7 +107,13 @@ class ReleaseIsolation(unittest.TestCase):
                         },
                     )
                     self.assertNotIn("loop", resolved)
-                    self.assertNotIn("lora", resolved)
+                    self.assertEqual(resolved.get("lora"), inherited.get("lora"))
+                    self.assertEqual(
+                        resolved["lora"]["served_model_name"],
+                        "deepseek-v4.1-flash-ultra",
+                    )
+                    self.assertEqual(env.get(cluster_recipe.LORA_DIR), cluster_recipe.LORA_TARGET)
+                    self.assertEqual(env.get(cluster_recipe.LORA_MODEL), "deepseek-v4.1-flash-ultra")
                     self.assertEqual(resolved.get("glp"), inherited.get("glp"))
                     self.assertEqual(
                         resolved["glp"]["served_model_name"],

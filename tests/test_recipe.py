@@ -1638,6 +1638,9 @@ class LoRARecipeTest(unittest.TestCase):
             {"served_model_name": "a", "path": "/a", "repo": "o/r", "revision": self.REV},
             {"served_model_name": "a", "repo": "no-slash", "revision": self.REV},
             {"served_model_name": "a", "repo": "o/r", "revision": "short"},
+            {"served_model_name": "a", "path": "/a", "sha256": "short"},
+            {"served_model_name": "a", "path": "/a", "sha256": "Z" * 64},
+            {"served_model_name": "a", "path": "/a", "sha256": 123},
             {"served_model_name": "a", "path": "/a", "unknown": 1},
             {"served_model_name": "a", "path": "/a", "generation_defaults": {"temperature": -0.1}},
             {"served_model_name": "a", "path": "/a", "generation_defaults": {"top_p": 1.5}},
@@ -1726,6 +1729,60 @@ class LoRARecipeTest(unittest.TestCase):
             broken["shapes"]["tp4-ring"]["sizing"]["renderer_num_workers"] = bad
             with self.subTest(bad=bad), self.assertRaises(SystemExit):
                 recipe.resolve(broken, "tp4-ring")
+
+    def test_candidate_86_ultra_lora_sha256_and_without_lora(self):
+        c86_path = "experiments/2026-10-26-spark-ds41f-candidate/candidate-86/cluster.json"
+        c86 = load(c86_path)
+        self.assertEqual(c86["lora"]["served_model_name"], "deepseek-v4.1-flash-ultra")
+        self.assertEqual(c86["lora"]["repo"], "JordiHugging/DeepSeek-V4.1-Flash-1214-TinyERC1")
+        self.assertRegex(c86["lora"]["revision"], r"^[0-9a-f]{40}$")
+        self.assertEqual(
+            c86["lora"]["sha256"],
+            "799ae05da3b626ad55a54be191968a31d9652f2a49daaa9d89803d37bde334f3",
+        )
+        for shape in c86["shapes"]:
+            with self.subTest(shape=shape):
+                resolved = recipe.resolve(c86, shape)
+                at = resolved["serve_args"].index("--served-model-name")
+                self.assertEqual(
+                    resolved["serve_args"][at + 1 : at + 4],
+                    [
+                        "deepseek-v4.1-flash",
+                        "deepseek-v4.1-flash-weightless",
+                        "deepseek-v4.1-flash-ultra",
+                    ],
+                )
+                self.assertEqual(resolved["environment"][recipe.LORA_DIR], "/lora")
+                self.assertEqual(
+                    resolved["environment"][recipe.LORA_MODEL], "deepseek-v4.1-flash-ultra"
+                )
+                stripped = recipe.without_lora(resolved)
+                self.assertNotIn("lora", stripped)
+                self.assertEqual(
+                    stripped["serve_args"][at + 1 : at + 3],
+                    ["deepseek-v4.1-flash", "deepseek-v4.1-flash-weightless"],
+                )
+                self.assertNotIn("deepseek-v4.1-flash-ultra", stripped["serve_args"])
+                self.assertNotIn(recipe.LORA_DIR, stripped["environment"])
+                self.assertNotIn(recipe.LORA_MODEL, stripped["environment"])
+                self.assertNotIn("/lora", [m[1] for m in stripped["container"]["mounts"]])
+
+        for overlay_rel in (
+            "experiments/2026-10-26-spark-ds41f-candidate/candidate-86/tp3.json",
+            "experiments/2026-10-26-spark-ds41f-candidate/candidate-86/tp4.json",
+        ):
+            overlay_doc = load(overlay_rel)
+            base = recipe.resolve(c86, overlay_doc["extends"]["shape"])
+            rendered = recipe.overlay(overlay_doc, base)
+            at = rendered["serve_args"].index("--served-model-name")
+            self.assertEqual(
+                rendered["serve_args"][at + 1 : at + 4],
+                [
+                    "deepseek-v4.1-flash",
+                    "deepseek-v4.1-flash-weightless",
+                    "deepseek-v4.1-flash-ultra",
+                ],
+            )
 
 
 if __name__ == "__main__":
