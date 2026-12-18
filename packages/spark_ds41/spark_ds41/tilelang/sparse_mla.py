@@ -122,6 +122,7 @@ def wo_input(O_shared, heads, position, CosSin, X, amax, inv, scale):
         O_shared[h, NOPE_DIM + 2 * i + 1] = T.Cast(
             T.bfloat16, T.ieee_fmaf(first, -sine, second * cosine)
         )
+    T.sync_threads()
     _reference_roundtrip(O_shared, O_shared, X, amax, inv, scale, heads, HEAD_DIM)
 
 
@@ -156,7 +157,12 @@ def wo_input_mxfp8(O_shared, cs_shared, X, amax, inv, Output_q, Output_sf, row, 
         Output_q[row, head, r * 32 + e] = T.Cast(T.float8_e4m3fn, X[r, e] * inv[r])
 
 
-@tilelang.jit(pass_configs={tilelang.PassConfigKey.TL_ENABLE_FAST_MATH: True})
+@tilelang.jit(
+    pass_configs={
+        tilelang.PassConfigKey.TL_ENABLE_FAST_MATH: True,
+        tilelang.PassConfigKey.TL_DISABLE_THREAD_STORAGE_SYNC: True,
+    }
+)
 def sparse_mla_fwd_v41(
     heads: int,
     swa_width: int,
@@ -531,6 +537,7 @@ def sparse_mla_fwd_v41(
                     Q_shared[h, NOPE_DIM + 2 * i + 1] = T.Cast(
                         T.bfloat16, T.ieee_fmaf(first, sine, second * cosine)
                     )
+        T.sync_threads()
 
     @T.macro
     def chunk_update(
@@ -582,7 +589,9 @@ def sparse_mla_fwd_v41(
         for h, d in T.Parallel(block_H, D):
             acc_g[h, d] = T.fmul(acc_g[h, d], alpha[h])
         T.copy(acc_s, P_shared)
+        T.sync_threads()
         T.gemm(P_shared, KV_shared, acc_g, policy=T.GemmWarpPolicy.FullRow)
+        T.sync_threads()
 
     @T.macro
     def clear_segment(acc_g, m_g, l_g):
@@ -1044,12 +1053,14 @@ def sparse_mla_fwd_v41(
                 L = 1.0 / L
                 for d in T.Parallel(D):
                     O_shared[0, d] = T.fmul(o[d], L)
+                T.sync_threads()
                 if emit_mxfp8:
                     wo_input_mxfp8(
                         O_shared, cs_shared, X, amax, inv, Output, OutputSf, rc, hc
                     )
                 else:
                     wo_input(O_shared, 1, None, cs_shared, X, amax, inv, scale)
+                    T.sync_threads()
                     for d in T.Parallel(D):
                         Output[rc, hc, d] = O_shared[0, d]
             else:

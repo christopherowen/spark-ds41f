@@ -1103,9 +1103,13 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
             elif sp is not None:
                 # One vocabulary shard owns each token: the reduce-scatter is
                 # exact and leaves this rank's rows.
-                hidden_states = self.embed_tokens.forward_reduce_scatter(
-                    input_ids, sp.padded_rows
+                hidden_states = sp_prefill.reduce_scatter_embedding(
+                    self.embed_tokens, input_ids, sp.padded_rows
                 )
+                if hidden_states is None:
+                    hidden_states = self.embed_tokens.forward_reduce_scatter(
+                        input_ids, sp.padded_rows
+                    )
             else:
                 hidden_states = self.embed_input_ids(input_ids)
         else:

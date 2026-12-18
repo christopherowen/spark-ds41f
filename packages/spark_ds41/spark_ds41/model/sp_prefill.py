@@ -1139,10 +1139,90 @@ def _roce_should_exchange(
 
 
 def _side_stream(device: torch.device) -> torch.cuda.Stream:
-    """One stream per device for the reduce-scatters of sliced projections."""
+    """One high-priority stream per device for overlapped side-stream work."""
     if device not in _SIDE_STREAMS:
-        _SIDE_STREAMS[device] = torch.cuda.Stream(device)
+        _SIDE_STREAMS[device] = torch.cuda.Stream(device, priority=-1)
     return _SIDE_STREAMS[device]
+
+
+def reduce_scatter_embedding(
+    embed_mod, input_ids: torch.Tensor, padded_rows: int
+) -> torch.Tensor | None:
+    """Pipelined Zero-SM DirectMesh embedding reduce-scatter for SP prefill.
+
+    Looks up this rank's vocabulary shard directly into DirectMesh's banded
+    send/recv buffers in row slices (overlapping lookup with RDMA exchange and
+    avoiding the full-sequence 160 MiB buffer and chunked PyTorch adds), then
+    reduces each slice in exact rank order via ``collectives.rank_order_sum``.
+    Returns ``None`` when DirectMesh cannot handle the shape so the caller falls
+    back to ``embed_mod.forward_reduce_scatter``.
+    """
+    if (
+        not model_parallel_is_initialized()
+        or not torch.cuda.is_available()
+        or torch.cuda.is_current_stream_capturing()
+        or input_ids.ndim != 1
+        or not input_ids.is_cuda
+    ):
+        return None
+    mesh = _tp_direct_mesh()
+    if mesh is None:
+        return None
+    qmethod = getattr(embed_mod, "quant_method", None)
+    par_emb = getattr(qmethod, "parallel_embedding", None)
+    if not callable(par_emb):
+        return None
+    tp = get_tp_group()
+    world, rank = tp.world_size, tp.rank_in_group
+    rows = int(input_ids.shape[0])
+    if world < 2 or padded_rows < rows or padded_rows % world != 0:
+        return None
+    local = padded_rows // world
+    if local < 256:
+        return None
+    hidden = int(
+        getattr(embed_mod, "packed_bf16_in_features", embed_mod.weight.shape[1])
+    )
+    dtype = (
+        torch.bfloat16
+        if hasattr(embed_mod, "packed_bf16_exponent_base")
+        else embed_mod.weight.dtype
+    )
+    slices = 0
+    for cand in (4, 8, 16):
+        if local % cand == 0 and mesh.can_banded_exchange(
+            cand, local // cand, (hidden,), dtype
+        ):
+            slices = cand
+            break
+    if slices == 0:
+        return None
+
+    from spark_ds41.tilelang import collectives, columns
+
+    s_rows = local // slices
+    session = mesh.banded_exchange(slices, s_rows, (hidden,), dtype)
+    for s in range(slices):
+        send_buf = session.send_buf(s)
+        recv_self = session.recv_self_buf(s)
+        for owner in range(world):
+            g0 = owner * local + s * s_rows
+            g1 = g0 + s_rows
+            real = max(0, min(g1, rows) - g0)
+            dst = recv_self if owner == rank else send_buf[owner]
+            if real > 0:
+                par_emb(embed_mod, input_ids[g0 : g0 + real], out=dst[:real])
+            if real < s_rows:
+                columns.zero_(dst[real:])
+        session.launch(s)
+    parts = session.finish()  # (slices, world, s_rows, hidden)
+    out = torch.empty((local, hidden), dtype=dtype, device=input_ids.device)
+    for s in range(slices):
+        collectives.rank_order_sum(
+            [parts[s, r] for r in range(world)],
+            out=out[s * s_rows : (s + 1) * s_rows],
+        )
+    return out
 
 
 def plan_rows(

@@ -298,7 +298,15 @@ class DeepseekV41ForCausalLM(UpstreamDeepseekV41ForCausalLM):
                         # and skip the wasted full-sequence AllGather.
                         padded = -(-rows // tp_size) * tp_size
                         local = padded // tp_size
-                        local_emb = embed_mod.forward_reduce_scatter(text_ids, padded)
+                        from spark_ds41.model import sp_prefill
+
+                        local_emb = sp_prefill.reduce_scatter_embedding(
+                            embed_mod, text_ids, padded
+                        )
+                        if local_emb is None:
+                            local_emb = embed_mod.forward_reduce_scatter(
+                                text_ids, padded
+                            )
                         buf = torch.empty(
                             (rows, local_emb.shape[-1]),
                             dtype=local_emb.dtype,
