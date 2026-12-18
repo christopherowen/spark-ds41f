@@ -10,7 +10,7 @@
   <meta property="og:type" content="website">
   <meta property="og:url" content="https://switchle.ss/">
   <meta property="og:site_name" content="switchless">
-  <meta property="og:image" content="https://switchle.ss/og.png?v=af6f768266">
+  <meta property="og:image" content="https://switchle.ss/og.png?v=7bd4672ace">
   <meta property="og:image:type" content="image/png">
   <meta property="og:image:width" content="2400">
   <meta property="og:image:height" content="1260">
@@ -18,7 +18,7 @@
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="switchless* · DeepSeek V4.1 Flash on DGX Spark">
   <meta name="twitter:description" content="Native weights, a million tokens of context, correctness first, then speed. No switch required.*">
-  <meta name="twitter:image" content="https://switchle.ss/og.png?v=af6f768266">
+  <meta name="twitter:image" content="https://switchle.ss/og.png?v=7bd4672ace">
   <meta name="theme-color" content="#0f0d0b">
   <link rel="icon" type="image/png" href="logo.png">
   <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -517,6 +517,12 @@
     .reveal.in { opacity: 1; transform: none; }
 
     @media (max-width: 980px) {
+      /* In one column the fabric switch and the Sparks chips never wrap: the chips take the width the
+         switch leaves and narrow to fit it. */
+      .fabric-top { flex-wrap: nowrap; }
+      .seg { flex: none; }
+      .fabric-top .chips { flex: 1 1 auto; min-width: 0; justify-content: flex-end; }
+      .fabric-top .chips button { flex: 0 1 28px; min-width: 0; }
       :root { --gut: 20px; }
       .hero { padding-top: 44px; }
       .hero-grid, .wl, .start { grid-template-columns: minmax(0, 1fr); }
@@ -548,8 +554,21 @@
       .nav-links { gap: 12px; }
       .tile { padding: 18px 16px; }
       .wl-copy, .wl-code { padding: 24px 20px; }
-      .fabric-top { justify-content: center; }
+      /* On a phone the fabric switch and the Sparks chips still share one line: the panel's side
+         padding and the switch tighten, and with more than four chips the "Sparks" label goes. */
+      .fabric { padding-inline: 12px; }
+      .fabric-top { gap: 6px; }
+      .seg button { padding: 8px 9px; font-size: 12px; }
+      .fabric-top .chips { gap: 0; }
+      .fabric-top .chips span { margin-right: 3px; font-size: 10.5px; letter-spacing: 0.06em; }
+      .fabric-top .chips button { padding: 8px 0; }
+      .fabric-top .chips:has(button:nth-of-type(5)) span { display: none; }
       .chips.split { justify-content: center; }
+    }
+    @media (max-width: 400px) {
+      .fabric { padding-inline: 8px; }
+      .fabric-top { gap: 4px; }
+      .seg button { padding: 8px 5px; font-size: 11px; }
     }
     /* On a phone the diagram is drawn at about two thirds of its size, and its text shrinks with it. The
        labels are set larger there, and the number on a Spark keeps a floor. */
