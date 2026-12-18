@@ -26,6 +26,10 @@ and renders:
    card and sends a browser on to the page with the shape selected; its image is
    ``<site-dir>/og/<shape>.png``, a copy of ``docs/og.png`` until ``scripts/render-og``
    renders the shape's own.
+4. The community page at ``docs/love/index.html`` (``<site-dir>/love/`` with ``--site-dir``):
+   ``site/love.html`` with one link per post in ``site/love.json``, and ``docs/love.js``
+   (``site/love.js``), which shows X's own embed of each post in the link's place. The first
+   posts listed are also the home page's carousel.
 """
 
 from __future__ import annotations
@@ -56,6 +60,13 @@ sb_stats = sonar.module("stats")
 
 SITE_TEMPLATE = ROOT / "site/index.html"
 SITE_SHAPE_TEMPLATE = ROOT / "site/shape.html"
+SITE_LOVE_TEMPLATE = ROOT / "site/love.html"
+SITE_LOVE_POSTS = ROOT / "site/love.json"
+SITE_LOVE_SCRIPT = ROOT / "site/love.js"
+SITE_LOVE_DIR = ROOT / "docs/love"
+SITE_LOVE_MARKER = "__LOVE_CARDS__"
+SITE_LOVE_FEATURED_MARKER = "__LOVE_FEATURED__"
+SITE_LOVE_FEATURED = 6
 SITE_DATA_MARKER = "__MANIFEST_DATA__"
 SITE_VERSION_MARKER = "__SITE_VERSION__"
 SITE_RANGE_MARKER = "__SPARK_RANGE__"
@@ -1297,6 +1308,48 @@ def render_shape_page(shape: dict[str, Any], version: str) -> str:
     return page
 
 
+_LOVE_POST_URL = re.compile(r"https://x\.com/([A-Za-z0-9_]{1,15})/status/([0-9]+)")
+
+
+def love_posts() -> list[str]:
+    """The posts the site shows, as their addresses on X, in the order listed."""
+    posts = json.loads(SITE_LOVE_POSTS.read_text())["posts"]
+    for url in posts:
+        if not isinstance(url, str) or not _LOVE_POST_URL.fullmatch(url):
+            raise ValueError(f"{url!r}: a post is addressed https://x.com/<handle>/status/<id>")
+    if len(set(posts)) != len(posts):
+        raise ValueError(f"{SITE_LOVE_POSTS.relative_to(ROOT)} lists a post twice")
+    return posts
+
+
+def _love_item(url: str, indent: str, media: bool) -> str:
+    """One post as the page ships it: a link, which site/love.js replaces with X's embed of the post.
+
+    The embed carries the author, text, pictures and date, so the page stores none of them."""
+    handle, post_id = _LOVE_POST_URL.fullmatch(url).groups()
+    hidden = "" if media else ' data-media="hidden"'
+    return (
+        f'{indent}<div class="love-item" data-post="{post_id}"{hidden}>'
+        f'<a class="love-card" href="{url}" rel="noopener">'
+        f'<span class="love-initial" aria-hidden="true">{handle[0]}</span>'
+        f'<span><strong>@{handle}</strong><span class="go">View on X <span aria-hidden="true">↗</span></span></span>'
+        "</a></div>"
+    )
+
+
+def render_love_page() -> str:
+    """The community page: every post in site/love.json."""
+    template = SITE_LOVE_TEMPLATE.read_text()
+    if template.count(SITE_LOVE_MARKER) != 1:
+        raise ValueError(f"{SITE_LOVE_TEMPLATE.relative_to(ROOT)} must contain {SITE_LOVE_MARKER} exactly once")
+    return template.replace(SITE_LOVE_MARKER, "\n".join(_love_item(url, " " * 8, True) for url in love_posts()))
+
+
+def render_love_featured() -> str:
+    """The home page's carousel: the first posts listed, without their media so the cards stay short."""
+    return "\n".join(_love_item(url, " " * 10, False) for url in love_posts()[:SITE_LOVE_FEATURED])
+
+
 def _render_site(data: dict[str, Any]) -> tuple[str, str]:
     """The page, and the digest its link-preview image addresses carry."""
     # Build a compact, deterministic JSON payload for the interactive page.
@@ -1330,6 +1383,9 @@ def _render_site(data: dict[str, Any]) -> tuple[str, str]:
     template = SITE_TEMPLATE.read_text()
     if template.count(SITE_DATA_MARKER) != 1:
         raise ValueError(f"{SITE_TEMPLATE.relative_to(ROOT)} must contain {SITE_DATA_MARKER} exactly once")
+    if template.count(SITE_LOVE_FEATURED_MARKER) != 1:
+        raise ValueError(f"{SITE_TEMPLATE.relative_to(ROOT)} must contain {SITE_LOVE_FEATURED_MARKER} exactly once")
+    template = template.replace(SITE_LOVE_FEATURED_MARKER, render_love_featured())
     # The link-preview image's URL carries a digest of the page, so a crawler that cached the
     # previous image fetches the new one whenever the page or its numbers change.
     version = hashlib.sha256((template + SITE_SHAPE_TEMPLATE.read_text() + embedded_json).encode()).hexdigest()[:10]
@@ -1349,6 +1405,8 @@ def render_targets(data: dict[str, Any]) -> dict[Path, str]:
     current_state_path = ROOT / "docs/current-state.md"
     todo_path = ROOT / "TODO.md"
     site_index_path = ROOT / "docs/index.html"
+    site_love_path = SITE_LOVE_DIR / "index.html"
+    site_love_script_path = ROOT / "docs/love.js"
     nojekyll_path = ROOT / "docs/.nojekyll"
 
     readme_text = _replace_markers(
@@ -1381,6 +1439,8 @@ def render_targets(data: dict[str, Any]) -> dict[Path, str]:
         current_state_path: current_state_text,
         todo_path: todo_text,
         site_index_path: site_html,
+        site_love_path: render_love_page(),
+        site_love_script_path: SITE_LOVE_SCRIPT.read_text(),
         nojekyll_path: "",
     }
 
@@ -1390,12 +1450,14 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--check",
         action="store_true",
-        help="verify that generated blocks and docs/index.html match the manifests without writing",
+        help="verify that generated blocks, docs/index.html, docs/love/index.html and docs/love.js match their sources "
+        "without writing",
     )
     parser.add_argument(
         "--site-dir",
         type=Path,
-        help="also write index.html, data.json, .nojekyll and each shape's own address into this directory "
+        help="also write index.html, data.json, .nojekyll, the community page and each shape's own address "
+        "into this directory "
         "for GitHub Pages deployment",
     )
     args = parser.parse_args(argv)
@@ -1444,7 +1506,13 @@ def main(argv: list[str] | None = None) -> int:
         # Each shape's own address, and its image: the page's until the workflow renders the shape's own.
         version = _render_site(data)[1]
         (out_dir / "og").mkdir(exist_ok=True)
+        # The community page, and the script that shows its posts and the home page's.
+        (out_dir / "love").mkdir(exist_ok=True)
+        (out_dir / "love" / "index.html").write_text(targets[SITE_LOVE_DIR / "index.html"])
+        (out_dir / "love.js").write_text(targets[ROOT / "docs/love.js"])
         for shape in site_link_shapes(data):
+            if shape["name"] == "love":
+                raise ValueError("a shape named love would take the community page's address")
             shape_dir = out_dir / shape["name"]
             shape_dir.mkdir(exist_ok=True)
             (shape_dir / "index.html").write_text(render_shape_page(shape, version))

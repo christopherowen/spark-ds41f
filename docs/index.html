@@ -10,7 +10,7 @@
   <meta property="og:type" content="website">
   <meta property="og:url" content="https://switchle.ss/">
   <meta property="og:site_name" content="switchless">
-  <meta property="og:image" content="https://switchle.ss/og.png?v=966a268bbf">
+  <meta property="og:image" content="https://switchle.ss/og.png?v=ab88ed417d">
   <meta property="og:image:type" content="image/png">
   <meta property="og:image:width" content="2400">
   <meta property="og:image:height" content="1260">
@@ -18,7 +18,8 @@
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="switchless* · DeepSeek V4.1 Flash on DGX Spark">
   <meta name="twitter:description" content="Native weights, a million tokens of context, correctness first, then speed. No switch required.*">
-  <meta name="twitter:image" content="https://switchle.ss/og.png?v=966a268bbf">
+  <meta name="twitter:image" content="https://switchle.ss/og.png?v=ab88ed417d">
+  <meta name="twitter:dnt" content="on">
   <meta name="theme-color" content="#0f0d0b">
   <link rel="icon" type="image/png" href="logo.png">
   <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -439,6 +440,56 @@
     .og-base { grid-column: 1 / -1; display: flex; align-items: center; justify-content: flex-end; font: 400 17px/1 var(--mono); letter-spacing: 0.06em; color: var(--ink-3); }
     .og-stats span { font: 500 15px/1 var(--mono); letter-spacing: 0.1em; text-transform: uppercase; color: var(--ink-2); }
 
+    /* ---------- community posts ---------- */
+    .love { padding: 0 0 76px; }
+    .love-head { display: flex; flex-wrap: wrap; align-items: end; justify-content: space-between; gap: 20px; }
+    .love-head h2 { margin: 0; }
+    .love-nav { display: flex; align-items: center; gap: 8px; }
+    .love-all { display: inline-flex; align-items: center; gap: 7px; min-height: 40px; margin-right: 12px; font: 500 14px var(--sans); color: var(--ink-2); text-decoration: none; }
+    .love-all:hover { color: var(--ink); }
+    .love-btn {
+      width: 40px; height: 40px; border-radius: 999px; border: 1px solid var(--line-2);
+      background: transparent; color: var(--ink-2); cursor: pointer; display: grid; place-items: center; font: 500 15px var(--mono);
+    }
+    .love-btn:hover { color: var(--ink); border-color: var(--accent); }
+    .love-btn:disabled { opacity: 0.35; cursor: default; }
+    .love-btn[data-love="autoplay"]::before { content: ""; width: 4px; height: 12px; border-inline: 2px solid; }
+    .love-btn[data-love="autoplay"].paused::before { width: 0; height: 0; border: 6px solid transparent; border-left: 9px solid; border-right: none; margin-left: 4px; }
+    .love-track {
+      --visible: 3; display: flex; align-items: flex-start; gap: 20px; margin-top: 28px;
+      overflow-x: auto; scroll-snap-type: x mandatory; scrollbar-width: thin;
+    }
+    .love-track > .love-item { flex: 0 0 calc((100% + 20px) / var(--visible) - 20px); scroll-snap-align: start; }
+    .love-track.rolling { scroll-snap-type: none; overflow-anchor: none; scrollbar-width: none; }
+    .love-track.rolling::-webkit-scrollbar { display: none; }
+    .love-item { min-width: 0; }
+    a.love-card {
+      display: flex; align-items: center; gap: 11px; padding: 18px 20px;
+      background: var(--panel); border: 1px solid var(--line); border-radius: 14px;
+      color: var(--ink-3); font: 400 12.5px/1.45 var(--sans); text-decoration: none; overflow-wrap: anywhere;
+      transition: border-color 0.25s;
+    }
+    a.love-card:is(:hover, :focus-visible) { border-color: var(--accent); }
+    .love-card:focus-visible { outline-offset: -3px; border-radius: 14px; }
+    .love-initial {
+      width: 38px; height: 38px; border-radius: 50%; flex: none; display: grid; place-items: center;
+      background: var(--panel-2); border: 1px solid var(--line-2);
+      color: var(--accent); font: 400 17px/1 var(--serif); text-transform: uppercase;
+    }
+    .love-card strong { display: block; color: var(--ink); font-size: 14.5px; font-weight: 600; }
+    .love-card .go { color: var(--accent); font: 400 12px/1.5 var(--mono); }
+    /* X's embed of the post takes the link's place once it has loaded (love.js). */
+    .love-item.is-live > .love-card { display: none; }
+    .love-live .twitter-tweet { margin: 0 !important; }
+    .love-live.pending { height: 0; overflow: hidden; visibility: hidden; }
+    .sr-only { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+    @media (max-width: 1020px) { .love-track { --visible: 2; } }
+    @media (max-width: 700px) {
+      .love-track { --visible: 1; margin-top: 16px; }
+      .love-nav { flex: 1 0 100%; }
+      .love-all { margin-right: auto; }
+    }
+
     .reveal { opacity: 0; transform: translateY(14px); transition: opacity 0.7s ease, transform 0.7s ease; }
     .reveal.in { opacity: 1; transform: none; }
 
@@ -518,6 +569,7 @@
         <a class="hide-m" href="#speed">Speed</a>
         <a class="hide-m" href="#numbers">Numbers</a>
         <a class="hide-m" href="#shapes">Shapes</a>
+        <a class="hide-m" href="love/">Love</a>
         <a class="hide-m" href="https://weightle.ss" rel="noopener">weightle.ss&nbsp;↗</a>
         <a class="btn small" href="https://github.com/christopherowen/spark-ds41f" rel="noopener">GitHub&nbsp;↗</a>
         <button class="icon-btn" id="theme" type="button" aria-label="Switch between light and dark">
@@ -586,6 +638,31 @@
             <div class="tile"><div class="k">First token, busy</div><div class="v"><span id="t-st">–</span><small>s</small></div><div class="d" id="t-st-d">short request beside a 131K prefill</div></div>
           </div>
           <div class="live-none" id="perf-none" hidden></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ================= community posts ================= -->
+    <!-- The first posts of site/love.json, each shown as X serves it (love.js); the rest are at love/. -->
+    <section class="love" id="love" aria-labelledby="love-title" aria-roledescription="carousel" data-love-carousel>
+      <div class="wrap">
+        <div class="love-head">
+          <h2 id="love-title">Community <em>love.</em></h2>
+          <div class="love-nav">
+            <a class="love-all" href="love/">View all posts <span aria-hidden="true">→</span></a>
+            <button class="love-btn" data-love="autoplay" type="button" aria-controls="love-track" aria-label="Pause automatic rotation"></button>
+            <button class="love-btn" data-love="prev" type="button" aria-controls="love-track" aria-label="Previous community post">←</button>
+            <button class="love-btn" data-love="next" type="button" aria-controls="love-track" aria-label="Next community post">→</button>
+            <span class="sr-only" data-love="count" aria-live="polite" aria-atomic="true"></span>
+          </div>
+        </div>
+        <div class="love-track" id="love-track" role="group" aria-label="Posts about spark-ds41f" tabindex="0">
+          <div class="love-item" data-post="2119779881022275794" data-media="hidden"><a class="love-card" href="https://x.com/tysn_dev/status/2119779881022275794" rel="noopener"><span class="love-initial" aria-hidden="true">t</span><span><strong>@tysn_dev</strong><span class="go">View on X <span aria-hidden="true">↗</span></span></span></a></div>
+          <div class="love-item" data-post="2120843238705713339" data-media="hidden"><a class="love-card" href="https://x.com/inspector_amb/status/2120843238705713339" rel="noopener"><span class="love-initial" aria-hidden="true">i</span><span><strong>@inspector_amb</strong><span class="go">View on X <span aria-hidden="true">↗</span></span></span></a></div>
+          <div class="love-item" data-post="2123767551008149977" data-media="hidden"><a class="love-card" href="https://x.com/Alexintosh/status/2123767551008149977" rel="noopener"><span class="love-initial" aria-hidden="true">A</span><span><strong>@Alexintosh</strong><span class="go">View on X <span aria-hidden="true">↗</span></span></span></a></div>
+          <div class="love-item" data-post="2132758889288573247" data-media="hidden"><a class="love-card" href="https://x.com/ivanfioravanti/status/2132758889288573247" rel="noopener"><span class="love-initial" aria-hidden="true">i</span><span><strong>@ivanfioravanti</strong><span class="go">View on X <span aria-hidden="true">↗</span></span></span></a></div>
+          <div class="love-item" data-post="2119310211655803145" data-media="hidden"><a class="love-card" href="https://x.com/degen128/status/2119310211655803145" rel="noopener"><span class="love-initial" aria-hidden="true">d</span><span><strong>@degen128</strong><span class="go">View on X <span aria-hidden="true">↗</span></span></span></a></div>
+          <div class="love-item" data-post="2123978715268833534" data-media="hidden"><a class="love-card" href="https://x.com/wei_wang/status/2123978715268833534" rel="noopener"><span class="love-initial" aria-hidden="true">w</span><span><strong>@wei_wang</strong><span class="go">View on X <span aria-hidden="true">↗</span></span></span></a></div>
         </div>
       </div>
     </section>
@@ -817,6 +894,7 @@ bin/spark --cluster-config config/cluster.json \
             <li><a href="https://github.com/christopherowen/spark-ds41f/blob/main/docs/setup.md" rel="noopener">Setup guide ↗</a></li>
             <li><a href="https://github.com/christopherowen/spark-ds41f/blob/main/docs/fundamentals.md" rel="noopener">How the model works ↗</a></li>
             <li><a href="https://github.com/christopherowen/spark-ds41f/blob/main/docs/methodology.md" rel="noopener">How we measure ↗</a></li>
+            <li><a href="love/">Community love</a></li>
           </ul>
         </div>
         <div>
@@ -30641,5 +30719,6 @@ bin/spark --cluster-config config/cluster.json \
     }
   })();
   </script>
+  <script src="love.js" defer></script>
 </body>
 </html>

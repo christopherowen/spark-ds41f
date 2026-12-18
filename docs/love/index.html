@@ -1,0 +1,276 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <!-- The community page, switchle.ss/love/: posts about the project. scripts/render_docs.py writes one
+       link per post in site/love.json; love.js shows X's own embed of each post in its place. -->
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Community love · switchless*</title>
+  <meta name="description" content="Posts from people running DeepSeek V4.1 Flash on their own DGX Sparks with spark-ds41f and sharing their results on X.">
+  <meta property="og:title" content="Community love · switchless*">
+  <meta property="og:description" content="Posts from people running DeepSeek V4.1 Flash on their own DGX Sparks with spark-ds41f and sharing their results on X.">
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="https://switchle.ss/love/">
+  <meta property="og:site_name" content="switchless">
+  <meta property="og:image" content="https://switchle.ss/og.png">
+  <meta property="og:image:type" content="image/png">
+  <meta property="og:image:width" content="2400">
+  <meta property="og:image:height" content="1260">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="Community love · switchless*">
+  <meta name="twitter:description" content="Posts from people running DeepSeek V4.1 Flash on their own DGX Sparks with spark-ds41f and sharing their results on X.">
+  <meta name="twitter:image" content="https://switchle.ss/og.png">
+  <meta name="twitter:dnt" content="on">
+  <meta name="theme-color" content="#0f0d0b">
+  <link rel="icon" type="image/png" href="../logo.png">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Fraunces:ital,opsz,wght@0,9..144,300..600;1,9..144,300..600&family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500&display=swap" rel="stylesheet">
+  <script>
+    (function () {
+      var t = null;
+      try { t = localStorage.getItem("switchless-theme"); } catch (e) {}
+      if (t !== "light" && t !== "dark") {
+        t = window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
+      }
+      document.documentElement.setAttribute("data-theme", t);
+    })();
+  </script>
+  <style>
+    /* The colours, type and navigation are the main page's (site/index.html); keep the two in step. */
+    :root {
+      --bg: #0f0d0b;
+      --bg-2: #14110e;
+      --panel: #1a1612;
+      --panel-2: #211c17;
+      --line: rgba(236, 218, 184, 0.13);
+      --line-2: rgba(236, 218, 184, 0.24);
+      --ink: #f4ede1;
+      --ink-2: #bdb1a0;
+      --ink-3: #857b6c;
+      --accent: #e3c690;
+      --accent-ink: #1a1408;
+      --copper: #c98f58;
+      --glow: rgba(227, 198, 144, 0.16);
+      --serif: "Fraunces", "Iowan Old Style", "Palatino Linotype", Georgia, serif;
+      --sans: "Geist", -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif;
+      --mono: "Geist Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      --wrap: 1160px;
+      --gut: 28px;
+    }
+    html[data-theme="light"] {
+      --bg: #f6f1e7;
+      --bg-2: #f0e9db;
+      --panel: #fdf9f0;
+      --panel-2: #f8f2e5;
+      --line: rgba(70, 50, 20, 0.15);
+      --line-2: rgba(70, 50, 20, 0.28);
+      --ink: #1d1813;
+      --ink-2: #594f43;
+      --ink-3: #8b8071;
+      --accent: #94631f;
+      --accent-ink: #fdf9f0;
+      --copper: #b06f33;
+      --glow: rgba(176, 111, 51, 0.13);
+    }
+    * { box-sizing: border-box; }
+    [hidden] { display: none !important; }
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--ink);
+      font-family: var(--sans);
+      font-size: 16px;
+      line-height: 1.6;
+      -webkit-font-smoothing: antialiased;
+      text-rendering: optimizeLegibility;
+      overflow-x: hidden;
+    }
+    a { color: inherit; text-decoration-color: var(--line-2); text-underline-offset: 3px; }
+    a:hover { text-decoration-color: var(--accent); }
+    em { font-style: italic; }
+    .wrap { max-width: var(--wrap); margin: 0 auto; padding: 0 var(--gut); }
+    .ast { color: var(--accent); font-style: normal; }
+    :focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; border-radius: 4px; }
+
+    /* ---------- nav ---------- */
+    .nav {
+      position: sticky; top: 0; z-index: 50;
+      background: color-mix(in srgb, var(--bg) 82%, transparent);
+      backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px);
+      border-bottom: 1px solid var(--line);
+    }
+    .nav-in { display: flex; align-items: center; gap: 22px; height: 64px; }
+    .brand { display: flex; align-items: center; gap: 10px; text-decoration: none; margin-right: auto; }
+    .brand img { width: 30px; height: 30px; }
+    html[data-theme="dark"] .heart { filter: invert(1) sepia(0.35) saturate(1.6) hue-rotate(-12deg) brightness(0.96); }
+    .wordmark { font-family: var(--serif); font-size: 23px; font-weight: 400; letter-spacing: -0.01em; }
+    .wordmark .ast { font-size: 0.9em; margin-left: 1px; }
+    .nav-links { display: flex; align-items: center; gap: 22px; font-size: 14px; color: var(--ink-2); }
+    .nav-links a { text-decoration: none; }
+    .nav-links a:hover, .nav-links a[aria-current] { color: var(--ink); }
+    .btn {
+      display: inline-flex; align-items: center; gap: 8px;
+      font: 500 14.5px/1 var(--sans); text-decoration: none;
+      padding: 12px 18px; border-radius: 999px;
+      border: 1px solid var(--line-2); color: var(--ink); background: transparent; cursor: pointer;
+      transition: background 0.2s, border-color 0.2s, transform 0.2s;
+    }
+    .btn:hover { border-color: var(--accent); transform: translateY(-1px); }
+    .btn.small { padding: 8px 13px; font-size: 13px; }
+    .icon-btn {
+      width: 36px; height: 36px; border-radius: 999px; border: 1px solid var(--line-2);
+      background: transparent; color: var(--ink-2); cursor: pointer; display: grid; place-items: center;
+    }
+    .icon-btn:hover { color: var(--ink); border-color: var(--accent); }
+    html[data-theme="dark"] .sun, html[data-theme="light"] .moon { display: none; }
+
+    /* ---------- the posts ---------- */
+    .love-page { position: relative; padding: 64px 0 96px; }
+    .love-page::before {
+      content: ""; position: absolute; inset: -64px 0 auto 0; height: 560px; pointer-events: none;
+      background: radial-gradient(640px 420px at 12% 0%, var(--glow), transparent 70%);
+    }
+    .love-page .wrap { position: relative; }
+    .eyebrow {
+      font: 500 12px/1.4 var(--mono); letter-spacing: 0.14em; text-transform: uppercase; color: var(--ink-3);
+      display: flex; flex-wrap: wrap; align-items: center; gap: 10px;
+    }
+    .eyebrow .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 4px var(--glow); }
+    h1 {
+      font-family: var(--serif); font-weight: 300; font-optical-sizing: auto;
+      font-size: clamp(40px, 5.3vw, 66px); line-height: 1.04; letter-spacing: -0.025em;
+      margin: 22px 0 20px;
+    }
+    h1 em { color: var(--accent); font-weight: 300; }
+    .lede { font-size: 18.5px; line-height: 1.6; color: var(--ink-2); max-width: 34em; margin: 0; }
+    .love-mosaic { margin-top: 40px; columns: 3 290px; column-gap: 16px; }
+    .love-mosaic .love-item { break-inside: avoid; margin-bottom: 16px; }
+    .love-item { min-width: 0; }
+    a.love-card {
+      display: flex; align-items: center; gap: 11px; padding: 18px 20px;
+      background: var(--panel); border: 1px solid var(--line); border-radius: 14px;
+      color: var(--ink-3); font: 400 12.5px/1.45 var(--sans); text-decoration: none; overflow-wrap: anywhere;
+      transition: border-color 0.25s;
+    }
+    a.love-card:is(:hover, :focus-visible) { border-color: var(--accent); }
+    .love-card:focus-visible { outline-offset: -3px; border-radius: 14px; }
+    .love-initial {
+      width: 38px; height: 38px; border-radius: 50%; flex: none; display: grid; place-items: center;
+      background: var(--panel-2); border: 1px solid var(--line-2);
+      color: var(--accent); font: 400 17px/1 var(--serif); text-transform: uppercase;
+    }
+    .love-card strong { display: block; color: var(--ink); font-size: 14.5px; font-weight: 600; }
+    .love-card .go { color: var(--accent); font: 400 12px/1.5 var(--mono); }
+    /* X's embed of the post takes the link's place once it has loaded (love.js). */
+    .love-item.is-live > .love-card { display: none; }
+    .love-live .twitter-tweet { margin: 0 !important; }
+    .love-live.pending { height: 0; overflow: hidden; visibility: hidden; }
+
+    /* ---------- footer ---------- */
+    footer { border-top: 1px solid var(--line); padding: 54px 0 60px; }
+    .foot { display: grid; grid-template-columns: minmax(0, 1.3fr) repeat(2, minmax(0, 0.6fr)); gap: 40px; }
+    .foot .big { font: 300 clamp(26px, 3.3vw, 40px)/1.12 var(--serif); letter-spacing: -0.02em; margin: 14px 0 0; }
+    .foot h4 { font: 500 11px var(--mono); letter-spacing: 0.14em; text-transform: uppercase; color: var(--ink-3); margin: 6px 0 12px; }
+    .foot ul { list-style: none; padding: 0; margin: 0; font-size: 14.5px; color: var(--ink-2); display: grid; gap: 8px; }
+    .foot ul a { text-decoration: none; } .foot ul a:hover { color: var(--ink); }
+    .colophon { margin-top: 44px; padding-top: 20px; border-top: 1px solid var(--line); font: 400 12px/1.6 var(--mono); color: var(--ink-3); display: flex; flex-wrap: wrap; justify-content: space-between; gap: 10px; }
+
+    @media (max-width: 980px) {
+      :root { --gut: 20px; }
+      .love-page { padding-top: 44px; }
+      .nav-links .hide-m { display: none; }
+      .foot { grid-template-columns: minmax(0, 1fr); gap: 28px; }
+    }
+    @media (max-width: 520px) {
+      :root { --gut: 16px; }
+      .nav-links { gap: 12px; }
+      .love-mosaic { margin-top: 30px; }
+    }
+  </style>
+</head>
+<body>
+  <header class="nav">
+    <div class="wrap nav-in">
+      <a class="brand" href="../" aria-label="switchless, home">
+        <img class="heart" src="../logo.png" alt="" width="30" height="30">
+        <span class="wordmark">switchless<span class="ast">*</span></span>
+      </a>
+      <nav class="nav-links" aria-label="Sections">
+        <a class="hide-m" href="../#story">Story</a>
+        <a class="hide-m" href="../#speed">Speed</a>
+        <a class="hide-m" href="../#numbers">Numbers</a>
+        <a class="hide-m" href="../#shapes">Shapes</a>
+        <a href="./" aria-current="page">Love</a>
+        <a class="hide-m" href="https://weightle.ss" rel="noopener">weightle.ss&nbsp;↗</a>
+        <a class="btn small" href="https://github.com/christopherowen/spark-ds41f" rel="noopener">GitHub&nbsp;↗</a>
+        <button class="icon-btn" id="theme" type="button" aria-label="Switch between light and dark">
+          <svg class="sun" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M2 12h2M20 12h2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>
+          <svg class="moon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 14.5A8.5 8.5 0 0 1 9.5 4a8.5 8.5 0 1 0 10.5 10.5z"/></svg>
+        </button>
+      </nav>
+    </div>
+  </header>
+
+  <main class="love-page">
+    <div class="wrap">
+      <div class="eyebrow"><span class="dot"></span>spark-ds41f · in the wild</div>
+      <h1>Community <em>love.</em></h1>
+      <p class="lede">Posts from people running DeepSeek V4.1 Flash on their own Sparks with spark-ds41f and sharing their results on X.</p>
+      <div class="love-mosaic">
+        <div class="love-item" data-post="2119779881022275794"><a class="love-card" href="https://x.com/tysn_dev/status/2119779881022275794" rel="noopener"><span class="love-initial" aria-hidden="true">t</span><span><strong>@tysn_dev</strong><span class="go">View on X <span aria-hidden="true">↗</span></span></span></a></div>
+        <div class="love-item" data-post="2120843238705713339"><a class="love-card" href="https://x.com/inspector_amb/status/2120843238705713339" rel="noopener"><span class="love-initial" aria-hidden="true">i</span><span><strong>@inspector_amb</strong><span class="go">View on X <span aria-hidden="true">↗</span></span></span></a></div>
+        <div class="love-item" data-post="2123767551008149977"><a class="love-card" href="https://x.com/Alexintosh/status/2123767551008149977" rel="noopener"><span class="love-initial" aria-hidden="true">A</span><span><strong>@Alexintosh</strong><span class="go">View on X <span aria-hidden="true">↗</span></span></span></a></div>
+        <div class="love-item" data-post="2132758889288573247"><a class="love-card" href="https://x.com/ivanfioravanti/status/2132758889288573247" rel="noopener"><span class="love-initial" aria-hidden="true">i</span><span><strong>@ivanfioravanti</strong><span class="go">View on X <span aria-hidden="true">↗</span></span></span></a></div>
+        <div class="love-item" data-post="2119310211655803145"><a class="love-card" href="https://x.com/degen128/status/2119310211655803145" rel="noopener"><span class="love-initial" aria-hidden="true">d</span><span><strong>@degen128</strong><span class="go">View on X <span aria-hidden="true">↗</span></span></span></a></div>
+        <div class="love-item" data-post="2123978715268833534"><a class="love-card" href="https://x.com/wei_wang/status/2123978715268833534" rel="noopener"><span class="love-initial" aria-hidden="true">w</span><span><strong>@wei_wang</strong><span class="go">View on X <span aria-hidden="true">↗</span></span></span></a></div>
+        <div class="love-item" data-post="2119265823353450616"><a class="love-card" href="https://x.com/softpoo/status/2119265823353450616" rel="noopener"><span class="love-initial" aria-hidden="true">s</span><span><strong>@softpoo</strong><span class="go">View on X <span aria-hidden="true">↗</span></span></span></a></div>
+        <div class="love-item" data-post="2132584915002621971"><a class="love-card" href="https://x.com/m7jazin/status/2132584915002621971" rel="noopener"><span class="love-initial" aria-hidden="true">m</span><span><strong>@m7jazin</strong><span class="go">View on X <span aria-hidden="true">↗</span></span></span></a></div>
+        <div class="love-item" data-post="2116180828283875516"><a class="love-card" href="https://x.com/zengjiajun_eth/status/2116180828283875516" rel="noopener"><span class="love-initial" aria-hidden="true">z</span><span><strong>@zengjiajun_eth</strong><span class="go">View on X <span aria-hidden="true">↗</span></span></span></a></div>
+        <div class="love-item" data-post="2121254208775278864"><a class="love-card" href="https://x.com/degen128/status/2121254208775278864" rel="noopener"><span class="love-initial" aria-hidden="true">d</span><span><strong>@degen128</strong><span class="go">View on X <span aria-hidden="true">↗</span></span></span></a></div>
+      </div>
+    </div>
+  </main>
+
+  <footer>
+    <div class="wrap">
+      <div class="foot">
+        <div>
+          <a class="brand" href="../"><img class="heart" src="../logo.png" alt="" width="30" height="30"><span class="wordmark">switchless<span class="ast">*</span></span></a>
+          <p class="big"><span class="ast">*</span> We do support switches.<br><em style="color:var(--ink-3)">We just never needed one.</em></p>
+        </div>
+        <div>
+          <h4>Project</h4>
+          <ul>
+            <li><a href="https://github.com/christopherowen/spark-ds41f" rel="noopener">spark-ds41f on GitHub ↗</a></li>
+            <li><a href="https://github.com/christopherowen/spark-ds41f/blob/main/docs/setup.md" rel="noopener">Setup guide ↗</a></li>
+            <li><a href="https://github.com/christopherowen/spark-ds41f/blob/main/docs/fundamentals.md" rel="noopener">How the model works ↗</a></li>
+            <li><a href="https://github.com/christopherowen/spark-ds41f/blob/main/docs/methodology.md" rel="noopener">How we measure ↗</a></li>
+          </ul>
+        </div>
+        <div>
+          <h4>Family</h4>
+          <ul>
+            <li><a href="https://weightle.ss" rel="noopener">weightle.ss ↗</a></li>
+            <li><a href="https://github.com/christopherowen/dgx-spark-networking" rel="noopener">sparknet ↗</a></li>
+            <li><a href="https://github.com/christopherowen/dgx-spark-memory-saver" rel="noopener">memory saver ↗</a></li>
+          </ul>
+        </div>
+      </div>
+      <div class="colophon">
+        <span>Every post is shown as X serves it; nothing here is copied or edited.</span>
+        <span>Rendered from site/love.json by scripts/render_docs.py and verified in CI.</span>
+      </div>
+    </div>
+  </footer>
+
+  <script>
+    document.getElementById("theme").addEventListener("click", function () {
+      var next = document.documentElement.getAttribute("data-theme") === "dark" ? "light" : "dark";
+      document.documentElement.setAttribute("data-theme", next);
+      try { localStorage.setItem("switchless-theme", next); } catch (e) {}
+    });
+  </script>
+  <script src="../love.js" defer></script>
+</body>
+</html>

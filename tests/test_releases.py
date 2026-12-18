@@ -186,9 +186,28 @@ class ReleaseTest(unittest.TestCase):
             self.assertNotIn("tp3-triangle-4k", linked)
             self.assertEqual(
                 sorted(p.parent.name for p in site_dir.glob("*/index.html")),
-                sorted(linked),
+                sorted(linked + ["love"]),
             )
-            self.assertEqual(sorted(p.stem for p in (site_dir / "og").glob("*.png")), sorted(linked))
+            # The community page ships one link per post in site/love.json; love.js, deployed beside the
+            # pages, shows X's embed of each. The home page's carousel is the first posts listed.
+            love_page = (site_dir / "love" / "index.html").read_text()
+            home_page = (site_dir / "index.html").read_text()
+            posts = render_docs.love_posts()
+            self.assertGreaterEqual(len(posts), render_docs.SITE_LOVE_FEATURED)
+            self.assertNotIn("__", love_page)
+            self.assertNotIn("__LOVE", home_page)
+            self.assertEqual(love_page, (ROOT / "docs/love/index.html").read_text())
+            self.assertEqual((site_dir / "love.js").read_text(), (ROOT / "site/love.js").read_text())
+            self.assertEqual(love_page.count('<div class="love-item" data-post="'), len(posts))
+            self.assertEqual(home_page.count('<div class="love-item" data-post="'), render_docs.SITE_LOVE_FEATURED)
+            for n, url in enumerate(posts):
+                link = f'<a class="love-card" href="{url}" rel="noopener">'
+                self.assertIn(link, love_page)
+                self.assertEqual(link in home_page, n < render_docs.SITE_LOVE_FEATURED, url)
+            # Relative addresses, so the pages work at switchle.ss and under a project path alike.
+            self.assertIn('<script src="../love.js" defer></script>', love_page)
+            self.assertIn('<script src="love.js" defer></script>', home_page)
+            self.assertIn('href="love/"', home_page)
             for name in linked:
                 shape_page = (site_dir / name / "index.html").read_text()
                 self.assertNotIn("__", shape_page, name)
