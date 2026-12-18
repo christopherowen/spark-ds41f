@@ -3505,7 +3505,7 @@ __device__ __forceinline__ uint32_t tl_atomic_add_acq_rel_u32(uint32_t* p, uint3
 }
 
 template <int TOPK>
-__device__ __forceinline__ void tl_w2_write_dead_rows(
+__device__ __forceinline__ int tl_w2_write_dead_rows(
     const int* __restrict__ route_pos,
     const void* __restrict__ shared_bf16,
     void* __restrict__ out_bf16,
@@ -3520,6 +3520,7 @@ __device__ __forceinline__ void tl_w2_write_dead_rows(
   uint16_t* out = reinterpret_cast<uint16_t*>(out_bf16);
   // Reuse C_smem (>= 4096 bytes) for dead token indices: sm_buf[0] = count, sm_buf[1..128] = toks.
   int* sm_buf = reinterpret_cast<int*>(scratch_smem);
+  int total_dead = 0;
   for (int base = 0; base < M; base += 128) {
     __syncthreads();
     if (tx == 0) sm_buf[0] = 0;
@@ -3538,6 +3539,7 @@ __device__ __forceinline__ void tl_w2_write_dead_rows(
     }
     __syncthreads();
     const int n_dead = sm_buf[0];
+    total_dead += n_dead;
     for (int i = 0; i < n_dead; ++i) {
       const int dtok = sm_buf[1 + i];
       if (has_shared) {
@@ -3551,10 +3553,11 @@ __device__ __forceinline__ void tl_w2_write_dead_rows(
       }
     }
   }
+  return total_dead;
 }
 
 template <int TOPK, int BLOCK_M>
-__device__ __forceinline__ void tl_w2_fused_combine_epilogue(
+__device__ __forceinline__ int tl_w2_fused_combine_epilogue(
     const void* __restrict__ c_smem_bf16,
     const int* __restrict__ sm_tok,
     const int* __restrict__ sm_slot,
@@ -3582,7 +3585,7 @@ __device__ __forceinline__ void tl_w2_fused_combine_epilogue(
     if (sm_tok[r] < 0) break;
     ++n_valid;
   }
-  if (n_valid == 0) return;
+  if (n_valid == 0) return 0;
 
   uint64_t pol_el;
   asm volatile("createpolicy.fractional.L2::evict_last.b64 %0, 1.0;" : "=l"(pol_el));
@@ -3621,9 +3624,11 @@ __device__ __forceinline__ void tl_w2_fused_combine_epilogue(
 
   uint64_t pol_ef;
   asm volatile("createpolicy.fractional.L2::evict_first.b64 %0, 1.0;" : "=l"(pol_ef));
+  int written = 0;
   for (int r = 0; r < n_valid; ++r) {
     const int mask = sm_last_mask[r];
     if (mask == 0) continue;
+    ++written;
     const int tok = sm_tok[r];
     const int my_slot = sm_slot[r];
     float acc = 0.0f;
@@ -3648,6 +3653,7 @@ __device__ __forceinline__ void tl_w2_fused_combine_epilogue(
     const __nv_bfloat16 ob = __float2bfloat16_rn(acc);
     out[(size_t)tok * hidden + col] = *reinterpret_cast<const uint16_t*>(&ob);
   }
+  return written;
 }
 """
 
