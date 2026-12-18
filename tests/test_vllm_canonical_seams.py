@@ -122,6 +122,19 @@ class CanonicalVllmSeamsTests(unittest.TestCase):
         self.assertIn("CED_CUDAGRAPH_QUERY_LEN = 128", ced_py)
         self.assertIn("VLLM_DS41_CED_REPLAY_WINDOW", ced_py)
 
+        rejection_py = (
+            ROOT
+            / "packages"
+            / "spark_ds41"
+            / "spark_ds41"
+            / "sampling"
+            / "tilelang_rejection.py"
+        ).read_text(encoding="utf-8")
+        self.assertIn(
+            "(temp != T.float32(0)) | (stop_row == end - 1) | (stop_pos == steps)",
+            rejection_py,
+        )
+
         tp8 = spark_config.read_cluster("config/cluster.json", "tp8-switched")
         self.assertIn("SPARKNET_ROCE_ALLREDUCE_DISPATCH_MAX_BYTES", tp8["environment"])
         self.assertEqual(tp8["environment"]["SPARKNET_ROCE_PROXY_CPU"], "big")
