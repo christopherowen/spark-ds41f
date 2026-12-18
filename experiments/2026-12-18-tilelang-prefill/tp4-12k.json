@@ -1,23 +1,10 @@
 {
-  "notes": "True 48-SM wave-aligned 12,288 prefill chunking + adaptive drafts=7 (256-row CUDA graph ladder, 16 MiB RoCE capacity) on exp-tilelang-prefill-r1 (tp4-ring).",
+  "notes": "48-SM wave-aligned 12,288 prefill chunking on pure-TileLang r2 (tp4-ring), keeping drafts=5 and 2 MiB RoCE all-reduce capacity so SP activates from 208 rows.",
   "extends": {
     "config": "experiments/2026-12-18-tilelang-prefill/tp4.json"
   },
-  "set": {
-    "speculative": {
-      "num_speculative_tokens": 7
-    },
-    "environment": {
-      "SPARKNET_ROCE_ALLREDUCE_CAPACITY_BYTES": "16777216",
-      "SPARKNET_ROCE_ALLGATHER_MAX_BYTES": "16777216",
-      "SPARKNET_ROCE_ALLREDUCE_DISPATCH_MAX_BYTES": "16777216",
-      "SPARKNET_ROCE_MAX_COLLECTIVE_BYTES": "16777216"
-    }
-  },
   "serve_options": {
     "--max-num-batched-tokens": "12544",
-    "--long-prefill-token-threshold": "12288",
-    "--max-cudagraph-capture-size": "256",
-    "--compilation-config": "{\"cudagraph_mode\":\"FULL_AND_PIECEWISE\",\"custom_ops\":[\"all\"],\"cudagraph_capture_sizes\":[1,2,3,4,6,8,12,16,20,24,28,32,40,48,56,64,72,80,88,96,104,112,120,128,136,144,152,160,168,176,184,192,200,208,216,224,232,240,248,256]}"
+    "--long-prefill-token-threshold": "12288"
   }
 }

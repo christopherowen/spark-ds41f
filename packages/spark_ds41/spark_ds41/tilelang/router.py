@@ -652,9 +652,18 @@ def get_moe_topk_gate_forward_kernel_cuda(
                 ) % num_duplicates
                 topk_idx_var = to_physical_map[logical_expert_idx, duplicate_idx]
 
+            # Write routes in canonical ascending expert-id order so decode and
+            # prefill sum expert outputs identically (0-ULP) and L2-ticket W2
+            # combine is strictly deadlock-free.
+            my_id32 = T.cast(topk_idx_var, T.int32)
+            sort_rank = T.alloc_var(T.int32, init=0)
+            for s in T.unroll(num_physical_topk):
+                other_e = T.shfl_sync(my_id32, s)
+                if other_e < my_id32 or (other_e == my_id32 and s < lane_idx):
+                    sort_rank += 1
             if lane_idx < num_physical_topk:
-                topk_idx[global_token_idx, lane_idx] = topk_idx_var
-                topk_weights[global_token_idx, lane_idx] = topk_score_var
+                topk_idx[global_token_idx, sort_rank] = topk_idx_var
+                topk_weights[global_token_idx, sort_rank] = topk_score_var
 
             if use_pdl:
                 T.pdl_trigger()
@@ -1083,9 +1092,16 @@ def route_partials(
             for i in T.unroll(0, 5):
                 total += T.shfl_xor(total, 1 << (4 - i))
             total += 1e-20
+            sort_rank = T.alloc_var(T.int32, init=0)
+            for s in T.unroll(num_topk):
+                other_e = T.shfl_sync(chosen_idx, s)
+                if other_e < chosen_idx or (other_e == chosen_idx and s < lane):
+                    sort_rank += 1
             if lane < num_topk:
-                topk_idx[row, lane] = chosen_idx
-                topk_weights[row, lane] = chosen_score / total * routed_scaling_factor
+                topk_idx[row, sort_rank] = chosen_idx
+                topk_weights[row, sort_rank] = (
+                    chosen_score / total * routed_scaling_factor
+                )
 
     return router_partials
 

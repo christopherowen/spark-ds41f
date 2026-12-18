@@ -800,19 +800,47 @@ class SPRows:
                 if real < local:
                     columns.zero_(dst[real:])
 
-        for b in range(bands):
-            combine_band = run_band(b)
-            # shared_experts(Half B) overlaps dispatch + W1/W3 + W2(band 0) on the side
-            # stream; synchronize right before the first banded combine reads shared_out.
-            if b == 0 and wait_sh_b is not None:
+        run_direct = getattr(run_band, "_sp_banded_direct", None)
+        if run_direct is not None:
+            if wait_sh_b is not None:
                 wait_sh_b()
-            send_buf = session.send_buf(b)
-            for owner in range(world):
-                if owner != self.rank:
-                    _combine_owner(combine_band, owner, send_buf[owner])
-            session.launch(b)
-            recv_self = session.recv_self_buf(b)
-            _combine_owner(combine_band, self.rank, recv_self)
+            last_owner = world - 1
+            last_start = last_owner * local
+            last_real = max(0, min(last_start + local, tokens) - last_start)
+            for b in range(bands):
+                send_buf = session.send_buf(b)
+                recv_self = session.recv_self_buf(b)
+                run_direct(
+                    b,
+                    send_buf,
+                    recv_self,
+                    self.rank,
+                    world,
+                    local,
+                    bool(ab_remap),
+                )
+                if not ab_remap and last_real < local:
+                    tail_dst = (
+                        recv_self
+                        if last_owner == self.rank
+                        else send_buf[last_owner]
+                    )
+                    columns.zero_(tail_dst[last_real:])
+                session.launch(b)
+        else:
+            for b in range(bands):
+                combine_band = run_band(b)
+                # shared_experts(Half B) overlaps dispatch + W1/W3 + W2(band 0) on the side
+                # stream; synchronize right before the first banded combine reads shared_out.
+                if b == 0 and wait_sh_b is not None:
+                    wait_sh_b()
+                send_buf = session.send_buf(b)
+                for owner in range(world):
+                    if owner != self.rank:
+                        _combine_owner(combine_band, owner, send_buf[owner])
+                session.launch(b)
+                recv_self = session.recv_self_buf(b)
+                _combine_owner(combine_band, self.rank, recv_self)
         if then is not None:
             then()
         return session.finish()
