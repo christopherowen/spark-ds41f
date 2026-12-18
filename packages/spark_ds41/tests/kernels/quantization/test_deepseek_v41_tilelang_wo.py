@@ -259,3 +259,70 @@ def test_wo_a_casts_as_per_token_cast():
         assert torch.equal(
             sf, ref_sf.contiguous().view(torch.uint8)[:, : sf.shape[1]]
         ), rows
+
+
+def test_wo_a_tile_tp3_nosplit_buckets():
+    """TP3 (groups=3) runs WO-A buckets 32 and 64 in-kernel while preserving TP4/TP8."""
+    from spark_ds41.tilelang.wo import _wo_a_tile
+
+    b16 = _wo_a_tile(16, 3, 4096)
+    assert b16["split"] is True and b16["block_K"] == 256
+
+    b32 = _wo_a_tile(32, 3, 4096)
+    assert b32["split"] is False and b32["block_K"] == 256
+
+    for bucket in (64, 96, 128):
+        tile = _wo_a_tile(bucket, 3, 4096)
+        assert tile["split"] is False
+        assert tile["block_K"] == 128
+        assert tile.get("num_stages", 2) == 2
+
+    assert _wo_a_tile(None, 3, 4096)["split"] is False
+
+    # TP4 (groups=2) and TP8 (groups=1) selections remain unchanged.
+    tp4_64 = _wo_a_tile(64, 2, 4096)
+    assert tp4_64["split"] is False and tp4_64["num_stages"] == 3
+    assert _wo_a_tile(128, 2, 4096)["split"] is True
+
+    tp8_32 = _wo_a_tile(32, 1, 4096)
+    assert tp8_32["split"] is True and tp8_32["block_K"] == 128
+
+
+def test_wo_a_tp3_bit_identical_across_buckets():
+    """TP3 (groups=3) WO-A is bit-identical across split (<=16) and in-kernel (>=17) buckets."""
+    from spark_ds41.tilelang.wo import _GroupedBF16
+
+    tp3_groups, tp3_width = 3, 4096
+    layer = _block32(tp3_groups * RANK, tp3_width, 11)
+    wo_a = _GroupedBF16(layer, tp3_groups)
+    wo_a.declare_kernels()
+    x = torch.randn(
+        (200, tp3_groups * tp3_width), generator=_gen(12), device=DEVICE
+    ).bfloat16()
+    x[::7] *= 1e-7
+
+    def run_rows(rows: int):
+        specs = wo_a.partial_specs(rows)
+        if rows <= 16:
+            assert specs
+        else:
+            assert specs == ()
+        xq = torch.empty(
+            (rows, tp3_groups * RANK), dtype=torch.float8_e4m3fn, device=DEVICE
+        )
+        sf = torch.empty(
+            (rows, tp3_groups * RANK // 32), dtype=torch.uint8, device=DEVICE
+        )
+        partials = (
+            torch.empty(specs[0][0], dtype=specs[0][1], device=DEVICE)
+            if specs
+            else None
+        )
+        wo_a(x[:rows], xq, sf, partials)
+        return xq, sf
+
+    full_q, full_sf = run_rows(200)
+    for rows in (1, 16, 24, 32, 48, 64, 96, 128, 200):
+        xq, sf = run_rows(rows)
+        assert torch.equal(xq.view(torch.uint8), full_q[:rows].view(torch.uint8)), rows
+        assert torch.equal(sf, full_sf[:rows]), rows
