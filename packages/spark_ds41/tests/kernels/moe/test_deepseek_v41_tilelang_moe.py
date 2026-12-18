@@ -560,13 +560,13 @@ def test_tile_height_follows_routes_per_expert():
         == plan.tile_height(8191)
         == 64
     )
-    assert plan.tile_height(8192) == plan.tile_height(24576) == 128
+    assert plan.tile_height(8192) == plan.tile_height(24576) == 96
 
     drafter = MoeExpertsV41Plan(128, 3, 5120, 768, swiglu_limit=LIMIT)
     assert drafter.tile_height(96) == drafter.tile_height(682) == 16
     assert drafter.tile_height(683) == drafter.tile_height(1023) == 32
     assert drafter.tile_height(1024) == drafter.tile_height(8191) == 64
-    assert drafter.tile_height(8192) == 128
+    assert drafter.tile_height(8192) == 96
 
     slot_plan = MoeExpertsV41Plan(
         384, 6, 5120, 768, num_slots=256, narrow_codes=False, slot_map=True
@@ -584,8 +584,9 @@ def test_tile_height_follows_routes_per_expert():
     assert calls["mid_gate_up"][2]["fuse_swiglu"] is True
     assert "prefill_swiglu" not in calls
     assert calls["prefill_gate_up"][2]["fuse_swiglu"] is True
-    assert calls["tall_gate_up"][2]["fuse_swiglu"] is True
-    assert calls["tall_gate_up"][2]["threads"] == 256
+    assert calls["tall_gate_up"][0].__name__ == "moe_ws_gate_up_fused_96"
+    assert calls["tall_gate_up"][2]["block_M"] == 96
+    assert calls["tall_gate_up"][2]["block_N"] == 384
     assert calls["tall_gate_up"][2]["num_stages"] == 2
     assert calls["tall_down"][2]["route_output"] is True
     assert calls["tall_down"][2]["threads"] == 256
@@ -602,8 +603,8 @@ def test_tile_height_follows_routes_per_expert():
         (1536, 64),
         (2000, 64),
         (8191, 64),
-        (8192, 128),
-        (16384, 128),
+        (8192, 96),
+        (16384, 96),
     ):
         specs = plan.workspace_specs(rows, torch.int32)
         layout_rows = specs[-3][0][0]  # the MXFP8 down-input buffer (hq)

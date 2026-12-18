@@ -73,7 +73,7 @@ _CHUNK = 512
 LATE_TRIGGER_WAVES = 28
 LATE_TRIGGER_ROWS = 16
 TALL_PREFILL_ROWS = 8192
-TALL_BLOCK_M = 128
+TALL_BLOCK_M = 96
 
 
 def default_moe_bands(hidden: int) -> int:
@@ -2250,17 +2250,249 @@ __device__ __forceinline__ void tl_w2_l2_ticket_combine_direct(
         tilelang.PassConfigKey.TL_DISABLE_SAFE_MEMORY_ACCESS: True,
     },
 )
+def moe_ws_gate_up_fused_96(
+    N: int,
+    K: int,
+    topk: int = 6,
+    block_M: int = 96,
+    block_N: int = 384,
+    num_stages: int = 2,
+    swizzle_panel: int = 8,
+    swiglu_limit: float | None = None,
+):
+    """Warp-specialized 384-thread (256 consumer + 128 producer) 96x384 packed-FP4
+    SMEM W1/W3 GEMM with fused SwiGLU MXFP8 epilogue (0 register spills, 0-ULP
+    bit-exact with ``_grouped_fp8_fp4_gemm``)."""
+    block_K, slab_N = FP4_TMA_K, 128
+    assert block_M == 96 and block_N == 384 and K % block_K == 0 and N % block_N == 0
+    slabs = block_N // slab_N  # 3
+    n_slabs = N // slab_N
+    n_blocks = N // block_N
+    k_blocks = K // block_K
+    sf_words = scale_words(K)
+    inter = N // 2
+    hsf_width = 4 * scale_words(inter)
+    has_limit = "true" if swiglu_limit is not None else "false"
+    stages = num_stages
+    assert stages >= 2
+    # 256*200 + 128*80 = 61,440 <= 65,536 regs/SM -> 0 stack frame, 0 spills on SM120/SM121.
+    cons_regs = 200
+    prod_regs = 80
+    c_rows = 32
+    c_chunks = block_M // c_rows  # 3
+    a_rows, tiles, num_experts, code_rows = T.dynamic(
+        "a_rows, tiles, num_experts, code_rows"
+    )
+    b_shape = (num_experts * n_slabs * k_blocks, slab_N, block_K)
+
+    @T.prim_func
+    def ws_gate_up_96(
+        A: T.Tensor((a_rows, K), T.float8_e4m3fn),
+        SFA: T.Tensor((a_rows, sf_words), T.uint32),
+        B: T.Tensor(b_shape, T.float4_e2m1fn),
+        SFB: T.Tensor((code_rows, slab_N // 2), T.uint16),
+        SFB8: T.Tensor((code_rows, slab_N), T.uint8),
+        Narrow: T.Tensor((num_experts,), T.uint16),
+        SFBase: T.Tensor((num_experts, N), T.uint8),
+        Order: T.Tensor((tiles * block_M,), T.int32),
+        TileExpert: T.Tensor((tiles,), T.int32),
+        Weights: T.Tensor((tiles * block_M,), T.float32),
+        C: T.Tensor((tiles * block_M, inter), T.float8_e4m3fn),
+        C_sf: T.Tensor((tiles * block_M, hsf_width), T.uint8),
+    ):
+        with T.Kernel(n_blocks, tiles, threads=384) as (bx, t):
+            T.import_source(_FUSED_SWIGLU_EPILOGUE_HEADER)
+            if swizzle_panel > 0:
+                T.use_swizzle(panel_size=swizzle_panel)
+            A_shared = T.alloc_shared((stages, block_M, block_K), T.float8_e4m3fn)
+            B_shared = T.alloc_shared((stages, block_N, block_K), T.float4_e2m1fn)
+            C_shared = T.alloc_shared((c_rows, slab_N), T.bfloat16)
+            SFA_shared = T.alloc_shared((stages, block_M, 1), T.uint32)
+            SFB_shared = T.alloc_shared((stages, block_N, 1), T.uint32)
+            rows_shared = T.alloc_shared((block_M,), T.int32)
+            tx = T.get_thread_binding()
+
+            expert = TileExpert[t]
+            if expert < 0:
+                T.thread_return()
+
+            if tx < block_M:
+                route = Order[t * block_M + tx]
+                rows_shared[tx] = T.if_then_else(route >= 0, route // topk, -1)
+            T.sync_threads()
+
+            with T.sblock("ws_gemm"):
+                full = T.alloc_barrier([128] * stages)
+                empty = T.alloc_barrier([256] * stages)
+
+                if tx >= 256:
+                    T.set_max_nreg(prod_regs, 0)
+                    ptx = tx - 256
+                    a_row = T.alloc_local((6,), T.int32)
+                    sfa_r = T.alloc_var(T.int32)
+                    for c in T.unroll(6):
+                        seg = c * 128 + ptx
+                        a_row[c] = rows_shared[seg // 8]
+                    sfa_r = rows_shared[T.min(ptx, block_M - 1)]
+
+                    base_words = T.alloc_local((slabs,), T.uint32)
+                    for q in T.unroll(slabs):
+                        j = q * slab_N + ptx
+                        base_words[q] = T.cast(
+                            SFBase[expert, bx * block_N + j], T.uint32
+                        ) * T.uint32(0x01010101)
+                    code_raw = T.cast(Narrow[expert], T.int32)
+                    narrow_flag = code_raw & 1
+                    code_base = (
+                        (code_raw >> 1) * n_slabs + (bx * slabs) * (2 - narrow_flag)
+                    ) * k_blocks
+
+                    for ko in T.serial(k_blocks):
+                        s = ko % stages
+                        ep = ((ko // stages) & 1) ^ 1
+                        if ko >= stages:
+                            T.barrier_wait(empty[s], ep)
+                        if ptx < 32:
+                            for q in T.unroll(slabs):
+                                tile_b = (
+                                    expert * n_slabs + bx * slabs + q
+                                ) * k_blocks + ko
+                                T.tma_copy(
+                                    B[tile_b : tile_b + 1, 0:slab_N, 0:block_K],
+                                    B_shared[
+                                        s : s + 1,
+                                        q * slab_N : (q + 1) * slab_N,
+                                        0:block_K,
+                                    ],
+                                    barrier=full[s],
+                                    eviction_policy="evict_first",
+                                )
+                        for c in T.unroll(6):
+                            seg = c * 128 + ptx
+                            row_a = seg // 8
+                            col_a = (seg % 8) * 16
+                            src_r = a_row[c]
+                            T.ptx_cp_async(
+                                T.access_ptr(A_shared[s, row_a, col_a], "w", 16),
+                                T.access_ptr(
+                                    A[T.max(src_r, 0), ko * block_K + col_a], "r", 16
+                                ),
+                                16,
+                                T.if_then_else(src_r >= 0, 16, 0),
+                            )
+                        if ptx < block_M:
+                            SFA_shared[s, ptx, 0] = T.if_then_else(
+                                sfa_r >= 0, SFA[T.max(sfa_r, 0), ko], T.uint32(0)
+                            )
+                        for q in T.unroll(slabs):
+                            j = q * slab_N + ptx
+                            if narrow_flag == 1:
+                                c8 = T.cast(
+                                    SFB8[code_base + q * k_blocks + ko, ptx], T.uint32
+                                )
+                                SFB_shared[s, j, 0] = (
+                                    (c8 & T.uint32(3))
+                                    | ((c8 >> 2) & T.uint32(3)) << 8
+                                    | ((c8 >> 4) & T.uint32(3)) << 16
+                                    | ((c8 >> 6) & T.uint32(3)) << 24
+                                ) + base_words[q]
+                            else:
+                                c16 = T.cast(
+                                    SFB[
+                                        code_base
+                                        + (q * 2 * k_blocks + ko * 2)
+                                        + (ptx // (slab_N // 2)),
+                                        ptx % (slab_N // 2),
+                                    ],
+                                    T.uint32,
+                                )
+                                SFB_shared[s, j, 0] = (
+                                    (c16 & T.uint32(0xF))
+                                    | ((c16 >> 4) & T.uint32(0xF)) << 8
+                                    | ((c16 >> 8) & T.uint32(0xF)) << 16
+                                    | ((c16 >> 12) & T.uint32(0xF)) << 24
+                                ) + base_words[q]
+                        T.ptx_commit_group()
+                        T.ptx_wait_group(0)
+                        T.barrier_arrive(full[s])
+                else:
+                    T.set_max_nreg(cons_regs, 1)
+                    C_local = T.alloc_fragment((block_M, block_N), T.float32)
+                    T.clear(C_local)
+                    for ko in T.serial(k_blocks):
+                        s = ko % stages
+                        fp = (ko // stages) & 1
+                        T.barrier_wait(full[s], fp)
+                        T.mma_gemm_blockscaled(
+                            A_shared[s, :, :],
+                            B_shared[s, :, :],
+                            C_local,
+                            SFA_shared[s, :, :],
+                            SFB_shared[s, :, :],
+                            transpose_B=True,
+                            k_start=0,
+                            sf_a_granularity_k=SF_BLOCK,
+                            sf_b_granularity_k=SF_BLOCK,
+                        )
+                        T.barrier_arrive(empty[s])
+                    limit_arg = T.float32(
+                        swiglu_limit if swiglu_limit is not None else 0.0
+                    )
+                    for q in T.unroll(slabs):
+                        for ch in T.unroll(c_chunks):
+                            T.sync_threads(1, 256)
+                            for i, j in T.Parallel(block_M, block_N):
+                                if (
+                                    (i >= ch * c_rows)
+                                    & (i < (ch + 1) * c_rows)
+                                    & (rows_shared[i] >= 0)
+                                    & (j >= q * slab_N)
+                                    & (j < (q + 1) * slab_N)
+                                ):
+                                    C_shared[i - ch * c_rows, j - q * slab_N] = T.cast(
+                                        C_local[i, j], T.bfloat16
+                                    )
+                            T.sync_threads(1, 256)
+                            T.call_extern(
+                                "handle",
+                                f"__tl_fused_swiglu_epilogue<{c_rows}, 4, {has_limit}>",
+                                T.address_of(C_shared[0, 0]),
+                                T.address_of(rows_shared[ch * c_rows]),
+                                T.address_of(Weights[0]),
+                                T.address_of(C[0, 0]),
+                                T.address_of(C_sf[0, 0]),
+                                t * c_chunks + ch,
+                                bx * slabs + q,
+                                inter,
+                                hsf_width,
+                                limit_arg,
+                            )
+
+    return ws_gate_up_96
+
+
+@tilelang.jit(
+    pass_configs={
+        tilelang.PassConfigKey.TL_DISABLE_WARP_SPECIALIZED: True,
+        tilelang.PassConfigKey.TL_DISABLE_THREAD_STORAGE_SYNC: True,
+        tilelang.PassConfigKey.TL_DISABLE_SAFE_MEMORY_ACCESS: True,
+    },
+)
 def moe_w2_l2_ticket_band(
     N: int,
     K: int,
     topk: int = 6,
     n_bands: int = 4,
     num_sms: int = 48,
+    block_M: int = TALL_BLOCK_M,
 ):
-    """Persistent 512-thread 128x256 packed-FP4 SMEM W2 GEMM fused with
-    L2-resident FP32 ticket-ordered combine, shared-expert add, and branchless
-    DirectMesh band scatter (0-ULP bit-exact with ascending-expert-id combine)."""
-    block_M, block_N, block_K, slab_N, stages, threads = 128, 256, 128, 128, 2, 512
+    """Persistent 512-thread packed-FP4 SMEM W2 GEMM fused with L2-resident
+    FP32 ticket-ordered combine, shared-expert add, and branchless DirectMesh
+    band scatter (0-ULP bit-exact with ascending-expert-id combine)."""
+    block_N, block_K, slab_N, stages, threads = 256, 128, 128, 2, 512
+    c_rows = 48 if block_M % 48 == 0 else 32
+    assert block_M % c_rows == 0 and block_M <= 128
+    c_chunks = block_M // c_rows
     slabs = block_N // slab_N  # 2
     tail = K % block_K
     k_full = K // block_K
@@ -2317,7 +2549,7 @@ def moe_w2_l2_ticket_band(
             )
             SFA_all = T.alloc_shared((k_blocks, block_M, 1), T.uint32)
             SFB_shared = T.alloc_shared((stages, block_N, 1), T.uint32)
-            C_chunk = T.alloc_shared((32, c_stride), T.bfloat16)
+            C_chunk = T.alloc_shared((c_rows, c_stride), T.bfloat16)
             sm_tok = T.alloc_shared((block_M,), T.int32)
             sm_slot = T.alloc_shared((block_M,), T.uint8)
             tile_s = T.alloc_shared((1,), T.int32)
@@ -2437,17 +2669,21 @@ def moe_w2_l2_ticket_band(
                                     elif tail > 0:
                                         r = tx // 4
                                         col = (tx % 4) * 16
-                                        T.ptx_cp_async(
-                                            T.access_ptr(
-                                                A_shared[nxt_s, r, col], "w", 16
-                                            ),
-                                            T.access_ptr(
-                                                A[t * block_M + r, nxt * block_K + col],
-                                                "r",
+                                        if r < block_M:
+                                            T.ptx_cp_async(
+                                                T.access_ptr(
+                                                    A_shared[nxt_s, r, col], "w", 16
+                                                ),
+                                                T.access_ptr(
+                                                    A[
+                                                        t * block_M + r,
+                                                        nxt * block_K + col,
+                                                    ],
+                                                    "r",
+                                                    16,
+                                                ),
                                                 16,
-                                            ),
-                                            16,
-                                        )
+                                            )
                                         j = tx // 2
                                         bcol = (tx % 2) * 16
                                         T.ptx_cp_async(
@@ -2531,17 +2767,17 @@ def moe_w2_l2_ticket_band(
                                         sf_b_granularity_k=SF_BLOCK,
                                     )
 
-                            for ch in T.unroll(4):
+                            for ch in T.unroll(c_chunks):
                                 T.sync_threads()
                                 for i, j in T.Parallel(block_M, block_N):
-                                    if (i >= ch * 32) & (i < (ch + 1) * 32):
-                                        C_chunk[i - ch * 32, j] = T.cast(
+                                    if (i >= ch * c_rows) & (i < (ch + 1) * c_rows):
+                                        C_chunk[i - ch * c_rows, j] = T.cast(
                                             C_local[i, j], T.bfloat16
                                         )
                                 T.sync_threads()
                                 T.call_extern(
                                     "handle",
-                                    f"tl_w2_l2_ticket_combine_direct<32, {c_stride}, 16, {topk}>",
+                                    f"tl_w2_l2_ticket_combine_direct<{c_rows}, {c_stride}, 16, {topk}>",
                                     T.address_of(C_chunk[0, 0]),
                                     T.address_of(sm_tok[0]),
                                     T.address_of(sm_slot[0]),
@@ -2550,7 +2786,7 @@ def moe_w2_l2_ticket_band(
                                     T.address_of(Shared[0, 0]),
                                     T.address_of(SendBuf[0, 0, 0]),
                                     T.address_of(RecvSelf[0, 0]),
-                                    ch * 32,
+                                    ch * c_rows,
                                     sb,
                                     bx * block_N,
                                     N,
@@ -3454,6 +3690,25 @@ class MoeExpertsV41Plan:
             for name in ("gate_up", "down"):
                 fn, args, opts = kernels[f"prefill_{name}"]
                 assert args[-1] == self.prefill_block_M
+                if (
+                    name == "gate_up"
+                    and TALL_BLOCK_M == 96
+                    and (2 * inter) % 384 == 0
+                    and hidden % FP4_TMA_K == 0
+                    and fuse_swiglu
+                ):
+                    kernels["tall_gate_up"] = prepare.call(
+                        moe_ws_gate_up_fused_96,
+                        2 * inter,
+                        hidden,
+                        topk=topk,
+                        block_M=TALL_BLOCK_M,
+                        block_N=384,
+                        num_stages=2,
+                        swizzle_panel=8,
+                        swiglu_limit=self.swiglu_limit,
+                    )
+                    continue
                 tall_opts = {**opts, "num_stages": 2, "threads": 256}
                 if name == "gate_up" and (2 * inter) % 384 == 0:
                     tall_opts["block_N"] = 384
@@ -3496,6 +3751,7 @@ class MoeExpertsV41Plan:
                         topk=topk,
                         n_bands=bands,
                         num_sms=num_sms,
+                        block_M=TALL_BLOCK_M,
                     )
             kernels["banded_combine"] = prepare.call(
                 moe_combine_v41,
