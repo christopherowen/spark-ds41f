@@ -3,9 +3,8 @@
 import contextlib
 import functools
 import typing
-from collections.abc import Callable, Iterable
+from collections.abc import Callable
 from inspect import signature
-from itertools import islice
 from typing import NamedTuple
 
 import regex as re
@@ -14,32 +13,19 @@ import torch.nn as nn
 
 import vllm.envs as envs
 from vllm.config import VllmConfig
-from vllm.config.kernel import MEGA_MOE_BACKENDS
 from vllm.distributed import (
     get_ep_group,
-    get_pp_group,
     get_tensor_model_parallel_rank,
     get_tensor_model_parallel_world_size,
 )
 from vllm.distributed.eplb.eplb_state import EplbLayerState
 from vllm.forward_context import get_forward_context, is_forward_context_available
 from vllm.logger import init_logger
-from vllm.model_executor.kernels.mhc.tilelang import (
-    hc_head_fused_kernel_tilelang,
-    mhc_fused_post_pre_tilelang,
-    mhc_post_tilelang,
-    mhc_pre_broadcast_tilelang,
-    mhc_pre_tilelang,
-)
 from vllm.model_executor.layers.activation import SiluAndMul, SiluAndMulWithClamp
-from vllm.model_executor.layers.fused_moe import (
-    FusedMoEFactory,
-    fused_moe_make_expert_params_mapping,
-)
+from vllm.model_executor.layers.fused_moe import FusedMoEFactory
 from vllm.model_executor.layers.fused_moe.prepare_megamoe import (
     prepare_megamoe_inputs,
 )
-from vllm.model_executor.utils import copy_weight_
 from vllm.model_executor.layers.fused_moe.router.base_router import (
     eplb_map_to_physical_and_record,
 )
@@ -47,47 +33,14 @@ from vllm.model_executor.layers.fused_moe.router.fused_topk_bias_router import (
     fused_topk_bias,
 )
 from vllm.model_executor.layers.fused_moe.router.gate_linear import GateLinear
-from vllm.model_executor.layers.layernorm import RMSNorm
 from vllm.model_executor.layers.linear import (
     MergedColumnParallelLinear,
     RowParallelLinear,
 )
-from vllm.model_executor.layers.logits_processor import LogitsProcessor
 from vllm.model_executor.layers.quantization import QuantizationConfig
-from vllm.model_executor.layers.vocab_parallel_embedding import (
-    ParallelLMHead,
-    VocabParallelEmbedding,
-)
-from vllm.model_executor.model_loader.weight_utils import default_weight_loader
-from vllm.model_executor.models.interfaces import (
-    EagleModelMixin,
-    MixtureOfExperts,
-    SupportsEagle3,
-    SupportsLoRA,
-    SupportsPP,
-)
-from vllm.model_executor.models.utils import (
-    AutoWeightsLoader,
-    PPMissingLayer,
-    WeightsMapper,
-    extract_layer_index,
-    is_pp_missing_parameter,
-    make_layers,
-    maybe_prefix,
-    spec_decode_needs_target_embed,
-)
-from vllm.model_executor.utils import set_weight_attrs
-# weight_transfer not needed in DeepseekV4MoE
-from vllm.models.common.ops.sequence_parallel import (
-    sp_all_gather,
-    sp_padding_mask,
-    sp_reduce_scatter,
-    sp_shard,
-)
-from vllm.platforms import current_platform
-from vllm.sequence import IntermediateTensors
+from vllm.model_executor.models.utils import extract_layer_index
+from vllm.model_executor.utils import copy_weight_, set_weight_attrs
 from vllm.utils.math_utils import cdiv
-from vllm.v1.attention.backends.registry import AttentionBackendEnum
 from vllm.v1.worker.ubatching import dbo_current_ubatch_id
 
 
@@ -369,24 +322,6 @@ class DeepseekV4MLP(nn.Module):
         x, _ = self.down_proj(x)
         return x
 
-
-def make_deepseek_v4_expert_params_mapping(
-    num_experts: int,
-) -> list[tuple[str, str, int, str]]:
-    return [
-        (
-            "experts.w13_" if shard_id in ("w1", "w3") else "experts.w2_",
-            f"experts.{expert_id}.{weight_name}.",
-            expert_id,
-            shard_id,
-        )
-        for expert_id in range(num_experts)
-        for shard_id, weight_name in [
-            ("w1", "w1"),
-            ("w2", "w2"),
-            ("w3", "w3"),
-        ]
-    ]
 
 class DeepseekV4MegaMoEExperts(nn.Module):
     _symm_buffer_cache: dict[tuple[int, int, int, int, int, int, int, int], object] = {}
@@ -1767,7 +1702,7 @@ class DeepseekV4MoE(nn.Module):
             and rows > 0
             and hidden_states.dtype == torch.bfloat16
             and fused_experts is not None
-            and getattr(fused_experts, "_slot_cache", None) is None
+            and not getattr(getattr(fused_experts, "_slot_cache", None), "nowait_decode", False)
             and not getattr(fused_experts, "_is_zero_shard", False)
             and getattr(fused_experts, "folds_shared_output", False)
             and getattr(self.experts, "routed_output_transform", None) is None

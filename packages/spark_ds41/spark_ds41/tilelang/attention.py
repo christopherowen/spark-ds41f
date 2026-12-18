@@ -13,7 +13,6 @@ metadata arena.
 """
 
 import functools
-import os
 from types import SimpleNamespace
 
 import torch

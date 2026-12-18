@@ -51,8 +51,6 @@ wait (RoPE its positions), which is safe only where the kernel launched just
 before them did not write it.
 """
 
-import contextlib
-
 import tilelang.language as T
 
 

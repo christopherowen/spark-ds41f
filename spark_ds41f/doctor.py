@@ -3,29 +3,15 @@
 from __future__ import annotations
 
 import argparse
-import ast
 import concurrent.futures
-import fcntl
-import functools
 import hashlib
 import json
-import os
-import random
 import re
 import shlex
-import shutil
-import signal
 import socket
 import subprocess
 import sys
-import sysconfig
-import tempfile
-import threading
-import time
-import urllib.request
-import uuid
 from pathlib import Path
-from typing import NamedTuple
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -335,9 +321,16 @@ def qualified_recipe_problems(cluster: dict, nodes: dict, upstreams: dict) -> li
 
     vllm_patches = _series_patch_names(upstreams, "vllm")
     sparknet_patches = _series_patch_names(upstreams, "sparknet")
+    sparknet_version = (upstreams.get("sources", {}).get("sparknet") or {}).get("version") or "0"
+    try:
+        sparknet_ver_tuple = tuple(int(p) for p in sparknet_version.split("."))
+    except ValueError:
+        sparknet_ver_tuple = (0,)
     has_l2pf = any(name.startswith("0781-") for name in vllm_patches)
     has_wo_bands = any(name.startswith("0806-") for name in vllm_patches)
-    has_roce_cutoff = any(name.startswith("0002-") for name in sparknet_patches)
+    has_roce_cutoff = sparknet_ver_tuple >= (0, 7, 0) or any(
+        name.startswith("0002-") for name in sparknet_patches
+    )
     l2pf_enabled = str(env.get("VLLM_DS41_L2_PREFETCH", "1")) != "0"
 
     if "l2_prefetch" in cluster:
@@ -2336,20 +2329,63 @@ def download_pinned_artifacts(cluster: dict, nodes: dict) -> list[str]:
         # 2. Optional GLP steering vector
         if cluster.get("glp"):
             glp = cluster["glp"]
+            glp_source = cluster_recipe.glp_file(cluster)
+            glp_path = host_path(cluster, glp_source) if glp_source else None
+
+            def glp_absent() -> bool:
+                if not glp_path:
+                    return False
+                probe = run_ssh(
+                    nodes,
+                    node,
+                    "python3",
+                    "-c",
+                    (
+                        "import errno, os, sys\n"
+                        "try:\n"
+                        "    os.stat(sys.argv[1])\n"
+                        "    sys.exit(0)\n"
+                        "except OSError as exc:\n"
+                        "    sys.exit(2 if exc.errno in (errno.ENOENT, errno.ENOTDIR) else 3)\n"
+                    ),
+                    glp_path,
+                )
+                return probe.returncode == 2
+
             g_probs = node_glp_problems(cluster, nodes, node)
-            has_glp_mismatch = any("has sha256" in p or "cannot read the GLP" in p for p in g_probs)
-            if g_probs and not has_glp_mismatch:
+            is_glp_missing = bool(g_probs) and all("GLP steering file is missing" in p for p in g_probs)
+            if not g_probs:
+                print(f"{node['name']}: GLP verified ({glp['file']}, sha256 {glp['sha256'][:12]}...)")
+            elif not is_glp_missing or not glp_absent():
+                # Non-missing failure, existing unreadable path, or SSH failure: fail closed to match launch preflight.
+                problems.extend(g_probs)
+            else:
                 err = _run_node_hf_download(
                     cluster, nodes, node,
                     ["hf", "download", glp["repo"], glp["file"], "--revision", glp["revision"]],
                     min_free_gib=1.0, label=f"GLP vector ({glp['file']})",
                 )
-                if err:
-                    problems.append(err)
                 g_probs = node_glp_problems(cluster, nodes, node)
-            problems.extend(g_probs)
-            if not g_probs:
-                print(f"{node['name']}: GLP verified ({glp['file']}, sha256 {glp['sha256'][:12]}...)")
+                still_missing = bool(g_probs) and all("GLP steering file is missing" in p for p in g_probs)
+                if not g_probs:
+                    if err:
+                        problems.append(Warn(err))
+                    else:
+                        print(f"{node['name']}: GLP verified ({glp['file']}, sha256 {glp['sha256'][:12]}...)")
+                elif still_missing and glp_absent():
+                    if err:
+                        problems.append(
+                            Warn(
+                                f"{err}; GLP steering is optional (the cluster still serves stock weights, "
+                                'or set "unset": ["glp"] in a site overlay)'
+                            )
+                        )
+                    else:
+                        problems.extend(Warn(p) for p in g_probs)
+                else:
+                    if err:
+                        problems.append(err)
+                    problems.extend(g_probs)
     return problems
 
 

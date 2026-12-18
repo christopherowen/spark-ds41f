@@ -34,3 +34,19 @@ def register() -> None:
             "DSparkDeepseekV4ForCausalLM",
             "spark_ds41.model.dspark:DSparkDeepseekV4ForCausalLM",
         )
+
+    from vllm.distributed.kv_transfer.kv_connector.factory import KVConnectorFactory
+    from vllm.v1.kv_offload.factory import OffloadingSpecFactory
+
+    if "SparkNVMeKVConnector" not in KVConnectorFactory._registry:
+        KVConnectorFactory.register_connector(
+            "SparkNVMeKVConnector",
+            "spark_ds41.kv_offload.connector",
+            "SparkNVMeKVConnector",
+        )
+    if "SparkNVMeOffloadingSpec" not in OffloadingSpecFactory._registry:
+        OffloadingSpecFactory.register_spec(
+            "SparkNVMeOffloadingSpec",
+            "spark_ds41.kv_offload.spec",
+            "SparkNVMeOffloadingSpec",
+        )

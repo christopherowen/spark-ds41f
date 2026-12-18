@@ -6,7 +6,6 @@ import numpy as np
 import torch
 
 from vllm.config.model import LogprobsMode
-from vllm.sampling_params import SamplingParams
 from vllm.v1.outputs import LogprobsTensors
 from vllm.v1.worker.gpu.input_batch import InputBatch
 from spark_ds41.sampling import (

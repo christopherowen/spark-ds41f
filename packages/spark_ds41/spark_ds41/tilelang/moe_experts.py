@@ -78,6 +78,7 @@ def _run_breakable_slot_cache(
     lookahead_hidden: torch.Tensor,
     pre_staged_topk: int = 0,
     pre_staged_la_rows: int = 0,
+    direct_roce=None,
 ) -> None:
     from spark_ds41.tilelang.linear import MXFP8Rows, provide_mxfp8
 
@@ -100,6 +101,7 @@ def _run_breakable_slot_cache(
                 lookahead_hidden=lookahead_hidden,
                 pre_staged_topk=bool(pre_staged_topk),
                 pre_staged_la_rows=int(pre_staged_la_rows),
+                **({"direct_roce": direct_roce} if direct_roce is not None else {}),
             )
     finally:
         if deferred_se is not None:
@@ -346,6 +348,12 @@ class TileLangExperts(mk.FusedMoEExpertsModular):
         if max_rows is None:
             max_rows = getattr(layer, "_router_max_rows", None)
         global_pool = slot_cfg.get("global_pool") if slot_cfg is not None else None
+        try:
+            from vllm.distributed import get_tensor_model_parallel_world_size
+
+            tp_world_size = int(get_tensor_model_parallel_world_size())
+        except Exception:
+            tp_world_size = None
         plan_kw = (
             {
                 "num_slots": int(
@@ -353,7 +361,6 @@ class TileLangExperts(mk.FusedMoEExpertsModular):
                     if global_pool is not None
                     else slot_cfg["num_slots"]
                 ),
-                "narrow_codes": False,
                 "slot_map": True,
             }
             if slot_cfg is not None
@@ -372,6 +379,7 @@ class TileLangExperts(mk.FusedMoEExpertsModular):
             if idx_dtype is not None
             else (torch.int32, torch.int64),
             max_rows=max_rows,
+            world_size=tp_world_size,
             **plan_kw,
         )
         if slot_cfg is not None:
@@ -438,8 +446,14 @@ class TileLangExperts(mk.FusedMoEExpertsModular):
                         self._slot_cache.w2_tails,
                     )
                     self._bases = (self._slot_cache.w13_base, self._slot_cache.w2_base)
-                    self._codes_2bit = (None, None)
-                    self._narrow = (None, None)
+                    self._codes_2bit = (
+                        self._slot_cache.w13_exc_ptr,
+                        self._slot_cache.w2_exc_ptr,
+                    )
+                    self._narrow = (
+                        self._slot_cache.w13_exc_data,
+                        self._slot_cache.w2_exc_data,
+                    )
                     self.quant_config._w1.scale = layer.w13_weight_scale
                     self.quant_config._w2.scale = layer.w2_weight_scale
 
@@ -535,8 +549,14 @@ class TileLangExperts(mk.FusedMoEExpertsModular):
             replace_parameter(layer, "w2_weight_scale", self._slot_cache.w2_codes)
             self._tails = (self._slot_cache.w13_tails, self._slot_cache.w2_tails)
             self._bases = (self._slot_cache.w13_base, self._slot_cache.w2_base)
-            self._codes_2bit = (None, None)
-            self._narrow = (None, None)
+            self._codes_2bit = (
+                self._slot_cache.w13_exc_ptr,
+                self._slot_cache.w2_exc_ptr,
+            )
+            self._narrow = (
+                self._slot_cache.w13_exc_data,
+                self._slot_cache.w2_exc_data,
+            )
             self.quant_config._w1.scale = layer.w13_weight_scale
             self.quant_config._w2.scale = layer.w2_weight_scale
             torch.cuda.empty_cache()
@@ -716,6 +736,12 @@ class TileLangExperts(mk.FusedMoEExpertsModular):
             assert self.fold_shared, "only a folded combine is deferred"
         slot_cache = getattr(self, "_slot_cache", None)
         if slot_cache is not None:
+            direct_handle = getattr(self, "_direct_roce_handle", None)
+            use_direct_roce = (
+                direct_handle is not None
+                and not self.defer_combine
+                and not getattr(slot_cache, "nowait_decode", False)
+            )
             if (
                 not self.defer_combine
                 and not getattr(slot_cache, "nowait_decode", False)
@@ -760,9 +786,26 @@ class TileLangExperts(mk.FusedMoEExpertsModular):
                     hidden_states,
                     pre_staged_topk,
                     pre_staged_la_rows,
+                    direct_handle if use_direct_roce else None,
                 )
+                if use_direct_roce:
+                    self._direct_roce_fired = True
                 combine = None
             else:
+                use_banded_slot = False
+                if self.defer_combine:
+                    from spark_ds41.model import sp_prefill
+
+                    bands_s = _kernels().default_moe_bands(int(output.shape[-1]))
+                    rows_s = int(topk_ids.shape[0])
+                    hidden_s = int(output.shape[-1])
+                    use_banded_slot = sp_prefill.can_project_exchange_banded_current(
+                        bands_s, hidden_s, output.dtype
+                    ) and bool(
+                        getattr(self._plan, "can_run_banded", lambda *_: False)(
+                            rows_s, bands_s
+                        )
+                    )
                 combine = slot_cache.run(
                     self._plan,
                     _provided_mxfp8(hidden_states),
@@ -773,7 +816,22 @@ class TileLangExperts(mk.FusedMoEExpertsModular):
                     shared,
                     next_lookahead=getattr(self, "_next_lookahead", None),
                     lookahead_hidden=hidden_states,
+                    allow_banded=use_banded_slot,
+                    **({"direct_roce": direct_handle} if use_direct_roce else {}),
                 )
+                if use_banded_slot and hasattr(combine, "_sp_banded_direct"):
+                    run_band_slot = combine
+
+                    def _banded_combine_slot(start, stop, rows_out):
+                        raise RuntimeError(
+                            "banded deferred combine must run through project_exchange_banded"
+                        )
+
+                    _banded_combine_slot._sp_banded_run = run_band_slot
+                    _banded_combine_slot._sp_banded_count = bands_s
+                    combine = _banded_combine_slot
+                if use_direct_roce:
+                    self._direct_roce_fired = True
         else:
             separate = bool(getattr(self, "separate_shared_reduce", False))
             use_banded = False
@@ -836,6 +894,22 @@ class TileLangExperts(mk.FusedMoEExpertsModular):
                         direct_roce=direct_handle,
                     )
                     self._direct_roce_fired = True
+                elif (
+                    not self.defer_combine
+                    and output.dtype == torch.bfloat16
+                    and getattr(
+                        self._plan, "can_run_l2_ticket_direct", lambda *_: False
+                    )(int(topk_ids.shape[0]))
+                ):
+                    combine = self._plan.run_l2_ticket_direct(
+                        _provided_mxfp8(hidden_states),
+                        topk_ids,
+                        topk_weights,
+                        weights,
+                        output,
+                        workspace,
+                        shared,
+                    )
                 else:
                     combine = self._plan.run(
                         _provided_mxfp8(hidden_states),

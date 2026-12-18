@@ -1,0 +1,57 @@
+From 5549c832f8d9151291507d5b568cd58d230491be Mon Sep 17 00:00:00 2001
+From: bogdan-petkovic <bpetkovi@amd.com>
+Date: Wed, 9 Dec 2026 11:25:18 +0000
+Subject: [PATCH] [Bugfix][MRV2] Set the current stream before the model runner
+ caches it
+
+Upstream PR: vllm-project/vllm#72893 (MERGED, 0af4466462)
+Upstream base: f07ca06331e194be6b7ef56504f38a0f258535ee + local 0001..0029
+Clean code apply on vllm/v1/worker/gpu/{model_runner,gpu_worker}.py (follow-up stream fix to #71717 UVA grammar bitmasks which is already in f07ca06331e1; omits .buildkite yaml hunks).
+---
+ vllm/v1/worker/gpu/model_runner.py | 2 +-
+ vllm/v1/worker/gpu_worker.py       | 9 ++++++++-
+ 2 files changed, 9 insertions(+), 2 deletions(-)
+
+diff --git a/vllm/v1/worker/gpu/model_runner.py b/vllm/v1/worker/gpu/model_runner.py
+index 98f32e1..5f79833 100644
+--- a/vllm/v1/worker/gpu/model_runner.py
++++ b/vllm/v1/worker/gpu/model_runner.py
+@@ -762,7 +762,7 @@ class GPUModelRunner(SparkModelRunnerMixin, LoRAModelRunnerMixin):
+ 
+     @functools.cached_property
+     def main_stream(self) -> torch.cuda.Stream:
+-        # Cache the default CUDA stream to avoid lookup overhead.
++        # Cache the current CUDA stream to avoid lookup overhead.
+         return torch.cuda.current_stream(self.device)
+ 
+     def get_encoder_timing_stats(self) -> dict[str, dict[str, float | int]]:
+diff --git a/vllm/v1/worker/gpu_worker.py b/vllm/v1/worker/gpu_worker.py
+index 61ab28e..2529832 100644
+--- a/vllm/v1/worker/gpu_worker.py
++++ b/vllm/v1/worker/gpu_worker.py
+@@ -104,7 +104,11 @@ from vllm.utils.mem_utils import (
+     format_gib,
+     memory_profiling,
+ )
+-from vllm.utils.torch_utils import set_random_seed, set_torch_threads_for_runtime
++from vllm.utils.torch_utils import (
++    current_stream,
++    set_random_seed,
++    set_torch_threads_for_runtime,
++)
+ from vllm.utils.vmm_driver import vmm_unavailable_reason
+ from vllm.v1.attention.backends.utils import record_kv_cache_layout
+ from vllm.v1.core.sched.output import GrammarOutput, SchedulerOutput
+@@ -524,6 +528,9 @@ class Worker(SparkWorkerMixin, WorkerBase):
+             )
+             self.device = torch.device(f"cuda:{visible_device_index}")
+             torch.accelerator.set_device_index(self.device)
++            # Move to the dedicated per-process stream before any work, so streams
++            # cached later (e.g. main_stream) are the one the model runs on.
++            current_stream()
+ 
+             current_platform.check_if_supports_dtype(self.model_config.dtype)
+ 
+-- 
+2.43.0
+

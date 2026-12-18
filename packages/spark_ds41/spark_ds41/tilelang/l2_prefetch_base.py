@@ -21,25 +21,12 @@ from vllm.logger import init_logger
 
 logger = init_logger(__name__)
 
-_MIN_BYTES = 64 * 1024
 _SLICE_BYTES = 4096
 _CHUNK_BYTES = 65536
 _BURST_CHUNKS = 2
 _PACE_DELAY_NS = 200
 _BLOCK = 32
 _MAX_TOKENS = 256
-# Caches and lookup tables are either written immediately before use or read
-# sparsely. Streaming them into L2 would evict projection weights without
-# shortening their own critical path.
-_GLOBAL_SKIP = (
-    "rotary_emb",
-    "cos_sin_cache",
-    "kv_cache",
-    "block_table",
-    "buffer",
-    "inv_freq",
-    "cache",
-)
 
 
 def _int_env(name: str, default: int) -> int:
@@ -166,55 +153,6 @@ def tensor_segment(
     if nbytes < max(int(min_bytes), 16) or ptr % 16 != 0:
         return None
     return name, ptr, nbytes
-
-
-def segments_of(
-    module: torch.nn.Module,
-    prefix: str = "",
-    skip: tuple[str, ...] = (),
-    min_bytes: int | None = None,
-    include_attrs: bool = True,
-) -> list[Segment]:
-    """CUDA tensor storage ranges owned by ``module``.
-
-    ``min_bytes`` permits latency-sensitive scalar and normalization weights
-    to accompany a larger projection in the same launch. The default retains
-    the 64 KiB floor used for projection-only plans. Buffers and plain tensor
-    attributes are included because quantization backends may store processed
-    weights outside ``Parameter`` objects.
-    """
-    out: list[Segment] = []
-    seen: set[int] = set()
-    floor = _MIN_BYTES if min_bytes is None else int(min_bytes)
-
-    def add(name: str, t: torch.Tensor) -> None:
-        segment = tensor_segment(name, t, floor)
-        if segment is None:
-            return
-        _, ptr, _ = segment
-        if ptr in seen:
-            return
-        if any(s in name for s in skip) or any(s in name for s in _GLOBAL_SKIP):
-            return
-        seen.add(ptr)
-        out.append(segment)
-
-    for name, p in module.named_parameters():
-        add(f"{prefix}{name}", p.data)
-    for module_name, child in module.named_modules():
-        owner = f"{module_name}." if module_name else ""
-        for name, buffer in child.named_buffers(recurse=False):
-            if name in child._non_persistent_buffers_set:
-                continue
-            add(f"{prefix}{owner}{name}", buffer)
-    if include_attrs:
-        for module_name, child in module.named_modules():
-            for attr, tensor in vars(child).items():
-                if attr.startswith("_") or not isinstance(tensor, torch.Tensor):
-                    continue
-                owner = f"{module_name}." if module_name else ""
-                add(f"{prefix}{owner}{attr}", tensor)
-    return out
 
 
 def take_budget(
@@ -386,13 +324,48 @@ except Exception:  # noqa: BLE001
     _is_cudagraph_capturing_enabled = None  # type: ignore[assignment]
 
 
+def _install_breakable_hooks() -> None:
+    """Keep L2 prefetch streams graph-safe across BreakableCUDAGraphCapture pieces.
+
+    Before each segment ends (``_end_segment``), any prefetch forked inside that
+    capturing segment is joined back onto the capture stream so CUDA never sees
+    ``cudaErrorStreamCaptureUnjoined``. Before each segment begins during capture
+    (``_begin_segment``, never called on replay), any eager prefetch launched in
+    the preceding break is drained onto the main stream so the new capture starts
+    with a clean side stream (avoiding ``cudaErrorStreamCaptureIsolation``).
+    """
+    if _BreakableCUDAGraphCapture is None:
+        return
+    if getattr(_BreakableCUDAGraphCapture, "_l2_prefetch_hooked", False):
+        return
+    orig_begin = _BreakableCUDAGraphCapture._begin_segment
+    orig_end = _BreakableCUDAGraphCapture._end_segment
+
+    def _begin_with_l2_prefetch(self) -> None:
+        join_all()
+        orig_begin(self)
+
+    def _end_with_l2_prefetch(self) -> None:
+        if self._capturing:
+            join_captured()
+        orig_end(self)
+
+    _BreakableCUDAGraphCapture._begin_segment = _begin_with_l2_prefetch
+    _BreakableCUDAGraphCapture._end_segment = _end_with_l2_prefetch
+    _BreakableCUDAGraphCapture._l2_prefetch_hooked = True
+
+
+_install_breakable_hooks()
+
+
 def _prefetch_allowed() -> bool:
-    """Use the prefetch stream only in runtime or regular FULL capture."""
+    """Use the prefetch stream in runtime, FULL capture, and piecewise capture."""
     if (
         _BreakableCUDAGraphCapture is not None
         and _BreakableCUDAGraphCapture.current() is not None
     ):
-        return False
+        _install_breakable_hooks()
+        return True
     if _is_cudagraph_capturing_enabled is not None:
         return (
             not _is_cudagraph_capturing_enabled()
@@ -403,7 +376,7 @@ def _prefetch_allowed() -> bool:
 
 class L2Prefetcher:
     """One side stream per device: issue() forks it off the current stream and
-    launches the prefetch; join() (model end) rejoins."""
+    launches the prefetch; join() (model end) and breakable piece ends rejoin."""
 
     _instances: dict[int, L2Prefetcher] = {}
 
@@ -411,6 +384,7 @@ class L2Prefetcher:
         self.device = device
         self.side = torch.cuda.Stream(device=device)
         self.pending = False
+        self._captured_pending = False
         self.persisting_l2_bytes = configure_persisting_l2(
             device, request=persisting_l2_request
         )
@@ -435,14 +409,33 @@ class L2Prefetcher:
         if launch is None or not _prefetch_allowed():
             return
         main = torch.cuda.current_stream(self.device)
+        capturing = torch.cuda.is_current_stream_capturing()
         self.side.wait_stream(main)
         launch(plan.segs, self.side.cuda_stream)
         self.pending = True
+        if capturing:
+            self._captured_pending = True
 
     def join(self) -> None:
         if not self.pending:
             return
+        if torch.cuda.is_current_stream_capturing():
+            if not self._captured_pending:
+                return
+            torch.cuda.current_stream(self.device).wait_stream(self.side)
+            self._captured_pending = False
+            self.pending = False
+            return
         torch.cuda.current_stream(self.device).wait_stream(self.side)
+        self._captured_pending = False
+        self.pending = False
+
+    def join_captured(self) -> None:
+        if not self._captured_pending:
+            return
+        if torch.cuda.is_current_stream_capturing():
+            torch.cuda.current_stream(self.device).wait_stream(self.side)
+        self._captured_pending = False
         self.pending = False
 
 
@@ -459,17 +452,25 @@ def join_all() -> None:
         inst.join()
 
 
+def join_captured() -> None:
+    """Rejoin every prefetch stream forked inside the current capture segment."""
+    if not ENABLED:
+        return
+    for inst in list(L2Prefetcher._instances.values()):
+        inst.join_captured()
+
+
 __all__ = [
     "ENABLED",
     "PERSIST_L2",
     "L2PrefetchPlan",
     "L2Prefetcher",
     "tensor_segment",
-    "segments_of",
     "take_budget",
     "make_plan",
     "issue",
     "join_all",
+    "join_captured",
     "persisting_l2_request",
     "configure_persisting_l2",
     "set_grid",

@@ -72,6 +72,7 @@ no dynamic allocation, so it can be captured in a CUDA graph.
 # annotations eagerly, and the symbolic shapes must resolve.
 import torch
 
+from spark_ds41.tilelang import pdl
 from vllm.config.speculative import CopyDraftsConfig
 from vllm.tilelang_utils import T, tilelang
 from spark_ds41.sampling.tilelang_inputs import (
@@ -175,6 +176,7 @@ def copy_index_kernel(idx_dtype: str):
         hash_table: T.Tensor((total_rows, HASH_TABLE_WIDTH), T.int32),
     ):
         with T.Kernel(num_reqs, CHUNKS, threads=_MATCH_THREADS) as (r, c):
+            pdl.chain()
             tx = T.get_thread_binding()
             slot = T.alloc_var(T.int64, init=T.cast(idx_mapping[r], T.int64))
             bucket = T.alloc_local((1,), T.int32)
@@ -343,6 +345,7 @@ def copy_match_kernel(min_match: int, lookahead: int, idx_dtype: str):
         sources: T.Tensor((num_reqs, CHUNKS), T.int64),
     ):
         with T.Kernel(num_reqs, CHUNKS, threads=_MATCH_THREADS) as (r, c):
+            pdl.chain()
             tx = T.get_thread_binding()
             key = T.alloc_shared((MAX_LEVEL,), T.int32)
             partial = T.alloc_shared((_MATCH_WARPS,), T.int64)
@@ -703,6 +706,7 @@ def copy_alloc_kernel(
         alloc: T.Tensor((num_reqs,), T.int32),
     ):
         with T.Kernel(num_reqs, threads=_SELECT_THREADS) as r:
+            pdl.chain()
             tx = T.get_thread_binding()
             slot = T.alloc_var(T.int64, init=T.cast(idx_mapping[r], T.int64))
             # Single int64 max reduction over chunks: longest exact match wins,
@@ -820,6 +824,7 @@ def copy_apply_kernel(lookahead: int, block: int, idx_dtype: str):
         planned: T.Tensor((num_reqs, lookahead), T.float32),
     ):
         with T.Kernel(num_reqs, threads=_SELECT_THREADS) as r:
+            pdl.chain()
             tx = T.get_thread_binding()
             slot = T.alloc_var(T.int64, init=T.cast(idx_mapping[r], T.int64))
             start = T.alloc_var(T.int32, init=chosen[r, 0])

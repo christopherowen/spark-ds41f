@@ -31,7 +31,7 @@ import tilelang.language as T
 import torch
 
 from vllm.distributed.device_communicators.pynccl import ring4_relay
-from spark_ds41.tilelang import prepare
+from spark_ds41.tilelang import pdl, prepare
 
 _VEC = 8  # BF16 per thread: one 16-byte access
 MAX_RANK_ORDER_WORLD = 8
@@ -64,6 +64,7 @@ def rank_order_sum_kernel(world: int, threads: int = 256):
     @T.macro
     def sum_rows(sources, out):
         with T.Kernel(T.ceildiv(m, threads), threads=threads) as bx:
+            pdl.chain()
             row = bx * threads + T.get_thread_binding()
             xs = T.alloc_local((_VEC,), T.bfloat16)
             total = T.alloc_local((_VEC,), T.float32)
@@ -205,6 +206,7 @@ def rank_order_strided_kernel(
     @T.macro
     def sum_elements(sources, output):
         with T.Kernel(T.ceildiv(count, 256), threads=256) as block:
+            pdl.chain()
             logical = T.cast(block, T.int64) * 256 + T.get_thread_binding()
             if logical < count:
                 remaining = T.alloc_var(T.int64, init=T.cast(logical, T.int64))
@@ -410,6 +412,7 @@ def rank_rows_kernel():
             bx,
         ):
             T.import_source(_RANK_ROWS_HEADER)
+            pdl.chain()
             p = bx * threads + T.get_thread_binding()
             if p < world * packs:
                 T.call_extern(
@@ -456,6 +459,7 @@ def rank_rows_bytes_kernel(unit: int = 1):
     ):
         with T.Kernel(T.ceildiv(output_units, 256), threads=256) as block:
             T.import_source(_TAIL_DIV)
+            pdl.chain()
             index = block * 256 + T.get_thread_binding()
             if index < output_units:
                 n = T.cast(index, T.uint32)

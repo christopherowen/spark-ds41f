@@ -45,7 +45,7 @@ import tilelang.language as T
 import torch
 
 from vllm.model_executor.models.qwen3_dspark import DSparkConfidenceHead
-from spark_ds41.tilelang import prepare
+from spark_ds41.tilelang import pdl, prepare
 
 # BF16 values in one sixteen-byte piece; one accumulator per value of a piece.
 _VEC = 8
@@ -78,6 +78,7 @@ def dspark_confidence_kernel(hidden: int, rank: int, threads: int = 128):
         out: T.Tensor((rows,), T.float32),
     ):
         with T.Kernel(rows, threads=threads) as m:
+            pdl.chain()
             tx = T.get_thread_binding()
             xs = T.alloc_local((chunks * _VEC,), T.bfloat16)
             ws = T.alloc_local((chunks * _VEC,), T.float32)
@@ -187,6 +188,7 @@ def dspark_confidence_calibrate_kernel(
         margins: T.Tensor((rows,), T.float32),
     ):
         with T.Kernel(rows, threads=threads) as m:
+            pdl.chain()
             tx = T.get_thread_binding()
             xs = T.alloc_local((chunks * _VEC,), T.bfloat16)
             ws = T.alloc_local((chunks * _VEC,), T.float32)

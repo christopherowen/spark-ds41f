@@ -1270,7 +1270,7 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
         mhc_l2_ctx = contextlib.nullcontext()
         mhc_local_rows = full_num_tokens if sp is None else sp.local_rows
         if (
-            mhc_local_rows >= 512
+            (mhc_local_rows >= 512 or full_num_tokens >= 4096)
             and hidden_states.is_cuda
             and not torch.cuda.is_current_stream_capturing()
         ):

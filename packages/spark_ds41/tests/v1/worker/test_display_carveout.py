@@ -64,6 +64,8 @@ def tables(monkeypatch):
     monkeypatch.setattr(display_carveout, "_REQUIRED", False)
     monkeypatch.setattr(display_carveout, "_carveouts", carveouts)
     monkeypatch.setattr(display_carveout, "_reserve_over_reserved", None)
+    monkeypatch.setattr(display_carveout, "_probed_usable_bytes", None)
+    monkeypatch.setattr(display_carveout, "_best_effort_carveout", False)
     monkeypatch.setattr(display_carveout, "_integrity", None)
     yield
     for carveout in list(carveouts):
@@ -387,13 +389,17 @@ def test_two_mib_granule_console_headroom_and_no_fd_leaks(tables, monkeypatch):
 @needs_cuda
 @needs_rm
 def test_cross_process_isolation_and_sigkill_reclamation(required):
-    # Child process initializes CUDA first via display_carveout.allocate (cold start)
-    # and holds 1024 MiB until killed.
-    child_code = """
+    # Size child hold to fit both BIOS 0ACUM018 (1,968 MiB) and 0ACUM028 (432 MiB).
+    cap = display_carveout._probe_carveout_capacity(0)
+    if cap < (256 << 20):
+        pytest.skip("host RM scanout reserve below 256 MiB")
+    child_mib = 1024 if cap >= (1280 << 20) else 256
+    peer_mib = 1024 if cap >= (1280 << 20) else 256
+    child_code = f"""
 import os, time, torch
 from spark_ds41.worker import display_carveout
 display_carveout._REQUIRED = True
-t = display_carveout.allocate((1024 << 20,), torch.uint8, 'cuda')
+t = display_carveout.allocate(({child_mib} << 20,), torch.uint8, 'cuda')
 assert t is not None
 t.fill_(0x5A)
 torch.cuda.synchronize()
@@ -410,8 +416,11 @@ time.sleep(60)
         ready = proc.stdout.readline().strip()
         assert ready == "READY", proc.stderr.read()
         # Over-allocation beyond remaining scanout reserve fails cleanly.
-        with pytest.raises(RuntimeError, match="display carve-out cannot hold"):
-            display_carveout.allocate((1200 << 20,), torch.uint8, "cuda")
+        if display_carveout._best_effort_carveout:
+            assert display_carveout.allocate((300 << 20,), torch.uint8, "cuda") is None
+        else:
+            with pytest.raises(RuntimeError, match="display carve-out cannot hold"):
+                display_carveout.allocate((1200 << 20,), torch.uint8, "cuda")
         # Concurrent non-overlapping allocation in parent succeeds intact.
         t_parent = display_carveout.allocate(
             (128 << 20,), torch.uint8, "cuda", cacheable=False
@@ -426,8 +435,9 @@ time.sleep(60)
         proc.kill()
         proc.wait()
 
-    # Reclaimed immediately after child SIGKILL: 1968 MiB fits cleanly.
-    t_full = display_carveout.allocate((1968 << 20,), torch.uint8, "cuda")
+    # Reclaimed immediately after child SIGKILL: full usable capacity fits cleanly.
+    reclaim_mib = 1968 if cap >= (1968 << 20) else (cap >> 20)
+    t_full = display_carveout.allocate((reclaim_mib << 20,), torch.uint8, "cuda")
     assert t_full is not None
     t_full[0] = 7
     t_full[-1] = 9
@@ -439,21 +449,20 @@ time.sleep(60)
 
 @needs_cuda
 @needs_rm
-def test_non_over_reserved_carveout_skips_completely(required, monkeypatch):
-    """When host firmware DISPLAY_FRM is below _MIN_OVER_RESERVED_BYTES (e.g.
-    512 MiB on BIOS 0ACUM028), the carve-out is left untouched and all weights
-    stay in ordinary CUDA memory."""
-    def _small_reserve(nbytes, *, device_index, cacheable=True):
-        if nbytes >= (512 << 20):
+def test_tiny_carveout_below_128mib_skips_completely(required, monkeypatch):
+    """When host firmware DISPLAY_FRM has < 128 MiB free, the carve-out is
+    left untouched and all weights stay in ordinary CUDA memory."""
+    def _tiny_reserve(nbytes, *, device_index, cacheable=True):
+        if nbytes >= (128 << 20):
             raise OSError(errno.ENOMEM, "NV_ESC_RM_ALLOC failed: status=0x51")
-        raise AssertionError(f"unexpected small carve-out alloc of {nbytes} bytes")
+        raise AssertionError(f"unexpected tiny carve-out alloc of {nbytes} bytes")
 
-    monkeypatch.setattr(display_carveout, "_Carveout", _small_reserve)
+    monkeypatch.setattr(display_carveout, "_Carveout", _tiny_reserve)
     model = _model("cuda")
     assert display_carveout._reserve_over_reserved is False
+    assert display_carveout.usable_capacity_bytes() == 0
     assert display_carveout.required() is False
     assert display_carveout._carveouts == []
-    # Optional allocations (e.g. W_q screen table) also skip the carve-out.
     assert (
         display_carveout.allocate(
             (105 << 20,), torch.uint8, "cuda", optional=True, cacheable=False
@@ -461,5 +470,46 @@ def test_non_over_reserved_carveout_skips_completely(required, monkeypatch):
         is None
     )
     assert display_carveout._carveouts == []
-    # Confirmation succeeds cleanly as a no-op.
     display_carveout.confirm_streamed_weights(model, torch.device("cuda"))
+
+
+@needs_cuda
+@needs_rm
+def test_best_effort_0acum028_probe_and_drafter_heads_tracking(required, monkeypatch):
+    """On BIOS 0ACUM028 (~496 MiB free), best-effort probe claims up to 432 MiB
+    (leaving 64 MiB console floor), falls back cleanly when oversized vocab tables
+    exceed 432 MiB, and tracks Track 2 drafter heads in carve-out."""
+    real_carveout = display_carveout._Carveout
+
+    def _cap_496m(nbytes, *, device_index, cacheable=True):
+        if nbytes > (496 << 20):
+            raise OSError(errno.ENOMEM, "NV_ESC_RM_ALLOC failed: status=0x51")
+        return real_carveout(nbytes, device_index=device_index, cacheable=cacheable)
+
+    monkeypatch.setattr(display_carveout, "_Carveout", _cap_496m)
+
+    # Oversized 600 MiB mandatory vocab table falls back cleanly to None (ordinary CUDA)
+    big = display_carveout.allocate((600 << 20,), torch.uint8, "cuda", optional=False)
+    assert big is None
+    assert display_carveout.usable_capacity_bytes() == (432 << 20)
+    assert display_carveout._best_effort_carveout is True
+
+    # Track 2 drafter heads (e.g. 160 MiB + 20 MiB + 16 MiB = 196 MiB) fit cleanly!
+    w_lm_q = display_carveout.allocate(
+        (160 << 20,), torch.uint8, "cuda", optional=True, cacheable=True
+    )
+    w_lm_sf = display_carveout.allocate(
+        (20 << 20,), torch.uint8, "cuda", optional=True, cacheable=True
+    )
+    w_mw_q = display_carveout.allocate(
+        (16 << 20,), torch.uint8, "cuda", optional=True, cacheable=True
+    )
+    assert w_lm_q is not None and w_lm_sf is not None and w_mw_q is not None
+    assert display_carveout.total_bytes() == (196 << 20)
+
+    # confirm_streamed_weights tracks drafter accelerated heads cleanly (not orphaned!)
+    root = torch.nn.Module()
+    root.markov_w2 = torch.nn.Module()
+    root.markov_w2._drafter_mxfp4_lm_weights = (w_lm_q, w_lm_sf.view(torch.uint32), 1024, 5120)
+    root.markov_w2._drafter_mxfp8_mw_weights = (w_mw_q, torch.empty(1, device="cuda"), 16)
+    display_carveout.confirm_streamed_weights(root, torch.device("cuda"))

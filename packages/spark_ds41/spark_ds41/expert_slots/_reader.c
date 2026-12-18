@@ -37,14 +37,22 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <time.h>
+#include <dlfcn.h>
 #include <unistd.h>
 
 #define READER_CAPSULE "vllm.expert_slots.reader"
-#define ABI_VERSION 3
+#define ABI_VERSION 4
 #define RING_DEPTH 1024u
 #define PACK_HEADER_BYTES 4096u
 #define MAX_POOL_FILES 128u
 #define MAX_BG_QUEUE 512u
+/* Cap active demand bytes strictly below blk-mq nr_requests * max_hw_sectors_kb
+ * (~128 MiB on Gen5 NVMe with nr_requests=1023, max_hw_sectors_kb=128 KiB) so
+ * io_uring_submit() never blocks in blk_mq_get_tag() and role-major W13-before-W2
+ * ordering is preserved without elevator interleaving. */
+#define DEMAND_INFLIGHT_CAP_BYTES (96ull * 1024ull * 1024ull)
+#define DEMAND_REFILL_LOW_BYTES (64ull * 1024ull * 1024ull)
+#define DEMAND_FAST_SUBMIT_BYTES (108ull * 1024ull * 1024ull)
 #define POOL_CHUNK_TARGET (384ull * 1024ull * 1024ull)
 #define DEFAULT_PIECE_BYTES (1ull * 1024ull * 1024ull)
 #define DEFAULT_KNEE_BYTES (24ull * 1024ull * 1024ull)
@@ -171,6 +179,19 @@ typedef struct {
     unsigned promoted_active_cnt;
     bg_req_t bg_queue[MAX_BG_QUEUE];
     unsigned bg_queue_active;
+    struct {
+        uint32_t file_idx;
+        uint32_t expert;
+        uint32_t dyn_slot;
+        size_t start_off;
+        bool need_meta;
+    } *demand_w13_q, *demand_w2_q;
+    unsigned demand_w13_head;
+    unsigned demand_w13_tail;
+    unsigned demand_w13_cap;
+    unsigned demand_w2_head;
+    unsigned demand_w2_tail;
+    unsigned demand_w2_cap;
 
     uint64_t total_bytes_read;
     uint64_t w13_bytes_read;
@@ -481,27 +502,70 @@ static int consume_cqe(
     return 0;
 }
 
+static inline unsigned demand_w13_queued(const expert_slot_reader_t *r) {
+    return r->demand_w13_tail - r->demand_w13_head;
+}
+
+static inline unsigned demand_w2_queued(const expert_slot_reader_t *r) {
+    return r->demand_w2_tail - r->demand_w2_head;
+}
+
+static inline bool demand_w13_head_ready(const expert_slot_reader_t *r) {
+    return r->demand_w13_head < r->demand_w13_tail &&
+           (!r->demand_w13_q[r->demand_w13_head].need_meta || r->w13_meta_free_top > 0u);
+}
+
+static inline bool demand_w2_head_ready(const expert_slot_reader_t *r) {
+    return r->demand_w2_head < r->demand_w2_tail &&
+           (!r->demand_w2_q[r->demand_w2_head].need_meta || r->w2_meta_free_top > 0u);
+}
+
+static inline unsigned calc_range_sqes(
+    size_t total_bytes,
+    size_t start_off,
+    size_t step_sz,
+    bool need_meta
+) {
+    unsigned n = need_meta ? 1u : 0u;
+    if (start_off < total_bytes) {
+        size_t rem = total_bytes - start_off;
+        n += (unsigned)((rem + step_sz - 1u) / step_sz);
+    }
+    return n;
+}
+
 static int reap_one_cqe(expert_slot_reader_t *r, char *err_buf, size_t err_cap) {
     struct io_uring_cqe *cqe = NULL;
-    int ret = -EAGAIN;
-    for (unsigned spin = 0; spin < 4096u; spin++) {
-        ret = io_uring_peek_cqe(&r->ring, &cqe);
-        if (ret == 0 && cqe != NULL) {
-            break;
-        }
-        cpu_relax_spin();
-    }
-    if (ret != 0 || cqe == NULL) {
+    int ret = io_uring_wait_cqe(&r->ring, &cqe);
+    while (ret == -EINTR) {
         ret = io_uring_wait_cqe(&r->ring, &cqe);
-        while (ret == -EINTR) {
-            ret = io_uring_wait_cqe(&r->ring, &cqe);
-        }
     }
     if (ret < 0) {
         snprintf(err_buf, err_cap, "io_uring_wait_cqe failed: %s", strerror(-ret));
         return -1;
     }
     return consume_cqe(r, cqe, err_buf, err_cap);
+}
+
+static int reap_cqe_batch(
+    expert_slot_reader_t *r,
+    unsigned max_extra,
+    char *err_buf,
+    size_t err_cap
+) {
+    if (reap_one_cqe(r, err_buf, err_cap) < 0) {
+        return -1;
+    }
+    for (unsigned i = 0; i < max_extra && io_uring_cq_ready(&r->ring) > 0u; i++) {
+        struct io_uring_cqe *cqe = NULL;
+        if (io_uring_peek_cqe(&r->ring, &cqe) != 0 || cqe == NULL) {
+            break;
+        }
+        if (consume_cqe(r, cqe, err_buf, err_cap) < 0) {
+            return -1;
+        }
+    }
+    return 0;
 }
 
 static void prep_slot_sqe(
@@ -605,10 +669,10 @@ static int pump_bg_queue(
     if (!r->is_pool || r->bg_queue_active == 0) {
         return 0;
     }
-    if (!force_for_wait && r->pending_w13 > 0) {
+    if (!force_for_wait && (r->pending_w13 > 0 || demand_w13_queued(r) > 0)) {
         return 0;
     }
-    bool behind_w2 = (!force_for_wait && r->pending_w2 > 0);
+    bool behind_w2 = (!force_for_wait && (r->pending_w2 > 0 || demand_w2_queued(r) > 0));
     if (behind_w2 && r->inflight_bytes >= r->knee_bytes) {
         return 0;
     }
@@ -789,6 +853,10 @@ static void reader_close(expert_slot_reader_t *r) {
         return;
     }
     r->bg_queue_active = 0;
+    r->demand_w13_head = 0;
+    r->demand_w13_tail = 0;
+    r->demand_w2_head = 0;
+    r->demand_w2_tail = 0;
     if (r->ring_ready) {
         char err_buf[256];
         while (r->pending_w13 > 0 || r->pending_w2 > 0 || r->pending_bg > 0) {
@@ -843,6 +911,12 @@ static void reader_close(expert_slot_reader_t *r) {
     r->evict_lc_scratch = NULL;
     free(r->evict_prot_scratch);
     r->evict_prot_scratch = NULL;
+    free(r->demand_w13_q);
+    r->demand_w13_q = NULL;
+    r->demand_w13_cap = 0;
+    free(r->demand_w2_q);
+    r->demand_w2_q = NULL;
+    r->demand_w2_cap = 0;
     free(r->iovecs);
     r->iovecs = NULL;
 }
@@ -1002,7 +1076,7 @@ static PyObject *py_open_reader(PyObject *self, PyObject *args) {
     r->header_bytes = 0;
     if (fstat(r->fd, &st) == 0) {
         size_t body_bytes = (size_t)r->num_experts * r->expert_stride;
-        if ((size_t)st.st_size == (size_t)PACK_HEADER_BYTES + body_bytes) {
+        if ((size_t)st.st_size >= (size_t)PACK_HEADER_BYTES + body_bytes) {
             r->header_bytes = (size_t)PACK_HEADER_BYTES;
         }
     }
@@ -1274,6 +1348,14 @@ static PyObject *py_submit_reads(PyObject *self, PyObject *args) {
     Py_RETURN_NONE;
 }
 
+static int pump_demand_queues(
+    expert_slot_reader_t *r,
+    bool allow_w2,
+    bool w2_full,
+    char *err_buf,
+    size_t err_cap
+);
+
 static PyObject *py_wait_role(PyObject *self, PyObject *args) {
     (void)self;
     PyObject *capsule = NULL;
@@ -1293,10 +1375,25 @@ static PyObject *py_wait_role(PyObject *self, PyObject *args) {
     Py_BEGIN_ALLOW_THREADS
     uint64_t t0 = monotonic_ns();
     if (role == ROLE_W13) {
-        if (r->pending_w13 > 0) {
+        if (r->pending_w13 > 0 || demand_w13_queued(r) > 0) {
             bool bg_busy = (r->pending_bg > 0);
-            while (r->pending_w13 > 0) {
-                if (reap_one_cqe(r, err_buf, sizeof(err_buf)) < 0) {
+            while (r->pending_w13 > 0 || demand_w13_queued(r) > 0) {
+                bool want_w13 =
+                    (demand_w13_head_ready(r) &&
+                     (r->inflight_bytes <= DEMAND_REFILL_LOW_BYTES || r->pending_w13 == 0u));
+                bool want_w2_lead =
+                    (demand_w13_queued(r) == 0 && demand_w2_head_ready(r) &&
+                     r->pending_w13 <= 24u && r->inflight_bytes <= DEMAND_REFILL_LOW_BYTES);
+                if (want_w13 || want_w2_lead) {
+                    if (pump_demand_queues(r, true, false, err_buf, sizeof(err_buf)) < 0) {
+                        err = -1;
+                        break;
+                    }
+                }
+                if (r->pending_w13 == 0 && demand_w13_queued(r) == 0) {
+                    break;
+                }
+                if (reap_cqe_batch(r, 32u, err_buf, sizeof(err_buf)) < 0) {
                     err = -1;
                     break;
                 }
@@ -1311,28 +1408,68 @@ static PyObject *py_wait_role(PyObject *self, PyObject *args) {
                 r->w13_waits_bg_idle++;
             }
         }
-        if (err == 0 && r->pending_w13 == 0) {
-            if (pump_bg_queue(r, true, false, err_buf, sizeof(err_buf)) < 0) {
+        if (err == 0 && r->pending_w13 == 0 && demand_w13_queued(r) == 0) {
+            if (demand_w2_queued(r) > 0) {
+                if (pump_demand_queues(r, true, true, err_buf, sizeof(err_buf)) < 0) {
+                    err = -1;
+                }
+            }
+            if (err == 0 && pump_bg_queue(r, true, false, err_buf, sizeof(err_buf)) < 0) {
                 err = -1;
             }
         }
     } else if (role == ROLE_W2) {
-        while (r->pending_w2 > 0) {
-            if (reap_one_cqe(r, err_buf, sizeof(err_buf)) < 0) {
+        while (r->pending_w2 > 0 || demand_w2_queued(r) > 0) {
+            bool want_w13 =
+                (demand_w13_head_ready(r) &&
+                 (r->inflight_bytes <= DEMAND_REFILL_LOW_BYTES || r->pending_w13 == 0u));
+            bool want_w2 =
+                (demand_w13_queued(r) == 0 && demand_w2_head_ready(r) &&
+                 (r->inflight_bytes <= DEMAND_REFILL_LOW_BYTES || r->pending_w2 == 0u));
+            if (want_w13 || want_w2) {
+                if (pump_demand_queues(r, true, true, err_buf, sizeof(err_buf)) < 0) {
+                    err = -1;
+                    break;
+                }
+            }
+            if (r->pending_w2 == 0 && demand_w2_queued(r) == 0) {
+                break;
+            }
+            if (reap_cqe_batch(r, 32u, err_buf, sizeof(err_buf)) < 0) {
                 err = -1;
                 break;
             }
         }
         r->w2_wait_ns += monotonic_ns() - t0;
-        if (err == 0 && r->pending_w13 == 0 && r->pending_w2 == 0) {
+        if (err == 0 && r->pending_w13 == 0 && r->pending_w2 == 0 &&
+            demand_w13_queued(r) == 0 && demand_w2_queued(r) == 0) {
             finalize_promoted_slots(r);
             if (pump_bg_queue(r, true, false, err_buf, sizeof(err_buf)) < 0) {
                 err = -1;
             }
         }
     } else {
-        while (r->pending_w13 > 0 || r->pending_w2 > 0) {
-            if (reap_one_cqe(r, err_buf, sizeof(err_buf)) < 0) {
+        while (r->pending_w13 > 0 || r->pending_w2 > 0 ||
+               demand_w13_queued(r) > 0 || demand_w2_queued(r) > 0) {
+            bool want_w13 =
+                (demand_w13_head_ready(r) &&
+                 (r->inflight_bytes <= DEMAND_REFILL_LOW_BYTES || r->pending_w13 == 0u));
+            bool w2_full = (r->pending_w13 == 0);
+            bool want_w2 =
+                (demand_w13_queued(r) == 0 && demand_w2_head_ready(r) &&
+                 (w2_full ? (r->inflight_bytes <= DEMAND_REFILL_LOW_BYTES || r->pending_w2 == 0u)
+                          : (r->pending_w13 <= 24u && r->inflight_bytes <= DEMAND_REFILL_LOW_BYTES)));
+            if (want_w13 || want_w2) {
+                if (pump_demand_queues(r, true, w2_full, err_buf, sizeof(err_buf)) < 0) {
+                    err = -1;
+                    break;
+                }
+            }
+            if (r->pending_w13 == 0 && r->pending_w2 == 0 &&
+                demand_w13_queued(r) == 0 && demand_w2_queued(r) == 0) {
+                break;
+            }
+            if (reap_cqe_batch(r, 32u, err_buf, sizeof(err_buf)) < 0) {
                 err = -1;
                 break;
             }
@@ -1664,7 +1801,7 @@ static PyObject *py_register_pool_file(PyObject *self, PyObject *args) {
     r->pool_header_bytes[fidx] = 0;
     if (fstat(fd, &st) == 0) {
         size_t body_bytes = (size_t)num_experts * r->expert_stride;
-        if ((size_t)st.st_size == (size_t)PACK_HEADER_BYTES + body_bytes) {
+        if ((size_t)st.st_size >= (size_t)PACK_HEADER_BYTES + body_bytes) {
             r->pool_header_bytes[fidx] = (size_t)PACK_HEADER_BYTES;
         }
     }
@@ -1749,14 +1886,16 @@ static int submit_pool_w13_range(
         size_t chunk = r->w13_tiles_slot_bytes - off;
         if (chunk > step_sz) chunk = step_sz;
         while (r->pending_w13 + r->pending_w2 + r->pending_bg + 1u >= RING_DEPTH) {
-            int sret_bp = io_uring_submit(&r->ring);
-            if (sret_bp < 0) {
-                snprintf(err_buf, err_cap, "io_uring_submit failed: %s", strerror(-sret_bp));
-                return -1;
+            if (*sqes_added > 0u) {
+                int sret_bp = io_uring_submit(&r->ring);
+                if (sret_bp < 0) {
+                    snprintf(err_buf, err_cap, "io_uring_submit failed: %s", strerror(-sret_bp));
+                    return -1;
+                }
+                r->submissions++;
+                *sqes_added = 0;
             }
-            r->submissions++;
-            *sqes_added = 0;
-            if (reap_one_cqe(r, err_buf, err_cap) < 0) {
+            if (reap_cqe_batch(r, 32u, err_buf, err_cap) < 0) {
                 return -1;
             }
         }
@@ -1789,14 +1928,16 @@ static int submit_pool_w13_range(
     if (need_meta) {
         while (r->pending_w13 + r->pending_w2 + r->pending_bg + 1u >= RING_DEPTH ||
                r->w13_meta_free_top == 0u) {
-            int sret_bp = io_uring_submit(&r->ring);
-            if (sret_bp < 0) {
-                snprintf(err_buf, err_cap, "io_uring_submit failed: %s", strerror(-sret_bp));
-                return -1;
+            if (*sqes_added > 0u) {
+                int sret_bp = io_uring_submit(&r->ring);
+                if (sret_bp < 0) {
+                    snprintf(err_buf, err_cap, "io_uring_submit failed: %s", strerror(-sret_bp));
+                    return -1;
+                }
+                r->submissions++;
+                *sqes_added = 0;
             }
-            r->submissions++;
-            *sqes_added = 0;
-            if (reap_one_cqe(r, err_buf, err_cap) < 0) {
+            if (reap_cqe_batch(r, 32u, err_buf, err_cap) < 0) {
                 return -1;
             }
         }
@@ -1849,14 +1990,16 @@ static int submit_pool_w2_range(
         size_t chunk = r->w2_tiles_slot_bytes - off;
         if (chunk > step_sz) chunk = step_sz;
         while (r->pending_w13 + r->pending_w2 + r->pending_bg + 1u >= RING_DEPTH) {
-            int sret_bp = io_uring_submit(&r->ring);
-            if (sret_bp < 0) {
-                snprintf(err_buf, err_cap, "io_uring_submit failed: %s", strerror(-sret_bp));
-                return -1;
+            if (*sqes_added > 0u) {
+                int sret_bp = io_uring_submit(&r->ring);
+                if (sret_bp < 0) {
+                    snprintf(err_buf, err_cap, "io_uring_submit failed: %s", strerror(-sret_bp));
+                    return -1;
+                }
+                r->submissions++;
+                *sqes_added = 0;
             }
-            r->submissions++;
-            *sqes_added = 0;
-            if (reap_one_cqe(r, err_buf, err_cap) < 0) {
+            if (reap_cqe_batch(r, 32u, err_buf, err_cap) < 0) {
                 return -1;
             }
         }
@@ -1889,14 +2032,16 @@ static int submit_pool_w2_range(
     if (need_meta) {
         while (r->pending_w13 + r->pending_w2 + r->pending_bg + 1u >= RING_DEPTH ||
                r->w2_meta_free_top == 0u) {
-            int sret_bp = io_uring_submit(&r->ring);
-            if (sret_bp < 0) {
-                snprintf(err_buf, err_cap, "io_uring_submit failed: %s", strerror(-sret_bp));
-                return -1;
+            if (*sqes_added > 0u) {
+                int sret_bp = io_uring_submit(&r->ring);
+                if (sret_bp < 0) {
+                    snprintf(err_buf, err_cap, "io_uring_submit failed: %s", strerror(-sret_bp));
+                    return -1;
+                }
+                r->submissions++;
+                *sqes_added = 0;
             }
-            r->submissions++;
-            *sqes_added = 0;
-            if (reap_one_cqe(r, err_buf, err_cap) < 0) {
+            if (reap_cqe_batch(r, 32u, err_buf, err_cap) < 0) {
                 return -1;
             }
         }
@@ -1925,6 +2070,218 @@ static int submit_pool_w2_range(
         );
         r->pending_w2++;
         (*sqes_added)++;
+    }
+    return 0;
+}
+
+static int push_demand_w13(
+    expert_slot_reader_t *r,
+    unsigned f,
+    unsigned e,
+    unsigned d,
+    size_t start_off,
+    bool need_meta,
+    char *err_buf,
+    size_t err_cap
+) {
+    if (r->demand_w13_head == r->demand_w13_tail) {
+        r->demand_w13_head = 0;
+        r->demand_w13_tail = 0;
+    }
+    if (r->demand_w13_tail == r->demand_w13_cap) {
+        if (r->demand_w13_head > 0) {
+            unsigned n = r->demand_w13_tail - r->demand_w13_head;
+            memmove(
+                r->demand_w13_q,
+                r->demand_w13_q + r->demand_w13_head,
+                (size_t)n * sizeof(*r->demand_w13_q)
+            );
+            r->demand_w13_head = 0;
+            r->demand_w13_tail = n;
+        } else {
+            unsigned new_cap = r->demand_w13_cap ? (r->demand_w13_cap * 2u) : 256u;
+            void *p = realloc(r->demand_w13_q, (size_t)new_cap * sizeof(*r->demand_w13_q));
+            if (p == NULL) {
+                snprintf(err_buf, err_cap, "out of memory growing demand_w13_q");
+                return -1;
+            }
+            r->demand_w13_q = p;
+            r->demand_w13_cap = new_cap;
+        }
+    }
+    r->demand_w13_q[r->demand_w13_tail].file_idx = f;
+    r->demand_w13_q[r->demand_w13_tail].expert = e;
+    r->demand_w13_q[r->demand_w13_tail].dyn_slot = d;
+    r->demand_w13_q[r->demand_w13_tail].start_off = start_off;
+    r->demand_w13_q[r->demand_w13_tail].need_meta = need_meta;
+    r->demand_w13_tail++;
+    return 0;
+}
+
+static int push_demand_w2(
+    expert_slot_reader_t *r,
+    unsigned f,
+    unsigned e,
+    unsigned d,
+    size_t start_off,
+    bool need_meta,
+    char *err_buf,
+    size_t err_cap
+) {
+    if (r->demand_w2_head == r->demand_w2_tail) {
+        r->demand_w2_head = 0;
+        r->demand_w2_tail = 0;
+    }
+    if (r->demand_w2_tail == r->demand_w2_cap) {
+        if (r->demand_w2_head > 0) {
+            unsigned n = r->demand_w2_tail - r->demand_w2_head;
+            memmove(
+                r->demand_w2_q,
+                r->demand_w2_q + r->demand_w2_head,
+                (size_t)n * sizeof(*r->demand_w2_q)
+            );
+            r->demand_w2_head = 0;
+            r->demand_w2_tail = n;
+        } else {
+            unsigned new_cap = r->demand_w2_cap ? (r->demand_w2_cap * 2u) : 256u;
+            void *p = realloc(r->demand_w2_q, (size_t)new_cap * sizeof(*r->demand_w2_q));
+            if (p == NULL) {
+                snprintf(err_buf, err_cap, "out of memory growing demand_w2_q");
+                return -1;
+            }
+            r->demand_w2_q = p;
+            r->demand_w2_cap = new_cap;
+        }
+    }
+    r->demand_w2_q[r->demand_w2_tail].file_idx = f;
+    r->demand_w2_q[r->demand_w2_tail].expert = e;
+    r->demand_w2_q[r->demand_w2_tail].dyn_slot = d;
+    r->demand_w2_q[r->demand_w2_tail].start_off = start_off;
+    r->demand_w2_q[r->demand_w2_tail].need_meta = need_meta;
+    r->demand_w2_tail++;
+    return 0;
+}
+
+static int pump_demand_queues(
+    expert_slot_reader_t *r,
+    bool allow_w2,
+    bool w2_full,
+    char *err_buf,
+    size_t err_cap
+) {
+    if (!r->is_pool) {
+        return 0;
+    }
+    size_t step_sz = r->piece_bytes > 0 ? r->piece_bytes : DEFAULT_PIECE_BYTES;
+    unsigned sqes_added = 0u;
+
+    while (r->demand_w13_head < r->demand_w13_tail) {
+        unsigned idx = r->demand_w13_head;
+        unsigned f = r->demand_w13_q[idx].file_idx;
+        unsigned e = r->demand_w13_q[idx].expert;
+        unsigned d = r->demand_w13_q[idx].dyn_slot;
+        size_t start_off = r->demand_w13_q[idx].start_off;
+        bool need_meta = r->demand_w13_q[idx].need_meta;
+        unsigned need_sqes = calc_range_sqes(r->w13_tiles_slot_bytes, start_off, step_sz, need_meta);
+        if (r->inflight_bytes >= DEMAND_INFLIGHT_CAP_BYTES &&
+            (r->pending_w13 + r->pending_w2) > 0u) {
+            break;
+        }
+        if (need_meta && r->w13_meta_free_top == 0u) {
+            break;
+        }
+        if (need_sqes < RING_DEPTH) {
+            if (r->pending_w13 + r->pending_w2 + r->pending_bg + need_sqes >= RING_DEPTH) {
+                break;
+            }
+            if (io_uring_sq_space_left(&r->ring) < need_sqes) {
+                if (sqes_added > 0u) {
+                    int sret = io_uring_submit(&r->ring);
+                    if (sret < 0) {
+                        snprintf(err_buf, err_cap, "io_uring_submit failed: %s", strerror(-sret));
+                        return -1;
+                    }
+                    r->submissions++;
+                    sqes_added = 0u;
+                }
+                if (io_uring_sq_space_left(&r->ring) < need_sqes) {
+                    break;
+                }
+            }
+        }
+        r->demand_w13_head++;
+        if (submit_pool_w13_range(
+                r, f, e, d, start_off, need_meta, &sqes_added, err_buf, err_cap
+            ) < 0) {
+            return -1;
+        }
+    }
+    if (r->demand_w13_head == r->demand_w13_tail) {
+        r->demand_w13_head = 0;
+        r->demand_w13_tail = 0;
+    }
+
+    if (allow_w2 && r->demand_w13_head == r->demand_w13_tail) {
+        while (r->demand_w2_head < r->demand_w2_tail) {
+            unsigned idx = r->demand_w2_head;
+            unsigned f = r->demand_w2_q[idx].file_idx;
+            unsigned e = r->demand_w2_q[idx].expert;
+            unsigned d = r->demand_w2_q[idx].dyn_slot;
+            size_t start_off = r->demand_w2_q[idx].start_off;
+            bool need_meta = r->demand_w2_q[idx].need_meta;
+            unsigned need_sqes = calc_range_sqes(r->w2_tiles_slot_bytes, start_off, step_sz, need_meta);
+            if (!w2_full && r->pending_w13 > 0u) {
+                if (r->pending_w13 > 24u ||
+                    (r->inflight_bytes >= DEMAND_REFILL_LOW_BYTES && r->pending_w2 > 0u)) {
+                    break;
+                }
+            }
+            if (r->inflight_bytes >= DEMAND_INFLIGHT_CAP_BYTES &&
+                (r->pending_w13 + r->pending_w2) > 0u) {
+                break;
+            }
+            if (need_meta && r->w2_meta_free_top == 0u) {
+                break;
+            }
+            if (need_sqes < RING_DEPTH) {
+                if (r->pending_w13 + r->pending_w2 + r->pending_bg + need_sqes >= RING_DEPTH) {
+                    break;
+                }
+                if (io_uring_sq_space_left(&r->ring) < need_sqes) {
+                    if (sqes_added > 0u) {
+                        int sret = io_uring_submit(&r->ring);
+                        if (sret < 0) {
+                            snprintf(err_buf, err_cap, "io_uring_submit failed: %s", strerror(-sret));
+                            return -1;
+                        }
+                        r->submissions++;
+                        sqes_added = 0u;
+                    }
+                    if (io_uring_sq_space_left(&r->ring) < need_sqes) {
+                        break;
+                    }
+                }
+            }
+            r->demand_w2_head++;
+            if (submit_pool_w2_range(
+                    r, f, e, d, start_off, need_meta, &sqes_added, err_buf, err_cap
+                ) < 0) {
+                return -1;
+            }
+        }
+        if (r->demand_w2_head == r->demand_w2_tail) {
+            r->demand_w2_head = 0;
+            r->demand_w2_tail = 0;
+        }
+    }
+
+    if (sqes_added > 0u) {
+        int sret = io_uring_submit(&r->ring);
+        if (sret < 0) {
+            snprintf(err_buf, err_cap, "io_uring_submit failed: %s", strerror(-sret));
+            return -1;
+        }
+        r->submissions++;
     }
     return 0;
 }
@@ -2103,18 +2460,70 @@ static PyObject *py_submit_pool_reads(PyObject *self, PyObject *args) {
             }
         }
 
-        unsigned sqes_added = 0;
-        /* Phase 1: remaining W13 of promoted slots + full W13 of new misses. */
-        for (unsigned i = 0; i < prom_saved_cnt && err == 0; i++) {
+        size_t step_sz = r->piece_bytes > 0 ? r->piece_bytes : DEFAULT_PIECE_BYTES;
+        unsigned total_w13_sqes = 0u;
+        unsigned total_w2_sqes = 0u;
+        unsigned need_w13_meta = count;
+        unsigned need_w2_meta = count;
+        for (unsigned i = 0; i < prom_saved_cnt; i++) {
             const bg_req_t *pq = &prom_saved[i];
             if (pq->w13_off < r->w13_tiles_slot_bytes || !pq->w13_meta_sent) {
+                total_w13_sqes += calc_range_sqes(
+                    r->w13_tiles_slot_bytes, pq->w13_off, step_sz, !pq->w13_meta_sent
+                );
+                if (!pq->w13_meta_sent) need_w13_meta++;
+            }
+            if (pq->w2_off < r->w2_tiles_slot_bytes || !pq->w2_meta_sent) {
+                total_w2_sqes += calc_range_sqes(
+                    r->w2_tiles_slot_bytes, pq->w2_off, step_sz, !pq->w2_meta_sent
+                );
+                if (!pq->w2_meta_sent) need_w2_meta++;
+            }
+        }
+        if (count > 0u) {
+            total_w13_sqes += count * calc_range_sqes(r->w13_tiles_slot_bytes, 0u, step_sz, true);
+            total_w2_sqes += count * calc_range_sqes(r->w2_tiles_slot_bytes, 0u, step_sz, true);
+        }
+        unsigned total_sqes = total_w13_sqes + total_w2_sqes;
+        size_t est_bytes = (size_t)(count + prom_saved_cnt) * r->expert_stride;
+        bool fast_single_submit =
+            (demand_w13_queued(r) == 0u && demand_w2_queued(r) == 0u &&
+             r->inflight_bytes + est_bytes <= DEMAND_FAST_SUBMIT_BYTES &&
+             r->pending_w13 + r->pending_w2 + r->pending_bg + total_sqes < RING_DEPTH &&
+             need_w13_meta <= r->w13_meta_free_top &&
+             need_w2_meta <= r->w2_meta_free_top &&
+             io_uring_sq_space_left(&r->ring) >= total_sqes);
+
+        if (fast_single_submit) {
+            unsigned sqes_added = 0;
+            /* Phase 1: remaining W13 of promoted slots + full W13 of new misses. */
+            for (unsigned i = 0; i < prom_saved_cnt && err == 0; i++) {
+                const bg_req_t *pq = &prom_saved[i];
+                if (pq->w13_off < r->w13_tiles_slot_bytes || !pq->w13_meta_sent) {
+                    if (submit_pool_w13_range(
+                            r,
+                            pq->file_idx,
+                            pq->expert,
+                            pq->dyn_slot,
+                            pq->w13_off,
+                            !pq->w13_meta_sent,
+                            &sqes_added,
+                            err_buf,
+                            sizeof(err_buf)
+                        ) < 0) {
+                        err = -1;
+                    }
+                }
+            }
+            for (unsigned i = 0; i < count && err == 0; i++) {
+                unsigned d = (unsigned)reqs[i].dyn_slot;
                 if (submit_pool_w13_range(
                         r,
-                        pq->file_idx,
-                        pq->expert,
-                        pq->dyn_slot,
-                        pq->w13_off,
-                        !pq->w13_meta_sent,
+                        (unsigned)reqs[i].file_idx,
+                        (unsigned)reqs[i].expert,
+                        d,
+                        0u,
+                        true,
                         &sqes_added,
                         err_buf,
                         sizeof(err_buf)
@@ -2122,35 +2531,35 @@ static PyObject *py_submit_pool_reads(PyObject *self, PyObject *args) {
                     err = -1;
                 }
             }
-        }
-        for (unsigned i = 0; i < count && err == 0; i++) {
-            unsigned d = (unsigned)reqs[i].dyn_slot;
-            if (submit_pool_w13_range(
-                    r,
-                    (unsigned)reqs[i].file_idx,
-                    (unsigned)reqs[i].expert,
-                    d,
-                    0u,
-                    true,
-                    &sqes_added,
-                    err_buf,
-                    sizeof(err_buf)
-                ) < 0) {
-                err = -1;
-            }
-        }
 
-        /* Phase 2: remaining W2 of promoted slots + full W2 of new misses. */
-        for (unsigned i = 0; i < prom_saved_cnt && err == 0; i++) {
-            const bg_req_t *pq = &prom_saved[i];
-            if (pq->w2_off < r->w2_tiles_slot_bytes || !pq->w2_meta_sent) {
+            /* Phase 2: remaining W2 of promoted slots + full W2 of new misses. */
+            for (unsigned i = 0; i < prom_saved_cnt && err == 0; i++) {
+                const bg_req_t *pq = &prom_saved[i];
+                if (pq->w2_off < r->w2_tiles_slot_bytes || !pq->w2_meta_sent) {
+                    if (submit_pool_w2_range(
+                            r,
+                            pq->file_idx,
+                            pq->expert,
+                            pq->dyn_slot,
+                            pq->w2_off,
+                            !pq->w2_meta_sent,
+                            &sqes_added,
+                            err_buf,
+                            sizeof(err_buf)
+                        ) < 0) {
+                        err = -1;
+                    }
+                }
+            }
+            for (unsigned i = 0; i < count && err == 0; i++) {
+                unsigned d = (unsigned)reqs[i].dyn_slot;
                 if (submit_pool_w2_range(
                         r,
-                        pq->file_idx,
-                        pq->expert,
-                        pq->dyn_slot,
-                        pq->w2_off,
-                        !pq->w2_meta_sent,
+                        (unsigned)reqs[i].file_idx,
+                        (unsigned)reqs[i].expert,
+                        d,
+                        0u,
+                        true,
                         &sqes_added,
                         err_buf,
                         sizeof(err_buf)
@@ -2158,33 +2567,67 @@ static PyObject *py_submit_pool_reads(PyObject *self, PyObject *args) {
                     err = -1;
                 }
             }
-        }
-        for (unsigned i = 0; i < count && err == 0; i++) {
-            unsigned d = (unsigned)reqs[i].dyn_slot;
-            if (submit_pool_w2_range(
-                    r,
-                    (unsigned)reqs[i].file_idx,
-                    (unsigned)reqs[i].expert,
-                    d,
-                    0u,
-                    true,
-                    &sqes_added,
-                    err_buf,
-                    sizeof(err_buf)
-                ) < 0) {
-                err = -1;
-            }
-        }
 
-        if (err == 0 && sqes_added > 0) {
-            int sret = io_uring_submit(&r->ring);
-            if (sret < 0) {
-                snprintf(err_buf, sizeof(err_buf), "io_uring_submit failed: %s", strerror(-sret));
-                err = -1;
-            } else {
-                r->submissions++;
-                r->lba_ordered_submissions++;
-                r->experts_loaded += count + prom_saved_cnt;
+            if (err == 0 && sqes_added > 0) {
+                int sret = io_uring_submit(&r->ring);
+                if (sret < 0) {
+                    snprintf(err_buf, sizeof(err_buf), "io_uring_submit failed: %s", strerror(-sret));
+                    err = -1;
+                } else {
+                    r->submissions++;
+                    r->lba_ordered_submissions++;
+                    r->experts_loaded += count + prom_saved_cnt;
+                }
+            }
+        } else {
+            /* Large burst or constrained ring/meta: enqueue role-major W13 then W2 and
+             * submit one non-blocking blk-mq window so GPU resident compute overlaps NVMe
+             * and the block layer never interleaves W2 ahead of W13. */
+            for (unsigned i = 0; i < prom_saved_cnt && err == 0; i++) {
+                const bg_req_t *pq = &prom_saved[i];
+                if (pq->w13_off < r->w13_tiles_slot_bytes || !pq->w13_meta_sent) {
+                    if (push_demand_w13(
+                            r, pq->file_idx, pq->expert, pq->dyn_slot,
+                            pq->w13_off, !pq->w13_meta_sent, err_buf, sizeof(err_buf)
+                        ) < 0) {
+                        err = -1;
+                    }
+                }
+            }
+            for (unsigned i = 0; i < count && err == 0; i++) {
+                if (push_demand_w13(
+                        r, (unsigned)reqs[i].file_idx, (unsigned)reqs[i].expert,
+                        (unsigned)reqs[i].dyn_slot, 0u, true, err_buf, sizeof(err_buf)
+                    ) < 0) {
+                    err = -1;
+                }
+            }
+            for (unsigned i = 0; i < prom_saved_cnt && err == 0; i++) {
+                const bg_req_t *pq = &prom_saved[i];
+                if (pq->w2_off < r->w2_tiles_slot_bytes || !pq->w2_meta_sent) {
+                    if (push_demand_w2(
+                            r, pq->file_idx, pq->expert, pq->dyn_slot,
+                            pq->w2_off, !pq->w2_meta_sent, err_buf, sizeof(err_buf)
+                        ) < 0) {
+                        err = -1;
+                    }
+                }
+            }
+            for (unsigned i = 0; i < count && err == 0; i++) {
+                if (push_demand_w2(
+                        r, (unsigned)reqs[i].file_idx, (unsigned)reqs[i].expert,
+                        (unsigned)reqs[i].dyn_slot, 0u, true, err_buf, sizeof(err_buf)
+                    ) < 0) {
+                    err = -1;
+                }
+            }
+            if (err == 0 && (count + prom_saved_cnt) > 0u) {
+                if (pump_demand_queues(r, true, false, err_buf, sizeof(err_buf)) < 0) {
+                    err = -1;
+                } else {
+                    r->lba_ordered_submissions++;
+                    r->experts_loaded += count + prom_saved_cnt;
+                }
             }
         }
     } else {
@@ -2543,7 +2986,13 @@ static PyObject *py_drain_ready_cqes(PyObject *self, PyObject *args) {
         reaped++;
         cqe = NULL;
     }
-    if (err == 0 && r->bg_queue_active > 0 && r->pending_w13 == 0 && r->pending_w2 == 0) {
+    if (err == 0 && (demand_w13_queued(r) > 0u || demand_w2_queued(r) > 0u)) {
+        if (pump_demand_queues(r, true, (r->pending_w13 == 0u), err_buf, sizeof(err_buf)) < 0) {
+            err = -1;
+        }
+    }
+    if (err == 0 && r->bg_queue_active > 0 && r->pending_w13 == 0 && r->pending_w2 == 0 &&
+        demand_w13_queued(r) == 0u && demand_w2_queued(r) == 0u) {
         if (pump_bg_queue(r, true, false, err_buf, sizeof(err_buf)) < 0) {
             err = -1;
         }
@@ -2594,23 +3043,30 @@ static PyObject *py_wait_slot_ready(PyObject *self, PyObject *args) {
                 break;
             }
         }
+        if (demand_w13_queued(r) > 0u || demand_w2_queued(r) > 0u) {
+            if (pump_demand_queues(r, true, true, err_buf, sizeof(err_buf)) < 0) {
+                err = -1;
+                break;
+            }
+        }
         if (r->pending_w13 + r->pending_w2 + r->pending_bg == 0u) {
             if (r->bg_queue_active > 0) {
                 if (pump_bg_queue(r, true, true, err_buf, sizeof(err_buf)) < 0) {
                     err = -1;
                     break;
                 }
-            } else {
+            } else if (demand_w13_queued(r) == 0u && demand_w2_queued(r) == 0u) {
                 __atomic_store_n(&r->slot_ready[slot], 1u, __ATOMIC_RELEASE);
                 break;
             }
         }
-        if (reap_one_cqe(r, err_buf, sizeof(err_buf)) < 0) {
+        if (reap_cqe_batch(r, 32u, err_buf, sizeof(err_buf)) < 0) {
             err = -1;
             break;
         }
     }
-    if (err == 0 && r->bg_queue_active > 0 && r->pending_w13 == 0 && r->pending_w2 == 0) {
+    if (err == 0 && r->bg_queue_active > 0 && r->pending_w13 == 0 && r->pending_w2 == 0 &&
+        demand_w13_queued(r) == 0u && demand_w2_queued(r) == 0u) {
         if (pump_bg_queue(r, true, false, err_buf, sizeof(err_buf)) < 0) {
             err = -1;
         }
@@ -2636,33 +3092,75 @@ static PyObject *py_wait_slot_ready(PyObject *self, PyObject *args) {
     Py_RETURN_NONE;
 }
 
-static void nth_element_i64(int64_t *arr, int n, int k) {
-    int left = 0;
-    int right = n - 1;
-    while (left < right) {
-        int mid = left + ((right - left) >> 1);
-        int64_t pivot = arr[mid];
-        arr[mid] = arr[right];
-        arr[right] = pivot;
-        int store = left;
-        for (int i = left; i < right; i++) {
-            if (arr[i] < pivot) {
-                int64_t tmp = arr[store];
-                arr[store] = arr[i];
-                arr[i] = tmp;
-                store++;
+/* Exact O(n) MSB radix-select for int64_t: immune to O(n^2) duplicate-key
+ * degradation (e.g. cold-boot slots sharing last_call == 0) and branch-free on
+ * the inner histogram pass (L1-resident 2048-bin counts). */
+static int64_t select_kth_i64(int64_t *arr, int n, int k) {
+    if (n <= 1) {
+        return (n == 1) ? arr[0] : 0;
+    }
+    int64_t lo = arr[0];
+    int64_t hi = arr[0];
+    for (int i = 1; i < n; i++) {
+        int64_t v = arr[i];
+        if (v < lo) lo = v;
+        if (v > hi) hi = v;
+    }
+    int cur_n = n;
+    int rem_k = k;
+    while (lo < hi && cur_n > 32) {
+        uint64_t span = (uint64_t)hi - (uint64_t)lo;
+        unsigned bits = 64u - (unsigned)__builtin_clzll(span);
+        unsigned shift = (bits > 11u) ? (bits - 11u) : 0u;
+        unsigned nbins = (unsigned)(span >> shift) + 1u;
+        uint32_t hist[2048];
+        memset(hist, 0, (size_t)nbins * sizeof(uint32_t));
+        for (int i = 0; i < cur_n; i++) {
+            unsigned b = (unsigned)(((uint64_t)arr[i] - (uint64_t)lo) >> shift);
+            hist[b]++;
+        }
+        int acc = 0;
+        unsigned target_b = 0u;
+        for (unsigned b = 0u; b < nbins; b++) {
+            int next_acc = acc + (int)hist[b];
+            if (rem_k < next_acc) {
+                target_b = b;
+                break;
+            }
+            acc = next_acc;
+        }
+        rem_k -= acc;
+        if (shift == 0u) {
+            return (int64_t)((uint64_t)lo + (uint64_t)target_b);
+        }
+        int next_n = 0;
+        int64_t next_lo = hi;
+        int64_t next_hi = lo;
+        for (int i = 0; i < cur_n; i++) {
+            int64_t v = arr[i];
+            if ((unsigned)(((uint64_t)v - (uint64_t)lo) >> shift) == target_b) {
+                arr[next_n++] = v;
+                if (v < next_lo) next_lo = v;
+                if (v > next_hi) next_hi = v;
             }
         }
-        arr[right] = arr[store];
-        arr[store] = pivot;
-        if (k == store) {
-            return;
-        } else if (k < store) {
-            right = store - 1;
-        } else {
-            left = store + 1;
-        }
+        cur_n = next_n;
+        lo = next_lo;
+        hi = next_hi;
     }
+    if (lo == hi || cur_n <= 1) {
+        return lo;
+    }
+    for (int i = 1; i < cur_n; i++) {
+        int64_t key = arr[i];
+        int j = i - 1;
+        while (j >= 0 && arr[j] > key) {
+            arr[j + 1] = arr[j];
+            j--;
+        }
+        arr[j + 1] = key;
+    }
+    return arr[rem_k];
 }
 
 typedef struct {
@@ -2754,8 +3252,8 @@ static PyObject *py_decode_split_routes(PyObject *self, PyObject *args) {
 
     uint64_t seen_hit[16] = {0};
     uint64_t seen_miss[16] = {0};
-    int32_t hit_slots[512];
-    int32_t miss_exps[512];
+    int32_t hit_slots[1024];
+    int32_t miss_exps[1024];
     int n_hits = 0;
     int n_misses = 0;
     int la_promoted = 0;
@@ -2948,6 +3446,22 @@ static PyObject *py_pool_select_victims(PyObject *self, PyObject *args) {
     const int32_t *l_cnt = (const int32_t *)(uintptr_t)layer_count_ptr;
     const int32_t *l_flr = (const int32_t *)(uintptr_t)layer_floor_ptr;
 
+    const bool phase_active = (n_target > 1 && cur_view_id >= 0 && cur_view_id < n_target);
+    const bool collect_pool = (!is_prefill && lru_window_frac > 0.0 && lru_window_frac < 1.0);
+    uint8_t layer_at_floor[MAX_POOL_FILES];
+    double layer_d_norm[MAX_POOL_FILES];
+    int lim_l = (n_layers > 0) ? ((n_layers < (int)MAX_POOL_FILES) ? n_layers : (int)MAX_POOL_FILES) : 0;
+    for (int l = 0; l < lim_l; l++) {
+        layer_at_floor[l] = (l_cnt[l] <= l_flr[l]) ? 1u : 0u;
+        if (phase_active && l < n_target) {
+            int d = l - cur_view_id;
+            if (d <= 0) d += n_target;
+            layer_d_norm[l] = (double)d / (double)n_target;
+        } else {
+            layer_d_norm[l] = 0.5;
+        }
+    }
+
     int n_cand = 0;
     int n_pool = 0;
     int64_t *lc_scratch = r->evict_lc_scratch;
@@ -2957,9 +3471,11 @@ static PyObject *py_pool_select_victims(PyObject *self, PyObject *args) {
         int32_t ow = owners[s];
         if (exclude_view_id >= 0 && ow == exclude_view_id) continue;
         n_cand++;
-        if (!is_prefill && lru_window_frac > 0.0 && lru_window_frac < 1.0) {
-            bool below_fl = (ow >= 0 && ow < n_layers && l_cnt[ow] <= l_flr[ow]);
-            if (prob[s] == 0u && !below_fl) {
+        if (collect_pool && prob[s] == 0u) {
+            bool below_fl = (ow >= 0 && ow < lim_l)
+                ? (layer_at_floor[ow] != 0u)
+                : (ow >= 0 && ow < n_layers && l_cnt[ow] <= l_flr[ow]);
+            if (!below_fl) {
                 lc_scratch[n_pool++] = last_call[s];
             }
         }
@@ -2978,16 +3494,20 @@ static PyObject *py_pool_select_victims(PyObject *self, PyObject *args) {
     bool use_mru_cut = false;
     int64_t lc_cut = 0;
     int min_cand_for_lru = (take * 2 > 16) ? (take * 2) : 16;
-    if (!is_prefill && lru_window_frac > 0.0 && lru_window_frac < 1.0 &&
-        n_cand > min_cand_for_lru && n_pool > take) {
+    if (collect_pool && n_cand > min_cand_for_lru && n_pool > take) {
         int win_sz = (int)((double)n_pool * lru_window_frac);
         if (win_sz < take) win_sz = take;
         if (win_sz < n_pool) {
-            nth_element_i64(lc_scratch, n_pool, win_sz - 1);
-            lc_cut = lc_scratch[win_sz - 1];
+            lc_cut = select_kth_i64(lc_scratch, n_pool, win_sz - 1);
             use_mru_cut = true;
         }
     }
+
+    const double ms_eff = (max_score_d > 1.0) ? max_score_d : 32.0;
+    const double ms_denom = ms_eff + 0.05;
+    float score_cut_f = 1e30f;
+    bool has_score_cut = false;
+    double heap_top_cached = 1e30;
 
     slot_prio_t heap[64];
     int heap_sz = 0;
@@ -3003,14 +3523,39 @@ static PyObject *py_pool_select_victims(PyObject *self, PyObject *args) {
         } else if (prob[s] != 0u) {
             prio = -1e6 + (double)lc * 1e-9;
         } else {
+            bool mru_hit = (use_mru_cut && lc > lc_cut);
+            int pf_hit = 0;
+            if (is_prefill) {
+                if (lc > 0 && ((int64_t)tick - lc) < (int64_t)n_target) {
+                    pf_hit = 2;
+                } else if (scores[s] >= 1.0f) {
+                    pf_hit = 1;
+                }
+            }
+            bool flr_hit = (ow >= 0 && ow < lim_l)
+                ? (layer_at_floor[ow] != 0u)
+                : (ow >= 0 && ow < n_layers && l_cnt[ow] <= l_flr[ow]);
+            double band = (mru_hit ? 1e3 : 0.0)
+                + ((pf_hit == 2) ? 2e3 : ((pf_hit == 1) ? 1e3 : 0.0))
+                + (flr_hit ? 1e4 : 0.0);
+            /* Safe exact lower-bound pruning when heap is full:
+             * for lc >= 0, base prio = 100/(d_norm + 1/p) + lc*1e-12 > 0, so
+             * prio > band, and for band == 0, scores[s] > score_cut_f implies
+             * prio > heap[0].prio strictly (NaN fails > and is never pruned). */
+            if (heap_sz == take && lc >= 0) {
+                if (band >= heap_top_cached) {
+                    continue;
+                }
+                if (band == 0.0 && has_score_cut && scores[s] > score_cut_f) {
+                    continue;
+                }
+            }
             double s_val = (double)scores[s];
             if (s_val < 0.0) s_val = 0.0;
-            double ms = (max_score_d > 1.0) ? max_score_d : 32.0;
-            double p = (s_val + 0.05) / (ms + 0.05);
+            double p = (s_val + 0.05) / ms_denom;
             if (p > 1.0) p = 1.0;
-            double d_norm = 0.5;
-            if (n_target > 1 && cur_view_id >= 0 && cur_view_id < n_target &&
-                ow >= 0 && ow < n_target) {
+            double d_norm = (ow >= 0 && ow < lim_l) ? layer_d_norm[ow] : 0.5;
+            if (ow >= lim_l && phase_active && ow < n_target) {
                 int d = (ow - cur_view_id) % n_target;
                 if (d <= 0) d += n_target;
                 d_norm = (double)d / (double)n_target;
@@ -3020,17 +3565,15 @@ static PyObject *py_pool_select_victims(PyObject *self, PyObject *args) {
              * in (0, 100) so MRU (+1e3), prefill (+2e3), and floor (+1e4) bands
              * stay strictly separated. */
             prio = 100.0 / (d_norm + (1.0 / p)) + (double)lc * 1e-12;
-            if (use_mru_cut && lc > lc_cut) {
+            if (mru_hit) {
                 prio += 1e3;
             }
-            if (is_prefill) {
-                if (lc > 0 && ((int64_t)tick - lc) < (int64_t)n_target) {
-                    prio += 2e3;
-                } else if (scores[s] >= 1.0f) {
-                    prio += 1e3;
-                }
+            if (pf_hit == 2) {
+                prio += 2e3;
+            } else if (pf_hit == 1) {
+                prio += 1e3;
             }
-            if (ow >= 0 && ow < n_layers && l_cnt[ow] <= l_flr[ow]) {
+            if (flr_hit) {
                 prio += 1e4;
             }
         }
@@ -3038,6 +3581,7 @@ static PyObject *py_pool_select_victims(PyObject *self, PyObject *args) {
         slot_prio_t item;
         item.prio = prio;
         item.slot = (int32_t)s;
+        bool heap_changed = false;
         if (heap_sz < take) {
             int idx = heap_sz++;
             heap[idx] = item;
@@ -3052,9 +3596,27 @@ static PyObject *py_pool_select_victims(PyObject *self, PyObject *args) {
                     break;
                 }
             }
+            heap_changed = (heap_sz == take);
         } else if (slot_prio_less(item, heap[0])) {
             heap[0] = item;
             heap_sift_down(heap, take, 0);
+            heap_changed = true;
+        }
+        if (heap_changed) {
+            heap_top_cached = heap[0].prio;
+            if (heap_top_cached > 0.0 && heap_top_cached < 49.0) {
+                double inv_p_max = (100.0 / heap_top_cached) - 1.0;
+                double p_lb = 1.0 / inv_p_max;
+                if (p_lb < 1.0) {
+                    double s_lb = p_lb * ms_denom - 0.05;
+                    score_cut_f = (float)(s_lb + 1e-5 * (s_lb > 1.0 ? s_lb : 1.0));
+                    has_score_cut = true;
+                } else {
+                    has_score_cut = false;
+                }
+            } else {
+                has_score_cut = false;
+            }
         }
     }
 
@@ -3071,6 +3633,281 @@ static PyObject *py_pool_select_victims(PyObject *self, PyObject *args) {
     return PyBytes_FromStringAndSize(
         (const char *)picked, (Py_ssize_t)heap_sz * (Py_ssize_t)sizeof(int32_t)
     );
+}
+
+
+/* Pipelined O_DIRECT io_uring READ_FIXED into a small host-pinned bounce ring
+ * with overlapped cudaMemcpyAsync (resolved dynamically via dlsym so liburing
+ * stays the only link dependency) or host memcpy when stream_ptr == 0. */
+typedef int (*cuda_memcpy_async_fn)(void *, const void *, size_t, int, void *);
+typedef int (*cuda_event_create_flags_fn)(void **, unsigned int);
+typedef int (*cuda_event_record_fn)(void *, void *);
+typedef int (*cuda_event_sync_fn)(void *);
+typedef int (*cuda_event_destroy_fn)(void *);
+typedef int (*cuda_stream_sync_fn)(void *);
+
+static PyObject *py_read_file_uring_pipelined(PyObject *self, PyObject *args) {
+    (void)self;
+    const char *path = NULL;
+    unsigned long long dst_ptr = 0;
+    unsigned long long bounce_ptr = 0;
+    unsigned long long file_off = 0;
+    unsigned long long nbytes = 0;
+    unsigned long long slot_bytes = 0;
+    unsigned n_slots = 0;
+    int dst_is_cuda = 0;
+    unsigned long long stream_ptr = 0;
+
+    if (!PyArg_ParseTuple(
+            args,
+            "sKKKKKIiK",
+            &path,
+            &dst_ptr,
+            &bounce_ptr,
+            &file_off,
+            &nbytes,
+            &slot_bytes,
+            &n_slots,
+            &dst_is_cuda,
+            &stream_ptr
+        )) {
+        return NULL;
+    }
+
+    if (nbytes == 0ull) {
+        Py_RETURN_NONE;
+    }
+    if (dst_ptr == 0ull || bounce_ptr == 0ull || slot_bytes == 0ull || n_slots == 0u) {
+        PyErr_SetString(PyExc_ValueError, "invalid buffer or slot parameters");
+        return NULL;
+    }
+    if (n_slots > 64u) {
+        n_slots = 64u;
+    }
+
+    cuda_memcpy_async_fn fn_memcpy_async = NULL;
+    cuda_event_create_flags_fn fn_ev_create = NULL;
+    cuda_event_record_fn fn_ev_record = NULL;
+    cuda_event_sync_fn fn_ev_sync = NULL;
+    cuda_event_destroy_fn fn_ev_destroy = NULL;
+    cuda_stream_sync_fn fn_stream_sync = NULL;
+    bool use_cuda = (dst_is_cuda != 0);
+    if (use_cuda) {
+        void *dl = dlopen("libcudart.so", RTLD_LAZY | RTLD_NOLOAD);
+        if (dl == NULL) dl = dlopen("libcudart.so.13", RTLD_LAZY | RTLD_NOLOAD);
+        if (dl == NULL) dl = dlopen("libcudart.so.12", RTLD_LAZY | RTLD_NOLOAD);
+        if (dl == NULL) dl = dlopen(NULL, RTLD_LAZY);
+        if (dl != NULL) {
+            fn_memcpy_async = (cuda_memcpy_async_fn)(uintptr_t)dlsym(dl, "cudaMemcpyAsync");
+            fn_ev_create = (cuda_event_create_flags_fn)(uintptr_t)dlsym(dl, "cudaEventCreateWithFlags");
+            fn_ev_record = (cuda_event_record_fn)(uintptr_t)dlsym(dl, "cudaEventRecord");
+            fn_ev_sync = (cuda_event_sync_fn)(uintptr_t)dlsym(dl, "cudaEventSynchronize");
+            fn_ev_destroy = (cuda_event_destroy_fn)(uintptr_t)dlsym(dl, "cudaEventDestroy");
+            fn_stream_sync = (cuda_stream_sync_fn)(uintptr_t)dlsym(dl, "cudaStreamSynchronize");
+        }
+        if (fn_memcpy_async == NULL || fn_ev_create == NULL || fn_ev_record == NULL ||
+            fn_ev_sync == NULL || fn_ev_destroy == NULL || fn_stream_sync == NULL) {
+            PyErr_SetString(PyExc_RuntimeError, "failed to resolve CUDA runtime symbols for pipelined reader");
+            return NULL;
+        }
+    }
+
+    int err_code = 0;
+    char err_buf[256] = {0};
+
+    Py_BEGIN_ALLOW_THREADS
+    bool used_odirect = false;
+    int fd = -1;
+#ifdef O_DIRECT
+    if ((file_off % 4096ull) == 0ull && (nbytes % 4096ull) == 0ull &&
+        (slot_bytes % 4096ull) == 0ull && (bounce_ptr % 4096ull) == 0ull) {
+        fd = open(path, O_RDONLY | O_DIRECT | O_CLOEXEC);
+        if (fd >= 0) {
+            used_odirect = true;
+        }
+    }
+#endif
+    if (fd < 0) {
+        fd = open(path, O_RDONLY | O_CLOEXEC);
+    }
+    if (fd < 0) {
+        err_code = errno;
+        snprintf(err_buf, sizeof(err_buf), "open failed: %s", strerror(err_code));
+    } else {
+        struct io_uring ring;
+        unsigned depth = n_slots * 4u;
+        if (depth < 64u) depth = 64u;
+        if (depth > 256u) depth = 256u;
+        int rret = init_reader_ring(&ring, depth);
+        if (rret < 0) {
+            err_code = -rret;
+            snprintf(err_buf, sizeof(err_buf), "io_uring_queue_init failed: %s", strerror(err_code));
+            close(fd);
+        } else {
+            char *bounce = (char *)(uintptr_t)bounce_ptr;
+            char *dst = (char *)(uintptr_t)dst_ptr;
+            void *stream = (void *)(uintptr_t)stream_ptr;
+            struct iovec iov;
+            iov.iov_base = bounce;
+            iov.iov_len = (size_t)slot_bytes * (size_t)n_slots;
+            bool fixed_buf = (io_uring_register_buffers(&ring, &iov, 1) == 0);
+            bool fixed_file = (io_uring_register_files(&ring, &fd, 1) == 0);
+
+            unsigned free_stack[64];
+            unsigned free_top = n_slots;
+            for (unsigned i = 0u; i < n_slots; i++) {
+                free_stack[i] = n_slots - 1u - i;
+            }
+            size_t s_off[64];
+            size_t s_len[64];
+            void *evs[64];
+            uint8_t ev_pend[64];
+            memset(evs, 0, sizeof(evs));
+            memset(ev_pend, 0, sizeof(ev_pend));
+            if (use_cuda) {
+                for (unsigned i = 0u; i < n_slots; i++) {
+                    if (fn_ev_create(&evs[i], 2u /* cudaEventDisableTiming */) != 0) {
+                        err_code = EIO;
+                        snprintf(err_buf, sizeof(err_buf), "cudaEventCreateWithFlags failed");
+                        break;
+                    }
+                }
+            }
+
+            size_t issued = 0;
+            size_t total = (size_t)nbytes;
+            unsigned inflight = 0u;
+
+            while (err_code == 0 && (issued < total || inflight > 0u)) {
+                unsigned sub = 0u;
+                while (issued < total && free_top > 0u) {
+                    unsigned s = free_stack[--free_top];
+                    if (use_cuda && ev_pend[s]) {
+                        if (fn_ev_sync(evs[s]) != 0) {
+                            err_code = EIO;
+                            snprintf(err_buf, sizeof(err_buf), "cudaEventSynchronize failed");
+                            break;
+                        }
+                        ev_pend[s] = 0u;
+                    }
+                    size_t len = total - issued;
+                    if (len > (size_t)slot_bytes) len = (size_t)slot_bytes;
+                    struct io_uring_sqe *sqe = io_uring_get_sqe(&ring);
+                    if (sqe == NULL) {
+                        free_stack[free_top++] = s;
+                        break;
+                    }
+                    s_off[s] = issued;
+                    s_len[s] = len;
+                    char *sptr = bounce + (size_t)s * (size_t)slot_bytes;
+                    if (fixed_buf) {
+                        io_uring_prep_read_fixed(
+                            sqe,
+                            fixed_file ? 0 : fd,
+                            sptr,
+                            (unsigned)len,
+                            (uint64_t)(file_off + (unsigned long long)issued),
+                            0
+                        );
+                    } else {
+                        io_uring_prep_read(
+                            sqe,
+                            fixed_file ? 0 : fd,
+                            sptr,
+                            (unsigned)len,
+                            (uint64_t)(file_off + (unsigned long long)issued)
+                        );
+                    }
+                    if (fixed_file) {
+                        sqe->flags |= IOSQE_FIXED_FILE;
+                    }
+                    sqe->user_data = (uint64_t)s;
+                    issued += len;
+                    inflight++;
+                    sub++;
+                }
+                if (err_code != 0) break;
+                if (sub > 0u) {
+                    int sret = io_uring_submit(&ring);
+                    if (sret < 0) {
+                        err_code = -sret;
+                        snprintf(err_buf, sizeof(err_buf), "io_uring_submit failed: %s", strerror(err_code));
+                        break;
+                    }
+                }
+                if (inflight > 0u) {
+                    struct io_uring_cqe *cqe = NULL;
+                    int wret = io_uring_wait_cqe(&ring, &cqe);
+                    if (wret < 0) {
+                        if (wret == -EINTR) continue;
+                        err_code = -wret;
+                        snprintf(err_buf, sizeof(err_buf), "io_uring_wait_cqe failed: %s", strerror(err_code));
+                        break;
+                    }
+                    unsigned head = 0u;
+                    unsigned cnt = 0u;
+                    io_uring_for_each_cqe(&ring, head, cqe) {
+                        unsigned s = (unsigned)cqe->user_data;
+                        int res = cqe->res;
+                        cnt++;
+                        if (err_code == 0) {
+                            if (res < 0) {
+                                err_code = -res;
+                                snprintf(err_buf, sizeof(err_buf), "io_uring read failed: %s", strerror(err_code));
+                            } else if ((size_t)res != s_len[s]) {
+                                err_code = EIO;
+                                snprintf(err_buf, sizeof(err_buf), "short read: got %d expected %zu", res, s_len[s]);
+                            } else {
+                                char *sptr = bounce + (size_t)s * (size_t)slot_bytes;
+                                if (use_cuda) {
+                                    /* cudaMemcpyHostToDevice == 1 */
+                                    if (fn_memcpy_async(dst + s_off[s], sptr, s_len[s], 1, stream) != 0 ||
+                                        fn_ev_record(evs[s], stream) != 0) {
+                                        err_code = EIO;
+                                        snprintf(err_buf, sizeof(err_buf), "cudaMemcpyAsync/EventRecord failed");
+                                    } else {
+                                        ev_pend[s] = 1u;
+                                    }
+                                } else {
+                                    memcpy(dst + s_off[s], sptr, s_len[s]);
+                                }
+                            }
+                        }
+                        free_stack[free_top++] = s;
+                    }
+                    io_uring_cq_advance(&ring, cnt);
+                    inflight -= cnt;
+                }
+            }
+
+            if (use_cuda) {
+                if (err_code == 0 && fn_stream_sync(stream) != 0) {
+                    err_code = EIO;
+                    snprintf(err_buf, sizeof(err_buf), "cudaStreamSynchronize failed");
+                }
+                for (unsigned i = 0u; i < n_slots; i++) {
+                    if (evs[i] != NULL) {
+                        fn_ev_destroy(evs[i]);
+                    }
+                }
+            }
+            if (!used_odirect) {
+#ifdef POSIX_FADV_DONTNEED
+                (void)posix_fadvise(fd, 0, 0, POSIX_FADV_DONTNEED);
+#endif
+            }
+            io_uring_queue_exit(&ring);
+            close(fd);
+        }
+    }
+    __atomic_thread_fence(__ATOMIC_SEQ_CST);
+    Py_END_ALLOW_THREADS
+
+    if (err_code != 0) {
+        PyErr_SetString(PyExc_RuntimeError, err_buf[0] ? err_buf : "pipelined io_uring read failed");
+        return NULL;
+    }
+    Py_RETURN_NONE;
 }
 
 static PyObject *py_close_reader(PyObject *self, PyObject *args) {
@@ -3102,6 +3939,7 @@ static PyMethodDef methods[] = {
     {"decode_split_routes", py_decode_split_routes, METH_VARARGS, "Split decode routes into hit/miss views and touch resident hit slots."},
     {"pool_select_victims", py_pool_select_victims, METH_VARARGS, "Select lowest-priority eligible victim slots in O(slots) C."},
     {"stats", py_stats, METH_VARARGS, "Return reader telemetry and registration flags."},
+    {"read_file_uring_pipelined", py_read_file_uring_pipelined, METH_VARARGS, "Pipelined O_DIRECT io_uring READ_FIXED into host bounce + overlapped H2D copy."},
     {"close_reader", py_close_reader, METH_VARARGS, "Close the reader and unregister io_uring resources."},
     {NULL, NULL, 0, NULL}
 };

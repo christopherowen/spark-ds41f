@@ -1,0 +1,157 @@
+From 19f5db7f048a93cf1fa86804c3fceff14ca2fc52 Mon Sep 17 00:00:00 2001
+From: Jin Cheng <198302361+vInThePrism@users.noreply.github.com>
+Date: Tue, 15 Dec 2026 09:05:16 +0000
+Subject: [PATCH] [BugFix][CUDA] Initialize the test_wait predicate and stop
+ writing to an input operand in barrier.h
+
+Upstream PR: tile-ai/tilelang#5329 (OPEN, efaf7a04c0)
+Upstream base: 640fdcae3cd93620e5fcf98d36ee0ef7e17ae1f1 + local 0001..0015
+Applies cleanly on top of 0001..0015. Fixes issue #5051 (uninitialized P1 in mbarrier_test_wait, setp.ne 0 predicates, and input-only operand write in syncthreads_partial).
+---
+ src/tl_templates/cuda/barrier.h               | 13 +--
+ .../python/issue/test_tilelang_issue_5051.py  | 89 +++++++++++++++++++
+ 2 files changed, 96 insertions(+), 6 deletions(-)
+ create mode 100644 testing/python/issue/test_tilelang_issue_5051.py
+
+diff --git a/src/tl_templates/cuda/barrier.h b/src/tl_templates/cuda/barrier.h
+index fd7ed60..2444288 100644
+--- a/src/tl_templates/cuda/barrier.h
++++ b/src/tl_templates/cuda/barrier.h
+@@ -71,7 +71,8 @@ TL_DEVICE bool mbarrier_test_wait(uint64_t &smem_barrier, int phase_bit,
+       "{\n\t"
+       ".reg .pred P1; \n\t"
+       ".reg .pred P2; \n\t"
+-      "setp.eq.u32 P2, %3, 1;\n\t"
++      "mov.pred P1, 0; \n\t"
++      "setp.ne.u32 P2, %3, 0;\n\t"
+       "@P2 mbarrier.test_wait.parity.shared::cta.b64 P1, [%1], %2; \n\t"
+       "selp.b32 %0, 1, 0, P1; \n\t"
+       "}"
+@@ -124,7 +125,7 @@ TL_DEVICE void mbarrier_arrive_expect_tx(uint64_t &smem_barrier,
+   asm volatile("{\n\t"
+                ".reg .pred p;\n\t"
+                ".reg .b32 remAddr32;\n\t"
+-               "setp.eq.u32 p, %2, 1;\n\t"
++               "setp.ne.u32 p, %2, 0;\n\t"
+                "@p mapa.shared::cluster.u32  remAddr32, %0, %1;\n\t"
+                "@p mbarrier.arrive.expect_tx.shared::cluster.b64  _, "
+                "[remAddr32], %3;\n\t"
+@@ -207,16 +208,16 @@ TL_DEVICE void tma_store_wait() {
+ 
+ TL_DEVICE void syncthreads_partial(uint64_t &smem_barrier) {
+   uint32_t smem_int_ptr = smem_ptr_to_uint(&smem_barrier);
+-  uint64_t state = 0;
+   asm volatile("{\n"
+                ".reg .pred                P1;\n"
+-               "mbarrier.arrive.shared::cta.b64 %1, [%0];\n"
++               ".reg .b64                 state;\n"
++               "mbarrier.arrive.shared::cta.b64 state, [%0];\n"
+                "LAB_WAIT:\n"
+-               "mbarrier.try_wait.shared::cta.b64 P1, [%0], %1;\n"
++               "mbarrier.try_wait.shared::cta.b64 P1, [%0], state;\n"
+                "@!P1                      bra.uni LAB_WAIT;\n"
+                "}\n"
+                :
+-               : "r"(smem_int_ptr), "l"(state));
++               : "r"(smem_int_ptr));
+ }
+ } // namespace tl
+ 
+diff --git a/testing/python/issue/test_tilelang_issue_5051.py b/testing/python/issue/test_tilelang_issue_5051.py
+new file mode 100644
+index 0000000..86874ab
+--- /dev/null
++++ b/testing/python/issue/test_tilelang_issue_5051.py
+@@ -0,0 +1,89 @@
++"""Regression for issue #5051: predicates and operands of the mbarrier helpers in barrier.h.
++
++``tl::mbarrier_test_wait(bar, phase, pred)`` used to skip the barrier test for any pred other
++than 1 and then return the uninitialized predicate register, and ``tl::syncthreads_partial`` wrote
++into an input-only inline-asm operand. No TileLang op lowers to these helpers, so the kernels call
++them from an imported device function.
++"""
++
++import torch
++
++import tilelang
++import tilelang.testing
++import tilelang.language as T
++
++# The generated source only includes barrier.h when a lowered op needs it.
++_PRELUDE = """
++#include <tl_templates/cuda/barrier.h>
++
++TL_DEVICE int tl_5051_test_wait_bits() {
++  __shared__ uint64_t done, pending;
++  if (threadIdx.x == 0) {
++    tl::mbarrier_init(done, 1);
++    tl::mbarrier_init(pending, 1);
++    tl::mbarrier_arrive(done);  // phase 0 of `done` completes; `pending` gets no arrival
++  }
++  __syncthreads();
++  int bits = 0;
++  bits |= tl::mbarrier_test_wait(done, 0, 1u) ? 1 : 0;
++  bits |= tl::mbarrier_test_wait(pending, 0, 0u) ? 2 : 0;  // disabled: false
++  bits |= tl::mbarrier_test_wait(done, 0, 2u) ? 4 : 0;     // any nonzero pred runs the test
++  bits |= tl::mbarrier_test_wait(pending, 0, 2u) ? 8 : 0;
++  return bits;
++}
++
++TL_DEVICE int tl_5051_syncthreads_partial_errors(int rounds) {
++  __shared__ uint64_t bar;
++  __shared__ int counter;
++  if (threadIdx.x == 0) {
++    tl::mbarrier_init(bar, blockDim.x);
++    counter = 0;
++  }
++  __syncthreads();
++  int wrong = 0;
++  for (int r = 0; r < rounds; ++r) {
++    if (threadIdx.x == 0) atomicAdd(&counter, 1);
++    tl::syncthreads_partial(bar);
++    if (counter != r + 1) wrong = 1;
++    tl::syncthreads_partial(bar);
++  }
++  return wrong;
++}
++"""
++
++_THREADS = 128
++
++
++@tilelang.testing.requires_cuda
++@tilelang.testing.requires_cuda_compute_version_ge(8, 0)
++def test_mbarrier_test_wait_predicate():
++    @T.prim_func
++    def main(out: T.Tensor((_THREADS,), "int32")):
++        with T.Kernel(1, threads=_THREADS, prelude=_PRELUDE):
++            tid = T.get_thread_binding(0)
++            out[tid] = T.call_extern("int32", "tl_5051_test_wait_bits")
++
++    out = torch.zeros(_THREADS, dtype=torch.int32, device="cuda")
++    tilelang.compile(main, target="cuda")(out)
++    # completed/pred 1 -> true, pending/pred 0 -> false, completed/pred 2 -> true, pending/pred 2 -> false
++    assert torch.equal(out, torch.full_like(out, 0b0101)), out.unique().tolist()
++
++
++@tilelang.testing.requires_cuda
++@tilelang.testing.requires_cuda_compute_version_ge(9, 0)
++def test_syncthreads_partial_repeated():
++    blocks = 64
++
++    @T.prim_func
++    def main(out: T.Tensor((blocks * _THREADS,), "int32")):
++        with T.Kernel(blocks, threads=_THREADS, prelude=_PRELUDE) as bx:
++            tid = T.get_thread_binding(0)
++            out[bx * _THREADS + tid] = T.call_extern("int32", "tl_5051_syncthreads_partial_errors", 1000)
++
++    out = torch.ones(blocks * _THREADS, dtype=torch.int32, device="cuda")
++    tilelang.compile(main, target="cuda")(out)
++    assert out.sum().item() == 0
++
++
++if __name__ == "__main__":
++    tilelang.testing.main()
+-- 
+2.43.0
+

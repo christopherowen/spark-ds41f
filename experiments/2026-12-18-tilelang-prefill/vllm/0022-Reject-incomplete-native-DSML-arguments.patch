@@ -1,0 +1,42 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Christopher Owen <christopherowen@users.noreply.github.com>
+Date: Sat, 12 Dec 2026 11:38:00 +0100
+Subject: [PATCH] Reject incomplete native DSML parameters at final conversion
+
+Upstream base: f07ca06331e194be6b7ef56504f38a0f258535ee
+Rationale: a genuine open argument at end of generation was silently
+discarded, leaving a successful empty call or a subset of the arguments.
+Quality: fail only the request. Preserve the streaming prefix, ordinary
+text, complete native calls and legitimate parameterless calls. Never
+include raw values in the error or infer a missing closing boundary.
+Tests: experiments/2026-12-12-c82-r16/test_native_arguments.py and
+tests/parser/engine/test_deepseek_v41.py in the prepared vLLM tree.
+Upstream status: local integration with the structural DSML parser in 0009.
+---
+diff --git a/vllm/parser/deepseek_v41.py b/vllm/parser/deepseek_v41.py
+--- a/vllm/parser/deepseek_v41.py
++++ b/vllm/parser/deepseek_v41.py
+@@ -1054,10 +1054,19 @@ class DeepSeekV41Parser(DeepSeekV4Parser):
+         slot = self._arg_slot(raw_args)
+         spans = slot.arg_token_id_spans if slot is not None else ()
+         if _STRUCTURAL_ACTIVE:
+-            result = _args_from_boundaries(
+-                raw_args,
+-                partial,
+-                _structural_token_origin_boundaries(raw_args, spans or (), partial),
++            boundaries = _structural_token_origin_boundaries(
++                raw_args, spans or (), partial
+             )
++            # Final conversion silently omits a head with no following
++            # boundary. Never authorize a call with that argument dropped.
++            if not partial and boundaries and boundaries[-1][2] is not None:
++                from vllm.exceptions import GenerationError
++
++                raise GenerationError(
++                    "Generated tool call has an incomplete DSML parameter "
++                    f"at argument character {boundaries[-1][0]}. "
++                    "Discard the incomplete call and retry the request."
++                )
++            result = _args_from_boundaries(raw_args, partial, boundaries)
+         else:
+             result = _token_origin_args(raw_args, partial, spans or ())

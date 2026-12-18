@@ -11,6 +11,7 @@ import torch
 from torch import nn
 
 from vllm.compilation.breakable_cudagraph import (
+    BreakableCUDAGraphCapture,
     eager_break_during_capture,
     is_breakable_cudagraph_enabled,
 )
@@ -2277,12 +2278,19 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
                 q = self.wq_b(qr).view(rows, self.n_local_heads, 512)
         else:
             q = torch.empty((rows, 0, 512), dtype=qr.dtype, device=qr.device)
+        defer_wo_prefetch = (
+            not defer_q
+            and swa is not None
+            and BreakableCUDAGraphCapture.is_active()
+            and (compressor_preprojected or self.compressor is None)
+        )
         if not defer_q:
             if self.indexer is None:
                 del q_cast
-            self._issue_wo_prefetch(
-                rows, after="q-b", compressor_preprojected=compressor_preprojected
-            )
+            if not defer_wo_prefetch:
+                self._issue_wo_prefetch(
+                    rows, after="q-b", compressor_preprojected=compressor_preprojected
+                )
         if wqa_aux_done is not None:
             torch.cuda.current_stream(q.device).wait_event(wqa_aux_done)
             wqa_aux_done = None
@@ -2316,7 +2324,14 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
                 )
                 del q_cast, qr, hidden_states, index_weights
                 output = self._alloc_mqa_output(q)
-                self.forward_mqa(q, kv, positions, output, index_query=index_query)
+                self.forward_mqa(
+                    q,
+                    kv,
+                    positions,
+                    output,
+                    index_query=index_query,
+                    defer_wo_prefetch=defer_wo_prefetch,
+                )
                 del q, kv, index_query
             else:
                 if swa is original_swa:
@@ -2389,7 +2404,14 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
                 else:
                     if finish_front is not None:
                         finish_front()
-                    self.forward_mqa(q, kv, positions, output, index_query=index_query)
+                    self.forward_mqa(
+                        q,
+                        kv,
+                        positions,
+                        output,
+                        index_query=index_query,
+                        defer_wo_prefetch=defer_wo_prefetch,
+                    )
                 del q, kv, index_query, deferred_q
         return self._o_proj(output, sp_rows=sp_rows)
 
@@ -2620,6 +2642,7 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
         deferred_q=None,
         finish_front=None,
         sp_full_heads_rows=None,
+        defer_wo_prefetch: bool = False,
     ):
         pending_aux = self.__dict__.pop("_pending_decode_aux", None)
         if (
@@ -2652,6 +2675,8 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
             local_start = 0
             local_real = rows
             self._check_attention_rows(mode, rows)
+        if defer_wo_prefetch:
+            self._issue_wo_prefetch(rows, after="q-b", compressor_preprojected=True)
         gathered_selected = None
         wait_selected = None
         # A mixed step's decode requests, its leading rows (the batch is reordered
@@ -2964,6 +2989,15 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
             )
             arena = current_workspace_manager().get_simultaneous(*scratch_specs)
             scratch = list(arena)
+        elif not torch.cuda.is_current_stream_capturing():
+            extend_specs = tuple(
+                ((local_real, *shape[1:]), dtype) for shape, dtype in metadata_specs
+            )
+            metadata_buffers = self._shared_extend_metadata(
+                swa, main, local_real, extend_specs, device, **offset_kw, **pad_kw
+            )
+            arena = current_workspace_manager().get_simultaneous(*scratch_specs)
+            scratch = list(arena)
         else:
             arena = current_workspace_manager().get_simultaneous(
                 *metadata_specs, *scratch_specs
@@ -3091,6 +3125,71 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
                 )
             entry = shared[key] = (swa, main, replay, is_padding, metadata_buffers)
         return entry[4]
+
+    def _shared_extend_metadata(
+        self, swa, main, rows, specs, device, *, offset=0, is_padding=None
+    ):
+        """Share eager extend metadata across contiguous layers of the same
+        cache group, reusing one allocation in place when the cache group changes."""
+        replay = self._replay_start(swa)
+        is_draft = getattr(self, "is_draft", False)
+        is_ced_decoder = getattr(self, "is_ced_decoder", False)
+        key = (
+            id(swa),
+            id(main),
+            id(replay),
+            is_draft,
+            is_ced_decoder,
+            self.swa_cache_layer.block_size,
+            self.window_size,
+            self._main_page if main is not None else 0,
+            offset,
+            rows,
+            specs,
+            device,
+            id(is_padding) if is_padding is not None else None,
+        )
+        context = get_forward_context()
+        entry = context.__dict__.get("_ds41_extend_metadata")
+        if (
+            entry is None
+            or entry[0] != key
+            or entry[1] is not swa
+            or entry[2] is not main
+            or entry[3] is not replay
+            or entry[4] is not is_padding
+        ):
+            if entry is not None and entry[5] == (specs, device):
+                metadata_buffers = entry[6]
+            else:
+                metadata_buffers = tuple(
+                    torch.empty(shape, dtype=dtype, device=device)
+                    for shape, dtype in specs
+                )
+            offset_kw = {"offset": offset} if offset else {}
+            if is_padding is None:
+                self._write_decode_metadata(
+                    metadata_buffers, swa, main, rows, **offset_kw
+                )
+            else:
+                self._write_decode_metadata(
+                    metadata_buffers,
+                    swa,
+                    main,
+                    rows,
+                    is_padding=is_padding,
+                    **offset_kw,
+                )
+            entry = context.__dict__["_ds41_extend_metadata"] = (
+                key,
+                swa,
+                main,
+                replay,
+                is_padding,
+                (specs, device),
+                metadata_buffers,
+            )
+        return entry[6]
 
     def _attend_split(
         self, q, output, positions, swa, main, owner, rows, decode_rows, *, is_padding=None
@@ -3328,6 +3427,11 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
             or getattr(self, "is_ced_decoder", False)
         ):
             return ()
+        if tp_size == 2:
+            from spark_ds41.cluster_features import get_expert_offload_config
+
+            if get_expert_offload_config().enabled:
+                return ()
         n_groups = getattr(
             self,
             "n_groups",

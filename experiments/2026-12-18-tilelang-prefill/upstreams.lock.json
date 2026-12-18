@@ -11,12 +11,12 @@
       "revision": "f07ca06331e194be6b7ef56504f38a0f258535ee",
       "revision_url": "https://github.com/vllm-project/vllm/commit/f07ca06331e194be6b7ef56504f38a0f258535ee",
       "role": "serving source: canonical vllm-project/vllm at CUDA 13.5 nightly f07ca06331e1 (v0.35.0 superset) with 24 thin integration seam patches; Spark runtime code lives in packages/spark_ds41",
-      "patch_series": "experiments/2026-12-17-sparknet-no-pynccl/vllm/series",
+      "patch_series": "experiments/2026-12-18-tilelang-prefill/vllm/series",
       "prebuilt_native": true,
       "patch_count": 25,
-      "patchset_sha256": "e93bbd21996ee776153884fbb91586e67d8b7e30194e6d88a9ee3ab000bbef79",
-      "patch_head": "759ac91564944cce86cba5e89116be5a0f4d9162",
-      "expected_tree": "36c486d4e117492986c9157cd31748ac1ae7d94e"
+      "patchset_sha256": "4d6a734e50ea3655dc65a37b9bee4e56f2424c7c53d9450307197388f039fcb4",
+      "patch_head": "6a5c2b28b9218ed02caec44c993f7c8090390e9d",
+      "expected_tree": "24bccafa9ba5c390f426cfedcc502ae23ff76d04"
     },
     "vllm_base_image": {
       "kind": "oci",
@@ -30,7 +30,7 @@
       "kind": "local",
       "path": "packages/spark_ds41",
       "version": "0.1.0",
-      "expected_tree": "ff0526da249c582a5bfe87a15ec6fd4c5787c0c3adff0a6cca0cd2708156c42a",
+      "expected_tree": "2aca03fe69aa0feda2058d26f4c02bec65505cb05b8062f2d6918720ca045da3",
       "role": "standalone Spark DS4.1 runtime wheel (TileLang kernels, DSpark, direct io_uring loader, O13 pool, display carve-out, GLP, scheduler, sampling)",
       "upstream": "https://github.com/christopherowen/spark-ds41f.git",
       "tree_digest": "ad940468db428ac92d649dad5fc88ce817324524fb93cebb339721cd5c2c943a",
@@ -71,9 +71,9 @@
       "role": "TileLang v0.1.16 (640fdcae3cd9) with 14 local SM120/SM121/prepare/IKET/sync/packed-FP4-SMEM patches (0001..0014) and 0015 snapshot VERSION namespace",
       "patch_series": "experiments/2026-12-18-tilelang-prefill/tilelang/series",
       "patch_count": 15,
-      "expected_tree": "ddfac685ccca9f0982d9c6223ffdd7f929fe4199",
-      "patchset_sha256": "22289dcfaa76ceb66b48efcc5ac2f6c6bb6a6b7fd5cdd3d2c1a936bc0609e63b",
-      "patch_head": "f7ed9993a390ad5cd00b405bc450e8c0b2c6548d"
+      "expected_tree": "cc6b208abca1d315037326b6a2e907547a6e28c5",
+      "patchset_sha256": "1b4b27f32641b83570dcf6556279d450e9359203f0f5b08f198b8a3e50b77f66",
+      "patch_head": "0e4c1febedcb6a35772ae0d336a6967a7175e002"
     },
     "sparknet": {
       "kind": "git",
@@ -85,10 +85,10 @@
       "version": "0.9.4",
       "role": "sparknet 0.9.4 + 2 patches (switched/TP8 inline-828 & cyclic DirectMesh; capture-invariant direct RDMA handle and anygrid atomicInc helpers)",
       "patch_series": "experiments/2026-12-18-tilelang-prefill/sparknet/series",
-      "expected_tree": "7c665369f3641eb004871872820cfc0d521c4161",
-      "patch_head": "d14dfd7c499caa0b0fd2f6b3f91b924c56f49725",
+      "expected_tree": "83c8525f118c10f392039882b4d406affbf9f9b9",
+      "patch_head": "7ffff1e2a11eb52133e58b4e986489247b5f8c9a",
       "patch_count": 2,
-      "patchset_sha256": "5e7067f83c5296343a389c069a0ad03c72981a0bb3ba32b55ca3757b91610eb2"
+      "patchset_sha256": "70ae0299706b36babaeba633c8c3cc810402a36f4103abce47b0fab683d518c6"
     }
   },
   "references": {

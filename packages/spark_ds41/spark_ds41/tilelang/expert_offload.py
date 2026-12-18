@@ -10,7 +10,6 @@ from typing import Any
 import torch
 
 from spark_ds41.tilelang import prepare
-from vllm.model_executor.warmup.jit_warmup import JitWarmupRegistry
 from vllm.tilelang_utils import T, tilelang
 
 _PASS = {

@@ -40,7 +40,7 @@ from vllm.model_executor.layers.vocab_parallel_embedding import (
     UnquantizedEmbeddingMethod,
 )
 from spark_ds41.direct_io.weight_transfer import rebind_parameter as replace_parameter
-from spark_ds41.tilelang import prepare
+from spark_ds41.tilelang import pdl, prepare
 
 # 32-bit words in one sixteen-byte piece of a row.
 _WORDS = 4
@@ -224,6 +224,7 @@ def vocab_embedding_kernel(
         with T.Kernel(tokens, blocks, threads=threads) as (t, bx):
             if coherent:
                 T.annotate_restrict_buffers(ids, table)
+            pdl.chain()
             tx = T.get_thread_binding()
             data = T.alloc_local((per_thread * _WORDS,), T.int32)
             token = T.alloc_var(T.int64, init=T.cast(ids[t], T.int64))
@@ -304,6 +305,7 @@ def packed_vocab_embedding_kernel(
         with T.Kernel(tokens, threads=threads) as (t,):
             T.import_source(_PACKED_EMBED_HEADER)
             T.annotate_restrict_buffers(ids, values, exception_entries, row_offsets)
+            pdl.chain()
             tx = T.get_thread_binding()
             token = T.alloc_var(T.int64, init=T.cast(ids[t], T.int64))
             row = T.alloc_var(

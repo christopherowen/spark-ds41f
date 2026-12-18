@@ -1,0 +1,409 @@
+From 8a5ee7196e3aa41789ea74d016815cbb441ef537 Mon Sep 17 00:00:00 2001
+From: Christopher Owen <christopherowen@users.noreply.github.com>
+Date: Fri, 18 Dec 2026 18:45:46 +0000
+Subject: [PATCH] Optimize ring4 inline cut-through and relay poll loop; align
+ test_c_api to 0.9.4
+
+Lower ring4 split-half cut-through threshold from 8192 B to 512 B (including
+single-lane broadcasts) so small collectives such as 1440 B split into inline
+writes and start hop-2 halfway through hop-1. Replace per-call WR memset in
+post_split_half with designated initializers, hoist per-fragment descriptors out
+of the relay_both_directions_mode poll loop, defer clock_gettime until stalled
+spins, and gate drain_cq on hca_has_outstanding.
+
+Also update tests/test_c_api.cpp version assertions from 0.9.3 (903) to 0.9.4
+(904) to match the package version.
+---
+ sparknet/oneshot/_roce_proxy.c | 256 ++++++++++++++++++++-------------
+ tests/test_c_api.cpp           |   8 +-
+ 2 files changed, 161 insertions(+), 103 deletions(-)
+
+diff --git a/sparknet/oneshot/_roce_proxy.c b/sparknet/oneshot/_roce_proxy.c
+index dabe8a4..b71c215 100644
+--- a/sparknet/oneshot/_roce_proxy.c
++++ b/sparknet/oneshot/_roce_proxy.c
+@@ -1268,7 +1268,6 @@ static int post_split_half(roce_ctx_t *c, uint32_t seq,
+ 
+     struct ibv_sge sge[4];
+     struct ibv_send_wr wr[4];
+-    memset(wr, 0, sizeof(wr));
+     int n = 0;
+ 
+     if (rel_bytes != 0u) {
+@@ -1277,11 +1276,14 @@ static int post_split_half(roce_ctx_t *c, uint32_t seq,
+             .length = rel_bytes,
+             .lkey = hca->mr->lkey,
+         };
+-        wr[n].wr_id = (uint64_t)p;
+-        wr[n].sg_list = &sge[n];
+-        wr[n].num_sge = 1;
+-        wr[n].opcode = IBV_WR_RDMA_WRITE;
+-        if (rel_bytes <= hca->max_inline_data) wr[n].send_flags = IBV_SEND_INLINE;
++        wr[n] = (struct ibv_send_wr){
++            .wr_id = (uint64_t)p,
++            .next = NULL,
++            .sg_list = &sge[n],
++            .num_sge = 1,
++            .opcode = IBV_WR_RDMA_WRITE,
++            .send_flags = (rel_bytes <= hca->max_inline_data) ? IBV_SEND_INLINE : 0,
++        };
+         wr[n].wr.rdma.remote_addr = rel_recv + rel_off;
+         wr[n].wr.rdma.rkey = rkey;
+         n++;
+@@ -1294,11 +1296,14 @@ static int post_split_half(roce_ctx_t *c, uint32_t seq,
+         .length = sizeof(prog_val),
+         .lkey = 0,
+     };
+-    wr[n].wr_id = (uint64_t)p;
+-    wr[n].sg_list = &sge[n];
+-    wr[n].num_sge = 1;
+-    wr[n].opcode = IBV_WR_RDMA_WRITE;
+-    wr[n].send_flags = IBV_SEND_INLINE;
++    wr[n] = (struct ibv_send_wr){
++        .wr_id = (uint64_t)p,
++        .next = NULL,
++        .sg_list = &sge[n],
++        .num_sge = 1,
++        .opcode = IBV_WR_RDMA_WRITE,
++        .send_flags = IBV_SEND_INLINE,
++    };
+     wr[n].wr.rdma.remote_addr = rel_flag + 64u;
+     wr[n].wr.rdma.rkey = rkey;
+     n++;
+@@ -1309,11 +1314,14 @@ static int post_split_half(roce_ctx_t *c, uint32_t seq,
+             .length = loc_bytes,
+             .lkey = hca->mr->lkey,
+         };
+-        wr[n].wr_id = (uint64_t)p;
+-        wr[n].sg_list = &sge[n];
+-        wr[n].num_sge = 1;
+-        wr[n].opcode = IBV_WR_RDMA_WRITE;
+-        if (loc_bytes <= hca->max_inline_data) wr[n].send_flags = IBV_SEND_INLINE;
++        wr[n] = (struct ibv_send_wr){
++            .wr_id = (uint64_t)p,
++            .next = NULL,
++            .sg_list = &sge[n],
++            .num_sge = 1,
++            .opcode = IBV_WR_RDMA_WRITE,
++            .send_flags = (loc_bytes <= hca->max_inline_data) ? IBV_SEND_INLINE : 0,
++        };
+         wr[n].wr.rdma.remote_addr = loc_recv + loc_off;
+         wr[n].wr.rdma.rkey = rkey;
+         n++;
+@@ -1323,11 +1331,14 @@ static int post_split_half(roce_ctx_t *c, uint32_t seq,
+         .length = sizeof(seq_copy),
+         .lkey = 0,
+     };
+-    wr[n].wr_id = (uint64_t)p;
+-    wr[n].sg_list = &sge[n];
+-    wr[n].num_sge = 1;
+-    wr[n].opcode = IBV_WR_RDMA_WRITE;
+-    wr[n].send_flags = IBV_SEND_SIGNALED | IBV_SEND_INLINE;
++    wr[n] = (struct ibv_send_wr){
++        .wr_id = (uint64_t)p,
++        .next = NULL,
++        .sg_list = &sge[n],
++        .num_sge = 1,
++        .opcode = IBV_WR_RDMA_WRITE,
++        .send_flags = IBV_SEND_SIGNALED | IBV_SEND_INLINE,
++    };
+     wr[n].wr.rdma.remote_addr = loc_flag;
+     wr[n].wr.rdma.rkey = rkey;
+     n++;
+@@ -1347,8 +1358,10 @@ static int post_split_half(roce_ctx_t *c, uint32_t seq,
+ static inline uint32_t ring4_cutthrough_chunk(uint32_t nbytes, uint32_t rel_bytes) {
+     // One-piece split-half cut-through: chaining rel_bytes + progress + loc_bytes +
+     // flag into one ibv_post_send lets hop-2 queue behind loc_bytes with zero extra
+-    // doorbells and zero multi-chunk fragmentation.
+-    if (nbytes < 8192u || rel_bytes == 0u) return 0u;
++    // doorbells and zero multi-chunk fragmentation. Enable from 512 B so 1440 B
++    // (wqa_wkv) splits into 2x 720 B inline writes (zero PCIe DMA reads) and
++    // cut-through starts halfway through hop 1.
++    if (nbytes < 512u || rel_bytes == 0u) return 0u;
+     return rel_bytes;
+ }
+ 
+@@ -1380,71 +1393,96 @@ static int post_peer(roce_ctx_t *c, uint32_t seq, uint32_t nbytes,
+     return 0;
+ }
+ 
++static int hca_has_outstanding(const roce_hca_t *hca, int world);
++
++typedef struct {
++    uint64_t *prog;
++    uint32_t *flag;
++    uint8_t *received;
++    uint64_t base_byte_off;
++    uint32_t rel_bytes;
++    uint32_t chunk;
++    uint32_t n_chunks;
++    uint32_t fwd_chunks;
++    int origin;
++    int destination;
++    int lane;
++    int fragment;
++} ring4_frag_desc_t;
++
+ static int relay_both_directions_mode(roce_ctx_t *c, uint32_t seq, uint32_t nbytes,
+                                       int exchange, int single_lane) {
+-    struct timespec start, now;
+-    clock_gettime(CLOCK_MONOTONIC, &start);
++    struct timespec start = {0, 0}, now;
++    int have_start = 0;
+     volatile uint32_t *ctrl = (volatile uint32_t *)(c->region + c->ctrl_off);
+-    // The same timeout as the kernels' waits (microseconds, host-set): a relay
+-    // waits for the same peers, so it may wait as long and no longer.
+-    const int64_t limit_ns = 1000LL * (int64_t)__atomic_load_n(&ctrl[ROCE_CTRL_TIMEOUT_WORD], __ATOMIC_RELAXED);
++    int64_t limit_ns = 0;
+     const int active_stripes = single_lane ? 1 : c->n_stripes;
+-    unsigned pending = (1u << (2 * active_stripes)) - 1u;
+-    uint32_t fwd_chunks[2 * ROCE_MAX_STRIPES] = {0};
+-    for (unsigned spins = 0;; spins++) {
+-        if (!atomic_load_explicit(&c->running, memory_order_relaxed)) {
+-            snprintf(c->err, sizeof(c->err), "relay stopped at seq %u: the runtime is closing", seq);
+-            return -1;
+-        }
+-        uint32_t failed = __atomic_load_n(&ctrl[2], __ATOMIC_ACQUIRE);
+-        if (failed != 0) {
+-            snprintf(c->err, sizeof(c->err),
+-                     "relay stopped at seq %u: this rank's collective at seq %u timed out", seq, failed);
+-            return -1;
+-        }
++    const int n_frags = 2 * active_stripes;
++    const int prev = (c->rank + c->world - 1) % c->world;
++    const int next = (c->rank + 1) % c->world;
++    const size_t slot = (size_t)(seq & 1u);
++    const size_t fl = (size_t)flag_lanes(c);
++
++    ring4_frag_desc_t desc[2 * ROCE_MAX_STRIPES];
++    for (int fragment = 0; fragment < n_frags; fragment++) {
++        int direction = fragment & 1;
++        int lane = fragment >> 1;
++        int origin = (direction == 0) ? prev : next;
++        int destination = (direction == 0) ? next : prev;
++        int stage_slot = exchange ? c->rank : origin;
++        int stage_lane = exchange ? fragment : lane;
++        uint8_t *flag_base = c->region + c->flag_off +
++            (((size_t)stage_slot * ROCE_SLOTS + slot) * fl + (size_t)stage_lane) * ROCE_FLAG_STRIDE;
++        uint32_t offset, packs;
++        stripe_range(nbytes, active_stripes, lane, &offset, &packs);
++        uint32_t first = (packs + ((seq + (uint32_t)lane) & 1u)) / 2;
++        if (direction == 0) packs = first;
++        else { offset += first; packs -= first; }
++        uint32_t rel_bytes = packs * 16u;
++        uint32_t chunk = (exchange && single_lane) ? 0u : ring4_cutthrough_chunk(nbytes, rel_bytes);
++        desc[fragment] = (ring4_frag_desc_t){
++            .prog = (uint64_t *)(flag_base + 64u),
++            .flag = (uint32_t *)flag_base,
++            .received = c->region + c->recv_off +
++                ((size_t)stage_slot * ROCE_SLOTS + slot) * c->slot_bytes,
++            .base_byte_off = (uint64_t)offset * 16u,
++            .rel_bytes = rel_bytes,
++            .chunk = chunk,
++            .n_chunks = (chunk > 0u) ? ((rel_bytes + chunk - 1u) / chunk) : 0u,
++            .fwd_chunks = 0u,
++            .origin = origin,
++            .destination = destination,
++            .lane = lane,
++            .fragment = fragment,
++        };
++    }
++
++    unsigned pending = (1u << n_frags) - 1u;
++    for (unsigned spins = 1u;; spins++) {
+         // Do not wait for one direction before progressing the other. Each
+         // fragment can forward as soon as its own first-hop lane (or cut-through
+         // chunk) has arrived.
+-        for (int fragment = 0; fragment < 2 * active_stripes; fragment++) {
++        for (int fragment = 0; fragment < n_frags; fragment++) {
+             unsigned bit = 1u << fragment;
+             if (!(pending & bit)) continue;
+-            int direction = fragment % 2, lane = fragment / 2;
+-            int prev = (c->rank + c->world - 1) % c->world;
+-            int next = (c->rank + 1) % c->world;
+-            int origin = direction == 0 ? prev : next;
+-            int destination = direction == 0 ? next : prev;
+-            int stage_slot = exchange ? c->rank : origin;
+-            int stage_lane = exchange ? fragment : lane;
+-            uint8_t *flag_base = c->region + c->flag_off +
+-                (((size_t)stage_slot * ROCE_SLOTS + (seq & 1u)) * flag_lanes(c) + stage_lane) * ROCE_FLAG_STRIDE;
+-            uint32_t offset, packs;
+-            stripe_range(nbytes, active_stripes, lane, &offset, &packs);
+-            // Split each physical stripe into disjoint 16-byte packs. Rotate
+-            // the odd pack across epochs and lanes instead of biasing one path.
+-            uint32_t first = (packs + ((seq + (uint32_t)lane) & 1u)) / 2;
+-            if (direction == 0) packs = first;
+-            else { offset += first; packs -= first; }
+-            uint32_t rel_bytes = packs * 16u;
+-            uint32_t chunk = single_lane ? 0u : ring4_cutthrough_chunk(nbytes, rel_bytes);
+-            uint8_t *received = c->region + c->recv_off +
+-                ((size_t)stage_slot * ROCE_SLOTS + (seq & 1u)) * c->slot_bytes;
+-            if (chunk > 0u) {
+-                uint32_t n_chunks = (rel_bytes + chunk - 1u) / chunk;
+-                uint64_t *prog = (uint64_t *)(flag_base + 64u);
+-                uint64_t pv = __atomic_load_n(prog, __ATOMIC_ACQUIRE);
++            ring4_frag_desc_t *d = &desc[fragment];
++            if (d->chunk > 0u) {
++                uint64_t pv = __atomic_load_n(d->prog, __ATOMIC_ACQUIRE);
+                 if (pv == 0ull) continue;
+                 uint32_t pseq = (uint32_t)(pv >> 32);
+-                if ((int32_t)(pseq - seq) > 0) {
+-                    snprintf(c->err, sizeof(c->err), "relay slot overwritten: rank %d seq %u saw %u", origin, seq, pseq);
+-                    return -1;
++                if (pseq != seq) {
++                    if ((int32_t)(pseq - seq) > 0) {
++                        snprintf(c->err, sizeof(c->err), "relay slot overwritten: rank %d seq %u saw %u", d->origin, seq, pseq);
++                        return -1;
++                    }
++                    continue;
+                 }
+-                if (pseq != seq) continue;
+                 uint32_t avail = (uint32_t)pv;
+-                if (avail > n_chunks) {
+-                    snprintf(c->err, sizeof(c->err), "relay chunk progress out of range: %u > %u", avail, n_chunks);
++                if (avail <= d->fwd_chunks) continue;
++                if (avail > d->n_chunks) {
++                    snprintf(c->err, sizeof(c->err), "relay chunk progress out of range: %u > %u", avail, d->n_chunks);
+                     return -1;
+                 }
+-                if (avail <= fwd_chunks[fragment]) continue;
+ #if defined(__aarch64__)
+                 __asm__ volatile("dmb oshld" ::: "memory");
+ #elif defined(__x86_64__)
+@@ -1452,31 +1490,32 @@ static int relay_both_directions_mode(roce_ctx_t *c, uint32_t seq, uint32_t nbyt
+ #else
+                 __sync_synchronize();
+ #endif
+-                uint32_t start_off = fwd_chunks[fragment] * chunk;
+-                uint32_t end_off = (avail == n_chunks) ? rel_bytes : (avail * chunk);
++                uint32_t start_off = d->fwd_chunks * d->chunk;
++                uint32_t end_off = (avail == d->n_chunks) ? d->rel_bytes : (avail * d->chunk);
+                 uint32_t sub_bytes = end_off - start_off;
+-                uint64_t byte_off = (uint64_t)offset * 16u + (uint64_t)start_off;
+-                if (avail < n_chunks) {
+-                    if (post_fragment_data_only(c, seq, origin, destination, received, lane,
++                uint64_t byte_off = d->base_byte_off + (uint64_t)start_off;
++                if (avail < d->n_chunks) {
++                    if (post_fragment_data_only(c, seq, d->origin, d->destination, d->received, d->lane,
+                                                 byte_off, sub_bytes) != 0)
+                         return -1;
+-                    fwd_chunks[fragment] = avail;
++                    d->fwd_chunks = avail;
+                 } else {
+-                    if (post_fragment(c, seq, origin, destination, received, lane,
+-                                      byte_off, sub_bytes, fragment) != 0)
++                    if (post_fragment(c, seq, d->origin, d->destination, d->received, d->lane,
++                                      byte_off, sub_bytes, d->fragment) != 0)
+                         return -1;
+-                    fwd_chunks[fragment] = avail;
++                    d->fwd_chunks = avail;
+                     pending &= ~bit;
+                 }
+                 continue;
+             }
+-            uint32_t *flag = (uint32_t *)flag_base;
+-            uint32_t observed = __atomic_load_n(flag, __ATOMIC_ACQUIRE);
+-            if ((int32_t)(observed - seq) > 0) {
+-                snprintf(c->err, sizeof(c->err), "relay slot overwritten: rank %d seq %u saw %u", origin, seq, observed);
+-                return -1;
++            uint32_t observed = __atomic_load_n(d->flag, __ATOMIC_ACQUIRE);
++            if (observed != seq) {
++                if ((int32_t)(observed - seq) > 0) {
++                    snprintf(c->err, sizeof(c->err), "relay slot overwritten: rank %d seq %u saw %u", d->origin, seq, observed);
++                    return -1;
++                }
++                continue;
+             }
+-            if (observed != seq) continue;
+             // Match rdma-core's device-to-CPU barrier after observing ordered
+             // DMA flags; normal C acquire alone need not include the NIC domain.
+ #if defined(__aarch64__)
+@@ -1489,24 +1528,43 @@ static int relay_both_directions_mode(roce_ctx_t *c, uint32_t seq, uint32_t nbyt
+             // Preserve the original source's slot. Its N+2 cannot begin until
+             // the opposite GPU has consumed BOTH fragments of N. Zero-length
+             // fragments still publish a flag, including the 16-byte case.
+-            if (post_fragment(c, seq, origin, destination, received, lane,
+-                              (uint64_t)offset * 16, rel_bytes, fragment) != 0)
++            if (post_fragment(c, seq, d->origin, d->destination, d->received, d->lane,
++                              d->base_byte_off, d->rel_bytes, d->fragment) != 0)
+                 return -1;
+             pending &= ~bit;
+         }
+         if (!pending) return 0;
+-        if ((spins & 63u) == 0) {
+-            for (int h = 0; h < c->n_hca; h++)
+-                if (drain_cq(c, h) != 0) return -1;
++        if ((spins & 63u) == 32u) {
++            for (int h = 0; h < c->n_hca; h++) {
++                if (hca_has_outstanding(&c->hca[h], c->world) && drain_cq(c, h) != 0) return -1;
++            }
+         }
+-        if ((spins & 4095u) == 0) {
+-            clock_gettime(CLOCK_MONOTONIC, &now);
+-            if ((now.tv_sec - start.tv_sec) * 1000000000LL + now.tv_nsec - start.tv_nsec >= limit_ns) {
+-                snprintf(c->err, sizeof(c->err), "relay timed out after %.3f s: seq %u pending 0x%x",
+-                         (double)limit_ns / 1e9, seq, pending);
++        if ((spins & 255u) == 0u) {
++            if (!atomic_load_explicit(&c->running, memory_order_relaxed)) {
++                snprintf(c->err, sizeof(c->err), "relay stopped at seq %u: the runtime is closing", seq);
++                return -1;
++            }
++            uint32_t failed = __atomic_load_n(&ctrl[2], __ATOMIC_ACQUIRE);
++            if (failed != 0) {
++                snprintf(c->err, sizeof(c->err),
++                         "relay stopped at seq %u: this rank's collective at seq %u timed out", seq, failed);
+                 return -1;
+             }
+         }
++        if ((spins & 4095u) == 0u) {
++            if (!have_start) {
++                clock_gettime(CLOCK_MONOTONIC, &start);
++                limit_ns = 1000LL * (int64_t)__atomic_load_n(&ctrl[ROCE_CTRL_TIMEOUT_WORD], __ATOMIC_RELAXED);
++                have_start = 1;
++            } else {
++                clock_gettime(CLOCK_MONOTONIC, &now);
++                if ((now.tv_sec - start.tv_sec) * 1000000000LL + now.tv_nsec - start.tv_nsec >= limit_ns) {
++                    snprintf(c->err, sizeof(c->err), "relay timed out after %.3f s: seq %u pending 0x%x",
++                             (double)limit_ns / 1e9, seq, pending);
++                    return -1;
++                }
++            }
++        }
+     }
+ }
+ 
+@@ -1642,7 +1700,7 @@ static int post_op(roce_ctx_t *c, uint32_t seq, uint32_t raw_nbytes) {
+                 }
+             }
+         }
+-        if (c->ring4 == 1 && !exchange && !single_lane && nbytes >= 8192u) {
++        if (c->ring4 == 1 && !exchange && nbytes >= 512u) {
+             // Split-half cut-through broadcast on ring4: chain each neighbour's
+             // relayed half + progress word + local-only half + GPU flag into
+             // one ibv_post_send per (lane, dir) so hop-2 starts immediately
+diff --git a/tests/test_c_api.cpp b/tests/test_c_api.cpp
+index 5b3f84e..b2dcb1d 100644
+--- a/tests/test_c_api.cpp
++++ b/tests/test_c_api.cpp
+@@ -26,14 +26,14 @@ int roce_mesh_failed(const roce_mesh_t *) { return 0; }
+ static void test_version_macros() {
+     static_assert(SPARKNET_VERSION_MAJOR == 0, "major version");
+     static_assert(SPARKNET_VERSION_MINOR == 9, "minor version");
+-    static_assert(SPARKNET_VERSION_PATCH == 3, "patch version");
++    static_assert(SPARKNET_VERSION_PATCH == 4, "patch version");
+     static_assert(SPARKNET_VERSION_AT_LEAST(0, 8, 0), "version at least 0.8.0");
+-    static_assert(SPARKNET_VERSION_AT_LEAST(0, 9, 3), "version at least 0.9.3");
++    static_assert(SPARKNET_VERSION_AT_LEAST(0, 9, 4), "version at least 0.9.4");
+     static_assert(!SPARKNET_VERSION_AT_LEAST(0, 10, 0), "not yet 0.10.0");
+     static_assert(SPARKNET_ROCE_MESH_ABI_VERSION == 2, "roce mesh abi v2");
+     static_assert(SPARKNET_ROCE_MESH_MAX_WORLD == 8, "roce mesh max world 8");
+-    assert(std::strcmp(sparknet::version_string(), "0.9.3") == 0);
+-    assert(sparknet::version_number() == 903);
++    assert(std::strcmp(sparknet::version_string(), "0.9.4") == 0);
++    assert(sparknet::version_number() == 904);
+ }
+ 
+ static void test_cidr_and_topology() {
+-- 
+2.43.0
+

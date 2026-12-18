@@ -1,0 +1,48 @@
+From 9575daf608e670e98eb44aedbaaf9cfd650f20c1 Mon Sep 17 00:00:00 2001
+From: Yijing Wang <lodfrost@sjtu.edu.cn>
+Date: Wed, 16 Dec 2026 13:15:45 +0000
+Subject: [PATCH] [Bugfix][Scheduler] Preserve encoder budget refunds on
+ preemption
+
+Upstream PR: vllm-project/vllm#73393 (MERGED, a7d648a66e)
+Upstream base: f07ca06331e194be6b7ef56504f38a0f258535ee + local 0001..0029
+Rebased cleanly onto #72409 and local 0008 scheduler loop indentation in vllm/v1/core/sched/scheduler.py.
+---
+ vllm/v1/core/sched/scheduler.py | 7 +++++--
+ 1 file changed, 5 insertions(+), 2 deletions(-)
+
+diff --git a/vllm/v1/core/sched/scheduler.py b/vllm/v1/core/sched/scheduler.py
+index 9775fcd..f9d8ea4 100644
+--- a/vllm/v1/core/sched/scheduler.py
++++ b/vllm/v1/core/sched/scheduler.py
+@@ -1037,7 +1037,7 @@ class Scheduler(SparkSchedulerMixin, SchedulerInterface):
+                     [] if self.is_mm_encoder_only else None
+                 )
+                 evictions: list[tuple[str, int]] = []
+-                new_encoder_compute_budget = encoder_compute_budget
++                encoder_compute_cost = 0
+                 new_cache_hits: list[int] | None = None
+                 if request.has_encoder_inputs:
+                     new_cache_hits = []
+@@ -1057,6 +1057,9 @@ class Scheduler(SparkSchedulerMixin, SchedulerInterface):
+                         publication_inputs=publication_inputs,
+                         new_cache_hits=new_cache_hits,
+                     )
++                    encoder_compute_cost = (
++                        encoder_compute_budget - new_encoder_compute_budget
++                    )
+ 
+                 # Multi-module MTP: avoid ending a prefill chunk within
+                 # num_prefill_lookahead of the prefill end.
+@@ -1254,7 +1257,7 @@ class Scheduler(SparkSchedulerMixin, SchedulerInterface):
+                     scheduled_encoder_inputs[request_id] = encoder_inputs_to_schedule
+                     if iteration_details is not None:
+                         num_scheduled_encoder_inputs += len(encoder_inputs_to_schedule)
+-                    encoder_compute_budget = new_encoder_compute_budget
++                    encoder_compute_budget -= encoder_compute_cost
+                 if encoder_inputs_to_schedule or external_load_encoder_input:
+                     self._allocate_encoder_inputs(
+                         request,
+-- 
+2.43.0
+

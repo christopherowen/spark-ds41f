@@ -230,10 +230,20 @@ def _restore_l2_persist_limit(dev_idx: int) -> None:
         rt.cudaDeviceSetLimit(ctypes.c_int(6), ctypes.c_size_t(prev_bytes))
 
 
+def l2_persist_scope_active(dev_idx: int) -> bool:
+    """Return whether a multi-layer prefill persisting-L2 scope is active."""
+    return _L2_PERSIST_SCOPE_DEPTH.get(dev_idx, 0) > 0
+
+
+def ensure_l2_persist_limit(dev_idx: int) -> int:
+    """Ensure the shared persisting-L2 carve-out is active and return its cap."""
+    return _L2_PERSIST_LIMIT_BYTES if _ensure_l2_persist_limit(dev_idx) else 0
+
+
 @contextlib.contextmanager
 def l2_persist_scope(device: torch.device | int | None = None):
-    """Hold the prefill mHC persisting-L2 limit across a full multi-layer
-    prefill forward pass and restore the previous limit once on exit."""
+    """Hold the shared 12 MiB prefill persisting-L2 limit across a full
+    multi-layer prefill forward pass and restore the previous limit once on exit."""
     if not torch.cuda.is_available() or torch.cuda.is_current_stream_capturing():
         yield
         return
@@ -243,7 +253,10 @@ def l2_persist_scope(device: torch.device | int | None = None):
         dev_idx = _normalize_device(device).index or 0
     else:
         dev_idx = torch.cuda.current_device()
-    _L2_PERSIST_SCOPE_DEPTH[dev_idx] = _L2_PERSIST_SCOPE_DEPTH.get(dev_idx, 0) + 1
+    prev_depth = _L2_PERSIST_SCOPE_DEPTH.get(dev_idx, 0)
+    _L2_PERSIST_SCOPE_DEPTH[dev_idx] = prev_depth + 1
+    if prev_depth == 0:
+        _ensure_l2_persist_limit(dev_idx)
     try:
         yield
     finally:
@@ -570,6 +583,8 @@ def finalize_prefill(
             b_val = T.alloc_local((1,), T.float32)
             q_buf = T.alloc_local((splits,), T.float32)
 
+            pdl.chain()
+
             if tx < 24:
                 mix_idx = T.if_then_else(tx < 16, tx + 2 * MULT, tx - 16)
                 scale_idx = T.if_then_else(tx < 16, 2, (tx - 16) // MULT)
@@ -582,8 +597,6 @@ def finalize_prefill(
                     if chunk < chunks:
                         for v in T.vectorized(VEC):
                             wv[step * VEC + v] = weight[chunk * VEC + v]
-
-            pdl.chain()
 
             if tx < 32:
                 rms_l = T.alloc_local((1,), T.float32)

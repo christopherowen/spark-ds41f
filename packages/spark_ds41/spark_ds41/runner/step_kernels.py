@@ -3,7 +3,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Collection, Sequence
+from collections.abc import Sequence
 from typing import Any, cast
 
 import torch
@@ -13,18 +13,8 @@ from spark_ds41.sampling import tilelang_inputs, tilelang_sampling, tilelang_tok
 from vllm import envs
 from vllm.config import VllmConfig, get_layers_from_vllm_config
 from vllm.model_executor.layers.attention_layer_base import AttentionLayerBase
-from vllm.v1.kv_cache_interface import (
-    KVCacheConfig,
-    KVCacheGroup,
-    KVCacheSpec,
-)
+from vllm.v1.kv_cache_interface import KVCacheConfig, KVCacheGroup
 from vllm.v1.worker.utils import AttentionGroup, prepare_kernel_block_sizes
-
-
-def iter_layer_specs(kv_cache_spec: Any) -> Collection[KVCacheSpec]:
-    if hasattr(kv_cache_spec, "kv_cache_specs"):
-        return kv_cache_spec.kv_cache_specs.values()
-    return (kv_cache_spec,)
 
 
 def dead_rows_enabled(vllm_config: Any = None) -> bool:

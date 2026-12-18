@@ -44,6 +44,21 @@ import string
 from pathlib import Path
 
 SITE_FILE = "config/site.json"
+NODES_FILE = "config/nodes.json"
+NODE_MAP_EXAMPLES = {
+    NODES_FILE: "config/nodes.example.json",
+    "config/nodes-direct2.local.json": "config/examples/nodes-direct2.json",
+    "config/nodes-pp2-tp2.local.json": "config/examples/nodes-pp2-tp2.json",
+    "config/nodes-ring4.local.json": "config/examples/nodes-ring4.json",
+    "config/nodes-switched.local.json": "config/examples/nodes-switched.json",
+    "config/nodes-switched2.local.json": "config/examples/nodes-switched2.json",
+    "config/nodes-switched3.local.json": "config/examples/nodes-switched3.json",
+    "config/nodes-switched5.local.json": "config/examples/nodes-switched5.json",
+    "config/nodes-switched6.local.json": "config/examples/nodes-switched6.json",
+    "config/nodes-switched7.local.json": "config/examples/nodes-switched7.json",
+    "config/nodes-switched8.local.json": "config/examples/nodes-switched8.json",
+    "config/nodes-tp1.local.json": "config/examples/nodes-tp1.json",
+}
 # The recipe values a site may name for itself in SITE_FILE, without a commit.
 SITE_SOCKET_ENVIRONMENT_KEYS = ("GLOO_SOCKET_IFNAME", "NCCL_SOCKET_IFNAME", "TP_SOCKET_IFNAME")
 PROMPT_REPLAY_ENV = "VLLM_DS41_CED_REPLAY_WINDOW"
@@ -89,6 +104,22 @@ TYPED_FEATURE_KEYS = ("ced", "scheduler", "l2_prefetch", "expert_offload", "pipe
 SHAPE_KEYS = {"extends", "nodes", "pipeline_parallel_size", "nodes_config", "fabric", "sizing",
               "cudagraph_mode", "speculative", "environment", "host", "engram_on_disk",
               *TYPED_FEATURE_KEYS, "benchmark_reference", "notes"}
+# Top-level keys an arm overlay's ``set`` block may name (fail-closed against silent no-ops).
+OVERLAY_SET_KEYS = frozenset({
+    "build", "container", "deployment", "distributed", "drafter", "drafters",
+    "drafts", "engram_on_disk", "environment", "fabric", "generation_defaults",
+    "glp", "host", "model", "models", "nodes", "nodes_config",
+    "pipeline_parallel_size", "promoted_baseline", "serve_args", "sizing",
+    "speculative", "upstreams_config", *TYPED_FEATURE_KEYS,
+})
+OVERLAY_SIZING_KEYS = frozenset((*SIZING_KEYS, "memory_gib", "engram_on_disk", "renderer_num_workers"))
+_SIZING_FLAGS = {
+    "max_model_len": "--max-model-len",
+    "max_num_seqs": "--max-num-seqs",
+    "max_num_batched_tokens": "--max-num-batched-tokens",
+    "kv_cache_memory_bytes": "--kv-cache-memory-bytes",
+    "prefix_cache_retention_interval": "--prefix-cache-retention-interval",
+}
 SWITCHED_STRIP_RING_KEYS = (
     "NCCL_SWITCHLESS_BIDIRECTIONAL", "NCCL_MIN_TRAFFIC_PER_CHANNEL",
     "NCCL_THREAD_THRESHOLDS", "NCCL_ALGO", "NCCL_MIN_NCHANNELS",
@@ -950,6 +981,80 @@ def is_overlay(cluster: dict) -> bool:
     return "extends" in cluster
 
 
+def _set_serve_flag(args: list[str], flag: str, value: str) -> None:
+    if flag in args:
+        at = args.index(flag)
+        if at + 1 < len(args) and not args[at + 1].startswith("--"):
+            args[at + 1] = value
+
+
+def _refresh_derived_capture_args(
+    cluster: dict,
+    *,
+    drafts: int,
+    explicit_options: dict[str, str],
+) -> None:
+    """Re-derive capture ladder and long-prefill threshold after an overlay changes
+    ``drafts`` or ``sizing``, respecting flags the arm explicitly set in ``serve_options``."""
+    args = list(cluster.get("serve_args", []))
+    streams_raw = _argument(args, "--max-num-seqs")
+    if streams_raw is None or not str(streams_raw).isdigit():
+        return
+    rows = int(streams_raw) * (1 + drafts)
+    if "--max-cudagraph-capture-size" not in explicit_options:
+        _set_serve_flag(args, "--max-cudagraph-capture-size", str(rows))
+    if "--compilation-config" not in explicit_options and "--compilation-config" in args:
+        at = args.index("--compilation-config") + 1
+        if at < len(args) and not args[at].startswith("--"):
+            try:
+                compilation = json.loads(args[at])
+            except ValueError:
+                compilation = None
+            if isinstance(compilation, dict):
+                if "cudagraph_capture_sizes" in compilation:
+                    compilation["cudagraph_capture_sizes"] = capture_sizes(rows)
+                if "max_cudagraph_capture_size" in compilation:
+                    compilation["max_cudagraph_capture_size"] = rows
+                args[at] = json.dumps(compilation, separators=(",", ":"))
+    batched_raw = _argument(args, "--max-num-batched-tokens")
+    if (
+        "--long-prefill-token-threshold" not in explicit_options
+        and batched_raw is not None
+        and str(batched_raw).isdigit()
+        and int(batched_raw) > rows
+    ):
+        _set_serve_flag(args, "--long-prefill-token-threshold", str(int(batched_raw) - rows))
+    cluster["serve_args"] = args
+
+
+def _validate_overlay_set_keys(sets: object) -> dict:
+    if not isinstance(sets, dict):
+        raise SystemExit("an arm overlay's set must be an object")
+    unknown = sorted(set(sets) - OVERLAY_SET_KEYS)
+    if unknown:
+        hints = []
+        for key in unknown:
+            if key == "env":
+                hints.append("env (did you mean environment?)")
+            elif key == "cudagraph_mode":
+                hints.append("cudagraph_mode (use serve_options on --compilation-config)")
+            else:
+                hints.append(key)
+        raise SystemExit("an arm overlay's set does not support: " + ", ".join(hints))
+    return sets
+
+
+def _current_drafts(args: list[str]) -> int:
+    raw = _argument(args, "--speculative-config")
+    if not raw:
+        return 0
+    try:
+        spec = json.loads(raw)
+    except ValueError:
+        return 0
+    return int(spec.get("num_speculative_tokens", 0)) if isinstance(spec, dict) else 0
+
+
 def overlay(arm: dict, base: dict) -> dict:
     """An experiment arm: ``base`` (the recipe at a shape, or another arm, already
     resolved) with ``set`` merged in, the values of the ``serve_options`` it changes, and
@@ -967,9 +1072,10 @@ def overlay(arm: dict, base: dict) -> dict:
     if unknown:
         raise SystemExit("an arm overlay holds extends, set, serve_options, add_serve_options, unset and notes; not "
                          + ", ".join(sorted(unknown)))
+    sets = _validate_overlay_set_keys(arm.get("set", {}))
     base_tau = _existing_dead_rows_tau(base.get("serve_args", []))
     had_managed_additional = _has_typed_features(base) or base_tau is not None
-    cluster = _merge(base, arm.get("set", {}))
+    cluster = _merge(base, sets)
     for flag, value in arm.get("serve_options", {}).items():
         args = cluster["serve_args"]
         if args.count(flag) != 1 or args.index(flag) + 1 == len(args) or args[args.index(flag) + 1].startswith("--"):
@@ -986,7 +1092,56 @@ def overlay(arm: dict, base: dict) -> dict:
         if not isinstance(value, str):
             raise SystemExit(f"the arm adds {flag} to {value!r}: serve_args values are strings")
         args.extend([flag, value])
-    sets = arm.get("set", {})
+    serve_options = arm.get("serve_options", {})
+    refresh_capture_drafts: int | None = None
+    if "sizing" in sets:
+        sizing = cluster.pop("sizing")
+        if not isinstance(sizing, dict):
+            raise SystemExit("set.sizing must be an object")
+        bad_sizing = sorted(set(sizing) - OVERLAY_SIZING_KEYS)
+        if bad_sizing:
+            raise SystemExit(f"set.sizing has unsupported keys: {', '.join(bad_sizing)}")
+        if "engram_on_disk" in sizing and "engram_on_disk" not in sets:
+            _with_engram_on_disk(cluster, sizing["engram_on_disk"])
+        if "memory_gib" in sizing and sizing["memory_gib"] is not None:
+            docker_args = cluster.get("container", {}).get("docker_run_args")
+            if isinstance(docker_args, list):
+                mg = sizing["memory_gib"]
+                cluster["container"]["docker_run_args"] = [
+                    f"--memory={mg}g" if arg.startswith("--memory=") else
+                    f"--memory-swap={mg}g" if arg.startswith("--memory-swap=") else arg
+                    for arg in docker_args
+                ]
+        if "serve_args" not in sets:
+            args = list(cluster.get("serve_args", []))
+            for key, flag in _SIZING_FLAGS.items():
+                if key in sizing and flag not in serve_options:
+                    _set_serve_flag(args, flag, str(sizing[key]))
+            cluster["serve_args"] = args
+            if "max_num_seqs" in sizing or "max_num_batched_tokens" in sizing:
+                refresh_capture_drafts = _current_drafts(args)
+    if "drafts" in sets:
+        drafts_val = cluster.pop("drafts")
+        if not _is_int(drafts_val) or drafts_val < 0:
+            raise SystemExit(f"set.drafts must be a non-negative integer, got {drafts_val!r}")
+        spec_set = sets.get("speculative")
+        if spec_set is False and drafts_val > 0:
+            raise SystemExit("set.drafts conflicts with set.speculative=false")
+        if isinstance(spec_set, dict) and "num_speculative_tokens" in spec_set:
+            if spec_set["num_speculative_tokens"] != drafts_val:
+                raise SystemExit(
+                    f"set.drafts ({drafts_val}) conflicts with set.speculative.num_speculative_tokens "
+                    f"({spec_set['num_speculative_tokens']})"
+                )
+        if drafts_val == 0:
+            if not isinstance(spec_set, dict):
+                _with_speculative(cluster, {"speculative": False})
+        else:
+            if "--speculative-config" not in cluster.get("serve_args", []):
+                raise SystemExit("set.drafts requires --speculative-config in the base serve_args")
+            _with_speculative(cluster, {"speculative": {"num_speculative_tokens": drafts_val}})
+        if "serve_args" not in sets:
+            refresh_capture_drafts = drafts_val
     if "sink" in sets and sets["sink"] is None:
         cluster.pop("sink", None)
     if "models" in cluster and ("model" in sets or "mounts" in sets.get("container", {})):
@@ -1027,8 +1182,16 @@ def overlay(arm: dict, base: dict) -> dict:
     overlay_tau: object = _KEEP_TAU
     if "speculative" in sets:
         overlay_tau = _with_speculative(cluster, {"speculative": cluster.pop("speculative")})
+        if sets["speculative"] is False and refresh_capture_drafts is not None:
+            refresh_capture_drafts = 0
     elif "serve_args" in sets and base_tau is not None and "--speculative-config" in cluster.get("serve_args", []):
         overlay_tau = base_tau
+    if refresh_capture_drafts is not None and "serve_args" not in sets:
+        _refresh_derived_capture_args(
+            cluster,
+            drafts=refresh_capture_drafts,
+            explicit_options=serve_options,
+        )
     for dotted in arm.get("unset", []):
         parts = dotted.split(".")
         node = cluster
@@ -1164,11 +1327,3 @@ def chosen_shape(recipe: dict, root: Path, override: str | None = None) -> str |
     """The shape to resolve ``recipe`` at: ``override`` (``--shape``), else the one this
     site is cabled as (``config/site.json``), else the recipe's ``default_shape``."""
     return override or site_shape(root) or recipe.get("default_shape")
-
-
-def node_map_problems(shape: dict, nodes: dict) -> list[str]:
-    """A node map that cannot serve this shape."""
-    count = len(nodes["nodes"])
-    if count != int(shape["nodes"]):
-        return [f"the node map has {count} nodes and the shape needs {shape['nodes']}"]
-    return []

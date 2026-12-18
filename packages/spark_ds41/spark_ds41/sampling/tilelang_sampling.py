@@ -115,9 +115,49 @@ __device__ __forceinline__ unsigned int vllm_randint64_offset32(long long seed,
 }
 
 // tl.randint(seed, offset) for a uint32 seed (tl.randint's own result, widened
-// with zeros) and an int32 offset (no high word).
+// with zeros) and an int32 offset (no high word). Constant-folds zero c1/c2/c3/k1
+// in round 0, c1==0 in round 1, unused c3 in round 8, and returns c0 in round 9
+// (bit-exact with vllm_philox((unsigned int)offset, 0u, 0u, 0u, seed, 0u)).
 __device__ __forceinline__ unsigned int vllm_randint32(unsigned int seed, int offset) {
-  return vllm_philox((unsigned int)offset, 0u, 0u, 0u, seed, 0u);
+  const unsigned int M0 = 0xCD9E8D57u;
+  const unsigned int M1 = 0xD2511F53u;
+  const unsigned int K0 = 0x9E3779B9u;
+  const unsigned int K1 = 0xBB67AE85u;
+  unsigned int c0 = seed;
+  unsigned int c1 = 0u;
+  unsigned int c2 = __umulhi(M1, (unsigned int)offset);
+  unsigned int c3 = M1 * (unsigned int)offset;
+  {
+    const unsigned int b = c2;
+    const unsigned int nc0 = __umulhi(M0, b) ^ (seed + K0);
+    const unsigned int nc2 = __umulhi(M1, c0) ^ c3 ^ K1;
+    c1 = M0 * b;
+    c3 = M1 * c0;
+    c0 = nc0;
+    c2 = nc2;
+  }
+  unsigned int k0 = seed + 2u * K0;
+  unsigned int k1 = 2u * K1;
+#pragma unroll
+  for (int r = 2; r < 8; ++r) {
+    const unsigned int a = c0;
+    const unsigned int b = c2;
+    c0 = __umulhi(M0, b) ^ c1 ^ k0;
+    c2 = __umulhi(M1, a) ^ c3 ^ k1;
+    c1 = M0 * b;
+    c3 = M1 * a;
+    k0 += K0;
+    k1 += K1;
+  }
+  {
+    const unsigned int a = c0;
+    const unsigned int b = c2;
+    c0 = __umulhi(M0, b) ^ c1 ^ k0;
+    c2 = __umulhi(M1, a) ^ c3 ^ k1;
+    c1 = M0 * b;
+    k0 += K0;
+  }
+  return __umulhi(M0, c2) ^ c1 ^ k0;
 }
 
 // gumbel.py's FP32 noise of one Philox word, as Triton 3.5 compiles
@@ -126,9 +166,12 @@ __device__ __forceinline__ unsigned int vllm_randint32(unsigned int seed, int of
 // __nv_log1pf of 0 - u and __nv_logf of 0 - that, negated.
 __device__ __forceinline__ float vllm_gumbel_noise(unsigned int word) {
   float noise;
+  // u = max(|int32(word)| * 0f2FFFFFFF, 0f2FFFFFFF) is strictly in
+  // [2^-31*(1-2^-24), 1-2^-24], so v = -u is strictly in (-1, 0) and
+  // y = -log1p(v) is strictly normal finite positive; exceptional-range
+  // selects are dead for all 2^32 words (verified exhaustively bit-exact).
   asm("{\n"
-      ".reg .pred fin, inside, zero, tiny;\n"
-      ".reg .b32 x, s, u, v, t, e, m, k, a, r, f, p, q, l, w, y, z, o;\n"
+      ".reg .b32 x, s, u, v, t, e, m, k, a, r, f, p, q, l, y;\n"
       // uint_to_uniform_float: where(x < 0, -x - 1, x) * 4.6566127342e-10
       "shr.s32 s, %1, 31;\n"
       "xor.b32 x, s, %1;\n"
@@ -157,26 +200,13 @@ __device__ __forceinline__ float vllm_gumbel_noise(unsigned int word) {
       "mul.rn.f32 q, r, p;\n"
       "fma.rn.ftz.f32 q, q, r, r;\n"
       "fma.rn.ftz.f32 l, f, 0f3F317218, q;\n"
-      // Not a finite non-negative v: inside [-1, -0] keep, else fma(v, inf, inf);
-      // then a zero v gives -0.
-      "setp.lt.u32 fin, v, 2139095040;\n"
-      "setp.lt.s32 inside, v, -1082130431;\n"
-      "fma.rn.ftz.f32 w, v, 0f7F800000, 0f7F800000;\n"
-      "selp.f32 w, l, w, inside;\n"
-      "setp.eq.f32 zero, v, 0f00000000;\n"
-      "selp.f32 w, 0f80000000, w, zero;\n"
-      "selp.f32 l, l, w, fin;\n"
-      // __nv_logf(y), y = 0 - log1p(v): subnormal y scaled by 2^23
+      // __nv_logf(y), y = 0 - log1p(v), negated
       "sub.rn.f32 y, 0f00000000, l;\n"
-      "setp.lt.f32 tiny, y, 0f00800000;\n"
-      "mul.rn.f32 z, y, 0f4B000000;\n"
-      "selp.f32 z, z, y, tiny;\n"
-      "selp.f32 o, 0fC1B80000, 0f00000000, tiny;\n"
-      "add.s32 e, z, -1059760811;\n"
+      "add.s32 e, y, -1059760811;\n"
       "and.b32 e, e, -8388608;\n"
-      "sub.s32 m, z, e;\n"
+      "sub.s32 m, y, e;\n"
       "cvt.rn.f32.s32 f, e;\n"
-      "fma.rn.ftz.f32 f, f, 0f34000000, o;\n"
+      "mul.rn.f32 f, f, 0f34000000;\n"
       "add.rn.f32 r, m, 0fBF800000;\n"
       "fma.rn.ftz.f32 p, 0fBE055027, r, 0f3E1039F6;\n"
       "fma.rn.ftz.f32 p, p, r, 0fBDF8CDCC;\n"
@@ -189,14 +219,7 @@ __device__ __forceinline__ float vllm_gumbel_noise(unsigned int word) {
       "mul.rn.f32 q, r, p;\n"
       "fma.rn.ftz.f32 q, q, r, r;\n"
       "fma.rn.ftz.f32 l, f, 0f3F317218, q;\n"
-      // Not finite non-negative: fma(z, inf, inf). The noise is 0 - logf(y), or
-      // +inf where z is zero.
-      "setp.lt.u32 fin, z, 2139095040;\n"
-      "fma.rn.ftz.f32 w, z, 0f7F800000, 0f7F800000;\n"
-      "selp.f32 l, l, w, fin;\n"
-      "sub.rn.f32 l, 0f00000000, l;\n"
-      "setp.eq.f32 zero, z, 0f00000000;\n"
-      "selp.f32 %0, 0f7F800000, l, zero;\n"
+      "sub.rn.f32 %0, 0f00000000, l;\n"
       "}"
       : "=f"(noise)
       : "r"(word));
@@ -1324,6 +1347,7 @@ def sink_flags_and_cut_cols_kernel(dead_rows: bool, drafts_dtype: str):
         limit: T.int64,
     ):
         with T.Kernel(T.ceildiv(num_logits, _THREADS), threads=_THREADS) as bx:
+            pdl.chain()
             tx = T.get_thread_binding()
             row = bx * _THREADS + tx
             s_flags = T.alloc_shared((_THREADS,), T.int8)
@@ -3669,6 +3693,7 @@ def partial_argmax_kernel(
             part,
         ):
             T.import_source(_HEADER)
+            pdl.chain()
             tx = T.get_thread_binding()
             a = T.alloc_local((passes,), base_dtype)
             b = T.alloc_local((passes,), bias_dtype)
@@ -3842,6 +3867,7 @@ def finish_argmax_kernel(output: str, per_lane: int = 1):
     ):
         with T.Kernel(out_rows, threads=32) as row:
             T.import_source(_HEADER)
+            pdl.chain()
             tx = T.get_thread_binding()
             v = T.alloc_local((per_lane,), T.float32)
             ix = T.alloc_local((per_lane,), T.int32)
@@ -4038,6 +4064,7 @@ def select_first_argmax_kernel(
         ):
             with T.Kernel(rows, threads=32) as row:
                 T.import_source(_HEADER)
+                pdl.chain()
                 tx = T.get_thread_binding()
                 best = T.alloc_local((1,), T.float32)
                 best_index = T.alloc_local((1,), T.int32)
@@ -4069,6 +4096,7 @@ def select_first_argmax_kernel(
         ):
             with T.Kernel(rows, threads=32) as row:
                 T.import_source(_HEADER)
+                pdl.chain()
                 tx = T.get_thread_binding()
                 best = T.alloc_local((1,), T.float32)
                 best_index = T.alloc_local((1,), T.int32)
@@ -4120,6 +4148,7 @@ def select_first_argmax_kernel(
         ):
             with T.Kernel(rows, threads=32) as row:
                 T.import_source(_HEADER)
+                pdl.chain()
                 tx = T.get_thread_binding()
                 best = T.alloc_local((1,), T.float32)
                 best_index = T.alloc_local((1,), T.int32)
@@ -4165,6 +4194,7 @@ def select_first_argmax_kernel(
     ):
         with T.Kernel(rows, threads=32) as row:
             T.import_source(_HEADER)
+            pdl.chain()
             tx = T.get_thread_binding()
             best = T.alloc_local((1,), T.float32)
             best_index = T.alloc_local((1,), T.int32)
@@ -4270,6 +4300,7 @@ def markov_anchor_embed_kernel(ids_dtype: str, index_dtype: str, embed_width: in
         ),
     ):
         with T.Kernel(rows, threads=32) as row:
+            pdl.chain()
             tx = T.get_thread_binding()
             token = T.alloc_var(T.int64, init=T.cast(ids[index[row]], T.int64))
             _embed_row(
@@ -4656,6 +4687,7 @@ def greedy_rejection_kernel(width: int, drafts_dtype: str, ranks: int, pair_widt
     ):
         with T.Kernel(reqs, threads=32) as req:
             T.import_source(_HEADER)
+            pdl.chain()
             tx = T.get_thread_binding()
             values = T.alloc_local((ranks,), T.float32)
             indices = T.alloc_local((ranks,), T.int32)
@@ -4794,6 +4826,7 @@ def greedy_rejection_fused_kernel(
     ):
         with T.Kernel(reqs, threads=32) as req:
             T.import_source(_HEADER)
+            pdl.chain()
             tx = T.get_thread_binding()
             values = T.alloc_local((ranks,), T.float32)
             indices = T.alloc_local((ranks,), T.int32)

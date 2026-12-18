@@ -7,7 +7,6 @@ from typing import ClassVar
 
 import torch
 
-from vllm.config import CacheConfig
 from vllm.v1.attention.backend import (
     AttentionBackend,
     AttentionCGSupport,

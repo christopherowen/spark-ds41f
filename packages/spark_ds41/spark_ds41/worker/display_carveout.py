@@ -588,22 +588,40 @@ class _Carveout:
 _carveouts: list[_Carveout] = []
 # Minimum RM scanout reserve required to treat firmware as over-reserving
 # display memory (2,032 MiB on BIOS 0ACUM018 vs. ~496 MiB on BIOS 0ACUM028).
-# When below this floor, the carve-out is skipped completely and all weights
-# remain in ordinary CUDA memory.
+# Below this threshold we probe descending sizes (keeping 64 MiB console
+# headroom) so smaller reserves like 496 MiB on BIOS 0ACUM028 still host
+# best-effort optional weights (e.g. Track 2 drafter heads, W_q) at 0 GiB
+# main-RAM cost, while reserves below 128 MiB are skipped completely.
 _MIN_OVER_RESERVED_BYTES = 768 << 20
+_CONSOLE_HEADROOM_BYTES = 64 << 20
+_OPTIONAL_MIN_WEIGHT_BYTES = 16 << 20
+_PROBE_CANDIDATES_BYTES = (
+    496 << 20,
+    448 << 20,
+    384 << 20,
+    320 << 20,
+    256 << 20,
+    192 << 20,
+    128 << 20,
+)
 _reserve_over_reserved: bool | None = None
+_probed_usable_bytes: int | None = None
+_best_effort_carveout: bool = False
 
 
-def _has_over_reserved_carveout(device_index: int) -> bool:
-    """Return True if the host RM scanout reserve exceeds _MIN_OVER_RESERVED_BYTES.
+def _probe_carveout_capacity(device_index: int) -> int:
+    """Probe usable RM scanout capacity (leaving 64 MiB console headroom).
 
     Cached per process. A non-ENOMEM error (missing /dev/nvidiactl, permissions,
     ioctl failure) is re-raised so genuine RM faults still fail loudly when
     carve-out placement is required.
     """
-    global _reserve_over_reserved
-    if _reserve_over_reserved is not None:
-        return _reserve_over_reserved
+    global _reserve_over_reserved, _probed_usable_bytes, _best_effort_carveout
+    if _reserve_over_reserved is None:
+        _probed_usable_bytes = None
+        _best_effort_carveout = False
+    if _probed_usable_bytes is not None:
+        return _probed_usable_bytes
     try:
         probe = _Carveout(
             _MIN_OVER_RESERVED_BYTES,
@@ -611,20 +629,50 @@ def _has_over_reserved_carveout(device_index: int) -> bool:
             cacheable=True,
         )
     except OSError as error:
-        if error.errno == errno.ENOMEM:
-            _reserve_over_reserved = False
+        if error.errno != errno.ENOMEM:
+            raise
+        _reserve_over_reserved = False
+        for cand in _PROBE_CANDIDATES_BYTES:
+            try:
+                p2 = _Carveout(cand, device_index=device_index, cacheable=True)
+            except OSError as err2:
+                if err2.errno == errno.ENOMEM:
+                    continue
+                raise
+            p2.close()
+            usable = max(0, ((cand - _CONSOLE_HEADROOM_BYTES) // _GRANULE) * _GRANULE)
+            _probed_usable_bytes = usable
+            _best_effort_carveout = usable > 0
             logger.info(
-                "Display carve-out reserve is below %d MiB (firmware does not "
-                "over-reserve display memory); leaving %s untouched and keeping "
-                "vocabulary weights in ordinary CUDA memory",
-                _MIN_OVER_RESERVED_BYTES >> 20,
-                _RM_NODE,
+                "Display carve-out reserve probed %d MiB free (%d MiB usable "
+                "above %d MiB console floor); enabling best-effort carve-out placement",
+                cand >> 20,
+                usable >> 20,
+                _CONSOLE_HEADROOM_BYTES >> 20,
             )
-            return False
-        raise
+            return usable
+        _probed_usable_bytes = 0
+        _best_effort_carveout = False
+        logger.info(
+            "Display carve-out reserve is below %d MiB; leaving %s untouched "
+            "and keeping weights in ordinary CUDA memory",
+            _PROBE_CANDIDATES_BYTES[-1] >> 20,
+            _RM_NODE,
+        )
+        return 0
     probe.close()
     _reserve_over_reserved = True
-    return True
+    _best_effort_carveout = False
+    _probed_usable_bytes = _MAX_TOTAL_BYTES
+    return _MAX_TOTAL_BYTES
+
+
+def _has_over_reserved_carveout(device_index: int) -> bool:
+    return _probe_carveout_capacity(device_index) >= _MAX_TOTAL_BYTES
+
+
+def usable_capacity_bytes() -> int | None:
+    return _probed_usable_bytes
 
 
 def required() -> bool:
@@ -648,27 +696,48 @@ def allocate(
     """
     device = torch.device(device)
     nbytes = math.prod(shape) * dtype.itemsize
-    if device.type != "cuda" or nbytes < _MIN_WEIGHT_BYTES:
+    min_bytes = _OPTIONAL_MIN_WEIGHT_BYTES if optional else _MIN_WEIGHT_BYTES
+    if device.type != "cuda" or nbytes < min_bytes:
         return None
     if not _REQUIRED and not optional:
         return None
     rounded = -(-nbytes // _GRANULE) * _GRANULE
-    if total_bytes() + rounded > _MAX_TOTAL_BYTES:
+    device_index = (
+        device.index if device.index is not None else torch.cuda.current_device()
+    )
+    try:
+        cap = _probe_carveout_capacity(device_index)
+    except OSError as error:
+        if optional:
+            return None
+        raise RuntimeError(
+            f"SPARK_DS41F_DISPLAY_CARVEOUT_WEIGHTS=1 but the display carve-out cannot "
+            f"hold a {nbytes >> 20} MiB weight ({_RM_NODE}: {error})"
+        ) from error
+    cap = min(cap, _MAX_TOTAL_BYTES)
+    if cap <= 0:
+        return None
+    if rounded > _MAX_TOTAL_BYTES:
         if optional:
             return None
         raise RuntimeError(
             f"SPARK_DS41F_DISPLAY_CARVEOUT_WEIGHTS=1 but the display carve-out limit "
             f"({_MAX_TOTAL_BYTES >> 20} MiB) cannot hold a {nbytes >> 20} MiB weight"
         )
-    device_index = (
-        device.index if device.index is not None else torch.cuda.current_device()
-    )
-    try:
-        if not _has_over_reserved_carveout(device_index):
+    if total_bytes() + rounded > cap:
+        if optional or _best_effort_carveout or total_bytes() > 0:
+            # Best-effort fallback: allows smaller firmware reserves (e.g. 432 MiB on
+            # BIOS 0ACUM028) and TP1 compact-before-move (embed_tokens 1264->948 MiB
+            # before moving compacted lm_head 948 MiB) without crashing load.
             return None
+        raise RuntimeError(
+            f"SPARK_DS41F_DISPLAY_CARVEOUT_WEIGHTS=1 but the display carve-out limit "
+            f"({cap >> 20} MiB) cannot hold a {nbytes >> 20} MiB weight"
+        )
+    try:
         carveout = _Carveout(rounded, device_index=device_index, cacheable=cacheable)
     except OSError as error:
-        if optional:
+        if optional or _best_effort_carveout:
             return None
         raise RuntimeError(
             f"SPARK_DS41F_DISPLAY_CARVEOUT_WEIGHTS=1 but the display carve-out cannot "
@@ -699,7 +768,7 @@ def compact(tensor: torch.Tensor) -> torch.Tensor:
     """
     nbytes = _nbytes(tensor)
     if (
-        not _REQUIRED
+        not _carveouts
         or not tensor.is_cuda
         or not tensor.is_contiguous()
         or nbytes <= 0
@@ -762,7 +831,7 @@ def move(tensor: torch.Tensor, *, cacheable: bool = False) -> torch.Tensor:
     """
     nbytes = _nbytes(tensor)
     if (
-        not required()
+        not (_REQUIRED or _best_effort_carveout)
         or not tensor.is_cuda
         or not tensor.is_contiguous()
         or nbytes < _MIN_WEIGHT_BYTES
@@ -771,15 +840,14 @@ def move(tensor: torch.Tensor, *, cacheable: bool = False) -> torch.Tensor:
     if any(_holds(carveout, tensor) for carveout in _carveouts):
         return tensor
     rounded = -(-nbytes // _GRANULE) * _GRANULE
-    if total_bytes() + rounded > _MAX_TOTAL_BYTES:
-        return tensor
     device_index = (
         tensor.device.index
         if tensor.device.index is not None
         else torch.cuda.current_device()
     )
     try:
-        if not _has_over_reserved_carveout(device_index):
+        cap = min(_probe_carveout_capacity(device_index), _MAX_TOTAL_BYTES)
+        if cap <= 0 or total_bytes() + rounded > cap:
             return tensor
         carveout = _Carveout(rounded, device_index=device_index, cacheable=cacheable)
     except OSError:
@@ -956,6 +1024,18 @@ def streamed_weights(
                     else "_carveout_screen_wq"
                 )
                 found.setdefault(screen_wq.data_ptr(), (label, screen_wq))
+            for attr in ("_drafter_mxfp4_lm_weights", "_drafter_mxfp8_mw_weights"):
+                tup = getattr(module, attr, None)
+                if isinstance(tup, tuple):
+                    for idx_t, t in enumerate(tup):
+                        if (
+                            isinstance(t, torch.Tensor)
+                            and t.is_cuda
+                            and t.is_contiguous()
+                            and any(_holds(carveout, t) for carveout in _carveouts)
+                        ):
+                            label = f"{name}.{attr}[{idx_t}]" if name else f"{attr}[{idx_t}]"
+                            found.setdefault(t.data_ptr(), (label, t))
         for name, param in root.named_parameters():
             if (
                 param.is_cuda
@@ -994,10 +1074,15 @@ def confirm_streamed_weights(
         )
     if _reserve_over_reserved is False and not _carveouts:
         return
+    rem_cap = max(0, min(_probed_usable_bytes or _MAX_TOTAL_BYTES, _MAX_TOTAL_BYTES) - total_bytes())
     outside = [
         name
         for name, weight in weights
         if not any(_holds(carveout, weight.data) for carveout in _carveouts)
+        and (
+            not _best_effort_carveout
+            or (-(-_nbytes(weight) // _GRANULE) * _GRANULE) <= rem_cap
+        )
     ]
     if outside:
         raise RuntimeError(

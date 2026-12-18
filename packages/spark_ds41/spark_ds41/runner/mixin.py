@@ -21,17 +21,11 @@ from spark_ds41.runner.step_kernels import (
     declare_input_batch_kernels,
     declare_staged_write_kernels,
     declare_zero_kv_blocks_kernel,
-    iter_layer_specs,
     register_drafting_warmups,
     register_input_batch_warmups,
     select_kernel_block_sizes,
 )
-from spark_ds41.sampling import (
-    greedy_verification,
-    tilelang_inputs,
-    tilelang_structured,
-    tilelang_token_counts,
-)
+from spark_ds41.sampling import tilelang_inputs
 from spark_ds41.sampling.gpu_sink import SinkAlternates, SinkSampler, SinkStepOutput
 from spark_ds41.sampling.greedy_verification import (
     greedy_rejection_sample,
@@ -52,12 +46,10 @@ from spark_ds41.sampling.sink import (
     SinkConfig,
 )
 from spark_ds41.sampling.tilelang_inputs import logits_rows
-from spark_ds41.tilelang import prepare as tilelang_prepare
 from vllm import envs
 from vllm.distributed import (
     get_tensor_model_parallel_world_size,
     get_tp_group,
-    model_parallel_is_initialized,
     tensor_model_parallel_all_gather,
 )
 from vllm.logger import init_logger
@@ -69,7 +61,6 @@ from vllm.model_executor.layers.logits_processor import LogitsProcessor
 from vllm.model_executor.layers.vocab_parallel_embedding import VocabParallelEmbedding
 from vllm.utils.math_utils import cdiv
 from vllm.utils.torch_utils import async_tensor_h2d
-from vllm.v1.attention.backends.utils import PAD_SLOT_ID
 from vllm.v1.core.sched.output import GrammarOutput, SchedulerOutput
 from vllm.v1.kv_cache_interface import (
     AttentionSpec,
@@ -78,7 +69,6 @@ from vllm.v1.kv_cache_interface import (
     KVCacheSpec,
     get_block_table_width,
 )
-from vllm.v1.outputs import DraftTokenIds, ModelRunnerOutput
 from vllm.v1.watermarking.gpu_sampler import GPUWatermarkSampler
 from vllm.v1.worker.gpu.cudagraph_utils import (
     _init_minimal_kv_cache_for_profiling,
@@ -88,7 +78,6 @@ from vllm.v1.worker.gpu.input_batch import InputBatch, get_num_sampled_and_rejec
 from vllm.v1.worker.gpu.attn_utils import get_shared_kv_cache_layers
 from vllm.v1.worker.utils import add_kv_sharing_layers_to_kv_cache_groups
 from vllm.v1.worker.gpu.sample.output import SamplerOutput
-from vllm.v1.worker.gpu.sample.sampler import Sampler
 from spark_ds41.sampling.rejection_sampler import (
     RejectionSampler as SparkRejectionSampler,
 )
@@ -3038,6 +3027,13 @@ class SparkModelRunnerMixin:
             )
             assert output.num_sampled is not None and output.num_rejected is not None
             if fused:
+                from spark_ds41.expert_slots.cache import GlobalExpertSlotPool
+
+                _pool = GlobalExpertSlotPool.get_active_pool()
+                if _pool is not None and _pool.has_pending_step_heat_journal():
+                    _pool.schedule_rejected_draft_rollback_gpu(
+                        output.num_rejected, input_batch
+                    )
                 return output, output.num_sampled, output.num_rejected
         assert output.num_sampled is not None and output.num_rejected is not None
         from spark_ds41.sampling import tilelang_sampling
@@ -3076,6 +3072,13 @@ class SparkModelRunnerMixin:
         )
         if output.sink is None:
             output.sink = SinkStepOutput(events)
+        from spark_ds41.expert_slots.cache import GlobalExpertSlotPool
+
+        _pool = GlobalExpertSlotPool.get_active_pool()
+        if _pool is not None and _pool.has_pending_step_heat_journal():
+            _pool.schedule_rejected_draft_rollback_gpu(
+                output.num_rejected, input_batch
+            )
         return output, output.num_sampled, output.num_rejected
 
     def prepare_inputs(self, *args: Any, **kwargs: Any) -> InputBatch:

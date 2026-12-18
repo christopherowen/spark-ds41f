@@ -3,30 +3,21 @@
 from __future__ import annotations
 
 import argparse
-import ast
-import concurrent.futures
 import fcntl
-import functools
 import hashlib
 import http.client
 import json
 import os
-import random
 import re
 import shlex
 import shutil
 import signal
-import socket
 import subprocess
 import sys
-import sysconfig
 import tempfile
-import threading
 import time
 import urllib.request
-import uuid
 from pathlib import Path
-from typing import NamedTuple
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -34,8 +25,6 @@ DEFAULT_CLUSTER_CONFIG = "config/cluster.json"
 sys.path.insert(0, str(ROOT / "scripts"))
 import source_labels
 import kernel_backend
-import kernel_readiness
-import topology
 import recipe as cluster_recipe
 
 from .config import *  # noqa: F401,F403

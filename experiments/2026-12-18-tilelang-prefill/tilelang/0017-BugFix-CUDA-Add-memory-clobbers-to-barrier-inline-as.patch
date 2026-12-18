@@ -1,0 +1,311 @@
+From b10694e0d32c1c7846c96e5dacba0d4446db0dfc Mon Sep 17 00:00:00 2001
+From: Erick Murillo <erick_m76@hotmail.com>
+Date: Thu, 17 Dec 2026 14:13:41 +0000
+Subject: [PATCH] [BugFix][CUDA] Add memory clobbers to barrier inline asm in
+ barrier.h
+
+Upstream PR: tile-ai/tilelang#5369 (OPEN, 91199aee21)
+Upstream base: 640fdcae3cd93620e5fcf98d36ee0ef7e17ae1f1 + local 0001..0015
+Rebased onto local 0009-consumer-fences (which already adds : "memory" to fence_proxy_async) and #5329 (syncthreads_partial / mbarrier_test_wait). All 18 asm volatile statements in barrier.h now carry "memory" clobbers.
+---
+ src/tl_templates/cuda/barrier.h               |  46 +++---
+ ...ilelang_language_barrier_memory_clobber.py | 132 ++++++++++++++++++
+ 2 files changed, 162 insertions(+), 16 deletions(-)
+ create mode 100644 testing/python/language/test_tilelang_language_barrier_memory_clobber.py
+
+diff --git a/src/tl_templates/cuda/barrier.h b/src/tl_templates/cuda/barrier.h
+index 2444288..92ae9f0 100644
+--- a/src/tl_templates/cuda/barrier.h
++++ b/src/tl_templates/cuda/barrier.h
+@@ -12,7 +12,8 @@ TL_DEVICE void mbarrier_init(uint64_t &smem_barrier, uint32_t arrive_count) {
+   uint32_t smem_int_ptr = smem_ptr_to_uint(&smem_barrier);
+   asm volatile("mbarrier.init.shared::cta.b64 [%1], %0;"
+                :
+-               : "r"(arrive_count), "r"(smem_int_ptr));
++               : "r"(arrive_count), "r"(smem_int_ptr)
++               : "memory");
+ }
+ 
+ TL_DEVICE uint32_t mbarrier_try_wait(uint64_t &smem_barrier, int phase_bit) {
+@@ -26,7 +27,8 @@ TL_DEVICE uint32_t mbarrier_try_wait(uint64_t &smem_barrier, int phase_bit) {
+                "selp.b32 %0, 1, 0, P1; \n\t"
+                "}"
+                : "=r"(waitComplete)
+-               : "r"(smem_int_ptr), "r"(phase_bit));
++               : "r"(smem_int_ptr), "r"(phase_bit)
++               : "memory");
+ 
+   return waitComplete;
+ }
+@@ -44,7 +46,8 @@ TL_DEVICE void mbarrier_wait(uint64_t &smem_barrier, int phase_bit) {
+                "DONE: \n\t"
+                "}"
+                :
+-               : "r"(smem_int_ptr), "r"(phase_bit), "r"(ticks));
++               : "r"(smem_int_ptr), "r"(phase_bit), "r"(ticks)
++               : "memory");
+ }
+ 
+ TL_DEVICE void mbarrier_test_wait(uint64_t &smem_barrier, int phase_bit) {
+@@ -59,8 +62,10 @@ TL_DEVICE void mbarrier_test_wait(uint64_t &smem_barrier, int phase_bit) {
+                            // to save instruction issue slots
+       "bra.uni                   LAB_WAIT;\n"
+       "DONE:\n"
+-      "}\n" ::"r"(smem_int_ptr),
+-      "r"(phase_bit));
++      "}\n"
++      :
++      : "r"(smem_int_ptr), "r"(phase_bit)
++      : "memory");
+ }
+ 
+ TL_DEVICE bool mbarrier_test_wait(uint64_t &smem_barrier, int phase_bit,
+@@ -77,7 +82,8 @@ TL_DEVICE bool mbarrier_test_wait(uint64_t &smem_barrier, int phase_bit,
+       "selp.b32 %0, 1, 0, P1; \n\t"
+       "}"
+       : "=r"(wait_complete)
+-      : "r"(smem_int_ptr), "r"(phase_bit), "r"(pred));
++      : "r"(smem_int_ptr), "r"(phase_bit), "r"(pred)
++      : "memory");
+   return static_cast<bool>(wait_complete);
+ }
+ 
+@@ -85,7 +91,8 @@ TL_DEVICE void mbarrier_arrive(uint64_t &smem_barrier) {
+   uint32_t smem_int_ptr = smem_ptr_to_uint(&smem_barrier);
+   asm volatile("mbarrier.arrive.shared::cta.b64 _, [%0];"
+                :
+-               : "r"(smem_int_ptr));
++               : "r"(smem_int_ptr)
++               : "memory");
+ }
+ 
+ TL_DEVICE void mbarrier_arrive(uint64_t &smem_barrier, int cta_id,
+@@ -98,7 +105,8 @@ TL_DEVICE void mbarrier_arrive(uint64_t &smem_barrier, int cta_id,
+                  "mbarrier.arrive.shared::cluster.b64  _, [remAddr32];\n\t"
+                  "}"
+                  :
+-                 : "r"(smem_int_ptr), "r"(cta_id));
++                 : "r"(smem_int_ptr), "r"(cta_id)
++                 : "memory");
+   }
+ }
+ 
+@@ -107,7 +115,8 @@ TL_DEVICE void mbarrier_expect_tx(uint64_t &smem_barrier,
+   uint32_t smem_int_ptr = smem_ptr_to_uint(&smem_barrier);
+   asm volatile("mbarrier.expect_tx.shared::cta.b64 [%1], %0;"
+                :
+-               : "r"(transaction_bytes), "r"(smem_int_ptr));
++               : "r"(transaction_bytes), "r"(smem_int_ptr)
++               : "memory");
+ }
+ 
+ TL_DEVICE void mbarrier_arrive_expect_tx(uint64_t &smem_barrier,
+@@ -115,7 +124,8 @@ TL_DEVICE void mbarrier_arrive_expect_tx(uint64_t &smem_barrier,
+   uint32_t smem_int_ptr = smem_ptr_to_uint(&smem_barrier);
+   asm volatile("mbarrier.arrive.expect_tx.shared::cta.b64 _, [%1], %0;"
+                :
+-               : "r"(transaction_bytes), "r"(smem_int_ptr));
++               : "r"(transaction_bytes), "r"(smem_int_ptr)
++               : "memory");
+ }
+ 
+ TL_DEVICE void mbarrier_arrive_expect_tx(uint64_t &smem_barrier,
+@@ -132,7 +142,8 @@ TL_DEVICE void mbarrier_arrive_expect_tx(uint64_t &smem_barrier,
+                "}"
+                :
+                : "r"(smem_int_ptr), "r"(cta_id), "r"(pred),
+-                 "r"(transaction_bytes));
++                 "r"(transaction_bytes)
++               : "memory");
+ }
+ 
+ template <typename BarrierType = uint64_t>
+@@ -145,7 +156,8 @@ TL_DEVICE void mbarrier_cp_async_arrive(BarrierType &smem_mbar) {
+   }
+   asm volatile("cp.async.mbarrier.arrive.shared::cta.b64 [%0];"
+                :
+-               : "r"(smem_int_mbar));
++               : "r"(smem_int_mbar)
++               : "memory");
+ }
+ 
+ template <typename BarrierType = uint64_t>
+@@ -160,7 +172,8 @@ TL_DEVICE void mbarrier_cp_async_arrive_noinc(BarrierType &smem_mbar) {
+                "cp.async.mbarrier.arrive.noinc.shared::cta.b64 [%0];\n\t"
+                "}"
+                :
+-               : "r"(smem_int_mbar));
++               : "r"(smem_int_mbar)
++               : "memory");
+ }
+ 
+ template <bool kDependentFalse = false> TL_DEVICE void fence_proxy_async() {
+@@ -176,7 +189,7 @@ template <bool kDependentFalse = false> TL_DEVICE void fence_proxy_async() {
+ 
+ template <bool kDependentFalse = false> TL_DEVICE void fence_barrier_init() {
+ #if defined(__CUDA_ARCH__) && (__CUDA_ARCH__ >= 900)
+-  asm volatile("fence.mbarrier_init.release.cluster;" : :);
++  asm volatile("fence.mbarrier_init.release.cluster;" : : : "memory");
+ #else
+   static_assert(kDependentFalse,
+                 "tl::fence_barrier_init requires sm_90 or later");
+@@ -186,7 +199,7 @@ template <bool kDependentFalse = false> TL_DEVICE void fence_barrier_init() {
+ // Indicate arrival of warp issuing TMA_STORE
+ template <bool kDependentFalse = false> TL_DEVICE void tma_store_arrive() {
+ #if defined(__CUDA_ARCH__) && (__CUDA_ARCH__ >= 900)
+-  asm volatile("cp.async.bulk.commit_group;");
++  asm volatile("cp.async.bulk.commit_group;" : : : "memory");
+ #else
+   static_assert(kDependentFalse,
+                 "tl::tma_store_arrive requires sm_90 or later");
+@@ -217,7 +230,8 @@ TL_DEVICE void syncthreads_partial(uint64_t &smem_barrier) {
+                "@!P1                      bra.uni LAB_WAIT;\n"
+                "}\n"
+                :
+-               : "r"(smem_int_ptr));
++               : "r"(smem_int_ptr)
++               : "memory");
+ }
+ } // namespace tl
+ 
+diff --git a/testing/python/language/test_tilelang_language_barrier_memory_clobber.py b/testing/python/language/test_tilelang_language_barrier_memory_clobber.py
+new file mode 100644
+index 0000000..2d7f018
+--- /dev/null
++++ b/testing/python/language/test_tilelang_language_barrier_memory_clobber.py
+@@ -0,0 +1,132 @@
++"""Regression tests for `"memory"` clobbers on CUDA barrier inline asm in barrier.h.
++
++CUDA barrier and fence inline `asm volatile` wrappers in `barrier.h` require
++`: "memory"` clobbers to prevent compilers from reordering or CSE-ing
++non-volatile shared/global memory accesses across synchronization boundaries.
++These tests cover two-phase `mbarrier` handoffs and SM90+ helper compilation
++and execution.
++"""
++
++import pytest
++import torch
++
++import tilelang
++import tilelang.testing
++import tilelang.language as T
++
++_PRELUDE = """
++#include <tl_templates/cuda/barrier.h>
++
++template <int Mode>
++TL_DEVICE int tl_barrier_two_phase_handoff() {
++  __shared__ uint64_t full;
++  __shared__ uint64_t empty;
++  __shared__ int payload;
++  if (threadIdx.x == 0) {
++    tl::mbarrier_init(full, 1);
++    tl::mbarrier_init(empty, 1);
++  }
++  __syncthreads();
++
++  int warp = threadIdx.x >> 5;
++  int lane = threadIdx.x & 31;
++  int result = 0;
++
++  if (warp == 0 && lane == 0) {
++    payload = 11;
++    if constexpr (Mode == 3) {
++      tl::mbarrier_arrive_expect_tx(full, 0);
++    } else {
++      tl::mbarrier_arrive(full);
++    }
++    tl::mbarrier_wait(empty, 0);
++    payload = 29;
++    if constexpr (Mode == 3) {
++      tl::mbarrier_arrive_expect_tx(full, 0);
++    } else {
++      tl::mbarrier_arrive(full);
++    }
++  } else if (warp == 1 && lane == 0) {
++    if constexpr (Mode == 0) {
++      tl::mbarrier_wait(full, 0);
++    } else if constexpr (Mode == 1) {
++      while (!tl::mbarrier_try_wait(full, 0)) {}
++    } else if constexpr (Mode == 2) {
++      tl::mbarrier_test_wait(full, 0);
++    } else {
++      while (!tl::mbarrier_test_wait(full, 0, 1u)) {}
++    }
++    int v0 = payload;
++    tl::mbarrier_arrive(empty);
++
++    if constexpr (Mode == 0) {
++      tl::mbarrier_wait(full, 1);
++    } else if constexpr (Mode == 1) {
++      while (!tl::mbarrier_try_wait(full, 1)) {}
++    } else if constexpr (Mode == 2) {
++      tl::mbarrier_test_wait(full, 1);
++    } else {
++      while (!tl::mbarrier_test_wait(full, 1, 1u)) {}
++    }
++    int v1 = payload;
++    result = v0 * 100 + v1;
++  }
++  __syncthreads();
++  return result;
++}
++
++TL_DEVICE int tl_barrier_helpers_sm90_smoke() {
++#if defined(__CUDA_ARCH__) && (__CUDA_ARCH__ >= 900)
++  __shared__ uint64_t bar;
++  if (threadIdx.x == 0) {
++    tl::mbarrier_init(bar, blockDim.x);
++    tl::fence_barrier_init();
++    tl::mbarrier_expect_tx(bar, 0);
++  }
++  __syncthreads();
++  tl::mbarrier_cp_async_arrive(bar);
++  tl::mbarrier_cp_async_arrive_noinc(bar);
++  tl::fence_proxy_async();
++  tl::tma_store_arrive();
++  tl::tma_store_wait<0>();
++  tl::mbarrier_wait(bar, 0);
++#endif
++  return 1;
++}
++"""
++
++_THREADS = 64
++_CONSUMER_TID = 32
++
++
++@tilelang.testing.requires_cuda
++@tilelang.testing.requires_cuda_compute_version_ge(8, 0)
++@pytest.mark.parametrize("mode", [0, 1, 2, 3])
++def test_mbarrier_prevents_stale_shared_memory_load(mode):
++    @T.prim_func
++    def main(out: T.Tensor((_THREADS,), "int32")):
++        with T.Kernel(1, threads=_THREADS, prelude=_PRELUDE):
++            tid = T.get_thread_binding(0)
++            out[tid] = T.call_extern("int32", f"tl_barrier_two_phase_handoff<{mode}>")
++
++    out = torch.zeros(_THREADS, dtype=torch.int32, device="cuda")
++    tilelang.compile(main, target="cuda")(out)
++    assert out[_CONSUMER_TID].item() == 1129
++
++
++@tilelang.testing.requires_cuda
++@tilelang.testing.requires_cuda_compute_version_ge(9, 0)
++def test_barrier_helpers_sm90_compile_and_run():
++    @T.prim_func
++    def main(out: T.Tensor((_THREADS,), "int32")):
++        with T.Kernel(1, threads=_THREADS, prelude=_PRELUDE):
++            tid = T.get_thread_binding(0)
++            out[tid] = T.call_extern("int32", "tl_barrier_helpers_sm90_smoke")
++
++    out = torch.zeros(_THREADS, dtype=torch.int32, device="cuda")
++    tilelang.compile(main, target="cuda")(out)
++    assert torch.equal(out, torch.ones_like(out))
++
++
++if __name__ == "__main__":
++    tilelang.testing.main()
+-- 
+2.43.0
+

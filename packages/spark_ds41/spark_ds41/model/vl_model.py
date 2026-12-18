@@ -179,17 +179,22 @@ class DeepseekV41ForCausalLM(UpstreamDeepseekV41ForCausalLM):
             patches = patches.to(self.aligner.w1.weight.dtype)
         vit_grid = image_input.vit_grid.tolist()
 
+        import contextlib
+
+        offloader = getattr(self, "_vision_offload", None)
+        ctx = offloader.materialize() if offloader is not None else contextlib.nullcontext()
         image_embeds_list: list[torch.Tensor]
-        if self.use_data_parallel and get_tensor_model_parallel_world_size() > 1:
-            # Data-parallel ViT: shard images across TP ranks and all-gather
-            # the per-image embeddings (weights are replicated on every rank).
-            image_embeds_list = self._run_dp_sharded_vision_tower(
-                self.vision, self.aligner, patches, vit_grid
-            )
-        else:
-            image_embeds_list = self._encode_images(
-                self.vision, self.aligner, patches, vit_grid
-            )
+        with ctx:
+            if self.use_data_parallel and get_tensor_model_parallel_world_size() > 1:
+                # Data-parallel ViT: shard images across TP ranks and all-gather
+                # the per-image embeddings (weights are replicated on every rank).
+                image_embeds_list = self._run_dp_sharded_vision_tower(
+                    self.vision, self.aligner, patches, vit_grid
+                )
+            else:
+                image_embeds_list = self._encode_images(
+                    self.vision, self.aligner, patches, vit_grid
+                )
 
         embeds: list[torch.Tensor] = []
         span_offset = 0
@@ -454,3 +459,34 @@ class DeepseekV41ForCausalLM(UpstreamDeepseekV41ForCausalLM):
                 for name in ("image_start", "image_end", "image_newline")
             ]
         )
+        self._maybe_offload_vision_tower()
+
+    def _maybe_offload_vision_tower(self) -> None:
+        from pathlib import Path
+        from vllm.distributed import get_tensor_model_parallel_rank
+        from spark_ds41.cluster_features import get_expert_offload_config
+        from spark_ds41.expert_slots.cache import GlobalExpertSlotPool
+        from spark_ds41.expert_slots.vision_offload import VisionTowerOffloader
+
+        pool = GlobalExpertSlotPool.get_active_pool()
+        eo = get_expert_offload_config()
+        if pool is None and not eo.enabled:
+            return
+        tp_size = get_tensor_model_parallel_world_size()
+        tp_rank = get_tensor_model_parallel_rank() if tp_size > 1 else 0
+        if pool is not None and getattr(pool, "cache_dir", None) is not None:
+            cache_dir = Path(pool.cache_dir)
+            ckpt_key = f"{getattr(pool, 'model_tag', '')}:{getattr(pool, 'revision', '')}"
+        else:
+            cache_dir = Path(eo.cache_dir)
+            ckpt_key = str(getattr(self.config, "_name_or_path", ""))
+        offloader = VisionTowerOffloader(
+            self.vision,
+            self.aligner,
+            cache_dir=cache_dir,
+            tp_size=tp_size,
+            tp_rank=tp_rank,
+            checkpoint_key=ckpt_key,
+        )
+        offloader.offload_to_disk()
+        self._vision_offload = offloader

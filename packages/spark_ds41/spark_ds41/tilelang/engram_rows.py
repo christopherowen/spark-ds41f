@@ -29,7 +29,7 @@ import tilelang
 import tilelang.language as T
 import torch
 
-from spark_ds41.tilelang import prepare
+from spark_ds41.tilelang import pdl, prepare
 
 HEADS = 24
 ROW = 256
@@ -304,6 +304,7 @@ def engram_rows_gather_kernel(
     ):
         with T.Kernel(count, tokens, threads=threads) as (column, t):
             T.import_source(_HEADER)
+            pdl.chain()
             tx = T.get_thread_binding()
             head = first + column * step
             row = T.call_extern(
@@ -531,6 +532,7 @@ def engram_resident_lookup_kernel(
         out: T.Tensor((tokens, stride_cols * ROW), T.bfloat16),
     ):
         with T.Kernel(count, tokens, threads=threads) as (column, t):
+            pdl.chain()
             tx = T.get_thread_binding()
             head = first + column * step
             row = ids[t, head]

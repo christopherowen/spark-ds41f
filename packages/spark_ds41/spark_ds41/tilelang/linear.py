@@ -55,14 +55,13 @@ from .gemm import (
     fp8_prefill_config,
     mxfp8_gemm,
     mxfp8_gemm_decode,
-    mxfp8_gemm_rope_mxfp4_decode,
     mxfp8_gemm_partials,
+    mxfp8_gemm_prefill_wide,
+    mxfp8_gemm_rope_mxfp4_decode,
     pack_scale_words,
     pack_weight_tiles,
-    packed_bf16_gemm,
     packed_bf16_gemm_partials,
     packed_bf16_gemm_splitk,
-    packed_bf16_gemm_two,
     packed_bf16_unpack,
     pick_block_K,
     scale_words,
@@ -674,6 +673,37 @@ def _block32_kernels(
         if groups == 1 and (n, k) in TILE_CONTIGUOUS_FP8
         else {}
     )
+    wide_prefill = (
+        groups == 1
+        and not tile_kw
+        and part >= 4096
+        and part % 128 == 0
+        and k <= 1024
+        and k % 64 == 0
+    )
+    if wide_prefill:
+        wide_k = pick_block_K(k, 128)
+        prefill_call = prepare.call(
+            mxfp8_gemm_prefill_wide,
+            part,
+            k,
+            block_M=256,
+            block_N=128,
+            block_K=wide_k,
+            num_stages=2 if wide_k == 128 else 3,
+            threads=256,
+            m_tiles_per_cta=1,
+            swap_grid=False,
+        )
+    else:
+        prefill_call = prepare.call(
+            mxfp8_gemm,
+            part,
+            k,
+            **fp8_prefill_config(part, k, groups),
+            groups=groups,
+            **tile_kw,
+        )
     out = {
         "decode": {
             block_M: prepare.call(
@@ -687,25 +717,29 @@ def _block32_kernels(
             )
             for block_M in heights
         },
-        "prefill": prepare.call(
-            mxfp8_gemm,
-            part,
-            k,
-            **fp8_prefill_config(part, k, groups),
-            groups=groups,
-            **tile_kw,
-        ),
+        "prefill": prefill_call,
     }
     if rope_mxfp4 is not None:
         head_dim, rope_dim = rope_mxfp4
+        rope_bk = pick_block_K(k)
+        rope_kw = (
+            {
+                "block_N": 32,
+                "num_stages": min(4, k // rope_bk),
+                "threads": 128,
+            }
+            if part % 32 == 0 and k >= 256 and k // rope_bk >= 2
+            else {}
+        )
         out["decode_rope_mxfp4"] = prepare.call(
             mxfp8_gemm_rope_mxfp4_decode,
             part,
             k,
             head_dim=head_dim,
             rope_dim=rope_dim,
-            block_K=pick_block_K(k),
+            block_K=rope_bk,
             padded_rows=True,
+            **rope_kw,
             **tile_kw,
         )
     return out

@@ -612,7 +612,8 @@ def test_tile_contiguous_fp8_matches_row_major(default_vllm_config, n, k):
     for block_M in DECODE_TILE_ROWS:
         cfg = fp8_decode_config(n, k, block_M)
         if block_M == DECODE_ROWS and n >= 8192:
-            assert (cfg["block_N"], cfg["block_K"]) == (128, 128), (n, block_M, cfg)
+            want_nk = (32, 256) if (n, k) == (12288, 1280) else (128, 128)
+            assert (cfg["block_N"], cfg["block_K"]) == want_nk, (n, block_M, cfg)
         k_ref = mxfp8_gemm_decode(n, k, **cfg, padded_rows=True)
         k_tiled = mxfp8_gemm_decode(
             n, k, **cfg, padded_rows=True, tile_contiguous=True
@@ -1050,9 +1051,9 @@ def test_hw_e2m1x2_codegen_in_gemm_and_indexer_quantizers():
         assert "dsv41_store_e2m1x8(" in src
 
 
-@pytest.mark.parametrize("k", [3072, 2048, 1024])
+@pytest.mark.parametrize("k", [8192, 4096, 3072, 2048, 1024])
 def test_wo_b_wide_decode_128_rows_matches_prefill(default_vllm_config, k):
-    """WO-B shapes ((5120, 3072), (5120, 2048), (5120, 1024)) extend WIDE_DECODE
+    """WO-B shapes ((5120, 8192/4096/3072/2048/1024)) extend WIDE_DECODE
     to 128 rows (128x128 decode tile) and match the prefill GEMM bit for bit
     across 64..128 rows (including 104, 112, 120, 128 with poisoned padding)."""
     from spark_ds41.tilelang.gemm import WIDE_DECODE, decode_tile_rows
@@ -1092,3 +1093,29 @@ def test_wo_b_wide_decode_128_rows_matches_prefill(default_vllm_config, k):
         out = torch.empty((rows, n), dtype=torch.bfloat16, device=DEVICE)
         kernel(xq_pad, weight, words_pad, weight_sf, out)
         assert torch.equal(out, full_ref[:rows]), f"k={k} rows={rows}"
+
+
+def test_fp8_prefill_config_l2_swizzle_threshold_tp1_to_tp4(monkeypatch):
+    """On GB10's 24 MiB L2, TP3/TP2/TP1 weights above 7/12 L2 (>14 MiB) swizzle in
+    8-tile N panels while TP4/TP6/TP8 weights (<=13.1 MiB) stay unswizzled."""
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(
+        torch.cuda,
+        "get_device_properties",
+        lambda _dev: SimpleNamespace(L2_cache_size=24 * 1024 * 1024, major=12, minor=1),
+    )
+    # TP4 & TP6 stay unswizzled (<= 14 MiB).
+    assert fp8_prefill_config(8192, 1280)["swizzle_panel"] == 0
+    assert fp8_prefill_config(5120, 2048)["swizzle_panel"] == 0
+    assert fp8_prefill_config(896, 15360)["swizzle_panel"] == 0
+    # TP3 (15 MiB), TP2 & TP1 weights > 14 MiB enable swizzle_panel=8.
+    assert fp8_prefill_config(12288, 1280)["swizzle_panel"] == 8
+    assert fp8_prefill_config(5120, 3072)["swizzle_panel"] == 8
+    assert fp8_prefill_config(16384, 1280)["swizzle_panel"] == 8
+    assert fp8_prefill_config(5120, 4096)["swizzle_panel"] == 8
+    assert fp8_prefill_config(4608, 5120)["swizzle_panel"] == 8
+    assert fp8_prefill_config(32768, 1280)["swizzle_panel"] == 8
+    assert fp8_prefill_config(5120, 8192)["swizzle_panel"] == 8
+    # TP2 shared down stays row-major (tile_contiguous hurts prefill).
+    assert (5120, 1152) not in TILE_CONTIGUOUS_FP8

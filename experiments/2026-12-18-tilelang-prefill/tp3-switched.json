@@ -1,0 +1,31 @@
+{
+  "notes": "Pure-TileLang stack r11 on tp3-switched (Spaceports sp5..sp7): fail-closed SparkNet RoCE-only (DirectMesh 512 MB, VLLM_DISABLE_PYNCCL=1) + dynamic 5<->7 DSpark fill-in depth (num_speculative_tokens=7, preserving calibrated TP3 piecewise row cost 0.049) + r11 kernels.",
+  "extends": {
+    "config": "config/cluster.json",
+    "shape": "tp3-switched"
+  },
+  "set": {
+    "upstreams_config": "experiments/2026-12-18-tilelang-prefill/upstreams.lock.json",
+    "environment": {
+      "SPARKNET_ROCE_DIRECT_MESH_MB": "512",
+      "VLLM_DISABLE_PYNCCL": "1",
+      "SPARKNET_ROCE_ALLGATHER_MAX_BYTES": "4194304",
+      "SPARKNET_ROCE_MAX_COLLECTIVE_BYTES": "16777216"
+    },
+    "container": {
+      "image": "spark-ds41f:exp-tilelang-prefill-r11",
+      "expected_labels": {
+        "local.spark-ds41f.spark_ds41.tree": "2aca03fe69aa0feda2058d26f4c02bec65505cb05b8062f2d6918720ca045da3",
+        "local.spark-ds41f.sparknet.tree": "83c8525f118c10f392039882b4d406affbf9f9b9",
+        "local.spark-ds41f.tilelang.tree": "cc6b208abca1d315037326b6a2e907547a6e28c5",
+        "local.spark-ds41f.vllm.tree": "24bccafa9ba5c390f426cfedcc502ae23ff76d04"
+      }
+    },
+    "l2_prefetch": {
+      "wo_mb": 15,
+      "ffn_mb": 15,
+      "next_mb": 15
+    },
+    "drafts": 7
+  }
+}

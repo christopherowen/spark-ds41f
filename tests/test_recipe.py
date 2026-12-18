@@ -1216,5 +1216,92 @@ class TypedFeaturesRecipeTest(unittest.TestCase):
             recipe.resolve(bad_recipe, "tp4-ring")
 
 
+class OverlayValidationAndDraftsTest(unittest.TestCase):
+    def test_overlay_set_drafts_updates_speculative_and_capture_ladder(self):
+        base = recipe.resolve(load("config/cluster.json"), "tp4-switched")
+        arm = recipe.overlay({"extends": {}, "set": {"drafts": 7}}, base)
+        self.assertNotIn("drafts", arm)
+        args = arm["serve_args"]
+        spec = json.loads(args[args.index("--speculative-config") + 1])
+        comp = json.loads(args[args.index("--compilation-config") + 1])
+        streams = int(args[args.index("--max-num-seqs") + 1])
+        batched = int(args[args.index("--max-num-batched-tokens") + 1])
+        expected_rows = streams * (1 + 7)
+        self.assertEqual(spec["num_speculative_tokens"], 7)
+        self.assertEqual(int(args[args.index("--max-cudagraph-capture-size") + 1]), expected_rows)
+        self.assertEqual(comp["cudagraph_capture_sizes"], recipe.capture_sizes(expected_rows))
+        self.assertEqual(int(args[args.index("--long-prefill-token-threshold") + 1]), batched - expected_rows)
+        self.assertEqual(recipe.capture_problems(arm), ([], []))
+
+    def test_overlay_set_drafts_zero_strips_speculative_and_shrinks_capture(self):
+        base = recipe.resolve(load("config/cluster.json"), "tp4-switched")
+        arm = recipe.overlay({"extends": {}, "set": {"drafts": 0}}, base)
+        args = arm["serve_args"]
+        streams = int(args[args.index("--max-num-seqs") + 1])
+        self.assertNotIn("--speculative-config", args)
+        self.assertEqual(int(args[args.index("--max-cudagraph-capture-size") + 1]), streams)
+        self.assertEqual(recipe.capture_problems(arm), ([], []))
+
+    def test_overlay_set_drafts_respects_explicit_serve_options_and_rejects_conflicts(self):
+        base = recipe.resolve(load("config/cluster.json"), "tp4-switched")
+        arm = recipe.overlay(
+            {
+                "extends": {},
+                "set": {"drafts": 7},
+                "serve_options": {"--long-prefill-token-threshold": "4096"},
+            },
+            base,
+        )
+        args = arm["serve_args"]
+        self.assertEqual(args[args.index("--long-prefill-token-threshold") + 1], "4096")
+        for bad_set in (
+            {"drafts": -1},
+            {"drafts": True},
+            {"drafts": "7"},
+            {"drafts": 7, "speculative": False},
+            {"drafts": 7, "speculative": {"num_speculative_tokens": 5}},
+        ):
+            with self.assertRaises(SystemExit, msg=f"expected refusal for {bad_set!r}"):
+                recipe.overlay({"extends": {}, "set": bad_set}, base)
+
+    def test_overlay_set_sizing_renders_flags_and_rejects_unknown_keys(self):
+        base = recipe.resolve(load("config/cluster.json"), "tp4-switched")
+        arm = recipe.overlay(
+            {"extends": {}, "set": {"sizing": {"max_num_seqs": 8, "max_num_batched_tokens": 12288}}},
+            base,
+        )
+        self.assertNotIn("sizing", arm)
+        args = arm["serve_args"]
+        drafts = json.loads(args[args.index("--speculative-config") + 1])["num_speculative_tokens"]
+        expected_rows = 8 * (1 + drafts)
+        self.assertEqual(args[args.index("--max-num-seqs") + 1], "8")
+        self.assertEqual(args[args.index("--max-num-batched-tokens") + 1], "12288")
+        self.assertEqual(int(args[args.index("--max-cudagraph-capture-size") + 1]), expected_rows)
+        self.assertEqual(int(args[args.index("--long-prefill-token-threshold") + 1]), 12288 - expected_rows)
+        self.assertEqual(recipe.capture_problems(arm), ([], []))
+        with self.assertRaises(SystemExit):
+            recipe.overlay({"extends": {}, "set": {"sizing": {"bogus_key": 1}}}, base)
+
+    def test_overlay_set_fails_closed_on_unknown_keys(self):
+        base = recipe.resolve(load("config/cluster.json"), "tp4-switched")
+        for bad_key in ("env", "cudagraph_mode", "shapes", "default_shape", "unknown_knob"):
+            with self.assertRaises(SystemExit, msg=f"expected refusal for set.{bad_key}") as ctx:
+                recipe.overlay({"extends": {}, "set": {bad_key: {}}}, base)
+            if bad_key == "env":
+                self.assertIn("environment", str(ctx.exception))
+
+    def test_tilelang_prefill_r10_arms_render_seven_drafts(self):
+        spark = load_spark()
+        for rel in (
+            "experiments/2026-12-18-tilelang-prefill/tp4-switched.json",
+            "experiments/2026-12-18-tilelang-prefill/tp4.json",
+        ):
+            arm = spark.read_cluster(rel)
+            args = arm["serve_args"]
+            spec = json.loads(args[args.index("--speculative-config") + 1])
+            self.assertEqual(spec["num_speculative_tokens"], 7)
+            self.assertNotIn("drafts", arm)
+            self.assertEqual(recipe.capture_problems(arm), ([], []))
+
 if __name__ == "__main__":
     unittest.main()

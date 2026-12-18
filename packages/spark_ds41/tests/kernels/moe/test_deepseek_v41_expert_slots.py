@@ -2108,3 +2108,245 @@ def test_pool_prefill_current_chunk_recency_prevents_cross_layer_ping_pong(
         assert misses_after_chunk2 == misses_after_chunk1
     finally:
         pool.close()
+
+
+@pytest.mark.parametrize("intermediate, world_size", [(2304, 1), (1152, 2)])
+def test_v2_1bit_csr_slot_cache_and_pool_roundtrip_bit_exact(
+    tmp_path: Path, intermediate: int, world_size: int
+):
+    """Architecture-A v2 1-bit + resident CSR slot-map round-trip at TP1/TP2:
+    Boot 1 chunked pack + v2 CSR trailer, 1-byte CSR corruption detection +
+    transparent rebuild, Boot 2 ExpertSlotCache (decode + multi-wave +
+    single-wave L2-ticket direct/banded), and GlobalExpertSlotPool with
+    defer_allocation=True all match the dense 1-bit reference at 0-ULP."""
+    from spark_ds41.expert_slots.cache import (
+        PACK_VERSION,
+        GlobalExpertSlotPool,
+        read_and_validate_pack_header,
+    )
+
+    num_experts = 24
+    num_slots = 16
+    static_slots = 8
+    topk = 6
+    hidden = 5120
+
+    w13, s13, w2, s2 = _make_random_weights(
+        num_experts, hidden, intermediate, seed=700 + intermediate
+    )
+    ref_plan = MoeExpertsV41Plan(
+        num_experts,
+        topk,
+        hidden,
+        intermediate,
+        swiglu_limit=10.0,
+        out_dtype=torch.bfloat16,
+        slot_map=False,
+        narrow_codes=True,
+        world_size=world_size,
+    )
+    ref_plan.declare_kernels()
+    ref_weights = ref_plan.prepare_weights(w13, s13, w2, s2)
+
+    slot_plan = MoeExpertsV41Plan(
+        num_experts,
+        topk,
+        hidden,
+        intermediate,
+        swiglu_limit=10.0,
+        out_dtype=torch.bfloat16,
+        slot_map=True,
+        narrow_codes=True,
+        world_size=world_size,
+    )
+    slot_plan.declare_kernels()
+    meta = ExpertPackMeta.from_plan(slot_plan)
+    assert meta.narrow_codes is True
+
+    disk = ExpertDiskCache(tmp_path, chunk_experts=8, min_free_bytes=0)
+    layer_name = f"layer0_tp{world_size}"
+    c1 = disk.build_or_load_layer(
+        layer_name,
+        meta,
+        slot_plan,
+        w13.cpu(),
+        s13.cpu(),
+        w2.cpu(),
+        s2.cpu(),
+        num_slots=num_slots,
+        static_slots=static_slots,
+        background_write=False,
+    )
+    c1.close()
+
+    pack_path = tmp_path / f"{layer_name}.bin"
+    ok_h, reason_h, hdr = read_and_validate_pack_header(pack_path, meta)
+    assert ok_h, reason_h
+    assert hdr["version"] == PACK_VERSION
+    assert hdr["csr_offset"] > 0 and hdr["csr_bytes"] > 0
+
+    # Flip 1 byte in CSR trailer and confirm spot-check catches it + rebuilds cleanly.
+    with open(pack_path, "r+b") as f:
+        f.seek(hdr["csr_offset"] + 8)
+        orig_b = f.read(1)
+        f.seek(hdr["csr_offset"] + 8)
+        f.write(bytes([orig_b[0] ^ 0xFF]))
+    ok_bad, reason_bad, _ = verify_spot_experts(
+        pack_path,
+        meta,
+        slot_plan,
+        w13.cpu(),
+        s13.cpu(),
+        w2.cpu(),
+        s2.cpu(),
+        rng_seed=7,
+    )
+    assert not ok_bad and "CSR" in reason_bad
+
+    c_rebuild = disk.build_or_load_layer(
+        layer_name,
+        meta,
+        slot_plan,
+        w13.cpu(),
+        s13.cpu(),
+        w2.cpu(),
+        s2.cpu(),
+        num_slots=num_slots,
+        static_slots=static_slots,
+        background_write=False,
+    )
+    c_rebuild.close()
+
+    # Boot 2A: ExpertSlotCache loading CSR from pack trailer.
+    cache = disk.build_or_load_layer(
+        layer_name,
+        meta,
+        slot_plan,
+        w13.cpu(),
+        s13.cpu(),
+        w2.cpu(),
+        s2.cpu(),
+        num_slots=num_slots,
+        static_slots=static_slots,
+        background_write=False,
+    )
+    try:
+        gen = torch.Generator(device="cuda").manual_seed(900 + intermediate)
+        for rows in (1, 3, 6, 128):
+            x_q = linear.cast_mxfp8(
+                (torch.randn((rows, hidden), generator=gen, device="cuda") * 0.5).bfloat16()
+            )
+            sh = (torch.randn((rows, hidden), generator=gen, device="cuda") * 0.1).bfloat16()
+            ids = (
+                torch.rand((rows, num_experts), generator=gen, device="cuda")
+                .topk(topk, dim=-1)
+                .indices.to(torch.int32)
+            )
+            tw = torch.softmax(
+                torch.randn((rows, topk), generator=gen, device="cuda"), dim=-1
+            )
+            ref_out = torch.empty((rows, hidden), dtype=torch.bfloat16, device="cuda")
+            ref_plan.run(x_q, ids, tw, ref_weights, ref_out, shared=sh)
+            got_out = torch.empty((rows, hidden), dtype=torch.bfloat16, device="cuda")
+            cache.run(slot_plan, x_q, ids, tw, got_out, shared=sh)
+            torch.cuda.synchronize()
+            assert torch.equal(ref_out.view(torch.int16), got_out.view(torch.int16))
+
+        # Single-wave prefill (8 static + 8 dynamic experts) -> L2-ticket direct / banded.
+        rows_sw = 512
+        x_q = linear.cast_mxfp8(
+            (torch.randn((rows_sw, hidden), generator=gen, device="cuda") * 0.5).bfloat16()
+        )
+        sh = (torch.randn((rows_sw, hidden), generator=gen, device="cuda") * 0.1).bfloat16()
+        sub_e = torch.cat(
+            [
+                torch.arange(static_slots, device="cuda"),
+                static_slots
+                + torch.randperm(num_experts - static_slots, generator=gen, device="cuda")[
+                    : num_slots - static_slots
+                ],
+            ]
+        )
+        ids = sub_e[
+            torch.rand((rows_sw, num_slots), generator=gen, device="cuda")
+            .topk(topk, dim=-1)
+            .indices
+        ].to(torch.int32)
+        tw = torch.softmax(
+            torch.randn((rows_sw, topk), generator=gen, device="cuda"), dim=-1
+        )
+        s_ids, s_ord = ids.sort(dim=-1)
+        s_tw = tw.gather(1, s_ord)
+        ref_asc = torch.empty((rows_sw, hidden), dtype=torch.bfloat16, device="cuda")
+        ref_plan.run(x_q, s_ids, s_tw, ref_weights, ref_asc, shared=sh)
+
+        if world_size == 1:
+            got_sw = torch.empty((rows_sw, hidden), dtype=torch.bfloat16, device="cuda")
+            cache.run(slot_plan, x_q, ids, tw, got_sw, shared=sh)
+            torch.cuda.synchronize()
+            assert torch.equal(ref_asc.view(torch.int16), got_sw.view(torch.int16))
+        else:
+            rb = cache.run(slot_plan, x_q, ids, tw, None, shared=sh, allow_banded=True)
+            assert hasattr(rb, "_sp_banded_direct")
+            bands = slot_plan._default_bands
+            band_h = hidden // bands
+            local_rows = rows_sw // world_size
+            send_buf = torch.empty(
+                (world_size, local_rows, band_h), dtype=torch.bfloat16, device="cuda"
+            )
+            recv_self = torch.empty(
+                (local_rows, band_h), dtype=torch.bfloat16, device="cuda"
+            )
+            assembled = torch.empty((rows_sw, hidden), dtype=torch.bfloat16, device="cuda")
+            for b in range(bands):
+                rb._sp_banded_direct(b, send_buf, recv_self, 0, world_size, local_rows, 0)
+                assembled[:local_rows, b * band_h : (b + 1) * band_h] = recv_self
+                for r in range(1, world_size):
+                    assembled[
+                        r * local_rows : (r + 1) * local_rows,
+                        b * band_h : (b + 1) * band_h,
+                    ] = send_buf[r]
+            torch.cuda.synchronize()
+            assert torch.equal(ref_asc.view(torch.int16), assembled.view(torch.int16))
+    finally:
+        cache.close()
+
+    # Boot 2B: GlobalExpertSlotPool with defer_allocation=True loads CSR before callbacks.
+    pool = GlobalExpertSlotPool(
+        meta,
+        total_slots=num_slots,
+        defer_allocation=True,
+        tp_size=world_size,
+    )
+    cb_saw_csr: list[bool] = []
+    view = pool.register_layer(meta=meta, pack_path=pack_path)
+    pool.add_on_allocated_callback(
+        lambda: cb_saw_csr.append(
+            view.w13_exc_ptr is not None and view.w2_exc_ptr is not None
+        )
+    )
+    pool.finalize_allocation()
+    assert cb_saw_csr == [True]
+    try:
+        gen = torch.Generator(device="cuda").manual_seed(950 + intermediate)
+        for rows in (1, 2, 128):
+            x_q = linear.cast_mxfp8(
+                (torch.randn((rows, hidden), generator=gen, device="cuda") * 0.5).bfloat16()
+            )
+            sh = (torch.randn((rows, hidden), generator=gen, device="cuda") * 0.1).bfloat16()
+            ids = (
+                torch.rand((rows, num_experts), generator=gen, device="cuda")
+                .topk(topk, dim=-1)
+                .indices.to(torch.int32)
+            )
+            tw = torch.softmax(
+                torch.randn((rows, topk), generator=gen, device="cuda"), dim=-1
+            )
+            ref_out = torch.empty((rows, hidden), dtype=torch.bfloat16, device="cuda")
+            ref_plan.run(x_q, ids, tw, ref_weights, ref_out, shared=sh)
+            got_out = torch.empty((rows, hidden), dtype=torch.bfloat16, device="cuda")
+            view.run(slot_plan, x_q, ids, tw, got_out, shared=sh)
+            torch.cuda.synchronize()
+            assert torch.equal(ref_out.view(torch.int16), got_out.view(torch.int16))
+    finally:
+        pool.close()

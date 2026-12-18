@@ -91,7 +91,6 @@ from spark_ds41.sampling.tilelang_sampling import (
     _load_run,
     _load_run_at,
     _randint_at,
-    _ranks_above,
     _runs,
     _triton_run,
     declare,
@@ -1955,6 +1954,718 @@ def _packet_block_stride(num_candidates: int) -> int:
     return 4 + ((2 * num_candidates + 3) // 4) * 4
 
 
+# Switch prepare_shard_packet from the unrolled 216-reg single-wave kernel
+# (lowest single-CTA latency at <= 48 CTAs) to the 58-72-reg streaming kernel
+# (4x higher occupancy) once the grid exceeds GB10's 48 SMs.
+_SHARD_PACKET_STREAMING_CTAS = 48
+
+
+@tilelang.jit(pass_configs=_PASS)
+def prepare_shard_packet_streaming_kernel(
+    logits_dtype: str,
+    drafts_dtype: str,
+    idx_dtype: str,
+    pos_dtype: str,
+    num_candidates: int,
+    run: int,
+    cut: bool = False,
+):
+    """Low-register (58-72 regs, 0 spills) streaming variant of
+    ``prepare_shard_packet_kernel`` for grids exceeding one CTA per SM: streams
+    ``run`` logits at a time from L1 and fuses verification stats with Gumbel
+    top-``num_candidates`` selection while staying bit-exact (including NaN)."""
+    block_stride = _packet_block_stride(num_candidates)
+    n_chunks = _STATS_PER_THREAD // run
+    rows, vocab, blocks, reqs = T.dynamic("rows, vocab, blocks, reqs")
+    drafts_len, idx_len, temp_len, seed_len, pos_len, cut_len = T.dynamic(
+        "drafts_len, idx_len, temp_len, seed_len, pos_len, cut_len"
+    )
+    logits_stride, packet_stride = T.dynamic("logits_stride, packet_stride", "int64")
+
+    @T.prim_func
+    def prepare_shard_packet_streaming(
+        local_packet: T.StridedTensor(
+            (rows, block_stride * blocks), (packet_stride, 1), T.float32
+        ),
+        logits: T.StridedTensor((rows, vocab), (logits_stride, 1), logits_dtype),
+        drafts: T.Tensor((drafts_len,), drafts_dtype),
+        cu_num_logits: T.Tensor((reqs + 1,), T.int32),
+        expanded_idx_mapping: T.Tensor((idx_len,), idx_dtype),
+        temperature: T.Tensor((temp_len,), T.float32),
+        seeds: T.Tensor((seed_len,), T.int64),
+        pos: T.Tensor((pos_len,), pos_dtype),
+        dead_row_cut: T.Tensor((cut_len,), T.int32),
+        num_speculative_steps: T.int32,
+        apply_temperature: T.int32,
+        vocab_start: T.int32,
+    ):
+        with T.Kernel(rows, blocks, threads=_THREADS) as (t, blk):
+            T.import_source(_HEADER)
+            tx = T.get_thread_binding()
+            raw = T.alloc_local((run,), logits_dtype)
+            best = T.alloc_local((1,), T.float32)
+            best_index = T.alloc_local((1,), T.int32)
+            gbest = T.alloc_local((1,), T.float32)
+            gbest_index = T.alloc_local((1,), T.int32)
+            top_v = T.alloc_local((num_candidates,), T.float32)
+            top_i = T.alloc_local((num_candidates,), T.int32)
+            other = T.alloc_local((1,), T.float32)
+            other_index = T.alloc_local((1,), T.int32)
+            total = T.alloc_local((1,), T.float32)
+            ties = T.alloc_local((1,), T.float32)
+            partial = T.alloc_shared((_WARPS,), T.float32)
+            partial_index = T.alloc_shared((_WARPS,), T.int32)
+            partial_sum = T.alloc_shared((_WARPS,), T.float32)
+            partial_ties = T.alloc_shared((_WARPS,), T.float32)
+            cand_partial = T.alloc_shared((_WARPS,), T.float32)
+            cand_partial_index = T.alloc_shared((_WARPS,), T.int32)
+            maximum = T.alloc_shared((1,), T.float32)
+            chosen = T.alloc_shared((1,), T.int32)
+            chosen_hist = T.alloc_shared((num_candidates,), T.int32)
+            block_has_nan = T.alloc_shared((1,), T.int32)
+            if run > 1:
+                T.assume(logits_stride % 16 == 0)
+
+            lo = T.alloc_var(T.int32, init=0)
+            hi = T.alloc_var(T.int32, init=reqs)
+            for _ in T.unroll(14):
+                mid = (lo + hi) >> 1
+                if cu_num_logits[mid] <= t:
+                    lo = mid
+                else:
+                    hi = mid
+            start = T.alloc_var(T.int32, init=cu_num_logits[lo])
+            end = T.alloc_var(T.int32, init=cu_num_logits[lo + 1])
+            local_pos = T.alloc_var(T.int32, init=t - start)
+            live_row = T.alloc_var(T.int32, init=1)
+            if cut:
+                live_row = T.cast(local_pos <= dead_row_cut[lo], T.int32)
+
+            base = blk * block_stride
+            if live_row != 0:
+                state = T.alloc_var(
+                    T.int64, init=T.cast(expanded_idx_mapping[t], T.int64)
+                )
+                temp = T.alloc_var(
+                    T.float32,
+                    init=T.if_then_else(
+                        state >= 0,
+                        temperature[T.max(state, T.int64(0))],
+                        T.float32(0),
+                    ),
+                )
+                scale_temp = T.alloc_var(
+                    T.int32,
+                    init=T.cast(
+                        (temp != T.float32(0))
+                        & (apply_temperature != 0)
+                        & (temp != T.float32(1)),
+                        T.int32,
+                    ),
+                )
+                row_active = T.alloc_var(
+                    T.int32,
+                    init=T.cast(
+                        (t < end - 1) & (local_pos < num_speculative_steps), T.int32
+                    ),
+                )
+                if num_candidates > 1:
+                    if tx == 0:
+                        block_has_nan[0] = 0
+                    T.sync_threads()
+
+                if temp == T.float32(0):
+                    # Greedy path: single-pass argmax (nc==1) or top-k (nc>1).
+                    any_nan = T.alloc_var(T.int32, init=0)
+                    if num_candidates > 1:
+                        for c in T.unroll(num_candidates):
+                            top_v[c] = -T.infinity(T.float32)
+                            top_i[c] = _element(0, tx, run)
+                    for r in T.serial(n_chunks):
+                        idx0 = r * (_THREADS * run) + run * tx
+                        col0 = blk * STATS_BLOCK + idx0
+                        _load_run_at(logits, raw, 0, t, col0, vocab, run)
+                        for k in T.unroll(run):
+                            idx_in_blk = idx0 + k
+                            val = T.alloc_var(
+                                T.float32,
+                                init=T.if_then_else(
+                                    blk * STATS_BLOCK + idx_in_blk < vocab,
+                                    T.cast(raw[k], T.float32),
+                                    -T.infinity(T.float32),
+                                ),
+                            )
+                            if (r == 0) & (k == 0):
+                                best[0] = val
+                                best_index[0] = idx_in_blk
+                            else:
+                                _keep_or_take(best, best_index, val, idx_in_blk)
+                            if num_candidates > 1:
+                                if T.isnan(val):
+                                    any_nan = 1
+                                if (
+                                    T.call_extern(
+                                        "int32",
+                                        "vllm_argmax_keep",
+                                        top_v[num_candidates - 1],
+                                        top_i[num_candidates - 1],
+                                        val,
+                                        idx_in_blk,
+                                    )
+                                    == 0
+                                ):
+                                    cv = T.alloc_var(T.float32, init=val)
+                                    ci = T.alloc_var(T.int32, init=idx_in_blk)
+                                    for c in T.unroll(num_candidates):
+                                        keep = T.alloc_var(
+                                            T.int32,
+                                            init=T.call_extern(
+                                                "int32",
+                                                "vllm_argmax_keep",
+                                                top_v[c],
+                                                top_i[c],
+                                                cv,
+                                                ci,
+                                            ),
+                                        )
+                                        nv = T.alloc_var(
+                                            T.float32,
+                                            init=T.if_then_else(
+                                                keep != 0, cv, top_v[c]
+                                            ),
+                                        )
+                                        ni = T.alloc_var(
+                                            T.int32,
+                                            init=T.if_then_else(
+                                                keep != 0, ci, top_i[c]
+                                            ),
+                                        )
+                                        top_v[c] = T.if_then_else(
+                                            keep != 0, top_v[c], cv
+                                        )
+                                        top_i[c] = T.if_then_else(
+                                            keep != 0, top_i[c], ci
+                                        )
+                                        cv = nv
+                                        ci = ni
+                    _block_argmax(
+                        best, best_index, other, other_index, partial, partial_index, tx
+                    )
+                    if tx == 0:
+                        local_packet[t, base + 0] = T.if_then_else(
+                            row_active != 0, best[0], -T.infinity(T.float32)
+                        )
+                        local_packet[t, base + 1] = T.float32(0)
+                        local_packet[t, base + 2] = T.if_then_else(
+                            row_active != 0,
+                            T.cast(
+                                vocab_start + blk * STATS_BLOCK + best_index[0],
+                                T.float32,
+                            ),
+                            T.float32(0),
+                        )
+                        local_packet[t, base + 3] = T.float32(0)
+                        local_packet[t, base + 4] = T.if_then_else(
+                            T.isnan(best[0]), -T.infinity(T.float32), best[0]
+                        )
+                        local_packet[t, base + 4 + num_candidates] = T.cast(
+                            vocab_start + blk * STATS_BLOCK + best_index[0], T.float32
+                        )
+                        if num_candidates > 1:
+                            chosen[0] = best_index[0]
+                            chosen_hist[0] = best_index[0]
+                    if num_candidates > 1:
+                        if any_nan != 0:
+                            T.atomic_max(block_has_nan[0], 1)
+                        T.sync_threads()
+                        if block_has_nan[0] == 0:
+                            for i in T.unroll(1, num_candidates):
+                                for c in T.unroll(num_candidates):
+                                    if top_i[c] == chosen[0]:
+                                        top_v[c] = -T.infinity(T.float32)
+                                gbest[0] = top_v[0]
+                                gbest_index[0] = top_i[0]
+                                for c in T.unroll(1, num_candidates):
+                                    _keep_or_take(gbest, gbest_index, top_v[c], top_i[c])
+                                _block_argmax(
+                                    gbest,
+                                    gbest_index,
+                                    other,
+                                    other_index,
+                                    cand_partial,
+                                    cand_partial_index,
+                                    tx,
+                                )
+                                if tx == 0:
+                                    local_packet[t, base + 4 + i] = T.if_then_else(
+                                        T.isnan(gbest[0]),
+                                        -T.infinity(T.float32),
+                                        gbest[0],
+                                    )
+                                    local_packet[
+                                        t, base + 4 + num_candidates + i
+                                    ] = T.cast(
+                                        vocab_start
+                                        + blk * STATS_BLOCK
+                                        + gbest_index[0],
+                                        T.float32,
+                                    )
+                                    if i + 1 < num_candidates:
+                                        chosen[0] = gbest_index[0]
+                                if i + 1 < num_candidates:
+                                    T.sync_threads()
+                        else:
+                            for i in T.unroll(1, num_candidates):
+                                for r in T.serial(n_chunks):
+                                    idx0 = r * (_THREADS * run) + run * tx
+                                    col0 = blk * STATS_BLOCK + idx0
+                                    _load_run_at(logits, raw, 0, t, col0, vocab, run)
+                                    for k in T.unroll(run):
+                                        idx_in_blk = idx0 + k
+                                        val = T.alloc_var(
+                                            T.float32,
+                                            init=T.if_then_else(
+                                                blk * STATS_BLOCK + idx_in_blk < vocab,
+                                                T.cast(raw[k], T.float32),
+                                                -T.infinity(T.float32),
+                                            ),
+                                        )
+                                        for prev in T.unroll(i):
+                                            if idx_in_blk == chosen_hist[prev]:
+                                                val = -T.infinity(T.float32)
+                                        if (r == 0) & (k == 0):
+                                            gbest[0] = val
+                                            gbest_index[0] = idx_in_blk
+                                        else:
+                                            _keep_or_take(
+                                                gbest, gbest_index, val, idx_in_blk
+                                            )
+                                _block_argmax(
+                                    gbest,
+                                    gbest_index,
+                                    other,
+                                    other_index,
+                                    cand_partial,
+                                    cand_partial_index,
+                                    tx,
+                                )
+                                if tx == 0:
+                                    local_packet[t, base + 4 + i] = T.if_then_else(
+                                        T.isnan(gbest[0]),
+                                        -T.infinity(T.float32),
+                                        gbest[0],
+                                    )
+                                    local_packet[
+                                        t, base + 4 + num_candidates + i
+                                    ] = T.cast(
+                                        vocab_start
+                                        + blk * STATS_BLOCK
+                                        + gbest_index[0],
+                                        T.float32,
+                                    )
+                                    chosen_hist[i] = gbest_index[0]
+                                if i + 1 < num_candidates:
+                                    T.sync_threads()
+                else:
+                    # Sampled path (temp != 0):
+                    # Pass 1: block maximum (only needed on active verification rows).
+                    m_blk = T.alloc_var(T.float32, init=-T.infinity(T.float32))
+                    if row_active != 0:
+                        for r in T.unroll(n_chunks):
+                            idx0 = r * (_THREADS * run) + run * tx
+                            col0 = blk * STATS_BLOCK + idx0
+                            _load_run_at(logits, raw, 0, t, col0, vocab, run)
+                            for k in T.unroll(run):
+                                idx_in_blk = idx0 + k
+                                in_b = blk * STATS_BLOCK + idx_in_blk < vocab
+                                val = T.alloc_var(
+                                    T.float32,
+                                    init=T.if_then_else(
+                                        in_b,
+                                        T.cast(raw[k], T.float32),
+                                        -T.infinity(T.float32),
+                                    ),
+                                )
+                                if (scale_temp != 0) & in_b:
+                                    val = T.call_extern(
+                                        "float32", "vllm_div_full", val, temp
+                                    )
+                                if (r == 0) & (k == 0):
+                                    best[0] = val
+                                else:
+                                    best[0] = T.call_extern(
+                                        "float32", "vllm_max", best[0], val
+                                    )
+                        _block_reduce(best, partial, tx, "vllm_max")
+                        if tx == 0:
+                            maximum[0] = best[0]
+                        T.sync_threads()
+                        m_blk = maximum[0]
+
+                    draft = T.alloc_var(
+                        T.int64,
+                        init=T.cast(
+                            drafts[T.min(t + 1, T.min(end - 1, drafts_len - 1))],
+                            T.int64,
+                        ),
+                    )
+                    ended = _ends_block(
+                        (t == end - 1) | (draft < 0), local_pos, dead_row_cut, lo, cut
+                    )
+                    masked_draft = T.alloc_var(
+                        T.int64, init=T.if_then_else(~ended, draft, T.int64(-1))
+                    )
+                    seed_val = T.alloc_var(
+                        T.int64,
+                        init=T.if_then_else(
+                            state >= 0, seeds[T.max(state, T.int64(0))], T.int64(0)
+                        ),
+                    )
+                    word_seed = T.alloc_var(
+                        T.uint32, init=_randint_at(seed_val, pos[t], pos_dtype, False)
+                    )
+
+                    # Fused Pass 2 (other_exp + ties) + Pass 3 (Gumbel + top-k).
+                    total[0] = T.float32(0)
+                    ties[0] = T.float32(0)
+                    any_nan = T.alloc_var(T.int32, init=0)
+                    if num_candidates > 1:
+                        for c in T.unroll(num_candidates):
+                            top_v[c] = -T.infinity(T.float32)
+                            top_i[c] = _element(0, tx, run)
+
+                    for r in T.serial(n_chunks):
+                        idx0 = r * (_THREADS * run) + run * tx
+                        col0 = blk * STATS_BLOCK + idx0
+                        _load_run_at(logits, raw, 0, t, col0, vocab, run)
+                        for k in T.unroll(run):
+                            idx_in_blk = idx0 + k
+                            index = blk * STATS_BLOCK + idx_in_blk
+                            global_index = vocab_start + index
+                            in_b = index < vocab
+                            val = T.alloc_var(
+                                T.float32,
+                                init=T.if_then_else(
+                                    in_b,
+                                    T.cast(raw[k], T.float32),
+                                    -T.infinity(T.float32),
+                                ),
+                            )
+                            if (scale_temp != 0) & in_b:
+                                val = T.call_extern(
+                                    "float32", "vllm_div_full", val, temp
+                                )
+                            if row_active != 0:
+                                total[0] = T.call_extern(
+                                    "float32",
+                                    "vllm_add",
+                                    total[0],
+                                    T.call_extern(
+                                        "float32", "vllm_other_exp", val, m_blk
+                                    ),
+                                )
+                                ties[0] = T.call_extern(
+                                    "float32",
+                                    "vllm_add",
+                                    ties[0],
+                                    T.call_extern("float32", "vllm_tie", val, m_blk),
+                                )
+                            word = T.alloc_var(
+                                T.uint32,
+                                init=T.call_extern(
+                                    "uint32",
+                                    "vllm_randint32",
+                                    word_seed,
+                                    global_index,
+                                ),
+                            )
+                            gval = T.alloc_var(
+                                T.float32, init=-T.infinity(T.float32)
+                            )
+                            if in_b:
+                                mv = T.if_then_else(
+                                    T.cast(global_index, T.int64) == masked_draft,
+                                    -T.infinity(T.float32),
+                                    val,
+                                )
+                                gval = T.call_extern(
+                                    "float32", "vllm_gumbel_score", mv, word
+                                )
+                            if num_candidates == 1:
+                                if (r == 0) & (k == 0):
+                                    gbest[0] = gval
+                                    gbest_index[0] = idx_in_blk
+                                else:
+                                    _keep_or_take(gbest, gbest_index, gval, idx_in_blk)
+                            else:
+                                if T.isnan(gval):
+                                    any_nan = 1
+                                if (
+                                    T.call_extern(
+                                        "int32",
+                                        "vllm_argmax_keep",
+                                        top_v[num_candidates - 1],
+                                        top_i[num_candidates - 1],
+                                        gval,
+                                        idx_in_blk,
+                                    )
+                                    == 0
+                                ):
+                                    cv = T.alloc_var(T.float32, init=gval)
+                                    ci = T.alloc_var(T.int32, init=idx_in_blk)
+                                    for c in T.unroll(num_candidates):
+                                        keep = T.alloc_var(
+                                            T.int32,
+                                            init=T.call_extern(
+                                                "int32",
+                                                "vllm_argmax_keep",
+                                                top_v[c],
+                                                top_i[c],
+                                                cv,
+                                                ci,
+                                            ),
+                                        )
+                                        nv = T.alloc_var(
+                                            T.float32,
+                                            init=T.if_then_else(
+                                                keep != 0, cv, top_v[c]
+                                            ),
+                                        )
+                                        ni = T.alloc_var(
+                                            T.int32,
+                                            init=T.if_then_else(
+                                                keep != 0, ci, top_i[c]
+                                            ),
+                                        )
+                                        top_v[c] = T.if_then_else(
+                                            keep != 0, top_v[c], cv
+                                        )
+                                        top_i[c] = T.if_then_else(
+                                            keep != 0, top_i[c], ci
+                                        )
+                                        cv = nv
+                                        ci = ni
+
+                    if row_active != 0:
+                        _block_reduce(total, partial_sum, tx, "vllm_add")
+                        _block_reduce(ties, partial_ties, tx, "vllm_add")
+                        if tx == 0:
+                            local_packet[t, base + 0] = m_blk
+                            local_packet[t, base + 1] = T.call_extern(
+                                "float32",
+                                "vllm_live_sum",
+                                m_blk,
+                                T.call_extern(
+                                    "float32",
+                                    "vllm_others",
+                                    total[0],
+                                    ties[0],
+                                    m_blk,
+                                ),
+                            )
+                            if blk == 0:
+                                draft_col = T.alloc_var(
+                                    T.int64,
+                                    init=draft - T.cast(vocab_start, T.int64),
+                                )
+                                owns_draft = (draft_col >= T.int64(0)) & (
+                                    draft_col < T.cast(vocab, T.int64)
+                                )
+                                d_val = T.alloc_var(
+                                    T.float32,
+                                    init=T.if_then_else(
+                                        owns_draft,
+                                        T.cast(
+                                            logits[
+                                                t,
+                                                T.min(
+                                                    T.max(
+                                                        T.cast(draft_col, T.int32), 0
+                                                    ),
+                                                    vocab - 1,
+                                                ),
+                                            ],
+                                            T.float32,
+                                        ),
+                                        T.float32(0),
+                                    ),
+                                )
+                                if scale_temp != 0:
+                                    d_val = T.call_extern(
+                                        "float32", "vllm_div_full", d_val, temp
+                                    )
+                                local_packet[t, 2] = T.if_then_else(
+                                    owns_draft, T.float32(1), T.float32(0)
+                                )
+                                local_packet[t, 3] = T.if_then_else(
+                                    owns_draft, d_val, T.float32(0)
+                                )
+                            else:
+                                local_packet[t, base + 2] = T.float32(0)
+                                local_packet[t, base + 3] = T.float32(0)
+                    elif tx == 0:
+                        local_packet[t, base + 0] = -T.infinity(T.float32)
+                        local_packet[t, base + 1] = T.float32(0)
+                        local_packet[t, base + 2] = T.float32(0)
+                        local_packet[t, base + 3] = T.float32(0)
+
+                    if num_candidates == 1:
+                        _block_argmax(
+                            gbest,
+                            gbest_index,
+                            other,
+                            other_index,
+                            cand_partial,
+                            cand_partial_index,
+                            tx,
+                        )
+                        if tx == 0:
+                            local_packet[t, base + 4] = T.if_then_else(
+                                T.isnan(gbest[0]), -T.infinity(T.float32), gbest[0]
+                            )
+                            local_packet[t, base + 5] = T.cast(
+                                vocab_start + blk * STATS_BLOCK + gbest_index[0],
+                                T.float32,
+                            )
+                    else:
+                        if any_nan != 0:
+                            T.atomic_max(block_has_nan[0], 1)
+                        T.sync_threads()
+                        if block_has_nan[0] == 0:
+                            for i in T.unroll(num_candidates):
+                                gbest[0] = top_v[0]
+                                gbest_index[0] = top_i[0]
+                                for c in T.unroll(1, num_candidates):
+                                    _keep_or_take(gbest, gbest_index, top_v[c], top_i[c])
+                                _block_argmax(
+                                    gbest,
+                                    gbest_index,
+                                    other,
+                                    other_index,
+                                    cand_partial,
+                                    cand_partial_index,
+                                    tx,
+                                )
+                                if tx == 0:
+                                    local_packet[t, base + 4 + i] = T.if_then_else(
+                                        T.isnan(gbest[0]),
+                                        -T.infinity(T.float32),
+                                        gbest[0],
+                                    )
+                                    local_packet[
+                                        t, base + 4 + num_candidates + i
+                                    ] = T.cast(
+                                        vocab_start
+                                        + blk * STATS_BLOCK
+                                        + gbest_index[0],
+                                        T.float32,
+                                    )
+                                    if i + 1 < num_candidates:
+                                        chosen[0] = gbest_index[0]
+                                if i + 1 < num_candidates:
+                                    T.sync_threads()
+                                    for c in T.unroll(num_candidates):
+                                        if top_i[c] == chosen[0]:
+                                            top_v[c] = -T.infinity(T.float32)
+                        else:
+                            for i in T.unroll(num_candidates):
+                                for r in T.serial(n_chunks):
+                                    idx0 = r * (_THREADS * run) + run * tx
+                                    col0 = blk * STATS_BLOCK + idx0
+                                    _load_run_at(logits, raw, 0, t, col0, vocab, run)
+                                    for k in T.unroll(run):
+                                        idx_in_blk = idx0 + k
+                                        index = blk * STATS_BLOCK + idx_in_blk
+                                        global_index = vocab_start + index
+                                        in_b = index < vocab
+                                        val = T.alloc_var(
+                                            T.float32,
+                                            init=T.if_then_else(
+                                                in_b,
+                                                T.cast(raw[k], T.float32),
+                                                -T.infinity(T.float32),
+                                            ),
+                                        )
+                                        if (scale_temp != 0) & in_b:
+                                            val = T.call_extern(
+                                                "float32", "vllm_div_full", val, temp
+                                            )
+                                        word = T.alloc_var(
+                                            T.uint32,
+                                            init=T.call_extern(
+                                                "uint32",
+                                                "vllm_randint32",
+                                                word_seed,
+                                                global_index,
+                                            ),
+                                        )
+                                        gval = T.alloc_var(
+                                            T.float32, init=-T.infinity(T.float32)
+                                        )
+                                        if in_b:
+                                            mv = T.if_then_else(
+                                                T.cast(global_index, T.int64)
+                                                == masked_draft,
+                                                -T.infinity(T.float32),
+                                                val,
+                                            )
+                                            gval = T.call_extern(
+                                                "float32", "vllm_gumbel_score", mv, word
+                                            )
+                                        for prev in T.unroll(i):
+                                            if idx_in_blk == chosen_hist[prev]:
+                                                gval = -T.infinity(T.float32)
+                                        if (r == 0) & (k == 0):
+                                            gbest[0] = gval
+                                            gbest_index[0] = idx_in_blk
+                                        else:
+                                            _keep_or_take(
+                                                gbest, gbest_index, gval, idx_in_blk
+                                            )
+                                _block_argmax(
+                                    gbest,
+                                    gbest_index,
+                                    other,
+                                    other_index,
+                                    cand_partial,
+                                    cand_partial_index,
+                                    tx,
+                                )
+                                if tx == 0:
+                                    local_packet[t, base + 4 + i] = T.if_then_else(
+                                        T.isnan(gbest[0]),
+                                        -T.infinity(T.float32),
+                                        gbest[0],
+                                    )
+                                    local_packet[
+                                        t, base + 4 + num_candidates + i
+                                    ] = T.cast(
+                                        vocab_start
+                                        + blk * STATS_BLOCK
+                                        + gbest_index[0],
+                                        T.float32,
+                                    )
+                                    chosen_hist[i] = gbest_index[0]
+                                if i + 1 < num_candidates:
+                                    T.sync_threads()
+
+                if tx == 0:
+                    for p in T.unroll(4 + 2 * num_candidates, block_stride):
+                        local_packet[t, base + p] = T.float32(0)
+            elif tx == 0:
+                local_packet[t, base + 0] = -T.infinity(T.float32)
+                local_packet[t, base + 1] = T.float32(0)
+                local_packet[t, base + 2] = T.float32(0)
+                local_packet[t, base + 3] = T.float32(0)
+                for i in T.unroll(num_candidates):
+                    local_packet[t, base + 4 + i] = -T.infinity(T.float32)
+                    local_packet[t, base + 4 + num_candidates + i] = T.float32(0)
+                for p in T.unroll(4 + 2 * num_candidates, block_stride):
+                    local_packet[t, base + p] = T.float32(0)
+
+    return prepare_shard_packet_streaming
+
+
 @tilelang.jit(pass_configs=_PASS)
 def prepare_shard_packet_kernel(
     logits_dtype: str,
@@ -2330,8 +3041,14 @@ def prepare_shard_packet(
 ) -> None:
     if logits.shape[0] == 0 or cu_num_logits.shape[0] <= 1:
         return
+    local_blocks = local_packet.shape[1] // _packet_block_stride(num_candidates)
+    factory = (
+        prepare_shard_packet_streaming_kernel
+        if logits.shape[0] * local_blocks > _SHARD_PACKET_STREAMING_CTAS
+        else prepare_shard_packet_kernel
+    )
     kernel = _kernel(
-        prepare_shard_packet_kernel,
+        factory,
         *prepare_shard_packet_key(
             logits.dtype,
             draft_sampled.dtype,
@@ -2650,7 +3367,7 @@ def verify_and_finish_shard_kernel(
                 best, best_index, take, cand_partial, cand_partial_idx, tx, threads
             )
             if tx == 0:
-                if (temp != T.float32(0)) | (stop_row == end - 1):
+                if (temp != T.float32(0)) | (stop_row == end - 1) | (stop_pos == steps):
                     winner_tok = T.if_then_else(
                         (best_index[0] >= 0) & (best_index[0] < total_cands),
                         cand_tok_s[T.max(T.min(best_index[0], threads - 1), 0)],
@@ -3356,7 +4073,7 @@ def shard_rejection_calls(
             ]
             calls += [
                 _call(
-                    prepare_shard_packet_kernel,
+                    factory,
                     *prepare_shard_packet_key(
                         dtype,
                         torch.int32,
@@ -3366,6 +4083,10 @@ def shard_rejection_calls(
                         run,
                         cut,
                     ),
+                )
+                for factory in (
+                    prepare_shard_packet_kernel,
+                    prepare_shard_packet_streaming_kernel,
                 )
                 for cut in cuts
                 for cands in cand_widths

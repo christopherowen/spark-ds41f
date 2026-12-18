@@ -105,6 +105,7 @@ class PackedBf16LmHeadMethod(QuantizeMethodBase):
         values = packed.values
         if getattr(layer, "_carveout_screen_wq", None) is None:
             values = display_carveout.compact(values)
+        values = display_carveout.move(values, cacheable=True)
         replace_parameter(layer, "weight", values)
         replace_parameter(layer, "weight_exception_rows", packed.exception_rows)
         replace_parameter(layer, "weight_exception_entries", packed.exception_entries)

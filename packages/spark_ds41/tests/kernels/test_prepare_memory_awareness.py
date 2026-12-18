@@ -169,3 +169,61 @@ def test_aux_efficiency_cores_option_moves_worker_aux(monkeypatch, tmp_path: Pat
     assert plan_eff.worker_main_cpus == (18,)
     assert plan_eff.engine_core_cpus == (17,)
     assert plan_eff.worker_aux_cpus == (0, 1, 2, 3, 4)
+
+
+def test_process_task_rebuilds_custom_dtype_kernels():
+    from dataclasses import dataclass
+    from spark_ds41.tilelang import vocab
+
+    @dataclass
+    class _FakeTask:
+        func: object
+
+    # Standard-dtype kernel stays unwrapped.
+    std_call = prepare.call(
+        vocab.drafter_mxfp8_markov_partials_kernel,
+        256,
+        256,
+        block_M=16,
+        block_N=64,
+        block_K=128,
+        threads=128,
+        tiles_per_cta=4,
+    )
+    std_pf = std_call[0].get_tir(*std_call[1], **std_call[2])
+    std_task = prepare._process_task(_FakeTask(func=std_pf), std_call)
+    assert std_task.func is std_pf
+
+    # Custom-dtype FP4 kernels (vocab MXFP4 + grouped MoE) wrap into
+    # _RebuildKernelSource so spawned workers rebuild custom[...] dtypes cleanly.
+    p_moe = moe.MoeExpertsV41Plan(384, 6, 5120, 576, narrow_codes=True)
+    custom_calls = [
+        prepare.call(
+            vocab.drafter_mxfp4_lm_head_kernel,
+            256,
+            256,
+            block_M=16,
+            block_N=64,
+            block_K=128,
+            stages=2,
+            threads=128,
+        ),
+        prepare.call(
+            vocab.drafter_mxfp4_lm_head_pp256_kernel,
+            256,
+            256,
+            block_N=64,
+            block_K=128,
+            threads=256,
+        ),
+        p_moe.kernels()["gate_up"],
+    ]
+    for call in custom_calls:
+        impl, args, kwargs = call
+        kw = dict(kwargs)
+        kw.update(kw.pop("__tune_params", {}))
+        pf = impl.get_tir(*args, **kw)
+        wrapped = prepare._process_task(_FakeTask(func=pf), call)
+        assert isinstance(wrapped.func, prepare._RebuildKernelSource)
+        rebuilt = wrapped.func.rebuild(impl.target)
+        assert prepare._RebuildKernelSource.fingerprint(rebuilt) == wrapped.func.digest

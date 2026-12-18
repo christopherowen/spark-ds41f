@@ -11,7 +11,7 @@ from typing import Any
 import torch
 
 from spark_ds41.sampling.sink import SinkOutcome
-from spark_ds41.tilelang import prepare
+from spark_ds41.tilelang import pdl, prepare
 from vllm.model_executor.warmup.jit_warmup import JitWarmupRegistry
 from vllm.tilelang_utils import T, tilelang
 
@@ -86,6 +86,7 @@ def accumulate_kernel(num_steps: int, idx_dtype: str):
         has_sink_events: T.int32,
     ):
         with T.Kernel(num_steps, threads=32) as step:
+            pdl.chain()
             tx = T.get_thread_binding()
             s_vals = T.alloc_shared((6, 32), T.float32)
 
@@ -178,6 +179,7 @@ def refit_kernel(num_steps: int):
         info_retention: T.float32,
     ):
         with T.Kernel(1, threads=threads) as _:
+            pdl.chain()
             tx = T.get_thread_binding()
             s_red = T.alloc_shared((5, threads), T.float32)
             active = tx < num_steps

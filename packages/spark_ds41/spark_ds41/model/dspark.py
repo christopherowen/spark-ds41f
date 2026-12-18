@@ -29,7 +29,6 @@ from vllm.distributed import (
     tensor_model_parallel_all_gather,
 )
 from vllm.utils.torch_utils import aux_stream
-from vllm.forward_context import get_forward_context, is_forward_context_available
 from vllm.logger import init_logger
 from vllm.model_executor.layers.fused_moe import (
     fused_moe_make_expert_params_mapping,

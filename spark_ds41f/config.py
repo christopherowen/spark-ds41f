@@ -20,14 +20,12 @@ import socket
 import struct
 import subprocess
 import sys
-import sysconfig
 import tempfile
 import threading
 import time
 import urllib.request
 import uuid
 from pathlib import Path
-from typing import NamedTuple
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -68,21 +66,8 @@ def cluster_config_path(args: argparse.Namespace | None = None) -> tuple[Path, s
 # The site's nodes: names, ranks, management IPs and RoCE cabling. Each site
 # keeps its own copy (git-ignored), started from config/nodes.example.json;
 # cluster sync copies the head node's file to every node.
-NODES_FILE = "config/nodes.json"
-NODE_MAP_EXAMPLES = {
-    NODES_FILE: "config/nodes.example.json",
-    "config/nodes-direct2.local.json": "config/examples/nodes-direct2.json",
-    "config/nodes-pp2-tp2.local.json": "config/examples/nodes-pp2-tp2.json",
-    "config/nodes-ring4.local.json": "config/examples/nodes-ring4.json",
-    "config/nodes-switched.local.json": "config/examples/nodes-switched.json",
-    "config/nodes-switched2.local.json": "config/examples/nodes-switched2.json",
-    "config/nodes-switched3.local.json": "config/examples/nodes-switched3.json",
-    "config/nodes-switched5.local.json": "config/examples/nodes-switched5.json",
-    "config/nodes-switched6.local.json": "config/examples/nodes-switched6.json",
-    "config/nodes-switched7.local.json": "config/examples/nodes-switched7.json",
-    "config/nodes-switched8.local.json": "config/examples/nodes-switched8.json",
-    "config/nodes-tp1.local.json": "config/examples/nodes-tp1.json",
-}
+NODES_FILE = cluster_recipe.NODES_FILE
+NODE_MAP_EXAMPLES = cluster_recipe.NODE_MAP_EXAMPLES
 
 
 def missing_nodes_message(relative: str | None = None) -> str:

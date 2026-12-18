@@ -45,6 +45,7 @@ import weakref
 
 import torch
 
+from spark_ds41.tilelang import pdl
 from vllm.tilelang_utils import T, tilelang
 from vllm.v1.attention.backends.utils import PAD_SLOT_ID
 try:
@@ -235,6 +236,7 @@ def gather_block_tables_kernel(idx_dtype: str, mask_sliding_window: bool = False
             rows: T.int32,
         ):
             with T.Kernel(chunk_count, rows, threads=_THREADS) as (c, row):
+                pdl.chain()
                 _copy_chunk(
                     c,
                     row,
@@ -264,6 +266,7 @@ def gather_block_tables_kernel(idx_dtype: str, mask_sliding_window: bool = False
         rows: T.int32,
     ):
         with T.Kernel(chunk_count, rows, threads=_THREADS) as (c, row):
+            pdl.chain()
             _copy_chunk(
                 c,
                 row,
@@ -316,6 +319,7 @@ def compute_slot_mappings_kernel(cp_size: int, cp_interleave: int, idx_dtype: st
         cp_rank: T.int32,
     ):
         with T.Kernel(T.ceildiv(cols, _CHUNK), groups, threads=_THREADS) as (cx, g):
+            pdl.chain()
             tx = T.get_thread_binding()
             lo = T.alloc_var(T.int32)
             hi = T.alloc_var(T.int32)
@@ -856,6 +860,7 @@ def logits_rows_kernel(index_dtype: str):
         with T.Kernel(
             T.ceildiv(num_logits, _LOGITS_ROWS_THREADS), threads=_LOGITS_ROWS_THREADS
         ) as b:
+            pdl.chain()
             i = b * _LOGITS_ROWS_THREADS + T.get_thread_binding()
             index = T.alloc_var(
                 T.int64,
@@ -950,6 +955,7 @@ def padding_rows_kernel():
         rows: T.int32,
     ):
         with T.Kernel(T.ceildiv(rows, _PADDING_THREADS), threads=_PADDING_THREADS) as b:
+            pdl.chain()
             i = b * _PADDING_THREADS + T.get_thread_binding()
             if i < rows:
                 is_padding[i] = i >= live
@@ -992,6 +998,7 @@ def flatten_sampled_kernel():
         with T.Kernel(
             T.ceildiv(num_logits, _FLATTEN_THREADS), threads=_FLATTEN_THREADS
         ) as b:
+            pdl.chain()
             row = b * _FLATTEN_THREADS + T.get_thread_binding()
             req = T.alloc_var(T.int32, init=-1)
             for r in T.serial(num_reqs):
@@ -1056,6 +1063,7 @@ def mask_dead_rows_kernel(idx_dtype: str):
         with T.Kernel(
             T.ceildiv(num_logits, _FLATTEN_THREADS), threads=_FLATTEN_THREADS
         ) as b:
+            pdl.chain()
             row = b * _FLATTEN_THREADS + T.get_thread_binding()
             req = T.alloc_var(T.int32, init=-1)
             for r in T.serial(num_reqs):
@@ -1293,6 +1301,7 @@ def scatter_rows_pair_kernel(idx_dtype: str, dtype: str):
         state_b: T.StridedTensor((dst_b_rows, dst_b_cols), (dst_b_stride, 1), dtype),
     ):
         with T.Kernel(grid, threads=_SCATTER_THREADS) as b:
+            pdl.chain()
             e = b * _SCATTER_THREADS + T.get_thread_binding()
             r = T.min(e // width, num_reqs - 1)
             j = e % width
@@ -1362,6 +1371,7 @@ def gather_rows_kernel(idx_dtype: str, dtype: str):
         out: T.Tensor((num_reqs, width), dtype),
     ):
         with T.Kernel(grid, threads=_SCATTER_THREADS) as b:
+            pdl.chain()
             e = b * _SCATTER_THREADS + T.get_thread_binding()
             r = T.min(e // width, num_reqs - 1)
             j = e % width
@@ -1438,6 +1448,7 @@ def assign_draft_budget_kernel(steps: int, idx_dtype: str):
     ):
         with T.Kernel(1, threads=_BUDGET_THREADS):
             T.import_source(_BUDGET_HEADER)
+            pdl.chain()
             tx = T.get_thread_binding()
             slots = num_reqs * steps
             keys = T.alloc_shared((_BUDGET_THREADS * 8,), T.uint32)
@@ -1573,6 +1584,7 @@ def adaptive_offsets_kernel(width: int, idx_dtype: str):
         drafted: T.int32,
     ):
         with T.Kernel(1, threads=_SCAN):
+            pdl.chain()
             tx = T.get_thread_binding()
             a = T.alloc_shared((_SCAN,), T.int32)
             b = T.alloc_shared((_SCAN,), T.int32)
@@ -1772,6 +1784,7 @@ def prepare_pos_seq_lens_kernel(idx_dtype: str):
         num_computed_tokens: T.Tensor((counts_len,), T.int32),
     ):
         with T.Kernel(num_reqs + 1, threads=_THREADS) as b:
+            pdl.chain()
             tx = T.get_thread_binding()
             if b == num_reqs:
                 for it in T.serial(T.ceildiv(max_reqs - num_reqs, _THREADS)):
@@ -1951,6 +1964,7 @@ def combine_sampled_and_draft_tokens_kernel(
         ):
             with T.Kernel(T.ceildiv(num_reqs, _REQUESTS), threads=_REQUESTS) as bx:
                 T.import_source(_LOAD_IF + _STORE_IF)
+                pdl.chain()
                 b = bx * _REQUESTS + T.get_thread_binding()
                 if b < num_reqs:
                     request(
@@ -1984,6 +1998,7 @@ def combine_sampled_and_draft_tokens_kernel(
     ):
         with T.Kernel(num_reqs, threads=32) as b:
             T.import_source(_LOAD_IF + _STORE_IF)
+            pdl.chain()
             tx = T.get_thread_binding()
             if padded_rows > 0:
                 if b == 0:
@@ -2086,6 +2101,7 @@ def expand_idx_mapping_kernel(block: int, idx_dtype: str):
         with T.Kernel(T.ceildiv(num_reqs * block, 32), threads=32) as bx:
             T.annotate_restrict_buffers(idx_mapping, cu_num_logits)
             T.import_source(_STORE_IF)
+            pdl.chain()
             element = bx * 32 + T.get_thread_binding()
             r = element // block
             j = element % block
@@ -2206,6 +2222,7 @@ def post_update_kernel(
             total_len: T.Tensor((total_len_len,), T.int32),
         ):
             with T.Kernel(T.ceildiv(num_reqs, _REQUESTS), threads=_REQUESTS) as bx:
+                pdl.chain()
                 r = bx * _REQUESTS + T.get_thread_binding()
                 if r < num_reqs:
                     req = T.cast(idx_mapping[r], T.int64)
@@ -2272,6 +2289,7 @@ def post_update_kernel(
         ),
     ):
         with T.Kernel(T.ceildiv(num_reqs, _REQUESTS), threads=_REQUESTS) as bx:
+            pdl.chain()
             r = bx * _REQUESTS + T.get_thread_binding()
             if r < num_reqs:
                 req = T.cast(idx_mapping[r], T.int64)
@@ -2588,6 +2606,7 @@ def post_update_num_computed_tokens_kernel(idx_dtype: str):
         query_start_loc: T.Tensor((starts_len,), T.int32),
     ):
         with T.Kernel(T.ceildiv(num_reqs, _REQUESTS), threads=_REQUESTS) as b:
+            pdl.chain()
             r = b * _REQUESTS + T.get_thread_binding()
             if r < num_reqs:
                 req = T.cast(idx_mapping[r], T.int64)
@@ -2718,6 +2737,7 @@ def prepare_dflash_inputs_kernel(
                 num_blocks + _DFLASH_PAD_BLOCKS, num_reqs, threads=_DFLASH_THREADS
             ) as (bk, r):
                 T.import_source(_STORE_IF)
+                pdl.chain()
                 tx = T.get_thread_binding()
                 if bk >= num_blocks:
                     if r == num_reqs - 1:
@@ -2991,6 +3011,7 @@ def prepare_dflash_inputs_kernel(
             num_blocks + _DFLASH_PAD_BLOCKS, num_reqs, threads=_DFLASH_THREADS
         ) as (bk, r):
             T.import_source(_STORE_IF)
+            pdl.chain()
             tx = T.get_thread_binding()
             if bk >= num_blocks:
                 # The last request's extra blocks pad the query slots past the

@@ -12,8 +12,9 @@ page-locked LPDDR5x memory via ``cudaHostAlloc`` that is simultaneously:
    ``__cuda_array_interface__``.
 
 Each layer's ``num_slots < num_experts`` physical slots (e.g. 288 of 384 routed
-experts at TP2: 240 static hot slots + 48 dynamic slots) hold uniform 4-bit scale
-codes so every expert has an identical 4 KiB-aligned byte footprint. On a cold
+experts at TP2: 240 static hot slots + 48 dynamic slots) hold fixed-stride 1-bit
+scale codes + bases (with per-layer CSR exception tables kept resident in GPU
+memory) so every expert has an identical 4 KiB-aligned byte footprint. On a cold
 expert miss, the C ``io_uring`` reader submits all ``w13`` role SQEs before ``w2``
 role SQEs (role-major ordering), allowing ``gate_up_proj`` and ``moe_swiglu_cast``
 to execute on the GPU while ``w2`` streams over PCIe Gen5 NVMe. Cross-layer router
@@ -62,7 +63,7 @@ logger = logging.getLogger(__name__)
 PAGE_BYTES = 4096
 PACK_HEADER_BYTES = 4096
 PACK_MAGIC = b"DS41EXPK"
-PACK_VERSION = 1
+PACK_VERSION = 2
 MIN_FREE_DISK_BYTES = 8 * (1 << 30)
 DEFAULT_PIN_ALIGN = 65536
 
@@ -310,6 +311,7 @@ class ExpertPackMeta:
     w2_tails_slot_bytes: int
     w2_base_slot_bytes: int
     w2_meta_aligned_bytes: int
+    narrow_codes: bool = True
 
     @property
     def w13_role_bytes(self) -> int:
@@ -329,6 +331,7 @@ class ExpertPackMeta:
         hidden = plan.hidden
         inter = plan.intermediate
         block_N = plan.block_N
+        narrow_codes = bool(getattr(plan, "narrow_codes", True))
         block_K = 128
 
         n_blocks_13 = (2 * inter) // block_N
@@ -340,7 +343,11 @@ class ExpertPackMeta:
         k_blocks_2 = k_full_2 + (1 if tail_2 else 0)
 
         w13_tiles_slot_bytes = n_blocks_13 * k_full_13 * block_N * (block_K // 2)
-        w13_codes_slot_bytes = n_blocks_13 * k_blocks_13 * block_N * 2
+        w13_codes_slot_bytes = (
+            n_blocks_13 * k_blocks_13 * (block_N // 2)
+            if narrow_codes
+            else n_blocks_13 * k_blocks_13 * block_N * 2
+        )
         w13_tails_slot_bytes = (
             n_blocks_13 * block_N * (tail_13 // 2) if tail_13 else 0
         )
@@ -351,7 +358,11 @@ class ExpertPackMeta:
         )
 
         w2_tiles_slot_bytes = n_blocks_2 * k_full_2 * block_N * (block_K // 2)
-        w2_codes_slot_bytes = n_blocks_2 * k_blocks_2 * block_N * 2
+        w2_codes_slot_bytes = (
+            n_blocks_2 * k_blocks_2 * (block_N // 2)
+            if narrow_codes
+            else n_blocks_2 * k_blocks_2 * block_N * 2
+        )
         w2_tails_slot_bytes = (
             n_blocks_2 * block_N * (tail_2 // 2) if tail_2 else 0
         )
@@ -384,6 +395,7 @@ class ExpertPackMeta:
             w2_tails_slot_bytes=w2_tails_slot_bytes,
             w2_base_slot_bytes=w2_base_slot_bytes,
             w2_meta_aligned_bytes=w2_meta_aligned_bytes,
+            narrow_codes=narrow_codes,
         )
 
 
@@ -445,12 +457,195 @@ def pack_expert_chunk_bytes(
     return out.tobytes()
 
 
-def build_pack_header(meta: ExpertPackMeta, checkpoint_key: str = "") -> bytes:
+class _CSRChunkAccumulator:
+    """Concatenate per-chunk 1-bit CSR exception tables into one full-layer CSR."""
+
+    def __init__(self) -> None:
+        self._p13: list[torch.Tensor] = []
+        self._d13: list[torch.Tensor] = []
+        self._off13: int = 0
+        self._p2: list[torch.Tensor] = []
+        self._d2: list[torch.Tensor] = []
+        self._off2: int = 0
+
+    def add_chunk(
+        self,
+        gu_prepared: tuple[torch.Tensor | None, ...],
+        dn_prepared: tuple[torch.Tensor | None, ...],
+    ) -> None:
+        ep13, ed13 = gu_prepared[3], gu_prepared[4]
+        ep2, ed2 = dn_prepared[3], dn_prepared[4]
+        if ep13 is not None:
+            p13 = ep13.detach().cpu().to(torch.int32)
+            self._p13.append(p13[:-1] + self._off13)
+            if ed13 is not None and ed13.numel() > 0:
+                d13 = ed13.detach().cpu().view(torch.uint32).contiguous()
+                self._d13.append(d13)
+                self._off13 += int(d13.numel())
+        if ep2 is not None:
+            p2 = ep2.detach().cpu().to(torch.int32)
+            self._p2.append(p2[:-1] + self._off2)
+            if ed2 is not None and ed2.numel() > 0:
+                d2 = ed2.detach().cpu().view(torch.uint32).contiguous()
+                self._d2.append(d2)
+                self._off2 += int(d2.numel())
+
+    def finalize(
+        self,
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+        w13_ptr = torch.cat(
+            [*self._p13, torch.tensor([self._off13], dtype=torch.int32)]
+        ).contiguous()
+        w13_dat = (
+            torch.cat(self._d13).contiguous()
+            if self._d13
+            else torch.empty((0,), dtype=torch.uint32)
+        )
+        w2_ptr = torch.cat(
+            [*self._p2, torch.tensor([self._off2], dtype=torch.int32)]
+        ).contiguous()
+        w2_dat = (
+            torch.cat(self._d2).contiguous()
+            if self._d2
+            else torch.empty((0,), dtype=torch.uint32)
+        )
+        return w13_ptr, w13_dat, w2_ptr, w2_dat
+
+
+def _csr_to_device(
+    csr_tensors: tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor],
+    device: torch.device | str,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+    p13, d13, p2, d2 = csr_tensors
+    dev = torch.device(device)
+    p13_d = p13.detach().to(device=dev, dtype=torch.int32).contiguous()
+    d13_d = (
+        d13.detach().view(torch.uint32).to(device=dev).contiguous()
+        if d13.numel() > 0
+        else torch.zeros((1,), dtype=torch.uint32, device=dev)
+    )
+    p2_d = p2.detach().to(device=dev, dtype=torch.int32).contiguous()
+    d2_d = (
+        d2.detach().view(torch.uint32).to(device=dev).contiguous()
+        if d2.numel() > 0
+        else torch.zeros((1,), dtype=torch.uint32, device=dev)
+    )
+    return p13_d, d13_d, p2_d, d2_d
+
+
+def _serialize_csr_trailer(
+    meta: ExpertPackMeta,
+    csr_tensors: tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor],
+) -> tuple[bytes, dict[str, int]]:
+    p13, d13, p2, d2 = csr_tensors
+    p13_b = p13.detach().cpu().to(torch.int32).contiguous().numpy().tobytes()
+    d13_b = (
+        d13.detach().cpu().view(torch.uint32).contiguous().numpy().tobytes()
+        if d13.numel() > 0
+        else b""
+    )
+    p2_b = p2.detach().cpu().to(torch.int32).contiguous().numpy().tobytes()
+    d2_b = (
+        d2.detach().cpu().view(torch.uint32).contiguous().numpy().tobytes()
+        if d2.numel() > 0
+        else b""
+    )
+    raw = p13_b + d13_b + p2_b + d2_b
+    padded_len = _align_up(max(PAGE_BYTES, len(raw)), PAGE_BYTES)
+    padded = raw + (b"\x00" * (padded_len - len(raw)))
+    csr_info = {
+        "csr_offset": int(PACK_HEADER_BYTES + meta.num_experts * meta.expert_stride),
+        "csr_bytes": int(padded_len),
+        "w13_exc_ptr_elems": int(p13.numel()),
+        "w13_exc_data_elems": int(d13.numel()),
+        "w2_exc_ptr_elems": int(p2.numel()),
+        "w2_exc_data_elems": int(d2.numel()),
+    }
+    return padded, csr_info
+
+
+def load_layer_csr_from_pack(
+    path: Path | str,
+    meta: ExpertPackMeta,
+    device: torch.device | str,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Load the per-layer resident 1-bit CSR exception tables from a v2 pack file."""
+    ok, reason, info = read_and_validate_pack_header(path, meta)
+    if not ok:
+        raise RuntimeError(f"Cannot load CSR from {path}: {reason}")
+    csr_offset = int(info["csr_offset"])
+    n_p13 = int(info["w13_exc_ptr_elems"])
+    n_d13 = int(info["w13_exc_data_elems"])
+    n_p2 = int(info["w2_exc_ptr_elems"])
+    n_d2 = int(info["w2_exc_data_elems"])
+    raw_bytes = 4 * (n_p13 + n_d13 + n_p2 + n_d2)
+    with open(path, "rb") as f:
+        try:
+            f.seek(csr_offset)
+            blob = f.read(raw_bytes)
+        finally:
+            _fadvise_dontneed_fd(f.fileno())
+    if len(blob) != raw_bytes:
+        raise RuntimeError(
+            f"Truncated CSR trailer in {path}: read {len(blob)} != {raw_bytes}"
+        )
+    off = 0
+    b_p13 = 4 * n_p13
+    p13 = torch.from_numpy(
+        np.frombuffer(blob, dtype=np.int32, count=n_p13, offset=off).copy()
+    )
+    off += b_p13
+    b_d13 = 4 * n_d13
+    d13 = (
+        torch.from_numpy(
+            np.frombuffer(blob, dtype=np.uint32, count=n_d13, offset=off).copy()
+        )
+        if n_d13 > 0
+        else torch.empty((0,), dtype=torch.uint32)
+    )
+    off += b_d13
+    b_p2 = 4 * n_p2
+    p2 = torch.from_numpy(
+        np.frombuffer(blob, dtype=np.int32, count=n_p2, offset=off).copy()
+    )
+    off += b_p2
+    d2 = (
+        torch.from_numpy(
+            np.frombuffer(blob, dtype=np.uint32, count=n_d2, offset=off).copy()
+        )
+        if n_d2 > 0
+        else torch.empty((0,), dtype=torch.uint32)
+    )
+    return _csr_to_device((p13, d13, p2, d2), device)
+
+
+def _topk_valid_distinct(topk_np: np.ndarray | None) -> bool:
+    if topk_np is None or topk_np.ndim != 2 or topk_np.size == 0:
+        return False
+    if bool((topk_np < 0).any()):
+        return False
+    if topk_np.shape[1] <= 1:
+        return True
+    s = np.sort(topk_np, axis=1)
+    return bool((s[:, 1:] > s[:, :-1]).all())
+
+
+def build_pack_header(
+    meta: ExpertPackMeta,
+    checkpoint_key: str = "",
+    *,
+    csr_info: dict[str, int] | None = None,
+) -> bytes:
     """Build a 4 KiB-aligned header page describing ``meta`` and ``checkpoint_key``."""
-    payload = {
+    payload: dict[str, object] = {
         "magic": PACK_MAGIC.decode("ascii"),
         "version": PACK_VERSION,
-        "format": "role_major_w13_w2_4k",
+        "format": (
+            "role_major_w13_w2_1bit_csr_4k"
+            if meta.narrow_codes
+            else "role_major_w13_w2_4k"
+        ),
+        "narrow_codes": bool(meta.narrow_codes),
         "checkpoint_key": str(checkpoint_key),
         "num_experts": int(meta.num_experts),
         "hidden": int(meta.hidden),
@@ -470,6 +665,9 @@ def build_pack_header(meta: ExpertPackMeta, checkpoint_key: str = "") -> bytes:
         "w2_base_slot_bytes": int(meta.w2_base_slot_bytes),
         "w2_meta_aligned_bytes": int(meta.w2_meta_aligned_bytes),
     }
+    if csr_info is not None:
+        for k, v in csr_info.items():
+            payload[k] = int(v)
     raw_json = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
     if 16 + len(raw_json) > PACK_HEADER_BYTES:
         raise ValueError(f"pack header JSON ({len(raw_json)} B) exceeds {PACK_HEADER_BYTES} B")
@@ -491,11 +689,11 @@ def read_and_validate_pack_header(
         st = target.stat()
     except OSError as exc:
         return False, f"stat failed: {exc}", {}
-    expected_size = PACK_HEADER_BYTES + meta.num_experts * meta.expert_stride
-    if st.st_size != expected_size:
+    base_size = PACK_HEADER_BYTES + meta.num_experts * meta.expert_stride
+    if st.st_size < base_size:
         return (
             False,
-            f"file size {st.st_size} != expected {expected_size}",
+            f"file size {st.st_size} < expected minimum {base_size}",
             {},
         )
     try:
@@ -514,6 +712,12 @@ def read_and_validate_pack_header(
         info = json.loads(hdr[16 : 16 + json_len].decode("utf-8"))
     except (UnicodeDecodeError, json.JSONDecodeError) as exc:
         return False, f"corrupt header JSON: {exc}", {}
+    if bool(info.get("narrow_codes", False)) != bool(meta.narrow_codes):
+        return (
+            False,
+            f"header narrow_codes={info.get('narrow_codes')} != expected {meta.narrow_codes}",
+            info,
+        )
     if checkpoint_key and info.get("checkpoint_key", "") != str(checkpoint_key):
         return (
             False,
@@ -528,6 +732,8 @@ def read_and_validate_pack_header(
         ("expert_stride", meta.expert_stride),
         ("w13_role_bytes", meta.w13_role_bytes),
         ("w2_role_bytes", meta.w2_role_bytes),
+        ("w13_codes_slot_bytes", meta.w13_codes_slot_bytes),
+        ("w2_codes_slot_bytes", meta.w2_codes_slot_bytes),
     )
     for key, expected_val in checks:
         if int(info.get(key, -1)) != int(expected_val):
@@ -536,6 +742,36 @@ def read_and_validate_pack_header(
                 f"header {key}={info.get(key)} != expected {expected_val}",
                 info,
             )
+    if meta.narrow_codes:
+        exp_p13 = meta.num_experts * meta.n_blocks_13 * meta.k_blocks_13 + 1
+        exp_p2 = meta.num_experts * meta.n_blocks_2 * meta.k_blocks_2 + 1
+        if (
+            int(info.get("csr_offset", -1)) != base_size
+            or int(info.get("w13_exc_ptr_elems", -1)) != exp_p13
+            or int(info.get("w2_exc_ptr_elems", -1)) != exp_p2
+        ):
+            return False, "invalid CSR header metadata", info
+        n_d13 = int(info.get("w13_exc_data_elems", -1))
+        n_d2 = int(info.get("w2_exc_data_elems", -1))
+        if n_d13 < 0 or n_d2 < 0:
+            return False, "negative CSR data length", info
+        raw_csr_bytes = 4 * (exp_p13 + n_d13 + exp_p2 + n_d2)
+        exp_csr_bytes = _align_up(max(PAGE_BYTES, raw_csr_bytes), PAGE_BYTES)
+        if int(info.get("csr_bytes", -1)) != exp_csr_bytes:
+            return (
+                False,
+                f"header csr_bytes={info.get('csr_bytes')} != expected {exp_csr_bytes}",
+                info,
+            )
+        expected_size = base_size + exp_csr_bytes
+    else:
+        expected_size = base_size
+    if st.st_size != expected_size:
+        return (
+            False,
+            f"file size {st.st_size} != expected {expected_size}",
+            info,
+        )
     return True, "ok", info
 
 
@@ -587,6 +823,8 @@ def write_layer_expert_file(
     min_free_bytes: int = MIN_FREE_DISK_BYTES,
     free_bytes_override: int | None = None,
     use_o_direct: bool = True,
+    csr_tensors: tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor] | None = None,
+    csr_provider: Callable[[], tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]] | None = None,
 ) -> Path | None:
     """Write a 4 KiB-header + 4 KiB-aligned expert pack file into a PID-scoped
     staging path (``<name>.tmp.<pid>``) using ``O_DIRECT`` (with buffered +
@@ -596,7 +834,15 @@ def write_layer_expert_file(
     target.parent.mkdir(parents=True, exist_ok=True)
 
     expected_body = meta.num_experts * meta.expert_stride
-    total_write_bytes = PACK_HEADER_BYTES + expected_body
+    eager_csr_bytes: bytes | None = None
+    eager_csr_info: dict[str, int] | None = None
+    if csr_tensors is not None:
+        eager_csr_bytes, eager_csr_info = _serialize_csr_trailer(meta, csr_tensors)
+    total_write_bytes = (
+        PACK_HEADER_BYTES
+        + expected_body
+        + (len(eager_csr_bytes) if eager_csr_bytes is not None else 0)
+    )
     free_bytes = (
         int(free_bytes_override)
         if free_bytes_override is not None
@@ -636,7 +882,9 @@ def write_layer_expert_file(
         bounce_cap = 16 * 1024 * 1024
         chunk_stream = records
 
-    header = build_pack_header(meta, checkpoint_key=checkpoint_key)
+    header = build_pack_header(
+        meta, checkpoint_key=checkpoint_key, csr_info=eager_csr_info
+    )
     tmp_path = target.parent / f"{target.name}.tmp.{os.getpid()}"
 
     mm = mmap.mmap(-1, bounce_cap)
@@ -707,6 +955,17 @@ def write_layer_expert_file(
             raise ValueError(
                 f"records byte length {streamed_body} != expected {expected_body}"
             )
+        if eager_csr_bytes is not None:
+            _write_all_aligned(memoryview(eager_csr_bytes))
+        elif csr_provider is not None:
+            csr_t = csr_provider()
+            csr_blob, csr_info = _serialize_csr_trailer(meta, csr_t)
+            _write_all_aligned(memoryview(csr_blob))
+            final_header = build_pack_header(
+                meta, checkpoint_key=checkpoint_key, csr_info=csr_info
+            )
+            os.lseek(fd, 0, os.SEEK_SET)
+            _write_all_aligned(memoryview(final_header))
         if not used_odirect:
             os.fsync(fd)
             posix_fadvise = getattr(os, "posix_fadvise", None)
@@ -774,7 +1033,7 @@ def verify_spot_experts(
         else expected_checkpoint_key
     )
     seed = spot_seed if rng_seed is None else rng_seed
-    ok_hdr, reason, _ = read_and_validate_pack_header(
+    ok_hdr, reason, hdr_info = read_and_validate_pack_header(
         target, meta, checkpoint_key=ckpt_key
     )
     if not ok_hdr:
@@ -801,6 +1060,16 @@ def verify_spot_experts(
         g2_sub,
         num_chunk_experts=len(spot_ids),
     )
+    sub_csr = (
+        (
+            g13_sub[3].detach().cpu().to(torch.int32).numpy(),
+            g13_sub[4].detach().cpu().view(torch.uint32).numpy(),
+            g2_sub[3].detach().cpu().to(torch.int32).numpy(),
+            g2_sub[4].detach().cpu().view(torch.uint32).numpy(),
+        )
+        if meta.narrow_codes
+        else None
+    )
     del w13_sub, s13_sub, w2_sub, s2_sub, g13_sub, g2_sub
 
     stride = meta.expert_stride
@@ -817,6 +1086,48 @@ def verify_spot_experts(
                             f"spot check byte mismatch at expert {exp_id}",
                             spot_ids,
                         )
+                if sub_csr is not None:
+                    ep13_sub, ed13_sub, ep2_sub, ed2_sub = sub_csr
+                    csr_off = int(hdr_info["csr_offset"])
+                    n_p13 = int(hdr_info["w13_exc_ptr_elems"])
+                    n_d13 = int(hdr_info["w13_exc_data_elems"])
+                    n_p2 = int(hdr_info["w2_exc_ptr_elems"])
+                    off_p13 = csr_off
+                    off_d13 = off_p13 + 4 * n_p13
+                    off_p2 = off_d13 + 4 * n_d13
+                    off_d2 = off_p2 + 4 * n_p2
+                    t13_per = meta.n_blocks_13 * meta.k_blocks_13
+                    t2_per = meta.n_blocks_2 * meta.k_blocks_2
+                    for k, exp_id in enumerate(spot_ids):
+                        for label, off_p, off_d, t_per, ep_s, ed_s in (
+                            ("w13", off_p13, off_d13, t13_per, ep13_sub, ed13_sub),
+                            ("w2", off_p2, off_d2, t2_per, ep2_sub, ed2_sub),
+                        ):
+                            f.seek(off_p + 4 * (exp_id * t_per))
+                            p_disk = np.frombuffer(
+                                f.read(4 * (t_per + 1)), dtype=np.int32
+                            )
+                            p_exp = ep_s[k * t_per : (k + 1) * t_per + 1]
+                            if (
+                                p_disk.size != t_per + 1
+                                or not np.array_equal(p_disk - p_disk[0], p_exp - p_exp[0])
+                            ):
+                                return (
+                                    False,
+                                    f"spot check CSR ptr mismatch ({label}) at expert {exp_id}",
+                                    spot_ids,
+                                )
+                            cnt = int(p_disk[-1] - p_disk[0])
+                            if cnt > 0:
+                                f.seek(off_d + 4 * int(p_disk[0]))
+                                d_disk = np.frombuffer(f.read(4 * cnt), dtype=np.uint32)
+                                d_exp = ed_s[int(p_exp[0]) : int(p_exp[-1])]
+                                if d_disk.size != cnt or not np.array_equal(d_disk, d_exp):
+                                    return (
+                                        False,
+                                        f"spot check CSR data mismatch ({label}) at expert {exp_id}",
+                                        spot_ids,
+                                    )
             finally:
                 _fadvise_dontneed_fd(f.fileno())
     except OSError as exc:
@@ -920,7 +1231,8 @@ def pack_layer_experts(
     down_prepared: tuple[torch.Tensor | None, ...],
 ) -> Path:
     """Write a 4 KiB-aligned role-major expert pack file for ``meta.num_experts``
-    experts from uniform 4-bit prepared weights ``(tiles, tails, codes, None, None, base)``."""
+    experts from prepared weights (1-bit + CSR trailer when ``meta.narrow_codes``
+    is True, or legacy headerless 4-bit when False)."""
     target = Path(path)
     target.parent.mkdir(parents=True, exist_ok=True)
     blob = pack_expert_chunk_bytes(
@@ -929,6 +1241,27 @@ def pack_layer_experts(
         down_prepared,
         num_chunk_experts=meta.num_experts,
     )
+    if meta.narrow_codes:
+        assert (
+            gate_up_prepared[3] is not None
+            and gate_up_prepared[4] is not None
+            and down_prepared[3] is not None
+            and down_prepared[4] is not None
+        ), "narrow_codes=True requires 1-bit CSR (exc_ptr, exc_data) tensors"
+        write_layer_expert_file(
+            target,
+            meta,
+            blob,
+            min_free_bytes=0,
+            use_o_direct=False,
+            csr_tensors=(
+                gate_up_prepared[3],
+                gate_up_prepared[4],
+                down_prepared[3],
+                down_prepared[4],
+            ),
+        )
+        return target
     with open(target, "wb") as f:
         f.write(blob)
         f.flush()
@@ -1706,8 +2039,11 @@ class ExpertSlotCache:
             device=self.device,
         )
         self.w13_codes_host, self.w13_codes = alloc_pinned_aligned(
-            (S * meta.n_blocks_13 * meta.k_blocks_13, meta.block_N),
-            torch.uint16,
+            (
+                S * meta.n_blocks_13 * meta.k_blocks_13,
+                meta.block_N // 2 if meta.narrow_codes else meta.block_N,
+            ),
+            torch.uint8 if meta.narrow_codes else torch.uint16,
             device=self.device,
         )
         if meta.w13_tails_slot_bytes > 0:
@@ -1730,10 +2066,17 @@ class ExpertSlotCache:
             device=self.device,
         )
         self.w2_codes_host, self.w2_codes = alloc_pinned_aligned(
-            (S * meta.n_blocks_2 * meta.k_blocks_2, meta.block_N),
-            torch.uint16,
+            (
+                S * meta.n_blocks_2 * meta.k_blocks_2,
+                meta.block_N // 2 if meta.narrow_codes else meta.block_N,
+            ),
+            torch.uint8 if meta.narrow_codes else torch.uint16,
             device=self.device,
         )
+        self.w13_exc_ptr: torch.Tensor | None = None
+        self.w13_exc_data: torch.Tensor | None = None
+        self.w2_exc_ptr: torch.Tensor | None = None
+        self.w2_exc_data: torch.Tensor | None = None
         if meta.w2_tails_slot_bytes > 0:
             self.w2_tails_host, self.w2_tails = alloc_pinned_aligned(
                 (S * meta.n_blocks_2, meta.block_N, meta.tail_2 // 2),
@@ -1794,6 +2137,16 @@ class ExpertSlotCache:
             )
         else:
             self._sync_slot_map()
+
+    def set_csr_tensors(
+        self,
+        csr_tensors: tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor],
+    ) -> None:
+        p13, d13, p2, d2 = _csr_to_device(csr_tensors, self.device)
+        self.w13_exc_ptr = p13
+        self.w13_exc_data = d13
+        self.w2_exc_ptr = p2
+        self.w2_exc_data = d2
 
     def populate_slots_from_chunk_bytes(
         self,
@@ -1967,6 +2320,10 @@ class ExpertSlotCache:
             static_slots=self.static_slots,
             dynamic_slots=self.dynamic_slots,
         )
+        if self.meta.narrow_codes and self.w13_exc_ptr is None:
+            self.set_csr_tensors(
+                load_layer_csr_from_pack(self.pack_path, self.meta, self.device)
+            )
         self._sync_slot_map()
         return fill_count
 
@@ -2041,6 +2398,25 @@ class ExpertSlotCache:
     @property
     def weights(self) -> tuple[tuple[torch.Tensor | None, ...], tuple[torch.Tensor | None, ...]]:
         """Prepared weight tuple ``(gate_up, down)`` for ``MoeExpertsV41Plan.run``."""
+        if self.meta.narrow_codes:
+            return (
+                (
+                    self.w13_tiles,
+                    self.w13_tails,
+                    self.w13_codes,
+                    self.w13_exc_ptr,
+                    self.w13_exc_data,
+                    self.w13_base,
+                ),
+                (
+                    self.w2_tiles,
+                    self.w2_tails,
+                    self.w2_codes,
+                    self.w2_exc_ptr,
+                    self.w2_exc_data,
+                    self.w2_base,
+                ),
+            )
         return (
             (
                 self.w13_tiles,
@@ -2661,6 +3037,8 @@ class ExpertSlotCache:
         *,
         next_lookahead: tuple[RouterLookaheadPredictor, ExpertSlotCache] | None = None,
         lookahead_hidden: torch.Tensor | None = None,
+        allow_banded: bool = False,
+        direct_roce=None,
     ):
         """Run ``plan`` using this layer's zero-copy slot buffers, role-major
         ``w13``/``w2`` overlap, resident-first hit/miss overlap, and optional
@@ -2678,6 +3056,7 @@ class ExpertSlotCache:
                 shared=shared,
                 expert_to_slot=self.expert_to_slot_gpu,
                 wait_w2=None,
+                **({"direct_roce": direct_roce} if direct_roce is not None else {}),
             )
 
         rows = topk_ids.shape[0]
@@ -2717,17 +3096,55 @@ class ExpertSlotCache:
                     )
                 else:
                     wait_w2 = self.ensure_active(uniq.tolist(), is_prefill=is_prefill)
-                    res = plan.run(
-                        x,
-                        topk_ids,
-                        topk_weights,
-                        self.weights,
-                        out,
-                        workspace=workspace,
-                        shared=shared,
-                        expert_to_slot=self.expert_to_slot_gpu,
-                        wait_w2=wait_w2,
-                    )
+                    if (
+                        is_prefill
+                        and out is not None
+                        and out.dtype == torch.bfloat16
+                        and getattr(plan, "can_run_l2_ticket_direct", lambda *_: False)(
+                            rows
+                        )
+                        and _topk_valid_distinct(topk_ids_np)
+                    ):
+                        res = plan.run_l2_ticket_direct(
+                            x,
+                            topk_ids,
+                            topk_weights,
+                            self.weights,
+                            out,
+                            workspace=workspace,
+                            shared=shared,
+                            expert_to_slot=self.expert_to_slot_gpu,
+                            wait_w2=wait_w2,
+                        )
+                    elif (
+                        is_prefill
+                        and allow_banded
+                        and out is None
+                        and getattr(plan, "can_run_banded", lambda *_: False)(rows)
+                        and _topk_valid_distinct(topk_ids_np)
+                    ):
+                        res = plan.run_banded(
+                            x,
+                            topk_ids,
+                            topk_weights,
+                            self.weights,
+                            workspace=workspace,
+                            shared=shared,
+                            expert_to_slot=self.expert_to_slot_gpu,
+                            wait_w2=wait_w2,
+                        )
+                    else:
+                        res = plan.run(
+                            x,
+                            topk_ids,
+                            topk_weights,
+                            self.weights,
+                            out,
+                            workspace=workspace,
+                            shared=shared,
+                            expert_to_slot=self.expert_to_slot_gpu,
+                            wait_w2=wait_w2,
+                        )
                 if not is_prefill:
                     self._submit_next_lookahead(
                         topk_ids_np, next_lookahead, lookahead_hidden
@@ -2842,6 +3259,7 @@ class ExpertDiskCache:
                 int,
                 bool,
                 threading.Event,
+                tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor] | None,
             ]
             | None
         ] = queue.Queue(maxsize=1)
@@ -2892,6 +3310,7 @@ class ExpertDiskCache:
                 min_free_bytes,
                 use_o_direct,
                 done_event,
+                csr_tensors,
             ) = item
             try:
                 wrote = write_layer_expert_file(
@@ -2901,6 +3320,7 @@ class ExpertDiskCache:
                     checkpoint_key=checkpoint_key,
                     min_free_bytes=min_free_bytes,
                     use_o_direct=use_o_direct,
+                    csr_tensors=csr_tensors,
                 )
                 with self._lock:
                     if wrote:
@@ -2929,6 +3349,7 @@ class ExpertDiskCache:
         checkpoint_key: str = "",
         min_free_bytes: int | None = None,
         use_o_direct: bool | None = None,
+        csr_tensors: tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor] | None = None,
     ) -> threading.Event:
         """Enqueue a layer's prepared expert chunks onto the single background
         ``O_DIRECT`` writer thread and return an Event signaled when published."""
@@ -2945,6 +3366,7 @@ class ExpertDiskCache:
                 self.min_free_bytes if min_free_bytes is None else int(min_free_bytes),
                 self.use_o_direct if use_o_direct is None else bool(use_o_direct),
                 done_event,
+                csr_tensors,
             )
         )
         return done_event
@@ -2989,6 +3411,7 @@ class ExpertDiskCache:
         )
 
         chunks: list[bytes] = []
+        csr_acc = _CSRChunkAccumulator() if meta.narrow_codes else None
         E = meta.num_experts
         step = self.chunk_experts
         prep_dev = cache.device
@@ -3001,6 +3424,8 @@ class ExpertDiskCache:
             dn_chunk = plan.prepare_weight(
                 w2_weight[start:end].to(prep_dev), w2_scale[start:end].to(prep_dev)
             )
+            if csr_acc is not None:
+                csr_acc.add_chunk(gu_chunk, dn_chunk)
             with self._lock:
                 self.prepared_experts_total += count
             chunk_buf = pack_expert_chunk_bytes(
@@ -3013,12 +3438,17 @@ class ExpertDiskCache:
             chunks.append(bytes(chunk_buf))
             del gu_chunk, dn_chunk
 
+        csr_tensors = csr_acc.finalize() if csr_acc is not None else None
+        if csr_tensors is not None:
+            cache.set_csr_tensors(csr_tensors)
+
         if background_write:
             bg_event = self.enqueue_write(
                 pack_path,
                 meta,
                 chunks,
                 checkpoint_key=checkpoint_key,
+                csr_tensors=csr_tensors,
             )
             cache._disk_ready_event = bg_event
         else:
@@ -3029,6 +3459,7 @@ class ExpertDiskCache:
                 checkpoint_key=checkpoint_key,
                 min_free_bytes=self.min_free_bytes,
                 use_o_direct=self.use_o_direct,
+                csr_tensors=csr_tensors,
             )
             with self._lock:
                 if wrote:
@@ -3304,6 +3735,11 @@ class ExpertDiskCache:
             else self.chunk_experts
         )
 
+        csr_acc = _CSRChunkAccumulator() if meta.narrow_codes else None
+        csr_box: list[
+            tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor] | None
+        ] = [None]
+
         def _iter_prepared_chunks():
             for start in range(0, E, step):
                 end = min(E, start + step)
@@ -3316,6 +3752,8 @@ class ExpertDiskCache:
                     w2_weight[start:end].to(prep_dev),
                     w2_scale[start:end].to(prep_dev),
                 )
+                if csr_acc is not None:
+                    csr_acc.add_chunk(gu_chunk, dn_chunk)
                 with self._lock:
                     self.prepared_experts_total += count
                 chunk_buf = pack_expert_chunk_bytes(
@@ -3330,13 +3768,22 @@ class ExpertDiskCache:
                 yield chunk_buf
                 del chunk_buf
 
+        def _finalize_csr():
+            if csr_box[0] is None and csr_acc is not None:
+                csr_box[0] = csr_acc.finalize()
+            return csr_box[0]
+
         if not stream_direct:
             chunks = [bytes(c) for c in _iter_prepared_chunks()]
+            csr_t = _finalize_csr()
+            if csr_t is not None:
+                view.set_csr_tensors(csr_t)
             bg_event = self.enqueue_write(
                 pack_path,
                 meta,
                 chunks,
                 checkpoint_key=checkpoint_key,
+                csr_tensors=csr_t,
             )
             view._disk_ready_event = bg_event
         else:
@@ -3349,7 +3796,11 @@ class ExpertDiskCache:
                 checkpoint_key=checkpoint_key,
                 min_free_bytes=self.min_free_bytes,
                 use_o_direct=self.use_o_direct,
+                csr_provider=_finalize_csr if csr_acc is not None else None,
             )
+            csr_t = _finalize_csr()
+            if csr_t is not None:
+                view.set_csr_tensors(csr_t)
             with self._lock:
                 if wrote:
                     self.background_writes_completed += 1
@@ -3459,6 +3910,9 @@ class GlobalExpertSlotPool:
         self._la_col_hits = 32.0 * np.broadcast_to(_prior_la, (4, 8)).copy()
         # Per-step pre-mutation heat journal for rejected-draft rollback (rows > 1).
         self._step_heat_journal: dict[int, tuple[np.ndarray, dict[int, tuple[float, int, int, bool]]]] = {}
+        self._pending_rb_host: torch.Tensor | None = None
+        self._pending_rb_event: torch.cuda.Event | None = None
+        self._pending_rb_spans: list[tuple[int, int]] | None = None
         self._la_turnover_steps: int = max(16, int(S // 64))
         self.call_counter: int = 1
         self._decay_counter: int = 0
@@ -3517,6 +3971,9 @@ class GlobalExpertSlotPool:
                 gc.collect()
                 torch.cuda.empty_cache()
             self._ensure_allocated()
+        for v in self.views:
+            if v.meta.narrow_codes and v.w13_exc_ptr is None and v.pack_path.exists():
+                v._ensure_csr_loaded()
         if self._on_allocated_callbacks:
             cbs = list(self._on_allocated_callbacks)
             self._on_allocated_callbacks.clear()
@@ -3567,8 +4024,11 @@ class GlobalExpertSlotPool:
             device=self.device,
         )
         self.w13_codes_host, self.w13_codes = alloc_pinned_aligned(
-            (S * m.n_blocks_13 * m.k_blocks_13, m.block_N),
-            torch.uint16,
+            (
+                S * m.n_blocks_13 * m.k_blocks_13,
+                m.block_N // 2 if m.narrow_codes else m.block_N,
+            ),
+            torch.uint8 if m.narrow_codes else torch.uint16,
             device=self.device,
         )
         if m.tail_13 > 0:
@@ -3591,8 +4051,11 @@ class GlobalExpertSlotPool:
             device=self.device,
         )
         self.w2_codes_host, self.w2_codes = alloc_pinned_aligned(
-            (S * m.n_blocks_2 * m.k_blocks_2, m.block_N),
-            torch.uint16,
+            (
+                S * m.n_blocks_2 * m.k_blocks_2,
+                m.block_N // 2 if m.narrow_codes else m.block_N,
+            ),
+            torch.uint8 if m.narrow_codes else torch.uint16,
             device=self.device,
         )
         if m.tail_2 > 0:
@@ -3944,6 +4407,89 @@ class GlobalExpertSlotPool:
             credited += 1
         return credited
 
+    def has_pending_step_heat_journal(self) -> bool:
+        return bool(self._step_heat_journal)
+
+    def schedule_rejected_draft_rollback_gpu(
+        self,
+        num_rejected: torch.Tensor | None,
+        input_batch: Any,
+    ) -> None:
+        """Asynchronously stage per-request ``num_rejected`` from speculative
+        verification without stalling the GPU stream. Applied automatically before
+        the next target step's first eviction or layer-0 journal reset."""
+        if num_rejected is None or not self._step_heat_journal:
+            return
+        num_reqs = int(getattr(input_batch, "num_reqs", 0))
+        if num_reqs <= 0:
+            return
+        q_starts = getattr(input_batch, "query_start_loc_np", None)
+        q_lens = getattr(input_batch, "num_scheduled_tokens", None)
+        spans: list[tuple[int, int]] = []
+        if q_starts is not None and q_lens is not None:
+            for i in range(num_reqs):
+                qs = int(q_starts[i])
+                ql = int(q_lens[i])
+                spans.append((qs, qs + ql))
+        elif q_starts is not None and len(q_starts) > num_reqs:
+            for i in range(num_reqs):
+                spans.append((int(q_starts[i]), int(q_starts[i + 1])))
+        else:
+            return
+        if not num_rejected.is_cuda or not torch.cuda.is_available():
+            nr_np = num_rejected[:num_reqs].detach().cpu().numpy()
+            self._apply_rejected_counts_spans(nr_np, spans)
+            return
+        if self._pending_rb_host is None or self._pending_rb_host.numel() < num_reqs:
+            cap = max(64, num_reqs)
+            self._pending_rb_host = torch.empty((cap,), dtype=torch.int32, pin_memory=True)
+            self._pending_rb_event = torch.cuda.Event()
+        self._pending_rb_host[:num_reqs].copy_(
+            num_rejected[:num_reqs].to(torch.int32), non_blocking=True
+        )
+        assert self._pending_rb_event is not None
+        self._pending_rb_event.record(torch.cuda.current_stream(num_rejected.device))
+        self._pending_rb_spans = spans
+
+    def _apply_rejected_counts_spans(
+        self, nr_np: np.ndarray, spans: list[tuple[int, int]]
+    ) -> int:
+        if not self._step_heat_journal or not spans:
+            self._step_heat_journal.clear()
+            return 0
+        max_end = max(end for _, end in spans)
+        if max_end <= 0:
+            self._step_heat_journal.clear()
+            return 0
+        any_rej = False
+        mask = np.ones((max_end,), dtype=np.bool_)
+        for i, (qs, qe) in enumerate(spans):
+            if i >= nr_np.size:
+                break
+            rej = int(nr_np[i])
+            if rej > 0 and qe > qs:
+                rej_start = max(qs + 1, qe - rej)
+                if rej_start < qe:
+                    mask[rej_start:qe] = False
+                    any_rej = True
+        if not any_rej:
+            self._step_heat_journal.clear()
+            return 0
+        return self.rollback_rejected_draft_heat(accepted_row_mask=mask)
+
+    def apply_pending_rejected_draft_rollback(self) -> int:
+        """Complete any asynchronously scheduled rejected-draft rollback."""
+        spans = self._pending_rb_spans
+        if spans is None:
+            return 0
+        self._pending_rb_spans = None
+        if self._pending_rb_event is not None:
+            self._pending_rb_event.synchronize()
+        if self._pending_rb_host is None or not self._step_heat_journal:
+            return 0
+        nr_np = self._pending_rb_host[: len(spans)].numpy()
+        return self._apply_rejected_counts_spans(nr_np, spans)
+
     def _record_step_heat_snapshot(
         self,
         view_id: int,
@@ -3951,6 +4497,8 @@ class GlobalExpertSlotPool:
     ) -> None:
         """Record pre-mutation score/MRU state for experts routed in a multi-row
         decode step so rejected draft positions can be rolled back after verify."""
+        if self._pending_rb_spans is not None:
+            self.apply_pending_rejected_draft_rollback()
         if row_topk.ndim != 2 or row_topk.shape[0] <= 1:
             return
         if view_id == 0:
@@ -4370,6 +4918,8 @@ class GlobalExpertSlotPool:
         if k == 0:
             return [], []
 
+        if self._pending_rb_spans is not None and not is_prefill:
+            self.apply_pending_rejected_draft_rollback()
         exps_sorted = sorted(int(e) for e in experts)
         chosen: list[int] = []
         picked_victims: list[int] = []
@@ -4679,6 +5229,10 @@ class PooledLayerSlotView:
         self.file_idx: int = -1
         self._deferred_open_file: bool = False
         self._deferred_preload_experts: list[int] | None = None
+        self.w13_exc_ptr: torch.Tensor | None = None
+        self.w13_exc_data: torch.Tensor | None = None
+        self.w2_exc_ptr: torch.Tensor | None = None
+        self.w2_exc_data: torch.Tensor | None = None
 
         self.expert_to_slot_host, self.expert_to_slot_gpu = alloc_pinned_aligned(
             (self.num_experts,),
@@ -4774,8 +5328,46 @@ class PooledLayerSlotView:
     def w2_base(self):
         return self.pool.w2_base
 
+    def set_csr_tensors(
+        self,
+        csr_tensors: tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor],
+    ) -> None:
+        p13, d13, p2, d2 = _csr_to_device(csr_tensors, self.device)
+        self.w13_exc_ptr = p13
+        self.w13_exc_data = d13
+        self.w2_exc_ptr = p2
+        self.w2_exc_data = d2
+
+    def _ensure_csr_loaded(self) -> None:
+        if self.meta.narrow_codes and self.w13_exc_ptr is None:
+            if self._disk_ready_event is not None:
+                self._disk_ready_event.wait()
+            self.set_csr_tensors(
+                load_layer_csr_from_pack(self.pack_path, self.meta, self.device)
+            )
+
     @property
     def weights(self):
+        if self.meta.narrow_codes:
+            self._ensure_csr_loaded()
+            return (
+                (
+                    self.pool.w13_tiles,
+                    self.pool.w13_tails,
+                    self.pool.w13_codes,
+                    self.w13_exc_ptr,
+                    self.w13_exc_data,
+                    self.pool.w13_base,
+                ),
+                (
+                    self.pool.w2_tiles,
+                    self.pool.w2_tails,
+                    self.pool.w2_codes,
+                    self.w2_exc_ptr,
+                    self.w2_exc_data,
+                    self.pool.w2_base,
+                ),
+            )
         return self.pool.weights
 
     def stage_topk_pre_sync_gpu(self, topk_ids: torch.Tensor) -> bool:
@@ -4817,6 +5409,10 @@ class PooledLayerSlotView:
                 self.pool._reader, str(self.pack_path), self.num_experts
             )
         )
+        if self.meta.narrow_codes and self.w13_exc_ptr is None:
+            self.set_csr_tensors(
+                load_layer_csr_from_pack(self.pack_path, self.meta, self.device)
+            )
         return self.file_idx
 
     def reserve_initial_slots(self, initial_experts: Sequence[int]) -> None:
@@ -5457,6 +6053,8 @@ class PooledLayerSlotView:
         pre_staged_topk: bool = False,
         pre_staged_la_rows: int = 0,
         runner_up_ids: Sequence[int] | np.ndarray | torch.Tensor | None = None,
+        allow_banded: bool = False,
+        direct_roce=None,
     ):
         if not self.pool._allocated:
             self.pool.finalize_allocation()
@@ -5482,6 +6080,7 @@ class PooledLayerSlotView:
                 shared=shared,
                 expert_to_slot=self.expert_to_slot_gpu,
                 wait_w2=None,
+                **({"direct_roce": direct_roce} if direct_roce is not None else {}),
             )
 
         p = self.pool
@@ -5517,6 +6116,7 @@ class PooledLayerSlotView:
                 lookahead_hidden=lookahead_hidden,
                 pre_staged_topk=pre_staged_topk,
                 pre_staged_la_rows=pre_staged_la_rows,
+                **({"direct_roce": direct_roce} if direct_roce is not None else {}),
             )
 
         t_sync0 = time.perf_counter_ns()
@@ -5538,6 +6138,7 @@ class PooledLayerSlotView:
                 shared=shared,
                 expert_to_slot=self.expert_to_slot_gpu,
                 wait_w2=None,
+                **({"direct_roce": direct_roce} if direct_roce is not None else {}),
             )
         uniq = np.unique(valid_flat)
 
@@ -5597,6 +6198,7 @@ class PooledLayerSlotView:
                 shared=shared,
                 expert_to_slot=self.expert_to_slot_gpu,
                 wait_w2=None,
+                **({"direct_roce": direct_roce} if direct_roce is not None else {}),
             )
 
         if is_prefill:
@@ -5611,6 +6213,8 @@ class PooledLayerSlotView:
                 shared,
                 tick,
                 topk_np=topk_np,
+                allow_banded=allow_banded,
+                **({"direct_roce": direct_roce} if direct_roce is not None else {}),
             )
         if rows > 1 and not self.nowait_decode:
             p._record_step_heat_snapshot(self.view_id, topk_np)
@@ -5628,6 +6232,7 @@ class PooledLayerSlotView:
             t_host0=t_host0,
             next_lookahead=next_lookahead,
             lookahead_hidden=lookahead_hidden,
+            direct_roce=direct_roce,
         )
 
     def _run_prefill(
@@ -5643,6 +6248,8 @@ class PooledLayerSlotView:
         tick: int,
         *,
         topk_np: np.ndarray | None = None,
+        allow_banded: bool = False,
+        direct_roce=None,
     ):
         p = self.pool
         p.wait_all_pending()
@@ -5681,6 +6288,65 @@ class PooledLayerSlotView:
             plan, rows, topk, topk_ids.dtype, workspace
         )
 
+        def _run_single_wave_prefill(wait_w2_cb):
+            if (
+                out is None
+                and allow_banded
+                and getattr(plan, "can_run_banded", lambda *_: False)(rows)
+                and _topk_valid_distinct(topk_np)
+            ):
+                bands = plan._default_bands
+                run_band = plan.run_banded(
+                    x,
+                    topk_ids,
+                    topk_weights,
+                    self.weights,
+                    workspace=plan_ws,
+                    bands=bands,
+                    expert_to_slot=self.expert_to_slot_gpu,
+                    wait_w2=wait_w2_cb,
+                    shared=shared,
+                )
+
+                def _banded_combine(start, stop, rows_out):
+                    raise RuntimeError(
+                        "banded deferred combine must run through project_exchange_banded"
+                    )
+
+                _banded_combine._sp_banded_run = run_band
+                _banded_combine._sp_banded_count = bands
+                return _banded_combine
+            if (
+                out is not None
+                and direct_roce is None
+                and out.dtype == torch.bfloat16
+                and getattr(plan, "can_run_l2_ticket_direct", lambda *_: False)(rows)
+                and _topk_valid_distinct(topk_np)
+            ):
+                return plan.run_l2_ticket_direct(
+                    x,
+                    topk_ids,
+                    topk_weights,
+                    self.weights,
+                    out,
+                    workspace=plan_ws,
+                    shared=shared,
+                    expert_to_slot=self.expert_to_slot_gpu,
+                    wait_w2=wait_w2_cb,
+                )
+            return plan.run(
+                x,
+                topk_ids,
+                topk_weights,
+                self.weights,
+                out,
+                workspace=plan_ws,
+                shared=shared,
+                expert_to_slot=self.expert_to_slot_gpu,
+                wait_w2=wait_w2_cb,
+                **({"direct_roce": direct_roce} if direct_roce is not None else {}),
+            )
+
         if cold_exps.size == 0:
             p.touch_hits(
                 self.view_id,
@@ -5691,17 +6357,7 @@ class PooledLayerSlotView:
             )
             _promote_tail_experts()
             self.hits += int(resident_exps.size)
-            return plan.run(
-                x,
-                topk_ids,
-                topk_weights,
-                self.weights,
-                out,
-                workspace=plan_ws,
-                shared=shared,
-                expert_to_slot=self.expert_to_slot_gpu,
-                wait_w2=None,
-            )
+            return _run_single_wave_prefill(None)
 
         n_target = max(1, sum(1 for v in p.views if not v.nowait_decode))
         nowait_reserved = sum(
@@ -5730,17 +6386,7 @@ class PooledLayerSlotView:
                 uniq.tolist(), is_prefill=True, stream_synced=True, tick=tick
             )
             _promote_tail_experts()
-            return plan.run(
-                x,
-                topk_ids,
-                topk_weights,
-                self.weights,
-                out,
-                workspace=plan_ws,
-                shared=shared,
-                expert_to_slot=self.expert_to_slot_gpu,
-                wait_w2=wait_w2,
-            )
+            return _run_single_wave_prefill(wait_w2)
 
         safe_ids = topk_ids.clamp(min=0)
         valid_ids = topk_ids >= 0
@@ -5885,6 +6531,7 @@ class PooledLayerSlotView:
                 workspace=plan_ws,
                 expert_to_slot=self.expert_to_slot_gpu,
                 wait_w2=None,
+                **({"direct_roce": direct_roce} if direct_roce is not None else {}),
             )
             _scatter_valid_routes_bf16(
                 y, last_layout["route_pos"], y_all, plan.hidden
@@ -5990,7 +6637,7 @@ class PooledLayerSlotView:
         if callable(shared):
             shared = shared()
         if out is not None:
-            return last_dispatch.combine(y_all, combine_layout, out, shared=shared)
+            return last_dispatch.combine(y_all, combine_layout, out, shared=shared, **({"direct_roce": direct_roce} if direct_roce is not None else {}))
 
         def combine(start: int, stop: int, rows_out: torch.Tensor) -> None:
             last_dispatch.combine(
@@ -6014,6 +6661,7 @@ class PooledLayerSlotView:
         lookahead_hidden: torch.Tensor | None = None,
         pre_staged_topk: bool = False,
         pre_staged_la_rows: int = 0,
+        direct_roce=None,
     ):
         p = self.pool
         rows, topk = topk_ids.shape
@@ -6126,6 +6774,7 @@ class PooledLayerSlotView:
                 shared=shared,
                 expert_to_slot=self.expert_to_slot_gpu,
                 wait_w2=None,
+                **({"direct_roce": direct_roce} if direct_roce is not None else {}),
             )
 
         if n_misses == 0:
@@ -6161,6 +6810,7 @@ class PooledLayerSlotView:
                 shared=shared,
                 expert_to_slot=self.expert_to_slot_gpu,
                 wait_w2=None,
+                **({"direct_roce": direct_roce} if direct_roce is not None else {}),
             )
             if la_ticket is not None:
                 _la_cap, _la_inf = p.scaled_lookahead_budget(
@@ -6320,6 +6970,7 @@ class PooledLayerSlotView:
                 shared=shared,
                 expert_to_slot=self.expert_to_slot_gpu,
                 wait_w2=wait_w2_0,
+                **({"direct_roce": direct_roce} if direct_roce is not None else {}),
             )
             if p.priority_io and next_lookahead is None and not p._w2_pending:
                 p.drain_deferred_nowait_if_idle(
@@ -6521,7 +7172,13 @@ class PooledLayerSlotView:
             "layout_weights": layout1["layout_weights"],
         }
         if out is not None:
-            res = dispatch1.combine(y_all, combine_layout, out, shared=shared)
+            res = dispatch1.combine(
+                y_all,
+                combine_layout,
+                out,
+                shared=shared,
+                **({"direct_roce": direct_roce} if direct_roce is not None else {}),
+            )
             if p.priority_io and next_lookahead is None and not p._w2_pending:
                 p.drain_deferred_nowait_if_idle(
                     max_inflight=2,
@@ -6553,6 +7210,7 @@ class PooledLayerSlotView:
         t_host0: int | None = None,
         next_lookahead=None,
         lookahead_hidden: torch.Tensor | None = None,
+        direct_roce=None,
     ):
         p = self.pool
         if t_host0 is None:

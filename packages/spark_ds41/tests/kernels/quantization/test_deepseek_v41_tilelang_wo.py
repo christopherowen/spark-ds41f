@@ -172,8 +172,9 @@ def _wo_a_bf16(layer, x):
 
     rows, (n, k) = x.shape[0], layer.weight.shape
     bucket = _GroupedMXFP8.bucket(rows)
-    tile = _wo_a_tile(bucket, GROUPS, k)
-    cfg = {**_WO_A_COMMON, **{m: v for m, v in tile.items() if m != "split"}}
+    tile = _wo_a_tile(bucket, GROUPS, n // GROUPS, k, False)
+    _PARTIAL_KEYS = ("block_M", "block_N", "block_K", "num_stages", "threads")
+    cfg = {**_WO_A_COMMON, **{m: v for m, v in tile.items() if m in _PARTIAL_KEYS}}
     a_q = torch.empty(x.shape, dtype=torch.float8_e4m3fn, device=DEVICE)
     a_sf_u8 = torch.empty(
         (rows, 4 * gemm.scale_words(x.shape[1])), dtype=torch.uint8, device=DEVICE
@@ -234,12 +235,13 @@ def test_wo_a_casts_as_per_token_cast():
 
     width = HEADS // GROUPS * HEAD_DIM
     layer = _block32(GROUPS * RANK, width, 9)
+    layer_ref = _block32(GROUPS * RANK, width, 9)
     wo_a = _GroupedMXFP8(layer, GROUPS)
     wo_a.declare_kernels()
     x = torch.randn((300, GROUPS * width), generator=_gen(10), device=DEVICE).bfloat16()
     x[::5] *= 1e-7  # some rows' outputs fall below the amax floor
     for rows in (1, 7, 16, 17, 33, 64, 65, 96, 97, 100, 128, 129, 200, 300):
-        a = _wo_a_bf16(layer, x[:rows])
+        a = _wo_a_bf16(layer_ref, x[:rows])
         ref_q, ref_sf = quant_common.per_token_cast(
             a, "e4m3", 32, round_sf=True, use_packed_ue8m0=True
         )
@@ -258,3 +260,30 @@ def test_wo_a_casts_as_per_token_cast():
         assert torch.equal(
             sf, ref_sf.contiguous().view(torch.uint8)[:, : sf.shape[1]]
         ), rows
+
+
+@pytest.mark.parametrize("groups", [4, 8])
+def test_wo_projection_tp2_and_tp1_tall_prefill_bit_exact(groups):
+    """TP2 (4 groups, 32 heads) and TP1 (8 groups, 64 heads) non-SP WO-A prefill
+    routes through zero-spill prefill WO-A and matches decode bit for bit."""
+    heads = groups * 8
+    width = 8 * HEAD_DIM
+    wo_a = _block32(groups * RANK, width, 21 + groups)
+    wo_b = _block32(HIDDEN, groups * RANK, 31 + groups)
+    wo = TileLangWOProjection(wo_a, wo_b, groups=groups)
+    wo.declare_kernels()
+    rows = 200
+    o = torch.randn((rows, heads, HEAD_DIM), generator=_gen(41 + groups), device=DEVICE).bfloat16()
+    positions = torch.randint(0, 4096, (rows,), generator=_gen(51 + groups), device=DEVICE)
+    prepared = wo_input_reference(o, positions, rope_table())
+    scratch = torch.empty(64 << 20, dtype=torch.uint8, device=DEVICE)
+
+    def project(count):
+        out = torch.empty((count, HIDDEN), dtype=torch.bfloat16, device=DEVICE)
+        with use_preallocated_workspace(scratch):
+            wo(prepared[:count].clone(), out)
+        return out
+
+    full = project(rows)
+    for count in (1, 16, 33, 96, 128, 129, 200):
+        assert torch.equal(project(count), full[:count]), f"groups={groups} rows={count}"

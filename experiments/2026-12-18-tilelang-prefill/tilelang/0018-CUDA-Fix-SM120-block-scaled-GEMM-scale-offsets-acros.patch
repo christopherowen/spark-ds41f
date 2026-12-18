@@ -1,0 +1,30 @@
+From c8c8ae693851b8c94fc2bab8d51d2a7ce00317f5 Mon Sep 17 00:00:00 2001
+From: Felix Li <109428862+dt1dr@users.noreply.github.com>
+Date: Sat, 5 Dec 2026 00:19:43 +0000
+Subject: [PATCH] [CUDA] Fix SM120 block-scaled GEMM scale offsets across K
+ tiles
+
+Upstream PR: tile-ai/tilelang#5279 (MERGED, 18424c0fd7)
+Upstream base: 640fdcae3cd93620e5fcf98d36ee0ef7e17ae1f1 + local 0001..0015
+Surgical 1-line port of _scale_word_k fix onto local SM120 block-scaled MMA patches (0001/0002/0005/0014); test file test_tilelang_language_nvf4_mma_block_scale.py is absent on v0.1.16 base.
+---
+ tilelang/cuda/intrinsics/macro/mma_sm120_macro_generator.py | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+diff --git a/tilelang/cuda/intrinsics/macro/mma_sm120_macro_generator.py b/tilelang/cuda/intrinsics/macro/mma_sm120_macro_generator.py
+index cda7a29..26fc03b 100644
+--- a/tilelang/cuda/intrinsics/macro/mma_sm120_macro_generator.py
++++ b/tilelang/cuda/intrinsics/macro/mma_sm120_macro_generator.py
+@@ -705,7 +705,8 @@ class TensorCoreIntrinEmitterSM120(MMAIntrinEmitter):
+                 f"got sf_granularity_k={sf_granularity_k}"
+             )
+         _k_start = tvm.tirx.const(k_start, "int32") if isinstance(k_start, int) else k_start
+-        return (_k_start + self.micro_size_k * ki) // packed_word_k
++        # SFA/SFB hold this K tile's scales, starting at the packed word that contains k_start.
++        return (_k_start % packed_word_k + self.micro_size_k * ki) // packed_word_k
+ 
+     def _scale_byte_id(self, k_start: PrimExpr, ki: PrimExpr, sf_granularity_k: int):
+         """Byte of the packed scale word that holds this K atom's scale.
+-- 
+2.43.0
+

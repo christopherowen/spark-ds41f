@@ -1,0 +1,31 @@
+From 7bdc15fc7bfff0d23a10931b6a3edcb1a67b7176 Mon Sep 17 00:00:00 2001
+From: Li <laviier@gmail.com>
+Date: Sat, 12 Dec 2026 14:56:12 +0000
+Subject: [PATCH] [Bugfix][Frontend] Don't start structured outputs at the
+ first token when include_reasoning=false
+
+Upstream PR: vllm-project/vllm#71180 (MERGED, 926d5b192c)
+Upstream base: f07ca06331e194be6b7ef56504f38a0f258535ee + local 0001..0029
+Clean code apply on vllm/entrypoints/openai/chat_completion/protocol.py (omits upstream e2e tests added at paths absent on f07ca06331e1).
+---
+ vllm/entrypoints/openai/chat_completion/protocol.py | 3 +--
+ 1 file changed, 1 insertion(+), 2 deletions(-)
+
+diff --git a/vllm/entrypoints/openai/chat_completion/protocol.py b/vllm/entrypoints/openai/chat_completion/protocol.py
+index 896cf26..9f11106 100644
+--- a/vllm/entrypoints/openai/chat_completion/protocol.py
++++ b/vllm/entrypoints/openai/chat_completion/protocol.py
+@@ -691,9 +691,8 @@ class ChatCompletionRequest(OpenAIBaseModel):
+         Call after `adjust_request`, which may set `_grammar_from_parser`.
+         `True` constrains from the first generated token; `None` lets the
+         engine check the prompt with its own reasoning parser.
++        `include_reasoning` only filters the response, so it is not used here.
+         """
+-        if not self.include_reasoning:
+-            return True
+         if self._grammar_from_parser:
+             # The Mistral grammar already includes an optional `think?`
+             # rule that handles both reasoning and non-reasoning outputs.
+-- 
+2.43.0
+

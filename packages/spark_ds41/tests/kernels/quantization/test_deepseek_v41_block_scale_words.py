@@ -155,7 +155,7 @@ def test_every_serving_k_tile_loads_the_scale_words_it_consumes():
     tiles = _serving_tiles()
     # These are sweep entries, not the default 128-wide tile. A walker that
     # misses ``dict(block_K=...)`` would drop them.
-    assert {(768, 64), (576, 192), (5120, 256), (6144, 256), (15360, 256)} <= tiles
+    assert {(320, 64), (384, 192), (576, 192), (768, 256), (5120, 256), (6144, 256), (15360, 256)} <= tiles
     short = []
     for k, block_k in sorted(tiles):
         assert k % block_k == 0, (k, block_k)
@@ -202,8 +202,10 @@ def _is_floor_div_32(node: ast.AST) -> bool:
     return (
         isinstance(node, ast.BinOp)
         and isinstance(node.op, ast.FloorDiv)
-        and isinstance(node.right, ast.Constant)
-        and node.right.value == 32
+        and (
+            (isinstance(node.right, ast.Constant) and node.right.value == 32)
+            or (isinstance(node.right, ast.Name) and node.right.id == "SF_BLOCK")
+        )
     )
 
 
@@ -211,8 +213,10 @@ def test_every_sfb_load_clamps_the_row_then_divides_by_32():
     """The GEMM reads the packed grid. Clamping after the divide would treat
     ``N - 1`` as a block-row index and walk off the last block.
 
-    Both loads name the clamped row, then take ``row // 32``. A load that
-    indexes ``SFB`` by the output row itself is the old per-row broadcast.
+    Clamped loads name the clamped row, then take ``row // 32``; exact-tile
+    grouped loads (which assert ``N % block_N == 0``) divide by ``SF_BLOCK``
+    (32). A load that indexes ``SFB`` by the output row itself is the old
+    per-row broadcast.
     """
     gemm = (
         Path(__file__).resolve().parents[3]
@@ -221,7 +225,11 @@ def test_every_sfb_load_clamps_the_row_then_divides_by_32():
     loads = _sfb_indexes(gemm)
     assert [name for name, _ in loads] == [
         "_mxfp8_gemm",
+        "_mxfp8_gemm",
         "_mxfp8_gemm_partials",
+        "mxfp8_gemm_prefill_wide",
+        "_mxfp8_grouped_cast",
+        "mxfp8_grouped_partials",
         "_mxfp8_gemm_rope_mxfp4_decode",
     ]
     tree = ast.parse(gemm.read_text())
@@ -237,8 +245,12 @@ def test_every_sfb_load_clamps_the_row_then_divides_by_32():
                 and child.targets[0].id == "row"
             ):
                 clamps.setdefault(node.name, child.value)
+    exact_tile_grouped = {"_mxfp8_grouped_cast", "mxfp8_grouped_partials"}
     for name, index in loads:
         assert _is_floor_div_32(index), name
+        if name in exact_tile_grouped:
+            assert isinstance(index.right, ast.Name) and index.right.id == "SF_BLOCK"
+            continue
         assert isinstance(index.left, ast.Name) and index.left.id == "row"
         clamp = clamps[name]
         assert isinstance(clamp, ast.Call)

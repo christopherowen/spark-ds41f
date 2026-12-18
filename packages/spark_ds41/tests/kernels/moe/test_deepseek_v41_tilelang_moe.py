@@ -443,11 +443,11 @@ def test_moe_reference_separates_defects(rows):
 def _reference_swiglu(intermediate, num_experts, block_M):
     """DeepSeek's ``Expert.forward`` clamped SwiGLU, weighted in FP32 and rounded to
     BF16 before ``per_token_cast`` (byte-identical to ``act_quant``), over the live
-    tiles ``:psum[-1]``."""
-    del num_experts, block_M
+    tiles ``:num_tiles * block_M``."""
+    del num_experts
 
-    def run(h, out, out_sf, psum, weights, _scale=1.0, _limit=None):
-        n = int(psum[-1].item())
+    def run(h, out, out_sf, num_tiles, weights, _scale=1.0, _limit=None):
+        n = int(num_tiles.item()) * block_M
         if n <= 0:
             return
         hf = h[:n].float()
@@ -533,7 +533,7 @@ def test_moe_swiglu_cast_equals_the_reference(
         ours(
             h, a, a_sf, layout["order"], layout["layout_weights"], layout["tile_expert"]
         )
-        theirs(h, b, b_sf, layout["psum"], layout["layout_weights"], 1.0, None)
+        theirs(h, b, b_sf, layout["num_tiles"], layout["layout_weights"], 1.0, None)
         cols = intermediate // 32
         assert torch.equal(a[live].view(torch.uint8), b[live].view(torch.uint8)), case
         assert torch.equal(a_sf[live, :cols], b_sf[live, :cols]), case
@@ -727,7 +727,7 @@ def test_moe_swiglu_cast_prefill_tiles_equal_the_reference(
     ours(
         h, a, a_sf, layout["order"], layout["layout_weights"], layout["tile_expert"]
     )
-    theirs(h, b, b_sf, layout["psum"], layout["layout_weights"], 1.0, None)
+    theirs(h, b, b_sf, layout["num_tiles"], layout["layout_weights"], 1.0, None)
     cols = intermediate // 32
     assert torch.equal(a[live].view(torch.uint8), b[live].view(torch.uint8))
     assert torch.equal(a_sf[live, :cols], b_sf[live, :cols])
@@ -905,9 +905,11 @@ def test_narrow_and_wide_codes_give_the_uncoded_gemm_bits(rows, n, k, gather):
 @pytest.mark.parametrize("intermediate", [576, 768])
 @pytest.mark.parametrize("stage", ["gate_up", "down"])
 def test_grouped_gemm_emits_requested_prefill_swizzle(intermediate, stage):
-    """Prefill/tall default to panel 4, mid caps at panel 2, decode stays unswizzled,
-    and explicit panels (including 0) are honored."""
+    """Prefill/tall default to panel 4 (or WS N-block panel 12/8 for fused
+    gate_up), mid caps at panel 2, decode stays unswizzled, and explicit panels
+    (including 0) are honored where applicable."""
     sources = {}
+    ws_n_blocks = (2 * intermediate) // 384
     for panel in (None, 0, 2, 3, 4):
         options = {} if panel is None else {"prefill_swizzle_panel": panel}
         plan = MoeExpertsV41Plan(384, 6, 5120, intermediate, **options)
@@ -922,13 +924,19 @@ def test_grouped_gemm_emits_requested_prefill_swizzle(intermediate, stage):
         for prefix in ("prefill_", "tall_"):
             factory, args, kwargs = calls[f"{prefix}{stage}"]
             source = factory(*args, **kwargs).get_kernel_source()
-            assert ("rasterization2DRow<4>" in source) == (panel in (None, 4))
-            assert ("rasterization2DRow<2>" in source) == (panel == 2)
-            assert ("rasterization2DRow<3>" in source) == (panel == 3)
+            if stage == "gate_up" and prefix == "tall_":
+                want = 12 if ws_n_blocks == 3 else 8
+            elif stage == "gate_up" and prefix == "prefill_" and ws_n_blocks == 3:
+                want = 12
+            else:
+                want = 4 if panel is None else panel
+            for p_cand in (2, 3, 4, 8, 12):
+                assert (f"rasterization2DRow<{p_cand}>" in source) == (want == p_cand)
             if prefix == "prefill_":
                 sources[panel] = source
     assert sources[None] == sources[4]
-    assert sources[0] != sources[4]
+    if not (stage == "gate_up" and ws_n_blocks == 3):
+        assert sources[0] != sources[4]
 
 
 def test_grouped_fp8_fp4_gemm_defers_barrier_init_and_down_stages():
@@ -1143,8 +1151,10 @@ def test_warp0_sfb_barriers_redux_and_compact_tall_route_output_bits(intermediat
         narrow_codes=True,
     ).get_kernel_source()
     # 1 barrier-init sync + 1 prologue sync + 1 loop-body CTA barrier (plus 1 Warp-0 __syncwarp()).
-    assert k5120_src.count("__syncthreads()") == 3
-    assert k5120_src.count("__syncwarp()") == 1
+    # Inspect the __global__ kernel body (excluding imported header helper functions).
+    k5120_body = k5120_src.split("__global__", 1)[1]
+    assert k5120_body.count("__syncthreads()") == 3
+    assert k5120_body.count("__syncwarp()") == 1
 
     fused_src = grouped_fp8_fp4_gemm(
         16,
@@ -1376,3 +1386,174 @@ def test_decode_1bit_parity_deadrows_and_cudagraph_replay(hidden: int, intermedi
         if plan._decode_exp_done is not None:
             assert int(plan._decode_exp_done.sum().item()) == 0
             assert int(plan._decode_ready_q.sum().item()) == 0
+
+
+@pytest.mark.parametrize("intermediate, world_size", [(2304, 1), (1152, 2)])
+def test_slot_map_1bit_decode_and_l2_ticket_tp1_tp2_bit_exact(
+    intermediate: int, world_size: int
+):
+    """Architecture-A slot_map=True 1-bit + resident CSR parity at TP1 (I=2304,
+    n_bands=1) and TP2 (I=1152, odd k_full=9, n_bands=5): decode Mega-1bit/2K-1bit
+    (including dead rows, unmapped -1 slots, and CUDA graph replay), tall
+    route_output=True prefill, and L2-ticket direct/banded all match at 0-ULP."""
+    hidden = 5120
+    num_experts = 24
+    num_slots = 16
+    topk = 6
+
+    gen = _gen(500 + intermediate)
+    w13 = torch.randint(
+        0, 256, (num_experts, 2 * intermediate, hidden // 2), dtype=torch.uint8, generator=gen, device=DEVICE
+    )
+    b13 = torch.randint(120, 134, (num_experts, 2 * intermediate, 1), dtype=torch.int32, generator=gen, device=DEVICE)
+    d13 = torch.randint(0, 2, (num_experts, 2 * intermediate, hidden // 32), dtype=torch.int32, generator=gen, device=DEVICE)
+    e13 = torch.rand((num_experts, 2 * intermediate, hidden // 32), generator=gen, device=DEVICE) < 0.04
+    v13 = torch.randint(115, 140, (num_experts, 2 * intermediate, hidden // 32), dtype=torch.int32, generator=gen, device=DEVICE)
+    s13 = torch.where(e13, v13, b13 + d13).to(torch.uint8)
+
+    w2 = torch.randint(
+        0, 256, (num_experts, hidden, intermediate // 2), dtype=torch.uint8, generator=gen, device=DEVICE
+    )
+    b2 = torch.randint(120, 134, (num_experts, hidden, 1), dtype=torch.int32, generator=gen, device=DEVICE)
+    d2 = torch.randint(0, 2, (num_experts, hidden, intermediate // 32), dtype=torch.int32, generator=gen, device=DEVICE)
+    e2 = torch.rand((num_experts, hidden, intermediate // 32), generator=gen, device=DEVICE) < 0.04
+    v2 = torch.randint(115, 140, (num_experts, hidden, intermediate // 32), dtype=torch.int32, generator=gen, device=DEVICE)
+    s2 = torch.where(e2, v2, b2 + d2).to(torch.uint8)
+
+    plan_ref = _plan(
+        num_experts,
+        topk,
+        hidden,
+        intermediate,
+        swiglu_limit=LIMIT,
+        out_dtype=torch.bfloat16,
+        slot_map=False,
+        narrow_codes=True,
+        world_size=world_size,
+    )
+    plan_sm = _plan(
+        num_experts,
+        topk,
+        hidden,
+        intermediate,
+        swiglu_limit=LIMIT,
+        out_dtype=torch.bfloat16,
+        slot_map=True,
+        narrow_codes=True,
+        world_size=world_size,
+    )
+    assert plan_sm.narrow_codes and plan_sm.has_decode_1bit
+    w_ref = plan_ref.prepare_weights(w13, s13, w2, s2)
+
+    perm = torch.randperm(num_experts, generator=gen, device=DEVICE).tolist()
+    slot_to_exp = perm[:num_slots]
+    unmapped_exp = perm[num_slots]
+    e2s = torch.full((num_experts,), -1, dtype=torch.int32, device=DEVICE)
+    for slot_i, exp_i in enumerate(slot_to_exp):
+        e2s[exp_i] = slot_i
+    idx = torch.tensor(slot_to_exp, dtype=torch.long, device=DEVICE)
+
+    def _slice(p):
+        b, bt, sfb1, exc_ptr, exc_data, sfbase = p
+        b_s = b.view(num_experts, -1, *b.shape[1:]).index_select(0, idx).reshape(-1, *b.shape[1:]).contiguous()
+        bt_s = None if bt is None else bt.view(num_experts, -1, *bt.shape[1:]).index_select(0, idx).reshape(-1, *bt.shape[1:]).contiguous()
+        sfb1_s = sfb1.view(num_experts, -1, *sfb1.shape[1:]).index_select(0, idx).reshape(-1, *sfb1.shape[1:]).contiguous()
+        sfbase_s = sfbase.index_select(0, idx).contiguous()
+        return (b_s, bt_s, sfb1_s, exc_ptr, exc_data, sfbase_s)
+
+    w_sm = (_slice(w_ref[0]), _slice(w_ref[1]))
+    mapped = torch.tensor(slot_to_exp, dtype=torch.int32, device=DEVICE)
+
+    # Decode M=1, 3 (Mega-1bit) and M=6 (2K-1bit) with dead rows + unmapped slot + CUDA graph.
+    for rows in (1, 3, 6):
+        x_q = cast_mxfp8(
+            (torch.randn((rows, hidden), generator=gen, device=DEVICE) * 0.5).bfloat16()
+        )
+        sh = (torch.randn((rows, hidden), generator=gen, device=DEVICE) * 0.1).bfloat16()
+        ids = mapped[
+            torch.rand((rows, num_slots), generator=gen, device=DEVICE)
+            .topk(topk, dim=-1)
+            .indices
+        ].to(torch.int32)
+        ids[0, 1] = unmapped_exp
+        if rows >= 3:
+            ids[-1, :] = -1
+        ids_ref = ids.clone()
+        ids_ref[ids_ref == unmapped_exp] = -1
+        tw = torch.softmax(torch.randn((rows, topk), generator=gen, device=DEVICE), dim=-1)
+
+        out_ref = torch.empty((rows, hidden), dtype=torch.bfloat16, device=DEVICE)
+        plan_ref.run(x_q, ids_ref, tw, w_ref, out_ref, shared=sh)
+        out_sm = torch.empty((rows, hidden), dtype=torch.bfloat16, device=DEVICE)
+        plan_sm.run(x_q, ids, tw, w_sm, out_sm, shared=sh, expert_to_slot=e2s)
+        torch.cuda.synchronize()
+        assert torch.equal(out_ref.view(torch.int16), out_sm.view(torch.int16))
+
+        if rows in (1, 6):
+            out_cg = torch.empty((rows, hidden), dtype=torch.bfloat16, device=DEVICE)
+            plan_sm.run(x_q, ids, tw, w_sm, out_cg, shared=sh, expert_to_slot=e2s)
+            torch.cuda.synchronize()
+            g = torch.cuda.CUDAGraph()
+            with torch.cuda.graph(g):
+                plan_sm.run(x_q, ids, tw, w_sm, out_cg, shared=sh, expert_to_slot=e2s)
+            for _ in range(10):
+                out_cg.fill_(float("nan"))
+                g.replay()
+                torch.cuda.synchronize()
+                assert torch.equal(out_ref.view(torch.int16), out_cg.view(torch.int16))
+
+    # Prefill M=8192: tall route_output=True AND L2-ticket direct (TP1 nb=1) / banded (TP2 nb=5).
+    rows_p = 8192
+    x_q = cast_mxfp8(
+        (torch.randn((rows_p, hidden), generator=gen, device=DEVICE) * 0.5).bfloat16()
+    )
+    sh = (torch.randn((rows_p, hidden), generator=gen, device=DEVICE) * 0.1).bfloat16()
+    ids = mapped[
+        torch.rand((rows_p, num_slots), generator=gen, device=DEVICE)
+        .topk(topk, dim=-1)
+        .indices
+    ].to(torch.int32)
+    tw = torch.softmax(torch.randn((rows_p, topk), generator=gen, device=DEVICE), dim=-1)
+    s_ids, s_ord = ids.sort(dim=-1)
+    s_tw = tw.gather(1, s_ord)
+
+    out_ref = torch.empty((rows_p, hidden), dtype=torch.bfloat16, device=DEVICE)
+    plan_ref.run(x_q, ids, tw, w_ref, out_ref, shared=sh)
+    out_sm_tall = torch.empty((rows_p, hidden), dtype=torch.bfloat16, device=DEVICE)
+    plan_sm.run(x_q, ids, tw, w_sm, out_sm_tall, shared=sh, expert_to_slot=e2s)
+    torch.cuda.synchronize()
+    assert torch.equal(out_ref.view(torch.int16), out_sm_tall.view(torch.int16))
+
+    out_ref_asc = torch.empty((rows_p, hidden), dtype=torch.bfloat16, device=DEVICE)
+    plan_ref.run(x_q, s_ids, s_tw, w_ref, out_ref_asc, shared=sh)
+    if world_size == 1:
+        assert plan_sm.can_run_l2_ticket_direct(rows_p)
+        out_l2t = torch.empty((rows_p, hidden), dtype=torch.bfloat16, device=DEVICE)
+        plan_sm.run_l2_ticket_direct(
+            x_q, ids, tw, w_sm, out_l2t, shared=sh, expert_to_slot=e2s
+        )
+        torch.cuda.synchronize()
+        assert torch.equal(out_ref_asc.view(torch.int16), out_l2t.view(torch.int16))
+    else:
+        rb = plan_sm.run_banded(
+            x_q, ids, tw, w_sm, shared=sh, expert_to_slot=e2s
+        )
+        assert hasattr(rb, "_sp_banded_direct")
+        bands = plan_sm._default_bands
+        band_h = hidden // bands
+        local_rows = rows_p // world_size
+        send_buf = torch.empty(
+            (world_size, local_rows, band_h), dtype=torch.bfloat16, device=DEVICE
+        )
+        recv_self = torch.empty((local_rows, band_h), dtype=torch.bfloat16, device=DEVICE)
+        assembled = torch.empty((rows_p, hidden), dtype=torch.bfloat16, device=DEVICE)
+        for b in range(bands):
+            rb._sp_banded_direct(b, send_buf, recv_self, 0, world_size, local_rows, 0)
+            assembled[:local_rows, b * band_h : (b + 1) * band_h] = recv_self
+            for r in range(1, world_size):
+                assembled[
+                    r * local_rows : (r + 1) * local_rows,
+                    b * band_h : (b + 1) * band_h,
+                ] = send_buf[r]
+        torch.cuda.synchronize()
+        assert torch.equal(out_ref_asc.view(torch.int16), assembled.view(torch.int16))

@@ -343,9 +343,9 @@ class DSparkSpeculator(DFlashSpeculator):
     ) -> None:
         """Track per-slot all-base-accepted streaks asynchronously (zero GPU stall,
         100% TP-rank-identical from deterministic TP-agreed ``num_sampled``)."""
-        if not self._supports_dynamic_draft_depth() or not hasattr(
+        if not hasattr(
             self, "_slot_wide_draft"
-        ):
+        ) or not self._supports_dynamic_draft_depth():
             return
         num_reqs = int(getattr(input_batch, "num_reqs", 0))
         idx_np = getattr(input_batch, "idx_mapping_np", None)

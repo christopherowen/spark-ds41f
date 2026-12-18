@@ -906,8 +906,9 @@ def test_calibrated_confidence_matches_dead_rows_tau_to_c1_survival():
         adaptive_module.C1_DINKELBACH_RC_CAP,
         adaptive_module.C1_DINKELBACH_RC_SCALE * 0.035,
     )
-    tau_floor = min(c1_tau, 2.0 * rc_dk / (1.0 + 3.0 * rc_dk))
-    assert tau_floor - 1e-6 <= float(np.exp(dead.log_tau)) <= c1_tau + 1e-6
+    tau_ceil = max(c1_tau, adaptive_module.C1_DINKELBACH_TAU_MAX)
+    tau_floor = min(tau_ceil, 2.0 * rc_dk / (1.0 + 3.0 * rc_dk))
+    assert tau_floor - 1e-6 <= float(np.exp(dead.log_tau)) <= tau_ceil + 1e-6
 
     # Low 1-step-stale confidences must not drop current-step c1 DSpark slots on host.
     low = np.array([[0.45, 0.40, 0.30, 0.30, 0.30]], dtype=np.float32)
@@ -1955,13 +1956,13 @@ def test_c1_dinkelbach_tau_never_overprunes_prose_and_preserves_multi_req():
         assert dead is not None
         taus.append(float(np.exp(dead.log_tau)))
 
-    # Steady-state prose tau must sit near ~0.08-0.11 (never r9's 0.23-0.32).
-    assert 0.07 <= taus[-1] <= 0.11, f"unexpected prose tau_c1={taus[-1]:.4f}"
-    # Cumulative prose survival [0.679, 0.392, 0.210, 0.114, 0.069]: drafts 0..3 stay live.
+    # Steady-state prose tau sits near ~0.16-0.18 (pruning tail drafts 3-4 while keeping drafts 0..2 live).
+    assert 0.14 <= taus[-1] <= 0.20, f"unexpected prose tau_c1={taus[-1]:.4f}"
+    # Cumulative prose survival [0.679, 0.392, 0.210, 0.114, 0.069]: drafts 0..2 stay live.
     surv = np.cumprod(prose_cond[0])
     assert int(np.count_nonzero(surv >= taus[-1])) >= 3
 
-    # High-acceptance 7-draft code stays <= calibrated c1 ceiling (~0.1386).
+    # High-acceptance 7-draft code adapts above prose tau up to C1_DINKELBACH_TAU_MAX.
     code7 = np.array(
         [[0.88, 0.82, 0.78, 0.75, 0.72, 0.68, 0.65]], dtype=np.float32
     )
@@ -1973,7 +1974,10 @@ def test_c1_dinkelbach_tau_never_overprunes_prose_and_preserves_multi_req():
     mgr_code._has_admitted_drafts = True
     mgr_code._confidence_probs = torch.from_numpy(code7.copy())
     mgr_code._dead_row_cut = torch.zeros(1, dtype=torch.int32)
-    c1_ceil = mgr_code.effective_dead_rows_tau(num_reqs=1)
+    c1_ceil = max(
+        mgr_code.effective_dead_rows_tau(num_reqs=1),
+        adaptive_module.C1_DINKELBACH_TAU_MAX,
+    )
     for _ in range(150):
         assert mgr_code.get_num_tokens({"r0": 8}, {"r0": list(range(7))}) == 8
         dead = mgr_code.dead_row_args(torch.zeros(8, dtype=torch.uint8), 1)

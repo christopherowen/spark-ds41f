@@ -119,7 +119,7 @@ def _wo_a_tile(
 ) -> dict:
     """Resolve the bit-exact MXFP8 WO-A tile for ``(bucket, groups, n_per_group, k)``."""
     tile = dict(_WO_A_TILES[bucket])
-    if bucket == 16 and groups > 1 and tile_contiguous and k % (256 * _WO_A_SHARDS) == 0:
+    if bucket == 16 and groups > 0 and tile_contiguous and k % (256 * _WO_A_SHARDS) == 0:
         return dict(
             split=False,
             block_M=16,
@@ -129,7 +129,7 @@ def _wo_a_tile(
             threads=128,
             fast_epilogue=True,
         )
-    if bucket == 32 and groups > 1 and tile_contiguous and k % (256 * _WO_A_SHARDS) == 0:
+    if bucket == 32 and groups > 0 and tile_contiguous and k % (256 * _WO_A_SHARDS) == 0:
         return dict(
             split=False,
             block_M=32,
@@ -155,7 +155,10 @@ def _wo_a_tile(
     if tile["block_K"] == 256 and k % (256 * _WO_A_SHARDS) != 0:
         tile["block_K"] = 128
     if bucket in (64, 96, 128) and groups == 1:
-        tile["split"] = True
+        if tile_contiguous:
+            tile["fast_epilogue"] = True
+        else:
+            tile["split"] = True
     return tile
 
 
@@ -281,7 +284,7 @@ class _GroupedMXFP8:
         self.tilelang_weight_packed = False
         self.tilelang_weight = self.weight
         if (
-            groups > 1
+            groups > 0
             and self.columns > 0
             and self.columns % TILE_WEIGHT_N == 0
             and k % (256 * _WO_A_SHARDS) == 0

@@ -29,6 +29,8 @@ import tilelang
 import tilelang.language as T
 import torch
 
+from . import pdl
+
 HEADS = 24
 LAGS = 4
 HISTORY = LAGS - 1
@@ -224,6 +226,7 @@ def engram_hash_kernel(
         num_tokens: T.Tensor((1,), T.int32),
     ):
         with T.Kernel(tokens, threads=threads) as t:
+            pdl.chain()
             tx = T.get_thread_binding()
             layer = tx // HEADS
             head = tx % HEADS

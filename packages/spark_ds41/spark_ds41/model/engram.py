@@ -22,8 +22,6 @@ from vllm.model_executor.layers.linear import ColumnParallelLinear, ReplicatedLi
 from vllm.model_executor.utils import set_weight_attrs
 from spark_ds41.direct_io.weight_transfer import copy_weight, get_file_tensor_source
 from spark_ds41.engram_rows import (
-    DEFAULT_CACHE_ROWS,
-    PACKED_ROW_BYTES,
     EngramDiskRows,
     MappedHostAllocation,
     column_compaction_map,
@@ -1139,7 +1137,16 @@ class Engram(nn.Module):
         sequence_parallel = (
             0 < self.prefill_sp_min_rows <= self.embed_tokens.caps.max_tokens
         )
-        if sequence_parallel and isinstance(self.wkv, _PaddedColumnParallelLinear):
+        tp2_offload = False
+        if get_tensor_model_parallel_world_size() == 2:
+            from spark_ds41.cluster_features import get_expert_offload_config
+
+            tp2_offload = bool(get_expert_offload_config().enabled)
+        if (
+            sequence_parallel
+            and not tp2_offload
+            and isinstance(self.wkv, _PaddedColumnParallelLinear)
+        ):
             self.wkv.gather_sp_shards()
 
     def stage_rows(self, tokens, stream, early=None):

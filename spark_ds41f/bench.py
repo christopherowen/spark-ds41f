@@ -13,13 +13,10 @@ from __future__ import annotations
 
 import argparse
 import concurrent.futures
-import fcntl
-import hashlib
 import json
 import math
 import os
 import shlex
-import shutil
 import signal
 import socket
 import subprocess
@@ -33,11 +30,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_CLUSTER_CONFIG = "config/cluster.json"
 sys.path.insert(0, str(ROOT / "scripts"))
-import source_labels
 import kernel_backend
-import kernel_readiness
 import topology
-import recipe as cluster_recipe
 
 from .config import *  # noqa: F401,F403
 from .doctor import *  # noqa: F401,F403

@@ -7,6 +7,8 @@ import math
 import tilelang
 import tilelang.language as T
 
+from . import pdl
+
 _PASS = {tilelang.PassConfigKey.TL_DISABLE_WARP_SPECIALIZED: True}
 
 
@@ -531,6 +533,7 @@ def copy_rows_kernel(
             prelude=_COPY_LOADS,
         ) as bx:
             T.annotate_restrict_buffers(source)
+            pdl.chain()
             limit = source_rows if scatter else output_rows
             bound = output_rows if scatter else source_rows
             stride = width if packed else row_stride

@@ -21,6 +21,7 @@ from .cache import (
     build_pack_header,
     cleanup_stale_tmp_files,
     compute_uma_slot_budget,
+    drop_checkpoint_page_cache,
     pack_expert_chunk_bytes,
     pack_layer_experts,
     plan_layer_slot_budgets,
@@ -30,6 +31,8 @@ from .cache import (
     verify_spot_experts,
     write_layer_expert_file,
 )
+
+from .vision_offload import VisionTowerOffloader
 
 __all__ = [
     "DEFAULT_PIN_ALIGN",
@@ -49,7 +52,9 @@ __all__ = [
     "as_cuda_zero_copy",
     "build_pack_header",
     "cleanup_stale_tmp_files",
+    "VisionTowerOffloader",
     "compute_uma_slot_budget",
+    "drop_checkpoint_page_cache",
     "pack_expert_chunk_bytes",
     "pack_layer_experts",
     "plan_layer_slot_budgets",

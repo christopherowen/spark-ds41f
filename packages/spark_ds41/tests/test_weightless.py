@@ -128,3 +128,69 @@ def test_no_cache_salt_takes_the_steered_key():
         generate_block_hash_extra_keys(salted, 0, 16, 0)[0]
         != generate_block_hash_extra_keys(steered, 0, 16, 0)[0]
     )
+class _SteeredDefaultModels:
+    lora_requests: dict = {}
+
+    def is_base_model(self, name):
+        return name in (STEERED, STOCK)
+
+    def model_name(self, lora_request=None):
+        return STEERED if lora_request is None else lora_request.lora_name
+
+
+def _steered_default_server(serves_steered_model: bool) -> BaseServing:
+    server = BaseServing(_SteeredDefaultModels(), model_config=None)
+    server.serves_steered_model = serves_steered_model
+    server.default_sampling_params = {"temperature": 1.0, "top_p": 1.0}
+    return server
+
+
+def test_default_steered_model_marks_omitted_model_and_clears_explicit_stock():
+    server = _steered_default_server(True)
+    for req_model in (None, "", STEERED):
+        params = SamplingParams(extra_args={"a": 1})
+        server._mark_steering(_request(req_model), params)
+        assert params.extra_args == {"a": 1, weightless.EXTRA_ARGS_KEY: True}
+        assert server._served_model_name(_request(req_model), None) == STEERED
+
+    stock_params = SamplingParams(extra_args={weightless.EXTRA_ARGS_KEY: True})
+    server._mark_steering(_request(STOCK), stock_params)
+    assert not weightless.is_marked(stock_params)
+    assert server._served_model_name(_request(STOCK), None) == STOCK
+
+
+def test_default_steered_model_applies_sampling_defaults_and_guards_on_omitted_model(
+    monkeypatch,
+):
+    monkeypatch.setenv(
+        "WEIGHTLESS_STEER_GENERATION_DEFAULTS",
+        '{"temperature": 0.3, "top_p": 0.95}',
+    )
+    server = _steered_default_server(True)
+    assert server._default_sampling_params_for(_request(None)) == {
+        "temperature": 0.3,
+        "top_p": 0.95,
+    }
+    assert server._default_sampling_params_for(_request("")) == {
+        "temperature": 0.3,
+        "top_p": 0.95,
+    }
+    assert server._default_sampling_params_for(_request(STOCK)) == {
+        "temperature": 1.0,
+        "top_p": 1.0,
+    }
+
+    no_steer = _steered_default_server(False)
+    for req_model in (None, ""):
+        refused = asyncio.run(no_steer._check_model(_request(req_model)))
+        assert refused is not None and refused.error.param == "model"
+        assert STEERED in refused.error.message
+        assert "None" not in refused.error.message
+    assert asyncio.run(no_steer._check_model(_request(STOCK))) is None
+
+    beam_refused = asyncio.run(
+        server._check_model(_request(None, use_beam_search=True))
+    )
+    assert beam_refused is not None and beam_refused.error.param == "model"
+    assert STEERED in beam_refused.error.message
+    assert asyncio.run(server._check_model(_request(STOCK, use_beam_search=True))) is None
