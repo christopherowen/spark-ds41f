@@ -626,10 +626,11 @@ class SPRows:
             return self.reduce_scatter(padded)
         local, world, tokens = self.local_rows, self.world_size, self.num_tokens
         out = torch.empty((local, *row_shape), dtype=dtype, device=device)
-        qh = local // 2
-        mh = world * qh
+        qa = ab_remap if ab_remap > 1 else local // 2
+        qb = local - qa
+        ma = world * qa
         bounds = (
-            [0, qh, local]
+            [0, qa, local]
             if ab_remap
             else [local * i // slices for i in range(slices + 1)]
         )
@@ -646,7 +647,7 @@ class SPRows:
                 pieces.append(piece)
                 for owner in range(world):
                     if ab_remap:
-                        start = s_idx * mh + owner * qh
+                        start = (owner * qa) if s_idx == 0 else (ma + owner * qb)
                         stop = start + (hi - lo)
                     else:
                         start, stop = owner * local + lo, owner * local + hi
@@ -676,7 +677,7 @@ class SPRows:
         slices,
         then,
         per_block=False,
-        ab_remap: bool = False,
+        ab_remap: int = 0,
     ):
         """``project_reduce_scatter`` without the sum: each rank's block goes into
         its slot of one send buffer, this rank's own straight into its slot of
@@ -701,13 +702,14 @@ class SPRows:
             self.exchange_into(send, parts)
             return parts
 
-        qh = local // 2
-        mh = world * qh
+        qa = ab_remap if ab_remap > 1 else local // 2
+        qb = local - qa
+        ma = world * qa
 
         def write(owner, lo, hi, s_idx=0):
             dest = parts if owner == self.rank else send
             if ab_remap:
-                start = s_idx * mh + owner * qh
+                start = (owner * qa) if s_idx == 0 else (ma + owner * qb)
                 stop = start + (hi - lo)
             else:
                 start, stop = owner * local + lo, owner * local + hi
@@ -717,7 +719,7 @@ class SPRows:
             columns.zero_(dest[owner, lo + real : hi])
 
         bounds = (
-            [0, qh, local]
+            [0, qa, local]
             if ab_remap
             else [local * i // slices for i in range(slices + 1)]
         )
@@ -779,19 +781,20 @@ class SPRows:
         mesh = _tp_direct_mesh()
         assert mesh is not None
         local, world, tokens = self.local_rows, self.world_size, self.num_tokens
-        qh = local // 2
-        mh = world * qh
+        qa = ab_remap if ab_remap > 1 else local // 2
+        qb = local - qa
+        ma = world * qa
         session = mesh.banded_exchange(bands, local, (hidden // bands,), dtype)
 
         def _combine_owner(combine_band, owner: int, dst: torch.Tensor) -> None:
             if ab_remap:
-                # Half A owns global rows [owner * local, owner * local + qh), stored at
-                # [owner * qh, (owner + 1) * qh); Half B owns [owner * local + qh,
-                # (owner + 1) * local), stored at [mh + owner * qh, mh + (owner + 1) * qh).
-                start_a = owner * qh
-                combine_band(start_a, start_a + qh, dst[:qh])
-                start_b = mh + owner * qh
-                combine_band(start_b, start_b + qh, dst[qh:local])
+                # Half A owns global rows [owner * local, owner * local + qa), stored at
+                # [owner * qa, (owner + 1) * qa); Half B owns [owner * local + qa,
+                # (owner + 1) * local), stored at [ma + owner * qb, ma + (owner + 1) * qb).
+                start_a = owner * qa
+                combine_band(start_a, start_a + qa, dst[:qa])
+                start_b = ma + owner * qb
+                combine_band(start_b, start_b + qb, dst[qa:local])
             else:
                 start = owner * local
                 real = max(0, min(start + local, tokens) - start)
@@ -817,7 +820,7 @@ class SPRows:
                     self.rank,
                     world,
                     local,
-                    bool(ab_remap),
+                    int(ab_remap),
                 )
                 if not ab_remap and last_real < local:
                     tail_dst = (

@@ -420,9 +420,16 @@ class DeepseekCompressor(nn.Module):
                 bf16_gemm_two,
                 512,
                 _bf16_shape(layer)[1],
+                block_M=64,
+                block_N=128,
+                block_K=64,
+                num_stages=3,
+                threads=256,
                 out_dtype="float32",
                 shards=split["shards"],
                 blocked=split["blocked"],
+                prod_regs=24,
+                cons_regs=232,
             )
         return prepare.call(
             bf16_gemm,

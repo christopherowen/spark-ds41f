@@ -13,16 +13,29 @@ from contextvars import ContextVar
 import torch
 from torch import nn
 
-_AB_FFN_STATE: ContextVar[tuple[bool, object | None]] = ContextVar(
-    "spark_ds41_ab_ffn_state", default=(False, None)
+_AB_FFN_STATE: ContextVar[tuple[int, object | None]] = ContextVar(
+    "spark_ds41_ab_ffn_state", default=(0, None)
 )
 _AB_SCRATCH: dict[int, dict[str, torch.Tensor | int]] = {}
 _AB_EVENTS: dict[int, torch.cuda.Event] = {}
 _AB_FFN_LOGGED: list[bool] = []
 
 
-def current_ab_ffn_state() -> tuple[bool, object | None]:
-    """Return ``(ab_remap, wait_sh_b)`` for the active AB_FFN layer, else ``(False, None)``."""
+def ab_ffn_split(local_rows: int) -> int:
+    """Local-row count Qa for Half A of AB_FFN (Half B gets ``local_rows - Qa``).
+
+    Uses a 5/8 asymmetric split when ``local_rows`` is at least 2048 and divisible
+    by 1024 (giving exact ``mc=512`` mHC chunks ``2560 / 1536`` at ``local=4096``)
+    so ``shared_experts(A)`` covers more of ``AG(B)`` while ``WO-B(B) + mHC(B) +
+    route(B)`` still covers ``AG(A)``; falls back to an exact 50/50 split otherwise.
+    """
+    if local_rows >= 2048 and (local_rows % 1024) == 0:
+        return (local_rows * 5) // 8
+    return local_rows // 2
+
+
+def current_ab_ffn_state() -> tuple[int, object | None]:
+    """Return ``(ab_split_q, wait_sh_b)`` for the active AB_FFN layer, else ``(0, None)``."""
     return _AB_FFN_STATE.get()
 
 
@@ -85,7 +98,7 @@ def _get_ab_shb_event(device: torch.device) -> torch.cuda.Event:
 
 
 class _HalfSPRows:
-    """View of half (A or B) of a rank's local SP rows for ``router.route_local``."""
+    """View of one slice (Half A or Half B) of a rank's local SP rows for ``router.route_local``."""
 
     __slots__ = (
         "num_tokens",
@@ -97,14 +110,16 @@ class _HalfSPRows:
         "real_rows",
     )
 
-    def __init__(self, num_tokens: int, world_size: int, rank_half: int, qh: int) -> None:
+    def __init__(
+        self, num_tokens: int, world_size: int, rank: int, start: int, rows: int
+    ) -> None:
         self.num_tokens = num_tokens
-        self.world_size = world_size * 2
-        self.rank = rank_half
-        self.local_rows = qh
+        self.world_size = world_size
+        self.rank = rank
+        self.local_rows = rows
         self.padded_rows = num_tokens
-        self.start = rank_half * qh
-        self.real_rows = qh
+        self.start = start
+        self.real_rows = rows
 
 
 def can_ab_ffn_sp(sp_rows, mhc_mod, ffn: nn.Module, residual: torch.Tensor) -> bool:
@@ -157,15 +172,15 @@ def can_ab_ffn_sp(sp_rows, mhc_mod, ffn: nn.Module, residual: torch.Tensor) -> b
     ):
         return False
     hidden = int(residual.shape[-1])
-    qh = sp_rows.local_rows // 2
-    mh = sp_rows.world_size * qh
+    qa = ab_ffn_split(sp_rows.local_rows)
+    ma = sp_rows.world_size * qa
     top_k = int(router.top_k)
-    # Verify one Half AllGather fits the DirectMesh cyclic AG arena cleanly.
+    # Verify the larger Half AllGather fits the DirectMesh cyclic AG arena cleanly.
     ag_bytes = (
-        ((mh * hidden + 4095) & ~4095)
-        + ((mh * (hidden // 32) + 4095) & ~4095)
-        + ((mh * top_k * 4 + 4095) & ~4095)
-        + ((mh * top_k * 8 + 4095) & ~4095)
+        ((ma * hidden + 4095) & ~4095)
+        + ((ma * (hidden // 32) + 4095) & ~4095)
+        + ((ma * top_k * 4 + 4095) & ~4095)
+        + ((ma * top_k * 8 + 4095) & ~4095)
     )
     if ag_bytes > mesh._ag_end // 2:
         return False
@@ -212,8 +227,10 @@ def run_ab_ffn_sp(
     local = sp_rows.local_rows
     world = sp_rows.world_size
     rank = sp_rows.rank
-    Qh = local >> 1
-    Mh = world * Qh
+    Qa = ab_ffn_split(local)
+    Qb = local - Qa
+    Ma = world * Qa
+    Mb = world * Qb
     hidden = int(residual.shape[-1])
     dtype = residual.dtype
 
@@ -231,8 +248,9 @@ def run_ab_ffn_sp(
     comb_out = torch.empty((local, MULT, MULT), dtype=torch.float32, device=device)
     ffn_pre = torch.empty((local, MULT), dtype=torch.float32, device=device)
 
-    sc = _get_ab_scratch(device, M, Qh, hidden, top_k, dtype)
-    y_half = sc["y_half"][:Qh]
+    sc = _get_ab_scratch(device, M, max(Qa, Qb), hidden, top_k, dtype)
+    y_a = sc["y_half"][:Qa]
+    y_b = sc["y_half"][:Qb]
     shared_out = sc["shared_out"][:M]
     rows_stub = sc["rows_stub"][:M]
 
@@ -242,18 +260,20 @@ def run_ab_ffn_sp(
     # Half A/B AllGather populates val_all/sf_all/rwts_all/ridx_all in place
     # (0 Memcpy HtoD before shared_experts and full-M MoE).
     sf_cols = 4 * scale_words(hidden)
-    val_half_bytes = Mh * hidden
-    sf_half_bytes = Mh * sf_cols
-    rw_half_bytes = Mh * top_k * 4
-    ri_half_bytes = Mh * top_k * 8
-    val_alloc = (2 * val_half_bytes + 4095) & ~4095
-    sf_alloc = (2 * sf_half_bytes + 4095) & ~4095
-    rw_alloc = (2 * rw_half_bytes + 4095) & ~4095
-    ri_alloc = (2 * ri_half_bytes + 4095) & ~4095
+    val_a_bytes = Ma * hidden
+    sf_a_bytes = Ma * sf_cols
+    rw_a_bytes = Ma * top_k * 4
+    ri_a_bytes = Ma * top_k * 8
+    val_alloc = (M * hidden + 4095) & ~4095
+    sf_alloc = (M * sf_cols + 4095) & ~4095
+    rw_alloc = (M * top_k * 4 + 4095) & ~4095
+    ri_alloc = (M * top_k * 8 + 4095) & ~4095
     total_zc_bytes = val_alloc + sf_alloc + rw_alloc + ri_alloc
     use_zero_copy_ag = (
-        Qh > 0
-        and mxfp8_rows(Qh) == Qh
+        Qa > 0
+        and Qb > 0
+        and mxfp8_rows(Qa) == Qa
+        and mxfp8_rows(Qb) == Qb
         and total_zc_bytes <= mesh.allgather_arena_bytes // 2
     )
 
@@ -263,10 +283,11 @@ def run_ab_ffn_sp(
             from vllm.logger import init_logger
 
             init_logger(__name__).info(
-                "[ab_ffn] active on SP prefill M=%d local=%d Qh=%d defer_wob=%s zero_copy_ag=%s",
+                "[ab_ffn] active on SP prefill M=%d local=%d Qa=%d Qb=%d defer_wob=%s zero_copy_ag=%s",
                 M,
                 local,
-                Qh,
+                Qa,
+                Qb,
                 run_wob_half_b is not None,
                 use_zero_copy_ag,
             )
@@ -275,6 +296,7 @@ def run_ab_ffn_sp(
     main = torch.cuda.current_stream(device)
     side = sp_prefill._side_stream(device)
     ev_shb = _get_ab_shb_event(device)
+    rank_start = rank * local
 
     if use_zero_copy_ag:
         base_off = mesh._alloc_ag_block(total_zc_bytes)
@@ -287,205 +309,212 @@ def run_ab_ffn_sp(
         rwts_all = mesh.view(off_rw, (M, top_k), torch.float32)
         ridx_all = mesh.view(off_ri, (M, top_k), torch.int64)
 
-        r0 = rank * Qh
-        r1 = r0 + Qh
-        val_lb = Qh * hidden
-        sf_lb = Qh * sf_cols
-        rw_lb = Qh * top_k * 4
-        ri_lb = Qh * top_k * 8
+        r0_a = rank * Qa
+        r1_a = r0_a + Qa
+        val_lb_a = Qa * hidden
+        sf_lb_a = Qa * sf_cols
+        rw_lb_a = Qa * top_k * 4
+        ri_lb_a = Qa * top_k * 8
 
-        # 1. Half A: mHC writes directly into val_all[r0:r1], sf_all[r0:r1] -> in-place AG(A)
-        xq_a = MXFP8Rows(y_half, val_all[r0:r1], sf_all[r0:r1])
+        # 1. Half A: mHC writes directly into val_all[r0_a:r1_a], sf_all[r0_a:r1_a] -> in-place AG(A)
+        xq_a = MXFP8Rows(y_a, val_all[r0_a:r1_a], sf_all[r0_a:r1_a])
         mhc_mod.post_pre(
-            x[:Qh],
-            residual[:Qh],
-            post_mix[:Qh],
-            res_mix[:Qh],
+            x[:Qa],
+            residual[:Qa],
+            post_mix[:Qa],
+            res_mix[:Qa],
             hc_ffn_fn,
             hc_ffn_scale,
             hc_ffn_base,
             ffn_norm_w,
-            None if attn_pre is None else attn_pre[:Qh],
+            None if attn_pre is None else attn_pre[:Qa],
             out_buffers=(
-                residual_out[:Qh],
-                post_out[:Qh],
-                comb_out[:Qh],
-                y_half,
-                ffn_pre[:Qh],
+                residual_out[:Qa],
+                post_out[:Qa],
+                comb_out[:Qa],
+                y_a,
+                ffn_pre[:Qa],
                 xq_a,
             ),
         )
         w_a, i_a = router.route_local(
-            y_half, _HalfSPRows(M, world, rank * 2, Qh), input_ids=input_ids
+            y_a, _HalfSPRows(M, world, rank, rank_start, Qa), input_ids=input_ids
         )
-        rwts_all[r0:r1].copy_(w_a, non_blocking=True)
-        ridx_all[r0:r1].copy_(i_a, non_blocking=True)
+        rwts_all[r0_a:r1_a].copy_(w_a, non_blocking=True)
+        ridx_all[r0_a:r1_a].copy_(i_a, non_blocking=True)
         del w_a, i_a
         wait_ag_a = mesh.allgather_async(
             (
-                (off_val, off_val, val_lb, val_lb),
-                (off_sf, off_sf, sf_lb, sf_lb),
-                (off_rw, off_rw, rw_lb, rw_lb),
-                (off_ri, off_ri, ri_lb, ri_lb),
+                (off_val, off_val, val_lb_a, val_lb_a),
+                (off_sf, off_sf, sf_lb_a, sf_lb_a),
+                (off_rw, off_rw, rw_lb_a, rw_lb_a),
+                (off_ri, off_ri, ri_lb_a, ri_lb_a),
             ),
             stream=main,
         )
 
-        # 2. Half B: [deferred WO-B(B)] + mHC direct into val_all[Mh+r0:Mh+r1] + route -> in-place AG(B)
+        # 2. Half B: [deferred WO-B(B)] + mHC direct into val_all[Ma+rank*Qb:Ma+(rank+1)*Qb] + route -> in-place AG(B)
         if run_wob_half_b is not None:
             run_wob_half_b()
-        rb0 = Mh + r0
-        rb1 = Mh + r1
-        xq_b = MXFP8Rows(y_half, val_all[rb0:rb1], sf_all[rb0:rb1])
+        rb0 = Ma + rank * Qb
+        rb1 = rb0 + Qb
+        val_lb_b = Qb * hidden
+        sf_lb_b = Qb * sf_cols
+        rw_lb_b = Qb * top_k * 4
+        ri_lb_b = Qb * top_k * 8
+        xq_b = MXFP8Rows(y_b, val_all[rb0:rb1], sf_all[rb0:rb1])
         mhc_mod.post_pre(
-            x[Qh:local],
-            residual[Qh:local],
-            post_mix[Qh:local],
-            res_mix[Qh:local],
+            x[Qa:local],
+            residual[Qa:local],
+            post_mix[Qa:local],
+            res_mix[Qa:local],
             hc_ffn_fn,
             hc_ffn_scale,
             hc_ffn_base,
             ffn_norm_w,
-            None if attn_pre is None else attn_pre[Qh:local],
+            None if attn_pre is None else attn_pre[Qa:local],
             out_buffers=(
-                residual_out[Qh:local],
-                post_out[Qh:local],
-                comb_out[Qh:local],
-                y_half,
-                ffn_pre[Qh:local],
+                residual_out[Qa:local],
+                post_out[Qa:local],
+                comb_out[Qa:local],
+                y_b,
+                ffn_pre[Qa:local],
                 xq_b,
             ),
         )
         w_b, i_b = router.route_local(
-            y_half, _HalfSPRows(M, world, rank * 2 + 1, Qh), input_ids=input_ids
+            y_b, _HalfSPRows(M, world, rank, rank_start + Qa, Qb), input_ids=input_ids
         )
         rwts_all[rb0:rb1].copy_(w_b, non_blocking=True)
         ridx_all[rb0:rb1].copy_(i_b, non_blocking=True)
         del w_b, i_b
         wait_ag_b = mesh.allgather_async(
             (
-                (off_val + val_half_bytes, off_val + val_half_bytes, val_lb, val_lb),
-                (off_sf + sf_half_bytes, off_sf + sf_half_bytes, sf_lb, sf_lb),
-                (off_rw + rw_half_bytes, off_rw + rw_half_bytes, rw_lb, rw_lb),
-                (off_ri + ri_half_bytes, off_ri + ri_half_bytes, ri_lb, ri_lb),
+                (off_val + val_a_bytes, off_val + val_a_bytes, val_lb_b, val_lb_b),
+                (off_sf + sf_a_bytes, off_sf + sf_a_bytes, sf_lb_b, sf_lb_b),
+                (off_rw + rw_a_bytes, off_rw + rw_a_bytes, rw_lb_b, rw_lb_b),
+                (off_ri + ri_a_bytes, off_ri + ri_a_bytes, ri_lb_b, ri_lb_b),
             ),
             stream=main,
         )
 
         # 3. Await AG(A) -> zero-copy shared_experts(Half A) on main (hides AG(B)!)
         wait_ag_a(main)
-        sub_q_a = MXFP8Rows(rows_stub[:Mh], val_all[:Mh], sf_all[:Mh])
+        sub_q_a = MXFP8Rows(rows_stub[:Ma], val_all[:Ma], sf_all[:Ma])
         with provide_mxfp8(sub_q_a):
             gate_up_a, _ = se_layer.gate_up_proj(sub_q_a.rows)
             act_q_a = forward_mxfp8(gate_up_a)
             del gate_up_a
             with provide_mxfp8(act_q_a):
-                down_apply_into(down, act_q_a.rows, shared_out[:Mh])
+                down_apply_into(down, act_q_a.rows, shared_out[:Ma])
             del act_q_a
         del sub_q_a
 
         # 4. Await AG(B) -> zero-copy shared_experts(Half B) on side overlapped with full-M MoE!
         wait_ag_b(main)
     else:
-        val_half = sc["val_half"][:Qh]
-        sf_half = sc["sf_half"][:Qh]
+        val_a = sc["val_half"][:Qa]
+        sf_a = sc["sf_half"][:Qa]
+        val_b = sc["val_half"][:Qb]
+        sf_b = sc["sf_half"][:Qb]
         val_all = sc["val_all"][:M]
         sf_all = sc["sf_all"][:M]
         rwts_all = sc["rwts_all"][:M]
         ridx_all = sc["ridx_all"][:M]
-        xq_half = MXFP8Rows(y_half, val_half, sf_half)
+        xq_a = MXFP8Rows(y_a, val_a, sf_a)
+        xq_b = MXFP8Rows(y_b, val_b, sf_b)
 
         # 1. Half A: TileLang mHC.post_pre + route -> launch Zero-SM DirectMesh AG(A)
         mhc_mod.post_pre(
-            x[:Qh],
-            residual[:Qh],
-            post_mix[:Qh],
-            res_mix[:Qh],
+            x[:Qa],
+            residual[:Qa],
+            post_mix[:Qa],
+            res_mix[:Qa],
             hc_ffn_fn,
             hc_ffn_scale,
             hc_ffn_base,
             ffn_norm_w,
-            None if attn_pre is None else attn_pre[:Qh],
+            None if attn_pre is None else attn_pre[:Qa],
             out_buffers=(
-                residual_out[:Qh],
-                post_out[:Qh],
-                comb_out[:Qh],
-                y_half,
-                ffn_pre[:Qh],
-                xq_half,
+                residual_out[:Qa],
+                post_out[:Qa],
+                comb_out[:Qa],
+                y_a,
+                ffn_pre[:Qa],
+                xq_a,
             ),
         )
         w_a, i_a = router.route_local(
-            y_half, _HalfSPRows(M, world, rank * 2, Qh), input_ids=input_ids
+            y_a, _HalfSPRows(M, world, rank, rank_start, Qa), input_ids=input_ids
         )
         outs_a, wait_ag_a = mesh.allgather_many_async(
-            (val_half, sf_half, w_a, i_a), out_rows=(Mh, Mh, Mh, Mh), stream=main
+            (val_a, sf_a, w_a, i_a), out_rows=(Ma, Ma, Ma, Ma), stream=main
         )
 
         # 2. Half B: [deferred WO-B(B)] + TileLang mHC.post_pre + route on main (hides AG(A)!)
         if run_wob_half_b is not None:
             run_wob_half_b()
         mhc_mod.post_pre(
-            x[Qh:local],
-            residual[Qh:local],
-            post_mix[Qh:local],
-            res_mix[Qh:local],
+            x[Qa:local],
+            residual[Qa:local],
+            post_mix[Qa:local],
+            res_mix[Qa:local],
             hc_ffn_fn,
             hc_ffn_scale,
             hc_ffn_base,
             ffn_norm_w,
-            None if attn_pre is None else attn_pre[Qh:local],
+            None if attn_pre is None else attn_pre[Qa:local],
             out_buffers=(
-                residual_out[Qh:local],
-                post_out[Qh:local],
-                comb_out[Qh:local],
-                y_half,
-                ffn_pre[Qh:local],
-                xq_half,
+                residual_out[Qa:local],
+                post_out[Qa:local],
+                comb_out[Qa:local],
+                y_b,
+                ffn_pre[Qa:local],
+                xq_b,
             ),
         )
         w_b, i_b = router.route_local(
-            y_half, _HalfSPRows(M, world, rank * 2 + 1, Qh), input_ids=input_ids
+            y_b, _HalfSPRows(M, world, rank, rank_start + Qa, Qb), input_ids=input_ids
         )
         outs_b, wait_ag_b = mesh.allgather_many_async(
-            (val_half, sf_half, w_b, i_b), out_rows=(Mh, Mh, Mh, Mh), stream=main
+            (val_b, sf_b, w_b, i_b), out_rows=(Mb, Mb, Mb, Mb), stream=main
         )
 
         # 3. Await AG(A) -> copy to contiguous AB buffer -> shared_experts(Half A) on main (hides AG(B)!)
         wait_ag_a(main)
-        val_all[:Mh].copy_(outs_a[0], non_blocking=True)
-        sf_all[:Mh].copy_(outs_a[1], non_blocking=True)
-        rwts_all[:Mh].copy_(outs_a[2], non_blocking=True)
-        ridx_all[:Mh].copy_(outs_a[3], non_blocking=True)
+        val_all[:Ma].copy_(outs_a[0], non_blocking=True)
+        sf_all[:Ma].copy_(outs_a[1], non_blocking=True)
+        rwts_all[:Ma].copy_(outs_a[2], non_blocking=True)
+        ridx_all[:Ma].copy_(outs_a[3], non_blocking=True)
         del outs_a, w_a, i_a
 
-        sub_q_a = MXFP8Rows(rows_stub[:Mh], val_all[:Mh], sf_all[:Mh])
+        sub_q_a = MXFP8Rows(rows_stub[:Ma], val_all[:Ma], sf_all[:Ma])
         with provide_mxfp8(sub_q_a):
             gate_up_a, _ = se_layer.gate_up_proj(sub_q_a.rows)
             act_q_a = forward_mxfp8(gate_up_a)
             del gate_up_a
             with provide_mxfp8(act_q_a):
-                down_apply_into(down, act_q_a.rows, shared_out[:Mh])
+                down_apply_into(down, act_q_a.rows, shared_out[:Ma])
             del act_q_a
         del sub_q_a
 
         # 4. Await AG(B) -> copy to AB buffer -> shared_experts(Half B) on side overlapped with full-M MoE!
         wait_ag_b(main)
-        val_all[Mh:M].copy_(outs_b[0], non_blocking=True)
-        sf_all[Mh:M].copy_(outs_b[1], non_blocking=True)
-        rwts_all[Mh:M].copy_(outs_b[2], non_blocking=True)
-        ridx_all[Mh:M].copy_(outs_b[3], non_blocking=True)
+        val_all[Ma:M].copy_(outs_b[0], non_blocking=True)
+        sf_all[Ma:M].copy_(outs_b[1], non_blocking=True)
+        rwts_all[Ma:M].copy_(outs_b[2], non_blocking=True)
+        ridx_all[Ma:M].copy_(outs_b[3], non_blocking=True)
         del outs_b, w_b, i_b
 
     side.wait_stream(main)
     held_sh_b: list = []
     with torch.cuda.stream(side):
-        sub_q_b = MXFP8Rows(rows_stub[Mh:M], val_all[Mh:M], sf_all[Mh:M])
+        sub_q_b = MXFP8Rows(rows_stub[Ma:M], val_all[Ma:M], sf_all[Ma:M])
         with provide_mxfp8(sub_q_b):
             gate_up_b, _ = se_layer.gate_up_proj(sub_q_b.rows)
             act_q_b = forward_mxfp8(gate_up_b)
             with provide_mxfp8(act_q_b):
-                down_apply_into(down, act_q_b.rows, shared_out[Mh:M])
+                down_apply_into(down, act_q_b.rows, shared_out[Ma:M])
         held_sh_b.extend((gate_up_b, act_q_b, sub_q_b))
         ev_shb.record(side)
 
@@ -518,7 +547,7 @@ def run_ab_ffn_sp(
 
     se._determine_shared_experts_order = _precomputed_se_order
     se.forward = _precomputed_se_forward
-    ab_tok = _AB_FFN_STATE.set((True, _wait_sh_b))
+    ab_tok = _AB_FFN_STATE.set((Qa, _wait_sh_b))
     try:
         with (
             sp_prefill.activate(sp_rows),

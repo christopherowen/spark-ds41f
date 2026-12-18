@@ -68,6 +68,7 @@ from .gemm import (
     mxfp8_gemm,
     mxfp8_grouped_cast,
     mxfp8_grouped_cast_decode,
+    mxfp8_grouped_cast_tall,
     mxfp8_grouped_partials,
     pack_scale_words,
     pack_weight_tiles,
@@ -352,17 +353,19 @@ class TileLangWOProjection:
         swizzle = fp8_prefill_config(self.hidden, full_cols, 1)["swizzle_panel"]
         tile_a = (full_cols % TILE_WEIGHT_N == 0) and (group_width % TILE_WEIGHT_K == 0)
         wo_a_call = prepare.call(
-            mxfp8_grouped_cast,
+            mxfp8_grouped_cast_tall,
             self.rank_width,
             group_width,
             full_groups,
             shards=_WO_A_SHARDS,
-            block_M=128,
+            block_M=96,
+            block_N=128,
             block_K=128,
+            num_stages=3,
+            threads=256,
             swizzle_panel=0,
             group_outer=True,
             tile_contiguous=tile_a,
-            **_WO_A_COMMON,
         )
         wo_b_tile = {"tile_contiguous": True} if self.hidden % TILE_WEIGHT_N == 0 else {}
         wo_b_call = prepare.call(
@@ -374,10 +377,12 @@ class TileLangWOProjection:
             block_K=128,
             num_stages=2,
             threads=256,
-            swizzle_panel=swizzle,
+            swizzle_panel=4,
             groups=1,
             shards=world,
             round_shards=True,
+            prod_regs=24,
+            cons_regs=232,
             **wo_b_tile,
         )
         return wo_a_call, wo_b_call
@@ -635,7 +640,9 @@ class TileLangWOProjection:
                 and local >= 512
                 and (local % 16) == 0
             ):
-                qh = local // 2
+                from spark_ds41.model.kernels import ab_ffn_split
+
+                qh = ab_ffn_split(local)
                 self.sp_full_b_kernel(
                     xq[:qh],
                     self.sp_full_b_weight,

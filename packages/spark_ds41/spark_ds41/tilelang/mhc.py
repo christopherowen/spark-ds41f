@@ -42,6 +42,7 @@ enough that reading them once matters. Two TileLang kernels make each entry:
 """
 
 import contextlib
+import ctypes
 import threading
 from functools import cache
 
@@ -81,6 +82,488 @@ _PASS_CONFIGS = {
     tilelang.PassConfigKey.TL_DISABLE_WARP_SPECIALIZED: True,
     tilelang.PassConfigKey.TL_DISABLE_VECTORIZE_256: True,
 }
+_PREFILL_CHUNK_PASS_CONFIGS = {
+    tilelang.PassConfigKey.TL_DISABLE_WARP_SPECIALIZED: True,
+    tilelang.PassConfigKey.TL_DISABLE_VECTORIZE_256: True,
+    tilelang.PassConfigKey.TL_DISABLE_THREAD_STORAGE_SYNC: True,
+}
+_L2_CHUNK_ROWS = 512
+_L2_PERSIST_LIMIT_BYTES = 12 * 1024 * 1024
+
+
+class _AccessPolicyWindow(ctypes.Structure):
+    _fields_ = [
+        ("base_ptr", ctypes.c_void_p),
+        ("num_bytes", ctypes.c_size_t),
+        ("hitRatio", ctypes.c_float),
+        ("hitProp", ctypes.c_int),
+        ("missProp", ctypes.c_int),
+    ]
+
+
+class _StreamAttrValue(ctypes.Union):
+    _fields_ = [
+        ("accessPolicyWindow", _AccessPolicyWindow),
+        ("pad", ctypes.c_byte * 64),
+    ]
+
+
+_CUDART = None
+_CUDART_TRIED = False
+_L2_PERSIST_READY: dict[int, bool] = {}
+_L2_CHUNK_SLABS: dict[tuple[int, int], tuple[torch.Tensor, int]] = {}
+
+
+def _get_cudart():
+    global _CUDART, _CUDART_TRIED
+    if not _CUDART_TRIED:
+        _CUDART_TRIED = True
+        with contextlib.suppress(OSError):
+            _CUDART = ctypes.CDLL("libcudart.so")
+    return _CUDART
+
+
+def _ensure_l2_persist_limit(dev_idx: int) -> bool:
+    ready = _L2_PERSIST_READY.get(dev_idx)
+    if ready is not None:
+        return ready
+    rt = _get_cudart()
+    if rt is None:
+        _L2_PERSIST_READY[dev_idx] = False
+        return False
+    max_persist = ctypes.c_int(0)
+    # cudaDevAttrMaxPersistingL2CacheSize = 108, cudaLimitPersistingL2CacheSize = 6
+    if (
+        rt.cudaDeviceGetAttribute(
+            ctypes.byref(max_persist), ctypes.c_int(108), ctypes.c_int(dev_idx)
+        )
+        != 0
+        or max_persist.value < _L2_PERSIST_LIMIT_BYTES
+    ):
+        _L2_PERSIST_READY[dev_idx] = False
+        return False
+    ok = (
+        rt.cudaDeviceSetLimit(
+            ctypes.c_int(6), ctypes.c_size_t(_L2_PERSIST_LIMIT_BYTES)
+        )
+        == 0
+    )
+    _L2_PERSIST_READY[dev_idx] = ok
+    return ok
+
+
+def _set_l2_persist_window(
+    stream_ptr: int, ptr: int, nbytes: int, enable: bool
+) -> None:
+    rt = _get_cudart()
+    if rt is None:
+        return
+    val = _StreamAttrValue()
+    if enable:
+        val.accessPolicyWindow.base_ptr = ptr
+        val.accessPolicyWindow.num_bytes = nbytes
+        val.accessPolicyWindow.hitRatio = 1.0
+        val.accessPolicyWindow.hitProp = 2  # cudaAccessPropertyPersisting
+        val.accessPolicyWindow.missProp = 1  # cudaAccessPropertyNormal
+    else:
+        val.accessPolicyWindow.base_ptr = 0
+        val.accessPolicyWindow.num_bytes = 0
+        val.accessPolicyWindow.hitRatio = 0.0
+        val.accessPolicyWindow.hitProp = 0
+        val.accessPolicyWindow.missProp = 0
+    rt.cudaStreamSetAttribute(
+        ctypes.c_void_p(stream_ptr), ctypes.c_int(1), ctypes.byref(val)
+    )
+
+
+def _l2_chunk_buffers(
+    device: torch.device, hidden: int, mc: int
+) -> tuple[torch.Tensor, int, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Return a single contiguous L2-persisting scratch slab and aligned views
+    ``(slab, slab_bytes, P, S, C, Q)`` for an ``mc``-row prefill mHC chunk."""
+    dev_idx = _normalize_device(device).index or 0
+    splits = hidden // BLOCK_H
+    key = (dev_idx, hidden)
+    c_bytes = _L2_CHUNK_ROWS * hidden * 2
+    p_bytes = _L2_CHUNK_ROWS * splits * MIXES * 4
+    s_bytes = _L2_CHUNK_ROWS * splits * 4
+    q_bytes = _L2_CHUNK_ROWS * splits * 4
+    align = lambda n: (n + 255) & ~255
+    o_c = 0
+    o_p = align(o_c + c_bytes)
+    o_s = align(o_p + p_bytes)
+    o_q = align(o_s + s_bytes)
+    total = align(o_q + q_bytes)
+    entry = _L2_CHUNK_SLABS.get(key)
+    if entry is None:
+        slab = torch.empty((total,), dtype=torch.uint8, device=device)
+        _L2_CHUNK_SLABS[key] = (slab, total)
+    else:
+        slab, total = entry
+    C = slab[o_c : o_c + mc * hidden * 2].view(torch.bfloat16).view(mc, hidden)
+    P = (
+        slab[o_p : o_p + mc * splits * MIXES * 4]
+        .view(torch.float32)
+        .view(mc, splits, MIXES)
+    )
+    S = slab[o_s : o_s + mc * splits * 4].view(torch.float32).view(mc, splits)
+    Q = slab[o_q : o_q + mc * splits * 4].view(torch.float32).view(mc, splits)
+    return slab, total, P, S, C, Q
+
+
+@tilelang.jit(pass_configs=_PREFILL_CHUNK_PASS_CONFIGS)
+def project_streams_chunk(
+    hidden_size: int,
+    world: int = 1,
+    block_M: int = 16,
+    block_H: int = BLOCK_H,
+    bands: int = 1,
+):
+    """Chunked ``post_pre`` mHC stream projection writing coalesced ``(M_c, splits, ...)``
+    transposed partials into an L2-persisting scratch slab (0 spills, 0-ULP)."""
+    assert hidden_size % block_H == 0
+    assert 1 <= world <= MAX_RANK_ORDER_WORLD
+    splits = hidden_size // block_H
+    assert bands >= 1 and splits % bands == 0
+    band_splits = splits // bands
+    band_H = hidden_size // bands
+    K = MULT * hidden_size
+    N = 32
+    LANES = 8
+    COLS = block_H // LANES
+    threads = block_M * LANES
+    H = hidden_size
+    M_full, M_c = T.dynamic("M_full, M_c")
+    x_shape = (bands, world, M_full, band_H) if bands > 1 else (world, M_full, H)
+
+    @T.macro
+    def load_split_3(Fn, k0, F_shared, F_mid, F_low):
+        for i, j in T.Parallel(MIXES, block_H):
+            f = Fn[i, k0 + j]
+            high = T.reinterpret(T.reinterpret(f, T.uint32) & 0xFFFFE000, T.float32)
+            rest = f - high
+            middle = T.reinterpret(
+                T.reinterpret(rest, T.uint32) & 0xFFFFE000, T.float32
+            )
+            F_shared[i, j] = high
+            F_mid[i, j] = middle
+            F_low[i, j] = rest - middle
+
+    @T.macro
+    def _chunk_body(X, R, post, comb, pre_in, Fn, R_out, P, S, C, Q, m_off, sp, by):
+        pdl.chain()
+        h0 = sp * block_H
+        A_shared = T.alloc_shared((block_M, block_H), T.float32)
+        F_shared = T.alloc_shared((N, block_H), T.float32)
+        F_mid = T.alloc_shared((N, block_H), T.float32)
+        F_low = T.alloc_shared((N, block_H), T.float32)
+        C_local = T.alloc_fragment((block_M, N), T.float32)
+        xv = T.alloc_local((COLS,), T.bfloat16)
+        rv = T.alloc_local((MULT * COLS,), T.bfloat16)
+        nv = T.alloc_local((COLS,), T.bfloat16)
+        av = T.alloc_local((COLS,), T.float32)
+        sq = T.alloc_local((COLS,), T.float32)
+        col = T.alloc_local((COLS,), T.float32)
+        coef = T.alloc_local((2 * MULT + MULT * MULT,), T.float32)
+        red = T.alloc_local((1,), T.float32)
+        tx = T.get_thread_binding()
+        row = tx // LANES
+        c0 = (tx % LANES) * COLS
+        local_tok = by * block_M + row
+        global_tok = m_off + local_tok
+        src = T.min(global_tok, M_full - 1)
+        T.clear(C_local)
+        for i, j in T.Parallel(N - MIXES, block_H):
+            F_shared[MIXES + i, j] = 0.0
+            F_mid[MIXES + i, j] = 0.0
+            F_low[MIXES + i, j] = 0.0
+        for k in T.unroll(MULT):
+            coef[k] = pre_in[src, k]
+        for k in T.unroll(MULT):
+            coef[MULT + k] = post[src, k]
+        for k in T.unroll(MULT * MULT):
+            coef[2 * MULT + k] = comb[src, k // MULT, k % MULT]
+        for m in T.unroll(MULT):
+            for v in T.vectorized(COLS):
+                rv[m * COLS + v] = R[src, m * H + h0 + c0 + v]
+        if world == 1:
+            for v in T.vectorized(COLS):
+                xv[v] = X[0, src, h0 + c0 + v]
+        elif bands > 1:
+            band = sp // band_splits
+            bh0 = (sp % band_splits) * block_H
+            for r in T.unroll(world):
+                for v in T.vectorized(COLS):
+                    xv[v] = X[band, r, src, bh0 + c0 + v]
+                for v in T.unroll(COLS):
+                    if r == 0:
+                        av[v] = T.Cast(T.float32, xv[v])
+                    else:
+                        av[v] = av[v] + T.Cast(T.float32, xv[v])
+            for v in T.unroll(COLS):
+                xv[v] = T.Cast(T.bfloat16, av[v])
+        else:
+            for r in T.unroll(world):
+                for v in T.vectorized(COLS):
+                    xv[v] = X[r, src, h0 + c0 + v]
+                for v in T.unroll(COLS):
+                    if r == 0:
+                        av[v] = T.Cast(T.float32, xv[v])
+                    else:
+                        av[v] = av[v] + T.Cast(T.float32, xv[v])
+            for v in T.unroll(COLS):
+                xv[v] = T.Cast(T.bfloat16, av[v])
+        for v in T.unroll(COLS):
+            sq[v] = 0.0
+            col[v] = 0.0
+        for n in T.unroll(MULT):
+            load_split_3(Fn, n * H + h0, F_shared, F_mid, F_low)
+            for v in T.unroll(COLS):
+                av[v] = coef[2 * MULT + n] * T.Cast(T.float32, rv[v])
+                av[v] = T.fma(coef[MULT + n], T.Cast(T.float32, xv[v]), av[v])
+                for m in T.unroll(1, MULT):
+                    av[v] = T.fma(
+                        coef[2 * MULT + m * MULT + n],
+                        T.Cast(T.float32, rv[m * COLS + v]),
+                        av[v],
+                    )
+                nv[v] = T.Cast(T.bfloat16, av[v])
+            if local_tok < M_c and global_tok < M_full:
+                for v in T.vectorized(COLS):
+                    R_out[global_tok, n * H + h0 + c0 + v] = nv[v]
+            for v in T.unroll(COLS):
+                av[v] = T.Cast(T.float32, nv[v])
+                A_shared[row, c0 + v] = av[v]
+                sq[v] += av[v] * av[v]
+                col[v] += coef[n] * av[v]
+            T.sync_threads()
+            T.gemm(A_shared, F_shared, C_local, transpose_B=True)
+            T.gemm(A_shared, F_mid, C_local, transpose_B=True)
+            T.gemm(A_shared, F_low, C_local, transpose_B=True)
+            T.sync_threads()
+        for v in T.unroll(COLS):
+            nv[v] = T.Cast(T.bfloat16, col[v])
+        if local_tok < M_c and global_tok < M_full:
+            for v in T.vectorized(COLS):
+                C[local_tok, h0 + c0 + v] = nv[v]
+        red[0] = 0.0
+        for v in T.unroll(COLS):
+            red[0] += T.Cast(T.float32, nv[v]) * T.Cast(T.float32, nv[v])
+        red[0] += T.shfl_xor(red[0], 4)
+        red[0] += T.shfl_xor(red[0], 2)
+        red[0] += T.shfl_xor(red[0], 1)
+        if tx % LANES == 0 and local_tok < M_c and global_tok < M_full:
+            Q[local_tok, sp] = red[0]
+        red[0] = 0.0
+        for v in T.unroll(COLS):
+            red[0] += sq[v]
+        red[0] += T.shfl_xor(red[0], 4)
+        red[0] += T.shfl_xor(red[0], 2)
+        red[0] += T.shfl_xor(red[0], 1)
+        if tx % LANES == 0 and local_tok < M_c and global_tok < M_full:
+            S[local_tok, sp] = red[0]
+        for i, j in T.Parallel(block_M, MIXES):
+            if by * block_M + i < M_c and m_off + by * block_M + i < M_full:
+                P[by * block_M + i, sp, j] = C_local[i, j]
+
+    if bands > 1:
+
+        @T.prim_func
+        def mhc_project_streams_chunk(
+            X: T.Tensor(x_shape, T.bfloat16),
+            R: T.Tensor((M_full, MULT * H), T.bfloat16),
+            post: T.Tensor((M_full, MULT), T.float32),
+            comb: T.Tensor((M_full, MULT, MULT), T.float32),
+            pre_in: T.Tensor((M_full, MULT), T.float32),
+            Fn: T.Tensor((MIXES, K), T.float32),
+            R_out: T.Tensor((M_full, MULT * H), T.bfloat16),
+            P: T.Tensor((M_c, splits, MIXES), T.float32),
+            S: T.Tensor((M_c, splits), T.float32),
+            C: T.Tensor((M_c, H), T.bfloat16),
+            Q: T.Tensor((M_c, splits), T.float32),
+            m_off: T.int32,
+            band_start: T.int32,
+            band_count: T.int32,
+        ):
+            with T.Kernel(
+                band_count * band_splits, T.ceildiv(M_c, block_M), threads=threads
+            ) as (sp_local, by):
+                sp = band_start * band_splits + sp_local
+                _chunk_body(
+                    X, R, post, comb, pre_in, Fn, R_out, P, S, C, Q, m_off, sp, by
+                )
+
+        return mhc_project_streams_chunk
+
+    @T.prim_func
+    def mhc_project_streams_chunk(
+        X: T.Tensor(x_shape, T.bfloat16),
+        R: T.Tensor((M_full, MULT * H), T.bfloat16),
+        post: T.Tensor((M_full, MULT), T.float32),
+        comb: T.Tensor((M_full, MULT, MULT), T.float32),
+        pre_in: T.Tensor((M_full, MULT), T.float32),
+        Fn: T.Tensor((MIXES, K), T.float32),
+        R_out: T.Tensor((M_full, MULT * H), T.bfloat16),
+        P: T.Tensor((M_c, splits, MIXES), T.float32),
+        S: T.Tensor((M_c, splits), T.float32),
+        C: T.Tensor((M_c, H), T.bfloat16),
+        Q: T.Tensor((M_c, splits), T.float32),
+        m_off: T.int32,
+    ):
+        with T.Kernel(splits, T.ceildiv(M_c, block_M), threads=threads) as (sp, by):
+            _chunk_body(X, R, post, comb, pre_in, Fn, R_out, P, S, C, Q, m_off, sp, by)
+
+    return mhc_project_streams_chunk
+
+
+@tilelang.jit(pass_configs=_PREFILL_CHUNK_PASS_CONFIGS)
+def finalize_prefill(
+    hidden_size: int,
+    rms_group_size: int,
+    rms_eps: float,
+    hc_eps: float,
+    sinkhorn_repeat: int,
+    norm_eps: float,
+    write_bf16: bool = True,
+    post_mult: float = 2.0,
+    block_H: int = BLOCK_H,
+    threads: int = 160,
+):
+    """Zero-barrier 160-thread prefill finalize reading coalesced ``(M, splits, ...)``
+    partials from L2-persisting scratch and skipping BF16 ``y`` writes when
+    ``write_bf16=False`` (93 regs, 0 spills, 0-ULP bit-exact)."""
+    assert hidden_size % VEC == 0
+    splits = hidden_size // block_H
+    chunks = hidden_size // VEC
+    workers = threads - 32
+    steps = (chunks + workers - 1) // workers
+    assert chunks % 32 == 0 and workers % 32 == 0
+    sf_width = 4 * scale_words(hidden_size)
+    M, Mq = T.dynamic("M, Mq")
+
+    @T.prim_func
+    def mhc_finalize_prefill(
+        P: T.Tensor((M, splits, MIXES), T.float32),
+        S: T.Tensor((M, splits), T.float32),
+        C: T.Tensor((M, hidden_size), T.bfloat16),
+        Q: T.Tensor((M, splits), T.float32),
+        scale: T.Tensor((3,), T.float32),
+        base: T.Tensor((MIXES,), T.float32),
+        weight: T.Tensor((hidden_size,), T.bfloat16),
+        post: T.Tensor((M, MULT), T.float32),
+        comb: T.Tensor((M, MULT, MULT), T.float32),
+        pre_out: T.Tensor((M, MULT), T.float32),
+        y: T.Tensor((M, hidden_size), T.bfloat16),
+        yq: T.Tensor((Mq, hidden_size), T.float8_e4m3fn),
+        ysf: T.Tensor((Mq, sf_width), T.uint8),
+    ):
+        with T.Kernel(M, threads=threads) as pid:
+            tx = T.get_thread_binding()
+            xv = T.alloc_local((VEC,), T.bfloat16)
+            wv = T.alloc_local((steps * VEC,), T.bfloat16)
+            xq = T.alloc_local((VEC,), T.float8_e4m3fn)
+            total = T.alloc_local((1,), T.float32)
+            s_val = T.alloc_local((1,), T.float32)
+            b_val = T.alloc_local((1,), T.float32)
+            q_buf = T.alloc_local((splits,), T.float32)
+
+            if tx < 24:
+                mix_idx = T.if_then_else(tx < 16, tx + 2 * MULT, tx - 16)
+                scale_idx = T.if_then_else(tx < 16, 2, (tx - 16) // MULT)
+                s_val[0] = scale[scale_idx]
+                b_val[0] = base[mix_idx]
+            elif tx >= 32:
+                worker = tx - 32
+                for step in T.unroll(steps):
+                    chunk = step * workers + worker
+                    if chunk < chunks:
+                        for v in T.vectorized(VEC):
+                            wv[step * VEC + v] = weight[chunk * VEC + v]
+
+            pdl.chain()
+
+            if tx < 32:
+                rms_l = T.alloc_local((1,), T.float32)
+                p_acc = T.alloc_local((1,), T.float32)
+                cm_l = T.alloc_local((1,), T.float32)
+                rmax_l = T.alloc_local((1,), T.float32)
+                rsum_l = T.alloc_local((1,), T.float32)
+                csum_l = T.alloc_local((1,), T.float32)
+                s_buf = T.alloc_local((splits,), T.float32)
+                p_buf = T.alloc_local((splits,), T.float32)
+                rms_l[0] = 0.0
+                p_acc[0] = 0.0
+                cm_l[0] = 0.0
+                for i_split in T.unroll(splits):
+                    s_buf[i_split] = S[pid, i_split]
+                    if tx < 24:
+                        mix_idx = T.if_then_else(tx < 16, tx + 2 * MULT, tx - 16)
+                        p_buf[i_split] = P[pid, i_split, mix_idx]
+                for i_split in T.unroll(splits):
+                    rms_l[0] += s_buf[i_split]
+                    if tx < 24:
+                        p_acc[0] += p_buf[i_split]
+                rms_l[0] = T.rsqrt(rms_l[0] / rms_group_size + rms_eps)
+                if tx < 16:
+                    cm_l[0] = p_acc[0] * rms_l[0] * s_val[0] + b_val[0]
+                elif tx < 20:
+                    pre_out[pid, tx - 16] = (
+                        T.sigmoid(p_acc[0] * rms_l[0] * s_val[0] + b_val[0]) + hc_eps
+                    )
+                elif tx < 24:
+                    post[pid, tx - 20] = (
+                        T.sigmoid(p_acc[0] * rms_l[0] * s_val[0] + b_val[0])
+                        * post_mult
+                    )
+                rmax_l[0] = cm_l[0]
+                rmax_l[0] = T.max(rmax_l[0], T.shfl_xor(rmax_l[0], 2))
+                rmax_l[0] = T.max(rmax_l[0], T.shfl_xor(rmax_l[0], 1))
+                cm_l[0] = T.exp(cm_l[0] - rmax_l[0])
+                rsum_l[0] = cm_l[0]
+                rsum_l[0] += T.shfl_xor(rsum_l[0], 2)
+                rsum_l[0] += T.shfl_xor(rsum_l[0], 1)
+                cm_l[0] = cm_l[0] / rsum_l[0] + hc_eps
+                csum_l[0] = cm_l[0]
+                csum_l[0] += T.shfl_xor(csum_l[0], 8)
+                csum_l[0] += T.shfl_xor(csum_l[0], 4)
+                cm_l[0] = cm_l[0] / (csum_l[0] + hc_eps)
+                for _ in T.unroll(sinkhorn_repeat - 1):
+                    rsum_l[0] = cm_l[0]
+                    rsum_l[0] += T.shfl_xor(rsum_l[0], 2)
+                    rsum_l[0] += T.shfl_xor(rsum_l[0], 1)
+                    cm_l[0] = cm_l[0] / (rsum_l[0] + hc_eps)
+                    csum_l[0] = cm_l[0]
+                    csum_l[0] += T.shfl_xor(csum_l[0], 8)
+                    csum_l[0] += T.shfl_xor(csum_l[0], 4)
+                    cm_l[0] = cm_l[0] / (csum_l[0] + hc_eps)
+                if tx < 16:
+                    comb[pid, tx // MULT, tx % MULT] = cm_l[0]
+            else:
+                worker = tx - 32
+                for i_split in T.unroll(splits):
+                    q_buf[i_split] = Q[pid, i_split]
+                total[0] = 0.0
+                for i_split in T.unroll(splits):
+                    total[0] += q_buf[i_split]
+                total[0] = T.rsqrt(total[0] / hidden_size + norm_eps)
+                for step in T.unroll(steps):
+                    chunk = step * workers + worker
+                    if chunk < chunks:
+                        for v in T.vectorized(VEC):
+                            xv[v] = C[pid, chunk * VEC + v]
+                        for v in T.unroll(VEC):
+                            xv[v] = T.Cast(
+                                T.bfloat16,
+                                T.Cast(T.float32, xv[v])
+                                * total[0]
+                                * T.Cast(T.float32, wv[step * VEC + v]),
+                            )
+                        if write_bf16:
+                            for v in T.vectorized(VEC):
+                                y[pid, chunk * VEC + v] = xv[v]
+                        cast_block_mxfp8(xv, xq, VEC, yq, ysf, pid, chunk * VEC)
+
+    return mhc_finalize_prefill
 
 
 @tilelang.jit(pass_configs=_PASS_CONFIGS)
@@ -1600,6 +2083,53 @@ def _finalize_sinkhorn(
     return _make(_finalize_sinkhorn_call(hidden, k, rms_eps, hc_eps, iterations))
 
 
+def _project_chunk_call(
+    hidden: int, world: int, bands: int = 1
+) -> prepare.TileLangCall:
+    if bands > 1:
+        return prepare.call(project_streams_chunk, hidden, world=world, bands=bands)
+    return prepare.call(project_streams_chunk, hidden, world=world)
+
+
+def _finalize_prefill_call(
+    hidden: int,
+    k: int,
+    rms_eps: float,
+    hc_eps: float,
+    iterations: int,
+    write_bf16: bool = True,
+) -> prepare.TileLangCall:
+    return prepare.call(
+        finalize_prefill,
+        hidden,
+        k,
+        rms_eps,
+        hc_eps,
+        iterations,
+        rms_eps,
+        write_bf16=write_bf16,
+    )
+
+
+@cache
+def _project_chunk(hidden: int, world: int, bands: int = 1):
+    return _make(_project_chunk_call(hidden, world, bands))
+
+
+@cache
+def _finalize_prefill(
+    hidden: int,
+    k: int,
+    rms_eps: float,
+    hc_eps: float,
+    iterations: int,
+    write_bf16: bool = True,
+):
+    return _make(
+        _finalize_prefill_call(hidden, k, rms_eps, hc_eps, iterations, write_bf16)
+    )
+
+
 _ASYNC_SINKHORN_MAX_ROWS = 128
 _SINKHORN_STREAMS: dict[torch.device, torch.cuda.Stream] = {}
 _SINKHORN_FORK_EVENTS: dict[torch.device, torch.cuda.Event] = {}
@@ -1793,6 +2323,135 @@ def _mhc_pre(
         source = residual.view(tokens, streams)
         updated, mix_post, mix_comb = source, pre, comb
     splits = hidden // BLOCK_H
+    if (
+        tokens >= _L2_CHUNK_ROWS
+        and mode == "post_pre"
+        and not with_aux
+        and not with_addend
+        and residual.is_cuda
+        and not torch.cuda.is_current_stream_capturing()
+        and (bands == 1 or splits % bands == 0)
+    ):
+        x_in = x if x.ndim in (3, 4) else x.unsqueeze(0)
+        r_out_2d = updated.view(tokens, streams)
+        proj_c = _project_chunk(hidden, world, bands)
+        fin_c = _finalize_prefill(
+            hidden, k, rms_eps, hc_eps, iterations, bool(write_bf16)
+        )
+        dev = residual.device
+        dev_idx = _normalize_device(dev).index or 0
+        use_l2 = _ensure_l2_persist_limit(dev_idx)
+        stream_ptr = torch.cuda.current_stream(dev).cuda_stream
+        slab, slab_bytes, P_full, S_full, C_full, Q_full = _l2_chunk_buffers(
+            dev, hidden, _L2_CHUNK_ROWS
+        )
+        tail_done = False
+        if use_l2:
+            _set_l2_persist_window(stream_ptr, slab.data_ptr(), slab_bytes, True)
+        try:
+            for m_off in range(0, tokens, _L2_CHUNK_ROWS):
+                mc = min(_L2_CHUNK_ROWS, tokens - m_off)
+                P_c = P_full[:mc]
+                S_c = S_full[:mc]
+                C_c = C_full[:mc]
+                Q_c = Q_full[:mc]
+                if bands > 1:
+                    if (
+                        not tail_done
+                        and finish_tail is not None
+                        and 0 < ready_bands < bands
+                    ):
+                        proj_c(
+                            x_in,
+                            source,
+                            mix_post,
+                            mix_comb,
+                            pre,
+                            fn,
+                            r_out_2d,
+                            P_c,
+                            S_c,
+                            C_c,
+                            Q_c,
+                            int(m_off),
+                            0,
+                            int(ready_bands),
+                        )
+                        finish_tail()
+                        tail_done = True
+                        proj_c(
+                            x_in,
+                            source,
+                            mix_post,
+                            mix_comb,
+                            pre,
+                            fn,
+                            r_out_2d,
+                            P_c,
+                            S_c,
+                            C_c,
+                            Q_c,
+                            int(m_off),
+                            int(ready_bands),
+                            int(bands - ready_bands),
+                        )
+                    else:
+                        if not tail_done and finish_tail is not None:
+                            finish_tail()
+                            tail_done = True
+                        proj_c(
+                            x_in,
+                            source,
+                            mix_post,
+                            mix_comb,
+                            pre,
+                            fn,
+                            r_out_2d,
+                            P_c,
+                            S_c,
+                            C_c,
+                            Q_c,
+                            int(m_off),
+                            0,
+                            int(bands),
+                        )
+                else:
+                    if not tail_done and finish_tail is not None:
+                        finish_tail()
+                        tail_done = True
+                    proj_c(
+                        x_in,
+                        source,
+                        mix_post,
+                        mix_comb,
+                        pre,
+                        fn,
+                        r_out_2d,
+                        P_c,
+                        S_c,
+                        C_c,
+                        Q_c,
+                        int(m_off),
+                    )
+                fin_c(
+                    P_c,
+                    S_c,
+                    C_c,
+                    Q_c,
+                    scale,
+                    base,
+                    norm,
+                    post[m_off : m_off + mc],
+                    comb[m_off : m_off + mc],
+                    pre_out[m_off : m_off + mc],
+                    y[m_off : m_off + mc],
+                    y_q[m_off : m_off + mc],
+                    y_sf[m_off : m_off + mc],
+                )
+        finally:
+            if use_l2:
+                _set_l2_persist_window(stream_ptr, 0, 0, False)
+        return
     use_async = (
         _async_sinkhorn_active()
         and residual.is_cuda
@@ -2150,6 +2809,24 @@ class TileLangMHC(nn.Module):
                     for add in (False, True)
                 ),
                 *(_finalize_call(hidden, k, *mix) for k in widths),
+                *(
+                    _project_chunk_call(hidden, world)
+                    for mode, world in entries
+                    if mode == "post_pre"
+                ),
+                *(
+                    _project_chunk_call(
+                        hidden,
+                        world,
+                        bands=(5 if hidden % (5 * 256) == 0 else 4),
+                    )
+                    for mode, world in entries
+                    if mode == "post_pre"
+                    and world >= 2
+                    and (hidden // BLOCK_H) % (5 if hidden % (5 * 256) == 0 else 4) == 0
+                ),
+                _finalize_prefill_call(hidden, MULT * hidden, *mix, write_bf16=True),
+                _finalize_prefill_call(hidden, MULT * hidden, *mix, write_bf16=False),
                 _finalize_norm_call(hidden, self.rms_eps),
                 _finalize_norm_call(hidden, self.rms_eps, write_bf16=False),
                 *(_finalize_sinkhorn_call(hidden, k, *mix) for k in widths),
@@ -2168,17 +2845,21 @@ class TileLangMHC(nn.Module):
                 _project(hidden, mode, world)
                 if mode == "post_pre":
                     _project(hidden, mode, world, True)
+                    _project_chunk(hidden, world)
                     if world >= 4:
                         _project(hidden, mode, world, False, True)
                         _project(hidden, mode, world, True, True)
                     band_count = 5 if hidden % (5 * 256) == 0 else 4
                     if world >= 2 and (hidden // BLOCK_H) % band_count == 0:
+                        _project_chunk(hidden, world, band_count)
                         for aux in (False, True):
                             for add in (False, True):
                                 _project(hidden, mode, world, aux, add, band_count)
             for k in widths:
                 _finalize(hidden, k, *mix)
                 _finalize_sinkhorn(hidden, k, *mix)
+            _finalize_prefill(hidden, MULT * hidden, *mix, True)
+            _finalize_prefill(hidden, MULT * hidden, *mix, False)
             _finalize_norm(hidden, self.rms_eps)
             _finalize_norm(hidden, self.rms_eps, False)
             for w in post_worlds:

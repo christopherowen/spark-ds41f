@@ -243,6 +243,17 @@ def sparse_mla_fwd_v41(
     # cleanly as [idx_rows, 288] for exact-stride indexed cp.async staging.
     swa_rows = tilelang.cdiv(BI, 6) * 6
     idx_rows = swa_rows * SWA_RECORD_BYTES // IDX_RECORD_BYTES
+    use_fast_extend = (
+        schedule == "extend"
+        and block_H == 32
+        and BI == 32
+        and threads == 256
+        and idx_blocks > 0
+        and swa_blocks == G
+        and chunks % G == 0
+        and idx_rows >= 2 * BI
+        and skip_inactive
+    )
     # Q, the dequantized KV block and P in BF16, the raw record staging rows,
     # the slots, and reduction scratch.
     smem_bytes = (
@@ -540,6 +551,179 @@ def sparse_mla_fwd_v41(
         T.sync_threads()
 
     @T.macro
+    def issue_record_copy_off(
+        Records, record_bytes, page_size, staged, row_off, segments, slot, e, valid
+    ):
+        T.ptx_cp_async(
+            T.access_ptr(staged[row_off + e // segments, e % segments * 16], "w", 16),
+            T.access_ptr(
+                Records[
+                    T.max(slot, 0) // page_size,
+                    T.max(slot, 0) % page_size * record_bytes
+                    + e % segments * 16,
+                ],
+                "r",
+                16,
+            ),
+            16,
+            valid,
+        )
+
+    @T.macro
+    def load_idx_slots_fast(slots, base, copy_slot):
+        tx = T.get_thread_binding()
+        idx_segs = IDX_RECORD_BYTES // 16
+        for k in T.unroll(tilelang.cdiv(BI * idx_segs, threads)):
+            copy_slot[k] = slots[
+                base + T.min((k * threads + tx) // idx_segs, BI - 1)
+            ]
+
+    @T.macro
+    def issue_idx_staged(IdxRecords, staged_idx, stage_buf, copy_slot):
+        tx = T.get_thread_binding()
+        idx_segs = IDX_RECORD_BYTES // 16
+        total_elems = BI * idx_segs
+        full_iters = total_elems // threads
+        row_off = stage_buf * BI
+        for k in T.unroll(full_iters):
+            e = k * threads + tx
+            issue_record_copy_off(
+                IdxRecords,
+                IDX_RECORD_BYTES,
+                idx_page_size,
+                staged_idx,
+                row_off,
+                idx_segs,
+                copy_slot[k],
+                e,
+                copy_slot[k] >= 0,
+            )
+        if total_elems % threads != 0:
+            k = full_iters
+            e = k * threads + tx
+            if e < total_elems:
+                issue_record_copy_off(
+                    IdxRecords,
+                    IDX_RECORD_BYTES,
+                    idx_page_size,
+                    staged_idx,
+                    row_off,
+                    idx_segs,
+                    copy_slot[k],
+                    e,
+                    copy_slot[k] >= 0,
+                )
+        T.ptx_commit_group()
+
+    @T.macro
+    def dequant_idx_staged(staged_idx_fp8, staged_idx_fp4, KV_shared, stage_buf):
+        row_off = stage_buf * BI
+        for tx in T.thread_binding(threads, thread="threadIdx.x"):
+            for k in T.unroll(BI * D // (threads * 16)):
+                pos = (k * threads + tx) * 16
+                i = pos // D
+                d = pos % D
+                scale = T.cast(
+                    staged_idx_fp8[row_off + i, D // 2 + d // IDX_GROUP], dtype
+                )
+                for j in T.vectorized(16):
+                    KV_shared[i, d + j] = (
+                        T.cast(staged_idx_fp4[row_off + i, d + j], dtype) * scale
+                    )
+
+    @T.macro
+    def chunk_update_fast(
+        Q_shared,
+        KV_shared,
+        slots,
+        base,
+        P_shared,
+        acc_s,
+        acc_g,
+        m_g,
+        l_g,
+        m_prev,
+        alpha,
+        red_max_sh,
+        red_sum_sh,
+        is_first,
+    ):
+        """Exact-butterfly 4-barrier chunk update (bit-identical to ``chunk_update``)."""
+        T.gemm(
+            Q_shared,
+            KV_shared,
+            acc_s,
+            transpose_B=True,
+            policy=T.GemmWarpPolicy.FullRow,
+            clear_accum=True,
+        )
+        for h, i in T.Parallel(block_H, BI):
+            acc_s[h, i] = T.if_then_else(
+                slots[base + i] >= 0,
+                T.fmul(acc_s[h, i], scale_log2),
+                -T.infinity(accum_dtype),
+            )
+        if not is_first:
+            T.copy(m_g, m_prev)
+        for h, p in T.Parallel(block_H, BI // 2):
+            vm = T.alloc_var(accum_dtype, init=-T.infinity(accum_dtype))
+            for j in T.unroll(2):
+                vm = T.max(vm, acc_s[h, p * 2 + j])
+            red_max_sh[h, p] = vm
+        T.sync_threads()
+        for h in T.Parallel(block_H):
+            c4 = T.get_thread_binding() & 3
+            v = T.max(
+                T.max(red_max_sh[h, c4], red_max_sh[h, c4 + 8]),
+                T.max(red_max_sh[h, c4 + 4], red_max_sh[h, c4 + 12]),
+            )
+            v = T.max(v, T.shfl_xor(v, 2))
+            v = T.max(v, T.shfl_xor(v, 1))
+            if is_first:
+                m_g[h] = v
+            else:
+                m_g[h] = T.max(v, m_prev[h])
+                alpha[h] = T.if_then_else(
+                    m_prev[h] == -T.infinity(accum_dtype),
+                    0,
+                    T.exp2(m_prev[h] - m_g[h]),
+                )
+        for h, i in T.Parallel(block_H, BI):
+            acc_s[h, i] = T.if_then_else(
+                acc_s[h, i] != -T.infinity(accum_dtype),
+                T.exp2(acc_s[h, i] - m_g[h]),
+                0,
+            )
+        for h, p in T.Parallel(block_H, BI // 2):
+            vs = T.alloc_var(accum_dtype, init=0.0)
+            for j in T.unroll(2):
+                vs = vs + acc_s[h, p * 2 + j]
+            red_sum_sh[h, p] = vs
+        T.copy(acc_s, P_shared)
+        T.sync_threads()
+        for h in T.Parallel(block_H):
+            c4 = T.get_thread_binding() & 3
+            r = (red_sum_sh[h, c4] + red_sum_sh[h, c4 + 8]) + (
+                red_sum_sh[h, c4 + 4] + red_sum_sh[h, c4 + 12]
+            )
+            r = r + T.shfl_xor(r, 2)
+            r = r + T.shfl_xor(r, 1)
+            if is_first:
+                l_g[h] = r
+            else:
+                l_g[h] = T.fma(l_g[h], alpha[h], r)
+        if not is_first:
+            for h, d in T.Parallel(block_H, D):
+                acc_g[h, d] = T.fmul(acc_g[h, d], alpha[h])
+        T.gemm(
+            P_shared,
+            KV_shared,
+            acc_g,
+            policy=T.GemmWarpPolicy.FullRow,
+            clear_accum=is_first,
+        )
+
+    @T.macro
     def chunk_update(
         Q_shared,
         KV_shared,
@@ -654,6 +838,9 @@ def sparse_mla_fwd_v41(
                 staged_swa, [idx_rows, IDX_RECORD_BYTES * 2], T.float4_e2m1fn
             )
             slots = T.alloc_shared([slot_count], T.int32)
+            if use_fast_extend:
+                red_max_sh = T.alloc_shared([block_H, 17], accum_dtype)
+                red_sum_sh = T.alloc_shared([block_H, 17], accum_dtype)
             copy_slot = T.alloc_local([copies], T.int32)
             acc_s = T.alloc_fragment([block_H, BI], accum_dtype)
             acc_g = T.alloc_fragment([block_H, D], accum_dtype)
@@ -721,35 +908,92 @@ def sparse_mla_fwd_v41(
                 else:
                     active_segs = segments
                     active_end = chunks
-                for seg in T.serial(active_segs):
-                    clear_segment(acc_g, m_g, l_g)
-                    for c in T.serial(G):
-                        chunk = seg * G + c
-                        if chunk < chunks:
-                            T.ptx_wait_group(0)
-                            T.sync_threads()
-                            dequant_chunk(
-                                chunk,
+                if use_fast_extend:
+                    # Segment 0: SWA (chunks 0..G-1), then prime 2-stage indexed cp.async.
+                    for c in T.unroll(G):
+                        T.ptx_wait_group(0)
+                        T.sync_threads()
+                        dequant_swa(staged_swa, staged_swa_fp8, KV_shared)
+                        T.sync_threads()
+                        if c + 1 < G:
+                            stage_chunk(
+                                SwaRecords,
+                                IdxRecords,
+                                c + 1,
+                                slots,
+                                (c + 1) * BI,
                                 staged_swa,
-                                staged_swa_fp8,
-                                staged_idx_fp8,
-                                staged_idx_fp4,
-                                KV_shared,
+                                staged_idx,
+                                copy_slot,
                             )
-                            T.sync_threads()
-                            # The next chunk's records load while this chunk computes.
-                            if chunk + 1 < active_end:
-                                stage_chunk(
-                                    SwaRecords,
-                                    IdxRecords,
-                                    chunk + 1,
-                                    slots,
-                                    (chunk + 1) * BI,
-                                    staged_swa,
-                                    staged_idx,
-                                    copy_slot,
+                        elif active_end > swa_blocks:
+                            load_idx_slots_fast(slots, swa_blocks * BI, copy_slot)
+                            issue_idx_staged(IdxRecords, staged_idx, 0, copy_slot)
+                            if swa_blocks + 1 < active_end:
+                                load_idx_slots_fast(
+                                    slots, (swa_blocks + 1) * BI, copy_slot
                                 )
-                            chunk_update(
+                                issue_idx_staged(IdxRecords, staged_idx, 1, copy_slot)
+                        chunk_update_fast(
+                            Q_shared,
+                            KV_shared,
+                            slots,
+                            c * BI,
+                            P_shared,
+                            acc_s,
+                            acc_g,
+                            m_g,
+                            l_g,
+                            m_prev,
+                            alpha,
+                            red_max_sh,
+                            red_sum_sh,
+                            c == 0,
+                        )
+                    for h in T.Parallel(block_H):
+                        m_new = T.max(M[h], m_g[h])
+                        a[h] = T.exp2(M[h] - m_new)
+                        b[h] = T.exp2(m_g[h] - m_new)
+                        L[h] = T.fma(l_g[h], b[h], T.fmul(L[h], a[h]))
+                        M[h] = m_new
+                    for h, d in T.Parallel(block_H, D):
+                        acc_o[h, d] = T.fma(
+                            acc_g[h, d], b[h], T.fmul(acc_o[h, d], a[h])
+                        )
+
+                    # Segments 1..active_segs-1: 2-stage double-buffered indexed cp.async.
+                    for seg in T.serial(1, active_segs):
+                        for c in T.unroll(G):
+                            chunk = seg * G + c
+                            cur_buf = c % 2
+                            if c < 3:
+                                T.ptx_wait_group(1)
+                            elif seg + 1 < active_segs:
+                                T.ptx_wait_group(1)
+                            else:
+                                T.ptx_wait_group(0)
+                            T.sync_threads()
+                            dequant_idx_staged(
+                                staged_idx_fp8, staged_idx_fp4, KV_shared, cur_buf
+                            )
+                            if c < 2:
+                                load_idx_slots_fast(
+                                    slots, (chunk + 2) * BI, copy_slot
+                                )
+                            elif seg + 1 < active_segs:
+                                load_idx_slots_fast(
+                                    slots, (chunk + 2) * BI, copy_slot
+                                )
+                            T.sync_threads()
+                            if c < 2:
+                                issue_idx_staged(
+                                    IdxRecords, staged_idx, cur_buf, copy_slot
+                                )
+                            elif seg + 1 < active_segs:
+                                issue_idx_staged(
+                                    IdxRecords, staged_idx, cur_buf, copy_slot
+                                )
+                            chunk_update_fast(
                                 Q_shared,
                                 KV_shared,
                                 slots,
@@ -761,18 +1005,75 @@ def sparse_mla_fwd_v41(
                                 l_g,
                                 m_prev,
                                 alpha,
-                                row_sum,
+                                red_max_sh,
+                                red_sum_sh,
+                                c == 0,
                             )
-                    # Fold the segment into the running state, as the decode merge does,
-                    # in the form no constant can change (see FOLD below).
-                    for h in T.Parallel(block_H):
-                        m_new = T.max(M[h], m_g[h])
-                        a[h] = T.exp2(M[h] - m_new)
-                        b[h] = T.exp2(m_g[h] - m_new)
-                        L[h] = T.fma(l_g[h], b[h], T.fmul(L[h], a[h]))
-                        M[h] = m_new
-                    for h, d in T.Parallel(block_H, D):
-                        acc_o[h, d] = T.fma(acc_g[h, d], b[h], T.fmul(acc_o[h, d], a[h]))
+                        for h in T.Parallel(block_H):
+                            m_new = T.max(M[h], m_g[h])
+                            a[h] = T.exp2(M[h] - m_new)
+                            b[h] = T.exp2(m_g[h] - m_new)
+                            L[h] = T.fma(l_g[h], b[h], T.fmul(L[h], a[h]))
+                            M[h] = m_new
+                        for h, d in T.Parallel(block_H, D):
+                            acc_o[h, d] = T.fma(
+                                acc_g[h, d], b[h], T.fmul(acc_o[h, d], a[h])
+                            )
+                else:
+                    for seg in T.serial(active_segs):
+                        clear_segment(acc_g, m_g, l_g)
+                        for c in T.serial(G):
+                            chunk = seg * G + c
+                            if chunk < chunks:
+                                T.ptx_wait_group(0)
+                                T.sync_threads()
+                                dequant_chunk(
+                                    chunk,
+                                    staged_swa,
+                                    staged_swa_fp8,
+                                    staged_idx_fp8,
+                                    staged_idx_fp4,
+                                    KV_shared,
+                                )
+                                T.sync_threads()
+                                # The next chunk's records load while this chunk computes.
+                                if chunk + 1 < active_end:
+                                    stage_chunk(
+                                        SwaRecords,
+                                        IdxRecords,
+                                        chunk + 1,
+                                        slots,
+                                        (chunk + 1) * BI,
+                                        staged_swa,
+                                        staged_idx,
+                                        copy_slot,
+                                    )
+                                chunk_update(
+                                    Q_shared,
+                                    KV_shared,
+                                    slots,
+                                    chunk * BI,
+                                    P_shared,
+                                    acc_s,
+                                    acc_g,
+                                    m_g,
+                                    l_g,
+                                    m_prev,
+                                    alpha,
+                                    row_sum,
+                                )
+                        # Fold the segment into the running state, as the decode merge does,
+                        # in the form no constant can change (see FOLD below).
+                        for h in T.Parallel(block_H):
+                            m_new = T.max(M[h], m_g[h])
+                            a[h] = T.exp2(M[h] - m_new)
+                            b[h] = T.exp2(m_g[h] - m_new)
+                            L[h] = T.fma(l_g[h], b[h], T.fmul(L[h], a[h]))
+                            M[h] = m_new
+                        for h, d in T.Parallel(block_H, D):
+                            acc_o[h, d] = T.fma(
+                                acc_g[h, d], b[h], T.fmul(acc_o[h, d], a[h])
+                            )
 
                 for h in T.Parallel(block_H):
                     L[h] = 1.0 / L[h]
@@ -890,6 +1191,9 @@ def sparse_mla_fwd_v41(
                 staged_swa, [idx_rows, IDX_RECORD_BYTES * 2], T.float4_e2m1fn
             )
             slots = T.alloc_shared([slot_count], T.int32)
+            if use_fast_extend:
+                red_max_sh = T.alloc_shared([block_H, 17], accum_dtype)
+                red_sum_sh = T.alloc_shared([block_H, 17], accum_dtype)
             copy_slot = T.alloc_local([copies], T.int32)
             acc_s = T.alloc_fragment([block_H, BI], accum_dtype)
             acc_g = T.alloc_fragment([block_H, D], accum_dtype)

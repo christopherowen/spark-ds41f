@@ -879,22 +879,16 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
         sp_heads = self._sp_full_heads_count()
         if sp_heads > 0:
             from spark_ds41.tilelang.gemm import (
-                fp8_prefill_config,
-                mxfp8_gemm,
+                mxfp8_gemm_prefill_wide,
                 unpack_weight_tiles,
             )
             from spark_ds41.tilelang.linear import _block32_scale_words
 
             full_q_rows = sp_heads * self.head_dim
-            sp_q_cfg = fp8_prefill_config(full_q_rows, self.q_lora_rank, 1)
-            if sp_q_cfg.get("swizzle_panel"):
-                sp_q_cfg["swizzle_panel"] = 4
             sp_q_call = prepare.call(
-                mxfp8_gemm,
+                mxfp8_gemm_prefill_wide,
                 full_q_rows,
                 self.q_lora_rank,
-                **sp_q_cfg,
-                groups=1,
             )
 
             def bind_sp_full_heads() -> None:
