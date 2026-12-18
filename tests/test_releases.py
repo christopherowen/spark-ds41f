@@ -188,12 +188,18 @@ class ReleaseTest(unittest.TestCase):
                 sorted(p.parent.name for p in site_dir.glob("*/index.html")),
                 sorted(linked + ["love"]),
             )
-            # The community page ships one link per post in site/love.json; love.js, deployed beside the
-            # pages, shows X's embed of each. The home page's carousel is the first posts listed.
+            # The community page ships one link per post in site/love.json, newest first; love.js,
+            # deployed beside the pages, shows X's embed of each and re-reads posts.json for posts added
+            # since the page loaded. The home page's carousel is the newest posts.
             love_page = (site_dir / "love" / "index.html").read_text()
             home_page = (site_dir / "index.html").read_text()
             posts = render_docs.love_posts()
             self.assertGreaterEqual(len(posts), render_docs.SITE_LOVE_FEATURED)
+            ids = [int(url.rsplit("/", 1)[1]) for url in posts]
+            self.assertEqual(ids, sorted(ids, reverse=True))
+            self.assertEqual(re.findall(r'<div class="love-item" data-post="(\d+)"', love_page), [str(i) for i in ids])
+            self.assertEqual(json.loads((site_dir / "love" / "posts.json").read_text()), {"posts": posts})
+            self.assertIn('data-love-feed="posts.json"', love_page)
             self.assertNotIn("__", love_page)
             self.assertNotIn("__LOVE", home_page)
             self.assertEqual(love_page, (ROOT / "docs/love/index.html").read_text())

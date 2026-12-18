@@ -1,14 +1,18 @@
 // Community posts (site/love.json). The page ships one link per post; this script asks X for each
-// post's own embed (author, picture, text, media, date) and shows that in the link's place. A post X
-// will not serve keeps its link. The home page's posts sit in a carousel, which this file also drives.
+// post's own embed (author, picture, text, media, date) and shows that, read-only, in the link's place. A post X
+// will not serve keeps its link. The community page is a feed, newest first, that takes in posts added
+// while it is open; the home page's posts sit in a carousel. This file drives both.
 (function () {
   "use strict";
 
   var root = document.documentElement;
   // The link-preview card (?card) shows none of this.
   if (root.classList.contains("og-mode")) return;
-  var items = Array.prototype.slice.call(document.querySelectorAll(".love-item[data-post]"));
-  if (!items.length) return;
+  var feed = document.querySelector("[data-love-feed]");
+  function posts() {
+    return Array.prototype.slice.call(document.querySelectorAll(".love-item[data-post]"));
+  }
+  if (!posts().length && !feed) return;
 
   function theme() {
     return root.getAttribute("data-theme") === "light" ? "light" : "dark";
@@ -57,6 +61,13 @@
       Array.prototype.forEach.call(item.querySelectorAll(".love-live"), function (old) {
         if (old !== slot) old.remove();
       });
+      // Read-only: the embed takes no clicks (see the styles); this link over it opens the post.
+      var open = document.createElement("a");
+      open.className = "love-open";
+      open.href = item.querySelector(".love-card").href;
+      open.rel = "noopener";
+      open.setAttribute("aria-label", "Open " + item.querySelector(".love-card strong").textContent + "'s post on X");
+      slot.appendChild(open);
       slot.classList.remove("pending");
       item.classList.add("is-live");
     }).catch(function () {
@@ -74,13 +85,121 @@
         });
       }, { rootMargin: "600px" })
     : null;
-  items.forEach(function (item) {
+  function adopt(item) {
     if (near) near.observe(item);
     else { item.setAttribute("data-seen", ""); draw(item); }
-  });
+  }
+  posts().forEach(adopt);
   new MutationObserver(function () {
-    items.forEach(function (item) { if (item.hasAttribute("data-seen")) draw(item); });
+    posts().forEach(function (item) { if (item.hasAttribute("data-seen")) draw(item); });
   }).observe(root, { attributes: true, attributeFilter: ["data-theme"] });
+
+  /* ---------- the feed ---------- */
+  // The community page re-reads the list of posts while it is open: a post added to the site appears
+  // in its place, newest at the top, and one taken off the list leaves, with no reload.
+  if (feed) {
+    var source = feed.getAttribute("data-love-feed");
+    var pill = document.querySelector("[data-love-new]");
+    var address = /^https:\/\/x\.com\/([A-Za-z0-9_]{1,15})\/status\/([0-9]+)$/;
+    var waiting = 0; // posts that arrived above the reader's place in the feed
+
+    // A post's id grows with its time. Ids are too long for a number, so compare them as digits.
+    var older = function (a, b) { return a.length !== b.length ? a.length < b.length : a < b; };
+
+    // The same link the renderer writes (scripts/render_docs.py, _love_item).
+    var make = function (post) {
+      var item = document.createElement("div");
+      item.className = "love-item is-new";
+      item.setAttribute("data-post", post.id);
+      var link = document.createElement("a");
+      link.className = "love-card";
+      link.href = post.url;
+      link.rel = "noopener";
+      var initial = document.createElement("span");
+      initial.className = "love-initial";
+      initial.setAttribute("aria-hidden", "true");
+      initial.textContent = post.handle.charAt(0);
+      var words = document.createElement("span");
+      var name = document.createElement("strong");
+      name.textContent = "@" + post.handle;
+      var go = document.createElement("span");
+      go.className = "go";
+      go.textContent = "View on X \u2197";
+      words.appendChild(name);
+      words.appendChild(go);
+      link.appendChild(initial);
+      link.appendChild(words);
+      item.appendChild(link);
+      return item;
+    };
+
+    var announce = function () {
+      if (!pill) return;
+      pill.hidden = waiting === 0;
+      pill.textContent = waiting === 1 ? "1 new post \u2191" : waiting + " new posts \u2191";
+    };
+
+    var merge = function (urls) {
+      var listed = {};
+      var arrivals = [];
+      urls.forEach(function (url) {
+        var parts = typeof url === "string" ? address.exec(url) : null;
+        if (!parts) return;
+        listed[parts[2]] = true;
+        arrivals.push({ url: url, handle: parts[1], id: parts[2] });
+      });
+      if (!arrivals.length) return; // an empty or unreadable list changes nothing
+      var have = {};
+      Array.prototype.forEach.call(feed.querySelectorAll(".love-item[data-post]"), function (item) {
+        var id = item.getAttribute("data-post");
+        if (listed[id]) have[id] = true;
+        else item.remove();
+      });
+      var anchored = window.CSS && CSS.supports && CSS.supports("overflow-anchor", "auto");
+      arrivals.forEach(function (post) {
+        if (have[post.id]) return;
+        have[post.id] = true;
+        var item = make(post);
+        var next = null;
+        var shown = feed.querySelectorAll(".love-item[data-post]");
+        for (var i = 0; i < shown.length; i++) {
+          if (older(shown[i].getAttribute("data-post"), post.id)) { next = shown[i]; break; }
+        }
+        feed.insertBefore(item, next);
+        // A post that lands above the reader must not move what they are reading.
+        var box = item.getBoundingClientRect();
+        if (box.top < 0) {
+          waiting += 1;
+          if (!anchored) window.scrollBy(0, box.height + parseFloat(getComputedStyle(feed).rowGap || "0"));
+        }
+        adopt(item);
+      });
+      announce();
+    };
+
+    var refresh = function () {
+      if (document.hidden || !window.fetch) return;
+      fetch(source, { cache: "no-store" }).then(function (response) {
+        return response.ok ? response.json() : null;
+      }).then(function (data) {
+        if (data && Array.isArray(data.posts)) merge(data.posts);
+      }).catch(function () {});
+    };
+
+    if (pill) {
+      pill.addEventListener("click", function () {
+        waiting = 0;
+        announce();
+        var calm = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+        window.scrollTo({ top: 0, behavior: calm ? "auto" : "smooth" });
+      });
+    }
+    window.addEventListener("scroll", function () {
+      if (waiting && feed.getBoundingClientRect().top >= 0) { waiting = 0; announce(); }
+    }, { passive: true });
+    setInterval(refresh, 60000);
+    document.addEventListener("visibilitychange", refresh);
+  }
 
   /* ---------- carousel ---------- */
   // Cards keep their place in the document and move by CSS order, so an embed is never reloaded.

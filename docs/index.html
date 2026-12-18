@@ -10,7 +10,7 @@
   <meta property="og:type" content="website">
   <meta property="og:url" content="https://switchle.ss/">
   <meta property="og:site_name" content="switchless">
-  <meta property="og:image" content="https://switchle.ss/og.png?v=ab88ed417d">
+  <meta property="og:image" content="https://switchle.ss/og.png?v=bcb1dfcc88">
   <meta property="og:image:type" content="image/png">
   <meta property="og:image:width" content="2400">
   <meta property="og:image:height" content="1260">
@@ -18,7 +18,7 @@
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="switchless* · DeepSeek V4.1 Flash on DGX Spark">
   <meta name="twitter:description" content="Native weights, a million tokens of context, correctness first, then speed. No switch required.*">
-  <meta name="twitter:image" content="https://switchle.ss/og.png?v=ab88ed417d">
+  <meta name="twitter:image" content="https://switchle.ss/og.png?v=bcb1dfcc88">
   <meta name="twitter:dnt" content="on">
   <meta name="theme-color" content="#0f0d0b">
   <link rel="icon" type="image/png" href="logo.png">
@@ -480,8 +480,19 @@
     .love-card .go { color: var(--accent); font: 400 12px/1.5 var(--mono); }
     /* X's embed of the post takes the link's place once it has loaded (love.js). */
     .love-item.is-live > .love-card { display: none; }
-    .love-live .twitter-tweet { margin: 0 !important; }
-    .love-live.pending { height: 0; overflow: hidden; visibility: hidden; }
+    /* X draws the embed, like and reply buttons included, in a frame this page cannot style. So the
+       frame is cut off below the post's date (X's button bar is 85 to 91px tall), the card takes this
+       page's own border, and a link laid over the whole card opens the post: nothing in it can be
+       pressed. The strip under the date is the embed's own background colour. */
+    .love-live { position: relative; overflow: hidden; border: 1px solid var(--line-2); border-radius: 13px; transition: border-color 0.25s; }
+    .love-live:hover, .love-live:focus-within { border-color: var(--accent); }
+    .love-live .twitter-tweet { margin: -1px -1px -92px !important; width: calc(100% + 2px) !important; }
+    .love-live iframe { pointer-events: none; }
+    .love-live::after { content: ""; display: block; position: relative; height: 12px; background: #15202b; }
+    .love-item[data-drawn="light"] .love-live::after { background: #fff; }
+    .love-open { position: absolute; inset: 0; z-index: 1; border-radius: 12px; }
+    .love-open:focus-visible { outline-offset: -3px; }
+    .love-live.pending { height: 0; border: 0; overflow: hidden; visibility: hidden; }
     .sr-only { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
     @media (max-width: 1020px) { .love-track { --visible: 2; } }
     @media (max-width: 700px) {
@@ -657,12 +668,12 @@
           </div>
         </div>
         <div class="love-track" id="love-track" role="group" aria-label="Posts about spark-ds41f" tabindex="0">
-          <div class="love-item" data-post="2119779881022275794" data-media="hidden"><a class="love-card" href="https://x.com/tysn_dev/status/2119779881022275794" rel="noopener"><span class="love-initial" aria-hidden="true">t</span><span><strong>@tysn_dev</strong><span class="go">View on X <span aria-hidden="true">↗</span></span></span></a></div>
-          <div class="love-item" data-post="2120843238705713339" data-media="hidden"><a class="love-card" href="https://x.com/inspector_amb/status/2120843238705713339" rel="noopener"><span class="love-initial" aria-hidden="true">i</span><span><strong>@inspector_amb</strong><span class="go">View on X <span aria-hidden="true">↗</span></span></span></a></div>
-          <div class="love-item" data-post="2123767551008149977" data-media="hidden"><a class="love-card" href="https://x.com/Alexintosh/status/2123767551008149977" rel="noopener"><span class="love-initial" aria-hidden="true">A</span><span><strong>@Alexintosh</strong><span class="go">View on X <span aria-hidden="true">↗</span></span></span></a></div>
           <div class="love-item" data-post="2132758889288573247" data-media="hidden"><a class="love-card" href="https://x.com/ivanfioravanti/status/2132758889288573247" rel="noopener"><span class="love-initial" aria-hidden="true">i</span><span><strong>@ivanfioravanti</strong><span class="go">View on X <span aria-hidden="true">↗</span></span></span></a></div>
-          <div class="love-item" data-post="2119310211655803145" data-media="hidden"><a class="love-card" href="https://x.com/degen128/status/2119310211655803145" rel="noopener"><span class="love-initial" aria-hidden="true">d</span><span><strong>@degen128</strong><span class="go">View on X <span aria-hidden="true">↗</span></span></span></a></div>
+          <div class="love-item" data-post="2132584915002621971" data-media="hidden"><a class="love-card" href="https://x.com/m7jazin/status/2132584915002621971" rel="noopener"><span class="love-initial" aria-hidden="true">m</span><span><strong>@m7jazin</strong><span class="go">View on X <span aria-hidden="true">↗</span></span></span></a></div>
           <div class="love-item" data-post="2123978715268833534" data-media="hidden"><a class="love-card" href="https://x.com/wei_wang/status/2123978715268833534" rel="noopener"><span class="love-initial" aria-hidden="true">w</span><span><strong>@wei_wang</strong><span class="go">View on X <span aria-hidden="true">↗</span></span></span></a></div>
+          <div class="love-item" data-post="2123767551008149977" data-media="hidden"><a class="love-card" href="https://x.com/Alexintosh/status/2123767551008149977" rel="noopener"><span class="love-initial" aria-hidden="true">A</span><span><strong>@Alexintosh</strong><span class="go">View on X <span aria-hidden="true">↗</span></span></span></a></div>
+          <div class="love-item" data-post="2121254208775278864" data-media="hidden"><a class="love-card" href="https://x.com/degen128/status/2121254208775278864" rel="noopener"><span class="love-initial" aria-hidden="true">d</span><span><strong>@degen128</strong><span class="go">View on X <span aria-hidden="true">↗</span></span></span></a></div>
+          <div class="love-item" data-post="2120843238705713339" data-media="hidden"><a class="love-card" href="https://x.com/inspector_amb/status/2120843238705713339" rel="noopener"><span class="love-initial" aria-hidden="true">i</span><span><strong>@inspector_amb</strong><span class="go">View on X <span aria-hidden="true">↗</span></span></span></a></div>
         </div>
       </div>
     </section>

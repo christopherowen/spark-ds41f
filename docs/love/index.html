@@ -1,8 +1,9 @@
 <!DOCTYPE html>
 <html lang="en" data-theme="dark">
 <head>
-  <!-- The community page, switchle.ss/love/: posts about the project. scripts/render_docs.py writes one
-       link per post in site/love.json; love.js shows X's own embed of each post in its place. -->
+  <!-- The community page, switchle.ss/love/: posts about the project in one column, newest first.
+       scripts/render_docs.py writes one link per post in site/love.json; love.js shows X's own embed of
+       each in its place and re-reads the list (posts.json) while the page is open. -->
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Community love · switchless*</title>
@@ -52,6 +53,7 @@
       --accent-ink: #1a1408;
       --copper: #c98f58;
       --glow: rgba(227, 198, 144, 0.16);
+      --good: #9bcf9c;
       --serif: "Fraunces", "Iowan Old Style", "Palatino Linotype", Georgia, serif;
       --sans: "Geist", -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif;
       --mono: "Geist Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
@@ -72,6 +74,7 @@
       --accent-ink: #fdf9f0;
       --copper: #b06f33;
       --glow: rgba(176, 111, 51, 0.13);
+      --good: #2f7d43;
     }
     * { box-sizing: border-box; }
     [hidden] { display: none !important; }
@@ -144,8 +147,25 @@
     }
     h1 em { color: var(--accent); font-weight: 300; }
     .lede { font-size: 18.5px; line-height: 1.6; color: var(--ink-2); max-width: 34em; margin: 0; }
-    .love-mosaic { margin-top: 40px; columns: 3 290px; column-gap: 16px; }
-    .love-mosaic .love-item { break-inside: avoid; margin-bottom: 16px; }
+    /* One column, newest first; love.js adds posts that arrive while the page is open. */
+    .love-col { max-width: 550px; margin: 0 auto; }
+    .love-status {
+      display: flex; align-items: center; gap: 9px; margin-top: 24px;
+      font: 500 11px/1.5 var(--mono); letter-spacing: 0.12em; text-transform: uppercase; color: var(--ink-3);
+    }
+    .love-status i { width: 7px; height: 7px; flex: none; border-radius: 50%; background: var(--good); animation: love-beat 2.2s ease-in-out infinite; }
+    @keyframes love-beat { 50% { opacity: 0.35; } }
+    .love-feed { margin-top: 28px; display: flex; flex-direction: column; gap: 16px; }
+    .love-item.is-new { animation: love-arrive 0.9s ease-out; }
+    @keyframes love-arrive { from { opacity: 0; transform: translateY(-12px); } }
+    .love-new {
+      position: fixed; top: 78px; left: 50%; transform: translateX(-50%); z-index: 40;
+      font: 500 13px/1 var(--sans); padding: 10px 16px; border-radius: 999px; cursor: pointer;
+      background: var(--accent); color: var(--accent-ink); border: 1px solid var(--accent);
+      box-shadow: 0 6px 24px rgba(0, 0, 0, 0.28);
+    }
+    .love-end { margin: 40px 0 0; text-align: center; font: 400 12.5px/1.6 var(--mono); color: var(--ink-3); }
+    @media (prefers-reduced-motion: reduce) { .love-item.is-new, .love-status i { animation: none; } }
     .love-item { min-width: 0; }
     a.love-card {
       display: flex; align-items: center; gap: 11px; padding: 18px 20px;
@@ -164,8 +184,19 @@
     .love-card .go { color: var(--accent); font: 400 12px/1.5 var(--mono); }
     /* X's embed of the post takes the link's place once it has loaded (love.js). */
     .love-item.is-live > .love-card { display: none; }
-    .love-live .twitter-tweet { margin: 0 !important; }
-    .love-live.pending { height: 0; overflow: hidden; visibility: hidden; }
+    /* X draws the embed, like and reply buttons included, in a frame this page cannot style. So the
+       frame is cut off below the post's date (X's button bar is 85 to 91px tall), the card takes this
+       page's own border, and a link laid over the whole card opens the post: nothing in it can be
+       pressed. The strip under the date is the embed's own background colour. */
+    .love-live { position: relative; overflow: hidden; border: 1px solid var(--line-2); border-radius: 13px; transition: border-color 0.25s; }
+    .love-live:hover, .love-live:focus-within { border-color: var(--accent); }
+    .love-live .twitter-tweet { margin: -1px -1px -92px !important; width: calc(100% + 2px) !important; }
+    .love-live iframe { pointer-events: none; }
+    .love-live::after { content: ""; display: block; position: relative; height: 12px; background: #15202b; }
+    .love-item[data-drawn="light"] .love-live::after { background: #fff; }
+    .love-open { position: absolute; inset: 0; z-index: 1; border-radius: 12px; }
+    .love-open:focus-visible { outline-offset: -3px; }
+    .love-live.pending { height: 0; border: 0; overflow: hidden; visibility: hidden; }
 
     /* ---------- footer ---------- */
     footer { border-top: 1px solid var(--line); padding: 54px 0 60px; }
@@ -214,20 +245,25 @@
 
   <main class="love-page">
     <div class="wrap">
-      <div class="eyebrow"><span class="dot"></span>spark-ds41f · in the wild</div>
-      <h1>Community <em>love.</em></h1>
-      <p class="lede">Posts from people running DeepSeek V4.1 Flash on their own Sparks with spark-ds41f and sharing their results on X.</p>
-      <div class="love-mosaic">
-        <div class="love-item" data-post="2119779881022275794"><a class="love-card" href="https://x.com/tysn_dev/status/2119779881022275794" rel="noopener"><span class="love-initial" aria-hidden="true">t</span><span><strong>@tysn_dev</strong><span class="go">View on X <span aria-hidden="true">↗</span></span></span></a></div>
-        <div class="love-item" data-post="2120843238705713339"><a class="love-card" href="https://x.com/inspector_amb/status/2120843238705713339" rel="noopener"><span class="love-initial" aria-hidden="true">i</span><span><strong>@inspector_amb</strong><span class="go">View on X <span aria-hidden="true">↗</span></span></span></a></div>
-        <div class="love-item" data-post="2123767551008149977"><a class="love-card" href="https://x.com/Alexintosh/status/2123767551008149977" rel="noopener"><span class="love-initial" aria-hidden="true">A</span><span><strong>@Alexintosh</strong><span class="go">View on X <span aria-hidden="true">↗</span></span></span></a></div>
-        <div class="love-item" data-post="2132758889288573247"><a class="love-card" href="https://x.com/ivanfioravanti/status/2132758889288573247" rel="noopener"><span class="love-initial" aria-hidden="true">i</span><span><strong>@ivanfioravanti</strong><span class="go">View on X <span aria-hidden="true">↗</span></span></span></a></div>
-        <div class="love-item" data-post="2119310211655803145"><a class="love-card" href="https://x.com/degen128/status/2119310211655803145" rel="noopener"><span class="love-initial" aria-hidden="true">d</span><span><strong>@degen128</strong><span class="go">View on X <span aria-hidden="true">↗</span></span></span></a></div>
-        <div class="love-item" data-post="2123978715268833534"><a class="love-card" href="https://x.com/wei_wang/status/2123978715268833534" rel="noopener"><span class="love-initial" aria-hidden="true">w</span><span><strong>@wei_wang</strong><span class="go">View on X <span aria-hidden="true">↗</span></span></span></a></div>
-        <div class="love-item" data-post="2119265823353450616"><a class="love-card" href="https://x.com/softpoo/status/2119265823353450616" rel="noopener"><span class="love-initial" aria-hidden="true">s</span><span><strong>@softpoo</strong><span class="go">View on X <span aria-hidden="true">↗</span></span></span></a></div>
-        <div class="love-item" data-post="2132584915002621971"><a class="love-card" href="https://x.com/m7jazin/status/2132584915002621971" rel="noopener"><span class="love-initial" aria-hidden="true">m</span><span><strong>@m7jazin</strong><span class="go">View on X <span aria-hidden="true">↗</span></span></span></a></div>
-        <div class="love-item" data-post="2116180828283875516"><a class="love-card" href="https://x.com/zengjiajun_eth/status/2116180828283875516" rel="noopener"><span class="love-initial" aria-hidden="true">z</span><span><strong>@zengjiajun_eth</strong><span class="go">View on X <span aria-hidden="true">↗</span></span></span></a></div>
-        <div class="love-item" data-post="2121254208775278864"><a class="love-card" href="https://x.com/degen128/status/2121254208775278864" rel="noopener"><span class="love-initial" aria-hidden="true">d</span><span><strong>@degen128</strong><span class="go">View on X <span aria-hidden="true">↗</span></span></span></a></div>
+      <div class="love-col">
+        <div class="eyebrow"><span class="dot"></span>spark-ds41f · in the wild</div>
+        <h1>Community <em>love.</em></h1>
+        <p class="lede">Posts from people running DeepSeek V4.1 Flash on their own Sparks with spark-ds41f and sharing their results on X.</p>
+        <div class="love-status"><i></i>Newest first · new posts appear as they are added</div>
+        <button class="love-new" data-love-new type="button" hidden></button>
+        <div class="love-feed" data-love-feed="posts.json" aria-label="Posts about spark-ds41f, newest first">
+          <div class="love-item" data-post="2132758889288573247"><a class="love-card" href="https://x.com/ivanfioravanti/status/2132758889288573247" rel="noopener"><span class="love-initial" aria-hidden="true">i</span><span><strong>@ivanfioravanti</strong><span class="go">View on X <span aria-hidden="true">↗</span></span></span></a></div>
+          <div class="love-item" data-post="2132584915002621971"><a class="love-card" href="https://x.com/m7jazin/status/2132584915002621971" rel="noopener"><span class="love-initial" aria-hidden="true">m</span><span><strong>@m7jazin</strong><span class="go">View on X <span aria-hidden="true">↗</span></span></span></a></div>
+          <div class="love-item" data-post="2123978715268833534"><a class="love-card" href="https://x.com/wei_wang/status/2123978715268833534" rel="noopener"><span class="love-initial" aria-hidden="true">w</span><span><strong>@wei_wang</strong><span class="go">View on X <span aria-hidden="true">↗</span></span></span></a></div>
+          <div class="love-item" data-post="2123767551008149977"><a class="love-card" href="https://x.com/Alexintosh/status/2123767551008149977" rel="noopener"><span class="love-initial" aria-hidden="true">A</span><span><strong>@Alexintosh</strong><span class="go">View on X <span aria-hidden="true">↗</span></span></span></a></div>
+          <div class="love-item" data-post="2121254208775278864"><a class="love-card" href="https://x.com/degen128/status/2121254208775278864" rel="noopener"><span class="love-initial" aria-hidden="true">d</span><span><strong>@degen128</strong><span class="go">View on X <span aria-hidden="true">↗</span></span></span></a></div>
+          <div class="love-item" data-post="2120843238705713339"><a class="love-card" href="https://x.com/inspector_amb/status/2120843238705713339" rel="noopener"><span class="love-initial" aria-hidden="true">i</span><span><strong>@inspector_amb</strong><span class="go">View on X <span aria-hidden="true">↗</span></span></span></a></div>
+          <div class="love-item" data-post="2119779881022275794"><a class="love-card" href="https://x.com/tysn_dev/status/2119779881022275794" rel="noopener"><span class="love-initial" aria-hidden="true">t</span><span><strong>@tysn_dev</strong><span class="go">View on X <span aria-hidden="true">↗</span></span></span></a></div>
+          <div class="love-item" data-post="2119310211655803145"><a class="love-card" href="https://x.com/degen128/status/2119310211655803145" rel="noopener"><span class="love-initial" aria-hidden="true">d</span><span><strong>@degen128</strong><span class="go">View on X <span aria-hidden="true">↗</span></span></span></a></div>
+          <div class="love-item" data-post="2119265823353450616"><a class="love-card" href="https://x.com/softpoo/status/2119265823353450616" rel="noopener"><span class="love-initial" aria-hidden="true">s</span><span><strong>@softpoo</strong><span class="go">View on X <span aria-hidden="true">↗</span></span></span></a></div>
+          <div class="love-item" data-post="2116180828283875516"><a class="love-card" href="https://x.com/zengjiajun_eth/status/2116180828283875516" rel="noopener"><span class="love-initial" aria-hidden="true">z</span><span><strong>@zengjiajun_eth</strong><span class="go">View on X <span aria-hidden="true">↗</span></span></span></a></div>
+        </div>
+        <p class="love-end">That is every post so far. New ones appear at the top.</p>
       </div>
     </div>
   </main>
@@ -258,7 +294,7 @@
         </div>
       </div>
       <div class="colophon">
-        <span>Every post is shown as X serves it; nothing here is copied or edited.</span>
+        <span>Each post is X's own embed, without its reply and like buttons. A click opens it on X.</span>
         <span>Rendered from site/love.json by scripts/render_docs.py and verified in CI.</span>
       </div>
     </div>

@@ -480,8 +480,19 @@
     .love-card .go { color: var(--accent); font: 400 12px/1.5 var(--mono); }
     /* X's embed of the post takes the link's place once it has loaded (love.js). */
     .love-item.is-live > .love-card { display: none; }
-    .love-live .twitter-tweet { margin: 0 !important; }
-    .love-live.pending { height: 0; overflow: hidden; visibility: hidden; }
+    /* X draws the embed, like and reply buttons included, in a frame this page cannot style. So the
+       frame is cut off below the post's date (X's button bar is 85 to 91px tall), the card takes this
+       page's own border, and a link laid over the whole card opens the post: nothing in it can be
+       pressed. The strip under the date is the embed's own background colour. */
+    .love-live { position: relative; overflow: hidden; border: 1px solid var(--line-2); border-radius: 13px; transition: border-color 0.25s; }
+    .love-live:hover, .love-live:focus-within { border-color: var(--accent); }
+    .love-live .twitter-tweet { margin: -1px -1px -92px !important; width: calc(100% + 2px) !important; }
+    .love-live iframe { pointer-events: none; }
+    .love-live::after { content: ""; display: block; position: relative; height: 12px; background: #15202b; }
+    .love-item[data-drawn="light"] .love-live::after { background: #fff; }
+    .love-open { position: absolute; inset: 0; z-index: 1; border-radius: 12px; }
+    .love-open:focus-visible { outline-offset: -3px; }
+    .love-live.pending { height: 0; border: 0; overflow: hidden; visibility: hidden; }
     .sr-only { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
     @media (max-width: 1020px) { .love-track { --visible: 2; } }
     @media (max-width: 700px) {
