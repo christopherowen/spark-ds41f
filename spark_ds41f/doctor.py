@@ -2241,7 +2241,24 @@ def download_pinned_artifacts(cluster: dict, nodes: dict) -> list[str]:
             glp_path = host_path(cluster, glp_source) if glp_source else None
 
             def glp_absent() -> bool:
-                return bool(glp_path) and run_ssh(nodes, node, "test", "-e", glp_path).returncode == 1
+                if not glp_path:
+                    return False
+                probe = run_ssh(
+                    nodes,
+                    node,
+                    "python3",
+                    "-c",
+                    (
+                        "import errno, os, sys\n"
+                        "try:\n"
+                        "    os.stat(sys.argv[1])\n"
+                        "    sys.exit(0)\n"
+                        "except OSError as exc:\n"
+                        "    sys.exit(2 if exc.errno in (errno.ENOENT, errno.ENOTDIR) else 3)\n"
+                    ),
+                    glp_path,
+                )
+                return probe.returncode == 2
 
             g_probs = node_glp_problems(cluster, nodes, node)
             is_glp_missing = bool(g_probs) and all("GLP steering file is missing" in p for p in g_probs)
