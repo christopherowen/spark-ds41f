@@ -10,7 +10,7 @@
   <meta property="og:type" content="website">
   <meta property="og:url" content="https://switchle.ss/">
   <meta property="og:site_name" content="switchless">
-  <meta property="og:image" content="https://switchle.ss/og.png?v=54a5cb3c96">
+  <meta property="og:image" content="https://switchle.ss/og.png?v=af6f768266">
   <meta property="og:image:type" content="image/png">
   <meta property="og:image:width" content="2400">
   <meta property="og:image:height" content="1260">
@@ -18,7 +18,7 @@
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="switchless* · DeepSeek V4.1 Flash on DGX Spark">
   <meta name="twitter:description" content="Native weights, a million tokens of context, correctness first, then speed. No switch required.*">
-  <meta name="twitter:image" content="https://switchle.ss/og.png?v=54a5cb3c96">
+  <meta name="twitter:image" content="https://switchle.ss/og.png?v=af6f768266">
   <meta name="theme-color" content="#0f0d0b">
   <link rel="icon" type="image/png" href="logo.png">
   <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -319,7 +319,9 @@
 
     /* ---------- numbers ---------- */
     .toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 18px; margin-bottom: 20px; }
-    .toolbar label { font: 400 12px var(--mono); color: var(--ink-3); letter-spacing: 0.08em; text-transform: uppercase; display: inline-flex; align-items: center; gap: 8px; }
+    .toolbar label { font: 400 12px var(--mono); color: var(--ink-3); letter-spacing: 0.08em; text-transform: uppercase; display: inline-flex; align-items: center; gap: 8px; max-width: 100%; }
+    /* A menu is as wide as its longest entry; on a phone it gives way and cuts the chosen entry short instead. */
+    .toolbar select { min-width: 0; max-width: 100%; text-overflow: ellipsis; }
     select {
       font: 500 13px var(--mono); color: var(--ink); background: var(--panel); border: 1px solid var(--line-2);
       border-radius: 999px; padding: 8px 30px 8px 13px; appearance: none; -webkit-appearance: none; cursor: pointer;

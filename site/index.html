@@ -319,7 +319,9 @@
 
     /* ---------- numbers ---------- */
     .toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 18px; margin-bottom: 20px; }
-    .toolbar label { font: 400 12px var(--mono); color: var(--ink-3); letter-spacing: 0.08em; text-transform: uppercase; display: inline-flex; align-items: center; gap: 8px; }
+    .toolbar label { font: 400 12px var(--mono); color: var(--ink-3); letter-spacing: 0.08em; text-transform: uppercase; display: inline-flex; align-items: center; gap: 8px; max-width: 100%; }
+    /* A menu is as wide as its longest entry; on a phone it gives way and cuts the chosen entry short instead. */
+    .toolbar select { min-width: 0; max-width: 100%; text-overflow: ellipsis; }
     select {
       font: 500 13px var(--mono); color: var(--ink); background: var(--panel); border: 1px solid var(--line-2);
       border-radius: 999px; padding: 8px 30px 8px 13px; appearance: none; -webkit-appearance: none; cursor: pointer;
