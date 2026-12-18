@@ -2036,3 +2036,49 @@ def test_dynamic_draft_depth_provider_caps_base_steps_and_widens_streaks():
     total_copy = mgr.get_num_tokens({"r0": 17}, {"r0": list(range(16))})
     assert total_copy > 8
     assert mgr._batch_budget[2] > 7
+
+
+def test_dynamic_draft_depth_provider_fillin_binding_and_c1_dinkelbach():
+    """DSparkSpeculator with sample_from_anchor=False binds get_slot_draft_depths to
+    AdaptiveVerificationManager so c1 base steps budget 6 rows (1+5) and slice
+    _c1_dinkelbach_tau to the 5 eligible drafts even before stale tail columns zero."""
+    from spark_ds41.spec_decode.dspark import DSparkSpeculator
+
+    spec = object.__new__(DSparkSpeculator)
+    spec.num_speculative_steps = 7
+    spec.num_query_per_req = 8
+    spec.max_num_reqs = 4
+    spec.sample_from_anchor = False
+    spec.draft_logits = None
+    spec.acceptance_estimator = SimpleNamespace()
+    spec.use_confidence_head = True
+    spec._init_dynamic_draft_depth_state(torch.device("cpu"))
+    assert spec._supports_dynamic_draft_depth() is True
+
+    confs = np.full((2, 7), 0.90, dtype=np.float32)
+    mgr = make_manager(confs, row_cost=0.035)
+    mgr.num_draft_steps = 7
+    mgr.req_states.req_id_to_index = {"r0": 0, "r1": 1}
+    mgr.calibrated_confidence = True
+    mgr.dead_rows_tau = 0.20
+    mgr._draft_depth_provider = spec.get_slot_draft_depths
+
+    # Reference 5-step manager with identical leading 5 confidences.
+    mgr5 = make_manager(confs[:, :5].copy(), row_cost=0.035)
+    mgr5.num_draft_steps = 5
+    mgr5.req_states.req_id_to_index = {"r0": 0, "r1": 1}
+    mgr5.calibrated_confidence = True
+    mgr5.dead_rows_tau = 0.20
+
+    # Base 5-draft step: must budget 6 rows (not 8) and match 5-step Dinkelbach EMA exactly.
+    assert mgr.get_num_tokens({"r0": 8}, {"r0": list(range(7))}) == 6
+    assert mgr5.get_num_tokens({"r0": 6}, {"r0": list(range(5))}) == 6
+    assert mgr._batch_budget[2] == 5
+    assert mgr._c1_dinkelbach_rate == pytest.approx(mgr5._c1_dinkelbach_rate)
+
+    # Wide 7-draft step: _record_proposed_draft_depth widens slot 0 to 7 -> 8 target rows.
+    spec._record_proposed_draft_depth(
+        SimpleNamespace(num_reqs=1, idx_mapping_np=np.array([0], dtype=np.intp)), 7
+    )
+    assert mgr.get_num_tokens({"r0": 8}, {"r0": list(range(7))}) == 8
+    assert mgr._batch_budget[2] == 7

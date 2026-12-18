@@ -205,9 +205,3 @@ def expert_offload_calls(
             if 1 <= k <= 8:
                 calls.append(prepare.call(router_lookahead_topk_kernel, dt, int(k)))
     return calls
-
-
-def declare_expert_offload_kernels(top_ks: tuple[int, ...] = (6, 8)) -> None:
-    if JitWarmupRegistry.active() is None:
-        return
-    prepare.declare(lambda: expert_offload_calls(top_ks))

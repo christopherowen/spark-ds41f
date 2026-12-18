@@ -1025,7 +1025,9 @@ class AdaptiveVerificationManager:
             else:
                 self._step_dead_rows_rc = None
                 self._step_dead_rows_tau = (
-                    self._c1_dinkelbach_tau(stale_confidences[0], tau)
+                    self._c1_dinkelbach_tau(
+                        stale_confidences[0, : int(eligible_drafts[0])], tau
+                    )
                     if self.row_cost > 0.0 and stale_confidences.shape[0] > 0
                     else tau
                 )

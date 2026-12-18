@@ -5945,16 +5945,23 @@ def _unique(calls: list) -> list:
     return unique
 
 
-def quarantine_calls(num_event_fields: int = 6) -> list:
+def quarantine_calls(
+    num_event_fields: int = 6,
+    hidden_dtypes: Sequence[torch.dtype] = (
+        torch.bfloat16,
+        torch.float16,
+        torch.float32,
+    ),
+) -> list:
     return [
         _call(
             quarantine_corrupt_requests_kernel,
-            dtype_name,
+            _DTYPES[dtype],
             has_cols,
             init_ev,
             num_event_fields,
         )
-        for dtype_name in ("bfloat16", "float16", "float32")
+        for dtype in dict.fromkeys(hidden_dtypes)
         for has_cols in (False, True)
         for init_ev in (False, True)
     ]
@@ -5969,6 +5976,7 @@ def sink_calls(
     num_event_fields: int,
     logits_mode: bool = False,
     logits_strides: Sequence[tuple[torch.dtype, int]] | None = None,
+    hidden_dtypes: Sequence[torch.dtype] | None = None,
 ) -> list:
     """``SinkSampler``'s calls: the flags, with and without dead rows; the policy
     for each sampled width, with and without logprobs; with rejection on, the
@@ -5980,9 +5988,14 @@ def sink_calls(
     if logits_strides is not None:
         for dtype, stride in logits_strides:
             strides_by_dtype.setdefault(dtype, []).append(stride)
+    quarantine_dtypes = (
+        tuple(dict.fromkeys(hidden_dtypes))
+        if hidden_dtypes is not None
+        else (torch.bfloat16, torch.float16, torch.float32)
+    )
     calls = [
         _call(sink_flags_kernel, dead_rows) for dead_rows in (False, True)
-    ] + quarantine_calls(num_event_fields)
+    ] + quarantine_calls(num_event_fields, quarantine_dtypes)
     if rejection:
         # The cut and its restore, on raw and processed logits and on a rank's
         # vocabulary shard (FP32), with the runner's int32 input ids as drafts; a
@@ -6040,7 +6053,11 @@ def sink_calls(
         for logprobs in (False, True)
         for width in sampled_widths
     ]
-    hidden_dtypes = tuple(dict.fromkeys((*logits_dtypes, torch.bfloat16)))
+    policy_hidden_dtypes = (
+        tuple(dict.fromkeys(hidden_dtypes))
+        if hidden_dtypes is not None
+        else tuple(dict.fromkeys((*logits_dtypes, torch.bfloat16)))
+    )
     calls += [
         _call(
             sink_policy_with_quarantine_kernel,
@@ -6057,7 +6074,7 @@ def sink_calls(
         )
         for logprobs in (False, True)
         for width in sampled_widths
-        for hidden_dtype in hidden_dtypes
+        for hidden_dtype in policy_hidden_dtypes
         for has_cols in (False, True)
     ]
     if rejection:
@@ -6223,19 +6240,6 @@ def greedy_calls(
             for width, ranks, _ in rejection
             for dtype in (torch.int32, torch.int64)
             for dead_rows in (False, True)
-        ]
-    if rejection:
-        calls += [
-            _call(
-                quarantine_corrupt_requests_kernel,
-                dtype_name,
-                has_cols,
-                init_ev,
-                6,
-            )
-            for dtype_name in ("bfloat16", "float16", "float32")
-            for has_cols in (False, True)
-            for init_ev in (False, True)
         ]
     return _unique(calls)
 

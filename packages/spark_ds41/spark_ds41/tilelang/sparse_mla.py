@@ -246,9 +246,11 @@ def sparse_mla_fwd_v41(
     idx_rows = swa_rows * SWA_RECORD_BYTES // IDX_RECORD_BYTES
     use_fast_extend = (
         schedule == "extend"
-        and block_H == 32
+        and (
+            (block_H == 32 and threads == 256)
+            or (block_H == 16 and threads == 128)
+        )
         and BI == 32
-        and threads == 256
         and idx_blocks > 0
         and swa_blocks == G
         and chunks % G == 0

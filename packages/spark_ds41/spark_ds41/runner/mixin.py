@@ -1520,12 +1520,15 @@ class SparkModelRunnerMixin:
                     vocab_size=vocab_size,
                     logits_mode=self.sampler.logprobs_mode
                     in ("raw_logits", "processed_logits"),
+                    hidden_dtypes=(self.dtype,),
                 )
-            elif self._use_spark_tilelang:
+            elif getattr(self, "_use_spark_tilelang", False):
                 from spark_ds41.sampling import tilelang_sampling
 
                 tilelang_sampling.declare(
-                    lambda: tilelang_sampling.quarantine_calls(NUM_SINK_EVENT_FIELDS)
+                    lambda: tilelang_sampling.quarantine_calls(
+                        NUM_SINK_EVENT_FIELDS, (self.dtype,)
+                    )
                 )
         if self.rejection_sampler is not None and self._greedy_verification_available():
             assert head is not None and processor is not None

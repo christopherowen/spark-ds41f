@@ -50,7 +50,6 @@ _PACK_SAFE_DIRECT_ROW = 3 * _PACK_BLOCK_ROWS
 # 65-128 verification rows read the packed weight shard once in a 128-row tile.
 ROW_TILES = (16, 32, 64, 128)
 NVFP4_GROUP = 16  # columns per FP8 E4M3 scale byte in NVFP4
-NVFP4_PACKED = NVFP4_GROUP // 2  # packed E2M1 bytes per NVFP4 group
 SHARED_MEMORY = 101_376  # dynamic shared memory per block on SM120 / SM121
 # dspark.greedy._BLOCK: greedy_markov_shard_pair keeps one partial per part of
 # this many shard columns, so the runner-up of its top-2 pairs is the best
@@ -4537,18 +4536,6 @@ def _bf16_head_kernels(layer: nn.Module, out_dtype: torch.dtype) -> dict:
     return kernels
 
 
-def _markov_greedy_finishes(finishes: dict, num_tiles: int) -> None:
-    """The pair finish of ``num_tiles`` partials (the call the other greedy heads
-    declare) and its top-2 variant, keyed ``(num_tiles, top2)``."""
-    finishes.setdefault(
-        (num_tiles, False), prepare.call(finish_vocab_greedy_pairs, num_tiles)
-    )
-    finishes.setdefault(
-        (num_tiles, True),
-        prepare.call(finish_vocab_greedy_pairs, num_tiles, top2=True),
-    )
-
-
 def _packed_head_markov_greedy_kernels(
     layer: nn.Module, out_dtype: torch.dtype
 ) -> dict:
@@ -6499,7 +6486,7 @@ __device__ __forceinline__ float vllm_drafter_warp_dot_12b(
   return acc;
 }
 
-template <int K_LM, int K_MW, int TOPK, int BASE_LM_M1, int BASE_MW_M1>
+template <int K_LM, int K_MW, int TOPK, int BASE_LM_M1, int BASE_MW_M1, bool ROUND_BF16>
 __device__ __forceinline__ void vllm_drafter_dual_exact_rescore(
     const void* __restrict__ X_step_raw,
     long long x_stride,
@@ -6611,9 +6598,13 @@ __device__ __forceinline__ void vllm_drafter_dual_exact_rescore(
     float lm_acc = vllm_drafter_warp_dot_12b<K_LM, BASE_LM_M1>(s_x, W_lm, exc_lm, off_lm, col, lane);
     float mw_acc = vllm_drafter_warp_dot_12b<K_MW, BASE_MW_M1>(s_m, W_mw, exc_mw, off_mw, col, lane);
     if (lane == 0) {
-      float base_bf16 = __bfloat162float(__float2bfloat16(lm_acc));
-      float bias_bf16 = __bfloat162float(__float2bfloat16(mw_acc));
-      s_exact_score[warp] = __bfloat162float(__float2bfloat16(base_bf16 + bias_bf16));
+      if constexpr (ROUND_BF16) {
+        float base_bf16 = __bfloat162float(__float2bfloat16(lm_acc));
+        float bias_bf16 = __bfloat162float(__float2bfloat16(mw_acc));
+        s_exact_score[warp] = __bfloat162float(__float2bfloat16(base_bf16 + bias_bf16));
+      } else {
+        s_exact_score[warp] = lm_acc + mw_acc;
+      }
     }
   } else if (lane == 0) {
     s_exact_score[warp] = -INFINITY;
@@ -7120,6 +7111,7 @@ def drafter_dual_exact_rescore_finish_kernel(
     base_lm: int,
     base_mw: int,
     topk: int = 16,
+    round_bf16: bool = True,
 ):
     """Select top-16 candidate columns per request and rescore both ``lm_head``
     and ``markov_w2`` against their exact 12-bit packed BF16 weights (0 spills)."""
@@ -7162,7 +7154,7 @@ def drafter_dual_exact_rescore_finish_kernel(
             tx = T.get_thread_binding()
             T.call_extern(
                 "handle",
-                f"vllm_drafter_dual_exact_rescore<{K_lm}, {K_mw}, {topk}, {base_lm - 1}, {base_mw - 1}>",
+                f"vllm_drafter_dual_exact_rescore<{K_lm}, {K_mw}, {topk}, {base_lm - 1}, {base_mw - 1}, {'true' if round_bf16 else 'false'}>",
                 T.address_of(X_step[0, 0]), x_stride,
                 T.address_of(M_emb[0, 0]),
                 T.address_of(W_lm[0, 0]), T.address_of(exc_lm[0]), T.address_of(off_lm[0]),
@@ -7201,13 +7193,15 @@ def prepare_drafter_accelerated_heads(
     """
     if hasattr(markov_w2, "tilelang_drafter_mxfp4_lm"):
         return True
+    lm_dtype = getattr(lm_head, "tilelang_vocab_dtype", torch.bfloat16)
+    mw_dtype = getattr(markov_w2, "tilelang_vocab_dtype", torch.bfloat16)
     if not (
         hasattr(lm_head, "packed_bf16_exponent_base")
         and hasattr(markov_w2, "packed_bf16_exponent_base")
         and lm_head.weight.is_cuda
         and markov_w2.weight.is_cuda
-        and getattr(lm_head, "tilelang_vocab_dtype", torch.bfloat16) == torch.bfloat16
-        and getattr(markov_w2, "tilelang_vocab_dtype", torch.bfloat16) == torch.bfloat16
+        and lm_dtype == mw_dtype
+        and lm_dtype in (torch.bfloat16, torch.float32)
     ):
         return False
     n = int(lm_head.weight.shape[0])
@@ -7240,7 +7234,15 @@ def prepare_drafter_accelerated_heads(
         32: prepare.call(drafter_mxfp8_markov_partials_kernel, n_pad, k_mw, block_M=32, block_N=64, block_K=128, threads=128),
     }
     rescore_call = prepare.call(
-        drafter_dual_exact_rescore_finish_kernel, n, k_lm, k_mw, num_tiles, base_lm, base_mw, topk=16
+        drafter_dual_exact_rescore_finish_kernel,
+        n,
+        k_lm,
+        k_mw,
+        num_tiles,
+        base_lm,
+        base_mw,
+        topk=16,
+        round_bf16=(lm_dtype == torch.bfloat16),
     )
 
     def bind() -> None:

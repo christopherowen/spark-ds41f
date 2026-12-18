@@ -275,7 +275,6 @@ class DSparkSpeculator(DFlashSpeculator):
         """Whether dynamic 5 <-> N draft-depth switching is active."""
         return (
             self.num_speculative_steps > _DYNAMIC_BASE_DRAFT_STEPS
-            and getattr(self, "sample_from_anchor", False)
             and self.draft_logits is None
             and not _needs_logits_for_acceptance(self)
         )
@@ -286,7 +285,7 @@ class DSparkSpeculator(DFlashSpeculator):
             return {self.num_query_per_req: max_seqs}
         base_q = (
             self._base_draft_steps
-            if self.sample_from_anchor
+            if getattr(self, "sample_from_anchor", False)
             else 1 + self._base_draft_steps
         )
         return {
@@ -881,23 +880,21 @@ class DSparkSpeculator(DFlashSpeculator):
                 "head without a logit scale or soft cap declares"
             )
         prep_accel = getattr(self.model, "prepare_drafter_accelerated_heads", None)
-        if callable(prep_accel):
-            prep_accel()
+        accel_ready = bool(callable(prep_accel) and prep_accel())
         n_spec = self.num_speculative_steps
         use_top2 = self._enable_top2_branch
         tp_size = get_tensor_model_parallel_world_size()
         has_local_layout = hasattr(self.model, "draft_logits_local_layout")
-        if tp_size > 1 and has_local_layout:
+        if not accel_ready and tp_size > 1 and has_local_layout:
             vocab_start, shard_vocab = self.model.draft_vocab_shard
             dtype, head_width, markov_width = self.model.draft_logits_local_layout
-        step_counts = (
-            dict.fromkeys((self._base_draft_steps, n_spec))
-            if self._supports_dynamic_draft_depth()
-            else (n_spec,)
-        )
-        for step_count in step_counts:
-            for i in range(step_count):
-                if tp_size > 1 and has_local_layout:
+            step_counts = (
+                dict.fromkeys((self._base_draft_steps, n_spec))
+                if self._supports_dynamic_draft_depth()
+                else (n_spec,)
+            )
+            for step_count in step_counts:
+                for i in range(step_count):
                     register_greedy_markov_shard_pair_warmup(
                         base_dtype=dtype,
                         base_stride=step_count * head_width,
@@ -1035,7 +1032,9 @@ class DSparkSpeculator(DFlashSpeculator):
         anchor_map = getattr(self, "_anchor_idx_by_q", None)
         if is_compact and anchor_map is not None:
             active_query_per_req = (
-                active_steps if self.sample_from_anchor else 1 + active_steps
+                active_steps
+                if getattr(self, "sample_from_anchor", False)
+                else 1 + active_steps
             )
             anchor_idx = anchor_map.get(active_query_per_req, self._anchor_idx)[
                 :num_reqs
@@ -1278,7 +1277,9 @@ class DSparkSpeculator(DFlashSpeculator):
         anchor_map = getattr(self, "_anchor_idx_by_q", None)
         if is_compact and anchor_map is not None:
             active_query_per_req = (
-                active_steps if self.sample_from_anchor else 1 + active_steps
+                active_steps
+                if getattr(self, "sample_from_anchor", False)
+                else 1 + active_steps
             )
             anchor_idx = anchor_map.get(active_query_per_req, self._anchor_idx)[
                 :num_reqs

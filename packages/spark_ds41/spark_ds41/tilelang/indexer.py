@@ -63,7 +63,7 @@ _KEY_NEG_INF = 0x007F
 # blocks), pruning 93-97% of the global Scores reads with zero approximation.
 _BLOCKMAX_BLOCK = 32
 _BLOCKMAX_CHUNK_SHIFT = 5
-_BLOCKMAX_MAX_CTAS = 64
+_BLOCKMAX_MAX_CTAS = 48
 _BLOCKMAX_SMALL_MAX_ROWS = 256
 _BLOCKMAX_SMALL_ROW_GROUP = 4
 _BLOCKMAX_PREFILL_ROW_GROUP = 6
@@ -4850,6 +4850,15 @@ class IndexerV41Plan:
         )
 
     @classmethod
+    def _use_fast_prefill_score(cls, width, page_size, candidates) -> bool:
+        return (
+            not candidates
+            and width <= _LONG_SEGMENT_ENTRIES
+            and width % _BLOCKMAX_BLOCK == 0
+            and page_size % 64 == 0
+        )
+
+    @classmethod
     def _use_blockmax(
         cls, width, page_size, topk, candidates, candidate_blocks
     ) -> bool:
@@ -4895,6 +4904,18 @@ class IndexerV41Plan:
         self.select_blocks = (
             IndexerTopK(width, CANDIDATE_BLOCKS, CANDIDATE_BLOCK)
             if candidate_blocks
+            else None
+        )
+        self._fast_prefill_score = (
+            _make(
+                _blockmax_score_call(
+                    width,
+                    page_size,
+                    False,
+                    row_group=_BLOCKMAX_SMALL_ROW_GROUP,
+                )
+            )
+            if self._use_fast_prefill_score(width, page_size, candidates)
             else None
         )
         self._blockmax = self._use_blockmax(
@@ -4960,6 +4981,15 @@ class IndexerV41Plan:
         ]
         if candidate_blocks:
             calls.extend(IndexerTopK.calls(width, CANDIDATE_BLOCKS, CANDIDATE_BLOCK))
+        if IndexerV41Plan._use_fast_prefill_score(width, page_size, candidates):
+            calls.append(
+                _blockmax_score_call(
+                    width,
+                    page_size,
+                    False,
+                    row_group=_BLOCKMAX_SMALL_ROW_GROUP,
+                )
+            )
         if IndexerV41Plan._use_blockmax(
             width, page_size, topk, candidates, candidate_blocks
         ):
@@ -5014,6 +5044,8 @@ class IndexerV41Plan:
         if self.select_blocks is not None:
             specs.append(((rows, CANDIDATE_BLOCKS), torch.bfloat16))
             specs.extend(self.select_blocks.scratch_specs(rows))
+        if self._fast_prefill_score is not None and rows > _DECODE_SCORE_MAX_ROWS:
+            specs.append(((rows, self.width // _BLOCKMAX_BLOCK), torch.bfloat16))
         return tuple(specs)
 
     def run(
@@ -5099,6 +5131,10 @@ class IndexerV41Plan:
                 return out, scores
             self._bm_gather(scores, super_blocks, lengths, active, out, values)
             return out, scores
+        fast_block_max = None
+        if self._fast_prefill_score is not None and rows > _DECODE_SCORE_MAX_ROWS:
+            fast_block_max = buffers[-1]
+            buffers = buffers[:-1]
         select_scratch = len(self.select.scratch_specs(rows))
         select_buffers = buffers[2 : 2 + select_scratch]
         if self.candidates:
@@ -5118,6 +5154,8 @@ class IndexerV41Plan:
             return out, scores
         if self.score_decode is not None and rows <= _DECODE_SCORE_MAX_ROWS:
             self.score_decode(*args, scores)
+        elif fast_block_max is not None:
+            self._fast_prefill_score(*args, scores, fast_block_max)
         else:
             self.score(*args, scores)
         if self.select_blocks is not None:

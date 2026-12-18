@@ -785,6 +785,9 @@ def _mxfp8_grouped_cast(
     group_outer: bool = False,
     tile_contiguous: bool = False,
     pdl_chain: bool = False,
+    prod_regs: int = 0,
+    cons_regs: int = 0,
+    fast_epilogue: bool = False,
 ):
     """Grouped MXFP8 x MXFP8 GEMM with fused BF16-rounded MXFP8 activation cast.
 
@@ -811,6 +814,14 @@ def _mxfp8_grouped_cast(
     w_shape = (
         (total_N * k_tiles, TILE_WEIGHT_K) if tile_contiguous else (total_N, K)
     )
+    epi_vec = 8
+    chunks_per_row = block_N // epi_vec
+    total_chunks = block_M * chunks_per_row
+    if fast_epilogue:
+        assert chunks_per_row % 4 == 0
+    epi_steps = (total_chunks + threads - 1) // threads
+    use_evict_first = pdl_chain and block_M <= 32
+    use_clamped_a = pdl_chain
 
     @T.prim_func
     def gemm_mxfp8_grouped_cast(
@@ -827,10 +838,20 @@ def _mxfp8_grouped_cast(
             groups if group_outer else 1,
             threads=threads,
         ) as (bx, by, bz):
-            if swizzle_panel and not group_outer:
+            if swizzle_panel:
                 T.use_swizzle(panel_size=swizzle_panel)
+            if prod_regs > 0:
+                T.annotate_producer_reg_dealloc(prod_regs)
+            if cons_regs > 0:
+                T.annotate_consumer_reg_alloc(cons_regs)
             if pdl_chain:
                 pdl.chain()
+            if use_evict_first and fast_epilogue:
+                T.import_source(
+                    _EVICT_FIRST_16B_HEADER + "\n" + _CAST_BLOCK_MXFP8_HEADER
+                )
+            elif use_evict_first:
+                T.import_source(_EVICT_FIRST_16B_HEADER)
             g = bz if group_outer else (bx // n_tiles)
             nt = bx if group_outer else (bx % n_tiles)
             n0 = g * N + nt * block_N
@@ -845,14 +866,22 @@ def _mxfp8_grouped_cast(
             C_total = T.alloc_fragment(
                 (block_M, block_N) if shards > 1 else (1, 1), T.float32
             )
-            X = T.alloc_fragment((block_M * blocks, SF_BLOCK), T.float32)
-            amax = T.alloc_fragment((block_M * blocks,), T.float32)
-            inv = T.alloc_fragment((block_M * blocks,), T.float32)
+            if not fast_epilogue:
+                X = T.alloc_fragment((block_M * blocks, SF_BLOCK), T.float32)
+                amax = T.alloc_fragment((block_M * blocks,), T.float32)
+                inv = T.alloc_fragment((block_M * blocks,), T.float32)
             T.clear(C_local)
             if shards > 1:
                 T.clear(C_total)
             for ko in T.Pipelined(k_blocks, num_stages=num_stages):
-                T.copy(A[by * block_M, a_k + ko * block_K], A_shared)
+                if use_clamped_a:
+                    for i, k in T.Parallel(block_M, block_K):
+                        A_shared[i, k] = A[
+                            T.min(by * block_M + i, M - 1),
+                            a_k + ko * block_K + k,
+                        ]
+                else:
+                    T.copy(A[by * block_M, a_k + ko * block_K], A_shared)
                 if not tile_contiguous:
                     T.copy(W[n0, ko * block_K], B_shared)
                 elif sub_tiles_k == 1:
@@ -900,21 +929,50 @@ def _mxfp8_grouped_cast(
                 if shards > 1:  # noqa: SIM102
                     if (ko + 1) % shard_blocks == 0:
                         for i, j in T.Parallel(block_M, block_N):
-                            C_total[i, j] = T.if_then_else(
-                                ko + 1 == shard_blocks,
-                                C_local[i, j],
-                                C_total[i, j] + C_local[i, j],
-                            )
+                            C_total[i, j] = C_total[i, j] + C_local[i, j]
                         T.clear(C_local)
             if shards > 1:
                 T.copy(C_total, C_shared)
             else:
                 T.copy(C_local, C_shared)
-            for r, e in T.Parallel(block_M * blocks, SF_BLOCK):
-                X[r, e] = T.Cast(
-                    T.float32, C_shared[r // blocks, (r % blocks) * SF_BLOCK + e]
+            if fast_epilogue:
+                T.sync_threads()
+                tx = T.get_thread_binding()
+                xv = T.alloc_local((epi_vec,), T.bfloat16)
+                xq = T.alloc_local((epi_vec,), T.float8_e4m3fn)
+                for st in T.unroll(epi_steps):
+                    cid = st * threads + tx
+                    if total_chunks % threads == 0 or cid < total_chunks:
+                        r_loc = cid // chunks_per_row
+                        c_loc = (cid % chunks_per_row) * epi_vec
+                        r_glb = by * block_M + r_loc
+                        for v in T.vectorized(epi_vec):
+                            xv[v] = C_shared[r_loc, c_loc + v]
+                        if r_glb < M:
+                            if use_evict_first:
+                                ue8 = T.call_extern(
+                                    "uint8",
+                                    "vllm_cast_block_mxfp8_8",
+                                    T.address_of(xv[0]),
+                                    T.address_of(xq[0]),
+                                )
+                                for v in T.vectorized(epi_vec):
+                                    Q[r_glb, n0 + c_loc + v] = xq[v]
+                                if (c_loc % SF_BLOCK) == 0:
+                                    S[r_glb, (n0 + c_loc) // SF_BLOCK] = ue8
+                            else:
+                                cast_block_mxfp8(
+                                    xv, xq, epi_vec, Q, S, r_glb, n0 + c_loc
+                                )
+            else:
+                for r, e in T.Parallel(block_M * blocks, SF_BLOCK):
+                    X[r, e] = T.Cast(
+                        T.float32,
+                        C_shared[r // blocks, (r % blocks) * SF_BLOCK + e],
+                    )
+                _reference_cast(
+                    X, amax, inv, Q, S, by * block_M, n0, block_M, blocks, M
                 )
-            _reference_cast(X, amax, inv, Q, S, by * block_M, n0, block_M, blocks, M)
 
     return gemm_mxfp8_grouped_cast
 
@@ -932,6 +990,7 @@ def _mxfp8_grouped_cast_decode(
     swizzle_panel: int = 0,
     group_outer: bool = False,
     tile_contiguous: bool = False,
+    fast_epilogue: bool = False,
 ):
     return _mxfp8_grouped_cast(
         N,
@@ -947,6 +1006,7 @@ def _mxfp8_grouped_cast_decode(
         group_outer,
         tile_contiguous,
         pdl_chain=True,
+        fast_epilogue=fast_epilogue,
     )
 
 
@@ -1044,6 +1104,7 @@ mxfp8_grouped_cast = tilelang.jit(
     pass_configs={
         tilelang.PassConfigKey.TL_ENABLE_ASYNC_COPY: False,
         tilelang.PassConfigKey.TL_DISABLE_SAFE_MEMORY_ACCESS: True,
+        tilelang.PassConfigKey.TL_ENABLE_AGGRESSIVE_SHARED_MEMORY_MERGE: True,
     }
 )(_mxfp8_grouped_cast)
 mxfp8_grouped_cast_decode = tilelang.jit(
@@ -1711,150 +1772,6 @@ def fp8w_bf16_gemm(
     return gemm_fp8w_bf16
 
 
-@tilelang.jit(pass_configs={tilelang.PassConfigKey.TL_DISABLE_WARP_SPECIALIZED: True})
-def fp8w_bf16_gemm_cast(
-    N: int,
-    K: int,
-    groups: int = 1,
-    block_M: int = 16,
-    block_N: int = 32,
-    block_K: int = 64,
-    num_stages: int = 2,
-    threads: int = 128,
-    shards: int = 1,
-    swizzle_panel: int = 0,
-    group_outer: bool = False,
-):
-    """``fp8w_bf16_gemm`` whose epilogue rounds each output tile to BF16 and applies
-    the reference's activation cast (``_reference_cast``): E4M3 ``Q`` and UE8M0 bytes
-    ``S``, the bytes ``per_token_cast`` gives the BF16 output, without writing it.
-
-    With ``group_outer=True`` (for multi-group prefill WO-A), puts ``groups`` on
-    the outer grid z-dimension so only one group's weight matrix is live in L2 at
-    a time while keeping the exact same arithmetic and 0-ULP output.
-    """
-    assert K % block_K == 0 and block_K % 32 == 0 and N % block_N == 0
-    assert block_N % 32 == 0
-    k_blocks = K // block_K
-    assert k_blocks % shards == 0
-    shard_blocks = k_blocks // shards
-    M = T.dynamic("M")
-    n_tiles = N // block_N
-    blocks = block_N // 32
-
-    if group_outer:
-        @T.prim_func
-        def gemm_fp8w_bf16_cast_group_outer(
-            A: T.Tensor((M, groups * K), T.bfloat16),
-            W: T.Tensor((groups * N, K), T.float8_e4m3fn),
-            E: T.Tensor((groups * N // 32, K // 32), T.uint8),
-            Q: T.Tensor((M, groups * N), T.float8_e4m3fn),
-            S: T.Tensor((M, groups * N // 32), T.uint8),
-        ):
-            with T.Kernel(n_tiles, T.ceildiv(M, block_M), groups, threads=threads) as (
-                bx,
-                by,
-                g,
-            ):
-                pdl.chain()
-                n0 = g * N + bx * block_N
-                A_shared = T.alloc_shared((block_M, block_K), T.bfloat16)
-                W_shared = T.alloc_shared((block_N, block_K), T.float8_e4m3fn)
-                S_shared = T.alloc_shared((block_N // 32, block_K // 32), T.float32)
-                B_shared = T.alloc_shared((block_N, block_K), T.bfloat16)
-                C_shared = T.alloc_shared((block_M, block_N), T.bfloat16)
-                C_local = T.alloc_fragment((block_M, block_N), T.float32)
-                C_total = T.alloc_fragment(
-                    (block_M, block_N) if shards > 1 else (1, 1), T.float32
-                )
-                X = T.alloc_fragment((block_M * blocks, 32), T.float32)
-                amax = T.alloc_fragment((block_M * blocks,), T.float32)
-                inv = T.alloc_fragment((block_M * blocks,), T.float32)
-                T.clear(C_local)
-                if shards > 1:
-                    T.clear(C_total)
-                for ko in T.Pipelined(k_blocks, num_stages=num_stages):
-                    _w8a16_step(A, W, E, A_shared, W_shared, S_shared, B_shared, C_local,
-                                by, g, n0, ko, K, block_M, block_N, block_K)  # fmt: skip
-                    if shards > 1:  # noqa: SIM102
-                        if (ko + 1) % shard_blocks == 0:
-                            for i, j in T.Parallel(block_M, block_N):
-                                C_total[i, j] = T.if_then_else(
-                                    ko + 1 == shard_blocks,
-                                    C_local[i, j],
-                                    C_total[i, j] + C_local[i, j],
-                                )
-                            T.clear(C_local)
-                if shards > 1:
-                    T.copy(C_total, C_shared)
-                else:
-                    T.copy(C_local, C_shared)
-                for r, e in T.Parallel(block_M * blocks, 32):
-                    X[r, e] = T.Cast(
-                        T.float32, C_shared[r // blocks, (r % blocks) * 32 + e]
-                    )
-                _reference_cast(X, amax, inv, Q, S, by * block_M, n0, block_M, blocks, M)
-
-        return gemm_fp8w_bf16_cast_group_outer
-
-    @T.prim_func
-    def gemm_fp8w_bf16_cast(
-        A: T.Tensor((M, groups * K), T.bfloat16),
-        W: T.Tensor((groups * N, K), T.float8_e4m3fn),
-        E: T.Tensor((groups * N // 32, K // 32), T.uint8),
-        Q: T.Tensor((M, groups * N), T.float8_e4m3fn),
-        S: T.Tensor((M, groups * N // 32), T.uint8),
-    ):
-        with T.Kernel(groups * n_tiles, T.ceildiv(M, block_M), threads=threads) as (
-            bx,
-            by,
-        ):
-            if swizzle_panel:
-                T.use_swizzle(panel_size=swizzle_panel)
-            pdl.chain()
-            g = bx // n_tiles
-            n0 = g * N + (bx % n_tiles) * block_N
-            A_shared = T.alloc_shared((block_M, block_K), T.bfloat16)
-            W_shared = T.alloc_shared((block_N, block_K), T.float8_e4m3fn)
-            S_shared = T.alloc_shared((block_N // 32, block_K // 32), T.float32)
-            B_shared = T.alloc_shared((block_N, block_K), T.bfloat16)
-            C_shared = T.alloc_shared((block_M, block_N), T.bfloat16)
-            C_local = T.alloc_fragment((block_M, block_N), T.float32)
-            C_total = T.alloc_fragment(
-                (block_M, block_N) if shards > 1 else (1, 1), T.float32
-            )
-            X = T.alloc_fragment((block_M * blocks, 32), T.float32)
-            amax = T.alloc_fragment((block_M * blocks,), T.float32)
-            inv = T.alloc_fragment((block_M * blocks,), T.float32)
-            T.clear(C_local)
-            if shards > 1:
-                T.clear(C_total)
-            for ko in T.Pipelined(k_blocks, num_stages=num_stages):
-                _w8a16_step(A, W, E, A_shared, W_shared, S_shared, B_shared, C_local,
-                            by, g, n0, ko, K, block_M, block_N, block_K)  # fmt: skip
-                if shards > 1:  # noqa: SIM102
-                    if (ko + 1) % shard_blocks == 0:
-                        for i, j in T.Parallel(block_M, block_N):
-                            C_total[i, j] = T.if_then_else(
-                                ko + 1 == shard_blocks,
-                                C_local[i, j],
-                                C_total[i, j] + C_local[i, j],
-                            )
-                        T.clear(C_local)
-            # The BF16 output tile, as fp8w_bf16_gemm would store it.
-            if shards > 1:
-                T.copy(C_total, C_shared)
-            else:
-                T.copy(C_local, C_shared)
-            for r, e in T.Parallel(block_M * blocks, 32):
-                X[r, e] = T.Cast(
-                    T.float32, C_shared[r // blocks, (r % blocks) * 32 + e]
-                )
-            _reference_cast(X, amax, inv, Q, S, by * block_M, n0, block_M, blocks, M)
-
-    return gemm_fp8w_bf16_cast
-
-
 @T.macro
 def _w8a16_weights(W, E, W_shared, S_shared, B_shared, n0, ko, block_N, block_K):
     """Copy a weight tile, decode its UE8M0 exponents to FP32 powers of two once (a
@@ -1935,44 +1852,6 @@ def fp8w_bf16_gemm_partials(
             )
 
     return gemm_fp8w_bf16_partials
-
-
-@tilelang.jit
-def splitk_reduce_two(
-    N: int,
-    shards: int,
-    out_dtype: T.dtype = T.bfloat16,
-    block_N: int = 128,
-    threads: int = 128,
-):
-    """``splitk_reduce`` of ``2 * N`` columns into two outputs: columns below N
-    to ``C0``, the rest to ``C1`` (the compressor's values and gates)."""
-    assert N % block_N == 0
-    M = T.dynamic("M")
-    tiles = N // block_N
-
-    @T.prim_func
-    def gemm_splitk_reduce_two(
-        P: T.Tensor((shards, M, 2 * N), T.float32),
-        C0: T.Tensor((M, N), out_dtype),
-        C1: T.Tensor((M, N), out_dtype),
-    ):
-        with T.Kernel(2 * tiles, M, threads=threads) as (bx, m):
-            pdl.chain()
-            acc = T.alloc_fragment((block_N,), T.float32)
-            for j in T.Parallel(block_N):
-                acc[j] = P[0, m, bx * block_N + j]
-            for s in T.serial(1, shards):
-                for j in T.Parallel(block_N):
-                    acc[j] += P[s, m, bx * block_N + j]
-            if bx < tiles:
-                for j in T.Parallel(block_N):
-                    C0[m, bx * block_N + j] = acc[j]
-            else:
-                for j in T.Parallel(block_N):
-                    C1[m, (bx - tiles) * block_N + j] = acc[j]
-
-    return gemm_splitk_reduce_two
 
 
 @tilelang.jit
@@ -3446,7 +3325,7 @@ DECODE_FP8_CONFIGS: dict[tuple[int, ...], dict[int, dict]] = {
         64: dict(block_N=32, block_K=256, num_stages=4),
     },
     (448, 5120): {
-        16: dict(block_N=32, block_K=256, num_stages=4),
+        16: dict(block_N=32, block_K=512, num_stages=4),
         32: dict(block_N=32, block_K=256, num_stages=4),
         48: dict(block_N=32, block_K=256, num_stages=4),
         64: dict(block_N=32, block_K=256, num_stages=4),
@@ -3727,7 +3606,6 @@ def split_row_tile(rows: int) -> int:
 # shared experts' gate/up and down; Q-B, the indexer's Q-B and the DSpark main
 # projection run faster on their prefill tiles.
 WIDE_DECODE: dict[tuple[int, int], dict[int, int]] = {
-    (1792, 5120): {96: 32, 128: 64},
     (1536, 5120): {128: 64},
     (224, 5120): {96: 32, 128: 64},
     (256, 5120): {96: 32, 128: 64},

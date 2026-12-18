@@ -44,18 +44,6 @@ def is_power_of_two(x: int) -> bool:
     return x > 0 and (x & (x - 1)) == 0
 
 
-def next_power_of_two(x: int) -> int:
-    return 1 << (x - 1).bit_length()
-
-
-def dtype_to_str(dtype: torch.dtype) -> str:
-    if dtype not in _DTYPE_TO_STR:
-        raise ValueError(
-            f"Unsupported dtype: {dtype}. Supported: {list(_DTYPE_TO_STR.keys())}"
-        )
-    return _DTYPE_TO_STR[dtype]
-
-
 def str_to_dtype(fmt: str) -> torch.dtype:
     if fmt not in _STR_TO_DTYPE:
         raise ValueError(
@@ -67,13 +55,6 @@ def str_to_dtype(fmt: str) -> torch.dtype:
 def _validate_quant_fmt(fmt: str) -> None:
     if fmt not in ("e4m3", "e2m1"):
         raise ValueError(f"Unsupported quant fmt {fmt}")
-
-
-def set_amax_clamp_for_quant(
-    fmt: str, use_e4m3_sf: bool, clamp_min_value: float
-) -> None:
-    _validate_quant_fmt(fmt)
-    _clamp_min_values[(fmt, use_e4m3_sf)] = clamp_min_value
 
 
 def get_amax_clamp_for_quant(fmt: str, use_e4m3_sf: bool) -> float:
@@ -417,42 +398,6 @@ def store_sf(
 ):
     row, col = get_sf_index(m_idx, k_idx, config)
     tensor[row, col] = sf
-
-
-def unpack_from_e2m1fn_x2(
-    x: torch.Tensor, out_dtype: torch.dtype = torch.float32
-) -> torch.Tensor:
-    """Decode a uint8/int8 tensor of packed fp4 values to ``out_dtype``."""
-    assert x.dtype == torch.int8 or x.dtype == torch.uint8
-
-    if x.ndim == 0:
-        raise ValueError("x must have at least 1 dimension so the last dim can be doubled")
-
-    lo = (x & 0x0F).to(torch.int16)
-    hi = ((x >> 4) & 0x0F).to(torch.int16)
-
-    def decode_fp4_e2m1(n: torch.Tensor) -> torch.Tensor:
-        s = (n >> 3) & 0x1
-        e = (n >> 1) & 0x3
-        m = n & 0x1
-
-        sign = torch.where(
-            s == 1,
-            torch.tensor(-1.0, device=n.device),
-            torch.tensor(1.0, device=n.device),
-        )
-        bias = 1
-        sub = (m.to(torch.float32) * 0.5) * (2.0 ** (1 - bias))
-        norm = (1.0 + m.to(torch.float32) * 0.5) * torch.pow(
-            torch.tensor(2.0, device=n.device),
-            (e - bias).to(torch.float32),
-        )
-        val = torch.where(e == 0, sub, norm)
-        return (val * sign).to(out_dtype)
-
-    flo = decode_fp4_e2m1(lo)
-    fhi = decode_fp4_e2m1(hi)
-    return torch.stack([flo, fhi], dim=-1).reshape(*x.shape[:-1], x.shape[-1] * 2)
 
 
 @T.macro
@@ -891,60 +836,5 @@ def per_token_cast(
         stochastic_cast=stochastic_cast,
         out_x=out_x,
         out_sf=out_sf,
-        use_pdl=use_pdl,
-    )
-
-
-def per_token_cast_with_sf_only(
-    x: torch.Tensor,
-    fmt: str,
-    num_per_channels: int,
-    use_tma_aligned_col_major_sf: bool = False,
-    round_sf: bool = False,
-    use_packed_ue8m0: bool = False,
-    use_e4m3_sf: bool = False,
-    out_sf: Optional[torch.Tensor] = None,
-    *,
-    use_pdl: bool = False,
-) -> torch.Tensor:
-    """Cast a matrix to FP8/FP4 with per-token scaling, returning only the sf factors."""
-    return per_token_cast_impl(
-        x,
-        fmt,
-        num_per_channels,
-        use_tma_aligned_col_major_sf=use_tma_aligned_col_major_sf,
-        round_sf=round_sf,
-        use_packed_ue8m0=use_packed_ue8m0,
-        use_e4m3_sf=use_e4m3_sf,
-        sf_only=True,
-        out_sf=out_sf,
-        use_pdl=use_pdl,
-    )
-
-
-def per_token_cast_with_precomputed_sf(
-    x: torch.Tensor,
-    fmt: str,
-    num_per_channels: int,
-    sf: torch.Tensor,
-    use_tma_aligned_col_major_sf: bool = False,
-    round_sf: bool = False,
-    use_packed_ue8m0: bool = False,
-    use_e4m3_sf: bool = False,
-    out: Optional[torch.Tensor] = None,
-    *,
-    use_pdl: bool = False,
-) -> torch.Tensor:
-    """Cast a matrix to FP8/FP4 with per-token scaling using precomputed sf factors."""
-    return per_token_cast_impl(
-        x,
-        fmt,
-        num_per_channels,
-        use_tma_aligned_col_major_sf=use_tma_aligned_col_major_sf,
-        round_sf=round_sf,
-        use_packed_ue8m0=use_packed_ue8m0,
-        use_e4m3_sf=use_e4m3_sf,
-        sf=sf,
-        out_x=out,
         use_pdl=use_pdl,
     )

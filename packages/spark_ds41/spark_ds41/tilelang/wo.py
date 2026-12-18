@@ -104,6 +104,7 @@ from .linear import (
 # - >128 rows use warp-specialized prefill 128x64x128 (2.58 ms at 4048x8G).
 _WO_A_SHARDS = 4
 _WO_A_TILES = {
+    16: dict(split=True, block_M=16, block_K=256),
     32: dict(split=True, block_M=32, block_K=256),
     64: dict(split=False, block_M=64, block_K=128),
     96: dict(split=False, block_M=96, block_K=128),
@@ -113,9 +114,44 @@ _WO_A_TILES = {
 _WO_A_COMMON = dict(block_N=64, num_stages=2, threads=128)
 
 
-def _wo_a_tile(bucket: int | None, groups: int, k: int) -> dict:
-    """Resolve the bit-exact MXFP8 WO-A tile for ``(bucket, groups, k)``."""
+def _wo_a_tile(
+    bucket: int | None, groups: int, n_per_group: int, k: int, tile_contiguous: bool
+) -> dict:
+    """Resolve the bit-exact MXFP8 WO-A tile for ``(bucket, groups, n_per_group, k)``."""
     tile = dict(_WO_A_TILES[bucket])
+    if bucket == 16 and groups > 1 and tile_contiguous and k % (256 * _WO_A_SHARDS) == 0:
+        return dict(
+            split=False,
+            block_M=16,
+            block_N=32,
+            block_K=256,
+            num_stages=5,
+            threads=128,
+            fast_epilogue=True,
+        )
+    if bucket == 32 and groups > 1 and tile_contiguous and k % (256 * _WO_A_SHARDS) == 0:
+        return dict(
+            split=False,
+            block_M=32,
+            block_N=32,
+            block_K=256,
+            num_stages=4,
+            threads=128,
+            fast_epilogue=True,
+        )
+    if bucket is None and n_per_group % 128 == 0 and k % (128 * _WO_A_SHARDS) == 0:
+        return dict(
+            split=False,
+            block_M=128,
+            block_N=128,
+            block_K=128,
+            num_stages=2,
+            threads=256,
+            swizzle_panel=8,
+            prod_regs=32,
+            cons_regs=224,
+            fast_epilogue=True,
+        )
     if tile["block_K"] == 256 and k % (256 * _WO_A_SHARDS) != 0:
         tile["block_K"] = 128
     if bucket in (64, 96, 128) and groups == 1:
@@ -241,8 +277,24 @@ class _GroupedMXFP8:
         self.columns = self.weight.shape[0]
         self.groups = groups
         k = self.weight.shape[1]
+        n_per_group = self.columns // groups if groups else 0
+        self.tilelang_weight_packed = False
+        self.tilelang_weight = self.weight
+        if (
+            groups > 1
+            and self.columns > 0
+            and self.columns % TILE_WEIGHT_N == 0
+            and k % (256 * _WO_A_SHARDS) == 0
+        ):
+            packed = pack_weight_tiles(self.weight)
+            self.weight.data = packed.view(self.columns, k)
+            self.tilelang_weight = packed
+            self.tilelang_weight_packed = True
         self._tiles = {
-            bucket: _wo_a_tile(bucket, groups, k) for bucket in _WO_A_TILES
+            bucket: _wo_a_tile(
+                bucket, groups, n_per_group, k, self.tilelang_weight_packed
+            )
+            for bucket in _WO_A_TILES
         }
 
     def _kernels(self) -> dict:
@@ -250,6 +302,7 @@ class _GroupedMXFP8:
         reduce."""
         n, k = self.weight.shape
         groups = self.groups
+        tc = self.tilelang_weight_packed
         kernels = {}
         for bucket, tile in self._tiles.items():
             cfg = {**_WO_A_COMMON, **{m: v for m, v in tile.items() if m != "split"}}
@@ -270,6 +323,7 @@ class _GroupedMXFP8:
                     groups,
                     shards=_WO_A_SHARDS,
                     group_outer=(groups > 1),
+                    tile_contiguous=tc,
                     **cfg,
                 )
             else:
@@ -279,6 +333,7 @@ class _GroupedMXFP8:
                     k,
                     groups,
                     shards=_WO_A_SHARDS,
+                    tile_contiguous=tc,
                     **cfg,
                 )
         return {
@@ -337,13 +392,14 @@ class _GroupedMXFP8:
             )
             a_sf = a_sf_u8.view(torch.uint32)
         bucket = self.bucket(rows)
+        weight = self.tilelang_weight
         if not self._tiles[bucket]["split"]:
             self.kernels[bucket](
-                a_q, a_sf, self.weight, self.tilelang_weight_sf, xq, sf
+                a_q, a_sf, weight, self.tilelang_weight_sf, xq, sf
             )
             return
         self.kernels[bucket](
-            a_q, a_sf, self.weight, self.tilelang_weight_sf, partials
+            a_q, a_sf, weight, self.tilelang_weight_sf, partials
         )
         self.reduce(partials, xq, sf)
 
@@ -381,6 +437,7 @@ class TileLangWOProjection:
         self.sp_full_a_weight: torch.Tensor | None = None
         self.sp_full_a_sf: torch.Tensor | None = None
         self.sp_full_a_kernel = None
+        self.sp_full_a_kernel_small = None
         self.sp_full_b_weight: torch.Tensor | None = None
         self.sp_full_b_sf: torch.Tensor | None = None
         self.sp_full_b_kernel = None
@@ -406,22 +463,59 @@ class TileLangWOProjection:
 
     def _sp_full_head_calls(
         self,
-    ) -> tuple[prepare.TileLangCall, prepare.TileLangCall] | None:
+    ) -> tuple[prepare.TileLangCall, prepare.TileLangCall, prepare.TileLangCall] | None:
         if not self.sp_full_heads:
             return None
         world = len(self.sp_rank_groups)
         full_groups = self.sp_full_groups
         full_cols = full_groups * self.rank_width
         group_width = int(self.a.weight.shape[1])
-        swizzle = fp8_prefill_config(self.hidden, full_cols, 1)["swizzle_panel"]
-        tile_a = (full_cols % TILE_WEIGHT_N == 0) and (group_width % TILE_WEIGHT_K == 0)
-        wo_a_call = prepare.call(
+        if self.rank_width % 128 == 0:
+            tile_a = False
+            wo_a_call = prepare.call(
+                mxfp8_grouped_cast,
+                self.rank_width,
+                group_width,
+                full_groups,
+                shards=_WO_A_SHARDS,
+                block_M=128,
+                block_N=128,
+                block_K=128,
+                num_stages=2,
+                threads=256,
+                swizzle_panel=8,
+                group_outer=True,
+                tile_contiguous=False,
+                prod_regs=32,
+                cons_regs=224,
+                fast_epilogue=True,
+            )
+        else:
+            tile_a = (full_cols % TILE_WEIGHT_N == 0) and (
+                group_width % TILE_WEIGHT_K == 0
+            )
+            wo_a_call = prepare.call(
+                mxfp8_grouped_cast_tall,
+                self.rank_width,
+                group_width,
+                full_groups,
+                shards=_WO_A_SHARDS,
+                block_M=96,
+                block_N=128,
+                block_K=128,
+                num_stages=3,
+                threads=256,
+                swizzle_panel=0,
+                group_outer=True,
+                tile_contiguous=tile_a,
+            )
+        wo_a_small_call = prepare.call(
             mxfp8_grouped_cast_tall,
             self.rank_width,
             group_width,
             full_groups,
             shards=_WO_A_SHARDS,
-            block_M=96,
+            block_M=64,
             block_N=128,
             block_K=128,
             num_stages=3,
@@ -448,7 +542,7 @@ class TileLangWOProjection:
             cons_regs=232,
             **wo_b_tile,
         )
-        return wo_a_call, wo_b_call
+        return wo_a_call, wo_a_small_call, wo_b_call
 
     def _sp_prefill_calls(self) -> dict[int, prepare.TileLangCall]:
         if not self.sp_rank_groups:
@@ -585,21 +679,28 @@ class TileLangWOProjection:
                     .reshape(self.hidden // 32, world * sf_words)
                     .contiguous()
                 )
+                a_w = self.a.weight
+                if getattr(self.a, "tilelang_weight_packed", False):
+                    a_w = unpack_weight_tiles(self.a.tilelang_weight, *a_w.shape)
                 full_a_w = tensor_model_parallel_all_gather(
-                    self.a.weight.contiguous(), dim=0
+                    a_w.contiguous(), dim=0
                 ).contiguous()
-                tile_a = (
-                    (full_a_w.shape[0] % TILE_WEIGHT_N == 0)
-                    and (full_a_w.shape[1] % TILE_WEIGHT_K == 0)
-                )
-                self.sp_full_a_weight = (
-                    pack_weight_tiles(full_a_w) if tile_a else full_a_w
-                )
+                if self.rank_width % 128 == 0:
+                    self.sp_full_a_weight = full_a_w
+                else:
+                    tile_a = (
+                        (full_a_w.shape[0] % TILE_WEIGHT_N == 0)
+                        and (full_a_w.shape[1] % TILE_WEIGHT_K == 0)
+                    )
+                    self.sp_full_a_weight = (
+                        pack_weight_tiles(full_a_w) if tile_a else full_a_w
+                    )
                 self.sp_full_a_sf = tensor_model_parallel_all_gather(
                     self.a.tilelang_weight_sf.contiguous(), dim=0
                 ).contiguous()
                 self.sp_full_a_kernel = prepare.launch(full_calls[0])
-                self.sp_full_b_kernel = prepare.launch(full_calls[1])
+                self.sp_full_a_kernel_small = prepare.launch(full_calls[1])
+                self.sp_full_b_kernel = prepare.launch(full_calls[2])
 
         prepare.declare(lambda: extra_calls, bind=bind)
 
@@ -688,7 +789,12 @@ class TileLangWOProjection:
                     out=(a_q, a_sf_u8),
                 )
                 a_sf = a_sf_u8.view(torch.uint32)
-            self.sp_full_a_kernel(
+            wo_a_kernel = (
+                self.sp_full_a_kernel_small
+                if (real <= 128 and self.sp_full_a_kernel_small is not None)
+                else self.sp_full_a_kernel
+            )
+            wo_a_kernel(
                 a_q,
                 a_sf,
                 self.sp_full_a_weight,
@@ -700,7 +806,7 @@ class TileLangWOProjection:
             if (
                 defer_slot is not None
                 and real == local
-                and local >= 512
+                and local >= 1536
                 and (local % 16) == 0
             ):
                 from spark_ds41.model.kernels import ab_ffn_split

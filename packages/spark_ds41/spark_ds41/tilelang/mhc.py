@@ -96,6 +96,12 @@ _PREFILL_CHUNK_PASS_CONFIGS = {
     tilelang.PassConfigKey.TL_DISABLE_VECTORIZE_256: True,
     tilelang.PassConfigKey.TL_DISABLE_THREAD_STORAGE_SYNC: True,
 }
+_PREFILL_CHUNK_MIN_ROWS = 128
+_PREFILL_PROJECT_CHUNK_PASS_CONFIGS = {
+    tilelang.PassConfigKey.TL_DISABLE_WARP_SPECIALIZED: True,
+    tilelang.PassConfigKey.TL_DISABLE_VECTORIZE_256: False,
+    tilelang.PassConfigKey.TL_DISABLE_THREAD_STORAGE_SYNC: True,
+}
 _L2_CHUNK_ROWS = 512
 _L2_PERSIST_LIMIT_BYTES = 12 * 1024 * 1024
 
@@ -308,7 +314,7 @@ def _l2_chunk_buffers(
     return slab, total, P, S, C, Q
 
 
-@tilelang.jit(pass_configs=_PREFILL_CHUNK_PASS_CONFIGS)
+@tilelang.jit(pass_configs=_PREFILL_PROJECT_CHUNK_PASS_CONFIGS)
 def project_streams_chunk(
     hidden_size: int,
     world: int = 1,
@@ -2984,7 +2990,7 @@ def _mhc_pre(
         updated, mix_post, mix_comb = source, pre, comb
     splits = hidden // BLOCK_H
     if (
-        tokens >= _L2_CHUNK_ROWS
+        tokens >= _PREFILL_CHUNK_MIN_ROWS
         and mode == "post_pre"
         and not with_aux
         and not with_addend
@@ -3000,7 +3006,7 @@ def _mhc_pre(
         )
         dev = residual.device
         dev_idx = _normalize_device(dev).index or 0
-        use_l2 = _ensure_l2_persist_limit(dev_idx)
+        use_l2 = tokens >= _L2_CHUNK_ROWS and _ensure_l2_persist_limit(dev_idx)
         stream_ptr = torch.cuda.current_stream(dev).cuda_stream
         slab, slab_bytes, P_full, S_full, C_full, Q_full = _l2_chunk_buffers(
             dev, hidden, _L2_CHUNK_ROWS

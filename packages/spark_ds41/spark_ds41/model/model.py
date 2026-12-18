@@ -1268,8 +1268,9 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
         if suppress_l2pf:
             l2_prefetch.maybe_reset_persisting_l2(full_num_tokens)
         mhc_l2_ctx = contextlib.nullcontext()
+        mhc_local_rows = full_num_tokens if sp is None else sp.local_rows
         if (
-            full_num_tokens >= 512
+            mhc_local_rows >= 512
             and hidden_states.is_cuda
             and not torch.cuda.is_current_stream_capturing()
         ):
@@ -1359,8 +1360,20 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
                     _next_layer is not None
                     and getattr(_next_layer.mhc, "supports_fused_aux", False)
                 )
+                _ffn_rows = (
+                    int(boundary_indices.numel())
+                    if boundary_indices is not None and not boundary_encoder_only
+                    else (
+                        int(carry[0].shape[0])
+                        if carry[0] is not None
+                        else full_num_tokens
+                    )
+                )
+                _ffn_replicated = sp is None or (
+                    boundary_indices is not None and not boundary_encoder_only
+                )
                 _direct_roce_ffn = (
-                    sp is None
+                    _ffn_replicated
                     and not boundary_encoder_only
                     and _next_layer is not None
                     and isinstance(_next_layer, DeepseekV4DecoderLayer)
@@ -1369,7 +1382,7 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
                     and not _next_is_engram
                     and not _next_is_ced
                     and _aux_ok
-                    and full_num_tokens <= DIRECT_ROCE_MAX_ROWS
+                    and _ffn_rows <= DIRECT_ROCE_MAX_ROWS
                 )
                 try:
                     hidden_states, residual, post_mix, res_mix, pre_mix = layer(

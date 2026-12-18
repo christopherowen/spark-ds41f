@@ -714,6 +714,7 @@ class SinkSampler:
         bin_counts_stride: int,
         vocab_size: int,
         logits_mode: bool = False,
+        hidden_dtypes: tuple[torch.dtype, ...] | None = None,
     ) -> None:
         """Declare the kernels a step launches: the policy for each sampled
         width, and the alternates of the raw and processed target logits
@@ -748,5 +749,6 @@ class SinkSampler:
                 num_event_fields=NUM_SINK_EVENT_FIELDS,
                 logits_mode=logits_mode,
                 logits_strides=logits_strides,
+                hidden_dtypes=hidden_dtypes,
             )
         )

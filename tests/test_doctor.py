@@ -309,6 +309,122 @@ class NvmeApstTest(unittest.TestCase):
         self.assertIn("cannot read NVMe APST", warnings[0])
 
 
+class NvmePcieLinkTest(unittest.TestCase):
+    def test_gen5_x4_passes(self) -> None:
+        self.assertEqual(
+            spark.nvme_pcie_link_warnings(
+                "dgx1",
+                facts(nvme_pcie_link="nvme0|32.0 GT/s PCIe|4|32.0 GT/s PCIe|SAMSUNG MZALC4T0HBL1-00B07"),
+            ),
+            [],
+        )
+        self.assertEqual(
+            spark.nvme_pcie_link_warnings(
+                "dgx1",
+                facts(nvme_pcie_link="nvme0|32.0 GT/s|4|32.0 GT/s|"),
+            ),
+            [],
+        )
+        self.assertEqual(
+            spark.nvme_pcie_link_warnings(
+                "dgx1",
+                facts(nvme_pcie_link="nvme0|64.0 GT/s PCIe|4|64.0 GT/s PCIe|GEN6-SSD"),
+            ),
+            [],
+        )
+
+    def test_gen4_drive_warns_non_fatally(self) -> None:
+        warnings = spark.nvme_pcie_link_warnings(
+            "dgx1",
+            facts(nvme_pcie_link="nvme0|16.0 GT/s PCIe|4|16.0 GT/s PCIe|GEN4-1TB"),
+        )
+        self.assertEqual(len(warnings), 1)
+        self.assertIsInstance(warnings[0], spark.Warn)
+        errors, split_warnings = spark.split_findings(warnings)
+        self.assertEqual(errors, [])
+        self.assertEqual(len(split_warnings), 1)
+        msg = warnings[0]
+        self.assertIn("nvme0 (GEN4-1TB)", msg)
+        self.assertIn("PCIe Gen4 (16.0 GT/s x4)", msg)
+        self.assertIn("below PCIe Gen5 (32.0 GT/s x4)", msg)
+        self.assertIn("model loading", msg)
+        self.assertIn("disk-resident Engram", msg)
+        self.assertIn("TP1/TP2 expert/vision offloading", msg)
+        self.assertIn("drive max is PCIe Gen4 (16.0 GT/s)", msg)
+        self.assertIn("upgrading to a PCIe Gen5 x4 NVMe drive", msg)
+        # Survives live warning summarization without being misclassified.
+        summarized = spark.summarize_live_warnings(warnings)
+        self.assertEqual(summarized, warnings)
+
+    def test_gen5_drive_trained_down_to_gen4_warns(self) -> None:
+        warnings = spark.nvme_pcie_link_warnings(
+            "dgx2",
+            facts(nvme_pcie_link="nvme0|16.0 GT/s PCIe|4|32.0 GT/s PCIe|SAMSUNG MZALC4T0HBL1-00B07"),
+        )
+        self.assertEqual(len(warnings), 1)
+        self.assertIsInstance(warnings[0], spark.Warn)
+        self.assertIn("PCIe Gen4 (16.0 GT/s x4)", warnings[0])
+        self.assertIn("drive supports PCIe Gen5 (32.0 GT/s) but trained down", warnings[0])
+
+    def test_gen3_link_warns(self) -> None:
+        warnings = spark.nvme_pcie_link_warnings(
+            "dgx3",
+            facts(nvme_pcie_link="nvme0|8.0 GT/s PCIe|4|8.0 GT/s PCIe|OLD-NVME"),
+        )
+        self.assertEqual(len(warnings), 1)
+        self.assertIsInstance(warnings[0], spark.Warn)
+        self.assertIn("PCIe Gen3 (8.0 GT/s x4)", warnings[0])
+        self.assertIn("below PCIe Gen5 (32.0 GT/s x4)", warnings[0])
+        self.assertIn("drive max is PCIe Gen3 (8.0 GT/s)", warnings[0])
+
+    def test_narrow_gen5_link_width_warns(self) -> None:
+        warnings = spark.nvme_pcie_link_warnings(
+            "dgx4",
+            facts(nvme_pcie_link="nvme0|32.0 GT/s PCIe|2|32.0 GT/s PCIe|SAMSUNG MZALC4T0HBL1-00B07"),
+        )
+        self.assertEqual(len(warnings), 1)
+        self.assertIsInstance(warnings[0], spark.Warn)
+        self.assertIn("PCIe Gen5 (32.0 GT/s x2)", warnings[0])
+        self.assertIn("narrower than PCIe Gen5 (32.0 GT/s x4)", warnings[0])
+
+    def test_missing_and_non_nvme_sysfs_handled_gracefully(self) -> None:
+        self.assertEqual(spark.nvme_pcie_link_warnings("dgx1", facts()), [])
+        self.assertEqual(spark.nvme_pcie_link_warnings("dgx1", facts(nvme_pcie_link="")), [])
+        self.assertEqual(
+            spark.nvme_pcie_link_warnings("dgx1", facts(nvme_pcie_link="nvme0|Unknown speed|||")),
+            [],
+        )
+        self.assertEqual(
+            spark.nvme_pcie_link_warnings("dgx1", facts(nvme_pcie_link="nvme0||||")),
+            [],
+        )
+        # Multiple controllers: only the slower controller warns.
+        warnings = spark.nvme_pcie_link_warnings(
+            "dgx1",
+            facts(
+                nvme_pcie_link=(
+                    "nvme0|32.0 GT/s PCIe|4|32.0 GT/s PCIe|FAST-GEN5,"
+                    "nvme1|16.0 GT/s PCIe|4|16.0 GT/s PCIe|SLOW-GEN4"
+                )
+            ),
+        )
+        self.assertEqual(len(warnings), 1)
+        self.assertIn("nvme1 (SLOW-GEN4)", warnings[0])
+        self.assertNotIn("nvme0", warnings[0])
+
+    def test_query_reads_nvme_pcie_sysfs(self) -> None:
+        query = spark.HOST_FACTS_QUERY
+        for needle in (
+            "nvme_pcie_link=",
+            "/sys/class/nvme/nvme[0-9]*",
+            "current_link_speed",
+            "current_link_width",
+            "max_link_speed",
+            "transport",
+        ):
+            self.assertIn(needle, query)
+
+
 class IdleServicesTest(unittest.TestCase):
     def test_idle_services_are_reported_with_their_fix(self) -> None:
         problems = spark.idle_service_warnings(

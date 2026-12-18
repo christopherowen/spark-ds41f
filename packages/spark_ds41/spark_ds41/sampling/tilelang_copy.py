@@ -136,10 +136,6 @@ _DENSE_SCAN_LIMIT = 32768
 _RECENT_WINDOW = 16384
 
 
-def num_levels(min_match: int) -> int:
-    return len(CopyDraftsConfig(min_match=min_match).levels())
-
-
 @T.macro
 def _hash8(t0, t1, t2, t3, t4, t5, t6, t7, bucket_out):
     h = T.alloc_var(T.uint32, init=T.uint32(2166136261))

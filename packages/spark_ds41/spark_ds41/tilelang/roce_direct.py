@@ -33,7 +33,6 @@ from spark_ds41.tilelang import pdl
 
 DIRECT_ROCE_MAX_ROWS = 192
 _PACK_BYTES = 16
-_PACK_BF16 = 8
 
 _DIRECT_ROCE_ALLOWED: ContextVar[bool] = ContextVar(
     "spark_ds41_direct_roce_allowed", default=False

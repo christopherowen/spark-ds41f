@@ -1078,10 +1078,12 @@ def test_tma_single_read_packed_projection_0ulp(out_dtype):
         assert torch.equal(actual, expected), f"0-ULP mismatch at rows={rows}, dtype={out_dtype}"
 
 
-def test_drafter_accelerated_heads_dual_exact_and_cudagraph():
+@pytest.mark.parametrize("head_dtype", [torch.bfloat16, torch.float32])
+def test_drafter_accelerated_heads_dual_exact_and_cudagraph(head_dtype):
     """Drafter-only MXFP4 lm_head + MXFP8 markov_w2 + Dual-Exact Top-16 rescore:
-    leaves target lm_head untouched 0-ULP, matches exact top-1/top-2 on
-    non-divisible N, and replays bit-identically under CUDA graphs."""
+    leaves target lm_head untouched 0-ULP, supports both BF16 and FP32 heads,
+    matches exact top-1/top-2 on non-divisible N, and replays bit-identically
+    under CUDA graphs."""
     from spark_ds41.tilelang.vocab import (
         drafter_mxfp4_project_base,
         drafter_mxfp8_markov_rescore_greedy_pairs,
@@ -1101,8 +1103,8 @@ def test_drafter_accelerated_heads_dual_exact_and_cudagraph():
     lm_layer = _packed_layer(w_lm)
     mw_layer = _packed_layer(w_mw)
     mw_layer.tilelang_markov_head = True
-    prepare_packed_head(lm_layer, torch.bfloat16)
-    prepare_packed_head(mw_layer, torch.bfloat16)
+    prepare_packed_head(lm_layer, head_dtype)
+    prepare_packed_head(mw_layer, head_dtype)
 
     # Snapshot target lm_head projection before drafter preparation
     x_check = (torch.randn(16, k_lm, device=DEVICE) * 0.25).bfloat16()

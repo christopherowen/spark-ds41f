@@ -791,6 +791,16 @@ printf 'nvme_apst=%s\n' "$(for c in /dev/nvme[0-9]*; do
     /^ps +[0-9]+ :/ {for (f = 1; f <= NF; f++) if ($f ~ /^exlat:/) {sub("exlat:", "", $f); printf "%s:%s ", $2, $f}}')
   printf '%s|%s|%s\n' "${c#/dev/}" "$table" "$exits"
 done | paste -sd, -)"
+printf 'nvme_pcie_link=%s\n' "$(for d in /sys/class/nvme/nvme[0-9]*; do
+  [ -d "$d/device" ] || continue
+  transport=$(cat "$d/transport" 2>/dev/null)
+  [ -n "$transport" ] && [ "$transport" != pcie ] && continue
+  speed=$(cat "$d/device/current_link_speed" 2>/dev/null)
+  width=$(cat "$d/device/current_link_width" 2>/dev/null)
+  max_speed=$(cat "$d/device/max_link_speed" 2>/dev/null)
+  model=$([ -r "$d/model" ] && tr '|,' '  ' < "$d/model" | awk '{$1=$1; print}')
+  printf '%s|%s|%s|%s|%s\n' "${d##*/}" "$speed" "$width" "$max_speed" "$model"
+done | paste -sd, -)"
 printf 'wifi_radio=%s\n' "$(nmcli radio wifi 2>/dev/null)"
 printf 'wireless_ifaces=%s\n' "$(for d in /sys/class/net/*; do
   [ -e "$d/wireless" -o -e "$d/phy80211" ] || continue
@@ -1150,6 +1160,94 @@ def nvme_coalescing_warnings(node_name: str, facts: dict[str, str]) -> list[str]
             f"{node_name}: nvidia-nvme-interrupt-coalescing.service is {service} and turns "
             f"coalescing back on at the next boot; run {NVME_COALESCING_FIX}"
         ))
+    return warnings
+
+
+NVME_PCIE_EXPECTED_GTS = 32.0
+NVME_PCIE_EXPECTED_WIDTH = 4
+_PCIE_LINK_SPEED_RE = re.compile(r"(\d+(?:\.\d+)?)\s*GT/s", re.IGNORECASE)
+_PCIE_GENERATIONS = (
+    (64.0, "PCIe Gen6"),
+    (32.0, "PCIe Gen5"),
+    (16.0, "PCIe Gen4"),
+    (8.0, "PCIe Gen3"),
+    (5.0, "PCIe Gen2"),
+    (2.5, "PCIe Gen1"),
+)
+
+
+def _parse_pcie_speed_gts(raw: str) -> float | None:
+    match = _PCIE_LINK_SPEED_RE.search(raw or "")
+    if not match:
+        return None
+    speed = float(match.group(1))
+    return speed if speed > 0 else None
+
+
+def _pcie_gen_label(speed_gts: float) -> str:
+    for threshold, label in _PCIE_GENERATIONS:
+        if speed_gts >= threshold:
+            return label
+    return f"PCIe {speed_gts:.1f} GT/s"
+
+
+def nvme_pcie_link_warnings(node_name: str, facts: dict[str, str]) -> list[str]:
+    """Warn when an NVMe controller runs below PCIe Gen5 x4 (32.0 GT/s x4).
+
+    The GB10 M.2 NVMe slot supports PCIe Gen5 x4, while some stock drives link
+    at PCIe Gen4 (16.0 GT/s) or slower. A slower PCIe link reduces throughput
+    and increases tail latency for model loading, disk-resident Engram reads,
+    and TP1/TP2 expert/vision offloading. This is a warning: Gen4 and slower
+    drives still serve normally.
+    """
+    warnings: list[str] = []
+    for entry in filter(None, facts.get("nvme_pcie_link", "").split(",")):
+        # controller|current_link_speed|current_link_width|max_link_speed|model
+        controller, raw_speed, raw_width, raw_max_speed, model = (entry.split("|") + ["", "", "", ""])[:5]
+        controller = controller.strip()
+        if not controller:
+            continue
+        speed_gts = _parse_pcie_speed_gts(raw_speed)
+        if speed_gts is None:
+            continue
+        raw_width = raw_width.strip()
+        width = int(raw_width) if raw_width.isdigit() else None
+        if width in (0, 255):
+            width = None
+        max_speed_gts = _parse_pcie_speed_gts(raw_max_speed)
+        model = model.strip()
+        device = f"{controller} ({model})" if model else controller
+        link_detail = f"{speed_gts:.1f} GT/s" + (f" x{width}" if width else "")
+        expected = f"PCIe Gen5 ({NVME_PCIE_EXPECTED_GTS:.1f} GT/s x{NVME_PCIE_EXPECTED_WIDTH})"
+        impact = (
+            "model loading, disk-resident Engram reads, and TP1/TP2 expert/vision "
+            "offloading will run slower (serving still works)"
+        )
+        if speed_gts < NVME_PCIE_EXPECTED_GTS:
+            if max_speed_gts is not None and max_speed_gts < NVME_PCIE_EXPECTED_GTS:
+                hint = (
+                    f"drive max is {_pcie_gen_label(max_speed_gts)} ({max_speed_gts:.1f} GT/s); "
+                    "upgrading to a PCIe Gen5 x4 NVMe drive restores full slot bandwidth"
+                )
+            elif max_speed_gts is not None and max_speed_gts >= NVME_PCIE_EXPECTED_GTS:
+                hint = (
+                    f"drive supports {_pcie_gen_label(max_speed_gts)} ({max_speed_gts:.1f} GT/s) "
+                    "but trained down; check PCIe link negotiation, power state, and drive seating"
+                )
+            else:
+                hint = (
+                    "check whether the installed NVMe drive supports PCIe Gen5 x4 "
+                    "and is properly seated"
+                )
+            warnings.append(Warn(
+                f"{node_name}: {device} is linked at {_pcie_gen_label(speed_gts)} ({link_detail}), "
+                f"below {expected}: {impact}; {hint}"
+            ))
+        elif width is not None and width < NVME_PCIE_EXPECTED_WIDTH:
+            warnings.append(Warn(
+                f"{node_name}: {device} is linked at {_pcie_gen_label(speed_gts)} ({link_detail}), "
+                f"narrower than {expected}: {impact}; check PCIe lane negotiation and drive seating"
+            ))
     return warnings
 
 
@@ -1828,6 +1926,7 @@ def live_doctor(cluster: dict, nodes: dict, notes: list[str] | None = None) -> l
         problems.extend(idle_service_warnings(node["name"], facts))
         problems.extend(nvme_coalescing_warnings(node["name"], facts))
         problems.extend(nvme_apst_warnings(node["name"], facts))
+        problems.extend(nvme_pcie_link_warnings(node["name"], facts))
         problems.extend(hardware_clock_write_warnings(node["name"], facts))
         problems.extend(wireless_warnings(node["name"], facts, node=node, env=cluster.get("environment")))
         problems.extend(lldpd_warnings(node["name"], facts, cabled=lldp_cabled(cluster, nodes)))

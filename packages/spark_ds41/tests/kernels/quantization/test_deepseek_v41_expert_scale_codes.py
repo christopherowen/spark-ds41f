@@ -491,17 +491,14 @@ def test_an_all_narrow_tensor_uses_half_the_4bit_bytes():
     assert torch.equal(byte_codes, narrow)
 
 
-def test_the_narrow_kernel_reads_2bit_codes_as_double_width_rows():
-    """The GEMM's 2-bit spec is the compact ``[code_rows, block_N]`` byte view."""
+def test_the_narrow_kernel_uses_unified_1bit_csr_scale_codes():
+    """Unified narrow scale codes use 1-bit packed nibbles + CSR exceptions."""
     src = (
         Path(__file__).resolve().parents[3]
         / "spark_ds41/tilelang/moe.py"
     ).read_text()
-    spec = "T.Tensor((code_rows, block_N), T.uint8)"
-    assert f"sfb8_spec = {spec}" in src
-    assert "narrow_spec = T.Tensor((num_experts,), T.uint16)" in src
-    assert "overlay_byte_codes(" in src
-    assert "narrow_code_offsets(" in src
+    assert "encode_scale_codes_1bit(" in src
+    assert "_ONEBIT_SCALE_DECODE_HEADER" in src
     assert "for e in T.serial(expert)" not in src
 
 
@@ -558,49 +555,14 @@ def test_the_tail_pad_byte_is_the_row_base_and_the_real_exponents_match():
     assert bytes_read == [0, 1]
 
 
-def test_the_narrow_scale_store_is_inside_the_device_branch():
-    """A name bound in a device if does not exist after it.
-
-    The 2-bit store has to be a statement of ``if Narrow[expert] != 0``, not a
-    store after that if. Otherwise the store keeps the 4-bit formula.
-    """
-    import ast
-
+def test_the_narrow_scale_decode_uses_1bit_helpers():
+    """All narrow-coded MoE GEMMs decode 1-bit + CSR scale codes via shared helpers."""
     src = (
         Path(__file__).resolve().parents[3]
         / "spark_ds41/tilelang/moe.py"
     ).read_text()
-    tree = ast.parse(src)
-
-    def is_narrow_test(test: ast.AST) -> bool:
-        return isinstance(test, ast.Compare) and "Narrow" in ast.unparse(test)
-
-    def mentions(nodes: list[ast.AST], name: str) -> bool:
-        for node in nodes:
-            for child in ast.walk(node):
-                if isinstance(child, ast.Name) and child.id == name:
-                    return True
-        return False
-
-    found = False
-    for node in ast.walk(tree):
-        if not (isinstance(node, ast.If) and is_narrow_test(node.test)):
-            continue
-        assert not mentions(node.orelse, "code8")
-        if not (mentions(node.body, "code8") and mentions(node.body, "SFB_shared")):
-            continue
-        # Each thread expands its own row; the 2-bit store is a statement of the
-        # expert test itself.
-        stores = [
-            child
-            for child in node.body
-            if isinstance(child, ast.Assign)
-            and "SFB_shared" in ast.unparse(child.targets[0])
-        ]
-        assert stores, "the 2-bit store is a statement of the expert test"
-        assert all("code8" in ast.unparse(store.value) for store in stores)
-        found = True
-    assert found
+    assert "tl_decode_1bit_warp0" in src
+    assert "tl_decode_1bit_w2_par" in src
 
 
 def test_process_weights_replaces_w13_before_preparing_w2(monkeypatch):

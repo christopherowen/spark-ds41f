@@ -41,6 +41,7 @@ with explicit ``T.fma``. Neither kernel uses atomics on
 results, so a token's output does not depend on the rest of the batch.
 """
 
+import ctypes
 from functools import cache
 import math
 
@@ -61,6 +62,7 @@ from .scale_codes import (
     narrow_code_offsets,
     overlay_byte_codes,
     pack_expert_scale_codes,
+    pack_scale_codes,
     tile_byte_codes,
 )
 
@@ -72,9 +74,131 @@ _CHUNK = 512
 # more than it saves on the routed chain, and fused SwiGLU + late PDL trigger wins
 # under multi-layer cold-L2 (8 rows on TP3 target, 11 on TP4, 16 on TP6 / TP3 drafter).
 LATE_TRIGGER_WAVES = 28
-LATE_TRIGGER_ROWS = 16
-TALL_PREFILL_ROWS = 8192
+TALL_PREFILL_ROWS = 4096
 TALL_BLOCK_M = 96
+# GB10 exposes 18 MiB max persisting L2 out of 24 MiB, but pinning >15 MiB crosses
+# an L2 way-partition cliff on streaming W2 traffic; 15 MiB leaves 9 MiB for A/B/SendBuf.
+_W2_L2_PERSIST_CAP_BYTES = 15 * 1024 * 1024
+
+
+class _CudaAccessPolicyWindow(ctypes.Structure):
+    _fields_ = [
+        ("base_ptr", ctypes.c_void_p),
+        ("num_bytes", ctypes.c_size_t),
+        ("hitRatio", ctypes.c_float),
+        ("hitProp", ctypes.c_int),
+        ("missProp", ctypes.c_int),
+    ]
+
+
+class _CudaStreamAttrValue(ctypes.Union):
+    _fields_ = [
+        ("accessPolicyWindow", _CudaAccessPolicyWindow),
+        ("pad", ctypes.c_uint64 * 8),
+    ]
+
+
+_CUDART_LIB = None
+_CUDART_INIT_DONE = False
+_L2_PERSIST_DEV_CAPS: dict[int, tuple[int, int]] = {}
+_L2_PERSIST_DEV_LIMIT: dict[int, int] = {}
+
+
+def _cudart():
+    global _CUDART_LIB, _CUDART_INIT_DONE
+    if not _CUDART_INIT_DONE:
+        _CUDART_INIT_DONE = True
+        try:
+            _CUDART_LIB = ctypes.CDLL("libcudart.so")
+        except OSError:
+            _CUDART_LIB = None
+    return _CUDART_LIB
+
+
+def _l2_persist_caps(dev_idx: int) -> tuple[int, int]:
+    caps = _L2_PERSIST_DEV_CAPS.get(dev_idx)
+    if caps is not None:
+        return caps
+    rt = _cudart()
+    if rt is None:
+        _L2_PERSIST_DEV_CAPS[dev_idx] = (0, 0)
+        return (0, 0)
+    max_persist = ctypes.c_int(0)
+    max_win = ctypes.c_int(0)
+    # cudaDevAttrMaxPersistingL2CacheSize == 108, cudaDevAttrMaxAccessPolicyWindowSize == 109
+    if (
+        rt.cudaDeviceGetAttribute(ctypes.byref(max_persist), 108, int(dev_idx)) != 0
+        or rt.cudaDeviceGetAttribute(ctypes.byref(max_win), 109, int(dev_idx)) != 0
+    ):
+        caps = (0, 0)
+    else:
+        caps = (
+            min(max(int(max_persist.value), 0), _W2_L2_PERSIST_CAP_BYTES),
+            max(int(max_win.value), 0),
+        )
+    _L2_PERSIST_DEV_CAPS[dev_idx] = caps
+    return caps
+
+
+def _set_l2_persist_window(
+    dev_idx: int,
+    stream_ptr: int,
+    base_ptr: int,
+    num_bytes: int,
+    miss_streaming: bool,
+) -> bool:
+    cap, max_win = _l2_persist_caps(dev_idx)
+    if cap <= 0 or max_win <= 0 or num_bytes <= 0:
+        return False
+    rt = _cudart()
+    if rt is None:
+        return False
+    win_bytes = min(num_bytes, max_win)
+    win_lim = min(cap, win_bytes)
+    if _L2_PERSIST_DEV_LIMIT.get(dev_idx, 0) != win_lim:
+        # cudaLimitPersistingL2CacheSize == 6.
+        if rt.cudaDeviceSetLimit(6, ctypes.c_size_t(win_lim)) != 0:
+            _L2_PERSIST_DEV_CAP_RESET(dev_idx)
+            return False
+        _L2_PERSIST_DEV_LIMIT[dev_idx] = win_lim
+    attr = _CudaStreamAttrValue()
+    attr.accessPolicyWindow.base_ptr = base_ptr
+    attr.accessPolicyWindow.num_bytes = win_bytes
+    attr.accessPolicyWindow.hitRatio = float(min(1.0, win_lim / win_bytes))
+    attr.accessPolicyWindow.hitProp = 2  # cudaAccessPropertyPersisting
+    attr.accessPolicyWindow.missProp = 1 if miss_streaming else 0
+    # cudaStreamAttributeAccessPolicyWindow == 1
+    return (
+        rt.cudaStreamSetAttribute(
+            ctypes.c_void_p(stream_ptr), 1, ctypes.byref(attr)
+        )
+        == 0
+    )
+
+
+def _L2_PERSIST_DEV_CAP_RESET(dev_idx: int) -> None:
+    _L2_PERSIST_DEV_CAPS[dev_idx] = (0, 0)
+    _L2_PERSIST_DEV_LIMIT[dev_idx] = 0
+
+
+def _reset_l2_persist_window(dev_idx: int, stream_ptr: int) -> None:
+    rt = _cudart()
+    if rt is None:
+        return
+    attr = _CudaStreamAttrValue()
+    attr.accessPolicyWindow.base_ptr = 0
+    attr.accessPolicyWindow.num_bytes = 0
+    attr.accessPolicyWindow.hitRatio = 0.0
+    attr.accessPolicyWindow.hitProp = 0
+    attr.accessPolicyWindow.missProp = 0
+    rt.cudaStreamSetAttribute(
+        ctypes.c_void_p(stream_ptr), 1, ctypes.byref(attr)
+    )
+    if _L2_PERSIST_DEV_LIMIT.get(dev_idx, 0) != 0:
+        # Must restore 0 on GB10: a non-zero persisting limit hard-reserves L2 ways
+        # and starves subsequent non-W2 GEMMs even when accessPolicyWindow is cleared.
+        rt.cudaDeviceSetLimit(6, ctypes.c_size_t(0))
+        _L2_PERSIST_DEV_LIMIT[dev_idx] = 0
 
 
 def default_moe_bands(hidden: int) -> int:
@@ -1005,8 +1129,13 @@ class MoeDispatchV41Plan:
                 for w in weights
             }
         )
-        if self.min_routes <= _CHUNK:
-            from .roce_direct import direct_spec_from_handle, tp_direct_handle
+        from .roce_direct import (
+            DIRECT_ROCE_MAX_ROWS,
+            direct_spec_from_handle,
+            tp_direct_handle,
+        )
+
+        if self.min_routes <= DIRECT_ROCE_MAX_ROWS * self.topk:
 
             handle = tp_direct_handle()
             if handle is not None:
@@ -2546,7 +2675,37 @@ __device__ __forceinline__ void tl_w2_st_rel_u32(uint32_t* p, uint32_t v) {
   asm volatile("st.release.gpu.global.u32 [%0], %1;" :: "l"(p), "r"(v) : "memory");
 }
 
-__device__ __forceinline__ float4 tl_w2_ldg_cg_f4(const float4* p, uint64_t pol) {
+__device__ __forceinline__ void tl_w2_cp_async_ef16(void* smem_ptr, const void* gmem_ptr) {
+  uint32_t smem_addr = static_cast<uint32_t>(__cvta_generic_to_shared(smem_ptr));
+  uint64_t pol;
+  asm("createpolicy.fractional.L2::evict_first.b64 %0, 1.0;" : "=l"(pol));
+  asm volatile("cp.async.cg.shared.global.L2::cache_hint [%0], [%1], 16, %2;"
+               :: "r"(smem_addr), "l"(gmem_ptr), "l"(pol));
+}
+
+__device__ __forceinline__ void tl_w2_cp_async_ef16_z(
+    void* smem_ptr, const void* gmem_ptr, int src_size) {
+  uint32_t smem_addr = static_cast<uint32_t>(__cvta_generic_to_shared(smem_ptr));
+  uint64_t pol;
+  asm("createpolicy.fractional.L2::evict_first.b64 %0, 1.0;" : "=l"(pol));
+  asm volatile("cp.async.cg.shared.global.L2::cache_hint [%0], [%1], 16, %2, %3;"
+               :: "r"(smem_addr), "l"(gmem_ptr), "r"(src_size), "l"(pol));
+}
+
+__device__ __forceinline__ float4 tl_w2_ldg_cg_f4_nh(const float4* p) {
+  float4 v;
+  asm volatile("ld.global.cg.v4.f32 {%0,%1,%2,%3}, [%4];"
+               : "=f"(v.x), "=f"(v.y), "=f"(v.z), "=f"(v.w)
+               : "l"(p));
+  return v;
+}
+
+__device__ __forceinline__ void tl_w2_stg_cg_f4_nh(float4* p, float4 v) {
+  asm volatile("st.global.cg.v4.f32 [%0], {%1,%2,%3,%4};"
+               :: "l"(p), "f"(v.x), "f"(v.y), "f"(v.z), "f"(v.w) : "memory");
+}
+
+__device__ __forceinline__ float4 tl_w2_ldg_cg_f4_hint(const float4* p, uint64_t pol) {
   float4 v;
   asm volatile("ld.global.cg.L2::cache_hint.v4.f32 {%0,%1,%2,%3}, [%4], %5;"
                : "=f"(v.x), "=f"(v.y), "=f"(v.z), "=f"(v.w)
@@ -2554,7 +2713,7 @@ __device__ __forceinline__ float4 tl_w2_ldg_cg_f4(const float4* p, uint64_t pol)
   return v;
 }
 
-__device__ __forceinline__ void tl_w2_stg_cg_f4(float4* p, float4 v, uint64_t pol) {
+__device__ __forceinline__ void tl_w2_stg_cg_f4_hint(float4* p, float4 v, uint64_t pol) {
   asm volatile("st.global.cg.L2::cache_hint.v4.f32 [%0], {%1,%2,%3,%4}, %5;"
                :: "l"(p), "f"(v.x), "f"(v.y), "f"(v.z), "f"(v.w), "l"(pol) : "memory");
 }
@@ -2574,7 +2733,7 @@ __device__ __forceinline__ float tl_w2_bf16_hi(uint32_t u) {
   return __bfloat162float(*reinterpret_cast<const __nv_bfloat16*>(&h));
 }
 
-template <int ROWS_CHUNK, int STRIDE, int NUM_WARPS, int TOPK>
+template <int ROWS_CHUNK, int STRIDE, int NUM_WARPS, int TOPK, int PERSIST_L2>
 __device__ __forceinline__ void tl_w2_l2_ticket_combine_direct(
     const void* __restrict__ c_smem_bf16,
     const int* __restrict__ sm_tok,
@@ -2617,9 +2776,11 @@ __device__ __forceinline__ void tl_w2_l2_ticket_combine_direct(
   const int lr_shift = lr_pow2 ? (__ffs(local_rows) - 1) : 0;
   const int lr_mask = local_rows - 1;
 
-  uint64_t pol_el = 0, pol_ef = 0;
-  asm volatile("createpolicy.fractional.L2::evict_last.b64 %0, 1.0;" : "=l"(pol_el));
+  uint64_t pol_ef = 0, pol_el = 0;
   asm volatile("createpolicy.fractional.L2::evict_first.b64 %0, 1.0;" : "=l"(pol_ef));
+  if constexpr (!PERSIST_L2) {
+    asm volatile("createpolicy.fractional.L2::evict_last.b64 %0, 1.0;" : "=l"(pol_el));
+  }
 
   uint32_t rem_mask = 0u;
   int my_tok = -1;
@@ -2658,100 +2819,185 @@ __device__ __forceinline__ void tl_w2_l2_ticket_combine_direct(
     rem_mask &= ~ready_mask;
     uint32_t rel_mask = 0u;
 
-    float4 acc0[R_PER_WARP], acc1[R_PER_WARP];
-    uint2 shv0[R_PER_WARP], shv1[R_PER_WARP];
-    int toks[R_PER_WARP];
-    uint32_t slots[R_PER_WARP];
-
-    #pragma unroll
-    for (int rs = 0; rs < R_PER_WARP; ++rs) {
-      if ((ready_mask & (1u << rs)) == 0u) continue;
-      const int tok = __shfl_sync(0xFFFFFFFFu, my_tok, rs);
-      const uint32_t slot = __shfl_sync(0xFFFFFFFFu, my_slot, rs);
-      toks[rs] = tok;
-      slots[rs] = slot;
-      const bool is_last = (slot == static_cast<uint32_t>(TOPK - 1));
-      if (slot != 0u) {
+    if constexpr (PERSIST_L2) {
+      #pragma unroll
+      for (int rs = 0; rs < R_PER_WARP; ++rs) {
+        if ((ready_mask & (1u << rs)) == 0u) continue;
+        const int lr = warp + rs * NUM_WARPS;
+        const int tok = __shfl_sync(0xFFFFFFFFu, my_tok, rs);
+        const uint32_t slot = __shfl_sync(0xFFFFFFFFu, my_slot, rs);
+        const bool is_last = (slot == static_cast<uint32_t>(TOPK - 1));
         float4* acc_f4 = reinterpret_cast<float4*>(band_fp32 + static_cast<size_t>(tok) * 256);
-        const uint64_t rpol = is_last ? pol_ef : pol_el;
-        acc0[rs] = tl_w2_ldg_cg_f4(acc_f4 + lane, rpol);
-        acc1[rs] = tl_w2_ldg_cg_f4(acc_f4 + lane + 32, rpol);
-      }
-      if (is_last && has_shared) {
-        asm volatile("ld.global.nc.L1::no_allocate.L2::cache_hint.v2.u32 {%0,%1}, [%2], %3;"
-                     : "=r"(shv0[rs].x), "=r"(shv0[rs].y)
-                     : "l"(sh + static_cast<size_t>(tok) * hidden_dim + global_col + 4 * lane), "l"(pol_ef));
-        asm volatile("ld.global.nc.L1::no_allocate.L2::cache_hint.v2.u32 {%0,%1}, [%2], %3;"
-                     : "=r"(shv1[rs].x), "=r"(shv1[rs].y)
-                     : "l"(sh + static_cast<size_t>(tok) * hidden_dim + global_col + 128 + 4 * lane), "l"(pol_ef));
-      }
-    }
 
-    #pragma unroll
-    for (int rs = 0; rs < R_PER_WARP; ++rs) {
-      if ((ready_mask & (1u << rs)) == 0u) continue;
-      const int lr = warp + rs * NUM_WARPS;
-      const int tok = toks[rs];
-      const uint32_t slot = slots[rs];
-      const bool is_last = (slot == static_cast<uint32_t>(TOPK - 1));
-      float4* acc_f4 = reinterpret_cast<float4*>(band_fp32 + static_cast<size_t>(tok) * 256);
-
-      const uint2 bv0 = *reinterpret_cast<const uint2*>(sm + lr * STRIDE + 4 * lane);
-      const uint2 bv1 = *reinterpret_cast<const uint2*>(sm + lr * STRIDE + 128 + 4 * lane);
-      float4 v0 = make_float4(tl_w2_bf16_lo(bv0.x), tl_w2_bf16_hi(bv0.x), tl_w2_bf16_lo(bv0.y), tl_w2_bf16_hi(bv0.y));
-      float4 v1 = make_float4(tl_w2_bf16_lo(bv1.x), tl_w2_bf16_hi(bv1.x), tl_w2_bf16_lo(bv1.y), tl_w2_bf16_hi(bv1.y));
-
-      float4 a0, a1;
-      if (slot == 0u) {
-        a0 = v0; a1 = v1;
-      } else {
-        a0.x = __fadd_rn(acc0[rs].x, v0.x); a0.y = __fadd_rn(acc0[rs].y, v0.y);
-        a0.z = __fadd_rn(acc0[rs].z, v0.z); a0.w = __fadd_rn(acc0[rs].w, v0.w);
-        a1.x = __fadd_rn(acc1[rs].x, v1.x); a1.y = __fadd_rn(acc1[rs].y, v1.y);
-        a1.z = __fadd_rn(acc1[rs].z, v1.z); a1.w = __fadd_rn(acc1[rs].w, v1.w);
-      }
-
-      if (!is_last) {
-        tl_w2_stg_cg_f4(acc_f4 + lane, a0, pol_el);
-        tl_w2_stg_cg_f4(acc_f4 + lane + 32, a1, pol_el);
-        rel_mask |= (1u << rs);
-      } else {
-        if (has_shared) {
-          a0.x = __fadd_rn(a0.x, tl_w2_bf16_lo(shv0[rs].x)); a0.y = __fadd_rn(a0.y, tl_w2_bf16_hi(shv0[rs].x));
-          a0.z = __fadd_rn(a0.z, tl_w2_bf16_lo(shv0[rs].y)); a0.w = __fadd_rn(a0.w, tl_w2_bf16_hi(shv0[rs].y));
-          a1.x = __fadd_rn(a1.x, tl_w2_bf16_lo(shv1[rs].x)); a1.y = __fadd_rn(a1.y, tl_w2_bf16_hi(shv1[rs].x));
-          a1.z = __fadd_rn(a1.z, tl_w2_bf16_lo(shv1[rs].y)); a1.w = __fadd_rn(a1.w, tl_w2_bf16_hi(shv1[rs].y));
+        float4 a0, a1;
+        uint2 shv0, shv1;
+        if (slot != 0u) {
+          a0 = tl_w2_ldg_cg_f4_nh(acc_f4 + lane);
+          a1 = tl_w2_ldg_cg_f4_nh(acc_f4 + lane + 32);
         }
-        const uint2 out0 = make_uint2(tl_w2_pack_bf16x2(a0.x, a0.y), tl_w2_pack_bf16x2(a0.z, a0.w));
-        const uint2 out1 = make_uint2(tl_w2_pack_bf16x2(a1.x, a1.y), tl_w2_pack_bf16x2(a1.z, a1.w));
-        int owner, lrow;
-        if (qa > 0) {
-          if (tok < ma) {
-            if (qa_pow2) { owner = tok >> qa_shift; lrow = tok & qa_mask; }
-            else { owner = tok / qa; lrow = tok % qa; }
-          } else {
-            const int adj = tok - ma;
-            if (qb_pow2) { owner = adj >> qb_shift; lrow = qa + (adj & qb_mask); }
-            else { owner = adj / qb; lrow = qa + (adj % qb); }
-          }
-        } else {
-          if (lr_pow2) { owner = tok >> lr_shift; lrow = tok & lr_mask; }
-          else { owner = tok / local_rows; lrow = tok % local_rows; }
+        if (is_last && has_shared) {
+          asm volatile("ld.global.nc.L1::no_allocate.L2::cache_hint.v2.u32 {%0,%1}, [%2], %3;"
+                       : "=r"(shv0.x), "=r"(shv0.y)
+                       : "l"(sh + static_cast<size_t>(tok) * hidden_dim + global_col + 4 * lane), "l"(pol_ef));
+          asm volatile("ld.global.nc.L1::no_allocate.L2::cache_hint.v2.u32 {%0,%1}, [%2], %3;"
+                       : "=r"(shv1.x), "=r"(shv1.y)
+                       : "l"(sh + static_cast<size_t>(tok) * hidden_dim + global_col + 128 + 4 * lane), "l"(pol_ef));
         }
-        uint16_t* dst_row = (owner == self_rank)
-            ? (recv_s + static_cast<size_t>(lrow) * band_width)
-            : (send_b + (static_cast<size_t>(owner) * local_rows + lrow) * band_width);
-        const int dst_col = sub_band * 256;
-        asm volatile("st.global.L2::cache_hint.v2.u32 [%0], {%1,%2}, %3;"
-                     :: "l"(dst_row + dst_col + 4 * lane), "r"(out0.x), "r"(out0.y), "l"(pol_ef) : "memory");
-        asm volatile("st.global.L2::cache_hint.v2.u32 [%0], {%1,%2}, %3;"
-                     :: "l"(dst_row + dst_col + 128 + 4 * lane), "r"(out1.x), "r"(out1.y), "l"(pol_ef) : "memory");
-        __syncwarp();
-        if (lane < 8) asm volatile("discard.global.L2 [%0], 128;" :: "l"(acc_f4 + lane * 8) : "memory");
-        if (is_last_sub) {
-          if (lane == 0) tickets[tok] = 0u;
+
+        const uint2 bv0 = *reinterpret_cast<const uint2*>(sm + lr * STRIDE + 4 * lane);
+        const uint2 bv1 = *reinterpret_cast<const uint2*>(sm + lr * STRIDE + 128 + 4 * lane);
+        float4 v0 = make_float4(tl_w2_bf16_lo(bv0.x), tl_w2_bf16_hi(bv0.x), tl_w2_bf16_lo(bv0.y), tl_w2_bf16_hi(bv0.y));
+        float4 v1 = make_float4(tl_w2_bf16_lo(bv1.x), tl_w2_bf16_hi(bv1.x), tl_w2_bf16_lo(bv1.y), tl_w2_bf16_hi(bv1.y));
+
+        if (slot == 0u) {
+          a0 = v0; a1 = v1;
         } else {
+          a0.x = __fadd_rn(a0.x, v0.x); a0.y = __fadd_rn(a0.y, v0.y);
+          a0.z = __fadd_rn(a0.z, v0.z); a0.w = __fadd_rn(a0.w, v0.w);
+          a1.x = __fadd_rn(a1.x, v1.x); a1.y = __fadd_rn(a1.y, v1.y);
+          a1.z = __fadd_rn(a1.z, v1.z); a1.w = __fadd_rn(a1.w, v1.w);
+        }
+
+        if (!is_last) {
+          tl_w2_stg_cg_f4_nh(acc_f4 + lane, a0);
+          tl_w2_stg_cg_f4_nh(acc_f4 + lane + 32, a1);
           rel_mask |= (1u << rs);
+        } else {
+          if (has_shared) {
+            a0.x = __fadd_rn(a0.x, tl_w2_bf16_lo(shv0.x)); a0.y = __fadd_rn(a0.y, tl_w2_bf16_hi(shv0.x));
+            a0.z = __fadd_rn(a0.z, tl_w2_bf16_lo(shv0.y)); a0.w = __fadd_rn(a0.w, tl_w2_bf16_hi(shv0.y));
+            a1.x = __fadd_rn(a1.x, tl_w2_bf16_lo(shv1.x)); a1.y = __fadd_rn(a1.y, tl_w2_bf16_hi(shv1.x));
+            a1.z = __fadd_rn(a1.z, tl_w2_bf16_lo(shv1.y)); a1.w = __fadd_rn(a1.w, tl_w2_bf16_hi(shv1.y));
+          }
+          const uint2 out0 = make_uint2(tl_w2_pack_bf16x2(a0.x, a0.y), tl_w2_pack_bf16x2(a0.z, a0.w));
+          const uint2 out1 = make_uint2(tl_w2_pack_bf16x2(a1.x, a1.y), tl_w2_pack_bf16x2(a1.z, a1.w));
+          int owner, lrow;
+          if (qa > 0) {
+            if (tok < ma) {
+              if (qa_pow2) { owner = tok >> qa_shift; lrow = tok & qa_mask; }
+              else { owner = tok / qa; lrow = tok % qa; }
+            } else {
+              const int adj = tok - ma;
+              if (qb_pow2) { owner = adj >> qb_shift; lrow = qa + (adj & qb_mask); }
+              else { owner = adj / qb; lrow = qa + (adj % qb); }
+            }
+          } else {
+            if (lr_pow2) { owner = tok >> lr_shift; lrow = tok & lr_mask; }
+            else { owner = tok / local_rows; lrow = tok % local_rows; }
+          }
+          uint16_t* dst_row = (owner == self_rank)
+              ? (recv_s + static_cast<size_t>(lrow) * band_width)
+              : (send_b + (static_cast<size_t>(owner) * local_rows + lrow) * band_width);
+          const int dst_col = sub_band * 256;
+          asm volatile("st.global.L2::cache_hint.v2.u32 [%0], {%1,%2}, %3;"
+                       :: "l"(dst_row + dst_col + 4 * lane), "r"(out0.x), "r"(out0.y), "l"(pol_ef) : "memory");
+          asm volatile("st.global.L2::cache_hint.v2.u32 [%0], {%1,%2}, %3;"
+                       :: "l"(dst_row + dst_col + 128 + 4 * lane), "r"(out1.x), "r"(out1.y), "l"(pol_ef) : "memory");
+          __syncwarp();
+          if (lane < 8) asm volatile("discard.global.L2 [%0], 128;" :: "l"(acc_f4 + lane * 8) : "memory");
+          if (is_last_sub) {
+            if (lane == 0) tickets[tok] = 0u;
+          } else {
+            rel_mask |= (1u << rs);
+          }
+        }
+      }
+    } else {
+      float4 acc0[R_PER_WARP], acc1[R_PER_WARP];
+      uint2 shv0[R_PER_WARP], shv1[R_PER_WARP];
+      int toks[R_PER_WARP];
+      uint32_t slots[R_PER_WARP];
+
+      #pragma unroll
+      for (int rs = 0; rs < R_PER_WARP; ++rs) {
+        if ((ready_mask & (1u << rs)) == 0u) continue;
+        const int tok = __shfl_sync(0xFFFFFFFFu, my_tok, rs);
+        const uint32_t slot = __shfl_sync(0xFFFFFFFFu, my_slot, rs);
+        toks[rs] = tok;
+        slots[rs] = slot;
+        const bool is_last = (slot == static_cast<uint32_t>(TOPK - 1));
+        if (slot != 0u) {
+          float4* acc_f4 = reinterpret_cast<float4*>(band_fp32 + static_cast<size_t>(tok) * 256);
+          const uint64_t rpol = is_last ? pol_ef : pol_el;
+          acc0[rs] = tl_w2_ldg_cg_f4_hint(acc_f4 + lane, rpol);
+          acc1[rs] = tl_w2_ldg_cg_f4_hint(acc_f4 + lane + 32, rpol);
+        }
+        if (is_last && has_shared) {
+          asm volatile("ld.global.nc.L1::no_allocate.L2::cache_hint.v2.u32 {%0,%1}, [%2], %3;"
+                       : "=r"(shv0[rs].x), "=r"(shv0[rs].y)
+                       : "l"(sh + static_cast<size_t>(tok) * hidden_dim + global_col + 4 * lane), "l"(pol_ef));
+          asm volatile("ld.global.nc.L1::no_allocate.L2::cache_hint.v2.u32 {%0,%1}, [%2], %3;"
+                       : "=r"(shv1[rs].x), "=r"(shv1[rs].y)
+                       : "l"(sh + static_cast<size_t>(tok) * hidden_dim + global_col + 128 + 4 * lane), "l"(pol_ef));
+        }
+      }
+
+      #pragma unroll
+      for (int rs = 0; rs < R_PER_WARP; ++rs) {
+        if ((ready_mask & (1u << rs)) == 0u) continue;
+        const int lr = warp + rs * NUM_WARPS;
+        const int tok = toks[rs];
+        const uint32_t slot = slots[rs];
+        const bool is_last = (slot == static_cast<uint32_t>(TOPK - 1));
+        float4* acc_f4 = reinterpret_cast<float4*>(band_fp32 + static_cast<size_t>(tok) * 256);
+
+        const uint2 bv0 = *reinterpret_cast<const uint2*>(sm + lr * STRIDE + 4 * lane);
+        const uint2 bv1 = *reinterpret_cast<const uint2*>(sm + lr * STRIDE + 128 + 4 * lane);
+        float4 v0 = make_float4(tl_w2_bf16_lo(bv0.x), tl_w2_bf16_hi(bv0.x), tl_w2_bf16_lo(bv0.y), tl_w2_bf16_hi(bv0.y));
+        float4 v1 = make_float4(tl_w2_bf16_lo(bv1.x), tl_w2_bf16_hi(bv1.x), tl_w2_bf16_lo(bv1.y), tl_w2_bf16_hi(bv1.y));
+
+        float4 a0, a1;
+        if (slot == 0u) {
+          a0 = v0; a1 = v1;
+        } else {
+          a0.x = __fadd_rn(acc0[rs].x, v0.x); a0.y = __fadd_rn(acc0[rs].y, v0.y);
+          a0.z = __fadd_rn(acc0[rs].z, v0.z); a0.w = __fadd_rn(acc0[rs].w, v0.w);
+          a1.x = __fadd_rn(acc1[rs].x, v1.x); a1.y = __fadd_rn(acc1[rs].y, v1.y);
+          a1.z = __fadd_rn(acc1[rs].z, v1.z); a1.w = __fadd_rn(acc1[rs].w, v1.w);
+        }
+
+        if (!is_last) {
+          tl_w2_stg_cg_f4_hint(acc_f4 + lane, a0, pol_el);
+          tl_w2_stg_cg_f4_hint(acc_f4 + lane + 32, a1, pol_el);
+          rel_mask |= (1u << rs);
+        } else {
+          if (has_shared) {
+            a0.x = __fadd_rn(a0.x, tl_w2_bf16_lo(shv0[rs].x)); a0.y = __fadd_rn(a0.y, tl_w2_bf16_hi(shv0[rs].x));
+            a0.z = __fadd_rn(a0.z, tl_w2_bf16_lo(shv0[rs].y)); a0.w = __fadd_rn(a0.w, tl_w2_bf16_hi(shv0[rs].y));
+            a1.x = __fadd_rn(a1.x, tl_w2_bf16_lo(shv1[rs].x)); a1.y = __fadd_rn(a1.y, tl_w2_bf16_hi(shv1[rs].x));
+            a1.z = __fadd_rn(a1.z, tl_w2_bf16_lo(shv1[rs].y)); a1.w = __fadd_rn(a1.w, tl_w2_bf16_hi(shv1[rs].y));
+          }
+          const uint2 out0 = make_uint2(tl_w2_pack_bf16x2(a0.x, a0.y), tl_w2_pack_bf16x2(a0.z, a0.w));
+          const uint2 out1 = make_uint2(tl_w2_pack_bf16x2(a1.x, a1.y), tl_w2_pack_bf16x2(a1.z, a1.w));
+          int owner, lrow;
+          if (qa > 0) {
+            if (tok < ma) {
+              if (qa_pow2) { owner = tok >> qa_shift; lrow = tok & qa_mask; }
+              else { owner = tok / qa; lrow = tok % qa; }
+            } else {
+              const int adj = tok - ma;
+              if (qb_pow2) { owner = adj >> qb_shift; lrow = qa + (adj & qb_mask); }
+              else { owner = adj / qb; lrow = qa + (adj % qb); }
+            }
+          } else {
+            if (lr_pow2) { owner = tok >> lr_shift; lrow = tok & lr_mask; }
+            else { owner = tok / local_rows; lrow = tok % local_rows; }
+          }
+          uint16_t* dst_row = (owner == self_rank)
+              ? (recv_s + static_cast<size_t>(lrow) * band_width)
+              : (send_b + (static_cast<size_t>(owner) * local_rows + lrow) * band_width);
+          const int dst_col = sub_band * 256;
+          asm volatile("st.global.L2::cache_hint.v2.u32 [%0], {%1,%2}, %3;"
+                       :: "l"(dst_row + dst_col + 4 * lane), "r"(out0.x), "r"(out0.y), "l"(pol_ef) : "memory");
+          asm volatile("st.global.L2::cache_hint.v2.u32 [%0], {%1,%2}, %3;"
+                       :: "l"(dst_row + dst_col + 128 + 4 * lane), "r"(out1.x), "r"(out1.y), "l"(pol_ef) : "memory");
+          __syncwarp();
+          if (lane < 8) asm volatile("discard.global.L2 [%0], 128;" :: "l"(acc_f4 + lane * 8) : "memory");
+          if (is_last_sub) {
+            if (lane == 0) tickets[tok] = 0u;
+          } else {
+            rel_mask |= (1u << rs);
+          }
         }
       }
     }
@@ -3060,6 +3306,7 @@ def moe_w2_l2_ticket_band(
     num_sms: int = 48,
     block_M: int = TALL_BLOCK_M,
     a_evict: str | None = "evict_first",
+    persist_l2: bool = False,
 ):
     """Persistent 512-thread packed-FP4 SMEM W2 GEMM fused with L2-resident
     FP32 ticket-ordered combine, shared-expert add, and branchless DirectMesh
@@ -3068,13 +3315,16 @@ def moe_w2_l2_ticket_band(
     c_rows = 48 if block_M % 48 == 0 else (32 if block_M % 32 == 0 else 16)
     assert block_M % c_rows == 0 and block_M <= 128
     c_chunks = block_M // c_rows
+    chunk_a = 16
+    use_cond_a = block_M > chunk_a and block_M % chunk_a == 0
+    n_achunks = block_M // chunk_a
     a_tma_kw = {"eviction_policy": a_evict} if a_evict is not None else {}
     sfa_total = block_M * (K // block_K + (K % block_K > 0))
     sfa_copies = tilelang.cdiv(sfa_total, threads)
     slabs = block_N // slab_N  # 2
     tail = K % block_K
     k_full = K // block_K
-    assert tail in (0, 64) and k_full >= 2 and (k_full % 2 == 0)
+    assert tail in (0, 64) and k_full >= 2
     k_blocks = k_full + (tail > 0)
     band_N = N // n_bands
     assert band_N % block_N == 0
@@ -3138,7 +3388,8 @@ def moe_w2_l2_ticket_band(
             tile_s = T.alloc_shared((1,), T.int32)
             C_local = T.alloc_fragment((block_M, block_N), T.float32)
             loaded = T.alloc_barrier([32] * stages)
-            flip_phase = (k_full // 2) % 2 == 1
+            flip_phase_0 = ((k_full + 1) // 2) % 2 == 1
+            flip_phase_1 = (k_full // 2) % 2 == 1
             tx = T.get_thread_binding()
             wid = tx // 32
             lane = tx % 32
@@ -3167,13 +3418,41 @@ def moe_w2_l2_ticket_band(
                     else:
                         expert = TileExpert[t]
                         if expert >= 0:
-                            # Stage 0 preload FIRST so TMA overlaps with Order/SFA/SFB setup.
-                            T.tma_copy(
-                                A[t * block_M : (t + 1) * block_M, 0:block_K],
-                                A_shared[0, 0:block_M, 0:block_K],
-                                barrier=loaded[0],
-                                **a_tma_kw,
-                            )
+                            if use_cond_a:
+                                # Load Order first so dead 16-row A TMA slices are never read from DRAM.
+                                if tx < block_M:
+                                    route = Order[t * block_M + tx]
+                                    if route >= 0:
+                                        sm_tok[tx] = route // topk
+                                        sm_slot[tx] = T.cast(route % topk, T.uint8)
+                                    else:
+                                        sm_tok[tx] = -1
+                                        sm_slot[tx] = T.uint8(0)
+                                T.sync_threads()
+                                for ac in T.unroll(n_achunks):
+                                    if (ac == 0) | (sm_tok[ac * chunk_a] >= 0):
+                                        T.tma_copy(
+                                            A[
+                                                t * block_M + ac * chunk_a : t * block_M
+                                                + (ac + 1) * chunk_a,
+                                                0:block_K,
+                                            ],
+                                            A_shared[
+                                                0,
+                                                ac * chunk_a : (ac + 1) * chunk_a,
+                                                0:block_K,
+                                            ],
+                                            barrier=loaded[0],
+                                            **a_tma_kw,
+                                        )
+                            else:
+                                # Stage 0 preload FIRST so TMA overlaps with Order/SFA/SFB setup.
+                                T.tma_copy(
+                                    A[t * block_M : (t + 1) * block_M, 0:block_K],
+                                    A_shared[0, 0:block_M, 0:block_K],
+                                    barrier=loaded[0],
+                                    **a_tma_kw,
+                                )
                             for q in T.unroll(slabs):
                                 tile0 = (expert * n_slabs + bx * slabs + q) * k_full
                                 T.tma_copy(
@@ -3189,25 +3468,33 @@ def moe_w2_l2_ticket_band(
                             if tx < 32:
                                 T.barrier_arrive(loaded[0])
 
-                            if tx < block_M:
-                                route = Order[t * block_M + tx]
-                                if route >= 0:
-                                    sm_tok[tx] = route // topk
-                                    sm_slot[tx] = T.cast(route % topk, T.uint8)
-                                else:
-                                    sm_tok[tx] = -1
-                                    sm_slot[tx] = T.uint8(0)
+                            if not use_cond_a:
+                                if tx < block_M:
+                                    route = Order[t * block_M + tx]
+                                    if route >= 0:
+                                        sm_tok[tx] = route // topk
+                                        sm_slot[tx] = T.cast(route % topk, T.uint8)
+                                    else:
+                                        sm_tok[tx] = -1
+                                        sm_slot[tx] = T.uint8(0)
                             # Coalesced multi-thread SFA_all preload.
                             for sc in T.unroll(sfa_copies):
                                 sidx = sc * threads + tx
                                 if sidx < sfa_total:
                                     r_s = sidx // k_blocks
                                     k_s = sidx % k_blocks
-                                    SFA_all[k_s, r_s, 0] = T.if_then_else(
-                                        Order[t * block_M + r_s] >= 0,
-                                        SFA[t * block_M + r_s, k_s],
-                                        T.uint32(0),
-                                    )
+                                    if use_cond_a:
+                                        SFA_all[k_s, r_s, 0] = T.if_then_else(
+                                            sm_tok[r_s] >= 0,
+                                            SFA[t * block_M + r_s, k_s],
+                                            T.uint32(0),
+                                        )
+                                    else:
+                                        SFA_all[k_s, r_s, 0] = T.if_then_else(
+                                            Order[t * block_M + r_s] >= 0,
+                                            SFA[t * block_M + r_s, k_s],
+                                            T.uint32(0),
+                                        )
                             # Warp-parallel 1-bit + CSR decode of all (q, kk) SFB_all slabs
                             # (zero SFB loads in K-loop; overlaps with stage 0 TMA).
                             for it in T.unroll(sfb_warp_iters):
@@ -3246,15 +3533,36 @@ def moe_w2_l2_ticket_band(
                                 if ko + 1 < k_blocks:
                                     nxt = ko + 1
                                     if nxt < k_full:
-                                        T.tma_copy(
-                                            A[
-                                                t * block_M : (t + 1) * block_M,
-                                                nxt * block_K : (nxt + 1) * block_K,
-                                            ],
-                                            A_shared[nxt_s, 0:block_M, 0:block_K],
-                                            barrier=loaded[nxt_s],
-                                            **a_tma_kw,
-                                        )
+                                        if use_cond_a:
+                                            for ac in T.unroll(n_achunks):
+                                                if (ac == 0) | (sm_tok[ac * chunk_a] >= 0):
+                                                    T.tma_copy(
+                                                        A[
+                                                            t * block_M + ac * chunk_a : t
+                                                            * block_M
+                                                            + (ac + 1) * chunk_a,
+                                                            nxt * block_K : (nxt + 1)
+                                                            * block_K,
+                                                        ],
+                                                        A_shared[
+                                                            nxt_s,
+                                                            ac * chunk_a : (ac + 1)
+                                                            * chunk_a,
+                                                            0:block_K,
+                                                        ],
+                                                        barrier=loaded[nxt_s],
+                                                        **a_tma_kw,
+                                                    )
+                                        else:
+                                            T.tma_copy(
+                                                A[
+                                                    t * block_M : (t + 1) * block_M,
+                                                    nxt * block_K : (nxt + 1) * block_K,
+                                                ],
+                                                A_shared[nxt_s, 0:block_M, 0:block_K],
+                                                barrier=loaded[nxt_s],
+                                                **a_tma_kw,
+                                            )
                                         for q in T.unroll(slabs):
                                             tilen = (
                                                 expert * n_slabs + bx * slabs + q
@@ -3279,38 +3587,56 @@ def moe_w2_l2_ticket_band(
                                         r = tx // 4
                                         col = (tx % 4) * 16
                                         if r < block_M:
-                                            T.ptx_cp_async(
-                                                T.access_ptr(
-                                                    A_shared[nxt_s, r, col], "w", 16
-                                                ),
-                                                T.access_ptr(
-                                                    A[
-                                                        t * block_M + r,
-                                                        nxt * block_K + col,
-                                                    ],
-                                                    "r",
+                                            if persist_l2 and a_evict == "evict_first":
+                                                T.call_extern(
+                                                    "handle",
+                                                    "tl_w2_cp_async_ef16_z",
+                                                    T.address_of(
+                                                        A_shared[nxt_s, r, col]
+                                                    ),
+                                                    T.address_of(
+                                                        A[
+                                                            t * block_M + r,
+                                                            nxt * block_K + col,
+                                                        ]
+                                                    ),
+                                                    T.if_then_else(sm_tok[r] >= 0, 16, 0),
+                                                )
+                                            else:
+                                                T.ptx_cp_async(
+                                                    T.access_ptr(
+                                                        A_shared[nxt_s, r, col],
+                                                        "w",
+                                                        16,
+                                                    ),
+                                                    T.access_ptr(
+                                                        A[
+                                                            t * block_M + r,
+                                                            nxt * block_K + col,
+                                                        ],
+                                                        "r",
+                                                        16,
+                                                    ),
                                                     16,
-                                                ),
-                                                16,
-                                            )
+                                                    T.if_then_else(sm_tok[r] >= 0, 16, 0),
+                                                )
                                         j = tx // 2
                                         bcol = (tx % 2) * 16
-                                        T.ptx_cp_async(
-                                            T.access_ptr(
-                                                B_shared_u8[nxt_s, j, bcol], "w", 16
+                                        T.call_extern(
+                                            "handle",
+                                            "tl_w2_cp_async_ef16",
+                                            T.address_of(
+                                                B_shared_u8[nxt_s, j, bcol]
                                             ),
-                                            T.access_ptr(
+                                            T.address_of(
                                                 BT[
                                                     expert * n_slabs
                                                     + bx * slabs
                                                     + j // slab_N,
                                                     j % slab_N,
                                                     bcol,
-                                                ],
-                                                "r",
-                                                16,
+                                                ]
                                             ),
-                                            16,
                                         )
                                         T.ptx_commit_group()
 
@@ -3346,42 +3672,46 @@ def moe_w2_l2_ticket_band(
                                     )
 
                             for ch in T.unroll(c_chunks):
-                                if ch > 0:
+                                if (ch == 0) | (sm_tok[ch * c_rows] >= 0):
+                                    if ch > 0:
+                                        T.sync_threads()
+                                    for i, j in T.Parallel(block_M, block_N):
+                                        if (i >= ch * c_rows) & (i < (ch + 1) * c_rows):
+                                            C_chunk[i - ch * c_rows, j] = T.cast(
+                                                C_local[i, j], T.bfloat16
+                                            )
                                     T.sync_threads()
-                                for i, j in T.Parallel(block_M, block_N):
-                                    if (i >= ch * c_rows) & (i < (ch + 1) * c_rows):
-                                        C_chunk[i - ch * c_rows, j] = T.cast(
-                                            C_local[i, j], T.bfloat16
-                                        )
-                                T.sync_threads()
-                                if flip_phase and ch == 0 and tx < 32:
-                                    T.barrier_arrive(loaded[0])
-                                    T.barrier_arrive(loaded[1])
-                                T.call_extern(
-                                    "handle",
-                                    f"tl_w2_l2_ticket_combine_direct<{c_rows}, {c_stride}, 16, {topk}>",
-                                    T.address_of(C_chunk[0, 0]),
-                                    T.address_of(sm_tok[0]),
-                                    T.address_of(sm_slot[0]),
-                                    T.address_of(BandFP32[0, 0]),
-                                    T.address_of(Tickets[0]),
-                                    T.address_of(Shared[0, 0]),
-                                    T.address_of(SendBuf[0, 0, 0]),
-                                    T.address_of(RecvSelf[0, 0]),
-                                    ch * c_rows,
-                                    sb,
-                                    bx * block_N,
-                                    N,
-                                    band_N,
-                                    tk_base,
-                                    is_last_sub,
-                                    has_shared,
-                                    self_rank,
-                                    world_size,
-                                    local_rows,
-                                    ab_remap,
-                                    tx,
-                                )
+                                    if ch == 0 and tx < 32:
+                                        if flip_phase_0:
+                                            T.barrier_arrive(loaded[0])
+                                        if flip_phase_1:
+                                            T.barrier_arrive(loaded[1])
+                                    T.call_extern(
+                                        "handle",
+                                        f"tl_w2_l2_ticket_combine_direct<{c_rows}, {c_stride}, 16, {topk}, {1 if persist_l2 else 0}>",
+                                        T.address_of(C_chunk[0, 0]),
+                                        T.address_of(sm_tok[0]),
+                                        T.address_of(sm_slot[0]),
+                                        T.address_of(BandFP32[0, 0]),
+                                        T.address_of(Tickets[0]),
+                                        T.address_of(Shared[0, 0]),
+                                        T.address_of(SendBuf[0, 0, 0]),
+                                        T.address_of(RecvSelf[0, 0]),
+                                        ch * c_rows,
+                                        sb,
+                                        bx * block_N,
+                                        N,
+                                        band_N,
+                                        tk_base,
+                                        is_last_sub,
+                                        has_shared,
+                                        self_rank,
+                                        world_size,
+                                        local_rows,
+                                        ab_remap,
+                                        tx,
+                                    )
+                            T.sync_threads()
                 T.sync_threads()
 
     if tail > 0:
@@ -6811,7 +7141,22 @@ class MoeExpertsV41Plan:
             if late_rows is None
             else int(late_rows)
         )
-        mid_min_routes = decode_block_M * num_experts
+        use_ws_mid = (
+            block_M != decode_block_M
+            and not self.slot_map
+            and self.narrow_codes
+            and self.block_N == 128
+            and intermediate % 64 == 0
+            and hidden % FP4_TMA_K == 0
+            and _ws_gate_up_block_n(2 * intermediate) > 0
+            and block_M in (32, 48, 64, 96)
+        )
+        mid_min_routes = (
+            min(decode_block_M * num_experts, _CHUNK + 1)
+            if use_ws_mid
+            else decode_block_M * num_experts
+        )
+        self.mid_min_routes = mid_min_routes
         prefill_routes_per_expert = (
             max(decode_block_M, block_M * 3 // 4)
             if (not self.slot_map and prefill_block_M > block_M)
@@ -6871,7 +7216,6 @@ class MoeExpertsV41Plan:
             and self._default_bands >= 2
             and hidden % (self._default_bands * 256) == 0
             and (intermediate // FP4_TMA_K) >= 2
-            and (intermediate // FP4_TMA_K) % 2 == 0
             and (intermediate % FP4_TMA_K) in (0, 64)
         )
         self._has_l2_ticket_w2 = has_l2_ticket
@@ -6978,8 +7322,7 @@ class MoeExpertsV41Plan:
 
     def _has_mid_tiles(self) -> bool:
         return self.block_M != self.decode_block_M and (
-            self.max_rows is None
-            or self.max_rows * self.topk >= self.decode_block_M * self.num_experts
+            self.max_rows is None or self.max_rows * self.topk >= self.mid_min_routes
         )
 
     def _has_prefill_tiles(self) -> bool:
@@ -7021,7 +7364,14 @@ class MoeExpertsV41Plan:
             and (
                 self._has_prefill_tiles()
                 or bool(self.tall_dispatch)
-                or self._has_l2_ticket_w2
+                or (
+                    self._has_l2_ticket_w2
+                    and (
+                        self._has_mid_tiles()
+                        or self.max_rows is None
+                        or self.max_rows * self.topk > _CHUNK
+                    )
+                )
             )
         )
 
@@ -7286,6 +7636,7 @@ class MoeExpertsV41Plan:
                         num_sms=num_sms,
                         block_M=TALL_BLOCK_M,
                         a_evict="evict_first",
+                        persist_l2=True,
                     )
             kernels["banded_combine"] = prepare.call(
                 moe_combine_v41,
@@ -7393,18 +7744,18 @@ class MoeExpertsV41Plan:
         return kernels
 
     def tile_height(self, rows: int) -> int:
-        """The tile height of a call of ``rows`` tokens: 128-row ``tall_`` tiles from
-        8,192 rows when enabled, ``prefill_block_M`` once ``rows * topk >=
+        """The tile height of a call of ``rows`` tokens: 96-row ``tall_`` tiles from
+        4,096 rows when enabled, ``prefill_block_M`` once ``rows * topk >=
         self.prefill_min_routes`` (1,536 tokens for V4.1's 384 experts at top-6),
-        ``block_M`` once ``rows * topk >= decode_block_M * num_experts`` (1,024
-        tokens), else ``decode_block_M``. Decode steps and their CUDA graphs stay at
+        ``block_M`` once ``rows * topk >= self.mid_min_routes`` (86 tokens for V4.1's
+        warp-specialized 32-row W1/W3, else ``decode_block_M * num_experts``), else
         ``decode_block_M``."""
         routes = rows * self.topk
         if routes >= self.prefill_min_routes:
             if self.tall_dispatch and rows >= TALL_PREFILL_ROWS:
                 return TALL_BLOCK_M
             return self.prefill_block_M
-        if routes >= self.decode_block_M * self.num_experts:
+        if routes >= self.mid_min_routes:
             return self.block_M
         return self.decode_block_M
 
@@ -7441,12 +7792,13 @@ class MoeExpertsV41Plan:
         plan's kernels, stored on the plans once prepared."""
 
         def calls() -> list[prepare.TileLangCall]:
-            from spark_ds41.tilelang.expert_offload import expert_offload_calls
-
             out = _calls(self.kernels())
             for dispatch in self._dispatches():
                 out.extend(_calls(dispatch.kernels()))
-            out.extend(expert_offload_calls())
+            if self.slot_map:
+                from spark_ds41.tilelang.expert_offload import expert_offload_calls
+
+                out.extend(expert_offload_calls())
             return out
 
         def bind() -> None:
@@ -7482,6 +7834,8 @@ class MoeExpertsV41Plan:
     def _ensure_decode_1bit_buffers(
         self, rows: int, tiles: int, device: torch.device
     ) -> None:
+        from vllm.v1.worker.workspace import retain_cuda_graph_capture_resource
+
         n_slabs = self.hidden // self.block_N
         if (
             self._decode_done_cnt is None
@@ -7498,21 +7852,32 @@ class MoeExpertsV41Plan:
             self._decode_dummy_exc = torch.zeros(
                 (1,), dtype=torch.uint32, device=device
             )
-        if self.has_mega_decode_1bit and (
-            self._decode_exp_done is None
-            or self._decode_exp_done.device != device
-            or self._decode_exp_done.shape[0] < tiles
-        ):
-            tcap = max(
-                tiles,
-                layout_tiles(3, self.topk, self.decode_block_M, self.num_experts),
+        if self.has_mega_decode_1bit:
+            mega_tiles = layout_tiles(
+                3, self.topk, self.decode_block_M, self.num_experts
             )
-            self._decode_exp_done = torch.zeros(
-                (tcap,), dtype=torch.uint32, device=device
+            need_mega = (
+                self._decode_exp_done is None
+                or self._decode_exp_done.device != device
+                or (rows <= 3 and self._decode_exp_done.shape[0] < tiles)
             )
-            self._decode_ready_q = torch.zeros(
-                (tcap,), dtype=torch.uint32, device=device
+            if need_mega:
+                tcap = max(tiles if rows <= 3 else 0, mega_tiles)
+                self._decode_exp_done = torch.zeros(
+                    (tcap,), dtype=torch.uint32, device=device
+                )
+                self._decode_ready_q = torch.zeros(
+                    (tcap,), dtype=torch.uint32, device=device
+                )
+        retain_cuda_graph_capture_resource(
+            (
+                self._decode_done_cnt,
+                self._decode_ctrl,
+                self._decode_dummy_exc,
+                self._decode_exp_done,
+                self._decode_ready_q,
             )
+        )
 
     def prepare_weight(
         self,
@@ -7537,12 +7902,11 @@ class MoeExpertsV41Plan:
                 scale, 128
             )
         else:
-            packed = pack_expert_scale_codes(scale)
-            base = packed.base
-            codes = tile_codes(packed.codes, self.block_N)
+            packed_codes, base = pack_scale_codes(scale)
+            codes = tile_codes(packed_codes, self.block_N)
             codes_2bit = None
             narrow_offsets = None
-            del packed
+            del packed_codes
         tiles, tails = tile_expert_weights(
             w.view(torch.int8), self.block_N, interleave_gate_up=fuse_interleave
         )
@@ -8233,6 +8597,9 @@ class MoeExpertsV41Plan:
                 else y.view(-1)[: rows * self.hidden].view(rows, self.hidden)
             )
 
+            dev_idx = dev.index if dev.index is not None else torch.cuda.current_device()
+            use_l2_persist = height == TALL_BLOCK_M and self.tall_dispatch
+
             def run_band_direct(
                 band_idx: int,
                 send_buf: torch.Tensor,
@@ -8243,26 +8610,42 @@ class MoeExpertsV41Plan:
                 ab_remap: int | bool,
             ) -> None:
                 work_ctrs.zero_()
-                l2_ticket_kernel(
-                    hq,
-                    h_words,
-                    *down_args,
-                    order,
-                    tile_expert,
-                    num_tiles_t,
-                    sh_buf,
-                    band_fp32,
-                    tickets,
-                    work_ctrs,
-                    send_buf,
-                    recv_self,
-                    int(band_idx),
-                    int(has_sh),
-                    int(self_rank),
-                    int(world_size),
-                    int(local_rows),
-                    int(ab_remap),
-                )
+                stream_ptr = torch.cuda.current_stream(dev).cuda_stream
+                if use_l2_persist and band_idx == 0:
+                    _set_l2_persist_window(
+                        dev_idx,
+                        stream_ptr,
+                        band_fp32.data_ptr(),
+                        band_fp32.nbytes,
+                        True,
+                    )
+                try:
+                    l2_ticket_kernel(
+                        hq,
+                        h_words,
+                        *down_args,
+                        order,
+                        tile_expert,
+                        num_tiles_t,
+                        sh_buf,
+                        band_fp32,
+                        tickets,
+                        work_ctrs,
+                        send_buf,
+                        recv_self,
+                        int(band_idx),
+                        int(has_sh),
+                        int(self_rank),
+                        int(world_size),
+                        int(local_rows),
+                        int(ab_remap),
+                    )
+                except Exception:
+                    if use_l2_persist:
+                        _reset_l2_persist_window(dev_idx, stream_ptr)
+                    raise
+                if use_l2_persist and band_idx == bands - 1:
+                    _reset_l2_persist_window(dev_idx, stream_ptr)
 
             run_band._sp_banded_direct = run_band_direct
 

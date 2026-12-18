@@ -312,6 +312,10 @@ def test_bounded_moe_and_router_declarations_omit_unreachable_cold_boot_kernels(
         "swiglu",
         "late_gate_up",
         "late_down",
+        "decode_w13_1bit",
+        "decode_w2_1bit",
+        "decode_mega_1bit",
+        "decode_mega_1bit_m1",
     }
     drafter_dispatches = drafter._dispatches()
     assert len(drafter_dispatches) == 1
@@ -346,6 +350,7 @@ def test_bounded_moe_and_router_declarations_omit_unreachable_cold_boot_kernels(
         "count",
         "layout",
         "scatter",
+        "scatter_rank",
         "combine_kernels",
         "fold_kernels",
     }

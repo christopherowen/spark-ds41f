@@ -86,7 +86,6 @@ HOOK_MIN_VERSIONS = {
     HOOK_POINT: SPEC_VERSION,
     FOLD_HOOK_POINT: FOLD_SPEC_VERSION,
 }
-HOOK_VERSIONS = HOOK_MIN_VERSIONS
 CLAMP_MODES = ("none", "relu")
 STREAM_CONVENTIONS = tilelang_glp.STREAM_CONVENTIONS
 # A direction's norm / orthonormal Gram matrix / biorthogonal W V^T may differ
