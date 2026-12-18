@@ -589,6 +589,21 @@ class SPRows:
         writes every row and this rank's block is copied into its slot (a
         projection reads its weights once).
         """
+        num_strips = getattr(project, "num_strips", 1)
+        if (
+            num_strips > 1
+            and len(row_shape) == 1
+            and row_shape[0] == num_strips * getattr(project, "strip_cols", 0)
+            and callable(getattr(project, "compute_strip", None))
+            and callable(getattr(project, "combine_strip", None))
+        ):
+            if self.unreduced:
+                return self._project_exchange_strips(
+                    project, row_shape, dtype, device, then
+                )
+            return self._project_reduce_scatter_strips(
+                project, row_shape, dtype, device, then
+            )
         if self.unreduced:
             return self._project_exchange(
                 project, row_shape, dtype, device, slices, then, per_block
@@ -686,6 +701,226 @@ class SPRows:
             # send and parts are freed only after this wait, on this stream.
             main.wait_stream(side)
         return parts
+
+    def _project_exchange_strips(
+        self,
+        project,
+        row_shape: tuple[int, ...],
+        dtype: torch.dtype,
+        device: torch.device,
+        then,
+    ) -> torch.Tensor:
+        """Stream strip-by-strip down_kernel + combine + side-stream peer exchange.
+
+        Double-buffers ``send`` and ``recv`` strip slabs of width ``strip_cols``
+        while ``self.rank`` writes straight into ``parts[self.rank]`` so peer
+        ``exchange_into`` overlaps with both own-rank combine and the next strip's
+        ``down_kernel``."""
+        columns = None
+        if device.type == "cuda":
+            from spark_ds41.tilelang import columns
+
+        hidden = row_shape[0]
+        num_strips = project.num_strips
+        strip_cols = project.strip_cols
+        local, world, tokens = self.local_rows, self.world_size, self.num_tokens
+        parts = torch.empty((world, local, hidden), dtype=dtype, device=device)
+
+        def _zero(tensor: torch.Tensor) -> None:
+            nbytes = tensor.numel() * tensor.element_size()
+            if not nbytes:
+                return
+            if (
+                tensor.is_cuda
+                and tensor.is_contiguous()
+                and nbytes % 16 == 0
+                and tensor.data_ptr() % 16 == 0
+            ):
+                columns.zero_(tensor)
+            else:
+                tensor.zero_()
+
+        def _copy_strip(src: torch.Tensor, dst: torch.Tensor) -> None:
+            if not src.numel():
+                return
+            vec = 16 // dst.element_size()
+            if (
+                dst.is_cuda
+                and dst.shape[1] % vec == 0
+                and src.stride(0) % vec == 0
+                and dst.stride(0) % vec == 0
+                and src.data_ptr() % 16 == 0
+                and dst.data_ptr() % 16 == 0
+            ):
+                columns.copy_columns(src, dst)
+            else:
+                dst.copy_(src)
+
+        self_start = self.rank * local
+        self_real = max(0, min(self_start + local, tokens) - self_start)
+        if self_real < local:
+            _zero(parts[self.rank, self_real:local])
+
+        send_bufs = [
+            torch.empty((world, local, strip_cols), dtype=dtype, device=device)
+            for _ in range(2)
+        ]
+        recv_bufs = [
+            torch.empty((world, local, strip_cols), dtype=dtype, device=device)
+            for _ in range(2)
+        ]
+        is_cuda = device.type == "cuda"
+        main = torch.cuda.current_stream(device) if is_cuda else None
+        side = _side_stream(device) if is_cuda else None
+        ready_evs = _next_gather_events(device) if is_cuda else None
+        free_evs = _next_gather_events(device) if is_cuda else None
+        try:
+            for strip_idx in range(num_strips):
+                col0 = strip_idx * strip_cols
+                buf_idx = strip_idx & 1
+                if is_cuda and strip_idx >= 2:
+                    main.wait_event(free_evs[buf_idx])
+                project.compute_strip(strip_idx)
+                for owner in range(world):
+                    if owner == self.rank:
+                        continue
+                    start, stop = owner * local, (owner + 1) * local
+                    real = max(0, min(stop, tokens) - start)
+                    if real:
+                        project.combine_strip(
+                            strip_idx,
+                            start,
+                            start + real,
+                            send_bufs[buf_idx][owner, :real],
+                            packed_out=True,
+                        )
+                    if real < local:
+                        _zero(send_bufs[buf_idx][owner, real:local])
+                if is_cuda:
+                    ready_evs[buf_idx].record(main)
+                    side.wait_event(ready_evs[buf_idx])
+                    with torch.cuda.stream(side):
+                        self.exchange_into(send_bufs[buf_idx], recv_bufs[buf_idx])
+                        for peer in range(world):
+                            if peer != self.rank:
+                                _copy_strip(
+                                    recv_bufs[buf_idx][peer],
+                                    parts[peer, :, col0 : col0 + strip_cols],
+                                )
+                        free_evs[buf_idx].record(side)
+                else:
+                    self.exchange_into(send_bufs[buf_idx], recv_bufs[buf_idx])
+                    for peer in range(world):
+                        if peer != self.rank:
+                            _copy_strip(
+                                recv_bufs[buf_idx][peer],
+                                parts[peer, :, col0 : col0 + strip_cols],
+                            )
+                if self_real > 0:
+                    project.combine_strip(
+                        strip_idx,
+                        self_start,
+                        self_start + self_real,
+                        parts[self.rank, :self_real],
+                        packed_out=False,
+                    )
+            if then is not None:
+                then()
+        finally:
+            if is_cuda:
+                main.wait_stream(side)
+        return parts
+
+    def _project_reduce_scatter_strips(
+        self,
+        project,
+        row_shape: tuple[int, ...],
+        dtype: torch.dtype,
+        device: torch.device,
+        then,
+    ) -> torch.Tensor:
+        """Reduced strip-pipelined equivalent of ``project_reduce_scatter``."""
+        columns = None
+        if device.type == "cuda":
+            from spark_ds41.tilelang import columns
+
+        hidden = row_shape[0]
+        num_strips = project.num_strips
+        strip_cols = project.strip_cols
+        local, world, tokens = self.local_rows, self.world_size, self.num_tokens
+        out = torch.empty((local, hidden), dtype=dtype, device=device)
+
+        def _zero(tensor: torch.Tensor) -> None:
+            nbytes = tensor.numel() * tensor.element_size()
+            if not nbytes:
+                return
+            if (
+                tensor.is_cuda
+                and tensor.is_contiguous()
+                and nbytes % 16 == 0
+                and tensor.data_ptr() % 16 == 0
+            ):
+                columns.zero_(tensor)
+            else:
+                tensor.zero_()
+
+        def _copy_strip(src: torch.Tensor, dst: torch.Tensor) -> None:
+            if not src.numel():
+                return
+            vec = 16 // dst.element_size()
+            if (
+                dst.is_cuda
+                and dst.shape[1] % vec == 0
+                and src.stride(0) % vec == 0
+                and dst.stride(0) % vec == 0
+                and src.data_ptr() % 16 == 0
+                and dst.data_ptr() % 16 == 0
+            ):
+                columns.copy_columns(src, dst)
+            else:
+                dst.copy_(src)
+
+        send_bufs = [
+            torch.empty((world, local, strip_cols), dtype=dtype, device=device)
+            for _ in range(2)
+        ]
+        is_cuda = device.type == "cuda"
+        main = torch.cuda.current_stream(device) if is_cuda else None
+        side = _side_stream(device) if is_cuda else None
+        ready_evs = _next_gather_events(device) if is_cuda else None
+        free_evs = _next_gather_events(device) if is_cuda else None
+        try:
+            for strip_idx in range(num_strips):
+                col0 = strip_idx * strip_cols
+                buf_idx = strip_idx & 1
+                if is_cuda and strip_idx >= 2:
+                    main.wait_event(free_evs[buf_idx])
+                project.compute_strip(strip_idx)
+                flat = send_bufs[buf_idx].view(world * local, strip_cols)
+                if tokens:
+                    project.combine_strip(
+                        strip_idx, 0, tokens, flat[:tokens], packed_out=True
+                    )
+                if tokens < world * local:
+                    _zero(flat[tokens:])
+                if is_cuda:
+                    ready_evs[buf_idx].record(main)
+                    side.wait_event(ready_evs[buf_idx])
+                    with torch.cuda.stream(side):
+                        reduced = tensor_model_parallel_reduce_scatter(
+                            flat, dim=0
+                        )
+                        _copy_strip(reduced, out[:, col0 : col0 + strip_cols])
+                        free_evs[buf_idx].record(side)
+                else:
+                    reduced = tensor_model_parallel_reduce_scatter(flat, dim=0)
+                    _copy_strip(reduced, out[:, col0 : col0 + strip_cols])
+            if then is not None:
+                then()
+        finally:
+            if is_cuda:
+                main.wait_stream(side)
+        return out
 
     def exchange_into(self, send: torch.Tensor, recv) -> None:
         """Exchange ``send[peer]`` into ``recv[peer]`` for every peer ``!= rank``."""

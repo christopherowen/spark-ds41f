@@ -796,3 +796,96 @@ def test_slot_map_stripped_wave_accumulate_parity(
         assert torch.equal(out_wave.view(torch.int16), out_ref.view(torch.int16))
     else:
         torch.testing.assert_close(out_wave, out_ref, rtol=1e-6, atol=1e-6)
+
+
+@pytest.mark.parametrize("rows", [160, 161])
+@pytest.mark.parametrize(
+    "plan_dtype, out_dtype, use_shared",
+    [
+        (torch.bfloat16, torch.bfloat16, False),
+        (torch.float32, torch.bfloat16, True),
+    ],
+)
+def test_column_strip_packed_out_bit_exact(
+    rows: int,
+    plan_dtype: torch.dtype,
+    out_dtype: torch.dtype,
+    use_shared: bool,
+):
+    """Strip-pipelined compute_strip + combine_strip(..., packed_out=True) +
+    columns.copy_columns matches unstripped 0-ULP bit-for-bit across aligned and
+    unaligned row counts."""
+    from spark_ds41.tilelang import columns
+
+    _require_sm120()
+    num_experts, topk, hidden, intermediate = 32, 6, 512, 576
+    w13_packed, w13_sf = _experts(num_experts, 2 * intermediate, hidden, 41)
+    w2_packed, w2_sf = _experts(num_experts, hidden, intermediate, 42)
+    x = (
+        torch.randn((rows, hidden), generator=torch.Generator("cuda").manual_seed(43), device="cuda")
+        * 0.5
+    ).bfloat16()
+    shared = (
+        torch.randn((rows, hidden), generator=torch.Generator("cuda").manual_seed(44), device="cuda")
+        .bfloat16()
+        if use_shared
+        else None
+    )
+    ids, route_weights = _routes(rows, num_experts, topk, 45, torch.int32)
+    tokens = cast_mxfp8(x)
+
+    ref_plan = _bound_plan(
+        num_experts,
+        topk,
+        hidden,
+        intermediate,
+        swiglu_limit=LIMIT,
+        out_dtype=plan_dtype,
+        column_strips=1,
+    )
+    strip_plan = _bound_plan(
+        num_experts,
+        topk,
+        hidden,
+        intermediate,
+        swiglu_limit=LIMIT,
+        out_dtype=plan_dtype,
+    )
+    assert strip_plan._uses_column_strips(rows)
+    weights = strip_plan.prepare_weights(w13_packed, w13_sf, w2_packed, w2_sf)
+
+    whole = torch.empty((rows, hidden), dtype=out_dtype, device="cuda")
+    ref_plan.run(tokens, ids, route_weights, weights, whole, shared=shared)
+
+    calls = []
+
+    def resolve():
+        calls.append(1)
+        return shared
+
+    combine = strip_plan.run(
+        tokens,
+        ids,
+        route_weights,
+        weights,
+        None,
+        shared=resolve if use_shared else None,
+    )
+    assert calls == ([1] if use_shared else [])
+    assert combine.num_strips == strip_plan.num_strips
+    assert combine.strip_cols == strip_plan.strip_cols
+
+    reconstructed = torch.empty((rows, hidden), dtype=out_dtype, device="cuda")
+    strip_cols = combine.strip_cols
+    cuts = [0, 53, rows]
+    for s in range(combine.num_strips):
+        combine.compute_strip(s)
+        col0 = s * strip_cols
+        for start, stop in zip(cuts, cuts[1:]):
+            if start < 53:
+                packed = torch.empty((stop - start, strip_cols), dtype=out_dtype, device="cuda")
+                combine.combine_strip(s, start, stop, packed, packed_out=True)
+                columns.copy_columns(packed, reconstructed[start:stop, col0 : col0 + strip_cols])
+            else:
+                combine.combine_strip(s, start, stop, reconstructed[start:stop], packed_out=False)
+    assert torch.equal(reconstructed.view(torch.int16), whole.view(torch.int16))

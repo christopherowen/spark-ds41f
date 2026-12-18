@@ -565,6 +565,7 @@ def moe_combine_v41(
     out_dtype: T.dtype = T.bfloat16,
     strip_hidden: int | None = None,
     accumulate: bool = False,
+    packed_out: bool = False,
 ):
     """``Out[t] = sum_k [Weights[t, k] *] Y[RoutePos[t, k]] (+ Shared[t])``.
 
@@ -585,6 +586,10 @@ def moe_combine_v41(
     if accumulate:
         assert out_dtype == T.float32 and not shared, (
             "accumulate=True requires FP32 out_dtype and shared=False"
+        )
+    if packed_out:
+        assert strip_hidden is not None and not accumulate, (
+            "packed_out=True requires strip_hidden and accumulate=False"
         )
     rows, layout_rows = T.dynamic("rows, layout_rows")
     shared_rows = T.dynamic("shared_rows")  # rows with a shared input; any otherwise
@@ -651,13 +656,14 @@ def moe_combine_v41(
                                 acc[d] = acc[d] + T.cast(
                                     Y[pos[k], bd * block_D + d], T.float32
                                 )
+                out_col_base = 0 if packed_out else col_offset
                 for d in T.Parallel(block_D):
                     if shared:
-                        Out[row, col_offset + bd * block_D + d] = T.cast(
+                        Out[row, out_col_base + bd * block_D + d] = T.cast(
                             acc[d] + T.cast(sv[d], T.float32), out_dtype
                         )
                     else:
-                        Out[row, col_offset + bd * block_D + d] = T.cast(
+                        Out[row, out_col_base + bd * block_D + d] = T.cast(
                             acc[d], out_dtype
                         )
 
@@ -675,6 +681,7 @@ def moe_combine_v41(
 
     else:
         shared_cols = hidden if shared else strip_hidden
+        out_cols = strip_hidden if packed_out else hidden
 
         @T.prim_func
         def moe_combine(
@@ -682,7 +689,7 @@ def moe_combine_v41(
             RoutePos: T.Tensor([rows, topk], T.int32),
             Weights: T.Tensor([rows, topk], T.float32),
             Shared: T.Tensor([shared_rows, shared_cols], T.bfloat16),
-            Out: T.Tensor([rows, hidden], out_dtype),
+            Out: T.Tensor([rows, out_cols], out_dtype),
             col_offset: T.int32,
         ):
             combine_body(Y, RoutePos, Weights, Shared, Out, col_offset)
@@ -850,6 +857,41 @@ class MoeDispatchV41Plan:
             if (self.slot_map and self.strip_hidden is not None)
             else {}
         )
+        if self.strip_hidden is not None and not self.slot_map:
+            kernels["packed_combine_kernels"] = {
+                (s, w): prepare.call(
+                    moe_combine_v41,
+                    hidden,
+                    topk,
+                    s,
+                    w,
+                    out_dtype=tl_out,
+                    strip_hidden=self.strip_hidden,
+                    packed_out=True,
+                )
+                for s in (False, True)
+                for w in weights
+            }
+            kernels["packed_fold_kernels"] = (
+                {}
+                if self.out_dtype == torch.bfloat16
+                else {
+                    w: prepare.call(
+                        moe_combine_v41,
+                        hidden,
+                        topk,
+                        True,
+                        w,
+                        out_dtype=T.bfloat16,
+                        strip_hidden=self.strip_hidden,
+                        packed_out=True,
+                    )
+                    for w in weights
+                }
+            )
+        else:
+            kernels["packed_combine_kernels"] = {}
+            kernels["packed_fold_kernels"] = {}
         return kernels
 
     def bind(self) -> None:
@@ -933,6 +975,7 @@ class MoeDispatchV41Plan:
         start=0,
         stop=None,
         col_offset: int = 0,
+        packed_out: bool = False,
     ):
         """Sum each token's expert outputs into ``out``: tokens ``start:stop`` (every
         token by default) into ``out``'s rows.
@@ -950,15 +993,21 @@ class MoeDispatchV41Plan:
             if topk_weights is None
             else topk_weights
         )
+        if packed_out and self.strip_hidden is None:
+            raise ValueError("packed_out combine requires a stripped plan")
         if out.dtype != self.out_dtype:
             assert out.dtype == torch.bfloat16 and shared is not None, (
                 "only a shared input folds a wider combine into BF16"
             )
-            kernel = self.fold_kernels[topk_weights is not None]
+            kernels_map = (
+                self.packed_fold_kernels if packed_out else self.fold_kernels
+            )
+            kernel = kernels_map[topk_weights is not None]
         else:
-            kernel = self.combine_kernels[
-                (shared is not None, topk_weights is not None)
-            ]
+            kernels_map = (
+                self.packed_combine_kernels if packed_out else self.combine_kernels
+            )
+            kernel = kernels_map[(shared is not None, topk_weights is not None)]
         # Without a shared input the kernel never reads it: any BF16 rows do.
         strip_args = (col_offset,) if self.strip_hidden is not None else ()
         kernel(
@@ -2887,11 +2936,20 @@ class MoeExpertsV41Plan:
         plan's kernels, stored on the plans once prepared."""
 
         def calls() -> list[prepare.TileLangCall]:
+            from spark_ds41.tilelang import columns
             from spark_ds41.tilelang.expert_offload import expert_offload_calls
 
             out = _calls(self.kernels())
             for dispatch in self._dispatches():
                 out.extend(_calls(dispatch.kernels()))
+            if self.num_strips > 1 and not self.slot_map:
+                for dt in dict.fromkeys((self.out_dtype, torch.bfloat16)):
+                    out.append(
+                        prepare.call(
+                            columns.copy_columns_kernel,
+                            *columns.copy_columns_key(self.strip_cols, dt),
+                        )
+                    )
             out.extend(expert_offload_calls())
             return out
 
@@ -3155,17 +3213,54 @@ class MoeExpertsV41Plan:
         if wait_w2 is not None:
             wait_w2()
         down_args = _present(down)
-        if out is not None:
-            target = out
-        elif defer_out is not None:
-            target = defer_out
-        else:
-            target = torch.empty(
-                (rows, self.hidden), dtype=self.out_dtype, device=x.values.device
-            )
         strip_n_blocks = self.strip_cols // self.block_N
-        for strip_idx in range(self.num_strips):
-            col_offset = strip_idx * self.strip_cols
+        if out is not None or self.slot_map:
+            if out is not None:
+                target = out
+            elif defer_out is not None:
+                target = defer_out
+            else:
+                target = torch.empty(
+                    (rows, self.hidden), dtype=self.out_dtype, device=x.values.device
+                )
+            for strip_idx in range(self.num_strips):
+                col_offset = strip_idx * self.strip_cols
+                n_block_offset = strip_idx * strip_n_blocks
+                down_kernel(
+                    hq,
+                    h_words,
+                    *down_args,
+                    order,
+                    tile_expert,
+                    y,
+                    n_block_offset,
+                )
+                if strip_idx == 0 and callable(shared):
+                    shared = shared()
+                dispatch.combine(
+                    y,
+                    layout,
+                    target,
+                    shared=shared,
+                    col_offset=col_offset,
+                )
+            if out is not None:
+                return out
+
+            def combine(start, stop, rows_out):
+                rows_out.copy_(target[start:stop])
+
+            return combine
+
+        # Resolve callable shared-expert wait once before returning deferred
+        # strip callbacks so moe_runner's finally hook cannot clear combine_addend.
+        if callable(shared):
+            shared = shared()
+        state = {"target": None}
+        # Keep workspace alive as long as the deferred strip callbacks live.
+        _keep_ws = workspace
+
+        def compute_strip(strip_idx: int) -> None:
             n_block_offset = strip_idx * strip_n_blocks
             down_kernel(
                 hq,
@@ -3176,21 +3271,54 @@ class MoeExpertsV41Plan:
                 y,
                 n_block_offset,
             )
-            if strip_idx == 0 and callable(shared):
-                shared = shared()
+
+        def combine_strip(
+            strip_idx: int,
+            start: int,
+            stop: int,
+            rows_out: torch.Tensor,
+            *,
+            packed_out: bool = True,
+        ) -> None:
             dispatch.combine(
                 y,
                 layout,
-                target,
+                rows_out,
                 shared=shared,
-                col_offset=col_offset,
+                start=start,
+                stop=stop,
+                col_offset=strip_idx * self.strip_cols,
+                packed_out=packed_out,
             )
-        if out is not None:
-            return out
 
         def combine(start, stop, rows_out):
+            target = state["target"]
+            if target is None:
+                target = (
+                    defer_out
+                    if defer_out is not None
+                    else torch.empty(
+                        (rows, self.hidden),
+                        dtype=rows_out.dtype,
+                        device=x.values.device,
+                    )
+                )
+                for strip_idx in range(self.num_strips):
+                    compute_strip(strip_idx)
+                    dispatch.combine(
+                        y,
+                        layout,
+                        target,
+                        shared=shared,
+                        col_offset=strip_idx * self.strip_cols,
+                    )
+                state["target"] = target
             rows_out.copy_(target[start:stop])
 
+        combine.num_strips = self.num_strips
+        combine.strip_cols = self.strip_cols
+        combine.compute_strip = compute_strip
+        combine.combine_strip = combine_strip
         return combine
 
     def run_stripped_accumulate(
