@@ -174,5 +174,74 @@ class MissingGlpTest(unittest.TestCase):
             self.assertEqual(spark.without_missing_glp(cluster, self.NODES), (cluster, []))
 
 
+class MissingLoraTest(unittest.TestCase):
+    NODES = {"nodes": [{"name": "dgx1", "head": True}, {"name": "dgx2"}, {"name": "dgx3"}]}
+
+    def profile(self) -> dict:
+        cluster = spark.read_cluster(
+            "experiments/2026-10-26-spark-ds41f-candidate/candidate-86/cluster.json",
+            "tp3-triangle",
+        )
+        cluster["host"]["home"] = "/home/u"
+        return cluster
+
+    def served(self, cluster: dict, missing: set[str], unreachable: set[str] = frozenset()):
+        def run_ssh(nodes, node, *argv):
+            self.assertEqual(argv[:2], ("test", "-d"))
+            code = 255 if node["name"] in unreachable else 1 if node["name"] in missing else 0
+            return subprocess.CompletedProcess(argv, code, "", "")
+
+        with patch.object(spark, "run_ssh", side_effect=run_ssh):
+            return spark.without_missing_lora(cluster, self.NODES)
+
+    def test_the_recipe_renders_stock_glp_and_ultra_lora(self) -> None:
+        cluster = self.profile()
+        self.assertEqual(
+            spark.served_model_names(cluster),
+            ["deepseek-v4.1-flash", "deepseek-v4.1-flash-weightless", "deepseek-v4.1-flash-ultra"],
+        )
+
+    def test_with_the_directory_everywhere_nothing_changes(self) -> None:
+        cluster = self.profile()
+        served, warnings = self.served(cluster, set())
+        self.assertIs(served, cluster)
+        self.assertEqual(warnings, [])
+
+    def test_a_node_without_the_directory_serves_stock_and_glp_with_a_warning(self) -> None:
+        cluster = self.profile()
+        served, (warning,) = self.served(cluster, {"dgx2", "dgx3"})
+        self.assertIsInstance(warning, spark.Warn)
+        self.assertIn("LoRA adapter directory is not installed on dgx2, dgx3", warning)
+        self.assertIn("serves deepseek-v4.1-flash, deepseek-v4.1-flash-weightless only", warning)
+        self.assertIn("bin/spark doctor --download", warning)
+        self.assertIn("hf download JordiHugging/DeepSeek-V4.1-Flash-1214-TinyERC1", warning)
+        self.assertNotIn("lora", served)
+        self.assertEqual(
+            spark.served_model_names(served),
+            ["deepseek-v4.1-flash", "deepseek-v4.1-flash-weightless"],
+        )
+        self.assertFalse(
+            {"VLLM_DS41_LORA_DIR", "VLLM_DS41_LORA_MODEL", "VLLM_DS41_LORA_GENERATION_DEFAULTS"}
+            & set(served["environment"])
+        )
+        self.assertFalse([mount for mount in served["container"]["mounts"] if mount[1] == "/lora"])
+        self.assertEqual(spark.lora_problems(served), [])
+        upstreams = spark.read_json(served["upstreams_config"])
+        self.assertEqual(spark.qualified_recipe_problems(served, self.NODES, upstreams), [])
+        self.assertIn("lora", cluster)
+        self.assertEqual(served, spark.cluster_recipe.without_lora(cluster))
+
+    def test_an_unreachable_node_is_left_to_the_other_checks(self) -> None:
+        cluster = self.profile()
+        served, warnings = self.served(cluster, set(), unreachable={"dgx3"})
+        self.assertIs(served, cluster)
+        self.assertEqual(warnings, [])
+
+    def test_a_profile_without_lora_asks_no_node(self) -> None:
+        cluster = spark.cluster_recipe.without_lora(self.profile())
+        with patch.object(spark, "run_ssh", side_effect=AssertionError("contacted a node")):
+            self.assertEqual(spark.without_missing_lora(cluster, self.NODES), (cluster, []))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -90,9 +90,13 @@ LORA_MODEL = "VLLM_DS41_LORA_MODEL"
 LORA_GEN_DEFAULTS = "VLLM_DS41_LORA_GENERATION_DEFAULTS"
 LORA_GEN_DEFAULT_KEYS = GLP_GEN_DEFAULT_KEYS
 LORA_HUB = GLP_HUB
-LORA_ALLOWED_KEYS = frozenset({"served_model_name", "path", "repo", "revision", "generation_defaults", "notes"})
+LORA_WEIGHTS_FILE = "adapter_model.safetensors"
+LORA_ALLOWED_KEYS = frozenset(
+    {"served_model_name", "path", "repo", "revision", "sha256", "generation_defaults", "notes"}
+)
 LORA_REPO_RE = re.compile(r"[\w.-]+/[\w.-]+")
 LORA_REVISION_RE = re.compile(r"[0-9a-f]{40}")
+LORA_SHA256_RE = re.compile(r"[0-9a-f]{64}")
 SIZING_KEYS = ("max_model_len", "max_num_seqs", "max_num_batched_tokens", "kv_cache_memory_bytes",
                "prefix_cache_retention_interval")
 TYPED_FEATURE_KEYS = ("ced", "scheduler", "l2_prefetch", "expert_offload", "pipeline_parallel", "sink", "sp_prefill")
@@ -458,6 +462,9 @@ def _lora_rendering(lora: dict) -> tuple[dict[str, str], list[str]]:
         assert host_dir is not None
     else:
         raise SystemExit("lora must set either path or repo and revision")
+    sha = lora.get("sha256")
+    if sha is not None and (not isinstance(sha, str) or not LORA_SHA256_RE.fullmatch(sha)):
+        raise SystemExit(f"lora.sha256 is {sha!r}; expected a 64-hex SHA-256 digest")
     environment = {LORA_DIR: LORA_TARGET, LORA_MODEL: name}
     gen_defaults = lora.get("generation_defaults")
     if gen_defaults is not None:

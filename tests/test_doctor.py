@@ -1927,14 +1927,15 @@ class LoRADoctorTest(unittest.TestCase):
         args[at : at + 3] = ["deepseek-v4.1-flash-lora", "deepseek-v4.1-flash", "deepseek-v4.1-flash-weightless"]
         self.assertIn("after the stock name", spark.lora_problems(bad_order)[0])
 
-        # Malformed repo/revision/both path+repo.
+        # Malformed repo/revision/sha256/both path+repo.
         bad_fields = self._cluster_with_lora(
             {"served_model_name": "deepseek-v4.1-flash-lora", "repo": "o/r", "revision": self.REV}
         )
-        bad_fields["lora"].update(repo="no-slash", revision="not-hex")
+        bad_fields["lora"].update(repo="no-slash", revision="not-hex", sha256="bad-sha")
         problems = spark.lora_problems(bad_fields)
         self.assertTrue(any("lora.repo" in p for p in problems))
         self.assertTrue(any("lora.revision" in p for p in problems))
+        self.assertTrue(any("lora.sha256" in p for p in problems))
 
     def test_lora_reader_command_and_node_checks(self) -> None:
         cluster = self._cluster_with_lora(
@@ -2060,6 +2061,76 @@ class LoRADoctorTest(unittest.TestCase):
             probs = spark.download_pinned_artifacts(local_cluster, single_node)
         self.assertEqual(downloaded, [])
         self.assertEqual(probs, ["dgx1: LoRA adapter directory is missing"])
+
+    def test_node_lora_problems_verifies_pinned_sha256_on_every_rank(self) -> None:
+        pinned_sha = "799ae05da3b626ad55a54be191968a31d9652f2a49daaa9d89803d37bde334f3"
+        cluster = self._cluster_with_lora(
+            {
+                "served_model_name": "deepseek-v4.1-flash-ultra",
+                "repo": "JordiHugging/DeepSeek-V4.1-Flash-1214-TinyERC1",
+                "revision": self.REV,
+                "sha256": pinned_sha,
+            }
+        )
+        expected_dir = (
+            f"/home/swank/.cache/huggingface/hub/"
+            f"models--JordiHugging--DeepSeek-V4.1-Flash-1214-TinyERC1/snapshots/{self.REV}"
+        )
+        expected_weights = f"{expected_dir}/adapter_model.safetensors"
+        cmd = spark.lora_reader_command(cluster, expected_dir)
+
+        calls: list[tuple[str, ...]] = []
+
+        def good_ssh(_nodes, _node, *argv):
+            calls.append(argv)
+            if argv[0] == "sha256sum":
+                return subprocess.CompletedProcess(argv, 0, f"{pinned_sha}  {expected_weights}\n", "")
+            return subprocess.CompletedProcess(argv, 0, "", "")
+
+        with mock.patch.object(spark, "run_ssh", good_ssh):
+            self.assertEqual(spark.node_lora_problems(cluster, {}, {"name": "dgx1", "head": True}), [])
+            self.assertEqual(
+                calls,
+                [("test", "-d", expected_dir), ("sha256sum", expected_weights), tuple(cmd)],
+            )
+            calls.clear()
+            self.assertEqual(spark.node_lora_problems(cluster, {}, {"name": "dgx2", "head": False}), [])
+            self.assertEqual(
+                calls,
+                [("test", "-d", expected_dir), ("sha256sum", expected_weights)],
+            )
+
+        # Mismatched sha256 on any rank is a hard error naming the pinned digest and repair command.
+        wrong_sha = "0" * 64
+
+        def mismatch_ssh(_nodes, _node, *argv):
+            if argv[0] == "test":
+                return subprocess.CompletedProcess(argv, 0, "", "")
+            if argv[0] == "sha256sum":
+                return subprocess.CompletedProcess(argv, 0, f"{wrong_sha}  {expected_weights}\n", "")
+            raise AssertionError("reader should not run after sha256 mismatch")
+
+        with mock.patch.object(spark, "run_ssh", mismatch_ssh):
+            probs = spark.node_lora_problems(cluster, {}, {"name": "dgx2", "head": False})
+            self.assertEqual(len(probs), 1)
+            self.assertIn(f"has sha256 {wrong_sha}, not lora.sha256 {pinned_sha}", probs[0])
+            self.assertIn(f"remove {expected_dir} and run hf download", probs[0])
+
+        # download_pinned_artifacts refuses to silently re-download over a corrupted sha256 mismatch.
+        single_node = {"ssh_user": "swank", "nodes": [{"name": "dgx1", "rank": 0, "head": True}]}
+        with (
+            mock.patch.object(spark, "site_node_problems", return_value=[]),
+            mock.patch.object(spark, "node_model_problems", return_value=[]),
+            mock.patch.object(spark, "node_glp_problems", return_value=[]),
+            mock.patch.object(spark, "run_ssh", mismatch_ssh),
+            mock.patch.object(
+                spark, "_run_node_hf_download", side_effect=AssertionError("must not download on sha256 mismatch")
+            ),
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            dl_probs = spark.download_pinned_artifacts(cluster, single_node)
+        self.assertEqual(len(dl_probs), 1)
+        self.assertIn(f"has sha256 {wrong_sha}", dl_probs[0])
 
 
 if __name__ == "__main__":

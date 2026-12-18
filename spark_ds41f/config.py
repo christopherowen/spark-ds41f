@@ -652,6 +652,7 @@ def node_glp_problems(cluster: dict, nodes: dict, node: dict) -> list[str]:
 # image's own LoRA reader (spark_ds41.model.lora) on the head node.
 LORA_REPO_RE = cluster_recipe.LORA_REPO_RE
 LORA_REVISION_RE = cluster_recipe.LORA_REVISION_RE
+LORA_SHA256_RE = cluster_recipe.LORA_SHA256_RE
 LORA_READER = ["python3", "-m", "spark_ds41.model.lora", cluster_recipe.LORA_TARGET]
 LORA_READER_TIMEOUT = "120s"
 
@@ -704,6 +705,9 @@ def lora_problems(cluster: dict) -> list[str]:
             problems.append(f"lora.revision is {lora.get('revision')!r}, not a 40-hex commit SHA")
     else:
         problems.append("lora must set either path or repo and revision")
+    sha = lora.get("sha256")
+    if sha is not None and (not isinstance(sha, str) or not LORA_SHA256_RE.fullmatch(sha)):
+        problems.append(f"lora.sha256 is {sha!r}, not a 64-hex SHA-256 digest")
     gen_defaults = lora.get("generation_defaults")
     if gen_defaults is not None:
         problems.extend(cluster_recipe.generation_defaults_problems(gen_defaults, "lora"))
@@ -780,8 +784,9 @@ def lora_reader_problems(cluster: dict, nodes: dict, node: dict, path: str) -> l
 
 
 def node_lora_problems(cluster: dict, nodes: dict, node: dict) -> list[str]:
-    """The ``lora`` adapter directory on one node: present as a directory, and, on the head,
-    one the profile image's own LoRA validator accepts."""
+    """The ``lora`` adapter directory on one node: present as a directory, matching
+    ``lora.sha256`` when pinned, and, on the head, one the profile image's own LoRA
+    validator accepts."""
     source = cluster_recipe.lora_dir(cluster)
     if source is None:
         return []
@@ -793,6 +798,21 @@ def node_lora_problems(cluster: dict, nodes: dict, node: dict) -> list[str]:
     fix = f"run {download}" if download else f"place the adapter directory at {path}"
     if result.returncode:
         return [f"{node['name']}: LoRA adapter directory is missing or not a directory: {path}; {fix}"]
+    expected_sha = (cluster.get("lora") or {}).get("sha256")
+    if expected_sha:
+        weights_path = f"{path}/{cluster_recipe.LORA_WEIGHTS_FILE}"
+        sha_result = run_ssh(nodes, node, "sha256sum", weights_path)
+        if sha_result.returncode == 255:
+            return [f"{node['name']}: cannot check the LoRA adapter file: {sha_result.stderr.strip()}"]
+        if sha_result.returncode:
+            return [f"{node['name']}: LoRA adapter file is missing or unreadable: {weights_path}; {fix}"]
+        digest = sha_result.stdout.split()[0] if sha_result.stdout.split() else ""
+        if digest != expected_sha:
+            repair = f"remove {path} and {fix}" if download else f"replace {weights_path}"
+            return [
+                f"{node['name']}: LoRA adapter file {weights_path} has sha256 {digest}, "
+                f"not lora.sha256 {expected_sha}; {repair}"
+            ]
     return lora_reader_problems(cluster, nodes, node, path) if node.get("head") else []
 
 
