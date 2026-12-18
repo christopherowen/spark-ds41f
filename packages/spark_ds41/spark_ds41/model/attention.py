@@ -3,6 +3,7 @@
 """V4.1 Full/Reindex/Reuse topology: caches, metadata and ownership. The TileLang
 layer (``tilelang/attention.py``) runs the indexer and sparse MLA kernels."""
 
+import contextlib
 from typing import cast
 
 import regex as re
@@ -54,6 +55,7 @@ from vllm.utils.torch_utils import aux_stream
 from vllm.v1.kv_cache_interface import MLAAttentionSpec
 from vllm.v1.worker.workspace import (
     current_workspace_manager,
+    is_workspace_manager_initialized,
     retain_cuda_graph_capture_resource,
     use_preallocated_workspace,
 )
@@ -63,6 +65,24 @@ logger = init_logger(__name__)
 # Validation only: under a sequence-parallel indexer split, every rank also runs
 # the full-row indexer twice and compares its own rows with the split result.
 _INDEX_SPLIT_CHECK = False
+
+_WQA_OVERLAP_EVENTS: dict[torch.device, tuple[torch.cuda.Event, torch.cuda.Event]] = {}
+
+
+def _wqa_overlap_events(
+    device: torch.device,
+) -> tuple[torch.cuda.Event, torch.cuda.Event]:
+    dev = (
+        torch.device("cuda", torch.cuda.current_device())
+        if device.type == "cuda" and device.index is None
+        else device
+    )
+    pair = _WQA_OVERLAP_EVENTS.get(dev)
+    if pair is None:
+        with torch.cuda.device(dev):
+            pair = (torch.cuda.Event(), torch.cuda.Event())
+        _WQA_OVERLAP_EVENTS[dev] = pair
+    return pair
 
 
 def _source(prefix, layer):
@@ -365,6 +385,29 @@ class _PaddedMergedColumnParallelLinear(ColumnParallelLinear):
 
     weight_loader_v2 = weight_loader
 
+    def _uses_decode_shard(self, rows: int) -> bool:
+        return (
+            self.tp_size > 1
+            and self.gather_output
+            and rows <= DECODE_ROWS
+            and sp_prefill.current() is None
+        )
+
+    def _project_local(self, input_: torch.Tensor) -> torch.Tensor:
+        from spark_ds41.tilelang.linear import (
+            TileLangFP8LinearMethod,
+            _apply_block32,
+        )
+
+        if isinstance(self.quant_method, TileLangFP8LinearMethod):
+            return _apply_block32(self, input_, out_cols=self.part_output_size)
+        return self.quant_method.apply(self, input_)
+
+    def _gather_local(self, local_out: torch.Tensor) -> torch.Tensor:
+        return linear_layers.tensor_model_parallel_all_gather(local_out)[
+            ..., : self.logical_output_size
+        ]
+
     def forward(self, input_):
         from spark_ds41.tilelang.linear import (
             TileLangFP8LinearMethod,
@@ -376,22 +419,8 @@ class _PaddedMergedColumnParallelLinear(ColumnParallelLinear):
             if input_.ndim == 2
             else input_.numel() // self.input_size
         )
-        use_shard = (
-            self.tp_size > 1
-            and self.gather_output
-            and rows <= DECODE_ROWS
-            and sp_prefill.current() is None
-        )
-        if use_shard:
-            if isinstance(self.quant_method, TileLangFP8LinearMethod):
-                local_out = _apply_block32(
-                    self, input_, out_cols=self.part_output_size
-                )
-            else:
-                local_out = self.quant_method.apply(self, input_)
-            output = linear_layers.tensor_model_parallel_all_gather(local_out)[
-                ..., : self.logical_output_size
-            ]
+        if self._uses_decode_shard(rows):
+            output = self._gather_local(self._project_local(input_))
         else:
             if isinstance(self.quant_method, TileLangFP8LinearMethod):
                 output = _apply_block32(
@@ -1243,10 +1272,16 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
         latent: torch.Tensor,
         slots: torch.Tensor,
         fuse_kv_write: bool,
+        *,
+        compressor_preprojected: bool = False,
     ) -> None:
         indexer = self.indexer
         assert indexer is not None
-        self._issue_wo_prefetch(rows, after="compressor")
+        self._issue_wo_prefetch(
+            rows,
+            after="compressor",
+            compressor_preprojected=compressor_preprojected,
+        )
         # Index K consumes the ordinary-normalized PRE-RoPE latent; norm, RoPE
         # and the paged MXFP4 write run in one kernel. At decode sizes, wk's
         # split-K FP32 partials are reduced in registers inside _write_index_keys.
@@ -1278,6 +1313,67 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
         method = getattr(layer, "quant_method", None)
         fn = getattr(method, "get_workspace_size", None)
         return int(fn(layer, rows)) if callable(fn) else 0
+
+    def _wqa_overlap_workspace_specs(
+        self, rows: int, *, overlap_weights: bool, overlap_compressor: bool
+    ):
+        main_bytes = (
+            self._layer_workspace_bytes(self.wq_b, rows)
+            if getattr(self, "n_local_heads", 1) > 0
+            else 0
+        )
+        aux_bytes = max(
+            self._layer_workspace_bytes(self.indexer.weights_proj, rows)
+            if overlap_weights
+            else 0,
+            self._layer_workspace_bytes(self.compressor.fused_wkv_wgate, rows)
+            if overlap_compressor
+            else 0,
+        )
+        return (
+            ((max(256, main_bytes),), torch.uint8),
+            ((max(256, aux_bytes),), torch.uint8),
+        )
+
+    def _can_overlap_wqa_gather(
+        self, swa, original_swa, sp_rows, rows: int, hidden_states: torch.Tensor
+    ) -> tuple[bool, bool]:
+        """Whether ``indexer.weights_proj`` and/or replicated ``compressor._project_local``
+        can run on ``aux_stream`` behind ``fused_wqa_wkv``'s decode ``all_gather``."""
+        if (
+            sp_rows is not None
+            or swa is None
+            or rows == 0
+            or not hidden_states.is_cuda
+            or is_breakable_cudagraph_enabled()
+            or not isinstance(self.fused_wqa_wkv, _PaddedMergedColumnParallelLinear)
+            or not self.fused_wqa_wkv._uses_decode_shard(rows)
+            or not is_workspace_manager_initialized()
+            or aux_stream() is None
+        ):
+            return False, False
+        overlap_weights = self.indexer is not None
+        will_front_write_kv = not (
+            getattr(self, "n_local_heads", 1) == 0
+            and rows > getattr(self, "DECODE_CHUNK", 128)
+        )
+        # Only overlap compressor._project_local when its projection is replicated
+        # (tp_size <= 1, true up through TP4) so aux_stream launches zero collectives.
+        overlap_compressor = (
+            self.compressor is not None
+            and swa is original_swa
+            and type(self.compressor) is DeepseekCompressor
+            and self.compressor._values is not None
+            and int(
+                getattr(
+                    getattr(self.compressor, "fused_wkv_wgate", None), "tp_size", 1
+                )
+            )
+            <= 1
+            and "_project_local" not in self.compressor.__dict__
+            and self._can_overlap_decode(swa, sp_rows, will_front_write_kv, rows)
+        )
+        return overlap_weights, overlap_compressor
 
     def _decode_overlap_workspace_specs(self, rows: int):
         if self.indexer is None:
@@ -1386,6 +1482,8 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
         swa: DeepseekV41Metadata,
         original_swa: DeepseekV41Metadata,
         q_cast,
+        *,
+        compressor_preprojected: bool = False,
     ):
         stream = aux_stream()
         assert stream is not None and self.indexer is not None
@@ -1412,7 +1510,11 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
                 raise RuntimeError(
                     "compressor kernels must be bound before forwarding"
                 )
-            gathered = self.compressor._project_local(hidden_states)
+            gathered = (
+                None
+                if compressor_preprojected
+                else self.compressor._project_local(hidden_states)
+            )
             stream.wait_stream(main_stream)
             with (
                 torch.cuda.stream(stream),
@@ -1454,7 +1556,13 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
                 latent = self.compressor._latent[:rows]
                 slots = self.compressor._slots[:rows]
                 self._write_compressed_index_keys(
-                    positions, rows, metadata, latent, slots, fuse_kv_write
+                    positions,
+                    rows,
+                    metadata,
+                    latent,
+                    slots,
+                    fuse_kv_write,
+                    compressor_preprojected=compressor_preprojected,
                 )
             del q_cast
             self._pending_decode_aux = stream
@@ -1952,6 +2060,9 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
         front = None
         q_cast = None
         local_hidden = None
+        wqa_aux_done = None
+        wqa_main_scratch = None
+        compressor_preprojected = False
         if sp_rows is not None and (
             self.compressor is None
             or (
@@ -2027,9 +2138,67 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
                 hidden_states = sp_rows.gather(hidden_states)
                 gathered = kernels.cast_mxfp8(hidden_states)
             rows = hidden_states.shape[0]
-            with kernels.mxfp8_inputs(gathered):
-                qr_kv, _ = self.fused_wqa_wkv(hidden_states)
-            del gathered
+            pre_metadata = (
+                cast(
+                    dict[str, DeepseekV41Metadata] | None,
+                    get_forward_context().attn_metadata,
+                )
+                if sp_rows is None
+                else None
+            )
+            pre_original_swa = (
+                pre_metadata[self.swa_cache_layer.prefix]
+                if isinstance(pre_metadata, dict)
+                else None
+            )
+            pre_swa = (
+                self._query_metadata(pre_original_swa)
+                if pre_original_swa is not None
+                else None
+            )
+            overlap_weights, overlap_compressor = self._can_overlap_wqa_gather(
+                pre_swa, pre_original_swa, sp_rows, rows, hidden_states
+            )
+            if overlap_weights or overlap_compressor:
+                stream = aux_stream()
+                assert stream is not None
+                main_stream = torch.cuda.current_stream(hidden_states.device)
+                fork_ev, done_ev = _wqa_overlap_events(hidden_states.device)
+                with kernels.mxfp8_inputs(gathered):
+                    local_out = self.fused_wqa_wkv._project_local(hidden_states)
+                del gathered
+                fork_ev.record(main_stream)
+                qr_kv = self.fused_wqa_wkv._gather_local(local_out)
+                del local_out
+                wqa_main_scratch, wqa_aux_scratch = (
+                    current_workspace_manager().get_simultaneous(
+                        *self._wqa_overlap_workspace_specs(
+                            rows,
+                            overlap_weights=overlap_weights,
+                            overlap_compressor=overlap_compressor,
+                        )
+                    )
+                )
+                retain_cuda_graph_capture_resource(wqa_main_scratch)
+                hidden_states.record_stream(stream)
+                stream.wait_event(fork_ev)
+                with (
+                    torch.cuda.stream(stream),
+                    use_preallocated_workspace(wqa_aux_scratch),
+                ):
+                    if overlap_weights:
+                        index_weights = self.indexer.weights_proj(hidden_states)
+                    if overlap_compressor:
+                        self.compressor._project_local(hidden_states)
+                        compressor_preprojected = True
+                    done_ev.record(stream)
+                if index_weights is not None:
+                    index_weights.record_stream(main_stream)
+                wqa_aux_done = done_ev
+            else:
+                with kernels.mxfp8_inputs(gathered):
+                    qr_kv, _ = self.fused_wqa_wkv(hidden_states)
+                del gathered
             front = self._front(qr_kv, positions)
             if front is None:
                 if getattr(self, "n_local_heads", 1) > 0:
@@ -2084,14 +2253,25 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
         if defer_q:
             q = None
         elif self.n_local_heads > 0:
-            with kernels.mxfp8_inputs(q_cast):
+            ws_ctx = (
+                use_preallocated_workspace(wqa_main_scratch)
+                if wqa_main_scratch is not None
+                else contextlib.nullcontext()
+            )
+            with ws_ctx, kernels.mxfp8_inputs(q_cast):
                 q = self.wq_b(qr).view(rows, self.n_local_heads, 512)
         else:
             q = torch.empty((rows, 0, 512), dtype=qr.dtype, device=qr.device)
         if not defer_q:
             if self.indexer is None:
                 del q_cast
-            self._issue_wo_prefetch(rows, after="q-b")
+            self._issue_wo_prefetch(
+                rows, after="q-b", compressor_preprojected=compressor_preprojected
+            )
+        if wqa_aux_done is not None:
+            torch.cuda.current_stream(q.device).wait_event(wqa_aux_done)
+            wqa_aux_done = None
+            wqa_main_scratch = None
         if swa is None:
             # Memory profiling has no cache pages; serving does not use this branch.
             if self.n_local_heads > 0:
@@ -2117,6 +2297,7 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
                     swa,
                     original_swa,
                     q_cast,
+                    compressor_preprojected=compressor_preprojected,
                 )
                 del q_cast, qr, hidden_states, index_weights
                 output = self._alloc_mqa_output(q)
@@ -2197,12 +2378,18 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
                 del q, kv, index_query, deferred_q
         return self._o_proj(output, sp_rows=sp_rows)
 
-    def _issue_wo_prefetch(self, rows, *, after):
+    def _issue_wo_prefetch(
+        self, rows, *, after, compressor_preprojected: bool = False
+    ):
         """Issue the WO window's L2 prefetch at its point in this layer's forward
         (``l2_prefetch``): after Q-B, or right after the compressor in a layer that
         owns one. There the compressor's projection between Q-B and WO-A would evict
         WO's lines; the COMP window, the compressor's own weight, takes WO's place
         after Q-B, and WO's fill queues behind it."""
+        if compressor_preprojected:
+            if after == "q-b":
+                l2_prefetch.issue(self._l2pf_wo, rows)
+            return
         if after == ("q-b" if self.compressor is None else "compressor"):
             l2_prefetch.issue(self._l2pf_wo, rows)
         if after == "q-b":

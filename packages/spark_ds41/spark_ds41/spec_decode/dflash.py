@@ -233,6 +233,9 @@ class DFlashSpeculator(DraftModelSpeculator):
         self.sample_indices.zero_()
         self.sample_pos.zero_()
         self.sample_idx_mapping.fill_(-1)
+        cache_mask = getattr(self.model, "cache_mask_embed", None)
+        if callable(cache_mask) and self.parallel_drafting_token_id is not None:
+            cache_mask(self.parallel_drafting_token_id)
         assert self.query_cudagraph_manager is not None
         if self.query_cudagraph_manager.needs_capture():
             # Capture runs dummy rows only: route none of them.
@@ -284,6 +287,9 @@ class DFlashSpeculator(DraftModelSpeculator):
         bind_auxiliary_stream = getattr(model, "bind_target_auxiliary_stream", None)
         if callable(bind_auxiliary_stream):
             bind_auxiliary_stream(target_model, self.hidden_states)
+        set_mask = getattr(model, "set_mask_token_id", None)
+        if callable(set_mask) and self.parallel_drafting_token_id is not None:
+            set_mask(self.parallel_drafting_token_id)
         return model
 
     def register_warmups(
@@ -523,10 +529,17 @@ class DFlashSpeculator(DraftModelSpeculator):
             batch_descriptor=batch_descriptor,
             is_padding=self._is_padding[:num_tokens],
         ):
+            query_ids = self.input_buffers.input_ids[:num_tokens]
+            embed_query = getattr(self.model, "embed_query_block", None)
+            inputs_embeds = (
+                embed_query(query_ids, self.num_query_per_req)
+                if callable(embed_query)
+                else None
+            )
             last_hidden_states = self.model(
-                input_ids=self.input_buffers.input_ids[:num_tokens],
+                input_ids=query_ids,
                 positions=self.input_buffers.positions[:num_tokens],
-                inputs_embeds=None,
+                inputs_embeds=inputs_embeds,
             )
         return last_hidden_states
 
@@ -599,6 +612,35 @@ class DFlashSpeculator(DraftModelSpeculator):
             dcp_local_seq_lens=dcp_local_seq_lens,
             max_query_len=max_query_len,
         )
+
+    @torch.inference_mode()
+    def start_async_context_projection(
+        self,
+        aux_hidden_states: list[torch.Tensor] | None,
+        num_target_tokens: int,
+    ) -> bool:
+        """Start pure-local DSpark context projection on ``aux_stream`` behind
+        target ``lm_head`` / rejection sampling (zero collectives)."""
+        preparer = getattr(self, "_context_preparer", None)
+        start_fn = getattr(preparer, "start_local_projection", None)
+        if not aux_hidden_states or not callable(start_fn):
+            return False
+        get_ced_indices = getattr(
+            getattr(self, "model_state", None), "get_ced_indices", None
+        )
+        if callable(get_ced_indices) and get_ced_indices() is not None:
+            return False
+        is_streamed = getattr(self.model, "is_streamed_context_states", None)
+        if callable(is_streamed) and is_streamed(aux_hidden_states):
+            return False
+        return bool(start_fn(aux_hidden_states, num_target_tokens))
+
+    def finish_async_context_projection(self) -> None:
+        """Drain any unconsumed async context projection before the next step."""
+        preparer = getattr(self, "_context_preparer", None)
+        finish_fn = getattr(preparer, "finish_local_projection", None)
+        if callable(finish_fn):
+            finish_fn()
 
     @torch.inference_mode()
     def propose(

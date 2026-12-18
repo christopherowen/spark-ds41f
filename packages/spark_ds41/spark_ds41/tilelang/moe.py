@@ -1134,6 +1134,28 @@ __device__ __forceinline__ void __tl_fused_swiglu_epilogue_smem_w(
 """
 
 
+_MOE_CP_ASYNC_8B_EF_HEADER = r"""
+#ifndef VLLM_DS41_MOE_CP_ASYNC_8B_EF_H_
+#define VLLM_DS41_MOE_CP_ASYNC_8B_EF_H_
+namespace tl {
+__device__ __forceinline__ unsigned long long dsv41_moe_ef_policy() {
+  unsigned long long p;
+  asm("createpolicy.fractional.L2::evict_first.b64 %0, 1.0;" : "=l"(p));
+  return p;
+}
+__device__ __forceinline__ void dsv41_cp_async_8b_evict_first(
+    void* smem_addr, const void* global_ptr) {
+  unsigned int addr = smem_ptr_to_uint(smem_addr);
+  unsigned long long p = dsv41_moe_ef_policy();
+  asm volatile(
+      "cp.async.ca.shared.global.L2::cache_hint [%0], [%1], 8, %2;\n"
+      :: "r"(addr), "l"(global_ptr), "l"(p));
+}
+}  // namespace tl
+#endif
+"""
+
+
 @tilelang.jit(
     pass_configs={
         tilelang.PassConfigKey.TL_DISABLE_WARP_SPECIALIZED: True,
@@ -1322,13 +1344,25 @@ def _grouped_fp8_fp4_gemm(
                             if e < block_N * tail_groups:
                                 n = e // tail_groups
                                 g = e % tail_groups
-                                T.ptx_cp_async(
-                                    T.access_ptr(B_shared[s, n, g * 16], "w", 8),
-                                    T.access_ptr(
-                                        BT[expert * n_slabs + bx, n, g * 8], "r", 8
-                                    ),
-                                    8,
-                                )
+                                if eviction_policy == "evict_first":
+                                    T.call_extern(
+                                        "handle",
+                                        "tl::dsv41_cp_async_8b_evict_first",
+                                        T.address_of(B_shared[s, n, g * 16]),
+                                        T.address_of(
+                                            BT[expert * n_slabs + bx, n, g * 8]
+                                        ),
+                                    )
+                                else:
+                                    T.ptx_cp_async(
+                                        T.access_ptr(B_shared[s, n, g * 16], "w", 8),
+                                        T.access_ptr(
+                                            BT[expert * n_slabs + bx, n, g * 8],
+                                            "r",
+                                            8,
+                                        ),
+                                        8,
+                                    )
         if coded_scales:
             # SFB_shared is this stage's 4-bit codes; the words are expanded later.
             # A narrow expert loads half as many bytes: one uint8 a row. The
@@ -1632,6 +1666,8 @@ def _grouped_fp8_fp4_gemm(
             bx = bx_local + band_idx * band_blocks if n_bands > 1 else bx_local
             if fuse_swiglu:
                 T.import_source(_FUSED_SWIGLU_EPILOGUE_HEADER)
+            if tail > 0 and not packed_b and eviction_policy == "evict_first":
+                T.import_source(_MOE_CP_ASYNC_8B_EF_HEADER)
             if swizzle_panel > 0:
                 T.use_swizzle(panel_size=swizzle_panel)
             if gather:

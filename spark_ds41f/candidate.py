@@ -66,6 +66,12 @@ TESTBEDS = {testbed.name: testbed for testbed in (
     Testbed("tp4-ring", "dgx1", ("dgx1", "dgx2", "dgx3", "dgx4"), "tp4.json"),
     Testbed("tp4-switched", "sp1", ("sp1", "sp2", "sp3", "sp4"), "tp4-switched.json"),
     Testbed("tp3-switched", "sp5", ("sp5", "sp6", "sp7"), "tp3-switched.json"),
+    Testbed(
+        "tp8-switched",
+        "sp1",
+        ("sp1", "sp2", "sp3", "sp4", "sp5", "sp6", "sp7", "sp8"),
+        "tp8-switched.json",
+    ),
 )}
 ONE_GPU_NODE = "sp8"  # each PR's own benchmark; not a queue testbed
 

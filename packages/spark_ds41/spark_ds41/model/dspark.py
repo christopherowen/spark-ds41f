@@ -26,7 +26,9 @@ from vllm.distributed import (
     get_tensor_model_parallel_rank,
     get_tensor_model_parallel_world_size,
     in_single_pp_stage,
+    tensor_model_parallel_all_gather,
 )
+from vllm.utils.torch_utils import aux_stream
 from vllm.forward_context import get_forward_context, is_forward_context_available
 from vllm.logger import init_logger
 from vllm.model_executor.layers.fused_moe import (
@@ -207,12 +209,42 @@ def _context_capture_sizes(vllm_config: VllmConfig, limit: int) -> list[int]:
     return sorted(sizes)
 
 
+_DSPARK_CONTEXT_EVENTS: dict[
+    torch.device, tuple[torch.cuda.Event, torch.cuda.Event]
+] = {}
+
+
+def _dspark_context_events(
+    device: torch.device,
+) -> tuple[torch.cuda.Event, torch.cuda.Event]:
+    dev = (
+        torch.device("cuda", torch.cuda.current_device())
+        if device.type == "cuda" and device.index is None
+        else device
+    )
+    pair = _DSPARK_CONTEXT_EVENTS.get(dev)
+    if pair is None:
+        with torch.cuda.device(dev):
+            pair = (torch.cuda.Event(), torch.cuda.Event())
+        _DSPARK_CONTEXT_EVENTS[dev] = pair
+    return pair
+
+
 class DSparkContextCudaGraphs:
-    """Serial, draft-workspace-lane owner for auxiliary projection and KV prep.
+    """Draft-workspace-lane owner for auxiliary projection and KV prep.
 
     Only bounded decode capacities are captured. Live source tensors are copied,
     never retained by a graph; rejected rows keep their caller-provided PAD slots.
     Larger prefills continue through the eager hooks with their actual row count.
+
+    When the model exposes ``project_aux_hidden_states_local`` and
+    ``finish_combine_hidden_states``, capture splits into two CUDA graphs:
+    - ``local_manager``: pure-local ``main_proj`` shard GEMM (plus ``main_norm``
+      at TP == 1) with ZERO collectives, safe to overlap on ``aux_stream``
+      behind target ``lm_head`` / rejection sampling in the draft workspace lane.
+    - ``manager``: the tail (``main_proj`` all-gather + ``main_norm`` at TP > 1,
+      and ``precompute_and_store_context_kv``), replayed on the main stream so
+      every RoCE collective stays strictly ordered on the main stream.
     """
 
     def __init__(
@@ -255,6 +287,41 @@ class DSparkContextCudaGraphs:
             CUDAGraphMode.FULL,
             decode_query_lens={1: config.scheduler_config.max_num_seqs},
         )
+        inner = getattr(model, "model", model)
+        main_proj = getattr(inner, "main_proj", None)
+        self._split_tp_main_proj = (
+            isinstance(main_proj, _PaddedColumnParallelLinear)
+            and bool(getattr(main_proj, "gather_output", False))
+            and int(getattr(main_proj, "tp_size", 1)) > 1
+        )
+        self._supports_split_overlap = (
+            hidden_states.is_cuda
+            and callable(getattr(model, "project_aux_hidden_states_local", None))
+            and callable(getattr(model, "finish_combine_hidden_states", None))
+        )
+        self.local_proj: torch.Tensor | None = None
+        self.local_manager: CudaGraphManager | None = None
+        self._pending_local: tuple[object, int, torch.cuda.Event] | None = None
+        if self._supports_split_overlap:
+            if self._split_tp_main_proj:
+                self.local_proj = torch.zeros(
+                    (limit, main_proj.output_size_per_partition),
+                    dtype=hidden_states.dtype,
+                    device=hidden_states.device,
+                )
+            self.local_manager = CudaGraphManager(
+                config,
+                hidden_states.device,
+                CUDAGraphMode.FULL,
+                decode_query_lens={1: config.scheduler_config.max_num_seqs},
+            )
+
+    def _slots_for(self, capacity: int):
+        return (
+            self.slot_mappings[0, :capacity]
+            if self.layer_group_idx is None
+            else [self.slot_mappings[i, :capacity] for i in self.layer_group_idx]
+        )
 
     def _forward(self, capacity: int) -> None:
         # The norm writes the combined rows into the context buffer itself: no
@@ -262,13 +329,33 @@ class DSparkContextCudaGraphs:
         self.model.combine_hidden_states(
             self.aux[:capacity], out=self.hidden_states[:capacity]
         )
-        slots = (
-            self.slot_mappings[0, :capacity]
-            if self.layer_group_idx is None
-            else [self.slot_mappings[i, :capacity] for i in self.layer_group_idx]
-        )
         self.model.precompute_and_store_context_kv(
-            self.hidden_states[:capacity], self.positions[:capacity], slots
+            self.hidden_states[:capacity],
+            self.positions[:capacity],
+            self._slots_for(capacity),
+        )
+
+    def _forward_local(self, capacity: int) -> None:
+        if self._split_tp_main_proj:
+            assert self.local_proj is not None
+            self.model.project_aux_hidden_states_local(
+                self.aux[:capacity], out=self.local_proj[:capacity]
+            )
+        else:
+            self.model.project_aux_hidden_states_local(
+                self.aux[:capacity], out=self.hidden_states[:capacity]
+            )
+
+    def _forward_tail(self, capacity: int) -> None:
+        if self._split_tp_main_proj:
+            assert self.local_proj is not None
+            self.model.finish_combine_hidden_states(
+                self.local_proj[:capacity], out=self.hidden_states[:capacity]
+            )
+        self.model.precompute_and_store_context_kv(
+            self.hidden_states[:capacity],
+            self.positions[:capacity],
+            self._slots_for(capacity),
         )
 
     def capture(self) -> None:
@@ -276,6 +363,33 @@ class DSparkContextCudaGraphs:
         self.slot_mappings.fill_(PAD_SLOT_ID)
         # Reserve all native scratch and resolve every planned capacity BEFORE
         # the first graph. Never unlock a serving workspace to make capture fit.
+        if self.local_manager is not None:
+            for capacity in reversed(
+                self.manager.compilation_config.cudagraph_capture_sizes
+            ):
+                self._forward_local(capacity)
+                self._forward_tail(capacity)
+            self.model._context_main_cast = None
+            if torch.cuda.is_available():
+                torch.accelerator.synchronize()
+                torch.accelerator.empty_cache()
+
+            def create_local_fn(desc, warmup):
+                return lambda mode: self._forward_local(desc.num_tokens)
+
+            def create_tail_fn(desc, warmup):
+                return lambda mode: self._forward_tail(desc.num_tokens)
+
+            self.local_manager.capture(
+                create_local_fn,
+                progress_bar_desc="Capturing DSpark context local CUDA graphs",
+            )
+            self.manager.capture(
+                create_tail_fn,
+                progress_bar_desc="Capturing DSpark context CUDA graphs",
+            )
+            return
+
         for capacity in reversed(
             self.manager.compilation_config.cudagraph_capture_sizes
         ):
@@ -294,7 +408,75 @@ class DSparkContextCudaGraphs:
 
     def can_run(self, num_tokens: int) -> bool:
         desc = self.manager.dispatch(1, num_tokens, None, 0)
-        return desc in self.manager.graphs
+        if desc not in self.manager.graphs:
+            return False
+        if self.local_manager is not None and desc not in self.local_manager.graphs:
+            return False
+        return True
+
+    def _validate_aux(
+        self, aux_hidden_states: list[torch.Tensor], num_tokens: int
+    ) -> None:
+        if len(aux_hidden_states) != self.num_aux or any(
+            x.ndim != 2 or x.shape[0] < num_tokens or x.shape[1] != self.width
+            for x in aux_hidden_states
+        ):
+            raise ValueError("DSpark context auxiliary states have invalid dimensions")
+
+    def start_local_projection(
+        self,
+        aux_hidden_states: list[torch.Tensor],
+        num_tokens: int,
+    ) -> bool:
+        """Launch pure-local ``main_proj`` (and ``main_norm`` at TP == 1) on
+        ``aux_stream`` behind target ``lm_head`` / rejection sampling.
+
+        Executes zero collectives and runs inside the draft workspace lane,
+        preserving strict RoCE proxy ordering on the main stream.
+        """
+        if self.local_manager is None or num_tokens <= 0:
+            return False
+        stream = aux_stream()
+        if stream is None:
+            return False
+        desc = self.manager.dispatch(1, num_tokens, None, 0)
+        if desc not in self.manager.graphs or desc not in self.local_manager.graphs:
+            return False
+        if len(aux_hidden_states) != self.num_aux or any(
+            x.ndim != 2 or x.shape[0] < num_tokens or x.shape[1] != self.width
+            for x in aux_hidden_states
+        ):
+            return False
+        self.finish_local_projection()
+        device = self.hidden_states.device
+        main_stream = torch.cuda.current_stream(device)
+        fork_ev, done_ev = _dspark_context_events(device)
+        fork_ev.record(main_stream)
+        for src in aux_hidden_states:
+            src.record_stream(stream)
+        stream.wait_event(fork_ev)
+        with torch.cuda.stream(stream):
+            dspark_context.context_inputs(
+                self.aux,
+                aux_hidden_states,
+                self.positions,
+                self.slot_mappings,
+                num_tokens,
+                desc.num_tokens,
+            )
+            self.local_manager.run_fullgraph(desc)
+            done_ev.record(stream)
+        self._pending_local = (desc, num_tokens, done_ev)
+        return True
+
+    def finish_local_projection(self) -> None:
+        """Join any in-flight async local projection onto the current stream."""
+        pending = getattr(self, "_pending_local", None)
+        if pending is None:
+            return
+        self._pending_local = None
+        _, _, done_ev = pending
+        torch.cuda.current_stream(self.hidden_states.device).wait_event(done_ev)
 
     def run(
         self,
@@ -304,15 +486,21 @@ class DSparkContextCudaGraphs:
         context_kv_is_restored: bool = False,
     ) -> None:
         if context_kv_is_restored:
+            self.finish_local_projection()
             return
         desc = self.manager.dispatch(1, num_tokens, None, 0)
-        if desc not in self.manager.graphs:
-            raise ValueError("DSpark context rows exceed captured decode capacities")
-        if len(aux_hidden_states) != self.num_aux or any(
-            x.ndim != 2 or x.shape[0] < num_tokens or x.shape[1] != self.width
-            for x in aux_hidden_states
+        if desc not in self.manager.graphs or (
+            self.local_manager is not None and desc not in self.local_manager.graphs
         ):
-            raise ValueError("DSpark context auxiliary states have invalid dimensions")
+            self.finish_local_projection()
+            raise ValueError("DSpark context rows exceed captured decode capacities")
+        self._validate_aux(aux_hidden_states, num_tokens)
+        pending = getattr(self, "_pending_local", None)
+        if pending is not None and pending[0] == desc and pending[1] == num_tokens:
+            self.finish_local_projection()
+            self.manager.run_fullgraph(desc)
+            return
+        self.finish_local_projection()
         # The sources side by side in aux. Context input preparation initializes
         # rejected rows, but not rows beyond the target batch: the same launch
         # scrubs that tail on EVERY replay, including transitions from a larger
@@ -325,10 +513,17 @@ class DSparkContextCudaGraphs:
             num_tokens,
             desc.num_tokens,
         )
+        if self.local_manager is not None:
+            self.local_manager.run_fullgraph(desc)
         self.manager.run_fullgraph(desc)
 
     def close(self) -> None:
         """Destroy context graphs before their prepared executions are released."""
+        self.finish_local_projection()
+        if getattr(self, "local_manager", None) is not None:
+            self.local_manager.reset_graphs()
+            self.local_manager.graphs.clear()
+            self.local_manager.graph_capture_resources.clear()
         self.manager.reset_graphs()
         self.manager.graphs.clear()
         self.manager.graph_capture_resources.clear()
@@ -374,6 +569,8 @@ class DSparkDeepseekV4Model(nn.Module):
         prepare.declare(lambda: calls)
         self._context_kv_projections: list = []
         self._grouped_context_kv_projection = None
+        self._mask_token_id: int | None = None
+        self._cached_mask_embed: torch.Tensor | None = None
 
         self.num_dspark_layers = (
             getattr(config, "n_mtp_layers", None)
@@ -573,9 +770,127 @@ class DSparkDeepseekV4Model(nn.Module):
         elif hasattr(self.main_norm, "with_cast"):
             self.main_norm.with_cast = False
 
+    def set_mask_token_id(self, token_id: int | None) -> None:
+        self._mask_token_id = None if token_id is None else int(token_id)
+        self._cached_mask_embed = None
+
+    def cache_mask_embed(self, token_id: int | None = None) -> None:
+        """Precompute and cache the ``[1, hidden_size]`` embedding for DSpark's
+        repeated parallel-drafting mask token once post-load."""
+        if token_id is not None:
+            self._mask_token_id = int(token_id)
+        if self._mask_token_id is None or self.embed_tokens is None:
+            self._cached_mask_embed = None
+            return
+        weight = getattr(self.embed_tokens, "weight", None)
+        if weight is None or weight.device.type == "meta":
+            return
+        with torch.inference_mode():
+            mask_id = torch.tensor(
+                [self._mask_token_id], dtype=torch.int32, device=weight.device
+            )
+            self._cached_mask_embed = (
+                self.embed_tokens(mask_id).detach().clone().contiguous()
+            )
+
     def embed_input_ids(self, input_ids: torch.Tensor) -> torch.Tensor:
         assert self.embed_tokens is not None
         return self.embed_tokens(input_ids)
+
+    def embed_query_block(
+        self, input_ids: torch.Tensor, num_query_per_req: int
+    ) -> torch.Tensor:
+        """Embed a ``[num_reqs * num_query_per_req]`` DSpark/DFlash query block
+        where offset 0 is each request's anchor token and offsets ``1..Q-1`` are
+        the constant ``parallel_drafting_token_id``.
+
+        Embeds and all-reduces only the ``num_reqs`` anchor tokens (e.g. 10 KiB
+        instead of 50 KiB at C1), then fills the repeated mask rows from the
+        cached ``[1, hidden_size]`` embedding (bit-exact / 0-ULP).
+        """
+        if (
+            self._cached_mask_embed is None
+            and self._mask_token_id is not None
+            and input_ids.is_cuda
+            and not torch.cuda.is_current_stream_capturing()
+        ):
+            self.cache_mask_embed()
+        if (
+            self._cached_mask_embed is None
+            or num_query_per_req <= 1
+            or input_ids.ndim != 1
+            or input_ids.shape[0] == 0
+            or input_ids.shape[0] % num_query_per_req != 0
+        ):
+            return self.embed_input_ids(input_ids)
+        num_tokens = input_ids.shape[0]
+        num_reqs = num_tokens // num_query_per_req
+        anchor_ids = (
+            input_ids[:1]
+            if num_reqs == 1
+            else input_ids.view(num_reqs, num_query_per_req)[:, 0].contiguous()
+        )
+        anchor_embeds = self.embed_input_ids(anchor_ids)
+        hidden_size = anchor_embeds.shape[-1]
+        out = torch.empty(
+            (num_reqs, num_query_per_req, hidden_size),
+            dtype=anchor_embeds.dtype,
+            device=anchor_embeds.device,
+        )
+        out[:, 0, :].copy_(anchor_embeds)
+        out[:, 1:, :].copy_(self._cached_mask_embed.unsqueeze(0))
+        return out.view(num_tokens, hidden_size)
+
+    def project_aux_hidden_states_local(
+        self, aux_hidden_states: torch.Tensor, out: torch.Tensor | None = None
+    ) -> torch.Tensor:
+        """Pure-local ``main_proj`` shard GEMM (zero collectives).
+
+        At TP > 1 writes this rank's column block via ``local_product``; at
+        TP == 1 runs ``main_proj`` + ``main_norm`` directly into ``out``.
+        """
+        if (
+            isinstance(self.main_proj, _PaddedColumnParallelLinear)
+            and self.main_proj.gather_output
+            and self.main_proj.tp_size > 1
+        ):
+            return self.main_proj.local_product(aux_hidden_states, out=out)
+        projected = self.main_proj(aux_hidden_states)
+        self._context_main_cast = None
+        return self.main_norm(projected, out=out)
+
+    def finish_combine_hidden_states(
+        self, local_projected: torch.Tensor, out: torch.Tensor | None = None
+    ) -> torch.Tensor:
+        """Complete ``combine_hidden_states`` on the main stream after
+        ``project_aux_hidden_states_local``: TP all-gather + ``main_norm``."""
+        if (
+            isinstance(self.main_proj, _PaddedColumnParallelLinear)
+            and self.main_proj.gather_output
+            and self.main_proj.tp_size > 1
+        ):
+            projected = tensor_model_parallel_all_gather(local_projected)
+            if (
+                self.main_proj.padded_output_size
+                != self.main_proj.logical_output_size
+            ):
+                projected = (
+                    projected[..., : self.main_proj.logical_output_size]
+                    .contiguous()
+                    .view(
+                        *projected.shape[:-1],
+                        self.main_proj.logical_output_size,
+                    )
+                )
+            if _casts_context_main_x(self) and hasattr(
+                self.main_norm, "forward_with_cast"
+            ):
+                cast = self.main_norm.forward_with_cast(projected, out=out)
+                self._context_main_cast = cast
+                return cast.rows
+            self._context_main_cast = None
+            return self.main_norm(projected, out=out)
+        return out if out is not None else local_projected
 
     def combine_hidden_states(
         self, aux_hidden_states: torch.Tensor, out: torch.Tensor | None = None
@@ -835,8 +1150,32 @@ class DSparkDeepseekV4ForCausalLM(nn.Module):
 
     # --- Hooks used by the speculator -------------------------------------
 
+    def set_mask_token_id(self, token_id: int | None) -> None:
+        self.model.set_mask_token_id(token_id)
+
+    def cache_mask_embed(self, token_id: int | None = None) -> None:
+        self.model.cache_mask_embed(token_id)
+
+    def refresh_derived_weights(self) -> None:
+        self.model.cache_mask_embed()
+
     def embed_input_ids(self, input_ids: torch.Tensor) -> torch.Tensor:
         return self.model.embed_input_ids(input_ids)
+
+    def embed_query_block(
+        self, input_ids: torch.Tensor, num_query_per_req: int
+    ) -> torch.Tensor:
+        return self.model.embed_query_block(input_ids, num_query_per_req)
+
+    def project_aux_hidden_states_local(
+        self, aux_hidden_states: torch.Tensor, out: torch.Tensor | None = None
+    ) -> torch.Tensor:
+        return self.model.project_aux_hidden_states_local(aux_hidden_states, out)
+
+    def finish_combine_hidden_states(
+        self, local_projected: torch.Tensor, out: torch.Tensor | None = None
+    ) -> torch.Tensor:
+        return self.model.finish_combine_hidden_states(local_projected, out)
 
     def combine_hidden_states(
         self, aux_hidden_states: torch.Tensor, out: torch.Tensor | None = None
@@ -1071,6 +1410,7 @@ class DSparkDeepseekV4ForCausalLM(nn.Module):
         pairs: torch.Tensor,
         *,
         top2: bool = False,
+        reverse: bool = False,
     ) -> None:
         """Each row's certified ``(max, global index)`` pair (and runner-up with
         ``top2``) of ``x_step @ lm_head^T + markov_embed @ markov_w2^T``."""
@@ -1089,6 +1429,7 @@ class DSparkDeepseekV4ForCausalLM(nn.Module):
             vocab_start=vocab_start,
             out=pairs,
             top2=top2,
+            reverse=reverse,
         )
 
     def apply_markov_bias_topk(

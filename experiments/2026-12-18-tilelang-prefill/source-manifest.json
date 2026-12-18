@@ -224,11 +224,11 @@
   },
   "sparknet": {
     "base_revision": "6838c9b796f3ad38044fdf71eb7baf6b8021b04f",
-    "verification": "bin/spark build prepare checks out sparknet v0.9.4 cleanly with zero local patches; image label local.spark-ds41f.sparknet.tree matches",
-    "patch_count": 0,
-    "patchset_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-    "patch_head": "6838c9b796f3ad38044fdf71eb7baf6b8021b04f",
-    "expected_tree": "b7214752d18d43774907f81f4c7742eec2d21df7",
-    "patch_series": null
+    "verification": "bin/spark build prepare applies the 1-patch series (828 B inline cap, dual-HCA single-lane striping, lazy CQ drain, cyclic DirectMesh, 2x inline split, grid==1 fast path, zero-spill TP8 AG) to sparknet v0.9.4 and checks patch head and tree; image label local.spark-ds41f.sparknet.tree matches",
+    "patch_count": 1,
+    "patchset_sha256": "47cbb27522832fcf60dc9a5f0b871434f3fb503522c30a8ecf99c56968e0525e",
+    "patch_head": "959af6385e576b4ec626f9d8936688b7994c42a8",
+    "expected_tree": "db5e1aa28bc3ae0469221ec2b3017ce8b36a4c5d",
+    "patch_series": "experiments/2026-12-18-tilelang-prefill/sparknet/series"
   }
 }

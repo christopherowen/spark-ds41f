@@ -3029,3 +3029,34 @@ class SparkModelRunnerMixin:
         return self._finalize_spark_sample(
             output, sample_hidden_states, input_batch, sink_flags
         )
+
+    def sample_tokens(self, grammar_output: GrammarOutput | None):
+        state = getattr(self, "execute_model_state", None)
+        started_context = False
+        if (
+            state is not None
+            and getattr(self, "is_last_pp_rank", True)
+            and getattr(self, "pcp_manager", None) is None
+            and state.aux_hidden_states
+            and getattr(self, "speculator", None) is not None
+        ):
+            start_context = getattr(
+                self.speculator, "start_async_context_projection", None
+            )
+            if callable(start_context):
+                with self.draft_context():
+                    started_context = bool(
+                        start_context(
+                            state.aux_hidden_states,
+                            state.input_batch.num_tokens,
+                        )
+                    )
+        try:
+            return super().sample_tokens(grammar_output)
+        finally:
+            if started_context:
+                finish_context = getattr(
+                    self.speculator, "finish_async_context_projection", None
+                )
+                if callable(finish_context):
+                    finish_context()

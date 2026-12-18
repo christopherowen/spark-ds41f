@@ -344,6 +344,9 @@ class DSparkSpeculator(DFlashSpeculator):
         bind_auxiliary_stream = getattr(model, "bind_target_auxiliary_stream", None)
         if callable(bind_auxiliary_stream):
             bind_auxiliary_stream(target_model, self.hidden_states)
+        set_mask = getattr(model, "set_mask_token_id", None)
+        if callable(set_mask) and self.parallel_drafting_token_id is not None:
+            set_mask(self.parallel_drafting_token_id)
         # Reduced draft vocab: probabilistic rejection sampling indexes draft
         # logits by target id, so precompute the draft->target column map and a
         # scratch buffer to scatter logits into target vocab before sampling.
@@ -776,6 +779,7 @@ class DSparkSpeculator(DFlashSpeculator):
                         screened_x_norm[i : i + 1],
                         pairs,
                         top2=use_top2,
+                        reverse=bool(i & 1),
                     )
                 elif not can_unfuse_markov or _use_fused_markov_greedy_step(
                     tp_size, i, num_reqs

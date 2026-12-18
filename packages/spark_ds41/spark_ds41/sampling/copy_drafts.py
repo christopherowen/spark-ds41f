@@ -53,6 +53,7 @@ class CopyDrafter:
         self.config = config
         self.req_states = req_states
         self.min_match = config.min_match
+        self.splice_min_match = min(self.min_match, tilelang_copy.SPLICE_MIN_MATCH)
         self.initial = config.initial_drafts
         # The verification lookahead: the request state's draft width.
         self.lookahead = req_states.num_speculative_steps
@@ -128,7 +129,11 @@ class CopyDrafter:
         tilelang_inputs.declare(
             lambda: (
                 tilelang_copy.copy_calls(
-                    self.min_match, self.lookahead, self.num_draft_steps, self.initial
+                    self.min_match,
+                    self.lookahead,
+                    self.num_draft_steps,
+                    self.initial,
+                    splice_min_match=self.splice_min_match,
                 )
                 + tilelang_inputs.fill_rows_calls(torch.int64, torch.int32)
                 + tilelang_inputs.fill_rows_calls(torch.int64, torch.float32)
@@ -271,7 +276,7 @@ class CopyDrafter:
             self.req_states.all_token_ids.gpu,
             total_len,
             sources,
-            self.min_match,
+            self.splice_min_match,
             self.lookahead,
             indexed_upto=self.indexed_upto,
             hash_table=self.hash_table,

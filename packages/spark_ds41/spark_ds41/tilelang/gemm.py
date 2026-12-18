@@ -123,23 +123,25 @@ _EVICT_FIRST_16B_HEADER = r"""
 #ifndef VLLM_DS41_CP_ASYNC_EVICT_FIRST_H_
 #define VLLM_DS41_CP_ASYNC_EVICT_FIRST_H_
 namespace tl {
+__device__ __forceinline__ unsigned long long dsv41_ef_policy() {
+  unsigned long long p;
+  asm("createpolicy.fractional.L2::evict_first.b64 %0, 1.0;" : "=l"(p));
+  return p;
+}
 template <int N_BYTES>
 __device__ __forceinline__ void dsv41_cp_async_evict_first(
     void const* const smem_addr,
     void const* global_ptr) {
   if constexpr (N_BYTES == 16) {
     unsigned int addr = smem_ptr_to_uint(smem_addr);
+    unsigned long long p = dsv41_ef_policy();
     asm volatile(
-        "{\n"
-        "  .reg .b64 p;\n"
-        "  createpolicy.fractional.L2::evict_first.b64 p, 1.0;\n"
 #if TL_ENABLE_L2_PREFETCH
-        "  cp.async.cg.shared.global.L2::cache_hint.L2::128B [%0], [%1], 16, p;\n"
+        "cp.async.cg.shared.global.L2::cache_hint.L2::128B [%0], [%1], 16, %2;\n"
 #else
-        "  cp.async.cg.shared.global.L2::cache_hint [%0], [%1], 16, p;\n"
+        "cp.async.cg.shared.global.L2::cache_hint [%0], [%1], 16, %2;\n"
 #endif
-        "}\n"
-        :: "r"(addr), "l"(global_ptr));
+        :: "r"(addr), "l"(global_ptr), "l"(p));
   } else {
     cp_async_gs<N_BYTES>(smem_addr, global_ptr);
   }
@@ -255,7 +257,7 @@ def _mxfp8_gemm(
                 T.annotate_consumer_reg_alloc(cons_regs)
             if pdl_chain:
                 pdl.chain()
-            if pdl_chain and block_M == 16 and total_N * K >= _SINGLE_TILE_EVICT_MIN_ELEMS:
+            if pdl_chain and block_M == 16:
                 T.import_source(_EVICT_FIRST_16B_HEADER)
             # The group's activation columns and scale words.
             group = bx * block_N // N
@@ -811,6 +813,7 @@ def mxfp8_grouped_partials(
             groups * n_tiles, shards, T.ceildiv(M, block_M), threads=threads
         ) as (bx, s, by):
             pdl.chain()
+            T.import_source(_EVICT_FIRST_16B_HEADER)
             g = bx // n_tiles
             n0 = g * N + (bx % n_tiles) * block_N
             a_k = g * K
@@ -1727,6 +1730,7 @@ def fp8w_bf16_gemm_partials(
             groups * n_tiles, shards, T.ceildiv(M, block_M), threads=threads
         ) as (bx, s, by):
             pdl.chain()
+            T.import_source(_EVICT_FIRST_16B_HEADER)
             g = bx // n_tiles
             n0 = g * N + (bx % n_tiles) * block_N
             A_shared = T.alloc_shared((block_M, block_K), T.bfloat16)
@@ -3199,7 +3203,7 @@ DECODE_FP8_CONFIGS: dict[tuple[int, ...], dict[int, dict]] = {
         64: dict(block_N=128, block_K=128, num_stages=2),
     },
     (8192, 1280): {
-        16: dict(block_N=128, block_K=128, num_stages=3),
+        16: dict(block_N=32, block_K=256, num_stages=4, threads=128),
         32: dict(block_N=32, block_K=256, num_stages=3, threads=128),
         48: dict(block_N=32, block_K=256, num_stages=3, threads=128),
         64: dict(block_N=128, block_K=128, num_stages=2),
@@ -3348,7 +3352,7 @@ DECODE_FP8_CONFIGS: dict[tuple[int, ...], dict[int, dict]] = {
         128: dict(block_N=128, block_K=128, num_stages=2, threads=256),
     },
     (5120, 2048): {
-        16: dict(block_N=128, block_K=128, num_stages=3),
+        16: dict(block_N=32, block_K=256, num_stages=4, threads=128),
         32: dict(block_N=32, block_K=256, num_stages=3, threads=128),
         # 2026-10-13 sweep (experiments/2026-10-13-tilelang-fp8-cast): 0.87 of the
         # default tile at 48-64 rows; a 96-row tile 0.91 of the prefill tile at 72-96.

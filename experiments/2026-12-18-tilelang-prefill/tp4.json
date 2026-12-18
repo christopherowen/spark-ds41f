@@ -1,15 +1,15 @@
 {
-  "notes": "Pure-TileLang prefill stack r8: r7 + 0-spill W13/W2/wq_b/WO-A/WO-B/compressor + 2-stage cp.async SparseMLA + mc=512 L2-persist mHC + 5/8 asymmetric AB_FFN.",
+  "notes": "Pure-TileLang stack r9: r8 + SparseMLA 0-ULP left-to-right sum fix + decode Wave 1 kernels/overlap + Wave 3 Dinkelbach DeadRows & CopyDrafter splice + SMEM occupancy (wq_b/wo_b bN32/bK256/s4, SparseMLA vec-idx & 50 KiB 2-CTA/SM decode) + SparkNet 828B inline & cyclic DirectMesh.",
   "extends": {
     "config": "experiments/2026-12-17-prefill-wave1c/tp4.json"
   },
   "set": {
     "upstreams_config": "experiments/2026-12-18-tilelang-prefill/upstreams.lock.json",
     "container": {
-      "image": "spark-ds41f:exp-tilelang-prefill-r8",
+      "image": "spark-ds41f:exp-tilelang-prefill-r9",
       "expected_labels": {
-        "local.spark-ds41f.spark_ds41.tree": "688887a263f30ee47c3252286fa057789819ac297c36f1f4393cd46e0bc298ad",
-        "local.spark-ds41f.sparknet.tree": "b7214752d18d43774907f81f4c7742eec2d21df7",
+        "local.spark-ds41f.spark_ds41.tree": "ad940468db428ac92d649dad5fc88ce817324524fb93cebb339721cd5c2c943a",
+        "local.spark-ds41f.sparknet.tree": "db5e1aa28bc3ae0469221ec2b3017ce8b36a4c5d",
         "local.spark-ds41f.tilelang.tree": "ddfac685ccca9f0982d9c6223ffdd7f929fe4199",
         "local.spark-ds41f.vllm.tree": "36c486d4e117492986c9157cd31748ac1ae7d94e"
       }

@@ -123,6 +123,28 @@ def _get_cudart():
     return _CUDART
 
 
+_MHC_CP_ASYNC_EF_HEADER = r"""
+#ifndef VLLM_DS41_MHC_CP_ASYNC_EF_H_
+#define VLLM_DS41_MHC_CP_ASYNC_EF_H_
+namespace tl {
+__device__ __forceinline__ unsigned long long dsv41_mhc_ef_policy() {
+  unsigned long long p;
+  asm("createpolicy.fractional.L2::evict_first.b64 %0, 1.0;" : "=l"(p));
+  return p;
+}
+__device__ __forceinline__ void dsv41_mhc_cp16_ef(
+    void* smem_addr, const void* global_ptr) {
+  unsigned int addr = smem_ptr_to_uint(smem_addr);
+  unsigned long long p = dsv41_mhc_ef_policy();
+  asm volatile(
+      "cp.async.cg.shared.global.L2::cache_hint [%0], [%1], 16, %2;\n"
+      :: "r"(addr), "l"(global_ptr), "l"(p));
+}
+}  // namespace tl
+#endif
+"""
+
+
 def _ensure_l2_persist_limit(dev_idx: int) -> bool:
     ready = _L2_PERSIST_READY.get(dev_idx)
     if ready is not None:
@@ -621,6 +643,48 @@ def project_streams(
     H = hidden_size
     M = T.dynamic("M")
     x_shape = (bands, world, M, band_H) if bands > 1 else (world, M, H)
+    chunks_per_row = block_H // 4
+    total_fn_chunks = MIXES * chunks_per_row
+    use_fn_pipe = (
+        mode != "broadcast"
+        and block_M == 16
+        and block_H % 4 == 0
+        and total_fn_chunks % threads == 0
+    )
+    fn_chunks_per_thread = total_fn_chunks // threads
+
+    @T.macro
+    def issue_fn_async(Fn, Fn_stage, k0, stage_idx, tx):
+        for c in T.unroll(fn_chunks_per_thread):
+            ch = c * threads + tx
+            i = ch // chunks_per_row
+            j4 = (ch % chunks_per_row) * 4
+            T.call_extern(
+                "handle",
+                "tl::dsv41_mhc_cp16_ef",
+                T.address_of(Fn_stage[stage_idx, i, j4]),
+                T.address_of(Fn[i, k0 + j4]),
+            )
+        T.ptx_commit_group()
+
+    @T.macro
+    def split_fn_stage(Fn_stage, stage_idx, F_shared, F_mid, F_low, tx):
+        for c in T.unroll(fn_chunks_per_thread):
+            ch = c * threads + tx
+            i = ch // chunks_per_row
+            j4 = (ch % chunks_per_row) * 4
+            for v in T.unroll(4):
+                f = Fn_stage[stage_idx, i, j4 + v]
+                high = T.reinterpret(
+                    T.reinterpret(f, T.uint32) & 0xFFFFE000, T.float32
+                )
+                rest = f - high
+                middle = T.reinterpret(
+                    T.reinterpret(rest, T.uint32) & 0xFFFFE000, T.float32
+                )
+                F_shared[i, j4 + v] = high
+                F_mid[i, j4 + v] = middle
+                F_low[i, j4 + v] = rest - middle
 
     @T.macro
     def load_split_tf32(Fn, k0, F_shared, F_mid, F_low):
@@ -644,11 +708,15 @@ def project_streams(
         X, R, post, comb, pre_in, Fn, R_out, P, S, C, Q, Aux, Addend, sp, by
     ):
         pdl.chain()
+        if use_fn_pipe:
+            T.import_source(_MHC_CP_ASYNC_EF_HEADER)
         h0 = sp * block_H
         A_shared = T.alloc_shared((block_M, block_H), T.float32)
         F_shared = T.alloc_shared((N, block_H), T.float32)
         F_mid = T.alloc_shared((N, block_H), T.float32)
         F_low = T.alloc_shared((N, block_H), T.float32)
+        if use_fn_pipe:
+            Fn_stage = T.alloc_shared((2, MIXES, block_H), T.float32)
         C_local = T.alloc_fragment((block_M, N), T.float32)
         xv = T.alloc_local((COLS,), T.bfloat16)
         shv = T.alloc_local((COLS,), T.bfloat16)
@@ -666,6 +734,8 @@ def project_streams(
         c0 = (tx % LANES) * COLS
         token = by * block_M + row
         src = T.min(token, M - 1)
+        if use_fn_pipe:
+            issue_fn_async(Fn, Fn_stage, h0, 0, tx)
         T.clear(C_local)
         # The padding mixes stay zero; each stream's copy fills the rest.
         for i, j in T.Parallel(N - MIXES, block_H):
@@ -740,7 +810,17 @@ def project_streams(
             T.gemm(A_shared, F_low, C_local, transpose_B=True)
         else:
             for n in T.unroll(MULT):
-                load_split_tf32(Fn, n * H + h0, F_shared, F_mid, F_low)
+                if use_fn_pipe:
+                    if n + 1 < MULT:
+                        issue_fn_async(
+                            Fn, Fn_stage, (n + 1) * H + h0, (n + 1) & 1, tx
+                        )
+                        T.ptx_wait_group(1)
+                    else:
+                        T.ptx_wait_group(0)
+                    split_fn_stage(Fn_stage, n & 1, F_shared, F_mid, F_low, tx)
+                else:
+                    load_split_tf32(Fn, n * H + h0, F_shared, F_mid, F_low)
                 if mode == "post_pre":
                     # post[n] * x + sum_m comb[m, n] * streams[m] in FP32, with
                     # post_streams' instruction sequence.
@@ -773,7 +853,8 @@ def project_streams(
                 T.gemm(A_shared, F_shared, C_local, transpose_B=True)
                 T.gemm(A_shared, F_mid, C_local, transpose_B=True)
                 T.gemm(A_shared, F_low, C_local, transpose_B=True)
-                T.sync_threads()
+                if n + 1 < MULT:
+                    T.sync_threads()
 
         if with_aux:
             for v in T.unroll(COLS):
@@ -1280,7 +1361,7 @@ def finalize_norm(
                 pdl.chain()
                 tx = T.get_thread_binding()
                 chunk_base = k_bx * chunks_per_cta
-                xv = T.alloc_local((VEC,), T.bfloat16)
+                xv = T.alloc_local((steps * VEC,), T.bfloat16)
                 wv = T.alloc_local((steps * VEC,), T.bfloat16)
                 xq = T.alloc_local((VEC,), T.float8_e4m3fn)
                 total = T.alloc_local((1,), T.float32)
@@ -1293,6 +1374,8 @@ def finalize_norm(
                         chunk = chunk_base + c_rel
                         for v in T.vectorized(VEC):
                             wv[step * VEC + v] = weight[chunk * VEC + v]
+                        for v in T.vectorized(VEC):
+                            xv[step * VEC + v] = C[pid, chunk * VEC + v]
                 for g in T.unroll(q_loads):
                     sp = g * threads + tx
                     if sp < splits:
@@ -1309,19 +1392,23 @@ def finalize_norm(
                     c_rel = step * threads + tx
                     if c_rel < chunks_per_cta:
                         chunk = chunk_base + c_rel
-                        for v in T.vectorized(VEC):
-                            xv[v] = C[pid, chunk * VEC + v]
                         for v in T.unroll(VEC):
-                            xv[v] = T.Cast(
+                            xv[step * VEC + v] = T.Cast(
                                 T.bfloat16,
-                                T.Cast(T.float32, xv[v])
+                                T.Cast(T.float32, xv[step * VEC + v])
                                 * total[0]
                                 * T.Cast(T.float32, wv[step * VEC + v]),
                             )
                         for v in T.vectorized(VEC):
-                            y[pid, chunk * VEC + v] = xv[v]
+                            y[pid, chunk * VEC + v] = xv[step * VEC + v]
                         cast_block_mxfp8(
-                            xv, xq, VEC, yq, ysf, pid, chunk * VEC
+                            xv[step * VEC : (step + 1) * VEC] if steps > 1 else xv,
+                            xq,
+                            VEC,
+                            yq,
+                            ysf,
+                            pid,
+                            chunk * VEC,
                         )
 
         return mhc_finalize_norm
@@ -1338,7 +1425,7 @@ def finalize_norm(
             pdl.chain()
             tx = T.get_thread_binding()
             chunk_base = k_bx * chunks_per_cta
-            xv = T.alloc_local((VEC,), T.bfloat16)
+            xv = T.alloc_local((steps * VEC,), T.bfloat16)
             wv = T.alloc_local((steps * VEC,), T.bfloat16)
             xq = T.alloc_local((VEC,), T.float8_e4m3fn)
             total = T.alloc_local((1,), T.float32)
@@ -1351,6 +1438,8 @@ def finalize_norm(
                     chunk = chunk_base + c_rel
                     for v in T.vectorized(VEC):
                         wv[step * VEC + v] = weight[chunk * VEC + v]
+                    for v in T.vectorized(VEC):
+                        xv[step * VEC + v] = C[pid, chunk * VEC + v]
             for g in T.unroll(q_loads):
                 sp = g * threads + tx
                 if sp < splits:
@@ -1367,17 +1456,21 @@ def finalize_norm(
                 c_rel = step * threads + tx
                 if c_rel < chunks_per_cta:
                     chunk = chunk_base + c_rel
-                    for v in T.vectorized(VEC):
-                        xv[v] = C[pid, chunk * VEC + v]
                     for v in T.unroll(VEC):
-                        xv[v] = T.Cast(
+                        xv[step * VEC + v] = T.Cast(
                             T.bfloat16,
-                            T.Cast(T.float32, xv[v])
+                            T.Cast(T.float32, xv[step * VEC + v])
                             * total[0]
                             * T.Cast(T.float32, wv[step * VEC + v]),
                         )
                     cast_block_mxfp8(
-                        xv, xq, VEC, yq, ysf, pid, chunk * VEC
+                        xv[step * VEC : (step + 1) * VEC] if steps > 1 else xv,
+                        xq,
+                        VEC,
+                        yq,
+                        ysf,
+                        pid,
+                        chunk * VEC,
                     )
 
     return mhc_finalize_norm

@@ -99,7 +99,13 @@ MAX_DOUBLINGS = 16
 # Copy state columns: int32 (doublings, pending drafts), float32 (hits, trials).
 STATE_COLUMNS = 2
 # copy_alloc's choice of a request: (source, offered drafts, next drafts).
+# A negative offered count encodes short-suffix splice-only mode (8 <= run < min_match)
+# with ``avail = -offered <= block`` continuation tokens and zero extra batch rows.
 CHOSEN_COLUMNS = 3
+SPLICE_MIN_MATCH = 8
+SPLICE_CONF_THRESHOLD = 0.80
+SPLICE_AGREE_CONF = 0.88
+SPLICE_TAIL_CONF = 0.82
 
 # Per-slot 8-stride 8-gram hash table geometry for >32K contexts:
 # 32,768 buckets * 4 ways * 4 bytes = 512 KiB per slot (8 MiB at 16 reqs,
@@ -674,6 +680,7 @@ def copy_match_kernel(min_match: int, lookahead: int, idx_dtype: str):
 
 @tilelang.jit(pass_configs=_PASS)
 def copy_alloc_kernel(
+    min_match: int,
     lookahead: int,
     block: int,
     initial: int,
@@ -707,6 +714,14 @@ def copy_alloc_kernel(
             best_score = T.alloc_var(T.int64, init=sources[r, tx])
             for step in (16, 8, 4, 2, 1):
                 best_score = T.max(best_score, T.shfl_xor(best_score, step))
+            best_run = T.alloc_var(
+                T.int32,
+                init=T.if_then_else(
+                    best_score >= 0,
+                    T.cast(best_score >> 32, T.int32),
+                    T.int32(0),
+                ),
+            )
             source = T.alloc_var(
                 T.int32,
                 init=T.if_then_else(
@@ -749,22 +764,29 @@ def copy_alloc_kernel(
                             trials = trials * DECAY + T.cast(
                                 T.min(accepted + 1, live), T.float32
                             )
+                    is_full_copy = source >= 0 and best_run >= min_match
+                    is_splice = source >= 0 and best_run < min_match
                     cap = T.min(T.int32(initial) << doublings, lookahead)
                     distance = length - source
-                    offered = T.if_then_else(source >= 0, T.min(cap, distance), 0)
+                    offered = T.if_then_else(is_full_copy, T.min(cap, distance), 0)
                     after = T.if_then_else(
-                        source >= 0, T.min(T.min(2 * cap, lookahead), distance), 0
+                        is_full_copy, T.min(T.min(2 * cap, lookahead), distance), 0
                     )
-                    # A step without a copy (DSpark's) starts the next copy afresh.
-                    int_state[slot, 0] = T.if_then_else(source >= 0, doublings, 0)
+                    splice_avail = T.if_then_else(
+                        is_splice, T.min(T.int32(block), distance), 0
+                    )
+                    # Only full copies (run >= min_match) advance cap-doubling or pending copy state.
+                    int_state[slot, 0] = T.if_then_else(is_full_copy, doublings, 0)
                     int_state[slot, 1] = offered
-                    if source >= 0:
+                    if is_full_copy:
                         indexed_upto[slot, 2] = source + 1
                         indexed_upto[slot, 3] = length
                     float_state[slot, 0] = hits
                     float_state[slot, 1] = trials
                     chosen[r, 0] = source
-                    chosen[r, 1] = offered
+                    chosen[r, 1] = T.if_then_else(
+                        is_splice, -splice_avail, offered
+                    )
                     chosen[r, 2] = after
                     estimates[r] = (hits + PRIOR_HITS) / (trials + PRIOR_TRIALS)
                     alloc[r] = T.max(after, block)
@@ -827,9 +849,31 @@ def copy_apply_kernel(lookahead: int, block: int, idx_dtype: str):
                 and copy_yield >= dspark_yield
             ):
                 use_copy = 1
-            if slot >= 0 and start >= 0 and use_copy == 0 and tx == 0:
+            if slot >= 0 and start >= 0 and offered > 0 and use_copy == 0 and tx == 0:
                 int_state[slot, 0] = 0
                 int_state[slot, 1] = 0
+            # Short-suffix confidence-gated tail splice (offered < 0, avail = -offered <= block):
+            # boost agreeing prefix confidences and splice history tokens past the first
+            # low-confidence divergence point without expanding the batch beyond block.
+            splice_avail = T.alloc_var(
+                T.int32,
+                init=T.if_then_else(slot >= 0 and start >= 0 and offered < 0, -offered, 0),
+            )
+            agree = T.alloc_var(T.int32, init=0)
+            do_splice = T.alloc_var(T.int32, init=0)
+            if splice_avail > 0:
+                matching = T.alloc_var(T.int32, init=1)
+                for j in T.unroll(block):
+                    if j < splice_avail and matching != 0:
+                        hist_tok = T.cast(history[slot, start + j], T.int64)
+                        if dspark_drafts[r, j] == hist_tok:
+                            agree = agree + 1
+                        else:
+                            matching = 0
+                if agree < splice_avail:
+                    div_conf = dspark_confidences[r, T.min(agree, block - 1)]
+                    if div_conf < T.float32(SPLICE_CONF_THRESHOLD):
+                        do_splice = 1
             for k in T.unroll(passes):
                 col = k * _SELECT_THREADS + tx
                 if col < lookahead:
@@ -848,6 +892,25 @@ def copy_apply_kernel(lookahead: int, block: int, idx_dtype: str):
                         planned[r, col] = T.if_then_else(
                             col < after, estimate, T.float32(0)
                         )
+                    elif splice_avail > 0 and col < block:
+                        base_tok = dspark_drafts[r, T.min(col, block - 1)]
+                        base_conf = dspark_confidences[r, T.min(col, block - 1)]
+                        if col < agree:
+                            drafts[r, col] = base_tok
+                            boosted = T.max(base_conf, T.float32(SPLICE_AGREE_CONF))
+                            confidences[r, col] = boosted
+                            planned[r, col] = boosted
+                        elif do_splice != 0 and col < splice_avail:
+                            drafts[r, col] = T.cast(
+                                history[slot, start + T.min(col, splice_avail - 1)],
+                                T.int64,
+                            )
+                            confidences[r, col] = T.float32(SPLICE_TAIL_CONF)
+                            planned[r, col] = T.float32(SPLICE_TAIL_CONF)
+                        else:
+                            drafts[r, col] = base_tok
+                            confidences[r, col] = base_conf
+                            planned[r, col] = base_conf
                     else:
                         value = T.if_then_else(
                             col < block,
@@ -876,9 +939,9 @@ def copy_match_key(
 
 
 def copy_alloc_key(
-    lookahead: int, block: int, initial: int, idx_dtype: torch.dtype
+    min_match: int, lookahead: int, block: int, initial: int, idx_dtype: torch.dtype
 ) -> tuple:
-    return (lookahead, block, initial, _DTYPES[idx_dtype])
+    return (min_match, lookahead, block, initial, _DTYPES[idx_dtype])
 
 
 def copy_apply_key(lookahead: int, block: int, idx_dtype: torch.dtype) -> tuple:
@@ -950,11 +1013,10 @@ def copy_alloc(
 ) -> None:
     """The batch's requests' copy state updated in place from ``sources``, their
     choice into ``chosen`` and ``estimates``, and ``alloc[:num_reqs]``."""
-    del min_match  # exact-length packed scores do not depend on level count
     num_reqs = idx_mapping.shape[0]
     if not num_reqs:
         return
-    key = copy_alloc_key(lookahead, block, initial, idx_mapping.dtype)
+    key = copy_alloc_key(min_match, lookahead, block, initial, idx_mapping.dtype)
     if num_sampled.dtype != torch.int32:
         num_sampled = num_sampled.to(torch.int32)
     if verified.dtype != torch.int32:
@@ -1017,16 +1079,26 @@ def copy_apply(
     )
 
 
-def copy_calls(min_match: int, lookahead: int, block: int, initial: int) -> list:
+def copy_calls(
+    min_match: int,
+    lookahead: int,
+    block: int,
+    initial: int,
+    *,
+    splice_min_match: int = 0,
+) -> list:
     """The runner's launches: its batch index, the request state's history."""
     idx = torch.int64
     assert _DTYPES[idx] == RUNNER_IDX_DTYPE
+    match_min = (
+        min(min_match, splice_min_match) if splice_min_match > 0 else min_match
+    )
     return [
         _call(copy_index_kernel, *copy_index_key(idx)),
-        _call(copy_match_kernel, *copy_match_key(min_match, lookahead, idx)),
+        _call(copy_match_kernel, *copy_match_key(match_min, lookahead, idx)),
         _call(
             copy_alloc_kernel,
-            *copy_alloc_key(lookahead, block, initial, idx),
+            *copy_alloc_key(min_match, lookahead, block, initial, idx),
         ),
         _call(copy_apply_kernel, *copy_apply_key(lookahead, block, idx)),
     ]

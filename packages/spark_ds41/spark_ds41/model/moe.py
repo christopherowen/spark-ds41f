@@ -1315,6 +1315,7 @@ class DeepseekV4MoE(nn.Module):
             if self.tp_size > 1 and not self.use_sequence_parallel
             else padded_per_rank
         )
+        self._orig_moe_intermediate_size = orig_moe_inter
         self.padded_intermediate_per_rank = padded_per_rank
         self.real_intermediate_per_rank = real_per_rank
         self._zero_ffn_shard = False
@@ -1524,6 +1525,13 @@ class DeepseekV4MoE(nn.Module):
         padded = getattr(self, "padded_intermediate_per_rank", 0)
         real = getattr(self, "real_intermediate_per_rank", 0)
         if padded <= 0 or real != padded:
+            return False
+        # Require global divisibility across all ranks (e.g. reject TP8 where
+        # 2304 % (8 * 64) != 0 gives real==padded on 7 ranks and real<padded on 1).
+        if getattr(self, "moe_intermediate_size", 0) != padded * self.tp_size:
+            return False
+        orig_inter = getattr(self, "_orig_moe_intermediate_size", None)
+        if orig_inter is not None and orig_inter != padded * self.tp_size:
             return False
         full_inter = padded * self.tp_size * self.n_shared_experts
         if (

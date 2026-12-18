@@ -787,23 +787,25 @@ _EVICT_FIRST_16B_HEADER = r"""
 #ifndef VLLM_DS41_CP_ASYNC_EVICT_FIRST_H_
 #define VLLM_DS41_CP_ASYNC_EVICT_FIRST_H_
 namespace tl {
+__device__ __forceinline__ unsigned long long dsv41_vocab_ef_policy() {
+  unsigned long long p;
+  asm("createpolicy.fractional.L2::evict_first.b64 %0, 1.0;" : "=l"(p));
+  return p;
+}
 template <int N_BYTES>
 __device__ __forceinline__ void dsv41_cp_async_evict_first(
     void const* const smem_addr,
     void const* global_ptr) {
   if constexpr (N_BYTES == 16) {
     unsigned int addr = smem_ptr_to_uint(smem_addr);
+    unsigned long long p = dsv41_vocab_ef_policy();
     asm volatile(
-        "{\n"
-        "  .reg .b64 p;\n"
-        "  createpolicy.fractional.L2::evict_first.b64 p, 1.0;\n"
 #if TL_ENABLE_L2_PREFETCH
-        "  cp.async.cg.shared.global.L2::cache_hint.L2::128B [%0], [%1], 16, p;\n"
+        "cp.async.cg.shared.global.L2::cache_hint.L2::128B [%0], [%1], 16, %2;\n"
 #else
-        "  cp.async.cg.shared.global.L2::cache_hint [%0], [%1], 16, p;\n"
+        "cp.async.cg.shared.global.L2::cache_hint [%0], [%1], 16, %2;\n"
 #endif
-        "}\n"
-        :: "r"(addr), "l"(global_ptr));
+        :: "r"(addr), "l"(global_ptr), "l"(p));
   } else {
     cp_async_gs<N_BYTES>(smem_addr, global_ptr);
   }
@@ -2890,11 +2892,13 @@ def packed_vocab_markov_screen_partials(
         active_count: T.Tensor((1,), T.int32),
         cut_cols: T.Tensor((M,), T.int32),
         vocab: T.int32,
+        reverse: T.int32,
     ):
         with T.Kernel(
             T.ceildiv(N, block_N), T.ceildiv(M, block_M), threads=threads
-        ) as (bx, by):
+        ) as (bx_raw, by):
             pdl.chain()
+            bx = T.if_then_else(reverse != 0, num_tiles - 1 - bx_raw, bx_raw)
             T.import_source(
                 _GREEDY_HEADER
                 + (
@@ -3047,11 +3051,13 @@ def bf16_vocab_markov_screen_partials(
         active_count: T.Tensor((1,), T.int32),
         cut_cols: T.Tensor((M,), T.int32),
         vocab: T.int32,
+        reverse: T.int32,
     ):
         with T.Kernel(
             T.ceildiv(N, block_N), T.ceildiv(M, block_M), threads=threads
-        ) as (bx, by):
+        ) as (bx_raw, by):
             pdl.chain()
+            bx = T.if_then_else(reverse != 0, num_tiles - 1 - bx_raw, bx_raw)
             T.import_source(
                 _GREEDY_HEADER
                 + (
@@ -5177,6 +5183,7 @@ def project_head_markov_greedy_pairs(
     out: torch.Tensor | None = None,
     *,
     top2: bool = False,
+    reverse: bool = False,
 ) -> torch.Tensor:
     """Each row's ``(max, global index)`` pair of ``base_logits + x @ W^T``
     through a prepared Markov head over its ``vocab`` real columns starting
@@ -5370,6 +5377,7 @@ def project_head_screened_markov_greedy_pairs(
     out: torch.Tensor | None = None,
     *,
     top2: bool = False,
+    reverse: bool = False,
 ) -> torch.Tensor:
     """Exact ``(max, global index)`` (and runner-up in columns 2 and 3 with
     ``top2``) of ``x_step @ W_head^T + markov_embed @ W_markov^T`` using the
@@ -5444,6 +5452,7 @@ def project_head_screened_markov_greedy_pairs(
             active_count,
             cut_cols,
             vocab,
+            1 if reverse else 0,
         )
     else:
         markov_screen_kernel(
@@ -5460,6 +5469,7 @@ def project_head_screened_markov_greedy_pairs(
             active_count,
             cut_cols,
             vocab,
+            1 if reverse else 0,
         )
     top_k = 2 if top2 else 1
     thresh_bias_kernel(
