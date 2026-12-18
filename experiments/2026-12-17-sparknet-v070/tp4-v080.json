@@ -1,0 +1,16 @@
+{
+  "notes": "sparknet v0.8.0 (0 local patches) over spark-ds41f-1214 at tp4-ring: 4-WR single-doorbell split-half ring4 relay (>= 8 KiB), 2 KiB single-lane default, 256 B inline RDMA, and unified C/C++17/Python bindings.",
+  "extends": {
+    "config": "config/cluster.json",
+    "shape": "tp4-ring"
+  },
+  "set": {
+    "upstreams_config": "experiments/2026-12-17-sparknet-v070/upstreams-v080.lock.json",
+    "container": {
+      "image": "spark-ds41f:exp-sparknet-v080",
+      "expected_labels": {
+        "local.spark-ds41f.sparknet.tree": "26c36adb71709542d3cb24ccece1814af219b3ee"
+      }
+    }
+  }
+}

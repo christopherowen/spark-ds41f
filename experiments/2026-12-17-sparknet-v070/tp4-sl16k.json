@@ -1,0 +1,11 @@
+{
+  "notes": "sparknet v0.7.0 at tp4-ring with SPARKNET_ROCE_SINGLE_LANE_MAX_BYTES=16384 (covering M=1 10 KiB decode collectives on a single HCA lane).",
+  "extends": {
+    "config": "experiments/2026-12-17-sparknet-v070/tp4.json"
+  },
+  "set": {
+    "environment": {
+      "SPARKNET_ROCE_SINGLE_LANE_MAX_BYTES": "16384"
+    }
+  }
+}

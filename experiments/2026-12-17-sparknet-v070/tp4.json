@@ -1,0 +1,16 @@
+{
+  "notes": "sparknet v0.7.0 (0 local patches) over spark-ds41f-1214 at tp4-ring: cut-through chunked ring4 relay (>= 64 KiB), single-lane small-collective mode (4 KiB default), and 256 B inline RDMA.",
+  "extends": {
+    "config": "config/cluster.json",
+    "shape": "tp4-ring"
+  },
+  "set": {
+    "upstreams_config": "experiments/2026-12-17-sparknet-v070/upstreams.lock.json",
+    "container": {
+      "image": "spark-ds41f:exp-sparknet-v070",
+      "expected_labels": {
+        "local.spark-ds41f.sparknet.tree": "35b363e1aafc44bcd034b03aec5bfeb9c2e36130"
+      }
+    }
+  }
+}
