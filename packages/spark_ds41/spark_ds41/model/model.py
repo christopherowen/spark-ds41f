@@ -136,7 +136,10 @@ class DeepseekV4DecoderLayer(nn.Module):
             raise ValueError("V4.1 requires normalized sqrtsoftplus routing")
         if getattr(config, "gate_temp", 1.0) != 1.0:
             raise ValueError("V4.1 requires gate_temp=1")
-        is_draft = extract_layer_index(prefix) >= config.num_hidden_layers
+        layer_idx = extract_layer_index(prefix)
+        is_draft = layer_idx >= config.num_hidden_layers
+        self._layer_idx = layer_idx
+        self._is_draft = is_draft
         moe_config = vllm_config
         if is_draft:
             # Only the expert counts differ; use the same DSV4 TP implementation.
@@ -202,6 +205,7 @@ class DeepseekV4DecoderLayer(nn.Module):
         router = getattr(self.ffn.experts, "router", None)
         if router is not None:
             router._ds41_is_ced_decoder = self.attn.is_ced_decoder
+            router._oea_layer_idx = -1 if is_draft else layer_idx
 
         self.attn_norm = kernels.rms_norm(self.hidden_size, self.rms_norm_eps)
         self.ffn_norm = kernels.rms_norm(self.hidden_size, self.rms_norm_eps)
@@ -273,19 +277,132 @@ class DeepseekV4DecoderLayer(nn.Module):
     def build_l2_prefetch(self, nxt: "DeepseekV4DecoderLayer | None") -> str:
         """Install this layer's L2 prefetch windows; see ``l2_prefetch``."""
         attn, device = self.attn, self.hc_attn_fn.device
+
+        def _dec_segs(name: str, mod, *, use_fp4: bool, use_gate_fp8: bool) -> list:
+            if mod is None:
+                return []
+            if use_fp4 and hasattr(mod, "dec_fp4_tiles"):
+                return l2_prefetch.param_segments(
+                    name, mod, ("dec_fp4_tiles", "dec_fp4_tails", "dec_fp4_sf")
+                )
+            if use_gate_fp8 and hasattr(mod, "dec_gate_fp8_weight"):
+                return l2_prefetch.param_segments(
+                    name, mod, ("dec_gate_fp8_weight", "dec_gate_fp8_sf")
+                )
+            return l2_prefetch.linear_segments(name, mod)
+
         # The WO projection names the bytes it reads.
-        wo = attn._wo_projection_weights.l2_segments()
-        attn._l2pf_wo = l2_prefetch.make_wo_plan(wo, device)
-        ffn = l2_prefetch.param_segments(
+        wo_proj = attn._wo_projection_weights
+        wo = wo_proj.l2_segments()
+        if hasattr(wo_proj.a, "dec_fp4_tiles") or hasattr(wo_proj.b, "dec_fp4_tiles"):
+            fp4_max = max(
+                int(getattr(wo_proj.a, "dec_fp4_max_rows", 0)),
+                int(getattr(wo_proj.b, "dec_fp4_max_rows", 0)),
+            )
+            wo_fp4 = wo_proj.l2_segments(dec_fp4=True)
+            default_wo = l2_prefetch.make_plan(wo, l2_prefetch.BUDGET_WO, device)
+            wo_bands = [
+                (
+                    1,
+                    fp4_max,
+                    l2_prefetch.make_plan(wo_fp4, l2_prefetch.BUDGET_WO, device),
+                )
+            ]
+            for first, last, budget in l2_prefetch.WO_BANDS:
+                if last <= fp4_max:
+                    continue
+                b_first = max(first, fp4_max + 1)
+                wo_bands.append(
+                    (b_first, last, l2_prefetch.make_plan(wo, budget, device))
+                )
+            attn._l2pf_wo = l2_prefetch.RowBandPlans(default_wo, wo_bands)
+        else:
+            attn._l2pf_wo = l2_prefetch.make_wo_plan(wo, device)
+
+        ffn_base = l2_prefetch.param_segments(
             "mhc", self, ("hc_ffn_fn", "hc_ffn_scale", "hc_ffn_base")
         )
-        ffn += l2_prefetch.param_segments("ffn_norm", self.ffn_norm, ("weight",))
-        if not getattr(self.ffn, "_zero_ffn_shard", False):
+        ffn_base += l2_prefetch.param_segments("ffn_norm", self.ffn_norm, ("weight",))
+        ffn = list(ffn_base)
+        shared = getattr(self.ffn, "shared_experts", None)
+        zero_ffn = getattr(self.ffn, "_zero_ffn_shard", False)
+        if not zero_ffn:
             ffn += l2_prefetch.linear_segments("gate", self.ffn.gate)
-            shared = getattr(self.ffn, "shared_experts", None)
             for name in ("gate_up_proj", "down_proj"):
                 ffn += l2_prefetch.linear_segments(name, getattr(shared, name, None))
-        attn._l2pf_ffn = l2_prefetch.make_plan(ffn, l2_prefetch.BUDGET_FFN, device)
+        default_ffn = l2_prefetch.make_plan(ffn, l2_prefetch.BUDGET_FFN, device)
+        has_gate_fp8 = not zero_ffn and hasattr(self.ffn.gate, "dec_gate_fp8_weight")
+        has_sh_fp4 = (
+            not zero_ffn
+            and shared is not None
+            and any(
+                hasattr(getattr(shared, name, None), "dec_fp4_tiles")
+                for name in ("gate_up_proj", "down_proj")
+            )
+        )
+        if has_sh_fp4 or has_gate_fp8:
+            gate_max = (
+                int(getattr(self.ffn.gate, "dec_gate_max_rows", 0))
+                if has_gate_fp8
+                else 0
+            )
+            sh_max = (
+                max(
+                    (
+                        int(getattr(getattr(shared, name, None), "dec_fp4_max_rows", 0))
+                        for name in ("gate_up_proj", "down_proj")
+                    ),
+                    default=0,
+                )
+                if has_sh_fp4
+                else 0
+            )
+            ffn_bands = []
+            if sh_max > 0:
+                ffn_b1 = list(ffn_base)
+                ffn_b1 += _dec_segs(
+                    "gate",
+                    self.ffn.gate,
+                    use_fp4=False,
+                    use_gate_fp8=(has_gate_fp8 and gate_max >= 1),
+                )
+                for name in ("gate_up_proj", "down_proj"):
+                    ffn_b1 += _dec_segs(
+                        name,
+                        getattr(shared, name, None),
+                        use_fp4=True,
+                        use_gate_fp8=False,
+                    )
+                ffn_bands.append(
+                    (
+                        1,
+                        sh_max,
+                        l2_prefetch.make_plan(ffn_b1, l2_prefetch.BUDGET_FFN, device),
+                    )
+                )
+            if has_gate_fp8 and gate_max > sh_max:
+                ffn_b2 = list(ffn_base)
+                ffn_b2 += _dec_segs(
+                    "gate",
+                    self.ffn.gate,
+                    use_fp4=False,
+                    use_gate_fp8=True,
+                )
+                for name in ("gate_up_proj", "down_proj"):
+                    ffn_b2 += l2_prefetch.linear_segments(
+                        name, getattr(shared, name, None)
+                    )
+                ffn_bands.append(
+                    (
+                        sh_max + 1,
+                        gate_max,
+                        l2_prefetch.make_plan(ffn_b2, l2_prefetch.BUDGET_FFN, device),
+                    )
+                )
+            attn._l2pf_ffn = l2_prefetch.RowBandPlans(default_ffn, ffn_bands)
+        else:
+            attn._l2pf_ffn = default_ffn
+
         if attn.compressor is not None:
             # COMP: the compressor's projection, the first weight an owner layer
             # reads after Q-B.
@@ -295,27 +412,56 @@ class DeepseekV4DecoderLayer(nn.Module):
             attn._l2pf_comp = l2_prefetch.make_wo_plan(comp, device)
         plan_next = None
         if nxt is not None:
-            segments = l2_prefetch.param_segments(
+            segments_head = l2_prefetch.param_segments(
                 "mhc",
                 nxt,
                 ("hc_attn_fn_broadcast", "hc_attn_fn", "hc_attn_scale", "hc_attn_base"),
             )
-            segments += l2_prefetch.param_segments(
+            segments_head += l2_prefetch.param_segments(
                 "attn_norm", nxt.attn_norm, ("weight",)
             )
             skip_wqa = getattr(nxt.attn, "_skips_local_decode_wqa_wkv", None)
             if not (callable(skip_wqa) and skip_wqa()):
-                segments += l2_prefetch.linear_segments(
+                segments_head += l2_prefetch.linear_segments(
                     "wqa_wkv", nxt.attn.fused_wqa_wkv
                 )
-            if getattr(nxt.attn, "n_local_heads", 1) > 0:
-                segments += l2_prefetch.linear_segments("wq_b", nxt.attn.wq_b)
+            segments_tail = []
             indexer = getattr(nxt.attn, "indexer", None)
             for name in ("wq_b", "weights_proj"):
-                segments += l2_prefetch.linear_segments(
+                segments_tail += l2_prefetch.linear_segments(
                     f"indexer.{name}", getattr(indexer, name, None)
                 )
-            plan_next = l2_prefetch.make_plan(segments, l2_prefetch.BUDGET_NEXT, device)
+            has_local_heads = getattr(nxt.attn, "n_local_heads", 1) > 0
+            segments = list(segments_head)
+            if has_local_heads:
+                segments += l2_prefetch.linear_segments("wq_b", nxt.attn.wq_b)
+            segments += segments_tail
+            default_next = l2_prefetch.make_plan(
+                segments, l2_prefetch.BUDGET_NEXT, device
+            )
+            if has_local_heads and hasattr(nxt.attn.wq_b, "dec_fp4_tiles"):
+                wqb_max = int(nxt.attn.wq_b.dec_fp4_max_rows)
+                segments_fp4 = (
+                    list(segments_head)
+                    + _dec_segs(
+                        "wq_b", nxt.attn.wq_b, use_fp4=True, use_gate_fp8=False
+                    )
+                    + segments_tail
+                )
+                plan_next = l2_prefetch.RowBandPlans(
+                    default_next,
+                    [
+                        (
+                            1,
+                            wqb_max,
+                            l2_prefetch.make_plan(
+                                segments_fp4, l2_prefetch.BUDGET_NEXT, device
+                            ),
+                        )
+                    ],
+                )
+            else:
+                plan_next = default_next
         plan_engram = None
         engram = getattr(nxt, "engram", None)
         if plan_next is not None and engram is not None:
@@ -2172,4 +2318,7 @@ class DeepseekV41LLMForCausalLM(UpstreamDeepseekV41LLMForCausalLM):
                 module.trim_padded_moe()
             if isinstance(module, Engram):
                 module.process_weights_after_loading()
+        from spark_ds41.tilelang.dec_fp4 import attach_dec_fp4_weights
+
+        attach_dec_fp4_weights(self)
         self.model.finalize_expert_slot_cache()

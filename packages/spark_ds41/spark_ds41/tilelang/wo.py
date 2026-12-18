@@ -39,8 +39,10 @@ from vllm.distributed import (
 from vllm.v1.worker.workspace import current_preallocated_workspace
 
 from spark_ds41.model import l2_prefetch
-from . import prepare
+from . import pdl, prepare
 from .gemm import (
+    DECODE_ROWS,
+    SF_BLOCK,
     SPLIT_FP8,
     TILE_CONTIGUOUS_FP8,
     TILE_WEIGHT_K,
@@ -61,6 +63,7 @@ from .linear import (
     _declare_block32,
     _launch,
     _scratch,
+    _warm_casts,
 )
 
 # WO-A's W8A16 GEMM sums K in _WO_A_SHARDS shards at every row count, each from zero,
@@ -227,12 +230,31 @@ class _GroupedBF16:
             prepare.declare(lambda: [prepare.call(columns.zero_packs_kernel)])
             return
         kernels = self._kernels()
+        dec_fp4_cfg = getattr(self, "dec_fp4_config", None)
+        dec_fp4_call = None
+        if dec_fp4_cfg is not None:
+            from .dec_fp4 import mxfp8_mxfp4_woa_cast_decode
+
+            dec_fp4_call = prepare.call(
+                mxfp8_mxfp4_woa_cast_decode,
+                dec_fp4_cfg["N_part"],
+                dec_fp4_cfg["K_part"],
+                dec_fp4_cfg["groups"],
+                block_N=dec_fp4_cfg["block_N"],
+                num_stages=dec_fp4_cfg["num_stages"],
+                threads=dec_fp4_cfg["threads"],
+            )
 
         def bind() -> None:
             for name, kernel in _launch(kernels).items():
                 setattr(self, name, kernel)
+            if dec_fp4_call is not None:
+                self.tilelang_dec_fp4 = prepare.launch(dec_fp4_call)
 
-        prepare.declare(lambda: _calls(kernels), bind=bind)
+        prepare.declare(
+            lambda: _calls(kernels) + ([dec_fp4_call] if dec_fp4_call is not None else []),
+            bind=bind,
+        )
 
     @staticmethod
     def bucket(rows: int):
@@ -316,6 +338,9 @@ class TileLangWOProjection:
         """Declare WO-A's and WO-B's kernels, plus SP peer WO-B shards when enabled."""
         self.a.declare_kernels()
         self.b.declare_kernels()
+        if hasattr(self.a, "dec_fp4_config"):
+            o_width = int(self.a.weight.shape[1]) * int(self.a.groups)
+            prepare.declare(warm=lambda width=o_width: _warm_casts(width))
         if not self.sp_rank_groups:
             return
         from . import collectives, columns
@@ -404,8 +429,24 @@ class TileLangWOProjection:
 
         prepare.declare(lambda: extra_calls, bind=bind)
 
-    def l2_segments(self) -> list:
+    def l2_segments(self, *, dec_fp4: bool = False) -> list:
         """The bytes both GEMMs read at decode, WO-A first: each weight and its scale words."""
+        if dec_fp4:
+            a_segs = (
+                l2_prefetch.param_segments(
+                    "wo_a", self.a, ("dec_fp4_tiles", "dec_fp4_sf")
+                )
+                if hasattr(self.a, "dec_fp4_tiles")
+                else l2_prefetch.linear_segments("wo_a", self.a)
+            )
+            b_segs = (
+                l2_prefetch.param_segments(
+                    "wo_b", self.b, ("dec_fp4_tiles", "dec_fp4_tails", "dec_fp4_sf")
+                )
+                if hasattr(self.b, "dec_fp4_tiles")
+                else l2_prefetch.linear_segments("wo_b", self.b)
+            )
+            return a_segs + b_segs
         return l2_prefetch.linear_segments(
             "wo_a", self.a
         ) + l2_prefetch.linear_segments("wo_b", self.b)
@@ -557,6 +598,34 @@ class TileLangWOProjection:
             columns.zero_(out[:rows])
             return out
         scratch = current_preallocated_workspace()
+        dec_fp4_a = getattr(self.a, "tilelang_dec_fp4", None)
+        if dec_fp4_a is not None and rows <= self.a.dec_fp4_max_rows:
+            o_flat = o.view(rows, -1)
+            o_specs = _activation_specs(
+                rows, o_flat.shape[1], max(DECODE_ROWS, self.a.dec_fp4_max_rows)
+            )
+            a_specs = _activation_specs(
+                rows, self.a.columns, self.b.tilelang_decode_rows
+            )
+            o_xq, o_sf, xq, sf = _scratch((*o_specs, *a_specs), scratch)
+            pdl.per_token_cast(
+                o_flat,
+                "e4m3",
+                SF_BLOCK,
+                round_sf=True,
+                use_packed_ue8m0=True,
+                out=(o_xq[:rows], o_sf[:rows]),
+            )
+            dec_fp4_a(
+                o_xq,
+                o_sf.view(torch.uint32),
+                self.a.dec_fp4_tiles,
+                self.a.dec_fp4_sf,
+                xq[:rows],
+                sf[:rows],
+            )
+            _block32_gemm(self.b, xq, sf, out, rows)
+            return out
         # One borrow for everything live at once: WO-A's partials, then WO-B's MXFP8
         # input in whole decode tiles.
         partial_specs = self.a.partial_specs(rows)

@@ -318,10 +318,20 @@ def _fast_load_workers(
     return max(1, min(count, cpus, cap))
 
 
+_REBUILT_PRIMFUNC_TARGETS: tuple[tuple[str, str], ...] = (
+    ("spark_ds41.tilelang.moe", "_grouped_fp8_fp4_gemm"),
+    ("spark_ds41.tilelang.dec_fp4", "mxfp8_mxfp4_gemv_decode"),
+    ("spark_ds41.tilelang.dec_fp4", "mxfp8_mxfp4_woa_cast_decode"),
+    ("spark_ds41.tilelang.draft_head_quant", "mxfp4_draft_lm_head_kernel"),
+)
+
+
 @dataclass(frozen=True)
-class _GroupedGemmSource:
+class _RebuiltPrimFuncSource:
     """Rebuild FP4 buffer types in the process that lowers the GEMM (#1395)."""
 
+    module_name: str
+    fn_name: str
     args: tuple[Any, ...]
     kwargs: dict[str, Any]
     digest: bytes
@@ -335,29 +345,57 @@ class _GroupedGemmSource:
 
     def rebuild(self, target: Any) -> Any:
         from copy import copy
+        import importlib
 
-        from spark_ds41.tilelang.moe import _grouped_fp8_fp4_gemm
-
-        impl = copy(_grouped_fp8_fp4_gemm)
+        mod = importlib.import_module(self.module_name)
+        jit_fn = getattr(mod, self.fn_name)
+        impl = copy(jit_fn)
         impl.target = target
         func = impl.get_tir(*self.args, **self.kwargs)
         if self.fingerprint(func) != self.digest:
-            raise RuntimeError("grouped GEMM TIR changed in the compile worker")
+            raise RuntimeError(
+                f"{self.module_name}.{self.fn_name} TIR changed in the compile worker"
+            )
         return func
 
 
-def _process_task(task: Any, call: TileLangCall) -> Any:
-    # Keep the parent's original PrimFunc for load_published_entry. Only the
-    # grouped FP4 GEMM needs a different wire representation under spawn.
+_GroupedGemmSource = _RebuiltPrimFuncSource
+
+
+def _match_rebuilt_target(impl: Any) -> tuple[str, str] | None:
     import sys
 
+    for module_name, fn_name in _REBUILT_PRIMFUNC_TARGETS:
+        mod = sys.modules.get(module_name)
+        if mod is not None and impl is getattr(mod, fn_name, None):
+            return module_name, fn_name
+    fn = getattr(impl, "func", None)
+    orig = getattr(fn, "orig_func", None) or getattr(fn, "func", fn)
+    orig_mod = getattr(orig, "__module__", None)
+    orig_name = getattr(orig, "__name__", None)
+    if orig_mod and orig_name:
+        for module_name, fn_name in _REBUILT_PRIMFUNC_TARGETS:
+            if orig_mod == module_name and orig_name == fn_name:
+                return module_name, fn_name
+    return None
+
+
+def _process_task(task: Any, call: TileLangCall) -> Any:
+    # Keep the parent's original PrimFunc for load_published_entry. FP4
+    # PrimFuncs need a wire representation that rebuilds in spawn workers (#1395).
     impl, args, kwargs = call
-    moe = sys.modules.get("spark_ds41.tilelang.moe")
-    if impl is not getattr(moe, "_grouped_fp8_fp4_gemm", None):
+    matched = _match_rebuilt_target(impl)
+    if matched is None:
         return task
     kw = dict(kwargs)
     kw.update(kw.pop("__tune_params", {}))
-    source = _GroupedGemmSource(args, kw, _GroupedGemmSource.fingerprint(task.func))
+    source = _RebuiltPrimFuncSource(
+        matched[0],
+        matched[1],
+        args,
+        kw,
+        _RebuiltPrimFuncSource.fingerprint(task.func),
+    )
     return replace(task, func=source)
 
 
@@ -372,7 +410,7 @@ def _prepare_compile_in_process(item: tuple[Any, Any]) -> str:
     from tilelang.jit import _compile_in_process
 
     config, task = item
-    if isinstance(task.func, _GroupedGemmSource):
+    if isinstance(task.func, _RebuiltPrimFuncSource):
         task = replace(task, func=task.func.rebuild(config.target))
     return _compile_in_process(config, task)
 
