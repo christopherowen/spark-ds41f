@@ -76,6 +76,16 @@ TALL_PREFILL_ROWS = 8192
 TALL_BLOCK_M = 128
 
 
+def default_moe_bands(hidden: int) -> int:
+    """Default column-band count for banded W2 SP prefill.
+
+    Five bands (1024-column / 2048-byte power-of-2 row stride for hidden=5120)
+    eliminate L2 set aliasing on DirectMesh send/recv buffers and trim exposed
+    tail RDMA by 20% while keeping 4-band compatibility for other hidden sizes.
+    """
+    return 5 if hidden % (5 * 256) == 0 else 4
+
+
 def late_trigger_rows(
     topk: int,
     intermediate: int,
@@ -2261,11 +2271,7 @@ def moe_w2_l2_ticket_band(
     sub_bands = band_N // block_N
     n_slabs = N // slab_N
     sf_words = scale_words(K)
-    sfb_copies = (block_N + 31) // 32  # 8 (warp 0)
-    slab_code_chunks = slab_N * 2 // 16  # 16
-    slab_code_chunks8 = slab_N // 16  # 8
-    code_chunks = slabs * slab_code_chunks  # 32
-    code_chunks8 = slabs * slab_code_chunks8  # 16
+    sfb_copies = 1
     c_stride = 264  # +8 bf16 padding -> zero SMEM bank conflicts
 
     M, tiles, num_experts, code_rows, world_d, local_d = T.dynamic(
@@ -2311,8 +2317,6 @@ def moe_w2_l2_ticket_band(
             )
             SFA_all = T.alloc_shared((k_blocks, block_M, 1), T.uint32)
             SFB_shared = T.alloc_shared((stages, block_N, 1), T.uint32)
-            SFC_shared = T.alloc_shared((stages, block_N), T.uint16)
-            SFC8 = T.alloc_shared((stages, block_N), T.uint8)
             C_chunk = T.alloc_shared((32, c_stride), T.bfloat16)
             sm_tok = T.alloc_shared((block_M,), T.int32)
             sm_slot = T.alloc_shared((block_M,), T.uint8)
@@ -2358,12 +2362,10 @@ def moe_w2_l2_ticket_band(
                                     sm_slot[tx] = T.uint8(0)
                                     for kk in T.unroll(k_blocks):
                                         SFA_all[kk, tx, 0] = T.uint32(0)
-                            if tx < 32:
-                                for c in T.unroll(sfb_copies):
-                                    j = c * 32 + tx
-                                    base_words[c] = T.cast(
-                                        SFBase[expert, bx * block_N + j], T.uint32
-                                    ) * T.uint32(0x01010101)
+                            if tx < block_N:
+                                base_words[0] = T.cast(
+                                    SFBase[expert, bx * block_N + tx], T.uint32
+                                ) * T.uint32(0x01010101)
                             code_base = T.cast(Narrow[expert], T.int32)
                             narrow_flag = code_base & 1
                             code_base = (
@@ -2393,44 +2395,6 @@ def moe_w2_l2_ticket_band(
                                 )
                             if tx < 32:
                                 T.barrier_arrive(loaded[0])
-                            if narrow_flag != 0:
-                                if tx < code_chunks8:
-                                    q_i = tx // slab_code_chunks8
-                                    c8 = tx % slab_code_chunks8
-                                    T.ptx_cp_async(
-                                        T.access_ptr(
-                                            SFC8[0, q_i * slab_N + c8 * 16], "w", 16
-                                        ),
-                                        T.access_ptr(
-                                            SFB8[code_base + q_i * k_blocks, c8 * 16],
-                                            "r",
-                                            16,
-                                        ),
-                                        16,
-                                    )
-                            else:
-                                if tx < code_chunks:
-                                    q_i = tx // slab_code_chunks
-                                    c16 = tx % slab_code_chunks
-                                    T.ptx_cp_async(
-                                        T.access_ptr(
-                                            SFC_shared[0, q_i * slab_N + c16 * 8],
-                                            "w",
-                                            8,
-                                        ),
-                                        T.access_ptr(
-                                            SFB[
-                                                code_base
-                                                + q_i * 2 * k_blocks
-                                                + c16 // slab_code_chunks8,
-                                                (c16 % slab_code_chunks8) * 8,
-                                            ],
-                                            "r",
-                                            8,
-                                        ),
-                                        8,
-                                    )
-                            T.ptx_commit_group()
 
                             for ko in T.unroll(k_blocks):
                                 s = ko % 2
@@ -2503,82 +2467,44 @@ def moe_w2_l2_ticket_band(
                                             ),
                                             16,
                                         )
+                                        T.ptx_commit_group()
+
+                                if tx < block_N:
+                                    q_i = tx // slab_N
+                                    col_i = tx % slab_N
                                     if narrow_flag != 0:
-                                        if tx < code_chunks8:
-                                            q_i = tx // slab_code_chunks8
-                                            c8 = tx % slab_code_chunks8
-                                            T.ptx_cp_async(
-                                                T.access_ptr(
-                                                    SFC8[
-                                                        nxt_s, q_i * slab_N + c8 * 16
-                                                    ],
-                                                    "w",
-                                                    16,
-                                                ),
-                                                T.access_ptr(
-                                                    SFB8[
-                                                        code_base
-                                                        + q_i * k_blocks
-                                                        + nxt,
-                                                        c8 * 16,
-                                                    ],
-                                                    "r",
-                                                    16,
-                                                ),
-                                                16,
-                                            )
+                                        code8 = T.cast(
+                                            SFB8[code_base + q_i * k_blocks + ko, col_i],
+                                            T.uint32,
+                                        )
+                                        SFB_shared[s, tx, 0] = (
+                                            (code8 & T.uint32(0x3))
+                                            | ((code8 >> 2) & T.uint32(0x3)) << 8
+                                            | ((code8 >> 4) & T.uint32(0x3)) << 16
+                                            | ((code8 >> 6) & T.uint32(0x3)) << 24
+                                        ) + base_words[0]
                                     else:
-                                        if tx < code_chunks:
-                                            q_i = tx // slab_code_chunks
-                                            c16 = tx % slab_code_chunks
-                                            T.ptx_cp_async(
-                                                T.access_ptr(
-                                                    SFC_shared[
-                                                        nxt_s, q_i * slab_N + c16 * 8
-                                                    ],
-                                                    "w",
-                                                    8,
-                                                ),
-                                                T.access_ptr(
-                                                    SFB[
-                                                        code_base
-                                                        + q_i * 2 * k_blocks
-                                                        + 2 * nxt
-                                                        + c16 // slab_code_chunks8,
-                                                        (c16 % slab_code_chunks8) * 8,
-                                                    ],
-                                                    "r",
-                                                    8,
-                                                ),
-                                                8,
-                                            )
-                                    T.ptx_commit_group()
+                                        code16 = T.cast(
+                                            SFB[
+                                                code_base
+                                                + q_i * 2 * k_blocks
+                                                + 2 * ko
+                                                + (col_i // (slab_N // 2)),
+                                                col_i % (slab_N // 2),
+                                            ],
+                                            T.uint32,
+                                        )
+                                        SFB_shared[s, tx, 0] = (
+                                            (code16 & T.uint32(0xF))
+                                            | ((code16 >> 4) & T.uint32(0xF)) << 8
+                                            | ((code16 >> 8) & T.uint32(0xF)) << 16
+                                            | ((code16 >> 12) & T.uint32(0xF)) << 24
+                                        ) + base_words[0]
 
                                 if ko < k_full:
                                     T.barrier_wait(loaded[s], phase)
-                                T.ptx_wait_group(1 if ko + 1 < k_blocks else 0)
-                                if tx < 32:
-                                    T.sync_warp()
-                                    if narrow_flag != 0:
-                                        for c in T.unroll(sfb_copies):
-                                            j = c * 32 + tx
-                                            code8 = T.cast(SFC8[s, j], T.uint32)
-                                            SFB_shared[s, j, 0] = (
-                                                (code8 & T.uint32(0x3))
-                                                | ((code8 >> 2) & T.uint32(0x3)) << 8
-                                                | ((code8 >> 4) & T.uint32(0x3)) << 16
-                                                | ((code8 >> 6) & T.uint32(0x3)) << 24
-                                            ) + base_words[c]
-                                    else:
-                                        for c in T.unroll(sfb_copies):
-                                            j = c * 32 + tx
-                                            code16 = T.cast(SFC_shared[s, j], T.uint32)
-                                            SFB_shared[s, j, 0] = (
-                                                (code16 & T.uint32(0xF))
-                                                | ((code16 >> 4) & T.uint32(0xF)) << 8
-                                                | ((code16 >> 8) & T.uint32(0xF)) << 16
-                                                | ((code16 >> 12) & T.uint32(0xF)) << 24
-                                            ) + base_words[c]
+                                elif tail > 0:
+                                    T.ptx_wait_group(0)
                                 T.sync_threads()
                                 if ko < k_full:
                                     T.mma_gemm_blockscaled(
@@ -3358,9 +3284,10 @@ class MoeExpertsV41Plan:
         self._l2_band_fp32: torch.Tensor | None = None
         self._l2_tickets: torch.Tensor | None = None
         self._l2_work_ctrs: torch.Tensor | None = None
+        self._default_bands = default_moe_bands(hidden)
         has_l2_ticket = (
             has_tall
-            and hidden % (4 * 256) == 0
+            and hidden % (self._default_bands * 256) == 0
             and (intermediate // FP4_TMA_K) >= 2
             and (intermediate // FP4_TMA_K) % 2 == 0
             and (intermediate % FP4_TMA_K) in (0, 64)
@@ -3420,7 +3347,9 @@ class MoeExpertsV41Plan:
             return rows >= self.late_trigger_rows
         return True
 
-    def _has_banded_down(self, bands: int = 4) -> bool:
+    def _has_banded_down(self, bands: int | None = None) -> bool:
+        if bands is None:
+            bands = self._default_bands
         return (
             bands >= 2
             and self.narrow_codes
@@ -3429,8 +3358,10 @@ class MoeExpertsV41Plan:
             and (self._has_prefill_tiles() or bool(self.tall_dispatch))
         )
 
-    def can_run_banded(self, rows: int, bands: int = 4) -> bool:
-        if not self._has_banded_down(bands):
+    def can_run_banded(self, rows: int, bands: int | None = None) -> bool:
+        if bands is None:
+            bands = self._default_bands
+        if bands != self._default_bands or not self._has_banded_down(bands):
             return False
         height = self.tile_height(rows)
         if height == TALL_BLOCK_M and self.tall_dispatch:
@@ -3530,23 +3461,25 @@ class MoeExpertsV41Plan:
                     tall_opts["eviction_policy"] = "evict_first"
                 elif name == "down":
                     tall_opts["route_output"] = True
-                    band_w = hidden // 4 if self._has_banded_down(4) else hidden
+                    bands = self._default_bands
+                    band_w = hidden // bands if self._has_banded_down(bands) else hidden
                     if band_w % 256 == 0:
                         tall_opts["block_N"] = 256
                         tall_opts["eviction_policy"] = "evict_first"
                 kernels[f"tall_{name}"] = prepare.call(
                     fn, *args[:-1], TALL_BLOCK_M, **tall_opts
                 )
-        if self._has_banded_down(4):
+        bands = self._default_bands
+        if self._has_banded_down(bands):
             if self._has_prefill_tiles():
                 fn, args, opts = kernels["prefill_down"]
                 kernels["prefill_down_banded"] = prepare.call(
-                    fn, *args, **{**opts, "n_bands": 4}
+                    fn, *args, **{**opts, "n_bands": bands}
                 )
             if self.tall_dispatch:
                 fn, args, opts = kernels["tall_down"]
                 kernels["tall_down_banded"] = prepare.call(
-                    fn, *args, **{**opts, "n_bands": 4}
+                    fn, *args, **{**opts, "n_bands": bands}
                 )
                 if self._has_l2_ticket_w2:
                     num_sms = (
@@ -3561,12 +3494,12 @@ class MoeExpertsV41Plan:
                         hidden,
                         inter,
                         topk=topk,
-                        n_bands=4,
+                        n_bands=bands,
                         num_sms=num_sms,
                     )
             kernels["banded_combine"] = prepare.call(
                 moe_combine_v41,
-                hidden // 4,
+                hidden // bands,
                 topk,
                 False,
                 False,
@@ -3574,12 +3507,12 @@ class MoeExpertsV41Plan:
             )
             kernels["banded_combine_shared"] = prepare.call(
                 moe_combine_v41,
-                hidden // 4,
+                hidden // bands,
                 topk,
                 True,
                 False,
                 out_dtype=T.bfloat16,
-                n_bands=4,
+                n_bands=bands,
             )
         return kernels
 
@@ -3912,7 +3845,7 @@ class MoeExpertsV41Plan:
         weights,
         workspace=None,
         *,
-        bands: int = 4,
+        bands: int | None = None,
         expert_to_slot=None,
         wait_w2=None,
         shared=None,
@@ -3921,7 +3854,11 @@ class MoeExpertsV41Plan:
         which runs W2 for column band ``band_idx`` (width ``hidden // bands``) and
         returns ``combine_band(start, stop, rows_out)`` writing BF16 (folding
         ``shared[:, band_idx*band_h:(band_idx+1)*band_h]`` in FP32 when given)."""
-        assert bands == 4 and self.can_run_banded(int(topk_ids.shape[0]), bands)
+        if bands is None:
+            bands = self._default_bands
+        assert bands == self._default_bands and self.can_run_banded(
+            int(topk_ids.shape[0]), bands
+        )
         rows = topk_ids.shape[0]
         dispatch = self._dispatch_for(rows, topk_ids.dtype)
         height = self.tile_height(rows)

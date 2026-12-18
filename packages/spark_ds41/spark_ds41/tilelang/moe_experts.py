@@ -775,15 +775,16 @@ class TileLangExperts(mk.FusedMoEExpertsModular):
         else:
             separate = bool(getattr(self, "separate_shared_reduce", False))
             use_banded = False
+            bands = _kernels().default_moe_bands(int(output.shape[-1]))
             if self.defer_combine:
                 from spark_ds41.model import sp_prefill
 
                 rows = int(topk_ids.shape[0])
                 hidden = int(output.shape[-1])
                 use_banded = sp_prefill.can_project_exchange_banded_current(
-                    4, hidden, output.dtype
+                    bands, hidden, output.dtype
                 ) and bool(
-                    getattr(self._plan, "can_run_banded", lambda *_: False)(rows, 4)
+                    getattr(self._plan, "can_run_banded", lambda *_: False)(rows, bands)
                 )
             if use_banded:
                 run_band = self._plan.run_banded(
@@ -792,7 +793,7 @@ class TileLangExperts(mk.FusedMoEExpertsModular):
                     topk_weights,
                     weights,
                     workspace,
-                    bands=4,
+                    bands=bands,
                     shared=None if separate else shared,
                 )
 
@@ -802,7 +803,7 @@ class TileLangExperts(mk.FusedMoEExpertsModular):
                     )
 
                 _banded_combine._sp_banded_run = run_band
-                _banded_combine._sp_banded_count = 4
+                _banded_combine._sp_banded_count = bands
                 combine = _banded_combine
             elif separate:
                 combine = self._plan.run(

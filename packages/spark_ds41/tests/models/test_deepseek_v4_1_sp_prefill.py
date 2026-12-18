@@ -2570,7 +2570,7 @@ def test_mhc_post_pre_banded_rank_order_parts_matches_unbanded():
     device = torch.device("cuda")
     init_workspace_manager(device)
     torch.manual_seed(29)
-    tokens, hidden, world, bands = 64, 5120, 4, 4
+    tokens, hidden, world, bands = 64, 5120, 4, 5
     band_h = hidden // bands
     layer_mhc = mhc.TileLangMHC(
         SimpleNamespace(
@@ -2665,7 +2665,8 @@ def test_banded_moe_down_and_combine_matches_full_width():
     for dispatch in plan._dispatches():
         dispatch.bind()
 
-    assert plan.can_run_banded(rows, 4)
+    bands = tl_moe.default_moe_bands(hidden)
+    assert plan.can_run_banded(rows, bands)
     x = torch.randn((rows, hidden), dtype=torch.bfloat16, device=device) * 0.2
     x_q = linear.cast_mxfp8(x)
     topk_ids = torch.randint(0, num_experts, (rows, topk), dtype=torch.int32, device=device)
@@ -2679,10 +2680,10 @@ def test_banded_moe_down_and_combine_matches_full_width():
     ref = torch.empty((rows, hidden), dtype=torch.bfloat16, device=device)
     plan.run(x_q, topk_ids, topk_weights, weights, ref, skip_shared=True)
 
-    run_band = plan.run_banded(x_q, topk_ids, topk_weights, weights, bands=4)
-    band_h = hidden // 4
+    run_band = plan.run_banded(x_q, topk_ids, topk_weights, weights, bands=bands)
+    band_h = hidden // bands
     banded_out = torch.empty((rows, hidden), dtype=torch.bfloat16, device=device)
-    for b in range(4):
+    for b in range(bands):
         cb = run_band(b)
         part = torch.empty((rows, band_h), dtype=torch.bfloat16, device=device)
         cb(0, rows, part)

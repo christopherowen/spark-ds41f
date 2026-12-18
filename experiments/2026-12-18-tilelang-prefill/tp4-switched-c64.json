@@ -1,0 +1,21 @@
+{
+  "notes": "C64 (max_num_seqs=64, 384-row CUDA graph ladder) + 16,384 prefill chunking on pure-TileLang r4 (tp4-switched), setting 4 MiB RoCE all-reduce capacity to cover 384-row (3.75 MiB) C64 capture while keeping SP active from 408 rows.",
+  "extends": {
+    "config": "experiments/2026-12-18-tilelang-prefill/tp4-switched.json"
+  },
+  "set": {
+    "environment": {
+      "SPARKNET_ROCE_ALLREDUCE_CAPACITY_BYTES": "4194304",
+      "SPARKNET_ROCE_ALLREDUCE_DISPATCH_MAX_BYTES": "4194304",
+      "SPARKNET_ROCE_ALLGATHER_MAX_BYTES": "25165824",
+      "SPARKNET_ROCE_MAX_COLLECTIVE_BYTES": "25165824"
+    }
+  },
+  "serve_options": {
+    "--max-num-seqs": "64",
+    "--max-num-batched-tokens": "16896",
+    "--long-prefill-token-threshold": "16384",
+    "--max-cudagraph-capture-size": "384",
+    "--compilation-config": "{\"cudagraph_mode\":\"FULL_AND_PIECEWISE\",\"custom_ops\":[\"all\"],\"cudagraph_capture_sizes\":[1,2,3,4,6,8,12,16,20,24,28,32,40,48,56,64,72,80,88,96,104,112,120,128,136,144,152,160,168,176,184,192,200,208,216,224,232,240,248,256,288,320,352,384]}"
+  }
+}

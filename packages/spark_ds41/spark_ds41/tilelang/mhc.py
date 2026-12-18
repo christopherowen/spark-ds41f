@@ -1927,12 +1927,17 @@ class TileLangMHC(nn.Module):
                 ),
                 *(
                     _project_call(
-                        hidden, mode, world, with_aux=aux, with_addend=add, bands=4
+                        hidden,
+                        mode,
+                        world,
+                        with_aux=aux,
+                        with_addend=add,
+                        bands=(5 if hidden % (5 * 256) == 0 else 4),
                     )
                     for mode, world in entries
                     if mode == "post_pre"
                     and world >= 2
-                    and (hidden // BLOCK_H) % 4 == 0
+                    and (hidden // BLOCK_H) % (5 if hidden % (5 * 256) == 0 else 4) == 0
                     for aux in (False, True)
                     for add in (False, True)
                 ),
@@ -1958,10 +1963,11 @@ class TileLangMHC(nn.Module):
                     if world >= 4:
                         _project(hidden, mode, world, False, True)
                         _project(hidden, mode, world, True, True)
-                    if world >= 2 and (hidden // BLOCK_H) % 4 == 0:
+                    band_count = 5 if hidden % (5 * 256) == 0 else 4
+                    if world >= 2 and (hidden // BLOCK_H) % band_count == 0:
                         for aux in (False, True):
                             for add in (False, True):
-                                _project(hidden, mode, world, aux, add, 4)
+                                _project(hidden, mode, world, aux, add, band_count)
             for k in widths:
                 _finalize(hidden, k, *mix)
                 _finalize_sinkhorn(hidden, k, *mix)

@@ -1,14 +1,14 @@
 {
-  "notes": "Pure-TileLang prefill stack: generic SM120 packed-FP4 SMEM in TileLang (0014) + packed-FP4 W2 128x256 + native MXFP8 WO-A (decode & prefill) + direct MXFP8 SparseMLA with fused Q-RoPE + tiled SP full WO-A/WO-B weights on top of Wave 2+3A.",
+  "notes": "Pure-TileLang prefill stack r4: generic SM120 packed-FP4 SMEM in TileLang (0014) + 5-band zero-spill direct-SFB W2 L2-ticket (band_N=1024) + 128x384 W1/W3 + native MXFP8 WO-A + direct MXFP8 SparseMLA with fused Q-RoPE + tiled SP full WO-A/WO-B weights on top of DirectMesh.",
   "extends": {
     "config": "experiments/2026-12-17-prefill-wave1c/tp4-switched.json"
   },
   "set": {
     "upstreams_config": "experiments/2026-12-18-tilelang-prefill/upstreams.lock.json",
     "container": {
-      "image": "spark-ds41f:exp-tilelang-prefill-r3",
+      "image": "spark-ds41f:exp-tilelang-prefill-r4",
       "expected_labels": {
-        "local.spark-ds41f.spark_ds41.tree": "aac772cc70aa7c31d63604debf7880e164d6145f328432344e3e814b518f2b22",
+        "local.spark-ds41f.spark_ds41.tree": "fdd62f32d82be222cb90e57a88ae47a55b99a501367590f5cb7728a148fb367c",
         "local.spark-ds41f.sparknet.tree": "b7214752d18d43774907f81f4c7742eec2d21df7",
         "local.spark-ds41f.tilelang.tree": "ddfac685ccca9f0982d9c6223ffdd7f929fe4199",
         "local.spark-ds41f.vllm.tree": "36c486d4e117492986c9157cd31748ac1ae7d94e"
