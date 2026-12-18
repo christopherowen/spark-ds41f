@@ -1,0 +1,11 @@
+{
+  "notes": "Single-variable A/B on top of exp-tilelang-prefill-r1: 48-SM wave-aligned 12,288-token prefill chunks (max_num_batched_tokens=12480, long_prefill_token_threshold=12288).",
+  "extends": {
+    "config": "experiments/2026-12-18-tilelang-prefill/tp4.json"
+  },
+  "set": {
+    "sizing": {
+      "max_num_batched_tokens": 12480
+    }
+  }
+}

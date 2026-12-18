@@ -1,0 +1,21 @@
+{
+  "notes": "Track 2 C64 + 12K wave-aligned chunking on top of exp-tilelang-prefill-r1 (tp4-switched): max_num_seqs=64, 4 MiB one-shot RoCE capacity (384 rows <= 409 row limit), copy_drafts_max_drafts=64, max_num_batched_tokens=12672 (long_prefill_token_threshold=12288).",
+  "extends": {
+    "config": "experiments/2026-12-18-tilelang-prefill/tp4-switched.json"
+  },
+  "set": {
+    "sizing": {
+      "max_num_seqs": 64,
+      "max_num_batched_tokens": 12672
+    },
+    "environment": {
+      "SPARKNET_ROCE_ALLREDUCE_CAPACITY_BYTES": "4194304",
+      "SPARKNET_ROCE_ALLGATHER_MAX_BYTES": "4194304",
+      "SPARKNET_ROCE_ALLREDUCE_DISPATCH_MAX_BYTES": "4194304",
+      "SPARKNET_ROCE_MAX_COLLECTIVE_BYTES": "4194304"
+    },
+    "speculative": {
+      "copy_drafts_max_drafts": 64
+    }
+  }
+}
