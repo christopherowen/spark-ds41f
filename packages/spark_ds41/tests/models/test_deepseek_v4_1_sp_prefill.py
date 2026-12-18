@@ -2213,3 +2213,168 @@ def test_exchange_into_passes_send_and_recv_to_should_exchange(monkeypatch):
         ("exchange_into", True, True),
     ]
     assert torch.equal(recv, send)
+
+
+@pytest.mark.parametrize("total", [64, 65])
+def test_project_exchange_and_reduce_scatter_strips_match_unstripped(
+    monkeypatch, total: int
+):
+    """Strip-pipelined _project_exchange_strips and _project_reduce_scatter_strips
+    match whole-row _project_exchange and reduced projection 0-ULP bit-for-bit on
+    CUDA across aligned and padded row counts, exchanging once per strip."""
+    if not torch.cuda.is_available():
+        pytest.skip("CUDA required")
+    device = torch.device("cuda")
+    world, num_strips, strip_cols = 3, 4, 8
+    hidden = num_strips * strip_cols
+    gen = torch.Generator(device="cuda").manual_seed(77 + total)
+    rank_inputs = [
+        torch.randn((total, hidden), generator=gen, dtype=torch.bfloat16, device=device)
+        for _ in range(world)
+    ]
+
+    ref_parts = [None] * world
+    got_parts = [None] * world
+    exchanges = [[] for _ in range(world)]
+    then_calls = [0] * world
+
+    class _FakeRoceWhole:
+        disabled = False
+
+        def __init__(self, me: int, sp):
+            self.me = me
+            self.sp = sp
+
+        def should_exchange(self, send, recv):
+            return True
+
+        def exchange_into(self, send, recv):
+            local = self.sp.local_rows
+            start = self.me * local
+            real = max(0, min(start + local, total) - start)
+            for p in range(world):
+                if p != self.me:
+                    if real:
+                        recv[p, :real].copy_(rank_inputs[p][start : start + real])
+                    if real < local:
+                        recv[p, real:].zero_()
+
+    for r in range(world):
+        sp = sp_prefill.SPRows(num_tokens=total, world_size=world, rank=r, unreduced=True)
+        roce = _FakeRoceWhole(r, sp)
+        monkeypatch.setattr(
+            sp_prefill,
+            "get_tp_group",
+            lambda rc=roce: SimpleNamespace(
+                device_communicator=SimpleNamespace(pynccl_comm=None, roce_ar_comm=rc)
+            ),
+        )
+        ref_parts[r] = sp.project_reduce_scatter(
+            lambda start, stop, dst, me=r: dst.copy_(rank_inputs[me][start:stop]),
+            (hidden,),
+            torch.bfloat16,
+            device,
+            slices=1,
+            per_block=True,
+        )
+
+    class _FakeRoceStrip:
+        disabled = False
+
+        def __init__(self, me: int, sp):
+            self.me = me
+            self.sp = sp
+
+        def should_exchange(self, send, recv):
+            return True
+
+        def exchange_into(self, send, recv):
+            idx = len(exchanges[self.me])
+            col0 = idx * strip_cols
+            exchanges[self.me].append(tuple(send.shape))
+            local = self.sp.local_rows
+            for p in range(world):
+                if p != self.me:
+                    p_start = p * local
+                    p_real = max(0, min(p_start + local, total) - p_start)
+                    if p_real:
+                        assert torch.equal(
+                            send[p, :p_real].view(torch.int16),
+                            rank_inputs[self.me][p_start : p_start + p_real, col0 : col0 + strip_cols].view(torch.int16),
+                        )
+                    if p_real < local:
+                        assert torch.all(send[p, p_real:] == 0)
+                    recv[p].copy_(ref_parts[self.me][p, :, col0 : col0 + strip_cols])
+
+    for r in range(world):
+        sp = sp_prefill.SPRows(num_tokens=total, world_size=world, rank=r, unreduced=True)
+        roce = _FakeRoceStrip(r, sp)
+        monkeypatch.setattr(
+            sp_prefill,
+            "get_tp_group",
+            lambda rc=roce: SimpleNamespace(
+                device_communicator=SimpleNamespace(pynccl_comm=None, roce_ar_comm=rc)
+            ),
+        )
+        active = {"strip": -1}
+
+        def proj(start, stop, dst):
+            raise AssertionError("strip callback should bypass whole combine")
+
+        proj.num_strips = num_strips
+        proj.strip_cols = strip_cols
+        proj.compute_strip = lambda s: active.__setitem__("strip", s)
+
+        def combine_strip(s, start, stop, rows_out, *, packed_out=True, me=r):
+            assert active["strip"] == s
+            col0 = s * strip_cols
+            src = rank_inputs[me][start:stop, col0 : col0 + strip_cols]
+            if packed_out:
+                rows_out.copy_(src)
+            else:
+                rows_out[:, col0 : col0 + strip_cols].copy_(src)
+
+        proj.combine_strip = combine_strip
+        got_parts[r] = sp.project_reduce_scatter(
+            proj,
+            (hidden,),
+            torch.bfloat16,
+            device,
+            then=lambda me=r: then_calls.__setitem__(me, then_calls[me] + 1),
+        )
+        assert len(exchanges[r]) == num_strips
+        assert then_calls[r] == 1
+        assert torch.equal(got_parts[r].view(torch.int16), ref_parts[r].view(torch.int16))
+
+    # 2. Reduced strip path vs direct reduce_scatter
+    for r in range(world):
+        sp = sp_prefill.SPRows(num_tokens=total, world_size=world, rank=r, unreduced=False)
+        strip_rs_calls = [0]
+
+        def fake_rs(tensor, dim=0):
+            assert dim == 0
+            strip_rs_calls[0] += 1
+            return tensor[r * sp.local_rows : (r + 1) * sp.local_rows]
+
+        monkeypatch.setattr(sp_prefill, "tensor_model_parallel_reduce_scatter", fake_rs)
+        active = {"strip": -1}
+
+        def rproj(start, stop, dst):
+            raise AssertionError("strip callback should bypass whole combine")
+
+        rproj.num_strips = num_strips
+        rproj.strip_cols = strip_cols
+        rproj.compute_strip = lambda s: active.__setitem__("strip", s)
+
+        def rcombine_strip(s, start, stop, rows_out, *, packed_out=True, me=r):
+            assert packed_out and active["strip"] == s
+            col0 = s * strip_cols
+            rows_out.copy_(rank_inputs[me][start:stop, col0 : col0 + strip_cols])
+
+        rproj.combine_strip = rcombine_strip
+        out_r = sp.project_reduce_scatter(rproj, (hidden,), torch.bfloat16, device)
+        assert strip_rs_calls[0] == num_strips
+        padded_me = torch.zeros((sp.local_rows, hidden), dtype=torch.bfloat16, device=device)
+        if sp.real_rows:
+            padded_me[: sp.real_rows].copy_(rank_inputs[r][sp.start : sp.start + sp.real_rows])
+        assert torch.equal(out_r.view(torch.int16), padded_me.view(torch.int16))
