@@ -24,8 +24,10 @@ backbone forward AND the sequential Markov sampling.
 """
 
 from collections.abc import Sequence
+import os
 from typing import Any
 
+import numpy as np
 import torch
 
 from vllm.config import VllmConfig, replace
@@ -70,6 +72,17 @@ from vllm.v1.worker.gpu.spec_decode.dspark.utils import load_dspark_model
 logger = init_logger(__name__)
 
 
+def gcouple_scale() -> float:
+    """Coupled Gumbel-Max drafter logit scale (``SPARK_DS41F_GCOUPLE``, default
+    ``0.0`` = disabled; TURBO v2 sets ``0.8``)."""
+    raw = os.environ.get("SPARK_DS41F_GCOUPLE", "0").strip()
+    try:
+        val = float(raw) if raw else 0.0
+        return val if val > 0.0 else 0.0
+    except ValueError:
+        return 0.0
+
+
 def _needs_logits_for_acceptance(speculator: "DSparkSpeculator") -> bool:
     """Whether ``acceptance_estimator`` reads full vocabulary draft logits.
 
@@ -98,9 +111,11 @@ def _select_sample_hidden(
     head_hidden: torch.Tensor,
     num_reqs: int,
     active_steps: int,
+    *,
+    packed_steps: int | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor | None]:
     """Return per-(req, active_step) hidden states before the base draft lm_head."""
-    n_spec = speculator.num_speculative_steps
+    n_spec = speculator.num_speculative_steps if packed_steps is None else packed_steps
     num_sample = num_reqs * n_spec
     sample_from_anchor = getattr(speculator, "sample_from_anchor", False)
     if active_steps == n_spec:
@@ -139,11 +154,105 @@ def _compute_confidence_probs(
     num_reqs: int,
     active_steps: int,
     margins: torch.Tensor | None = None,
+    *,
+    packed_steps: int | None = None,
+    couple_inv_temp: torch.Tensor | None = None,
 ) -> None:
     """Evaluate and calibrate DSpark confidence probabilities over active draft steps.
-    ``margins`` ([num_reqs, n_spec] FP32): this step's top-2 draft logit margins, when
-    the step measured them and the head calibrates on them."""
+    ``margins`` ([num_reqs, active_steps or n_spec] FP32): this step's top-2 draft
+    logit margins, when the step measured them and the head calibrates on them."""
+    from spark_ds41.tilelang.confidence import gcouple_cf_bias
+
     n_spec = speculator.num_speculative_steps
+    use_packed_active = packed_steps is not None and packed_steps == active_steps < n_spec
+    want_cf_bias = couple_inv_temp is not None and gcouple_cf_bias() != 0.0
+    estimator = getattr(speculator, "acceptance_estimator", None)
+    conf_head = getattr(getattr(speculator.model, "model", None), "confidence_head", None)
+
+    if use_packed_active or (
+        want_cf_bias
+        and estimator is not None
+        and conf_head is not None
+        and hasattr(conf_head, "probability_and_calibrate")
+        and sample_hidden.is_cuda
+    ):
+        num_active = num_reqs * active_steps
+        if confidence_embeds is not None:
+            conf_embeds = confidence_embeds[:num_reqs, :active_steps].contiguous().view(
+                num_active, -1
+            )
+        else:
+            conf_embeds = (
+                torch.stack(confidence_markov_embeds[:active_steps], dim=1)
+                .contiguous()
+                .view(num_active, -1)
+            )
+        conf_hidden = sample_hidden
+        conf_idx_mapping = speculator.sample_idx_mapping[:num_active]
+        flat_margins = (
+            None
+            if margins is None or not getattr(speculator.model, "confidence_takes_margin", False)
+            else margins[:num_reqs, :active_steps].contiguous().view(-1)
+        )
+        if use_packed_active:
+            out_buf_map = getattr(speculator, "_conf_out_by_q", None)
+            conf_out_active = (
+                out_buf_map[active_steps][:num_active]
+                if out_buf_map is not None and active_steps in out_buf_map
+                else torch.empty(num_active, dtype=torch.float32, device=sample_hidden.device)
+            )
+        else:
+            conf_out_active = speculator.draft_token_confidence_probs[:num_reqs].view(-1)
+        if (
+            estimator is not None
+            and conf_head is not None
+            and hasattr(conf_head, "probability_and_calibrate")
+            and conf_hidden.is_cuda
+            and conf_idx_mapping.dtype == torch.int32
+            and conf_idx_mapping.is_contiguous()
+        ):
+            conf_head.probability_and_calibrate(
+                conf_hidden,
+                conf_embeds,
+                conf_out_active,
+                estimator.slope,
+                estimator.intercepts,
+                conf_idx_mapping,
+                estimator.features,
+                estimator.predictions,
+                flat_margins,
+                active_steps=active_steps,
+                couple_inv_temp=couple_inv_temp if want_cf_bias else None,
+            )
+            if use_packed_active:
+                speculator.draft_token_confidence_probs[:num_reqs, :active_steps].copy_(
+                    conf_out_active.view(num_reqs, active_steps)
+                )
+                speculator.draft_token_confidence_probs[:num_reqs, active_steps:].zero_()
+            return
+        # Non-fused fallback for packed active_steps < n_spec.
+        speculator.model.compute_confidence(
+            conf_hidden, conf_embeds, out=conf_out_active
+        )
+        speculator.draft_token_confidence_probs[:num_reqs, :active_steps].copy_(
+            conf_out_active.view(num_reqs, active_steps)
+        )
+        speculator.draft_token_confidence_probs[:num_reqs, active_steps:].zero_()
+        if estimator is not None:
+            full_idx = torch.full(
+                (num_reqs, n_spec),
+                -1,
+                dtype=conf_idx_mapping.dtype,
+                device=conf_idx_mapping.device,
+            )
+            full_idx[:, :active_steps].copy_(conf_idx_mapping.view(num_reqs, active_steps))
+            estimator.calibrate_confidence_probs(
+                speculator.draft_token_confidence_probs[:num_reqs],
+                full_idx.view(-1),
+            )
+            speculator.draft_token_confidence_probs[:num_reqs, active_steps:].zero_()
+        return
+
     num_sample = num_reqs * n_spec
     truncated = active_steps < n_spec
     if confidence_embeds is not None:
@@ -177,7 +286,6 @@ def _compute_confidence_probs(
         conf_idx_mapping.view(num_reqs, n_spec)[:, active_steps:].fill_(-1)
 
     conf_out = speculator.draft_token_confidence_probs[:num_reqs].view(-1)
-    estimator = getattr(speculator, "acceptance_estimator", None)
     if estimator is not None and hasattr(
         speculator.model, "compute_and_calibrate_confidence"
     ):
@@ -241,6 +349,15 @@ class DSparkSpeculator(DFlashSpeculator):
             torch.arange(self.max_num_reqs, dtype=torch.int64, device=device)
             * self.num_query_per_req
         )
+        self._anchor_idx_by_q: dict[int, torch.Tensor] = {
+            self.num_query_per_req: self._anchor_idx
+        }
+        if self._uses_dynamic_draft_depth():
+            short_q = self._query_len_for_spec(5)
+            self._anchor_idx_by_q[short_q] = (
+                torch.arange(self.max_num_reqs, dtype=torch.int64, device=device)
+                * short_q
+            )
 
         # Reduced-vocab probabilistic drafting only; set in load_draft_model.
         self._d2t_scatter_index: torch.Tensor | None = None
@@ -278,12 +395,27 @@ class DSparkSpeculator(DFlashSpeculator):
         shape = scratch_shape(
             self.max_num_reqs, draft_vocab, top2=self._enable_top2_branch
         )
+        if gcouple_scale() > 0.0:
+            # Coupled Markov partial stores 3 slots/part (raw1, raw2, best_c).
+            parts_1 = scratch_shape(self.max_num_reqs, draft_vocab, top2=False)[1]
+            shape = (self.max_num_reqs, parts_1 * 3)
         self._greedy_partial_values = torch.empty(
             shape, dtype=torch.float32, device=device
         )
         self._greedy_partial_indices = torch.empty(
             shape, dtype=torch.int32, device=device
         )
+        # Persistent per-slot inverse coupled temperature (gc_scale / T[s], or 0.0
+        # for greedy/ineligible slots), allocated ONLY when SPARK_DS41F_GCOUPLE > 0
+        # so profile=exact allocates literally 0 extra bytes.
+        self._couple_inv_temp: torch.Tensor | None = (
+            torch.zeros(self.max_num_reqs, dtype=torch.float32, device=device)
+            if gcouple_scale() > 0.0
+            else None
+        )
+        self._couple_host_ring: torch.Tensor | None = None
+        self._couple_ring_idx: int = 0
+        self._step_has_grammar: bool = False
         # Per-request (max, global index) of this rank's vocabulary shard,
         # for vocabulary-parallel greedy drafts.
         # (value, index) and two slack columns (used for shard runner-up
@@ -311,6 +443,23 @@ class DSparkSpeculator(DFlashSpeculator):
             dtype=torch.bfloat16,
             device=device,
         )
+        self._markov_confidence_embeds_by_q: dict[int, torch.Tensor] = {
+            self.num_speculative_steps: self._markov_confidence_embeds
+        }
+        self._draft_top2_margins_by_q: dict[int, torch.Tensor] = {
+            self.num_speculative_steps: self.draft_top2_margins
+        }
+        self._conf_out_by_q: dict[int, torch.Tensor] = {}
+        if self._uses_dynamic_draft_depth():
+            self._markov_confidence_embeds_by_q[5] = torch.empty(
+                (self.max_num_reqs, 5, rank), dtype=torch.bfloat16, device=device
+            )
+            self._draft_top2_margins_by_q[5] = torch.zeros(
+                (self.max_num_reqs, 5), dtype=torch.float32, device=device
+            )
+            self._conf_out_by_q[5] = torch.empty(
+                self.max_num_reqs * 5, dtype=torch.float32, device=device
+            )
         self._markov_conf_weight = torch.zeros(
             rank, dtype=torch.float32, device=device
         )
@@ -382,6 +531,61 @@ class DSparkSpeculator(DFlashSpeculator):
             and rank > 0
         ):
             self._markov_conf_weight = weight.view(-1)[hidden:].contiguous()
+
+        # Module 3: Drafter MXFP4 LM head & FP8 Markov W2 (gated off by default;
+        # NEVER mutates target_model.lm_head or markov_w2).
+        from spark_ds41.tilelang.draft_head_quant import (
+            DraftLMHeadMXFP4,
+            DraftMarkovMXFP8,
+            QUANT_CHUNK_ROWS,
+            is_draft_head4_enabled,
+            is_draft_markov8_enabled,
+        )
+
+        processor = getattr(model, "logits_processor", None) or getattr(
+            target_model, "logits_processor", None
+        )
+        head_out_dtype = getattr(processor, "head_dtype", None) or torch.bfloat16
+        if is_draft_head4_enabled():
+            target_lm_head = getattr(model, "lm_head", None) or getattr(
+                target_model, "lm_head", None
+            )
+            if target_lm_head is not None:
+                model._draft_lm_head_mxfp4 = DraftLMHeadMXFP4.from_lm_head(
+                    target_lm_head,
+                    out_dtype=head_out_dtype,
+                    max_rows=max(128, self.max_num_reqs * self.num_speculative_steps),
+                    chunk_rows=QUANT_CHUNK_ROWS,
+                )
+                logger.info(
+                    "DSpark drafter MXFP4 LM head enabled (N=%d, K=%d, %.2f MB, "
+                    "out_dtype=%s; target_model.lm_head untouched)",
+                    model._draft_lm_head_mxfp4.out_features,
+                    model._draft_lm_head_mxfp4.in_features,
+                    model._draft_lm_head_mxfp4.nbytes() / (1024 * 1024),
+                    head_out_dtype,
+                )
+        if is_draft_markov8_enabled():
+            markov_w2 = getattr(
+                getattr(getattr(model, "model", None), "markov_head", None),
+                "markov_w2",
+                None,
+            )
+            if markov_w2 is not None:
+                model._draft_markov_mxfp8 = DraftMarkovMXFP8.from_markov_w2(
+                    markov_w2,
+                    out_dtype=head_out_dtype,
+                    max_rows=max(32, self.max_num_reqs),
+                    chunk_rows=QUANT_CHUNK_ROWS,
+                )
+                logger.info(
+                    "DSpark drafter 1x32 MXFP8 Markov W2 enabled (N=%d, K=%d, %.2f MB, "
+                    "out_dtype=%s)",
+                    model._draft_markov_mxfp8.out_features,
+                    model._draft_markov_mxfp8.in_features,
+                    model._draft_markov_mxfp8.nbytes() / (1024 * 1024),
+                    head_out_dtype,
+                )
         return model
 
     def load_model(self, target_model: torch.nn.Module) -> None:
@@ -440,6 +644,71 @@ class DSparkSpeculator(DFlashSpeculator):
                 sink_events=sink_events,
             )
 
+    def _update_couple_inv_temp(self, input_batch: Any, sampler: Any) -> None:
+        """Update persistent ``_couple_inv_temp`` asynchronously via 4-slot pinned
+        host ring (zero GPU sync, CUDA-graph-safe). Zeroes all slots when
+        structured-output grammar or logprobs are active so
+        drafter eligibility matches target verification."""
+        gc_scale = gcouple_scale()
+        if gc_scale <= 0.0 or sampler is None:
+            return
+        if self._couple_inv_temp is None:
+            self._couple_inv_temp = torch.zeros(
+                self.max_num_reqs, dtype=torch.float32, device=self.device
+            )
+        if self._couple_inv_temp.is_cuda and torch.cuda.is_current_stream_capturing():
+            return
+        cap = int(self._couple_inv_temp.shape[0])
+        idx_np = getattr(input_batch, "idx_mapping_np", None)
+        if idx_np is None or len(idx_np) == 0:
+            return
+        states = getattr(sampler, "sampling_states", None)
+        temps_np = getattr(getattr(states, "temperature", None), "np", None)
+        if temps_np is None:
+            return
+        needs_full = getattr(sampler, "needs_full_vocab_logits_processing", None)
+        if needs_full is None:
+            needs_full = getattr(sampler, "needs_logits_processing", None)
+        get_lp = getattr(sampler, "get_logprobs_dims", None)
+        has_logprobs = callable(get_lp) and get_lp(idx_np) is not None
+        has_grammar = bool(
+            getattr(self, "_step_has_grammar", False)
+            or getattr(input_batch, "has_structured_output", False)
+            or getattr(input_batch, "grammar_output", None) is not None
+        )
+        disable_all = has_logprobs or has_grammar
+
+        if self._couple_inv_temp.is_cuda:
+            ring = self._couple_host_ring
+            if ring is None or ring.shape[1] < cap:
+                ring = torch.zeros((4, cap), dtype=torch.float32, pin_memory=True)
+                self._couple_host_ring = ring
+                self._couple_ring_idx = 0
+            rslot = (self._couple_ring_idx + 1) & 3
+            self._couple_ring_idx = rslot
+            host_np = ring.numpy()[rslot, :cap]
+            host_np.fill(0.0)
+        else:
+            host_np = np.zeros(cap, dtype=np.float32)
+
+        if not disable_all:
+            for raw_slot in idx_np:
+                s = int(raw_slot)
+                if 0 <= s < cap:
+                    t = float(temps_np[s])
+                    bad = bool(needs_full[s]) if needs_full is not None else False
+                    if t > 0.0 and not bad:
+                        host_np[s] = np.float32(gc_scale / t)
+
+        if self._couple_inv_temp.is_cuda:
+            assert self._couple_host_ring is not None
+            self._couple_inv_temp.copy_(
+                self._couple_host_ring[self._couple_ring_idx, :cap],
+                non_blocking=True,
+            )
+        else:
+            self._couple_inv_temp.copy_(torch.from_numpy(host_np))
+
     def prepare_propose(
         self,
         input_batch: Any,
@@ -461,6 +730,7 @@ class DSparkSpeculator(DFlashSpeculator):
             copy_int_state=copy_int_state,
             sink_events=sink_events,
         )
+        self._update_couple_inv_temp(input_batch, sampler)
         if isinstance(sampler, GPUWatermarkSampler):
             self.prepare_watermarking(sampler, input_batch.idx_mapping)
         if self.draft_logits is not None:
@@ -609,27 +879,58 @@ class DSparkSpeculator(DFlashSpeculator):
         use_top2 = self._enable_top2_branch
         tp_size = get_tensor_model_parallel_world_size()
         has_local_layout = hasattr(self.model, "draft_logits_local_layout")
+        draft_head4 = getattr(self.model, "_draft_lm_head_mxfp4", None)
+        draft_markov8 = getattr(self.model, "_draft_markov_mxfp8", None)
+        if draft_head4 is not None:
+            draft_head4.declare_kernels()
+        if draft_markov8 is not None:
+            draft_markov8.declare_kernels()
         if tp_size > 1 and has_local_layout:
             vocab_start, shard_vocab = self.model.draft_vocab_shard
             dtype, head_width, markov_width = self.model.draft_logits_local_layout
-        for i in range(n_spec):
-            if tp_size > 1 and has_local_layout:
-                register_greedy_markov_shard_pair_warmup(
-                    base_dtype=dtype,
-                    base_stride=n_spec * head_width,
-                    base_aligned=i * head_width * dtype.itemsize % 16 == 0,
-                    bias_dtype=dtype,
-                    bias_stride=markov_width,
-                    vocab=shard_vocab,
-                    vocab_start=vocab_start,
+        spec_depths = (5, n_spec) if self._uses_dynamic_draft_depth() else (n_spec,)
+        for depth in spec_depths:
+            for i in range(depth):
+                if tp_size > 1 and has_local_layout:
+                    register_greedy_markov_shard_pair_warmup(
+                        base_dtype=dtype,
+                        base_stride=depth * head_width,
+                        base_aligned=i * head_width * dtype.itemsize % 16 == 0,
+                        bias_dtype=dtype,
+                        bias_stride=markov_width,
+                        vocab=shard_vocab,
+                        vocab_start=vocab_start,
+                        top2=use_top2,
+                    )
+                register_select_first_argmax_warmup(
+                    ranks=get_tensor_model_parallel_world_size(),
+                    output_dtype=self.draft_tokens.dtype,
+                    output_stride=self.draft_tokens.stride(0),
+                    output_aligned=i * self.draft_tokens.element_size() % 16 == 0,
                     top2=use_top2,
                 )
-            register_select_first_argmax_warmup(
-                ranks=get_tensor_model_parallel_world_size(),
-                output_dtype=self.draft_tokens.dtype,
-                output_stride=self.draft_tokens.stride(0),
-                output_aligned=i * self.draft_tokens.element_size() % 16 == 0,
-                top2=use_top2,
+        if gcouple_scale() > 0.0 and (
+            hasattr(self.model, "markov_bias_local") or draft_markov8 is not None
+        ):
+            from spark_ds41.sampling import tilelang_sampling
+
+            c_dtype = (
+                dtype
+                if (tp_size > 1 and has_local_layout)
+                else self.dtype
+            )
+            c_table = self._markov_table()
+            c_embed_w = c_table.shape[1] if c_table is not None else 0
+            tilelang_sampling.declare(
+                lambda: tilelang_sampling.coupled_draft_calls(
+                    base_dtype=c_dtype,
+                    bias_dtype=c_dtype,
+                    idx_dtype=self.sample_idx_mapping.dtype,
+                    pos_dtype=self.sample_pos.dtype,
+                    output_dtype=self.draft_tokens.dtype,
+                    ranks=tp_size,
+                    embed_width=c_embed_w,
+                )
             )
         if not getattr(self, "sample_from_anchor", False):
             tilelang_inputs.declare(
@@ -682,18 +983,34 @@ class DSparkSpeculator(DFlashSpeculator):
         # Sequential Markov sampling over the backbone's output hidden states.
         n_spec = self.num_speculative_steps
         active_steps = _resolve_active_spec_steps(self, num_speculative_tokens)
-        num_sample = num_reqs * n_spec
+        use_dyn_q = self._uses_dynamic_draft_depth() and active_steps in (5, n_spec)
+        packed_steps = active_steps if use_dyn_q else n_spec
+        step_q = self._query_len_for_spec(active_steps) if use_dyn_q else self.num_query_per_req
+        anchor_idx = self._anchor_idx_by_q.get(step_q, self._anchor_idx)
+        num_sample = num_reqs * packed_steps
         sample_hidden, conf_sample_hidden = _select_sample_hidden(
-            self, head_hidden, num_reqs, active_steps
+            self, head_hidden, num_reqs, active_steps, packed_steps=packed_steps
         )
         # Draft-vocab logits; sampled ids are remapped to target vocab below.
         local_head = getattr(self.model, "supports_local_draft_argmax", lambda: False)()
         vocab_parallel = self._vocab_parallel_greedy(local_head)
         can_unfuse_markov = vocab_parallel and hasattr(self.model, "markov_bias_local")
         tp_size = get_tensor_model_parallel_world_size() if can_unfuse_markov else 1
+        draft_head4 = getattr(self.model, "_draft_lm_head_mxfp4", None)
+        draft_markov8 = getattr(self.model, "_draft_markov_mxfp8", None)
+        use_coupled = (
+            gcouple_scale() > 0.0
+            and vocab_parallel
+            and not local_head
+            and (can_unfuse_markov or draft_markov8 is not None)
+            and self._couple_inv_temp is not None
+        )
         use_screened_markov = (
             vocab_parallel
             and not local_head
+            and not use_coupled
+            and draft_head4 is None
+            and draft_markov8 is None
             and num_reqs == 1
             and active_steps <= 16
             and getattr(self.model, "fuses_screened_markov_greedy", False)
@@ -706,18 +1023,22 @@ class DSparkSpeculator(DFlashSpeculator):
             )
             base_logits = None
         elif vocab_parallel:
-            if can_unfuse_markov:
+            if can_unfuse_markov or use_coupled or draft_head4 is not None or draft_markov8 is not None:
                 vocab_start, shard_vocab = self.model.draft_vocab_shard
-            base_logits = self.model.compute_draft_logits_local(sample_hidden)
+            if draft_head4 is not None:
+                normed_hidden = self.model.model.norm(sample_hidden)
+                base_logits = draft_head4(normed_hidden)
+            else:
+                base_logits = self.model.compute_draft_logits_local(sample_hidden)
         else:
             base_logits = self.model.compute_draft_logits(sample_hidden)
         if base_logits is not None:
             vocab_size = base_logits.shape[-1]
             base_logits = base_logits.view(num_reqs, active_steps, vocab_size)
 
-        idx_map = self.sample_idx_mapping[:num_sample].view(num_reqs, n_spec)
-        sample_pos = self.sample_pos[:num_sample].view(num_reqs, n_spec)
-        if active_steps < n_spec:
+        idx_map = self.sample_idx_mapping[:num_sample].view(num_reqs, packed_steps)
+        sample_pos = self.sample_pos[:num_sample].view(num_reqs, packed_steps)
+        if active_steps < packed_steps:
             idx_map = idx_map[:, :active_steps]
             sample_pos = sample_pos[:, :active_steps]
         confidence_markov_embeds: list[torch.Tensor] = []
@@ -727,19 +1048,24 @@ class DSparkSpeculator(DFlashSpeculator):
         # The vocabulary-parallel greedy steps embed it, and each step's selection
         # the next step's token, in their own kernels.
         table = self._markov_table() if vocab_parallel else None
+        margins_buf = self._draft_top2_margins_by_q.get(
+            packed_steps, self.draft_top2_margins
+        )
         if table is not None:
             step_embed = self._markov_step_embed[:num_reqs]
-            confidence_embeds = self._markov_confidence_embeds[:num_reqs]
+            confidence_embeds = self._markov_confidence_embeds_by_q.get(
+                packed_steps, self._markov_confidence_embeds
+            )[:num_reqs]
             markov_anchor_embed(
                 self.input_buffers.input_ids,
-                self._anchor_idx[:num_reqs],
+                anchor_idx[:num_reqs],
                 table,
                 step_embed,
                 confidence_embeds[:, 0],
             )
         else:
             confidence_embeds = None
-            prev = self.input_buffers.input_ids[self._anchor_idx[:num_reqs]]
+            prev = self.input_buffers.input_ids[anchor_idx[:num_reqs]]
 
         for i in range(active_steps):
             # Sequential stage: Markov bias from the previously sampled token.
@@ -768,13 +1094,44 @@ class DSparkSpeculator(DFlashSpeculator):
             if vocab_parallel:
                 use_top2 = self._enable_top2_branch
                 pairs = self._greedy_shard_pairs[:num_reqs]
-                if use_screened_markov:
+                if use_coupled:
+                    from spark_ds41.sampling import tilelang_sampling
+
+                    bias = (
+                        draft_markov8(markov_embed)
+                        if draft_markov8 is not None
+                        else self.model.markov_bias_local(markov_embed)
+                    )
+                    tilelang_sampling.coupled_markov_shard_pair(
+                        base_logits[:, i, :shard_vocab],
+                        bias[:, :shard_vocab],
+                        vocab_start,
+                        idx_map[:, i],
+                        self._couple_inv_temp,
+                        self.seeds,
+                        sample_pos[:, i],
+                        pairs,
+                        self._greedy_partial_values,
+                        self._greedy_partial_indices,
+                    )
+                elif use_screened_markov:
                     self.model.screened_markov_greedy_pairs_local(
                         markov_embed,
                         screened_norm[i : i + 1],
                         screened_u_base[i : i + 1],
                         screened_x_norm[i : i + 1],
                         pairs,
+                        top2=use_top2,
+                    )
+                elif draft_markov8 is not None:
+                    bias = draft_markov8(markov_embed)
+                    greedy_markov_shard_pair(
+                        base_logits[:, i, :shard_vocab],
+                        bias[:, :shard_vocab],
+                        vocab_start,
+                        pairs,
+                        self._greedy_partial_values,
+                        self._greedy_partial_indices,
                         top2=use_top2,
                     )
                 elif not can_unfuse_markov or _use_fused_markov_greedy_step(
@@ -798,27 +1155,43 @@ class DSparkSpeculator(DFlashSpeculator):
                     )
                 draft_sampled_i = self.draft_tokens[:num_reqs, i]
                 has_embed = table is not None and i + 1 < active_steps
-                select_first_argmax(
-                    tensor_model_parallel_all_gather(pairs, dim=-1),
-                    draft_sampled_i,
-                    pair_width=4,
-                    embed=(
-                        (table, step_embed, confidence_embeds[:, i + 1])
-                        if has_embed
-                        else None
-                    ),
-                    top2_branch=(
-                        (
-                            self._markov_conf_weight if has_embed else None,
-                            self.draft_runner_up_tokens[:num_reqs, i],
-                            self.draft_top2_margins[:num_reqs, i],
-                            self._top2_branch_margin,
-                            self._top2_branch_weight,
-                        )
-                        if use_top2
-                        else None
-                    ),
+                gathered_pairs = tensor_model_parallel_all_gather(pairs, dim=-1)
+                embed_arg = (
+                    (table, step_embed, confidence_embeds[:, i + 1])
+                    if has_embed
+                    else None
                 )
+                top2_arg = (
+                    (
+                        self._markov_conf_weight if has_embed else None,
+                        self.draft_runner_up_tokens[:num_reqs, i],
+                        margins_buf[:num_reqs, i],
+                        self._top2_branch_margin,
+                        self._top2_branch_weight,
+                    )
+                    if use_top2
+                    else None
+                )
+                if use_coupled:
+                    from spark_ds41.sampling import tilelang_sampling
+
+                    tilelang_sampling.select_coupled_argmax(
+                        gathered_pairs,
+                        idx_map[:, i],
+                        self._couple_inv_temp,
+                        draft_sampled_i,
+                        pair_width=4,
+                        embed=embed_arg,
+                        top2_branch=top2_arg,
+                    )
+                else:
+                    select_first_argmax(
+                        gathered_pairs,
+                        draft_sampled_i,
+                        pair_width=4,
+                        embed=embed_arg,
+                        top2_branch=top2_arg,
+                    )
                 prev = draft_sampled_i
                 continue
             bias = self.model.markov_bias(markov_embed)
@@ -844,6 +1217,13 @@ class DSparkSpeculator(DFlashSpeculator):
                 self.draft_tokens[:num_reqs, i] = draft_sampled_i
             prev = draft_sampled_i
 
+        if active_steps < n_spec:
+            self.draft_tokens[:num_reqs, active_steps:n_spec].fill_(-1)
+            if not self.use_confidence_head and getattr(
+                self, "draft_token_confidence_probs", None
+            ) is not None:
+                self.draft_token_confidence_probs[:num_reqs, active_steps:n_spec].zero_()
+
         if self.use_confidence_head:
             _compute_confidence_probs(
                 self,
@@ -854,14 +1234,16 @@ class DSparkSpeculator(DFlashSpeculator):
                 confidence_markov_embeds,
                 num_reqs,
                 active_steps,
-                # Only the vocabulary-parallel greedy steps measure the margin.
+                # Only the vocabulary-parallel greedy/coupled steps measure the margin.
                 margins=(
-                    self.draft_top2_margins[:num_reqs]
+                    margins_buf[:num_reqs]
                     if getattr(self, "_confidence_margin", False)
                     and vocab_parallel
                     and not local_head
                     else None
                 ),
+                packed_steps=packed_steps,
+                couple_inv_temp=self._couple_inv_temp if use_coupled else None,
             )
 
     def _can_sample_sparse_topk(self) -> bool:

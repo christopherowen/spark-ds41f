@@ -88,6 +88,7 @@ class DFlashCudaGraphManager(CudaGraphManager):
         progress_bar_desc: str = "Capturing CUDA graphs",
         *,
         capture_attn_metadata: bool = False,
+        spec_for_query_len: Mapping[int, int] | None = None,
     ) -> None:
         def create_forward_fn(
             desc: BatchExecutionDescriptor,
@@ -95,6 +96,12 @@ class DFlashCudaGraphManager(CudaGraphManager):
         ) -> Callable[[CUDAGraphMode], None]:
             num_tokens = desc.num_tokens
             num_reqs = desc.num_reqs or min(num_tokens, self.max_num_reqs)
+            query_len = num_tokens // max(num_reqs, 1)
+            active_spec = (
+                spec_for_query_len.get(query_len)
+                if spec_for_query_len is not None
+                else None
+            )
             num_tokens_across_dp = (
                 torch.full((self.dp_size,), num_tokens, dtype=torch.int32, device="cpu")
                 if self.dp_size > 1
@@ -140,14 +147,25 @@ class DFlashCudaGraphManager(CudaGraphManager):
             def forward(cg_mode: CUDAGraphMode) -> None:
                 for update in metadata_updates:
                     update()
-                forward_fn(
-                    num_reqs,
-                    num_tokens,
-                    attn_metadata,
-                    slot_mappings,
-                    num_tokens_across_dp,
-                    cg_mode,
-                )
+                if active_spec is not None:
+                    forward_fn(
+                        num_reqs,
+                        num_tokens,
+                        attn_metadata,
+                        slot_mappings,
+                        num_tokens_across_dp,
+                        cg_mode,
+                        num_speculative_tokens=active_spec,
+                    )
+                else:
+                    forward_fn(
+                        num_reqs,
+                        num_tokens,
+                        attn_metadata,
+                        slot_mappings,
+                        num_tokens_across_dp,
+                        cg_mode,
+                    )
 
             return forward
 

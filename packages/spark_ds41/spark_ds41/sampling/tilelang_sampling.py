@@ -5195,3 +5195,1154 @@ def compact_sampling_mask_calls(
             for dtype in dict.fromkeys(logits_dtypes)
         ]
     )
+
+
+# --- Coupled Gumbel-Max target & drafter shard kernels -----------------------
+
+
+@T.macro
+def _exchange_top2_vals(v1, v2, distance):
+    """Associative merge of per-shard top-2 unperturbed raw logit values."""
+    o1 = T.shfl_xor(v1[0], distance)
+    o2 = T.shfl_xor(v2[0], distance)
+    hi = T.max(v1[0], o1)
+    lo = T.max(T.min(v1[0], o1), T.max(v2[0], o2))
+    v1[0] = hi
+    v2[0] = lo
+
+
+@T.macro
+def _select_top2_vals(pairs, v1, v2, row, tx, ranks, span, pair_width):
+    """Merge unperturbed ``(raw1_v, raw2_v)`` stored in cols 2..3 of each rank's
+    4-float coupled pair row across ``ranks`` lanes."""
+    lane = T.min(tx, ranks - 1)
+    a = pairs[row, pair_width * lane + 2]
+    b = pairs[row, pair_width * lane + 3]
+    v1[0] = T.if_then_else(tx < ranks, a, -T.infinity(T.float32))
+    v2[0] = T.if_then_else(tx < ranks, b, -T.infinity(T.float32))
+    if span >= 32:
+        _exchange_top2_vals(v1, v2, 16)
+    if span >= 16:
+        _exchange_top2_vals(v1, v2, 8)
+    if span >= 8:
+        _exchange_top2_vals(v1, v2, 4)
+    if span >= 4:
+        _exchange_top2_vals(v1, v2, 2)
+    if span >= 2:
+        _exchange_top2_vals(v1, v2, 1)
+
+
+@tilelang.jit(pass_configs=_PASS)
+def coupled_shard_pair_and_topk_kernel(
+    logits_dtype: str,
+    idx_dtype: str,
+    pos_dtype: str = "int64",
+    top_k: int = 1,
+    has_cut_cols: bool = False,
+):
+    """Target-side Coupled Gumbel-Max shard reduction (mixed ``T == 0`` greedy
+    and ``T > 0`` coupled Gumbel-Max in one launch), optionally returning per-row
+    top-``top_k`` Gumbel-Top-k candidates in ``row_topk[rows, 2 * top_k]`` for
+    ``SinkSampler.alternates_of_greedy_top_candidates``.
+
+    Philox alignment: uses ``vllm_randint64(seeds[slot], int64(pos[row]))``
+    (UNSALTED) and ``vllm_randint32(word_seed, vocab_start + col)`` (global vocab
+    column), matching ``gumbel_sample_kernel`` (``is_drafting=False``) and the
+    drafter's ``sample_pos - 1`` bit-for-bit across any TP rank split.
+    """
+    assert top_k >= 1
+    rows, cols, idx_len, pos_len, temp_len, seed_len = T.dynamic(
+        "rows, cols, idx_len, pos_len, temp_len, seed_len"
+    )
+    cut_len = T.dynamic("cut_len")
+    logits_stride = T.dynamic("logits_stride", "int64")
+    threads = _SINK_TOP_THREADS
+
+    @T.prim_func
+    def coupled_shard_pair_and_topk(
+        logits: T.StridedTensor((rows, cols), (logits_stride, 1), logits_dtype),
+        idx_mapping: T.Tensor((idx_len,), idx_dtype),
+        temperature: T.Tensor((temp_len,), T.float32),
+        seeds: T.Tensor((seed_len,), T.int64),
+        pos: T.Tensor((pos_len,), pos_dtype),
+        cut_cols: T.Tensor((cut_len,), T.int32),
+        pairs: T.Tensor((rows, 4), T.float32),
+        row_topk: T.Tensor((rows, 2 * top_k), T.float32),
+        vocab_cols: T.int32,
+        vocab_start: T.int32,
+    ):
+        with T.Kernel(rows, threads=threads) as row:
+            T.import_source(_HEADER)
+            tx = T.get_thread_binding()
+            slot = T.alloc_var(T.int64, init=T.cast(idx_mapping[row], T.int64))
+            temp = T.alloc_var(T.float32, init=T.float32(0.0))
+            seed = T.alloc_var(T.int64, init=T.int64(0))
+            if slot >= 0:
+                temp = temperature[slot]
+                seed = seeds[slot]
+            pos64 = T.alloc_var(T.int64, init=T.cast(pos[row], T.int64))
+            word_seed = T.alloc_var(
+                T.uint32,
+                init=T.call_extern("uint32", "vllm_randint64", seed, pos64),
+            )
+            cut_col = T.alloc_var(
+                T.int32, init=cut_cols[row] if has_cut_cols else T.int32(-1)
+            )
+            take = T.alloc_local((1,), T.bool)
+            best = T.alloc_local((1,), T.float32)
+            best_index = T.alloc_local((1,), T.int32)
+            partial = T.alloc_shared((threads // 32,), T.float32)
+            partial_index = T.alloc_shared((threads // 32,), T.int32)
+
+            if top_k == 1:
+                best[0] = -T.infinity(T.float32)
+                best_index[0] = _NO_INDEX
+                score = T.alloc_var(T.float32, init=-T.infinity(T.float32))
+                if temp > T.float32(0.0):
+                    for step in T.serial(T.ceildiv(vocab_cols, threads)):
+                        col = step * threads + tx
+                        if col < vocab_cols:
+                            if has_cut_cols and (col == cut_col):
+                                score = -T.infinity(T.float32)
+                            else:
+                                raw = T.cast(logits[row, col], T.float32)
+                                word = T.alloc_var(
+                                    T.uint32,
+                                    init=T.call_extern(
+                                        "uint32",
+                                        "vllm_randint32",
+                                        word_seed,
+                                        vocab_start + col,
+                                    ),
+                                )
+                                scaled = T.call_extern(
+                                    "float32", "vllm_div_full", raw, temp
+                                )
+                                score = T.call_extern(
+                                    "float32", "vllm_gumbel_score", scaled, word
+                                )
+                            _ranks_above(best[0], best_index[0], score, col, take)
+                            if take[0]:
+                                best[0] = score
+                                best_index[0] = col
+                else:
+                    for step in T.serial(T.ceildiv(vocab_cols, threads)):
+                        col = step * threads + tx
+                        if col < vocab_cols:
+                            if has_cut_cols and (col == cut_col):
+                                score = -T.infinity(T.float32)
+                            else:
+                                score = T.cast(logits[row, col], T.float32)
+                            _ranks_above(best[0], best_index[0], score, col, take)
+                            if take[0]:
+                                best[0] = score
+                                best_index[0] = col
+                _block_best(best, best_index, take, partial, partial_index, tx, threads)
+                if tx == 0:
+                    pairs[row, 0] = best[0]
+                    pairs[row, 1] = T.if_then_else(
+                        best_index[0] < _NO_INDEX,
+                        T.cast(
+                            T.cast(best_index[0], T.int64) + T.cast(vocab_start, T.int64),
+                            T.float32,
+                        ),
+                        T.float32(_MASKED_INDEX),
+                    )
+                    pairs[row, 2] = -T.infinity(T.float32)
+                    pairs[row, 3] = T.float32(_MASKED_INDEX)
+            else:
+                values = T.alloc_local((top_k,), T.float32)
+                indices = T.alloc_local((top_k,), T.int32)
+                head = T.alloc_var(T.int32, init=0)
+                value = T.alloc_var(T.float32, init=-T.infinity(T.float32))
+                for j in T.unroll(top_k):
+                    values[j] = -T.infinity(T.float32)
+                    indices[j] = _NO_INDEX
+                if temp > T.float32(0.0):
+                    for step in T.serial(T.ceildiv(vocab_cols, threads)):
+                        col = step * threads + tx
+                        if col < vocab_cols:
+                            if has_cut_cols and (col == cut_col):
+                                value = -T.infinity(T.float32)
+                            else:
+                                raw = T.cast(logits[row, col], T.float32)
+                                word = T.alloc_var(
+                                    T.uint32,
+                                    init=T.call_extern(
+                                        "uint32",
+                                        "vllm_randint32",
+                                        word_seed,
+                                        vocab_start + col,
+                                    ),
+                                )
+                                scaled = T.call_extern(
+                                    "float32", "vllm_div_full", raw, temp
+                                )
+                                value = T.call_extern(
+                                    "float32", "vllm_gumbel_score", scaled, word
+                                )
+                            _ranks_above(
+                                values[top_k - 1], indices[top_k - 1], value, col, take
+                            )
+                            if take[0]:
+                                placed = T.alloc_var(T.int32, init=0)
+                                for t in T.unroll(top_k - 1):
+                                    if placed == 0:
+                                        _ranks_above(
+                                            values[top_k - 2 - t],
+                                            indices[top_k - 2 - t],
+                                            value,
+                                            col,
+                                            take,
+                                        )
+                                        if take[0]:
+                                            values[top_k - 1 - t] = values[top_k - 2 - t]
+                                            indices[top_k - 1 - t] = indices[top_k - 2 - t]
+                                        else:
+                                            values[top_k - 1 - t] = value
+                                            indices[top_k - 1 - t] = col
+                                            placed = 1
+                                if placed == 0:
+                                    values[0] = value
+                                    indices[0] = col
+                else:
+                    for step in T.serial(T.ceildiv(vocab_cols, threads)):
+                        col = step * threads + tx
+                        if col < vocab_cols:
+                            if has_cut_cols and (col == cut_col):
+                                value = -T.infinity(T.float32)
+                            else:
+                                value = T.cast(logits[row, col], T.float32)
+                            _ranks_above(
+                                values[top_k - 1], indices[top_k - 1], value, col, take
+                            )
+                            if take[0]:
+                                placed = T.alloc_var(T.int32, init=0)
+                                for t in T.unroll(top_k - 1):
+                                    if placed == 0:
+                                        _ranks_above(
+                                            values[top_k - 2 - t],
+                                            indices[top_k - 2 - t],
+                                            value,
+                                            col,
+                                            take,
+                                        )
+                                        if take[0]:
+                                            values[top_k - 1 - t] = values[top_k - 2 - t]
+                                            indices[top_k - 1 - t] = indices[top_k - 2 - t]
+                                        else:
+                                            values[top_k - 1 - t] = value
+                                            indices[top_k - 1 - t] = col
+                                            placed = 1
+                                if placed == 0:
+                                    values[0] = value
+                                    indices[0] = col
+                for rank in T.unroll(top_k):
+                    best[0] = T.if_then_else(
+                        head < top_k,
+                        values[T.min(head, top_k - 1)],
+                        -T.infinity(T.float32),
+                    )
+                    best_index[0] = T.if_then_else(
+                        head < top_k,
+                        indices[T.min(head, top_k - 1)],
+                        _NO_INDEX,
+                    )
+                    _block_best(best, best_index, take, partial, partial_index, tx, threads)
+                    if (head < top_k) & (
+                        indices[T.min(head, top_k - 1)] == best_index[0]
+                    ):
+                        head = head + 1
+                    if tx == 0:
+                        g_idx = T.if_then_else(
+                            best_index[0] < _NO_INDEX,
+                            T.cast(
+                                T.cast(best_index[0], T.int64)
+                                + T.cast(vocab_start, T.int64),
+                                T.float32,
+                            ),
+                            T.float32(_MASKED_INDEX),
+                        )
+                        if rank == 0:
+                            pairs[row, 0] = best[0]
+                            pairs[row, 1] = g_idx
+                            pairs[row, 2] = -T.infinity(T.float32)
+                            pairs[row, 3] = T.float32(_MASKED_INDEX)
+                        row_topk[row, rank] = T.if_then_else(
+                            T.isnan(best[0]), -T.infinity(T.float32), best[0]
+                        )
+                        row_topk[row, top_k + rank] = g_idx
+
+    return coupled_shard_pair_and_topk
+
+
+def coupled_shard_pair_and_topk(
+    logits: torch.Tensor,
+    vocab_cols: int,
+    vocab_start: int,
+    expanded_idx_mapping: torch.Tensor,
+    temperature: torch.Tensor,
+    seeds: torch.Tensor,
+    pos: torch.Tensor,
+    *,
+    pairs: torch.Tensor | None = None,
+    top_k: int = 1,
+    cut_cols: torch.Tensor | None = None,
+) -> torch.Tensor | tuple[torch.Tensor, torch.Tensor]:
+    """Compute per-row coupled Gumbel-Max / greedy shard pairs ``[rows, 4]``
+    and, when ``top_k > 1``, per-row top-``top_k`` candidates ``[rows, 2*top_k]``."""
+    rows = logits.shape[0]
+    if vocab_cols > logits.shape[1]:
+        raise ValueError("the shard's real vocabulary exceeds its logits")
+    if vocab_start + vocab_cols > 1 << 24:
+        raise ValueError("vocabulary indices must stay exact in FP32")
+    if pairs is None:
+        pairs = torch.empty((rows, 4), dtype=torch.float32, device=logits.device)
+    if top_k > 1:
+        row_topk = torch.empty(
+            (rows, 2 * top_k), dtype=torch.float32, device=logits.device
+        )
+    else:
+        row_topk = pairs[:, :2]
+    if rows > 0:
+        has_cut = cut_cols is not None
+        cut_arg = (
+            cut_cols
+            if has_cut
+            else torch.empty((1,), dtype=torch.int32, device=logits.device)
+        )
+        kernel = _kernel(
+            coupled_shard_pair_and_topk_kernel,
+            _DTYPES[logits.dtype],
+            _DTYPES[expanded_idx_mapping.dtype],
+            _DTYPES[pos.dtype],
+            int(top_k),
+            has_cut,
+        )
+        kernel(
+            logits,
+            expanded_idx_mapping.contiguous(),
+            temperature.contiguous(),
+            seeds.contiguous(),
+            pos.contiguous(),
+            cut_arg.contiguous(),
+            pairs,
+            row_topk,
+            int(vocab_cols),
+            int(vocab_start),
+        )
+    if top_k > 1:
+        return pairs, row_topk
+    return pairs
+
+
+@tilelang.jit(pass_configs=_PASS)
+def coupled_markov_partial_argmax_kernel(
+    base_dtype: str,
+    bias_dtype: str | None,
+    idx_dtype: str,
+    pos_dtype: str,
+    vector: bool,
+    threads: int = _THREADS,
+):
+    """Drafter-side partial reduction over 2048-column tiles for mixed greedy
+    (``couple_inv_temp[slot] <= 0``) and coupled Gumbel-Max
+    (``couple_inv_temp[slot] > 0``) slots.
+
+    For every tile, stores 3 slots ``(raw1, raw2, best_c)``:
+    - ``raw1, raw2``: UNPERTURBED raw draft logits ``bf16(base + bias)`` top-2
+      (always used for ``draft_top2_margins``, never Gumbel-perturbed!).
+    - ``best_c``: Coupled Gumbel-Max argmax of ``raw * couple_inv_temp[slot] + G``
+      with UNSALTED ``pos_k = int64(sample_pos[row]) - 1`` and global column
+      ``vocab_start + col``.
+    """
+    rows, vocab, values_len, indices_len = T.dynamic(
+        "rows, vocab, values_len, indices_len"
+    )
+    idx_len, pos_len, couple_len, seed_len = T.dynamic(
+        "idx_len, pos_len, couple_len, seed_len"
+    )
+    base_stride, bias_stride = T.dynamic("base_stride, bias_stride", "int64")
+    biased = bias_dtype is not None
+    if not biased:
+        bias_dtype = base_dtype
+    warps = threads // 32
+    runs = GREEDY_BLOCK // (threads * _VEC)
+    passes = GREEDY_BLOCK // threads
+
+    @T.prim_func
+    def coupled_markov_partial_argmax(
+        base: T.StridedTensor((rows, vocab), (base_stride, 1), base_dtype),
+        bias: T.StridedTensor((rows, vocab), (bias_stride, 1), bias_dtype),
+        idx_mapping: T.Tensor((idx_len,), idx_dtype),
+        couple_inv_temp: T.Tensor((couple_len,), T.float32),
+        seeds: T.Tensor((seed_len,), T.int64),
+        sample_pos: T.Tensor((pos_len,), pos_dtype),
+        values: T.Tensor((values_len,), T.float32),
+        indices: T.Tensor((indices_len,), T.int32),
+        vocab_start: T.int32,
+    ):
+        with T.Kernel(rows, T.ceildiv(vocab, GREEDY_BLOCK), threads=threads) as (
+            row,
+            part,
+        ):
+            T.import_source(_HEADER)
+            tx = T.get_thread_binding()
+            slot = T.alloc_var(T.int64, init=T.cast(idx_mapping[row], T.int64))
+            inv_t = T.alloc_var(T.float32, init=T.float32(0.0))
+            seed = T.alloc_var(T.int64, init=T.int64(0))
+            if (slot >= 0) & (slot < T.cast(couple_len, T.int64)):
+                inv_t = couple_inv_temp[slot]
+                seed = seeds[slot]
+            pos64 = T.alloc_var(
+                T.int64, init=T.cast(sample_pos[row], T.int64) - T.int64(1)
+            )
+            word_seed = T.alloc_var(
+                T.uint32,
+                init=T.call_extern("uint32", "vllm_randint64", seed, pos64),
+            )
+            a = T.alloc_local((passes,), base_dtype)
+            b = T.alloc_local((passes,), bias_dtype)
+            raw1 = T.alloc_local((1,), T.float32)
+            raw1_i = T.alloc_local((1,), T.int32)
+            raw2 = T.alloc_local((1,), T.float32)
+            raw2_i = T.alloc_local((1,), T.int32)
+            best_c = T.alloc_local((1,), T.float32)
+            best_c_i = T.alloc_local((1,), T.int32)
+            other = T.alloc_local((1,), T.float32)
+            other_i = T.alloc_local((1,), T.int32)
+            other2 = T.alloc_local((1,), T.float32)
+            other2_i = T.alloc_local((1,), T.int32)
+            partial1 = T.alloc_shared((warps,), T.float32)
+            partial1_i = T.alloc_shared((warps,), T.int32)
+            partial2 = T.alloc_shared((warps,), T.float32)
+            partial2_i = T.alloc_shared((warps,), T.int32)
+            partial_c = T.alloc_shared((warps,), T.float32)
+            partial_c_i = T.alloc_shared((warps,), T.int32)
+
+            raw1[0] = -T.infinity(T.float32)
+            raw1_i[0] = _INT32_MAX
+            raw2[0] = -T.infinity(T.float32)
+            raw2_i[0] = _INT32_MAX
+            best_c[0] = -T.infinity(T.float32)
+            best_c_i[0] = _INT32_MAX
+
+            if vector:
+                T.assume(base_stride % _VEC == 0)
+                T.assume(bias_stride % _VEC == 0)
+                T.assume(vocab % _VEC == 0)
+                for run in T.unroll(runs):
+                    col0 = part * GREEDY_BLOCK + (run * threads + tx) * _VEC
+                    if col0 < vocab:
+                        for i in T.vectorized(_VEC):
+                            a[run * _VEC + i] = base[row, col0 + i]
+                        if biased:
+                            for i in T.vectorized(_VEC):
+                                b[run * _VEC + i] = bias[row, col0 + i]
+                if inv_t > T.float32(0.0):
+                    for run in T.unroll(runs):
+                        col0 = part * GREEDY_BLOCK + (run * threads + tx) * _VEC
+                        if col0 < vocab:
+                            for i in T.unroll(_VEC):
+                                col = col0 + i
+                                val = T.cast(a[run * _VEC + i], T.float32)
+                                if biased:
+                                    val = T.cast(
+                                        T.cast(
+                                            val + T.cast(b[run * _VEC + i], T.float32),
+                                            base_dtype,
+                                        ),
+                                        T.float32,
+                                    )
+                                _first_keep_or_take_top2(
+                                    raw1, raw1_i, raw2, raw2_i, val, col
+                                )
+                                word = T.alloc_var(
+                                    T.uint32,
+                                    init=T.call_extern(
+                                        "uint32",
+                                        "vllm_randint32",
+                                        word_seed,
+                                        vocab_start + col,
+                                    ),
+                                )
+                                c_score = T.call_extern(
+                                    "float32", "vllm_gumbel_score", val * inv_t, word
+                                )
+                                _first_keep_or_take(best_c, best_c_i, c_score, col)
+                else:
+                    for run in T.unroll(runs):
+                        col0 = part * GREEDY_BLOCK + (run * threads + tx) * _VEC
+                        if col0 < vocab:
+                            for i in T.unroll(_VEC):
+                                col = col0 + i
+                                val = T.cast(a[run * _VEC + i], T.float32)
+                                if biased:
+                                    val = T.cast(
+                                        T.cast(
+                                            val + T.cast(b[run * _VEC + i], T.float32),
+                                            base_dtype,
+                                        ),
+                                        T.float32,
+                                    )
+                                _first_keep_or_take_top2(
+                                    raw1, raw1_i, raw2, raw2_i, val, col
+                                )
+            else:
+                for j in T.unroll(passes):
+                    col = part * GREEDY_BLOCK + j * threads + tx
+                    if col < vocab:
+                        a[j] = base[row, col]
+                        if biased:
+                            b[j] = bias[row, col]
+                if inv_t > T.float32(0.0):
+                    for j in T.unroll(passes):
+                        col = part * GREEDY_BLOCK + j * threads + tx
+                        if col < vocab:
+                            val = T.cast(a[j], T.float32)
+                            if biased:
+                                val = T.cast(
+                                    T.cast(val + T.cast(b[j], T.float32), base_dtype),
+                                    T.float32,
+                                )
+                            _first_keep_or_take_top2(
+                                raw1, raw1_i, raw2, raw2_i, val, col
+                            )
+                            word = T.alloc_var(
+                                T.uint32,
+                                init=T.call_extern(
+                                    "uint32",
+                                    "vllm_randint32",
+                                    word_seed,
+                                    vocab_start + col,
+                                ),
+                            )
+                            c_score = T.call_extern(
+                                "float32", "vllm_gumbel_score", val * inv_t, word
+                            )
+                            _first_keep_or_take(best_c, best_c_i, c_score, col)
+                else:
+                    for j in T.unroll(passes):
+                        col = part * GREEDY_BLOCK + j * threads + tx
+                        if col < vocab:
+                            val = T.cast(a[j], T.float32)
+                            if biased:
+                                val = T.cast(
+                                    T.cast(val + T.cast(b[j], T.float32), base_dtype),
+                                    T.float32,
+                                )
+                            _first_keep_or_take_top2(
+                                raw1, raw1_i, raw2, raw2_i, val, col
+                            )
+
+            _warp_first_argmax_top2(
+                raw1, raw1_i, raw2, raw2_i, other, other_i, other2, other2_i
+            )
+            if inv_t > T.float32(0.0):
+                _warp_first_argmax(best_c, best_c_i, other, other_i)
+            if tx % 32 == 0:
+                w = tx // 32
+                partial1[w] = raw1[0]
+                partial1_i[w] = raw1_i[0]
+                partial2[w] = raw2[0]
+                partial2_i[w] = raw2_i[0]
+                partial_c[w] = best_c[0]
+                partial_c_i[w] = best_c_i[0]
+            T.sync_threads()
+            if tx == 0:
+                for w in T.unroll(1, warps):
+                    _first_keep_or_take_top2(
+                        raw1, raw1_i, raw2, raw2_i, partial1[w], partial1_i[w]
+                    )
+                    _first_keep_or_take_top2(
+                        raw1, raw1_i, raw2, raw2_i, partial2[w], partial2_i[w]
+                    )
+                    if inv_t > T.float32(0.0):
+                        _first_keep_or_take(
+                            best_c, best_c_i, partial_c[w], partial_c_i[w]
+                        )
+                slot_base = (
+                    T.cast(row, T.int64) * T.ceildiv(vocab, GREEDY_BLOCK) + part
+                ) * 3
+                values[slot_base] = raw1[0]
+                values[slot_base + 1] = raw2[0]
+                values[slot_base + 2] = best_c[0]
+                indices[slot_base] = raw1_i[0]
+                indices[slot_base + 1] = raw2_i[0]
+                indices[slot_base + 2] = best_c_i[0]
+
+    return coupled_markov_partial_argmax
+
+
+@tilelang.jit(pass_configs=_PASS)
+def coupled_markov_finish_kernel(idx_dtype: str, per_lane: int = 1):
+    """Finish ``coupled_markov_partial_argmax_kernel`` into 4-float pairs per row:
+    - Coupled slot (``inv_t > 0``): ``[best_c_v, best_c_global_i, raw1_v, raw2_v]``
+    - Greedy slot (``inv_t <= 0``): ``[raw1_v, raw1_global_i, raw2_v, raw2_global_i]``
+    """
+    values_len, indices_len, out_len, idx_len, couple_len = T.dynamic(
+        "values_len, indices_len, out_len, idx_len, couple_len"
+    )
+
+    @T.prim_func
+    def coupled_markov_finish(
+        values: T.Tensor((values_len,), T.float32),
+        indices: T.Tensor((indices_len,), T.int32),
+        idx_mapping: T.Tensor((idx_len,), idx_dtype),
+        couple_inv_temp: T.Tensor((couple_len,), T.float32),
+        out: T.Tensor((out_len,), T.float32),
+        parts: T.int32,
+        out_rows: T.int32,
+        out_stride: T.int64,
+        vocab_start: T.int32,
+    ):
+        with T.Kernel(out_rows, threads=32) as row:
+            T.import_source(_HEADER)
+            tx = T.get_thread_binding()
+            slot = T.alloc_var(T.int64, init=T.cast(idx_mapping[row], T.int64))
+            inv_t = T.alloc_var(T.float32, init=T.float32(0.0))
+            if (slot >= 0) & (slot < T.cast(couple_len, T.int64)):
+                inv_t = couple_inv_temp[slot]
+            raw1 = T.alloc_local((1,), T.float32)
+            raw1_i = T.alloc_local((1,), T.int32)
+            raw2 = T.alloc_local((1,), T.float32)
+            raw2_i = T.alloc_local((1,), T.int32)
+            best_c = T.alloc_local((1,), T.float32)
+            best_c_i = T.alloc_local((1,), T.int32)
+            other = T.alloc_local((1,), T.float32)
+            other_i = T.alloc_local((1,), T.int32)
+            other2 = T.alloc_local((1,), T.float32)
+            other2_i = T.alloc_local((1,), T.int32)
+            raw1[0] = -T.infinity(T.float32)
+            raw1_i[0] = _INT32_MAX
+            raw2[0] = -T.infinity(T.float32)
+            raw2_i[0] = _INT32_MAX
+            best_c[0] = -T.infinity(T.float32)
+            best_c_i[0] = _INT32_MAX
+            for k in T.unroll(per_lane):
+                part = tx + k * 32
+                if part < parts:
+                    base = (T.cast(row, T.int64) * parts + part) * 3
+                    _first_keep_or_take_top2(
+                        raw1, raw1_i, raw2, raw2_i, values[base], indices[base]
+                    )
+                    _first_keep_or_take_top2(
+                        raw1,
+                        raw1_i,
+                        raw2,
+                        raw2_i,
+                        values[base + 1],
+                        indices[base + 1],
+                    )
+                    if inv_t > T.float32(0.0):
+                        _first_keep_or_take(
+                            best_c, best_c_i, values[base + 2], indices[base + 2]
+                        )
+            _warp_first_argmax_top2(
+                raw1, raw1_i, raw2, raw2_i, other, other_i, other2, other2_i
+            )
+            if inv_t > T.float32(0.0):
+                _warp_first_argmax(best_c, best_c_i, other, other_i)
+            if tx == 0:
+                base_out = T.cast(row, T.int64) * out_stride
+                if inv_t > T.float32(0.0):
+                    out[base_out] = best_c[0]
+                    out[base_out + 1] = T.cast(best_c_i[0] + vocab_start, T.float32)
+                    out[base_out + 2] = raw1[0]
+                    out[base_out + 3] = raw2[0]
+                else:
+                    out[base_out] = raw1[0]
+                    out[base_out + 1] = T.cast(raw1_i[0] + vocab_start, T.float32)
+                    out[base_out + 2] = raw2[0]
+                    out[base_out + 3] = T.if_then_else(
+                        raw2_i[0] < _INT32_MAX,
+                        T.cast(raw2_i[0] + vocab_start, T.float32),
+                        T.float32(_MASKED_INDEX),
+                    )
+
+    return coupled_markov_finish
+
+
+def coupled_markov_shard_pair(
+    base_logits: torch.Tensor,
+    markov_bias: torch.Tensor | None,
+    vocab_start: int,
+    idx_mapping: torch.Tensor,
+    couple_inv_temp: torch.Tensor,
+    seeds: torch.Tensor,
+    sample_pos: torch.Tensor,
+    pairs: torch.Tensor,
+    partial_values: torch.Tensor,
+    partial_indices: torch.Tensor,
+) -> None:
+    """Drafter-side coupled Gumbel-Max / greedy Markov shard reduction into
+    4-float ``pairs``."""
+    if markov_bias is not None and base_logits.shape != markov_bias.shape:
+        raise ValueError(
+            "DSpark coupled base logits and Markov bias must have identical shapes: "
+            f"{tuple(base_logits.shape)} != {tuple(markov_bias.shape)}"
+        )
+    rows, vocab = base_logits.shape
+    if rows == 0:
+        return
+    if vocab_start + vocab > 1 << 24:
+        raise ValueError("vocabulary indices must stay exact in FP32")
+    parts = -(-vocab // GREEDY_BLOCK)
+    slots = parts * 3
+    needed = rows * slots
+    if min(partial_values.numel(), partial_indices.numel()) < needed:
+        raise ValueError(
+            "DSpark coupled Markov scratch is smaller than the logits require"
+        )
+    vector = (
+        _vector_rows(base_logits)
+        if markov_bias is None
+        else _vector_rows(base_logits, markov_bias)
+    )
+    k_part = _kernel(
+        coupled_markov_partial_argmax_kernel,
+        _DTYPES[base_logits.dtype],
+        None if markov_bias is None else _DTYPES[markov_bias.dtype],
+        _DTYPES[idx_mapping.dtype],
+        _DTYPES[sample_pos.dtype],
+        vector,
+    )
+    k_part(
+        base_logits,
+        base_logits if markov_bias is None else markov_bias,
+        idx_mapping.contiguous(),
+        couple_inv_temp.contiguous(),
+        seeds.contiguous(),
+        sample_pos.contiguous(),
+        partial_values.view(-1),
+        partial_indices.view(-1),
+        int(vocab_start),
+    )
+    per_lane = -(-parts // 32)
+    if per_lane not in _FINISH_LANES:
+        raise ValueError(
+            f"{parts} vocabulary parts exceed coupled finish's {32 * _FINISH_LANES[-1]}"
+        )
+    k_fin = _kernel(
+        coupled_markov_finish_kernel,
+        _DTYPES[idx_mapping.dtype],
+        per_lane,
+    )
+    k_fin(
+        partial_values.view(-1),
+        partial_indices.view(-1),
+        idx_mapping.contiguous(),
+        couple_inv_temp.contiguous(),
+        pairs.view(-1),
+        int(parts),
+        int(rows),
+        pairs.stride(0),
+        int(vocab_start),
+    )
+
+
+@tilelang.jit(pass_configs=_PASS)
+def select_coupled_argmax_kernel(
+    output_dtype: str,
+    idx_dtype: str,
+    ranks: int,
+    embed_width: int = 0,
+    pair_width: int = 4,
+    top2_branch: bool = True,
+):
+    """Cross-TP reduction of 4-float coupled/greedy drafter pairs.
+
+    - Greedy slots (``couple_inv_temp[slot] <= 0``): identical to
+      ``select_first_argmax_kernel`` (including optional ``top2_branch``
+      runner-up promotion).
+    - Coupled slots (``couple_inv_temp[slot] > 0``): selects global argmax of
+      ``(col0, col1)``, DISABLES ``top2_branch`` runner-up promotion, and merges
+      unperturbed ``(raw1_v, raw2_v)`` from ``(col2, col3)`` across all ranks so
+      ``margin_out`` is always the exact unperturbed raw draft top-2 margin.
+    """
+    assert 1 <= ranks <= 32
+    assert pair_width == 4
+    assert embed_width % 32 == 0
+    rows, width, out_len, idx_len, couple_len = T.dynamic(
+        "rows, width, out_len, idx_len, couple_len"
+    )
+    runner_up_len, margin_len = T.dynamic("runner_up_len, margin_len")
+    pairs_stride = T.dynamic("pairs_stride", "int64")
+    span = 1 << max(ranks - 1, 0).bit_length()
+
+    if not embed_width:
+
+        @T.prim_func
+        def select_coupled_argmax(
+            pairs: T.StridedTensor((rows, width), (pairs_stride, 1), T.float32),
+            idx_mapping: T.Tensor((idx_len,), idx_dtype),
+            couple_inv_temp: T.Tensor((couple_len,), T.float32),
+            out: T.Tensor((out_len,), output_dtype),
+            out_stride: T.int64,
+            runner_up_out: T.Tensor((runner_up_len,), output_dtype),
+            runner_up_stride: T.int64,
+            margin_out: T.Tensor((margin_len,), T.float32),
+            margin_stride: T.int64,
+        ):
+            with T.Kernel(rows, threads=32) as row:
+                T.import_source(_HEADER)
+                tx = T.get_thread_binding()
+                slot = T.alloc_var(T.int64, init=T.cast(idx_mapping[row], T.int64))
+                inv_t = T.alloc_var(T.float32, init=T.float32(0.0))
+                if (slot >= 0) & (slot < T.cast(couple_len, T.int64)):
+                    inv_t = couple_inv_temp[slot]
+                best = T.alloc_local((1,), T.float32)
+                best_index = T.alloc_local((1,), T.int32)
+                second = T.alloc_local((1,), T.float32)
+                second_index = T.alloc_local((1,), T.int32)
+                other = T.alloc_local((1,), T.float32)
+                other_index = T.alloc_local((1,), T.int32)
+                other2 = T.alloc_local((1,), T.float32)
+                other2_index = T.alloc_local((1,), T.int32)
+                raw1 = T.alloc_local((1,), T.float32)
+                raw2 = T.alloc_local((1,), T.float32)
+                if inv_t > T.float32(0.0):
+                    _select_pairs(
+                        pairs, best, best_index, other, other_index, row, tx, ranks,
+                        span, pair_width,
+                    )  # fmt: skip
+                    _select_top2_vals(
+                        pairs, raw1, raw2, row, tx, ranks, span, pair_width
+                    )
+                    if tx == 0:
+                        out[T.cast(row, T.int64) * out_stride] = T.cast(
+                            best_index[0], output_dtype
+                        )
+                        runner_up_out[T.cast(row, T.int64) * runner_up_stride] = T.cast(
+                            best_index[0], output_dtype
+                        )
+                        margin_out[T.cast(row, T.int64) * margin_stride] = (
+                            raw1[0] - raw2[0]
+                        )
+                else:
+                    _select_pairs_top2(
+                        pairs, best, best_index, second, second_index, other,
+                        other_index, other2, other2_index, row, tx, ranks, span,
+                        pair_width,
+                    )  # fmt: skip
+                    if tx == 0:
+                        out[T.cast(row, T.int64) * out_stride] = T.cast(
+                            best_index[0], output_dtype
+                        )
+                        runner_up_out[T.cast(row, T.int64) * runner_up_stride] = T.cast(
+                            T.if_then_else(
+                                second_index[0] < _MASKED_INDEX,
+                                second_index[0],
+                                best_index[0],
+                            ),
+                            output_dtype,
+                        )
+                        margin_out[T.cast(row, T.int64) * margin_stride] = (
+                            best[0] - second[0]
+                        )
+
+        return select_coupled_argmax
+
+    table_rows = T.dynamic("table_rows")
+    step_stride, confidence_stride = T.dynamic(
+        "step_stride, confidence_stride", "int64"
+    )
+    per_lane = embed_width // 32
+
+    @T.prim_func
+    def select_coupled_argmax_embed(
+        pairs: T.StridedTensor((rows, width), (pairs_stride, 1), T.float32),
+        idx_mapping: T.Tensor((idx_len,), idx_dtype),
+        couple_inv_temp: T.Tensor((couple_len,), T.float32),
+        out: T.Tensor((out_len,), output_dtype),
+        out_stride: T.int64,
+        table: T.Tensor((table_rows, embed_width), T.bfloat16),
+        step_out: T.StridedTensor((rows, embed_width), (step_stride, 1), T.bfloat16),
+        confidence_out: T.StridedTensor(
+            (rows, embed_width), (confidence_stride, 1), T.bfloat16
+        ),
+        markov_conf_weight: T.Tensor((embed_width,), T.float32),
+        runner_up_out: T.Tensor((runner_up_len,), output_dtype),
+        runner_up_stride: T.int64,
+        margin_out: T.Tensor((margin_len,), T.float32),
+        margin_stride: T.int64,
+        branch_margin: T.float32,
+        branch_weight: T.float32,
+    ):
+        with T.Kernel(rows, threads=32) as row:
+            T.import_source(_HEADER)
+            tx = T.get_thread_binding()
+            slot = T.alloc_var(T.int64, init=T.cast(idx_mapping[row], T.int64))
+            inv_t = T.alloc_var(T.float32, init=T.float32(0.0))
+            if (slot >= 0) & (slot < T.cast(couple_len, T.int64)):
+                inv_t = couple_inv_temp[slot]
+            best = T.alloc_local((1,), T.float32)
+            best_index = T.alloc_local((1,), T.int32)
+            second = T.alloc_local((1,), T.float32)
+            second_index = T.alloc_local((1,), T.int32)
+            other = T.alloc_local((1,), T.float32)
+            other_index = T.alloc_local((1,), T.int32)
+            other2 = T.alloc_local((1,), T.float32)
+            other2_index = T.alloc_local((1,), T.int32)
+            raw1 = T.alloc_local((1,), T.float32)
+            raw2 = T.alloc_local((1,), T.float32)
+            s_idx = T.alloc_shared((2,), T.int32)
+            s_val = T.alloc_shared((2,), T.float32)
+            eb = T.alloc_local((per_lane,), T.bfloat16)
+            es = T.alloc_local((per_lane,), T.bfloat16)
+            mw = T.alloc_local((per_lane,), T.float32)
+            diff_acc = T.alloc_local((1,), T.float32)
+
+            if inv_t > T.float32(0.0):
+                _select_pairs(
+                    pairs, best, best_index, other, other_index, row, tx, ranks,
+                    span, pair_width,
+                )  # fmt: skip
+                _select_top2_vals(
+                    pairs, raw1, raw2, row, tx, ranks, span, pair_width
+                )
+                if tx == 0:
+                    s_idx[0] = best_index[0]
+                    s_idx[1] = best_index[0]
+                    s_val[0] = raw1[0]
+                    s_val[1] = raw2[0]
+                T.sync_threads()
+                b_idx = s_idx[0]
+                margin = s_val[0] - s_val[1]
+                src_b = T.max(T.min(b_idx, table_rows - 1), 0)
+                for v in T.vectorized(per_lane):
+                    eb[v] = table[src_b, tx * per_lane + v]
+                if tx == 0:
+                    out[T.cast(row, T.int64) * out_stride] = T.cast(b_idx, output_dtype)
+                    runner_up_out[T.cast(row, T.int64) * runner_up_stride] = T.cast(
+                        b_idx, output_dtype
+                    )
+                    margin_out[T.cast(row, T.int64) * margin_stride] = margin
+                for v in T.vectorized(per_lane):
+                    step_out[row, tx * per_lane + v] = eb[v]
+                for v in T.vectorized(per_lane):
+                    confidence_out[row, tx * per_lane + v] = eb[v]
+            else:
+                _select_pairs_top2(
+                    pairs, best, best_index, second, second_index, other,
+                    other_index, other2, other2_index, row, tx, ranks, span,
+                    pair_width,
+                )  # fmt: skip
+                if tx == 0:
+                    s_idx[0] = best_index[0]
+                    s_idx[1] = T.if_then_else(
+                        second_index[0] < _MASKED_INDEX, second_index[0], best_index[0]
+                    )
+                    s_val[0] = best[0]
+                    s_val[1] = second[0]
+                T.sync_threads()
+                b_idx = s_idx[0]
+                r_idx = s_idx[1]
+                b_val = s_val[0]
+                r_val = s_val[1]
+                margin = b_val - r_val
+                src_b = T.max(T.min(b_idx, table_rows - 1), 0)
+                for v in T.vectorized(per_lane):
+                    eb[v] = table[src_b, tx * per_lane + v]
+                if (
+                    top2_branch
+                    and (branch_margin > T.float32(0.0))
+                    & (r_idx != b_idx)
+                    & (margin >= T.float32(0.0))
+                    & (margin <= branch_margin)
+                ):
+                    src_r = T.max(T.min(r_idx, table_rows - 1), 0)
+                    for v in T.vectorized(per_lane):
+                        es[v] = table[src_r, tx * per_lane + v]
+                    for v in T.unroll(per_lane):
+                        mw[v] = markov_conf_weight[tx * per_lane + v]
+                    diff_acc[0] = T.float32(0.0)
+                    for v in T.unroll(per_lane):
+                        diff_acc[0] = diff_acc[0] + (
+                            T.cast(es[v], T.float32) - T.cast(eb[v], T.float32)
+                        ) * mw[v]
+                    diff_acc[0] = T.warp_reduce_sum(diff_acc[0])
+                    take_second = (r_val + branch_weight * diff_acc[0]) > b_val
+                    for v in T.unroll(per_lane):
+                        eb[v] = T.if_then_else(take_second, es[v], eb[v])
+                    if tx == 0:
+                        chosen = T.if_then_else(take_second, r_idx, b_idx)
+                        runner_up = T.if_then_else(take_second, b_idx, r_idx)
+                        out[T.cast(row, T.int64) * out_stride] = T.cast(
+                            chosen, output_dtype
+                        )
+                        runner_up_out[T.cast(row, T.int64) * runner_up_stride] = T.cast(
+                            runner_up, output_dtype
+                        )
+                        margin_out[T.cast(row, T.int64) * margin_stride] = margin
+                else:
+                    if tx == 0:
+                        out[T.cast(row, T.int64) * out_stride] = T.cast(
+                            b_idx, output_dtype
+                        )
+                        runner_up_out[T.cast(row, T.int64) * runner_up_stride] = T.cast(
+                            r_idx, output_dtype
+                        )
+                        margin_out[T.cast(row, T.int64) * margin_stride] = margin
+                for v in T.vectorized(per_lane):
+                    step_out[row, tx * per_lane + v] = eb[v]
+                for v in T.vectorized(per_lane):
+                    confidence_out[row, tx * per_lane + v] = eb[v]
+
+    return select_coupled_argmax_embed
+
+
+def select_coupled_argmax(
+    pairs: torch.Tensor,
+    idx_mapping: torch.Tensor,
+    couple_inv_temp: torch.Tensor,
+    output: torch.Tensor,
+    pair_width: int = 4,
+    embed: tuple[torch.Tensor, torch.Tensor, torch.Tensor] | None = None,
+    top2_branch: (
+        tuple[torch.Tensor | None, torch.Tensor, torch.Tensor, float, float] | None
+    ) = None,
+) -> None:
+    """Cross-TP selection for mixed greedy + coupled drafter 4-float pairs."""
+    rows = pairs.shape[0]
+    if rows == 0:
+        return
+    if top2_branch is None:
+        select_first_argmax(pairs, output, pair_width=pair_width, embed=embed)
+        return
+    ranks = pairs.shape[1] // pair_width
+    markov_conf_weight, runner_up_out, margin_out, branch_margin, branch_weight = (
+        top2_branch
+    )
+    if embed is None:
+        kernel = _kernel(
+            select_coupled_argmax_kernel,
+            _DTYPES[output.dtype],
+            _DTYPES[idx_mapping.dtype],
+            ranks,
+            0,
+            pair_width,
+            True,
+        )
+        kernel(
+            pairs,
+            idx_mapping.contiguous(),
+            couple_inv_temp.contiguous(),
+            _flat(output),
+            output.stride(0),
+            _flat(runner_up_out),
+            runner_up_out.stride(0),
+            _flat(margin_out),
+            margin_out.stride(0),
+        )
+        return
+    table, step_out, confidence_out = embed
+    assert markov_conf_weight is not None
+    kernel = _kernel(
+        select_coupled_argmax_kernel,
+        _DTYPES[output.dtype],
+        _DTYPES[idx_mapping.dtype],
+        ranks,
+        table.shape[1],
+        pair_width,
+        True,
+    )
+    kernel(
+        pairs,
+        idx_mapping.contiguous(),
+        couple_inv_temp.contiguous(),
+        _flat(output),
+        output.stride(0),
+        table,
+        step_out,
+        confidence_out,
+        markov_conf_weight,
+        _flat(runner_up_out),
+        runner_up_out.stride(0),
+        _flat(margin_out),
+        margin_out.stride(0),
+        float(branch_margin),
+        float(branch_weight),
+    )
+
+
+def coupled_target_calls(
+    *,
+    logits_dtypes: Sequence[torch.dtype] = (torch.bfloat16, torch.float32),
+    idx_dtypes: Sequence[torch.dtype] = (torch.int32, torch.int64),
+    pos_dtypes: Sequence[torch.dtype] = (torch.int64,),
+    top_ks: Sequence[int] = (1,),
+    cut_cols: Sequence[bool] = (False, True),
+) -> list:
+    return _unique(
+        [
+            _call(
+                coupled_shard_pair_and_topk_kernel,
+                _DTYPES[ld],
+                _DTYPES[id_],
+                _DTYPES[pd],
+                int(k),
+                bool(hc),
+            )
+            for ld in dict.fromkeys(logits_dtypes)
+            for id_ in dict.fromkeys(idx_dtypes)
+            for pd in dict.fromkeys(pos_dtypes)
+            for k in dict.fromkeys(top_ks)
+            for hc in dict.fromkeys(cut_cols)
+        ]
+    )
+
+
+def coupled_draft_calls(
+    *,
+    base_dtype: torch.dtype,
+    bias_dtype: torch.dtype | None,
+    idx_dtype: torch.dtype,
+    pos_dtype: torch.dtype,
+    output_dtype: torch.dtype,
+    ranks: int,
+    embed_width: int = 0,
+    vector: bool | None = None,
+) -> list:
+    vectors = (
+        _greedy_vectors((base_dtype,) if bias_dtype is None else (base_dtype, bias_dtype), vector)
+    )
+    calls = [
+        _call(
+            coupled_markov_partial_argmax_kernel,
+            _DTYPES[base_dtype],
+            None if bias_dtype is None else _DTYPES[bias_dtype],
+            _DTYPES[idx_dtype],
+            _DTYPES[pos_dtype],
+            vec,
+        )
+        for vec in vectors
+    ]
+    calls += [
+        _call(coupled_markov_finish_kernel, _DTYPES[idx_dtype], lanes)
+        for lanes in _FINISH_LANES
+    ]
+    calls.append(
+        _call(
+            select_coupled_argmax_kernel,
+            _DTYPES[output_dtype],
+            _DTYPES[idx_dtype],
+            ranks,
+            0,
+            4,
+            True,
+        )
+    )
+    if embed_width > 0:
+        calls.append(
+            _call(
+                select_coupled_argmax_kernel,
+                _DTYPES[output_dtype],
+                _DTYPES[idx_dtype],
+                ranks,
+                embed_width,
+                4,
+                True,
+            )
+        )
+    return _unique(calls)

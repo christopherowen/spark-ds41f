@@ -383,3 +383,121 @@ def register_sampled_verification_warmups(
         dead_rows=dead_rows,
         num_alternates=num_alternates,
     )
+
+
+def vocab_parallel_coupled_pairs(
+    local_logits: torch.Tensor,
+    vocab: int,
+    vocab_start: int,
+    tp_size: int,
+    expanded_idx_mapping: torch.Tensor,
+    temperature: torch.Tensor,
+    seeds: torch.Tensor,
+    pos: torch.Tensor,
+    *,
+    cut_cols: torch.Tensor | None = None,
+    top_k: int = 1,
+) -> torch.Tensor | tuple[torch.Tensor, torch.Tensor]:
+    """Every rank's Coupled Gumbel-Max / greedy ``(score, global_index)`` pair
+    of each row, all-gathered (``[rows, PAIR_WIDTH * tp_size]`` FP32, in rank
+    order) from this rank's materialized shard logits. When ``top_k > 1``,
+    returns ``(pairs, row_topk)`` where ``row_topk`` holds this rank's
+    top-``top_k`` Gumbel-Top-k / greedy candidates per row for
+    ``SinkSampler.alternates_of_greedy_top_candidates``."""
+    from spark_ds41.sampling import tilelang_sampling
+
+    out = tilelang_sampling.coupled_shard_pair_and_topk(
+        local_logits,
+        vocab,
+        vocab_start,
+        expanded_idx_mapping,
+        temperature,
+        seeds,
+        pos,
+        top_k=top_k,
+        cut_cols=cut_cols,
+    )
+    if top_k > 1:
+        pairs, row_topk = out
+    else:
+        pairs = out
+        row_topk = None
+    if tp_size > 1:
+        pairs = tensor_model_parallel_all_gather(pairs, dim=-1)
+    if row_topk is not None:
+        return pairs, row_topk
+    return pairs
+
+
+def vocab_parallel_coupled_pairs_from_head(
+    head: torch.nn.Module,
+    hidden_states: torch.Tensor,
+    vocab: int,
+    vocab_start: int,
+    tp_size: int,
+    expanded_idx_mapping: torch.Tensor,
+    temperature: torch.Tensor,
+    seeds: torch.Tensor,
+    pos: torch.Tensor,
+    *,
+    cut_cols: torch.Tensor | None = None,
+    top_k: int = 1,
+) -> torch.Tensor | tuple[torch.Tensor, torch.Tensor]:
+    """``CERT=2`` certified Cauchy-Schwarz W_q screening for Coupled Gumbel-Max
+    directly from the 12-bit packed LM head without materializing full logits.
+    Returns all-gathered ``pairs`` (and ``row_topk`` when ``top_k > 1``)."""
+    from spark_ds41.tilelang.vocab import project_head_coupled_pairs
+
+    out = project_head_coupled_pairs(
+        head,
+        hidden_states,
+        vocab=vocab,
+        vocab_start=vocab_start,
+        expanded_idx_mapping=expanded_idx_mapping,
+        temperature=temperature,
+        seeds=seeds,
+        pos=pos,
+        tp_size=tp_size,
+        pair_width=PAIR_WIDTH,
+        scratch_pairs=tp_size > 1,
+        cut_cols=cut_cols,
+        top_k=top_k,
+    )
+    if top_k > 1:
+        pairs, row_topk = out
+    else:
+        pairs = out
+        row_topk = None
+    if tp_size > 1:
+        pairs = tensor_model_parallel_all_gather(pairs, dim=-1)
+    if row_topk is not None:
+        return pairs, row_topk
+    return pairs
+
+
+def register_coupled_verification_warmups(
+    *,
+    logits_dtype: torch.dtype,
+    tp_size: int,
+    num_speculative_steps: int,
+    step_widths: tuple[int, ...] = (),
+    top_ks: tuple[int, ...] = (1,),
+) -> None:
+    """Declare target-side Coupled Gumbel-Max shard pair and rejection kernels."""
+    from spark_ds41.sampling import tilelang_sampling
+
+    widths = dict.fromkeys(step_widths or (num_speculative_steps,))
+    tilelang_sampling.declare(
+        lambda: (
+            tilelang_sampling.coupled_target_calls(
+                logits_dtypes=(logits_dtype,),
+                idx_dtypes=(torch.int32, torch.int64),
+                pos_dtypes=(torch.int64,),
+                top_ks=top_ks,
+                cut_cols=(False, True),
+            )
+            + tilelang_sampling.greedy_calls(
+                rejection=[(steps + 1, tp_size, PAIR_WIDTH) for steps in widths]
+            )
+        )
+    )
