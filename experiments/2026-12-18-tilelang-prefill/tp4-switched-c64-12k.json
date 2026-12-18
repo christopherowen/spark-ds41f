@@ -1,10 +1,12 @@
 {
-  "notes": "C64 (max_num_seqs=64, 384-row CUDA graph ladder) + 48-SM wave-aligned 12,288 prefill chunking on pure-TileLang r2 (tp4-switched), keeping 2 MiB RoCE all-reduce capacity and raising only all-gather/collective ceiling to 24 MiB.",
+  "notes": "C64 (max_num_seqs=64, 384-row CUDA graph ladder) + 48-SM wave-aligned 12,288 prefill chunking on pure-TileLang r3 (tp4-switched), setting 4 MiB RoCE all-reduce capacity to cover 384-row (3.75 MiB) C64 capture while keeping SP active from 408 rows.",
   "extends": {
     "config": "experiments/2026-12-18-tilelang-prefill/tp4-switched.json"
   },
   "set": {
     "environment": {
+      "SPARKNET_ROCE_ALLREDUCE_CAPACITY_BYTES": "4194304",
+      "SPARKNET_ROCE_ALLREDUCE_DISPATCH_MAX_BYTES": "4194304",
       "SPARKNET_ROCE_ALLGATHER_MAX_BYTES": "25165824",
       "SPARKNET_ROCE_MAX_COLLECTIVE_BYTES": "25165824"
     }

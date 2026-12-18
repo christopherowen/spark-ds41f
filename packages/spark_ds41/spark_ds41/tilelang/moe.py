@@ -267,6 +267,7 @@ def moe_dispatch_v41(
     slot_map: bool = False,
     route_output: bool = False,
     sort_descending: bool = True,
+    rank_by_expert: bool = False,
 ):
     """Build one dispatch kernel.
 
@@ -549,16 +550,30 @@ def moe_dispatch_v41(
             expert = T.alloc_var(T.int32)
             r = c * threads + tx
             if r < rows * topk:
-                expert = T.cast(TopkIdx[r // topk, r % topk], T.int32)
+                tok = r // topk
+                slot = r % topk
+                expert = T.cast(TopkIdx[tok, slot], T.int32)
                 if expert >= 0:
                     pos = ExpertOffset[expert] + ChunkCount[c, expert] + Rank[r]
-                    Order[pos] = r
-                    LayoutWeights[pos] = TopkWeights[r // topk, r % topk]
-                    # Order still feeds both padded matrix multiplies; only the
-                    # down projection's output destination moves to route order.
-                    RoutePos[r // topk, r % topk] = r if route_output else pos
+                    if rank_by_expert:
+                        asc_rank = T.alloc_var(T.int32)
+                        asc_rank = 0
+                        for k_i in T.unroll(topk):
+                            other = T.cast(TopkIdx[tok, k_i], T.int32)
+                            asc_rank += T.if_then_else(
+                                (other >= 0) & (other < expert), 1, 0
+                            )
+                        route_id = tok * topk + asc_rank
+                        Order[pos] = route_id
+                        RoutePos[tok, slot] = route_id if route_output else pos
+                    else:
+                        Order[pos] = r
+                        # Order still feeds both padded matrix multiplies; only the
+                        # down projection's output destination moves to route order.
+                        RoutePos[tok, slot] = r if route_output else pos
+                    LayoutWeights[pos] = TopkWeights[tok, slot]
                 else:
-                    RoutePos[r // topk, r % topk] = -1
+                    RoutePos[tok, slot] = -1
 
     return moe_dispatch
 
@@ -813,6 +828,7 @@ class MoeDispatchV41Plan:
                 "scatter",
                 tl_idx,
                 route_output=True,
+                rank_by_expert=not self.sort_descending,
             )
         weights = (False, True) if self.weighted else (False,)
         kernels["combine_kernels"] = {
@@ -1125,9 +1141,9 @@ def _grouped_fp8_fp4_gemm(
     assert block_N % slab_N == 0, "block_N must be a multiple of the 128-row weight slab"
     slabs = block_N // slab_N
     # Keep FP4 weights packed in SMEM (via TileLang SM120 packed-FP4 TMA) for
-    # multi-slab tiles and 16x128 decode gate/up + down tiles (halves weight
-    # SMEM, cuts registers 100->86, and fits 4 pipeline stages at 2 CTAs/SM).
-    packed_b = (slabs > 1) or (block_M == 16 and block_N == 128)
+    # multi-slab prefill tiles (halves weight SMEM so 128x384 W1/W3 and 128x256
+    # W2 fit inside SM120's 99 KiB SMEM limit).
+    packed_b = slabs > 1
     inter = N // 2
     hsf_width = 4 * scale_words(inter)
     k_blocks = k_full + (tail > 0)
@@ -3348,7 +3364,6 @@ class MoeExpertsV41Plan:
             and (intermediate // FP4_TMA_K) >= 2
             and (intermediate // FP4_TMA_K) % 2 == 0
             and (intermediate % FP4_TMA_K) in (0, 64)
-            and out_dtype == torch.bfloat16
         )
         self._has_l2_ticket_w2 = has_l2_ticket
         self.tall_dispatch = (
@@ -3464,13 +3479,9 @@ class MoeExpertsV41Plan:
         kernels = {}
         for prefix, block_M, late, swizzle in tiers:
             down_stages = (
-                4
-                if (block_M == 16 and self.block_N == 128 and inter >= 512)
-                else (
-                    self.down_num_stages
-                    if block_M in (self.decode_block_M, self.block_M)
-                    else self.num_stages
-                )
+                self.down_num_stages
+                if block_M in (self.decode_block_M, self.block_M)
+                else self.num_stages
             )
             gemm_config = (
                 {**config, "swizzle_panel": swizzle} if swizzle else config
@@ -3481,11 +3492,6 @@ class MoeExpertsV41Plan:
                 if fused
                 else gemm_config
             )
-            gate_up_stages = (
-                4
-                if (block_M == 16 and self.block_N == 128 and self.num_stages == 3)
-                else self.num_stages
-            )
             kernels[f"{prefix}gate_up"] = prepare.call(
                 _grouped_fp8_fp4_gemm,
                 2 * inter,
@@ -3493,7 +3499,7 @@ class MoeExpertsV41Plan:
                 topk,
                 True,
                 block_M,
-                num_stages=gate_up_stages,
+                num_stages=self.num_stages,
                 **gate_up_config,
                 trigger_after_loop=late,
             )

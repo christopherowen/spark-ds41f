@@ -169,7 +169,7 @@ def project_streams(
         C_local = T.alloc_fragment((block_M, N), T.float32)
         xv = T.alloc_local((COLS,), T.bfloat16)
         shv = T.alloc_local((COLS,), T.bfloat16)
-        xp = T.alloc_local((COLS,), T.bfloat16)
+        xp = T.alloc_local((world * COLS,), T.bfloat16)
         rv = T.alloc_local((MULT * COLS,), T.bfloat16)
         nv = T.alloc_local((COLS,), T.bfloat16)
         av = T.alloc_local((COLS,), T.float32)
@@ -205,28 +205,23 @@ def project_streams(
             for v in T.vectorized(COLS):
                 xv[v] = X[0, src, h0 + c0 + v]
         if world > 1:
-            # The first part as is (signed zeros survive), then the others,
-            # streaming one rank at a time to reduce register pressure.
+            # The first part as is (signed zeros survive), then the others.
             if bands > 1:
                 band = sp // band_splits
                 bh0 = (sp % band_splits) * block_H
                 for r in T.unroll(world):
                     for v in T.vectorized(COLS):
-                        xp[v] = X[band, r, src, bh0 + c0 + v]
-                    for v in T.unroll(COLS):
-                        if r == 0:
-                            av[v] = T.Cast(T.float32, xp[v])
-                        else:
-                            av[v] = av[v] + T.Cast(T.float32, xp[v])
+                        xp[r * COLS + v] = X[band, r, src, bh0 + c0 + v]
             else:
                 for r in T.unroll(world):
                     for v in T.vectorized(COLS):
-                        xp[v] = X[r, src, h0 + c0 + v]
-                    for v in T.unroll(COLS):
-                        if r == 0:
-                            av[v] = T.Cast(T.float32, xp[v])
-                        else:
-                            av[v] = av[v] + T.Cast(T.float32, xp[v])
+                        xp[r * COLS + v] = X[r, src, h0 + c0 + v]
+            for r in T.unroll(world):
+                for v in T.unroll(COLS):
+                    if r == 0:
+                        av[v] = T.Cast(T.float32, xp[v])
+                    else:
+                        av[v] = av[v] + T.Cast(T.float32, xp[r * COLS + v])
             for v in T.unroll(COLS):
                 xv[v] = T.Cast(T.bfloat16, av[v])
         if with_addend:
