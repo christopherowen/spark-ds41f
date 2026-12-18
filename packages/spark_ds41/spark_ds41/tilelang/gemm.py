@@ -3134,7 +3134,15 @@ def fp8_prefill_config(N: int, K: int, groups: int = 1) -> dict:
         l2_bytes = torch.cuda.get_device_properties(device).L2_cache_size
     else:
         l2_bytes = 24 * 1024 * 1024
-    swizzle_panel = 8 if l2_bytes < groups * N * K else 0
+    # TP3 Q-B (12288x1280) and WO-B (5120x3072) weights are 15 MiB each (< 24 MiB L2)
+    # yet still thrash L2 alongside activations/outputs during prefill; panel-4 swizzling
+    # improves GB10 median latency by 1.207x (Q-B) and 1.113x (WO-B) with 0 bit diffs.
+    if l2_bytes < groups * N * K:
+        swizzle_panel = 8
+    elif groups == 1 and (N, K) in ((12288, 1280), (5120, 3072)):
+        swizzle_panel = 4
+    else:
+        swizzle_panel = 0
     return dict(default_config(DECODE_ROWS + 1, K), swizzle_panel=swizzle_panel)
 
 

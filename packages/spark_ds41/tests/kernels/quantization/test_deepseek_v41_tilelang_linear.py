@@ -1092,3 +1092,26 @@ def test_wo_b_wide_decode_128_rows_matches_prefill(default_vllm_config, k):
         out = torch.empty((rows, n), dtype=torch.bfloat16, device=DEVICE)
         kernel(xq_pad, weight, words_pad, weight_sf, out)
         assert torch.equal(out, full_ref[:rows]), f"k={k} rows={rows}"
+
+
+@pytest.mark.parametrize(("n", "k"), [(12288, 1280), (5120, 3072)])
+def test_mxfp8_prefill_tp3_swizzle_matches_unswizzled_bit_for_bit(n, k):
+    """TP3 Q-B (12288x1280) and WO-B (5120x3072) prefill tiles use swizzle_panel=4
+    and match unswizzled stock prefill bit for bit."""
+    cfg = fp8_prefill_config(n, k)
+    assert cfg["swizzle_panel"] == 4
+    unswizzled = dict(cfg, swizzle_panel=0)
+
+    rows = 256
+    weight, exps, _ = _block32_weight(n, k, 71 + n + k)
+    weight_sf = pack_scale_words(exps)
+    b = pack_weight_tiles(weight)
+    x = torch.randn((rows, k), generator=_gen(83 + n + k), device=DEVICE).bfloat16()
+    xq, sf, _ = _mxfp8(x)
+    words = sf.contiguous().view(torch.uint32)
+
+    ref = torch.empty((rows, n), dtype=torch.bfloat16, device=DEVICE)
+    out = torch.empty((rows, n), dtype=torch.bfloat16, device=DEVICE)
+    mxfp8_gemm(n, k, **unswizzled, tile_contiguous=True)(xq, b, words, weight_sf, ref)
+    mxfp8_gemm(n, k, **cfg, tile_contiguous=True)(xq, b, words, weight_sf, out)
+    assert torch.equal(out, ref), f"({n}, {k}) swizzle_panel=4 mismatch"
