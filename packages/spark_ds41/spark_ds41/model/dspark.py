@@ -1459,7 +1459,9 @@ class DSparkDeepseekV4ForCausalLM(nn.Module):
             and self.lm_head is not None
             and hasattr(w2, "tilelang_drafter_mxfp4_lm")
             and hasattr(w2, "tilelang_drafter_mxfp8_mw")
-            and hasattr(w2, "tilelang_drafter_rescore")
+            and hasattr(w2, "tilelang_drafter_select_top16")
+            and hasattr(w2, "tilelang_drafter_rescore_cand")
+            and hasattr(w2, "tilelang_drafter_pick_top2")
         )
 
     def accelerated_draft_base_local(
