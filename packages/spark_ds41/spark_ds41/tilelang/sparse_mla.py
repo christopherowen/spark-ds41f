@@ -125,6 +125,37 @@ def wo_input(O_shared, heads, position, CosSin, X, amax, inv, scale):
     _reference_roundtrip(O_shared, O_shared, X, amax, inv, scale, heads, HEAD_DIM)
 
 
+@T.macro
+def wo_input_mxfp8(O_shared, cs_shared, X, amax, inv, Output_q, Output_sf, row, head):
+    """Inverse-RoPE and quantize one head row in ``O_shared[0, :]`` directly into
+    MXFP8 ``Output_q[row, head, :]`` (E4M3) and ``Output_sf[row, head, :]`` (UE8M0)."""
+    half = ROPE_DIM // 2
+    for i in T.Parallel(half):
+        first = T.Cast(T.float32, O_shared[0, NOPE_DIM + 2 * i])
+        second = T.Cast(T.float32, O_shared[0, NOPE_DIM + 2 * i + 1])
+        cosine = cs_shared[i]
+        sine = cs_shared[half + i]
+        O_shared[0, NOPE_DIM + 2 * i] = T.Cast(
+            T.bfloat16, T.ieee_fmaf(first, cosine, second * sine)
+        )
+        O_shared[0, NOPE_DIM + 2 * i + 1] = T.Cast(
+            T.bfloat16, T.ieee_fmaf(first, -sine, second * cosine)
+        )
+    T.sync_threads()
+    for r, e in T.Parallel(HEAD_DIM // 32, 32):
+        X[r, e] = T.Cast(T.float32, O_shared[0, r * 32 + e])
+    T.reduce_absmax(X, amax, dim=1)
+    for r in T.Parallel(HEAD_DIM // 32):
+        floored = T.max(amax[r], T.float32(_AMAX_FLOOR))
+        bits = T.reinterpret(floored * T.float32(_FP8_MAX_INV), T.uint32)
+        biased = ((bits - T.uint32(1)) >> 23) + T.uint32(1)
+        exponent = T.Cast(T.int32, biased) - 127
+        inv[r] = T.reinterpret(T.Cast(T.uint32, 127 - exponent) << 23, T.float32)
+        Output_sf[row, head, r] = T.Cast(T.uint8, biased)
+    for r, e in T.Parallel(HEAD_DIM // 32, 32):
+        Output_q[row, head, r * 32 + e] = T.Cast(T.float8_e4m3fn, X[r, e] * inv[r])
+
+
 @tilelang.jit(pass_configs={tilelang.PassConfigKey.TL_ENABLE_FAST_MATH: True})
 def sparse_mla_fwd_v41(
     heads: int,
@@ -139,6 +170,8 @@ def sparse_mla_fwd_v41(
     threads: int = 256,
     segment_chunks: int = SEGMENT_CHUNKS,
     skip_inactive: bool = True,
+    emit_mxfp8: bool = False,
+    apply_q_rope: bool = False,
 ):
     """Build one schedule of the sparse MLA kernel.
 
@@ -476,7 +509,7 @@ def sparse_mla_fwd_v41(
             dequant_idx(staged_idx_fp8, staged_idx_fp4, KV_shared)
 
     @T.macro
-    def load_q(Q, row, h0, Q_shared):
+    def load_q(Q, row, h0, Q_shared, cs_shared=None):
         if pad_heads:
             for h, d in T.Parallel(block_H, D):
                 Q_shared[h, d] = T.if_then_else(
@@ -484,6 +517,20 @@ def sparse_mla_fwd_v41(
                 )
         else:
             T.copy(Q[row, h0 : h0 + block_H, :], Q_shared)
+        if apply_q_rope:
+            T.sync_threads()
+            for h, i in T.Parallel(block_H, half_rope):
+                if not pad_heads or h0 + h < heads:
+                    first = T.Cast(T.float32, Q_shared[h, NOPE_DIM + 2 * i])
+                    second = T.Cast(T.float32, Q_shared[h, NOPE_DIM + 2 * i + 1])
+                    cosine = cs_shared[i]
+                    sine = cs_shared[half_rope + i]
+                    Q_shared[h, NOPE_DIM + 2 * i] = T.Cast(
+                        T.bfloat16, T.ieee_fmaf(first, cosine, -(second * sine))
+                    )
+                    Q_shared[h, NOPE_DIM + 2 * i + 1] = T.Cast(
+                        T.bfloat16, T.ieee_fmaf(first, sine, second * cosine)
+                    )
 
     @T.macro
     def chunk_update(
@@ -579,6 +626,7 @@ def sparse_mla_fwd_v41(
         Positions,
         CosSin,
         Output,
+        OutputSf=None,
     ):
         with T.Kernel(head_blocks, rows, threads=threads) as (hb, row):
             Q_shared = T.alloc_shared([block_H, D], dtype)
@@ -649,7 +697,7 @@ def sparse_mla_fwd_v41(
                     staged_idx,
                     copy_slot,
                 )
-                load_q(Q, row, h0, Q_shared)
+                load_q(Q, row, h0, Q_shared, cs_shared)
                 T.fill(acc_o, 0)
                 T.fill(L, 1)
 
@@ -756,35 +804,49 @@ def sparse_mla_fwd_v41(
                             bits = T.reinterpret(
                                 floored * T.float32(_FP8_MAX_INV), T.uint32
                             )
-                            exponent = (
-                                T.Cast(
-                                    T.int32, ((bits - T.uint32(1)) >> 23) + T.uint32(1)
-                                )
-                                - 127
-                            )
+                            biased = ((bits - T.uint32(1)) >> 23) + T.uint32(1)
+                            exponent = T.Cast(T.int32, biased) - 127
                             inv[r] = T.reinterpret(
                                 T.Cast(T.uint32, 127 - exponent) << 23, T.float32
                             )
-                            scale[r] = T.reinterpret(
-                                T.Cast(T.uint32, 127 + exponent) << 23, T.float32
-                            )
+                            if emit_mxfp8:
+                                hh = h0 + h_base + r // blocks_per_head
+                                if hh < heads:
+                                    OutputSf[row, hh, r % blocks_per_head] = T.Cast(
+                                        T.uint8, biased
+                                    )
+                            else:
+                                scale[r] = T.reinterpret(
+                                    T.Cast(T.uint32, 127 + exponent) << 23, T.float32
+                                )
                         for r, e in T.Parallel(h_chunk * blocks_per_head, 32):
                             hh = h0 + h_base + r // blocks_per_head
                             if hh < heads:
-                                Output[row, hh, (r % blocks_per_head) * 32 + e] = (
-                                    T.Cast(
-                                        T.bfloat16,
-                                        T.Cast(
-                                            T.float32,
-                                            T.Cast(T.float8_e4m3fn, X[r, e] * inv[r]),
-                                        )
-                                        * scale[r],
+                                if emit_mxfp8:
+                                    Output[row, hh, (r % blocks_per_head) * 32 + e] = (
+                                        T.Cast(T.float8_e4m3fn, X[r, e] * inv[r])
                                     )
-                                )
+                                else:
+                                    Output[row, hh, (r % blocks_per_head) * 32 + e] = (
+                                        T.Cast(
+                                            T.bfloat16,
+                                            T.Cast(
+                                                T.float32,
+                                                T.Cast(
+                                                    T.float8_e4m3fn, X[r, e] * inv[r]
+                                                ),
+                                            )
+                                            * scale[r],
+                                        )
+                                    )
             else:
                 for h, d in T.Parallel(block_H, D):
                     if h0 + h < heads:
                         Output[row, h0 + h, d] = 0
+                if emit_mxfp8:
+                    for h, b in T.Parallel(block_H, blocks_per_head):
+                        if h0 + h < heads:
+                            OutputSf[row, h0 + h, b] = 0
 
     @T.macro
     def decode_body(
@@ -802,6 +864,7 @@ def sparse_mla_fwd_v41(
         Partial,
         PartialStats,
         Output,
+        OutputSf=None,
     ):
         with T.Kernel(segments, head_blocks, rows, threads=threads) as (seg, hb, row):
             pdl.chain()
@@ -981,15 +1044,96 @@ def sparse_mla_fwd_v41(
                 L = 1.0 / L
                 for d in T.Parallel(D):
                     O_shared[0, d] = T.fmul(o[d], L)
-                wo_input(O_shared, 1, None, cs_shared, X, amax, inv, scale)
-                for d in T.Parallel(D):
-                    Output[rc, hc, d] = O_shared[0, d]
+                if emit_mxfp8:
+                    wo_input_mxfp8(
+                        O_shared, cs_shared, X, amax, inv, Output, OutputSf, rc, hc
+                    )
+                else:
+                    wo_input(O_shared, 1, None, cs_shared, X, amax, inv, scale)
+                    for d in T.Parallel(D):
+                        Output[rc, hc, d] = O_shared[0, d]
             else:
                 for d in T.Parallel(D):
                     Output[rc, hc, d] = 0
+                if emit_mxfp8:
+                    for b in T.Parallel(blocks_per_head):
+                        OutputSf[rc, hc, b] = 0
 
+    out_dtype = T.float8_e4m3fn if emit_mxfp8 else dtype
     # SWA-only layers (idx_width == 0) compile without the indexed tensors.
     if schedule == "extend":
+        if emit_mxfp8:
+            if idx_blocks:
+
+                @T.prim_func
+                def sparse_mla(
+                    Q: T.Tensor([rows, heads, D], dtype),
+                    SwaRecords: T.StridedTensor(
+                        [swa_pool, swa_bytes], [swa_stride, 1], T.uint8
+                    ),
+                    SwaIndices: T.Tensor([rows, swa_width], T.int32),
+                    SwaLengths: T.Tensor([rows], T.int32),
+                    IdxRecords: T.StridedTensor(
+                        [idx_pool, idx_bytes], [idx_stride, 1], T.uint8
+                    ),
+                    IdxIndices: T.Tensor([rows, idx_width], T.int32),
+                    IdxLengths: T.Tensor([rows], T.int32),
+                    IdxPageTable: T.Tensor([rows, idx_pages], T.int32),
+                    Sinks: T.Tensor([heads], accum_dtype),
+                    Positions: T.Tensor([rows], T.int64),
+                    CosSin: T.Tensor([positions_max, ROPE_DIM], accum_dtype),
+                    Output: T.Tensor([rows, heads, D], out_dtype),
+                    OutputSf: T.Tensor([rows, heads, blocks_per_head], T.uint8),
+                ):
+                    extend_body(
+                        Q,
+                        SwaRecords,
+                        SwaIndices,
+                        SwaLengths,
+                        IdxRecords,
+                        IdxIndices,
+                        IdxLengths,
+                        IdxPageTable,
+                        Sinks,
+                        Positions,
+                        CosSin,
+                        Output,
+                        OutputSf,
+                    )
+
+                return sparse_mla
+
+            @T.prim_func
+            def sparse_mla(
+                Q: T.Tensor([rows, heads, D], dtype),
+                SwaRecords: T.StridedTensor(
+                    [swa_pool, swa_bytes], [swa_stride, 1], T.uint8
+                ),
+                SwaIndices: T.Tensor([rows, swa_width], T.int32),
+                SwaLengths: T.Tensor([rows], T.int32),
+                Sinks: T.Tensor([heads], accum_dtype),
+                Positions: T.Tensor([rows], T.int64),
+                CosSin: T.Tensor([positions_max, ROPE_DIM], accum_dtype),
+                Output: T.Tensor([rows, heads, D], out_dtype),
+                OutputSf: T.Tensor([rows, heads, blocks_per_head], T.uint8),
+            ):
+                extend_body(
+                    Q,
+                    SwaRecords,
+                    SwaIndices,
+                    SwaLengths,
+                    None,
+                    None,
+                    None,
+                    None,
+                    Sinks,
+                    Positions,
+                    CosSin,
+                    Output,
+                    OutputSf,
+                )
+
+            return sparse_mla
         if idx_blocks:
 
             @T.prim_func
@@ -1054,6 +1198,87 @@ def sparse_mla_fwd_v41(
                 Positions,
                 CosSin,
                 Output,
+            )
+
+        return sparse_mla
+
+    if emit_mxfp8:
+        if idx_blocks:
+
+            @T.prim_func
+            def sparse_mla(
+                Q: T.Tensor([rows, heads, D], dtype),
+                SwaRecords: T.StridedTensor(
+                    [swa_pool, swa_bytes], [swa_stride, 1], T.uint8
+                ),
+                SwaIndices: T.Tensor([rows, swa_width], T.int32),
+                SwaLengths: T.Tensor([rows], T.int32),
+                IdxRecords: T.StridedTensor(
+                    [idx_pool, idx_bytes], [idx_stride, 1], T.uint8
+                ),
+                IdxIndices: T.Tensor([rows, idx_width], T.int32),
+                IdxLengths: T.Tensor([rows], T.int32),
+                IdxPageTable: T.Tensor([rows, idx_pages], T.int32),
+                Sinks: T.Tensor([heads], accum_dtype),
+                Positions: T.Tensor([rows], T.int64),
+                CosSin: T.Tensor([positions_max, ROPE_DIM], accum_dtype),
+                Partial: T.Tensor([rows, segments, heads, D], accum_dtype),
+                PartialStats: T.Tensor([rows, segments, heads, 2], accum_dtype),
+                Output: T.Tensor([rows, heads, D], out_dtype),
+                OutputSf: T.Tensor([rows, heads, blocks_per_head], T.uint8),
+            ):
+                decode_body(
+                    Q,
+                    SwaRecords,
+                    SwaIndices,
+                    SwaLengths,
+                    IdxRecords,
+                    IdxIndices,
+                    IdxLengths,
+                    IdxPageTable,
+                    Sinks,
+                    Positions,
+                    CosSin,
+                    Partial,
+                    PartialStats,
+                    Output,
+                    OutputSf,
+                )
+
+            return sparse_mla
+
+        @T.prim_func
+        def sparse_mla(
+            Q: T.Tensor([rows, heads, D], dtype),
+            SwaRecords: T.StridedTensor(
+                [swa_pool, swa_bytes], [swa_stride, 1], T.uint8
+            ),
+            SwaIndices: T.Tensor([rows, swa_width], T.int32),
+            SwaLengths: T.Tensor([rows], T.int32),
+            Sinks: T.Tensor([heads], accum_dtype),
+            Positions: T.Tensor([rows], T.int64),
+            CosSin: T.Tensor([positions_max, ROPE_DIM], accum_dtype),
+            Partial: T.Tensor([rows, segments, heads, D], accum_dtype),
+            PartialStats: T.Tensor([rows, segments, heads, 2], accum_dtype),
+            Output: T.Tensor([rows, heads, D], out_dtype),
+            OutputSf: T.Tensor([rows, heads, blocks_per_head], T.uint8),
+        ):
+            decode_body(
+                Q,
+                SwaRecords,
+                SwaIndices,
+                SwaLengths,
+                None,
+                None,
+                None,
+                None,
+                Sinks,
+                Positions,
+                CosSin,
+                Partial,
+                PartialStats,
+                Output,
+                OutputSf,
             )
 
         return sparse_mla
@@ -1167,6 +1392,8 @@ class SparseMlaV41Plan:
             for name, (function, call_args, call_kwargs) in routes.kernels.items()
         }
         self.segments, self.heads = routes.segments, routes.heads
+        self.emit_mxfp8 = routes.emit_mxfp8
+        self.apply_q_rope = routes.apply_q_rope
 
     @staticmethod
     def routes(
@@ -1186,6 +1413,8 @@ class SparseMlaV41Plan:
         block_I=32,
         threads=256,
         device="cuda",
+        emit_mxfp8=False,
+        apply_q_rope=False,
     ) -> SimpleNamespace:
         """The plan's segments, route bounds and kernels (``prepare.call``s by
         route name) for one layer shape."""
@@ -1195,6 +1424,8 @@ class SparseMlaV41Plan:
             block_I=block_I,
             segment_chunks=segment_chunks,
             swa_page_size=swa_page_size,
+            emit_mxfp8=emit_mxfp8,
+            apply_q_rope=apply_q_rope,
         )
         block_H = min(block_H, tilelang.cdiv(heads, 16) * 16)
         threads = min(threads, 32 * min(8, (block_H // 16) * (block_I // 8)))
@@ -1259,6 +1490,8 @@ class SparseMlaV41Plan:
             segments=segments,
             decode_max_rows=decode_max_rows,
             split_max_rows=split_max_rows,
+            emit_mxfp8=emit_mxfp8,
+            apply_q_rope=apply_q_rope,
             kernels=kernels,
         )
 
@@ -1329,8 +1562,9 @@ class SparseMlaV41Plan:
             positions,
             cos_sin,
         )
+        out_args = out if isinstance(out, tuple) else (out,)
         if kernel == "extend":
-            self.kernels["extend"](*args, out)
+            self.kernels["extend"](*args, *out_args)
         else:
             assert rows <= self.decode_max_rows, (
                 f"{rows} rows exceed the decode route ({self.decode_max_rows})"
@@ -1340,5 +1574,5 @@ class SparseMlaV41Plan:
                     torch.empty(shape, dtype=dtype, device=q.device)
                     for shape, dtype in self.scratch_specs(rows, kernel)
                 ]
-            self.kernels[kernel](*args, *scratch, out)
+            self.kernels[kernel](*args, *scratch, *out_args)
         return out

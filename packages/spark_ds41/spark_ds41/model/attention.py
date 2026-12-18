@@ -1863,7 +1863,7 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
             index_query = (*query, sp_rows, None)
         q = self._project_sp_full_q(local_q_cast, real, dtype, device)
         del local_qr, local_q_cast
-        if real > 0:
+        if real > 0 and not getattr(self, "_sp_mla_fuses_q_rope", False):
             q = self._rope(q, positions[start : start + real], "q")
         self._issue_wo_prefetch(real, after="q-b")
         if wait_front is not None:
@@ -1890,7 +1890,7 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
         ):
             self.compressor._prefetched_sp_gathered = None
         del hidden_states
-        output = torch.empty_like(q)
+        output = self._alloc_mqa_output(q)
         self.forward_mqa(
             q,
             None,
@@ -2125,7 +2125,7 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
                     q_cast,
                 )
                 del q_cast, qr, hidden_states, index_weights
-                output = torch.empty_like(q)
+                output = self._alloc_mqa_output(q)
                 self.forward_mqa(q, kv, positions, output, index_query=index_query)
                 del q, kv, index_query
             else:
@@ -2185,7 +2185,7 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
                 else:
                     deferred_q = None
                     del qr, hidden_states, index_weights
-                    output = torch.empty_like(q)
+                    output = self._alloc_mqa_output(q)
                 if deferred_q is not None:
                     output = self.forward_mqa(
                         q,
@@ -2397,6 +2397,21 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
         for buf in meta_bufs:
             buf.record_stream(main_stream)
 
+    def _alloc_mqa_output(self, q: torch.Tensor):
+        if getattr(self, "_mqa_emits_mxfp8", False):
+            rows, heads, dim = q.shape
+            return (
+                torch.empty((rows, heads, dim), dtype=torch.float8_e4m3fn, device=q.device),
+                torch.empty((rows, heads, dim // 32), dtype=torch.uint8, device=q.device),
+            )
+        return torch.empty_like(q)
+
+    @staticmethod
+    def _slice_mqa_output(output, lo: int, hi: int):
+        if isinstance(output, tuple):
+            return (output[0][lo:hi], output[1][lo:hi])
+        return output[lo:hi]
+
     @eager_break_during_capture
     def forward_mqa(
         self,
@@ -2423,16 +2438,17 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
         swa = self._query_metadata(metadata[self.swa_cache_layer.prefix])
         mode = "decode" if swa.is_decode else "extend"
         sp_full = sp_full_heads_rows is not None
+        out_first = output[0] if isinstance(output, tuple) else output
         if sp_full:
             rows = sp_full_heads_rows.num_tokens
             local_start = sp_full_heads_rows.start
             local_real = sp_full_heads_rows.real_rows
-            device = output.device
+            device = out_first.device
             self._check_attention_rows(mode, local_real, sp_full_heads=True)
         else:
-            if output is not None:
-                rows = output.shape[0]
-                device = output.device
+            if out_first is not None:
+                rows = out_first.shape[0]
+                device = out_first.device
             else:
                 assert deferred_q is not None
                 rows = deferred_q[0].shape[0]
@@ -2702,7 +2718,7 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
                 self._issue_wo_prefetch(rows, after="q-b")
                 q = self._rope(q, positions, "q")
             if output is None:
-                output = torch.empty_like(q)
+                output = self._alloc_mqa_output(q)
             pad_kw = {"is_padding": pad_mask} if pad_mask is not None else {}
             self._attend_split(
                 q, output, positions, swa, main, owner, rows, decode_rows,
@@ -2723,7 +2739,7 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
         if sp_full and local_real == 0:
             return output
         if output is None:
-            output = torch.empty_like(q)
+            output = self._alloc_mqa_output(q)
         # Reuse the shared arena only after indexing completes. Keep full-batch
         # metadata beside, not overlapping, the native attention scratch.
         metadata_specs = self._attention_workspace_specs[mode]
@@ -2947,7 +2963,7 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
             self._attend(
                 mode,
                 q[lo:hi],
-                output[lo:hi],
+                self._slice_mqa_output(output, lo, hi),
                 scratch=list(scratch),
                 positions=positions[lo:hi],
                 swa_indices=swa_indices[lo:hi],
@@ -3192,7 +3208,8 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
         ``o_lora`` output and projects each rank's WO-B shard on local rows into
         rank-order parts; layers without bound SP shards fall back to
         ``project_reduce_scatter``."""
-        rows, hidden = o.shape[0], self.hidden_size
+        o_first = o[0] if isinstance(o, tuple) else o
+        rows, hidden = o_first.shape[0], self.hidden_size
         if sp_rows is not None:
             if rows != sp_rows.num_tokens:
                 raise ValueError(f"V4.1 SP WO expects {sp_rows.num_tokens} rows")
@@ -3206,17 +3223,17 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
                 )
 
             def project(start, stop, out):
-                self._wo_projection_weights(o[start:stop], out)
+                self._wo_projection_weights(self._slice_mqa_output(o, start, stop), out)
 
             return sp_rows.project_reduce_scatter(
                 project,
                 (hidden,),
                 torch.bfloat16,
-                o.device,
+                o_first.device,
                 slices=sp_prefill.wo_slices(rows),
                 then=then,
             )
-        local = torch.empty((rows, hidden), dtype=torch.bfloat16, device=o.device)
+        local = torch.empty((rows, hidden), dtype=torch.bfloat16, device=o_first.device)
         self._wo_projection_weights(o, local)
         l2_prefetch.issue(self._l2pf_ffn, rows)
         if get_tensor_model_parallel_world_size() > 1:

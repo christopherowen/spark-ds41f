@@ -58,6 +58,7 @@ def _mla_options(
     device,
     decode_max_rows=None,
     split_max_rows=None,
+    apply_q_rope=False,
 ):
     """``SparseMlaV41Plan``'s arguments for one layer shape."""
     return (heads, swa_width, idx_width, idx_page), dict(
@@ -66,6 +67,8 @@ def _mla_options(
         device=device,
         decode_max_rows=decode_max_rows,
         split_max_rows=split_max_rows,
+        emit_mxfp8=True,
+        apply_q_rope=apply_q_rope,
     )
 
 
@@ -97,6 +100,8 @@ def _index_calls(width, page_size, candidates, candidate_blocks) -> list:
 
 class DeepseekV41TileLangAttention(DeepseekV4Attention):
     backend_cls = DeepseekV41TileLangBackend
+    _mqa_emits_mxfp8: bool = True
+    _sp_mla_fuses_q_rope: bool = True
 
     def declare_kernels(self) -> None:
         """Also declare the sparse MLA, indexer and MXFP4 quantizer kernels; binding
@@ -161,6 +166,7 @@ class DeepseekV41TileLangAttention(DeepseekV4Attention):
             self.rotary_emb.cos_sin_cache.device,
             0,
             0,
+            True,
         )
 
     def _plan_calls(self) -> list:

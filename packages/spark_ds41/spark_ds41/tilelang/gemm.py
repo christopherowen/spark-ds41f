@@ -483,6 +483,278 @@ mxfp8_gemm_partials = tilelang.jit(
 )(_mxfp8_gemm_partials)
 
 
+def _mxfp8_grouped_cast(
+    N: int,
+    K: int,
+    groups: int = 1,
+    block_M: int = 128,
+    block_N: int = 64,
+    block_K: int = 128,
+    num_stages: int = 2,
+    threads: int = 128,
+    shards: int = 1,
+    swizzle_panel: int = 0,
+    group_outer: bool = False,
+    tile_contiguous: bool = False,
+    pdl_chain: bool = False,
+):
+    """Grouped MXFP8 x MXFP8 GEMM with fused BF16-rounded MXFP8 activation cast.
+
+    Computes ``(A * SFA) @ (W * SFB)^T`` in ``shards`` equal K shards added in
+    shard order, rounds to BF16, and writes E4M3 ``Q`` and UE8M0 bytes ``S``
+    via ``_reference_cast`` without materializing BF16 in DRAM.
+    """
+    assert K % block_K == 0 and block_K % SF_WORD_K == 0 and N % block_N == 0
+    assert block_N % SF_BLOCK == 0
+    k_blocks = K // block_K
+    assert k_blocks % shards == 0
+    shard_blocks = k_blocks // shards
+    M = T.dynamic("M")
+    n_tiles = N // block_N
+    blocks = block_N // SF_BLOCK
+    sf_words = scale_words(K)
+    block_words = block_K // SF_WORD_K
+    total_N = groups * N
+    if tile_contiguous:
+        assert total_N % TILE_WEIGHT_N == 0 and K % TILE_WEIGHT_K == 0
+        assert TILE_WEIGHT_N % block_N == 0 and block_K % TILE_WEIGHT_K == 0
+    k_tiles = K // TILE_WEIGHT_K
+    sub_tiles_k = block_K // TILE_WEIGHT_K
+    w_shape = (
+        (total_N * k_tiles, TILE_WEIGHT_K) if tile_contiguous else (total_N, K)
+    )
+
+    @T.prim_func
+    def gemm_mxfp8_grouped_cast(
+        A: T.Tensor((M, groups * K), T.float8_e4m3fn),
+        SFA: T.Tensor((M, groups * sf_words), T.uint32),
+        W: T.Tensor(w_shape, T.float8_e4m3fn),
+        SFB: T.Tensor((total_N // SF_BLOCK, sf_words), T.uint32),
+        Q: T.Tensor((M, total_N), T.float8_e4m3fn),
+        S: T.Tensor((M, total_N // SF_BLOCK), T.uint8),
+    ):
+        with T.Kernel(
+            n_tiles if group_outer else groups * n_tiles,
+            T.ceildiv(M, block_M),
+            groups if group_outer else 1,
+            threads=threads,
+        ) as (bx, by, bz):
+            if swizzle_panel and not group_outer:
+                T.use_swizzle(panel_size=swizzle_panel)
+            if pdl_chain:
+                pdl.chain()
+            g = bz if group_outer else (bx // n_tiles)
+            nt = bx if group_outer else (bx % n_tiles)
+            n0 = g * N + nt * block_N
+            a_k = g * K
+            a_word = g * sf_words
+            A_shared = T.alloc_shared((block_M, block_K), T.float8_e4m3fn)
+            B_shared = T.alloc_shared((block_N, block_K), T.float8_e4m3fn)
+            SFA_shared = T.alloc_shared((block_M, block_words), T.uint32)
+            SFB_shared = T.alloc_shared((block_N, block_words), T.uint32)
+            C_shared = T.alloc_shared((block_M, block_N), T.bfloat16)
+            C_local = T.alloc_fragment((block_M, block_N), T.float32)
+            C_total = T.alloc_fragment(
+                (block_M, block_N) if shards > 1 else (1, 1), T.float32
+            )
+            X = T.alloc_fragment((block_M * blocks, SF_BLOCK), T.float32)
+            amax = T.alloc_fragment((block_M * blocks,), T.float32)
+            inv = T.alloc_fragment((block_M * blocks,), T.float32)
+            T.clear(C_local)
+            if shards > 1:
+                T.clear(C_total)
+            for ko in T.Pipelined(k_blocks, num_stages=num_stages):
+                T.copy(A[by * block_M, a_k + ko * block_K], A_shared)
+                if not tile_contiguous:
+                    T.copy(W[n0, ko * block_K], B_shared)
+                elif sub_tiles_k == 1:
+                    row0 = (
+                        ((n0 // TILE_WEIGHT_N) * k_tiles + ko) * TILE_WEIGHT_N
+                        + (n0 % TILE_WEIGHT_N)
+                    )
+                    T.copy(W[row0, 0], B_shared)
+                else:
+                    for sub_k in T.serial(sub_tiles_k):
+                        row0 = (
+                            (
+                                (n0 // TILE_WEIGHT_N) * k_tiles
+                                + ko * sub_tiles_k
+                                + sub_k
+                            )
+                            * TILE_WEIGHT_N
+                            + (n0 % TILE_WEIGHT_N)
+                        )
+                        T.copy(
+                            W[row0 : row0 + block_N, 0:TILE_WEIGHT_K],
+                            B_shared[
+                                0:block_N,
+                                sub_k * TILE_WEIGHT_K : (sub_k + 1) * TILE_WEIGHT_K,
+                            ],
+                        )
+                word0 = ko * block_words
+                for i, w in T.Parallel(block_M, block_words):
+                    SFA_shared[i, w] = SFA[
+                        T.min(by * block_M + i, M - 1), a_word + word0 + w
+                    ]
+                for j, w in T.Parallel(block_N, block_words):
+                    SFB_shared[j, w] = SFB[(n0 + j) // SF_BLOCK, word0 + w]
+                T.mma_gemm_blockscaled(
+                    A_shared,
+                    B_shared,
+                    C_local,
+                    SFA_shared,
+                    SFB_shared,
+                    transpose_B=True,
+                    k_start=0,
+                    sf_a_granularity_k=SF_BLOCK,
+                    sf_b_granularity_k=SF_BLOCK,
+                )
+                if shards > 1:  # noqa: SIM102
+                    if (ko + 1) % shard_blocks == 0:
+                        for i, j in T.Parallel(block_M, block_N):
+                            C_total[i, j] = T.if_then_else(
+                                ko + 1 == shard_blocks,
+                                C_local[i, j],
+                                C_total[i, j] + C_local[i, j],
+                            )
+                        T.clear(C_local)
+            if shards > 1:
+                T.copy(C_total, C_shared)
+            else:
+                T.copy(C_local, C_shared)
+            for r, e in T.Parallel(block_M * blocks, SF_BLOCK):
+                X[r, e] = T.Cast(
+                    T.float32, C_shared[r // blocks, (r % blocks) * SF_BLOCK + e]
+                )
+            _reference_cast(X, amax, inv, Q, S, by * block_M, n0, block_M, blocks, M)
+
+    return gemm_mxfp8_grouped_cast
+
+
+def _mxfp8_grouped_cast_decode(
+    N: int,
+    K: int,
+    groups: int = 1,
+    block_M: int = 64,
+    block_N: int = 64,
+    block_K: int = 128,
+    num_stages: int = 2,
+    threads: int = 128,
+    shards: int = 1,
+    swizzle_panel: int = 0,
+    group_outer: bool = False,
+    tile_contiguous: bool = False,
+):
+    return _mxfp8_grouped_cast(
+        N,
+        K,
+        groups,
+        block_M,
+        block_N,
+        block_K,
+        num_stages,
+        threads,
+        shards,
+        swizzle_panel,
+        group_outer,
+        tile_contiguous,
+        pdl_chain=True,
+    )
+
+
+@tilelang.jit(
+    pass_configs={
+        tilelang.PassConfigKey.TL_DISABLE_WARP_SPECIALIZED: True,
+        tilelang.PassConfigKey.TL_DISABLE_SAFE_MEMORY_ACCESS: True,
+    }
+)
+def mxfp8_grouped_partials(
+    N: int,
+    K: int,
+    groups: int,
+    shards: int,
+    block_M: int = 32,
+    block_N: int = 64,
+    block_K: int = 256,
+    num_stages: int = 2,
+    threads: int = 128,
+):
+    """Split-K grouped MXFP8 x MXFP8 GEMM writing FP32 partials ``[shards, M, groups * N]``."""
+    assert K % block_K == 0 and block_K % SF_WORD_K == 0 and N % block_N == 0
+    assert (K // block_K) % shards == 0
+    shard_blocks = (K // block_K) // shards
+    M = T.dynamic("M")
+    n_tiles = N // block_N
+    sf_words = scale_words(K)
+    block_words = block_K // SF_WORD_K
+    total_N = groups * N
+
+    @T.prim_func
+    def gemm_mxfp8_grouped_partials(
+        A: T.Tensor((M, groups * K), T.float8_e4m3fn),
+        SFA: T.Tensor((M, groups * sf_words), T.uint32),
+        W: T.Tensor((total_N, K), T.float8_e4m3fn),
+        SFB: T.Tensor((total_N // SF_BLOCK, sf_words), T.uint32),
+        P: T.Tensor((shards, M, total_N), T.float32),
+    ):
+        with T.Kernel(
+            groups * n_tiles, shards, T.ceildiv(M, block_M), threads=threads
+        ) as (bx, s, by):
+            pdl.chain()
+            g = bx // n_tiles
+            n0 = g * N + (bx % n_tiles) * block_N
+            a_k = g * K
+            a_word = g * sf_words
+            A_shared = T.alloc_shared((block_M, block_K), T.float8_e4m3fn)
+            B_shared = T.alloc_shared((block_N, block_K), T.float8_e4m3fn)
+            SFA_shared = T.alloc_shared((block_M, block_words), T.uint32)
+            SFB_shared = T.alloc_shared((block_N, block_words), T.uint32)
+            C_local = T.alloc_fragment((block_M, block_N), T.float32)
+            T.clear(C_local)
+            for kb in T.Pipelined(shard_blocks, num_stages=num_stages):
+                ko = s * shard_blocks + kb
+                for i, k in T.Parallel(block_M, block_K):
+                    A_shared[i, k] = A[
+                        T.min(by * block_M + i, M - 1), a_k + ko * block_K + k
+                    ]
+                T.copy(W[n0, ko * block_K], B_shared)
+                word0 = ko * block_words
+                for i, w in T.Parallel(block_M, block_words):
+                    SFA_shared[i, w] = SFA[
+                        T.min(by * block_M + i, M - 1), a_word + word0 + w
+                    ]
+                for j, w in T.Parallel(block_N, block_words):
+                    SFB_shared[j, w] = SFB[(n0 + j) // SF_BLOCK, word0 + w]
+                T.mma_gemm_blockscaled(
+                    A_shared,
+                    B_shared,
+                    C_local,
+                    SFA_shared,
+                    SFB_shared,
+                    transpose_B=True,
+                    k_start=0,
+                    sf_a_granularity_k=SF_BLOCK,
+                    sf_b_granularity_k=SF_BLOCK,
+                )
+            T.copy(C_local, P[s, by * block_M, n0])
+
+    return gemm_mxfp8_grouped_partials
+
+
+mxfp8_grouped_cast = tilelang.jit(
+    pass_configs={
+        tilelang.PassConfigKey.TL_ENABLE_ASYNC_COPY: False,
+        tilelang.PassConfigKey.TL_DISABLE_SAFE_MEMORY_ACCESS: True,
+    }
+)(_mxfp8_grouped_cast)
+mxfp8_grouped_cast_decode = tilelang.jit(
+    pass_configs={
+        tilelang.PassConfigKey.TL_DISABLE_WARP_SPECIALIZED: True,
+        tilelang.PassConfigKey.TL_DISABLE_SAFE_MEMORY_ACCESS: True,
+    }
+)(_mxfp8_grouped_cast_decode)
+
+
 _E2M1_HEADER = r"""
 __device__ __forceinline__ uint8_t dsv41_e2m1x2(float v0, float v1) {
   unsigned int packed;

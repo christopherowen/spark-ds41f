@@ -1104,9 +1104,13 @@ def _grouped_fp8_fp4_gemm(
         not fuse_swiglu and not gather and coded_scales and narrow_codes
     )
     if fuse_swiglu:
-        assert gather and trigger_after_loop and block_N == 128
+        assert gather and trigger_after_loop and block_N % 128 == 0
         assert coded_scales and narrow_codes
         assert threads % 64 == 0 and block_M % (threads // 64) == 0
+    slab_N = 128
+    assert block_N % slab_N == 0, "block_N must be a multiple of the 128-row weight slab"
+    slabs = block_N // slab_N
+    packed_b = slabs > 1
     inter = N // 2
     hsf_width = 4 * scale_words(inter)
     k_blocks = k_full + (tail > 0)
@@ -1119,20 +1123,28 @@ def _grouped_fp8_fp4_gemm(
     a_copies = tilelang.cdiv(a_segments, threads)
     sfa_copies = tilelang.cdiv(block_M, threads)
     tail_groups = tail // 16  # sixteen-element groups of one tail row
-    bt_copies = tilelang.cdiv(block_N * tail_groups, threads)
+    tail_segs_packed = (tail // 2) // 16  # 16-byte packed copies of one tail row
+    bt_copies = (
+        tilelang.cdiv(block_N * tail_segs_packed, threads)
+        if packed_b
+        else tilelang.cdiv(block_N * tail_groups, threads)
+    )
     stages = num_stages
     assert stages >= 2
+    n_slabs = N // slab_N
     n_blocks = N // block_N
     band_blocks = n_blocks // n_bands
     band_N = N // n_bands
     code_rows = (
-        T.dynamic("code_rows") if narrow_codes else num_experts * n_blocks * k_blocks
+        T.dynamic("code_rows") if narrow_codes else num_experts * n_slabs * k_blocks
     )
-    b_shape = (num_experts * n_blocks * k_full, block_N, block_K)
-    bt_shape = (num_experts * n_blocks, block_N, tail // 2)
-    code_chunks = block_N * 2 // 16  # 16-byte copies of one stage's 4-bit codes
+    b_shape = (num_experts * n_slabs * k_full, slab_N, block_K)
+    bt_shape = (num_experts * n_slabs, slab_N, tail // 2)
+    slab_code_chunks = slab_N * 2 // 16  # 16-byte copies of one slab's 4-bit codes
+    slab_code_chunks8 = slab_N // 16  # 16-byte copies of one slab's 2-bit codes
+    code_chunks = slabs * slab_code_chunks
     # A narrow expert's code is one uint8 a row (four 2-bit deltas), half the bytes.
-    code_chunks8 = block_N // 16
+    code_chunks8 = slabs * slab_code_chunks8
     assert not coded_scales or (block_N % 8 == 0 and code_chunks <= threads)
     assert not narrow_codes or (
         coded_scales and block_N % 16 == 0 and code_chunks8 <= threads
@@ -1144,18 +1156,28 @@ def _grouped_fp8_fp4_gemm(
     @T.macro
     def tma_weight_tile(B, B_shared, loaded, expert, bx, tx, ko, s):
         """Issue one full-K TMA weight tile load into stage s."""
-        tile = (expert * n_blocks + bx) * k_full + ko
-        T.tma_copy(
-            B[tile : tile + 1, 0:block_N, 0:block_K],
-            B_shared[s : s + 1, :, :],
-            barrier=loaded[s],
-            eviction_policy=eviction_policy,
-        )
+        if slabs == 1:
+            tile = (expert * n_slabs + bx) * k_full + ko
+            T.tma_copy(
+                B[tile : tile + 1, 0:slab_N, 0:block_K],
+                B_shared[s : s + 1, :, :],
+                barrier=loaded[s],
+                eviction_policy=eviction_policy,
+            )
+        else:
+            for q in range(slabs):
+                tile = (expert * n_slabs + bx * slabs + q) * k_full + ko
+                T.tma_copy(
+                    B[tile : tile + 1, 0:slab_N, 0:block_K],
+                    B_shared[s : s + 1, q * slab_N : (q + 1) * slab_N, 0:block_K],
+                    barrier=loaded[s],
+                    eviction_policy=eviction_policy,
+                )
         if tx < 32:
             T.barrier_arrive(loaded[s])
 
     @T.macro
-    def load_weight_cp_async(BT, SFB, B_shared, SFB_shared, expert, bx, tx, ko,
+    def load_weight_cp_async(BT, SFB, B_shared, B_shared_u8, SFB_shared, expert, bx, tx, ko,
                              s, SFB8, SFC8, Narrow_flag=None, code_base=None,
                              max_ko=-1):  # fmt: skip
         """Stage s <- K block ko tail weight bytes (if any) and scale words/codes."""
@@ -1164,18 +1186,36 @@ def _grouped_fp8_fp4_gemm(
             # The tail exists at trace time (BT); its block is chosen on device.
             if BT is not None:  # noqa: SIM102
                 if ko == k_full:
-                    for c in T.unroll(bt_copies):
-                        e = c * threads + tx
-                        if e < block_N * tail_groups:
-                            n = e // tail_groups
-                            g = e % tail_groups
-                            T.ptx_cp_async(
-                                T.access_ptr(B_shared[s, n, g * 16], "w", 8),
-                                T.access_ptr(
-                                    BT[expert * n_blocks + bx, n, g * 8], "r", 8
-                                ),
-                                8,
-                            )
+                    if packed_b:
+                        for c in T.unroll(bt_copies):
+                            e = c * threads + tx
+                            if e < block_N * tail_segs_packed:
+                                n = e // tail_segs_packed
+                                g = e % tail_segs_packed
+                                q = n // slab_N
+                                rn = n % slab_N
+                                T.ptx_cp_async(
+                                    T.access_ptr(B_shared_u8[s, n, g * 16], "w", 16),
+                                    T.access_ptr(
+                                        BT[expert * n_slabs + bx * slabs + q, rn, g * 16],
+                                        "r",
+                                        16,
+                                    ),
+                                    16,
+                                )
+                    else:
+                        for c in T.unroll(bt_copies):
+                            e = c * threads + tx
+                            if e < block_N * tail_groups:
+                                n = e // tail_groups
+                                g = e % tail_groups
+                                T.ptx_cp_async(
+                                    T.access_ptr(B_shared[s, n, g * 16], "w", 8),
+                                    T.access_ptr(
+                                        BT[expert * n_slabs + bx, n, g * 8], "r", 8
+                                    ),
+                                    8,
+                                )
         if coded_scales:
             # SFB_shared is this stage's 4-bit codes; the words are expanded later.
             # A narrow expert loads half as many bytes: one uint8 a row. The
@@ -1183,19 +1223,28 @@ def _grouped_fp8_fp4_gemm(
             if narrow_codes:
                 if Narrow_flag != 0:
                     if tx < code_chunks8:
+                        q = tx // slab_code_chunks8
+                        c8 = tx % slab_code_chunks8
                         T.ptx_cp_async(
-                            T.access_ptr(SFC8[s, tx * 16], "w", 16),
-                            T.access_ptr(SFB8[code_base + ko, tx * 16], "r", 16),
+                            T.access_ptr(SFC8[s, q * slab_N + c8 * 16], "w", 16),
+                            T.access_ptr(
+                                SFB8[code_base + q * k_blocks + ko, c8 * 16], "r", 16
+                            ),
                             16,  # elements: sixteen 1-byte codes
                         )
                 else:
                     if tx < code_chunks:
+                        q = tx // slab_code_chunks
+                        c16 = tx % slab_code_chunks
                         T.ptx_cp_async(
-                            T.access_ptr(SFB_shared[s, tx * 8], "w", 8),
+                            T.access_ptr(SFB_shared[s, q * slab_N + c16 * 8], "w", 8),
                             T.access_ptr(
                                 SFB[
-                                    code_base + 2 * ko + tx // code_chunks8,
-                                    (tx % code_chunks8) * 8,
+                                    code_base
+                                    + q * 2 * k_blocks
+                                    + 2 * ko
+                                    + c16 // slab_code_chunks8,
+                                    (c16 % slab_code_chunks8) * 8,
                                 ],
                                 "r",
                                 8,
@@ -1203,11 +1252,13 @@ def _grouped_fp8_fp4_gemm(
                             8,  # elements: eight 2-byte codes, one 16-byte copy
                         )
             else:
-                row = (expert * n_blocks + bx) * k_blocks + ko
                 if tx < code_chunks:
+                    q = tx // slab_code_chunks
+                    c16 = tx % slab_code_chunks
+                    row = (expert * n_slabs + bx * slabs + q) * k_blocks + ko
                     T.ptx_cp_async(
-                        T.access_ptr(SFB_shared[s, tx * 8], "w", 8),
-                        T.access_ptr(SFB[row, tx * 8], "r", 8),
+                        T.access_ptr(SFB_shared[s, q * slab_N + c16 * 8], "w", 8),
+                        T.access_ptr(SFB[row, c16 * 8], "r", 8),
                         8,  # elements: eight 2-byte codes, one 16-byte copy
                     )
         else:
@@ -1221,7 +1272,7 @@ def _grouped_fp8_fp4_gemm(
                     )
 
     @T.macro
-    def load_weight_tile(B, BT, SFB, B_shared, SFB_shared, loaded, expert, bx,
+    def load_weight_tile(B, BT, SFB, B_shared, B_shared_u8, SFB_shared, loaded, expert, bx,
                          tx, ko, s, SFB8, SFC8, Narrow_flag=None, code_base=None,
                          max_ko=-1):  # fmt: skip
         """Stage s <- K block ko weight tile and expert scale words/codes."""
@@ -1232,7 +1283,7 @@ def _grouped_fp8_fp4_gemm(
             if ko < k_full:
                 tma_weight_tile(B, B_shared, loaded, expert, bx, tx, ko, s)
         load_weight_cp_async(
-            BT, SFB, B_shared, SFB_shared, expert, bx, tx, ko, s, SFB8, SFC8,
+            BT, SFB, B_shared, B_shared_u8, SFB_shared, expert, bx, tx, ko, s, SFB8, SFC8,
             Narrow_flag, code_base, max_ko,
         )
 
@@ -1281,18 +1332,18 @@ def _grouped_fp8_fp4_gemm(
         T.ptx_commit_group()
 
     @T.macro
-    def load_k_tile(A, SFA, B, BT, SFB, SFB8, SFC8, A_shared, B_shared,
+    def load_k_tile(A, SFA, B, BT, SFB, SFB8, SFC8, A_shared, B_shared, B_shared_u8,
                     SFA_shared, SFB_shared, sf_dest, a_row, sfa_row, loaded,
                     expert, bx, tx, ko, s, Narrow_flag, code_base, max_ko):  # fmt: skip
         """Dispatch weight/activation/scale staging for full or narrow-code tiles."""
         if narrow_codes:
             load_weight_tile(
-                B, BT, SFB, B_shared, sf_dest, loaded, expert, bx, tx, ko, s,
+                B, BT, SFB, B_shared, B_shared_u8, sf_dest, loaded, expert, bx, tx, ko, s,
                 SFB8, SFC8, Narrow_flag, code_base, max_ko,
             )
         else:
             load_weight_tile(
-                B, BT, SFB, B_shared, sf_dest, loaded, expert, bx, tx, ko, s,
+                B, BT, SFB, B_shared, B_shared_u8, sf_dest, loaded, expert, bx, tx, ko, s,
                 SFB, SFB_shared, max_ko=max_ko,
             )
         load_act_tile(
@@ -1326,7 +1377,7 @@ def _grouped_fp8_fp4_gemm(
         )
 
     @T.macro
-    def k_step(A, SFA, B, BT, SFB, SFB8, SFC8, SFC_shared, A_shared, B_shared,
+    def k_step(A, SFA, B, BT, SFB, SFB8, SFC8, SFC_shared, A_shared, B_shared, B_shared_u8,
                SFA_shared, SFB_shared, sf_dest, base_words, a_row, sfa_row,
                loaded, expert, bx, tx, C_local, Narrow_flag, code_base,
                ko, s, phase, nxt_s, do_load, max_ko):  # fmt: skip
@@ -1338,14 +1389,14 @@ def _grouped_fp8_fp4_gemm(
         if do_load:
             if max_nxt < k_blocks:
                 load_k_tile(
-                    A, SFA, B, BT, SFB, SFB8, SFC8, A_shared, B_shared,
+                    A, SFA, B, BT, SFB, SFB8, SFC8, A_shared, B_shared, B_shared_u8,
                     SFA_shared, SFB_shared, sf_dest, a_row, sfa_row, loaded,
                     expert, bx, tx, nxt, nxt_s, Narrow_flag, code_base, max_nxt,
                 )
             else:
                 if nxt < k_blocks:
                     load_k_tile(
-                        A, SFA, B, BT, SFB, SFB8, SFC8, A_shared, B_shared,
+                        A, SFA, B, BT, SFB, SFB8, SFC8, A_shared, B_shared, B_shared_u8,
                         SFA_shared, SFB_shared, sf_dest, a_row, sfa_row,
                         loaded, expert, bx, tx, nxt, nxt_s, Narrow_flag,
                         code_base, max_nxt,
@@ -1477,10 +1528,16 @@ def _grouped_fp8_fp4_gemm(
                     pdl.chain()
             A_shared = T.alloc_shared((stages, block_M, block_K), T.float8_e4m3fn)
             B_shared = T.alloc_shared(
-                (stages, block_N, block_K), T.float4_e2m1_unpacked
+                (stages, block_N, block_K),
+                T.float4_e2m1fn if packed_b else T.float4_e2m1_unpacked,
+            )
+            B_shared_u8 = (
+                T.view(B_shared, (stages, block_N, block_K // 2), T.uint8)
+                if packed_b and tail > 0
+                else None
             )
             C_shared = (
-                T.alloc_shared((block_M, block_N), T.bfloat16) if fuse_swiglu else None
+                T.alloc_shared((block_M, slab_N), T.bfloat16) if fuse_swiglu else None
             )
             SFA_shared = T.alloc_shared((stages, block_M, 1), T.uint32)
             SFB_shared = T.alloc_shared((stages, block_N, 1), T.uint32)
@@ -1541,8 +1598,8 @@ def _grouped_fp8_fp4_gemm(
                     code_base = T.cast(Narrow[expert], T.int32)
                     Narrow_flag = code_base & 1
                     code_base = (
-                        (code_base >> 1) * n_blocks
-                        + bx * (2 - Narrow_flag)
+                        (code_base >> 1) * n_slabs
+                        + (bx * slabs) * (2 - Narrow_flag)
                     ) * k_blocks
             # Allocating the stage barriers after the TileExpert early return
             # keeps empty CTAs free of barrier initialization and synchronization,
@@ -1562,13 +1619,13 @@ def _grouped_fp8_fp4_gemm(
                             if p == 0:
                                 if narrow_codes:
                                     load_weight_tile(
-                                        B, BT, SFB, B_shared, sf_dest, loaded,
+                                        B, BT, SFB, B_shared, B_shared_u8, sf_dest, loaded,
                                         expert, bx, tx, p, p, SFB8, SFC8,
                                         Narrow_flag, code_base, p,
                                     )
                                 else:
                                     load_weight_tile(
-                                        B, BT, SFB, B_shared, sf_dest, loaded,
+                                        B, BT, SFB, B_shared, B_shared_u8, sf_dest, loaded,
                                         expert, bx, tx, p, p, SFB, SFB_shared,
                                         max_ko=p,
                                     )
@@ -1591,13 +1648,13 @@ def _grouped_fp8_fp4_gemm(
                             if p > 0:
                                 if narrow_codes:
                                     load_weight_cp_async(
-                                        BT, SFB, B_shared, sf_dest, expert, bx,
+                                        BT, SFB, B_shared, B_shared_u8, sf_dest, expert, bx,
                                         tx, p, p, SFB8, SFC8, Narrow_flag,
                                         code_base, p,
                                     )
                                 else:
                                     load_weight_cp_async(
-                                        BT, SFB, B_shared, sf_dest, expert, bx,
+                                        BT, SFB, B_shared, B_shared_u8, sf_dest, expert, bx,
                                         tx, p, p, SFB, SFB_shared, max_ko=p,
                                     )
                             load_act_tile(
@@ -1614,7 +1671,7 @@ def _grouped_fp8_fp4_gemm(
                     for p in T.unroll(stages - 1):
                         if p < k_blocks:
                             load_k_tile(
-                                A, SFA, B, BT, SFB, SFB8, SFC8, A_shared, B_shared,
+                                A, SFA, B, BT, SFB, SFB8, SFC8, A_shared, B_shared, B_shared_u8,
                                 SFA_shared, SFB_shared, sf_dest, a_row, sfa_row,
                                 loaded, expert, bx, tx, p, p, Narrow_flag,
                                 code_base, p,
@@ -1632,7 +1689,7 @@ def _grouped_fp8_fp4_gemm(
                             max_ko = (full_groups - 1) * period + ko_inner
                             k_step(
                                 A, SFA, B, BT, SFB, SFB8, SFC8, SFC_shared,
-                                A_shared, B_shared, SFA_shared, SFB_shared,
+                                A_shared, B_shared, B_shared_u8, SFA_shared, SFB_shared,
                                 sf_dest, base_words, a_row, sfa_row, loaded,
                                 expert, bx, tx, C_local, Narrow_flag, code_base,
                                 ko, ko_inner % stages, ko_inner // stages,
@@ -1642,7 +1699,7 @@ def _grouped_fp8_fp4_gemm(
                     ko = full_groups * period + ko_inner
                     k_step(
                         A, SFA, B, BT, SFB, SFB8, SFC8, SFC_shared, A_shared,
-                        B_shared, SFA_shared, SFB_shared, sf_dest, base_words,
+                        B_shared, B_shared_u8, SFA_shared, SFB_shared, sf_dest, base_words,
                         a_row, sfa_row, loaded, expert, bx, tx, C_local,
                         Narrow_flag, code_base, ko, ko % stages,
                         (ko // stages) % 2, (ko + stages - 1) % stages,
@@ -1651,30 +1708,37 @@ def _grouped_fp8_fp4_gemm(
                 if trigger_after_loop:
                     pdl.trigger()
                 if fuse_swiglu:
-                    T.sync_threads()
-                    for i, j in T.Parallel(block_M, block_N):
-                        if rows_shared[i] >= 0:
-                            C_shared[i, j] = T.cast(C_local[i, j], T.bfloat16)
-                    T.sync_threads()
                     row_step = threads // 64
                     has_limit = "true" if swiglu_limit is not None else "false"
                     limit_arg = T.float32(
                         swiglu_limit if swiglu_limit is not None else 0.0
                     )
-                    T.call_extern(
-                        "handle",
-                        f"__tl_fused_swiglu_epilogue<{block_M}, {row_step}, {has_limit}>",
-                        T.address_of(C_shared[0, 0]),
-                        T.address_of(rows_shared[0]),
-                        T.address_of(Weights[0]),
-                        T.address_of(C[0, 0]),
-                        T.address_of(C_sf[0, 0]),
-                        t,
-                        bx,
-                        inter,
-                        hsf_width,
-                        limit_arg,
-                    )
+                    for q in T.unroll(slabs):
+                        T.sync_threads()
+                        for i, j in T.Parallel(block_M, block_N):
+                            if (
+                                (rows_shared[i] >= 0)
+                                & (j >= q * slab_N)
+                                & (j < (q + 1) * slab_N)
+                            ):
+                                C_shared[i, j - q * slab_N] = T.cast(
+                                    C_local[i, j], T.bfloat16
+                                )
+                        T.sync_threads()
+                        T.call_extern(
+                            "handle",
+                            f"__tl_fused_swiglu_epilogue<{block_M}, {row_step}, {has_limit}>",
+                            T.address_of(C_shared[0, 0]),
+                            T.address_of(rows_shared[0]),
+                            T.address_of(Weights[0]),
+                            T.address_of(C[0, 0]),
+                            T.address_of(C_sf[0, 0]),
+                            t,
+                            bx * slabs + q,
+                            inter,
+                            hsf_width,
+                            limit_arg,
+                        )
                 else:
                     # Only real rows are stored; padding rows of the layout stay untouched.
                     for i, j in T.Parallel(block_M, block_N):
@@ -1689,16 +1753,16 @@ def _grouped_fp8_fp4_gemm(
 
     output_rows = T.dynamic("output_rows") if route_output else tiles * block_M
     sfb_spec = (
-        T.Tensor((code_rows, block_N // 2), T.uint16)
+        T.Tensor((code_rows, slab_N // 2), T.uint16)
         if narrow_codes
-        else T.Tensor((num_experts * n_blocks * k_blocks, block_N), T.uint16)
+        else T.Tensor((num_experts * n_slabs * k_blocks, slab_N), T.uint16)
         if coded_scales
         else T.Tensor((num_experts, N, sf_words), T.uint32)
     )
     base_spec = T.Tensor((num_experts, N), T.uint8)
     # SFB's bytes (``overlay_byte_codes``): a narrow expert takes one [k_blocks,
-    # block_N]-byte unit a tile; a wide expert takes two.
-    sfb8_spec = T.Tensor((code_rows, block_N), T.uint8)
+    # slab_N]-byte unit a tile; a wide expert takes two.
+    sfb8_spec = T.Tensor((code_rows, slab_N), T.uint8)
     narrow_spec = T.Tensor((num_experts,), T.uint16)
 
     if fuse_swiglu and tail:
@@ -2693,6 +2757,10 @@ class MoeExpertsV41Plan:
                 tall_opts = {**opts, "num_stages": 2, "threads": 256}
                 if name == "down":
                     tall_opts["route_output"] = True
+                    band_w = hidden // 4 if self._has_banded_down(4) else hidden
+                    if band_w % 256 == 0:
+                        tall_opts["block_N"] = 256
+                        tall_opts["eviction_policy"] = "evict_first"
                 kernels[f"tall_{name}"] = prepare.call(
                     fn, *args[:-1], TALL_BLOCK_M, **tall_opts
                 )

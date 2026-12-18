@@ -1,0 +1,634 @@
+From 4463e6b8ae7d035106b6015f7bc7ab1e6d901098 Mon Sep 17 00:00:00 2001
+From: Christopher Owen <3221756+christopherowen@users.noreply.github.com>
+Date: Fri, 18 Dec 2026 01:01:01 +0000
+Subject: [PATCH] SM120: support packed float4_e2m1fn shared memory operands
+ for kind::mxf8f6f4
+
+Upstream-base: tile-ai/tilelang@640fdcae3cd93620e5fcf98d36ee0ef7e17ae1f1 (v0.1.16)
+Rationale: halve FP4 weight shared-memory footprint for SM120/SM121 kind::mxf8f6f4 block-scaled MMA so wider tiles (e.g. 128x256, 128x384, 96x384) fit inside 99 KiB SMEM without 16U4_ALIGN16B padding, and stream packed B per warp-column when accumulator + B fragment registers exceed 192 per thread.
+Quality: 0-ULP bit-identical to FP32 reference across FP8xFP4 and FP4xFP8 tiles.
+Tests: 34/34 SM120 block-scale pytest cases (including new test_tilelang_language_mxf8f6f4_packed_smem.py) passed on GB10.
+Upstream-status: ready for upstream PR to tile-ai/tilelang.
+---
+ src/tl_templates/cuda/ldsm.h                  |  49 ++++
+ ...elang_language_mxf8f6f4_mma_block_scale.py |  16 +-
+ ..._tilelang_language_mxf8f6f4_packed_smem.py | 149 +++++++++++
+ .../macro/mma_sm120_macro_generator.py        | 235 +++++++++++++++++-
+ tilelang/cuda/op/gemm/gemm_mma_sm120.py       |  39 ++-
+ 5 files changed, 469 insertions(+), 19 deletions(-)
+ create mode 100644 testing/python/language/test_tilelang_language_mxf8f6f4_packed_smem.py
+
+diff --git a/src/tl_templates/cuda/ldsm.h b/src/tl_templates/cuda/ldsm.h
+index 5ff13d71..757de737 100644
+--- a/src/tl_templates/cuda/ldsm.h
++++ b/src/tl_templates/cuda/ldsm.h
+@@ -254,4 +254,53 @@ TL_DEVICE void ptx_stmatrix_x4_trans(void const *const smem_ptr,
+   ptx_stmatrix_m8n8_x4_trans(smem_ptr, value0, value1, value2, value3);
+ }
+ 
++
++// Load one 8x32 packed float4_e2m1fn tile (16 bytes/row) from shared memory
++// into the two 32-bit registers (8 padded 8-bit E2M1 containers in bits [5:2])
++// expected by SM120 mma.sync.kind::mxf8f6f4.m16n8k32 B operand.
++TL_DEVICE void ptx_load_packed_e2m1_b8_m8k32(void const *const smem_lo_ptr,
++                                             void const *const smem_hi_ptr,
++                                             void *const local_ptr) {
++  const uint16_t lo = *reinterpret_cast<const uint16_t *>(smem_lo_ptr);
++  const uint16_t hi = *reinterpret_cast<const uint16_t *>(smem_hi_ptr);
++  const uint32_t pk =
++      static_cast<uint32_t>(lo) | (static_cast<uint32_t>(hi) << 16);
++  const uint32_t e0 = (pk & 0x0F0F0F0Fu) << 2;
++  const uint32_t e1 = (pk & 0xF0F0F0F0u) >> 2;
++  uint32_t *out = reinterpret_cast<uint32_t *>(local_ptr);
++  out[0] = __byte_perm(e0, e1, 0x5140u);
++  out[1] = __byte_perm(e0, e1, 0x7362u);
++}
++
++// Load one 16x32 packed float4_e2m1fn tile from shared memory into the four
++// 32-bit registers (16 padded 8-bit E2M1 containers in bits [5:2]) expected by
++// SM120 mma.sync.kind::mxf8f6f4.m16n8k32 A operand:
++//   out[0]: row g,   k = 4*t .. 4*t + 3
++//   out[1]: row g+8, k = 4*t .. 4*t + 3
++//   out[2]: row g,   k = 16 + 4*t .. 16 + 4*t + 3
++//   out[3]: row g+8, k = 16 + 4*t .. 16 + 4*t + 3
++TL_DEVICE void ptx_load_packed_e2m1_b8_m16k32(void const *const smem_r0_lo_ptr,
++                                              void const *const smem_r0_hi_ptr,
++                                              void const *const smem_r8_lo_ptr,
++                                              void const *const smem_r8_hi_ptr,
++                                              void *const local_ptr) {
++  const uint16_t r0_lo = *reinterpret_cast<const uint16_t *>(smem_r0_lo_ptr);
++  const uint16_t r0_hi = *reinterpret_cast<const uint16_t *>(smem_r0_hi_ptr);
++  const uint16_t r8_lo = *reinterpret_cast<const uint16_t *>(smem_r8_lo_ptr);
++  const uint16_t r8_hi = *reinterpret_cast<const uint16_t *>(smem_r8_hi_ptr);
++  const uint32_t pk0 =
++      static_cast<uint32_t>(r0_lo) | (static_cast<uint32_t>(r0_hi) << 16);
++  const uint32_t pk8 =
++      static_cast<uint32_t>(r8_lo) | (static_cast<uint32_t>(r8_hi) << 16);
++  const uint32_t e0_0 = (pk0 & 0x0F0F0F0Fu) << 2;
++  const uint32_t e1_0 = (pk0 & 0xF0F0F0F0u) >> 2;
++  const uint32_t e0_8 = (pk8 & 0x0F0F0F0Fu) << 2;
++  const uint32_t e1_8 = (pk8 & 0xF0F0F0F0u) >> 2;
++  uint32_t *out = reinterpret_cast<uint32_t *>(local_ptr);
++  out[0] = __byte_perm(e0_0, e1_0, 0x5140u);
++  out[1] = __byte_perm(e0_8, e1_8, 0x5140u);
++  out[2] = __byte_perm(e0_0, e1_0, 0x7362u);
++  out[3] = __byte_perm(e0_8, e1_8, 0x7362u);
++}
++
+ } // namespace tl
+diff --git a/testing/python/language/test_tilelang_language_mxf8f6f4_mma_block_scale.py b/testing/python/language/test_tilelang_language_mxf8f6f4_mma_block_scale.py
+index 7c9d48a3..036b85e4 100644
+--- a/testing/python/language/test_tilelang_language_mxf8f6f4_mma_block_scale.py
++++ b/testing/python/language/test_tilelang_language_mxf8f6f4_mma_block_scale.py
+@@ -10,7 +10,7 @@ from tilelang.cuda.intrinsics.macro.mma_sm120_macro_generator import block_scale
+ from tilelang.cuda.language.intrinsics import TensorCoreIntrinEmitterSM120
+ 
+ 
+-def _make_mxf8f6f4_emitter(a_dtype=T.float8_e4m3fn, b_dtype=T.float8_e4m3fn, **kwargs):
++def _make_mxf8f6f4_emitter(a_dtype=T.float8_e4m3fn, b_dtype=T.float8_e4m3fn, a_transposed=False, b_transposed=True, **kwargs):
+     return TensorCoreIntrinEmitterSM120(
+         is_blockscaled=True,
+         kind="mxf8f6f4",
+@@ -19,8 +19,8 @@ def _make_mxf8f6f4_emitter(a_dtype=T.float8_e4m3fn, b_dtype=T.float8_e4m3fn, **k
+         a_dtype=a_dtype,
+         b_dtype=b_dtype,
+         accum_dtype=T.float32,
+-        a_transposed=False,
+-        b_transposed=True,
++        a_transposed=a_transposed,
++        b_transposed=b_transposed,
+         block_row_warps=2,
+         block_col_warps=2,
+         warp_row_tiles=32,
+@@ -50,10 +50,12 @@ def test_mxf8f6f4_emitter_takes_unpacked_fp4_operands():
+     assert emitter._ldmatrix_variant(T.float8_e4m3fn, True) is None
+ 
+ 
+-def test_mxf8f6f4_emitter_rejects_packed_fp4_operands():
+-    # kind::mxf8f6f4 reads one byte per element; packed E2M1 cannot feed it.
+-    with pytest.raises(ValueError, match="mxf8f6f4 expects"):
+-        _make_mxf8f6f4_emitter(b_dtype=T.float4_e2m1fn)
++def test_mxf8f6f4_emitter_rejects_non_k_contiguous_packed_fp4_operands():
++    # Packed E2M1 operands for kind::mxf8f6f4 require K-contiguous shared memory.
++    with pytest.raises(ValueError, match="transpose_B=True"):
++        _make_mxf8f6f4_emitter(b_dtype=T.float4_e2m1fn, b_transposed=False)
++    with pytest.raises(ValueError, match="transpose_A=False"):
++        _make_mxf8f6f4_emitter(a_dtype=T.float4_e2m1fn, b_dtype=T.float8_e4m3fn, a_transposed=True)
+ 
+ 
+ def test_mxf8f6f4_scale_byte_selects_k32_block():
+diff --git a/testing/python/language/test_tilelang_language_mxf8f6f4_packed_smem.py b/testing/python/language/test_tilelang_language_mxf8f6f4_packed_smem.py
+new file mode 100644
+index 00000000..fd8e4f34
+--- /dev/null
++++ b/testing/python/language/test_tilelang_language_mxf8f6f4_packed_smem.py
+@@ -0,0 +1,149 @@
++import pytest
++import torch
++import tilelang
++import tilelang.language as T
++import tilelang.testing
++
++
++def _unpack_e2m1(u8: torch.Tensor) -> torch.Tensor:
++    lut = torch.tensor(
++        [0.0, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0, -0.0, -0.5, -1.0, -1.5, -2.0, -3.0, -4.0, -6.0],
++        device=u8.device,
++        dtype=torch.float32,
++    )
++    lo = lut[(u8 & 0xF).to(torch.int64)]
++    hi = lut[((u8 >> 4) & 0xF).to(torch.int64)]
++    return torch.stack([lo, hi], dim=-1).view(u8.shape[0], u8.shape[1] * 2)
++
++
++def _dequant_ue8m0(vals_f32: torch.Tensor, sf_u8: torch.Tensor) -> torch.Tensor:
++    scale = torch.ldexp(torch.ones_like(sf_u8, dtype=torch.float32), sf_u8.to(torch.int32) - 127)
++    return (vals_f32.view(vals_f32.shape[0], -1, 32) * scale.unsqueeze(-1)).view_as(vals_f32)
++
++
++@tilelang.testing.requires_cuda
++@tilelang.testing.requires_cuda_compute_version_ge(12, 0)
++@pytest.mark.parametrize(
++    "M,N,K,block_M,block_N,threads",
++    [
++        (64, 64, 256, 64, 64, 128),
++        (192, 256, 512, 96, 256, 256),
++        (256, 384, 512, 128, 384, 256),
++    ],
++)
++def test_mxf8f6f4_fp8_x_packed_fp4_smem(M: int, N: int, K: int, block_M: int, block_N: int, threads: int):
++    @tilelang.jit(
++        pass_configs={
++            tilelang.PassConfigKey.TL_DISABLE_WARP_SPECIALIZED: True,
++            tilelang.PassConfigKey.TL_DISABLE_SAFE_MEMORY_ACCESS: True,
++        }
++    )
++    def kernel():
++        @T.prim_func
++        def main(
++            A: T.Tensor((M, K), T.float8_e4m3fn),
++            B: T.Tensor((N, K), T.float4_e2m1fn),
++            SFA: T.Tensor((M, K // 128), T.uint32),
++            SFB: T.Tensor((N, K // 128), T.uint32),
++            C: T.Tensor((M, N), T.bfloat16),
++        ):
++            with T.Kernel(N // block_N, M // block_M, threads=threads) as (bx, by):
++                A_shared = T.alloc_shared((block_M, 128), T.float8_e4m3fn)
++                B_shared = T.alloc_shared((block_N, 128), T.float4_e2m1fn)
++                SFA_shared = T.alloc_shared((block_M, 1), T.uint32)
++                SFB_shared = T.alloc_shared((block_N, 1), T.uint32)
++                C_local = T.alloc_fragment((block_M, block_N), T.float32)
++                T.clear(C_local)
++                for ko in T.Pipelined(K // 128, num_stages=2):
++                    T.copy(A[by * block_M, ko * 128], A_shared)
++                    T.copy(B[bx * block_N, ko * 128], B_shared)
++                    T.copy(SFA[by * block_M : (by + 1) * block_M, ko : ko + 1], SFA_shared)
++                    T.copy(SFB[bx * block_N : (bx + 1) * block_N, ko : ko + 1], SFB_shared)
++                    T.mma_gemm_blockscaled(
++                        A_shared,
++                        B_shared,
++                        C_local,
++                        SFA_shared,
++                        SFB_shared,
++                        transpose_B=True,
++                        k_start=0,
++                        sf_a_granularity_k=32,
++                        sf_b_granularity_k=32,
++                    )
++                T.copy(C_local, C[by * block_M, bx * block_N])
++
++        return main
++
++    torch.manual_seed(0)
++    A = (torch.randn((M, K), device="cuda") * 0.5).to(torch.float8_e4m3fn)
++    B_u8 = torch.randint(0, 256, (N, K // 2), dtype=torch.uint8, device="cuda")
++    SFA_u8 = torch.randint(125, 129, (M, K // 32), dtype=torch.uint8, device="cuda")
++    SFB_u8 = torch.randint(125, 129, (N, K // 32), dtype=torch.uint8, device="cuda")
++    C = torch.empty((M, N), dtype=torch.bfloat16, device="cuda")
++
++    kernel()(A, B_u8, SFA_u8.view(torch.uint32), SFB_u8.view(torch.uint32), C)
++    torch.cuda.synchronize()
++
++    ref = (_dequant_ue8m0(A.float(), SFA_u8) @ _dequant_ue8m0(_unpack_e2m1(B_u8), SFB_u8).T).to(torch.bfloat16)
++    assert torch.equal(C, ref)
++
++
++@tilelang.testing.requires_cuda
++@tilelang.testing.requires_cuda_compute_version_ge(12, 0)
++def test_mxf8f6f4_packed_fp4_x_fp8_smem():
++    M, N, K = 128, 128, 512
++
++    @tilelang.jit(
++        pass_configs={
++            tilelang.PassConfigKey.TL_DISABLE_WARP_SPECIALIZED: True,
++            tilelang.PassConfigKey.TL_DISABLE_SAFE_MEMORY_ACCESS: True,
++        }
++    )
++    def kernel():
++        @T.prim_func
++        def main(
++            A: T.Tensor((M, K), T.float4_e2m1fn),
++            B: T.Tensor((N, K), T.float8_e4m3fn),
++            SFA: T.Tensor((M, K // 128), T.uint32),
++            SFB: T.Tensor((N, K // 128), T.uint32),
++            C: T.Tensor((M, N), T.bfloat16),
++        ):
++            with T.Kernel(N // 64, M // 64, threads=128) as (bx, by):
++                A_shared = T.alloc_shared((64, 128), T.float4_e2m1fn)
++                B_shared = T.alloc_shared((64, 128), T.float8_e4m3fn)
++                SFA_shared = T.alloc_shared((64, 1), T.uint32)
++                SFB_shared = T.alloc_shared((64, 1), T.uint32)
++                C_local = T.alloc_fragment((64, 64), T.float32)
++                T.clear(C_local)
++                for ko in T.Pipelined(K // 128, num_stages=2):
++                    T.copy(A[by * 64, ko * 128], A_shared)
++                    T.copy(B[bx * 64, ko * 128], B_shared)
++                    T.copy(SFA[by * 64 : (by + 1) * 64, ko : ko + 1], SFA_shared)
++                    T.copy(SFB[bx * 64 : (bx + 1) * 64, ko : ko + 1], SFB_shared)
++                    T.mma_gemm_blockscaled(
++                        A_shared,
++                        B_shared,
++                        C_local,
++                        SFA_shared,
++                        SFB_shared,
++                        transpose_B=True,
++                        k_start=0,
++                        sf_a_granularity_k=32,
++                        sf_b_granularity_k=32,
++                    )
++                T.copy(C_local, C[by * 64, bx * 64])
++
++        return main
++
++    torch.manual_seed(1)
++    A_u8 = torch.randint(0, 256, (M, K // 2), dtype=torch.uint8, device="cuda")
++    B = (torch.randn((N, K), device="cuda") * 0.5).to(torch.float8_e4m3fn)
++    SFA_u8 = torch.randint(125, 129, (M, K // 32), dtype=torch.uint8, device="cuda")
++    SFB_u8 = torch.randint(125, 129, (N, K // 32), dtype=torch.uint8, device="cuda")
++    C = torch.empty((M, N), dtype=torch.bfloat16, device="cuda")
++
++    kernel()(A_u8, B, SFA_u8.view(torch.uint32), SFB_u8.view(torch.uint32), C)
++    torch.cuda.synchronize()
++
++    ref = (_dequant_ue8m0(_unpack_e2m1(A_u8), SFA_u8) @ _dequant_ue8m0(B.float(), SFB_u8).T).to(torch.bfloat16)
++    assert torch.equal(C, ref)
+diff --git a/tilelang/cuda/intrinsics/macro/mma_sm120_macro_generator.py b/tilelang/cuda/intrinsics/macro/mma_sm120_macro_generator.py
+index 817ab78e..cda7a294 100644
+--- a/tilelang/cuda/intrinsics/macro/mma_sm120_macro_generator.py
++++ b/tilelang/cuda/intrinsics/macro/mma_sm120_macro_generator.py
+@@ -306,10 +306,13 @@ def _is_packed_fp4(dtype) -> bool:
+     return str(dtype) == "float4_e2m1fn"
+ 
+ 
+-def block_scale_register_dtype(dtype) -> str:
++def block_scale_register_dtype(dtype, kind: str = "mxf8f6f4") -> str:
+     """Register fragment dtype for a block-scaled MMA operand."""
+-    # Unpacked FP4 is a shared-memory storage tag; registers hold byte containers.
+-    return "uint8" if "float4_e2m1_unpacked" in str(dtype) else str(dtype)
++    # Unpacked FP4 and packed FP4 expanded on load for kind::mxf8f6f4 occupy
++    # 8-bit byte containers in MMA registers.
++    if "float4_e2m1_unpacked" in str(dtype) or (kind == "mxf8f6f4" and _is_packed_fp4(dtype)):
++        return "uint8"
++    return str(dtype)
+ 
+ 
+ def block_scale_mma_kind_for_dtypes(a_dtype: str, b_dtype: str, sf_granularity_k: int = 16) -> tuple[str, int, str]:
+@@ -368,20 +371,21 @@ class TensorCoreIntrinEmitterSM120(MMAIntrinEmitter):
+             operands = self.block_scale_config.operand_dtype_abbrvs
+             a_dtype_abbrv = self._get_dtype_abbrv(str(a_dtype))
+             b_dtype_abbrv = self._get_dtype_abbrv(str(b_dtype))
+-            # kind::mxf8f6f4 reads one byte per element, so E2M1 must use unpacked storage.
+-            packed_fp4 = self.block_scale_config.kind == "mxf8f6f4" and (_is_packed_fp4(a_dtype) or _is_packed_fp4(b_dtype))
+             if (
+                 a_dtype_abbrv not in operands
+                 or b_dtype_abbrv not in operands
+-                or packed_fp4
+                 or str(accum_dtype) != self.block_scale_config.accum_dtype
+             ):
+                 raise ValueError(
+                     f"{self.block_scale_config.kind} expects a_dtype and b_dtype in {operands}"
+-                    + (" (E2M1 as float4_e2m1_unpacked shared storage)" if self.block_scale_config.kind == "mxf8f6f4" else "")
+-                    + f", accum_dtype={self.block_scale_config.accum_dtype}; "
++                    f", accum_dtype={self.block_scale_config.accum_dtype}; "
+                     f"got a_dtype={a_dtype}, b_dtype={b_dtype}, accum_dtype={accum_dtype}"
+                 )
++            if self.block_scale_config.kind == "mxf8f6f4":
++                if _is_packed_fp4(a_dtype) and a_transposed:
++                    raise ValueError("packed float4_e2m1fn A for kind::mxf8f6f4 requires transpose_A=False")
++                if _is_packed_fp4(b_dtype) and not b_transposed:
++                    raise ValueError("packed float4_e2m1fn B for kind::mxf8f6f4 requires transpose_B=True")
+             self.kind = self.block_scale_config.kind
+             self.scale_vec_size = self.block_scale_config.scale_vec_size
+             self.stype = self.block_scale_config.scale_type
+@@ -476,6 +480,39 @@ class TensorCoreIntrinEmitterSM120(MMAIntrinEmitter):
+ 
+     def ldmatrix_a(self, A_local_buf: Buffer, A_shared_buf: Buffer | BufferRegion, ki: PrimExpr, rk: PrimExpr | None = 0):
+         if not self.uses_packed_fp4:
++            if self.is_blockscaled and self.kind == "mxf8f6f4" and _is_packed_fp4(self.a_dtype):
++                warp_row_tiles = self.warp_row_tiles
++                warp_rows = self.warp_rows
++                chunk = self.chunk
++                micro_size_x = self.micro_size_x
++                micro_size_k = self.micro_size_k
++                local_size_a = self.local_size_a
++                thread_binding = self.get_thread_binding()
++                A_region = self._legalize_to_buffer_region(A_shared_buf)
++                A_buf = A_region.buffer
++                A_base0 = A_region.region[-2].min
++                A_base1 = A_region.region[-1].min
++                A_other = [r.min for r in A_region.region[:-2]]
++
++                @T.macro
++                def _warp_ld_a_packed_e2m1_b8(A_local_buf, A_shared_buf, ki, thread_binding, rk=0):
++                    tx, _, warp_m = self.extract_thread_binding(thread_binding)
++                    g = tx // 4
++                    t = tx % 4
++                    for i in T.unroll(warp_rows):
++                        wi = warp_m * warp_row_tiles + i * micro_size_x
++                        wk = rk * chunk + ki * micro_size_k
++                        T.call_extern(
++                            "handle",
++                            "tl::ptx_load_packed_e2m1_b8_m16k32",
++                            T.access_ptr(A_buf[tuple(A_other) + (A_base0 + wi + g, A_base1 + wk + 4 * t)], "r", extent=4),
++                            T.access_ptr(A_buf[tuple(A_other) + (A_base0 + wi + g, A_base1 + wk + 16 + 4 * t)], "r", extent=4),
++                            T.access_ptr(A_buf[tuple(A_other) + (A_base0 + wi + 8 + g, A_base1 + wk + 4 * t)], "r", extent=4),
++                            T.access_ptr(A_buf[tuple(A_other) + (A_base0 + wi + 8 + g, A_base1 + wk + 16 + 4 * t)], "r", extent=4),
++                            T.access_ptr(A_local_buf[i * local_size_a], "w", extent=16),
++                        )
++
++                return _warp_ld_a_packed_e2m1_b8(A_local_buf, A_region, ki, thread_binding, rk)
+             return super().ldmatrix_a(A_local_buf, A_shared_buf, ki, rk)
+         warp_row_tiles = self.warp_row_tiles
+         warp_rows = self.warp_rows
+@@ -524,8 +561,64 @@ class TensorCoreIntrinEmitterSM120(MMAIntrinEmitter):
+ 
+         return _warp_ld_a_e2m1(A_local_buf, A_region, ki, thread_binding, rk)
+ 
++    def _ldmatrix_b_packed_e2m1_b8_col(
++        self,
++        B_local_buf: Buffer,
++        B_shared_buf: Buffer | BufferRegion,
++        ki: PrimExpr,
++        col_idx: PrimExpr,
++        local_offset: PrimExpr = 0,
++        rk: PrimExpr = 0,
++    ):
++        warp_col_tiles = self.warp_col_tiles
++        chunk = self.chunk
++        micro_size_y = self.micro_size_y
++        micro_size_k = self.micro_size_k
++        replicate_b = self.n_dim == 16
++        thread_binding = self.get_thread_binding()
++        B_region = self._legalize_to_buffer_region(B_shared_buf)
++        B_buf = B_region.buffer
++        B_base0 = B_region.region[-2].min
++        B_base1 = B_region.region[-1].min
++        B_other = [r.min for r in B_region.region[:-2]]
++
++        @T.macro
++        def _warp_ld_b_packed_e2m1_b8_one(B_local_buf, B_shared_buf, ki, col_idx, local_offset, thread_binding, rk=0):
++            tx, warp_n, _ = self.extract_thread_binding(thread_binding)
++            g = tx // 4
++            t = tx % 4
++            wi = warp_n * warp_col_tiles + col_idx * micro_size_y
++            wk = rk * chunk + ki * micro_size_k
++            T.call_extern(
++                "handle",
++                "tl::ptx_load_packed_e2m1_b8_m8k32",
++                T.access_ptr(B_buf[tuple(B_other) + (B_base0 + wi + g, B_base1 + wk + 4 * t)], "r", extent=4),
++                T.access_ptr(B_buf[tuple(B_other) + (B_base0 + wi + g, B_base1 + wk + 16 + 4 * t)], "r", extent=4),
++                T.access_ptr(B_local_buf[local_offset], "w", extent=8),
++            )
++            if replicate_b:
++                T.call_extern(
++                    "handle",
++                    "tl::ptx_load_packed_e2m1_b8_m8k32",
++                    T.access_ptr(B_buf[tuple(B_other) + (B_base0 + wi + 8 + g, B_base1 + wk + 4 * t)], "r", extent=4),
++                    T.access_ptr(B_buf[tuple(B_other) + (B_base0 + wi + 8 + g, B_base1 + wk + 16 + 4 * t)], "r", extent=4),
++                    T.access_ptr(B_local_buf[local_offset + 8], "w", extent=8),
++                )
++
++        return _warp_ld_b_packed_e2m1_b8_one(B_local_buf, B_region, ki, col_idx, local_offset, thread_binding, rk)
++
+     def ldmatrix_b(self, B_local_buf: Buffer, B_shared_buf: Buffer | BufferRegion, ki: PrimExpr, rk: PrimExpr | None = 0):
+         if not self.uses_packed_fp4:
++            if self.is_blockscaled and self.kind == "mxf8f6f4" and _is_packed_fp4(self.b_dtype):
++                local_size_b = self.local_size_b
++                warp_cols = self.warp_cols
++
++                @T.macro
++                def _warp_ld_b_packed_e2m1_b8(B_local_buf, B_shared_buf, ki, rk=0):
++                    for i in T.unroll(warp_cols):
++                        self._ldmatrix_b_packed_e2m1_b8_col(B_local_buf, B_shared_buf, ki, i, i * local_size_b, rk)
++
++                return _warp_ld_b_packed_e2m1_b8(B_local_buf, B_shared_buf, ki, rk)
+             return super().ldmatrix_b(B_local_buf, B_shared_buf, ki, rk)
+         warp_col_tiles = self.warp_col_tiles
+         warp_cols = self.warp_cols
+@@ -692,8 +785,7 @@ class TensorCoreIntrinEmitterSM120(MMAIntrinEmitter):
+         if sf_layout not in ("rowmajor", "blockscaled_chunk_kmajor"):
+             raise ValueError(f"Unsupported SM120 scale layout: {sf_layout}")
+ 
+-        # The compact package path hardcodes scale-byte selectors to zero.
+-        # MXFP8 (1X) and MXFP4 (2X) must retain their per-K-atom selectors.
++        # The compact package path is specialized for NVF4 (scale_vec_size == 4).
+         if self.scale_vec_size == 4 and is_shared(SFA_data) and is_shared(SFB_data):
+             return self._mma_with_compact_scale_packages(
+                 A_local_buf,
+@@ -900,6 +992,129 @@ class TensorCoreIntrinEmitterSM120(MMAIntrinEmitter):
+ 
+         return _warp_mma_block_scale_compact(A_local_buf, B_local_buf, C_local_buf, SFA_data, SFB_data, thread_binding)
+ 
++
++    def mma_streaming_packed_b(
++        self,
++        A_local_buf,
++        B_shared_buf,
++        C_local_buf,
++        k_inner: PrimExpr,
++        *,
++        SFA_buf,
++        SFB_buf,
++        k_start: PrimExpr = 0,
++        sf_a_granularity_k: int | None = None,
++        sf_b_granularity_k: int | None = None,
++        sf_layout: str = "rowmajor",
++    ):
++        """Stream packed float4_e2m1fn B one warp-column at a time to bound live registers."""
++        warp_rows = self.warp_rows
++        warp_cols = self.warp_cols
++        warp_row_tiles = self.warp_row_tiles
++        warp_col_tiles = self.warp_col_tiles
++        micro_size_x = self.micro_size_x
++        micro_size_y = self.micro_size_y
++        local_size_a = self.local_size_a
++        local_size_b = self.local_size_b
++        local_size_out = self.local_size_out
++        kind = self.kind
++        scale_vec_size = self.scale_vec_size
++        stype = self.stype
++        accum_dtype = self.accum_dtype
++        a_dtype_abbrv = self.a_dtype_abbrv
++        b_dtype_abbrv = self.b_dtype_abbrv
++        mma_prefix = self.mma_prefix
++        replicate_b = self.n_dim == 16
++        sf_vec_size = self.sf_vec_size
++        sf_a_granularity_k = sf_vec_size if sf_a_granularity_k is None else sf_a_granularity_k
++        sf_b_granularity_k = sf_vec_size if sf_b_granularity_k is None else sf_b_granularity_k
++        scale_a_word_k = self._scale_word_k(k_start, k_inner, sf_a_granularity_k)
++        scale_b_word_k = self._scale_word_k(k_start, k_inner, sf_b_granularity_k)
++        scale_a_byte_id = self._scale_byte_id(k_start, k_inner, sf_a_granularity_k)
++        scale_b_byte_id = self._scale_byte_id(k_start, k_inner, sf_b_granularity_k)
++        SFA_data, SFA_other, SFA_base_m, SFA_base_k = self._scale_region_parts(SFA_buf)
++        SFB_data, SFB_other, SFB_base_n, SFB_base_k = self._scale_region_parts(SFB_buf)
++        thread_binding = self.get_thread_binding()
++
++        @T.macro
++        def _warp_mma_streaming_b(A_local_buf, B_shared_buf, C_local_buf, SFA_data, SFB_data, thread_binding):
++            tx, warp_n, warp_m = self.extract_thread_binding(thread_binding)
++            sfa_row = self._sfa_row_in_atom(tx)
++            sfb_col = self._sfb_col_in_atom(tx)
++            B_col_local = T.alloc_local((local_size_b,), "uint8")
++            for j in T.unroll(warp_cols):
++                self._ldmatrix_b_packed_e2m1_b8_col(B_col_local, B_shared_buf, k_inner, j, 0, 0)
++                scale_n = warp_n * warp_col_tiles + j * micro_size_y + sfb_col
++                scale_b_ptr = T.access_ptr(
++                    SFB_data[tuple(SFB_other) + (SFB_base_n + scale_n, SFB_base_k + scale_b_word_k)],
++                    "r",
++                )
++                for i in T.unroll(warp_rows):
++                    scale_m = warp_m * warp_row_tiles + i * micro_size_x + sfa_row
++                    scale_a_ptr = T.access_ptr(
++                        SFA_data[tuple(SFA_other) + (SFA_base_m + scale_m, SFA_base_k + scale_a_word_k)],
++                        "r",
++                    )
++                    T.ptx_mma_block_scale(
++                        accum_dtype,
++                        mma_prefix,
++                        "row",
++                        "col",
++                        kind,
++                        scale_vec_size,
++                        a_dtype_abbrv,
++                        b_dtype_abbrv,
++                        stype,
++                        A_local_buf.data,
++                        i * local_size_a,
++                        B_col_local.data,
++                        0,
++                        C_local_buf.data,
++                        i * warp_cols * local_size_out + j * local_size_out,
++                        scale_a_ptr,
++                        scale_b_ptr,
++                        scale_a_byte_id,
++                        0,
++                        scale_b_byte_id,
++                        0,
++                    )
++                if replicate_b:
++                    scale_b_rep_ptr = T.access_ptr(
++                        SFB_data[tuple(SFB_other) + (SFB_base_n + scale_n + 8, SFB_base_k + scale_b_word_k)],
++                        "r",
++                    )
++                    for i in T.unroll(warp_rows):
++                        scale_m = warp_m * warp_row_tiles + i * micro_size_x + sfa_row
++                        scale_a_ptr = T.access_ptr(
++                            SFA_data[tuple(SFA_other) + (SFA_base_m + scale_m, SFA_base_k + scale_a_word_k)],
++                            "r",
++                        )
++                        T.ptx_mma_block_scale(
++                            accum_dtype,
++                            mma_prefix,
++                            "row",
++                            "col",
++                            kind,
++                            scale_vec_size,
++                            a_dtype_abbrv,
++                            b_dtype_abbrv,
++                            stype,
++                            A_local_buf.data,
++                            i * local_size_a,
++                            B_col_local.data,
++                            lift(local_size_b) // 2,
++                            C_local_buf.data,
++                            i * warp_cols * local_size_out + j * local_size_out + lift(local_size_out) // 2,
++                            scale_a_ptr,
++                            scale_b_rep_ptr,
++                            scale_a_byte_id,
++                            0,
++                            scale_b_byte_id,
++                            0,
++                        )
++
++        return _warp_mma_streaming_b(A_local_buf, B_shared_buf, C_local_buf, SFA_data, SFB_data, thread_binding)
++
+     def ldscale(
+         self,
+         SFA_local_buf,
+diff --git a/tilelang/cuda/op/gemm/gemm_mma_sm120.py b/tilelang/cuda/op/gemm/gemm_mma_sm120.py
+index a8f7728c..8f477fda 100644
+--- a/tilelang/cuda/op/gemm/gemm_mma_sm120.py
++++ b/tilelang/cuda/op/gemm/gemm_mma_sm120.py
+@@ -3,6 +3,7 @@ from __future__ import annotations
+ from tilelang import language as T
+ from tilelang.cuda.intrinsics.macro.mma_sm120_macro_generator import (
+     TensorCoreIntrinEmitterSM120 as TensorCoreIntrinEmitterBlockScaled,
++    _is_packed_fp4,
+     block_scale_mma_kind_for_dtypes,
+     block_scale_register_dtype,
+ )
+@@ -146,8 +147,8 @@ class GemmMMASm120BlockScaled(GemmBlockScaledMixin, GemmMMA):
+         local_thread_var = thread_index - thread_bounds.min
+         mma_emitter = self._make_mma_emitter(target, thread_nums, thread_var=local_thread_var)
+ 
+-        a_dtype = block_scale_register_dtype(self.a_dtype)
+-        b_dtype = block_scale_register_dtype(self.b_dtype)
++        a_dtype = block_scale_register_dtype(self.a_dtype, mma_emitter.kind)
++        b_dtype = block_scale_register_dtype(self.b_dtype, mma_emitter.kind)
+         warp_rows = mma_emitter.warp_rows
+         warp_cols = mma_emitter.warp_cols
+         local_size_a = mma_emitter.local_size_a
+@@ -340,6 +341,40 @@ class GemmMMASm120BlockScaled(GemmBlockScaledMixin, GemmMMA):
+ 
+             return _Simplify(_gemm_ss_blockscaled_static_kblock, inline_let=True)
+ 
++        accum_regs = warp_rows * warp_cols * mma_emitter.local_size_out
++        b_local_regs = (warp_cols * local_size_b + 3) // 4
++        stream_packed_b = (
++            mma_emitter.kind == "mxf8f6f4"
++            and _is_packed_fp4(self.b_dtype)
++            and sf_layout == "rowmajor"
++            and not is_fragment(self.SFARegion.buffer)
++            and not is_fragment(self.SFBRegion.buffer)
++            and (accum_regs + b_local_regs > 192)
++        )
++        if stream_packed_b:
++
++            @T.prim_func
++            def _gemm_ss_blockscaled_stream_b() -> None:
++                A_local = T.alloc_local((warp_rows * local_size_a), a_dtype)
++                if clear_accum:
++                    T.clear(C_buf)
++                for ki in T.unroll(block_K // micro_size_k, explicit=True):
++                    mma_emitter.ldmatrix_a(A_local, A_region, ki)
++                    mma_emitter.mma_streaming_packed_b(
++                        A_local,
++                        B_region,
++                        C_buf,
++                        ki,
++                        SFA_buf=self.SFARegion,
++                        SFB_buf=self.SFBRegion,
++                        k_start=self.sf_k_start,
++                        sf_a_granularity_k=sf_a_granularity_k,
++                        sf_b_granularity_k=sf_b_granularity_k,
++                        sf_layout=sf_layout,
++                    )
++
++            return _Simplify(_gemm_ss_blockscaled_stream_b, inline_let=True)
++
+         @T.prim_func
+         def _gemm_ss_blockscaled() -> None:
+             A_local = T.alloc_local((warp_rows * local_size_a), a_dtype)
+-- 
+2.43.0
+
