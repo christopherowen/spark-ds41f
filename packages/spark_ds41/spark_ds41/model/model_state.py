@@ -189,6 +189,55 @@ class DeepseekV41ModelState(DefaultModelState):
 
             prepare.declare(lambda: [prepare.call(glp_rows.mark_rows_kernel, "int64")])
 
+        from spark_ds41.tilelang import oea
+
+        self.oea_state: oea.OEAState | None = None
+        oea_cfg = oea.oea_config()
+        if oea_cfg is not None:
+            hf = self.model_config.hf_config
+            num_layers = int(getattr(hf, "num_hidden_layers", 40))
+            self.oea_state = oea.OEAState(
+                self.max_num_reqs,
+                self.max_num_tokens,
+                num_layers=num_layers,
+                device=device,
+                config=oea_cfg,
+            )
+            from spark_ds41.tilelang import prepare
+            from spark_ds41.tilelang.router import TileLangGateRouter
+
+            prepare.declare(
+                lambda: [
+                    prepare.call(oea.prepare_oea_state_kernel, "int64", "int32"),
+                    prepare.call(oea.prepare_oea_state_kernel, "int32", "int32"),
+                    prepare.call(oea.prepare_oea_state_kernel, "int64", "int64"),
+                ]
+            )
+            bound_routers = 0
+            for module in model.modules():
+                ffn = getattr(module, "ffn", None)
+                experts = getattr(ffn, "experts", None)
+                router = getattr(experts, "router", None)
+                if (
+                    isinstance(router, TileLangGateRouter)
+                    and getattr(router, "_oea_layer_idx", -1) >= 0
+                    and router.top_k == oea.OEA_TOP_K
+                    and router.gate.weight.shape[0] == oea.OEA_NUM_EXPERTS
+                ):
+                    router._oea_state = self.oea_state
+                    bound_routers += 1
+            logger.info(
+                "[oea] enabled OEA multi-session pooling: k0=%d kp=%d min_rows=%d "
+                "dsml_exact=%s think_max_rows=%d layers=%d bound_routers=%d",
+                oea_cfg.k0,
+                oea_cfg.kp,
+                oea_cfg.min_rows,
+                oea_cfg.dsml_exact,
+                oea_cfg.think_max_rows,
+                num_layers,
+                bound_routers,
+            )
+
     def prepare_streaming_update(self, req_id: str) -> None:
         """Keep decoder history when the runner refreshes a live request."""
         self._ced_streaming_prefix_start = (
@@ -254,6 +303,8 @@ class DeepseekV41ModelState(DefaultModelState):
 
     def add_request(self, req_index: int, new_req_data: NewRequestData) -> None:
         super().add_request(req_index, new_req_data)
+        if self.oea_state is not None:
+            self.oea_state.reset_request(req_index)
         if self.disk_engram_models and new_req_data.prefill_token_ids is not None:
             tokens = np.asarray(new_req_data.prefill_token_ids, dtype=np.int32)
             self._prefill_tokens[new_req_data.req_id] = tokens
@@ -531,6 +582,8 @@ class DeepseekV41ModelState(DefaultModelState):
                     self._steering_rows_dirty_len = 0
         if window is not None:
             model_inputs["lookback_token_ids"] = window
+        if self.oea_state is not None:
+            self.oea_state.prepare_step(input_batch, req_states)
         return model_inputs
 
     def _engram_host_columns(self, model) -> int:
@@ -791,6 +844,8 @@ class DeepseekV41ModelState(DefaultModelState):
             # The captured graph reads this buffer; replays refill it in place.
             self.lookback_token_ids.fill_(-1)
             model_inputs["lookback_token_ids"] = self.lookback_token_ids
+        if self.oea_state is not None:
+            self.oea_state.prepare_dummy(num_tokens)
         self._prefetched_engram_ids = None
         for model in self.disk_engram_models:
             model.prepare_dummy_engram(num_tokens)

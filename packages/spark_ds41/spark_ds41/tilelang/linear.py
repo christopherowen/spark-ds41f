@@ -226,6 +226,14 @@ def partials_kernel(layer: nn.Module, rows: int):
     return layer.tilelang_partials[PARTIAL_ROW_TILES[-1]]
 
 
+def gate_fp8_partials_kernel(layer: nn.Module, rows: int):
+    """The gate layer's MXFP8 split-K partials kernel with the smallest row tile for ``rows``."""
+    for block_M in PARTIAL_ROW_TILES:
+        if rows <= block_M:
+            return layer.tilelang_gate_fp8_partials[block_M]
+    return layer.tilelang_gate_fp8_partials[PARTIAL_ROW_TILES[-1]]
+
+
 def _partial_specs(layer: nn.Module, rows: int):
     """FP32 split-K partials of a BF16 projection's decode rows, if it splits."""
     shards = layer.tilelang_shards
@@ -329,6 +337,31 @@ def _block32_gemm(layer, xq, sf, out, rows: int) -> None:
     """The GEMM of a block-32 projection without split-K on its MXFP8 activations
     (``_activation_specs`` buffers or a producer's ``MXFP8Rows``, the first ``rows``
     rows live)."""
+    dec_fp4 = getattr(layer, "tilelang_dec_fp4", None)
+    if (
+        dec_fp4 is not None
+        and rows <= layer.dec_fp4_max_rows
+        and out.shape[-1] == layer.dec_fp4_config["N"]
+    ):
+        sf_u32 = sf.view(torch.uint32)
+        if layer.dec_fp4_tails is not None:
+            dec_fp4(
+                xq,
+                sf_u32,
+                layer.dec_fp4_tiles,
+                layer.dec_fp4_tails,
+                layer.dec_fp4_sf,
+                out,
+            )
+        else:
+            dec_fp4(
+                xq,
+                sf_u32,
+                layer.dec_fp4_tiles,
+                layer.dec_fp4_sf,
+                out,
+            )
+        return
     shard_decode = getattr(layer, "tilelang_shard_decode", None)
     if shard_decode is not None and out.shape[-1] == getattr(
         layer, "part_output_size", -1
@@ -795,6 +828,21 @@ def _declare_block32(
             )
         cast = False
 
+    dec_fp4_cfg = getattr(layer, "dec_fp4_config", None)
+    dec_fp4_call = None
+    if dec_fp4_cfg is not None:
+        from .dec_fp4 import mxfp8_mxfp4_gemv_decode
+
+        dec_fp4_call = prepare.call(
+            mxfp8_mxfp4_gemv_decode,
+            dec_fp4_cfg["N"],
+            dec_fp4_cfg["K"],
+            block_N=dec_fp4_cfg["block_N"],
+            num_stages=dec_fp4_cfg["num_stages"],
+            threads=dec_fp4_cfg["threads"],
+            out_dtype="bfloat16",
+        )
+
     def bind() -> None:
         for name, kernel in _launch(kernels).items():
             setattr(layer, f"tilelang_{name}", kernel)
@@ -802,10 +850,13 @@ def _declare_block32(
             layer.tilelang_shard_decode = {
                 block_M: prepare.launch(c) for block_M, c in shard_decode.items()
             }
+        if dec_fp4_call is not None:
+            layer.tilelang_dec_fp4 = prepare.launch(dec_fp4_call)
 
     prepare.declare(
         lambda: _calls(kernels)
-        + (list(shard_decode.values()) if shard_decode is not None else []),
+        + (list(shard_decode.values()) if shard_decode is not None else [])
+        + ([dec_fp4_call] if dec_fp4_call is not None else []),
         bind=bind,
         warm=(lambda: _warm_casts(k * groups)) if cast else None,
     )
@@ -1032,6 +1083,25 @@ def _bf16_kernels(layer: nn.Module) -> dict:
             kernels["reduce"] = prepare.call(
                 splitk_reduce, n, shards, out_dtype=out_dtype
             )
+        if hasattr(layer, "dec_gate_fp8_weight"):
+            from .dec_fp4 import mxfp8_gate_partials
+
+            gate_shards = int(getattr(layer, "dec_gate_shards", shards))
+            kernels["gate_fp8_partials"] = {
+                block_M: prepare.call(
+                    mxfp8_gate_partials,
+                    n,
+                    k,
+                    gate_shards,
+                    block_M=block_M,
+                    block_N=64,
+                    block_K=128,
+                    num_stages=3,
+                    threads=128,
+                )
+                for i, block_M in enumerate(PARTIAL_ROW_TILES)
+                if i == 0 or max_rows is None or max_rows > PARTIAL_ROW_TILES[i - 1]
+            }
     return kernels
 
 
@@ -1368,7 +1438,9 @@ __all__ = [
     "TileLangSplitLinearMethod",
     "cast_mxfp8",
     "empty_mxfp8",
+    "gate_fp8_partials_kernel",
     "mxfp8_rows",
+    "optional_provided_mxfp8",
     "project_bf16_partials",
     "project_parts",
     "provide_mxfp8",

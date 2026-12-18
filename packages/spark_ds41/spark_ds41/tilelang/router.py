@@ -1153,6 +1153,12 @@ class TileLangGateRouter(TileLangRouter):
         super().__init__(*args, **kwargs)
         object.__setattr__(self, "gate", gate)
         self._kernels: dict[tuple, object] = {}
+        self._oea_small_kernels: dict[tuple, object] = {}
+        self._oea_pass1_kernels: dict[tuple, object] = {}
+        self._oea_pass2_kernels: dict[tuple, object] = {}
+        self._oea_state = None
+        self._oea_layer_idx: int = -1
+        self._oea_config = None
         # Text-only layers pass no image tokens; one all-false mask serves them.
         self._no_image = None
         vllm_config = get_current_vllm_config_or_none()
@@ -1237,6 +1243,94 @@ class TileLangGateRouter(TileLangRouter):
             if ids_dtype is not None or route
         ]
 
+    def _oea_eligible(self) -> bool:
+        """Whether this router is a target 384-expert top-6 layer eligible for OEA."""
+        gate = self.gate
+        return (
+            gate.tilelang_shards > 1
+            and self.top_k == 6
+            and gate.weight.shape[0] == 384
+            and getattr(self, "_oea_layer_idx", -1) >= 0
+        )
+
+    def _oea_kernel_calls(
+        self,
+    ) -> tuple[
+        object,
+        dict[tuple, prepare.TileLangCall],
+        dict[tuple, prepare.TileLangCall],
+        dict[tuple, prepare.TileLangCall],
+    ]:
+        from . import oea
+
+        cfg = oea.oea_config()
+        if cfg is None or not self._oea_eligible():
+            return None, {}, {}, {}
+        gate = self.gate
+        image = self.bias_vl is not None and self.image_sentinel_lo > 0
+        ids = ("int32", "int64") if image else (None,)
+        masks = [
+            "padding" if m else None
+            for m in self._mask_variants
+        ]
+        small: dict[tuple, prepare.TileLangCall] = {}
+        pass1: dict[tuple, prepare.TileLangCall] = {}
+        pass2: dict[tuple, prepare.TileLangCall] = {}
+        need_small = cfg.min_rows <= oea.OEA_SMALL_MAX_ROWS and (
+            self.max_rows is None or self.max_rows >= cfg.min_rows
+        )
+        need_large = self.max_rows is None or self.max_rows > oea.OEA_SMALL_MAX_ROWS
+        for ids_dtype in ids:
+            for mask in masks:
+                key = (ids_dtype, mask)
+                common = dict(
+                    image_ids=ids_dtype,
+                    image_lo=self.image_sentinel_lo if image else 0,
+                    image_count=self.image_sentinel_count if image else 0,
+                    padding=mask == "padding",
+                )
+                if need_small:
+                    small[key] = prepare.call(
+                        oea.route_partials_oea_small,
+                        self.top_k,
+                        gate.weight.shape[0],
+                        gate.tilelang_shards,
+                        image,
+                        mask is not None,
+                        k0=cfg.k0,
+                        kp=cfg.kp,
+                        dsml_exact=cfg.dsml_exact,
+                        think_max_rows=cfg.think_max_rows,
+                        **common,
+                    )
+                if need_large:
+                    pass1[key] = prepare.call(
+                        oea.route_partials_oea_pass1,
+                        self.top_k,
+                        gate.weight.shape[0],
+                        gate.tilelang_shards,
+                        image,
+                        mask is not None,
+                        k0=cfg.k0,
+                        dsml_exact=cfg.dsml_exact,
+                        think_max_rows=cfg.think_max_rows,
+                        **common,
+                    )
+                    pass2[key] = prepare.call(
+                        oea.route_partials_oea_pass2,
+                        self.top_k,
+                        gate.weight.shape[0],
+                        gate.tilelang_shards,
+                        image,
+                        mask is not None,
+                        k0=cfg.k0,
+                        kp=cfg.kp,
+                        dsml_exact=cfg.dsml_exact,
+                        think_max_rows=cfg.think_max_rows,
+                        **common,
+                    )
+        return cfg, small, pass1, pass2
+
     def declare_kernels(self) -> None:
         """Declare the router's kernels (its layer calls this when preparing): the
         decode rows' ``route_partials``, the prefill rows' top-k gate and its
@@ -1246,6 +1340,14 @@ class TileLangGateRouter(TileLangRouter):
         def bind() -> None:
             for key, entry in self._partials_kernels().items():
                 self._kernels[key] = prepare.launch(entry)
+            cfg, small, pass1, pass2 = self._oea_kernel_calls()
+            self._oea_config = cfg
+            for key, entry in small.items():
+                self._oea_small_kernels[key] = prepare.launch(entry)
+            for key, entry in pass1.items():
+                self._oea_pass1_kernels[key] = prepare.launch(entry)
+            for key, entry in pass2.items():
+                self._oea_pass2_kernels[key] = prepare.launch(entry)
 
         top_k = self.top_k
         num_experts = self.gate.weight.shape[0]
@@ -1257,8 +1359,18 @@ class TileLangGateRouter(TileLangRouter):
             else None
         )
 
+        def calls() -> list[prepare.TileLangCall]:
+            _, small, pass1, pass2 = self._oea_kernel_calls()
+            return [
+                *self._partials_kernels().values(),
+                *self._mask_calls(),
+                *small.values(),
+                *pass1.values(),
+                *pass2.values(),
+            ]
+
         prepare.declare(
-            lambda: [*self._partials_kernels().values(), *self._mask_calls()],
+            calls,
             bind=bind,
             warm=warm,
         )
@@ -1288,7 +1400,13 @@ class TileLangGateRouter(TileLangRouter):
         input_ids: torch.Tensor | None = None,
         sp_rows=None,
     ) -> tuple[torch.Tensor, torch.Tensor]:
-        from .linear import _partial_specs, _scratch, partials_kernel
+        from .linear import (
+            _partial_specs,
+            _scratch,
+            gate_fp8_partials_kernel,
+            optional_provided_mxfp8,
+            partials_kernel,
+        )
 
         gate = self.gate
         x = router_logits.reshape(-1, gate.weight.shape[1])
@@ -1321,7 +1439,22 @@ class TileLangGateRouter(TileLangRouter):
                 f"TileLang routing writes int64 expert ids, not {indices_type}"
             )
         (partials,) = _scratch(specs, None)
-        partials_kernel(gate, x.shape[0])(x, gate.weight, partials)
+        gate_fp8 = getattr(gate, "tilelang_gate_fp8_partials", None)
+        provided_x = (
+            optional_provided_mxfp8(x)
+            if gate_fp8 is not None and x.shape[0] <= gate.dec_gate_max_rows
+            else None
+        )
+        if provided_x is not None:
+            gate_fp8_partials_kernel(gate, x.shape[0])(
+                provided_x.values,
+                gate.dec_gate_fp8_weight,
+                provided_x.scales.view(torch.uint32),
+                gate.dec_gate_fp8_sf,
+                partials,
+            )
+        else:
+            partials_kernel(gate, x.shape[0])(x, gate.weight, partials)
         if post_gate is not None:
             post_gate()
         image = self.bias_vl is not None and self.image_sentinel_lo > 0
@@ -1360,14 +1493,76 @@ class TileLangGateRouter(TileLangRouter):
         # text layer's, and an absent routing mask, read nothing of these rows.
         ids = _local_mask(input_ids, rows, sp_rows) if image else self._no_image[:rows]
         image_bias, mask = (self.bias_vl.data, ids) if image else (bias, ids)
-        self._kernels[key](
-            partials,
-            bias,
-            image_bias,
-            mask,
-            route_mask if route_mask is not None else self._no_image[:rows],
-            topk_ids,
-            topk_weights,
-            self.routed_scaling_factor,
+        route_mask_arg = route_mask if route_mask is not None else self._no_image[:rows]
+        oea_state = getattr(self, "_oea_state", None)
+        oea_cfg = getattr(self, "_oea_config", None)
+        layer_idx = getattr(self, "_oea_layer_idx", -1)
+        use_oea = (
+            oea_state is not None
+            and oea_cfg is not None
+            and layer_idx >= 0
+            and sp_rows is None
+            and key[1] != "route"
+            and rows >= oea_cfg.min_rows
+            and rows <= oea_state.row_flags.shape[0]
+            and layer_idx < oea_state.cmask_all.shape[0]
         )
+        if use_oea and rows <= 32 and key in self._oea_small_kernels:
+            self._oea_small_kernels[key](
+                partials,
+                bias,
+                image_bias,
+                mask,
+                route_mask_arg,
+                oea_state.row_flags,
+                oea_state.meta,
+                topk_ids,
+                topk_weights,
+                self.routed_scaling_factor,
+            )
+        elif (
+            use_oea
+            and rows > 32
+            and key in self._oea_pass1_kernels
+            and key in self._oea_pass2_kernels
+        ):
+            self._oea_pass1_kernels[key](
+                partials,
+                bias,
+                image_bias,
+                mask,
+                route_mask_arg,
+                oea_state.row_flags,
+                oea_state.meta,
+                oea_state.cmask_all,
+                topk_ids,
+                topk_weights,
+                self.routed_scaling_factor,
+                layer_idx,
+            )
+            self._oea_pass2_kernels[key](
+                partials,
+                bias,
+                image_bias,
+                mask,
+                route_mask_arg,
+                oea_state.row_flags,
+                oea_state.meta,
+                oea_state.cmask_all,
+                topk_ids,
+                topk_weights,
+                self.routed_scaling_factor,
+                layer_idx,
+            )
+        else:
+            self._kernels[key](
+                partials,
+                bias,
+                image_bias,
+                mask,
+                route_mask_arg,
+                topk_ids,
+                topk_weights,
+                self.routed_scaling_factor,
+            )
         return topk_weights, topk_ids
