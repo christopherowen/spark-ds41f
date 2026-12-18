@@ -3248,6 +3248,89 @@ def _embed_row(table, token, step_out, confidence_out, row, tx, per_lane, table_
 
 
 @tilelang.jit(pass_configs=_PASS)
+def first_token_top2_kernel(embed_width: int):
+    """TP2 first Markov step. Reuse the shard pairs and embed only the draw."""
+    rows, steps, slots, vocab = T.dynamic("rows, steps, slots, vocab")
+    stride, pair_stride = T.dynamic("stride, pair_stride", "int64")
+    inputs, requests = T.dynamic("inputs, requests")
+    per_lane = embed_width // 32
+    assert embed_width % 32 == 0
+
+    @T.prim_func
+    def draw(
+        pairs: T.StridedTensor((rows, 8), (pair_stride, 1), T.float32),
+        out: T.Tensor((rows, steps), T.int64),
+        runners: T.Tensor((rows, steps), T.int64),
+        margins: T.Tensor((rows, steps), T.float32),
+        table: T.Tensor((vocab, embed_width), T.bfloat16),
+        next_embed: T.Tensor((rows, embed_width), T.bfloat16),
+        confidence: T.StridedTensor((rows, embed_width), (stride, 1), T.bfloat16),
+        mapping: T.Tensor((inputs,), T.int32),
+        positions: T.Tensor((inputs,), T.int64),
+        temperature: T.Tensor((requests,), T.float32),
+        seeds: T.Tensor((requests,), T.int64),
+        copies: T.Tensor((slots, 3), T.int32),
+        proposal: T.Tensor((slots, 4), T.float32),
+    ):
+        with T.Kernel(rows, threads=32) as row:
+            T.import_source(_HEADER)
+            tx = T.get_thread_binding()
+            best = T.alloc_local((1,), T.float32)
+            first_id = T.alloc_local((1,), T.int32)
+            second = T.alloc_local((1,), T.float32)
+            second_id = T.alloc_local((1,), T.int32)
+            other = T.alloc_local((1,), T.float32)
+            other_id = T.alloc_local((1,), T.int32)
+            other2 = T.alloc_local((1,), T.float32)
+            other2_id = T.alloc_local((1,), T.int32)
+            chosen = T.alloc_shared((1,), T.int32)
+            _select_pairs_top2(
+                pairs, best, first_id, second, second_id, other, other_id,
+                other2, other2_id, row, tx, 2, 2, 4,
+            )
+            if tx == 0:
+                slot = T.alloc_var(T.int32, init=mapping[row * steps])
+                gap = best[0] - second[0]
+                x = T.alloc_var(T.int32, init=first_id[0])
+                y = T.alloc_var(T.int32, init=T.if_then_else(
+                    second_id[0] < vocab, second_id[0], first_id[0]
+                ))
+                if (slot >= 0) & (slot < slots):
+                    proposal[slot, 2] = T.float32(0)
+                    # Copy selection compares yields after drafting. Exclude
+                    # every offer up front, even if its first token matches.
+                    if (
+                        (copies[row, 1] == 0) & (temperature[slot] == T.float32(1))
+                        & (gap >= T.float32(0)) & (y >= 0) & (x != y)
+                        & (x >= 0) & (x < vocab)
+                    ):
+                        anchor = positions[row * steps] - T.int64(1)
+                        word = _randint_at(seeds[slot], anchor, "int64", True)
+                        u = T.cast(
+                            T.shift_right(word, T.uint32(8)), T.float32
+                        ) * T.float32(5.960464477539063e-8)  # 2**-24
+                        odds = T.exp(-gap)
+                        prob = odds / (T.float32(1) + odds)
+                        q = T.alloc_var(T.float32, init=T.float32(1) - prob)
+                        if u < prob:
+                            x = second_id[0]
+                            y = first_id[0]
+                            q = prob
+                        proposal[slot, 0] = T.cast(x, T.float32)
+                        proposal[slot, 1] = T.cast(y, T.float32)
+                        proposal[slot, 2] = q
+                        proposal[slot, 3] = T.cast(anchor, T.float32)
+                out[row, 0] = T.cast(x, T.int64)
+                runners[row, 0] = T.cast(y, T.int64)
+                margins[row, 0] = gap
+                chosen[0] = x
+            T.sync_threads()
+            _embed_row(table, chosen[0], next_embed, confidence, row, tx, per_lane, vocab)
+
+    return draw
+
+
+@tilelang.jit(pass_configs=_PASS)
 def select_first_argmax_kernel(
     output_dtype: str,
     ranks: int,
@@ -3807,6 +3890,7 @@ def markov_embed_calls(
     embed_width: int,
     *,
     top2_branch: bool = False,
+    first_token_top2: bool = False,
 ) -> list:
     """The drafter's Markov embeddings: the anchor's, and the selection that also
     embeds the next step's token."""
@@ -3831,6 +3915,8 @@ def markov_embed_calls(
                 ),
             )
         )
+    if first_token_top2:
+        calls.append(_call(first_token_top2_kernel, embed_width))
     return calls
 
 

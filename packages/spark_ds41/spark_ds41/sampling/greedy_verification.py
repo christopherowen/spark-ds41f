@@ -190,6 +190,7 @@ def sampled_rejection_sample_from_shards(
     dead_row_cut: torch.Tensor | None = None,
     kernel_steps: int | None = None,
     apply_temperature: bool = False,
+    first_proposal: torch.Tensor | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Shard-local block verification and resampling for batches containing
     sampled (``temperature > 0``) requests without gathering full-vocabulary
@@ -222,6 +223,7 @@ def sampled_rejection_sample_from_shards(
         dead_row_cut=dead_row_cut,
         kernel_steps=kernel_steps,
         apply_temperature=apply_temperature,
+        first_proposal=first_proposal,
     )
 
 
@@ -244,6 +246,7 @@ def sampled_rejection_sample_and_alternates_from_shards(
     dead_row_cut: torch.Tensor | None = None,
     kernel_steps: int | None = None,
     apply_temperature: bool = False,
+    first_proposal: torch.Tensor | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     """Single-collective shard-local block verification, resampling, and
     without-replacement sink alternates."""
@@ -276,6 +279,7 @@ def sampled_rejection_sample_and_alternates_from_shards(
         dead_row_cut=dead_row_cut,
         kernel_steps=kernel_steps,
         apply_temperature=apply_temperature,
+        first_proposal=first_proposal,
     )
 
 
@@ -368,6 +372,7 @@ def register_sampled_verification_warmups(
     step_widths: tuple[int, ...] = (),
     dead_rows: bool = False,
     num_alternates: int = 0,
+    first_top2: bool = False,
 ) -> None:
     """Declare the shard-local sampled verification and resampling kernels."""
     from spark_ds41.sampling.tilelang_rejection import (
@@ -382,4 +387,5 @@ def register_sampled_verification_warmups(
         step_widths=step_widths,
         dead_rows=dead_rows,
         num_alternates=num_alternates,
+        first_top2=first_top2,
     )

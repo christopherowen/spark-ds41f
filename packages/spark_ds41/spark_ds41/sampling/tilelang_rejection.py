@@ -67,6 +67,7 @@ Every comparison NaN decides is made in the header: TVM's simplifier rewrites
 # No `from __future__ import annotations`: TileLang reads the prim_func
 # annotations eagerly, and the symbolic shapes must resolve.
 from collections.abc import Callable, Sequence
+from itertools import product
 
 import torch
 
@@ -246,6 +247,18 @@ __device__ __forceinline__ float vllm_live_sum(float m, float s) {
       : "=f"(y)
       : "f"(m), "f"(s));
   return y;
+}
+
+// With two proposal tokens, only the unchosen token y can have
+// positive residual on rejection. Form log(P(y) - Q(y)) in logit units.
+__device__ __forceinline__ float top2_ratio(float lp, float q) {
+  return fminf(0.f, lp - logf(q));
+}
+__device__ __forceinline__ float top2_residual(float y, float mx, float z, float q,
+                                              unsigned int word) {
+  const float diff = log1pf(-q) - ((y - mx) - z);
+  if (!(diff < 0.f)) return -__int_as_float(0x7f800000);
+  return vllm_gumbel_score(y + logf(-expm1f(diff)), word);
 }
 
 // A step of the cumulative log ratio: min(log_p + log_prob, 0), min.f32 (a NaN sum
@@ -2223,10 +2236,12 @@ def prepare_shard_packet_kernel(
     num_candidates: int,
     run: int,
     cut: bool = False,
+    first_top2: bool = False,
 ):
     """Single-pass shard scan producing both ``STATS_BLOCK`` verification statistics
     and the block's top-``num_candidates`` Gumbel/greedy candidates for every live
     row so verification, resampling, and sink alternates share one RoCE all-gather."""
+    top2_len = T.dynamic("top2_len")
     block_stride = _packet_block_stride(num_candidates)
     rows, vocab, blocks, reqs = T.dynamic("rows, vocab, blocks, reqs")
     drafts_len, idx_len, temp_len, seed_len, pos_len, cut_len = T.dynamic(
@@ -2247,6 +2262,7 @@ def prepare_shard_packet_kernel(
         seeds: T.Tensor((seed_len,), T.int64),
         pos: T.Tensor((pos_len,), pos_dtype),
         dead_row_cut: T.Tensor((cut_len,), T.int32),
+        proposal: T.Tensor((top2_len,), T.float32),
         num_speculative_steps: T.int32,
         apply_temperature: T.int32,
         vocab_start: T.int32,
@@ -2324,6 +2340,26 @@ def prepare_shard_packet_kernel(
                 has_stats = (local_pos < end - start - 1) & (
                     local_pos < num_speculative_steps
                 )
+                # The slot follows the request even when its batch row changes.
+                top2_alt = T.alloc_var(T.int32, init=-1)
+                top2_mass = T.alloc_var(T.float32, init=T.float32(0))
+                if first_top2:
+                    if (
+                        (local_pos == 0) & has_stats & (blocks >= 3)
+                        & (state >= 0) & (state * 4 + 3 < top2_len)
+                        & (temp == T.float32(1))
+                    ):
+                        slot = T.cast(state * 4, T.int32)
+                        first_draft = drafts[T.min(t + 1, T.min(end - 1, drafts_len - 1))]
+                        if (
+                            (proposal[slot + 2] > T.float32(0))
+                            & (proposal[slot + 2] < T.float32(1))
+                            & (proposal[slot + 3] == T.cast(pos[t], T.float32))
+                            & (proposal[slot] == T.cast(first_draft, T.float32))
+                            & (first_draft >= 0)
+                        ):
+                            top2_alt = T.cast(proposal[slot + 1], T.int32)
+                            top2_mass = proposal[slot + 2]
                 if has_stats:
                     if temp == T.float32(0):
                         best[0] = values[0]
@@ -2451,6 +2487,20 @@ def prepare_shard_packet_kernel(
                             else:
                                 local_packet[t, base + 2] = T.float32(0)
                                 local_packet[t, base + 3] = T.float32(0)
+                                if first_top2:
+                                    # The other logit and Q travel with this request's
+                                    # own first row, regardless of the verification width.
+                                    if top2_alt >= 0:
+                                        col2 = top2_alt - vocab_start
+                                        if (blk == 1) & (col2 >= 0) & (col2 < vocab):
+                                            local_packet[t, base + 2] = T.float32(2)
+                                            local_packet[t, base + 3] = T.cast(
+                                                logits[t, T.min(T.max(col2, 0), vocab - 1)],
+                                                T.float32,
+                                            )
+                                        if blk == 2:
+                                            local_packet[t, base + 2] = top2_mass
+                                            local_packet[t, base + 3] = T.cast(top2_alt, T.float32)
                 elif tx == 0:
                     local_packet[t, base + 0] = -T.infinity(T.float32)
                     local_packet[t, base + 1] = T.float32(0)
@@ -2470,7 +2520,7 @@ def prepare_shard_packet_kernel(
                 masked_draft = T.alloc_var(
                     T.int64,
                     init=T.if_then_else(
-                        (temp != T.float32(0)) & (~ended), draft, T.int64(-1)
+                        (temp != T.float32(0)) & ((~ended) | (top2_alt >= 0)), draft, T.int64(-1)
                     ),
                 )
                 if temp != T.float32(0):
@@ -2494,7 +2544,7 @@ def prepare_shard_packet_kernel(
                         )
                         if index < vocab:
                             values[j] = T.if_then_else(
-                                T.cast(global_index, T.int64) == masked_draft,
+                                (T.cast(global_index, T.int64) == masked_draft) | (global_index == top2_alt),
                                 -T.infinity(T.float32),
                                 values[j],
                             )
@@ -2560,6 +2610,7 @@ def prepare_shard_packet_key(
     num_candidates: int,
     run: int = 1,
     cut: bool = False,
+    first_top2: bool = False,
 ) -> tuple:
     return (
         _DTYPES[logits_dtype],
@@ -2569,6 +2620,7 @@ def prepare_shard_packet_key(
         int(num_candidates),
         run,
         cut,
+        first_top2,
     )
 
 
@@ -2586,6 +2638,7 @@ def prepare_shard_packet(
     num_candidates: int,
     dead_row_cut: torch.Tensor | None = None,
     apply_temperature: bool = False,
+    first_proposal: torch.Tensor | None = None,
 ) -> None:
     if logits.shape[0] == 0 or cu_num_logits.shape[0] <= 1:
         return
@@ -2599,6 +2652,7 @@ def prepare_shard_packet(
             num_candidates,
             _triton_run(logits),
             dead_row_cut is not None,
+            first_proposal is not None,
         ),
     )
     kernel(
@@ -2613,6 +2667,7 @@ def prepare_shard_packet(
         cu_num_logits.contiguous()
         if dead_row_cut is None
         else dead_row_cut.contiguous(),
+        first_proposal.view(-1) if first_proposal is not None else temperature,
         int(num_speculative_steps),
         int(apply_temperature),
         int(vocab_start),
@@ -2628,6 +2683,7 @@ def verify_and_finish_shard_kernel(
     width: int,
     num_alternates: int = 0,
     cut: bool = False,
+    first_top2: bool = False,
 ):
     """Fused block verification, resampled/bonus token selection, and without-
     replacement sink alternates from one all-gathered shard packet."""
@@ -2685,6 +2741,8 @@ def verify_and_finish_shard_kernel(
             draft_logit = T.alloc_local((1,), T.float32)
             my_val = T.alloc_local((1,), T.float32)
             my_tok = T.alloc_local((1,), T.int64)
+            top2_score = T.alloc_shared((1,), T.float32)
+            top2_token = T.alloc_shared((1,), T.int64)
             log_prob_s = T.alloc_shared((groups,), T.float32)
             uniform_s = T.alloc_shared((groups,), T.float32)
             draft_s = T.alloc_shared((groups,), T.int64)
@@ -2722,7 +2780,7 @@ def verify_and_finish_shard_kernel(
                     sumexp = gathered_packet[row, b_clamped * block_stride + 1]
                     if (
                         gathered_packet[row, b_clamped * block_stride + 2]
-                        != T.float32(0)
+                        == T.float32(1)
                     ):
                         has_draft[0] = 1
                         draft_logit[0] = gathered_packet[
@@ -2803,6 +2861,31 @@ def verify_and_finish_shard_kernel(
                     T.call_extern("float32", "vllm_shifted", logit, row_max[0]),
                     softplus,
                 )
+                if first_top2:
+                    if step == 0:
+                        # One CTA per request. A packed row with zero drafts
+                        # leaves the ordinary target draw untouched.
+                        top2_score[0] = -T.infinity(T.float32)
+                        top2_token[0] = T.int64(-1)
+                        if live & (blocks >= 6) & (temp == T.float32(1)):
+                            q = T.alloc_var(T.float32, init=gathered_packet[start, 2 * block_stride + 2])
+                            if (q > T.float32(0)) & (q < T.float32(1)):
+                                # P'(X)=min(P(X)/Q(X),1). Only Y needs a new
+                                # residual score in the [P-Q]+ distribution.
+                                y = T.cast(gathered_packet[start, 2 * block_stride + 3], T.int32)
+                                src = T.if_then_else(
+                                    gathered_packet[start, block_stride + 2] == T.float32(2),
+                                    1, 1 + blocks // 2,
+                                )
+                                yl = gathered_packet[start, src * block_stride + 3]
+                                top2_token[0] = T.cast(y, T.int64)
+                                top2_score[0] = T.call_extern(
+                                    "float32", "top2_residual", yl, row_max[0], softplus, q,
+                                    T.call_extern("uint32", "vllm_randint32", word, y),
+                                )
+                                log_prob_s[step] = T.call_extern(
+                                    "float32", "top2_ratio", log_prob_s[step], q
+                                )
                 uniform_s[step] = T.call_extern("float32", "vllm_uniform", word)
                 draft_s[step] = draft
                 target_s[step] = target
@@ -2900,6 +2983,20 @@ def verify_and_finish_shard_kernel(
                 ),
                 T.int64(0),
             )
+            if first_top2:
+                # Replace the last candidate of the first block if the
+                # residual beats it. Preserve the global top N and sink alternates.
+                if (stop_pos == 0) & (tx == num_candidates - 1) & (top2_token[0] >= 0):
+                    if top2_score[0] > my_val[0]:
+                        my_tok[0] = top2_token[0]
+                        my_val[0] = top2_score[0]
+                    # A cut at zero still owes the request one target draw.
+                    if cut:
+                        if (dead_row_cut[req] == 0) & (
+                            uniform_s[0] <= T.call_extern("float32", "vllm_exp", log_prob_s[0])
+                        ):
+                            my_tok[0] = T.cast(drafts[start + 1], T.int64)
+                            my_val[0] = T.infinity(T.float32)
             if cand_valid:
                 cand_tok_s[tx] = my_tok[0]
 
@@ -2965,6 +3062,7 @@ def verify_and_finish_shard_key(
     num_speculative_steps: int,
     num_alternates: int = 0,
     cut: bool = False,
+    first_top2: bool = False,
 ) -> tuple:
     return (
         _DTYPES[drafts_dtype],
@@ -2974,6 +3072,7 @@ def verify_and_finish_shard_key(
         num_speculative_steps + 1,
         int(num_alternates),
         cut,
+        first_top2,
     )
 
 
@@ -3137,6 +3236,7 @@ def _run_verify_and_resample_from_shards(
     dead_row_cut: torch.Tensor | None = None,
     kernel_steps: int | None = None,
     apply_temperature: bool = False,
+    first_proposal: torch.Tensor | None = None,
     num_alternates: int = 0,
     local_packet: torch.Tensor | None = None,
     sampled: torch.Tensor | None = None,
@@ -3152,6 +3252,9 @@ def _run_verify_and_resample_from_shards(
     block_stride = _packet_block_stride(num_candidates)
     local_blocks = -(-max(shard_vocab, target_logits.stride(0)) // STATS_BLOCK)
     packet_width = local_blocks * block_stride
+    # TP2, with two spare metadata pairs per shard (blocks 1 and 2).
+    if tp_size != 2 or all_gather_fn is None or local_blocks < 3:
+        first_proposal = None
 
     use_persistent = (
         target_logits.is_cuda
@@ -3182,6 +3285,7 @@ def _run_verify_and_resample_from_shards(
         num_candidates=num_candidates,
         dead_row_cut=dead_row_cut,
         apply_temperature=apply_temperature,
+        first_proposal=first_proposal,
     )
 
     if tp_size > 1 and all_gather_fn is not None:
@@ -3218,6 +3322,7 @@ def _run_verify_and_resample_from_shards(
                 steps,
                 num_alternates,
                 dead_row_cut is not None,
+                first_proposal is not None,
             ),
         )
         finish_fn(
@@ -3263,6 +3368,7 @@ def verify_and_resample_from_shards(
     local_pairs: torch.Tensor | None = None,
     sampled: torch.Tensor | None = None,
     num_sampled: torch.Tensor | None = None,
+    first_proposal: torch.Tensor | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Shard-local block verification and resampling in a single collective
     round-trip without all-gathering full-vocabulary logits."""
@@ -3290,6 +3396,7 @@ def verify_and_resample_from_shards(
         dead_row_cut=dead_row_cut,
         kernel_steps=kernel_steps,
         apply_temperature=apply_temperature,
+        first_proposal=first_proposal,
         num_alternates=0,
         sampled=sampled,
         num_sampled=num_sampled,
@@ -3316,6 +3423,7 @@ def verify_resample_and_alternates_from_shards(
     dead_row_cut: torch.Tensor | None = None,
     kernel_steps: int | None = None,
     apply_temperature: bool = False,
+    first_proposal: torch.Tensor | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     """Single-collective shard-local block verification, resampling, and
     without-replacement sink alternates."""
@@ -3338,6 +3446,7 @@ def verify_resample_and_alternates_from_shards(
         dead_row_cut=dead_row_cut,
         kernel_steps=kernel_steps,
         apply_temperature=apply_temperature,
+        first_proposal=first_proposal,
         num_alternates=num_alternates,
     )
     assert out_alternates is not None
@@ -3555,6 +3664,7 @@ def shard_rejection_calls(
     step_widths: Sequence[int],
     cuts: Sequence[bool] = (False,),
     num_alternates: int = 0,
+    first_top2: bool = False,
 ) -> list:
     local_blocks = -(-shard_vocab_size // STATS_BLOCK)
     total_blocks = tp_size * local_blocks
@@ -3564,6 +3674,7 @@ def shard_rejection_calls(
     calls = [
         _call(resample_shard_pair_kernel, resample_blocks),
     ]
+    modes = (False, True) if first_top2 else (False,)
     for cut in cuts:
         calls.append(
             _call(
@@ -3587,7 +3698,7 @@ def shard_rejection_calls(
                     ),
                 )
             )
-            for alts in alt_widths:
+            for alts, mode in product(alt_widths, modes):
                 calls.append(
                     _call(
                         verify_and_finish_shard_kernel,
@@ -3599,6 +3710,7 @@ def shard_rejection_calls(
                             steps,
                             alts,
                             cut,
+                            mode,
                         ),
                     )
                 )
@@ -3632,10 +3744,12 @@ def shard_rejection_calls(
                         cands,
                         run,
                         cut,
+                        mode,
                     ),
                 )
                 for cut in cuts
                 for cands in cand_widths
+                for mode in modes
             ]
     return calls
 
@@ -3648,6 +3762,7 @@ def register_shard_block_verification(
     step_widths: Sequence[int] = (),
     dead_rows: bool = False,
     num_alternates: int = 0,
+    first_top2: bool = False,
 ) -> None:
     cuts = (False, True) if dead_rows else (False,)
     widths = tuple(dict.fromkeys(step_widths or (num_speculative_steps,)))
@@ -3659,5 +3774,6 @@ def register_shard_block_verification(
             widths,
             cuts,
             num_alternates=num_alternates,
+            first_top2=first_top2,
         )
     )
