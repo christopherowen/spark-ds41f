@@ -1541,6 +1541,16 @@ class SparkModelRunnerMixin:
                 if sink_obj is not None and getattr(sink_obj, "rejection", False)
                 else 0
             )
+            from spark_ds41.cluster_features import get_additional_config
+
+            if (
+                get_additional_config(self.vllm_config).get("dspark_first_token_top2") is True
+                and get_tensor_model_parallel_world_size() == 2
+                and hasattr(self.speculator, "bind_first_token_top2")
+            ):
+                self.speculator.bind_first_token_top2(
+                    self.sampler.sampling_states, self.copy_drafter
+                )
             register_sampled_verification_warmups(
                 logits_dtype=(processor.head_dtype or head.weight.dtype),
                 shard_vocab_size=head.num_embeddings_per_partition,
@@ -1558,6 +1568,7 @@ class SparkModelRunnerMixin:
                 ),
                 dead_rows=dead_rows,
                 num_alternates=sink_num_alternates,
+                first_top2=getattr(self.speculator, "first_proposal", None) is not None,
             )
         if isinstance(self.speculator, DFlashSpeculator):
             self.speculator.register_warmups(
@@ -2006,6 +2017,7 @@ class SparkModelRunnerMixin:
                     dead_row_cut=dead_row_cut,
                     kernel_steps=kernel_steps,
                     apply_temperature=apply_temperature,
+                    first_proposal=getattr(self.speculator, "first_proposal", None),
                 )
             )
             sink_alternates = SinkAlternates(alt_tokens)
@@ -2028,6 +2040,7 @@ class SparkModelRunnerMixin:
                 dead_row_cut=dead_row_cut,
                 kernel_steps=kernel_steps,
                 apply_temperature=apply_temperature,
+                first_proposal=getattr(self.speculator, "first_proposal", None),
             )
             if rejection:
                 assert self.sink is not None
@@ -2328,6 +2341,7 @@ class SparkModelRunnerMixin:
                 dead_row_cut=fast_dead_cut,
                 kernel_steps=kernel_steps,
                 apply_temperature=fast_apply_temp,
+                first_proposal=getattr(self.speculator, "first_proposal", None),
             )
             fast_num_sampled, fast_num_rejected = get_num_sampled_and_rejected(
                 fast_num_sampled,

@@ -292,6 +292,7 @@ class DSparkSpeculator(DFlashSpeculator):
         self._greedy_shard_pairs = torch.empty(
             (self.max_num_reqs, 4), dtype=torch.float32, device=device
         )
+        self.first_proposal: torch.Tensor | None = None
         self.draft_runner_up_tokens = torch.zeros_like(self.draft_tokens)
         self.draft_top2_margins = torch.zeros(
             (self.max_num_reqs, self.num_speculative_steps),
@@ -420,6 +421,27 @@ class DSparkSpeculator(DFlashSpeculator):
             self.acceptance_estimator.reset_for_confidence_head(
                 warm_start=True, with_margin=self._confidence_margin
             )
+
+    def bind_first_token_top2(self, sampling_states: Any, copier: Any) -> None:
+        """Bind the target sampler and pending copy offers before graph capture."""
+        if self._top2_branch_margin > 0:
+            raise ValueError("First-token sampling conflicts with Markov branch promotion")
+        n = self.max_num_reqs
+        device = self.draft_tokens.device
+        self._target_temperature = sampling_states.temperature.gpu
+        self._target_seeds = sampling_states.seeds.gpu
+        self._copy_offers = (
+            copier.chosen if copier is not None
+            else torch.zeros((n, 3), dtype=torch.int32, device=device)
+        )
+        # [draw, other token, Q(draw), anchor position], keyed by request slot.
+        self.first_proposal = torch.zeros((n, 4), dtype=torch.float32, device=device)
+
+    def add_request(self, req_index: int, new_req_data: Any) -> None:
+        super().add_request(req_index, new_req_data)
+        # Slots can be reassigned on admission/resume, even at the same position.
+        if self.first_proposal is not None:
+            self.first_proposal[req_index].zero_()
 
     def observe_verification(
         self,
@@ -650,6 +672,7 @@ class DSparkSpeculator(DFlashSpeculator):
                     get_tensor_model_parallel_world_size(),
                     table.shape[1],
                     top2_branch=use_top2,
+                    first_token_top2=self.first_proposal is not None,
                 )
             )
 
@@ -798,8 +821,24 @@ class DSparkSpeculator(DFlashSpeculator):
                     )
                 draft_sampled_i = self.draft_tokens[:num_reqs, i]
                 has_embed = table is not None and i + 1 < active_steps
+                gathered = tensor_model_parallel_all_gather(pairs, dim=-1)
+                if i == 0 and has_embed and use_top2 and self.first_proposal is not None:
+                    from spark_ds41.sampling import tilelang_sampling as sampling
+
+                    draw = sampling._kernel(sampling.first_token_top2_kernel, table.shape[1])
+                    draw(
+                        gathered, self.draft_tokens[:num_reqs],
+                        self.draft_runner_up_tokens[:num_reqs],
+                        self.draft_top2_margins[:num_reqs],
+                        table, step_embed, confidence_embeds[:, 1],
+                        self.sample_idx_mapping, self.sample_pos,
+                        self._target_temperature, self._target_seeds,
+                        self._copy_offers, self.first_proposal,
+                    )
+                    prev = draft_sampled_i
+                    continue
                 select_first_argmax(
-                    tensor_model_parallel_all_gather(pairs, dim=-1),
+                    gathered,
                     draft_sampled_i,
                     pair_width=4,
                     embed=(
