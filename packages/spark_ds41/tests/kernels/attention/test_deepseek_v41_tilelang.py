@@ -993,7 +993,18 @@ def _ref_mla(q, swa, swa_idx, swa_len, sinks, idx=None, idx_slots=None, idx_len=
     return out.bfloat16()
 
 
-def _mla_case(idx_width, heads, rows, swa_width=128, swa_page=128, idx_page=128):
+def _mla_case(
+    idx_width,
+    heads,
+    rows,
+    swa_width=128,
+    swa_page=128,
+    idx_page=128,
+    *,
+    split_max_rows=None,
+    swa_lengths=None,
+    idx_lengths=None,
+):
     """Random queries, sinks, packed caches and selection lists for ``rows`` rows."""
     gen = _gen(1)
     swa_pages, idx_pages, idx_context = 24, 40, 4096
@@ -1003,10 +1014,13 @@ def _mla_case(idx_width, heads, rows, swa_width=128, swa_page=128, idx_page=128)
         torch.randn((swa_pages * swa_page, HEAD_DIM), generator=gen, device=DEVICE)
     )
 
-    def lists(width, extent, min_len):
-        lengths = torch.randint(
-            min_len, width + 1, (rows,), generator=gen, device=DEVICE, dtype=torch.int32
-        )
+    def lists(width, extent, min_len, fixed_lengths=None):
+        if fixed_lengths is not None:
+            lengths = torch.tensor(fixed_lengths, device=DEVICE, dtype=torch.int32)
+        else:
+            lengths = torch.randint(
+                min_len, width + 1, (rows,), generator=gen, device=DEVICE, dtype=torch.int32
+            )
         chosen = torch.stack(
             [
                 torch.randperm(extent, generator=gen, device=DEVICE)[:width]
@@ -1016,10 +1030,11 @@ def _mla_case(idx_width, heads, rows, swa_width=128, swa_page=128, idx_page=128)
         keep = torch.arange(width, device=DEVICE) < lengths[:, None]
         return torch.where(keep, chosen, -1).to(torch.int32).contiguous(), lengths
 
-    swa_idx, swa_len = lists(swa_width, swa_pages * swa_page, 1)
+    swa_idx, swa_len = lists(swa_width, swa_pages * swa_page, 1, swa_lengths)
     plan = SparseMlaV41Plan(
         heads, swa_width, idx_width, idx_page, swa_page_size=swa_page,
-        max_rows=rows, decode_max_rows=rows, split_max_rows=rows,
+        max_rows=rows, decode_max_rows=rows,
+        split_max_rows=rows if split_max_rows is None else split_max_rows,
     )  # fmt: skip
     case = dict(
         plan=plan, q=q, sinks=sinks, swa=swa, swa_idx=swa_idx, swa_len=swa_len,
@@ -1029,7 +1044,7 @@ def _mla_case(idx_width, heads, rows, swa_width=128, swa_page=128, idx_page=128)
         idx = _pack_idx(
             torch.randn((idx_pages * idx_page, HEAD_DIM), generator=gen, device=DEVICE)
         )
-        idx_logical, idx_len = lists(idx_width, idx_context, 0)
+        idx_logical, idx_len = lists(idx_width, idx_context, 0, idx_lengths)
         table = torch.stack(
             [
                 torch.randperm(idx_pages, generator=gen, device=DEVICE)[
@@ -1330,20 +1345,58 @@ def test_wo_input_is_the_reference_rotation_and_act_quant(block_heads, threads):
 
 
 def test_sparse_mla_plan_routes_right_sizes_head_block_and_decode_waves(monkeypatch):
-    """16-head ranks (TP3 rank 2 and TP4) use a 16-head, 128-thread block in extend
-    and decode instead of padding to 32 heads / 256 threads, and multi-segment layers
-    keep segment-split decode until unsplit extend fills one wave of SMs."""
+    """16-head indexed layers default to the register-Q BI=64 256-thread kernel
+    (with 2-wave decode cutoff and no split route); SWA-only, explicit split, and
+    SPARK_DS41F_TP4_MLA_BI64=0 preserve the 16-head BI=32 128-thread path."""
     from types import SimpleNamespace
+    from spark_ds41.tilelang.sparse_mla import (
+        sparse_mla_fwd_v41,
+        sparse_mla_fwd_v41_tp4_qfrag,
+    )
 
     monkeypatch.setattr(
         torch.cuda,
         "get_device_properties",
         lambda _device: SimpleNamespace(multi_processor_count=48),
     )
+
+    # Default TP4 register-Q BI=64 route for 16-head indexed layers (flag unset).
+    monkeypatch.delenv("SPARK_DS41F_TP4_MLA_BI64", raising=False)
+    r16_q = SparseMlaV41Plan.routes(16, 128, 512, 128, swa_page_size=128, max_rows=2048)
+    assert r16_q.segments == 5
+    assert r16_q.split_max_rows == 0
+    assert r16_q.decode_max_rows == 19
+    assert r16_q.kernels["extend"][0] is sparse_mla_fwd_v41_tp4_qfrag
+    assert r16_q.kernels["extend"][2]["block_H"] == 16
+    assert r16_q.kernels["extend"][2]["block_I"] == 64
+    assert r16_q.kernels["extend"][2]["threads"] == 256
+    assert r16_q.kernels["extend"][2]["segment_chunks"] == 2
+    assert r16_q.kernels["decode"][0] is sparse_mla_fwd_v41_tp4_qfrag
+    assert r16_q.kernels["decode"][2]["threads"] == 256
+    assert "split" not in r16_q.kernels
+
+    # SWA-only (idx_width=0), wide plans exceeding SMEM, and explicit split keep stock BI=32.
+    swa16 = SparseMlaV41Plan.routes(16, 128, 0, 128, swa_page_size=128, max_rows=2048)
+    assert swa16.kernels["extend"][0] is sparse_mla_fwd_v41
+    assert swa16.kernels["extend"][2]["block_I"] == 32
+    wide16 = SparseMlaV41Plan.routes(
+        16, 128, 4096, 128, swa_page_size=128, max_rows=2048, decode_max_rows=0
+    )
+    assert wide16.kernels["extend"][0] is sparse_mla_fwd_v41
+    assert wide16.kernels["extend"][2]["block_I"] == 32
+    r16_split = SparseMlaV41Plan.routes(
+        16, 128, 512, 128, swa_page_size=128, max_rows=2048, split_max_rows=4
+    )
+    assert r16_split.kernels["extend"][0] is sparse_mla_fwd_v41
+    assert r16_split.split_max_rows == 4
+
+    # Env fallback restores the legacy 16-head, 128-thread, 3-route plan.
+    monkeypatch.setenv("SPARK_DS41F_TP4_MLA_BI64", "0")
     r16 = SparseMlaV41Plan.routes(16, 128, 512, 128, swa_page_size=128, max_rows=2048)
     assert r16.segments == 5
     assert r16.split_max_rows == 9
     assert r16.decode_max_rows == 28
+    assert r16.kernels["extend"][0] is sparse_mla_fwd_v41
     assert r16.kernels["extend"][2]["block_H"] == 16
     assert r16.kernels["extend"][2]["threads"] == 128
     assert r16.kernels["decode"][2]["block_H"] == 16
@@ -1388,6 +1441,40 @@ def test_sparse_mla_short_indexed_segments_match_across_routes(heads, rows=6):
     )
     for kernel, out in outs.items():
         assert torch.equal(out, outs["extend"]), f"{kernel} differs from extend"
+
+
+def test_sparse_mla_tp4_qfrag_edge_rows_match_across_routes(monkeypatch):
+    """TP4 register-Q BI=64 extend and decode match bit for bit on empty rows,
+    SWA-only rows (idx_len=0), indexed-only rows (swa_len=0), and full rows."""
+    from spark_ds41.tilelang.sparse_mla import sparse_mla_fwd_v41_tp4_qfrag
+
+    monkeypatch.delenv("SPARK_DS41F_TP4_MLA_BI64", raising=False)
+    routes = SparseMlaV41Plan.routes(
+        16, 128, 512, 128, swa_page_size=128, max_rows=6, decode_max_rows=6, split_max_rows=0
+    )
+    assert routes.kernels["extend"][0] is sparse_mla_fwd_v41_tp4_qfrag
+    assert routes.kernels["decode"][0] is sparse_mla_fwd_v41_tp4_qfrag
+
+    case = _mla_case(
+        512,
+        16,
+        6,
+        split_max_rows=0,
+        swa_lengths=[0, 0, 64, 128, 128, 128],
+        idx_lengths=[0, 130, 0, 17, 256, 512],
+    )
+    assert int((case["idx_logical"][1, :130] >= 0).sum().item()) == 130
+    assert int((case["swa_idx"][0] >= 0).sum().item()) == 0
+    assert int((case["idx_logical"][0] >= 0).sum().item()) == 0
+
+    outs = _mla_run(case)
+    assert set(outs) == {"extend", "decode"}
+    ref = _mla_ref(case)
+    torch.testing.assert_close(
+        outs["extend"].float(), ref.float(), rtol=0.13, atol=2e-2
+    )
+    assert torch.equal(outs["extend"][0], torch.zeros_like(outs["extend"][0]))
+    assert torch.equal(outs["decode"], outs["extend"])
 
 
 def test_indexer_score_vectorizes_kpool_loads_and_coschedules_dense_rows():
