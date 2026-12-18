@@ -259,3 +259,104 @@ def test_wo_a_casts_as_per_token_cast():
         assert torch.equal(
             sf, ref_sf.contiguous().view(torch.uint8)[:, : sf.shape[1]]
         ), rows
+
+
+def test_wo_projection_mxfp8_input(monkeypatch):
+    """TileLangWOProjection accepts pre-quantized MXFP8 (E4M3 values + UE8M0 scales)
+    directly from sparse_mla(mxfp8_out=True) and is bit-exact across row counts."""
+    from spark_ds41.model.attention import _Mxfp8AttnOut
+
+    monkeypatch.setenv("SPARK_DS41F_WOA_MXFP8", "1")
+    wo_a = _block32(GROUPS * RANK, HEADS // GROUPS * HEAD_DIM, 11)
+    wo_b = _block32(HIDDEN, GROUPS * RANK, 12)
+    wo = TileLangWOProjection(wo_a, wo_b, groups=GROUPS)
+    assert wo.accepts_mxfp8
+    wo.declare_kernels()
+    rows = max(ROWS)
+    gen = _gen(14)
+    o = torch.randn((rows, HEADS, HEAD_DIM), generator=gen, device=DEVICE).bfloat16()
+    positions = torch.randint(0, 4096, (rows,), generator=gen, device=DEVICE)
+    prepared = wo_input_reference(o, positions, rope_table())
+    q_vals, q_sf = quant_common.per_token_cast(
+        prepared.view(rows, -1), "e4m3", 32, round_sf=True, use_packed_ue8m0=True
+    )
+    mxfp8_in = _Mxfp8AttnOut(
+        q_vals.view(rows, HEADS, HEAD_DIM),
+        q_sf.contiguous().view(torch.uint8)[:, : HEADS * HEAD_DIM // 32].view(
+            rows, HEADS, HEAD_DIM // 32
+        ),
+    )
+    scratch = torch.empty(32 << 20, dtype=torch.uint8, device=DEVICE)
+
+    def project(inp, count):
+        out = torch.empty((count, HIDDEN), dtype=torch.bfloat16, device=DEVICE)
+        with use_preallocated_workspace(scratch):
+            wo(inp[:count], out)
+        return out
+
+    full_mxfp8 = project(mxfp8_in, rows)
+    full_bf16 = project(prepared, rows)
+    assert torch.equal(full_mxfp8, full_bf16)
+    for count in ROWS:
+        assert torch.equal(project(mxfp8_in, count), full_mxfp8[:count]), f"rows={count}"
+
+
+def test_wo_sp_overlap_bf16_tail_slice_guard(monkeypatch):
+    """Under BF16 WO-A (SPARK_DS41F_WOA_MXFP8=0), TP4 with 513 tokens gives rank 3
+    126 real rows (which require split-K partials), so the overlap guard falls back
+    to the full-row path without error; 516 tokens (129 real rows per rank) overlaps."""
+    from spark_ds41.model import sp_prefill
+    from spark_ds41.tilelang import wo as tl_wo
+
+    monkeypatch.setenv("SPARK_DS41F_WOA_MXFP8", "0")
+    monkeypatch.setenv("SPARK_DS41F_WO_SP_OVERLAP", "1")
+    wo_a = _block32(GROUPS * RANK, HEADS // GROUPS * HEAD_DIM, 21)
+    wo_b = _block32(HIDDEN, GROUPS * RANK, 22)
+    wo = TileLangWOProjection(wo_a, wo_b, groups=GROUPS)
+    assert not wo.accepts_mxfp8
+    wo.declare_kernels()
+    wo.enable_sp((GROUPS,) * 4)
+    p_calls = {
+        c: call[0](*call[1], **call[2]) for c, call in wo._sp_prefill_calls().items()
+    }
+    wo.b.tilelang_prefill = p_calls[GROUPS * RANK]
+    wo.b.tilelang_decode_rows = 128
+    wo.sp_shards = (wo.b,) * 4
+
+    scratch = torch.empty(64 << 20, dtype=torch.uint8, device=DEVICE)
+
+    class _StubSP(sp_prefill.SPRows):
+        def exchange_many_ring4_phased(self, side, *pairs):
+            return None
+
+        def exchange_many_into(self, *pairs):
+            for send, recv in pairs:
+                for peer in range(self.world_size):
+                    if peer != self.rank:
+                        recv[peer].copy_(send[peer])
+
+    for tokens, expect_overlap in ((513, False), (516, True)):
+        o = torch.randn((tokens, HEADS, HEAD_DIM), generator=_gen(tokens), device=DEVICE).bfloat16()
+        calls: list[int] = []
+        orig_a = wo.a
+
+        def _spy(x, xq, sf, partials=None):
+            calls.append(int(x.shape[0]))
+            return orig_a(x, xq, sf, partials)
+
+        wo.a = _spy
+        wo.a.columns = orig_a.columns
+        wo.a.partial_specs = orig_a.partial_specs
+        try:
+            sp = _StubSP(tokens, world_size=4, rank=3, unreduced=True)
+            with use_preallocated_workspace(scratch):
+                parts = wo.project_sp(o, sp)
+            assert parts.shape == (sp.world_size, sp.local_rows, HIDDEN)
+            if expect_overlap:
+                assert len(calls) > 1, calls
+            else:
+                assert calls == [tokens], calls
+        finally:
+            wo.a = orig_a
+
+

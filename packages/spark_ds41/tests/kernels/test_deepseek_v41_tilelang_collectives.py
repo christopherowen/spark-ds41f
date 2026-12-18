@@ -447,3 +447,41 @@ def test_rank_shards_of_partial_packs_preserve_payload_bits():
     got = concat_rank_shards(gathered, 2, (4, 5))
     assert got is not None and got.is_contiguous()
     assert torch.equal(got.view(torch.int16), expected.view(torch.int16))
+
+
+def test_exchange_many_into_ring4(topology):
+    """Grouped 2-phase ring4_relay exchanges multiple (chunks, parts) pairs across
+    four ranks in 2 NCCL groups with zero opposite-rank sends."""
+    from spark_ds41.tilelang.collectives import exchange_many_into_ring4
+
+    topology("ring")
+    world = 4
+    fabric = _Fabric(world, switched=False)
+    torch.manual_seed(41)
+    xq_in = [torch.randint(-120, 120, (world, 7, 16), dtype=torch.int8) for _ in range(world)]
+    sf_in = [torch.randint(100, 140, (world, 7, 2), dtype=torch.uint8) for _ in range(world)]
+    xq_out = [torch.zeros_like(t) for t in xq_in]
+    sf_out = [torch.zeros_like(t) for t in sf_in]
+
+    def worker(rank: int) -> None:
+        comm = _Comm(fabric, rank)
+        exchange_many_into_ring4(
+            comm,
+            ((xq_in[rank], xq_out[rank]), (sf_in[rank], sf_out[rank])),
+            rank,
+            world,
+        )
+
+    threads = [threading.Thread(target=worker, args=(r,)) for r in range(world)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+
+    for r in range(world):
+        assert fabric.groups[r] == 2
+        for peer in range(world):
+            if peer != r:
+                assert torch.equal(xq_out[r][peer], xq_in[peer][r])
+                assert torch.equal(sf_out[r][peer], sf_in[peer][r])
+

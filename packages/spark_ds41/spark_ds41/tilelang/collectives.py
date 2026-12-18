@@ -621,6 +621,73 @@ def rank_order_sum(
     return out
 
 
+
+_RING4_RELAY_CACHE: dict[tuple, torch.Tensor] = {}
+
+
+def _ring4_relay_buf(template: torch.Tensor, tag: int) -> torch.Tensor:
+    """Per-(device, stream, tag) reusable CUDA relay buffer for ring4_relay."""
+    if not template.is_cuda:
+        return torch.empty_like(template)
+    nbytes = template.numel() * template.element_size()
+    stream_id = torch.cuda.current_stream(template.device).cuda_stream
+    key = (template.device, stream_id, tag)
+    buf = _RING4_RELAY_CACHE.get(key)
+    if buf is None or buf.numel() < nbytes:
+        buf = torch.empty(max(nbytes, 1), dtype=torch.uint8, device=template.device)
+        _RING4_RELAY_CACHE[key] = buf
+    return buf[:nbytes].view(template.dtype).view(template.shape)
+
+
+def exchange_many_into_ring4(
+    comm,
+    pairs,
+    rank: int,
+    world: int,
+    *,
+    phase1_event: torch.cuda.Event | None = None,
+    stream: torch.cuda.Stream | None = None,
+) -> None:
+    """Grouped 2-phase ring4_relay for one or more (chunks, parts) pairs.
+
+    Phase 1 delivers parts[prv] and parts[nxt] plus relay halves; if phase1_event
+    is provided, it is recorded on ``stream`` right after Phase 1 so the caller
+    can consume parts[nxt]/parts[prv] while Phase 2 relays parts[opp].
+    """
+    assert world == 4
+    nxt, prv, opp = (rank + 1) % 4, (rank + 3) % 4, (rank + 2) % 4
+    staged = []
+    for idx, (chunks, parts) in enumerate(pairs):
+        half = -(-chunks.shape[1] // 2)
+        opp_a = chunks[opp, :half]
+        opp_b = chunks[opp, half:]
+        relay_a = _ring4_relay_buf(opp_a, idx * 2)
+        relay_b = _ring4_relay_buf(opp_b, idx * 2 + 1)
+        staged.append((chunks, parts, opp_a, opp_b, relay_a, relay_b, half))
+    comm.group_start()
+    for chunks, parts, opp_a, opp_b, relay_a, relay_b, _half in staged:
+        _send(comm, chunks[nxt], nxt)
+        _send(comm, opp_a, nxt)
+        _send(comm, chunks[prv], prv)
+        _send(comm, opp_b, prv)
+        _recv(comm, parts[prv], prv)
+        _recv(comm, relay_a, prv)
+        _recv(comm, parts[nxt], nxt)
+        _recv(comm, relay_b, nxt)
+    comm.group_end()
+    if phase1_event is not None:
+        if stream is not None:
+            phase1_event.record(stream)
+        else:
+            phase1_event.record()
+    comm.group_start()
+    for _chunks, parts, _opp_a, _opp_b, relay_a, relay_b, half in staged:
+        _send(comm, relay_a, nxt)
+        _send(comm, relay_b, prv)
+        _recv(comm, parts[opp][:half], prv)
+        _recv(comm, parts[opp][half:], nxt)
+    comm.group_end()
+
 def exchange_into(
     comm, chunks: torch.Tensor, parts: torch.Tensor, rank: int, world: int
 ) -> None:
@@ -631,28 +698,7 @@ def exchange_into(
     row range of a larger buffer will do). ``comm`` is the group's PyNCCL
     communicator (``send``, ``recv``, ``group_start``, ``group_end``)."""
     if world == 4 and ring4_relay():
-        nxt, prv, opp = (rank + 1) % 4, (rank + 3) % 4, (rank + 2) % 4
-        half = -(-chunks.shape[1] // 2)
-        # Halves of the opposite rank's chunks, in transit: from the previous rank
-        # for the next one (rows :half), from the next rank for the previous one.
-        relay_a = torch.empty_like(chunks[0, :half])
-        relay_b = torch.empty_like(chunks[0, half:])
-        comm.group_start()
-        _send(comm, chunks[nxt], nxt)
-        _send(comm, chunks[opp, :half], nxt)
-        _send(comm, chunks[prv], prv)
-        _send(comm, chunks[opp, half:], prv)
-        _recv(comm, parts[prv], prv)
-        _recv(comm, relay_a, prv)
-        _recv(comm, parts[nxt], nxt)
-        _recv(comm, relay_b, nxt)
-        comm.group_end()
-        comm.group_start()
-        _send(comm, relay_a, nxt)
-        _send(comm, relay_b, prv)
-        _recv(comm, parts[opp, :half], prv)
-        _recv(comm, parts[opp, half:], nxt)
-        comm.group_end()
+        exchange_many_into_ring4(comm, ((chunks, parts),), rank, world)
     else:
         comm.group_start()
         for peer in range(world):

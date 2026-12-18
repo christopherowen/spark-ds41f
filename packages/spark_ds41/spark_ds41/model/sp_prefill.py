@@ -103,6 +103,7 @@ each slice runs under the combine of this rank's block and of the next slice.
 """
 
 from collections.abc import Callable, Iterator
+import os
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -345,14 +346,18 @@ class SPRows:
         device = inputs[0].device
         side = _side_stream(device)
         ready_ev, done_ev = _next_gather_events(device)
-        outs = self._launch_pynccl_gather(
-            inputs,
-            limits,
-            comm,
-            stream=side,
-            ready_event=ready_ev,
-            done_event=done_ev,
-        )
+        try:
+            outs = self._launch_pynccl_gather(
+                inputs,
+                limits,
+                comm,
+                stream=side,
+                ready_event=ready_ev,
+                done_event=done_ev,
+            )
+        except Exception:
+            torch.cuda.current_stream(device).wait_stream(side)
+            raise
         # Keep both contiguous sources and outputs alive until main waits on done_ev
         # so the caching allocator cannot recycle them on main mid-transfer.
         held: tuple[list[torch.Tensor], tuple[torch.Tensor, ...]] | None = (
@@ -407,16 +412,16 @@ class SPRows:
                 f"SP MXFP8 gather expects {local} rows, got {x_q.rows.shape}"
             )
         rows_q = mxfp8_rows(self.num_tokens)
+        rows = torch.empty(
+            (self.num_tokens, *x_q.rows.shape[1:]),
+            dtype=x_q.rows.dtype,
+            device=x_q.rows.device,
+        )
         (values, scales, *rest), wait = self.gather_many_async(
             x_q.values[:local],
             x_q.scales[:local],
             *extra,
             padded_rows=(rows_q, rows_q),
-        )
-        rows = torch.empty(
-            (self.num_tokens, *x_q.rows.shape[1:]),
-            dtype=x_q.rows.dtype,
-            device=x_q.rows.device,
         )
         return (MXFP8Rows(rows, values, scales), *rest), wait
 
@@ -716,6 +721,7 @@ class SPRows:
         dev_comm = get_tp_group().device_communicator
         comm = dev_comm.pynccl_comm
         roce_comm = _tp_roce_comm()
+        group_ring4 = os.environ.get("SPARK_DS41F_GROUP_RING4", "1") != "0"
         nccl_pairs = []
         for send, recv in pairs:
             if (
@@ -727,6 +733,17 @@ class SPRows:
             else:
                 nccl_pairs.append((send, recv))
         if not nccl_pairs:
+            return
+        if (
+            group_ring4
+            and self.world_size == 4
+            and collectives.ring4_relay()
+            and hasattr(comm, "group_start")
+            and all(isinstance(recv, torch.Tensor) for _, recv in nccl_pairs)
+        ):
+            collectives.exchange_many_into_ring4(
+                comm, nccl_pairs, self.rank, self.world_size
+            )
             return
         if (
             len(nccl_pairs) == 1
@@ -745,6 +762,41 @@ class SPRows:
                     collectives._send(comm, send[peer], peer)
                     collectives._recv(comm, recv[peer], peer)
         comm.group_end()
+
+
+
+    def exchange_many_ring4_phased(
+        self, side: torch.cuda.Stream, *pairs
+    ) -> torch.cuda.Event | None:
+        """Run grouped 2-phase ring4_relay on ``side`` and return an event recorded
+        after Phase 1 (when recv[nxt] and recv[prv] are ready), or None if fallback."""
+        if (
+            self.world_size != 4
+            or os.environ.get("SPARK_DS41F_GROUP_RING4", "1") == "0"
+            or not model_parallel_is_initialized()
+            or not all(isinstance(recv, torch.Tensor) for _, recv in pairs)
+        ):
+            return None
+        from spark_ds41.tilelang import collectives
+
+        if not collectives.ring4_relay():
+            return None
+        roce_comm = _tp_roce_comm()
+        if roce_comm is not None and any(
+            _roce_should_exchange(roce_comm, send, recv) for send, recv in pairs
+        ):
+            return None
+        dev_comm = get_tp_group().device_communicator
+        comm = dev_comm.pynccl_comm
+        if not hasattr(comm, "group_start"):
+            return None
+        ev_p1 = torch.cuda.Event(enable_timing=False)
+        with torch.cuda.stream(side):
+            collectives.exchange_many_into_ring4(
+                comm, pairs, self.rank, self.world_size,
+                phase1_event=ev_p1, stream=side,
+            )
+        return ev_p1
 
 
 _DEFAULT_GATHER_MXFP8 = SPRows.gather_mxfp8
@@ -777,7 +829,7 @@ def engram_slices(num_tokens: int) -> int:
 # The MoE output is exchanged in one slice per this many tokens: each slice's
 # exchange runs under the combine of the next. A slice's message to a peer is at
 # least 1,024 rows at TP4, so an exchange's fixed cost stays small beside it.
-MOE_SLICE_TOKENS = 4096
+MOE_SLICE_TOKENS = int(os.environ.get("SPARK_DS41F_MOE_SLICE_TOKENS", "4096"))
 
 
 def moe_slices(num_tokens: int) -> int:
@@ -894,9 +946,12 @@ def _roce_should_exchange(
 
 
 def _side_stream(device: torch.device) -> torch.cuda.Stream:
-    """One stream per device for the reduce-scatters of sliced projections."""
+    """One high-priority stream per device for overlapped SP collectives."""
     if device not in _SIDE_STREAMS:
-        _SIDE_STREAMS[device] = torch.cuda.Stream(device)
+        req = int(os.environ.get("SPARK_DS41F_SIDE_STREAM_PRIORITY", "-3"))
+        lo, hi = torch.cuda.Stream.priority_range()
+        prio = max(hi, min(lo, req))
+        _SIDE_STREAMS[device] = torch.cuda.Stream(device=device, priority=prio)
     return _SIDE_STREAMS[device]
 
 

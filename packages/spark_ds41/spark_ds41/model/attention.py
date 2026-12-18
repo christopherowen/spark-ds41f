@@ -6,6 +6,8 @@ layer (``tilelang/attention.py``) runs the indexer and sparse MLA kernels."""
 from typing import cast
 
 import regex as re
+import os
+
 import torch
 from torch import nn
 
@@ -454,6 +456,27 @@ class DeepseekV4Indexer(nn.Module):
             # _write_index_keys fuses k_norm with RoPE and MXFP4 quantization.
             self.k_norm.declare_kernels = lambda: None
         self.ratio = ratio
+
+
+class _Mxfp8AttnOut:
+    """Contiguous MXFP8 attention output (E4M3 values + UE8M0 scales) for WO-A."""
+
+    __slots__ = ("values", "scales")
+
+    def __init__(self, values: torch.Tensor, scales: torch.Tensor):
+        self.values = values
+        self.scales = scales
+
+    @property
+    def shape(self):
+        return self.values.shape
+
+    @property
+    def device(self):
+        return self.values.device
+
+    def __getitem__(self, sl):
+        return _Mxfp8AttnOut(self.values[sl], self.scales[sl])
 
 
 class DeepseekV4Attention(nn.Module, AttentionLayerBase):
@@ -1490,6 +1513,7 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
                 )
             pre_index_query = None
             finish_front = None
+            prefetched_q = None
             if overlap_index:
                 (q_cast, swa_records), wait_front = sp_rows.gather_mxfp8_async(
                     local_q_cast, local_records
@@ -1520,17 +1544,68 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
                             page_size=self.swa_cache_layer.block_size,
                         )
             else:
-                q_cast, swa_records, *comp_gathered_list = sp_rows.gather_mxfp8(
-                    local_q_cast, local_records, *comp_locals
+                _async_front_wqb = (
+                    os.environ.get("SPARK_DS41F_ASYNC_FRONT_WQB", "1") != "0"
+                    and can_async
+                    and not comp_locals
+                    and self.indexer is None
+                    and getattr(self, "n_local_heads", 0) > 0
+                    and real >= 512
+                    and getattr(self.wq_b.quant_method, "apply_into", None) is not None
+                    and getattr(self.wq_b, "tilelang_mxfp8_input", False)
                 )
-                comp_gathered = tuple(comp_gathered_list)
-                if getattr(self, "n_local_heads", 1) > 0:
-                    write_swa_records(
-                        swa_records,
-                        swa_cache,
-                        swa.slot_mapping[: sp_rows.num_tokens],
-                        page_size=self.swa_cache_layer.block_size,
+                if _async_front_wqb:
+                    comp_gathered = ()
+                    T_rows = sp_rows.num_tokens
+                    st = sp_rows.start
+                    en = st + real
+                    slots_all = swa.slot_mapping[:T_rows]
+                    pg_sz = self.swa_cache_layer.block_size
+                    q_pre = torch.empty(
+                        (T_rows, self.n_local_heads * 512),
+                        dtype=local_qr.dtype,
+                        device=local_qr.device,
                     )
+                    (q_cast, swa_records), wait_front = sp_rows.gather_mxfp8_async(
+                        local_q_cast, local_records
+                    )
+                    try:
+                        write_swa_records(
+                            local_records[:real],
+                            swa_cache,
+                            slots_all[st:en],
+                            page_size=pg_sz,
+                        )
+                        local_sub = kernels.slice_mxfp8(local_q_cast, 0, real)
+                        with kernels.mxfp8_inputs(local_sub):
+                            self.wq_b.quant_method.apply_into(
+                                self.wq_b, local_sub.rows, q_pre[st:en]
+                            )
+                    finally:
+                        wait_front()
+                    if st > 0:
+                        write_swa_records(swa_records[:st], swa_cache, slots_all[:st], page_size=pg_sz)
+                        sub_lo = kernels.slice_mxfp8(q_cast, 0, st)
+                        with kernels.mxfp8_inputs(sub_lo):
+                            self.wq_b.quant_method.apply_into(self.wq_b, sub_lo.rows, q_pre[:st])
+                    if en < T_rows:
+                        write_swa_records(swa_records[en:T_rows], swa_cache, slots_all[en:T_rows], page_size=pg_sz)
+                        sub_hi = kernels.slice_mxfp8(q_cast, en, T_rows)
+                        with kernels.mxfp8_inputs(sub_hi):
+                            self.wq_b.quant_method.apply_into(self.wq_b, sub_hi.rows, q_pre[en:T_rows])
+                    prefetched_q = q_pre.view(T_rows, self.n_local_heads, 512)
+                else:
+                    q_cast, swa_records, *comp_gathered_list = sp_rows.gather_mxfp8(
+                        local_q_cast, local_records, *comp_locals
+                    )
+                    comp_gathered = tuple(comp_gathered_list)
+                    if getattr(self, "n_local_heads", 1) > 0:
+                        write_swa_records(
+                            swa_records,
+                            swa_cache,
+                            swa.slot_mapping[: sp_rows.num_tokens],
+                            page_size=self.swa_cache_layer.block_size,
+                        )
             if comp_gathered:
                 self.compressor._prefetched_sp_gathered = comp_gathered
             return (
@@ -1541,6 +1616,7 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
                 index_weights,
                 pre_index_query,
                 finish_front,
+                prefetched_q,
             )
         if self.indexer is not None:
             index_weights = self.indexer.weights_proj(hidden_states)
@@ -1559,7 +1635,7 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
         else:
             qr, kv = sp_rows.gather_many(qr, kv)
             q_cast = None
-        return None, qr, kv, q_cast, index_weights, None, None
+        return None, qr, kv, q_cast, index_weights, None, None, None
 
     def _front(self, qr_kv, positions, sp_rows=None):
         """The front after the fused projection in one launch (``tilelang.front``):
@@ -1655,6 +1731,7 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
         front = None
         q_cast = None
         local_hidden = None
+        prefetched_q = None
         if sp_rows is not None and (
             self.compressor is None
             or (
@@ -1683,6 +1760,7 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
                     index_weights,
                     pre_index_query,
                     finish_front,
+                    prefetched_q,
                 ) = self._sp_front(sp_rows, hidden_states, qr_kv, positions)
                 del qr_kv
                 hidden_states = None
@@ -1787,8 +1865,12 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
         if defer_q:
             q = None
         elif self.n_local_heads > 0:
-            with kernels.mxfp8_inputs(q_cast):
-                q = self.wq_b(qr).view(rows, self.n_local_heads, 512)
+            if prefetched_q is not None:
+                q = prefetched_q
+                prefetched_q = None
+            else:
+                with kernels.mxfp8_inputs(q_cast):
+                    q = self.wq_b(qr).view(rows, self.n_local_heads, 512)
         else:
             q = torch.empty((rows, 0, 512), dtype=qr.dtype, device=qr.device)
         if not defer_q:
@@ -1801,7 +1883,7 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
                 q = self._rope(q, positions, "q")
             q_cast = None
             del qr, kv, hidden_states, local_hidden, index_weights, q_cast
-            output = torch.zeros_like(q)
+            output = self._alloc_attn_out(q, zeros=True)
             del q
         else:
             if not overlap_decode and not defer_q and self.n_local_heads > 0:
@@ -1822,7 +1904,7 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
                     q_cast,
                 )
                 del q_cast, qr, hidden_states, index_weights
-                output = torch.empty_like(q)
+                output = self._alloc_attn_out(q)
                 self.forward_mqa(q, kv, positions, output, index_query=index_query)
                 del q, kv, index_query
             else:
@@ -1882,7 +1964,7 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
                 else:
                     deferred_q = None
                     del qr, hidden_states, index_weights
-                    output = torch.empty_like(q)
+                    output = self._alloc_attn_out(q)
                 if deferred_q is not None:
                     output = self.forward_mqa(
                         q,
@@ -2378,7 +2460,7 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
                 self._issue_wo_prefetch(rows, after="q-b")
                 q = self._rope(q, positions, "q")
             if output is None:
-                output = torch.empty_like(q)
+                output = self._alloc_attn_out(q)
             pad_kw = {"is_padding": pad_mask} if pad_mask is not None else {}
             self._attend_split(
                 q, output, positions, swa, main, owner, rows, decode_rows,
@@ -2397,7 +2479,7 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
             self._issue_wo_prefetch(rows, after="q-b")
             q = self._rope(q, positions, "q")
         if output is None:
-            output = torch.empty_like(q)
+            output = self._alloc_attn_out(q)
         # Reuse the shared arena only after indexing completes. Keep full-batch
         # metadata beside, not overlapping, the native attention scratch.
         metadata_specs = self._attention_workspace_specs[mode]
@@ -2827,6 +2909,19 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
         enable_sp = getattr(self._wo_projection_weights, "enable_sp", None)
         if enable_sp is not None:
             enable_sp(self._sp_wo_rank_groups())
+
+    def _alloc_attn_out(self, q: torch.Tensor, *, zeros: bool = False):
+        wo = getattr(self, "_wo_projection_weights", None)
+        if getattr(wo, "accepts_mxfp8", False) and q.shape[1] > 0:
+            rows, heads, d = q.shape
+            if zeros:
+                v = torch.zeros((rows, heads, d), dtype=torch.float8_e4m3fn, device=q.device)
+                s = torch.full((rows, heads, d // 32), 127, dtype=torch.uint8, device=q.device)
+            else:
+                v = torch.empty((rows, heads, d), dtype=torch.float8_e4m3fn, device=q.device)
+                s = torch.empty((rows, heads, d // 32), dtype=torch.uint8, device=q.device)
+            return _Mxfp8AttnOut(v, s)
+        return torch.zeros_like(q) if zeros else torch.empty_like(q)
 
     def _o_proj(self, o, sp_rows=None):
         """The TileLang WO projection of WO-A's input ``o``, which the attention
