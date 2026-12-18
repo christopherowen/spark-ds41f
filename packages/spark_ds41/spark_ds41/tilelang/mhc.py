@@ -2797,6 +2797,14 @@ _SINKHORN_FORK_EVENTS: dict[torch.device, torch.cuda.Event] = {}
 _SINKHORN_DONE_EVENTS: dict[torch.device, torch.cuda.Event] = {}
 _SINKHORN_PENDING: dict[torch.device, bool] = {}
 _SINKHORN_SCRATCH: dict[torch.device, dict[int, tuple[torch.Tensor, torch.Tensor]]] = {}
+_SP_LOCAL_SHARED_USED = False
+
+
+def enable_addend_warmups() -> None:
+    """Opt into precompiling ``with_addend=True`` mHC kernels when a layer
+    enables local SP shared-expert addends."""
+    global _SP_LOCAL_SHARED_USED
+    _SP_LOCAL_SHARED_USED = True
 _sinkhorn_state = threading.local()
 
 
@@ -2992,6 +3000,7 @@ def _mhc_pre(
     if (
         tokens >= _PREFILL_CHUNK_MIN_ROWS
         and mode == "post_pre"
+        and roce_pending is None
         and not with_aux
         and not with_addend
         and residual.is_cuda
@@ -3127,6 +3136,7 @@ def _mhc_pre(
     )
     if use_async:
         P, S = _sinkhorn_scratch(splits, tokens, residual.device)
+        retain_cuda_graph_capture_resource((P, S))
         scratch = current_workspace_manager().get_simultaneous(
             ((tokens, hidden), torch.bfloat16),
             ((splits, tokens), torch.float32),
@@ -3484,6 +3494,7 @@ class TileLangMHC(nn.Module):
         )
 
         def calls() -> list[prepare.TileLangCall]:
+            add_opts = (False, True) if _SP_LOCAL_SHARED_USED else (False,)
             return [
                 *(_project_call(hidden, mode, world) for mode, world in entries),
                 *(
@@ -3502,12 +3513,12 @@ class TileLangMHC(nn.Module):
                 *(
                     _project_call(hidden, mode, world, with_addend=True)
                     for mode, world in entries
-                    if mode == "post_pre" and world >= 4
+                    if _SP_LOCAL_SHARED_USED and mode == "post_pre" and world >= 4
                 ),
                 *(
                     _project_call(hidden, mode, world, with_aux=True, with_addend=True)
                     for mode, world in entries
-                    if mode == "post_pre" and world >= 4
+                    if _SP_LOCAL_SHARED_USED and mode == "post_pre" and world >= 4
                 ),
                 *(
                     _project_call(
@@ -3523,7 +3534,7 @@ class TileLangMHC(nn.Module):
                     and world >= 2
                     and (hidden // BLOCK_H) % (5 if hidden % (5 * 256) == 0 else 4) == 0
                     for aux in (False, True)
-                    for add in (False, True)
+                    for add in add_opts
                 ),
                 *(_finalize_call(hidden, k, *mix) for k in widths),
                 *(
@@ -3561,19 +3572,20 @@ class TileLangMHC(nn.Module):
             if roce_spec is not None:
                 _project_roce(hidden, roce_spec, False)
                 _project_roce(hidden, roce_spec, True)
+            add_opts = (False, True) if _SP_LOCAL_SHARED_USED else (False,)
             for mode, world in entries:
                 _project(hidden, mode, world)
                 if mode == "post_pre":
                     _project(hidden, mode, world, True)
                     _project_chunk(hidden, world)
-                    if world >= 4:
+                    if _SP_LOCAL_SHARED_USED and world >= 4:
                         _project(hidden, mode, world, False, True)
                         _project(hidden, mode, world, True, True)
                     band_count = 5 if hidden % (5 * 256) == 0 else 4
                     if world >= 2 and (hidden // BLOCK_H) % band_count == 0:
                         _project_chunk(hidden, world, band_count)
                         for aux in (False, True):
-                            for add in (False, True):
+                            for add in add_opts:
                                 _project(hidden, mode, world, aux, add, band_count)
             for k in widths:
                 _finalize(hidden, k, *mix)

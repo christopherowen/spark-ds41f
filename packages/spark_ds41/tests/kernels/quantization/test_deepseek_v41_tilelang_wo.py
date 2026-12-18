@@ -160,42 +160,41 @@ def test_grouped_gemm_equals_groups(count, default_vllm_config):
 
 
 def _wo_a_bf16(layer, x):
-    """WO-A's BF16 output through the unfused kernels with the WO's tile per bucket:
-    the value the fused path rounds to BF16 before its cast."""
-    from spark_ds41.tilelang import gemm
+    """WO-A's BF16 output through the unfused MXFP8 grouped GEMM with the WO's
+    tile per bucket: the value the fused path rounds to BF16 before its cast."""
+    from spark_ds41.tilelang import gemm, pdl
     from spark_ds41.tilelang.wo import (
         _WO_A_COMMON,
         _WO_A_SHARDS,
-        _WO_A_TILES,
-        _GroupedBF16,
+        _GroupedMXFP8,
+        _wo_a_tile,
     )
 
     rows, (n, k) = x.shape[0], layer.weight.shape
-    tile = _WO_A_TILES[_GroupedBF16.bucket(rows)]
-    e = layer.weight_scale_inv.view(torch.uint8)
+    bucket = _GroupedMXFP8.bucket(rows)
+    tile = _wo_a_tile(bucket, GROUPS, k)
+    cfg = {**_WO_A_COMMON, **{m: v for m, v in tile.items() if m != "split"}}
+    a_q = torch.empty(x.shape, dtype=torch.float8_e4m3fn, device=DEVICE)
+    a_sf_u8 = torch.empty(
+        (rows, 4 * gemm.scale_words(x.shape[1])), dtype=torch.uint8, device=DEVICE
+    )
+    pdl.per_token_cast(
+        x, "e4m3", 32, round_sf=True, use_packed_ue8m0=True, out=(a_q, a_sf_u8)
+    )
+    a_sf = a_sf_u8.view(torch.uint32)
+    b_sf = gemm.pack_scale_words(layer.weight_scale_inv.view(torch.uint8))
     out = torch.empty((rows, n), dtype=torch.bfloat16, device=DEVICE)
-    if tile["split"]:
-        partials = torch.empty(
-            (_WO_A_SHARDS, rows, n), dtype=torch.float32, device=DEVICE
-        )
-        gemm.fp8w_bf16_gemm_partials(
-            n // GROUPS,
-            k,
-            GROUPS,
-            _WO_A_SHARDS,
-            block_M=tile["block_M"],
-            **_WO_A_COMMON,
-        )(x, layer.weight, e, partials)
-        gemm.splitk_reduce(n, _WO_A_SHARDS)(partials, out)
-    else:
-        gemm.fp8w_bf16_gemm(
-            n // GROUPS,
-            k,
-            GROUPS,
-            shards=_WO_A_SHARDS,
-            block_M=tile["block_M"],
-            **_WO_A_COMMON,
-        )(x, layer.weight, e, out)
+    partials = torch.empty(
+        (_WO_A_SHARDS, rows, n), dtype=torch.float32, device=DEVICE
+    )
+    gemm.mxfp8_grouped_partials(
+        n // GROUPS,
+        k,
+        GROUPS,
+        _WO_A_SHARDS,
+        **cfg,
+    )(a_q, a_sf, layer.weight, b_sf, partials)
+    gemm.splitk_reduce(n, _WO_A_SHARDS)(partials, out)
     return out
 
 
@@ -231,11 +230,11 @@ def test_wo_a_casts_as_per_token_cast():
     """WO-A's fused output is the reference's activation cast of its BF16 output, byte
     for byte (E4M3 values and UE8M0 bytes), on the split decode path and the in-kernel
     path, including blocks below the amax floor."""
-    from spark_ds41.tilelang.wo import _GroupedBF16
+    from spark_ds41.tilelang.wo import _GroupedMXFP8
 
     width = HEADS // GROUPS * HEAD_DIM
     layer = _block32(GROUPS * RANK, width, 9)
-    wo_a = _GroupedBF16(layer, GROUPS)
+    wo_a = _GroupedMXFP8(layer, GROUPS)
     wo_a.declare_kernels()
     x = torch.randn((300, GROUPS * width), generator=_gen(10), device=DEVICE).bfloat16()
     x[::5] *= 1e-7  # some rows' outputs fall below the amax floor

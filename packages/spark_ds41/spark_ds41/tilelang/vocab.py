@@ -32,6 +32,7 @@ from vllm.utils.math_utils import round_up
 from vllm.v1.worker.workspace import (
     current_workspace_manager,
     is_workspace_manager_initialized,
+    retain_cuda_graph_capture_resource,
 )
 
 from . import pdl, prepare
@@ -4681,16 +4682,23 @@ def _declare_markov_greedy(layer: nn.Module, kernels: dict) -> None:
 
     def bind_all() -> None:
         bind()
-        if screen_call is not None:
+        if screen_call is not None and not getattr(
+            layer, "_tilelang_drafter_accel_declared", False
+        ):
             scr_fn, scr_args, scr_kw, num_screen_tiles = screen_call
             layer.tilelang_vocab_markov_screen = {
                 16: (scr_fn(*scr_args, **scr_kw), num_screen_tiles)
             }
 
-    calls = list(partials.values()) + list(finishes.values())
-    if screen_call is not None:
-        calls.append(screen_call[:3])
-    prepare.declare(lambda: calls, bind=bind_all)
+    def calls() -> list[prepare.TileLangCall]:
+        out = list(partials.values()) + list(finishes.values())
+        if screen_call is not None and not getattr(
+            layer, "_tilelang_drafter_accel_declared", False
+        ):
+            out.append(screen_call[:3])
+        return out
+
+    prepare.declare(calls, bind=bind_all)
 
 
 def _declare_head(
@@ -4815,7 +4823,14 @@ def prepare_packed_head(
             top2_pairs=True,
         )
 
+        def markov_refine_calls() -> list[prepare.TileLangCall]:
+            if getattr(layer, "_tilelang_drafter_accel_declared", False):
+                return []
+            return [m_thresh_call, m_refine_call, m_finish_top2_call]
+
         def bind_markov_refine() -> None:
+            if getattr(layer, "_tilelang_drafter_accel_declared", False):
+                return
             layer.tilelang_vocab_markov_refine = (
                 m_thresh_call[0](*m_thresh_call[1], **m_thresh_call[2]),
                 m_refine_call[0](*m_refine_call[1], **m_refine_call[2]),
@@ -4827,10 +4842,7 @@ def prepare_packed_head(
                 )
                 _vocab_markov_bias_buf(layer, 16, n, layer.weight.device)
 
-        prepare.declare(
-            lambda: [m_thresh_call, m_refine_call, m_finish_top2_call],
-            bind=bind_markov_refine,
-        )
+        prepare.declare(markov_refine_calls, bind=bind_markov_refine)
 
 
 
@@ -4932,6 +4944,7 @@ def _vocab_greedy_buffers(
             torch.empty(cap_pairs, dtype=torch.float32, device=device),
         )
         layer._tilelang_vocab_greedy_scratch = scratch
+    retain_cuda_graph_capture_resource(scratch)
     partial_vals = scratch[0][:part_elems].view(rows, num_tiles)
     partial_idxs = scratch[1][:part_elems].view(rows, num_tiles)
     if out is not None:
@@ -5369,6 +5382,7 @@ def _vocab_screen_base_buffers(
             torch.empty((cap,), dtype=torch.int32, device=device),
         )
         layer._tilelang_screen_base_scratch = scratch
+    retain_cuda_graph_capture_resource(scratch)
     return (
         scratch[0][:rows],
         scratch[1][:rows],
@@ -5433,6 +5447,7 @@ def _vocab_markov_bias_buf(
     ):
         buf = torch.empty((cap, n), dtype=torch.float32, device=device)
         layer._tilelang_vocab_markov_bias_scratch = buf
+    retain_cuda_graph_capture_resource(buf)
     return buf[:rows]
 
 
@@ -7287,6 +7302,8 @@ def prepare_drafter_accelerated_heads(
             *rescore_call[1], **rescore_call[2]
         )
 
+    lm_head._tilelang_drafter_accel_declared = True
+    markov_w2._tilelang_drafter_accel_declared = True
     all_calls = [conv_lm_call, conv_mw_call, rescore_call] + list(lm_calls.values()) + list(mw_calls.values())
     prepare.declare(lambda: all_calls, bind=bind)
     return True

@@ -1571,6 +1571,9 @@ class DeepseekV4MoE(nn.Module):
             float(self.swiglu_limit), full_inter, mxfp8_output=True
         )
         self._sp_local_shared_enabled = True
+        from spark_ds41.tilelang import mhc as tilelang_mhc
+
+        tilelang_mhc.enable_addend_warmups()
         return True
 
     def gather_sp_shared_weights(self) -> None:
