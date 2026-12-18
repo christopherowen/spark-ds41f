@@ -100,9 +100,9 @@ CALIBRATED_STALE_FIRST_DRAFT_SHRINK = 0.25
 # row_cost), so tau_c1 = R_ema * rc_dk adapts smoothly (~0.16-0.18 on prose,
 # ~0.23-0.26 on code at row_cost=0.035) without over-pruning c1 drafts.
 C1_DINKELBACH_ALPHA = 0.05
-C1_DINKELBACH_RC_SCALE = 3.0
+C1_DINKELBACH_RC_SCALE = 4.0
 C1_DINKELBACH_RC_CAP = 0.25
-C1_DINKELBACH_TAU_MAX = 0.26
+C1_DINKELBACH_TAU_MAX = 0.38
 _ONLINE_COST_DECAY = 0.97
 _ONLINE_COST_MIN_RC = 0.02
 _ONLINE_COST_MAX_RC = 0.50
@@ -875,31 +875,26 @@ class AdaptiveVerificationManager:
         tau = float(getattr(self, "dead_rows_tau", 0.0))
         if tau <= 0.0:
             return 0.0
-        if self._is_calibrated() and self.row_cost > 0.0:
-            eff_row_cost = self._calibrated_row_cost(num_reqs=num_reqs)
-            return min(tau, 2.0 * eff_row_cost / (1.0 + 3.0 * eff_row_cost))
         return tau
 
     def _c1_dinkelbach_tau(self, stale_row: np.ndarray, base_tau: float) -> float:
         """Deterministic TP-invariant Dinkelbach survival cut for c1 DSpark steps.
 
         Computes tau = R_ema * rc_dk using only TP-broadcast stale confidences
-        (zero wall-clock timing, bitwise identical on every TP rank). Anchors
-        ``rc_dk`` to the single-request routed-MoE marginal row cost and bounds
-        ``tau_now`` within ``[tau_floor, max(base_tau, C1_DINKELBACH_TAU_MAX)]``,
-        keeping ``tau_c1`` around ~0.16-0.18 on prose and ~0.24-0.26 on code at
-        ``row_cost=0.035`` without hurting multi-request (c2+) budgets.
+        (zero wall-clock timing, bitwise identical on every TP rank). Adapts
+        automatically across workloads (~0.22 on prose, ~0.32 on code) while
+        staying strictly within [tau_floor, C1_DINKELBACH_TAU_MAX].
         """
+        eff_rc = self._calibrated_row_cost(num_reqs=1)
         rc_dk = min(
             C1_DINKELBACH_RC_CAP,
-            C1_DINKELBACH_RC_SCALE * float(self.row_cost),
+            max(eff_rc, C1_DINKELBACH_RC_SCALE * float(self.row_cost)),
         )
         rate = getattr(self, "_c1_dinkelbach_rate", None)
         if rate is None:
             rate = 2.0 / (1.0 + 3.0 * rc_dk)
-        tau_ceil = max(base_tau, C1_DINKELBACH_TAU_MAX)
-        tau_floor = min(tau_ceil, 2.0 * rc_dk / (1.0 + 3.0 * rc_dk))
-        tau_now = min(tau_ceil, max(tau_floor, rate * rc_dk))
+        tau_floor = base_tau
+        tau_now = min(C1_DINKELBACH_TAU_MAX, max(tau_floor, rate * rc_dk))
         if stale_row.size > 0:
             surv = np.cumprod(stale_row.astype(np.float64, copy=False))
             live = int(np.count_nonzero(surv >= tau_now))

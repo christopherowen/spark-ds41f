@@ -3141,6 +3141,10 @@ def _mhc_pre(
                 _set_l2_persist_window(stream_ptr, 0, 0, False)
                 if _L2_PERSIST_SCOPE_DEPTH.get(dev_idx, 0) == 0:
                     _restore_l2_persist_limit(dev_idx)
+                else:
+                    rt = _get_cudart()
+                    if rt is not None:
+                        rt.cudaCtxResetPersistingL2Cache()
         return
     use_async = (
         _async_sinkhorn_active()

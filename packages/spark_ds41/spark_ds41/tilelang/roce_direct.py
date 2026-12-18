@@ -32,6 +32,12 @@ import torch
 from spark_ds41.tilelang import pdl
 
 DIRECT_ROCE_MAX_ROWS = 192
+# On 4-node ring4 topologies, multi-wave direct-RDMA producer doorbells and
+# 16-flag peer waits add +7..15 us/layer below M=32..48 while saving -1.4..-37.5
+# us/layer from M=48 upward (up to -3.0 ms/step at M=128). Switched topologies
+# win at all decode row counts from M=1 upward.
+DIRECT_ROCE_RING4_MIN_ROWS = 48
+DIRECT_ROCE_RING4_MIN_BYTES = DIRECT_ROCE_RING4_MIN_ROWS * 5120 * 2
 _PACK_BYTES = 16
 
 _DIRECT_ROCE_ALLOWED: ContextVar[bool] = ContextVar(
@@ -371,6 +377,15 @@ def prepare_direct_roce(nbytes: int) -> tuple[Any, Any]:
     comm = tp_roce_comm()
     if comm is None:
         return None, None
+    handle_fn = getattr(comm, "direct_handle", None)
+    if callable(handle_fn):
+        cached = handle_fn()
+        if (
+            cached is not None
+            and bool(getattr(cached, "ring4", False))
+            and int(nbytes) < DIRECT_ROCE_RING4_MIN_BYTES
+        ):
+            return None, None
     fn = getattr(comm, "prepare_direct_op", None)
     if not callable(fn):
         return None, None

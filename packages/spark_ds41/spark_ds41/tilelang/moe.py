@@ -74,7 +74,7 @@ _CHUNK = 512
 # more than it saves on the routed chain, and fused SwiGLU + late PDL trigger wins
 # under multi-layer cold-L2 (8 rows on TP3 target, 11 on TP4, 16 on TP6 / TP3 drafter).
 LATE_TRIGGER_WAVES = 28
-TALL_PREFILL_ROWS = 4096
+TALL_PREFILL_ROWS = 8192
 TALL_BLOCK_M = 96
 # 192 * topk(6) * hidden(5120) * 2 B = 11.8 MiB <= half of GB10's 24 MiB L2:
 # fused 1-bit decode W13+W2 beats mid(bm=32)+2-bit W2+combine up to 192 rows
@@ -210,6 +210,11 @@ def _reset_l2_persist_window(dev_idx: int, stream_ptr: int) -> None:
     rt.cudaStreamSetAttribute(
         ctypes.c_void_p(stream_ptr), 1, ctypes.byref(attr)
     )
+    # Clearing the stream policy alone leaves already-persisted lines pinned in
+    # L2 across subsequent layers, starving non-persisted GEMMs of half the L2.
+    # Reset the persisting lines asynchronously while keeping the device limit
+    # intact inside l2_persist_scope (zero cudaDeviceSetLimit syncs).
+    rt.cudaCtxResetPersistingL2Cache()
     if (
         not _tl_mhc.l2_persist_scope_active(dev_idx)
         and _L2_PERSIST_DEV_LIMIT.get(dev_idx, 0) != 0
@@ -7870,7 +7875,7 @@ class MoeExpertsV41Plan:
                     swizzle_panel=ws_tall_swizzle,
                     swiglu_limit=self.swiglu_limit,
                     slot_map=self.slot_map,
-                    dyn_b_evict=ws_bn >= 256,
+                    dyn_b_evict=False,
                 )
             else:
                 tall_gu_opts = {
@@ -8131,7 +8136,7 @@ class MoeExpertsV41Plan:
 
     def tile_height(self, rows: int) -> int:
         """The tile height of a call of ``rows`` tokens: 96-row ``tall_`` tiles from
-        4,096 rows when enabled, ``prefill_block_M`` once ``rows * topk >=
+        8,192 rows when enabled, ``prefill_block_M`` once ``rows * topk >=
         self.prefill_min_routes`` (1,536 tokens for V4.1's 384 experts at top-6),
         ``block_M`` once ``rows * topk >= self.mid_min_routes`` (86 tokens for V4.1's
         warp-specialized 32-row W1/W3, else ``decode_block_M * num_experts``), else
