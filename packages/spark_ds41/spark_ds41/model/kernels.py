@@ -245,7 +245,7 @@ def run_ab_ffn_sp(
     val_half_bytes = Mh * hidden
     sf_half_bytes = Mh * sf_cols
     rw_half_bytes = Mh * top_k * 4
-    ri_half_bytes = Mh * top_k * 4
+    ri_half_bytes = Mh * top_k * 8
     val_alloc = (2 * val_half_bytes + 4095) & ~4095
     sf_alloc = (2 * sf_half_bytes + 4095) & ~4095
     rw_alloc = (2 * rw_half_bytes + 4095) & ~4095
@@ -285,14 +285,14 @@ def run_ab_ffn_sp(
         val_all = mesh.view(off_val, (M, hidden), torch.float8_e4m3fn)
         sf_all = mesh.view(off_sf, (M, sf_cols), torch.uint8)
         rwts_all = mesh.view(off_rw, (M, top_k), torch.float32)
-        ridx_all = mesh.view(off_ri, (M, top_k), torch.int32)
+        ridx_all = mesh.view(off_ri, (M, top_k), torch.int64)
 
         r0 = rank * Qh
         r1 = r0 + Qh
         val_lb = Qh * hidden
         sf_lb = Qh * sf_cols
         rw_lb = Qh * top_k * 4
-        ri_lb = Qh * top_k * 4
+        ri_lb = Qh * top_k * 8
 
         # 1. Half A: mHC writes directly into val_all[r0:r1], sf_all[r0:r1] -> in-place AG(A)
         xq_a = MXFP8Rows(y_half, val_all[r0:r1], sf_all[r0:r1])
