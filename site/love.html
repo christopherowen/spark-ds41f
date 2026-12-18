@@ -2,8 +2,7 @@
 <html lang="en" data-theme="dark">
 <head>
   <!-- The community page, switchle.ss/love/: posts about the project in one column, newest first.
-       scripts/render_docs.py writes one link per post in site/love.json; love.js shows X's own embed of
-       each in its place and re-reads the list (posts.json) while the page is open. -->
+       scripts/render_docs.py writes one card per post in site/love.json. -->
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Community love · switchless*</title>
@@ -21,7 +20,6 @@
   <meta name="twitter:title" content="Community love · switchless*">
   <meta name="twitter:description" content="Posts from people running DeepSeek V4.1 Flash on their own DGX Sparks with spark-ds41f and sharing their results on X.">
   <meta name="twitter:image" content="https://switchle.ss/og.png">
-  <meta name="twitter:dnt" content="on">
   <meta name="theme-color" content="#0f0d0b">
   <link rel="icon" type="image/png" href="../logo.png">
   <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -53,7 +51,6 @@
       --accent-ink: #1a1408;
       --copper: #c98f58;
       --glow: rgba(227, 198, 144, 0.16);
-      --good: #9bcf9c;
       --serif: "Fraunces", "Iowan Old Style", "Palatino Linotype", Georgia, serif;
       --sans: "Geist", -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif;
       --mono: "Geist Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
@@ -74,7 +71,6 @@
       --accent-ink: #fdf9f0;
       --copper: #b06f33;
       --glow: rgba(176, 111, 51, 0.13);
-      --good: #2f7d43;
     }
     * { box-sizing: border-box; }
     [hidden] { display: none !important; }
@@ -147,56 +143,49 @@
     }
     h1 em { color: var(--accent); font-weight: 300; }
     .lede { font-size: 18.5px; line-height: 1.6; color: var(--ink-2); max-width: 34em; margin: 0; }
-    /* One column, newest first; love.js adds posts that arrive while the page is open. */
+    /* One column, newest first. */
     .love-col { max-width: 550px; margin: 0 auto; }
-    .love-status {
-      display: flex; align-items: center; gap: 9px; margin-top: 24px;
-      font: 500 11px/1.5 var(--mono); letter-spacing: 0.12em; text-transform: uppercase; color: var(--ink-3);
-    }
-    .love-status i { width: 7px; height: 7px; flex: none; border-radius: 50%; background: var(--good); animation: love-beat 2.2s ease-in-out infinite; }
-    @keyframes love-beat { 50% { opacity: 0.35; } }
-    .love-feed { margin-top: 28px; display: flex; flex-direction: column; gap: 16px; }
-    .love-item.is-new { animation: love-arrive 0.9s ease-out; }
-    @keyframes love-arrive { from { opacity: 0; transform: translateY(-12px); } }
-    .love-new {
-      position: fixed; top: 78px; left: 50%; transform: translateX(-50%); z-index: 40;
-      font: 500 13px/1 var(--sans); padding: 10px 16px; border-radius: 999px; cursor: pointer;
-      background: var(--accent); color: var(--accent-ink); border: 1px solid var(--accent);
-      box-shadow: 0 6px 24px rgba(0, 0, 0, 0.28);
-    }
-    .love-end { margin: 40px 0 0; text-align: center; font: 400 12.5px/1.6 var(--mono); color: var(--ink-3); }
-    @media (prefers-reduced-motion: reduce) { .love-item.is-new, .love-status i { animation: none; } }
-    .love-item { min-width: 0; }
+    .love-feed { margin-top: 36px; display: flex; flex-direction: column; gap: 16px; }
     a.love-card {
-      display: flex; align-items: center; gap: 11px; padding: 18px 20px;
+      display: flex; flex-direction: column; gap: 14px; min-width: 0; padding: 20px 22px;
       background: var(--panel); border: 1px solid var(--line); border-radius: 14px;
-      color: var(--ink-3); font: 400 12.5px/1.45 var(--sans); text-decoration: none; overflow-wrap: anywhere;
+      color: var(--ink-2); text-decoration: none; overflow-wrap: anywhere;
       transition: border-color 0.25s;
     }
     a.love-card:is(:hover, :focus-visible) { border-color: var(--accent); }
     .love-card:focus-visible { outline-offset: -3px; border-radius: 14px; }
-    .love-initial {
-      width: 38px; height: 38px; border-radius: 50%; flex: none; display: grid; place-items: center;
-      background: var(--panel-2); border: 1px solid var(--line-2);
+    .love-who { display: flex; align-items: center; gap: 11px; min-width: 0; }
+    /* The author's initial shows until X serves the picture, and stays if it does not. */
+    .love-avatar {
+      position: relative; width: 40px; height: 40px; border-radius: 50%; flex: none; overflow: hidden;
+      display: grid; place-items: center; background: var(--panel-2); border: 1px solid var(--line-2);
       color: var(--accent); font: 400 17px/1 var(--serif); text-transform: uppercase;
     }
-    .love-card strong { display: block; color: var(--ink); font-size: 14.5px; font-weight: 600; }
-    .love-card .go { color: var(--accent); font: 400 12px/1.5 var(--mono); }
-    /* X's embed of the post takes the link's place once it has loaded (love.js). */
-    .love-item.is-live > .love-card { display: none; }
-    /* X draws the embed, like and reply buttons included, in a frame this page cannot style. So the
-       frame is cut off below the post's date (X's button bar is 85 to 91px tall), the card takes this
-       page's own border, and a link laid over the whole card opens the post: nothing in it can be
-       pressed. The strip under the date is the embed's own background colour. */
-    .love-live { position: relative; overflow: hidden; border: 1px solid var(--line-2); border-radius: 13px; transition: border-color 0.25s; }
-    .love-live:hover, .love-live:focus-within { border-color: var(--accent); }
-    .love-live .twitter-tweet { margin: -1px -1px -92px !important; width: calc(100% + 2px) !important; }
-    .love-live iframe { pointer-events: none; }
-    .love-live::after { content: ""; display: block; position: relative; height: 12px; background: #15202b; }
-    .love-item[data-drawn="light"] .love-live::after { background: #fff; }
-    .love-open { position: absolute; inset: 0; z-index: 1; border-radius: 12px; }
-    .love-open:focus-visible { outline-offset: -3px; }
-    .love-live.pending { height: 0; border: 0; overflow: hidden; visibility: hidden; }
+    .love-avatar img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+    .love-who strong { display: block; color: var(--ink); font: 600 14.5px/1.3 var(--sans); }
+    .love-handle { display: block; color: var(--ink-3); font: 400 12px/1.4 var(--mono); }
+    .love-card blockquote { margin: 0; font-size: 15px; line-height: 1.55; }
+    .love-card blockquote strong { color: var(--ink); font-weight: 600; }
+    .love-card code {
+      font: 400 0.87em/1.4 var(--mono); color: var(--ink); white-space: pre-wrap;
+      background: var(--panel-2); border: 1px solid var(--line); border-radius: 5px; padding: 1px 5px;
+    }
+    .love-media { position: relative; display: grid; gap: 3px; overflow: hidden; border: 1px solid var(--line); border-radius: 10px; }
+    .love-media:empty { display: none; }
+    .love-media img { display: block; width: 100%; height: 100%; aspect-ratio: 16 / 10; object-fit: cover; background: var(--panel-2); }
+    .love-media[data-count="1"] img { height: auto; max-height: 460px; aspect-ratio: auto; min-height: 120px; }
+    .love-media:not([data-count="1"]) { grid-template-columns: 1fr 1fr; }
+    .love-media[data-count="3"] img:first-child { grid-row: span 2; aspect-ratio: auto; }
+    .love-media.video::before {
+      content: ""; position: absolute; z-index: 1; left: 50%; top: 50%; width: 54px; height: 54px; margin: -27px 0 0 -27px;
+      border-radius: 50%; background: rgba(15, 13, 11, 0.72); border: 1px solid rgba(255, 255, 255, 0.5);
+    }
+    .love-media.video::after {
+      content: ""; position: absolute; z-index: 1; left: 50%; top: 50%; margin: -9px 0 0 -5px;
+      border: 9px solid transparent; border-left: 15px solid #fff; border-right: 0;
+    }
+    .love-foot { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 12px; margin-top: auto; font: 400 12px/1.5 var(--mono); color: var(--ink-3); }
+    .love-foot .go { color: var(--accent); }
 
     /* ---------- footer ---------- */
     footer { border-top: 1px solid var(--line); padding: 54px 0 60px; }
@@ -216,7 +205,6 @@
     @media (max-width: 520px) {
       :root { --gut: 16px; }
       .nav-links { gap: 12px; }
-      .love-mosaic { margin-top: 30px; }
     }
   </style>
 </head>
@@ -249,12 +237,9 @@
         <div class="eyebrow"><span class="dot"></span>spark-ds41f · in the wild</div>
         <h1>Community <em>love.</em></h1>
         <p class="lede">Posts from people running DeepSeek V4.1 Flash on their own Sparks with spark-ds41f and sharing their results on X.</p>
-        <div class="love-status"><i></i>Newest first · new posts appear as they are added</div>
-        <button class="love-new" data-love-new type="button" hidden></button>
-        <div class="love-feed" data-love-feed="posts.json" aria-label="Posts about spark-ds41f, newest first">
+        <div class="love-feed" aria-label="Posts about spark-ds41f, newest first">
 __LOVE_CARDS__
         </div>
-        <p class="love-end">That is every post so far. New ones appear at the top.</p>
       </div>
     </div>
   </main>
@@ -285,7 +270,7 @@ __LOVE_CARDS__
         </div>
       </div>
       <div class="colophon">
-        <span>Each post is X's own embed, without its reply and like buttons. A click opens it on X.</span>
+        <span>Posts are quoted from X, which serves their pictures. A click opens the post there.</span>
         <span>Rendered from site/love.json by scripts/render_docs.py and verified in CI.</span>
       </div>
     </div>
@@ -298,6 +283,5 @@ __LOVE_CARDS__
       try { localStorage.setItem("switchless-theme", next); } catch (e) {}
     });
   </script>
-  <script src="../love.js" defer></script>
 </body>
 </html>

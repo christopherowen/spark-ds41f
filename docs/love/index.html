@@ -2,8 +2,7 @@
 <html lang="en" data-theme="dark">
 <head>
   <!-- The community page, switchle.ss/love/: posts about the project in one column, newest first.
-       scripts/render_docs.py writes one link per post in site/love.json; love.js shows X's own embed of
-       each in its place and re-reads the list (posts.json) while the page is open. -->
+       scripts/render_docs.py writes one card per post in site/love.json. -->
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Community love · switchless*</title>
@@ -21,7 +20,6 @@
   <meta name="twitter:title" content="Community love · switchless*">
   <meta name="twitter:description" content="Posts from people running DeepSeek V4.1 Flash on their own DGX Sparks with spark-ds41f and sharing their results on X.">
   <meta name="twitter:image" content="https://switchle.ss/og.png">
-  <meta name="twitter:dnt" content="on">
   <meta name="theme-color" content="#0f0d0b">
   <link rel="icon" type="image/png" href="../logo.png">
   <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -53,7 +51,6 @@
       --accent-ink: #1a1408;
       --copper: #c98f58;
       --glow: rgba(227, 198, 144, 0.16);
-      --good: #9bcf9c;
       --serif: "Fraunces", "Iowan Old Style", "Palatino Linotype", Georgia, serif;
       --sans: "Geist", -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif;
       --mono: "Geist Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
@@ -74,7 +71,6 @@
       --accent-ink: #fdf9f0;
       --copper: #b06f33;
       --glow: rgba(176, 111, 51, 0.13);
-      --good: #2f7d43;
     }
     * { box-sizing: border-box; }
     [hidden] { display: none !important; }
@@ -147,56 +143,49 @@
     }
     h1 em { color: var(--accent); font-weight: 300; }
     .lede { font-size: 18.5px; line-height: 1.6; color: var(--ink-2); max-width: 34em; margin: 0; }
-    /* One column, newest first; love.js adds posts that arrive while the page is open. */
+    /* One column, newest first. */
     .love-col { max-width: 550px; margin: 0 auto; }
-    .love-status {
-      display: flex; align-items: center; gap: 9px; margin-top: 24px;
-      font: 500 11px/1.5 var(--mono); letter-spacing: 0.12em; text-transform: uppercase; color: var(--ink-3);
-    }
-    .love-status i { width: 7px; height: 7px; flex: none; border-radius: 50%; background: var(--good); animation: love-beat 2.2s ease-in-out infinite; }
-    @keyframes love-beat { 50% { opacity: 0.35; } }
-    .love-feed { margin-top: 28px; display: flex; flex-direction: column; gap: 16px; }
-    .love-item.is-new { animation: love-arrive 0.9s ease-out; }
-    @keyframes love-arrive { from { opacity: 0; transform: translateY(-12px); } }
-    .love-new {
-      position: fixed; top: 78px; left: 50%; transform: translateX(-50%); z-index: 40;
-      font: 500 13px/1 var(--sans); padding: 10px 16px; border-radius: 999px; cursor: pointer;
-      background: var(--accent); color: var(--accent-ink); border: 1px solid var(--accent);
-      box-shadow: 0 6px 24px rgba(0, 0, 0, 0.28);
-    }
-    .love-end { margin: 40px 0 0; text-align: center; font: 400 12.5px/1.6 var(--mono); color: var(--ink-3); }
-    @media (prefers-reduced-motion: reduce) { .love-item.is-new, .love-status i { animation: none; } }
-    .love-item { min-width: 0; }
+    .love-feed { margin-top: 36px; display: flex; flex-direction: column; gap: 16px; }
     a.love-card {
-      display: flex; align-items: center; gap: 11px; padding: 18px 20px;
+      display: flex; flex-direction: column; gap: 14px; min-width: 0; padding: 20px 22px;
       background: var(--panel); border: 1px solid var(--line); border-radius: 14px;
-      color: var(--ink-3); font: 400 12.5px/1.45 var(--sans); text-decoration: none; overflow-wrap: anywhere;
+      color: var(--ink-2); text-decoration: none; overflow-wrap: anywhere;
       transition: border-color 0.25s;
     }
     a.love-card:is(:hover, :focus-visible) { border-color: var(--accent); }
     .love-card:focus-visible { outline-offset: -3px; border-radius: 14px; }
-    .love-initial {
-      width: 38px; height: 38px; border-radius: 50%; flex: none; display: grid; place-items: center;
-      background: var(--panel-2); border: 1px solid var(--line-2);
+    .love-who { display: flex; align-items: center; gap: 11px; min-width: 0; }
+    /* The author's initial shows until X serves the picture, and stays if it does not. */
+    .love-avatar {
+      position: relative; width: 40px; height: 40px; border-radius: 50%; flex: none; overflow: hidden;
+      display: grid; place-items: center; background: var(--panel-2); border: 1px solid var(--line-2);
       color: var(--accent); font: 400 17px/1 var(--serif); text-transform: uppercase;
     }
-    .love-card strong { display: block; color: var(--ink); font-size: 14.5px; font-weight: 600; }
-    .love-card .go { color: var(--accent); font: 400 12px/1.5 var(--mono); }
-    /* X's embed of the post takes the link's place once it has loaded (love.js). */
-    .love-item.is-live > .love-card { display: none; }
-    /* X draws the embed, like and reply buttons included, in a frame this page cannot style. So the
-       frame is cut off below the post's date (X's button bar is 85 to 91px tall), the card takes this
-       page's own border, and a link laid over the whole card opens the post: nothing in it can be
-       pressed. The strip under the date is the embed's own background colour. */
-    .love-live { position: relative; overflow: hidden; border: 1px solid var(--line-2); border-radius: 13px; transition: border-color 0.25s; }
-    .love-live:hover, .love-live:focus-within { border-color: var(--accent); }
-    .love-live .twitter-tweet { margin: -1px -1px -92px !important; width: calc(100% + 2px) !important; }
-    .love-live iframe { pointer-events: none; }
-    .love-live::after { content: ""; display: block; position: relative; height: 12px; background: #15202b; }
-    .love-item[data-drawn="light"] .love-live::after { background: #fff; }
-    .love-open { position: absolute; inset: 0; z-index: 1; border-radius: 12px; }
-    .love-open:focus-visible { outline-offset: -3px; }
-    .love-live.pending { height: 0; border: 0; overflow: hidden; visibility: hidden; }
+    .love-avatar img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+    .love-who strong { display: block; color: var(--ink); font: 600 14.5px/1.3 var(--sans); }
+    .love-handle { display: block; color: var(--ink-3); font: 400 12px/1.4 var(--mono); }
+    .love-card blockquote { margin: 0; font-size: 15px; line-height: 1.55; }
+    .love-card blockquote strong { color: var(--ink); font-weight: 600; }
+    .love-card code {
+      font: 400 0.87em/1.4 var(--mono); color: var(--ink); white-space: pre-wrap;
+      background: var(--panel-2); border: 1px solid var(--line); border-radius: 5px; padding: 1px 5px;
+    }
+    .love-media { position: relative; display: grid; gap: 3px; overflow: hidden; border: 1px solid var(--line); border-radius: 10px; }
+    .love-media:empty { display: none; }
+    .love-media img { display: block; width: 100%; height: 100%; aspect-ratio: 16 / 10; object-fit: cover; background: var(--panel-2); }
+    .love-media[data-count="1"] img { height: auto; max-height: 460px; aspect-ratio: auto; min-height: 120px; }
+    .love-media:not([data-count="1"]) { grid-template-columns: 1fr 1fr; }
+    .love-media[data-count="3"] img:first-child { grid-row: span 2; aspect-ratio: auto; }
+    .love-media.video::before {
+      content: ""; position: absolute; z-index: 1; left: 50%; top: 50%; width: 54px; height: 54px; margin: -27px 0 0 -27px;
+      border-radius: 50%; background: rgba(15, 13, 11, 0.72); border: 1px solid rgba(255, 255, 255, 0.5);
+    }
+    .love-media.video::after {
+      content: ""; position: absolute; z-index: 1; left: 50%; top: 50%; margin: -9px 0 0 -5px;
+      border: 9px solid transparent; border-left: 15px solid #fff; border-right: 0;
+    }
+    .love-foot { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 12px; margin-top: auto; font: 400 12px/1.5 var(--mono); color: var(--ink-3); }
+    .love-foot .go { color: var(--accent); }
 
     /* ---------- footer ---------- */
     footer { border-top: 1px solid var(--line); padding: 54px 0 60px; }
@@ -216,7 +205,6 @@
     @media (max-width: 520px) {
       :root { --gut: 16px; }
       .nav-links { gap: 12px; }
-      .love-mosaic { margin-top: 30px; }
     }
   </style>
 </head>
@@ -249,21 +237,29 @@
         <div class="eyebrow"><span class="dot"></span>spark-ds41f · in the wild</div>
         <h1>Community <em>love.</em></h1>
         <p class="lede">Posts from people running DeepSeek V4.1 Flash on their own Sparks with spark-ds41f and sharing their results on X.</p>
-        <div class="love-status"><i></i>Newest first · new posts appear as they are added</div>
-        <button class="love-new" data-love-new type="button" hidden></button>
-        <div class="love-feed" data-love-feed="posts.json" aria-label="Posts about spark-ds41f, newest first">
-          <div class="love-item" data-post="2132758889288573247"><a class="love-card" href="https://x.com/ivanfioravanti/status/2132758889288573247" rel="noopener"><span class="love-initial" aria-hidden="true">i</span><span><strong>@ivanfioravanti</strong><span class="go">View on X <span aria-hidden="true">↗</span></span></span></a></div>
-          <div class="love-item" data-post="2132584915002621971"><a class="love-card" href="https://x.com/m7jazin/status/2132584915002621971" rel="noopener"><span class="love-initial" aria-hidden="true">m</span><span><strong>@m7jazin</strong><span class="go">View on X <span aria-hidden="true">↗</span></span></span></a></div>
-          <div class="love-item" data-post="2123978715268833534"><a class="love-card" href="https://x.com/wei_wang/status/2123978715268833534" rel="noopener"><span class="love-initial" aria-hidden="true">w</span><span><strong>@wei_wang</strong><span class="go">View on X <span aria-hidden="true">↗</span></span></span></a></div>
-          <div class="love-item" data-post="2123767551008149977"><a class="love-card" href="https://x.com/Alexintosh/status/2123767551008149977" rel="noopener"><span class="love-initial" aria-hidden="true">A</span><span><strong>@Alexintosh</strong><span class="go">View on X <span aria-hidden="true">↗</span></span></span></a></div>
-          <div class="love-item" data-post="2121254208775278864"><a class="love-card" href="https://x.com/degen128/status/2121254208775278864" rel="noopener"><span class="love-initial" aria-hidden="true">d</span><span><strong>@degen128</strong><span class="go">View on X <span aria-hidden="true">↗</span></span></span></a></div>
-          <div class="love-item" data-post="2120843238705713339"><a class="love-card" href="https://x.com/inspector_amb/status/2120843238705713339" rel="noopener"><span class="love-initial" aria-hidden="true">i</span><span><strong>@inspector_amb</strong><span class="go">View on X <span aria-hidden="true">↗</span></span></span></a></div>
-          <div class="love-item" data-post="2119779881022275794"><a class="love-card" href="https://x.com/tysn_dev/status/2119779881022275794" rel="noopener"><span class="love-initial" aria-hidden="true">t</span><span><strong>@tysn_dev</strong><span class="go">View on X <span aria-hidden="true">↗</span></span></span></a></div>
-          <div class="love-item" data-post="2119310211655803145"><a class="love-card" href="https://x.com/degen128/status/2119310211655803145" rel="noopener"><span class="love-initial" aria-hidden="true">d</span><span><strong>@degen128</strong><span class="go">View on X <span aria-hidden="true">↗</span></span></span></a></div>
-          <div class="love-item" data-post="2119265823353450616"><a class="love-card" href="https://x.com/softpoo/status/2119265823353450616" rel="noopener"><span class="love-initial" aria-hidden="true">s</span><span><strong>@softpoo</strong><span class="go">View on X <span aria-hidden="true">↗</span></span></span></a></div>
-          <div class="love-item" data-post="2116180828283875516"><a class="love-card" href="https://x.com/zengjiajun_eth/status/2116180828283875516" rel="noopener"><span class="love-initial" aria-hidden="true">z</span><span><strong>@zengjiajun_eth</strong><span class="go">View on X <span aria-hidden="true">↗</span></span></span></a></div>
+        <div class="love-feed" aria-label="Posts about spark-ds41f, newest first">
+          <a class="love-card" href="https://x.com/evoclock/status/2134007063793541379" rel="noopener" data-post="2134007063793541379"><span class="love-who"><span class="love-avatar" aria-hidden="true">e<img src="https://pbs.twimg.com/profile_images/1832720563904659457/TzL7npEs_x96.jpg" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" onerror="this.remove()"></span><span><strong>J. Gamboa</strong><span class="love-handle">@evoclock</span></span></span><blockquote>no formal evals or benchmarks from me because of the time crunch but let’s just say I don’t miss any subscription models for all this PhD work</blockquote><span class="love-foot"><time datetime="2026-12-18">18 Dec 2026</time><span class="go">View on X <span aria-hidden="true">↗</span></span></span></a>
+          <a class="love-card" href="https://x.com/g0blinResearch/status/2133966915156504623" rel="noopener" data-post="2133966915156504623"><span class="love-who"><span class="love-avatar" aria-hidden="true">g<img src="https://pbs.twimg.com/profile_images/2047446608267128832/Lir6Toy9_x96.jpg" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" onerror="this.remove()"></span><span><strong>James Hooker</strong><span class="love-handle">@g0blinResearch</span></span></span><blockquote>Decided to throw an old game dev prompt at @christopherowen's spark-ds41f recipe for DeepSeek V4.1 Flash 1214 (TP8) the other evening to see what it can do. More of a capability test than something serious, but this was the result after maybe a dozen prompts. Colour me impressed.</blockquote><span class="love-media video" data-count="1"><img src="https://pbs.twimg.com/amplify_video_thumb/2133966009648185344/img/VZkAQO4GbHwIGOyU?format=jpg&amp;name=small" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" onerror="this.remove()"></span><span class="love-foot"><time datetime="2026-12-18">18 Dec 2026</time><span class="go">View on X <span aria-hidden="true">↗</span></span></span></a>
+          <a class="love-card" href="https://x.com/TomBaker_AI/status/2133904130645152083" rel="noopener" data-post="2133904130645152083"><span class="love-who"><span class="love-avatar" aria-hidden="true">T<img src="https://pbs.twimg.com/profile_images/2115028484611350528/-hOlDD-g_x96.jpg" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" onerror="this.remove()"></span><span><strong>Tom Baker - Automate Already</strong><span class="love-handle">@TomBaker_AI</span></span></span><blockquote>@christopherowen 2-spark native weight Deepseek flash recipe is so good. I gave it a highly ambitious prompt to create the below dioramas at the same time. Ran it in Max just to see what it would do. It cooked for 14 hours (that was part of the test) generated 79 million tokens, outputted 900k and produced these. It never stopped or failed. It just worked and worked and made the dioramas better and better.</blockquote><span class="love-media video" data-count="1"><img src="https://pbs.twimg.com/amplify_video_thumb/2133903896242176000/img/4ykSXHmfAoDVA0Xz?format=jpg&amp;name=small" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" onerror="this.remove()"></span><span class="love-foot"><time datetime="2026-12-18">18 Dec 2026</time><span class="go">View on X <span aria-hidden="true">↗</span></span></span></a>
+          <a class="love-card" href="https://x.com/ivanfioravanti/status/2132758889288573247" rel="noopener" data-post="2132758889288573247"><span class="love-who"><span class="love-avatar" aria-hidden="true">i<img src="https://pbs.twimg.com/profile_images/2084888225986826240/-XeooHyq_x96.jpg" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" onerror="this.remove()"></span><span><strong>Ivan Fioravanti</strong><span class="love-handle">@ivanfioravanti</span></span></span><blockquote>DeepSeek v4.1 Flash 1214.<br>8 worlds.<br>249,051 voxels.<br>2.32M output tokens.<br>26.4 tok/s/agent → 176.5 tok/s parallel. 🔥<br>3h39m wall.<br><br>4xDGX Spark × 8-World Voxel Benchmark: 8 agents, one engine, 8 single-file worlds.<br><br>32s reel 👇 4K sheet + thread 🧵</blockquote><span class="love-media video" data-count="1"><img src="https://pbs.twimg.com/amplify_video_thumb/2132758127376277504/img/9fRmJNO_3_JVxvOI?format=jpg&amp;name=small" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" onerror="this.remove()"></span><span class="love-foot"><time datetime="2026-12-15">15 Dec 2026</time><span class="go">View on X <span aria-hidden="true">↗</span></span></span></a>
+          <a class="love-card" href="https://x.com/m7jazin/status/2132584915002621971" rel="noopener" data-post="2132584915002621971"><span class="love-who"><span class="love-avatar" aria-hidden="true">m<img src="https://pbs.twimg.com/profile_images/1286224067717222400/NW80YVY5_x96.jpg" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" onerror="this.remove()"></span><span><strong>Maike</strong><span class="love-handle">@m7jazin</span></span></span><blockquote>Built and published a native GLP-27 weightless abliteration vector (<code>556 KB .gguf</code>, <code>alpha = 0.65</code>) for DeepSeek-V4.1-Flash-1214 on @christopherowen <code>spark-ds41f</code> recipe (4× DGX Spark) 🐋⚡<br><br>No weight modifications — serve stock and abliterated side-by-side from the same checkpoint:<br>• Held-out refusals: 14/16 → 0/16<br>• Benign compliance: 16/16<br>• Auto tool calls: 24/24 (6/6 parallel)<br>• <code>captain-vector</code> audit: <strong>0 FAIL / 0 WARN</strong> (full 5-point alpha sweep + receipts included)<br><br>🤗 Weights &amp; model card: huggingface.co/Mike7jaz/DeepS…<br>🔧 <code>spark-ds41f</code> submission: github.com/christopherowe…</blockquote><span class="love-media" data-count="1"><img src="https://pbs.twimg.com/media/HZh2C3DWQAAxPH2?format=jpg&amp;name=small" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" onerror="this.remove()"></span><span class="love-foot"><time datetime="2026-12-14">14 Dec 2026</time><span class="go">View on X <span aria-hidden="true">↗</span></span></span></a>
+          <a class="love-card" href="https://x.com/TechMDAI/status/2125587813320245693" rel="noopener" data-post="2125587813320245693"><span class="love-who"><span class="love-avatar" aria-hidden="true">T<img src="https://pbs.twimg.com/profile_images/2078917263621500929/wEaqlEVO_x96.jpg" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" onerror="this.remove()"></span><span><strong>TechMD</strong><span class="love-handle">@TechMDAI</span></span></span><blockquote>TP4 Deepseek V4.1 Flash abilterated is GOATED<br><br>Same issue I’m having. I don’t want buy more sparks. I just leave on TP4 for now.</blockquote><span class="love-foot"><time datetime="2026-11-25">25 Nov 2026</time><span class="go">View on X <span aria-hidden="true">↗</span></span></span></a>
+          <a class="love-card" href="https://x.com/ivanfioravanti/status/2125555598502535646" rel="noopener" data-post="2125555598502535646"><span class="love-who"><span class="love-avatar" aria-hidden="true">i<img src="https://pbs.twimg.com/profile_images/2084888225986826240/-XeooHyq_x96.jpg" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" onerror="this.remove()"></span><span><strong>Ivan Fioravanti</strong><span class="love-handle">@ivanfioravanti</span></span></span><blockquote>My 4xDGX Spark switchless setup with DeepSeek V4.1 using @christopherowen is just perfect! I need to free one DGX to make tests, but how can I do that? It's so fast!!!</blockquote><span class="love-foot"><time datetime="2026-11-25">25 Nov 2026</time><span class="go">View on X <span aria-hidden="true">↗</span></span></span></a>
+          <a class="love-card" href="https://x.com/wei_wang/status/2123978715268833534" rel="noopener" data-post="2123978715268833534"><span class="love-who"><span class="love-avatar" aria-hidden="true">w<img src="https://pbs.twimg.com/profile_images/2090143920063713282/2KkELlIq_x96.jpg" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" onerror="this.remove()"></span><span><strong>Wei</strong><span class="love-handle">@wei_wang</span></span></span><blockquote>DeepSeek V4.1 Flash 的官方原版权重，现在一台 DGX Spark 也能跑了，单路 4.4 tok/s。<br><br>昨天我还写两台放不下 475 GiB 的原版，只能跑 2.9 bpw 的压缩版。spark-ds41f 今天的 1120 版加了单机和两台直连两种配置，内存放不下的专家靠 io_uring 从硬盘读进专家缓存。 …</blockquote><span class="love-media" data-count="1"><img src="https://pbs.twimg.com/media/HXnjYtYW0AA0nRg?format=jpg&amp;name=small" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" onerror="this.remove()"></span><span class="love-foot"><time datetime="2026-11-21">21 Nov 2026</time><span class="go">View on X <span aria-hidden="true">↗</span></span></span></a>
+          <a class="love-card" href="https://x.com/ivanfioravanti/status/2123820464011346239" rel="noopener" data-post="2123820464011346239"><span class="love-who"><span class="love-avatar" aria-hidden="true">i<img src="https://pbs.twimg.com/profile_images/2084888225986826240/-XeooHyq_x96.jpg" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" onerror="this.remove()"></span><span><strong>Ivan Fioravanti</strong><span class="love-handle">@ivanfioravanti</span></span></span><blockquote>spark-ds41f-1120 va 1107 🔥<br>Recipe by @christopherowen<br>DeepSeek-v4.1-flash original weights - lossless<br>4 x DGX Spark switchless<br><br>Avg over 512–1M context:<br>116 tok/s generation<br>7,290 tok/s prefill<br>1.18 s TTFT at 8k<br>Batch of 32!!!: 406 tok/s<br><br>Notes:<br>- standard GPU freq used<br>- peak speed measure, chart attached with 3 rounds details<br>- this recipe rocks! 🚀</blockquote><span class="love-media" data-count="4"><img src="https://pbs.twimg.com/media/HXlSa7oXsAAgoC3?format=jpg&amp;name=small" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" onerror="this.remove()"><img src="https://pbs.twimg.com/media/HXlSeLhW4AAuisx?format=jpg&amp;name=small" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" onerror="this.remove()"><img src="https://pbs.twimg.com/media/HXlStekWgAAfh60?format=jpg&amp;name=small" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" onerror="this.remove()"><img src="https://pbs.twimg.com/media/HXlTEIrXwAATdEE?format=jpg&amp;name=small" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" onerror="this.remove()"></span><span class="love-foot"><time datetime="2026-11-20">20 Nov 2026</time><span class="go">View on X <span aria-hidden="true">↗</span></span></span></a>
+          <a class="love-card" href="https://x.com/Alexintosh/status/2123767551008149977" rel="noopener" data-post="2123767551008149977"><span class="love-who"><span class="love-avatar" aria-hidden="true">A<img src="https://pbs.twimg.com/profile_images/2022733129694269440/OeBnGWU6_x96.jpg" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" onerror="this.remove()"></span><span><strong>alexintosh</strong><span class="love-handle">@Alexintosh</span></span></span><blockquote>This community is unstoppable.<br><br>This runs DeepSeek's checkpoint, without quantization on a single spark 🔥<br><br>Great job!<br><br>github.com/christopherowe…</blockquote><span class="love-foot"><time datetime="2026-11-20">20 Nov 2026</time><span class="go">View on X <span aria-hidden="true">↗</span></span></span></a>
+          <a class="love-card" href="https://x.com/ivanfioravanti/status/2123765610840748177" rel="noopener" data-post="2123765610840748177"><span class="love-who"><span class="love-avatar" aria-hidden="true">i<img src="https://pbs.twimg.com/profile_images/2084888225986826240/-XeooHyq_x96.jpg" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" onerror="this.remove()"></span><span><strong>Ivan Fioravanti</strong><span class="love-handle">@ivanfioravanti</span></span></span><blockquote>spark-ds41f-1120 is out! 🔥🔥🔥<br>DeepSeek V4.1 Flash with native weights (🔝) now runs on a single DGX Spark, plus 2 Sparks on one cable, 3 in a triangle, 4 in a ring or 8 through a switch.<br>Faster than ever!</blockquote><span class="love-foot"><time datetime="2026-11-20">20 Nov 2026</time><span class="go">View on X <span aria-hidden="true">↗</span></span></span></a>
+          <a class="love-card" href="https://x.com/msuiche/status/2123765263053262918" rel="noopener" data-post="2123765263053262918"><span class="love-who"><span class="love-avatar" aria-hidden="true">m<img src="https://pbs.twimg.com/profile_images/2091589539722649600/6mNeV1nn_x96.jpg" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" onerror="this.remove()"></span><span><strong>Matt Suiche</strong><span class="love-handle">@msuiche</span></span></span><blockquote>Native weights is what everyone should aim at. Weightless/GLP enables you. Third party models expose you to third party issues such as backdoors like web threats we started to see emerging over the last few weeks. Great job by @christopherowen</blockquote><span class="love-foot"><time datetime="2026-11-20">20 Nov 2026</time><span class="go">View on X <span aria-hidden="true">↗</span></span></span></a>
+          <a class="love-card" href="https://x.com/ivanfioravanti/status/2121971481701916997" rel="noopener" data-post="2121971481701916997"><span class="love-who"><span class="love-avatar" aria-hidden="true">i<img src="https://pbs.twimg.com/profile_images/2084888225986826240/-XeooHyq_x96.jpg" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" onerror="this.remove()"></span><span><strong>Ivan Fioravanti</strong><span class="love-handle">@ivanfioravanti</span></span></span><blockquote>This is deepseek-v4.1-flash original weights<br>4 x DGX Spark standard GPU frquency<br>vLLM spark-ds41f @christopherowen recipe<br><br>Avg over 512–1M context prose:<br>82.2 tok/s generation<br>6,364 tok/s prefill<br>1.15 s TTFT at 8k<br>Batch of 8: 284 tok/s<br><br>Look at this marvel! 🔥</blockquote><span class="love-media" data-count="4"><img src="https://pbs.twimg.com/media/HXKfCmiW4AEU8Ij?format=jpg&amp;name=small" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" onerror="this.remove()"><img src="https://pbs.twimg.com/media/HXKfq9RWIAA_LlS?format=jpg&amp;name=small" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" onerror="this.remove()"><img src="https://pbs.twimg.com/media/HXKfq9OWkAAwEIa?format=jpg&amp;name=small" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" onerror="this.remove()"><img src="https://pbs.twimg.com/media/HXKfq9cXIAA1y7K?format=jpg&amp;name=small" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" onerror="this.remove()"></span><span class="love-foot"><time datetime="2026-11-15">15 Nov 2026</time><span class="go">View on X <span aria-hidden="true">↗</span></span></span></a>
+          <a class="love-card" href="https://x.com/degen128/status/2121254208775278864" rel="noopener" data-post="2121254208775278864"><span class="love-who"><span class="love-avatar" aria-hidden="true">d<img src="https://pbs.twimg.com/profile_images/1594991148183044096/6O339-ks_x96.jpg" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" onerror="this.remove()"></span><span><strong>degen128</strong><span class="love-handle">@degen128</span></span></span><blockquote>Your 4× DGX Spark cluster deserves better than a laggy AI agent. 🔥<br><br>Right now, spark-ds41f candidate-54 is one of my top picks for running DeepSeek V4.1 Flash in TP4.<br><br>I rebuilt it from source and tested it across all four Sparks with GLP steering enabled.<br>Huge credit to Christopher Owen 👏 @christopherowen</blockquote><span class="love-foot"><time datetime="2026-11-13">13 Nov 2026</time><span class="go">View on X <span aria-hidden="true">↗</span></span></span></a>
+          <a class="love-card" href="https://x.com/inspector_amb/status/2120843238705713339" rel="noopener" data-post="2120843238705713339"><span class="love-who"><span class="love-avatar" aria-hidden="true">i<img src="https://pbs.twimg.com/profile_images/1925879154458718208/AowQ_KJm_x96.jpg" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" onerror="this.remove()"></span><span><strong>inspector-ambitious</strong><span class="love-handle">@inspector_amb</span></span></span><blockquote>Best ds4.1f 1017 recipe for my TP=4 clusters so far. Try it yourself, performances are amazing. And what's even better is that it serves stock and abliterated models concurrently 🤯<br><br>github.com/christopherowe… #localAI #bugbounty</blockquote><span class="love-foot"><time datetime="2026-11-12">12 Nov 2026</time><span class="go">View on X <span aria-hidden="true">↗</span></span></span></a>
+          <a class="love-card" href="https://x.com/tysn_dev/status/2119779881022275794" rel="noopener" data-post="2119779881022275794"><span class="love-who"><span class="love-avatar" aria-hidden="true">t<img src="https://pbs.twimg.com/profile_images/2112695915224145920/7y4ydAJh_x96.jpg" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" onerror="this.remove()"></span><span><strong>Ty</strong><span class="love-handle">@tysn_dev</span></span></span><blockquote>🤯🤯<br><br>@christopherowen has done amazing work with his TP4 GB10 Deepseek V4.1 Flash recipe.<br><br>github.com/christopherowe…</blockquote><span class="love-media video" data-count="2"><img src="https://pbs.twimg.com/amplify_video_thumb/2119779557498867712/img/AI-RHk0r6rRpgokR?format=jpg&amp;name=small" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" onerror="this.remove()"><img src="https://pbs.twimg.com/amplify_video_thumb/2119779557515649024/img/hfYFU_9kV8N7Va32?format=jpg&amp;name=small" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" onerror="this.remove()"></span><span class="love-foot"><time datetime="2026-11-09">9 Nov 2026</time><span class="go">View on X <span aria-hidden="true">↗</span></span></span></a>
+          <a class="love-card" href="https://x.com/msuiche/status/2119479470436516049" rel="noopener" data-post="2119479470436516049"><span class="love-who"><span class="love-avatar" aria-hidden="true">m<img src="https://pbs.twimg.com/profile_images/2091589539722649600/6mNeV1nn_x96.jpg" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" onerror="this.remove()"></span><span><strong>Matt Suiche</strong><span class="love-handle">@msuiche</span></span></span><blockquote>High-performance natural and unhinged local model inference!<br><br>This, without having to worry about backdoored models since it’s using stock models!</blockquote><span class="love-foot"><time datetime="2026-11-08">8 Nov 2026</time><span class="go">View on X <span aria-hidden="true">↗</span></span></span></a>
+          <a class="love-card" href="https://x.com/degen128/status/2119310211655803145" rel="noopener" data-post="2119310211655803145"><span class="love-who"><span class="love-avatar" aria-hidden="true">d<img src="https://pbs.twimg.com/profile_images/1594991148183044096/6O339-ks_x96.jpg" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" onerror="this.remove()"></span><span><strong>degen128</strong><span class="love-handle">@degen128</span></span></span><blockquote>Right now, spark-ds41f is my pick for DeepSeek V4.1 Flash on 4× DGX Spark in TP4 (+switch). …<br><br>Why it wins for my setup:<br><br>• Prefill yielding keeps short requests responsive during long-context processing.<br>• DSpark speculative decoding and TileLang kernels.<br>• 1M context per request.<br>• Optional GLP steering using the same loaded weights.<br>• Reproducible builds, pinned dependencies and extensive validation. …</blockquote><span class="love-media" data-count="1"><img src="https://pbs.twimg.com/media/HWlNNoobAAAinhL?format=png&amp;name=small" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" onerror="this.remove()"></span><span class="love-foot"><time datetime="2026-11-08">8 Nov 2026</time><span class="go">View on X <span aria-hidden="true">↗</span></span></span></a>
+          <a class="love-card" href="https://x.com/softpoo/status/2119265823353450616" rel="noopener" data-post="2119265823353450616"><span class="love-who"><span class="love-avatar" aria-hidden="true">s<img src="https://pbs.twimg.com/profile_images/1920516371558854656/u2GBjw-y_x96.jpg" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" onerror="this.remove()"></span><span><strong>Neko Legends</strong><span class="love-handle">@softpoo</span></span></span><blockquote>@christopherowen'e configs is king for prefill on 4x DGX sparks. …</blockquote><span class="love-media" data-count="1"><img src="https://pbs.twimg.com/media/HWklCAQbgAA8jRD?format=jpg&amp;name=small" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" onerror="this.remove()"></span><span class="love-foot"><time datetime="2026-11-08">8 Nov 2026</time><span class="go">View on X <span aria-hidden="true">↗</span></span></span></a>
+          <a class="love-card" href="https://x.com/zengjiajun_eth/status/2116180828283875516" rel="noopener" data-post="2116180828283875516"><span class="love-who"><span class="love-avatar" aria-hidden="true">z<img src="https://pbs.twimg.com/profile_images/1882259958554570752/8_3xy7Xg_x96.jpg" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" onerror="this.remove()"></span><span><strong>Zeng Jiajun 曾嘉俊</strong><span class="love-handle">@zengjiajun_eth</span></span></span><blockquote>great update.<br><br>If you can’t reproduce the same results, ask your agent to change the network communication from WiFi to the cable that your ring is using already.<br><br>and you don’t need that 64k kernel.<br><br>issue: github.com/christopherowe…</blockquote><span class="love-media" data-count="1"><img src="https://pbs.twimg.com/media/HV4vP2DXEAAV4Wg?format=jpg&amp;name=small" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" onerror="this.remove()"></span><span class="love-foot"><time datetime="2026-10-30">30 Oct 2026</time><span class="go">View on X <span aria-hidden="true">↗</span></span></span></a>
+          <a class="love-card" href="https://x.com/Acermax/status/2114506027873997313" rel="noopener" data-post="2114506027873997313"><span class="love-who"><span class="love-avatar" aria-hidden="true">A<img src="https://pbs.twimg.com/profile_images/2089285353295192064/yVozc0xK_x96.jpg" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" onerror="this.remove()"></span><span><strong>Acermax</strong><span class="love-handle">@Acermax</span></span></span><blockquote>Works great in TP=3.<br>5k t/s of prefill is insane</blockquote><span class="love-foot"><time datetime="2026-10-25">25 Oct 2026</time><span class="go">View on X <span aria-hidden="true">↗</span></span></span></a>
         </div>
-        <p class="love-end">That is every post so far. New ones appear at the top.</p>
       </div>
     </div>
   </main>
@@ -294,7 +290,7 @@
         </div>
       </div>
       <div class="colophon">
-        <span>Each post is X's own embed, without its reply and like buttons. A click opens it on X.</span>
+        <span>Posts are quoted from X, which serves their pictures. A click opens the post there.</span>
         <span>Rendered from site/love.json by scripts/render_docs.py and verified in CI.</span>
       </div>
     </div>
@@ -307,6 +303,5 @@
       try { localStorage.setItem("switchless-theme", next); } catch (e) {}
     });
   </script>
-  <script src="../love.js" defer></script>
 </body>
 </html>
