@@ -1,18 +1,21 @@
 {
-  "notes": "Track 2 C64 + 12K wave-aligned chunking on top of exp-tilelang-prefill-r1 (tp4-switched): max_num_seqs=64, 4 MiB one-shot RoCE capacity (384 rows <= 409 row limit), copy_drafts_max_drafts=64, max_num_batched_tokens=12672 (long_prefill_token_threshold=12288).",
+  "notes": "True Track 2 C64 + 12K wave-aligned chunking on exp-tilelang-prefill-r1 (tp4-switched): max_num_seqs=64, 384-row CUDA graph ladder, 24 MiB one-shot RoCE capacity, long_prefill_token_threshold=12288.",
   "extends": {
     "config": "experiments/2026-12-18-tilelang-prefill/tp4-switched.json"
   },
   "set": {
-    "sizing": {
-      "max_num_seqs": 64,
-      "max_num_batched_tokens": 12672
-    },
     "environment": {
       "SPARKNET_ROCE_ALLREDUCE_CAPACITY_BYTES": "25165824",
       "SPARKNET_ROCE_ALLGATHER_MAX_BYTES": "25165824",
       "SPARKNET_ROCE_ALLREDUCE_DISPATCH_MAX_BYTES": "25165824",
       "SPARKNET_ROCE_MAX_COLLECTIVE_BYTES": "25165824"
     }
+  },
+  "serve_options": {
+    "--max-num-seqs": "64",
+    "--max-num-batched-tokens": "12672",
+    "--long-prefill-token-threshold": "12288",
+    "--max-cudagraph-capture-size": "384",
+    "--compilation-config": "{\"cudagraph_mode\":\"FULL_AND_PIECEWISE\",\"custom_ops\":[\"all\"],\"cudagraph_capture_sizes\":[1,2,3,4,6,8,12,16,20,24,28,32,40,48,56,64,72,80,88,96,104,112,120,128,136,144,152,160,168,176,184,192,200,208,216,224,232,240,248,256,264,272,280,288,296,304,312,320,328,336,344,352,360,368,376,384]}"
   }
 }
