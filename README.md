@@ -113,7 +113,9 @@ Full active settings, source-tree digests, and image provenance are in
 ([docs/index.html](docs/index.html), rendered and verified by `scripts/render_docs.py`).
 Each shape the site can select has its own address, `switchle.ss/<shape>/` (for example
 [switchle.ss/tp3-triangle/](https://switchle.ss/tp3-triangle/)): a link to it previews as that
-shape's card and opens the site, at its own address, with that shape selected.
+shape's card and opens the site, at its own address, with that shape selected. Posts from people
+running the recipe are at [switchle.ss/love/](https://switchle.ss/love/): `site/love.json` holds each post's
+address, author and text, and the page shows them newest first. Pictures are linked from X, not copied.
 
 <!-- BEGIN GENERATED: current-baseline-summary -->
 | Shape | Ranks & transport | Context | Sequences | Batch budget | KV pool / rank | Min free RAM (head / workers) | Full contexts held (startup line) | Qualified reference |

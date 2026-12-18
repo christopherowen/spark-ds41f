@@ -4,6 +4,7 @@ A promotion adds ``releases/<name>/`` (the recipe and its lock, never edited aft
 baseline manifest naming them, the arm each shape qualified on, and any change made to the
 recipe after the release. No test names a release: these checks read the manifests."""
 
+import html
 import json
 import re
 import sys
@@ -186,9 +187,46 @@ class ReleaseTest(unittest.TestCase):
             self.assertNotIn("tp3-triangle-4k", linked)
             self.assertEqual(
                 sorted(p.parent.name for p in site_dir.glob("*/index.html")),
-                sorted(linked),
+                sorted(linked + ["love"]),
             )
-            self.assertEqual(sorted(p.stem for p in (site_dir / "og").glob("*.png")), sorted(linked))
+            # The community page is one card per post in site/love.json, newest first, each a link to
+            # the post holding its author, text, date and pictures; the pictures are addresses on X's
+            # picture host, never files here. The home page's carousel is the newest posts, without
+            # pictures, turned by love.js.
+            love_page = (site_dir / "love" / "index.html").read_text()
+            home_page = (site_dir / "index.html").read_text()
+            posts = render_docs.love_posts()
+            self.assertGreaterEqual(len(posts), render_docs.SITE_LOVE_FEATURED)
+            ids = [int(post["url"].rsplit("/", 1)[1]) for post in posts]
+            self.assertEqual(ids, sorted(ids, reverse=True))
+            self.assertEqual(re.findall(r'<a class="love-card" [^>]*data-post="(\d+)"', love_page), [str(i) for i in ids])
+            self.assertNotIn("__", love_page)
+            self.assertNotIn("__LOVE", home_page)
+            self.assertEqual(love_page, (ROOT / "docs/love/index.html").read_text())
+            self.assertEqual((site_dir / "love.js").read_text(), (ROOT / "site/love.js").read_text())
+            self.assertFalse((site_dir / "love" / "posts.json").exists())
+            self.assertEqual(home_page.count('<a class="love-card" '), render_docs.SITE_LOVE_FEATURED)
+            for n, post in enumerate(posts):
+                link = f'<a class="love-card" href="{post["url"]}" rel="noopener"'
+                self.assertEqual(love_page.count(link), 1, post["url"])
+                self.assertEqual(link in home_page, n < render_docs.SITE_LOVE_FEATURED, post["url"])
+                for picture in post.get("media", []):
+                    self.assertIn(html.escape(picture, quote=True), love_page)
+                    self.assertNotIn(html.escape(picture, quote=True), home_page)
+            for page in (love_page, home_page):
+                self.assertEqual(set(re.findall(r'<img src="(https://[^/"]+/)', page)), {"https://pbs.twimg.com/"})
+                self.assertNotIn("platform.twitter.com", page)
+            self.assertEqual(render_docs.love_date({"url": "https://x.com/m7jazin/status/2132584915002621971"}).isoformat(), "2026-12-14")
+            # What an author typed between backticks is code, between double asterisks bold; the rest is escaped.
+            self.assertEqual(
+                render_docs._love_text("a `b <c>` **d** `**e**`\n<f> & `g"),
+                "a <code>b &lt;c&gt;</code> <strong>d</strong> <code>**e**</code><br>&lt;f&gt; &amp; `g",
+            )
+            self.assertIn("<code>spark-ds41f</code>", love_page)
+            # Relative addresses, so the pages work at switchle.ss and under a project path alike.
+            self.assertNotIn('love.js"', love_page)
+            self.assertIn('<script src="love.js" defer></script>', home_page)
+            self.assertIn('href="love/"', home_page)
             for name in linked:
                 shape_page = (site_dir / name / "index.html").read_text()
                 self.assertNotIn("__", shape_page, name)

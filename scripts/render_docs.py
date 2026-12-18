@@ -26,11 +26,15 @@ and renders:
    card and sends a browser on to the page with the shape selected; its image is
    ``<site-dir>/og/<shape>.png``, a copy of ``docs/og.png`` until ``scripts/render-og``
    renders the shape's own.
+4. The community page at ``docs/love/index.html`` (``<site-dir>/love/`` with ``--site-dir``):
+   ``site/love.html`` with one card per post in ``site/love.json``, newest first. The newest
+   posts are also the home page's carousel, which ``docs/love.js`` (``site/love.js``) turns.
 """
 
 from __future__ import annotations
 
 import argparse
+import datetime
 import difflib
 import hashlib
 import html
@@ -56,6 +60,13 @@ sb_stats = sonar.module("stats")
 
 SITE_TEMPLATE = ROOT / "site/index.html"
 SITE_SHAPE_TEMPLATE = ROOT / "site/shape.html"
+SITE_LOVE_TEMPLATE = ROOT / "site/love.html"
+SITE_LOVE_POSTS = ROOT / "site/love.json"
+SITE_LOVE_SCRIPT = ROOT / "site/love.js"
+SITE_LOVE_DIR = ROOT / "docs/love"
+SITE_LOVE_MARKER = "__LOVE_CARDS__"
+SITE_LOVE_FEATURED_MARKER = "__LOVE_FEATURED__"
+SITE_LOVE_FEATURED = 6
 SITE_DATA_MARKER = "__MANIFEST_DATA__"
 SITE_VERSION_MARKER = "__SITE_VERSION__"
 SITE_RANGE_MARKER = "__SPARK_RANGE__"
@@ -1297,6 +1308,106 @@ def render_shape_page(shape: dict[str, Any], version: str) -> str:
     return page
 
 
+_LOVE_POST_URL = re.compile(r"https://x\.com/([A-Za-z0-9_]{1,15})/status/([0-9]+)")
+_LOVE_FIELDS = {"url", "name", "avatar", "text", "media", "video"}
+_LOVE_PICTURES = "https://pbs.twimg.com/"
+_LOVE_MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
+_LOVE_CODE = re.compile(r"(`[^`\n]+`)")
+_LOVE_BOLD = re.compile(r"\*\*([^*\n]+)\*\*")
+
+
+def _love_id(post: dict[str, Any]) -> int:
+    return int(_LOVE_POST_URL.fullmatch(post["url"]).group(2))
+
+
+def love_posts() -> list[dict[str, Any]]:
+    """The posts the site shows, newest first.
+
+    Each is its address on X, the author's name, the text as posted (or an excerpt that ends in an
+    ellipsis), and the addresses on X's picture host of the author's picture and of the post's own
+    pictures or video stills: the page links to those, and the repository holds none of them. A
+    post's id grows with its time, so the order and the date need no stored field."""
+    posts = json.loads(SITE_LOVE_POSTS.read_text())["posts"]
+    for post in posts:
+        if not isinstance(post, dict) or not isinstance(post.get("url"), str) or not _LOVE_POST_URL.fullmatch(post["url"]):
+            raise ValueError(f"{post!r}: a post is addressed https://x.com/<handle>/status/<id>")
+        url = post["url"]
+        if set(post) - _LOVE_FIELDS:
+            raise ValueError(f"{url}: unknown fields {sorted(set(post) - _LOVE_FIELDS)}")
+        for field in ("name", "text"):
+            if not isinstance(post.get(field), str) or not post[field].strip():
+                raise ValueError(f"{url}: {field} is required")
+        media = post.get("media", [])
+        if not isinstance(media, list) or len(media) > 4:
+            raise ValueError(f"{url}: media is a list of at most four pictures")
+        for picture in [post.get("avatar"), *media]:
+            if not isinstance(picture, str) or not picture.startswith(_LOVE_PICTURES):
+                raise ValueError(f"{url}: pictures are addresses under {_LOVE_PICTURES}")
+        if not isinstance(post.get("video", False), bool) or (post.get("video") and not media):
+            raise ValueError(f"{url}: video marks a post whose media are video stills")
+    if len({post["url"] for post in posts}) != len(posts):
+        raise ValueError(f"{SITE_LOVE_POSTS.relative_to(ROOT)} lists a post twice")
+    return sorted(posts, key=_love_id, reverse=True)
+
+
+def love_date(post: dict[str, Any]) -> datetime.date:
+    """The day (UTC) a post was made, read from its id."""
+    milliseconds = (_love_id(post) >> 22) + 1288834974657
+    return datetime.datetime.fromtimestamp(milliseconds / 1000, datetime.timezone.utc).date()
+
+
+def _love_text(text: str) -> str:
+    """A post's text as HTML: `code` and **bold** as their authors typed them, and its line breaks."""
+    parts = []
+    for part in _LOVE_CODE.split(html.escape(text, quote=False)):
+        if _LOVE_CODE.fullmatch(part):
+            parts.append(f"<code>{part[1:-1]}</code>")
+        else:
+            parts.append(_LOVE_BOLD.sub(r"<strong>\1</strong>", part))
+    return "".join(parts).replace("\n", "<br>")
+
+
+def _love_picture(src: str, fallback: str = "") -> str:
+    return (
+        f'<img src="{html.escape(src, quote=True)}" alt="" loading="lazy" decoding="async" '
+        f'referrerpolicy="no-referrer" onerror="this.remove()">{fallback}'
+    )
+
+
+def _love_card(post: dict[str, Any], indent: str, media: bool) -> str:
+    """One post as a card: a link to the post that holds its author, text, pictures and date."""
+    handle, post_id = _LOVE_POST_URL.fullmatch(post["url"]).groups()
+    day = love_date(post)
+    pictures = post.get("media", []) if media else []
+    shown = ""
+    if pictures:
+        kind = " video" if post.get("video") else ""
+        shown = f'<span class="love-media{kind}" data-count="{len(pictures)}">{"".join(map(_love_picture, pictures))}</span>'
+    return (
+        f'{indent}<a class="love-card" href="{post["url"]}" rel="noopener" data-post="{post_id}">'
+        f'<span class="love-who"><span class="love-avatar" aria-hidden="true">{html.escape(handle[0])}{_love_picture(post["avatar"])}</span>'
+        f'<span><strong>{html.escape(post["name"])}</strong><span class="love-handle">@{handle}</span></span></span>'
+        f"<blockquote>{_love_text(post['text'])}</blockquote>"
+        f"{shown}"
+        f'<span class="love-foot"><time datetime="{day.isoformat()}">{day.day} {_LOVE_MONTHS[day.month - 1]} {day.year}</time>'
+        '<span class="go">View on X <span aria-hidden="true">↗</span></span></span>'
+        "</a>"
+    )
+
+
+def render_love_page() -> str:
+    """The community page: every post in site/love.json, newest first."""
+    template = SITE_LOVE_TEMPLATE.read_text()
+    if template.count(SITE_LOVE_MARKER) != 1:
+        raise ValueError(f"{SITE_LOVE_TEMPLATE.relative_to(ROOT)} must contain {SITE_LOVE_MARKER} exactly once")
+    return template.replace(SITE_LOVE_MARKER, "\n".join(_love_card(post, " " * 10, True) for post in love_posts()))
+
+
+def render_love_featured() -> str:
+    """The home page's carousel: the newest posts, without their pictures so the cards stay short."""
+    return "\n".join(_love_card(post, " " * 10, False) for post in love_posts()[:SITE_LOVE_FEATURED])
+
+
 def _render_site(data: dict[str, Any]) -> tuple[str, str]:
     """The page, and the digest its link-preview image addresses carry."""
     # Build a compact, deterministic JSON payload for the interactive page.
@@ -1330,6 +1441,9 @@ def _render_site(data: dict[str, Any]) -> tuple[str, str]:
     template = SITE_TEMPLATE.read_text()
     if template.count(SITE_DATA_MARKER) != 1:
         raise ValueError(f"{SITE_TEMPLATE.relative_to(ROOT)} must contain {SITE_DATA_MARKER} exactly once")
+    if template.count(SITE_LOVE_FEATURED_MARKER) != 1:
+        raise ValueError(f"{SITE_TEMPLATE.relative_to(ROOT)} must contain {SITE_LOVE_FEATURED_MARKER} exactly once")
+    template = template.replace(SITE_LOVE_FEATURED_MARKER, render_love_featured())
     # The link-preview image's URL carries a digest of the page, so a crawler that cached the
     # previous image fetches the new one whenever the page or its numbers change.
     version = hashlib.sha256((template + SITE_SHAPE_TEMPLATE.read_text() + embedded_json).encode()).hexdigest()[:10]
@@ -1349,6 +1463,8 @@ def render_targets(data: dict[str, Any]) -> dict[Path, str]:
     current_state_path = ROOT / "docs/current-state.md"
     todo_path = ROOT / "TODO.md"
     site_index_path = ROOT / "docs/index.html"
+    site_love_path = SITE_LOVE_DIR / "index.html"
+    site_love_script_path = ROOT / "docs/love.js"
     nojekyll_path = ROOT / "docs/.nojekyll"
 
     readme_text = _replace_markers(
@@ -1381,6 +1497,8 @@ def render_targets(data: dict[str, Any]) -> dict[Path, str]:
         current_state_path: current_state_text,
         todo_path: todo_text,
         site_index_path: site_html,
+        site_love_path: render_love_page(),
+        site_love_script_path: SITE_LOVE_SCRIPT.read_text(),
         nojekyll_path: "",
     }
 
@@ -1390,12 +1508,14 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--check",
         action="store_true",
-        help="verify that generated blocks and docs/index.html match the manifests without writing",
+        help="verify that generated blocks, docs/index.html, docs/love/index.html and docs/love.js match their sources "
+        "without writing",
     )
     parser.add_argument(
         "--site-dir",
         type=Path,
-        help="also write index.html, data.json, .nojekyll and each shape's own address into this directory "
+        help="also write index.html, data.json, .nojekyll, the community page and each shape's own address "
+        "into this directory "
         "for GitHub Pages deployment",
     )
     args = parser.parse_args(argv)
@@ -1444,7 +1564,13 @@ def main(argv: list[str] | None = None) -> int:
         # Each shape's own address, and its image: the page's until the workflow renders the shape's own.
         version = _render_site(data)[1]
         (out_dir / "og").mkdir(exist_ok=True)
+        # The community page, and the script that turns the home page's carousel.
+        (out_dir / "love").mkdir(exist_ok=True)
+        (out_dir / "love" / "index.html").write_text(targets[SITE_LOVE_DIR / "index.html"])
+        (out_dir / "love.js").write_text(targets[ROOT / "docs/love.js"])
         for shape in site_link_shapes(data):
+            if shape["name"] == "love":
+                raise ValueError("a shape named love would take the community page's address")
             shape_dir = out_dir / shape["name"]
             shape_dir.mkdir(exist_ok=True)
             (shape_dir / "index.html").write_text(render_shape_page(shape, version))
