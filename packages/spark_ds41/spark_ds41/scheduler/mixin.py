@@ -5,10 +5,19 @@ placeholder widening, and attention-sink provisional draft-zero helpers."""
 
 from __future__ import annotations
 
+import os
 import time
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
+
+
+def _draft_dyn_max_reqs() -> int:
+    raw = os.environ.get("SPARK_DS41F_DRAFT_DYN", "0").strip()
+    try:
+        return max(0, int(raw)) if raw else 0
+    except ValueError:
+        return 0
 
 if TYPE_CHECKING:
     from vllm.v1.core.sched.output import SchedulerOutput
@@ -55,6 +64,9 @@ class SparkSchedulerMixin:
                 model_runner_output: Any,
             ) -> Any:
                 self._quarantine_corrupted_sink_outputs(
+                    scheduler_output, model_runner_output
+                )
+                self._observe_dyn_draft_acceptance(
                     scheduler_output, model_runner_output
                 )
                 return orig_update(self, scheduler_output, model_runner_output)
@@ -118,6 +130,30 @@ class SparkSchedulerMixin:
         self._last_prefill_output_id: int | None = None
         self._prefill_stall_accum_s: float = 0.0
         self._prefill_decode_interleave_remaining: int = 0
+        self._dyn_sd_lookup_full: list[int] | None = None
+        self._dyn_sd_lookup_short: list[int] | None = None
+        self._dyn_prev_max_accepted: int = 2
+        dyn_max = _draft_dyn_max_reqs()
+        if dyn_max > 0 and int(getattr(self, "num_spec_tokens", 0) or 0) > 5:
+            existing = getattr(self, "dynamic_sd_lookup", None)
+            if existing is None:
+                max_bs = int(
+                    getattr(
+                        getattr(self, "scheduler_config", None),
+                        "max_num_seqs",
+                        getattr(self, "max_num_running_reqs", 16),
+                    )
+                    or 16
+                )
+                lookup_full = [0] * (max_bs + 1)
+                for bs in range(1, max_bs + 1):
+                    lookup_full[bs] = self.num_spec_tokens if bs <= dyn_max else 5
+            else:
+                lookup_full = [int(v) for v in existing]
+            lookup_short = [0] + [min(int(v), 5) for v in lookup_full[1:]]
+            self._dyn_sd_lookup_full = lookup_full
+            self._dyn_sd_lookup_short = lookup_short
+            self.dynamic_sd_lookup = lookup_full
 
     @property
     def late_admission_on_continuing_prefill(self) -> bool:
@@ -451,6 +487,81 @@ class SparkSchedulerMixin:
         if hasattr(self, "_first_decode_due"):
             self._first_decode_due.discard(request_id)
 
+    def _observe_dyn_draft_acceptance(
+        self,
+        scheduler_output: "SchedulerOutput",
+        model_runner_output: Any,
+    ) -> None:
+        """Authoritative CPU-scheduler acceptance hysteresis for dynamic 5<->7
+        drafting: drops 7->5 when ``prev_max_accepted < 2`` and restores 7 when
+        ``>= 2``, so every TP rank receives the exact same scheduled depth and
+        placeholder count (zero TP divergence, zero wasted ``-1`` rows)."""
+        lookup_full = getattr(self, "_dyn_sd_lookup_full", None)
+        lookup_short = getattr(self, "_dyn_sd_lookup_short", None)
+        if lookup_full is None or lookup_short is None:
+            return
+        req_ids = getattr(model_runner_output, "req_ids", None) or ()
+        sampled_token_ids = getattr(model_runner_output, "sampled_token_ids", None)
+        if not req_ids or not sampled_token_ids:
+            return
+        req_indices = {req_id: idx for idx, req_id in enumerate(req_ids)}
+        scheduled_spec = (
+            getattr(scheduler_output, "scheduled_spec_decode_tokens", None) or {}
+        )
+        sink_rejection = bool(getattr(self, "sink_rejection", False))
+        sink_draft_zero_ids = (
+            getattr(scheduler_output, "sink_draft_zero_req_ids", None) or ()
+        )
+        num_sampled = int(getattr(self, "num_sampled_tokens_per_step", 1))
+        saw_verified = False
+        max_accepted = 0
+        for req_id in scheduler_output.num_scheduled_tokens:
+            request = self.requests.get(req_id)
+            if request is None or request.is_finished():
+                continue
+            if getattr(request, "num_stale_output_tokens", 0) > 0:
+                continue
+            spec_tokens = scheduled_spec.get(req_id)
+            if not spec_tokens:
+                continue
+            draft_zero = sink_rejection and req_id in sink_draft_zero_ids
+            num_drafter_tokens = len(spec_tokens) - int(draft_zero)
+            if num_drafter_tokens <= 0:
+                continue
+            req_idx = req_indices.get(req_id)
+            if req_idx is None or req_idx >= len(sampled_token_ids):
+                continue
+            generated = sampled_token_ids[req_idx]
+            if not generated:
+                continue
+            num_committed_spec = max(len(generated) - num_sampled, 0)
+            num_accepted = max(num_committed_spec - int(draft_zero), 0)
+            saw_verified = True
+            if num_accepted > max_accepted:
+                max_accepted = num_accepted
+        if saw_verified:
+            self._dyn_prev_max_accepted = max_accepted
+            self.dynamic_sd_lookup = (
+                lookup_full if max_accepted >= 2 else lookup_short
+            )
+
+    def _spark_step_spec_tokens(self, slots: int | None = None) -> int:
+        lookup = getattr(self, "dynamic_sd_lookup", None)
+        if not lookup:
+            return self.num_spec_tokens
+        if slots is None:
+            slots = min(
+                self.max_num_running_reqs,
+                len(self.running)
+                + len(self.waiting)
+                + len(getattr(self, "skipped_waiting", ())),
+            )
+        if slots <= 0:
+            return self.num_spec_tokens
+        idx = min(slots, len(lookup) - 1)
+        val = int(lookup[idx])
+        return val if val > 0 else self.num_spec_tokens
+
     def _spark_compute_copy_rows_left(self) -> int:
         if not getattr(self, "copy_drafts", False):
             return 0
@@ -462,7 +573,8 @@ class SparkSchedulerMixin:
             + len(self.waiting)
             + len(getattr(self, "skipped_waiting", ())),
         )
-        uniform_rows = slots * (1 + self.num_spec_tokens)
+        step_spec = self._spark_step_spec_tokens(slots)
+        uniform_rows = slots * (1 + step_spec)
         return max(0, getattr(self, "max_decode_rows", uniform_rows) - uniform_rows)
 
     def _max_decode_new_tokens(self, request: Any) -> int | None:
@@ -501,7 +613,8 @@ class SparkSchedulerMixin:
 
     def _spark_widen_copy_placeholders(self, request: Any, rows_left: int) -> int:
         placeholders = request.spec_token_ids
-        base = self.num_spec_tokens + int(getattr(self, "sink_rejection", False))
+        step_spec = self._spark_step_spec_tokens()
+        base = step_spec + int(getattr(self, "sink_rejection", False))
         if (
             request.is_prefill_chunk
             or getattr(request, "force_thinking_end", False)
@@ -510,11 +623,11 @@ class SparkSchedulerMixin:
         ):
             return 0
         alloc = getattr(request, "copy_draft_alloc", 0)
-        target = min(max(alloc, self.num_spec_tokens), self.num_verification_tokens)
+        target = min(max(alloc, step_spec), self.num_verification_tokens)
         max_new_tokens = self._max_decode_new_tokens(request)
         if max_new_tokens is not None:
             target = min(target, max(0, max_new_tokens - 1))
-        extra = max(0, min(target - self.num_spec_tokens, rows_left))
+        extra = max(0, min(target - step_spec, rows_left))
         want = base + extra
         if len(placeholders) != want:
             request.spec_token_ids = [-1] * want

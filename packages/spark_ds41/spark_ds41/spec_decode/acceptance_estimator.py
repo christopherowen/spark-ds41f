@@ -27,7 +27,8 @@ _INIT_CONFIDENCE_HEAD_SLOPE = 1.0
 _INIT_CONFIDENCE_HEAD_BIAS = 0.0
 
 # Empirical per-position log-odds calibration intercepts fitted across DSpark's
-# 5-step Markov confidence head on DeepSeek-V4.1-Flash (positions 0..4).
+# Markov confidence head on DeepSeek-V4.1-Flash (positions 0..4 empirical, 5..6
+# conservative continuation for dynamic 5<->7 drafting; indices 0..4 unchanged).
 # Maps DSpark's overconfident raw head onto empirical conditional acceptance from
 # step 0 so c1 avoids cold-boot starvation during the initial IRLS window while
 # still adapting online.
@@ -37,6 +38,8 @@ _WARM_CONFIDENCE_HEAD_INTERCEPTS: tuple[float, ...] = (
     -0.96,
     -0.85,
     -0.74,
+    -0.78,
+    -0.82,
 )
 
 
@@ -45,7 +48,8 @@ _WARM_CONFIDENCE_HEAD_INTERCEPTS: tuple[float, ...] = (
 # kernel, whose MARGIN_GAIN this is). Its start: the slope and the intercept shifts
 # between the two fits on the AgentX turns of
 # experiments/2026-11-17-draft-calibration-sizing (slope 1.086 -> 0.728, intercepts
-# lower by 0.89, 1.15, 1.29, 1.40, 1.49), applied to the values above.
+# lower by 0.89, 1.15, 1.29, 1.40, 1.49), applied to the values above (positions
+# 5..6 extend conservatively for dynamic 5<->7 drafting; indices 0..4 unchanged).
 _CONFIDENCE_MARGIN_GAIN = 2.0
 _WARM_MARGIN_CONFIDENCE_SLOPE = 0.67
 _WARM_MARGIN_CONFIDENCE_INTERCEPTS: tuple[float, ...] = (
@@ -54,6 +58,8 @@ _WARM_MARGIN_CONFIDENCE_INTERCEPTS: tuple[float, ...] = (
     -2.25,
     -2.25,
     -2.23,
+    -2.30,
+    -2.38,
 )
 # Bound on the margin (confidence.MARGIN_CAP).
 _MARGIN_CAP = 64.0
