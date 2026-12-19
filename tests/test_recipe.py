@@ -1342,7 +1342,7 @@ class OverlayValidationAndDraftsTest(unittest.TestCase):
             if bad_key == "env":
                 self.assertIn("environment", str(ctx.exception))
 
-    def test_tilelang_prefill_r10_arms_render_five_drafts(self):
+    def test_tilelang_prefill_r10_arms_render_dynamic_seven_drafts(self):
         spark = load_spark()
         for rel in (
             "experiments/2026-12-18-tilelang-prefill/tp4-switched.json",
@@ -1351,7 +1351,7 @@ class OverlayValidationAndDraftsTest(unittest.TestCase):
             arm = spark.read_cluster(rel)
             args = arm["serve_args"]
             spec = json.loads(args[args.index("--speculative-config") + 1])
-            self.assertEqual(spec["num_speculative_tokens"], 5)
+            self.assertEqual(spec["num_speculative_tokens"], 7)
             self.assertNotIn("drafts", arm)
             self.assertEqual(recipe.capture_problems(arm), ([], []))
 

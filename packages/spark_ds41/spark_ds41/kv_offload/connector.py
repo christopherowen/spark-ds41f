@@ -36,6 +36,17 @@ class SparkNVMeKVConnector(OffloadingConnector):
     # steps can stay on the fast stage_full_cudagraph_attn path.
     skips_attn_metadata_for_full_cg: bool = True
 
+    # Exact prompt-end local CED tail restoration matches only when every full
+    # prompt block is already GPU-resident (0 external NVMe blocks to load),
+    # preserving 0-ULP cold-vs-local-hit parity while GPU-evicted prefixes fall
+    # through to Gen5 NVMe recall.
+    allows_local_ced_prefix_restore: bool = True
+
+    # Transfers copy via cudaMemcpyAsync through a host-pinned bounce ring and
+    # never pin or RDMA-register GPU KV pages (no ibv_reg_mr / GPUDirect), so
+    # PyTorch CUDA VMM expandable_segments:True is safe on 4 KiB kernels.
+    supports_expandable_segments: bool = True
+
     def __init__(
         self,
         vllm_config: VllmConfig,

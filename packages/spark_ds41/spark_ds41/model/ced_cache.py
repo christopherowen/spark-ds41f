@@ -178,7 +178,7 @@ def install_prefix_restore(
     """
     manager = getattr(scheduler, "kv_cache_manager", None)
     if (
-        manager is None or scheduler.connector is not None
+        manager is None
         or not manager.enable_caching or manager.enable_kv_cache_events
     ):
         return
@@ -197,6 +197,12 @@ def install_prefix_restore(
         if prefix_extend is None
         else bool(prefix_extend)
     )
+    connector = getattr(scheduler, "connector", None)
+    if connector is not None and not (
+        getattr(connector, "allows_local_ced_prefix_restore", False)
+        and not resolved_extend
+    ):
+        return
     for group in groups:
         group._sealed = {}
         group._restored_floor = {}

@@ -329,7 +329,9 @@ def test_bounded_moe_and_router_declarations_omit_unreachable_cold_boot_kernels(
         "fused",
         "combine_kernels",
         "fold_kernels",
+        "accum_kernels",
     }
+    assert not drafter_dispatch_kernels["accum_kernels"]
     assert set(drafter_dispatch_kernels["combine_kernels"]) == {
         (False, False),
         (True, False),
@@ -358,7 +360,9 @@ def test_bounded_moe_and_router_declarations_omit_unreachable_cold_boot_kernels(
         "scatter_rank",
         "combine_kernels",
         "fold_kernels",
+        "accum_kernels",
     }
+    assert not target_dispatches[0].kernels()["accum_kernels"]
     for disp in target_dispatches[1:]:
         assert set(disp.kernels()) == {
             "count",
@@ -367,7 +371,9 @@ def test_bounded_moe_and_router_declarations_omit_unreachable_cold_boot_kernels(
             "scatter_rank",
             "combine_kernels",
             "fold_kernels",
+            "accum_kernels",
         }
+        assert not disp.kernels()["accum_kernels"]
 
     drafter_gate = SimpleNamespace(
         weight=torch.empty((128, 5120), dtype=torch.bfloat16),

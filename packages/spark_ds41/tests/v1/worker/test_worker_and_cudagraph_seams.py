@@ -462,6 +462,7 @@ def test_full_cudagraph_decode_attn_prep_follows_kv_connector(
                 "free_states",
                 "add_requests",
                 "update_requests",
+                "_spark_try_reuse_segment_prep",
             )
         },
         draft_tokens_handler=SimpleNamespace(begin_step=lambda *a: None),
@@ -2304,7 +2305,10 @@ def test_post_prefill_cache_flush_only_in_sample_tokens_not_last_pp_execute_mode
     import inspect
 
     exec_src = inspect.getsource(GPUModelRunner.execute_model)
-    samp_src = inspect.getsource(GPUModelRunner.sample_tokens)
+    samp_fn = getattr(
+        GPUModelRunner.sample_tokens, "__wrapped__", GPUModelRunner.sample_tokens
+    )
+    samp_src = inspect.getsource(samp_fn)
 
     # Flush trigger must guard on eager NONE mode + large prefill or encoder inputs.
     assert "batch_desc.cg_mode == CUDAGraphMode.NONE" in exec_src

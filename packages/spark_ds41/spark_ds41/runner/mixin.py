@@ -162,6 +162,7 @@ class SparkModelRunnerMixin:
                 )
 
             _wrapped_sample_tokens._spark_wrapped = True  # type: ignore[attr-defined]
+            _wrapped_sample_tokens.__wrapped__ = orig_sample_tokens  # type: ignore[attr-defined]
             cls.sample_tokens = _wrapped_sample_tokens  # type: ignore[assignment]
 
     _REAL_CONTEXT_ALIGN = 256
@@ -1396,8 +1397,10 @@ class SparkModelRunnerMixin:
             if callable(supports) and supports() and callable(provider):
                 av._draft_depth_provider = provider
         cg_mgr = getattr(self, "cudagraph_manager", None)
-        if cg_mgr is not None and not getattr(
-            cg_mgr, "_spark_av_mql_wrapped", False
+        if (
+            cg_mgr is not None
+            and hasattr(cg_mgr, "dispatch")
+            and not getattr(cg_mgr, "_spark_av_mql_wrapped", False)
         ):
             orig_dispatch = cg_mgr.dispatch
 

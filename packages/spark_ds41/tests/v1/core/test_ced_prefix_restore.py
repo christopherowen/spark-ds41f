@@ -149,6 +149,29 @@ def test_preserve_native_lookup(reason):
     assert groups[0]._sealed is None
 
 
+def test_allows_local_ced_prefix_restore_connector():
+    groups, manager = setup_pages(install=False)
+    vllm_cfg = NS(additional_config={"ced": {"prefix_extend": False}})
+    connector = NS(allows_local_ced_prefix_restore=True)
+    install_prefix_restore(
+        NS(kv_cache_manager=manager, connector=connector, vllm_config=vllm_cfg)
+    )
+    assert groups[0]._sealed is not None
+    q = request()
+    for g in groups:
+        g.cache_blocks_on_free(q)
+    blocks, end, gap = manager.get_computed_blocks(q)
+    assert end == 4096 and gap == 0 and blocks[2] == ["encoder"]
+
+    # Prefix-extend must still back off when a connector is present.
+    groups2, manager2 = setup_pages(install=False)
+    vllm_cfg_ext = NS(additional_config={"ced": {"prefix_extend": True}})
+    install_prefix_restore(
+        NS(kv_cache_manager=manager2, connector=connector, vllm_config=vllm_cfg_ext)
+    )
+    assert groups2[0]._sealed is None
+
+
 def test_repeat_after_reset_and_eviction(monkeypatch):
     groups, manager = setup_pages()
     q = request()

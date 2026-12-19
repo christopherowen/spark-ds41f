@@ -1,5 +1,5 @@
 {
-  "notes": "Pure-TileLang stack r12d on tp1 (dgx4 or Spaceport sp8): local single-node transport, drafts=5, c86 pool-slack bypass + heap trim + 1-bit scales + vision offload, global_slots=5600 (+120 over c86 5480), lookahead_topk=4, c86 adaptive verification.",
+  "notes": "Pure-TileLang stack r12d on tp1 (dgx4 or Spaceport sp8): local single-node transport, dyn-draft7 (5<->7), c86 pool-slack bypass + heap trim + 1-bit scales + vision offload, global_slots=5600 (+120 over c86 5480), lookahead_topk=4, c86 adaptive verification.",
   "extends": {
     "config": "config/cluster.json",
     "shape": "tp1"
@@ -15,7 +15,7 @@
       "dead_rows_tau": 0.35
     },
     "container": {
-      "image": "spark-ds41f:exp-tilelang-prefill-r12p",
+      "image": "spark-ds41f:exp-tilelang-prefill-r12q",
       "expected_labels": {
         "local.spark-ds41f.spark_ds41.tree": "8712e506def6f18d98d361333d8532f7b410472eaaa50aee159247b3b520af20",
         "local.spark-ds41f.sparknet.tree": "83c8525f118c10f392039882b4d406affbf9f9b9",
@@ -26,7 +26,7 @@
     "l2_prefetch": {
       "grid": 4
     },
-    "drafts": 5,
+    "drafts": 7,
     "scheduler": {
       "prefill_layer_segments": {
         "enabled": true,

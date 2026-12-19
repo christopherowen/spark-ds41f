@@ -1,5 +1,5 @@
 {
-  "notes": "Pure-TileLang stack r12d on tp2-direct (dgx1..dgx2): fail-closed SparkNet RoCE-only (VLLM_DISABLE_PYNCCL=1, 128 MiB DirectMesh, 4 MiB max collective), drafts=5, c86 pool-slack bypass + heap trim + 1-bit scales + vision offload, global_slots=11480 (+240 over c86 11240), half_life=128, lookahead_topk=4, c86 adaptive verification.",
+  "notes": "Pure-TileLang stack r12d on tp2-direct (dgx1..dgx2): fail-closed SparkNet RoCE-only (VLLM_DISABLE_PYNCCL=1, 128 MiB DirectMesh, 4 MiB max collective), dyn-draft7 (5<->7), c86 pool-slack bypass + heap trim + 1-bit scales + vision offload, global_slots=11480 (+240 over c86 11240), half_life=128, lookahead_topk=4, c86 adaptive verification.",
   "extends": {
     "config": "config/cluster.json",
     "shape": "tp2-direct"
@@ -26,7 +26,7 @@
       "SPARKNET_ROCE_ALLREDUCE_DISPATCH_MAX_BYTES": "2097152"
     },
     "container": {
-      "image": "spark-ds41f:exp-tilelang-prefill-r12p",
+      "image": "spark-ds41f:exp-tilelang-prefill-r12q",
       "expected_labels": {
         "local.spark-ds41f.spark_ds41.tree": "8712e506def6f18d98d361333d8532f7b410472eaaa50aee159247b3b520af20",
         "local.spark-ds41f.sparknet.tree": "83c8525f118c10f392039882b4d406affbf9f9b9",
@@ -40,7 +40,7 @@
       "next_mb": 15,
       "grid": 4
     },
-    "drafts": 5,
+    "drafts": 7,
     "scheduler": {
       "prefill_layer_segments": {
         "enabled": true,
