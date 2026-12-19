@@ -88,12 +88,12 @@ def main(argv: list[str]) -> int:
         return 2
     if len(argv) == 2:
         work = Path(argv[1]).resolve()
-        work.mkdir(parents=True, exist_ok=True)
     else:
         work = Path(tempfile.mkdtemp(prefix="ds41f-release-"))
     if work == REPO or REPO in work.parents:
         print("WORK_DIR must be outside the repository", file=sys.stderr)
         return 2
+    work.mkdir(parents=True, exist_ok=True)
     fixture = work / "fixture"
     fixture.mkdir(parents=True, exist_ok=True)
     for name, content in FIXTURE_FILES.items():

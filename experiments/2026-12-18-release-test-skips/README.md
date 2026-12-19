@@ -9,7 +9,8 @@ it uses no model, GPU, or serving configuration.
 The original runner returned success for an empty manifest and for a passing file
 beside a file with no collected tests, only skips, or a collection skip. The revised
 runner requires at least one pass per selected file and no failures or errors; a file
-with no pass is reported as `ERROR <file> - <status>` and makes the runner exit 1.
+with no pass makes the runner exit 1 and, when it has no per-test failures, is reported
+as `ERROR <file> - <status>`.
 It also records `passed_ids` and skip reasons, and emits `RELEASE_TEST_NEW_SKIPS` for
 previously passing IDs that now skip when the manifest supplies `reference_passed`.
 
@@ -36,7 +37,8 @@ Raw receipts: [runs/original-runner.txt](runs/original-runner.txt) and
 | One file with both a pass and a skip | 0 | 0 | 0 |
 | Four-file fixture: pass, skip, collection skip, empty | 1 | 0 | 1 |
 
-The first five rows are exercised by the host unit tests. The last row is the
+The first five rows summarize the host unit tests (which exercise the revised runner
+with mocked reports) and the original runner's pre-change behavior. The last row is the
 recorded four-file fixture in `runs/original-runner.txt` and
 `runs/revised-runner.txt`.
 
