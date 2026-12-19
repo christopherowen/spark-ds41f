@@ -846,9 +846,11 @@ def _with_kv_offload(cluster: dict, *, had_managed_kv_offload: bool = False) -> 
     args = list(cluster.get("serve_args", []))
     if cfg is not None:
         extra: dict[str, object] = {
-            "nvme_ring_dir": cfg["ring_dir"],
-            "nvme_capacity_gb": cfg["capacity_gb"],
             "min_offload_tokens": cfg["min_offload_tokens"],
+            "nvme_capacity_gb": cfg["capacity_gb"],
+            "nvme_ring_dir": cfg["ring_dir"],
+            "spec_module_path": "spark_ds41.kv_offload.spec",
+            "spec_name": "SparkNVMeOffloadingSpec",
         }
         if "read_qd" in cfg:
             extra["nvme_read_qd"] = cfg["read_qd"]

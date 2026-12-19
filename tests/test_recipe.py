@@ -1377,6 +1377,8 @@ class OverlayValidationAndDraftsTest(unittest.TestCase):
                 "min_offload_tokens": 4096,
                 "nvme_capacity_gb": 64,
                 "nvme_ring_dir": "/cache/ds41_kv_nvme",
+                "spec_module_path": "spark_ds41.kv_offload.spec",
+                "spec_name": "SparkNVMeOffloadingSpec",
             },
         )
 
