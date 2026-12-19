@@ -57,7 +57,7 @@ jobs:
           for card in _site/og/*.png; do
             scripts/render-og _site/index.html "$card" "$(basename "$card" .png)" || status=1
           done
-          scripts/render-og _site/love/index.html _site/love/og.png || status=1
+          SCALE=1.5 scripts/render-og _site/love/index.html _site/love/og.png || status=1
           exit "$status"
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@v3
