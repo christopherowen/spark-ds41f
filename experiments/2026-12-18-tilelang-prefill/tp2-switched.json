@@ -24,9 +24,9 @@
       "SPARKNET_ROCE_ALLREDUCE_DISPATCH_MAX_BYTES": "4194304"
     },
     "container": {
-      "image": "spark-ds41f:exp-tilelang-prefill-r11k",
+      "image": "spark-ds41f:exp-tilelang-prefill-r11m",
       "expected_labels": {
-        "local.spark-ds41f.spark_ds41.tree": "a108b9351d68eda5ee692ba8aa2d26fa3969c62f445a2582dab267b3e7d80b6a",
+        "local.spark-ds41f.spark_ds41.tree": "ecc299cad71dab6e1ee284b9f202067edef144f50d0cdb29ad9b44b3e70b63ec",
         "local.spark-ds41f.sparknet.tree": "83c8525f118c10f392039882b4d406affbf9f9b9",
         "local.spark-ds41f.tilelang.tree": "cc6b208abca1d315037326b6a2e907547a6e28c5",
         "local.spark-ds41f.vllm.tree": "24bccafa9ba5c390f426cfedcc502ae23ff76d04"
@@ -35,8 +35,9 @@
     "l2_prefetch": {
       "wo_mb": 18,
       "ffn_mb": 15,
-      "next_mb": 15
+      "next_mb": 15,
+      "grid": 4
     },
-    "drafts": 7
+    "drafts": 5
   }
 }
