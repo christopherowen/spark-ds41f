@@ -1,28 +1,26 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Christopher Owen <3221756+christopherowen@users.noreply.github.com>
 Date: Sat, 19 Dec 2026 22:52:00 +0000
-Subject: [PATCH] Single system-scope fence on final doorbell CTA and 128ns poll
- backoff
+Subject: [PATCH] Single system-scope fence on final doorbell CTA
 
 Upstream base: 6838c9b796f3ad38044fdf71eb7baf6b8021b04f (v0.9.4)
 Rationale:
-1. In roce_doorbell and roce_doorbell_anygrid, every non-final CTA previously
-   executed fence.acq_rel.sys (up to 160 system-scope L2 drains per wo_b call).
-   Switching non-final CTAs to GPU-scope fence.acq_rel.gpu + atom.acq_rel.gpu
-   and executing a single fence.acq_rel.sys in the last CTA before ringing ctrl
-   preserves PTX scope-transitive causality while removing redundant UMA drains.
-2. In roce_wait_until_eq_acquire_sys and roce_wait_device_eq, adding
-   nanosleep.u32 128 on spin miss eliminates tight L2 and coherent-UMA polling
-   contention during concurrent L2 weight prefetch and CX-7 RDMA DMA writes.
+In roce_doorbell and roce_doorbell_anygrid, every non-final CTA previously
+executed fence.acq_rel.sys (up to 160 system-scope L2 drains per wo_b call).
+Switching non-final CTAs to GPU-scope fence.acq_rel.gpu + atom.acq_rel.gpu
+and executing a single fence.acq_rel.sys in the last CTA before ringing ctrl
+preserves PTX scope-transitive causality while removing redundant UMA drains.
+(Note: nanosleep.u32 128 on poll loops was A/B tested on TP4 ring4 and
+reverted after measuring -0.52 tok/s decode latency regression.)
 Quality: 0-ULP bit-exact across TP4 ring4 and switched topologies.
 Tests: Verified on dgx1..dgx4 TP4 ring4 determinism --wide and compute-sanitizer.
 Upstream status: Staged for dgx-spark-networking v0.9.5 release.
 ---
- sparknet/oneshot/_device.py | 27 +++++++++++++++++++++------
- 1 file changed, 21 insertions(+), 6 deletions(-)
+ sparknet/oneshot/_device.py | 17 ++++++++++++-----
+ 1 file changed, 12 insertions(+), 5 deletions(-)
 
 diff --git a/sparknet/oneshot/_device.py b/sparknet/oneshot/_device.py
-index 28eab8c..8b4c9e1 100644
+index 28eab8c..1c7b903 100644
 --- a/sparknet/oneshot/_device.py
 +++ b/sparknet/oneshot/_device.py
 @@ -31,6 +31,7 @@ FUNCTIONS = (
@@ -46,15 +44,7 @@ index 28eab8c..8b4c9e1 100644
  __device__ __forceinline__ roce_u32 roce_atomic_inc_relaxed_gpu_u32(void *p, roce_u32 limit) {
      roce_u32 prior;
      asm volatile("atom.relaxed.gpu.global.inc.u32 %0, [%1], %2;" : "=r"(prior) : "l"(p), "r"(limit) : "memory");
-@@ -205,6 +212,7 @@ __device__ __forceinline__ roce_u32 roce_wait_until_eq_acquire_sys(const void *p
-         if (seen == expected) {
-             return 0u;
-         }
-+        asm volatile("nanosleep.u32 128;");
-         if ((polls & 63u) == 0u) {
-             unsigned long long now = roce_globaltimer();
-             if (start == 0ull) {
-@@ -292,12 +300,13 @@ __device__ __forceinline__ roce_u32 roce_pack_f32x2_to_f16x2(float lo, float hi)
+@@ -292,12 +299,13 @@ __device__ __forceinline__ roce_u32 roce_pack_f32x2_to_f16x2(float lo, float hi)
  __device__ __forceinline__ roce_u32 roce_doorbell(void *stage_counter, roce_u32 grid, roce_byte *ctrl,
                                                    roce_u32 nbytes, roce_u32 seq) {
      if (grid > 1u) {
@@ -70,7 +60,7 @@ index 28eab8c..8b4c9e1 100644
      roce_u32 raw = nbytes;
  #if ROCE_SINGLE_LANE_MAX_BYTES > 0
      if ((raw & ~(ROCE_MODE_EXCHANGE | ROCE_MODE_SINGLE_LANE)) <= (roce_u32)ROCE_SINGLE_LANE_MAX_BYTES) {
-@@ -326,13 +336,14 @@ __device__ __forceinline__ roce_u32 roce_doorbell_exchange(void *stage_counter,
+@@ -326,13 +334,14 @@ __device__ __forceinline__ roce_u32 roce_doorbell_exchange(void *stage_counter,
  // wait on the doorbell regardless of grid sizes or PDL overlap.
  __device__ __forceinline__ roce_u32 roce_doorbell_anygrid(void *stage_counter, roce_u32 grid, roce_byte *ctrl,
                                                            roce_u32 nbytes, roce_u32 seq, void *rung = nullptr) {
@@ -86,13 +76,5 @@ index 28eab8c..8b4c9e1 100644
      roce_u32 raw = nbytes;
  #if ROCE_SINGLE_LANE_MAX_BYTES > 0
      if ((raw & ~(ROCE_MODE_EXCHANGE | ROCE_MODE_SINGLE_LANE)) <= (roce_u32)ROCE_SINGLE_LANE_MAX_BYTES) {
-@@ -405,6 +416,7 @@ __device__ __forceinline__ void roce_wait_device_eq(const void *word, roce_u32 s
-         if (seen == seq) {
-             return;
-         }
-+        asm volatile("nanosleep.u32 128;");
-         if ((polls & 63u) == 0u) {
-             unsigned long long now = roce_globaltimer();
-             if (start == 0ull) {
 -- 
 2.47.0

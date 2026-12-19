@@ -8457,7 +8457,7 @@ class MoeExpertsV41Plan:
                 num_stages=w2_decode_stages,
                 slot_map=self.slot_map,
             )
-            mega_ctas = max(self._decode_num_sms, (3 * self._decode_num_sms) // 2)
+            mega_ctas = 2 * self._decode_num_sms
             if self.has_mega_decode_1bit:
                 kernels["decode_mega_1bit"] = prepare.call(
                     mega_decode_moe_1bit,
@@ -8610,15 +8610,15 @@ class MoeExpertsV41Plan:
             )
         if self.has_mega_decode_1bit:
             mega_tiles = layout_tiles(
-                3, self.topk, self.decode_block_M, self.num_experts
+                16, self.topk, self.decode_block_M, self.num_experts
             )
             need_mega = (
                 self._decode_exp_done is None
                 or self._decode_exp_done.device != device
-                or (rows <= 3 and self._decode_exp_done.shape[0] < tiles)
+                or (rows <= 16 and self._decode_exp_done.shape[0] < tiles)
             )
             if need_mega:
-                tcap = max(tiles if rows <= 3 else 0, mega_tiles)
+                tcap = max(tiles if rows <= 16 else 0, mega_tiles)
                 self._decode_exp_done = torch.zeros(
                     (tcap,), dtype=torch.uint32, device=device
                 )
@@ -8988,7 +8988,7 @@ class MoeExpertsV41Plan:
             exc_data2 = dummy_exc
 
         if (
-            2 <= rows <= 3
+            2 <= rows <= 16
             and self.has_mega_decode_1bit
             and hasattr(self, "decode_mega_1bit")
         ):
@@ -9001,9 +9001,7 @@ class MoeExpertsV41Plan:
                 from .roce_direct import direct_spec_from_handle
 
                 spec = direct_spec_from_handle(direct_roce)
-                mega_ctas = max(
-                    self._decode_num_sms, (3 * self._decode_num_sms) // 2
-                )
+                mega_ctas = 2 * self._decode_num_sms
                 bound_spec = getattr(self, "_decode_roce_spec", None)
                 if bound_spec == spec and hasattr(self, "decode_mega_1bit_roce"):
                     mega_kernel = self.decode_mega_1bit_roce
