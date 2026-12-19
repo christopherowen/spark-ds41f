@@ -1,5 +1,5 @@
 {
-  "notes": "Pure-TileLang stack r11m on tp1 (dgx4 or Spaceport sp8): local single-node transport, drafts=5, global_slots 5120->5360 (+240 freed by 1-bit + vision offload + route_output), l2_prefetch grid=4.",
+  "notes": "Pure-TileLang stack r11m on tp1 (dgx4 or Spaceport sp8): local single-node transport, drafts=5, global_slots 5120->5280 (+160 freed by 1-bit + vision offload + route_output with 4K/64K startup headroom), l2_prefetch grid=4.",
   "extends": {
     "config": "config/cluster.json",
     "shape": "tp1"
@@ -7,7 +7,7 @@
   "set": {
     "upstreams_config": "experiments/2026-12-18-tilelang-prefill/upstreams.lock.json",
     "expert_offload": {
-      "global_slots": 5360
+      "global_slots": 5280
     },
     "container": {
       "image": "spark-ds41f:exp-tilelang-prefill-r11m",
