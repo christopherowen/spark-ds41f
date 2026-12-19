@@ -1,0 +1,89 @@
+{
+  "notes": "Two-Spark direct-cable (tp2-direct) 1M-context (1,048,576 tokens) 8-stream profile: 16,384-token prefill chunks, 3.00 GiB/rank GPU KV (3.42x full 1M contexts in RAM) + 128 GiB/rank leaf-first NVMe KV ring (~140 full 1M contexts on SSD), global_slots=11140 (77.4% target residency), half_life=128, prefill_protect_rows=64 (8x8 wide decode), dyn-draft7.",
+  "extends": {
+    "config": "config/cluster.json",
+    "shape": "tp2-direct"
+  },
+  "set": {
+    "upstreams_config": "experiments/2026-12-20-tp1-tp2-1m-kv-prefill/upstreams.lock.json",
+    "expert_offload": {
+      "global_slots": 11140,
+      "half_life": 128,
+      "lookahead_topk": 4,
+      "prefill_protect_rows": 64
+    },
+    "speculative": {
+      "adaptive_verification_row_cost": 0.1,
+      "adaptive_verification_single_req_row_cost_scale": 1.25,
+      "copy_drafts_max_drafts": 23,
+      "dead_rows_tau": 0.25
+    },
+    "environment": {
+      "SPARKNET_ROCE_DIRECT_MESH_MB": "160",
+      "VLLM_DISABLE_PYNCCL": "1",
+      "SPARKNET_ROCE_ALLGATHER_MAX_BYTES": "4194304",
+      "SPARKNET_ROCE_MAX_COLLECTIVE_BYTES": "4194304",
+      "SPARKNET_ROCE_ALLREDUCE_CAPACITY_BYTES": "4194304",
+      "SPARKNET_ROCE_ALLREDUCE_DISPATCH_MAX_BYTES": "2097152"
+    },
+    "container": {
+      "image": "spark-ds41f:exp-tp1-tp2-1m-kv-prefill",
+      "expected_labels": {
+        "local.spark-ds41f.spark_ds41.tree": "7eea30e84735470f852f404fafd63d20368b5778737bb53d15432f59e7d66ee1",
+        "local.spark-ds41f.sparknet.tree": "dca52a9283fdf5d7f6fff297df574c1b7be7e5f6",
+        "local.spark-ds41f.tilelang.tree": "8a2a6bc6baa90703ce70297d3ee3de577a9cb37e",
+        "local.spark-ds41f.vllm.tree": "752363268b387633edd516ab1cbefae72fb3c562"
+      }
+    },
+    "l2_prefetch": {
+      "wo_mb": 18,
+      "ffn_mb": 15,
+      "next_mb": 15,
+      "grid": 4
+    },
+    "drafts": 7,
+    "scheduler": {
+      "prefill_layer_segments": {
+        "enabled": true,
+        "min_tokens": 4096,
+        "boundaries": [
+          2,
+          5,
+          8,
+          11,
+          14,
+          17,
+          20
+        ],
+        "max_interleave_steps": 1
+      }
+    },
+    "sizing": {
+      "max_model_len": 1048576,
+      "max_num_seqs": 8,
+      "max_num_batched_tokens": 16384,
+      "kv_cache_memory_bytes": 3221225472,
+      "prefix_cache_retention_interval": 1024,
+      "renderer_num_workers": "auto"
+    },
+    "host": {
+      "display_carveout_weights": true
+    },
+    "sink": {
+      "enabled": true,
+      "threshold": 70000.0,
+      "low_threshold": 40000.0,
+      "bos_cos_threshold": 0.7
+    },
+    "kv_offload": {
+      "enabled": true,
+      "backend": "spark_nvme",
+      "capacity_gb": 128,
+      "min_offload_tokens": 1024,
+      "read_qd": 32,
+      "write_qd": 2,
+      "eviction_policy": "leaf_first",
+      "defer_stores_during_expert_io": true
+    }
+  }
+}
