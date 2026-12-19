@@ -440,6 +440,28 @@ class ReproduceHelperTest(unittest.TestCase):
             self.assertEqual(status, 2)
             self.assertEqual(list(tempdir.iterdir()), [])
 
+    def test_cleanup_cannot_remove_a_nested_checkout(self):
+        for name in ("out-original", "out-revised", "basetemp-original", "basetemp-revised",
+                     "sibling"):
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as directory:
+                work = Path(directory).resolve()
+                repo = work / name / "checkout"
+                repo.mkdir(parents=True)
+                pytest_dir = self.fake_pytest(work)
+                with mock.patch.object(reproduce, "REPO", repo), \
+                        mock.patch.object(reproduce.subprocess, "run") as git, \
+                        mock.patch.object(reproduce, "run") as run:
+                    git.return_value.stdout = ""
+                    status = reproduce.main([str(pytest_dir), str(work)])
+                if name == "sibling":
+                    self.assertEqual(status, 0)
+                    self.assertEqual(run.call_count, 2)
+                else:
+                    self.assertEqual(status, 2)
+                    self.assertFalse((work / "fixture").exists())
+                    git.assert_not_called()
+                    run.assert_not_called()
+
     def test_symlinked_write_destinations_are_rejected(self):
         for case in ("fixture", "fixture_file", "original_runner"):
             with self.subTest(case=case), tempfile.TemporaryDirectory() as directory:

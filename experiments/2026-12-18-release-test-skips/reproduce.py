@@ -105,13 +105,16 @@ def main(argv: list[str]) -> int:
     work.mkdir(parents=True, exist_ok=True)
     fixture = work / "fixture"
     original = work / "original_runner.py"
-    destinations = [fixture, original,
-                    *(fixture / name for name in (*FIXTURE_FILES, "manifest.json")),
-                    *(work / f"{kind}-{label}" for kind in ("out", "basetemp")
-                      for label in ("original", "revised"))]
+    cleanup = [work / f"{kind}-{label}" for kind in ("out", "basetemp")
+               for label in ("original", "revised")]
+    destinations = [fixture, original, *cleanup,
+                    *(fixture / name for name in (*FIXTURE_FILES, "manifest.json"))]
     for path in destinations:
         if path.is_symlink() or in_repo(path):
             print(f"refusing symlinked or in-repository destination {path}", file=sys.stderr)
+            return 2
+        if path in cleanup and path.resolve() in REPO.parents:
+            print(f"refusing cleanup of repository ancestor {path}", file=sys.stderr)
             return 2
     fixture.mkdir(parents=True, exist_ok=True)
     for name, content in FIXTURE_FILES.items():
