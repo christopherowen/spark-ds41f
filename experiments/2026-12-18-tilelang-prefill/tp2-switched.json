@@ -1,5 +1,5 @@
 {
-  "notes": "Pure-TileLang stack r11m on tp2-switched (Spaceports sp5..sp6): fail-closed SparkNet RoCE-only, drafts=5, global_slots 9600->10040 (+440 freed by 1-bit + vision offload + route_output), l2_prefetch grid=4.",
+  "notes": "Pure-TileLang stack r12d on tp2-switched (Spaceports sp5..sp6): fail-closed SparkNet RoCE-only (VLLM_DISABLE_PYNCCL=1), drafts=5, c86 pool-slack bypass + heap trim + 1-bit scales + vision offload, global_slots=11440 (+640 over c86 10800), half_life=128, lookahead_topk=4, c86 adaptive verification.",
   "extends": {
     "config": "config/cluster.json",
     "shape": "tp2-switched"
@@ -7,7 +7,15 @@
   "set": {
     "upstreams_config": "experiments/2026-12-18-tilelang-prefill/upstreams.lock.json",
     "expert_offload": {
-      "global_slots": 10040
+      "global_slots": 11440,
+      "half_life": 128,
+      "lookahead_topk": 4
+    },
+    "speculative": {
+      "adaptive_verification_row_cost": 0.1,
+      "adaptive_verification_single_req_row_cost_scale": 1.25,
+      "copy_drafts_max_drafts": 23,
+      "dead_rows_tau": 0.25
     },
     "environment": {
       "SPARKNET_ROCE_DIRECT_MESH_MB": "512",
