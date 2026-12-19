@@ -442,7 +442,9 @@ class VisionTowerOffloader:
         self.aligner._vision_offloaded = True
         self._offloaded = True
         if self.device.type == "cuda" and torch.cuda.is_available():
-            torch.cuda.empty_cache()
+            from spark_ds41.worker.mem_utils import reclaim_uma_memory
+
+            reclaim_uma_memory(self.device, synchronize=True)
         logger.info(
             "Offloaded vision tower + aligner to %s (%.1f MiB released; 0 MiB resident while idle)",
             self.pack_path,

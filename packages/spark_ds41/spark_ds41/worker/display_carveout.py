@@ -686,6 +686,7 @@ def allocate(
     *,
     optional: bool = False,
     cacheable: bool = True,
+    allow_deferred: bool = False,
 ) -> torch.Tensor | None:
     """A vocabulary-sized weight created in its own carve-out buffer, or None.
 
@@ -693,6 +694,12 @@ def allocate(
     RM scanout reserve can hold it), the device is CUDA and the weight reaches
     the vocabulary-sized threshold; the caller then allocates ordinary memory as
     usual. Loading writes the checkpoint straight into the returned tensor.
+
+    When ``allow_deferred=True`` (and ``optional=False``), a weight that does
+    not yet fit in the remaining carve-out capacity before 12-bit compaction
+    returns None so the caller can load into an independent CUDA storage and
+    promote into the carve-out after compaction, while still failing loudly if
+    the carve-out RM path itself is unavailable or broken when required.
     """
     device = torch.device(device)
     nbytes = math.prod(shape) * dtype.itemsize
@@ -718,17 +725,18 @@ def allocate(
     if cap <= 0:
         return None
     if rounded > _MAX_TOTAL_BYTES:
-        if optional:
+        if optional or allow_deferred:
             return None
         raise RuntimeError(
             f"SPARK_DS41F_DISPLAY_CARVEOUT_WEIGHTS=1 but the display carve-out limit "
             f"({_MAX_TOTAL_BYTES >> 20} MiB) cannot hold a {nbytes >> 20} MiB weight"
         )
     if total_bytes() + rounded > cap:
-        if optional or _best_effort_carveout or total_bytes() > 0:
-            # Best-effort fallback: allows smaller firmware reserves (e.g. 432 MiB on
-            # BIOS 0ACUM028) and TP1 compact-before-move (embed_tokens 1264->948 MiB
-            # before moving compacted lm_head 948 MiB) without crashing load.
+        if optional or allow_deferred or _best_effort_carveout or total_bytes() > 0:
+            # Best-effort / deferred fallback: allows smaller firmware reserves
+            # (e.g. 432 MiB on BIOS 0ACUM028) and TP1 compact-before-promote
+            # (embed_tokens 1010->758 MiB before moving compacted lm_head 758 MiB)
+            # without crashing load.
             return None
         raise RuntimeError(
             f"SPARK_DS41F_DISPLAY_CARVEOUT_WEIGHTS=1 but the display carve-out limit "
@@ -864,6 +872,11 @@ def move(tensor: torch.Tensor, *, cacheable: bool = False) -> torch.Tensor:
 def _holds(carveout: _Carveout, tensor: torch.Tensor) -> bool:
     start = carveout.pointer.value
     return start <= tensor.data_ptr() < start + carveout.nbytes
+
+
+def holds(tensor: torch.Tensor) -> bool:
+    """Return True if tensor currently resides in an active display carve-out buffer."""
+    return tensor.is_cuda and any(_holds(carveout, tensor) for carveout in _carveouts)
 
 
 def _checksum(tensor: torch.Tensor) -> torch.Tensor:

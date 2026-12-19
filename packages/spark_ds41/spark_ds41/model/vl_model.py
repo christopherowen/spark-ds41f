@@ -128,6 +128,12 @@ class DeepseekV41ForCausalLM(UpstreamDeepseekV41ForCausalLM):
             )
             self.vision = vit(config, use_data_parallel=self.use_data_parallel)
             self.aligner = aligner(config, use_data_parallel=self.use_data_parallel)
+            from spark_ds41.cluster_features import get_expert_offload_config
+
+            if get_expert_offload_config(vllm_config).enabled:
+                for _vis_mod in (self.vision, self.aligner):
+                    for _vis_param in _vis_mod.parameters():
+                        _vis_param._direct_offload_arena = True
             self.image_start = nn.Parameter(
                 torch.empty(config.hidden_size, dtype=torch.float32)
             )

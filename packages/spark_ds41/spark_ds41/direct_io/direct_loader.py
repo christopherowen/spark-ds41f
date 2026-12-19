@@ -861,6 +861,17 @@ def bind_weight_arena(
             ],
         ],
     ] = {}
+    offload_groups: dict[
+        int,
+        tuple[
+            int,
+            list[
+                tuple[
+                    torch.nn.Parameter, int, int, tuple[int, ...], tuple[int, ...]
+                ]
+            ],
+        ],
+    ] = {}
     for param in model.parameters():
         if hasattr(param, "load_view"):
             continue
@@ -873,9 +884,14 @@ def bind_weight_arena(
             shape = tuple(data.shape)
             nbytes = data.numel() * data.element_size()
             ptr = -id(param)
-            target = (
-                moe_groups if id(param) in deferred_moe_param_ids else arena_groups
-            )
+            is_deferred_carveout = getattr(param, "_display_carveout_deferred", False)
+            is_offload_arena = getattr(param, "_direct_offload_arena", False)
+            if is_offload_arena:
+                target = offload_groups
+            elif id(param) in deferred_moe_param_ids or is_deferred_carveout:
+                target = moe_groups
+            else:
+                target = arena_groups
             target[ptr] = (
                 nbytes,
                 [
@@ -898,7 +914,14 @@ def bind_weight_arena(
         if nbytes == 0:
             continue
         ptr = storage.data_ptr()
-        target = moe_groups if ptr in moe_storage_ptrs else arena_groups
+        is_deferred_carveout = getattr(param, "_display_carveout_deferred", False)
+        is_offload_arena = getattr(param, "_direct_offload_arena", False)
+        if is_offload_arena:
+            target = offload_groups
+        elif ptr in moe_storage_ptrs or is_deferred_carveout:
+            target = moe_groups
+        else:
+            target = arena_groups
         if ptr not in target:
             target[ptr] = (nbytes, [])
         target[ptr][1].append(
@@ -914,19 +937,22 @@ def bind_weight_arena(
     # Drop the final loop iteration's local references to the last parameter's
     # CUDA storage (e.g. lm_head.weight) before detaching & freeing scratch pools.
     param = data = storage = None  # type: ignore[assignment]
-    if not arena_groups and not moe_groups:
+    if not arena_groups and not moe_groups and not offload_groups:
         return None
 
     arena_bytes = sum(
         _align_up(nbytes, _ARENA_ALIGN_BYTES) for nbytes, _ in arena_groups.values()
     )
+    offload_bytes = sum(
+        _align_up(nbytes, _ARENA_ALIGN_BYTES) for nbytes, _ in offload_groups.values()
+    )
     moe_bytes = sum(nbytes for nbytes, _ in moe_groups.values())
-    total_bytes = arena_bytes + moe_bytes
+    total_bytes = arena_bytes + offload_bytes + moe_bytes
 
     cpu_snapshots: dict[int, torch.Tensor] = {}
     empty_storage = torch.empty((0,), dtype=torch.uint8, device=device).untyped_storage()
     with torch.no_grad():
-        for groups in (arena_groups, moe_groups):
+        for groups in (arena_groups, offload_groups, moe_groups):
             for ptr, (nbytes, views) in groups.items():
                 if ptr < 0:
                     for param, _, _, _, _ in views:
@@ -1065,6 +1091,33 @@ def bind_weight_arena(
                 return buf
 
             def _alloc_moe(*, preserve_module_order: bool = False) -> None:
+                if offload_bytes > 0:
+                    # Allocate offloadable vision+aligner parameters in one
+                    # dedicated contiguous storage NOT pinned on model._direct_weight_arena
+                    # so VisionTowerOffloader._unbind_to_empty() drops the refcount
+                    # to zero and returns the full block cleanly to CUDA / Linux.
+                    off_buf = torch.empty(
+                        (offload_bytes,), dtype=torch.uint8, device=device
+                    )
+                    off_buf.zero_()
+                    off_storage = off_buf.untyped_storage()
+                    off_offset = 0
+                    for ptr, (nbytes, views) in offload_groups.items():
+                        if ptr in cpu_snapshots:
+                            off_buf[off_offset : off_offset + nbytes].copy_(
+                                cpu_snapshots.pop(ptr)
+                            )
+                        for param, elem_size, orig_offset, shape, stride in views:
+                            param.set_(
+                                off_storage,
+                                (off_offset // elem_size) + orig_offset,
+                                shape,
+                                stride,
+                            )
+                            if hasattr(param, "_direct_deferred_alloc"):
+                                delattr(param, "_direct_deferred_alloc")
+                        off_offset += _align_up(nbytes, _ARENA_ALIGN_BYTES)
+                    del off_buf, off_storage
                 ordered_items = (
                     list(moe_groups.items())
                     if preserve_module_order
@@ -1272,7 +1325,15 @@ class DirectModelLoader(DefaultModelLoader):
         from spark_ds41.expert_slots import GlobalExpertSlotPool
 
         active_pool = GlobalExpertSlotPool.get_active_pool()
-        if active_pool is not None and not active_pool._allocated:
+        is_target_with_spec = (
+            model_config is getattr(vllm_config, "model_config", None)
+            and getattr(vllm_config, "speculative_config", None) is not None
+        )
+        if (
+            active_pool is not None
+            and not active_pool._allocated
+            and not is_target_with_spec
+        ):
             active_pool.finalize_allocation()
             reclaim_uma_memory(device, synchronize=False)
         seconds = (

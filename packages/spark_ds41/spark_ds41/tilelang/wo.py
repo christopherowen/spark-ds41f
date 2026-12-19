@@ -579,8 +579,8 @@ class TileLangWOProjection:
             return
         from . import collectives, columns
 
-        sp_calls = self._sp_prefill_calls()
         full_calls = self._sp_full_head_calls()
+        sp_calls = {} if full_calls is not None else self._sp_prefill_calls()
         world = len(self.sp_rank_groups)
         extra_calls = [
             *sp_calls.values(),
@@ -631,38 +631,40 @@ class TileLangWOProjection:
             gathered_sf = tensor_model_parallel_all_gather(padded_sf, dim=0).view(
                 world, self.hidden // 32, max_sf_words
             )
-            prefill_by_cols = {
-                cols: prepare.launch(call) for cols, call in sp_calls.items()
-            }
-            shards: list[_Weight | _PeerWeight] = []
-            for peer, peer_groups in enumerate(self.sp_rank_groups):
-                if peer == rank:
-                    shards.append(self.b)
-                    continue
-                cols = peer_groups * rank_width
-                sf_words = scale_words(cols)
-                peer_w = gathered_w[peer, :, :cols].contiguous()
-                peer_sf = gathered_sf[peer, :, :sf_words].contiguous()
-                if (self.hidden, cols) in TILE_CONTIGUOUS_FP8:
-                    packed_peer = pack_weight_tiles(peer_w)
-                    shards.append(
-                        _PeerWeight(
-                            packed_peer.view(self.hidden, cols),
-                            peer_sf,
-                            prefill_by_cols.get(cols),
-                            tilelang_weight=packed_peer,
+            if full_calls is None:
+                prefill_by_cols = {
+                    cols: prepare.launch(call) for cols, call in sp_calls.items()
+                }
+                shards: list[_Weight | _PeerWeight] = []
+                for peer, peer_groups in enumerate(self.sp_rank_groups):
+                    if peer == rank:
+                        shards.append(self.b)
+                        continue
+                    cols = peer_groups * rank_width
+                    sf_words = scale_words(cols)
+                    peer_w = gathered_w[peer, :, :cols].contiguous()
+                    peer_sf = gathered_sf[peer, :, :sf_words].contiguous()
+                    if (self.hidden, cols) in TILE_CONTIGUOUS_FP8:
+                        packed_peer = pack_weight_tiles(peer_w)
+                        shards.append(
+                            _PeerWeight(
+                                packed_peer.view(self.hidden, cols),
+                                peer_sf,
+                                prefill_by_cols.get(cols),
+                                tilelang_weight=packed_peer,
+                            )
                         )
-                    )
-                else:
-                    shards.append(
-                        _PeerWeight(
-                            peer_w,
-                            peer_sf,
-                            prefill_by_cols.get(cols),
+                    else:
+                        shards.append(
+                            _PeerWeight(
+                                peer_w,
+                                peer_sf,
+                                prefill_by_cols.get(cols),
+                            )
                         )
-                    )
-            self.sp_shards = tuple(shards)
-            if full_calls is not None:
+                self.sp_shards = tuple(shards)
+            else:
+                self.sp_shards = None
                 cols = self.sp_rank_groups[0] * rank_width
                 sf_words = scale_words(cols)
                 full_b_w = (

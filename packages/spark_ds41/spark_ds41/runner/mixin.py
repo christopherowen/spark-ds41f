@@ -1218,6 +1218,14 @@ class SparkModelRunnerMixin:
         return bt.slot_mappings[:, : input_batch.num_tokens_after_padding]
 
     def _reserve_profile_scratch(self) -> None:
+        from spark_ds41.expert_slots import GlobalExpertSlotPool
+
+        active_pool = GlobalExpertSlotPool.get_active_pool()
+        if active_pool is not None and not active_pool._allocated:
+            active_pool.finalize_allocation()
+            from spark_ds41.worker.mem_utils import reclaim_uma_memory
+
+            reclaim_uma_memory(self.device, synchronize=False)
         model_lanes: dict[int, set[int]] = {}
         lane_modules: list[tuple[torch.nn.Module, int]] = []
         for model, lane in (

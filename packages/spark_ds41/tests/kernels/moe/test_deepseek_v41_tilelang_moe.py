@@ -596,7 +596,7 @@ def test_tile_height_follows_routes_per_expert():
     assert calls["tall_down"][2]["threads"] == 256
     assert calls["tall_down"][2]["num_stages"] == 2
 
-    prev_64_rows = layout_tiles(4095, 6, 64, 384) * 64
+    prev_64_rows = layout_tiles(8191, 6, 64, 384) * 64
     for rows, height in (
         (12, 16),
         (16, 16),
@@ -607,7 +607,8 @@ def test_tile_height_follows_routes_per_expert():
         (1536, 64),
         (2000, 64),
         (4095, 64),
-        (4096, 96),
+        (4096, 64),
+        (8191, 64),
         (8192, 96),
         (16384, 96),
     ):
@@ -618,13 +619,13 @@ def test_tile_height_follows_routes_per_expert():
         tiles = active + (routes - active) // height
         assert layout_rows == tiles * height, (rows, layout_rows)
         want_bf16_rows = (
-            max(routes, prev_64_rows) if rows >= 4096 else layout_rows
+            max(routes, prev_64_rows) if rows >= 8192 else layout_rows
         )
         assert specs[-1] == ((want_bf16_rows, 5120), torch.bfloat16)
         assert (((layout_rows, 2 * 768), torch.bfloat16) not in specs)
     assert workspace_bytes(
-        plan.workspace_specs(4096, torch.int32)
-    ) >= workspace_bytes(plan.workspace_specs(4095, torch.int32))
+        plan.workspace_specs(8192, torch.int32)
+    ) >= workspace_bytes(plan.workspace_specs(8191, torch.int32))
     assert plan.workspace_specs(16384, torch.int32)[-1][0][0] == 16384 * 6
 
 
