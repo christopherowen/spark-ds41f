@@ -42,7 +42,7 @@ except ImportError:
 _REPO_ROOT = Path(__file__).resolve().parents[4]
 _PATCH_0006 = (
     _REPO_ROOT
-    / "experiments/2026-10-26-spark-ds41f-candidate/candidate-85/vllm"
+    / "experiments/2026-12-18-tilelang-prefill/vllm"
     / "0006-Add-worker-mixin-RoCE-fail-stop-guard-KV-cache-zeroi.patch"
 )
 _ATTENTION_PY = (

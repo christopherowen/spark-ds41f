@@ -2631,7 +2631,7 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
                     hidden_states, ced_indices, full_num_tokens
                 )
             if (
-                not self._sink_bos_captured
+                not getattr(self, "_sink_bos_captured", True)
                 and self._sink_bos_hidden is not None
                 and last_rank
                 and input_ids is not None

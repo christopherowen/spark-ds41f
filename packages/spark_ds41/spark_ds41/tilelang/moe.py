@@ -7882,16 +7882,6 @@ class MoeExpertsV41Plan:
         strip_dispatch_kw = (
             {"strip_hidden": self.strip_cols} if self.num_strips > 1 else {}
         )
-        band_w_for_tall = (
-            hidden // self._default_bands
-            if self._has_banded_down(self._default_bands)
-            else hidden
-        )
-        self._tall_down_block_N = (
-            256
-            if (band_w_for_tall % 256 == 0 and self.strip_cols % 256 == 0)
-            else self.block_N
-        )
         dispatch_kw = {"slot_map": True} if self.slot_map else {}
         asc_kw = (
             {"sort_descending": False, "dual_scatter": True} if has_l2_ticket else {}
@@ -8003,6 +7993,16 @@ class MoeExpertsV41Plan:
             }
             if has_tall
             else {}
+        )
+        band_w_for_tall = (
+            hidden // self._default_bands
+            if self._has_banded_down(self._default_bands)
+            else hidden
+        )
+        self._tall_down_block_N = (
+            256
+            if (band_w_for_tall % 256 == 0 and self.strip_cols % 256 == 0)
+            else self.block_N
         )
 
     def _has_mid_tiles(self) -> bool:

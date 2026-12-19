@@ -2269,7 +2269,6 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
             not overlap_decode
             and self.n_local_heads > 0
             and rows > extend_tile
-            and prefetched_q is None
             and (swa is None or not swa.is_decode)
             and not is_breakable_cudagraph_enabled()
             and not torch.cuda.is_current_stream_capturing()

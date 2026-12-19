@@ -534,9 +534,11 @@ class DeepseekV41ForCausalLM(UpstreamDeepseekV41ForCausalLM):
         if pool is not None and getattr(pool, "cache_dir", None) is not None:
             cache_dir = Path(pool.cache_dir)
             ckpt_key = f"{getattr(pool, 'model_tag', '')}:{getattr(pool, 'revision', '')}"
-        else:
+        elif eo.cache_dir:
             cache_dir = Path(eo.cache_dir)
             ckpt_key = str(getattr(self.config, "_name_or_path", ""))
+        else:
+            return
         offloader = VisionTowerOffloader(
             self.vision,
             self.aligner,
