@@ -224,11 +224,12 @@
   },
   "sparknet": {
     "base_revision": "6838c9b796f3ad38044fdf71eb7baf6b8021b04f",
-    "verification": "bin/spark build prepare applies the 4-patch series (switched/TP8 inline-828 & cyclic DirectMesh; capture-invariant direct RDMA handle and anygrid helpers; ring4 inline cut-through & relay poll opt; lockless CX-7 thread domain) to sparknet v0.9.4 and checks patch head and tree; image label local.spark-ds41f.sparknet.tree matches",
-    "patch_count": 4,
-    "patchset_sha256": "70ae0299706b36babaeba633c8c3cc810402a36f4103abce47b0fab683d518c6",
+    "verification": "5-patch series applied cleanly over sparknet 6838c9b796f3 (single-CTA system fence + 128ns poll backoff)",
+    "patch_count": 5,
+    "patchset_sha256": "e47e387392a6eb8dff5be5d265506d027594b7ea068ad94f3d06ec665a8bc0df",
     "patch_head": "7ffff1e2a11eb52133e58b4e986489247b5f8c9a",
-    "expected_tree": "83c8525f118c10f392039882b4d406affbf9f9b9",
-    "patch_series": "experiments/2026-12-18-tilelang-prefill/sparknet/series"
+    "expected_tree": "dca52a9283fdf5d7f6fff297df574c1b7be7e5f6",
+    "patch_series": "experiments/2026-12-18-tilelang-prefill/sparknet/series",
+    "tree": "dca52a9283fdf5d7f6fff297df574c1b7be7e5f6"
   }
 }

@@ -4763,7 +4763,7 @@ __device__ __forceinline__ void tl_m_cleanup_and_roce_doorbell(
   __shared__ int is_last;
   const int tx = (int)threadIdx.x;
   if (tx == 0) {
-    roce_fence_acq_rel_sys();
+    __threadfence();
     uint32_t old = tl_atomic_add_acq_rel_u32(ctrl + 3, 1u);
     is_last = (old == (uint32_t)(grid_size - 1)) ? 1 : 0;
     if (is_last) {
