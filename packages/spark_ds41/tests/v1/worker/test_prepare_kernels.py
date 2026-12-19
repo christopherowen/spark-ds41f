@@ -64,6 +64,11 @@ def _record_preparation(monkeypatch, trace: list[str], registry, calls: int = 0)
     monkeypatch.setattr(prepare, "release_host_memory", record("release"))
     monkeypatch.setattr(prepare, "freeze", record("freeze"))
     monkeypatch.setattr(prepare, "bind_declared", record("bind"))
+    monkeypatch.setattr(
+        prepare,
+        "purge_compile_state",
+        lambda *args, **kwargs: (trace.append("purge"), 0)[1],
+    )
     monkeypatch.setattr(jit_monitor, "activate", record("monitor"))
 
 
@@ -120,7 +125,7 @@ def test_tilelang_kernels_compile_and_freeze_before_binding(monkeypatch):
     assert trace == [
         "collect", "declare", "collected", "prepare", "release", "warm", "release",
         "collect", "step kernels", "collected", "compile",
-        "release", "freeze", "bind", "monitor",
+        "release", "freeze", "bind", "purge", "monitor",
     ]  # fmt: skip
 
 
@@ -312,6 +317,10 @@ def test_bounded_moe_and_router_declarations_omit_unreachable_cold_boot_kernels(
         "swiglu",
         "late_gate_up",
         "late_down",
+        "decode_mega_1bit",
+        "decode_w13_1bit",
+        "decode_w13_1bit_m1",
+        "decode_w2_1bit",
     }
     drafter_dispatches = drafter._dispatches()
     assert len(drafter_dispatches) == 1

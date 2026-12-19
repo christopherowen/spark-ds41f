@@ -187,6 +187,7 @@ __device__ __forceinline__ void engram_wait_rows_step(void *control, int total_c
 __device__ __forceinline__ void engram_release_rows_cta(void *control, int total_ctas) {
     unsigned *ctrl = (unsigned *)control;
     if (total_ctas <= 1) {
+        asm volatile("fence.acq_rel.sys;" ::: "memory");
         unsigned staged;
         asm volatile("ld.relaxed.gpu.global.u32 %0, [%1];" : "=r"(staged) : "l"(&engram_gpu_sync[ENGRAM_SYNC_STAGED]) : "memory");
         asm volatile("st.release.sys.global.u32 [%0], %1;"
@@ -195,11 +196,12 @@ __device__ __forceinline__ void engram_release_rows_cta(void *control, int total
     }
     unsigned limit = (unsigned)(total_ctas - 1);
     unsigned prev;
-    asm volatile("atom.inc.release.gpu.global.u32 %0, [%1], %2;"
+    asm volatile("atom.inc.acq_rel.gpu.global.u32 %0, [%1], %2;"
                  : "=r"(prev)
                  : "l"(&engram_gpu_sync[ENGRAM_SYNC_RETIRED]), "r"(limit)
                  : "memory");
     if (prev == limit) {
+        asm volatile("fence.acq_rel.sys;" ::: "memory");
         unsigned my_step, staged;
         asm volatile("ld.relaxed.gpu.global.u32 %0, [%1];" : "=r"(my_step) : "l"(&engram_gpu_sync[ENGRAM_SYNC_READY]) : "memory");
         asm volatile("ld.relaxed.gpu.global.u32 %0, [%1];" : "=r"(staged) : "l"(&engram_gpu_sync[ENGRAM_SYNC_STAGED]) : "memory");
@@ -209,24 +211,30 @@ __device__ __forceinline__ void engram_release_rows_cta(void *control, int total
     }
 }
 
+__device__ __forceinline__ void engram_fence_sys() {
+    asm volatile("fence.acq_rel.sys;" ::: "memory");
+}
+
 // One-shot streaming loads (L2::evict_first) for step row IDs and mapped-host
 // E4M3 rows / E8M0 scales: each slot is consumed once by a single thread, so
 // streaming keeps mapped-host reads from evicting resident weights in the 24 MB L2.
+// Marked volatile with memory clobber so nvcc/ptxas cannot hoist mapped-host
+// reads above engram_wait_rows_step / __syncthreads().
 __device__ __forceinline__ long long engram_ld_cs_s64(const void *ptr) {
     long long val;
-    asm("ld.global.cs.s64 %0, [%1];" : "=l"(val) : "l"(ptr));
+    asm volatile("ld.global.cs.s64 %0, [%1];" : "=l"(val) : "l"(ptr) : "memory");
     return val;
 }
 
 __device__ __forceinline__ unsigned int engram_ld_cs_u8(const void *ptr) {
     unsigned int val;
-    asm("ld.global.cs.u8 %0, [%1];" : "=r"(val) : "l"(ptr));
+    asm volatile("ld.global.cs.u8 %0, [%1];" : "=r"(val) : "l"(ptr) : "memory");
     return val;
 }
 
 __device__ __forceinline__ unsigned int engram_ld_cs_u32(const void *ptr) {
     unsigned int val;
-    asm("ld.global.cs.u32 %0, [%1];" : "=r"(val) : "l"(ptr));
+    asm volatile("ld.global.cs.u32 %0, [%1];" : "=r"(val) : "l"(ptr) : "memory");
     return val;
 }
 """  # noqa: E501 (CUDA source)
@@ -404,6 +412,7 @@ def engram_rows_step_kernel(
                     dtype="handle",
                 )
             T.sync_threads()
+            T.call_extern("engram_fence_sys", dtype="handle")
             lookup = t * HEADS + head
             owned = (t < n_tok) & (row >= shard_start) & (row < shard_end)
             if owned:

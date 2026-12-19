@@ -1,0 +1,165 @@
+From 36181a7d065caa1af134742893434a72dd2f91ae Mon Sep 17 00:00:00 2001
+From: Christopher Owen <christopherowen@users.noreply.github.com>
+Date: Sat, 19 Dec 2026 12:59:03 +0100
+Subject: [PATCH] CUDA: Use synchronous mbarrier.arrive for WS SIMT/sync
+ producers
+
+Upstream-base: tile-ai/tilelang@640fdcae3cd93620e5fcf98d36ee0ef7e17ae1f1 (v0.1.16)
+Rationale: ProducerConsumerWSRewriter previously set has_async_producer
+whenever has_simt_producer was true, ignoring tl.enable_async_copy=false,
+and emitted cp.async.commit_group plus __threadfence_block +
+cp.async.mbarrier.arrive.noinc even when zero cp.async instructions were
+generated. Under the PTX memory model, cp.async.mbarrier.arrive.noinc
+executes in the async-copy proxy and does not establish a generic-proxy
+release-acquire happens-before edge for synchronous st.shared writes (such
+as MXFP8 SFA/SFB staging), causing intermittent stale-scale reads (~0.15%
+per launch on SM121 warp-specialized 4-stage K=64 GEMMs). Honor
+tl.enable_async_copy in ProducerConsumerWSRewriter, skip cp.async commit
+when disabled, and publish synchronous producer stores (after draining any
+real cp.async groups with ptx_wait_group(0)) via a single regular
+mbarrier.arrive.
+Quality: Fixes a warp-specialized producer/consumer memory-ordering race
+without changing numerical algorithms or performance.
+Tests: 40,000 cold-L2 SM121 warp-specialized 4-stage MXFP8 GEMM launches
+0/40,000 bit mismatches (vs 14/9,600 before); compute-sanitizer synccheck,
+racecheck, and memcheck report 0 errors.
+Upstream-status: local fix pending upstream PR.
+---
+ src/cuda/transform/producer_consumer_ws.cc | 56 ++++++++++++++--------
+ 1 file changed, 37 insertions(+), 19 deletions(-)
+
+diff --git a/src/cuda/transform/producer_consumer_ws.cc b/src/cuda/transform/producer_consumer_ws.cc
+index ce7fa917..1e4dddf8 100644
+--- a/src/cuda/transform/producer_consumer_ws.cc
++++ b/src/cuda/transform/producer_consumer_ws.cc
+@@ -36,6 +36,7 @@
+ 
+ #include "backend/common/target_utils.h"
+ #include "cuda/op/builtin.h"
++#include "op/builtin.h"
+ #include "cuda/op/copy.h"
+ #include "layout/cute_layout.h"
+ #include "multi_version_buffer_rewriter.h"
+@@ -1136,13 +1137,14 @@ static Stmt RewritePreludeTmaProducerStmt(const Stmt &stmt,
+ 
+ class ProducerConsumerWSRewriter : public StmtExprMutator {
+ public:
+-  static PrimFunc Substitute(PrimFunc f) {
++  static PrimFunc Substitute(PrimFunc f, bool enable_async_copy = true) {
+     auto target = f->GetAttr<Target>(tvm::attr::kTarget);
+     ICHECK(target.defined())
+         << "ProducerConsumerWS: target attribute is required";
+ 
+     ProducerConsumerWSRewriter T;
+     T.target_ = target.value();
++    T.enable_async_copy_ = enable_async_copy;
+     f.CopyOnWrite()->body = T(f->body);
+ 
+     if (T.ws_transformed_) {
+@@ -1600,12 +1602,14 @@ private:
+     }
+ 
+     // --- Compute arrive_counts (after producer_extent is finalized) ---
+-    bool has_async_producer = has_simt_producer || has_cp_async_producer;
++    bool has_multi_warp_producer = has_simt_producer || has_cp_async_producer;
++    bool has_async_producer =
++        (enable_async_copy_ && has_simt_producer) || has_cp_async_producer;
+     bool has_producer_prefix =
+         !outer_leading_bindings.empty() || !inner_leading_bindings.empty();
+     for (const auto &prefix : producer_loop_prefix_stmts)
+       has_producer_prefix |= !prefix.empty();
+-    bool producer_is_single_warp = !has_async_producer &&
++    bool producer_is_single_warp = !has_multi_warp_producer &&
+                                    !has_producer_prefix &&
+                                    !loop_body_condition.defined();
+     PrimExpr fwd_arrive_count = producer_is_single_warp
+@@ -1657,11 +1661,15 @@ private:
+     Array<Stmt> simt_producer_stmts;
+     for (size_t i = 0; i < flat_stmts.size(); ++i) {
+       if (kinds[i] == TileStmtKind::kSimtProducer) {
+-        // Annotate ForNodes with kParallelAsyncWithoutAsyncCommitWait so
+-        // InjectPTXAsyncCopy (called from LowerTileOp) does not insert
+-        // commit+wait — the WS pass will emit its own commit+barrier_noinc.
+-        simt_producer_stmts.push_back(
+-            SimtProducerAnnotator::Annotate(flat_stmts[i], target_));
++        if (enable_async_copy_) {
++          // Annotate ForNodes with kParallelAsyncWithoutAsyncCommitWait so
++          // InjectPTXAsyncCopy (called from LowerTileOp) does not insert
++          // commit+wait — the WS pass will manage async completion explicitly.
++          simt_producer_stmts.push_back(
++              SimtProducerAnnotator::Annotate(flat_stmts[i], target_));
++        } else {
++          simt_producer_stmts.push_back(flat_stmts[i]);
++        }
+       } else if (kinds[i] == TileStmtKind::kCpAsyncProducer ||
+                  kinds[i] == TileStmtKind::kCpAsyncRaw) {
+         simt_producer_stmts.push_back(flat_stmts[i]);
+@@ -1704,7 +1712,7 @@ private:
+           }
+           // Commit cp.async group right after issuing — the earlier the
+           // commit, the more overlap with subsequent TMA loads.
+-          if (has_simt_producer || has_cp_async_producer) {
++          if (has_async_producer) {
+             producer_stmts.push_back(Evaluate(
+                 Call(DataType::Handle(), builtin::ptx_commit_group(), {})));
+           }
+@@ -1758,21 +1766,27 @@ private:
+     // SIMT producers may retain synchronous stores after async-copy lowering.
+     // Publish those writes, as well as prefix writes, with a regular release.
+     if (!producer_is_single_warp) {
+-      if (has_async_producer && (has_producer_prefix || has_simt_producer)) {
+-        // Order any synchronous producer shared-memory stores before the
+-        // deferred cp.async arrival consumes each thread's barrier credit.
++      bool has_sync_producer_writes = has_producer_prefix || has_simt_producer;
++      if (has_async_producer && has_sync_producer_writes) {
++        // cp.async.mbarrier.arrive.noinc executes in the async-copy proxy and
++        // does not establish a generic-proxy release-acquire happens-before
++        // edge for synchronous st.shared stores (even after __threadfence_block).
++        // Drain prior cp.async groups first so a regular mbarrier.arrive
++        // publishes both cp.async and synchronous shared writes once.
+         producer_stmts.push_back(Evaluate(
+-            Call(DataType::Void(), builtin::call_extern(),
+-                 {StringImm("__threadfence_block")})));
++            Call(DataType::Handle(), builtin::ptx_wait_group(),
++                 {IntImm(DataType::Int(32), 0)})));
+       }
+       for (int fwd_base = 0; fwd_base < num_fwd; fwd_base += num_stages) {
+         PrimExpr fwd_id = IntImm(DataType::Int(32), fwd_base) + p_stage_expr;
+-        if (!has_async_producer) {
+-          // No async copy: each thread publishes its writes and arrives.
++        if (!has_async_producer || has_sync_producer_writes) {
++          // Publish synchronous shared-memory stores (and drained cp.async)
++          // with a generic-proxy release arrive, consuming each thread's single
++          // arrival credit once.
+           producer_stmts.push_back(MakeArriveBarrier(barrier_buf, fwd_id));
+         } else {
+-          // Async copy completion consumes each thread's single arrival credit
+-          // once (avoiding double-arrive with a separate mbarrier.arrive).
++          // Pure cp.async producer with no synchronous writes: async completion
++          // consumes each thread's single arrival credit.
+           producer_stmts.push_back(Evaluate(
+               Call(DataType::Handle(), tl::ptx_cp_async_barrier_noinc(),
+                    {MakeBarrierRef(barrier_buf, fwd_id)})));
+@@ -2716,6 +2730,7 @@ private:
+ 
+   // State
+   Target target_;
++  bool enable_async_copy_{true};
+   IterVar thread_iv_;
+   Optional<PrimExpr> num_threads_; // total (consumer + producer)
+   bool ws_transformed_{false};
+@@ -2844,7 +2859,10 @@ tvm::transform::Pass ProducerConsumerWarpSpecialized() {
+     // (e.g. non-tile-op consumers in the loop body).
+     PrimFunc original_f = f;
+     f = ApplyMultiVersionBufferRewriter(std::move(f));
+-    PrimFunc result = ProducerConsumerWSRewriter::Substitute(std::move(f));
++    bool enable_async_copy =
++        ctx->GetConfig<Bool>(kEnableAsyncCopy, Bool(true)).value();
++    PrimFunc result =
++        ProducerConsumerWSRewriter::Substitute(std::move(f), enable_async_copy);
+     if (!result->HasNonzeroAttr(kTiledWSApplied)) {
+       DLOG(WARNING) << "[WS] rewriter did not fire, falling back";
+       // The TMA kernel needs warp specialization for correct pipelined
+-- 
+2.43.0
+

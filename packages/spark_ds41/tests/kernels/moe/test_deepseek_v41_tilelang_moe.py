@@ -557,16 +557,16 @@ def test_tile_height_follows_routes_per_expert():
     assert (
         plan.tile_height(1536)
         == plan.tile_height(2000)
-        == plan.tile_height(4095)
+        == plan.tile_height(8191)
         == 64
     )
-    assert plan.tile_height(4096) == plan.tile_height(24576) == 96
+    assert plan.tile_height(8192) == plan.tile_height(24576) == 96
 
     drafter = MoeExpertsV41Plan(128, 3, 5120, 768, swiglu_limit=LIMIT)
     assert drafter.tile_height(96) == drafter.tile_height(170) == 16
     assert drafter.tile_height(171) == drafter.tile_height(1023) == 32
-    assert drafter.tile_height(1024) == drafter.tile_height(4095) == 64
-    assert drafter.tile_height(4096) == 96
+    assert drafter.tile_height(1024) == drafter.tile_height(8191) == 64
+    assert drafter.tile_height(8192) == 96
 
     slot_plan = MoeExpertsV41Plan(
         384, 6, 5120, 768, num_slots=256, narrow_codes=False, slot_map=True
@@ -878,20 +878,20 @@ def test_narrow_and_wide_codes_give_the_uncoded_gemm_bits(rows, n, k, gather):
     out_plain = torch.zeros((order.shape[0], n), dtype=torch.bfloat16, device=DEVICE)
     out_mixed = torch.zeros_like(out_plain)
     plain(xq, x_words, tiles, *extra, pack_scale_words(exps), order, tile_expert, out_plain)
-    codes, byte_codes = overlay_byte_codes(
-        tile_codes(coded.codes, block_N),
-        tile_byte_codes(coded.codes_2bit, block_N),
-        coded.narrow,
-    )
+    from spark_ds41.tilelang.scale_codes import encode_scale_codes_1bit
+
+    sfb1, exc_ptr, exc_data, base_1bit = encode_scale_codes_1bit(exps, block_N)
+    if exc_data.numel() == 0:
+        exc_data = torch.zeros((1,), dtype=torch.uint32, device=DEVICE)
     mixed(
         xq,
         x_words,
         tiles,
         *extra,
-        codes,
-        byte_codes,
-        narrow_code_offsets(coded.narrow),
-        coded.base,
+        sfb1,
+        exc_ptr,
+        exc_data,
+        base_1bit,
         order,
         tile_expert,
         out_mixed,
@@ -925,12 +925,12 @@ def test_grouped_gemm_emits_requested_prefill_swizzle(intermediate, stage):
             factory, args, kwargs = calls[f"{prefix}{stage}"]
             source = factory(*args, **kwargs).get_kernel_source()
             if stage == "gate_up" and prefix == "tall_":
-                want = 12 if ws_n_blocks == 3 else 8
+                want = 24 if ws_n_blocks == 3 else 8
             elif stage == "gate_up" and prefix == "prefill_" and ws_n_blocks == 3:
-                want = 12
+                want = 24
             else:
                 want = 4 if panel is None else panel
-            for p_cand in (2, 3, 4, 8, 12):
+            for p_cand in (2, 3, 4, 8, 12, 24):
                 assert (f"rasterization2DRow<{p_cand}>" in source) == (want == p_cand)
             if prefix == "prefill_":
                 sources[panel] = source

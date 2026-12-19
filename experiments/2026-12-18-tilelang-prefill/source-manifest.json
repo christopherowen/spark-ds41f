@@ -203,8 +203,8 @@
   "tilelang": {
     "base_revision": "640fdcae3cd93620e5fcf98d36ee0ef7e17ae1f1",
     "patch_series": "experiments/2026-12-18-tilelang-prefill/tilelang/series",
-    "patchset_sha256": "1b4b27f32641b83570dcf6556279d450e9359203f0f5b08f198b8a3e50b77f66",
-    "expected_tree": "cc6b208abca1d315037326b6a2e907547a6e28c5",
+    "patchset_sha256": "d3e7b69311e62eb6dbdef64306b0640fbee87aa40e5dcb3e903d795bf6b6116e",
+    "expected_tree": "8a2a6bc6baa90703ce70297d3ee3de577a9cb37e",
     "submodules": {
       "3rdparty/cutlass": "b2dd65dc864e09688245b316ac46c4a6cd07e15c",
       "3rdparty/tvm": "de131ae4dc0186e9046ff3619289212ee1556937",
@@ -218,9 +218,9 @@
       "3rdparty/tvm/3rdparty/tvm-ffi/3rdparty/dlpack": "84d107bf416c6bab9ae68ad285876600d230490d",
       "3rdparty/tvm/3rdparty/tvm-ffi/3rdparty/libbacktrace": "793921876c981ce49759114d7bb89bb89b2d3a2d"
     },
-    "verification": "bin/spark build prepare applies the 15-patch series (SM120/SM121 MMA, prepare/frozen cache, IKET, sync, warp-specialized mbarrier double-arrive fix, packed-FP4 SMEM mxf8f6f4, and snapshot VERSION) to pinned tile-ai/tilelang v0.1.16 (640fdcae3cd9) and checks patch head and tree; image label local.spark-ds41f.tilelang.tree matches",
-    "patch_count": 20,
-    "patch_head": "0e4c1febedcb6a35772ae0d336a6967a7175e002"
+    "verification": "bin/spark build prepare applies the 21-patch series (SM120/SM121 MMA, prepare/frozen cache, IKET, sync, warp-specialized synchronous mbarrier.arrive fix, packed-FP4 SMEM mxf8f6f4, and snapshot VERSION) to pinned tile-ai/tilelang v0.1.16 (640fdcae3cd9) and checks patch head and tree; image label local.spark-ds41f.tilelang.tree matches",
+    "patch_count": 21,
+    "patch_head": "a68050d3c5ebde2ac4645f637e186323ae8bf781"
   },
   "sparknet": {
     "base_revision": "6838c9b796f3ad38044fdf71eb7baf6b8021b04f",

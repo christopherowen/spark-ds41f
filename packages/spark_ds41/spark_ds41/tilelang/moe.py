@@ -4200,6 +4200,12 @@ __device__ __forceinline__ int tl_w2_fused_combine_epilogue(
   }
   __syncthreads();
 
+  int any_last = 0;
+  for (int r = 0; r < n_valid; ++r) any_last |= sm_last_mask[r];
+  if (any_last) {
+    asm volatile("fence.acq_rel.gpu;" ::: "memory");
+  }
+
   uint64_t pol_ef;
   asm volatile("createpolicy.fractional.L2::evict_first.b64 %0, 1.0;" : "=l"(pol_ef));
   int written = 0;
@@ -4218,7 +4224,7 @@ __device__ __forceinline__ int tl_w2_fused_combine_epilogue(
         bits = c_sm[r * 128 + tx];
       } else {
         const uint16_t* src = scr + ((size_t)tok * TOPK + k) * hidden + col;
-        asm volatile("ld.global.cg.L2::cache_hint.u16 %0, [%1], %2;" : "=h"(bits) : "l"(src), "l"(pol_ef));
+        asm volatile("ld.global.cg.L2::cache_hint.u16 %0, [%1], %2;" : "=h"(bits) : "l"(src), "l"(pol_ef) : "memory");
       }
       const float vf = __bfloat162float(*reinterpret_cast<const __nv_bfloat16*>(&bits));
       acc = __fadd_rn(acc, vf);

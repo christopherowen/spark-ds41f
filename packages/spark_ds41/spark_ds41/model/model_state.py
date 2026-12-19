@@ -510,7 +510,11 @@ class DeepseekV41ModelState(DefaultModelState):
                 )
             for model, seg_engram_layers, seg_is_final in per_model_seg_layers:
                 if seg_engram_layers is not None and not seg_engram_layers:
-                    model._pending_engram_prefetch = None
+                    model._pending_engram_prefetch = (
+                        self._make_engram_prefetch(model, input_batch)
+                        if seg_is_final
+                        else None
+                    )
                     continue
                 carry = getattr(model, "_paused_prefill_carry", None)
                 has_saved_l14 = bool(

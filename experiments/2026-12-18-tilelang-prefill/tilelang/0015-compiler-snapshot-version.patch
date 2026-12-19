@@ -4,7 +4,7 @@ Date: Fri, 18 Dec 2026 01:01:02 +0000
 Subject: [PATCH] Namespace the v0.1.16 compiler snapshot by source version
 
 Upstream-base: tile-ai/tilelang@640fdcae3cd93620e5fcf98d36ee0ef7e17ae1f1 (v0.1.16)
-Pre-metadata tree: 8a7b958c320b5bda3e7efaa4ff132f681224fa61
+Pre-metadata tree: 1e7d47837dc5bf181377bfacafa17f873293ffd0
 Rationale: isolate the patched v0.1.16 compiler persistent cache namespace from earlier 0.1.16 snapshots.
 Quality: VERSION is the sole source delta; algorithms and numerical contracts are unchanged.
 Tests: SM120 block-scale pytest suite and serving gate.
@@ -19,7 +19,7 @@ index e8e277f2..228fed09 100644
 +++ b/VERSION
 @@ -1 +1 @@
 -0.1.16
-+0.1.16+snapshot.8a7b958c320b5bda3e7efaa4ff132f681224fa61
++0.1.16+snapshot.1e7d47837dc5bf181377bfacafa17f873293ffd0
 -- 
 2.43.0
 
