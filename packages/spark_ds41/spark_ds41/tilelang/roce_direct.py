@@ -32,10 +32,11 @@ import torch
 from spark_ds41.tilelang import pdl
 
 DIRECT_ROCE_MAX_ROWS = 192
-# With single-CTA system-scope doorbell fences and 128ns poll backoff in
-# sparknet's _device.py, direct-RDMA producer/consumer fusion wins from M=1
-# upward on both switched and 4-node ring4 topologies.
-DIRECT_ROCE_RING4_MIN_ROWS = 1
+# On 4-node ring4 topologies, multi-wave direct-RDMA producer doorbells and
+# 16-flag peer waits add +7..15 us/layer below M=32..48 while saving -1.4..-37.5
+# us/layer from M=48 upward (up to -3.0 ms/step at M=128). Switched topologies
+# win at all decode row counts from M=1 upward.
+DIRECT_ROCE_RING4_MIN_ROWS = 48
 DIRECT_ROCE_RING4_MIN_BYTES = DIRECT_ROCE_RING4_MIN_ROWS * 5120 * 2
 _PACK_BYTES = 16
 
