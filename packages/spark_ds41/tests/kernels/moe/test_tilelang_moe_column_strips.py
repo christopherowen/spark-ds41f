@@ -796,3 +796,122 @@ def test_slot_map_stripped_wave_accumulate_parity(
         assert torch.equal(out_wave.view(torch.int16), out_ref.view(torch.int16))
     else:
         torch.testing.assert_close(out_wave, out_ref, rtol=1e-6, atol=1e-6)
+
+    # 3) Multi-wave stripped scatter + exact k=0..topk-1 combine must be strictly
+    #    0-ULP bit-identical for BOTH BF16 and FP32 outputs across arbitrary wave splits.
+    from spark_ds41.expert_slots.cache import _scatter_valid_routes_bf16
+
+    y_strips = torch.empty(
+        (plan.num_strips, rows * topk, plan.strip_cols),
+        dtype=torch.bfloat16,
+        device="cuda",
+    )
+    last_dispatch = None
+    last_layout = None
+    for w_mask in waves:
+        wave_ids = torch.where(w_mask, ids, -1)
+        last_dispatch, last_layout = plan.run_stripped_scatter(
+            tokens,
+            wave_ids,
+            route_weights,
+            weights,
+            y_strips,
+            _scatter_valid_routes_bf16,
+            workspace=ws,
+            expert_to_slot=expert_to_slot,
+        )
+    assert last_dispatch is not None and last_layout is not None
+    combine_route_pos = torch.where(
+        ids >= 0,
+        torch.arange(rows * topk, dtype=torch.int32, device="cuda").view(rows, topk),
+        -1,
+    )
+    combine_layout = {
+        "route_pos": combine_route_pos,
+        "layout_weights": last_layout["layout_weights"],
+    }
+    out_scatter = torch.empty((rows, hidden), dtype=out_dtype, device="cuda")
+    for strip_idx in range(plan.num_strips):
+        last_dispatch.combine(
+            y_strips[strip_idx],
+            combine_layout,
+            out_scatter,
+            shared=shared,
+            col_offset=strip_idx * plan.strip_cols,
+        )
+    assert torch.equal(out_scatter.view(view_dt), out_ref.view(view_dt))
+
+
+def test_run_banded_on_stripped_slot_map_plan_when_bf16_rows_exceeds_layout_rows():
+    """Regression test: run_banded must size y_band from hq.shape[0] (layout_rows),
+    not y_buf.shape[0] (which can be inflated by prev_unstripped_equiv on 2-stripped
+    slot-map plans such as TP2 at 2048 tokens)."""
+    _require_sm120()
+    # Choose hidden=5120, inter=256, num_experts=32, topk=6, world_size=2, slot_map=True:
+    # prefill_min_routes = 24 * 32 = 768 -> rows=130 has layout_rows < prev_unstripped_equiv!
+    num_experts, topk, hidden, intermediate, rows = 32, 6, 5120, 256, 130
+    w13_packed, w13_sf = _experts(num_experts, 2 * intermediate, hidden, 41)
+    w2_packed, w2_sf = _experts(num_experts, hidden, intermediate, 42)
+    x = (
+        torch.randn((rows, hidden), generator=torch.Generator("cuda").manual_seed(43), device="cuda")
+        * 0.5
+    ).bfloat16()
+    shared = torch.randn(
+        (rows, hidden), generator=torch.Generator("cuda").manual_seed(44), device="cuda"
+    ).bfloat16()
+    ids, route_weights = _routes(rows, num_experts, topk, 45, torch.int32)
+    tokens = cast_mxfp8(x)
+    expert_to_slot = torch.arange(num_experts, dtype=torch.int32, device="cuda")
+
+    plan = _bound_plan(
+        num_experts,
+        topk,
+        hidden,
+        intermediate,
+        swiglu_limit=LIMIT,
+        out_dtype=torch.bfloat16,
+        idx_dtypes=(torch.int32,),
+        num_slots=num_experts,
+        narrow_codes=True,
+        slot_map=True,
+        world_size=2,
+        late_rows=16,
+    )
+    assert plan._uses_column_strips(rows)
+    specs = plan.workspace_specs(rows, torch.int32)
+    hq_rows = specs[-3][0][0]
+    y_buf_rows = specs[-1][0][0]
+    assert y_buf_rows > hq_rows, f"expected inflated y_buf_rows ({y_buf_rows}) > hq_rows ({hq_rows})"
+    assert plan.can_run_banded(rows)
+
+    weights = plan.prepare_weights(w13_packed, w13_sf, w2_packed, w2_sf)
+    out_ref = torch.empty((rows, hidden), dtype=torch.bfloat16, device="cuda")
+    plan.run(
+        tokens,
+        ids,
+        route_weights,
+        weights,
+        out_ref,
+        shared=shared,
+        expert_to_slot=expert_to_slot,
+    )
+
+    bands = plan._default_bands
+    band_h = hidden // bands
+    run_band = plan.run_banded(
+        tokens,
+        ids,
+        route_weights,
+        weights,
+        bands=bands,
+        expert_to_slot=expert_to_slot,
+        shared=shared,
+    )
+    parts = []
+    for b in range(bands):
+        comb = run_band(b)
+        buf = torch.empty((rows, band_h), dtype=torch.bfloat16, device="cuda")
+        comb(0, rows, buf)
+        parts.append(buf)
+    out_stitched = torch.cat(parts, dim=1)
+    assert torch.equal(out_stitched.view(torch.int16), out_ref.view(torch.int16))

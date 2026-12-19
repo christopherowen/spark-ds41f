@@ -668,22 +668,11 @@ class TileLangExperts(mk.FusedMoEExpertsModular):
             if M > prot_rows:
                 aligned_off = (nbytes + 255) // 256 * 256
                 hidden = int(self._plan.hidden)
-                if self._plan._uses_column_strips(M):
-                    accum_bytes = M * hidden * torch.float32.itemsize
-                    prev_unstripped_rows = min(
-                        M, (self._plan.prefill_min_routes - 1) // int(topk)
-                    )
-                    unstripped_y_all = (
-                        prev_unstripped_rows
-                        * int(topk)
-                        * hidden
-                        * torch.bfloat16.itemsize
-                    )
-                    trailing_bytes = max(accum_bytes, unstripped_y_all)
-                else:
-                    trailing_bytes = (
-                        M * int(topk) * hidden * torch.bfloat16.itemsize
-                    )
+                # Always size trailing per-route BF16 staging space so multi-wave
+                # prefills reduce routes in exact k=0..topk-1 slot order (0-ULP
+                # bit-identical across cache residency and wave splits) while
+                # keeping plan.workspace_specs 2-stripped.
+                trailing_bytes = M * int(topk) * hidden * torch.bfloat16.itemsize
                 nbytes = aligned_off + trailing_bytes
         itemsize = self.workspace_dtype(self.output_dtype).itemsize
         return (0,), ((nbytes + itemsize - 1) // itemsize,), (M, K)

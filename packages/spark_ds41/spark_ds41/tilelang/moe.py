@@ -9624,6 +9624,97 @@ class MoeExpertsV41Plan:
             )
         return dispatch, layout
 
+    def run_stripped_scatter(
+        self,
+        x: MXFP8Rows,
+        topk_ids,
+        topk_weights,
+        weights,
+        y_strips,
+        scatter_fn,
+        *,
+        workspace=None,
+        expert_to_slot=None,
+        wait_w2=None,
+    ):
+        """Run one wave of a column-stripped slot-mapped prefill, streaming
+        ``down`` across ``self.num_strips`` strips and scattering valid routes
+        into ``y_strips[strip_idx]`` (shape ``(rows * topk, strip_cols)`` BF16)
+        so a final ``combine(..., col_offset=...)`` reduces routes in exact
+        ``k=0..topk-1`` slot order (strict 0-ULP bit-identical across arbitrary
+        cache residency and wave splits)."""
+        rows = topk_ids.shape[0]
+        if not self._uses_column_strips(rows):
+            raise ValueError(
+                "run_stripped_scatter requires a column-stripped prefill row count"
+            )
+        dispatch = self._dispatch_for(rows, topk_ids.dtype)
+        gate_up_kernel, swiglu_kernel, down_kernel = self._kernels_for(rows)
+        specs = self.workspace_specs(rows, topk_ids.dtype)
+        dev = x.values.device
+        if workspace is None:
+            workspace = torch.empty(
+                workspace_bytes(specs), dtype=torch.uint8, device=dev
+            )
+        buffers = carve(workspace, specs)
+        count = len(dispatch.workspace_specs(rows))
+        gate_up, down = weights
+        gu_args = self._present_weight(gate_up, dev)
+        dn_args = self._present_weight(down, dev)
+        layout = (
+            dispatch.dispatch(
+                topk_ids, topk_weights, buffers[:count], expert_to_slot=expert_to_slot
+            )
+            if self.slot_map
+            else dispatch.dispatch(topk_ids, topk_weights, buffers[:count])
+        )
+        order, tile_expert = layout["order"], layout["tile_expert"]
+        x_words = x.scales.view(torch.uint32)
+        hq, h_sf, y_buf = buffers[count:]
+        layout_rows = hq.shape[0]
+        h_words = h_sf.view(torch.uint32)
+        y_rows = rows * self.topk if dispatch.route_output else layout_rows
+        if swiglu_kernel is None:
+            gate_up_kernel(
+                x.values,
+                x_words,
+                *gu_args,
+                order,
+                tile_expert,
+                layout["layout_weights"],
+                hq,
+                h_sf,
+            )
+            y = y_buf[:y_rows]
+        else:
+            flat_hy = y_buf.view(-1)
+            h = flat_hy[: layout_rows * (2 * self.intermediate)].view(
+                layout_rows, 2 * self.intermediate
+            )
+            y = flat_hy[: y_rows * self.strip_cols].view(y_rows, self.strip_cols)
+            gate_up_kernel(x.values, x_words, *gu_args, order, tile_expert, h)
+            swiglu_kernel(h, hq, h_sf, order, layout["layout_weights"], tile_expert)
+        if wait_w2 is not None:
+            wait_w2()
+        down_block_N = (
+            self._tall_down_block_N if dispatch.route_output else self.block_N
+        )
+        strip_n_blocks = self.strip_cols // down_block_N
+        route_pos = layout["route_pos"]
+        for strip_idx in range(self.num_strips):
+            n_block_offset = strip_idx * strip_n_blocks
+            down_kernel(
+                hq,
+                h_words,
+                *dn_args,
+                order,
+                tile_expert,
+                y,
+                n_block_offset,
+            )
+            scatter_fn(y, route_pos, y_strips[strip_idx], self.strip_cols)
+        return dispatch, layout
+
     def run_routed(
         self,
         x: MXFP8Rows,
@@ -9669,9 +9760,12 @@ class MoeExpertsV41Plan:
         order, tile_expert = layout["order"], layout["tile_expert"]
         # The gather reads the live rows only; padding rows past them are not read.
         x_words = x.scales.view(torch.uint32)
+        hq, h_sf, y_buf = buffers[count:]
+        layout_rows = hq.shape[0]
+        h_words = h_sf.view(torch.uint32)
+        y_rows = rows * self.topk if dispatch.route_output else layout_rows
         if swiglu_kernel is None:
-            hq, h_sf, y = buffers[count:]
-            h_words = h_sf.view(torch.uint32)
+            y = y_buf[:y_rows]
             gate_up_kernel(
                 x.values,
                 x_words,
@@ -9683,14 +9777,11 @@ class MoeExpertsV41Plan:
                 h_sf,
             )
         else:
-            hq, h_sf, hy = buffers[count:]
-            layout_rows = hy.shape[0]
-            flat_hy = hy.view(-1)
+            flat_hy = y_buf.view(-1)
             h = flat_hy[: layout_rows * (2 * self.intermediate)].view(
                 layout_rows, 2 * self.intermediate
             )
-            y = flat_hy[: layout_rows * self.hidden].view(layout_rows, self.hidden)
-            h_words = h_sf.view(torch.uint32)
+            y = flat_hy[: y_rows * self.hidden].view(y_rows, self.hidden)
             gate_up_kernel(x.values, x_words, *gu_args, order, tile_expert, h)
             swiglu_kernel(h, hq, h_sf, order, layout["layout_weights"], tile_expert)
         if wait_w2 is not None:
@@ -9769,9 +9860,11 @@ class MoeExpertsV41Plan:
         )
         order, tile_expert = layout["order"], layout["tile_expert"]
         x_words = x.scales.view(torch.uint32)
+        hq, h_sf, y_buf = buffers[count:]
+        layout_rows = hq.shape[0]
+        h_words = h_sf.view(torch.uint32)
+        y_rows = rows * self.topk if dispatch.route_output else layout_rows
         if swiglu_kernel is None:
-            hq, h_sf, y = buffers[count:]
-            h_words = h_sf.view(torch.uint32)
             gate_up_kernel(
                 x.values,
                 x_words,
@@ -9783,14 +9876,10 @@ class MoeExpertsV41Plan:
                 h_sf,
             )
         else:
-            hq, h_sf, hy = buffers[count:]
-            layout_rows = hy.shape[0]
-            flat_hy = hy.view(-1)
+            flat_hy = y_buf.view(-1)
             h = flat_hy[: layout_rows * (2 * self.intermediate)].view(
                 layout_rows, 2 * self.intermediate
             )
-            y = flat_hy[: layout_rows * self.hidden].view(layout_rows, self.hidden)
-            h_words = h_sf.view(torch.uint32)
             gate_up_kernel(x.values, x_words, *gu_args, order, tile_expert, h)
             swiglu_kernel(h, hq, h_sf, order, layout["layout_weights"], tile_expert)
         if wait_w2 is not None:
@@ -9798,7 +9887,7 @@ class MoeExpertsV41Plan:
         if callable(shared):
             shared = shared()
         band_h = self.hidden // bands
-        y_band = y.view(-1)[: y.shape[0] * band_h].view(y.shape[0], band_h)
+        y_band = y_buf.view(-1)[: y_rows * band_h].view(y_rows, band_h)
         down_args = dn_args
         route_pos = layout["route_pos"]
         weights_view = layout["layout_weights"][: rows * self.topk].view(
@@ -9844,7 +9933,7 @@ class MoeExpertsV41Plan:
             sh_buf = (
                 shared
                 if shared is not None
-                else y.view(-1)[: rows * self.hidden].view(rows, self.hidden)
+                else y_buf.view(-1)[: rows * self.hidden].view(rows, self.hidden)
             )
 
             dev_idx = dev.index if dev.index is not None else torch.cuda.current_device()

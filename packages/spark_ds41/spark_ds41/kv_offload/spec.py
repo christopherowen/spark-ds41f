@@ -198,6 +198,8 @@ class SparkNVMeOffloadingSpec(OffloadingSpec):
                 slab_bytes=self.slab_bytes,
                 boot_epoch=self.boot_epoch,
                 min_offload_tokens=self.min_offload_tokens,
+                ring_dir=self.ring_dir,
+                capacity_bytes=self.capacity_bytes,
             )
         return self._manager
 

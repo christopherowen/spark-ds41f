@@ -82,6 +82,8 @@ class SparkNVMeOffloadingManager(OffloadingManager):
         slab_bytes: int,
         boot_epoch: int,
         min_offload_tokens: int = 4096,
+        ring_dir: str = "",
+        capacity_bytes: int | None = None,
     ) -> None:
         if num_slots <= 0:
             raise ValueError(f"num_slots must be positive, got {num_slots}")
@@ -90,6 +92,12 @@ class SparkNVMeOffloadingManager(OffloadingManager):
         self._slab_bytes = int(slab_bytes)
         self._boot_epoch = int(boot_epoch) & 0xFFFFFFFFFFFFFFFF
         self._min_offload_tokens = int(min_offload_tokens)
+        self._ring_dir = str(ring_dir)
+        self._capacity_bytes = (
+            int(capacity_bytes)
+            if capacity_bytes is not None
+            else self._num_slots * self._slab_bytes
+        )
 
         self._generation: int = 1
         self._free_slots: list[int] = list(range(self._num_slots - 1, -1, -1))
@@ -103,6 +111,15 @@ class SparkNVMeOffloadingManager(OffloadingManager):
     @property
     def num_slots(self) -> int:
         return self._num_slots
+
+    def config_info(self) -> list[dict[str, str]]:
+        return [
+            {
+                "nvme_ring_dir": self._ring_dir,
+                "nvme_capacity_bytes": str(self._capacity_bytes),
+                "nvme_num_slots": str(self._num_slots),
+            }
+        ]
 
     @property
     def num_resident(self) -> int:
