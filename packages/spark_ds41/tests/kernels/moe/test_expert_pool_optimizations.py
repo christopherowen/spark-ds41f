@@ -1,0 +1,372 @@
+# SPDX-License-Identifier: Apache-2.0
+from __future__ import annotations
+
+import collections
+from pathlib import Path
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+import torch
+
+from spark_ds41.expert_slots.cache import (
+    ExpertPackMeta,
+    GlobalExpertSlotPool,
+    RouterLookaheadPredictor,
+    pack_layer_experts,
+)
+
+
+def _make_random_weights(
+    num_experts: int, hidden: int, intermediate: int, *, seed: int
+):
+    gen = torch.Generator(device="cuda").manual_seed(seed)
+    w13 = torch.randint(
+        0,
+        256,
+        (num_experts, 2 * intermediate, hidden // 2),
+        dtype=torch.uint8,
+        device="cuda",
+        generator=gen,
+    ).view(torch.int8)
+    s13 = torch.randint(
+        125,
+        129,
+        (num_experts, 2 * intermediate, hidden // 32),
+        dtype=torch.uint8,
+        device="cuda",
+        generator=gen,
+    )
+    w2 = torch.randint(
+        0,
+        256,
+        (num_experts, hidden, intermediate // 2),
+        dtype=torch.uint8,
+        device="cuda",
+        generator=gen,
+    ).view(torch.int8)
+    s2 = torch.randint(
+        125,
+        129,
+        (num_experts, hidden, intermediate // 32),
+        dtype=torch.uint8,
+        device="cuda",
+        generator=gen,
+    )
+    return w13, s13, w2, s2
+
+
+def test_live_row_mask_skips_dead_rows_up_to_128_rows():
+    """collect_pre_synced_ranked_with_col_cpu, collect_pre_synced_runner_ups_cpu,
+    and record_la_outcomes must mask dead rows across c1..c16 (up to 128 rows)."""
+    pred = RouterLookaheadPredictor(
+        torch.zeros((512, 16), dtype=torch.bfloat16),
+        top_k=4,
+        max_rows=128,
+    )
+    # Simulate c16 (96 rows = 16 requests x 6 tokens) with sparse live rows
+    # spanning both <64 and >=64 halves.
+    live_rows = [0, 1, 12, 27, 48, 63, 64, 79, 95]
+    live_mask = 0
+    for r in live_rows:
+        live_mask |= 1 << r
+
+    pinned = np.full((128, 8), 450, dtype=np.int32)
+    live_experts: set[int] = set()
+    live_runner_ups: set[int] = set()
+    for idx, r in enumerate(live_rows):
+        row_exps = [idx * 4 + c for c in range(4)]
+        row_ru = [200 + idx * 2, 200 + idx * 2 + 1, 450, 450]
+        pinned[r, :4] = row_exps
+        pinned[r, 4:8] = row_ru
+        live_experts.update(row_exps)
+        live_runner_ups.update(row_ru[:2])
+    pred._capture_k = 6
+    pred._pinned_topk_np = pinned
+
+    ranked, grid = pred.collect_pre_synced_ranked_with_col_cpu(
+        96, max_pred_rows=96, live_row_mask=live_mask
+    )
+    assert grid is not None
+    assert grid.shape == (96, 4)
+
+    ranked_exps = {e for e, _ in ranked}
+    assert ranked_exps == live_experts
+    assert all(e < 400 for e in ranked_exps)
+    for r in range(96):
+        if r in live_rows:
+            assert (grid[r] >= 0).all()
+        else:
+            assert (grid[r] == -1).all()
+
+    runner_ups = pred.collect_pre_synced_runner_ups_cpu(
+        96, max_pred_rows=96, live_row_mask=live_mask
+    )
+    assert set(runner_ups) == live_runner_ups
+
+    pool = object.__new__(GlobalExpertSlotPool)
+    pool._la_col_tot = np.zeros((4, 8), dtype=np.float64)
+    pool._la_col_hits = np.zeros((4, 8), dtype=np.float64)
+
+    pool.record_la_outcomes(
+        len(live_rows), pinned[:96, :4], live_experts, live_row_mask=live_mask
+    )
+    # 9 live rows (>8 -> bucket 3) across 4 columns; zero dead rows counted.
+    assert pool._la_col_tot[3, :4].tolist() == [9.0, 9.0, 9.0, 9.0]
+    assert pool._la_col_hits[3, :4].tolist() == [9.0, 9.0, 9.0, 9.0]
+    assert float(pool._la_col_tot[:3].sum()) == 0.0
+
+
+def test_active_demand_io_signal_and_prefill_hotlist_zero_eviction():
+    """has_active_demand_io reflects _w2_pending / _prefill_demand_depth, and
+    prefetch_next_target_hotlist_for_prefill uses only free/probationary slots."""
+    prev_pool = GlobalExpertSlotPool.get_active_pool()
+    pool = object.__new__(GlobalExpertSlotPool)
+    S = 6
+    pool.total_slots = S
+    pool.device = torch.device("cpu")
+    pool.fast_host_route = False
+    pool._reader = "fake_reader"
+    pool._mod = SimpleNamespace(BG_TIER_PRED=0)
+    pool._w2_pending = False
+    pool._prefill_demand_depth = 0
+    pool.lookahead_cap = 2
+    pool.call_counter = 10
+    pool._free_slots = [5]  # 1 free slot
+    pool.slot_ready_np = np.ones(S, dtype=np.uint8)
+    pool.slot_owner_layer = np.array([0, 0, 0, 0, 0, -1], dtype=np.int32)
+    pool.slot_owner_expert = np.array([0, 1, 2, 3, 4, -1], dtype=np.int32)
+    # Slot 4 is probationary overflow; slots 0..3 are active non-probationary.
+    pool.slot_probationary = np.array(
+        [False, False, False, False, True, False], dtype=np.bool_
+    )
+    pool.bg_inflight_map = {}
+
+    prefetched_calls: list[tuple[list[int], int]] = []
+
+    def _fake_prefetch(exps, *, max_prefetch, **kwargs):
+        prefetched_calls.append((list(exps), int(max_prefetch)))
+        return len(exps)
+
+    v0 = SimpleNamespace(
+        view_id=0,
+        num_experts=8,
+        nowait_decode=False,
+        expert_to_slot_np=np.array([0, 1, 2, 3, 4, -1, -1, -1], dtype=np.int32),
+        expert_scores=np.ones(8, dtype=np.float32),
+    )
+    v1 = SimpleNamespace(
+        view_id=1,
+        num_experts=8,
+        nowait_decode=False,
+        # Experts 0..7 are all cold on layer 1; 2, 5, 7 have highest scores.
+        expert_to_slot_np=np.full(8, -1, dtype=np.int32),
+        expert_scores=np.array(
+            [0.0, 0.2, 0.9, 0.1, 0.0, 0.8, 0.3, 0.7], dtype=np.float32
+        ),
+        prefetch_async=_fake_prefetch,
+    )
+    pool.views = [v0, v1]
+
+    try:
+        GlobalExpertSlotPool.set_active_pool(pool)
+        assert GlobalExpertSlotPool.has_active_demand_io() is False
+        pool._w2_pending = True
+        assert GlobalExpertSlotPool.has_active_demand_io() is True
+        pool._w2_pending = False
+        pool._prefill_demand_depth = 1
+        assert GlobalExpertSlotPool.has_active_demand_io() is True
+        pool._prefill_demand_depth = 0
+        assert GlobalExpertSlotPool.has_active_demand_io() is False
+
+        # Slot 4 belongs to cur_view_id=0 so it is excluded; only 1 free slot (5)
+        # is cheap -> budget MUST be capped at 1 (never evicting active slots!).
+        n_sub = pool.prefetch_next_target_hotlist_for_prefill(0)
+        assert n_sub == 1
+        assert prefetched_calls[-1] == ([2], 1)
+
+        # If slot 4 belongs to an earlier layer (view_id != 1) and we call from
+        # layer 0 after reassigning slot 4 to layer 2 (probationary), cheap budget
+        # becomes 2 (free slot 5 + probationary slot 4) -> top 2 cold experts [2, 5].
+        pool.slot_owner_layer[4] = 2
+        n_sub2 = pool.prefetch_next_target_hotlist_for_prefill(0)
+        assert n_sub2 == 2
+        assert prefetched_calls[-1] == ([2, 5], 2)
+    finally:
+        GlobalExpertSlotPool.set_active_pool(prev_pool)
+
+
+def test_short_single_pass_prefill_init_score_and_pump_dspark_window():
+    """Short single-pass prefills use initial slot score 0.50 (< 1.0 decode-hot),
+    while long/multi-wave prefills keep 0.20; pump_dspark_window drains only when idle."""
+    pool = object.__new__(GlobalExpertSlotPool)
+    S = 8
+    pool.total_slots = S
+    pool.device = torch.device("cpu")
+    pool.fast_host_route = False
+    pool._reader = None
+    pool._mod = None
+    pool._pending_rb_spans = None
+    pool._free_slots = list(range(S - 1, -1, -1))
+    pool.slot_owner_layer = np.full(S, -1, dtype=np.int32)
+    pool.slot_owner_expert = np.full(S, -1, dtype=np.int32)
+    pool.slot_score = np.zeros(S, dtype=np.float32)
+    pool.slot_last_call = np.zeros(S, dtype=np.int64)
+    pool.slot_alloc_tick = np.zeros(S, dtype=np.int64)
+    pool.slot_probationary = np.zeros(S, dtype=np.bool_)
+    pool.layer_slot_count = np.zeros(4, dtype=np.int32)
+    pool.layer_min_floor = np.zeros(4, dtype=np.int32)
+    pool._bg_prev_owner = {}
+    pool.bg_inflight_map = {}
+    pool.max_score = 32.0
+    pool.half_life_steps = 32.0
+    pool.lru_window_frac = 0.5
+    pool._n_target_views = 1
+    pool.decode_steps = 0
+
+    fake_view = SimpleNamespace(
+        view_id=0,
+        num_experts=16,
+        nowait_decode=False,
+        expert_to_slot_np=np.full(16, -1, dtype=np.int32),
+        expert_scores=np.zeros(16, dtype=np.float32),
+    )
+    pool.views = [fake_view]
+
+    exps_short, slots_short = pool.allocate_slots(
+        0, [0, 1], is_prefill=True, tick=10, prefill_init_score=0.50
+    )
+    assert exps_short == [0, 1]
+    for s in slots_short:
+        assert pool.slot_score[s] == pytest.approx(0.50)
+
+    exps_long, slots_long = pool.allocate_slots(0, [2, 3], is_prefill=True, tick=11)
+    assert exps_long == [2, 3]
+    for s in slots_long:
+        assert pool.slot_score[s] == pytest.approx(0.20)
+
+    calls: list[tuple[str, tuple]] = []
+
+    class _FakeMod:
+        def drain_ready_cqes(self, reader):
+            calls.append(("drain_ready_cqes", (reader,)))
+            return 0
+
+        def pump_dspark_window(self, reader, cap):
+            calls.append(("pump_dspark_window", (reader, cap)))
+            pool.slot_ready_np[6] = 1
+            return 1
+
+    pool.has_nowait_views = True
+    pool._reader = "fake_reader"
+    pool._mod = _FakeMod()
+    pool._w2_pending = True
+    pool._deferred_nowait_queue = collections.deque()
+    pool._deferred_nowait_set = set()
+    pool.bg_slot_to_key = {6: (0, 7)}
+    pool.bg_inflight_map = {(0, 7): 6}
+    pool.bg_demand_set = {(0, 7)}
+    pool.slot_ready_np = np.zeros(S, dtype=np.uint8)
+    pool.call_counter = 15
+
+    assert pool.pump_dspark_window() == 0
+    assert calls == []
+
+    pool._w2_pending = False
+    assert pool.pump_dspark_window(drain_deferred=False) == 1
+    assert ("pump_dspark_window", ("fake_reader", 16 * 1024 * 1024)) in calls
+    assert int(fake_view.expert_to_slot_np[7]) == 6
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
+def test_double_buffered_prefill_waves_and_128_row_c_split_routes(tmp_path: Path):
+    """Double-buffered prefill waves must be 0-ULP bit-identical to reference,
+    and C decode_split_routes + pool_select_victims must support 96-128 rows/victims."""
+    from spark_ds41.tilelang import linear
+    from spark_ds41.tilelang.moe import MoeExpertsV41Plan
+
+    hidden = 256
+    intermediate = 128
+    topk = 2
+    num_experts = 32
+    total_slots = 12
+
+    w0 = _make_random_weights(num_experts, hidden, intermediate, seed=9201)
+    ref_plan = MoeExpertsV41Plan(
+        num_experts, topk, hidden, intermediate, swiglu_limit=7.0, out_dtype=torch.bfloat16
+    )
+    pool_plan = MoeExpertsV41Plan(
+        num_experts,
+        topk,
+        hidden,
+        intermediate,
+        swiglu_limit=7.0,
+        out_dtype=torch.bfloat16,
+        num_slots=total_slots,
+        narrow_codes=False,
+        slot_map=True,
+    )
+    ref_plan.declare_kernels()
+    pool_plan.declare_kernels()
+    ref_w0 = ref_plan.prepare_weights(*w0)
+
+    meta = ExpertPackMeta.from_plan(pool_plan)
+    p0 = pack_layer_experts(
+        tmp_path / "db_prefill.bin", meta, *pool_plan.prepare_weights(*w0)
+    )
+
+    pool = GlobalExpertSlotPool(meta, total_slots=total_slots, prefill_protect_rows=8)
+    try:
+        v0 = pool.register_layer(meta=meta, pack_path=p0, nowait_decode=False)
+        v1 = pool.register_layer(meta=meta, pack_path=p0, nowait_decode=False)
+        v0.preload_experts_from_disk([0, 1, 2, 3])
+        rows = 40
+        x_bf16 = torch.randn(rows, hidden, dtype=torch.bfloat16, device="cuda")
+        x_q = linear.cast_mxfp8(x_bf16)
+        ids_list = [[(2 * r) % num_experts, (2 * r + 1) % num_experts] for r in range(rows)]
+        ids = torch.tensor(ids_list, dtype=torch.int32, device="cuda")
+        tw = torch.softmax(
+            torch.randn(rows, topk, dtype=torch.float32, device="cuda"), dim=-1
+        )
+        shared = torch.randn(rows, hidden, dtype=torch.bfloat16, device="cuda")
+        out_ref = torch.empty(rows, hidden, dtype=torch.bfloat16, device="cuda")
+        out_got = torch.empty(rows, hidden, dtype=torch.bfloat16, device="cuda")
+
+        ref_plan.run(x_q, ids, tw, ref_w0, out_ref, shared=shared)
+        v0.run(pool_plan, x_q, ids, tw, out_got, shared=lambda: shared)
+        torch.cuda.synchronize()
+        assert torch.equal(out_ref, out_got)
+        assert v0.prefill_windows >= 4
+
+        # Verify 96-row C decode_split_routes returns exact (live_row_lo, live_row_hi)
+        live_rows = {0, 5, 31, 63, 64, 77, 95}
+        tk = np.full((96, topk), -1, dtype=np.int32)
+        for r in live_rows:
+            tk[r] = [r % num_experts, (r + 1) % num_experts]
+        assert pool._topk_stage_i32_host is not None
+        pool._topk_stage_i32_host[: 96 * topk].copy_(torch.from_numpy(tk.reshape(-1)))
+        res = pool._mod.decode_split_routes(
+            int(pool._topk_stage_i32_host.data_ptr()),
+            96 * topk,
+            0,
+            num_experts,
+            int(v1.expert_to_slot_host.data_ptr()),
+            int(v1._hit_i32_host.data_ptr()),
+            int(v1._miss_i32_host.data_ptr()),
+            int(v1._combine_pos_host.data_ptr()),
+            int(pool.slot_probationary.ctypes.data),
+            int(pool.slot_last_call.ctypes.data),
+            int(pool.slot_score.ctypes.data),
+            int(v1.expert_scores.ctypes.data),
+            20,
+            float(pool.max_score),
+            topk,
+            total_slots,
+        )
+        assert len(res) == 8
+        _, _, _, max_live_row, _, _, lo, hi = res
+        assert max_live_row == 96
+        got_mask = (int(hi) << 64) | int(lo)
+        assert got_mask == sum(1 << r for r in live_rows)
+    finally:
+        pool.close()

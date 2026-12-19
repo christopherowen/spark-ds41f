@@ -63,10 +63,15 @@ class DSparkMarkovHead(nn.Module):
         else:
             from spark_ds41.worker import display_carveout
 
-            data = display_carveout.allocate(
-                (vocab_size, markov_rank),
-                torch.get_default_dtype(),
-                torch.get_default_device(),
+            data = (
+                display_carveout.allocate(
+                    (vocab_size, markov_rank),
+                    torch.get_default_dtype(),
+                    torch.get_default_device(),
+                    optional=True,
+                )
+                if display_carveout.required()
+                else None
             )
             self.markov_w1 = nn.Embedding(
                 vocab_size,

@@ -3168,7 +3168,7 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
                 gate_w,
                 bias,
                 top_k=top_k,
-                max_rows=max(int(protect_rows), 64),
+                max_rows=max(int(protect_rows), 128),
             )
             prev_fused._next_lookahead = (predictor, next_cache)
             linked += 1

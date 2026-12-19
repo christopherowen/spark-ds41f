@@ -41,7 +41,7 @@
 #include <unistd.h>
 
 #define READER_CAPSULE "vllm.expert_slots.reader"
-#define ABI_VERSION 4
+#define ABI_VERSION 5
 #define RING_DEPTH 1024u
 #define PACK_HEADER_BYTES 4096u
 #define MAX_POOL_FILES 128u
@@ -3007,6 +3007,59 @@ static PyObject *py_drain_ready_cqes(PyObject *self, PyObject *args) {
     return PyLong_FromUnsignedLong(reaped);
 }
 
+static PyObject *py_pump_dspark_window(PyObject *self, PyObject *args) {
+    (void)self;
+    PyObject *capsule = NULL;
+    unsigned long long low_cap_override = 16ull * 1024ull * 1024ull;
+    if (!PyArg_ParseTuple(args, "O|K", &capsule, &low_cap_override)) {
+        return NULL;
+    }
+    expert_slot_reader_t *r = get_reader(capsule);
+    if (r == NULL) {
+        return NULL;
+    }
+    char err_buf[256] = {0};
+    int err = 0;
+    unsigned reaped = 0;
+    struct io_uring_cqe *cqe = NULL;
+    while (io_uring_peek_cqe(&r->ring, &cqe) == 0 && cqe != NULL) {
+        if (consume_cqe(r, cqe, err_buf, sizeof(err_buf)) < 0) {
+            err = -1;
+            break;
+        }
+        reaped++;
+        cqe = NULL;
+    }
+    if (err == 0 && (demand_w13_queued(r) > 0u || demand_w2_queued(r) > 0u)) {
+        if (pump_demand_queues(r, true, (r->pending_w13 == 0u), err_buf, sizeof(err_buf)) < 0) {
+            err = -1;
+        }
+    }
+    if (err == 0 && r->bg_queue_active > 0 && r->pending_w13 == 0 && r->pending_w2 == 0 &&
+        demand_w13_queued(r) == 0u && demand_w2_queued(r) == 0u) {
+        size_t saved_low_cap = r->low_bg_cap_bytes;
+        size_t eff_cap = (size_t)low_cap_override;
+        if (eff_cap > r->knee_bytes) {
+            eff_cap = r->knee_bytes;
+        }
+        if (eff_cap > saved_low_cap) {
+            r->low_bg_cap_bytes = eff_cap;
+        }
+        if (pump_bg_queue(r, true, false, err_buf, sizeof(err_buf)) < 0) {
+            err = -1;
+        }
+        r->low_bg_cap_bytes = saved_low_cap;
+    }
+    if (reaped > 0) {
+        __atomic_thread_fence(__ATOMIC_SEQ_CST);
+    }
+    if (err < 0) {
+        PyErr_SetString(PyExc_RuntimeError, err_buf);
+        return NULL;
+    }
+    return PyLong_FromUnsignedLong(reaped);
+}
+
 static PyObject *py_wait_slot_ready(PyObject *self, PyObject *args) {
     (void)self;
     PyObject *capsule = NULL;
@@ -3258,6 +3311,8 @@ static PyObject *py_decode_split_routes(PyObject *self, PyObject *args) {
     int n_misses = 0;
     int la_promoted = 0;
     int max_live_row = 0;
+    uint64_t live_row_lo = 0ull;
+    uint64_t live_row_hi = 0ull;
 
     if (is_int64) {
         const int64_t *tk = (const int64_t *)(uintptr_t)topk_ptr;
@@ -3272,8 +3327,14 @@ static PyObject *py_decode_split_routes(PyObject *self, PyObject *args) {
                 continue;
             }
             int exp = (int)exp64;
-            int row1 = (i / topk_cols) + 1;
+            int row = i / topk_cols;
+            int row1 = row + 1;
             if (row1 > max_live_row) max_live_row = row1;
+            if (row >= 0 && row < 64) {
+                live_row_lo |= (1ull << (unsigned)row);
+            } else if (row >= 64 && row < 128) {
+                live_row_hi |= (1ull << (unsigned)(row - 64));
+            }
             combine_pos[i] = (int32_t)i;
             int32_t slot = e2s[exp];
             unsigned w = (unsigned)exp >> 6;
@@ -3315,8 +3376,14 @@ static PyObject *py_decode_split_routes(PyObject *self, PyObject *args) {
                 combine_pos[i] = -1;
                 continue;
             }
-            int row1 = (i / topk_cols) + 1;
+            int row = i / topk_cols;
+            int row1 = row + 1;
             if (row1 > max_live_row) max_live_row = row1;
+            if (row >= 0 && row < 64) {
+                live_row_lo |= (1ull << (unsigned)row);
+            } else if (row >= 64 && row < 128) {
+                live_row_hi |= (1ull << (unsigned)(row - 64));
+            }
             combine_pos[i] = (int32_t)i;
             int32_t slot = e2s[exp];
             unsigned w = (unsigned)exp >> 6;
@@ -3369,7 +3436,17 @@ static PyObject *py_decode_split_routes(PyObject *self, PyObject *args) {
         Py_XDECREF(hit_bytes);
         return NULL;
     }
-    return Py_BuildValue("iiiiNN", n_hits, n_misses, la_promoted, max_live_row, miss_bytes, hit_bytes);
+    return Py_BuildValue(
+        "iiiiNNKK",
+        n_hits,
+        n_misses,
+        la_promoted,
+        max_live_row,
+        miss_bytes,
+        hit_bytes,
+        (unsigned long long)live_row_lo,
+        (unsigned long long)live_row_hi
+    );
 }
 
 static PyObject *py_pool_select_victims(PyObject *self, PyObject *args) {
@@ -3422,7 +3499,7 @@ static PyObject *py_pool_select_victims(PyObject *self, PyObject *args) {
         return NULL;
     }
     int S = (int)r->dynamic_slots;
-    if (rem <= 0 || rem > 64 || S <= 0 || r->slot_ready == NULL ||
+    if (rem <= 0 || rem > 128 || S <= 0 || r->slot_ready == NULL ||
         r->evict_lc_scratch == NULL || r->evict_prot_scratch == NULL) {
         PyBuffer_Release(&prot_buf);
         return PyBytes_FromStringAndSize("", 0);
@@ -3509,7 +3586,7 @@ static PyObject *py_pool_select_victims(PyObject *self, PyObject *args) {
     bool has_score_cut = false;
     double heap_top_cached = 1e30;
 
-    slot_prio_t heap[64];
+    slot_prio_t heap[128];
     int heap_sz = 0;
     for (int s = 0; s < S; s++) {
         if (slot_ready[s] == 0u || prot_mask[s] != 0u) continue;
@@ -3626,7 +3703,7 @@ static PyObject *py_pool_select_victims(PyObject *self, PyObject *args) {
     }
     PyBuffer_Release(&prot_buf);
 
-    int32_t picked[64];
+    int32_t picked[128];
     for (int i = 0; i < heap_sz; i++) {
         picked[i] = heap[i].slot;
     }
@@ -3934,6 +4011,7 @@ static PyMethodDef methods[] = {
     {"enqueue_pool_bg_reads", py_enqueue_pool_bg_reads, METH_VARARGS, "Enqueue priority-ordered background reads striped in 2 MiB pieces."},
     {"cancel_stale_bg", py_cancel_stale_bg, METH_VARARGS, "Cancel unstarted and abort in-flight stale background predictions."},
     {"drain_ready_cqes", py_drain_ready_cqes, METH_VARARGS, "Non-blockingly reap any completed CQEs on the ring."},
+    {"pump_dspark_window", py_pump_dspark_window, METH_VARARGS, "Reap completed CQEs and pump background queue with a temporary draft-window low-tier cap."},
     {"wait_slot_ready", py_wait_slot_ready, METH_VARARGS, "Wait until an in-flight background slot finishes reading."},
     {"wait_role", py_wait_role, METH_VARARGS, "Wait for w13 (0), w2 (1), or all (2) pending reads."},
     {"decode_split_routes", py_decode_split_routes, METH_VARARGS, "Split decode routes into hit/miss views and touch resident hit slots."},

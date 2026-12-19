@@ -1640,6 +1640,15 @@ def test_online_step_cost_model_converges_and_ignores_outliers():
     # Unseen concurrency falls back cleanly to prior.
     assert model.row_cost(4) == pytest.approx(0.25)
 
+    # Wide-batch concurrencies (c8 = 8 reqs, c16 = 16 reqs) converge without
+    # off-center prior leverage distortion (true rc = 0.008 / 0.16 = 0.05).
+    for step in range(40):
+        rows_c8 = 16 if (step % 2 == 0) else 48
+        model.observe(now_s=t, num_reqs=8, rows=rows_c8, pure_decode=True)
+        t += 0.16 + 0.008 * rows_c8
+    model.observe(now_s=t, num_reqs=8, rows=32, pure_decode=True)
+    assert 0.04 <= model.row_cost(8) <= 0.07
+
 
 def test_utility_dead_rows_and_zero_lag_online_observation():
     confs = np.array([[0.15, 0.15, 0.15, 0.15, 0.15]], dtype=np.float32)

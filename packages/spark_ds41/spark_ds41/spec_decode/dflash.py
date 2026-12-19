@@ -749,6 +749,15 @@ class DFlashSpeculator(DraftModelSpeculator):
         )
         num_query_tokens = num_reqs * step_query_per_req
 
+        dspark_pool = None
+        if not dummy_run and not is_profile:
+            from spark_ds41.expert_slots.cache import GlobalExpertSlotPool
+
+            _pool = GlobalExpertSlotPool.get_active_pool()
+            if _pool is not None and _pool.has_nowait_views:
+                dspark_pool = _pool
+                dspark_pool.pump_dspark_window(drain_deferred=True)
+
         get_ced_indices = getattr(
             getattr(self, "model_state", None), "get_ced_indices", None
         )
@@ -967,6 +976,8 @@ class DFlashSpeculator(DraftModelSpeculator):
         if num_speculative_tokens == 0:
             # No drafts are needed: the context K/V has been stored above to
             # keep the drafter in sync, so skip the query pass.
+            if dspark_pool is not None:
+                dspark_pool.pump_dspark_window(drain_deferred=False)
             return self.draft_tokens[:num_reqs]
 
         batch_sync, num_batch_tokens = (
@@ -1076,6 +1087,8 @@ class DFlashSpeculator(DraftModelSpeculator):
 
         if not dummy_run:
             self._record_proposed_draft_depth(input_batch, active_spec)
+        if dspark_pool is not None:
+            dspark_pool.pump_dspark_window(drain_deferred=False)
         return self.draft_tokens[:num_reqs]
 
 

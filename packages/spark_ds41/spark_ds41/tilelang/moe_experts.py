@@ -772,8 +772,12 @@ class TileLangExperts(mk.FusedMoEExpertsModular):
                 ):
                     enq_cap = getattr(next_la[0], "enqueue_captured_gpu", None)
                     if callable(enq_cap):
+                        la_max_rows = max(
+                            24,
+                            int(getattr(slot_cache.pool, "prefill_protect_rows", 24)),
+                        )
                         pre_staged_la_rows = int(
-                            enq_cap(hidden_states, max_pred_rows=24)
+                            enq_cap(hidden_states, max_pred_rows=la_max_rows)
                         )
                 _run_breakable_slot_cache(
                     slot_cache,
