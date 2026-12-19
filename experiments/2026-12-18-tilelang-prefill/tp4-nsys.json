@@ -1,0 +1,28 @@
+{
+  "notes": "Diagnostic Nsight Systems (nsys launch/start/stop) wrapper for tp4-ring rank-0 profiling into cuda-xray inspect.",
+  "extends": {
+    "config": "experiments/2026-12-18-tilelang-prefill/tp4.json"
+  },
+  "set": {
+    "container": {
+      "docker_run_args": [
+        "--network=host",
+        "--ipc=host",
+        "--gpus=all",
+        "--device=/dev/infiniband:/dev/infiniband:rwm",
+        "--cap-add=IPC_LOCK",
+        "--ulimit=memlock=-1:-1",
+        "--ulimit=stack=67108864:67108864",
+        "--ulimit=core=0",
+        "--security-opt=seccomp=unconfined",
+        "--security-opt=label=disable",
+        "--shm-size=16g",
+        "--memory=112g",
+        "--memory-swap=112g",
+        "--cpuset-cpus=0-9,15-19",
+        "--volume=/opt/nvidia/nsight-systems:/opt/nvidia/nsight-systems:ro",
+        "--entrypoint=/cache/nsys_vllm.sh"
+      ]
+    }
+  }
+}
