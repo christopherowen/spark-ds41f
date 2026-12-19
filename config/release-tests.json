@@ -356,7 +356,7 @@
   "tests/v1/worker/test_utils.py": "worker KV cache binding, clearing, and block-copy helpers (covers modified vllm/v1/worker/utils.py)",
   "tests/v1/worker/test_workspace.py": "workspace lanes and reservations; the TileLang attention scratch reserved in its model's lane, so the drafter's lane does not take the target's (changed by the series)"
  },
- "notes": "The DeepSeek V4.1 Flash deployment's two-tree release test classification (docs/testing.md): packages/spark_ds41/tests/ (141 package and seam test files) plus canonical vllm/tests/ (64 stack and seam-mirror test files). gate: exact paths, every test must pass or skip; excluded: paths or globs, with the reason; deselect: tests of gate files left out where DS4.1 intentionally diverges from upstream's contract or does not serve that hardware/parallelism feature, with the reason. scripts/release_tests.py check refuses any selected file this does not classify unambiguously.",
+ "notes": "The DeepSeek V4.1 Flash deployment's two-tree release test classification (docs/testing.md): packages/spark_ds41/tests/ (141 package and seam test files) plus canonical vllm/tests/ (64 stack and seam-mirror test files). gate: exact paths, each selected file needs at least one pass and no failures or errors; excluded: paths or globs, with the reason; deselect: tests of gate files left out where DS4.1 intentionally diverges from upstream's contract or does not serve that hardware/parallelism feature, with the reason. scripts/release_tests.py check refuses any selected file this does not classify unambiguously.",
  "periodic": {},
  "schema_version": 1
 }

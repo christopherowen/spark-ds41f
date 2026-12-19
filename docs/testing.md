@@ -41,8 +41,8 @@ and canonical `vllm/tests/` for every stack and patched-seam module.
 
 `config/release-tests.json` classifies each one, with its reason:
 
-- **gate**: exact paths (`packages/spark_ds41/tests/...` and `tests/...`). The release runs them
-  and every test must pass or skip.
+- **gate**: exact paths (`packages/spark_ds41/tests/...` and `tests/...`). Each file needs
+  at least one passing test and no failures or errors. An empty selection fails too.
 - **periodic**: worth running, not gating (none yet).
 - **excluded**: paths or globs, with the reason: a model or path this deployment does not serve
   (other models' DSpark/DFlash, DeepSeek V4, GLM, Kimi, Qwen), a retired kernel path production does not
@@ -70,6 +70,20 @@ and `packages/spark_ds41/tests/` chunks from `/opt/spark-ds41f/candidate/spark_d
 and per-file timeouts, strips and restores the `packages/spark_ds41/` prefix on `--deselect` and
 JUnit outcomes, writes `/c/release-tests/<label>/results.jsonl` and JUnit XML, and ends with a
 pytest-style summary for the lab's exit verdict.
+
+Each file's JSON line includes `passed_ids` and `skips` with the test ID and reason.
+An empty file or one with only skips fails the gate, even if other files pass.
+Individual skips in a file with passing tests remain allowed.
+
+To compare coverage, append a previous `results.jsonl` to the `bundle` command.
+The bundle records the reference's passing test IDs in its copy of the manifest.
+The lab verdict lists those that now skip under `new_skips`, with their reasons.
+When pytest skips an entire module during collection, the verdict marks its
+previously passing IDs with `collection: true` because pytest emitted only a
+file-level result.
+This list is informational. An empty list means no matched tests regressed to
+skips. Without a reference the field is absent. Older count-only receipts
+cannot identify passing tests, so use the first run with IDs as the reference.
 
 ### Environment contract
 

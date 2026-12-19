@@ -5,7 +5,7 @@ usage:
   release_tests.py select VLLM_REPO BASE HEAD OUT.json
   release_tests.py check VLLM_REPO BASE HEAD [CONFIG]
   release_tests.py gate VLLM_REPO HEAD OUT.json [CONFIG]
-  release_tests.py bundle MANIFEST.json IMAGE BUNDLE_DIR LABEL
+  release_tests.py bundle MANIFEST.json IMAGE BUNDLE_DIR LABEL [REFERENCE.jsonl]
 
 ``select`` lists the DeepSeek V4.1 Flash deployment's test files: those of its stack, by path
 (DeepSeek V4.1, TileLang, Engram, DSpark and the DFlash base it uses, CED, kernel
@@ -25,7 +25,8 @@ changed test is triaged rather than silently skipped.
 ``bundle`` writes a kernel-lab bundle that runs the manifest's files in the image with
 ``release_test_runner.py``: chunks of files per pytest process, each with a timeout, a chunk
 that times out or crashes rerun file by file, every test's outcome kept as JSON lines under
-/c/release-tests/LABEL, and a pytest-style summary for the lab's exit verdict.
+/c/release-tests/LABEL, and a pytest-style summary for the lab's exit verdict. Supply a
+previous results.jsonl to list previously passing tests that now skip.
 """
 import fnmatch
 import json
@@ -208,10 +209,29 @@ def served_model(recipe: str = str(RECIPE)) -> tuple[list[list[str]], str]:
     return [[source.replace("{home}", "~"), destination] for source, destination, _ in mounts], path
 
 
-def bundle(manifest: str, image: str, bundle_dir: str, label: str) -> None:
+def reference_passes(reference: str) -> list[str]:
+    """Count-only receipts cannot identify which tests passed."""
+    passed = set()
+    for line in Path(reference).read_text().splitlines():
+        row = json.loads(line)
+        ids = row.get("passed_ids")
+        if not isinstance(ids, list) or len(ids) != row["passed"]:
+            raise ValueError(f"{reference}: missing or incomplete passed_ids for {row['file']}")
+        passed.update(ids)
+    if not passed:
+        raise ValueError(f"{reference}: no passing tests to compare")
+    return sorted(passed)
+
+
+def bundle(manifest: str, image: str, bundle_dir: str, label: str, reference: str | None = None) -> None:
     target = Path(bundle_dir)
     target.mkdir(parents=True, exist_ok=True)
-    shutil.copyfile(manifest, target / "manifest.json")
+    if reference is None:
+        shutil.copyfile(manifest, target / "manifest.json")
+    else:
+        selection = json.loads(Path(manifest).read_text())
+        selection["reference_passed"] = reference_passes(reference)
+        (target / "manifest.json").write_text(json.dumps(selection, indent=1, sort_keys=True) + "\n")
     for name in PLUGINS:
         shutil.copyfile(HERE / "release_tests" / name, target / name)
     # deepseek_models.py: upstream tests' stand-in hub models resolve to the served

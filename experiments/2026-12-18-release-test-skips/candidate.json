@@ -1,0 +1,10 @@
+{
+  "variable": "How the release-test runner interprets the same pytest JUnit reports",
+  "runtime_changes": {},
+  "gate_rule": "each selected file needs at least one pass and no failures or errors",
+  "runner": "scripts/release_tests/release_test_runner.py",
+  "bundle_reference": "scripts/release_tests.py bundle accepts a previous results.jsonl",
+  "lab_marker": "spark_ds41f/lab.py suite_verdict reads RELEASE_TEST_NEW_SKIPS",
+  "pytest_version": "8.4.2",
+  "probe": "reproduce.py"
+}

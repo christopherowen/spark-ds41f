@@ -2073,17 +2073,12 @@ Remaining kernel-level investigations:
   The baseline is immutable, so correct its attribution in the next release's
   notes. Fix the README, and write the two outcomes from their receipts.
 - **A release-test file that ran nothing counts as passed** (noted
-  2026-12-13). `scripts/release_tests/release_test_runner.py` marks a file `ok`
-  when every test in it skipped, does not count a file with no collected tests
-  as broken, and exits 0 on `no tests ran`. `results.jsonl` keeps skip counts
-  without reasons (311 in the 2026-11-09 record, 356 in `candidate-62`'s), and
-  the verdict does not compare them with the reference. No `ok` file in
-  `experiments/2026-11-09-deepseek-test-models` has zero passes, so this is a
-  gap, not a known miss. The case it would hide: a module dropped from the
-  image turns every file gated on `pytest.importorskip` into skips, and the run
-  still passes. Fail a selected file in which no test executed, write each
-  skip's reason to `results.jsonl`, and have the verdict list the tests that
-  passed in the reference record and skip now. Host-side only.
+  2026-12-13). **Addressed by
+  [`experiments/2026-12-18-release-test-skips`](experiments/2026-12-18-release-test-skips/README.md):**
+  the runner now fails any selected file with no passes, records passing IDs
+  and skip reasons in `results.jsonl`, and the verdict lists previously
+  passing IDs that now skip when a reference record is supplied. Host-side
+  only.
 - **Nine environment names that nothing sets, tests or documents** (counted
   at `candidate-82`, 2026-12-13). The `spark_ds41` package reads about 65
   `VLLM_DS41_*` and `SPARK_DS41_*` names. These nine appear in no profile, no

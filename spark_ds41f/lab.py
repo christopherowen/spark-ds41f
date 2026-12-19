@@ -2648,7 +2648,7 @@ def suite_verdict(lines: list[str]) -> dict:
                      for line in lines if line.startswith(("FAILED ", "ERROR ")) and " " in line})
     summary = next((line.strip("= \n") for line in reversed(lines)
                     if re.search(r"\b\d+ (passed|failed|errors?|skipped)\b", line)), "")
-    return {
+    verdict = {
         "passed": not failed and re.search(r"\b\d+ passed\b", summary) is not None
                   and re.search(r"\b\d+ (failed|errors?)\b", summary) is None,
         "summary": summary,
@@ -2660,6 +2660,13 @@ def suite_verdict(lines: list[str]) -> dict:
         "bits": [],
         "timings": [],
     }
+    for line in lines:
+        if line.startswith("RELEASE_TEST_NEW_SKIPS "):
+            try:
+                verdict["new_skips"] = json.loads(line.removeprefix("RELEASE_TEST_NEW_SKIPS "))
+            except json.JSONDecodeError:
+                continue
+    return verdict
 
 
 def status_verdict() -> dict:
