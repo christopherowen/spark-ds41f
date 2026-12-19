@@ -8165,7 +8165,7 @@ class MoeExpertsV41Plan:
             ):
                 ws_kw = (
                     {
-                        "swizzle_panel": 24 if ws_n_blocks == 3 else swizzle,
+                        "swizzle_panel": 8 if ws_n_blocks == 3 else swizzle,
                         "half_tile_fastpath": block_M == 64,
                     }
                     if prefix == "prefill_"

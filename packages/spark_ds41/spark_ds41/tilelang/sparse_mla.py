@@ -220,47 +220,64 @@ __device__ __forceinline__ void smla4_qk_softmax(
     float scale_log2,
     int is_first,
     int tx) {
-  if (tx >= 128) return;
-  const uint4* Qs = reinterpret_cast<const uint4*>(Qs_v);
-  const uint4* Ks = reinterpret_cast<const uint4*>(KVs_v);
-  uint16_t* Ps = reinterpret_cast<uint16_t*>(P_smem_v);
   const int wid = tx >> 5;
   const int lane = tx & 31;
   const int wm = wid >> 1;
   const int wn = wid & 1;
   const int r0 = wm * 16;
   const int c0 = wn * 16;
+  const int gid = lane >> 2;
+  const int c4 = lane & 3;
+  const int tid = c4 * 2;
+  const int rt = r0 + gid;
+  const int rb = r0 + gid + 8;
+  const float neg_inf = -INFINITY;
 
   float d00 = 0.f, d01 = 0.f, d02 = 0.f, d03 = 0.f;
   float d10 = 0.f, d11 = 0.f, d12 = 0.f, d13 = 0.f;
 
-  const int a_row = r0 + (lane & 15);
-  const int a_sw = a_row & 7;
-  const int a_c1 = (lane >> 4) & 1;
-  const int b_row = c0 + ((lane >> 4) * 8) + (lane & 7);
-  const int b_sw = b_row & 7;
-  const int b_c1 = (lane >> 3) & 1;
+  if (tx < 128) {
+    const uint4* Qs = reinterpret_cast<const uint4*>(Qs_v);
+    const uint4* Ks = reinterpret_cast<const uint4*>(KVs_v);
 
-  uint32_t a0, a1, a2, a3, b0, b1, b2, b3;
-  uint32_t na0, na1, na2, na3, nb0, nb1, nb2, nb3;
-  {
-    int ca = a_c1 ^ a_sw;
-    int cb = b_c1 ^ b_sw;
-    asm volatile("ldmatrix.sync.aligned.m8n8.x4.shared.b16 {%0,%1,%2,%3}, [%4];"
-                 : "=r"(a0), "=r"(a1), "=r"(a2), "=r"(a3) : "r"(smla4_smem_u32(Qs + a_row * 8 + ca)));
-    asm volatile("ldmatrix.sync.aligned.m8n8.x4.shared.b16 {%0,%1,%2,%3}, [%4];"
-                 : "=r"(b0), "=r"(b1), "=r"(b2), "=r"(b3) : "r"(smla4_smem_u32(Ks + b_row * 8 + cb)));
-  }
-  #pragma unroll
-  for (int ki = 1; ki < 32; ++ki) {
-    int blk = ki >> 2;
-    int c8 = (ki & 3) * 2;
-    int ca = (c8 + a_c1) ^ a_sw;
-    int cb = (c8 + b_c1) ^ b_sw;
-    asm volatile("ldmatrix.sync.aligned.m8n8.x4.shared.b16 {%0,%1,%2,%3}, [%4];"
-                 : "=r"(na0), "=r"(na1), "=r"(na2), "=r"(na3) : "r"(smla4_smem_u32(Qs + blk * 256 + a_row * 8 + ca)));
-    asm volatile("ldmatrix.sync.aligned.m8n8.x4.shared.b16 {%0,%1,%2,%3}, [%4];"
-                 : "=r"(nb0), "=r"(nb1), "=r"(nb2), "=r"(nb3) : "r"(smla4_smem_u32(Ks + blk * 256 + b_row * 8 + cb)));
+    const int a_row = r0 + (lane & 15);
+    const int a_sw = a_row & 7;
+    const int a_c1 = (lane >> 4) & 1;
+    const int b_row = c0 + ((lane >> 4) * 8) + (lane & 7);
+    const int b_sw = b_row & 7;
+    const int b_c1 = (lane >> 3) & 1;
+
+    uint32_t a0, a1, a2, a3, b0, b1, b2, b3;
+    uint32_t na0, na1, na2, na3, nb0, nb1, nb2, nb3;
+    {
+      int ca = a_c1 ^ a_sw;
+      int cb = b_c1 ^ b_sw;
+      asm volatile("ldmatrix.sync.aligned.m8n8.x4.shared.b16 {%0,%1,%2,%3}, [%4];"
+                   : "=r"(a0), "=r"(a1), "=r"(a2), "=r"(a3) : "r"(smla4_smem_u32(Qs + a_row * 8 + ca)));
+      asm volatile("ldmatrix.sync.aligned.m8n8.x4.shared.b16 {%0,%1,%2,%3}, [%4];"
+                   : "=r"(b0), "=r"(b1), "=r"(b2), "=r"(b3) : "r"(smla4_smem_u32(Ks + b_row * 8 + cb)));
+    }
+    #pragma unroll
+    for (int ki = 1; ki < 32; ++ki) {
+      int blk = ki >> 2;
+      int c8 = (ki & 3) * 2;
+      int ca = (c8 + a_c1) ^ a_sw;
+      int cb = (c8 + b_c1) ^ b_sw;
+      asm volatile("ldmatrix.sync.aligned.m8n8.x4.shared.b16 {%0,%1,%2,%3}, [%4];"
+                   : "=r"(na0), "=r"(na1), "=r"(na2), "=r"(na3) : "r"(smla4_smem_u32(Qs + blk * 256 + a_row * 8 + ca)));
+      asm volatile("ldmatrix.sync.aligned.m8n8.x4.shared.b16 {%0,%1,%2,%3}, [%4];"
+                   : "=r"(nb0), "=r"(nb1), "=r"(nb2), "=r"(nb3) : "r"(smla4_smem_u32(Ks + blk * 256 + b_row * 8 + cb)));
+      asm volatile("mma.sync.aligned.m16n8k16.row.col.f32.bf16.bf16.f32 "
+                   "{%0,%1,%2,%3}, {%4,%5,%6,%7}, {%8,%9}, {%0,%1,%2,%3};"
+                   : "+f"(d00), "+f"(d01), "+f"(d02), "+f"(d03)
+                   : "r"(a0), "r"(a1), "r"(a2), "r"(a3), "r"(b0), "r"(b1));
+      asm volatile("mma.sync.aligned.m16n8k16.row.col.f32.bf16.bf16.f32 "
+                   "{%0,%1,%2,%3}, {%4,%5,%6,%7}, {%8,%9}, {%0,%1,%2,%3};"
+                   : "+f"(d10), "+f"(d11), "+f"(d12), "+f"(d13)
+                   : "r"(a0), "r"(a1), "r"(a2), "r"(a3), "r"(b2), "r"(b3));
+      a0 = na0; a1 = na1; a2 = na2; a3 = na3;
+      b0 = nb0; b1 = nb1; b2 = nb2; b3 = nb3;
+    }
     asm volatile("mma.sync.aligned.m16n8k16.row.col.f32.bf16.bf16.f32 "
                  "{%0,%1,%2,%3}, {%4,%5,%6,%7}, {%8,%9}, {%0,%1,%2,%3};"
                  : "+f"(d00), "+f"(d01), "+f"(d02), "+f"(d03)
@@ -269,102 +286,84 @@ __device__ __forceinline__ void smla4_qk_softmax(
                  "{%0,%1,%2,%3}, {%4,%5,%6,%7}, {%8,%9}, {%0,%1,%2,%3};"
                  : "+f"(d10), "+f"(d11), "+f"(d12), "+f"(d13)
                  : "r"(a0), "r"(a1), "r"(a2), "r"(a3), "r"(b2), "r"(b3));
-    a0 = na0; a1 = na1; a2 = na2; a3 = na3;
-    b0 = nb0; b1 = nb1; b2 = nb2; b3 = nb3;
-  }
-  asm volatile("mma.sync.aligned.m16n8k16.row.col.f32.bf16.bf16.f32 "
-               "{%0,%1,%2,%3}, {%4,%5,%6,%7}, {%8,%9}, {%0,%1,%2,%3};"
-               : "+f"(d00), "+f"(d01), "+f"(d02), "+f"(d03)
-               : "r"(a0), "r"(a1), "r"(a2), "r"(a3), "r"(b0), "r"(b1));
-  asm volatile("mma.sync.aligned.m16n8k16.row.col.f32.bf16.bf16.f32 "
-               "{%0,%1,%2,%3}, {%4,%5,%6,%7}, {%8,%9}, {%0,%1,%2,%3};"
-               : "+f"(d10), "+f"(d11), "+f"(d12), "+f"(d13)
-               : "r"(a0), "r"(a1), "r"(a2), "r"(a3), "r"(b2), "r"(b3));
 
-  const int gid = lane >> 2;
-  const int c4 = lane & 3;
-  const int tid = c4 * 2;
-  const float neg_inf = -INFINITY;
-  const bool v00 = slots_base[c0 + tid] >= 0;
-  const bool v01 = slots_base[c0 + tid + 1] >= 0;
-  const bool v10 = slots_base[c0 + 8 + tid] >= 0;
-  const bool v11 = slots_base[c0 + 8 + tid + 1] >= 0;
-  d00 = v00 ? __fmul_rn(d00, scale_log2) : neg_inf;
-  d01 = v01 ? __fmul_rn(d01, scale_log2) : neg_inf;
-  d02 = v00 ? __fmul_rn(d02, scale_log2) : neg_inf;
-  d03 = v01 ? __fmul_rn(d03, scale_log2) : neg_inf;
-  d10 = v10 ? __fmul_rn(d10, scale_log2) : neg_inf;
-  d11 = v11 ? __fmul_rn(d11, scale_log2) : neg_inf;
-  d12 = v10 ? __fmul_rn(d12, scale_log2) : neg_inf;
-  d13 = v11 ? __fmul_rn(d13, scale_log2) : neg_inf;
+    const bool v00 = slots_base[c0 + tid] >= 0;
+    const bool v01 = slots_base[c0 + tid + 1] >= 0;
+    const bool v10 = slots_base[c0 + 8 + tid] >= 0;
+    const bool v11 = slots_base[c0 + 8 + tid + 1] >= 0;
+    d00 = v00 ? __fmul_rn(d00, scale_log2) : neg_inf;
+    d01 = v01 ? __fmul_rn(d01, scale_log2) : neg_inf;
+    d02 = v00 ? __fmul_rn(d02, scale_log2) : neg_inf;
+    d03 = v01 ? __fmul_rn(d03, scale_log2) : neg_inf;
+    d10 = v10 ? __fmul_rn(d10, scale_log2) : neg_inf;
+    d11 = v11 ? __fmul_rn(d11, scale_log2) : neg_inf;
+    d12 = v10 ? __fmul_rn(d12, scale_log2) : neg_inf;
+    d13 = v11 ? __fmul_rn(d13, scale_log2) : neg_inf;
 
-  float m_top = fmaxf(fmaxf(d00, d01), fmaxf(d10, d11));
-  float m_bot = fmaxf(fmaxf(d02, d03), fmaxf(d12, d13));
-  m_top = fmaxf(m_top, __shfl_xor_sync(0xFFFFFFFFu, m_top, 2));
-  m_top = fmaxf(m_top, __shfl_xor_sync(0xFFFFFFFFu, m_top, 1));
-  m_bot = fmaxf(m_bot, __shfl_xor_sync(0xFFFFFFFFu, m_bot, 2));
-  m_bot = fmaxf(m_bot, __shfl_xor_sync(0xFFFFFFFFu, m_bot, 1));
-  const int rt = r0 + gid;
-  const int rb = r0 + gid + 8;
-  if (c4 == 0) {
-    red_sh[rt * 16 + wn] = m_top;
-    red_sh[rb * 16 + wn] = m_bot;
-  }
-  asm volatile("bar.sync 1, 128;");
-  m_top = fmaxf(red_sh[rt * 16 + 0], red_sh[rt * 16 + 1]);
-  m_bot = fmaxf(red_sh[rb * 16 + 0], red_sh[rb * 16 + 1]);
-  float mt_new, mb_new;
-  if (is_first) {
-    mt_new = m_top; mb_new = m_bot;
-    if (wn == 0 && c4 == 0) {
-      m_g_sm[rt] = mt_new;
-      m_g_sm[rb] = mb_new;
-    }
-  } else {
-    float mt_prev = m_g_sm[rt];
-    float mb_prev = m_g_sm[rb];
-    mt_new = fmaxf(m_top, mt_prev);
-    mb_new = fmaxf(m_bot, mb_prev);
-    if (wn == 0 && c4 == 0) {
-      m_g_sm[rt] = mt_new;
-      m_g_sm[rb] = mb_new;
-      alpha_sm[rt] = (mt_prev == neg_inf) ? 0.f : exp2f(mt_prev - mt_new);
-      alpha_sm[rb] = (mb_prev == neg_inf) ? 0.f : exp2f(mb_prev - mb_new);
+    float m_top = fmaxf(fmaxf(d00, d01), fmaxf(d10, d11));
+    float m_bot = fmaxf(fmaxf(d02, d03), fmaxf(d12, d13));
+    m_top = fmaxf(m_top, __shfl_xor_sync(0xFFFFFFFFu, m_top, 2));
+    m_top = fmaxf(m_top, __shfl_xor_sync(0xFFFFFFFFu, m_top, 1));
+    m_bot = fmaxf(m_bot, __shfl_xor_sync(0xFFFFFFFFu, m_bot, 2));
+    m_bot = fmaxf(m_bot, __shfl_xor_sync(0xFFFFFFFFu, m_bot, 1));
+    if (c4 == 0) {
+      red_sh[rt * 16 + wn] = m_top;
+      red_sh[rb * 16 + wn] = m_bot;
     }
   }
+  __syncthreads();
 
-  d00 = (d00 != neg_inf) ? exp2f(d00 - mt_new) : 0.f;
-  d01 = (d01 != neg_inf) ? exp2f(d01 - mt_new) : 0.f;
-  d02 = (d02 != neg_inf) ? exp2f(d02 - mb_new) : 0.f;
-  d03 = (d03 != neg_inf) ? exp2f(d03 - mb_new) : 0.f;
-  d10 = (d10 != neg_inf) ? exp2f(d10 - mt_new) : 0.f;
-  d11 = (d11 != neg_inf) ? exp2f(d11 - mt_new) : 0.f;
-  d12 = (d12 != neg_inf) ? exp2f(d12 - mb_new) : 0.f;
-  d13 = (d13 != neg_inf) ? exp2f(d13 - mb_new) : 0.f;
+  float mt_new = 0.f, mb_new = 0.f;
+  float a_rt = 0.f, a_rb = 0.f;
+  if (tx < 128) {
+    uint16_t* Ps = reinterpret_cast<uint16_t*>(P_smem_v);
+    float m_top = fmaxf(red_sh[rt * 16 + 0], red_sh[rt * 16 + 1]);
+    float m_bot = fmaxf(red_sh[rb * 16 + 0], red_sh[rb * 16 + 1]);
+    if (is_first) {
+      mt_new = m_top; mb_new = m_bot;
+    } else {
+      float mt_prev = m_g_sm[rt];
+      float mb_prev = m_g_sm[rb];
+      mt_new = fmaxf(m_top, mt_prev);
+      mb_new = fmaxf(m_bot, mb_prev);
+      a_rt = (mt_prev == neg_inf) ? 0.f : exp2f(mt_prev - mt_new);
+      a_rb = (mb_prev == neg_inf) ? 0.f : exp2f(mb_prev - mb_new);
+    }
 
-  auto swiz_c8 = [](int r, int c8) -> int {
-    int b1 = ((c8 >> 1) ^ ((r >> 2) & 1)) & 1;
-    int b0 = ((c8 & 1) ^ ((r >> 1) & 1)) & 1;
-    return (b1 << 1) | b0;
-  };
-  const int c8_0 = wn * 2;
-  const int c8_1 = wn * 2 + 1;
-  *reinterpret_cast<__nv_bfloat162*>(Ps + rt * 32 + swiz_c8(rt, c8_0) * 8 + tid) = __floats2bfloat162_rn(d00, d01);
-  *reinterpret_cast<__nv_bfloat162*>(Ps + rb * 32 + swiz_c8(rb, c8_0) * 8 + tid) = __floats2bfloat162_rn(d02, d03);
-  *reinterpret_cast<__nv_bfloat162*>(Ps + rt * 32 + swiz_c8(rt, c8_1) * 8 + tid) = __floats2bfloat162_rn(d10, d11);
-  *reinterpret_cast<__nv_bfloat162*>(Ps + rb * 32 + swiz_c8(rb, c8_1) * 8 + tid) = __floats2bfloat162_rn(d12, d13);
+    d00 = (d00 != neg_inf) ? exp2f(d00 - mt_new) : 0.f;
+    d01 = (d01 != neg_inf) ? exp2f(d01 - mt_new) : 0.f;
+    d02 = (d02 != neg_inf) ? exp2f(d02 - mb_new) : 0.f;
+    d03 = (d03 != neg_inf) ? exp2f(d03 - mb_new) : 0.f;
+    d10 = (d10 != neg_inf) ? exp2f(d10 - mt_new) : 0.f;
+    d11 = (d11 != neg_inf) ? exp2f(d11 - mt_new) : 0.f;
+    d12 = (d12 != neg_inf) ? exp2f(d12 - mb_new) : 0.f;
+    d13 = (d13 != neg_inf) ? exp2f(d13 - mb_new) : 0.f;
 
-  if (wn == 0) {
-    red_sh[rt * 16 + 2 + c4] = (d00 + d01) + (d10 + d11);
-    red_sh[rb * 16 + 2 + c4] = (d02 + d03) + (d12 + d13);
-  } else {
-    red_sh[rt * 16 + 6 + c4] = (d00 + d01);
-    red_sh[rt * 16 + 10 + c4] = (d10 + d11);
-    red_sh[rb * 16 + 6 + c4] = (d02 + d03);
-    red_sh[rb * 16 + 10 + c4] = (d12 + d13);
+    auto swiz_c8 = [](int r, int c8) -> int {
+      int b1 = ((c8 >> 1) ^ ((r >> 2) & 1)) & 1;
+      int b0 = ((c8 & 1) ^ ((r >> 1) & 1)) & 1;
+      return (b1 << 1) | b0;
+    };
+    const int c8_0 = wn * 2;
+    const int c8_1 = wn * 2 + 1;
+    *reinterpret_cast<__nv_bfloat162*>(Ps + rt * 32 + swiz_c8(rt, c8_0) * 8 + tid) = __floats2bfloat162_rn(d00, d01);
+    *reinterpret_cast<__nv_bfloat162*>(Ps + rb * 32 + swiz_c8(rb, c8_0) * 8 + tid) = __floats2bfloat162_rn(d02, d03);
+    *reinterpret_cast<__nv_bfloat162*>(Ps + rt * 32 + swiz_c8(rt, c8_1) * 8 + tid) = __floats2bfloat162_rn(d10, d11);
+    *reinterpret_cast<__nv_bfloat162*>(Ps + rb * 32 + swiz_c8(rb, c8_1) * 8 + tid) = __floats2bfloat162_rn(d12, d13);
+
+    if (wn == 0) {
+      red_sh[rt * 16 + 2 + c4] = (d00 + d01) + (d10 + d11);
+      red_sh[rb * 16 + 2 + c4] = (d02 + d03) + (d12 + d13);
+    } else {
+      red_sh[rt * 16 + 6 + c4] = (d00 + d01);
+      red_sh[rt * 16 + 10 + c4] = (d10 + d11);
+      red_sh[rb * 16 + 6 + c4] = (d02 + d03);
+      red_sh[rb * 16 + 10 + c4] = (d12 + d13);
+    }
   }
-  asm volatile("bar.sync 1, 128;");
-  if (wn == 0) {
+  __syncthreads();
+
+  if (tx < 128 && wn == 0) {
     float rt_s = (red_sh[rt * 16 + 2 + c4] + red_sh[rt * 16 + 6 + c4]) + red_sh[rt * 16 + 10 + c4];
     rt_s = rt_s + __shfl_xor_sync(0xFFFFFFFFu, rt_s, 2);
     rt_s = rt_s + __shfl_xor_sync(0xFFFFFFFFu, rt_s, 1);
@@ -372,12 +371,16 @@ __device__ __forceinline__ void smla4_qk_softmax(
     rb_s = rb_s + __shfl_xor_sync(0xFFFFFFFFu, rb_s, 2);
     rb_s = rb_s + __shfl_xor_sync(0xFFFFFFFFu, rb_s, 1);
     if (c4 == 0) {
+      m_g_sm[rt] = mt_new;
+      m_g_sm[rb] = mb_new;
       if (is_first) {
         l_g_sm[rt] = rt_s;
         l_g_sm[rb] = rb_s;
       } else {
-        l_g_sm[rt] = __fmaf_rn(l_g_sm[rt], alpha_sm[rt], rt_s);
-        l_g_sm[rb] = __fmaf_rn(l_g_sm[rb], alpha_sm[rb], rb_s);
+        alpha_sm[rt] = a_rt;
+        alpha_sm[rb] = a_rb;
+        l_g_sm[rt] = __fmaf_rn(l_g_sm[rt], a_rt, rt_s);
+        l_g_sm[rb] = __fmaf_rn(l_g_sm[rb], a_rb, rb_s);
       }
     }
   }

@@ -22,7 +22,8 @@
         "--cpuset-cpus=0-9,15-19",
         "--volume=/opt/nvidia/nsight-systems:/opt/nvidia/nsight-systems:ro",
         "--entrypoint=/cache/nsys_vllm.sh"
-      ]
+      ],
+      "image": "spark-ds41f:exp-tilelang-prefill-r12v"
     },
     "sink": {
       "enabled": true,
