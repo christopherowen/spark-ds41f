@@ -18,6 +18,7 @@ import threading
 import time
 import zlib
 from collections import deque
+from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import Any
@@ -33,12 +34,26 @@ from vllm.v1.kv_offload.base import (
 from spark_ds41.kv_offload.spec import (
     DEFAULT_BOUNCE_SLOT_BYTES,
     DEFAULT_BOUNCE_SLOTS,
+    DEFAULT_DEFER_STORES_DURING_EXPERT_IO,
     DEFAULT_READ_QD,
     DEFAULT_WRITE_QD,
     PAGE_ALIGN_BYTES,
     NVMeLoadStoreSpec,
     align_up,
 )
+
+MAX_PORTABLE_COALESCE_SLABS = 16
+DEFAULT_MAX_DEFERRED_STORE_BLOCKS = 128
+
+
+def _default_expert_io_busy() -> bool:
+    """Return True when single/dual-Spark routed-expert NVMe demand reads are active."""
+    try:
+        from spark_ds41.expert_slots.cache import GlobalExpertSlotPool
+    except Exception:  # noqa: BLE001
+        return False
+    fn = getattr(GlobalExpertSlotPool, "has_active_demand_io", None)
+    return bool(fn()) if callable(fn) else False
 
 # 64-byte integrity trailer placed at the end of each 4 KiB-aligned NVMe slab.
 # Layout matches ``kv_slab_trailer_t`` in ``_kv_uring.c`` byte-for-byte.
@@ -139,6 +154,7 @@ class _PortableRingEngine:
         self._lock = threading.Lock()
         self._pending: dict[int, tuple[Future[tuple[bool, int]], float]] = {}
         self._completed: deque[TransferResult] = deque()
+        self.io_syscalls: int = 0
 
     def submit(
         self,
@@ -163,54 +179,92 @@ class _PortableRingEngine:
 
         def _run() -> tuple[bool, int]:
             total = 0
+            count = len(ptrs_copy)
+            idx = 0
+            syscalls = 0
             try:
-                for ptr, nbytes, slot_id, gen, khash in zip(
-                    ptrs_copy, sizes_copy, slots_copy, gens_copy, hashes_copy
-                ):
-                    n = int(nbytes)
-                    s = int(slot_id)
-                    if n != self._payload_bytes or s < 0 or s >= self._num_slots:
+                while idx < count:
+                    n0 = int(sizes_copy[idx])
+                    s0 = int(slots_copy[idx])
+                    if n0 != self._payload_bytes or s0 < 0 or s0 >= self._num_slots:
                         return False, total
-                    offset = s * self._slab_bytes
+                    # Coalesce contiguous forward disk slot runs up to 16 slabs.
+                    run = 1
+                    while (
+                        run < MAX_PORTABLE_COALESCE_SLABS
+                        and (idx + run) < count
+                        and int(sizes_copy[idx + run]) == self._payload_bytes
+                        and int(slots_copy[idx + run]) == s0 + run
+                        and 0 <= (s0 + run) < self._num_slots
+                    ):
+                        run += 1
+
+                    offset = s0 * self._slab_bytes
+                    span_bytes = run * self._slab_bytes
                     if is_store:
-                        buf = ctypes.string_at(int(ptr), n)
-                        crc = (zlib.crc32(buf) & 0xFFFFFFFF) if self._verify_crc else 0
-                        trailer = pack_slab_trailer(
-                            self._boot_epoch,
-                            int(gen),
-                            int(khash),
-                            s,
-                            n,
-                            crc,
-                            flags=1 if self._verify_crc else 0,
-                        )
-                        slab = buf + self._pad_zero + trailer
-                        written = os.pwrite(self._fd, slab, offset)
-                        if written != self._slab_bytes:
+                        parts: list[bytes] = []
+                        for r in range(run):
+                            j = idx + r
+                            n = int(sizes_copy[j])
+                            s = int(slots_copy[j])
+                            buf = ctypes.string_at(int(ptrs_copy[j]), n)
+                            crc = (
+                                (zlib.crc32(buf) & 0xFFFFFFFF)
+                                if self._verify_crc
+                                else 0
+                            )
+                            trailer = pack_slab_trailer(
+                                self._boot_epoch,
+                                int(gens_copy[j]),
+                                int(hashes_copy[j]),
+                                s,
+                                n,
+                                crc,
+                                flags=1 if self._verify_crc else 0,
+                            )
+                            parts.append(buf + self._pad_zero + trailer)
+                        extent = b"".join(parts) if run > 1 else parts[0]
+                        written = os.pwrite(self._fd, extent, offset)
+                        syscalls += 1
+                        if written != span_bytes:
                             return False, total
+                        total += run * self._payload_bytes
                     else:
-                        slab = os.pread(self._fd, self._slab_bytes, offset)
-                        if len(slab) != self._slab_bytes:
+                        extent = os.pread(self._fd, span_bytes, offset)
+                        syscalls += 1
+                        if len(extent) != span_bytes:
                             return False, total
-                        mv = memoryview(slab)
-                        payload = mv[:n]
-                        trailer = bytes(mv[-TRAILER_STRUCT.size :])
-                        if not verify_slab_trailer(
-                            trailer,
-                            expected_boot_epoch=self._boot_epoch,
-                            expected_generation=int(gen),
-                            expected_key_hash64=int(khash),
-                            expected_slot_id=s,
-                            expected_payload_bytes=n,
-                            payload=payload,
-                            verify_crc=self._verify_crc,
-                        ):
-                            return False, total
-                        ctypes.memmove(int(ptr), bytes(payload), n)
-                    total += n
+                        mv_all = memoryview(extent)
+                        for r in range(run):
+                            j = idx + r
+                            n = int(sizes_copy[j])
+                            s = int(slots_copy[j])
+                            slab_mv = mv_all[
+                                r * self._slab_bytes : (r + 1) * self._slab_bytes
+                            ]
+                            payload = slab_mv[:n]
+                            trailer = bytes(slab_mv[-TRAILER_STRUCT.size :])
+                            if not verify_slab_trailer(
+                                trailer,
+                                expected_boot_epoch=self._boot_epoch,
+                                expected_generation=int(gens_copy[j]),
+                                expected_key_hash64=int(hashes_copy[j]),
+                                expected_slot_id=s,
+                                expected_payload_bytes=n,
+                                payload=payload,
+                                verify_crc=self._verify_crc,
+                            ):
+                                return False, total
+                            ctypes.memmove(int(ptrs_copy[j]), bytes(payload), n)
+                            total += n
+                    idx += run
                 return True, total
             except OSError:
                 return False, total
+            finally:
+                if syscalls:
+                    with self._lock:
+                        self.io_syscalls += syscalls
 
         fut = self._pool.submit(_run)
         with self._lock:
@@ -358,6 +412,9 @@ class SparkNVMeOffloadingWorker(OffloadingWorker):
         read_qd: int = DEFAULT_READ_QD,
         write_qd: int = DEFAULT_WRITE_QD,
         verify_crc: bool = True,
+        defer_stores_during_expert_io: bool = DEFAULT_DEFER_STORES_DURING_EXPERT_IO,
+        max_deferred_store_blocks: int = DEFAULT_MAX_DEFERRED_STORE_BLOCKS,
+        expert_io_busy_fn: Callable[[], bool] | None = None,
         use_native: bool | None = None,
     ) -> None:
         if not kv_caches.tensors:
@@ -372,6 +429,15 @@ class SparkNVMeOffloadingWorker(OffloadingWorker):
         self._ring_path = ring_path
         self._device = first.tensor.device
         self._is_cuda = getattr(self._device, "type", "cpu") == "cuda"
+        self._defer_stores_during_expert_io = bool(defer_stores_during_expert_io)
+        self._max_deferred_store_blocks = max(0, int(max_deferred_store_blocks))
+        self._expert_io_busy_fn: Callable[[], bool] = (
+            expert_io_busy_fn if expert_io_busy_fn is not None else _default_expert_io_busy
+        )
+        self._deferred_stores: deque[
+            tuple[int, DevicePointers, NVMeLoadStoreSpec, int]
+        ] = deque()
+        self._deferred_store_blocks: int = 0
 
         if use_native is None:
             use_native = self._is_cuda
@@ -424,15 +490,13 @@ class SparkNVMeOffloadingWorker(OffloadingWorker):
 
         return int(torch.cuda.current_stream(self._device).cuda_stream)
 
-    def _validate_and_submit(
-        self,
-        job_id: int,
-        is_store: bool,
-        device_ptrs: DevicePointers,
-        nvme_spec: LoadStoreSpec,
-        *,
-        expedited: bool = False,
-    ) -> bool:
+    @property
+    def num_deferred_stores(self) -> int:
+        return len(self._deferred_stores)
+
+    def _check_transfer_args(
+        self, device_ptrs: DevicePointers, nvme_spec: LoadStoreSpec
+    ) -> tuple[NVMeLoadStoreSpec, int]:
         if not isinstance(nvme_spec, NVMeLoadStoreSpec):
             raise TypeError(
                 f"Expected NVMeLoadStoreSpec, got {type(nvme_spec).__name__}"
@@ -448,15 +512,105 @@ class SparkNVMeOffloadingWorker(OffloadingWorker):
                 f"NVMe transfer block count mismatch: device_ptrs={n_ops} "
                 f"nvme_spec={len(nvme_spec.slot_ids)}"
             )
+        return nvme_spec, n_ops
+
+    def _flush_deferred_stores(self, target_job_ids: set[int] | None = None) -> None:
+        if not self._deferred_stores:
+            return
+        if target_job_ids is None:
+            while self._deferred_stores:
+                jid, dptrs, spec, shandle = self._deferred_stores.popleft()
+                self._deferred_store_blocks = max(
+                    0, self._deferred_store_blocks - len(dptrs.ptrs)
+                )
+                self._engine.submit(
+                    job_id=jid,
+                    is_store=True,
+                    ptrs=dptrs.ptrs,
+                    sizes=dptrs.sizes,
+                    slot_ids=spec.slot_ids,
+                    generations=spec.generations,
+                    key_hashes=spec.key_hashes,
+                    expedited=False,
+                    cuda_event_handle=shandle,
+                )
+            self._deferred_store_blocks = 0
+            return
+
+        kept: deque[tuple[int, DevicePointers, NVMeLoadStoreSpec, int]] = deque()
+        kept_blocks = 0
+        while self._deferred_stores:
+            item = self._deferred_stores.popleft()
+            jid, dptrs, spec, shandle = item
+            if jid in target_job_ids:
+                self._engine.submit(
+                    job_id=jid,
+                    is_store=True,
+                    ptrs=dptrs.ptrs,
+                    sizes=dptrs.sizes,
+                    slot_ids=spec.slot_ids,
+                    generations=spec.generations,
+                    key_hashes=spec.key_hashes,
+                    expedited=False,
+                    cuda_event_handle=shandle,
+                )
+            else:
+                kept.append(item)
+                kept_blocks += len(dptrs.ptrs)
+        self._deferred_stores = kept
+        self._deferred_store_blocks = kept_blocks
+
+    def _validate_and_submit(
+        self,
+        job_id: int,
+        is_store: bool,
+        device_ptrs: DevicePointers,
+        nvme_spec: LoadStoreSpec,
+        *,
+        expedited: bool = False,
+    ) -> bool:
+        checked_spec, n_ops = self._check_transfer_args(device_ptrs, nvme_spec)
         stream_handle = self._current_cuda_stream_handle() if n_ops > 0 else 0
+        if (
+            is_store
+            and not expedited
+            and self._defer_stores_during_expert_io
+            and self._max_deferred_store_blocks > 0
+            and self._expert_io_busy_fn()
+        ):
+            self._deferred_stores.append(
+                (int(job_id), device_ptrs, checked_spec, stream_handle)
+            )
+            self._deferred_store_blocks += n_ops
+            while (
+                self._deferred_stores
+                and self._deferred_store_blocks > self._max_deferred_store_blocks
+            ):
+                jid, dptrs, spec, shandle = self._deferred_stores.popleft()
+                self._deferred_store_blocks = max(
+                    0, self._deferred_store_blocks - len(dptrs.ptrs)
+                )
+                if not self._engine.submit(
+                    job_id=jid,
+                    is_store=True,
+                    ptrs=dptrs.ptrs,
+                    sizes=dptrs.sizes,
+                    slot_ids=spec.slot_ids,
+                    generations=spec.generations,
+                    key_hashes=spec.key_hashes,
+                    expedited=False,
+                    cuda_event_handle=shandle,
+                ):
+                    return False
+            return True
         return self._engine.submit(
             job_id=job_id,
             is_store=is_store,
             ptrs=device_ptrs.ptrs,
             sizes=device_ptrs.sizes,
-            slot_ids=nvme_spec.slot_ids,
-            generations=nvme_spec.generations,
-            key_hashes=nvme_spec.key_hashes,
+            slot_ids=checked_spec.slot_ids,
+            generations=checked_spec.generations,
+            key_hashes=checked_spec.key_hashes,
             expedited=expedited,
             cuda_event_handle=stream_handle,
         )
@@ -480,12 +634,18 @@ class SparkNVMeOffloadingWorker(OffloadingWorker):
         )
 
     def get_finished(self) -> list[TransferResult]:
+        if self._deferred_stores and not self._expert_io_busy_fn():
+            self._flush_deferred_stores()
         return self._engine.poll_finished()
 
     def wait(self, job_ids: set[int]) -> None:
+        if self._deferred_stores and job_ids:
+            self._flush_deferred_stores(job_ids)
         self._engine.wait(job_ids)
 
     def shutdown(self) -> None:
         if not self._closed:
             self._closed = True
+            self._deferred_stores.clear()
+            self._deferred_store_blocks = 0
             self._engine.close()

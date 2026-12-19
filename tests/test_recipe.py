@@ -1382,15 +1382,28 @@ class OverlayValidationAndDraftsTest(unittest.TestCase):
             },
         )
 
-        # Override capacity / QD via chained overlay.
+        # Override capacity / QD / eviction / expert-IO deferral via chained overlay.
         arm2 = recipe.overlay(
-            {"extends": {}, "set": {"kv_offload": {"capacity_gb": 32, "write_qd": 2, "read_qd": 32}}},
+            {
+                "extends": {},
+                "set": {
+                    "kv_offload": {
+                        "capacity_gb": 32,
+                        "write_qd": 2,
+                        "read_qd": 32,
+                        "eviction_policy": "leaf_first",
+                        "defer_stores_during_expert_io": True,
+                    }
+                },
+            },
             arm,
         )
         kv_cfg2 = json.loads(arm2["serve_args"][arm2["serve_args"].index("--kv-transfer-config") + 1])
         self.assertEqual(kv_cfg2["kv_connector_extra_config"]["nvme_capacity_gb"], 32)
         self.assertEqual(kv_cfg2["kv_connector_extra_config"]["nvme_write_qd"], 2)
         self.assertEqual(kv_cfg2["kv_connector_extra_config"]["nvme_read_qd"], 32)
+        self.assertEqual(kv_cfg2["kv_connector_extra_config"]["nvme_eviction_policy"], "leaf_first")
+        self.assertIs(kv_cfg2["kv_connector_extra_config"]["nvme_defer_stores_during_expert_io"], True)
 
         # Disabling via false / null / enabled=false removes --kv-transfer-config cleanly.
         for disable in (False, None, {"enabled": False}):
@@ -1403,6 +1416,8 @@ class OverlayValidationAndDraftsTest(unittest.TestCase):
             {"capacity_gb": 0},
             {"min_offload_tokens": -1},
             {"failure_policy": "ignore"},
+            {"eviction_policy": "fifo"},
+            {"defer_stores_during_expert_io": "true"},
             {"bogus": 1},
             True,
         ):

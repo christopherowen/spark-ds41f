@@ -495,6 +495,8 @@ KV_OFFLOAD_KEYS = frozenset({
     "write_qd",
     "verify_crc",
     "failure_policy",
+    "eviction_policy",
+    "defer_stores_during_expert_io",
 })
 
 
@@ -837,6 +839,21 @@ def _validate_kv_offload(kv_cfg: object) -> dict[str, object] | None:
         if not isinstance(val, bool):
             raise SystemExit(f"kv_offload.verify_crc must be true or false, got {val!r}")
         out["verify_crc"] = val
+    if "eviction_policy" in kv_cfg:
+        val = kv_cfg["eviction_policy"]
+        if val not in ("leaf_first", "lru"):
+            raise SystemExit(
+                f"kv_offload.eviction_policy must be 'leaf_first' or 'lru', got {val!r}"
+            )
+        out["eviction_policy"] = val
+    if "defer_stores_during_expert_io" in kv_cfg:
+        val = kv_cfg["defer_stores_during_expert_io"]
+        if not isinstance(val, bool):
+            raise SystemExit(
+                "kv_offload.defer_stores_during_expert_io must be true or false, "
+                f"got {val!r}"
+            )
+        out["defer_stores_during_expert_io"] = val
     return out
 
 
@@ -858,6 +875,12 @@ def _with_kv_offload(cluster: dict, *, had_managed_kv_offload: bool = False) -> 
             extra["nvme_write_qd"] = cfg["write_qd"]
         if "verify_crc" in cfg:
             extra["nvme_verify_crc"] = cfg["verify_crc"]
+        if "eviction_policy" in cfg:
+            extra["nvme_eviction_policy"] = cfg["eviction_policy"]
+        if "defer_stores_during_expert_io" in cfg:
+            extra["nvme_defer_stores_during_expert_io"] = cfg[
+                "defer_stores_during_expert_io"
+            ]
         payload = json.dumps(
             {
                 "kv_connector": "SparkNVMeKVConnector",

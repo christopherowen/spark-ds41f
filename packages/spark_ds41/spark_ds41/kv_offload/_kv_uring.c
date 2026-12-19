@@ -417,24 +417,56 @@ static bool drain_write_cqes(
         }
     }
     do {
-        size_t bslab = (size_t)cqe->user_data;
+        uint64_t udata = (uint64_t)cqe->user_data;
+        unsigned run = (unsigned)(udata >> 32);
+        if (run == 0u) run = 1u;
+        size_t bslab0 = (size_t)(udata & 0xFFFFFFFFULL);
         int32_t res = cqe->res;
         io_uring_cqe_seen(&eng->ring, cqe);
         if (*inflight > 0) {
             (*inflight)--;
         }
-        if (res != (int32_t)eng->slab_bytes) {
+        if (res != (int32_t)((size_t)run * eng->slab_bytes)) {
             *ok = false;
         } else {
-            *bytes_out += (uint64_t)eng->payload_bytes;
+            *bytes_out += (uint64_t)run * (uint64_t)eng->payload_bytes;
         }
-        eng->free_stack[(*free_top)++] = bslab;
+        /* Push in reverse so bslab0 sits at the top of free_stack in ascending order. */
+        for (unsigned r = run; r > 0u; r--) {
+            eng->free_stack[(*free_top)++] = bslab0 + (size_t)(r - 1u);
+        }
         if (*inflight == 0) {
             break;
         }
         cqe = NULL;
     } while (io_uring_peek_cqe(&eng->ring, &cqe) == 0 && cqe != NULL);
     return true;
+}
+
+static void stamp_store_slab(
+    kv_uring_engine_t *eng,
+    const kv_job_t *job,
+    size_t j,
+    char *buf
+) {
+    size_t pad_len =
+        eng->slab_bytes - eng->payload_bytes - sizeof(kv_slab_trailer_t);
+    if (pad_len > 0) {
+        memset(buf + eng->payload_bytes, 0, pad_len);
+    }
+    kv_slab_trailer_t tr;
+    memset(&tr, 0, sizeof(tr));
+    tr.magic = TRAILER_MAGIC;
+    tr.boot_epoch = eng->boot_epoch;
+    tr.generation = job->generations[j];
+    tr.key_hash64 = job->key_hashes[j];
+    tr.slot_id = (uint32_t)job->slot_ids[j];
+    tr.payload_bytes = (uint32_t)eng->payload_bytes;
+    tr.crc32_val = eng->verify_crc
+        ? compute_crc32((const uint8_t *)buf, eng->payload_bytes)
+        : 0u;
+    tr.flags = eng->verify_crc ? TRAILER_FLAG_CRC32 : 0u;
+    memcpy(buf + eng->slab_bytes - sizeof(kv_slab_trailer_t), &tr, sizeof(tr));
 }
 
 static bool execute_store_job(kv_uring_engine_t *eng, kv_job_t *job, uint64_t *bytes_out) {
@@ -454,12 +486,17 @@ static bool execute_store_job(kv_uring_engine_t *eng, kv_job_t *job, uint64_t *b
     if (max_inflight > RING_ENTRIES) max_inflight = RING_ENTRIES;
     if (max_inflight == 0) max_inflight = 1;
 
-    /* Keep up to 2x max_inflight slabs staged in D2H so GPU->host transfers
-     * overlap 100% with in-flight NVMe WRITE_FIXED SQEs. */
-    size_t d2h_cap = max_inflight * 2u;
+    /* Keep up to 2x max_inflight full bounce slots staged in D2H so GPU->host
+     * transfers overlap 100% with coalesced multi-slab NVMe WRITE_FIXED SQEs
+     * even when write_qd is small (e.g. write_qd=2 on TP1/TP2). */
+    size_t spb = eng->slabs_per_bounce > 0u ? (size_t)eng->slabs_per_bounce : 1u;
+    size_t d2h_cap = max_inflight * spb * 2u;
     if (d2h_cap < 8u) d2h_cap = 8u;
     if (d2h_cap > total_slabs) d2h_cap = total_slabs;
-    const size_t micro_batch = max_inflight < 8u ? max_inflight : 8u;
+    size_t micro_batch = max_inflight * spb;
+    if (micro_batch < spb) micro_batch = spb;
+    if (micro_batch > 16u) micro_batch = 16u;
+    if (micro_batch > d2h_cap) micro_batch = d2h_cap;
     const size_t ring_cap = total_slabs;
 
     size_t free_top = total_slabs;
@@ -551,53 +588,55 @@ static bool execute_store_job(kv_uring_engine_t *eng, kv_job_t *job, uint64_t *b
                 break;
             }
 
-            /* All slabs in this D2H batch (sharing ev_idx) are now on host. */
+            /* All slabs in this D2H batch (sharing ev_idx) are now on host.
+             * Coalesce contiguous (bslab, disk slot_id) runs inside one bounce slot. */
             while (ok && d2h_count > 0 && inflight < max_inflight &&
                    eng->copy_ring[d2h_head].event_idx == ev_idx) {
                 struct io_uring_sqe *sqe = io_uring_get_sqe(&eng->ring);
                 if (!sqe) {
                     break;
                 }
-                kv_copy_inflight_t rec = eng->copy_ring[d2h_head];
+                kv_copy_inflight_t rec0 = eng->copy_ring[d2h_head];
                 d2h_head = (d2h_head + 1u) % ring_cap;
                 d2h_count--;
 
-                size_t j = rec.job_idx;
-                unsigned bslot = 0;
-                char *buf = bounce_slab_ptr(eng, rec.bslab, &bslot);
-                size_t pad_len =
-                    eng->slab_bytes - eng->payload_bytes - sizeof(kv_slab_trailer_t);
-                if (pad_len > 0) {
-                    memset(buf + eng->payload_bytes, 0, pad_len);
+                unsigned bslot0 = 0;
+                char *buf0 = bounce_slab_ptr(eng, rec0.bslab, &bslot0);
+                stamp_store_slab(eng, job, rec0.job_idx, buf0);
+
+                unsigned run = 1u;
+                while (run < eng->slabs_per_bounce &&
+                       d2h_count > 0 &&
+                       eng->copy_ring[d2h_head].event_idx == ev_idx) {
+                    kv_copy_inflight_t cand = eng->copy_ring[d2h_head];
+                    if (cand.bslab != rec0.bslab + (size_t)run ||
+                        (unsigned)(cand.bslab / eng->slabs_per_bounce) != bslot0 ||
+                        job->slot_ids[cand.job_idx] !=
+                            job->slot_ids[rec0.job_idx] + (int32_t)run) {
+                        break;
+                    }
+                    d2h_head = (d2h_head + 1u) % ring_cap;
+                    d2h_count--;
+                    char *cbuf = bounce_slab_ptr(eng, cand.bslab, NULL);
+                    stamp_store_slab(eng, job, cand.job_idx, cbuf);
+                    run++;
                 }
-                kv_slab_trailer_t tr;
-                memset(&tr, 0, sizeof(tr));
-                tr.magic = TRAILER_MAGIC;
-                tr.boot_epoch = eng->boot_epoch;
-                tr.generation = job->generations[j];
-                tr.key_hash64 = job->key_hashes[j];
-                tr.slot_id = (uint32_t)job->slot_ids[j];
-                tr.payload_bytes = (uint32_t)eng->payload_bytes;
-                tr.crc32_val = eng->verify_crc
-                    ? compute_crc32((const uint8_t *)buf, eng->payload_bytes)
-                    : 0u;
-                tr.flags = eng->verify_crc ? TRAILER_FLAG_CRC32 : 0u;
-                memcpy(buf + eng->slab_bytes - sizeof(kv_slab_trailer_t), &tr, sizeof(tr));
 
                 off_t file_off =
-                    (off_t)((uint64_t)job->slot_ids[j] * (uint64_t)eng->slab_bytes);
+                    (off_t)((uint64_t)job->slot_ids[rec0.job_idx] * (uint64_t)eng->slab_bytes);
+                unsigned write_len = (unsigned)((size_t)run * eng->slab_bytes);
                 int fd = eng->files_registered ? 0 : eng->fd;
                 if (eng->buffers_registered) {
                     io_uring_prep_write_fixed(
-                        sqe, fd, buf, (unsigned)eng->slab_bytes, file_off, (int)bslot
+                        sqe, fd, buf0, write_len, file_off, (int)bslot0
                     );
                 } else {
-                    io_uring_prep_write(sqe, fd, buf, (unsigned)eng->slab_bytes, file_off);
+                    io_uring_prep_write(sqe, fd, buf0, write_len, file_off);
                 }
                 if (eng->files_registered) {
                     sqe->flags |= IOSQE_FIXED_FILE;
                 }
-                sqe->user_data = (uint64_t)rec.bslab;
+                sqe->user_data = ((uint64_t)run << 32) | (uint64_t)rec0.bslab;
                 inflight++;
                 newly_queued++;
             }
@@ -657,13 +696,20 @@ static bool recycle_h2d_slabs(
         } else if (qerr != cudaSuccess) {
             return false;
         }
-        /* Reclaim every slab belonging to this completed H2D event batch. */
-        while (*h2d_count > 0 && eng->copy_ring[*h2d_head].event_idx == ev_idx) {
-            size_t bslab = eng->copy_ring[*h2d_head].bslab;
-            *h2d_head = (*h2d_head + 1u) % ring_cap;
-            (*h2d_count)--;
-            eng->free_stack[(*free_top)++] = bslab;
+        /* Reclaim every slab belonging to this completed H2D event batch in
+         * reverse order so ascending bslab indices stay on top of free_stack. */
+        size_t batch_len = 0;
+        size_t scan = *h2d_head;
+        while (batch_len < *h2d_count && eng->copy_ring[scan].event_idx == ev_idx) {
+            scan = (scan + 1u) % ring_cap;
+            batch_len++;
         }
+        for (size_t k = batch_len; k > 0u; k--) {
+            size_t pos = (*h2d_head + k - 1u) % ring_cap;
+            eng->free_stack[(*free_top)++] = eng->copy_ring[pos].bslab;
+        }
+        *h2d_head = scan;
+        *h2d_count -= batch_len;
     }
     return true;
 }
@@ -711,7 +757,8 @@ static bool execute_load_job(kv_uring_engine_t *eng, kv_job_t *job, uint64_t *by
             }
         }
 
-        /* 2. Refill io_uring READ_FIXED SQEs up to read_qd. */
+        /* 2. Refill io_uring READ_FIXED SQEs up to read_qd, coalescing contiguous
+         * (bslab, disk slot_id) runs inside a single bounce buffer slot. */
         unsigned newly_queued = 0;
         while (ok && next_submit < job->count && inflight < max_inflight && free_top > 0) {
             if (job->sizes[next_submit] != eng->payload_bytes ||
@@ -724,25 +771,46 @@ static bool execute_load_job(kv_uring_engine_t *eng, kv_job_t *job, uint64_t *by
             if (!sqe) {
                 break;
             }
-            size_t bslab = eng->free_stack[--free_top];
-            eng->slab_to_j[bslab] = next_submit;
-            unsigned bslot = 0;
-            char *buf = bounce_slab_ptr(eng, bslab, &bslot);
+            size_t bslab0 = eng->free_stack[--free_top];
+            eng->slab_to_j[bslab0] = next_submit;
+            unsigned bslot0 = 0;
+            char *buf0 = bounce_slab_ptr(eng, bslab0, &bslot0);
+            int32_t slot0 = job->slot_ids[next_submit];
+            unsigned run = 1u;
+            while (run < eng->slabs_per_bounce &&
+                   (next_submit + (size_t)run) < job->count &&
+                   free_top > 0) {
+                size_t cand_bslab = eng->free_stack[free_top - 1u];
+                size_t cand_j = next_submit + (size_t)run;
+                if (cand_bslab != bslab0 + (size_t)run ||
+                    (unsigned)(cand_bslab / eng->slabs_per_bounce) != bslot0 ||
+                    job->sizes[cand_j] != eng->payload_bytes ||
+                    job->slot_ids[cand_j] != slot0 + (int32_t)run ||
+                    job->slot_ids[cand_j] < 0 ||
+                    (size_t)job->slot_ids[cand_j] >= eng->num_slots) {
+                    break;
+                }
+                --free_top;
+                eng->slab_to_j[cand_bslab] = cand_j;
+                run++;
+            }
+
             off_t file_off =
-                (off_t)((uint64_t)job->slot_ids[next_submit] * (uint64_t)eng->slab_bytes);
+                (off_t)((uint64_t)slot0 * (uint64_t)eng->slab_bytes);
+            unsigned read_len = (unsigned)((size_t)run * eng->slab_bytes);
             int fd = eng->files_registered ? 0 : eng->fd;
             if (eng->buffers_registered) {
                 io_uring_prep_read_fixed(
-                    sqe, fd, buf, (unsigned)eng->slab_bytes, file_off, (int)bslot
+                    sqe, fd, buf0, read_len, file_off, (int)bslot0
                 );
             } else {
-                io_uring_prep_read(sqe, fd, buf, (unsigned)eng->slab_bytes, file_off);
+                io_uring_prep_read(sqe, fd, buf0, read_len, file_off);
             }
             if (eng->files_registered) {
                 sqe->flags |= IOSQE_FIXED_FILE;
             }
-            sqe->user_data = (uint64_t)bslab;
-            next_submit++;
+            sqe->user_data = ((uint64_t)run << 32) | (uint64_t)bslab0;
+            next_submit += (size_t)run;
             inflight++;
             newly_queued++;
         }
@@ -780,64 +848,73 @@ static bool execute_load_job(kv_uring_engine_t *eng, kv_job_t *job, uint64_t *by
         unsigned batch_h2d = 0;
         unsigned n_reaped = 0;
         do {
-            size_t bslab = (size_t)cqe->user_data;
+            uint64_t udata = (uint64_t)cqe->user_data;
+            unsigned run = (unsigned)(udata >> 32);
+            if (run == 0u) run = 1u;
+            size_t bslab0 = (size_t)(udata & 0xFFFFFFFFULL);
             int32_t res = cqe->res;
             io_uring_cqe_seen(&eng->ring, cqe);
             inflight--;
             n_reaped++;
 
-            bool copied = false;
-            if (ok) {
-                size_t j = eng->slab_to_j[bslab];
-                const char *buf = bounce_slab_ptr(eng, bslab, NULL);
-                kv_slab_trailer_t tr;
-                memcpy(&tr, buf + eng->slab_bytes - sizeof(kv_slab_trailer_t), sizeof(tr));
-                bool valid = (res == (int32_t)eng->slab_bytes) &&
-                             (tr.magic == TRAILER_MAGIC) &&
-                             (tr.boot_epoch == eng->boot_epoch) &&
-                             (tr.generation == job->generations[j]) &&
-                             (tr.key_hash64 == job->key_hashes[j]) &&
-                             (tr.slot_id == (uint32_t)job->slot_ids[j]) &&
-                             (tr.payload_bytes == (uint32_t)eng->payload_bytes);
-                if (valid && eng->verify_crc) {
-                    /* Fail closed if CRC flag bit was cleared by corruption. */
-                    if ((tr.flags & TRAILER_FLAG_CRC32) == 0u) {
-                        valid = false;
-                    } else {
-                        uint32_t actual = compute_crc32((const uint8_t *)buf, eng->payload_bytes);
-                        if (actual != tr.crc32_val) {
+            bool len_ok = (res == (int32_t)((size_t)run * eng->slab_bytes));
+            if (!len_ok) {
+                ok = false;
+            }
+            for (unsigned r = 0; r < run; r++) {
+                size_t bslab = bslab0 + (size_t)r;
+                bool copied = false;
+                if (ok && len_ok) {
+                    size_t j = eng->slab_to_j[bslab];
+                    const char *buf = bounce_slab_ptr(eng, bslab, NULL);
+                    kv_slab_trailer_t tr;
+                    memcpy(&tr, buf + eng->slab_bytes - sizeof(kv_slab_trailer_t), sizeof(tr));
+                    bool valid = (tr.magic == TRAILER_MAGIC) &&
+                                 (tr.boot_epoch == eng->boot_epoch) &&
+                                 (tr.generation == job->generations[j]) &&
+                                 (tr.key_hash64 == job->key_hashes[j]) &&
+                                 (tr.slot_id == (uint32_t)job->slot_ids[j]) &&
+                                 (tr.payload_bytes == (uint32_t)eng->payload_bytes);
+                    if (valid && eng->verify_crc) {
+                        /* Fail closed if CRC flag bit was cleared by corruption. */
+                        if ((tr.flags & TRAILER_FLAG_CRC32) == 0u) {
                             valid = false;
+                        } else {
+                            uint32_t actual = compute_crc32((const uint8_t *)buf, eng->payload_bytes);
+                            if (actual != tr.crc32_val) {
+                                valid = false;
+                            }
+                        }
+                    }
+                    if (!valid) {
+                        ok = false;
+                    } else {
+                        if (cudaMemcpyAsync(
+                                (void *)(uintptr_t)job->ptrs[j],
+                                buf,
+                                eng->payload_bytes,
+                                cudaMemcpyHostToDevice,
+                                eng->copy_stream
+                            ) != cudaSuccess) {
+                            ok = false;
+                        } else {
+                            *bytes_out += (uint64_t)eng->payload_bytes;
+                            copied = true;
                         }
                     }
                 }
-                if (!valid) {
-                    ok = false;
+                if (copied) {
+                    kv_copy_inflight_t *rec = &eng->copy_ring[h2d_tail];
+                    rec->bslab = bslab;
+                    rec->job_idx = 0;
+                    rec->event_idx = ev_idx;
+                    rec->owns_event = false;
+                    h2d_tail = (h2d_tail + 1u) % ring_cap;
+                    h2d_count++;
+                    batch_h2d++;
                 } else {
-                    if (cudaMemcpyAsync(
-                            (void *)(uintptr_t)job->ptrs[j],
-                            buf,
-                            eng->payload_bytes,
-                            cudaMemcpyHostToDevice,
-                            eng->copy_stream
-                        ) != cudaSuccess) {
-                        ok = false;
-                    } else {
-                        *bytes_out += (uint64_t)eng->payload_bytes;
-                        copied = true;
-                    }
+                    eng->free_stack[free_top++] = bslab;
                 }
-            }
-            if (copied) {
-                kv_copy_inflight_t *rec = &eng->copy_ring[h2d_tail];
-                rec->bslab = bslab;
-                rec->job_idx = 0;
-                rec->event_idx = ev_idx;
-                rec->owns_event = false;
-                h2d_tail = (h2d_tail + 1u) % ring_cap;
-                h2d_count++;
-                batch_h2d++;
-            } else {
-                eng->free_stack[free_top++] = bslab;
             }
             if (n_reaped == 64u || inflight == 0) {
                 break;

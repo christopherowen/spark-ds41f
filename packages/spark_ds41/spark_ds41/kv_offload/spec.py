@@ -36,6 +36,8 @@ DEFAULT_BOUNCE_SLOTS = 32
 DEFAULT_BOUNCE_SLOT_BYTES = 1024 * 1024  # 1 MiB (fits 4 x 224 KiB slabs)
 DEFAULT_READ_QD = 64
 DEFAULT_WRITE_QD = 4  # Low write QD protects TP1/TP2 expert_slots read tail latency.
+DEFAULT_EVICTION_POLICY = "leaf_first"
+DEFAULT_DEFER_STORES_DURING_EXPERT_IO = True
 PAGE_ALIGN_BYTES = 4096
 
 
@@ -152,6 +154,20 @@ class SparkNVMeOffloadingSpec(OffloadingSpec):
             self.extra_config.get("nvme_write_qd", DEFAULT_WRITE_QD)
         )
         self.verify_crc: bool = bool(self.extra_config.get("nvme_verify_crc", True))
+        self.eviction_policy: str = str(
+            self.extra_config.get("nvme_eviction_policy", DEFAULT_EVICTION_POLICY)
+        )
+        if self.eviction_policy not in ("leaf_first", "lru"):
+            raise ValueError(
+                "nvme_eviction_policy must be 'leaf_first' or 'lru', "
+                f"got {self.eviction_policy!r}"
+            )
+        self.defer_stores_during_expert_io: bool = bool(
+            self.extra_config.get(
+                "nvme_defer_stores_during_expert_io",
+                DEFAULT_DEFER_STORES_DURING_EXPERT_IO,
+            )
+        )
 
         # Worker block stride is sized by the largest stage block in config.
         bytes_per_block = int(config.worker_kv_bytes_per_block)
@@ -200,6 +216,7 @@ class SparkNVMeOffloadingSpec(OffloadingSpec):
                 min_offload_tokens=self.min_offload_tokens,
                 ring_dir=self.ring_dir,
                 capacity_bytes=self.capacity_bytes,
+                eviction_policy=self.eviction_policy,
             )
         return self._manager
 
@@ -217,6 +234,7 @@ class SparkNVMeOffloadingSpec(OffloadingSpec):
                 read_qd=self.read_qd,
                 write_qd=self.write_qd,
                 verify_crc=self.verify_crc,
+                defer_stores_during_expert_io=self.defer_stores_during_expert_io,
             )
         return self._worker
 

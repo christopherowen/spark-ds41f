@@ -634,7 +634,223 @@ class TestDS41NVMeKVOffload(unittest.TestCase):
         self.assertEqual(spec.slab_bytes, DS41_SLAB_BYTES)
         self.assertEqual(spec.min_offload_tokens, 4096)
         self.assertEqual(spec.num_slots, (64 * 1024**3) // DS41_SLAB_BYTES)
+        self.assertEqual(spec.eviction_policy, "leaf_first")
+        self.assertTrue(spec.defer_stores_during_expert_io)
         self.assertTrue(spec.get_ring_file_path().endswith("kv_ring_r2.bin"))
+        mgr = spec.get_manager()
+        self.assertEqual(mgr.eviction_policy, "leaf_first")
+
+    def test_manager_leaf_first_eviction_preserves_prefixes_and_shared_roots(self) -> None:
+        mgr = SparkNVMeOffloadingManager(
+            num_slots=8,
+            slab_bytes=DS41_SLAB_BYTES,
+            boot_epoch=0x55667788,
+            min_offload_tokens=0,
+            eviction_policy="leaf_first",
+        )
+        # Store an 8-block causal prefix chain A_0..A_7 filling all 8 ring slots.
+        ctx_a = _TestReqContext(req_id="sess-a", num_prompt_tokens=2048, num_tokens=2048)
+        chain_a = [make_offload_key(f"A_{i}".encode(), 0) for i in range(8)]
+        out_a = mgr.prepare_store(chain_a, ctx_a, trigger=StoreTrigger.ON_COMPUTE)
+        assert out_a is not None
+        self.assertEqual(list(out_a.store_spec.slot_ids), list(range(8)))
+        mgr.on_step_end(
+            StepEndContext(
+                transfers=(
+                    CompletedTransfer(
+                        keys=tuple(chain_a),
+                        req_context=ctx_a,
+                        trigger=StoreTrigger.ON_COMPUTE,
+                        success=True,
+                    ),
+                )
+            )
+        )
+        mgr.on_request_finished(ctx_a)
+
+        # Store a 3-block prompt B_0..B_2: leaf_first MUST trim tail blocks
+        # A_7, A_6, A_5 backward (preserving A_0..A_4 left-to-right prefix!)
+        # and sort reclaimed slots ascending [5, 6, 7] for contiguous NVMe writes.
+        ctx_b = _TestReqContext(req_id="sess-b", num_prompt_tokens=768, num_tokens=768)
+        chain_b = [make_offload_key(f"B_{i}".encode(), 0) for i in range(3)]
+        out_b = mgr.prepare_store(chain_b, ctx_b, trigger=StoreTrigger.ON_COMPUTE)
+        assert out_b is not None
+        self.assertEqual(out_b.evicted_keys, [chain_a[7], chain_a[6], chain_a[5]])
+        self.assertEqual(list(out_b.store_spec.slot_ids), [5, 6, 7])
+        mgr.on_step_end(
+            StepEndContext(
+                transfers=(
+                    CompletedTransfer(
+                        keys=tuple(chain_b),
+                        req_context=ctx_b,
+                        trigger=StoreTrigger.ON_COMPUTE,
+                        success=True,
+                    ),
+                )
+            )
+        )
+        for kept in chain_a[:5]:
+            self.assertEqual(mgr.lookup(kept, ctx_a), LookupResult.HIT)
+        for trimmed in chain_a[5:]:
+            self.assertEqual(mgr.lookup(trimmed, ctx_a), LookupResult.MISS)
+
+        # Shared system-prompt root test: branch C off A_0..A_1, then evict 4 slabs.
+        # Even if A_0..A_1 were older, they have live children (A_2 and C_2) so
+        # leaf_first trims leaves first and never punches a root hole in A_0..A_1.
+        mgr.reset_cache()
+        root = [make_offload_key(f"SYS_{i}".encode(), 0) for i in range(2)]
+        branch_old = [make_offload_key(f"OLD_{i}".encode(), 0) for i in range(3)]
+        branch_new = [make_offload_key(f"NEW_{i}".encode(), 0) for i in range(3)]
+
+        ctx_old = _TestReqContext(req_id="old", num_prompt_tokens=1280, num_tokens=1280)
+        out_old = mgr.prepare_store(
+            root + branch_old, ctx_old, trigger=StoreTrigger.ON_COMPUTE
+        )
+        assert out_old is not None
+        mgr.on_step_end(
+            StepEndContext(
+                transfers=(
+                    CompletedTransfer(
+                        keys=tuple(root + branch_old),
+                        req_context=ctx_old,
+                        trigger=StoreTrigger.ON_COMPUTE,
+                        success=True,
+                    ),
+                )
+            )
+        )
+
+        ctx_new = _TestReqContext(req_id="new", num_prompt_tokens=1280, num_tokens=1280)
+        self.assertIsNotNone(mgr.commit_hits(root, ctx_new))
+        _ = mgr.prepare_load(root, ctx_new)
+        mgr.on_step_end(
+            StepEndContext(
+                transfers=(
+                    CompletedTransfer(
+                        keys=tuple(root), req_context=ctx_new, trigger=None, success=True
+                    ),
+                )
+            )
+        )
+        out_new = mgr.prepare_store(branch_new, ctx_new, trigger=StoreTrigger.ON_COMPUTE)
+        assert out_new is not None
+        mgr.on_step_end(
+            StepEndContext(
+                transfers=(
+                    CompletedTransfer(
+                        keys=tuple(branch_new),
+                        req_context=ctx_new,
+                        trigger=StoreTrigger.ON_COMPUTE,
+                        success=True,
+                    ),
+                )
+            )
+        )
+        self.assertEqual(mgr.num_resident, 8)
+
+        # Evict 3 slabs for an unrelated request: ONLY branch_old leaves
+        # (OLD_2, OLD_1, OLD_0) are trimmed; shared root SYS_0..SYS_1 and
+        # newer branch NEW_0..NEW_2 remain 100% resident!
+        ctx_other = _TestReqContext(req_id="other", num_prompt_tokens=768, num_tokens=768)
+        other_keys = [make_offload_key(f"OTH_{i}".encode(), 0) for i in range(3)]
+        out_other = mgr.prepare_store(
+            other_keys, ctx_other, trigger=StoreTrigger.ON_COMPUTE
+        )
+        assert out_other is not None
+        self.assertEqual(
+            out_other.evicted_keys,
+            [branch_old[2], branch_old[1], branch_old[0]],
+        )
+        for rk in root + branch_new:
+            self.assertEqual(mgr.lookup(rk, ctx_new), LookupResult.HIT)
+
+    def test_worker_coalesced_io_and_expert_demand_store_deferral(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            num_blocks = 16
+            rng = random.Random(20261220)
+            raw_init = rng.randbytes(num_blocks * DS41_BLOCK_BYTES)
+            gpu_pool = (ctypes.c_uint8 * len(raw_init)).from_buffer_copy(raw_init)
+            golden = bytes(gpu_pool)
+
+            kv_caches = CanonicalKVCaches(
+                tensors=[CanonicalKVCacheTensor(_FakeTensor(gpu_pool), DS41_BLOCK_BYTES)],
+                group_data_refs=[[CanonicalKVCacheRef(0, DS41_BLOCK_BYTES)]],
+            )
+            ring_path = os.path.join(tmp, "kv_ring_coalesce.bin")
+            boot_epoch = 0xAABBCCDDEEFF0011
+            expert_busy = True
+
+            worker = SparkNVMeOffloadingWorker(
+                kv_caches=kv_caches,
+                ring_path=ring_path,
+                num_slots=32,
+                boot_epoch=boot_epoch,
+                verify_crc=True,
+                defer_stores_during_expert_io=True,
+                max_deferred_store_blocks=32,
+                expert_io_busy_fn=lambda: expert_busy,
+                use_native=False,
+            )
+            try:
+                base_ptr = ctypes.addressof(gpu_pool)
+                ptrs = array.array(
+                    "Q", (base_ptr + b * DS41_BLOCK_BYTES for b in range(num_blocks))
+                )
+                sizes = array.array("Q", [DS41_BLOCK_BYTES] * num_blocks)
+                dptrs = DevicePointers(
+                    ptrs=ptrs,
+                    sizes=sizes,
+                    group_block_counts=(num_blocks,),
+                    group_data_ref_counts=(1,),
+                    block_indices=(0,),
+                )
+                slots = list(range(num_blocks))
+                gens = [200 + i for i in range(num_blocks)]
+                hashes = [
+                    offload_key_hash64(make_offload_key(f"c_{i}".encode(), 0))
+                    for i in range(num_blocks)
+                ]
+                spec = NVMeLoadStoreSpec(slots, gens, hashes, boot_epoch)
+
+                # While expert NVMe demand I/O is active, background store defers.
+                self.assertTrue(worker.submit_store(101, dptrs, spec))
+                self.assertEqual(worker.num_deferred_stores, 1)
+                self.assertEqual(worker.get_finished(), [])
+                self.assertEqual(worker._engine.io_syscalls, 0)  # type: ignore[union-attr]
+
+                # Once expert I/O goes idle, get_finished() flushes the deferred store
+                # in a single 16-slab coalesced pwrite syscall.
+                expert_busy = False
+                _ = worker.get_finished()
+                worker.wait({101})
+                done1 = worker.get_finished()
+                self.assertEqual(worker.num_deferred_stores, 0)
+                self.assertEqual(len(done1), 1)
+                self.assertTrue(done1[0].success)
+                self.assertEqual(worker._engine.io_syscalls, 1)  # type: ignore[union-attr]
+
+                # Clobber and reload all 16 contiguous slabs in a single pread syscall.
+                ctypes.memset(base_ptr, 0x33, num_blocks * DS41_BLOCK_BYTES)
+                self.assertTrue(worker.submit_load(102, spec, dptrs))
+                worker.wait({102})
+                done2 = worker.get_finished()
+                self.assertEqual(len(done2), 1)
+                self.assertTrue(done2[0].success)
+                self.assertEqual(bytes(gpu_pool), golden)
+                self.assertEqual(worker._engine.io_syscalls, 2)  # type: ignore[union-attr]
+
+                # Preemption safety: wait({job_id}) while expert_busy=True MUST flush
+                # immediately rather than deadlocking behind expert demand reads.
+                expert_busy = True
+                self.assertTrue(worker.submit_store(103, dptrs, spec))
+                self.assertEqual(worker.num_deferred_stores, 1)
+                worker.wait({103})
+                done3 = worker.get_finished()
+                self.assertEqual(worker.num_deferred_stores, 0)
+                self.assertEqual(len(done3), 1)
+                self.assertTrue(done3[0].success)
+            finally:
+                worker.shutdown()
 
     def test_tp4_local_rings_and_single_rank_fault_consensus(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
