@@ -405,7 +405,11 @@ def test_full_cudagraph_decode_attn_prep_follows_kv_connector(
     monkeypatch.setattr(
         kv_connector_module, "has_kv_transfer_group", lambda: has_kv_transfer_group
     )
-    monkeypatch.setattr(kv_connector_module, "get_kv_transfer_group", Mock)
+    monkeypatch.setattr(
+        kv_connector_module,
+        "get_kv_transfer_group",
+        lambda: Mock(skips_attn_metadata_for_full_cg=False),
+    )
     connector = model_runner_module.get_kv_connector(
         SimpleNamespace(
             model_config=None,
@@ -463,6 +467,7 @@ def test_full_cudagraph_decode_attn_prep_follows_kv_connector(
                 "add_requests",
                 "update_requests",
                 "_spark_try_reuse_segment_prep",
+                "_spark_invalidate_segment_prep_cache",
             )
         },
         draft_tokens_handler=SimpleNamespace(begin_step=lambda *a: None),

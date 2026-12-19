@@ -74,10 +74,15 @@ logger = init_logger(__name__)
 
 # Dynamic DSpark draft depth (5 <-> 7): when configured with >5 speculative
 # steps (e.g. 7), default to 5-step drafting across all concurrencies and widen
-# to full depth (7) on the next small-batch step (num_reqs <= 4) whenever an
-# active decode request accepted all >= 5 drafts on the previous verified step.
+# to full depth (7) on small batches (num_reqs <= 4) once an active decode
+# request sustains >= _DYNAMIC_WIDE_STREAK consecutive steps accepting all base
+# drafts (num_sampled >= base + 1). A 3-slot async D2H ring matches
+# async_scheduling pipeline depth (2) so draining slot (t - 2) never stalls the
+# CPU on in-flight GPU step (t - 1).
 _DYNAMIC_BASE_DRAFT_STEPS = 5
 _DYNAMIC_MAX_WIDE_REQS = 4
+_DYNAMIC_WIDE_STREAK = 2
+_ACCEPT_RING_SIZE = 3
 
 
 def _needs_logits_for_acceptance(speculator: "DSparkSpeculator") -> bool:
@@ -298,45 +303,70 @@ class DSparkSpeculator(DFlashSpeculator):
             _DYNAMIC_BASE_DRAFT_STEPS, self.num_speculative_steps
         )
         self._dynamic_max_wide_reqs = min(_DYNAMIC_MAX_WIDE_REQS, self.max_num_reqs)
+        self._slot_accept_streak = np.zeros(self.max_num_reqs, dtype=np.int32)
         self._slot_wide_draft = np.zeros(self.max_num_reqs, dtype=np.bool_)
         self._slot_draft_depth = np.full(
             self.max_num_reqs, self._base_draft_steps, dtype=np.int32
         )
         self._accept_ring_idx = 0
-        self._accept_pending_n = [0, 0]
-        self._accept_pending_slots: list[np.ndarray | None] = [None, None]
-        self._accept_pending_resets: list[int] = []
+        self._accept_pending_n = [0] * _ACCEPT_RING_SIZE
+        self._accept_pending_slots: list[np.ndarray | None] = [
+            None
+        ] * _ACCEPT_RING_SIZE
+        self._accept_slot_resets: list[list[int]] = [
+            [] for _ in range(_ACCEPT_RING_SIZE)
+        ]
         self._accept_host_ring: torch.Tensor | None = None
         self._accept_copy_events: list[torch.cuda.Event] | None = None
         self._accept_copy_stream: torch.cuda.Stream | None = None
         if self.num_speculative_steps > _DYNAMIC_BASE_DRAFT_STEPS and device.type == "cuda":
             self._accept_host_ring = torch.empty(
-                (2, self.max_num_reqs), dtype=torch.int32, pin_memory=True
+                (_ACCEPT_RING_SIZE, self.max_num_reqs),
+                dtype=torch.int32,
+                pin_memory=True,
             )
             self._accept_copy_events = [
-                torch.cuda.Event(blocking=True) for _ in range(2)
+                torch.cuda.Event(blocking=False) for _ in range(_ACCEPT_RING_SIZE)
             ]
             self._accept_copy_stream = torch.cuda.Stream(device)
 
     def add_request(self, req_index: int, new_req_data: Any) -> None:
         super().add_request(req_index, new_req_data)
         if hasattr(self, "_slot_wide_draft"):
+            self._slot_accept_streak[req_index] = 0
             self._slot_wide_draft[req_index] = False
             self._slot_draft_depth[req_index] = self._base_draft_steps
-            self._accept_pending_resets.append(int(req_index))
+            for ring_slot, pending_n in enumerate(self._accept_pending_n):
+                if pending_n > 0:
+                    self._accept_slot_resets[ring_slot].append(int(req_index))
 
     def reset_state(self) -> None:
         super().reset_state()
         if hasattr(self, "_slot_wide_draft"):
+            self._slot_accept_streak.fill(0)
             self._slot_wide_draft.fill(False)
             self._slot_draft_depth.fill(self._base_draft_steps)
-            self._accept_pending_n = [0, 0]
-            self._accept_pending_slots = [None, None]
-            self._accept_pending_resets.clear()
+            self._accept_ring_idx = 0
+            self._accept_pending_n = [0] * _ACCEPT_RING_SIZE
+            self._accept_pending_slots = [None] * _ACCEPT_RING_SIZE
+            self._accept_slot_resets = [[] for _ in range(_ACCEPT_RING_SIZE)]
 
     def get_slot_draft_depths(self, slots: np.ndarray) -> np.ndarray:
         """Return each slot's last proposed DSpark draft depth (5 or 7), TP-identical."""
         return self._slot_draft_depth[slots]
+
+    def _apply_dynamic_draft_observations(
+        self, slots: np.ndarray, ns_np: np.ndarray, threshold: int
+    ) -> None:
+        valid = slots >= 0
+        if not np.any(valid):
+            return
+        v_slots = slots[valid]
+        hits = ns_np[valid] >= threshold
+        streaks = self._slot_accept_streak[v_slots]
+        streaks = np.where(hits, streaks + 1, 0)
+        self._slot_accept_streak[v_slots] = streaks
+        self._slot_wide_draft[v_slots] = streaks >= _DYNAMIC_WIDE_STREAK
 
     def _observe_dynamic_draft_streak(
         self, input_batch: Any, num_sampled: torch.Tensor
@@ -356,18 +386,18 @@ class DSparkSpeculator(DFlashSpeculator):
             or self._accept_copy_stream is None
             or not num_sampled.is_cuda
         ):
-            if self._accept_pending_resets:
-                self._slot_wide_draft[self._accept_pending_resets] = False
-                self._accept_pending_resets.clear()
             if num_reqs > 0 and idx_np is not None:
                 ns_np = num_sampled[:num_reqs].detach().to("cpu").numpy()
                 slots = np.asarray(idx_np[:num_reqs], dtype=np.intp)
-                valid = slots >= 0
-                if np.any(valid):
-                    self._slot_wide_draft[slots[valid]] = ns_np[valid] >= threshold
+                self._apply_dynamic_draft_observations(slots, ns_np, threshold)
             return
 
-        ready_idx = self._accept_ring_idx ^ 1
+        # 3-slot ring: write_idx holds step t; ready_idx = (write_idx + 1) % 3
+        # holds step t - 2, which completed before EngineCore scheduled step t
+        # under async_scheduling=True (pipeline depth 2), so synchronize() never
+        # stalls on in-flight GPU work.
+        write_idx = self._accept_ring_idx
+        ready_idx = (write_idx + 1) % _ACCEPT_RING_SIZE
         pending_n = self._accept_pending_n[ready_idx]
         if pending_n > 0:
             with gpu_sync_allowed():
@@ -375,20 +405,16 @@ class DSparkSpeculator(DFlashSpeculator):
             prev_slots = self._accept_pending_slots[ready_idx]
             if prev_slots is not None:
                 ns_np = self._accept_host_ring[ready_idx, :pending_n].numpy()
-                valid = prev_slots >= 0
-                if np.any(valid):
-                    self._slot_wide_draft[prev_slots[valid]] = (
-                        ns_np[valid] >= threshold
-                    )
+                self._apply_dynamic_draft_observations(prev_slots, ns_np, threshold)
+            resets = self._accept_slot_resets[ready_idx]
+            if resets:
+                self._slot_accept_streak[resets] = 0
+                self._slot_wide_draft[resets] = False
+                resets.clear()
             self._accept_pending_n[ready_idx] = 0
             self._accept_pending_slots[ready_idx] = None
 
-        if self._accept_pending_resets:
-            self._slot_wide_draft[self._accept_pending_resets] = False
-            self._accept_pending_resets.clear()
-
-        self._accept_ring_idx = ready_idx
-        write_idx = ready_idx ^ 1
+        self._accept_slot_resets[write_idx].clear()
         if num_reqs > 0 and idx_np is not None:
             current_stream = torch.cuda.current_stream(num_sampled.device)
             self._accept_copy_stream.wait_stream(current_stream)
@@ -401,6 +427,10 @@ class DSparkSpeculator(DFlashSpeculator):
             self._accept_pending_slots[write_idx] = np.asarray(
                 idx_np[:num_reqs], dtype=np.intp
             ).copy()
+        else:
+            self._accept_pending_n[write_idx] = 0
+            self._accept_pending_slots[write_idx] = None
+        self._accept_ring_idx = ready_idx
 
     def _choose_dynamic_draft_steps(
         self, input_batch: Any, requested_steps: int | None
