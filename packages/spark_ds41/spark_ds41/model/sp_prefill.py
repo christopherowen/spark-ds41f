@@ -1063,7 +1063,11 @@ def project_reduce_scatter_current(
     combine, so each block is combined straight into its exchange slot, and the
     exchange runs in ``moe_slices`` slices under the rest of the combine."""
     sp = current()
-    if sp is None or sp.num_tokens != rows or sp.padded_rows != padded_rows:
+    if (
+        sp is None
+        or rows not in (sp.num_tokens, sp.padded_rows)
+        or sp.padded_rows != padded_rows
+    ):
         raise RuntimeError(
             f"SP reduce-scatter of {rows} rows ({padded_rows} padded) outside its "
             f"forward ({sp})"
