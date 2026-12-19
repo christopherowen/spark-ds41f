@@ -1,0 +1,22 @@
+9581791f885df191a1b6aad488c3c55da4e93570fc26b7afd262479da61d2c35  vllm/tokenizers/deepseek_v41.py
+1f24bb7dd7529b69b04c00c4ee61a68641c185e3572f300c161b7249a8dccada  vllm/parser/deepseek_v41.py
+679a296c1a2742d1275dd9da5dae50be73e79452493a47f34b6ea0d78ab41714  vllm/tokenizers/deepseek_v41_encoding.py
+patching file vllm/parser/deepseek_v41.py
+patching file vllm/tokenizers/deepseek_v41.py
+patching file vllm/tokenizers/deepseek_v41_encoding.py
+.......................F.F.F.F..........                                 [100%]
+=================================== FAILURES ===================================
+E   AssertionError: invalid mode reached prompt rendering
+/usr/lib/python3.14/unittest/mock.py:2333: AssertionError: invalid mode reached prompt rendering
+E   AssertionError: invalid mode reached prompt rendering
+/usr/lib/python3.14/unittest/mock.py:2333: AssertionError: invalid mode reached prompt rendering
+E   AssertionError: invalid mode reached prompt rendering
+/usr/lib/python3.14/unittest/mock.py:2333: AssertionError: invalid mode reached prompt rendering
+E   AssertionError: invalid mode reached prompt rendering
+/usr/lib/python3.14/unittest/mock.py:2333: AssertionError: invalid mode reached prompt rendering
+=========================== short test summary info ============================
+FAILED test_thinking_mode.py::test_http_rejection[auto-False-defaults1] - Ass...
+FAILED test_thinking_mode.py::test_http_rejection[auto-True-defaults1] - Asse...
+FAILED test_thinking_mode.py::test_http_rejection[None-False-defaults1] - Ass...
+FAILED test_thinking_mode.py::test_http_rejection[None-True-defaults1] - Asse...
+4 failed, 36 passed in 4.71s

@@ -1,0 +1,16 @@
+{
+  "notes": "1214 tp4-ring with the V4.1 thinking_mode patch for #1414. Unqualified.",
+  "extends": {
+    "config": "releases/spark-ds41f-1214/cluster.json",
+    "shape": "tp4-ring"
+  },
+  "set": {
+    "upstreams_config": "experiments/2026-12-19-thinking-mode/upstreams.lock.json",
+    "container": {
+      "image": "spark-ds41f:1214-thinking-mode",
+      "expected_labels": {
+        "local.spark-ds41f.vllm.tree": "f1b80b6ac2ab54274e2fc7b65207d43cc48ab97f"
+      }
+    }
+  }
+}

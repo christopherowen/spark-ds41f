@@ -1,0 +1,23 @@
+{
+  "scope": "1214 prompt and parser correctness",
+  "live_control": "runs/live.jsonl",
+  "attempts": [
+    {"image": "1214", "exit": 127, "error": "No python executable. Retried with python3."},
+    {"image": "1214", "exit": 1, "errors": 4, "error": "Container could not read the owner-only tokenizer file with all capabilities dropped. Retried with DAC_OVERRIDE and the same read-only mounts."},
+    {"image": "1214", "suite": "initial", "passed": 5, "failed": 12},
+    {"image": "1214 + 0025", "suite": "initial", "passed": 17, "failed": 0},
+    {"image": "1214", "suite": "including streaming", "passed": 5, "failed": 13},
+    {"image": "1214 + 0025", "suite": "including streaming", "passed": 18, "failed": 0},
+    {"image": "1214 + 0025", "revision": "5fb54732e", "suite": "streaming HTTP validation", "passed": 8, "failed": 2, "failure": "auto and null reached engine access when startup defaults were set"},
+    {"image": "1214", "suite": "including streaming HTTP validation and adapter controls", "passed": 6, "failed": 24},
+    {"image": "1214 + revised 0025", "suite": "including streaming HTTP validation and adapter controls", "passed": 30, "failed": 0},
+    {"image": "1214", "suite": "final", "passed": 6, "failed": 34},
+    {"image": "1214 + revised 0025", "suite": "final", "passed": 40, "failed": 0},
+    {"image": "1214 + 0025", "revision": "5fb54732e", "suite": "final", "passed": 36, "failed": 4, "failure": "auto and null reached rendering with startup defaults for both stream settings"}
+  ],
+  "first_comparison": "runs/comparison.txt",
+  "comparison": "runs/client-comparison.txt",
+  "container_memory_limit": "6 GiB",
+  "peak_memory_measured": false,
+  "candidate_served": false
+}

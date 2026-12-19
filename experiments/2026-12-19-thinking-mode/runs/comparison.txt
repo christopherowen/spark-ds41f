@@ -1,0 +1,28 @@
+9581791f885df191a1b6aad488c3c55da4e93570fc26b7afd262479da61d2c35  vllm/tokenizers/deepseek_v41.py
+1f24bb7dd7529b69b04c00c4ee61a68641c185e3572f300c161b7249a8dccada  vllm/parser/deepseek_v41.py
+679a296c1a2742d1275dd9da5dae50be73e79452493a47f34b6ea0d78ab41714  vllm/tokenizers/deepseek_v41_encoding.py
+         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+E   Failed: DID NOT RAISE ValueError
+=========================== short test summary info ============================
+FAILED test_thinking_mode.py::test_prompt_and_parser_agree[kwargs4-None-False]
+FAILED test_thinking_mode.py::test_prompt_and_parser_agree[kwargs6-high-False]
+FAILED test_thinking_mode.py::test_prompt_and_parser_agree[kwargs7-none-True]
+FAILED test_thinking_mode.py::test_prompt_and_parser_agree[kwargs8-None-False]
+FAILED test_thinking_mode.py::test_prompt_and_parser_agree[kwargs9-None-True]
+FAILED test_thinking_mode.py::test_chat_mode_streams_plain_content - Assertio...
+FAILED test_thinking_mode.py::test_invalid_mode[auto] - Failed: DID NOT RAISE...
+FAILED test_thinking_mode.py::test_invalid_mode[CHAT] - Failed: DID NOT RAISE...
+FAILED test_thinking_mode.py::test_invalid_mode[] - Failed: DID NOT RAISE Val...
+FAILED test_thinking_mode.py::test_invalid_mode[None] - Failed: DID NOT RAISE...
+FAILED test_thinking_mode.py::test_invalid_mode[False] - Failed: DID NOT RAIS...
+FAILED test_thinking_mode.py::test_invalid_mode[mode5] - Failed: DID NOT RAIS...
+FAILED test_thinking_mode.py::test_invalid_mode[mode6] - Failed: DID NOT RAIS...
+13 failed, 5 passed in 3.34s
+patching file vllm/parser/deepseek_v41.py
+patching file vllm/tokenizers/deepseek_v41.py
+patching file vllm/tokenizers/deepseek_v41_encoding.py
+b948f8d8c4a7151c68138467825422185684e197c75efffbf4c6bd6c46202066  vllm/tokenizers/deepseek_v41.py
+bc610433f943068d33ef1a268c98091b05859ce8b39faf7acfaf062961459a2d  vllm/parser/deepseek_v41.py
+54403b922e8b71b2d3f196ede1bb26c1cd8c1ae890da7e3c637b446148323fca  vllm/tokenizers/deepseek_v41_encoding.py
+..................                                                       [100%]
+18 passed in 3.47s
