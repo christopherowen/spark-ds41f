@@ -1,0 +1,11 @@
+{
+  "notes": "Zero-rebuild A/B on r12u (tp4-ring): l2_prefetch grid=2 (cluster.json default vs tp4.json grid=4) to reduce DRAM/SM contention with oneshot_allreduce.",
+  "extends": {
+    "config": "experiments/2026-12-18-tilelang-prefill/tp4.json"
+  },
+  "set": {
+    "l2_prefetch": {
+      "grid": 2
+    }
+  }
+}

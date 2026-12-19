@@ -1,0 +1,14 @@
+{
+  "notes": "Zero-rebuild A/B on r12u (tp4-ring): l2_prefetch wo_mb=15, ffn_mb=1, next_mb=1, grid=2 to test whether FFN/NEXT prefetch during allreduce hurts net step time.",
+  "extends": {
+    "config": "experiments/2026-12-18-tilelang-prefill/tp4.json"
+  },
+  "set": {
+    "l2_prefetch": {
+      "wo_mb": 15,
+      "ffn_mb": 1,
+      "next_mb": 1,
+      "grid": 2
+    }
+  }
+}
