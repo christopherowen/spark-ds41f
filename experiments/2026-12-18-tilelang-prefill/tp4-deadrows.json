@@ -1,0 +1,12 @@
+{
+  "notes": "Zero-rebuild A/B on r12u (tp4-ring): tighter c1 DeadRows survival threshold (dead_rows_tau=0.28, single_req_row_cost_scale=5.0 -> eff tau=0.230 vs 0.139).",
+  "extends": {
+    "config": "experiments/2026-12-18-tilelang-prefill/tp4.json"
+  },
+  "set": {
+    "speculative": {
+      "dead_rows_tau": 0.28,
+      "adaptive_verification_single_req_row_cost_scale": 5.0
+    }
+  }
+}
