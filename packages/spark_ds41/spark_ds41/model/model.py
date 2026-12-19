@@ -279,17 +279,9 @@ class DeepseekV4DecoderLayer(nn.Module):
     def build_l2_prefetch(self, nxt: "DeepseekV4DecoderLayer | None") -> str:
         """Install this layer's L2 prefetch windows; see ``l2_prefetch``."""
         attn, device = self.attn, self.hc_attn_fn.device
-        # The WO projection names the bytes it reads. On non-compressor layers,
-        # WO prefetch fires immediately before sparse-MLA + WO-A (~3-5 us lead),
-        # so prefetching WO-A collides with WO-A itself; prefetch WO-B only so
-        # WO-B lands hot in L2 while WO-A executes (-17.5 us/layer on GB10).
+        # The WO projection names the bytes it reads (WO-A + WO-B). Prefetching
+        # both with grid=2, delay=0 lifts WO-A and WO-B together in decode.
         wo = attn._wo_projection_weights.l2_segments()
-        if attn.compressor is None:
-            wo_b_only = [
-                s for s in wo if not (isinstance(s, tuple) and s[0].startswith("wo_a"))
-            ]
-            if wo_b_only:
-                wo = wo_b_only
         attn._l2pf_wo = l2_prefetch.make_wo_plan(wo, device)
         ffn = l2_prefetch.param_segments(
             "mhc", self, ("hc_ffn_fn", "hc_ffn_scale", "hc_ffn_base")
@@ -405,7 +397,12 @@ class DeepseekV4DecoderLayer(nn.Module):
         if apply_engram:
             if isinstance(previous_output, DirectRocePending):
                 previous_output = previous_output.materialize()
-            if previous_output is not None and sp_rows is not None:
+            fuse_engram_post = (
+                previous_output is not None
+                and residual.ndim == 3
+                and getattr(self.engram, "supports_fused_post", False)
+            )
+            if previous_output is not None and sp_rows is not None and not fuse_engram_post:
                 from spark_ds41.tilelang.collectives import RankOrderParts
 
                 if (
@@ -413,11 +410,6 @@ class DeepseekV4DecoderLayer(nn.Module):
                     and previous_output.packed.ndim == 4
                 ):
                     previous_output = previous_output.sum()
-            fuse_engram_post = (
-                previous_output is not None
-                and residual.ndim == 3
-                and getattr(self.engram, "supports_fused_post", False)
-            )
             if previous_output is not None and not fuse_engram_post:
                 # Fallback when Engram is a mock or 2D residual.
                 residual = self.mhc.post(x, residual, post_mix, res_mix)
@@ -1128,6 +1120,51 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
                 get_tensor_model_parallel_rank(),
                 unreduced=self.prefill_sp_unreduced,
             )
+        engram_hashes: torch.Tensor | None = None
+        engram_mask: torch.Tensor | None = None
+        engram_prepared = False
+
+        def _prepare_engram_hashes() -> None:
+            nonlocal engram_hashes, engram_mask, engram_prepared
+            if engram_prepared or self.engram_hash is None or input_ids is None:
+                return
+            engram_prepared = True
+            attn_metadata = (
+                get_forward_context().attn_metadata
+                if is_forward_context_available()
+                else None
+            )
+            if isinstance(attn_metadata, list):
+                attn_metadata = attn_metadata[dbo_current_ubatch_id()]
+            if isinstance(attn_metadata, dict):
+                swa_metadata = attn_metadata[self.engram_swa_prefix]
+                query_start_loc = swa_metadata.query_start_loc
+                lb = lookback_token_ids
+                if lb is None:
+                    raise ValueError(
+                        "V4.1 Engram requires accepted-only lookback_token_ids"
+                    )
+            else:
+                # Profiling must exercise the same native hash/lookup/projection
+                # and gate kernels, not silently omit the Engram layers.
+                query_start_loc = torch.zeros(
+                    2, dtype=torch.int32, device=input_ids.device
+                )
+                query_start_loc[1] = input_ids.shape[0]
+                lb = input_ids.new_full((1, 3), -1)
+            engram_mask = input_ids
+            engram_hashes = self.prepared_engram_hashes[: input_ids.shape[0]]
+            self.engram_hash.run_native(
+                input_ids,
+                query_start_loc,
+                lb,
+                engram_hashes,
+            )
+            for layer in islice(self.layers, self.start_layer, self.end_layer):
+                engram = getattr(layer, "engram", None)
+                if engram is not None:
+                    engram.prepare_embeddings(engram_hashes[:, engram.layer_hash_index])
+
         if get_pp_group().is_first_rank:
             if inputs_embeds is not None:
                 hidden_states = (
@@ -1135,9 +1172,22 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
                 )
             elif sp is not None:
                 # One vocabulary shard owns each token: the reduce-scatter is
-                # exact and leaves this rank's rows.
+                # exact and leaves this rank's rows. Overlap Engram hash + lookup
+                # behind the DirectMesh RDMA exchange when not disk-backed.
+                overlap_engram = (
+                    _prepare_engram_hashes
+                    if (
+                        not self.disk_engram
+                        and self.engram_hash is not None
+                        and input_ids is not None
+                    )
+                    else None
+                )
                 hidden_states = sp_prefill.reduce_scatter_embedding(
-                    self.embed_tokens, input_ids, sp.padded_rows
+                    self.embed_tokens,
+                    input_ids,
+                    sp.padded_rows,
+                    on_launched=overlap_engram,
                 )
                 if hidden_states is None:
                     hidden_states = self.embed_tokens.forward_reduce_scatter(
@@ -1151,47 +1201,12 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
             if sp is not None:
                 hidden_states = sp.local_slice(hidden_states)
 
-        engram_hashes: torch.Tensor | None = None
-        engram_mask: torch.Tensor | None = None
         if self.disk_engram and input_ids is not None:
             engram_hashes = self.prepared_engram_hashes[: input_ids.shape[0]]
             # The gate takes the ids: the image sentinel's rows pass.
             engram_mask = input_ids
-        elif self.engram_hash is not None and input_ids is not None:
-            attn_metadata = (
-                get_forward_context().attn_metadata
-                if is_forward_context_available()
-                else None
-            )
-            if isinstance(attn_metadata, list):
-                attn_metadata = attn_metadata[dbo_current_ubatch_id()]
-            if isinstance(attn_metadata, dict):
-                swa_metadata = attn_metadata[self.engram_swa_prefix]
-                query_start_loc = swa_metadata.query_start_loc
-                if lookback_token_ids is None:
-                    raise ValueError(
-                        "V4.1 Engram requires accepted-only lookback_token_ids"
-                    )
-            else:
-                # Profiling must exercise the same native hash/lookup/projection
-                # and gate kernels, not silently omit the Engram layers.
-                query_start_loc = torch.zeros(
-                    2, dtype=torch.int32, device=input_ids.device
-                )
-                query_start_loc[1] = input_ids.shape[0]
-                lookback_token_ids = input_ids.new_full((1, 3), -1)
-            engram_mask = input_ids
-            engram_hashes = self.prepared_engram_hashes[: input_ids.shape[0]]
-            self.engram_hash.run_native(
-                input_ids,
-                query_start_loc,
-                lookback_token_ids,
-                engram_hashes,
-            )
-            for layer in islice(self.layers, self.start_layer, self.end_layer):
-                engram = getattr(layer, "engram", None)
-                if engram is not None:
-                    engram.prepare_embeddings(engram_hashes[:, engram.layer_hash_index])
+        elif not engram_prepared and self.engram_hash is not None and input_ids is not None:
+            _prepare_engram_hashes()
 
         full_num_tokens = positions.shape[0]
         l2_prefetch.maybe_reset_persisting_l2(full_num_tokens)

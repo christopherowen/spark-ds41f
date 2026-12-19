@@ -648,10 +648,11 @@ class SPRows:
                 for owner in range(world):
                     if ab_remap:
                         start = (owner * qa) if s_idx == 0 else (ma + owner * qb)
-                        stop = start + (hi - lo)
+                        orig_start = owner * local + lo
+                        real = max(0, min(orig_start + (hi - lo), tokens) - orig_start)
                     else:
                         start, stop = owner * local + lo, owner * local + hi
-                    real = max(0, min(stop, tokens) - start)
+                        real = max(0, min(stop, tokens) - start)
                     if real:
                         project(start, start + real, piece[owner, :real])
                     if real < hi - lo:
@@ -710,10 +711,11 @@ class SPRows:
             dest = parts if owner == self.rank else send
             if ab_remap:
                 start = (owner * qa) if s_idx == 0 else (ma + owner * qb)
-                stop = start + (hi - lo)
+                orig_start = owner * local + lo
+                real = max(0, min(orig_start + (hi - lo), tokens) - orig_start)
             else:
                 start, stop = owner * local + lo, owner * local + hi
-            real = max(0, min(stop, tokens) - start)
+                real = max(0, min(stop, tokens) - start)
             if real:
                 project(start, start + real, dest[owner, lo : lo + real])
             columns.zero_(dest[owner, lo + real : hi])
@@ -791,10 +793,20 @@ class SPRows:
                 # Half A owns global rows [owner * local, owner * local + qa), stored at
                 # [owner * qa, (owner + 1) * qa); Half B owns [owner * local + qa,
                 # (owner + 1) * local), stored at [ma + owner * qb, ma + (owner + 1) * qb).
+                orig_a = owner * local
+                real_a = max(0, min(orig_a + qa, tokens) - orig_a)
                 start_a = owner * qa
-                combine_band(start_a, start_a + qa, dst[:qa])
+                if real_a:
+                    combine_band(start_a, start_a + real_a, dst[:real_a])
+                if real_a < qa:
+                    columns.zero_(dst[real_a:qa])
+                orig_b = owner * local + qa
+                real_b = max(0, min(orig_b + qb, tokens) - orig_b)
                 start_b = ma + owner * qb
-                combine_band(start_b, start_b + qb, dst[qa:local])
+                if real_b:
+                    combine_band(start_b, start_b + real_b, dst[qa : qa + real_b])
+                if real_b < qb:
+                    columns.zero_(dst[qa + real_b : local])
             else:
                 start = owner * local
                 real = max(0, min(start + local, tokens) - start)
@@ -822,7 +834,7 @@ class SPRows:
                     local,
                     int(ab_remap),
                 )
-                if not ab_remap and last_real < local:
+                if last_real < local:
                     tail_dst = (
                         recv_self
                         if last_owner == self.rank
@@ -1149,7 +1161,7 @@ def _side_stream(device: torch.device) -> torch.cuda.Stream:
 
 
 def reduce_scatter_embedding(
-    embed_mod, input_ids: torch.Tensor, padded_rows: int
+    embed_mod, input_ids: torch.Tensor, padded_rows: int, *, on_launched=None
 ) -> torch.Tensor | None:
     """Pipelined Zero-SM DirectMesh embedding reduce-scatter for SP prefill.
 
@@ -1218,6 +1230,8 @@ def reduce_scatter_embedding(
             if real < s_rows:
                 columns.zero_(dst[real:])
         session.launch(s)
+    if on_launched is not None:
+        on_launched()
     parts = session.finish()  # (slices, world, s_rows, hidden)
     out = torch.empty((local, hidden), dtype=dtype, device=input_ids.device)
     for s in range(slices):

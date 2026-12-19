@@ -1510,7 +1510,7 @@ __device__ __forceinline__ void __tl_fused_swiglu_epilogue(
   }
 }
 
-template <int BLOCK_M, int ROW_STEP, bool HAS_LIMIT>
+template <int BLOCK_M, int ROW_STEP, bool HAS_LIMIT, int C_STRIDE = 128>
 __device__ __forceinline__ void __tl_fused_swiglu_epilogue_smem_w(
     const bfloat16_t* __restrict__ C_shared,
     const int* __restrict__ rows_shared,
@@ -1534,8 +1534,8 @@ __device__ __forceinline__ void __tl_fused_swiglu_epilogue_smem_w(
     const int out_row = t * BLOCK_M + ep_i;
     const int c_col = bx * 64 + col64;
     const int sf_col = bx * 2 + (col64 >> 5);
-    float val_l = (float)C_shared[ep_i * 128 + col64];
-    float val_r = (float)C_shared[ep_i * 128 + 64 + col64];
+    float val_l = (float)C_shared[ep_i * C_STRIDE + col64];
+    float val_r = (float)C_shared[ep_i * C_STRIDE + 64 + col64];
     if constexpr (HAS_LIMIT) {
       if (val_l > limit_f) {
         val_l = limit_f;
@@ -3249,7 +3249,7 @@ def _build_moe_ws_gate_up_fused_96(
                 T.use_swizzle(panel_size=swizzle_panel)
             A_shared = T.alloc_shared((stages, block_M, block_K), T.float8_e4m3fn)
             B_shared = T.alloc_shared((stages, block_N, block_K), T.float4_e2m1fn)
-            C_shared = T.alloc_shared((c_rows, slab_N), T.bfloat16)
+            C_shared = T.alloc_shared((c_rows, slab_N + 8), T.bfloat16)
             SFA_shared = T.alloc_shared((stages, block_M, 1), T.uint32)
             SFB_shared = T.alloc_shared((stages, block_N, 1), T.uint32)
             rows_shared = T.alloc_shared((block_M,), T.int32)
@@ -3419,7 +3419,7 @@ def _build_moe_ws_gate_up_fused_96(
                             T.barrier_wait(epi_bar[0], q & 1)
                             T.call_extern(
                                 "handle",
-                                f"__tl_fused_swiglu_epilogue_smem_w<{c_rows}, {row_step}, {has_limit}>",
+                                f"__tl_fused_swiglu_epilogue_smem_w<{c_rows}, {row_step}, {has_limit}, {slab_N + 8}>",
                                 T.address_of(C_shared[0, 0]),
                                 T.address_of(rows_shared[0]),
                                 T.address_of(w_shared[0]),
@@ -3441,7 +3441,7 @@ def _build_moe_ws_gate_up_fused_96(
                                 T.barrier_wait(epi_bar[0], ep_idx & 1)
                                 T.call_extern(
                                     "handle",
-                                    f"__tl_fused_swiglu_epilogue_smem_w<{c_rows}, {row_step}, {has_limit}>",
+                                    f"__tl_fused_swiglu_epilogue_smem_w<{c_rows}, {row_step}, {has_limit}, {slab_N + 8}>",
                                     T.address_of(C_shared[0, 0]),
                                     T.address_of(rows_shared[ch * c_rows]),
                                     T.address_of(w_shared[ch * c_rows]),
@@ -3492,7 +3492,7 @@ def _build_moe_ws_gate_up_fused_96(
                             T.barrier_wait(epi_bar[0], q & 1)
                             T.call_extern(
                                 "handle",
-                                f"__tl_fused_swiglu_epilogue_smem_w<{c_rows}, {row_step}, {has_limit}>",
+                                f"__tl_fused_swiglu_epilogue_smem_w<{c_rows}, {row_step}, {has_limit}, {slab_N + 8}>",
                                 T.address_of(C_shared[0, 0]),
                                 T.address_of(rows_shared[0]),
                                 T.address_of(w_shared[0]),
@@ -3546,7 +3546,7 @@ def _build_moe_ws_gate_up_fused_96(
                                 T.barrier_wait(epi_bar[0], ep_idx & 1)
                                 T.call_extern(
                                     "handle",
-                                    f"__tl_fused_swiglu_epilogue_smem_w<{c_rows}, {row_step}, {has_limit}>",
+                                    f"__tl_fused_swiglu_epilogue_smem_w<{c_rows}, {row_step}, {has_limit}, {slab_N + 8}>",
                                     T.address_of(C_shared[0, 0]),
                                     T.address_of(rows_shared[ch * c_rows]),
                                     T.address_of(w_shared[ch * c_rows]),
@@ -3704,7 +3704,7 @@ def moe_w2_l2_ticket_band(
                             T.call_extern(
                                 "uint32",
                                 "tl_w2_atomic_inc_u32",
-                                T.address_of(WorkCtrs[sb]),
+                                T.address_of(WorkCtrs[band_idx * sub_bands + sb]),
                             ),
                             T.int32,
                         )
@@ -4035,7 +4035,7 @@ def moe_w2_l2_ticket_band(
             Shared: T.Tensor((M, N), T.bfloat16),
             BandFP32: T.Tensor((M, 256), T.float32),
             Tickets: T.Tensor((M,), T.uint32),
-            WorkCtrs: T.Tensor((sub_bands,), T.uint32),
+            WorkCtrs: T.Tensor((n_bands * sub_bands,), T.uint32),
             SendBuf: T.Tensor((world_d, local_d, band_N), T.bfloat16),
             RecvSelf: T.Tensor((local_d, band_N), T.bfloat16),
             band_idx: T.int32,
@@ -4088,7 +4088,7 @@ def moe_w2_l2_ticket_band(
             Shared: T.Tensor((M, N), T.bfloat16),
             BandFP32: T.Tensor((M, 256), T.float32),
             Tickets: T.Tensor((M,), T.uint32),
-            WorkCtrs: T.Tensor((sub_bands,), T.uint32),
+            WorkCtrs: T.Tensor((n_bands * sub_bands,), T.uint32),
             SendBuf: T.Tensor((world_d, local_d, band_N), T.bfloat16),
             RecvSelf: T.Tensor((local_d, band_N), T.bfloat16),
             band_idx: T.int32,
@@ -7877,7 +7877,7 @@ class MoeExpertsV41Plan:
                     swiglu_limit=self.swiglu_limit,
                     slot_map=self.slot_map,
                     dyn_b_evict=True,
-                    half_tile_fastpath=False,
+                    half_tile_fastpath=True,
                 )
             else:
                 tall_gu_opts = {
@@ -8580,7 +8580,7 @@ class MoeExpertsV41Plan:
             exc_data2 = dummy_exc
 
         if (
-            2 <= rows <= 8
+            rows == 1
             and self.has_mega_decode_1bit
             and hasattr(self, "decode_mega_1bit")
         ):
@@ -8783,7 +8783,7 @@ class MoeExpertsV41Plan:
         return _present(w_tuple)
 
     def _l2_ticket_kernel_for(self, rows: int):
-        if not self._has_l2_ticket_w2:
+        if not self._has_l2_ticket_w2 or rows <= 4096:
             return None
         # Keep A (hq) L2-resident while expected hq + BandFP32 fits GB10's
         # 24 MiB L2 (~23 MiB budget: rows <= 5383 on TP4 I=576, <= 4282 on
@@ -9084,20 +9084,26 @@ class MoeExpertsV41Plan:
         gate_up, down = weights
         gu_args = self._present_weight(gate_up, dev)
         dn_args = self._present_weight(down, dev)
+        l2_ticket_kernel = (
+            self._l2_ticket_kernel_for(rows)
+            if self._l2_ticket_bands == bands
+            else None
+        )
+        use_l2_ticket = l2_ticket_kernel is not None
         layout = (
             dispatch.dispatch(
                 topk_ids,
                 topk_weights,
                 buffers[:count],
                 expert_to_slot=expert_to_slot,
-                rank_by_expert=self._has_l2_ticket_w2,
+                rank_by_expert=use_l2_ticket,
             )
             if self.slot_map
             else dispatch.dispatch(
                 topk_ids,
                 topk_weights,
                 buffers[:count],
-                rank_by_expert=self._has_l2_ticket_w2,
+                rank_by_expert=use_l2_ticket,
             )
         )
         order, tile_expert = layout["order"], layout["tile_expert"]
@@ -9165,15 +9171,10 @@ class MoeExpertsV41Plan:
 
             return combine_band
 
-        l2_ticket_kernel = (
-            self._l2_ticket_kernel_for(rows)
-            if self._l2_ticket_bands == bands
-            else None
-        )
         if l2_ticket_kernel is not None:
             sub_bands = band_h // 256
             band_fp32, tickets, work_ctrs = self._ensure_l2_ticket_buffers(
-                rows, sub_bands, dev
+                rows, bands * sub_bands, dev
             )
             num_tiles_t = layout["num_tiles"]
             has_sh = 1 if shared is not None else 0
@@ -9201,7 +9202,8 @@ class MoeExpertsV41Plan:
                 local_rows: int,
                 ab_remap: int | bool,
             ) -> None:
-                work_ctrs.zero_()
+                if band_idx == 0:
+                    work_ctrs.zero_()
                 stream_ptr = torch.cuda.current_stream(dev).cuda_stream
                 if use_l2_persist and band_idx == 0:
                     _set_l2_persist_window(

@@ -25,13 +25,18 @@ def ab_ffn_split(local_rows: int) -> int:
     """Local-row count Qa for Half A of AB_FFN (Half B gets ``local_rows - Qa``).
 
     Uses a 5/8 asymmetric split when ``local_rows`` is at least 2048 and divisible
-    by 1024 (giving exact ``mc=512`` mHC chunks ``2560 / 1536`` at ``local=4096``)
-    so ``shared_experts(A)`` covers more of ``AG(B)`` while ``WO-B(B) + mHC(B) +
-    route(B)`` still covers ``AG(A)``; falls back to an exact 50/50 split otherwise.
+    by 1024 (giving exact ``mc=512`` mHC chunks ``2560 / 1536`` at ``local=4096``),
+    and a 64-aligned ~4/7 split (``2304 / 1728`` at ``local=4032``, ``1856 / 1426``
+    at ``local=3282``) for other ``local_rows >= 2048`` so ``shared_experts(A)``
+    covers ``AG(B)`` while ``WO-B(B) + mHC(B) + route(B)`` covers ``AG(A)``.
     """
-    if local_rows >= 2048 and (local_rows % 1024) == 0:
-        return (local_rows * 5) // 8
-    return local_rows // 2
+    if local_rows >= 2048:
+        if (local_rows % 1024) == 0:
+            return (local_rows * 5) // 8
+        qa = ((local_rows * 4 // 7) + 32) & ~63
+        if 64 <= qa <= local_rows - 64:
+            return qa
+    return (local_rows // 2) & ~15 if local_rows >= 32 else local_rows // 2
 
 
 def current_ab_ffn_state() -> tuple[int, object | None]:
@@ -111,15 +116,21 @@ class _HalfSPRows:
     )
 
     def __init__(
-        self, num_tokens: int, world_size: int, rank: int, start: int, rows: int
+        self,
+        num_tokens: int,
+        world_size: int,
+        rank: int,
+        start: int,
+        rows: int,
+        padded_rows: int | None = None,
     ) -> None:
         self.num_tokens = num_tokens
         self.world_size = world_size
         self.rank = rank
         self.local_rows = rows
-        self.padded_rows = num_tokens
+        self.padded_rows = num_tokens if padded_rows is None else padded_rows
         self.start = start
-        self.real_rows = rows
+        self.real_rows = max(0, min(rows, num_tokens - start))
 
 
 def can_ab_ffn_sp(sp_rows, mhc_mod, ffn: nn.Module, residual: torch.Tensor) -> bool:
@@ -127,9 +138,7 @@ def can_ab_ffn_sp(sp_rows, mhc_mod, ffn: nn.Module, residual: torch.Tensor) -> b
     if (
         sp_rows is None
         or sp_rows.world_size < 2
-        or sp_rows.num_tokens != sp_rows.padded_rows
         or sp_rows.local_rows < 512
-        or (sp_rows.local_rows % 16) != 0
     ):
         return False
     if (
@@ -173,7 +182,8 @@ def can_ab_ffn_sp(sp_rows, mhc_mod, ffn: nn.Module, residual: torch.Tensor) -> b
         return False
     hidden = int(residual.shape[-1])
     qa = ab_ffn_split(sp_rows.local_rows)
-    ma = sp_rows.world_size * qa
+    qb = sp_rows.local_rows - qa
+    ma = sp_rows.world_size * max(qa, qb)
     top_k = int(router.top_k)
     # Verify the larger Half AllGather fits the DirectMesh cyclic AG arena cleanly.
     ag_bytes = (
@@ -223,7 +233,8 @@ def run_ab_ffn_sp(
     device = residual.device
     mesh = sp_prefill._tp_direct_mesh()
     assert mesh is not None
-    M = sp_rows.num_tokens
+    M = sp_rows.padded_rows
+    num_tokens = sp_rows.num_tokens
     local = sp_rows.local_rows
     world = sp_rows.world_size
     rank = sp_rows.rank
@@ -338,7 +349,9 @@ def run_ab_ffn_sp(
             ),
         )
         w_a, i_a = router.route_local(
-            y_a, _HalfSPRows(M, world, rank, rank_start, Qa), input_ids=input_ids
+            y_a,
+            _HalfSPRows(num_tokens, world, rank, rank_start, Qa, padded_rows=M),
+            input_ids=input_ids,
         )
         rwts_all[r0_a:r1_a].copy_(w_a, non_blocking=True)
         ridx_all[r0_a:r1_a].copy_(i_a, non_blocking=True)
@@ -383,7 +396,9 @@ def run_ab_ffn_sp(
             ),
         )
         w_b, i_b = router.route_local(
-            y_b, _HalfSPRows(M, world, rank, rank_start + Qa, Qb), input_ids=input_ids
+            y_b,
+            _HalfSPRows(num_tokens, world, rank, rank_start + Qa, Qb, padded_rows=M),
+            input_ids=input_ids,
         )
         rwts_all[rb0:rb1].copy_(w_b, non_blocking=True)
         ridx_all[rb0:rb1].copy_(i_b, non_blocking=True)
@@ -445,7 +460,9 @@ def run_ab_ffn_sp(
             ),
         )
         w_a, i_a = router.route_local(
-            y_a, _HalfSPRows(M, world, rank, rank_start, Qa), input_ids=input_ids
+            y_a,
+            _HalfSPRows(num_tokens, world, rank, rank_start, Qa, padded_rows=M),
+            input_ids=input_ids,
         )
         outs_a, wait_ag_a = mesh.allgather_many_async(
             (val_a, sf_a, w_a, i_a), out_rows=(Ma, Ma, Ma, Ma), stream=main
@@ -474,7 +491,9 @@ def run_ab_ffn_sp(
             ),
         )
         w_b, i_b = router.route_local(
-            y_b, _HalfSPRows(M, world, rank, rank_start + Qa, Qb), input_ids=input_ids
+            y_b,
+            _HalfSPRows(num_tokens, world, rank, rank_start + Qa, Qb, padded_rows=M),
+            input_ids=input_ids,
         )
         outs_b, wait_ag_b = mesh.allgather_many_async(
             (val_b, sf_b, w_b, i_b), out_rows=(Mb, Mb, Mb, Mb), stream=main

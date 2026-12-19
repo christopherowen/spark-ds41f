@@ -334,16 +334,19 @@ def project_streams_chunk(
     block_M: int = 16,
     block_H: int = BLOCK_H,
     bands: int = 1,
+    mode: str = "post_pre",
 ):
-    """Chunked ``post_pre`` mHC stream projection writing coalesced ``(M_c, splits, ...)``
-    transposed partials into an L2-persisting scratch slab (0 spills, 0-ULP)."""
+    """Chunked ``post_pre`` / ``pre`` / ``broadcast`` mHC stream projection writing
+    coalesced ``(M_c, splits, ...)`` transposed partials into an L2-persisting
+    scratch slab (0 spills, 0-ULP)."""
     assert hidden_size % block_H == 0
+    assert mode in ("post_pre", "pre", "broadcast")
     assert 1 <= world <= MAX_RANK_ORDER_WORLD
     splits = hidden_size // block_H
     assert bands >= 1 and splits % bands == 0
     band_splits = splits // bands
     band_H = hidden_size // bands
-    K = MULT * hidden_size
+    K = hidden_size if mode == "broadcast" else MULT * hidden_size
     N = 32
     LANES = 8
     COLS = block_H // LANES
@@ -395,68 +398,97 @@ def project_streams_chunk(
             F_low[MIXES + i, j] = 0.0
         for k in T.unroll(MULT):
             coef[k] = pre_in[src, k]
-        for k in T.unroll(MULT):
-            coef[MULT + k] = post[src, k]
-        for k in T.unroll(MULT * MULT):
-            coef[2 * MULT + k] = comb[src, k // MULT, k % MULT]
-        for m in T.unroll(MULT):
-            for v in T.vectorized(COLS):
-                rv[m * COLS + v] = R[src, m * H + h0 + c0 + v]
-        if world == 1:
-            for v in T.vectorized(COLS):
-                xv[v] = X[0, src, h0 + c0 + v]
-        elif bands > 1:
-            band = sp // band_splits
-            bh0 = (sp % band_splits) * block_H
-            for r in T.unroll(world):
+        if mode == "post_pre":
+            for k in T.unroll(MULT):
+                coef[MULT + k] = post[src, k]
+            for k in T.unroll(MULT * MULT):
+                coef[2 * MULT + k] = comb[src, k // MULT, k % MULT]
+        if mode != "broadcast":
+            for m in T.unroll(MULT):
                 for v in T.vectorized(COLS):
-                    xv[v] = X[band, r, src, bh0 + c0 + v]
-                for v in T.unroll(COLS):
-                    if r == 0:
-                        av[v] = T.Cast(T.float32, xv[v])
-                    else:
-                        av[v] = av[v] + T.Cast(T.float32, xv[v])
-            for v in T.unroll(COLS):
-                xv[v] = T.Cast(T.bfloat16, av[v])
-        else:
-            for r in T.unroll(world):
+                    rv[m * COLS + v] = R[src, m * H + h0 + c0 + v]
+        if mode != "pre":
+            if world == 1:
                 for v in T.vectorized(COLS):
-                    xv[v] = X[r, src, h0 + c0 + v]
+                    xv[v] = X[0, src, h0 + c0 + v]
+            elif bands > 1:
+                band = sp // band_splits
+                bh0 = (sp % band_splits) * block_H
+                for r in T.unroll(world):
+                    for v in T.vectorized(COLS):
+                        xv[v] = X[band, r, src, bh0 + c0 + v]
+                    for v in T.unroll(COLS):
+                        if r == 0:
+                            av[v] = T.Cast(T.float32, xv[v])
+                        else:
+                            av[v] = av[v] + T.Cast(T.float32, xv[v])
                 for v in T.unroll(COLS):
-                    if r == 0:
-                        av[v] = T.Cast(T.float32, xv[v])
-                    else:
-                        av[v] = av[v] + T.Cast(T.float32, xv[v])
-            for v in T.unroll(COLS):
-                xv[v] = T.Cast(T.bfloat16, av[v])
+                    xv[v] = T.Cast(T.bfloat16, av[v])
+            else:
+                for r in T.unroll(world):
+                    for v in T.vectorized(COLS):
+                        xv[v] = X[r, src, h0 + c0 + v]
+                    for v in T.unroll(COLS):
+                        if r == 0:
+                            av[v] = T.Cast(T.float32, xv[v])
+                        else:
+                            av[v] = av[v] + T.Cast(T.float32, xv[v])
+                for v in T.unroll(COLS):
+                    xv[v] = T.Cast(T.bfloat16, av[v])
         for v in T.unroll(COLS):
             sq[v] = 0.0
             col[v] = 0.0
-        for n in T.unroll(MULT):
-            load_split_3(Fn, n * H + h0, F_shared, F_mid, F_low)
+        if mode == "broadcast":
+            load_split_3(Fn, h0, F_shared, F_mid, F_low)
             for v in T.unroll(COLS):
-                av[v] = coef[2 * MULT + n] * T.Cast(T.float32, rv[v])
-                av[v] = T.fma(coef[MULT + n], T.Cast(T.float32, xv[v]), av[v])
-                for m in T.unroll(1, MULT):
-                    av[v] = T.fma(
-                        coef[2 * MULT + m * MULT + n],
-                        T.Cast(T.float32, rv[m * COLS + v]),
-                        av[v],
-                    )
-                nv[v] = T.Cast(T.bfloat16, av[v])
-            if local_tok < M_c and global_tok < M_full:
-                for v in T.vectorized(COLS):
-                    R_out[global_tok, n * H + h0 + c0 + v] = nv[v]
-            for v in T.unroll(COLS):
-                av[v] = T.Cast(T.float32, nv[v])
-                A_shared[row, c0 + v] = av[v]
-                sq[v] += av[v] * av[v]
-                col[v] += coef[n] * av[v]
+                av[v] = T.Cast(T.float32, xv[v])
+                sq[v] = av[v] * av[v]
+            for v4 in T.unroll(COLS // 4):
+                for j in T.vectorized(4):
+                    A_shared[row, c0 + v4 * 4 + j] = av[v4 * 4 + j]
+            for n in T.unroll(MULT):
+                if local_tok < M_c and global_tok < M_full:
+                    for v in T.vectorized(COLS):
+                        R_out[global_tok, n * H + h0 + c0 + v] = xv[v]
+                for v in T.unroll(COLS):
+                    col[v] += coef[n] * av[v]
             T.sync_threads()
             T.gemm(A_shared, F_shared, C_local, transpose_B=True)
             T.gemm(A_shared, F_mid, C_local, transpose_B=True)
             T.gemm(A_shared, F_low, C_local, transpose_B=True)
             T.sync_threads()
+        else:
+            for n in T.unroll(MULT):
+                load_split_3(Fn, n * H + h0, F_shared, F_mid, F_low)
+                if mode == "post_pre":
+                    for v in T.unroll(COLS):
+                        av[v] = coef[2 * MULT + n] * T.Cast(T.float32, rv[v])
+                        av[v] = T.fma(coef[MULT + n], T.Cast(T.float32, xv[v]), av[v])
+                        for m in T.unroll(1, MULT):
+                            av[v] = T.fma(
+                                coef[2 * MULT + m * MULT + n],
+                                T.Cast(T.float32, rv[m * COLS + v]),
+                                av[v],
+                            )
+                        nv[v] = T.Cast(T.bfloat16, av[v])
+                    if local_tok < M_c and global_tok < M_full:
+                        for v in T.vectorized(COLS):
+                            R_out[global_tok, n * H + h0 + c0 + v] = nv[v]
+                else:
+                    for v in T.unroll(COLS):
+                        nv[v] = rv[n * COLS + v]
+                for v in T.unroll(COLS):
+                    av[v] = T.Cast(T.float32, nv[v])
+                    sq[v] += av[v] * av[v]
+                    col[v] += coef[n] * av[v]
+                for v4 in T.unroll(COLS // 4):
+                    for j in T.vectorized(4):
+                        A_shared[row, c0 + v4 * 4 + j] = av[v4 * 4 + j]
+                T.sync_threads()
+                T.gemm(A_shared, F_shared, C_local, transpose_B=True)
+                T.gemm(A_shared, F_mid, C_local, transpose_B=True)
+                T.gemm(A_shared, F_low, C_local, transpose_B=True)
+                T.sync_threads()
         for v in T.unroll(COLS):
             nv[v] = T.Cast(T.bfloat16, col[v])
         if local_tok < M_c and global_tok < M_full:
@@ -890,8 +922,10 @@ def project_streams(
             load_split_tf32(Fn, h0, F_shared, F_mid, F_low)
             for v in T.unroll(COLS):
                 av[v] = T.Cast(T.float32, xv[v])
-                A_shared[row, c0 + v] = av[v]
                 sq[v] = av[v] * av[v]
+            for v4 in T.unroll(COLS // 4):
+                for j in T.vectorized(4):
+                    A_shared[row, c0 + v4 * 4 + j] = av[v4 * 4 + j]
             for n in T.unroll(MULT):
                 if token < M:
                     for v in T.vectorized(COLS):
@@ -938,11 +972,13 @@ def project_streams(
                         nv[v] = rv[n * COLS + v]
                 for v in T.unroll(COLS):
                     av[v] = T.Cast(T.float32, nv[v])
-                    A_shared[row, c0 + v] = av[v]
                     sq[v] += av[v] * av[v]
                     col[v] += coef[n] * av[v]
                     if with_aux:
                         aux_col[v] = T.fma(T.float32(0.25), av[v], aux_col[v])
+                for v4 in T.unroll(COLS // 4):
+                    for j in T.vectorized(4):
+                        A_shared[row, c0 + v4 * 4 + j] = av[v4 * 4 + j]
                 T.sync_threads()
                 T.gemm(A_shared, F_shared, C_local, transpose_B=True)
                 T.gemm(A_shared, F_mid, C_local, transpose_B=True)
@@ -1519,11 +1555,13 @@ def project_streams_roce(
                     R_out[token, n * H + h0 + c0 + v] = nv[v]
             for v in T.unroll(COLS):
                 av[v] = T.Cast(T.float32, nv[v])
-                A_shared[row, c0 + v] = av[v]
                 sq[v] += av[v] * av[v]
                 col[v] += coef[n] * av[v]
                 if with_aux:
                     aux_col[v] = T.fma(T.float32(0.25), av[v], aux_col[v])
+            for v4 in T.unroll(COLS // 4):
+                for j in T.vectorized(4):
+                    A_shared[row, c0 + v4 * 4 + j] = av[v4 * 4 + j]
             T.sync_threads()
             if n == 0 and tx == 0:
                 T.call_extern(
@@ -2758,11 +2796,14 @@ def _finalize_sinkhorn(
 
 
 def _project_chunk_call(
-    hidden: int, world: int, bands: int = 1
+    hidden: int, world: int, bands: int = 1, mode: str = "post_pre"
 ) -> prepare.TileLangCall:
+    kw: dict = {"world": world}
     if bands > 1:
-        return prepare.call(project_streams_chunk, hidden, world=world, bands=bands)
-    return prepare.call(project_streams_chunk, hidden, world=world)
+        kw["bands"] = bands
+    if mode != "post_pre":
+        kw["mode"] = mode
+    return prepare.call(project_streams_chunk, hidden, **kw)
 
 
 def _finalize_prefill_call(
@@ -2786,8 +2827,8 @@ def _finalize_prefill_call(
 
 
 @cache
-def _project_chunk(hidden: int, world: int, bands: int = 1):
-    return _make(_project_chunk_call(hidden, world, bands))
+def _project_chunk(hidden: int, world: int, bands: int = 1, mode: str = "post_pre"):
+    return _make(_project_chunk_call(hidden, world, bands, mode))
 
 
 @cache
@@ -3012,7 +3053,7 @@ def _mhc_pre(
     splits = hidden // BLOCK_H
     if (
         tokens >= _PREFILL_CHUNK_MIN_ROWS
-        and mode == "post_pre"
+        and mode in ("post_pre", "pre", "broadcast")
         and roce_pending is None
         and not with_aux
         and not with_addend
@@ -3022,7 +3063,7 @@ def _mhc_pre(
     ):
         x_in = x if x.ndim in (3, 4) else x.unsqueeze(0)
         r_out_2d = updated.view(tokens, streams)
-        proj_c = _project_chunk(hidden, world, bands)
+        proj_c = _project_chunk(hidden, world, bands, mode)
         fin_c = _finalize_prefill(
             hidden, k, rms_eps, hc_eps, iterations, bool(write_bf16)
         )
@@ -3680,9 +3721,9 @@ class TileLangMHC(nn.Module):
                 ),
                 *(_finalize_call(hidden, k, *mix) for k in widths),
                 *(
-                    _project_chunk_call(hidden, world)
+                    _project_chunk_call(hidden, world, mode=mode)
                     for mode, world in entries
-                    if mode == "post_pre"
+                    if mode in ("post_pre", "pre", "broadcast")
                 ),
                 *(
                     _project_chunk_call(
@@ -3695,8 +3736,11 @@ class TileLangMHC(nn.Module):
                     and world >= 2
                     and (hidden // BLOCK_H) % (5 if hidden % (5 * 256) == 0 else 4) == 0
                 ),
-                _finalize_prefill_call(hidden, MULT * hidden, *mix, write_bf16=True),
-                _finalize_prefill_call(hidden, MULT * hidden, *mix, write_bf16=False),
+                *(
+                    _finalize_prefill_call(hidden, k, *mix, write_bf16=wb)
+                    for k in widths
+                    for wb in (True, False)
+                ),
                 _finalize_norm_call(hidden, self.rms_eps),
                 _finalize_norm_call(hidden, self.rms_eps, write_bf16=False),
                 *(_finalize_sinkhorn_call(hidden, k, *mix) for k in widths),
@@ -3717,9 +3761,10 @@ class TileLangMHC(nn.Module):
             add_opts = (False, True) if _SP_LOCAL_SHARED_USED else (False,)
             for mode, world in entries:
                 _project(hidden, mode, world)
+                if mode in ("post_pre", "pre", "broadcast"):
+                    _project_chunk(hidden, world, 1, mode)
                 if mode == "post_pre":
                     _project(hidden, mode, world, True)
-                    _project_chunk(hidden, world)
                     if _SP_LOCAL_SHARED_USED and world >= 4:
                         _project(hidden, mode, world, False, True)
                         _project(hidden, mode, world, True, True)
@@ -3732,8 +3777,8 @@ class TileLangMHC(nn.Module):
             for k in widths:
                 _finalize(hidden, k, *mix)
                 _finalize_sinkhorn(hidden, k, *mix)
-            _finalize_prefill(hidden, MULT * hidden, *mix, True)
-            _finalize_prefill(hidden, MULT * hidden, *mix, False)
+                _finalize_prefill(hidden, k, *mix, True)
+                _finalize_prefill(hidden, k, *mix, False)
             _finalize_norm(hidden, self.rms_eps)
             _finalize_norm(hidden, self.rms_eps, False)
             for w in post_worlds:

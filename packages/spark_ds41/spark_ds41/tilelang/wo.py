@@ -534,10 +534,10 @@ class TileLangWOProjection:
             full_cols,
             block_M=128,
             block_N=128,
-            block_K=128,
-            num_stages=2,
+            block_K=64,
+            num_stages=4,
             threads=256,
-            swizzle_panel=4,
+            swizzle_panel=8,
             groups=1,
             shards=world,
             round_shards=True,
@@ -806,41 +806,39 @@ class TileLangWOProjection:
                 sf,
             )
             defer_slot = _DEFERRED_WOB_SLOT.get()
-            if (
-                defer_slot is not None
-                and real == local
-                and local >= 1536
-                and (local % 16) == 0
-            ):
+            if defer_slot is not None and local >= 1536:
                 from spark_ds41.model.kernels import ab_ffn_split
 
                 qh = ab_ffn_split(local)
-                self.sp_full_b_kernel(
-                    xq[:qh],
-                    self.sp_full_b_weight,
-                    sf[:qh].view(torch.uint32),
-                    self.sp_full_b_sf,
-                    out[:qh],
-                )
-                held = [xq, sf, out, then]
-
-                def _run_wob_half_b() -> None:
-                    xq_h, sf_h, out_h, then_cb = held
-                    if xq_h is None:
-                        return
+                if 0 < qh < real:
                     self.sp_full_b_kernel(
-                        xq_h[qh:real],
+                        xq[:qh],
                         self.sp_full_b_weight,
-                        sf_h[qh:real].view(torch.uint32),
+                        sf[:qh].view(torch.uint32),
                         self.sp_full_b_sf,
-                        out_h[qh:real],
+                        out[:qh],
                     )
-                    held[:] = [None, None, None, None]
-                    if then_cb is not None:
-                        then_cb()
+                    held = [xq, sf, out, then]
 
-                defer_slot.append(_run_wob_half_b)
-                return out
+                    def _run_wob_half_b() -> None:
+                        xq_h, sf_h, out_h, then_cb = held
+                        if xq_h is None:
+                            return
+                        self.sp_full_b_kernel(
+                            xq_h[qh:real],
+                            self.sp_full_b_weight,
+                            sf_h[qh:real].view(torch.uint32),
+                            self.sp_full_b_sf,
+                            out_h[qh:real],
+                        )
+                        if real < local:
+                            columns.zero_(out_h[real:local])
+                        held[:] = [None, None, None, None]
+                        if then_cb is not None:
+                            then_cb()
+
+                    defer_slot.append(_run_wob_half_b)
+                    return out
             self.sp_full_b_kernel(
                 xq,
                 self.sp_full_b_weight,
