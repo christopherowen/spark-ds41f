@@ -1068,6 +1068,41 @@ class TypedFeaturesRecipeTest(unittest.TestCase):
         )
         self.assertNotIn("--additional-config", stripped_all["serve_args"])
 
+    def test_sink_secondary_gate_renders_and_clears(self):
+        base = recipe.resolve(load(self.CANDIDATE_82), "tp4-ring")
+        with_secondary = recipe.overlay(
+            {
+                "extends": {},
+                "set": {
+                    "sink": {
+                        "enabled": True,
+                        "threshold": 70000.0,
+                        "low_threshold": 40000.0,
+                        "bos_cos_threshold": 0.7,
+                    }
+                },
+            },
+            base,
+        )
+        self.assertEqual(
+            self._additional(with_secondary)["sink"],
+            {
+                "enabled": True,
+                "threshold": 70000.0,
+                "low_threshold": 40000.0,
+                "bos_cos_threshold": 0.7,
+            },
+        )
+        cleared = recipe.overlay(
+            {
+                "extends": {},
+                "unset": ["sink.low_threshold", "sink.bos_cos_threshold"],
+            },
+            with_secondary,
+        )
+        self.assertNotIn("low_threshold", self._additional(cleared)["sink"])
+        self.assertNotIn("bos_cos_threshold", self._additional(cleared)["sink"])
+
     def test_typed_feature_validation_and_legacy_env_conflicts(self):
         base = recipe.resolve(load(self.CANDIDATE_82), "tp4-ring")
         invalid_overlays = (
@@ -1111,6 +1146,13 @@ class TypedFeaturesRecipeTest(unittest.TestCase):
             {"sink": {"max_retries": -1}},
             {"sink": {"max_retries": False}},
             {"sink": {"enabled": False, "rejection": True}},
+            {"sink": {"low_threshold": 0, "bos_cos_threshold": 0.7}},
+            {"sink": {"low_threshold": 40000}},
+            {"sink": {"bos_cos_threshold": 0.7}},
+            {"sink": {"low_threshold": 40000, "bos_cos_threshold": 0.0}},
+            {"sink": {"low_threshold": 40000, "bos_cos_threshold": 1.1}},
+            {"sink": {"threshold": 70000, "low_threshold": 70000, "bos_cos_threshold": 0.7}},
+            {"sink": {"threshold": 70000, "low_threshold": 80000, "bos_cos_threshold": 0.7}},
             {"host": {"display_carveout_weights": "0"}},
             {"host": {"roce_aux_efficiency_cores": 1}},
             {"speculative": {"dead_rows_tau": -0.1}},
@@ -1172,6 +1214,8 @@ class TypedFeaturesRecipeTest(unittest.TestCase):
             "rejection": True,
             "column": 4,
             "threshold": 0.35,
+            "low_threshold": 0.2,
+            "bos_cos_threshold": 0.75,
             "max_retries": 2,
         }
         with_shape_override["shapes"]["tp1"]["sink"] = None
@@ -1181,7 +1225,15 @@ class TypedFeaturesRecipeTest(unittest.TestCase):
         self.assertEqual(self._additional(tp4_default)["sink"], {"enabled": False})
         self.assertEqual(
             self._additional(tp3_overridden)["sink"],
-            {"enabled": True, "rejection": True, "column": 4, "threshold": 0.35, "max_retries": 2},
+            {
+                "enabled": True,
+                "rejection": True,
+                "column": 4,
+                "threshold": 0.35,
+                "low_threshold": 0.2,
+                "bos_cos_threshold": 0.75,
+                "max_retries": 2,
+            },
         )
         self.assertNotIn("sink", self._additional(tp1_unset))
 

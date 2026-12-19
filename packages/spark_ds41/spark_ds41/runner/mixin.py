@@ -2894,15 +2894,27 @@ class SparkModelRunnerMixin:
         first_zero = int(np.argmin(decoding)) if not decoding.all() else num_reqs
         self._sink_decoding_ones_prefix = first_zero
 
-    def _sink_flags(self, input_batch: InputBatch) -> torch.Tensor:
+    def _sink_flags(
+        self,
+        input_batch: InputBatch,
+        sample_hidden_states: torch.Tensor | None = None,
+    ) -> torch.Tensor:
         assert self.sink is not None
         columns = self.model.get_sink_residual_columns()
+        get_bos = getattr(self.model, "get_sink_bos_hidden", None)
+        bos_hidden = (
+            get_bos()
+            if self.sink.config.has_secondary_gate and callable(get_bos)
+            else None
+        )
         flags = self.sink.flags(
             columns,
             input_batch.logits_indices,
             input_batch.cu_num_logits,
             input_batch.num_reqs,
             getattr(self, "_dead_row_cut", None),
+            sample_hidden_states=sample_hidden_states,
+            bos_hidden=bos_hidden,
         )
         return flags
 
@@ -3408,6 +3420,7 @@ class SparkModelRunnerMixin:
                 )
                 if (
                     self.sink.rejection
+                    and not self.sink.config.has_secondary_gate
                     and not has_min_tokens
                     and hasattr(head, "tilelang_vocab_greedy")
                     and hasattr(head, "packed_bf16_exponent_base")
@@ -3421,14 +3434,18 @@ class SparkModelRunnerMixin:
                         shard.num_org_elements,
                     )
                 else:
-                    sink_flags = self._sink_flags(input_batch)
+                    sink_flags = self._sink_flags(input_batch, sample_hidden_states)
             output = self._verify_greedily(
                 sample_hidden_states, input_batch, sink_flags, cut_cols=cut_cols
             )
             return self._finalize_spark_sample(
                 output, sample_hidden_states, input_batch, sink_flags
             )
-        sink_flags = self._sink_flags(input_batch) if self.sink is not None else None
+        sink_flags = (
+            self._sink_flags(input_batch, sample_hidden_states)
+            if self.sink is not None
+            else None
+        )
         if hasattr(input_batch, "ensure_expanded_idx_mapping"):
             input_batch.ensure_expanded_idx_mapping(self.input_buffers)
         if self._verifies_from_shards(input_batch, grammar_output, sink_flags):

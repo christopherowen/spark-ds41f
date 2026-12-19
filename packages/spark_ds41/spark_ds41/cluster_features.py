@@ -297,6 +297,8 @@ class SinkFeatureConfig:
     column: int | None = None
     threshold: float | None = None
     max_retries: int | None = None
+    low_threshold: float | None = None
+    bos_cos_threshold: float | None = None
 
 
 def get_sink_feature_config(vllm_config: Any = None) -> SinkFeatureConfig:
@@ -329,12 +331,25 @@ def get_sink_feature_config(vllm_config: Any = None) -> SinkFeatureConfig:
         if "max_retries" in sink_cfg and sink_cfg["max_retries"] is not None
         else None
     )
+    low_threshold = (
+        float(sink_cfg["low_threshold"])
+        if "low_threshold" in sink_cfg and sink_cfg["low_threshold"] is not None
+        else None
+    )
+    bos_cos_threshold = (
+        float(sink_cfg["bos_cos_threshold"])
+        if "bos_cos_threshold" in sink_cfg
+        and sink_cfg["bos_cos_threshold"] is not None
+        else None
+    )
     return SinkFeatureConfig(
         enabled=enabled,
         rejection=rejection,
         column=column,
         threshold=threshold,
         max_retries=max_retries,
+        low_threshold=low_threshold,
+        bos_cos_threshold=bos_cos_threshold,
     )
 
 

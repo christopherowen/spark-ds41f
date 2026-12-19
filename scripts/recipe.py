@@ -475,7 +475,15 @@ EXPERT_OFFLOAD_KEYS = frozenset({
     "dspark_slots",
 })
 PIPELINE_PARALLEL_KEYS = frozenset({"sparknet_p2p"})
-SINK_KEYS = frozenset({"enabled", "rejection", "column", "threshold", "max_retries"})
+SINK_KEYS = frozenset({
+    "enabled",
+    "rejection",
+    "column",
+    "threshold",
+    "max_retries",
+    "low_threshold",
+    "bos_cos_threshold",
+})
 
 
 def _is_int(value: object) -> bool:
@@ -738,6 +746,29 @@ def _validate_sink(sink_cfg: object) -> dict[str, object]:
         if not _is_finite_number(val) or val <= 0:
             raise SystemExit(f"sink.threshold must be a positive finite number, got {val!r}")
         out["threshold"] = val
+    if "low_threshold" in sink_cfg:
+        val = sink_cfg["low_threshold"]
+        if not _is_finite_number(val) or val <= 0:
+            raise SystemExit(
+                f"sink.low_threshold must be a positive finite number, got {val!r}"
+            )
+        out["low_threshold"] = val
+    if "bos_cos_threshold" in sink_cfg:
+        val = sink_cfg["bos_cos_threshold"]
+        if not _is_finite_number(val) or not (0.0 < float(val) <= 1.0):
+            raise SystemExit(
+                f"sink.bos_cos_threshold must be a finite number in (0, 1], got {val!r}"
+            )
+        out["bos_cos_threshold"] = val
+    if ("low_threshold" in out) != ("bos_cos_threshold" in out):
+        raise SystemExit(
+            "sink.low_threshold and sink.bos_cos_threshold must be set together"
+        )
+    if "low_threshold" in out and "threshold" in out:
+        if float(out["low_threshold"]) >= float(out["threshold"]):
+            raise SystemExit(
+                "sink.low_threshold must be strictly less than sink.threshold"
+            )
     if out.get("rejection") is True and out.get("enabled") is False:
         raise SystemExit("sink.rejection cannot be true when sink.enabled is false")
     return out

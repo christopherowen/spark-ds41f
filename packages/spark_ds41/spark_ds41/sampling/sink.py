@@ -109,13 +109,19 @@ class SinkConfig:
 
     # Column of the pre-norm residual watched at every sampled row.
     column: int
-    # |residual[column]| above which the row is sunk.
+    # |residual[column]| above which the row is sunk unconditionally.
     threshold: float
     # Hold the last sampled token as draft zero and reject it when sunk (the
     # fix); off counts only and leaves decoding as it is.
     rejection: bool
     # Alternates kept per provisional token: the rejections a position may take.
     max_retries: int
+    # Optional secondary band: when both are set, a row with
+    # low_threshold < |residual[column]| <= threshold is also flagged if its
+    # post-norm hidden state has cosine similarity >= bos_cos_threshold with
+    # the model's position-0 BOS post-norm hidden state.
+    low_threshold: float | None = None
+    bos_cos_threshold: float | None = None
 
     @classmethod
     def for_model(cls, vllm_config: VllmConfig) -> SinkConfig | None:
@@ -187,11 +193,39 @@ class SinkConfig:
         )
         if rejection and max_retries < 1:
             raise ValueError("VLLM_SINK_REJECTION_MAX_RETRIES must be at least 1.")
+
+        low_threshold = sink_feat.low_threshold
+        bos_cos_threshold = sink_feat.bos_cos_threshold
+        if (low_threshold is None) != (bos_cos_threshold is None):
+            raise ValueError(
+                "sink.low_threshold and sink.bos_cos_threshold must be set together."
+            )
+        if low_threshold is not None:
+            assert bos_cos_threshold is not None
+            if low_threshold <= 0 or low_threshold >= threshold:
+                raise ValueError(
+                    f"sink.low_threshold ({low_threshold}) must satisfy "
+                    f"0 < low_threshold < threshold ({threshold})."
+                )
+            if not (0.0 < bos_cos_threshold <= 1.0):
+                raise ValueError(
+                    f"sink.bos_cos_threshold ({bos_cos_threshold}) must be in (0, 1]."
+                )
+
         return cls(
             column=column,
             threshold=threshold,
             rejection=rejection,
             max_retries=max_retries,
+            low_threshold=low_threshold,
+            bos_cos_threshold=bos_cos_threshold,
+        )
+
+    @property
+    def has_secondary_gate(self) -> bool:
+        """Whether the secondary (low_threshold, bos_cos_threshold) gate is active."""
+        return (
+            self.low_threshold is not None and self.bos_cos_threshold is not None
         )
 
     @property
