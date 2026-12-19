@@ -2760,7 +2760,12 @@ class SparkModelRunnerMixin:
                         False,
                     ),
                 ),
-                ("KV transfer", self.vllm_config.kv_transfer_config is not None),
+                (
+                    "KV transfer",
+                    self.vllm_config.kv_transfer_config is not None
+                    and self.vllm_config.kv_transfer_config.kv_connector
+                    != "SparkNVMeKVConnector",
+                ),
                 (
                     "request boundary checkpoints",
                     getattr(self.vllm_config, "use_request_boundary_checkpoints", False),

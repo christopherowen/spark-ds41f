@@ -31,6 +31,11 @@ _SPEC_MODULE = "spark_ds41.kv_offload.spec"
 class SparkNVMeKVConnector(OffloadingConnector):
     """Lossless local-NVMe io_uring KV cache offloading connector for DSv4.1."""
 
+    # OffloadingConnector.start_load_kv reads only OffloadingConnectorMetadata
+    # block IDs and never inspects attn_metadata, so FULL CUDA-graph decode
+    # steps can stay on the fast stage_full_cudagraph_attn path.
+    skips_attn_metadata_for_full_cg: bool = True
+
     def __init__(
         self,
         vllm_config: VllmConfig,

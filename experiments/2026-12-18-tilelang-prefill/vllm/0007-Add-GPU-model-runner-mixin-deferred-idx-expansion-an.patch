@@ -3242,7 +3242,7 @@ index c2aed6c2..5d6f783d 100644
  
          if self.dcp_size > 1 and not (dummy_run and skip_attn_for_dummy_run):
              input_buffers = self.input_buffers
-@@ -2072,33 +2565,63 @@ class GPUModelRunner(LoRAModelRunnerMixin):
+@@ -2072,33 +2565,69 @@ class GPUModelRunner(LoRAModelRunnerMixin):
                  for_capture=dummy_run and batch_desc.cg_mode == CUDAGraphMode.FULL,
              )
          elif not (dummy_run and skip_attn_for_dummy_run):
@@ -3280,7 +3280,14 @@ index c2aed6c2..5d6f783d 100644
 +                and getattr(
 +                    self.cudagraph_manager, "captures_full_attn_metadata", False
 +                )
-+                and self.kv_connector is NO_OP_KV_CONNECTOR
++                and (
++                    self.kv_connector is NO_OP_KV_CONNECTOR
++                    or getattr(
++                        getattr(self.kv_connector, "kv_connector", None),
++                        "skips_attn_metadata_for_full_cg",
++                        False,
++                    )
++                )
 +                and (
 +                    self.speculator is None
 +                    or not getattr(
