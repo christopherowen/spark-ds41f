@@ -1,0 +1,265 @@
+From 49fac222260457c4414e09ebc008dd4b4c93b2c9 Mon Sep 17 00:00:00 2001
+From: Hyungtae Kim <656610+hyungtae@users.noreply.github.com>
+Date: Tue, 1 Dec 2026 12:23:31 -0800
+Subject: [PATCH] perf(dspark): screened Markov drafting for batched requests
+
+Base: vLLM 19f2c20ed4d64ae22bd009ceacadd85e2a81e354 plus the candidate-74
+series (0001..0869), released as spark-ds41f-1126.
+
+Rationale:
+DSparkSpeculator._sample_sequential() takes the exact screened Markov path
+(screen_draft_logits_local + screened_markov_greedy_pairs_local) only when
+num_reqs == 1. With two or more requests it projects the full vocabulary
+shard for every draft row. In a c=8 decode profile on four GB10s (TP4),
+vocab_packed_projection took 16.64 ms over 14 steps.
+
+1. Use the screened path when num_reqs <= 16 and
+   num_reqs * active_steps <= 64, in place of num_reqs == 1. The existing
+   active_steps <= 16 bound stays. At 5 draft tokens that is up to 12
+   requests; up to 8 was measured.
+2. For num_reqs > 1, screen the draft rows in step-major order
+   (active_steps, num_reqs, H), so each Markov step reads one contiguous
+   [num_reqs, ...] slice.
+3. Raise the floor of the screen-base scratch in _vocab_screen_base_buffers
+   from 16 to 64 rows, so the buffer bound at load already fits 64 rows
+   and CUDA graphs captured at different batch sizes share it.
+The num_reqs == 1 path is unchanged.
+
+Quality:
+Exact in the unit test: draft tokens, runner-up tokens, top-2 margins
+and Markov step embeddings match the dense path bit for bit. Target
+verification is unchanged. End to end on four GB10s, served outputs matched
+the unpatched tree on 32/32 prompts at concurrency 1, 2, 4 and 8, with two
+loads per tree in one boot.
+
+Tests:
+The candidate-64 version of this patch dropped the active_steps <= 16
+bound; this version keeps it.
+One new test (test_batched_screened_markov_matches_dense_and_cudagraph_replay,
+top2 on and off). On candidate-74 in the spark-ds41f:1120 image:
+test_dspark_greedy_markov.py and test_deepseek_v41_tilelang_vocab.py,
+162 passed, 6 skipped on GB10 (160 without this patch); PDL sources
+0 violations. On candidate-64: test_dspark_greedy_markov.py, 65 passed.
+
+Upstream-status: Local deployment patch pending upstream submission.
+---
+ tests/v1/worker/test_dspark_greedy_markov.py  | 138 ++++++++++++++++++
+ vllm/models/deepseek_v4_1/tilelang/vocab.py   |   2 +-
+ .../gpu/spec_decode/dspark/speculator.py      |  30 +++-
+ 3 files changed, 162 insertions(+), 8 deletions(-)
+
+diff --git a/tests/v1/worker/test_dspark_greedy_markov.py b/tests/v1/worker/test_dspark_greedy_markov.py
+index 44a3c3240..fa57781c1 100644
+--- a/tests/v1/worker/test_dspark_greedy_markov.py
++++ b/tests/v1/worker/test_dspark_greedy_markov.py
+@@ -751,3 +751,141 @@ def test_dflash_propose_uses_eager_for_partial_adaptive_spec_cap(monkeypatch):
+         num_speculative_tokens=5,
+     )
+     assert recorded == [("dispatch", False), ("gen", 5)]
++
++
++@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
++@pytest.mark.parametrize("top2", [False, True])
++def test_batched_screened_markov_matches_dense_and_cudagraph_replay(top2, monkeypatch):
++    from vllm.models.deepseek_v4_1.nvidia.dspark import DSparkDeepseekV4ForCausalLM
++    from vllm.models.deepseek_v4_1.tilelang import vocab
++    from vllm.v1.worker.gpu.spec_decode.dspark import speculator
++    from vllm.v1.worker.gpu.spec_decode.dspark.speculator import DSparkSpeculator
++
++    monkeypatch.setattr(
++        speculator, "tensor_model_parallel_all_gather", lambda pairs, dim=-1: pairs
++    )
++    monkeypatch.setattr(
++        speculator, "get_tensor_model_parallel_world_size", lambda: 1
++    )
++
++    device = "cuda"
++    shard_vocab, vocab_start, k_head, rank, n_spec = 1000, 32320, 512, 256, 5
++    padded = 1024
++    gen = torch.Generator(device=device).manual_seed(4242 + int(top2))
++
++    w_head = (torch.randn(padded, k_head, generator=gen, device=device) * 0.02).bfloat16()
++    w_head[shard_vocab - 1] = w_head[5]
++    p_head = vocab.pack_bf16_weight(w_head)
++    head_layer = SimpleNamespace(
++        weight=p_head.values,
++        weight_exception_rows=p_head.exception_rows,
++        weight_exception_entries=p_head.exception_entries,
++        weight_row_offsets=p_head.row_offsets,
++        packed_bf16_in_features=k_head,
++        packed_bf16_exponent_base=p_head.exponent_base,
++    )
++    vocab.prepare_packed_head(head_layer, torch.float32)
++
++    w2 = (torch.randn(padded, rank, generator=gen, device=device) * 0.05).bfloat16()
++    w2[shard_vocab - 1] = w2[5]
++    p_w2 = vocab.pack_bf16_weight(w2)
++    markov_layer = SimpleNamespace(
++        weight=p_w2.values,
++        weight_exception_rows=p_w2.exception_rows,
++        weight_exception_entries=p_w2.exception_entries,
++        weight_row_offsets=p_w2.row_offsets,
++        packed_bf16_in_features=rank,
++        packed_bf16_exponent_base=p_w2.exponent_base,
++        tilelang_max_rows=16,
++        tilelang_markov_head=True,
++    )
++    vocab.prepare_packed_head(markov_layer, torch.float32)
++
++    table = (torch.randn(129280, rank, generator=gen, device=device) * 0.5).bfloat16()
++    logits_proc = SimpleNamespace(
++        use_tilelang_vocab_projection=True,
++        scale=1.0,
++        soft_cap=None,
++    )
++
++    def make_model(fuses_screened: bool):
++        m = SimpleNamespace(
++            lm_head=head_layer,
++            logits_processor=logits_proc,
++            supports_local_draft_argmax=lambda: False,
++            vocab_parallel_greedy=True,
++            draft_id_to_target_id=None,
++            draft_vocab_shard=(vocab_start, shard_vocab),
++            markov_embed_table=lambda: table,
++            fuses_screened_markov_greedy=fuses_screened,
++            model=SimpleNamespace(
++                norm=lambda x: x,
++                markov_head=SimpleNamespace(markov_w2=markov_layer),
++            ),
++        )
++        m.compute_draft_logits_local = lambda x: vocab.project_head(head_layer, x)
++        m.markov_greedy_pairs_local = MethodType(
++            DSparkDeepseekV4ForCausalLM.markov_greedy_pairs_local, m
++        )
++        m.screen_draft_logits_local = MethodType(
++            DSparkDeepseekV4ForCausalLM.screen_draft_logits_local, m
++        )
++        m.screened_markov_greedy_pairs_local = MethodType(
++            DSparkDeepseekV4ForCausalLM.screened_markov_greedy_pairs_local, m
++        )
++        return m
++
++    max_reqs = 8
++    hidden = (torch.randn(max_reqs * n_spec, k_head, generator=gen, device=device) * 0.5).bfloat16()
++    results = {}
++    for screened in (False, True):
++        spec = _vocab_parallel_speculator(
++            make_model(screened), max_reqs, n_spec, rank, top2, device
++        )
++        for reqs in (8, 1, 5):
++            DSparkSpeculator._sample_sequential(spec, reqs, hidden[: reqs * n_spec])
++            torch.cuda.synchronize()
++            results[(screened, reqs)] = (
++                spec.draft_tokens[:reqs].clone(),
++                spec.draft_runner_up_tokens[:reqs].clone(),
++                spec.draft_top2_margins[:reqs].view(torch.int32).clone(),
++                spec._markov_step_embed[:reqs].view(torch.int16).clone(),
++            )
++        if screened:
++            assert head_layer._tilelang_screen_base_scratch[0].shape[0] >= 64
++
++    for reqs in (8, 1, 5):
++        for a, b in zip(results[(True, reqs)], results[(False, reqs)], strict=True):
++            assert torch.equal(a, b), (top2, reqs)
++
++    spec_cg = _vocab_parallel_speculator(make_model(True), max_reqs, n_spec, rank, top2, device)
++    DSparkSpeculator._sample_sequential(spec_cg, 1, hidden[:n_spec])
++    torch.cuda.synchronize()
++    scratch_ptr = head_layer._tilelang_screen_base_scratch[0].data_ptr()
++
++    g1 = torch.cuda.CUDAGraph()
++    with torch.cuda.graph(g1):
++        DSparkSpeculator._sample_sequential(spec_cg, 1, hidden[:n_spec])
++    g8 = torch.cuda.CUDAGraph()
++    with torch.cuda.graph(g8):
++        DSparkSpeculator._sample_sequential(spec_cg, 8, hidden[: 8 * n_spec])
++    assert head_layer._tilelang_screen_base_scratch[0].data_ptr() == scratch_ptr
++
++    allocated = torch.accelerator.memory_allocated()
++    g1.replay()
++    torch.cuda.synchronize()
++    assert torch.equal(spec_cg.draft_tokens[:1], results[(False, 1)][0])
++    g8.replay()
++    torch.cuda.synchronize()
++    assert torch.accelerator.memory_allocated() == allocated
++    for a, b in zip(
++        (
++            spec_cg.draft_tokens[:8],
++            spec_cg.draft_runner_up_tokens[:8],
++            spec_cg.draft_top2_margins[:8].view(torch.int32),
++            spec_cg._markov_step_embed[:8].view(torch.int16),
++        ),
++        results[(False, 8)],
++        strict=True,
++    ):
++        assert torch.equal(a, b), top2
+diff --git a/vllm/models/deepseek_v4_1/tilelang/vocab.py b/vllm/models/deepseek_v4_1/tilelang/vocab.py
+index 58e980a4c..223cac0f8 100644
+--- a/vllm/models/deepseek_v4_1/tilelang/vocab.py
++++ b/vllm/models/deepseek_v4_1/tilelang/vocab.py
+@@ -5522,7 +5522,7 @@ def _vocab_screen_base_buffers(
+ ]:
+     """Persistent screen-base scratch kept separate from per-step refinement
+     buffers so upper bounds stay intact across sequential Markov steps."""
+-    cap = max(rows, 16)
++    cap = max(rows, 64)
+     scratch = getattr(layer, "_tilelang_screen_base_scratch", None)
+     if (
+         scratch is None
+diff --git a/vllm/v1/worker/gpu/spec_decode/dspark/speculator.py b/vllm/v1/worker/gpu/spec_decode/dspark/speculator.py
+index 48d9cd6d4..0ab436e19 100644
+--- a/vllm/v1/worker/gpu/spec_decode/dspark/speculator.py
++++ b/vllm/v1/worker/gpu/spec_decode/dspark/speculator.py
+@@ -612,16 +612,31 @@ class DSparkSpeculator(DFlashSpeculator):
+         use_screened_markov = (
+             vocab_parallel
+             and not local_head
+-            and num_reqs == 1
++            and num_reqs <= 16
+             and active_steps <= 16
++            and num_reqs * active_steps <= 64
+             and getattr(self.model, "fuses_screened_markov_greedy", False)
+         )
+         if local_head:
+             base_logits = self.model.compute_local_draft_logits(sample_hidden)
+         elif use_screened_markov:
+-            screened_norm, screened_u_base, screened_x_norm = (
+-                self.model.screen_draft_logits_local(sample_hidden)
+-            )
++            if num_reqs == 1:
++                screened_norm, screened_u_base, screened_x_norm = (
++                    self.model.screen_draft_logits_local(sample_hidden)
++                )
++            else:
++                step_major = (
++                    sample_hidden.view(num_reqs, active_steps, -1)
++                    .transpose(0, 1)
++                    .contiguous()
++                    .view(num_reqs * active_steps, -1)
++                )
++                screened_norm, screened_u_base, screened_x_norm = (
++                    self.model.screen_draft_logits_local(step_major)
++                )
++                screened_norm = screened_norm.view(active_steps, num_reqs, -1)
++                screened_u_base = screened_u_base.view(active_steps, num_reqs, -1)
++                screened_x_norm = screened_x_norm.view(active_steps, num_reqs)
+             base_logits = None
+         elif vocab_parallel:
+             if can_unfuse_markov:
+@@ -687,11 +702,12 @@ class DSparkSpeculator(DFlashSpeculator):
+                 use_top2 = self._enable_top2_branch
+                 pairs = self._greedy_shard_pairs[:num_reqs]
+                 if use_screened_markov:
++                    step_sl = slice(i, i + 1) if num_reqs == 1 else i
+                     self.model.screened_markov_greedy_pairs_local(
+                         markov_embed,
+-                        screened_norm[i : i + 1],
+-                        screened_u_base[i : i + 1],
+-                        screened_x_norm[i : i + 1],
++                        screened_norm[step_sl],
++                        screened_u_base[step_sl],
++                        screened_x_norm[step_sl],
+                         pairs,
+                         top2=use_top2,
+                     )
