@@ -3242,7 +3242,7 @@ index c2aed6c2..5d6f783d 100644
  
          if self.dcp_size > 1 and not (dummy_run and skip_attn_for_dummy_run):
              input_buffers = self.input_buffers
-@@ -2072,33 +2565,69 @@ class GPUModelRunner(LoRAModelRunnerMixin):
+@@ -2072,33 +2565,70 @@ class GPUModelRunner(LoRAModelRunnerMixin):
                  for_capture=dummy_run and batch_desc.cg_mode == CUDAGraphMode.FULL,
              )
          elif not (dummy_run and skip_attn_for_dummy_run):
