@@ -71,53 +71,64 @@ diff --git a/vllm/v1/worker/gpu/model_runner.py b/vllm/v1/worker/gpu/model_runne
 index 7a1d245d1..d8c4128f4 100644
 --- a/vllm/v1/worker/gpu/model_runner.py
 +++ b/vllm/v1/worker/gpu/model_runner.py
-@@ -2388,7 +2388,10 @@ class GPUModelRunner(SparkModelRunnerMixin, LoRAModelRunnerMixin):
+@@ -2388,7 +2388,14 @@ class GPUModelRunner(SparkModelRunnerMixin, LoRAModelRunnerMixin):
              else getattr(scheduler_output, "prefill_segment_final", True)
          )
          # Drain transfers that still read pages this step may reuse.
 -        self.kv_connector.handle_preemptions(scheduler_output)
-+        if prefill_segment_final or getattr(
-+            scheduler_output, "kv_connector_metadata", None
-+        ) is not None:
++        kv_meta = getattr(scheduler_output, "kv_connector_metadata", None)
++        seg0_has_loads = (
++            not prefill_segment_final
++            and kv_meta is not None
++            and bool(getattr(kv_meta, "load_jobs", None))
++        )
++        if prefill_segment_final or kv_meta is not None:
 +            self.kv_connector.handle_preemptions(scheduler_output)
          if not dummy_run:
              if prefill_segment_final:
                  self.draft_tokens_handler.begin_step(scheduler_output)
-@@ -2938,9 +2940,10 @@ class GPUModelRunner(SparkModelRunnerMixin, LoRAModelRunnerMixin):
+@@ -2938,9 +2945,10 @@ class GPUModelRunner(SparkModelRunnerMixin, LoRAModelRunnerMixin):
                      # NOTE(woosuk): Here, we don't need to pass the input tensors,
                      # because they are already copied to the CUDA graph input buffers.
                      assert self.cudagraph_manager is not None
 -                    self.kv_connector.pre_forward(
 -                        scheduler_output, input_batch, attn_metadata=attn_metadata
 -                    )
-+                    if prefill_segment_final:
++                    if prefill_segment_final or seg0_has_loads:
 +                        self.kv_connector.pre_forward(
 +                            scheduler_output, input_batch, attn_metadata=attn_metadata
 +                        )
                      model_output = self.cudagraph_manager.run_fullgraph(batch_desc)
                  else:
                      # For piecewise and eager mode, just call model().
-@@ -2971,9 +2974,10 @@ class GPUModelRunner(SparkModelRunnerMixin, LoRAModelRunnerMixin):
+@@ -2971,9 +2979,10 @@ class GPUModelRunner(SparkModelRunnerMixin, LoRAModelRunnerMixin):
                          skip_compiled=skip_compiled,
                          is_padding=input_batch.is_padding,
                      ):
 -                        self.kv_connector.pre_forward(
 -                            scheduler_output, input_batch, attn_metadata=attn_metadata
 -                        )
-+                        if prefill_segment_final:
++                        if prefill_segment_final or seg0_has_loads:
 +                            self.kv_connector.pre_forward(
 +                                scheduler_output, input_batch, attn_metadata=attn_metadata
 +                            )
                          if ubatch_state is not None:
                              assert self.ubatch_runner is not None
                              model_output = self.ubatch_runner.run(
-@@ -2998,7 +3002,8 @@ class GPUModelRunner(SparkModelRunnerMixin, LoRAModelRunnerMixin):
+@@ -2998,7 +3007,15 @@ class GPUModelRunner(SparkModelRunnerMixin, LoRAModelRunnerMixin):
              ):
                  self.layer_progress._suppress_hook = False
  
 -        self.kv_connector.finish_forward()
 +        if prefill_segment_final:
 +            self.kv_connector.finish_forward()
++        elif seg0_has_loads:
++            if getattr(self.kv_connector, "_pending_load_kwargs", None) is not None:
++                self.kv_connector._start_load_kv()
++            self.kv_connector.finish_forward()
++            base_conn = getattr(self.kv_connector, "kv_connector", None)
++            if base_conn is not None and hasattr(base_conn, "clear_connector_metadata"):
++                base_conn.clear_connector_metadata()
  
          if (
              record_segment_end

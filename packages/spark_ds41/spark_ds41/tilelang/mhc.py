@@ -103,7 +103,6 @@ _PREFILL_PROJECT_CHUNK_PASS_CONFIGS = {
     tilelang.PassConfigKey.TL_DISABLE_THREAD_STORAGE_SYNC: True,
 }
 _L2_CHUNK_ROWS = 512
-_PREFILL_BAND_OVERLAP_CHUNKS = 1
 _L2_PERSIST_LIMIT_BYTES = 12 * 1024 * 1024
 
 
@@ -3077,70 +3076,6 @@ def _mhc_pre(
         start_off = 0
         l2_enabled = False
         try:
-            if (
-                _PREFILL_BAND_OVERLAP_CHUNKS > 1
-                and bands > 1
-                and finish_tail is not None
-                and 0 < ready_bands < bands
-                and tokens > _L2_CHUNK_ROWS
-            ):
-                # Run ready bands across the leading chunks (~900 us of GPU work)
-                # so the trailing RDMA bands finish completely before awaiting them.
-                pre_rows = min(tokens, _PREFILL_BAND_OVERLAP_CHUNKS * _L2_CHUNK_ROWS)
-                _, _, P_m, S_m, C_m, Q_m = _l2_chunk_buffers(
-                    dev, hidden, pre_rows, chunks=_PREFILL_BAND_OVERLAP_CHUNKS
-                )
-                proj_c(
-                    x_in,
-                    source,
-                    mix_post,
-                    mix_comb,
-                    pre,
-                    fn,
-                    r_out_2d,
-                    P_m,
-                    S_m,
-                    C_m,
-                    Q_m,
-                    0,
-                    0,
-                    int(ready_bands),
-                )
-                finish_tail()
-                tail_done = True
-                proj_c(
-                    x_in,
-                    source,
-                    mix_post,
-                    mix_comb,
-                    pre,
-                    fn,
-                    r_out_2d,
-                    P_m,
-                    S_m,
-                    C_m,
-                    Q_m,
-                    0,
-                    int(ready_bands),
-                    int(bands - ready_bands),
-                )
-                fin_c(
-                    P_m,
-                    S_m,
-                    C_m,
-                    Q_m,
-                    scale,
-                    base,
-                    norm,
-                    post[:pre_rows],
-                    comb[:pre_rows],
-                    pre_out[:pre_rows],
-                    y[:pre_rows],
-                    y_q[:pre_rows],
-                    y_sf[:pre_rows],
-                )
-                start_off = pre_rows
-
             if start_off < tokens:
                 slab, slab_bytes, P_full, S_full, C_full, Q_full = _l2_chunk_buffers(
                     dev, hidden, _L2_CHUNK_ROWS

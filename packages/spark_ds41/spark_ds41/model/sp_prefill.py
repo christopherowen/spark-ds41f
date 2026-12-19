@@ -859,13 +859,12 @@ class SPRows:
         if then is not None:
             then()
         if self.unreduced and bands >= 2:
-            # Leave the last 2 bands (when bands >= 3, else 1) in flight behind
-            # W2 compute so mHC does not stall awaiting band (bands - 2)'s RDMA
-            # before starting ready bands 0..ready_bands-1 across its leading chunks.
+            # Leave the final band (bands - 1) in flight behind W2 compute so
+            # mHC runs bands 0..bands-2 on chunk 0 before awaiting the final band.
             cur_st = torch.cuda.current_stream(device)
             waits = getattr(session, "_waits", None)
             if isinstance(waits, list) and len(waits) == bands:
-                ready_bands = bands - (2 if bands >= 3 else 1)
+                ready_bands = bands - 1
                 for b_done in range(ready_bands):
                     w = waits[b_done]
                     if w is not None:

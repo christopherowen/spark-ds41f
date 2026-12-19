@@ -198,34 +198,24 @@ def configure_persisting_l2(
             "cuDeviceGetAttribute(MAX_PERSISTING_L2_CACHE_SIZE)",
         )
         want = persisting_l2_bytes(env_raw, max_bytes)
-        want_fetch_gran = 128 if _is_sm121() else 0
-        applied_fetch_gran = 0
-        if want > 0 or env_raw is not None or want_fetch_gran > 0:
+        if want > 0 or env_raw is not None:
             limit = cu.CUlimit.CU_LIMIT_PERSISTING_L2_CACHE_SIZE
             ctx = check(cu.cuDevicePrimaryCtxRetain(dev), "cuDevicePrimaryCtxRetain")
             check(cu.cuCtxPushCurrent(ctx), "cuCtxPushCurrent")
             try:
-                if want > 0 or env_raw is not None:
-                    check(cu.cuCtxSetLimit(limit, want), "cuCtxSetLimit")
-                    applied = int(check(cu.cuCtxGetLimit(limit), "cuCtxGetLimit"))
-                if want_fetch_gran > 0:
-                    gran_limit = cu.CUlimit.CU_LIMIT_MAX_L2_FETCH_GRANULARITY
-                    if cu.cuCtxSetLimit(gran_limit, want_fetch_gran)[0] == cu.CUresult.CUDA_SUCCESS:
-                        res_g = cu.cuCtxGetLimit(gran_limit)
-                        if res_g[0] == cu.CUresult.CUDA_SUCCESS:
-                            applied_fetch_gran = int(res_g[1])
+                check(cu.cuCtxSetLimit(limit, want), "cuCtxSetLimit")
+                applied = int(check(cu.cuCtxGetLimit(limit), "cuCtxGetLimit"))
             finally:
                 cu.cuCtxPopCurrent()
                 cu.cuDevicePrimaryCtxRelease(dev)
         logger.info(
             "[l2_prefetch] persisting L2 set-aside on cuda:%d: L2 %.1f MiB, "
-            "max %.1f MiB, requested %.1f MiB, now %.1f MiB (L2 fetch gran=%dB)",
+            "max %.1f MiB, requested %.1f MiB, now %.1f MiB",
             idx,
             l2_bytes / (1024 * 1024),
             max_bytes / (1024 * 1024),
             want / (1024 * 1024),
             applied / (1024 * 1024),
-            applied_fetch_gran,
         )
     except Exception as exc:  # noqa: BLE001
         logger.warning(

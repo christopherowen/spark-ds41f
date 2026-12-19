@@ -1119,7 +1119,12 @@ static void serve(reader_t *reader, step_t step) {
         control_store(reader, CTRL_PHASE, PHASE_FAILED);
         return;
     }
-    /* The rows are in place before the GPU can see the step. */
+    /* The rows are in place before the GPU can see the step.
+     * On ARM64, drain write-combining (Normal Non-Cacheable) staging buffers
+     * before publishing CTRL_ROWS_SEQ in cacheable mapped control memory. */
+#if defined(__aarch64__)
+    __asm__ __volatile__("dmb sy" ::: "memory");
+#endif
     __atomic_store_n(&reader->control[CTRL_ROWS_SEQ], step.sequence, __ATOMIC_RELEASE);
     control_store(reader, CTRL_PHASE, PHASE_IDLE);
     uint64_t published_at = now_ns();

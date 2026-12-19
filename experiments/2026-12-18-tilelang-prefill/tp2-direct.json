@@ -1,5 +1,5 @@
 {
-  "notes": "Pure-TileLang stack r12d on tp2-direct (dgx1..dgx2): fail-closed SparkNet RoCE-only (VLLM_DISABLE_PYNCCL=1, 160 MiB DirectMesh, 4 MiB max collective), dyn-draft7 (5<->7), c86 pool-slack bypass + heap trim + 1-bit scales + vision offload, global_slots=11480 (+240 over c86 11240), half_life=128, lookahead_topk=4, c86 adaptive verification.",
+  "notes": "Pure-TileLang stack r12d on tp2-direct (dgx1..dgx2): fail-closed SparkNet RoCE-only (VLLM_DISABLE_PYNCCL=1, 160 MiB DirectMesh, 4 MiB max collective), dyn-draft7 (5<->7), c86 pool-slack bypass + heap trim + 1-bit scales + vision offload, global_slots=11280 (+240 over c86 11240), half_life=128, lookahead_topk=4, c86 adaptive verification.",
   "extends": {
     "config": "config/cluster.json",
     "shape": "tp2-direct"

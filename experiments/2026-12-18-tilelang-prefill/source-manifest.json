@@ -4,7 +4,7 @@
   "vllm": {
     "base_revision": "f07ca06331e194be6b7ef56504f38a0f258535ee",
     "patch_series": "experiments/2026-12-18-tilelang-prefill/vllm/series",
-    "verification": "bin/spark build prepare applies the 25 seam patches to canonical vllm-project/vllm f07ca06331e1 and checks patch head and tree; image label local.spark-ds41f.vllm.tree matches",
+    "verification": "bin/spark build prepare applies the 40 seam patches to canonical vllm-project/vllm f07ca06331e1 and checks patch head and tree; image label local.spark-ds41f.vllm.tree matches",
     "capabilities": [
       "packed-bf16-lm-head",
       "streamed-vocabulary-weights",
@@ -224,7 +224,7 @@
   },
   "sparknet": {
     "base_revision": "6838c9b796f3ad38044fdf71eb7baf6b8021b04f",
-    "verification": "bin/spark build prepare applies the 2-patch series (switched/TP8 inline-828 & cyclic DirectMesh; capture-invariant direct RDMA handle and anygrid helpers) to sparknet v0.9.4 and checks patch head and tree; image label local.spark-ds41f.sparknet.tree matches",
+    "verification": "bin/spark build prepare applies the 4-patch series (switched/TP8 inline-828 & cyclic DirectMesh; capture-invariant direct RDMA handle and anygrid helpers; ring4 inline cut-through & relay poll opt; lockless CX-7 thread domain) to sparknet v0.9.4 and checks patch head and tree; image label local.spark-ds41f.sparknet.tree matches",
     "patch_count": 4,
     "patchset_sha256": "70ae0299706b36babaeba633c8c3cc810402a36f4103abce47b0fab683d518c6",
     "patch_head": "7ffff1e2a11eb52133e58b4e986489247b5f8c9a",
