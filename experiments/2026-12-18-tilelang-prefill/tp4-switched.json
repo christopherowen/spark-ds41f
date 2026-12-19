@@ -1,5 +1,5 @@
 {
-  "notes": "Pure-TileLang stack r11 on tp4-switched (Spaceports sp1..sp4 or switched DGX): fail-closed SparkNet RoCE-only (DirectMesh 512 MB, VLLM_DISABLE_PYNCCL=1) + dynamic 5<->7 DSpark fill-in depth (num_speculative_tokens=7) + r11 prefill/decode/universal TileLang kernels.",
+  "notes": "Pure-TileLang stack r11 on tp4-switched (Spaceports sp1..sp4 or switched DGX): fail-closed SparkNet RoCE-only (DirectMesh 416 MiB, VLLM_DISABLE_PYNCCL=1) + dynamic 5<->7 DSpark fill-in depth (num_speculative_tokens=7) + r11 prefill/decode/universal TileLang kernels.",
   "extends": {
     "config": "config/cluster.json",
     "shape": "tp4-switched"
@@ -7,7 +7,7 @@
   "set": {
     "upstreams_config": "experiments/2026-12-18-tilelang-prefill/upstreams.lock.json",
     "environment": {
-      "SPARKNET_ROCE_DIRECT_MESH_MB": "512",
+      "SPARKNET_ROCE_DIRECT_MESH_MB": "416",
       "VLLM_DISABLE_PYNCCL": "1",
       "SPARKNET_ROCE_ALLGATHER_MAX_BYTES": "4194304",
       "SPARKNET_ROCE_MAX_COLLECTIVE_BYTES": "16777216",
@@ -19,9 +19,9 @@
       "renderer_num_workers": "auto"
     },
     "container": {
-      "image": "spark-ds41f:exp-tilelang-prefill-r12t",
+      "image": "spark-ds41f:exp-tilelang-prefill-r12u",
       "expected_labels": {
-        "local.spark-ds41f.spark_ds41.tree": "eb75bcfd0e963e70f70f8bbcf256638ae80db36ea69d7b541499aeb550bcc75a",
+        "local.spark-ds41f.spark_ds41.tree": "c34f6e64fa40467b1aecb7d4939729fe8f49ce853f1938dd367b850a9ac4c32f",
         "local.spark-ds41f.sparknet.tree": "83c8525f118c10f392039882b4d406affbf9f9b9",
         "local.spark-ds41f.tilelang.tree": "8a2a6bc6baa90703ce70297d3ee3de577a9cb37e",
         "local.spark-ds41f.vllm.tree": "0a456533f7e927ffdb14a9be77ae6ec8b1bcdf2f"

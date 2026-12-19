@@ -904,7 +904,14 @@ def test_dspark_dynamic_5_to_7_switching_policy_and_graph_dispatch(monkeypatch):
     assert replayed[-1] == (1, 5, 5)
     assert spec.get_slot_draft_depths(np.array([0])).tolist() == [5]
 
-    # 2. All-5 hit (streak=1): widens to q=7, FULL CG.
+    # 2a. Single isolated all-5 hit (streak=1 < 2): stays at q=5 (avoids prose flukes).
+    run_step([0], [6])
+    assert dispatched[-1] == (1, 5, 5, False)
+    assert prepared[-1] == (5, 5)
+    assert replayed[-1] == (1, 5, 5)
+    assert spec.get_slot_draft_depths(np.array([0])).tolist() == [5]
+
+    # 2b. Second consecutive all-5 hit (streak=2): widens to q=7, FULL CG.
     run_step([0], [6])
     assert dispatched[-1] == (1, 7, 7, False)
     assert prepared[-1] == (7, 7)
@@ -1247,20 +1254,22 @@ def test_dspark_dynamic_streak_async_d2h_ring_cuda():
     spec.use_confidence_head = True
     spec._init_dynamic_draft_depth_state(device)
 
-    # Single-request decode (c1) always drafts full depth (7) with zero 2-step
-    # lag so on-device DeadRows prunes tail rows on current-step confidences.
-    # For c2..c4, the 3-slot pipelined async ring drains step t on step t+2
-    # with zero in-flight GPU stall and widens on any all-5 hit (>= 6).
+    # 3-slot pipelined async ring (matches async_scheduling depth 2):
+    # observation from step t drains on step t+2 with zero in-flight GPU stall,
+    # and widening triggers once streak reaches 2 consecutive hits (>= 6).
     expected = [
-        ([0], [4], 7),  # c1 non-prefilling -> always 7
-        ([0, 1], [6, 2], 5),  # step 1: queues hit on slot 0 -> stays 5
-        ([0, 1], [6, 2], 5),  # step 2: queues hit on slot 0 -> stays 5
-        ([0, 1], [8, 2], 7),  # step 3: drains step 1 (streak=1) -> widens to 7
-        ([0, 1], [8, 2], 7),  # step 4: drains step 2 (streak=2) -> stays 7
-        ([0, 1], [5, 2], 7),  # step 5: drains step 3 (8, streak=3) -> stays 7; queues miss 5
-        ([0, 1], [4, 2], 7),  # step 6: drains step 4 (8, streak=4) -> stays 7; queues 4
-        ([0, 1], [4, 2], 5),  # step 7: drains step 5 (5, streak=0) -> drops back to 5
-        ([0, 1, 2, 3, 4], [6, 6, 6, 6, 6], 5),  # step 8: n=5 > 4 -> forced to 5
+        ([0], [6], 5),  # step 0: queues hit #1 (slot 0) -> stays 5
+        ([0], [6], 5),  # step 1: queues hit #2 (slot 1) -> stays 5
+        ([0], [8], 5),  # step 2: drains step 0 (streak=1) -> stays 5; queues 8
+        ([0], [8], 7),  # step 3: drains step 1 (streak=2) -> widens to 7; queues 8
+        ([0], [5], 7),  # step 4: drains step 2 (8, streak=3) -> stays 7; queues miss 5
+        ([0], [4], 7),  # step 5: drains step 3 (8, streak=4) -> stays 7; queues 4
+        ([0], [4], 5),  # step 6: drains step 4 (5, streak=0) -> drops back to 5; queues 4
+        ([0, 1], [6, 2], 5),  # step 7: drains step 5 (4) -> stays 5; queues slot 0 hit #1
+        ([0, 1], [6, 2], 5),  # step 8: drains step 6 (4) -> stays 5; queues slot 0 hit #2
+        ([0, 1], [2, 2], 5),  # step 9: drains step 7 (streak=1) -> stays 5
+        ([0, 1], [2, 2], 7),  # step 10: drains step 8 (streak=2) -> n=2<=4 widens to 7
+        ([0, 1, 2, 3, 4], [6, 6, 6, 6, 6], 5),  # step 11: n=5 > 4 -> forced to 5
     ]
     for slots, sampled_vals, want_depth in expected:
         ib = SimpleNamespace(
@@ -1273,15 +1282,15 @@ def test_dspark_dynamic_streak_async_d2h_ring_cuda():
         got = spec._resolve_propose_spec_steps(ib, 7, dummy_run=False)
         assert got == want_depth, f"slots={slots} sampled={sampled_vals}: got {got}, want {want_depth}"
 
-    # Verify per-slot reset blocks stale queued hits after slot reuse (c2 batch).
+    # Verify per-slot reset blocks stale queued hits after slot reuse.
     spec.reset_state()
     for _ in range(2):
         ib = SimpleNamespace(
-            num_reqs=2,
-            idx_mapping_np=np.asarray([0, 1], dtype=np.intp),
-            is_prefilling_np=np.zeros(2, dtype=bool),
+            num_reqs=1,
+            idx_mapping_np=np.asarray([0], dtype=np.intp),
+            is_prefilling_np=np.zeros(1, dtype=bool),
         )
-        spec._observe_dynamic_draft_streak(ib, torch.tensor([6, 2], dtype=torch.int32, device=device))
+        spec._observe_dynamic_draft_streak(ib, torch.tensor([6], dtype=torch.int32, device=device))
     # Request finishes and a new request reuses slot 0 while hits are in the 3-slot ring.
     spec._slot_accept_streak[0] = 0
     spec._slot_wide_draft[0] = False
@@ -1290,11 +1299,11 @@ def test_dspark_dynamic_streak_async_d2h_ring_cuda():
             spec._accept_slot_resets[ring_slot].append(0)
     for _ in range(2):
         ib = SimpleNamespace(
-            num_reqs=2,
-            idx_mapping_np=np.asarray([0, 1], dtype=np.intp),
-            is_prefilling_np=np.zeros(2, dtype=bool),
+            num_reqs=1,
+            idx_mapping_np=np.asarray([0], dtype=np.intp),
+            is_prefilling_np=np.zeros(1, dtype=bool),
         )
-        spec._observe_dynamic_draft_streak(ib, torch.tensor([2, 2], dtype=torch.int32, device=device))
+        spec._observe_dynamic_draft_streak(ib, torch.tensor([2], dtype=torch.int32, device=device))
         assert spec._resolve_propose_spec_steps(ib, 7, dummy_run=False) == 5
 
 
@@ -1493,19 +1502,26 @@ def test_dspark_dynamic_5_to_7_fillin_switching_and_graph_dispatch(monkeypatch):
             num_speculative_tokens=7,
         )
 
-    # 1. Single-request decode (c1): always drafts full depth q=8 (1+7), FULL CG.
+    # 1. Partial acceptance (3 drafts accepted -> num_sampled=4): base q=6 (1+5), FULL CG.
     run_step([0], [4])
+    assert dispatched[-1] == (1, 6, 6, False)
+    assert prepared[-1] == (6, 5, False)
+    assert replayed[-1] == (1, 6, 6)
+    assert spec.get_slot_draft_depths(np.array([0])).tolist() == [5]
+
+    # 2a. Single all-5 hit (streak=1): stays at base q=6 (1+5).
+    run_step([0], [6])
+    assert dispatched[-1] == (1, 6, 6, False)
+    assert prepared[-1] == (6, 5, False)
+    assert replayed[-1] == (1, 6, 6)
+    assert spec.get_slot_draft_depths(np.array([0])).tolist() == [5]
+
+    # 2b. Second consecutive all-5 hit (streak=2): widens to q=8 (1+7), FULL CG.
+    run_step([0], [6])
     assert dispatched[-1] == (1, 8, 8, False)
     assert prepared[-1] == (8, 7, False)
     assert replayed[-1] == (1, 8, 8)
     assert spec.get_slot_draft_depths(np.array([0])).tolist() == [7]
-
-    # 2. Multi-request partial acceptance (c2, no streak): base q=6 (1+5), FULL CG.
-    run_step([0, 1], [4, 3])
-    assert dispatched[-1] == (2, 12, 6, False)
-    assert prepared[-1] == (6, 5, False)
-    assert replayed[-1] == (2, 12, 6)
-    assert spec.get_slot_draft_depths(np.array([0, 1])).tolist() == [5, 5]
 
     # 3. High concurrency (num_reqs=5 > 4) with all slots streaking: forced to q=6 (1+5).
     run_step([0, 1, 2, 3, 4], [6, 6, 6, 6, 6])
@@ -1521,11 +1537,11 @@ def test_dspark_dynamic_5_to_7_fillin_switching_and_graph_dispatch(monkeypatch):
     assert replayed[-1] == (4, 32, 8)
     assert spec.get_slot_draft_depths(np.array([0, 1, 2, 3])).tolist() == [7] * 4
 
-    # 5. Miss on c2 drops back to q=6 (1+5); prefill stays at q=6.
-    run_step([0, 1], [3, 2])
-    assert dispatched[-1] == (2, 12, 6, False)
+    # 5. Miss drops back to q=6 (1+5); prefill stays at q=6.
+    run_step([0], [3])
+    assert dispatched[-1] == (1, 6, 6, False)
     assert prepared[-1] == (6, 5, False)
-    assert spec.get_slot_draft_depths(np.array([0, 1])).tolist() == [5, 5]
+    assert spec.get_slot_draft_depths(np.array([0])).tolist() == [5]
 
     spec._slot_wide_draft[0] = True
     run_step([0], [6], prefilling=[True])

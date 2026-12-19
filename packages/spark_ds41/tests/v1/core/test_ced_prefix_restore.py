@@ -163,13 +163,23 @@ def test_allows_local_ced_prefix_restore_connector():
     blocks, end, gap = manager.get_computed_blocks(q)
     assert end == 4096 and gap == 0 and blocks[2] == ["encoder"]
 
-    # Prefix-extend must still back off when a connector is present.
+    # Prefix-extend is also supported on local-GPU hits with opt-in connectors
+    # (e.g. SparkNVMeKVConnector); any GPU-evicted miss still falls through to
+    # vLLM + NVMe recall with standard 128-token CED replay.
     groups2, manager2 = setup_pages(install=False)
     vllm_cfg_ext = NS(additional_config={"ced": {"prefix_extend": True}})
     install_prefix_restore(
         NS(kv_cache_manager=manager2, connector=connector, vllm_config=vllm_cfg_ext)
     )
-    assert groups2[0]._sealed is None
+    assert groups2[0]._sealed is not None
+    assert groups2[0]._prefix_extend is True
+
+    # Unknown connectors without explicit opt-in still back off.
+    groups3, manager3 = setup_pages(install=False)
+    install_prefix_restore(
+        NS(kv_cache_manager=manager3, connector=object(), vllm_config=vllm_cfg_ext)
+    )
+    assert groups3[0]._sealed is None
 
 
 def test_repeat_after_reset_and_eviction(monkeypatch):

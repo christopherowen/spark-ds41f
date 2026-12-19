@@ -103,7 +103,7 @@ _PREFILL_PROJECT_CHUNK_PASS_CONFIGS = {
     tilelang.PassConfigKey.TL_DISABLE_THREAD_STORAGE_SYNC: True,
 }
 _L2_CHUNK_ROWS = 512
-_PREFILL_BAND_OVERLAP_CHUNKS = 3
+_PREFILL_BAND_OVERLAP_CHUNKS = 1
 _L2_PERSIST_LIMIT_BYTES = 12 * 1024 * 1024
 
 
@@ -3078,7 +3078,8 @@ def _mhc_pre(
         l2_enabled = False
         try:
             if (
-                bands > 1
+                _PREFILL_BAND_OVERLAP_CHUNKS > 1
+                and bands > 1
                 and finish_tail is not None
                 and 0 < ready_bands < bands
                 and tokens > _L2_CHUNK_ROWS

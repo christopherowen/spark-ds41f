@@ -157,6 +157,234 @@ def wo_input_mxfp8(O_shared, cs_shared, X, amax, inv, Output_q, Output_sf, row, 
         Output_q[row, head, r * 32 + e] = T.Cast(T.float8_e4m3fn, X[r, e] * inv[r])
 
 
+_SMLA_4W_QK_HEADER = r"""
+#include <cuda_bf16.h>
+#include <stdint.h>
+#include <math.h>
+
+__device__ __forceinline__ uint32_t smla4_smem_u32(const void* ptr) {
+  return static_cast<uint32_t>(__cvta_generic_to_shared(ptr));
+}
+
+__device__ __forceinline__ void smla4_load_q_swiz(
+    const void* __restrict__ Q_row_v,
+    void* __restrict__ Qs_v,
+    int tx) {
+  const uint4* src = reinterpret_cast<const uint4*>(Q_row_v);
+  uint4* dst = reinterpret_cast<uint4*>(Qs_v);
+  #pragma unroll
+  for (int it = 0; it < 8; ++it) {
+    const int idx = it * 256 + tx;
+    const int r = idx >> 6;
+    const int c64 = idx & 63;
+    const int blk = c64 >> 3;
+    const int c8 = c64 & 7;
+    const int swz = c8 ^ (r & 7);
+    dst[blk * 256 + r * 8 + swz] = src[idx];
+  }
+}
+
+__device__ __forceinline__ void smla4_rope_q_swiz(
+    const float* __restrict__ cs_shared,
+    void* __restrict__ Qs_v,
+    int tx) {
+  // blk = 7 holds cols 448..511: 32 rows x 8 uint4 = 256 uint4 (1 uint4 per thread).
+  uint4* dst = reinterpret_cast<uint4*>(Qs_v);
+  const int r = tx >> 3;
+  const int c8 = tx & 7;
+  const int swz = c8 ^ (r & 7);
+  uint4 val = dst[7 * 256 + r * 8 + swz];
+  const int i0 = c8 * 4;
+  __nv_bfloat16* bf = reinterpret_cast<__nv_bfloat16*>(&val);
+  #pragma unroll
+  for (int p = 0; p < 4; ++p) {
+    const float first = __bfloat162float(bf[2 * p]);
+    const float second = __bfloat162float(bf[2 * p + 1]);
+    const float cosine = cs_shared[i0 + p];
+    const float sine = cs_shared[32 + i0 + p];
+    bf[2 * p]     = __float2bfloat16_rn(__fmaf_rn(first, cosine, -(second * sine)));
+    bf[2 * p + 1] = __float2bfloat16_rn(__fmaf_rn(first, sine, second * cosine));
+  }
+  dst[7 * 256 + r * 8 + swz] = val;
+}
+
+__device__ __forceinline__ void smla4_qk_softmax(
+    const void* __restrict__ Qs_v,
+    const void* __restrict__ KVs_v,
+    const int* __restrict__ slots_base,
+    void* __restrict__ P_smem_v,
+    float* __restrict__ red_sh,
+    float* __restrict__ m_g_sm,
+    float* __restrict__ l_g_sm,
+    float* __restrict__ alpha_sm,
+    float scale_log2,
+    int is_first,
+    int tx) {
+  if (tx >= 128) return;
+  const uint4* Qs = reinterpret_cast<const uint4*>(Qs_v);
+  const uint4* Ks = reinterpret_cast<const uint4*>(KVs_v);
+  uint16_t* Ps = reinterpret_cast<uint16_t*>(P_smem_v);
+  const int wid = tx >> 5;
+  const int lane = tx & 31;
+  const int wm = wid >> 1;
+  const int wn = wid & 1;
+  const int r0 = wm * 16;
+  const int c0 = wn * 16;
+
+  float d00 = 0.f, d01 = 0.f, d02 = 0.f, d03 = 0.f;
+  float d10 = 0.f, d11 = 0.f, d12 = 0.f, d13 = 0.f;
+
+  const int a_row = r0 + (lane & 15);
+  const int a_sw = a_row & 7;
+  const int a_c1 = (lane >> 4) & 1;
+  const int b_row = c0 + ((lane >> 4) * 8) + (lane & 7);
+  const int b_sw = b_row & 7;
+  const int b_c1 = (lane >> 3) & 1;
+
+  uint32_t a0, a1, a2, a3, b0, b1, b2, b3;
+  uint32_t na0, na1, na2, na3, nb0, nb1, nb2, nb3;
+  {
+    int ca = a_c1 ^ a_sw;
+    int cb = b_c1 ^ b_sw;
+    asm volatile("ldmatrix.sync.aligned.m8n8.x4.shared.b16 {%0,%1,%2,%3}, [%4];"
+                 : "=r"(a0), "=r"(a1), "=r"(a2), "=r"(a3) : "r"(smla4_smem_u32(Qs + a_row * 8 + ca)));
+    asm volatile("ldmatrix.sync.aligned.m8n8.x4.shared.b16 {%0,%1,%2,%3}, [%4];"
+                 : "=r"(b0), "=r"(b1), "=r"(b2), "=r"(b3) : "r"(smla4_smem_u32(Ks + b_row * 8 + cb)));
+  }
+  #pragma unroll
+  for (int ki = 1; ki < 32; ++ki) {
+    int blk = ki >> 2;
+    int c8 = (ki & 3) * 2;
+    int ca = (c8 + a_c1) ^ a_sw;
+    int cb = (c8 + b_c1) ^ b_sw;
+    asm volatile("ldmatrix.sync.aligned.m8n8.x4.shared.b16 {%0,%1,%2,%3}, [%4];"
+                 : "=r"(na0), "=r"(na1), "=r"(na2), "=r"(na3) : "r"(smla4_smem_u32(Qs + blk * 256 + a_row * 8 + ca)));
+    asm volatile("ldmatrix.sync.aligned.m8n8.x4.shared.b16 {%0,%1,%2,%3}, [%4];"
+                 : "=r"(nb0), "=r"(nb1), "=r"(nb2), "=r"(nb3) : "r"(smla4_smem_u32(Ks + blk * 256 + b_row * 8 + cb)));
+    asm volatile("mma.sync.aligned.m16n8k16.row.col.f32.bf16.bf16.f32 "
+                 "{%0,%1,%2,%3}, {%4,%5,%6,%7}, {%8,%9}, {%0,%1,%2,%3};"
+                 : "+f"(d00), "+f"(d01), "+f"(d02), "+f"(d03)
+                 : "r"(a0), "r"(a1), "r"(a2), "r"(a3), "r"(b0), "r"(b1));
+    asm volatile("mma.sync.aligned.m16n8k16.row.col.f32.bf16.bf16.f32 "
+                 "{%0,%1,%2,%3}, {%4,%5,%6,%7}, {%8,%9}, {%0,%1,%2,%3};"
+                 : "+f"(d10), "+f"(d11), "+f"(d12), "+f"(d13)
+                 : "r"(a0), "r"(a1), "r"(a2), "r"(a3), "r"(b2), "r"(b3));
+    a0 = na0; a1 = na1; a2 = na2; a3 = na3;
+    b0 = nb0; b1 = nb1; b2 = nb2; b3 = nb3;
+  }
+  asm volatile("mma.sync.aligned.m16n8k16.row.col.f32.bf16.bf16.f32 "
+               "{%0,%1,%2,%3}, {%4,%5,%6,%7}, {%8,%9}, {%0,%1,%2,%3};"
+               : "+f"(d00), "+f"(d01), "+f"(d02), "+f"(d03)
+               : "r"(a0), "r"(a1), "r"(a2), "r"(a3), "r"(b0), "r"(b1));
+  asm volatile("mma.sync.aligned.m16n8k16.row.col.f32.bf16.bf16.f32 "
+               "{%0,%1,%2,%3}, {%4,%5,%6,%7}, {%8,%9}, {%0,%1,%2,%3};"
+               : "+f"(d10), "+f"(d11), "+f"(d12), "+f"(d13)
+               : "r"(a0), "r"(a1), "r"(a2), "r"(a3), "r"(b2), "r"(b3));
+
+  const int gid = lane >> 2;
+  const int c4 = lane & 3;
+  const int tid = c4 * 2;
+  const float neg_inf = -INFINITY;
+  const bool v00 = slots_base[c0 + tid] >= 0;
+  const bool v01 = slots_base[c0 + tid + 1] >= 0;
+  const bool v10 = slots_base[c0 + 8 + tid] >= 0;
+  const bool v11 = slots_base[c0 + 8 + tid + 1] >= 0;
+  d00 = v00 ? __fmul_rn(d00, scale_log2) : neg_inf;
+  d01 = v01 ? __fmul_rn(d01, scale_log2) : neg_inf;
+  d02 = v00 ? __fmul_rn(d02, scale_log2) : neg_inf;
+  d03 = v01 ? __fmul_rn(d03, scale_log2) : neg_inf;
+  d10 = v10 ? __fmul_rn(d10, scale_log2) : neg_inf;
+  d11 = v11 ? __fmul_rn(d11, scale_log2) : neg_inf;
+  d12 = v10 ? __fmul_rn(d12, scale_log2) : neg_inf;
+  d13 = v11 ? __fmul_rn(d13, scale_log2) : neg_inf;
+
+  float m_top = fmaxf(fmaxf(d00, d01), fmaxf(d10, d11));
+  float m_bot = fmaxf(fmaxf(d02, d03), fmaxf(d12, d13));
+  m_top = fmaxf(m_top, __shfl_xor_sync(0xFFFFFFFFu, m_top, 2));
+  m_top = fmaxf(m_top, __shfl_xor_sync(0xFFFFFFFFu, m_top, 1));
+  m_bot = fmaxf(m_bot, __shfl_xor_sync(0xFFFFFFFFu, m_bot, 2));
+  m_bot = fmaxf(m_bot, __shfl_xor_sync(0xFFFFFFFFu, m_bot, 1));
+  const int rt = r0 + gid;
+  const int rb = r0 + gid + 8;
+  if (c4 == 0) {
+    red_sh[rt * 16 + wn] = m_top;
+    red_sh[rb * 16 + wn] = m_bot;
+  }
+  asm volatile("bar.sync 1, 128;");
+  m_top = fmaxf(red_sh[rt * 16 + 0], red_sh[rt * 16 + 1]);
+  m_bot = fmaxf(red_sh[rb * 16 + 0], red_sh[rb * 16 + 1]);
+  float mt_new, mb_new;
+  if (is_first) {
+    mt_new = m_top; mb_new = m_bot;
+    if (wn == 0 && c4 == 0) {
+      m_g_sm[rt] = mt_new;
+      m_g_sm[rb] = mb_new;
+    }
+  } else {
+    float mt_prev = m_g_sm[rt];
+    float mb_prev = m_g_sm[rb];
+    mt_new = fmaxf(m_top, mt_prev);
+    mb_new = fmaxf(m_bot, mb_prev);
+    if (wn == 0 && c4 == 0) {
+      m_g_sm[rt] = mt_new;
+      m_g_sm[rb] = mb_new;
+      alpha_sm[rt] = (mt_prev == neg_inf) ? 0.f : exp2f(mt_prev - mt_new);
+      alpha_sm[rb] = (mb_prev == neg_inf) ? 0.f : exp2f(mb_prev - mb_new);
+    }
+  }
+
+  d00 = (d00 != neg_inf) ? exp2f(d00 - mt_new) : 0.f;
+  d01 = (d01 != neg_inf) ? exp2f(d01 - mt_new) : 0.f;
+  d02 = (d02 != neg_inf) ? exp2f(d02 - mb_new) : 0.f;
+  d03 = (d03 != neg_inf) ? exp2f(d03 - mb_new) : 0.f;
+  d10 = (d10 != neg_inf) ? exp2f(d10 - mt_new) : 0.f;
+  d11 = (d11 != neg_inf) ? exp2f(d11 - mt_new) : 0.f;
+  d12 = (d12 != neg_inf) ? exp2f(d12 - mb_new) : 0.f;
+  d13 = (d13 != neg_inf) ? exp2f(d13 - mb_new) : 0.f;
+
+  auto swiz_c8 = [](int r, int c8) -> int {
+    int b1 = ((c8 >> 1) ^ ((r >> 2) & 1)) & 1;
+    int b0 = ((c8 & 1) ^ ((r >> 1) & 1)) & 1;
+    return (b1 << 1) | b0;
+  };
+  const int c8_0 = wn * 2;
+  const int c8_1 = wn * 2 + 1;
+  *reinterpret_cast<__nv_bfloat162*>(Ps + rt * 32 + swiz_c8(rt, c8_0) * 8 + tid) = __floats2bfloat162_rn(d00, d01);
+  *reinterpret_cast<__nv_bfloat162*>(Ps + rb * 32 + swiz_c8(rb, c8_0) * 8 + tid) = __floats2bfloat162_rn(d02, d03);
+  *reinterpret_cast<__nv_bfloat162*>(Ps + rt * 32 + swiz_c8(rt, c8_1) * 8 + tid) = __floats2bfloat162_rn(d10, d11);
+  *reinterpret_cast<__nv_bfloat162*>(Ps + rb * 32 + swiz_c8(rb, c8_1) * 8 + tid) = __floats2bfloat162_rn(d12, d13);
+
+  if (wn == 0) {
+    red_sh[rt * 16 + 2 + c4] = (d00 + d01) + (d10 + d11);
+    red_sh[rb * 16 + 2 + c4] = (d02 + d03) + (d12 + d13);
+  } else {
+    red_sh[rt * 16 + 6 + c4] = (d00 + d01);
+    red_sh[rt * 16 + 10 + c4] = (d10 + d11);
+    red_sh[rb * 16 + 6 + c4] = (d02 + d03);
+    red_sh[rb * 16 + 10 + c4] = (d12 + d13);
+  }
+  asm volatile("bar.sync 1, 128;");
+  if (wn == 0) {
+    float rt_s = (red_sh[rt * 16 + 2 + c4] + red_sh[rt * 16 + 6 + c4]) + red_sh[rt * 16 + 10 + c4];
+    rt_s = rt_s + __shfl_xor_sync(0xFFFFFFFFu, rt_s, 2);
+    rt_s = rt_s + __shfl_xor_sync(0xFFFFFFFFu, rt_s, 1);
+    float rb_s = (red_sh[rb * 16 + 2 + c4] + red_sh[rb * 16 + 6 + c4]) + red_sh[rb * 16 + 10 + c4];
+    rb_s = rb_s + __shfl_xor_sync(0xFFFFFFFFu, rb_s, 2);
+    rb_s = rb_s + __shfl_xor_sync(0xFFFFFFFFu, rb_s, 1);
+    if (c4 == 0) {
+      if (is_first) {
+        l_g_sm[rt] = rt_s;
+        l_g_sm[rb] = rb_s;
+      } else {
+        l_g_sm[rt] = __fmaf_rn(l_g_sm[rt], alpha_sm[rt], rt_s);
+        l_g_sm[rb] = __fmaf_rn(l_g_sm[rb], alpha_sm[rb], rb_s);
+      }
+    }
+  }
+}
+"""
+
+
 @tilelang.jit(
     pass_configs={
         tilelang.PassConfigKey.TL_ENABLE_FAST_MATH: True,
@@ -256,6 +484,12 @@ def sparse_mla_fwd_v41(
         and chunks % G == 0
         and idx_rows >= 2 * BI
         and skip_inactive
+    )
+    use_smla4_qk = (
+        use_fast_extend
+        and block_H == 32
+        and threads == 256
+        and not pad_heads
     )
     use_compact_decode = (
         compact_smem
@@ -717,80 +951,109 @@ def sparse_mla_fwd_v41(
         is_first,
     ):
         """Exact-butterfly 4-barrier chunk update (bit-identical to ``chunk_update``)."""
-        T.gemm(
-            Q_shared,
-            KV_shared,
-            acc_s,
-            transpose_B=True,
-            policy=T.GemmWarpPolicy.FullRow,
-            clear_accum=True,
-        )
-        for h, i in T.Parallel(block_H, BI):
-            acc_s[h, i] = T.if_then_else(
-                slots[base + i] >= 0,
-                T.fmul(acc_s[h, i], scale_log2),
-                -T.infinity(accum_dtype),
+        if use_smla4_qk:
+            tx = T.get_thread_binding()
+            T.call_extern(
+                "handle",
+                "smla4_qk_softmax",
+                T.address_of(Q_shared[0, 0]),
+                T.address_of(KV_shared[0, 0]),
+                T.address_of(slots[base]),
+                T.address_of(P_shared[0, 0]),
+                T.address_of(red_max_sh[0, 0]),
+                T.address_of(red_sum_sh[0, 0]),
+                T.address_of(red_sum_sh[1, 0]),
+                T.address_of(red_sum_sh[2, 0]),
+                T.float32(scale_log2),
+                T.if_then_else(is_first, 1, 0),
+                tx,
             )
-        if not is_first:
-            T.copy(m_g, m_prev)
-        for h, p in T.Parallel(block_H, BI // 2):
-            vm = T.alloc_var(accum_dtype, init=-T.infinity(accum_dtype))
-            for j in T.unroll(2):
-                vm = T.max(vm, acc_s[h, p * 2 + j])
-            red_max_sh[h, p] = vm
-        T.sync_threads()
-        for h in T.Parallel(block_H):
-            c4 = T.get_thread_binding() & 3
-            v = T.max(
-                T.max(red_max_sh[h, c4], red_max_sh[h, c4 + 8]),
-                T.max(red_max_sh[h, c4 + 4], red_max_sh[h, c4 + 12]),
+            T.sync_threads()
+            if not is_first:
+                for h, d in T.Parallel(block_H, D):
+                    acc_g[h, d] = T.fmul(acc_g[h, d], red_sum_sh[2, h])
+            T.gemm(
+                P_shared,
+                KV_shared,
+                acc_g,
+                policy=T.GemmWarpPolicy.FullRow,
+                clear_accum=is_first,
             )
-            v = T.max(v, T.shfl_xor(v, 2))
-            v = T.max(v, T.shfl_xor(v, 1))
-            if is_first:
-                m_g[h] = v
-            else:
-                m_g[h] = T.max(v, m_prev[h])
-                alpha[h] = T.if_then_else(
-                    m_prev[h] == -T.infinity(accum_dtype),
-                    0,
-                    T.exp2(m_prev[h] - m_g[h]),
+        else:
+            T.gemm(
+                Q_shared,
+                KV_shared,
+                acc_s,
+                transpose_B=True,
+                policy=T.GemmWarpPolicy.FullRow,
+                clear_accum=True,
+            )
+            for h, i in T.Parallel(block_H, BI):
+                acc_s[h, i] = T.if_then_else(
+                    slots[base + i] >= 0,
+                    T.fmul(acc_s[h, i], scale_log2),
+                    -T.infinity(accum_dtype),
                 )
-        for h, i in T.Parallel(block_H, BI):
-            acc_s[h, i] = T.if_then_else(
-                acc_s[h, i] != -T.infinity(accum_dtype),
-                T.exp2(acc_s[h, i] - m_g[h]),
-                0,
+            if not is_first:
+                T.copy(m_g, m_prev)
+            for h, p in T.Parallel(block_H, BI // 2):
+                vm = T.alloc_var(accum_dtype, init=-T.infinity(accum_dtype))
+                for j in T.unroll(2):
+                    vm = T.max(vm, acc_s[h, p * 2 + j])
+                red_max_sh[h, p] = vm
+            T.sync_threads()
+            for h in T.Parallel(block_H):
+                c4 = T.get_thread_binding() & 3
+                v = T.max(
+                    T.max(red_max_sh[h, c4], red_max_sh[h, c4 + 8]),
+                    T.max(red_max_sh[h, c4 + 4], red_max_sh[h, c4 + 12]),
+                )
+                v = T.max(v, T.shfl_xor(v, 2))
+                v = T.max(v, T.shfl_xor(v, 1))
+                if is_first:
+                    m_g[h] = v
+                else:
+                    m_g[h] = T.max(v, m_prev[h])
+                    alpha[h] = T.if_then_else(
+                        m_prev[h] == -T.infinity(accum_dtype),
+                        0,
+                        T.exp2(m_prev[h] - m_g[h]),
+                    )
+            for h, i in T.Parallel(block_H, BI):
+                acc_s[h, i] = T.if_then_else(
+                    acc_s[h, i] != -T.infinity(accum_dtype),
+                    T.exp2(acc_s[h, i] - m_g[h]),
+                    0,
+                )
+            for h, p in T.Parallel(block_H, BI // 2):
+                vs = T.alloc_var(accum_dtype, init=0.0)
+                for j in T.unroll(2):
+                    vs = vs + acc_s[h, p * 2 + j]
+                red_sum_sh[h, p] = vs
+            T.copy(acc_s, P_shared)
+            T.sync_threads()
+            for h in T.Parallel(block_H):
+                c4 = T.get_thread_binding() & 3
+                r = (
+                    (red_sum_sh[h, c4] + red_sum_sh[h, c4 + 4])
+                    + red_sum_sh[h, c4 + 8]
+                ) + red_sum_sh[h, c4 + 12]
+                r = r + T.shfl_xor(r, 2)
+                r = r + T.shfl_xor(r, 1)
+                if is_first:
+                    l_g[h] = r
+                else:
+                    l_g[h] = T.fma(l_g[h], alpha[h], r)
+            if not is_first:
+                for h, d in T.Parallel(block_H, D):
+                    acc_g[h, d] = T.fmul(acc_g[h, d], alpha[h])
+            T.gemm(
+                P_shared,
+                KV_shared,
+                acc_g,
+                policy=T.GemmWarpPolicy.FullRow,
+                clear_accum=is_first,
             )
-        for h, p in T.Parallel(block_H, BI // 2):
-            vs = T.alloc_var(accum_dtype, init=0.0)
-            for j in T.unroll(2):
-                vs = vs + acc_s[h, p * 2 + j]
-            red_sum_sh[h, p] = vs
-        T.copy(acc_s, P_shared)
-        T.sync_threads()
-        for h in T.Parallel(block_H):
-            c4 = T.get_thread_binding() & 3
-            r = (
-                (red_sum_sh[h, c4] + red_sum_sh[h, c4 + 4])
-                + red_sum_sh[h, c4 + 8]
-            ) + red_sum_sh[h, c4 + 12]
-            r = r + T.shfl_xor(r, 2)
-            r = r + T.shfl_xor(r, 1)
-            if is_first:
-                l_g[h] = r
-            else:
-                l_g[h] = T.fma(l_g[h], alpha[h], r)
-        if not is_first:
-            for h, d in T.Parallel(block_H, D):
-                acc_g[h, d] = T.fmul(acc_g[h, d], alpha[h])
-        T.gemm(
-            P_shared,
-            KV_shared,
-            acc_g,
-            policy=T.GemmWarpPolicy.FullRow,
-            clear_accum=is_first,
-        )
 
     @T.macro
     def chunk_update(
@@ -907,7 +1170,11 @@ def sparse_mla_fwd_v41(
                 staged_swa, [idx_rows, IDX_RECORD_BYTES * 2], T.float4_e2m1fn
             )
             slots = T.alloc_shared([slot_count], T.int32)
-            if use_fast_extend:
+            if use_smla4_qk:
+                T.import_source(_SMLA_4W_QK_HEADER)
+                red_max_sh = T.alloc_shared([block_H, 16], accum_dtype)
+                red_sum_sh = T.alloc_shared([3, block_H], accum_dtype)
+            elif use_fast_extend:
                 # Stride 20 (BI // 2 + 4): 8 rows x 4 cols per warp map to all 32
                 # distinct SMEM banks (0 bank conflicts vs stride 17's 2-way conflict).
                 red_max_sh = T.alloc_shared([block_H, 20], accum_dtype)
@@ -964,7 +1231,26 @@ def sparse_mla_fwd_v41(
                     staged_idx,
                     copy_slot,
                 )
-                load_q(Q, row, h0, Q_shared, cs_shared)
+                if use_smla4_qk:
+                    T.call_extern(
+                        "handle",
+                        "smla4_load_q_swiz",
+                        T.address_of(Q[row, h0, 0]),
+                        T.address_of(Q_shared[0, 0]),
+                        T.get_thread_binding(),
+                    )
+                    if apply_q_rope:
+                        T.sync_threads()
+                        T.call_extern(
+                            "handle",
+                            "smla4_rope_q_swiz",
+                            T.address_of(cs_shared[0]),
+                            T.address_of(Q_shared[0, 0]),
+                            T.get_thread_binding(),
+                        )
+                    T.sync_threads()
+                else:
+                    load_q(Q, row, h0, Q_shared, cs_shared)
                 T.fill(acc_o, 0)
                 T.fill(L, 1)
 
@@ -1026,10 +1312,12 @@ def sparse_mla_fwd_v41(
                                 c == 0,
                             )
                         for h in T.Parallel(block_H):
-                            m_new = T.max(M[h], m_g[h])
+                            m_seg = red_sum_sh[0, h] if use_smla4_qk else m_g[h]
+                            l_seg = red_sum_sh[1, h] if use_smla4_qk else l_g[h]
+                            m_new = T.max(M[h], m_seg)
                             a[h] = T.exp2(M[h] - m_new)
-                            b[h] = T.exp2(m_g[h] - m_new)
-                            L[h] = T.fma(l_g[h], b[h], T.fmul(L[h], a[h]))
+                            b[h] = T.exp2(m_seg - m_new)
+                            L[h] = T.fma(l_seg, b[h], T.fmul(L[h], a[h]))
                             M[h] = m_new
                         for h, d in T.Parallel(block_H, D):
                             acc_o[h, d] = T.fma(
@@ -1085,10 +1373,12 @@ def sparse_mla_fwd_v41(
                                 c == 0,
                             )
                         for h in T.Parallel(block_H):
-                            m_new = T.max(M[h], m_g[h])
+                            m_seg = red_sum_sh[0, h] if use_smla4_qk else m_g[h]
+                            l_seg = red_sum_sh[1, h] if use_smla4_qk else l_g[h]
+                            m_new = T.max(M[h], m_seg)
                             a[h] = T.exp2(M[h] - m_new)
-                            b[h] = T.exp2(m_g[h] - m_new)
-                            L[h] = T.fma(l_g[h], b[h], T.fmul(L[h], a[h]))
+                            b[h] = T.exp2(m_seg - m_new)
+                            L[h] = T.fma(l_seg, b[h], T.fmul(L[h], a[h]))
                             M[h] = m_new
                         for h, d in T.Parallel(block_H, D):
                             acc_o[h, d] = T.fma(
@@ -1140,10 +1430,12 @@ def sparse_mla_fwd_v41(
                         # Fold the segment into the running state, as the decode merge does,
                         # in the form no constant can change (see FOLD below).
                         for h in T.Parallel(block_H):
-                            m_new = T.max(M[h], m_g[h])
+                            m_seg = red_sum_sh[0, h] if use_smla4_qk else m_g[h]
+                            l_seg = red_sum_sh[1, h] if use_smla4_qk else l_g[h]
+                            m_new = T.max(M[h], m_seg)
                             a[h] = T.exp2(M[h] - m_new)
-                            b[h] = T.exp2(m_g[h] - m_new)
-                            L[h] = T.fma(l_g[h], b[h], T.fmul(L[h], a[h]))
+                            b[h] = T.exp2(m_seg - m_new)
+                            L[h] = T.fma(l_seg, b[h], T.fmul(L[h], a[h]))
                             M[h] = m_new
                         for h, d in T.Parallel(block_H, D):
                             acc_o[h, d] = T.fma(

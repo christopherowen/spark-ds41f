@@ -198,9 +198,8 @@ def install_prefix_restore(
         else bool(prefix_extend)
     )
     connector = getattr(scheduler, "connector", None)
-    if connector is not None and not (
-        getattr(connector, "allows_local_ced_prefix_restore", False)
-        and not resolved_extend
+    if connector is not None and not getattr(
+        connector, "allows_local_ced_prefix_restore", False
     ):
         return
     for group in groups:
