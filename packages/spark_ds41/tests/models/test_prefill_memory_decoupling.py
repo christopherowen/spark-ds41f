@@ -807,6 +807,8 @@ class TestAttentionPrefillMemoryDecoupling(unittest.TestCase):
     def test_head_scaled_extend_capacity_and_tuple_mxfp8_slicing(self):
         """TP1/TP2 cap extend tile by head count, and MXFP8 (v, s) tuples slice
         per-row in _attend_split, _attend_tile_range, and _alloc_attn_out."""
+        from unittest.mock import patch
+
         from spark_ds41.model import attention as attn_mod
         from vllm.v1.worker import workspace as ws_mod
 
