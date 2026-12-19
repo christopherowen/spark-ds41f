@@ -1,0 +1,33 @@
+{
+  "repository": "christopherowen/spark-ds41f",
+  "commit": "cba3ceef871fff45c754eecf157fbbf11ce24943",
+  "baseline": "2026-12-14-spark-ds41f-1214",
+  "shape": "host",
+  "recipe": "releases/spark-ds41f-1214/cluster.json",
+  "lock": "releases/spark-ds41f-1214/upstreams.lock.json",
+  "vllm_revision": "f07ca06331e194be6b7ef56504f38a0f258535ee",
+  "vllm_patch_series": "experiments/2026-10-26-spark-ds41f-candidate/candidate-83/vllm/series",
+  "vllm_patch_count": 24,
+  "vllm_patchset_sha256": "e862c22ae7aaa674f041b6a8824a808dd3a7f935778cbac3f8061fc7cee74318",
+  "vllm_patch_head": "596a7f5a16e8106e23e978ea86c2fafc021f5857",
+  "vllm_expected_tree": "4b234236702cb607293b7613234dc31927a754f3",
+  "model": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+  "tokenizer_revision": "1bae0e1088993b9b82de08f59de5be5a34e42170",
+  "tokenizer_sha256": "c90dfa01249db1be4245780a052ede752e1361c612ac6d08e2bdada7d599476b",
+  "tokenizer_size": 6367257,
+  "template_revision": "08c8657f02291e11b6f6b63e0e16014f8e748518",
+  "template_sha256": "95b7033a693b321ceaefb6f89ad07d1e0cf2b095305711f934a4ac649456739d",
+  "encoder_files": {
+    "overlay/vllm/tokenizers/deepseek_v41.py": {
+      "sha256": "9581791f885df191a1b6aad488c3c55da4e93570fc26b7afd262479da61d2c35",
+      "git_blob": "ab990ccc5fd0e7a1cc0e84961e092c2befb99b4f",
+      "upstream_path": "vllm/tokenizers/deepseek_v41.py"
+    },
+    "overlay/vllm/tokenizers/deepseek_v41_encoding.py": {
+      "sha256": "679a296c1a2742d1275dd9da5dae50be73e79452493a47f34b6ea0d78ab41714",
+      "git_blob": "935f842c63596d10ef9aea5f95c5a734f3f3fbff",
+      "upstream_path": "vllm/tokenizers/deepseek_v41_encoding.py"
+    }
+  },
+  "notes": "Host-side CPU-only comparison of prompt rendering and tokenization. No model weights, GPU, image, serving configuration, promoted runtime state or baseline is used or changed. The baseline encoder files are the candidate-83 tokenizer files at commit cba3ceef; their git blobs were verified against the #1457 patch base and copied into overlay/."
+}

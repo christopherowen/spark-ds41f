@@ -1899,6 +1899,13 @@ Open levers:
   holding only tool results does not start a turn, and tool-call arguments
   must be dicts. Run our Python encoder against the new template on those
   cases and record token parity.
+  **Measured 2026-12-19** in
+  [`experiments/2026-12-19-v41-encoder-template-parity`](experiments/2026-12-19-v41-encoder-template-parity/README.md):
+  30 of 57 cases match, including all tool-result-only turns; explicit
+  `thinking`/`enable_thinking` with `reasoning_effort="none"`, alias
+  conflicts/`None`, and string tool arguments diverge (the last is the
+  existing OpenAI-normalization tolerance). Explicit `thinking_mode` is
+  handled by open PR `#1457`. No runtime change.
 - **Vision-tower reference arithmetic.** DeepSeek's reference runtime changed
   on 2026-12-01 where its fused ViT path applies the bias relative to BF16
   output rounding. Ours adds the BF16 bias in FP32 before the one

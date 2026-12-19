@@ -1,0 +1,58 @@
+control_default_user                         MATCH                ref=ok    enc=ok   
+control_effort_low                           MATCH                ref=ok    enc=ok   
+control_effort_integer_50                    MATCH                ref=ok    enc=ok   
+control_effort_invalid                       BOTH_ERROR           ref=error enc=error
+control_tools_schema                         MATCH                ref=ok    enc=ok   
+control_reasoning_content_turn               MATCH                ref=ok    enc=ok   
+control_assistant_terminated_closed          MATCH                ref=ok    enc=ok   
+none_alone                                   MATCH                ref=ok    enc=ok   
+none_with_thinking_true                      DIFF                 ref=ok    enc=ok    diff@23
+none_with_enable_thinking_true               DIFF                 ref=ok    enc=ok    diff@23
+none_with_thinking_false                     MATCH                ref=ok    enc=ok   
+none_with_thinking_mode_thinking             DIFF                 ref=ok    enc=ok    diff@23
+none_with_thinking_mode_chat                 MATCH                ref=ok    enc=ok   
+none_with_thinking_true_low                  MATCH                ref=ok    enc=ok   
+alias_thinking_true                          MATCH                ref=ok    enc=ok   
+alias_thinking_false                         MATCH                ref=ok    enc=ok   
+alias_enable_thinking_true                   MATCH                ref=ok    enc=ok   
+alias_enable_thinking_false                  MATCH                ref=ok    enc=ok   
+alias_thinking_false_enable_true             DIFF                 ref=ok    enc=ok    diff@23
+alias_thinking_true_enable_false             MATCH                ref=ok    enc=ok   
+alias_thinking_none                          DIFF                 ref=ok    enc=ok    diff@23
+alias_enable_thinking_none                   DIFF                 ref=ok    enc=ok    diff@23
+alias_both_none                              DIFF                 ref=ok    enc=ok    diff@23
+alias_thinking_none_enable_true              MATCH                ref=ok    enc=ok   
+tool_only_user_turn_drop_default             MATCH                ref=ok    enc=ok   
+tool_only_user_turn_drop_disabled            MATCH                ref=ok    enc=ok   
+tool_only_user_turn_then_assistant           MATCH                ref=ok    enc=ok   
+tool_result_mixed_text_turn                  MATCH                ref=ok    enc=ok   
+mid_system_counts_as_turn                    MATCH                ref=ok    enc=ok   
+tool_args_dict                               MATCH                ref=ok    enc=ok   
+tool_args_dict_unicode_nested                MATCH                ref=ok    enc=ok   
+tool_args_empty_dict                         MATCH                ref=ok    enc=ok   
+tool_args_string_json_object                 ONE_ERROR_REFERENCE  ref=error enc=ok   
+tool_args_string_empty_object                ONE_ERROR_REFERENCE  ref=error enc=ok   
+tool_args_string_plain                       ONE_ERROR_REFERENCE  ref=error enc=ok   
+tool_args_non_object_list                    MATCH                ref=ok    enc=ok   
+tool_args_non_object_number                  MATCH                ref=ok    enc=ok   
+tool_args_missing                            BOTH_ERROR           ref=error enc=error
+mode_chat                                    DIFF                 ref=ok    enc=ok    diff@23
+mode_thinking                                MATCH                ref=ok    enc=ok   
+mode_invalid_auto                            ONE_ERROR_REFERENCE  ref=error enc=ok   
+mode_null                                    ONE_ERROR_REFERENCE  ref=error enc=ok   
+mode_chat_overrides_thinking_true            DIFF                 ref=ok    enc=ok    diff@23
+mode_thinking_overrides_thinking_false       DIFF                 ref=ok    enc=ok    diff@23
+extension_effort_alias_medium                MATCH                ref=ok    enc=ok   
+extension_effort_alias_minimal               MATCH                ref=ok    enc=ok   
+extension_effort_alias_ultra                 ONE_ERROR_REFERENCE  ref=error enc=ok   
+extension_image_placeholder_in_text          ONE_ERROR_REFERENCE  ref=error enc=ok   
+extension_assistant_terminated_open          DIFF                 ref=ok    enc=ok    diff@190
+extension_empty_assistant_reasoning          DIFF                 ref=ok    enc=ok    diff@152
+extension_response_format_top_level          DIFF                 ref=ok    enc=ok    diff@122
+extension_developer_role                     ONE_ERROR_REFERENCE  ref=error enc=ok   
+other_assistant_thinking_alias               DIFF                 ref=ok    enc=ok    diff@152
+other_assistant_reasoning_alias              DIFF                 ref=ok    enc=ok    diff@158
+other_tool_result_in_user_content_blocks     DIFF                 ref=ok    enc=ok    diff@1517
+other_tools_leading_system_overwrite         DIFF                 ref=ok    enc=ok    diff@992
+other_latest_reminder                        MATCH                ref=ok    enc=ok   
+{"by_category": {"claim_aliases": {"DIFF": 4, "MATCH": 6}, "claim_none": {"DIFF": 3, "MATCH": 4}, "claim_tool_arguments": {"BOTH_ERROR": 1, "MATCH": 5, "ONE_ERROR_REFERENCE": 3}, "claim_tool_result_turn": {"MATCH": 5}, "control": {"BOTH_ERROR": 1, "MATCH": 6}, "extension": {"DIFF": 3, "MATCH": 2, "ONE_ERROR_REFERENCE": 3}, "mode_baseline": {"DIFF": 3, "MATCH": 1, "ONE_ERROR_REFERENCE": 2}, "other": {"DIFF": 4, "MATCH": 1}}, "status_counts": {"BOTH_ERROR": 2, "DIFF": 17, "MATCH": 30, "ONE_ERROR_REFERENCE": 8}, "total": 57}

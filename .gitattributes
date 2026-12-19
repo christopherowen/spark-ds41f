@@ -10,3 +10,8 @@ experiments/**/receipts/** -whitespace
 experiments/**/results/** -whitespace
 experiments/**/overlay/** -whitespace
 *.csv -whitespace
+
+# The encoder-parity fixture and copied encoder files keep LF bytes so their
+# pinned SHA-256 values verify on every checkout.
+experiments/2026-12-19-v41-encoder-template-parity/fixtures/** -text
+experiments/2026-12-19-v41-encoder-template-parity/overlay/** -text

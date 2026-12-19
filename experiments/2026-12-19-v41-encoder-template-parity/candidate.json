@@ -1,0 +1,27 @@
+{
+  "variable": "The pinned 1017 chat template at 08c8657f02291e11b6f6b63e0e16014f8e748518 compared with the baseline candidate-83 Python encoder",
+  "runtime_changes": {},
+  "template": {
+    "repository": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+    "revision": "08c8657f02291e11b6f6b63e0e16014f8e748518",
+    "path": "experiments/2026-12-19-v41-encoder-template-parity/fixtures/chat_template.jinja",
+    "size": 16722,
+    "sha256": "95b7033a693b321ceaefb6f89ad07d1e0cf2b095305711f934a4ac649456739d",
+    "license": "MIT"
+  },
+  "tokenizer": {
+    "repository": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+    "revision": "1bae0e1088993b9b82de08f59de5be5a34e42170",
+    "sha256": "c90dfa01249db1be4245780a052ede752e1361c612ac6d08e2bdada7d599476b",
+    "not_committed": "Fetched from the pinned Hugging Face revision and verified by SHA-256; no model weights are used."
+  },
+  "encoder_overlay": "experiments/2026-12-19-v41-encoder-template-parity/overlay/vllm/tokenizers",
+  "probe": "probe_encoder_template_parity.py",
+  "tests": "test_probe.py",
+  "cases": 57,
+  "commands": {
+    "parity": "python3 probe_encoder_template_parity.py --tokenizer /path/to/tokenizer.json",
+    "tests": "python3 -m unittest discover -s . -p 'test_*.py' -v"
+  },
+  "notes": "One causal variable: comparison of the same message matrix through the pinned Jinja template and the baseline Python encoder, comparing rendered text, token IDs and error behavior. No serving, GPU, image build or baseline change."
+}
