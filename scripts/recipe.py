@@ -1192,6 +1192,23 @@ def overlay(arm: dict, base: dict) -> dict:
             for key, flag in _SIZING_FLAGS.items():
                 if key in sizing and flag not in serve_options:
                     _set_serve_flag(args, flag, str(sizing[key]))
+            if (
+                "renderer_num_workers" in sizing
+                and "--renderer-num-workers" not in serve_options
+            ):
+                if "max_num_seqs" in sizing:
+                    seqs = int(sizing["max_num_seqs"])
+                elif "--max-num-seqs" in args:
+                    seqs = int(args[args.index("--max-num-seqs") + 1])
+                else:
+                    seqs = 4
+                resolved_rw = _renderer_num_workers(
+                    {
+                        "max_num_seqs": seqs,
+                        "renderer_num_workers": sizing["renderer_num_workers"],
+                    }
+                )
+                _set_serve_flag(args, "--renderer-num-workers", str(resolved_rw))
             cluster["serve_args"] = args
             if "max_num_seqs" in sizing or "max_num_batched_tokens" in sizing:
                 refresh_capture_drafts = _current_drafts(args)
