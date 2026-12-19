@@ -65,6 +65,10 @@ SITE_LOVE_POSTS = ROOT / "site/love.json"
 SITE_LOVE_SCRIPT = ROOT / "site/love.js"
 SITE_LOVE_DIR = ROOT / "docs/love"
 SITE_LOVE_MARKER = "__LOVE_CARDS__"
+SITE_LOVE_CARD_VERSION_MARKER = "__LOVE_CARD_VERSION__"
+# The community page's link-preview image, and the heart its card view draws.
+SITE_LOVE_OG = SITE_LOVE_DIR / "og.png"
+SITE_LOVE_HEART = SITE_LOVE_DIR / "heart.png"
 SITE_LOVE_FEATURED_MARKER = "__LOVE_FEATURED__"
 SITE_LOVE_FEATURED = 6
 SITE_DATA_MARKER = "__MANIFEST_DATA__"
@@ -1400,6 +1404,11 @@ def render_love_page() -> str:
     template = SITE_LOVE_TEMPLATE.read_text()
     if template.count(SITE_LOVE_MARKER) != 1:
         raise ValueError(f"{SITE_LOVE_TEMPLATE.relative_to(ROOT)} must contain {SITE_LOVE_MARKER} exactly once")
+    # The image's address changes when the card can: with the template or the heart, not with the posts.
+    version = hashlib.sha256(template.encode() + SITE_LOVE_HEART.read_bytes()).hexdigest()[:10]
+    if SITE_LOVE_CARD_VERSION_MARKER not in template:
+        raise ValueError(f"{SITE_LOVE_TEMPLATE.relative_to(ROOT)} must address its image with {SITE_LOVE_CARD_VERSION_MARKER}")
+    template = template.replace(SITE_LOVE_CARD_VERSION_MARKER, version)
     return template.replace(SITE_LOVE_MARKER, "\n".join(_love_card(post, " " * 10, True) for post in love_posts()))
 
 
@@ -1568,6 +1577,9 @@ def main(argv: list[str] | None = None) -> int:
         (out_dir / "love").mkdir(exist_ok=True)
         (out_dir / "love" / "index.html").write_text(targets[SITE_LOVE_DIR / "index.html"])
         (out_dir / "love.js").write_text(targets[ROOT / "docs/love.js"])
+        # Its card's heart, and its committed link-preview image, which the workflow also renders afresh.
+        shutil.copyfile(SITE_LOVE_HEART, out_dir / "love" / "heart.png")
+        shutil.copyfile(SITE_LOVE_OG, out_dir / "love" / "og.png")
         for shape in site_link_shapes(data):
             if shape["name"] == "love":
                 raise ValueError("a shape named love would take the community page's address")
