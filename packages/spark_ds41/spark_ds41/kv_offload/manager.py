@@ -293,13 +293,16 @@ class SparkNVMeOffloadingManager(OffloadingManager):
         return RequestOffloadingContext()
 
     def lookup(self, key: OffloadKey, req_context: ReqContext) -> LookupResult:
-        del req_context
         entry = self._entries.get(key)
         if entry is None:
             return LookupResult.MISS
         if not entry.ready:
             return LookupResult.HIT_PENDING
         self._touch_entry(entry)
+        if req_context is not None:
+            req_id = getattr(req_context, "req_id", None)
+            if req_id is not None:
+                self._req_tail_by_group[(req_id, get_offload_group_idx(key))] = key
         return LookupResult.HIT
 
     def commit_hits(

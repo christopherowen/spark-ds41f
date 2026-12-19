@@ -510,6 +510,24 @@ static inline unsigned demand_w2_queued(const expert_slot_reader_t *r) {
     return r->demand_w2_tail - r->demand_w2_head;
 }
 
+/* Process-wide lock-free demand-I/O flag shared with _kv_uring so background KV
+ * cache WRITE_FIXED SQEs yield to critical-path ROLE_W13/ROLE_W2 expert reads
+ * while still staging D2H cudaMemcpyAsync + ARM64 PMULL CRC32 concurrently. */
+static volatile uint32_t g_expert_demand_active = 0u;
+static volatile uint32_t g_prefill_demand_depth = 0u;
+
+static inline void sync_expert_demand_flag(const expert_slot_reader_t *r) {
+    bool busy = (r != NULL) && (
+        r->pending_w13 > 0u ||
+        r->pending_w2 > 0u ||
+        demand_w13_queued(r) > 0u ||
+        demand_w2_queued(r) > 0u
+    );
+    uint32_t depth = __atomic_load_n(&g_prefill_demand_depth, __ATOMIC_RELAXED);
+    uint32_t val = (busy ? 1u : 0u) | ((depth > 0u) ? 2u : 0u);
+    __atomic_store_n(&g_expert_demand_active, val, __ATOMIC_RELEASE);
+}
+
 static inline bool demand_w13_head_ready(const expert_slot_reader_t *r) {
     return r->demand_w13_head < r->demand_w13_tail &&
            (!r->demand_w13_q[r->demand_w13_head].need_meta || r->w13_meta_free_top > 0u);
@@ -1335,6 +1353,7 @@ static PyObject *py_submit_reads(PyObject *self, PyObject *args) {
             r->experts_loaded += count;
         }
     }
+    sync_expert_demand_flag(r);
     Py_END_ALLOW_THREADS
 
     free(reqs);
@@ -1482,6 +1501,7 @@ static PyObject *py_wait_role(PyObject *self, PyObject *args) {
             }
         }
     }
+    sync_expert_demand_flag(r);
     __atomic_thread_fence(__ATOMIC_SEQ_CST);
     Py_END_ALLOW_THREADS
 
@@ -2752,6 +2772,7 @@ static PyObject *py_submit_pool_reads(PyObject *self, PyObject *args) {
             }
         }
     }
+    sync_expert_demand_flag(r);
     Py_END_ALLOW_THREADS
 
     free(reqs);
@@ -3000,6 +3021,7 @@ static PyObject *py_drain_ready_cqes(PyObject *self, PyObject *args) {
     if (reaped > 0) {
         __atomic_thread_fence(__ATOMIC_SEQ_CST);
     }
+    sync_expert_demand_flag(r);
     if (err < 0) {
         PyErr_SetString(PyExc_RuntimeError, err_buf);
         return NULL;
@@ -3053,6 +3075,7 @@ static PyObject *py_pump_dspark_window(PyObject *self, PyObject *args) {
     if (reaped > 0) {
         __atomic_thread_fence(__ATOMIC_SEQ_CST);
     }
+    sync_expert_demand_flag(r);
     if (err < 0) {
         PyErr_SetString(PyExc_RuntimeError, err_buf);
         return NULL;
@@ -3135,6 +3158,7 @@ static PyObject *py_wait_slot_ready(PyObject *self, PyObject *args) {
             r->w13_waits_bg_idle++;
         }
     }
+    sync_expert_demand_flag(r);
     __atomic_thread_fence(__ATOMIC_SEQ_CST);
     Py_END_ALLOW_THREADS
 
@@ -3987,6 +4011,30 @@ static PyObject *py_read_file_uring_pipelined(PyObject *self, PyObject *args) {
     Py_RETURN_NONE;
 }
 
+static PyObject *py_demand_io_flag_ptr(PyObject *self, PyObject *args) {
+    (void)self;
+    (void)args;
+    return PyLong_FromUnsignedLongLong(
+        (unsigned long long)(uintptr_t)&g_expert_demand_active
+    );
+}
+
+static PyObject *py_set_prefill_demand_depth(PyObject *self, PyObject *args) {
+    (void)self;
+    int depth = 0;
+    if (!PyArg_ParseTuple(args, "i", &depth)) {
+        return NULL;
+    }
+    uint32_t d = (depth > 0) ? (uint32_t)depth : 0u;
+    __atomic_store_n(&g_prefill_demand_depth, d, __ATOMIC_RELAXED);
+    if (d > 0u) {
+        __atomic_or_fetch(&g_expert_demand_active, 2u, __ATOMIC_RELEASE);
+    } else {
+        __atomic_and_fetch(&g_expert_demand_active, ~2u, __ATOMIC_RELEASE);
+    }
+    Py_RETURN_NONE;
+}
+
 static PyObject *py_close_reader(PyObject *self, PyObject *args) {
     (void)self;
     PyObject *capsule = NULL;
@@ -3999,6 +4047,8 @@ static PyObject *py_close_reader(PyObject *self, PyObject *args) {
         return NULL;
     }
     reader_close(r);
+    __atomic_store_n(&g_prefill_demand_depth, 0u, __ATOMIC_RELAXED);
+    sync_expert_demand_flag(NULL);
     Py_RETURN_NONE;
 }
 
@@ -4018,6 +4068,8 @@ static PyMethodDef methods[] = {
     {"pool_select_victims", py_pool_select_victims, METH_VARARGS, "Select lowest-priority eligible victim slots in O(slots) C."},
     {"stats", py_stats, METH_VARARGS, "Return reader telemetry and registration flags."},
     {"read_file_uring_pipelined", py_read_file_uring_pipelined, METH_VARARGS, "Pipelined O_DIRECT io_uring READ_FIXED into host bounce + overlapped H2D copy."},
+    {"demand_io_flag_ptr", py_demand_io_flag_ptr, METH_NOARGS, "Return address of process-wide atomic demand-I/O flag."},
+    {"set_prefill_demand_depth", py_set_prefill_demand_depth, METH_VARARGS, "Update active multi-wave prefill demand depth bit."},
     {"close_reader", py_close_reader, METH_VARARGS, "Close the reader and unregister io_uring resources."},
     {NULL, NULL, 0, NULL}
 };

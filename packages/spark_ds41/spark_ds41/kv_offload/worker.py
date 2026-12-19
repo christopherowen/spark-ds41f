@@ -55,6 +55,20 @@ def _default_expert_io_busy() -> bool:
     fn = getattr(GlobalExpertSlotPool, "has_active_demand_io", None)
     return bool(fn()) if callable(fn) else False
 
+
+def _native_expert_demand_flag_ptr() -> int:
+    """Return the C address of ``_reader.c``'s atomic demand-I/O flag (0 if unused)."""
+    try:
+        from spark_ds41.expert_slots.cache import GlobalExpertSlotPool
+    except Exception:  # noqa: BLE001
+        return 0
+    pool = GlobalExpertSlotPool.get_active_pool()
+    if pool is None:
+        return 0
+    mod = getattr(pool, "_mod", None)
+    fn = getattr(mod, "demand_io_flag_ptr", None) if mod is not None else None
+    return int(fn()) if callable(fn) else 0
+
 # 64-byte integrity trailer placed at the end of each 4 KiB-aligned NVMe slab.
 # Layout matches ``kv_slab_trailer_t`` in ``_kv_uring.c`` byte-for-byte.
 TRAILER_MAGIC = 0x53504B5634315F31  # "SPKV41_1"
@@ -389,6 +403,13 @@ class _NativeEngineAdapter:
         if job_ids:
             self.module.wait_jobs(self.handle, [int(j) for j in job_ids])
 
+    def set_expert_demand_flag(self, flag_ptr: int) -> bool:
+        fn = getattr(self.module, "set_expert_demand_flag", None)
+        if not callable(fn):
+            return False
+        fn(self.handle, int(flag_ptr))
+        return True
+
     def close(self) -> None:
         self.module.close(self.handle)
 
@@ -431,9 +452,11 @@ class SparkNVMeOffloadingWorker(OffloadingWorker):
         self._is_cuda = getattr(self._device, "type", "cpu") == "cuda"
         self._defer_stores_during_expert_io = bool(defer_stores_during_expert_io)
         self._max_deferred_store_blocks = max(0, int(max_deferred_store_blocks))
+        self._has_custom_busy_fn = expert_io_busy_fn is not None
         self._expert_io_busy_fn: Callable[[], bool] = (
             expert_io_busy_fn if expert_io_busy_fn is not None else _default_expert_io_busy
         )
+        self._native_demand_flag_wired: bool = False
         self._deferred_stores: deque[
             tuple[int, DevicePointers, NVMeLoadStoreSpec, int]
         ] = deque()
@@ -464,6 +487,7 @@ class SparkNVMeOffloadingWorker(OffloadingWorker):
             self._engine: _NativeEngineAdapter | _PortableRingEngine = (
                 _NativeEngineAdapter(mod, handle)
             )
+            self._maybe_bind_native_expert_demand_flag()
         else:
             self._engine = _PortableRingEngine(
                 ring_path=ring_path,
@@ -493,6 +517,19 @@ class SparkNVMeOffloadingWorker(OffloadingWorker):
     @property
     def num_deferred_stores(self) -> int:
         return len(self._deferred_stores)
+
+    def _maybe_bind_native_expert_demand_flag(self) -> bool:
+        if (
+            self._native_demand_flag_wired
+            or not self._defer_stores_during_expert_io
+            or self._has_custom_busy_fn
+            or not isinstance(self._engine, _NativeEngineAdapter)
+        ):
+            return self._native_demand_flag_wired
+        flag_ptr = _native_expert_demand_flag_ptr()
+        if flag_ptr != 0 and self._engine.set_expert_demand_flag(flag_ptr):
+            self._native_demand_flag_wired = True
+        return self._native_demand_flag_wired
 
     def _check_transfer_args(
         self, device_ptrs: DevicePointers, nvme_spec: LoadStoreSpec
@@ -571,10 +608,13 @@ class SparkNVMeOffloadingWorker(OffloadingWorker):
     ) -> bool:
         checked_spec, n_ops = self._check_transfer_args(device_ptrs, nvme_spec)
         stream_handle = self._current_cuda_stream_handle() if n_ops > 0 else 0
+        if is_store and self._defer_stores_during_expert_io:
+            self._maybe_bind_native_expert_demand_flag()
         if (
             is_store
             and not expedited
             and self._defer_stores_during_expert_io
+            and not self._native_demand_flag_wired
             and self._max_deferred_store_blocks > 0
             and self._expert_io_busy_fn()
         ):

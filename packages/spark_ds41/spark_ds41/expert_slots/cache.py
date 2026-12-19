@@ -6660,7 +6660,13 @@ class PooledLayerSlotView:
             )
             _promote_tail_experts()
             self.hits += int(resident_exps.size)
-            return _run_single_wave_prefill(None)
+            res0 = _run_single_wave_prefill(None)
+            if rows >= 1024 and not self.nowait_decode:
+                p.prefetch_next_target_hotlist_for_prefill(
+                    self.view_id,
+                    protected_slots=set(int(s) for s in slots.tolist() if int(s) >= 0),
+                )
+            return res0
 
         n_target = max(1, sum(1 for v in p.views if not v.nowait_decode))
         nowait_reserved = sum(
@@ -6681,20 +6687,48 @@ class PooledLayerSlotView:
         )
 
         p._prefill_demand_depth += 1
+        if p._mod is not None and hasattr(p._mod, "set_prefill_demand_depth"):
+            p._mod.set_prefill_demand_depth(int(p._prefill_demand_depth))
         try:
             if (
                 int(cold_exps.size) <= prefill_wave
                 and int(uniq.size) <= p.total_slots
             ):
                 init_score = 0.50 if rows <= 128 else 0.20
+
+                def _launch_shared_before_w13() -> None:
+                    nonlocal shared
+                    if callable(shared):
+                        shared = shared()
+
                 wait_w2 = self._ensure_demand_active(
                     uniq.tolist(),
                     is_prefill=True,
                     stream_synced=True,
                     tick=tick,
+                    before_wait_w13=_launch_shared_before_w13,
                     prefill_init_score=init_score,
                 )
                 _promote_tail_experts()
+                if wait_w2 is not None and rows >= 1024 and not self.nowait_decode:
+                    active_prot = {
+                        int(self.expert_to_slot_np[int(e)])
+                        for e in uniq.tolist()
+                        if int(self.expert_to_slot_np[int(e)]) >= 0
+                    }
+                    sw_done = [False]
+
+                    def _wait_w2_and_hotlist() -> None:
+                        if sw_done[0]:
+                            return
+                        sw_done[0] = True
+                        wait_w2()
+                        p.prefetch_next_target_hotlist_for_prefill(
+                            self.view_id,
+                            protected_slots=active_prot,
+                        )
+
+                    return _run_single_wave_prefill(_wait_w2_and_hotlist)
                 return _run_single_wave_prefill(wait_w2)
 
             safe_ids = topk_ids.clamp(min=0)
@@ -7135,6 +7169,8 @@ class PooledLayerSlotView:
             return combine
         finally:
             p._prefill_demand_depth = max(0, p._prefill_demand_depth - 1)
+            if p._mod is not None and hasattr(p._mod, "set_prefill_demand_depth"):
+                p._mod.set_prefill_demand_depth(int(p._prefill_demand_depth))
 
     def _run_resident_first_decode_fast(
         self,

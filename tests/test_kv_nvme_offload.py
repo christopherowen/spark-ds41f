@@ -764,6 +764,57 @@ class TestDS41NVMeKVOffload(unittest.TestCase):
         for rk in root + branch_new:
             self.assertEqual(mgr.lookup(rk, ctx_new), LookupResult.HIT)
 
+        # Lookup-only prefix hit (e.g. root still resident on GPU so commit_hits
+        # is skipped and OnComputeStoreHandler offers only the new suffix block):
+        # lookup() must still link the causal tail so root stays non-leaf.
+        mgr.reset_cache()
+        out_seed = mgr.prepare_store(root, ctx_old, trigger=StoreTrigger.ON_COMPUTE)
+        assert out_seed is not None
+        mgr.on_step_end(
+            StepEndContext(
+                transfers=(
+                    CompletedTransfer(
+                        keys=tuple(root),
+                        req_context=ctx_old,
+                        trigger=StoreTrigger.ON_COMPUTE,
+                        success=True,
+                    ),
+                )
+            )
+        )
+        mgr.on_request_finished(ctx_old)
+
+        ctx_gpu_hit = _TestReqContext(
+            req_id="gpu-hit", num_prompt_tokens=1024, num_tokens=1024
+        )
+        for rk in root:
+            self.assertEqual(mgr.lookup(rk, ctx_gpu_hit), LookupResult.HIT)
+        suffix = [make_offload_key(f"SUF_{i}".encode(), 0) for i in range(6)]
+        out_suf = mgr.prepare_store(suffix, ctx_gpu_hit, trigger=StoreTrigger.ON_COMPUTE)
+        assert out_suf is not None
+        mgr.on_step_end(
+            StepEndContext(
+                transfers=(
+                    CompletedTransfer(
+                        keys=tuple(suffix),
+                        req_context=ctx_gpu_hit,
+                        trigger=StoreTrigger.ON_COMPUTE,
+                        success=True,
+                    ),
+                )
+            )
+        )
+        # Ring is now full (2 root + 6 suffix = 8). Evicting 1 slab must evict
+        # suffix[-1] (SUF_5), NEVER root[1] (SYS_1)!
+        ctx_ev = _TestReqContext(req_id="ev1", num_prompt_tokens=256, num_tokens=256)
+        out_ev1 = mgr.prepare_store(
+            [make_offload_key(b"EV_0", 0)], ctx_ev, trigger=StoreTrigger.ON_COMPUTE
+        )
+        assert out_ev1 is not None
+        self.assertEqual(out_ev1.evicted_keys, [suffix[-1]])
+        for rk in root:
+            self.assertEqual(mgr.lookup(rk, ctx_gpu_hit), LookupResult.HIT)
+
     def test_worker_coalesced_io_and_expert_demand_store_deferral(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             num_blocks = 16
