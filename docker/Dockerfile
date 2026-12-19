@@ -559,11 +559,13 @@ for name in ("_C_stable_libtorch", "_moe_C_stable_libtorch"):
 from spark_ds41.direct_io import _native as direct_native
 from spark_ds41.engram_rows import _native as engram_native
 from spark_ds41.expert_slots import _native as expert_slots_native
+from spark_ds41.kv_offload import _native as kv_offload_native
 
 for label, mod in (
     ("direct_io", direct_native),
     ("engram_rows", engram_native),
     ("expert_slots", expert_slots_native),
+    ("kv_offload", kv_offload_native),
 ):
     builder = getattr(mod, "prebuild", mod._build)
     native_path = builder()

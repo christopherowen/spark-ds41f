@@ -99,7 +99,8 @@ GLP_HUB = "{home}/.cache/huggingface/hub"
 GLP_KEYS = ("served_model_name", "repo", "revision", "file", "sha256")
 SIZING_KEYS = ("max_model_len", "max_num_seqs", "max_num_batched_tokens", "kv_cache_memory_bytes",
                "prefix_cache_retention_interval")
-TYPED_FEATURE_KEYS = ("ced", "scheduler", "l2_prefetch", "expert_offload", "pipeline_parallel", "sink")
+ADDITIONAL_FEATURE_KEYS = ("ced", "scheduler", "l2_prefetch", "expert_offload", "pipeline_parallel", "sink")
+TYPED_FEATURE_KEYS = (*ADDITIONAL_FEATURE_KEYS, "kv_offload")
 # Keys a shape may set beside its sizing; anything else belongs to every shape.
 SHAPE_KEYS = {"extends", "nodes", "pipeline_parallel_size", "nodes_config", "fabric", "sizing",
               "cudagraph_mode", "speculative", "environment", "host", "engram_on_disk",
@@ -484,6 +485,17 @@ SINK_KEYS = frozenset({
     "low_threshold",
     "bos_cos_threshold",
 })
+KV_OFFLOAD_KEYS = frozenset({
+    "enabled",
+    "backend",
+    "ring_dir",
+    "capacity_gb",
+    "min_offload_tokens",
+    "read_qd",
+    "write_qd",
+    "verify_crc",
+    "failure_policy",
+})
 
 
 def _is_int(value: object) -> bool:
@@ -517,7 +529,7 @@ def _existing_dead_rows_tau(args: list[str]) -> float | None:
 
 
 def _has_typed_features(cluster: dict) -> bool:
-    if any(key in cluster for key in TYPED_FEATURE_KEYS):
+    if any(key in cluster for key in ADDITIONAL_FEATURE_KEYS):
         return True
     host = cluster.get("host")
     return isinstance(host, dict) and (
@@ -772,6 +784,101 @@ def _validate_sink(sink_cfg: object) -> dict[str, object]:
     if out.get("rejection") is True and out.get("enabled") is False:
         raise SystemExit("sink.rejection cannot be true when sink.enabled is false")
     return out
+
+
+def _validate_kv_offload(kv_cfg: object) -> dict[str, object] | None:
+    if kv_cfg is None or kv_cfg is False:
+        return None
+    if not isinstance(kv_cfg, dict):
+        raise SystemExit("kv_offload must be an object, false, or null")
+    unknown = sorted(set(kv_cfg) - KV_OFFLOAD_KEYS)
+    if unknown:
+        raise SystemExit(f"kv_offload has unsupported keys: {', '.join(unknown)}")
+    enabled = kv_cfg.get("enabled", True)
+    if not isinstance(enabled, bool):
+        raise SystemExit(f"kv_offload.enabled must be true or false, got {enabled!r}")
+    if not enabled:
+        return None
+    backend = kv_cfg.get("backend", "spark_nvme")
+    if backend != "spark_nvme":
+        raise SystemExit(f"kv_offload.backend must be 'spark_nvme', got {backend!r}")
+    ring_dir = kv_cfg.get("ring_dir", "/cache/ds41_kv_nvme")
+    if not isinstance(ring_dir, str) or not ring_dir.strip():
+        raise SystemExit(f"kv_offload.ring_dir must be a non-empty string, got {ring_dir!r}")
+    capacity_gb = kv_cfg.get("capacity_gb", 64)
+    if not _is_finite_number(capacity_gb) or float(capacity_gb) <= 0:
+        raise SystemExit(f"kv_offload.capacity_gb must be a positive finite number, got {capacity_gb!r}")
+    min_offload_tokens = kv_cfg.get("min_offload_tokens", 4096)
+    if not _is_int(min_offload_tokens) or min_offload_tokens < 0:
+        raise SystemExit(
+            f"kv_offload.min_offload_tokens must be an integer >= 0, got {min_offload_tokens!r}"
+        )
+    failure_policy = kv_cfg.get("failure_policy", "recompute")
+    if failure_policy not in ("recompute", "fail"):
+        raise SystemExit(
+            f"kv_offload.failure_policy must be 'recompute' or 'fail', got {failure_policy!r}"
+        )
+    out: dict[str, object] = {
+        "enabled": True,
+        "backend": backend,
+        "ring_dir": ring_dir,
+        "capacity_gb": capacity_gb,
+        "min_offload_tokens": min_offload_tokens,
+        "failure_policy": failure_policy,
+    }
+    for key in ("read_qd", "write_qd"):
+        if key in kv_cfg:
+            val = kv_cfg[key]
+            if not _is_int(val) or val < 1:
+                raise SystemExit(f"kv_offload.{key} must be an integer >= 1, got {val!r}")
+            out[key] = val
+    if "verify_crc" in kv_cfg:
+        val = kv_cfg["verify_crc"]
+        if not isinstance(val, bool):
+            raise SystemExit(f"kv_offload.verify_crc must be true or false, got {val!r}")
+        out["verify_crc"] = val
+    return out
+
+
+def _with_kv_offload(cluster: dict, *, had_managed_kv_offload: bool = False) -> None:
+    """Validate ``kv_offload`` and render ``--kv-transfer-config`` in ``serve_args``."""
+    cfg = _validate_kv_offload(cluster.get("kv_offload")) if "kv_offload" in cluster else None
+    args = list(cluster.get("serve_args", []))
+    if cfg is not None:
+        extra: dict[str, object] = {
+            "nvme_ring_dir": cfg["ring_dir"],
+            "nvme_capacity_gb": cfg["capacity_gb"],
+            "min_offload_tokens": cfg["min_offload_tokens"],
+        }
+        if "read_qd" in cfg:
+            extra["nvme_read_qd"] = cfg["read_qd"]
+        if "write_qd" in cfg:
+            extra["nvme_write_qd"] = cfg["write_qd"]
+        if "verify_crc" in cfg:
+            extra["nvme_verify_crc"] = cfg["verify_crc"]
+        payload = json.dumps(
+            {
+                "kv_connector": "SparkNVMeKVConnector",
+                "kv_connector_extra_config": extra,
+                "kv_connector_module_path": "spark_ds41.kv_offload.connector",
+                "kv_load_failure_policy": cfg["failure_policy"],
+                "kv_role": "kv_both",
+            },
+            separators=(",", ":"),
+            sort_keys=True,
+        )
+        if "--kv-transfer-config" in args:
+            at = args.index("--kv-transfer-config")
+            if at + 1 >= len(args) or args[at + 1].startswith("--"):
+                raise SystemExit("--kv-transfer-config in serve_args lacks a JSON value")
+            args[at + 1] = payload
+        else:
+            args.extend(["--kv-transfer-config", payload])
+        cluster["serve_args"] = args
+    elif (had_managed_kv_offload or "kv_offload" in cluster) and "--kv-transfer-config" in args:
+        at = args.index("--kv-transfer-config")
+        del args[at : at + 2]
+        cluster["serve_args"] = args
 
 
 def _with_additional_config(
@@ -1030,6 +1137,9 @@ def resolve(recipe: dict, name: str) -> dict:
             if feature_key == "sink" and shape_val is None:
                 cluster.pop("sink", None)
                 continue
+            if feature_key == "kv_offload" and shape_val in (None, False):
+                cluster.pop("kv_offload", None)
+                continue
             if feature_key == "l2_prefetch" and base_val is True and isinstance(shape_val, dict):
                 base_val = {"enabled": True}
             if isinstance(shape_val, dict) and isinstance(base_val, dict):
@@ -1080,6 +1190,7 @@ def resolve(recipe: dict, name: str) -> dict:
     if "glp" in recipe:
         _with_glp(cluster)
     _with_additional_config(cluster, dead_rows_tau=effective_tau)
+    _with_kv_offload(cluster)
     return cluster
 
 
@@ -1181,6 +1292,7 @@ def overlay(arm: dict, base: dict) -> dict:
     sets = _validate_overlay_set_keys(arm.get("set", {}))
     base_tau = _existing_dead_rows_tau(base.get("serve_args", []))
     had_managed_additional = _has_typed_features(base) or base_tau is not None
+    had_managed_kv_offload = "kv_offload" in base
     cluster = _merge(base, sets)
     for flag, value in arm.get("serve_options", {}).items():
         args = cluster["serve_args"]
@@ -1267,6 +1379,8 @@ def overlay(arm: dict, base: dict) -> dict:
             refresh_capture_drafts = drafts_val
     if "sink" in sets and sets["sink"] is None:
         cluster.pop("sink", None)
+    if "kv_offload" in sets and sets["kv_offload"] in (None, False):
+        cluster.pop("kv_offload", None)
     if "models" in cluster and ("model" in sets or "mounts" in sets.get("container", {})):
         # The arm serves its model (another of the recipe's, or the one it extends)
         # whatever mounts it lists: a mount list replaces the base's, which held the
@@ -1362,6 +1476,8 @@ def overlay(arm: dict, base: dict) -> dict:
             dead_rows_tau=overlay_tau,
             had_managed_additional=had_managed_additional,
         )
+    if had_managed_kv_offload or "kv_offload" in cluster or "kv_offload" in sets:
+        _with_kv_offload(cluster, had_managed_kv_offload=had_managed_kv_offload)
     return cluster
 
 

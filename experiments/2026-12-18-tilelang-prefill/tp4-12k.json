@@ -6,5 +6,11 @@
   "serve_options": {
     "--max-num-batched-tokens": "12544",
     "--long-prefill-token-threshold": "12288"
+  },
+  "kv_offload": {
+    "enabled": true,
+    "backend": "spark_nvme",
+    "capacity_gb": 64,
+    "min_offload_tokens": 4096
   }
 }

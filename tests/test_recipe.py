@@ -1355,5 +1355,58 @@ class OverlayValidationAndDraftsTest(unittest.TestCase):
             self.assertNotIn("drafts", arm)
             self.assertEqual(recipe.capture_problems(arm), ([], []))
 
+    def test_kv_offload_renders_transfer_config_and_fails_closed(self):
+        base = recipe.resolve(load("config/cluster.json"), "tp4-ring")
+        self.assertNotIn("--kv-transfer-config", base["serve_args"])
+
+        # Enable via overlay with defaults.
+        arm = recipe.overlay(
+            {"extends": {}, "set": {"kv_offload": {"enabled": True, "backend": "spark_nvme"}}},
+            base,
+        )
+        args = arm["serve_args"]
+        self.assertIn("--kv-transfer-config", args)
+        kv_cfg = json.loads(args[args.index("--kv-transfer-config") + 1])
+        self.assertEqual(kv_cfg["kv_connector"], "SparkNVMeKVConnector")
+        self.assertEqual(kv_cfg["kv_connector_module_path"], "spark_ds41.kv_offload.connector")
+        self.assertEqual(kv_cfg["kv_role"], "kv_both")
+        self.assertEqual(kv_cfg["kv_load_failure_policy"], "recompute")
+        self.assertEqual(
+            kv_cfg["kv_connector_extra_config"],
+            {
+                "min_offload_tokens": 4096,
+                "nvme_capacity_gb": 64,
+                "nvme_ring_dir": "/cache/ds41_kv_nvme",
+            },
+        )
+
+        # Override capacity / QD via chained overlay.
+        arm2 = recipe.overlay(
+            {"extends": {}, "set": {"kv_offload": {"capacity_gb": 32, "write_qd": 2, "read_qd": 32}}},
+            arm,
+        )
+        kv_cfg2 = json.loads(arm2["serve_args"][arm2["serve_args"].index("--kv-transfer-config") + 1])
+        self.assertEqual(kv_cfg2["kv_connector_extra_config"]["nvme_capacity_gb"], 32)
+        self.assertEqual(kv_cfg2["kv_connector_extra_config"]["nvme_write_qd"], 2)
+        self.assertEqual(kv_cfg2["kv_connector_extra_config"]["nvme_read_qd"], 32)
+
+        # Disabling via false / null / enabled=false removes --kv-transfer-config cleanly.
+        for disable in (False, None, {"enabled": False}):
+            off = recipe.overlay({"extends": {}, "set": {"kv_offload": disable}}, arm)
+            self.assertNotIn("--kv-transfer-config", off["serve_args"])
+
+        # Fail-closed on unsupported keys or bad values.
+        for bad in (
+            {"backend": "cpu"},
+            {"capacity_gb": 0},
+            {"min_offload_tokens": -1},
+            {"failure_policy": "ignore"},
+            {"bogus": 1},
+            True,
+        ):
+            with self.assertRaises(SystemExit, msg=f"expected refusal for kv_offload={bad!r}"):
+                recipe.overlay({"extends": {}, "set": {"kv_offload": bad}}, base)
+
+
 if __name__ == "__main__":
     unittest.main()
