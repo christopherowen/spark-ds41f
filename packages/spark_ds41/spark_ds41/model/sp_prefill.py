@@ -859,13 +859,14 @@ class SPRows:
         if then is not None:
             then()
         if self.unreduced and bands >= 2:
-            # Await band (bands - 2) (already complete behind the final band's
-            # W2 compute), leaving only the final band in flight so the next
-            # layer's mHC projection can compute bands 0..bands-2 immediately.
+            # Leave the last 2 bands (when bands >= 3, else 1) in flight behind
+            # W2 compute so mHC does not stall awaiting band (bands - 2)'s RDMA
+            # before starting ready bands 0..ready_bands-1 across its leading chunks.
             cur_st = torch.cuda.current_stream(device)
             waits = getattr(session, "_waits", None)
             if isinstance(waits, list) and len(waits) == bands:
-                for b_done in range(bands - 1):
+                ready_bands = bands - (2 if bands >= 3 else 1)
+                for b_done in range(ready_bands):
                     w = waits[b_done]
                     if w is not None:
                         w(cur_st)
@@ -878,7 +879,7 @@ class SPRows:
                         session.finish(torch.cuda.current_stream(device))
 
                 _set_pending_banded_tail(
-                    session.recv_buf.data_ptr(), bands - 1, _finish_tail_once
+                    session.recv_buf.data_ptr(), ready_bands, _finish_tail_once
                 )
                 return session.recv_buf
         return session.finish()

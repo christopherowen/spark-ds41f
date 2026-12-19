@@ -904,14 +904,7 @@ def test_dspark_dynamic_5_to_7_switching_policy_and_graph_dispatch(monkeypatch):
     assert replayed[-1] == (1, 5, 5)
     assert spec.get_slot_draft_depths(np.array([0])).tolist() == [5]
 
-    # 2a. Single isolated all-5 hit (streak=1 < 2): stays at q=5 (avoids prose flukes).
-    run_step([0], [6])
-    assert dispatched[-1] == (1, 5, 5, False)
-    assert prepared[-1] == (5, 5)
-    assert replayed[-1] == (1, 5, 5)
-    assert spec.get_slot_draft_depths(np.array([0])).tolist() == [5]
-
-    # 2b. Second consecutive all-5 hit (streak=2): widens to q=7, FULL CG.
+    # 2. All-5 hit (streak=1): widens to q=7, FULL CG.
     run_step([0], [6])
     assert dispatched[-1] == (1, 7, 7, False)
     assert prepared[-1] == (7, 7)

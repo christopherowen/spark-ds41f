@@ -103,6 +103,7 @@ _PREFILL_PROJECT_CHUNK_PASS_CONFIGS = {
     tilelang.PassConfigKey.TL_DISABLE_THREAD_STORAGE_SYNC: True,
 }
 _L2_CHUNK_ROWS = 512
+_PREFILL_BAND_OVERLAP_CHUNKS = 3
 _L2_PERSIST_LIMIT_BYTES = 12 * 1024 * 1024
 
 
@@ -128,7 +129,7 @@ _CUDART_TRIED = False
 _L2_PERSIST_SUPPORTED: dict[int, bool] = {}
 _L2_PERSIST_PREV_LIMIT: dict[int, int] = {}
 _L2_PERSIST_SCOPE_DEPTH: dict[int, int] = {}
-_L2_CHUNK_SLABS: dict[tuple[int, int], tuple[torch.Tensor, int]] = {}
+_L2_CHUNK_SLABS: dict[tuple[int, int, int], tuple[torch.Tensor, int]] = {}
 
 
 def _get_cudart():
@@ -293,17 +294,18 @@ def _set_l2_persist_window(
 
 
 def _l2_chunk_buffers(
-    device: torch.device, hidden: int, mc: int
+    device: torch.device, hidden: int, mc: int, chunks: int = 1
 ) -> tuple[torch.Tensor, int, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
-    """Return a single contiguous L2-persisting scratch slab and aligned views
+    """Return a single contiguous scratch slab and aligned views
     ``(slab, slab_bytes, P, S, C, Q)`` for an ``mc``-row prefill mHC chunk."""
     dev_idx = _normalize_device(device).index or 0
     splits = hidden // BLOCK_H
-    key = (dev_idx, hidden)
-    c_bytes = _L2_CHUNK_ROWS * hidden * 2
-    p_bytes = _L2_CHUNK_ROWS * splits * MIXES * 4
-    s_bytes = _L2_CHUNK_ROWS * splits * 4
-    q_bytes = _L2_CHUNK_ROWS * splits * 4
+    cap_rows = _L2_CHUNK_ROWS * chunks
+    key = (dev_idx, hidden, chunks)
+    c_bytes = cap_rows * hidden * 2
+    p_bytes = cap_rows * splits * MIXES * 4
+    s_bytes = cap_rows * splits * 4
+    q_bytes = cap_rows * splits * 4
     align = lambda n: (n + 255) & ~255
     o_c = 0
     o_p = align(o_c + c_bytes)
@@ -3071,59 +3073,148 @@ def _mhc_pre(
         dev_idx = _normalize_device(dev).index or 0
         use_l2 = tokens >= _L2_CHUNK_ROWS and _ensure_l2_persist_limit(dev_idx)
         stream_ptr = torch.cuda.current_stream(dev).cuda_stream
-        slab, slab_bytes, P_full, S_full, C_full, Q_full = _l2_chunk_buffers(
-            dev, hidden, _L2_CHUNK_ROWS
-        )
         tail_done = False
-        if use_l2:
-            _set_l2_persist_window(stream_ptr, slab.data_ptr(), slab_bytes, True)
+        start_off = 0
+        l2_enabled = False
         try:
-            for m_off in range(0, tokens, _L2_CHUNK_ROWS):
-                mc = min(_L2_CHUNK_ROWS, tokens - m_off)
-                P_c = P_full[:mc]
-                S_c = S_full[:mc]
-                C_c = C_full[:mc]
-                Q_c = Q_full[:mc]
-                if bands > 1:
-                    if (
-                        not tail_done
-                        and finish_tail is not None
-                        and 0 < ready_bands < bands
-                    ):
-                        proj_c(
-                            x_in,
-                            source,
-                            mix_post,
-                            mix_comb,
-                            pre,
-                            fn,
-                            r_out_2d,
-                            P_c,
-                            S_c,
-                            C_c,
-                            Q_c,
-                            int(m_off),
-                            0,
-                            int(ready_bands),
-                        )
-                        finish_tail()
-                        tail_done = True
-                        proj_c(
-                            x_in,
-                            source,
-                            mix_post,
-                            mix_comb,
-                            pre,
-                            fn,
-                            r_out_2d,
-                            P_c,
-                            S_c,
-                            C_c,
-                            Q_c,
-                            int(m_off),
-                            int(ready_bands),
-                            int(bands - ready_bands),
-                        )
+            if (
+                bands > 1
+                and finish_tail is not None
+                and 0 < ready_bands < bands
+                and tokens > _L2_CHUNK_ROWS
+            ):
+                # Run ready bands across the leading chunks (~900 us of GPU work)
+                # so the trailing RDMA bands finish completely before awaiting them.
+                pre_rows = min(tokens, _PREFILL_BAND_OVERLAP_CHUNKS * _L2_CHUNK_ROWS)
+                _, _, P_m, S_m, C_m, Q_m = _l2_chunk_buffers(
+                    dev, hidden, pre_rows, chunks=_PREFILL_BAND_OVERLAP_CHUNKS
+                )
+                proj_c(
+                    x_in,
+                    source,
+                    mix_post,
+                    mix_comb,
+                    pre,
+                    fn,
+                    r_out_2d,
+                    P_m,
+                    S_m,
+                    C_m,
+                    Q_m,
+                    0,
+                    0,
+                    int(ready_bands),
+                )
+                finish_tail()
+                tail_done = True
+                proj_c(
+                    x_in,
+                    source,
+                    mix_post,
+                    mix_comb,
+                    pre,
+                    fn,
+                    r_out_2d,
+                    P_m,
+                    S_m,
+                    C_m,
+                    Q_m,
+                    0,
+                    int(ready_bands),
+                    int(bands - ready_bands),
+                )
+                fin_c(
+                    P_m,
+                    S_m,
+                    C_m,
+                    Q_m,
+                    scale,
+                    base,
+                    norm,
+                    post[:pre_rows],
+                    comb[:pre_rows],
+                    pre_out[:pre_rows],
+                    y[:pre_rows],
+                    y_q[:pre_rows],
+                    y_sf[:pre_rows],
+                )
+                start_off = pre_rows
+
+            if start_off < tokens:
+                slab, slab_bytes, P_full, S_full, C_full, Q_full = _l2_chunk_buffers(
+                    dev, hidden, _L2_CHUNK_ROWS
+                )
+                if use_l2:
+                    _set_l2_persist_window(
+                        stream_ptr, slab.data_ptr(), slab_bytes, True
+                    )
+                    l2_enabled = True
+                for m_off in range(start_off, tokens, _L2_CHUNK_ROWS):
+                    mc = min(_L2_CHUNK_ROWS, tokens - m_off)
+                    P_c = P_full[:mc]
+                    S_c = S_full[:mc]
+                    C_c = C_full[:mc]
+                    Q_c = Q_full[:mc]
+                    if bands > 1:
+                        if (
+                            not tail_done
+                            and finish_tail is not None
+                            and 0 < ready_bands < bands
+                        ):
+                            proj_c(
+                                x_in,
+                                source,
+                                mix_post,
+                                mix_comb,
+                                pre,
+                                fn,
+                                r_out_2d,
+                                P_c,
+                                S_c,
+                                C_c,
+                                Q_c,
+                                int(m_off),
+                                0,
+                                int(ready_bands),
+                            )
+                            finish_tail()
+                            tail_done = True
+                            proj_c(
+                                x_in,
+                                source,
+                                mix_post,
+                                mix_comb,
+                                pre,
+                                fn,
+                                r_out_2d,
+                                P_c,
+                                S_c,
+                                C_c,
+                                Q_c,
+                                int(m_off),
+                                int(ready_bands),
+                                int(bands - ready_bands),
+                            )
+                        else:
+                            if not tail_done and finish_tail is not None:
+                                finish_tail()
+                                tail_done = True
+                            proj_c(
+                                x_in,
+                                source,
+                                mix_post,
+                                mix_comb,
+                                pre,
+                                fn,
+                                r_out_2d,
+                                P_c,
+                                S_c,
+                                C_c,
+                                Q_c,
+                                int(m_off),
+                                0,
+                                int(bands),
+                            )
                     else:
                         if not tail_done and finish_tail is not None:
                             finish_tail()
@@ -3141,45 +3232,26 @@ def _mhc_pre(
                             C_c,
                             Q_c,
                             int(m_off),
-                            0,
-                            int(bands),
                         )
-                else:
-                    if not tail_done and finish_tail is not None:
-                        finish_tail()
-                        tail_done = True
-                    proj_c(
-                        x_in,
-                        source,
-                        mix_post,
-                        mix_comb,
-                        pre,
-                        fn,
-                        r_out_2d,
+                    fin_c(
                         P_c,
                         S_c,
                         C_c,
                         Q_c,
-                        int(m_off),
+                        scale,
+                        base,
+                        norm,
+                        post[m_off : m_off + mc],
+                        comb[m_off : m_off + mc],
+                        pre_out[m_off : m_off + mc],
+                        y[m_off : m_off + mc],
+                        y_q[m_off : m_off + mc],
+                        y_sf[m_off : m_off + mc],
                     )
-                fin_c(
-                    P_c,
-                    S_c,
-                    C_c,
-                    Q_c,
-                    scale,
-                    base,
-                    norm,
-                    post[m_off : m_off + mc],
-                    comb[m_off : m_off + mc],
-                    pre_out[m_off : m_off + mc],
-                    y[m_off : m_off + mc],
-                    y_q[m_off : m_off + mc],
-                    y_sf[m_off : m_off + mc],
-                )
         finally:
-            if use_l2:
+            if l2_enabled:
                 _set_l2_persist_window(stream_ptr, 0, 0, False)
+            if use_l2:
                 if _L2_PERSIST_SCOPE_DEPTH.get(dev_idx, 0) == 0:
                     _restore_l2_persist_limit(dev_idx)
                 else:

@@ -275,13 +275,15 @@ class OnlineAcceptanceEstimator:
             self.intercepts.copy_(
                 torch.tensor(vals, dtype=torch.float32, device=self.device)
             )
-            self.info[:, 0].fill_(
-                (self._WARM_PRIOR_CURVATURE * 4.0) / self.num_speculative_steps
+            base_steps = max(1, min(self.num_speculative_steps, len(priors)))
+            self.info.zero_()
+            self.info[:base_steps, 0].fill_(
+                (self._WARM_PRIOR_CURVATURE * 4.0) / base_steps
             )
-            self.info[:, 1].zero_()
-            self.info[:, 2].fill_(self._WARM_PRIOR_CURVATURE)
+            self.info[:base_steps, 2].fill_(self._WARM_PRIOR_CURVATURE)
             self.grad.zero_()
-            self.counts.fill_(self._WARM_PRIOR_COUNTS)
+            self.counts.zero_()
+            self.counts[:base_steps].fill_(self._WARM_PRIOR_COUNTS)
             self._warm_started = True
         else:
             self.intercepts.fill_(_INIT_CONFIDENCE_HEAD_BIAS)

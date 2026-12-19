@@ -81,7 +81,7 @@ logger = init_logger(__name__)
 # CPU on in-flight GPU step (t - 1).
 _DYNAMIC_BASE_DRAFT_STEPS = 5
 _DYNAMIC_MAX_WIDE_REQS = 4
-_DYNAMIC_WIDE_STREAK = 2
+_DYNAMIC_WIDE_STREAK = 1
 _ACCEPT_RING_SIZE = 3
 
 
