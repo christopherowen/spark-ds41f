@@ -1,0 +1,142 @@
+From c57cb9054d330867dc718fdf72f273271f3bfcce Mon Sep 17 00:00:00 2001
+From: aotsukiqx <y.aotsuki@gmail.com>
+Date: Tue, 1 Dec 2026 00:54:28 +0800
+Subject: [PATCH] dspark: the confidence head declares its calibrate kernel at
+ the configured draft depth
+
+TileLangConfidenceHead.declare_kernels() declared dspark_confidence_calibrate_kernel
+through declare()'s default steps=5 and never read the speculative config, while
+the kernel compiles steps in (intercepts and features are indexed by m % steps)
+and the acceptance estimator sizes its intercepts with num_speculative_tokens.
+At a draft depth of 2 or 3 the first draft then asked for (5120, 256, k) on the
+frozen registry and raised KernelNotPreparedError: depth 1 did not start on
+spark-eb1a (experiments/2026-11-30-step-attribution/receipts/failed-starts-v2-*,
+step = 1 at tilelang/jit/__init__.py:868), and 2 and 3 were never declared. Every
+other depth-keyed declaration (block verification, adaptive offsets, draft
+budget, CopyDrafter) already takes the config's value.
+
+The head now declares the depth the engine configured; _configured_steps() reads
+speculative_config.num_speculative_tokens under the current vLLM config and is 5
+outside an engine, so declare(hidden, rank) and the kernel tests keep their
+explicit depth. Depth 5 declares the same two calls as before: the 1129
+production behaviour does not change. Depth is the one variable.
+
+tests/kernels/test_deepseek_v41_tilelang_confidence_declare.py lists the head's
+declarations at depths 2, 3 and 5, outside an engine, and pins depth 5 to what
+declare() lists (no GPU: only registry keys). CPU, 6 passed; the 0873 scheduler
+files, 28 passed. On the previous head the depth 2 and 3 tests fail with
+(5120, 256, 5).
+---
+ ...eepseek_v41_tilelang_confidence_declare.py | 69 +++++++++++++++++++
+ .../deepseek_v4_1/tilelang/confidence.py      | 12 +++-
+ 2 files changed, 80 insertions(+), 1 deletion(-)
+ create mode 100644 tests/kernels/test_deepseek_v41_tilelang_confidence_declare.py
+
+diff --git a/tests/kernels/test_deepseek_v41_tilelang_confidence_declare.py b/tests/kernels/test_deepseek_v41_tilelang_confidence_declare.py
+new file mode 100644
+index 000000000..8e0383caf
+--- /dev/null
++++ b/tests/kernels/test_deepseek_v41_tilelang_confidence_declare.py
+@@ -0,0 +1,69 @@
++# SPDX-License-Identifier: Apache-2.0
++# SPDX-FileCopyrightText: Copyright contributors to the vLLM project
++"""What the TileLang confidence head declares, by draft depth.
++
++The calibrated kernel compiles ``steps`` in (its intercepts and features are
++indexed by ``m % steps``), and the acceptance estimator sizes its intercepts with
++``speculative_config.num_speculative_tokens``; the head must declare that depth
++and no other, or the first draft asks for a kernel the frozen registry never
++prepared. Listing declarations needs no GPU: only the registry's keys."""
++
++from types import SimpleNamespace
++
++import pytest
++
++from vllm.config import set_current_vllm_config
++from vllm.model_executor.warmup.jit_warmup import JitWarmupRegistry
++
++pytest.importorskip("tilelang")
++
++from vllm.models.deepseek_v4_1.tilelang import confidence, prepare  # noqa: E402
++
++# DeepSeek V4.1's drafter: 5120-wide head hidden, 256-wide Markov embeddings.
++HIDDEN, RANK = 5120, 256
++
++
++def _head_declared(speculative_config=None):
++    """The head's declared TileLang calls under an engine config whose
++    ``speculative_config`` is the given object (None: no speculation, or no engine)."""
++    head = confidence.TileLangConfidenceHead.__new__(confidence.TileLangConfidenceHead)
++    head.hidden_size, head.markov_rank = HIDDEN, RANK  # its projection needs a TP group
++    registry = JitWarmupRegistry(vllm_config=None)
++    engine = SimpleNamespace(speculative_config=speculative_config)
++    with set_current_vllm_config(engine), registry.activate():
++        head.declare_kernels()
++    return list(prepare.declared_calls(registry))
++
++
++def _calls(steps: int):
++    return [
++        (confidence.dspark_confidence_kernel, (HIDDEN, RANK), {}),
++        (confidence.dspark_confidence_calibrate_kernel, (HIDDEN, RANK, steps), {}),
++    ]
++
++
++@pytest.mark.parametrize("depth", [2, 3, 5])
++def test_the_head_declares_the_configured_draft_depth(depth):
++    spec = SimpleNamespace(num_speculative_tokens=depth)
++    assert _head_declared(spec) == _calls(depth)
++
++
++def test_outside_an_engine_the_head_declares_depth_five():
++    assert _head_declared(None) == _calls(5)
++
++
++def test_the_declaration_at_depth_five_is_what_declare_lists():
++    """Depth 5 is production: the head declares exactly what ``declare`` always
++    has, nothing more for the depths it no longer assumes."""
++    head_calls = _head_declared(SimpleNamespace(num_speculative_tokens=5))
++    registry = JitWarmupRegistry(vllm_config=None)
++    with registry.activate():
++        confidence.declare(HIDDEN, RANK)
++    assert head_calls == list(prepare.declared_calls(registry)) == _calls(5)
++
++
++def test_declare_keeps_its_explicit_depth():
++    registry = JitWarmupRegistry(vllm_config=None)
++    with registry.activate():
++        confidence.declare(HIDDEN, RANK, 3)
++    assert list(prepare.declared_calls(registry)) == _calls(3)
+diff --git a/vllm/models/deepseek_v4_1/tilelang/confidence.py b/vllm/models/deepseek_v4_1/tilelang/confidence.py
+index f439d58cb..81eb3b943 100644
+--- a/vllm/models/deepseek_v4_1/tilelang/confidence.py
++++ b/vllm/models/deepseek_v4_1/tilelang/confidence.py
+@@ -283,6 +283,16 @@ def declare(hidden: int, rank: int, steps: int = 5) -> None:
+     )
+ 
+ 
++def _configured_steps() -> int:
++    """The draft depth every calibrated launch asks for: the acceptance estimator
++    sizes its intercepts with the speculative config's num_speculative_tokens, so
++    the head is declared at that depth and no other. 5 outside an engine."""
++    from vllm.config import get_current_vllm_config_or_none
++
++    spec = getattr(get_current_vllm_config_or_none(), "speculative_config", None)
++    return spec.num_speculative_tokens if spec is not None else 5
++
++
+ def dspark_confidence(
+     hidden: torch.Tensor,
+     markov_embed: torch.Tensor,
+@@ -406,7 +416,7 @@ class TileLangConfidenceHead(DSparkConfidenceHead):
+         self.markov_rank = markov_rank
+ 
+     def declare_kernels(self) -> None:
+-        declare(self.hidden_size, self.markov_rank)
++        declare(self.hidden_size, self.markov_rank, _configured_steps())
+ 
+     def forward(self, hidden: torch.Tensor, markov_embed: torch.Tensor) -> torch.Tensor:
+         raise NotImplementedError(
+-- 
+2.51.2
+
