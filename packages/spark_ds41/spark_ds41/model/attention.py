@@ -688,7 +688,10 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
         ):
             needed_pos = max(4096, max_model_len + 1024)
             if cache_buf.shape[0] > needed_pos:
-                trimmed = cache_buf[:needed_pos].contiguous()
+                # A prefix slice of a contiguous 1M-position table is already
+                # contiguous, so `.contiguous()` returns a view that keeps the
+                # full 256 MiB backing storage alive; `.clone()` releases it.
+                trimmed = cache_buf[:needed_pos].clone()
                 if (
                     isinstance(self.rotary_emb, nn.Module)
                     and "cos_sin_cache" in self.rotary_emb._buffers

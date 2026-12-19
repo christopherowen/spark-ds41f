@@ -948,8 +948,19 @@ def _block32_scale_words(layer, *, split_override: dict | None = None) -> None:
         and not getattr(layer, "tilelang_weight_packed", False)
     ):
         packed = pack_weight_tiles(layer.weight)
-        layer.weight.data = packed.view(rows, cols)
-        layer.tilelang_weight = packed
+        if (
+            getattr(layer.weight, "_direct_arena_backed", False)
+            and layer.weight.is_contiguous()
+        ):
+            # Overwrite the parameter's slice inside model._direct_weight_arena
+            # in place so the arena does not pin a dead unpacked duplicate while
+            # the packed copy lives in a separate CUDA allocation.
+            layer.weight.data.copy_(packed.view(rows, cols))
+            layer.tilelang_weight = layer.weight.data.view(packed.shape)
+            del packed
+        else:
+            layer.weight.data = packed.view(rows, cols)
+            layer.tilelang_weight = packed
         layer.tilelang_weight_packed = True
     elif not getattr(layer, "tilelang_weight_packed", False):
         layer.tilelang_weight = layer.weight[:logical_n]

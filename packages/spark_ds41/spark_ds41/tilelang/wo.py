@@ -167,6 +167,8 @@ class _Weight:
 
     def __init__(self, layer: nn.Module, groups: int):
         self.weight = layer.weight.detach()
+        if getattr(layer.weight, "_direct_arena_backed", False):
+            self.weight._direct_arena_backed = True
         self.weight_scale_inv = layer.weight_scale_inv.detach()
         self.groups = groups
         _block32_scale_words(self)
@@ -271,6 +273,7 @@ class _GroupedMXFP8:
     and one kernel per row bucket."""
 
     def __init__(self, layer: nn.Module, groups: int):
+        arena_backed = bool(getattr(layer.weight, "_direct_arena_backed", False))
         self.weight = layer.weight.detach()
         raw_sf = layer.weight_scale_inv.detach().view(torch.uint8)
         self.raw_weight_sf = raw_sf
@@ -290,8 +293,15 @@ class _GroupedMXFP8:
             and k % (256 * _WO_A_SHARDS) == 0
         ):
             packed = pack_weight_tiles(self.weight)
-            self.weight.data = packed.view(self.columns, k)
-            self.tilelang_weight = packed
+            if arena_backed and self.weight.is_contiguous():
+                # Pack in place inside model._direct_weight_arena rather than
+                # pinning an unpacked duplicate for the lifetime of the arena.
+                self.weight.data.copy_(packed.view(self.columns, k))
+                self.tilelang_weight = self.weight.data.view(packed.shape)
+                del packed
+            else:
+                self.weight.data = packed.view(self.columns, k)
+                self.tilelang_weight = packed
             self.tilelang_weight_packed = True
         self._tiles = {
             bucket: _wo_a_tile(

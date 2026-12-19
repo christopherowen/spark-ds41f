@@ -1084,6 +1084,7 @@ def bind_weight_arena(
                             shape,
                             stride,
                         )
+                        param._direct_arena_backed = True
                         if hasattr(param, "_direct_deferred_alloc"):
                             delattr(param, "_direct_deferred_alloc")
                     offset += _align_up(nbytes, _ARENA_ALIGN_BYTES)

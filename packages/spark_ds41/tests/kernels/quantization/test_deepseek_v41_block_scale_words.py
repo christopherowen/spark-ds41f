@@ -279,3 +279,74 @@ def test_every_sfb_load_clamps_the_row_then_divides_by_32():
     ]
     assert len(calls) == 1
     assert calls[0].keywords == []
+
+
+def test_arena_backed_weight_packing_is_in_place():
+    """Arena-backed FP8 weights pack in place so model._direct_weight_arena
+    does not retain dead unpacked duplicates alongside separate packed copies."""
+    from types import SimpleNamespace
+
+    from spark_ds41.tilelang.gemm import pack_weight_tiles
+    from spark_ds41.tilelang.linear import _block32_scale_words
+    from spark_ds41.tilelang.wo import _GroupedMXFP8, _Weight
+
+    # Shape in TILE_CONTIGUOUS_FP8: (5120, 2048) for wo_b / dense FP8 linear.
+    n, k = 5120, 2048
+    arena = torch.empty((n * k + 4096,), dtype=torch.uint8)
+    w_raw = torch.randint(0, 120, (n, k), dtype=torch.uint8).view(torch.float8_e4m3fn)
+    expected = pack_weight_tiles(w_raw).view(torch.uint8).clone()
+
+    arena_view = torch.empty((0,), dtype=torch.float8_e4m3fn)
+    arena_view.set_(arena.untyped_storage(), 256, (n, k), (k, 1))
+    arena_view.copy_(w_raw)
+    arena_param = torch.nn.Parameter(arena_view, requires_grad=False)
+    arena_param._direct_arena_backed = True
+    orig_ptr = arena_param.data_ptr()
+
+    sf = torch.full((n // 32, k // 32), 127, dtype=torch.uint8).view(
+        torch.float8_e8m0fnu
+    )
+    layer = SimpleNamespace(weight=arena_param, weight_scale_inv=sf)
+    _block32_scale_words(layer)
+    assert layer.tilelang_weight_packed is True
+    assert layer.weight.data_ptr() == orig_ptr
+    assert layer.tilelang_weight.data_ptr() == orig_ptr
+    assert torch.equal(layer.tilelang_weight.view(torch.uint8), expected)
+
+    # _Weight (wo_b) preserves in-place packing for arena-backed parameters.
+    arena_param.data.copy_(w_raw)
+    wo_b = SimpleNamespace(weight=arena_param, weight_scale_inv=sf)
+    wrapped_b = _Weight(wo_b, 1)
+    assert wrapped_b.tilelang_weight_packed is True
+    assert wrapped_b.tilelang_weight.data_ptr() == orig_ptr
+    assert torch.equal(wrapped_b.tilelang_weight.view(torch.uint8), expected)
+
+    # _GroupedMXFP8 (wo_a) packs in place when arena-backed and out of place otherwise.
+    n_a, k_a, groups = 2048, 4096, 2
+    arena_a = torch.empty((n_a * k_a + 4096,), dtype=torch.uint8)
+    w_a_raw = torch.randint(0, 120, (n_a, k_a), dtype=torch.uint8).view(
+        torch.float8_e4m3fn
+    )
+    expected_a = pack_weight_tiles(w_a_raw).view(torch.uint8).clone()
+    a_view = torch.empty((0,), dtype=torch.float8_e4m3fn)
+    a_view.set_(arena_a.untyped_storage(), 512, (n_a, k_a), (k_a, 1))
+    a_view.copy_(w_a_raw)
+    a_param = torch.nn.Parameter(a_view, requires_grad=False)
+    a_param._direct_arena_backed = True
+    orig_a_ptr = a_param.data_ptr()
+    sf_a = torch.full((n_a // 32, k_a // 32), 127, dtype=torch.uint8).view(
+        torch.float8_e8m0fnu
+    )
+    grouped_a = _GroupedMXFP8(SimpleNamespace(weight=a_param, weight_scale_inv=sf_a), groups)
+    assert grouped_a.tilelang_weight_packed is True
+    assert grouped_a.tilelang_weight.data_ptr() == orig_a_ptr
+    assert torch.equal(grouped_a.tilelang_weight.view(torch.uint8), expected_a)
+
+    # Standalone (non-arena) weight passed to _GroupedMXFP8 stays unmutated.
+    standalone_a = w_a_raw.clone()
+    grouped_standalone = _GroupedMXFP8(
+        SimpleNamespace(weight=standalone_a, weight_scale_inv=sf_a), groups
+    )
+    assert grouped_standalone.tilelang_weight_packed is True
+    assert grouped_standalone.tilelang_weight.data_ptr() != standalone_a.data_ptr()
+    assert torch.equal(standalone_a.view(torch.uint8), w_a_raw.view(torch.uint8))
