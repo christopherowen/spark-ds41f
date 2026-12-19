@@ -22,6 +22,8 @@ def load(name: str, path: Path):
 
 
 release_tests = load("release_tests", ROOT / "scripts/release_tests.py")
+reproduce = load("release_test_skips_reproduce",
+                 ROOT / "experiments/2026-12-18-release-test-skips/reproduce.py")
 # The plugin imports pytest only for its hook decorator; the matching rule is plain Python.
 sys.modules.setdefault("pytest", type(sys)("pytest"))
 sys.modules["pytest"].hookimpl = getattr(sys.modules["pytest"], "hookimpl",
@@ -356,6 +358,37 @@ class RunnerReportTest(unittest.TestCase):
         self.assertEqual(list(found), ["tests/test_a.py"])
         self.assertEqual(found["tests/test_a.py"][0]["id"], "tests/test_a.py::test_ok")
 
+    def test_inherited_tests_are_attributed_to_the_selected_file(self):
+        xml = """<testcase classname="test_selected.TestBase" name="test_inherited" file="base_mod.py"/>
+                 <testcase classname="test_selected.TestSelected" name="test_inherited" file="base_mod.py"/>"""
+        status, rows, _ = self.run_gate(["test_selected.py"], xml)
+        self.assertEqual(status, 0)
+        self.assertEqual(rows[0]["status"], "ok")
+        self.assertEqual(rows[0]["passed_ids"], [
+            "test_selected.py::TestBase::test_inherited",
+            "test_selected.py::TestSelected::test_inherited"])
+
+    def test_inherited_failure_is_attributed_to_the_selected_file(self):
+        xml = """<testcase classname="test_selected.TestBase" name="test_inherited" file="base_mod.py">
+                   <failure message="AssertionError: inherited failure">trace</failure></testcase>"""
+        status, rows, lines = self.run_gate(["test_selected.py"], xml)
+        self.assertEqual(status, 1)
+        self.assertEqual(rows[0]["status"], "fail")
+        self.assertEqual(rows[0]["failures"], [{
+            "id": "test_selected.py::TestBase::test_inherited",
+            "outcome": "failed", "message": "AssertionError: inherited failure"}])
+        self.assertIn("FAILED test_selected.py::TestBase::test_inherited - "
+                      "AssertionError: inherited failure", lines)
+
+    def test_nested_classnames_use_the_collected_module_under_a_prefix(self):
+        xml = """<testcase classname="tests.test_nested.TestOuter.TestInner"
+                   name="test_deep" file="base_mod.py"/>"""
+        status, rows, _ = self.run_gate(["packages/spark_ds41/tests/test_nested.py"], xml)
+        self.assertEqual(status, 0)
+        self.assertEqual(rows[0]["file"], "packages/spark_ds41/tests/test_nested.py")
+        self.assertEqual(rows[0]["passed_ids"], [
+            "packages/spark_ds41/tests/test_nested.py::TestOuter::TestInner::test_deep"])
+
     def test_legacy_counts_are_not_test_ids(self):
         with self.assertRaisesRegex(ValueError, "passed_ids"):
             self.run_gate(["a.py"], "", reference={"file": "a.py", "passed": 1})
@@ -375,6 +408,63 @@ class RunnerReportTest(unittest.TestCase):
                 self.assertEqual(rows[0]["skips"], [{"id": "a.py", "reason": expected}])
                 self.assertEqual(runner.newly_skipped(rows, ["a.py::test_x", "b.py::test_y"]), [
                     {"id": "a.py::test_x", "reason": expected, "collection": True}])
+
+
+class ReproduceHelperTest(unittest.TestCase):
+    def fake_pytest(self, root: Path) -> Path:
+        pytest_dir = root / "pytest842"
+        (pytest_dir / "pytest").mkdir(parents=True)
+        return pytest_dir
+
+    def test_default_temp_location_is_validated_before_creation(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            repo = root / "repo"
+            repo.mkdir()
+            tempdir = repo / "tmp"
+            tempdir.mkdir()
+            pytest_dir = self.fake_pytest(root)
+            saved_tempdir = tempfile.tempdir
+            saved_tmpdir = os.environ.get("TMPDIR")
+            os.environ["TMPDIR"] = str(tempdir)
+            tempfile.tempdir = None
+            try:
+                with mock.patch.object(reproduce, "REPO", repo):
+                    status = reproduce.main([str(pytest_dir)])
+            finally:
+                tempfile.tempdir = saved_tempdir
+                if saved_tmpdir is None:
+                    os.environ.pop("TMPDIR", None)
+                else:
+                    os.environ["TMPDIR"] = saved_tmpdir
+            self.assertEqual(status, 2)
+            self.assertEqual(list(tempdir.iterdir()), [])
+
+    def test_symlinked_write_destinations_are_rejected(self):
+        for case in ("fixture", "fixture_file", "original_runner"):
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory).resolve()
+                repo = root / "repo"
+                repo.mkdir()
+                target = repo / "target.txt"
+                target.write_text("keep", encoding="utf-8")
+                pytest_dir = self.fake_pytest(root)
+                work = root / "work"
+                work.mkdir()
+                fixture = work / "fixture"
+                if case == "fixture":
+                    fixture.symlink_to(repo, target_is_directory=True)
+                else:
+                    fixture.mkdir()
+                    if case == "fixture_file":
+                        (fixture / "test_pass.py").symlink_to(target)
+                    else:
+                        (work / "original_runner.py").symlink_to(target)
+                with mock.patch.object(reproduce, "REPO", repo):
+                    status = reproduce.main([str(pytest_dir), str(work)])
+                self.assertEqual(status, 2)
+                self.assertEqual(target.read_text(encoding="utf-8"), "keep")
+                self.assertEqual(sorted(p.name for p in repo.iterdir()), ["target.txt"])
 
 
 if __name__ == "__main__":

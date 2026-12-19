@@ -55,6 +55,11 @@ def load_runner(name: str, path: Path):
     return module
 
 
+def in_repo(path: Path) -> bool:
+    resolved = path.resolve()
+    return resolved == REPO or REPO in resolved.parents
+
+
 def run(label: str, runner_path: Path, fixture: Path, work: Path, scripts: Path,
         pytest_dir: Path) -> None:
     out = work / f"out-{label}"
@@ -89,17 +94,29 @@ def main(argv: list[str]) -> int:
     if len(argv) == 2:
         work = Path(argv[1]).resolve()
     else:
-        work = Path(tempfile.mkdtemp(prefix="ds41f-release-"))
-    if work == REPO or REPO in work.parents:
+        parent = Path(tempfile.gettempdir()).resolve()
+        if in_repo(parent):
+            print("WORK_DIR must be outside the repository", file=sys.stderr)
+            return 2
+        work = Path(tempfile.mkdtemp(prefix="ds41f-release-", dir=str(parent))).resolve()
+    if in_repo(work):
         print("WORK_DIR must be outside the repository", file=sys.stderr)
         return 2
     work.mkdir(parents=True, exist_ok=True)
     fixture = work / "fixture"
+    original = work / "original_runner.py"
+    destinations = [fixture, original,
+                    *(fixture / name for name in (*FIXTURE_FILES, "manifest.json")),
+                    *(work / f"{kind}-{label}" for kind in ("out", "basetemp")
+                      for label in ("original", "revised"))]
+    for path in destinations:
+        if path.is_symlink() or in_repo(path):
+            print(f"refusing symlinked or in-repository destination {path}", file=sys.stderr)
+            return 2
     fixture.mkdir(parents=True, exist_ok=True)
     for name, content in FIXTURE_FILES.items():
         (fixture / name).write_text(content, encoding="utf-8")
     (fixture / "manifest.json").write_text(json.dumps(MANIFEST), encoding="utf-8")
-    original = work / "original_runner.py"
     original.write_text(subprocess.run(
         ["git", "show", f"{BASE_COMMIT}:scripts/release_tests/release_test_runner.py"],
         cwd=REPO, check=True, capture_output=True, text=True).stdout, encoding="utf-8")

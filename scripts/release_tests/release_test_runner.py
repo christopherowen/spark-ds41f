@@ -72,18 +72,31 @@ def pytest(paths, out: Path, tag: str, timeout: int, cwd: Path | None = None, pr
     return code, report, time.time() - started, tail
 
 
-def outcomes(report: Path, prefix: str = "") -> dict[str, list[dict]]:
+def outcomes(report: Path, prefix: str = "", files: list[str] | None = None
+             ) -> dict[str, list[dict]]:
     """Per test file, each test case: id, outcome, seconds, message."""
     by_file: dict[str, list[dict]] = {}
+    selected = {}
+    for name in files or ():
+        local = (name[len(prefix):] if prefix and name.startswith(prefix) else name).replace("\\", "/")
+        selected[local.removesuffix(".py").replace("/", ".")] = name
+    modules = sorted(selected, key=len, reverse=True)
     for case in ET.parse(report).getroot().iter("testcase"):
         classname = case.get("classname", "")
         raw = (case.get("file") or classname.replace(".", "/") + ".py").replace("\\", "/")
         path = f"{prefix}{raw}" if prefix and not raw.startswith(prefix) else raw
         # xunit1 puts the class in classname, not in name. Two classes in the
-        # same file may use the same method name and parameter id.
+        # same file may use the same method name and parameter id. Inherited
+        # test methods carry the defining module in `file` and the collected
+        # module in `classname`, so prefer the selected module when it matches.
         module = raw.removesuffix(".py").replace("/", ".")
         name = case.get("name", "")
-        if classname.startswith(module + "."):
+        collected = next((m for m in modules if classname == m or classname.startswith(m + ".")), None)
+        if collected is not None:
+            path = selected[collected]
+            if classname != collected:
+                name = classname[len(collected) + 1:].replace(".", "::") + "::" + name
+        elif classname.startswith(module + "."):
             name = classname[len(module) + 1:].replace(".", "::") + "::" + name
         test_id = f"{path}::{name}"
         outcome, message = "passed", ""
@@ -181,7 +194,7 @@ def main(manifest_path: str, out_dir: str) -> int:
             chunk_id += 1
             code, report, seconds, tail = pytest(chunk, out, tag, CHUNK_TIMEOUT, cwd=group_cwd, prefix=prefix)
             if code in (0, 1, 5) and report.exists():
-                found = outcomes(report, prefix=prefix)
+                found = outcomes(report, prefix=prefix, files=chunk)
                 for f in chunk:
                     cases = found.get(f, [])
                     results.append(summarize(f, cases, sum(c["seconds"] for c in cases)))
@@ -193,7 +206,7 @@ def main(manifest_path: str, out_dir: str) -> int:
                 code, report, seconds, tail = pytest([f], out, f"{tag}-{index:02d}",
                                                      FILE_TIMEOUT, cwd=group_cwd, prefix=prefix)
                 if code in (0, 1, 5) and report.exists():
-                    cases = outcomes(report, prefix=prefix).get(f, [])
+                    cases = outcomes(report, prefix=prefix, files=[f]).get(f, [])
                     results.append(summarize(f, cases, seconds))
                 else:
                     status = "timeout" if code == "timeout" else f"crash (exit {code})"
