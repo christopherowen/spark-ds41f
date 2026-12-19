@@ -6633,7 +6633,6 @@ class PooledLayerSlotView:
                     workspace=plan_ws,
                     expert_to_slot=self.expert_to_slot_gpu,
                     wait_w2=None,
-                    **({"direct_roce": direct_roce} if direct_roce is not None else {}),
                 )
                 _scatter_valid_routes_bf16(
                     y, last_layout["route_pos"], y_all, plan.hidden
