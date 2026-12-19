@@ -12,14 +12,14 @@
   <meta property="og:type" content="website">
   <meta property="og:url" content="https://switchle.ss/love/">
   <meta property="og:site_name" content="switchless">
-  <meta property="og:image" content="https://switchle.ss/og.png">
+  <meta property="og:image" content="https://switchle.ss/love/og.png?v=__LOVE_CARD_VERSION__">
   <meta property="og:image:type" content="image/png">
   <meta property="og:image:width" content="2400">
   <meta property="og:image:height" content="1260">
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="Community love · switchless*">
   <meta name="twitter:description" content="Posts from people running DeepSeek V4.1 Flash on their own DGX Sparks with spark-ds41f and sharing their results on X.">
-  <meta name="twitter:image" content="https://switchle.ss/og.png">
+  <meta name="twitter:image" content="https://switchle.ss/love/og.png?v=__LOVE_CARD_VERSION__">
   <meta name="theme-color" content="#0f0d0b">
   <link rel="icon" type="image/png" href="../logo.png">
   <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -32,6 +32,8 @@
       if (t !== "light" && t !== "dark") {
         t = window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
       }
+      // ?card shows only the 1200x630 link-preview card; scripts/render-og photographs it on each deploy.
+      if (/[?&]card\b/.test(location.search)) { t = "dark"; document.documentElement.className = "og-mode"; }
       document.documentElement.setAttribute("data-theme", t);
     })();
   </script>
@@ -202,6 +204,30 @@
       .nav-links .hide-m { display: none; }
       .foot { grid-template-columns: minmax(0, 1fr); gap: 28px; }
     }
+    /* ---------- link-preview card (?card) ---------- */
+    .og { display: none; }
+    html.og-mode, html.og-mode body { width: 1200px; height: 630px; overflow: hidden; }
+    html.og-mode body > :not(.og) { display: none !important; }
+    html.og-mode .og {
+      /* The last row stays free of anything that matters: X lays the page title over the
+         bottom-left of a card image, and on a phone that label reaches most of the way across. */
+      display: grid; grid-template-columns: minmax(0, 1fr) 400px; grid-template-rows: auto minmax(0, 1fr) 96px;
+      width: 1200px; height: 630px; padding: 38px 56px 0;
+      background:
+        radial-gradient(620px 520px at 80% 52%, var(--glow), transparent 70%),
+        radial-gradient(560px 400px at 0% 0%, color-mix(in srgb, var(--copper) 13%, transparent), transparent 70%),
+        var(--bg);
+    }
+    .og-brand { grid-column: 1 / -1; display: flex; align-items: center; gap: 14px; }
+    .og-brand img { width: 46px; height: 46px; }
+    .og-brand .wordmark { font-size: 36px; }
+    .og-brand .og-rel { margin-left: auto; font: 500 17px/1 var(--mono); letter-spacing: 0.14em; text-transform: uppercase; color: var(--ink-3); }
+    .og-h { grid-area: 2 / 1; align-self: center; padding-bottom: 10px; font: 300 132px/0.98 var(--serif); letter-spacing: -0.035em; white-space: nowrap; }
+    .og-h em { color: var(--accent); }
+    /* The heart is the card's alone, so only the card view fetches it. */
+    html.og-mode .og-heart { grid-area: 2 / 2 / 4 / 3; align-self: center; height: 452px; margin-bottom: 26px; background: url("heart.png") center / contain no-repeat; }
+    .og-base { grid-area: 3 / 1; display: flex; align-items: center; font: 400 17px/1 var(--mono); letter-spacing: 0.06em; color: var(--ink-3); }
+
     /* Love stays in the bar at every width; weightle.ss leaves it where the bar has no room for both. */
     @media (max-width: 480px) { .nav-links .hide-s { display: none; } }
     @media (max-width: 400px) { .nav-in { gap: 12px; } .wordmark { font-size: 21px; } }
@@ -212,6 +238,16 @@
   </style>
 </head>
 <body>
+  <div class="og" aria-hidden="true">
+    <div class="og-brand">
+      <img class="heart" src="../logo.png" alt="" width="46" height="46">
+      <span class="wordmark">switchless<span class="ast">*</span></span>
+      <span class="og-rel">Community love</span>
+    </div>
+    <div class="og-h">tokens<br>are <em>love</em></div>
+    <div class="og-heart heart"></div>
+    <div class="og-base">switchle.ss/love</div>
+  </div>
   <header class="nav">
     <div class="wrap nav-in">
       <a class="brand" href="../" aria-label="switchless, home">

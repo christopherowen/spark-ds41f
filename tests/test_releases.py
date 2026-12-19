@@ -225,6 +225,14 @@ class ReleaseTest(unittest.TestCase):
             self.assertIn("<code>spark-ds41f</code>", love_page)
             # Relative addresses, so the pages work at switchle.ss and under a project path alike.
             self.assertNotIn('love.js"', love_page)
+            # Its link-preview image is its own card view (?card), photographed by scripts/render-og.
+            card = re.findall(r'content="(https://switchle\.ss/[^"]*\.png[^"]*)"', love_page)
+            self.assertEqual(len(card), 2)
+            self.assertRegex(card[0], r"^https://switchle\.ss/love/og\.png\?v=[0-9a-f]{10}$")
+            self.assertEqual(card[0], card[1])
+            self.assertIn('<div class="og-h">tokens<br>are <em>love</em></div>', love_page)
+            for name in ("og.png", "heart.png"):
+                self.assertEqual((site_dir / "love" / name).read_bytes(), (ROOT / "docs/love" / name).read_bytes())
             self.assertIn('<script src="love.js" defer></script>', home_page)
             self.assertIn('href="love/"', home_page)
             for name in linked:
