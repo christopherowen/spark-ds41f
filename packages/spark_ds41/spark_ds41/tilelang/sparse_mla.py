@@ -481,24 +481,44 @@ def sparse_mla_fwd_v41(
 
     @T.macro
     def dequant_swa(staged_swa, staged_swa_fp8, KV_shared):
-        assert (BI * D) % (threads * 8) == 0
-        for tx in T.thread_binding(threads, thread="threadIdx.x"):
-            for step in T.unroll(BI * D // (threads * 8)):
-                flat = (step * threads + tx) * 8
-                i = flat // D
-                d0 = flat % D
-                # UE8M0 scale 2^(e - 127), built from the exponent bits.
-                scale = T.reinterpret(
-                    T.shift_left(
-                        T.cast(staged_swa[i, D + d0 // SWA_GROUP], T.uint16),
-                        T.uint16(7),
-                    ),
-                    dtype,
-                )
-                for v in T.vectorized(8):
-                    KV_shared[i, d0 + v] = (
-                        T.cast(staged_swa_fp8[i, d0 + v], dtype) * scale
+        if BI == 32 and D == 512 and threads == 256:
+            for tx in T.thread_binding(threads, thread="threadIdx.x"):
+                wid = tx // 32
+                lane = tx % 32
+                d0 = wid * 64 + (lane % 4) * 16
+                r_off = lane // 4
+                for k in T.unroll(4):
+                    i = k * 8 + r_off
+                    scale = T.reinterpret(
+                        T.shift_left(
+                            T.cast(staged_swa[i, D + d0 // SWA_GROUP], T.uint16),
+                            T.uint16(7),
+                        ),
+                        dtype,
                     )
+                    for v in T.vectorized(16):
+                        KV_shared[i, d0 + v] = (
+                            T.cast(staged_swa_fp8[i, d0 + v], dtype) * scale
+                        )
+        else:
+            assert (BI * D) % (threads * 8) == 0
+            for tx in T.thread_binding(threads, thread="threadIdx.x"):
+                for step in T.unroll(BI * D // (threads * 8)):
+                    flat = (step * threads + tx) * 8
+                    i = flat // D
+                    d0 = flat % D
+                    # UE8M0 scale 2^(e - 127), built from the exponent bits.
+                    scale = T.reinterpret(
+                        T.shift_left(
+                            T.cast(staged_swa[i, D + d0 // SWA_GROUP], T.uint16),
+                            T.uint16(7),
+                        ),
+                        dtype,
+                    )
+                    for v in T.vectorized(8):
+                        KV_shared[i, d0 + v] = (
+                            T.cast(staged_swa_fp8[i, d0 + v], dtype) * scale
+                        )
 
     @T.macro
     def dequant_idx(staged_idx_fp8, staged_idx_fp4, KV_shared):

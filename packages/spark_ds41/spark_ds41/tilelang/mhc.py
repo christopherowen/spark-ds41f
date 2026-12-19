@@ -3591,8 +3591,8 @@ class TileLangMHC(nn.Module):
                         with_aux=aux,
                         with_addend=add,
                         bands=(
-                            20
-                            if hidden % (20 * 256) == 0
+                            10
+                            if hidden % (10 * 256) == 0
                             else (5 if hidden % (5 * 256) == 0 else 4)
                         ),
                     )
@@ -3601,8 +3601,8 @@ class TileLangMHC(nn.Module):
                     and world >= 2
                     and (hidden // BLOCK_H)
                     % (
-                        20
-                        if hidden % (20 * 256) == 0
+                        10
+                        if hidden % (10 * 256) == 0
                         else (5 if hidden % (5 * 256) == 0 else 4)
                     )
                     == 0
@@ -3620,8 +3620,8 @@ class TileLangMHC(nn.Module):
                         hidden,
                         world,
                         bands=(
-                            20
-                            if hidden % (20 * 256) == 0
+                            10
+                            if hidden % (10 * 256) == 0
                             else (5 if hidden % (5 * 256) == 0 else 4)
                         ),
                     )
@@ -3630,8 +3630,8 @@ class TileLangMHC(nn.Module):
                     and world >= 2
                     and (hidden // BLOCK_H)
                     % (
-                        20
-                        if hidden % (20 * 256) == 0
+                        10
+                        if hidden % (10 * 256) == 0
                         else (5 if hidden % (5 * 256) == 0 else 4)
                     )
                     == 0
@@ -3669,8 +3669,8 @@ class TileLangMHC(nn.Module):
                         _project(hidden, mode, world, False, True)
                         _project(hidden, mode, world, True, True)
                     band_count = (
-                        20
-                        if hidden % (20 * 256) == 0
+                        10
+                        if hidden % (10 * 256) == 0
                         else (5 if hidden % (5 * 256) == 0 else 4)
                     )
                     if world >= 2 and (hidden // BLOCK_H) % band_count == 0:

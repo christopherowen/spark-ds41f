@@ -231,14 +231,14 @@ def _reset_l2_persist_window(dev_idx: int, stream_ptr: int) -> None:
 def default_moe_bands(hidden: int) -> int:
     """Default column-band count for banded W2 SP prefill.
 
-    Twenty bands (256-column / 512-byte power-of-2 row stride for hidden=5120)
-    emit one DirectMesh RDMA band per 256-column W2 sub-band, cutting the
-    exposed final-band RDMA tail 4x (from ~1.3-1.8 ms to ~0.35 ms, hidden
-    behind the first mHC chunk) and shrinking ping-pong send buffers 4x while
-    keeping 5/4-band compatibility for other hidden sizes.
+    Ten bands (512-column / 1024-byte power-of-2 row stride for hidden=5120)
+    halve the exposed final-band DirectMesh RDMA tail versus 5 bands while
+    staying strictly below the 16-slot DirectMesh worker ring capacity (so
+    enqueues never block or wrap ring flag slots) and pairing with batched
+    L2-persisting ticket combine for minimum W2 runtime.
     """
-    if hidden % (20 * 256) == 0:
-        return 20
+    if hidden % (10 * 256) == 0:
+        return 10
     return 5 if hidden % (5 * 256) == 0 else 4
 
 
@@ -2955,185 +2955,110 @@ __device__ __forceinline__ void tl_w2_l2_ticket_combine_direct(
     rem_mask &= ~ready_mask;
     uint32_t rel_mask = 0u;
 
-    if constexpr (PERSIST_L2) {
-      #pragma unroll
-      for (int rs = 0; rs < R_PER_WARP; ++rs) {
-        if ((ready_mask & (1u << rs)) == 0u) continue;
-        const int lr = warp + rs * NUM_WARPS;
-        const int tok = __shfl_sync(0xFFFFFFFFu, my_tok, rs);
-        const uint32_t slot = __shfl_sync(0xFFFFFFFFu, my_slot, rs);
-        const bool is_last = (slot == static_cast<uint32_t>(TOPK - 1));
+    float4 acc0[R_PER_WARP], acc1[R_PER_WARP];
+    uint2 shv0[R_PER_WARP], shv1[R_PER_WARP];
+    int toks[R_PER_WARP];
+    uint32_t slots[R_PER_WARP];
+
+    #pragma unroll
+    for (int rs = 0; rs < R_PER_WARP; ++rs) {
+      if ((ready_mask & (1u << rs)) == 0u) continue;
+      const int tok = __shfl_sync(0xFFFFFFFFu, my_tok, rs);
+      const uint32_t slot = __shfl_sync(0xFFFFFFFFu, my_slot, rs);
+      toks[rs] = tok;
+      slots[rs] = slot;
+      const bool is_last = (slot == static_cast<uint32_t>(TOPK - 1));
+      if (slot != 0u) {
         float4* acc_f4 = reinterpret_cast<float4*>(band_fp32 + static_cast<size_t>(tok) * 256);
-
-        float4 a0, a1;
-        uint2 shv0, shv1;
-        if (slot != 0u) {
-          a0 = tl_w2_ldg_cg_f4_nh(acc_f4 + lane);
-          a1 = tl_w2_ldg_cg_f4_nh(acc_f4 + lane + 32);
-        }
-        if (is_last && has_shared) {
-          asm volatile("ld.global.nc.L1::no_allocate.L2::cache_hint.v2.u32 {%0,%1}, [%2], %3;"
-                       : "=r"(shv0.x), "=r"(shv0.y)
-                       : "l"(sh + static_cast<size_t>(tok) * hidden_dim + global_col + 4 * lane), "l"(pol_ef));
-          asm volatile("ld.global.nc.L1::no_allocate.L2::cache_hint.v2.u32 {%0,%1}, [%2], %3;"
-                       : "=r"(shv1.x), "=r"(shv1.y)
-                       : "l"(sh + static_cast<size_t>(tok) * hidden_dim + global_col + 128 + 4 * lane), "l"(pol_ef));
-        }
-
-        const uint2 bv0 = *reinterpret_cast<const uint2*>(sm + lr * STRIDE + 4 * lane);
-        const uint2 bv1 = *reinterpret_cast<const uint2*>(sm + lr * STRIDE + 128 + 4 * lane);
-        float4 v0 = make_float4(tl_w2_bf16_lo(bv0.x), tl_w2_bf16_hi(bv0.x), tl_w2_bf16_lo(bv0.y), tl_w2_bf16_hi(bv0.y));
-        float4 v1 = make_float4(tl_w2_bf16_lo(bv1.x), tl_w2_bf16_hi(bv1.x), tl_w2_bf16_lo(bv1.y), tl_w2_bf16_hi(bv1.y));
-
-        if (slot == 0u) {
-          a0 = v0; a1 = v1;
+        if constexpr (PERSIST_L2) {
+          acc0[rs] = tl_w2_ldg_cg_f4_nh(acc_f4 + lane);
+          acc1[rs] = tl_w2_ldg_cg_f4_nh(acc_f4 + lane + 32);
         } else {
-          a0.x = __fadd_rn(a0.x, v0.x); a0.y = __fadd_rn(a0.y, v0.y);
-          a0.z = __fadd_rn(a0.z, v0.z); a0.w = __fadd_rn(a0.w, v0.w);
-          a1.x = __fadd_rn(a1.x, v1.x); a1.y = __fadd_rn(a1.y, v1.y);
-          a1.z = __fadd_rn(a1.z, v1.z); a1.w = __fadd_rn(a1.w, v1.w);
-        }
-
-        if (!is_last) {
-          tl_w2_stg_cg_f4_nh(acc_f4 + lane, a0);
-          tl_w2_stg_cg_f4_nh(acc_f4 + lane + 32, a1);
-          rel_mask |= (1u << rs);
-        } else {
-          if (has_shared) {
-            a0.x = __fadd_rn(a0.x, tl_w2_bf16_lo(shv0.x)); a0.y = __fadd_rn(a0.y, tl_w2_bf16_hi(shv0.x));
-            a0.z = __fadd_rn(a0.z, tl_w2_bf16_lo(shv0.y)); a0.w = __fadd_rn(a0.w, tl_w2_bf16_hi(shv0.y));
-            a1.x = __fadd_rn(a1.x, tl_w2_bf16_lo(shv1.x)); a1.y = __fadd_rn(a1.y, tl_w2_bf16_hi(shv1.x));
-            a1.z = __fadd_rn(a1.z, tl_w2_bf16_lo(shv1.y)); a1.w = __fadd_rn(a1.w, tl_w2_bf16_hi(shv1.y));
-          }
-          const uint2 out0 = make_uint2(tl_w2_pack_bf16x2(a0.x, a0.y), tl_w2_pack_bf16x2(a0.z, a0.w));
-          const uint2 out1 = make_uint2(tl_w2_pack_bf16x2(a1.x, a1.y), tl_w2_pack_bf16x2(a1.z, a1.w));
-          int owner, lrow;
-          if (qa > 0) {
-            if (tok < ma) {
-              if (qa_pow2) { owner = tok >> qa_shift; lrow = tok & qa_mask; }
-              else { owner = tok / qa; lrow = tok % qa; }
-            } else {
-              const int adj = tok - ma;
-              if (qb_pow2) { owner = adj >> qb_shift; lrow = qa + (adj & qb_mask); }
-              else { owner = adj / qb; lrow = qa + (adj % qb); }
-            }
-          } else {
-            if (lr_pow2) { owner = tok >> lr_shift; lrow = tok & lr_mask; }
-            else { owner = tok / local_rows; lrow = tok % local_rows; }
-          }
-          uint16_t* dst_row = (owner == self_rank)
-              ? (recv_s + static_cast<size_t>(lrow) * band_width)
-              : (send_b + (static_cast<size_t>(owner) * local_rows + lrow) * band_width);
-          const int dst_col = sub_band * 256;
-          asm volatile("st.global.L2::cache_hint.v2.u32 [%0], {%1,%2}, %3;"
-                       :: "l"(dst_row + dst_col + 4 * lane), "r"(out0.x), "r"(out0.y), "l"(pol_ef) : "memory");
-          asm volatile("st.global.L2::cache_hint.v2.u32 [%0], {%1,%2}, %3;"
-                       :: "l"(dst_row + dst_col + 128 + 4 * lane), "r"(out1.x), "r"(out1.y), "l"(pol_ef) : "memory");
-          __syncwarp();
-          if (lane < 8) asm volatile("discard.global.L2 [%0], 128;" :: "l"(acc_f4 + lane * 8) : "memory");
-          if (is_last_sub) {
-            if (lane == 0) tickets[tok] = 0u;
-          } else {
-            rel_mask |= (1u << rs);
-          }
-        }
-      }
-    } else {
-      float4 acc0[R_PER_WARP], acc1[R_PER_WARP];
-      uint2 shv0[R_PER_WARP], shv1[R_PER_WARP];
-      int toks[R_PER_WARP];
-      uint32_t slots[R_PER_WARP];
-
-      #pragma unroll
-      for (int rs = 0; rs < R_PER_WARP; ++rs) {
-        if ((ready_mask & (1u << rs)) == 0u) continue;
-        const int tok = __shfl_sync(0xFFFFFFFFu, my_tok, rs);
-        const uint32_t slot = __shfl_sync(0xFFFFFFFFu, my_slot, rs);
-        toks[rs] = tok;
-        slots[rs] = slot;
-        const bool is_last = (slot == static_cast<uint32_t>(TOPK - 1));
-        if (slot != 0u) {
-          float4* acc_f4 = reinterpret_cast<float4*>(band_fp32 + static_cast<size_t>(tok) * 256);
           const uint64_t rpol = is_last ? pol_ef : pol_el;
           acc0[rs] = tl_w2_ldg_cg_f4_hint(acc_f4 + lane, rpol);
           acc1[rs] = tl_w2_ldg_cg_f4_hint(acc_f4 + lane + 32, rpol);
         }
-        if (is_last && has_shared) {
-          asm volatile("ld.global.nc.L1::no_allocate.L2::cache_hint.v2.u32 {%0,%1}, [%2], %3;"
-                       : "=r"(shv0[rs].x), "=r"(shv0[rs].y)
-                       : "l"(sh + static_cast<size_t>(tok) * hidden_dim + global_col + 4 * lane), "l"(pol_ef));
-          asm volatile("ld.global.nc.L1::no_allocate.L2::cache_hint.v2.u32 {%0,%1}, [%2], %3;"
-                       : "=r"(shv1[rs].x), "=r"(shv1[rs].y)
-                       : "l"(sh + static_cast<size_t>(tok) * hidden_dim + global_col + 128 + 4 * lane), "l"(pol_ef));
-        }
+      }
+      if (is_last && has_shared) {
+        asm volatile("ld.global.nc.L1::no_allocate.L2::cache_hint.v2.u32 {%0,%1}, [%2], %3;"
+                     : "=r"(shv0[rs].x), "=r"(shv0[rs].y)
+                     : "l"(sh + static_cast<size_t>(tok) * hidden_dim + global_col + 4 * lane), "l"(pol_ef));
+        asm volatile("ld.global.nc.L1::no_allocate.L2::cache_hint.v2.u32 {%0,%1}, [%2], %3;"
+                     : "=r"(shv1[rs].x), "=r"(shv1[rs].y)
+                     : "l"(sh + static_cast<size_t>(tok) * hidden_dim + global_col + 128 + 4 * lane), "l"(pol_ef));
+      }
+    }
+
+    #pragma unroll
+    for (int rs = 0; rs < R_PER_WARP; ++rs) {
+      if ((ready_mask & (1u << rs)) == 0u) continue;
+      const int lr = warp + rs * NUM_WARPS;
+      const int tok = toks[rs];
+      const uint32_t slot = slots[rs];
+      const bool is_last = (slot == static_cast<uint32_t>(TOPK - 1));
+      float4* acc_f4 = reinterpret_cast<float4*>(band_fp32 + static_cast<size_t>(tok) * 256);
+
+      const uint2 bv0 = *reinterpret_cast<const uint2*>(sm + lr * STRIDE + 4 * lane);
+      const uint2 bv1 = *reinterpret_cast<const uint2*>(sm + lr * STRIDE + 128 + 4 * lane);
+      float4 v0 = make_float4(tl_w2_bf16_lo(bv0.x), tl_w2_bf16_hi(bv0.x), tl_w2_bf16_lo(bv0.y), tl_w2_bf16_hi(bv0.y));
+      float4 v1 = make_float4(tl_w2_bf16_lo(bv1.x), tl_w2_bf16_hi(bv1.x), tl_w2_bf16_lo(bv1.y), tl_w2_bf16_hi(bv1.y));
+
+      float4 a0, a1;
+      if (slot == 0u) {
+        a0 = v0; a1 = v1;
+      } else {
+        a0.x = __fadd_rn(acc0[rs].x, v0.x); a0.y = __fadd_rn(acc0[rs].y, v0.y);
+        a0.z = __fadd_rn(acc0[rs].z, v0.z); a0.w = __fadd_rn(acc0[rs].w, v0.w);
+        a1.x = __fadd_rn(acc1[rs].x, v1.x); a1.y = __fadd_rn(acc1[rs].y, v1.y);
+        a1.z = __fadd_rn(acc1[rs].z, v1.z); a1.w = __fadd_rn(acc1[rs].w, v1.w);
       }
 
-      #pragma unroll
-      for (int rs = 0; rs < R_PER_WARP; ++rs) {
-        if ((ready_mask & (1u << rs)) == 0u) continue;
-        const int lr = warp + rs * NUM_WARPS;
-        const int tok = toks[rs];
-        const uint32_t slot = slots[rs];
-        const bool is_last = (slot == static_cast<uint32_t>(TOPK - 1));
-        float4* acc_f4 = reinterpret_cast<float4*>(band_fp32 + static_cast<size_t>(tok) * 256);
-
-        const uint2 bv0 = *reinterpret_cast<const uint2*>(sm + lr * STRIDE + 4 * lane);
-        const uint2 bv1 = *reinterpret_cast<const uint2*>(sm + lr * STRIDE + 128 + 4 * lane);
-        float4 v0 = make_float4(tl_w2_bf16_lo(bv0.x), tl_w2_bf16_hi(bv0.x), tl_w2_bf16_lo(bv0.y), tl_w2_bf16_hi(bv0.y));
-        float4 v1 = make_float4(tl_w2_bf16_lo(bv1.x), tl_w2_bf16_hi(bv1.x), tl_w2_bf16_lo(bv1.y), tl_w2_bf16_hi(bv1.y));
-
-        float4 a0, a1;
-        if (slot == 0u) {
-          a0 = v0; a1 = v1;
+      if (!is_last) {
+        if constexpr (PERSIST_L2) {
+          tl_w2_stg_cg_f4_nh(acc_f4 + lane, a0);
+          tl_w2_stg_cg_f4_nh(acc_f4 + lane + 32, a1);
         } else {
-          a0.x = __fadd_rn(acc0[rs].x, v0.x); a0.y = __fadd_rn(acc0[rs].y, v0.y);
-          a0.z = __fadd_rn(acc0[rs].z, v0.z); a0.w = __fadd_rn(acc0[rs].w, v0.w);
-          a1.x = __fadd_rn(acc1[rs].x, v1.x); a1.y = __fadd_rn(acc1[rs].y, v1.y);
-          a1.z = __fadd_rn(acc1[rs].z, v1.z); a1.w = __fadd_rn(acc1[rs].w, v1.w);
-        }
-
-        if (!is_last) {
           tl_w2_stg_cg_f4_hint(acc_f4 + lane, a0, pol_el);
           tl_w2_stg_cg_f4_hint(acc_f4 + lane + 32, a1, pol_el);
-          rel_mask |= (1u << rs);
+        }
+        rel_mask |= (1u << rs);
+      } else {
+        if (has_shared) {
+          a0.x = __fadd_rn(a0.x, tl_w2_bf16_lo(shv0[rs].x)); a0.y = __fadd_rn(a0.y, tl_w2_bf16_hi(shv0[rs].x));
+          a0.z = __fadd_rn(a0.z, tl_w2_bf16_lo(shv0[rs].y)); a0.w = __fadd_rn(a0.w, tl_w2_bf16_hi(shv0[rs].y));
+          a1.x = __fadd_rn(a1.x, tl_w2_bf16_lo(shv1[rs].x)); a1.y = __fadd_rn(a1.y, tl_w2_bf16_hi(shv1[rs].x));
+          a1.z = __fadd_rn(a1.z, tl_w2_bf16_lo(shv1[rs].y)); a1.w = __fadd_rn(a1.w, tl_w2_bf16_hi(shv1[rs].y));
+        }
+        const uint2 out0 = make_uint2(tl_w2_pack_bf16x2(a0.x, a0.y), tl_w2_pack_bf16x2(a0.z, a0.w));
+        const uint2 out1 = make_uint2(tl_w2_pack_bf16x2(a1.x, a1.y), tl_w2_pack_bf16x2(a1.z, a1.w));
+        int owner, lrow;
+        if (qa > 0) {
+          if (tok < ma) {
+            if (qa_pow2) { owner = tok >> qa_shift; lrow = tok & qa_mask; }
+            else { owner = tok / qa; lrow = tok % qa; }
+          } else {
+            const int adj = tok - ma;
+            if (qb_pow2) { owner = adj >> qb_shift; lrow = qa + (adj & qb_mask); }
+            else { owner = adj / qb; lrow = qa + (adj % qb); }
+          }
         } else {
-          if (has_shared) {
-            a0.x = __fadd_rn(a0.x, tl_w2_bf16_lo(shv0[rs].x)); a0.y = __fadd_rn(a0.y, tl_w2_bf16_hi(shv0[rs].x));
-            a0.z = __fadd_rn(a0.z, tl_w2_bf16_lo(shv0[rs].y)); a0.w = __fadd_rn(a0.w, tl_w2_bf16_hi(shv0[rs].y));
-            a1.x = __fadd_rn(a1.x, tl_w2_bf16_lo(shv1[rs].x)); a1.y = __fadd_rn(a1.y, tl_w2_bf16_hi(shv1[rs].x));
-            a1.z = __fadd_rn(a1.z, tl_w2_bf16_lo(shv1[rs].y)); a1.w = __fadd_rn(a1.w, tl_w2_bf16_hi(shv1[rs].y));
-          }
-          const uint2 out0 = make_uint2(tl_w2_pack_bf16x2(a0.x, a0.y), tl_w2_pack_bf16x2(a0.z, a0.w));
-          const uint2 out1 = make_uint2(tl_w2_pack_bf16x2(a1.x, a1.y), tl_w2_pack_bf16x2(a1.z, a1.w));
-          int owner, lrow;
-          if (qa > 0) {
-            if (tok < ma) {
-              if (qa_pow2) { owner = tok >> qa_shift; lrow = tok & qa_mask; }
-              else { owner = tok / qa; lrow = tok % qa; }
-            } else {
-              const int adj = tok - ma;
-              if (qb_pow2) { owner = adj >> qb_shift; lrow = qa + (adj & qb_mask); }
-              else { owner = adj / qb; lrow = qa + (adj % qb); }
-            }
-          } else {
-            if (lr_pow2) { owner = tok >> lr_shift; lrow = tok & lr_mask; }
-            else { owner = tok / local_rows; lrow = tok % local_rows; }
-          }
-          uint16_t* dst_row = (owner == self_rank)
-              ? (recv_s + static_cast<size_t>(lrow) * band_width)
-              : (send_b + (static_cast<size_t>(owner) * local_rows + lrow) * band_width);
-          const int dst_col = sub_band * 256;
-          asm volatile("st.global.L2::cache_hint.v2.u32 [%0], {%1,%2}, %3;"
-                       :: "l"(dst_row + dst_col + 4 * lane), "r"(out0.x), "r"(out0.y), "l"(pol_ef) : "memory");
-          asm volatile("st.global.L2::cache_hint.v2.u32 [%0], {%1,%2}, %3;"
-                       :: "l"(dst_row + dst_col + 128 + 4 * lane), "r"(out1.x), "r"(out1.y), "l"(pol_ef) : "memory");
-          __syncwarp();
-          if (lane < 8) asm volatile("discard.global.L2 [%0], 128;" :: "l"(acc_f4 + lane * 8) : "memory");
-          if (is_last_sub) {
-            if (lane == 0) tickets[tok] = 0u;
-          } else {
-            rel_mask |= (1u << rs);
-          }
+          if (lr_pow2) { owner = tok >> lr_shift; lrow = tok & lr_mask; }
+          else { owner = tok / local_rows; lrow = tok % local_rows; }
+        }
+        uint16_t* dst_row = (owner == self_rank)
+            ? (recv_s + static_cast<size_t>(lrow) * band_width)
+            : (send_b + (static_cast<size_t>(owner) * local_rows + lrow) * band_width);
+        const int dst_col = sub_band * 256;
+        asm volatile("st.global.L2::cache_hint.v2.u32 [%0], {%1,%2}, %3;"
+                     :: "l"(dst_row + dst_col + 4 * lane), "r"(out0.x), "r"(out0.y), "l"(pol_ef) : "memory");
+        asm volatile("st.global.L2::cache_hint.v2.u32 [%0], {%1,%2}, %3;"
+                     :: "l"(dst_row + dst_col + 128 + 4 * lane), "r"(out1.x), "r"(out1.y), "l"(pol_ef) : "memory");
+        __syncwarp();
+        if (lane < 8) asm volatile("discard.global.L2 [%0], 128;" :: "l"(acc_f4 + lane * 8) : "memory");
+        if (is_last_sub) {
+          if (lane == 0) tickets[tok] = 0u;
+        } else {
+          rel_mask |= (1u << rs);
         }
       }
     }
