@@ -772,11 +772,16 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
         # later ratio-1 indexers (24/28/32/36) in its own staging (_candidates).
 
         if get_pp_group().is_first_rank:
+            # Replicate packed BF16 embed_tokens on TP>=4 (~744 MiB extra per
+            # rank): eliminates 75%-zero reduce_scatter_embedding RDMA (~9.3 ms/
+            # chunk) in SP prefill and both target/draft embed AllReduces in
+            # decode with 0-ULP bit-exact output.
             self.embed_tokens = VocabParallelEmbedding(
                 config.vocab_size,
                 config.hidden_size,
                 quant_config=quant_config,
                 prefix=f"{prefix}.embed_tokens",
+                disable_tp=get_tensor_model_parallel_world_size() >= 4,
             )
         else:
             self.embed_tokens = PPMissingLayer()
@@ -1171,28 +1176,54 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
                     inputs_embeds if sp is None else sp.local_slice(inputs_embeds)
                 )
             elif sp is not None:
-                # One vocabulary shard owns each token: the reduce-scatter is
-                # exact and leaves this rank's rows. Overlap Engram hash + lookup
-                # behind the DirectMesh RDMA exchange when not disk-backed.
-                overlap_engram = (
-                    _prepare_engram_hashes
-                    if (
-                        not self.disk_engram
-                        and self.engram_hash is not None
-                        and input_ids is not None
+                if int(getattr(self.embed_tokens, "tp_size", 1)) == 1:
+                    # Replicated embed_tokens: look up only this rank's local SP
+                    # slice directly (zero RoCE traffic, zero rank_order_sum,
+                    # 0-ULP bit-exact).
+                    real = sp.real_rows
+                    if real == sp.local_rows:
+                        hidden_states = self.embed_tokens(
+                            input_ids[sp.start : sp.start + real]
+                        )
+                    elif real > 0:
+                        hidden_states = torch.empty(
+                            (sp.local_rows, self.config.hidden_size),
+                            dtype=torch.bfloat16,
+                            device=input_ids.device,
+                        )
+                        hidden_states[:real] = self.embed_tokens(
+                            input_ids[sp.start : sp.start + real]
+                        )
+                        hidden_states[real:].zero_()
+                    else:
+                        hidden_states = torch.zeros(
+                            (sp.local_rows, self.config.hidden_size),
+                            dtype=torch.bfloat16,
+                            device=input_ids.device,
+                        )
+                else:
+                    # One vocabulary shard owns each token: the reduce-scatter is
+                    # exact and leaves this rank's rows. Overlap Engram hash + lookup
+                    # behind the DirectMesh RDMA exchange when not disk-backed.
+                    overlap_engram = (
+                        _prepare_engram_hashes
+                        if (
+                            not self.disk_engram
+                            and self.engram_hash is not None
+                            and input_ids is not None
+                        )
+                        else None
                     )
-                    else None
-                )
-                hidden_states = sp_prefill.reduce_scatter_embedding(
-                    self.embed_tokens,
-                    input_ids,
-                    sp.padded_rows,
-                    on_launched=overlap_engram,
-                )
-                if hidden_states is None:
-                    hidden_states = self.embed_tokens.forward_reduce_scatter(
-                        input_ids, sp.padded_rows
+                    hidden_states = sp_prefill.reduce_scatter_embedding(
+                        self.embed_tokens,
+                        input_ids,
+                        sp.padded_rows,
+                        on_launched=overlap_engram,
                     )
+                    if hidden_states is None:
+                        hidden_states = self.embed_tokens.forward_reduce_scatter(
+                            input_ids, sp.padded_rows
+                        )
             else:
                 hidden_states = self.embed_input_ids(input_ids)
         else:

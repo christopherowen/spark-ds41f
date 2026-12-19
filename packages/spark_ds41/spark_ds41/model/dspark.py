@@ -597,6 +597,7 @@ class DSparkDeepseekV4Model(nn.Module):
                 config.hidden_size,
                 quant_config=vllm_config.quant_config,
                 prefix=maybe_prefix(prefix, "embed_tokens"),
+                disable_tp=get_tensor_model_parallel_world_size() >= 4,
             )
         else:
             self.embed_tokens = None

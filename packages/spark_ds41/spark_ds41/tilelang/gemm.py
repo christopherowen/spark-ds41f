@@ -3600,7 +3600,6 @@ def fp8_decode_config(
 # at 2 stages, whereas block_K=64 fits 4 stages (64 KiB) with 8 active warps,
 # 0 spills, and bit-identical FP32 K-order accumulation (0 bit diffs vs K=128).
 PREFILL_FP8_CONFIGS: dict[tuple[int, int], dict] = {
-    (6400, 6144): dict(block_M=128, block_N=128, block_K=64, num_stages=4, threads=256, swizzle_panel=8, prod_regs=24, cons_regs=232),
     (5120, 4096): dict(block_M=128, block_N=128, block_K=64, num_stages=4, threads=256, swizzle_panel=8),
     (1792, 5120): dict(block_M=128, block_N=128, block_K=64, num_stages=4, threads=256, swizzle_panel=4),
     (8192, 1280): dict(block_M=128, block_N=128, block_K=64, num_stages=4, threads=256, swizzle_panel=0),

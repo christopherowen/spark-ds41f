@@ -3193,6 +3193,57 @@ class SparkModelRunnerMixin:
             return None
         if input_batch.num_reqs == 0:
             return None
+        # Skip throwaway LM-head projection and vocab all-gather on pure
+        # intermediate prefill chunks where every request still has remaining
+        # prompt tokens to process (zero sampled tokens will be emitted).
+        if (
+            input_batch.has_prefill
+            and input_batch.num_draft_tokens == 0
+            and grammar_output is None
+            and self.sampler is not None
+            and getattr(input_batch, "num_computed_prefill_tokens_np", None) is not None
+            and getattr(input_batch, "prefill_len_np", None) is not None
+            and bool(
+                np.all(
+                    input_batch.num_computed_prefill_tokens_np
+                    + input_batch.num_scheduled_tokens
+                    < input_batch.prefill_len_np
+                )
+            )
+            and self.sampler.get_logprobs_dims(input_batch.idx_mapping_np) is None
+        ):
+            if getattr(input_batch, "_logits_rows_contiguous", False):
+                sample_hidden_states = hidden_states[
+                    : input_batch.logits_indices.shape[0]
+                ]
+            else:
+                sample_hidden_states = tilelang_inputs.gather_hidden_rows(
+                    hidden_states, input_batch.logits_indices
+                )
+            sink_flags = (
+                self._sink_flags(input_batch) if self.sink is not None else None
+            )
+            num_reqs = input_batch.num_reqs
+            dev = sample_hidden_states.device
+            sampled = torch.zeros((num_reqs, 1), dtype=torch.int64, device=dev)
+            num_sampled = torch.zeros((num_reqs,), dtype=torch.int32, device=dev)
+            num_rejected = torch.zeros((num_reqs,), dtype=torch.int32, device=dev)
+            sink_alternates = (
+                SinkAlternates(torch.empty((num_reqs, 0), dtype=torch.int64, device=dev))
+                if (self.sink is not None and self.sink.rejection)
+                else None
+            )
+            output = SamplerOutput(
+                sampled_token_ids=sampled,
+                logprobs_tensors=None,
+                num_nans=None,
+                num_sampled=num_sampled,
+                num_rejected=num_rejected,
+                sink_alternates=sink_alternates,
+            )
+            return self._finalize_spark_sample(
+                output, sample_hidden_states, input_batch, sink_flags
+            )
         if getattr(input_batch, "_logits_rows_contiguous", False):
             sample_hidden_states = hidden_states[: input_batch.logits_indices.shape[0]]
         else:

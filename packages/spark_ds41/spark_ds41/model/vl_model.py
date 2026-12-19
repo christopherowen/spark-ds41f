@@ -283,26 +283,56 @@ class DeepseekV41ForCausalLM(UpstreamDeepseekV41ForCausalLM):
                 embed_mod = getattr(inner, "embed_tokens", None)
                 sp_min = int(getattr(inner, "prefill_sp_min_rows", 0))
                 rows = int(text_ids.shape[0])
+                from vllm.distributed import (
+                    get_pp_group,
+                    get_tensor_model_parallel_rank,
+                    get_tensor_model_parallel_world_size,
+                )
+
+                tp_world = int(get_tensor_model_parallel_world_size())
                 tp_size = int(getattr(embed_mod, "tp_size", 1))
                 if (
                     embed_mod is not None
-                    and tp_size > 1
+                    and tp_world > 1
                     and sp_min > 0
                     and rows >= sp_min
                     and getattr(inner, "start_layer", 0) == 0
-                    and callable(getattr(embed_mod, "forward_reduce_scatter", None))
+                    and get_pp_group().is_first_rank
                 ):
-                    from vllm.distributed import (
-                        get_pp_group,
-                        get_tensor_model_parallel_rank,
-                    )
-
-                    if get_pp_group().is_first_rank:
+                    padded = -(-rows // tp_world) * tp_world
+                    local = padded // tp_world
+                    rank = int(get_tensor_model_parallel_rank())
+                    start = rank * local
+                    real = max(0, min(local, rows - start))
+                    if tp_size == 1:
+                        # Replicated embed_tokens: compute only this rank's
+                        # local SP slice (zero RoCE traffic, 0-ULP bit-exact).
+                        hidden_dim = int(
+                            getattr(
+                                embed_mod,
+                                "packed_bf16_in_features",
+                                embed_mod.weight.shape[1],
+                            )
+                        )
+                        dtype = (
+                            torch.bfloat16
+                            if hasattr(embed_mod, "packed_bf16_exponent_base")
+                            else embed_mod.weight.dtype
+                        )
+                        buf = torch.empty(
+                            (rows, hidden_dim),
+                            dtype=dtype,
+                            device=text_ids.device,
+                        )
+                        if real > 0:
+                            buf[start : start + real].copy_(
+                                embed_mod(text_ids[start : start + real])
+                            )
+                        return buf
+                    if callable(getattr(embed_mod, "forward_reduce_scatter", None)):
                         # Text-only SP prefill immediately slices inputs_embeds
                         # to this rank's local quarter: reduce-scatter directly
                         # and skip the wasted full-sequence AllGather.
-                        padded = -(-rows // tp_size) * tp_size
-                        local = padded // tp_size
                         from spark_ds41.model import sp_prefill
 
                         local_emb = sp_prefill.reduce_scatter_embedding(
@@ -317,9 +347,6 @@ class DeepseekV41ForCausalLM(UpstreamDeepseekV41ForCausalLM):
                             dtype=local_emb.dtype,
                             device=local_emb.device,
                         )
-                        rank = int(get_tensor_model_parallel_rank())
-                        start = rank * local
-                        real = max(0, min(local, rows - start))
                         if real > 0:
                             buf[start : start + real].copy_(local_emb[:real])
                         return buf

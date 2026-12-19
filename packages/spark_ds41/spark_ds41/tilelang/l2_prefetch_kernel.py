@@ -81,19 +81,18 @@ __device__ __forceinline__ void l2_prefetch_segments_paced(
 @tilelang.jit(target="cuda")
 def l2_prefetch_kernel(grid: int, block: int, chunk: int):
     """The prefetch of a shape-dynamic segment table in 64 KiB bulk-prefetch
-    requests across ``grid`` CTAs (unpaced when ``grid >= 2``, paced by
-    ``%globaltimer`` when ``grid == 1``); one kernel per (grid, block, chunk)."""
+    requests paced by ``%globaltimer`` (1 CTA, 200 ns pacing avoids DRAM
+    contention with concurrent decode MoE/MLA kernels on GB10)."""
+    del grid
     nseg2 = T.dynamic("nseg2")
     step = max(int(chunk), _BULK_CHUNK_BYTES)
-    g = max(1, int(grid))
-    delay = 0 if g >= 2 else _PACE_DELAY_NS
 
     @T.prim_func
     def l2_prefetch(segs: T.Tensor((nseg2,), T.int64)):
-        with T.Kernel(g, threads=32) as _bx:
+        with T.Kernel(1, threads=32) as _bx:
             T.import_source(_HEADER)
             T.call_extern(
-                f"l2_prefetch_segments_paced<{g}, {step}, {_BURST_CHUNKS}, {delay}>",
+                f"l2_prefetch_segments_paced<1, {step}, {_BURST_CHUNKS}, {_PACE_DELAY_NS}>",
                 segs,
                 nseg2,
                 dtype="handle",

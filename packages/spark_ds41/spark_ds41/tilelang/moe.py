@@ -210,15 +210,18 @@ def _reset_l2_persist_window(dev_idx: int, stream_ptr: int) -> None:
     rt.cudaStreamSetAttribute(
         ctypes.c_void_p(stream_ptr), 1, ctypes.byref(attr)
     )
-    if not _tl_mhc.l2_persist_scope_active(dev_idx):
-        # Standalone call outside l2_persist_scope: reset persisting lines and
-        # restore device limit once done. Never call cudaCtxResetPersistingL2Cache
-        # per-layer inside l2_persist_scope because it is context-wide and
-        # stalls async multi-layer prefill enqueue.
-        rt.cudaCtxResetPersistingL2Cache()
-        if _L2_PERSIST_DEV_LIMIT.get(dev_idx, 0) != 0:
-            rt.cudaDeviceSetLimit(6, ctypes.c_size_t(0))
-            _L2_PERSIST_DEV_LIMIT[dev_idx] = 0
+    # Clearing the stream policy alone leaves already-persisted lines pinned in
+    # L2 across subsequent layers, starving non-persisted GEMMs of half the L2.
+    # Reset the persisting lines while keeping the device limit intact inside
+    # l2_persist_scope (zero cudaDeviceSetLimit syncs).
+    rt.cudaCtxResetPersistingL2Cache()
+    if (
+        not _tl_mhc.l2_persist_scope_active(dev_idx)
+        and _L2_PERSIST_DEV_LIMIT.get(dev_idx, 0) != 0
+    ):
+        # Standalone call outside l2_persist_scope: restore 0 when done.
+        rt.cudaDeviceSetLimit(6, ctypes.c_size_t(0))
+        _L2_PERSIST_DEV_LIMIT[dev_idx] = 0
 
 
 def default_moe_bands(hidden: int) -> int:
@@ -8094,7 +8097,7 @@ class MoeExpertsV41Plan:
                 num_stages=w2_decode_stages,
                 slot_map=self.slot_map,
             )
-            mega_ctas = max(self._decode_num_sms, (3 * self._decode_num_sms) // 2)
+            mega_ctas = self._decode_num_sms
             if self.has_mega_decode_1bit:
                 kernels["decode_mega_1bit"] = prepare.call(
                     mega_decode_moe_1bit,
@@ -8580,7 +8583,7 @@ class MoeExpertsV41Plan:
             exc_data2 = dummy_exc
 
         if (
-            rows == 1
+            1 <= rows <= 8
             and self.has_mega_decode_1bit
             and hasattr(self, "decode_mega_1bit")
         ):
@@ -8593,9 +8596,7 @@ class MoeExpertsV41Plan:
                 from .roce_direct import direct_spec_from_handle
 
                 spec = direct_spec_from_handle(direct_roce)
-                mega_ctas = max(
-                    self._decode_num_sms, (3 * self._decode_num_sms) // 2
-                )
+                mega_ctas = self._decode_num_sms
                 bound_spec = getattr(self, "_decode_roce_spec", None)
                 if bound_spec == spec and hasattr(self, "decode_mega_1bit_roce"):
                     mega_kernel = self.decode_mega_1bit_roce
