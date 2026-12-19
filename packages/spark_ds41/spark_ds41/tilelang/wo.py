@@ -169,9 +169,13 @@ class _Weight:
         self.weight = layer.weight.detach()
         if getattr(layer.weight, "_direct_arena_backed", False):
             self.weight._direct_arena_backed = True
+        if getattr(layer.weight, "_tilelang_weight_packed", False):
+            self.weight._tilelang_weight_packed = True
         self.weight_scale_inv = layer.weight_scale_inv.detach()
         self.groups = groups
         _block32_scale_words(self)
+        if getattr(self.weight, "_tilelang_weight_packed", False):
+            layer.weight._tilelang_weight_packed = True
 
     def declare_kernels(self) -> None:
         """Declare the GEMMs; the caller hands them MXFP8 activations, so there is
@@ -292,17 +296,24 @@ class _GroupedMXFP8:
             and self.columns % TILE_WEIGHT_N == 0
             and k % (256 * _WO_A_SHARDS) == 0
         ):
-            packed = pack_weight_tiles(self.weight)
-            if arena_backed and self.weight.is_contiguous():
-                # Pack in place inside model._direct_weight_arena rather than
-                # pinning an unpacked duplicate for the lifetime of the arena.
-                self.weight.data.copy_(packed.view(self.columns, k))
-                self.tilelang_weight = self.weight.data.view(packed.shape)
-                del packed
+            if getattr(layer.weight, "_tilelang_weight_packed", False):
+                self.tilelang_weight = self.weight.data.view(
+                    self.columns * (k // TILE_WEIGHT_K), TILE_WEIGHT_K
+                )
+                self.tilelang_weight_packed = True
             else:
-                self.weight.data = packed.view(self.columns, k)
-                self.tilelang_weight = packed
-            self.tilelang_weight_packed = True
+                packed = pack_weight_tiles(self.weight)
+                if arena_backed and self.weight.is_contiguous():
+                    # Pack in place inside model._direct_weight_arena rather than
+                    # pinning an unpacked duplicate for the lifetime of the arena.
+                    self.weight.data.copy_(packed.view(self.columns, k))
+                    layer.weight._tilelang_weight_packed = True
+                    self.tilelang_weight = self.weight.data.view(packed.shape)
+                    del packed
+                else:
+                    self.weight.data = packed.view(self.columns, k)
+                    self.tilelang_weight = packed
+                self.tilelang_weight_packed = True
         self._tiles = {
             bucket: _wo_a_tile(
                 bucket, groups, n_per_group, k, self.tilelang_weight_packed

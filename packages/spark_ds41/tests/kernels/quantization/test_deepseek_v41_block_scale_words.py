@@ -313,15 +313,21 @@ def test_arena_backed_weight_packing_is_in_place():
     assert layer.tilelang_weight.data_ptr() == orig_ptr
     assert torch.equal(layer.tilelang_weight.view(torch.uint8), expected)
 
-    # _Weight (wo_b) preserves in-place packing for arena-backed parameters.
+    # _Weight (wo_b) preserves in-place packing for arena-backed parameters and
+    # is idempotent if constructed again on an already-packed parameter.
     arena_param.data.copy_(w_raw)
+    arena_param._tilelang_weight_packed = False
     wo_b = SimpleNamespace(weight=arena_param, weight_scale_inv=sf)
     wrapped_b = _Weight(wo_b, 1)
     assert wrapped_b.tilelang_weight_packed is True
     assert wrapped_b.tilelang_weight.data_ptr() == orig_ptr
     assert torch.equal(wrapped_b.tilelang_weight.view(torch.uint8), expected)
+    wrapped_b_again = _Weight(wo_b, 1)
+    assert wrapped_b_again.tilelang_weight.data_ptr() == orig_ptr
+    assert torch.equal(wrapped_b_again.tilelang_weight.view(torch.uint8), expected)
 
-    # _GroupedMXFP8 (wo_a) packs in place when arena-backed and out of place otherwise.
+    # _GroupedMXFP8 (wo_a) packs in place when arena-backed, is idempotent on
+    # repeated construction, and packs out of place for standalone weights.
     n_a, k_a, groups = 2048, 4096, 2
     arena_a = torch.empty((n_a * k_a + 4096,), dtype=torch.uint8)
     w_a_raw = torch.randint(0, 120, (n_a, k_a), dtype=torch.uint8).view(
@@ -341,6 +347,11 @@ def test_arena_backed_weight_packing_is_in_place():
     assert grouped_a.tilelang_weight_packed is True
     assert grouped_a.tilelang_weight.data_ptr() == orig_a_ptr
     assert torch.equal(grouped_a.tilelang_weight.view(torch.uint8), expected_a)
+    grouped_a_again = _GroupedMXFP8(
+        SimpleNamespace(weight=a_param, weight_scale_inv=sf_a), groups
+    )
+    assert grouped_a_again.tilelang_weight.data_ptr() == orig_a_ptr
+    assert torch.equal(grouped_a_again.tilelang_weight.view(torch.uint8), expected_a)
 
     # Standalone (non-arena) weight passed to _GroupedMXFP8 stays unmutated.
     standalone_a = w_a_raw.clone()

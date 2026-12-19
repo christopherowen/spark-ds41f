@@ -3315,6 +3315,8 @@ class DeepseekV41LLMForCausalLM(UpstreamDeepseekV41LLMForCausalLM):
         return loader.load_weights(weights, mapper=self.hf_to_vllm_mapper)
 
     def process_weights_after_loading(self) -> None:
+        if getattr(self, "_already_called_process_weights_after_loading", False):
+            return
         self.model.finalize_mhc_broadcast_weights()
         for module in self.modules():
             if isinstance(module, DeepseekV4Attention):
@@ -3324,3 +3326,4 @@ class DeepseekV41LLMForCausalLM(UpstreamDeepseekV41LLMForCausalLM):
             if isinstance(module, Engram):
                 module.process_weights_after_loading()
         self.model.finalize_expert_slot_cache()
+        self._already_called_process_weights_after_loading = True

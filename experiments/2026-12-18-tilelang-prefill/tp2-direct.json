@@ -7,7 +7,7 @@
   "set": {
     "upstreams_config": "experiments/2026-12-18-tilelang-prefill/upstreams.lock.json",
     "expert_offload": {
-      "global_slots": 11560,
+      "global_slots": 11400,
       "half_life": 128,
       "lookahead_topk": 4
     },
@@ -26,9 +26,9 @@
       "SPARKNET_ROCE_ALLREDUCE_DISPATCH_MAX_BYTES": "2097152"
     },
     "container": {
-      "image": "spark-ds41f:exp-tilelang-prefill-r12h",
+      "image": "spark-ds41f:exp-tilelang-prefill-r12i",
       "expected_labels": {
-        "local.spark-ds41f.spark_ds41.tree": "c4304f36fce0b765aa9fd1191f21a83107e7db78e47932b427f604fce3b1254e",
+        "local.spark-ds41f.spark_ds41.tree": "9ab71ce993f6bfa9e06bea439d7b48fa2927aebc8b06d2278477467808bb786c",
         "local.spark-ds41f.sparknet.tree": "83c8525f118c10f392039882b4d406affbf9f9b9",
         "local.spark-ds41f.tilelang.tree": "8a2a6bc6baa90703ce70297d3ee3de577a9cb37e",
         "local.spark-ds41f.vllm.tree": "dcf834e21e65d331089fe70ec89fdd012ded0689"

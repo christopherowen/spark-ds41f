@@ -44,6 +44,7 @@ from .gemm import (
     SPLIT_DECODE_ROWS,
     SPLIT_FP8,
     TILE_CONTIGUOUS_FP8,
+    TILE_WEIGHT_K,
     WIDE_DECODE,
     bf16_gemm,
     bf16_gemm_partials,
@@ -947,6 +948,12 @@ def _block32_scale_words(layer, *, split_override: dict | None = None) -> None:
         and groups == 1
         and not getattr(layer, "tilelang_weight_packed", False)
     ):
+        if getattr(layer.weight, "_tilelang_weight_packed", False):
+            layer.tilelang_weight = layer.weight.data.view(
+                rows * (cols // TILE_WEIGHT_K), TILE_WEIGHT_K
+            )
+            layer.tilelang_weight_packed = True
+            return
         packed = pack_weight_tiles(layer.weight)
         if (
             getattr(layer.weight, "_direct_arena_backed", False)
@@ -956,6 +963,7 @@ def _block32_scale_words(layer, *, split_override: dict | None = None) -> None:
             # in place so the arena does not pin a dead unpacked duplicate while
             # the packed copy lives in a separate CUDA allocation.
             layer.weight.data.copy_(packed.view(rows, cols))
+            layer.weight._tilelang_weight_packed = True
             layer.tilelang_weight = layer.weight.data.view(packed.shape)
             del packed
         else:
