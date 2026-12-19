@@ -788,23 +788,39 @@ def compact(tensor: torch.Tensor) -> torch.Tensor:
             continue
         if rounded >= carveout.nbytes:
             return tensor
+        device = tensor.device
+        dtype = tensor.dtype
+        shape = tensor.shape
+        device_index = carveout.device_index
+        cacheable = carveout.cacheable
+        staging: _Carveout | None = None
+        cuda_staging: torch.Tensor | None = None
         try:
             staging = _Carveout(
                 rounded,
-                device_index=carveout.device_index,
-                cacheable=carveout.cacheable,
+                device_index=device_index,
+                cacheable=cacheable,
             )
+            staging_view = (
+                torch.as_tensor(staging, device=device)[:nbytes]
+                .view(dtype)
+                .view(shape)
+            )
+            staging_view.copy_(tensor)
+            torch.cuda.synchronize(device)
         except OSError:
-            return tensor
-        staging_view = (
-            torch.as_tensor(staging, device=tensor.device)[:nbytes]
-            .view(tensor.dtype)
-            .view(tensor.shape)
-        )
-        staging_view.copy_(tensor)
-        torch.cuda.synchronize(tensor.device)
-        device_index = carveout.device_index
-        cacheable = carveout.cacheable
+            # On TP=1 an unpacked table (e.g. 1,264 MiB) plus its 75%
+            # compacted copy (948 MiB) exceeds the 2,032 MiB scanout reserve.
+            # Stage briefly in ordinary CUDA memory so the unpacked carve-out
+            # can close before allocating the tight shrunk buffer.
+            if staging is not None:
+                staging.close()
+                staging = None
+            try:
+                cuda_staging = tensor.clone()
+                torch.cuda.synchronize(device)
+            except (RuntimeError, torch.OutOfMemoryError):
+                return tensor
         del tensor
         carveout.close()
         # Reallocate at the bottom of the scanout heap now that carveout is
@@ -814,15 +830,26 @@ def compact(tensor: torch.Tensor) -> torch.Tensor:
                 rounded, device_index=device_index, cacheable=cacheable
             )
         except OSError:
-            _carveouts[index] = staging
-            return staging_view
-        backing = torch.as_tensor(shrunk, device=staging_view.device)
+            if staging is not None:
+                _carveouts[index] = staging
+                return staging_view
+            assert cuda_staging is not None
+            _carveouts.pop(index)
+            return cuda_staging
+        backing = torch.as_tensor(shrunk, device=device)
         assert backing.data_ptr() == shrunk.pointer.value
-        out = backing[:nbytes].view(staging_view.dtype).view(staging_view.shape)
-        out.copy_(staging_view)
-        torch.cuda.synchronize(staging_view.device)
-        del staging_view
-        staging.close()
+        out = backing[:nbytes].view(dtype).view(shape)
+        if staging is not None:
+            out.copy_(staging_view)
+            torch.cuda.synchronize(device)
+            del staging_view
+            staging.close()
+        else:
+            assert cuda_staging is not None
+            out.copy_(cuda_staging)
+            torch.cuda.synchronize(device)
+            del cuda_staging
+            torch.cuda.empty_cache()
         _carveouts[index] = shrunk
         return out
     return tensor
@@ -1087,16 +1114,20 @@ def confirm_streamed_weights(
         )
     if _reserve_over_reserved is False and not _carveouts:
         return
-    rem_cap = max(0, min(_probed_usable_bytes or _MAX_TOTAL_BYTES, _MAX_TOTAL_BYTES) - total_bytes())
-    outside = [
-        name
-        for name, weight in weights
-        if not any(_holds(carveout, weight.data) for carveout in _carveouts)
-        and (
-            not _best_effort_carveout
-            or (-(-_nbytes(weight) // _GRANULE) * _GRANULE) <= rem_cap
-        )
-    ]
+    cap = min(_probed_usable_bytes or _MAX_TOTAL_BYTES, _MAX_TOTAL_BYTES)
+    remaining = max(0, cap - total_bytes())
+    held_weights: list[tuple[str, torch.nn.Parameter]] = []
+    overflow_names: list[str] = []
+    outside: list[str] = []
+    for name, weight in weights:
+        if any(_holds(carveout, weight.data) for carveout in _carveouts):
+            held_weights.append((name, weight))
+        else:
+            rounded = -(-_nbytes(weight) // _GRANULE) * _GRANULE
+            if (_carveouts or _best_effort_carveout) and rounded > remaining:
+                overflow_names.append(name)
+            else:
+                outside.append(name)
     if outside:
         raise RuntimeError(
             "SPARK_DS41F_DISPLAY_CARVEOUT_WEIGHTS=1 but these vocabulary-sized weights "
@@ -1105,7 +1136,7 @@ def confirm_streamed_weights(
     orphaned = [
         carveout
         for carveout in _carveouts
-        if not any(_holds(carveout, weight.data) for _, weight in weights)
+        if not any(_holds(carveout, weight.data) for _, weight in held_weights)
     ]
     if orphaned:
         # A vocabulary-sized layer built and then dropped would hold carve-out
@@ -1119,15 +1150,21 @@ def confirm_streamed_weights(
     checking = _CHECK_SECONDS > 0
     if checking:
         global _integrity
-        held = [(name, weight.data) for name, weight in weights]
+        held = [(name, weight.data) for name, weight in held_weights]
         torch.cuda.synchronize(device)
         expected = [int(_checksum(weight)) for _, weight in held]
         _integrity = _IntegrityCheck(held, expected, device, _CHECK_SECONDS)
+    overflow_note = (
+        f"; overflowed {cap >> 20} MiB cap ({', '.join(overflow_names)})"
+        if overflow_names
+        else ""
+    )
     logger.info(
         "Display carve-out holds %.1f MiB of streamed weights in %d buffers, "
-        "loaded in place (%s); debug integrity check %s",
-        sum(_nbytes(weight) for _, weight in weights) / (1 << 20),
+        "loaded in place (%s)%s; debug integrity check %s",
+        sum(_nbytes(weight) for _, weight in held_weights) / (1 << 20),
         len(_carveouts),
-        ", ".join(name for name, _ in weights),
+        ", ".join(name for name, _ in held_weights),
+        overflow_note,
         f"every {_CHECK_SECONDS:g} s" if checking else "off",
     )

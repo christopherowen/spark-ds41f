@@ -364,6 +364,7 @@ def test_bounded_moe_and_router_declarations_omit_unreachable_cold_boot_kernels(
             "count",
             "layout",
             "scatter",
+            "scatter_rank",
             "combine_kernels",
             "fold_kernels",
         }
