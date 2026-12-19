@@ -482,7 +482,14 @@ def cmd_run(args: argparse.Namespace) -> int:
             _write_json(tmp, {**receipt, **extra})
             tmp.replace(out)
 
-    save(status="in_progress", attempts=attempts)
+    try:
+        save(status="in_progress", attempts=attempts)
+    except BaseException:
+        try:
+            out.unlink()
+        except OSError:
+            pass
+        raise
     client = EndpointClient(
         args.url,
         args.model,

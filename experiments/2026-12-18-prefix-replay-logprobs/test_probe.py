@@ -74,6 +74,15 @@ class CaptureTest(unittest.TestCase):
         self.assertIn("response", second["attempts"][0])
         self.assertNotIn("response", second["attempts"][1])
 
+    def test_initial_checkpoint_failure_removes_reservation(self):
+        with patch.object(probe, "_write_json", side_effect=OSError("disk full")):
+            with self.assertRaisesRegex(OSError, "disk full"):
+                self.capture("repeat_inside_16", [])
+        self.assertFalse(self.out.exists())
+        self.assertEqual(self.capture("repeat_inside_16", [
+            self.response(1552, 0), self.response(1552, 1536)]), 0)
+        self.assertNotIn("attempts", probe._read_json(self.out))
+
     def test_existing_directories_and_symlinks_are_rejected(self):
         with TemporaryDirectory() as tmp:
             root = Path(tmp)
