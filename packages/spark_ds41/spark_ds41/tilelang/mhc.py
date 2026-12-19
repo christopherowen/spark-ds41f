@@ -3590,12 +3590,22 @@ class TileLangMHC(nn.Module):
                         world,
                         with_aux=aux,
                         with_addend=add,
-                        bands=(5 if hidden % (5 * 256) == 0 else 4),
+                        bands=(
+                            20
+                            if hidden % (20 * 256) == 0
+                            else (5 if hidden % (5 * 256) == 0 else 4)
+                        ),
                     )
                     for mode, world in entries
                     if mode == "post_pre"
                     and world >= 2
-                    and (hidden // BLOCK_H) % (5 if hidden % (5 * 256) == 0 else 4) == 0
+                    and (hidden // BLOCK_H)
+                    % (
+                        20
+                        if hidden % (20 * 256) == 0
+                        else (5 if hidden % (5 * 256) == 0 else 4)
+                    )
+                    == 0
                     for aux in (False, True)
                     for add in add_opts
                 ),
@@ -3609,12 +3619,22 @@ class TileLangMHC(nn.Module):
                     _project_chunk_call(
                         hidden,
                         world,
-                        bands=(5 if hidden % (5 * 256) == 0 else 4),
+                        bands=(
+                            20
+                            if hidden % (20 * 256) == 0
+                            else (5 if hidden % (5 * 256) == 0 else 4)
+                        ),
                     )
                     for mode, world in entries
                     if mode == "post_pre"
                     and world >= 2
-                    and (hidden // BLOCK_H) % (5 if hidden % (5 * 256) == 0 else 4) == 0
+                    and (hidden // BLOCK_H)
+                    % (
+                        20
+                        if hidden % (20 * 256) == 0
+                        else (5 if hidden % (5 * 256) == 0 else 4)
+                    )
+                    == 0
                 ),
                 *(
                     _finalize_prefill_call(hidden, k, *mix, write_bf16=wb)
@@ -3648,7 +3668,11 @@ class TileLangMHC(nn.Module):
                     if _SP_LOCAL_SHARED_USED and world >= 4:
                         _project(hidden, mode, world, False, True)
                         _project(hidden, mode, world, True, True)
-                    band_count = 5 if hidden % (5 * 256) == 0 else 4
+                    band_count = (
+                        20
+                        if hidden % (20 * 256) == 0
+                        else (5 if hidden % (5 * 256) == 0 else 4)
+                    )
                     if world >= 2 and (hidden // BLOCK_H) % band_count == 0:
                         _project_chunk(hidden, world, band_count)
                         for aux in (False, True):
