@@ -185,7 +185,8 @@ class PlanTest(unittest.TestCase):
 
 
 class KernelBundleTransferTest(unittest.TestCase):
-    def run_kernel_bundles(self, rsync_code=0, remote_verdict=None, launch_code=0):
+    def run_kernel_bundles(self, rsync_code=0, remote_verdict=None, launch_code=0,
+                           after_transfer=None):
         launched = []
         cluster = json.loads((ROOT / "config/cluster.json").read_text())
         nodes = json.loads((ROOT / "config/nodes.example.json").read_text())
@@ -211,6 +212,8 @@ class KernelBundleTransferTest(unittest.TestCase):
                 return subprocess.CompletedProcess(args, 0, "", "")
 
             def fake_run(command, **kwargs):
+                if rsync_code == 0 and after_transfer is not None:
+                    after_transfer(bundle)
                 return subprocess.CompletedProcess(command, rsync_code, "", "rsync failed")
 
             with mock.patch.object(lab, "ROOT", root), \
@@ -240,6 +243,17 @@ class KernelBundleTransferTest(unittest.TestCase):
         matching = lambda bundle: {"passed": True, "inputs_sha256": lab.bundle_hashes(bundle)}
         verdicts, _ = self.run_kernel_bundles(remote_verdict=matching)
         self.assertTrue(verdicts[0]["passed"])
+
+    def test_later_local_edit_does_not_invalidate_the_transferred_bundle_verdict(self):
+        def edit_after_transfer(bundle: Path) -> None:
+            (bundle / "manifest.json").write_text('{"changed": true}')
+            (bundle / "added.py").write_text("print('added after transfer')\n")
+
+        transferred = lambda bundle: {"passed": True, "inputs_sha256": lab.bundle_hashes(bundle)}
+        verdicts, launched = self.run_kernel_bundles(
+            remote_verdict=transferred, after_transfer=edit_after_transfer)
+        self.assertEqual(len(launched), 1)
+        self.assertTrue(verdicts[0]["passed"], verdicts[0])
 
     def test_nonzero_launch_cannot_keep_an_old_passing_verdict(self):
         old = lambda bundle: {"passed": True, "exit": 0, "inputs_sha256": lab.bundle_hashes(bundle)}

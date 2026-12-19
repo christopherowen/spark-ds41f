@@ -375,6 +375,9 @@ scripts/lab.py kernel-local experiments/2026-09-29-determinism/bundles/mhc-smoke
 - takes `/tmp/spark-lab-gpu.lock`;
 - writes `output.txt` and `verdict.json`: row groups, bit-equality sets, timings, errors,
   input hashes and pass/fail.
+- the coordinator checks those input hashes against the bundle captured before transfer, so
+  a failed transfer is not launched and a later edit to the local bundle does not change a
+  verdict for the copy that was sent.
 
 A verdict passes when:
 - every configuration not listed in `variant_configs` has one row group;

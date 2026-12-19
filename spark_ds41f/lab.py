@@ -2202,6 +2202,9 @@ def run_kernel_bundles(step: dict) -> list[dict]:
         candidate = json.loads((bundle / "candidate.json").read_text())
         remote = f"{home}/spark-lab/bundles/{run}/{bundle.name}"
         out = f"{home}/spark-lab/results/{run}/{bundle.name}-{entry['node']}"
+        # Pin the identity before transfer: editing the local bundle while the node runs
+        # must not invalidate a verdict for the copy that was sent.
+        expected = bundle_hashes(bundle)
         failure = rsync(node, bundle, remote)
         if failure is None and not node["head"]:
             for relative in candidate.get("sync", []):
@@ -2226,7 +2229,6 @@ def run_kernel_bundles(step: dict) -> list[dict]:
             verdict["passed"] = False
             if not verdict.get("errors"):
                 verdict["errors"] = [f"kernel-local exited {process.returncode}"]
-        expected = bundle_hashes(bundle)
         recorded = verdict.get("inputs_sha256")
         if not isinstance(recorded, dict):
             verdict["passed"] = False
