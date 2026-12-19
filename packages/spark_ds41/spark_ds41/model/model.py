@@ -2275,6 +2275,14 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
                             )
                         aux_hidden_states.append(aux_hidden_state)
                     if boundary_encoder_only:
+                        if (
+                            seg_is_final
+                            and getattr(self, "_pending_engram_prefetch", None)
+                            is not None
+                        ):
+                            prefetch_fn = self._pending_engram_prefetch
+                            self._pending_engram_prefetch = None
+                            prefetch_fn()
                         if active_segment is not None:
                             self._paused_prefill_carry = None
                         l2_prefetch.join()

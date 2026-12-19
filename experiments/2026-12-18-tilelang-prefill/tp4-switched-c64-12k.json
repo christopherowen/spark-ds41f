@@ -9,6 +9,12 @@
       "SPARKNET_ROCE_ALLREDUCE_DISPATCH_MAX_BYTES": "4194304",
       "SPARKNET_ROCE_ALLGATHER_MAX_BYTES": "25165824",
       "SPARKNET_ROCE_MAX_COLLECTIVE_BYTES": "25165824"
+    },
+    "sink": {
+      "enabled": true,
+      "threshold": 70000.0,
+      "low_threshold": 40000.0,
+      "bos_cos_threshold": 0.7
     }
   },
   "serve_options": {

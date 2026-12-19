@@ -667,10 +667,24 @@ class TileLangExperts(mk.FusedMoEExpertsModular):
             )
             if M > prot_rows:
                 aligned_off = (nbytes + 255) // 256 * 256
-                nbytes = (
-                    aligned_off
-                    + M * int(topk) * int(self._plan.hidden) * torch.bfloat16.itemsize
-                )
+                hidden = int(self._plan.hidden)
+                if self._plan._uses_column_strips(M):
+                    accum_bytes = M * hidden * torch.float32.itemsize
+                    prev_unstripped_rows = min(
+                        M, (self._plan.prefill_min_routes - 1) // int(topk)
+                    )
+                    unstripped_y_all = (
+                        prev_unstripped_rows
+                        * int(topk)
+                        * hidden
+                        * torch.bfloat16.itemsize
+                    )
+                    trailing_bytes = max(accum_bytes, unstripped_y_all)
+                else:
+                    trailing_bytes = (
+                        M * int(topk) * hidden * torch.bfloat16.itemsize
+                    )
+                nbytes = aligned_off + trailing_bytes
         itemsize = self.workspace_dtype(self.output_dtype).itemsize
         return (0,), ((nbytes + itemsize - 1) // itemsize,), (M, K)
 
@@ -875,6 +889,7 @@ class TileLangExperts(mk.FusedMoEExpertsModular):
                     workspace,
                     None,
                     skip_shared=True,
+                    defer_out=output if self.defer_combine else None,
                 )
             else:
                 direct_handle = getattr(self, "_direct_roce_handle", None)
@@ -919,6 +934,7 @@ class TileLangExperts(mk.FusedMoEExpertsModular):
                         None if self.defer_combine else output,
                         workspace,
                         shared,
+                        defer_out=output if self.defer_combine else None,
                     )
         if getattr(self, "separate_shared_reduce", False) and not self.defer_combine:
             self._last_shared_out = shared() if callable(shared) else shared

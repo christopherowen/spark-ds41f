@@ -76,6 +76,23 @@ _CHUNK = 512
 LATE_TRIGGER_WAVES = 28
 TALL_PREFILL_ROWS = 8192
 TALL_BLOCK_M = 96
+# Hidden-column strip count for prefill/tall down-projection + combine.
+# Streaming down + combine across disjoint hidden-column strips shrinks
+# down_output by this factor with zero extra weight reads and 0-ULP identical bits.
+DEFAULT_COLUMN_STRIPS = 4
+
+
+def _column_strip_width(
+    hidden: int, block_N: int, strips: int = DEFAULT_COLUMN_STRIPS
+) -> int | None:
+    """Per-strip column width when ``hidden`` divides cleanly into ``strips``
+    ``block_N``-aligned strips (each a multiple of 8 for combine), else None."""
+    if strips <= 1 or hidden % (strips * block_N) != 0:
+        return None
+    width = hidden // strips
+    if width < block_N or width % 8 != 0:
+        return None
+    return width
 # 192 * topk(6) * hidden(5120) * 2 B = 11.8 MiB <= half of GB10's 24 MiB L2:
 # fused 1-bit decode W13+W2 beats mid(bm=32)+2-bit W2+combine up to 192 rows
 # across TP3, TP4, TP6, and TP8.
@@ -841,6 +858,8 @@ def moe_combine_v41(
     threads: int = 128,
     out_dtype: T.dtype = T.bfloat16,
     n_bands: int = 1,
+    strip_hidden: int | None = None,
+    accumulate: bool = False,
 ):
     """``Out[t] = sum_k [Weights[t, k] *] Y[RoutePos[t, k]] (+ Shared[t])``.
 
@@ -848,13 +867,36 @@ def moe_combine_v41(
     until the rank's partial, shared expert included, rounds once).
     When ``n_bands > 1`` and ``shared`` is True, ``Shared`` has width
     ``n_bands * hidden`` and ``band_idx`` selects column band ``band_idx * hidden``.
+
+    With ``strip_hidden`` set (strictly dividing ``hidden``), ``Y`` holds one
+    ``strip_hidden``-wide column strip of the down output and the kernel takes
+    a trailing ``col_offset: T.int32`` argument, writing
+    ``Out[t, col_offset : col_offset + strip_hidden]`` (and reading
+    ``Shared[t, col_offset : col_offset + strip_hidden]`` when ``shared=True``).
+
+    With ``accumulate=True`` (FP32 ``out_dtype`` and ``shared=False``), initializes
+    the accumulator from ``Out[t, col_offset : col_offset + width]`` so multi-wave
+    offloaded prefills can sum disjoint expert waves directly into one FP32 buffer
+    without staging all ``(rows * topk, hidden)`` route outputs.
     """
+    if accumulate:
+        assert out_dtype == T.float32 and not shared, (
+            "accumulate=True requires FP32 out_dtype and shared=False"
+        )
     rows, layout_rows = T.dynamic("rows, layout_rows")
     shared_rows = T.dynamic("shared_rows")  # rows with a shared input; any otherwise
     assert n_bands >= 1 and (n_bands == 1 or shared)
-    while hidden % block_D:
+    assert n_bands == 1 or (strip_hidden is None and not accumulate)
+    if strip_hidden is not None:
+        assert 0 < strip_hidden < hidden and hidden % strip_hidden == 0, (
+            f"strip_hidden={strip_hidden} must strictly divide hidden={hidden}"
+        )
+        width = strip_hidden
+    else:
+        width = hidden
+    while width % block_D:
         block_D //= 2
-    assert block_D >= 8, f"hidden={hidden} must be a multiple of 8"
+    assert block_D >= 8, f"width={width} must be a multiple of 8"
 
     if n_bands > 1:
 
@@ -901,58 +943,104 @@ def moe_combine_v41(
 
         return moe_combine_banded
 
-    @T.prim_func
-    def moe_combine(
-        Y: T.Tensor([layout_rows, hidden], T.bfloat16),
-        RoutePos: T.Tensor([rows, topk], T.int32),
-        Weights: T.Tensor([rows, topk], T.float32),
-        Shared: T.Tensor([shared_rows, hidden], T.bfloat16),
-        Out: T.Tensor([rows, hidden], out_dtype),
-    ):
-        with T.Kernel(hidden // block_D, rows, threads=threads) as (bd, row):
+    @T.macro
+    def combine_body(Y, RoutePos, Weights, Shared, Out, col_offset):
+        with T.Kernel(width // block_D, rows, threads=threads) as (bd, row):
             acc = T.alloc_fragment([block_D], T.float32)
             pos = T.alloc_local([topk], T.int32)
             w = T.alloc_local([topk], T.float32) if weighted else None
             sv = T.alloc_fragment([block_D], T.bfloat16) if shared else None
-            T.clear(acc)
-            for k in T.unroll(topk):
-                pos[k] = RoutePos[row, k]
-                if weighted:
-                    w[k] = Weights[row, k]
-            pdl.chain()
-            if shared:
-                # Requested after the wait, which orders it after the shared
-                # expert's stores on the aux stream, and before the routes' loads;
-                # added after their sum: the shared row's latency stays hidden.
-                for d in T.Parallel(block_D):
-                    sv[d] = Shared[row, bd * block_D + d]
-            for k in T.unroll(topk):
-                if pos[k] >= 0:
+            if accumulate:
+                has_any = T.alloc_local([1], T.int32)
+                has_any[0] = 0
+                for k in T.unroll(topk):
+                    pos[k] = RoutePos[row, k]
+                    if pos[k] >= 0:
+                        has_any[0] = 1
+                pdl.chain()
+                if has_any[0] != 0:
                     for d in T.Parallel(block_D):
-                        if weighted:
-                            acc[d] = T.fma(
-                                w[k],
-                                T.cast(Y[pos[k], bd * block_D + d], T.float32),
-                                acc[d],
-                            )
-                        else:
-                            acc[d] = acc[d] + T.cast(
-                                Y[pos[k], bd * block_D + d], T.float32
-                            )
-            for d in T.Parallel(block_D):
+                        acc[d] = Out[row, col_offset + bd * block_D + d]
+                    for k in T.unroll(topk):
+                        if pos[k] >= 0:
+                            for d in T.Parallel(block_D):
+                                acc[d] = acc[d] + T.cast(
+                                    Y[pos[k], bd * block_D + d], T.float32
+                                )
+                    for d in T.Parallel(block_D):
+                        Out[row, col_offset + bd * block_D + d] = acc[d]
+            else:
+                T.clear(acc)
+                for k in T.unroll(topk):
+                    pos[k] = RoutePos[row, k]
+                    if weighted:
+                        w[k] = Weights[row, k]
+                pdl.chain()
                 if shared:
-                    Out[row, bd * block_D + d] = T.cast(
-                        acc[d] + T.cast(sv[d], T.float32), out_dtype
-                    )
-                else:
-                    Out[row, bd * block_D + d] = T.cast(acc[d], out_dtype)
+                    # Requested after the wait, which orders it after the shared
+                    # expert's stores on the aux stream, and before the routes' loads;
+                    # added after their sum: the shared row's latency stays hidden.
+                    for d in T.Parallel(block_D):
+                        sv[d] = Shared[row, col_offset + bd * block_D + d]
+                for k in T.unroll(topk):
+                    if pos[k] >= 0:
+                        for d in T.Parallel(block_D):
+                            if weighted:
+                                acc[d] = T.fma(
+                                    w[k],
+                                    T.cast(Y[pos[k], bd * block_D + d], T.float32),
+                                    acc[d],
+                                )
+                            else:
+                                acc[d] = acc[d] + T.cast(
+                                    Y[pos[k], bd * block_D + d], T.float32
+                                )
+                for d in T.Parallel(block_D):
+                    if shared:
+                        Out[row, col_offset + bd * block_D + d] = T.cast(
+                            acc[d] + T.cast(sv[d], T.float32), out_dtype
+                        )
+                    else:
+                        Out[row, col_offset + bd * block_D + d] = T.cast(
+                            acc[d], out_dtype
+                        )
+
+    if strip_hidden is None:
+
+        @T.prim_func
+        def moe_combine(
+            Y: T.Tensor([layout_rows, hidden], T.bfloat16),
+            RoutePos: T.Tensor([rows, topk], T.int32),
+            Weights: T.Tensor([rows, topk], T.float32),
+            Shared: T.Tensor([shared_rows, hidden], T.bfloat16),
+            Out: T.Tensor([rows, hidden], out_dtype),
+        ):
+            combine_body(Y, RoutePos, Weights, Shared, Out, 0)
+
+    else:
+        shared_cols = hidden if shared else strip_hidden
+
+        @T.prim_func
+        def moe_combine(
+            Y: T.Tensor([layout_rows, strip_hidden], T.bfloat16),
+            RoutePos: T.Tensor([rows, topk], T.int32),
+            Weights: T.Tensor([rows, topk], T.float32),
+            Shared: T.Tensor([shared_rows, shared_cols], T.bfloat16),
+            Out: T.Tensor([rows, hidden], out_dtype),
+            col_offset: T.int32,
+        ):
+            combine_body(Y, RoutePos, Weights, Shared, Out, col_offset)
 
     return moe_combine
 
 
 @cache
-def _bf16_unshared_combine(hidden: int, topk: int, weighted: bool):
-    return moe_combine_v41(hidden, topk, False, weighted, out_dtype=T.bfloat16)
+def _bf16_unshared_combine(
+    hidden: int, topk: int, weighted: bool, strip_hidden: int | None = None
+):
+    return moe_combine_v41(
+        hidden, topk, False, weighted, out_dtype=T.bfloat16, strip_hidden=strip_hidden
+    )
 
 
 @tilelang.jit(
@@ -1132,6 +1220,7 @@ class MoeDispatchV41Plan:
         route_output: bool = False,
         sort_descending: bool = True,
         dual_scatter: bool = False,
+        strip_hidden: int | None = None,
     ):
         self.num_experts, self.topk, self.block_M, self.hidden = (
             num_experts,
@@ -1149,6 +1238,7 @@ class MoeDispatchV41Plan:
         self.slot_map = slot_map
         self.sort_descending = sort_descending
         self.dual_scatter = dual_scatter
+        self.strip_hidden = strip_hidden
 
     def kernels(self) -> dict:
         """Every kernel of the plan, as the calls ``bind`` makes."""
@@ -1236,9 +1326,16 @@ class MoeDispatchV41Plan:
                     rank_by_expert=not self.sort_descending,
                     **sm_kw,
                 )
+        combine_kw = (
+            {"strip_hidden": self.strip_hidden}
+            if self.strip_hidden is not None
+            else {}
+        )
         weights = (False, True) if self.weighted else (False,)
         kernels["combine_kernels"] = {
-            (s, w): prepare.call(moe_combine_v41, hidden, topk, s, w, out_dtype=tl_out)
+            (s, w): prepare.call(
+                moe_combine_v41, hidden, topk, s, w, out_dtype=tl_out, **combine_kw
+            )
             for s in (False, True)
             for w in weights
         }
@@ -1249,10 +1346,35 @@ class MoeDispatchV41Plan:
             if self.out_dtype == torch.bfloat16
             else {
                 w: prepare.call(
-                    moe_combine_v41, hidden, topk, True, w, out_dtype=T.bfloat16
+                    moe_combine_v41,
+                    hidden,
+                    topk,
+                    True,
+                    w,
+                    out_dtype=T.bfloat16,
+                    **combine_kw,
                 )
                 for w in weights
             }
+        )
+        # Slot-mapped stripped prefill plans stream multi-wave expert batches
+        # directly into an FP32 (rows, hidden) accumulator per column strip.
+        kernels["accum_kernels"] = (
+            {
+                acc: prepare.call(
+                    moe_combine_v41,
+                    hidden,
+                    topk,
+                    False,
+                    False,
+                    out_dtype=T.float32,
+                    strip_hidden=self.strip_hidden,
+                    accumulate=acc,
+                )
+                for acc in (False, True)
+            }
+            if (self.slot_map and self.strip_hidden is not None)
+            else {}
         )
         from .roce_direct import (
             DIRECT_ROCE_MAX_ROWS,
@@ -1372,6 +1494,7 @@ class MoeDispatchV41Plan:
         shared_offset: int | None = None,
         allow_unshared_fold: bool = False,
         direct_roce=None,
+        col_offset: int = 0,
     ):
         """Sum each token's expert outputs into ``out``: tokens ``start:stop`` (every
         token by default) into ``out``'s rows.
@@ -1427,7 +1550,10 @@ class MoeDispatchV41Plan:
             ), "only a shared input folds a wider combine into BF16"
             if shared is None:
                 kernel = _bf16_unshared_combine(
-                    self.hidden, self.topk, topk_weights is not None
+                    self.hidden,
+                    self.topk,
+                    topk_weights is not None,
+                    strip_hidden=self.strip_hidden,
                 )
             else:
                 kernel = self.fold_kernels[topk_weights is not None]
@@ -1442,14 +1568,33 @@ class MoeDispatchV41Plan:
             s_start = start if shared_offset is None else shared_offset
             s_stop = s_start + (stop - start)
             shared_slice = shared[s_start:s_stop]
+        strip_args = (col_offset,) if self.strip_hidden is not None else ()
         kernel(
             y,
             route_pos[start:stop],
             weights[start:stop],
             shared_slice,
             out,
+            *strip_args,
         )
         return out
+
+    def combine_accumulate(
+        self,
+        y,
+        layout,
+        accum_out,
+        *,
+        accumulate: bool = False,
+        col_offset: int = 0,
+    ):
+        """Write or add one column strip's routes in FP32 into ``accum_out``."""
+        route_pos = layout["route_pos"]
+        rows = route_pos.shape[0]
+        weights = layout["layout_weights"][: rows * self.topk].view(rows, self.topk)
+        kernel = self.accum_kernels[bool(accumulate)]
+        kernel(y, route_pos, weights, y, accum_out, col_offset)
+        return accum_out
 
 
 # TMA unpacks E2M1 for the MMA (CU_TENSOR_MAP_DATA_TYPE_16U4_ALIGN16B) only in
@@ -1811,6 +1956,7 @@ def _grouped_fp8_fp4_gemm(
     route_output: bool = False,
     n_bands: int = 1,
     slot_map: bool = False,
+    strip_N: int | None = None,
 ):
     """``C[r] = (A[row(r)] * SFA) @ (B[e] * SFB[e])^T``, ``e`` the expert of row ``r``.
 
@@ -1864,6 +2010,14 @@ def _grouped_fp8_fp4_gemm(
     assert n_bands == 1 or (
         not fuse_swiglu and not gather and coded_scales and narrow_codes
     )
+    if strip_N is not None:
+        assert n_bands == 1, "strip_N and n_bands > 1 are mutually exclusive"
+        assert not gather and not fuse_swiglu, (
+            "strip_N is only supported for down GEMMs"
+        )
+        assert 0 < strip_N < N and strip_N % block_N == 0 and N % strip_N == 0, (
+            f"strip_N={strip_N} must strictly divide N={N} and be a multiple of block_N={block_N}"
+        )
     if fuse_swiglu:
         assert gather and trigger_after_loop and block_N % 128 == 0
         assert coded_scales and narrow_codes
@@ -1897,8 +2051,9 @@ def _grouped_fp8_fp4_gemm(
     assert stages >= 2
     n_slabs = N // slab_N
     n_blocks = N // block_N
-    band_blocks = n_blocks // n_bands
-    band_N = N // n_bands
+    out_N = strip_N if strip_N is not None else (N // n_bands)
+    band_N = out_N
+    band_blocks = out_N // block_N
     total_k_tiles = num_experts * n_slabs * k_blocks
     num_exc = T.dynamic("num_exc") if narrow_codes else None
     exc_ptr_elems = slabs * k_blocks + 1
@@ -2286,9 +2441,14 @@ def _grouped_fp8_fp4_gemm(
         C_sf=None,
         Weights=None,
         band_idx=0,
+        n_block_offset=0,
     ):
         with T.Kernel(band_blocks, tiles, threads=threads) as (bx_local, t):
-            bx = bx_local + band_idx * band_blocks if n_bands > 1 else bx_local
+            bx = (
+                bx_local + n_block_offset
+                if strip_N is not None
+                else (bx_local + band_idx * band_blocks if n_bands > 1 else bx_local)
+            )
             if has_kernel_header:
                 T.import_source(kernel_header)
             if swizzle_panel > 0:
@@ -2565,41 +2725,42 @@ def _grouped_fp8_fp4_gemm(
     sfb8_spec = T.Tensor((exc_ptr_len,), T.int32)
     narrow_spec = T.Tensor((num_exc,), T.uint32) if narrow_codes else None
 
-    if fuse_swiglu and tail:
+    if fuse_swiglu:
+        if tail:
 
-        @T.prim_func
-        def moe_grouped_fp8_fp4_gemm(
-            A: T.Tensor((a_rows, K), T.float8_e4m3fn),
-            SFA: T.Tensor((a_rows, sf_words), T.uint32),
-            B: T.Tensor(b_shape, T.float4_e2m1fn),
-            BT: T.Tensor(bt_shape, T.uint8),
-            SFB: sfb_spec,
-            SFB8: sfb8_spec,
-            Narrow: narrow_spec,
-            SFBase: base_spec,
-            Order: T.Tensor((tiles * block_M,), T.int32),
-            TileExpert: T.Tensor((tiles,), T.int32),
-            Weights: T.Tensor((tiles * block_M,), T.float32),
-            C: T.Tensor((tiles * block_M, inter), T.float8_e4m3fn),
-            C_sf: T.Tensor((tiles * block_M, hsf_width), T.uint8),
-        ):
-            body(
-                A,
-                SFA,
-                B,
-                BT,
-                SFB,
-                SFBase,
-                Order,
-                TileExpert,
-                C,
-                SFB8,
-                Narrow,
-                C_sf,
-                Weights,
-            )
+            @T.prim_func
+            def moe_grouped_fp8_fp4_gemm(
+                A: T.Tensor((a_rows, K), T.float8_e4m3fn),
+                SFA: T.Tensor((a_rows, sf_words), T.uint32),
+                B: T.Tensor(b_shape, T.float4_e2m1fn),
+                BT: T.Tensor(bt_shape, T.uint8),
+                SFB: sfb_spec,
+                SFB8: sfb8_spec,
+                Narrow: narrow_spec,
+                SFBase: base_spec,
+                Order: T.Tensor((tiles * block_M,), T.int32),
+                TileExpert: T.Tensor((tiles,), T.int32),
+                Weights: T.Tensor((tiles * block_M,), T.float32),
+                C: T.Tensor((tiles * block_M, inter), T.float8_e4m3fn),
+                C_sf: T.Tensor((tiles * block_M, hsf_width), T.uint8),
+            ):
+                body(
+                    A,
+                    SFA,
+                    B,
+                    BT,
+                    SFB,
+                    SFBase,
+                    Order,
+                    TileExpert,
+                    C,
+                    SFB8,
+                    Narrow,
+                    C_sf,
+                    Weights,
+                )
 
-    elif fuse_swiglu:
+            return moe_grouped_fp8_fp4_gemm
 
         @T.prim_func
         def moe_grouped_fp8_fp4_gemm(
@@ -2632,39 +2793,42 @@ def _grouped_fp8_fp4_gemm(
                 Weights,
             )
 
-    elif n_bands > 1 and tail:
+        return moe_grouped_fp8_fp4_gemm
 
-        @T.prim_func
-        def moe_grouped_fp8_fp4_gemm(
-            A: T.Tensor((a_rows, K), T.float8_e4m3fn),
-            SFA: T.Tensor((a_rows, sf_words), T.uint32),
-            B: T.Tensor(b_shape, T.float4_e2m1fn),
-            BT: T.Tensor(bt_shape, T.uint8),
-            SFB: sfb_spec,
-            SFB8: sfb8_spec,
-            Narrow: narrow_spec,
-            SFBase: base_spec,
-            Order: T.Tensor((tiles * block_M,), T.int32),
-            TileExpert: T.Tensor((tiles,), T.int32),
-            C: T.Tensor((output_rows, band_N), out_dtype),
-            band_idx: T.int32,
-        ):
-            body(
-                A,
-                SFA,
-                B,
-                BT,
-                SFB,
-                SFBase,
-                Order,
-                TileExpert,
-                C,
-                SFB8,
-                Narrow,
-                band_idx=band_idx,
-            )
+    if n_bands > 1:
+        if tail:
 
-    elif n_bands > 1:
+            @T.prim_func
+            def moe_grouped_fp8_fp4_gemm(
+                A: T.Tensor((a_rows, K), T.float8_e4m3fn),
+                SFA: T.Tensor((a_rows, sf_words), T.uint32),
+                B: T.Tensor(b_shape, T.float4_e2m1fn),
+                BT: T.Tensor(bt_shape, T.uint8),
+                SFB: sfb_spec,
+                SFB8: sfb8_spec,
+                Narrow: narrow_spec,
+                SFBase: base_spec,
+                Order: T.Tensor((tiles * block_M,), T.int32),
+                TileExpert: T.Tensor((tiles,), T.int32),
+                C: T.Tensor((output_rows, band_N), out_dtype),
+                band_idx: T.int32,
+            ):
+                body(
+                    A,
+                    SFA,
+                    B,
+                    BT,
+                    SFB,
+                    SFBase,
+                    Order,
+                    TileExpert,
+                    C,
+                    SFB8,
+                    Narrow,
+                    band_idx=band_idx,
+                )
+
+            return moe_grouped_fp8_fp4_gemm
 
         @T.prim_func
         def moe_grouped_fp8_fp4_gemm(
@@ -2695,7 +2859,191 @@ def _grouped_fp8_fp4_gemm(
                 band_idx=band_idx,
             )
 
-    elif tail and coded_scales and narrow_codes:
+        return moe_grouped_fp8_fp4_gemm
+
+    if strip_N is not None:
+        if tail and coded_scales and narrow_codes:
+
+            @T.prim_func
+            def moe_grouped_fp8_fp4_gemm(
+                A: T.Tensor((a_rows, K), T.float8_e4m3fn),
+                SFA: T.Tensor((a_rows, sf_words), T.uint32),
+                B: T.Tensor(b_shape, T.float4_e2m1fn),
+                BT: T.Tensor(bt_shape, T.uint8),
+                SFB: sfb_spec,
+                SFB8: sfb8_spec,
+                Narrow: narrow_spec,
+                SFBase: base_spec,
+                Order: T.Tensor((tiles * block_M,), T.int32),
+                TileExpert: T.Tensor((tiles,), T.int32),
+                C: T.Tensor((output_rows, out_N), out_dtype),
+                n_block_offset: T.int32,
+            ):
+                body(
+                    A,
+                    SFA,
+                    B,
+                    BT,
+                    SFB,
+                    SFBase,
+                    Order,
+                    TileExpert,
+                    C,
+                    SFB8,
+                    Narrow,
+                    n_block_offset=n_block_offset,
+                )
+
+            return moe_grouped_fp8_fp4_gemm
+
+        if tail and coded_scales:
+
+            @T.prim_func
+            def moe_grouped_fp8_fp4_gemm(
+                A: T.Tensor((a_rows, K), T.float8_e4m3fn),
+                SFA: T.Tensor((a_rows, sf_words), T.uint32),
+                B: T.Tensor(b_shape, T.float4_e2m1fn),
+                BT: T.Tensor(bt_shape, T.uint8),
+                SFB: sfb_spec,
+                SFBase: base_spec,
+                Order: T.Tensor((tiles * block_M,), T.int32),
+                TileExpert: T.Tensor((tiles,), T.int32),
+                C: T.Tensor((output_rows, out_N), out_dtype),
+                n_block_offset: T.int32,
+            ):
+                body(
+                    A,
+                    SFA,
+                    B,
+                    BT,
+                    SFB,
+                    SFBase,
+                    Order,
+                    TileExpert,
+                    C,
+                    n_block_offset=n_block_offset,
+                )
+
+            return moe_grouped_fp8_fp4_gemm
+
+        if coded_scales and narrow_codes:
+
+            @T.prim_func
+            def moe_grouped_fp8_fp4_gemm(
+                A: T.Tensor((a_rows, K), T.float8_e4m3fn),
+                SFA: T.Tensor((a_rows, sf_words), T.uint32),
+                B: T.Tensor(b_shape, T.float4_e2m1fn),
+                SFB: sfb_spec,
+                SFB8: sfb8_spec,
+                Narrow: narrow_spec,
+                SFBase: base_spec,
+                Order: T.Tensor((tiles * block_M,), T.int32),
+                TileExpert: T.Tensor((tiles,), T.int32),
+                C: T.Tensor((output_rows, out_N), out_dtype),
+                n_block_offset: T.int32,
+            ):
+                body(
+                    A,
+                    SFA,
+                    B,
+                    None,
+                    SFB,
+                    SFBase,
+                    Order,
+                    TileExpert,
+                    C,
+                    SFB8,
+                    Narrow,
+                    n_block_offset=n_block_offset,
+                )
+
+            return moe_grouped_fp8_fp4_gemm
+
+        if coded_scales:
+
+            @T.prim_func
+            def moe_grouped_fp8_fp4_gemm(
+                A: T.Tensor((a_rows, K), T.float8_e4m3fn),
+                SFA: T.Tensor((a_rows, sf_words), T.uint32),
+                B: T.Tensor(b_shape, T.float4_e2m1fn),
+                SFB: sfb_spec,
+                SFBase: base_spec,
+                Order: T.Tensor((tiles * block_M,), T.int32),
+                TileExpert: T.Tensor((tiles,), T.int32),
+                C: T.Tensor((output_rows, out_N), out_dtype),
+                n_block_offset: T.int32,
+            ):
+                body(
+                    A,
+                    SFA,
+                    B,
+                    None,
+                    SFB,
+                    SFBase,
+                    Order,
+                    TileExpert,
+                    C,
+                    n_block_offset=n_block_offset,
+                )
+
+            return moe_grouped_fp8_fp4_gemm
+
+        if tail:
+
+            @T.prim_func
+            def moe_grouped_fp8_fp4_gemm(
+                A: T.Tensor((a_rows, K), T.float8_e4m3fn),
+                SFA: T.Tensor((a_rows, sf_words), T.uint32),
+                B: T.Tensor(b_shape, T.float4_e2m1fn),
+                BT: T.Tensor(bt_shape, T.uint8),
+                SFB: sfb_spec,
+                Order: T.Tensor((tiles * block_M,), T.int32),
+                TileExpert: T.Tensor((tiles,), T.int32),
+                C: T.Tensor((output_rows, out_N), out_dtype),
+                n_block_offset: T.int32,
+            ):
+                body(
+                    A,
+                    SFA,
+                    B,
+                    BT,
+                    SFB,
+                    None,
+                    Order,
+                    TileExpert,
+                    C,
+                    n_block_offset=n_block_offset,
+                )
+
+            return moe_grouped_fp8_fp4_gemm
+
+        @T.prim_func
+        def moe_grouped_fp8_fp4_gemm(
+            A: T.Tensor((a_rows, K), T.float8_e4m3fn),
+            SFA: T.Tensor((a_rows, sf_words), T.uint32),
+            B: T.Tensor(b_shape, T.float4_e2m1fn),
+            SFB: sfb_spec,
+            Order: T.Tensor((tiles * block_M,), T.int32),
+            TileExpert: T.Tensor((tiles,), T.int32),
+            C: T.Tensor((output_rows, out_N), out_dtype),
+            n_block_offset: T.int32,
+        ):
+            body(
+                A,
+                SFA,
+                B,
+                None,
+                SFB,
+                None,
+                Order,
+                TileExpert,
+                C,
+                n_block_offset=n_block_offset,
+            )
+
+        return moe_grouped_fp8_fp4_gemm
+
+    if tail and coded_scales and narrow_codes:
 
         @T.prim_func
         def moe_grouped_fp8_fp4_gemm(
@@ -2713,7 +3061,9 @@ def _grouped_fp8_fp4_gemm(
         ):
             body(A, SFA, B, BT, SFB, SFBase, Order, TileExpert, C, SFB8, Narrow)
 
-    elif tail and coded_scales:
+        return moe_grouped_fp8_fp4_gemm
+
+    if tail and coded_scales:
 
         @T.prim_func
         def moe_grouped_fp8_fp4_gemm(
@@ -2729,7 +3079,9 @@ def _grouped_fp8_fp4_gemm(
         ):
             body(A, SFA, B, BT, SFB, SFBase, Order, TileExpert, C)
 
-    elif coded_scales and narrow_codes:
+        return moe_grouped_fp8_fp4_gemm
+
+    if coded_scales and narrow_codes:
 
         @T.prim_func
         def moe_grouped_fp8_fp4_gemm(
@@ -2746,7 +3098,9 @@ def _grouped_fp8_fp4_gemm(
         ):
             body(A, SFA, B, None, SFB, SFBase, Order, TileExpert, C, SFB8, Narrow)
 
-    elif coded_scales:
+        return moe_grouped_fp8_fp4_gemm
+
+    if coded_scales:
 
         @T.prim_func
         def moe_grouped_fp8_fp4_gemm(
@@ -2761,7 +3115,9 @@ def _grouped_fp8_fp4_gemm(
         ):
             body(A, SFA, B, None, SFB, SFBase, Order, TileExpert, C)
 
-    elif tail:
+        return moe_grouped_fp8_fp4_gemm
+
+    if tail:
 
         @T.prim_func
         def moe_grouped_fp8_fp4_gemm(
@@ -2776,19 +3132,19 @@ def _grouped_fp8_fp4_gemm(
         ):
             body(A, SFA, B, BT, SFB, None, Order, TileExpert, C)
 
-    else:
+        return moe_grouped_fp8_fp4_gemm
 
-        @T.prim_func
-        def moe_grouped_fp8_fp4_gemm(
-            A: T.Tensor((a_rows, K), T.float8_e4m3fn),
-            SFA: T.Tensor((a_rows, sf_words), T.uint32),
-            B: T.Tensor(b_shape, T.float4_e2m1fn),
-            SFB: sfb_spec,
-            Order: T.Tensor((tiles * block_M,), T.int32),
-            TileExpert: T.Tensor((tiles,), T.int32),
-            C: T.Tensor((output_rows, N), out_dtype),
-        ):
-            body(A, SFA, B, None, SFB, None, Order, TileExpert, C)
+    @T.prim_func
+    def moe_grouped_fp8_fp4_gemm(
+        A: T.Tensor((a_rows, K), T.float8_e4m3fn),
+        SFA: T.Tensor((a_rows, sf_words), T.uint32),
+        B: T.Tensor(b_shape, T.float4_e2m1fn),
+        SFB: sfb_spec,
+        Order: T.Tensor((tiles * block_M,), T.int32),
+        TileExpert: T.Tensor((tiles,), T.int32),
+        C: T.Tensor((output_rows, N), out_dtype),
+    ):
+        body(A, SFA, B, None, SFB, None, Order, TileExpert, C)
 
     return moe_grouped_fp8_fp4_gemm
 
@@ -6924,6 +7280,7 @@ def grouped_fp8_fp4_gemm(
     route_output: bool = False,
     n_bands: int = 1,
     slot_map: bool = False,
+    strip_N: int | None = None,
 ):
     """Compatibility wrapper over ``_grouped_fp8_fp4_gemm`` whose expert count is
     dynamic at runtime, so layers with distinct offload slot budgets share one
@@ -6949,6 +7306,7 @@ def grouped_fp8_fp4_gemm(
         route_output=route_output,
         n_bands=n_bands,
         slot_map=slot_map,
+        strip_N=strip_N,
     )
 
 
@@ -7366,6 +7724,7 @@ class MoeExpertsV41Plan:
         slot_map: bool | None = None,
         late_rows: int | None = None,
         world_size: int | None = None,
+        column_strips: int | None = None,
     ):
         self.num_experts, self.topk, self.hidden, self.intermediate = (
             num_experts,
@@ -7496,6 +7855,43 @@ class MoeExpertsV41Plan:
             and (intermediate % FP4_TMA_K) in (0, 64)
         )
         self._has_l2_ticket_w2 = has_l2_ticket
+        # Stream prefill/tall down-projection + combine across disjoint hidden-column
+        # strips when hidden divides evenly into block_N-aligned strips. Decode and
+        # mid tiers stay unstripped with zero extra launches or CUDA-graph overhead.
+        if column_strips is not None:
+            req_strips = int(column_strips)
+            if req_strips < 1:
+                raise ValueError(f"column_strips ({req_strips}) must be >= 1")
+        else:
+            # Slot-mapped unfused plans (TP1/TP2) alias h (2*inter) and stripped
+            # down output: 2 strips (2560 cols) halves hq re-reads and wave
+            # kernel launches while preserving 100% of TP1's RAM win and ~85% of
+            # TP2's.
+            req_strips = 2 if self.slot_map else DEFAULT_COLUMN_STRIPS
+        can_strip = req_strips > 1 and self._has_prefill_tiles()
+        strip_w = (
+            _column_strip_width(hidden, block_N, req_strips) if can_strip else None
+        )
+        if column_strips is not None and req_strips > 1 and strip_w is None:
+            raise ValueError(
+                f"column_strips={req_strips} requires prefill "
+                f"tiles and hidden={hidden} divisible by {req_strips * block_N}"
+            )
+        self.strip_cols = hidden if strip_w is None else strip_w
+        self.num_strips = hidden // self.strip_cols
+        strip_dispatch_kw = (
+            {"strip_hidden": self.strip_cols} if self.num_strips > 1 else {}
+        )
+        band_w_for_tall = (
+            hidden // self._default_bands
+            if self._has_banded_down(self._default_bands)
+            else hidden
+        )
+        self._tall_down_block_N = (
+            256
+            if (band_w_for_tall % 256 == 0 and self.strip_cols % 256 == 0)
+            else self.block_N
+        )
         dispatch_kw = {"slot_map": True} if self.slot_map else {}
         asc_kw = (
             {"sort_descending": False, "dual_scatter": True} if has_l2_ticket else {}
@@ -7568,6 +7964,7 @@ class MoeExpertsV41Plan:
                 max_routes=prefill_max_routes,
                 **dispatch_kw,
                 **asc_kw,
+                **strip_dispatch_kw,
             )
             for dtype in self.idx_dtypes
         }
@@ -7600,6 +7997,7 @@ class MoeExpertsV41Plan:
                     route_output=True,
                     **dispatch_kw,
                     **asc_kw,
+                    **strip_dispatch_kw,
                 )
                 for dtype in self.idx_dtypes
             }
@@ -7638,6 +8036,9 @@ class MoeExpertsV41Plan:
         if height == self.decode_block_M:
             return rows >= self.late_trigger_rows
         return True
+
+    def _uses_column_strips(self, rows: int) -> bool:
+        return self.num_strips > 1 and rows * self.topk >= self.prefill_min_routes
 
     def _has_banded_down(self, bands: int | None = None) -> bool:
         if bands is None:
@@ -7799,6 +8200,11 @@ class MoeExpertsV41Plan:
                     **gate_up_config,
                     trigger_after_loop=late,
                 )
+            down_config = (
+                {**gemm_config, "strip_N": self.strip_cols}
+                if (prefix == "prefill_" and self.num_strips > 1)
+                else gemm_config
+            )
             kernels[f"{prefix}down"] = prepare.call(
                 _grouped_fp8_fp4_gemm,
                 hidden,
@@ -7807,7 +8213,7 @@ class MoeExpertsV41Plan:
                 False,
                 block_M,
                 num_stages=down_stages,
-                **gemm_config,
+                **down_config,
                 trigger_after_loop=late,
             )
             if prefix != "late_" and not fused:  # the SwiGLU is the same at either trigger
@@ -7868,9 +8274,7 @@ class MoeExpertsV41Plan:
                 "threads": 256,
                 "route_output": True,
             }
-            bands = self._default_bands
-            band_w = hidden // bands if self._has_banded_down(bands) else hidden
-            if band_w % 256 == 0:
+            if self._tall_down_block_N == 256:
                 tall_down_opts["block_N"] = 256
                 tall_down_opts["eviction_policy"] = "evict_first"
             kernels["tall_down"] = prepare.call(
@@ -7902,13 +8306,15 @@ class MoeExpertsV41Plan:
                     )
             if self._has_prefill_tiles():
                 fn, args, opts = kernels["prefill_down"]
+                banded_opts = {k: v for k, v in opts.items() if k != "strip_N"}
                 kernels["prefill_down_banded"] = prepare.call(
-                    fn, *args, **{**opts, "n_bands": bands}
+                    fn, *args, **{**banded_opts, "n_bands": bands}
                 )
             if self.tall_dispatch:
                 fn, args, opts = kernels["tall_down"]
+                banded_opts = {k: v for k, v in opts.items() if k != "strip_N"}
                 kernels["tall_down_banded"] = prepare.call(
-                    fn, *args, **{**opts, "n_bands": bands}
+                    fn, *args, **{**banded_opts, "n_bands": bands}
                 )
             kernels["banded_combine"] = prepare.call(
                 moe_combine_v41,
@@ -8293,18 +8699,47 @@ class MoeExpertsV41Plan:
         layout_rows = dispatch.tiles(rows) * dispatch.block_M
         hidden, inter = self.hidden, self.intermediate
         fused = self._is_fused_rows(rows)
-        bf16_cols = hidden if fused else max(hidden, 2 * inter)
-        bf16_rows = layout_rows
-        if dispatch.route_output:
-            assert fused
-            # Size the BF16 output buffer to also accommodate 8,191-row padded
-            # 64-row prefill calls when max_num_tokens sits near the 8,192 tier
-            # transition; at >= 12,214 rows this floor vanishes completely.
-            prev_dispatch = self.prefill_dispatch[idx_dtype]
-            prev_64_rows = (
-                prev_dispatch.tiles(TALL_PREFILL_ROWS - 1) * prev_dispatch.block_M
-            )
-            bf16_rows = max(rows * self.topk, prev_64_rows)
+        stripped = self._uses_column_strips(rows)
+        if stripped:
+            bf16_cols = self.strip_cols if fused else max(self.strip_cols, 2 * inter)
+            prev_unstripped_rows = (self.prefill_min_routes - 1) // self.topk
+            if prev_unstripped_rows > 0:
+                prev_u_dispatch = self._dispatch_for(prev_unstripped_rows, idx_dtype)
+                prev_u_layout = (
+                    prev_u_dispatch.tiles(prev_unstripped_rows)
+                    * prev_u_dispatch.block_M
+                )
+                prev_u_cols = (
+                    hidden
+                    if self._is_fused_rows(prev_unstripped_rows)
+                    else max(hidden, 2 * inter)
+                )
+                prev_unstripped_equiv = math.ceil(
+                    prev_u_layout * prev_u_cols / bf16_cols
+                )
+            else:
+                prev_unstripped_equiv = 0
+            if dispatch.route_output:
+                prev_dispatch = self.prefill_dispatch[idx_dtype]
+                prev_64_rows = (
+                    prev_dispatch.tiles(TALL_PREFILL_ROWS - 1) * prev_dispatch.block_M
+                )
+                bf16_rows = max(rows * self.topk, prev_64_rows, prev_unstripped_equiv)
+            else:
+                bf16_rows = max(layout_rows, prev_unstripped_equiv)
+        else:
+            bf16_cols = hidden if fused else max(hidden, 2 * inter)
+            bf16_rows = layout_rows
+            if dispatch.route_output:
+                assert fused
+                # Size the BF16 output buffer to also accommodate 8,191-row padded
+                # 64-row prefill calls when max_num_tokens sits near the 8,192 tier
+                # transition; at >= 12,214 rows this floor vanishes completely.
+                prev_dispatch = self.prefill_dispatch[idx_dtype]
+                prev_64_rows = (
+                    prev_dispatch.tiles(TALL_PREFILL_ROWS - 1) * prev_dispatch.block_M
+                )
+                bf16_rows = max(rows * self.topk, prev_64_rows)
         specs = [
             *dispatch.workspace_specs(rows),
             ((layout_rows, inter), torch.float8_e4m3fn),  # down input, MXFP8
@@ -8329,6 +8764,7 @@ class MoeExpertsV41Plan:
         skip_shared: bool = False,
         direct_roce=None,
         scale_codes_1bit=None,
+        defer_out=None,
     ):
         """``out[t] = sum_k w[t, k] * down_e(swiglu(gate_up_e(x[t]))) (+ shared[t])``.
 
@@ -8392,6 +8828,21 @@ class MoeExpertsV41Plan:
                 shared=None if skip_shared else shared,
                 direct_roce=None if skip_shared else direct_roce,
                 expert_to_slot=expert_to_slot,
+            )
+        if self._uses_column_strips(rows):
+            return self._run_stripped(
+                x,
+                topk_ids,
+                topk_weights,
+                weights,
+                out,
+                workspace=workspace,
+                shared=None if skip_shared else shared,
+                expert_to_slot=expert_to_slot,
+                wait_w2=wait_w2,
+                shared_span=shared_span,
+                skip_shared=skip_shared,
+                defer_out=defer_out,
             )
         dispatch, layout, y = self.run_routed(
             x,
@@ -8925,6 +9376,254 @@ class MoeExpertsV41Plan:
                 _reset_l2_persist_window(dev_idx, stream_ptr)
         return out
 
+    def _run_stripped(
+        self,
+        x: MXFP8Rows,
+        topk_ids,
+        topk_weights,
+        weights,
+        out,
+        workspace=None,
+        shared=None,
+        *,
+        expert_to_slot=None,
+        wait_w2=None,
+        shared_span: tuple[int, int] | None = None,
+        skip_shared: bool = False,
+        defer_out=None,
+    ):
+        """Run dispatch + gate_up/SwiGLU once, then stream down + combine
+        across ``self.num_strips`` disjoint hidden-column strips of width
+        ``self.strip_cols``."""
+        rows = topk_ids.shape[0]
+        dispatch = self._dispatch_for(rows, topk_ids.dtype)
+        gate_up_kernel, swiglu_kernel, down_kernel = self._kernels_for(rows)
+        specs = self.workspace_specs(rows, topk_ids.dtype)
+        dev = x.values.device
+        if workspace is None:
+            workspace = torch.empty(
+                workspace_bytes(specs), dtype=torch.uint8, device=dev
+            )
+        buffers = carve(workspace, specs)
+        count = len(dispatch.workspace_specs(rows))
+        gate_up, down = weights
+        gu_args = self._present_weight(gate_up, dev)
+        dn_args = self._present_weight(down, dev)
+        layout = (
+            dispatch.dispatch(
+                topk_ids, topk_weights, buffers[:count], expert_to_slot=expert_to_slot
+            )
+            if self.slot_map
+            else dispatch.dispatch(topk_ids, topk_weights, buffers[:count])
+        )
+        order, tile_expert = layout["order"], layout["tile_expert"]
+        x_words = x.scales.view(torch.uint32)
+        hq, h_sf, y_buf = buffers[count:]
+        layout_rows = hq.shape[0]
+        h_words = h_sf.view(torch.uint32)
+        y_rows = rows * self.topk if dispatch.route_output else layout_rows
+        if swiglu_kernel is None:
+            gate_up_kernel(
+                x.values,
+                x_words,
+                *gu_args,
+                order,
+                tile_expert,
+                layout["layout_weights"],
+                hq,
+                h_sf,
+            )
+            y = y_buf[:y_rows]
+        else:
+            flat_hy = y_buf.view(-1)
+            h = flat_hy[: layout_rows * (2 * self.intermediate)].view(
+                layout_rows, 2 * self.intermediate
+            )
+            y = flat_hy[: y_rows * self.strip_cols].view(y_rows, self.strip_cols)
+            gate_up_kernel(x.values, x_words, *gu_args, order, tile_expert, h)
+            swiglu_kernel(h, hq, h_sf, order, layout["layout_weights"], tile_expert)
+        if wait_w2 is not None:
+            wait_w2()
+        if out is not None:
+            target = out
+        elif defer_out is not None:
+            target = defer_out
+        else:
+            target = torch.empty(
+                (rows, self.hidden), dtype=self.out_dtype, device=dev
+            )
+        down_block_N = (
+            self._tall_down_block_N if dispatch.route_output else self.block_N
+        )
+        strip_n_blocks = self.strip_cols // down_block_N
+        for strip_idx in range(self.num_strips):
+            col_offset = strip_idx * self.strip_cols
+            n_block_offset = strip_idx * strip_n_blocks
+            down_kernel(
+                hq,
+                h_words,
+                *dn_args,
+                order,
+                tile_expert,
+                y,
+                n_block_offset,
+            )
+            if strip_idx == 0 and callable(shared):
+                shared = shared()
+            if skip_shared:
+                dispatch.combine(
+                    y,
+                    layout,
+                    target,
+                    shared=None,
+                    allow_unshared_fold=True,
+                    col_offset=col_offset,
+                )
+            elif shared_span is not None and shared is not None:
+                span_start, span_stop = shared_span
+                if span_start > 0:
+                    dispatch.combine(
+                        y,
+                        layout,
+                        target[:span_start],
+                        shared=None,
+                        start=0,
+                        stop=span_start,
+                        allow_unshared_fold=True,
+                        col_offset=col_offset,
+                    )
+                if span_stop > span_start:
+                    dispatch.combine(
+                        y,
+                        layout,
+                        target[span_start:span_stop],
+                        shared=shared,
+                        start=span_start,
+                        stop=span_stop,
+                        shared_offset=0,
+                        col_offset=col_offset,
+                    )
+                if span_stop < rows:
+                    dispatch.combine(
+                        y,
+                        layout,
+                        target[span_stop:],
+                        shared=None,
+                        start=span_stop,
+                        stop=rows,
+                        allow_unshared_fold=True,
+                        col_offset=col_offset,
+                    )
+            else:
+                dispatch.combine(
+                    y,
+                    layout,
+                    target,
+                    shared=shared,
+                    col_offset=col_offset,
+                )
+        if out is not None:
+            return out
+
+        def combine(start, stop, rows_out):
+            rows_out.copy_(target[start:stop])
+
+        return combine
+
+    def run_stripped_accumulate(
+        self,
+        x: MXFP8Rows,
+        topk_ids,
+        topk_weights,
+        weights,
+        accum_out,
+        *,
+        accumulate: bool = False,
+        workspace=None,
+        expert_to_slot=None,
+        wait_w2=None,
+    ):
+        """Run one wave of a column-stripped slot-mapped prefill, streaming
+        ``down`` + FP32 ``combine_accumulate`` across ``self.num_strips`` strips
+        into ``accum_out`` (shape ``(rows, hidden)``, FP32)."""
+        rows = topk_ids.shape[0]
+        if not self._uses_column_strips(rows):
+            raise ValueError(
+                "run_stripped_accumulate requires a column-stripped prefill row count"
+            )
+        dispatch = self._dispatch_for(rows, topk_ids.dtype)
+        gate_up_kernel, swiglu_kernel, down_kernel = self._kernels_for(rows)
+        specs = self.workspace_specs(rows, topk_ids.dtype)
+        dev = x.values.device
+        if workspace is None:
+            workspace = torch.empty(
+                workspace_bytes(specs), dtype=torch.uint8, device=dev
+            )
+        buffers = carve(workspace, specs)
+        count = len(dispatch.workspace_specs(rows))
+        gate_up, down = weights
+        gu_args = self._present_weight(gate_up, dev)
+        dn_args = self._present_weight(down, dev)
+        layout = (
+            dispatch.dispatch(
+                topk_ids, topk_weights, buffers[:count], expert_to_slot=expert_to_slot
+            )
+            if self.slot_map
+            else dispatch.dispatch(topk_ids, topk_weights, buffers[:count])
+        )
+        order, tile_expert = layout["order"], layout["tile_expert"]
+        x_words = x.scales.view(torch.uint32)
+        hq, h_sf, y_buf = buffers[count:]
+        layout_rows = hq.shape[0]
+        h_words = h_sf.view(torch.uint32)
+        y_rows = rows * self.topk if dispatch.route_output else layout_rows
+        if swiglu_kernel is None:
+            gate_up_kernel(
+                x.values,
+                x_words,
+                *gu_args,
+                order,
+                tile_expert,
+                layout["layout_weights"],
+                hq,
+                h_sf,
+            )
+            y = y_buf[:y_rows]
+        else:
+            flat_hy = y_buf.view(-1)
+            h = flat_hy[: layout_rows * (2 * self.intermediate)].view(
+                layout_rows, 2 * self.intermediate
+            )
+            y = flat_hy[: y_rows * self.strip_cols].view(y_rows, self.strip_cols)
+            gate_up_kernel(x.values, x_words, *gu_args, order, tile_expert, h)
+            swiglu_kernel(h, hq, h_sf, order, layout["layout_weights"], tile_expert)
+        if wait_w2 is not None:
+            wait_w2()
+        down_block_N = (
+            self._tall_down_block_N if dispatch.route_output else self.block_N
+        )
+        strip_n_blocks = self.strip_cols // down_block_N
+        for strip_idx in range(self.num_strips):
+            col_offset = strip_idx * self.strip_cols
+            n_block_offset = strip_idx * strip_n_blocks
+            down_kernel(
+                hq,
+                h_words,
+                *dn_args,
+                order,
+                tile_expert,
+                y,
+                n_block_offset,
+            )
+            dispatch.combine_accumulate(
+                y,
+                layout,
+                accum_out,
+                accumulate=accumulate,
+                col_offset=col_offset,
+            )
+        return dispatch, layout
+
     def run_routed(
         self,
         x: MXFP8Rows,
@@ -8942,6 +9641,11 @@ class MoeExpertsV41Plan:
         down-projection rows addressed by ``layout["route_pos"]``.
         """
         rows = topk_ids.shape[0]
+        if self._uses_column_strips(rows):
+            raise ValueError(
+                "column-stripped prefill calls stream down+combine per strip; "
+                "use plan.run() instead of plan.run_routed()"
+            )
         dispatch = self._dispatch_for(rows, topk_ids.dtype)
         gate_up_kernel, swiglu_kernel, down_kernel = self._kernels_for(rows)
         specs = self.workspace_specs(rows, topk_ids.dtype)

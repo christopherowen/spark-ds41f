@@ -23,6 +23,12 @@
         "--volume=/opt/nvidia/nsight-systems:/opt/nvidia/nsight-systems:ro",
         "--entrypoint=/cache/nsys_vllm.sh"
       ]
+    },
+    "sink": {
+      "enabled": true,
+      "threshold": 70000.0,
+      "low_threshold": 40000.0,
+      "bos_cos_threshold": 0.7
     }
   }
 }

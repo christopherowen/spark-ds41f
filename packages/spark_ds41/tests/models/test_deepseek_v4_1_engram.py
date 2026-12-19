@@ -1089,6 +1089,9 @@ def test_disk_rows_read_whole_table_sources(tmp_path, dist_init, monkeypatch, tp
     assert [function for function, _, _ in declared] == [
         engram_rows.engram_rows_step_kernel,
     ]
+    assert embed.disk_rows.weights.nbytes == capacity * 6 * 256
+    assert embed.disk_rows.scales.nbytes == capacity * 6 * 8
+    assert declared[0][1][0] == embed.disk_rows.rows_e4m3.shape[0] == capacity * 6
     ids = torch.arange(24, device=device) + embed.shard_start + 1
     ids = ids.expand(capacity, -1).contiguous()
     count = torch.tensor([capacity], device=device, dtype=torch.int32)
@@ -1129,6 +1132,50 @@ def test_disk_shards_interleave_hash_columns(tp_size):
             orders = [sum(1 for c in shard if c // 8 == order) for order in range(3)]
             assert max(orders) - min(orders) <= 1, (tp_size, rank, orders)
     assert column_shard(geometry, 0, 25, 0) is None
+
+
+def test_owned_lookup_capacity_compaction_and_non_multiple_of_24():
+    """Owned lookup capacity compacts row buffers by popcount(columns) / 24 for every
+    TP mask and arbitrary bitmask, including max_lookups not divisible by 24."""
+    from spark_ds41.engram_rows.rows import (
+        ALL_COLUMNS,
+        ROW_BYTES,
+        SCALE_BYTES,
+        owned_lookup_capacity,
+    )
+
+    tp2_mask = sum(1 << c for c in range(0, 24, 2))
+    tp3_mask = sum(1 << c for c in range(1, 24, 3))
+    tp4_mask = sum(1 << c for c in range(2, 24, 4))
+    tp5_rank4_mask = sum(1 << c for c in range(4, 24, 5))
+
+    tokens = 32768
+    full_lookups = tokens * 24
+    assert owned_lookup_capacity(full_lookups, ALL_COLUMNS) == tokens * 24
+    assert owned_lookup_capacity(full_lookups, tp2_mask) == tokens * 12
+    assert owned_lookup_capacity(full_lookups, tp3_mask) == tokens * 8
+    assert owned_lookup_capacity(full_lookups, tp4_mask) == tokens * 6
+    assert owned_lookup_capacity(full_lookups, tp5_rank4_mask) == tokens * 4
+    # TP4 reduces mapped weight+scale bytes by exactly 4x (75% savings).
+    tp1_bytes = owned_lookup_capacity(full_lookups, ALL_COLUMNS) * (ROW_BYTES + SCALE_BYTES)
+    tp4_bytes = owned_lookup_capacity(full_lookups, tp4_mask) * (ROW_BYTES + SCALE_BYTES)
+    assert tp1_bytes == 4 * tp4_bytes
+
+    # Non-multiple-of-24 max_lookups and arbitrary non-strided bitmasks.
+    assert owned_lookup_capacity(1, 1 << 23) == 1
+    assert owned_lookup_capacity(10, tp4_mask) == 6
+    assert owned_lookup_capacity(16, tp3_mask) == 8
+    assert owned_lookup_capacity(24, tp4_mask) == 6
+    assert owned_lookup_capacity(25, tp4_mask) == 12
+    assert owned_lookup_capacity(48, 0b1011) == 6
+    assert owned_lookup_capacity(49, 0b1011) == 9
+
+    with pytest.raises(ValueError, match="positive"):
+        owned_lookup_capacity(0, ALL_COLUMNS)
+    with pytest.raises(ValueError, match="24-bit mask"):
+        owned_lookup_capacity(24, 0)
+    with pytest.raises(ValueError, match="24-bit mask"):
+        owned_lookup_capacity(24, 1 << 24)
 
 
 @pytest.mark.parametrize("tokens", [1, 5])

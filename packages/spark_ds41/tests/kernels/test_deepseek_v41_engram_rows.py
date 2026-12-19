@@ -551,7 +551,15 @@ def test_the_gather_takes_every_nth_column():
         equal_nan=True,
     )
     assert torch.count_nonzero(out[:, 4 * 256 :]) == 0
-    assert row_kernel_calls(4 * HEADS, 0, TABLE_ROWS, tp5_rank4, out_cols=5)[0][1][-1] == 5
+    assert rows.weights.host.shape == (4 * 4, ROW_BYTES)
+    assert rows.scales.host.shape == (4 * 4, SCALE_BYTES)
+    assert row_kernel_calls(4 * HEADS, 0, TABLE_ROWS, tp5_rank4, out_cols=5)[0][1] == (
+        4 * 4,
+        0,
+        TABLE_ROWS,
+        tp5_rank4,
+        5,
+    )
     rows.close()
 
 
@@ -638,7 +646,14 @@ def test_row_kernel_calls_declares_single_step_kernel():
     )
 
     calls = row_kernel_calls(4 * HEADS, 0, TABLE_ROWS, TP3_RANK1)
-    assert calls == [(engram_rows_step_kernel, (4 * HEADS, 0, TABLE_ROWS, TP3_RANK1), {})]
+    assert calls == [(engram_rows_step_kernel, (4 * 8, 0, TABLE_ROWS, TP3_RANK1), {})]
+    tp4_rank2 = sum(1 << c for c in range(2, HEADS, 4))
+    assert row_kernel_calls(4 * HEADS, 0, TABLE_ROWS, tp4_rank2) == [
+        (engram_rows_step_kernel, (4 * 6, 0, TABLE_ROWS, tp4_rank2), {})
+    ]
+    assert row_kernel_calls(4 * HEADS, 0, TABLE_ROWS, ALL_COLUMNS) == [
+        (engram_rows_step_kernel, (4 * HEADS, 0, TABLE_ROWS, ALL_COLUMNS), {})
+    ]
 
 
 def test_gather_kernel_uses_streaming_cache_hints_and_matches_reference():
@@ -648,12 +663,12 @@ def test_gather_kernel_uses_streaming_cache_hints_and_matches_reference():
     )
 
     for fn in (engram_rows_step_kernel, engram_rows_gather_kernel):
-        kernel = fn(4 * HEADS, 0, TABLE_ROWS, TP3_RANK1)
+        kernel = fn(4 * 8, 0, TABLE_ROWS, TP3_RANK1)
         src = kernel.get_kernel_source()
         assert "ld.global.cs.s64" in src
         assert "ld.global.cs.u8" in src
         assert "ld.global.cs.u32" in src
-    step_src = engram_rows_step_kernel(4 * HEADS, 0, TABLE_ROWS, TP3_RANK1).get_kernel_source()
+    step_src = engram_rows_step_kernel(4 * 8, 0, TABLE_ROWS, TP3_RANK1).get_kernel_source()
     assert "engram_wait_rows_cta" in step_src
     assert "engram_release_rows_cta" in step_src
 
@@ -1469,3 +1484,136 @@ def test_engram_disk_rows_stage_bounds_and_idempotent_close():
         rows.close()
         assert rows._closed is True
         assert rows._reader is None
+
+
+@pytest.mark.parametrize(
+    "columns,expected_owned",
+    [
+        (ALL_COLUMNS, 24),
+        (sum(1 << c for c in range(0, HEADS, 2)), 12),
+        (sum(1 << c for c in range(1, HEADS, 2)), 12),
+        (sum(1 << c for c in range(0, HEADS, 3)), 8),
+        (TP3_RANK1, 8),
+        (sum(1 << c for c in range(0, HEADS, 4)), 6),
+        (sum(1 << c for c in range(1, HEADS, 4)), 6),
+        (sum(1 << c for c in range(2, HEADS, 4)), 6),
+        (sum(1 << c for c in range(3, HEADS, 4)), 6),
+        (1 << 23, 1),
+    ],
+)
+def test_compacted_buffers_save_memory_and_match_reference_across_masks(
+    columns: int, expected_owned: int
+):
+    """EngramDiskRows compacts weights/scales (and native early/late/miss buffers) to
+    popcount(columns) slots per token: 4x smaller on TP4, 3x on TP3, 2x on TP2, with
+    bit-identical outputs across late, partial-early, prefetch, and cached paths."""
+    from spark_ds41.engram_rows.host_hash import UNKNOWN
+
+    tokens = 16
+    codes, scales, paths = _write_table(_table_dir(), seed=131)
+    rows = _rows(paths, tokens=tokens, columns=columns, check_early=True, cache_rows=512)
+    try:
+        assert rows.owned_cols == expected_owned
+        assert rows.max_owned_lookups == tokens * expected_owned
+        assert rows.ids.numel() == tokens * HEADS
+        assert rows.weights.host.shape == (tokens * expected_owned, ROW_BYTES)
+        assert rows.scales.host.shape == (tokens * expected_owned, SCALE_BYTES)
+        assert rows.weights.nbytes == tokens * expected_owned * ROW_BYTES
+        assert rows.scales.nbytes == tokens * expected_owned * SCALE_BYTES
+        assert rows.rows_e4m3.shape == (tokens * expected_owned, ROW_BYTES)
+
+        gen = torch.Generator().manual_seed(137 + expected_owned)
+        ids = torch.randint(0, TABLE_ROWS, (tokens, HEADS), generator=gen, dtype=torch.int64)
+        ids[0, :3] = torch.tensor([1, 2, 3])
+        ids[5, :] = -1
+        ids_gpu = ids.cuda()
+        expected = _reference(codes, scales, ids, 13, 0, TABLE_ROWS, columns)
+
+        # 1. Late-only (GPU IDs -> compacted reader->late -> compacted weights/scales).
+        rows.weights.host.fill_(0x7F)
+        rows.scales.host.fill_(0xFF)
+        out_late, _ = _step(rows, ids_gpu, 13)
+        torch.testing.assert_close(out_late.cpu(), expected, rtol=0, atol=0, equal_nan=True)
+
+        # 2. Partial early + late with UNKNOWN across owned and unowned columns.
+        early_partial = ids.clone().numpy()
+        early_partial[1::2, :] = UNKNOWN
+        early_partial[0, 0::2] = UNKNOWN
+        out_partial, _ = _step(rows, ids_gpu, 13, early=early_partial)
+        torch.testing.assert_close(out_partial.cpu(), expected, rtol=0, atol=0, equal_nan=True)
+
+        # 3. Background prefetch of prefix (10 tokens) followed by padded 16-token step
+        #    (tail tokens set to -1) hits compacted prefetched_early + early_weights.
+        pref_ids = ids.clone()
+        pref_ids[10:] = -1
+        rows.prefetch(pref_ids[:10].numpy())
+        deadline = time.monotonic() + 10.0
+        while rows.stats()["prefetch_steps"] < 1 and time.monotonic() < deadline:
+            time.sleep(0.001)
+        s_pref = rows.stats()
+        out_pref, _ = _step(rows, pref_ids.cuda(), 16, early=pref_ids.numpy())
+        expected_pref = _reference(codes, scales, pref_ids, 16, 0, TABLE_ROWS, columns)
+        torch.testing.assert_close(out_pref.cpu(), expected_pref, rtol=0, atol=0, equal_nan=True)
+        torch.cuda.synchronize()
+        while rows.stats()["queued"] and time.monotonic() < deadline:
+            time.sleep(0.001)
+        s_after = rows.stats()
+        assert s_after["read_calls"] == s_pref["read_calls"]
+        assert s_after["early_prefetched_steps"] >= 1
+    finally:
+        rows.close()
+
+
+def test_compacted_early_bounce_buffer_overlapping_previous_gather_on_tp4():
+    """On TP4 (6 owned cols), staging early rows into compacted early_weights /
+    early_scales while the previous gather is still in flight preserves prior mapped
+    rows until consumed and gathers bit-exact BF16 output."""
+    tp4_rank3 = sum(1 << c for c in range(3, HEADS, 4))
+    codes, scales, paths = _write_table(_table_dir(), seed=149)
+    rows = _rows(paths, tokens=4, columns=tp4_rank3, cache_rows=0)
+    try:
+        assert rows.weights.nbytes == 4 * 6 * ROW_BYTES
+        assert rows.scales.nbytes == 4 * 6 * SCALE_BYTES
+        stream = torch.cuda.current_stream()
+        first = torch.randint(0, TABLE_ROWS, (4, HEADS), dtype=torch.int64).cuda()
+        second = torch.randint(0, TABLE_ROWS, (4, HEADS), dtype=torch.int64)
+        second_gpu = second.cuda()
+        num_tokens = torch.tensor([4], dtype=torch.int32, device="cuda")
+        out1 = torch.empty((4, 6 * ROW_BYTES), dtype=torch.bfloat16, device="cuda")
+        out2 = torch.empty_like(out1)
+
+        # Warm kernel compilation first.
+        rows.stage(stream, first, first.numel(), first.cpu().numpy())
+        rows.gather(out1, first, num_tokens)
+        torch.cuda.synchronize()
+
+        rows.stage(stream, first, first.numel())
+        deadline = time.monotonic() + 30.0
+        while (
+            int(rows._control[rows.native.CTRL_ROWS_SEQ]) != rows._sequence
+            and time.monotonic() < deadline
+        ):
+            time.sleep(0.001)
+        held_weights = rows.weights.host.clone()
+        held_scales = rows.scales.host.clone()
+
+        torch.cuda._sleep(int(1.5e9))
+        rows.gather(out1, first, num_tokens)
+        rows.stage(stream, second_gpu, second.numel(), second.numpy())
+
+        while rows.stats()["early_prefetched_steps"] < 1 and time.monotonic() < deadline:
+            time.sleep(0.001)
+        assert torch.equal(rows.weights.host, held_weights)
+        assert torch.equal(rows.scales.host, held_scales)
+
+        rows.gather(out2, second_gpu, num_tokens)
+        torch.testing.assert_close(
+            out1.cpu(), _reference(codes, scales, first, 4, 0, TABLE_ROWS, tp4_rank3),
+            rtol=0, atol=0, equal_nan=True,
+        )
+        torch.testing.assert_close(
+            out2.cpu(), _reference(codes, scales, second, 4, 0, TABLE_ROWS, tp4_rank3),
+            rtol=0, atol=0, equal_nan=True,
+        )
+    finally:
+        rows.close()

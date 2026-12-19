@@ -495,9 +495,12 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
     ``_attend``."""
 
     backend_cls = DeepseekV41Backend
-    # Index scores need bounded row scratch; attention handles the whole batch.
+    # Index scores need bounded row scratch; extend attention tiles above
+    # EXTEND_TILE so Q, attention output, and Lane 0 metadata stay bounded
+    # independently of max_num_batched_tokens.
     INDEX_CHUNK = 256
     DECODE_CHUNK = 64
+    EXTEND_TILE = 8192
     _l2pf_wo = None
     _l2pf_comp = None
 
@@ -803,9 +806,15 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
         )
         self._attention_workspace_specs = {}
         self._decode_capacity = min(self.capacity, decode_rows)
+        if getattr(self, "is_draft", False) and self._decode_capacity > 0:
+            self._extend_capacity = self._decode_capacity
+        else:
+            self._extend_capacity = min(
+                self.capacity, max(self.EXTEND_TILE, self._decode_capacity)
+            )
         for mode, capacity in (
             ("decode", self._decode_capacity),
-            ("extend", self.capacity),
+            ("extend", self._extend_capacity),
         ):
             metadata_specs: tuple[tuple[tuple[int, ...], torch.dtype], ...] = (
                 ((capacity, self.swa_width), torch.int32),
@@ -2255,7 +2264,18 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
             if swa is not None
             else False
         )
-        defer_q = (
+        extend_tile = self._extend_tile_limit()
+        tile_extend = (
+            not overlap_decode
+            and self.n_local_heads > 0
+            and rows > extend_tile
+            and prefetched_q is None
+            and (swa is None or not swa.is_decode)
+            and not is_breakable_cudagraph_enabled()
+            and not torch.cuda.is_current_stream_capturing()
+            and "forward_mqa" not in self.__dict__
+        )
+        defer_q = tile_extend or (
             swa is not None
             and not overlap_decode
             and self.n_local_heads > 0
@@ -2300,6 +2320,15 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
             wqa_main_scratch = None
         if swa is None:
             # Memory profiling has no cache pages; serving does not use this branch.
+            if tile_extend:
+                if finish_front is not None:
+                    finish_front()
+                    finish_front = None
+                tiled_inputs = [qr, q_cast]
+                del qr, q_cast, kv, hidden_states, local_hidden, index_weights
+                return self._forward_tiled_extend_profile(
+                    tiled_inputs, positions, rows, sp_rows=sp_rows
+                )
             if self.n_local_heads > 0:
                 q = self._rope(q, positions, "q")
             q_cast = None
@@ -2386,6 +2415,19 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
                     if not defer_q:
                         del q_cast
                     index_query = (*query, split, reference)
+                if tile_extend:
+                    tiled_inputs = [qr, q_cast]
+                    del qr, q_cast, kv, hidden_states, index_weights
+                    return self._forward_tiled_extend(
+                        tiled_inputs,
+                        positions,
+                        rows,
+                        swa,
+                        metadata,
+                        index_query=index_query,
+                        finish_front=finish_front,
+                        sp_rows=sp_rows,
+                    )
                 if defer_q:
                     deferred_q = (qr, q_cast)
                     output = None
@@ -2952,6 +2994,47 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
         if finish_front is not None:
             finish_front()
             finish_front = None
+        extend_tile = self._extend_tile_limit()
+        if mode == "extend" and rows > extend_tile and not sp_full:
+            qr = q_cast = None
+            if deferred_q is not None:
+                qr, q_cast = deferred_q
+                deferred_q = None
+            prefetched = False
+            for lo, hi in self._extend_tile_ranges(rows, extend_tile):
+                if qr is not None:
+                    q_tile = self._project_q_tile(qr, q_cast, positions, lo, hi, rows)
+                else:
+                    q_tile = q[lo:hi]
+                if not prefetched:
+                    prefetched = True
+                    if qr is not None:
+                        self._issue_wo_prefetch(rows, after="q-b")
+                    if wait_selected is not None:
+                        wait_selected()
+                        self.topk_indices_buffer[:rows].copy_(gathered_selected)
+                        del gathered_selected
+                        wait_selected = None
+                if output is None:
+                    q_shape_stub = torch.empty(
+                        (rows, self.n_local_heads, 512),
+                        dtype=q_tile.dtype,
+                        device="meta",
+                    )
+                    output = self._alloc_attn_out(q_shape_stub, device=q_tile.device)
+                self._attend_extend_tile(
+                    q_tile,
+                    output[lo:hi],
+                    positions[lo:hi],
+                    swa,
+                    main,
+                    owner,
+                    lo,
+                    hi,
+                    pad_mask=pad_mask,
+                )
+                del q_tile
+            return output
         if deferred_q is not None:
             qr, q_cast = deferred_q
             deferred_q = None
@@ -3045,6 +3128,846 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
             **kwargs,
         )
         return output
+
+    def _extend_tile_limit(self) -> int:
+        return int(
+            getattr(self, "_extend_capacity", self.EXTEND_TILE) or self.EXTEND_TILE
+        )
+
+    @staticmethod
+    def _extend_tile_ranges(
+        total_rows: int, max_tile: int
+    ) -> tuple[tuple[int, int], ...]:
+        """Split ``total_rows`` into balanced contiguous ``(lo, hi)`` slices of
+        at most ``max_tile`` rows each."""
+        if total_rows <= 0:
+            return ()
+        if max_tile <= 0 or total_rows <= max_tile:
+            return ((0, total_rows),)
+        num_tiles = cdiv(total_rows, max_tile)
+        base, rem = divmod(total_rows, num_tiles)
+        ranges = []
+        lo = 0
+        for i in range(num_tiles):
+            hi = lo + base + (1 if i < rem else 0)
+            ranges.append((lo, hi))
+            lo = hi
+        return tuple(ranges)
+
+    def _run_indexer(
+        self,
+        mode: str,
+        rows: int,
+        decode_rows: int,
+        device: torch.device,
+        metadata,
+        index_query,
+        pad_mask,
+        pending_aux,
+        issue_pending_aux,
+    ):
+        gathered_selected = None
+        wait_selected = None
+        index_mode = "decode" if mode == "decode" else "prefill"
+        *query, split, reference = index_query
+        im = self._query_metadata(metadata[self.indexer.k_cache.prefix])
+        im_lengths = (
+            self._masked_cache_lengths(im.cache_lengths, pad_mask, rows)
+            if pad_mask is not None
+            else im.cache_lengths
+        )
+        score_width = None
+        if (
+            mode == "extend"
+            and self.layer_id <= self.candidate_source_layer
+            and not torch.cuda.is_current_stream_capturing()
+        ):
+            score_width = min(
+                self._index_width * self._index_page,
+                max(1, cdiv(im.max_seq_len, self.compress_ratio or 1)),
+            )
+        chunk_rows = self.DECODE_CHUNK if mode == "decode" else self.INDEX_CHUNK
+        index_pages = self._index_pages
+        if (
+            mode == "extend"
+            and score_width is not None
+            and score_width <= 16384
+            and self._short_index_shape is not None
+        ):
+            index_mode = "prefill_short"
+            chunk_rows = self._short_index_shape[0]
+            index_pages = self._short_index_pages
+        rest = (index_mode, chunk_rows, index_pages, score_width)
+        decode = ("decode", self.DECODE_CHUNK, self._index_pages, None)
+
+        def select(query, first, selected):
+            # Decode requests' rows (global rows below decode_rows) take the
+            # decode index mode, as in a step of decode requests alone.
+            count = query[0].shape[0]
+            cut = min(max(decode_rows - first, 0), count)
+            if cut:
+                keep = (
+                    cut == count
+                    or rest[2] is not decode[2]
+                    or first + count <= decode[2].shape[0]
+                )
+                select_rows(
+                    [t[:cut] for t in query],
+                    first,
+                    selected[:cut],
+                    decode,
+                    keep=keep,
+                )
+            if cut < count:
+                select_rows(
+                    [t[cut:] for t in query],
+                    first + cut,
+                    selected[cut:],
+                    rest,
+                )
+
+        def select_rows(query, first, selected, params, keep=True):
+            # Query rows start at global row `first`; metadata and
+            # candidates are indexed by global row, `selected` by query row.
+            index_mode, chunk_rows, index_pages, score_width = params
+            index_width = index_pages.shape[1]
+            iq_data, iq_scale, iw = query
+            index_rows = iq_data.shape[0]
+            buf = (
+                index_pages[first:]
+                if first and first + index_rows <= index_pages.shape[0]
+                else index_pages
+            )
+            for offset in range(0, index_rows, chunk_rows):
+                end = min(offset + chunk_rows, index_rows)
+                count = end - offset
+                row, row_end = first + offset, first + end
+                from spark_ds41.tilelang import (
+                    metadata as tl_metadata,
+                )
+
+                page_table = None
+                cacheable = (
+                    index_rows <= chunk_rows
+                    and first + index_rows <= index_pages.shape[0]
+                    and reference is None
+                )
+                if cacheable:
+                    key = (id(im), row, count, index_width, self._index_page)
+                    shared = get_forward_context().__dict__.setdefault(
+                        "_ds41_index_pages", {}
+                    )
+                    entry = shared.get(key)
+                    if entry is not None and entry[0] is im:
+                        page_table = entry[1]
+                if page_table is None:
+                    tl_metadata.pages(
+                        im.req_id_per_token,
+                        im_lengths,
+                        im.block_table,
+                        buf,
+                        row,
+                        count,
+                        min(im.block_table.shape[1], index_width),
+                        page=self._index_page,
+                    )
+                    page_table = buf[:count]
+                    if cacheable and keep:
+                        shared[key] = (im, page_table)
+                candidate_args = {}
+                if self.layer_id == self.candidate_source_layer:
+                    candidate_args = dict(
+                        candidate_output=self._candidates[row:row_end],
+                        candidate_output_lengths=self._candidate_lens[row:row_end],
+                    )
+                elif self.layer_id > self.candidate_source_layer:
+                    source = self._context[
+                        _source(self.prefix, self.candidate_source_layer)
+                    ]
+                    candidate_args = dict(
+                        candidate_indices=source._candidates[row:row_end],
+                        candidate_lengths=source._candidate_lens[row:row_end],
+                    )
+                issue_pending_aux()
+                self._index_chunk(
+                    index_mode,
+                    count,
+                    q_mxfp4=iq_data[offset:end],
+                    q_scales=iq_scale[offset:end],
+                    query_weights=iw[offset:end],
+                    page_table=page_table,
+                    cache_lengths=im_lengths[row:row_end],
+                    score_width=score_width,
+                    output_indices=selected[offset:end],
+                    **candidate_args,
+                )
+
+        if split is None:
+            select(query, 0, self.topk_indices_buffer)
+            issue_pending_aux()
+            if pending_aux is not None:
+                torch.cuda.current_stream(device).wait_stream(pending_aux)
+                pending_aux = None
+        else:
+            real = split.real_rows
+            local = slice(split.start, split.start + real)
+            selected = torch.empty(
+                (split.local_rows, 512), dtype=torch.int32, device=device
+            )
+            owns_candidates = self.layer_id == self.candidate_source_layer
+            expected = repeat = expected_candidates = None
+            if reference is not None:
+                # Sentinels make unwritten rows visible to the comparison.
+                self.topk_indices_buffer[:rows].fill_(-2)
+                if owns_candidates:
+                    self._candidates[:rows].fill_(-2)
+                    self._candidate_lens[:rows].fill_(-2)
+                select(reference, 0, self.topk_indices_buffer)
+                expected = self.topk_indices_buffer[local].clone()
+                if owns_candidates:
+                    expected_candidates = (
+                        self._candidates[local].clone(),
+                        self._candidate_lens[local].clone(),
+                    )
+                # A second full-row run measures the top-k's own spread.
+                repeat = torch.full(
+                    (rows, 512), -2, dtype=torch.int32, device=device
+                )
+                select(reference, 0, repeat)
+                repeat = repeat[local]
+                selected.fill_(-2)
+                if owns_candidates:
+                    self._candidates[local].fill_(-2)
+                    self._candidate_lens[local].fill_(-2)
+            select(query, split.start, selected)
+            issue_pending_aux()
+            if reference is not None:
+                self._check_index_split(
+                    split, selected, expected, repeat, expected_candidates
+                )
+                self.topk_indices_buffer[:rows].copy_(split.gather(selected))
+            elif hasattr(split, "gather_many_async") and getattr(
+                split, "can_gather_async", lambda *_: False
+            )(device):
+                (gathered_selected,), wait_selected = split.gather_many_async(
+                    selected
+                )
+            else:
+                self.topk_indices_buffer[:rows].copy_(split.gather(selected))
+        return gathered_selected, wait_selected, pending_aux
+
+    def _project_q_tile(
+        self,
+        qr: torch.Tensor,
+        q_cast,
+        positions: torch.Tensor,
+        lo: int,
+        hi: int,
+        total_rows: int,
+    ) -> torch.Tensor:
+        tile_rows = hi - lo
+        qr_tile = qr if (lo == 0 and hi == total_rows) else qr[lo:hi]
+        q_cast_tile = (
+            None
+            if q_cast is None
+            else (
+                q_cast
+                if (lo == 0 and hi == total_rows)
+                else kernels.slice_mxfp8(q_cast, lo, hi)
+            )
+        )
+        with kernels.mxfp8_inputs(q_cast_tile):
+            q_proj = self.wq_b(qr_tile)
+        if getattr(self, "_dsv41_lora_active", False):
+            lora_rt = self._dsv41_lora_runtime
+            lora = (
+                self._dsv41_lora
+                if (lora_rt is not None and lora_rt.step_active)
+                else None
+            )
+            if lora is not None and lora.wq_b is not None:
+                from spark_ds41.model.lora import apply_bf16_lora_inplace
+
+                apply_bf16_lora_inplace(
+                    qr_tile,
+                    lora.wq_b[0],
+                    lora.wq_b[1],
+                    lora_rt.current_rows(total_rows)[lo:hi],
+                    q_proj,
+                )
+        q_tile = q_proj.view(tile_rows, self.n_local_heads, 512)
+        del q_proj
+        return self._rope(q_tile, positions[lo:hi], "q")
+
+    def _attend_extend_tile(
+        self,
+        q_tile: torch.Tensor,
+        o_tile,
+        positions_tile: torch.Tensor,
+        swa,
+        main,
+        owner,
+        lo: int,
+        hi: int,
+        *,
+        pad_mask=None,
+    ) -> None:
+        tile_rows = hi - lo
+        metadata_specs = self._attention_workspace_specs["extend"]
+        scratch_specs = self._attention_scratch_specs("extend", tile_rows)
+        pad_kw = {"is_padding": pad_mask} if pad_mask is not None else {}
+        offset_kw = {"offset": lo} if lo else {}
+        if lo == 0 and tile_rows <= self._decode_capacity:
+            shared_specs = tuple(
+                ((tile_rows, *shape[1:]), dtype) for shape, dtype in metadata_specs
+            )
+            metadata_buffers = self._shared_decode_metadata(
+                swa, main, tile_rows, shared_specs, q_tile.device, **pad_kw
+            )
+            arena = current_workspace_manager().get_simultaneous(*scratch_specs)
+            scratch = list(arena)
+        else:
+            arena = current_workspace_manager().get_simultaneous(
+                *metadata_specs, *scratch_specs
+            )
+            metadata_count = len(metadata_specs)
+            self._write_decode_metadata(
+                arena, swa, main, tile_rows, **offset_kw, **pad_kw
+            )
+            metadata_buffers = arena[:metadata_count]
+            scratch = arena[metadata_count:]
+        swa_indices, swa_lengths, top_lengths = metadata_buffers[:3]
+        kwargs = {}
+        if main is not None:
+            kwargs = dict(
+                indexed_indices=owner.topk_indices_buffer[lo:hi],
+                indexed_lengths=top_lengths[:tile_rows],
+                indexed_page_table=metadata_buffers[3][:tile_rows],
+            )
+        retain_cuda_graph_capture_resource(arena)
+        self._attend(
+            "extend",
+            q_tile,
+            o_tile,
+            scratch=scratch,
+            positions=positions_tile,
+            swa_indices=swa_indices[:tile_rows],
+            swa_lengths=swa_lengths[:tile_rows],
+            **kwargs,
+        )
+
+    def _attend_tile_range(
+        self,
+        q_tile: torch.Tensor,
+        o_tile,
+        positions: torch.Tensor,
+        swa,
+        main,
+        owner,
+        lo: int,
+        hi: int,
+        decode_rows: int,
+        *,
+        pad_mask=None,
+    ) -> None:
+        if decode_rows > lo:
+            dec_hi = min(hi, decode_rows)
+            dec_end = dec_hi - lo
+            decode_specs = self._attention_workspace_specs["decode"]
+            pad_kw = {"is_padding": pad_mask} if pad_mask is not None else {}
+            dec_meta = self._shared_decode_metadata(
+                swa, main, decode_rows, decode_specs, q_tile.device, **pad_kw
+            )
+            dec_scratch = current_workspace_manager().get_simultaneous(
+                *self._attention_scratch_specs("decode", dec_hi - lo)
+            )
+            swa_indices, swa_lengths, top_lengths = dec_meta[:3]
+            kwargs = {}
+            if main is not None:
+                kwargs = dict(
+                    indexed_indices=owner.topk_indices_buffer[lo:dec_hi],
+                    indexed_lengths=top_lengths[lo:dec_hi],
+                    indexed_page_table=dec_meta[3][lo:dec_hi],
+                )
+            self._attend(
+                "decode",
+                q_tile[:dec_end],
+                o_tile[:dec_end],
+                scratch=list(dec_scratch),
+                positions=positions[lo:dec_hi],
+                swa_indices=swa_indices[lo:dec_hi],
+                swa_lengths=swa_lengths[lo:dec_hi],
+                **kwargs,
+            )
+            if dec_hi < hi:
+                self._attend_extend_tile(
+                    q_tile[dec_end:],
+                    o_tile[dec_end:],
+                    positions[dec_hi:hi],
+                    swa,
+                    main,
+                    owner,
+                    dec_hi,
+                    hi,
+                    pad_mask=pad_mask,
+                )
+            return
+        self._attend_extend_tile(
+            q_tile,
+            o_tile,
+            positions[lo:hi],
+            swa,
+            main,
+            owner,
+            lo,
+            hi,
+            pad_mask=pad_mask,
+        )
+
+    def _forward_tiled_extend_profile(
+        self,
+        tiled_inputs: list,
+        positions: torch.Tensor,
+        rows: int,
+        *,
+        sp_rows=None,
+    ) -> torch.Tensor:
+        device = tiled_inputs[0].device
+        prefetched = False
+
+        def attend_tile(lo: int, hi: int):
+            nonlocal prefetched
+            qr, q_cast = tiled_inputs
+            q_tile = self._project_q_tile(qr, q_cast, positions, lo, hi, rows)
+            if not prefetched:
+                prefetched = True
+                self._issue_wo_prefetch(rows, after="q-b")
+            o_tile = self._alloc_attn_out(q_tile, zeros=True)
+            del q_tile
+            return o_tile
+
+        return self._o_proj_tiled(
+            attend_tile,
+            rows,
+            device,
+            sp_rows=sp_rows,
+            release_inputs=tiled_inputs.clear,
+        )
+
+    def _forward_tiled_extend(
+        self,
+        tiled_inputs: list,
+        positions: torch.Tensor,
+        rows: int,
+        swa,
+        metadata,
+        *,
+        index_query=None,
+        finish_front=None,
+        sp_rows=None,
+    ) -> torch.Tensor:
+        device = tiled_inputs[0].device
+        self._check_attention_rows("extend", rows)
+        decode_rows = min(getattr(swa, "num_decode_tokens", 0), rows)
+        if decode_rows:
+            self._check_attention_rows("decode", decode_rows)
+        pad_mask = self._decode_is_padding(swa, rows)
+        gathered_selected = None
+        wait_selected = None
+        if self.indexer is not None:
+            gathered_selected, wait_selected, _ = self._run_indexer(
+                "extend",
+                rows,
+                decode_rows,
+                device,
+                metadata,
+                index_query,
+                pad_mask,
+                None,
+                lambda: None,
+            )
+        if finish_front is not None:
+            finish_front()
+            finish_front = None
+        main = (
+            self._query_metadata(metadata[self._owner().prefix])
+            if self.compress_ratio
+            else None
+        )
+        owner = (
+            self._context[_source(self.prefix, self.index_source_layer_id)]
+            if self.compress_ratio
+            else self
+        )
+        prefetched = False
+
+        def attend_tile(lo: int, hi: int):
+            nonlocal prefetched, wait_selected, gathered_selected
+            qr, q_cast = tiled_inputs
+            q_tile = self._project_q_tile(qr, q_cast, positions, lo, hi, rows)
+            if not prefetched:
+                prefetched = True
+                self._issue_wo_prefetch(rows, after="q-b")
+            if wait_selected is not None:
+                wait_selected()
+                self.topk_indices_buffer[:rows].copy_(gathered_selected)
+                gathered_selected = None
+                wait_selected = None
+            o_tile = self._alloc_attn_out(q_tile)
+            self._attend_tile_range(
+                q_tile,
+                o_tile,
+                positions,
+                swa,
+                main,
+                owner,
+                lo,
+                hi,
+                decode_rows,
+                pad_mask=pad_mask,
+            )
+            del q_tile
+            return o_tile
+
+        out = self._o_proj_tiled(
+            attend_tile,
+            rows,
+            device,
+            sp_rows=sp_rows,
+            release_inputs=tiled_inputs.clear,
+        )
+        if wait_selected is not None:
+            wait_selected()
+            self.topk_indices_buffer[:rows].copy_(gathered_selected)
+        return out
+
+    def _o_proj_tiled(
+        self,
+        attend_tile,
+        rows: int,
+        device: torch.device,
+        *,
+        sp_rows=None,
+        release_inputs=None,
+    ) -> torch.Tensor:
+        """Tile ``wq_b -> RoPE -> SparseMLA -> WO`` in bounded query tiles."""
+        extend_tile = self._extend_tile_limit()
+        wo = self._wo_projection_weights
+        if sp_rows is not None:
+            if rows != sp_rows.num_tokens:
+                raise ValueError(f"V4.1 SP WO expects {sp_rows.num_tokens} rows")
+            then = lambda: l2_prefetch.issue(self._l2pf_ffn, rows)
+            can_project_sp = getattr(wo, "can_project_sp", None)
+            if can_project_sp is not None and can_project_sp(sp_rows):
+                if (
+                    hasattr(wo, "a")
+                    and hasattr(wo, "_project_sp_shard")
+                    and getattr(wo, "sp_shards", None) is not None
+                ):
+                    return self._o_proj_tiled_sp(
+                        attend_tile,
+                        rows,
+                        device,
+                        sp_rows,
+                        then=then,
+                        release_inputs=release_inputs,
+                    )
+                # Custom/mock projection implementing project_sp without exposing
+                # internal WO-A/WO-B shards: collect attention outputs per tile.
+                out_full = None
+                for lo, hi in self._extend_tile_ranges(rows, extend_tile):
+                    o_tile = attend_tile(lo, hi)
+                    if out_full is None:
+                        stub = torch.empty(
+                            (rows, self.n_local_heads, 512),
+                            dtype=(
+                                o_tile.dtype
+                                if isinstance(o_tile, torch.Tensor)
+                                else torch.bfloat16
+                            ),
+                            device="meta",
+                        )
+                        out_full = self._alloc_attn_out(stub, device=device)
+                    if isinstance(out_full, torch.Tensor):
+                        out_full[lo:hi].copy_(o_tile)
+                    else:
+                        out_full.values[lo:hi].copy_(o_tile.values)
+                        out_full.scales[lo:hi].copy_(o_tile.scales)
+                    del o_tile
+                if release_inputs is not None:
+                    release_inputs()
+                return wo.project_sp(out_full, sp_rows, then=then)
+
+            def project(start: int, stop: int, out: torch.Tensor) -> None:
+                for sub_lo, sub_hi in self._extend_tile_ranges(
+                    stop - start, extend_tile
+                ):
+                    o_tile = attend_tile(start + sub_lo, start + sub_hi)
+                    wo(o_tile, out[sub_lo:sub_hi])
+                    del o_tile
+
+            result = sp_rows.project_reduce_scatter(
+                project,
+                (self.hidden_size,),
+                torch.bfloat16,
+                device,
+                slices=sp_prefill.wo_slices(rows),
+                then=then,
+            )
+            if release_inputs is not None:
+                release_inputs()
+            return result
+
+        local = torch.empty(
+            (rows, self.hidden_size), dtype=torch.bfloat16, device=device
+        )
+        lora = None
+        lora_rt = getattr(self, "_dsv41_lora_runtime", None)
+        if (
+            getattr(self, "_dsv41_lora_active", False)
+            and lora_rt is not None
+            and lora_rt.step_active
+        ):
+            lora = self._dsv41_lora
+        lora_rows = (
+            lora_rt.current_rows(rows)
+            if lora is not None and (lora.wo_a is not None or lora.wo_b is not None)
+            else None
+        )
+        for lo, hi in self._extend_tile_ranges(rows, extend_tile):
+            o_tile = attend_tile(lo, hi)
+            if lora_rows is not None:
+                wo.project_with_lora(o_tile, local[lo:hi], lora, lora_rows[lo:hi])
+            else:
+                wo(o_tile, local[lo:hi])
+            del o_tile
+        if release_inputs is not None:
+            release_inputs()
+        l2_prefetch.issue(self._l2pf_ffn, rows)
+        if get_tensor_model_parallel_world_size() > 1:
+            local = get_tp_group().all_reduce(local)
+        return local
+
+    def _o_proj_tiled_sp(
+        self,
+        attend_tile,
+        rows: int,
+        device: torch.device,
+        sp_rows,
+        *,
+        then=None,
+        release_inputs=None,
+    ) -> torch.Tensor:
+        """Tiled encoder SP projection: run ``wq_b -> RoPE -> SparseMLA -> WO-A``
+        in bounded query tiles directly into the narrow MXFP8 ``(xq_send, sf_send)``
+        buffers, then exchange and project WO-B shards identically to
+        ``TileLangWOProjection.project_sp``."""
+        from spark_ds41.tilelang import collectives, columns
+        from spark_ds41.tilelang.gemm import scale_words
+        from spark_ds41.tilelang.linear import _scratch
+
+        wo = self._wo_projection_weights
+        extend_tile = self._extend_tile_limit()
+        world, rank = sp_rows.world_size, sp_rows.rank
+        local, padded = sp_rows.local_rows, sp_rows.padded_rows
+        real = sp_rows.real_rows
+        cols_r = wo.a.columns
+        sf_bytes_r = 4 * scale_words(cols_r)
+        xq_send = torch.empty(
+            (world, local, cols_r), dtype=torch.float8_e4m3fn, device=device
+        )
+        sf_send = torch.empty(
+            (world, local, sf_bytes_r), dtype=torch.uint8, device=device
+        )
+        xq_flat = xq_send.view(padded, cols_r)
+        sf_flat = sf_send.view(padded, sf_bytes_r)
+
+        def _alloc_recv():
+            if len(set(wo.sp_rank_groups)) == 1:
+                return torch.empty_like(xq_send), torch.empty_like(sf_send)
+            xq_recv = [
+                xq_send[rank]
+                if peer == rank
+                else torch.empty(
+                    (local, wo.sp_shards[peer].weight.shape[1]),
+                    dtype=torch.float8_e4m3fn,
+                    device=device,
+                )
+                for peer in range(world)
+            ]
+            sf_recv = [
+                sf_send[rank]
+                if peer == rank
+                else torch.empty(
+                    (local, 4 * scale_words(wo.sp_shards[peer].weight.shape[1])),
+                    dtype=torch.uint8,
+                    device=device,
+                )
+                for peer in range(world)
+            ]
+            return xq_recv, sf_recv
+
+        def _run_span(span_lo: int, span_hi: int) -> None:
+            if span_hi <= span_lo:
+                return
+            for sub_lo, sub_hi in self._extend_tile_ranges(
+                span_hi - span_lo, extend_tile
+            ):
+                a, b = span_lo + sub_lo, span_lo + sub_hi
+                o_tile = attend_tile(a, b)
+                if cols_r:
+                    partial_specs = wo.a.partial_specs(b - a)
+                    partials = (
+                        _scratch(partial_specs, current_preallocated_workspace())[0]
+                        if partial_specs
+                        else None
+                    )
+                    wo.a(
+                        o_tile
+                        if not isinstance(o_tile, torch.Tensor)
+                        else o_tile.view(b - a, -1),
+                        xq_flat[a:b],
+                        sf_flat[a:b],
+                        partials,
+                    )
+                del o_tile
+
+        def _span_needs_partials(span_lo: int, span_hi: int) -> bool:
+            if span_hi <= span_lo:
+                return False
+            return any(
+                bool(wo.a.partial_specs(sub_hi - sub_lo))
+                for sub_lo, sub_hi in self._extend_tile_ranges(
+                    span_hi - span_lo, extend_tile
+                )
+            )
+
+        wo_sp_overlap = (
+            device.type == "cuda"
+            and cols_r > 0
+            and rows >= 512
+            and all(
+                not _span_needs_partials(0, min(r * local, rows))
+                and not _span_needs_partials(min(r * local + local, rows), rows)
+                and not _span_needs_partials(r * local, min(r * local + local, rows))
+                for r in range(world)
+            )
+        )
+
+        if wo_sp_overlap:
+            own_lo = rank * local
+            own_hi = min(own_lo + local, rows)
+            _run_span(0, min(own_lo, rows))
+            _run_span(own_hi, rows)
+            if rows < padded:
+                columns.zero_(xq_flat[rows:])
+                columns.zero_(sf_flat[rows:])
+            xq_recv, sf_recv = _alloc_recv()
+            main_stream = torch.cuda.current_stream(device)
+            side = sp_prefill._side_stream(device)
+            side.wait_stream(main_stream)
+            joined = False
+            try:
+                ev_p1 = sp_rows.exchange_many_ring4_phased(
+                    side, (xq_send, xq_recv), (sf_send, sf_recv)
+                )
+                if ev_p1 is not None:
+                    _run_span(own_lo, own_hi)
+                    if release_inputs is not None:
+                        release_inputs()
+                    parts = torch.empty(
+                        (world, local, self.hidden_size),
+                        dtype=torch.bfloat16,
+                        device=device,
+                    )
+                    wo._project_sp_shard(
+                        rank, xq_send[rank], sf_send[rank], parts[rank], real, local
+                    )
+                    main_stream.wait_event(ev_p1)
+                    nxt, prv, opp = (rank + 1) % 4, (rank + 3) % 4, (rank + 2) % 4
+                    wo._project_sp_shard(
+                        nxt, xq_recv[nxt], sf_recv[nxt], parts[nxt], real, local
+                    )
+                    wo._project_sp_shard(
+                        prv, xq_recv[prv], sf_recv[prv], parts[prv], real, local
+                    )
+                    main_stream.wait_stream(side)
+                    joined = True
+                    wo._project_sp_shard(
+                        opp, xq_recv[opp], sf_recv[opp], parts[opp], real, local
+                    )
+                else:
+                    with torch.cuda.stream(side):
+                        sp_rows.exchange_many_into(
+                            (xq_send, xq_recv), (sf_send, sf_recv)
+                        )
+                    _run_span(own_lo, own_hi)
+                    if release_inputs is not None:
+                        release_inputs()
+                    parts = torch.empty(
+                        (world, local, self.hidden_size),
+                        dtype=torch.bfloat16,
+                        device=device,
+                    )
+                    wo._project_sp_shard(
+                        rank, xq_send[rank], sf_send[rank], parts[rank], real, local
+                    )
+                    main_stream.wait_stream(side)
+                    joined = True
+                    for peer in range(world):
+                        if peer != rank:
+                            wo._project_sp_shard(
+                                peer,
+                                xq_recv[peer],
+                                sf_recv[peer],
+                                parts[peer],
+                                real,
+                                local,
+                            )
+            finally:
+                if not joined:
+                    main_stream.wait_stream(side)
+        else:
+            _run_span(0, rows)
+            if cols_r and rows < padded:
+                columns.zero_(xq_flat[rows:])
+                columns.zero_(sf_flat[rows:])
+            if release_inputs is not None:
+                release_inputs()
+            xq_recv, sf_recv = _alloc_recv()
+            parts = torch.empty(
+                (world, local, self.hidden_size),
+                dtype=torch.bfloat16,
+                device=device,
+            )
+            if device.type == "cuda":
+                main_stream = torch.cuda.current_stream(device)
+                side = sp_prefill._side_stream(device)
+                side.wait_stream(main_stream)
+                with torch.cuda.stream(side):
+                    sp_rows.exchange_many_into(
+                        (xq_send, xq_recv), (sf_send, sf_recv)
+                    )
+                wo._project_sp_shard(
+                    rank, xq_send[rank], sf_send[rank], parts[rank], real, local
+                )
+                main_stream.wait_stream(side)
+            else:
+                sp_rows.exchange_many_into((xq_send, xq_recv), (sf_send, sf_recv))
+                wo._project_sp_shard(
+                    rank, xq_send[rank], sf_send[rank], parts[rank], real, local
+                )
+            for peer in range(world):
+                if peer != rank:
+                    wo._project_sp_shard(
+                        peer, xq_recv[peer], sf_recv[peer], parts[peer], real, local
+                    )
+
+        if then is not None:
+            then()
+        if sp_rows.unreduced:
+            return parts
+        return collectives.rank_order_sum(list(parts.unbind(0)))
 
     def _decode_is_padding(self, swa, rows: int) -> torch.Tensor | None:
         if (
@@ -3198,12 +4121,57 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
         self, q, output, positions, swa, main, owner, rows, decode_rows, *, is_padding=None
     ):
         """A mixed step's attention: its decode requests' rows on the decode plan,
-        the rest on the extend plan. Mixed steps run eagerly, so the per-row
-        metadata is an ordinary allocation shared across contiguous layers of the
-        same cache group and each plan borrows the workspace in turn (stream order
-        keeps the second from overwriting the first's scratch while it runs)."""
+        the rest on the extend plan. Mixed steps run eagerly, so decode-sized
+        steps share per-row metadata across contiguous layers of the same cache
+        group while larger steps tile extend metadata through Lane 0."""
         if torch.cuda.is_current_stream_capturing():
             raise RuntimeError("V4.1 mixed-step attention is never captured")
+        if rows > self._decode_capacity:
+            decode_specs = self._attention_workspace_specs["decode"]
+            pad_kw = {"is_padding": is_padding} if is_padding is not None else {}
+            dec_meta = self._shared_decode_metadata(
+                swa, main, decode_rows, decode_specs, q.device, **pad_kw
+            )
+            dec_scratch = current_workspace_manager().get_simultaneous(
+                *self._attention_scratch_specs("decode", decode_rows)
+            )
+            swa_indices, swa_lengths, top_lengths = dec_meta[:3]
+            kwargs = {}
+            if main is not None:
+                kwargs = dict(
+                    indexed_indices=owner.topk_indices_buffer[:decode_rows],
+                    indexed_lengths=top_lengths[:decode_rows],
+                    indexed_page_table=dec_meta[3][:decode_rows],
+                )
+            self._attend(
+                "decode",
+                q[:decode_rows],
+                output[:decode_rows],
+                scratch=list(dec_scratch),
+                positions=positions[:decode_rows],
+                swa_indices=swa_indices[:decode_rows],
+                swa_lengths=swa_lengths[:decode_rows],
+                **kwargs,
+            )
+            extend_rows = rows - decode_rows
+            if extend_rows > 0:
+                extend_tile = self._extend_tile_limit()
+                for sub_lo, sub_hi in self._extend_tile_ranges(
+                    extend_rows, extend_tile
+                ):
+                    lo, hi = decode_rows + sub_lo, decode_rows + sub_hi
+                    self._attend_extend_tile(
+                        q[lo:hi],
+                        output[lo:hi],
+                        positions[lo:hi],
+                        swa,
+                        main,
+                        owner,
+                        lo,
+                        hi,
+                        pad_mask=is_padding,
+                    )
+            return
         extend_specs = tuple(
             ((rows, *shape[1:]), dtype)
             for shape, dtype in self._attention_workspace_specs["extend"]
@@ -3285,7 +4253,7 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
         return None
 
     def _write_decode_metadata(
-        self, buffers, swa, main, rows, *, offset=0, is_padding=None
+        self, buffers, swa, main, rows, *, offset: int = 0, is_padding=None
     ):
         from spark_ds41.tilelang import metadata as tl_metadata
 
@@ -3502,6 +4470,26 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
                 self._sp_wo_rank_groups(),
                 full_heads=self._sp_full_heads_count() > 0,
             )
+
+    def _alloc_attn_out(
+        self, q: torch.Tensor, *, zeros: bool = False, device=None
+    ):
+        dev = q.device if device is None else device
+        wo = getattr(self, "_wo_projection_weights", None)
+        if getattr(wo, "accepts_mxfp8", False) and q.shape[1] > 0:
+            rows, heads, d = q.shape
+            if zeros:
+                v = torch.zeros((rows, heads, d), dtype=torch.float8_e4m3fn, device=dev)
+                s = torch.full((rows, heads, d // 32), 127, dtype=torch.uint8, device=dev)
+            else:
+                v = torch.empty((rows, heads, d), dtype=torch.float8_e4m3fn, device=dev)
+                s = torch.empty((rows, heads, d // 32), dtype=torch.uint8, device=dev)
+            return _Mxfp8AttnOut(v, s)
+        return (
+            torch.zeros(q.shape, dtype=q.dtype, device=dev)
+            if zeros
+            else torch.empty(q.shape, dtype=q.dtype, device=dev)
+        )
 
     def _o_proj(self, o, sp_rows=None):
         """The TileLang WO projection of WO-A's input ``o``, which the attention

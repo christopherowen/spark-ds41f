@@ -2,9 +2,10 @@
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
 """TileLang wait for and gather of a step's Engram rows from mapped host memory.
 
-The Engram disk reader (``engram_rows/_reader.c``) puts each of this rank's lookups'
-E4M3 row and E8M0 scales in mapped host buffers, in lookup order (token-major, 24
-heads), and publishes the step in the control block. Two kernels on the forward's
+The Engram disk reader (``engram_rows/_reader.c``) puts each of this rank's owned
+lookups' E4M3 row and E8M0 scales in mapped host buffers, compacted to this rank's
+owned hash columns (token-major, ``popcount(columns)`` columns per token), and
+publishes the step in the control block. Two kernels on the forward's
 stream:
 - the wait: one thread waits until the rows of the step this stream staged are
   published, bounded by the control block's timeout. A timed-out wait, or a reader
@@ -318,7 +319,7 @@ def engram_rows_gather_kernel(
             row = T.call_extern(
                 "int64", "engram_ld_cs_s64", T.address_of(ids[t, head])
             )
-            lookup = t * HEADS + head
+            lookup = t * count + column
             owned = (t < num_tokens[0]) & (row >= shard_start) & (row < shard_end)
             if owned:
                 exponent = T.call_extern(
@@ -413,7 +414,7 @@ def engram_rows_step_kernel(
                 )
             T.sync_threads()
             T.call_extern("engram_fence_sys", dtype="handle")
-            lookup = t * HEADS + head
+            lookup = t * count + column
             owned = (t < n_tok) & (row >= shard_start) & (row < shard_end)
             if owned:
                 exponent = T.call_extern(
@@ -469,14 +470,16 @@ def row_kernel_calls(
     out_cols: int = 0,
 ) -> list[prepare.TileLangCall]:
     """The kernel calls ``engram_rows_gather`` makes for a reader of ``max_lookups``
-    rows a step (``rows.shape[0]``) and the rank's rows ``[shard_start, shard_end)``
-    of the hash columns in the mask ``columns``."""
+    global lookups a step and the rank's rows ``[shard_start, shard_end)``
+    of the hash columns in the mask ``columns`` (compacted to ``rows.shape[0]``
+    owned rows)."""
     _, _, count = column_span(columns)
+    owned_rows = ((max_lookups - 1) // HEADS + 1) * count
     extra = (out_cols,) if out_cols and out_cols != count else ()
     return [
         prepare.call(
             engram_rows_step_kernel,
-            max_lookups,
+            owned_rows,
             shard_start,
             shard_end,
             columns,
