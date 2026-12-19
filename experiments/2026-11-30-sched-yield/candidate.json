@@ -1,0 +1,10 @@
+{
+  "intended_variable": "the scheduler's prefill chunk threshold beside runnable decode streams: 4,096 (or 8,192) instead of 16,288 below 512K of context when --prefill-yield short is set (vLLM 0873)",
+  "configuration_delta": {
+    "SPARK_DS41F_PREFILL_CHUNK_TIER": "4096 unset (the default); 8192 is the tier the site serves"
+  },
+  "source_delta": [
+    "vllm/0873-sched-prefill-chunks-of-4-096-beside-decode-streams.patch"
+  ],
+  "image_digest": "sha256:c289f4feda3fbcdc077677aee0c786fcd5e0aac5101e306409042e96f115758f (the site's build of the patch on its own series, spark-ds41f:sched-yield-2; this repository's arm, tp4-switched.json, is not built)"
+}
