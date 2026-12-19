@@ -459,7 +459,7 @@ class DeepseekV4ViT(nn.Module):
                 local_inter=self.local_inter,
                 sharded=self.tp_size > 1,
             )
-        elif self._workspace.state.device != device:
+        elif self._workspace is not None and self._workspace.state.device != device:
             raise ValueError("vision moved devices after preparation")
 
     def forward_batch(
@@ -675,7 +675,7 @@ class DeepseekV4Aligner(nn.Module):
                 device,
                 sharded=self.tp_size > 1,
             )
-        elif self._workspace.merged.device != device:
+        elif self._workspace is not None and self._workspace.merged.device != device:
             raise ValueError("aligner moved devices after preparation")
 
     def forward_batch(
