@@ -30,7 +30,7 @@ diff --git a/vllm/v1/core/sched/scheduler.py b/vllm/v1/core/sched/scheduler.py
 index 39db9c6d6..f1a4a2b81 100644
 --- a/vllm/v1/core/sched/scheduler.py
 +++ b/vllm/v1/core/sched/scheduler.py
-@@ -2336,11 +2336,23 @@ class Scheduler(SparkSchedulerMixin, SchedulerInterface):
+@@ -2336,11 +2336,25 @@ class Scheduler(SparkSchedulerMixin, SchedulerInterface):
          # 1. Plan the KV cache store
          # 2. Wrap up all the KV cache load / save ops into an opaque object
          # 3. Clear the internal states of the connector
@@ -71,7 +71,7 @@ diff --git a/vllm/v1/worker/gpu/model_runner.py b/vllm/v1/worker/gpu/model_runne
 index 7a1d245d1..d8c4128f4 100644
 --- a/vllm/v1/worker/gpu/model_runner.py
 +++ b/vllm/v1/worker/gpu/model_runner.py
-@@ -2388,7 +2388,9 @@ class GPUModelRunner(SparkModelRunnerMixin, LoRAModelRunnerMixin):
+@@ -2388,7 +2388,10 @@ class GPUModelRunner(SparkModelRunnerMixin, LoRAModelRunnerMixin):
              else getattr(scheduler_output, "prefill_segment_final", True)
          )
          # Drain transfers that still read pages this step may reuse.
@@ -111,7 +111,7 @@ index 7a1d245d1..d8c4128f4 100644
                          if ubatch_state is not None:
                              assert self.ubatch_runner is not None
                              model_output = self.ubatch_runner.run(
-@@ -2998,7 +3002,9 @@ class GPUModelRunner(SparkModelRunnerMixin, LoRAModelRunnerMixin):
+@@ -2998,7 +3002,8 @@ class GPUModelRunner(SparkModelRunnerMixin, LoRAModelRunnerMixin):
              ):
                  self.layer_progress._suppress_hook = False
  
