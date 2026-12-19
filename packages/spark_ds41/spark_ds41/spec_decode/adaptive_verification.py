@@ -100,9 +100,10 @@ CALIBRATED_STALE_FIRST_DRAFT_SHRINK = 0.25
 # row_cost), so tau_c1 = R_ema * rc_dk adapts smoothly (~0.16-0.18 on prose,
 # ~0.23-0.26 on code at row_cost=0.035) without over-pruning c1 drafts.
 C1_DINKELBACH_ALPHA = 0.05
-C1_DINKELBACH_RC_SCALE = 4.0
+C1_DINKELBACH_RC_SCALE = 2.5
 C1_DINKELBACH_RC_CAP = 0.25
 C1_DINKELBACH_TAU_MAX = 0.38
+C1_DINKELBACH_TAU_FLOOR = 0.14
 _ONLINE_COST_DECAY = 0.97
 _ONLINE_COST_MIN_RC = 0.02
 _ONLINE_COST_MAX_RC = 0.50
@@ -309,6 +310,7 @@ class AdaptiveVerificationManager:
         self._step_dead_rows_rc: float | None = None
         self._c1_dinkelbach_rate: float | None = None
         self._draft_depth_provider: Callable[[np.ndarray], np.ndarray] | None = None
+        self._batch_max_query_len: int | None = None
         self._dead_row_cut = torch.empty(
             req_states.max_num_reqs, dtype=torch.int32, device=device
         )
@@ -893,7 +895,7 @@ class AdaptiveVerificationManager:
         rate = getattr(self, "_c1_dinkelbach_rate", None)
         if rate is None:
             rate = 2.0 / (1.0 + 3.0 * rc_dk)
-        tau_floor = base_tau
+        tau_floor = min(base_tau, C1_DINKELBACH_TAU_FLOOR)
         tau_now = min(C1_DINKELBACH_TAU_MAX, max(tau_floor, rate * rc_dk))
         if stale_row.size > 0:
             surv = np.cumprod(stale_row.astype(np.float64, copy=False))
@@ -1160,6 +1162,15 @@ class AdaptiveVerificationManager:
             num_non_draft_tokens_per_req,
             draft_budget,
         )
+        if num_reqs > 0:
+            self._batch_max_query_len = int(
+                np.max(
+                    num_non_draft_tokens
+                    + np.minimum(eligible_drafts, draft_budget)
+                )
+            )
+        else:
+            self._batch_max_query_len = None
         total_out_tokens = sum(num_non_draft_tokens_per_req.values()) + draft_budget
         online = getattr(self, "_online_cost", None)
         if online is not None:

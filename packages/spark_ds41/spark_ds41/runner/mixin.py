@@ -121,6 +121,49 @@ class SparkModelRunnerMixin:
             _wrapped_capture_model._spark_wrapped = True  # type: ignore[attr-defined]
             cls.capture_model = _wrapped_capture_model  # type: ignore[assignment]
 
+        orig_profile_av = cls.__dict__.get("profile_adaptive_verification")
+        if callable(orig_profile_av) and not getattr(
+            orig_profile_av, "_spark_wrapped", False
+        ):
+
+            @torch.inference_mode()
+            def _wrapped_profile_adaptive_verification(self) -> None:
+                if getattr(self, "adaptive_verification", None) is not None:
+                    self._bind_dynamic_draft_depth_provider()
+                return orig_profile_av(self)
+
+            _wrapped_profile_adaptive_verification._spark_wrapped = True  # type: ignore[attr-defined]
+            cls.profile_adaptive_verification = (  # type: ignore[assignment]
+                _wrapped_profile_adaptive_verification
+            )
+
+        orig_prepare_inputs = cls.__dict__.get("prepare_inputs")
+        if callable(orig_prepare_inputs) and not getattr(
+            orig_prepare_inputs, "_spark_wrapped", False
+        ):
+
+            def _wrapped_prepare_inputs(self, *args: Any, **kwargs: Any) -> InputBatch:
+                input_batch = orig_prepare_inputs(self, *args, **kwargs)
+                return SparkModelRunnerMixin._mark_contiguous_logits_rows(
+                    self, input_batch
+                )
+
+            _wrapped_prepare_inputs._spark_wrapped = True  # type: ignore[attr-defined]
+            cls.prepare_inputs = _wrapped_prepare_inputs  # type: ignore[assignment]
+
+        orig_sample_tokens = cls.__dict__.get("sample_tokens")
+        if callable(orig_sample_tokens) and not getattr(
+            orig_sample_tokens, "_spark_wrapped", False
+        ):
+
+            def _wrapped_sample_tokens(self, grammar_output: GrammarOutput | None):
+                return SparkModelRunnerMixin._run_spark_sample_tokens(
+                    self, orig_sample_tokens, grammar_output
+                )
+
+            _wrapped_sample_tokens._spark_wrapped = True  # type: ignore[attr-defined]
+            cls.sample_tokens = _wrapped_sample_tokens  # type: ignore[assignment]
+
     _REAL_CONTEXT_ALIGN = 256
     _REAL_CONTEXT_CHUNK = 4096
     _filling_real_context: bool = False
@@ -1198,16 +1241,50 @@ class SparkModelRunnerMixin:
     def _bind_dynamic_draft_depth_provider(self) -> None:
         av = getattr(self, "adaptive_verification", None)
         spec = getattr(self, "speculator", None)
-        if (
-            av is None
-            or spec is None
-            or getattr(av, "_draft_depth_provider", None) is not None
-        ):
+        if av is None:
             return
-        supports = getattr(spec, "_supports_dynamic_draft_depth", None)
-        provider = getattr(spec, "get_slot_draft_depths", None)
-        if callable(supports) and supports() and callable(provider):
-            av._draft_depth_provider = provider
+        if (
+            spec is not None
+            and getattr(av, "_draft_depth_provider", None) is None
+        ):
+            supports = getattr(spec, "_supports_dynamic_draft_depth", None)
+            provider = getattr(spec, "get_slot_draft_depths", None)
+            if callable(supports) and supports() and callable(provider):
+                av._draft_depth_provider = provider
+        cg_mgr = getattr(self, "cudagraph_manager", None)
+        if cg_mgr is not None and not getattr(
+            cg_mgr, "_spark_av_mql_wrapped", False
+        ):
+            orig_dispatch = cg_mgr.dispatch
+
+            def _wrapped_dispatch(
+                num_reqs,
+                num_tokens,
+                uniform_token_count,
+                num_active_loras,
+                max_query_len=None,
+                num_ubatches=1,
+            ):
+                av_mql = getattr(av, "_batch_max_query_len", None)
+                av._batch_max_query_len = None
+                if (
+                    av_mql is not None
+                    and av_mql > 0
+                    and max_query_len is not None
+                    and av_mql < max_query_len
+                ):
+                    max_query_len = av_mql
+                return orig_dispatch(
+                    num_reqs,
+                    num_tokens,
+                    uniform_token_count,
+                    num_active_loras,
+                    max_query_len=max_query_len,
+                    num_ubatches=num_ubatches,
+                )
+
+            cg_mgr.dispatch = _wrapped_dispatch
+            cg_mgr._spark_av_mql_wrapped = True
 
     def profile_adaptive_verification(self) -> None:
         if self.adaptive_verification is None:
@@ -3081,8 +3158,7 @@ class SparkModelRunnerMixin:
             )
         return output, output.num_sampled, output.num_rejected
 
-    def prepare_inputs(self, *args: Any, **kwargs: Any) -> InputBatch:
-        input_batch = super().prepare_inputs(*args, **kwargs)
+    def _mark_contiguous_logits_rows(self, input_batch: InputBatch) -> InputBatch:
         # Under adaptive verification, pure-decode steps (bonus=1, no prefill,
         # no PCP, total_num_logits == num_tokens) have cu_num_logits ==
         # query_start_loc for every request, so logits_indices[i] == i and we
@@ -3101,6 +3177,11 @@ class SparkModelRunnerMixin:
         ):
             input_batch._logits_rows_contiguous = True
         return input_batch
+
+    def prepare_inputs(self, *args: Any, **kwargs: Any) -> InputBatch:
+        return self._mark_contiguous_logits_rows(
+            super().prepare_inputs(*args, **kwargs)
+        )
 
     def _spark_try_sample(
         self,
@@ -3203,7 +3284,11 @@ class SparkModelRunnerMixin:
             output, sample_hidden_states, input_batch, sink_flags
         )
 
-    def sample_tokens(self, grammar_output: GrammarOutput | None):
+    def _run_spark_sample_tokens(
+        self,
+        orig_sample_tokens: Callable[[Any, GrammarOutput | None], Any],
+        grammar_output: GrammarOutput | None,
+    ):
         self._bind_dynamic_draft_depth_provider()
         state = getattr(self, "execute_model_state", None)
         started_context = False
@@ -3226,7 +3311,7 @@ class SparkModelRunnerMixin:
                         )
                     )
         try:
-            return super().sample_tokens(grammar_output)
+            return orig_sample_tokens(self, grammar_output)
         finally:
             if started_context:
                 finish_context = getattr(
@@ -3234,3 +3319,9 @@ class SparkModelRunnerMixin:
                 )
                 if callable(finish_context):
                     finish_context()
+
+    def sample_tokens(self, grammar_output: GrammarOutput | None):
+        return self._run_spark_sample_tokens(
+            lambda _self, g: super(SparkModelRunnerMixin, _self).sample_tokens(g),
+            grammar_output,
+        )

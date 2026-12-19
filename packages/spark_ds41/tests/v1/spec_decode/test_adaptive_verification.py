@@ -1956,11 +1956,11 @@ def test_c1_dinkelbach_tau_never_overprunes_prose_and_preserves_multi_req():
         assert dead is not None
         taus.append(float(np.exp(dead.log_tau)))
 
-    # Steady-state prose tau stays near ~0.20-0.24 (pruning tail drafts 3-4 while keeping drafts 0..2 live).
-    assert 0.20 <= taus[-1] <= 0.24, f"unexpected prose tau_c1={taus[-1]:.4f}"
+    # Steady-state prose tau stays near ~0.15-0.18 (keeping drafts 0..2 live while pruning tail drafts 3-4).
+    assert 0.14 <= taus[-1] <= 0.19, f"unexpected prose tau_c1={taus[-1]:.4f}"
     # Cumulative prose survival [0.679, 0.392, 0.210, 0.114, 0.069]: drafts 0..2 stay live.
     surv = np.cumprod(prose_cond[0])
-    assert int(np.count_nonzero(surv >= taus[-1])) >= 2
+    assert int(np.count_nonzero(surv >= taus[-1])) >= 3
 
     # High-acceptance 7-draft code adapts above prose tau up to C1_DINKELBACH_TAU_MAX.
     code7 = np.array(
@@ -2086,3 +2086,88 @@ def test_dynamic_draft_depth_provider_fillin_binding_and_c1_dinkelbach():
     )
     assert mgr.get_num_tokens({"r0": 8}, {"r0": list(range(7))}) == 8
     assert mgr._batch_budget[2] == 7
+    assert mgr._batch_max_query_len == 8
+
+
+def test_spark_mixin_init_subclass_wraps_shadowed_runner_hooks():
+    """GPUModelRunner inherits from SparkModelRunnerMixin, so __init_subclass__
+    must wrap profile_adaptive_verification, prepare_inputs, and sample_tokens
+    to bind _draft_depth_provider, tighten dispatch max_query_len, mark
+    contiguous logits rows, and launch async context projection."""
+    from spark_ds41.runner.mixin import SparkModelRunnerMixin
+    from spark_ds41.spec_decode.dspark import DSparkSpeculator
+
+    dispatched: list[int | None] = []
+    ctx_events: list[str] = []
+
+    class DummyCGMgr:
+        def dispatch(
+            self,
+            num_reqs,
+            num_tokens,
+            uniform_token_count,
+            num_active_loras,
+            max_query_len=None,
+            num_ubatches=1,
+        ):
+            dispatched.append(max_query_len)
+            return SimpleNamespace(num_tokens=num_tokens, max_query_len=max_query_len)
+
+    class DummyRunner(SparkModelRunnerMixin):
+        def profile_adaptive_verification(self) -> None:
+            pass
+
+        def prepare_inputs(self):
+            return SimpleNamespace(
+                has_prefill=False,
+                num_tokens=6,
+                logits_indices=torch.arange(6),
+            )
+
+        def sample_tokens(self, grammar_output):
+            ctx_events.append("orig_sample")
+            return "ok"
+
+    spec = object.__new__(DSparkSpeculator)
+    spec.num_speculative_steps = 7
+    spec.num_query_per_req = 8
+    spec.max_num_reqs = 4
+    spec.sample_from_anchor = False
+    spec.draft_logits = None
+    spec.acceptance_estimator = SimpleNamespace()
+    spec.use_confidence_head = True
+    spec._init_dynamic_draft_depth_state(torch.device("cpu"))
+    spec.start_async_context_projection = lambda aux, n: (
+        ctx_events.append(f"start:{n}") or True
+    )
+    spec.finish_async_context_projection = lambda: ctx_events.append("finish")
+
+    confs = np.full((2, 7), 0.90, dtype=np.float32)
+    mgr = make_manager(confs, row_cost=0.035)
+    mgr.num_draft_steps = 7
+    mgr.req_states.req_id_to_index = {"r0": 0, "r1": 1}
+    mgr.calibrated_confidence = True
+    mgr.dead_rows_tau = 0.20
+
+    runner = DummyRunner()
+    runner.adaptive_verification = mgr
+    runner.speculator = spec
+    runner.cudagraph_manager = DummyCGMgr()
+    runner.draft_context = nullcontext
+    runner.execute_model_state = SimpleNamespace(
+        aux_hidden_states=[torch.zeros(6, 4)],
+        input_batch=SimpleNamespace(num_tokens=6),
+    )
+
+    runner.profile_adaptive_verification()
+    assert mgr._draft_depth_provider is not None
+    assert mgr.get_num_tokens({"r0": 8}, {"r0": list(range(7))}) == 6
+    assert mgr._batch_max_query_len == 6
+    runner.cudagraph_manager.dispatch(1, 6, None, 0, max_query_len=8)
+    assert dispatched == [6]
+
+    batch = runner.prepare_inputs()
+    assert getattr(batch, "_logits_rows_contiguous", False) is True
+
+    assert runner.sample_tokens(None) == "ok"
+    assert ctx_events == ["start:6", "orig_sample", "finish"]

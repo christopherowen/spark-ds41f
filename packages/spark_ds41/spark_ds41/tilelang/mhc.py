@@ -3037,52 +3037,196 @@ def _mhc_pre(
         if use_l2:
             _set_l2_persist_window(stream_ptr, slab.data_ptr(), slab_bytes, True)
         try:
-            for m_off in range(0, tokens, _L2_CHUNK_ROWS):
-                mc = min(_L2_CHUNK_ROWS, tokens - m_off)
-                P_c = P_full[:mc]
-                S_c = S_full[:mc]
-                C_c = C_full[:mc]
-                Q_c = Q_full[:mc]
-                if bands > 1:
-                    if (
-                        not tail_done
-                        and finish_tail is not None
-                        and 0 < ready_bands < bands
-                    ):
-                        proj_c(
-                            x_in,
-                            source,
-                            mix_post,
-                            mix_comb,
-                            pre,
-                            fn,
-                            r_out_2d,
-                            P_c,
-                            S_c,
-                            C_c,
-                            Q_c,
-                            int(m_off),
-                            0,
-                            int(ready_bands),
-                        )
-                        finish_tail()
-                        tail_done = True
-                        proj_c(
-                            x_in,
-                            source,
-                            mix_post,
-                            mix_comb,
-                            pre,
-                            fn,
-                            r_out_2d,
-                            P_c,
-                            S_c,
-                            C_c,
-                            Q_c,
-                            int(m_off),
-                            int(ready_bands),
-                            int(bands - ready_bands),
-                        )
+            chunk_offsets = list(range(0, tokens, _L2_CHUNK_ROWS))
+            num_chunks = len(chunk_offsets)
+            if (
+                bands > 1
+                and finish_tail is not None
+                and 0 < ready_bands < bands
+                and num_chunks > 1
+            ):
+                # Overlap up to 7 chunks (~1.5-1.7 ms) of ready bands 0..ready_bands-1
+                # behind the tail-band DirectMesh RDMA transfer (~1.44 ms on ring4),
+                # eliminating the ~1.1 ms/layer exposed RDMA stall without extra peak VRAM.
+                pre_chunks = min(num_chunks, 7)
+                pre_rows = sum(
+                    min(_L2_CHUNK_ROWS, tokens - chunk_offsets[ci])
+                    for ci in range(pre_chunks)
+                )
+                pre_scratch = current_workspace_manager().get_simultaneous(
+                    ((pre_rows, splits, MIXES), torch.float32),
+                    ((pre_rows, splits), torch.float32),
+                    ((pre_rows, hidden), torch.bfloat16),
+                    ((pre_rows, splits), torch.float32),
+                )
+                P_pre, S_pre, C_pre, Q_pre = pre_scratch
+                # Phase 1: run ready bands across pre_chunks while tail RDMA flies.
+                for ci in range(pre_chunks):
+                    m_off = chunk_offsets[ci]
+                    mc = min(_L2_CHUNK_ROWS, tokens - m_off)
+                    proj_c(
+                        x_in,
+                        source,
+                        mix_post,
+                        mix_comb,
+                        pre,
+                        fn,
+                        r_out_2d,
+                        P_pre[m_off : m_off + mc],
+                        S_pre[m_off : m_off + mc],
+                        C_pre[m_off : m_off + mc],
+                        Q_pre[m_off : m_off + mc],
+                        int(m_off),
+                        0,
+                        int(ready_bands),
+                    )
+                finish_tail()
+                tail_done = True
+                # Phase 2: complete tail band + finalize for pre_chunks.
+                for ci in range(pre_chunks):
+                    m_off = chunk_offsets[ci]
+                    mc = min(_L2_CHUNK_ROWS, tokens - m_off)
+                    P_c = P_pre[m_off : m_off + mc]
+                    S_c = S_pre[m_off : m_off + mc]
+                    C_c = C_pre[m_off : m_off + mc]
+                    Q_c = Q_pre[m_off : m_off + mc]
+                    proj_c(
+                        x_in,
+                        source,
+                        mix_post,
+                        mix_comb,
+                        pre,
+                        fn,
+                        r_out_2d,
+                        P_c,
+                        S_c,
+                        C_c,
+                        Q_c,
+                        int(m_off),
+                        int(ready_bands),
+                        int(bands - ready_bands),
+                    )
+                    fin_c(
+                        P_c,
+                        S_c,
+                        C_c,
+                        Q_c,
+                        scale,
+                        base,
+                        norm,
+                        post[m_off : m_off + mc],
+                        comb[m_off : m_off + mc],
+                        pre_out[m_off : m_off + mc],
+                        y[m_off : m_off + mc],
+                        y_q[m_off : m_off + mc],
+                        y_sf[m_off : m_off + mc],
+                    )
+                # Phase 3: remaining chunks run all bands in the L2-persisting slab.
+                for ci in range(pre_chunks, num_chunks):
+                    m_off = chunk_offsets[ci]
+                    mc = min(_L2_CHUNK_ROWS, tokens - m_off)
+                    P_c = P_full[:mc]
+                    S_c = S_full[:mc]
+                    C_c = C_full[:mc]
+                    Q_c = Q_full[:mc]
+                    proj_c(
+                        x_in,
+                        source,
+                        mix_post,
+                        mix_comb,
+                        pre,
+                        fn,
+                        r_out_2d,
+                        P_c,
+                        S_c,
+                        C_c,
+                        Q_c,
+                        int(m_off),
+                        0,
+                        int(bands),
+                    )
+                    fin_c(
+                        P_c,
+                        S_c,
+                        C_c,
+                        Q_c,
+                        scale,
+                        base,
+                        norm,
+                        post[m_off : m_off + mc],
+                        comb[m_off : m_off + mc],
+                        pre_out[m_off : m_off + mc],
+                        y[m_off : m_off + mc],
+                        y_q[m_off : m_off + mc],
+                        y_sf[m_off : m_off + mc],
+                    )
+            else:
+                for m_off in chunk_offsets:
+                    mc = min(_L2_CHUNK_ROWS, tokens - m_off)
+                    P_c = P_full[:mc]
+                    S_c = S_full[:mc]
+                    C_c = C_full[:mc]
+                    Q_c = Q_full[:mc]
+                    if bands > 1:
+                        if (
+                            not tail_done
+                            and finish_tail is not None
+                            and 0 < ready_bands < bands
+                        ):
+                            proj_c(
+                                x_in,
+                                source,
+                                mix_post,
+                                mix_comb,
+                                pre,
+                                fn,
+                                r_out_2d,
+                                P_c,
+                                S_c,
+                                C_c,
+                                Q_c,
+                                int(m_off),
+                                0,
+                                int(ready_bands),
+                            )
+                            finish_tail()
+                            tail_done = True
+                            proj_c(
+                                x_in,
+                                source,
+                                mix_post,
+                                mix_comb,
+                                pre,
+                                fn,
+                                r_out_2d,
+                                P_c,
+                                S_c,
+                                C_c,
+                                Q_c,
+                                int(m_off),
+                                int(ready_bands),
+                                int(bands - ready_bands),
+                            )
+                        else:
+                            if not tail_done and finish_tail is not None:
+                                finish_tail()
+                                tail_done = True
+                            proj_c(
+                                x_in,
+                                source,
+                                mix_post,
+                                mix_comb,
+                                pre,
+                                fn,
+                                r_out_2d,
+                                P_c,
+                                S_c,
+                                C_c,
+                                Q_c,
+                                int(m_off),
+                                0,
+                                int(bands),
+                            )
                     else:
                         if not tail_done and finish_tail is not None:
                             finish_tail()
@@ -3100,51 +3244,27 @@ def _mhc_pre(
                             C_c,
                             Q_c,
                             int(m_off),
-                            0,
-                            int(bands),
                         )
-                else:
-                    if not tail_done and finish_tail is not None:
-                        finish_tail()
-                        tail_done = True
-                    proj_c(
-                        x_in,
-                        source,
-                        mix_post,
-                        mix_comb,
-                        pre,
-                        fn,
-                        r_out_2d,
+                    fin_c(
                         P_c,
                         S_c,
                         C_c,
                         Q_c,
-                        int(m_off),
+                        scale,
+                        base,
+                        norm,
+                        post[m_off : m_off + mc],
+                        comb[m_off : m_off + mc],
+                        pre_out[m_off : m_off + mc],
+                        y[m_off : m_off + mc],
+                        y_q[m_off : m_off + mc],
+                        y_sf[m_off : m_off + mc],
                     )
-                fin_c(
-                    P_c,
-                    S_c,
-                    C_c,
-                    Q_c,
-                    scale,
-                    base,
-                    norm,
-                    post[m_off : m_off + mc],
-                    comb[m_off : m_off + mc],
-                    pre_out[m_off : m_off + mc],
-                    y[m_off : m_off + mc],
-                    y_q[m_off : m_off + mc],
-                    y_sf[m_off : m_off + mc],
-                )
         finally:
             if use_l2:
                 _set_l2_persist_window(stream_ptr, 0, 0, False)
                 if _L2_PERSIST_SCOPE_DEPTH.get(dev_idx, 0) == 0:
                     _restore_l2_persist_limit(dev_idx)
-                else:
-                    rt = _get_cudart()
-                    if rt is not None:
-                        rt.cudaCtxResetPersistingL2Cache()
         return
     use_async = (
         _async_sinkhorn_active()

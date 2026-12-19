@@ -210,18 +210,15 @@ def _reset_l2_persist_window(dev_idx: int, stream_ptr: int) -> None:
     rt.cudaStreamSetAttribute(
         ctypes.c_void_p(stream_ptr), 1, ctypes.byref(attr)
     )
-    # Clearing the stream policy alone leaves already-persisted lines pinned in
-    # L2 across subsequent layers, starving non-persisted GEMMs of half the L2.
-    # Reset the persisting lines asynchronously while keeping the device limit
-    # intact inside l2_persist_scope (zero cudaDeviceSetLimit syncs).
-    rt.cudaCtxResetPersistingL2Cache()
-    if (
-        not _tl_mhc.l2_persist_scope_active(dev_idx)
-        and _L2_PERSIST_DEV_LIMIT.get(dev_idx, 0) != 0
-    ):
-        # Standalone call outside l2_persist_scope: restore 0 when done.
-        rt.cudaDeviceSetLimit(6, ctypes.c_size_t(0))
-        _L2_PERSIST_DEV_LIMIT[dev_idx] = 0
+    if not _tl_mhc.l2_persist_scope_active(dev_idx):
+        # Standalone call outside l2_persist_scope: reset persisting lines and
+        # restore device limit once done. Never call cudaCtxResetPersistingL2Cache
+        # per-layer inside l2_persist_scope because it is context-wide and
+        # stalls async multi-layer prefill enqueue.
+        rt.cudaCtxResetPersistingL2Cache()
+        if _L2_PERSIST_DEV_LIMIT.get(dev_idx, 0) != 0:
+            rt.cudaDeviceSetLimit(6, ctypes.c_size_t(0))
+            _L2_PERSIST_DEV_LIMIT[dev_idx] = 0
 
 
 def default_moe_bands(hidden: int) -> int:
@@ -4428,7 +4425,11 @@ __device__ __forceinline__ uint32_t tl_roce_doorbell_weighted(
     uint32_t seq,
     int* rung) {
   if (weight == 0u) return 0u;
-  roce_fence_acq_rel_sys();
+  // GPU-scope release makes this CTA's stores visible to all CTAs on the GPU;
+  // only the final CTA executes the single system-scope fence inside
+  // roce_doorbell_anygrid before ringing the NIC doorbell (eliminating
+  // thousands of redundant per-CTA fence.acq_rel.sys stalls at M>=48).
+  __threadfence();
   uint32_t prior = tl_atomic_add_acq_rel_u32(
       reinterpret_cast<uint32_t*>(stage_counter), weight);
   if (prior + weight != target) return 0u;
