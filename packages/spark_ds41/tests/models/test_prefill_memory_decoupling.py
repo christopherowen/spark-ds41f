@@ -879,6 +879,11 @@ class TestAttentionPrefillMemoryDecoupling(unittest.TestCase):
             )
         self.assertEqual(seen_calls, [("decode", 3, 3, 3), ("extend", 5, 5, 5)])
 
+        # Verify tile_extend guards against active breakable-graph capture, not the
+        # global PIECEWISE config flag (so TP1/TP2 PIECEWISE eager prefills tile!).
+        src = _ATTENTION_PY.read_text()
+        self.assertIn("and not BreakableCUDAGraphCapture.is_active()", src)
+
 
 if __name__ == "__main__":
     unittest.main()

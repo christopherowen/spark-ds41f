@@ -2279,7 +2279,7 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
             and self.n_local_heads > 0
             and rows > extend_tile
             and (swa is None or not swa.is_decode)
-            and not is_breakable_cudagraph_enabled()
+            and not BreakableCUDAGraphCapture.is_active()
             and not torch.cuda.is_current_stream_capturing()
             and "forward_mqa" not in self.__dict__
         )
