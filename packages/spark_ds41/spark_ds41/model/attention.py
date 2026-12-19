@@ -809,8 +809,17 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
         if getattr(self, "is_draft", False) and self._decode_capacity > 0:
             self._extend_capacity = self._decode_capacity
         else:
+            local_heads = int(getattr(self, "n_local_heads", 16) or 16)
+            if local_heads > 16:
+                # Keep Q/O working set bounded on TP1 (64 heads -> 2048 rows)
+                # and TP2 (32 heads -> 4096 rows) to match TP4's 16-head budget.
+                head_tile = max(2048, (self.EXTEND_TILE * 16) // local_heads)
+                head_tile = max(2048, (head_tile // 256) * 256)
+                extend_tile = min(self.EXTEND_TILE, head_tile)
+            else:
+                extend_tile = self.EXTEND_TILE
             self._extend_capacity = min(
-                self.capacity, max(self.EXTEND_TILE, self._decode_capacity)
+                self.capacity, max(extend_tile, self._decode_capacity)
             )
         for mode, capacity in (
             ("decode", self._decode_capacity),
@@ -3023,7 +3032,7 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
                     output = self._alloc_attn_out(q_shape_stub, device=q_tile.device)
                 self._attend_extend_tile(
                     q_tile,
-                    output[lo:hi],
+                    self._slice_mqa_output(output, lo, hi),
                     positions[lo:hi],
                     swa,
                     main,
@@ -3491,7 +3500,7 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
             self._attend(
                 "decode",
                 q_tile[:dec_end],
-                o_tile[:dec_end],
+                self._slice_mqa_output(o_tile, 0, dec_end),
                 scratch=list(dec_scratch),
                 positions=positions[lo:dec_hi],
                 swa_indices=swa_indices[lo:dec_hi],
@@ -3501,7 +3510,7 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
             if dec_hi < hi:
                 self._attend_extend_tile(
                     q_tile[dec_end:],
-                    o_tile[dec_end:],
+                    self._slice_mqa_output(o_tile, dec_end, hi - lo),
                     positions[dec_hi:hi],
                     swa,
                     main,
@@ -3689,6 +3698,9 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
                         out_full = self._alloc_attn_out(stub, device=device)
                     if isinstance(out_full, torch.Tensor):
                         out_full[lo:hi].copy_(o_tile)
+                    elif isinstance(out_full, tuple):
+                        out_full[0][lo:hi].copy_(o_tile[0])
+                        out_full[1][lo:hi].copy_(o_tile[1])
                     else:
                         out_full.values[lo:hi].copy_(o_tile.values)
                         out_full.scales[lo:hi].copy_(o_tile.scales)
@@ -4145,7 +4157,7 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
             self._attend(
                 "decode",
                 q[:decode_rows],
-                output[:decode_rows],
+                self._slice_mqa_output(output, 0, decode_rows),
                 scratch=list(dec_scratch),
                 positions=positions[:decode_rows],
                 swa_indices=swa_indices[:decode_rows],
@@ -4161,7 +4173,7 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
                     lo, hi = decode_rows + sub_lo, decode_rows + sub_hi
                     self._attend_extend_tile(
                         q[lo:hi],
-                        output[lo:hi],
+                        self._slice_mqa_output(output, lo, hi),
                         positions[lo:hi],
                         swa,
                         main,
@@ -4474,6 +4486,15 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase):
         self, q: torch.Tensor, *, zeros: bool = False, device=None
     ):
         dev = q.device if device is None else device
+        if getattr(self, "_mqa_emits_mxfp8", False) and q.shape[1] > 0:
+            rows, heads, d = q.shape
+            if zeros:
+                v = torch.zeros((rows, heads, d), dtype=torch.float8_e4m3fn, device=dev)
+                s = torch.full((rows, heads, d // 32), 127, dtype=torch.uint8, device=dev)
+            else:
+                v = torch.empty((rows, heads, d), dtype=torch.float8_e4m3fn, device=dev)
+                s = torch.empty((rows, heads, d // 32), dtype=torch.uint8, device=dev)
+            return (v, s)
         wo = getattr(self, "_wo_projection_weights", None)
         if getattr(wo, "accepts_mxfp8", False) and q.shape[1] > 0:
             rows, heads, d = q.shape

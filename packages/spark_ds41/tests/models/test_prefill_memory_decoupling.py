@@ -804,6 +804,79 @@ class TestAttentionPrefillMemoryDecoupling(unittest.TestCase):
         self.assertTrue(torch.equal(out_ref, out_tiled))
         self.assertLessEqual(tiled_layer.peak_o_rows, 8)
 
+    def test_head_scaled_extend_capacity_and_tuple_mxfp8_slicing(self):
+        """TP1/TP2 cap extend tile by head count, and MXFP8 (v, s) tuples slice
+        per-row in _attend_split, _attend_tile_range, and _alloc_attn_out."""
+        from spark_ds41.model import attention as attn_mod
+        from vllm.v1.worker import workspace as ws_mod
+
+        tp1 = self._make_stub_layer(capacity=8192, decode_rows=24, n_local_heads=64)
+        tp2 = self._make_stub_layer(capacity=8192, decode_rows=96, n_local_heads=32)
+        tp4 = self._make_stub_layer(capacity=16384, decode_rows=192, n_local_heads=16)
+        self.assertEqual(tp1._extend_capacity, 2048)
+        self.assertEqual(tp2._extend_capacity, 4096)
+        self.assertEqual(tp4._extend_capacity, 8192)
+
+        # Verify _alloc_attn_out returns a (v, s) tuple when _mqa_emits_mxfp8 is set,
+        # and _attend_split / _attend_tile_range pass exact row-sliced tuples to _attend.
+        layer = self._make_stub_layer(
+            capacity=64, decode_rows=4, n_local_heads=2, extend_tile=8
+        )
+        layer._mqa_emits_mxfp8 = True
+        layer.topk_indices_buffer = torch.zeros((64, 512), dtype=torch.int32)
+        q = torch.randn((19, 2, 64), dtype=torch.bfloat16)
+        out_tuple = layer._alloc_attn_out(q)
+        self.assertIsInstance(out_tuple, tuple)
+        self.assertEqual(len(out_tuple), 2)
+        self.assertEqual(tuple(out_tuple[0].shape), (19, 2, 64))
+        self.assertEqual(tuple(out_tuple[1].shape), (19, 2, 2))
+
+        seen_calls: list[tuple[str, int, int, int]] = []
+
+        def fake_attend(mode, q_in, out_in, **kwargs):
+            self.assertIsInstance(out_in, tuple)
+            self.assertEqual(len(out_in), 2)
+            seen_calls.append(
+                (mode, q_in.shape[0], out_in[0].shape[0], out_in[1].shape[0])
+            )
+            self.assertEqual(q_in.shape[0], out_in[0].shape[0])
+            self.assertEqual(q_in.shape[0], out_in[1].shape[0])
+
+        layer._attend = fake_attend
+        layer._attention_scratch_specs = lambda mode, r, **kw: ()
+        layer._shared_decode_metadata = lambda swa, main, r, specs, dev, **kw: tuple(
+            torch.zeros(shape, dtype=dtype, device=dev) for shape, dtype in specs
+        )
+        layer._write_decode_metadata = lambda arena, swa, main, r, **kw: None
+        positions = torch.arange(19, dtype=torch.int64)
+        swa = SimpleNamespace(num_decode_tokens=3)
+        main = SimpleNamespace()
+        mgr = ws_mod.WorkspaceManager(torch.device("cpu"))
+        with (
+            patch.object(attn_mod, "current_workspace_manager", lambda: mgr),
+            patch.object(ws_mod, "dbo_current_ubatch_id", lambda: 0),
+        ):
+            layer._attend_split(q, out_tuple, positions, swa, main, layer, 19, 3)
+        self.assertEqual(seen_calls, [("decode", 3, 3, 3), ("extend", 8, 8, 8), ("extend", 8, 8, 8)])
+
+        seen_calls.clear()
+        with (
+            patch.object(attn_mod, "current_workspace_manager", lambda: mgr),
+            patch.object(ws_mod, "dbo_current_ubatch_id", lambda: 0),
+        ):
+            layer._attend_tile_range(
+                q[:8],
+                layer._slice_mqa_output(out_tuple, 0, 8),
+                positions,
+                swa,
+                main,
+                layer,
+                0,
+                8,
+                3,
+            )
+        self.assertEqual(seen_calls, [("decode", 3, 3, 3), ("extend", 5, 5, 5)])
+
 
 if __name__ == "__main__":
     unittest.main()
