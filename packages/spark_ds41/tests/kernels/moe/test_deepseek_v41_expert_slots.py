@@ -2287,25 +2287,29 @@ def test_v2_1bit_csr_slot_cache_and_pool_roundtrip_bit_exact(
             assert torch.equal(ref_asc.view(torch.int16), got_sw.view(torch.int16))
         else:
             rb = cache.run(slot_plan, x_q, ids, tw, None, shared=sh, allow_banded=True)
-            assert hasattr(rb, "_sp_banded_direct")
             bands = slot_plan._default_bands
             band_h = hidden // bands
             local_rows = rows_sw // world_size
-            send_buf = torch.empty(
-                (world_size, local_rows, band_h), dtype=torch.bfloat16, device="cuda"
-            )
-            recv_self = torch.empty(
-                (local_rows, band_h), dtype=torch.bfloat16, device="cuda"
-            )
             assembled = torch.empty((rows_sw, hidden), dtype=torch.bfloat16, device="cuda")
-            for b in range(bands):
-                rb._sp_banded_direct(b, send_buf, recv_self, 0, world_size, local_rows, 0)
-                assembled[:local_rows, b * band_h : (b + 1) * band_h] = recv_self
-                for r in range(1, world_size):
-                    assembled[
-                        r * local_rows : (r + 1) * local_rows,
-                        b * band_h : (b + 1) * band_h,
-                    ] = send_buf[r]
+            if hasattr(rb, "_sp_banded_direct"):
+                send_buf = torch.empty(
+                    (world_size, local_rows, band_h), dtype=torch.bfloat16, device="cuda"
+                )
+                recv_self = torch.empty(
+                    (local_rows, band_h), dtype=torch.bfloat16, device="cuda"
+                )
+                for b in range(bands):
+                    rb._sp_banded_direct(b, send_buf, recv_self, 0, world_size, local_rows, 0)
+                    assembled[:local_rows, b * band_h : (b + 1) * band_h] = recv_self
+                    for r in range(1, world_size):
+                        assembled[
+                            r * local_rows : (r + 1) * local_rows,
+                            b * band_h : (b + 1) * band_h,
+                        ] = send_buf[r]
+            else:
+                for b in range(bands):
+                    combine_band = rb(b)
+                    combine_band(0, rows_sw, assembled[:, b * band_h : (b + 1) * band_h])
             torch.cuda.synchronize()
             assert torch.equal(ref_asc.view(torch.int16), assembled.view(torch.int16))
     finally:

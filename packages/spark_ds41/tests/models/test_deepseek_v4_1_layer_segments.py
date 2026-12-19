@@ -1781,3 +1781,51 @@ def test_mid_group_cut_preserves_topk_indices_across_intervening_clobber(monkeyp
     assert carry_at_8 is not None
     assert carry_at_8.saved_topk_indices is None
     assert carry_at_8.saved_topk_source_layer is None
+
+
+def test_non_final_segment_exit_awaits_rank_order_parts_finish_tail(monkeypatch):
+    """Non-final segment exit must call ``RankOrderParts.finish()`` before
+    cloning ``hidden_states.packed`` so any deferred banded RDMA tail lands
+    in the carry buffer before the clone reads it."""
+    num_tokens = 8
+    h = _build_synthetic_model(
+        monkeypatch,
+        num_layers=6,
+        hidden_size=16,
+        max_tokens=32,
+        ced_decoder_start=4,
+        aux_layers=(),
+        with_engram=False,
+        with_sink=False,
+        sp_min_rows=4,
+        sp_world_size=2,
+        sp_rank=0,
+        sp_unreduced=True,
+        dtype=torch.float32,
+        device=torch.device("cpu"),
+    )
+    finished = [False]
+    orig_l1_forward = h.model.layers[1].forward
+
+    class _DeferredTailParts(_StubRankOrderParts):
+        def finish(self) -> None:
+            finished[0] = True
+            self.packed.fill_(7.25)
+
+    def _wrapped_l1(*args, **kwargs):
+        hidden, residual, post_mix, res_mix, pre_mix = orig_l1_forward(*args, **kwargs)
+        buf = h.scratch.sp_parts_buffer[:2, : residual.shape[0]].zero_()
+        return _DeferredTailParts(buf), residual, post_mix, res_mix, pre_mix
+
+    h.model.layers[1].forward = _wrapped_l1
+    ids = torch.arange(1, num_tokens + 1, dtype=torch.long)
+    pos = torch.arange(num_tokens, dtype=torch.long)
+    h.model.set_prefill_layer_segment("req-tail", (0, 2), is_final=False)
+    h.model.forward(ids, pos, None)
+
+    assert finished[0] is True
+    carry = h.model._paused_prefill_carry
+    assert carry is not None
+    assert carry.is_unreduced_parts is True
+    assert torch.all(carry.hidden_states == 7.25)
+    assert carry.hidden_states.data_ptr() != h.scratch.sp_parts_buffer.data_ptr()

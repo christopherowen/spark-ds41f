@@ -1215,6 +1215,7 @@ class GLPSteering(nn.Module):
         if not self.steer_attn_enabled or layer not in self.layers or rows is None:
             return
         if isinstance(hidden_states, RankOrderParts):
+            hidden_states.finish()
             parts = (
                 hidden_states.sum().unsqueeze(0)
                 if hidden_states.addend is not None
@@ -1273,6 +1274,7 @@ class GLPSteering(nn.Module):
         if layer not in self.layers:
             return
         if isinstance(hidden_states, RankOrderParts):
+            hidden_states.finish()
             parts = (
                 hidden_states.sum().unsqueeze(0)
                 if hidden_states.addend is not None

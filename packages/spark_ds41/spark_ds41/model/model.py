@@ -61,6 +61,7 @@ from vllm.utils.gpu_sync_debug import gpu_sync_allowed
 from vllm.v1.attention.backends.registry import AttentionBackendEnum
 from spark_ds41.sampling.sink import SinkConfig
 from vllm.v1.worker.ubatching import dbo_current_ubatch_id
+from vllm.v1.worker.workspace import current_workspace_manager
 
 from spark_ds41.model import kernels, l2_prefetch, sp_prefill
 from spark_ds41.tilelang.roce_direct import (
@@ -750,6 +751,111 @@ def _is_rank_order_parts(x: object) -> bool:
         and not isinstance(x, torch.Tensor)
         and isinstance(getattr(x, "packed", None), torch.Tensor)
     )
+
+
+def _iter_buffer_tensors(obj: object) -> Iterable[torch.Tensor]:
+    if obj is None:
+        return
+    if isinstance(obj, torch.Tensor):
+        yield obj
+    elif isinstance(obj, dict):
+        for val in obj.values():
+            yield from _iter_buffer_tensors(val)
+    elif isinstance(obj, (list, tuple, set)):
+        for val in obj:
+            yield from _iter_buffer_tensors(val)
+
+
+def _tensor_byte_range(tensor: torch.Tensor) -> tuple[int, int] | None:
+    if tensor.numel() == 0:
+        return None
+    elem_size = tensor.element_size()
+    ptr = tensor.data_ptr()
+    if ptr == 0:
+        return None
+    if tensor.is_contiguous():
+        return ptr, ptr + tensor.numel() * elem_size
+    min_off = 0
+    max_off = 0
+    for dim, stride in zip(tensor.shape, tensor.stride()):
+        span = (dim - 1) * stride
+        if span < 0:
+            min_off += span
+        else:
+            max_off += span
+    return ptr + min_off * elem_size, ptr + (max_off + 1) * elem_size
+
+
+def _reusable_buffer_ranges(
+    model: object | None = None,
+) -> dict[torch.device, list[tuple[int, int]]]:
+    buffers: list[torch.Tensor] = []
+    try:
+        mgr = current_workspace_manager()
+    except (AssertionError, RuntimeError):
+        mgr = None
+    if mgr is not None:
+        for attr in ("_current_workspaces", "_moe_output_buffers"):
+            buffers.extend(_iter_buffer_tensors(getattr(mgr, attr, None)))
+    try:
+        mesh = sp_prefill._tp_direct_mesh()
+    except Exception:
+        mesh = None
+    if mesh is not None:
+        slab = getattr(mesh, "slab_tensor", None)
+        if isinstance(slab, torch.Tensor):
+            buffers.append(slab)
+    if model is not None:
+        for attr in (
+            "_encoder_only_zeros",
+            "_graph_outputs",
+            "_sink_columns",
+            "topk_indices_buffer",
+            "prepared_engram_hashes",
+        ):
+            buffers.extend(_iter_buffer_tensors(getattr(model, attr, None)))
+    ranges: dict[torch.device, list[tuple[int, int]]] = {}
+    for buf in buffers:
+        span = _tensor_byte_range(buf)
+        if span is not None:
+            ranges.setdefault(buf.device, []).append(span)
+    return ranges
+
+
+def _clone_if_workspace_backed(
+    tensor: torch.Tensor,
+    model: object | None = None,
+    *,
+    _ranges: dict[torch.device, list[tuple[int, int]]] | None = None,
+) -> torch.Tensor:
+    """Clone ``tensor`` only when its memory aliases a reusable workspace or
+    static buffer; otherwise keep the freshly allocated tensor directly."""
+    span = _tensor_byte_range(tensor)
+    if span is None:
+        return tensor
+    t_lo, t_hi = span
+    ranges = _reusable_buffer_ranges(model) if _ranges is None else _ranges
+    for b_lo, b_hi in ranges.get(tensor.device, ()):
+        if t_lo < b_hi and b_lo < t_hi:
+            return tensor.clone()
+    return tensor
+
+
+def _prefetch_deferred_engrams(
+    targets: list[tuple[int, typing.Any]],
+    saved_engram_early: dict[int, typing.Any],
+) -> None:
+    """Warm deferred disk Engram layers (e.g. L14) in the background on segment 0
+    and cache the materialized host row IDs for the later segment."""
+    if not targets:
+        return
+    for deferred_idx, disk_rows in targets:
+        early_val = saved_engram_early.get(deferred_idx)
+        early_ids = early_val() if callable(early_val) else early_val
+        if early_ids is not None:
+            saved_engram_early[deferred_idx] = early_ids
+            disk_rows.prefetch(early_ids)
+    targets.clear()
 
 
 def _local_engrams_with_layer_idx(model: object) -> tuple[tuple[int, typing.Any], ...]:
@@ -1587,6 +1693,9 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
                     for idx, val in carry.saved_engram_early.items()
                     if idx >= loop_end
                 }
+                for idx, val in deferred_engram_early.items():
+                    if idx >= loop_end and idx not in saved_engram_early:
+                        saved_engram_early[idx] = val
                 saved_engram_hashes = {
                     idx: val
                     for idx, val in carry.saved_engram_hashes.items()
@@ -1892,6 +2001,24 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
                         else full_lora_rows
                     )
 
+            deferred_engram_prefetch_targets: list[tuple[int, typing.Any]] = []
+            if (
+                self.disk_engram
+                and active_segment is not None
+                and deferred_engram_early
+            ):
+                for idx, engram in all_engrams:
+                    if idx >= loop_end and idx in saved_engram_early:
+                        disk_rows = getattr(
+                            getattr(engram, "embed_tokens", None),
+                            "disk_rows",
+                            None,
+                        )
+                        if disk_rows is not None and callable(
+                            getattr(disk_rows, "prefetch", None)
+                        ):
+                            deferred_engram_prefetch_targets.append((idx, disk_rows))
+
             if l2_prefetch.ENABLED and not self._l2pf_ready:
                 self._build_l2_prefetch()
             first_layer = (
@@ -2118,6 +2245,14 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
                             prefetch_fn = self._pending_engram_prefetch
                             self._pending_engram_prefetch = None
                             prefetch_fn()
+                        elif (
+                            getattr(layer.engram, "layer_hash_index", 0) == 0
+                            and deferred_engram_prefetch_targets
+                        ):
+                            _prefetch_deferred_engrams(
+                                deferred_engram_prefetch_targets,
+                                saved_engram_early,
+                            )
                     if boundary_indices is not None:
                         sp = None  # The boundary returns replicated compact decoder rows.
                     if pending_aux_out is not None:
@@ -2246,6 +2381,20 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
                             with gpu_sync_allowed():
                                 ced_boundary_event.synchronize()
 
+            if deferred_engram_prefetch_targets:
+                _prefetch_deferred_engrams(
+                    deferred_engram_prefetch_targets,
+                    saved_engram_early,
+                )
+            if (
+                not is_non_final_exit
+                and seg_is_final
+                and getattr(self, "_pending_engram_prefetch", None) is not None
+            ):
+                prefetch_fn = self._pending_engram_prefetch
+                self._pending_engram_prefetch = None
+                prefetch_fn()
+
             if is_non_final_exit:
                 if isinstance(hidden_states, DirectRocePending):
                     hidden_states = hidden_states.materialize()
@@ -2258,12 +2407,36 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
                 assert res_mix is not None
                 assert pre_mix is not None
                 is_unreduced = _is_rank_order_parts(hidden_states)
-                saved_hidden = (
-                    hidden_states.packed.clone()
-                    if is_unreduced
-                    else hidden_states.clone()
+                if is_unreduced:
+                    finish_fn = getattr(hidden_states, "finish", None)
+                    if callable(finish_fn):
+                        finish_fn()
+                reusable_ranges = _reusable_buffer_ranges(self)
+                saved_hidden = _clone_if_workspace_backed(
+                    hidden_states.packed if is_unreduced else hidden_states,
+                    self,
+                    _ranges=reusable_ranges,
                 )
-                saved_residual = residual.clone()
+                saved_residual = _clone_if_workspace_backed(
+                    residual,
+                    self,
+                    _ranges=reusable_ranges,
+                )
+                saved_post_mix = _clone_if_workspace_backed(
+                    post_mix,
+                    self,
+                    _ranges=reusable_ranges,
+                )
+                saved_res_mix = _clone_if_workspace_backed(
+                    res_mix,
+                    self,
+                    _ranges=reusable_ranges,
+                )
+                saved_pre_mix = _clone_if_workspace_backed(
+                    pre_mix,
+                    self,
+                    _ranges=reusable_ranges,
+                )
                 saved_glp_active = bool(
                     self.glp is not None and getattr(self.glp, "step_active", False)
                 )
@@ -2298,9 +2471,9 @@ class DeepseekV4Model(nn.Module, EagleModelMixin):
                     full_num_tokens=full_num_tokens,
                     residual=saved_residual,
                     hidden_states=saved_hidden,
-                    post_mix=post_mix.clone(),
-                    res_mix=res_mix.clone(),
-                    pre_mix=pre_mix.clone(),
+                    post_mix=saved_post_mix,
+                    res_mix=saved_res_mix,
+                    pre_mix=saved_pre_mix,
                     is_unreduced_parts=is_unreduced,
                     parts_cls=type(hidden_states) if is_unreduced else None,
                     sp_rows=sp,
