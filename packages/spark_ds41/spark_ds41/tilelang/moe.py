@@ -3891,7 +3891,7 @@ def moe_w2_l2_ticket_band(
                                         r = tx // 4
                                         col = (tx % 4) * 16
                                         if r < block_M:
-                                            if persist_l2 and a_evict == "evict_first":
+                                            if a_evict == "evict_first":
                                                 T.call_extern(
                                                     "handle",
                                                     "tl_w2_cp_async_ef16_z",
@@ -7876,7 +7876,8 @@ class MoeExpertsV41Plan:
                     swizzle_panel=ws_tall_swizzle,
                     swiglu_limit=self.swiglu_limit,
                     slot_map=self.slot_map,
-                    dyn_b_evict=False,
+                    dyn_b_evict=True,
+                    half_tile_fastpath=False,
                 )
             else:
                 tall_gu_opts = {
@@ -8049,7 +8050,7 @@ class MoeExpertsV41Plan:
                     num_sms=num_sms,
                     block_M=TALL_BLOCK_M,
                     a_evict="evict_first",
-                    persist_l2=True,
+                    persist_l2=False,
                     slot_map=self.slot_map,
                 )
         if self.has_decode_1bit:
@@ -8208,7 +8209,7 @@ class MoeExpertsV41Plan:
                 dev = torch.device("cuda", torch.cuda.current_device())
                 self._ensure_decode_1bit_buffers(
                     self._default_decode_rows_cap(),
-                    layout_tiles(3, self.topk, self.decode_block_M, self.num_experts),
+                    layout_tiles(8, self.topk, self.decode_block_M, self.num_experts),
                     dev,
                 )
 
@@ -8246,15 +8247,15 @@ class MoeExpertsV41Plan:
             )
         if self.has_mega_decode_1bit:
             mega_tiles = layout_tiles(
-                3, self.topk, self.decode_block_M, self.num_experts
+                8, self.topk, self.decode_block_M, self.num_experts
             )
             need_mega = (
                 self._decode_exp_done is None
                 or self._decode_exp_done.device != device
-                or (rows <= 3 and self._decode_exp_done.shape[0] < tiles)
+                or (rows <= 8 and self._decode_exp_done.shape[0] < tiles)
             )
             if need_mega:
-                tcap = max(tiles if rows <= 3 else 0, mega_tiles)
+                tcap = max(tiles if rows <= 8 else 0, mega_tiles)
                 self._decode_exp_done = torch.zeros(
                     (tcap,), dtype=torch.uint32, device=device
                 )
@@ -8579,7 +8580,7 @@ class MoeExpertsV41Plan:
             exc_data2 = dummy_exc
 
         if (
-            2 <= rows <= 3
+            2 <= rows <= 8
             and self.has_mega_decode_1bit
             and hasattr(self, "decode_mega_1bit")
         ):

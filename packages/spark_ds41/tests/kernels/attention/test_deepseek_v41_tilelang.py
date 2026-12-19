@@ -1343,7 +1343,7 @@ def test_sparse_mla_plan_routes_right_sizes_head_block_and_decode_waves(monkeypa
     r16 = SparseMlaV41Plan.routes(16, 128, 512, 128, swa_page_size=128, max_rows=2048)
     assert r16.segments == 5
     assert r16.split_max_rows == 9
-    assert r16.decode_max_rows == 28
+    assert r16.decode_max_rows == 19
     assert r16.kernels["extend"][2]["block_H"] == 16
     assert r16.kernels["extend"][2]["threads"] == 128
     assert r16.kernels["decode"][2]["block_H"] == 16

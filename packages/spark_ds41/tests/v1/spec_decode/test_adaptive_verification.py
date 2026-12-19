@@ -1936,9 +1936,9 @@ def test_dead_rows_estimator_recovers_after_zero_acceptance_burst():
     )
 
 
-def test_c1_dinkelbach_tau_never_overprunes_prose_and_preserves_multi_req():
-    """c1 Dinkelbach DeadRows tau stays calibrated on tp4 (row_cost=0.035) prose
-    and code survival while preserving multi-request (c8/c32) cuts."""
+def test_c1_calibrated_tau_never_overprunes_prose_and_preserves_multi_req():
+    """c1 calibrated DeadRows tau stays at effective_dead_rows_tau on tp4
+    (row_cost=0.035) prose and code while preserving multi-request (c8/c32) cuts."""
     # Real c1 prose conditional survival curve: [0.679, 0.577, 0.537, 0.543, 0.600].
     prose_cond = np.array([[0.679, 0.577, 0.537, 0.543, 0.600]], dtype=np.float32)
     mgr = make_manager(prose_cond, row_cost=0.035)
@@ -1956,13 +1956,14 @@ def test_c1_dinkelbach_tau_never_overprunes_prose_and_preserves_multi_req():
         assert dead is not None
         taus.append(float(np.exp(dead.log_tau)))
 
-    # Steady-state prose tau stays near ~0.15-0.18 (keeping drafts 0..2 live while pruning tail drafts 3-4).
-    assert 0.14 <= taus[-1] <= 0.19, f"unexpected prose tau_c1={taus[-1]:.4f}"
+    # Calibrated c1 tau matches effective_dead_rows_tau (~0.1386, keeping drafts 0..2 live).
+    expected_c1_tau = mgr.effective_dead_rows_tau(num_reqs=1)
+    assert taus[-1] == pytest.approx(expected_c1_tau, rel=1e-4)
     # Cumulative prose survival [0.679, 0.392, 0.210, 0.114, 0.069]: drafts 0..2 stay live.
     surv = np.cumprod(prose_cond[0])
     assert int(np.count_nonzero(surv >= taus[-1])) >= 3
 
-    # High-acceptance 7-draft code adapts above prose tau up to C1_DINKELBACH_TAU_MAX.
+    # High-acceptance 7-draft code keeps all 7 drafts live under calibrated c1 tau.
     code7 = np.array(
         [[0.88, 0.82, 0.78, 0.75, 0.72, 0.68, 0.65]], dtype=np.float32
     )
@@ -1974,18 +1975,14 @@ def test_c1_dinkelbach_tau_never_overprunes_prose_and_preserves_multi_req():
     mgr_code._has_admitted_drafts = True
     mgr_code._confidence_probs = torch.from_numpy(code7.copy())
     mgr_code._dead_row_cut = torch.zeros(1, dtype=torch.int32)
-    c1_ceil = max(
-        mgr_code.effective_dead_rows_tau(num_reqs=1),
-        adaptive_module.C1_DINKELBACH_TAU_MAX,
-    )
     for _ in range(150):
         assert mgr_code.get_num_tokens({"r0": 8}, {"r0": list(range(7))}) == 8
         dead = mgr_code.dead_row_args(torch.zeros(8, dtype=torch.uint8), 1)
         assert dead is not None
         tau_code = float(np.exp(dead.log_tau))
-    assert taus[-1] < tau_code <= c1_ceil + 1e-6
+    assert tau_code == pytest.approx(mgr_code.effective_dead_rows_tau(num_reqs=1), rel=1e-4)
 
-    # Multi-request c8/c32 keep r9's marginal break-even DeadRows cut (up to 0.30).
+    # Multi-request c8/c32 keep calibrated effective_dead_rows_tau without over-pruning.
     for conc, expected_budget in ((8, 16), (32, 64)):
         mgr_m = make_manager(np.repeat(prose_cond, conc, axis=0), row_cost=0.035)
         mgr_m.req_states.req_id_to_index = {f"r{i}": i for i in range(conc)}
@@ -2008,7 +2005,7 @@ def test_c1_dinkelbach_tau_never_overprunes_prose_and_preserves_multi_req():
         )
         assert dead_m is not None
         assert float(np.exp(dead_m.log_tau)) == pytest.approx(
-            adaptive_module.CALIBRATED_STEP_TAU_CAP
+            mgr_m.effective_dead_rows_tau(num_reqs=conc), rel=1e-4
         )
 
 
@@ -2074,11 +2071,11 @@ def test_dynamic_draft_depth_provider_fillin_binding_and_c1_dinkelbach():
     mgr5.calibrated_confidence = True
     mgr5.dead_rows_tau = 0.20
 
-    # Base 5-draft step: must budget 6 rows (not 8) and match 5-step Dinkelbach EMA exactly.
+    # Base 5-draft step: must budget 6 rows (not 8) and match 5-step calibrated tau exactly.
     assert mgr.get_num_tokens({"r0": 8}, {"r0": list(range(7))}) == 6
     assert mgr5.get_num_tokens({"r0": 6}, {"r0": list(range(5))}) == 6
     assert mgr._batch_budget[2] == 5
-    assert mgr._c1_dinkelbach_rate == pytest.approx(mgr5._c1_dinkelbach_rate)
+    assert mgr._step_dead_rows_tau == pytest.approx(mgr5._step_dead_rows_tau)
 
     # Wide 7-draft step: _record_proposed_draft_depth widens slot 0 to 7 -> 8 target rows.
     spec._record_proposed_draft_depth(

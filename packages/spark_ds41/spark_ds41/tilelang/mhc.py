@@ -3045,10 +3045,10 @@ def _mhc_pre(
                 and 0 < ready_bands < bands
                 and num_chunks > 1
             ):
-                # Overlap up to 7 chunks (~1.5-1.7 ms) of ready bands 0..ready_bands-1
-                # behind the tail-band DirectMesh RDMA transfer (~1.44 ms on ring4),
-                # eliminating the ~1.1 ms/layer exposed RDMA stall without extra peak VRAM.
-                pre_chunks = min(num_chunks, 7)
+                # Overlap up to 5 chunks (~1.25 ms) of ready bands 0..ready_bands-1
+                # behind the tail-band DirectMesh RDMA transfer (~1.44 ms on ring4)
+                # while keeping C_pre compact enough to minimize L2 spill.
+                pre_chunks = min(num_chunks, 5)
                 pre_rows = sum(
                     min(_L2_CHUNK_ROWS, tokens - chunk_offsets[ci])
                     for ci in range(pre_chunks)
@@ -3428,6 +3428,11 @@ def _mhc_pre(
             _finalize_norm(hidden, rms_eps)(C, Q, norm, y, y_q, y_sf)
         else:
             _finalize_norm(hidden, rms_eps, False)(C, Q, norm, y_q, y_sf)
+    elif not write_bf16:
+        _finalize_sinkhorn(hidden, k, rms_eps, hc_eps, iterations)(
+            P, S, scale, base, post, comb, pre_out
+        )
+        _finalize_norm(hidden, rms_eps, False)(C, Q, norm, y_q, y_sf)
     else:
         _finalize(hidden, k, rms_eps, hc_eps, iterations)(
             P, S, C, Q, scale, base, norm, post, comb, pre_out, y, y_q, y_sf

@@ -26,7 +26,7 @@ _CHUNK_BYTES = 65536
 _BURST_CHUNKS = 2
 _PACE_DELAY_NS = 200
 _BLOCK = 32
-_MAX_TOKENS = 256
+_MAX_TOKENS = 64
 
 
 def _int_env(name: str, default: int) -> int:

@@ -14,6 +14,7 @@ from vllm.config import get_current_vllm_config
 from vllm.distributed import (
     get_tensor_model_parallel_rank,
     get_tensor_model_parallel_world_size,
+    model_parallel_is_initialized,
     tensor_model_parallel_all_gather,
     tensor_model_parallel_all_reduce,
 )
@@ -1138,7 +1139,10 @@ class Engram(nn.Module):
             0 < self.prefill_sp_min_rows <= self.embed_tokens.caps.max_tokens
         )
         tp2_offload = False
-        if get_tensor_model_parallel_world_size() == 2:
+        if (
+            model_parallel_is_initialized()
+            and get_tensor_model_parallel_world_size() == 2
+        ):
             from spark_ds41.cluster_features import get_expert_offload_config
 
             tp2_offload = bool(get_expert_offload_config().enabled)

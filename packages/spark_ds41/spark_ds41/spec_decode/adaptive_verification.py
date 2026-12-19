@@ -92,7 +92,7 @@ CALIBRATED_WIDE_ROW_COST_SCALE = 0.50
 SMALL_BATCH_L2_ROW_COST_BONUS = 0.76
 SMALL_BATCH_COALESCE_REQS = 8
 CALIBRATED_TILE_COST_SHARE = 0.30
-CALIBRATED_STEP_TAU_CAP = 0.30
+CALIBRATED_STEP_TAU_CAP = 0.25
 CALIBRATED_STALE_FIRST_DRAFT_SHRINK = 0.25
 # Deterministic zero-timing Dinkelbach EMA for single-request (c1) DeadRows:
 # tracks expected tokens / expected cost from TP-broadcast stale confidences
@@ -877,6 +877,9 @@ class AdaptiveVerificationManager:
         tau = float(getattr(self, "dead_rows_tau", 0.0))
         if tau <= 0.0:
             return 0.0
+        if self._is_calibrated() and self.row_cost > 0.0:
+            eff_row_cost = self._calibrated_row_cost(num_reqs=num_reqs)
+            return min(tau, 2.0 * eff_row_cost / (1.0 + 3.0 * eff_row_cost))
         return tau
 
     def _c1_dinkelbach_tau(self, stale_row: np.ndarray, base_tau: float) -> float:
@@ -1021,13 +1024,7 @@ class AdaptiveVerificationManager:
                 self._step_dead_rows_tau = None
             else:
                 self._step_dead_rows_rc = None
-                self._step_dead_rows_tau = (
-                    self._c1_dinkelbach_tau(
-                        stale_confidences[0, : int(eligible_drafts[0])], tau
-                    )
-                    if self.row_cost > 0.0 and stale_confidences.shape[0] > 0
-                    else tau
-                )
+                self._step_dead_rows_tau = tau
         else:
             self._step_dead_rows_rc = None
             stale_f64 = stale_confidences.astype(np.float64, copy=True)
@@ -1083,7 +1080,7 @@ class AdaptiveVerificationManager:
             utilities = expected_tokens / costs
             draft_budget = int(np.argmax(utilities))
             if (
-                (0 < num_verification_reqs < num_reqs or num_verification_reqs >= 2)
+                0 < num_verification_reqs < num_reqs
                 and self._is_calibrated()
                 and tau > 0.0
                 and draft_budget > 0

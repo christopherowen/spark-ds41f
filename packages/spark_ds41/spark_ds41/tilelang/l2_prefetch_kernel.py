@@ -43,29 +43,35 @@ __device__ __forceinline__ void l2pf_bulk_prefetch(long long address, int bytes,
                  :: "l"(address), "r"(bytes), "l"(policy));
 }
 
-template <int CHUNK_BYTES, int BURST_CHUNKS, int DELAY_NS>
+template <int GRID, int CHUNK_BYTES, int BURST_CHUNKS, int DELAY_NS>
 __device__ __forceinline__ void l2_prefetch_segments_paced(
     const int64_t* __restrict__ segs,
     int nseg2) {
-    if (blockIdx.x != 0 || threadIdx.x != 0) return;
+    if (threadIdx.x != 0) return;
+    int bid = (int)blockIdx.x;
+    if (bid >= GRID) return;
     unsigned long long policy = l2pf_policy_evict_last();
     int nseg = nseg2 >> 1;
     int issued = 0;
+    int chunk_idx = 0;
     for (int s = 0; s < nseg; ++s) {
         long long base = (long long)segs[2 * s];
         long long nbytes = (long long)segs[2 * s + 1];
         for (long long off = 0; off < nbytes; off += (long long)CHUNK_BYTES) {
-            long long rem = nbytes - off;
-            int size = (int)((rem < (long long)CHUNK_BYTES ? rem : (long long)CHUNK_BYTES) & ~15LL);
-            if (size > 0) {
-                l2pf_bulk_prefetch(base + off, size, policy);
-                ++issued;
-                if (DELAY_NS > 0 && issued >= BURST_CHUNKS &&
-                    (off + (long long)CHUNK_BYTES < nbytes || s + 1 < nseg)) {
-                    unsigned long long t0 = l2_prefetch_globaltimer();
-                    while ((l2_prefetch_globaltimer() - t0) < (unsigned long long)DELAY_NS) {}
+            if ((chunk_idx % GRID) == bid) {
+                long long rem = nbytes - off;
+                int size = (int)((rem < (long long)CHUNK_BYTES ? rem : (long long)CHUNK_BYTES) & ~15LL);
+                if (size > 0) {
+                    l2pf_bulk_prefetch(base + off, size, policy);
+                    ++issued;
+                    if (DELAY_NS > 0 && issued >= BURST_CHUNKS &&
+                        (off + (long long)CHUNK_BYTES < nbytes || s + 1 < nseg)) {
+                        unsigned long long t0 = l2_prefetch_globaltimer();
+                        while ((l2_prefetch_globaltimer() - t0) < (unsigned long long)DELAY_NS) {}
+                    }
                 }
             }
+            ++chunk_idx;
         }
     }
 }
@@ -75,16 +81,19 @@ __device__ __forceinline__ void l2_prefetch_segments_paced(
 @tilelang.jit(target="cuda")
 def l2_prefetch_kernel(grid: int, block: int, chunk: int):
     """The prefetch of a shape-dynamic segment table in 64 KiB bulk-prefetch
-    requests paced by ``%globaltimer``; one kernel per (grid, block, chunk)."""
+    requests across ``grid`` CTAs (unpaced when ``grid >= 2``, paced by
+    ``%globaltimer`` when ``grid == 1``); one kernel per (grid, block, chunk)."""
     nseg2 = T.dynamic("nseg2")
     step = max(int(chunk), _BULK_CHUNK_BYTES)
+    g = max(1, int(grid))
+    delay = 0 if g >= 2 else _PACE_DELAY_NS
 
     @T.prim_func
     def l2_prefetch(segs: T.Tensor((nseg2,), T.int64)):
-        with T.Kernel(1, threads=32) as _bx:
+        with T.Kernel(g, threads=32) as _bx:
             T.import_source(_HEADER)
             T.call_extern(
-                f"l2_prefetch_segments_paced<{step}, {_BURST_CHUNKS}, {_PACE_DELAY_NS}>",
+                f"l2_prefetch_segments_paced<{g}, {step}, {_BURST_CHUNKS}, {delay}>",
                 segs,
                 nseg2,
                 dtype="handle",

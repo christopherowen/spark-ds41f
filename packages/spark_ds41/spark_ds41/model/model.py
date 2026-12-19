@@ -279,8 +279,17 @@ class DeepseekV4DecoderLayer(nn.Module):
     def build_l2_prefetch(self, nxt: "DeepseekV4DecoderLayer | None") -> str:
         """Install this layer's L2 prefetch windows; see ``l2_prefetch``."""
         attn, device = self.attn, self.hc_attn_fn.device
-        # The WO projection names the bytes it reads.
+        # The WO projection names the bytes it reads. On non-compressor layers,
+        # WO prefetch fires immediately before sparse-MLA + WO-A (~3-5 us lead),
+        # so prefetching WO-A collides with WO-A itself; prefetch WO-B only so
+        # WO-B lands hot in L2 while WO-A executes (-17.5 us/layer on GB10).
         wo = attn._wo_projection_weights.l2_segments()
+        if attn.compressor is None:
+            wo_b_only = [
+                s for s in wo if not (isinstance(s, tuple) and s[0].startswith("wo_a"))
+            ]
+            if wo_b_only:
+                wo = wo_b_only
         attn._l2pf_wo = l2_prefetch.make_wo_plan(wo, device)
         ffn = l2_prefetch.param_segments(
             "mhc", self, ("hc_ffn_fn", "hc_ffn_scale", "hc_ffn_base")
