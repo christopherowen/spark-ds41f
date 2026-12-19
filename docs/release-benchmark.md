@@ -387,8 +387,11 @@ Run the bundle as a lab `kernel` job (the cluster is stopped while it runs):
 python3 scripts/lab.py queue add <experiment>/release-tests.json
 ```
 
-Every test must pass or skip; per-test outcomes land under `/c/release-tests/<label>` on the
-node and the verdict in `results/private/lab/<run>/verdicts.json`.
+Every selected file must have at least one pass and no failures or errors.
+Per-test outcomes land under `/c/release-tests/<label>` on the node and the verdict
+in `results/private/lab/<run>/verdicts.json`. To see previously passing tests
+that now skip, append the reference `results.jsonl` after `<label>` in the
+[`bundle` command](testing.md#running).
 
 ## 2. Determinism gate
 

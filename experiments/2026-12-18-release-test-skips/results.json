@@ -1,0 +1,100 @@
+{
+  "experiment": "2026-12-18-release-test-skips",
+  "base_commit": "cba3ceef871fff45c754eecf157fbbf11ce24943",
+  "pytest_version": "8.4.2",
+  "python_version": "3.12.10",
+  "fixture": {
+    "description": "Four root-level test files plus manifest.json in a temp working directory.",
+    "files": {
+      "test_pass.py": "two passing tests",
+      "test_skip.py": "one skipped test",
+      "test_importorskip.py": "module-level pytest.importorskip('nonexistent_module_xyz')",
+      "test_empty.py": "empty file"
+    },
+    "manifest": {
+      "files": [
+        "test_pass.py",
+        "test_skip.py",
+        "test_importorskip.py",
+        "test_empty.py"
+      ]
+    }
+  },
+  "exits": {
+    "original": 0,
+    "revised": 1
+  },
+  "counts": {
+    "both_runs": {
+      "passed": 2,
+      "skipped": 2,
+      "failed": 0,
+      "error": 0
+    },
+    "by_file": {
+      "test_pass.py": {
+        "passed": 2,
+        "skipped": 0
+      },
+      "test_skip.py": {
+        "passed": 0,
+        "skipped": 1
+      },
+      "test_importorskip.py": {
+        "passed": 0,
+        "skipped": 1
+      },
+      "test_empty.py": {
+        "passed": 0,
+        "skipped": 0
+      }
+    }
+  },
+  "reason": {
+    "original_collection_skip_reason": null,
+    "revised_collection_skip_reason": "Skipped: could not import 'nonexistent_module_xyz': No module named 'nonexistent_module_xyz'",
+    "contains_dependency_name": true,
+    "contains_absolute_path": false,
+    "note": "pytest 8.4.2 emits a file-level JUnit testcase with message 'collection skipped' and tuple text (path, line, reason); the revised runner takes the tuple's last item, falling back to plain text or the message."
+  },
+  "original": {
+    "runner": "git show cba3ceef871fff45c754eecf157fbbf11ce24943:scripts/release_tests/release_test_runner.py",
+    "exit": 0,
+    "files_without_passes": [
+      "test_empty.py",
+      "test_importorskip.py",
+      "test_skip.py"
+    ],
+    "files_reported_not_ok": [],
+    "receipt": "runs/original-runner.txt"
+  },
+  "revised": {
+    "runner": "scripts/release_tests/release_test_runner.py",
+    "exit": 1,
+    "files_without_passes_named": [
+      "test_empty.py",
+      "test_importorskip.py",
+      "test_skip.py"
+    ],
+    "statuses": {
+      "test_empty.py": "no tests",
+      "test_importorskip.py": "all skipped",
+      "test_pass.py": "ok",
+      "test_skip.py": "all skipped"
+    },
+    "receipt": "runs/revised-runner.txt"
+  },
+  "host_suite": {
+    "command": "python -B -m unittest discover -s tests -p test_release_tests.py -v",
+    "result": "Ran 21 tests: OK (skipped=1 on Windows; 21/21 pass in Linux)",
+    "receipt": "runs/host-release-tests.txt"
+  },
+  "full_host_suite": {
+    "command": "python3 -B -m unittest discover -s tests",
+    "result": "Ran 1037 tests: OK",
+    "receipt": "runs/host-full-suite.txt"
+  },
+  "remaining_checks": [
+    "GPU release image not run"
+  ]
+}

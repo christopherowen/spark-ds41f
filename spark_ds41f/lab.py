@@ -2159,6 +2159,14 @@ def run_image(step: dict) -> str | None:
     return None
 
 
+def bundle_hashes(bundle: Path, exclude: Path | None = None) -> dict[str, str]:
+    """SHA-256 of each bundle input file, keyed by its path inside the bundle."""
+    files = sorted(p for p in bundle.rglob("*") if p.is_file()
+                   and (exclude is None or exclude not in p.parents))
+    return {p.relative_to(bundle).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
+            for p in files}
+
+
 def run_kernel_bundles(step: dict) -> list[dict]:
     """Ship each bundle to ~/spark-lab on its node and run kernel-local there, nodes concurrently.
 
@@ -2172,13 +2180,21 @@ def run_kernel_bundles(step: dict) -> list[dict]:
     run = Path(step["out"]).name
     home = spark.host_home(cluster)
 
-    def rsync(node: dict, source: Path, destination: str) -> None:
-        spark.run_ssh(nodes, node, "mkdir", "-p", str(Path(destination).parent))
-        subprocess.run(["rsync", "-a", "--delete" if source.is_dir() else "--checksum",
-                        "-e", "ssh " + " ".join(spark.ssh_options()),
-                        f"{source}/" if source.is_dir() else str(source),
-                        f"{spark.transfer_target(nodes, node)}:{destination}{'/' if source.is_dir() else ''}"],
-                       check=False)
+    def rsync(node: dict, source: Path, destination: str) -> str | None:
+        parent = str(Path(destination).parent)
+        made = spark.run_ssh(nodes, node, "mkdir", "-p", parent)
+        if made.returncode:
+            return f"mkdir {parent} on {node['name']} failed: {made.stderr.strip()[-300:]}"
+        process = subprocess.run(["rsync", "-a", "--delete" if source.is_dir() else "--checksum",
+                                  "-e", "ssh " + " ".join(spark.ssh_options()),
+                                  f"{source}/" if source.is_dir() else str(source),
+                                  f"{spark.transfer_target(nodes, node)}:{destination}"
+                                  f"{'/' if source.is_dir() else ''}"],
+                                 check=False, capture_output=True, text=True)
+        if process.returncode:
+            return (f"transfer of {source} to {destination} on {node['name']} failed "
+                    f"(exit {process.returncode}): {(process.stderr or '').strip()[-300:]}")
+        return None
 
     def one(entry: dict) -> dict:
         node = spark.node_by_name(nodes, entry["node"])
@@ -2186,10 +2202,15 @@ def run_kernel_bundles(step: dict) -> list[dict]:
         candidate = json.loads((bundle / "candidate.json").read_text())
         remote = f"{home}/spark-lab/bundles/{run}/{bundle.name}"
         out = f"{home}/spark-lab/results/{run}/{bundle.name}-{entry['node']}"
-        rsync(node, bundle, remote)
-        if not node["head"]:
+        failure = rsync(node, bundle, remote)
+        if failure is None and not node["head"]:
             for relative in candidate.get("sync", []):
-                rsync(node, ROOT / relative, f"{home}/spark-lab/inputs/{relative}")
+                failure = rsync(node, ROOT / relative, f"{home}/spark-lab/inputs/{relative}")
+                if failure is not None:
+                    break
+        if failure is not None:
+            return {"node": entry["node"], "bundle": entry["bundle"], "exit": None,
+                    "passed": False, "errors": [failure]}
         process = spark.run_ssh(nodes, node, "bash", "-lc",
                                  f"cd {shlex.quote(repo)} && python3 scripts/lab.py kernel-local "
                                  f"{shlex.quote(remote)} --out {shlex.quote(out)}")
@@ -2199,6 +2220,25 @@ def run_kernel_bundles(step: dict) -> list[dict]:
             verdict.update(json.loads(fetched.stdout))
         else:
             verdict.update({"passed": False, "errors": [process.stdout[-2000:], process.stderr[-2000:]]})
+            return verdict
+        verdict["exit"] = process.returncode
+        if process.returncode:
+            verdict["passed"] = False
+            if not verdict.get("errors"):
+                verdict["errors"] = [f"kernel-local exited {process.returncode}"]
+        expected = bundle_hashes(bundle)
+        recorded = verdict.get("inputs_sha256")
+        if not isinstance(recorded, dict):
+            verdict["passed"] = False
+            verdict["errors"] = [*verdict.get("errors", []),
+                                 "verdict has no inputs_sha256 for the submitted bundle"]
+        elif recorded != expected:
+            differences = sorted(set(expected) ^ set(recorded) | {
+                name for name in set(expected) & set(recorded) if expected[name] != recorded[name]})
+            verdict["passed"] = False
+            verdict["errors"] = [*verdict.get("errors", []),
+                                 "bundle inputs differ from the submitted bundle: "
+                                 + ", ".join(differences[:10])]
         return verdict
 
     # Same thermal starting point as a bench: every node below the cooling threshold.
@@ -2648,7 +2688,7 @@ def suite_verdict(lines: list[str]) -> dict:
                      for line in lines if line.startswith(("FAILED ", "ERROR ")) and " " in line})
     summary = next((line.strip("= \n") for line in reversed(lines)
                     if re.search(r"\b\d+ (passed|failed|errors?|skipped)\b", line)), "")
-    return {
+    verdict = {
         "passed": not failed and re.search(r"\b\d+ passed\b", summary) is not None
                   and re.search(r"\b\d+ (failed|errors?)\b", summary) is None,
         "summary": summary,
@@ -2660,6 +2700,13 @@ def suite_verdict(lines: list[str]) -> dict:
         "bits": [],
         "timings": [],
     }
+    for line in lines:
+        if line.startswith("RELEASE_TEST_NEW_SKIPS "):
+            try:
+                verdict["new_skips"] = json.loads(line.removeprefix("RELEASE_TEST_NEW_SKIPS "))
+            except json.JSONDecodeError:
+                continue
+    return verdict
 
 
 def status_verdict() -> dict:
@@ -2735,11 +2782,10 @@ def kernel_local(bundle_dir: str, out_dir: str | None, dry: bool) -> int:
     verdict = verdict_from_lines(process.stdout.splitlines(), candidate)
     image_id = subprocess.run(["docker", "image", "inspect", candidate["image"], "--format", "{{.Id}}"],
                               text=True, capture_output=True).stdout.strip()
-    inputs = sorted(p for p in bundle.rglob("*") if p.is_file() and out not in p.parents)
     verdict.update({
         "node": socket.gethostname(), "image": image_id, "exit": process.returncode,
         "seconds": round(elapsed, 1),
-        "inputs_sha256": {str(p.relative_to(bundle)): hashlib.sha256(p.read_bytes()).hexdigest() for p in inputs},
+        "inputs_sha256": bundle_hashes(bundle, exclude=out),
     })
     if process.returncode:
         verdict["passed"] = False

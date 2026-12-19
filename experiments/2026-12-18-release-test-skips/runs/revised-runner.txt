@@ -1,0 +1,22 @@
+=== Release-test runner receipt: revised ===
+Fixture: <TEMP>/ds41f-release-fixture/fixture
+Manifest: manifest.json = {"files": ["test_pass.py", "test_skip.py", "test_importorskip.py", "test_empty.py"]}
+Fixture files: test_pass.py (two passing tests), test_skip.py (one skipped test), test_importorskip.py (module-level pytest.importorskip('nonexistent_module_xyz')), test_empty.py (empty)
+Pytest: 8.4.2 (installed under <TEMP>/pytest842, supplied via PYTHONPATH)
+Invocation: Python driver imports the runner, sets runner.BASETEMP to a directory under <TEMP>/ds41f-release-fixture, chdirs to the fixture, and calls runner.main(manifest, out).
+Revised runner: scripts/release_tests/release_test_runner.py (working tree).
+=== Exit code ===
+1
+=== Full stdout ===
+chunk 000: exit 0, 0 s
+
+4 files, 0 s of tests; 3 files not ok: all skipped: 2, no tests: 1
+ERROR test_empty.py - no tests
+ERROR test_importorskip.py - all skipped
+ERROR test_skip.py - all skipped
+2 passed, 2 skipped
+=== results.jsonl rows ===
+{"file": "test_empty.py", "status": "no tests", "seconds": 0, "passed": 0, "failed": 0, "error": 0, "skipped": 0, "passed_ids": [], "skips": [], "failures": []}
+{"file": "test_importorskip.py", "status": "all skipped", "seconds": 0.0, "passed": 0, "failed": 0, "error": 0, "skipped": 1, "passed_ids": [], "skips": [{"id": "test_importorskip.py", "reason": "Skipped: could not import 'nonexistent_module_xyz': No module named 'nonexistent_module_xyz'"}], "failures": []}
+{"file": "test_pass.py", "status": "ok", "seconds": 0.0, "passed": 2, "failed": 0, "error": 0, "skipped": 0, "passed_ids": ["test_pass.py::test_one", "test_pass.py::test_two"], "skips": [], "failures": []}
+{"file": "test_skip.py", "status": "all skipped", "seconds": 0.0, "passed": 0, "failed": 0, "error": 0, "skipped": 1, "passed_ids": [], "skips": [{"id": "test_skip.py::test_skipped", "reason": "fixture skip"}], "failures": []}

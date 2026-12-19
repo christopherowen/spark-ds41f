@@ -1,0 +1,35 @@
+=== Release-test host suite receipt ===
+Command: python -B -m unittest discover -s tests -p test_release_tests.py -v
+Exit code: 0
+=== Combined stdout/stderr (temp paths sanitized) ===
+bundle <TEMP>: 0 files
+bundle <TEMP>: 0 files
+bundle <TEMP>: 1 files
+test_o_direct_test_directories_are_on_the_node_cache (test_release_tests.BundleTest.test_o_direct_test_directories_are_on_the_node_cache)
+The Engram rows' and the direct loader's tests read with O_DIRECT, which the ... ok
+test_reference_passes_reads_multi_row_receipts_and_validates_counts (test_release_tests.BundleTest.test_reference_passes_reads_multi_row_receipts_and_validates_counts) ... ok
+test_served_checkpoint_is_mounted_for_the_deepseek_plugin (test_release_tests.BundleTest.test_served_checkpoint_is_mounted_for_the_deepseek_plugin)
+The bundle mounts the recipe's served checkpoint read-only, as serving does, and ... ok
+test_config_entries_need_reasons_and_exact_gate_paths (test_release_tests.ClassificationTest.test_config_entries_need_reasons_and_exact_gate_paths) ... ok
+test_each_class_and_unclassified (test_release_tests.ClassificationTest.test_each_class_and_unclassified) ... ok
+test_only_deepseek_config_refusals_skip (test_release_tests.DeepseekModelsTest.test_only_deepseek_config_refusals_skip) ... ok
+test_snapshot_is_found_in_the_hub_cache_or_named (test_release_tests.DeepseekModelsTest.test_snapshot_is_found_in_the_hub_cache_or_named) ... ok
+test_stand_ins_get_config_and_tokenizer_only (test_release_tests.DeepseekModelsTest.test_stand_ins_get_config_and_tokenizer_only) ... ok
+test_only_missing_resources_skip (test_release_tests.OfflineSkipTest.test_only_missing_resources_skip) ... ok
+test_collection_skip_keeps_reason_and_identifies_affected_reference_tests (test_release_tests.RunnerReportTest.test_collection_skip_keeps_reason_and_identifies_affected_reference_tests) ... ok
+test_junit_outcomes_by_file (test_release_tests.RunnerReportTest.test_junit_outcomes_by_file) ... ok
+test_legacy_counts_are_not_test_ids (test_release_tests.RunnerReportTest.test_legacy_counts_are_not_test_ids) ... ok
+test_no_tests_and_empty_manifest_fail (test_release_tests.RunnerReportTest.test_no_tests_and_empty_manifest_fail) ... ok
+test_passing_file_cannot_hide_an_empty_or_skipped_file (test_release_tests.RunnerReportTest.test_passing_file_cannot_hide_an_empty_or_skipped_file) ... ok
+test_reports_only_previous_passes_that_now_skip (test_release_tests.RunnerReportTest.test_reports_only_previous_passes_that_now_skip) ... ok
+test_retry_keeps_skip_reason_and_fails_file (test_release_tests.RunnerReportTest.test_retry_keeps_skip_reason_and_fails_file) ... ok
+test_suite_verdict_reads_new_skips_and_ignores_bad_marker (test_release_tests.RunnerReportTest.test_suite_verdict_reads_new_skips_and_ignores_bad_marker) ... skipped 'lab module imports POSIX-only modules'
+test_windows_report_paths_use_manifest_separators (test_release_tests.RunnerReportTest.test_windows_report_paths_use_manifest_separators) ... ok
+test_package_test_files_discovered_under_spark_ds41 (test_release_tests.SelectionTest.test_package_test_files_discovered_under_spark_ds41) ... ok
+test_seam_mirror_candidates_map_vllm_paths (test_release_tests.SelectionTest.test_seam_mirror_candidates_map_vllm_paths) ... ok
+test_stack_paths (test_release_tests.SelectionTest.test_stack_paths) ... ok
+
+----------------------------------------------------------------------
+Ran 21 tests in 0.152s
+
+OK (skipped=1)
