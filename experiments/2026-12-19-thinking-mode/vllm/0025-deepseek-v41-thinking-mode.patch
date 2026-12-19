@@ -1,0 +1,88 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: mjcryptocloud <121734700+mjcryptocloud@users.noreply.github.com>
+Date: Sat, 19 Dec 2026 02:15:23 -0600
+Subject: [PATCH] Honor DeepSeek V4.1 thinking_mode in prompt and output
+ parsing
+
+Upstream base: f07ca06331e194be6b7ef56504f38a0f258535ee + 1214 seams 0001-0024.
+Rationale: the 1214 template's chat switch currently opens reasoning
+and can cause a plain reply to be parsed as reasoning (#1414).
+Quality: follow explicit chat and thinking modes, reject invalid modes
+and preserve existing behavior when the field is absent.
+Tests: experiments/2026-12-19-thinking-mode/test_thinking_mode.py
+Upstream status: local patch against the Spark V4.1 integration.
+---
+ vllm/parser/deepseek_v41.py              |  3 +++
+ vllm/tokenizers/deepseek_v41.py          |  2 ++
+ vllm/tokenizers/deepseek_v41_encoding.py | 17 +++++++++++++++++
+ 3 files changed, 22 insertions(+)
+
+diff --git a/vllm/parser/deepseek_v41.py b/vllm/parser/deepseek_v41.py
+index 53727c9a2..13851e995 100644
+--- a/vllm/parser/deepseek_v41.py
++++ b/vllm/parser/deepseek_v41.py
+@@ -65,6 +65,7 @@ from vllm.parser.engine.parser_engine_config import (
+ from vllm.parser.engine.streaming_parser_engine import _TokenOriginEvent
+ from vllm.parser.engine.token_id_scanner import DROP_TERMINAL
+ from vllm.parser.metrics import record_tool_parser_invocation
++from vllm.tokenizers.deepseek_v41_encoding import with_thinking_mode
+ from vllm.tool_parsers.utils import (
+     _extract_tool_info,
+     _is_function_tool,
+@@ -1002,6 +1003,8 @@ class DeepSeekV41Parser(DeepSeekV4Parser):
+     parser_config = staticmethod(deepseek_v41_config)
+ 
+     def __init__(self, tokenizer, tools=None, **kwargs) -> None:
++        if (chat_kwargs := kwargs.get("chat_template_kwargs")) is not None:
++            kwargs["chat_template_kwargs"] = with_thinking_mode(chat_kwargs)
+         super().__init__(tokenizer, tools, **kwargs)
+         self._arg_value_extender = self._extend_open_value
+         self._v41_forced_tool_choice = False
+diff --git a/vllm/tokenizers/deepseek_v41.py b/vllm/tokenizers/deepseek_v41.py
+index ab990ccc5..2166bb21a 100644
+--- a/vllm/tokenizers/deepseek_v41.py
++++ b/vllm/tokenizers/deepseek_v41.py
+@@ -24,6 +24,7 @@ from .deepseek_v41_encoding import (
+     insert_system_prompt_fields,
+     thinking_end_token,
+     thinking_start_token,
++    with_thinking_mode,
+ )
+ from .hf import HfTokenizer, get_cached_tokenizer
+ from .protocol import TokenizerLike
+@@ -980,6 +981,7 @@ def get_deepseek_v41_tokenizer(tokenizer: HfTokenizer) -> HfTokenizer:
+             # per argument, so a schema that is itself a list is not unpacked.
+             insert_system_prompt_fields(conversation, tools, response_format)
+ 
++            kwargs = with_thinking_mode(kwargs)
+             thinking = bool(kwargs.get("thinking") or kwargs.get("enable_thinking"))
+             if "thinking" not in kwargs and "enable_thinking" not in kwargs:
+                 thinking = True
+diff --git a/vllm/tokenizers/deepseek_v41_encoding.py b/vllm/tokenizers/deepseek_v41_encoding.py
+index 935f842c6..783dd20e4 100644
+--- a/vllm/tokenizers/deepseek_v41_encoding.py
++++ b/vllm/tokenizers/deepseek_v41_encoding.py
+@@ -223,6 +223,23 @@ def _reject_strict_response_schema(schema: Any, *, top: bool) -> None:
+                 _reject_strict_response_schema(child, top=False)
+ 
+ 
++def with_thinking_mode(kwargs: Dict[str, Any]) -> Dict[str, Any]:
++    """Translate the V4.1 template switch for both prompt and output parsing."""
++    if "thinking_mode" not in kwargs:
++        return kwargs
++    mode = kwargs["thinking_mode"]
++    if mode not in ("chat", "thinking"):
++        raise ValueError('DeepSeek V4.1 thinking_mode must be "chat" or "thinking"')
++
++    # The checkpoint template consults aliases and effort only when the mode
++    # is absent. An explicit mode with effort "none" uses the default budget.
++    enabled = mode == "thinking"
++    resolved = dict(kwargs, thinking=enabled, enable_thinking=enabled)
++    if resolved.get("reasoning_effort") == "none":
++        del resolved["reasoning_effort"]
++    return resolved
++
++
+ def chat_template_kwargs_for_api(
+     chat_template_kwargs: Optional[Dict[str, Any]],
+     *,

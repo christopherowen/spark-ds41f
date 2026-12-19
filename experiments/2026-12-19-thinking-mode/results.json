@@ -1,0 +1,16 @@
+{
+  "scope": "1214 prompt and parser correctness",
+  "live_control": "runs/live.jsonl",
+  "attempts": [
+    {"image": "1214", "exit": 127, "error": "No python executable. Retried with python3."},
+    {"image": "1214", "exit": 1, "errors": 4, "error": "Container could not read the owner-only tokenizer file with all capabilities dropped. Retried with DAC_OVERRIDE and the same read-only mounts."},
+    {"image": "1214", "suite": "initial", "passed": 5, "failed": 12},
+    {"image": "1214 + 0025", "suite": "initial", "passed": 17, "failed": 0},
+    {"image": "1214", "suite": "including streaming", "passed": 5, "failed": 13},
+    {"image": "1214 + 0025", "suite": "including streaming", "passed": 18, "failed": 0}
+  ],
+  "comparison": "runs/comparison.txt",
+  "container_memory_limit": "6 GiB",
+  "peak_memory_measured": false,
+  "candidate_served": false
+}
